@@ -64,15 +64,20 @@ def insert_image_payload_for_doc(
     payload: dict[str, Any],
     *,
     title: str = "Plot",
+    image_index: int = 0,
 ) -> None:
-    """Insert an image envelope into Calc, Writer, or Draw/Impress."""
+    """Insert an image envelope into Calc, Writer, or Draw/Impress.
+
+    ``image_index`` is the Calc plot slot. Writer and Draw ignore it.
+    """
     if is_calc(doc):
         from plugin.calc.python.image_egress import insert_image_result_on_sheet  # host only: not in the compute bundle
 
         # Pass the document =PY() already read. Without doc= the insert targets
         # desktop.getCurrentComponent(), which is the wrong workbook for MCP
-        # document_url or a second open window.
-        insert_image_result_on_sheet(payload, doc=doc)
+        # document_url or a second open window. image_count stays omitted so this
+        # insert does not sweep sibling WriterAgentPlot slots.
+        insert_image_result_on_sheet(payload, doc=doc, image_index=image_index)
         return
     writer = is_writer(doc)
     if not writer and not is_draw(doc):
@@ -111,8 +116,8 @@ def insert_viz_result_into_doc(ctx: Any, doc: Any, result: dict[str, Any]) -> in
             details={"viz_result": strip_image_payloads(result)},
         )
     title = str(result.get("title") or result.get("helper") or "Plot")
-    for img in images:
-        insert_image_payload_for_doc(ctx, doc, img, title=title)
+    for i, img in enumerate(images):
+        insert_image_payload_for_doc(ctx, doc, img, title=title, image_index=i)
     return len(images)
 
 
@@ -143,6 +148,6 @@ def try_insert_plot_result(ctx: Any, doc: Any, result_data: Any) -> bool:
     title = "Plot"
     if isinstance(result_data, dict):
         title = str(result_data.get("title") or result_data.get("helper") or "Plot")
-    for img in images:
-        insert_image_payload_for_doc(ctx, doc, img, title=title)
+    for i, img in enumerate(images):
+        insert_image_payload_for_doc(ctx, doc, img, title=title, image_index=i)
     return True

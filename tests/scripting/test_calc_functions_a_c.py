@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 import math
+import numpy as np
 import pytest
 
 import plugin.scripting.calc_functions as calc
@@ -520,6 +521,7 @@ def test_criteria_errors_averageif_no_match_and_choose_index_error():
 
     assert calc.countif(["#N/A"], "#N/A") == 1.0
     assert calc.countif([1, 2, 3, 4], CalcRange([[">2"]])) == 2.0
+    assert calc.countif(CalcRange([["a\nc"]]), "a*c") == 1
 
     avg_miss = calc.averageif(["a", "b"], "a", ["a", "b"])
     assert math.isnan(avg_miss) and nan_error_code(avg_miss) == 532
@@ -545,3 +547,29 @@ def test_accrint_blank_frequency_is_rejected():
     assert math.isnan(calc.accrint(40000, 40100, 40200, 0.1, 1000, None, 0))
     assert math.isnan(calc.accrint(40000, 40100, 40200, 0.1, 1000, CalcRange([[None]]), 0))
     assert math.isclose(calc.accrintm(40000, 40200, 0.1, 1000, 0), 54.44444444444444, rel_tol=1e-9)
+
+
+def test_averageifs_plain_nan_blank():
+    # Plain NaN (100+ cell blank) is skipped, while coded Err NaN propagates.
+    assert calc.averageifs([float("nan"), 4.0], ["x", "x"], "x") == 4.0
+    err_nan = calc.averageifs([1.0, DIV0_NAN], ["x", "x"], "x")
+    assert isinstance(err_nan, float) and nan_error_code(err_nan) == 532
+
+
+def test_choosecols_chooserows():
+    grid = [[1, 2, 3], [4, 5, 6], [7, 8, 9]]
+    cr = CalcRange([[1, 2], [3, 4]])
+    assert calc.choosecols(grid, 3, -3) == [[3, 1], [6, 4], [9, 7]]
+    assert calc.choosecols(cr, CalcRange([[2], [1]])) == [[2, 1], [4, 3]]
+    assert calc.chooserows(grid, -1, 1) == [[7, 8, 9], [1, 2, 3]]
+    assert nan_error_code(calc.choosecols(grid, 0)) == 504
+    assert nan_error_code(calc.chooserows(grid, 4)) == 504
+    assert nan_error_code(calc.choosecols(grid, NA_NAN)) == 0x7FFF
+    assert nan_error_code(calc.choosecols(grid, NA_NAN, "#DIV/0!")) == 0x7FFF
+    assert nan_error_code(calc.choosecols(grid, 0, NA_NAN)) == 504
+    assert nan_error_code(calc.choosecols(grid, "x")) == 504
+    assert nan_error_code(calc.choosecols(grid, [1] * 2_000_000)) == 519
+    assert nan_error_code(calc.choosecols(grid, np.array([[1.0, np.nan]]))) == 504
+    assert calc.choosecols(grid, [[1, 3], [2, 1]]) == [[1, 2, 3, 1], [4, 5, 6, 4], [7, 8, 9, 7]]
+    assert nan_error_code(calc.choosecols([], 1)) == 502
+    assert nan_error_code(calc.chooserows([], 1)) == 502

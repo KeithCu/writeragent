@@ -291,7 +291,7 @@ def test_payload_structure_and_format() -> None:
     assert "max_completion_tokens" not in data
     assert data["stream"] is True
     assert data["tool_choice"] == "auto"
-    assert data["parallel_tool_calls"] is False
+    assert data["parallel_tool_calls"] is True
     assert data["tools"] == [
         {
             "type": "function",
@@ -315,6 +315,20 @@ def test_payload_structure_and_format() -> None:
         [{"role": "user", "content": "hi"}], 500, None, tools, False, "gpt-6-astra", {"type": "json_object"}
     )
     assert json.loads(body2)["text"] == {"format": {"type": "json_object"}}
+
+
+def test_responses_parallel_tool_calls_follows_config() -> None:
+    shim = OpenAIShim(DummyClient(config={"parallel_tool_calls": False}))
+    tools = [
+        {
+            "type": "function",
+            "function": {"name": "fn", "description": "d", "parameters": {"type": "object"}},
+        }
+    ]
+    _method, _path, body, _headers = shim.build_chat_request(
+        [{"role": "user", "content": "hi"}], 500, None, tools, True, "gpt-6-astra", None
+    )
+    assert json.loads(body)["parallel_tool_calls"] is False
 
 
 def test_responses_tool_choice_none() -> None:

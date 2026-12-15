@@ -16,7 +16,7 @@ import statistics
 import sys
 import unicodedata
 from collections import Counter
-from typing import Any, Callable
+from typing import Any, Callable, cast
 
 import numpy as np
 
@@ -25,12 +25,16 @@ from plugin.scripting.calc_range import CalcRange
 
 from .calc_functions_util import (
     ILLEGAL_ARGUMENT_NAN,
+    MAX_GENERATED_CELLS,
+    VALUE_NAN,
+    as_2d,
     as_nonzero,
     cell_text,
     cell_value,
     clean_paired_arrays,
     collect_a_values,
     collect_nonneg_ints,
+    criteria_pairs,
     criteria_reduce,
     criterion_error,
     extract_numeric_array,
@@ -45,11 +49,11 @@ from .calc_functions_util import (
     nan_error_code,
     npf_result,
     propagate_errors,
-    py_str,
     regression_inputs,
     regression_result,
     serial_to_date,
     sorted_match,
+    string_position,
     whole_number,
     yearfrac,
 )
@@ -514,7 +518,9 @@ def isnontext(val: Any) -> bool:
 
 
 def isnumber(val: Any) -> bool:
-    return is_number(cell_value(val))
+    # ScIsValue (interpr1.cxx): errors (including coded/plain NaN from SEARCH/FIND) are not numbers.
+    v = cell_value(val)
+    return is_number(v) and not is_calc_error(v)
 
 
 def isodd(val: Any) -> bool:
@@ -607,6 +613,23 @@ def large(r: Any, k: Any) -> float:
     return float(np.partition(arr, -ki)[-ki])
 
 
+@propagate_errors
+def lcm(*args: Any) -> float:
+    # ScInterpreter::ScLCM (interpr5.cxx): floors each input, rejects negatives with Err:502,
+    # returns 0 if any input (including a scalar blank) is 0, and returns 1 when no values are
+    # collected (math.lcm() == 1).
+    # Known gap: Calc computes fx * fy / gcd in doubles, so LCM(1e200;1e200) is #NUM! in Calc
+    # and 1e200 here.
+    vals = collect_nonneg_ints(*args)
+    if vals is None:
+        return ILLEGAL_ARGUMENT_NAN
+    try:
+        return float(math.lcm(*vals))
+    except OverflowError:
+        # An exact LCM beyond the double range becomes inf in Calc; plain NaN shows #NUM!.
+        return float("nan")
+
+
 def _regression_line(args: tuple[Any, ...], kwargs: dict[str, Any], *, log: bool) -> list[float]:
     """Shared fit for LINEST and LOGEST: coefficients in ``[mk, …, m1, b]`` order.
 
@@ -642,28 +665,22 @@ def logest(*args: Any, **kwargs: Any) -> Any:
 
 
 @propagate_errors
-def lcm(*args: Any) -> float:
-    # ScInterpreter::ScLCM (interpr5.cxx): floors each input, rejects negatives with Err:502, and returns 0 if any input is 0.
-    vals = collect_nonneg_ints(*args)
-    if vals is None:
+def left(text: Any, n: Any = 1) -> str | float:
+    # ScInterpreter::ScLeft (interpr1.cxx): GetStringPositionArgument; negative count is Err:502.
+    count = string_position(n)
+    if count < 0:
         return ILLEGAL_ARGUMENT_NAN
-    if not vals or 0 in vals:
-        return 0.0
-    acc = 1
-    for v in vals:
-        acc = math.lcm(acc, v)
-    return finite_or_nan(float(acc))
+    return cell_text(text)[:count]
 
 
 @propagate_errors
-def left(text: Any, n: Any = 1) -> str:
-    return py_str(text)[: whole_number(n)]
-
-
-@propagate_errors
-def mid(text: Any, start: Any, n: Any) -> str:
-    s = max(0, whole_number(start) - 1)
-    return py_str(text)[s : s + whole_number(n)]
+def mid(text: Any, start: Any, n: Any) -> str | float:
+    # ScInterpreter::ScMid (interpr1.cxx): GetStringPositionArgument; start < 1 or count < 0 is Err:502.
+    pos = string_position(start)
+    count = string_position(n)
+    if pos < 1 or count < 0:
+        return ILLEGAL_ARGUMENT_NAN
+    return cell_text(text)[pos - 1 : pos - 1 + count]
 
 
 @propagate_errors
@@ -770,39 +787,22 @@ def maxa(*args: Any) -> float:
 
 
 def _extreme_ifs(values: Any, args: tuple[Any, ...], reduce: Callable[[list[float]], float]) -> float | str:
-    # ScMaxIfs_MS / ScMinIfs_MS (interpr1.cxx): requires >= 1 (criteria_range, criterion) pair matching values' shape;
-    # returns 0.0 when no numeric cell matches, and #VALUE! on bad arity or shape mismatch.
-    if not args or len(args) % 2 != 0:
+    # ScMaxIfs_MS / ScMinIfs_MS (interpr1.cxx) return 0.0 when no numeric cell matches.
+    pairs = criteria_pairs(args)
+    if pairs is None:
         return "#VALUE!"
-    pairs = [(args[i], args[i + 1]) for i in range(0, len(args), 2)]
-    res = criteria_reduce(values, pairs, lambda vals: reduce(vals) if vals else 0.0)
+    res = criteria_reduce(values, pairs, reduce)
     return "#VALUE!" if res is None else res
 
 
 def maxifs(max_range: Any, *args: Any) -> float | str:
-    return _extreme_ifs(max_range, args, max)
-
-
-def _as_matrix(matrix: np.ndarray) -> np.ndarray:
-    """2-D array. A scalar is 1×1. A flat list is a row.
-
-    Promote scalars and vectors to 2-D shapes matching Calc matrix rules; 1-D MMULT is not a dot product. Higher rank uses the first plane only.
-    """
-    if matrix.ndim > 2:
-        if len(matrix) == 0:
-            raise ValueError("empty matrix")
-        matrix = matrix[0]
-    if matrix.ndim == 0:
-        return matrix.reshape(1, 1)
-    if matrix.ndim == 1:
-        return matrix.reshape(1, -1)
-    return matrix
+    return _extreme_ifs(max_range, args, lambda v: max(v, default=0.0))
 
 
 def mdeterm(matrix: Any) -> float:
     # non-numeric or non-square input is left to the worker exception path, which returns #VALUE!
     with np.errstate(all="ignore"):
-        return float(np.linalg.det(_as_matrix(np.asarray(matrix, dtype=float))))
+        return float(np.linalg.det(as_2d(matrix, dtype=float)))
 
 
 @propagate_errors
@@ -819,7 +819,7 @@ def mina(*args: Any) -> float:
 
 
 def minifs(min_range: Any, *args: Any) -> float | str:
-    return _extreme_ifs(min_range, args, min)
+    return _extreme_ifs(min_range, args, lambda v: min(v, default=0.0))
 
 
 def minverse(matrix: Any) -> Any:
@@ -827,7 +827,7 @@ def minverse(matrix: Any) -> Any:
         # ScMatInv of a singular matrix is IllegalArgument (Err:502), not
         # #NUM!. This helper reports that as #VALUE!. A scalar is 1×1, so
         # MINVERSE(5) is [[0.2]] rather than #VALUE!.
-        return np.linalg.inv(_as_matrix(np.asarray(matrix, dtype=float))).tolist()
+        return np.linalg.inv(as_2d(matrix, dtype=float)).tolist()
     except (ValueError, TypeError, OverflowError, np.linalg.LinAlgError):
         return "#VALUE!"
 
@@ -844,27 +844,32 @@ def mirr(values: Any, finance_rate: Any, reinvest_rate: Any) -> float:
 
 def mmult(array1: Any, array2: Any) -> Any:
     try:
-        left = _as_matrix(np.asarray(array1, dtype=float))
-        right = _as_matrix(np.asarray(array2, dtype=float))
+        left = as_2d(array1, dtype=float)
+        right = as_2d(array2, dtype=float)
         return np.matmul(left, right).tolist()
     except (ValueError, TypeError, OverflowError):
         return "#VALUE!"
 
 
-@propagate_errors
-def mode(*args: Any) -> Any:
-    # ScModalValue (interpr3.cxx) takes one or more arguments and keeps
-    # numbers only, so mode(1, 2, 2) works and text is not a candidate.
-    # A Calc bool is a numeric cell, so True and 1 are the same value and
-    # must stay merged.
+def _mode_counts(args: tuple[Any, ...]) -> tuple[Counter[float], int] | str:
+    # ScModalValue / ScModalValue_MS (interpr3.cxx) keep numbers only (bool is
+    # numeric in Calc) and push NoValue (#VALUE!) for empty or no repeat.
     arr = extract_numeric_array(*args, ignore_bool=False, propagate_nan=False)
-    # ScModalValue (interpr3.cxx) pushes NoValue (#VALUE!) for empty or no repeat.
     if not arr.size:
         return "#VALUE!"
     counts = Counter(arr.tolist())
     best = max(counts.values())
     if best < 2:
         return "#VALUE!"
+    return counts, best
+
+
+@propagate_errors
+def mode(*args: Any) -> Any:
+    res = _mode_counts(args)
+    if isinstance(res, str):
+        return res
+    counts, best = res
     # Tie-break is the lowest value, the first run after ScModalValue sorts.
     # mode([2, 2, 1, 1]) was 2 when Counter's first key won.
     return float(min(value for value, count in counts.items() if count == best))
@@ -897,10 +902,10 @@ def mround(number: Any, multiple: Any) -> float:
 def mtrans(matrix: Any) -> Any:
     try:
         raw = np.asarray(matrix)
-        # A scalar stays a scalar. _as_matrix would turn it into 1×1.
+        # A scalar stays a scalar. as_2d would turn it into 1×1.
         if raw.ndim == 0:
             return raw.tolist()
-        return _as_matrix(raw).T.tolist()
+        return as_2d(raw, dtype=None).T.tolist()
     except (ValueError, TypeError, OverflowError):
         return "#VALUE!"
 
@@ -939,36 +944,66 @@ def multinomial(*args: Any) -> float:
 
 @propagate_errors
 def munit(dimension: Any) -> Any:
-    # ScEMat (interpr5.cxx): GetUInt32 truncates, then dimension 0 is
-    # IllegalArgument, so np.eye(0) must not return []. Above 1024 the identity
-    # is more than a million Python floats; Calc pushes MatrixSize when the
-    # square is not allocatable instead of building it.
+    # ScEMat (interpr5.cxx): GetUInt32 truncates, then dimension 0 is IllegalArgument,
+    # so np.eye(0) must not return []. Calc pushes MatrixSize only when the square is not
+    # allocatable; this helper caps at MAX_GENERATED_CELLS to bound worker memory and returns "#VALUE!".
     try:
         size = int(dimension)
     except (ValueError, TypeError, OverflowError):
         return "#VALUE!"
-    if size < 1 or size > 1024:
+    if size < 1 or size * size > MAX_GENERATED_CELLS:
         return "#VALUE!"
-    # np.eye of a size in 1..1024 does not raise
+    # np.eye of a size up to sqrt(MAX_GENERATED_CELLS) (1024) does not raise.
     return np.eye(size).tolist()
 
 
-mode_sngl = mode
+@propagate_errors
+def mode_sngl(*args: Any) -> Any:
+    # ScModalValue_MS(bSingle) (interpr3.cxx) sorts tied modes by their first
+    # position in the input and returns the earliest tied value, unlike legacy
+    # ScModalValue which returns the lowest tied value.
+    res = _mode_counts(args)
+    if isinstance(res, str):
+        return res
+    counts, best = res
+    return float(next(value for value, count in counts.items() if count == best))
 
 
-def mask(range_arr: Any, criterion: Any) -> np.ndarray | float | str:
-    """Boolean array matching ``range_arr``'s shape where each cell satisfies Calc's ``criterion``."""
+def _criterion_check(criterion: Any) -> float | str | None:
+    # A range criterion in scalar context has no implicit intersection in the venv, so #VALUE! as Calc gives when none applies.
     err = criterion_error([criterion])
+    if err is not None:
+        return err
+    if np.ndim(cell_value(criterion)) > 0:
+        return VALUE_NAN
+    return None
+
+
+# Do not @propagate_errors: criteria compare error values by their text (see is_blank_input).
+def mask(range_arr: Any, criterion: Any) -> np.ndarray | float | str:
+    """Boolean array matching ``range_arr``'s shape where each cell satisfies Calc's ``criterion``.
+
+    Criteria are always matched in wildcard mode because the venv has no document.
+    """
+    err = _criterion_check(criterion)
     if err is not None:
         return err
     arr = np.asarray(range_arr, dtype=object)
-    flat_mask = multi_criteria_mask([(arr, criterion)])
-    return flat_mask.reshape(arr.shape) if flat_mask is not None else np.zeros(arr.shape, dtype=bool)
+    # One pair, so no shape mismatch and never None.
+    return cast("np.ndarray", multi_criteria_mask([(arr, criterion)])).reshape(arr.shape)
 
 
+# Do not @propagate_errors: criteria compare error values by their text (see is_blank_input).
 def matches(value: Any, criterion: Any) -> bool | float | str:
-    """True when ``value`` satisfies Calc's ``criterion`` (e.g. ``'>10'``, ``'<>'``, ``'ab*'``)."""
-    err = criterion_error([criterion])
+    """True when ``value`` satisfies Calc's ``criterion`` (e.g. ``'>10'``, ``'<>'``, ``'ab*'``).
+
+    Scalar-only (use ``calc.mask`` for ranges or lists). Criteria are always matched in
+    wildcard mode because the venv has no document.
+    """
+    err = _criterion_check(criterion)
     if err is not None:
         return err
-    return match_criteria(cell_value(value), criterion)
+    scalar = cell_value(value)
+    if np.ndim(scalar) > 0:
+        return VALUE_NAN
+    return match_criteria(scalar, criterion)

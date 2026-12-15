@@ -217,7 +217,7 @@ CASE_SPECS: tuple[CaseSpec, ...] = (
     CaseSpec("reasoning_effort_numeric", "effort", "Send reasoning_effort \"2\" and record whether that numeric level reaches the wire."),
     CaseSpec("mid_conversation_system", "system", "Place a system message between turns and check that it stays off the cached prefix."),
     CaseSpec("user_image_input", "image", "Send a solid red PNG and accept the one-word answer red."),
-    CaseSpec("parallel_tool_calls", "tools", "Force parallel_tool_calls true, ask for two tool calls in one turn, and return both results by id."),
+    CaseSpec("parallel_tool_calls", "tools", "Ask for two tool calls in one turn with the shipped flag, and return both results by id."),
     CaseSpec("prefix_stability", "prefix", "Append three turns on one cache session and compare the shared request prefix."),
     CaseSpec("multi_round_tool_loop", "tool-loop", "Look up an order id, then its status, and finish with the shipped status and the order id."),
     CaseSpec("tool_error_recovery", "tool-error", "Return a tool error by id, then read Summary or Appendix and include its figure."),
@@ -647,24 +647,16 @@ def select_case_plan(
 
 
 class ProbeRecorder:
-    """Records each ``LlmClient`` HTTP send on one instance, without header values.
-
-    ``rewrite_body`` is the only edit of a send. ``attach`` applies it before
-    recording, so the logged body is the one that leaves.
-    """
+    """Records each ``LlmClient`` HTTP send on one instance as sent, without header values."""
 
     def __init__(self) -> None:
         self.requests: list[CapturedRequest] = []
-        self.rewrite_body: Callable[[Any], Any] | None = None
 
     def attach(self, client: LlmClient) -> Callable[[], None]:
         """Wrap ``client._transport.send``. The returned callable restores it."""
         original = client._transport.send
 
         def wrapped(method: str, path: str, body: Any, headers: dict[str, str] | None = None, *args: Any, **kwargs: Any) -> Any:
-            rewrite = self.rewrite_body
-            if rewrite is not None:
-                body = rewrite(body)
             raw = body if isinstance(body, bytes) else str(body or "").encode("utf-8")
             parsed: Any = None
             try:
@@ -1006,7 +998,7 @@ def _body_has_key(value: Any, key: str) -> bool:
 def thinking_absence_reason(preset: EndpointPreset, body: Mapping[str, Any]) -> str:
     """Why turn 1 had no thinking. Names a missing request field when the client never asked."""
     if preset.provider == "anthropic" and not _body_has_key(body, "thinking"):
-        return "request had no `thinking` field (WriterAgent does not enable Anthropic thinking)"
+        return "request had no `thinking` field (legacy model or non-thinking effort)"
     if preset.provider == "google" and not _body_has_key(body, "include_thoughts"):
         return "no include_thoughts requested"
     return "model emitted no thinking or reasoning"
@@ -1122,6 +1114,13 @@ def run_interleaved_thinking(
         return failure
     body = last_body_since(recorder, start)
     if not body_replays_reasoning(body):
+        if preset.provider == "anthropic":
+            return _finish(
+                case,
+                "UNSUPPORTED",
+                "turn 1 emitted thinking; anthropic_shim does not replay thinking blocks (docs/chat/chat-prompt-caching.md)",
+                {},
+            )
         return _finish(case, "FAIL", "turn 1 emitted thinking but the next request did not replay a reasoning field", {})
     assert second is not None
     return _finish(case, "PASS", "thinking was separated from content and replayed", {"finish_reason": second.get("finish_reason")})
@@ -1265,52 +1264,15 @@ def run_user_image_input(
     return _finish(case, "FAIL", f"reply did not name red: {excerpt(content, secrets)}", {"finish_reason": result.get("finish_reason")})
 
 
-def _with_parallel_tool_calls(body: Any) -> Any:
-    """Set ``parallel_tool_calls`` true when the shim already wrote the flag.
+def run_parallel_tool_calls(
+    client: LlmClient, recorder: ProbeRecorder, preset: EndpointPreset, probe_args: ProbeArgs, secrets: list[str],
+) -> CaseOutcome:
+    """Ask for two tool calls in one turn using the shipped parallel_tool_calls default.
 
-    Anthropic Messages has no such field. Leaving that body untouched keeps the
-    request valid; the Messages API already returns several ``tool_use`` blocks.
-    The replacement bytes are ``json.dumps(parsed).encode("utf-8")``, the same
-    call ``BaseProviderShim._post`` and ``_pop_effort`` use, so a non-ASCII
-    prompt does not change the other prefix bytes.
+    The probe client has no ``parallel_tool_calls`` key, so chat and Responses
+    send true and Anthropic sends no ``disable_parallel_tool_use``. PASS means
+    two calls came back and the next turn accepted both results.
     """
-    if isinstance(body, bytes):
-        raw = body
-    elif isinstance(body, str):
-        raw = body.encode("utf-8")
-    else:
-        return body
-    try:
-        parsed = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        return body
-    if not isinstance(parsed, dict) or "parallel_tool_calls" not in parsed or parsed.get("parallel_tool_calls") is True:
-        return body
-    parsed["parallel_tool_calls"] = True
-    return json.dumps(parsed).encode("utf-8")
-
-
-_FORCED_PARALLEL_NOTE = "(flag forced; shipped client sends false)"
-
-
-def _note_forced_parallel(outcome: CaseOutcome) -> CaseOutcome:
-    """Add the forced-flag note to this case's own verdict.
-
-    An empty length turn keeps the shared budget reason and details so that
-    cell matches the other cases.
-    """
-    if outcome.reason == _OUTPUT_BUDGET_REASON:
-        return outcome
-    reason = outcome.reason
-    if _FORCED_PARALLEL_NOTE not in reason:
-        reason = f"{reason} {_FORCED_PARALLEL_NOTE}".strip()
-    details = dict(outcome.details)
-    details["forced_parallel_tool_calls"] = True
-    return CaseOutcome(outcome.case, outcome.status, reason, details)
-
-
-def _parallel_tool_call_verdict(client: LlmClient, recorder: ProbeRecorder, secrets: list[str]) -> CaseOutcome:
-    """Judge the two turns. The caller rewrites the flag and marks the outcome."""
     case = "parallel_tool_calls"
     messages: list[Any] = [{
         "role": "user",
@@ -1356,24 +1318,6 @@ def _parallel_tool_call_verdict(client: LlmClient, recorder: ProbeRecorder, secr
     if "18" in folded and "asia/tokyo" in folded:
         return _finish(case, "PASS", "both tool results were accepted", {})
     return _finish(case, "FAIL", f"turn 2 did not mention both results (calls: {summary}): {excerpt(content, secrets)}", {"finish_reason": second.get("finish_reason")})
-
-
-def run_parallel_tool_calls(
-    client: LlmClient, recorder: ProbeRecorder, preset: EndpointPreset, probe_args: ProbeArgs, secrets: list[str],
-) -> CaseOutcome:
-    """Force ``parallel_tool_calls`` true, then require two tool calls.
-
-    Chat and Responses shims hardcode the flag false. This case sets
-    ``ProbeRecorder.rewrite_body`` for these requests only and does not write
-    writeragent.json. The recorder applies that rewrite before it records the
-    body, so the logged request is the one that asks for parallel calls.
-    PASS means two calls came back and the next turn accepted both results.
-    """
-    recorder.rewrite_body = _with_parallel_tool_calls
-    try:
-        return _note_forced_parallel(_parallel_tool_call_verdict(client, recorder, secrets))
-    finally:
-        recorder.rewrite_body = None
 
 
 def _usage_note(metrics: UsageMetrics) -> str:

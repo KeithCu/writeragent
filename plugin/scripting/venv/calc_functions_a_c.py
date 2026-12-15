@@ -21,14 +21,19 @@ from .calc_functions_i_m import mode
 from .calc_functions_util import (
     DIV0_NAN,
     ILLEGAL_ARGUMENT_NAN,
+    ILLEGAL_PARAMETER_NAN,
+    MAX_GENERATED_CELLS,
     OMITTED,
     VALUE_NAN,
     approx_floor,
     argument_error,
-    as_2d_object,
+    as_2d,
     as_nonzero,
+    base_to_dec,
     collect_a_values,
+    convert_base,
     coupon_schedule,
+    criteria_pairs,
     criteria_reduce,
     criterion_error,
     extract_numeric_array,
@@ -36,12 +41,14 @@ from .calc_functions_util import (
     first_error,
     from_complex,
     is_calc_error,
+    is_range_blank,
     match_criteria,
     multi_criteria_mask,
     propagate_errors,
     py_str,
     round_half_up,
     scipy_stats,
+    shaped_grid,
     variance,
     whole_number,
     yearfrac,
@@ -71,6 +78,9 @@ __all__ = [
     "bessely",
     "betadist",
     "betainv",
+    "bin2dec",
+    "bin2hex",
+    "bin2oct",
     "binom_inv",
     "binomdist",
     "bitand",
@@ -532,20 +542,11 @@ def averageif(r: Any, crit: Any, ar: Any | None = None) -> float | str:
     return float("nan") if res is None else res
 
 
-def _criteria_pairs(args: tuple[Any, ...]) -> list[tuple[Any, Any]] | None:
-    """Criteria pairs for AVERAGEIFS and COUNTIFS. None means #VALUE!.
-
-    Odd or empty args are None. SUMIFS uses a different empty/odd contract.
-    """
-    if len(args) % 2 != 0 or not args:
-        return None
-    return [(args[i], args[i + 1]) for i in range(0, len(args), 2)]
-
-
 def averageifs(ar: Any, *args: Any) -> float | str:
     # Criteria ranges must match the average range in shape, not just in cell
-    # count. A 2x3 range and a 3x2 range both ravel to 6 and must not be averaged. Calc returns #VALUE!. No pairs must not average the whole range.
-    pairs = _criteria_pairs(args)
+    # count. A 2x3 range and a 3x2 range both ravel to 6 and must not be averaged.
+    # No pairs must not average the whole range. None from criteria_pairs is #VALUE!; see its docstring.
+    pairs = criteria_pairs(args)
     if pairs is None:
         return "#VALUE!"
     res = criteria_reduce(ar, pairs, _mean)
@@ -649,6 +650,21 @@ def betainv(*args: Any) -> float:
     if p < 0.0 or p > 1.0 or alpha <= 0.0 or beta <= 0.0 or A >= B:
         return float("nan")
     return float(stats.beta.ppf(p, alpha, beta) * (B - A) + A)
+
+
+@propagate_errors
+def bin2dec(number: Any) -> float:
+    return base_to_dec(number, 2)
+
+
+@propagate_errors
+def bin2hex(number: Any, places: Any = OMITTED) -> str | float:
+    return convert_base(number, 2, 16, places)
+
+
+@propagate_errors
+def bin2oct(number: Any, places: Any = OMITTED) -> str | float:
+    return convert_base(number, 2, 8, places)
 
 
 @propagate_errors
@@ -899,9 +915,9 @@ def countif(r: Any, crit: Any) -> float | str:
 
 def countifs(*args: Any) -> float | str:
     # Every criteria range must be the same shape. A 2x3 and a 3x2 both have
-    # 6 cells; comparing raveled lengths counted them. Calc returns #VALUE!.
-    # No pairs must not sum an empty mask and return 0.
-    pairs = _criteria_pairs(args)
+    # 6 cells; comparing raveled lengths counted them.
+    # No pairs must not sum an empty mask and return 0. None from criteria_pairs is #VALUE!; see its docstring.
+    pairs = criteria_pairs(args)
     if pairs is None:
         return "#VALUE!"
     err = criterion_error(c for _r, c in pairs)
@@ -1046,6 +1062,9 @@ def cumprinc(rate: Any, nper: Any, pv: Any, start_period: Any, end_period: Any, 
     return _cum_payment("ppmt", rate, nper, pv, start_period, end_period, type_val)
 
 
+# Excel 2010 names: interpr4.cxx dispatches ocBinomInv/ocCritBinom, ocChiInv_MS/ocChiInv,
+# and ocConfidence_MS/ocConfidence to the same handlers; ocChiDist_MS is ScChiDist(false)
+# (Excel path), which chidist already takes.
 binom_inv = critbinom
 chisq_dist_rt = chidist
 chisq_inv_rt = chiinv
@@ -1053,21 +1072,29 @@ confidence_norm = confidence
 
 
 def _choose_axis(array: Any, indices: tuple[Any, ...], axis: int) -> list[list[Any]] | float | str:
-    # ScChooseCols / ScChooseRows (interpr1.cxx): 1-based or negative indices; 0 or out-of-bounds is #VALUE!.
+    # ScChooseColsOrRows (interpr1.cxx): reads indices first to last; 1-based or negative indices (scalar or array);
+    # error index propagates, text/0/out-of-bounds is Err:504.
     if not indices:
-        return VALUE_NAN
-    for idx in reversed(indices):
-        err = argument_error(idx)
-        if err is not None:
-            return err
-    grid = as_2d_object(array)
+        return ILLEGAL_PARAMETER_NAN
+    grid = shaped_grid(array)
+    if not isinstance(grid, np.ndarray):
+        return grid
     size = grid.shape[axis]
     picked: list[int] = []
     for raw in indices:
-        n = whole_number(raw)
-        if n == 0 or abs(n) > size:
+        err = argument_error(raw)
+        if err is not None:
+            return err
+        flat = as_2d(raw).ravel(order="F")
+        if (len(picked) + flat.size) * grid.shape[1 - axis] > MAX_GENERATED_CELLS:
             return VALUE_NAN
-        picked.append(n - 1 if n > 0 else size + n)
+        for cell in flat:
+            if isinstance(cell, str) or is_range_blank(cell):
+                return ILLEGAL_PARAMETER_NAN
+            n = whole_number(cell)
+            if n == 0 or abs(n) > size:
+                return ILLEGAL_PARAMETER_NAN
+            picked.append(n - 1 if n > 0 else size + n)
     return (grid[:, picked] if axis == 1 else grid[picked, :]).tolist()
 
 

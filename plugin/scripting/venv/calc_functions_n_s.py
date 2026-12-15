@@ -21,29 +21,35 @@ import numpy as np
 
 from .calc_functions_util import (
     ILLEGAL_ARGUMENT_NAN,
+    MAX_GENERATED_CELLS,
     NA_NAN,
     OMITTED,
     VALUE_NAN,
     approx_floor,
     as_nonzero,
+    base_to_dec,
     build_holiday_set,
     calc_function,
     cell_text,
     clean_paired_arrays,
     collect_a_values,
+    convert_base,
+    criteria_pairs,
     criteria_reduce,
     extract_numeric_array,
     finite_or_nan,
     first_error,
     is_calc_error,
     is_number,
+    map_scalar_args,
     npf_annuity,
+    parse_number_text,
     parse_weekend,
     propagate_errors,
     py_str,
-    round_sig,
     scipy_stats,
     serial_to_date,
+    string_position,
     variance,
     whole_number,
     wildcard_to_regex,
@@ -68,6 +74,9 @@ __all__ = [
     "npv",
     "numbers",
     "numbervalue",
+    "oct2bin",
+    "oct2dec",
+    "oct2hex",
     "odd",
     "oddfprice",
     "oddfyield",
@@ -277,22 +286,28 @@ def npv(rate: Any, *args: Any) -> float | str:
     return res
 
 
-# Whole-string decimal that rtl_math_stringToDouble accepts. Python float()
-# also accepts "inf", "nan", and "1_000", which ScNumberValue rejects.
-_NUMBER_TEXT = re.compile(r"^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$")
-
-
 @propagate_errors
 def numbers(*args: Any) -> np.ndarray:
-    """Flat 1-D float array of the numeric cells in ``args``, dropping blanks, text and booleans."""
-    return extract_numeric_array(*args, ignore_bool=True, propagate_nan=False)
+    """Flat 1-D float array of numeric and boolean cells in ``args``, dropping blanks, text, and plain NaNs.
+
+    A blank in a numeric range of 100 or more cells arrives as NaN (see ``first_coded_error`` and
+    ``py-data-shapes.md`` Ingress), so plain NaNs are dropped too.
+    Matches Calc ``ScInterpreter::IterateParameters`` (interpr6.cxx): booleans count as 1/0.
+    Known gap: empty results passed to ``np.mean`` / ``np.std`` / ``np.var`` (or ``np.std`` on
+    one number) produce NaN (``#NUM!``) instead of Calc's ``#DIV/0!``, and an error token inside
+    a range raises ``TypeError`` (``#VALUE!``) in ``np.*``.
+    """
+    if len(args) == 1:
+        # Speed on large numeric ranges: skip per-cell Python loop when CalcRange/ndarray is already float-dtype.
+        arr = np.asarray(args[0])
+        if np.issubdtype(arr.dtype, np.floating):
+            return arr[~np.isnan(arr)]
+    return extract_numeric_array(*args, ignore_bool=False, propagate_nan=False)
 
 
 @propagate_errors
 @calc_function
 def numbervalue(text: Any, dec_sep: Any = ".", grp_sep: Any = ",") -> float:
-    # When the group separator equals the decimal separator, do not strip it.
-    # numbervalue("1,5", ",") is 1.5, not 15.
     s = py_str(text)
     dec = py_str(dec_sep)
     grp = py_str(grp_sep)
@@ -301,30 +316,23 @@ def numbervalue(text: Any, dec_sep: Any = ".", grp_sep: Any = ",") -> float:
         return float("nan")
     if not s:
         return VALUE_NAN
-    if grp != dec:
-        # A decimal mark inside the group separator is IllegalArgument.
-        if dec in grp:
-            return float("nan")
-        # Group marks are removed from the integer part only. Stripping
-        # them from the fraction would turn "1.2,3" into 1.23.
-        split_at = s.find(dec)
-        head, tail = (s, "") if split_at < 0 else (s[:split_at], s[split_at:])
-        for ch in grp:
-            head = head.replace(ch, "")
-        s = head + tail
-    if dec != ".":
-        s = s.replace(dec, ".", 1)
-    # Spaces, tabs, and line breaks are removed, then each trailing '%'
-    # divides by 100. float("5%") and float("1 000") must not be NaN.
-    s = "".join(ch for ch in s if ch not in " \t\r\n")
-    percent = 0
-    while s.endswith("%"):
-        s = s[:-1]
-        percent += 1
-    if _NUMBER_TEXT.fullmatch(s) is None:
-        return float("nan")
-    value = float(s) * (10.0 ** (-2 * percent))
-    return finite_or_nan(value)
+    parsed = parse_number_text(s, dec, grp)
+    return float("nan") if parsed is None else parsed
+
+
+@propagate_errors
+def oct2bin(number: Any, places: Any = OMITTED) -> str | float:
+    return convert_base(number, 8, 2, places)
+
+
+@propagate_errors
+def oct2dec(number: Any) -> float:
+    return base_to_dec(number, 8)
+
+
+@propagate_errors
+def oct2hex(number: Any, places: Any = OMITTED) -> str | float:
+    return convert_base(number, 8, 16, places)
 
 
 @propagate_errors
@@ -609,12 +617,9 @@ def quartile(r: Any, q: Any) -> float | str:
     return float(np.percentile(arr, pct)) if len(arr) else float("nan")
 
 
-@propagate_errors
-def quotient(numerator: Any, denominator: Any) -> float:
-    # AnalysisAddIn::getQuotient (scaddins/source/analysis/analysis.cxx):
-    # truncates num / denom toward zero with approxFloor/approxCeil; zero denominator is Err:502.
-    num = float(numerator)
-    den = float(denominator)
+def _quotient_scalar(numerator: Any, denominator: Any) -> float:
+    num = 0.0 if numerator is None else float(numerator)
+    den = 0.0 if denominator is None else float(denominator)
     if den == 0.0 or not math.isfinite(num) or not math.isfinite(den):
         return ILLEGAL_ARGUMENT_NAN
     q = num / den
@@ -623,6 +628,13 @@ def quotient(numerator: Any, denominator: Any) -> float:
     if (num < 0) != (den < 0):
         return float(-approx_floor(-q))
     return float(approx_floor(q))
+
+
+@propagate_errors
+def quotient(numerator: Any, denominator: Any) -> float | np.ndarray:
+    # AnalysisAddIn::getQuotient (scaddins/source/analysis/analysis.cxx):
+    # truncates num / denom toward zero with approxFloor/approxCeil; zero denominator is Err:502.
+    return map_scalar_args(_quotient_scalar, numerator, denominator)
 
 
 @propagate_errors
@@ -728,15 +740,10 @@ def rept(text: Any, n: Any) -> str | float:
 
 
 @propagate_errors
-def rsq(data_y: Any, data_x: Any) -> float:
-    # Pearson's r, squared. Same pairs and short-sample NaN as pearson.
-    return pearson(data_y, data_x) ** 2
-
-
-@propagate_errors
 def right(text: Any, n: Any = 1) -> str | float:
-    # ScInterpreter::ScRight (interpr1.cxx): negative count is Err:502, zero returns "".
-    count = whole_number(n)
+    # ScInterpreter::ScRight (interpr1.cxx): GetStringPositionArgument uses approxFloor;
+    # negative count is Err:502, zero returns "".
+    count = string_position(n)
     if count < 0:
         return ILLEGAL_ARGUMENT_NAN
     s = cell_text(text)
@@ -746,17 +753,24 @@ def right(text: Any, n: Any = 1) -> str | float:
 
 
 @propagate_errors
+def rsq(data_y: Any, data_x: Any) -> float:
+    # Pearson's r, squared. Same pairs and short-sample NaN as pearson.
+    return pearson(data_y, data_x) ** 2
+
+
+@propagate_errors
 def search(find_text: Any, within_text: Any, start_num: Any = 1) -> float:
-    # ScInterpreter::ScSearch (interpr1.cxx): case-insensitive wildcard search;
-    # start_num < 1 is Err:502, start_num > len(within) or miss is #VALUE!.
-    start = whole_number(start_num)
+    # ScInterpreter::ScSearch (interpr1.cxx): case-insensitive search; start_num < 1 is Err:502,
+    # empty pattern or start_num > len(within) or miss is #VALUE!. Calc picks wildcard, regex, or
+    # plain from the document setting (DetectSearchType); the venv has no document, so wildcard mode is assumed.
+    start = string_position(start_num)
     if start < 1:
         return ILLEGAL_ARGUMENT_NAN
     s = cell_text(within_text)
     pattern = cell_text(find_text)
-    if start > len(s):
+    if not pattern or start > len(s):
         return VALUE_NAN
-    m = re.search(wildcard_to_regex(pattern), s[start - 1 :], flags=re.IGNORECASE)
+    m = wildcard_to_regex(pattern).search(s[start - 1 :])
     return VALUE_NAN if m is None else float(start + m.start())
 
 
@@ -1041,28 +1055,28 @@ def steyx(data_y: Any, data_x: Any) -> float:
 
 
 @propagate_errors
-def substitute(text: Any, old_text: Any, new_text: Any = "", instance: Any = OMITTED) -> str | float:
+def substitute(text: Any, old_text: Any, new_text: Any, instance: Any = OMITTED) -> str | float:
     # ScInterpreter::ScSubstitute (interpr1.cxx): empty old_text is a no-op; instance < 1 is Err:502.
     s = cell_text(text)
     old_s = cell_text(old_text)
     new_s = cell_text(new_text)
+    occ: int | None = None
     if instance is not OMITTED:
-        occ = whole_number(instance)
+        occ = string_position(instance)
         if occ < 1:
             return ILLEGAL_ARGUMENT_NAN
-        if not old_s:
-            return s
-        pos = -1
-        start = 0
-        for _idx in range(occ):
-            pos = s.find(old_s, start)
-            if pos < 0:
-                return s
-            start = pos + len(old_s)
-        return s[:pos] + new_s + s[pos + len(old_s) :]
     if not old_s:
         return s
-    return s.replace(old_s, new_s)
+    if occ is None:
+        return s.replace(old_s, new_s)
+    pos = -1
+    start = 0
+    for _idx in range(occ):
+        pos = s.find(old_s, start)
+        if pos < 0:
+            return s
+        start = pos + len(old_s)
+    return s[:pos] + new_s + s[pos + len(old_s) :]
 
 
 def _cell_number(val: Any) -> float | None:
@@ -1143,14 +1157,16 @@ def sumif(r: Any, crit: Any, sr: Any | None = None) -> float | str:
 def sumifs(sr: Any, *args: Any) -> float | str:
     # Criteria ranges must match the sum range in shape. A shorter range, or a
     # 2x3 next to a 3x2, must not truncate or line up after ravel; that is NaN
-    # here, same as an odd argument count. No pairs still sums nothing.
-    if len(args) % 2 != 0:
-        return float("nan")
+    # here, same as an odd argument count (ScSumIfs rejects odd arity before
+    # inspecting the sum range, so a text sum range with odd args still returns
+    # NaN). No pairs still sums nothing.
     if not args:
         return 0.0
+    pairs = criteria_pairs(args)
+    if pairs is None:
+        return float("nan")
     if isinstance(sr, str):
         return 0.0
-    pairs = [(args[i], args[i + 1]) for i in range(0, len(args), 2)]
     res = criteria_reduce(sr, pairs, sum)
     return float("nan") if res is None else res
 
@@ -1198,6 +1214,8 @@ def sumsq(*args: Any) -> float | str:
     return finite_or_nan(float(total))
 
 
+# Excel 2010 names: interpr4.cxx dispatches each _MS/_INC/_EQ opcode and its
+# legacy opcode to the same handler (ScNormInv, ScSNormInv, ScPercentrank, ScQuartile, ScRank).
 norm_inv = norminv
 norm_s_inv = normsinv
 percentrank_inc = percentrank
@@ -1205,52 +1223,70 @@ quartile_inc = quartile
 rank_eq = rank
 
 
-_MAX_GEN_ARRAY_CELLS = 1_000_000
-
-
 @propagate_errors
 def randarray(rows: Any = 1, cols: Any = 1, lo: Any = 0.0, hi: Any = 1.0, whole: Any = False) -> list[list[float]] | float:
     # ScRandArray (interpr1.cxx): whole=True rounds bounds away from zero; lo > hi or rows/cols <= 0 is Err:502.
     r = whole_number(rows)
     c = whole_number(cols)
-    mn = float(lo)
-    mx = float(hi)
+    mn = 0.0 if lo is None else float(lo)
+    mx = 0.0 if hi is None else float(hi)
     is_int = as_nonzero(whole)
     if is_int:
         mn = math.copysign(math.ceil(abs(mn)), mn)
         mx = math.copysign(math.ceil(abs(mx)), mx)
     if r <= 0 or c <= 0 or not math.isfinite(mn) or not math.isfinite(mx) or mn > mx:
         return ILLEGAL_ARGUMENT_NAN
-    if r * c > _MAX_GEN_ARRAY_CELLS:
+    if r * c > MAX_GENERATED_CELLS:
         return VALUE_NAN
     rng = np.random.default_rng()
     if is_int:
-        return rng.integers(int(mn), int(mx) + 1, size=(r, c)).astype(float).tolist()
+        return np.minimum(np.floor(rng.uniform(mn, mx + 1, size=(r, c))), mx).tolist()
     return rng.uniform(mn, mx, size=(r, c)).tolist()
 
 
 @propagate_errors
 def sequence(rows: Any, cols: Any = 1, start: Any = 1.0, step: Any = 1.0) -> list[list[float]] | float:
-    # ScSequence (interpr1.cxx): rows/cols <= 0 is Err:502; fills row-major with start + i * step.
+    # ScMatSequence (interpr5.cxx): rows/cols <= 0 is Err:502; cumsum matches Calc's repeated addition.
     r = whole_number(rows)
     c = whole_number(cols)
-    s = float(start)
-    st = float(step)
+    s = 0.0 if start is None else float(start)
+    st = 0.0 if step is None else float(step)
     if r <= 0 or c <= 0 or not math.isfinite(s) or not math.isfinite(st):
         return ILLEGAL_ARGUMENT_NAN
-    if r * c > _MAX_GEN_ARRAY_CELLS:
+    if r * c > MAX_GENERATED_CELLS:
         return VALUE_NAN
-    vals = s + np.arange(r * c, dtype=float) * st
+    vals = np.cumsum(np.r_[s, np.full(r * c - 1, st, dtype=float)])
     return vals.reshape(r, c).tolist()
 
 
 @propagate_errors
 def roundsig(value: Any, digits: Any) -> float:
-    # ScInterpreter::ScRoundSignificant (interpr2.cxx): floors digits, rejects digits < 1 with Err:502.
-    sig = approx_floor(float(digits))
-    x = float(value)
+    """Round to ``digits`` significant digits, matching LibreOffice ``ROUNDSIG``."""
+    # ScInterpreter::ScRoundSignificant (interpr2.cxx): converts both arguments (GetDouble)
+    # before checking approxFloor(digits) < 1 (Err:502), so text value raises #VALUE! first.
+    d = 0.0 if digits is None else float(digits)
+    x = 0.0 if value is None else float(value)
+    if d == math.inf:
+        return 0.0 if x == 0.0 else float("nan")
+    # approx_floor raises OverflowError on +-inf; Calc's approxFloor(-inf) < 1 is Err:502.
+    sig = -1 if d == -math.inf else approx_floor(d)
     if sig < 1:
         return ILLEGAL_ARGUMENT_NAN
     if x == 0.0:
         return 0.0
-    return round_sig(x, sig)
+    if not math.isfinite(x):
+        return float("nan")
+    # Port ScInterpreter::RoundSignificant (interpr2.cxx:1057-1074) and rtl_math_round.
+    temp = math.floor(math.log10(abs(x))) + 1 - sig
+    try:
+        if temp < 0:
+            scale = 10.0 ** (-temp)
+            f_in = x * scale
+            res = math.copysign(approx_floor(abs(f_in) + 0.5), f_in) / scale
+        else:
+            scale = 10.0**temp
+            f_in = x / scale
+            res = math.copysign(approx_floor(abs(f_in) + 0.5), f_in) * scale
+    except OverflowError:
+        return float("nan")
+    return finite_or_nan(res)

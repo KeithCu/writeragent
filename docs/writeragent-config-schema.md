@@ -21,7 +21,7 @@ Top-level keys from the config dataclass (Settings dialog, chat, images).
 
 | Key | Type | Default | Range | Description |
 | --- | --- | --- | --- | --- |
-| `endpoint` | `string` | `"http://localhost:11434"` |  | Normalized URL (scheme and host lowercased; path case preserved). |
+| `endpoint` | `string` | `"http://localhost:11434"` |  |  |
 | `text_model` | `string` | `""` |  |  |
 | `temperature` | `float` | `-1.0` |  |  |
 | `additional_instructions` | `string` | `""` |  |  |
@@ -43,7 +43,7 @@ Top-level keys from the config dataclass (Settings dialog, chat, images).
 | `edit_selection_system_prompt` | `string` | `""` |  |  |
 | `calc_prompt_max_tokens` | `int` | `4096` |  |  |
 | `is_openrouter` | `boolean` | `false` |  |  |
-| `parallel_tool_calls` | `boolean` | `false` |  |  |
+| `parallel_tool_calls` | `boolean` | `true` |  |  |
 | `openrouter_chat_extra` | `dict` | `{}` |  |  |
 | `text_analytics_sentiment_model` | `string` | `"cardiffnlp/twitter-xlm-roberta-base-sentiment"` |  |  |
 
@@ -109,7 +109,7 @@ Top-level keys from the config dataclass (Settings dialog, chat, images).
 | `web_research_cache_embedding_percent` | `int` | `75` | `0`–`100` | Internal. Minimum cosine similarity (0-100) for an embedding cache hit. JSON only (internal); default 75. |
 | `web_research_cache_min_overlap` | `int` | `8` | `0`–`50` | Internal. Minimum shared stem count for a fuzzy cache hit (0 disables). JSON only (internal); default 8. |
 | `deep_research_breadth` | `int` | `4` | `1`–`10` | Internal. Sub-queries per depth level when Deep Research sidebar mode is used (internal). |
-| `deep_research_concurrency` | `int` | `2` | `1`–`5` | Internal. Parallel sub-query workers in Deep Research sidebar mode (internal). |
+| `deep_research_concurrency` | `int` | `2` | `1`–`5` | Internal. Most web research sub-agents run at once: Deep Research sub-queries, and web research delegations from one chat reply (always 1 for chat on a local endpoint) (internal). |
 | `deep_research_max_sub_queries` | `int` | `14` | `1`–`40` | Internal. Global cap on shallow sub-agent runs per deep research session (internal). |
 | `deep_research_max_rounds` | `int` | `3` | `1`–`6` | Internal. Adaptive research rounds (internal). |
 | `deep_research_quality_threshold` | `int` | `7` | `1`–`10` | Internal. Stop when LLM coverage score reaches this value (1-10, internal). |

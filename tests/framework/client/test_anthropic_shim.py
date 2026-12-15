@@ -18,6 +18,12 @@ def test_anthropic_shim_tool_parsing():
     assert _parse_tool_input("[\"not an object\"]") is None
 
 class _DummyClientBase:
+    config: dict[str, Any] = {}
+
+    def __init__(self, config: dict[str, Any] | None = None) -> None:
+        if config is not None:
+            self.config = config
+
     def endpoint(self) -> str:
         return "http://test"
 
@@ -447,6 +453,51 @@ def test_anthropic_tool_choice():
     assert data2["tool_choice"] == {"type": "none"}
 
 
+def test_parallel_tool_calls_off_sets_disable_parallel_tool_use():
+    tools = [{"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}}]
+    messages = [{"role": "user", "content": "hi"}]
+
+    shim_false = AnthropicShim(_DummyClientBase(config={"parallel_tool_calls": False}))
+
+    # Thinking model (claude-sonnet-5-5, default effort) sends disable_parallel_tool_use inside auto tool_choice
+    _m, _p, body_thinking, _h = shim_false.build_chat_request(
+        messages, 100, None, tools, False, "claude-sonnet-5-5", None, tool_choice=None
+    )
+    data_thinking = json.loads(body_thinking)
+    assert data_thinking["tool_choice"] == {"type": "auto", "disable_parallel_tool_use": True}
+    assert "thinking" in data_thinking
+
+    # tool_choice="none" wins over disable_parallel_tool_use
+    _m, _p, body_none, _h = shim_false.build_chat_request(
+        messages, 100, None, tools, False, "claude-sonnet-5-5", None, tool_choice="none"
+    )
+    data_none = json.loads(body_none)
+    assert data_none["tool_choice"] == {"type": "none"}
+
+    # tools=None sends no tool_choice
+    _m, _p, body_no_tools, _h = shim_false.build_chat_request(
+        messages, 100, None, None, False, "claude-sonnet-5-5", None, tool_choice=None
+    )
+    data_no_tools = json.loads(body_no_tools)
+    assert "tool_choice" not in data_no_tools
+
+    # Legacy model (no thinking) also sends disable_parallel_tool_use
+    _m, _p, body_legacy, _h = shim_false.build_chat_request(
+        messages, 100, None, tools, False, "claude-haiku-4-5", None, tool_choice=None
+    )
+    data_legacy = json.loads(body_legacy)
+    assert "thinking" not in data_legacy
+    assert data_legacy["tool_choice"] == {"type": "auto", "disable_parallel_tool_use": True}
+
+    # parallel_tool_calls=True sends no tool_choice
+    shim_true = AnthropicShim(_DummyClientBase(config={"parallel_tool_calls": True}))
+    _m, _p, body_true, _h = shim_true.build_chat_request(
+        messages, 100, None, tools, False, "claude-sonnet-5-5", None, tool_choice=None
+    )
+    data_true = json.loads(body_true)
+    assert "tool_choice" not in data_true
+
+
 def test_anthropic_single_tool_round_cache_breakpoint():
     snap = snapshot_text("Document text")
     data = _build_chat([
@@ -550,3 +601,29 @@ def test_anthropic_diagnostics_previous_message_id_passthrough():
         messages, 100, None, None, False, "claude-3-5-sonnet", None, cache_session_id=None
     )
     assert json.loads(body2)["diagnostics"] == {"previous_message_id": None}
+
+
+def test_default_effort_requests_adaptive_thinking_except_legacy_models():
+    shim = AnthropicShim(_DummyClientBase())
+    messages = [{"role": "user", "content": "hi"}]
+    cases = [
+        ("claude-opus-4-7", None, 0.5, {"type": "adaptive", "display": "summarized"}, None, None),
+        ("claude-sonnet-5-5", "", 0.5, {"type": "adaptive", "display": "summarized"}, None, None),
+        ("claude-opus-4-7", "high", 0.5, {"type": "adaptive", "display": "summarized"}, None, {"effort": "high"}),
+        ("claude-sonnet-5-5", "low", None, {"type": "adaptive", "display": "summarized"}, None, {"effort": "low"}),
+        ("claude-opus-4-5-20251101", None, 0.5, None, 0.5, None),
+        ("claude-sonnet-4-0", None, 0.5, None, 0.5, None),
+        ("claude-opus-4-5-20251101", "high", 0.5, None, 0.5, {"effort": "high"}),
+        ("claude-haiku-4-5", "", 0.5, None, 0.5, None),
+        ("claude-opus-4-7", "minimal", None, None, None, {"effort": "low"}),
+        ("claude-opus-4-7", "none", 0.5, None, 0.5, None),
+    ]
+    for model, effort, temperature, expected_thinking, expected_temp, expected_output_config in cases:
+        chat_extra = {"reasoning": {"effort": effort}} if effort is not None else None
+        _method, _path, body, _headers = shim.build_chat_request(
+            messages, 100, temperature, None, False, model, None, chat_extra
+        )
+        data = json.loads(body)
+        assert data.get("thinking") == expected_thinking, (model, effort, data)
+        assert data.get("temperature") == expected_temp, (model, effort, data)
+        assert data.get("output_config") == expected_output_config, (model, effort, data)

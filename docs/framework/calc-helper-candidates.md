@@ -11,6 +11,8 @@ Research notes, 2026-12-14. No code was changed for this document.
 3. **Several inline emitters in `translate.py` give wrong answers today**, for example `QUOTIENT(-7;2)` and `RIGHT(text;0)` (section 5). Routing those through helpers fixes them.
 4. **About 25 more names are not worth doing** because they need the document, the network or cell metadata (`INDIRECT`, `CELL`, `WEBSERVICE`, …), or because Python already does the job better (`LAMBDA`, `LET`, `FORECAST.ETS.*` parity).
 
+5. **A December 2026 search found little new to add** (section 3.10). LibreOffice 26.2 and 26.8 added no worksheet functions. Excel's trim references (`A1:.E10`) are the one item worth doing now, because the importer accepts them today with a wrong range; Excel's new `HAS` / `HASANY` / `HASALL` are a **Later**, and `FLATTEN` and `IMPORTCSV` are a **Skip**.
+
 The ranked shortlist is in [section 6](#6-ranked-shortlist).
 
 ## Table of contents
@@ -86,7 +88,8 @@ A one-line tip in the `=PY()` docs ("use `calc.numbers(r)` before `np.*` when a 
 
 | Helper | Maps to | Effort | Verdict |
 |--------|---------|:------:|---------|
-| `binom_inv`, `chisq_dist_rt`, `chisq_inv_rt`, `confidence_norm`, `erf_precise`, `erfc_precise`, `f_dist_rt`, `f_inv_rt`, `forecast_linear`, `gammaln_precise`, `mode_sngl`, `norm_inv`, `norm_s_inv`, `percentrank_inc`, `quartile_inc`, `rank_eq`, `t_inv_2t`, `z_test` | Pure aliases of `critbinom`, `chidist`, `chiinv`, `confidence`, `erf` (one argument), `erfc`, `fdist`, `finv`, `forecast`, `gammaln`, `mode`, `norminv`, `normsinv`, `percentrank`, `quartile`, `rank`, `tinv`, `ztest` | S (one line each) | **Next** |
+| `binom_inv`, `chisq_dist_rt`, `chisq_inv_rt`, `confidence_norm`, `erf_precise`, `erfc_precise`, `f_dist_rt`, `f_inv_rt`, `forecast_linear`, `gammaln_precise`, `norm_inv`, `norm_s_inv`, `percentrank_inc`, `quartile_inc`, `rank_eq`, `t_inv_2t`, `z_test` | Pure aliases of `critbinom`, `chidist`, `chiinv`, `confidence`, `erf` (one argument), `erfc`, `fdist`, `finv`, `forecast`, `gammaln`, `norminv`, `normsinv`, `percentrank`, `quartile`, `rank`, `tinv`, `ztest` | S (one line each) | **Next** |
+| `mode_sngl` | Like `mode`, but breaks ties by first occurrence in the input (`ScModalValue_MS(true)`) instead of lowest value | S | **Next** |
 | `percentile_inc`, `stdev_s`, `stdev_p`, `var_s`, `var_p`, `covariance_p`, `covariance_s` | Would alias the plain aggregates, which stay out (3.1); `np.percentile`, `np.std(ddof=…)`, `np.var(ddof=…)` and `np.cov(…, ddof=…)` cover them | — | **Skip** |
 | `norm_dist`, `norm_s_dist`, `lognorm_dist`, `expon_dist`, `gamma_dist`, `weibull_dist`, `poisson_dist`, `binom_dist`, `negbinom_dist`, `hypgeom_dist` | Existing helper plus a required `cumulative` flag (today's `negbinomdist` and `hypgeomdist` helpers take no cumulative argument) | S | **Do** |
 | `beta_dist`, `beta_inv`, `gamma_inv`, `lognorm_inv` | `BETA.DIST` puts `cumulative` fourth, before the bounds, unlike `BETADIST`; the rest are aliases | S | **Do** |
@@ -157,7 +160,7 @@ These match the "15 not started" rows in the [import inventory](../calc/spreadsh
 | `arraytotext(a, fmt=0)`, `valuetotext(v, fmt=0)` | Text form of an array or value | S | **Later** |
 | `rot13(text)` | Add-in `ROT13` (the inventory lists it as N/A) | S | **Later** |
 | `bahttext(n)` | Thai baht in words | M | **Later** |
-| `findb`, `leftb`, `lenb`, `midb`, `replaceb`, `rightb`, `searchb` | Byte-counting variants for double-width text | M (needs the DBCS width rule) | **Later** |
+| `findb`, `leftb`, `lenb`, `midb`, `replaceb`, `rightb`, `searchb` | Byte-counting variants for double-width text. None exist today, and the importer reports `UNSUPPORTED_FUNCTION` for them, so those cells stay native Calc formulas. Calc's "byte" is not a UTF-8 byte: `ByteLen` in `sc/source/core/tool/interpr1.cxx` counts 2 for a character in a CJK or full-width Unicode block and 1 for anything else, adds a Japanese-locale rule for `\` and `€`, and turns half of a split double-width character into a space; 26.2.3 also fixed emoji and other non-BMP characters (tdf#171165). Mostly used in old Japanese, Chinese and Korean sheets, and Excel counts bytes only when a double-byte language is set for editing. Wait for a failing importer cell or a user report, per the parity rule | M (block table, locale rule, split-character rule) | **Later** |
 | `opt_barrier`, `opt_touch`, `opt_prob_hit`, `opt_prob_inmoney` | Pricing add-in option formulas | M | **Later** |
 
 ### 3.8 Excel 365 functions LibreOffice does not have
@@ -181,6 +184,23 @@ These are the helpers that make hand-written `=PY()` code shorter. Several alrea
 | `align(a, b)` | Drop rows where either paired range is blank or text | Backlog item in [py-data-shapes § Deferred upgrades](../calc/py-data-shapes.md#deferred-upgrades). `clean_paired_arrays` exists | S | **Do** |
 | `col_letter(n)`, `col_index("AB")` | Column number ↔ letters | Small but asked-for in scripts that build addresses; `address` covers full references only | S | **Later** |
 | `err("DIV0")` or constants such as `calc.DIV0` | Return a chosen Calc error | Already possible by returning the string `"#DIV/0!"` ([py-data-shapes § Egress](../calc/py-data-shapes.md#egress-python--calc)); only a readability gain | S | **Later** |
+
+### 3.10 Found in a December 2026 web search
+
+A second pass over what LibreOffice and Excel shipped or previewed in 2025 and 2026, checked against `master` and the open step PRs (#4656–#4662).
+
+- **LibreOffice 25.8** added 14 functions ([what's new](https://whatsnew.libreoffice.org/25.8/)). `TEXTBEFORE`, `TEXTAFTER` and `TEXTSPLIT` are already helpers on `master`; the other 11 (`CHOOSECOLS` … `WRAPROWS`) are in #4659.
+- **LibreOffice 26.2 and 26.8** added no new worksheet functions that I could find ([26.2](https://whatsnew.libreoffice.org/26.2/), [26.8](https://www.omgubuntu.co.uk/2026/08/libreoffice-268-released)). 26.8's Shuffle is a menu command, not a function. The Calc section of the full 26.2 release notes (read 15 December 2026) confirms no new functions; its one function change is a 26.2.3 fix that makes the byte functions such as `FINDB` and `LEFTB` handle characters outside the Basic Multilingual Plane, like emoji (tdf#171165).
+- **Excel** added trim references, the list-in-a-cell functions and file import:
+
+| Item | What it is | Effort | Verdict |
+|------|------------|:------:|---------|
+| Trim references `A1:.E10`, `A1.:E10`, `A1.:.E10`, `A:.A` | Excel's shorthand for `TRIMRANGE(range, 2, 2)`, `(…, 1, 1)` and `(…, 3, 3)` ([TRIMRANGE](https://support.microsoft.com/en-us/Excel/trimrange-function)). Not a helper. The importer's tokenizer has no case for `.:` / `:.`, and today `translate_formula("=AVERAGE(A1:.A10)", "B1")` reports success with the data range `'A1:'.A10` (a sheet named `A1:`), while `A1.:.A10` passes through as the range text `A1.:.A10`. The translator should either refuse these or, once `calc.trimrange` (#4659) lands, pass the plain range and emit `calc.trimrange(data, r, c)` | S–M (tokenizer and one emitter) | **Do**: the translator call above is the failing case that `plugin/scripting/AGENTS.md` asks for; confirm the converted cell in Calc with `uno-probe.sh` |
+| `has(array, value)`, `hasany(array, values)`, `hasall(array, values)` | Whole-item membership tests for Excel's new lists in a cell ([announcement, 24 September 2026](https://techcommunity.microsoft.com/blog/excelblog/excel-now-supports-multiple-values-in-a-single-cell/4549756), [syntax](https://www.xelplus.com/excel-lists-in-cells/)) | S (`in` and sets over a flattened range) | **Later**: Insiders preview only, and Python's `in` / `set` already do it in scripts. Worth adding once it ships and an imported file uses it |
+| `flatten(array, pad_value, levels)` | Spreads lists held in cells into the grid | — | **Skip**: Calc has no list or array inside a cell, so there is nothing to flatten; `tocol` (#4659) covers flattening a range |
+| `importcsv(path, …)`, `importtext(path, …)` | Read a CSV or text file, local path or URL, as a spilled array ([IMPORTCSV](https://support.microsoft.com/en-us/excel/importcsv-function)) | — | **Skip**: a script can already call `pandas.read_csv` on a local path (pandas file I/O is library-level and not gated by `scripting.python_allow_files`, per [the sandbox notes](../enabling_numpy_in_libreoffice.md)), and a URL is network access. A helper would add nothing |
+
+- **Python in Excel and pandas / polars.** Nothing new that maps to a `calc.*` helper. `data.to_pandas()` already covers the DataFrame door ([py-data-shapes](../calc/py-data-shapes.md)). A `to_polars()` would be a `CalcRange` method and a new dependency, not a helper, so it is out of scope here.
 
 ## 4. Not worth doing
 
@@ -231,8 +251,9 @@ Ordered by value per hour, with shared work grouped so each step is one pull req
 | 7 | Financial: `ppmt`, `rate`, `sln`, `syd`, `pduration`, `rri` | 6 | S | Already in the import doc's Open list; `npf_result` covers the first two |
 | 8 | Dotted names with new behaviour (`*_dist` with `cumulative`, left-tail `t` / `chisq` / `f`, `*_exc`, `rank_avg`, `mode_mult`, `confidence_t`, tests) | ~25 | S–M | Finishes the Excel 2010 set |
 | 9 | Lambda-style helpers and the date add-in functions | 13 | S | Cheap; lower demand |
+| 10 | Importer support for Excel trim references (`A1:.E10` and friends) through `calc.trimrange` | 0 new helpers | S–M | Newer `.xlsx` files use them, and today the translator accepts them with a wrong range (3.10) |
 
-Steps 1–5 add about 47 helpers and take the total past 300. Steps 6–9 add about 55 more. The plain aggregates and their aliases stay out, as decided (3.1). Everything marked **Later** or **Skip** can wait for a user report.
+Steps 1–7 have open pull requests (#4656–#4662, 15 December 2026). Steps 1–5 add about 47 helpers and take the total past 300. Steps 6–9 add about 55 more. The plain aggregates and their aliases stay out, as decided (3.1). Everything marked **Later** or **Skip** can wait for a user report.
 
 ## 7. Notes for whoever builds these
 
