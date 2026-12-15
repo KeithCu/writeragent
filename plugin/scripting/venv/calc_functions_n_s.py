@@ -290,9 +290,11 @@ def numbers(*args: Any) -> np.ndarray | float | str:
     one number) produce NaN (``#NUM!``) instead of Calc's ``#DIV/0!``, and an error token inside
     a range raises ``TypeError`` (``#VALUE!``) in ``np.*``.
     """
-    if len(args) == 1 and isinstance(args[0], np.ndarray) and np.issubdtype(args[0].dtype, np.floating):
-        arr = args[0]
-        return arr[~np.isnan(arr)].ravel()
+    if len(args) == 1:
+        # Speed on large numeric ranges: skip per-cell Python loop when CalcRange/ndarray is already float-dtype.
+        arr = np.asarray(args[0])
+        if np.issubdtype(arr.dtype, np.floating):
+            return arr[~np.isnan(arr)]
     return extract_numeric_array(*args, ignore_bool=False, propagate_nan=False)
 
 
@@ -1133,14 +1135,16 @@ def sumif(r: Any, crit: Any, sr: Any | None = None) -> float | str:
 def sumifs(sr: Any, *args: Any) -> float | str:
     # Criteria ranges must match the sum range in shape. A shorter range, or a
     # 2x3 next to a 3x2, must not truncate or line up after ravel; that is NaN
-    # here, same as an odd argument count. No pairs still sums nothing.
+    # here, same as an odd argument count (ScSumIfs rejects odd arity before
+    # inspecting the sum range, so a text sum range with odd args still returns
+    # NaN). No pairs still sums nothing.
     if not args:
-        return 0.0
-    if isinstance(sr, str):
         return 0.0
     pairs = criteria_pairs(args)
     if pairs is None:
         return float("nan")
+    if isinstance(sr, str):
+        return 0.0
     res = criteria_reduce(sr, pairs, sum)
     return float("nan") if res is None else res
 
