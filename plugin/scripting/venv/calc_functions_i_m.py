@@ -952,6 +952,7 @@ def mode_sngl(*args: Any) -> Any:
 
 
 def _criterion_check(criterion: Any) -> float | str | None:
+    # A range criterion in scalar context has no implicit intersection in the venv, so #VALUE! as Calc gives when none applies.
     err = criterion_error([criterion])
     if err is not None:
         return err

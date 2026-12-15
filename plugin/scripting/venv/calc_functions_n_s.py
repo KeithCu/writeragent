@@ -51,7 +51,6 @@ from .calc_functions_util import (
     parse_weekend,
     propagate_errors,
     py_str,
-    round_sig,
     scipy_stats,
     serial_to_date,
     string_position,
@@ -1382,14 +1381,25 @@ def roundsig(value: Any, digits: Any) -> float:
     x = 0.0 if value is None else float(value)
     if d == math.inf:
         return 0.0 if x == 0.0 else float("nan")
+    # approx_floor raises OverflowError on +-inf; Calc's approxFloor(-inf) < 1 is Err:502.
     sig = -1 if d == -math.inf else approx_floor(d)
     if sig < 1:
         return ILLEGAL_ARGUMENT_NAN
-    # RoundSignificant (interpr2.cxx:1059-1075): both pow(10, -fTemp) and the scaled value
-    # fX * pow(10, -fTemp) can overflow to inf, giving #NUM!.
-    if x != 0.0 and math.isfinite(x):
-        scale = sig - 1 - math.floor(math.log10(abs(x)))
-        if scale > 308 or (scale > 0 and abs(x) > sys.float_info.max / 10.0**scale):
-            return float("nan")
-    # Cap at 17 significant digits (all a double holds) for speed; the > 308 guard already bounds Decimal precision.
-    return finite_or_nan(round_sig(x, min(sig, 17)))
+    if x == 0.0:
+        return 0.0
+    if not math.isfinite(x):
+        return float("nan")
+    # Port ScInterpreter::RoundSignificant (interpr2.cxx:1057-1074) and rtl_math_round.
+    temp = math.floor(math.log10(abs(x))) + 1 - sig
+    try:
+        if temp < 0:
+            scale = 10.0 ** (-temp)
+            f_in = x * scale
+            res = math.copysign(approx_floor(abs(f_in) + 0.5), f_in) / scale
+        else:
+            scale = 10.0**temp
+            f_in = x / scale
+            res = math.copysign(approx_floor(abs(f_in) + 0.5), f_in) * scale
+    except OverflowError:
+        return float("nan")
+    return finite_or_nan(res)
