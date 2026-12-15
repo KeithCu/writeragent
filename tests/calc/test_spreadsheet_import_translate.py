@@ -1134,6 +1134,7 @@ def test_translate_emitters_match_calc_edge_cells():
     assert exec_result(translate_formula("=SUMPRODUCT(QUOTIENT(A1:A3;2))", "B1"), [5.0, 7.0, None]) == 5.0
     assert exec_result(translate_formula("=AVERAGE(TRUE;3)", "A1"), []) == 2.0
     assert exec_result(translate_formula('=ISNUMBER(SEARCH("x";A1))', "B1"), "abc") is False
+    # Known gap until SEARCH broadcasts over ranges; a visible #VALUE! beats the old silent 'CalcRange(...)' text.
     with pytest.raises(TypeError):
         exec_result(translate_formula('=SUMPRODUCT(--ISNUMBER(SEARCH("a";A1:A3)))', "B1"), ["xyz", "qqq", "zzz"])
 
@@ -1197,3 +1198,16 @@ def test_translate_analysis_addin_prefix_stripped():
     bad = translate_formula(f"={prefix}NOSUCHFN(1)", "A1")
     assert not bad.ok
     assert bad.reason == "UNSUPPORTED_FUNCTION"
+
+
+def test_translate_analysis_addin_double_variants_stay_native():
+    prefix = "COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GET"
+    for name, args in [("LCM", "4;6"), ("ISEVEN", "3")]:
+        res = translate_formula(f"={prefix}{name}({args})", "A1")
+        assert not res.ok, f"{prefix}{name} should stay native"
+        assert res.reason == "UNSUPPORTED_FUNCTION"
+
+    plain_lcm = translate_formula("=LCM(4;6)", "A1")
+    assert plain_lcm.ok
+    prefixed_edate = translate_formula(f"={prefix}EDATE(43831;2)", "A1")
+    assert prefixed_edate.ok

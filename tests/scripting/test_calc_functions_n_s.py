@@ -750,6 +750,7 @@ def test_search():
     assert nan_error_code(calc.search("z", "abc")) == 519
     assert nan_error_code(calc.search("", "abc")) == 519
     assert nan_error_code(calc.search("a", "abc", 0)) == 502
+    assert nan_error_code(calc.search("a", "abc", -1)) == 502
     with pytest.raises(TypeError):
         calc.search("a", CalcRange([["xyz"], ["qqq"], ["zzz"]]))
 
@@ -813,6 +814,8 @@ def test_roundsig():
         (1e-300, 20),
         (1.5, float("inf")),
         (1.7976931348623157e308, 3),
+        (1e300, 320),
+        (5.0, 309),
     ):
         res = calc.roundsig(val, digits)
         assert math.isnan(res) and nan_error_code(res) == 0
