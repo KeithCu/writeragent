@@ -1869,9 +1869,10 @@ def test_maxifs_minifs():
     assert calc.maxifs(vals, cats, "B", flags, ">1") == 40.0
     assert calc.minifs(vals, cats, "B") == 25.0
     assert calc.minifs(vals, cats, "A", flags, "<2") == 10.0
-    # All-negative matches must not fall back to 0.0; booleans count as 1/0 (ignore_bool=False)
+    # All-negative matches must not fall back to 0.0
     assert calc.maxifs([-5, -3, -9], ["x"] * 3, "x") == -3.0
     assert calc.minifs([-5, -3, -9], ["x"] * 3, "x") == -9.0
+    # TRUE is a numeric cell in Calc (hasNumeric), so it counts as 1
     assert calc.maxifs([True, 0.5], ["x", "x"], "x") == 1.0
     # No matching numeric cells returns 0.0 (ScMaxIfs_MS / ScMinIfs_MS)
     assert calc.maxifs(vals, cats, "Z") == 0.0
@@ -1883,3 +1884,4 @@ def test_maxifs_minifs():
     assert calc.maxifs([1, 2]) == "#VALUE!"
     # Errors propagate
     assert calc.maxifs([10.0, "#DIV/0!"], ["A", "A"], "A") == "#DIV/0!"
+    assert calc.maxifs([1.0], [1.0], CalcRange([["#N/A"]])) == "#N/A"

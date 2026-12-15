@@ -1074,9 +1074,9 @@ def extract_numeric_array(
 def criteria_pairs(args: tuple[Any, ...]) -> list[tuple[Any, Any]] | None:
     """Criteria pairs for AVERAGEIFS, COUNTIFS, MAXIFS, and MINIFS. None means #VALUE!.
 
-    Odd or empty args are None: Calc's *IFS functions push Err:511 (ParameterExpected,
-    ScMaxIfs_MS etc. in interpr1.cxx), which .xlsx export writes as #VALUE!; callers
-    return "#VALUE!". SUMIFS uses a different empty/odd contract.
+    Calc shows Err:511 for odd arity and Err:502 for a shape mismatch
+    (IterateParametersIfs, interpr1.cxx); this family returns Excel's "#VALUE!" for both.
+    SUMIFS uses a different empty/odd contract.
     """
     if len(args) % 2 != 0 or not args:
         return None
