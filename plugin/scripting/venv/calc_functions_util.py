@@ -942,8 +942,8 @@ def npf_period_payment(kind: str, rate: Any, per: Any, nper: Any, pv_val: Any, f
     """Shared validation and numpy-financial dispatch for IPMT and PPMT (ScIpmt / ScPpmt, interpr2.cxx)."""
     r = float(rate)
     # Excel truncates the period; Calc (ScIpmt/ScPpmt, interpr2.cxx) compares raw fPer without
-    # truncating. We follow Excel to match existing IPMT behaviour and because numpy-financial
-    # takes an integer period.
+    # truncating. numpy-financial accepts a fractional period but gives a different payment,
+    # so truncate first to match Excel and the pinned IPMT behaviour.
     p = int(float(per))
     n = float(nper)
     pv_f = float(pv_val)
