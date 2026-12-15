@@ -293,7 +293,11 @@ def plot_image_payload(fig: Any, formats: tuple[str, ...] | None = None) -> dict
 def _pil_image_to_payload(img: Any) -> dict[str, Any]:
     """Convert a PIL Image to an image payload dict."""
     buf = io.BytesIO()
-    img.save(buf, format="PNG")
+    # Collabora's =PY() add-in refuses PNGs with an iCCP chunk; passing
+    # icc_profile=None overrides img.info["icc_profile"] without mutating img.
+    # LibreOffice's own PNG reader ignores iCCP, so dropping it changes
+    # nothing on the desktop either.
+    img.save(buf, format="PNG", icc_profile=None)
     return pack_image_envelope(buf.getvalue(), "png")
 
 

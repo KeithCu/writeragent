@@ -42,8 +42,9 @@ COMPUTE_MAX_PAYLOAD_BYTES = 33 * 1024 * 1024
 VALID_LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "WARN", "ERROR", "CRITICAL"})
 LOOPBACK_HOSTS = frozenset({"", "127.0.0.1", "::1", "localhost"})
 # matplotlib savefig writes these itself. gif and bmp are not accepted.
-# svg is allowed only when an admin lists it: Collabora's add-in refuses SVG
-# (engine/scaddins/source/pythoncompute/anyjson.cxx isAcceptedFormat).
+# svg is left out of the default list because Collabora's add-in refuses it;
+# webp is in the default list but never first, because the add-in refuses it
+# too (engine/scaddins/source/pythoncompute/anyjson.cxx isAcceptedFormat).
 _IMAGE_FORMATS = frozenset({"png", "jpeg", "webp", "svg"})
 
 
@@ -203,8 +204,8 @@ class ComputeSettings:
     ocr_max_tasks: int = 100
     max_code_chars: int = 262144
     ocr_allow_paths: tuple[str, ...] = ()
-    # First entry is the format of a matplotlib plot. SVG is not the default:
-    # Collabora's add-in refuses it. Listing "svg" sends it.
+    # First entry is the format of a matplotlib plot; see _IMAGE_FORMATS above
+    # for which formats Collabora's add-in accepts.
     image_formats: tuple[str, ...] = ("png", "jpeg", "webp")
     log_level: str = "INFO"
 

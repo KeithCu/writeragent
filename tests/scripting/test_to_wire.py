@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import datetime
 import decimal
+import io
 import math
+import struct
 from typing import Any
 
 import pytest
@@ -493,3 +495,61 @@ def test_numeric_looking_bytes_stay_bytes_at_any_list_size() -> None:
     wire_grid = to_wire(grid)
     assert not is_split_grid(wire_grid)
     assert host_unpack_data(wire_grid) == grid
+
+
+_ADDIN_ALLOWED_PNG_CHUNKS = frozenset({
+    b"IHDR",
+    b"PLTE",
+    b"tRNS",
+    b"pHYs",
+    b"tEXt",
+    b"IDAT",
+    b"IEND",
+})
+
+
+def _png_chunk_types(data: bytes) -> set[bytes]:
+    assert data.startswith(b"\x89PNG\r\n\x1a\n")
+    pos = 8
+    chunks: set[bytes] = set()
+    while pos < len(data):
+        length = struct.unpack(">I", data[pos : pos + 4])[0]
+        chunks.add(data[pos + 4 : pos + 8])
+        pos += 12 + length
+    return chunks
+
+
+def test_pil_image_payload_strips_icc_profile() -> None:
+    """PIL images sent as PNG drop any ICC profile without mutating the caller's image."""
+    Image = pytest.importorskip("PIL.Image")
+    ImageCms = pytest.importorskip("PIL.ImageCms")
+
+    profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    img = Image.new("RGB", (4, 4), (10, 20, 30))
+    img.info["icc_profile"] = profile
+
+    # Confirm Pillow writes an iCCP chunk when icc_profile is not stripped.
+    raw = io.BytesIO()
+    img.save(raw, format="PNG")
+    assert b"iCCP" in _png_chunk_types(raw.getvalue())
+
+    payload = to_wire(img)
+    assert payload["format"] == "png"
+    assert _png_chunk_types(payload["data"]) <= _ADDIN_ALLOWED_PNG_CHUNKS
+    assert img.info.get("icc_profile") == profile
+
+
+def test_matplotlib_png_chunks_stay_in_addin_allowlist() -> None:
+    """Matplotlib PNG payloads emit only chunks accepted by Collabora's =PY() add-in."""
+    plt = pytest.importorskip("matplotlib.pyplot")
+    from plugin.scripting.venv.to_wire import plot_image_payload
+
+    fig, ax = plt.subplots()
+    try:
+        ax.plot([1, 2, 3])
+        payload = plot_image_payload(fig, formats=("png",))
+    finally:
+        plt.close(fig)
+
+    assert payload["format"] == "png"
+    assert _png_chunk_types(payload["data"]) <= _ADDIN_ALLOWED_PNG_CHUNKS

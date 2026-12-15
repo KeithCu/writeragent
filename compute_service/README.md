@@ -120,7 +120,7 @@ request shapes, why multipart exists, and the plan to retire peel.
     "stdout": ""
   }
   ```
-  *(If Matplotlib plots are generated, they are returned in `images: [{"format": "png", "data_b64": "..."}]` by default — the first entry of `images.formats` (`png`, `jpeg`, `webp`). SVG is not in that list because Collabora's add-in refuses it. [`json_egress.py`](json_egress.py) falls back to `png` only when a payload omits `format`.)*
+  *(If Matplotlib plots are generated, they are returned in `images: [{"format": "png", "data_b64": "..."}]` by default — the first entry of `images.formats` (`png`, `jpeg`, `webp`). Collabora's add-in refuses WebP as well as SVG, so neither should be first in the list. [`json_egress.py`](json_egress.py) falls back to `png` only when a payload omits `format`.)*
 
 - **Result shapes the kit shows**:
   - `result` is a scalar, a list, or a list of rows.
@@ -196,7 +196,7 @@ Status on 2026-11-24. Merged: Gerrit 8122 (AddIn) and 8123 (coolwsd). Everything
 | Session reset | not called | 21275: on Reset Python Session and document close |
 | Init script | not sent | 21287: `init_script` part while the document has a non-empty `PythonInitScript`, in every session mode |
 | 1×N and N×1 ranges | flat list; as the only argument, each cell arrives as its own 1×1 input ([several arguments](../docs/calc/py-data-shapes.md)) | 21281: always a list of rows, `[[1,2,3]]` is (1,3) and `[[1],[2],[3]]` is (3,1) |
-| Image-only result | the text `Image generated (plot insert not supported yet)` | 21132: plots drawn in the cell as PNG/JPEG/WebP; SVG is refused by the add-in. The cell value is empty |
+| Image-only result | the text `Image generated (plot insert not supported yet)` | 21132: plots drawn in the cell as PNG/JPEG; WebP and SVG are refused by the add-in. The cell value is empty |
 
 ### 3. Session Reset Endpoint (`POST /v1/session/reset?session_id={id}`)
 
@@ -386,7 +386,7 @@ Example JSON: [`python-compute.example.json`](python-compute.example.json). The 
 | `PYTHON_COMPUTE_OCR_MAX_TASKS` | Tasks before recycling OCR worker process | `100` |
 | `PYTHON_COMPUTE_MAX_CODE_CHARS` | Max `code` string length | `262144` |
 | `PYTHON_COMPUTE_OCR_ALLOW_PATHS` | `{os.pathsep}`-separated prefixes allowed for vision `file_path` (empty = deny) | `""` |
-| `PYTHON_COMPUTE_IMAGE_FORMATS` | Comma-separated matplotlib formats for a plot. The first entry is used. Allowed: `png`, `jpeg`, `webp`, `svg`. SVG is omitted by default because the add-in refuses it; list `svg` to send it. | `png,jpeg,webp` |
+| `PYTHON_COMPUTE_IMAGE_FORMATS` | Comma-separated matplotlib formats for a plot. The first entry is rendered; an `svg` first entry can come back as `png` (see the `images[]` paragraph above). Allowed: `png`, `jpeg`, `webp`, `svg`. Collabora's add-in accepts `png` and `jpeg` and refuses `webp` and `svg`, so put `webp` or `svg` first only for another client. | `png,jpeg,webp` |
 
 Key file permissions: readable only by the service user (e.g. mode `0400`). `./compute_service/start-docker.sh` runs the container as the invoking uid and gid, so a mode `600` file owned by that user is readable. The image user's uid does not have to match the host file.
 
