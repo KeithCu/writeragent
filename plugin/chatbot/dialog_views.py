@@ -1524,6 +1524,7 @@ class EndpointCombinedListener(BaseListener, XItemListener, XTextListener):
         key = self._api_key_override()
         if settings_catalog_is_warm(resolved, api_key_override=key):
             return  # the warm path above already painted this endpoint
+        self._applied_catalog = None
         self._apply_dropdowns(resolved, models=None)
 
     def itemStateChanged(self, rEvent: ItemEvent) -> None:

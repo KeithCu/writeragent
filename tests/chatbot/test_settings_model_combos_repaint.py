@@ -499,3 +499,172 @@ def test_endpoint_switch_round_trip_restores_api_key_and_grammar_model(tmp_path)
             listener.itemStateChanged(MagicMock(Selected=0))  # "Anthropic"
             assert ctrls["api_key"].text == "sk-ant-stored"
             assert ctrls["doc__grammar_proofreader_model"].text == "claude-grammar-a"
+
+
+def test_typed_endpoint_repaints_stored_combos_in_both_directions(tmp_path):
+    """Typing a cold endpoint URL repaints stored combos at once in both directions."""
+    from plugin.chatbot.dialog_views import EndpointCombinedListener
+    from plugin.framework.config import reset_config_for_tests, save
+    from plugin.framework.model_lru import lru_config_key
+
+    anthropic = "https://api.anthropic.com"
+    gemini = "https://generativelanguage.googleapis.com"
+    cfg_file = tmp_path / "writeragent.json"
+
+    with patch("plugin.framework.config.get_config_file_path", return_value=str(cfg_file)):
+        reset_config_for_tests()
+        save({
+            "endpoint": gemini,
+            "doc.grammar_proofreader_model": {
+                anthropic: "claude-grammar-a",
+                gemini: "gemini-grammar-b",
+            },
+            "api_keys_by_endpoint": {
+                anthropic: "sk-ant-stored",
+                gemini: "sk-gem-stored",
+            },
+            lru_config_key("model_lru", anthropic): ["claude-sonnet-4"],
+            lru_config_key("model_lru", gemini): ["gemini-2.5-pro"],
+        })
+        ctrls = {
+            "endpoint": FakeCombo(gemini),
+            "api_key": FakeCombo("sk-gem-stored"),
+            "text_model": FakeCombo("gemini-2.5-pro"),
+            "doc__grammar_proofreader_model": FakeCombo("gemini-grammar-b"),
+        }
+        listener = EndpointCombinedListener(MagicMock(), MagicMock(), ctrls["endpoint"])
+        with (
+            patch("plugin.chatbot.dialog_views.get_optional", side_effect=lambda d, n: ctrls.get(n)),
+            patch("plugin.chatbot.dialog_views.cached_image_models", return_value=[]),
+            patch("plugin.chatbot.dialog_views.settings_catalog_is_warm", return_value=False),
+            patch("plugin.chatbot.dialog_views.threading.Timer", return_value=MagicMock()),
+        ):
+            # Gemini -> Anthropic (typed)
+            ctrls["endpoint"].setText(anthropic)
+            listener.textChanged(MagicMock())
+            assert ctrls["api_key"].text == "sk-ant-stored"
+            assert ctrls["text_model"].text == "claude-sonnet-4"
+            assert ctrls["doc__grammar_proofreader_model"].text == "claude-grammar-a"
+
+            # Anthropic -> Gemini (typed back)
+            ctrls["endpoint"].setText(gemini)
+            listener.textChanged(MagicMock())
+            assert ctrls["api_key"].text == "sk-gem-stored"
+            assert ctrls["text_model"].text == "gemini-2.5-pro"
+            assert ctrls["doc__grammar_proofreader_model"].text == "gemini-grammar-b"
+        listener.close()
+
+
+def test_typed_endpoint_skips_partial_same_and_pending_key_read(tmp_path):
+    """Partial URLs, retyping the same URL, and pending key reads do not repaint over combos."""
+    from plugin.chatbot.dialog_views import EndpointCombinedListener
+    from plugin.framework.config import reset_config_for_tests, save
+
+    anthropic = "https://api.anthropic.com"
+    gemini = "https://generativelanguage.googleapis.com"
+    cfg_file = tmp_path / "writeragent.json"
+
+    with patch("plugin.framework.config.get_config_file_path", return_value=str(cfg_file)):
+        reset_config_for_tests()
+        save({
+            "endpoint": gemini,
+            "doc.grammar_proofreader_model": {
+                anthropic: "claude-grammar-a",
+                gemini: "gemini-grammar-b",
+            },
+            "api_keys_by_endpoint": {
+                anthropic: "sk-ant-stored",
+                gemini: "sk-gem-stored",
+            },
+        })
+        ctrls = {
+            "endpoint": FakeCombo(gemini),
+            "api_key": FakeCombo("sk-gem-stored"),
+            "text_model": FakeCombo("gemini-2.5-pro"),
+            "doc__grammar_proofreader_model": FakeCombo("gemini-grammar-b"),
+        }
+        listener = EndpointCombinedListener(MagicMock(), MagicMock(), ctrls["endpoint"])
+        with (
+            patch("plugin.chatbot.dialog_views.get_optional", side_effect=lambda d, n: ctrls.get(n)),
+            patch("plugin.chatbot.dialog_views.cached_image_models", return_value=[]),
+            patch("plugin.chatbot.dialog_views.settings_catalog_is_warm", return_value=False),
+            patch("plugin.chatbot.dialog_views.threading.Timer", return_value=MagicMock()),
+        ):
+            # Partial URL without "://" leaves current combos untouched.
+            ctrls["endpoint"].setText("https")
+            listener.textChanged(MagicMock())
+            assert ctrls["doc__grammar_proofreader_model"].text == "gemini-grammar-b"
+
+            # Same endpoint retyped preserves user's in-progress model edit.
+            ctrls["doc__grammar_proofreader_model"].setText("user-edited-grammar")
+            ctrls["endpoint"].setText(gemini)
+            listener.textChanged(MagicMock())
+            assert ctrls["doc__grammar_proofreader_model"].text == "user-edited-grammar"
+
+            # Pending key read prevents repainting a different typed endpoint.
+            listener._pending_key_ref = "secret-ref:pending"
+            ctrls["api_key"].setText("secret-ref:pending")
+            ctrls["endpoint"].setText(anthropic)
+            listener._paint_stored_dropdowns_for_typed_endpoint()
+            assert ctrls["doc__grammar_proofreader_model"].text == "user-edited-grammar"
+        listener.close()
+
+
+def test_typed_cold_endpoint_then_back_to_warm_endpoint_repaints_warm_catalog(tmp_path):
+    """Typing cold B after warm A, then typing back to warm A must repaint A's warm catalog."""
+    from plugin.chatbot.dialog_views import EndpointCombinedListener
+    from plugin.framework.config import reset_config_for_tests, save
+    from plugin.framework.model_lru import lru_config_key
+
+    anthropic = "https://api.anthropic.com"
+    gemini = "https://generativelanguage.googleapis.com"
+    cfg_file = tmp_path / "writeragent.json"
+
+    with patch("plugin.framework.config.get_config_file_path", return_value=str(cfg_file)):
+        reset_config_for_tests()
+        save({
+            "endpoint": gemini,
+            "doc.grammar_proofreader_model": {
+                anthropic: "claude-grammar-a",
+                gemini: "gemini-grammar-b",
+            },
+            "api_keys_by_endpoint": {
+                anthropic: "sk-ant-stored",
+                gemini: "sk-gem-stored",
+            },
+            lru_config_key("model_lru", anthropic): ["claude-sonnet-4"],
+            lru_config_key("model_lru", gemini): ["gemini-2.5-pro"],
+        })
+        ctrls = {
+            "endpoint": FakeCombo(gemini),
+            "api_key": FakeCombo("sk-gem-stored"),
+            "text_model": FakeCombo("gemini-2.5-pro"),
+            "doc__grammar_proofreader_model": FakeCombo("gemini-grammar-b"),
+        }
+        listener = EndpointCombinedListener(MagicMock(), MagicMock(), ctrls["endpoint"])
+
+        def _is_warm(ep, api_key_override=None):
+            return normalize_endpoint_url(ep) == normalize_endpoint_url(gemini)
+
+        with (
+            patch("plugin.chatbot.dialog_views.get_optional", side_effect=lambda d, n: ctrls.get(n)),
+            patch("plugin.chatbot.dialog_views.cached_image_models", return_value=[]),
+            patch("plugin.chatbot.dialog_views.settings_catalog_is_warm", side_effect=_is_warm),
+            patch("plugin.chatbot.dialog_views.cached_text_models", return_value=["gemini-2.5-pro", "gemini-2.5-flash"]),
+            patch("plugin.chatbot.dialog_views.threading.Timer", return_value=MagicMock()),
+        ):
+            # 1. Warm Gemini is applied.
+            listener._apply_warm_catalog(gemini, "sk-gem-stored")
+            assert "gemini-2.5-flash" in ctrls["text_model"].items
+
+            # 2. User types cold Anthropic -> stored Anthropic values appear at once.
+            ctrls["endpoint"].setText(anthropic)
+            listener.textChanged(MagicMock())
+            assert ctrls["doc__grammar_proofreader_model"].text == "claude-grammar-a"
+
+            # 3. Before Anthropic's fetch lands, user types back to warm Gemini -> warm catalog repaints.
+            ctrls["endpoint"].setText(gemini)
+            listener.textChanged(MagicMock())
+            assert ctrls["doc__grammar_proofreader_model"].text == "gemini-grammar-b"
+            assert "gemini-2.5-flash" in ctrls["text_model"].items
+        listener.close()
