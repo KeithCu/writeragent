@@ -1125,6 +1125,7 @@ def test_translate_section5_inline_emitter_fixes():
     assert exec_result(translate_formula("=AVERAGE(TRUE;3)", "A1"), []) == 2.0
 
 
+
 def test_translate_maxifs_minifs():
     res_max = translate_formula('=MAXIFS(A1:A4; B1:B4; "B"; C1:C4; ">1")', "D1")
     assert res_max.ok
@@ -1133,3 +1134,11 @@ def test_translate_maxifs_minifs():
     res_min = translate_formula('=MINIFS(A1:A4; B1:B4; "B")', "D1")
     assert res_min.ok
     assert exec_result(res_min, [[10, 25, 5, 40], ["A", "B", "A", "B"]]) == 25.0
+def test_translate_excel2010_dotted_aliases():
+    assert exec_result(translate_formula("=ERF.PRECISE(1)", "A1"), []) == pytest.approx(math.erf(1.0))
+    assert exec_result(translate_formula("=NORM.INV(0.5; 10; 2)", "A1"), []) == pytest.approx(10.0)
+    assert exec_result(translate_formula("=MODE.SNGL(A1:A4)", "B1"), [1.0, 2.0, 2.0, 3.0]) == 2.0
+    assert exec_result(translate_formula("=RANK.EQ(20; A1:A3)", "B1"), [10.0, 20.0, 30.0]) == 2.0
+    assert exec_result(translate_formula("=QUARTILE.INC(A1:A4; 2)", "B1"), [1.0, 2.0, 3.0, 4.0]) == pytest.approx(2.5)
+    res_t = translate_formula("=T.INV.2T(0.05; 10)", "A1")
+    assert res_t.ok and res_t.code == "calc.t_inv_2t(0.05, 10)"

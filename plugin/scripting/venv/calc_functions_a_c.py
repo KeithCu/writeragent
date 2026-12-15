@@ -70,6 +70,7 @@ __all__ = [
     "bessely",
     "betadist",
     "betainv",
+    "binom_inv",
     "binomdist",
     "bitand",
     "bitlshift",
@@ -79,6 +80,8 @@ __all__ = [
     "char",
     "chidist",
     "chiinv",
+    "chisq_dist_rt",
+    "chisq_inv_rt",
     "choose",
     "clean",
     "code",
@@ -86,6 +89,7 @@ __all__ = [
     "combina",
     "complex",
     "confidence",
+    "confidence_norm",
     "cot",
     "coth",
     "countif",
@@ -1027,3 +1031,12 @@ def cumipmt(rate: Any, nper: Any, pv: Any, start_period: Any, end_period: Any, t
 @propagate_errors
 def cumprinc(rate: Any, nper: Any, pv: Any, start_period: Any, end_period: Any, type_val: Any) -> float:
     return _cum_payment("ppmt", rate, nper, pv, start_period, end_period, type_val)
+
+
+# Excel 2010 names: interpr4.cxx dispatches ocBinomInv/ocCritBinom, ocChiInv_MS/ocChiInv,
+# and ocConfidence_MS/ocConfidence to the same handlers; ocChiDist_MS is ScChiDist(false)
+# (Excel path), which chidist already takes.
+binom_inv = critbinom
+chisq_dist_rt = chidist
+chisq_inv_rt = chiinv
+confidence_norm = confidence
