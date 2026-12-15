@@ -18,6 +18,12 @@ def test_anthropic_shim_tool_parsing():
     assert _parse_tool_input("[\"not an object\"]") is None
 
 class _DummyClientBase:
+    config: dict[str, Any] = {}
+
+    def __init__(self, config: dict[str, Any] | None = None) -> None:
+        if config is not None:
+            self.config = config
+
     def endpoint(self) -> str:
         return "http://test"
 
@@ -451,9 +457,7 @@ def test_parallel_tool_calls_off_sets_disable_parallel_tool_use():
     tools = [{"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}}]
     messages = [{"role": "user", "content": "hi"}]
 
-    dummy_false = _DummyClientBase()
-    dummy_false.config = {"parallel_tool_calls": False}  # type: ignore[attr-defined]
-    shim_false = AnthropicShim(dummy_false)
+    shim_false = AnthropicShim(_DummyClientBase(config={"parallel_tool_calls": False}))
 
     # Thinking model (claude-sonnet-5-5, default effort) sends disable_parallel_tool_use inside auto tool_choice
     _m, _p, body_thinking, _h = shim_false.build_chat_request(
@@ -486,9 +490,7 @@ def test_parallel_tool_calls_off_sets_disable_parallel_tool_use():
     assert data_legacy["tool_choice"] == {"type": "auto", "disable_parallel_tool_use": True}
 
     # parallel_tool_calls=True sends no tool_choice
-    dummy_true = _DummyClientBase()
-    dummy_true.config = {"parallel_tool_calls": True}  # type: ignore[attr-defined]
-    shim_true = AnthropicShim(dummy_true)
+    shim_true = AnthropicShim(_DummyClientBase(config={"parallel_tool_calls": True}))
     _m, _p, body_true, _h = shim_true.build_chat_request(
         messages, 100, None, tools, False, "claude-sonnet-5-5", None, tool_choice=None
     )
