@@ -367,7 +367,7 @@ flowchart TB
   end
 ```
 
-**Coverage:** WriterAgent ships **329** helpers in [`HELPER_NAMES`](../../plugin/scripting/venv/calc_functions.py); the translator maps **~157** Calc builtins today (see [§8.12](#812-master-function-inventory-goal)); gaps become TODO cells, inline `np`/`math`, or native Calc (formulas with an omitted argument also stay native). Microsoft has no equivalent library.
+**Coverage:** WriterAgent ships **329** helpers in [`HELPER_NAMES`](../../plugin/scripting/venv/calc_functions.py); the translator maps **~159** Calc builtins today (see [§8.12](#812-master-function-inventory-goal)); gaps become TODO cells, inline `np`/`math`, or native Calc (formulas with an omitted argument also stay native). Microsoft has no equivalent library.
 
 **Packaging:** The `calc.*` stack is **WriterAgent-only** for now ([LibrePy exclusion](../scripting/librepy-split.md)); LibrePy keeps explicit `data` args but not formula-parity helpers until spreadsheet conversion ships in core.
 
@@ -607,7 +607,7 @@ Convention: `data` is the primary injected range; `data[n]` is multi-range varar
 
 Curated from [LibreOffice Functions by Category](https://help.libreoffice.org/latest/en-US/text/scalc/01/04060100.html), [Calc Guide 25.2 Ch.9](https://books.libreoffice.org/en/CG252/CG25209-FormulasAndFunctions.html), and [Microsoft–LibreOffice function comparison](https://wiki.documentfoundation.org/Documentation/Calc_Functions) (~508 LO built-ins total). **Status** reflects [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) as of the Tier A/B/C/D port (157 shipped).
 
-**Inventory summary:** **222 / 376** functions in this master list are **Shipped** in [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) (219 emitters including `ROW`/`COLUMN`/`IFS`/`SWITCH` handlers). Fifteen financial names (ODDLYIELD through VDB in the financial table) are **Not started**: the translator used to emit `calc.<name>(...)` for helpers that do not exist, so import reported success and recalc raised `AttributeError`.
+**Inventory summary:** **234 / 388** functions in this master list are **Shipped** in [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) (219 emitters including `ROW`/`COLUMN`/`IFS`/`SWITCH` handlers). Fifteen financial names (ODDLYIELD through VDB in the financial table) are **Not started**: the translator used to emit `calc.<name>(...)` for helpers that do not exist, so import reported success and recalc raised `AttributeError`.
  LibreOffice Calc exposes **~508** built-ins ([Calc Guide 25.2 Ch.9](https://books.libreoffice.org/en/CG252/CG25209-FormulasAndFunctions.html), [Functions by Category](https://help.libreoffice.org/latest/en-US/text/scalc/01/04060100.html)); this curated list (~374) is the **conversion goal set** for business/statistical workbooks—not every locale alias (`*_ADD`, `*_EXCEL2003`) or extension-only symbol.
 
 | Status | Meaning |
@@ -1016,19 +1016,28 @@ Use `list_functions` (chat tool) against a live Calc session for the authoritati
 | `BITLSHIFT` | Shipped |
 | `BITRSHIFT` | Shipped |
 
-### Add-in / Analysis (36/37 shipped, 1 N/A)
+### Add-in / Analysis (48/49 shipped, 1 N/A)
 | Function | Status |
 |----------|--------|
 | `BESSELI` | Shipped |
 | `BESSELJ` | Shipped |
 | `BESSELK` | Shipped |
 | `BESSELY` | Shipped |
+| `BIN2DEC` | Shipped |
+| `BIN2HEX` | Shipped |
+| `BIN2OCT` | Shipped |
 | `COMPLEX` | Shipped |
+| `DEC2BIN` | Shipped |
+| `DEC2HEX` | Shipped |
+| `DEC2OCT` | Shipped |
 | `DELTA` | Shipped |
 | `ERF` | Shipped |
 | `ERFC` | Shipped |
 | `EUROCONVERT` | Shipped |
 | `GESTEP` | Shipped |
+| `HEX2BIN` | Shipped |
+| `HEX2DEC` | Shipped |
+| `HEX2OCT` | Shipped |
 | `IMABS` | Shipped |
 | `IMAGINARY` | Shipped |
 | `IMARGUMENT` | Shipped |
@@ -1055,6 +1064,9 @@ Use `list_functions` (chat tool) against a live Calc session for the authoritati
 | `IMSUM` | Shipped |
 | `IMTAN` | Shipped |
 | `IMTANH` | Shipped |
+| `OCT2BIN` | Shipped |
+| `OCT2DEC` | Shipped |
+| `OCT2HEX` | Shipped |
 | `ROT13` | N/A |
 
 
