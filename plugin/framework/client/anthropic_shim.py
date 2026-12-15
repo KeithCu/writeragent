@@ -386,6 +386,12 @@ class AnthropicShim(BaseProviderShim):
                 data["tools"] = converted_tools
                 if tool_choice == "none":
                     data["tool_choice"] = {"type": "none"}
+                elif not self.parallel_tool_calls():
+                    # Anthropic's one-call-per-reply switch lives inside tool_choice, not at the top level.
+                    # Type auto is the default and is accepted with thinking on
+                    # (https://platform.claude.com/docs/en/agents-and-tools/tool-use/parallel-tool-use,
+                    # .../tool-use/define-tools).
+                    data["tool_choice"] = {"type": "auto", "disable_parallel_tool_use": True}
         prev_id = self.client.anthropic_previous_message_id(cache_session_id)
         data["diagnostics"] = {"previous_message_id": prev_id}
         # effort_payload sends only documented Anthropic levels and logs anything else, including none.

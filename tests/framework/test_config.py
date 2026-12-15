@@ -550,6 +550,19 @@ class TestConfigSyncFileIO:
         cfg = get_api_config()
         assert cfg.get("temperature") == 0.3
 
+    def test_get_api_config_carries_parallel_tool_calls(self):
+        from plugin.framework.config import get_api_config
+
+        if os.path.exists(self.config_path):
+            os.remove(self.config_path)
+        reset_config_for_tests()
+        assert get_api_config()["parallel_tool_calls"] is True
+
+        with open(self.config_path, "w", encoding="utf-8") as f:
+            json.dump({"parallel_tool_calls": False}, f)
+        reset_config_for_tests()
+        assert get_api_config()["parallel_tool_calls"] is False
+
     def test_failed_api_key_write_does_not_leak_into_cache(self):
         reset_config_for_tests()
         with patch("plugin.framework.config._write_config_file", side_effect=OSError("disk full")):
@@ -1017,9 +1030,9 @@ class TestConfigSyncFileIO:
         assert is_default_value('request_timeout', 120)
         assert is_default_value('request_timeout', '120')
         assert not (is_default_value('request_timeout', 60))
-        assert is_default_value('parallel_tool_calls', False)
-        assert is_default_value('parallel_tool_calls', 'false')
-        assert not (is_default_value('parallel_tool_calls', True))
+        assert is_default_value('parallel_tool_calls', True)
+        assert is_default_value('parallel_tool_calls', 'true')
+        assert not (is_default_value('parallel_tool_calls', False))
         assert is_default_value('prompt_lru', [])
         assert not (is_default_value('prompt_lru', ['a']))
         assert not (is_default_value('unknown_key_xyz', 'val'))

@@ -361,9 +361,10 @@ class WriterAgentConfig:
     calc_prompt_max_tokens: int = 4096
     # When True, treat endpoint as OpenRouter (e.g. custom proxy) even if the URL lacks openrouter.ai.
     is_openrouter: bool = False
-    # Wire always sends parallel_tool_calls: false until the tool loop can apply
-    # parallel calls. Default matches the wire so Options/file do not lie.
-    parallel_tool_calls: bool = False
+    # Lets the model return several tool calls in one reply. Sent as parallel_tool_calls on Chat
+    # Completions and Responses; false also sends tool_choice.disable_parallel_tool_use on Anthropic.
+    # The chat tool loop runs a reply's calls one at a time, in order.
+    parallel_tool_calls: bool = True
     # Merged into POST …/chat/completions JSON when OpenRouter is active.
     openrouter_chat_extra: Dict[str, Any] = dataclasses.field(default_factory=dict)
     last_python_script_name_writer: str = "Universal Sample"

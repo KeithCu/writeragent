@@ -274,3 +274,21 @@ def test_requested_effort_level_turns_numbers_into_text(caplog: pytest.LogCaptur
         msgs, 10, None, None, False, "m", None, chat_extra={"reasoning": {"effort": "none"}}
     )
     assert json.loads(body_override)["reasoning_effort"] == "none"
+
+
+def test_parallel_tool_calls_falls_back_to_schema_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    from plugin.framework.config_schema import WriterAgentConfig
+
+    class ConfiglessClient(_DummyClient):
+        config: dict = {}
+
+        def provider(self) -> str:
+            return "custom"
+
+    monkeypatch.setattr(WriterAgentConfig, "parallel_tool_calls", False)
+    shim = BaseProviderShim(ConfiglessClient())
+    tools = [{"type": "function", "function": {"name": "test_func", "parameters": {}}}]
+    _m, _p, body, _h = shim.build_chat_request(
+        [{"role": "user", "content": "hi"}], 10, None, tools, False, "m", None
+    )
+    assert json.loads(body)["parallel_tool_calls"] is False

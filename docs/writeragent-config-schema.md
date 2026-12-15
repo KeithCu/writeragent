@@ -43,7 +43,7 @@ Top-level keys from the config dataclass (Settings dialog, chat, images).
 | `edit_selection_system_prompt` | `string` | `""` |  |  |
 | `calc_prompt_max_tokens` | `int` | `4096` |  |  |
 | `is_openrouter` | `boolean` | `false` |  |  |
-| `parallel_tool_calls` | `boolean` | `false` |  |  |
+| `parallel_tool_calls` | `boolean` | `true` |  |  |
 | `openrouter_chat_extra` | `dict` | `{}` |  |  |
 | `text_analytics_sentiment_model` | `string` | `"cardiffnlp/twitter-xlm-roberta-base-sentiment"` |  |  |
 

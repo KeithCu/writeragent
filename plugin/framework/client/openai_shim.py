@@ -131,6 +131,7 @@ class OpenAIShim(BaseProviderShim):
             data = responses_payload(
                 messages, max_tokens, temperature, tools, stream, model_name, response_format,
                 tool_choice=tool_choice,
+                parallel_tool_calls=self.parallel_tool_calls(),
                 effort=effort,
             )
             headers = self._apply_cache_route(data, cache_session_id)

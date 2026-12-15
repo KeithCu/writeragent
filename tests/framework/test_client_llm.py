@@ -1878,16 +1878,17 @@ def test_chat_request_omits_top_p(client):
     assert "top_p" not in data
 
 
-def test_parallel_tool_calls_config(client):
-    """Wire sends parallel_tool_calls=False even when stored config is True (base_provider_shim.py:468-471)."""
+@pytest.mark.parametrize("parallel_tool_calls", [True, False])
+def test_parallel_tool_calls_wire_follows_config(client, parallel_tool_calls: bool):
+    """Wire parallel_tool_calls matches client.config['parallel_tool_calls']."""
     messages = [{"role": "user", "content": "Hi"}]
     tools = [{"type": "function", "function": {"name": "test_tool"}}]
-    client.config["parallel_tool_calls"] = True
+    client.config["parallel_tool_calls"] = parallel_tool_calls
     with patch("plugin.framework.client.llm_client.LlmClient.resolve_auth") as mock_auth:
         mock_auth.return_value = {"provider": "openai"}
         _, _, body, _ = client.make_chat_request(messages, tools=tools, stream=False)
         data = json.loads(body.decode("utf-8"))
-        assert data["parallel_tool_calls"] is False
+        assert data["parallel_tool_calls"] is parallel_tool_calls
 
 
 def test_stream_request_with_tools_tracks_used_model(client):
