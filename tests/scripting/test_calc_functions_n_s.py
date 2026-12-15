@@ -799,8 +799,6 @@ def test_sumifs_plain_nan_blank():
     assert calc.sumifs([1.0, "#N/A", 3.0], [1.0, 0.0, 1.0], ">0") == 4.0
     err_nan = calc.sumifs([1.0, DIV0_NAN], ["x", "x"], "x")
     assert isinstance(err_nan, float) and nan_error_code(err_nan) == 532
-
-
 def test_sequence_and_randarray():
     assert calc.sequence(2, 3, 10, 2) == [[10.0, 12.0, 14.0], [16.0, 18.0, 20.0]]
     assert calc.sequence(10, 1, 0, 0.1) == [[v] for v in itertools.accumulate([0.0] + [0.1] * 9)]

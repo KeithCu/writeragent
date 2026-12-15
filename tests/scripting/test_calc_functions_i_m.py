@@ -823,8 +823,6 @@ def test_maxifs_minifs():
     assert calc.maxifs([1.0], [1.0], CalcRange([["#N/A"]])) == "#N/A"
     err_nan = calc.maxifs([1.0, DIV0_NAN], ["x", "x"], "x")
     assert isinstance(err_nan, float) and nan_error_code(err_nan) == 532
-
-
 def test_matches_mask():
     assert calc.matches(15, ">10") is True
     assert calc.matches(5, ">10") is False

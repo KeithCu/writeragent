@@ -554,8 +554,6 @@ def test_averageifs_plain_nan_blank():
     assert calc.averageifs([float("nan"), 4.0], ["x", "x"], "x") == 4.0
     err_nan = calc.averageifs([1.0, DIV0_NAN], ["x", "x"], "x")
     assert isinstance(err_nan, float) and nan_error_code(err_nan) == 532
-
-
 def test_choosecols_chooserows():
     grid = [[1, 2, 3], [4, 5, 6], [7, 8, 9]]
     cr = CalcRange([[1, 2], [3, 4]])
