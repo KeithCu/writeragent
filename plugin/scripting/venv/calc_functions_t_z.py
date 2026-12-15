@@ -42,6 +42,7 @@ from .calc_functions_util import (
     first_error,
     format_quantized,
     is_calc_error,
+    is_criteria_blank,
     is_number,
     map_scalar_args,
     number_text,
@@ -629,7 +630,9 @@ def _value_scalar(text: Any) -> float:
     if not s:
         return ILLEGAL_ARGUMENT_NAN
 
-    # Accept both "-$5" and "$-5" as en-US currency formats allow.
+    # Accept "$", "€", "£", "¥" and both "-$5" and "$-5"; Calc's en-US scanner rejects EUR/GBP/JPY
+    # signs, which are accepted here on purpose. Accounting negatives "(1,234)" and fractional
+    # seconds "12:30:45.5" are not accepted.
     sign = ""
     body = s
     if body[0] in "+-":
@@ -639,7 +642,7 @@ def _value_scalar(text: Any) -> float:
     if not sign and body and body[0] in "+-":
         sign, body = body[0], body[1:].lstrip()
 
-    parsed = parse_number_text(sign + body, strict_groups=True)
+    parsed = parse_number_text(sign + body, for_value=True)
     if parsed is not None:
         return parsed
 
@@ -1366,10 +1369,12 @@ def todate(serial: Any) -> dt.date | dt.datetime | float | None:
     """Convert a Calc serial, date/time string, or date object to ``datetime.date`` or ``datetime.datetime``.
 
     Whole serials return ``datetime.date`` and fractional serials return ``datetime.datetime``;
-    ``None`` and blank text return ``None``. Note that ``date`` and ``datetime`` cannot be ordered
-    against each other in Python (e.g. ``sorted``/``min``/``max`` on a mixed column raises ``TypeError``).
+    ``None``, ``NaT``, and blank text return ``None``. Strings accept ISO forms accepted by the
+    venv's ``datetime.fromisoformat`` as well as Calc date/time formats. Note that ``date`` and
+    ``datetime`` cannot be ordered against each other in Python (e.g. ``sorted``/``min``/``max``
+    on a mixed column raises ``TypeError``).
     """
-    if is_blank_value(serial):
+    if is_criteria_blank(serial):
         return None
     if isinstance(serial, dt.date):
         return serial
@@ -1389,6 +1394,7 @@ def todate(serial: Any) -> dt.date | dt.datetime | float | None:
     d = serial_to_date(whole)
     if d is None:
         return ILLEGAL_ARGUMENT_NAN
+    # approx_floor can round a value just below an integer up, making v - whole slightly negative.
     rem = max(0.0, v - whole)
     try:
         td = dt.timedelta(days=rem)
@@ -1396,17 +1402,19 @@ def todate(serial: Any) -> dt.date | dt.datetime | float | None:
             return d
         return dt.datetime(d.year, d.month, d.day) + td
     except (OverflowError, ValueError):
+        # 9999-12-31 plus a non-zero time fraction overflows datetime.
         return ILLEGAL_ARGUMENT_NAN
 
 
 @propagate_errors
 def toserial(val: Any) -> float | None:
-    """Convert a ``datetime.date``, ``datetime.datetime``, or ISO/date/time string to a Calc day serial.
+    """Convert a ``datetime.date``, ``datetime.datetime``, number, bool, or date/time string to a Calc day serial.
 
-    ``None`` and blank text return ``None``; unparseable strings and infinite numbers return
-    ``Err:502`` (``ILLEGAL_ARGUMENT_NAN``).
+    ``None``, ``NaT``, and blank text return ``None``; strings accept ISO forms accepted by the
+    venv's ``datetime.fromisoformat`` as well as Calc date/time formats. Unparseable strings and
+    infinite numbers return ``Err:502`` (``ILLEGAL_ARGUMENT_NAN``).
     """
-    if is_blank_value(val):
+    if is_criteria_blank(val):
         return None
     if isinstance(val, dt.datetime):
         return datetime_to_serial(val)
@@ -1415,7 +1423,7 @@ def toserial(val: Any) -> float | None:
     if isinstance(val, str):
         ser = _parse_serial_str(val)
         return ILLEGAL_ARGUMENT_NAN if ser is None else ser
-    if is_number(val):
+    if is_number(val) or isinstance(val, bool):
         v = float(val)
         return v if math.isfinite(v) else ILLEGAL_ARGUMENT_NAN
     return ILLEGAL_ARGUMENT_NAN
