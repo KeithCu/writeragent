@@ -851,6 +851,90 @@ def test_off_main_failure_annotates_and_does_not_raise():
     assert any("WriterAgent image: test egress failure" in t for t in inserted_annotations + ann_text)
 
 
+def test_off_main_later_success_keeps_earlier_failure_note():
+    """A later slot that loads must not erase the note an earlier failed slot wrote."""
+    doc = MagicMock()
+    sheet = MagicMock()
+    cell = CalcCellStub(col=0, row=0)
+    note = {"text": ""}
+
+    class _Ann:
+        def getString(self) -> str:
+            return note["text"]
+
+        def setString(self, text: str) -> None:
+            note["text"] = text
+
+    cell.getAnnotation = lambda: _Ann()
+
+    class _AnnItem:
+        def getPosition(self):
+            return SimpleNamespace(Column=0, Row=0)
+
+    class _Annotations:
+        def insertNew(self, _addr, text: str) -> None:
+            note["text"] = text
+
+        def getCount(self) -> int:
+            return 1 if note["text"] else 0
+
+        def getByIndex(self, _index: int) -> _AnnItem:
+            return _AnnItem()
+
+        def removeByIndex(self, _index: int) -> None:
+            note["text"] = ""
+
+    sheet.getAnnotations.return_value = _Annotations()
+    posted_calls = []
+
+    def _post(fn) -> None:
+        posted_calls.append(fn)
+
+    with (
+        patch("plugin.framework.queue_executor.main.is_current", return_value=False),
+        patch("plugin.framework.queue_executor.main.post", side_effect=_post),
+        patch(
+            "plugin.calc.python.image_egress.locate_formula_cell_in_doc",
+            return_value=(sheet, cell, (0, 0)),
+        ),
+        patch(
+            "plugin.calc.python.image_egress._insert_image_result_on_sheet_impl",
+            side_effect=[ImageEgressError("bad image"), None],
+        ),
+    ):
+        insert_image_result_on_sheet(
+            _IMAGE_PAYLOAD, code="plt.show()", doc=doc, image_index=0, image_count=2, notify_cell=True
+        )
+        insert_image_result_on_sheet(
+            _IMAGE_PAYLOAD, code="plt.show()", doc=doc, image_index=1, image_count=2, notify_cell=True
+        )
+        assert len(posted_calls) == 2
+        posted_calls[0]()
+        posted_calls[1]()
+
+    # Revert target: the clear after every successful slot. Slot 1 would erase this note.
+    assert note["text"].startswith("WriterAgent image: ")
+    assert "bad image" in note["text"]
+
+    posted_calls.clear()
+    with (
+        patch("plugin.framework.queue_executor.main.is_current", return_value=False),
+        patch("plugin.framework.queue_executor.main.post", side_effect=_post),
+        patch(
+            "plugin.calc.python.image_egress.locate_formula_cell_in_doc",
+            return_value=(sheet, cell, (0, 0)),
+        ),
+        patch("plugin.calc.python.image_egress._insert_image_result_on_sheet_impl"),
+    ):
+        insert_image_result_on_sheet(
+            _IMAGE_PAYLOAD, code="plt.show()", doc=doc, image_index=0, image_count=2, notify_cell=True
+        )
+        assert len(posted_calls) == 1
+        posted_calls[0]()
+
+    assert note["text"] == ""
+
+
 @pytest.mark.parametrize("mode", ["empty_removed", "picture_kept", "picture_restored"])
 def test_reused_shape_load_failure_raises(mode: str):
     """A failed refresh raises, drops an empty shape, and keeps or restores a picture."""
@@ -1268,6 +1352,39 @@ def test_mixed_aspect_slots_chain_edges():
     assert slot1.getSize() == Size(5000, 10000)
     # Revert target: _slot_cursor chaining. Without chaining, slot 1 would start at 3990.
     assert slot1.getPosition() == Point(13990, 2000)
+
+
+def test_missing_earlier_slot_chains_from_last_existing():
+    """With slot 0 absent, slot 2 starts at slot 1's right edge instead of the cell edge."""
+    cell = CalcCellStub(col=1, row=2)
+    page = _DrawPage([])
+    sheet = _SheetStub(page)
+    doc = MagicMock(name="doc")
+    doc.getCurrentController.return_value = None
+
+    created_shapes: list[_AnchoredShape] = []
+
+    def _create_shape(service):
+        shape = _AnchoredShape(service, "", cell)
+        created_shapes.append(shape)
+        return shape
+
+    doc.createInstance.side_effect = _create_shape
+
+    cell_pos = Point(1000, 2000)
+    cell_size = Size(3000, 1000)
+    payload1 = _make_png_payload(100, 50)
+    payload2 = _make_png_payload(50, 100)
+
+    with _sheet_insert_ctx(sheet, cell, temp_path=["/tmp/p1.png", "/tmp/p2.png"], geometry=(cell_pos, cell_size)):
+        insert_image_result_on_sheet(payload1, code="plt.show()", doc=doc, image_index=1)
+        insert_image_result_on_sheet(payload2, code="plt.show()", doc=doc, image_index=2)
+
+    assert len(created_shapes) == 2
+    slot1, slot2 = created_shapes
+    # Revert target: break on a missing slot. Both plots would sit at the cell edge, 3990.
+    assert slot2.getPosition() == Point(slot1.getPosition().X + slot1.getSize().Width, slot1.getPosition().Y)
+    assert slot1.getPosition().X == 3990
 
 
 def test_name_tag_routes_untagged_shape_to_recorded_owner():

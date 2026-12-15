@@ -375,8 +375,8 @@ def _slot_cursor(
     in RTL; matching Collabora Online's ``ScViewFunc::InsertPythonPlotPictures`` in ``viewfun7.cxx``
     for direction) so the plot does not cover the cell. For each slot index < image_index, if
     the slot shape is resolved, advances the cursor to that shape's live outer edge and aligns
-    to its top Y. If any intermediate slot is missing, stops advancing and places at the last
-    known edge.
+    to its top Y. A missing slot is skipped and the cursor follows the last earlier slot that
+    exists.
 
     In RTL sheets (TableLayout == 1), Calc core mirrors visual cell bounds
     (sc/source/core/data/documen3.cxx:2092 ScDocument::GetMMRect via MirrorRectRTL when
@@ -393,7 +393,7 @@ def _slot_cursor(
     for idx in range(image_index):
         prev_shape = _resolve_slot(slots, idx)
         if prev_shape is None:
-            break
+            continue
         try:
             pos = prev_shape.getPosition()
             size = prev_shape.getSize()
@@ -700,7 +700,7 @@ def _set_image_cell_annotation(doc: Any, code: str | None, error_message: str) -
 
 
 def _clear_image_cell_annotation(doc: Any, code: str | None) -> None:
-    """Remove WriterAgent image: annotation on the located formula cell on success."""
+    """Remove the located formula cell's WriterAgent image: note."""
     located = _located_image_cell(doc, code)
     if located is None:
         return
@@ -799,6 +799,10 @@ def insert_image_result_on_sheet(
     # The main-thread path lets ImageEgressError propagate and the off-main notify_cell path annotates
     # instead, because the formula has already been answered by the time the posted callable runs.
     def _run() -> None:
+        # One clear per batch, before slot 0: a later slot that loads must not erase
+        # the note an earlier failed slot wrote. Posted calls run in order.
+        if notify_cell and image_index == 0:
+            _clear_image_cell_annotation(doc, code)
         _insert_image_result_on_sheet_impl(
             payload,
             code=code,
@@ -807,8 +811,6 @@ def insert_image_result_on_sheet(
             image_path=image_path,
             image_count=image_count,
         )
-        if notify_cell:
-            _clear_image_cell_annotation(doc, code)
 
     is_ui_thread = main.is_current()
     if not is_ui_thread:
@@ -864,8 +866,8 @@ def _position_new_plot(
         shape.setPropertyValue("ResizeWithCell", False)
         shape.setSize(aspect_size)
         # Each successive plot slot chains horizontally from the outer edge of the
-        # preceding slot. Reading the live rectangle of each resolved slot ensures
-        # slots fit flush against each other without gaps or overlaps.
+        # last earlier slot that exists. A missing slot is skipped. Reading the live
+        # rectangle of each resolved slot keeps the slots flush, without gaps or overlaps.
         place_x = cursor_x - aspect_size.Width if rtl else cursor_x
         shape.setPosition(Point(place_x, cursor_y))
 
