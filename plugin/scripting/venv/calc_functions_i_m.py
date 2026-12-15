@@ -638,16 +638,22 @@ def logest(*args: Any, **kwargs: Any) -> Any:
 
 @propagate_errors
 def lcm(*args: Any) -> float:
-    # ScInterpreter::ScLCM (interpr5.cxx): floors each input, rejects negatives with Err:502, and returns 0 if any input is 0.
+    # ScInterpreter::ScLCM (interpr5.cxx): floors each input, rejects negatives with Err:502,
+    # returns 0 if any input is 0, and returns 1 when no values are collected (starts at fy = 1.0).
     vals = collect_nonneg_ints(*args)
     if vals is None:
         return ILLEGAL_ARGUMENT_NAN
-    if not vals or 0 in vals:
+    if not vals:
+        return 1.0
+    if 0 in vals:
         return 0.0
     acc = 1
     for v in vals:
         acc = math.lcm(acc, v)
-    return finite_or_nan(float(acc))
+    try:
+        return finite_or_nan(float(acc))
+    except OverflowError:
+        return finite_or_nan(math.inf)
 
 
 @propagate_errors
