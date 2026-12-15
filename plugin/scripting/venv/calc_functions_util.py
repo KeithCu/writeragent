@@ -184,16 +184,22 @@ def whole_number(val: Any) -> int:
     return approx_floor(number) if number >= 0 else -approx_floor(-number)
 
 
+_SAL_MAX_INT32: int = 2**31 - 1
+
+
 def string_position(val: Any) -> int:
-    """String position/count as GetStringPositionArgument reads it (interpre.hxx): approxFloor, blank is 0."""
-    return approx_floor(0.0 if val is None else float(val))
+    """String position/count as GetStringPositionArgument reads it (interpre.hxx:1218): approxFloor, blank is 0, non-finite or > SAL_MAX_INT32 is -1."""
+    number = 0.0 if val is None else float(val)
+    if not math.isfinite(number) or number > _SAL_MAX_INT32:
+        return -1
+    return approx_floor(number)
 
 
 def map_scalar_args(fn: Callable[..., float], *args: Any) -> float | np.ndarray:
     """Apply a scalar ``fn`` (returning ``float``) elementwise when any arg is a multi-cell range or array.
 
-    Per-element ``ValueError`` / ``TypeError`` becomes ``VALUE_NAN`` (``#VALUE!``); a plain NaN blank
-    in a numeric range of 100 or more cells still gives ``Err:502``.
+    Per-element ``ValueError`` / ``TypeError`` becomes ``VALUE_NAN`` (``#VALUE!``), and a plain-NaN
+    element (blank in a numeric range of 100 or more cells) is treated as ``None``.
     """
     arrays = [np.asarray(a, dtype=object) for a in args]
     if all(a.ndim == 0 for a in arrays):
@@ -202,8 +208,12 @@ def map_scalar_args(fn: Callable[..., float], *args: Any) -> float | np.ndarray:
     shape = broadcasted[0].shape
     out = np.empty(shape, dtype=float)
     for idx in np.ndindex(shape):
+        elems = [
+            None if isinstance(v, (float, np.floating)) and math.isnan(v) and nan_error_code(float(v)) == 0 else v
+            for v in (a[idx] for a in broadcasted)
+        ]
         try:
-            out[idx] = fn(*(a[idx] for a in broadcasted))
+            out[idx] = fn(*elems)
         except (ValueError, TypeError):
             out[idx] = VALUE_NAN
     return out
@@ -282,19 +292,12 @@ def parse_number_text(
     *,
     for_value: bool = False,
 ) -> float | None:
-    """Parse a number string with decimal/group separators and trailing '%', or None if invalid.
+    """Parse a number string per ScNumberValue (interpr1.cxx), or None if invalid.
 
     When ``for_value`` is True (VALUE's en-US scan), grouped digits must be in threes and inner
     spaces are not separators.
     """
-    if not for_value:
-        # Spaces, tabs, and line breaks are removed, then each trailing '%'
-        # divides by 100. float("5%") and float("1 000") must not be NaN.
-        s = "".join(ch for ch in s if ch not in " \t\r\n")
-    percent = 0
-    while s.endswith("%"):
-        s = s[:-1].rstrip() if for_value else s[:-1]
-        percent += 1
+    # ScNumberValue order: group separators removed first, then whitespace, then trailing '%'.
     # When the group separator equals the decimal separator, do not strip it.
     # numbervalue("1,5", ",") is 1.5, not 15.
     if grp != dec:
@@ -313,6 +316,14 @@ def parse_number_text(
         s = head + tail
     if dec != ".":
         s = s.replace(dec, ".", 1)
+    if not for_value:
+        # Spaces, tabs, and line breaks are removed, then each trailing '%'
+        # divides by 100. float("5%") and float("1 000") must not be NaN.
+        s = "".join(ch for ch in s if ch not in " \t\r\n")
+    percent = 0
+    while s.endswith("%"):
+        s = s[:-1]
+        percent += 1
     if _NUMBER_TEXT.fullmatch(s) is None:
         return None
     return finite_or_nan(float(s) * (10.0 ** (-2 * percent)))
