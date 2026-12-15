@@ -70,6 +70,17 @@ def pending_tool_call_fields(tc: object) -> tuple[str, str, str]:
     return func_name, func_args_str, call_id
 
 
+def next_tool_group(pending: List[Any], cap: int) -> List[Any]:
+    """The calls the next NEXT_TOOL starts: the head alone, or the run of
+    concurrent-safe calls at the head, at most *cap*."""
+    # crosshair: off
+    size = 1
+    if object_dict_or_empty(pending[0]).get("concurrent_ok") is True:
+        while size < min(cap, len(pending)) and object_dict_or_empty(pending[size]).get("concurrent_ok") is True:
+            size += 1
+    return pending[:size]
+
+
 def with_tool_call_ids(tool_calls: List[Any], round_num: int) -> List[Any]:
     """Copy *tool_calls*, giving each dict with a missing or blank id ``call_<round>_<index>``."""
     # crosshair: off
@@ -90,6 +101,8 @@ class ToolLoopState(BaseState):
     max_rounds: int
     is_stopped: bool = False
     async_tools: frozenset[str] = frozenset()
+    in_flight: int = 0   # tool calls spawned and not yet answered
+    group_cap: int = 1   # most concurrent-safe calls one NEXT_TOOL starts
 
 
 # --- Events ---
@@ -164,6 +177,7 @@ class SpawnToolWorkerEffect:
     func_args_str: str
     func_args: Dict[str, Any]
     is_async: bool
+    stream_thinking: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -228,12 +242,27 @@ def stopped_effects_exclude_tool_spawns(state: object, effects: object) -> bool:
 
 
 def _transition_invariants(state: ToolLoopState, event: ToolLoopEvent, result: FsmTransition[ToolLoopState]) -> bool:
-    """Stop latch, pending monotonicity, spawn exclusion, and the round bound."""
+    """Stop latch, pending monotonicity, spawn exclusion, in-flight group rules, and the round bound."""
     # crosshair: off
     if result.state.round_num < 0:
         return False
     if result.state.round_num > max(state.round_num + 1, state.max_rounds):
         return False
+    if result.state.in_flight < 0:
+        return False
+    spawns = [effect for effect in result.effects if isinstance(effect, SpawnToolWorkerEffect)]
+    if spawns:
+        if state.in_flight != 0 or result.state.in_flight != len(spawns):
+            return False
+        if len(spawns) > 1:
+            if len(spawns) > state.group_cap:
+                return False
+            if not all(object_dict_or_empty(tc).get("concurrent_ok") is True for tc in state.pending_tools[: len(spawns)]):
+                return False
+    if event.kind == EventKind.TOOL_RESULT:
+        has_trigger = any(isinstance(effect, TriggerNextToolEffect) for effect in result.effects)
+        if has_trigger != (result.state.in_flight == 0):
+            return False
     if event.kind == EventKind.STOP_REQUESTED:
         if not result.state.is_stopped:
             return False
@@ -412,9 +441,16 @@ def next_state(state: ToolLoopState, event: ToolLoopEvent) -> FsmTransition[Tool
                 assert len(raw_parsed) == len(tool_calls), (
                     f"STREAM_DONE parsed_tool_args length mismatch: {len(raw_parsed)} != {len(tool_calls)}"
                 )
+                raw_concurrent = event_data.get("concurrent_ok")
+                assert raw_concurrent is not None, f"STREAM_DONE event missing concurrent_ok: {event_data!r}"
+                assert len(raw_concurrent) == len(tool_calls), (
+                    f"STREAM_DONE concurrent_ok length mismatch: {len(raw_concurrent)} != {len(tool_calls)}"
+                )
                 parsed_tools: List[Dict[str, Any]] = [
-                    {**tc, "parsed_args": parsed} if isinstance(tc, dict) else {"parsed_args": parsed}
-                    for tc, parsed in zip(tool_calls, raw_parsed)
+                    {**tc, "parsed_args": parsed, "concurrent_ok": ok}
+                    if isinstance(tc, dict)
+                    else {"parsed_args": parsed, "concurrent_ok": ok}
+                    for tc, parsed, ok in zip(tool_calls, raw_parsed, raw_concurrent)
                 ]
                 new_pending_tools = list(state.pending_tools) + parsed_tools
                 effects.append(TriggerNextToolEffect())
@@ -424,6 +460,11 @@ def next_state(state: ToolLoopState, event: ToolLoopEvent) -> FsmTransition[Tool
             if state.is_stopped:
                 # Leave. Do not bump the round or touch pending tools.
                 effects.append(ExitLoopEffect())
+                return FsmTransition(state, effects)
+
+            if state.in_flight > 0:
+                # Calls of the running group have not all answered; the TOOL_RESULT that
+                # brings in_flight to 0 queues the next NEXT_TOOL.
                 return FsmTransition(state, effects)
 
             if not state.pending_tools:
@@ -446,50 +487,59 @@ def next_state(state: ToolLoopState, event: ToolLoopEvent) -> FsmTransition[Tool
                     return FsmTransition(dataclasses.replace(state, round_num=new_round_num), effects)
 
             else:
-                func_name, func_args_str, call_id = pending_tool_call_fields(state.pending_tools[0])
-                tc_dict = object_dict_or_empty(state.pending_tools[0])
-                func_args = tc_dict.get("parsed_args")
-                assert isinstance(func_args, dict), f"Pre-parsed arguments missing from pending tool call: {state.pending_tools[0]!r}"
-
-                effects.append(
-                    ToolLoopUIEffect(
-                        kind=UIEffectKind.TOOL_RUNNING,
-                        func_name=func_name,
-                        func_args=func_args,
-                    )
-                )
+                group = next_tool_group(state.pending_tools, state.group_cap)
+                first_func_name = pending_tool_call_fields(group[0])[0]
+                label = first_func_name if len(group) == 1 else f"{first_func_name} x{len(group)}"
                 effects.append(
                     UpdateActivityStateEffect(
                         phase="tool_execute",
                         round_num=state.round_num,
-                        tool_name=func_name,
+                        tool_name=label,
                     )
                 )
 
-                effects.append(
-                    LogAgentEffect(
-                        location="tool_loop_state.py:tool_execute",
-                        message="Executing tool",
-                        data={"tool": func_name, "round": state.round_num},
-                    )
-                )
-                effects.append(ToolLoopUIEffect(kind=UIEffectKind.DEBUG, text=f"Tool call: {func_name}({func_args_str})"))
+                for index, entry in enumerate(group):
+                    func_name, func_args_str, call_id = pending_tool_call_fields(entry)
+                    tc_dict = object_dict_or_empty(entry)
+                    func_args = tc_dict.get("parsed_args")
+                    assert isinstance(func_args, dict), f"Pre-parsed arguments missing from pending tool call: {entry!r}"
 
-                is_async = func_name in state.async_tools
-                effects.append(
-                    SpawnToolWorkerEffect(
-                        call_id=call_id,
-                        func_name=func_name,
-                        func_args_str=func_args_str,
-                        func_args=func_args,
-                        is_async=is_async,
+                    effects.append(
+                        ToolLoopUIEffect(
+                            kind=UIEffectKind.TOOL_RUNNING,
+                            func_name=func_name,
+                            func_args=func_args,
+                        )
                     )
-                )
+                    effects.append(
+                        LogAgentEffect(
+                            location="tool_loop_state.py:tool_execute",
+                            message="Executing tool",
+                            data={"tool": func_name, "round": state.round_num},
+                        )
+                    )
+                    effects.append(ToolLoopUIEffect(kind=UIEffectKind.DEBUG, text=f"Tool call: {func_name}({func_args_str})"))
 
-                # The pending tool is consumed
-                return FsmTransition(dataclasses.replace(state, pending_tools=state.pending_tools[1:]), effects)
+                    is_async = func_name in state.async_tools
+                    effects.append(
+                        SpawnToolWorkerEffect(
+                            call_id=call_id,
+                            func_name=func_name,
+                            func_args_str=func_args_str,
+                            func_args=func_args,
+                            is_async=is_async,
+                            stream_thinking=is_async and index == 0,
+                        )
+                    )
+
+                # The spawned group is consumed and now in flight.
+                return FsmTransition(
+                    dataclasses.replace(state, pending_tools=state.pending_tools[len(group) :], in_flight=len(group)),
+                    effects,
+                )
 
         case EventKind.TOOL_RESULT:
+            in_flight = max(state.in_flight - 1, 0)
             # The tool has returned; what follows is the drain writing the result into the
             # sidebar, so a Hung line from here on must name that, not the tool.
             effects.append(
@@ -527,8 +577,19 @@ def next_state(state: ToolLoopState, event: ToolLoopEvent) -> FsmTransition[Tool
             if is_success and mutates_document:
                 effects.append(UpdateDocumentContextEffect())
 
-            effects.append(TriggerNextToolEffect())
-            return FsmTransition(state, effects)
+            if in_flight == 0:
+                effects.append(TriggerNextToolEffect())
+            else:
+                # Siblings in the group are still running; restore the execute phase
+                # so a hung sibling is not reported as the drain's tool_result phase.
+                effects.append(
+                    UpdateActivityStateEffect(
+                        phase="tool_execute",
+                        round_num=state.round_num,
+                        tool_name=func_name,
+                    )
+                )
+            return FsmTransition(dataclasses.replace(state, in_flight=in_flight), effects)
 
     # Closed enum. A new EventKind must fail here instead of a no-op transition.
     assert_never(event.kind)

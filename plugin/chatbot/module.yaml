@@ -164,7 +164,7 @@ config:
     max: 5
     widget: number
     label: Deep Research Concurrency
-    helper: "Parallel sub-query workers in Deep Research sidebar mode (internal)."
+    helper: "Most web research sub-agents run at once: Deep Research sub-queries, and web research delegations from one chat reply (always 1 for chat on a local endpoint) (internal)."
     internal: true
 
   deep_research_max_sub_queries:

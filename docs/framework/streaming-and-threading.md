@@ -306,14 +306,14 @@ When the LLM finishes a stream and requests tools (`"stream_done"`), WriterAgent
 
 To handle both sync and async tools without freezing the UI, WriterAgent uses an internal dispatch queue:
 
-1. **Queueing:** When `"stream_done"` is received with `tool_calls`, the calls are added to a `pending_tools` list, and a `("next_tool",)` message is pushed onto the queue.
-2. **Dispatching:** The main loop picks up `"next_tool"` and keeps pumping through items already pulled. A true callback return does not drop that tail; it is applied only after the batch. A false return leaves the drain running. It pops the first tool from `pending_tools`:
-   - **Async Tools (`ASYNC_TOOLS` set):** Spawned on a dedicated thread. The main loop immediately returns to pumping UI events. When the thread finishes, it pushes a `("tool_done", ...)` message to the queue.
+1. **Queueing:** When `"stream_done"` is received with `tool_calls`, the calls are classified (each entry carries `concurrent_ok`) and added to `pending_tools`, and a `("next_tool",)` message is pushed onto the queue.
+2. **Dispatching:** The main loop picks up `"next_tool"` and keeps pumping through items already pulled. A true callback return does not drop that tail; it is applied only after the batch. A false return leaves the drain running. If `in_flight > 0`, `"next_tool"` does nothing until the running group finishes. Otherwise it pops either the head tool alone, or a consecutive run of `concurrent_ok` web research calls up to `group_cap` (`chatbot.deep_research_concurrency`, or 1 on a local endpoint), and sets `in_flight` to the group size:
+   - **Async Tools (`ASYNC_TOOLS` set):** Spawned on a dedicated thread. The main loop immediately returns to pumping UI events. Only the first call of a concurrent group receives the `TOOL_THINKING` callback so thinking text does not interleave. When a thread finishes, it pushes a `("tool_done", ...)` message to the queue.
    - **Sync Tools (UNO operations):** Also started on a dedicated thread, so the drain can keep pumping Stop. The worker checks the spawn-time stop checker before the call. UNO still runs on the main thread: ``ToolRegistry.execute`` marshals sync tools with ``main.call``, and the drain's ``pump_ui_idle`` runs that work. The worker then pushes `("tool_done", ...)`.
-3. **Completion:** When `"tool_done"` is received, the result is saved to the session history, and another `("next_tool",)` message is pushed.
-4. **Next Round:** When `"next_tool"` finds an empty `pending_tools` list and the loop is not stopped, all tools are finished. The loop increments the round counter and spawns a new LLM worker to send the results back to the model. If the loop is already stopped, it exits instead of spawning that worker or the final stream.
+3. **Completion:** When `"tool_done"` is received, the result is saved to the session history in arrival order and `in_flight` is decremented. Another `("next_tool",)` message is pushed only when `in_flight` reaches 0; while siblings remain in flight, the activity phase returns to `tool_execute`.
+4. **Next Round:** When `"next_tool"` finds an empty `pending_tools` list, `in_flight == 0`, and the loop is not stopped, all tools are finished. The loop increments the round counter and spawns a new LLM worker to send the results back to the model. If the loop is already stopped, it exits instead of spawning that worker or the final stream.
 
-This sequentializes tool execution while guaranteeing the UI never freezes during network-bound tool operations.
+This keeps document edits and other tools sequential while letting consecutive web research calls overlap without freezing the UI.
 
 Smolagents (`ToolCallingAgent.process_tool_calls`) uses the same rule: multiple `tool_calls` in one assistant turn run **in list order on the current thread**, not a thread pool. Furthermore, tools executed by smol sub-agents run on the LO main / chat drain thread via `SmolToolAdapter` (unless they are async).
 

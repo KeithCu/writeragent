@@ -1,3 +1,4 @@
+import json
 from unittest.mock import Mock, MagicMock, patch
 
 import pytest
@@ -1102,3 +1103,125 @@ def test_spawn_llm_worker_translates_thinking_status(monkeypatch) -> None:
         ToolCallingMixin.spawn_llm_worker(panel, MagicMock(), MagicMock(), 128, [], round_num=1)
 
     panel._set_status.assert_called_with("T:Thinking (round 2)...")
+
+
+def test_stream_done_classifies_concurrent_ok_and_respects_mcp_flag() -> None:
+    from plugin.chatbot.tool_loop_actions import current_turn
+
+    panel, _session = setup_mock_panel()
+    item = (
+        StreamQueueKind.STREAM_DONE,
+        {
+            "content": "",
+            "tool_calls": [
+                {"id": "c1", "function": {"name": "delegate_to_subagent", "arguments": '{"domain": "web_research", "task": "a"}'}},
+                {"id": "c2", "function": {"name": "delegate_to_subagent", "arguments": '{"domain": "web_research", "task": "b"}'}},
+                {"id": "c3", "function": {"name": "apply_content", "arguments": '{"content": "x"}'}},
+            ],
+        },
+    )
+    with patch("plugin.chatbot.tool_loop_actions.get_config", return_value=False):
+        event = ToolCallingMixin._create_event_from_stream_item(panel, item)
+        assert event is not None and event.data is not None
+        assert event.data["concurrent_ok"] == [True, True, False]
+
+        turn = current_turn(panel)
+        assert turn is not None
+        turn.external_mcp_result_seen = True
+        event_after_mcp = ToolCallingMixin._create_event_from_stream_item(panel, item)
+        assert event_after_mcp is not None and event_after_mcp.data is not None
+        assert event_after_mcp.data["concurrent_ok"] == [False, False, False]
+
+
+def test_concurrent_web_researches_overlap_and_append_in_arrival_order() -> None:
+    import queue as queue_mod
+
+    from plugin.chatbot.tool_loop_actions import ToolLoopEffectInterpreter, current_turn
+    from plugin.chatbot.tool_loop_state import ToolLoopState
+
+    panel, session = setup_mock_panel()
+    turn = current_turn(panel)
+    assert turn is not None
+    q: queue_mod.Queue = queue_mod.Queue()
+    turn.queue = q
+    turn.batcher = None
+    turn.active_execute_tool_fn = lambda name, args, *_a, **_k: json.dumps({"status": "ok", "task": args.get("task")})
+    panel._tool_loop_interpreter = ToolLoopEffectInterpreter(panel)
+    panel._sm_state = ToolLoopState(
+        round_num=0,
+        pending_tools=[],
+        max_rounds=5,
+        async_tools=frozenset({"delegate_to_subagent"}),
+        group_cap=2,
+    )
+
+    started: list = []
+
+    def capture(func, *args, **kwargs):
+        started.append(func)
+        return Mock()
+
+    stream_done = (
+        StreamQueueKind.STREAM_DONE,
+        {
+            "content": "",
+            "tool_calls": [
+                {"id": "call_1", "function": {"name": "delegate_to_subagent", "arguments": '{"domain": "web_research", "task": "first"}'}},
+                {"id": "call_2", "function": {"name": "delegate_to_subagent", "arguments": '{"domain": "web_research", "task": "second"}'}},
+            ],
+        },
+    )
+    with (
+        patch("plugin.chatbot.tool_loop_actions.run_in_background", side_effect=capture),
+        patch("plugin.chatbot.tool_loop_actions.get_config", return_value=False),
+    ):
+        assert panel._handle_stream_completion(stream_done) is False
+        next_item = q.get_nowait()
+        assert next_item == (StreamQueueKind.NEXT_TOOL,)
+        assert panel._handle_stream_completion(next_item) is False
+
+    # Both workers were spawned before either executed.
+    assert len(started) == 2
+
+    # Run second worker first and feed its TOOL_DONE: no NEXT_TOOL queued yet.
+    started[1]()
+    done_2 = q.get_nowait()
+    assert done_2[0] == StreamQueueKind.TOOL_DONE
+    assert done_2[1] == "call_2"
+    assert panel._handle_stream_completion(done_2) is False
+    assert q.empty()
+
+    # Run first worker and feed its TOOL_DONE: NEXT_TOOL is now queued.
+    started[0]()
+    done_1 = q.get_nowait()
+    assert done_1[0] == StreamQueueKind.TOOL_DONE
+    assert done_1[1] == "call_1"
+    assert panel._handle_stream_completion(done_1) is False
+    assert q.get_nowait() == (StreamQueueKind.NEXT_TOOL,)
+
+    # History has the assistant row followed by tool rows in arrival order.
+    assert session.messages[0]["role"] == "assistant"
+    tool_rows = [m for m in session.messages if m.get("role") == "tool"]
+    assert [m["tool_call_id"] for m in tool_rows] == ["call_2", "call_1"]
+
+
+@patch("plugin.chatbot.tool_loop.run_stream_drain_loop")
+@patch("plugin.chatbot.tool_loop.get_config")
+def test_start_tool_calling_async_sets_group_cap_from_endpoint(mock_get_config, mock_drain_loop) -> None:
+    seen_caps: list[int] = []
+
+    for endpoint in ("http://127.0.0.1:8080/v1", "https://api.openai.com/v1"):
+        panel, _session = setup_mock_panel()
+        mock_drain_loop.side_effect = lambda *_a, _p=panel, **_k: seen_caps.append(_p._sm_state.group_cap)
+        client = Mock()
+        client.endpoint.return_value = endpoint
+        panel._start_tool_calling_async(
+            client,
+            model="mock-model",
+            max_tokens=100,
+            tools=[],
+            execute_tool_fn=Mock(),
+            max_tool_rounds=10,
+        )
+
+    assert seen_caps == [1, 2]

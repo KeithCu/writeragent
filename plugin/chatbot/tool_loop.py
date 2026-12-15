@@ -5,9 +5,10 @@ multi-round tool-calling loop plus simple streaming fallback.
 
 Concurrency: the model stream runs on a **dedicated** background thread
 so typing in Writer stays live. Tokens are queued; the LibreOffice UI
-thread drains them and updates the sidebar. Only one tool runs per LLM
-round (the loop waits for ``TOOL_RESULT`` before the next). This mixin
-holds its own ``LlmClient``; the grammar checker has a separate client.
+thread drains them and updates the sidebar. Tools run one at a time in
+order, except consecutive web research calls, which run together up to
+``chatbot.deep_research_concurrency`` (always 1 on a local endpoint). This
+mixin holds its own ``LlmClient``; the grammar checker has a separate client.
 Document edits and widget updates stay on the drain / main thread, not
 on the LLM worker.
 """
@@ -71,17 +72,20 @@ from plugin.chatbot.tool_loop_actions import (
     assign_send_outcome,
     build_tool_execute_fn,
     clear_pending_audio_wav,
+    concurrent_ok_flags,
     current_turn,
     finalize_sidebar_assistant_response,
     note_stop_partial,
     persist_assistant_on_turn,
     put_for_turn,
+    research_group_cap,
     running_turn,
     session_for_turn,
     show_inline_approval,
     spawn_queue,
     take_stop_partial,
     typed_api_key,
+    web_research_needs_approval,
 )
 
 from plugin.chatbot.tool_loop_state import (
@@ -91,6 +95,7 @@ from plugin.chatbot.tool_loop_state import (
     as_dict,
     next_state,
     object_dict_or_empty,
+    pending_tool_call_fields,
 )
 from plugin.chatbot.compaction import (
     compact_session,
@@ -888,12 +893,18 @@ class ToolCallingMixin:
         if raw_kind == StreamQueueKind.STREAM_DONE:
             response = data
             tool_calls = response.get("tool_calls") if isinstance(response, dict) else None
-            parsed_tool_args = [_parsed_tool_call_args(tc) for tc in tool_calls] if isinstance(tool_calls, list) else []
+            calls = tool_calls if isinstance(tool_calls, list) else []
+            parsed_tool_args = [_parsed_tool_call_args(tc) for tc in calls]
+            concurrent_ok = concurrent_ok_flags(
+                [(pending_tool_call_fields(tc)[0], args) for tc, args in zip(calls, parsed_tool_args)],
+                web_research_needs_approval(current_turn(self._panel)),
+            )
             return ToolLoopEvent(
                 kind=EventKind.STREAM_DONE,
                 data={
                     "response": response,
                     "parsed_tool_args": parsed_tool_args,
+                    "concurrent_ok": concurrent_ok,
                     "has_audio": bool(self._panel.audio_wav_path),
                 },
             )
@@ -1098,7 +1109,13 @@ class ToolCallingMixin:
         async_tool_default = frozenset({"web_research", "image_generate"})
         async_tools = best_effort(_get_async_tools, "Failed to get async tools list, falling back to defaults", default=async_tool_default)
 
-        self._sm_state = ToolLoopState(round_num=0, pending_tools=[], max_rounds=max_tool_rounds, async_tools=async_tools)
+        self._sm_state = ToolLoopState(
+            round_num=0,
+            pending_tools=[],
+            max_rounds=max_tool_rounds,
+            async_tools=async_tools,
+            group_cap=research_group_cap(client.endpoint()),
+        )
 
         turn = running_turn(self._panel)
         if turn is None:

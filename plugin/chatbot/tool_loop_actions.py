@@ -44,11 +44,13 @@ from plugin.chatbot.tool_loop_state import (
 from plugin.chatbot.web_research_chat import web_research_cache_chat_text
 from plugin.framework.stream_batch import StreamQueueKind
 from plugin.framework.client.model_fetcher import has_native_vision, set_native_audio_support
+from plugin.framework.client.provider_detection import is_local_host
 from plugin.framework.html_stripper import StreamingHTMLStripper
 from plugin.framework.i18n import _
 from plugin.framework.json_utils import safe_json_loads
 from plugin.framework.config import get_config
 from plugin.framework.constants import DELEGATE_SUBAGENT_TOOL
+from plugin.framework.url_utils import get_url_hostname
 from plugin.framework.errors import (
     DocumentDisposedError,
     ToolExecutionError,
@@ -125,6 +127,42 @@ def domain_from_delegate_args(func_args: Mapping[str, Any]) -> str:
     return "?"
 
 
+def is_web_research_call(name: str, args: Mapping[str, Any]) -> bool:
+    """A delegation to the web_research domain, or a by-name call to the hidden web_research tool."""
+    # Delegate gateways forward domain=web_research to WebResearchTool, and the
+    # name == "web_research" arm covers a by-name call to the hidden tool so it
+    # goes through the same approval and concurrency rules.
+    return name == "web_research" or (name == DELEGATE_SUBAGENT_TOOL and args.get("domain") == "web_research")
+
+
+def web_research_needs_approval(turn: TurnController | None) -> bool:
+    """Web research asks Accept/Change/Reject when the setting is on or remote MCP text was seen this turn."""
+    return bool(get_config("chatbot.prompt_for_web_research")) or (turn is not None and turn.external_mcp_result_seen)
+
+
+def concurrent_ok_flags(calls: list[tuple[str, dict[str, Any]]], needs_approval: bool) -> list[bool]:
+    """Which calls of one reply may run beside each other: web research only.
+
+    The sidebar shows one approval card at a time, so nothing runs concurrently when approval may be
+    needed. That includes a reply with an mcp delegation: its result turns approval on for the rest
+    of the turn.
+    """
+    if needs_approval or any(name == DELEGATE_SUBAGENT_TOOL and args.get("domain") == "mcp" for name, args in calls):
+        return [False] * len(calls)
+    return [is_web_research_call(name, args) for name, args in calls]
+
+
+def research_group_cap(endpoint: str) -> int:
+    """Most web researches one tool group runs at once.
+
+    A local server gets 1: a request queued behind another research's reply can pass
+    request_timeout, and the turn waits for the whole group anyway.
+    """
+    if is_local_host(get_url_hostname(endpoint)):
+        return 1
+    return int(get_config("chatbot.deep_research_concurrency"))
+
+
 def _truncate_delegate_task(task: str, max_len: int = DELEGATE_TASK_CHAT_MAX) -> str:
     # crosshair: off
     # Display-only helper. Chat may show 120 chars; specialize still gets
@@ -162,17 +200,24 @@ def format_delegate_result_chat_line(func_args: Mapping[str, Any], result_data: 
     # crosshair: off
     """Completion line for delegate gateway tools (domain shown; success is short)."""
     domain = domain_from_delegate_args(func_args)
+    label = domain
+    # Researches in one group finish in any order, so the task preview tells their result lines apart.
+    if domain == "web_research":
+        raw_task = func_args.get("task")
+        task_preview = "" if raw_task is None else _truncate_delegate_task(str(raw_task), 60)
+        if task_preview:
+            label = f"{domain}: {task_preview}"
     status = result_data.get("status")
     verb = "failed" if status == "error" else "incomplete" if status == "incomplete" else None
     if verb:
-        return f"[delegate ({domain}) {verb}: {_result_note(result_data)}]\n"
+        return f"[delegate ({label}) {verb}: {_result_note(result_data)}]\n"
     cache_block = web_research_cache_chat_text(result_data) if domain == "web_research" else ""
     # Vision gateway shortcut (local OCR) surfaces a user-facing message; other
     # delegate domains carry long internal workflow text that must stay off chat.
     msg = result_data.get("message")
     if domain == "vision" and isinstance(msg, str) and msg.strip():
-        return cache_block + f"[delegate ({domain}): {msg.strip()}]\n"
-    return cache_block + f"[delegate ({domain}): done]\n"
+        return cache_block + f"[delegate ({label}): {msg.strip()}]\n"
+    return cache_block + f"[delegate ({label}): done]\n"
 
 
 def format_tool_running_ui(func_name: str, func_args: Mapping[str, Any]) -> tuple[str, str]:
@@ -870,11 +915,7 @@ def build_tool_execute_fn(
         safe_args = args if isinstance(args, dict) else {}
 
         delegate_domain = str(safe_args.get("domain") or "") if name == DELEGATE_SUBAGENT_TOOL else ""
-        # Delegate gateways forward domain=web_research to WebResearchTool with this ctx,
-        # so they need the approval wiring set up here.
-        # The name == "web_research" arm covers a by-name call to the hidden tool:
-        # the registry still runs it, and it must not skip approval.
-        needs_web_research_ui = name == "web_research" or delegate_domain == "web_research"
+        needs_web_research_ui = is_web_research_call(name, safe_args)
         needs_document_research_ui = delegate_domain == "document_research"
         needs_mcp_ui = delegate_domain == "mcp"
         if needs_web_research_ui or needs_document_research_ui or needs_mcp_ui:
@@ -883,9 +924,7 @@ def build_tool_execute_fn(
         prompt_for_web = False
         if needs_web_research_ui:
             try:
-                prompt_for_web = bool(get_config("chatbot.prompt_for_web_research")) or (
-                    captured_turn is not None and captured_turn.external_mcp_result_seen
-                )
+                prompt_for_web = web_research_needs_approval(captured_turn)
             except Exception as ex:
                 # Fail closed. Leaving approval_cb as None after a config
                 # error skips Accept/Change/Reject: web_research prompts when
@@ -1178,7 +1217,7 @@ class ToolLoopEffectInterpreter:
                     "captured_turn": turn,
                 }
                 call_kwargs["status_callback"] = tool_status_callback
-                if effect.is_async:
+                if effect.stream_thinking:
 
                     def tool_thinking_callback(msg: str) -> None:
                         turn.put((StreamQueueKind.TOOL_THINKING, msg))

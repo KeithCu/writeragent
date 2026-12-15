@@ -113,7 +113,7 @@ Keep `next_state` pure and keep the queue. Generalize "one tool in flight" to "a
   - no approval will be needed: `chatbot.prompt_for_web_research` is off and `turn.external_mcp_result_seen` is false, and
   - the same batch contains no `delegate_to_subagent(domain="mcp")` call. An MCP result sets `external_mcp_result_seen` (`tool_loop_actions.py:940-941`), which turns on approval for later web research in the turn. Starting research before that MCP call finishes would skip a prompt that should appear.
 
-  Use an explicit allowlist method on the tool (for example `ToolBase.runs_concurrently(arguments) -> bool`, default false, overridden by `DelegateToSubagent` for `web_research`), not `is_async() and not detects_mutation()`. That broader rule would also pick up `mcp` and `document_research`, which have the ordering and approval issues above, and would silently widen as new async tools are added.
+  Classify via a single helper `is_web_research_call(name, args)` in `plugin/chatbot/tool_loop_actions.py` (shared by `build_tool_execute_fn` and `concurrent_ok_flags`) rather than adding a `ToolBase` method or widening to `is_async() and not detects_mutation()`. Keeping one owner avoids duplicating the allowlist across `DelegateToSubagent` and `WebResearchTool` and keeps `mcp` and `document_research` serial.
 - **State.** Add `in_flight: int = 0` to `ToolLoopState`.
 - **`NEXT_TOOL`.** If `in_flight > 0`, do nothing. Otherwise, if the head of `pending_tools` is concurrent-safe, take the longest run of consecutive concurrent-safe entries (capped, see 4.6) and emit one `SpawnToolWorkerEffect` per entry; set `in_flight` to the group size. A serial head spawns one call with `in_flight = 1`, exactly as today. Only consecutive runs are grouped, so a serial call never starts before the calls listed ahead of it have finished, and never runs beside one.
 - **`TOOL_RESULT`.** Add the `tool` row, decrement `in_flight`, and emit `TriggerNextToolEffect` only when it reaches 0.
@@ -121,7 +121,7 @@ Keep `next_state` pure and keep the queue. Generalize "one tool in flight" to "a
 
 ### 4.3 Result ordering and ids
 
-- Ids are already unique per turn after `with_tool_call_ids`. Every supported API matches results by id, and Anthropic merges consecutive tool rows regardless of their order, so appending rows **in arrival order** is valid and is the least code.
+- Ids are already unique per turn after `with_tool_call_ids`. Claude and OpenAI document result matching by call id, and Anthropic merges consecutive tool rows regardless of their order, so appending rows **in arrival order** is valid for those providers and is the least code. Gemini's OpenAI-compatible endpoint does not document result ordering in prose, so arrival-order attribution on Gemini is **unverified** and requires a live check.
 - If deterministic history matters for evals or tests, buffer results by position and append them in call order when `in_flight` reaches 0. That costs a small dict on the state; I would start without it and add it only if a test or a cache-hit measurement needs it.
 - The document snapshot keeps folding into the last tool row of the round (`chat_session.py:194-207`); nothing changes there.
 
@@ -140,7 +140,7 @@ Keep `next_state` pure and keep the queue. Generalize "one tool in flight" to "a
 ### 4.6 Limits and shared resources
 
 - **Cap.** Reuse `chatbot.deep_research_concurrency` (default 2, max 5, `module.yaml:160-168`) as the group cap rather than adding a key, and widen its helper text. Remaining calls simply form the next group.
-- **Local single-slot servers.** Sub-agent requests do not take `llm_request_lane`, so two concurrent researches against llama.cpp or Ollama queue at the server (or compete for GPU memory). Deep Research already accepts this at concurrency 2. Option: force the cap to 1 when the endpoint is local (`provider_detection.is_local_host`, `plugin/framework/client/provider_detection.py:82`).
+- **Local single-slot servers.** Sub-agent requests do not take `llm_request_lane`, so two concurrent researches against llama.cpp or Ollama queue at the server (and can hit the 120 s `request_timeout` while waiting behind a sibling's long reply). Implemented: `research_group_cap` forces the chat group cap to 1 when the chat endpoint is local (`is_local_host(get_url_hostname(endpoint))`).
 - **Browser.** Two runs share one local browser through `LocalBrowserRefCount`; this is the Deep Research path.
 - **Rate limits.** Remote providers may return 429 sooner with two sub-agents; the transport's retry budget already handles 429.
 
@@ -182,8 +182,8 @@ Follow `AGENTS.md`: each test must fail if its production line is reverted.
 | 1 (done) | Make `parallel_tool_calls` real: read it in `_chat_payload` and the Responses payload; Anthropic sends `disable_parallel_tool_use` when it is false; fix the config comment; update the shim tests. | ~15 lines + 3–4 tests |
 | 2 (code done, eval pending) | Add the "batch only independent calls" line to the chat prompt and flip the default to `True`; run the `eval-ab` comparison in section 5 to confirm rounds drop and correctness holds. | 1–2 lines + an eval run |
 | 3 | Optional, from eval results: stop a serial batch at the first failed mutating call, with skipped rows. | ~30 lines in `next_state` + tests |
-| 4 | Concurrent web research: `runs_concurrently` on the tool, classification in `_create_event_from_stream_item`, `in_flight` in `ToolLoopState`, group spawn in `NEXT_TOOL`, decrement in `TOOL_RESULT`, cap from `deep_research_concurrency`. Approval cases fall back to serial. | ~80–120 lines + FSM and classification tests |
-| 5 | UI polish for groups: one thinking stream, task preview on result lines, combined activity name. | ~30–50 lines |
+| 4 (done) | Concurrent web research: `is_web_research_call` / `concurrent_ok_flags` / `research_group_cap` in `tool_loop_actions.py`, classification in `_create_event_from_stream_item`, `in_flight` and `group_cap` in `ToolLoopState`, group spawn in `NEXT_TOOL`, decrement in `TOOL_RESULT`, cap from `deep_research_concurrency` (1 on local endpoints). Approval cases fall back to serial. | ~80–120 lines + FSM and classification tests |
+| 5 (done) | UI polish for groups: one thinking stream (`stream_thinking` on the first group member), task preview on `web_research` result lines, combined activity name (`<tool> x<N>`). | ~30–50 lines |
 | 6 | Optional: a batch approval card so groups can run concurrently with `prompt_for_web_research` on. | UI work in `panel_events.py`, ~100 lines |
 | 7 | Optional: let web research sub-agents batch their own `web_search` / `visit_webpage` calls (fix the id sort at `agents.py:1148` first). Concurrency there would need its own design; serial batching alone already saves sub-agent rounds. | Small for serial batching |
 

@@ -31,13 +31,23 @@ from plugin.chatbot.tool_loop_state import (
 )
 
 # --- Helpers ---
-def create_base_state(round_num=0, pending_tools=None, max_rounds=5, is_stopped=False):
+def create_base_state(
+    round_num=0,
+    pending_tools=None,
+    max_rounds=5,
+    is_stopped=False,
+    in_flight=0,
+    group_cap=1,
+    async_tools=None,
+):
     return ToolLoopState(
         round_num=round_num,
         pending_tools=pending_tools or [],
         max_rounds=max_rounds,
         is_stopped=is_stopped,
-        async_tools=frozenset(["web_research", "image_generate"])
+        async_tools=async_tools if async_tools is not None else frozenset(["web_research", "image_generate"]),
+        in_flight=in_flight,
+        group_cap=group_cap,
     )
 
 def create_event(kind: EventKind, **kwargs):
@@ -65,6 +75,8 @@ def create_event(kind: EventKind, **kwargs):
                         else:
                             parsed_args.append({})
             kwargs["parsed_tool_args"] = parsed_args
+        if "concurrent_ok" not in kwargs:
+            kwargs["concurrent_ok"] = [False] * len(kwargs["parsed_tool_args"])
     elif kind == EventKind.TOOL_RESULT:
         if "result_data" not in kwargs:
             res_str = kwargs.get("result")
@@ -892,3 +904,156 @@ def test_describe_empty_response_tool_calls_handles_all_shapes() -> None:
     assert _describe_empty_response_tool_calls("not-a-list") == "present"
     assert _describe_empty_response_tool_calls({"k": 1}) == "present"
     assert _describe_empty_response_tool_calls(["not-a-dict"]) == "1"
+
+
+def _pending_call(call_id: str, name: str, args: dict, *, concurrent_ok: bool) -> dict:
+    return {
+        "id": call_id,
+        "function": {"name": name, "arguments": json.dumps(args)},
+        "parsed_args": args,
+        "concurrent_ok": concurrent_ok,
+    }
+
+
+def test_concurrent_group_web_web_edit_lifecycle() -> None:
+    pending = [
+        _pending_call("c1", "delegate_to_subagent", {"domain": "web_research", "task": "a"}, concurrent_ok=True),
+        _pending_call("c2", "delegate_to_subagent", {"domain": "web_research", "task": "b"}, concurrent_ok=True),
+        _pending_call("c3", "apply_content", {"content": "x"}, concurrent_ok=False),
+    ]
+    state = create_base_state(
+        pending_tools=pending,
+        group_cap=2,
+        async_tools=frozenset({"delegate_to_subagent", "web_research"}),
+    )
+
+    tr1 = next_state(state, create_event(EventKind.NEXT_TOOL))
+    spawns1 = [e for e in tr1.effects if isinstance(e, SpawnToolWorkerEffect)]
+    assert [s.call_id for s in spawns1] == ["c1", "c2"]
+    assert [s.stream_thinking for s in spawns1] == [True, False]
+    assert tr1.state.in_flight == 2
+    assert [tc["id"] for tc in tr1.state.pending_tools] == ["c3"]
+    act1 = next(e for e in tr1.effects if isinstance(e, UpdateActivityStateEffect))
+    assert act1 == UpdateActivityStateEffect(phase="tool_execute", round_num=0, tool_name="delegate_to_subagent x2")
+
+    # First sibling finishes: adds tool row, does not trigger NEXT_TOOL, restores tool_execute activity.
+    tr2 = next_state(
+        tr1.state,
+        create_event(
+            EventKind.TOOL_RESULT,
+            call_id="c2",
+            func_name="delegate_to_subagent",
+            func_args_str='{"domain": "web_research", "task": "b"}',
+            result='{"status": "ok"}',
+        ),
+    )
+    assert tr2.state.in_flight == 1
+    assert any(isinstance(e, AddMessageEffect) and e.call_id == "c2" for e in tr2.effects)
+    assert not any(isinstance(e, TriggerNextToolEffect) for e in tr2.effects)
+    assert tr2.effects[-1] == UpdateActivityStateEffect(phase="tool_execute", round_num=0, tool_name="delegate_to_subagent")
+
+    # Second sibling finishes: in_flight hits 0 and triggers NEXT_TOOL.
+    tr3 = next_state(
+        tr2.state,
+        create_event(
+            EventKind.TOOL_RESULT,
+            call_id="c1",
+            func_name="delegate_to_subagent",
+            func_args_str='{"domain": "web_research", "task": "a"}',
+            result='{"status": "ok"}',
+        ),
+    )
+    assert tr3.state.in_flight == 0
+    assert any(isinstance(e, TriggerNextToolEffect) for e in tr3.effects)
+
+    # Next NEXT_TOOL spawns the serial edit alone.
+    tr4 = next_state(tr3.state, create_event(EventKind.NEXT_TOOL))
+    spawns4 = [e for e in tr4.effects if isinstance(e, SpawnToolWorkerEffect)]
+    assert [s.call_id for s in spawns4] == ["c3"]
+    assert spawns4[0].stream_thinking is False
+    assert tr4.state.in_flight == 1
+    assert tr4.state.pending_tools == []
+    act4 = next(e for e in tr4.effects if isinstance(e, UpdateActivityStateEffect))
+    assert act4 == UpdateActivityStateEffect(phase="tool_execute", round_num=0, tool_name="apply_content")
+
+
+def test_serial_head_precedes_concurrent_group() -> None:
+    pending = [
+        _pending_call("c1", "apply_content", {"content": "x"}, concurrent_ok=False),
+        _pending_call("c2", "delegate_to_subagent", {"domain": "web_research", "task": "a"}, concurrent_ok=True),
+        _pending_call("c3", "delegate_to_subagent", {"domain": "web_research", "task": "b"}, concurrent_ok=True),
+    ]
+    state = create_base_state(pending_tools=pending, group_cap=2, async_tools=frozenset({"delegate_to_subagent"}))
+
+    tr1 = next_state(state, create_event(EventKind.NEXT_TOOL))
+    spawns1 = [e for e in tr1.effects if isinstance(e, SpawnToolWorkerEffect)]
+    assert [s.call_id for s in spawns1] == ["c1"]
+    assert tr1.state.in_flight == 1
+
+    tr2 = next_state(
+        tr1.state,
+        create_event(EventKind.TOOL_RESULT, call_id="c1", func_name="apply_content", func_args_str="{}", result='{"status": "ok"}'),
+    )
+    assert tr2.state.in_flight == 0
+
+    tr3 = next_state(tr2.state, create_event(EventKind.NEXT_TOOL))
+    spawns3 = [e for e in tr3.effects if isinstance(e, SpawnToolWorkerEffect)]
+    assert [s.call_id for s in spawns3] == ["c2", "c3"]
+    assert tr3.state.in_flight == 2
+
+
+def test_concurrent_group_respects_group_cap() -> None:
+    pending = [
+        _pending_call("c1", "delegate_to_subagent", {"domain": "web_research", "task": "a"}, concurrent_ok=True),
+        _pending_call("c2", "delegate_to_subagent", {"domain": "web_research", "task": "b"}, concurrent_ok=True),
+        _pending_call("c3", "delegate_to_subagent", {"domain": "web_research", "task": "c"}, concurrent_ok=True),
+    ]
+
+    tr_cap2 = next_state(create_base_state(pending_tools=pending, group_cap=2), create_event(EventKind.NEXT_TOOL))
+    assert [e.call_id for e in tr_cap2.effects if isinstance(e, SpawnToolWorkerEffect)] == ["c1", "c2"]
+    assert [tc["id"] for tc in tr_cap2.state.pending_tools] == ["c3"]
+
+    tr_after = next_state(
+        create_base_state(pending_tools=tr_cap2.state.pending_tools, group_cap=2),
+        create_event(EventKind.NEXT_TOOL),
+    )
+    assert [e.call_id for e in tr_after.effects if isinstance(e, SpawnToolWorkerEffect)] == ["c3"]
+
+    tr_cap1 = next_state(create_base_state(pending_tools=pending, group_cap=1), create_event(EventKind.NEXT_TOOL))
+    assert [e.call_id for e in tr_cap1.effects if isinstance(e, SpawnToolWorkerEffect)] == ["c1"]
+    assert tr_cap1.state.in_flight == 1
+
+
+def test_next_tool_noop_while_in_flight_even_with_empty_pending() -> None:
+    state = create_base_state(pending_tools=[], in_flight=1, group_cap=2)
+    tr = next_state(state, create_event(EventKind.NEXT_TOOL))
+    assert tr.state == state
+    assert not any(isinstance(e, (SpawnLLMWorkerEffect, SpawnFinalStreamEffect, SpawnToolWorkerEffect)) for e in tr.effects)
+
+
+def test_stop_with_two_in_flight_exits_without_spawning() -> None:
+    pending = [_pending_call("c3", "apply_content", {"content": "x"}, concurrent_ok=False)]
+    state = create_base_state(pending_tools=pending, in_flight=2, group_cap=2)
+    stopped = next_state(state, create_event(EventKind.STOP_REQUESTED)).state
+    tr = next_state(stopped, create_event(EventKind.NEXT_TOOL))
+    assert any(isinstance(e, ExitLoopEffect) for e in tr.effects)
+    assert not any(isinstance(e, SpawnToolWorkerEffect) for e in tr.effects)
+
+
+def test_stream_done_carries_concurrent_ok_only_on_pending_not_history() -> None:
+    tool_calls = [
+        {"id": "c1", "function": {"name": "delegate_to_subagent", "arguments": '{"domain": "web_research"}'}},
+        {"id": "c2", "function": {"name": "apply_content", "arguments": "{}"}},
+    ]
+    tr = next_state(
+        create_base_state(group_cap=2),
+        create_event(
+            EventKind.STREAM_DONE,
+            response={"tool_calls": tool_calls, "content": None},
+            concurrent_ok=[True, False],
+        ),
+    )
+    assert [tc["concurrent_ok"] for tc in tr.state.pending_tools] == [True, False]
+    msg = next(e for e in tr.effects if isinstance(e, AddMessageEffect))
+    assert msg.tool_calls is not None
+    assert all("concurrent_ok" not in tc for tc in msg.tool_calls)
