@@ -540,6 +540,12 @@ _DB_CRIT_SINGLE = [["Tree", "Height"], ["Apple", ">15"]]
         pytest.param("=ODDFPRICE(45292; 47118; 45000; 45500; 0.08; 0.09; 100; 2; 1)", [], pytest.approx(93.483446, abs=1e-4), id="oddfprice"),
         pytest.param("=ODDFYIELD(45292; 47118; 45000; 45500; 0.08; 95; 100; 2; 1)", [], pytest.approx(0.092309, abs=1e-4), id="oddfyield"),
         pytest.param("=ODDLPRICE(45292; 47118; 45000; 0.08; 0.09; 100; 2; 1)", [], pytest.approx(94.5685732, abs=1e-4), id="oddlprice"),
+        pytest.param("=PDURATION(0.025; 2000; 2200)", [], pytest.approx(math.log(2200 / 2000) / math.log1p(0.025)), id="pduration"),
+        pytest.param("=PPMT(0.1/12; 1; 24; 2000)", [], pytest.approx(-75.62, abs=1e-2), id="ppmt"),
+        pytest.param("=RATE(48; -200; 8000)", [], pytest.approx(0.007701472488, rel=1e-5), id="rate"),
+        pytest.param("=RRI(8; 10000; 11000)", [], pytest.approx((11000 / 10000) ** (1.0 / 8.0) - 1.0), id="rri"),
+        pytest.param("=SLN(30000; 7500; 10)", [], pytest.approx(2250.0), id="sln"),
+        pytest.param("=SYD(30000; 7500; 10; 1)", [], pytest.approx(4090.909090909091), id="syd"),
         # P2 & logical/trig/date/lookup
         pytest.param("=CONCAT(A1;B1)", ["foo", "bar"], "foobar", id="concat"),
         pytest.param("=LEFT(A1;2)", "hello", "he", id="left"),
@@ -1173,17 +1179,3 @@ def test_translate_base_conversions():
     assert exec_result(translate_formula("=DEC2HEX(255; 4)", "A1"), []) == "00FF"
     assert exec_result(translate_formula('=HEX2BIN("F"; 8)', "A1"), []) == "00001111"
     assert exec_result(translate_formula('=OCT2DEC("7777777777")', "A1"), []) == -1.0
-
-
-def test_translate_ppmt_rate_sln_syd_pduration_rri():
-    assert exec_result(translate_formula("=SLN(30000; 7500; 10)", "A1"), []) == pytest.approx(2250.0)
-    assert exec_result(translate_formula("=SYD(30000; 7500; 10; 1)", "A1"), []) == pytest.approx(4090.909090909091)
-    assert exec_result(translate_formula("=PDURATION(0.025; 2000; 2200)", "A1"), []) == pytest.approx(
-        math.log(2200 / 2000) / math.log1p(0.025)
-    )
-    assert exec_result(translate_formula("=RRI(8; 10000; 11000)", "A1"), []) == pytest.approx(
-        (11000 / 10000) ** (1.0 / 8.0) - 1.0
-    )
-    assert exec_result(translate_formula("=PPMT(0.1/12; 1; 24; 2000)", "A1"), []) == pytest.approx(-75.62, abs=1e-2)
-    r = exec_result(translate_formula("=RATE(48; -200; 8000)", "A1"), [])
-    assert r == pytest.approx(0.007701472488, rel=1e-5)

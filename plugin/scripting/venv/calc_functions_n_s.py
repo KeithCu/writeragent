@@ -1310,29 +1310,43 @@ def ppmt(rate: Any, per: Any, nper: Any, pv_val: Any, fv_val: Any = 0, type_val:
 
 
 @propagate_errors
-def rate(nper: Any, pmt_val: Any, pv_val: Any, fv_val: Any = 0, type_val: Any = 0, guess: Any = 0.1) -> float:
-    # ScRate (interpr2.cxx): nper <= 0 is Err:502; type: calc_bool_flag (ScIpmt/ScPpmt/ScRate use GetBool).
+def rate(nper: Any, pmt_val: Any, pv_val: Any, fv_val: Any = 0, type_val: Any = 0, guess: Any = OMITTED) -> float:
+    # ScRate (interpr2.cxx): nper <= 0 is Err:502.
     n = float(nper)
     p = float(pmt_val)
     pv_f = float(pv_val)
     fv_f = float(fv_val)
-    g = float(guess)
+    default_guess = guess is OMITTED
+    g = 0.1 if default_guess else float(guess)
     if n <= 0.0:
         return ILLEGAL_ARGUMENT_NAN
     t = calc_bool_flag(type_val)
     if t is None:
         return float("nan")
-    # numpy-financial divides by rate inside _g_div_gp, so guess == 0 gives NaN where
-    # RateIteration (interpr2.cxx) special-cases fX == 0.0; nudge 0 to 1e-10.
-    if g == 0.0:
-        g = 1e-10
-    # ScRate retries guess*k and guess/k only when guess was omitted (bDefaultGuess);
-    # this runs one numpy-financial solve from guess.
-    res = npf_result("rate", n, p, pv_f, fv_f, t, g)
-    # RateIteration: reject roots <= -1.0 (Err:523 in Calc, #NUM! here).
-    if res <= -1.0:
-        return float("nan")
-    return res
+
+    # r = -1 is a spurious root of the type-1 equation (factor (1 + r) when fv = 0);
+    # numpy-financial approaches -1 from above without reaching it, and RateIteration
+    # requires bValid = (fX > -1.0), so reject roots within 1e-6 of -1.0.
+    def _solve(start: float) -> float | None:
+        # numpy-financial divides by rate inside _g_div_gp, so guess == 0 gives NaN where
+        # RateIteration (interpr2.cxx) special-cases fX == 0.0; nudge 0 to 1e-10.
+        s = 1e-10 if start == 0.0 else start
+        res = npf_result("rate", n, p, pv_f, fv_f, t, s)
+        return res if not math.isnan(res) and res > -1.0 + 1e-6 else None
+
+    ans = _solve(g)
+    if ans is not None:
+        return ans
+    # ScRate (interpr2.cxx): when guess is omitted (bDefaultGuess), retry g*k and g/k for k=2..10.
+    if default_guess:
+        for step in range(2, 11):
+            ans = _solve(g * step)
+            if ans is not None:
+                return ans
+            ans = _solve(g / step)
+            if ans is not None:
+                return ans
+    return float("nan")
 
 
 @propagate_errors
@@ -1364,8 +1378,8 @@ def sln(cost: Any, salvage: Any, life: Any) -> float:
 
 @propagate_errors
 def syd(cost: Any, salvage: Any, life: Any, per: Any) -> float:
-    # ScInterpreter::ScSYD (interpr2.cxx): uses o3tl::div_allow_zero, which lets +/-inf through
-    # PushDouble to IllegalFPOperation (#NUM!, 503), not #DIV/0! like ScSLN.
+    # ScInterpreter::ScSYD (interpr2.cxx): uses o3tl::div_allow_zero, so a zero denominator
+    # gives +/-inf or NaN; either is #NUM! (IllegalFPOperation), not #DIV/0! like ScSLN.
     # ScSYD does not range-check per (unlike Excel, which returns #NUM! for per > life).
     c = float(cost)
     s = float(salvage)

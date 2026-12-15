@@ -1,6 +1,6 @@
 # Candidate `calc.*` helpers for `=PY()` scripts
 
-Research notes, 2026-12-14. No code was changed for this document.
+Status and backlog notes (originally researched 2026-12-14; updated through step 7 / #4662).
 
 **Question.** WriterAgent ships 329 `calc.*` helpers that give `=PY()` scripts Calc's own formula semantics (`calc.sumif`, `calc.xlookup`, `calc.networkdays`, …). Which helpers are still missing, which of them are worth building, and which should come next?
 
@@ -8,7 +8,7 @@ Research notes, 2026-12-14. No code was changed for this document.
 
 1. **About 190 LibreOffice function names (add-ins included) have no helper and no translator emitter.** Most of them fall into a few cheap groups: the Excel 2010 dotted names (`NORM.DIST`, `STDEV.S`, `T.INV.2T`, …), the LibreOffice 25.8 array-shaping functions (`VSTACK`, `TAKE`, `WRAPROWS`, …), the twelve base conversions (`HEX2DEC`, …), and a handful of financial functions that `numpy_financial` already computes.
 2. **The plain aggregates stay out on purpose.** `calc.sum`, `calc.average`, `calc.count`, `calc.median`, `calc.stdev` and the rest were left out because matching Calc in every case is tricky, and `math` / NumPy already cover them (section 3.1). `calc.numbers(*args)` cleans a mixed range so `np.*` works on it, and `MAXIFS` / `MINIFS` now ship alongside the existing `sumifs` family.
-3. **Several inline emitters in `translate.py` give wrong answers today**, for example `QUOTIENT(-7;2)` and `RIGHT(text;0)` (section 5). Routing those through helpers fixes them.
+3. **Several inline emitters in `translate.py` gave wrong answers** (for example `QUOTIENT(-7;2)` and `RIGHT(text;0)`, section 5); step 1 (#4656) routed those through `calc.*` helpers.
 4. **About 25 more names are not worth doing** because they need the document, the network or cell metadata (`INDIRECT`, `CELL`, `WEBSERVICE`, …), or because Python already does the job better (`LAMBDA`, `LET`, `FORECAST.ETS.*` parity).
 
 5. **A December 2026 search found little new to add** (section 3.10). LibreOffice 26.2 and 26.8 added no worksheet functions. Excel's trim references (`A1:.E10`) are the one item worth doing now, because the importer accepts them today with a wrong range; Excel's new `HAS` / `HASANY` / `HASALL` are a **Later**, and `FLATTEN` and `IMPORTCSV` are a **Skip**.
