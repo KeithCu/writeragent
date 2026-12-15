@@ -22,6 +22,7 @@ import struct
 import sys
 import threading
 import time
+import unittest
 import zlib
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -2397,3 +2398,12 @@ def run_in_dummy_thread(fn: Callable[[], None], timeout: float = 5.0) -> None:
         raise TimeoutError(f"Dummy thread failed to finish within {timeout} s")
     if exc:
         raise exc[0]
+
+
+def skip_if_py_worker_unavailable(doc: Any, sheet: Any, col: int = 9) -> None:
+    """Skip the test when the headless ``=PY()`` worker cannot import numpy."""
+    probe = sheet.getCellByPosition(col, 0)
+    probe.setFormula('=PY("import numpy; result = 1")')
+    doc.calculateAll()
+    if probe.getValue() != 1.0:
+        raise unittest.SkipTest("numpy unavailable in headless =PY() worker")
