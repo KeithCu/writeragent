@@ -35,7 +35,7 @@ This pattern is applied to the hardest orchestration paths, each with its own ty
 
 | Machine | File | States / Events |
 |---------|------|-----------------|
-| Tool loop | `plugin/chatbot/tool_loop_state.py` | `ToolLoopState` (`round_num`, `pending_tools`, `is_stopped`, `max_rounds`), `EventKind` (`STOP_REQUESTED`, `STREAM_DONE`, `NEXT_TOOL`, `TOOL_RESULT`, `FINAL_DONE`, `ERROR`) |
+| Tool loop | `plugin/chatbot/tool_loop_state.py` | `ToolLoopState` (`round_num`, `pending_tools`, `is_stopped`, `max_rounds`, `in_flight`, `group_cap`), `EventKind` (`STOP_REQUESTED`, `STREAM_DONE`, `NEXT_TOOL`, `TOOL_RESULT`, `FINAL_DONE`, `ERROR`) |
 | Send button | `plugin/chatbot/send_state.py` | `SendButtonState` (`mode`, `has_text`, `has_audio`, `audio_supported`; `is_busy` / `is_recording` are properties), events for text/record/send/stop lifecycle |
 | Audio recorder | `plugin/chatbot/audio_recorder_state.py` | Record/stop/auto-stop lifecycle |
 | MCP tunnel | `plugin/mcp_server/tunnel_state.py` | Reconnection with explicit `StartProcessEffect`/`ScheduleRetryTimerEffect`/`NotifyUrlAcquiredEffect` |
@@ -48,6 +48,7 @@ The FSMs are not merely hand-tested; they carry **design-by-contract** assertion
 
 - `STOP_REQUESTED` must always produce an `ExitLoopEffect` and set `is_stopped`.
 - `is_stopped` is **sticky**; pending tools never shrink while stopped, and never spawn a `SpawnToolWorkerEffect` after stop.
+- `in_flight` is never negative; spawns only happen when `in_flight == 0` and set `in_flight` to the spawn count; multi-call spawns stay within `group_cap` and require `concurrent_ok is True` on every spawned entry; `TOOL_RESULT` triggers `NEXT_TOOL` iff `in_flight` reaches 0.
 - `round_num` is bounded by `max(round_num + 1, max_rounds)`.
 - Send/Stop mutual exclusion: never `is_busy and is_recording` simultaneously.
 

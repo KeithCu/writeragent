@@ -884,31 +884,6 @@ def test_probe_turns_use_the_output_budget() -> None:
         _clear_effort_memory(endpoint, model)
 
 
-def test_only_parallel_tool_calls_forces_the_wire_flag() -> None:
-    """The parallel case rewrites the flag to true. Every other case leaves the shim's false or omits it."""
-    preset = _preset("deepseek")
-    model = "probe-parallel-flag"
-    endpoint = normalize_endpoint_url(preset.url)
-    _clear_effort_memory(endpoint, model)
-    try:
-        for spec in probe.CASE_SPECS:
-            flags: list[object] = []
-
-            def send(method: str, path: str, body: object, headers: dict[str, str] | None = None, *_args: object, _flags: list[object] = flags, _name: str = spec.name, **_kwargs: object) -> _BytesResponse:
-                parsed = _request_json(body)
-                _flags.append(parsed.get("parallel_tool_calls", "absent"))
-                return _budget_reply(_name, len(_flags))
-
-            _run_probed_case(preset, model, spec.name, send)
-            assert flags, spec.name
-            if spec.name == "parallel_tool_calls":
-                assert all(flag is True for flag in flags), flags
-            else:
-                assert all(flag is False or flag == "absent" for flag in flags), (spec.name, flags)
-    finally:
-        _clear_effort_memory(endpoint, model)
-
-
 def test_parallel_tool_calls_accepts_both_results() -> None:
     bodies: list[dict[str, object]] = []
 
@@ -920,8 +895,7 @@ def test_parallel_tool_calls_accepts_both_results() -> None:
 
     outcome = _run_probed_case(_preset("deepseek"), "deepseek-chat", "parallel_tool_calls", send)
     assert outcome.status == "PASS"
-    assert outcome.reason == "both tool results were accepted (flag forced; shipped client sends false)"
-    assert outcome.details["forced_parallel_tool_calls"] is True
+    assert outcome.reason == "both tool results were accepted"
     assert [body.get("parallel_tool_calls") for body in bodies] == [True, True]
     assert all(_output_cap(body) >= probe.PROBE_MAX_TOKENS for body in bodies)
 
@@ -938,8 +912,6 @@ def test_parallel_tool_calls_names_the_single_call() -> None:
     assert seen[0]["parallel_tool_calls"] is True
     assert "1 tool call" in outcome.reason
     assert "get_city_temperature" in outcome.reason
-    assert "(flag forced; shipped client sends false)" in outcome.reason
-    assert outcome.details["forced_parallel_tool_calls"] is True
 
 
 def test_parallel_tool_calls_leaves_anthropic_body_without_the_flag() -> None:
@@ -952,12 +924,11 @@ def test_parallel_tool_calls_leaves_anthropic_body_without_the_flag() -> None:
     outcome = _run_probed_case(_preset("anthropic"), "claude-probe-parallel", "parallel_tool_calls", send)
     assert outcome.status == "FAIL"
     assert "parallel_tool_calls" not in seen[0]
+    assert "tool_choice" not in seen[0]
     assert "none" in outcome.reason
-    assert "(flag forced; shipped client sends false)" in outcome.reason
-    assert outcome.details["forced_parallel_tool_calls"] is True
 
 
-def test_parallel_tool_calls_forces_responses_flag() -> None:
+def test_parallel_tool_calls_responses_sends_flag() -> None:
     """Pins the outbound flag only. The SSE reply is not a Responses stream."""
     preset = probe.EndpointPreset(
         label="OpenAI",
@@ -1024,18 +995,6 @@ def test_empty_length_turn_reports_output_budget(case: str) -> None:
         assert [_output_cap(b) for b in bodies] == [24, 24, probe.PROBE_RECOVERY_MAX_TOKENS, probe.PROBE_RECOVERY_MAX_TOKENS]
         assert bodies[1]["reasoning_effort"] == "low"
         assert bodies[3]["reasoning_effort"] == "low"
-
-
-def test_parallel_rewrite_keeps_shim_json_encoding() -> None:
-    """Non-ASCII stays escaped the way ``BaseProviderShim._post`` encodes the body."""
-    payload = {"messages": [{"content": "東京"}], "parallel_tool_calls": False}
-    raw = json.dumps(payload).encode("utf-8")
-    rewritten = probe._with_parallel_tool_calls(raw)
-    payload["parallel_tool_calls"] = True
-    assert rewritten == json.dumps(payload).encode("utf-8")
-    assert "東京".encode() not in rewritten
-    untouched = json.dumps({"messages": [{"content": "東京"}]}).encode("utf-8")
-    assert probe._with_parallel_tool_calls(untouched) is untouched
 
 
 def test_prompt_requires_one_endpoint(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
