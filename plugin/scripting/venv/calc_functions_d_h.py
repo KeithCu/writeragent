@@ -21,9 +21,11 @@ from .calc_functions_t_z import vlookup
 from .calc_functions_util import (
     DIV0_NAN,
     ILLEGAL_ARGUMENT_NAN,
+    NA_NAN,
     NESTED_ARRAY_NAN,
     VALUE_NAN,
     approx_floor,
+    as_2d_object,
     as_nonzero,
     cell_text,
     cell_value,
@@ -47,6 +49,7 @@ from .calc_functions_util import (
     regression_result,
     round_half_up,
     round_sig,
+    scalar_args_error,
     scipy_stats,
     serial_to_date,
     trend_fit,
@@ -78,6 +81,7 @@ __all__ = [
     "dollarde",
     "dollarfr",
     "dproduct",
+    "drop",
     "dstdev",
     "dstdevp",
     "dsum",
@@ -94,6 +98,7 @@ __all__ = [
     "erfc_precise",
     "euroconvert",
     "even",
+    "expand",
     "expondist",
     "f_dist_rt",
     "f_inv_rt",
@@ -123,6 +128,7 @@ __all__ = [
     "growth",
     "harmean",
     "hlookup",
+    "hstack",
     "hypgeomdist",
 ]
 
@@ -1084,3 +1090,50 @@ f_dist_rt = fdist
 f_inv_rt = finv
 forecast_linear = forecast
 gammaln_precise = gammaln
+
+
+def drop(array: Any, rows: Any = 0, cols: Any = 0) -> list[list[Any]] | float | str:
+    # ScTakeOrDrop (interpr1.cxx): drops leading (>0) or trailing (<0) rows/cols; abs(n) >= size leaves that axis unchanged.
+    err = scalar_args_error(rows, cols)
+    if err is not None:
+        return err
+    grid = as_2d_object(array)
+    n_rows, n_cols = grid.shape
+    r = 0 if rows is None else whole_number(rows)
+    c = 0 if cols is None else whole_number(cols)
+    row_slice = slice(None) if abs(r) >= n_rows else (slice(r, None) if r >= 0 else slice(None, n_rows + r))
+    col_slice = slice(None) if abs(c) >= n_cols else (slice(c, None) if c >= 0 else slice(None, n_cols + c))
+    return grid[row_slice, col_slice].tolist()
+
+
+def expand(array: Any, rows: Any = None, cols: Any = None, pad_with: Any = NA_NAN) -> list[list[Any]] | float | str:
+    # ScExpand (interpr1.cxx): pads array to (rows, cols) with pad_with (default #N/A); target < 1 or shrinking is Err:502.
+    err = scalar_args_error(rows, cols)
+    if err is not None:
+        return err
+    grid = as_2d_object(array)
+    n_rows, n_cols = grid.shape
+    target_r = n_rows if rows is None else whole_number(rows)
+    target_c = n_cols if cols is None else whole_number(cols)
+    if target_r < 1 or target_c < 1 or target_r < n_rows or target_c < n_cols:
+        return ILLEGAL_ARGUMENT_NAN
+    out = np.full((target_r, target_c), pad_with, dtype=object)
+    out[:n_rows, :n_cols] = grid
+    return out.tolist()
+
+
+def hstack(*arrays: Any) -> list[list[Any]] | float:
+    # ScHStack (interpr1.cxx): stacks arrays side by side, padding shorter arrays at the bottom with #N/A.
+    if not arrays:
+        return VALUE_NAN
+    grids = [as_2d_object(a) for a in arrays]
+    max_rows = max(g.shape[0] for g in grids)
+    padded: list[np.ndarray] = []
+    for g in grids:
+        if g.shape[0] < max_rows:
+            box = np.full((max_rows, g.shape[1]), NA_NAN, dtype=object)
+            box[: g.shape[0], :] = g
+            padded.append(box)
+        else:
+            padded.append(g)
+    return np.hstack(padded).tolist()

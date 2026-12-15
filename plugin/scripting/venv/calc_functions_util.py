@@ -147,6 +147,20 @@ def cell_value(val: Any) -> Any:
     return val.values[0][0] if isinstance(val, CalcRange) and val.shape == (1, 1) else val
 
 
+def as_2d_object(arr: Any, dtype: Any = object) -> np.ndarray:
+    """Normalize a scalar, 1-D vector, or 2-D range/array into a 2-D ndarray (higher rank uses the first plane)."""
+    grid = np.asarray(arr, dtype=dtype)
+    if grid.ndim > 2:
+        if len(grid) == 0:
+            raise ValueError("empty matrix")
+        grid = grid[0]
+    if grid.ndim == 0:
+        return grid.reshape(1, 1)
+    if grid.ndim == 1:
+        return grid.reshape(1, -1)
+    return grid
+
+
 def argument_error(arg: Any) -> float | str | None:
     """The error of one argument: any error of a scalar, the first coded error of a range.
 
@@ -156,6 +170,18 @@ def argument_error(arg: Any) -> float | str | None:
     arg = cell_value(arg)
     cells = np.asarray(arg, dtype=object)
     return first_error(cells.ravel()) if cells.ndim == 0 else first_coded_error(cells.ravel())
+
+
+def scalar_args_error(*params: Any) -> float | str | None:
+    """First error across scalar parameters in last-argument-wins order.
+
+    Array arguments are not checked: shaping functions carry cell errors through as data.
+    """
+    for param in reversed(params):
+        err = argument_error(param)
+        if err is not None:
+            return err
+    return None
 
 
 def py_str(val: Any) -> str:
