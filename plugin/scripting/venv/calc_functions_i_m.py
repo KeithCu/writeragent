@@ -943,6 +943,7 @@ def mode_sngl(*args: Any) -> Any:
     return float(next(value for value, count in counts.items() if count == best))
 
 
+# Do not @propagate_errors: criteria compare error values by their text (see is_criteria_blank).
 def mask(range_arr: Any, criterion: Any) -> np.ndarray | float | str:
     """Boolean array matching ``range_arr``'s shape where each cell satisfies Calc's ``criterion``."""
     err = criterion_error([criterion])
@@ -950,9 +951,11 @@ def mask(range_arr: Any, criterion: Any) -> np.ndarray | float | str:
         return err
     arr = np.asarray(range_arr, dtype=object)
     flat_mask = multi_criteria_mask([(arr, criterion)])
-    return flat_mask.reshape(arr.shape) if flat_mask is not None else np.zeros(arr.shape, dtype=bool)
+    assert flat_mask is not None
+    return flat_mask.reshape(arr.shape)
 
 
+# Do not @propagate_errors: criteria compare error values by their text (see is_criteria_blank).
 def matches(value: Any, criterion: Any) -> bool | float | str:
     """True when ``value`` satisfies Calc's ``criterion`` (e.g. ``'>10'``, ``'<>'``, ``'ab*'``)."""
     err = criterion_error([criterion])
