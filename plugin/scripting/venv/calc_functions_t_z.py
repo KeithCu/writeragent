@@ -14,6 +14,7 @@ import datetime as dt
 import math
 import re
 from decimal import Decimal
+from fractions import Fraction
 from typing import Any
 
 import numpy as np
@@ -23,11 +24,14 @@ from plugin.scripting.calc_range import CalcRange
 from .calc_functions_util import (
     ILLEGAL_ARGUMENT_NAN,
     ILLEGAL_PARAMETER_NAN,
+    MAX_GENERATED_CELLS,
     NA_NAN,
     OMITTED,
     VALUE_NAN,
     approx_floor,
+    approx_value,
     argument_error,
+    as_2d,
     as_nonzero,
     build_holiday_set,
     cell_text,
@@ -35,15 +39,21 @@ from .calc_functions_util import (
     clean_paired_arrays,
     collect_a_values,
     date_to_serial,
+    datetime_to_serial,
     extract_numeric_array,
     finite_or_nan,
     first_error,
     format_quantized,
+    is_blank_input,
     is_calc_error,
+    is_coded_error,
     is_number,
+    is_range_blank,
     map_scalar_args,
     number_text,
-    parse_date_serial,
+    pad_value,
+    params_error,
+    parse_datetime_serial,
     parse_number_text,
     parse_time_serial,
     parse_weekend,
@@ -53,7 +63,9 @@ from .calc_functions_util import (
     round_half_up,
     scipy_stats,
     serial_to_date,
+    shaped_grid,
     sorted_match,
+    stack_grids,
     trend_fit,
     value_matcher,
     variance,
@@ -67,6 +79,8 @@ from .coerce import is_blank_value, is_error_token
 __all__ = [
     "fmt",
     "t",
+    "t_inv_2t",
+    "take",
     "tdist",
     "text",
     "textafter",
@@ -76,9 +90,14 @@ __all__ = [
     "time",
     "timevalue",
     "tinv",
+    "tocol",
+    "todate",
+    "torow",
+    "toserial",
     "trend",
     "trim",
     "trimmean",
+    "trimrange",
     "ttest",
     "type",
     "unichar",
@@ -88,11 +107,14 @@ __all__ = [
     "vara",
     "varpa",
     "vlookup",
+    "vstack",
     "weekday",
     "weeknum",
     "weibull",
     "workday",
     "workday_intl",
+    "wrapcols",
+    "wraprows",
     "xirr",
     "xlookup",
     "xmatch",
@@ -101,6 +123,7 @@ __all__ = [
     "yearfrac",
     "yielddisc",
     "yieldmat",
+    "z_test",
     "ztest",
 ]
 
@@ -632,19 +655,8 @@ def _value_scalar(text: Any) -> float:
     if parsed is not None:
         return parsed
 
-    date_ser = parse_date_serial(s)
-    if date_ser is not None:
-        return date_ser
-    time_ser = parse_time_serial(s)
-    if time_ser is not None:
-        return time_ser
-    if " " in s:
-        d_part, t_part = s.split(None, 1)
-        d_ser = parse_date_serial(d_part)
-        t_ser = parse_time_serial(t_part)
-        if d_ser is not None and t_ser is not None:
-            return d_ser + t_ser
-    return ILLEGAL_ARGUMENT_NAN
+    dt_ser = parse_datetime_serial(s)
+    return ILLEGAL_ARGUMENT_NAN if dt_ser is None else dt_ser
 
 
 @propagate_errors
@@ -1000,7 +1012,7 @@ def vlookup(lookup_val: Any, table: Any, col_index: Any, is_sorted: Any = True) 
         col = whole_number(col_index) - 1
     except (ValueError, TypeError, OverflowError):
         return "#VALUE!"
-    arr = np.atleast_2d(np.asarray(table, dtype=object))
+    arr = as_2d(table)
     if not 0 <= col < arr.shape[1]:
         return "Err:502"
     val = cell_value(lookup_val)
@@ -1211,3 +1223,262 @@ def ztest(data: Any, x: Any, sigma: Any = OMITTED) -> float:
         return float("nan")
 
     return float(st.norm.sf(z))
+
+
+# Excel 2010 names: interpr4.cxx dispatches ocTInv_2T/ocTInv and ocZTest_MS/ocZTest
+# to the same handlers (ScTInv, ScZTest).
+t_inv_2t = tinv
+z_test = ztest
+
+
+def take(array: Any, rows: Any = OMITTED, cols: Any = OMITTED) -> list[list[Any]] | float | str:
+    # ScTakeOrDrop (interpr1.cxx): positive takes from start, negative from end; 0 leaves an empty result (#N/A).
+    err = params_error(rows, cols)
+    if err is not None:
+        return err
+    grid = shaped_grid(array)
+    if not isinstance(grid, np.ndarray):
+        return grid
+    n_rows, n_cols = grid.shape
+    if rows is OMITTED:
+        row_slice = slice(None)
+    else:
+        r = whole_number(rows)
+        if r == 0:
+            return NA_NAN
+        row_slice = slice(None, r) if r > 0 else slice(max(0, n_rows + r), None)
+    if cols is OMITTED:
+        col_slice = slice(None)
+    else:
+        c = whole_number(cols)
+        if c == 0:
+            return NA_NAN
+        col_slice = slice(None, c) if c > 0 else slice(max(0, n_cols + c), None)
+    return grid[row_slice, col_slice].tolist()
+
+
+def _flatten_to_vector(array: Any, ignore: Any, by_col: Any) -> list[Any] | float | str:
+    # ScToColOrRow (interpr1.cxx): ignore outside 0..3 is Err:504; bit 1 skips blanks (None or plain NaN), bit 2 skips coded errors; empty result is #N/A.
+    err = params_error(ignore, by_col)
+    if err is not None:
+        return err
+    ign = whole_number(ignore)
+    if ign not in (0, 1, 2, 3):
+        return ILLEGAL_PARAMETER_NAN
+    scan_by_col = as_nonzero(by_col)
+    grid = shaped_grid(array)
+    if not isinstance(grid, np.ndarray):
+        return grid
+    flat = (grid.T if scan_by_col else grid).ravel()
+    skip_blanks = bool(ign & 1)
+    skip_errors = bool(ign & 2)
+    kept: list[Any] = []
+    for cell in flat:
+        if skip_blanks and is_range_blank(cell):
+            continue
+        if skip_errors and is_coded_error(cell):
+            continue
+        kept.append(cell)
+    return kept if kept else NA_NAN
+
+
+def tocol(array: Any, ignore: Any = 0, by_col: Any = False) -> list[list[Any]] | float | str:
+    res = _flatten_to_vector(array, ignore, by_col)
+    return [[v] for v in res] if isinstance(res, list) else res
+
+
+def torow(array: Any, ignore: Any = 0, by_col: Any = False) -> list[list[Any]] | float | str:
+    res = _flatten_to_vector(array, ignore, by_col)
+    return [res] if isinstance(res, list) else res
+
+
+def trimrange(array: Any, trim_rows: Any = 3, trim_cols: Any = 3) -> list[list[Any]] | float | str:
+    # Excel 365 TRIMRANGE: 0=none, 1=leading, 2=trailing, 3=both for rows and columns; blanks arrive as None or plain NaN.
+    err = params_error(trim_rows, trim_cols)
+    if err is not None:
+        return err
+    tr = whole_number(trim_rows)
+    tc = whole_number(trim_cols)
+    if tr not in (0, 1, 2, 3) or tc not in (0, 1, 2, 3):
+        return VALUE_NAN
+    grid = shaped_grid(array)
+    if not isinstance(grid, np.ndarray):
+        return grid
+    n_rows, n_cols = grid.shape
+    nonblank = np.fromiter((not is_range_blank(v) for v in grid.ravel()), dtype=bool, count=grid.size).reshape(n_rows, n_cols)
+    rows = np.flatnonzero(nonblank.any(axis=1))
+    if tr == 0:
+        r0, r1 = 0, n_rows
+    elif not rows.size:
+        r0, r1 = 0, 0
+    else:
+        r0 = int(rows[0]) if tr & 1 else 0
+        r1 = int(rows[-1]) + 1 if tr & 2 else n_rows
+    cols = np.flatnonzero(nonblank[r0:r1].any(axis=0)) if r0 < r1 else np.empty(0, dtype=int)
+    if tc == 0:
+        c0, c1 = 0, n_cols
+    elif not cols.size:
+        c0, c1 = 0, 0
+    else:
+        c0 = int(cols[0]) if tc & 1 else 0
+        c1 = int(cols[-1]) + 1 if tc & 2 else n_cols
+    if r0 >= r1 or c0 >= c1:
+        # Excel does not document an all-blank result; keep untrimmed axis extent and collapse trimmed axes to 1.
+        return [[None] * max(1, c1 - c0) for _idx in range(max(1, r1 - r0))]
+    return grid[r0:r1, c0:c1].tolist()
+
+
+def vstack(*arrays: Any) -> list[list[Any]] | float:
+    return stack_grids(arrays, axis=0)
+
+
+def _wrap_vector(vector: Any, wrap_count: Any, pad_with: Any, *, by_cols: bool) -> list[list[Any]] | float | str:
+    # ScWrapColsOrRows (interpr1.cxx): reads wrap_count first (only 0 hits Calc's nWrap <= 0 branch because nWrap is SCSIZE;
+    # this helper also returns Err:504 for negative counts), then requires a 1-D vector (Err:502 for 2-D).
+    err = params_error(wrap_count, pad_with)
+    if err is not None:
+        return err
+    count = whole_number(wrap_count)
+    if count < 1:
+        return ILLEGAL_PARAMETER_NAN
+    grid = shaped_grid(vector)
+    if not isinstance(grid, np.ndarray):
+        return grid
+    if grid.shape[0] > 1 and grid.shape[1] > 1:
+        return ILLEGAL_ARGUMENT_NAN
+    n_chunks = (grid.size + count - 1) // count
+    if count * n_chunks > MAX_GENERATED_CELLS:
+        return VALUE_NAN
+    pad = pad_value(pad_with)
+    items = grid.ravel().tolist()
+    chunks = [items[i : i + count] for i in range(0, len(items), count)]
+    if chunks and len(chunks[-1]) < count:
+        chunks[-1].extend([pad] * (count - len(chunks[-1])))
+    if not by_cols:
+        return chunks
+    return [[chunks[c][r] for c in range(len(chunks))] for r in range(count)]
+
+
+def wrapcols(vector: Any, wrap_count: Any, pad_with: Any = OMITTED) -> list[list[Any]] | float | str:
+    return _wrap_vector(vector, wrap_count, pad_with, by_cols=True)
+
+
+def wraprows(vector: Any, wrap_count: Any, pad_with: Any = OMITTED) -> list[list[Any]] | float | str:
+    return _wrap_vector(vector, wrap_count, pad_with, by_cols=False)
+
+
+def _parse_serial_str(text: str) -> float | None:
+    # value (parse_datetime_serial) and datevalue (parse_date_serial) parse only Calc-style formats,
+    # to match Calc; todate and toserial are script conveniences, so they try datetime.fromisoformat
+    # first (whose accepted forms depend on the venv's Python version).
+    s = text.strip()
+    try:
+        parsed = dt.datetime.fromisoformat(s)
+    except ValueError:
+        return parse_datetime_serial(s)
+    return datetime_to_serial(parsed)
+
+
+_DATETIME64_BOUNDS: dict[str, tuple[int, int]] = {
+    unit: (
+        int(np.datetime64("0001-01-01" if unit in ("Y", "M", "W", "D") else "0001-01-01T00:00:00", unit).view("int64")),
+        int(np.datetime64("9999-12-31" if unit in ("Y", "M", "W", "D") else "9999-12-31T23:59:59.999999", unit).view("int64")),
+    )
+    for unit in ("Y", "M", "W", "D", "h", "m", "s", "ms", "us")
+}
+
+
+def _datetime64_in_range(val: np.datetime64) -> bool:
+    """Return True when val fits inside datetime.date/datetime without astype([us]) int64 overflow."""
+    unit, step = np.datetime_data(val.dtype)
+    bounds = _DATETIME64_BOUNDS.get(unit)
+    if bounds is None:
+        return True
+    raw = int(val.view("int64")) * step
+    return bounds[0] <= raw <= bounds[1]
+
+
+# Do not @propagate_errors: plain NaN (error code 0) is a numeric-range blank and returns None; coded errors still propagate.
+def todate(serial: Any) -> dt.date | dt.datetime | float | str | None:
+    """Convert a Calc serial, date/time string, or date object to ``datetime.date`` or ``datetime.datetime``.
+
+    Whole serials return ``datetime.date`` and fractional serials return ``datetime.datetime``;
+    ``None``, plain NaN, ``NaT``, and blank text return ``None`` (coded errors propagate, and
+    multi-cell values return ``#VALUE!``). Serials (including parsed strings, which go text ->
+    serial -> 15-digit approximation -> date/datetime) snap via Calc's 15-digit approximation
+    before splitting (about 9 us resolution for current dates). Strings accept
+    ``datetime.fromisoformat`` forms (including ``YYYYMMDD`` on Python 3.11+) and Calc-style
+    date, time, or space-separated date+time strings (US ``m/d/Y`` before ``d/m/Y``); numeric
+    text that is not an ISO date (e.g. ``"45306"``) and ``"15.01.2024"`` return ``Err:502``.
+    Note that ``date`` and ``datetime`` cannot be ordered against each other in Python (e.g.
+    ``sorted``/``min``/``max`` on a mixed column raises ``TypeError``).
+    """
+    serial = cell_value(serial)
+    # pd.NaT and np.datetime64("NaT") are date/datetime instances (let toserial turn them into None);
+    # the branches below preserve exact microsecond precision (the serial path snaps to about 9 us).
+    if isinstance(serial, np.datetime64) and not is_blank_input(serial):
+        if not _datetime64_in_range(serial):
+            return ILLEGAL_ARGUMENT_NAN
+        # Try .item() first so D-unit stays dt.date; ns-unit .item() returns int, hence the [us] fallback.
+        item = serial.item()
+        if isinstance(item, dt.date):
+            return item
+        us_val = serial.astype("datetime64[us]").item()
+        return us_val if isinstance(us_val, dt.date) else ILLEGAL_ARGUMENT_NAN
+    if isinstance(serial, dt.date) and not is_blank_input(serial):
+        return serial
+    v = toserial(serial)
+    if not isinstance(v, float) or not math.isfinite(v):
+        return v
+    v = approx_value(v)
+    whole = math.floor(v)
+    d = serial_to_date(whole)
+    if d is None:
+        return ILLEGAL_ARGUMENT_NAN
+    res = dt.datetime(d.year, d.month, d.day) + dt.timedelta(days=v - whole)
+    return res.date() if res.time() == dt.time(0) else res
+
+
+# Do not @propagate_errors: plain NaN (error code 0) is a numeric-range blank and returns None; coded errors still propagate.
+def toserial(val: Any) -> float | str | None:
+    """Convert a ``datetime.date``, ``datetime.datetime``, number, bool, or date/time string to a Calc day serial.
+
+    ``None``, plain NaN, ``NaT``, and blank text return ``None`` (coded errors propagate, and
+    multi-cell values return ``#VALUE!``). Strings accept ``datetime.fromisoformat`` forms
+    (including ``YYYYMMDD`` on Python 3.11+) and Calc-style date, time, or space-separated
+    date+time strings (US ``m/d/Y`` before ``d/m/Y``); numeric text that is not an ISO date
+    (e.g. ``"45306"``), ``"15.01.2024"``, unparseable strings, and infinite/overflowing numbers
+    return ``Err:502`` (``ILLEGAL_ARGUMENT_NAN``).
+    """
+    val = cell_value(val)
+    if is_range_blank(val):
+        return None
+    err = argument_error(val)
+    if err is not None:
+        return err
+    if np.ndim(val) > 0:
+        return VALUE_NAN
+    if is_blank_input(val):
+        return None
+    if isinstance(val, np.datetime64):
+        if not _datetime64_in_range(val):
+            return ILLEGAL_ARGUMENT_NAN
+        us_val = val.astype("datetime64[us]").item()
+        return datetime_to_serial(us_val) if isinstance(us_val, dt.datetime) else ILLEGAL_ARGUMENT_NAN
+    if isinstance(val, dt.datetime):
+        return datetime_to_serial(val)
+    if isinstance(val, dt.date):
+        return date_to_serial(val)
+    if isinstance(val, str):
+        ser = _parse_serial_str(val)
+        return ILLEGAL_ARGUMENT_NAN if ser is None else ser
+    # np.timedelta64 subclasses np.signedinteger, so is_number would accept its raw count.
+    if isinstance(val, np.timedelta64):
+        return ILLEGAL_ARGUMENT_NAN
+    if is_number(val) or isinstance(val, (bool, np.bool_, Decimal, Fraction)):
+        try:
+            v = float(val)
+        except (ValueError, OverflowError):
+            return ILLEGAL_ARGUMENT_NAN
+        return v if math.isfinite(v) else ILLEGAL_ARGUMENT_NAN
+    return ILLEGAL_ARGUMENT_NAN

@@ -15,23 +15,28 @@ How a helper reports a sheet error. Each function uses one of these, and its tes
    argument takes this path in every distribution function, as Calc's GetDouble turns text it
    cannot convert into #VALUE! (ScGlobal::ConvertStringToValue, sc/source/core/data/global2.cxx).
 2. Return float("nan"). The cell shows #NUM! (a plain NaN is IllegalFPOperation in
-   GetDoubleErrorValue). Used for arguments outside a function's domain and for results that
-   are not finite (finite_or_nan). A few helpers return NaN where Excel shows #VALUE!, #DIV/0!
+   GetDoubleErrorValue). Used for arguments outside a function's domain, for results that
+   are not finite (finite_or_nan), for roundsig overflow (as Calc's RoundSignificant),
+   for +inf digits with nonzero x in roundsig, and for dec2bin/dec2oct non-finite input (double_to).
+   A few helpers return NaN where Excel shows #VALUE!, #DIV/0!
    or #N/A (e.g. days360 and euroconvert text flags); the comment at that return says which.
    NA_NAN shows #N/A (na, xmatch miss, textsplit padding, textafter/textbefore miss or empty text, prob size
-   mismatch), NESTED_ARRAY_NAN shows Err:533 (filter with no match and no if_empty),
+   mismatch, take count 0, empty tocol/torow, stack/expand/wrap padding), NESTED_ARRAY_NAN shows Err:533 (filter with no match and no if_empty),
    VALUE_NAN shows #VALUE! (textafter/textbefore bad flag or instance, encodeurl and numbervalue empty text,
-   find/search miss, empty pattern, or start outside the text (FIND) / past the text (SEARCH)),
-   DIV0_NAN shows #DIV/0! (gammadist density at 0 with alpha < 1, averageif/averageifs no match), ILLEGAL_PARAMETER_NAN
-   shows Err:504 (xmatch bad mode), and ILLEGAL_ARGUMENT_NAN shows Err:502 (the domain checks
+   find/search miss, empty pattern, start outside the text (FIND) / past the text (SEARCH), trimrange mode, empty vstack()/hstack(), generated-array size cap,
+   matches/todate/toserial on a multi-cell value, matches/mask with a multi-cell criterion, and dec2bin/dec2hex/dec2oct text they cannot read as a number),
+   DIV0_NAN shows #DIV/0! (gammadist density at 0 with alpha < 1, averageif/averageifs no match, sln), ILLEGAL_PARAMETER_NAN
+   shows Err:504 (xmatch bad mode, choose* index, tocol ignore, wrap count), and ILLEGAL_ARGUMENT_NAN shows Err:502 (the domain checks
    of negbinomdist, hypgeomdist, combina, fact, the bit functions, decimal radix, db, ddb,
-   cumipmt/cumprinc, ttest, tdist, tinv, fdist, finv, percentrank significance, trimmean percent,
-   left, mid, quotient, right, search, substitute, gcd, lcm, and value).
+   cumipmt/cumprinc, ipmt/ppmt, rate, pduration, rri, ttest, tdist, tinv, fdist, finv, percentrank significance, trimmean percent,
+   left, mid, quotient, right, search, substitute, gcd, lcm, value, expand shrink, 2-D wrap, sequence/randarray sizes
+   and bounds, roundsig, todate, toserial, and the base conversions (bin2dec ... oct2hex: bad digit, length,
+   range, places)).
 3. Return an error token string ("#VALUE!", "#N/A", "#NUM!", "#DIV/0!", "Err:502", "Err:504",
    or a propagated Err:<n> token). The add-in shows that error. Used where the cell must show
    a token other than #NUM! and the helper catches its own parse errors (lookup, text, array
-   and regression helpers), and the first error of a range (@propagate_errors,
-   first_error: npv, sumsq, sumproduct, subtotal, aggregate; first_coded_error (a plain NaN is a
+   and regression helpers), the criterion error of matches/mask/criteria_reduce, and the first error of a range
+   (@propagate_errors, first_error: npv, sumsq, sumproduct, subtotal, aggregate; first_coded_error (a plain NaN is a
    blank): criteria_reduce (SUMIF(S), AVERAGEIF(S), MAXIFS, MINIFS) and D*). "Err:502" /
    "Err:504" come from base, filter shape, index, vlookup/hlookup, xlookup bad mode or return size, growth, trend,
    linest and logest. "#VALUE!" also from mode with no repeat, fact above 170, and
@@ -115,6 +120,9 @@ def _require_samples(n: int, k: int, const: bool) -> None:
 _SERIAL_OFFSET: int = 693594
 # Sentinel for an omitted optional argument: a present None is a blank cell, so it cannot mean "omitted".
 OMITTED: Any = object()
+# Cap generated arrays to bound sandbox worker memory to about 1M Python objects (a full
+# 1,048,576-row column; Calc's own limit in ScMatrix::IsSizeAllocatable is higher).
+MAX_GENERATED_CELLS: int = 1024 * 1024
 
 _WEEKEND_MAPPING: dict[int, tuple[int, ...]] = {
     1: (5, 6),
@@ -151,6 +159,57 @@ def cell_value(val: Any) -> Any:
     return val.values[0][0] if isinstance(val, CalcRange) and val.shape == (1, 1) else val
 
 
+def as_2d(arr: Any, dtype: Any = object) -> np.ndarray:
+    """Normalize a scalar, 1-D vector, or 2-D range/array into a 2-D ndarray (higher rank uses the first plane).
+
+    A scalar is 1×1 and a flat list is a row, matching Calc's matrix rules; 1-D MMULT of two vectors
+    must not become a dot product.
+    """
+    grid = np.asarray(arr, dtype=dtype)
+    if grid.ndim > 2:
+        if len(grid) == 0:
+            raise ValueError("empty matrix")
+        grid = grid[0]
+    if grid.ndim == 0:
+        return grid.reshape(1, 1)
+    if grid.ndim == 1:
+        return grid.reshape(1, -1)
+    return grid
+
+
+def shaped_grid(array: Any) -> np.ndarray | float:
+    """Normalize an array-shaping input with ``as_2d``, returning ``ILLEGAL_ARGUMENT_NAN`` (Err:502) for an empty grid."""
+    grid = as_2d(array)
+    return ILLEGAL_ARGUMENT_NAN if grid.size == 0 else grid
+
+
+def stack_grids(arrays: tuple[Any, ...], axis: int) -> list[list[Any]] | float:
+    """ScHorizontalOrVerticalStack (interpr1.cxx): stack 2-D grids along axis, padding the other axis with #N/A."""
+    if not arrays:
+        # Calc cannot reach this (MustHaveParamCountMin rejects it; unreachable "No result" would be #N/A).
+        return VALUE_NAN
+    grids: list[np.ndarray] = []
+    for arr in arrays:
+        grid = shaped_grid(arr)
+        if not isinstance(grid, np.ndarray):
+            return grid
+        grids.append(grid)
+    other = 1 - axis
+    max_other = max(g.shape[other] for g in grids)
+    if sum(g.shape[axis] for g in grids) * max_other > MAX_GENERATED_CELLS:
+        return VALUE_NAN
+    padded: list[np.ndarray] = []
+    for g in grids:
+        if g.shape[other] < max_other:
+            shape = (max_other, g.shape[1]) if axis == 1 else (g.shape[0], max_other)
+            box = np.full(shape, NA_NAN, dtype=object)
+            box[: g.shape[0], : g.shape[1]] = g
+            padded.append(box)
+        else:
+            padded.append(g)
+    return (np.hstack(padded) if axis == 1 else np.vstack(padded)).tolist()
+
+
 def argument_error(arg: Any) -> float | str | None:
     """The error of one argument: any error of a scalar, the first coded error of a range.
 
@@ -162,10 +221,33 @@ def argument_error(arg: Any) -> float | str | None:
     return first_error(cells.ravel()) if cells.ndim == 0 else first_coded_error(cells.ravel())
 
 
+def params_error(*params: Any) -> float | str | None:
+    """First error across parameters in last-argument-wins order (see ``propagate_errors``).
+
+    Callers leave out the data array because shaping functions carry the array's cell errors through
+    as data (like ``lcl_FillCell``).
+    """
+    for param in reversed(params):
+        err = argument_error(param)
+        if err is not None:
+            return err
+    return None
+
+
 def py_str(val: Any) -> str:
     """Text of a value, "" for a blank cell. Inline =PY() code calls it to avoid the str( token."""
     val = cell_value(val)
     return "" if val is None else str(val)
+
+
+def pad_value(pad_with: Any) -> Any:
+    """Normalize an optional pad_with scalar: OMITTED -> #N/A, blank -> "", multi-cell -> TypeError (#VALUE!)."""
+    if pad_with is OMITTED:
+        return NA_NAN
+    pad = cell_value(pad_with)
+    if isinstance(pad, (CalcRange, np.ndarray, list, tuple)):
+        raise TypeError("expected a scalar pad_with value, not a multi-cell range or array")
+    return "" if pad is None else pad
 
 
 def cell_text(val: Any) -> str:
@@ -220,7 +302,7 @@ def map_scalar_args(fn: Callable[..., float], *args: Any) -> float | np.ndarray:
     out = np.empty(shape, dtype=float)
     for idx in np.ndindex(shape):
         elems = [
-            None if isinstance(v, (float, np.floating)) and math.isnan(v) else v
+            None if is_range_blank(v) else v
             for v in (a[idx] for a in broadcasted)
         ]
         try:
@@ -242,10 +324,9 @@ def propagate_errors(fn: Callable[..., Any]) -> Callable[..., Any]:
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         args = tuple(cell_value(a) for a in args)
         kwargs = {k: cell_value(v) for k, v in kwargs.items()}
-        for arg in reversed((*args, *kwargs.values())):
-            err = argument_error(arg)
-            if err is not None:
-                return err
+        err = params_error(*args, *kwargs.values())
+        if err is not None:
+            return err
         return fn(*args, **kwargs)
 
     return wrapper
@@ -268,6 +349,17 @@ def date_to_serial(d: dt.date) -> float:
     return float(d.toordinal() - _SERIAL_OFFSET)
 
 
+def _seconds_fraction(t: dt.time | dt.datetime) -> float:
+    # Host twin: plugin/calc/datetime_wire.py (time_day_fraction / datetime_serial); venv cannot import plugin.calc.
+    return (t.hour * 3600 + t.minute * 60 + t.second + t.microsecond / 1_000_000.0) / 86400.0
+
+
+def datetime_to_serial(val: dt.datetime) -> float:
+    """Convert a ``datetime.datetime`` to a Calc day serial, keeping wall-clock time."""
+    # Calc serials carry no zone; keep the wall-clock time the cell shows.
+    return date_to_serial(val.date()) + _seconds_fraction(val)
+
+
 def parse_date_serial(text: str) -> float | None:
     """Parse common date strings to a Calc date serial, or None when unrecognized."""
     s = text.strip().strip('"')
@@ -284,10 +376,26 @@ def parse_time_serial(text: str) -> float | None:
     s = text.strip().strip('"')
     for time_fmt in ("%H:%M:%S", "%H:%M", "%I:%M:%S %p", "%I:%M %p"):
         try:
-            parsed = dt.datetime.strptime(s, time_fmt).time()
-            return float((parsed.hour * 3600 + parsed.minute * 60 + parsed.second) / 86400.0)
+            return _seconds_fraction(dt.datetime.strptime(s, time_fmt).time())
         except ValueError:
             continue
+    return None
+
+
+def parse_datetime_serial(s: str) -> float | None:
+    """Parse a stripped date, time, or space-separated date+time string to a Calc serial, or None."""
+    date_ser = parse_date_serial(s)
+    if date_ser is not None:
+        return date_ser
+    time_ser = parse_time_serial(s)
+    if time_ser is not None:
+        return time_ser
+    if " " in s:
+        d_part, t_part = s.split(None, 1)
+        d_ser = parse_date_serial(d_part)
+        t_ser = parse_time_serial(t_part)
+        if d_ser is not None and t_ser is not None:
+            return d_ser + t_ser
     return None
 
 
@@ -540,14 +648,95 @@ def round_sig(x: float, sig: int) -> float:
         return float("nan")
 
 
+def approx_value(x: float) -> float:
+    """Calc's 15-digit approximate float value (rtl_math_approxValue, sal/rtl/math.cxx)."""
+    # Keep integers, values with at most 11 fractional bits, and values from 2**41 up unchanged;
+    # 15-digit rounding would change those.
+    if not math.isfinite(x) or abs(x) >= 2**41 or (x * 2048.0).is_integer():
+        return x
+    return round_sig(x, 15)
+
+
 def approx_floor(x: float) -> int:
-    """Floor with Calc's approximate-value nudge (rtl::math::approxFloor and rtl_math_approxValue, sal/rtl/math.cxx)."""
-    # rtl_math_approxValue keeps integers, values with at most 11 fractional bits, and values from 2**41
-    # up as they are. 15-digit rounding would change those.
+    """Floor with Calc's approximate-value nudge (rtl::math::approxFloor, include/rtl/math.hxx)."""
     # inf raises OverflowError (#NUM!), NaN raises ValueError, like int().
-    if abs(x) >= 2**41 or (x * 2048.0).is_integer():
-        return math.floor(x)
-    return math.floor(round_sig(x, 15))
+    return math.floor(approx_value(x))
+
+
+_RADIX_DIGITS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+# _BASE_MAX_PLACES == SCA_MAXPLACES (analysis.cxx)
+_BASE_MAX_PLACES = 10
+
+
+def radix_digits(radix: int) -> str:
+    """ASCII digit characters (upper and lower) for radix 2..36."""
+    upper = _RADIX_DIGITS[:radix]
+    return upper + upper.lower()
+
+
+def base_to_dec(val: Any, base: int) -> float:
+    """Parse base-2/8/16 text; negatives are 10-digit two's complement (ConvertToDec, analysishelper.cxx)."""
+    s = cell_text(val)
+    if len(s) > _BASE_MAX_PLACES:
+        return ILLEGAL_ARGUMENT_NAN
+    if not s:
+        return 0.0
+    valid = radix_digits(base)
+    # Python int() accepts "_", surrounding whitespace and non-ASCII digits; ConvertToDec accepts only ASCII 0-9/A-Z/a-z.
+    if any(ch not in valid for ch in s):
+        return ILLEGAL_ARGUMENT_NAN
+    n = int(s, base)
+    if len(s) == _BASE_MAX_PLACES and int(s[0], base) >= base // 2:
+        n -= base**_BASE_MAX_PLACES
+    return float(n)
+
+
+def dec_to_base(val: int | float, base: int, places: Any) -> str | float:
+    """Format a decimal number as base-2/8/16 text; negatives are 10-digit two's complement (ConvertFromDec, analysishelper.cxx).
+
+    A NaN input is the caller's error and is returned unchanged.
+    """
+    if math.isnan(val):
+        return val
+    if not math.isfinite(val):
+        return ILLEGAL_ARGUMENT_NAN
+    n = approx_floor(val)
+    # == SCA_MAX{2,8,16}+1 in analysis.cxx: the range is set by the target base
+    half = (base**_BASE_MAX_PLACES) // 2
+    if n < -half or n >= half:
+        return ILLEGAL_ARGUMENT_NAN
+    # OMITTED and "" both mean not given (ScaAnyConverter::getDouble, analysishelper.cxx).
+    # isinstance(places, str) is needed because an ndarray places would compare elementwise.
+    use_places = places is not OMITTED and not (isinstance(places, str) and places == "")
+    p = 0
+    if use_places:
+        # Calc passes a blank places cell as 0.0 (Err:502; ScExternal GetCellValue, interpr4.cxx);
+        # here None fails float(), which gives the same Err:502.
+        try:
+            pf = float(places)
+        except (ValueError, TypeError):
+            return ILLEGAL_ARGUMENT_NAN
+        if not math.isfinite(pf):
+            return ILLEGAL_ARGUMENT_NAN
+        # ScaAnyConverter::getInt32 (analysishelper.cxx) truncates with static_cast<sal_Int32>, no approx nudge.
+        p = int(pf)
+        if p <= 0 or p > _BASE_MAX_PLACES:
+            return ILLEGAL_ARGUMENT_NAN
+    is_neg = n < 0
+    if is_neg:
+        n = base**_BASE_MAX_PLACES + n
+    out = np.base_repr(n, base)
+    # ConvertFromDec: places is range-checked but unused for negatives; two's complement is always 10 digits.
+    if use_places and not is_neg:
+        if len(out) > p:
+            return ILLEGAL_ARGUMENT_NAN
+        out = out.zfill(p)
+    return out
+
+
+def convert_base(val: Any, from_base: int, to_base: int, places: Any) -> str | float:
+    """Convert between bases 2, 8, and 16 via ConvertToDec + ConvertFromDec (analysishelper.cxx, analysis.cxx)."""
+    return dec_to_base(base_to_dec(val, from_base), to_base, places)
 
 
 def _approx_equal(a: float, b: float) -> bool:
@@ -652,9 +841,23 @@ def first_error(cells: Iterable[Any]) -> float | str | None:
     return None
 
 
+def is_range_blank(val: Any) -> bool:
+    """True for None or a plain NaN (error code 0), which is how numeric-range blanks arrive."""
+    if val is None:
+        return True
+    return isinstance(val, (float, np.floating)) and math.isnan(float(val)) and nan_error_code(float(val)) == 0
+
+
+def is_coded_error(val: Any) -> bool:
+    """True for a Calc error token string or a NaN carrying a non-zero FormulaError code."""
+    if isinstance(val, str):
+        return is_error_token(val)
+    return isinstance(val, (float, np.floating)) and math.isnan(float(val)) and nan_error_code(float(val)) != 0
+
+
 def first_coded_error(cells: Iterable[Any]) -> float | str | None:
     """Like ``first_error``, but a plain NaN is skipped, because a blank cell of a numeric range can arrive as one (docs/calc/py-data-shapes.md)."""
-    return first_error(v for v in cells if isinstance(v, str) or (is_calc_error(v) and nan_error_code(float(v))))
+    return first_error(v for v in cells if is_coded_error(v))
 
 
 def is_number(val: Any) -> bool:
@@ -903,6 +1106,39 @@ def npf_annuity(kind: str, a: Any, b: Any, c: Any, d: Any, type_val: Any) -> flo
     return npf_result(kind, a_f, b_f, c_f, d_f, t)
 
 
+def calc_bool_flag(val: Any) -> int | None:
+    """Convert a Calc boolean flag (GetBool() via as_nonzero) to 0 or 1, or None if non-finite.
+
+    ScIpmt/ScPpmt/ScRate (interpr2.cxx) use GetBool(), treating any finite non-zero number as 1.
+    Returning None keeps the long-standing ipmt behaviour of treating a script-made inf as #NUM!,
+    since no Calc cell can hold one, and numpy-financial only accepts 0 or 1.
+    """
+    if is_number(val) and not math.isfinite(float(val)):
+        return None
+    return int(as_nonzero(val))
+
+
+def npf_period_payment(kind: str, rate: Any, per: Any, nper: Any, pv_val: Any, fv_val: Any, type_val: Any) -> float:
+    """Shared validation and numpy-financial dispatch for IPMT and PPMT (ScIpmt / ScPpmt, interpr2.cxx)."""
+    r = float(rate)
+    per_f = float(per)
+    n = float(nper)
+    pv_f = float(pv_val)
+    fv_f = float(fv_val)
+    t = calc_bool_flag(type_val)
+    if t is None:
+        return float("nan")
+    # Calc computes at the fractional period (ScGetIpmt / ScPpmt, interpr2.cxx); keeping
+    # int(per_f) is a deliberate, deferred divergence, kept until an importer cell fails
+    # (plugin/scripting/AGENTS.md parity rule) — numpy-financial accepts fractional periods and
+    # would match Calc without the int(). numpy-financial also returns 0 once per > nper, hence
+    # the raw range check first (Err:502).
+    if per_f < 1.0 or per_f > n:
+        return ILLEGAL_ARGUMENT_NAN
+    p = int(per_f)
+    return npf_result(kind, r, p, n, pv_f, fv_f, t)
+
+
 def wildcard_to_regex(pattern: str) -> re.Pattern[str]:
     """Compile an Excel/Calc wildcard pattern (*, ?, ~ escape) with IGNORECASE | DOTALL.
 
@@ -956,11 +1192,11 @@ def _to_float_or_none(value: Any) -> float | None:
         return None
 
 
-def is_criteria_blank(value: Any) -> bool:
+def is_blank_input(value: Any) -> bool:
     """None, blank text, NaN, NaT or pd.NA.
 
-    Error text is not blank: criteria compare an error cell by its displayed text
-    (ScQueryEvaluator::getCellString, sc/source/core/data/queryevaluator.cxx).
+    Error text such as "#N/A" counts as text, not blank, because criteria compare an error cell
+    by its displayed text (ScQueryEvaluator::getCellString, sc/source/core/data/queryevaluator.cxx).
     """
     return is_blank_value(value) if isinstance(value, str) else is_missing_value(value)
 
@@ -997,8 +1233,8 @@ def sorted_match(lookup_val: Any, keys: Iterable[Any]) -> int | None:
 def _parse_criterion(crit: Any) -> Callable[[Any], bool]:
     """Parse an Excel/Calc condition (e.g. '>5', '<=10', '<>apple', '*item*', '=') into a matcher callable."""
     crit = cell_value(crit)
-    if is_criteria_blank(crit):
-        return is_criteria_blank
+    if is_blank_input(crit):
+        return is_blank_input
 
     if isinstance(crit, str):
         m = re.match(r"^(<=|>=|<>|<|>|==|=)(?![<>=])(.*)$", crit)
@@ -1020,7 +1256,7 @@ def value_matcher(op: str, operand: Any) -> Callable[[Any], bool]:
     c_pattern = val_str if val_str is not None else str(operand)
 
     def matcher(val: Any) -> bool:
-        val_is_blank = is_criteria_blank(val)
+        val_is_blank = is_blank_input(val)
         if val_str == "":
             if op == "=":
                 return val_is_blank

@@ -16,12 +16,15 @@ error: ``t``, ``text``, ``textjoin``, ``type``, ``unicode``, ``unique``, ``xor``
 from __future__ import annotations
 
 import datetime as dt
+from decimal import Decimal
+from fractions import Fraction
 import math
 import struct
 import warnings
 from typing import Any
 
 import numpy as np
+import pandas as pd
 import pytest
 
 import plugin.scripting.calc_functions as calc
@@ -819,3 +822,164 @@ def test_value():
         assert nan_error_code(calc.value(bad)) == 502
     assert np.array_equal(calc.value(CalcRange([["1,000"], ["2"]])), np.array([[1000.0], [2.0]]))
     assert calc.value([float("nan"), "2"])[0] == 0.0
+
+
+def test_take():
+    grid = [[1, 2, 3], [4, 5, 6], [7, 8, 9]]
+    assert calc.take(grid, 2, -2) == [[2, 3], [5, 6]]
+    assert calc.take(grid, -1) == [[7, 8, 9]]
+    assert calc.take(grid, cols=2) == [[1, 2], [4, 5], [7, 8]]
+    assert nan_error_code(calc.take(grid, 0)) == 0x7FFF
+    assert nan_error_code(calc.take(grid, None)) == 0x7FFF
+    assert calc.take(grid, "#DIV/0!") == "#DIV/0!"
+    assert calc.take(grid, 1, "#DIV/0!") == "#DIV/0!"
+    assert nan_error_code(calc.take([], 1)) == 502
+
+
+def test_tocol_torow():
+    dirty = [[1, None], ["#DIV/0!", 2]]
+    assert calc.tocol(dirty) == [[1], [None], ["#DIV/0!"], [2]]
+    assert calc.tocol([[1, 2], [3, 4]], 0, True) == [[1], [3], [2], [4]]
+    assert calc.tocol(dirty, 1) == [[1], ["#DIV/0!"], [2]]
+    assert calc.tocol(dirty, 2) == [[1], [None], [2]]
+    assert calc.tocol(dirty, 3, True) == [[1], [2]]
+    assert calc.torow(dirty, 3) == [[1, 2]]
+    assert calc.tocol([[None, ""]], 1) == [[""]]
+    assert nan_error_code(calc.tocol([[None, None]], 1)) == 0x7FFF
+    assert nan_error_code(calc.tocol(dirty, 4)) == 504
+    assert calc.tocol(dirty, "#DIV/0!") == "#DIV/0!"
+    nan_grid = np.array([[np.nan, np.nan, np.nan], [np.nan, 1.0, np.nan], [np.nan, np.nan, np.nan]], dtype=float)
+    assert calc.tocol(nan_grid, 1) == [[1.0]]
+    tocol_keep_blanks = calc.tocol(np.array([[1.0, np.nan, NA_NAN]], dtype=float), 2)
+    assert len(tocol_keep_blanks) == 2 and tocol_keep_blanks[0] == [1.0] and math.isnan(tocol_keep_blanks[1][0])
+    assert nan_error_code(calc.tocol([])) == 502
+    assert nan_error_code(calc.torow([])) == 502
+
+
+def test_trimrange():
+    sparse = [
+        [None, None, None, None],
+        [None, 1, 2, None],
+        [None, 3, 4, None],
+        [None, None, None, None],
+    ]
+    nan_grid = np.array([[np.nan, np.nan, np.nan], [np.nan, 1.0, np.nan], [np.nan, np.nan, np.nan]], dtype=float)
+    assert calc.trimrange(sparse) == [[1, 2], [3, 4]]
+    assert calc.trimrange(nan_grid) == [[1.0]]
+    assert calc.trimrange(sparse, 1, 0) == [[None, 1, 2, None], [None, 3, 4, None], [None, None, None, None]]
+    assert calc.trimrange(sparse, 2, 2) == [[None, None, None], [None, 1, 2], [None, 3, 4]]
+    assert nan_error_code(calc.trimrange([[1, 2]], 4)) == 519
+    assert calc.trimrange([[None, ""]]) == [[""]]
+    # Excel does not document an all-blank result; [[None]] keeps the spill rectangular.
+    assert calc.trimrange([[None, None]]) == [[None]]
+    assert calc.trimrange([[None, None]], 0, 0) == [[None, None]]
+    assert calc.trimrange([[None, None], [None, None]], 0, 3) == [[None], [None]]
+    assert nan_error_code(calc.trimrange([])) == 502
+
+
+def test_vstack_and_wrap():
+    cr = CalcRange([[1, 2], [3, 4]])
+    assert calc.vstack(cr, [[5, 6]]) == [[1, 2], [3, 4], [5, 6]]
+    vs = calc.vstack([[1, 2]], [[3, 4, 5]])
+    assert len(vs) == 2 and vs[0][:2] == [1, 2] and nan_error_code(vs[0][2]) == 0x7FFF and vs[1] == [3, 4, 5]
+    assert nan_error_code(calc.vstack(np.zeros((100_000, 1)), np.zeros((1, 1000)))) == 519
+
+    wr = calc.wraprows([1, 2, 3, 4, 5], 2, 0)
+    assert wr == [[1, 2], [3, 4], [5, 0]]
+    wc = calc.wrapcols([1, 2, 3, 4, 5], 2, 0)
+    assert wc == [[1, 3, 5], [2, 4, 0]]
+    wr_na = calc.wraprows([1, 2, 3], 2)
+    assert nan_error_code(wr_na[1][1]) == 0x7FFF
+    assert calc.wraprows([1, 2, 3], 2, CalcRange([["x"]])) == [[1, 2], [3, "x"]]
+    assert calc.wraprows([1, 2, 3], 2, None) == [[1, 2], [3, ""]]
+    assert nan_error_code(calc.wraprows([[1, 2], [3, 4]], 2)) == 502
+    assert nan_error_code(calc.wraprows([[1, 2], [3, 4]], 0)) == 504
+    assert nan_error_code(calc.wrapcols([1, 2], 0)) == 504
+    assert calc.wraprows([1, 2], "#DIV/0!") == "#DIV/0!"
+    assert calc.wraprows([1, 2, 3], 2, "#DIV/0!") == "#DIV/0!"
+    assert nan_error_code(calc.wraprows([1, 2, 3], 1e9)) == 519
+    assert nan_error_code(calc.vstack([])) == 502
+    assert nan_error_code(calc.wraprows([], 2)) == 502
+    assert nan_error_code(calc.wrapcols([], 2)) == 502
+    with pytest.raises(TypeError):
+        calc.wraprows([1, 2, 3], 2, CalcRange([["a", "b", "c"]]))
+    with pytest.raises(TypeError):
+        calc.wraprows([1], 2, (7, 8))
+    with pytest.raises(TypeError):
+        calc.wrapcols([1], 2, (7, 8))
+
+
+def test_todate_toserial():
+    d_val = dt.date(2024, 1, 15)
+    dt_val = dt.datetime(2024, 1, 15, 12, 0, 0)
+    assert calc.todate(45306) == d_val
+    assert calc.todate(45306.5) == dt_val
+    assert calc.todate(d_val) == d_val
+    assert calc.todate(dt_val) == dt_val
+    us_dt = dt.datetime(2024, 1, 15, 12, 0, 0, 1)
+    assert calc.todate(us_dt) == us_dt
+    assert calc.todate(np.datetime64("2024-01-15T12:00:00.000001")) == us_dt
+    assert calc.todate(45306.1 + 0.2 - 0.3) == d_val
+    assert calc.todate(45306.00000000001) == d_val
+    assert calc.todate(-0.5) == dt.datetime(1899, 12, 29, 12, 0, 0)
+    assert calc.todate(0.99999999999999) == dt.date(1899, 12, 31)
+    assert calc.todate(np.True_) == dt.date(1899, 12, 31)
+    assert calc.todate(Decimal("45306")) == d_val
+    assert calc.todate(Fraction(90613, 2)) == dt_val
+    assert calc.todate(np.datetime64("2024-01-15")) == d_val
+    assert calc.todate(np.datetime64("2024-01-15T12:00:00.000000000")) == dt_val
+    assert calc.todate("2024-01-15") == d_val
+    assert calc.todate("20240115") == d_val
+    assert calc.todate("2024-01-15T12:00:00") == dt_val
+    assert calc.todate("12:00") == dt.datetime(1899, 12, 30, 12, 0)
+    assert calc.todate(None) is None
+    assert calc.todate("") is None
+    assert calc.todate(pd.NaT) is None
+    assert calc.todate(np.datetime64("NaT")) is None
+    assert calc.todate(float("nan")) is None
+    assert calc.todate(np.float64("nan")) is None
+    assert nan_error_code(calc.todate(DIV0_NAN)) == 532
+    assert nan_error_code(calc.todate("not-a-date")) == 502
+    assert nan_error_code(calc.todate(np.datetime64("10000-01-01"))) == 502
+    assert nan_error_code(calc.todate(np.datetime64("586524-01-20", "D"))) == 502
+    assert nan_error_code(calc.todate(np.datetime64("586524-01-20", "s"))) == 502
+    assert nan_error_code(calc.todate(2958466)) == 502
+    assert nan_error_code(calc.todate(np.timedelta64(1, "D"))) == 502
+    assert nan_error_code(calc.todate([1, 2])) == 519
+
+    aware = dt.datetime(2024, 1, 15, 12, 0, 0, tzinfo=dt.timezone(dt.timedelta(hours=5)))
+    assert calc.toserial(d_val) == 45306.0
+    assert calc.toserial(dt_val) == 45306.5
+    assert calc.toserial(dt.datetime(2024, 1, 15, 0, 0, 0, 500000)) == 45306 + 0.5 / 86400
+    assert calc.toserial(aware) == 45306.5
+    assert calc.toserial(45306.5) == 45306.5
+    assert calc.toserial(Decimal("45306")) == 45306.0
+    assert calc.toserial(Fraction(90613, 2)) == 45306.5
+    assert calc.toserial(True) == 1.0
+    assert calc.toserial(False) == 0.0
+    assert calc.toserial(np.True_) == 1.0
+    assert calc.toserial(np.datetime64("2024-01-15")) == 45306.0
+    assert calc.toserial("2024-01-15 12:00:00") == 45306.5
+    assert calc.toserial("2024-01-15T12:00:00") == 45306.5
+    assert calc.toserial("01/15/2024") == 45306.0
+    assert calc.toserial("20240115") == 45306.0
+    assert calc.toserial(None) is None
+    assert calc.toserial("") is None
+    assert calc.toserial(pd.NaT) is None
+    assert calc.toserial(float("nan")) is None
+    assert nan_error_code(calc.toserial(DIV0_NAN)) == 532
+    assert nan_error_code(calc.toserial("not-a-date")) == 502
+    assert nan_error_code(calc.toserial(np.datetime64("586524-01-20", "D"))) == 502
+    assert nan_error_code(calc.toserial(np.datetime64("586524-01-20", "s"))) == 502
+    assert nan_error_code(calc.toserial(float("inf"))) == 502
+    assert nan_error_code(calc.toserial(Decimal("sNaN"))) == 502
+    assert nan_error_code(calc.toserial(np.datetime64("10000-01-01"))) == 502
+    assert nan_error_code(calc.toserial(np.timedelta64(1, "D"))) == 502
+    assert nan_error_code(calc.toserial(10**400)) == 502
+    assert nan_error_code(calc.toserial([1, 2])) == 519
+    assert nan_error_code(calc.toserial(CalcRange([[1], [2]]))) == 519
+    assert nan_error_code(calc.toserial(np.array([1, 2]))) == 519
+
+    # Mixed whole + fractional column yields date and datetime
+    mixed = [calc.todate(x) for x in [45306.0, 45305.5]]
+    assert mixed == [d_val, dt.datetime(2024, 1, 14, 12, 0, 0)]

@@ -844,8 +844,8 @@ def test_ipmt_beginning_of_period_matches_calc():
 
 
 def test_numpy_financial_annuity_keeps_excel_errors():
-    # numpy-financial ipmt returns 0 when per > nper; Excel/Calc are #NUM!.
-    assert math.isnan(calc.ipmt(0.1, 4, 3, 8000))
+    # numpy-financial ipmt returns 0 when per > nper; Calc and this helper are Err:502.
+    assert nan_error_code(calc.ipmt(0.1, 4, 3, 8000)) == 502
     # Fractional per is truncated, not interpolated.
     assert math.isclose(calc.ipmt(0.1, 1.9, 3, 8000), calc.ipmt(0.1, 1, 3, 8000))
     # No payment, or a payment that never amortizes, is #NUM! rather than ±inf.
@@ -905,7 +905,8 @@ def test_logest_nonpositive_y_is_illegal_argument():
 def test_mode_error_without_duplicates_and_lowest_tie():
     assert calc.mode([1, 2, 3]) == "#VALUE!"
     assert calc.isna(calc.mode([1, 2, 3])) is False
-    assert calc.mode([2, 2, 1, 1]) == 1
+    assert calc.mode([2.0, 2.0, 1.0, 1.0]) == 1.0
+    assert calc.mode_sngl([2.0, 2.0, 1.0, 1.0]) == 2.0
     assert calc.mode([1, 1, 2]) == 1
 
 
@@ -1755,3 +1756,34 @@ def test_last_argument_error_wins_and_blank_text_range():
     assert nan_error_code(calc.encodeurl("")) == 519
     assert nan_error_code(calc.numbervalue(blank)) == 519
     assert calc.t(CalcRange([["hi"]])) == "hi"
+
+
+def test_excel2010_dotted_aliases():
+    # One distinguishing case per alias that fails if wired to the wrong helper.
+    assert calc.erf_precise(1.0) == pytest.approx(math.erf(1.0))
+    with pytest.raises(TypeError):
+        calc.erf_precise(0.0, 1.0)  # type: ignore[call-arg]
+    assert calc.erfc_precise(1.0) == pytest.approx(math.erfc(1.0))
+    assert calc.forecast_linear(3.0, [2.0, 4.0], [1.0, 2.0]) == pytest.approx(6.0)
+    assert calc.gammaln_precise(5.0) == pytest.approx(math.lgamma(5.0))
+    assert calc.mode_sngl([1.0, 2.0, 2.0, 3.0]) == 2.0
+    assert calc.norm_inv(0.5, 10.0, 2.0) == pytest.approx(10.0)
+    assert calc.norm_s_inv(0.5) == pytest.approx(0.0)
+    assert calc.percentrank_inc([1.0, 2.0, 3.0, 4.0], 2.0) == pytest.approx(0.333)
+    assert calc.quartile_inc([1.0, 2.0, 3.0, 4.0], 2) == pytest.approx(2.5)
+    assert calc.rank_eq(20.0, [10.0, 20.0, 30.0]) == 2.0
+    # Scipy-backed aliases: exact match against their legacy targets.
+    pytest.importorskip("scipy.stats")
+    for alias, target, args in [
+        ("binom_inv", "critbinom", (10, 0.5, 0.5)),
+        ("chisq_dist_rt", "chidist", (5.0, 3)),
+        ("chisq_inv_rt", "chiinv", (0.05, 3)),
+        ("confidence_norm", "confidence", (0.05, 2.0, 25)),
+        ("f_dist_rt", "fdist", (3.0, 4, 6)),
+        ("f_inv_rt", "finv", (0.05, 4, 6)),
+        ("t_inv_2t", "tinv", (0.05, 10)),
+        ("z_test", "ztest", ([1.0, 2.0, 3.0, 4.0], 2.0, 1.0)),
+    ]:
+        got = getattr(calc, alias)(*args)
+        want = getattr(calc, target)(*args)
+        assert (math.isnan(got) and math.isnan(want)) or got == pytest.approx(want), alias

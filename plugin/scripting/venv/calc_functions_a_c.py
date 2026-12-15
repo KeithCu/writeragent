@@ -21,11 +21,17 @@ from .calc_functions_i_m import mode
 from .calc_functions_util import (
     DIV0_NAN,
     ILLEGAL_ARGUMENT_NAN,
+    ILLEGAL_PARAMETER_NAN,
+    MAX_GENERATED_CELLS,
     OMITTED,
+    VALUE_NAN,
     approx_floor,
     argument_error,
+    as_2d,
     as_nonzero,
+    base_to_dec,
     collect_a_values,
+    convert_base,
     coupon_schedule,
     criteria_pairs,
     criteria_reduce,
@@ -35,12 +41,14 @@ from .calc_functions_util import (
     first_error,
     from_complex,
     is_calc_error,
+    is_range_blank,
     match_criteria,
     multi_criteria_mask,
     propagate_errors,
     py_str,
     round_half_up,
     scipy_stats,
+    shaped_grid,
     variance,
     whole_number,
     yearfrac,
@@ -70,6 +78,10 @@ __all__ = [
     "bessely",
     "betadist",
     "betainv",
+    "bin2dec",
+    "bin2hex",
+    "bin2oct",
+    "binom_inv",
     "binomdist",
     "bitand",
     "bitlshift",
@@ -79,13 +91,18 @@ __all__ = [
     "char",
     "chidist",
     "chiinv",
+    "chisq_dist_rt",
+    "chisq_inv_rt",
     "choose",
+    "choosecols",
+    "chooserows",
     "clean",
     "code",
     "combin",
     "combina",
     "complex",
     "confidence",
+    "confidence_norm",
     "cot",
     "coth",
     "countif",
@@ -636,6 +653,21 @@ def betainv(*args: Any) -> float:
 
 
 @propagate_errors
+def bin2dec(number: Any) -> float:
+    return base_to_dec(number, 2)
+
+
+@propagate_errors
+def bin2hex(number: Any, places: Any = OMITTED) -> str | float:
+    return convert_base(number, 2, 16, places)
+
+
+@propagate_errors
+def bin2oct(number: Any, places: Any = OMITTED) -> str | float:
+    return convert_base(number, 2, 8, places)
+
+
+@propagate_errors
 def binomdist(*args: Any) -> float:
     # 0 <= k <= n, n >= 0, 0 <= p <= 1. scipy returns 0 for k > n; Calc wants #NUM!.
     if len(args) < 4:
@@ -1028,3 +1060,47 @@ def cumipmt(rate: Any, nper: Any, pv: Any, start_period: Any, end_period: Any, t
 @propagate_errors
 def cumprinc(rate: Any, nper: Any, pv: Any, start_period: Any, end_period: Any, type_val: Any) -> float:
     return _cum_payment("ppmt", rate, nper, pv, start_period, end_period, type_val)
+
+
+# Excel 2010 names: interpr4.cxx dispatches ocBinomInv/ocCritBinom, ocChiInv_MS/ocChiInv,
+# and ocConfidence_MS/ocConfidence to the same handlers; ocChiDist_MS is ScChiDist(false)
+# (Excel path), which chidist already takes.
+binom_inv = critbinom
+chisq_dist_rt = chidist
+chisq_inv_rt = chiinv
+confidence_norm = confidence
+
+
+def _choose_axis(array: Any, indices: tuple[Any, ...], axis: int) -> list[list[Any]] | float | str:
+    # ScChooseColsOrRows (interpr1.cxx): reads indices first to last; 1-based or negative indices (scalar or array);
+    # error index propagates, text/0/out-of-bounds is Err:504.
+    if not indices:
+        return ILLEGAL_PARAMETER_NAN
+    grid = shaped_grid(array)
+    if not isinstance(grid, np.ndarray):
+        return grid
+    size = grid.shape[axis]
+    picked: list[int] = []
+    for raw in indices:
+        err = argument_error(raw)
+        if err is not None:
+            return err
+        flat = as_2d(raw).ravel(order="F")
+        if (len(picked) + flat.size) * grid.shape[1 - axis] > MAX_GENERATED_CELLS:
+            return VALUE_NAN
+        for cell in flat:
+            if isinstance(cell, str) or is_range_blank(cell):
+                return ILLEGAL_PARAMETER_NAN
+            n = whole_number(cell)
+            if n == 0 or abs(n) > size:
+                return ILLEGAL_PARAMETER_NAN
+            picked.append(n - 1 if n > 0 else size + n)
+    return (grid[:, picked] if axis == 1 else grid[picked, :]).tolist()
+
+
+def choosecols(array: Any, *col_nums: Any) -> list[list[Any]] | float | str:
+    return _choose_axis(array, col_nums, axis=1)
+
+
+def chooserows(array: Any, *row_nums: Any) -> list[list[Any]] | float | str:
+    return _choose_axis(array, row_nums, axis=0)

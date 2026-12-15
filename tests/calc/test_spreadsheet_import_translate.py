@@ -537,8 +537,8 @@ _DB_CRIT_SINGLE = [["Tree", "Height"], ["Apple", ">15"]]
         # Group B financial
         pytest.param("=DOLLARDE(1.02; 16)", [], pytest.approx(1.125, abs=1e-9), id="dollarde"),
         pytest.param("=DOLLARFR(1.125; 16)", [], pytest.approx(1.02, abs=1e-9), id="dollarfr"),
-        pytest.param("=DURATION(45292; 47118; 0.08; 0.09; 2; 1)", [], pytest.approx(4.196131, abs=1e-4), id="duration"),
-        pytest.param("=EFFECT(0.0525; 4)", [], pytest.approx(0.053542667, abs=1e-5), id="effect"),
+        pytest.param("=COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GETDURATION(45292; 47118; 0.08; 0.09; 2; 1)", [], pytest.approx(4.196131, abs=1e-4), id="duration"),
+        pytest.param("=EFFECTIVE(0.0525; 4)", [], pytest.approx(0.053542667, abs=1e-5), id="effect"),
         pytest.param("=FVSCHEDULE(10000; A1:A3)", [0.09, 0.11, 0.1], pytest.approx(13308.9, abs=1e-5), id="fvschedule"),
         pytest.param("=INTRATE(45292; 47118; 100000; 105000; 2)", [], pytest.approx(0.0098576, abs=1e-5), id="intrate"),
         pytest.param("=IPMT(0.08/12; 1; 36; 8000)", [], pytest.approx(-53.33333333, abs=1e-5), id="ipmt"),
@@ -550,6 +550,12 @@ _DB_CRIT_SINGLE = [["Tree", "Height"], ["Apple", ">15"]]
         pytest.param("=ODDFPRICE(45292; 47118; 45000; 45500; 0.08; 0.09; 100; 2; 1)", [], pytest.approx(93.483446, abs=1e-4), id="oddfprice"),
         pytest.param("=ODDFYIELD(45292; 47118; 45000; 45500; 0.08; 95; 100; 2; 1)", [], pytest.approx(0.092309, abs=1e-4), id="oddfyield"),
         pytest.param("=ODDLPRICE(45292; 47118; 45000; 0.08; 0.09; 100; 2; 1)", [], pytest.approx(94.5685732, abs=1e-4), id="oddlprice"),
+        pytest.param("=DURATION(0.025; 2000; 2200)", [], pytest.approx(math.log(2200 / 2000) / math.log1p(0.025)), id="pduration_api"),
+        pytest.param("=PPMT(0.1/12; 1; 24; 2000)", [], pytest.approx(-75.62, abs=1e-2), id="ppmt"),
+        pytest.param("=RATE(48; -200; 8000)", [], pytest.approx(0.007701472488, rel=1e-5), id="rate"),
+        pytest.param("=ZGZ(8; 10000; 11000)", [], pytest.approx((11000 / 10000) ** (1.0 / 8.0) - 1.0), id="rri_api"),
+        pytest.param("=SLN(30000; 7500; 10)", [], pytest.approx(2250.0), id="sln"),
+        pytest.param("=SYD(30000; 7500; 10; 1)", [], pytest.approx(4090.909090909091), id="syd"),
         # P2 & logical/trig/date/lookup
         pytest.param("=CONCAT(A1;B1)", ["foo", "bar"], "foobar", id="concat"),
         pytest.param("=LEFT(A1;2)", "hello", "he", id="left"),
@@ -1109,6 +1115,35 @@ def test_translate_omitted_args_and_lookup_helpers():
     assert _eval('=IFNA(INDEX(A1:A2;MATCH(99;A1:A2;0));"x")', CalcRange([[1], [2]])) == "x"
 
 
+def test_duration_api_vs_addin_dispatch():
+    pd_res = translate_formula("=DURATION(0.025; 2000; 2200)", "B1")
+    assert pd_res.ok and pd_res.code == "calc.pduration(0.025, 2000, 2200)"
+
+    addin_res = translate_formula(
+        "=COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GETDURATION(43831; 45657; 0.08; 0.09; 2)",
+        "B1",
+    )
+    assert addin_res.ok and addin_res.code == "calc.duration(43831, 45657, 0.08, 0.09, 2)"
+
+    bare_5 = translate_formula("=DURATION(43831; 45657; 0.08; 0.09; 2)", "B1")
+    assert bare_5.ok and bare_5.code == "calc.duration(43831, 45657, 0.08, 0.09, 2)"
+
+    bare_6 = translate_formula("=DURATION(43831; 45657; 0.08; 0.09; 2; 1)", "B1")
+    assert bare_6.ok and bare_6.code == "calc.duration(43831, 45657, 0.08, 0.09, 2, 1)"
+
+    bad_bare = translate_formula("=DURATION(43831; 45657; 0.08; 0.09)", "B1")
+    assert bad_bare.ok is False and bad_bare.reason == "UNSUPPORTED_ARITY"
+
+
+def test_effect_plain_and_api_spellings():
+    plain = translate_formula("=EFFECT(0.0525; 4)", "A1")
+    api = translate_formula("=EFFECTIVE(0.0525; 4)", "A1")
+    assert plain.ok and api.ok and plain.code == api.code == "calc.effect(0.0525, 4)"
+
+    addin = translate_formula("=COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GETEFFECT(0.0525; 4)", "A1")
+    assert addin.ok is False and addin.reason == "UNSUPPORTED_FUNCTION"
+
+
 def test_translate_emitters_match_calc_edge_cells():
     assert exec_result(translate_formula("=QUOTIENT(-7;2)", "A1"), []) == -3.0
     assert exec_result(translate_formula('=RIGHT("abc";0)', "A1"), []) == ""
@@ -1139,6 +1174,46 @@ def test_translate_emitters_match_calc_edge_cells():
         exec_result(translate_formula('=SUMPRODUCT(--ISNUMBER(SEARCH("a";A1:A3)))', "B1"), ["xyz", "qqq", "zzz"])
 
 
+def test_translate_excel2010_dotted_aliases():
+    assert exec_result(translate_formula("=ERF.PRECISE(1)", "A1"), []) == pytest.approx(math.erf(1.0))
+    assert exec_result(translate_formula("=NORM.INV(0.5; 10; 2)", "A1"), []) == pytest.approx(10.0)
+    assert exec_result(translate_formula("=MODE.SNGL(A1:A4)", "B1"), [1.0, 2.0, 2.0, 3.0]) == 2.0
+    assert exec_result(translate_formula("=RANK.EQ(20; A1:A3)", "B1"), [10.0, 20.0, 30.0]) == 2.0
+    assert exec_result(translate_formula("=QUARTILE.INC(A1:A4; 2)", "B1"), [1.0, 2.0, 3.0, 4.0]) == pytest.approx(2.5)
+    res_t = translate_formula("=T.INV.2T(0.05; 10)", "A1")
+    assert res_t.ok and res_t.code == "calc.t_inv_2t(0.05, 10)"
+
+
+def test_translate_array_shaping():
+    grid = [[1, 2, 3], [4, 5, 6]]
+    assert exec_result(translate_formula("=VSTACK(A1:B1; A2:B2)", "C1"), [[[1, 2]], [[3, 4]]]) == [[1, 2], [3, 4]]
+    assert exec_result(translate_formula("=HSTACK(A1:A2; B1:B2)", "C1"), [[[1], [2]], [[3], [4]]]) == [[1, 3], [2, 4]]
+    assert exec_result(translate_formula("=TAKE(A1:C2; 1; 2)", "D1"), grid) == [[1, 2]]
+    assert exec_result(translate_formula("=TAKE(A1:C2)", "D1"), grid) == grid
+    assert exec_result(translate_formula("=DROP(A1:C2; 1; 1)", "D1"), grid) == [[5, 6]]
+    assert exec_result(translate_formula("=CHOOSECOLS(A1:C2; 3; 1)", "D1"), grid) == [[3, 1], [6, 4]]
+    assert exec_result(translate_formula("=CHOOSEROWS(A1:C2; 2)", "D1"), grid) == [[4, 5, 6]]
+    assert exec_result(translate_formula("=TOCOL(A1:C2)", "D1"), grid) == [[1], [2], [3], [4], [5], [6]]
+    assert exec_result(translate_formula("=TOROW(A1:C2)", "D1"), grid) == [[1, 2, 3, 4, 5, 6]]
+    assert exec_result(translate_formula("=WRAPROWS(A1:D1; 2)", "E1"), [1, 2, 3, 4]) == [[1, 2], [3, 4]]
+    assert exec_result(translate_formula("=WRAPCOLS(A1:D1; 2)", "E1"), [1, 2, 3, 4]) == [[1, 3], [2, 4]]
+    assert exec_result(translate_formula("=EXPAND(A1:B1; 2; 2; 0)", "C1"), [[1, 2]]) == [[1, 2], [0, 0]]
+    assert exec_result(translate_formula("=SEQUENCE(2; 2; 1; 5)", "A1"), []) == [[1.0, 6.0], [11.0, 16.0]]
+    assert len(exec_result(translate_formula("=RANDARRAY(2; 2)", "A1"), [])) == 2
+    assert exec_result(translate_formula("=TRIMRANGE(A1:B2)", "C1"), [[None, None], [None, 7]]) == [[7]]
+
+
+def test_translate_roundsig():
+    assert exec_result(translate_formula("=ROUNDSIG(123.456; 3)", "A1"), []) == 123.0
+
+
+def test_translate_base_conversions():
+    assert exec_result(translate_formula('=BIN2DEC("1100100")', "A1"), []) == 100.0
+    assert exec_result(translate_formula("=DEC2HEX(255; 4)", "A1"), []) == "00FF"
+    assert exec_result(translate_formula('=HEX2BIN("F"; 8)', "A1"), []) == "00001111"
+    assert exec_result(translate_formula('=OCT2DEC("7777777777")', "A1"), []) == -1.0
+
+
 _ANALYSIS_ADDIN_PREFIX = "COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GET"
 
 
@@ -1148,6 +1223,7 @@ def test_translate_analysis_addin_prefix_stripped():
         ("EOMONTH", "43831;1"),
         ("WORKDAY", "43831;5"),
         ("QUOTIENT", "-7;2"),
+        ("BIN2DEC", '"1010"'),
         ("IMABS", '"3+4i"'),
         ("BESSELI", "1.5;1"),
     ]:

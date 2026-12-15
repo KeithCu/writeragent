@@ -331,7 +331,7 @@ Microsoft’s `xl("A1:B10")` is a **data bridge** (UI literals rewritten at edit
 
 | | Microsoft `xl()` | WriterAgent `calc.*` |
 |--|------------------|-------------------|
-| **Shape** | One callable: `xl("A1:C10", headers=True)` (package: `%Pn%` + `_xlws.PY` deps) | Module alias with **274** helpers: `calc.sumif(...)`, `calc.xlookup(...)`, … |
+| **Shape** | One callable: `xl("A1:C10", headers=True)` (package: `%Pn%` + `_xlws.PY` deps) | Module alias with **329** helpers: `calc.sumif(...)`, `calc.xlookup(...)`, … |
 | **Purpose** | Data **ingress** (ranges, tables, names, images, Power Query) → usually a pandas DataFrame | Replicate **Calc/Excel formula semantics** inside Python during spreadsheet conversion |
 | **Where it lives** | Script bank + `_xlws.PY` cell stub (not a long inline `=PY("…")` string) | Data arrives via explicit `=PY(...; range)` args as `data`; `calc` auto-imported from [`AUTO_IMPORTS`](../../plugin/framework/constants.py) |
 | **Plumbing** | Required `import excel` + `excel.set_xl_scalar_conversion(...)` / `excel.set_xl_array_conversion(...)` | [`plugin/scripting/venv/calc_functions_*.py`](../../plugin/scripting/venv/) (WriterAgent OXT only; excluded from LibrePy for now) |
@@ -344,7 +344,7 @@ Microsoft’s `xl("A1:B10")` is a **data bridge** (UI literals rewritten at edit
 - **`xl()`** — pull worksheet objects into Python ([Get started with Python in Excel](https://support.microsoft.com/en-us/excel/python/get-started-with-python-in-excel), [PY function](https://support.microsoft.com/en-us/excel/python/py-function)).
 - **`excel` module** — type conversion plumbing only (`convert_to_scalar`, `convert_to_dataframe`, `client_timezone`, `client_locale`); not formula parity ([initialization settings](https://support.microsoft.com/en-us/office/python-in-excel-initialization-settings-ab0868da-cdfd-4f2d-a61e-1a242a97ea39)).
 - **Pre-loaded analysis stack** — `numpy`, `pandas`, `matplotlib`, `statsmodels`, `seaborn` for aggregation, plotting, and stats **after** data is in Python.
-- **User-defined init helpers** — e.g. `QuickStats`, `kpi_summary`, `format_currency` in the editable initialization pane; community patterns, **not** 274 built-in formula emulators.
+- **User-defined init helpers** — e.g. `QuickStats`, `kpi_summary`, `format_currency` in the editable initialization pane; community patterns, **not** 329 built-in formula emulators.
 - **Excel formulas remain Excel formulas** — Microsoft’s product model keeps `=SUMIF` / `=XLOOKUP` in normal cells and uses Python for analysis on table data pulled via `xl()`. They are **not** converting formula cells to Python the way this import pipeline does.
 
 For a SUMIF-like operation in Python in Excel, the intended path is pandas (e.g. `df.loc[df["Region"] == "East", "Sales"].sum()`) or referencing a cell that still holds `=SUMIF(...)`. WriterAgent’s `calc.*` library exists because **spreadsheet import** must emit readable Python that preserves Calc semantics without hand-rolling 200+ functions per workbook — a gap Microsoft does not fill.
@@ -367,7 +367,7 @@ flowchart TB
   end
 ```
 
-**Coverage:** WriterAgent ships **274** helpers in [`HELPER_NAMES`](../../plugin/scripting/venv/calc_functions.py); the translator maps **~159** Calc builtins today (see [§8.12](#812-master-function-inventory-goal)); gaps become TODO cells, inline `np`/`math`, or native Calc (formulas with an omitted argument also stay native). Microsoft has no equivalent library.
+**Coverage:** WriterAgent ships **329** helpers in [`HELPER_NAMES`](../../plugin/scripting/venv/calc_functions.py); the translator has **398** emitters in `FUNCTION_EMITTERS` today (see [§8.12](#812-master-function-inventory-goal)); gaps become TODO cells, inline `np`/`math`, or native Calc (formulas with an omitted argument also stay native). Microsoft has no equivalent library. Formulas arrive from `getFormulaArray` in the API grammar (`RID_STRLIST_FUNCTION_NAMES_ENGLISH_API`); key emitters by those names (`ZGZ`, `DURATION` = PDURATION, `EFFECTIVE`) and key add-ins by their full programmatic name when the stripped name collides.
 
 **Packaging:** The `calc.*` stack is **WriterAgent-only** for now ([LibrePy exclusion](../scripting/librepy-split.md)); LibrePy keeps explicit `data` args but not formula-parity helpers until spreadsheet conversion ships in core.
 
@@ -438,7 +438,7 @@ flowchart TB
 
 ## 8. Calc function → Python mapping
 
-LibreOffice exposes **~508** built-in functions ([Calc Guide 25.2 Ch.9](https://books.libreoffice.org/en/CG252/CG25209-FormulasAndFunctions.html)); [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) currently ships **142** deterministic mappings (including `ROW`, `COLUMN`, `IFS`, `SWITCH` handlers).
+LibreOffice exposes **~508** built-in functions ([Calc Guide 25.2 Ch.9](https://books.libreoffice.org/en/CG252/CG25209-FormulasAndFunctions.html)); [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) currently ships **398** emitters in `FUNCTION_EMITTERS` (plus special-case handlers such as `ROW`, `COLUMN`, `IFS`, `SWITCH`).
 
 **Source of truth for done vs not done:** [§8.12 Master function inventory](#812-master-function-inventory-goal). Subsections §8.1–§8.11 below retain **conceptual Python shapes** from the original plan; tier labels (P1/P2/P3) are historical—check §8.12 **Status** column for current implementation.
 
@@ -454,7 +454,7 @@ Convention: `data` is the primary injected range; `data[n]` is multi-range varar
 | `SUMIF` | `result = float(np.sum(np.where(cond, data, 0)))` | Needs criteria range wired |
 | `SUMIFS` | pandas mask or `np.sum` on boolean | Multi-range |
 | `PRODUCT` | `result = float(np.prod(data))` | |
-| `QUOTIENT` | `result = float(data[0] // data[1])` | now `calc.quotient` |
+| `QUOTIENT` | `result = calc.quotient(data[0], data[1])` | |
 | `MOD` | `result = float(data[0] % data[1])` | |
 | `POWER` | `result = float(data[0] ** data[1])` | |
 | `SQRT` | `result = float(np.sqrt(data))` | |
@@ -468,7 +468,7 @@ Convention: `data` is the primary injected range; `data[n]` is multi-range varar
 | `CEILING` | `result = float(np.ceil(data))` | Mode args P2 |
 | `FLOOR` | `result = float(np.floor(data))` | |
 | `EVEN` / `ODD` | `np.ceil` / `np.floor` parity helpers | |
-| `AVERAGE` | `result = float(np.mean(data))` | |
+| `AVERAGE` | `result = float(np.mean(calc.numbers(data)))` | |
 | `AVERAGEIF` | masked mean | P2 |
 | `AVERAGEIFS` | multi-criteria mean | P2 |
 | `COUNT` | `result = float(np.sum(~np.isnan(numeric)))` | |
@@ -480,7 +480,7 @@ Convention: `data` is the primary injected range; `data[n]` is multi-range varar
 | `MAXIFS` | multi-criteria max | P2; no match is 0 |
 | `MIN` | `result = float(np.nanmin(data))` | |
 | `MINIFS` | multi-criteria min | P2; no match is 0 |
-| `MEDIAN` | `result = float(np.median(data))` | |
+| `MEDIAN` | `result = float(np.median(calc.numbers(data)))` | |
 | `MODE` | `scipy.stats.mode` or pandas | P2 |
 
 ### 8.2 Logical (P1)
@@ -507,23 +507,23 @@ Convention: `data` is the primary injected range; `data[n]` is multi-range varar
 | `DEGREES`, `RADIANS` | `np.degrees`, `np.radians` | P2 |
 | `PI` | `result = math.pi` | P1 |
 | `RAND`, `RANDBETWEEN` | `np.random.*` | P2 — non-deterministic flag |
-| `GCD`, `LCM` | `math.gcd`, `np.lcm` | P2 |
+| `GCD`, `LCM` | `calc.gcd`, `calc.lcm` | P2 |
 
 ### 8.4 Text (P2)
 
 | Calc function | Python | Tier |
 |---------------|--------|------|
 | `CONCATENATE`, `CONCAT` | `"".join(str(x) for x in args)` | P2 |
-| `LEFT`, `RIGHT`, `MID` | `str` slicing | P2 |
+| `LEFT`, `RIGHT`, `MID` | `calc.left`, `calc.right`, `calc.mid` | P2 |
 | `LEN` | `len(str(data))` | P2 |
 | `LOWER`, `UPPER`, `PROPER` | `str.lower`, etc. | P2 |
-| `TRIM` | `str.strip` | P2 (now `calc.trim`) |
-| `SUBSTITUTE`, `REPLACE` | `str.replace` | P2 |
-| FIND, SEARCH | `str.find` / regex | P2 |
+| `TRIM` | `calc.trim` | P2 |
+| `SUBSTITUTE`, `REPLACE` | `calc.substitute` / `calc.py_str` slice | P2 |
+| FIND, SEARCH | `calc.find`, `calc.search` | P2 |
 | TEXTJOIN | `_textjoin(delim, ignore_empty, *args)` | P2 |
 | REGEX | `_regex(text, expr, replacement, flags)` | P2 |
 | `TEXT` | format spec → f-string | P2 partial |
-| `VALUE` | `float(data)` | P2 (now `calc.value`) |
+| `VALUE` | `calc.value` | P2 |
 
 ### 8.5 Lookup & reference (P2 — high user value)
 
@@ -544,9 +544,9 @@ Convention: `data` is the primary injected range; `data[n]` is multi-range varar
 
 | Calc function | Python | Tier |
 |---------------|--------|------|
-| `STDEV`, `STDEVP` | `np.std(ddof=1/0)` | P2 |
-| `VAR`, `VARP` | `np.var` | P2 |
-| `CORREL`, `COVAR` | `np.corrcoef`, `np.cov` | P2 |
+| `STDEV`, `STDEVP` | `np.std(calc.numbers(data), ddof=1/0)` | P2 |
+| `VAR`, `VARP` | `np.var(calc.numbers(data), ddof=1/0)` | P2 |
+| `CORREL`, `COVAR` | `np.corrcoef`, `np.cov(..., bias=True)[0, 1]` | P2 |
 | `LINEST`, `LOGEST` | `np.polyfit`, `np.linalg.lstsq` | P3 |
 | `PERCENTILE`, `QUARTILE` | `np.percentile` | P2 |
 | `RANK` | `scipy.stats.rankdata` | P2 |
@@ -567,11 +567,10 @@ Convention: `data` is the primary injected range; `data[n]` is multi-range varar
 
 | Calc function | Python | Tier |
 |---------------|--------|------|
-| `PMT`, `PV`, `FV`, `NPER`, `IPMT`, `MIRR` | `numpy-financial` via `calc.*` (Excel `type` 0/1; NaN on bad input) | P3 |
+| `PMT`, `PV`, `FV`, `NPER`, `IPMT`, `PPMT`, `RATE`, `MIRR` | `numpy-financial` via `calc.*` (`IPMT`/`PPMT`/`RATE` use Calc `GetBool()` for `type`) | P3 |
 | `NPV` | custom. Excel discounts the first cash flow; `numpy-financial.npv` starts at t=0 | P3 |
 | `IRR` | custom. Excel `guess` starts Newton; `numpy-financial` 1.1 ignores `guess` | P3 |
-| `PPMT`, `RATE` | not helpers. `numpy-financial` implements both; import still refuses them (no Excel test contract in this tree) | — |
-| `DB`, `DDB`, `SLN` | specialized | N/A |
+| `DB`, `DDB`, `SLN`, `SYD`, `PDURATION`, `RRI` | `calc.*` depreciation and growth helpers | P3 |
 
 ### 8.9 Array & matrix (P3 / N/A)
 
@@ -581,6 +580,7 @@ Convention: `data` is the primary injected range; `data[n]` is multi-range varar
 | `TRANSPOSE` | `np.array(data).T.tolist()` | **Shipped** |
 | `MMULT` | `np.matmul` | Planned (P3) |
 | `FILTER`, `SORT`, `UNIQUE`, `SORTBY` | `_filter`, `_sort`, `_unique`, `_sortby` | **Shipped** (array return) |
+| `VSTACK`, `HSTACK`, `TAKE`, `DROP`, `CHOOSECOLS`, `CHOOSEROWS`, `TOCOL`, `TOROW`, `WRAPROWS`, `WRAPCOLS`, `EXPAND`, `SEQUENCE`, `RANDARRAY`, `TRIMRANGE` | `calc.*` array-shaping helpers (`TRIMRANGE` Excel-only) | **Shipped** |
 
 ### 8.10 Already Python / special
 
@@ -607,10 +607,10 @@ Convention: `data` is the primary injected range; `data[n]` is multi-range varar
 
 ### 8.12 Master function inventory (goal)
 
-Curated from [LibreOffice Functions by Category](https://help.libreoffice.org/latest/en-US/text/scalc/01/04060100.html), [Calc Guide 25.2 Ch.9](https://books.libreoffice.org/en/CG252/CG25209-FormulasAndFunctions.html), and [Microsoft–LibreOffice function comparison](https://wiki.documentfoundation.org/Documentation/Calc_Functions) (~508 LO built-ins total). **Status** reflects [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) as of the Tier A/B/C/D port (157 shipped).
+Curated from [LibreOffice Functions by Category](https://help.libreoffice.org/latest/en-US/text/scalc/01/04060100.html), [Calc Guide 25.2 Ch.9](https://books.libreoffice.org/en/CG252/CG25209-FormulasAndFunctions.html), and [Microsoft–LibreOffice function comparison](https://wiki.documentfoundation.org/Documentation/Calc_Functions) (~508 LO built-ins total). **Status** reflects [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) (398 emitters in `FUNCTION_EMITTERS`).
 
-**Inventory summary:** **222 / 376** functions in this master list are **Shipped** in [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) (219 emitters including `ROW`/`COLUMN`/`IFS`/`SWITCH` handlers). Fifteen financial names (ODDLYIELD through VDB in the financial table) are **Not started**: the translator used to emit `calc.<name>(...)` for helpers that do not exist, so import reported success and recalc raised `AttributeError`.
- LibreOffice Calc exposes **~508** built-ins ([Calc Guide 25.2 Ch.9](https://books.libreoffice.org/en/CG252/CG25209-FormulasAndFunctions.html), [Functions by Category](https://help.libreoffice.org/latest/en-US/text/scalc/01/04060100.html)); this curated list (~374) is the **conversion goal set** for business/statistical workbooks—not every locale alias (`*_ADD`, `*_EXCEL2003`) or extension-only symbol.
+**Inventory summary:** **412 / 435** functions in this master list are **Shipped** in [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) (398 emitters in `FUNCTION_EMITTERS` plus special-case handlers such as `ROW`/`COLUMN`/`IFS`/`SWITCH`; 10 Not started, 13 N/A). Ten financial names (`ODDLYIELD` through `YIELD` in the financial table) are **Not started**. Not-started names have no emitter (an emitter for a missing helper imports cleanly then fails on recalc with `AttributeError`); `test_calc_helper_name_and_arity_contracts` enforces this.
+ LibreOffice Calc exposes **~508** built-ins ([Calc Guide 25.2 Ch.9](https://books.libreoffice.org/en/CG252/CG25209-FormulasAndFunctions.html), [Functions by Category](https://help.libreoffice.org/latest/en-US/text/scalc/01/04060100.html)); this curated list (~435) is the **conversion goal set** for business/statistical workbooks—not every locale alias (`*_ADD`, `*_EXCEL2003`) or extension-only symbol.
 
 | Status | Meaning |
 |--------|---------|
@@ -666,7 +666,7 @@ Use `list_functions` (chat tool) against a live Calc session for the authoritati
 | `YEAR` | Shipped |
 | `YEARFRAC` | Shipped |
 
-### Financial (39/55 shipped, 16 not started)
+### Financial (45/55 shipped, 10 not started)
 | Function | Status |
 |----------|--------|
 | `ACCRINT` | Shipped |
@@ -703,18 +703,18 @@ Use `list_functions` (chat tool) against a live Calc session for the authoritati
 | `ODDFYIELD` | Shipped |
 | `ODDLPRICE` | Shipped |
 | `ODDLYIELD` | Not started |
-| `PDURATION` | Not started |
+| `PDURATION` | Shipped |
 | `PMT` | Shipped |
-| `PPMT` | Not started |
+| `PPMT` | Shipped |
 | `PRICE` | Not started |
 | `PRICEDISC` | Not started |
 | `PRICEMAT` | Not started |
 | `PV` | Shipped |
-| `RATE` | Not started |
+| `RATE` | Shipped |
 | `RECEIVED` | Not started |
-| `RRI` | Not started |
-| `SLN` | Not started |
-| `SYD` | Not started |
+| `RRI` | Shipped |
+| `SLN` | Shipped |
+| `SYD` | Shipped |
 | `TBILLEQ` | Not started |
 | `TBILLPRICE` | Not started |
 | `TBILLYIELD` | Not started |
@@ -765,7 +765,7 @@ Use `list_functions` (chat tool) against a live Calc session for the authoritati
 | `TRUE` | Shipped |
 | `XOR` | Shipped |
 
-### Mathematical (64/64 shipped)
+### Mathematical (65/65 shipped)
 | Function | Status |
 |----------|--------|
 | `ABS` | Shipped |
@@ -815,6 +815,7 @@ Use `list_functions` (chat tool) against a live Calc session for the authoritati
 | `RANDBETWEEN` | Shipped |
 | `ROUND` | Shipped |
 | `ROUNDDOWN` | Shipped |
+| `ROUNDSIG` | Shipped |
 | `ROUNDUP` | Shipped |
 | `SEC` | Shipped |
 | `SECH` | Shipped |
@@ -833,12 +834,17 @@ Use `list_functions` (chat tool) against a live Calc session for the authoritati
 | `TANH` | Shipped |
 | `TRUNC` | Shipped |
 
-### Array (16/16 shipped)
+### Array (30/30 shipped)
 | Function | Status |
 |----------|--------|
+| `CHOOSECOLS` | Shipped |
+| `CHOOSEROWS` | Shipped |
+| `DROP` | Shipped |
+| `EXPAND` | Shipped |
 | `FILTER` | Shipped |
 | `FREQUENCY` | Shipped |
 | `GROWTH` | Shipped |
+| `HSTACK` | Shipped |
 | `LINEST` | Shipped |
 | `LOGEST` | Shipped |
 | `MDETERM` | Shipped |
@@ -846,12 +852,21 @@ Use `list_functions` (chat tool) against a live Calc session for the authoritati
 | `MMULT` | Shipped |
 | `MTRANS` | Shipped |
 | `MUNIT` | Shipped |
+| `RANDARRAY` | Shipped |
+| `SEQUENCE` | Shipped |
 | `SORT` | Shipped |
 | `SORTBY` | Shipped |
 | `SUMPRODUCT` | Shipped |
+| `TAKE` | Shipped |
+| `TOCOL` | Shipped |
+| `TOROW` | Shipped |
 | `TRANSPOSE` | Shipped |
 | `TREND` | Shipped |
+| `TRIMRANGE` | Shipped (Excel-only) |
 | `UNIQUE` | Shipped |
+| `VSTACK` | Shipped |
+| `WRAPCOLS` | Shipped |
+| `WRAPROWS` | Shipped |
 
 ### Statistical (85/85 shipped)
 | Function | Status |
@@ -1018,19 +1033,28 @@ Use `list_functions` (chat tool) against a live Calc session for the authoritati
 | `BITLSHIFT` | Shipped |
 | `BITRSHIFT` | Shipped |
 
-### Add-in / Analysis (36/37 shipped, 1 N/A)
+### Add-in / Analysis (48/49 shipped, 1 N/A)
 | Function | Status |
 |----------|--------|
 | `BESSELI` | Shipped |
 | `BESSELJ` | Shipped |
 | `BESSELK` | Shipped |
 | `BESSELY` | Shipped |
+| `BIN2DEC` | Shipped |
+| `BIN2HEX` | Shipped |
+| `BIN2OCT` | Shipped |
 | `COMPLEX` | Shipped |
+| `DEC2BIN` | Shipped |
+| `DEC2HEX` | Shipped |
+| `DEC2OCT` | Shipped |
 | `DELTA` | Shipped |
 | `ERF` | Shipped |
 | `ERFC` | Shipped |
 | `EUROCONVERT` | Shipped |
 | `GESTEP` | Shipped |
+| `HEX2BIN` | Shipped |
+| `HEX2DEC` | Shipped |
+| `HEX2OCT` | Shipped |
 | `IMABS` | Shipped |
 | `IMAGINARY` | Shipped |
 | `IMARGUMENT` | Shipped |
@@ -1057,7 +1081,32 @@ Use `list_functions` (chat tool) against a live Calc session for the authoritati
 | `IMSUM` | Shipped |
 | `IMTAN` | Shipped |
 | `IMTANH` | Shipped |
+| `OCT2BIN` | Shipped |
+| `OCT2DEC` | Shipped |
+| `OCT2HEX` | Shipped |
 | `ROT13` | N/A |
+
+### Excel 2010 dotted names (18/18 shipped)
+| Function | Status |
+|----------|--------|
+| `BINOM.INV` | Shipped |
+| `CHISQ.DIST.RT` | Shipped |
+| `CHISQ.INV.RT` | Shipped |
+| `CONFIDENCE.NORM` | Shipped |
+| `ERF.PRECISE` | Shipped |
+| `ERFC.PRECISE` | Shipped |
+| `F.DIST.RT` | Shipped |
+| `F.INV.RT` | Shipped |
+| `FORECAST.LINEAR` | Shipped |
+| `GAMMALN.PRECISE` | Shipped |
+| `MODE.SNGL` | Shipped |
+| `NORM.INV` | Shipped |
+| `NORM.S.INV` | Shipped |
+| `PERCENTRANK.INC` | Shipped |
+| `QUARTILE.INC` | Shipped |
+| `RANK.EQ` | Shipped |
+| `T.INV.2T` | Shipped |
+| `Z.TEST` | Shipped |
 
 
 ---
@@ -1182,6 +1231,6 @@ All core components (Ingest, Preservation, Parser, Translators, Vectorization, D
 
 - `[idea L few]` LLM fallback that proposes Python for `TODO` cells and shows a diff before applying, for roughly 3-5% more coverage. (§ 10 Phased dev plan, Phase 6)
 - `[feature S few]` "All sheets" conversion scope in the dialog and chat tool, which today handle sheet and selection only. (§ 2 Proposed UX)
-- `[fidelity M few]` Translate the 15 financial functions still marked not started in the inventory, such as `PPMT`, `RATE`, `SYD` and `VDB`. (§ 8.12 Master function inventory, Financial)
+- `[fidelity M few]` Translate the 10 financial functions still marked not started in the inventory, such as `PRICE`, `YIELD`, `TBILL*` and `VDB`. (§ 8.12 Master function inventory, Financial)
 - `[eng S few]` Shrink the Calc helper list only if the importer prototype is revived (non-Writer audit item 28).
 - `[fidelity S few]` Importer parity under the AGENTS rule (wait for a failing cell or a report): `np.int64` in six emitters, `DATE` rollover, and `ISBLANK` of a lone empty cell (`[2658, 2659, 2665]`); restore upstream cells first (`[2660]`).

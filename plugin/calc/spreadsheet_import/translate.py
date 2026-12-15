@@ -200,8 +200,9 @@ _ROW_COL_EMITTERS = {
 
 # getFormulaArray goes through lcl_GetInputString, which uses mapAPItoGrammar(bEnglish, false)
 # (sc/source/ui/unoobj/cellsuno.cxx) and spells Analysis add-ins by programmatic name, so
-# =EDATE(...) arrives as COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GETEDATE(...). The prefix is stripped
-# so those cells reach the same emitters as the plain names.
+# =EDATE(...) arrives as COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GETEDATE(...). The exact upper-cased
+# raw key is tried first, so an add-in whose stripped name is a different GRAM_API built-in
+# (DURATION; see the GETDURATION row) keeps its own emitter; the prefix is stripped otherwise.
 _ANALYSIS_ADDIN_PREFIX = "COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GET"
 
 # Calc registers these Analysis add-in variants as DOUBLE (scaddins/source/analysis/analysishelper.cxx
@@ -228,14 +229,14 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     raw_name = str(node.tvalue).upper().replace("_XLFN.", "")
     if raw_name in _NATIVE_DOUBLE_ADDINS:
         raise TranslationError("UNSUPPORTED_FUNCTION", f"add-in variant {raw_name} differs from built-in helper")
-    name = raw_name.removeprefix(_ANALYSIS_ADDIN_PREFIX)
+    name = raw_name if raw_name in FUNCTION_EMITTERS else raw_name.removeprefix(_ANALYSIS_ADDIN_PREFIX)
     spec = _ROW_COL_EMITTERS.get(name)
     if spec is not None:
         return spec[0](spec[1], node, state)
-    args = [_emit_expr(arg, state) for arg in (node.args or [])]
     emitted = FUNCTION_EMITTERS.get(name)
     if emitted is None:
         raise TranslationError("UNSUPPORTED_FUNCTION", f"unsupported function {name}")
+    args = [_emit_expr(arg, state) for arg in (node.args or [])]
     return emitted(args)
 
 
@@ -288,6 +289,16 @@ def _exact(name: str, n: int, template: str) -> Callable[[list[str]], str]:
 
 def _calc(name: str, min_args: int = 1, max_args: int | None = None) -> Callable[[list[str]], str]:
     return _arity(name, min_args, max_args, lambda args: f"calc.{name}({', '.join(args)})")
+
+
+def _emit_duration(args: list[str]) -> str:
+    # GRAM_API spells SC_OPCODE_PDURATION as DURATION (3 args), while Excel-style input
+    # and other callers may pass the 5-6 arg bond DURATION under the bare name.
+    if len(args) == 3:
+        return f"calc.pduration({', '.join(args)})"
+    if 5 <= len(args) <= 6:
+        return f"calc.duration({', '.join(args)})"
+    raise TranslationError("UNSUPPORTED_ARITY", f"DURATION expects 3 or 5-6 args, got {len(args)}")
 
 
 def _numbers_agg(name: str, call: str, extra: str = "") -> Callable[[list[str]], str]:
@@ -467,6 +478,7 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "COUNTBLANK": _exact("COUNTBLANK", 1, "sum(1 for x in np.asarray({0}).ravel() if x is None or x == '')"),
     "ROUNDUP": _arity("ROUNDUP", 1, 2, _round_like("ceil", "")),
     "ROUNDDOWN": _arity("ROUNDDOWN", 1, 2, _round_like("floor", "")),
+    "ROUNDSIG": _calc("roundsig", 2, 2),
     "CEILING": _arity("CEILING", 1, 2, lambda a: f"np.ceil({a[0]})" if len(a) == 1 else f"(np.ceil({a[0]} / {a[1]}) * {a[1]})"),
     "FLOOR": _arity("FLOOR", 1, 2, lambda a: f"np.floor({a[0]})" if len(a) == 1 else f"(np.floor({a[0]} / {a[1]}) * {a[1]})"),
     "LOG": _arity("LOG", 1, 2, lambda a: f"(np.log({a[0]}) / np.log({a[1]}))" if len(a) > 1 else f"np.log10({a[0]})"),
@@ -499,10 +511,18 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "WEEKNUM": _calc("weeknum", 1, 2),
     "WORKDAY": _calc("workday", 2, 3),
     # Financial
+    # Full prefixed key: an override is needed when a stripped add-in name is a GRAM_API built-in
+    # with a different meaning. API DURATION is SC_OPCODE_PDURATION (core_resource.hrc:1653); the
+    # other known case is CONVERT (API CONVERT is SC_OPCODE_CONVERT_OOO, core_resource.hrc:1873,
+    # old OOO currency conversion, so a future calc.convert emitter needs the same prefixed key).
+    "COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GETDURATION": _calc("duration", 5, 6),
     "DOLLARDE": _calc("dollarde", 2, 2),
     "DOLLARFR": _calc("dollarfr", 2, 2),
-    "DURATION": _calc("duration", 5, 6),
+    "DURATION": _emit_duration,
+    # GRAM_API spells the built-in EFFECT as EFFECTIVE (core_resource.hrc:1670); keep EFFECT
+    # for Excel-style input and direct callers (GETEFFECT stays native via _NATIVE_DOUBLE_ADDINS).
     "EFFECT": _calc("effect", 2, 2),
+    "EFFECTIVE": _calc("effect", 2, 2),
     "FVSCHEDULE": _calc("fvschedule", 2, 2),
     "INTRATE": _calc("intrate", 4, 5),
     "IPMT": _calc("ipmt", 4, 6),
@@ -514,11 +534,31 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "ODDFPRICE": _calc("oddfprice", 8, 9),
     "ODDFYIELD": _calc("oddfyield", 8, 9),
     "ODDLPRICE": _calc("oddlprice", 7, 8),
-    # Dynamic array helpers (LO 24.8+)
+    "PPMT": _calc("ppmt", 4, 6),
+    "RATE": _calc("rate", 3, 6),
+    "SLN": _calc("sln", 3, 3),
+    "SYD": _calc("syd", 4, 4),
+    # GRAM_API spells RRI as ZGZ (core_resource.hrc:1662 RID_STRLIST_FUNCTION_NAMES_ENGLISH_API).
+    "ZGZ": _calc("rri", 3, 3),
+    # Dynamic array helpers (LO 24.8 / 25.8+); TRIMRANGE is Excel-only (_xlfn.TRIMRANGE)
     "FILTER": _calc("filter", 2, 3),
     "SORT": _calc("sort", 1, 3),
     "UNIQUE": _calc("unique", 1, 3),
     "SORTBY": _calc("sortby", 2),
+    "VSTACK": _calc("vstack", 1),
+    "HSTACK": _calc("hstack", 1),
+    "TAKE": _calc("take", 1, 3),
+    "DROP": _calc("drop", 2, 3),
+    "CHOOSECOLS": _calc("choosecols", 2),
+    "CHOOSEROWS": _calc("chooserows", 2),
+    "TOCOL": _calc("tocol", 1, 3),
+    "TOROW": _calc("torow", 1, 3),
+    "WRAPROWS": _calc("wraprows", 2, 3),
+    "WRAPCOLS": _calc("wrapcols", 2, 3),
+    "EXPAND": _calc("expand", 2, 4),
+    "SEQUENCE": _calc("sequence", 1, 4),
+    "RANDARRAY": _calc("randarray", 0, 5),
+    "TRIMRANGE": _calc("trimrange", 1, 3),
     # Financial, statistical, engineering and other functions
     "PMT": _calc("pmt", 3, 5),
     "FV": _calc("fv", 3, 5),
@@ -546,6 +586,18 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "AGGREGATE": _arity("AGGREGATE", 3, None, _emit_aggregate),
     "BASE": _calc("base", 2, 3),
     "DECIMAL": _calc("decimal", 2, 2),
+    "BIN2DEC": _calc("bin2dec", 1, 1),
+    "BIN2HEX": _calc("bin2hex", 1, 2),
+    "BIN2OCT": _calc("bin2oct", 1, 2),
+    "DEC2BIN": _calc("dec2bin", 1, 2),
+    "DEC2HEX": _calc("dec2hex", 1, 2),
+    "DEC2OCT": _calc("dec2oct", 1, 2),
+    "HEX2BIN": _calc("hex2bin", 1, 2),
+    "HEX2DEC": _calc("hex2dec", 1, 1),
+    "HEX2OCT": _calc("hex2oct", 1, 2),
+    "OCT2BIN": _calc("oct2bin", 1, 2),
+    "OCT2DEC": _calc("oct2dec", 1, 1),
+    "OCT2HEX": _calc("oct2hex", 1, 2),
     "MULTINOMIAL": _calc("multinomial", 1),
     "SERIESSUM": _calc("seriessum", 4, 4),
     "FREQUENCY": _calc("frequency", 2, 2),
@@ -680,6 +732,25 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "WEIBULL": _calc("weibull", 3, 4),
     "ZTEST": _calc("ztest", 2, 3),
     "ASC": _calc("asc", 1, 1),
+    # Excel 2010 dotted aliases
+    "BINOM.INV": _calc("binom_inv", 3, 3),
+    "CHISQ.DIST.RT": _calc("chisq_dist_rt", 2, 2),
+    "CHISQ.INV.RT": _calc("chisq_inv_rt", 2, 2),
+    "CONFIDENCE.NORM": _calc("confidence_norm", 3, 3),
+    "ERF.PRECISE": _calc("erf_precise", 1, 1),
+    "ERFC.PRECISE": _calc("erfc_precise", 1, 1),
+    "F.DIST.RT": _calc("f_dist_rt", 3, 3),
+    "F.INV.RT": _calc("f_inv_rt", 3, 3),
+    "FORECAST.LINEAR": _calc("forecast_linear", 3, 3),
+    "GAMMALN.PRECISE": _calc("gammaln_precise", 1, 1),
+    "MODE.SNGL": _calc("mode_sngl", 1),
+    "NORM.INV": _calc("norm_inv", 3, 3),
+    "NORM.S.INV": _calc("norm_s_inv", 1, 1),
+    "PERCENTRANK.INC": _calc("percentrank_inc", 2, 3),
+    "QUARTILE.INC": _calc("quartile_inc", 2, 2),
+    "RANK.EQ": _calc("rank_eq", 2, 3),
+    "T.INV.2T": _calc("t_inv_2t", 2, 2),
+    "Z.TEST": _calc("z_test", 2, 3),
 }
 
 

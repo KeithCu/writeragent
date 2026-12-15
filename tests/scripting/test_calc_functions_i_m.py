@@ -18,6 +18,7 @@ import math
 import warnings
 
 import numpy as np
+import pandas as pd
 import pytest
 
 import plugin.scripting.calc_functions as calc
@@ -173,6 +174,7 @@ _BAD_INPUTS: list[tuple[str, str, tuple[object, ...], object]] = [
     ("intrate-zero-investment", "intrate", (_DATE[0], _DATE[1], 0, 105), _NAN),
     ("intrate-inf-redemption", "intrate", (_DATE[0], _DATE[1], 100, _INF), _NAN),
     ("ipmt-zero-per", "ipmt", (0.1, 0, 3, 8000), _NAN),
+    ("ipmt-per-inf", "ipmt", (0.1, _INF, 3, 8000), _NAN),
     ("ipmt-type-inf", "ipmt", (0.1, 1, 3, 8000, 0, _INF), _NAN),
     ("irr-blank", "irr", ([None, None],), _NAN),
     # All zeros: f and df are 0, so ScIRR never shrinks the step and
@@ -328,7 +330,6 @@ _RAISES: list[tuple[str, str, tuple[object, ...], type[BaseException]]] = [
     ("intrate-basis-inf", "intrate", (_DATE[0], _DATE[1], 100, 105, _INF), OverflowError),
     ("ipmt-text", "ipmt", ("text", 1, 3, 8000), ValueError),
     ("ipmt-blank", "ipmt", (None, 1, 3, 8000), TypeError),
-    ("ipmt-per-inf", "ipmt", (0.1, _INF, 3, 8000), OverflowError),
     ("ispmt-text", "ispmt", ("text", 1, 12, 1000), ValueError),
     ("ispmt-blank", "ispmt", (None, 1, 12, 1000), TypeError),
     ("large-inf-k", "large", ([1, 2, 3], _INF), OverflowError),
@@ -596,6 +597,8 @@ def test_ipmt_any_nonzero_type_is_beginning():
     assert calc.ipmt(0.1, 1, 3, 8000, 0, 0.5) == beginning
     assert calc.ipmt(0.1, 1, 3, 8000, 0, 0) == pytest.approx(-800.0)
     assert math.isnan(calc.ipmt(0.1, 1, 3, 8000, 0, float("inf")))
+    assert nan_error_code(calc.ipmt(0.1, 0, 3, 8000)) == 502
+    assert nan_error_code(calc.ipmt(0.1, 3.5, 3, 8000)) == 502
 
 
 def test_lookup_two_dimensional_uses_first_and_last():
@@ -625,6 +628,7 @@ def test_matrix_scalar_and_flat_list():
 def test_munit_zero_and_cap():
     assert calc.munit(0) == "#VALUE!"
     assert calc.munit(0.9) == "#VALUE!"
+    assert isinstance(calc.munit(1024), list)
     assert calc.munit(1025) == "#VALUE!"
     assert calc.munit(2.9) == [[1.0, 0.0], [0.0, 1.0]]
 
@@ -819,3 +823,24 @@ def test_maxifs_minifs():
     assert calc.maxifs([1.0], [1.0], CalcRange([["#N/A"]])) == "#N/A"
     err_nan = calc.maxifs([1.0, DIV0_NAN], ["x", "x"], "x")
     assert isinstance(err_nan, float) and nan_error_code(err_nan) == 532
+def test_matches_mask():
+    assert calc.matches(15, ">10") is True
+    assert calc.matches(5, ">10") is False
+    assert calc.matches("apple", "ap*") is True
+    assert calc.matches(None, "") is True
+    assert calc.matches(5, "#DIV/0!") is False  # string error token is text criterion
+    assert calc.matches("#N/A", "#N/A") is True
+    assert calc.matches(CalcRange([[15]]), ">10") is True
+    assert math.isnan(calc.matches(1, float("nan")))
+    assert calc.matches(1, CalcRange([["#N/A"]])) == "#N/A"
+    assert nan_error_code(calc.matches([1, 2], ">0")) == 519
+    assert nan_error_code(calc.matches(CalcRange([[1], [2]]), ">0")) == 519
+    assert nan_error_code(calc.matches(5, CalcRange([[1], [2]]))) == 519
+
+    m = calc.mask([[1, 12], [20, "x"]], ">10")
+    assert isinstance(m, np.ndarray) and m.shape == (2, 2)
+    assert m.tolist() == [[False, True], [True, False]]
+    assert calc.mask([["#DIV/0!", 12]], ">10").tolist() == [[False, True]]
+    assert nan_error_code(calc.mask([1, 2], CalcRange([[1], [2]]))) == 519
+    sales = pd.Series([5, 15, 20], name="Sales")
+    assert sales[calc.mask(sales, ">10")].tolist() == [15, 20]
