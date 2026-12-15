@@ -915,3 +915,5 @@ def test_rate():
         got = calc.rate(n_p, pmt_val, pv, 0, 1)
         assert not math.isnan(got) and got == pytest.approx(r0, rel=1e-6)
     assert nan_error_code(calc.rate(0, -200, 8000)) == 502
+    with pytest.raises(ValueError):
+        calc.rate(0, -200, 8000, 0, "abc")

@@ -200,8 +200,9 @@ _ROW_COL_EMITTERS = {
 
 # getFormulaArray goes through lcl_GetInputString, which uses mapAPItoGrammar(bEnglish, false)
 # (sc/source/ui/unoobj/cellsuno.cxx) and spells Analysis add-ins by programmatic name, so
-# =EDATE(...) arrives as COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GETEDATE(...). The prefix is stripped
-# so those cells reach the same emitters as the plain names.
+# =EDATE(...) arrives as COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GETEDATE(...). The exact upper-cased
+# raw key is tried first, so an add-in whose stripped name is a different GRAM_API built-in
+# (DURATION; see the GETDURATION row) keeps its own emitter; the prefix is stripped otherwise.
 _ANALYSIS_ADDIN_PREFIX = "COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GET"
 
 # Calc registers these Analysis add-in variants as DOUBLE (scaddins/source/analysis/analysishelper.cxx
@@ -228,15 +229,13 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     raw_name = str(node.tvalue).upper().replace("_XLFN.", "")
     if raw_name in _NATIVE_DOUBLE_ADDINS:
         raise TranslationError("UNSUPPORTED_FUNCTION", f"add-in variant {raw_name} differs from built-in helper")
-    emitted = FUNCTION_EMITTERS.get(raw_name)
+    name = raw_name if raw_name in FUNCTION_EMITTERS else raw_name.removeprefix(_ANALYSIS_ADDIN_PREFIX)
+    spec = _ROW_COL_EMITTERS.get(name)
+    if spec is not None:
+        return spec[0](spec[1], node, state)
+    emitted = FUNCTION_EMITTERS.get(name)
     if emitted is None:
-        name = raw_name.removeprefix(_ANALYSIS_ADDIN_PREFIX)
-        spec = _ROW_COL_EMITTERS.get(name)
-        if spec is not None:
-            return spec[0](spec[1], node, state)
-        emitted = FUNCTION_EMITTERS.get(name)
-        if emitted is None:
-            raise TranslationError("UNSUPPORTED_FUNCTION", f"unsupported function {name}")
+        raise TranslationError("UNSUPPORTED_FUNCTION", f"unsupported function {name}")
     args = [_emit_expr(arg, state) for arg in (node.args or [])]
     return emitted(args)
 
@@ -510,7 +509,8 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "DOLLARDE": _calc("dollarde", 2, 2),
     "DOLLARFR": _calc("dollarfr", 2, 2),
     "DURATION": _calc("pduration", 3, 3),
-    "EFFECT": _calc("effect", 2, 2),
+    # GRAM_API spells the built-in EFFECT as EFFECTIVE (core_resource.hrc:1670).
+    "EFFECTIVE": _calc("effect", 2, 2),
     "FVSCHEDULE": _calc("fvschedule", 2, 2),
     "INTRATE": _calc("intrate", 4, 5),
     "IPMT": _calc("ipmt", 4, 6),

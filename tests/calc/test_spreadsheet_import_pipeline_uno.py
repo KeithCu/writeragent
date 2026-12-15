@@ -99,9 +99,10 @@ def test_convert_vectorized_columns_verify(ctx, doc):
 @with_native_doc("calc")
 def test_convert_api_legacy_pduration_and_rri(ctx, doc):
     sheet = doc.getCurrentController().getActiveSheet()
-    # GRAM_API spells PDURATION as DURATION and RRI as ZGZ (core_resource.hrc).
+    # GRAM_API spells PDURATION as DURATION, RRI as ZGZ, and EFFECT as EFFECTIVE (core_resource.hrc).
     sheet.getCellByPosition(0, 0).setFormula("=DURATION(0.025;2000;2200)")
     sheet.getCellByPosition(0, 1).setFormula("=ZGZ(8;10000;11000)")
+    sheet.getCellByPosition(0, 2).setFormula("=EFFECTIVE(0.1;4)")
 
     res = _run_conversion(
         doc,
@@ -112,10 +113,14 @@ def test_convert_api_legacy_pduration_and_rri(ctx, doc):
         verify=False,
     )
     report = res.get("report", {})
-    assert len(report.get("converted", [])) >= 2, f"Expected conversion, got report: {report}"
+    assert len(report.get("converted", [])) >= 3, f"Expected conversion, got report: {report}"
 
     target_sheet = doc.getSheets().getByName("PythonImport")
     f0 = target_sheet.getCellByPosition(0, 0).getFormula()
     f1 = target_sheet.getCellByPosition(0, 1).getFormula()
+    f2 = target_sheet.getCellByPosition(0, 2).getFormula()
     assert "calc.pduration(" in f0, f"Expected calc.pduration in A1, got {f0}"
     assert "calc.rri(" in f1, f"Expected calc.rri in A2, got {f1}"
+    assert "calc.effect(" in f2, f"Expected calc.effect in A3, got {f2}"
+    skip_if_py_worker_unavailable(doc, target_sheet)
+    assert abs(target_sheet.getCellByPosition(0, 2).getValue() - 0.103812890625) < 1e-9

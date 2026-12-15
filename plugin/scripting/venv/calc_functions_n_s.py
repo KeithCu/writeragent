@@ -699,11 +699,11 @@ def rate(nper: Any, pmt_val: Any, pv_val: Any, fv_val: Any = 0, type_val: Any = 
     fv_f = float(fv_val)
     default_guess = guess is OMITTED
     g = 0.1 if default_guess else float(guess)
-    if n <= 0.0:
-        return ILLEGAL_ARGUMENT_NAN
     t = calc_bool_flag(type_val)
     if t is None:
         return float("nan")
+    if n <= 0.0:
+        return ILLEGAL_ARGUMENT_NAN
 
     # Deliberate divergence from Calc, matching Excel: RateIteration (interpr2.cxx) accepts any root
     # with fX > -1.0 after Newton converges, so Calc shows -100% for RATE(12;-3359.22;10000;0;1)

@@ -1130,9 +1130,10 @@ def npf_period_payment(kind: str, rate: Any, per: Any, nper: Any, pv_val: Any, f
     if t is None:
         return float("nan")
     # Calc computes at the fractional period (ScGetIpmt / ScPpmt, interpr2.cxx); keeping
-    # int(per_f) is a deliberate, deferred divergence (numpy-financial accepts fractional
-    # periods and would match Calc without the int()). numpy-financial also returns 0 once
-    # per > nper, hence the raw range check first (Err:502).
+    # int(per_f) is a deliberate, deferred divergence, kept until an importer cell fails
+    # (plugin/scripting/AGENTS.md parity rule) — numpy-financial accepts fractional periods and
+    # would match Calc without the int(). numpy-financial also returns 0 once per > nper, hence
+    # the raw range check first (Err:502).
     if per_f < 1.0 or per_f > n:
         return ILLEGAL_ARGUMENT_NAN
     p = int(per_f)

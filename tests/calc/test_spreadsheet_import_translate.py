@@ -538,7 +538,7 @@ _DB_CRIT_SINGLE = [["Tree", "Height"], ["Apple", ">15"]]
         pytest.param("=DOLLARDE(1.02; 16)", [], pytest.approx(1.125, abs=1e-9), id="dollarde"),
         pytest.param("=DOLLARFR(1.125; 16)", [], pytest.approx(1.02, abs=1e-9), id="dollarfr"),
         pytest.param("=COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GETDURATION(45292; 47118; 0.08; 0.09; 2; 1)", [], pytest.approx(4.196131, abs=1e-4), id="duration"),
-        pytest.param("=EFFECT(0.0525; 4)", [], pytest.approx(0.053542667, abs=1e-5), id="effect"),
+        pytest.param("=EFFECTIVE(0.0525; 4)", [], pytest.approx(0.053542667, abs=1e-5), id="effect"),
         pytest.param("=FVSCHEDULE(10000; A1:A3)", [0.09, 0.11, 0.1], pytest.approx(13308.9, abs=1e-5), id="fvschedule"),
         pytest.param("=INTRATE(45292; 47118; 100000; 105000; 2)", [], pytest.approx(0.0098576, abs=1e-5), id="intrate"),
         pytest.param("=IPMT(0.08/12; 1; 36; 8000)", [], pytest.approx(-53.33333333, abs=1e-5), id="ipmt"),

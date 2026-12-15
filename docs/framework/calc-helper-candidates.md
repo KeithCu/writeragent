@@ -232,7 +232,7 @@ These are the inline-emitter parity bugs fixed in step 1 (#4656) by routing thro
 | `GCD`, `LCM` | `math.gcd`, `math.lcm` | Raise `TypeError` on a non-integer float such as `12.5`, which shows `#VALUE!`; check what Calc returns | `=GCD(12.5;5)` |
 | `VALUE` | `np.asarray(x, dtype=float)` | Fails on text Calc accepts, such as `"1,234"` or a date string | `=VALUE("1,234")` |
 
-The aggregate rows did not need new aggregates. For `MEDIAN`, `STDEV`, `VAR` and `AVERAGE`, the emitters keep their NumPy call and wrap each range in `calc.numbers(...)`. For `COVAR`, the emitter passes `bias=True` to `np.cov`, which is the population form. `calc.quotient`, `calc.right`, `calc.trim`, `calc.find` / `calc.search`, `calc.substitute`, `calc.gcd` / `calc.lcm` and `calc.value` now cover the rest.
+The aggregate rows did not need new aggregates. For `MEDIAN`, `STDEV`, `VAR` and `AVERAGE`, the emitters keep their NumPy call and wrap each range in `calc.numbers(...)`. For `COVAR`, the emitter passes `bias=True` to `np.cov`, which is the population form. `calc.quotient`, `calc.right`, `calc.trim`, `calc.find` / `calc.search`, `calc.substitute`, `calc.gcd` / `calc.lcm` and `calc.value` now cover the rest. Analysis add-in names also import (`COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GET` is stripped in #4656, and #4662 keys the add-in `DURATION` by its full prefixed name as the one exception to the strip rule).
 
 **Documentation drift (fixed).** The earlier drift in [Spreadsheet import §8.12](../calc/spreadsheet-to-python-import.md#812-master-function-inventory-goal) (`YIELD`, `ISFORMULA`, `ISREF`, and helper counts) is now fixed; `HELPER_NAMES` has 329 helpers.
 
@@ -242,18 +242,18 @@ Ordered by value per hour, with shared work grouped so each step is one pull req
 
 | # | What | Count | Effort | Why first |
 |---|------|------:|:------:|-----------|
-| 1 | Inline emitter fixes: `quotient`, `right`, `trim`, `find`, `search`, `substitute`, `value`, plus `numbers` for the `MEDIAN` / `STDEV` / `VAR` / `AVERAGE` emitters and `bias=True` for `COVAR` | 8 | S–M | Done in the stack (#4656–#4662), pending merge (#4656; fixed wrong answers in converted sheets, section 5) |
-| 2 | `maxifs`, `minifs` | 2 | S | Done in the stack (#4656–#4662), pending merge (#4657; common partner of the shipped `sumifs` family, using `multi_criteria_mask`) |
-| 3 | Pure dotted aliases (3.2 first row) | 18 | S | Done in the stack (#4656–#4662), pending merge (#4658; one line each for `.xlsx` statistical formulas) |
-| 4 | Array shaping: `vstack`, `hstack`, `take`, `drop`, `choosecols`, `chooserows`, `tocol`, `torow`, `wraprows`, `wrapcols`, `expand`, `sequence`, `randarray`, `trimrange` | 14 | S each | Done in the stack (#4656–#4662), pending merge (#4659; LibreOffice 24.8 / 25.8 functions) |
-| 5 | Script conveniences: `todate`, `toserial`, `matches`, `mask`, `roundsig` | 5 | S | Done in the stack (#4656–#4662), pending merge (#4660; promotes existing private code for hand-written `=PY()`) |
-| 6 | Base conversions (12) | 12 | M then S | Done in the stack (#4656–#4662), pending merge (#4661; engineering sheets with one shared rule set) |
-| 7 | Financial: `ppmt`, `rate`, `sln`, `syd`, `pduration`, `rri` | 6 | S | Done in the stack (#4656–#4662), pending merge (#4662; `npf_result` covers the first two) |
+| 1 | Inline emitter fixes: `quotient`, `right`, `trim`, `find`, `search`, `substitute`, `value`, plus `numbers` for the `MEDIAN` / `STDEV` / `VAR` / `AVERAGE` emitters and `bias=True` for `COVAR` | 8 | S–M | **Shipped** (#4656; fixed wrong answers in converted sheets, section 5) |
+| 2 | `maxifs`, `minifs` | 2 | S | **Shipped** (#4657; common partner of the shipped `sumifs` family, using `multi_criteria_mask`) |
+| 3 | Pure dotted aliases (3.2 first row) | 18 | S | **Shipped** (#4658; one line each for `.xlsx` statistical formulas) |
+| 4 | Array shaping: `vstack`, `hstack`, `take`, `drop`, `choosecols`, `chooserows`, `tocol`, `torow`, `wraprows`, `wrapcols`, `expand`, `sequence`, `randarray`, `trimrange` | 14 | S each | **Shipped** (#4659; LibreOffice 24.8 / 25.8 functions) |
+| 5 | Script conveniences: `todate`, `toserial`, `matches`, `mask`, `roundsig` | 5 | S | **Shipped** (#4660; promotes existing private code for hand-written `=PY()`) |
+| 6 | Base conversions (12) | 12 | M then S | **Shipped** (#4661; engineering sheets with one shared rule set) |
+| 7 | Financial: `ppmt`, `rate`, `sln`, `syd`, `pduration`, `rri` | 6 | S | **Shipped** (#4662; `npf_result` covers the first two) |
 | 8 | Dotted names with new behaviour (`*_dist` with `cumulative`, left-tail `t` / `chisq` / `f`, `*_exc`, `rank_avg`, `mode_mult`, `confidence_t`, tests) | ~25 | S–M | Finishes the Excel 2010 set |
 | 9 | Lambda-style helpers and the date add-in functions | 13 | S | Cheap; lower demand |
 | 10 | Importer support for Excel trim references (`A1:.E10` and friends) through `calc.trimrange` | 0 new helpers | S–M | Newer `.xlsx` files use them, and today the translator accepts them with a wrong range (3.10) |
 
-Steps 1–7 are done in the stack (#4656–#4662), pending merge, 329 helpers; steps 8–9 add about 38 more. The plain aggregates and their aliases stay out, as decided (3.1). Everything marked **Later** or **Skip** can wait for a user report.
+Steps 1–7 are **Shipped** (#4656–#4662), 329 helpers; steps 8–9 add about 38 more. The plain aggregates and their aliases stay out, as decided (3.1). Everything marked **Later** or **Skip** can wait for a user report.
 
 ## 7. Notes for whoever builds these
 
@@ -267,4 +267,3 @@ Steps 1–7 are done in the stack (#4656–#4662), pending merge, 329 helpers; s
 - **Follow-ups.**
   - The `*IFS` family returns Excel's `#VALUE!` where Calc shows `Err:502` (shape) or `Err:511` (arity), and `sumifs` with no criteria pairs returns `0.0` where Calc is `Err:511`: open decision for Keith, not a defect of this stack.
   - `FIND`/`SEARCH` broadcasting and the `REPT`/`REPLACE` count rule, and `MAX`/`MIN`/`PRODUCT`/`CORREL` on raw ranges: not done in this stack.
-  - The Analysis add-in names now import (the `COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GET` prefix is handled in PR 4656, and this PR keys the add-in `DURATION` by its full prefixed name as the one exception to the strip rule).
