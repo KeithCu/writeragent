@@ -27,6 +27,7 @@ def test_convert_spreadsheet_to_python_basic(ctx, doc):
     sheet.getCellByPosition(0, 1).setValue(20)  # A2
     sheet.getCellByPosition(1, 0).setFormula("=ABS(A1)+ABS(A2)")  # B1
     sheet.getCellByPosition(1, 1).setFormula("=AVERAGE(A1:A2)")  # B2
+    sheet.getCellByPosition(1, 2).setFormula("=EDATE(43831;2)")  # B3 (GRAM_API arrives as ...ANALYSIS.GETEDATE)
 
     res = _run_conversion(
         doc,
@@ -37,7 +38,7 @@ def test_convert_spreadsheet_to_python_basic(ctx, doc):
         verify=False,
     )
     report = res.get("report", {})
-    assert len(report.get("converted", [])) >= 2, f"Expected conversion, got report: {report}"
+    assert len(report.get("converted", [])) >= 3, f"Expected conversion, got report: {report}"
 
     # Verify sheet PythonImport was created
     sheets = doc.getSheets()
@@ -48,6 +49,8 @@ def test_convert_spreadsheet_to_python_basic(ctx, doc):
     from plugin.calc.python.cell_discovery import is_py_formula_text
     assert is_py_formula_text(target_sheet.getCellByPosition(1, 0).getFormula())
     assert is_py_formula_text(target_sheet.getCellByPosition(1, 1).getFormula())
+    assert is_py_formula_text(target_sheet.getCellByPosition(1, 2).getFormula())
+    assert target_sheet.getCellByPosition(1, 2).getValue() == 43891.0
 
 
 @native_test

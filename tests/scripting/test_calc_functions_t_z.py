@@ -830,6 +830,7 @@ def test_take():
     assert nan_error_code(calc.take(grid, None)) == 0x7FFF
     assert calc.take(grid, "#DIV/0!") == "#DIV/0!"
     assert calc.take(grid, 1, "#DIV/0!") == "#DIV/0!"
+    assert nan_error_code(calc.take([], 1)) == 502
 
 
 def test_tocol_torow():
@@ -848,6 +849,8 @@ def test_tocol_torow():
     assert calc.tocol(nan_grid, 1) == [[1.0]]
     tocol_keep_blanks = calc.tocol(np.array([[1.0, np.nan, NA_NAN]], dtype=float), 2)
     assert len(tocol_keep_blanks) == 2 and tocol_keep_blanks[0] == [1.0] and math.isnan(tocol_keep_blanks[1][0])
+    assert nan_error_code(calc.tocol([])) == 502
+    assert nan_error_code(calc.torow([])) == 502
 
 
 def test_trimrange():
@@ -866,6 +869,9 @@ def test_trimrange():
     assert calc.trimrange([[None, ""]]) == [[""]]
     # Excel does not document an all-blank result; [[None]] keeps the spill rectangular.
     assert calc.trimrange([[None, None]]) == [[None]]
+    assert calc.trimrange([[None, None]], 0, 0) == [[None, None]]
+    assert calc.trimrange([[None, None], [None, None]], 0, 3) == [[None], [None]]
+    assert nan_error_code(calc.trimrange([])) == 502
 
 
 def test_vstack_and_wrap():
@@ -889,6 +895,11 @@ def test_vstack_and_wrap():
     assert calc.wraprows([1, 2], "#DIV/0!") == "#DIV/0!"
     assert calc.wraprows([1, 2, 3], 2, "#DIV/0!") == "#DIV/0!"
     assert nan_error_code(calc.wraprows([1, 2, 3], 1e9)) == 519
+    assert nan_error_code(calc.vstack([])) == 502
+    assert nan_error_code(calc.wraprows([], 2)) == 502
+    assert nan_error_code(calc.wrapcols([], 2)) == 502
+    with pytest.raises(TypeError):
+        calc.wraprows([1, 2, 3], 2, CalcRange([["a", "b", "c"]]))
 
 
 def test_todate_toserial():

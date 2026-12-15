@@ -1221,7 +1221,7 @@ def randarray(rows: Any = 1, cols: Any = 1, lo: Any = 0.0, hi: Any = 1.0, whole:
         return VALUE_NAN
     rng = np.random.default_rng()
     if is_int:
-        return rng.integers(int(mn), int(mx) + 1, size=(r, c)).astype(float).tolist()
+        return np.minimum(np.floor(rng.uniform(mn, mx + 1, size=(r, c))), mx).tolist()
     return rng.uniform(mn, mx, size=(r, c)).tolist()
 
 

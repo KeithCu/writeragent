@@ -944,7 +944,7 @@ def test_translate_mid_and_left_cell_valued_counts():
     assert locs["result"] == "ab"
 
 
-def test_translate_int_argument_truncates_toward_zero():
+def test_translate_left_negative_count_is_err502():
     res = translate_formula("=LEFT(A1;-3.7)", "A1")
     assert res.ok
     assert nan_error_code(exec_result(res, "abcdef")) == 502
@@ -1169,3 +1169,23 @@ def test_translate_array_shaping():
 
 def test_translate_roundsig():
     assert exec_result(translate_formula("=ROUNDSIG(123.456; 3)", "A1"), []) == 123.0
+
+
+def test_translate_analysis_addin_prefix_stripped():
+    prefix = "COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GET"
+    for plain, args in [
+        ("EDATE", "43831;2"),
+        ("EOMONTH", "43831;1"),
+        ("WORKDAY", "43831;5"),
+        ("QUOTIENT", "-7;2"),
+        ("IMABS", '"3+4i"'),
+        ("BESSELI", "1.5;1"),
+    ]:
+        prefixed_res = translate_formula(f"={prefix}{plain}({args})", "A1")
+        plain_res = translate_formula(f"={plain}({args})", "A1")
+        assert prefixed_res.ok, f"{prefix}{plain} failed: {prefixed_res.reason}"
+        assert prefixed_res.code == plain_res.code
+
+    bad = translate_formula(f"={prefix}NOSUCHFN(1)", "A1")
+    assert not bad.ok
+    assert bad.reason == "UNSUPPORTED_FUNCTION"

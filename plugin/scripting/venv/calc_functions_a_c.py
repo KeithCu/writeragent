@@ -39,12 +39,14 @@ from .calc_functions_util import (
     first_error,
     from_complex,
     is_calc_error,
+    is_range_blank,
     match_criteria,
     multi_criteria_mask,
     propagate_errors,
     py_str,
     round_half_up,
     scipy_stats,
+    shaped_grid,
     variance,
     whole_number,
     yearfrac,
@@ -1054,18 +1056,20 @@ def _choose_axis(array: Any, indices: tuple[Any, ...], axis: int) -> list[list[A
     # error index propagates, text/0/out-of-bounds is Err:504.
     if not indices:
         return ILLEGAL_PARAMETER_NAN
-    grid = as_2d(array)
+    grid = shaped_grid(array)
+    if not isinstance(grid, np.ndarray):
+        return grid
     size = grid.shape[axis]
     picked: list[int] = []
     for raw in indices:
         err = argument_error(raw)
         if err is not None:
             return err
-        flat = as_2d(raw).ravel()
+        flat = as_2d(raw).ravel(order="F")
         if (len(picked) + flat.size) * grid.shape[1 - axis] > MAX_GENERATED_CELLS:
             return VALUE_NAN
         for cell in flat:
-            if isinstance(cell, str):
+            if isinstance(cell, str) or is_range_blank(cell):
                 return ILLEGAL_PARAMETER_NAN
             n = whole_number(cell)
             if n == 0 or abs(n) > size:
