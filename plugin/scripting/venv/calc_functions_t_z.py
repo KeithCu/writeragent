@@ -36,6 +36,7 @@ from .calc_functions_util import (
     clean_paired_arrays,
     collect_a_values,
     date_to_serial,
+    datetime_to_serial,
     extract_numeric_array,
     finite_or_nan,
     first_error,
@@ -1351,22 +1352,13 @@ def wraprows(vector: Any, wrap_count: Any, pad_with: Any = NA_NAN) -> list[list[
     return _wrap_vector(vector, wrap_count, pad_with, by_cols=False)
 
 
-def _datetime_to_serial(val: dt.datetime) -> float:
-    # Calc serials carry no zone; keep the wall-clock time the cell shows.
-    naive = val.replace(tzinfo=None)
-    secs = naive.hour * 3600 + naive.minute * 60 + naive.second + naive.microsecond / 1_000_000.0
-    return date_to_serial(naive.date()) + secs / 86400.0
-
-
 def _parse_serial_str(text: str) -> float | None:
     s = text.strip()
-    if not s:
-        return None
     try:
         parsed = dt.datetime.fromisoformat(s)
     except ValueError:
         return parse_datetime_serial(s)
-    return _datetime_to_serial(parsed)
+    return datetime_to_serial(parsed)
 
 
 @propagate_errors
@@ -1374,10 +1366,10 @@ def todate(serial: Any) -> dt.date | dt.datetime | float | None:
     """Convert a Calc serial, date/time string, or date object to ``datetime.date`` or ``datetime.datetime``.
 
     Whole serials return ``datetime.date`` and fractional serials return ``datetime.datetime``;
-    ``None`` returns ``None``. Note that ``date`` and ``datetime`` cannot be ordered against
-    each other in Python (e.g. ``sorted``/``min``/``max`` on a mixed column raises ``TypeError``).
+    ``None`` and blank text return ``None``. Note that ``date`` and ``datetime`` cannot be ordered
+    against each other in Python (e.g. ``sorted``/``min``/``max`` on a mixed column raises ``TypeError``).
     """
-    if serial is None:
+    if is_blank_value(serial):
         return None
     if isinstance(serial, dt.date):
         return serial
@@ -1393,14 +1385,16 @@ def todate(serial: Any) -> dt.date | dt.datetime | float | None:
             return ILLEGAL_ARGUMENT_NAN
     if not math.isfinite(v):
         return ILLEGAL_ARGUMENT_NAN
-    whole = math.floor(v)
+    whole = approx_floor(v)
     d = serial_to_date(whole)
     if d is None:
         return ILLEGAL_ARGUMENT_NAN
-    if v == whole:
-        return d
+    rem = max(0.0, v - whole)
     try:
-        return dt.datetime(d.year, d.month, d.day) + dt.timedelta(days=v - whole)
+        td = dt.timedelta(days=rem)
+        if td == dt.timedelta(0):
+            return d
+        return dt.datetime(d.year, d.month, d.day) + td
     except (OverflowError, ValueError):
         return ILLEGAL_ARGUMENT_NAN
 
@@ -1409,13 +1403,13 @@ def todate(serial: Any) -> dt.date | dt.datetime | float | None:
 def toserial(val: Any) -> float | None:
     """Convert a ``datetime.date``, ``datetime.datetime``, or ISO/date/time string to a Calc day serial.
 
-    ``None`` returns ``None``; unparseable strings and non-finite numbers return ``Err:502``
-    (``ILLEGAL_ARGUMENT_NAN``).
+    ``None`` and blank text return ``None``; unparseable strings and infinite numbers return
+    ``Err:502`` (``ILLEGAL_ARGUMENT_NAN``).
     """
-    if val is None:
+    if is_blank_value(val):
         return None
     if isinstance(val, dt.datetime):
-        return _datetime_to_serial(val)
+        return datetime_to_serial(val)
     if isinstance(val, dt.date):
         return date_to_serial(val)
     if isinstance(val, str):
