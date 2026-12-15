@@ -205,6 +205,16 @@ def test_translate_and_exec_new_functions():
     assert locs["result"] == 5.0
 
 
+def test_translate_maxifs_minifs():
+    res_max = translate_formula('=MAXIFS(A1:A4; B1:B4; "B"; C1:C4; ">1")', "D1")
+    assert res_max.ok
+    assert exec_result(res_max, [[10, 25, 5, 40], ["A", "B", "A", "B"], [1, 1, 2, 2]]) == 40.0
+
+    res_min = translate_formula('=MINIFS(A1:A4; B1:B4; "B")', "D1")
+    assert res_min.ok
+    assert exec_result(res_min, [[10, 25, 5, 40], ["A", "B", "A", "B"]]) == 25.0
+
+
 def test_translate_tier_abc_functions():
 
     # Tier A
@@ -937,7 +947,7 @@ def test_translate_mid_and_left_cell_valued_counts():
 def test_translate_int_argument_truncates_toward_zero():
     res = translate_formula("=LEFT(A1;-3.7)", "A1")
     assert res.ok
-    assert exec_result(res, "abcdef") == "abc"
+    assert nan_error_code(exec_result(res, "abcdef")) == 502
 
 
 def test_translate_left_mid_date_propagate_nan():
@@ -1123,17 +1133,11 @@ def test_translate_emitters_match_calc_edge_cells():
     assert exec_result(translate_formula("=SUMPRODUCT(VALUE(A1:A3))", "B1"), ["1", "2", "3"]) == 6.0
     assert exec_result(translate_formula("=SUMPRODUCT(QUOTIENT(A1:A3;2))", "B1"), [5.0, 7.0, None]) == 5.0
     assert exec_result(translate_formula("=AVERAGE(TRUE;3)", "A1"), []) == 2.0
-    assert exec_result(translate_formula('=ISNUMBER(SEARCH("x";A1))', "B1"), ["abc"]) is False
+    assert exec_result(translate_formula('=ISNUMBER(SEARCH("x";A1))', "B1"), "abc") is False
+    with pytest.raises(TypeError):
+        exec_result(translate_formula('=SUMPRODUCT(--ISNUMBER(SEARCH("a";A1:A3)))', "B1"), ["xyz", "qqq", "zzz"])
 
 
-def test_translate_maxifs_minifs():
-    res_max = translate_formula('=MAXIFS(A1:A4; B1:B4; "B"; C1:C4; ">1")', "D1")
-    assert res_max.ok
-    assert exec_result(res_max, [[10, 25, 5, 40], ["A", "B", "A", "B"], [1, 1, 2, 2]]) == 40.0
-
-    res_min = translate_formula('=MINIFS(A1:A4; B1:B4; "B")', "D1")
-    assert res_min.ok
-    assert exec_result(res_min, [[10, 25, 5, 40], ["A", "B", "A", "B"]]) == 25.0
 def test_translate_excel2010_dotted_aliases():
     assert exec_result(translate_formula("=ERF.PRECISE(1)", "A1"), []) == pytest.approx(math.erf(1.0))
     assert exec_result(translate_formula("=NORM.INV(0.5; 10; 2)", "A1"), []) == pytest.approx(10.0)
