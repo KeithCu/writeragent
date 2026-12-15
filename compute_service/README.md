@@ -386,7 +386,7 @@ Example JSON: [`python-compute.example.json`](python-compute.example.json). The 
 | `PYTHON_COMPUTE_OCR_MAX_TASKS` | Tasks before recycling OCR worker process | `100` |
 | `PYTHON_COMPUTE_MAX_CODE_CHARS` | Max `code` string length | `262144` |
 | `PYTHON_COMPUTE_OCR_ALLOW_PATHS` | `{os.pathsep}`-separated prefixes allowed for vision `file_path` (empty = deny) | `""` |
-| `PYTHON_COMPUTE_IMAGE_FORMATS` | Comma-separated matplotlib formats for a plot. The first entry is used. Allowed: `png`, `jpeg`, `webp`, `svg`. The add-in refuses SVG and WebP, so do not list `webp` or `svg` first; list `svg` to send it. | `png,jpeg,webp` |
+| `PYTHON_COMPUTE_IMAGE_FORMATS` | Comma-separated matplotlib formats for a plot. Only the first entry is rendered. Allowed: `png`, `jpeg`, `webp`, `svg`. Collabora's add-in accepts `png` and `jpeg` and refuses `webp` and `svg`, so put `webp` or `svg` first only for another client. | `png,jpeg,webp` |
 
 Key file permissions: readable only by the service user (e.g. mode `0400`). `./compute_service/start-docker.sh` runs the container as the invoking uid and gid, so a mode `600` file owned by that user is readable. The image user's uid does not have to match the host file.
 
