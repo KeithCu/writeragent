@@ -259,6 +259,14 @@ def date_to_serial(d: dt.date) -> float:
     return float(d.toordinal() - _SERIAL_OFFSET)
 
 
+def datetime_to_serial(val: dt.datetime) -> float:
+    """Convert a ``datetime.datetime`` to a Calc day serial, keeping wall-clock time."""
+    # Calc serials carry no zone; keep the wall-clock time the cell shows.
+    naive = val.replace(tzinfo=None)
+    secs = naive.hour * 3600 + naive.minute * 60 + naive.second + naive.microsecond / 1_000_000.0
+    return date_to_serial(naive.date()) + secs / 86400.0
+
+
 def parse_date_serial(text: str) -> float | None:
     """Parse common date strings to a Calc date serial, or None when unrecognized."""
     s = text.strip().strip('"')
@@ -275,16 +283,15 @@ def parse_time_serial(text: str) -> float | None:
     s = text.strip().strip('"')
     for time_fmt in ("%H:%M:%S", "%H:%M", "%I:%M:%S %p", "%I:%M %p"):
         try:
-            parsed = dt.datetime.strptime(s, time_fmt).time()
-            return float((parsed.hour * 3600 + parsed.minute * 60 + parsed.second) / 86400.0)
+            parsed = dt.datetime.strptime(s, time_fmt)
+            return datetime_to_serial(parsed) - date_to_serial(parsed.date())
         except ValueError:
             continue
     return None
 
 
-def parse_datetime_serial(text: str) -> float | None:
-    """Parse a date, time, or space-separated date+time string to a Calc serial, or None."""
-    s = text.strip()
+def parse_datetime_serial(s: str) -> float | None:
+    """Parse a stripped date, time, or space-separated date+time string to a Calc serial, or None."""
     date_ser = parse_date_serial(s)
     if date_ser is not None:
         return date_ser

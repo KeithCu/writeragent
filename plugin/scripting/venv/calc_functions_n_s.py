@@ -1229,11 +1229,15 @@ def sequence(rows: Any, cols: Any = 1, start: Any = 1.0, step: Any = 1.0) -> lis
 
 @propagate_errors
 def roundsig(value: Any, digits: Any) -> float:
+    """Round to ``digits`` significant digits, matching LibreOffice ``ROUNDSIG``."""
     # ScInterpreter::ScRoundSignificant (interpr2.cxx): floors digits, rejects digits < 1 with Err:502.
-    sig = approx_floor(0.0 if digits is None else float(digits))
+    d = 0.0 if digits is None else float(digits)
+    if not math.isfinite(d):
+        return float("nan")
+    sig = approx_floor(d)
     x = 0.0 if value is None else float(value)
     if sig < 1:
         return ILLEGAL_ARGUMENT_NAN
     if x == 0.0:
         return 0.0
-    return round_sig(x, sig)
+    return round_sig(x, min(sig, 17))
