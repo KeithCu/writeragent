@@ -1088,20 +1088,19 @@ def calc_bool_flag(val: Any) -> int | None:
 def npf_period_payment(kind: str, rate: Any, per: Any, nper: Any, pv_val: Any, fv_val: Any, type_val: Any) -> float:
     """Shared validation and numpy-financial dispatch for IPMT and PPMT (ScIpmt / ScPpmt, interpr2.cxx)."""
     r = float(rate)
-    # Excel truncates the period; Calc (ScIpmt/ScPpmt, interpr2.cxx) compares raw fPer without
-    # truncating. numpy-financial accepts a fractional period but gives a different payment,
-    # so truncate first to match Excel and the pinned IPMT behaviour.
-    p = int(float(per))
+    per_f = float(per)
     n = float(nper)
     pv_f = float(pv_val)
     fv_f = float(fv_val)
     t = calc_bool_flag(type_val)
     if t is None:
         return float("nan")
-    # ScIpmt/ScPpmt: per outside 1..nper is Err:502. numpy-financial returns 0 once per > nper
-    # (and NaN only for per < 1).
-    if p < 1 or p > n:
+    # ScIpmt/ScPpmt (interpr2.cxx) range-check the raw fPer < 1.0 || fPer > fNper (Err:502).
+    # Truncation to int after the check is kept to preserve the pinned ipmt contract
+    # (numpy-financial accepts a fractional per and gives a different payment, and returns 0 when per > nper).
+    if per_f < 1.0 or per_f > n:
         return ILLEGAL_ARGUMENT_NAN
+    p = int(per_f)
     return npf_result(kind, r, p, n, pv_f, fv_f, t)
 
 

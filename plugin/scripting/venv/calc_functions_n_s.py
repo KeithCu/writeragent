@@ -488,6 +488,22 @@ def oddlprice(settlement: Any, maturity: Any, last_interest: Any, rate: Any, yld
 
 
 @propagate_errors
+def pduration(rate: Any, pv_val: Any, fv_val: Any) -> float:
+    # ScInterpreter::ScPDuration (interpr2.cxx): all three inputs must be > 0 (Err:502 otherwise).
+    r = float(rate)
+    p = float(pv_val)
+    f = float(fv_val)
+    if r <= 0.0 or p <= 0.0 or f <= 0.0:
+        return ILLEGAL_ARGUMENT_NAN
+    ratio = f / p
+    # With fv, pv > 0, ratio == 0.0 can only come from underflow; math.log(0.0) raises
+    # ValueError where C std::log (ScPDuration) returns -inf, which becomes #NUM!.
+    if ratio == 0.0:
+        return float("nan")
+    return finite_or_nan(math.log(ratio) / math.log1p(r))
+
+
+@propagate_errors
 def pearson(data1: Any, data2: Any) -> float:
     # inputs are pre-cleaned finite floats; corrcoef does not raise.
     cleaned = clean_paired_arrays(data1, data2)
@@ -583,6 +599,11 @@ def poisson(x: Any, mean: Any, cumulative: Any = True) -> float:
 
 
 @propagate_errors
+def ppmt(rate: Any, per: Any, nper: Any, pv_val: Any, fv_val: Any = 0, type_val: Any = 0) -> float:
+    return npf_period_payment("ppmt", rate, per, nper, pv_val, fv_val, type_val)
+
+
+@propagate_errors
 @calc_function
 def prob(data: Any, probs: Any, x_start: Any, x_end: Any = OMITTED) -> float:
     # ScProbability (interpr3.cxx) compares both dimensions and returns #N/A on
@@ -667,6 +688,46 @@ def rank(val: Any, r: Any, order: int | float = 0) -> float | str:
     if descending:
         return float(1 + np.count_nonzero(arr > target))
     return float(1 + np.count_nonzero(arr < target))
+
+
+@propagate_errors
+def rate(nper: Any, pmt_val: Any, pv_val: Any, fv_val: Any = 0, type_val: Any = 0, guess: Any = OMITTED) -> float:
+    # ScRate (interpr2.cxx): nper <= 0 is Err:502.
+    n = float(nper)
+    p = float(pmt_val)
+    pv_f = float(pv_val)
+    fv_f = float(fv_val)
+    default_guess = guess is OMITTED
+    g = 0.1 if default_guess else float(guess)
+    if n <= 0.0:
+        return ILLEGAL_ARGUMENT_NAN
+    t = calc_bool_flag(type_val)
+    if t is None:
+        return float("nan")
+
+    # r = -1 is a spurious root of the type-1 equation (factor (1 + r) when fv = 0);
+    # numpy-financial approaches -1 from above without reaching it, and RateIteration
+    # requires bValid = (fX > -1.0), so reject roots within 1e-6 of -1.0.
+    def _solve(start: float) -> float | None:
+        # numpy-financial divides by rate inside _g_div_gp, so guess == 0 gives NaN where
+        # RateIteration (interpr2.cxx) special-cases fX == 0.0; nudge 0 to 1e-10.
+        s = 1e-10 if start == 0.0 else start
+        res = npf_result("rate", n, p, pv_f, fv_f, t, s)
+        return res if not math.isnan(res) and res > -1.0 + 1e-6 else None
+
+    ans = _solve(g)
+    if ans is not None:
+        return ans
+    # ScRate (interpr2.cxx): when guess is omitted (bDefaultGuess), retry g*k and g/k for k=2..10.
+    if default_guess:
+        for step in range(2, 11):
+            ans = _solve(g * step)
+            if ans is not None:
+                return ans
+            ans = _solve(g / step)
+            if ans is not None:
+                return ans
+    return float("nan")
 
 
 def _translate_calc_replacement(rep: str) -> str:
@@ -764,6 +825,23 @@ def right(text: Any, n: Any = 1) -> str | float:
 
 
 @propagate_errors
+def rri(nper: Any, pv_val: Any, fv_val: Any) -> float:
+    # ScInterpreter::ScRRI (interpr2.cxx): nper <= 0 or pv == 0 is Err:502.
+    n = float(nper)
+    p = float(pv_val)
+    f = float(fv_val)
+    if n <= 0.0 or p == 0.0:
+        return ILLEGAL_ARGUMENT_NAN
+    # math.pow raises ValueError where C pow (ScRRI) returns NaN for negative base with
+    # fractional exponent (** would return a complex number instead), and OverflowError
+    # where C pow returns inf, which ScRRI pushes as #NUM!.
+    try:
+        return finite_or_nan(math.pow(f / p, 1.0 / n) - 1.0)
+    except (ValueError, OverflowError):
+        return float("nan")
+
+
+@propagate_errors
 def rsq(data_y: Any, data_x: Any) -> float:
     # Pearson's r, squared. Same pairs and short-sample NaN as pearson.
     return pearson(data_y, data_x) ** 2
@@ -840,6 +918,17 @@ def skew(*args: Any) -> float:
     acc = float(np.sum(((arr - mean) / s) ** 3))
     res = n * acc / ((n - 1) * (n - 2))
     return finite_or_nan(float(res))
+
+
+@propagate_errors
+def sln(cost: Any, salvage: Any, life: Any) -> float:
+    # ScInterpreter::ScSLN (interpr2.cxx): uses sc::div, so life == 0 is #DIV/0! (unlike ScSYD).
+    c = float(cost)
+    s = float(salvage)
+    l_val = float(life)
+    if l_val == 0.0:
+        return DIV0_NAN
+    return finite_or_nan((c - s) / l_val)
 
 
 @propagate_errors
@@ -1225,6 +1314,21 @@ def sumsq(*args: Any) -> float | str:
     return finite_or_nan(float(total))
 
 
+@propagate_errors
+def syd(cost: Any, salvage: Any, life: Any, per: Any) -> float:
+    # ScInterpreter::ScSYD (interpr2.cxx): uses o3tl::div_allow_zero, so a zero denominator
+    # gives +/-inf or NaN; either is #NUM! (IllegalFPOperation), not #DIV/0! like ScSLN.
+    # ScSYD does not range-check per (unlike Excel, which returns #NUM! for per > life).
+    c = float(cost)
+    s = float(salvage)
+    l_val = float(life)
+    p = float(per)
+    denom = l_val * (l_val + 1.0) / 2.0
+    if denom == 0.0:
+        return float("nan")
+    return finite_or_nan((c - s) * (l_val - p + 1.0) / denom)
+
+
 # Excel 2010 names: interpr4.cxx dispatches each _MS/_INC/_EQ opcode and its
 # legacy opcode to the same handler (ScNormInv, ScSNormInv, ScPercentrank, ScQuartile, ScRank).
 norm_inv = norminv
@@ -1286,106 +1390,3 @@ def roundsig(value: Any, digits: Any) -> float:
         return float("nan")
     # Cap at 17 significant digits (all a double holds) so round_half_up's Decimal precision stays bounded.
     return round_sig(x, min(sig, 17))
-
-
-@propagate_errors
-def pduration(rate: Any, pv_val: Any, fv_val: Any) -> float:
-    # ScInterpreter::ScPDuration (interpr2.cxx): all three inputs must be > 0 (Err:502 otherwise).
-    r = float(rate)
-    p = float(pv_val)
-    f = float(fv_val)
-    if r <= 0.0 or p <= 0.0 or f <= 0.0:
-        return ILLEGAL_ARGUMENT_NAN
-    ratio = f / p
-    # With fv, pv > 0, ratio == 0.0 can only come from underflow; math.log(0.0) raises
-    # ValueError where C std::log (ScPDuration) returns -inf, which becomes #NUM!.
-    if ratio == 0.0:
-        return float("nan")
-    return finite_or_nan(math.log(ratio) / math.log1p(r))
-
-
-@propagate_errors
-def ppmt(rate: Any, per: Any, nper: Any, pv_val: Any, fv_val: Any = 0, type_val: Any = 0) -> float:
-    return npf_period_payment("ppmt", rate, per, nper, pv_val, fv_val, type_val)
-
-
-@propagate_errors
-def rate(nper: Any, pmt_val: Any, pv_val: Any, fv_val: Any = 0, type_val: Any = 0, guess: Any = OMITTED) -> float:
-    # ScRate (interpr2.cxx): nper <= 0 is Err:502.
-    n = float(nper)
-    p = float(pmt_val)
-    pv_f = float(pv_val)
-    fv_f = float(fv_val)
-    default_guess = guess is OMITTED
-    g = 0.1 if default_guess else float(guess)
-    if n <= 0.0:
-        return ILLEGAL_ARGUMENT_NAN
-    t = calc_bool_flag(type_val)
-    if t is None:
-        return float("nan")
-
-    # r = -1 is a spurious root of the type-1 equation (factor (1 + r) when fv = 0);
-    # numpy-financial approaches -1 from above without reaching it, and RateIteration
-    # requires bValid = (fX > -1.0), so reject roots within 1e-6 of -1.0.
-    def _solve(start: float) -> float | None:
-        # numpy-financial divides by rate inside _g_div_gp, so guess == 0 gives NaN where
-        # RateIteration (interpr2.cxx) special-cases fX == 0.0; nudge 0 to 1e-10.
-        s = 1e-10 if start == 0.0 else start
-        res = npf_result("rate", n, p, pv_f, fv_f, t, s)
-        return res if not math.isnan(res) and res > -1.0 + 1e-6 else None
-
-    ans = _solve(g)
-    if ans is not None:
-        return ans
-    # ScRate (interpr2.cxx): when guess is omitted (bDefaultGuess), retry g*k and g/k for k=2..10.
-    if default_guess:
-        for step in range(2, 11):
-            ans = _solve(g * step)
-            if ans is not None:
-                return ans
-            ans = _solve(g / step)
-            if ans is not None:
-                return ans
-    return float("nan")
-
-
-@propagate_errors
-def rri(nper: Any, pv_val: Any, fv_val: Any) -> float:
-    # ScInterpreter::ScRRI (interpr2.cxx): nper <= 0 or pv == 0 is Err:502.
-    n = float(nper)
-    p = float(pv_val)
-    f = float(fv_val)
-    if n <= 0.0 or p == 0.0:
-        return ILLEGAL_ARGUMENT_NAN
-    # math.pow raises ValueError where C pow (ScRRI) returns NaN for negative base with
-    # fractional exponent; ** would return a complex number instead.
-    try:
-        return finite_or_nan(math.pow(f / p, 1.0 / n) - 1.0)
-    except (ValueError, OverflowError):
-        return float("nan")
-
-
-@propagate_errors
-def sln(cost: Any, salvage: Any, life: Any) -> float:
-    # ScInterpreter::ScSLN (interpr2.cxx): uses sc::div, so life == 0 is #DIV/0! (unlike ScSYD).
-    c = float(cost)
-    s = float(salvage)
-    l_val = float(life)
-    if l_val == 0.0:
-        return DIV0_NAN
-    return finite_or_nan((c - s) / l_val)
-
-
-@propagate_errors
-def syd(cost: Any, salvage: Any, life: Any, per: Any) -> float:
-    # ScInterpreter::ScSYD (interpr2.cxx): uses o3tl::div_allow_zero, so a zero denominator
-    # gives +/-inf or NaN; either is #NUM! (IllegalFPOperation), not #DIV/0! like ScSLN.
-    # ScSYD does not range-check per (unlike Excel, which returns #NUM! for per > life).
-    c = float(cost)
-    s = float(salvage)
-    l_val = float(life)
-    p = float(per)
-    denom = l_val * (l_val + 1.0) / 2.0
-    if denom == 0.0:
-        return float("nan")
-    return finite_or_nan((c - s) * (l_val - p + 1.0) / denom)

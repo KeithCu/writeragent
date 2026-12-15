@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import itertools
 import math
+import random
 import warnings
 
 import numpy as np
@@ -96,7 +97,8 @@ _CASES: list[tuple[str, tuple[object, ...], object, str]] = [
     ("pearson", ([0, 0, 0], [1, 2, 3]), "nan", "pearson-zero"),
     ("pearson", ([1, 2], [1, 2, 3]), "nan", "pearson-out-of-range"),
     ("pduration", ("text", 2000, 2200), ValueError, "pduration-text"),
-    ("pduration", (None, 2000, 2200), TypeError, "pduration-blank"),
+    ("pduration", ("", 2000, 2200), ValueError, "pduration-blank"),
+    ("pduration", (None, 2000, 2200), TypeError, "pduration-none"),
     ("percentrank", ("text", 1), "nan", "percentrank-text"),
     ("percentrank", ("", 1), "nan", "percentrank-blank"),
     # Significance < 1 returns NaN (#NUM! in Excel/Calc).
@@ -833,3 +835,67 @@ def test_roundsig():
     assert nan_error_code(calc.roundsig(1.5, float("-inf"))) == 502
     assert nan_error_code(calc.roundsig(12.3, 0)) == 502
     assert nan_error_code(calc.roundsig(1.0, None)) == 502
+
+
+def test_pduration():
+    assert calc.pduration(0.025, 2000, 2200) == pytest.approx(math.log(2200 / 2000) / math.log1p(0.025))
+    assert nan_error_code(calc.pduration(0, 2000, 2200)) == 502
+    assert nan_error_code(calc.pduration(0.05, -100, 200)) == 502
+    assert math.isnan(calc.pduration(0.1, 1e300, 1e-300))  # fv/pv underflow -> #NUM!
+
+
+def test_rri():
+    assert calc.rri(8, 10000, 11000) == pytest.approx((11000 / 10000) ** (1.0 / 8.0) - 1.0)
+    assert calc.rri(1, 100, -50) == pytest.approx(-1.5)
+    assert calc.rri(0.5, 100, -50) == pytest.approx(-0.75)
+    assert nan_error_code(calc.rri(0, 10000, 11000)) == 502
+    assert nan_error_code(calc.rri(5, 0, 11000)) == 502
+    assert math.isnan(calc.rri(2, 100, -100))
+
+
+def test_sln():
+    assert calc.sln(30000, 7500, 10) == pytest.approx(2250.0)
+    assert nan_error_code(calc.sln(30000, 7500, 0)) == 532
+
+
+def test_syd():
+    assert calc.syd(30000, 7500, 10, 1) == pytest.approx(4090.909090909091)
+    assert calc.syd(30000, 7500, 10, 10) == pytest.approx(409.09090909090907)
+    syd_zero = calc.syd(30000, 7500, 0, 1)
+    assert math.isnan(syd_zero) and nan_error_code(syd_zero) == 0
+
+
+def test_ppmt():
+    p1 = calc.ppmt(0.1 / 12, 1, 24, 2000)
+    i1 = calc.ipmt(0.1 / 12, 1, 24, 2000)
+    tot = calc.pmt(0.1 / 12, 24, 2000)
+    assert p1 == pytest.approx(-75.62, abs=1e-2)
+    assert p1 + i1 == pytest.approx(tot)
+    assert calc.ppmt(0.1 / 12, 1, 24, 2000, 0, 2) == pytest.approx(calc.ppmt(0.1 / 12, 1, 24, 2000, 0, 1))
+    assert nan_error_code(calc.ppmt(0.1, 0, 12, 1000)) == 502
+    assert nan_error_code(calc.ppmt(0.1, 13, 12, 1000)) == 502
+    assert nan_error_code(calc.ppmt(0.1, 3.5, 3, 8000)) == 502
+    assert calc.ppmt(0.1, 1.5, 3, 8000) == pytest.approx(calc.ppmt(0.1, 1, 3, 8000))
+
+
+def test_rate():
+    r = calc.rate(48, -200, 8000)
+    assert calc.pmt(r, 48, 8000) == pytest.approx(-200.0, rel=1e-5)
+    assert calc.rate(48, -200, 8000, 0, 2) == pytest.approx(calc.rate(48, -200, 8000, 0, 1))
+    assert calc.rate(48, -200, 8000, 0, 0, 0) == pytest.approx(0.0077014725, rel=1e-5)
+    assert math.isnan(calc.rate(2, 0, 1, -0.25, 0, -2))  # root <= -1.0 rejected (RateIteration)
+    # With an explicit guess, ScRate does not retry and Newton from -1 leaves the valid range (Calc: Err:523).
+    assert math.isnan(calc.rate(48, -200, 8000, 0, 0, -1))
+    # Type-1 spurious root near -1.0: omitted guess retries (ScRate), explicit guess stays NaN.
+    assert calc.rate(36, -1261.35, 10000, 0, 1) == pytest.approx(0.14299943, rel=1e-6)
+    assert calc.rate(120, -1007.2, 10000, 0, 1) == pytest.approx(0.112, abs=1e-3)
+    assert math.isnan(calc.rate(36, -1261.35, 10000, 0, 1, 0.1))
+    rng = random.Random(4662)
+    pv = 10000.0
+    for _idx in range(200):
+        n_p = rng.randint(3, 600)
+        r0 = rng.uniform(0.0005, 1.0)
+        pmt_val = -pv * (1.0 + r0) ** n_p * r0 / ((1.0 + r0) * ((1.0 + r0) ** n_p - 1.0))
+        got = calc.rate(n_p, pmt_val, pv, 0, 1)
+        assert not math.isnan(got) and got == pytest.approx(r0, rel=1e-6)
+    assert nan_error_code(calc.rate(0, -200, 8000)) == 502

@@ -173,6 +173,7 @@ _BAD_INPUTS: list[tuple[str, str, tuple[object, ...], object]] = [
     ("intrate-zero-investment", "intrate", (_DATE[0], _DATE[1], 0, 105), _NAN),
     ("intrate-inf-redemption", "intrate", (_DATE[0], _DATE[1], 100, _INF), _NAN),
     ("ipmt-zero-per", "ipmt", (0.1, 0, 3, 8000), _NAN),
+    ("ipmt-per-inf", "ipmt", (0.1, _INF, 3, 8000), _NAN),
     ("ipmt-type-inf", "ipmt", (0.1, 1, 3, 8000, 0, _INF), _NAN),
     ("irr-blank", "irr", ([None, None],), _NAN),
     # All zeros: f and df are 0, so ScIRR never shrinks the step and
@@ -328,7 +329,6 @@ _RAISES: list[tuple[str, str, tuple[object, ...], type[BaseException]]] = [
     ("intrate-basis-inf", "intrate", (_DATE[0], _DATE[1], 100, 105, _INF), OverflowError),
     ("ipmt-text", "ipmt", ("text", 1, 3, 8000), ValueError),
     ("ipmt-blank", "ipmt", (None, 1, 3, 8000), TypeError),
-    ("ipmt-per-inf", "ipmt", (0.1, _INF, 3, 8000), OverflowError),
     ("ispmt-text", "ispmt", ("text", 1, 12, 1000), ValueError),
     ("ispmt-blank", "ispmt", (None, 1, 12, 1000), TypeError),
     ("large-inf-k", "large", ([1, 2, 3], _INF), OverflowError),
@@ -596,6 +596,7 @@ def test_ipmt_any_nonzero_type_is_beginning():
     assert calc.ipmt(0.1, 1, 3, 8000, 0, 0.5) == beginning
     assert calc.ipmt(0.1, 1, 3, 8000, 0, 0) == pytest.approx(-800.0)
     assert math.isnan(calc.ipmt(0.1, 1, 3, 8000, 0, float("inf")))
+    assert nan_error_code(calc.ipmt(0.1, 3.5, 3, 8000)) == 502
 
 
 def test_lookup_two_dimensional_uses_first_and_last():

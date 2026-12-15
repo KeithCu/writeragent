@@ -261,6 +261,19 @@ def _calc(name: str, min_args: int = 1, max_args: int | None = None) -> Callable
     return _arity(name, min_args, max_args, lambda args: f"calc.{name}({', '.join(args)})")
 
 
+def _emit_duration(args: list[str]) -> str:
+    # GRAM_API (core_resource.hrc) spells SC_OPCODE_PDURATION as DURATION (3 args)
+    # and the Analysis add-in DURATION as DURATION (5-6 args).
+    if len(args) == 3:
+        return f"calc.pduration({', '.join(args)})"
+    if 5 <= len(args) <= 6:
+        return f"calc.duration({', '.join(args)})"
+    raise TranslationError(
+        "UNSUPPORTED_ARITY",
+        f"DURATION expects 3 or 5-6 args, got {len(args)}",
+    )
+
+
 def _numbers_agg(name: str, call: str, extra: str = "") -> Callable[[list[str]], str]:
     # Calc skips text cells and blanks and counts booleans (AVERAGE: IterateParameters, interpr6.cxx;
     # MEDIAN: GetNumberSequenceArray, interpr3.cxx; STDEV/VAR: GetStVarParams, interpr1.cxx).
@@ -466,7 +479,7 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     # Financial
     "DOLLARDE": _calc("dollarde", 2, 2),
     "DOLLARFR": _calc("dollarfr", 2, 2),
-    "DURATION": _calc("duration", 5, 6),
+    "DURATION": _emit_duration,
     "EFFECT": _calc("effect", 2, 2),
     "FVSCHEDULE": _calc("fvschedule", 2, 2),
     "INTRATE": _calc("intrate", 4, 5),
@@ -479,12 +492,11 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "ODDFPRICE": _calc("oddfprice", 8, 9),
     "ODDFYIELD": _calc("oddfyield", 8, 9),
     "ODDLPRICE": _calc("oddlprice", 7, 8),
-    "PDURATION": _calc("pduration", 3, 3),
     "PPMT": _calc("ppmt", 4, 6),
     "RATE": _calc("rate", 3, 6),
-    "RRI": _calc("rri", 3, 3),
     "SLN": _calc("sln", 3, 3),
     "SYD": _calc("syd", 4, 4),
+    "ZGZ": _calc("rri", 3, 3),
     # Dynamic array helpers (LO 24.8 / 25.8+); TRIMRANGE is Excel-only (_xlfn.TRIMRANGE)
     "FILTER": _calc("filter", 2, 3),
     "SORT": _calc("sort", 1, 3),

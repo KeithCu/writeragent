@@ -88,3 +88,29 @@ def test_convert_vectorized_columns_verify(ctx, doc):
     target_sheet = doc.getSheets().getByName("PythonImport")
     c1_formula = target_sheet.getCellByPosition(2, 0).getFormula()
     assert "A1:A3" in c1_formula, f"Expected vectorized A1:A3 in C1, got {c1_formula}"
+
+
+@native_test
+@with_native_doc("calc")
+def test_convert_api_legacy_pduration_and_rri(ctx, doc):
+    sheet = doc.getCurrentController().getActiveSheet()
+    # GRAM_API spells PDURATION as DURATION and RRI as ZGZ (core_resource.hrc).
+    sheet.getCellByPosition(0, 0).setFormula("=DURATION(0.025;2000;2200)")
+    sheet.getCellByPosition(0, 1).setFormula("=ZGZ(8;10000;11000)")
+
+    res = _run_conversion(
+        doc,
+        ctx,
+        scope="sheet",
+        output_mode="new_sheet",
+        vectorize=False,
+        verify=False,
+    )
+    report = res.get("report", {})
+    assert len(report.get("converted", [])) >= 2, f"Expected conversion, got report: {report}"
+
+    target_sheet = doc.getSheets().getByName("PythonImport")
+    f0 = target_sheet.getCellByPosition(0, 0).getFormula()
+    f1 = target_sheet.getCellByPosition(0, 1).getFormula()
+    assert "calc.pduration(" in f0, f"Expected calc.pduration in A1, got {f0}"
+    assert "calc.rri(" in f1, f"Expected calc.rri in A2, got {f1}"

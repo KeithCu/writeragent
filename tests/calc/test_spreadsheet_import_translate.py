@@ -550,10 +550,10 @@ _DB_CRIT_SINGLE = [["Tree", "Height"], ["Apple", ">15"]]
         pytest.param("=ODDFPRICE(45292; 47118; 45000; 45500; 0.08; 0.09; 100; 2; 1)", [], pytest.approx(93.483446, abs=1e-4), id="oddfprice"),
         pytest.param("=ODDFYIELD(45292; 47118; 45000; 45500; 0.08; 95; 100; 2; 1)", [], pytest.approx(0.092309, abs=1e-4), id="oddfyield"),
         pytest.param("=ODDLPRICE(45292; 47118; 45000; 0.08; 0.09; 100; 2; 1)", [], pytest.approx(94.5685732, abs=1e-4), id="oddlprice"),
-        pytest.param("=PDURATION(0.025; 2000; 2200)", [], pytest.approx(math.log(2200 / 2000) / math.log1p(0.025)), id="pduration"),
+        pytest.param("=DURATION(0.025; 2000; 2200)", [], pytest.approx(math.log(2200 / 2000) / math.log1p(0.025)), id="pduration_api"),
         pytest.param("=PPMT(0.1/12; 1; 24; 2000)", [], pytest.approx(-75.62, abs=1e-2), id="ppmt"),
         pytest.param("=RATE(48; -200; 8000)", [], pytest.approx(0.007701472488, rel=1e-5), id="rate"),
-        pytest.param("=RRI(8; 10000; 11000)", [], pytest.approx((11000 / 10000) ** (1.0 / 8.0) - 1.0), id="rri"),
+        pytest.param("=ZGZ(8; 10000; 11000)", [], pytest.approx((11000 / 10000) ** (1.0 / 8.0) - 1.0), id="rri_api"),
         pytest.param("=SLN(30000; 7500; 10)", [], pytest.approx(2250.0), id="sln"),
         pytest.param("=SYD(30000; 7500; 10; 1)", [], pytest.approx(4090.909090909091), id="syd"),
         # P2 & logical/trig/date/lookup

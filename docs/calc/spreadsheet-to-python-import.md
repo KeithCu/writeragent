@@ -367,7 +367,7 @@ flowchart TB
   end
 ```
 
-**Coverage:** WriterAgent ships **329** helpers in [`HELPER_NAMES`](../../plugin/scripting/venv/calc_functions.py); the translator maps **397** Calc builtins today (see [§8.12](#812-master-function-inventory-goal)); gaps become TODO cells, inline `np`/`math`, or native Calc (formulas with an omitted argument also stay native). Microsoft has no equivalent library.
+**Coverage:** WriterAgent ships **329** helpers in [`HELPER_NAMES`](../../plugin/scripting/venv/calc_functions.py); the translator has **396** emitters in `FUNCTION_EMITTERS` today (see [§8.12](#812-master-function-inventory-goal)); gaps become TODO cells, inline `np`/`math`, or native Calc (formulas with an omitted argument also stay native). Microsoft has no equivalent library.
 
 **Packaging:** The `calc.*` stack is **WriterAgent-only** for now ([LibrePy exclusion](../scripting/librepy-split.md)); LibrePy keeps explicit `data` args but not formula-parity helpers until spreadsheet conversion ships in core.
 
@@ -438,7 +438,7 @@ flowchart TB
 
 ## 8. Calc function → Python mapping
 
-LibreOffice exposes **~508** built-in functions ([Calc Guide 25.2 Ch.9](https://books.libreoffice.org/en/CG252/CG25209-FormulasAndFunctions.html)); [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) currently ships **142** deterministic mappings (including `ROW`, `COLUMN`, `IFS`, `SWITCH` handlers).
+LibreOffice exposes **~508** built-in functions ([Calc Guide 25.2 Ch.9](https://books.libreoffice.org/en/CG252/CG25209-FormulasAndFunctions.html)); [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) currently ships **396** emitters in `FUNCTION_EMITTERS` (plus special-case handlers such as `ROW`, `COLUMN`, `IFS`, `SWITCH`).
 
 **Source of truth for done vs not done:** [§8.12 Master function inventory](#812-master-function-inventory-goal). Subsections §8.1–§8.11 below retain **conceptual Python shapes** from the original plan; tier labels (P1/P2/P3) are historical—check §8.12 **Status** column for current implementation.
 
@@ -454,7 +454,7 @@ Convention: `data` is the primary injected range; `data[n]` is multi-range varar
 | `SUMIF` | `result = float(np.sum(np.where(cond, data, 0)))` | Needs criteria range wired |
 | `SUMIFS` | pandas mask or `np.sum` on boolean | Multi-range |
 | `PRODUCT` | `result = float(np.prod(data))` | |
-| `QUOTIENT` | `result = calc.quotient(data[0], data[1])` | now `calc.quotient` |
+| `QUOTIENT` | `result = calc.quotient(data[0], data[1])` | |
 | `MOD` | `result = float(data[0] % data[1])` | |
 | `POWER` | `result = float(data[0] ** data[1])` | |
 | `SQRT` | `result = float(np.sqrt(data))` | |
@@ -480,7 +480,7 @@ Convention: `data` is the primary injected range; `data[n]` is multi-range varar
 | `MAXIFS` | multi-criteria max | P2; no match is 0 |
 | `MIN` | `result = float(np.nanmin(data))` | |
 | `MINIFS` | multi-criteria min | P2; no match is 0 |
-| `MEDIAN` | `result = float(np.median(data))` | now wraps with `calc.numbers` |
+| `MEDIAN` | `result = float(np.median(calc.numbers(data)))` | |
 | `MODE` | `scipy.stats.mode` or pandas | P2 |
 
 ### 8.2 Logical (P1)
@@ -507,23 +507,23 @@ Convention: `data` is the primary injected range; `data[n]` is multi-range varar
 | `DEGREES`, `RADIANS` | `np.degrees`, `np.radians` | P2 |
 | `PI` | `result = math.pi` | P1 |
 | `RAND`, `RANDBETWEEN` | `np.random.*` | P2 — non-deterministic flag |
-| `GCD`, `LCM` | `math.gcd`, `np.lcm` | P2 (now `calc.gcd`, `calc.lcm`) |
+| `GCD`, `LCM` | `calc.gcd`, `calc.lcm` | P2 |
 
 ### 8.4 Text (P2)
 
 | Calc function | Python | Tier |
 |---------------|--------|------|
 | `CONCATENATE`, `CONCAT` | `"".join(str(x) for x in args)` | P2 |
-| `LEFT`, `RIGHT`, `MID` | `str` slicing | P2 (`RIGHT` now `calc.right`) |
+| `LEFT`, `RIGHT`, `MID` | `str` slicing / `calc.right` | P2 |
 | `LEN` | `len(str(data))` | P2 |
 | `LOWER`, `UPPER`, `PROPER` | `str.lower`, etc. | P2 |
-| `TRIM` | `str.strip` | P2 (now `calc.trim`) |
-| `SUBSTITUTE`, `REPLACE` | `str.replace` | P2 (`SUBSTITUTE` now `calc.substitute`) |
-| FIND, SEARCH | `str.find` / regex | P2 (now `calc.find`, `calc.search`) |
+| `TRIM` | `calc.trim` | P2 |
+| `SUBSTITUTE`, `REPLACE` | `calc.substitute` / `str.replace` | P2 |
+| FIND, SEARCH | `calc.find`, `calc.search` | P2 |
 | TEXTJOIN | `_textjoin(delim, ignore_empty, *args)` | P2 |
 | REGEX | `_regex(text, expr, replacement, flags)` | P2 |
 | `TEXT` | format spec → f-string | P2 partial |
-| `VALUE` | `float(data)` | P2 (now `calc.value`) |
+| `VALUE` | `calc.value` | P2 |
 
 ### 8.5 Lookup & reference (P2 — high user value)
 
@@ -544,8 +544,8 @@ Convention: `data` is the primary injected range; `data[n]` is multi-range varar
 
 | Calc function | Python | Tier |
 |---------------|--------|------|
-| `STDEV`, `STDEVP` | `np.std(ddof=1/0)` | P2 (now wraps with `calc.numbers`) |
-| `VAR`, `VARP` | `np.var` | P2 (now wraps with `calc.numbers`) |
+| `STDEV`, `STDEVP` | `np.std(calc.numbers(data), ddof=1/0)` | P2 |
+| `VAR`, `VARP` | `np.var(calc.numbers(data), ddof=1/0)` | P2 |
 | `CORREL`, `COVAR` | `np.corrcoef`, `np.cov` | P2 |
 | `LINEST`, `LOGEST` | `np.polyfit`, `np.linalg.lstsq` | P3 |
 | `PERCENTILE`, `QUARTILE` | `np.percentile` | P2 |
@@ -607,9 +607,9 @@ Convention: `data` is the primary injected range; `data[n]` is multi-range varar
 
 ### 8.12 Master function inventory (goal)
 
-Curated from [LibreOffice Functions by Category](https://help.libreoffice.org/latest/en-US/text/scalc/01/04060100.html), [Calc Guide 25.2 Ch.9](https://books.libreoffice.org/en/CG252/CG25209-FormulasAndFunctions.html), and [Microsoft–LibreOffice function comparison](https://wiki.documentfoundation.org/Documentation/Calc_Functions) (~508 LO built-ins total). **Status** reflects [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) (397 emitters in `FUNCTION_EMITTERS`).
+Curated from [LibreOffice Functions by Category](https://help.libreoffice.org/latest/en-US/text/scalc/01/04060100.html), [Calc Guide 25.2 Ch.9](https://books.libreoffice.org/en/CG252/CG25209-FormulasAndFunctions.html), and [Microsoft–LibreOffice function comparison](https://wiki.documentfoundation.org/Documentation/Calc_Functions) (~508 LO built-ins total). **Status** reflects [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) (396 emitters in `FUNCTION_EMITTERS`).
 
-**Inventory summary:** **412 / 435** functions in this master list are **Shipped** in [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) (397 emitters in `FUNCTION_EMITTERS` plus special-case handlers such as `ROW`/`COLUMN`/`IFS`/`SWITCH`; 10 Not started, 13 N/A). Ten financial names (`ODDLYIELD` through `YIELD` in the financial table) are **Not started**. Not-started names have no emitter (an emitter for a missing helper imports cleanly then fails on recalc with `AttributeError`); `test_calc_helper_name_and_arity_contracts` enforces this.
+**Inventory summary:** **412 / 435** functions in this master list are **Shipped** in [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) (396 emitters in `FUNCTION_EMITTERS` plus special-case handlers such as `ROW`/`COLUMN`/`IFS`/`SWITCH`; 10 Not started, 13 N/A). Ten financial names (`ODDLYIELD` through `YIELD` in the financial table) are **Not started**. Not-started names have no emitter (an emitter for a missing helper imports cleanly then fails on recalc with `AttributeError`); `test_calc_helper_name_and_arity_contracts` enforces this.
  LibreOffice Calc exposes **~508** built-ins ([Calc Guide 25.2 Ch.9](https://books.libreoffice.org/en/CG252/CG25209-FormulasAndFunctions.html), [Functions by Category](https://help.libreoffice.org/latest/en-US/text/scalc/01/04060100.html)); this curated list (~435) is the **conversion goal set** for business/statistical workbooks—not every locale alias (`*_ADD`, `*_EXCEL2003`) or extension-only symbol.
 
 | Status | Meaning |
