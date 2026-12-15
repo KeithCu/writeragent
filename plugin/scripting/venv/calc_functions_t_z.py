@@ -28,6 +28,7 @@ from .calc_functions_util import (
     VALUE_NAN,
     approx_floor,
     argument_error,
+    as_2d_object,
     as_nonzero,
     build_holiday_set,
     cell_text,
@@ -51,6 +52,7 @@ from .calc_functions_util import (
     py_str,
     regression_result,
     round_half_up,
+    scalar_args_error,
     scipy_stats,
     serial_to_date,
     sorted_match,
@@ -68,6 +70,7 @@ __all__ = [
     "fmt",
     "t",
     "t_inv_2t",
+    "take",
     "tdist",
     "text",
     "textafter",
@@ -77,9 +80,12 @@ __all__ = [
     "time",
     "timevalue",
     "tinv",
+    "tocol",
+    "torow",
     "trend",
     "trim",
     "trimmean",
+    "trimrange",
     "ttest",
     "type",
     "unichar",
@@ -89,11 +95,14 @@ __all__ = [
     "vara",
     "varpa",
     "vlookup",
+    "vstack",
     "weekday",
     "weeknum",
     "weibull",
     "workday",
     "workday_intl",
+    "wrapcols",
+    "wraprows",
     "xirr",
     "xlookup",
     "xmatch",
@@ -1214,3 +1223,136 @@ def ztest(data: Any, x: Any, sigma: Any = OMITTED) -> float:
 # to the same handlers (ScTInv, ScZTest).
 t_inv_2t = tinv
 z_test = ztest
+
+
+def take(array: Any, rows: Any = None, cols: Any = None) -> list[list[Any]] | float | str:
+    # ScTakeOrDrop (interpr1.cxx): positive takes from start, negative from end; 0 leaves an empty result (#N/A).
+    err = scalar_args_error(rows, cols)
+    if err is not None:
+        return err
+    grid = as_2d_object(array)
+    n_rows, n_cols = grid.shape
+    if rows is None:
+        row_slice = slice(None)
+    else:
+        r = whole_number(rows)
+        if r == 0:
+            return NA_NAN
+        row_slice = slice(None, r) if r > 0 else slice(max(0, n_rows + r), None)
+    if cols is None:
+        col_slice = slice(None)
+    else:
+        c = whole_number(cols)
+        if c == 0:
+            return NA_NAN
+        col_slice = slice(None, c) if c > 0 else slice(max(0, n_cols + c), None)
+    return grid[row_slice, col_slice].tolist()
+
+
+def _flatten_to_vector(array: Any, ignore: Any, by_col: Any) -> list[Any] | float | str:
+    # ScToColOrRow (interpr1.cxx): ignore outside 0..3 is Err:504; bit 1 skips empty cells (None), bit 2 skips errors; empty result is #N/A.
+    err = scalar_args_error(ignore, by_col)
+    if err is not None:
+        return err
+    ign = whole_number(ignore)
+    if ign not in (0, 1, 2, 3):
+        return ILLEGAL_PARAMETER_NAN
+    scan_by_col = as_nonzero(by_col)
+    grid = as_2d_object(array)
+    flat = (grid.T if scan_by_col else grid).ravel()
+    skip_blanks = bool(ign & 1)
+    skip_errors = bool(ign & 2)
+    kept: list[Any] = []
+    for cell in flat:
+        if skip_blanks and cell is None:
+            continue
+        if skip_errors and is_calc_error(cell):
+            continue
+        kept.append(cell)
+    return kept if kept else NA_NAN
+
+
+def tocol(array: Any, ignore: Any = 0, by_col: Any = False) -> list[list[Any]] | float | str:
+    res = _flatten_to_vector(array, ignore, by_col)
+    return [[v] for v in res] if isinstance(res, list) else res
+
+
+def torow(array: Any, ignore: Any = 0, by_col: Any = False) -> list[list[Any]] | float | str:
+    res = _flatten_to_vector(array, ignore, by_col)
+    return [res] if isinstance(res, list) else res
+
+
+def trimrange(array: Any, trim_rows: Any = 3, trim_cols: Any = 3) -> list[list[Any]] | float | str:
+    # Excel 365 TRIMRANGE: 0=none, 1=leading, 2=trailing, 3=both for rows and columns; empty cells arrive as None.
+    err = scalar_args_error(trim_rows, trim_cols)
+    if err is not None:
+        return err
+    tr = whole_number(trim_rows)
+    tc = whole_number(trim_cols)
+    if tr not in (0, 1, 2, 3) or tc not in (0, 1, 2, 3):
+        return VALUE_NAN
+    grid = as_2d_object(array)
+    n_rows, n_cols = grid.shape
+    nonblank = np.fromiter((v is not None for v in grid.ravel()), dtype=bool, count=grid.size).reshape(n_rows, n_cols)
+    r0, r1 = 0, n_rows
+    if tr & 1:
+        while r0 < r1 and not np.any(nonblank[r0, :]):
+            r0 += 1
+    if tr & 2:
+        while r1 > r0 and not np.any(nonblank[r1 - 1, :]):
+            r1 -= 1
+    c0, c1 = 0, n_cols
+    if tc & 1:
+        while c0 < c1 and not np.any(nonblank[r0:r1, c0]):
+            c0 += 1
+    if tc & 2:
+        while c1 > c0 and not np.any(nonblank[r0:r1, c1 - 1]):
+            c1 -= 1
+    if r0 >= r1 or c0 >= c1:
+        return [[None]]
+    return grid[r0:r1, c0:c1].tolist()
+
+
+def vstack(*arrays: Any) -> list[list[Any]] | float:
+    # ScVStack (interpr1.cxx): stacks arrays vertically, padding narrower arrays on the right with #N/A.
+    if not arrays:
+        return VALUE_NAN
+    grids = [as_2d_object(a) for a in arrays]
+    max_cols = max(g.shape[1] for g in grids)
+    padded: list[np.ndarray] = []
+    for g in grids:
+        if g.shape[1] < max_cols:
+            box = np.full((g.shape[0], max_cols), NA_NAN, dtype=object)
+            box[:, : g.shape[1]] = g
+            padded.append(box)
+        else:
+            padded.append(g)
+    return np.vstack(padded).tolist()
+
+
+def _wrap_vector(vector: Any, wrap_count: Any, pad_with: Any, *, by_cols: bool) -> list[list[Any]] | float | str:
+    # ScWrapColsOrRows (interpr1.cxx): requires a 1-D vector (Err:502 for 2-D) and wrap_count >= 1 (Err:504).
+    err = argument_error(wrap_count)
+    if err is not None:
+        return err
+    grid = as_2d_object(vector)
+    if grid.shape[0] > 1 and grid.shape[1] > 1:
+        return ILLEGAL_ARGUMENT_NAN
+    count = whole_number(wrap_count)
+    if count < 1:
+        return ILLEGAL_PARAMETER_NAN
+    items = grid.ravel().tolist()
+    chunks = [items[i : i + count] for i in range(0, len(items), count)]
+    if chunks and len(chunks[-1]) < count:
+        chunks[-1].extend([pad_with] * (count - len(chunks[-1])))
+    if not by_cols:
+        return chunks
+    return [[chunks[c][r] for c in range(len(chunks))] for r in range(count)]
+
+
+def wrapcols(vector: Any, wrap_count: Any, pad_with: Any = NA_NAN) -> list[list[Any]] | float | str:
+    return _wrap_vector(vector, wrap_count, pad_with, by_cols=True)
+
+
+def wraprows(vector: Any, wrap_count: Any, pad_with: Any = NA_NAN) -> list[list[Any]] | float | str:
+    return _wrap_vector(vector, wrap_count, pad_with, by_cols=False)
