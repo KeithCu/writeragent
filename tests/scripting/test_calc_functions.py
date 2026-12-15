@@ -1124,7 +1124,6 @@ def test_xmatch_and_xlookup_approximate_modes():
     assert calc.xlookup(20, dup_nums, dup_vals, search_mode=-1) == 3
 
 def test_xor_flattens_ranges_and_does_not_crash_on_arrays():
-
     assert calc.xor(True, False) is True
     assert calc.xor(True, True) is False
     assert calc.xor(1, 0, 1) is False
