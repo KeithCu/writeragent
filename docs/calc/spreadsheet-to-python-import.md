@@ -367,7 +367,7 @@ flowchart TB
   end
 ```
 
-**Coverage:** WriterAgent ships **329** helpers in [`HELPER_NAMES`](../../plugin/scripting/venv/calc_functions.py); the translator has **396** emitters in `FUNCTION_EMITTERS` today (see [§8.12](#812-master-function-inventory-goal)); gaps become TODO cells, inline `np`/`math`, or native Calc (formulas with an omitted argument also stay native). Microsoft has no equivalent library.
+**Coverage:** WriterAgent ships **329** helpers in [`HELPER_NAMES`](../../plugin/scripting/venv/calc_functions.py); the translator has **397** emitters in `FUNCTION_EMITTERS` today (see [§8.12](#812-master-function-inventory-goal)); gaps become TODO cells, inline `np`/`math`, or native Calc (formulas with an omitted argument also stay native). Microsoft has no equivalent library.
 
 **Packaging:** The `calc.*` stack is **WriterAgent-only** for now ([LibrePy exclusion](../scripting/librepy-split.md)); LibrePy keeps explicit `data` args but not formula-parity helpers until spreadsheet conversion ships in core.
 
@@ -438,7 +438,7 @@ flowchart TB
 
 ## 8. Calc function → Python mapping
 
-LibreOffice exposes **~508** built-in functions ([Calc Guide 25.2 Ch.9](https://books.libreoffice.org/en/CG252/CG25209-FormulasAndFunctions.html)); [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) currently ships **396** emitters in `FUNCTION_EMITTERS` (plus special-case handlers such as `ROW`, `COLUMN`, `IFS`, `SWITCH`).
+LibreOffice exposes **~508** built-in functions ([Calc Guide 25.2 Ch.9](https://books.libreoffice.org/en/CG252/CG25209-FormulasAndFunctions.html)); [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) currently ships **397** emitters in `FUNCTION_EMITTERS` (plus special-case handlers such as `ROW`, `COLUMN`, `IFS`, `SWITCH`).
 
 **Source of truth for done vs not done:** [§8.12 Master function inventory](#812-master-function-inventory-goal). Subsections §8.1–§8.11 below retain **conceptual Python shapes** from the original plan; tier labels (P1/P2/P3) are historical—check §8.12 **Status** column for current implementation.
 
@@ -607,9 +607,9 @@ Convention: `data` is the primary injected range; `data[n]` is multi-range varar
 
 ### 8.12 Master function inventory (goal)
 
-Curated from [LibreOffice Functions by Category](https://help.libreoffice.org/latest/en-US/text/scalc/01/04060100.html), [Calc Guide 25.2 Ch.9](https://books.libreoffice.org/en/CG252/CG25209-FormulasAndFunctions.html), and [Microsoft–LibreOffice function comparison](https://wiki.documentfoundation.org/Documentation/Calc_Functions) (~508 LO built-ins total). **Status** reflects [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) (396 emitters in `FUNCTION_EMITTERS`).
+Curated from [LibreOffice Functions by Category](https://help.libreoffice.org/latest/en-US/text/scalc/01/04060100.html), [Calc Guide 25.2 Ch.9](https://books.libreoffice.org/en/CG252/CG25209-FormulasAndFunctions.html), and [Microsoft–LibreOffice function comparison](https://wiki.documentfoundation.org/Documentation/Calc_Functions) (~508 LO built-ins total). **Status** reflects [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) (397 emitters in `FUNCTION_EMITTERS`).
 
-**Inventory summary:** **412 / 435** functions in this master list are **Shipped** in [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) (396 emitters in `FUNCTION_EMITTERS` plus special-case handlers such as `ROW`/`COLUMN`/`IFS`/`SWITCH`; 10 Not started, 13 N/A). Ten financial names (`ODDLYIELD` through `YIELD` in the financial table) are **Not started**. Not-started names have no emitter (an emitter for a missing helper imports cleanly then fails on recalc with `AttributeError`); `test_calc_helper_name_and_arity_contracts` enforces this.
+**Inventory summary:** **412 / 435** functions in this master list are **Shipped** in [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) (397 emitters in `FUNCTION_EMITTERS` plus special-case handlers such as `ROW`/`COLUMN`/`IFS`/`SWITCH`; 10 Not started, 13 N/A). Ten financial names (`ODDLYIELD` through `YIELD` in the financial table) are **Not started**. Not-started names have no emitter (an emitter for a missing helper imports cleanly then fails on recalc with `AttributeError`); `test_calc_helper_name_and_arity_contracts` enforces this.
  LibreOffice Calc exposes **~508** built-ins ([Calc Guide 25.2 Ch.9](https://books.libreoffice.org/en/CG252/CG25209-FormulasAndFunctions.html), [Functions by Category](https://help.libreoffice.org/latest/en-US/text/scalc/01/04060100.html)); this curated list (~435) is the **conversion goal set** for business/statistical workbooks—not every locale alias (`*_ADD`, `*_EXCEL2003`) or extension-only symbol.
 
 | Status | Meaning |

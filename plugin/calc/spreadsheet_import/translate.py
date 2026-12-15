@@ -228,17 +228,16 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     raw_name = str(node.tvalue).upper().replace("_XLFN.", "")
     if raw_name in _NATIVE_DOUBLE_ADDINS:
         raise TranslationError("UNSUPPORTED_FUNCTION", f"add-in variant {raw_name} differs from built-in helper")
-    is_addin = raw_name.startswith(_ANALYSIS_ADDIN_PREFIX)
-    name = raw_name.removeprefix(_ANALYSIS_ADDIN_PREFIX)
-    spec = _ROW_COL_EMITTERS.get(name)
-    if spec is not None:
-        return spec[0](spec[1], node, state)
-    args = [_emit_expr(arg, state) for arg in (node.args or [])]
-    emitted = _ADDIN_ONLY_EMITTERS.get(name) if is_addin else None
+    emitted = FUNCTION_EMITTERS.get(raw_name)
     if emitted is None:
+        name = raw_name.removeprefix(_ANALYSIS_ADDIN_PREFIX)
+        spec = _ROW_COL_EMITTERS.get(name)
+        if spec is not None:
+            return spec[0](spec[1], node, state)
         emitted = FUNCTION_EMITTERS.get(name)
-    if emitted is None:
-        raise TranslationError("UNSUPPORTED_FUNCTION", f"unsupported function {name}")
+        if emitted is None:
+            raise TranslationError("UNSUPPORTED_FUNCTION", f"unsupported function {name}")
+    args = [_emit_expr(arg, state) for arg in (node.args or [])]
     return emitted(args)
 
 
@@ -291,12 +290,6 @@ def _exact(name: str, n: int, template: str) -> Callable[[list[str]], str]:
 
 def _calc(name: str, min_args: int = 1, max_args: int | None = None) -> Callable[[list[str]], str]:
     return _arity(name, min_args, max_args, lambda args: f"calc.{name}({', '.join(args)})")
-
-
-# Add-in functions whose stripped name collides with a GRAM_API built-in in FUNCTION_EMITTERS.
-_ADDIN_ONLY_EMITTERS: dict[str, Callable[[list[str]], str]] = {
-    "DURATION": _calc("duration", 5, 6),
-}
 
 
 def _numbers_agg(name: str, call: str, extra: str = "") -> Callable[[list[str]], str]:
@@ -503,10 +496,13 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "WEEKNUM": _calc("weeknum", 1, 2),
     "WORKDAY": _calc("workday", 2, 3),
     # Financial
+    # Full prefixed key: an override is needed when a stripped add-in name is a GRAM_API built-in
+    # with a different meaning. API DURATION is SC_OPCODE_PDURATION (core_resource.hrc:1653); the
+    # other known case is CONVERT (API CONVERT is SC_OPCODE_CONVERT_OOO, core_resource.hrc:1873,
+    # old OOO currency conversion, so a future calc.convert emitter needs the same prefixed key).
+    "COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GETDURATION": _calc("duration", 5, 6),
     "DOLLARDE": _calc("dollarde", 2, 2),
     "DOLLARFR": _calc("dollarfr", 2, 2),
-    # GRAM_API maps DURATION to PDURATION (core_resource.hrc RID_STRLIST_FUNCTION_NAMES_ENGLISH_API);
-    # the Analysis add-in arrives as COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GETDURATION (compiler.cxx fillFromAddInMap).
     "DURATION": _calc("pduration", 3, 3),
     "EFFECT": _calc("effect", 2, 2),
     "FVSCHEDULE": _calc("fvschedule", 2, 2),

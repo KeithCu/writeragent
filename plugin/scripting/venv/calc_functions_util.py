@@ -1110,7 +1110,9 @@ def calc_bool_flag(val: Any) -> int | None:
     """Convert a Calc boolean flag (GetBool() via as_nonzero) to 0 or 1, or None if non-finite.
 
     ScIpmt/ScPpmt/ScRate (interpr2.cxx) use GetBool(), treating any finite non-zero number as 1.
-    A non-finite value maps to #NUM! (None here), and numpy-financial only accepts 0 or 1.
+    Calc's GetBool would read inf as true, but a Calc cell can never hold inf, so only script
+    arithmetic produces one; a non-finite value maps to #NUM! (None here), and numpy-financial
+    only accepts 0 or 1.
     """
     if is_number(val) and not math.isfinite(float(val)):
         return None
@@ -1127,9 +1129,10 @@ def npf_period_payment(kind: str, rate: Any, per: Any, nper: Any, pv_val: Any, f
     t = calc_bool_flag(type_val)
     if t is None:
         return float("nan")
-    # Calc computes at the fractional period (ScGetIpmt / ScPpmt, interpr2.cxx); this helper
-    # truncates on purpose (a deferred divergence) so numpy-financial sees an integer period.
-    # numpy-financial also returns 0 once per > nper, hence the raw range check first (Err:502).
+    # Calc computes at the fractional period (ScGetIpmt / ScPpmt, interpr2.cxx); keeping
+    # int(per_f) is a deliberate, deferred divergence (numpy-financial accepts fractional
+    # periods and would match Calc without the int()). numpy-financial also returns 0 once
+    # per > nper, hence the raw range check first (Err:502).
     if per_f < 1.0 or per_f > n:
         return ILLEGAL_ARGUMENT_NAN
     p = int(per_f)
