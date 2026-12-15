@@ -454,7 +454,7 @@ Convention: `data` is the primary injected range; `data[n]` is multi-range varar
 | `SUMIF` | `result = float(np.sum(np.where(cond, data, 0)))` | Needs criteria range wired |
 | `SUMIFS` | pandas mask or `np.sum` on boolean | Multi-range |
 | `PRODUCT` | `result = float(np.prod(data))` | |
-| `QUOTIENT` | `result = float(data[0] // data[1])` | |
+| `QUOTIENT` | `result = float(data[0] // data[1])` | now `calc.quotient` |
 | `MOD` | `result = float(data[0] % data[1])` | |
 | `POWER` | `result = float(data[0] ** data[1])` | |
 | `SQRT` | `result = float(np.sqrt(data))` | |
@@ -477,7 +477,9 @@ Convention: `data` is the primary injected range; `data[n]` is multi-range varar
 | `COUNTIF` | `result = float(np.sum(mask))` | |
 | `COUNTIFS` | multi mask | P2 |
 | `MAX` | `result = float(np.nanmax(data))` | |
+| `MAXIFS` | multi-criteria max | P2; no match is 0 |
 | `MIN` | `result = float(np.nanmin(data))` | |
+| `MINIFS` | multi-criteria min | P2; no match is 0 |
 | `MEDIAN` | `result = float(np.median(data))` | |
 | `MODE` | `scipy.stats.mode` or pandas | P2 |
 
@@ -515,13 +517,13 @@ Convention: `data` is the primary injected range; `data[n]` is multi-range varar
 | `LEFT`, `RIGHT`, `MID` | `str` slicing | P2 |
 | `LEN` | `len(str(data))` | P2 |
 | `LOWER`, `UPPER`, `PROPER` | `str.lower`, etc. | P2 |
-| `TRIM` | `str.strip` | P2 |
+| `TRIM` | `str.strip` | P2 (now `calc.trim`) |
 | `SUBSTITUTE`, `REPLACE` | `str.replace` | P2 |
 | FIND, SEARCH | `str.find` / regex | P2 |
 | TEXTJOIN | `_textjoin(delim, ignore_empty, *args)` | P2 |
 | REGEX | `_regex(text, expr, replacement, flags)` | P2 |
 | `TEXT` | format spec → f-string | P2 partial |
-| `VALUE` | `float(data)` | P2 |
+| `VALUE` | `float(data)` | P2 (now `calc.value`) |
 
 ### 8.5 Lookup & reference (P2 — high user value)
 

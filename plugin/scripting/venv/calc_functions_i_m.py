@@ -511,7 +511,9 @@ def isnontext(val: Any) -> bool:
 
 
 def isnumber(val: Any) -> bool:
-    return is_number(cell_value(val))
+    # ScIsValue (interpr1.cxx): errors (including coded/plain NaN from SEARCH/FIND) are not numbers.
+    v = cell_value(val)
+    return is_number(v) and not math.isnan(v)
 
 
 def isodd(val: Any) -> bool:
@@ -604,6 +606,20 @@ def large(r: Any, k: Any) -> float:
     return float(np.partition(arr, -ki)[-ki])
 
 
+@propagate_errors
+def lcm(*args: Any) -> float:
+    # ScInterpreter::ScLCM (interpr5.cxx): floors each input, rejects negatives with Err:502,
+    # returns 0 if any input (including a scalar blank) is 0, and returns 1 when no values are
+    # collected (math.lcm() == 1).
+    vals = collect_nonneg_ints(*args)
+    if vals is None:
+        return ILLEGAL_ARGUMENT_NAN
+    try:
+        return finite_or_nan(float(math.lcm(*vals)))
+    except OverflowError:
+        return finite_or_nan(math.inf)
+
+
 def _regression_line(args: tuple[Any, ...], kwargs: dict[str, Any], *, log: bool) -> list[float]:
     """Shared fit for LINEST and LOGEST: coefficients in ``[mk, …, m1, b]`` order.
 
@@ -636,26 +652,6 @@ def logest(*args: Any, **kwargs: Any) -> Any:
     # Excel order reverses the slopes. const=False forces b = 1. A row-oriented
     # known_x is transposed so it lines up with known_y.
     return [float(np.exp(v)) for v in _regression_line(args, kwargs, log=True)]
-
-
-@propagate_errors
-def lcm(*args: Any) -> float:
-    # ScInterpreter::ScLCM (interpr5.cxx): floors each input, rejects negatives with Err:502,
-    # returns 0 if any input is 0, and returns 1 when no values are collected (starts at fy = 1.0).
-    vals = collect_nonneg_ints(*args)
-    if vals is None:
-        return ILLEGAL_ARGUMENT_NAN
-    if not vals:
-        return 1.0
-    if 0 in vals:
-        return 0.0
-    acc = 1
-    for v in vals:
-        acc = math.lcm(acc, v)
-    try:
-        return finite_or_nan(float(acc))
-    except OverflowError:
-        return finite_or_nan(math.inf)
 
 
 @propagate_errors
