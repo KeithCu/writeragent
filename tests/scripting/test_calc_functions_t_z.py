@@ -912,9 +912,13 @@ def test_todate_toserial():
     assert calc.todate(45306.5) == dt_val
     assert calc.todate(d_val) == d_val
     assert calc.todate(dt_val) == dt_val
+    us_dt = dt.datetime(2024, 1, 15, 12, 0, 0, 1)
+    assert calc.todate(us_dt) == us_dt
+    assert calc.todate(np.datetime64("2024-01-15T12:00:00.000001")) == us_dt
     assert calc.todate(45306.1 + 0.2 - 0.3) == d_val
     assert calc.todate(45306.00000000001) == d_val
     assert calc.todate(-0.5) == dt.datetime(1899, 12, 29, 12, 0, 0)
+    assert calc.todate(0.99999999999999) == dt.date(1899, 12, 31)
     assert calc.todate(np.True_) == dt.date(1899, 12, 31)
     assert calc.todate(Decimal("45306")) == d_val
     assert calc.todate(Fraction(90613, 2)) == dt_val
@@ -960,6 +964,7 @@ def test_todate_toserial():
     assert nan_error_code(calc.toserial(DIV0_NAN)) == 532
     assert nan_error_code(calc.toserial("not-a-date")) == 502
     assert nan_error_code(calc.toserial(float("inf"))) == 502
+    assert nan_error_code(calc.toserial(Decimal("sNaN"))) == 502
     assert nan_error_code(calc.toserial(np.datetime64("10000-01-01"))) == 502
     assert nan_error_code(calc.toserial(np.timedelta64(1, "D"))) == 502
     assert nan_error_code(calc.toserial(10**400)) == 502
