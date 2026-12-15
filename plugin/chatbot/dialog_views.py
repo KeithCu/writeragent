@@ -1501,6 +1501,30 @@ class EndpointCombinedListener(BaseListener, XItemListener, XTextListener):
         del rEvent
         self._sync_api_key()
         self._schedule_debounced_models_fetch()
+        self._paint_stored_dropdowns_for_typed_endpoint()
+
+    def _paint_stored_dropdowns_for_typed_endpoint(self) -> None:
+        """Show the typed endpoint's stored model values before a cold catalog fetch returns.
+
+        A preset click paints the combos at once from the LRU and defaults
+        (itemStateChanged). A typed URL only scheduled the debounced fetch, so
+        until that fetch applied, the grammar box and the model lists still
+        showed the previous endpoint. Paint the stored values now when the
+        typed text is a complete URL for a different endpoint; the catalog
+        fetch still refills the lists when it lands.
+        """
+        if self._key_read_pending():
+            return
+        resolved = endpoint_from_selector_text(self._ctrl.getText())
+        if not resolved or "://" not in resolved:
+            return
+        target = normalize_endpoint_url(resolved)
+        if not target or target == self.grammar_painted_endpoint:
+            return
+        key = self._api_key_override()
+        if settings_catalog_is_warm(resolved, api_key_override=key):
+            return  # the warm path above already painted this endpoint
+        self._apply_dropdowns(resolved, models=None)
 
     def itemStateChanged(self, rEvent: ItemEvent) -> None:
         idx = rEvent.Selected
