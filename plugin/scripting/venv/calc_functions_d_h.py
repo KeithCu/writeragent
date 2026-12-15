@@ -438,7 +438,8 @@ def ddb(cost: Any, salvage: Any, life: Any, period: Any, factor: Any = 2) -> flo
 def _int32_base_arg(number: Any) -> int | float:
     # DEC2BIN/DEC2OCT take sal_Int32 (AnalysisAddIn::getDec2Bin/getDec2Oct, analysis.cxx;
     # ScInterpreter::double_to (interpr4.cxx) truncates toward zero and sets
-    # IllegalFPOperation / plain NaN on non-finite input).
+    # IllegalFPOperation / plain NaN on non-finite input). Unreadable text is #VALUE! as in
+    # GetDouble (ScGlobal::ConvertStringToValue, global2.cxx).
     try:
         return whole_number(number)
     except OverflowError:
@@ -469,8 +470,8 @@ def dec2oct(number: Any, places: Any = OMITTED) -> str | float:
 
 @propagate_errors
 def decimal(text: Any, radix: Any) -> float:
-    # Every character must be a digit for this radix. Python int() accepts
-    # 0x, signs, and underscores; Excel and Calc DECIMAL do not.
+    # Every character must be an ASCII digit for this radix (ScDecimal accepts only
+    # ASCII 0-9/A-Z/a-z; Python int() accepts 0x, signs, underscores, and non-ASCII digits).
     # ScDecimal (interpr2.cxx) takes GetString(). An integral numeric cell
     # arrives as 111.0, and str(111.0) is "111.0", so the dot failed the
     # digit check. The cell's text has no trailing ".0".

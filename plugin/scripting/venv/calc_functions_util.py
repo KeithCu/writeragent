@@ -17,7 +17,7 @@ How a helper reports a sheet error. Each function uses one of these, and its tes
 2. Return float("nan"). The cell shows #NUM! (a plain NaN is IllegalFPOperation in
    GetDoubleErrorValue). Used for arguments outside a function's domain, for results that
    are not finite (finite_or_nan), for roundsig overflow (as Calc's RoundSignificant),
-   and for +inf digits in roundsig.
+   for +inf digits with nonzero x in roundsig, and for dec2bin/dec2oct non-finite input (double_to).
    A few helpers return NaN where Excel shows #VALUE!, #DIV/0!
    or #N/A (e.g. days360 and euroconvert text flags); the comment at that return says which.
    NA_NAN shows #N/A (na, xmatch miss, textsplit padding, textafter/textbefore miss or empty text, prob size
@@ -31,7 +31,7 @@ How a helper reports a sheet error. Each function uses one of these, and its tes
    cumipmt/cumprinc, ipmt/ppmt, rate, pduration, rri, ttest, tdist, tinv, fdist, finv, percentrank significance, trimmean percent,
    left, mid, quotient, right, search, substitute, gcd, lcm, value, expand shrink, 2-D wrap, sequence/randarray sizes
    and bounds, roundsig, todate, toserial, and the base conversions (bin2dec ... oct2hex: bad digit, length,
-   range, places); dec2bin/dec2oct also return plain NaN for non-finite input).
+   range, places)).
 3. Return an error token string ("#VALUE!", "#N/A", "#NUM!", "#DIV/0!", "Err:502", "Err:504",
    or a propagated Err:<n> token). The add-in shows that error. Used where the cell must show
    a token other than #NUM! and the helper catches its own parse errors (lookup, text, array
@@ -705,15 +705,15 @@ def dec_to_base(val: int | float, base: int, places: Any) -> str | float:
     half = (base**_BASE_MAX_PLACES) // 2
     if n < -half or n >= half:
         return ILLEGAL_ARGUMENT_NAN
-    # A blank cell reaches the add-in as 0.0 (Err:502 like places=0; ScInterpreter::ScExternal
-    # GetCellValue, interpr4.cxx); OMITTED and "" both mean not given (no padding,
-    # ScaAnyConverter::getDouble, analysishelper.cxx: an empty string sets bContainsVal=false;
-    # an ndarray places would compare elementwise).
+    # OMITTED and "" both mean not given (ScaAnyConverter::getDouble, analysishelper.cxx).
+    # isinstance(places, str) is needed because an ndarray places would compare elementwise.
     use_places = places is not OMITTED and not (isinstance(places, str) and places == "")
     p = 0
     if use_places:
+        # Calc passes a blank places cell as 0.0 (Err:502; ScExternal GetCellValue, interpr4.cxx);
+        # here None fails float(), which gives the same Err:502.
         try:
-            pf = 0.0 if places is None else float(places)
+            pf = float(places)
         except (ValueError, TypeError):
             return ILLEGAL_ARGUMENT_NAN
         if not math.isfinite(pf):

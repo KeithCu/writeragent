@@ -142,6 +142,11 @@ def test_string_position_out_of_range_returns_minus_one():
     assert string_position(3.9) == 3
 
 
+def test_cell_text_rejects_multicell_range():
+    with pytest.raises(TypeError):
+        cell_text(CalcRange([["a"], ["b"]]))
+
+
 def test_extract_numeric_array():
     data = [1.0, "text", True, False, 2.5, None, float("nan"), 3.0]
 
@@ -811,7 +816,7 @@ def test_stack_grids_empty():
 
 
 def test_approx_value_and_datetime_serial_helpers():
-    assert approx_value(45306.5) == 45306.5
+    assert approx_value(0.1 + 0.2) == 0.3
     assert parse_datetime_serial("01/15/2024 12:00:00") == 45306.5
 
 
@@ -825,6 +830,8 @@ def test_approx_value_and_datetime_serial_helpers():
         (calc.dec2bin, (511,), "111111111"),
         (calc.dec2bin, (None,), "0"),
         (calc.dec2hex, (None,), "0"),
+        (calc.dec2hex, (549755813887,), "7FFFFFFFFF"),
+        (calc.dec2oct, (536870911,), "3777777777"),
         (calc.hex2dec, ("A5",), 165.0),
         (calc.hex2dec, ("ff",), 255.0),
         (calc.hex2dec, (100.0,), 256.0),
@@ -889,6 +896,8 @@ def test_base_conversions_places(fn, args, expected):
     [
         (calc.dec2bin, (512,), 502),
         (calc.dec2bin, (-513,), 502),
+        (calc.dec2hex, (549755813888,), 502),
+        (calc.dec2oct, (536870912,), 502),
         (calc.dec2bin, (math.inf,), 0),
         (calc.dec2oct, (-math.inf,), 0),
         (calc.dec2hex, (math.inf,), 502),
