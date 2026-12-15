@@ -1983,3 +1983,50 @@ def test_array_shaping_helpers():
     assert calc.trimrange(sparse, 1, 0) == [[None, 1, 2, None], [None, 3, 4, None], [None, None, None, None]]
     assert calc.trimrange([[None, ""]]) == [[""]]
     assert calc.trimrange([[None, None]]) == [[None]]
+
+
+def test_script_conveniences_and_roundsig():
+    import numpy as np
+    import pytest
+
+    # todate / toserial roundtrip for date, datetime, ISO/date strings, blanks, and errors
+    assert calc.todate(45306) == dt.date(2024, 1, 15)
+    assert calc.todate(45306.5) == dt.datetime(2024, 1, 15, 12, 0, 0)
+    assert calc.todate(-0.5) == dt.datetime(1899, 12, 29, 12, 0, 0)
+    assert calc.todate("2024-01-15") == dt.date(2024, 1, 15)
+    assert calc.todate("2024-01-15T12:00:00") == dt.datetime(2024, 1, 15, 12, 0, 0)
+    assert calc.todate(None) is None
+    assert nan_error_code(calc.todate("not-a-date")) == 502
+
+    assert calc.toserial(dt.date(2024, 1, 15)) == 45306.0
+    assert calc.toserial(dt.datetime(2024, 1, 15, 12, 0, 0)) == 45306.5
+    assert calc.toserial("2024-01-15 12:00:00") == 45306.5
+    assert calc.toserial("2024-01-15T12:00:00") == 45306.5
+    assert calc.toserial(None) is None
+    assert nan_error_code(calc.toserial("not-a-date")) == 502
+
+    # Mixed whole + fractional column yields date and datetime (cannot be ordered together)
+    mixed = [calc.todate(x) for x in [45306.0, 45305.5]]
+    assert mixed == [dt.date(2024, 1, 15), dt.datetime(2024, 1, 14, 12, 0, 0)]
+    with pytest.raises(TypeError):
+        sorted(mixed)
+
+    # matches / mask reuse Calc criteria semantics
+    assert calc.matches(15, ">10") is True
+    assert calc.matches(5, ">10") is False
+    assert calc.matches("apple", "ap*") is True
+    assert calc.matches(None, "") is True
+    assert calc.matches(5, "#DIV/0!") is False  # string error token is text criterion
+
+    m = calc.mask([[1, 12], [20, "x"]], ">10")
+    assert isinstance(m, np.ndarray) and m.shape == (2, 2)
+    assert m.tolist() == [[False, True], [True, False]]
+
+    # roundsig
+    assert calc.roundsig(123.456, 3) == 123.0
+    assert calc.roundsig(0.0012345, 2) == 0.0012
+    assert calc.roundsig(-125.0, 2) == -130.0
+    assert calc.roundsig(0.0, 3) == 0.0
+    assert calc.roundsig(None, 3) == 0.0
+    assert nan_error_code(calc.roundsig(12.3, 0)) == 502
+    assert nan_error_code(calc.roundsig(1.0, None)) == 502

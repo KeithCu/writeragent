@@ -1159,3 +1159,7 @@ def test_translate_array_shaping():
     assert exec_result(translate_formula("=SEQUENCE(2; 2; 1; 5)", "A1"), []) == [[1.0, 6.0], [11.0, 16.0]]
     assert len(exec_result(translate_formula("=RANDARRAY(2; 2)", "A1"), [])) == 2
     assert exec_result(translate_formula("=TRIMRANGE(A1:B2)", "C1"), [[None, None], [None, 7]]) == [[7]]
+
+
+def test_translate_roundsig():
+    assert exec_result(translate_formula("=ROUNDSIG(123.456; 3)", "A1"), []) == 123.0
