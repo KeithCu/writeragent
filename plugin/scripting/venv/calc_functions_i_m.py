@@ -31,6 +31,7 @@ from .calc_functions_util import (
     clean_paired_arrays,
     collect_a_values,
     collect_nonneg_ints,
+    criteria_pairs,
     criteria_reduce,
     criterion_error,
     extract_numeric_array,
@@ -775,13 +776,12 @@ def maxa(*args: Any) -> float:
     return _a_extreme(args, np.max)
 
 
-def _extreme_ifs(values: Any, args: tuple[Any, ...], reduce: Callable[[list[float]], float]) -> float | str:
-    # ScMaxIfs_MS / ScMinIfs_MS (interpr1.cxx): requires >= 1 (criteria_range, criterion) pair matching values' shape;
-    # returns 0.0 when no numeric cell matches, and #VALUE! on bad arity or shape mismatch.
-    if not args or len(args) % 2 != 0:
+def _extreme_ifs(values: Any, args: tuple[Any, ...], pick: Callable[[list[float]], float]) -> float | str:
+    # ScMaxIfs_MS / ScMinIfs_MS (interpr1.cxx) return 0.0 when no numeric cell matches.
+    pairs = criteria_pairs(args)
+    if pairs is None:
         return "#VALUE!"
-    pairs = [(args[i], args[i + 1]) for i in range(0, len(args), 2)]
-    res = criteria_reduce(values, pairs, lambda vals: reduce(vals) if vals else 0.0)
+    res = criteria_reduce(values, pairs, lambda vals: pick(vals) if vals else 0.0)
     return "#VALUE!" if res is None else res
 
 
