@@ -367,7 +367,7 @@ flowchart TB
   end
 ```
 
-**Coverage:** WriterAgent ships **329** helpers in [`HELPER_NAMES`](../../plugin/scripting/venv/calc_functions.py); the translator maps **~159** Calc builtins today (see [§8.12](#812-master-function-inventory-goal)); gaps become TODO cells, inline `np`/`math`, or native Calc (formulas with an omitted argument also stay native). Microsoft has no equivalent library.
+**Coverage:** WriterAgent ships **329** helpers in [`HELPER_NAMES`](../../plugin/scripting/venv/calc_functions.py); the translator maps **364** Calc builtins today (see [§8.12](#812-master-function-inventory-goal)); gaps become TODO cells, inline `np`/`math`, or native Calc (formulas with an omitted argument also stay native). Microsoft has no equivalent library.
 
 **Packaging:** The `calc.*` stack is **WriterAgent-only** for now ([LibrePy exclusion](../scripting/librepy-split.md)); LibrePy keeps explicit `data` args but not formula-parity helpers until spreadsheet conversion ships in core.
 
@@ -605,9 +605,9 @@ Convention: `data` is the primary injected range; `data[n]` is multi-range varar
 
 ### 8.12 Master function inventory (goal)
 
-Curated from [LibreOffice Functions by Category](https://help.libreoffice.org/latest/en-US/text/scalc/01/04060100.html), [Calc Guide 25.2 Ch.9](https://books.libreoffice.org/en/CG252/CG25209-FormulasAndFunctions.html), and [Microsoft–LibreOffice function comparison](https://wiki.documentfoundation.org/Documentation/Calc_Functions) (~508 LO built-ins total). **Status** reflects [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) as of the Tier A/B/C/D port (157 shipped).
+Curated from [LibreOffice Functions by Category](https://help.libreoffice.org/latest/en-US/text/scalc/01/04060100.html), [Calc Guide 25.2 Ch.9](https://books.libreoffice.org/en/CG252/CG25209-FormulasAndFunctions.html), and [Microsoft–LibreOffice function comparison](https://wiki.documentfoundation.org/Documentation/Calc_Functions) (~508 LO built-ins total). **Status** reflects [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) (364 emitters in `FUNCTION_EMITTERS`).
 
-**Inventory summary:** **234 / 388** functions in this master list are **Shipped** in [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) (219 emitters including `ROW`/`COLUMN`/`IFS`/`SWITCH` handlers). Fifteen financial names (ODDLYIELD through VDB in the financial table) are **Not started**: the translator used to emit `calc.<name>(...)` for helpers that do not exist, so import reported success and recalc raised `AttributeError`.
+**Inventory summary:** **240 / 394** functions in this master list are **Shipped** in [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) (237 emitters including `ROW`/`COLUMN`/`IFS`/`SWITCH` handlers). Fifteen financial names (ODDLYIELD through VDB in the financial table) are **Not started**: the translator used to emit `calc.<name>(...)` for helpers that do not exist, so import reported success and recalc raised `AttributeError`.
  LibreOffice Calc exposes **~508** built-ins ([Calc Guide 25.2 Ch.9](https://books.libreoffice.org/en/CG252/CG25209-FormulasAndFunctions.html), [Functions by Category](https://help.libreoffice.org/latest/en-US/text/scalc/01/04060100.html)); this curated list (~374) is the **conversion goal set** for business/statistical workbooks—not every locale alias (`*_ADD`, `*_EXCEL2003`) or extension-only symbol.
 
 | Status | Meaning |
@@ -1068,6 +1068,28 @@ Use `list_functions` (chat tool) against a live Calc session for the authoritati
 | `OCT2DEC` | Shipped |
 | `OCT2HEX` | Shipped |
 | `ROT13` | N/A |
+
+### Excel 2010 dotted names (18/18 shipped)
+| Function | Status |
+|----------|--------|
+| `BINOM.INV` | Shipped |
+| `CHISQ.DIST.RT` | Shipped |
+| `CHISQ.INV.RT` | Shipped |
+| `CONFIDENCE.NORM` | Shipped |
+| `ERF.PRECISE` | Shipped |
+| `ERFC.PRECISE` | Shipped |
+| `F.DIST.RT` | Shipped |
+| `F.INV.RT` | Shipped |
+| `FORECAST.LINEAR` | Shipped |
+| `GAMMALN.PRECISE` | Shipped |
+| `MODE.SNGL` | Shipped |
+| `NORM.INV` | Shipped |
+| `NORM.S.INV` | Shipped |
+| `PERCENTRANK.INC` | Shipped |
+| `QUARTILE.INC` | Shipped |
+| `RANK.EQ` | Shipped |
+| `T.INV.2T` | Shipped |
+| `Z.TEST` | Shipped |
 
 
 ---

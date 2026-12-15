@@ -1193,6 +1193,8 @@ def sumsq(*args: Any) -> float | str:
     return finite_or_nan(float(total))
 
 
+# Excel 2010 names: interpr4.cxx dispatches each _MS/_INC/_EQ opcode and its
+# legacy opcode to the same handler (ScNormInv, ScSNormInv, ScPercentrank, ScQuartile, ScRank).
 norm_inv = norminv
 norm_s_inv = normsinv
 percentrank_inc = percentrank
