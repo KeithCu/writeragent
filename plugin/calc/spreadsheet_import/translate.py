@@ -636,6 +636,25 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "WEIBULL": _calc("weibull", 3, 4),
     "ZTEST": _calc("ztest", 2, 3),
     "ASC": _calc("asc", 1, 1),
+    # Excel 2010 dotted aliases
+    "BINOM.INV": _calc("binom_inv", 3, 3),
+    "CHISQ.DIST.RT": _calc("chisq_dist_rt", 2, 2),
+    "CHISQ.INV.RT": _calc("chisq_inv_rt", 2, 2),
+    "CONFIDENCE.NORM": _calc("confidence_norm", 3, 3),
+    "ERF.PRECISE": _calc("erf_precise", 1, 1),
+    "ERFC.PRECISE": _calc("erfc_precise", 1, 1),
+    "F.DIST.RT": _calc("f_dist_rt", 3, 3),
+    "F.INV.RT": _calc("f_inv_rt", 3, 3),
+    "FORECAST.LINEAR": _calc("forecast_linear", 3, 3),
+    "GAMMALN.PRECISE": _calc("gammaln_precise", 1, 1),
+    "MODE.SNGL": _calc("mode_sngl", 1),
+    "NORM.INV": _calc("norm_inv", 3, 3),
+    "NORM.S.INV": _calc("norm_s_inv", 1, 1),
+    "PERCENTRANK.INC": _calc("percentrank_inc", 2, 3),
+    "QUARTILE.INC": _calc("quartile_inc", 2, 2),
+    "RANK.EQ": _calc("rank_eq", 2, 3),
+    "T.INV.2T": _calc("t_inv_2t", 2, 2),
+    "Z.TEST": _calc("z_test", 2, 3),
 }
 
 
