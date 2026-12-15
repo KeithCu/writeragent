@@ -887,6 +887,12 @@ def test_py_undecodable_plot_is_error_text_uno(ctx, doc):
     try:
         for shape in _writeragent_plots(page):
             page.remove(shape)
+        # AutoCalc would interpret this formula inside soffice, unmocked. That
+        # run is not an image result, so it clears the plot this test keeps
+        # (clear_image_results_on_sheet). UNO setFormula does not interpret
+        # when AutoCalc is off (ScDocFunc::SetFormulaCell bInteraction=false,
+        # sc/source/ui/docshell/docfunc.cxx). The pooled-doc reset turns it back on.
+        doc.enableAutomaticCalculation(False)
         cell.setFormula(f'=PY("{code}")')
 
         failed = run(bad)
