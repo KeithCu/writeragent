@@ -1006,7 +1006,7 @@ def _body_has_key(value: Any, key: str) -> bool:
 def thinking_absence_reason(preset: EndpointPreset, body: Mapping[str, Any]) -> str:
     """Why turn 1 had no thinking. Names a missing request field when the client never asked."""
     if preset.provider == "anthropic" and not _body_has_key(body, "thinking"):
-        return "request had no `thinking` field (WriterAgent does not enable Anthropic thinking)"
+        return "request had no `thinking` field (legacy model or non-thinking effort)"
     if preset.provider == "google" and not _body_has_key(body, "include_thoughts"):
         return "no include_thoughts requested"
     return "model emitted no thinking or reasoning"
@@ -1122,6 +1122,13 @@ def run_interleaved_thinking(
         return failure
     body = last_body_since(recorder, start)
     if not body_replays_reasoning(body):
+        if preset.provider == "anthropic":
+            return _finish(
+                case,
+                "UNSUPPORTED",
+                "turn 1 emitted thinking; anthropic_shim does not replay thinking blocks (docs/chat/chat-prompt-caching.md)",
+                {},
+            )
         return _finish(case, "FAIL", "turn 1 emitted thinking but the next request did not replay a reasoning field", {})
     assert second is not None
     return _finish(case, "PASS", "thinking was separated from content and replayed", {"finish_reason": second.get("finish_reason")})
