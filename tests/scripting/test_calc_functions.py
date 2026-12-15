@@ -907,7 +907,8 @@ def test_logest_nonpositive_y_is_illegal_argument():
 def test_mode_error_without_duplicates_and_lowest_tie():
     assert calc.mode([1, 2, 3]) == "#VALUE!"
     assert calc.isna(calc.mode([1, 2, 3])) is False
-    assert calc.mode([2, 2, 1, 1]) == 1
+    assert calc.mode([2.0, 2.0, 1.0, 1.0]) == 1.0
+    assert calc.mode_sngl([2.0, 2.0, 1.0, 1.0]) == 2.0
     assert calc.mode([1, 1, 2]) == 1
 
 
@@ -1858,6 +1859,8 @@ def test_maxifs_minifs():
 def test_excel2010_dotted_aliases():
     # One distinguishing case per alias that fails if wired to the wrong helper.
     assert calc.erf_precise(1.0) == pytest.approx(math.erf(1.0))
+    with pytest.raises(TypeError):
+        calc.erf_precise(0.0, 1.0)  # type: ignore[call-arg]
     assert calc.erfc_precise(1.0) == pytest.approx(math.erfc(1.0))
     assert calc.forecast_linear(3.0, [2.0, 4.0], [1.0, 2.0]) == pytest.approx(6.0)
     assert calc.gammaln_precise(5.0) == pytest.approx(math.lgamma(5.0))
@@ -1867,7 +1870,8 @@ def test_excel2010_dotted_aliases():
     assert calc.percentrank_inc([1.0, 2.0, 3.0, 4.0], 2.0) == pytest.approx(0.333)
     assert calc.quartile_inc([1.0, 2.0, 3.0, 4.0], 2) == pytest.approx(2.5)
     assert calc.rank_eq(20.0, [10.0, 20.0, 30.0]) == 2.0
-    # Scipy-backed aliases: exact match against their legacy targets (both NaN if scipy absent).
+    # Scipy-backed aliases: exact match against their legacy targets.
+    pytest.importorskip("scipy.stats")
     for alias, target, args in [
         ("binom_inv", "critbinom", (10, 0.5, 0.5)),
         ("chisq_dist_rt", "chidist", (5.0, 3)),
