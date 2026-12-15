@@ -1,3 +1,5 @@
+import json
+import queue
 from unittest.mock import Mock, MagicMock, patch
 
 import pytest
@@ -6,7 +8,12 @@ from plugin.framework.stream_batch import BatchingStreamQueue, StreamQueueKind
 from plugin.chatbot.tool_loop import ToolCallingMixin
 from plugin.chatbot.send_state import SendButtonState, SendMode
 from plugin.chatbot.sidebar_state import SidebarCompositeState
-from plugin.chatbot.tool_loop_actions import send_outcome_terminal_display
+from plugin.chatbot.tool_loop_actions import (
+    ToolLoopEffectInterpreter,
+    current_turn,
+    send_outcome_terminal_display,
+)
+from plugin.chatbot.tool_loop_state import ToolLoopState
 
 class MockSession:
     def __init__(self):
@@ -1102,3 +1109,206 @@ def test_spawn_llm_worker_translates_thinking_status(monkeypatch) -> None:
         ToolCallingMixin.spawn_llm_worker(panel, MagicMock(), MagicMock(), 128, [], round_num=1)
 
     panel._set_status.assert_called_with("T:Thinking (round 2)...")
+
+
+def test_stream_done_classifies_concurrent_ok() -> None:
+    panel, _session = setup_mock_panel()
+    item = (
+        StreamQueueKind.STREAM_DONE,
+        {
+            "content": "",
+            "tool_calls": [
+                {"id": "c1", "function": {"name": "delegate_to_subagent", "arguments": '{"domain": "web_research", "task": "a"}'}},
+                {"id": "c2", "function": {"name": "delegate_to_subagent", "arguments": '{"domain": "web_research", "task": "b"}'}},
+                {"id": "c3", "function": {"name": "apply_content", "arguments": '{"content": "x"}'}},
+            ],
+        },
+    )
+    event = ToolCallingMixin._create_event_from_stream_item(panel, item)
+    assert event is not None and event.data is not None
+    assert event.data["concurrent_ok"] == [True, True, False]
+
+
+def _setup_concurrent_loop(execute_fn=None, *, group_cap: int = 1):
+    panel, session = setup_mock_panel()
+    turn = current_turn(panel)
+    assert turn is not None
+    q: queue.Queue = queue.Queue()
+    turn.queue = q
+    turn.batcher = None
+    turn.active_execute_tool_fn = execute_fn or (
+        lambda name, args, *_a, **_k: json.dumps({"status": "ok", "task": args.get("task")})
+    )
+    panel._tool_loop_interpreter = ToolLoopEffectInterpreter(panel)
+    panel._sm_state = ToolLoopState(
+        round_num=0,
+        pending_tools=[],
+        max_rounds=5,
+        async_tools=frozenset({"delegate_to_subagent"}),
+        group_cap=group_cap,
+    )
+    return panel, session, turn, q
+
+
+def test_concurrent_web_researches_overlap_and_append_in_arrival_order() -> None:
+    panel, session, _turn, q = _setup_concurrent_loop()
+    started: list = []
+
+    def capture(func, *args, **kwargs):
+        started.append(func)
+        return Mock()
+
+    stream_done = (
+        StreamQueueKind.STREAM_DONE,
+        {
+            "content": "",
+            "tool_calls": [
+                {"id": "call_1", "function": {"name": "delegate_to_subagent", "arguments": '{"domain": "web_research", "task": "first"}'}},
+                {"id": "call_2", "function": {"name": "delegate_to_subagent", "arguments": '{"domain": "web_research", "task": "second"}'}},
+            ],
+        },
+    )
+    with (
+        patch("plugin.chatbot.tool_loop_actions.run_in_background", side_effect=capture),
+        patch("plugin.chatbot.tool_loop_actions.get_config", return_value=False),
+        patch("plugin.chatbot.tool_loop.get_current_endpoint", return_value="https://api.openai.com/v1"),
+        patch("plugin.chatbot.tool_loop.research_group_cap", return_value=2),
+    ):
+        assert panel._handle_stream_completion(stream_done) is False
+        next_item = q.get_nowait()
+        assert next_item == (StreamQueueKind.NEXT_TOOL,)
+        assert panel._handle_stream_completion(next_item) is False
+
+    # Both workers were spawned before either executed.
+    assert len(started) == 2
+
+    # Run second worker first and feed its TOOL_DONE: no NEXT_TOOL queued yet.
+    started[1]()
+    done_2 = q.get_nowait()
+    assert done_2[0] == StreamQueueKind.TOOL_DONE
+    assert done_2[1] == "call_2"
+    assert panel._handle_stream_completion(done_2) is False
+    assert q.empty()
+
+    # Run first worker and feed its TOOL_DONE: NEXT_TOOL is now queued.
+    started[0]()
+    done_1 = q.get_nowait()
+    assert done_1[0] == StreamQueueKind.TOOL_DONE
+    assert done_1[1] == "call_1"
+    assert panel._handle_stream_completion(done_1) is False
+    assert q.get_nowait() == (StreamQueueKind.NEXT_TOOL,)
+
+    # History has the assistant row followed by tool rows in arrival order.
+    assert session.messages[0]["role"] == "assistant"
+    tool_rows = [m for m in session.messages if m.get("role") == "tool"]
+    assert [m["tool_call_id"] for m in tool_rows] == ["call_2", "call_1"]
+
+
+def test_next_tool_caps_group_when_approval_enabled_after_reply() -> None:
+    panel, _session, _turn, q = _setup_concurrent_loop(group_cap=2)
+    started: list = []
+    cfg: dict[str, object] = {
+        "chatbot.prompt_for_web_research": False,
+        "chatbot.deep_research_concurrency": 2,
+    }
+    stream_done = (
+        StreamQueueKind.STREAM_DONE,
+        {
+            "content": "",
+            "tool_calls": [
+                {"id": "call_1", "function": {"name": "delegate_to_subagent", "arguments": '{"domain": "web_research", "task": "first"}'}},
+                {"id": "call_2", "function": {"name": "delegate_to_subagent", "arguments": '{"domain": "web_research", "task": "second"}'}},
+            ],
+        },
+    )
+    with (
+        patch("plugin.chatbot.tool_loop_actions.run_in_background", side_effect=lambda fn, *_a, **_k: started.append(fn) or Mock()),
+        patch("plugin.chatbot.tool_loop_actions.get_config", side_effect=cfg.__getitem__),
+        patch("plugin.chatbot.tool_loop.get_current_endpoint", return_value="https://api.openai.com/v1"),
+    ):
+        assert panel._handle_stream_completion(stream_done) is False
+        next_item = q.get_nowait()
+        assert next_item == (StreamQueueKind.NEXT_TOOL,)
+        cfg["chatbot.prompt_for_web_research"] = True
+        assert panel._handle_stream_completion(next_item) is False
+
+    assert len(started) == 1
+
+
+def test_next_tool_caps_group_when_endpoint_switched_to_local() -> None:
+    panel, _session, _turn, q = _setup_concurrent_loop(group_cap=2)
+    started: list = []
+    cfg: dict[str, object] = {
+        "chatbot.prompt_for_web_research": False,
+        "chatbot.deep_research_concurrency": 2,
+    }
+    endpoint = ["https://api.openai.com/v1"]
+    stream_done = (
+        StreamQueueKind.STREAM_DONE,
+        {
+            "content": "",
+            "tool_calls": [
+                {"id": "call_1", "function": {"name": "delegate_to_subagent", "arguments": '{"domain": "web_research", "task": "first"}'}},
+                {"id": "call_2", "function": {"name": "delegate_to_subagent", "arguments": '{"domain": "web_research", "task": "second"}'}},
+            ],
+        },
+    )
+    with (
+        patch("plugin.chatbot.tool_loop_actions.run_in_background", side_effect=lambda fn, *_a, **_k: started.append(fn) or Mock()),
+        patch("plugin.chatbot.tool_loop_actions.get_config", side_effect=cfg.__getitem__),
+        patch("plugin.chatbot.tool_loop.get_current_endpoint", side_effect=lambda: endpoint[0]),
+    ):
+        assert panel._handle_stream_completion(stream_done) is False
+        next_item = q.get_nowait()
+        assert next_item == (StreamQueueKind.NEXT_TOOL,)
+        endpoint[0] = "http://127.0.0.1:8080/v1"
+        assert panel._handle_stream_completion(next_item) is False
+
+    assert len(started) == 1
+
+
+def test_next_tool_caps_group_after_mcp_call_sets_approval() -> None:
+    panel, _session, turn, q = _setup_concurrent_loop(group_cap=2)
+
+    def execute_fn(_name, args, *_a, **_k):
+        if args.get("domain") == "mcp":
+            turn.external_mcp_result_seen = True
+        return json.dumps({"status": "ok"})
+
+    turn.active_execute_tool_fn = execute_fn
+    started: list = []
+    cfg: dict[str, object] = {
+        "chatbot.prompt_for_web_research": False,
+        "chatbot.deep_research_concurrency": 2,
+    }
+    stream_done = (
+        StreamQueueKind.STREAM_DONE,
+        {
+            "content": "",
+            "tool_calls": [
+                {"id": "call_mcp", "function": {"name": "delegate_to_subagent", "arguments": '{"domain": "mcp", "task": "fetch"}'}},
+                {"id": "call_1", "function": {"name": "delegate_to_subagent", "arguments": '{"domain": "web_research", "task": "first"}'}},
+                {"id": "call_2", "function": {"name": "delegate_to_subagent", "arguments": '{"domain": "web_research", "task": "second"}'}},
+            ],
+        },
+    )
+    with (
+        patch("plugin.chatbot.tool_loop_actions.run_in_background", side_effect=lambda fn, *_a, **_k: started.append(fn) or Mock()),
+        patch("plugin.chatbot.tool_loop_actions.get_config", side_effect=cfg.__getitem__),
+        patch("plugin.chatbot.tool_loop.get_current_endpoint", return_value="https://api.openai.com/v1"),
+    ):
+        assert panel._handle_stream_completion(stream_done) is False
+        assert panel._handle_stream_completion(q.get_nowait()) is False
+        assert len(started) == 1
+
+        # Running the mcp delegation marks external_mcp_result_seen before TOOL_DONE.
+        started.pop()()
+        mcp_done = q.get_nowait()
+        assert mcp_done[0] == StreamQueueKind.TOOL_DONE
+        assert panel._handle_stream_completion(mcp_done) is False
+
+        next_item = q.get_nowait()
+        assert next_item == (StreamQueueKind.NEXT_TOOL,)
+        assert panel._handle_stream_completion(next_item) is False
+
+    assert len(started) == 1

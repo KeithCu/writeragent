@@ -200,7 +200,13 @@ SHORT_REPLY_RULE: str = (
     "go longer when the user asks for detail, opinions, or ideas, or to explain a failure."
 )
 
-ACT_DIRECTLY_USING_TOOLS_LINE = f"Act directly using tools (perform as many steps as needed in one turn). {SHORT_REPLY_RULE}"
+# Sits near the top of all three main-chat templates; sub-agent prompts and the MCP manual do not carry it.
+INDEPENDENT_TOOL_CALLS_RULE = (
+    "Make independent tool calls together in one reply; a call that needs another call's "
+    "result, or the document as another call changes it, waits for that result."
+)
+
+ACT_DIRECTLY_USING_TOOLS_LINE = f"Act directly using tools (perform as many steps as needed in one turn). {INDEPENDENT_TOOL_CALLS_RULE} {SHORT_REPLY_RULE}"
 
 
 MEMORY_GUIDANCE = """MEMORY:
@@ -497,6 +503,7 @@ WRITER_SIDEBAR_ONLY_DOMAINS = frozenset({"brainstorming", "writing_plan", "deep_
 DEFAULT_CHAT_SYSTEM_PROMPT_TEMPLATE = "\n\n".join(
     [
         WRITER_CHAT_PERSONA,
+        INDEPENDENT_TOOL_CALLS_RULE,
         CHAT_RESPONSE_FORMAT,
         "{core_directives}",
         TRANSLATION_RULES,
