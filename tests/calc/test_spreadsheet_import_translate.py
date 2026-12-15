@@ -1125,7 +1125,6 @@ def test_translate_section5_inline_emitter_fixes():
     assert exec_result(translate_formula("=AVERAGE(TRUE;3)", "A1"), []) == 2.0
 
 
-
 def test_translate_maxifs_minifs():
     res_max = translate_formula('=MAXIFS(A1:A4; B1:B4; "B"; C1:C4; ">1")', "D1")
     assert res_max.ok
