@@ -32,6 +32,7 @@ from .calc_functions_util import (
     collect_a_values,
     collect_nonneg_ints,
     criteria_reduce,
+    criterion_error,
     extract_numeric_array,
     finite_or_nan,
     first_error,
@@ -39,6 +40,8 @@ from .calc_functions_util import (
     is_calc_error,
     is_number,
     least_squares,
+    match_criteria,
+    multi_criteria_mask,
     nan_error_code,
     npf_result,
     propagate_errors,
@@ -111,6 +114,8 @@ __all__ = [
     "loginv",
     "lognormdist",
     "lookup",
+    "mask",
+    "matches",
     "maxa",
     "maxifs",
     "mdeterm",
@@ -949,3 +954,21 @@ def munit(dimension: Any) -> Any:
 
 
 mode_sngl = mode
+
+
+def mask(range_arr: Any, criterion: Any) -> np.ndarray | float | str:
+    """Boolean array matching ``range_arr``'s shape where each cell satisfies Calc's ``criterion``."""
+    err = criterion_error([criterion])
+    if err is not None:
+        return err
+    arr = np.asarray(range_arr, dtype=object)
+    flat_mask = multi_criteria_mask([(arr, criterion)])
+    return flat_mask.reshape(arr.shape) if flat_mask is not None else np.zeros(arr.shape, dtype=bool)
+
+
+def matches(value: Any, criterion: Any) -> bool | float | str:
+    """True when ``value`` satisfies Calc's ``criterion`` (e.g. ``'>10'``, ``'<>'``, ``'ab*'``)."""
+    err = criterion_error([criterion])
+    if err is not None:
+        return err
+    return match_criteria(cell_value(value), criterion)

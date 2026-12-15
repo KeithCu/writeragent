@@ -424,6 +424,7 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "COUNTBLANK": _exact("COUNTBLANK", 1, "sum(1 for x in np.asarray({0}).ravel() if x is None or x == '')"),
     "ROUNDUP": _arity("ROUNDUP", 1, 2, _round_like("ceil", "")),
     "ROUNDDOWN": _arity("ROUNDDOWN", 1, 2, _round_like("floor", "")),
+    "ROUNDSIG": _calc("roundsig", 2, 2),
     "CEILING": _arity("CEILING", 1, 2, lambda a: f"np.ceil({a[0]})" if len(a) == 1 else f"(np.ceil({a[0]} / {a[1]}) * {a[1]})"),
     "FLOOR": _arity("FLOOR", 1, 2, lambda a: f"np.floor({a[0]})" if len(a) == 1 else f"(np.floor({a[0]} / {a[1]}) * {a[1]})"),
     "LOG": _arity("LOG", 1, 2, lambda a: f"(np.log({a[0]}) / np.log({a[1]}))" if len(a) > 1 else f"np.log10({a[0]})"),
