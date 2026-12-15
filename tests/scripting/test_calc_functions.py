@@ -1853,8 +1853,12 @@ def test_value():
     assert calc.value(None) == 0.0
     assert nan_error_code(calc.value("")) == 502
     assert nan_error_code(calc.value("abc")) == 502
+<<<<<<< HEAD
     assert np.array_equal(calc.value(CalcRange([["1,000"], ["2"]])), np.array([[1000.0], [2.0]]))
+=======
+>>>>>>> origin/feat/calc-helpers-2-maxifs-minifs
     assert isinstance(calc.numbers([1, 2]), np.ndarray)
+    assert np.array_equal(calc.value(CalcRange([["1,000"], ["2"]])), np.array([[1000.0], [2.0]]))
 
 
 def test_maxifs_minifs():
@@ -1866,17 +1870,20 @@ def test_maxifs_minifs():
     assert calc.maxifs(vals, cats, "B", flags, ">1") == 40.0
     assert calc.minifs(vals, cats, "B") == 25.0
     assert calc.minifs(vals, cats, "A", flags, "<2") == 10.0
+    # All-negative matches must not fall back to 0.0; booleans count as 1/0 (ignore_bool=False)
+    assert calc.maxifs([-5, -3, -9], ["x"] * 3, "x") == -3.0
+    assert calc.minifs([-5, -3, -9], ["x"] * 3, "x") == -9.0
+    assert calc.maxifs([True, 0.5], ["x", "x"], "x") == 1.0
     # No matching numeric cells returns 0.0 (ScMaxIfs_MS / ScMinIfs_MS)
     assert calc.maxifs(vals, cats, "Z") == 0.0
     assert calc.minifs(vals, cats, "Z") == 0.0
     assert calc.maxifs(["only_text"], ["A"], "A") == 0.0
-    # Shape mismatch or odd args returns #VALUE!
+    # Shape mismatch, odd args, or no criteria pairs returns #VALUE!
     assert calc.maxifs([1, 2], [1, 2, 3], ">0") == "#VALUE!"
     assert calc.minifs([1, 2], [1, 2]) == "#VALUE!"
+    assert calc.maxifs([1, 2]) == "#VALUE!"
     # Errors propagate
     assert calc.maxifs([10.0, "#DIV/0!"], ["A", "A"], "A") == "#DIV/0!"
-
-
 def test_excel2010_dotted_aliases():
     # One distinguishing case per alias that fails if wired to the wrong helper.
     assert calc.erf_precise(1.0) == pytest.approx(math.erf(1.0))
