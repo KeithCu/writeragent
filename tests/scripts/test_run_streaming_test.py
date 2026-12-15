@@ -641,7 +641,7 @@ def _clear_effort_memory(endpoint: str, model: str) -> None:
 
 def test_named_effort_unsupported_after_parameter_rejected() -> None:
     preset = _preset("anthropic")
-    model = "claude-haiku-probe"
+    model = "claude-haiku-4-5"
     endpoint = normalize_endpoint_url(preset.url)
     _clear_effort_memory(endpoint, model)
 
@@ -660,7 +660,7 @@ def test_named_effort_unsupported_after_parameter_rejected() -> None:
     finally:
         _clear_effort_memory(endpoint, model)
     assert first.status == "UNSUPPORTED"
-    assert "does not enable Anthropic thinking" in first.reason
+    assert "no `thinking` field" in first.reason
     assert second.status == "UNSUPPORTED"
     assert "already rejected" in second.reason
 
@@ -695,9 +695,9 @@ def test_named_effort_reports_failure_after_effort_learned() -> None:
 
 
 def test_interleaved_thinking_names_missing_client_field() -> None:
-    anthropic = _run_probed_case(_preset("anthropic"), "claude-probe-nothink", "interleaved_thinking", lambda *_a, **_k: _anthropic_sse())
+    anthropic = _run_probed_case(_preset("anthropic"), "claude-haiku-4-5", "interleaved_thinking", lambda *_a, **_k: _anthropic_sse())
     assert anthropic.status == "UNSUPPORTED"
-    assert "does not enable Anthropic thinking" in anthropic.reason
+    assert "no `thinking` field" in anthropic.reason
     google = _run_probed_case(_preset("google"), "gemini-probe", "interleaved_thinking", lambda *_a, **_k: _openai_sse("42"))
     assert google.status == "UNSUPPORTED"
     assert "include_thoughts" in google.reason
@@ -725,7 +725,7 @@ def test_numeric_effort_fails_when_client_drops_it() -> None:
     assert "did not reach the wire" in outcome.reason
 
 
-def test_interleaved_thinking_fails_when_replay_is_missing() -> None:
+def test_interleaved_thinking_anthropic_without_replay_is_unsupported() -> None:
     thinking = {
         "type": "content_block_delta",
         "delta": {"type": "thinking_delta", "thinking": "the prefix stays stable"},
@@ -741,8 +741,8 @@ def test_interleaved_thinking_fails_when_replay_is_missing() -> None:
         "interleaved_thinking",
         lambda *_a, **_k: _anthropic_sse(thinking, tool_use),
     )
-    assert outcome.status == "FAIL"
-    assert "did not replay" in outcome.reason
+    assert outcome.status == "UNSUPPORTED"
+    assert "does not replay" in outcome.reason
 
 
 def test_interleaved_thinking_fails_without_lookup_fact() -> None:
