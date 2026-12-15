@@ -790,3 +790,102 @@ def test_vara_varpa_do_not_warn():
         warnings.simplefilter("error", RuntimeWarning)
         assert math.isnan(calc.vara(1))
         assert math.isnan(calc.varpa())
+
+
+def test_trim():
+    assert calc.trim("  a   b   c  ") == "a b c"
+    assert calc.trim("a\tb") == "a\tb"
+    with pytest.raises(TypeError):
+        calc.trim(CalcRange([["xyz"], ["qqq"], ["zzz"]]))
+
+
+def test_value():
+    assert calc.value("1,234") == 1234.0
+    assert calc.value("1,234.50") == 1234.5
+    assert calc.value("$1,234.50") == 1234.5
+    assert calc.value("-$1,234.50") == -1234.5
+    assert calc.value("$-5") == -5.0
+    assert calc.value("€5") == 5.0
+    assert calc.value("50%") == 0.5
+    assert calc.value("50 %") == 0.5
+    assert calc.value("1,234%") == 12.34
+    assert calc.value("2024-01-15") == 45306.0
+    assert abs(calc.value("2024-01-15 12:30") - (45306.0 + 12.5 / 24.0)) < 1e-12
+    assert abs(calc.value("12:30") - 12.5 / 24.0) < 1e-12
+    assert calc.value(42) == 42.0
+    assert calc.value(True) == 1.0
+    assert calc.value(None) == 0.0
+    for bad in ("", "abc", "1,2,3", ",5", "5,", "1 000"):
+        assert nan_error_code(calc.value(bad)) == 502
+    assert np.array_equal(calc.value(CalcRange([["1,000"], ["2"]])), np.array([[1000.0], [2.0]]))
+    assert calc.value([float("nan"), "2"])[0] == 0.0
+
+
+def test_take():
+    grid = [[1, 2, 3], [4, 5, 6], [7, 8, 9]]
+    assert calc.take(grid, 2, -2) == [[2, 3], [5, 6]]
+    assert calc.take(grid, -1) == [[7, 8, 9]]
+    assert calc.take(grid, cols=2) == [[1, 2], [4, 5], [7, 8]]
+    assert nan_error_code(calc.take(grid, 0)) == 0x7FFF
+    assert nan_error_code(calc.take(grid, None)) == 0x7FFF
+    assert calc.take(grid, "#DIV/0!") == "#DIV/0!"
+    assert calc.take(grid, 1, "#DIV/0!") == "#DIV/0!"
+
+
+def test_tocol_torow():
+    dirty = [[1, None], ["#DIV/0!", 2]]
+    assert calc.tocol(dirty) == [[1], [None], ["#DIV/0!"], [2]]
+    assert calc.tocol([[1, 2], [3, 4]], 0, True) == [[1], [3], [2], [4]]
+    assert calc.tocol(dirty, 1) == [[1], ["#DIV/0!"], [2]]
+    assert calc.tocol(dirty, 2) == [[1], [None], [2]]
+    assert calc.tocol(dirty, 3, True) == [[1], [2]]
+    assert calc.torow(dirty, 3) == [[1, 2]]
+    assert calc.tocol([[None, ""]], 1) == [[""]]
+    assert nan_error_code(calc.tocol([[None, None]], 1)) == 0x7FFF
+    assert nan_error_code(calc.tocol(dirty, 4)) == 504
+    assert calc.tocol(dirty, "#DIV/0!") == "#DIV/0!"
+    nan_grid = np.array([[np.nan, np.nan, np.nan], [np.nan, 1.0, np.nan], [np.nan, np.nan, np.nan]], dtype=float)
+    assert calc.tocol(nan_grid, 1) == [[1.0]]
+    tocol_keep_blanks = calc.tocol(np.array([[1.0, np.nan, NA_NAN]], dtype=float), 2)
+    assert len(tocol_keep_blanks) == 2 and tocol_keep_blanks[0] == [1.0] and math.isnan(tocol_keep_blanks[1][0])
+
+
+def test_trimrange():
+    sparse = [
+        [None, None, None, None],
+        [None, 1, 2, None],
+        [None, 3, 4, None],
+        [None, None, None, None],
+    ]
+    nan_grid = np.array([[np.nan, np.nan, np.nan], [np.nan, 1.0, np.nan], [np.nan, np.nan, np.nan]], dtype=float)
+    assert calc.trimrange(sparse) == [[1, 2], [3, 4]]
+    assert calc.trimrange(nan_grid) == [[1.0]]
+    assert calc.trimrange(sparse, 1, 0) == [[None, 1, 2, None], [None, 3, 4, None], [None, None, None, None]]
+    assert calc.trimrange(sparse, 2, 2) == [[None, None, None], [None, 1, 2], [None, 3, 4]]
+    assert nan_error_code(calc.trimrange([[1, 2]], 4)) == 519
+    assert calc.trimrange([[None, ""]]) == [[""]]
+    # Excel does not document an all-blank result; [[None]] keeps the spill rectangular.
+    assert calc.trimrange([[None, None]]) == [[None]]
+
+
+def test_vstack_and_wrap():
+    cr = CalcRange([[1, 2], [3, 4]])
+    assert calc.vstack(cr, [[5, 6]]) == [[1, 2], [3, 4], [5, 6]]
+    vs = calc.vstack([[1, 2]], [[3, 4, 5]])
+    assert len(vs) == 2 and vs[0][:2] == [1, 2] and nan_error_code(vs[0][2]) == 0x7FFF and vs[1] == [3, 4, 5]
+    assert nan_error_code(calc.vstack(np.zeros((100_000, 1)), np.zeros((1, 1000)))) == 519
+
+    wr = calc.wraprows([1, 2, 3, 4, 5], 2, 0)
+    assert wr == [[1, 2], [3, 4], [5, 0]]
+    wc = calc.wrapcols([1, 2, 3, 4, 5], 2, 0)
+    assert wc == [[1, 3, 5], [2, 4, 0]]
+    wr_na = calc.wraprows([1, 2, 3], 2)
+    assert nan_error_code(wr_na[1][1]) == 0x7FFF
+    assert calc.wraprows([1, 2, 3], 2, CalcRange([["x"]])) == [[1, 2], [3, "x"]]
+    assert calc.wraprows([1, 2, 3], 2, None) == [[1, 2], [3, ""]]
+    assert nan_error_code(calc.wraprows([[1, 2], [3, 4]], 2)) == 502
+    assert nan_error_code(calc.wraprows([[1, 2], [3, 4]], 0)) == 504
+    assert nan_error_code(calc.wrapcols([1, 2], 0)) == 504
+    assert calc.wraprows([1, 2], "#DIV/0!") == "#DIV/0!"
+    assert calc.wraprows([1, 2, 3], 2, "#DIV/0!") == "#DIV/0!"
+    assert nan_error_code(calc.wraprows([1, 2, 3], 1e9)) == 519

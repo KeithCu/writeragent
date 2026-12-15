@@ -24,6 +24,7 @@ from plugin.scripting.venv.calc_functions_util import (
     NA_NAN,
     _approx_equal,
     approx_floor,
+    stack_grids,
     argument_error,
     as_nonzero,
     build_holiday_set,
@@ -269,6 +270,7 @@ def test_criteria_reduce():
     assert criteria_reduce([1, 2, 3], [([1, 2, 3], ">10")], sum) == 0.0
     # Numeric text is skipped; booleans count as 1 or 0.
     assert criteria_reduce(["5", True, 4.0], [(["yes", "yes", "yes"], "yes")], sum) == 5.0
+    assert criteria_reduce([float("nan"), 4.0], [(["x", "x"], "x")], sum) == 4.0
     assert criteria_reduce([1, "#N/A"], [([1, 1], 1)], sum) == "#N/A"
     res = criteria_reduce([1, DIV0_NAN], [([1, 1], 1)], sum)
     assert isinstance(res, float) and math.isnan(res) and nan_error_code(res) == 532
@@ -789,3 +791,7 @@ def test_cell_text_drops_the_point_zero_of_a_whole_number_float():
     assert cell_text(float("inf")) == "inf"
     assert cell_text(None) == ""
     assert cell_text(" 7 ") == " 7 "
+
+
+def test_stack_grids_empty():
+    assert nan_error_code(stack_grids((), 0)) == 519
