@@ -1038,6 +1038,9 @@ def cumprinc(rate: Any, nper: Any, pv: Any, start_period: Any, end_period: Any, 
     return _cum_payment("ppmt", rate, nper, pv, start_period, end_period, type_val)
 
 
+# Excel 2010 names: interpr4.cxx dispatches ocBinomInv/ocCritBinom, ocChiInv_MS/ocChiInv,
+# and ocConfidence_MS/ocConfidence to the same handlers; ocChiDist_MS is ScChiDist(false)
+# (Excel path), which chidist already takes.
 binom_inv = critbinom
 chisq_dist_rt = chidist
 chisq_inv_rt = chiinv
