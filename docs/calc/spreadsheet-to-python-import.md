@@ -665,7 +665,7 @@ Use `list_functions` (chat tool) against a live Calc session for the authoritati
 | `YEAR` | Shipped |
 | `YEARFRAC` | Shipped |
 
-### Financial (40/55 shipped, 15 not started)
+### Financial (39/55 shipped, 16 not started)
 | Function | Status |
 |----------|--------|
 | `ACCRINT` | Shipped |
