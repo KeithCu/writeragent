@@ -807,9 +807,17 @@ def test_roundsig():
     assert calc.roundsig(-125.0, 2) == -130.0
     assert calc.roundsig(0.0, 3) == 0.0
     assert calc.roundsig(None, 3) == 0.0
-    for val, digits in ((1.5, 1e9), (1.5, 400), (1e-300, 20), (1.5, float("inf"))):
+    for val, digits in (
+        (1.5, 1e9),
+        (1.5, 400),
+        (1e-300, 20),
+        (1.5, float("inf")),
+        (1.7976931348623157e308, 3),
+    ):
         res = calc.roundsig(val, digits)
         assert math.isnan(res) and nan_error_code(res) == 0
     assert nan_error_code(calc.roundsig(1.5, float("-inf"))) == 502
     assert nan_error_code(calc.roundsig(12.3, 0)) == 502
     assert nan_error_code(calc.roundsig(1.0, None)) == 502
+    with pytest.raises(ValueError):
+        calc.roundsig("abc", 0)

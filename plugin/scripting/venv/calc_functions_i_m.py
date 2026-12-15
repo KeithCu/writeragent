@@ -968,13 +968,22 @@ def mode_sngl(*args: Any) -> Any:
     return float(next(value for value, count in counts.items() if count == best))
 
 
+def _criterion_check(criterion: Any) -> float | str | None:
+    err = criterion_error([criterion])
+    if err is not None:
+        return err
+    if np.ndim(cell_value(criterion)) > 0:
+        return VALUE_NAN
+    return None
+
+
 # Do not @propagate_errors: criteria compare error values by their text (see is_blank_input).
 def mask(range_arr: Any, criterion: Any) -> np.ndarray | float | str:
     """Boolean array matching ``range_arr``'s shape where each cell satisfies Calc's ``criterion``.
 
     Criteria are always matched in wildcard mode because the venv has no document.
     """
-    err = criterion_error([criterion])
+    err = _criterion_check(criterion)
     if err is not None:
         return err
     arr = np.asarray(range_arr, dtype=object)
@@ -989,7 +998,7 @@ def matches(value: Any, criterion: Any) -> bool | float | str:
     Scalar-only (use ``calc.mask`` for ranges or lists). Criteria are always matched in
     wildcard mode because the venv has no document.
     """
-    err = criterion_error([criterion])
+    err = _criterion_check(criterion)
     if err is not None:
         return err
     scalar = cell_value(value)

@@ -43,9 +43,9 @@ from .calc_functions_util import (
     finite_or_nan,
     first_error,
     format_quantized,
+    is_blank_input,
     is_calc_error,
     is_coded_error,
-    is_blank_input,
     is_number,
     is_range_blank,
     map_scalar_args,
@@ -1367,8 +1367,9 @@ def wraprows(vector: Any, wrap_count: Any, pad_with: Any = OMITTED) -> list[list
 
 
 def _parse_serial_str(text: str) -> float | None:
-    # Differs from parse_datetime_serial on purpose (value, and datevalue via parse_date_serial,
-    # keep Calc-format parity; todate/toserial try fromisoformat first, whose accepted forms depend on the venv Python version).
+    # value and datevalue parse only the Calc-style formats in parse_datetime_serial, to match Calc.
+    # todate and toserial are script conveniences, so they try datetime.fromisoformat first;
+    # the forms it accepts depend on the venv's Python version.
     s = text.strip()
     try:
         parsed = dt.datetime.fromisoformat(s)
@@ -1385,9 +1386,10 @@ def todate(serial: Any) -> dt.date | dt.datetime | float | str | None:
     ``None``, plain NaN, ``NaT``, and blank text return ``None`` (coded errors propagate, and
     multi-cell values return ``#VALUE!``). Serials snap via Calc's 15-digit approximation before
     splitting (about 9 us resolution for current dates). Strings accept ``datetime.fromisoformat``
-    forms, the five ``parse_date_serial`` patterns (US ``m/d/Y`` tried before ``d/m/Y``), and
-    four ``parse_time_serial`` patterns; numeric text (e.g. ``"45306"``) and ``"15.01.2024"``
-    return ``Err:502``. Note that ``date`` and ``datetime`` cannot be ordered against each other
+    forms (including compact 8-digit ``YYYYMMDD`` on Python 3.11+), the five ``parse_date_serial``
+    patterns (US ``m/d/Y`` tried before ``d/m/Y``), and four ``parse_time_serial`` patterns;
+    numeric text that is not an ISO date (e.g. ``"45306"``) and ``"15.01.2024"`` return
+    ``Err:502``. Note that ``date`` and ``datetime`` cannot be ordered against each other
     in Python (e.g. ``sorted``/``min``/``max`` on a mixed column raises ``TypeError``).
     """
     serial = cell_value(serial)
@@ -1401,6 +1403,7 @@ def todate(serial: Any) -> dt.date | dt.datetime | float | str | None:
     if is_blank_input(serial):
         return None
     if isinstance(serial, np.datetime64):
+        # Try .item() first so D-unit stays dt.date; ns-unit .item() returns int, hence the [us] fallback.
         item = serial.item()
         if isinstance(item, dt.date):
             return item
@@ -1435,11 +1438,12 @@ def todate(serial: Any) -> dt.date | dt.datetime | float | str | None:
 def toserial(val: Any) -> float | str | None:
     """Convert a ``datetime.date``, ``datetime.datetime``, number, bool, or date/time string to a Calc day serial.
 
-    ``None``, plain NaN, ``NaT``, and blank text return ``None`` (coded errors propagate).
-    Strings accept ``datetime.fromisoformat`` forms, the five ``parse_date_serial`` patterns (US
-    ``m/d/Y`` tried before ``d/m/Y``), and four ``parse_time_serial`` patterns; numeric text
-    (e.g. ``"45306"``), ``"15.01.2024"``, unparseable strings, and infinite numbers return
-    ``Err:502`` (``ILLEGAL_ARGUMENT_NAN``).
+    ``None``, plain NaN, ``NaT``, and blank text return ``None`` (coded errors propagate, and
+    multi-cell values return ``#VALUE!``). Strings accept ``datetime.fromisoformat`` forms
+    (including compact 8-digit ``YYYYMMDD`` on Python 3.11+), the five ``parse_date_serial``
+    patterns (US ``m/d/Y`` tried before ``d/m/Y``), and four ``parse_time_serial`` patterns;
+    numeric text that is not an ISO date (e.g. ``"45306"``), ``"15.01.2024"``, unparseable
+    strings, and infinite numbers return ``Err:502`` (``ILLEGAL_ARGUMENT_NAN``).
     """
     val = cell_value(val)
     if is_range_blank(val):
@@ -1447,6 +1451,8 @@ def toserial(val: Any) -> float | str | None:
     err = argument_error(val)
     if err is not None:
         return err
+    if np.ndim(val) > 0:
+        return VALUE_NAN
     if is_blank_input(val):
         return None
     if isinstance(val, np.datetime64):

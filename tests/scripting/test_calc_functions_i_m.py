@@ -18,6 +18,7 @@ import math
 import warnings
 
 import numpy as np
+import pandas as pd
 import pytest
 
 import plugin.scripting.calc_functions as calc
@@ -828,8 +829,6 @@ def test_maxifs_minifs():
 
 
 def test_matches_mask():
-    import pandas as pd
-
     assert calc.matches(15, ">10") is True
     assert calc.matches(5, ">10") is False
     assert calc.matches("apple", "ap*") is True
@@ -841,10 +840,12 @@ def test_matches_mask():
     assert calc.matches(1, CalcRange([["#N/A"]])) == "#N/A"
     assert nan_error_code(calc.matches([1, 2], ">0")) == 519
     assert nan_error_code(calc.matches(CalcRange([[1], [2]]), ">0")) == 519
+    assert nan_error_code(calc.matches(5, CalcRange([[1], [2]]))) == 519
 
     m = calc.mask([[1, 12], [20, "x"]], ">10")
     assert isinstance(m, np.ndarray) and m.shape == (2, 2)
     assert m.tolist() == [[False, True], [True, False]]
     assert calc.mask([["#DIV/0!", 12]], ">10").tolist() == [[False, True]]
+    assert nan_error_code(calc.mask([1, 2], CalcRange([[1], [2]]))) == 519
     sales = pd.Series([5, 15, 20], name="Sales")
     assert sales[calc.mask(sales, ">10")].tolist() == [15, 20]
