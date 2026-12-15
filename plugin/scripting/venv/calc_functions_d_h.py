@@ -1147,20 +1147,26 @@ def hstack(*arrays: Any) -> list[list[Any]] | float:
     return np.hstack(padded).tolist()
 
 
-# DEC2BIN/DEC2OCT take sal_Int32 (GetInt32 truncates toward zero); DEC2HEX takes double.
+def _int32_base_arg(number: Any) -> float:
+    # DEC2BIN/DEC2OCT take sal_Int32 (AnalysisAddIn::getDec2Bin/getDec2Oct, analysis.cxx;
+    # ScInterpreter::double_to, interpr4.cxx truncates toward zero); DEC2HEX takes double.
+    f = 0.0 if number is None else float(number)
+    return float(whole_number(f)) if math.isfinite(f) else f
+
+
 @propagate_errors
 def dec2bin(number: Any, places: Any = OMITTED) -> str | float:
-    return dec_to_base(whole_number(number), 2, places)
+    return dec_to_base(_int32_base_arg(number), 2, places)
 
 
 @propagate_errors
 def dec2hex(number: Any, places: Any = OMITTED) -> str | float:
-    return dec_to_base(number, 16, places)
+    return dec_to_base(0.0 if number is None else float(number), 16, places)
 
 
 @propagate_errors
 def dec2oct(number: Any, places: Any = OMITTED) -> str | float:
-    return dec_to_base(whole_number(number), 8, places)
+    return dec_to_base(_int32_base_arg(number), 8, places)
 
 
 @propagate_errors
