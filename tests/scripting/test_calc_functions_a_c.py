@@ -546,3 +546,10 @@ def test_accrint_blank_frequency_is_rejected():
     assert math.isnan(calc.accrint(40000, 40100, 40200, 0.1, 1000, None, 0))
     assert math.isnan(calc.accrint(40000, 40100, 40200, 0.1, 1000, CalcRange([[None]]), 0))
     assert math.isclose(calc.accrintm(40000, 40200, 0.1, 1000, 0), 54.44444444444444, rel_tol=1e-9)
+
+
+def test_averageifs_plain_nan_blank():
+    # Plain NaN (100+ cell blank) is skipped, while coded Err NaN propagates.
+    assert calc.averageifs([float("nan"), 4.0], ["x", "x"], "x") == 4.0
+    err_nan = calc.averageifs([1.0, DIV0_NAN], ["x", "x"], "x")
+    assert isinstance(err_nan, float) and nan_error_code(err_nan) == 532

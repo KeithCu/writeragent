@@ -331,7 +331,7 @@ Microsoft’s `xl("A1:B10")` is a **data bridge** (UI literals rewritten at edit
 
 | | Microsoft `xl()` | WriterAgent `calc.*` |
 |--|------------------|-------------------|
-| **Shape** | One callable: `xl("A1:C10", headers=True)` (package: `%Pn%` + `_xlws.PY` deps) | Module alias with **272** helpers: `calc.sumif(...)`, `calc.xlookup(...)`, … |
+| **Shape** | One callable: `xl("A1:C10", headers=True)` (package: `%Pn%` + `_xlws.PY` deps) | Module alias with **274** helpers: `calc.sumif(...)`, `calc.xlookup(...)`, … |
 | **Purpose** | Data **ingress** (ranges, tables, names, images, Power Query) → usually a pandas DataFrame | Replicate **Calc/Excel formula semantics** inside Python during spreadsheet conversion |
 | **Where it lives** | Script bank + `_xlws.PY` cell stub (not a long inline `=PY("…")` string) | Data arrives via explicit `=PY(...; range)` args as `data`; `calc` auto-imported from [`AUTO_IMPORTS`](../../plugin/framework/constants.py) |
 | **Plumbing** | Required `import excel` + `excel.set_xl_scalar_conversion(...)` / `excel.set_xl_array_conversion(...)` | [`plugin/scripting/venv/calc_functions_*.py`](../../plugin/scripting/venv/) (WriterAgent OXT only; excluded from LibrePy for now) |
@@ -344,7 +344,7 @@ Microsoft’s `xl("A1:B10")` is a **data bridge** (UI literals rewritten at edit
 - **`xl()`** — pull worksheet objects into Python ([Get started with Python in Excel](https://support.microsoft.com/en-us/excel/python/get-started-with-python-in-excel), [PY function](https://support.microsoft.com/en-us/excel/python/py-function)).
 - **`excel` module** — type conversion plumbing only (`convert_to_scalar`, `convert_to_dataframe`, `client_timezone`, `client_locale`); not formula parity ([initialization settings](https://support.microsoft.com/en-us/office/python-in-excel-initialization-settings-ab0868da-cdfd-4f2d-a61e-1a242a97ea39)).
 - **Pre-loaded analysis stack** — `numpy`, `pandas`, `matplotlib`, `statsmodels`, `seaborn` for aggregation, plotting, and stats **after** data is in Python.
-- **User-defined init helpers** — e.g. `QuickStats`, `kpi_summary`, `format_currency` in the editable initialization pane; community patterns, **not** 272 built-in formula emulators.
+- **User-defined init helpers** — e.g. `QuickStats`, `kpi_summary`, `format_currency` in the editable initialization pane; community patterns, **not** 274 built-in formula emulators.
 - **Excel formulas remain Excel formulas** — Microsoft’s product model keeps `=SUMIF` / `=XLOOKUP` in normal cells and uses Python for analysis on table data pulled via `xl()`. They are **not** converting formula cells to Python the way this import pipeline does.
 
 For a SUMIF-like operation in Python in Excel, the intended path is pandas (e.g. `df.loc[df["Region"] == "East", "Sales"].sum()`) or referencing a cell that still holds `=SUMIF(...)`. WriterAgent’s `calc.*` library exists because **spreadsheet import** must emit readable Python that preserves Calc semantics without hand-rolling 200+ functions per workbook — a gap Microsoft does not fill.
@@ -367,7 +367,7 @@ flowchart TB
   end
 ```
 
-**Coverage:** WriterAgent ships **272** helpers in [`HELPER_NAMES`](../../plugin/scripting/venv/calc_functions.py); the translator maps **~157** Calc builtins today (see [§8.12](#812-master-function-inventory-goal)); gaps become TODO cells, inline `np`/`math`, or native Calc (formulas with an omitted argument also stay native). Microsoft has no equivalent library.
+**Coverage:** WriterAgent ships **274** helpers in [`HELPER_NAMES`](../../plugin/scripting/venv/calc_functions.py); the translator maps **~159** Calc builtins today (see [§8.12](#812-master-function-inventory-goal)); gaps become TODO cells, inline `np`/`math`, or native Calc (formulas with an omitted argument also stay native). Microsoft has no equivalent library.
 
 **Packaging:** The `calc.*` stack is **WriterAgent-only** for now ([LibrePy exclusion](../scripting/librepy-split.md)); LibrePy keeps explicit `data` args but not formula-parity helpers until spreadsheet conversion ships in core.
 
@@ -477,7 +477,9 @@ Convention: `data` is the primary injected range; `data[n]` is multi-range varar
 | `COUNTIF` | `result = float(np.sum(mask))` | |
 | `COUNTIFS` | multi mask | P2 |
 | `MAX` | `result = float(np.nanmax(data))` | |
+| `MAXIFS` | multi-criteria max | P2; no match is 0 |
 | `MIN` | `result = float(np.nanmin(data))` | |
+| `MINIFS` | multi-criteria min | P2; no match is 0 |
 | `MEDIAN` | `result = float(np.median(data))` | |
 | `MODE` | `scipy.stats.mode` or pandas | P2 |
 
@@ -607,7 +609,7 @@ Convention: `data` is the primary injected range; `data[n]` is multi-range varar
 
 Curated from [LibreOffice Functions by Category](https://help.libreoffice.org/latest/en-US/text/scalc/01/04060100.html), [Calc Guide 25.2 Ch.9](https://books.libreoffice.org/en/CG252/CG25209-FormulasAndFunctions.html), and [Microsoft–LibreOffice function comparison](https://wiki.documentfoundation.org/Documentation/Calc_Functions) (~508 LO built-ins total). **Status** reflects [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) as of the Tier A/B/C/D port (157 shipped).
 
-**Inventory summary:** **220 / 374** functions in this master list are **Shipped** in [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) (217 emitters including `ROW`/`COLUMN`/`IFS`/`SWITCH` handlers). Fifteen financial names (ODDLYIELD through VDB in the financial table) are **Not started**: the translator used to emit `calc.<name>(...)` for helpers that do not exist, so import reported success and recalc raised `AttributeError`.
+**Inventory summary:** **222 / 376** functions in this master list are **Shipped** in [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) (219 emitters including `ROW`/`COLUMN`/`IFS`/`SWITCH` handlers). Fifteen financial names (ODDLYIELD through VDB in the financial table) are **Not started**: the translator used to emit `calc.<name>(...)` for helpers that do not exist, so import reported success and recalc raised `AttributeError`.
  LibreOffice Calc exposes **~508** built-ins ([Calc Guide 25.2 Ch.9](https://books.libreoffice.org/en/CG252/CG25209-FormulasAndFunctions.html), [Functions by Category](https://help.libreoffice.org/latest/en-US/text/scalc/01/04060100.html)); this curated list (~374) is the **conversion goal set** for business/statistical workbooks—not every locale alias (`*_ADD`, `*_EXCEL2003`) or extension-only symbol.
 
 | Status | Meaning |
@@ -851,7 +853,7 @@ Use `list_functions` (chat tool) against a live Calc session for the authoritati
 | `TREND` | Shipped |
 | `UNIQUE` | Shipped |
 
-### Statistical (83/83 shipped)
+### Statistical (85/85 shipped)
 | Function | Status |
 |----------|--------|
 | `AVEDEV` | Shipped |
@@ -899,9 +901,11 @@ Use `list_functions` (chat tool) against a live Calc session for the authoritati
 | `LOGNORMDIST` | Shipped |
 | `MAX` | Shipped |
 | `MAXA` | Shipped |
+| `MAXIFS` | Shipped |
 | `MEDIAN` | Shipped |
 | `MIN` | Shipped |
 | `MINA` | Shipped |
+| `MINIFS` | Shipped |
 | `MODE` | Shipped |
 | `NEGBINOMDIST` | Shipped |
 | `NORMDIST` | Shipped |

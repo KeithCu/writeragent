@@ -205,6 +205,16 @@ def test_translate_and_exec_new_functions():
     assert locs["result"] == 5.0
 
 
+def test_translate_maxifs_minifs():
+    res_max = translate_formula('=MAXIFS(A1:A4; B1:B4; "B"; C1:C4; ">1")', "D1")
+    assert res_max.ok
+    assert exec_result(res_max, [[10, 25, 5, 40], ["A", "B", "A", "B"], [1, 1, 2, 2]]) == 40.0
+
+    res_min = translate_formula('=MINIFS(A1:A4; B1:B4; "B")', "D1")
+    assert res_min.ok
+    assert exec_result(res_min, [[10, 25, 5, 40], ["A", "B", "A", "B"]]) == 25.0
+
+
 def test_translate_tier_abc_functions():
 
     # Tier A

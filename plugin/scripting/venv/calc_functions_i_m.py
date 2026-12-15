@@ -31,6 +31,8 @@ from .calc_functions_util import (
     clean_paired_arrays,
     collect_a_values,
     collect_nonneg_ints,
+    criteria_pairs,
+    criteria_reduce,
     extract_numeric_array,
     finite_or_nan,
     first_error,
@@ -111,10 +113,12 @@ __all__ = [
     "lognormdist",
     "lookup",
     "maxa",
+    "maxifs",
     "mdeterm",
     "mduration",
     "mid",
     "mina",
+    "minifs",
     "minverse",
     "mirr",
     "mmult",
@@ -773,6 +777,19 @@ def maxa(*args: Any) -> float:
     return _a_extreme(args, np.max)
 
 
+def _extreme_ifs(values: Any, args: tuple[Any, ...], reduce: Callable[[list[float]], float]) -> float | str:
+    # ScMaxIfs_MS / ScMinIfs_MS (interpr1.cxx) return 0.0 when no numeric cell matches.
+    pairs = criteria_pairs(args)
+    if pairs is None:
+        return "#VALUE!"
+    res = criteria_reduce(values, pairs, reduce)
+    return "#VALUE!" if res is None else res
+
+
+def maxifs(max_range: Any, *args: Any) -> float | str:
+    return _extreme_ifs(max_range, args, lambda v: max(v, default=0.0))
+
+
 def _as_matrix(matrix: np.ndarray) -> np.ndarray:
     """2-D array. A scalar is 1×1. A flat list is a row.
 
@@ -806,6 +823,10 @@ def mduration(settlement: Any, maturity: Any, coupon: Any, yld: Any, frequency: 
 @propagate_errors
 def mina(*args: Any) -> float:
     return _a_extreme(args, np.min)
+
+
+def minifs(min_range: Any, *args: Any) -> float | str:
+    return _extreme_ifs(min_range, args, lambda v: min(v, default=0.0))
 
 
 def minverse(matrix: Any) -> Any:
