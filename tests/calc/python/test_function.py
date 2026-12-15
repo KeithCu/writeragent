@@ -691,6 +691,45 @@ def test_execute_python_addin_image_failure_still_processes_later_slots(monkeypa
     assert kept in page.shapes
 
 
+def test_execute_python_addin_plot_load_failure_is_error_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A plot that fails to load is the cell's error text; a load that succeeds is still "Image inserted"."""
+    reset_calc_workbook_states()
+    doc = CalcDocStub(url="file:///plot-loadfail.ods", selection="A1")
+    sheet = doc.getSheets().getByName("Sheet1")
+    sheet.TableLayout = 0
+    page = _DrawPage([])
+    sheet.DrawPage = page
+    cell = sheet.getCellByPosition(0, 0)
+    code = "loadfail"
+    cell.setFormula(f'=PY("{code}")')
+    image = {"__wa_payload__": "image", "format": "png", "data": b"\x89PNG"}
+    monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: True)
+    monkeypatch.setattr(_image_egress, "get_cell_geometry", lambda _sheet, _cell: (SimpleNamespace(X=0, Y=0), SimpleNamespace(Width=3000, Height=1000)))
+    _silence_py_host(monkeypatch)
+    monkeypatch.setattr(_function, "run_code_in_user_venv", lambda *_a, **_k: {"status": "ok", "result": dict(image)})
+
+    failed = _AnchoredShape(_DRAW_GRAPHIC_SERVICE, "", cell)
+
+    def _set_fail(prop, _val):
+        if prop == "GraphicURL":
+            raise RuntimeError("graphic load error")
+
+    failed.setPropertyValue = _set_fail
+    doc._created[_DRAW_GRAPHIC_SERVICE] = failed
+    out = _function.execute_python_addin(_ctx_with_doc(doc), code, doc=doc)
+    # Revert target: _place_new_plot raises ImageEgressError, and function.py returns that as the cell text.
+    assert out.startswith("Error:")
+    assert "could not load image" in out
+    assert out != "Image inserted"
+    assert failed not in page.shapes
+
+    placed = _AnchoredShape(_DRAW_GRAPHIC_SERVICE, "", cell)
+    doc._created[_DRAW_GRAPHIC_SERVICE] = placed
+    out = _function.execute_python_addin(_ctx_with_doc(doc), code, doc=doc)
+    assert out == "Image inserted"
+    assert placed in page.shapes
+
+
 def test_mixed_image_result_drops_values_and_clears_old_spill(monkeypatch: pytest.MonkeyPatch) -> None:
     """A list of an image and a scalar inserts the image, drops 42, and clears the old spill."""
     reset_calc_workbook_states()
