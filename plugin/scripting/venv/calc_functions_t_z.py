@@ -67,6 +67,7 @@ from .coerce import is_blank_value, is_error_token
 __all__ = [
     "fmt",
     "t",
+    "t_inv_2t",
     "tdist",
     "text",
     "textafter",
@@ -101,6 +102,7 @@ __all__ = [
     "yearfrac",
     "yielddisc",
     "yieldmat",
+    "z_test",
     "ztest",
 ]
 
@@ -1206,3 +1208,9 @@ def ztest(data: Any, x: Any, sigma: Any = OMITTED) -> float:
         return float("nan")
 
     return float(st.norm.sf(z))
+
+
+# Excel 2010 names: interpr4.cxx dispatches ocTInv_2T/ocTInv and ocZTest_MS/ocZTest
+# to the same handlers (ScTInv, ScZTest).
+t_inv_2t = tinv
+z_test = ztest
