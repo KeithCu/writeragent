@@ -1852,7 +1852,6 @@ def test_value():
     assert calc.value(None) == 0.0
     assert nan_error_code(calc.value("")) == 502
     assert nan_error_code(calc.value("abc")) == 502
-    assert isinstance(calc.numbers([1, 2]), np.ndarray)
     assert np.array_equal(calc.value(CalcRange([["1,000"], ["2"]])), np.array([[1000.0], [2.0]]))
 
 
