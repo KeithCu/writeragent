@@ -319,6 +319,21 @@ def numbervalue(text: Any, dec_sep: Any = ".", grp_sep: Any = ",") -> float:
 
 
 @propagate_errors
+def oct2bin(number: Any, places: Any = OMITTED) -> str | float:
+    return convert_base(number, 8, 2, places)
+
+
+@propagate_errors
+def oct2dec(number: Any) -> float:
+    return base_to_dec(number, 8)
+
+
+@propagate_errors
+def oct2hex(number: Any, places: Any = OMITTED) -> str | float:
+    return convert_base(number, 8, 16, places)
+
+
+@propagate_errors
 def odd(n: Any) -> float:
     # ScOdd (interpr2.cxx) ceils away from zero, then steps off an even
     # integer. int(trunc(1.5)) is already odd, so odd(1.5) must not return 1.
@@ -1257,18 +1272,3 @@ def roundsig(value: Any, digits: Any) -> float:
     sig = min(approx_floor(d), 17)
     x = 0.0 if value is None else float(value)
     return round_sig(x, sig)
-
-
-@propagate_errors
-def oct2bin(number: Any, places: Any = OMITTED) -> str | float:
-    return convert_base(number, 8, 2, places)
-
-
-@propagate_errors
-def oct2dec(number: Any) -> float:
-    return base_to_dec(number, 8)
-
-
-@propagate_errors
-def oct2hex(number: Any, places: Any = OMITTED) -> str | float:
-    return convert_base(number, 8, 16, places)

@@ -431,6 +431,34 @@ def ddb(cost: Any, salvage: Any, life: Any, period: Any, factor: Any = 2) -> flo
     return max(old - s if new < s else old - new, 0.0)
 
 
+def _dec_base_arg(number: Any, *, int32: bool) -> float:
+    # DEC2BIN/DEC2OCT take sal_Int32 (AnalysisAddIn::getDec2Bin/getDec2Oct, analysis.cxx;
+    # ScInterpreter::double_to, interpr4.cxx truncates toward zero); DEC2HEX takes double.
+    try:
+        f = 0.0 if number is None else float(number)
+    except (ValueError, TypeError):
+        return VALUE_NAN
+    # whole_number(inf) raises OverflowError via approx_floor; passing inf through lets dec_to_base report Err:502.
+    if int32 and math.isfinite(f):
+        return float(whole_number(f))
+    return f
+
+
+@propagate_errors
+def dec2bin(number: Any, places: Any = OMITTED) -> str | float:
+    return dec_to_base(_dec_base_arg(number, int32=True), 2, places)
+
+
+@propagate_errors
+def dec2hex(number: Any, places: Any = OMITTED) -> str | float:
+    return dec_to_base(_dec_base_arg(number, int32=False), 16, places)
+
+
+@propagate_errors
+def dec2oct(number: Any, places: Any = OMITTED) -> str | float:
+    return dec_to_base(_dec_base_arg(number, int32=True), 8, places)
+
+
 @propagate_errors
 def decimal(text: Any, radix: Any) -> float:
     # Every character must be a digit for this radix. Python int() accepts
@@ -1061,6 +1089,21 @@ def harmean(*args: Any) -> float:
     return float(len(arr) / np.sum(1.0 / arr))
 
 
+@propagate_errors
+def hex2bin(number: Any, places: Any = OMITTED) -> str | float:
+    return convert_base(number, 16, 2, places)
+
+
+@propagate_errors
+def hex2dec(number: Any) -> float:
+    return base_to_dec(number, 16)
+
+
+@propagate_errors
+def hex2oct(number: Any, places: Any = OMITTED) -> str | float:
+    return convert_base(number, 16, 8, places)
+
+
 def hlookup(lookup_val: Any, table: Any, row_index: Any, is_sorted: Any = True) -> Any:
     return vlookup(lookup_val, np.atleast_2d(np.asarray(table, dtype=object)).T, row_index, is_sorted)
 
@@ -1145,40 +1188,3 @@ def hstack(*arrays: Any) -> list[list[Any]] | float:
         else:
             padded.append(g)
     return np.hstack(padded).tolist()
-
-
-def _int32_base_arg(number: Any) -> float:
-    # DEC2BIN/DEC2OCT take sal_Int32 (AnalysisAddIn::getDec2Bin/getDec2Oct, analysis.cxx;
-    # ScInterpreter::double_to, interpr4.cxx truncates toward zero); DEC2HEX takes double.
-    f = 0.0 if number is None else float(number)
-    return float(whole_number(f)) if math.isfinite(f) else f
-
-
-@propagate_errors
-def dec2bin(number: Any, places: Any = OMITTED) -> str | float:
-    return dec_to_base(_int32_base_arg(number), 2, places)
-
-
-@propagate_errors
-def dec2hex(number: Any, places: Any = OMITTED) -> str | float:
-    return dec_to_base(0.0 if number is None else float(number), 16, places)
-
-
-@propagate_errors
-def dec2oct(number: Any, places: Any = OMITTED) -> str | float:
-    return dec_to_base(_int32_base_arg(number), 8, places)
-
-
-@propagate_errors
-def hex2bin(number: Any, places: Any = OMITTED) -> str | float:
-    return convert_base(number, 16, 2, places)
-
-
-@propagate_errors
-def hex2dec(number: Any) -> float:
-    return base_to_dec(number, 16)
-
-
-@propagate_errors
-def hex2oct(number: Any, places: Any = OMITTED) -> str | float:
-    return convert_base(number, 16, 8, places)

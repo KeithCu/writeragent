@@ -307,73 +307,6 @@ def parse_time_serial(text: str) -> float | None:
     return None
 
 
-# _BASE_MAX_PLACES == SCA_MAXPLACES (analysis.cxx); format(n, "X") is uppercase like OUString::number(...).toAsciiUpperCase().
-_BASE_FORMATS: dict[int, str] = {2: "b", 8: "o", 16: "X"}
-_BASE_MAX_PLACES = 10
-
-
-def base_to_dec(val: Any, base: int) -> float:
-    """Parse a 10-digit two's-complement base-2/8/16 value to float (ConvertToDec, analysishelper.cxx)."""
-    s = cell_text(val)
-    if len(s) > _BASE_MAX_PLACES:
-        return ILLEGAL_ARGUMENT_NAN
-    if not s:
-        return 0.0
-    digits = "0123456789ABCDEF"[:base]
-    valid = digits + digits.lower()
-    if any(ch not in valid for ch in s):
-        return ILLEGAL_ARGUMENT_NAN
-    n = int(s, base)
-    if len(s) == _BASE_MAX_PLACES and int(s[0], base) >= base // 2:
-        n -= base**_BASE_MAX_PLACES
-    return float(n)
-
-
-def dec_to_base(val: float, base: int, places: Any) -> str | float:
-    """Format a decimal number as 10-digit two's-complement base-2/8/16 text (ConvertFromDec, analysishelper.cxx)."""
-    if not math.isfinite(val):
-        return ILLEGAL_ARGUMENT_NAN
-    n = approx_floor(val)
-    # == SCA_MAX{2,8,16}+1 in analysis.cxx: the range is set by the target base
-    half = (base**_BASE_MAX_PLACES) // 2
-    if n < -half or n >= half:
-        return ILLEGAL_ARGUMENT_NAN
-    use_places = places is not OMITTED and places != ""
-    p = 0
-    if use_places:
-        # A blank cell reaches the add-in as 0.0, not as a missing argument (ScInterpreter::ScExternal,
-        # SC_ADDINARG_VALUE_OR_ARRAY -> GetCellValue, interpr4.cxx), so a blank places is Err:502
-        # like places=0; only an omitted argument (OMITTED) skips padding.
-        try:
-            pf = 0.0 if places is None else float(places)
-        except (ValueError, TypeError):
-            return ILLEGAL_ARGUMENT_NAN
-        if not math.isfinite(pf):
-            return ILLEGAL_ARGUMENT_NAN
-        # ScaAnyConverter::getInt32 (analysishelper.cxx) truncates with static_cast<sal_Int32>, no approx nudge.
-        p = int(pf)
-        if p <= 0 or p > _BASE_MAX_PLACES:
-            return ILLEGAL_ARGUMENT_NAN
-    is_neg = n < 0
-    if is_neg:
-        n = base**_BASE_MAX_PLACES + n
-    out = format(n, _BASE_FORMATS[base])
-    # ConvertFromDec: places is range-checked but unused for negatives; two's complement is always 10 digits.
-    if use_places and not is_neg:
-        if len(out) > p:
-            return ILLEGAL_ARGUMENT_NAN
-        out = out.zfill(p)
-    return out
-
-
-def convert_base(val: Any, from_base: int, to_base: int, places: Any) -> str | float:
-    """Convert between bases 2, 8, and 16 via ConvertToDec + ConvertFromDec (analysishelper.cxx, analysis.cxx)."""
-    dec = base_to_dec(val, from_base)
-    if math.isnan(dec):
-        return dec
-    return dec_to_base(dec, to_base, places)
-
-
 def parse_datetime_serial(s: str) -> float | None:
     """Parse a stripped date, time, or space-separated date+time string to a Calc serial, or None."""
     date_ser = parse_date_serial(s)
@@ -645,6 +578,75 @@ def approx_floor(x: float) -> int:
     if abs(x) >= 2**41 or (x * 2048.0).is_integer():
         return math.floor(x)
     return math.floor(round_sig(x, 15))
+
+
+# _BASE_MAX_PLACES == SCA_MAXPLACES (analysis.cxx); format(n, "X") is uppercase like OUString::number(...).toAsciiUpperCase().
+_BASE_FORMATS: dict[int, str] = {2: "b", 8: "o", 16: "X"}
+_BASE_MAX_PLACES = 10
+
+
+def base_to_dec(val: Any, base: int) -> float:
+    """Parse a 10-digit two's-complement base-2/8/16 value to float (ConvertToDec, analysishelper.cxx)."""
+    s = cell_text(val)
+    if len(s) > _BASE_MAX_PLACES:
+        return ILLEGAL_ARGUMENT_NAN
+    if not s:
+        return 0.0
+    digits = "0123456789ABCDEF"[:base]
+    valid = digits + digits.lower()
+    if any(ch not in valid for ch in s):
+        return ILLEGAL_ARGUMENT_NAN
+    n = int(s, base)
+    if len(s) == _BASE_MAX_PLACES and int(s[0], base) >= base // 2:
+        n -= base**_BASE_MAX_PLACES
+    return float(n)
+
+
+def dec_to_base(val: float, base: int, places: Any) -> str | float:
+    """Format a decimal number as 10-digit two's-complement base-2/8/16 text (ConvertFromDec, analysishelper.cxx)."""
+    if math.isnan(val):
+        return val
+    if not math.isfinite(val):
+        return ILLEGAL_ARGUMENT_NAN
+    n = approx_floor(val)
+    # == SCA_MAX{2,8,16}+1 in analysis.cxx: the range is set by the target base
+    half = (base**_BASE_MAX_PLACES) // 2
+    if n < -half or n >= half:
+        return ILLEGAL_ARGUMENT_NAN
+    use_places = places is not OMITTED and places != ""
+    p = 0
+    if use_places:
+        # A blank cell reaches the add-in as 0.0 (Err:502 like places=0; ScInterpreter::ScExternal
+        # GetCellValue, interpr4.cxx), while OMITTED or "" is "not given" (ScaAnyConverter::getDouble,
+        # analysishelper.cxx: an empty string sets bContainsVal=false); both skip padding.
+        try:
+            pf = 0.0 if places is None else float(places)
+        except (ValueError, TypeError):
+            return ILLEGAL_ARGUMENT_NAN
+        if not math.isfinite(pf):
+            return ILLEGAL_ARGUMENT_NAN
+        # ScaAnyConverter::getInt32 (analysishelper.cxx) truncates with static_cast<sal_Int32>, no approx nudge.
+        p = int(pf)
+        if p <= 0 or p > _BASE_MAX_PLACES:
+            return ILLEGAL_ARGUMENT_NAN
+    is_neg = n < 0
+    if is_neg:
+        n = base**_BASE_MAX_PLACES + n
+    out = format(n, _BASE_FORMATS[base])
+    # ConvertFromDec: places is range-checked but unused for negatives; two's complement is always 10 digits.
+    if use_places and not is_neg:
+        if len(out) > p:
+            return ILLEGAL_ARGUMENT_NAN
+        out = out.zfill(p)
+    return out
+
+
+def convert_base(val: Any, from_base: int, to_base: int, places: Any) -> str | float:
+    """Convert between bases 2, 8, and 16 via ConvertToDec + ConvertFromDec (analysishelper.cxx, analysis.cxx)."""
+    dec = base_to_dec(val, from_base)
+    if math.isnan(dec):
+        return dec
+    return dec_to_base(dec, to_base, places)
 
 
 def _approx_equal(a: float, b: float) -> bool:
