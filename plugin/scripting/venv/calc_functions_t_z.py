@@ -436,7 +436,7 @@ def trend(*args: Any) -> Any:
 
 
 @propagate_errors
-def trim(text: Any) -> str | float:
+def trim(text: Any) -> str:
     # ScInterpreter::ScTrim (interpr1.cxx): strips leading/trailing ASCII spaces and collapses internal space runs; tabs and other whitespace stay intact.
     return re.sub(r" {2,}", " ", cell_text(text).strip(" "))
 

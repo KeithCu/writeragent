@@ -277,7 +277,7 @@ def npv(rate: Any, *args: Any) -> float | str:
 
 
 @propagate_errors
-def numbers(*args: Any) -> np.ndarray | float | str:
+def numbers(*args: Any) -> np.ndarray:
     """Flat 1-D float array of numeric and boolean cells in ``args``, dropping blanks, text, and plain NaNs.
 
     A blank in a numeric range of 100 or more cells arrives as NaN (see ``first_coded_error`` and
