@@ -1453,10 +1453,11 @@ class EndpointCombinedListener(BaseListener, XItemListener, XTextListener):
 
         main.post(apply_ui)
 
-    def _schedule_debounced_models_fetch(self) -> None:
+    def _schedule_debounced_models_fetch(self) -> bool:
+        """Return True when the endpoint's catalog was warm (painted now or already painted)."""
         if self._key_read_pending():
             self._cancel_pending()
-            return
+            return False
         resolved = endpoint_from_selector_text(self._ctrl.getText())
         # Once per process for this endpoint+key. A warm memo fills the combos
         # and must not start a timer or a worker. The same pair already painted
@@ -1465,10 +1466,9 @@ class EndpointCombinedListener(BaseListener, XItemListener, XTextListener):
         key = self._api_key_override()
         if resolved and settings_catalog_is_warm(resolved, api_key_override=key):
             self._cancel_pending()
-            if (resolved, self._key_slot(key)) == self._applied_catalog:
-                return
-            self._apply_warm_catalog(resolved, key)
-            return
+            if (resolved, self._key_slot(key)) != self._applied_catalog:
+                self._apply_warm_catalog(resolved, key)
+            return True
         gen = self._cancel_pending()
 
         def _fetch() -> None:
@@ -1481,6 +1481,7 @@ class EndpointCombinedListener(BaseListener, XItemListener, XTextListener):
         self._timer = threading.Timer(1.0, lambda: main.post(_fetch))
         self._timer.daemon = True
         self._timer.start()
+        return False
 
     def force_catalog_refresh(self) -> None:
         """Clear this endpoint+key memo and refetch off the UI thread."""
@@ -1501,8 +1502,8 @@ class EndpointCombinedListener(BaseListener, XItemListener, XTextListener):
         # endpoint's key to the newly typed URL. A warm catalog is not refetched.
         del rEvent
         self._sync_api_key()
-        self._schedule_debounced_models_fetch()
-        self._paint_stored_dropdowns_for_typed_endpoint()
+        if not self._schedule_debounced_models_fetch():
+            self._paint_stored_dropdowns_for_typed_endpoint()
 
     @staticmethod
     def _has_stored_endpoint_state(target: str) -> bool:
@@ -1520,11 +1521,13 @@ class EndpointCombinedListener(BaseListener, XItemListener, XTextListener):
         )
 
     def _paint_stored_dropdowns_for_typed_endpoint(self) -> None:
-        """Show the typed endpoint's stored model values before a cold catalog fetch returns.
+        """Show the typed endpoint's stored model values while not warm.
 
-        The debounced catalog fetch lands about 1 s or more later; without this the
-        combos show the previous endpoint until then. Paints only when the text
-        resolves to a known endpoint other than the one painted.
+        Called only when `_schedule_debounced_models_fetch` returned False (the
+        endpoint is cold or its key read is still pending). The debounced fetch
+        lands about 1 s or more later; without this the combos show the previous
+        endpoint until then. Paints only when the text resolves to a known
+        endpoint other than the one painted.
         """
         resolved = endpoint_from_selector_text(self._ctrl.getText())
         if not resolved:
@@ -1537,9 +1540,6 @@ class EndpointCombinedListener(BaseListener, XItemListener, XTextListener):
         # and they have nothing stored to show anyway.
         if not self._has_stored_endpoint_state(target):
             return
-        key = self._api_key_override()
-        if settings_catalog_is_warm(resolved, api_key_override=key):
-            return  # _schedule_debounced_models_fetch already painted this warm endpoint
         # The combos now show resolved, so the last applied warm catalog no longer matches the
         # screen; without this, _schedule_debounced_models_fetch skips typing back to that
         # endpoint as already painted.

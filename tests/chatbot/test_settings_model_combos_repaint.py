@@ -638,7 +638,7 @@ def test_typed_endpoint_paints_while_keystore_read_is_pending(tmp_path):
         with (
             patch("plugin.chatbot.dialog_views.get_optional", side_effect=lambda d, n: ctrls.get(n)),
             patch("plugin.chatbot.dialog_views.cached_image_models", return_value=[]),
-            patch("plugin.chatbot.dialog_views.settings_catalog_is_warm", return_value=False),
+            patch("plugin.framework.keystore.get_secret", side_effect=AssertionError("keystore read on the UI thread")),
             patch("plugin.chatbot.dialog_views.read_secret_in_background") as mock_read,
             patch("plugin.chatbot.dialog_views.threading.Timer", return_value=MagicMock()),
         ):
