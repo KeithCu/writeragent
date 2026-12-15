@@ -662,7 +662,7 @@ def test_translate_group_e_emit_only(formula, expected_substr):
 def test_translate_multiple_arguments_aggregates():
     res = translate_formula("=AVERAGE(A1:A3; B1:B3)", "A1")
     assert res.ok
-    assert "np.concatenate" in res.code
+    assert exec_result(res, [[10.0, None, 30.0], [20.0, "x", 40.0]]) == 25.0
 
     res = translate_formula("=PRODUCT(A1; B1)", "A1")
     assert res.ok
@@ -719,7 +719,7 @@ def test_translate_emitter_precedence():
     # 1/QUOTIENT(A1, 2)
     res = translate_formula("=1/QUOTIENT(A1, 2)", "A1")
     assert res.ok
-    assert res.code == "(1 / (data // 2))"
+    assert res.code == "(1 / calc.quotient(data, 2))"
     locs = {"data": 10.0, "np": np, "calc": calc}
     exec(f"result = {res.code}", locs)
     assert locs["result"] == 0.2
@@ -1096,3 +1096,27 @@ def test_translate_omitted_args_and_lookup_helpers():
     assert _eval("=HLOOKUP(2.5;A1:C2;2)", CalcRange([[1, 2, 3], [10, 20, 30]])) == 20
     assert _eval('=IFNA(INDEX(A1:A2;9);"x")', CalcRange([[1], [2]])) == "#REF!"
     assert _eval('=IFNA(INDEX(A1:A2;MATCH(99;A1:A2;0));"x")', CalcRange([[1], [2]])) == "x"
+
+
+def test_translate_section5_inline_emitter_fixes():
+    from plugin.scripting.venv.calc_functions_util import nan_error_code
+
+    assert exec_result(translate_formula("=QUOTIENT(-7;2)", "A1"), []) == -3.0
+    assert exec_result(translate_formula('=RIGHT("abc";0)', "A1"), []) == ""
+    assert exec_result(translate_formula("=COVAR(A1:A4;B1:B4)", "C1"), [[1, 2, 3, 4], [2, 4, 5, 9]]) == pytest.approx(2.75)
+    assert exec_result(translate_formula('=TRIM("a   b")', "A1"), []) == "a b"
+    assert nan_error_code(exec_result(translate_formula('=FIND("z";"abc")', "A1"), [])) == 519
+    assert exec_result(translate_formula('=FIND("a";"aba";2)', "A1"), []) == 3.0
+    assert exec_result(translate_formula('=SEARCH("a*c";"abbc")', "A1"), []) == 1.0
+    assert exec_result(translate_formula('=SUBSTITUTE("a-a-a";"-";"+";2)', "A1"), []) == "a-a+a"
+    assert exec_result(translate_formula("=GCD(12.5;5)", "A1"), []) == 1.0
+    assert exec_result(translate_formula("=LCM(12.5;5)", "A1"), []) == 60.0
+    assert exec_result(translate_formula('=VALUE("1,234")', "A1"), []) == 1234.0
+
+    mixed = [10.0, None, 30.0, "hi"]
+    assert exec_result(translate_formula("=MEDIAN(A1:A4)", "B1"), mixed) == 20.0
+    assert exec_result(translate_formula("=AVERAGE(A1:A4)", "B1"), mixed) == 20.0
+    assert exec_result(translate_formula("=STDEV(A1:A4)", "B1"), mixed) == pytest.approx(math.sqrt(200.0))
+    assert exec_result(translate_formula("=STDEVP(A1:A4)", "B1"), mixed) == pytest.approx(10.0)
+    assert exec_result(translate_formula("=VAR(A1:A4)", "B1"), mixed) == pytest.approx(200.0)
+    assert exec_result(translate_formula("=VARP(A1:A4)", "B1"), mixed) == pytest.approx(100.0)

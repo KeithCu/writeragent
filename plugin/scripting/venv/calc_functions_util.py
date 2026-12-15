@@ -220,6 +220,54 @@ def date_to_serial(d: dt.date) -> float:
     return float(d.toordinal() - _SERIAL_OFFSET)
 
 
+def parse_date_serial(text: str) -> float | None:
+    """Parse common date strings to a Calc date serial, or None when unrecognized."""
+    s = text.strip().strip('"')
+    for date_fmt in ("%Y-%m-%d", "%m/%d/%Y", "%d/%m/%Y", "%Y/%m/%d", "%d-%b-%Y"):
+        try:
+            return date_to_serial(dt.datetime.strptime(s, date_fmt))
+        except ValueError:
+            continue
+    return None
+
+
+def parse_time_serial(text: str) -> float | None:
+    """Parse common time strings to a Calc fractional-day serial, or None when unrecognized."""
+    s = text.strip().strip('"')
+    for time_fmt in ("%H:%M:%S", "%H:%M", "%I:%M:%S %p", "%I:%M %p"):
+        try:
+            parsed = dt.datetime.strptime(s, time_fmt).time()
+            return float((parsed.hour * 3600 + parsed.minute * 60 + parsed.second) / 86400.0)
+        except ValueError:
+            continue
+    return None
+
+
+def collect_nonneg_ints(*args: Any) -> list[int] | None:
+    """Floored non-negative ints for GCD/LCM (ScGCD/ScLCM, interpr5.cxx), or None if any is negative.
+
+    Scalar strings raise ValueError (Calc GetDouble -> #VALUE!); blanks and text inside a range are skipped.
+    """
+    out: list[int] = []
+    for arg in args:
+        arr = np.asarray(arg, dtype=object)
+        if arr.ndim == 0:
+            v = cell_value(arg)
+            if v is None:
+                continue
+            floored = approx_floor(float(v))
+            if floored < 0:
+                return None
+            out.append(floored)
+            continue
+        for x in extract_numeric_array(arg, ignore_bool=False, propagate_nan=False):
+            floored = approx_floor(float(x))
+            if floored < 0:
+                return None
+            out.append(floored)
+    return out
+
+
 def days360_dates(sd: dt.date, ed: dt.date, european: bool = False) -> float:
     """Days between two dates using 30/360 rules (NASD US or European)."""
     d1, m1, y1 = sd.day, sd.month, sd.year
@@ -759,8 +807,8 @@ def npf_annuity(kind: str, a: Any, b: Any, c: Any, d: Any, type_val: Any) -> flo
     return npf_result(kind, a_f, b_f, c_f, d_f, t)
 
 
-def wildcard_fullmatch(pattern: str, text: str) -> bool:
-    """Excel-style *, ? and ~ wildcard match against the whole text (case-insensitive)."""
+def wildcard_to_regex(pattern: str) -> str:
+    """Translate an Excel/Calc wildcard pattern (*, ?, ~ escape) to a regex pattern string."""
     # pattern is re.escape'd; re.error cannot occur
     out: list[str] = []
     i = 0
@@ -779,8 +827,12 @@ def wildcard_fullmatch(pattern: str, text: str) -> bool:
         else:
             out.append(re.escape(c))
             i += 1
-    regex_pat = "".join(out)
-    return re.fullmatch(regex_pat, text, flags=re.IGNORECASE) is not None
+    return "".join(out)
+
+
+def wildcard_fullmatch(pattern: str, text: str) -> bool:
+    """Excel-style *, ? and ~ wildcard match against the whole text (case-insensitive)."""
+    return re.fullmatch(wildcard_to_regex(pattern), text, flags=re.IGNORECASE) is not None
 
 
 _NUMERIC_TYPES = (int, float, np.integer, np.floating, np.bool_)  # bool is an int
