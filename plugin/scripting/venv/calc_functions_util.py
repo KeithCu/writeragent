@@ -20,11 +20,13 @@ How a helper reports a sheet error. Each function uses one of these, and its tes
    or #N/A (e.g. days360 and euroconvert text flags); the comment at that return says which.
    NA_NAN shows #N/A (na, xmatch miss, textsplit padding, textafter/textbefore miss or empty text, prob size
    mismatch), NESTED_ARRAY_NAN shows Err:533 (filter with no match and no if_empty),
-   VALUE_NAN shows #VALUE! (textafter/textbefore bad flag or instance, encodeurl and numbervalue empty text),
+   VALUE_NAN shows #VALUE! (textafter/textbefore bad flag or instance, encodeurl and numbervalue empty text,
+   find and search misses),
    DIV0_NAN shows #DIV/0! (gammadist density at 0 with alpha < 1, averageif/averageifs no match), ILLEGAL_PARAMETER_NAN
    shows Err:504 (xmatch bad mode), and ILLEGAL_ARGUMENT_NAN shows Err:502 (the domain checks
    of negbinomdist, hypgeomdist, combina, fact, the bit functions, decimal radix, db, ddb,
-   cumipmt/cumprinc, ttest, tdist, tinv, fdist, finv, percentrank significance, trimmean percent).
+   cumipmt/cumprinc, ttest, tdist, tinv, fdist, finv, percentrank significance, trimmean percent,
+   quotient, right, search, substitute, gcd, lcm, and value).
 3. Return an error token string ("#VALUE!", "#N/A", "#NUM!", "#DIV/0!", "Err:502", "Err:504",
    or a propagated Err:<n> token). The add-in shows that error. Used where the cell must show
    a token other than #NUM! and the helper catches its own parse errors (lookup, text, array
@@ -209,8 +211,8 @@ def whole_number(val: Any) -> int:
 
 
 def map_scalar_args(fn: Callable[..., float], *args: Any) -> float | np.ndarray:
-    """Apply a scalar function elementwise when any argument is a multi-cell range or array."""
-    arrays = [np.asarray(cell_value(a), dtype=object) for a in args]
+    """Apply a scalar ``fn`` (returning ``float``) elementwise when any arg is a multi-cell range or array."""
+    arrays = [np.asarray(a, dtype=object) for a in args]
     if all(a.ndim == 0 for a in arrays):
         return fn(*args)
     broadcasted = np.broadcast_arrays(*arrays)
@@ -308,14 +310,20 @@ def parse_datetime_serial(s: str) -> float | None:
 
 
 # Whole-string decimal that rtl_math_stringToDouble accepts. Python float()
-# also accepts "inf", "nan", and "1_000", which ScNumberValue/ScValue reject.
+# also accepts "inf", "nan", and "1_000", which ScNumberValue rejects.
 _NUMBER_TEXT = re.compile(r"^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$")
 
 
-def parse_number_text(s: str, dec: str = ".", grp: str = ",") -> float | None:
+def parse_number_text(
+    s: str,
+    dec: str = ".",
+    grp: str = ",",
+    *,
+    strict_groups: bool = False,
+) -> float | None:
     """Parse a number string with decimal/group separators and trailing '%', or None if invalid."""
-    if len(dec) != 1 or not s:
-        return None
+    # When the group separator equals the decimal separator, do not strip it.
+    # numbervalue("1,5", ",") is 1.5, not 15.
     if grp != dec:
         # A decimal mark inside the group separator is IllegalArgument.
         if dec in grp:
@@ -324,24 +332,25 @@ def parse_number_text(s: str, dec: str = ".", grp: str = ",") -> float | None:
         # them from the fraction would turn "1.2,3" into 1.23.
         split_at = s.find(dec)
         head, tail = (s, "") if split_at < 0 else (s[:split_at], s[split_at:])
+        if strict_groups and grp and grp in head:
+            if not re.fullmatch(rf"[+-]?\d{{1,3}}(?:{re.escape(grp)}\d{{3}})+", head):
+                return None
         for ch in grp:
             head = head.replace(ch, "")
         s = head + tail
     if dec != ".":
         s = s.replace(dec, ".", 1)
-    # Spaces, tabs, and line breaks are removed, then each trailing '%'
-    # divides by 100. float("5%") and float("1 000") must not be NaN.
-    s = "".join(ch for ch in s if ch not in " \t\r\n")
+    if not strict_groups:
+        # Spaces, tabs, and line breaks are removed, then each trailing '%'
+        # divides by 100. float("5%") and float("1 000") must not be NaN.
+        s = "".join(ch for ch in s if ch not in " \t\r\n")
     percent = 0
     while s.endswith("%"):
-        s = s[:-1]
+        s = s[:-1].rstrip() if strict_groups else s[:-1]
         percent += 1
     if _NUMBER_TEXT.fullmatch(s) is None:
         return None
-    try:
-        return finite_or_nan(float(s) * (10.0 ** (-2 * percent)))
-    except OverflowError:
-        return float("nan")
+    return finite_or_nan(float(s) * (10.0 ** (-2 * percent)))
 
 
 def collect_nonneg_ints(*args: Any) -> list[int] | None:
@@ -349,23 +358,20 @@ def collect_nonneg_ints(*args: Any) -> list[int] | None:
 
     Scalar strings raise ValueError (Calc GetDouble -> #VALUE!); blanks and text inside a range are skipped.
     """
-    out: list[int] = []
+    nums: list[float] = []
     for arg in args:
         arr = np.asarray(arg, dtype=object)
         if arr.ndim == 0:
-            v = cell_value(arg)
-            if v is None:
-                continue
-            floored = approx_floor(float(v))
-            if floored < 0:
-                return None
-            out.append(floored)
-            continue
-        for x in extract_numeric_array(arg, ignore_bool=False, propagate_nan=False):
-            floored = approx_floor(float(x))
-            if floored < 0:
-                return None
-            out.append(floored)
+            if arg is not None:
+                nums.append(float(arg))
+        else:
+            nums.extend(extract_numeric_array(arg, ignore_bool=False, propagate_nan=False).tolist())
+    out: list[int] = []
+    for x in nums:
+        floored = approx_floor(x)
+        if floored < 0:
+            return None
+        out.append(floored)
     return out
 
 
@@ -933,7 +939,7 @@ def wildcard_to_regex(pattern: str) -> str:
 
 def wildcard_fullmatch(pattern: str, text: str) -> bool:
     """Excel-style *, ? and ~ wildcard match against the whole text (case-insensitive)."""
-    return re.fullmatch(wildcard_to_regex(pattern), text, flags=re.IGNORECASE) is not None
+    return re.fullmatch(wildcard_to_regex(pattern), text, flags=re.IGNORECASE | re.DOTALL) is not None
 
 
 _NUMERIC_TYPES = (int, float, np.integer, np.floating, np.bool_)  # bool is an int

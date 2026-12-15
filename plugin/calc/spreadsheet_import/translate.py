@@ -327,7 +327,7 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "UPPER": _exact("UPPER", 1, "calc.py_str({0}).upper()"),
     "PROPER": _exact("PROPER", 1, "calc.py_str({0}).title()"),
     "TRIM": _calc("trim", 1, 1),
-    "SUBSTITUTE": _calc("substitute", 2, 4),
+    "SUBSTITUTE": _calc("substitute", 3, 4),
     "REPLACE": _arity("REPLACE", 4, 4, lambda a: f"(calc.py_str({a[0]})[:max(0, np.int64({a[1]})-1)] + calc.py_str({a[3]}) + calc.py_str({a[0]})[max(0, np.int64({a[1]})-1) + np.int64({a[2]}):])"),
     "FIND": _calc("find", 2, 3),
     "SEARCH": _calc("search", 2, 3),
