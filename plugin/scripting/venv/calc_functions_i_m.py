@@ -605,14 +605,15 @@ def lcm(*args: Any) -> float:
     # ScInterpreter::ScLCM (interpr5.cxx): floors each input, rejects negatives with Err:502,
     # returns 0 if any input (including a scalar blank) is 0, and returns 1 when no values are
     # collected (math.lcm() == 1).
+    # Known gap: Calc computes fx * fy / gcd in doubles, so LCM(1e200;1e200) is #NUM! in Calc
+    # and 1e200 here.
     vals = collect_nonneg_ints(*args)
     if vals is None:
         return ILLEGAL_ARGUMENT_NAN
     try:
         return float(math.lcm(*vals))
     except OverflowError:
-        # Calc computes fx * fy / gcd in doubles, so the product can overflow while the exact LCM
-        # is finite (e.g. LCM(1e200;1e200) is #NUM! in Calc and 1e200 here); inf shows #NUM!.
+        # An exact LCM beyond the double range becomes inf in Calc; plain NaN shows #NUM!.
         return float("nan")
 
 
