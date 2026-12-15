@@ -363,7 +363,8 @@ class WriterAgentConfig:
     is_openrouter: bool = False
     # Lets the model return several tool calls in one reply. Sent as parallel_tool_calls on Chat
     # Completions and Responses; false also sends tool_choice.disable_parallel_tool_use on Anthropic.
-    # The chat tool loop runs a reply's calls one at a time, in order.
+    # The chat tool loop runs a reply's calls one at a time, in order, except that consecutive web
+    # research delegations run together up to chatbot.deep_research_concurrency.
     parallel_tool_calls: bool = True
     # Merged into POST …/chat/completions JSON when OpenRouter is active.
     openrouter_chat_extra: Dict[str, Any] = dataclasses.field(default_factory=dict)
