@@ -142,6 +142,11 @@ def test_string_position_out_of_range_returns_minus_one():
     assert string_position(3.9) == 3
 
 
+def test_cell_text_rejects_multicell_range():
+    with pytest.raises(TypeError):
+        cell_text(CalcRange([["a"], ["b"]]))
+
+
 def test_extract_numeric_array():
     data = [1.0, "text", True, False, 2.5, None, float("nan"), 3.0]
 
