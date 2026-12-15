@@ -1025,14 +1025,12 @@ def gauss(x: Any) -> float:
 
 @propagate_errors
 def gcd(*args: Any) -> float:
-    # ScInterpreter::ScGCD (interpr5.cxx): floors each input, rejects negatives with Err:502, skips blanks/text in ranges.
+    # ScInterpreter::ScGCD (interpr5.cxx): floors each input, rejects negatives with Err:502,
+    # skips blanks/text in ranges, and returns 0 when no values are collected (math.gcd() == 0).
     vals = collect_nonneg_ints(*args)
     if vals is None:
         return ILLEGAL_ARGUMENT_NAN
-    acc = 0
-    for v in vals:
-        acc = math.gcd(acc, v)
-    return float(acc)
+    return float(math.gcd(*vals))
 
 
 @propagate_errors

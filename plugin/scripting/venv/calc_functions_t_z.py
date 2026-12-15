@@ -628,6 +628,7 @@ def _value_scalar(text: Any) -> float:
     if not s:
         return ILLEGAL_ARGUMENT_NAN
 
+    # Accept both "-$5" and "$-5" as en-US currency formats allow.
     sign = ""
     body = s
     if body[0] in "+-":
@@ -637,7 +638,7 @@ def _value_scalar(text: Any) -> float:
     if not sign and body and body[0] in "+-":
         sign, body = body[0], body[1:].lstrip()
 
-    parsed = parse_number_text(sign + body)
+    parsed = parse_number_text(sign + body, strict_groups=True)
     if parsed is not None:
         return parsed
 
@@ -650,7 +651,8 @@ def value(text: Any) -> float | np.ndarray:
     # ScInterpreter::ScValue (interpr1.cxx): empty cell is 0, numbers/booleans pass through,
     # and strings parse grouped numbers, currency/percent, dates, and times (Err:502 on failure).
     # ScValue parses with the default-locale formatter; the venv has no document locale,
-    # so en-US separators and these currency symbols are assumed.
+    # so en-US separators and these currency symbols are assumed; day-first date forms are
+    # accepted on purpose because parse_date_serial is shared with DATEVALUE.
     return map_scalar_args(_value_scalar, text)
 
 

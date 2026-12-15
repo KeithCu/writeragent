@@ -19,6 +19,7 @@ from plugin.scripting.calc_range import CalcRange
 
 from plugin.calc.spreadsheet_import.preprocess import normalize_lo_formula_for_parse
 from plugin.calc.spreadsheet_import.translate import FUNCTION_EMITTERS, TranslationError, translate_formula
+from plugin.scripting.venv.calc_functions_util import nan_error_code
 import pytest
 
 
@@ -1098,9 +1099,7 @@ def test_translate_omitted_args_and_lookup_helpers():
     assert _eval('=IFNA(INDEX(A1:A2;MATCH(99;A1:A2;0));"x")', CalcRange([[1], [2]])) == "x"
 
 
-def test_translate_section5_inline_emitter_fixes():
-    from plugin.scripting.venv.calc_functions_util import nan_error_code
-
+def test_translate_emitters_match_calc_edge_cells():
     assert exec_result(translate_formula("=QUOTIENT(-7;2)", "A1"), []) == -3.0
     assert exec_result(translate_formula('=RIGHT("abc";0)', "A1"), []) == ""
     assert exec_result(translate_formula("=COVAR(A1:A4;B1:B4)", "C1"), [[1, 2, 3, 4], [2, 4, 5, 9]]) == pytest.approx(2.75)
@@ -1123,6 +1122,7 @@ def test_translate_section5_inline_emitter_fixes():
     assert exec_result(translate_formula("=SUMPRODUCT(VALUE(A1:A3))", "B1"), ["1", "2", "3"]) == 6.0
     assert exec_result(translate_formula("=SUMPRODUCT(QUOTIENT(A1:A3;2))", "B1"), [5.0, 7.0, None]) == 5.0
     assert exec_result(translate_formula("=AVERAGE(TRUE;3)", "A1"), []) == 2.0
+    assert exec_result(translate_formula('=ISNUMBER(SEARCH("x";A1))', "B1"), ["abc"]) is False
 
 
 def test_translate_maxifs_minifs():
@@ -1133,6 +1133,8 @@ def test_translate_maxifs_minifs():
     res_min = translate_formula('=MINIFS(A1:A4; B1:B4; "B")', "D1")
     assert res_min.ok
     assert exec_result(res_min, [[10, 25, 5, 40], ["A", "B", "A", "B"]]) == 25.0
+
+
 def test_translate_excel2010_dotted_aliases():
     assert exec_result(translate_formula("=ERF.PRECISE(1)", "A1"), []) == pytest.approx(math.erf(1.0))
     assert exec_result(translate_formula("=NORM.INV(0.5; 10; 2)", "A1"), []) == pytest.approx(10.0)
