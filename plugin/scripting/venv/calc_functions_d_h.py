@@ -21,11 +21,12 @@ from .calc_functions_t_z import vlookup
 from .calc_functions_util import (
     DIV0_NAN,
     ILLEGAL_ARGUMENT_NAN,
-    NA_NAN,
+    MAX_GENERATED_CELLS,
     NESTED_ARRAY_NAN,
+    OMITTED,
     VALUE_NAN,
     approx_floor,
-    as_2d_object,
+    as_2d,
     as_nonzero,
     cell_text,
     cell_value,
@@ -39,19 +40,22 @@ from .calc_functions_util import (
     first_coded_error,
     first_error,
     format_quantized,
+    is_blank_input,
     is_calc_error,
-    is_criteria_blank,
     match_criteria,
     npf_annuity,
+    pad_value,
+    params_error,
     parse_date_serial,
     propagate_errors,
     py_str,
     regression_result,
     round_half_up,
     round_sig,
-    scalar_args_error,
     scipy_stats,
     serial_to_date,
+    shaped_grid,
+    stack_grids,
     trend_fit,
     whole_number,
     yearfrac,
@@ -286,7 +290,7 @@ def _eval_d_criteria(db: Any, field: Any, criteria: Any) -> list[Any] | None:
         if not any(
             all(
                 # lcl_createExcelQuery (doubleref.cxx): an error criterion cell has no text, so it restricts nothing.
-                is_criteria_blank(c) or is_calc_error(c) or match_criteria(row[crit_cols[j]], criterion_text(c))
+                is_blank_input(c) or is_calc_error(c) or match_criteria(row[crit_cols[j]], criterion_text(c))
                 for j, c in enumerate(crit_row)
             )
             for crit_row in crit_arr[1:]
@@ -846,6 +850,7 @@ def filter(range_arr: Any, criteria: Any, if_empty: Any = NESTED_ARRAY_NAN) -> A
 def find(find_text: Any, within_text: Any, start_num: Any = 1) -> float:
     # ScInterpreter::ScFind (interpr1.cxx): case-sensitive 1-based search;
     # start_num outside 1..len(within), empty find_text (OUString::indexOf returns -1), or miss is #VALUE!.
+    # ScFind uses GetDouble() and an int cast rather than GetStringPositionArgument, so a negative start is #VALUE!, not Err:502.
     start = whole_number(start_num)
     s = cell_text(within_text)
     needle = cell_text(find_text)
@@ -1015,14 +1020,12 @@ def gauss(x: Any) -> float:
 
 @propagate_errors
 def gcd(*args: Any) -> float:
-    # ScInterpreter::ScGCD (interpr5.cxx): floors each input, rejects negatives with Err:502, skips blanks/text in ranges.
+    # ScInterpreter::ScGCD (interpr5.cxx): floors each input, rejects negatives with Err:502,
+    # skips blanks/text in ranges, and returns 0 when no values are collected (math.gcd() == 0).
     vals = collect_nonneg_ints(*args)
     if vals is None:
         return ILLEGAL_ARGUMENT_NAN
-    acc = 0
-    for v in vals:
-        acc = math.gcd(acc, v)
-    return float(acc)
+    return float(math.gcd(*vals))
 
 
 @propagate_errors
@@ -1054,7 +1057,7 @@ def harmean(*args: Any) -> float:
 
 
 def hlookup(lookup_val: Any, table: Any, row_index: Any, is_sorted: Any = True) -> Any:
-    return vlookup(lookup_val, np.atleast_2d(np.asarray(table, dtype=object)).T, row_index, is_sorted)
+    return vlookup(lookup_val, as_2d(table).T, row_index, is_sorted)
 
 
 @propagate_errors
@@ -1094,46 +1097,40 @@ gammaln_precise = gammaln
 
 def drop(array: Any, rows: Any = 0, cols: Any = 0) -> list[list[Any]] | float | str:
     # ScTakeOrDrop (interpr1.cxx): drops leading (>0) or trailing (<0) rows/cols; abs(n) >= size leaves that axis unchanged.
-    err = scalar_args_error(rows, cols)
+    err = params_error(rows, cols)
     if err is not None:
         return err
-    grid = as_2d_object(array)
+    grid = shaped_grid(array)
+    if not isinstance(grid, np.ndarray):
+        return grid
     n_rows, n_cols = grid.shape
-    r = 0 if rows is None else whole_number(rows)
-    c = 0 if cols is None else whole_number(cols)
+    r = whole_number(rows)
+    c = whole_number(cols)
     row_slice = slice(None) if abs(r) >= n_rows else (slice(r, None) if r >= 0 else slice(None, n_rows + r))
     col_slice = slice(None) if abs(c) >= n_cols else (slice(c, None) if c >= 0 else slice(None, n_cols + c))
     return grid[row_slice, col_slice].tolist()
 
 
-def expand(array: Any, rows: Any = None, cols: Any = None, pad_with: Any = NA_NAN) -> list[list[Any]] | float | str:
+def expand(array: Any, rows: Any = OMITTED, cols: Any = OMITTED, pad_with: Any = OMITTED) -> list[list[Any]] | float | str:
     # ScExpand (interpr1.cxx): pads array to (rows, cols) with pad_with (default #N/A); target < 1 or shrinking is Err:502.
-    err = scalar_args_error(rows, cols)
+    err = params_error(rows, cols, pad_with)
     if err is not None:
         return err
-    grid = as_2d_object(array)
+    grid = shaped_grid(array)
+    if not isinstance(grid, np.ndarray):
+        return grid
     n_rows, n_cols = grid.shape
-    target_r = n_rows if rows is None else whole_number(rows)
-    target_c = n_cols if cols is None else whole_number(cols)
+    target_r = n_rows if rows is OMITTED else whole_number(rows)
+    target_c = n_cols if cols is OMITTED else whole_number(cols)
     if target_r < 1 or target_c < 1 or target_r < n_rows or target_c < n_cols:
         return ILLEGAL_ARGUMENT_NAN
-    out = np.full((target_r, target_c), pad_with, dtype=object)
+    if target_r * target_c > MAX_GENERATED_CELLS:
+        return VALUE_NAN
+    pad = pad_value(pad_with)
+    out = np.full((target_r, target_c), pad, dtype=object)
     out[:n_rows, :n_cols] = grid
     return out.tolist()
 
 
 def hstack(*arrays: Any) -> list[list[Any]] | float:
-    # ScHStack (interpr1.cxx): stacks arrays side by side, padding shorter arrays at the bottom with #N/A.
-    if not arrays:
-        return VALUE_NAN
-    grids = [as_2d_object(a) for a in arrays]
-    max_rows = max(g.shape[0] for g in grids)
-    padded: list[np.ndarray] = []
-    for g in grids:
-        if g.shape[0] < max_rows:
-            box = np.full((max_rows, g.shape[1]), NA_NAN, dtype=object)
-            box[: g.shape[0], :] = g
-            padded.append(box)
-        else:
-            padded.append(g)
-    return np.hstack(padded).tolist()
+    return stack_grids(arrays, axis=1)

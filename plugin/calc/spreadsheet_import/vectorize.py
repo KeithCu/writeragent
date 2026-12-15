@@ -54,7 +54,6 @@ _ELEMENTWISE_OPS = (
     ast.Sub,
     ast.Mult,
     ast.Div,
-    ast.FloorDiv,
     ast.Mod,
     ast.Pow,
     ast.USub,
