@@ -15,6 +15,7 @@ is not an error (text ignored, or a defined zero).
 
 from __future__ import annotations
 
+import itertools
 import math
 import warnings
 
@@ -776,3 +777,23 @@ def test_sumifs_plain_nan_blank():
     assert calc.sumifs([float("nan"), 3.0], ["x", "x"], "x") == 3.0
     err_nan = calc.sumifs([1.0, DIV0_NAN], ["x", "x"], "x")
     assert isinstance(err_nan, float) and nan_error_code(err_nan) == 532
+
+
+def test_sequence_and_randarray():
+    assert calc.sequence(2, 3, 10, 2) == [[10.0, 12.0, 14.0], [16.0, 18.0, 20.0]]
+    assert calc.sequence(10, 1, 0, 0.1) == [[v] for v in itertools.accumulate([0.0] + [0.1] * 9)]
+    assert calc.sequence(5, 1, None) == [[0.0], [1.0], [2.0], [3.0], [4.0]]
+    assert nan_error_code(calc.sequence(0, 2)) == 502
+    assert nan_error_code(calc.sequence(2, 2, float("inf"))) == 502
+    assert nan_error_code(calc.sequence(2, 2, 1, float("inf"))) == 502
+    assert nan_error_code(calc.sequence(100_000, 100_000)) == 519
+
+    ra = calc.randarray(2, 3, 5, 10, True)
+    assert len(ra) == 2 and all(len(row) == 3 and all(5.0 <= v <= 10.0 and v.is_integer() for v in row) for row in ra)
+    assert calc.randarray(1, 50, 0.2, 0.4, True) == [[1.0] * 50]
+    assert calc.randarray(1, 1, -0.2, -0.2, True) == [[-1.0]]
+    assert calc.randarray(1, 1, None, None, True) == [[0.0]]
+    ra_f = calc.randarray(2, 2, 0.0, 1.0, False)
+    assert len(ra_f) == 2 and all(0.0 <= v <= 1.0 for row in ra_f for v in row)
+    assert nan_error_code(calc.randarray(1, 1, 10, 5)) == 502
+    assert nan_error_code(calc.randarray(100_000, 100_000)) == 519

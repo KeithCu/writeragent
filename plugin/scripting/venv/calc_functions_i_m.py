@@ -26,7 +26,6 @@ from plugin.scripting.calc_range import CalcRange
 from .calc_functions_util import (
     ILLEGAL_ARGUMENT_NAN,
     MAX_GENERATED_CELLS,
-    VALUE_NAN,
     as_2d,
     as_nonzero,
     cell_text,
@@ -938,19 +937,16 @@ def multinomial(*args: Any) -> float:
 
 @propagate_errors
 def munit(dimension: Any) -> Any:
-    # ScEMat (interpr5.cxx): GetUInt32 truncates, then dimension 0 is
-    # IllegalArgument, so np.eye(0) must not return []. Above 1024 the identity
-    # is more than a million Python floats; Calc pushes MatrixSize when the
-    # square is not allocatable instead of building it.
+    # ScEMat (interpr5.cxx): GetUInt32 truncates, then dimension 0 is IllegalArgument,
+    # so np.eye(0) must not return []. Above MAX_GENERATED_CELLS (1024^2), Calc pushes
+    # MatrixSize when the square is not allocatable; this helper returns "#VALUE!".
     try:
         size = int(dimension)
     except (ValueError, TypeError, OverflowError):
         return "#VALUE!"
-    if size < 1:
+    if size < 1 or size * size > MAX_GENERATED_CELLS:
         return "#VALUE!"
-    if size * size > MAX_GENERATED_CELLS:
-        return VALUE_NAN
-    # np.eye of a size in 1..1024 does not raise
+    # np.eye of a size up to sqrt(MAX_GENERATED_CELLS) (1024) does not raise.
     return np.eye(size).tolist()
 
 

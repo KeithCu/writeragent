@@ -1056,7 +1056,7 @@ def harmean(*args: Any) -> float:
 
 
 def hlookup(lookup_val: Any, table: Any, row_index: Any, is_sorted: Any = True) -> Any:
-    return vlookup(lookup_val, np.atleast_2d(np.asarray(table, dtype=object)).T, row_index, is_sorted)
+    return vlookup(lookup_val, as_2d(table).T, row_index, is_sorted)
 
 
 @propagate_errors
@@ -1121,7 +1121,9 @@ def expand(array: Any, rows: Any = OMITTED, cols: Any = OMITTED, pad_with: Any =
         return ILLEGAL_ARGUMENT_NAN
     if target_r * target_c > MAX_GENERATED_CELLS:
         return VALUE_NAN
-    pad = NA_NAN if pad_with is OMITTED else pad_with
+    pad = NA_NAN if pad_with is OMITTED else cell_value(pad_with)
+    if pad is None:
+        pad = ""  # GetDoubleOrString (interpr4.cxx) reads empty cells via GetCellString
     out = np.full((target_r, target_c), pad, dtype=object)
     out[:n_rows, :n_cols] = grid
     return out.tolist()

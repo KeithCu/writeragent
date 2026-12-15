@@ -552,3 +552,18 @@ def test_averageifs_plain_nan_blank():
     assert calc.averageifs([float("nan"), 4.0], ["x", "x"], "x") == 4.0
     err_nan = calc.averageifs([1.0, DIV0_NAN], ["x", "x"], "x")
     assert isinstance(err_nan, float) and nan_error_code(err_nan) == 532
+
+
+def test_choosecols_chooserows():
+    grid = [[1, 2, 3], [4, 5, 6], [7, 8, 9]]
+    cr = CalcRange([[1, 2], [3, 4]])
+    assert calc.choosecols(grid, 3, -3) == [[3, 1], [6, 4], [9, 7]]
+    assert calc.choosecols(cr, CalcRange([[2], [1]])) == [[2, 1], [4, 3]]
+    assert calc.chooserows(grid, -1, 1) == [[7, 8, 9], [1, 2, 3]]
+    assert nan_error_code(calc.choosecols(grid, 0)) == 504
+    assert nan_error_code(calc.chooserows(grid, 4)) == 504
+    assert nan_error_code(calc.choosecols(grid, NA_NAN)) == 0x7FFF
+    assert nan_error_code(calc.choosecols(grid, NA_NAN, "#DIV/0!")) == 0x7FFF
+    assert nan_error_code(calc.choosecols(grid, 0, NA_NAN)) == 504
+    assert nan_error_code(calc.choosecols(grid, "x")) == 504
+    assert nan_error_code(calc.choosecols(grid, [1] * 2_000_000)) == 519

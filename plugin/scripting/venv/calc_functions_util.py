@@ -114,8 +114,9 @@ def _require_samples(n: int, k: int, const: bool) -> None:
 _SERIAL_OFFSET: int = 693594
 # Sentinel for an omitted optional argument: a present None is a blank cell, so it cannot mean "omitted".
 OMITTED: Any = object()
-# Cap generated arrays to bound sandbox worker memory.
-MAX_GENERATED_CELLS: int = 1_000_000
+# Cap generated arrays to bound sandbox worker memory; chosen to match the earlier munit 1024-squared
+# bound (Calc's own limit in ScMatrix::IsSizeAllocatable is higher, so the cap belongs to the helper).
+MAX_GENERATED_CELLS: int = 1024 * 1024
 
 _WEEKEND_MAPPING: dict[int, tuple[int, ...]] = {
     1: (5, 6),
@@ -171,12 +172,14 @@ def as_2d(arr: Any, dtype: Any = object) -> np.ndarray:
 
 
 def stack_grids(arrays: tuple[Any, ...], axis: int) -> list[list[Any]] | float:
-    """ScHorizontalOrVerticalStack (interpr1.cxx:9216): stack 2-D grids along axis, padding the other axis with #N/A."""
+    """ScHorizontalOrVerticalStack (interpr1.cxx): stack 2-D grids along axis, padding the other axis with #N/A."""
     if not arrays:
         return VALUE_NAN
     grids = [as_2d(a) for a in arrays]
     other = 1 - axis
     max_other = max(g.shape[other] for g in grids)
+    if sum(g.shape[axis] for g in grids) * max_other > MAX_GENERATED_CELLS:
+        return VALUE_NAN
     padded: list[np.ndarray] = []
     for g in grids:
         if g.shape[other] < max_other:
@@ -204,7 +207,7 @@ def scalar_args_error(*params: Any) -> float | str | None:
     """First error across parameters in last-argument-wins order (see ``propagate_errors``).
 
     Callers leave out the data array because shaping functions carry the array's cell errors through
-    as data (like ``lcl_FillCell``); ``_choose_axis`` passes index arrays to it.
+    as data (like ``lcl_FillCell``).
     """
     for param in reversed(params):
         err = argument_error(param)
@@ -266,7 +269,7 @@ def map_scalar_args(fn: Callable[..., float], *args: Any) -> float | np.ndarray:
     out = np.empty(shape, dtype=float)
     for idx in np.ndindex(shape):
         elems = [
-            None if isinstance(v, (float, np.floating)) and math.isnan(v) else v
+            None if is_range_blank(v) else v
             for v in (a[idx] for a in broadcasted)
         ]
         try:

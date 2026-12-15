@@ -24,6 +24,7 @@ from plugin.scripting.venv.calc_functions_util import (
     NA_NAN,
     _approx_equal,
     approx_floor,
+    stack_grids,
     argument_error,
     as_nonzero,
     build_holiday_set,
@@ -790,3 +791,7 @@ def test_cell_text_drops_the_point_zero_of_a_whole_number_float():
     assert cell_text(float("inf")) == "inf"
     assert cell_text(None) == ""
     assert cell_text(" 7 ") == " 7 "
+
+
+def test_stack_grids_empty():
+    assert nan_error_code(stack_grids((), 0)) == 519

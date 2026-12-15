@@ -485,7 +485,7 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "SORTBY": _calc("sortby", 2),
     "VSTACK": _calc("vstack", 1),
     "HSTACK": _calc("hstack", 1),
-    "TAKE": _calc("take", 2, 3),
+    "TAKE": _calc("take", 1, 3),
     "DROP": _calc("drop", 2, 3),
     "CHOOSECOLS": _calc("choosecols", 2),
     "CHOOSEROWS": _calc("chooserows", 2),

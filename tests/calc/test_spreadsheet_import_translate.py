@@ -1153,6 +1153,7 @@ def test_translate_array_shaping():
     assert exec_result(translate_formula("=VSTACK(A1:B1; A2:B2)", "C1"), [[[1, 2]], [[3, 4]]]) == [[1, 2], [3, 4]]
     assert exec_result(translate_formula("=HSTACK(A1:A2; B1:B2)", "C1"), [[[1], [2]], [[3], [4]]]) == [[1, 3], [2, 4]]
     assert exec_result(translate_formula("=TAKE(A1:C2; 1; 2)", "D1"), grid) == [[1, 2]]
+    assert exec_result(translate_formula("=TAKE(A1:C2)", "D1"), grid) == grid
     assert exec_result(translate_formula("=DROP(A1:C2; 1; 1)", "D1"), grid) == [[5, 6]]
     assert exec_result(translate_formula("=CHOOSECOLS(A1:C2; 3; 1)", "D1"), grid) == [[3, 1], [6, 4]]
     assert exec_result(translate_formula("=CHOOSEROWS(A1:C2; 2)", "D1"), grid) == [[4, 5, 6]]

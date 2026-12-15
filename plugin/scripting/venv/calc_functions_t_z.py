@@ -1015,7 +1015,7 @@ def vlookup(lookup_val: Any, table: Any, col_index: Any, is_sorted: Any = True) 
         col = whole_number(col_index) - 1
     except (ValueError, TypeError, OverflowError):
         return "#VALUE!"
-    arr = np.atleast_2d(np.asarray(table, dtype=object))
+    arr = as_2d(table)
     if not 0 <= col < arr.shape[1]:
         return "Err:502"
     val = cell_value(lookup_val)
@@ -1305,11 +1305,13 @@ def trimrange(array: Any, trim_rows: Any = 3, trim_cols: Any = 3) -> list[list[A
     nonblank = np.fromiter((not is_range_blank(v) for v in grid.ravel()), dtype=bool, count=grid.size).reshape(n_rows, n_cols)
     rows = np.flatnonzero(nonblank.any(axis=1))
     if not rows.size:
+        # Excel does not document this case; a blank result keeps the spill rectangular.
         return [[None]]
     r0 = int(rows[0]) if tr & 1 else 0
     r1 = int(rows[-1]) + 1 if tr & 2 else n_rows
     cols = np.flatnonzero(nonblank[r0:r1].any(axis=0))
     if not cols.size:
+        # Excel does not document this case; a blank result keeps the spill rectangular.
         return [[None]]
     c0 = int(cols[0]) if tc & 1 else 0
     c1 = int(cols[-1]) + 1 if tc & 2 else n_cols
@@ -1321,7 +1323,7 @@ def vstack(*arrays: Any) -> list[list[Any]] | float:
 
 
 def _wrap_vector(vector: Any, wrap_count: Any, pad_with: Any, *, by_cols: bool) -> list[list[Any]] | float | str:
-    # ScWrapColsOrRows (interpr1.cxx:10149): reads wrap_count first (Err:504 if < 1), then requires a 1-D vector (Err:502 for 2-D).
+    # ScWrapColsOrRows (interpr1.cxx): reads wrap_count first (Err:504 if < 1), then requires a 1-D vector (Err:502 for 2-D).
     err = scalar_args_error(wrap_count, pad_with)
     if err is not None:
         return err
@@ -1334,7 +1336,9 @@ def _wrap_vector(vector: Any, wrap_count: Any, pad_with: Any, *, by_cols: bool) 
     n_chunks = (grid.size + count - 1) // count
     if count * n_chunks > MAX_GENERATED_CELLS:
         return VALUE_NAN
-    pad = NA_NAN if pad_with is OMITTED else pad_with
+    pad = NA_NAN if pad_with is OMITTED else cell_value(pad_with)
+    if pad is None:
+        pad = ""  # GetDoubleOrString (interpr4.cxx) reads empty cells via GetCellString
     items = grid.ravel().tolist()
     chunks = [items[i : i + count] for i in range(0, len(items), count)]
     if chunks and len(chunks[-1]) < count:

@@ -1225,7 +1225,7 @@ def randarray(rows: Any = 1, cols: Any = 1, lo: Any = 0.0, hi: Any = 1.0, whole:
 
 @propagate_errors
 def sequence(rows: Any, cols: Any = 1, start: Any = 1.0, step: Any = 1.0) -> list[list[float]] | float:
-    # ScMatSequence (interpr5.cxx:1150): rows/cols <= 0 is Err:502; cumsum matches Calc's repeated addition.
+    # ScMatSequence (interpr5.cxx): rows/cols <= 0 is Err:502; cumsum matches Calc's repeated addition.
     r = whole_number(rows)
     c = whole_number(cols)
     s = 0.0 if start is None else float(start)
