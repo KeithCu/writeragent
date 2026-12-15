@@ -304,7 +304,6 @@ def test_openai_tool_choice():
     )
     data_auto = json.loads(body_auto)
     assert data_auto["tool_choice"] == "auto"
-    assert data_auto["parallel_tool_calls"] is False
     assert "tools" in data_auto
 
     # tool_choice="none" sends "none"
@@ -313,8 +312,36 @@ def test_openai_tool_choice():
     )
     data_none = json.loads(body_none)
     assert data_none["tool_choice"] == "none"
-    assert data_none["parallel_tool_calls"] is False
     assert "tools" in data_none
+
+
+@pytest.mark.parametrize(
+    ("config", "expected"),
+    [
+        ({"parallel_tool_calls": True}, True),
+        ({"parallel_tool_calls": False}, False),
+        ({}, True),
+    ],
+)
+@pytest.mark.parametrize(
+    ("shim_cls", "provider", "model"),
+    [
+        (OpenAIShim, "openai", "gpt-4o"),
+        (OpenRouterShim, "openrouter", "anthropic/claude-sonnet-4-5"),
+    ],
+)
+def test_chat_parallel_tool_calls_follows_config(shim_cls, provider: str, model: str, config: dict, expected: bool):
+    shim = shim_cls(_DummyClient(provider=provider, headers={}, config=config, api_path="/api/v1"))
+    tools = [{"type": "function", "function": {"name": "test_func", "parameters": {}}}]
+    messages = [{"role": "user", "content": "hi"}]
+
+    _m, _url, body, _h = shim.build_chat_request(messages, 100, None, tools, False, model, None)
+    data = json.loads(body)
+    assert data["parallel_tool_calls"] is expected
+
+    _m, _url, body_no_tools, _h = shim.build_chat_request(messages, 100, None, None, False, model, None)
+    data_no_tools = json.loads(body_no_tools)
+    assert "parallel_tool_calls" not in data_no_tools
 
 
 def test_openrouter_single_tool_marks_tool_result():
