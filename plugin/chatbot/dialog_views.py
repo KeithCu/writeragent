@@ -49,6 +49,7 @@ from plugin.framework.config import (
     secret_config_field_text,
 )
 from plugin.framework.client.model_fetcher import (
+    ENDPOINT_PRESETS,
     cached_image_models,
     cached_stt_models,
     cached_text_models,
@@ -70,7 +71,7 @@ from plugin.framework.client.model_fetcher import (
 )
 from plugin.framework.client.provider_detection import get_provider_from_endpoint
 from plugin.framework.url_utils import normalize_endpoint_url
-from plugin.framework.model_lru import is_model_combobox_placeholder, sanitize_model_combobox_value
+from plugin.framework.model_lru import is_model_combobox_placeholder, lru_config_key, sanitize_model_combobox_value
 from plugin.framework.queue_executor import main
 from plugin.framework.worker_pool import run_in_background
 from plugin.framework.config_schema import get_config_schema
@@ -1503,27 +1504,43 @@ class EndpointCombinedListener(BaseListener, XItemListener, XTextListener):
         self._schedule_debounced_models_fetch()
         self._paint_stored_dropdowns_for_typed_endpoint()
 
+    @staticmethod
+    def _has_stored_endpoint_state(target: str) -> bool:
+        """True when *target* is a preset or has saved endpoint/model/key/grammar state."""
+        if any(normalize_endpoint_url(url) == target for _label, url in ENDPOINT_PRESETS):
+            return True
+        ep_lru = get_config("endpoint_lru")
+        if isinstance(ep_lru, list) and any(normalize_endpoint_url(u) == target for u in ep_lru):
+            return True
+        if api_key_slot_value(target) or get_stored_grammar_model(target):
+            return True
+        return any(
+            bool(get_config(lru_config_key(k, target)))
+            for k in (*_MODEL_LRU_KEYS.values(), "image_model_lru")
+        )
+
     def _paint_stored_dropdowns_for_typed_endpoint(self) -> None:
         """Show the typed endpoint's stored model values before a cold catalog fetch returns.
 
-        A preset click paints the combos at once from the LRU and defaults
-        (itemStateChanged). A typed URL only scheduled the debounced fetch, so
-        until that fetch applied, the grammar box and the model lists still
-        showed the previous endpoint. Paint the stored values now when the
-        typed text is a complete URL for a different endpoint; the catalog
-        fetch still refills the lists when it lands.
+        The debounced catalog fetch lands about 1 s or more later; without this the
+        combos show the previous endpoint until then. Paints only when the text
+        resolves to a known endpoint other than the one painted.
         """
-        if self._key_read_pending():
-            return
         resolved = endpoint_from_selector_text(self._ctrl.getText())
-        if not resolved or "://" not in resolved:
+        if not resolved:
             return
         target = normalize_endpoint_url(resolved)
+        # grammar_painted_endpoint tracks the URL every model combo was last painted for.
         if not target or target == self.grammar_painted_endpoint:
+            return
+        if not self._has_stored_endpoint_state(target):
             return
         key = self._api_key_override()
         if settings_catalog_is_warm(resolved, api_key_override=key):
-            return  # the warm path above already painted this endpoint
+            return  # _schedule_debounced_models_fetch already painted this warm endpoint
+        # The combos now show resolved, so the last applied warm catalog no longer matches the
+        # screen; without this, _schedule_debounced_models_fetch skips typing back to that
+        # endpoint as already painted.
         self._applied_catalog = None
         self._apply_dropdowns(resolved, models=None)
 

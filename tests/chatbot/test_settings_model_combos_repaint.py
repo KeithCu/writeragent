@@ -555,10 +555,60 @@ def test_typed_endpoint_repaints_stored_combos_in_both_directions(tmp_path):
         listener.close()
 
 
-def test_typed_endpoint_skips_partial_same_and_pending_key_read(tmp_path):
-    """Partial URLs, retyping the same URL, and pending key reads do not repaint over combos."""
+def test_typed_endpoint_skips_partial_url_and_same_endpoint(tmp_path):
+    """Partial URLs (including partial port edits) and retyping the same URL keep unsaved model edits."""
     from plugin.chatbot.dialog_views import EndpointCombinedListener
     from plugin.framework.config import reset_config_for_tests, save
+
+    ollama = "http://localhost:11434/v1"
+    cfg_file = tmp_path / "writeragent.json"
+
+    with patch("plugin.framework.config.get_config_file_path", return_value=str(cfg_file)):
+        reset_config_for_tests()
+        save({
+            "endpoint": ollama,
+            "doc.grammar_proofreader_model": {ollama: "llama-grammar"},
+        })
+        ctrls = {
+            "endpoint": FakeCombo(ollama),
+            "api_key": FakeCombo(""),
+            "text_model": FakeCombo("llama3.2"),
+            "doc__grammar_proofreader_model": FakeCombo("llama-grammar"),
+        }
+        listener = EndpointCombinedListener(MagicMock(), MagicMock(), ctrls["endpoint"])
+        with (
+            patch("plugin.chatbot.dialog_views.get_optional", side_effect=lambda d, n: ctrls.get(n)),
+            patch("plugin.chatbot.dialog_views.cached_image_models", return_value=[]),
+            patch("plugin.chatbot.dialog_views.settings_catalog_is_warm", return_value=False),
+            patch("plugin.chatbot.dialog_views.threading.Timer", return_value=MagicMock()),
+        ):
+            # Same endpoint retyped preserves user's in-progress edits.
+            ctrls["text_model"].setText("edited-chat-model")
+            ctrls["doc__grammar_proofreader_model"].setText("edited-grammar-model")
+            ctrls["endpoint"].setText(ollama)
+            listener.textChanged(MagicMock())
+            assert ctrls["text_model"].text == "edited-chat-model"
+            assert ctrls["doc__grammar_proofreader_model"].text == "edited-grammar-model"
+
+            # Deleting one digit of the port ("11434" -> "1143") and typing it back
+            # must not repaint or overwrite unsaved chat/grammar edits.
+            ctrls["endpoint"].setText("http://localhost:1143/v1")
+            listener.textChanged(MagicMock())
+            assert ctrls["text_model"].text == "edited-chat-model"
+            assert ctrls["doc__grammar_proofreader_model"].text == "edited-grammar-model"
+
+            ctrls["endpoint"].setText(ollama)
+            listener.textChanged(MagicMock())
+            assert ctrls["text_model"].text == "edited-chat-model"
+            assert ctrls["doc__grammar_proofreader_model"].text == "edited-grammar-model"
+        listener.close()
+
+
+def test_typed_endpoint_paints_while_keystore_read_is_pending(tmp_path):
+    """Typing an endpoint whose key is an uncached keystore ref paints stored combos at once."""
+    from plugin.chatbot.dialog_views import EndpointCombinedListener
+    from plugin.framework.config import reset_config_for_tests, save
+    from plugin.framework.model_lru import lru_config_key
 
     anthropic = "https://api.anthropic.com"
     gemini = "https://generativelanguage.googleapis.com"
@@ -573,9 +623,10 @@ def test_typed_endpoint_skips_partial_same_and_pending_key_read(tmp_path):
                 gemini: "gemini-grammar-b",
             },
             "api_keys_by_endpoint": {
-                anthropic: "sk-ant-stored",
+                anthropic: "keystore:12345678",
                 gemini: "sk-gem-stored",
             },
+            lru_config_key("model_lru", anthropic): ["claude-sonnet-4"],
         })
         ctrls = {
             "endpoint": FakeCombo(gemini),
@@ -588,25 +639,15 @@ def test_typed_endpoint_skips_partial_same_and_pending_key_read(tmp_path):
             patch("plugin.chatbot.dialog_views.get_optional", side_effect=lambda d, n: ctrls.get(n)),
             patch("plugin.chatbot.dialog_views.cached_image_models", return_value=[]),
             patch("plugin.chatbot.dialog_views.settings_catalog_is_warm", return_value=False),
+            patch("plugin.chatbot.dialog_views.read_secret_in_background") as mock_read,
             patch("plugin.chatbot.dialog_views.threading.Timer", return_value=MagicMock()),
         ):
-            # Partial URL without "://" leaves current combos untouched.
-            ctrls["endpoint"].setText("https")
-            listener.textChanged(MagicMock())
-            assert ctrls["doc__grammar_proofreader_model"].text == "gemini-grammar-b"
-
-            # Same endpoint retyped preserves user's in-progress model edit.
-            ctrls["doc__grammar_proofreader_model"].setText("user-edited-grammar")
-            ctrls["endpoint"].setText(gemini)
-            listener.textChanged(MagicMock())
-            assert ctrls["doc__grammar_proofreader_model"].text == "user-edited-grammar"
-
-            # Pending key read prevents repainting a different typed endpoint.
-            listener._pending_key_ref = "secret-ref:pending"
-            ctrls["api_key"].setText("secret-ref:pending")
             ctrls["endpoint"].setText(anthropic)
-            listener._paint_stored_dropdowns_for_typed_endpoint()
-            assert ctrls["doc__grammar_proofreader_model"].text == "user-edited-grammar"
+            listener.textChanged(MagicMock())
+            assert mock_read.called
+            assert ctrls["api_key"].text == "keystore:12345678"
+            assert ctrls["text_model"].text == "claude-sonnet-4"
+            assert ctrls["doc__grammar_proofreader_model"].text == "claude-grammar-a"
         listener.close()
 
 
