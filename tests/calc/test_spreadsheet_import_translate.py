@@ -1163,3 +1163,10 @@ def test_translate_array_shaping():
 
 def test_translate_roundsig():
     assert exec_result(translate_formula("=ROUNDSIG(123.456; 3)", "A1"), []) == 123.0
+
+
+def test_translate_base_conversions():
+    assert exec_result(translate_formula('=BIN2DEC("1100100")', "A1"), []) == 100.0
+    assert exec_result(translate_formula("=DEC2HEX(255; 4)", "A1"), []) == "00FF"
+    assert exec_result(translate_formula('=HEX2BIN("F"; 8)', "A1"), []) == "00001111"
+    assert exec_result(translate_formula('=OCT2DEC("7777777777")', "A1"), []) == -1.0

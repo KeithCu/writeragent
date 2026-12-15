@@ -23,17 +23,21 @@ from .calc_functions_util import (
     ILLEGAL_ARGUMENT_NAN,
     NA_NAN,
     NESTED_ARRAY_NAN,
+    OMITTED,
     VALUE_NAN,
     approx_floor,
     as_2d_object,
     as_nonzero,
+    base_to_dec,
     cell_text,
     cell_value,
     collect_nonneg_ints,
+    convert_base,
     coupon_schedule,
     criterion_text,
     date_to_serial,
     days360_dates,
+    dec_to_base,
     extract_numeric_array,
     finite_or_nan,
     first_coded_error,
@@ -70,6 +74,9 @@ __all__ = [
     "dcount",
     "dcounta",
     "ddb",
+    "dec2bin",
+    "dec2hex",
+    "dec2oct",
     "decimal",
     "delta",
     "devsq",
@@ -127,6 +134,9 @@ __all__ = [
     "gestep",
     "growth",
     "harmean",
+    "hex2bin",
+    "hex2dec",
+    "hex2oct",
     "hlookup",
     "hstack",
     "hypgeomdist",
@@ -1137,3 +1147,34 @@ def hstack(*arrays: Any) -> list[list[Any]] | float:
         else:
             padded.append(g)
     return np.hstack(padded).tolist()
+
+
+# DEC2BIN/DEC2OCT take sal_Int32 (GetInt32 truncates toward zero); DEC2HEX takes double.
+@propagate_errors
+def dec2bin(number: Any, places: Any = OMITTED) -> str | float:
+    return dec_to_base(whole_number(number), 2, places)
+
+
+@propagate_errors
+def dec2hex(number: Any, places: Any = OMITTED) -> str | float:
+    return dec_to_base(number, 16, places)
+
+
+@propagate_errors
+def dec2oct(number: Any, places: Any = OMITTED) -> str | float:
+    return dec_to_base(whole_number(number), 8, places)
+
+
+@propagate_errors
+def hex2bin(number: Any, places: Any = OMITTED) -> str | float:
+    return convert_base(number, 16, 2, places)
+
+
+@propagate_errors
+def hex2dec(number: Any) -> float:
+    return base_to_dec(number, 16)
+
+
+@propagate_errors
+def hex2oct(number: Any, places: Any = OMITTED) -> str | float:
+    return convert_base(number, 16, 8, places)

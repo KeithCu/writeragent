@@ -282,6 +282,63 @@ def parse_time_serial(text: str) -> float | None:
     return None
 
 
+_BASE_FORMATS: dict[int, str] = {2: "b", 8: "o", 16: "X"}
+_BASE_MAX_PLACES = 10
+
+
+def base_to_dec(val: Any, base: int) -> float:
+    """Parse a 10-digit two's-complement base-2/8/16 value to float (ConvertToDec, analysishelper.cxx)."""
+    s = cell_text(val)
+    if len(s) > _BASE_MAX_PLACES:
+        return ILLEGAL_ARGUMENT_NAN
+    if not s:
+        return 0.0
+    digits = "0123456789ABCDEF"[:base]
+    upper = s.upper()
+    if any(ch not in digits for ch in upper):
+        return ILLEGAL_ARGUMENT_NAN
+    n = int(upper, base)
+    if len(upper) == _BASE_MAX_PLACES and int(upper[0], base) >= base // 2:
+        n -= base**_BASE_MAX_PLACES
+    return float(n)
+
+
+def dec_to_base(val: Any, base: int, places: Any = OMITTED) -> str | float:
+    """Format a decimal number as 10-digit two's-complement base-2/8/16 text (ConvertFromDec, analysishelper.cxx)."""
+    f = 0.0 if val is None else float(val)
+    if not math.isfinite(f):
+        return ILLEGAL_ARGUMENT_NAN
+    n = approx_floor(f)
+    # == SCA_MAX{2,8,16}+1 in analysis.cxx: the range is set by the target base
+    half = (base**_BASE_MAX_PLACES) // 2
+    if n < -half or n >= half:
+        return ILLEGAL_ARGUMENT_NAN
+    use_places = places is not OMITTED
+    p = 0
+    if use_places:
+        p = approx_floor(0.0 if places is None else float(places))
+        if p <= 0 or p > _BASE_MAX_PLACES:
+            return ILLEGAL_ARGUMENT_NAN
+    is_neg = n < 0
+    if is_neg:
+        n = base**_BASE_MAX_PLACES + n
+    out = format(n, _BASE_FORMATS[base])
+    # ConvertFromDec: places is range-checked but unused for negatives; two's complement is always 10 digits.
+    if use_places and not is_neg:
+        if len(out) > p:
+            return ILLEGAL_ARGUMENT_NAN
+        out = out.zfill(p)
+    return out
+
+
+def convert_base(val: Any, from_base: int, to_base: int, places: Any = OMITTED) -> str | float:
+    """Convert between bases 2, 8, and 16 via ConvertToDec + ConvertFromDec (analysis.cxx)."""
+    dec = base_to_dec(val, from_base)
+    if math.isnan(dec):
+        return dec
+    return dec_to_base(dec, to_base, places)
+
+
 def parse_datetime_serial(text: str) -> float | None:
     """Parse a date, time, or space-separated date+time string to a Calc serial, or None."""
     s = text.strip()
