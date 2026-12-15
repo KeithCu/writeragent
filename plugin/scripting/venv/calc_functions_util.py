@@ -339,6 +339,24 @@ def convert_base(val: Any, from_base: int, to_base: int, places: Any = OMITTED) 
     return dec_to_base(dec, to_base, places)
 
 
+def parse_datetime_serial(text: str) -> float | None:
+    """Parse a date, time, or space-separated date+time string to a Calc serial, or None."""
+    s = text.strip()
+    date_ser = parse_date_serial(s)
+    if date_ser is not None:
+        return date_ser
+    time_ser = parse_time_serial(s)
+    if time_ser is not None:
+        return time_ser
+    if " " in s:
+        d_part, t_part = s.split(None, 1)
+        d_ser = parse_date_serial(d_part)
+        t_ser = parse_time_serial(t_part)
+        if d_ser is not None and t_ser is not None:
+            return d_ser + t_ser
+    return None
+
+
 # Whole-string decimal that rtl_math_stringToDouble accepts. Python float()
 # also accepts "inf", "nan", and "1_000", which ScNumberValue/ScValue reject.
 _NUMBER_TEXT = re.compile(r"^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$")

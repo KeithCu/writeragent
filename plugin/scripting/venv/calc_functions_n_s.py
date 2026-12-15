@@ -1235,8 +1235,8 @@ def sequence(rows: Any, cols: Any = 1, start: Any = 1.0, step: Any = 1.0) -> lis
 @propagate_errors
 def roundsig(value: Any, digits: Any) -> float:
     # ScInterpreter::ScRoundSignificant (interpr2.cxx): floors digits, rejects digits < 1 with Err:502.
-    sig = approx_floor(float(digits))
-    x = float(value)
+    sig = approx_floor(0.0 if digits is None else float(digits))
+    x = 0.0 if value is None else float(value)
     if sig < 1:
         return ILLEGAL_ARGUMENT_NAN
     if x == 0.0:
