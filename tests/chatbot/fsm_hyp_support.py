@@ -84,6 +84,7 @@ def pending_tool_call() -> st.SearchStrategy[dict]:
         {
             "id": st.sampled_from(("c1", "c2", "c3")),
             "parsed_args": st.just({}),
+            "concurrent_ok": st.booleans(),
             "function": st.fixed_dictionaries(
                 {
                     "name": st.sampled_from(("noop", "web_search")),
@@ -116,6 +117,8 @@ def tool_loop_states(draw):
         pending_tools=pending,
         max_rounds=max_rounds,
         is_stopped=is_stopped,
+        in_flight=draw(st.integers(min_value=0, max_value=2)),
+        group_cap=draw(st.integers(min_value=1, max_value=3)),
     )
 
 
@@ -145,6 +148,7 @@ def tool_loop_events(draw):
             {
                 "response": {"tool_calls": tool_calls, "content": "", "finish_reason": "stop"},
                 "parsed_tool_args": [{} for _ in tool_calls],
+                "concurrent_ok": draw(st.lists(st.booleans(), min_size=len(tool_calls), max_size=len(tool_calls))),
             },
         )
     if kind == ToolEventKind.TOOL_RESULT:

@@ -141,7 +141,7 @@ The loop is ported from [gpt-researcher](https://github.com/assafelovic/gpt-rese
 
 1. **Round loop** (up to `chatbot.deep_research_max_rounds`, default 3):
    - **Breadth** — LLM generates N search queries per round (`chatbot.deep_research_breadth`, default 4). Round 1 generates the queries directly from the user query and the optional DuckDuckGo preview snippet (there is no separate planning call).
-   - **Parallel sub-queries** — up to `chatbot.deep_research_concurrency` shallow ReAct sub-agents run at once (global cap: `chatbot.deep_research_max_sub_queries`, default 14).
+   - **Parallel sub-queries** — up to `chatbot.deep_research_concurrency` shallow ReAct sub-agents run at once (global cap: `chatbot.deep_research_max_sub_queries`, default 14). The same `chatbot.deep_research_concurrency` key caps concurrent web research groups in main chat (forced to 1 on a local endpoint).
    - **Per sub-query** — `_run_web_agent` with research goal, visited-URL dedup, and optional extra step budget.
    - **Extract** — LLM pulls learnings, citations, and source URLs from each sub-report.
    - **Assess** — LLM scores coverage (`chatbot.deep_research_quality_threshold`, default 7/10); stops early when sufficient or continues with gap-filling queries.
@@ -151,7 +151,7 @@ The loop is ported from [gpt-researcher](https://github.com/assafelovic/gpt-rese
 
 Implementation: [`plugin/chatbot/web_research_deep.py`](../../plugin/chatbot/web_research_deep.py) (adaptive orchestrator + JSON parsers); sidebar session [`plugin/chatbot/deep_research_session.py`](../../plugin/chatbot/deep_research_session.py) (`deep_research_search_web` → `apply_content`); shallow agent helper [`_run_web_agent`](../../plugin/chatbot/web_research.py).
 
-**Config (internal, JSON override):** `chatbot.deep_research_breadth`, `chatbot.deep_research_max_rounds`, `chatbot.deep_research_concurrency`, `chatbot.deep_research_max_sub_queries`, `chatbot.deep_research_quality_threshold`, `chatbot.deep_research_sub_agent_steps`.
+**Config (internal, JSON override):** `chatbot.deep_research_breadth`, `chatbot.deep_research_max_rounds`, `chatbot.deep_research_concurrency` (also caps concurrent web research delegations from one main-chat reply; 1 on local endpoints), `chatbot.deep_research_max_sub_queries`, `chatbot.deep_research_quality_threshold`, `chatbot.deep_research_sub_agent_steps`.
 
 ---
 
