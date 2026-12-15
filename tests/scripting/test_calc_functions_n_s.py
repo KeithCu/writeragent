@@ -720,12 +720,19 @@ def test_spread_helpers_do_not_warn():
         assert math.isinf(calc.stdeva(1e308, -1e308))
 
 
-def test_numbers():
+def test_numbers(monkeypatch):
     assert list(calc.numbers([10, None, 30, "hi", True, float("nan")], [5, "x"])) == [10.0, 30.0, 1.0, 5.0]
     assert list(calc.numbers(np.array([[10.0, np.nan], [30.0, 5.0]]))) == [10.0, 30.0, 5.0]
     assert list(calc.numbers([10.0, float("nan"), 30.0, 5.0])) == [10.0, 30.0, 5.0]
     assert list(calc.numbers(CalcRange([[10.0, float("nan")], [30.0, 5.0]]))) == [10.0, 30.0, 5.0]
     assert calc.numbers([10, "#DIV/0!"]) == "#DIV/0!"
+
+    import plugin.scripting.venv.calc_functions_n_s as ns
+
+    float_range = CalcRange([[10.0, float("nan")], [30.0, 5.0]])
+    expected = calc.numbers(float_range)
+    monkeypatch.setattr(ns, "extract_numeric_array", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("slow path")))
+    assert list(calc.numbers(float_range)) == list(expected) == [10.0, 30.0, 5.0]
 
 
 def test_numbervalue():
@@ -768,6 +775,7 @@ def test_search():
     assert calc.search("a?c", "abc") == 1.0
     assert calc.search("a", "aba", 2) == 3.0
     assert calc.search("a*c", "a\nc") == 1.0
+    assert calc.countif(CalcRange([["a\nc"]]), "a*c") == 1
     assert nan_error_code(calc.search("a.c", "abc")) == 519
     assert nan_error_code(calc.search("z", "abc")) == 519
     assert nan_error_code(calc.search("", "abc")) == 519
