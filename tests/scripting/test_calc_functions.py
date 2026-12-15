@@ -2188,6 +2188,7 @@ def test_base_conversions_negative(fn, args, expected):
         (calc.dec2bin, (-1, 4), "1111111111"),
         (calc.bin2hex, ("1111111111", 2), "FFFFFFFFFF"),
         (calc.dec2bin, (5, ""), "101"),
+        (calc.dec2bin, (5, "4"), "0101"),
     ],
 )
 def test_base_conversions_places(fn, args, expected):
@@ -2199,9 +2200,10 @@ def test_base_conversions_places(fn, args, expected):
     [
         (calc.dec2bin, (512,), 502),
         (calc.dec2bin, (-513,), 502),
-        (calc.dec2bin, (math.inf,), 502),
-        (calc.dec2oct, (-math.inf,), 502),
+        (calc.dec2bin, (math.inf,), 0),
+        (calc.dec2oct, (-math.inf,), 0),
         (calc.dec2hex, (math.inf,), 502),
+        (calc.dec2bin, (5, math.inf), 502),
         (calc.dec2bin, ("abc",), 519),
         (calc.dec2hex, ("abc",), 519),
         (calc.dec2bin, (10, 3), 502),  # needs 4 bits

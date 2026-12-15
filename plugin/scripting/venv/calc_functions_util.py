@@ -628,7 +628,7 @@ _BASE_MAX_PLACES = 10
 
 
 def base_to_dec(val: Any, base: int) -> float:
-    """Parse a 10-digit two's-complement base-2/8/16 value to float (ConvertToDec, analysishelper.cxx)."""
+    """Parse base-2/8/16 text; negatives are 10-digit two's complement (ConvertToDec, analysishelper.cxx)."""
     s = cell_text(val)
     if len(s) > _BASE_MAX_PLACES:
         return ILLEGAL_ARGUMENT_NAN
@@ -645,7 +645,7 @@ def base_to_dec(val: Any, base: int) -> float:
 
 
 def dec_to_base(val: float, base: int, places: Any) -> str | float:
-    """Format a decimal number as 10-digit two's-complement base-2/8/16 text (ConvertFromDec, analysishelper.cxx)."""
+    """Format a decimal number as base-2/8/16 text; negatives are 10-digit two's complement (ConvertFromDec, analysishelper.cxx)."""
     if math.isnan(val):
         return val
     if not math.isfinite(val):
@@ -685,10 +685,7 @@ def dec_to_base(val: float, base: int, places: Any) -> str | float:
 
 def convert_base(val: Any, from_base: int, to_base: int, places: Any) -> str | float:
     """Convert between bases 2, 8, and 16 via ConvertToDec + ConvertFromDec (analysishelper.cxx, analysis.cxx)."""
-    dec = base_to_dec(val, from_base)
-    if math.isnan(dec):
-        return dec
-    return dec_to_base(dec, to_base, places)
+    return dec_to_base(base_to_dec(val, from_base), to_base, places)
 
 
 def _approx_equal(a: float, b: float) -> bool:

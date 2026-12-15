@@ -440,9 +440,9 @@ def _dec_base_arg(number: Any, *, int32: bool) -> float:
         f = 0.0 if number is None else float(number)
     except (ValueError, TypeError):
         return VALUE_NAN
-    # whole_number(inf) raises OverflowError via approx_floor; passing inf through lets dec_to_base report Err:502.
-    if int32 and math.isfinite(f):
-        return float(whole_number(f))
+    if int32:
+        # double_to (interpr4.cxx:2199) sets IllegalFPOperation (#NUM!, plain NaN) for non-finite values.
+        return float(whole_number(f)) if math.isfinite(f) else float("nan")
     return f
 
 
