@@ -44,7 +44,6 @@ from .calc_functions_util import (
     is_number,
     map_scalar_args,
     number_text,
-    parse_date_serial,
     parse_datetime_serial,
     parse_number_text,
     parse_time_serial,
