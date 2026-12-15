@@ -228,9 +228,21 @@ def get_harper_binary(user_config_dir: str, *, heartbeat_fn: Callable[[dict[str,
     harper_dir = Path(user_config_dir) / "harper"
     suffix = ".exe" if os.name == "nt" else ""
     binary_path = harper_dir / f"harper-ls{suffix}"
-
-    release = _fetch_latest_release_asset(harper_dir, heartbeat_fn=heartbeat_fn)
     installed = _read_installed_version(harper_dir)
+
+    try:
+        release = _fetch_latest_release_asset(harper_dir, heartbeat_fn=heartbeat_fn)
+    except Exception as e:
+        if binary_path.is_file():
+            log.warning(
+                "[harper] Release check failed; continuing with installed %s: %s",
+                f"v{installed}" if installed else binary_path.name,
+                e,
+            )
+            if installed:
+                emit_progress(heartbeat_fn, _("Using installed harper-ls v{version}").format(version=installed))
+            return str(binary_path)
+        raise
 
     if not binary_path.exists() or installed != release.version:
         try:
