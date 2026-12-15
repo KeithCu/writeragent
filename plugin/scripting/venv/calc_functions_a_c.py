@@ -22,7 +22,9 @@ from .calc_functions_util import (
     DIV0_NAN,
     ILLEGAL_ARGUMENT_NAN,
     ILLEGAL_PARAMETER_NAN,
+    MAX_GENERATED_CELLS,
     OMITTED,
+    VALUE_NAN,
     approx_floor,
     argument_error,
     as_2d,
@@ -44,7 +46,6 @@ from .calc_functions_util import (
     propagate_errors,
     py_str,
     round_half_up,
-    scalar_args_error,
     scipy_stats,
     variance,
     whole_number,
@@ -542,9 +543,7 @@ def averageif(r: Any, crit: Any, ar: Any | None = None) -> float | str:
 def averageifs(ar: Any, *args: Any) -> float | str:
     # Criteria ranges must match the average range in shape, not just in cell
     # count. A 2x3 range and a 3x2 range both ravel to 6 and must not be averaged.
-    # Calc shows Err:502 for a shape mismatch (IterateParametersIfs, interpr1.cxx:6369-6372
-    # and :6614-6618) and Err:511 for odd/empty arity (ScAverageIfs, :6779); this family
-    # returns Excel's "#VALUE!" on purpose. No pairs must not average the whole range.
+    # No pairs must not average the whole range. None from criteria_pairs is #VALUE!; see its docstring.
     pairs = criteria_pairs(args)
     if pairs is None:
         return "#VALUE!"
@@ -914,10 +913,8 @@ def countif(r: Any, crit: Any) -> float | str:
 
 def countifs(*args: Any) -> float | str:
     # Every criteria range must be the same shape. A 2x3 and a 3x2 both have
-    # 6 cells; comparing raveled lengths counted them. Calc shows Err:502 for a shape
-    # mismatch (IterateParametersIfs, interpr1.cxx:6369-6372 and :6614-6618) and Err:511
-    # for odd/empty arity (ScCountIfs, :6796); this family returns Excel's "#VALUE!" on
-    # purpose. No pairs must not sum an empty mask and return 0.
+    # 6 cells; comparing raveled lengths counted them.
+    # No pairs must not sum an empty mask and return 0. None from criteria_pairs is #VALUE!; see its docstring.
     pairs = criteria_pairs(args)
     if pairs is None:
         return "#VALUE!"
@@ -1073,17 +1070,23 @@ confidence_norm = confidence
 
 
 def _choose_axis(array: Any, indices: tuple[Any, ...], axis: int) -> list[list[Any]] | float | str:
-    # ScChooseColsOrRows (interpr1.cxx): 1-based or negative indices (scalar or array); 0 or out-of-bounds is Err:504.
+    # ScChooseColsOrRows (interpr1.cxx): reads indices first to last; 1-based or negative indices (scalar or array);
+    # error index propagates, text/0/out-of-bounds is Err:504.
     if not indices:
         return ILLEGAL_PARAMETER_NAN
-    err = scalar_args_error(*indices)
-    if err is not None:
-        return err
     grid = as_2d(array)
     size = grid.shape[axis]
     picked: list[int] = []
     for raw in indices:
-        for cell in as_2d(raw).ravel():
+        err = argument_error(raw)
+        if err is not None:
+            return err
+        flat = as_2d(raw).ravel()
+        if (len(picked) + flat.size) * grid.shape[1 - axis] > MAX_GENERATED_CELLS:
+            return VALUE_NAN
+        for cell in flat:
+            if isinstance(cell, str):
+                return ILLEGAL_PARAMETER_NAN
             n = whole_number(cell)
             if n == 0 or abs(n) > size:
                 return ILLEGAL_PARAMETER_NAN

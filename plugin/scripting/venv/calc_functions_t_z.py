@@ -637,7 +637,8 @@ def _value_scalar(text: Any) -> float:
 
     # Accept "$", "€", "£", "¥" and both "-$5" and "$-5"; the venv has no document locale, so
     # EUR/GBP/JPY signs are accepted on purpose so converted euro-locale sheets (e.g. "€5") still parse.
-    # Accounting negatives "(1,234)" and fractional seconds "12:30:45.5" are not accepted.
+    # Known gaps: accounting negatives "(1,234)", fractional seconds "12:30:45.5", and month/day
+    # dates with no year such as "1/2" (Err:502 here; en-US Calc accepts M/D).
     sign = ""
     body = s
     if body[0] in "+-":
@@ -647,14 +648,9 @@ def _value_scalar(text: Any) -> float:
     if not sign and body and body[0] in "+-":
         sign, body = body[0], body[1:].lstrip()
 
-    percent = 0
-    while body.endswith("%"):
-        body = body[:-1].rstrip()
-        percent += 1
-
     parsed = parse_number_text(sign + body, for_value=True)
     if parsed is not None:
-        return finite_or_nan(parsed * (10.0 ** (-2 * percent)))
+        return parsed
 
     dt_ser = parse_datetime_serial(s)
     return ILLEGAL_ARGUMENT_NAN if dt_ser is None else dt_ser
@@ -1013,7 +1009,7 @@ def vlookup(lookup_val: Any, table: Any, col_index: Any, is_sorted: Any = True) 
         col = whole_number(col_index) - 1
     except (ValueError, TypeError, OverflowError):
         return "#VALUE!"
-    arr = np.atleast_2d(np.asarray(table, dtype=object))
+    arr = as_2d(table)
     if not 0 <= col < arr.shape[1]:
         return "Err:502"
     val = cell_value(lookup_val)
@@ -1303,11 +1299,13 @@ def trimrange(array: Any, trim_rows: Any = 3, trim_cols: Any = 3) -> list[list[A
     nonblank = np.fromiter((not is_range_blank(v) for v in grid.ravel()), dtype=bool, count=grid.size).reshape(n_rows, n_cols)
     rows = np.flatnonzero(nonblank.any(axis=1))
     if not rows.size:
+        # Excel does not document this case; a blank result keeps the spill rectangular.
         return [[None]]
     r0 = int(rows[0]) if tr & 1 else 0
     r1 = int(rows[-1]) + 1 if tr & 2 else n_rows
     cols = np.flatnonzero(nonblank[r0:r1].any(axis=0))
     if not cols.size:
+        # Excel does not document this case; a blank result keeps the spill rectangular.
         return [[None]]
     c0 = int(cols[0]) if tc & 1 else 0
     c1 = int(cols[-1]) + 1 if tc & 2 else n_cols
@@ -1319,7 +1317,7 @@ def vstack(*arrays: Any) -> list[list[Any]] | float:
 
 
 def _wrap_vector(vector: Any, wrap_count: Any, pad_with: Any, *, by_cols: bool) -> list[list[Any]] | float | str:
-    # ScWrapColsOrRows (interpr1.cxx:10149): reads wrap_count first (Err:504 if < 1), then requires a 1-D vector (Err:502 for 2-D).
+    # ScWrapColsOrRows (interpr1.cxx): reads wrap_count first (Err:504 if < 1), then requires a 1-D vector (Err:502 for 2-D).
     err = scalar_args_error(wrap_count, pad_with)
     if err is not None:
         return err
@@ -1332,7 +1330,9 @@ def _wrap_vector(vector: Any, wrap_count: Any, pad_with: Any, *, by_cols: bool) 
     n_chunks = (grid.size + count - 1) // count
     if count * n_chunks > MAX_GENERATED_CELLS:
         return VALUE_NAN
-    pad = NA_NAN if pad_with is OMITTED else pad_with
+    pad = NA_NAN if pad_with is OMITTED else cell_value(pad_with)
+    if pad is None:
+        pad = ""  # GetDoubleOrString (interpr4.cxx) reads empty cells via GetCellString
     items = grid.ravel().tolist()
     chunks = [items[i : i + count] for i in range(0, len(items), count)]
     if chunks and len(chunks[-1]) < count:
@@ -1351,8 +1351,8 @@ def wraprows(vector: Any, wrap_count: Any, pad_with: Any = OMITTED) -> list[list
 
 
 def _parse_serial_str(text: str) -> float | None:
-    # Differs from parse_datetime_serial on purpose (value/datevalue keep Calc-format parity;
-    # todate/toserial try fromisoformat first, whose accepted forms depend on the venv Python version).
+    # Differs from parse_datetime_serial on purpose (value, and datevalue via parse_date_serial,
+    # keep Calc-format parity; todate/toserial try fromisoformat first, whose accepted forms depend on the venv Python version).
     s = text.strip()
     try:
         parsed = dt.datetime.fromisoformat(s)
@@ -1361,24 +1361,35 @@ def _parse_serial_str(text: str) -> float | None:
     return datetime_to_serial(parsed)
 
 
-@propagate_errors
-def todate(serial: Any) -> dt.date | dt.datetime | float | None:
+# Do not @propagate_errors: plain NaN (error code 0) is a numeric-range blank and returns None; coded errors still propagate.
+def todate(serial: Any) -> dt.date | dt.datetime | float | str | None:
     """Convert a Calc serial, date/time string, or date object to ``datetime.date`` or ``datetime.datetime``.
 
     Whole serials return ``datetime.date`` and fractional serials return ``datetime.datetime``;
-    ``None``, ``NaT``, and blank text return ``None``. Serials snap via Calc's 15-digit
-    approximation before splitting (about 9 us resolution for current dates). Strings accept ISO
-    forms accepted by the venv's ``datetime.fromisoformat`` as well as Calc date/time formats.
-    Note that ``date`` and ``datetime`` cannot be ordered against each other in Python
-    (e.g. ``sorted``/``min``/``max`` on a mixed column raises ``TypeError``).
+    ``None``, plain NaN, ``NaT``, and blank text return ``None`` (coded errors propagate, and
+    multi-cell values return ``#VALUE!``). Serials snap via Calc's 15-digit approximation before
+    splitting (about 9 us resolution for current dates). Strings accept ``datetime.fromisoformat``
+    forms, the five ``parse_date_serial`` patterns (US ``m/d/Y`` tried before ``d/m/Y``), and
+    four ``parse_time_serial`` patterns; numeric text (e.g. ``"45306"``) and ``"15.01.2024"``
+    return ``Err:502``. Note that ``date`` and ``datetime`` cannot be ordered against each other
+    in Python (e.g. ``sorted``/``min``/``max`` on a mixed column raises ``TypeError``).
     """
+    serial = cell_value(serial)
+    if is_range_blank(serial):
+        return None
+    err = argument_error(serial)
+    if err is not None:
+        return err
+    if np.ndim(serial) > 0:
+        return VALUE_NAN
     if is_blank_input(serial):
         return None
     if isinstance(serial, np.datetime64):
         item = serial.item()
         if isinstance(item, dt.date):
             return item
-        return serial.astype("datetime64[us]").item()
+        us_val = serial.astype("datetime64[us]").item()
+        return us_val if isinstance(us_val, dt.date) else ILLEGAL_ARGUMENT_NAN
     if isinstance(serial, dt.date):
         return serial
     if isinstance(serial, str):
@@ -1404,21 +1415,27 @@ def todate(serial: Any) -> dt.date | dt.datetime | float | None:
     return dt.datetime(d.year, d.month, d.day) + td
 
 
-@propagate_errors
-def toserial(val: Any) -> float | None:
+# Do not @propagate_errors: plain NaN (error code 0) is a numeric-range blank and returns None; coded errors still propagate.
+def toserial(val: Any) -> float | str | None:
     """Convert a ``datetime.date``, ``datetime.datetime``, number, bool, or date/time string to a Calc day serial.
 
-    ``None``, ``NaT``, and blank text return ``None``; strings accept ISO forms accepted by the
-    venv's ``datetime.fromisoformat`` as well as Calc date/time formats. Unparseable strings and
-    infinite numbers return ``Err:502`` (``ILLEGAL_ARGUMENT_NAN``).
+    ``None``, plain NaN, ``NaT``, and blank text return ``None`` (coded errors propagate).
+    Strings accept ``datetime.fromisoformat`` forms, the five ``parse_date_serial`` patterns (US
+    ``m/d/Y`` tried before ``d/m/Y``), and four ``parse_time_serial`` patterns; numeric text
+    (e.g. ``"45306"``), ``"15.01.2024"``, unparseable strings, and infinite numbers return
+    ``Err:502`` (``ILLEGAL_ARGUMENT_NAN``).
     """
+    val = cell_value(val)
+    if is_range_blank(val):
+        return None
+    err = argument_error(val)
+    if err is not None:
+        return err
     if is_blank_input(val):
         return None
     if isinstance(val, np.datetime64):
         us_val = val.astype("datetime64[us]").item()
-        if us_val is None:
-            return None
-        return datetime_to_serial(us_val) if isinstance(us_val, dt.datetime) else date_to_serial(us_val)
+        return datetime_to_serial(us_val) if isinstance(us_val, dt.datetime) else ILLEGAL_ARGUMENT_NAN
     if isinstance(val, dt.datetime):
         return datetime_to_serial(val)
     if isinstance(val, dt.date):
