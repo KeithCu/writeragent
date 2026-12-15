@@ -1145,6 +1145,17 @@ def extract_numeric_array(
     return np.asarray(vals, dtype=float)
 
 
+def criteria_pairs(args: tuple[Any, ...]) -> list[tuple[Any, Any]] | None:
+    """Criteria pairs for AVERAGEIFS, COUNTIFS, MAXIFS, and MINIFS. None means #VALUE!.
+
+    Odd or empty args are None (Calc pushes Err:511 / Err:502; both export as
+    #VALUE!, which averageifs also returns). SUMIFS uses a different empty/odd contract.
+    """
+    if len(args) % 2 != 0 or not args:
+        return None
+    return [(args[i], args[i + 1]) for i in range(0, len(args), 2)]
+
+
 def criteria_reduce(
     values: Any,
     pairs: Sequence[tuple[Any, Any]],
