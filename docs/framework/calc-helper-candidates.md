@@ -159,7 +159,7 @@ These match the "15 not started" rows in the [import inventory](../calc/spreadsh
 | `arraytotext(a, fmt=0)`, `valuetotext(v, fmt=0)` | Text form of an array or value | S | **Later** |
 | `rot13(text)` | Add-in `ROT13` (the inventory lists it as N/A) | S | **Later** |
 | `bahttext(n)` | Thai baht in words | M | **Later** |
-| `findb`, `leftb`, `lenb`, `midb`, `replaceb`, `rightb`, `searchb` | Byte-counting variants for double-width text | M (needs the DBCS width rule) | **Later** |
+| `findb`, `leftb`, `lenb`, `midb`, `replaceb`, `rightb`, `searchb` | Byte-counting variants for double-width text; match LibreOffice 26.2.3, which counts an emoji or other non-BMP character as one character, not two UTF-16 halves (tdf#171165) | M (needs the DBCS width rule) | **Later** |
 | `opt_barrier`, `opt_touch`, `opt_prob_hit`, `opt_prob_inmoney` | Pricing add-in option formulas | M | **Later** |
 
 ### 3.8 Excel 365 functions LibreOffice does not have
@@ -189,7 +189,7 @@ These are the helpers that make hand-written `=PY()` code shorter. Several alrea
 A second pass over what LibreOffice and Excel shipped or previewed in 2025 and 2026, checked against `master` and the open step PRs (#4656–#4662).
 
 - **LibreOffice 25.8** added 14 functions ([what's new](https://whatsnew.libreoffice.org/25.8/)). `TEXTBEFORE`, `TEXTAFTER` and `TEXTSPLIT` are already helpers on `master`; the other 11 (`CHOOSECOLS` … `WRAPROWS`) are in #4659.
-- **LibreOffice 26.2 and 26.8** added no new worksheet functions that I could find ([26.2](https://whatsnew.libreoffice.org/26.2/), [26.8](https://www.omgubuntu.co.uk/2026/08/libreoffice-268-released)). 26.8's Shuffle is a menu command, not a function. The detailed 26.2 release notes on the wiki would not load, so a small function change there may have been missed.
+- **LibreOffice 26.2 and 26.8** added no new worksheet functions that I could find ([26.2](https://whatsnew.libreoffice.org/26.2/), [26.8](https://www.omgubuntu.co.uk/2026/08/libreoffice-268-released)). 26.8's Shuffle is a menu command, not a function. The Calc section of the full 26.2 release notes (read 15 December 2026) confirms no new functions; its one function change is a 26.2.3 fix that makes the byte functions such as `FINDB` and `LEFTB` handle characters outside the Basic Multilingual Plane, like emoji (tdf#171165).
 - **Excel** added trim references, the list-in-a-cell functions and file import:
 
 | Item | What it is | Effort | Verdict |
