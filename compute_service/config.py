@@ -43,7 +43,7 @@ VALID_LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "WARN", "ERROR", "CRIT
 LOOPBACK_HOSTS = frozenset({"", "127.0.0.1", "::1", "localhost"})
 # matplotlib savefig writes these itself. gif and bmp are not accepted.
 # svg is allowed only when an admin lists it: Collabora's add-in refuses SVG
-# (engine/scaddins/source/pythoncompute/anyjson.cxx isAcceptedFormat).
+# and WebP (engine/scaddins/source/pythoncompute/anyjson.cxx isAcceptedFormat).
 _IMAGE_FORMATS = frozenset({"png", "jpeg", "webp", "svg"})
 
 

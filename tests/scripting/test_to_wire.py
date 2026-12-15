@@ -493,3 +493,25 @@ def test_numeric_looking_bytes_stay_bytes_at_any_list_size() -> None:
     wire_grid = to_wire(grid)
     assert not is_split_grid(wire_grid)
     assert host_unpack_data(wire_grid) == grid
+
+
+def test_pil_image_payload_strips_icc_profile() -> None:
+    """PIL images sent as PNG drop any ICC profile without mutating the caller's image."""
+    import io
+
+    Image = pytest.importorskip("PIL.Image")
+    ImageCms = pytest.importorskip("PIL.ImageCms")
+
+    profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    img = Image.new("RGB", (4, 4), (10, 20, 30))
+    img.info["icc_profile"] = profile
+
+    # Confirm Pillow writes an iCCP chunk when icc_profile is not stripped.
+    raw = io.BytesIO()
+    img.save(raw, format="PNG")
+    assert b"iCCP" in raw.getvalue()
+
+    payload = to_wire(img)
+    assert payload["format"] == "png"
+    assert b"iCCP" not in payload["data"]
+    assert img.info.get("icc_profile") == profile
