@@ -21,8 +21,8 @@ from .calc_functions_i_m import mode
 from .calc_functions_util import (
     DIV0_NAN,
     ILLEGAL_ARGUMENT_NAN,
+    ILLEGAL_PARAMETER_NAN,
     OMITTED,
-    VALUE_NAN,
     approx_floor,
     argument_error,
     as_2d_object,
@@ -41,6 +41,7 @@ from .calc_functions_util import (
     propagate_errors,
     py_str,
     round_half_up,
+    scalar_args_error,
     scipy_stats,
     variance,
     whole_number,
@@ -1053,21 +1054,21 @@ confidence_norm = confidence
 
 
 def _choose_axis(array: Any, indices: tuple[Any, ...], axis: int) -> list[list[Any]] | float | str:
-    # ScChooseCols / ScChooseRows (interpr1.cxx): 1-based or negative indices; 0 or out-of-bounds is #VALUE!.
+    # ScChooseColsOrRows (interpr1.cxx): 1-based or negative indices (scalar or array); 0 or out-of-bounds is Err:504.
     if not indices:
-        return VALUE_NAN
-    for idx in reversed(indices):
-        err = argument_error(idx)
-        if err is not None:
-            return err
+        return ILLEGAL_PARAMETER_NAN
+    err = scalar_args_error(*indices)
+    if err is not None:
+        return err
     grid = as_2d_object(array)
     size = grid.shape[axis]
     picked: list[int] = []
     for raw in indices:
-        n = whole_number(raw)
-        if n == 0 or abs(n) > size:
-            return VALUE_NAN
-        picked.append(n - 1 if n > 0 else size + n)
+        for cell in as_2d_object(raw).ravel():
+            n = whole_number(cell)
+            if n == 0 or abs(n) > size:
+                return ILLEGAL_PARAMETER_NAN
+            picked.append(n - 1 if n > 0 else size + n)
     return (grid[:, picked] if axis == 1 else grid[picked, :]).tolist()
 
 

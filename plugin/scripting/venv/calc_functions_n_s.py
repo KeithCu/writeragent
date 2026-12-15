@@ -1203,6 +1203,7 @@ quartile_inc = quartile
 rank_eq = rank
 
 
+# Cap generated arrays to bound sandbox worker memory.
 _MAX_GEN_ARRAY_CELLS = 1_000_000
 
 
@@ -1229,7 +1230,7 @@ def randarray(rows: Any = 1, cols: Any = 1, lo: Any = 0.0, hi: Any = 1.0, whole:
 
 @propagate_errors
 def sequence(rows: Any, cols: Any = 1, start: Any = 1.0, step: Any = 1.0) -> list[list[float]] | float:
-    # ScSequence (interpr1.cxx): rows/cols <= 0 is Err:502; fills row-major with start + i * step.
+    # ScMatSequence (interpr5.cxx): rows/cols <= 0 is Err:502; uses start + i * step via NumPy instead of repeated addition.
     r = whole_number(rows)
     c = whole_number(cols)
     s = float(start)

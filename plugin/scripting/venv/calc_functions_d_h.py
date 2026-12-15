@@ -25,7 +25,6 @@ from .calc_functions_util import (
     NESTED_ARRAY_NAN,
     VALUE_NAN,
     approx_floor,
-    argument_error,
     as_2d_object,
     as_nonzero,
     cell_text,
@@ -50,6 +49,7 @@ from .calc_functions_util import (
     regression_result,
     round_half_up,
     round_sig,
+    scalar_args_error,
     scipy_stats,
     serial_to_date,
     trend_fit,
@@ -1090,34 +1090,30 @@ gammaln_precise = gammaln
 
 
 def drop(array: Any, rows: Any = 0, cols: Any = 0) -> list[list[Any]] | float | str:
-    # ScDrop (interpr1.cxx): drops leading (>0) or trailing (<0) rows/cols; dropping all rows or cols is #VALUE!.
-    for param in (cols, rows):
-        err = argument_error(param)
-        if err is not None:
-            return err
+    # ScTakeOrDrop (interpr1.cxx): drops leading (>0) or trailing (<0) rows/cols; abs(n) >= size leaves that axis unchanged.
+    err = scalar_args_error(rows, cols)
+    if err is not None:
+        return err
     grid = as_2d_object(array)
     n_rows, n_cols = grid.shape
     r = 0 if rows is None else whole_number(rows)
     c = 0 if cols is None else whole_number(cols)
-    if abs(r) >= n_rows or abs(c) >= n_cols:
-        return VALUE_NAN
-    row_slice = slice(r, None) if r >= 0 else slice(None, n_rows + r)
-    col_slice = slice(c, None) if c >= 0 else slice(None, n_cols + c)
+    row_slice = slice(None) if abs(r) >= n_rows else (slice(r, None) if r >= 0 else slice(None, n_rows + r))
+    col_slice = slice(None) if abs(c) >= n_cols else (slice(c, None) if c >= 0 else slice(None, n_cols + c))
     return grid[row_slice, col_slice].tolist()
 
 
 def expand(array: Any, rows: Any = None, cols: Any = None, pad_with: Any = NA_NAN) -> list[list[Any]] | float | str:
-    # ScExpand (interpr1.cxx): pads array to (rows, cols) with pad_with (default #N/A); shrinking is #VALUE!.
-    for param in (cols, rows):
-        err = argument_error(param)
-        if err is not None:
-            return err
+    # ScExpand (interpr1.cxx): pads array to (rows, cols) with pad_with (default #N/A); target < 1 or shrinking is Err:502.
+    err = scalar_args_error(rows, cols)
+    if err is not None:
+        return err
     grid = as_2d_object(array)
     n_rows, n_cols = grid.shape
     target_r = n_rows if rows is None else whole_number(rows)
     target_c = n_cols if cols is None else whole_number(cols)
-    if target_r < n_rows or target_c < n_cols:
-        return VALUE_NAN
+    if target_r < 1 or target_c < 1 or target_r < n_rows or target_c < n_cols:
+        return ILLEGAL_ARGUMENT_NAN
     out = np.full((target_r, target_c), pad_with, dtype=object)
     out[:n_rows, :n_cols] = grid
     return out.tolist()

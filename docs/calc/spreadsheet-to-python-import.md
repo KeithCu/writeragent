@@ -579,6 +579,7 @@ Convention: `data` is the primary injected range; `data[n]` is multi-range varar
 | `TRANSPOSE` | `np.array(data).T.tolist()` | **Shipped** |
 | `MMULT` | `np.matmul` | Planned (P3) |
 | `FILTER`, `SORT`, `UNIQUE`, `SORTBY` | `_filter`, `_sort`, `_unique`, `_sortby` | **Shipped** (array return) |
+| `VSTACK`, `HSTACK`, `TAKE`, `DROP`, `CHOOSECOLS`, `CHOOSEROWS`, `TOCOL`, `TOROW`, `WRAPROWS`, `WRAPCOLS`, `EXPAND`, `SEQUENCE`, `RANDARRAY`, `TRIMRANGE` | `calc.*` array-shaping helpers (`TRIMRANGE` Excel-only) | **Shipped** |
 
 ### 8.10 Already Python / special
 
@@ -607,7 +608,7 @@ Convention: `data` is the primary injected range; `data[n]` is multi-range varar
 
 Curated from [LibreOffice Functions by Category](https://help.libreoffice.org/latest/en-US/text/scalc/01/04060100.html), [Calc Guide 25.2 Ch.9](https://books.libreoffice.org/en/CG252/CG25209-FormulasAndFunctions.html), and [Microsoft–LibreOffice function comparison](https://wiki.documentfoundation.org/Documentation/Calc_Functions) (~508 LO built-ins total). **Status** reflects [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) as of the Tier A/B/C/D port (157 shipped).
 
-**Inventory summary:** **220 / 374** functions in this master list are **Shipped** in [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) (217 emitters including `ROW`/`COLUMN`/`IFS`/`SWITCH` handlers). Fifteen financial names (ODDLYIELD through VDB in the financial table) are **Not started**: the translator used to emit `calc.<name>(...)` for helpers that do not exist, so import reported success and recalc raised `AttributeError`.
+**Inventory summary:** **234 / 388** functions in this master list are **Shipped** in [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) (231 emitters including `ROW`/`COLUMN`/`IFS`/`SWITCH` handlers). Fifteen financial names (ODDLYIELD through VDB in the financial table) are **Not started**: the translator used to emit `calc.<name>(...)` for helpers that do not exist, so import reported success and recalc raised `AttributeError`.
  LibreOffice Calc exposes **~508** built-ins ([Calc Guide 25.2 Ch.9](https://books.libreoffice.org/en/CG252/CG25209-FormulasAndFunctions.html), [Functions by Category](https://help.libreoffice.org/latest/en-US/text/scalc/01/04060100.html)); this curated list (~374) is the **conversion goal set** for business/statistical workbooks—not every locale alias (`*_ADD`, `*_EXCEL2003`) or extension-only symbol.
 
 | Status | Meaning |
@@ -831,12 +832,17 @@ Use `list_functions` (chat tool) against a live Calc session for the authoritati
 | `TANH` | Shipped |
 | `TRUNC` | Shipped |
 
-### Array (16/16 shipped)
+### Array (30/30 shipped)
 | Function | Status |
 |----------|--------|
+| `CHOOSECOLS` | Shipped |
+| `CHOOSEROWS` | Shipped |
+| `DROP` | Shipped |
+| `EXPAND` | Shipped |
 | `FILTER` | Shipped |
 | `FREQUENCY` | Shipped |
 | `GROWTH` | Shipped |
+| `HSTACK` | Shipped |
 | `LINEST` | Shipped |
 | `LOGEST` | Shipped |
 | `MDETERM` | Shipped |
@@ -844,12 +850,21 @@ Use `list_functions` (chat tool) against a live Calc session for the authoritati
 | `MMULT` | Shipped |
 | `MTRANS` | Shipped |
 | `MUNIT` | Shipped |
+| `RANDARRAY` | Shipped |
+| `SEQUENCE` | Shipped |
 | `SORT` | Shipped |
 | `SORTBY` | Shipped |
 | `SUMPRODUCT` | Shipped |
+| `TAKE` | Shipped |
+| `TOCOL` | Shipped |
+| `TOROW` | Shipped |
 | `TRANSPOSE` | Shipped |
 | `TREND` | Shipped |
+| `TRIMRANGE` | Shipped (Excel-only) |
 | `UNIQUE` | Shipped |
+| `VSTACK` | Shipped |
+| `WRAPCOLS` | Shipped |
+| `WRAPROWS` | Shipped |
 
 ### Statistical (83/83 shipped)
 | Function | Status |
