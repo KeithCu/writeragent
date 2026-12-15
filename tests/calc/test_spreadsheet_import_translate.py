@@ -1120,3 +1120,13 @@ def test_translate_section5_inline_emitter_fixes():
     assert exec_result(translate_formula("=STDEVP(A1:A4)", "B1"), mixed) == pytest.approx(10.0)
     assert exec_result(translate_formula("=VAR(A1:A4)", "B1"), mixed) == pytest.approx(200.0)
     assert exec_result(translate_formula("=VARP(A1:A4)", "B1"), mixed) == pytest.approx(100.0)
+
+
+def test_translate_maxifs_minifs():
+    res_max = translate_formula('=MAXIFS(A1:A4; B1:B4; "B"; C1:C4; ">1")', "D1")
+    assert res_max.ok
+    assert exec_result(res_max, [[10, 25, 5, 40], ["A", "B", "A", "B"], [1, 1, 2, 2]]) == 40.0
+
+    res_min = translate_formula('=MINIFS(A1:A4; B1:B4; "B")', "D1")
+    assert res_min.ok
+    assert exec_result(res_min, [[10, 25, 5, 40], ["A", "B", "A", "B"]]) == 25.0
