@@ -16,21 +16,22 @@ How a helper reports a sheet error. Each function uses one of these, and its tes
    cannot convert into #VALUE! (ScGlobal::ConvertStringToValue, sc/source/core/data/global2.cxx).
 2. Return float("nan"). The cell shows #NUM! (a plain NaN is IllegalFPOperation in
    GetDoubleErrorValue). Used for arguments outside a function's domain, for results that
-   are not finite (finite_or_nan), and for roundsig overflow (sig - 1 - floor(log10|x|) > 308 -> plain NaN).
+   are not finite (finite_or_nan), for roundsig overflow (as Calc's RoundSignificant),
+   and for +inf digits in roundsig.
    A few helpers return NaN where Excel shows #VALUE!, #DIV/0!
    or #N/A (e.g. days360 and euroconvert text flags); the comment at that return says which.
    NA_NAN shows #N/A (na, xmatch miss, textsplit padding, textafter/textbefore miss or empty text, prob size
    mismatch, take count 0, empty tocol/torow, stack/expand/wrap padding), NESTED_ARRAY_NAN shows Err:533 (filter with no match and no if_empty),
    VALUE_NAN shows #VALUE! (textafter/textbefore bad flag or instance, encodeurl and numbervalue empty text,
    find/search miss, empty pattern, or start outside the text (FIND) / past the text (SEARCH), trimrange mode, empty vstack()/hstack(), generated-array size cap,
-   matches/todate/toserial on a multi-cell value, and dec2bin/dec2hex/dec2oct text they cannot read as a number),
+   matches/todate/toserial on a multi-cell value, matches/mask with a multi-cell criterion, and dec2bin/dec2hex/dec2oct text they cannot read as a number),
    DIV0_NAN shows #DIV/0! (gammadist density at 0 with alpha < 1, averageif/averageifs no match, sln), ILLEGAL_PARAMETER_NAN
    shows Err:504 (xmatch bad mode, choose* index, tocol ignore, wrap count), and ILLEGAL_ARGUMENT_NAN shows Err:502 (the domain checks
    of negbinomdist, hypgeomdist, combina, fact, the bit functions, decimal radix, db, ddb,
    cumipmt/cumprinc, ipmt/ppmt, rate, pduration, rri, ttest, tdist, tinv, fdist, finv, percentrank significance, trimmean percent,
    left, mid, quotient, right, search, substitute, gcd, lcm, value, expand shrink, 2-D wrap, sequence/randarray sizes
    and bounds, roundsig, todate, toserial, and the base conversions (bin2dec ... oct2hex: bad digit, length,
-   range, places); roundsig also returns plain NaN for a +inf digits argument and dec2bin/dec2oct return plain NaN for non-finite input).
+   range, places); dec2bin/dec2oct also return plain NaN for non-finite input).
 3. Return an error token string ("#VALUE!", "#N/A", "#NUM!", "#DIV/0!", "Err:502", "Err:504",
    or a propagated Err:<n> token). The add-in shows that error. Used where the cell must show
    a token other than #NUM! and the helper catches its own parse errors (lookup, text, array
@@ -275,23 +276,23 @@ _SAL_MAX_INT32: int = 2**31 - 1
 
 
 def string_position(val: Any) -> int:
-    """String position/count (CheckStringPositionArgument, GetStringPositionArgument in interpre.hxx): approxFloor, blank is 0, negative stays negative, non-finite or floored > SAL_MAX_INT32 is -1."""
+    """String position/count (CheckStringPositionArgument, GetStringPositionArgument in interpre.hxx): approxFloor, blank is 0, negative, non-finite, or floored > SAL_MAX_INT32 is -1."""
     number = 0.0 if val is None else float(val)
     if not math.isfinite(number):
         return -1
     floored = approx_floor(number)
-    return -1 if floored > _SAL_MAX_INT32 else floored
+    return -1 if floored < 0 or floored > _SAL_MAX_INT32 else floored
 
 
 def map_scalar_args(fn: Callable[..., float], *args: Any) -> float | np.ndarray:
     """Apply a scalar ``fn`` (returning ``float``) elementwise when any arg is a multi-cell range or array.
 
-    ``map_over_range`` does not fit here: a blank has to reach ``fn`` as ``None``, the output has
-    to stay a float ndarray carrying coded NaNs, and ``map_over_range`` returns ``""`` for a blank
-    row without calling ``fn``, nests error tokens, and swallows every ``Exception``.
-    Callers are ``@propagate_errors``, which already returns a range's first coded error before
-    ``fn`` runs, so any NaN element reaching here is a blank (mapped to ``None``). Per-element
-    ``ValueError`` / ``TypeError`` becomes ``VALUE_NAN`` (``#VALUE!``).
+    ``map_over_range`` does not fit here: it iterates a primary vector and returns lists with
+    ``"#VALUE!"`` strings, whereas this helper does elementwise 2-D broadcasting and keeps the
+    output as a float ndarray carrying coded NaNs. Callers are ``@propagate_errors``, which
+    already returns a range's first coded error before ``fn`` runs, so any NaN element reaching
+    here is a blank (mapped to ``None``). Per-element ``ValueError`` / ``TypeError`` becomes
+    ``VALUE_NAN`` (``#VALUE!``).
     """
     arrays = [np.asarray(a, dtype=object) for a in args]
     if all(a.ndim == 0 for a in arrays):
@@ -412,8 +413,10 @@ def parse_number_text(
 ) -> float | None:
     """Parse a number string per ScNumberValue (interpr1.cxx), or None if invalid.
 
-    When ``for_value`` is True (VALUE's en-US scan), grouped digits must be in threes and inner
-    spaces are not separators.
+    When ``for_value`` is True (VALUE's en-US scan), three rules differ from NUMBERVALUE:
+    - grouped digits must be in threes;
+    - inner spaces are kept (not stripped as separators);
+    - a space is allowed before ``%``.
     """
     # ScNumberValue order: group separators removed first, then whitespace, then trailing '%'.
     # When the group separator equals the decimal separator, do not strip it.
@@ -451,7 +454,7 @@ def collect_nonneg_ints(*args: Any) -> list[int] | None:
     """Floored non-negative ints for GCD/LCM (ScGCD/ScLCM, interpr5.cxx), or None if any is negative.
 
     Scalar blanks count as 0.0 (GetDouble of an empty single-cell ref); blanks and text inside a
-    multi-cell range are skipped. Scalar strings raise ValueError (Calc GetDouble -> #VALUE!).
+    multi-cell range are skipped. Non-numeric scalar text raises ValueError (Calc GetDouble -> #VALUE!).
     """
     nums: list[float] = []
     for arg in args:
@@ -693,21 +696,19 @@ def dec_to_base(val: int | float, base: int, places: Any) -> str | float:
 
     A NaN input is the caller's error and is returned unchanged.
     """
-    if isinstance(val, int):
-        n = val
-    else:
-        if math.isnan(val):
-            return val
-        if not math.isfinite(val):
-            return ILLEGAL_ARGUMENT_NAN
-        n = approx_floor(val)
+    if math.isnan(val):
+        return val
+    if not math.isfinite(val):
+        return ILLEGAL_ARGUMENT_NAN
+    n = approx_floor(val)
     # == SCA_MAX{2,8,16}+1 in analysis.cxx: the range is set by the target base
     half = (base**_BASE_MAX_PLACES) // 2
     if n < -half or n >= half:
         return ILLEGAL_ARGUMENT_NAN
     # A blank cell reaches the add-in as 0.0 (Err:502 like places=0; ScInterpreter::ScExternal
     # GetCellValue, interpr4.cxx); OMITTED and "" both mean not given (no padding,
-    # ScaAnyConverter::getDouble, analysishelper.cxx: an empty string sets bContainsVal=false).
+    # ScaAnyConverter::getDouble, analysishelper.cxx: an empty string sets bContainsVal=false;
+    # an ndarray places would compare elementwise).
     use_places = places is not OMITTED and not (isinstance(places, str) and places == "")
     p = 0
     if use_places:

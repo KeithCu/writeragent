@@ -198,11 +198,36 @@ _ROW_COL_EMITTERS = {
 }
 
 
+# getFormulaArray goes through lcl_GetInputString, which uses mapAPItoGrammar(bEnglish, false)
+# (sc/source/ui/unoobj/cellsuno.cxx) and spells Analysis add-ins by programmatic name, so
+# =EDATE(...) arrives as COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GETEDATE(...). The prefix is stripped
+# so those cells reach the same emitters as the plain names.
 _ANALYSIS_ADDIN_PREFIX = "COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GET"
+
+# Calc registers these Analysis add-in variants as DOUBLE (scaddins/source/analysis/analysishelper.cxx
+# pFuncDatas): they differ from the built-in helpers (e.g. LCM of an all-text range is 0, ISEVEN_ADD
+# returns 1/0), so they stay native Calc instead of being stripped onto the built-in emitters.
+_NATIVE_DOUBLE_ADDINS = frozenset(
+    f"{_ANALYSIS_ADDIN_PREFIX}{name}"
+    for name in (
+        "ISEVEN",
+        "ISODD",
+        "GCD",
+        "LCM",
+        "WEEKNUM",
+        "NETWORKDAYS",
+        "EFFECT",
+        "NOMINAL",
+        "CUMIPMT",
+        "CUMPRINC",
+    )
+)
 
 
 def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     raw_name = str(node.tvalue).upper().replace("_XLFN.", "")
+    if raw_name in _NATIVE_DOUBLE_ADDINS:
+        raise TranslationError("UNSUPPORTED_FUNCTION", f"add-in variant {raw_name} differs from built-in helper")
     is_addin = raw_name.startswith(_ANALYSIS_ADDIN_PREFIX)
     name = raw_name.removeprefix(_ANALYSIS_ADDIN_PREFIX)
     spec = _ROW_COL_EMITTERS.get(name)

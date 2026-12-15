@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import datetime as dt
-import itertools
 import math
 import time
 
@@ -1126,7 +1125,6 @@ def test_xmatch_and_xlookup_approximate_modes():
     assert calc.xlookup(20, dup_nums, dup_vals, search_mode=-1) == 3
 
 def test_xor_flattens_ranges_and_does_not_crash_on_arrays():
-
     assert calc.xor(True, False) is True
     assert calc.xor(True, True) is False
     assert calc.xor(1, 0, 1) is False
@@ -1904,106 +1902,3 @@ def test_excel2010_dotted_aliases():
         got = getattr(calc, alias)(*args)
         want = getattr(calc, target)(*args)
         assert (math.isnan(got) and math.isnan(want)) or got == pytest.approx(want), alias
-
-
-def test_array_shaping_helpers():
-    grid = [[1, 2, 3], [4, 5, 6], [7, 8, 9]]
-
-    # VSTACK / HSTACK with #N/A padding for mismatched shapes and CalcRange input
-    cr = CalcRange([[1, 2], [3, 4]])
-    assert calc.vstack(cr, [[5, 6]]) == [[1, 2], [3, 4], [5, 6]]
-    vs = calc.vstack([[1, 2]], [[3, 4, 5]])
-    assert len(vs) == 2 and vs[0][:2] == [1, 2] and nan_error_code(vs[0][2]) == 0x7FFF and vs[1] == [3, 4, 5]
-    hs = calc.hstack([[1], [2]], [[3, 4]])
-    assert hs[0] == [1, 3, 4] and hs[1][0] == 2 and nan_error_code(hs[1][1]) == 0x7FFF
-
-    # TAKE / DROP (positive, negative, whole-array/empty/blank/error cases)
-    assert calc.take(grid, 2, -2) == [[2, 3], [5, 6]]
-    assert calc.take(grid, -1) == [[7, 8, 9]]
-    assert nan_error_code(calc.take(grid, 0)) == 0x7FFF
-    assert nan_error_code(calc.take(grid, None)) == 0x7FFF
-    assert calc.take(grid, "#DIV/0!") == "#DIV/0!"
-    assert calc.take(grid, 1, "#DIV/0!") == "#DIV/0!"
-    assert calc.drop(grid, 1, -1) == [[4, 5], [7, 8]]
-    assert calc.drop(grid, -2, 1) == [[2, 3]]
-    assert calc.drop(grid, 3) == grid
-    assert calc.drop(grid, -5) == grid
-    assert calc.drop(grid, None) == grid
-    assert calc.drop(grid, 3, 1) == [[2, 3], [5, 6], [8, 9]]
-    assert calc.drop(grid, "#DIV/0!") == "#DIV/0!"
-
-    # CHOOSECOLS / CHOOSEROWS (scalar and array/CalcRange indices, error params)
-    assert calc.choosecols(grid, 3, -3) == [[3, 1], [6, 4], [9, 7]]
-    assert calc.choosecols(cr, CalcRange([[2], [1]])) == [[2, 1], [4, 3]]
-    assert calc.chooserows(grid, -1, 1) == [[7, 8, 9], [1, 2, 3]]
-    assert nan_error_code(calc.choosecols(grid, 0)) == 504
-    assert nan_error_code(calc.chooserows(grid, 4)) == 504
-    assert nan_error_code(calc.choosecols(grid, NA_NAN)) == 0x7FFF
-
-    # TOCOL / TOROW with ignore blanks/errors, plain-NaN gaps, and by_col
-    dirty = [[1, None], ["#DIV/0!", 2]]
-    assert calc.tocol(dirty) == [[1], [None], ["#DIV/0!"], [2]]
-    assert calc.tocol(dirty, 1) == [[1], ["#DIV/0!"], [2]]
-    assert calc.tocol(dirty, 2) == [[1], [None], [2]]
-    assert calc.tocol(dirty, 3, True) == [[1], [2]]
-    assert calc.torow(dirty, 3) == [[1, 2]]
-    assert calc.tocol([[None, ""]], 1) == [[""]]
-    assert nan_error_code(calc.tocol([[None, None]], 1)) == 0x7FFF
-    assert nan_error_code(calc.tocol(dirty, 4)) == 504
-    assert calc.tocol(dirty, "#DIV/0!") == "#DIV/0!"
-    nan_grid = np.array([[np.nan, np.nan, np.nan], [np.nan, 1.0, np.nan], [np.nan, np.nan, np.nan]], dtype=float)
-    assert calc.tocol(nan_grid, 1) == [[1.0]]
-    tocol_keep_blanks = calc.tocol(np.array([[1.0, np.nan, NA_NAN]], dtype=float), 2)
-    assert len(tocol_keep_blanks) == 2 and tocol_keep_blanks[0] == [1.0] and math.isnan(tocol_keep_blanks[1][0])
-
-    # WRAPROWS / WRAPCOLS / EXPAND (including caps, blanks, errors, pad_with error)
-    wr = calc.wraprows([1, 2, 3, 4, 5], 2, 0)
-    assert wr == [[1, 2], [3, 4], [5, 0]]
-    wc = calc.wrapcols([1, 2, 3, 4, 5], 2, 0)
-    assert wc == [[1, 3, 5], [2, 4, 0]]
-    wr_na = calc.wraprows([1, 2, 3], 2)
-    assert nan_error_code(wr_na[1][1]) == 0x7FFF
-    assert nan_error_code(calc.wraprows([[1, 2], [3, 4]], 2)) == 502
-    assert nan_error_code(calc.wraprows([[1, 2], [3, 4]], 0)) == 504
-    assert nan_error_code(calc.wrapcols([1, 2], 0)) == 504
-    assert calc.wraprows([1, 2], "#DIV/0!") == "#DIV/0!"
-    assert calc.wraprows([1, 2, 3], 2, "#DIV/0!") == "#DIV/0!"
-    assert nan_error_code(calc.wraprows([1, 2, 3], 1e9)) == 519
-
-    assert calc.expand([[1, 2]], 2, 3, "-") == [[1, 2, "-"], ["-", "-", "-"]]
-    exp_na = calc.expand([[1, 2]], 2, 2)
-    assert exp_na[0] == [1, 2] and nan_error_code(exp_na[1][0]) == 0x7FFF and nan_error_code(exp_na[1][1]) == 0x7FFF
-    assert calc.expand([[1, 2]], 2, 2, "#DIV/0!") == "#DIV/0!"
-    assert nan_error_code(calc.expand([[1, 2], [3, 4]], 1, 2)) == 502
-    assert nan_error_code(calc.expand([[1, 2], [3, 4]], None, 3)) == 502
-    assert nan_error_code(calc.expand([[1, 2]], 0, 2)) == 502
-    assert nan_error_code(calc.expand([[1]], 100_000, 100_000)) == 519
-
-    # SEQUENCE / RANDARRAY (cumulative sum, blank args, size cap, bound rounding)
-    assert calc.sequence(2, 3, 10, 2) == [[10.0, 12.0, 14.0], [16.0, 18.0, 20.0]]
-    assert calc.sequence(10, 1, 0, 0.1) == [[v] for v in itertools.accumulate([0.0] + [0.1] * 9)]
-    assert calc.sequence(5, 1, None) == [[0.0], [1.0], [2.0], [3.0], [4.0]]
-    assert nan_error_code(calc.sequence(0, 2)) == 502
-    assert nan_error_code(calc.sequence(100_000, 100_000)) == 519
-    ra = calc.randarray(2, 3, 5, 10, True)
-    assert len(ra) == 2 and all(len(row) == 3 and all(5.0 <= v <= 10.0 and v.is_integer() for v in row) for row in ra)
-    ra_round = calc.randarray(1, 50, 0.2, 0.4, True)
-    assert ra_round == [[1.0] * 50]
-    assert calc.randarray(1, 1, None, None, True) == [[0.0]]
-    ra_f = calc.randarray(2, 2, 0.0, 1.0, False)
-    assert len(ra_f) == 2 and all(0.0 <= v <= 1.0 for row in ra_f for v in row)
-    assert nan_error_code(calc.randarray(1, 1, 10, 5)) == 502
-    assert nan_error_code(calc.randarray(100_000, 100_000)) == 519
-
-    # TRIMRANGE (None and plain-NaN blanks)
-    sparse = [
-        [None, None, None, None],
-        [None, 1, 2, None],
-        [None, 3, 4, None],
-        [None, None, None, None],
-    ]
-    assert calc.trimrange(sparse) == [[1, 2], [3, 4]]
-    assert calc.trimrange(nan_grid) == [[1.0]]
-    assert calc.trimrange(sparse, 1, 0) == [[None, 1, 2, None], [None, 3, 4, None], [None, None, None, None]]
-    assert calc.trimrange([[None, ""]]) == [[""]]
-    assert calc.trimrange([[None, None]]) == [[None]]

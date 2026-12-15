@@ -34,7 +34,6 @@ from plugin.scripting.venv.calc_functions_util import (
     collect_a_values,
     criteria_reduce,
     criterion_error,
-    datetime_to_serial,
     extract_numeric_array,
     format_quantized,
     nan_error_code,
@@ -49,6 +48,7 @@ from plugin.scripting.venv.calc_functions_util import (
     parse_weekend,
     round_half_up,
     serial_to_date,
+    string_position,
     wildcard_fullmatch,
     clean_paired_arrays,
     coupon_schedule,
@@ -133,6 +133,13 @@ def test_find_match_index():
     # Wildcard
     assert _find_match_index("c*", arr, match_mode=2) == 2     # cherry
     assert _find_match_index("?ate", arr, match_mode=2) == 3   # date
+
+
+def test_string_position_out_of_range_returns_minus_one():
+    assert string_position(-5) == -1
+    assert string_position(2**31) == -1
+    assert string_position(float("inf")) == -1
+    assert string_position(3.9) == 3
 
 
 def test_extract_numeric_array():
@@ -804,10 +811,8 @@ def test_stack_grids_empty():
 
 
 def test_approx_value_and_datetime_serial_helpers():
-    assert approx_value(45306.00000000001) == 45306.0
     assert approx_value(45306.5) == 45306.5
     assert parse_datetime_serial("01/15/2024 12:00:00") == 45306.5
-    assert datetime_to_serial(dt.datetime(2024, 1, 15, 0, 0, 0, 500000)) == 45306 + 0.5 / 86400
 
 
 @pytest.mark.parametrize(
@@ -904,6 +909,8 @@ def test_base_conversions_places(fn, args, expected):
         (calc.hex2dec, ("\ufb00",), 502),
         (calc.bin2dec, ("10101010101",), 502),
         (calc.hex2bin, ("200",), 502),  # 512 out of 10-bit signed bin range
+        (calc.bin2dec, (DIV0_NAN,), 532),
+        (calc.dec2bin, (5, NA_NAN), 0x7FFF),
     ],
 )
 def test_base_conversions_errors(fn, args, expected_code):

@@ -7,17 +7,7 @@
 from __future__ import annotations
 
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import with_native_doc
-
-
-def _skip_if_py_worker_unavailable(doc, sheet) -> None:
-    probe = sheet.getCellByPosition(9, 0)
-    probe.setFormula('=PY("import numpy; result = 1")')
-    doc.calculateAll()
-    if probe.getValue() != 1.0:
-        import unittest
-
-        raise unittest.SkipTest("numpy unavailable in headless =PY() worker")
+from plugin.tests.testing_utils import skip_if_py_worker_unavailable, with_native_doc
 
 
 def _run_conversion(doc, _ctx, **kwargs):
@@ -65,7 +55,7 @@ def test_convert_spreadsheet_to_python_basic(ctx, doc):
     assert is_py_formula_text(target_sheet.getCellByPosition(1, 3).getFormula())
     assert is_py_formula_text(target_sheet.getCellByPosition(1, 4).getFormula())
     if target_sheet.getCellByPosition(1, 2).getValue() != 43891.0:
-        _skip_if_py_worker_unavailable(doc, sheet)
+        skip_if_py_worker_unavailable(doc, sheet)
         assert target_sheet.getCellByPosition(1, 2).getValue() == 43891.0
     assert target_sheet.getCellByPosition(1, 3).getValue() == 10.0
     assert target_sheet.getCellByPosition(1, 4).getString() == "1010"
@@ -97,7 +87,7 @@ def test_convert_vectorized_columns_verify(ctx, doc):
         verify=True,
     )
     if res["failed_verifications"]:
-        _skip_if_py_worker_unavailable(doc, sheet)
+        skip_if_py_worker_unavailable(doc, sheet)
         assert res["failed_verifications"] == [], f"Verification mismatches: {res['failed_verifications']}"
 
     target_sheet = doc.getSheets().getByName("PythonImport")

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from plugin.framework.uno_context import get_desktop
 from plugin.testing_runner import native_test
-from tests.testing_utils import TestingFactory
+from tests.testing_utils import TestingFactory, skip_if_py_worker_unavailable
 
 _CORPUS_DIR = Path(__file__).resolve().parents[1] / "fixtures" / "spreadsheet_import_corpus"
 
@@ -55,11 +55,7 @@ def test_corpus_income_statement_verify(ctx):
             raise unittest.SkipTest(f"No formulas converted in {path} (skipped={len(report.get('skipped', []))})")
         pass_rate = len(converted) / total_attempted
         if pass_rate < 0.90:
-            probe = sheet.getCellByPosition(25, 0)
-            probe.setFormula('=PY("import numpy; result = 1")')
-            doc.calculateAll()
-            if probe.getValue() != 1.0:
-                raise unittest.SkipTest("numpy unavailable in headless =PY() worker")
+            skip_if_py_worker_unavailable(doc, sheet, col=25)
         assert pass_rate >= 0.90, f"verify pass rate {pass_rate:.1%}: {failed[:5]}"
     finally:
         TestingFactory.close_doc(doc)
