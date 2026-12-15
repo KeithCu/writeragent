@@ -23,11 +23,13 @@ from plugin.scripting.calc_range import CalcRange
 from .calc_functions_util import (
     ILLEGAL_ARGUMENT_NAN,
     ILLEGAL_PARAMETER_NAN,
+    MAX_GENERATED_CELLS,
     NA_NAN,
     OMITTED,
     VALUE_NAN,
     approx_floor,
     argument_error,
+    as_2d,
     as_nonzero,
     build_holiday_set,
     cell_text,
@@ -40,9 +42,13 @@ from .calc_functions_util import (
     first_error,
     format_quantized,
     is_calc_error,
+    is_coded_error,
     is_number,
+    is_range_blank,
     map_scalar_args,
     number_text,
+    pad_value,
+    params_error,
     parse_date_serial,
     parse_number_text,
     parse_time_serial,
@@ -53,7 +59,9 @@ from .calc_functions_util import (
     round_half_up,
     scipy_stats,
     serial_to_date,
+    shaped_grid,
     sorted_match,
+    stack_grids,
     trend_fit,
     value_matcher,
     variance,
@@ -68,6 +76,7 @@ __all__ = [
     "fmt",
     "t",
     "t_inv_2t",
+    "take",
     "tdist",
     "text",
     "textafter",
@@ -77,9 +86,12 @@ __all__ = [
     "time",
     "timevalue",
     "tinv",
+    "tocol",
+    "torow",
     "trend",
     "trim",
     "trimmean",
+    "trimrange",
     "ttest",
     "type",
     "unichar",
@@ -89,11 +101,14 @@ __all__ = [
     "vara",
     "varpa",
     "vlookup",
+    "vstack",
     "weekday",
     "weeknum",
     "weibull",
     "workday",
     "workday_intl",
+    "wrapcols",
+    "wraprows",
     "xirr",
     "xlookup",
     "xmatch",
@@ -617,6 +632,10 @@ def _value_scalar(text: Any) -> float:
     if not s:
         return ILLEGAL_ARGUMENT_NAN
 
+    # Accept "$", "€", "£", "¥" as a leading sign only, and both "-$5" and "$-5" (the venv has no
+    # document locale, so EUR/GBP/JPY prefixes are accepted on purpose). Known gaps: trailing currency
+    # signs such as "5 €", accounting negatives "(1,234)", fractional seconds "12:30:45.5", and
+    # month/day dates with no year such as "1/2" (Err:502 here; en-US Calc accepts M/D).
     sign = ""
     body = s
     if body[0] in "+-":
@@ -626,7 +645,7 @@ def _value_scalar(text: Any) -> float:
     if not sign and body and body[0] in "+-":
         sign, body = body[0], body[1:].lstrip()
 
-    parsed = parse_number_text(sign + body)
+    parsed = parse_number_text(sign + body, for_value=True)
     if parsed is not None:
         return parsed
 
@@ -650,7 +669,8 @@ def value(text: Any) -> float | np.ndarray:
     # ScInterpreter::ScValue (interpr1.cxx): empty cell is 0, numbers/booleans pass through,
     # and strings parse grouped numbers, currency/percent, dates, and times (Err:502 on failure).
     # ScValue parses with the default-locale formatter; the venv has no document locale,
-    # so en-US separators and these currency symbols are assumed.
+    # so en-US separators and these currency symbols are assumed; day-first date forms are
+    # accepted on purpose because parse_date_serial is shared with DATEVALUE.
     return map_scalar_args(_value_scalar, text)
 
 
@@ -997,7 +1017,7 @@ def vlookup(lookup_val: Any, table: Any, col_index: Any, is_sorted: Any = True) 
         col = whole_number(col_index) - 1
     except (ValueError, TypeError, OverflowError):
         return "#VALUE!"
-    arr = np.atleast_2d(np.asarray(table, dtype=object))
+    arr = as_2d(table)
     if not 0 <= col < arr.shape[1]:
         return "Err:502"
     val = cell_value(lookup_val)
@@ -1214,3 +1234,139 @@ def ztest(data: Any, x: Any, sigma: Any = OMITTED) -> float:
 # to the same handlers (ScTInv, ScZTest).
 t_inv_2t = tinv
 z_test = ztest
+
+
+def take(array: Any, rows: Any = OMITTED, cols: Any = OMITTED) -> list[list[Any]] | float | str:
+    # ScTakeOrDrop (interpr1.cxx): positive takes from start, negative from end; 0 leaves an empty result (#N/A).
+    err = params_error(rows, cols)
+    if err is not None:
+        return err
+    grid = shaped_grid(array)
+    if not isinstance(grid, np.ndarray):
+        return grid
+    n_rows, n_cols = grid.shape
+    if rows is OMITTED:
+        row_slice = slice(None)
+    else:
+        r = whole_number(rows)
+        if r == 0:
+            return NA_NAN
+        row_slice = slice(None, r) if r > 0 else slice(max(0, n_rows + r), None)
+    if cols is OMITTED:
+        col_slice = slice(None)
+    else:
+        c = whole_number(cols)
+        if c == 0:
+            return NA_NAN
+        col_slice = slice(None, c) if c > 0 else slice(max(0, n_cols + c), None)
+    return grid[row_slice, col_slice].tolist()
+
+
+def _flatten_to_vector(array: Any, ignore: Any, by_col: Any) -> list[Any] | float | str:
+    # ScToColOrRow (interpr1.cxx): ignore outside 0..3 is Err:504; bit 1 skips blanks (None or plain NaN), bit 2 skips coded errors; empty result is #N/A.
+    err = params_error(ignore, by_col)
+    if err is not None:
+        return err
+    ign = whole_number(ignore)
+    if ign not in (0, 1, 2, 3):
+        return ILLEGAL_PARAMETER_NAN
+    scan_by_col = as_nonzero(by_col)
+    grid = shaped_grid(array)
+    if not isinstance(grid, np.ndarray):
+        return grid
+    flat = (grid.T if scan_by_col else grid).ravel()
+    skip_blanks = bool(ign & 1)
+    skip_errors = bool(ign & 2)
+    kept: list[Any] = []
+    for cell in flat:
+        if skip_blanks and is_range_blank(cell):
+            continue
+        if skip_errors and is_coded_error(cell):
+            continue
+        kept.append(cell)
+    return kept if kept else NA_NAN
+
+
+def tocol(array: Any, ignore: Any = 0, by_col: Any = False) -> list[list[Any]] | float | str:
+    res = _flatten_to_vector(array, ignore, by_col)
+    return [[v] for v in res] if isinstance(res, list) else res
+
+
+def torow(array: Any, ignore: Any = 0, by_col: Any = False) -> list[list[Any]] | float | str:
+    res = _flatten_to_vector(array, ignore, by_col)
+    return [res] if isinstance(res, list) else res
+
+
+def trimrange(array: Any, trim_rows: Any = 3, trim_cols: Any = 3) -> list[list[Any]] | float | str:
+    # Excel 365 TRIMRANGE: 0=none, 1=leading, 2=trailing, 3=both for rows and columns; blanks arrive as None or plain NaN.
+    err = params_error(trim_rows, trim_cols)
+    if err is not None:
+        return err
+    tr = whole_number(trim_rows)
+    tc = whole_number(trim_cols)
+    if tr not in (0, 1, 2, 3) or tc not in (0, 1, 2, 3):
+        return VALUE_NAN
+    grid = shaped_grid(array)
+    if not isinstance(grid, np.ndarray):
+        return grid
+    n_rows, n_cols = grid.shape
+    nonblank = np.fromiter((not is_range_blank(v) for v in grid.ravel()), dtype=bool, count=grid.size).reshape(n_rows, n_cols)
+    rows = np.flatnonzero(nonblank.any(axis=1))
+    if tr == 0:
+        r0, r1 = 0, n_rows
+    elif not rows.size:
+        r0, r1 = 0, 0
+    else:
+        r0 = int(rows[0]) if tr & 1 else 0
+        r1 = int(rows[-1]) + 1 if tr & 2 else n_rows
+    cols = np.flatnonzero(nonblank[r0:r1].any(axis=0)) if r0 < r1 else np.empty(0, dtype=int)
+    if tc == 0:
+        c0, c1 = 0, n_cols
+    elif not cols.size:
+        c0, c1 = 0, 0
+    else:
+        c0 = int(cols[0]) if tc & 1 else 0
+        c1 = int(cols[-1]) + 1 if tc & 2 else n_cols
+    if r0 >= r1 or c0 >= c1:
+        # Excel does not document an all-blank result; keep untrimmed axis extent and collapse trimmed axes to 1.
+        return [[None] * max(1, c1 - c0) for _idx in range(max(1, r1 - r0))]
+    return grid[r0:r1, c0:c1].tolist()
+
+
+def vstack(*arrays: Any) -> list[list[Any]] | float:
+    return stack_grids(arrays, axis=0)
+
+
+def _wrap_vector(vector: Any, wrap_count: Any, pad_with: Any, *, by_cols: bool) -> list[list[Any]] | float | str:
+    # ScWrapColsOrRows (interpr1.cxx): reads wrap_count first (only 0 hits Calc's nWrap <= 0 branch because nWrap is SCSIZE;
+    # this helper also returns Err:504 for negative counts), then requires a 1-D vector (Err:502 for 2-D).
+    err = params_error(wrap_count, pad_with)
+    if err is not None:
+        return err
+    count = whole_number(wrap_count)
+    if count < 1:
+        return ILLEGAL_PARAMETER_NAN
+    grid = shaped_grid(vector)
+    if not isinstance(grid, np.ndarray):
+        return grid
+    if grid.shape[0] > 1 and grid.shape[1] > 1:
+        return ILLEGAL_ARGUMENT_NAN
+    n_chunks = (grid.size + count - 1) // count
+    if count * n_chunks > MAX_GENERATED_CELLS:
+        return VALUE_NAN
+    pad = pad_value(pad_with)
+    items = grid.ravel().tolist()
+    chunks = [items[i : i + count] for i in range(0, len(items), count)]
+    if chunks and len(chunks[-1]) < count:
+        chunks[-1].extend([pad] * (count - len(chunks[-1])))
+    if not by_cols:
+        return chunks
+    return [[chunks[c][r] for c in range(len(chunks))] for r in range(count)]
+
+
+def wrapcols(vector: Any, wrap_count: Any, pad_with: Any = OMITTED) -> list[list[Any]] | float | str:
+    return _wrap_vector(vector, wrap_count, pad_with, by_cols=True)
+
+
+def wraprows(vector: Any, wrap_count: Any, pad_with: Any = OMITTED) -> list[list[Any]] | float | str:
+    return _wrap_vector(vector, wrap_count, pad_with, by_cols=False)

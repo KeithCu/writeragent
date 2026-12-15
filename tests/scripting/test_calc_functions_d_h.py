@@ -801,3 +801,59 @@ def test_ddb_matches_scgetddb():
 @pytest.mark.timeout(5)
 def test_ddb_huge_period_is_closed_form():
     assert math.isclose(calc.ddb(1000, 0, 10**9, 10**9), 2.706705664732254e-07, rel_tol=1e-4)
+
+
+def test_find():
+    assert calc.find("a", "aba", 2) == 3.0
+    assert nan_error_code(calc.find("z", "abc")) == 519
+    assert nan_error_code(calc.find("A", "abc")) == 519
+    assert nan_error_code(calc.find("a", "aba", 0)) == 519
+    assert nan_error_code(calc.find("a", "aba", -1)) == 519
+    assert nan_error_code(calc.find("a", "aba", 4)) == 519
+    assert nan_error_code(calc.find("", "abc", 2)) == 519
+    with pytest.raises(TypeError):
+        calc.find("a", CalcRange([["xyz"], ["qqq"], ["zzz"]]))
+
+
+def test_gcd():
+    assert calc.gcd(12.5, 5) == 1.0
+    assert calc.gcd(12.9, 6.9) == 6.0
+    assert calc.gcd([10, None, 30, "hi"]) == 10.0
+    assert nan_error_code(calc.gcd(-4, 6)) == 502
+
+
+def test_drop_and_expand():
+    grid = [[1, 2, 3], [4, 5, 6], [7, 8, 9]]
+    assert calc.drop(grid, 1, -1) == [[4, 5], [7, 8]]
+    assert calc.drop(grid, -2, 1) == [[2, 3]]
+    assert calc.drop(grid, 3) == grid
+    assert calc.drop(grid, -5) == grid
+    assert calc.drop(grid, None) == grid
+    assert calc.drop(grid, 3, 1) == [[2, 3], [5, 6], [8, 9]]
+    assert calc.drop(grid, "#DIV/0!") == "#DIV/0!"
+
+    assert calc.expand([[1, 2]], 2, 3, "-") == [[1, 2, "-"], ["-", "-", "-"]]
+    exp_na = calc.expand([[1, 2]], 2, 2)
+    assert exp_na[0] == [1, 2] and nan_error_code(exp_na[1][0]) == 0x7FFF and nan_error_code(exp_na[1][1]) == 0x7FFF
+    assert calc.expand([[1, 2]], 2, 2, CalcRange([["x"]])) == [[1, 2], ["x", "x"]]
+    assert calc.expand([[1, 2]], 2, 2, None) == [[1, 2], ["", ""]]
+    assert calc.expand([[1, 2]], 2, 2, "#DIV/0!") == "#DIV/0!"
+    assert nan_error_code(calc.expand([[1, 2], [3, 4]], 1, 2)) == 502
+    assert nan_error_code(calc.expand([[1, 2], [3, 4]], None, 3)) == 502
+    assert nan_error_code(calc.expand([[1, 2]], 0, 2)) == 502
+    assert nan_error_code(calc.expand([[1]], 100_000, 100_000)) == 519
+    assert nan_error_code(calc.drop([], 1)) == 502
+    assert nan_error_code(calc.expand([], 1, 1)) == 502
+    with pytest.raises(TypeError):
+        calc.expand([[1, 2, 3]], 2, 3, CalcRange([["a", "b", "c"]]))
+
+
+def test_hstack():
+    hs = calc.hstack([[1], [2]], [[3, 4]])
+    assert hs[0] == [1, 3, 4] and hs[1][0] == 2 and nan_error_code(hs[1][1]) == 0x7FFF
+    assert nan_error_code(calc.hstack([])) == 502
+
+
+def test_decimal_multicell_range_raises():
+    with pytest.raises(TypeError):
+        calc.decimal(CalcRange([["10"], ["20"]]), 10)

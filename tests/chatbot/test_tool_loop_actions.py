@@ -12,9 +12,11 @@ from plugin.chatbot.tool_loop_actions import (  # noqa: E402
     build_tool_execute_fn,
     current_turn,
     inline_approval_callback,
+    is_web_research_call,
     send_outcome_terminal_display,
     show_inline_approval,
 )
+from plugin.framework.constants import DELEGATE_SUBAGENT_TOOL  # noqa: E402
 from plugin.chatbot.tool_loop_state import (  # noqa: E402
     AddMessageEffect,
     MessageRole,
@@ -1927,7 +1929,7 @@ def test_format_delegate_result_includes_research_cache():
     )
     assert "Research cache saved" in line
     assert "execute" in line
-    assert "[delegate (web_research): done]" in line
+    assert "[delegate (web_research: pizza): done]" in line
 
 
 def test_format_delegate_result_shows_vision_message():
@@ -2235,3 +2237,137 @@ def test_tool_loop_actions_translate_status_and_document_errors(monkeypatch):
     assert interpreter.execute(UpdateDocumentContextEffect()) is True
     assert host.appended[-1][0] == "\nT:[Document closed or unavailable.]\n"
     assert host.statuses[-1] == "T:Error"
+
+
+def test_is_web_research_call():
+    assert is_web_research_call(DELEGATE_SUBAGENT_TOOL, {"domain": "web_research", "task": "a"}) is True
+    assert is_web_research_call("web_research", {"query": "b"}) is True
+    assert is_web_research_call(DELEGATE_SUBAGENT_TOOL, {"domain": "document_research", "task": "c"}) is False
+    assert is_web_research_call(DELEGATE_SUBAGENT_TOOL, {"domain": "mcp", "task": "m"}) is False
+    assert is_web_research_call("image_generate", {"prompt": "d"}) is False
+    assert is_web_research_call("apply_content", {"content": "e"}) is False
+    assert is_web_research_call(DELEGATE_SUBAGENT_TOOL, {"domain": 123}) is False
+
+
+def test_web_research_needs_approval():
+    from plugin.chatbot.tool_loop_actions import TurnController, web_research_needs_approval
+
+    turn = TurnController(MagicMock())
+    with patch("plugin.chatbot.tool_loop_actions.get_config", return_value=True):
+        assert web_research_needs_approval(turn) is True
+        assert web_research_needs_approval(None) is True
+
+    with patch("plugin.chatbot.tool_loop_actions.get_config", return_value=False):
+        assert web_research_needs_approval(turn) is False
+        assert web_research_needs_approval(None) is False
+        turn.external_mcp_result_seen = True
+        assert web_research_needs_approval(turn) is True
+
+
+def test_research_group_cap():
+    from plugin.chatbot.tool_loop_actions import research_group_cap
+
+    with patch("plugin.chatbot.tool_loop_actions.get_config", return_value=3):
+        assert research_group_cap("https://api.openai.com/v1") == 3
+        assert research_group_cap("http://127.0.0.1:8080/v1") == 1
+        assert research_group_cap("http://localhost:11434") == 1
+        assert research_group_cap("http://192.168.1.5:1234/v1") == 1
+
+
+def test_spawn_tool_worker_thinking_callback_follows_stream_thinking():
+    from plugin.chatbot.tool_loop_actions import begin_send_turn
+
+    host = FakeHost()
+    turn = begin_send_turn(host)
+    turn.queue = queue.Queue()
+    recorded_kwargs: list[dict] = []
+
+    def fake_execute(*_args, **kwargs):
+        recorded_kwargs.append(kwargs)
+        return '{"status": "ok"}'
+
+    host._active_execute_tool_fn = fake_execute
+    started: list = []
+    interpreter = ToolLoopEffectInterpreter(host)
+    with patch("plugin.chatbot.tool_loop_actions.run_in_background", side_effect=_capture_background(started)):
+        interpreter.execute(
+            SpawnToolWorkerEffect(
+                call_id="c1",
+                func_name="delegate_to_subagent",
+                func_args_str="{}",
+                func_args={"domain": "web_research", "task": "a"},
+                is_async=True,
+                stream_thinking=False,
+            )
+        )
+        interpreter.execute(
+            SpawnToolWorkerEffect(
+                call_id="c2",
+                func_name="delegate_to_subagent",
+                func_args_str="{}",
+                func_args={"domain": "web_research", "task": "b"},
+                is_async=True,
+                stream_thinking=True,
+            )
+        )
+    for worker in started:
+        worker()
+
+    assert "append_thinking_callback" not in recorded_kwargs[0]
+    assert callable(recorded_kwargs[1].get("append_thinking_callback"))
+
+
+def test_format_delegate_result_web_research_includes_task_preview():
+    from plugin.chatbot.tool_loop_actions import format_delegate_result_chat_line
+
+    done_line = format_delegate_result_chat_line(
+        {"domain": "web_research", "task": "cats in Rome"},
+        {"status": "ok"},
+    )
+    assert done_line == "[delegate (web_research: cats in Rome): done]\n"
+
+    fail_line = format_delegate_result_chat_line(
+        {"domain": "web_research", "task": "cats in Rome"},
+        {"status": "error", "message": "network timeout"},
+    )
+    assert fail_line == "[delegate (web_research: cats in Rome) failed: network timeout]\n"
+
+    other_line = format_delegate_result_chat_line(
+        {"domain": "tables", "task": "resize column"},
+        {"status": "ok"},
+    )
+    assert other_line == "[delegate (tables): done]\n"
+
+
+def test_build_tool_execute_fn_wires_web_research_approval_from_config():
+    from plugin.chatbot.tool_loop_actions import TurnController, build_tool_execute_fn
+    from plugin.framework.constants import DELEGATE_SUBAGENT_TOOL
+
+    host = FakeHost()
+    turn = TurnController(MagicMock())
+    captured_ctx: list = []
+
+    fake_tools = MagicMock()
+    fake_tools.services = MagicMock()
+
+    def _capture_execute(name, tctx, **_kwargs):
+        captured_ctx.append((name, tctx))
+        return {"status": "ok"}
+
+    fake_tools.execute.side_effect = _capture_execute
+
+    execute_fn = build_tool_execute_fn(host, "writer")
+    with (
+        patch("plugin.app.get_tools", return_value=fake_tools),
+        patch("plugin.chatbot.tool_loop_actions.get_config", return_value=True),
+    ):
+        execute_fn(
+            DELEGATE_SUBAGENT_TOOL,
+            {"domain": "web_research", "task": "cats"},
+            MagicMock(),
+            host.ctx,
+            captured_turn=turn,
+        )
+
+    assert len(captured_ctx) == 1
+    assert captured_ctx[0][1].approval_callback is not None
