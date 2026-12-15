@@ -15,6 +15,7 @@ is not an error (text ignored, or a defined zero).
 
 from __future__ import annotations
 
+import itertools
 import math
 import warnings
 
@@ -23,7 +24,7 @@ import pytest
 
 import plugin.scripting.calc_functions as calc
 from plugin.scripting.calc_range import CalcRange
-from plugin.scripting.venv.calc_functions_util import nan_error_code
+from plugin.scripting.venv.calc_functions_util import DIV0_NAN, nan_error_code
 
 _INF = float("inf")
 
@@ -286,8 +287,8 @@ def test_nan_cells_propagate_in_npv_sumsq_subtotal_sumifs():
     # 109 subtracts 100 once and is still SUM, so the NaN still propagates.
     assert math.isnan(calc.subtotal(109, [1.0, nan, 2.0]))
 
-    assert math.isnan(calc.sumifs([1.0, nan, 3.0], [1.0, 1.0, 1.0], ">0"))
-    assert calc.sumifs([1.0, nan, 3.0], [1.0, 0.0, 1.0], ">0") == 4.0
+    assert math.isnan(calc.sumifs([1.0, calc.na(), 3.0], [1.0, 1.0, 1.0], ">0"))
+    assert calc.sumifs([1.0, calc.na(), 3.0], [1.0, 0.0, 1.0], ">0") == 4.0
     assert calc.sumifs([1.0, "#N/A", 3.0], [1.0, 1.0, 1.0], ">0") == "#N/A"
     assert calc.sumifs([1.0, "#N/A", 3.0], [1.0, 0.0, 1.0], ">0") == 4.0
 
@@ -720,3 +721,115 @@ def test_spread_helpers_do_not_warn():
         assert math.isnan(calc.stdeva(1))
         assert math.isnan(calc.stdevpa())
         assert math.isinf(calc.stdeva(1e308, -1e308))
+
+
+def test_numbers():
+    assert list(calc.numbers([10, None, 30, "hi", True, float("nan")], [5, "x"])) == [10.0, 30.0, 1.0, 5.0]
+    assert list(calc.numbers(np.array([[10.0, np.nan], [30.0, 5.0]]))) == [10.0, 30.0, 5.0]
+    assert list(calc.numbers([10.0, float("nan"), 30.0, 5.0])) == [10.0, 30.0, 5.0]
+    assert list(calc.numbers(CalcRange([[10.0, float("nan")], [30.0, 5.0]]))) == [10.0, 30.0, 5.0]
+    assert calc.numbers([10, "#DIV/0!"]) == "#DIV/0!"
+
+
+def test_numbervalue():
+    assert calc.numbervalue("1,234.56") == 1234.56
+    assert calc.numbervalue("1.234,56", ",", ".") == 1234.56
+    # Guards ScNumberValue order kept by parse_number_text: group separators are stripped before '%'.
+    assert calc.numbervalue("5%", ".", "%") == 5.0
+
+
+def test_quotient():
+    assert calc.quotient(-7, 2) == -3.0
+    assert calc.quotient(7, -2) == -3.0
+    assert calc.quotient(-7, -2) == 3.0
+    assert calc.quotient(7.9, 2) == 3.0
+    assert calc.quotient(None, 2) == 0.0
+    assert nan_error_code(calc.quotient(7, 0)) == 502
+    assert np.array_equal(calc.quotient(CalcRange([[5], [7]]), 2), np.array([[2.0], [3.0]]))
+    mixed = calc.quotient(["x", 4.0], 2)
+    assert nan_error_code(mixed[0]) == 519
+    assert mixed[1] == 2.0
+    assert calc.quotient([float("nan"), 4.0], 2)[0] == 0.0
+
+
+def test_right():
+    assert calc.right("abc", 0) == ""
+    assert calc.right("abc") == "c"
+    assert calc.right("abc", 5) == "abc"
+    assert nan_error_code(calc.right("abc", -1)) == 502
+    assert nan_error_code(calc.right("abc", -0.5)) == 502
+    assert nan_error_code(calc.right("abc", 1e10)) == 502
+    assert nan_error_code(calc.right("abc", math.inf)) == 502
+    with pytest.raises(TypeError):
+        calc.right(CalcRange([["xyz"], ["qqq"], ["zzz"]]), 1)
+
+
+def test_search():
+    assert calc.search("A", "abc") == 1.0
+    assert calc.search("a*c", "abbc") == 1.0
+    assert calc.search("a?c", "abc") == 1.0
+    assert calc.search("a", "aba", 2) == 3.0
+    assert calc.search("a*c", "a\nc") == 1.0
+    assert calc.countif(CalcRange([["a\nc"]]), "a*c") == 1
+    assert nan_error_code(calc.search("a.c", "abc")) == 519
+    assert nan_error_code(calc.search("z", "abc")) == 519
+    assert nan_error_code(calc.search("", "abc")) == 519
+    assert nan_error_code(calc.search("a", "abc", 0)) == 502
+    with pytest.raises(TypeError):
+        calc.search("a", CalcRange([["xyz"], ["qqq"], ["zzz"]]))
+
+
+def test_substitute():
+    assert calc.substitute("a-a-a", "-", "+", 2) == "a-a+a"
+    assert calc.substitute("a-a-a", "-", "+", 5) == "a-a-a"
+    assert calc.substitute("a-a-a", "-", "+") == "a+a+a"
+    assert calc.substitute("a-a-a", "", "X") == "a-a-a"
+    assert calc.substitute("a-a-a", "", "X", 1) == "a-a-a"
+    assert nan_error_code(calc.substitute("a-a-a", "-", "+", 0)) == 502
+    assert nan_error_code(calc.substitute("a-a-a", "-", "+", -1)) == 502
+    assert nan_error_code(calc.substitute("a-a", "-", "+", 1e10)) == 502
+    with pytest.raises(TypeError):
+        calc.substitute(CalcRange([["xyz"], ["qqq"], ["zzz"]]), "x", "y")
+
+
+def test_sumifs_plain_nan_blank():
+    # Plain NaN (100+ cell blank) is skipped, while coded Err NaN propagates.
+    assert calc.sumifs([float("nan"), 3.0], ["x", "x"], "x") == 3.0
+    err_nan = calc.sumifs([1.0, DIV0_NAN], ["x", "x"], "x")
+    assert isinstance(err_nan, float) and nan_error_code(err_nan) == 532
+
+
+def test_sequence_and_randarray():
+    assert calc.sequence(2, 3, 10, 2) == [[10.0, 12.0, 14.0], [16.0, 18.0, 20.0]]
+    assert calc.sequence(10, 1, 0, 0.1) == [[v] for v in itertools.accumulate([0.0] + [0.1] * 9)]
+    assert calc.sequence(5, 1, None) == [[0.0], [1.0], [2.0], [3.0], [4.0]]
+    assert nan_error_code(calc.sequence(0, 2)) == 502
+    assert nan_error_code(calc.sequence(2, 2, float("inf"))) == 502
+    assert nan_error_code(calc.sequence(2, 2, 1, float("inf"))) == 502
+    assert nan_error_code(calc.sequence(100_000, 100_000)) == 519
+
+    ra = calc.randarray(2, 3, 5, 10, True)
+    assert len(ra) == 2 and all(len(row) == 3 and all(5.0 <= v <= 10.0 and v.is_integer() for v in row) for row in ra)
+    assert calc.randarray(1, 50, 0.2, 0.4, True) == [[1.0] * 50]
+    assert calc.randarray(1, 1, -0.2, -0.2, True) == [[-1.0]]
+    assert calc.randarray(1, 1, None, None, True) == [[0.0]]
+    ra_f = calc.randarray(2, 2, 0.0, 1.0, False)
+    assert len(ra_f) == 2 and all(0.0 <= v <= 1.0 for row in ra_f for v in row)
+    assert nan_error_code(calc.randarray(1, 1, 10, 5)) == 502
+    assert nan_error_code(calc.randarray(100_000, 100_000)) == 519
+
+
+def test_roundsig():
+    assert calc.roundsig(123.456, 3) == 123.0
+    assert calc.roundsig(123.456, 2.9999999999999996) == 123.0
+    assert calc.roundsig(1.5, 0.9999999999999999) == 2.0
+    assert calc.roundsig(0.0012345, 2) == 0.0012
+    assert calc.roundsig(-125.0, 2) == -130.0
+    assert calc.roundsig(0.0, 3) == 0.0
+    assert calc.roundsig(None, 3) == 0.0
+    for val, digits in ((1.5, 1e9), (1.5, 400), (1e-300, 20), (1.5, float("inf"))):
+        res = calc.roundsig(val, digits)
+        assert math.isnan(res) and nan_error_code(res) == 0
+    assert nan_error_code(calc.roundsig(1.5, float("-inf"))) == 502
+    assert nan_error_code(calc.roundsig(12.3, 0)) == 502
+    assert nan_error_code(calc.roundsig(1.0, None)) == 502

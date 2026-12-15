@@ -51,6 +51,7 @@ from .calc_functions_util import (
     parse_date_serial,
     propagate_errors,
     py_str,
+    radix_digits,
     regression_result,
     round_half_up,
     round_sig,
@@ -433,32 +434,36 @@ def ddb(cost: Any, salvage: Any, life: Any, period: Any, factor: Any = 2) -> flo
     return max(old - s if new < s else old - new, 0.0)
 
 
-def _dec_base_arg(number: Any, *, int32: bool) -> float:
+def _int32_base_arg(number: Any) -> float:
     # DEC2BIN/DEC2OCT take sal_Int32 (AnalysisAddIn::getDec2Bin/getDec2Oct, analysis.cxx;
-    # ScInterpreter::double_to, interpr4.cxx truncates toward zero); DEC2HEX takes double.
+    # ScInterpreter::double_to, interpr4.cxx:2199 truncates toward zero and sets
+    # IllegalFPOperation / plain NaN on non-finite input).
     try:
-        f = 0.0 if number is None else float(number)
+        return float(whole_number(number))
+    except OverflowError:
+        return float("nan")
     except (ValueError, TypeError):
         return VALUE_NAN
-    if int32:
-        # double_to (interpr4.cxx:2199) sets IllegalFPOperation (#NUM!, plain NaN) for non-finite values.
-        return float(whole_number(f)) if math.isfinite(f) else float("nan")
-    return f
 
 
 @propagate_errors
 def dec2bin(number: Any, places: Any = OMITTED) -> str | float:
-    return dec_to_base(_dec_base_arg(number, int32=True), 2, places)
+    return dec_to_base(_int32_base_arg(number), 2, places)
 
 
 @propagate_errors
 def dec2hex(number: Any, places: Any = OMITTED) -> str | float:
-    return dec_to_base(_dec_base_arg(number, int32=False), 16, places)
+    # DEC2HEX takes double (analysis.cxx); ConvertFromDec floors and reports Err:502 on inf.
+    try:
+        f = 0.0 if number is None else float(number)
+    except (ValueError, TypeError):
+        return VALUE_NAN
+    return dec_to_base(f, 16, places)
 
 
 @propagate_errors
 def dec2oct(number: Any, places: Any = OMITTED) -> str | float:
-    return dec_to_base(_dec_base_arg(number, int32=True), 8, places)
+    return dec_to_base(_int32_base_arg(number), 8, places)
 
 
 @propagate_errors
@@ -474,8 +479,8 @@ def decimal(text: Any, radix: Any) -> float:
     s = cell_text(text).strip()
     if not s:
         return float("nan")
-    valid_chars = "0123456789abcdefghijklmnopqrstuvwxyz"[:r]
-    if any(c.lower() not in valid_chars for c in s):
+    valid_chars = radix_digits(r)
+    if any(c not in valid_chars for c in s):
         return float("nan")
     return float(int(s, r))
 
@@ -1108,7 +1113,7 @@ def hex2oct(number: Any, places: Any = OMITTED) -> str | float:
 
 
 def hlookup(lookup_val: Any, table: Any, row_index: Any, is_sorted: Any = True) -> Any:
-    return vlookup(lookup_val, np.atleast_2d(np.asarray(table, dtype=object)).T, row_index, is_sorted)
+    return vlookup(lookup_val, as_2d(table).T, row_index, is_sorted)
 
 
 @propagate_errors
@@ -1173,7 +1178,9 @@ def expand(array: Any, rows: Any = OMITTED, cols: Any = OMITTED, pad_with: Any =
         return ILLEGAL_ARGUMENT_NAN
     if target_r * target_c > MAX_GENERATED_CELLS:
         return VALUE_NAN
-    pad = NA_NAN if pad_with is OMITTED else pad_with
+    pad = NA_NAN if pad_with is OMITTED else cell_value(pad_with)
+    if pad is None:
+        pad = ""  # GetDoubleOrString (interpr4.cxx) reads empty cells via GetCellString
     out = np.full((target_r, target_c), pad, dtype=object)
     out[:n_rows, :n_cols] = grid
     return out.tolist()

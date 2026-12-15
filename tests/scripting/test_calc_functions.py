@@ -410,10 +410,6 @@ def test_fixed():
 def test_jis():
     assert calc.jis("test") == "ｔｅｓｔ"
 
-def test_numbervalue():
-    assert calc.numbervalue("1,234.56") == 1234.56
-    assert calc.numbervalue("1.234,56", ",", ".") == 1234.56
-    assert calc.numbervalue("5%", ".", "%") == 5.0
 
 def test_t():
     assert calc.t("test") == "test"
@@ -1064,7 +1060,6 @@ def test_xmatch_wildcards_and_xlookup_horizontal_scalar():
 def test_xlookup_flat_lookup_returns_matching_row():
     # (N,) into (N, M) used r_flat[:, best_idx], so "b" returned column 1.
     assert calc.xlookup("b", ["a", "b", "c"], [["x", "y"], ["z", "w"], ["p", "q"]]) == ["z", "w"]
-    import numpy as np
 
     got = calc.xlookup("b", np.array(["a", "b", "c"]), np.array([["x", "y"], ["z", "w"], ["p", "q"]]))
     assert list(got) == ["z", "w"]
@@ -1132,7 +1127,6 @@ def test_xmatch_and_xlookup_approximate_modes():
     assert calc.xlookup(20, dup_nums, dup_vals, search_mode=-1) == 3
 
 def test_xor_flattens_ranges_and_does_not_crash_on_arrays():
-    import numpy as np
 
     assert calc.xor(True, False) is True
     assert calc.xor(True, True) is False
@@ -1243,36 +1237,6 @@ def test_sumifs_unpaired_criteria_is_nan():
     assert calc.sumifs([1.0, 2.0]) == 0.0
     # SUMIFS must require paired criteria ranges; a shorter range must be #NUM!, not a partial sum.
     assert math.isnan(calc.sumifs([1.0, 2.0, 3.0], [1.0, 2.0], ">0"))
-
-
-def test_maxifs_minifs():
-    vals = [10.0, 25.0, 5.0, 40.0, "text"]
-    cats = ["A", "B", "A", "B", "A"]
-    flags = [1, 1, 2, 2, 1]
-
-    assert calc.maxifs(vals, cats, "A") == 10.0
-    assert calc.maxifs(vals, cats, "B", flags, ">1") == 40.0
-    assert calc.minifs(vals, cats, "B") == 25.0
-    assert calc.minifs(vals, cats, "A", flags, "<2") == 10.0
-    # CalcRange is what =PY() passes in real use
-    assert calc.maxifs(CalcRange([[10.0, None], [-3.0, 25.0]]), CalcRange([["A", "A"], ["B", "B"]]), "B") == 25.0
-    # All-negative matches must not fall back to 0.0; blanks are skipped (aCell.hasNumeric() at interpr1.cxx:6703)
-    assert calc.maxifs([-5, -3, -9], ["x"] * 3, "x") == -3.0
-    assert calc.minifs([-5, -3, -9], ["x"] * 3, "x") == -9.0
-    assert calc.maxifs([None, -3.0], ["x", "x"], "x") == -3.0
-    # TRUE is a numeric cell in Calc (hasNumeric), so it counts as 1
-    assert calc.maxifs([True, 0.5], ["x", "x"], "x") == 1.0
-    # No matching numeric cells returns 0.0 (ScMaxIfs_MS / ScMinIfs_MS)
-    assert calc.maxifs(vals, cats, "Z") == 0.0
-    assert calc.minifs(vals, cats, "Z") == 0.0
-    assert calc.maxifs(["only_text"], ["A"], "A") == 0.0
-    # Shape mismatch, odd args, or no criteria pairs returns #VALUE!
-    assert calc.maxifs([1, 2], [1, 2, 3], ">0") == "#VALUE!"
-    assert calc.minifs([1, 2], [1, 2]) == "#VALUE!"
-    assert calc.maxifs([1, 2]) == "#VALUE!"
-    # Errors propagate
-    assert calc.maxifs([10.0, "#DIV/0!"], ["A", "A"], "A") == "#DIV/0!"
-    assert calc.maxifs([1.0], [1.0], CalcRange([["#N/A"]])) == "#N/A"
 
 
 def test_arabic_follows_sc_arabic():
@@ -2046,93 +2010,11 @@ def test_array_shaping_helpers():
     assert calc.trimrange([[None, None]]) == [[None]]
 
 
-def test_script_conveniences_and_roundsig():
-    import pandas as pd
-
-    # todate / toserial roundtrip for date, datetime, ISO/non-ISO strings, blanks, and errors
-    d_val = dt.date(2024, 1, 15)
-    dt_val = dt.datetime(2024, 1, 15, 12, 0, 0)
-    assert calc.todate(45306) == d_val
-    assert calc.todate(45306.5) == dt_val
-    assert calc.todate(d_val) == d_val
-    assert calc.todate(dt_val) == dt_val
-    assert calc.todate(45306.1 + 0.2 - 0.3) == d_val
-    assert calc.todate(45306.00000000001) == d_val
-    assert calc.todate(-0.5) == dt.datetime(1899, 12, 29, 12, 0, 0)
-    assert calc.todate(np.True_) == dt.date(1899, 12, 31)
-    assert calc.todate(np.datetime64("2024-01-15")) == d_val
-    assert calc.todate("2024-01-15") == d_val
-    assert calc.todate("2024-01-15T12:00:00") == dt_val
-    assert calc.todate("12:00") == dt.datetime(1899, 12, 30, 12, 0)
-    assert calc.todate(None) is None
-    assert calc.todate("") is None
-    assert calc.todate(pd.NaT) is None
-    assert nan_error_code(calc.todate("not-a-date")) == 502
-
-    aware = dt.datetime(2024, 1, 15, 12, 0, 0, tzinfo=dt.timezone(dt.timedelta(hours=5)))
-    assert calc.toserial(d_val) == 45306.0
-    assert calc.toserial(dt_val) == 45306.5
-    assert calc.toserial(dt.datetime(2024, 1, 15, 0, 0, 0, 500000)) == 45306 + 0.5 / 86400
-    assert calc.toserial(aware) == 45306.5
-    assert calc.toserial(45306.5) == 45306.5
-    assert calc.toserial(True) == 1.0
-    assert calc.toserial(False) == 0.0
-    assert calc.toserial(np.True_) == 1.0
-    assert calc.toserial(np.datetime64("2024-01-15")) == 45306.0
-    assert calc.toserial("2024-01-15 12:00:00") == 45306.5
-    assert calc.toserial("2024-01-15T12:00:00") == 45306.5
-    assert calc.toserial("01/15/2024") == 45306.0
-    assert calc.toserial(None) is None
-    assert calc.toserial("") is None
-    assert calc.toserial(pd.NaT) is None
-    assert nan_error_code(calc.toserial("not-a-date")) == 502
-    assert nan_error_code(calc.toserial(float("inf"))) == 502
-
-    # Mixed whole + fractional column yields date and datetime
-    mixed = [calc.todate(x) for x in [45306.0, 45305.5]]
-    assert mixed == [dt.date(2024, 1, 15), dt.datetime(2024, 1, 14, 12, 0, 0)]
-
-    # matches / mask reuse Calc criteria semantics (no @propagate_errors)
-    assert calc.matches(15, ">10") is True
-    assert calc.matches(5, ">10") is False
-    assert calc.matches("apple", "ap*") is True
-    assert calc.matches(None, "") is True
-    assert calc.matches(5, "#DIV/0!") is False  # string error token is text criterion
-    assert calc.matches("#N/A", "#N/A") is True
-    assert calc.matches(CalcRange([[15]]), ">10") is True
-    assert math.isnan(calc.matches(1, float("nan")))
-    assert calc.matches(1, CalcRange([["#N/A"]])) == "#N/A"
-    assert nan_error_code(calc.matches([1, 2], ">0")) == 519
-    assert nan_error_code(calc.matches(CalcRange([[1], [2]]), ">0")) == 519
-
-    m = calc.mask([[1, 12], [20, "x"]], ">10")
-    assert isinstance(m, np.ndarray) and m.shape == (2, 2)
-    assert m.tolist() == [[False, True], [True, False]]
-    assert calc.mask([["#DIV/0!", 12]], ">10").tolist() == [[False, True]]
-    sales = pd.Series([5, 15, 20], name="Sales")
-    assert sales[calc.mask(sales, ">10")].tolist() == [15, 20]
-
-    # roundsig
-    assert calc.roundsig(123.456, 3) == 123.0
-    assert calc.roundsig(123.456, 2.9999999999999996) == 123.0
-    assert calc.roundsig(1.5, 0.9999999999999999) == 2.0
-    assert calc.roundsig(0.0012345, 2) == 0.0012
-    assert calc.roundsig(-125.0, 2) == -130.0
-    assert calc.roundsig(0.0, 3) == 0.0
-    assert calc.roundsig(None, 3) == 0.0
-    for val, digits in ((1.5, 1e9), (1.5, 400), (1e-300, 20), (1.5, float("inf"))):
-        res = calc.roundsig(val, digits)
-        assert math.isnan(res) and nan_error_code(res) == 0
-    assert nan_error_code(calc.roundsig(1.5, float("-inf"))) == 502
-    assert nan_error_code(calc.roundsig(12.3, 0)) == 502
-    assert nan_error_code(calc.roundsig(1.0, None)) == 502
-
-
 @pytest.mark.parametrize(
     ("fn", "args", "expected"),
     [
         (calc.bin2dec, ("1100100",), 100.0),
-        (calc.bin2dec, (1010,), 10.0),
+        (calc.bin2dec, (1010.0,), 10.0),
         (calc.bin2dec, ("0111111111",), 511.0),
         (calc.bin2dec, ("",), 0.0),
         (calc.dec2bin, (511,), "111111111"),
@@ -2140,6 +2022,7 @@ def test_script_conveniences_and_roundsig():
         (calc.dec2hex, (None,), "0"),
         (calc.hex2dec, ("A5",), 165.0),
         (calc.hex2dec, ("ff",), 255.0),
+        (calc.hex2dec, (100.0,), 256.0),
         (calc.oct2dec, ("54",), 44.0),
         (calc.oct2dec, ("3777777777",), 536870911.0),
     ],
