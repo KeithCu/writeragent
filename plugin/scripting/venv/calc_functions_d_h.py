@@ -834,6 +834,7 @@ def filter(range_arr: Any, criteria: Any, if_empty: Any = NESTED_ARRAY_NAN) -> A
 def find(find_text: Any, within_text: Any, start_num: Any = 1) -> float:
     # ScInterpreter::ScFind (interpr1.cxx): case-sensitive 1-based search;
     # start_num outside 1..len(within), empty find_text (OUString::indexOf returns -1), or miss is #VALUE!.
+    # ScFind uses GetDouble() and an int cast rather than GetStringPositionArgument, so a negative start is #VALUE!, not Err:502.
     start = whole_number(start_num)
     s = cell_text(within_text)
     needle = cell_text(find_text)

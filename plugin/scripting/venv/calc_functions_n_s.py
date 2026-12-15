@@ -282,9 +282,11 @@ def numbers(*args: Any) -> np.ndarray | float | str:
     one number) produce NaN (``#NUM!``) instead of Calc's ``#DIV/0!``, and an error token inside
     a range raises ``TypeError`` (``#VALUE!``) in ``np.*``.
     """
-    if len(args) == 1 and isinstance(args[0], np.ndarray) and np.issubdtype(args[0].dtype, np.floating):
-        arr = args[0]
-        return arr[~np.isnan(arr)].ravel()
+    if len(args) == 1:
+        # Speed on large numeric ranges: skip per-cell Python loop when CalcRange/ndarray is already float-dtype.
+        arr = np.asarray(args[0])
+        if np.issubdtype(arr.dtype, np.floating):
+            return arr[~np.isnan(arr)]
     return extract_numeric_array(*args, ignore_bool=False, propagate_nan=False)
 
 

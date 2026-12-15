@@ -411,6 +411,7 @@ def test_jis():
 def test_numbervalue():
     assert calc.numbervalue("1,234.56") == 1234.56
     assert calc.numbervalue("1.234,56", ",", ".") == 1234.56
+    assert calc.numbervalue("5%", ".", "%") == 5.0
 
 def test_t():
     assert calc.t("test") == "test"
@@ -1762,11 +1763,18 @@ def test_last_argument_error_wins_and_blank_text_range():
     assert calc.t(CalcRange([["hi"]])) == "hi"
 
 
-def test_numbers():
+def test_numbers(monkeypatch):
     assert list(calc.numbers([10, None, 30, "hi", True, float("nan")], [5, "x"])) == [10.0, 30.0, 1.0, 5.0]
     assert list(calc.numbers(np.array([[10.0, np.nan], [30.0, 5.0]]))) == [10.0, 30.0, 5.0]
     assert list(calc.numbers([10.0, float("nan"), 30.0, 5.0])) == [10.0, 30.0, 5.0]
     assert calc.numbers([10, "#DIV/0!"]) == "#DIV/0!"
+
+    import plugin.scripting.venv.calc_functions_n_s as ns
+
+    float_range = CalcRange([[10.0, float("nan")], [30.0, 5.0]])
+    expected = calc.numbers(float_range)
+    monkeypatch.setattr(ns, "extract_numeric_array", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("slow path")))
+    assert list(calc.numbers(float_range)) == list(expected) == [10.0, 30.0, 5.0]
 
 
 def test_quotient():
@@ -1780,6 +1788,7 @@ def test_quotient():
     mixed = calc.quotient(["x", 4.0], 2)
     assert nan_error_code(mixed[0]) == 519
     assert mixed[1] == 2.0
+    assert calc.quotient([float("nan"), 4.0], 2)[0] == 0.0
 
 
 def test_right():
@@ -1788,6 +1797,8 @@ def test_right():
     assert calc.right("abc", 5) == "abc"
     assert nan_error_code(calc.right("abc", -1)) == 502
     assert nan_error_code(calc.right("abc", -0.5)) == 502
+    assert nan_error_code(calc.right("abc", 1e10)) == 502
+    assert nan_error_code(calc.right("abc", math.inf)) == 502
 
 
 def test_trim():
@@ -1825,6 +1836,7 @@ def test_substitute():
     assert calc.substitute("a-a-a", "", "X", 1) == "a-a-a"
     assert nan_error_code(calc.substitute("a-a-a", "-", "+", 0)) == 502
     assert nan_error_code(calc.substitute("a-a-a", "-", "+", -1)) == 502
+    assert nan_error_code(calc.substitute("a-a", "-", "+", 1e10)) == 502
 
 
 def test_gcd():
@@ -1840,6 +1852,7 @@ def test_lcm():
     assert calc.lcm([None, "hi"]) == 1.0
     assert calc.lcm(None, 4) == 0.0
     assert calc.lcm(CalcRange([[None]]), 4) == 0.0
+    assert math.isnan(calc.lcm((2**52 + 1) * 2**971, (2**52 + 3) * 2**971))
     assert nan_error_code(calc.lcm(-4, 6)) == 502
 
 
@@ -1848,9 +1861,13 @@ def test_value():
     assert calc.value("1,234.50") == 1234.5
     assert calc.value("$1,234.50") == 1234.5
     assert calc.value("-$1,234.50") == -1234.5
+    assert calc.value("$-5") == -5.0
+    assert calc.value("€5") == 5.0
     assert calc.value("50%") == 0.5
+    assert calc.value("50 %") == 0.5
     assert calc.value("1,234%") == 12.34
     assert calc.value("2024-01-15") == 45306.0
+    assert abs(calc.value("2024-01-15 12:30") - (45306.0 + 12.5 / 24.0)) < 1e-12
     assert abs(calc.value("12:30") - 12.5 / 24.0) < 1e-12
     assert calc.value(42) == 42.0
     assert calc.value(True) == 1.0
@@ -1858,6 +1875,7 @@ def test_value():
     for bad in ("", "abc", "1,2,3", ",5", "5,", "1 000"):
         assert nan_error_code(calc.value(bad)) == 502
     assert np.array_equal(calc.value(CalcRange([["1,000"], ["2"]])), np.array([[1000.0], [2.0]]))
+    assert calc.value([float("nan"), "2"])[0] == 0.0
 
 
 def test_maxifs_minifs():
