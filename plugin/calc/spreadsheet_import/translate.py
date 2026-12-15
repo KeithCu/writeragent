@@ -526,7 +526,7 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "RATE": _calc("rate", 3, 6),
     "SLN": _calc("sln", 3, 3),
     "SYD": _calc("syd", 4, 4),
-    # GRAM_API spells RRI as ZGZ (core_resource.hrc RID_STRLIST_FUNCTION_NAMES_ENGLISH_API).
+    # GRAM_API spells RRI as ZGZ (core_resource.hrc:1662 RID_STRLIST_FUNCTION_NAMES_ENGLISH_API).
     "ZGZ": _calc("rri", 3, 3),
     # Dynamic array helpers (LO 24.8 / 25.8+); TRIMRANGE is Excel-only (_xlfn.TRIMRANGE)
     "FILTER": _calc("filter", 2, 3),

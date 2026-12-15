@@ -23,7 +23,7 @@ How a helper reports a sheet error. Each function uses one of these, and its tes
    NA_NAN shows #N/A (na, xmatch miss, textsplit padding, textafter/textbefore miss or empty text, prob size
    mismatch, take count 0, empty tocol/torow, stack/expand/wrap padding), NESTED_ARRAY_NAN shows Err:533 (filter with no match and no if_empty),
    VALUE_NAN shows #VALUE! (textafter/textbefore bad flag or instance, encodeurl and numbervalue empty text,
-   find/search miss, empty pattern, or start outside the text (FIND) / past the text (SEARCH), trimrange mode, empty vstack()/hstack(), generated-array size cap,
+   find/search miss, empty pattern, start outside the text (FIND) / past the text (SEARCH), trimrange mode, empty vstack()/hstack(), generated-array size cap,
    matches/todate/toserial on a multi-cell value, matches/mask with a multi-cell criterion, and dec2bin/dec2hex/dec2oct text they cannot read as a number),
    DIV0_NAN shows #DIV/0! (gammadist density at 0 with alpha < 1, averageif/averageifs no match, sln), ILLEGAL_PARAMETER_NAN
    shows Err:504 (xmatch bad mode, choose* index, tocol ignore, wrap count), and ILLEGAL_ARGUMENT_NAN shows Err:502 (the domain checks
@@ -1110,9 +1110,8 @@ def calc_bool_flag(val: Any) -> int | None:
     """Convert a Calc boolean flag (GetBool() via as_nonzero) to 0 or 1, or None if non-finite.
 
     ScIpmt/ScPpmt/ScRate (interpr2.cxx) use GetBool(), treating any finite non-zero number as 1.
-    Calc's GetBool would read inf as true, but a Calc cell can never hold inf, so only script
-    arithmetic produces one; a non-finite value maps to #NUM! (None here), and numpy-financial
-    only accepts 0 or 1.
+    Returning None keeps the long-standing ipmt behaviour of treating a script-made inf as #NUM!,
+    since no Calc cell can hold one, and numpy-financial only accepts 0 or 1.
     """
     if is_number(val) and not math.isfinite(float(val)):
         return None

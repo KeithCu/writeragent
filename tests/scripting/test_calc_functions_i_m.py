@@ -597,6 +597,7 @@ def test_ipmt_any_nonzero_type_is_beginning():
     assert calc.ipmt(0.1, 1, 3, 8000, 0, 0.5) == beginning
     assert calc.ipmt(0.1, 1, 3, 8000, 0, 0) == pytest.approx(-800.0)
     assert math.isnan(calc.ipmt(0.1, 1, 3, 8000, 0, float("inf")))
+    assert nan_error_code(calc.ipmt(0.1, 0, 3, 8000)) == 502
     assert nan_error_code(calc.ipmt(0.1, 3.5, 3, 8000)) == 502
 
 

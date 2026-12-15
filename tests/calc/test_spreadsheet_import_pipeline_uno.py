@@ -97,7 +97,7 @@ def test_convert_vectorized_columns_verify(ctx, doc):
 
 @native_test
 @with_native_doc("calc")
-def test_convert_api_legacy_pduration_and_rri(ctx, doc):
+def test_convert_api_grammar_financial_names(ctx, doc):
     sheet = doc.getCurrentController().getActiveSheet()
     # GRAM_API spells PDURATION as DURATION, RRI as ZGZ, and EFFECT as EFFECTIVE (core_resource.hrc).
     sheet.getCellByPosition(0, 0).setFormula("=DURATION(0.025;2000;2200)")
@@ -113,7 +113,7 @@ def test_convert_api_legacy_pduration_and_rri(ctx, doc):
         verify=False,
     )
     report = res.get("report", {})
-    assert len(report.get("converted", [])) >= 3, f"Expected conversion, got report: {report}"
+    assert len(report.get("converted", [])) == 3, f"Expected 3 conversions, got report: {report}"
 
     target_sheet = doc.getSheets().getByName("PythonImport")
     f0 = target_sheet.getCellByPosition(0, 0).getFormula()
@@ -123,4 +123,6 @@ def test_convert_api_legacy_pduration_and_rri(ctx, doc):
     assert "calc.rri(" in f1, f"Expected calc.rri in A2, got {f1}"
     assert "calc.effect(" in f2, f"Expected calc.effect in A3, got {f2}"
     skip_if_py_worker_unavailable(doc, target_sheet)
+    assert abs(target_sheet.getCellByPosition(0, 0).getValue() - 3.859866162622648) < 1e-9
+    assert abs(target_sheet.getCellByPosition(0, 1).getValue() - 0.011985024140399592) < 1e-9
     assert abs(target_sheet.getCellByPosition(0, 2).getValue() - 0.103812890625) < 1e-9

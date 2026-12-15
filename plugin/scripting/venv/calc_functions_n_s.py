@@ -704,11 +704,12 @@ def rate(nper: Any, pmt_val: Any, pv_val: Any, fv_val: Any = 0, type_val: Any = 
     if n <= 0.0:
         return ILLEGAL_ARGUMENT_NAN
 
-    # Deliberate divergence from Calc, matching Excel: RateIteration (interpr2.cxx) accepts any root
-    # with fX > -1.0 after Newton converges, so Calc shows -100% for RATE(12;-3359.22;10000;0;1)
-    # (-0.9999999999999969) and RATE(24;-2311.95;10000;0;1) (-0.9999999999999954). Rejecting roots
-    # within 1e-6 of -1.0 forces a retry that finds the true rate (0.4999990545 for 12,
-    # 0.299999725 for 24). Non-convergence returns #NUM! rather than Err:523 (also deliberate).
+    # Deliberate divergence from Calc: RateIteration (interpr2.cxx) accepts any root with
+    # fX > -1.0 after Newton converges, so Calc shows -100% for RATE(12;-3359.22;10000;0;1)
+    # (-0.9999999999999969) and RATE(24;-2311.95;10000;0;1) (-0.9999999999999954). When guess is
+    # omitted, a root within 1e-6 of -1 is rejected and the default-guess retries look for the
+    # true rate (0.4999990545 for 12, 0.299999725 for 24); with an explicit guess, or when no
+    # retry reaches it, the result is #NUM!. Non-convergence returns #NUM! rather than Err:523.
     def _solve(start: float) -> float | None:
         # numpy-financial divides by rate inside _g_div_gp, so guess == 0 gives NaN where
         # RateIteration (interpr2.cxx) special-cases fX == 0.0; nudge 0 to 1e-10.

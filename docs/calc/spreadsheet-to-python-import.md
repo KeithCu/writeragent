@@ -567,10 +567,10 @@ Convention: `data` is the primary injected range; `data[n]` is multi-range varar
 
 | Calc function | Python | Tier |
 |---------------|--------|------|
-| `PMT`, `PV`, `FV`, `NPER`, `IPMT`, `PPMT`, `RATE`, `MIRR` | `numpy-financial` via `calc.*` (`IPMT`/`PPMT`/`RATE` use Calc `GetBool()` for `type`) | **Shipped** |
-| `NPV` | custom. Excel discounts the first cash flow; `numpy-financial.npv` starts at t=0 | **Shipped** |
-| `IRR` | custom. Excel `guess` starts Newton; `numpy-financial` 1.1 ignores `guess` | **Shipped** |
-| `DB`, `DDB`, `SLN`, `SYD`, `PDURATION`, `RRI` | `calc.*` depreciation and growth helpers | **Shipped** |
+| `PMT`, `PV`, `FV`, `NPER`, `IPMT`, `PPMT`, `RATE`, `MIRR` | `numpy-financial` via `calc.*` (`IPMT`/`PPMT`/`RATE` use Calc `GetBool()` for `type`) | P3 |
+| `NPV` | custom. Excel discounts the first cash flow; `numpy-financial.npv` starts at t=0 | P3 |
+| `IRR` | custom. Excel `guess` starts Newton; `numpy-financial` 1.1 ignores `guess` | P3 |
+| `DB`, `DDB`, `SLN`, `SYD`, `PDURATION`, `RRI` | `calc.*` depreciation and growth helpers | P3 |
 
 ### 8.9 Array & matrix (P3 / N/A)
 
