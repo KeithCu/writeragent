@@ -140,18 +140,6 @@ def web_research_needs_approval(turn: TurnController | None) -> bool:
     return bool(get_config("chatbot.prompt_for_web_research")) or (turn is not None and turn.external_mcp_result_seen)
 
 
-def concurrent_ok_flags(calls: list[tuple[str, dict[str, Any]]], needs_approval: bool) -> list[bool]:
-    """Which calls of one reply may run beside each other: web research only.
-
-    The sidebar shows one approval card at a time, so nothing runs concurrently when approval may be
-    needed. That includes a reply with an mcp delegation: its result turns approval on for the rest
-    of the turn.
-    """
-    if needs_approval or any(name == DELEGATE_SUBAGENT_TOOL and args.get("domain") == "mcp" for name, args in calls):
-        return [False] * len(calls)
-    return [is_web_research_call(name, args) for name, args in calls]
-
-
 def research_group_cap(endpoint: str) -> int:
     """Most web researches one tool group runs at once.
 

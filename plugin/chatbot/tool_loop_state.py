@@ -82,14 +82,19 @@ def next_tool_group(pending: List[Any], cap: int) -> List[Any]:
 
 
 def with_tool_call_ids(tool_calls: List[Any], round_num: int) -> List[Any]:
-    """Copy *tool_calls*, giving each dict with a missing or blank id ``call_<round>_<index>``."""
+    """Copy *tool_calls*, giving each dict a unique non-blank id."""
     # crosshair: off
+    seen: set[str] = set()
     out: List[Any] = []
     for index, tc in enumerate(tool_calls):
         if type(tc) is dict:
             call_id = tc.get("id")
-            if not (isinstance(call_id, str) and call_id.strip()):
-                tc = {**tc, "id": f"call_{round_num}_{index}"}
+            if not (isinstance(call_id, str) and call_id.strip()) or call_id in seen:
+                call_id = f"call_{round_num}_{index}"
+                while call_id in seen:
+                    call_id = f"{call_id}_dup"
+                tc = {**tc, "id": call_id}
+            seen.add(call_id)
         out.append(tc)
     return out
 
@@ -421,9 +426,10 @@ def next_state(state: ToolLoopState, event: ToolLoopEvent) -> FsmTransition[Tool
                 return _ready_transition(state, effects)
 
             else:
-                # Some providers send tool calls with no id. The tool reply must
-                # carry the same id as its call, so fill one in here, before the
-                # assistant message and the pending list are built from it.
+                # Some providers send tool calls with missing or duplicate ids.
+                # Each tool reply pairs with its call by id, so fill in or
+                # deduplicate ids here before the assistant message and the
+                # pending list are built from them.
                 tool_calls = with_tool_call_ids(tool_calls, state.round_num)
                 effects.append(
                     AddMessageEffect(

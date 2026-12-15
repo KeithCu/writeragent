@@ -72,9 +72,9 @@ from plugin.chatbot.tool_loop_actions import (
     assign_send_outcome,
     build_tool_execute_fn,
     clear_pending_audio_wav,
-    concurrent_ok_flags,
     current_turn,
     finalize_sidebar_assistant_response,
+    is_web_research_call,
     note_stop_partial,
     persist_assistant_on_turn,
     put_for_turn,
@@ -895,10 +895,10 @@ class ToolCallingMixin:
             tool_calls = response.get("tool_calls") if isinstance(response, dict) else None
             calls = tool_calls if isinstance(tool_calls, list) else []
             parsed_tool_args = [_parsed_tool_call_args(tc) for tc in calls]
-            concurrent_ok = concurrent_ok_flags(
-                [(pending_tool_call_fields(tc)[0], args) for tc, args in zip(calls, parsed_tool_args)],
-                web_research_needs_approval(current_turn(self._panel)),
-            )
+            concurrent_ok = [
+                is_web_research_call(pending_tool_call_fields(tc)[0], args)
+                for tc, args in zip(calls, parsed_tool_args)
+            ]
             return ToolLoopEvent(
                 kind=EventKind.STREAM_DONE,
                 data={
@@ -959,9 +959,15 @@ class ToolCallingMixin:
         if not event:
             return False
 
-        if event.kind == EventKind.NEXT_TOOL and self._panel.stop_requested and not self._sm_state.is_stopped:
-            # Synchronize stop state into the state machine
-            self._sm_state = dataclasses.replace(self._sm_state, is_stopped=True)
+        if event.kind == EventKind.NEXT_TOOL:
+            # Research workers read the approval setting and the endpoint when
+            # they start, so size the group from the same live settings just
+            # before it is spawned.
+            self._sm_state = dataclasses.replace(
+                self._sm_state,
+                is_stopped=self._sm_state.is_stopped or bool(self._panel.stop_requested),
+                group_cap=1 if web_research_needs_approval(live) else research_group_cap(get_current_endpoint()),
+            )
 
         return self._apply(event)
 
@@ -1114,7 +1120,6 @@ class ToolCallingMixin:
             pending_tools=[],
             max_rounds=max_tool_rounds,
             async_tools=async_tools,
-            group_cap=research_group_cap(client.endpoint()),
         )
 
         turn = running_turn(self._panel)

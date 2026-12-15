@@ -1057,3 +1057,43 @@ def test_stream_done_carries_concurrent_ok_only_on_pending_not_history() -> None
     msg = next(e for e in tr.effects if isinstance(e, AddMessageEffect))
     assert msg.tool_calls is not None
     assert all("concurrent_ok" not in tc for tc in msg.tool_calls)
+
+
+def test_stream_done_deduplicates_tool_call_ids() -> None:
+    tool_calls = [
+        {"id": "dup", "function": {"name": "delegate_to_subagent", "arguments": '{"domain": "web_research", "task": "a"}'}},
+        {"id": "dup", "function": {"name": "delegate_to_subagent", "arguments": '{"domain": "web_research", "task": "b"}'}},
+    ]
+    tr = next_state(
+        create_base_state(round_num=0),
+        create_event(
+            EventKind.STREAM_DONE,
+            response={"tool_calls": tool_calls, "content": None},
+            parsed_tool_args=[{"domain": "web_research", "task": "a"}, {"domain": "web_research", "task": "b"}],
+            concurrent_ok=[True, True],
+        ),
+    )
+    msg = next(e for e in tr.effects if isinstance(e, AddMessageEffect))
+    assert msg.tool_calls is not None
+    assert [tc["id"] for tc in msg.tool_calls] == ["dup", "call_0_1"]
+    assert [tc["id"] for tc in tr.state.pending_tools] == ["dup", "call_0_1"]
+
+    # When an earlier call already holds the synthetic name call_0_1, deduplication still produces unique ids.
+    colliding = [
+        {"id": "call_0_1", "function": {"name": "delegate_to_subagent", "arguments": '{"domain": "web_research", "task": "a"}'}},
+        {"id": "call_0_1", "function": {"name": "delegate_to_subagent", "arguments": '{"domain": "web_research", "task": "b"}'}},
+    ]
+    tr_colliding = next_state(
+        create_base_state(round_num=0),
+        create_event(
+            EventKind.STREAM_DONE,
+            response={"tool_calls": colliding, "content": None},
+            parsed_tool_args=[{"domain": "web_research", "task": "a"}, {"domain": "web_research", "task": "b"}],
+            concurrent_ok=[True, True],
+        ),
+    )
+    msg_colliding = next(e for e in tr_colliding.effects if isinstance(e, AddMessageEffect))
+    assert msg_colliding.tool_calls is not None
+    colliding_ids = [tc["id"] for tc in msg_colliding.tool_calls]
+    assert len(set(colliding_ids)) == 2
+    assert [tc["id"] for tc in tr_colliding.state.pending_tools] == colliding_ids

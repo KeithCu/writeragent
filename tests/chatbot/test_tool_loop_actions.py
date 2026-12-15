@@ -12,9 +12,11 @@ from plugin.chatbot.tool_loop_actions import (  # noqa: E402
     build_tool_execute_fn,
     current_turn,
     inline_approval_callback,
+    is_web_research_call,
     send_outcome_terminal_display,
     show_inline_approval,
 )
+from plugin.framework.constants import DELEGATE_SUBAGENT_TOOL  # noqa: E402
 from plugin.chatbot.tool_loop_state import (  # noqa: E402
     AddMessageEffect,
     MessageRole,
@@ -2237,27 +2239,14 @@ def test_tool_loop_actions_translate_status_and_document_errors(monkeypatch):
     assert host.statuses[-1] == "T:Error"
 
 
-def test_concurrent_ok_flags():
-    from plugin.chatbot.tool_loop_actions import concurrent_ok_flags
-    from plugin.framework.constants import DELEGATE_SUBAGENT_TOOL
-
-    calls = [
-        (DELEGATE_SUBAGENT_TOOL, {"domain": "web_research", "task": "a"}),
-        ("web_research", {"query": "b"}),
-        (DELEGATE_SUBAGENT_TOOL, {"domain": "document_research", "task": "c"}),
-        ("image_generate", {"prompt": "d"}),
-        ("apply_content", {"content": "e"}),
-        (DELEGATE_SUBAGENT_TOOL, {"domain": 123}),
-    ]
-    assert concurrent_ok_flags(calls, needs_approval=False) == [True, True, False, False, False, False]
-    assert concurrent_ok_flags(calls, needs_approval=True) == [False] * len(calls)
-
-    with_mcp = [
-        (DELEGATE_SUBAGENT_TOOL, {"domain": "web_research", "task": "a"}),
-        (DELEGATE_SUBAGENT_TOOL, {"domain": "mcp", "task": "m"}),
-        (DELEGATE_SUBAGENT_TOOL, {"domain": "web_research", "task": "b"}),
-    ]
-    assert concurrent_ok_flags(with_mcp, needs_approval=False) == [False, False, False]
+def test_is_web_research_call():
+    assert is_web_research_call(DELEGATE_SUBAGENT_TOOL, {"domain": "web_research", "task": "a"}) is True
+    assert is_web_research_call("web_research", {"query": "b"}) is True
+    assert is_web_research_call(DELEGATE_SUBAGENT_TOOL, {"domain": "document_research", "task": "c"}) is False
+    assert is_web_research_call(DELEGATE_SUBAGENT_TOOL, {"domain": "mcp", "task": "m"}) is False
+    assert is_web_research_call("image_generate", {"prompt": "d"}) is False
+    assert is_web_research_call("apply_content", {"content": "e"}) is False
+    assert is_web_research_call(DELEGATE_SUBAGENT_TOOL, {"domain": 123}) is False
 
 
 def test_web_research_needs_approval():
