@@ -1083,11 +1083,14 @@ def extract_numeric_array(
 
 
 def criteria_pairs(args: tuple[Any, ...]) -> list[tuple[Any, Any]] | None:
-    """Criteria pairs for AVERAGEIFS, COUNTIFS, MAXIFS, and MINIFS. None means #VALUE!.
+    """Criteria pairs for AVERAGEIFS, COUNTIFS, MAXIFS, MINIFS, and SUMIFS. None means invalid arity.
 
-    Calc shows Err:511 for odd arity and Err:502 for a shape mismatch
-    (IterateParametersIfs, interpr1.cxx); this family returns Excel's "#VALUE!" for both.
-    SUMIFS uses a different empty/odd contract.
+    Calc shows Err:511 for odd arity (each caller's parameter check: ScAverageIfs / ScCountIfs
+    at interpr1.cxx:6779, :6796; ScMaxIfs_MS / ScMinIfs_MS at :6828, :6846) and Err:502 for a
+    shape mismatch (IterateParametersIfs, interpr1.cxx:6369-6372 and :6614-6618). This family
+    returns Excel's "#VALUE!" on purpose; the family keeps the Excel-facing code because moving
+    the whole family to Calc codes is a separate decision for Keith. SUMIFS also uses it, after
+    returning 0.0 for no pairs, and maps None to NaN.
     """
     if len(args) % 2 != 0 or not args:
         return None

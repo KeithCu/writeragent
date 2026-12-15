@@ -1127,14 +1127,16 @@ def sumif(r: Any, crit: Any, sr: Any | None = None) -> float | str:
 def sumifs(sr: Any, *args: Any) -> float | str:
     # Criteria ranges must match the sum range in shape. A shorter range, or a
     # 2x3 next to a 3x2, must not truncate or line up after ravel; that is NaN
-    # here, same as an odd argument count. No pairs still sums nothing.
+    # here, same as an odd argument count (ScSumIfs rejects odd arity before
+    # inspecting the sum range, so a text sum range with odd args still returns
+    # NaN). No pairs still sums nothing.
     if not args:
-        return 0.0
-    if isinstance(sr, str):
         return 0.0
     pairs = criteria_pairs(args)
     if pairs is None:
         return float("nan")
+    if isinstance(sr, str):
+        return 0.0
     res = criteria_reduce(sr, pairs, sum)
     return float("nan") if res is None else res
 

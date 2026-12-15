@@ -1235,10 +1235,41 @@ def test_n_s_text_cells_return_nan():
 def test_sumifs_unpaired_criteria_is_nan():
     assert math.isnan(calc.sumifs([1.0, 2.0, 3.0], [1.0, 2.0, 3.0]))
     assert math.isnan(calc.sumifs([1.0, 2.0], [1.0, 2.0], ">0", [1.0, 2.0]))
+    assert math.isnan(calc.sumifs("abc", [1.0, 2.0]))
     assert calc.sumifs([1.0, 2.0], [1.0, 2.0], ">1") == 2.0
     assert calc.sumifs([1.0, 2.0]) == 0.0
     # SUMIFS must require paired criteria ranges; a shorter range must be #NUM!, not a partial sum.
     assert math.isnan(calc.sumifs([1.0, 2.0, 3.0], [1.0, 2.0], ">0"))
+
+
+def test_maxifs_minifs():
+    vals = [10.0, 25.0, 5.0, 40.0, "text"]
+    cats = ["A", "B", "A", "B", "A"]
+    flags = [1, 1, 2, 2, 1]
+
+    assert calc.maxifs(vals, cats, "A") == 10.0
+    assert calc.maxifs(vals, cats, "B", flags, ">1") == 40.0
+    assert calc.minifs(vals, cats, "B") == 25.0
+    assert calc.minifs(vals, cats, "A", flags, "<2") == 10.0
+    # CalcRange is what =PY() passes in real use
+    assert calc.maxifs(CalcRange([[10.0, None], [-3.0, 25.0]]), CalcRange([["A", "A"], ["B", "B"]]), "B") == 25.0
+    # All-negative matches must not fall back to 0.0; blanks are skipped (aCell.hasNumeric() at interpr1.cxx:6703)
+    assert calc.maxifs([-5, -3, -9], ["x"] * 3, "x") == -3.0
+    assert calc.minifs([-5, -3, -9], ["x"] * 3, "x") == -9.0
+    assert calc.maxifs([None, -3.0], ["x", "x"], "x") == -3.0
+    # TRUE is a numeric cell in Calc (hasNumeric), so it counts as 1
+    assert calc.maxifs([True, 0.5], ["x", "x"], "x") == 1.0
+    # No matching numeric cells returns 0.0 (ScMaxIfs_MS / ScMinIfs_MS)
+    assert calc.maxifs(vals, cats, "Z") == 0.0
+    assert calc.minifs(vals, cats, "Z") == 0.0
+    assert calc.maxifs(["only_text"], ["A"], "A") == 0.0
+    # Shape mismatch, odd args, or no criteria pairs returns #VALUE!
+    assert calc.maxifs([1, 2], [1, 2, 3], ">0") == "#VALUE!"
+    assert calc.minifs([1, 2], [1, 2]) == "#VALUE!"
+    assert calc.maxifs([1, 2]) == "#VALUE!"
+    # Errors propagate
+    assert calc.maxifs([10.0, "#DIV/0!"], ["A", "A"], "A") == "#DIV/0!"
+    assert calc.maxifs([1.0], [1.0], CalcRange([["#N/A"]])) == "#N/A"
 
 
 def test_arabic_follows_sc_arabic():
@@ -1876,30 +1907,3 @@ def test_value():
         assert nan_error_code(calc.value(bad)) == 502
     assert np.array_equal(calc.value(CalcRange([["1,000"], ["2"]])), np.array([[1000.0], [2.0]]))
     assert calc.value([float("nan"), "2"])[0] == 0.0
-
-
-def test_maxifs_minifs():
-    vals = [10.0, 25.0, 5.0, 40.0, "text"]
-    cats = ["A", "B", "A", "B", "A"]
-    flags = [1, 1, 2, 2, 1]
-
-    assert calc.maxifs(vals, cats, "A") == 10.0
-    assert calc.maxifs(vals, cats, "B", flags, ">1") == 40.0
-    assert calc.minifs(vals, cats, "B") == 25.0
-    assert calc.minifs(vals, cats, "A", flags, "<2") == 10.0
-    # All-negative matches must not fall back to 0.0
-    assert calc.maxifs([-5, -3, -9], ["x"] * 3, "x") == -3.0
-    assert calc.minifs([-5, -3, -9], ["x"] * 3, "x") == -9.0
-    # TRUE is a numeric cell in Calc (hasNumeric), so it counts as 1
-    assert calc.maxifs([True, 0.5], ["x", "x"], "x") == 1.0
-    # No matching numeric cells returns 0.0 (ScMaxIfs_MS / ScMinIfs_MS)
-    assert calc.maxifs(vals, cats, "Z") == 0.0
-    assert calc.minifs(vals, cats, "Z") == 0.0
-    assert calc.maxifs(["only_text"], ["A"], "A") == 0.0
-    # Shape mismatch, odd args, or no criteria pairs returns #VALUE!
-    assert calc.maxifs([1, 2], [1, 2, 3], ">0") == "#VALUE!"
-    assert calc.minifs([1, 2], [1, 2]) == "#VALUE!"
-    assert calc.maxifs([1, 2]) == "#VALUE!"
-    # Errors propagate
-    assert calc.maxifs([10.0, "#DIV/0!"], ["A", "A"], "A") == "#DIV/0!"
-    assert calc.maxifs([1.0], [1.0], CalcRange([["#N/A"]])) == "#N/A"
