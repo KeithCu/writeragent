@@ -13,6 +13,7 @@ import queue
 import subprocess
 import threading
 import time
+import urllib.error
 from typing import Any, cast
 import pytest
 
@@ -597,6 +598,59 @@ def test_get_harper_binary_skips_download_when_up_to_date(
 
     mock_download.assert_not_called()
     assert path == str(binary_path)
+
+
+@pytest.mark.parametrize(
+    "api_patch",
+    [
+        pytest.param({"side_effect": urllib.error.URLError("offline")}, id="network_error"),
+        pytest.param({"return_value": {"tag_name": "v2.7.0", "assets": []}}, id="unusable_api_response"),
+    ],
+)
+def test_get_harper_binary_uses_installed_when_weekly_check_fails(
+    tmp_path: Path,
+    api_patch: dict[str, Any],
+) -> None:
+    harper_dir = tmp_path / "harper"
+    harper_dir.mkdir()
+    binary_path = harper_dir / _harper_binary_name()
+    binary_path.write_bytes(b"installed")
+    (harper_dir / "harper-ls.version").write_text("2.6.0", encoding="utf-8")
+    stale_cache = json.dumps(
+        {
+            "checked_at": time.time() - harper_binary_module._RELEASE_CHECK_INTERVAL_SEC - 60,
+            "version": "2.6.0",
+            "asset_name": "harper-ls-x86_64-unknown-linux-gnu.tar.gz",
+            "download_url": "https://example.com/harper.tar.gz",
+            "sha256": "abc123",
+        }
+    )
+    cache_path = harper_dir / "harper-ls.release.json"
+    cache_path.write_text(stale_cache, encoding="utf-8")
+
+    with (
+        patch("plugin.writer.locale.harper_binary.shutil.which", return_value=None),
+        patch("plugin.writer.locale.harper_binary.platform.system", return_value="Linux"),
+        patch("plugin.writer.locale.harper_binary.platform.machine", return_value="x86_64"),
+        patch("plugin.writer.locale.harper_binary._github_api_request", **api_patch) as mock_api,
+    ):
+        path = harper_binary_module.get_harper_binary(str(tmp_path))
+
+    mock_api.assert_called_once()
+    assert path == str(binary_path)
+    # Failed check must not refresh checked_at so the next start retries.
+    assert cache_path.read_text(encoding="utf-8") == stale_cache
+
+
+def test_get_harper_binary_raises_when_weekly_check_fails_and_not_installed(tmp_path: Path) -> None:
+    with (
+        patch("plugin.writer.locale.harper_binary.shutil.which", return_value=None),
+        patch("plugin.writer.locale.harper_binary.platform.system", return_value="Linux"),
+        patch("plugin.writer.locale.harper_binary.platform.machine", return_value="x86_64"),
+        patch("plugin.writer.locale.harper_binary._github_api_request", side_effect=urllib.error.URLError("offline")),
+    ):
+        with pytest.raises(RuntimeError, match="Harper releases API request failed"):
+            harper_binary_module.get_harper_binary(str(tmp_path))
 
 
 
