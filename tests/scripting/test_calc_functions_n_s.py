@@ -750,6 +750,7 @@ def test_search():
     assert nan_error_code(calc.search("z", "abc")) == 519
     assert nan_error_code(calc.search("", "abc")) == 519
     assert nan_error_code(calc.search("a", "abc", 0)) == 502
+    assert nan_error_code(calc.search("a", "abc", -1)) == 502
     with pytest.raises(TypeError):
         calc.search("a", CalcRange([["xyz"], ["qqq"], ["zzz"]]))
 

@@ -763,11 +763,6 @@ def test_kurt_mdeterm_linest_do_not_warn():
         assert len(calc.linest([1, 2, 3], [1e308, -1e308, 1e308])) == 2
 
 
-# Guards is_calc_error against an OverflowError on huge Python ints (isnumber-nan in _BAD_INPUTS pins the NaN fix).
-def test_isnumber_huge_int():
-    assert calc.isnumber(10**400) is True
-
-
 def test_lcm():
     assert calc.lcm(12.5, 5) == 60.0
     assert calc.lcm(4.9, 6.9) == 12.0

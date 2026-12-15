@@ -271,23 +271,23 @@ _SAL_MAX_INT32: int = 2**31 - 1
 
 
 def string_position(val: Any) -> int:
-    """String position/count (CheckStringPositionArgument, GetStringPositionArgument in interpre.hxx): approxFloor, blank is 0, negative stays negative, non-finite or floored > SAL_MAX_INT32 is -1."""
+    """String position/count (CheckStringPositionArgument, GetStringPositionArgument in interpre.hxx): approxFloor, blank is 0, negative, non-finite, or floored > SAL_MAX_INT32 is -1."""
     number = 0.0 if val is None else float(val)
     if not math.isfinite(number):
         return -1
     floored = approx_floor(number)
-    return -1 if floored > _SAL_MAX_INT32 else floored
+    return -1 if floored < 0 or floored > _SAL_MAX_INT32 else floored
 
 
 def map_scalar_args(fn: Callable[..., float], *args: Any) -> float | np.ndarray:
     """Apply a scalar ``fn`` (returning ``float``) elementwise when any arg is a multi-cell range or array.
 
-    ``map_over_range`` does not fit here: a blank has to reach ``fn`` as ``None``, the output has
-    to stay a float ndarray carrying coded NaNs, and ``map_over_range`` returns ``""`` for a blank
-    row without calling ``fn``, nests error tokens, and swallows every ``Exception``.
-    Callers are ``@propagate_errors``, which already returns a range's first coded error before
-    ``fn`` runs, so any NaN element reaching here is a blank (mapped to ``None``). Per-element
-    ``ValueError`` / ``TypeError`` becomes ``VALUE_NAN`` (``#VALUE!``).
+    ``map_over_range`` does not fit here: it iterates a primary vector and returns lists with
+    ``"#VALUE!"`` strings, whereas this helper does elementwise 2-D broadcasting and keeps the
+    output as a float ndarray carrying coded NaNs. Callers are ``@propagate_errors``, which
+    already returns a range's first coded error before ``fn`` runs, so any NaN element reaching
+    here is a blank (mapped to ``None``). Per-element ``ValueError`` / ``TypeError`` becomes
+    ``VALUE_NAN`` (``#VALUE!``).
     """
     arrays = [np.asarray(a, dtype=object) for a in args]
     if all(a.ndim == 0 for a in arrays):
@@ -381,8 +381,10 @@ def parse_number_text(
 ) -> float | None:
     """Parse a number string per ScNumberValue (interpr1.cxx), or None if invalid.
 
-    When ``for_value`` is True (VALUE's en-US scan), grouped digits must be in threes and inner
-    spaces are not separators.
+    When ``for_value`` is True (VALUE's en-US scan), three rules differ from NUMBERVALUE:
+    - grouped digits must be in threes;
+    - inner spaces are kept (not stripped as separators);
+    - a space is allowed before ``%``.
     """
     # ScNumberValue order: group separators removed first, then whitespace, then trailing '%'.
     # When the group separator equals the decimal separator, do not strip it.
@@ -420,7 +422,7 @@ def collect_nonneg_ints(*args: Any) -> list[int] | None:
     """Floored non-negative ints for GCD/LCM (ScGCD/ScLCM, interpr5.cxx), or None if any is negative.
 
     Scalar blanks count as 0.0 (GetDouble of an empty single-cell ref); blanks and text inside a
-    multi-cell range are skipped. Scalar strings raise ValueError (Calc GetDouble -> #VALUE!).
+    multi-cell range are skipped. Non-numeric scalar text raises ValueError (Calc GetDouble -> #VALUE!).
     """
     nums: list[float] = []
     for arg in args:
