@@ -808,6 +808,7 @@ def test_find():
     assert nan_error_code(calc.find("z", "abc")) == 519
     assert nan_error_code(calc.find("A", "abc")) == 519
     assert nan_error_code(calc.find("a", "aba", 0)) == 519
+    assert nan_error_code(calc.find("a", "aba", -1)) == 519
     assert nan_error_code(calc.find("a", "aba", 4)) == 519
     assert nan_error_code(calc.find("", "abc", 2)) == 519
     with pytest.raises(TypeError):
