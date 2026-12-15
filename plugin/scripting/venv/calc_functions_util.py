@@ -21,12 +21,12 @@ How a helper reports a sheet error. Each function uses one of these, and its tes
    NA_NAN shows #N/A (na, xmatch miss, textsplit padding, textafter/textbefore miss or empty text, prob size
    mismatch), NESTED_ARRAY_NAN shows Err:533 (filter with no match and no if_empty),
    VALUE_NAN shows #VALUE! (textafter/textbefore bad flag or instance, encodeurl and numbervalue empty text,
-   find/search miss, empty pattern, or start past the text),
+   find/search miss, empty pattern, or start outside the text (FIND) / past the text (SEARCH)),
    DIV0_NAN shows #DIV/0! (gammadist density at 0 with alpha < 1, averageif/averageifs no match), ILLEGAL_PARAMETER_NAN
    shows Err:504 (xmatch bad mode), and ILLEGAL_ARGUMENT_NAN shows Err:502 (the domain checks
    of negbinomdist, hypgeomdist, combina, fact, the bit functions, decimal radix, db, ddb,
    cumipmt/cumprinc, ttest, tdist, tinv, fdist, finv, percentrank significance, trimmean percent,
-   quotient, right, search, substitute, gcd, lcm, and value).
+   left, mid, quotient, right, search, substitute, gcd, lcm, and value).
 3. Return an error token string ("#VALUE!", "#N/A", "#NUM!", "#DIV/0!", "Err:502", "Err:504",
    or a propagated Err:<n> token). The add-in shows that error. Used where the cell must show
    a token other than #NUM! and the helper catches its own parse errors (lookup, text, array
@@ -169,8 +169,9 @@ def py_str(val: Any) -> str:
 def cell_text(val: Any) -> str:
     """Text of a cell read as a string argument: a whole-number float is "111", not "111.0".
 
-    A multi-cell range or array raises TypeError (mapped to #VALUE! by the =PY() worker) because
-    a visible error beats a silently wrong count or slice on "CalcRange(...)".
+    NaN and infinity are not integers, so they keep their str() text. A multi-cell range or array
+    raises TypeError (mapped to #VALUE! by the =PY() worker) because a visible error beats a
+    silently wrong count or slice on "CalcRange(...)".
     """
     val = cell_value(val)
     if isinstance(val, (CalcRange, np.ndarray, list)):
@@ -191,16 +192,20 @@ _SAL_MAX_INT32: int = 2**31 - 1
 
 
 def string_position(val: Any) -> int:
-    """String position/count (CheckStringPositionArgument, GetStringPositionArgument in interpre.hxx): approxFloor, blank is 0, non-finite or > SAL_MAX_INT32 is -1."""
+    """String position/count (CheckStringPositionArgument, GetStringPositionArgument in interpre.hxx): approxFloor, blank is 0, negative stays negative, non-finite or floored > SAL_MAX_INT32 is -1."""
     number = 0.0 if val is None else float(val)
-    if not math.isfinite(number) or number > _SAL_MAX_INT32:
+    if not math.isfinite(number):
         return -1
-    return approx_floor(number)
+    floored = approx_floor(number)
+    return -1 if floored > _SAL_MAX_INT32 else floored
 
 
 def map_scalar_args(fn: Callable[..., float], *args: Any) -> float | np.ndarray:
     """Apply a scalar ``fn`` (returning ``float``) elementwise when any arg is a multi-cell range or array.
 
+    ``map_over_range`` does not fit here: a blank has to reach ``fn`` as ``None``, the output has
+    to stay a float ndarray carrying coded NaNs, and ``map_over_range`` returns ``""`` for a blank
+    row without calling ``fn``, nests error tokens, and swallows every ``Exception``.
     Callers are ``@propagate_errors``, which already returns a range's first coded error before
     ``fn`` runs, so any NaN element reaching here is a blank (mapped to ``None``). Per-element
     ``ValueError`` / ``TypeError`` becomes ``VALUE_NAN`` (``#VALUE!``).

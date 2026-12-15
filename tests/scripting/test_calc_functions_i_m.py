@@ -762,6 +762,7 @@ def test_kurt_mdeterm_linest_do_not_warn():
         assert len(calc.linest([1, 2, 3], [1e308, -1e308, 1e308])) == 2
 
 
+# Guards is_calc_error against an OverflowError on huge Python ints (isnumber-nan in _BAD_INPUTS pins the NaN fix).
 def test_isnumber_huge_int():
     assert calc.isnumber(10**400) is True
 
@@ -778,7 +779,14 @@ def test_lcm():
 
 def test_left_and_mid():
     assert calc.left(111.0, 5) == "111"
+    assert calc.left("abc", 2147483647.5) == "abc"
     assert nan_error_code(calc.left("abc", -1)) == 502
     assert calc.mid(111.0, 2, 2) == "11"
+    assert calc.mid("abc", 1, 2147483647.5) == "abc"
     assert nan_error_code(calc.mid("abc", 0, 1)) == 502
     assert nan_error_code(calc.mid("abc", 1, -1)) == 502
+
+
+def test_jis_multicell_range_raises():
+    with pytest.raises(TypeError):
+        calc.jis(CalcRange([["a"], ["b"]]))

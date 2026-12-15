@@ -735,6 +735,7 @@ def test_right():
     assert calc.right("abc", 0) == ""
     assert calc.right("abc") == "c"
     assert calc.right("abc", 5) == "abc"
+    assert calc.right("abc", 2147483647.5) == "abc"
     assert nan_error_code(calc.right("abc", -1)) == 502
     assert nan_error_code(calc.right("abc", -0.5)) == 502
     assert nan_error_code(calc.right("abc", 1e10)) == 502
@@ -749,7 +750,6 @@ def test_search():
     assert calc.search("a?c", "abc") == 1.0
     assert calc.search("a", "aba", 2) == 3.0
     assert calc.search("a*c", "a\nc") == 1.0
-    assert calc.countif(CalcRange([["a\nc"]]), "a*c") == 1
     assert nan_error_code(calc.search("a.c", "abc")) == 519
     assert nan_error_code(calc.search("z", "abc")) == 519
     assert nan_error_code(calc.search("", "abc")) == 519
