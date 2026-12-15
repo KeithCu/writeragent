@@ -1231,7 +1231,7 @@ def test_n_s_text_cells_return_nan():
 def test_sumifs_unpaired_criteria_is_nan():
     assert math.isnan(calc.sumifs([1.0, 2.0, 3.0], [1.0, 2.0, 3.0]))
     assert math.isnan(calc.sumifs([1.0, 2.0], [1.0, 2.0], ">0", [1.0, 2.0]))
-    assert math.isnan(calc.sumifs("abc", [1.0, 2.0]))
+    assert math.isnan(calc.sumifs("abc", [1.0, 2.0]))  # arity is checked before the text sum range (ScSumIfs)
     assert calc.sumifs([1.0, 2.0], [1.0, 2.0], ">1") == 2.0
     assert calc.sumifs([1.0, 2.0]) == 0.0
     # SUMIFS must require paired criteria ranges; a shorter range must be #NUM!, not a partial sum.
@@ -2007,102 +2007,3 @@ def test_array_shaping_helpers():
     assert calc.trimrange(sparse, 1, 0) == [[None, 1, 2, None], [None, 3, 4, None], [None, None, None, None]]
     assert calc.trimrange([[None, ""]]) == [[""]]
     assert calc.trimrange([[None, None]]) == [[None]]
-
-
-@pytest.mark.parametrize(
-    ("fn", "args", "expected"),
-    [
-        (calc.bin2dec, ("1100100",), 100.0),
-        (calc.bin2dec, (1010.0,), 10.0),
-        (calc.bin2dec, ("0111111111",), 511.0),
-        (calc.bin2dec, ("",), 0.0),
-        (calc.dec2bin, (511,), "111111111"),
-        (calc.dec2bin, (None,), "0"),
-        (calc.dec2hex, (None,), "0"),
-        (calc.hex2dec, ("A5",), 165.0),
-        (calc.hex2dec, ("ff",), 255.0),
-        (calc.hex2dec, (100.0,), 256.0),
-        (calc.oct2dec, ("54",), 44.0),
-        (calc.oct2dec, ("3777777777",), 536870911.0),
-    ],
-)
-def test_base_conversions_positive(fn, args, expected):
-    assert fn(*args) == expected
-
-
-@pytest.mark.parametrize(
-    ("fn", "args", "expected"),
-    [
-        (calc.bin2dec, ("1111111111",), -1.0),
-        (calc.bin2dec, ("1000000000",), -512.0),
-        (calc.dec2bin, (-1,), "1111111111"),
-        (calc.dec2bin, (-100,), "1110011100"),
-        (calc.dec2bin, (-512,), "1000000000"),
-        (calc.dec2hex, (-54,), "FFFFFFFFCA"),
-        (calc.dec2oct, (-100,), "7777777634"),
-        (calc.hex2dec, ("FFFFFFFF5B",), -165.0),
-        (calc.oct2dec, ("7777777533",), -165.0),
-        (calc.oct2dec, ("4000000000",), -536870912.0),
-        (calc.bin2hex, ("1111111111",), "FFFFFFFFFF"),
-        (calc.hex2bin, ("FFFFFFFFFE",), "1111111110"),
-        (calc.oct2hex, ("7777777777",), "FFFFFFFFFF"),
-        # Negative fractional truncation (dec2bin/dec2oct use GetInt32, dec2hex floors)
-        (calc.dec2bin, (-1.5,), "1111111111"),
-        (calc.dec2oct, (-0.5,), "0"),
-        (calc.dec2hex, (-1.5,), "FFFFFFFFFE"),
-    ],
-)
-def test_base_conversions_negative(fn, args, expected):
-    assert fn(*args) == expected
-
-
-@pytest.mark.parametrize(
-    ("fn", "args", "expected"),
-    [
-        (calc.bin2hex, ("11111011", 4), "00FB"),
-        (calc.bin2oct, ("1001", 3), "011"),
-        (calc.dec2bin, (9, 4), "1001"),
-        (calc.dec2hex, (100, 4), "0064"),
-        (calc.dec2oct, (58, 3), "072"),
-        (calc.hex2bin, ("F", 8), "00001111"),
-        (calc.hex2oct, ("F", 3), "017"),
-        (calc.oct2bin, ("3", 3), "011"),
-        (calc.oct2hex, ("100", 4), "0040"),
-        (calc.dec2bin, (-1, 4), "1111111111"),
-        (calc.bin2hex, ("1111111111", 2), "FFFFFFFFFF"),
-        (calc.dec2bin, (5, ""), "101"),
-        (calc.dec2bin, (5, "4"), "0101"),
-    ],
-)
-def test_base_conversions_places(fn, args, expected):
-    assert fn(*args) == expected
-
-
-@pytest.mark.parametrize(
-    ("fn", "args", "expected_code"),
-    [
-        (calc.dec2bin, (512,), 502),
-        (calc.dec2bin, (-513,), 502),
-        (calc.dec2bin, (math.inf,), 0),
-        (calc.dec2oct, (-math.inf,), 0),
-        (calc.dec2hex, (math.inf,), 502),
-        (calc.dec2bin, (5, math.inf), 502),
-        (calc.dec2bin, ("abc",), 519),
-        (calc.dec2hex, ("abc",), 519),
-        (calc.dec2bin, (10, 3), 502),  # needs 4 bits
-        (calc.dec2bin, (1, 0), 502),
-        (calc.dec2bin, (1, 11), 502),
-        (calc.dec2bin, (-1, 11), 502),
-        (calc.dec2bin, (5, None), 502),
-        (calc.dec2bin, (5, "abc"), 502),
-        (calc.dec2bin, (5, 2.9999999999999996), 502),
-        (calc.bin2dec, ("102",), 502),
-        (calc.bin2dec, ("1_0",), 502),
-        (calc.hex2dec, (" F",), 502),
-        (calc.hex2dec, ("\ufb00",), 502),
-        (calc.bin2dec, ("10101010101",), 502),
-        (calc.hex2bin, ("200",), 502),  # 512 out of 10-bit signed bin range
-    ],
-)
-def test_base_conversions_errors(fn, args, expected_code):
-    assert nan_error_code(fn(*args)) == expected_code

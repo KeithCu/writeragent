@@ -198,8 +198,11 @@ _ROW_COL_EMITTERS = {
 }
 
 
+_ANALYSIS_ADDIN_PREFIX = "COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GET"
+
+
 def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
-    name = str(node.tvalue).upper().replace("_XLFN.", "")
+    name = str(node.tvalue).upper().replace("_XLFN.", "").removeprefix(_ANALYSIS_ADDIN_PREFIX)
     spec = _ROW_COL_EMITTERS.get(name)
     if spec is not None:
         return spec[0](spec[1], node, state)
@@ -277,7 +280,8 @@ def _emit_duration(args: list[str]) -> str:
 def _numbers_agg(name: str, call: str, extra: str = "") -> Callable[[list[str]], str]:
     # Calc skips text cells and blanks and counts booleans (AVERAGE: IterateParameters, interpr6.cxx;
     # MEDIAN: GetNumberSequenceArray, interpr3.cxx; STDEV/VAR: GetStVarParams, interpr1.cxx).
-    # Note: a literal string arg is #VALUE! in Calc, whereas calc.numbers drops it (AVERAGE("x";3) -> 3).
+    # Literal string args are #VALUE! in Calc, whereas calc.numbers drops them (AVERAGE("x";3) -> 3);
+    # empty or one-number input: see calc.numbers docstring.
     return _arity(name, 1, None, lambda args: f"{call}(calc.numbers({', '.join(args)}){extra})")
 
 
@@ -301,7 +305,7 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "DB": _calc("db", 4, 5),
     "DDB": _calc("ddb", 4, 5),
     "DISC": _calc("disc", 4, 5),
-    # SUM: not translated — keep native =SUM(); inline np.sum(data) is lexer-safe but blank/text semantics differ from Calc.
+    # SUM: kept native by decision, see calc-helper-candidates §4.
     "AVERAGE": _numbers_agg("AVERAGE", "np.mean"),
     "PRODUCT": _arity("PRODUCT", 1, None, lambda a: f"np.prod({a[0]})" if len(a) == 1 else f"np.prod([np.prod(x) for x in [{', '.join(a)}]])"),
     "MAX": _arity("MAX", 1, None, lambda a: f"np.nanmax({a[0]})" if len(a) == 1 else f"np.nanmax([np.nanmax(x) for x in [{', '.join(a)}]])"),

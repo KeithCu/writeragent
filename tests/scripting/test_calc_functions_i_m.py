@@ -18,6 +18,7 @@ import math
 import warnings
 
 import numpy as np
+import pandas as pd
 import pytest
 
 import plugin.scripting.calc_functions as calc
@@ -626,7 +627,6 @@ def test_matrix_scalar_and_flat_list():
 def test_munit_zero_and_cap():
     assert calc.munit(0) == "#VALUE!"
     assert calc.munit(0.9) == "#VALUE!"
-    assert isinstance(calc.munit(1001), list)
     assert isinstance(calc.munit(1024), list)
     assert calc.munit(1025) == "#VALUE!"
     assert calc.munit(2.9) == [[1.0, 0.0], [0.0, 1.0]]
@@ -765,6 +765,7 @@ def test_kurt_mdeterm_linest_do_not_warn():
         assert len(calc.linest([1, 2, 3], [1e308, -1e308, 1e308])) == 2
 
 
+# Guards is_calc_error against an OverflowError on huge Python ints (isnumber-nan in _BAD_INPUTS pins the NaN fix).
 def test_isnumber_huge_int():
     assert calc.isnumber(10**400) is True
 
@@ -781,10 +782,17 @@ def test_lcm():
 
 def test_left_and_mid():
     assert calc.left(111.0, 5) == "111"
+    assert calc.left("abc", 2147483647.5) == "abc"
     assert nan_error_code(calc.left("abc", -1)) == 502
     assert calc.mid(111.0, 2, 2) == "11"
+    assert calc.mid("abc", 1, 2147483647.5) == "abc"
     assert nan_error_code(calc.mid("abc", 0, 1)) == 502
     assert nan_error_code(calc.mid("abc", 1, -1)) == 502
+
+
+def test_jis_multicell_range_raises():
+    with pytest.raises(TypeError):
+        calc.jis(CalcRange([["a"], ["b"]]))
 
 
 def test_maxifs_minifs():
@@ -822,8 +830,6 @@ def test_maxifs_minifs():
 
 
 def test_matches_mask():
-    import pandas as pd
-
     assert calc.matches(15, ">10") is True
     assert calc.matches(5, ">10") is False
     assert calc.matches("apple", "ap*") is True
@@ -835,10 +841,12 @@ def test_matches_mask():
     assert calc.matches(1, CalcRange([["#N/A"]])) == "#N/A"
     assert nan_error_code(calc.matches([1, 2], ">0")) == 519
     assert nan_error_code(calc.matches(CalcRange([[1], [2]]), ">0")) == 519
+    assert nan_error_code(calc.matches(5, CalcRange([[1], [2]]))) == 519
 
     m = calc.mask([[1, 12], [20, "x"]], ">10")
     assert isinstance(m, np.ndarray) and m.shape == (2, 2)
     assert m.tolist() == [[False, True], [True, False]]
     assert calc.mask([["#DIV/0!", 12]], ">10").tolist() == [[False, True]]
+    assert nan_error_code(calc.mask([1, 2], CalcRange([[1], [2]]))) == 519
     sales = pd.Series([5, 15, 20], name="Sales")
     assert sales[calc.mask(sales, ">10")].tolist() == [15, 20]
