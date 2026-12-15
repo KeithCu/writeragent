@@ -641,7 +641,7 @@ def _clear_effort_memory(endpoint: str, model: str) -> None:
 
 def test_named_effort_unsupported_after_parameter_rejected() -> None:
     preset = _preset("anthropic")
-    model = "claude-haiku-probe"
+    model = "claude-haiku-4-5"
     endpoint = normalize_endpoint_url(preset.url)
     _clear_effort_memory(endpoint, model)
 
@@ -660,7 +660,7 @@ def test_named_effort_unsupported_after_parameter_rejected() -> None:
     finally:
         _clear_effort_memory(endpoint, model)
     assert first.status == "UNSUPPORTED"
-    assert "model emitted no thinking" in first.reason
+    assert "no `thinking` field" in first.reason
     assert second.status == "UNSUPPORTED"
     assert "already rejected" in second.reason
 

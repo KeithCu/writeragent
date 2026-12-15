@@ -561,6 +561,7 @@ def test_default_effort_requests_adaptive_thinking_except_legacy_models():
         ("claude-opus-4-7", "high", 0.5, {"type": "adaptive", "display": "summarized"}, None, {"effort": "high"}),
         ("claude-sonnet-5-5", "low", None, {"type": "adaptive", "display": "summarized"}, None, {"effort": "low"}),
         ("claude-opus-4-5-20251101", None, 0.5, None, 0.5, None),
+        ("claude-sonnet-4-0", None, 0.5, None, 0.5, None),
         ("claude-opus-4-5-20251101", "high", 0.5, None, 0.5, {"effort": "high"}),
         ("claude-haiku-4-5", "", 0.5, None, 0.5, None),
         ("claude-opus-4-7", "minimal", None, None, None, {"effort": "low"}),
