@@ -629,7 +629,9 @@ def _value_scalar(text: Any) -> float:
     if not s:
         return ILLEGAL_ARGUMENT_NAN
 
-    # Accept both "-$5" and "$-5" as en-US currency formats allow.
+    # Accept "$", "€", "£", "¥" and both "-$5" and "$-5"; Calc's en-US scanner rejects EUR/GBP/JPY
+    # signs, which are accepted here on purpose. Accounting negatives "(1,234)" and fractional
+    # seconds "12:30:45.5" are not accepted.
     sign = ""
     body = s
     if body[0] in "+-":
@@ -639,7 +641,7 @@ def _value_scalar(text: Any) -> float:
     if not sign and body and body[0] in "+-":
         sign, body = body[0], body[1:].lstrip()
 
-    parsed = parse_number_text(sign + body, strict_groups=True)
+    parsed = parse_number_text(sign + body, for_value=True)
     if parsed is not None:
         return parsed
 

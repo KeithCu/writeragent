@@ -16,7 +16,7 @@ import pytest
 import plugin.scripting.calc_functions as calc
 from plugin.scripting.calc_range import CalcRange
 from plugin.scripting.sandbox import build_sandbox_policy
-from plugin.scripting.venv.calc_functions_util import DIV0_NAN, NA_NAN, nan_error_code, wildcard_fullmatch
+from plugin.scripting.venv.calc_functions_util import DIV0_NAN, NA_NAN, nan_error_code
 
 
 def test_conditional_aggregates():
@@ -1765,6 +1765,8 @@ def test_last_argument_error_wins_and_blank_text_range():
 
 def test_numbers():
     assert list(calc.numbers([10, None, 30, "hi", True, float("nan")], [5, "x"])) == [10.0, 30.0, 1.0, 5.0]
+    assert list(calc.numbers(np.array([[10.0, np.nan], [30.0, 5.0]]))) == [10.0, 30.0, 5.0]
+    assert list(calc.numbers([10.0, float("nan"), 30.0, 5.0])) == [10.0, 30.0, 5.0]
     assert calc.numbers([10, "#DIV/0!"]) == "#DIV/0!"
 
 
@@ -1776,6 +1778,9 @@ def test_quotient():
     assert calc.quotient(None, 2) == 0.0
     assert nan_error_code(calc.quotient(7, 0)) == 502
     assert np.array_equal(calc.quotient(CalcRange([[5], [7]]), 2), np.array([[2.0], [3.0]]))
+    mixed = calc.quotient(["x", 4.0], 2)
+    assert nan_error_code(mixed[0]) == 519
+    assert mixed[1] == 2.0
 
 
 def test_right():
@@ -1806,7 +1811,7 @@ def test_search():
     assert calc.search("a?c", "abc") == 1.0
     assert calc.search("a", "aba", 2) == 3.0
     assert calc.search("a*c", "a\nc") == 1.0
-    assert wildcard_fullmatch("a*c", "a\nc") is True
+    assert calc.countif(CalcRange([["a\nc"]]), "a*c") == 1
     assert nan_error_code(calc.search("a.c", "abc")) == 519
     assert nan_error_code(calc.search("z", "abc")) == 519
     assert nan_error_code(calc.search("", "abc")) == 519
@@ -1834,6 +1839,8 @@ def test_lcm():
     assert calc.lcm(12.5, 5) == 60.0
     assert calc.lcm(4.9, 6.9) == 12.0
     assert calc.lcm([None, "hi"]) == 1.0
+    assert calc.lcm(None, 4) == 0.0
+    assert calc.lcm(CalcRange([[None]]), 4) == 0.0
     assert nan_error_code(calc.lcm(-4, 6)) == 502
 
 
@@ -1843,6 +1850,7 @@ def test_value():
     assert calc.value("$1,234.50") == 1234.5
     assert calc.value("-$1,234.50") == -1234.5
     assert calc.value("50%") == 0.5
+    assert calc.value("1,234%") == 12.34
     assert calc.value("2024-01-15") == 45306.0
     assert abs(calc.value("12:30") - 12.5 / 24.0) < 1e-12
     assert calc.value(42) == 42.0
@@ -1863,9 +1871,10 @@ def test_maxifs_minifs():
     assert calc.maxifs(vals, cats, "B", flags, ">1") == 40.0
     assert calc.minifs(vals, cats, "B") == 25.0
     assert calc.minifs(vals, cats, "A", flags, "<2") == 10.0
-    # All-negative matches must not fall back to 0.0; booleans count as 1/0 (ignore_bool=False)
+    # All-negative matches must not fall back to 0.0
     assert calc.maxifs([-5, -3, -9], ["x"] * 3, "x") == -3.0
     assert calc.minifs([-5, -3, -9], ["x"] * 3, "x") == -9.0
+    # TRUE is a numeric cell in Calc (hasNumeric), so it counts as 1
     assert calc.maxifs([True, 0.5], ["x", "x"], "x") == 1.0
     # No matching numeric cells returns 0.0 (ScMaxIfs_MS / ScMinIfs_MS)
     assert calc.maxifs(vals, cats, "Z") == 0.0
@@ -1877,6 +1886,9 @@ def test_maxifs_minifs():
     assert calc.maxifs([1, 2]) == "#VALUE!"
     # Errors propagate
     assert calc.maxifs([10.0, "#DIV/0!"], ["A", "A"], "A") == "#DIV/0!"
+    assert calc.maxifs([1.0], [1.0], CalcRange([["#N/A"]])) == "#N/A"
+
+
 def test_excel2010_dotted_aliases():
     # One distinguishing case per alias that fails if wired to the wrong helper.
     assert calc.erf_precise(1.0) == pytest.approx(math.erf(1.0))
