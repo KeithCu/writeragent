@@ -293,9 +293,14 @@ def _calc(name: str, min_args: int = 1, max_args: int | None = None) -> Callable
 def _numbers_agg(name: str, call: str, extra: str = "") -> Callable[[list[str]], str]:
     # Calc skips text cells and blanks and counts booleans (AVERAGE: IterateParameters, interpr6.cxx;
     # MEDIAN: GetNumberSequenceArray, interpr3.cxx; STDEV/VAR: GetStVarParams, interpr1.cxx).
-    # Literal string args are #VALUE! in Calc, whereas calc.numbers drops them (AVERAGE("x";3) -> 3);
-    # empty or one-number input: see calc.numbers docstring.
-    return _arity(name, 1, None, lambda args: f"{call}(calc.numbers({', '.join(args)}){extra})")
+    # Literal string args are #VALUE! in Calc, so they stay native; empty or one-number input: see
+    # calc.numbers docstring.
+    def build(args: list[str]) -> str:
+        if any(arg.startswith(('"', "'")) for arg in args):
+            raise TranslationError("UNSUPPORTED_FUNCTION", f"{name} string-literal argument stays native")
+        return f"{call}(calc.numbers({', '.join(args)}){extra})"
+
+    return _arity(name, 1, None, build)
 
 
 # Calc function name -> emitter. Each emitter takes the arguments already spelled as Python
@@ -318,7 +323,8 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "DB": _calc("db", 4, 5),
     "DDB": _calc("ddb", 4, 5),
     "DISC": _calc("disc", 4, 5),
-    # SUM: kept native by decision, see calc-helper-candidates §4.
+    # SUM stays native Calc: converting it gains nothing, and np.sum(calc.numbers(...)) would still
+    # differ on literal text arguments and error cells (calc-helper-candidates §4).
     "AVERAGE": _numbers_agg("AVERAGE", "np.mean"),
     "PRODUCT": _arity("PRODUCT", 1, None, lambda a: f"np.prod({a[0]})" if len(a) == 1 else f"np.prod([np.prod(x) for x in [{', '.join(a)}]])"),
     "MAX": _arity("MAX", 1, None, lambda a: f"np.nanmax({a[0]})" if len(a) == 1 else f"np.nanmax([np.nanmax(x) for x in [{', '.join(a)}]])"),
