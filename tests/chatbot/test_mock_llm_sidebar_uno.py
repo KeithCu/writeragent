@@ -1824,6 +1824,114 @@ def test_e24_kill_venv_worker_mid_tool(ctx):
     _hello_ok()
 
 
+@native_test
+def test_e25_two_web_researches_overlap(ctx):
+    """Two web_research delegations in one reply overlap at a barrier and label their result lines."""
+    import threading
+    import uuid
+
+    from plugin.chatbot.sidebar_test_hooks import execute_debug_sidebar_op
+    from scripts.mock_llm_server import Completion, summarize_chat_payload
+
+    _reset_mock_runtime()
+    _set_writer_body(ctx, WELCOME_BODY)
+    assert _session is not None
+
+    alpha = f"alpha-{uuid.uuid4().hex[:8]}"
+    beta = f"beta-{uuid.uuid4().hex[:8]}"
+    lock = threading.Lock()
+    barrier = threading.Barrier(2)
+    seen_inner: set[str] = set()
+    events: list[tuple[str, str]] = []
+    followup_ids: list[tuple[list[str], list[str]]] = []
+
+    def _decide(payload: dict[str, Any], _cfg: Any) -> Any:
+        snap = summarize_chat_payload(payload)
+        tools = set(snap["advertised_tools"])
+        last_role = snap["last_role"]
+        user_text = snap["user_text"]
+        query = snap["current_query"]
+
+        if "delegate_to_subagent" in tools and last_role == "user" and "research both topics" in user_text.lower():
+            return Completion(
+                tool_name="delegate_to_subagent",
+                tool_args={"domain": "web_research", "task": alpha},
+                extra_tool_calls=[("delegate_to_subagent", {"domain": "web_research", "task": beta})],
+                finish_reason="tool_calls",
+            )
+
+        if "web_search" in tools:
+            key = query or user_text
+            with lock:
+                first = key not in seen_inner
+                if first:
+                    seen_inner.add(key)
+                    events.append(("start", key))
+            if first:
+                try:
+                    barrier.wait(timeout=20)
+                except threading.BrokenBarrierError:
+                    with lock:
+                        events.append(("timeout", key))
+                with lock:
+                    events.append(("end", key))
+            return None
+
+        if "delegate_to_subagent" in tools and last_role == "tool":
+            messages = payload.get("messages") or []
+            assistant_ids: list[str] = []
+            tool_ids: list[str] = []
+            for idx in range(len(messages) - 1, -1, -1):
+                msg = messages[idx]
+                if not isinstance(msg, dict):
+                    continue
+                if msg.get("role") == "assistant" and msg.get("tool_calls"):
+                    assistant_ids = [
+                        str(tc.get("id") or "")
+                        for tc in msg["tool_calls"]
+                        if isinstance(tc, dict)
+                    ]
+                    tool_ids = [
+                        str(m.get("tool_call_id") or "")
+                        for m in messages[idx + 1 :]
+                        if isinstance(m, dict) and m.get("role") == "tool"
+                    ]
+                    break
+            with lock:
+                followup_ids.append((assistant_ids, tool_ids))
+            return None
+
+        return None
+
+    before = _transcript()
+    # The mock server binds 127.0.0.1, which research_group_cap forces to 1;
+    # lift the soffice-side cap for this overlap test and restore it in finally.
+    execute_debug_sidebar_op("RESEARCH_GROUP_CAP_2", ctx=ctx)
+    _session.config.decide_hook = _decide
+    try:
+        _send_and_wait("research both topics", timeout=60.0)
+    finally:
+        _session.config.decide_hook = None
+        execute_debug_sidebar_op("RESEARCH_GROUP_CAP_RESTORE", ctx=ctx)
+
+    assert not any(kind == "timeout" for kind, _q in events), f"E25 barrier timed out (serial execution): {events!r}"
+    starts = [i for i, (kind, _q) in enumerate(events) if kind == "start"]
+    ends = [i for i, (kind, _q) in enumerate(events) if kind == "end"]
+    assert len(starts) == 2 and len(ends) == 2, f"E25 expected 2 inner researches: {events!r}"
+    assert max(starts) < min(ends), f"E25 inner researches did not overlap: {events!r}"
+
+    assert followup_ids, "E25 never observed main-chat follow-up request"
+    assistant_ids, tool_ids = followup_ids[-1]
+    assert len(assistant_ids) == 2 and set(tool_ids) == set(assistant_ids), (
+        f"E25 tool_call_id mismatch: assistant={assistant_ids!r} tool={tool_ids!r}"
+    )
+
+    body = _suffix(before)
+    assert f"[delegate (web_research: {alpha}): done]" in body, f"E25 missing alpha result line: {body[-600:]!r}"
+    assert f"[delegate (web_research: {beta}): done]" in body, f"E25 missing beta result line: {body[-600:]!r}"
+    _hello_ok()
+
+
 _WAV_1S = os.path.join(os.path.dirname(__file__), "fixtures", "hello-writeragent-1s.wav")
 _WAV_5S = os.path.join(os.path.dirname(__file__), "fixtures", "hello-writeragent-5s.wav")
 
