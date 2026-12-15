@@ -520,6 +520,7 @@ def test_criteria_errors_averageif_no_match_and_choose_index_error():
 
     assert calc.countif(["#N/A"], "#N/A") == 1.0
     assert calc.countif([1, 2, 3, 4], CalcRange([[">2"]])) == 2.0
+    assert calc.countif(CalcRange([["a\nc"]]), "a*c") == 1
 
     avg_miss = calc.averageif(["a", "b"], "a", ["a", "b"])
     assert math.isnan(avg_miss) and nan_error_code(avg_miss) == 532
