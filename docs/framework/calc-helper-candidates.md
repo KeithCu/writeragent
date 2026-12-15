@@ -218,7 +218,7 @@ A second pass over what LibreOffice and Excel shipped or previewed in 2025 and 2
 
 ## 5. Inline emitters that differ from Calc
 
-These are not new helpers, but each is a wrong result in imported formulas today, and the fix is to emit a `calc.*` call instead of inline code. AGENTS.md (`plugin/scripting/AGENTS.md`, "Any future Calc helper parity change requires a failing importer cell or a user report") asks for a failing cell before each one, so each line names the cell to probe. Python behaviour below was checked in an interpreter; the Calc side is from the Calc help and should be confirmed with `uno-probe.sh`.
+These are the inline-emitter parity bugs fixed in step 1 (#4656) by routing through `calc.*` helpers or `calc.numbers(...)`. AGENTS.md (`plugin/scripting/AGENTS.md`, "Any future Calc helper parity change requires a failing importer cell or a user report") asks for a failing cell before each one, so each line names the cell that was probed. Python behaviour below was checked in an interpreter; the Calc side is from the Calc help and should be confirmed with `uno-probe.sh`.
 
 | Function | Inline code | Problem | Probe cell |
 |----------|-------------|---------|------------|
@@ -234,7 +234,7 @@ These are not new helpers, but each is a wrong result in imported formulas today
 
 The aggregate rows do not need new aggregates. For `MEDIAN`, `STDEV`, `VAR` and `AVERAGE`, the emitters can keep their NumPy call and wrap each range in `calc.numbers(...)`. For `COVAR`, the emitter can pass `bias=True` to `np.cov` (or take `np.cov(a, b, ddof=0)`), which is the population form. `calc.quotient`, `calc.right`, `calc.trim`, `calc.find` / `calc.search`, `calc.substitute` and `calc.value` would be small new helpers (S each, M for `search` with wildcards), and then the emitters can call them.
 
-**Documentation drift noticed while checking the inventory.** [Spreadsheet import §8.12](../calc/spreadsheet-to-python-import.md#812-master-function-inventory-goal) lists `YIELD`, `ISFORMULA` and `ISREF` as shipped, but `translate.py` has no emitter for them and there are no helpers. `HELPER_NAMES` now has 329 helpers.
+**Documentation drift (fixed).** The earlier drift in [Spreadsheet import §8.12](../calc/spreadsheet-to-python-import.md#812-master-function-inventory-goal) (`YIELD`, `ISFORMULA`, `ISREF`, and helper counts) is now fixed; `HELPER_NAMES` has 329 helpers.
 
 ## 6. Ranked shortlist
 
@@ -253,7 +253,7 @@ Ordered by value per hour, with shared work grouped so each step is one pull req
 | 9 | Lambda-style helpers and the date add-in functions | 13 | S | Cheap; lower demand |
 | 10 | Importer support for Excel trim references (`A1:.E10` and friends) through `calc.trimrange` | 0 new helpers | S–M | Newer `.xlsx` files use them, and today the translator accepts them with a wrong range (3.10) |
 
-Steps 1–7 have open pull requests (#4656–#4662, 15 December 2026). Steps 1–5 add about 47 helpers and take the total past 300. Steps 6–9 add about 55 more. The plain aggregates and their aliases stay out, as decided (3.1). Everything marked **Later** or **Skip** can wait for a user report.
+Steps 1–7 shipped (#4656–#4662), 329 helpers; steps 8–9 add about 38 more. The plain aggregates and their aliases stay out, as decided (3.1). Everything marked **Later** or **Skip** can wait for a user report.
 
 ## 7. Notes for whoever builds these
 

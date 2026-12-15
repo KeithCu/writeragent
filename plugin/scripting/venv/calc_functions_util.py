@@ -22,10 +22,10 @@ How a helper reports a sheet error. Each function uses one of these, and its tes
    mismatch), NESTED_ARRAY_NAN shows Err:533 (filter with no match and no if_empty),
    VALUE_NAN shows #VALUE! (textafter/textbefore bad flag or instance, encodeurl and numbervalue empty text,
    find/search miss, empty pattern, or start past the text),
-   DIV0_NAN shows #DIV/0! (gammadist density at 0 with alpha < 1, averageif/averageifs no match), ILLEGAL_PARAMETER_NAN
+   DIV0_NAN shows #DIV/0! (gammadist density at 0 with alpha < 1, averageif/averageifs no match, sln), ILLEGAL_PARAMETER_NAN
    shows Err:504 (xmatch bad mode), and ILLEGAL_ARGUMENT_NAN shows Err:502 (the domain checks
    of negbinomdist, hypgeomdist, combina, fact, the bit functions, decimal radix, db, ddb,
-   cumipmt/cumprinc, ttest, tdist, tinv, fdist, finv, percentrank significance, trimmean percent,
+   cumipmt/cumprinc, ipmt/ppmt, rate, pduration, rri, ttest, tdist, tinv, fdist, finv, percentrank significance, trimmean percent,
    quotient, right, search, substitute, gcd, lcm, value, roundsig, todate, and toserial; roundsig
    also returns plain NaN for a +inf or NaN digits argument).
 3. Return an error token string ("#VALUE!", "#N/A", "#NUM!", "#DIV/0!", "Err:502", "Err:504",
@@ -1005,10 +1005,11 @@ def npf_annuity(kind: str, a: Any, b: Any, c: Any, d: Any, type_val: Any) -> flo
 def calc_bool_flag(val: Any) -> int | None:
     """Convert a Calc boolean flag (GetBool() via as_nonzero) to 0 or 1, or None if non-finite.
 
-    Unlike npf_annuity (FV/NPER/PMT/PV, which treat only int(type) == 1 as beginning-of-period)
-    and CUMIPMT/CUMPRINC (which reject flags other than 0 or 1), ScIpmt/ScPpmt/ScRate
-    (interpr2.cxx) use GetBool(), treating any finite non-zero number as 1. A non-finite value
-    maps to #NUM! (None here), and numpy-financial only accepts 0 or 1.
+    ScIpmt/ScPpmt/ScRate (interpr2.cxx) use GetBool(), treating any finite non-zero number as 1.
+    npf_annuity (FV/NPER/PMT/PV, which treat only int(type) == 1 as beginning-of-period) is a known
+    divergence from Calc's GetBool() (ScPV, ScPMT, ScFV, ScNper also use GetBool, interpr2.cxx);
+    CUMIPMT/CUMPRINC reject flags other than 0 or 1. A non-finite value maps to #NUM! (None here),
+    and numpy-financial only accepts 0 or 1.
     """
     f = cell_value(val)
     if is_number(f) and not math.isfinite(float(f)):
@@ -1026,8 +1027,7 @@ def npf_period_payment(kind: str, rate: Any, per: Any, nper: Any, pv_val: Any, f
     n = float(nper)
     pv_f = float(pv_val)
     fv_f = float(fv_val)
-    # ScIpmt/ScPpmt use GetBool() (any non-zero finite value is 1; CUMIPMT rejects flags != 0/1);
-    # a non-finite type is still #NUM!.
+    # type: calc_bool_flag (ScIpmt/ScPpmt/ScRate use GetBool).
     t = calc_bool_flag(type_val)
     if t is None:
         return float("nan")

@@ -848,7 +848,7 @@ def test_ipmt_beginning_of_period_matches_calc():
 
 def test_numpy_financial_annuity_keeps_excel_errors():
     # numpy-financial ipmt returns 0 when per > nper; Calc and this helper are Err:502.
-    assert math.isnan(calc.ipmt(0.1, 4, 3, 8000))
+    assert nan_error_code(calc.ipmt(0.1, 4, 3, 8000)) == 502
     # Fractional per is truncated, not interpolated.
     assert math.isclose(calc.ipmt(0.1, 1.9, 3, 8000), calc.ipmt(0.1, 1, 3, 8000))
     # No payment, or a payment that never amortizes, is #NUM! rather than ±inf.
@@ -2195,6 +2195,7 @@ def test_ppmt_rate_sln_syd_pduration_rri():
     assert calc.rate(48, -200, 8000, 0, 2) == pytest.approx(calc.rate(48, -200, 8000, 0, 1))
     assert calc.rate(48, -200, 8000, 0, 0, 0) == pytest.approx(0.0077014725, rel=1e-5)
     assert math.isnan(calc.rate(2, 0, 1, -0.25, 0, -2))  # root <= -1.0 rejected (RateIteration)
+    # With an explicit guess, ScRate does not retry and Newton from -1 leaves the valid range (Calc: Err:523).
     assert math.isnan(calc.rate(48, -200, 8000, 0, 0, -1))
     assert nan_error_code(calc.ppmt(0.1, 0, 12, 1000)) == 502
     assert nan_error_code(calc.ppmt(0.1, 13, 12, 1000)) == 502

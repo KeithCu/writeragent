@@ -1293,6 +1293,8 @@ def pduration(rate: Any, pv_val: Any, fv_val: Any) -> float:
     if r <= 0.0 or p <= 0.0 or f <= 0.0:
         return ILLEGAL_ARGUMENT_NAN
     ratio = f / p
+    # With fv, pv > 0, ratio == 0.0 can only come from underflow; math.log(0.0) raises
+    # ValueError where C std::log (ScPDuration) returns -inf, which becomes #NUM!.
     if ratio == 0.0:
         return float("nan")
     return finite_or_nan(math.log(ratio) / math.log1p(r))
@@ -1305,7 +1307,7 @@ def ppmt(rate: Any, per: Any, nper: Any, pv_val: Any, fv_val: Any = 0, type_val:
 
 @propagate_errors
 def rate(nper: Any, pmt_val: Any, pv_val: Any, fv_val: Any = 0, type_val: Any = 0, guess: Any = 0.1) -> float:
-    # ScInterpreter::ScRate (interpr2.cxx): nper <= 0 is Err:502; type uses GetBool() (0 vs non-zero).
+    # ScRate (interpr2.cxx): nper <= 0 is Err:502; type: calc_bool_flag (ScIpmt/ScPpmt/ScRate use GetBool).
     n = float(nper)
     p = float(pmt_val)
     pv_f = float(pv_val)
@@ -1320,10 +1322,10 @@ def rate(nper: Any, pmt_val: Any, pv_val: Any, fv_val: Any = 0, type_val: Any = 
     # RateIteration (interpr2.cxx) special-cases fX == 0.0; nudge 0 to 1e-10.
     if g == 0.0:
         g = 1e-10
-    # ScRate (interpr2.cxx:2178-2200) retries guess*k and guess/k on failure; we run one
-    # numpy-financial solve from guess.
+    # ScRate retries guess*k and guess/k only when guess was omitted (bDefaultGuess);
+    # this runs one numpy-financial solve from guess.
     res = npf_result("rate", n, p, pv_f, fv_f, t, g)
-    # RateIteration (interpr2.cxx:2111): reject roots <= -1.0 (Err:523 in Calc, #NUM! here).
+    # RateIteration: reject roots <= -1.0 (Err:523 in Calc, #NUM! here).
     if res <= -1.0:
         return float("nan")
     return res
