@@ -43,13 +43,15 @@ from .calc_functions_util import (
     finite_or_nan,
     first_error,
     format_quantized,
+    is_blank_input,
     is_calc_error,
     is_coded_error,
-    is_blank_input,
     is_number,
     is_range_blank,
     map_scalar_args,
     number_text,
+    pad_value,
+    params_error,
     parse_datetime_serial,
     parse_number_text,
     parse_time_serial,
@@ -58,9 +60,9 @@ from .calc_functions_util import (
     py_str,
     regression_result,
     round_half_up,
-    scalar_args_error,
     scipy_stats,
     serial_to_date,
+    shaped_grid,
     sorted_match,
     stack_grids,
     trend_fit,
@@ -454,7 +456,7 @@ def trend(*args: Any) -> Any:
 
 
 @propagate_errors
-def trim(text: Any) -> str:
+def trim(text: Any) -> str | float:
     # ScInterpreter::ScTrim (interpr1.cxx): strips leading/trailing ASCII spaces and collapses internal space runs; tabs and other whitespace stay intact.
     return re.sub(r" {2,}", " ", cell_text(text).strip(" "))
 
@@ -635,10 +637,10 @@ def _value_scalar(text: Any) -> float:
     if not s:
         return ILLEGAL_ARGUMENT_NAN
 
-    # Accept "$", "€", "£", "¥" and both "-$5" and "$-5"; the venv has no document locale, so
-    # EUR/GBP/JPY signs are accepted on purpose so converted euro-locale sheets (e.g. "€5") still parse.
-    # Known gaps: accounting negatives "(1,234)", fractional seconds "12:30:45.5", and month/day
-    # dates with no year such as "1/2" (Err:502 here; en-US Calc accepts M/D).
+    # Accept "$", "€", "£", "¥" as a leading sign only, and both "-$5" and "$-5" (the venv has no
+    # document locale, so EUR/GBP/JPY prefixes are accepted on purpose). Known gaps: trailing currency
+    # signs such as "5 €", accounting negatives "(1,234)", fractional seconds "12:30:45.5", and
+    # month/day dates with no year such as "1/2" (Err:502 here; en-US Calc accepts M/D).
     sign = ""
     body = s
     if body[0] in "+-":
@@ -1230,10 +1232,12 @@ z_test = ztest
 
 def take(array: Any, rows: Any = OMITTED, cols: Any = OMITTED) -> list[list[Any]] | float | str:
     # ScTakeOrDrop (interpr1.cxx): positive takes from start, negative from end; 0 leaves an empty result (#N/A).
-    err = scalar_args_error(rows, cols)
+    err = params_error(rows, cols)
     if err is not None:
         return err
-    grid = as_2d(array)
+    grid = shaped_grid(array)
+    if not isinstance(grid, np.ndarray):
+        return grid
     n_rows, n_cols = grid.shape
     if rows is OMITTED:
         row_slice = slice(None)
@@ -1254,14 +1258,16 @@ def take(array: Any, rows: Any = OMITTED, cols: Any = OMITTED) -> list[list[Any]
 
 def _flatten_to_vector(array: Any, ignore: Any, by_col: Any) -> list[Any] | float | str:
     # ScToColOrRow (interpr1.cxx): ignore outside 0..3 is Err:504; bit 1 skips blanks (None or plain NaN), bit 2 skips coded errors; empty result is #N/A.
-    err = scalar_args_error(ignore, by_col)
+    err = params_error(ignore, by_col)
     if err is not None:
         return err
     ign = whole_number(ignore)
     if ign not in (0, 1, 2, 3):
         return ILLEGAL_PARAMETER_NAN
     scan_by_col = as_nonzero(by_col)
-    grid = as_2d(array)
+    grid = shaped_grid(array)
+    if not isinstance(grid, np.ndarray):
+        return grid
     flat = (grid.T if scan_by_col else grid).ravel()
     skip_blanks = bool(ign & 1)
     skip_errors = bool(ign & 2)
@@ -1287,28 +1293,37 @@ def torow(array: Any, ignore: Any = 0, by_col: Any = False) -> list[list[Any]] |
 
 def trimrange(array: Any, trim_rows: Any = 3, trim_cols: Any = 3) -> list[list[Any]] | float | str:
     # Excel 365 TRIMRANGE: 0=none, 1=leading, 2=trailing, 3=both for rows and columns; blanks arrive as None or plain NaN.
-    err = scalar_args_error(trim_rows, trim_cols)
+    err = params_error(trim_rows, trim_cols)
     if err is not None:
         return err
     tr = whole_number(trim_rows)
     tc = whole_number(trim_cols)
     if tr not in (0, 1, 2, 3) or tc not in (0, 1, 2, 3):
         return VALUE_NAN
-    grid = as_2d(array)
+    grid = shaped_grid(array)
+    if not isinstance(grid, np.ndarray):
+        return grid
     n_rows, n_cols = grid.shape
     nonblank = np.fromiter((not is_range_blank(v) for v in grid.ravel()), dtype=bool, count=grid.size).reshape(n_rows, n_cols)
     rows = np.flatnonzero(nonblank.any(axis=1))
-    if not rows.size:
-        # Excel does not document this case; a blank result keeps the spill rectangular.
-        return [[None]]
-    r0 = int(rows[0]) if tr & 1 else 0
-    r1 = int(rows[-1]) + 1 if tr & 2 else n_rows
-    cols = np.flatnonzero(nonblank[r0:r1].any(axis=0))
-    if not cols.size:
-        # Excel does not document this case; a blank result keeps the spill rectangular.
-        return [[None]]
-    c0 = int(cols[0]) if tc & 1 else 0
-    c1 = int(cols[-1]) + 1 if tc & 2 else n_cols
+    if tr == 0:
+        r0, r1 = 0, n_rows
+    elif not rows.size:
+        r0, r1 = 0, 0
+    else:
+        r0 = int(rows[0]) if tr & 1 else 0
+        r1 = int(rows[-1]) + 1 if tr & 2 else n_rows
+    cols = np.flatnonzero(nonblank[r0:r1].any(axis=0)) if r0 < r1 else np.empty(0, dtype=int)
+    if tc == 0:
+        c0, c1 = 0, n_cols
+    elif not cols.size:
+        c0, c1 = 0, 0
+    else:
+        c0 = int(cols[0]) if tc & 1 else 0
+        c1 = int(cols[-1]) + 1 if tc & 2 else n_cols
+    if r0 >= r1 or c0 >= c1:
+        # Excel does not document an all-blank result; keep untrimmed axis extent and collapse trimmed axes to 1.
+        return [[None] * max(1, c1 - c0) for _idx in range(max(1, r1 - r0))]
     return grid[r0:r1, c0:c1].tolist()
 
 
@@ -1317,22 +1332,23 @@ def vstack(*arrays: Any) -> list[list[Any]] | float:
 
 
 def _wrap_vector(vector: Any, wrap_count: Any, pad_with: Any, *, by_cols: bool) -> list[list[Any]] | float | str:
-    # ScWrapColsOrRows (interpr1.cxx): reads wrap_count first (Err:504 if < 1), then requires a 1-D vector (Err:502 for 2-D).
-    err = scalar_args_error(wrap_count, pad_with)
+    # ScWrapColsOrRows (interpr1.cxx): reads wrap_count first (only 0 hits Calc's nWrap <= 0 branch because nWrap is SCSIZE;
+    # this helper also returns Err:504 for negative counts), then requires a 1-D vector (Err:502 for 2-D).
+    err = params_error(wrap_count, pad_with)
     if err is not None:
         return err
     count = whole_number(wrap_count)
     if count < 1:
         return ILLEGAL_PARAMETER_NAN
-    grid = as_2d(vector)
+    grid = shaped_grid(vector)
+    if not isinstance(grid, np.ndarray):
+        return grid
     if grid.shape[0] > 1 and grid.shape[1] > 1:
         return ILLEGAL_ARGUMENT_NAN
     n_chunks = (grid.size + count - 1) // count
     if count * n_chunks > MAX_GENERATED_CELLS:
         return VALUE_NAN
-    pad = NA_NAN if pad_with is OMITTED else cell_value(pad_with)
-    if pad is None:
-        pad = ""  # GetDoubleOrString (interpr4.cxx) reads empty cells via GetCellString
+    pad = pad_value(pad_with)
     items = grid.ravel().tolist()
     chunks = [items[i : i + count] for i in range(0, len(items), count)]
     if chunks and len(chunks[-1]) < count:
@@ -1351,8 +1367,9 @@ def wraprows(vector: Any, wrap_count: Any, pad_with: Any = OMITTED) -> list[list
 
 
 def _parse_serial_str(text: str) -> float | None:
-    # Differs from parse_datetime_serial on purpose (value, and datevalue via parse_date_serial,
-    # keep Calc-format parity; todate/toserial try fromisoformat first, whose accepted forms depend on the venv Python version).
+    # value and datevalue parse only the Calc-style formats in parse_datetime_serial, to match Calc.
+    # todate and toserial are script conveniences, so they try datetime.fromisoformat first;
+    # the forms it accepts depend on the venv's Python version.
     s = text.strip()
     try:
         parsed = dt.datetime.fromisoformat(s)
@@ -1369,9 +1386,10 @@ def todate(serial: Any) -> dt.date | dt.datetime | float | str | None:
     ``None``, plain NaN, ``NaT``, and blank text return ``None`` (coded errors propagate, and
     multi-cell values return ``#VALUE!``). Serials snap via Calc's 15-digit approximation before
     splitting (about 9 us resolution for current dates). Strings accept ``datetime.fromisoformat``
-    forms, the five ``parse_date_serial`` patterns (US ``m/d/Y`` tried before ``d/m/Y``), and
-    four ``parse_time_serial`` patterns; numeric text (e.g. ``"45306"``) and ``"15.01.2024"``
-    return ``Err:502``. Note that ``date`` and ``datetime`` cannot be ordered against each other
+    forms (including compact 8-digit ``YYYYMMDD`` on Python 3.11+), the five ``parse_date_serial``
+    patterns (US ``m/d/Y`` tried before ``d/m/Y``), and four ``parse_time_serial`` patterns;
+    numeric text that is not an ISO date (e.g. ``"45306"``) and ``"15.01.2024"`` return
+    ``Err:502``. Note that ``date`` and ``datetime`` cannot be ordered against each other
     in Python (e.g. ``sorted``/``min``/``max`` on a mixed column raises ``TypeError``).
     """
     serial = cell_value(serial)
@@ -1385,6 +1403,7 @@ def todate(serial: Any) -> dt.date | dt.datetime | float | str | None:
     if is_blank_input(serial):
         return None
     if isinstance(serial, np.datetime64):
+        # Try .item() first so D-unit stays dt.date; ns-unit .item() returns int, hence the [us] fallback.
         item = serial.item()
         if isinstance(item, dt.date):
             return item
@@ -1419,11 +1438,12 @@ def todate(serial: Any) -> dt.date | dt.datetime | float | str | None:
 def toserial(val: Any) -> float | str | None:
     """Convert a ``datetime.date``, ``datetime.datetime``, number, bool, or date/time string to a Calc day serial.
 
-    ``None``, plain NaN, ``NaT``, and blank text return ``None`` (coded errors propagate).
-    Strings accept ``datetime.fromisoformat`` forms, the five ``parse_date_serial`` patterns (US
-    ``m/d/Y`` tried before ``d/m/Y``), and four ``parse_time_serial`` patterns; numeric text
-    (e.g. ``"45306"``), ``"15.01.2024"``, unparseable strings, and infinite numbers return
-    ``Err:502`` (``ILLEGAL_ARGUMENT_NAN``).
+    ``None``, plain NaN, ``NaT``, and blank text return ``None`` (coded errors propagate, and
+    multi-cell values return ``#VALUE!``). Strings accept ``datetime.fromisoformat`` forms
+    (including compact 8-digit ``YYYYMMDD`` on Python 3.11+), the five ``parse_date_serial``
+    patterns (US ``m/d/Y`` tried before ``d/m/Y``), and four ``parse_time_serial`` patterns;
+    numeric text that is not an ISO date (e.g. ``"45306"``), ``"15.01.2024"``, unparseable
+    strings, and infinite numbers return ``Err:502`` (``ILLEGAL_ARGUMENT_NAN``).
     """
     val = cell_value(val)
     if is_range_blank(val):
@@ -1431,6 +1451,8 @@ def toserial(val: Any) -> float | str | None:
     err = argument_error(val)
     if err is not None:
         return err
+    if np.ndim(val) > 0:
+        return VALUE_NAN
     if is_blank_input(val):
         return None
     if isinstance(val, np.datetime64):

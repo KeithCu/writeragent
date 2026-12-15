@@ -22,20 +22,21 @@ How a helper reports a sheet error. Each function uses one of these, and its tes
    NA_NAN shows #N/A (na, xmatch miss, textsplit padding, textafter/textbefore miss or empty text, prob size
    mismatch, take count 0, empty tocol/torow, stack/expand/wrap padding), NESTED_ARRAY_NAN shows Err:533 (filter with no match and no if_empty),
    VALUE_NAN shows #VALUE! (textafter/textbefore bad flag or instance, encodeurl and numbervalue empty text,
-   find/search miss, empty pattern, start past the text, trimrange mode, generated-array size cap,
-   matches/todate on a multi-cell value, and dec2bin/dec2hex/dec2oct text they cannot read as a number),
+   find/search miss, empty pattern, start outside the text (FIND) / past the text (SEARCH), trimrange mode, empty vstack()/hstack(), generated-array size cap,
+   matches/todate/toserial on a multi-cell value, and dec2bin/dec2hex/dec2oct text they cannot read as a number),
    DIV0_NAN shows #DIV/0! (gammadist density at 0 with alpha < 1, averageif/averageifs no match), ILLEGAL_PARAMETER_NAN
    shows Err:504 (xmatch bad mode, choose* index, tocol ignore, wrap count), and ILLEGAL_ARGUMENT_NAN shows Err:502 (the domain checks
    of negbinomdist, hypgeomdist, combina, fact, the bit functions, decimal radix, db, ddb,
    cumipmt/cumprinc, ttest, tdist, tinv, fdist, finv, percentrank significance, trimmean percent,
-   quotient, right, search, substitute, gcd, lcm, value, expand shrink, 2-D wrap, sequence/randarray sizes
+   left, mid, quotient, right, search, substitute, gcd, lcm, value, expand shrink, 2-D wrap, sequence/randarray sizes
    and bounds, roundsig, todate, toserial, and the base conversions (bin2dec ... oct2hex: bad digit, length,
    range, places); roundsig also returns plain NaN for a +inf digits argument and dec2bin/dec2oct return plain NaN for non-finite input).
 3. Return an error token string ("#VALUE!", "#N/A", "#NUM!", "#DIV/0!", "Err:502", "Err:504",
    or a propagated Err:<n> token). The add-in shows that error. Used where the cell must show
    a token other than #NUM! and the helper catches its own parse errors (lookup, text, array
    and regression helpers), the criterion error of matches/mask/criteria_reduce, and the first error of a range
-   (@propagate_errors, criteria_reduce, first_error: npv, sumsq, sumproduct, subtotal, aggregate; first_coded_error: D*). "Err:502" /
+   (@propagate_errors, first_error: npv, sumsq, sumproduct, subtotal, aggregate; first_coded_error (a plain NaN is a
+   blank): criteria_reduce (SUMIF(S), AVERAGEIF(S), MAXIFS, MINIFS) and D*). "Err:502" /
    "Err:504" come from base, filter shape, index, vlookup/hlookup, xlookup bad mode or return size, growth, trend,
    linest and logest. "#VALUE!" also from mode with no repeat, fact above 170, and
    averageifs/countifs/maxifs/minifs arity or shape mismatch.
@@ -118,8 +119,8 @@ def _require_samples(n: int, k: int, const: bool) -> None:
 _SERIAL_OFFSET: int = 693594
 # Sentinel for an omitted optional argument: a present None is a blank cell, so it cannot mean "omitted".
 OMITTED: Any = object()
-# Cap generated arrays to bound sandbox worker memory; chosen to match the earlier munit 1024-squared
-# bound (Calc's own limit in ScMatrix::IsSizeAllocatable is higher, so the cap belongs to the helper).
+# Cap generated arrays to bound sandbox worker memory to about 1M Python objects (a full
+# 1,048,576-row column; Calc's own limit in ScMatrix::IsSizeAllocatable is higher).
 MAX_GENERATED_CELLS: int = 1024 * 1024
 
 _WEEKEND_MAPPING: dict[int, tuple[int, ...]] = {
@@ -175,11 +176,23 @@ def as_2d(arr: Any, dtype: Any = object) -> np.ndarray:
     return grid
 
 
+def shaped_grid(array: Any) -> np.ndarray | float:
+    """Normalize an array-shaping input with ``as_2d``, returning ``ILLEGAL_ARGUMENT_NAN`` (Err:502) for an empty grid."""
+    grid = as_2d(array)
+    return ILLEGAL_ARGUMENT_NAN if grid.size == 0 else grid
+
+
 def stack_grids(arrays: tuple[Any, ...], axis: int) -> list[list[Any]] | float:
     """ScHorizontalOrVerticalStack (interpr1.cxx): stack 2-D grids along axis, padding the other axis with #N/A."""
     if not arrays:
+        # Calc cannot reach this (MustHaveParamCountMin rejects it; unreachable "No result" would be #N/A).
         return VALUE_NAN
-    grids = [as_2d(a) for a in arrays]
+    grids: list[np.ndarray] = []
+    for arr in arrays:
+        grid = shaped_grid(arr)
+        if not isinstance(grid, np.ndarray):
+            return grid
+        grids.append(grid)
     other = 1 - axis
     max_other = max(g.shape[other] for g in grids)
     if sum(g.shape[axis] for g in grids) * max_other > MAX_GENERATED_CELLS:
@@ -207,7 +220,7 @@ def argument_error(arg: Any) -> float | str | None:
     return first_error(cells.ravel()) if cells.ndim == 0 else first_coded_error(cells.ravel())
 
 
-def scalar_args_error(*params: Any) -> float | str | None:
+def params_error(*params: Any) -> float | str | None:
     """First error across parameters in last-argument-wins order (see ``propagate_errors``).
 
     Callers leave out the data array because shaping functions carry the array's cell errors through
@@ -226,11 +239,22 @@ def py_str(val: Any) -> str:
     return "" if val is None else str(val)
 
 
+def pad_value(pad_with: Any) -> Any:
+    """Normalize an optional pad_with scalar: OMITTED -> #N/A, blank -> "", multi-cell -> TypeError (#VALUE!)."""
+    if pad_with is OMITTED:
+        return NA_NAN
+    pad = cell_value(pad_with)
+    if isinstance(pad, (CalcRange, np.ndarray, list)):
+        raise TypeError("expected a scalar pad_with value, not a multi-cell range or array")
+    return "" if pad is None else pad
+
+
 def cell_text(val: Any) -> str:
     """Text of a cell read as a string argument: a whole-number float is "111", not "111.0".
 
-    A multi-cell range or array raises TypeError (mapped to #VALUE! by the =PY() worker) because
-    a visible error beats a silently wrong count or slice on "CalcRange(...)".
+    NaN and infinity are not integers, so they keep their str() text. A multi-cell range or array
+    raises TypeError (mapped to #VALUE! by the =PY() worker) because a visible error beats a
+    silently wrong count or slice on "CalcRange(...)".
     """
     val = cell_value(val)
     if isinstance(val, (CalcRange, np.ndarray, list)):
@@ -251,16 +275,20 @@ _SAL_MAX_INT32: int = 2**31 - 1
 
 
 def string_position(val: Any) -> int:
-    """String position/count (CheckStringPositionArgument, GetStringPositionArgument in interpre.hxx): approxFloor, blank is 0, non-finite or > SAL_MAX_INT32 is -1."""
+    """String position/count (CheckStringPositionArgument, GetStringPositionArgument in interpre.hxx): approxFloor, blank is 0, negative stays negative, non-finite or floored > SAL_MAX_INT32 is -1."""
     number = 0.0 if val is None else float(val)
-    if not math.isfinite(number) or number > _SAL_MAX_INT32:
+    if not math.isfinite(number):
         return -1
-    return approx_floor(number)
+    floored = approx_floor(number)
+    return -1 if floored > _SAL_MAX_INT32 else floored
 
 
 def map_scalar_args(fn: Callable[..., float], *args: Any) -> float | np.ndarray:
     """Apply a scalar ``fn`` (returning ``float``) elementwise when any arg is a multi-cell range or array.
 
+    ``map_over_range`` does not fit here: a blank has to reach ``fn`` as ``None``, the output has
+    to stay a float ndarray carrying coded NaNs, and ``map_over_range`` returns ``""`` for a blank
+    row without calling ``fn``, nests error tokens, and swallows every ``Exception``.
     Callers are ``@propagate_errors``, which already returns a range's first coded error before
     ``fn`` runs, so any NaN element reaching here is a blank (mapped to ``None``). Per-element
     ``ValueError`` / ``TypeError`` becomes ``VALUE_NAN`` (``#VALUE!``).
@@ -295,7 +323,7 @@ def propagate_errors(fn: Callable[..., Any]) -> Callable[..., Any]:
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         args = tuple(cell_value(a) for a in args)
         kwargs = {k: cell_value(v) for k, v in kwargs.items()}
-        err = scalar_args_error(*args, *kwargs.values())
+        err = params_error(*args, *kwargs.values())
         if err is not None:
             return err
         return fn(*args, **kwargs)
@@ -1266,12 +1294,13 @@ def extract_numeric_array(
 
 
 def criteria_pairs(args: tuple[Any, ...]) -> list[tuple[Any, Any]] | None:
-    """Criteria pairs for AVERAGEIFS, COUNTIFS, MAXIFS, MINIFS, and SUMIFS. None means invalid arity.
+    """Criteria pairs for AVERAGEIFS, COUNTIFS, MAXIFS, and MINIFS. None means invalid arity.
 
     Calc's ScAverageIfs, ScCountIfs, ScMinIfs_MS, and ScMaxIfs_MS each reject arity with
     FormulaError::ParameterExpected (Err:511), and IterateParametersIfs gives Err:502 for a
     shape mismatch. This family keeps Excel's "#VALUE!" so it reports one code for arity
-    and shape errors.
+    and shape errors. SUMIFS also uses the pairing, but maps None to NaN and treats no pairs
+    as 0.0 (see sumifs).
     """
     if len(args) % 2 != 0 or not args:
         return None
@@ -1283,7 +1312,7 @@ def criteria_reduce(
     pairs: Sequence[tuple[Any, Any]],
     reduce: Callable[[list[float]], float],
 ) -> float | str | None:
-    """First matched error, else ``reduce`` of the matched numbers; booleans are 1 or 0, text is skipped; None on a shape mismatch."""
+    """First matched error, else ``reduce`` of the matched numbers; booleans are 1 or 0, text is skipped; None on a shape mismatch; a plain NaN is a blank and is skipped (a Calc blank in a 100-plus-cell numeric range arrives as one; IterateParametersIfs skips blanks via hasNumeric)."""
     err = criterion_error(c for _r, c in pairs)
     if err is not None:
         return err
@@ -1328,9 +1357,9 @@ def multi_criteria_mask(
     """Evaluate multiple (criteria_range, criterion) pairs.
 
     Returns a 1D boolean mask, or None when a range differs in shape.
-    The *IFS family needs the same number of rows and columns. Ravelling first
-    made a 2x3 range and a 3x2 range look equal. None tells the caller to return
-    #VALUE! instead of truncating.
+    Ravelling first would make a 2x3 and a 3x2 range look equal. None means a
+    shape mismatch; each caller picks its error (#VALUE! for
+    AVERAGEIFS/COUNTIFS/MAXIFS/MINIFS, NaN for SUMIF(S)/AVERAGEIF).
     """
     parsed: list[tuple[np.ndarray, Any]] = []
     target = base_shape

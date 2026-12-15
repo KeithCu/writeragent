@@ -12,6 +12,7 @@ import math
 import numpy as np
 import pytest
 
+import plugin.scripting.calc_functions as calc
 from plugin.scripting.calc_range import CalcRange
 from plugin.scripting.venv.calc_functions_a_c import (
     _int_bitwise,
@@ -23,24 +24,24 @@ from plugin.scripting.venv.calc_functions_util import (
     DIV0_NAN,
     NA_NAN,
     _approx_equal,
-    approx_value,
-    datetime_to_serial,
-    parse_datetime_serial,
     approx_floor,
-    stack_grids,
+    approx_value,
     argument_error,
     as_nonzero,
     build_holiday_set,
-    cell_text,
     calc_function,
+    cell_text,
     collect_a_values,
     criteria_reduce,
     criterion_error,
+    datetime_to_serial,
     extract_numeric_array,
     format_quantized,
     nan_error_code,
+    parse_datetime_serial,
     propagate_errors,
     py_str,
+    stack_grids,
     whole_number,
     match_criteria,
     npf_result,
@@ -798,6 +799,8 @@ def test_cell_text_drops_the_point_zero_of_a_whole_number_float():
 
 def test_stack_grids_empty():
     assert nan_error_code(stack_grids((), 0)) == 519
+    assert nan_error_code(calc.vstack()) == 519
+    assert nan_error_code(calc.hstack()) == 519
 
 
 def test_approx_value_and_datetime_serial_helpers():

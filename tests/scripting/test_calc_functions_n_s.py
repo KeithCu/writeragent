@@ -239,10 +239,10 @@ def test_npv_skips_non_numeric():
     assert abs(with_text - base) < 1e-9
 
 
-def test_nan_cells_propagate_in_npv_sumsq_subtotal_sumifs():
+def test_nan_cells_propagate_in_npv_sumsq_subtotal():
     # na() and error tokens propagate through NPV, SUMSQ, and SUBTOTAL's
-    # numeric functions, and through SUMIFS when the row matches. COUNT skips
-    # errors and COUNTA counts them. NPV counts booleans as 1 and 0.
+    # numeric functions. COUNT skips errors and COUNTA counts them.
+    # NPV counts booleans as 1 and 0.
     nan = float("nan")
     assert math.isnan(calc.npv(0.1, 100, nan, 100))
     assert math.isnan(calc.npv(0.1, nan))
@@ -266,11 +266,6 @@ def test_nan_cells_propagate_in_npv_sumsq_subtotal_sumifs():
     assert calc.subtotal(9, []) == 0.0
     # 109 subtracts 100 once and is still SUM, so the NaN still propagates.
     assert math.isnan(calc.subtotal(109, [1.0, nan, 2.0]))
-
-    assert math.isnan(calc.sumifs([1.0, calc.na(), 3.0], [1.0, 1.0, 1.0], ">0"))
-    assert calc.sumifs([1.0, calc.na(), 3.0], [1.0, 0.0, 1.0], ">0") == 4.0
-    assert calc.sumifs([1.0, "#N/A", 3.0], [1.0, 1.0, 1.0], ">0") == "#N/A"
-    assert calc.sumifs([1.0, "#N/A", 3.0], [1.0, 0.0, 1.0], ">0") == 4.0
 
 
 def test_numbervalue_grp_equals_dec():
@@ -736,6 +731,7 @@ def test_right():
     assert calc.right("abc", 0) == ""
     assert calc.right("abc") == "c"
     assert calc.right("abc", 5) == "abc"
+    assert calc.right("abc", 2147483647.5) == "abc"
     assert nan_error_code(calc.right("abc", -1)) == 502
     assert nan_error_code(calc.right("abc", -0.5)) == 502
     assert nan_error_code(calc.right("abc", 1e10)) == 502
@@ -750,7 +746,6 @@ def test_search():
     assert calc.search("a?c", "abc") == 1.0
     assert calc.search("a", "aba", 2) == 3.0
     assert calc.search("a*c", "a\nc") == 1.0
-    assert calc.countif(CalcRange([["a\nc"]]), "a*c") == 1
     assert nan_error_code(calc.search("a.c", "abc")) == 519
     assert nan_error_code(calc.search("z", "abc")) == 519
     assert nan_error_code(calc.search("", "abc")) == 519
@@ -773,8 +768,12 @@ def test_substitute():
 
 
 def test_sumifs_plain_nan_blank():
-    # Plain NaN (100+ cell blank) is skipped, while coded Err NaN propagates.
+    # Plain NaN (100+ cell blank) is skipped, while calc.na() and coded Err NaN propagate.
     assert calc.sumifs([float("nan"), 3.0], ["x", "x"], "x") == 3.0
+    assert nan_error_code(calc.sumifs([1.0, calc.na(), 3.0], [1.0, 1.0, 1.0], ">0")) == 0x7FFF
+    assert calc.sumifs([1.0, calc.na(), 3.0], [1.0, 0.0, 1.0], ">0") == 4.0
+    assert calc.sumifs([1.0, "#N/A", 3.0], [1.0, 1.0, 1.0], ">0") == "#N/A"
+    assert calc.sumifs([1.0, "#N/A", 3.0], [1.0, 0.0, 1.0], ">0") == 4.0
     err_nan = calc.sumifs([1.0, DIV0_NAN], ["x", "x"], "x")
     assert isinstance(err_nan, float) and nan_error_code(err_nan) == 532
 
@@ -797,6 +796,7 @@ def test_sequence_and_randarray():
     assert len(ra_f) == 2 and all(0.0 <= v <= 1.0 for row in ra_f for v in row)
     assert nan_error_code(calc.randarray(1, 1, 10, 5)) == 502
     assert nan_error_code(calc.randarray(100_000, 100_000)) == 519
+    assert calc.randarray(1, 1, 1e300, 1e300, True) == [[1e300]]
 
 
 def test_roundsig():
@@ -807,9 +807,17 @@ def test_roundsig():
     assert calc.roundsig(-125.0, 2) == -130.0
     assert calc.roundsig(0.0, 3) == 0.0
     assert calc.roundsig(None, 3) == 0.0
-    for val, digits in ((1.5, 1e9), (1.5, 400), (1e-300, 20), (1.5, float("inf"))):
+    for val, digits in (
+        (1.5, 1e9),
+        (1.5, 400),
+        (1e-300, 20),
+        (1.5, float("inf")),
+        (1.7976931348623157e308, 3),
+    ):
         res = calc.roundsig(val, digits)
         assert math.isnan(res) and nan_error_code(res) == 0
     assert nan_error_code(calc.roundsig(1.5, float("-inf"))) == 502
     assert nan_error_code(calc.roundsig(12.3, 0)) == 502
     assert nan_error_code(calc.roundsig(1.0, None)) == 502
+    with pytest.raises(ValueError):
+        calc.roundsig("abc", 0)
