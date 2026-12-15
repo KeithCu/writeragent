@@ -846,3 +846,8 @@ def test_drop_and_expand():
 def test_hstack():
     hs = calc.hstack([[1], [2]], [[3, 4]])
     assert hs[0] == [1, 3, 4] and hs[1][0] == 2 and nan_error_code(hs[1][1]) == 0x7FFF
+
+
+def test_decimal_multicell_range_raises():
+    with pytest.raises(TypeError):
+        calc.decimal(CalcRange([["10"], ["20"]]), 10)

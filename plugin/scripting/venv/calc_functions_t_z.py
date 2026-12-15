@@ -449,7 +449,7 @@ def trend(*args: Any) -> Any:
 
 
 @propagate_errors
-def trim(text: Any) -> str:
+def trim(text: Any) -> str | float:
     # ScInterpreter::ScTrim (interpr1.cxx): strips leading/trailing ASCII spaces and collapses internal space runs; tabs and other whitespace stay intact.
     return re.sub(r" {2,}", " ", cell_text(text).strip(" "))
 
@@ -630,10 +630,10 @@ def _value_scalar(text: Any) -> float:
     if not s:
         return ILLEGAL_ARGUMENT_NAN
 
-    # Accept "$", "€", "£", "¥" and both "-$5" and "$-5"; the venv has no document locale, so
-    # EUR/GBP/JPY signs are accepted on purpose so converted euro-locale sheets (e.g. "€5") still parse.
-    # Known gaps: accounting negatives "(1,234)", fractional seconds "12:30:45.5", and month/day
-    # dates with no year such as "1/2" (Err:502 here; en-US Calc accepts M/D).
+    # Accept "$", "€", "£", "¥" as a leading sign only, and both "-$5" and "$-5" (the venv has no
+    # document locale, so EUR/GBP/JPY prefixes are accepted on purpose). Known gaps: trailing currency
+    # signs such as "5 €", accounting negatives "(1,234)", fractional seconds "12:30:45.5", and
+    # month/day dates with no year such as "1/2" (Err:502 here; en-US Calc accepts M/D).
     sign = ""
     body = s
     if body[0] in "+-":
