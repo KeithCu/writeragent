@@ -215,6 +215,7 @@ _BAD_INPUTS: list[tuple[str, str, tuple[object, ...], object]] = [
     ("isnumber-blank", "isnumber", (None,), False),
     ("isnumber-zero", "isnumber", (0,), True),
     ("isnumber-inf", "isnumber", (_INF,), True),
+    ("isnumber-nan", "isnumber", (float("nan"),), False),
     ("isodd-text", "isodd", ("text",), False),
     ("isodd-blank", "isodd", (None,), False),
     ("isodd-zero", "isodd", (0,), False),

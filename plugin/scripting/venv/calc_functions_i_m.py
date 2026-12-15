@@ -614,9 +614,9 @@ def lcm(*args: Any) -> float:
     if vals is None:
         return ILLEGAL_ARGUMENT_NAN
     try:
-        return finite_or_nan(float(math.lcm(*vals)))
+        return float(math.lcm(*vals))
     except OverflowError:
-        return finite_or_nan(math.inf)
+        return float("nan")  # Calc's inf result shows #NUM!
 
 
 def _regression_line(args: tuple[Any, ...], kwargs: dict[str, Any], *, log: bool) -> list[float]:
