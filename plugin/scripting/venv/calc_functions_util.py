@@ -21,17 +21,18 @@ How a helper reports a sheet error. Each function uses one of these, and its tes
    NA_NAN shows #N/A (na, xmatch miss, textsplit padding, textafter/textbefore miss or empty text, prob size
    mismatch), NESTED_ARRAY_NAN shows Err:533 (filter with no match and no if_empty),
    VALUE_NAN shows #VALUE! (textafter/textbefore bad flag or instance, encodeurl and numbervalue empty text,
-   find/search miss, empty pattern, or start past the text),
+   find/search miss, empty pattern, or start outside the text (FIND) / past the text (SEARCH)),
    DIV0_NAN shows #DIV/0! (gammadist density at 0 with alpha < 1, averageif/averageifs no match), ILLEGAL_PARAMETER_NAN
    shows Err:504 (xmatch bad mode), and ILLEGAL_ARGUMENT_NAN shows Err:502 (the domain checks
    of negbinomdist, hypgeomdist, combina, fact, the bit functions, decimal radix, db, ddb,
    cumipmt/cumprinc, ttest, tdist, tinv, fdist, finv, percentrank significance, trimmean percent,
-   quotient, right, search, substitute, gcd, lcm, and value).
+   left, mid, quotient, right, search, substitute, gcd, lcm, and value).
 3. Return an error token string ("#VALUE!", "#N/A", "#NUM!", "#DIV/0!", "Err:502", "Err:504",
    or a propagated Err:<n> token). The add-in shows that error. Used where the cell must show
    a token other than #NUM! and the helper catches its own parse errors (lookup, text, array
-   and regression helpers), and the first error of a range (@propagate_errors, criteria_reduce,
-   first_error: npv, sumsq, sumproduct, subtotal, aggregate; first_coded_error: D*). "Err:502" /
+   and regression helpers), and the first error of a range (@propagate_errors,
+   first_error: npv, sumsq, sumproduct, subtotal, aggregate; first_coded_error (a plain NaN is a
+   blank): criteria_reduce (SUMIF(S), AVERAGEIF(S), MAXIFS, MINIFS) and D*). "Err:502" /
    "Err:504" come from base, filter shape, index, vlookup/hlookup, xlookup bad mode or return size, growth, trend,
    linest and logest. "#VALUE!" also from mode with no repeat, fact above 170, and
    averageifs/countifs/maxifs/minifs arity or shape mismatch.
@@ -170,8 +171,9 @@ def py_str(val: Any) -> str:
 def cell_text(val: Any) -> str:
     """Text of a cell read as a string argument: a whole-number float is "111", not "111.0".
 
-    A multi-cell range or array raises TypeError (mapped to #VALUE! by the =PY() worker) because
-    a visible error beats a silently wrong count or slice on "CalcRange(...)".
+    NaN and infinity are not integers, so they keep their str() text. A multi-cell range or array
+    raises TypeError (mapped to #VALUE! by the =PY() worker) because a visible error beats a
+    silently wrong count or slice on "CalcRange(...)".
     """
     val = cell_value(val)
     if isinstance(val, (CalcRange, np.ndarray, list)):
@@ -192,16 +194,20 @@ _SAL_MAX_INT32: int = 2**31 - 1
 
 
 def string_position(val: Any) -> int:
-    """String position/count (CheckStringPositionArgument, GetStringPositionArgument in interpre.hxx): approxFloor, blank is 0, non-finite or > SAL_MAX_INT32 is -1."""
+    """String position/count (CheckStringPositionArgument, GetStringPositionArgument in interpre.hxx): approxFloor, blank is 0, negative stays negative, non-finite or floored > SAL_MAX_INT32 is -1."""
     number = 0.0 if val is None else float(val)
-    if not math.isfinite(number) or number > _SAL_MAX_INT32:
+    if not math.isfinite(number):
         return -1
-    return approx_floor(number)
+    floored = approx_floor(number)
+    return -1 if floored > _SAL_MAX_INT32 else floored
 
 
 def map_scalar_args(fn: Callable[..., float], *args: Any) -> float | np.ndarray:
     """Apply a scalar ``fn`` (returning ``float``) elementwise when any arg is a multi-cell range or array.
 
+    ``map_over_range`` does not fit here: a blank has to reach ``fn`` as ``None``, the output has
+    to stay a float ndarray carrying coded NaNs, and ``map_over_range`` returns ``""`` for a blank
+    row without calling ``fn``, nests error tokens, and swallows every ``Exception``.
     Callers are ``@propagate_errors``, which already returns a range's first coded error before
     ``fn`` runs, so any NaN element reaching here is a blank (mapped to ``None``). Per-element
     ``ValueError`` / ``TypeError`` becomes ``VALUE_NAN`` (``#VALUE!``).
@@ -1087,12 +1093,13 @@ def extract_numeric_array(
 
 
 def criteria_pairs(args: tuple[Any, ...]) -> list[tuple[Any, Any]] | None:
-    """Criteria pairs for AVERAGEIFS, COUNTIFS, MAXIFS, MINIFS, and SUMIFS. None means invalid arity.
+    """Criteria pairs for AVERAGEIFS, COUNTIFS, MAXIFS, and MINIFS. None means invalid arity.
 
     Calc's ScAverageIfs, ScCountIfs, ScMinIfs_MS, and ScMaxIfs_MS each reject arity with
     FormulaError::ParameterExpected (Err:511), and IterateParametersIfs gives Err:502 for a
     shape mismatch. This family keeps Excel's "#VALUE!" so it reports one code for arity
-    and shape errors.
+    and shape errors. SUMIFS also uses the pairing, but maps None to NaN and treats no pairs
+    as 0.0 (see sumifs).
     """
     if len(args) % 2 != 0 or not args:
         return None
@@ -1104,7 +1111,7 @@ def criteria_reduce(
     pairs: Sequence[tuple[Any, Any]],
     reduce: Callable[[list[float]], float],
 ) -> float | str | None:
-    """First matched error, else ``reduce`` of the matched numbers; booleans are 1 or 0, text is skipped; None on a shape mismatch."""
+    """First matched error, else ``reduce`` of the matched numbers; booleans are 1 or 0, text is skipped; None on a shape mismatch; a plain NaN is a blank and is skipped (a Calc blank in a 100-plus-cell numeric range arrives as one; IterateParametersIfs skips blanks via hasNumeric)."""
     err = criterion_error(c for _r, c in pairs)
     if err is not None:
         return err
@@ -1149,9 +1156,9 @@ def multi_criteria_mask(
     """Evaluate multiple (criteria_range, criterion) pairs.
 
     Returns a 1D boolean mask, or None when a range differs in shape.
-    The *IFS family needs the same number of rows and columns. Ravelling first
-    made a 2x3 range and a 3x2 range look equal. None tells the caller to return
-    #VALUE! instead of truncating.
+    Ravelling first would make a 2x3 and a 3x2 range look equal. None means a
+    shape mismatch; each caller picks its error (#VALUE! for
+    AVERAGEIFS/COUNTIFS/MAXIFS/MINIFS, NaN for SUMIF(S)/AVERAGEIF).
     """
     parsed: list[tuple[np.ndarray, Any]] = []
     target = base_shape

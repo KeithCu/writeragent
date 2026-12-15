@@ -819,3 +819,8 @@ def test_gcd():
     assert calc.gcd(12.9, 6.9) == 6.0
     assert calc.gcd([10, None, 30, "hi"]) == 10.0
     assert nan_error_code(calc.gcd(-4, 6)) == 502
+
+
+def test_decimal_multicell_range_raises():
+    with pytest.raises(TypeError):
+        calc.decimal(CalcRange([["10"], ["20"]]), 10)
