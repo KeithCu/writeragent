@@ -24,11 +24,13 @@ from plugin.contrib.smolagents.local_python_executor import InterpreterError
 from plugin.scripting.calc_range import CalcRange
 
 from .calc_functions_util import (
+    ILLEGAL_ARGUMENT_NAN,
     as_nonzero,
     cell_text,
     cell_value,
     clean_paired_arrays,
     collect_a_values,
+    collect_nonneg_ints,
     extract_numeric_array,
     finite_or_nan,
     first_error,
@@ -101,6 +103,7 @@ __all__ = [
     "jis",
     "kurt",
     "large",
+    "lcm",
     "left",
     "linest",
     "logest",
@@ -627,6 +630,26 @@ def logest(*args: Any, **kwargs: Any) -> Any:
     # Excel order reverses the slopes. const=False forces b = 1. A row-oriented
     # known_x is transposed so it lines up with known_y.
     return [float(np.exp(v)) for v in _regression_line(args, kwargs, log=True)]
+
+
+@propagate_errors
+def lcm(*args: Any) -> float:
+    # ScInterpreter::ScLCM (interpr5.cxx): floors each input, rejects negatives with Err:502,
+    # returns 0 if any input is 0, and returns 1 when no values are collected (starts at fy = 1.0).
+    vals = collect_nonneg_ints(*args)
+    if vals is None:
+        return ILLEGAL_ARGUMENT_NAN
+    if not vals:
+        return 1.0
+    if 0 in vals:
+        return 0.0
+    acc = 1
+    for v in vals:
+        acc = math.lcm(acc, v)
+    try:
+        return finite_or_nan(float(acc))
+    except OverflowError:
+        return finite_or_nan(math.inf)
 
 
 @propagate_errors

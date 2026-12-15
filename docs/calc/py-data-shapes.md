@@ -182,7 +182,7 @@ Microsoft Python in Excel also collapses empty → `NaN` on ingress and renders 
 | **Pure numeric** (≥100 cells, split_grid) | `np.nan` when using `data.to_numpy()` / `__array__` | Use `np.nansum`, `np.nanmean`, or `np.isnan`. Real NaN and blanks are both `np.nan` here. |
 | **Small range** (<100 cells, nested list) | `None` in `.values` | May promote to ndarray only if reloaded as clean numeric |
 
-Ingress blanks can poison naive `np.sum` / `np.mean` — prefer `nan*` helpers when blanks should be ignored.
+Ingress blanks can poison naive `np.sum` / `np.mean` — prefer `nan*` helpers when blanks should be ignored, or wrap mixed ranges (blanks and text) in `calc.numbers(r)` before calling `np.*`.
  
 `to_numpy()` with no `dtype` maps blanks to NaN only when every cell is `None` or a real number (`int` or `float`, not `bool`). Any other grid is an object array and blanks stay `None`. An explicit `dtype` is `np.array(data.values, dtype=dtype)` with no earlier rewrite: `dtype=object` keeps `None`, `dtype=bool` follows NumPy (`None` becomes `False`), `dtype=float` becomes `nan`, and an integer dtype raises `TypeError` when a blank is present. `copy=False` raises `ValueError` because the cells are a Python list.
 
