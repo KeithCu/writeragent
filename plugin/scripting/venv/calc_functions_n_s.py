@@ -57,6 +57,8 @@ __all__ = [
     "networkdays",
     "networkdays_intl",
     "nominal",
+    "norm_inv",
+    "norm_s_inv",
     "normdist",
     "norminv",
     "normsdist",
@@ -71,6 +73,7 @@ __all__ = [
     "oddlprice",
     "pearson",
     "percentrank",
+    "percentrank_inc",
     "permut",
     "pmt",
     "poisson",
@@ -78,8 +81,10 @@ __all__ = [
     "pv",
     "py_str",
     "quartile",
+    "quartile_inc",
     "quotient",
     "rank",
+    "rank_eq",
     "regex",
     "rept",
     "right",
@@ -1187,3 +1192,10 @@ def sumsq(*args: Any) -> float | str:
             total += num * num
     # TreatDoubleError: overflow produces NaN.
     return finite_or_nan(float(total))
+
+
+norm_inv = norminv
+norm_s_inv = normsinv
+percentrank_inc = percentrank
+quartile_inc = quartile
+rank_eq = rank

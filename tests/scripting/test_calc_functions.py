@@ -1853,3 +1853,31 @@ def test_maxifs_minifs():
     assert calc.minifs([1, 2], [1, 2]) == "#VALUE!"
     # Errors propagate
     assert calc.maxifs([10.0, "#DIV/0!"], ["A", "A"], "A") == "#DIV/0!"
+
+
+def test_excel2010_dotted_aliases():
+    # One distinguishing case per alias that fails if wired to the wrong helper.
+    assert calc.erf_precise(1.0) == pytest.approx(math.erf(1.0))
+    assert calc.erfc_precise(1.0) == pytest.approx(math.erfc(1.0))
+    assert calc.forecast_linear(3.0, [2.0, 4.0], [1.0, 2.0]) == pytest.approx(6.0)
+    assert calc.gammaln_precise(5.0) == pytest.approx(math.lgamma(5.0))
+    assert calc.mode_sngl([1.0, 2.0, 2.0, 3.0]) == 2.0
+    assert calc.norm_inv(0.5, 10.0, 2.0) == pytest.approx(10.0)
+    assert calc.norm_s_inv(0.5) == pytest.approx(0.0)
+    assert calc.percentrank_inc([1.0, 2.0, 3.0, 4.0], 2.0) == pytest.approx(0.333)
+    assert calc.quartile_inc([1.0, 2.0, 3.0, 4.0], 2) == pytest.approx(2.5)
+    assert calc.rank_eq(20.0, [10.0, 20.0, 30.0]) == 2.0
+    # Scipy-backed aliases: exact match against their legacy targets (both NaN if scipy absent).
+    for alias, target, args in [
+        ("binom_inv", "critbinom", (10, 0.5, 0.5)),
+        ("chisq_dist_rt", "chidist", (5.0, 3)),
+        ("chisq_inv_rt", "chiinv", (0.05, 3)),
+        ("confidence_norm", "confidence", (0.05, 2.0, 25)),
+        ("f_dist_rt", "fdist", (3.0, 4, 6)),
+        ("f_inv_rt", "finv", (0.05, 4, 6)),
+        ("t_inv_2t", "tinv", (0.05, 10)),
+        ("z_test", "ztest", ([1.0, 2.0, 3.0, 4.0], 2.0, 1.0)),
+    ]:
+        got = getattr(calc, alias)(*args)
+        want = getattr(calc, target)(*args)
+        assert (math.isnan(got) and math.isnan(want)) or got == pytest.approx(want), alias

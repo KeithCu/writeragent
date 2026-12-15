@@ -122,6 +122,7 @@ __all__ = [
     "mirr",
     "mmult",
     "mode",
+    "mode_sngl",
     "mround",
     "mtrans",
     "multinomial",
@@ -945,3 +946,6 @@ def munit(dimension: Any) -> Any:
         return "#VALUE!"
     # np.eye of a size in 1..1024 does not raise
     return np.eye(size).tolist()
+
+
+mode_sngl = mode
