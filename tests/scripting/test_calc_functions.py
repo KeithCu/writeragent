@@ -2013,7 +2013,7 @@ def test_array_shaping_helpers():
     ("fn", "args", "expected"),
     [
         (calc.bin2dec, ("1100100",), 100.0),
-        (calc.bin2dec, (1010,), 10.0),
+        (calc.bin2dec, (1010.0,), 10.0),
         (calc.bin2dec, ("0111111111",), 511.0),
         (calc.bin2dec, ("",), 0.0),
         (calc.dec2bin, (511,), "111111111"),
@@ -2021,6 +2021,7 @@ def test_array_shaping_helpers():
         (calc.dec2hex, (None,), "0"),
         (calc.hex2dec, ("A5",), 165.0),
         (calc.hex2dec, ("ff",), 255.0),
+        (calc.hex2dec, (100.0,), 256.0),
         (calc.oct2dec, ("54",), 44.0),
         (calc.oct2dec, ("3777777777",), 536870911.0),
     ],

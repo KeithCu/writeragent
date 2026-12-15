@@ -23,13 +23,14 @@ How a helper reports a sheet error. Each function uses one of these, and its tes
    mismatch, take count 0, empty tocol/torow, stack/expand/wrap padding), NESTED_ARRAY_NAN shows Err:533 (filter with no match and no if_empty),
    VALUE_NAN shows #VALUE! (textafter/textbefore bad flag or instance, encodeurl and numbervalue empty text,
    find/search miss, empty pattern, start past the text, trimrange mode, generated-array size cap,
-   and matches/todate on a multi-cell value),
+   matches/todate on a multi-cell value, and dec2bin/dec2hex/dec2oct text they cannot read as a number),
    DIV0_NAN shows #DIV/0! (gammadist density at 0 with alpha < 1, averageif/averageifs no match), ILLEGAL_PARAMETER_NAN
    shows Err:504 (xmatch bad mode, choose* index, tocol ignore, wrap count), and ILLEGAL_ARGUMENT_NAN shows Err:502 (the domain checks
    of negbinomdist, hypgeomdist, combina, fact, the bit functions, decimal radix, db, ddb,
    cumipmt/cumprinc, ttest, tdist, tinv, fdist, finv, percentrank significance, trimmean percent,
    quotient, right, search, substitute, gcd, lcm, value, expand shrink, 2-D wrap, sequence/randarray sizes
-   and bounds, roundsig, todate, and toserial; roundsig also returns plain NaN for a +inf digits argument).
+   and bounds, roundsig, todate, toserial, and the base conversions (bin2dec ... oct2hex: bad digit, length,
+   range, places); roundsig also returns plain NaN for a +inf digits argument and dec2bin/dec2oct return plain NaN for non-finite input).
 3. Return an error token string ("#VALUE!", "#N/A", "#NUM!", "#DIV/0!", "Err:502", "Err:504",
    or a propagated Err:<n> token). The add-in shows that error. Used where the cell must show
    a token other than #NUM! and the helper catches its own parse errors (lookup, text, array
@@ -631,9 +632,15 @@ def approx_floor(x: float) -> int:
     return math.floor(approx_value(x))
 
 
-# _BASE_MAX_PLACES == SCA_MAXPLACES (analysis.cxx); format(n, "X") is uppercase like OUString::number(...).toAsciiUpperCase().
-_BASE_FORMATS: dict[int, str] = {2: "b", 8: "o", 16: "X"}
+_RADIX_DIGITS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+# _BASE_MAX_PLACES == SCA_MAXPLACES (analysis.cxx)
 _BASE_MAX_PLACES = 10
+
+
+def radix_digits(radix: int) -> str:
+    """ASCII digit characters (upper and lower) for radix 2..36."""
+    upper = _RADIX_DIGITS[:radix]
+    return upper + upper.lower()
 
 
 def base_to_dec(val: Any, base: int) -> float:
@@ -643,8 +650,8 @@ def base_to_dec(val: Any, base: int) -> float:
         return ILLEGAL_ARGUMENT_NAN
     if not s:
         return 0.0
-    digits = "0123456789ABCDEF"[:base]
-    valid = digits + digits.lower()
+    valid = radix_digits(base)
+    # Python int() accepts "_", surrounding whitespace and non-ASCII digits; ConvertToDec accepts only ASCII 0-9/A-Z/a-z.
     if any(ch not in valid for ch in s):
         return ILLEGAL_ARGUMENT_NAN
     n = int(s, base)
@@ -654,7 +661,10 @@ def base_to_dec(val: Any, base: int) -> float:
 
 
 def dec_to_base(val: float, base: int, places: Any) -> str | float:
-    """Format a decimal number as base-2/8/16 text; negatives are 10-digit two's complement (ConvertFromDec, analysishelper.cxx)."""
+    """Format a decimal number as base-2/8/16 text; negatives are 10-digit two's complement.
+
+    A NaN input is the caller's error and is returned unchanged (ConvertFromDec, analysishelper.cxx).
+    """
     if math.isnan(val):
         return val
     if not math.isfinite(val):
@@ -664,12 +674,12 @@ def dec_to_base(val: float, base: int, places: Any) -> str | float:
     half = (base**_BASE_MAX_PLACES) // 2
     if n < -half or n >= half:
         return ILLEGAL_ARGUMENT_NAN
+    # A blank cell reaches the add-in as 0.0 (Err:502 like places=0; ScInterpreter::ScExternal
+    # GetCellValue, interpr4.cxx); OMITTED and "" both mean not given (no padding,
+    # ScaAnyConverter::getDouble, analysishelper.cxx: an empty string sets bContainsVal=false).
     use_places = places is not OMITTED and places != ""
     p = 0
     if use_places:
-        # A blank cell reaches the add-in as 0.0 (Err:502 like places=0; ScInterpreter::ScExternal
-        # GetCellValue, interpr4.cxx), while OMITTED or "" is "not given" (ScaAnyConverter::getDouble,
-        # analysishelper.cxx: an empty string sets bContainsVal=false); both skip padding.
         try:
             pf = 0.0 if places is None else float(places)
         except (ValueError, TypeError):
@@ -683,7 +693,7 @@ def dec_to_base(val: float, base: int, places: Any) -> str | float:
     is_neg = n < 0
     if is_neg:
         n = base**_BASE_MAX_PLACES + n
-    out = format(n, _BASE_FORMATS[base])
+    out = np.base_repr(n, base)
     # ConvertFromDec: places is range-checked but unused for negatives; two's complement is always 10 digits.
     if use_places and not is_neg:
         if len(out) > p:
