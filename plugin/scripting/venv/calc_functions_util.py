@@ -872,19 +872,39 @@ def npf_annuity(kind: str, a: Any, b: Any, c: Any, d: Any, type_val: Any) -> flo
     return npf_result(kind, a_f, b_f, c_f, d_f, t)
 
 
+def calc_bool_flag(val: Any) -> int | None:
+    """Convert a Calc boolean flag (GetBool(): 0 vs non-zero) to 0 or 1, or None if non-finite.
+
+    Unlike npf_annuity (FV/NPER/PMT/PV, which require int(type) == 1) and CUMIPMT/CUMPRINC
+    (which reject flags other than 0 or 1), ScIpmt/ScPpmt/ScRate (interpr2.cxx) use GetBool(),
+    treating any finite non-zero number as 1. A non-finite value maps to #NUM! (None here), and
+    numpy-financial only accepts 0 or 1.
+    """
+    f = float(val)
+    if not math.isfinite(f):
+        return None
+    return 0 if f == 0.0 else 1
+
+
 def npf_period_payment(kind: str, rate: Any, per: Any, nper: Any, pv_val: Any, fv_val: Any = 0, type_val: Any = 0) -> float:
     """Shared validation and numpy-financial dispatch for IPMT and PPMT (ScIpmt / ScPpmt, interpr2.cxx)."""
     r = float(rate)
+    # Excel truncates the period; Calc (ScIpmt/ScPpmt, interpr2.cxx) compares raw fPer without
+    # truncating. We follow Excel to match existing IPMT behaviour and because numpy-financial
+    # takes an integer period.
     p = int(float(per))
     n = float(nper)
     pv_f = float(pv_val)
     fv_f = float(fv_val)
-    type_f = float(type_val)
-    if not math.isfinite(type_f):
+    # ScIpmt/ScPpmt use GetBool() (any non-zero finite value is 1; CUMIPMT rejects flags != 0/1);
+    # a non-finite type is still #NUM!.
+    t = calc_bool_flag(type_val)
+    if t is None:
         return float("nan")
-    t = 0 if type_f == 0.0 else 1
+    # ScIpmt/ScPpmt: per outside 1..nper is Err:502. numpy-financial returns 0 once per > nper
+    # (and NaN only for per < 1).
     if p < 1 or p > n:
-        return float("nan")
+        return ILLEGAL_ARGUMENT_NAN
     return npf_result(kind, r, p, n, pv_f, fv_f, t)
 
 

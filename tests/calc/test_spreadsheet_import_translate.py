@@ -1180,7 +1180,6 @@ def test_translate_financial_step7():
     assert exec_result(translate_formula("=RRI(8; 10000; 11000)", "A1"), []) == pytest.approx(
         (11000 / 10000) ** (1.0 / 8.0) - 1.0
     )
-    res_ppmt = translate_formula("=PPMT(0.1/12; 1; 24; 2000)", "A1")
-    assert res_ppmt.ok and res_ppmt.code is not None and "calc.ppmt(" in res_ppmt.code
-    res_rate = translate_formula("=RATE(48; -200; 8000)", "A1")
-    assert res_rate.ok and res_rate.code is not None and "calc.rate(" in res_rate.code
+    assert exec_result(translate_formula("=PPMT(0.1/12; 1; 24; 2000)", "A1"), []) == pytest.approx(-75.62, abs=1e-2)
+    r = exec_result(translate_formula("=RATE(48; -200; 8000)", "A1"), [])
+    assert r == pytest.approx(0.007701472488, rel=1e-5)

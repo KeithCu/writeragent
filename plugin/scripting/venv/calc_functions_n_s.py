@@ -29,6 +29,7 @@ from .calc_functions_util import (
     as_nonzero,
     base_to_dec,
     build_holiday_set,
+    calc_bool_flag,
     calc_function,
     cell_text,
     clean_paired_arrays,
@@ -1291,7 +1292,7 @@ def pduration(rate_val: Any, pv_val: Any, fv_val: Any) -> float:
     r = float(rate_val)
     p = float(pv_val)
     f = float(fv_val)
-    if r <= 0.0 or p <= 0.0 or f <= 0.0 or not (math.isfinite(r) and math.isfinite(p) and math.isfinite(f)):
+    if r <= 0.0 or p <= 0.0 or f <= 0.0:
         return ILLEGAL_ARGUMENT_NAN
     return finite_or_nan(math.log(f / p) / math.log1p(r))
 
@@ -1303,36 +1304,39 @@ def ppmt(rate_val: Any, per: Any, nper: Any, pv_val: Any, fv_val: Any = 0, type_
 
 @propagate_errors
 def rate(nper: Any, pmt_val: Any, pv_val: Any, fv_val: Any = 0, type_val: Any = 0, guess: Any = 0.1) -> float:
-    # ScInterpreter::ScRate (interpr2.cxx): nper <= 0 is invalid; type uses GetBool() (0 vs non-zero).
+    # ScInterpreter::ScRate (interpr2.cxx): nper <= 0 is Err:502; type uses GetBool() (0 vs non-zero).
     n = float(nper)
     p = float(pmt_val)
     pv_f = float(pv_val)
     fv_f = float(fv_val)
-    type_f = float(type_val)
     g = float(guess)
-    if n <= 0.0 or not math.isfinite(type_f) or not math.isfinite(g):
+    if n <= 0.0:
+        return ILLEGAL_ARGUMENT_NAN
+    t = calc_bool_flag(type_val)
+    if t is None or not math.isfinite(g):
         return float("nan")
-    t = 0 if type_f == 0.0 else 1
+    # ScRate (interpr2.cxx:2178-2200) retries guess*k and guess/k on failure; we run one
+    # numpy-financial solve from guess.
     return npf_result("rate", n, p, pv_f, fv_f, t, g)
 
 
 @propagate_errors
 def rri(nper: Any, pv_val: Any, fv_val: Any) -> float:
-    # ScInterpreter::ScRRI (interpr2.cxx): nper <= 0 or pv == 0 is Err:502; negative fv/pv has no real fractional root.
+    # ScInterpreter::ScRRI (interpr2.cxx): nper <= 0 or pv == 0 is Err:502.
     n = float(nper)
     p = float(pv_val)
     f = float(fv_val)
-    if n <= 0.0 or p == 0.0 or not (math.isfinite(n) and math.isfinite(p) and math.isfinite(f)):
+    if n <= 0.0 or p == 0.0:
         return ILLEGAL_ARGUMENT_NAN
-    ratio = f / p
-    if ratio < 0.0:
+    try:
+        return finite_or_nan(math.pow(f / p, 1.0 / n) - 1.0)
+    except (ValueError, OverflowError):
         return float("nan")
-    return finite_or_nan(math.pow(ratio, 1.0 / n) - 1.0)
 
 
 @propagate_errors
 def sln(cost: Any, salvage: Any, life: Any) -> float:
-    # ScInterpreter::ScSLN (interpr2.cxx): straight-line depreciation (cost - salvage) / life; life == 0 is #DIV/0!.
+    # ScInterpreter::ScSLN (interpr2.cxx): uses sc::div, so life == 0 is #DIV/0! (unlike ScSYD).
     c = float(cost)
     s = float(salvage)
     l_val = float(life)
@@ -1343,12 +1347,13 @@ def sln(cost: Any, salvage: Any, life: Any) -> float:
 
 @propagate_errors
 def syd(cost: Any, salvage: Any, life: Any, per: Any) -> float:
-    # ScInterpreter::ScSYD (interpr2.cxx): sum-of-years-digits depreciation.
+    # ScInterpreter::ScSYD (interpr2.cxx): uses o3tl::div_allow_zero, which lets +/-inf through
+    # PushDouble to IllegalFPOperation (#NUM!, 503), not #DIV/0! like ScSLN.
     c = float(cost)
     s = float(salvage)
     l_val = float(life)
     p = float(per)
     denom = l_val * (l_val + 1.0) / 2.0
     if denom == 0.0:
-        return DIV0_NAN
+        return float("nan")
     return finite_or_nan((c - s) * (l_val - p + 1.0) / denom)

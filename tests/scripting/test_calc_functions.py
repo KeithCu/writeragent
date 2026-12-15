@@ -2026,6 +2026,8 @@ def test_financial_step7_helpers():
     assert nan_error_code(calc.pduration(0.05, -100, 200)) == 502
 
     assert calc.rri(8, 10000, 11000) == pytest.approx((11000 / 10000) ** (1.0 / 8.0) - 1.0)
+    assert calc.rri(1, 100, -50) == pytest.approx(-1.5)
+    assert calc.rri(0.5, 100, -50) == pytest.approx(-0.75)
     assert nan_error_code(calc.rri(0, 10000, 11000)) == 502
     assert nan_error_code(calc.rri(5, 0, 11000)) == 502
     assert math.isnan(calc.rri(2, 100, -100))
@@ -2035,16 +2037,19 @@ def test_financial_step7_helpers():
 
     assert calc.syd(30000, 7500, 10, 1) == pytest.approx(4090.909090909091)
     assert calc.syd(30000, 7500, 10, 10) == pytest.approx(409.09090909090907)
-    assert nan_error_code(calc.syd(30000, 7500, 0, 1)) == 532
+    syd_zero = calc.syd(30000, 7500, 0, 1)
+    assert math.isnan(syd_zero) and nan_error_code(syd_zero) == 0
 
     # numpy-financial backed helpers (ppmt, rate)
     p1 = calc.ppmt(0.1 / 12, 1, 24, 2000)
     i1 = calc.ipmt(0.1 / 12, 1, 24, 2000)
     tot = calc.pmt(0.1 / 12, 24, 2000)
-    if not math.isnan(tot):
-        assert p1 + i1 == pytest.approx(tot)
-        r = calc.rate(48, -200, 8000)
-        assert calc.pmt(r, 48, 8000) == pytest.approx(-200.0, rel=1e-5)
-    assert math.isnan(calc.ppmt(0.1, 0, 12, 1000))
-    assert math.isnan(calc.ppmt(0.1, 13, 12, 1000))
-    assert math.isnan(calc.rate(0, -200, 8000))
+    assert p1 == pytest.approx(-75.62, abs=1e-2)
+    assert p1 + i1 == pytest.approx(tot)
+    assert calc.ppmt(0.1 / 12, 1, 24, 2000, 0, 2) == pytest.approx(calc.ppmt(0.1 / 12, 1, 24, 2000, 0, 1))
+    r = calc.rate(48, -200, 8000)
+    assert calc.pmt(r, 48, 8000) == pytest.approx(-200.0, rel=1e-5)
+    assert calc.rate(48, -200, 8000, 0, 2) == pytest.approx(calc.rate(48, -200, 8000, 0, 1))
+    assert nan_error_code(calc.ppmt(0.1, 0, 12, 1000)) == 502
+    assert nan_error_code(calc.ppmt(0.1, 13, 12, 1000)) == 502
+    assert nan_error_code(calc.rate(0, -200, 8000)) == 502
