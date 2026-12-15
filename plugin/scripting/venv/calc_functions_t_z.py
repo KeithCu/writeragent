@@ -52,6 +52,7 @@ from .calc_functions_util import (
     py_str,
     regression_result,
     round_half_up,
+    scalar_args_error,
     scipy_stats,
     serial_to_date,
     sorted_match,
@@ -1216,11 +1217,10 @@ z_test = ztest
 
 
 def take(array: Any, rows: Any = None, cols: Any = None) -> list[list[Any]] | float | str:
-    # ScTake (interpr1.cxx): positive takes from start, negative from end; 0 is #VALUE!.
-    for param in (cols, rows):
-        err = argument_error(param)
-        if err is not None:
-            return err
+    # ScTakeOrDrop (interpr1.cxx): positive takes from start, negative from end; 0 leaves an empty result (#N/A).
+    err = scalar_args_error(rows, cols)
+    if err is not None:
+        return err
     grid = as_2d_object(array)
     n_rows, n_cols = grid.shape
     if rows is None:
@@ -1228,27 +1228,26 @@ def take(array: Any, rows: Any = None, cols: Any = None) -> list[list[Any]] | fl
     else:
         r = whole_number(rows)
         if r == 0:
-            return VALUE_NAN
+            return NA_NAN
         row_slice = slice(None, r) if r > 0 else slice(max(0, n_rows + r), None)
     if cols is None:
         col_slice = slice(None)
     else:
         c = whole_number(cols)
         if c == 0:
-            return VALUE_NAN
+            return NA_NAN
         col_slice = slice(None, c) if c > 0 else slice(max(0, n_cols + c), None)
     return grid[row_slice, col_slice].tolist()
 
 
 def _flatten_to_vector(array: Any, ignore: Any, by_col: Any) -> list[Any] | float | str:
-    # ScToCol / ScToRow (interpr1.cxx): ignore bit 1 skips blanks, bit 2 skips errors; empty result is #N/A.
-    for param in (by_col, ignore):
-        err = argument_error(param)
-        if err is not None:
-            return err
+    # ScToColOrRow (interpr1.cxx): ignore outside 0..3 is Err:504; bit 1 skips empty cells (None), bit 2 skips errors; empty result is #N/A.
+    err = scalar_args_error(ignore, by_col)
+    if err is not None:
+        return err
     ign = whole_number(ignore)
     if ign not in (0, 1, 2, 3):
-        return VALUE_NAN
+        return ILLEGAL_PARAMETER_NAN
     scan_by_col = as_nonzero(by_col)
     grid = as_2d_object(array)
     flat = (grid.T if scan_by_col else grid).ravel()
@@ -1256,7 +1255,7 @@ def _flatten_to_vector(array: Any, ignore: Any, by_col: Any) -> list[Any] | floa
     skip_errors = bool(ign & 2)
     kept: list[Any] = []
     for cell in flat:
-        if skip_blanks and (cell is None or cell == ""):
+        if skip_blanks and cell is None:
             continue
         if skip_errors and is_calc_error(cell):
             continue
@@ -1275,18 +1274,17 @@ def torow(array: Any, ignore: Any = 0, by_col: Any = False) -> list[list[Any]] |
 
 
 def trimrange(array: Any, trim_rows: Any = 3, trim_cols: Any = 3) -> list[list[Any]] | float | str:
-    # Excel 365 TRIMRANGE: 0=none, 1=leading, 2=trailing, 3=both for rows and columns.
-    for param in (trim_cols, trim_rows):
-        err = argument_error(param)
-        if err is not None:
-            return err
+    # Excel 365 TRIMRANGE: 0=none, 1=leading, 2=trailing, 3=both for rows and columns; empty cells arrive as None.
+    err = scalar_args_error(trim_rows, trim_cols)
+    if err is not None:
+        return err
     tr = whole_number(trim_rows)
     tc = whole_number(trim_cols)
     if tr not in (0, 1, 2, 3) or tc not in (0, 1, 2, 3):
         return VALUE_NAN
     grid = as_2d_object(array)
     n_rows, n_cols = grid.shape
-    nonblank = np.fromiter((not (v is None or v == "") for v in grid.ravel()), dtype=bool, count=grid.size).reshape(n_rows, n_cols)
+    nonblank = np.fromiter((v is not None for v in grid.ravel()), dtype=bool, count=grid.size).reshape(n_rows, n_cols)
     r0, r1 = 0, n_rows
     if tr & 1:
         while r0 < r1 and not np.any(nonblank[r0, :]):
@@ -1324,16 +1322,16 @@ def vstack(*arrays: Any) -> list[list[Any]] | float:
 
 
 def _wrap_vector(vector: Any, wrap_count: Any, pad_with: Any, *, by_cols: bool) -> list[list[Any]] | float | str:
-    # ScWrapColsOrRows (interpr1.cxx): requires a 1-D vector (scalar, 1xN, or Nx1) and wrap_count >= 1.
+    # ScWrapColsOrRows (interpr1.cxx): requires a 1-D vector (Err:502 for 2-D) and wrap_count >= 1 (Err:504).
     err = argument_error(wrap_count)
     if err is not None:
         return err
     grid = as_2d_object(vector)
     if grid.shape[0] > 1 and grid.shape[1] > 1:
-        return VALUE_NAN
+        return ILLEGAL_ARGUMENT_NAN
     count = whole_number(wrap_count)
     if count < 1:
-        return ILLEGAL_ARGUMENT_NAN
+        return ILLEGAL_PARAMETER_NAN
     items = grid.ravel().tolist()
     chunks = [items[i : i + count] for i in range(0, len(items), count)]
     if chunks and len(chunks[-1]) < count:

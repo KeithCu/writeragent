@@ -1914,25 +1914,29 @@ def test_excel2010_dotted_aliases():
 def test_array_shaping_helpers():
     grid = [[1, 2, 3], [4, 5, 6], [7, 8, 9]]
 
-    # VSTACK / HSTACK with #N/A padding for mismatched shapes
+    # VSTACK / HSTACK with #N/A padding for mismatched shapes and CalcRange input
+    cr = CalcRange([[1, 2], [3, 4]])
+    assert calc.vstack(cr, [[5, 6]]) == [[1, 2], [3, 4], [5, 6]]
     vs = calc.vstack([[1, 2]], [[3, 4, 5]])
     assert len(vs) == 2 and vs[0][:2] == [1, 2] and nan_error_code(vs[0][2]) == 0x7FFF and vs[1] == [3, 4, 5]
     hs = calc.hstack([[1], [2]], [[3, 4]])
     assert hs[0] == [1, 3, 4] and hs[1][0] == 2 and nan_error_code(hs[1][1]) == 0x7FFF
 
-    # TAKE / DROP (positive, negative, error cases)
+    # TAKE / DROP (positive, negative, whole-array/empty cases)
     assert calc.take(grid, 2, -2) == [[2, 3], [5, 6]]
     assert calc.take(grid, -1) == [[7, 8, 9]]
-    assert nan_error_code(calc.take(grid, 0)) == 519
+    assert nan_error_code(calc.take(grid, 0)) == 0x7FFF
     assert calc.drop(grid, 1, -1) == [[4, 5], [7, 8]]
     assert calc.drop(grid, -2, 1) == [[2, 3]]
-    assert nan_error_code(calc.drop(grid, 3)) == 519
+    assert calc.drop(grid, 3) == grid
+    assert calc.drop(grid, 3, 1) == [[2, 3], [5, 6], [8, 9]]
 
-    # CHOOSECOLS / CHOOSEROWS
+    # CHOOSECOLS / CHOOSEROWS (scalar and array/CalcRange indices)
     assert calc.choosecols(grid, 3, -3) == [[3, 1], [6, 4], [9, 7]]
+    assert calc.choosecols(cr, CalcRange([[2], [1]])) == [[2, 1], [4, 3]]
     assert calc.chooserows(grid, -1, 1) == [[7, 8, 9], [1, 2, 3]]
-    assert nan_error_code(calc.choosecols(grid, 0)) == 519
-    assert nan_error_code(calc.chooserows(grid, 4)) == 519
+    assert nan_error_code(calc.choosecols(grid, 0)) == 504
+    assert nan_error_code(calc.chooserows(grid, 4)) == 504
 
     # TOCOL / TOROW with ignore blanks/errors and by_col
     dirty = [[1, None], ["#DIV/0!", 2]]
@@ -1941,7 +1945,9 @@ def test_array_shaping_helpers():
     assert calc.tocol(dirty, 2) == [[1], [None], [2]]
     assert calc.tocol(dirty, 3, True) == [[1], [2]]
     assert calc.torow(dirty, 3) == [[1, 2]]
-    assert nan_error_code(calc.tocol([[None, ""]], 1)) == 0x7FFF
+    assert calc.tocol([[None, ""]], 1) == [[""]]
+    assert nan_error_code(calc.tocol([[None, None]], 1)) == 0x7FFF
+    assert nan_error_code(calc.tocol(dirty, 4)) == 504
 
     # WRAPROWS / WRAPCOLS / EXPAND
     wr = calc.wraprows([1, 2, 3, 4, 5], 2, 0)
@@ -1950,11 +1956,12 @@ def test_array_shaping_helpers():
     assert wc == [[1, 3, 5], [2, 4, 0]]
     wr_na = calc.wraprows([1, 2, 3], 2)
     assert nan_error_code(wr_na[1][1]) == 0x7FFF
-    assert nan_error_code(calc.wraprows([[1, 2], [3, 4]], 2)) == 519
-    assert nan_error_code(calc.wrapcols([1, 2], 0)) == 502
+    assert nan_error_code(calc.wraprows([[1, 2], [3, 4]], 2)) == 502
+    assert nan_error_code(calc.wrapcols([1, 2], 0)) == 504
 
     assert calc.expand([[1, 2]], 2, 3, "-") == [[1, 2, "-"], ["-", "-", "-"]]
-    assert nan_error_code(calc.expand([[1, 2], [3, 4]], 1, 2)) == 519
+    assert nan_error_code(calc.expand([[1, 2], [3, 4]], 1, 2)) == 502
+    assert nan_error_code(calc.expand([[1, 2]], 0, 2)) == 502
 
     # SEQUENCE / RANDARRAY
     assert calc.sequence(2, 3, 10, 2) == [[10.0, 12.0, 14.0], [16.0, 18.0, 20.0]]
@@ -1968,13 +1975,14 @@ def test_array_shaping_helpers():
     # TRIMRANGE
     sparse = [
         [None, None, None, None],
-        [None, 1, 2, ""],
+        [None, 1, 2, None],
         [None, 3, 4, None],
-        ["", None, None, None],
+        [None, None, None, None],
     ]
     assert calc.trimrange(sparse) == [[1, 2], [3, 4]]
-    assert calc.trimrange(sparse, 1, 0) == [[None, 1, 2, ""], [None, 3, 4, None], ["", None, None, None]]
-    assert calc.trimrange([[None, ""]]) == [[None]]
+    assert calc.trimrange(sparse, 1, 0) == [[None, 1, 2, None], [None, 3, 4, None], [None, None, None, None]]
+    assert calc.trimrange([[None, ""]]) == [[""]]
+    assert calc.trimrange([[None, None]]) == [[None]]
 
 
 def test_script_conveniences_and_roundsig():
