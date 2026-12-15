@@ -225,6 +225,19 @@ def test_tts_short_answers_builds_on_main_rule(kind: str):
     assert prompt.rstrip().endswith(TTS_SHORT_ANSWERS_INSTRUCTION)
 
 
+@pytest.mark.parametrize("kind", ["writer", "calc", "draw"])
+def test_chat_prompts_carry_independent_tool_calls_rule_once(kind: str):
+    from plugin.framework.prompts import INDEPENDENT_TOOL_CALLS_RULE, get_chat_system_prompt_for_kind
+
+    with (
+        patch("plugin.framework.config.get_config", side_effect=_tts_flags(short_answers=False, tts_enabled=False)),
+        patch("plugin.framework.client.model_fetcher.has_native_vision", return_value=True),
+    ):
+        prompt = get_chat_system_prompt_for_kind(kind)
+
+    assert prompt.count(INDEPENDENT_TOOL_CALLS_RULE) == 1
+
+
 def test_tts_short_answers_absent_when_tts_off():
     from plugin.framework.prompts import TTS_SHORT_ANSWERS_INSTRUCTION
 
