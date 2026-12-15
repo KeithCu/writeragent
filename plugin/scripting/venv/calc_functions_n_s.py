@@ -48,6 +48,7 @@ from .calc_functions_util import (
     serial_to_date,
     string_position,
     variance,
+    whole_number,
     wildcard_to_regex,
     yearfrac,
 )
