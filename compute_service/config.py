@@ -204,8 +204,8 @@ class ComputeSettings:
     ocr_max_tasks: int = 100
     max_code_chars: int = 262144
     ocr_allow_paths: tuple[str, ...] = ()
-    # First entry is the format of a matplotlib plot. SVG is not the default:
-    # Collabora's add-in refuses it. Listing "svg" sends it.
+    # First entry is the format of a matplotlib plot; see _IMAGE_FORMATS above
+    # for which formats Collabora's add-in accepts.
     image_formats: tuple[str, ...] = ("png", "jpeg", "webp")
     log_level: str = "INFO"
 
