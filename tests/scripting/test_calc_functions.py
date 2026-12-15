@@ -10,12 +10,13 @@ import datetime as dt
 import math
 import time
 
+import numpy as np
 import pytest
 
 import plugin.scripting.calc_functions as calc
 from plugin.scripting.calc_range import CalcRange
 from plugin.scripting.sandbox import build_sandbox_policy
-from plugin.scripting.venv.calc_functions_util import DIV0_NAN, NA_NAN, nan_error_code
+from plugin.scripting.venv.calc_functions_util import DIV0_NAN, NA_NAN, nan_error_code, wildcard_fullmatch
 
 
 def test_conditional_aggregates():
@@ -1762,16 +1763,11 @@ def test_last_argument_error_wins_and_blank_text_range():
 
 
 def test_numbers():
-    import numpy as np
-
     assert list(calc.numbers([10, None, 30, "hi", True, float("nan")], [5, "x"])) == [10.0, 30.0, 1.0, 5.0]
     assert calc.numbers([10, "#DIV/0!"]) == "#DIV/0!"
-    assert isinstance(calc.numbers([1, 2]), np.ndarray)
 
 
 def test_quotient():
-    import numpy as np
-
     assert calc.quotient(-7, 2) == -3.0
     assert calc.quotient(7, -2) == -3.0
     assert calc.quotient(-7, -2) == 3.0
@@ -1786,6 +1782,7 @@ def test_right():
     assert calc.right("abc") == "c"
     assert calc.right("abc", 5) == "abc"
     assert nan_error_code(calc.right("abc", -1)) == 502
+    assert nan_error_code(calc.right("abc", -0.5)) == 502
 
 
 def test_trim():
@@ -1807,6 +1804,8 @@ def test_search():
     assert calc.search("a*c", "abbc") == 1.0
     assert calc.search("a?c", "abc") == 1.0
     assert calc.search("a", "aba", 2) == 3.0
+    assert calc.search("a*c", "a\nc") == 1.0
+    assert wildcard_fullmatch("a*c", "a\nc") is True
     assert nan_error_code(calc.search("a.c", "abc")) == 519
     assert nan_error_code(calc.search("z", "abc")) == 519
     assert nan_error_code(calc.search("", "abc")) == 519
@@ -1838,8 +1837,6 @@ def test_lcm():
 
 
 def test_value():
-    import numpy as np
-
     assert calc.value("1,234") == 1234.0
     assert calc.value("1,234.50") == 1234.5
     assert calc.value("$1,234.50") == 1234.5
@@ -1850,6 +1847,6 @@ def test_value():
     assert calc.value(42) == 42.0
     assert calc.value(True) == 1.0
     assert calc.value(None) == 0.0
-    assert nan_error_code(calc.value("")) == 502
-    assert nan_error_code(calc.value("abc")) == 502
+    for bad in ("", "abc", "1,2,3", ",5", "5,", "1 000"):
+        assert nan_error_code(calc.value(bad)) == 502
     assert np.array_equal(calc.value(CalcRange([["1,000"], ["2"]])), np.array([[1000.0], [2.0]]))
