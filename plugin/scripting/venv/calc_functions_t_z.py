@@ -1395,7 +1395,8 @@ def todate(serial: Any) -> dt.date | dt.datetime | float | str | None:
     ``sorted``/``min``/``max`` on a mixed column raises ``TypeError``).
     """
     serial = cell_value(serial)
-    # pd.NaT and np.datetime64("NaT") are date/datetime instances; let toserial turn them into None.
+    # pd.NaT and np.datetime64("NaT") are date/datetime instances (let toserial turn them into None);
+    # the branches below preserve exact microsecond precision (the serial path snaps to about 9 us).
     if isinstance(serial, np.datetime64) and not is_blank_input(serial):
         # Try .item() first so D-unit stays dt.date; ns-unit .item() returns int, hence the [us] fallback.
         item = serial.item()
@@ -1413,10 +1414,8 @@ def todate(serial: Any) -> dt.date | dt.datetime | float | str | None:
     d = serial_to_date(whole)
     if d is None:
         return ILLEGAL_ARGUMENT_NAN
-    td = dt.timedelta(days=v - whole)
-    if td == dt.timedelta(0):
-        return d
-    return dt.datetime(d.year, d.month, d.day) + td
+    res = dt.datetime(d.year, d.month, d.day) + dt.timedelta(days=v - whole)
+    return res.date() if res.time() == dt.time(0) else res
 
 
 # Do not @propagate_errors: plain NaN (error code 0) is a numeric-range blank and returns None; coded errors still propagate.
@@ -1450,12 +1449,13 @@ def toserial(val: Any) -> float | str | None:
     if isinstance(val, str):
         ser = _parse_serial_str(val)
         return ILLEGAL_ARGUMENT_NAN if ser is None else ser
+    # np.timedelta64 subclasses np.signedinteger, so is_number would accept its raw count.
     if isinstance(val, np.timedelta64):
         return ILLEGAL_ARGUMENT_NAN
     if is_number(val) or isinstance(val, (bool, np.bool_, Decimal, Fraction)):
         try:
             v = float(val)
-        except (TypeError, OverflowError):
+        except (ValueError, OverflowError):
             return ILLEGAL_ARGUMENT_NAN
         return v if math.isfinite(v) else ILLEGAL_ARGUMENT_NAN
     return ILLEGAL_ARGUMENT_NAN

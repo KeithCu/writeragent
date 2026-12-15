@@ -802,6 +802,8 @@ def test_sequence_and_randarray():
 
 def test_roundsig():
     assert calc.roundsig(123.456, 3) == 123.0
+    assert calc.roundsig(0.03 * 5.5, 2) == 0.17
+    assert calc.roundsig(0.03 * 7.5, 2) == 0.23
     assert calc.roundsig(123.456, 2.9999999999999996) == 123.0
     assert calc.roundsig(1.5, 0.9999999999999999) == 2.0
     assert calc.roundsig(0.0012345, 2) == 0.0012
