@@ -26,7 +26,7 @@ import pytest
 
 import plugin.scripting.calc_functions as calc
 from plugin.scripting.calc_range import CalcRange
-from plugin.scripting.venv.calc_functions_util import DIV0_NAN, NA_NAN, nan_error_code
+from plugin.scripting.venv.calc_functions_util import DIV0_NAN, NA_NAN, VALUE_NAN, nan_error_code
 
 _INF = float("inf")
 
@@ -889,3 +889,57 @@ def test_vstack_and_wrap():
     assert calc.wraprows([1, 2], "#DIV/0!") == "#DIV/0!"
     assert calc.wraprows([1, 2, 3], 2, "#DIV/0!") == "#DIV/0!"
     assert nan_error_code(calc.wraprows([1, 2, 3], 1e9)) == 519
+
+
+def test_todate_toserial():
+    import pandas as pd
+
+    d_val = dt.date(2024, 1, 15)
+    dt_val = dt.datetime(2024, 1, 15, 12, 0, 0)
+    assert calc.todate(45306) == d_val
+    assert calc.todate(45306.5) == dt_val
+    assert calc.todate(d_val) == d_val
+    assert calc.todate(dt_val) == dt_val
+    assert calc.todate(45306.1 + 0.2 - 0.3) == d_val
+    assert calc.todate(45306.00000000001) == d_val
+    assert calc.todate(-0.5) == dt.datetime(1899, 12, 29, 12, 0, 0)
+    assert calc.todate(np.True_) == dt.date(1899, 12, 31)
+    assert calc.todate(np.datetime64("2024-01-15")) == d_val
+    assert calc.todate("2024-01-15") == d_val
+    assert calc.todate("2024-01-15T12:00:00") == dt_val
+    assert calc.todate("12:00") == dt.datetime(1899, 12, 30, 12, 0)
+    assert calc.todate(None) is None
+    assert calc.todate("") is None
+    assert calc.todate(pd.NaT) is None
+    assert calc.todate(float("nan")) is None
+    assert calc.todate(np.float64("nan")) is None
+    assert nan_error_code(calc.todate(DIV0_NAN)) == 532
+    assert nan_error_code(calc.todate("not-a-date")) == 502
+    assert nan_error_code(calc.todate(np.datetime64("10000-01-01"))) == 502
+    assert calc.todate([1, 2]) is VALUE_NAN or nan_error_code(calc.todate([1, 2])) == 519
+
+    aware = dt.datetime(2024, 1, 15, 12, 0, 0, tzinfo=dt.timezone(dt.timedelta(hours=5)))
+    assert calc.toserial(d_val) == 45306.0
+    assert calc.toserial(dt_val) == 45306.5
+    assert calc.toserial(dt.datetime(2024, 1, 15, 0, 0, 0, 500000)) == 45306 + 0.5 / 86400
+    assert calc.toserial(aware) == 45306.5
+    assert calc.toserial(45306.5) == 45306.5
+    assert calc.toserial(True) == 1.0
+    assert calc.toserial(False) == 0.0
+    assert calc.toserial(np.True_) == 1.0
+    assert calc.toserial(np.datetime64("2024-01-15")) == 45306.0
+    assert calc.toserial("2024-01-15 12:00:00") == 45306.5
+    assert calc.toserial("2024-01-15T12:00:00") == 45306.5
+    assert calc.toserial("01/15/2024") == 45306.0
+    assert calc.toserial(None) is None
+    assert calc.toserial("") is None
+    assert calc.toserial(pd.NaT) is None
+    assert calc.toserial(float("nan")) is None
+    assert nan_error_code(calc.toserial(DIV0_NAN)) == 532
+    assert nan_error_code(calc.toserial("not-a-date")) == 502
+    assert nan_error_code(calc.toserial(float("inf"))) == 502
+    assert nan_error_code(calc.toserial(np.datetime64("10000-01-01"))) == 502
+
+    # Mixed whole + fractional column yields date and datetime
+    mixed = [calc.todate(x) for x in [45306.0, 45305.5]]
+    assert mixed == [d_val, dt.datetime(2024, 1, 14, 12, 0, 0)]

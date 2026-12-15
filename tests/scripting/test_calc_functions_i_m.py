@@ -818,3 +818,26 @@ def test_maxifs_minifs():
     assert calc.maxifs([1.0], [1.0], CalcRange([["#N/A"]])) == "#N/A"
     err_nan = calc.maxifs([1.0, DIV0_NAN], ["x", "x"], "x")
     assert isinstance(err_nan, float) and nan_error_code(err_nan) == 532
+
+
+def test_matches_mask():
+    import pandas as pd
+
+    assert calc.matches(15, ">10") is True
+    assert calc.matches(5, ">10") is False
+    assert calc.matches("apple", "ap*") is True
+    assert calc.matches(None, "") is True
+    assert calc.matches(5, "#DIV/0!") is False  # string error token is text criterion
+    assert calc.matches("#N/A", "#N/A") is True
+    assert calc.matches(CalcRange([[15]]), ">10") is True
+    assert math.isnan(calc.matches(1, float("nan")))
+    assert calc.matches(1, CalcRange([["#N/A"]])) == "#N/A"
+    assert nan_error_code(calc.matches([1, 2], ">0")) == 519
+    assert nan_error_code(calc.matches(CalcRange([[1], [2]]), ">0")) == 519
+
+    m = calc.mask([[1, 12], [20, "x"]], ">10")
+    assert isinstance(m, np.ndarray) and m.shape == (2, 2)
+    assert m.tolist() == [[False, True], [True, False]]
+    assert calc.mask([["#DIV/0!", 12]], ">10").tolist() == [[False, True]]
+    sales = pd.Series([5, 15, 20], name="Sales")
+    assert sales[calc.mask(sales, ">10")].tolist() == [15, 20]

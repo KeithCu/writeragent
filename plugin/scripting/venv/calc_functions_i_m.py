@@ -978,6 +978,7 @@ def mask(range_arr: Any, criterion: Any) -> np.ndarray | float | str:
     if err is not None:
         return err
     arr = np.asarray(range_arr, dtype=object)
+    # One pair, so no shape mismatch and never None.
     return cast("np.ndarray", multi_criteria_mask([(arr, criterion)])).reshape(arr.shape)
 
 

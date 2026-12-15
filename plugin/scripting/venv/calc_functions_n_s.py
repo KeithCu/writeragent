@@ -1245,11 +1245,11 @@ def roundsig(value: Any, digits: Any) -> float:
     """Round to ``digits`` significant digits, matching LibreOffice ``ROUNDSIG``."""
     # ScInterpreter::ScRoundSignificant (interpr2.cxx): checks approxFloor(digits) < 1 first (Err:502).
     d = 0.0 if digits is None else float(digits)
-    if d == -math.inf or (math.isfinite(d) and approx_floor(d) < 1):
-        return ILLEGAL_ARGUMENT_NAN
-    if not math.isfinite(d):
+    if d == math.inf:
         return float("nan")
-    sig = approx_floor(d)
+    sig = -1 if d == -math.inf else approx_floor(d)
+    if sig < 1:
+        return ILLEGAL_ARGUMENT_NAN
     x = 0.0 if value is None else float(value)
     # RoundSignificant (interpr2.cxx:1059-1073): pow(10, -fTemp) overflows to inf above ~308, giving #NUM! (inf/inf).
     if x != 0.0 and math.isfinite(x) and sig - 1 - math.floor(math.log10(abs(x))) > 308:

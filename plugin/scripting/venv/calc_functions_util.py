@@ -15,25 +15,26 @@ How a helper reports a sheet error. Each function uses one of these, and its tes
    argument takes this path in every distribution function, as Calc's GetDouble turns text it
    cannot convert into #VALUE! (ScGlobal::ConvertStringToValue, sc/source/core/data/global2.cxx).
 2. Return float("nan"). The cell shows #NUM! (a plain NaN is IllegalFPOperation in
-   GetDoubleErrorValue). Used for arguments outside a function's domain and for results that
-   are not finite (finite_or_nan). A few helpers return NaN where Excel shows #VALUE!, #DIV/0!
+   GetDoubleErrorValue). Used for arguments outside a function's domain, for results that
+   are not finite (finite_or_nan), and for roundsig overflow (sig - 1 - floor(log10|x|) > 308 -> plain NaN).
+   A few helpers return NaN where Excel shows #VALUE!, #DIV/0!
    or #N/A (e.g. days360 and euroconvert text flags); the comment at that return says which.
    NA_NAN shows #N/A (na, xmatch miss, textsplit padding, textafter/textbefore miss or empty text, prob size
    mismatch, take count 0, empty tocol/torow, stack/expand/wrap padding), NESTED_ARRAY_NAN shows Err:533 (filter with no match and no if_empty),
    VALUE_NAN shows #VALUE! (textafter/textbefore bad flag or instance, encodeurl and numbervalue empty text,
    find/search miss, empty pattern, start past the text, trimrange mode, generated-array size cap,
-   and matches on a multi-cell value),
+   and matches/todate on a multi-cell value),
    DIV0_NAN shows #DIV/0! (gammadist density at 0 with alpha < 1, averageif/averageifs no match), ILLEGAL_PARAMETER_NAN
    shows Err:504 (xmatch bad mode, choose* index, tocol ignore, wrap count), and ILLEGAL_ARGUMENT_NAN shows Err:502 (the domain checks
    of negbinomdist, hypgeomdist, combina, fact, the bit functions, decimal radix, db, ddb,
    cumipmt/cumprinc, ttest, tdist, tinv, fdist, finv, percentrank significance, trimmean percent,
    quotient, right, search, substitute, gcd, lcm, value, expand shrink, 2-D wrap, sequence/randarray sizes
-   and bounds, roundsig, todate, and toserial; roundsig also returns plain NaN for a +inf or NaN digits argument).
+   and bounds, roundsig, todate, and toserial; roundsig also returns plain NaN for a +inf digits argument).
 3. Return an error token string ("#VALUE!", "#N/A", "#NUM!", "#DIV/0!", "Err:502", "Err:504",
    or a propagated Err:<n> token). The add-in shows that error. Used where the cell must show
    a token other than #NUM! and the helper catches its own parse errors (lookup, text, array
    and regression helpers), the criterion error of matches/mask/criteria_reduce, and the first error of a range
-   (@propagate_errors, first_error: npv, sumsq, sumproduct, subtotal, aggregate; first_coded_error: D*). "Err:502" /
+   (@propagate_errors, criteria_reduce, first_error: npv, sumsq, sumproduct, subtotal, aggregate; first_coded_error: D*). "Err:502" /
    "Err:504" come from base, filter shape, index, vlookup/hlookup, xlookup bad mode or return size, growth, trend,
    linest and logest. "#VALUE!" also from mode with no repeat, fact above 170, and
    averageifs/countifs/maxifs/minifs arity or shape mismatch.
@@ -617,14 +618,15 @@ def round_sig(x: float, sig: int) -> float:
 
 def approx_value(x: float) -> float:
     """Calc's 15-digit approximate float value (rtl_math_approxValue, sal/rtl/math.cxx)."""
-    # Keep integers, values with at most 11 fractional bits, and values from 2**41 up unchanged.
+    # Keep integers, values with at most 11 fractional bits, and values from 2**41 up unchanged;
+    # 15-digit rounding would change those.
     if not math.isfinite(x) or abs(x) >= 2**41 or (x * 2048.0).is_integer():
         return x
     return round_sig(x, 15)
 
 
 def approx_floor(x: float) -> int:
-    """Floor with Calc's approximate-value nudge (rtl::math::approxFloor, sal/rtl/math.cxx)."""
+    """Floor with Calc's approximate-value nudge (rtl::math::approxFloor, include/rtl/math.hxx)."""
     # inf raises OverflowError (#NUM!), NaN raises ValueError, like int().
     return math.floor(approx_value(x))
 
@@ -1052,7 +1054,8 @@ def _to_float_or_none(value: Any) -> float | None:
 def is_blank_input(value: Any) -> bool:
     """None, blank text, NaN, NaT or pd.NA.
 
-    Error text such as "#N/A" counts as text, not blank (matches ScQueryEvaluator::getCellString).
+    Error text such as "#N/A" counts as text, not blank, because criteria compare an error cell
+    by its displayed text (ScQueryEvaluator::getCellString, sc/source/core/data/queryevaluator.cxx).
     """
     return is_blank_value(value) if isinstance(value, str) else is_missing_value(value)
 

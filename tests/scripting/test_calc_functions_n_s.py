@@ -797,3 +797,19 @@ def test_sequence_and_randarray():
     assert len(ra_f) == 2 and all(0.0 <= v <= 1.0 for row in ra_f for v in row)
     assert nan_error_code(calc.randarray(1, 1, 10, 5)) == 502
     assert nan_error_code(calc.randarray(100_000, 100_000)) == 519
+
+
+def test_roundsig():
+    assert calc.roundsig(123.456, 3) == 123.0
+    assert calc.roundsig(123.456, 2.9999999999999996) == 123.0
+    assert calc.roundsig(1.5, 0.9999999999999999) == 2.0
+    assert calc.roundsig(0.0012345, 2) == 0.0012
+    assert calc.roundsig(-125.0, 2) == -130.0
+    assert calc.roundsig(0.0, 3) == 0.0
+    assert calc.roundsig(None, 3) == 0.0
+    for val, digits in ((1.5, 1e9), (1.5, 400), (1e-300, 20), (1.5, float("inf"))):
+        res = calc.roundsig(val, digits)
+        assert math.isnan(res) and nan_error_code(res) == 0
+    assert nan_error_code(calc.roundsig(1.5, float("-inf"))) == 502
+    assert nan_error_code(calc.roundsig(12.3, 0)) == 502
+    assert nan_error_code(calc.roundsig(1.0, None)) == 502
