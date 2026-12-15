@@ -1121,6 +1121,10 @@ def test_translate_section5_inline_emitter_fixes():
     assert exec_result(translate_formula("=VAR(A1:A4)", "B1"), mixed) == pytest.approx(200.0)
     assert exec_result(translate_formula("=VARP(A1:A4)", "B1"), mixed) == pytest.approx(100.0)
 
+    assert exec_result(translate_formula("=SUMPRODUCT(VALUE(A1:A3))", "B1"), ["1", "2", "3"]) == 6.0
+    assert exec_result(translate_formula("=SUMPRODUCT(QUOTIENT(A1:A3;2))", "B1"), [5.0, 7.0, None]) == 5.0
+    assert exec_result(translate_formula("=AVERAGE(TRUE;3)", "A1"), []) == 2.0
+
 
 def test_translate_maxifs_minifs():
     res_max = translate_formula('=MAXIFS(A1:A4; B1:B4; "B"; C1:C4; ">1")', "D1")
