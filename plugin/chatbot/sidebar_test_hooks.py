@@ -31,6 +31,7 @@ from typing import Any, Callable, TYPE_CHECKING
 from weakref import WeakKeyDictionary
 import uno
 
+from plugin.chatbot import tool_loop as _tool_loop
 from plugin.chatbot.panel import (
     StopButtonListener,
     notify_record_mouse_pressed,
@@ -1086,6 +1087,7 @@ def _parse_debug_sidebar_command(command: str) -> tuple[str, str]:
 
 
 _SAVED_REQUEST_TIMEOUT: Any = None
+_SAVED_RESEARCH_GROUP_CAP: Any = None
 # KILL_VENV_WORKER count, reported in the snapshot so the URP test knows a kill landed.
 _VENV_WORKER_KILLS = 0
 
@@ -1180,6 +1182,23 @@ def handle_debug_sidebar_command(command: str) -> None:
         elif _SAVED_REQUEST_TIMEOUT is not None:
             save({"request_timeout": _SAVED_REQUEST_TIMEOUT})
             _SAVED_REQUEST_TIMEOUT = None
+        _write_debug_snapshot(sl)
+        return
+    # Packet E25: the mock server binds 127.0.0.1, which research_group_cap caps at 1.
+    # Patch soffice-side research_group_cap so the URP overlap test can run two researches at once.
+    if op in ("RESEARCH_GROUP_CAP_2", "RESEARCH_GROUP_CAP_RESTORE"):
+        global _SAVED_RESEARCH_GROUP_CAP
+        if op == "RESEARCH_GROUP_CAP_2":
+            if _SAVED_RESEARCH_GROUP_CAP is None:
+                _SAVED_RESEARCH_GROUP_CAP = _tool_loop.research_group_cap
+
+            def _cap_two(endpoint: str) -> int:
+                return 2
+
+            setattr(_tool_loop, "research_group_cap", _cap_two)
+        elif _SAVED_RESEARCH_GROUP_CAP is not None:
+            setattr(_tool_loop, "research_group_cap", _SAVED_RESEARCH_GROUP_CAP)
+            _SAVED_RESEARCH_GROUP_CAP = None
         _write_debug_snapshot(sl)
         return
     config_ops: dict[str, tuple[str, Any]] = {

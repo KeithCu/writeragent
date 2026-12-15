@@ -20,7 +20,9 @@ from typing import Any
 import numpy as np
 
 from .calc_functions_util import (
+    DIV0_NAN,
     ILLEGAL_ARGUMENT_NAN,
+    MAX_GENERATED_CELLS,
     NA_NAN,
     OMITTED,
     VALUE_NAN,
@@ -28,11 +30,13 @@ from .calc_functions_util import (
     as_nonzero,
     base_to_dec,
     build_holiday_set,
+    calc_bool_flag,
     calc_function,
     cell_text,
     clean_paired_arrays,
     collect_a_values,
     convert_base,
+    criteria_pairs,
     criteria_reduce,
     extract_numeric_array,
     finite_or_nan,
@@ -41,13 +45,15 @@ from .calc_functions_util import (
     is_number,
     map_scalar_args,
     npf_annuity,
+    npf_period_payment,
+    npf_result,
     parse_number_text,
     parse_weekend,
     propagate_errors,
     py_str,
-    round_sig,
     scipy_stats,
     serial_to_date,
+    string_position,
     variance,
     whole_number,
     wildcard_to_regex,
@@ -79,12 +85,14 @@ __all__ = [
     "oddfprice",
     "oddfyield",
     "oddlprice",
+    "pduration",
     "pearson",
     "percentrank",
     "percentrank_inc",
     "permut",
     "pmt",
     "poisson",
+    "ppmt",
     "prob",
     "pv",
     "py_str",
@@ -94,10 +102,12 @@ __all__ = [
     "randarray",
     "rank",
     "rank_eq",
+    "rate",
     "regex",
     "rept",
     "right",
     "roundsig",
+    "rri",
     "rsq",
     "search",
     "sec",
@@ -105,6 +115,7 @@ __all__ = [
     "sequence",
     "seriessum",
     "skew",
+    "sln",
     "slope",
     "small",
     "sort",
@@ -120,6 +131,7 @@ __all__ = [
     "sumifs",
     "sumproduct",
     "sumsq",
+    "syd",
 ]
 
 
@@ -285,11 +297,21 @@ def npv(rate: Any, *args: Any) -> float | str:
 
 
 @propagate_errors
-def numbers(*args: Any) -> np.ndarray | float | str:
-    """Flat 1-D float array of numeric and boolean cells in ``args``, dropping blanks and text.
+def numbers(*args: Any) -> np.ndarray:
+    """Flat 1-D float array of numeric and boolean cells in ``args``, dropping blanks, text, and plain NaNs.
 
+    A blank in a numeric range of 100 or more cells arrives as NaN (see ``first_coded_error`` and
+    ``py-data-shapes.md`` Ingress), so plain NaNs are dropped too.
     Matches Calc ``ScInterpreter::IterateParameters`` (interpr6.cxx): booleans count as 1/0.
+    Known gap: empty results passed to ``np.mean`` / ``np.std`` / ``np.var`` (or ``np.std`` on
+    one number) produce NaN (``#NUM!``) instead of Calc's ``#DIV/0!``, and an error token inside
+    a range raises ``TypeError`` (``#VALUE!``) in ``np.*``.
     """
+    if len(args) == 1:
+        # Speed on large numeric ranges: skip per-cell Python loop when CalcRange/ndarray is already float-dtype.
+        arr = np.asarray(args[0])
+        if np.issubdtype(arr.dtype, np.floating):
+            return arr[~np.isnan(arr)]
     return extract_numeric_array(*args, ignore_bool=False, propagate_nan=False)
 
 
@@ -306,6 +328,21 @@ def numbervalue(text: Any, dec_sep: Any = ".", grp_sep: Any = ",") -> float:
         return VALUE_NAN
     parsed = parse_number_text(s, dec, grp)
     return float("nan") if parsed is None else parsed
+
+
+@propagate_errors
+def oct2bin(number: Any, places: Any = OMITTED) -> str | float:
+    return convert_base(number, 8, 2, places)
+
+
+@propagate_errors
+def oct2dec(number: Any) -> float:
+    return base_to_dec(number, 8)
+
+
+@propagate_errors
+def oct2hex(number: Any, places: Any = OMITTED) -> str | float:
+    return convert_base(number, 8, 16, places)
 
 
 @propagate_errors
@@ -450,6 +487,22 @@ def oddlprice(settlement: Any, maturity: Any, last_interest: Any, rate: Any, yld
 
 
 @propagate_errors
+def pduration(rate: Any, pv_val: Any, fv_val: Any) -> float:
+    # ScInterpreter::ScPDuration (interpr2.cxx): all three inputs must be > 0 (Err:502 otherwise).
+    r = float(rate)
+    p = float(pv_val)
+    f = float(fv_val)
+    if r <= 0.0 or p <= 0.0 or f <= 0.0:
+        return ILLEGAL_ARGUMENT_NAN
+    ratio = f / p
+    # With fv, pv > 0, ratio == 0.0 can only come from underflow; math.log(0.0) raises
+    # ValueError where C std::log (ScPDuration) returns -inf, which becomes #NUM!.
+    if ratio == 0.0:
+        return float("nan")
+    return finite_or_nan(math.log(ratio) / math.log1p(r))
+
+
+@propagate_errors
 def pearson(data1: Any, data2: Any) -> float:
     # inputs are pre-cleaned finite floats; corrcoef does not raise.
     cleaned = clean_paired_arrays(data1, data2)
@@ -545,6 +598,11 @@ def poisson(x: Any, mean: Any, cumulative: Any = True) -> float:
 
 
 @propagate_errors
+def ppmt(rate: Any, per: Any, nper: Any, pv_val: Any, fv_val: Any = 0, type_val: Any = 0) -> float:
+    return npf_period_payment("ppmt", rate, per, nper, pv_val, fv_val, type_val)
+
+
+@propagate_errors
 @calc_function
 def prob(data: Any, probs: Any, x_start: Any, x_end: Any = OMITTED) -> float:
     # ScProbability (interpr3.cxx) compares both dimensions and returns #N/A on
@@ -631,6 +689,46 @@ def rank(val: Any, r: Any, order: int | float = 0) -> float | str:
     return float(1 + np.count_nonzero(arr < target))
 
 
+@propagate_errors
+def rate(nper: Any, pmt_val: Any, pv_val: Any, fv_val: Any = 0, type_val: Any = 0, guess: Any = OMITTED) -> float:
+    # ScRate (interpr2.cxx): nper <= 0 is Err:502.
+    n = float(nper)
+    p = float(pmt_val)
+    pv_f = float(pv_val)
+    fv_f = float(fv_val)
+    default_guess = guess is OMITTED
+    g = 0.1 if default_guess else float(guess)
+    t = calc_bool_flag(type_val)
+    if t is None:
+        return float("nan")
+    if n <= 0.0:
+        return ILLEGAL_ARGUMENT_NAN
+
+    # Deliberate divergence from Calc: RateIteration (interpr2.cxx) accepts any root with
+    # fX > -1.0 after Newton converges, so Calc shows -100% for RATE(12;-3359.22;10000;0;1)
+    # (-0.9999999999999969) and RATE(24;-2311.95;10000;0;1) (-0.9999999999999954). When guess is
+    # omitted, a root within 1e-6 of -1 is rejected and the default-guess retries look for the
+    # true rate (0.4999990545 for 12, 0.299999725 for 24); with an explicit guess, or when no
+    # retry reaches it, the result is #NUM!. Non-convergence returns #NUM! rather than Err:523.
+    def _solve(start: float) -> float | None:
+        # numpy-financial divides by rate inside _g_div_gp, so guess == 0 gives NaN where
+        # RateIteration (interpr2.cxx) special-cases fX == 0.0; nudge 0 to 1e-10.
+        s = 1e-10 if start == 0.0 else start
+        res = npf_result("rate", n, p, pv_f, fv_f, t, s)
+        return res if not math.isnan(res) and res > -1.0 + 1e-6 else None
+
+    # ScRate (interpr2.cxx): when guess is omitted (bDefaultGuess), retry g*k and g/k for k=2..10.
+    guesses = [g]
+    if default_guess:
+        for step in range(2, 11):
+            guesses.extend((g * step, g / step))
+    for start in guesses:
+        ans = _solve(start)
+        if ans is not None:
+            return ans
+    return float("nan")
+
+
 def _translate_calc_replacement(rep: str) -> str:
     def _sub(m: re.Match[str]) -> str:
         s = m.group(0)
@@ -713,15 +811,10 @@ def rept(text: Any, n: Any) -> str | float:
 
 
 @propagate_errors
-def rsq(data_y: Any, data_x: Any) -> float:
-    # Pearson's r, squared. Same pairs and short-sample NaN as pearson.
-    return pearson(data_y, data_x) ** 2
-
-
-@propagate_errors
 def right(text: Any, n: Any = 1) -> str | float:
-    # ScInterpreter::ScRight (interpr1.cxx): negative count is Err:502, zero returns "".
-    count = whole_number(n)
+    # ScInterpreter::ScRight (interpr1.cxx): GetStringPositionArgument uses approxFloor;
+    # negative count is Err:502, zero returns "".
+    count = string_position(n)
     if count < 0:
         return ILLEGAL_ARGUMENT_NAN
     s = cell_text(text)
@@ -731,17 +824,41 @@ def right(text: Any, n: Any = 1) -> str | float:
 
 
 @propagate_errors
+def rri(nper: Any, pv_val: Any, fv_val: Any) -> float:
+    # ScInterpreter::ScRRI (interpr2.cxx): nper <= 0 or pv == 0 is Err:502.
+    n = float(nper)
+    p = float(pv_val)
+    f = float(fv_val)
+    if n <= 0.0 or p == 0.0:
+        return ILLEGAL_ARGUMENT_NAN
+    # math.pow raises ValueError where C pow (ScRRI) returns NaN for negative base with
+    # fractional exponent (** would return a complex number instead), and OverflowError
+    # where C pow returns inf, which ScRRI pushes as #NUM!.
+    try:
+        return finite_or_nan(math.pow(f / p, 1.0 / n) - 1.0)
+    except (ValueError, OverflowError):
+        return float("nan")
+
+
+@propagate_errors
+def rsq(data_y: Any, data_x: Any) -> float:
+    # Pearson's r, squared. Same pairs and short-sample NaN as pearson.
+    return pearson(data_y, data_x) ** 2
+
+
+@propagate_errors
 def search(find_text: Any, within_text: Any, start_num: Any = 1) -> float:
-    # ScInterpreter::ScSearch (interpr1.cxx): case-insensitive wildcard search;
-    # start_num < 1 is Err:502, start_num > len(within) or miss is #VALUE!.
-    start = whole_number(start_num)
+    # ScInterpreter::ScSearch (interpr1.cxx): case-insensitive search; start_num < 1 is Err:502,
+    # empty pattern or start_num > len(within) or miss is #VALUE!. Calc picks wildcard, regex, or
+    # plain from the document setting (DetectSearchType); the venv has no document, so wildcard mode is assumed.
+    start = string_position(start_num)
     if start < 1:
         return ILLEGAL_ARGUMENT_NAN
     s = cell_text(within_text)
     pattern = cell_text(find_text)
     if not pattern or start > len(s):
         return VALUE_NAN
-    m = re.search(wildcard_to_regex(pattern), s[start - 1 :], flags=re.IGNORECASE)
+    m = wildcard_to_regex(pattern).search(s[start - 1 :])
     return VALUE_NAN if m is None else float(start + m.start())
 
 
@@ -800,6 +917,17 @@ def skew(*args: Any) -> float:
     acc = float(np.sum(((arr - mean) / s) ** 3))
     res = n * acc / ((n - 1) * (n - 2))
     return finite_or_nan(float(res))
+
+
+@propagate_errors
+def sln(cost: Any, salvage: Any, life: Any) -> float:
+    # ScInterpreter::ScSLN (interpr2.cxx): uses sc::div, so life == 0 is #DIV/0! (unlike ScSYD).
+    c = float(cost)
+    s = float(salvage)
+    l_val = float(life)
+    if l_val == 0.0:
+        return DIV0_NAN
+    return finite_or_nan((c - s) / l_val)
 
 
 @propagate_errors
@@ -1026,14 +1154,14 @@ def steyx(data_y: Any, data_x: Any) -> float:
 
 
 @propagate_errors
-def substitute(text: Any, old_text: Any, new_text: Any = "", instance: Any = OMITTED) -> str | float:
+def substitute(text: Any, old_text: Any, new_text: Any, instance: Any = OMITTED) -> str | float:
     # ScInterpreter::ScSubstitute (interpr1.cxx): empty old_text is a no-op; instance < 1 is Err:502.
     s = cell_text(text)
     old_s = cell_text(old_text)
     new_s = cell_text(new_text)
     occ: int | None = None
     if instance is not OMITTED:
-        occ = whole_number(instance)
+        occ = string_position(instance)
         if occ < 1:
             return ILLEGAL_ARGUMENT_NAN
     if not old_s:
@@ -1128,14 +1256,16 @@ def sumif(r: Any, crit: Any, sr: Any | None = None) -> float | str:
 def sumifs(sr: Any, *args: Any) -> float | str:
     # Criteria ranges must match the sum range in shape. A shorter range, or a
     # 2x3 next to a 3x2, must not truncate or line up after ravel; that is NaN
-    # here, same as an odd argument count. No pairs still sums nothing.
-    if len(args) % 2 != 0:
-        return float("nan")
+    # here, same as an odd argument count (ScSumIfs rejects odd arity before
+    # inspecting the sum range, so a text sum range with odd args still returns
+    # NaN). No pairs still sums nothing.
     if not args:
         return 0.0
+    pairs = criteria_pairs(args)
+    if pairs is None:
+        return float("nan")
     if isinstance(sr, str):
         return 0.0
-    pairs = [(args[i], args[i + 1]) for i in range(0, len(args), 2)]
     res = criteria_reduce(sr, pairs, sum)
     return float("nan") if res is None else res
 
@@ -1183,6 +1313,21 @@ def sumsq(*args: Any) -> float | str:
     return finite_or_nan(float(total))
 
 
+@propagate_errors
+def syd(cost: Any, salvage: Any, life: Any, per: Any) -> float:
+    # ScInterpreter::ScSYD (interpr2.cxx): uses o3tl::div_allow_zero, so a zero denominator
+    # gives +/-inf or NaN; either is #NUM! (IllegalFPOperation), not #DIV/0! like ScSLN.
+    # ScSYD does not range-check per (unlike Excel, which returns #NUM! for per > life).
+    c = float(cost)
+    s = float(salvage)
+    l_val = float(life)
+    p = float(per)
+    denom = l_val * (l_val + 1.0) / 2.0
+    if denom == 0.0:
+        return float("nan")
+    return finite_or_nan((c - s) * (l_val - p + 1.0) / denom)
+
+
 # Excel 2010 names: interpr4.cxx dispatches each _MS/_INC/_EQ opcode and its
 # legacy opcode to the same handler (ScNormInv, ScSNormInv, ScPercentrank, ScQuartile, ScRank).
 norm_inv = norminv
@@ -1192,68 +1337,70 @@ quartile_inc = quartile
 rank_eq = rank
 
 
-# Cap generated arrays to bound sandbox worker memory.
-_MAX_GEN_ARRAY_CELLS = 1_000_000
-
-
 @propagate_errors
 def randarray(rows: Any = 1, cols: Any = 1, lo: Any = 0.0, hi: Any = 1.0, whole: Any = False) -> list[list[float]] | float:
     # ScRandArray (interpr1.cxx): whole=True rounds bounds away from zero; lo > hi or rows/cols <= 0 is Err:502.
     r = whole_number(rows)
     c = whole_number(cols)
-    mn = float(lo)
-    mx = float(hi)
+    mn = 0.0 if lo is None else float(lo)
+    mx = 0.0 if hi is None else float(hi)
     is_int = as_nonzero(whole)
     if is_int:
         mn = math.copysign(math.ceil(abs(mn)), mn)
         mx = math.copysign(math.ceil(abs(mx)), mx)
     if r <= 0 or c <= 0 or not math.isfinite(mn) or not math.isfinite(mx) or mn > mx:
         return ILLEGAL_ARGUMENT_NAN
-    if r * c > _MAX_GEN_ARRAY_CELLS:
+    if r * c > MAX_GENERATED_CELLS:
         return VALUE_NAN
     rng = np.random.default_rng()
     if is_int:
-        return rng.integers(int(mn), int(mx) + 1, size=(r, c)).astype(float).tolist()
+        return np.minimum(np.floor(rng.uniform(mn, mx + 1, size=(r, c))), mx).tolist()
     return rng.uniform(mn, mx, size=(r, c)).tolist()
 
 
 @propagate_errors
 def sequence(rows: Any, cols: Any = 1, start: Any = 1.0, step: Any = 1.0) -> list[list[float]] | float:
-    # ScMatSequence (interpr5.cxx): rows/cols <= 0 is Err:502; uses start + i * step via NumPy instead of repeated addition.
+    # ScMatSequence (interpr5.cxx): rows/cols <= 0 is Err:502; cumsum matches Calc's repeated addition.
     r = whole_number(rows)
     c = whole_number(cols)
-    s = float(start)
-    st = float(step)
+    s = 0.0 if start is None else float(start)
+    st = 0.0 if step is None else float(step)
     if r <= 0 or c <= 0 or not math.isfinite(s) or not math.isfinite(st):
         return ILLEGAL_ARGUMENT_NAN
-    if r * c > _MAX_GEN_ARRAY_CELLS:
+    if r * c > MAX_GENERATED_CELLS:
         return VALUE_NAN
-    vals = s + np.arange(r * c, dtype=float) * st
+    vals = np.cumsum(np.r_[s, np.full(r * c - 1, st, dtype=float)])
     return vals.reshape(r, c).tolist()
 
 
 @propagate_errors
 def roundsig(value: Any, digits: Any) -> float:
-    # ScInterpreter::ScRoundSignificant (interpr2.cxx): floors digits, rejects digits < 1 with Err:502.
-    sig = approx_floor(0.0 if digits is None else float(digits))
+    """Round to ``digits`` significant digits, matching LibreOffice ``ROUNDSIG``."""
+    # ScInterpreter::ScRoundSignificant (interpr2.cxx): converts both arguments (GetDouble)
+    # before checking approxFloor(digits) < 1 (Err:502), so text value raises #VALUE! first.
+    d = 0.0 if digits is None else float(digits)
     x = 0.0 if value is None else float(value)
+    if d == math.inf:
+        return 0.0 if x == 0.0 else float("nan")
+    # approx_floor raises OverflowError on +-inf; Calc's approxFloor(-inf) < 1 is Err:502.
+    sig = -1 if d == -math.inf else approx_floor(d)
     if sig < 1:
         return ILLEGAL_ARGUMENT_NAN
     if x == 0.0:
         return 0.0
-    return round_sig(x, sig)
-
-
-@propagate_errors
-def oct2bin(number: Any, places: Any = OMITTED) -> str | float:
-    return convert_base(number, 8, 2, places)
-
-
-@propagate_errors
-def oct2dec(number: Any) -> float:
-    return base_to_dec(number, 8)
-
-
-@propagate_errors
-def oct2hex(number: Any, places: Any = OMITTED) -> str | float:
-    return convert_base(number, 8, 16, places)
+    if not math.isfinite(x):
+        return float("nan")
+    # Port ScInterpreter::RoundSignificant (interpr2.cxx:1057-1074) and rtl_math_round.
+    temp = math.floor(math.log10(abs(x))) + 1 - sig
+    try:
+        if temp < 0:
+            scale = 10.0 ** (-temp)
+            f_in = x * scale
+            res = math.copysign(approx_floor(abs(f_in) + 0.5), f_in) / scale
+        else:
+            scale = 10.0**temp
+            f_in = x / scale
+            res = math.copysign(approx_floor(abs(f_in) + 0.5), f_in) * scale
+    except OverflowError:
+        return float("nan")
+    return finite_or_nan(res)

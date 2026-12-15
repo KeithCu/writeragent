@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import with_native_doc
+from plugin.tests.testing_utils import skip_if_py_worker_unavailable, with_native_doc
 
 
 def _run_conversion(doc, _ctx, **kwargs):
@@ -27,6 +27,9 @@ def test_convert_spreadsheet_to_python_basic(ctx, doc):
     sheet.getCellByPosition(0, 1).setValue(20)  # A2
     sheet.getCellByPosition(1, 0).setFormula("=ABS(A1)+ABS(A2)")  # B1
     sheet.getCellByPosition(1, 1).setFormula("=AVERAGE(A1:A2)")  # B2
+    sheet.getCellByPosition(1, 2).setFormula("=EDATE(43831;2)")  # B3 (GRAM_API arrives as ...ANALYSIS.GETEDATE)
+    sheet.getCellByPosition(1, 3).setFormula('=BIN2DEC("1010")')  # B4
+    sheet.getCellByPosition(1, 4).setFormula("=DEC2BIN(10;8)")  # B5
 
     res = _run_conversion(
         doc,
@@ -37,7 +40,7 @@ def test_convert_spreadsheet_to_python_basic(ctx, doc):
         verify=False,
     )
     report = res.get("report", {})
-    assert len(report.get("converted", [])) >= 2, f"Expected conversion, got report: {report}"
+    assert len(report.get("converted", [])) >= 5, f"Expected conversion, got report: {report}"
 
     # Verify sheet PythonImport was created
     sheets = doc.getSheets()
@@ -48,6 +51,14 @@ def test_convert_spreadsheet_to_python_basic(ctx, doc):
     from plugin.calc.python.cell_discovery import is_py_formula_text
     assert is_py_formula_text(target_sheet.getCellByPosition(1, 0).getFormula())
     assert is_py_formula_text(target_sheet.getCellByPosition(1, 1).getFormula())
+    assert is_py_formula_text(target_sheet.getCellByPosition(1, 2).getFormula())
+    assert is_py_formula_text(target_sheet.getCellByPosition(1, 3).getFormula())
+    assert is_py_formula_text(target_sheet.getCellByPosition(1, 4).getFormula())
+    if target_sheet.getCellByPosition(1, 2).getValue() != 43891.0:
+        skip_if_py_worker_unavailable(doc, sheet)
+        assert target_sheet.getCellByPosition(1, 2).getValue() == 43891.0
+    assert target_sheet.getCellByPosition(1, 3).getValue() == 10.0
+    assert target_sheet.getCellByPosition(1, 4).getString() == "00001010"
 
 
 @native_test
@@ -76,15 +87,42 @@ def test_convert_vectorized_columns_verify(ctx, doc):
         verify=True,
     )
     if res["failed_verifications"]:
-        probe = sheet.getCellByPosition(9, 0)
-        probe.setFormula('=PY("import numpy; result = 1")')
-        doc.calculateAll()
-        if probe.getValue() != 1.0:
-            import unittest
-
-            raise unittest.SkipTest("numpy unavailable in headless =PY() worker")
+        skip_if_py_worker_unavailable(doc, sheet)
         assert res["failed_verifications"] == [], f"Verification mismatches: {res['failed_verifications']}"
 
     target_sheet = doc.getSheets().getByName("PythonImport")
     c1_formula = target_sheet.getCellByPosition(2, 0).getFormula()
     assert "A1:A3" in c1_formula, f"Expected vectorized A1:A3 in C1, got {c1_formula}"
+
+
+@native_test
+@with_native_doc("calc")
+def test_convert_api_grammar_financial_names(ctx, doc):
+    sheet = doc.getCurrentController().getActiveSheet()
+    # GRAM_API spells PDURATION as DURATION, RRI as ZGZ, and EFFECT as EFFECTIVE (core_resource.hrc).
+    sheet.getCellByPosition(0, 0).setFormula("=DURATION(0.025;2000;2200)")
+    sheet.getCellByPosition(0, 1).setFormula("=ZGZ(8;10000;11000)")
+    sheet.getCellByPosition(0, 2).setFormula("=EFFECTIVE(0.1;4)")
+
+    res = _run_conversion(
+        doc,
+        ctx,
+        scope="sheet",
+        output_mode="new_sheet",
+        vectorize=False,
+        verify=False,
+    )
+    report = res.get("report", {})
+    assert len(report.get("converted", [])) == 3, f"Expected 3 conversions, got report: {report}"
+
+    target_sheet = doc.getSheets().getByName("PythonImport")
+    f0 = target_sheet.getCellByPosition(0, 0).getFormula()
+    f1 = target_sheet.getCellByPosition(0, 1).getFormula()
+    f2 = target_sheet.getCellByPosition(0, 2).getFormula()
+    assert "calc.pduration(" in f0, f"Expected calc.pduration in A1, got {f0}"
+    assert "calc.rri(" in f1, f"Expected calc.rri in A2, got {f1}"
+    assert "calc.effect(" in f2, f"Expected calc.effect in A3, got {f2}"
+    skip_if_py_worker_unavailable(doc, target_sheet)
+    assert abs(target_sheet.getCellByPosition(0, 0).getValue() - 3.859866162622648) < 1e-9
+    assert abs(target_sheet.getCellByPosition(0, 1).getValue() - 0.011985024140399592) < 1e-9
+    assert abs(target_sheet.getCellByPosition(0, 2).getValue() - 0.103812890625) < 1e-9

@@ -198,15 +198,45 @@ _ROW_COL_EMITTERS = {
 }
 
 
+# getFormulaArray goes through lcl_GetInputString, which uses mapAPItoGrammar(bEnglish, false)
+# (sc/source/ui/unoobj/cellsuno.cxx) and spells Analysis add-ins by programmatic name, so
+# =EDATE(...) arrives as COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GETEDATE(...). The exact upper-cased
+# raw key is tried first, so an add-in whose stripped name is a different GRAM_API built-in
+# (DURATION; see the GETDURATION row) keeps its own emitter; the prefix is stripped otherwise.
+_ANALYSIS_ADDIN_PREFIX = "COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GET"
+
+# Calc registers these Analysis add-in variants as DOUBLE (scaddins/source/analysis/analysishelper.cxx
+# pFuncDatas): they differ from the built-in helpers (e.g. LCM of an all-text range is 0, ISEVEN_ADD
+# returns 1/0), so they stay native Calc instead of being stripped onto the built-in emitters.
+_NATIVE_DOUBLE_ADDINS = frozenset(
+    f"{_ANALYSIS_ADDIN_PREFIX}{name}"
+    for name in (
+        "ISEVEN",
+        "ISODD",
+        "GCD",
+        "LCM",
+        "WEEKNUM",
+        "NETWORKDAYS",
+        "EFFECT",
+        "NOMINAL",
+        "CUMIPMT",
+        "CUMPRINC",
+    )
+)
+
+
 def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
-    name = str(node.tvalue).upper().replace("_XLFN.", "")
+    raw_name = str(node.tvalue).upper().replace("_XLFN.", "")
+    if raw_name in _NATIVE_DOUBLE_ADDINS:
+        raise TranslationError("UNSUPPORTED_FUNCTION", f"add-in variant {raw_name} differs from built-in helper")
+    name = raw_name if raw_name in FUNCTION_EMITTERS else raw_name.removeprefix(_ANALYSIS_ADDIN_PREFIX)
     spec = _ROW_COL_EMITTERS.get(name)
     if spec is not None:
         return spec[0](spec[1], node, state)
-    args = [_emit_expr(arg, state) for arg in (node.args or [])]
     emitted = FUNCTION_EMITTERS.get(name)
     if emitted is None:
         raise TranslationError("UNSUPPORTED_FUNCTION", f"unsupported function {name}")
+    args = [_emit_expr(arg, state) for arg in (node.args or [])]
     return emitted(args)
 
 
@@ -261,6 +291,19 @@ def _calc(name: str, min_args: int = 1, max_args: int | None = None) -> Callable
     return _arity(name, min_args, max_args, lambda args: f"calc.{name}({', '.join(args)})")
 
 
+def _numbers_agg(name: str, call: str, extra: str = "") -> Callable[[list[str]], str]:
+    # Calc skips text cells and blanks and counts booleans (AVERAGE: IterateParameters, interpr6.cxx;
+    # MEDIAN: GetNumberSequenceArray, interpr3.cxx; STDEV/VAR: GetStVarParams, interpr1.cxx).
+    # Literal string args are #VALUE! in Calc, so they stay native; empty or one-number input: see
+    # calc.numbers docstring.
+    def build(args: list[str]) -> str:
+        if any(arg.startswith(('"', "'")) for arg in args):
+            raise TranslationError("UNSUPPORTED_FUNCTION", f"{name} string-literal argument stays native")
+        return f"{call}(calc.numbers({', '.join(args)}){extra})"
+
+    return _arity(name, 1, None, build)
+
+
 # Calc function name -> emitter. Each emitter takes the arguments already spelled as Python
 # (data, data[i], literals) and returns one expression; a wrong argument count raises
 # TranslationError("UNSUPPORTED_ARITY"). Every calc.NAME( an emitter writes must be in
@@ -281,8 +324,9 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "DB": _calc("db", 4, 5),
     "DDB": _calc("ddb", 4, 5),
     "DISC": _calc("disc", 4, 5),
-    # SUM: not translated — keep native =SUM(); inline np.sum(data) is lexer-safe but blank/text semantics differ from Calc.
-    "AVERAGE": _arity("AVERAGE", 1, None, lambda a: f"np.mean(calc.numbers({', '.join(a)}))"),
+    # SUM stays native Calc: converting it gains nothing, and np.sum(calc.numbers(...)) would still
+    # differ on literal text arguments and error cells (calc-helper-candidates §4).
+    "AVERAGE": _numbers_agg("AVERAGE", "np.mean"),
     "PRODUCT": _arity("PRODUCT", 1, None, lambda a: f"np.prod({a[0]})" if len(a) == 1 else f"np.prod([np.prod(x) for x in [{', '.join(a)}]])"),
     "MAX": _arity("MAX", 1, None, lambda a: f"np.nanmax({a[0]})" if len(a) == 1 else f"np.nanmax([np.nanmax(x) for x in [{', '.join(a)}]])"),
     "MIN": _arity("MIN", 1, None, lambda a: f"np.nanmin({a[0]})" if len(a) == 1 else f"np.nanmin([np.nanmin(x) for x in [{', '.join(a)}]])"),
@@ -327,7 +371,7 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "UPPER": _exact("UPPER", 1, "calc.py_str({0}).upper()"),
     "PROPER": _exact("PROPER", 1, "calc.py_str({0}).title()"),
     "TRIM": _calc("trim", 1, 1),
-    "SUBSTITUTE": _calc("substitute", 2, 4),
+    "SUBSTITUTE": _calc("substitute", 3, 4),
     "REPLACE": _arity("REPLACE", 4, 4, lambda a: f"(calc.py_str({a[0]})[:max(0, np.int64({a[1]})-1)] + calc.py_str({a[3]}) + calc.py_str({a[0]})[max(0, np.int64({a[1]})-1) + np.int64({a[2]}):])"),
     "FIND": _calc("find", 2, 3),
     "SEARCH": _calc("search", 2, 3),
@@ -340,10 +384,10 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "MONTH": _exact("MONTH", 1, "np.float64(dt.date.fromordinal(np.int64({0}) + 693594).month)"),
     "DAY": _exact("DAY", 1, "np.float64(dt.date.fromordinal(np.int64({0}) + 693594).day)"),
     # Statistical
-    "STDEV": _arity("STDEV", 1, None, lambda a: f"np.std(calc.numbers({', '.join(a)}), ddof=1)"),
-    "STDEVP": _arity("STDEVP", 1, None, lambda a: f"np.std(calc.numbers({', '.join(a)}), ddof=0)"),
-    "VAR": _arity("VAR", 1, None, lambda a: f"np.var(calc.numbers({', '.join(a)}), ddof=1)"),
-    "VARP": _arity("VARP", 1, None, lambda a: f"np.var(calc.numbers({', '.join(a)}), ddof=0)"),
+    "STDEV": _numbers_agg("STDEV", "np.std", ", ddof=1"),
+    "STDEVP": _numbers_agg("STDEVP", "np.std", ", ddof=0"),
+    "VAR": _numbers_agg("VAR", "np.var", ", ddof=1"),
+    "VARP": _numbers_agg("VARP", "np.var", ", ddof=0"),
     "TRANSPOSE": _exact("TRANSPOSE", 1, "np.asarray({0}).T.tolist()"),
     # Lookup & Reference
     "VLOOKUP": _calc("vlookup", 3, 4),
@@ -420,7 +464,7 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "ISNA": _calc("isna", 1, 1),
     "ISERROR": _calc("iserror", 1, 1),
     "LOOKUP": _calc("lookup", 2, 3),
-    "MEDIAN": _arity("MEDIAN", 1, None, lambda a: f"np.median(calc.numbers({', '.join(a)}))"),
+    "MEDIAN": _numbers_agg("MEDIAN", "np.median"),
     "COUNTBLANK": _exact("COUNTBLANK", 1, "sum(1 for x in np.asarray({0}).ravel() if x is None or x == '')"),
     "ROUNDUP": _arity("ROUNDUP", 1, 2, _round_like("ceil", "")),
     "ROUNDDOWN": _arity("ROUNDDOWN", 1, 2, _round_like("floor", "")),
@@ -443,6 +487,7 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "LARGE": _calc("large", 2, 2),
     "SMALL": _calc("small", 2, 2),
     "CORREL": _exact("CORREL", 2, "np.corrcoef(np.asarray({0}).ravel(), np.asarray({1}).ravel())[0, 1]"),
+    # COVAR is population covariance (ocCovar -> ScCovarianceP, interpr3.cxx).
     "COVAR": _exact("COVAR", 2, "np.cov(np.asarray({0}).ravel(), np.asarray({1}).ravel(), bias=True)[0, 1]"),
     "MODE": _calc("mode", 1),
     "AVERAGEA": _calc("averagea", 1),
@@ -456,10 +501,16 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "WEEKNUM": _calc("weeknum", 1, 2),
     "WORKDAY": _calc("workday", 2, 3),
     # Financial
+    # Full prefixed key: an override is needed when a stripped add-in name is a GRAM_API built-in
+    # with a different meaning. API DURATION is SC_OPCODE_PDURATION (core_resource.hrc:1653); the
+    # other known case is CONVERT (API CONVERT is SC_OPCODE_CONVERT_OOO, core_resource.hrc:1873,
+    # old OOO currency conversion, so a future calc.convert emitter needs the same prefixed key).
+    "COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GETDURATION": _calc("duration", 5, 6),
     "DOLLARDE": _calc("dollarde", 2, 2),
     "DOLLARFR": _calc("dollarfr", 2, 2),
-    "DURATION": _calc("duration", 5, 6),
-    "EFFECT": _calc("effect", 2, 2),
+    "DURATION": _calc("pduration", 3, 3),
+    # GRAM_API spells the built-in EFFECT as EFFECTIVE (core_resource.hrc:1670).
+    "EFFECTIVE": _calc("effect", 2, 2),
     "FVSCHEDULE": _calc("fvschedule", 2, 2),
     "INTRATE": _calc("intrate", 4, 5),
     "IPMT": _calc("ipmt", 4, 6),
@@ -471,14 +522,20 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "ODDFPRICE": _calc("oddfprice", 8, 9),
     "ODDFYIELD": _calc("oddfyield", 8, 9),
     "ODDLPRICE": _calc("oddlprice", 7, 8),
-    # Dynamic array helpers (LO 24.8 / 25.8+)
+    "PPMT": _calc("ppmt", 4, 6),
+    "RATE": _calc("rate", 3, 6),
+    "SLN": _calc("sln", 3, 3),
+    "SYD": _calc("syd", 4, 4),
+    # GRAM_API spells RRI as ZGZ (core_resource.hrc:1662 RID_STRLIST_FUNCTION_NAMES_ENGLISH_API).
+    "ZGZ": _calc("rri", 3, 3),
+    # Dynamic array helpers (LO 24.8 / 25.8+); TRIMRANGE is Excel-only (_xlfn.TRIMRANGE)
     "FILTER": _calc("filter", 2, 3),
     "SORT": _calc("sort", 1, 3),
     "UNIQUE": _calc("unique", 1, 3),
     "SORTBY": _calc("sortby", 2),
     "VSTACK": _calc("vstack", 1),
     "HSTACK": _calc("hstack", 1),
-    "TAKE": _calc("take", 2, 3),
+    "TAKE": _calc("take", 1, 3),
     "DROP": _calc("drop", 2, 3),
     "CHOOSECOLS": _calc("choosecols", 2),
     "CHOOSEROWS": _calc("chooserows", 2),

@@ -22,10 +22,12 @@ from .calc_functions_util import (
     DIV0_NAN,
     ILLEGAL_ARGUMENT_NAN,
     ILLEGAL_PARAMETER_NAN,
+    MAX_GENERATED_CELLS,
     OMITTED,
+    VALUE_NAN,
     approx_floor,
     argument_error,
-    as_2d_object,
+    as_2d,
     as_nonzero,
     base_to_dec,
     collect_a_values,
@@ -39,13 +41,14 @@ from .calc_functions_util import (
     first_error,
     from_complex,
     is_calc_error,
+    is_range_blank,
     match_criteria,
     multi_criteria_mask,
     propagate_errors,
     py_str,
     round_half_up,
-    scalar_args_error,
     scipy_stats,
+    shaped_grid,
     variance,
     whole_number,
     yearfrac,
@@ -541,7 +544,8 @@ def averageif(r: Any, crit: Any, ar: Any | None = None) -> float | str:
 
 def averageifs(ar: Any, *args: Any) -> float | str:
     # Criteria ranges must match the average range in shape, not just in cell
-    # count. A 2x3 range and a 3x2 range both ravel to 6 and must not be averaged. Calc returns #VALUE!. No pairs must not average the whole range.
+    # count. A 2x3 range and a 3x2 range both ravel to 6 and must not be averaged.
+    # No pairs must not average the whole range. None from criteria_pairs is #VALUE!; see its docstring.
     pairs = criteria_pairs(args)
     if pairs is None:
         return "#VALUE!"
@@ -646,6 +650,21 @@ def betainv(*args: Any) -> float:
     if p < 0.0 or p > 1.0 or alpha <= 0.0 or beta <= 0.0 or A >= B:
         return float("nan")
     return float(stats.beta.ppf(p, alpha, beta) * (B - A) + A)
+
+
+@propagate_errors
+def bin2dec(number: Any) -> float:
+    return base_to_dec(number, 2)
+
+
+@propagate_errors
+def bin2hex(number: Any, places: Any = OMITTED) -> str | float:
+    return convert_base(number, 2, 16, places)
+
+
+@propagate_errors
+def bin2oct(number: Any, places: Any = OMITTED) -> str | float:
+    return convert_base(number, 2, 8, places)
 
 
 @propagate_errors
@@ -896,8 +915,8 @@ def countif(r: Any, crit: Any) -> float | str:
 
 def countifs(*args: Any) -> float | str:
     # Every criteria range must be the same shape. A 2x3 and a 3x2 both have
-    # 6 cells; comparing raveled lengths counted them. Calc returns #VALUE!.
-    # No pairs must not sum an empty mask and return 0.
+    # 6 cells; comparing raveled lengths counted them.
+    # No pairs must not sum an empty mask and return 0. None from criteria_pairs is #VALUE!; see its docstring.
     pairs = criteria_pairs(args)
     if pairs is None:
         return "#VALUE!"
@@ -1053,17 +1072,25 @@ confidence_norm = confidence
 
 
 def _choose_axis(array: Any, indices: tuple[Any, ...], axis: int) -> list[list[Any]] | float | str:
-    # ScChooseColsOrRows (interpr1.cxx): 1-based or negative indices (scalar or array); 0 or out-of-bounds is Err:504.
+    # ScChooseColsOrRows (interpr1.cxx): reads indices first to last; 1-based or negative indices (scalar or array);
+    # error index propagates, text/0/out-of-bounds is Err:504.
     if not indices:
         return ILLEGAL_PARAMETER_NAN
-    err = scalar_args_error(*indices)
-    if err is not None:
-        return err
-    grid = as_2d_object(array)
+    grid = shaped_grid(array)
+    if not isinstance(grid, np.ndarray):
+        return grid
     size = grid.shape[axis]
     picked: list[int] = []
     for raw in indices:
-        for cell in as_2d_object(raw).ravel():
+        err = argument_error(raw)
+        if err is not None:
+            return err
+        flat = as_2d(raw).ravel(order="F")
+        if (len(picked) + flat.size) * grid.shape[1 - axis] > MAX_GENERATED_CELLS:
+            return VALUE_NAN
+        for cell in flat:
+            if isinstance(cell, str) or is_range_blank(cell):
+                return ILLEGAL_PARAMETER_NAN
             n = whole_number(cell)
             if n == 0 or abs(n) > size:
                 return ILLEGAL_PARAMETER_NAN
@@ -1077,18 +1104,3 @@ def choosecols(array: Any, *col_nums: Any) -> list[list[Any]] | float | str:
 
 def chooserows(array: Any, *row_nums: Any) -> list[list[Any]] | float | str:
     return _choose_axis(array, row_nums, axis=0)
-
-
-@propagate_errors
-def bin2dec(number: Any) -> float:
-    return base_to_dec(number, 2)
-
-
-@propagate_errors
-def bin2hex(number: Any, places: Any = OMITTED) -> str | float:
-    return convert_base(number, 2, 16, places)
-
-
-@propagate_errors
-def bin2oct(number: Any, places: Any = OMITTED) -> str | float:
-    return convert_base(number, 2, 8, places)
