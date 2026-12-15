@@ -20,11 +20,13 @@ How a helper reports a sheet error. Each function uses one of these, and its tes
    or #N/A (e.g. days360 and euroconvert text flags); the comment at that return says which.
    NA_NAN shows #N/A (na, xmatch miss, textsplit padding, textafter/textbefore miss or empty text, prob size
    mismatch), NESTED_ARRAY_NAN shows Err:533 (filter with no match and no if_empty),
-   VALUE_NAN shows #VALUE! (textafter/textbefore bad flag or instance, encodeurl and numbervalue empty text),
+   VALUE_NAN shows #VALUE! (textafter/textbefore bad flag or instance, encodeurl and numbervalue empty text,
+   find/search miss, empty pattern, or start outside the text (FIND) / past the text (SEARCH)),
    DIV0_NAN shows #DIV/0! (gammadist density at 0 with alpha < 1, averageif/averageifs no match), ILLEGAL_PARAMETER_NAN
    shows Err:504 (xmatch bad mode), and ILLEGAL_ARGUMENT_NAN shows Err:502 (the domain checks
    of negbinomdist, hypgeomdist, combina, fact, the bit functions, decimal radix, db, ddb,
-   cumipmt/cumprinc, ttest, tdist, tinv, fdist, finv, percentrank significance, trimmean percent).
+   cumipmt/cumprinc, ttest, tdist, tinv, fdist, finv, percentrank significance, trimmean percent,
+   left, mid, quotient, right, search, substitute, gcd, lcm, and value).
 3. Return an error token string ("#VALUE!", "#N/A", "#NUM!", "#DIV/0!", "Err:502", "Err:504",
    or a propagated Err:<n> token). The add-in shows that error. Used where the cell must show
    a token other than #NUM! and the helper catches its own parse errors (lookup, text, array
@@ -167,9 +169,13 @@ def py_str(val: Any) -> str:
 def cell_text(val: Any) -> str:
     """Text of a cell read as a string argument: a whole-number float is "111", not "111.0".
 
-    Anything else is py_str. NaN and infinity are not integers, so they keep their str() text.
+    NaN and infinity are not integers, so they keep their str() text. A multi-cell range or array
+    raises TypeError (mapped to #VALUE! by the =PY() worker) because a visible error beats a
+    silently wrong count or slice on "CalcRange(...)".
     """
     val = cell_value(val)
+    if isinstance(val, (CalcRange, np.ndarray, list)):
+        raise TypeError("expected a scalar text value, not a multi-cell range or array")
     if isinstance(val, float) and val.is_integer():
         return str(int(val))
     return py_str(val)
@@ -180,6 +186,46 @@ def whole_number(val: Any) -> int:
     val = cell_value(val)
     number = 0.0 if val is None else float(val)
     return approx_floor(number) if number >= 0 else -approx_floor(-number)
+
+
+_SAL_MAX_INT32: int = 2**31 - 1
+
+
+def string_position(val: Any) -> int:
+    """String position/count (CheckStringPositionArgument, GetStringPositionArgument in interpre.hxx): approxFloor, blank is 0, negative, non-finite, or floored > SAL_MAX_INT32 is -1."""
+    number = 0.0 if val is None else float(val)
+    if not math.isfinite(number):
+        return -1
+    floored = approx_floor(number)
+    return -1 if floored < 0 or floored > _SAL_MAX_INT32 else floored
+
+
+def map_scalar_args(fn: Callable[..., float], *args: Any) -> float | np.ndarray:
+    """Apply a scalar ``fn`` (returning ``float``) elementwise when any arg is a multi-cell range or array.
+
+    ``map_over_range`` does not fit here: it iterates a primary vector and returns lists with
+    ``"#VALUE!"`` strings, whereas this helper does elementwise 2-D broadcasting and keeps the
+    output as a float ndarray carrying coded NaNs. Callers are ``@propagate_errors``, which
+    already returns a range's first coded error before ``fn`` runs, so any NaN element reaching
+    here is a blank (mapped to ``None``). Per-element ``ValueError`` / ``TypeError`` becomes
+    ``VALUE_NAN`` (``#VALUE!``).
+    """
+    arrays = [np.asarray(a, dtype=object) for a in args]
+    if all(a.ndim == 0 for a in arrays):
+        return fn(*args)
+    broadcasted = np.broadcast_arrays(*arrays)
+    shape = broadcasted[0].shape
+    out = np.empty(shape, dtype=float)
+    for idx in np.ndindex(shape):
+        elems = [
+            None if isinstance(v, (float, np.floating)) and math.isnan(v) else v
+            for v in (a[idx] for a in broadcasted)
+        ]
+        try:
+            out[idx] = fn(*elems)
+        except (ValueError, TypeError):
+            out[idx] = VALUE_NAN
+    return out
 
 
 def propagate_errors(fn: Callable[..., Any]) -> Callable[..., Any]:
@@ -218,6 +264,102 @@ def serial_to_date(serial: Any) -> dt.date | None:
 def date_to_serial(d: dt.date) -> float:
     """Convert a datetime.date object to Excel serial date number (-693594 offset)."""
     return float(d.toordinal() - _SERIAL_OFFSET)
+
+
+def parse_date_serial(text: str) -> float | None:
+    """Parse common date strings to a Calc date serial, or None when unrecognized."""
+    s = text.strip().strip('"')
+    for date_fmt in ("%Y-%m-%d", "%m/%d/%Y", "%d/%m/%Y", "%Y/%m/%d", "%d-%b-%Y"):
+        try:
+            return date_to_serial(dt.datetime.strptime(s, date_fmt))
+        except ValueError:
+            continue
+    return None
+
+
+def parse_time_serial(text: str) -> float | None:
+    """Parse common time strings to a Calc fractional-day serial, or None when unrecognized."""
+    s = text.strip().strip('"')
+    for time_fmt in ("%H:%M:%S", "%H:%M", "%I:%M:%S %p", "%I:%M %p"):
+        try:
+            parsed = dt.datetime.strptime(s, time_fmt).time()
+            return float((parsed.hour * 3600 + parsed.minute * 60 + parsed.second) / 86400.0)
+        except ValueError:
+            continue
+    return None
+
+
+# Whole-string decimal that rtl_math_stringToDouble accepts. Python float()
+# also accepts "inf", "nan", and "1_000", which ScNumberValue rejects.
+_NUMBER_TEXT = re.compile(r"^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$")
+
+
+def parse_number_text(
+    s: str,
+    dec: str = ".",
+    grp: str = ",",
+    *,
+    for_value: bool = False,
+) -> float | None:
+    """Parse a number string per ScNumberValue (interpr1.cxx), or None if invalid.
+
+    When ``for_value`` is True (VALUE's en-US scan), three rules differ from NUMBERVALUE:
+    - grouped digits must be in threes;
+    - inner spaces are kept (not stripped as separators);
+    - a space is allowed before ``%``.
+    """
+    # ScNumberValue order: group separators removed first, then whitespace, then trailing '%'.
+    # When the group separator equals the decimal separator, do not strip it.
+    # numbervalue("1,5", ",") is 1.5, not 15.
+    if grp != dec:
+        # A decimal mark inside the group separator is IllegalArgument.
+        if dec in grp:
+            return None
+        # Group marks are removed from the integer part only. Stripping
+        # them from the fraction would turn "1.2,3" into 1.23.
+        split_at = s.find(dec)
+        head, tail = (s, "") if split_at < 0 else (s[:split_at], s[split_at:])
+        if for_value and grp and grp in head:
+            if not re.fullmatch(rf"[+-]?\d{{1,3}}(?:{re.escape(grp)}\d{{3}})+(?:\s*%)*", head):
+                return None
+        for ch in grp:
+            head = head.replace(ch, "")
+        s = head + tail
+    if dec != ".":
+        s = s.replace(dec, ".", 1)
+    if not for_value:
+        # Spaces, tabs, and line breaks are removed, then each trailing '%'
+        # divides by 100. float("5%") and float("1 000") must not be NaN.
+        s = "".join(ch for ch in s if ch not in " \t\r\n")
+    percent = 0
+    while s.endswith("%"):
+        s = s[:-1].rstrip() if for_value else s[:-1]
+        percent += 1
+    if _NUMBER_TEXT.fullmatch(s) is None:
+        return None
+    return finite_or_nan(float(s) * (10.0 ** (-2 * percent)))
+
+
+def collect_nonneg_ints(*args: Any) -> list[int] | None:
+    """Floored non-negative ints for GCD/LCM (ScGCD/ScLCM, interpr5.cxx), or None if any is negative.
+
+    Scalar blanks count as 0.0 (GetDouble of an empty single-cell ref); blanks and text inside a
+    multi-cell range are skipped. Non-numeric scalar text raises ValueError (Calc GetDouble -> #VALUE!).
+    """
+    nums: list[float] = []
+    for arg in args:
+        arr = np.asarray(arg, dtype=object)
+        if arr.ndim == 0:
+            nums.append(0.0 if arg is None else float(arg))
+        else:
+            nums.extend(extract_numeric_array(arg, ignore_bool=False, propagate_nan=False).tolist())
+    out: list[int] = []
+    for x in nums:
+        floored = approx_floor(x)
+        if floored < 0:
+            return None
+        out.append(floored)
+    return out
 
 
 def days360_dates(sd: dt.date, ed: dt.date, european: bool = False) -> float:
@@ -759,8 +901,12 @@ def npf_annuity(kind: str, a: Any, b: Any, c: Any, d: Any, type_val: Any) -> flo
     return npf_result(kind, a_f, b_f, c_f, d_f, t)
 
 
-def wildcard_fullmatch(pattern: str, text: str) -> bool:
-    """Excel-style *, ? and ~ wildcard match against the whole text (case-insensitive)."""
+def wildcard_to_regex(pattern: str) -> re.Pattern[str]:
+    """Compile an Excel/Calc wildcard pattern (*, ?, ~ escape) with IGNORECASE | DOTALL.
+
+    DOTALL matches WildcardSrchFrwrd (i18npool/source/search/textsearch.cxx), which gives newline
+    no special treatment.
+    """
     # pattern is re.escape'd; re.error cannot occur
     out: list[str] = []
     i = 0
@@ -779,8 +925,12 @@ def wildcard_fullmatch(pattern: str, text: str) -> bool:
         else:
             out.append(re.escape(c))
             i += 1
-    regex_pat = "".join(out)
-    return re.fullmatch(regex_pat, text, flags=re.IGNORECASE) is not None
+    return re.compile("".join(out), flags=re.IGNORECASE | re.DOTALL)
+
+
+def wildcard_fullmatch(pattern: str, text: str) -> bool:
+    """Excel-style *, ? and ~ wildcard match against the whole text (case-insensitive)."""
+    return wildcard_to_regex(pattern).fullmatch(text) is not None
 
 
 _NUMERIC_TYPES = (int, float, np.integer, np.floating, np.bool_)  # bool is an int

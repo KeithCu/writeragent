@@ -24,11 +24,13 @@ from plugin.contrib.smolagents.local_python_executor import InterpreterError
 from plugin.scripting.calc_range import CalcRange
 
 from .calc_functions_util import (
+    ILLEGAL_ARGUMENT_NAN,
     as_nonzero,
     cell_text,
     cell_value,
     clean_paired_arrays,
     collect_a_values,
+    collect_nonneg_ints,
     extract_numeric_array,
     finite_or_nan,
     first_error,
@@ -39,11 +41,11 @@ from .calc_functions_util import (
     nan_error_code,
     npf_result,
     propagate_errors,
-    py_str,
     regression_inputs,
     regression_result,
     serial_to_date,
     sorted_match,
+    string_position,
     whole_number,
     yearfrac,
 )
@@ -101,6 +103,7 @@ __all__ = [
     "jis",
     "kurt",
     "large",
+    "lcm",
     "left",
     "linest",
     "logest",
@@ -502,7 +505,9 @@ def isnontext(val: Any) -> bool:
 
 
 def isnumber(val: Any) -> bool:
-    return is_number(cell_value(val))
+    # ScIsValue (interpr1.cxx): errors (including coded/plain NaN from SEARCH/FIND) are not numbers.
+    v = cell_value(val)
+    return is_number(v) and not is_calc_error(v)
 
 
 def isodd(val: Any) -> bool:
@@ -595,6 +600,23 @@ def large(r: Any, k: Any) -> float:
     return float(np.partition(arr, -ki)[-ki])
 
 
+@propagate_errors
+def lcm(*args: Any) -> float:
+    # ScInterpreter::ScLCM (interpr5.cxx): floors each input, rejects negatives with Err:502,
+    # returns 0 if any input (including a scalar blank) is 0, and returns 1 when no values are
+    # collected (math.lcm() == 1).
+    # Known gap: Calc computes fx * fy / gcd in doubles, so LCM(1e200;1e200) is #NUM! in Calc
+    # and 1e200 here.
+    vals = collect_nonneg_ints(*args)
+    if vals is None:
+        return ILLEGAL_ARGUMENT_NAN
+    try:
+        return float(math.lcm(*vals))
+    except OverflowError:
+        # An exact LCM beyond the double range becomes inf in Calc; plain NaN shows #NUM!.
+        return float("nan")
+
+
 def _regression_line(args: tuple[Any, ...], kwargs: dict[str, Any], *, log: bool) -> list[float]:
     """Shared fit for LINEST and LOGEST: coefficients in ``[mk, …, m1, b]`` order.
 
@@ -630,14 +652,22 @@ def logest(*args: Any, **kwargs: Any) -> Any:
 
 
 @propagate_errors
-def left(text: Any, n: Any = 1) -> str:
-    return py_str(text)[: whole_number(n)]
+def left(text: Any, n: Any = 1) -> str | float:
+    # ScInterpreter::ScLeft (interpr1.cxx): GetStringPositionArgument; negative count is Err:502.
+    count = string_position(n)
+    if count < 0:
+        return ILLEGAL_ARGUMENT_NAN
+    return cell_text(text)[:count]
 
 
 @propagate_errors
-def mid(text: Any, start: Any, n: Any) -> str:
-    s = max(0, whole_number(start) - 1)
-    return py_str(text)[s : s + whole_number(n)]
+def mid(text: Any, start: Any, n: Any) -> str | float:
+    # ScInterpreter::ScMid (interpr1.cxx): GetStringPositionArgument; start < 1 or count < 0 is Err:502.
+    pos = string_position(start)
+    count = string_position(n)
+    if pos < 1 or count < 0:
+        return ILLEGAL_ARGUMENT_NAN
+    return cell_text(text)[pos - 1 : pos - 1 + count]
 
 
 @propagate_errors

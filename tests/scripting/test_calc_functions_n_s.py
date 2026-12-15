@@ -700,3 +700,73 @@ def test_spread_helpers_do_not_warn():
         assert math.isnan(calc.stdeva(1))
         assert math.isnan(calc.stdevpa())
         assert math.isinf(calc.stdeva(1e308, -1e308))
+
+
+def test_numbers():
+    assert list(calc.numbers([10, None, 30, "hi", True, float("nan")], [5, "x"])) == [10.0, 30.0, 1.0, 5.0]
+    assert list(calc.numbers(np.array([[10.0, np.nan], [30.0, 5.0]]))) == [10.0, 30.0, 5.0]
+    assert list(calc.numbers([10.0, float("nan"), 30.0, 5.0])) == [10.0, 30.0, 5.0]
+    assert list(calc.numbers(CalcRange([[10.0, float("nan")], [30.0, 5.0]]))) == [10.0, 30.0, 5.0]
+    assert calc.numbers([10, "#DIV/0!"]) == "#DIV/0!"
+
+
+def test_numbervalue():
+    assert calc.numbervalue("1,234.56") == 1234.56
+    assert calc.numbervalue("1.234,56", ",", ".") == 1234.56
+    # Guards ScNumberValue order kept by parse_number_text: group separators are stripped before '%'.
+    assert calc.numbervalue("5%", ".", "%") == 5.0
+
+
+def test_quotient():
+    assert calc.quotient(-7, 2) == -3.0
+    assert calc.quotient(7, -2) == -3.0
+    assert calc.quotient(-7, -2) == 3.0
+    assert calc.quotient(7.9, 2) == 3.0
+    assert calc.quotient(None, 2) == 0.0
+    assert nan_error_code(calc.quotient(7, 0)) == 502
+    assert np.array_equal(calc.quotient(CalcRange([[5], [7]]), 2), np.array([[2.0], [3.0]]))
+    mixed = calc.quotient(["x", 4.0], 2)
+    assert nan_error_code(mixed[0]) == 519
+    assert mixed[1] == 2.0
+    assert calc.quotient([float("nan"), 4.0], 2)[0] == 0.0
+
+
+def test_right():
+    assert calc.right("abc", 0) == ""
+    assert calc.right("abc") == "c"
+    assert calc.right("abc", 5) == "abc"
+    assert calc.right("abc", 2147483647.5) == "abc"
+    assert nan_error_code(calc.right("abc", -1)) == 502
+    assert nan_error_code(calc.right("abc", -0.5)) == 502
+    assert nan_error_code(calc.right("abc", 1e10)) == 502
+    assert nan_error_code(calc.right("abc", math.inf)) == 502
+    with pytest.raises(TypeError):
+        calc.right(CalcRange([["xyz"], ["qqq"], ["zzz"]]), 1)
+
+
+def test_search():
+    assert calc.search("A", "abc") == 1.0
+    assert calc.search("a*c", "abbc") == 1.0
+    assert calc.search("a?c", "abc") == 1.0
+    assert calc.search("a", "aba", 2) == 3.0
+    assert calc.search("a*c", "a\nc") == 1.0
+    assert nan_error_code(calc.search("a.c", "abc")) == 519
+    assert nan_error_code(calc.search("z", "abc")) == 519
+    assert nan_error_code(calc.search("", "abc")) == 519
+    assert nan_error_code(calc.search("a", "abc", 0)) == 502
+    assert nan_error_code(calc.search("a", "abc", -1)) == 502
+    with pytest.raises(TypeError):
+        calc.search("a", CalcRange([["xyz"], ["qqq"], ["zzz"]]))
+
+
+def test_substitute():
+    assert calc.substitute("a-a-a", "-", "+", 2) == "a-a+a"
+    assert calc.substitute("a-a-a", "-", "+", 5) == "a-a-a"
+    assert calc.substitute("a-a-a", "-", "+") == "a+a+a"
+    assert calc.substitute("a-a-a", "", "X") == "a-a-a"
+    assert calc.substitute("a-a-a", "", "X", 1) == "a-a-a"
+    assert nan_error_code(calc.substitute("a-a-a", "-", "+", 0)) == 502
+    assert nan_error_code(calc.substitute("a-a-a", "-", "+", -1)) == 502
+    assert nan_error_code(calc.substitute("a-a", "-", "+", 1e10)) == 502
+    with pytest.raises(TypeError):
+        calc.substitute(CalcRange([["xyz"], ["qqq"], ["zzz"]]), "x", "y")

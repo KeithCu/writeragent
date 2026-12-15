@@ -10,6 +10,7 @@ import datetime as dt
 import math
 import time
 
+import numpy as np
 import pytest
 
 import plugin.scripting.calc_functions as calc
@@ -407,9 +408,6 @@ def test_fixed():
 def test_jis():
     assert calc.jis("test") == "ｔｅｓｔ"
 
-def test_numbervalue():
-    assert calc.numbervalue("1,234.56") == 1234.56
-    assert calc.numbervalue("1.234,56", ",", ".") == 1234.56
 
 def test_t():
     assert calc.t("test") == "test"
@@ -1059,7 +1057,6 @@ def test_xmatch_wildcards_and_xlookup_horizontal_scalar():
 def test_xlookup_flat_lookup_returns_matching_row():
     # (N,) into (N, M) used r_flat[:, best_idx], so "b" returned column 1.
     assert calc.xlookup("b", ["a", "b", "c"], [["x", "y"], ["z", "w"], ["p", "q"]]) == ["z", "w"]
-    import numpy as np
 
     got = calc.xlookup("b", np.array(["a", "b", "c"]), np.array([["x", "y"], ["z", "w"], ["p", "q"]]))
     assert list(got) == ["z", "w"]
@@ -1127,8 +1124,6 @@ def test_xmatch_and_xlookup_approximate_modes():
     assert calc.xlookup(20, dup_nums, dup_vals, search_mode=-1) == 3
 
 def test_xor_flattens_ranges_and_does_not_crash_on_arrays():
-    import numpy as np
-
     assert calc.xor(True, False) is True
     assert calc.xor(True, True) is False
     assert calc.xor(1, 0, 1) is False

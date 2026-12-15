@@ -790,3 +790,32 @@ def test_vara_varpa_do_not_warn():
         warnings.simplefilter("error", RuntimeWarning)
         assert math.isnan(calc.vara(1))
         assert math.isnan(calc.varpa())
+
+
+def test_trim():
+    assert calc.trim("  a   b   c  ") == "a b c"
+    assert calc.trim("a\tb") == "a\tb"
+    with pytest.raises(TypeError):
+        calc.trim(CalcRange([["xyz"], ["qqq"], ["zzz"]]))
+
+
+def test_value():
+    assert calc.value("1,234") == 1234.0
+    assert calc.value("1,234.50") == 1234.5
+    assert calc.value("$1,234.50") == 1234.5
+    assert calc.value("-$1,234.50") == -1234.5
+    assert calc.value("$-5") == -5.0
+    assert calc.value("€5") == 5.0
+    assert calc.value("50%") == 0.5
+    assert calc.value("50 %") == 0.5
+    assert calc.value("1,234%") == 12.34
+    assert calc.value("2024-01-15") == 45306.0
+    assert abs(calc.value("2024-01-15 12:30") - (45306.0 + 12.5 / 24.0)) < 1e-12
+    assert abs(calc.value("12:30") - 12.5 / 24.0) < 1e-12
+    assert calc.value(42) == 42.0
+    assert calc.value(True) == 1.0
+    assert calc.value(None) == 0.0
+    for bad in ("", "abc", "1,2,3", ",5", "5,", "1 000"):
+        assert nan_error_code(calc.value(bad)) == 502
+    assert np.array_equal(calc.value(CalcRange([["1,000"], ["2"]])), np.array([[1000.0], [2.0]]))
+    assert calc.value([float("nan"), "2"])[0] == 0.0

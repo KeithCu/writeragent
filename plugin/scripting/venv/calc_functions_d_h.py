@@ -27,6 +27,7 @@ from .calc_functions_util import (
     as_nonzero,
     cell_text,
     cell_value,
+    collect_nonneg_ints,
     coupon_schedule,
     criterion_text,
     date_to_serial,
@@ -40,6 +41,7 @@ from .calc_functions_util import (
     is_criteria_blank,
     match_criteria,
     npf_annuity,
+    parse_date_serial,
     propagate_errors,
     py_str,
     regression_result,
@@ -95,6 +97,7 @@ __all__ = [
     "factdouble",
     "fdist",
     "filter",
+    "find",
     "finv",
     "fisher",
     "fisherinv",
@@ -108,6 +111,7 @@ __all__ = [
     "gammainv",
     "gammaln",
     "gauss",
+    "gcd",
     "geomean",
     "gestep",
     "growth",
@@ -214,13 +218,8 @@ def datedif(start_date: Any, end_date: Any, unit: str = "D") -> float:
 
 @propagate_errors
 def datevalue(text: Any) -> float:
-    s = str(text).strip().strip('"')
-    for fmt in ("%Y-%m-%d", "%m/%d/%Y", "%d/%m/%Y", "%Y/%m/%d", "%d-%b-%Y"):
-        try:
-            return date_to_serial(dt.datetime.strptime(s, fmt))
-        except ValueError:
-            continue
-    return float("nan")
+    serial = parse_date_serial(str(text))
+    return float("nan") if serial is None else serial
 
 
 def _eval_d_criteria(db: Any, field: Any, criteria: Any) -> list[Any] | None:
@@ -832,6 +831,20 @@ def filter(range_arr: Any, criteria: Any, if_empty: Any = NESTED_ARRAY_NAN) -> A
 
 
 @propagate_errors
+def find(find_text: Any, within_text: Any, start_num: Any = 1) -> float:
+    # ScInterpreter::ScFind (interpr1.cxx): case-sensitive 1-based search;
+    # start_num outside 1..len(within), empty find_text (OUString::indexOf returns -1), or miss is #VALUE!.
+    # ScFind uses GetDouble() and an int cast rather than GetStringPositionArgument, so a negative start is #VALUE!, not Err:502.
+    start = whole_number(start_num)
+    s = cell_text(within_text)
+    needle = cell_text(find_text)
+    if start < 1 or start > len(s) or not needle:
+        return VALUE_NAN
+    pos = s.find(needle, start - 1)
+    return VALUE_NAN if pos < 0 else float(pos + 1)
+
+
+@propagate_errors
 def finv(p: Any, r1: Any, r2: Any) -> float:
     st = scipy_stats()
     if st is None:
@@ -987,6 +1000,16 @@ def gauss(x: Any) -> float:
         return float("nan")
 
     return float(st.norm.cdf(float(x)) - 0.5)
+
+
+@propagate_errors
+def gcd(*args: Any) -> float:
+    # ScInterpreter::ScGCD (interpr5.cxx): floors each input, rejects negatives with Err:502,
+    # skips blanks/text in ranges, and returns 0 when no values are collected (math.gcd() == 0).
+    vals = collect_nonneg_ints(*args)
+    if vals is None:
+        return ILLEGAL_ARGUMENT_NAN
+    return float(math.gcd(*vals))
 
 
 @propagate_errors
