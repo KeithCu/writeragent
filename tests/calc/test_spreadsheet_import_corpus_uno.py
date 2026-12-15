@@ -54,6 +54,12 @@ def test_corpus_income_statement_verify(ctx):
         if not total_attempted:
             raise unittest.SkipTest(f"No formulas converted in {path} (skipped={len(report.get('skipped', []))})")
         pass_rate = len(converted) / total_attempted
+        if pass_rate < 0.90:
+            probe = sheet.getCellByPosition(25, 0)
+            probe.setFormula('=PY("import numpy; result = 1")')
+            doc.calculateAll()
+            if probe.getValue() != 1.0:
+                raise unittest.SkipTest("numpy unavailable in headless =PY() worker")
         assert pass_rate >= 0.90, f"verify pass rate {pass_rate:.1%}: {failed[:5]}"
     finally:
         TestingFactory.close_doc(doc)
