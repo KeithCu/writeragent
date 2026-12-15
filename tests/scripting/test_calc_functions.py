@@ -1881,3 +1881,69 @@ def test_excel2010_dotted_aliases():
         got = getattr(calc, alias)(*args)
         want = getattr(calc, target)(*args)
         assert (math.isnan(got) and math.isnan(want)) or got == pytest.approx(want), alias
+
+
+def test_array_shaping_helpers():
+    grid = [[1, 2, 3], [4, 5, 6], [7, 8, 9]]
+
+    # VSTACK / HSTACK with #N/A padding for mismatched shapes
+    vs = calc.vstack([[1, 2]], [[3, 4, 5]])
+    assert len(vs) == 2 and vs[0][:2] == [1, 2] and nan_error_code(vs[0][2]) == 0x7FFF and vs[1] == [3, 4, 5]
+    hs = calc.hstack([[1], [2]], [[3, 4]])
+    assert hs[0] == [1, 3, 4] and hs[1][0] == 2 and nan_error_code(hs[1][1]) == 0x7FFF
+
+    # TAKE / DROP (positive, negative, error cases)
+    assert calc.take(grid, 2, -2) == [[2, 3], [5, 6]]
+    assert calc.take(grid, -1) == [[7, 8, 9]]
+    assert nan_error_code(calc.take(grid, 0)) == 519
+    assert calc.drop(grid, 1, -1) == [[4, 5], [7, 8]]
+    assert calc.drop(grid, -2, 1) == [[2, 3]]
+    assert nan_error_code(calc.drop(grid, 3)) == 519
+
+    # CHOOSECOLS / CHOOSEROWS
+    assert calc.choosecols(grid, 3, -3) == [[3, 1], [6, 4], [9, 7]]
+    assert calc.chooserows(grid, -1, 1) == [[7, 8, 9], [1, 2, 3]]
+    assert nan_error_code(calc.choosecols(grid, 0)) == 519
+    assert nan_error_code(calc.chooserows(grid, 4)) == 519
+
+    # TOCOL / TOROW with ignore blanks/errors and by_col
+    dirty = [[1, None], ["#DIV/0!", 2]]
+    assert calc.tocol(dirty) == [[1], [None], ["#DIV/0!"], [2]]
+    assert calc.tocol(dirty, 1) == [[1], ["#DIV/0!"], [2]]
+    assert calc.tocol(dirty, 2) == [[1], [None], [2]]
+    assert calc.tocol(dirty, 3, True) == [[1], [2]]
+    assert calc.torow(dirty, 3) == [[1, 2]]
+    assert nan_error_code(calc.tocol([[None, ""]], 1)) == 0x7FFF
+
+    # WRAPROWS / WRAPCOLS / EXPAND
+    wr = calc.wraprows([1, 2, 3, 4, 5], 2, 0)
+    assert wr == [[1, 2], [3, 4], [5, 0]]
+    wc = calc.wrapcols([1, 2, 3, 4, 5], 2, 0)
+    assert wc == [[1, 3, 5], [2, 4, 0]]
+    wr_na = calc.wraprows([1, 2, 3], 2)
+    assert nan_error_code(wr_na[1][1]) == 0x7FFF
+    assert nan_error_code(calc.wraprows([[1, 2], [3, 4]], 2)) == 519
+    assert nan_error_code(calc.wrapcols([1, 2], 0)) == 502
+
+    assert calc.expand([[1, 2]], 2, 3, "-") == [[1, 2, "-"], ["-", "-", "-"]]
+    assert nan_error_code(calc.expand([[1, 2], [3, 4]], 1, 2)) == 519
+
+    # SEQUENCE / RANDARRAY
+    assert calc.sequence(2, 3, 10, 2) == [[10.0, 12.0, 14.0], [16.0, 18.0, 20.0]]
+    assert nan_error_code(calc.sequence(0, 2)) == 502
+    ra = calc.randarray(2, 3, 5, 10, True)
+    assert len(ra) == 2 and all(len(row) == 3 and all(5.0 <= v <= 10.0 and v.is_integer() for v in row) for row in ra)
+    ra_f = calc.randarray(2, 2, 0.0, 1.0, False)
+    assert len(ra_f) == 2 and all(0.0 <= v <= 1.0 for row in ra_f for v in row)
+    assert nan_error_code(calc.randarray(1, 1, 10, 5)) == 502
+
+    # TRIMRANGE
+    sparse = [
+        [None, None, None, None],
+        [None, 1, 2, ""],
+        [None, 3, 4, None],
+        ["", None, None, None],
+    ]
+    assert calc.trimrange(sparse) == [[1, 2], [3, 4]]
+    assert calc.trimrange(sparse, 1, 0) == [[None, 1, 2, ""], [None, 3, 4, None], ["", None, None, None]]
+    assert calc.trimrange([[None, ""]]) == [[None]]

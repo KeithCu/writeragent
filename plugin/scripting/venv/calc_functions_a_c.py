@@ -22,8 +22,10 @@ from .calc_functions_util import (
     DIV0_NAN,
     ILLEGAL_ARGUMENT_NAN,
     OMITTED,
+    VALUE_NAN,
     approx_floor,
     argument_error,
+    as_2d_object,
     as_nonzero,
     collect_a_values,
     coupon_schedule,
@@ -82,6 +84,8 @@ __all__ = [
     "chisq_dist_rt",
     "chisq_inv_rt",
     "choose",
+    "choosecols",
+    "chooserows",
     "clean",
     "code",
     "combin",
@@ -1046,3 +1050,30 @@ binom_inv = critbinom
 chisq_dist_rt = chidist
 chisq_inv_rt = chiinv
 confidence_norm = confidence
+
+
+def _choose_axis(array: Any, indices: tuple[Any, ...], axis: int) -> list[list[Any]] | float | str:
+    # ScChooseCols / ScChooseRows (interpr1.cxx): 1-based or negative indices; 0 or out-of-bounds is #VALUE!.
+    if not indices:
+        return VALUE_NAN
+    for idx in reversed(indices):
+        err = argument_error(idx)
+        if err is not None:
+            return err
+    grid = as_2d_object(array)
+    size = grid.shape[axis]
+    picked: list[int] = []
+    for raw in indices:
+        n = whole_number(raw)
+        if n == 0 or abs(n) > size:
+            return VALUE_NAN
+        picked.append(n - 1 if n > 0 else size + n)
+    return (grid[:, picked] if axis == 1 else grid[picked, :]).tolist()
+
+
+def choosecols(array: Any, *col_nums: Any) -> list[list[Any]] | float | str:
+    return _choose_axis(array, col_nums, axis=1)
+
+
+def chooserows(array: Any, *row_nums: Any) -> list[list[Any]] | float | str:
+    return _choose_axis(array, row_nums, axis=0)

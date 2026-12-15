@@ -83,6 +83,7 @@ __all__ = [
     "quartile",
     "quartile_inc",
     "quotient",
+    "randarray",
     "rank",
     "rank_eq",
     "regex",
@@ -92,6 +93,7 @@ __all__ = [
     "search",
     "sec",
     "sech",
+    "sequence",
     "seriessum",
     "skew",
     "slope",
@@ -1199,3 +1201,42 @@ norm_s_inv = normsinv
 percentrank_inc = percentrank
 quartile_inc = quartile
 rank_eq = rank
+
+
+_MAX_GEN_ARRAY_CELLS = 1_000_000
+
+
+@propagate_errors
+def randarray(rows: Any = 1, cols: Any = 1, lo: Any = 0.0, hi: Any = 1.0, whole: Any = False) -> list[list[float]] | float:
+    # ScRandArray (interpr1.cxx): whole=True rounds bounds away from zero; lo > hi or rows/cols <= 0 is Err:502.
+    r = whole_number(rows)
+    c = whole_number(cols)
+    mn = float(lo)
+    mx = float(hi)
+    is_int = as_nonzero(whole)
+    if is_int:
+        mn = math.copysign(math.ceil(abs(mn)), mn)
+        mx = math.copysign(math.ceil(abs(mx)), mx)
+    if r <= 0 or c <= 0 or not math.isfinite(mn) or not math.isfinite(mx) or mn > mx:
+        return ILLEGAL_ARGUMENT_NAN
+    if r * c > _MAX_GEN_ARRAY_CELLS:
+        return VALUE_NAN
+    rng = np.random.default_rng()
+    if is_int:
+        return rng.integers(int(mn), int(mx) + 1, size=(r, c)).astype(float).tolist()
+    return rng.uniform(mn, mx, size=(r, c)).tolist()
+
+
+@propagate_errors
+def sequence(rows: Any, cols: Any = 1, start: Any = 1.0, step: Any = 1.0) -> list[list[float]] | float:
+    # ScSequence (interpr1.cxx): rows/cols <= 0 is Err:502; fills row-major with start + i * step.
+    r = whole_number(rows)
+    c = whole_number(cols)
+    s = float(start)
+    st = float(step)
+    if r <= 0 or c <= 0 or not math.isfinite(s) or not math.isfinite(st):
+        return ILLEGAL_ARGUMENT_NAN
+    if r * c > _MAX_GEN_ARRAY_CELLS:
+        return VALUE_NAN
+    vals = s + np.arange(r * c, dtype=float) * st
+    return vals.reshape(r, c).tolist()
