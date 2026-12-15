@@ -1185,6 +1185,7 @@ def test_translate_analysis_addin_prefix_stripped():
         ("EOMONTH", "43831;1"),
         ("WORKDAY", "43831;5"),
         ("QUOTIENT", "-7;2"),
+        ("BIN2DEC", '"1010"'),
         ("IMABS", '"3+4i"'),
         ("BESSELI", "1.5;1"),
     ]:

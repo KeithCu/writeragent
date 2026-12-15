@@ -525,6 +525,7 @@ def test_decimal_validation():
     assert calc.decimal(111.0, 10) == 111.0
     assert calc.decimal("111", 10) == 111.0
     assert math.isnan(calc.decimal(10.5, 10))
+    assert math.isnan(calc.decimal("\u212a", 21))  # U+212A Kelvin sign
 
 
 def test_database_functions_no_match_returns_zero():

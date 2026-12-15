@@ -688,16 +688,19 @@ def base_to_dec(val: Any, base: int) -> float:
     return float(n)
 
 
-def dec_to_base(val: float, base: int, places: Any) -> str | float:
-    """Format a decimal number as base-2/8/16 text; negatives are 10-digit two's complement.
+def dec_to_base(val: int | float, base: int, places: Any) -> str | float:
+    """Format a decimal number as base-2/8/16 text; negatives are 10-digit two's complement (ConvertFromDec, analysishelper.cxx).
 
-    A NaN input is the caller's error and is returned unchanged (ConvertFromDec, analysishelper.cxx).
+    A NaN input is the caller's error and is returned unchanged.
     """
-    if math.isnan(val):
-        return val
-    if not math.isfinite(val):
-        return ILLEGAL_ARGUMENT_NAN
-    n = approx_floor(val)
+    if isinstance(val, int):
+        n = val
+    else:
+        if math.isnan(val):
+            return val
+        if not math.isfinite(val):
+            return ILLEGAL_ARGUMENT_NAN
+        n = approx_floor(val)
     # == SCA_MAX{2,8,16}+1 in analysis.cxx: the range is set by the target base
     half = (base**_BASE_MAX_PLACES) // 2
     if n < -half or n >= half:
@@ -705,7 +708,7 @@ def dec_to_base(val: float, base: int, places: Any) -> str | float:
     # A blank cell reaches the add-in as 0.0 (Err:502 like places=0; ScInterpreter::ScExternal
     # GetCellValue, interpr4.cxx); OMITTED and "" both mean not given (no padding,
     # ScaAnyConverter::getDouble, analysishelper.cxx: an empty string sets bContainsVal=false).
-    use_places = places is not OMITTED and places != ""
+    use_places = places is not OMITTED and not (isinstance(places, str) and places == "")
     p = 0
     if use_places:
         try:

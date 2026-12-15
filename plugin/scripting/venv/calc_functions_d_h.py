@@ -435,12 +435,12 @@ def ddb(cost: Any, salvage: Any, life: Any, period: Any, factor: Any = 2) -> flo
     return max(old - s if new < s else old - new, 0.0)
 
 
-def _int32_base_arg(number: Any) -> float:
+def _int32_base_arg(number: Any) -> int | float:
     # DEC2BIN/DEC2OCT take sal_Int32 (AnalysisAddIn::getDec2Bin/getDec2Oct, analysis.cxx;
     # ScInterpreter::double_to, interpr4.cxx:2199 truncates toward zero and sets
     # IllegalFPOperation / plain NaN on non-finite input).
     try:
-        return float(whole_number(number))
+        return whole_number(number)
     except OverflowError:
         return float("nan")
     except (ValueError, TypeError):
