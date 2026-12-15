@@ -12,6 +12,7 @@ import json
 import logging
 from typing import Any
 
+from plugin.framework.config_schema import WriterAgentConfig
 from plugin.framework.errors import NetworkError
 from plugin.framework.i18n import _
 from plugin.framework.url_utils import get_url_path_and_query
@@ -485,9 +486,10 @@ class BaseProviderShim:
         return config if isinstance(config, dict) else {}
 
     def parallel_tool_calls(self) -> bool:
-        """The parallel_tool_calls setting. get_api_config always copies it; a client config
-        built elsewhere (eval harness, probe script) has no key and gets the default, True."""
-        return bool(self._client_config().get("parallel_tool_calls", True))
+        """The parallel_tool_calls setting. get_api_config always copies it; a client
+        config built elsewhere (eval harness, probe script) has no key and gets the
+        WriterAgentConfig default."""
+        return bool(self._client_config().get("parallel_tool_calls", WriterAgentConfig.parallel_tool_calls))
 
     def requested_effort_level(self, chat_extra: dict[str, Any] | None) -> str:
         """Normalized effort text from chat_extra or config, or ''.

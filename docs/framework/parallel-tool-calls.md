@@ -173,14 +173,14 @@ Follow `AGENTS.md`: each test must fail if its production line is reverted.
 - `tests/chatbot/test_tool_loop.py` (classification): `web_research` delegation is concurrent-safe; it is not when `prompt_for_web_research` is on, when `external_mcp_result_seen` is set, or when the batch has an `mcp` delegation; `document_research` and `image_generate` are never concurrent-safe.
 - `tests/framework/test_client_llm.py` / `tests/framework/client/test_openai_shim.py` / `test_responses_shim.py`: the wire follows the config key in both states (replaces the test at `test_client_llm.py:1881-1890`, which pins the old behaviour). Anthropic adds `disable_parallel_tool_use` only when the key is false.
 - UNO (`tests/chatbot/test_mock_llm_sidebar_uno.py`): a mock scenario returning two `web_research` delegations in one completion; assert both results land, the turn finishes, and history has two tool rows with the right ids. Pair it with a slow fake research so the test shows the two overlap through recorded start/end order, not wall-clock time.
-- Eval: `make eval-ab SUITE=writer` and `SUITE=calc` with the key on versus off, to measure rounds per task and edit correctness to confirm the default.
+- Eval: after this PR is on `master`, run `make eval-ab SUITE=writer` and then `SUITE=calc` to measure rounds per task and edit correctness and confirm the default. Side A (`origin/master`) has `parallel_tool_calls` on; for side B, add `"parallel_tool_calls": False` temporarily to the dict returned by `_build_api_config` in `scripts/prompt_optimization/llm_chat_eval.py` so both sides use the same prompt and differ only in the flag (`eval_ab.py` hashes uncommitted `scripts/` changes into side B's result key). Drop that temporary line once the run is done without committing it.
 
 ## 6. Plan
 
 | Step | What | Rough size |
 |---|---|---|
 | 1 (done) | Make `parallel_tool_calls` real: read it in `_chat_payload` and the Responses payload; Anthropic sends `disable_parallel_tool_use` when it is false; fix the config comment; update the shim tests. | ~15 lines + 3–4 tests |
-| 2 (code done, eval pending) | Add the "batch only independent calls" line to the chat prompt and flip the default to `True`; run `eval-ab` with the key on and off to confirm rounds drop and correctness holds. | 1–2 lines + an eval run |
+| 2 (code done, eval pending) | Add the "batch only independent calls" line to the chat prompt and flip the default to `True`; run the `eval-ab` comparison in section 5 to confirm rounds drop and correctness holds. | 1–2 lines + an eval run |
 | 3 | Optional, from eval results: stop a serial batch at the first failed mutating call, with skipped rows. | ~30 lines in `next_state` + tests |
 | 4 | Concurrent web research: `runs_concurrently` on the tool, classification in `_create_event_from_stream_item`, `in_flight` in `ToolLoopState`, group spawn in `NEXT_TOOL`, decrement in `TOOL_RESULT`, cap from `deep_research_concurrency`. Approval cases fall back to serial. | ~80–120 lines + FSM and classification tests |
 | 5 | UI polish for groups: one thinking stream, task preview on result lines, combined activity name. | ~30–50 lines |
