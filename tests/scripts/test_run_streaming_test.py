@@ -660,7 +660,7 @@ def test_named_effort_unsupported_after_parameter_rejected() -> None:
     finally:
         _clear_effort_memory(endpoint, model)
     assert first.status == "UNSUPPORTED"
-    assert "model emitted no thinking" in first.reason
+    assert "no `thinking` field" in first.reason
     assert second.status == "UNSUPPORTED"
     assert "already rejected" in second.reason
 

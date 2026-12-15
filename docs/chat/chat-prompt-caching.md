@@ -26,7 +26,7 @@ This design fixes caching. It does **not** make Claude thinking replay safe:
 
 - **The binding rule:** preserved-thinking models (Fable 5.2, Mythos 5.2, Fable 5.1, Mythos 5.1, Opus 5.5, Sonnet 5.5, Haiku 5.5; https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/change-tools-or-instructions) bind each thinking block's signature to the exact prefix (`system`, `tools`, and every earlier message) that produced it (https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks). Changing, inserting, moving, or deleting any earlier message—whatever its role—breaks the signature. Fable 5.2 returns HTTP 400 on every account (https://platform.claude.com/docs/en/release-notes/overview), and the 5.5 models may return HTTP 400 on accounts created on or after 2026-08-31.
 - **Why this layout still edits history:** dropping the previous request's snapshot edits an earlier turn.
-- **What that means:** keep thinking replay off for Claude. `anthropic_shim` now requests adaptive thinking (`display: "summarized"`) when a named effort is set, but still never replays thinking blocks. Revisit only if replaying reasoning ever proves worth the cost of keeping every snapshot.
+- **What that means:** keep thinking replay off for Claude. `anthropic_shim` now requests adaptive thinking (`display: "summarized"`) when `reasoning_effort` is at its default (`""`) on non-legacy models, but still never replays thinking blocks. Revisit only if replaying reasoning ever proves worth the cost of keeping every snapshot.
 
 ## Design
 

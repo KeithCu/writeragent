@@ -1006,7 +1006,7 @@ def _body_has_key(value: Any, key: str) -> bool:
 def thinking_absence_reason(preset: EndpointPreset, body: Mapping[str, Any]) -> str:
     """Why turn 1 had no thinking. Names a missing request field when the client never asked."""
     if preset.provider == "anthropic" and not _body_has_key(body, "thinking"):
-        return "request had no `thinking` field (legacy model or no named effort)"
+        return "request had no `thinking` field (Anthropic adaptive thinking is only sent at default effort)"
     if preset.provider == "google" and not _body_has_key(body, "include_thoughts"):
         return "no include_thoughts requested"
     return "model emitted no thinking or reasoning"
