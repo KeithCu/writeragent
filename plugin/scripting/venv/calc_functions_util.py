@@ -282,6 +282,7 @@ def parse_time_serial(text: str) -> float | None:
     return None
 
 
+# _BASE_MAX_PLACES == SCA_MAXPLACES (analysis.cxx); format(n, "X") is uppercase like OUString::number(...).toAsciiUpperCase().
 _BASE_FORMATS: dict[int, str] = {2: "b", 8: "o", 16: "X"}
 _BASE_MAX_PLACES = 10
 
@@ -294,29 +295,38 @@ def base_to_dec(val: Any, base: int) -> float:
     if not s:
         return 0.0
     digits = "0123456789ABCDEF"[:base]
-    upper = s.upper()
-    if any(ch not in digits for ch in upper):
+    valid = digits + digits.lower()
+    if any(ch not in valid for ch in s):
         return ILLEGAL_ARGUMENT_NAN
-    n = int(upper, base)
-    if len(upper) == _BASE_MAX_PLACES and int(upper[0], base) >= base // 2:
+    n = int(s, base)
+    if len(s) == _BASE_MAX_PLACES and int(s[0], base) >= base // 2:
         n -= base**_BASE_MAX_PLACES
     return float(n)
 
 
-def dec_to_base(val: Any, base: int, places: Any = OMITTED) -> str | float:
+def dec_to_base(val: float, base: int, places: Any) -> str | float:
     """Format a decimal number as 10-digit two's-complement base-2/8/16 text (ConvertFromDec, analysishelper.cxx)."""
-    f = 0.0 if val is None else float(val)
-    if not math.isfinite(f):
+    if not math.isfinite(val):
         return ILLEGAL_ARGUMENT_NAN
-    n = approx_floor(f)
+    n = approx_floor(val)
     # == SCA_MAX{2,8,16}+1 in analysis.cxx: the range is set by the target base
     half = (base**_BASE_MAX_PLACES) // 2
     if n < -half or n >= half:
         return ILLEGAL_ARGUMENT_NAN
-    use_places = places is not OMITTED
+    use_places = places is not OMITTED and places != ""
     p = 0
     if use_places:
-        p = approx_floor(0.0 if places is None else float(places))
+        # A blank cell reaches the add-in as 0.0, not as a missing argument (ScInterpreter::ScExternal,
+        # SC_ADDINARG_VALUE_OR_ARRAY -> GetCellValue, interpr4.cxx), so a blank places is Err:502
+        # like places=0; only an omitted argument (OMITTED) skips padding.
+        try:
+            pf = 0.0 if places is None else float(places)
+        except (ValueError, TypeError):
+            return ILLEGAL_ARGUMENT_NAN
+        if not math.isfinite(pf):
+            return ILLEGAL_ARGUMENT_NAN
+        # ScaAnyConverter::getInt32 (analysishelper.cxx) truncates with static_cast<sal_Int32>, no approx nudge.
+        p = int(pf)
         if p <= 0 or p > _BASE_MAX_PLACES:
             return ILLEGAL_ARGUMENT_NAN
     is_neg = n < 0
@@ -331,8 +341,8 @@ def dec_to_base(val: Any, base: int, places: Any = OMITTED) -> str | float:
     return out
 
 
-def convert_base(val: Any, from_base: int, to_base: int, places: Any = OMITTED) -> str | float:
-    """Convert between bases 2, 8, and 16 via ConvertToDec + ConvertFromDec (analysis.cxx)."""
+def convert_base(val: Any, from_base: int, to_base: int, places: Any) -> str | float:
+    """Convert between bases 2, 8, and 16 via ConvertToDec + ConvertFromDec (analysishelper.cxx, analysis.cxx)."""
     dec = base_to_dec(val, from_base)
     if math.isnan(dec):
         return dec
