@@ -1125,8 +1125,23 @@ def test_duration_api_vs_addin_dispatch():
     )
     assert addin_res.ok and addin_res.code == "calc.duration(43831, 45657, 0.08, 0.09, 2)"
 
-    bad_bare = translate_formula("=DURATION(43831; 45657; 0.08; 0.09; 2)", "B1")
+    bare_5 = translate_formula("=DURATION(43831; 45657; 0.08; 0.09; 2)", "B1")
+    assert bare_5.ok and bare_5.code == "calc.duration(43831, 45657, 0.08, 0.09, 2)"
+
+    bare_6 = translate_formula("=DURATION(43831; 45657; 0.08; 0.09; 2; 1)", "B1")
+    assert bare_6.ok and bare_6.code == "calc.duration(43831, 45657, 0.08, 0.09, 2, 1)"
+
+    bad_bare = translate_formula("=DURATION(43831; 45657; 0.08; 0.09)", "B1")
     assert bad_bare.ok is False and bad_bare.reason == "UNSUPPORTED_ARITY"
+
+
+def test_effect_plain_and_api_spellings():
+    plain = translate_formula("=EFFECT(0.0525; 4)", "A1")
+    api = translate_formula("=EFFECTIVE(0.0525; 4)", "A1")
+    assert plain.ok and api.ok and plain.code == api.code == "calc.effect(0.0525, 4)"
+
+    addin = translate_formula("=COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GETEFFECT(0.0525; 4)", "A1")
+    assert addin.ok is False and addin.reason == "UNSUPPORTED_FUNCTION"
 
 
 def test_translate_emitters_match_calc_edge_cells():

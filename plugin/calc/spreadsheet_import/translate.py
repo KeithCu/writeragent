@@ -291,6 +291,16 @@ def _calc(name: str, min_args: int = 1, max_args: int | None = None) -> Callable
     return _arity(name, min_args, max_args, lambda args: f"calc.{name}({', '.join(args)})")
 
 
+def _emit_duration(args: list[str]) -> str:
+    # GRAM_API spells SC_OPCODE_PDURATION as DURATION (3 args), while Excel-style input
+    # and other callers may pass the 5-6 arg bond DURATION under the bare name.
+    if len(args) == 3:
+        return f"calc.pduration({', '.join(args)})"
+    if 5 <= len(args) <= 6:
+        return f"calc.duration({', '.join(args)})"
+    raise TranslationError("UNSUPPORTED_ARITY", f"DURATION expects 3 or 5-6 args, got {len(args)}")
+
+
 def _numbers_agg(name: str, call: str, extra: str = "") -> Callable[[list[str]], str]:
     # Calc skips text cells and blanks and counts booleans (AVERAGE: IterateParameters, interpr6.cxx;
     # MEDIAN: GetNumberSequenceArray, interpr3.cxx; STDEV/VAR: GetStVarParams, interpr1.cxx).
@@ -508,8 +518,10 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GETDURATION": _calc("duration", 5, 6),
     "DOLLARDE": _calc("dollarde", 2, 2),
     "DOLLARFR": _calc("dollarfr", 2, 2),
-    "DURATION": _calc("pduration", 3, 3),
-    # GRAM_API spells the built-in EFFECT as EFFECTIVE (core_resource.hrc:1670).
+    "DURATION": _emit_duration,
+    # GRAM_API spells the built-in EFFECT as EFFECTIVE (core_resource.hrc:1670); keep EFFECT
+    # for Excel-style input and direct callers (GETEFFECT stays native via _NATIVE_DOUBLE_ADDINS).
+    "EFFECT": _calc("effect", 2, 2),
     "EFFECTIVE": _calc("effect", 2, 2),
     "FVSCHEDULE": _calc("fvschedule", 2, 2),
     "INTRATE": _calc("intrate", 4, 5),
