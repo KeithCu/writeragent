@@ -725,7 +725,7 @@ def test_numeric_effort_fails_when_client_drops_it() -> None:
     assert "did not reach the wire" in outcome.reason
 
 
-def test_interleaved_thinking_fails_when_replay_is_missing() -> None:
+def test_interleaved_thinking_anthropic_without_replay_is_unsupported() -> None:
     thinking = {
         "type": "content_block_delta",
         "delta": {"type": "thinking_delta", "thinking": "the prefix stays stable"},
@@ -741,8 +741,8 @@ def test_interleaved_thinking_fails_when_replay_is_missing() -> None:
         "interleaved_thinking",
         lambda *_a, **_k: _anthropic_sse(thinking, tool_use),
     )
-    assert outcome.status == "FAIL"
-    assert "did not replay" in outcome.reason
+    assert outcome.status == "UNSUPPORTED"
+    assert "does not replay" in outcome.reason
 
 
 def test_interleaved_thinking_fails_without_lookup_fact() -> None:

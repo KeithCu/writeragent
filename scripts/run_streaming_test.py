@@ -1122,6 +1122,13 @@ def run_interleaved_thinking(
         return failure
     body = last_body_since(recorder, start)
     if not body_replays_reasoning(body):
+        if preset.provider == "anthropic":
+            return _finish(
+                case,
+                "UNSUPPORTED",
+                "turn 1 emitted thinking; anthropic_shim does not replay thinking blocks (docs/chat/chat-prompt-caching.md)",
+                {},
+            )
         return _finish(case, "FAIL", "turn 1 emitted thinking but the next request did not replay a reasoning field", {})
     assert second is not None
     return _finish(case, "PASS", "thinking was separated from content and replayed", {"finish_reason": second.get("finish_reason")})
