@@ -238,10 +238,10 @@ def test_npv_skips_non_numeric():
     assert abs(with_text - base) < 1e-9
 
 
-def test_nan_cells_propagate_in_npv_sumsq_subtotal_sumifs():
+def test_nan_cells_propagate_in_npv_sumsq_subtotal():
     # na() and error tokens propagate through NPV, SUMSQ, and SUBTOTAL's
-    # numeric functions, and through SUMIFS when the row matches. COUNT skips
-    # errors and COUNTA counts them. NPV counts booleans as 1 and 0.
+    # numeric functions. COUNT skips errors and COUNTA counts them.
+    # NPV counts booleans as 1 and 0.
     nan = float("nan")
     assert math.isnan(calc.npv(0.1, 100, nan, 100))
     assert math.isnan(calc.npv(0.1, nan))
@@ -265,11 +265,6 @@ def test_nan_cells_propagate_in_npv_sumsq_subtotal_sumifs():
     assert calc.subtotal(9, []) == 0.0
     # 109 subtracts 100 once and is still SUM, so the NaN still propagates.
     assert math.isnan(calc.subtotal(109, [1.0, nan, 2.0]))
-
-    assert math.isnan(calc.sumifs([1.0, calc.na(), 3.0], [1.0, 1.0, 1.0], ">0"))
-    assert calc.sumifs([1.0, calc.na(), 3.0], [1.0, 0.0, 1.0], ">0") == 4.0
-    assert calc.sumifs([1.0, "#N/A", 3.0], [1.0, 1.0, 1.0], ">0") == "#N/A"
-    assert calc.sumifs([1.0, "#N/A", 3.0], [1.0, 0.0, 1.0], ">0") == 4.0
 
 
 def test_numbervalue_grp_equals_dec():
@@ -772,7 +767,11 @@ def test_substitute():
 
 
 def test_sumifs_plain_nan_blank():
-    # Plain NaN (100+ cell blank) is skipped, while coded Err NaN propagates.
+    # Plain NaN (100+ cell blank) is skipped, while calc.na() and coded Err NaN propagate.
     assert calc.sumifs([float("nan"), 3.0], ["x", "x"], "x") == 3.0
+    assert nan_error_code(calc.sumifs([1.0, calc.na(), 3.0], [1.0, 1.0, 1.0], ">0")) == 0x7FFF
+    assert calc.sumifs([1.0, calc.na(), 3.0], [1.0, 0.0, 1.0], ">0") == 4.0
+    assert calc.sumifs([1.0, "#N/A", 3.0], [1.0, 1.0, 1.0], ">0") == "#N/A"
+    assert calc.sumifs([1.0, "#N/A", 3.0], [1.0, 0.0, 1.0], ">0") == 4.0
     err_nan = calc.sumifs([1.0, DIV0_NAN], ["x", "x"], "x")
     assert isinstance(err_nan, float) and nan_error_code(err_nan) == 532

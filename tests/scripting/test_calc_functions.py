@@ -1229,7 +1229,7 @@ def test_n_s_text_cells_return_nan():
 def test_sumifs_unpaired_criteria_is_nan():
     assert math.isnan(calc.sumifs([1.0, 2.0, 3.0], [1.0, 2.0, 3.0]))
     assert math.isnan(calc.sumifs([1.0, 2.0], [1.0, 2.0], ">0", [1.0, 2.0]))
-    assert math.isnan(calc.sumifs("abc", [1.0, 2.0]))
+    assert math.isnan(calc.sumifs("abc", [1.0, 2.0]))  # arity is checked before the text sum range (ScSumIfs)
     assert calc.sumifs([1.0, 2.0], [1.0, 2.0], ">1") == 2.0
     assert calc.sumifs([1.0, 2.0]) == 0.0
     # SUMIFS must require paired criteria ranges; a shorter range must be #NUM!, not a partial sum.

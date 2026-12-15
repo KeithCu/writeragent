@@ -30,8 +30,9 @@ How a helper reports a sheet error. Each function uses one of these, and its tes
 3. Return an error token string ("#VALUE!", "#N/A", "#NUM!", "#DIV/0!", "Err:502", "Err:504",
    or a propagated Err:<n> token). The add-in shows that error. Used where the cell must show
    a token other than #NUM! and the helper catches its own parse errors (lookup, text, array
-   and regression helpers), and the first error of a range (@propagate_errors, criteria_reduce,
-   first_error: npv, sumsq, sumproduct, subtotal, aggregate; first_coded_error: D*). "Err:502" /
+   and regression helpers), and the first error of a range (@propagate_errors,
+   first_error: npv, sumsq, sumproduct, subtotal, aggregate; first_coded_error (a plain NaN is a
+   blank): criteria_reduce (SUMIF(S), AVERAGEIF(S), MAXIFS, MINIFS) and D*). "Err:502" /
    "Err:504" come from base, filter shape, index, vlookup/hlookup, xlookup bad mode or return size, growth, trend,
    linest and logest. "#VALUE!" also from mode with no repeat, fact above 170, and
    averageifs/countifs/maxifs/minifs arity or shape mismatch.
@@ -1092,12 +1093,13 @@ def extract_numeric_array(
 
 
 def criteria_pairs(args: tuple[Any, ...]) -> list[tuple[Any, Any]] | None:
-    """Criteria pairs for AVERAGEIFS, COUNTIFS, MAXIFS, MINIFS, and SUMIFS. None means invalid arity.
+    """Criteria pairs for AVERAGEIFS, COUNTIFS, MAXIFS, and MINIFS. None means invalid arity.
 
     Calc's ScAverageIfs, ScCountIfs, ScMinIfs_MS, and ScMaxIfs_MS each reject arity with
     FormulaError::ParameterExpected (Err:511), and IterateParametersIfs gives Err:502 for a
     shape mismatch. This family keeps Excel's "#VALUE!" so it reports one code for arity
-    and shape errors.
+    and shape errors. SUMIFS also uses the pairing, but maps None to NaN and treats no pairs
+    as 0.0 (see sumifs).
     """
     if len(args) % 2 != 0 or not args:
         return None
@@ -1109,7 +1111,7 @@ def criteria_reduce(
     pairs: Sequence[tuple[Any, Any]],
     reduce: Callable[[list[float]], float],
 ) -> float | str | None:
-    """First matched error, else ``reduce`` of the matched numbers; booleans are 1 or 0, text is skipped; None on a shape mismatch."""
+    """First matched error, else ``reduce`` of the matched numbers; booleans are 1 or 0, text is skipped; None on a shape mismatch; a plain NaN is a blank and is skipped (a Calc blank in a 100-plus-cell numeric range arrives as one; IterateParametersIfs skips blanks via hasNumeric)."""
     err = criterion_error(c for _r, c in pairs)
     if err is not None:
         return err
@@ -1154,9 +1156,9 @@ def multi_criteria_mask(
     """Evaluate multiple (criteria_range, criterion) pairs.
 
     Returns a 1D boolean mask, or None when a range differs in shape.
-    The *IFS family needs the same number of rows and columns. Ravelling first
-    made a 2x3 range and a 3x2 range look equal. None tells the caller to return
-    #VALUE! instead of truncating.
+    Ravelling first would make a 2x3 and a 3x2 range look equal. None means a
+    shape mismatch; each caller picks its error (#VALUE! for
+    AVERAGEIFS/COUNTIFS/MAXIFS/MINIFS, NaN for SUMIF(S)/AVERAGEIF).
     """
     parsed: list[tuple[np.ndarray, Any]] = []
     target = base_shape
