@@ -801,3 +801,27 @@ def test_ddb_matches_scgetddb():
 @pytest.mark.timeout(5)
 def test_ddb_huge_period_is_closed_form():
     assert math.isclose(calc.ddb(1000, 0, 10**9, 10**9), 2.706705664732254e-07, rel_tol=1e-4)
+
+
+def test_find():
+    assert calc.find("a", "aba", 2) == 3.0
+    assert nan_error_code(calc.find("z", "abc")) == 519
+    assert nan_error_code(calc.find("A", "abc")) == 519
+    assert nan_error_code(calc.find("a", "aba", 0)) == 519
+    assert nan_error_code(calc.find("a", "aba", -1)) == 519
+    assert nan_error_code(calc.find("a", "aba", 4)) == 519
+    assert nan_error_code(calc.find("", "abc", 2)) == 519
+    with pytest.raises(TypeError):
+        calc.find("a", CalcRange([["xyz"], ["qqq"], ["zzz"]]))
+
+
+def test_gcd():
+    assert calc.gcd(12.5, 5) == 1.0
+    assert calc.gcd(12.9, 6.9) == 6.0
+    assert calc.gcd([10, None, 30, "hi"]) == 10.0
+    assert nan_error_code(calc.gcd(-4, 6)) == 502
+
+
+def test_decimal_multicell_range_raises():
+    with pytest.raises(TypeError):
+        calc.decimal(CalcRange([["10"], ["20"]]), 10)

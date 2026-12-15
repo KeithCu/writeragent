@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import with_native_doc
+from plugin.tests.testing_utils import skip_if_py_worker_unavailable, with_native_doc
 
 
 def _run_conversion(doc, _ctx, **kwargs):
@@ -27,6 +27,7 @@ def test_convert_spreadsheet_to_python_basic(ctx, doc):
     sheet.getCellByPosition(0, 1).setValue(20)  # A2
     sheet.getCellByPosition(1, 0).setFormula("=ABS(A1)+ABS(A2)")  # B1
     sheet.getCellByPosition(1, 1).setFormula("=AVERAGE(A1:A2)")  # B2
+    sheet.getCellByPosition(1, 2).setFormula("=EDATE(43831;2)")  # B3 (GRAM_API arrives as ...ANALYSIS.GETEDATE)
 
     res = _run_conversion(
         doc,
@@ -37,7 +38,7 @@ def test_convert_spreadsheet_to_python_basic(ctx, doc):
         verify=False,
     )
     report = res.get("report", {})
-    assert len(report.get("converted", [])) >= 2, f"Expected conversion, got report: {report}"
+    assert len(report.get("converted", [])) >= 3, f"Expected conversion, got report: {report}"
 
     # Verify sheet PythonImport was created
     sheets = doc.getSheets()
@@ -48,6 +49,10 @@ def test_convert_spreadsheet_to_python_basic(ctx, doc):
     from plugin.calc.python.cell_discovery import is_py_formula_text
     assert is_py_formula_text(target_sheet.getCellByPosition(1, 0).getFormula())
     assert is_py_formula_text(target_sheet.getCellByPosition(1, 1).getFormula())
+    assert is_py_formula_text(target_sheet.getCellByPosition(1, 2).getFormula())
+    if target_sheet.getCellByPosition(1, 2).getValue() != 43891.0:
+        skip_if_py_worker_unavailable(doc, sheet)
+        assert target_sheet.getCellByPosition(1, 2).getValue() == 43891.0
 
 
 @native_test
@@ -76,13 +81,7 @@ def test_convert_vectorized_columns_verify(ctx, doc):
         verify=True,
     )
     if res["failed_verifications"]:
-        probe = sheet.getCellByPosition(9, 0)
-        probe.setFormula('=PY("import numpy; result = 1")')
-        doc.calculateAll()
-        if probe.getValue() != 1.0:
-            import unittest
-
-            raise unittest.SkipTest("numpy unavailable in headless =PY() worker")
+        skip_if_py_worker_unavailable(doc, sheet)
         assert res["failed_verifications"] == [], f"Verification mismatches: {res['failed_verifications']}"
 
     target_sheet = doc.getSheets().getByName("PythonImport")

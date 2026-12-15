@@ -10,6 +10,7 @@ import datetime as dt
 import math
 import time
 
+import numpy as np
 import pytest
 
 import plugin.scripting.calc_functions as calc
@@ -407,9 +408,6 @@ def test_fixed():
 def test_jis():
     assert calc.jis("test") == "ｔｅｓｔ"
 
-def test_numbervalue():
-    assert calc.numbervalue("1,234.56") == 1234.56
-    assert calc.numbervalue("1.234,56", ",", ".") == 1234.56
 
 def test_t():
     assert calc.t("test") == "test"
@@ -907,7 +905,8 @@ def test_logest_nonpositive_y_is_illegal_argument():
 def test_mode_error_without_duplicates_and_lowest_tie():
     assert calc.mode([1, 2, 3]) == "#VALUE!"
     assert calc.isna(calc.mode([1, 2, 3])) is False
-    assert calc.mode([2, 2, 1, 1]) == 1
+    assert calc.mode([2.0, 2.0, 1.0, 1.0]) == 1.0
+    assert calc.mode_sngl([2.0, 2.0, 1.0, 1.0]) == 2.0
     assert calc.mode([1, 1, 2]) == 1
 
 
@@ -1059,7 +1058,6 @@ def test_xmatch_wildcards_and_xlookup_horizontal_scalar():
 def test_xlookup_flat_lookup_returns_matching_row():
     # (N,) into (N, M) used r_flat[:, best_idx], so "b" returned column 1.
     assert calc.xlookup("b", ["a", "b", "c"], [["x", "y"], ["z", "w"], ["p", "q"]]) == ["z", "w"]
-    import numpy as np
 
     got = calc.xlookup("b", np.array(["a", "b", "c"]), np.array([["x", "y"], ["z", "w"], ["p", "q"]]))
     assert list(got) == ["z", "w"]
@@ -1127,8 +1125,6 @@ def test_xmatch_and_xlookup_approximate_modes():
     assert calc.xlookup(20, dup_nums, dup_vals, search_mode=-1) == 3
 
 def test_xor_flattens_ranges_and_does_not_crash_on_arrays():
-    import numpy as np
-
     assert calc.xor(True, False) is True
     assert calc.xor(True, True) is False
     assert calc.xor(1, 0, 1) is False
@@ -1233,6 +1229,7 @@ def test_n_s_text_cells_return_nan():
 def test_sumifs_unpaired_criteria_is_nan():
     assert math.isnan(calc.sumifs([1.0, 2.0, 3.0], [1.0, 2.0, 3.0]))
     assert math.isnan(calc.sumifs([1.0, 2.0], [1.0, 2.0], ">0", [1.0, 2.0]))
+    assert math.isnan(calc.sumifs("abc", [1.0, 2.0]))  # arity is checked before the text sum range (ScSumIfs)
     assert calc.sumifs([1.0, 2.0], [1.0, 2.0], ">1") == 2.0
     assert calc.sumifs([1.0, 2.0]) == 0.0
     # SUMIFS must require paired criteria ranges; a shorter range must be #NUM!, not a partial sum.
@@ -1761,17 +1758,21 @@ def test_last_argument_error_wins_and_blank_text_range():
     assert calc.t(CalcRange([["hi"]])) == "hi"
 
 
-def test_numbers():
-    import numpy as np
-
+def test_numbers(monkeypatch):
     assert list(calc.numbers([10, None, 30, "hi", True, float("nan")], [5, "x"])) == [10.0, 30.0, 1.0, 5.0]
+    assert list(calc.numbers(np.array([[10.0, np.nan], [30.0, 5.0]]))) == [10.0, 30.0, 5.0]
+    assert list(calc.numbers([10.0, float("nan"), 30.0, 5.0])) == [10.0, 30.0, 5.0]
     assert calc.numbers([10, "#DIV/0!"]) == "#DIV/0!"
-    assert isinstance(calc.numbers([1, 2]), np.ndarray)
+
+    import plugin.scripting.venv.calc_functions_n_s as ns
+
+    float_range = CalcRange([[10.0, float("nan")], [30.0, 5.0]])
+    expected = calc.numbers(float_range)
+    monkeypatch.setattr(ns, "extract_numeric_array", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("slow path")))
+    assert list(calc.numbers(float_range)) == list(expected) == [10.0, 30.0, 5.0]
 
 
 def test_quotient():
-    import numpy as np
-
     assert calc.quotient(-7, 2) == -3.0
     assert calc.quotient(7, -2) == -3.0
     assert calc.quotient(-7, -2) == 3.0
@@ -1779,6 +1780,10 @@ def test_quotient():
     assert calc.quotient(None, 2) == 0.0
     assert nan_error_code(calc.quotient(7, 0)) == 502
     assert np.array_equal(calc.quotient(CalcRange([[5], [7]]), 2), np.array([[2.0], [3.0]]))
+    mixed = calc.quotient(["x", 4.0], 2)
+    assert nan_error_code(mixed[0]) == 519
+    assert mixed[1] == 2.0
+    assert calc.quotient([float("nan"), 4.0], 2)[0] == 0.0
 
 
 def test_right():
@@ -1786,6 +1791,9 @@ def test_right():
     assert calc.right("abc") == "c"
     assert calc.right("abc", 5) == "abc"
     assert nan_error_code(calc.right("abc", -1)) == 502
+    assert nan_error_code(calc.right("abc", -0.5)) == 502
+    assert nan_error_code(calc.right("abc", 1e10)) == 502
+    assert nan_error_code(calc.right("abc", math.inf)) == 502
 
 
 def test_trim():
@@ -1807,6 +1815,8 @@ def test_search():
     assert calc.search("a*c", "abbc") == 1.0
     assert calc.search("a?c", "abc") == 1.0
     assert calc.search("a", "aba", 2) == 3.0
+    assert calc.search("a*c", "a\nc") == 1.0
+    assert calc.countif(CalcRange([["a\nc"]]), "a*c") == 1
     assert nan_error_code(calc.search("a.c", "abc")) == 519
     assert nan_error_code(calc.search("z", "abc")) == 519
     assert nan_error_code(calc.search("", "abc")) == 519
@@ -1821,6 +1831,7 @@ def test_substitute():
     assert calc.substitute("a-a-a", "", "X", 1) == "a-a-a"
     assert nan_error_code(calc.substitute("a-a-a", "-", "+", 0)) == 502
     assert nan_error_code(calc.substitute("a-a-a", "-", "+", -1)) == 502
+    assert nan_error_code(calc.substitute("a-a", "-", "+", 1e10)) == 502
 
 
 def test_gcd():
@@ -1834,48 +1845,60 @@ def test_lcm():
     assert calc.lcm(12.5, 5) == 60.0
     assert calc.lcm(4.9, 6.9) == 12.0
     assert calc.lcm([None, "hi"]) == 1.0
+    assert calc.lcm(None, 4) == 0.0
+    assert calc.lcm(CalcRange([[None]]), 4) == 0.0
+    assert math.isnan(calc.lcm((2**52 + 1) * 2**971, (2**52 + 3) * 2**971))
     assert nan_error_code(calc.lcm(-4, 6)) == 502
 
 
 def test_value():
-    import numpy as np
-
     assert calc.value("1,234") == 1234.0
     assert calc.value("1,234.50") == 1234.5
     assert calc.value("$1,234.50") == 1234.5
     assert calc.value("-$1,234.50") == -1234.5
+    assert calc.value("$-5") == -5.0
+    assert calc.value("€5") == 5.0
     assert calc.value("50%") == 0.5
+    assert calc.value("50 %") == 0.5
+    assert calc.value("1,234%") == 12.34
     assert calc.value("2024-01-15") == 45306.0
+    assert abs(calc.value("2024-01-15 12:30") - (45306.0 + 12.5 / 24.0)) < 1e-12
     assert abs(calc.value("12:30") - 12.5 / 24.0) < 1e-12
     assert calc.value(42) == 42.0
     assert calc.value(True) == 1.0
     assert calc.value(None) == 0.0
-    assert nan_error_code(calc.value("")) == 502
-    assert nan_error_code(calc.value("abc")) == 502
-    assert isinstance(calc.numbers([1, 2]), np.ndarray)
+    for bad in ("", "abc", "1,2,3", ",5", "5,", "1 000"):
+        assert nan_error_code(calc.value(bad)) == 502
     assert np.array_equal(calc.value(CalcRange([["1,000"], ["2"]])), np.array([[1000.0], [2.0]]))
+    assert calc.value([float("nan"), "2"])[0] == 0.0
 
 
-def test_maxifs_minifs():
-    vals = [10.0, 25.0, 5.0, 40.0, "text"]
-    cats = ["A", "B", "A", "B", "A"]
-    flags = [1, 1, 2, 2, 1]
-
-    assert calc.maxifs(vals, cats, "A") == 10.0
-    assert calc.maxifs(vals, cats, "B", flags, ">1") == 40.0
-    assert calc.minifs(vals, cats, "B") == 25.0
-    assert calc.minifs(vals, cats, "A", flags, "<2") == 10.0
-    # All-negative matches must not fall back to 0.0; booleans count as 1/0 (ignore_bool=False)
-    assert calc.maxifs([-5, -3, -9], ["x"] * 3, "x") == -3.0
-    assert calc.minifs([-5, -3, -9], ["x"] * 3, "x") == -9.0
-    assert calc.maxifs([True, 0.5], ["x", "x"], "x") == 1.0
-    # No matching numeric cells returns 0.0 (ScMaxIfs_MS / ScMinIfs_MS)
-    assert calc.maxifs(vals, cats, "Z") == 0.0
-    assert calc.minifs(vals, cats, "Z") == 0.0
-    assert calc.maxifs(["only_text"], ["A"], "A") == 0.0
-    # Shape mismatch, odd args, or no criteria pairs returns #VALUE!
-    assert calc.maxifs([1, 2], [1, 2, 3], ">0") == "#VALUE!"
-    assert calc.minifs([1, 2], [1, 2]) == "#VALUE!"
-    assert calc.maxifs([1, 2]) == "#VALUE!"
-    # Errors propagate
-    assert calc.maxifs([10.0, "#DIV/0!"], ["A", "A"], "A") == "#DIV/0!"
+def test_excel2010_dotted_aliases():
+    # One distinguishing case per alias that fails if wired to the wrong helper.
+    assert calc.erf_precise(1.0) == pytest.approx(math.erf(1.0))
+    with pytest.raises(TypeError):
+        calc.erf_precise(0.0, 1.0)  # type: ignore[call-arg]
+    assert calc.erfc_precise(1.0) == pytest.approx(math.erfc(1.0))
+    assert calc.forecast_linear(3.0, [2.0, 4.0], [1.0, 2.0]) == pytest.approx(6.0)
+    assert calc.gammaln_precise(5.0) == pytest.approx(math.lgamma(5.0))
+    assert calc.mode_sngl([1.0, 2.0, 2.0, 3.0]) == 2.0
+    assert calc.norm_inv(0.5, 10.0, 2.0) == pytest.approx(10.0)
+    assert calc.norm_s_inv(0.5) == pytest.approx(0.0)
+    assert calc.percentrank_inc([1.0, 2.0, 3.0, 4.0], 2.0) == pytest.approx(0.333)
+    assert calc.quartile_inc([1.0, 2.0, 3.0, 4.0], 2) == pytest.approx(2.5)
+    assert calc.rank_eq(20.0, [10.0, 20.0, 30.0]) == 2.0
+    # Scipy-backed aliases: exact match against their legacy targets.
+    pytest.importorskip("scipy.stats")
+    for alias, target, args in [
+        ("binom_inv", "critbinom", (10, 0.5, 0.5)),
+        ("chisq_dist_rt", "chidist", (5.0, 3)),
+        ("chisq_inv_rt", "chiinv", (0.05, 3)),
+        ("confidence_norm", "confidence", (0.05, 2.0, 25)),
+        ("f_dist_rt", "fdist", (3.0, 4, 6)),
+        ("f_inv_rt", "finv", (0.05, 4, 6)),
+        ("t_inv_2t", "tinv", (0.05, 10)),
+        ("z_test", "ztest", ([1.0, 2.0, 3.0, 4.0], 2.0, 1.0)),
+    ]:
+        got = getattr(calc, alias)(*args)
+        want = getattr(calc, target)(*args)
+        assert (math.isnan(got) and math.isnan(want)) or got == pytest.approx(want), alias

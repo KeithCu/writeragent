@@ -89,10 +89,14 @@ __all__ = [
     "encodeurl",
     "eomonth",
     "erf",
+    "erf_precise",
     "erfc",
+    "erfc_precise",
     "euroconvert",
     "even",
     "expondist",
+    "f_dist_rt",
+    "f_inv_rt",
     "fact",
     "factdouble",
     "fdist",
@@ -103,6 +107,7 @@ __all__ = [
     "fisherinv",
     "fixed",
     "forecast",
+    "forecast_linear",
     "frequency",
     "fv",
     "fvschedule",
@@ -110,6 +115,7 @@ __all__ = [
     "gammadist",
     "gammainv",
     "gammaln",
+    "gammaln_precise",
     "gauss",
     "gcd",
     "geomean",
@@ -834,6 +840,7 @@ def filter(range_arr: Any, criteria: Any, if_empty: Any = NESTED_ARRAY_NAN) -> A
 def find(find_text: Any, within_text: Any, start_num: Any = 1) -> float:
     # ScInterpreter::ScFind (interpr1.cxx): case-sensitive 1-based search;
     # start_num outside 1..len(within), empty find_text (OUString::indexOf returns -1), or miss is #VALUE!.
+    # ScFind uses GetDouble() and an int cast rather than GetStringPositionArgument, so a negative start is #VALUE!, not Err:502.
     start = whole_number(start_num)
     s = cell_text(within_text)
     needle = cell_text(find_text)
@@ -1003,14 +1010,12 @@ def gauss(x: Any) -> float:
 
 @propagate_errors
 def gcd(*args: Any) -> float:
-    # ScInterpreter::ScGCD (interpr5.cxx): floors each input, rejects negatives with Err:502, skips blanks/text in ranges.
+    # ScInterpreter::ScGCD (interpr5.cxx): floors each input, rejects negatives with Err:502,
+    # skips blanks/text in ranges, and returns 0 when no values are collected (math.gcd() == 0).
     vals = collect_nonneg_ints(*args)
     if vals is None:
         return ILLEGAL_ARGUMENT_NAN
-    acc = 0
-    for v in vals:
-        acc = math.gcd(acc, v)
-    return float(acc)
+    return float(math.gcd(*vals))
 
 
 @propagate_errors
@@ -1064,3 +1069,17 @@ def hypgeomdist(x: Any, n_sample: Any, successes: Any, n_pop: Any) -> float:
     if N == 0:
         return 1.0
     return float(st.hypergeom.pmf(float(k), float(N), float(K), float(n)))  # scipy refuses ints above int64
+
+
+def erf_precise(x: Any) -> float:
+    # ScErf (interpr7.cxx) takes one argument only, unlike legacy calc.erf's optional upper bound.
+    return erf(x)
+
+
+# Excel 2010 names: interpr4.cxx dispatches each MS/PRECISE/LINEAR opcode and its
+# legacy opcode to the same handler (ScErfc, ScFDist, ScFInv, ScForecast, ScGammaLn).
+erfc_precise = erfc
+f_dist_rt = fdist
+f_inv_rt = finv
+forecast_linear = forecast
+gammaln_precise = gammaln

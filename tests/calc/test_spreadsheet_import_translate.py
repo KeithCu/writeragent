@@ -19,6 +19,7 @@ from plugin.scripting.calc_range import CalcRange
 
 from plugin.calc.spreadsheet_import.preprocess import normalize_lo_formula_for_parse
 from plugin.calc.spreadsheet_import.translate import FUNCTION_EMITTERS, TranslationError, translate_formula
+from plugin.scripting.venv.calc_functions_util import nan_error_code
 import pytest
 
 
@@ -202,6 +203,16 @@ def test_translate_and_exec_new_functions():
     locs = dict(base_locs)
     exec(f"result = {res.code}", locs)
     assert locs["result"] == 5.0
+
+
+def test_translate_maxifs_minifs():
+    res_max = translate_formula('=MAXIFS(A1:A4; B1:B4; "B"; C1:C4; ">1")', "D1")
+    assert res_max.ok
+    assert exec_result(res_max, [[10, 25, 5, 40], ["A", "B", "A", "B"], [1, 1, 2, 2]]) == 40.0
+
+    res_min = translate_formula('=MINIFS(A1:A4; B1:B4; "B")', "D1")
+    assert res_min.ok
+    assert exec_result(res_min, [[10, 25, 5, 40], ["A", "B", "A", "B"]]) == 25.0
 
 
 def test_translate_tier_abc_functions():
@@ -933,10 +944,10 @@ def test_translate_mid_and_left_cell_valued_counts():
     assert locs["result"] == "ab"
 
 
-def test_translate_int_argument_truncates_toward_zero():
+def test_translate_left_negative_count_is_err502():
     res = translate_formula("=LEFT(A1;-3.7)", "A1")
     assert res.ok
-    assert exec_result(res, "abcdef") == "abc"
+    assert nan_error_code(exec_result(res, "abcdef")) == 502
 
 
 def test_translate_left_mid_date_propagate_nan():
@@ -1098,9 +1109,7 @@ def test_translate_omitted_args_and_lookup_helpers():
     assert _eval('=IFNA(INDEX(A1:A2;MATCH(99;A1:A2;0));"x")', CalcRange([[1], [2]])) == "x"
 
 
-def test_translate_section5_inline_emitter_fixes():
-    from plugin.scripting.venv.calc_functions_util import nan_error_code
-
+def test_translate_emitters_match_calc_edge_cells():
     assert exec_result(translate_formula("=QUOTIENT(-7;2)", "A1"), []) == -3.0
     assert exec_result(translate_formula('=RIGHT("abc";0)', "A1"), []) == ""
     assert exec_result(translate_formula("=COVAR(A1:A4;B1:B4)", "C1"), [[1, 2, 3, 4], [2, 4, 5, 9]]) == pytest.approx(2.75)
@@ -1120,16 +1129,64 @@ def test_translate_section5_inline_emitter_fixes():
     assert exec_result(translate_formula("=STDEVP(A1:A4)", "B1"), mixed) == pytest.approx(10.0)
     assert exec_result(translate_formula("=VAR(A1:A4)", "B1"), mixed) == pytest.approx(200.0)
     assert exec_result(translate_formula("=VARP(A1:A4)", "B1"), mixed) == pytest.approx(100.0)
+
     assert exec_result(translate_formula("=SUMPRODUCT(VALUE(A1:A3))", "B1"), ["1", "2", "3"]) == 6.0
     assert exec_result(translate_formula("=SUMPRODUCT(QUOTIENT(A1:A3;2))", "B1"), [5.0, 7.0, None]) == 5.0
     assert exec_result(translate_formula("=AVERAGE(TRUE;3)", "A1"), []) == 2.0
+    assert exec_result(translate_formula('=ISNUMBER(SEARCH("x";A1))', "B1"), "abc") is False
+    # Known gap until SEARCH broadcasts over ranges; a visible #VALUE! beats the old silent 'CalcRange(...)' text.
+    with pytest.raises(TypeError):
+        exec_result(translate_formula('=SUMPRODUCT(--ISNUMBER(SEARCH("a";A1:A3)))', "B1"), ["xyz", "qqq", "zzz"])
 
 
-def test_translate_maxifs_minifs():
-    res_max = translate_formula('=MAXIFS(A1:A4; B1:B4; "B"; C1:C4; ">1")', "D1")
-    assert res_max.ok
-    assert exec_result(res_max, [[10, 25, 5, 40], ["A", "B", "A", "B"], [1, 1, 2, 2]]) == 40.0
+def test_translate_excel2010_dotted_aliases():
+    assert exec_result(translate_formula("=ERF.PRECISE(1)", "A1"), []) == pytest.approx(math.erf(1.0))
+    assert exec_result(translate_formula("=NORM.INV(0.5; 10; 2)", "A1"), []) == pytest.approx(10.0)
+    assert exec_result(translate_formula("=MODE.SNGL(A1:A4)", "B1"), [1.0, 2.0, 2.0, 3.0]) == 2.0
+    assert exec_result(translate_formula("=RANK.EQ(20; A1:A3)", "B1"), [10.0, 20.0, 30.0]) == 2.0
+    assert exec_result(translate_formula("=QUARTILE.INC(A1:A4; 2)", "B1"), [1.0, 2.0, 3.0, 4.0]) == pytest.approx(2.5)
+    res_t = translate_formula("=T.INV.2T(0.05; 10)", "A1")
+    assert res_t.ok and res_t.code == "calc.t_inv_2t(0.05, 10)"
 
-    res_min = translate_formula('=MINIFS(A1:A4; B1:B4; "B")', "D1")
-    assert res_min.ok
-    assert exec_result(res_min, [[10, 25, 5, 40], ["A", "B", "A", "B"]]) == 25.0
+
+_ANALYSIS_ADDIN_PREFIX = "COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GET"
+
+
+def test_translate_analysis_addin_prefix_stripped():
+    for plain, args in [
+        ("EDATE", "43831;2"),
+        ("EOMONTH", "43831;1"),
+        ("WORKDAY", "43831;5"),
+        ("QUOTIENT", "-7;2"),
+        ("IMABS", '"3+4i"'),
+        ("BESSELI", "1.5;1"),
+    ]:
+        prefixed_res = translate_formula(f"={_ANALYSIS_ADDIN_PREFIX}{plain}({args})", "A1")
+        plain_res = translate_formula(f"={plain}({args})", "A1")
+        assert prefixed_res.ok, f"{_ANALYSIS_ADDIN_PREFIX}{plain} failed: {prefixed_res.reason}"
+        assert prefixed_res.code == plain_res.code
+
+    bad = translate_formula(f"={_ANALYSIS_ADDIN_PREFIX}NOSUCHFN(1)", "A1")
+    assert not bad.ok
+    assert bad.reason == "UNSUPPORTED_FUNCTION"
+
+
+def test_translate_analysis_addin_double_variants_stay_native():
+    for name, args in [("LCM", "4;6"), ("ISEVEN", "3")]:
+        res = translate_formula(f"={_ANALYSIS_ADDIN_PREFIX}{name}({args})", "A1")
+        assert not res.ok, f"{_ANALYSIS_ADDIN_PREFIX}{name} should stay native"
+        assert res.reason == "UNSUPPORTED_FUNCTION"
+
+    plain_lcm = translate_formula("=LCM(4;6)", "A1")
+    assert plain_lcm.ok
+    prefixed_edate = translate_formula(f"={_ANALYSIS_ADDIN_PREFIX}EDATE(43831;2)", "A1")
+    assert prefixed_edate.ok
+
+
+def test_translate_numbers_agg_rejects_string_literal():
+    res = translate_formula('=AVERAGE(A1:A3;"x")', "B1")
+    assert not res.ok
+    assert res.reason == "UNSUPPORTED_FUNCTION"
+    assert translate_formula("=AVERAGE(1;2)", "A1").ok
+    for fn in ("AVERAGE", "MEDIAN", "STDEV", "STDEVP", "VAR", "VARP"):
+        assert translate_formula(f"={fn}(A1:A3)", "B1").ok

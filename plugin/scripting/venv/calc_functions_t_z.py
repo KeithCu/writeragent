@@ -67,6 +67,7 @@ from .coerce import is_blank_value, is_error_token
 __all__ = [
     "fmt",
     "t",
+    "t_inv_2t",
     "tdist",
     "text",
     "textafter",
@@ -101,6 +102,7 @@ __all__ = [
     "yearfrac",
     "yielddisc",
     "yieldmat",
+    "z_test",
     "ztest",
 ]
 
@@ -615,6 +617,10 @@ def _value_scalar(text: Any) -> float:
     if not s:
         return ILLEGAL_ARGUMENT_NAN
 
+    # Accept "$", "€", "£", "¥" as a leading sign only, and both "-$5" and "$-5" (the venv has no
+    # document locale, so EUR/GBP/JPY prefixes are accepted on purpose). Known gaps: trailing currency
+    # signs such as "5 €", accounting negatives "(1,234)", fractional seconds "12:30:45.5", and
+    # month/day dates with no year such as "1/2" (Err:502 here; en-US Calc accepts M/D).
     sign = ""
     body = s
     if body[0] in "+-":
@@ -624,7 +630,7 @@ def _value_scalar(text: Any) -> float:
     if not sign and body and body[0] in "+-":
         sign, body = body[0], body[1:].lstrip()
 
-    parsed = parse_number_text(sign + body)
+    parsed = parse_number_text(sign + body, for_value=True)
     if parsed is not None:
         return parsed
 
@@ -648,7 +654,8 @@ def value(text: Any) -> float | np.ndarray:
     # ScInterpreter::ScValue (interpr1.cxx): empty cell is 0, numbers/booleans pass through,
     # and strings parse grouped numbers, currency/percent, dates, and times (Err:502 on failure).
     # ScValue parses with the default-locale formatter; the venv has no document locale,
-    # so en-US separators and these currency symbols are assumed.
+    # so en-US separators and these currency symbols are assumed; day-first date forms are
+    # accepted on purpose because parse_date_serial is shared with DATEVALUE.
     return map_scalar_args(_value_scalar, text)
 
 
@@ -1206,3 +1213,9 @@ def ztest(data: Any, x: Any, sigma: Any = OMITTED) -> float:
         return float("nan")
 
     return float(st.norm.sf(z))
+
+
+# Excel 2010 names: interpr4.cxx dispatches ocTInv_2T/ocTInv and ocZTest_MS/ocZTest
+# to the same handlers (ScTInv, ScZTest).
+t_inv_2t = tinv
+z_test = ztest

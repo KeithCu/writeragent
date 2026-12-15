@@ -44,6 +44,7 @@ from plugin.scripting.venv.calc_functions_util import (
     parse_weekend,
     round_half_up,
     serial_to_date,
+    string_position,
     wildcard_fullmatch,
     clean_paired_arrays,
     coupon_schedule,
@@ -128,6 +129,18 @@ def test_find_match_index():
     # Wildcard
     assert _find_match_index("c*", arr, match_mode=2) == 2     # cherry
     assert _find_match_index("?ate", arr, match_mode=2) == 3   # date
+
+
+def test_string_position_out_of_range_returns_minus_one():
+    assert string_position(-5) == -1
+    assert string_position(2**31) == -1
+    assert string_position(float("inf")) == -1
+    assert string_position(3.9) == 3
+
+
+def test_cell_text_rejects_multicell_range():
+    with pytest.raises(TypeError):
+        cell_text(CalcRange([["a"], ["b"]]))
 
 
 def test_extract_numeric_array():
@@ -269,6 +282,7 @@ def test_criteria_reduce():
     assert criteria_reduce([1, 2, 3], [([1, 2, 3], ">10")], sum) == 0.0
     # Numeric text is skipped; booleans count as 1 or 0.
     assert criteria_reduce(["5", True, 4.0], [(["yes", "yes", "yes"], "yes")], sum) == 5.0
+    assert criteria_reduce([float("nan"), 4.0], [(["x", "x"], "x")], sum) == 4.0
     assert criteria_reduce([1, "#N/A"], [([1, 1], 1)], sum) == "#N/A"
     res = criteria_reduce([1, DIV0_NAN], [([1, 1], 1)], sum)
     assert isinstance(res, float) and math.isnan(res) and nan_error_code(res) == 532

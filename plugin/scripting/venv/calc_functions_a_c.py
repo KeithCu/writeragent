@@ -70,6 +70,7 @@ __all__ = [
     "bessely",
     "betadist",
     "betainv",
+    "binom_inv",
     "binomdist",
     "bitand",
     "bitlshift",
@@ -79,6 +80,8 @@ __all__ = [
     "char",
     "chidist",
     "chiinv",
+    "chisq_dist_rt",
+    "chisq_inv_rt",
     "choose",
     "clean",
     "code",
@@ -86,6 +89,7 @@ __all__ = [
     "combina",
     "complex",
     "confidence",
+    "confidence_norm",
     "cot",
     "coth",
     "countif",
@@ -527,7 +531,8 @@ def averageif(r: Any, crit: Any, ar: Any | None = None) -> float | str:
 
 def averageifs(ar: Any, *args: Any) -> float | str:
     # Criteria ranges must match the average range in shape, not just in cell
-    # count. A 2x3 range and a 3x2 range both ravel to 6 and must not be averaged. Calc returns #VALUE!. No pairs must not average the whole range.
+    # count. A 2x3 range and a 3x2 range both ravel to 6 and must not be averaged.
+    # No pairs must not average the whole range. None from criteria_pairs is #VALUE!; see its docstring.
     pairs = criteria_pairs(args)
     if pairs is None:
         return "#VALUE!"
@@ -882,8 +887,8 @@ def countif(r: Any, crit: Any) -> float | str:
 
 def countifs(*args: Any) -> float | str:
     # Every criteria range must be the same shape. A 2x3 and a 3x2 both have
-    # 6 cells; comparing raveled lengths counted them. Calc returns #VALUE!.
-    # No pairs must not sum an empty mask and return 0.
+    # 6 cells; comparing raveled lengths counted them.
+    # No pairs must not sum an empty mask and return 0. None from criteria_pairs is #VALUE!; see its docstring.
     pairs = criteria_pairs(args)
     if pairs is None:
         return "#VALUE!"
@@ -1027,3 +1032,12 @@ def cumipmt(rate: Any, nper: Any, pv: Any, start_period: Any, end_period: Any, t
 @propagate_errors
 def cumprinc(rate: Any, nper: Any, pv: Any, start_period: Any, end_period: Any, type_val: Any) -> float:
     return _cum_payment("ppmt", rate, nper, pv, start_period, end_period, type_val)
+
+
+# Excel 2010 names: interpr4.cxx dispatches ocBinomInv/ocCritBinom, ocChiInv_MS/ocChiInv,
+# and ocConfidence_MS/ocConfidence to the same handlers; ocChiDist_MS is ScChiDist(false)
+# (Excel path), which chidist already takes.
+binom_inv = critbinom
+chisq_dist_rt = chidist
+chisq_inv_rt = chiinv
+confidence_norm = confidence

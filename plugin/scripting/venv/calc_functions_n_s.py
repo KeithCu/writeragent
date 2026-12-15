@@ -31,6 +31,7 @@ from .calc_functions_util import (
     cell_text,
     clean_paired_arrays,
     collect_a_values,
+    criteria_pairs,
     criteria_reduce,
     extract_numeric_array,
     finite_or_nan,
@@ -45,8 +46,8 @@ from .calc_functions_util import (
     py_str,
     scipy_stats,
     serial_to_date,
+    string_position,
     variance,
-    whole_number,
     wildcard_to_regex,
     yearfrac,
 )
@@ -59,6 +60,8 @@ __all__ = [
     "networkdays",
     "networkdays_intl",
     "nominal",
+    "norm_inv",
+    "norm_s_inv",
     "normdist",
     "norminv",
     "normsdist",
@@ -73,6 +76,7 @@ __all__ = [
     "oddlprice",
     "pearson",
     "percentrank",
+    "percentrank_inc",
     "permut",
     "pmt",
     "poisson",
@@ -80,8 +84,10 @@ __all__ = [
     "pv",
     "py_str",
     "quartile",
+    "quartile_inc",
     "quotient",
     "rank",
+    "rank_eq",
     "regex",
     "rept",
     "right",
@@ -271,11 +277,21 @@ def npv(rate: Any, *args: Any) -> float | str:
 
 
 @propagate_errors
-def numbers(*args: Any) -> np.ndarray | float | str:
-    """Flat 1-D float array of numeric and boolean cells in ``args``, dropping blanks and text.
+def numbers(*args: Any) -> np.ndarray:
+    """Flat 1-D float array of numeric and boolean cells in ``args``, dropping blanks, text, and plain NaNs.
 
+    A blank in a numeric range of 100 or more cells arrives as NaN (see ``first_coded_error`` and
+    ``py-data-shapes.md`` Ingress), so plain NaNs are dropped too.
     Matches Calc ``ScInterpreter::IterateParameters`` (interpr6.cxx): booleans count as 1/0.
+    Known gap: empty results passed to ``np.mean`` / ``np.std`` / ``np.var`` (or ``np.std`` on
+    one number) produce NaN (``#NUM!``) instead of Calc's ``#DIV/0!``, and an error token inside
+    a range raises ``TypeError`` (``#VALUE!``) in ``np.*``.
     """
+    if len(args) == 1:
+        # Speed on large numeric ranges: skip per-cell Python loop when CalcRange/ndarray is already float-dtype.
+        arr = np.asarray(args[0])
+        if np.issubdtype(arr.dtype, np.floating):
+            return arr[~np.isnan(arr)]
     return extract_numeric_array(*args, ignore_bool=False, propagate_nan=False)
 
 
@@ -699,15 +715,10 @@ def rept(text: Any, n: Any) -> str | float:
 
 
 @propagate_errors
-def rsq(data_y: Any, data_x: Any) -> float:
-    # Pearson's r, squared. Same pairs and short-sample NaN as pearson.
-    return pearson(data_y, data_x) ** 2
-
-
-@propagate_errors
 def right(text: Any, n: Any = 1) -> str | float:
-    # ScInterpreter::ScRight (interpr1.cxx): negative count is Err:502, zero returns "".
-    count = whole_number(n)
+    # ScInterpreter::ScRight (interpr1.cxx): GetStringPositionArgument uses approxFloor;
+    # negative count is Err:502, zero returns "".
+    count = string_position(n)
     if count < 0:
         return ILLEGAL_ARGUMENT_NAN
     s = cell_text(text)
@@ -717,17 +728,24 @@ def right(text: Any, n: Any = 1) -> str | float:
 
 
 @propagate_errors
+def rsq(data_y: Any, data_x: Any) -> float:
+    # Pearson's r, squared. Same pairs and short-sample NaN as pearson.
+    return pearson(data_y, data_x) ** 2
+
+
+@propagate_errors
 def search(find_text: Any, within_text: Any, start_num: Any = 1) -> float:
-    # ScInterpreter::ScSearch (interpr1.cxx): case-insensitive wildcard search;
-    # start_num < 1 is Err:502, start_num > len(within) or miss is #VALUE!.
-    start = whole_number(start_num)
+    # ScInterpreter::ScSearch (interpr1.cxx): case-insensitive search; start_num < 1 is Err:502,
+    # empty pattern or start_num > len(within) or miss is #VALUE!. Calc picks wildcard, regex, or
+    # plain from the document setting (DetectSearchType); the venv has no document, so wildcard mode is assumed.
+    start = string_position(start_num)
     if start < 1:
         return ILLEGAL_ARGUMENT_NAN
     s = cell_text(within_text)
     pattern = cell_text(find_text)
     if not pattern or start > len(s):
         return VALUE_NAN
-    m = re.search(wildcard_to_regex(pattern), s[start - 1 :], flags=re.IGNORECASE)
+    m = wildcard_to_regex(pattern).search(s[start - 1 :])
     return VALUE_NAN if m is None else float(start + m.start())
 
 
@@ -1012,14 +1030,14 @@ def steyx(data_y: Any, data_x: Any) -> float:
 
 
 @propagate_errors
-def substitute(text: Any, old_text: Any, new_text: Any = "", instance: Any = OMITTED) -> str | float:
+def substitute(text: Any, old_text: Any, new_text: Any, instance: Any = OMITTED) -> str | float:
     # ScInterpreter::ScSubstitute (interpr1.cxx): empty old_text is a no-op; instance < 1 is Err:502.
     s = cell_text(text)
     old_s = cell_text(old_text)
     new_s = cell_text(new_text)
     occ: int | None = None
     if instance is not OMITTED:
-        occ = whole_number(instance)
+        occ = string_position(instance)
         if occ < 1:
             return ILLEGAL_ARGUMENT_NAN
     if not old_s:
@@ -1114,14 +1132,16 @@ def sumif(r: Any, crit: Any, sr: Any | None = None) -> float | str:
 def sumifs(sr: Any, *args: Any) -> float | str:
     # Criteria ranges must match the sum range in shape. A shorter range, or a
     # 2x3 next to a 3x2, must not truncate or line up after ravel; that is NaN
-    # here, same as an odd argument count. No pairs still sums nothing.
-    if len(args) % 2 != 0:
-        return float("nan")
+    # here, same as an odd argument count (ScSumIfs rejects odd arity before
+    # inspecting the sum range, so a text sum range with odd args still returns
+    # NaN). No pairs still sums nothing.
     if not args:
         return 0.0
+    pairs = criteria_pairs(args)
+    if pairs is None:
+        return float("nan")
     if isinstance(sr, str):
         return 0.0
-    pairs = [(args[i], args[i + 1]) for i in range(0, len(args), 2)]
     res = criteria_reduce(sr, pairs, sum)
     return float("nan") if res is None else res
 
@@ -1167,3 +1187,12 @@ def sumsq(*args: Any) -> float | str:
             total += num * num
     # TreatDoubleError: overflow produces NaN.
     return finite_or_nan(float(total))
+
+
+# Excel 2010 names: interpr4.cxx dispatches each _MS/_INC/_EQ opcode and its
+# legacy opcode to the same handler (ScNormInv, ScSNormInv, ScPercentrank, ScQuartile, ScRank).
+norm_inv = norminv
+norm_s_inv = normsinv
+percentrank_inc = percentrank
+quartile_inc = quartile
+rank_eq = rank

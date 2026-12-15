@@ -178,7 +178,7 @@ def test_insert_image_payload_calc_passes_target_doc():
         from plugin.scripting.viz import insert_image_payload_for_doc
 
         insert_image_payload_for_doc(ctx, doc, payload, title="Plot")
-    insert.assert_called_once_with(payload, doc=doc)
+    insert.assert_called_once_with(payload, doc=doc, image_index=0)
 
 
 def test_insert_image_payload_calc_surfaces_egress_failure():
@@ -293,7 +293,7 @@ def test_insert_viz_result_into_doc() -> None:
     with patch("plugin.scripting.viz.insert_image_payload_for_doc") as mock_insert:
         res = insert_viz_result_into_doc(ctx, doc, result)
         assert res == 1
-        mock_insert.assert_called_once_with(ctx, doc, payload, title="Plot")
+        mock_insert.assert_called_once_with(ctx, doc, payload, title="Plot", image_index=0)
 
 
 def test_insert_viz_result_error_details_strip_image():
@@ -339,7 +339,7 @@ def test_insert_viz_result_deep_image_depth_cap():
     at_cap = {"status": "ok", "helper": "quick_plot", "deep": node}
     with patch("plugin.scripting.viz.insert_image_payload_for_doc") as mock_insert:
         assert insert_viz_result_into_doc(ctx, doc, at_cap) == 1
-        mock_insert.assert_called_once_with(ctx, doc, img, title="quick_plot")
+        mock_insert.assert_called_once_with(ctx, doc, img, title="quick_plot", image_index=0)
 
     # One more wrapper (depth 14) is past the container cap for both find and strip.
     past_cap = {"status": "ok", "helper": "quick_plot", "deep": {"n": node}}

@@ -43,11 +43,11 @@ from .calc_functions_util import (
     nan_error_code,
     npf_result,
     propagate_errors,
-    py_str,
     regression_inputs,
     regression_result,
     serial_to_date,
     sorted_match,
+    string_position,
     whole_number,
     yearfrac,
 )
@@ -123,6 +123,7 @@ __all__ = [
     "mirr",
     "mmult",
     "mode",
+    "mode_sngl",
     "mround",
     "mtrans",
     "multinomial",
@@ -509,7 +510,9 @@ def isnontext(val: Any) -> bool:
 
 
 def isnumber(val: Any) -> bool:
-    return is_number(cell_value(val))
+    # ScIsValue (interpr1.cxx): errors (including coded/plain NaN from SEARCH/FIND) are not numbers.
+    v = cell_value(val)
+    return is_number(v) and not is_calc_error(v)
 
 
 def isodd(val: Any) -> bool:
@@ -602,6 +605,23 @@ def large(r: Any, k: Any) -> float:
     return float(np.partition(arr, -ki)[-ki])
 
 
+@propagate_errors
+def lcm(*args: Any) -> float:
+    # ScInterpreter::ScLCM (interpr5.cxx): floors each input, rejects negatives with Err:502,
+    # returns 0 if any input (including a scalar blank) is 0, and returns 1 when no values are
+    # collected (math.lcm() == 1).
+    # Known gap: Calc computes fx * fy / gcd in doubles, so LCM(1e200;1e200) is #NUM! in Calc
+    # and 1e200 here.
+    vals = collect_nonneg_ints(*args)
+    if vals is None:
+        return ILLEGAL_ARGUMENT_NAN
+    try:
+        return float(math.lcm(*vals))
+    except OverflowError:
+        # An exact LCM beyond the double range becomes inf in Calc; plain NaN shows #NUM!.
+        return float("nan")
+
+
 def _regression_line(args: tuple[Any, ...], kwargs: dict[str, Any], *, log: bool) -> list[float]:
     """Shared fit for LINEST and LOGEST: coefficients in ``[mk, …, m1, b]`` order.
 
@@ -637,34 +657,22 @@ def logest(*args: Any, **kwargs: Any) -> Any:
 
 
 @propagate_errors
-def lcm(*args: Any) -> float:
-    # ScInterpreter::ScLCM (interpr5.cxx): floors each input, rejects negatives with Err:502,
-    # returns 0 if any input is 0, and returns 1 when no values are collected (starts at fy = 1.0).
-    vals = collect_nonneg_ints(*args)
-    if vals is None:
+def left(text: Any, n: Any = 1) -> str | float:
+    # ScInterpreter::ScLeft (interpr1.cxx): GetStringPositionArgument; negative count is Err:502.
+    count = string_position(n)
+    if count < 0:
         return ILLEGAL_ARGUMENT_NAN
-    if not vals:
-        return 1.0
-    if 0 in vals:
-        return 0.0
-    acc = 1
-    for v in vals:
-        acc = math.lcm(acc, v)
-    try:
-        return finite_or_nan(float(acc))
-    except OverflowError:
-        return finite_or_nan(math.inf)
+    return cell_text(text)[:count]
 
 
 @propagate_errors
-def left(text: Any, n: Any = 1) -> str:
-    return py_str(text)[: whole_number(n)]
-
-
-@propagate_errors
-def mid(text: Any, start: Any, n: Any) -> str:
-    s = max(0, whole_number(start) - 1)
-    return py_str(text)[s : s + whole_number(n)]
+def mid(text: Any, start: Any, n: Any) -> str | float:
+    # ScInterpreter::ScMid (interpr1.cxx): GetStringPositionArgument; start < 1 or count < 0 is Err:502.
+    pos = string_position(start)
+    count = string_position(n)
+    if pos < 1 or count < 0:
+        return ILLEGAL_ARGUMENT_NAN
+    return cell_text(text)[pos - 1 : pos - 1 + count]
 
 
 @propagate_errors
@@ -770,17 +778,17 @@ def maxa(*args: Any) -> float:
     return _a_extreme(args, np.max)
 
 
-def _extreme_ifs(values: Any, args: tuple[Any, ...], pick: Callable[[list[float]], float]) -> float | str:
+def _extreme_ifs(values: Any, args: tuple[Any, ...], reduce: Callable[[list[float]], float]) -> float | str:
     # ScMaxIfs_MS / ScMinIfs_MS (interpr1.cxx) return 0.0 when no numeric cell matches.
     pairs = criteria_pairs(args)
     if pairs is None:
         return "#VALUE!"
-    res = criteria_reduce(values, pairs, lambda vals: pick(vals) if vals else 0.0)
+    res = criteria_reduce(values, pairs, reduce)
     return "#VALUE!" if res is None else res
 
 
 def maxifs(max_range: Any, *args: Any) -> float | str:
-    return _extreme_ifs(max_range, args, max)
+    return _extreme_ifs(max_range, args, lambda v: max(v, default=0.0))
 
 
 def _as_matrix(matrix: np.ndarray) -> np.ndarray:
@@ -819,7 +827,7 @@ def mina(*args: Any) -> float:
 
 
 def minifs(min_range: Any, *args: Any) -> float | str:
-    return _extreme_ifs(min_range, args, min)
+    return _extreme_ifs(min_range, args, lambda v: min(v, default=0.0))
 
 
 def minverse(matrix: Any) -> Any:
@@ -851,20 +859,25 @@ def mmult(array1: Any, array2: Any) -> Any:
         return "#VALUE!"
 
 
-@propagate_errors
-def mode(*args: Any) -> Any:
-    # ScModalValue (interpr3.cxx) takes one or more arguments and keeps
-    # numbers only, so mode(1, 2, 2) works and text is not a candidate.
-    # A Calc bool is a numeric cell, so True and 1 are the same value and
-    # must stay merged.
+def _mode_counts(args: tuple[Any, ...]) -> tuple[Counter[float], int] | str:
+    # ScModalValue / ScModalValue_MS (interpr3.cxx) keep numbers only (bool is
+    # numeric in Calc) and push NoValue (#VALUE!) for empty or no repeat.
     arr = extract_numeric_array(*args, ignore_bool=False, propagate_nan=False)
-    # ScModalValue (interpr3.cxx) pushes NoValue (#VALUE!) for empty or no repeat.
     if not arr.size:
         return "#VALUE!"
     counts = Counter(arr.tolist())
     best = max(counts.values())
     if best < 2:
         return "#VALUE!"
+    return counts, best
+
+
+@propagate_errors
+def mode(*args: Any) -> Any:
+    res = _mode_counts(args)
+    if isinstance(res, str):
+        return res
+    counts, best = res
     # Tie-break is the lowest value, the first run after ScModalValue sorts.
     # mode([2, 2, 1, 1]) was 2 when Counter's first key won.
     return float(min(value for value, count in counts.items() if count == best))
@@ -951,3 +964,15 @@ def munit(dimension: Any) -> Any:
         return "#VALUE!"
     # np.eye of a size in 1..1024 does not raise
     return np.eye(size).tolist()
+
+
+@propagate_errors
+def mode_sngl(*args: Any) -> Any:
+    # ScModalValue_MS(bSingle) (interpr3.cxx) sorts tied modes by their first
+    # position in the input and returns the earliest tied value, unlike legacy
+    # ScModalValue which returns the lowest tied value.
+    res = _mode_counts(args)
+    if isinstance(res, str):
+        return res
+    counts, best = res
+    return float(next(value for value, count in counts.items() if count == best))

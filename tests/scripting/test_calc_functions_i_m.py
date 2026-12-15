@@ -215,6 +215,7 @@ _BAD_INPUTS: list[tuple[str, str, tuple[object, ...], object]] = [
     ("isnumber-blank", "isnumber", (None,), False),
     ("isnumber-zero", "isnumber", (0,), True),
     ("isnumber-inf", "isnumber", (_INF,), True),
+    ("isnumber-nan", "isnumber", (float("nan"),), False),
     ("isodd-text", "isodd", ("text",), False),
     ("isodd-blank", "isodd", (None,), False),
     ("isodd-zero", "isodd", (0,), False),
@@ -721,7 +722,7 @@ def test_is_predicates_and_iferror_unwrap_calc_range():
     assert calc.ifna(lambda: CalcRange([[7]]), 99) == 7
     assert math.isnan(calc.ifna(lambda: CalcRange([[None]]), 0) + 1)
     assert calc.left("abcdef", None) == ""
-    assert calc.mid("abcdef", None, 2) == "ab"
+    assert nan_error_code(calc.mid("abcdef", None, 2)) == 502
     # Multi-cell CalcRange is not a scalar match and does not raise.
     multi = CalcRange([[1, 2], [3, 4]])
     assert calc.isblank(multi) is False
@@ -759,3 +760,62 @@ def test_kurt_mdeterm_linest_do_not_warn():
         assert math.isnan(calc.kurt(1e308, 1e308, -1e308, 5))
         assert math.isinf(calc.mdeterm([[1e200, 0], [0, 1e200]]))
         assert len(calc.linest([1, 2, 3], [1e308, -1e308, 1e308])) == 2
+
+
+def test_lcm():
+    assert calc.lcm(12.5, 5) == 60.0
+    assert calc.lcm(4.9, 6.9) == 12.0
+    assert calc.lcm([None, "hi"]) == 1.0
+    assert calc.lcm(None, 4) == 0.0
+    assert calc.lcm(CalcRange([[None]]), 4) == 0.0
+    assert math.isnan(calc.lcm((2**52 + 1) * 2**971, (2**52 + 3) * 2**971))
+    assert nan_error_code(calc.lcm(-4, 6)) == 502
+
+
+def test_left_and_mid():
+    assert calc.left(111.0, 5) == "111"
+    assert calc.left("abc", 2147483647.5) == "abc"
+    assert nan_error_code(calc.left("abc", -1)) == 502
+    assert calc.mid(111.0, 2, 2) == "11"
+    assert calc.mid("abc", 1, 2147483647.5) == "abc"
+    assert nan_error_code(calc.mid("abc", 0, 1)) == 502
+    assert nan_error_code(calc.mid("abc", 1, -1)) == 502
+
+
+def test_jis_multicell_range_raises():
+    with pytest.raises(TypeError):
+        calc.jis(CalcRange([["a"], ["b"]]))
+
+
+def test_maxifs_minifs():
+    vals = [10.0, 25.0, 5.0, 40.0, "text"]
+    cats = ["A", "B", "A", "B", "A"]
+    flags = [1, 1, 2, 2, 1]
+
+    assert calc.maxifs(vals, cats, "A") == 10.0
+    assert calc.maxifs(vals, cats, "B", flags, ">1") == 40.0
+    assert calc.minifs(vals, cats, "B") == 25.0
+    assert calc.minifs(vals, cats, "A", flags, "<2") == 10.0
+    # CalcRange is what =PY() passes in real use
+    assert calc.maxifs(CalcRange([[10.0, None], [-3.0, 25.0]]), CalcRange([["A", "A"], ["B", "B"]]), "B") == 25.0
+    # All-negative matches must not fall back to 0.0; blanks (None and plain NaN from 100+ cell ranges) are skipped (IterateParametersIfs)
+    assert calc.maxifs([-5, -3, -9], ["x"] * 3, "x") == -3.0
+    assert calc.minifs([-5, -3, -9], ["x"] * 3, "x") == -9.0
+    assert calc.maxifs([None, -3.0], ["x", "x"], "x") == -3.0
+    assert calc.maxifs([float("nan"), -3.0], ["x", "x"], "x") == -3.0
+    assert calc.minifs([float("nan"), -3.0], ["x", "x"], "x") == -3.0
+    # TRUE is a numeric cell in Calc (hasNumeric), so it counts as 1
+    assert calc.maxifs([True, 0.5], ["x", "x"], "x") == 1.0
+    # No matching numeric cells returns 0.0 (ScMaxIfs_MS / ScMinIfs_MS)
+    assert calc.maxifs(vals, cats, "Z") == 0.0
+    assert calc.minifs(vals, cats, "Z") == 0.0
+    assert calc.maxifs(["only_text"], ["A"], "A") == 0.0
+    # Shape mismatch, odd args, or no criteria pairs returns #VALUE!
+    assert calc.maxifs([1, 2], [1, 2, 3], ">0") == "#VALUE!"
+    assert calc.minifs([1, 2], [1, 2]) == "#VALUE!"
+    assert calc.maxifs([1, 2]) == "#VALUE!"
+    # Errors propagate (including coded Err NaNs)
+    assert calc.maxifs([10.0, "#DIV/0!"], ["A", "A"], "A") == "#DIV/0!"
+    assert calc.maxifs([1.0], [1.0], CalcRange([["#N/A"]])) == "#N/A"
+    err_nan = calc.maxifs([1.0, DIV0_NAN], ["x", "x"], "x")
+    assert isinstance(err_nan, float) and nan_error_code(err_nan) == 532
