@@ -43,7 +43,6 @@ from .calc_functions_util import (
     is_number,
     least_squares,
     match_criteria,
-    multi_criteria_mask,
     nan_error_code,
     npf_period_payment,
     npf_result,
@@ -945,9 +944,11 @@ def mask(range_arr: Any, criterion: Any) -> np.ndarray | float | str:
     if err is not None:
         return err
     arr = np.asarray(range_arr, dtype=object)
-    flat_mask = multi_criteria_mask([(arr, criterion)])
-    assert flat_mask is not None
-    return flat_mask.reshape(arr.shape)
+    return np.fromiter(
+        (match_criteria(v, criterion) for v in arr.ravel()),
+        dtype=bool,
+        count=arr.size,
+    ).reshape(arr.shape)
 
 
 # Do not @propagate_errors: criteria compare error values by their text (see is_criteria_blank).
