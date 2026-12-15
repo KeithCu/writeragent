@@ -776,17 +776,17 @@ def maxa(*args: Any) -> float:
     return _a_extreme(args, np.max)
 
 
-def _extreme_ifs(values: Any, args: tuple[Any, ...], pick: Callable[[list[float]], float]) -> float | str:
+def _extreme_ifs(values: Any, args: tuple[Any, ...], reduce: Callable[[list[float]], float]) -> float | str:
     # ScMaxIfs_MS / ScMinIfs_MS (interpr1.cxx) return 0.0 when no numeric cell matches.
     pairs = criteria_pairs(args)
     if pairs is None:
         return "#VALUE!"
-    res = criteria_reduce(values, pairs, lambda vals: pick(vals) if vals else 0.0)
+    res = criteria_reduce(values, pairs, reduce)
     return "#VALUE!" if res is None else res
 
 
 def maxifs(max_range: Any, *args: Any) -> float | str:
-    return _extreme_ifs(max_range, args, max)
+    return _extreme_ifs(max_range, args, lambda v: max(v, default=0.0))
 
 
 def _as_matrix(matrix: np.ndarray) -> np.ndarray:
@@ -825,7 +825,7 @@ def mina(*args: Any) -> float:
 
 
 def minifs(min_range: Any, *args: Any) -> float | str:
-    return _extreme_ifs(min_range, args, min)
+    return _extreme_ifs(min_range, args, lambda v: min(v, default=0.0))
 
 
 def minverse(matrix: Any) -> Any:

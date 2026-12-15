@@ -1089,12 +1089,10 @@ def extract_numeric_array(
 def criteria_pairs(args: tuple[Any, ...]) -> list[tuple[Any, Any]] | None:
     """Criteria pairs for AVERAGEIFS, COUNTIFS, MAXIFS, MINIFS, and SUMIFS. None means invalid arity.
 
-    Calc shows Err:511 for odd arity (each caller's parameter check: ScAverageIfs / ScCountIfs
-    at interpr1.cxx:6779, :6796; ScMaxIfs_MS / ScMinIfs_MS at :6828, :6846) and Err:502 for a
-    shape mismatch (IterateParametersIfs, interpr1.cxx:6369-6372 and :6614-6618). This family
-    returns Excel's "#VALUE!" on purpose; the family keeps the Excel-facing code because moving
-    the whole family to Calc codes is a separate decision for Keith. SUMIFS also uses it, after
-    returning 0.0 for no pairs, and maps None to NaN.
+    Calc's ScAverageIfs, ScCountIfs, ScMinIfs_MS, and ScMaxIfs_MS each reject arity with
+    FormulaError::ParameterExpected (Err:511), and IterateParametersIfs gives Err:502 for a
+    shape mismatch. This family keeps Excel's "#VALUE!" so it reports one code for arity
+    and shape errors.
     """
     if len(args) % 2 != 0 or not args:
         return None
@@ -1115,8 +1113,8 @@ def criteria_reduce(
     if mask is None:
         return None
     cells = v_arr.ravel()[mask]
-    err = first_error(cells)
-    return float(reduce(extract_numeric_array(cells, ignore_bool=False).tolist())) if err is None else err
+    err = first_coded_error(cells)
+    return float(reduce(extract_numeric_array(cells, ignore_bool=False, propagate_nan=False).tolist())) if err is None else err
 
 
 def _complex_coeff(n: float) -> str:
@@ -1151,9 +1149,9 @@ def multi_criteria_mask(
     """Evaluate multiple (criteria_range, criterion) pairs.
 
     Returns a 1D boolean mask, or None when a range differs in shape.
-    Excel COUNTIFS / AVERAGEIFS / SUMIFS need the same number of
-    rows and columns. Ravelling first made a 2x3 range and a 3x2 range look
-    equal. None tells the caller to return #VALUE! instead of truncating.
+    The *IFS family needs the same number of rows and columns. Ravelling first
+    made a 2x3 range and a 3x2 range look equal. None tells the caller to return
+    #VALUE! instead of truncating.
     """
     parsed: list[tuple[np.ndarray, Any]] = []
     target = base_shape
