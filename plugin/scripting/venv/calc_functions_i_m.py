@@ -26,6 +26,7 @@ from plugin.scripting.calc_range import CalcRange
 from .calc_functions_util import (
     ILLEGAL_ARGUMENT_NAN,
     MAX_GENERATED_CELLS,
+    VALUE_NAN,
     as_2d,
     as_nonzero,
     cell_text,
