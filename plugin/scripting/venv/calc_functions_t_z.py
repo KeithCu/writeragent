@@ -617,7 +617,8 @@ def _value_scalar(text: Any) -> float:
 
     # Accept "$", "€", "£", "¥" and both "-$5" and "$-5"; the venv has no document locale, so
     # EUR/GBP/JPY signs are accepted on purpose so converted euro-locale sheets (e.g. "€5") still parse.
-    # Accounting negatives "(1,234)" and fractional seconds "12:30:45.5" are not accepted.
+    # Known gaps: accounting negatives "(1,234)", fractional seconds "12:30:45.5", and month/day
+    # dates with no year such as "1/2" (Err:502 here; en-US Calc accepts M/D).
     sign = ""
     body = s
     if body[0] in "+-":
@@ -627,14 +628,9 @@ def _value_scalar(text: Any) -> float:
     if not sign and body and body[0] in "+-":
         sign, body = body[0], body[1:].lstrip()
 
-    percent = 0
-    while body.endswith("%"):
-        body = body[:-1].rstrip()
-        percent += 1
-
     parsed = parse_number_text(sign + body, for_value=True)
     if parsed is not None:
-        return finite_or_nan(parsed * (10.0 ** (-2 * percent)))
+        return parsed
 
     date_ser = parse_date_serial(s)
     if date_ser is not None:
