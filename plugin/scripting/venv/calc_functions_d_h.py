@@ -22,7 +22,6 @@ from .calc_functions_util import (
     DIV0_NAN,
     ILLEGAL_ARGUMENT_NAN,
     MAX_GENERATED_CELLS,
-    NA_NAN,
     NESTED_ARRAY_NAN,
     OMITTED,
     VALUE_NAN,
@@ -45,15 +44,17 @@ from .calc_functions_util import (
     is_criteria_blank,
     match_criteria,
     npf_annuity,
+    pad_value,
+    params_error,
     parse_date_serial,
     propagate_errors,
     py_str,
     regression_result,
     round_half_up,
     round_sig,
-    scalar_args_error,
     scipy_stats,
     serial_to_date,
+    shaped_grid,
     stack_grids,
     trend_fit,
     whole_number,
@@ -1096,10 +1097,12 @@ gammaln_precise = gammaln
 
 def drop(array: Any, rows: Any = 0, cols: Any = 0) -> list[list[Any]] | float | str:
     # ScTakeOrDrop (interpr1.cxx): drops leading (>0) or trailing (<0) rows/cols; abs(n) >= size leaves that axis unchanged.
-    err = scalar_args_error(rows, cols)
+    err = params_error(rows, cols)
     if err is not None:
         return err
-    grid = as_2d(array)
+    grid = shaped_grid(array)
+    if not isinstance(grid, np.ndarray):
+        return grid
     n_rows, n_cols = grid.shape
     r = whole_number(rows)
     c = whole_number(cols)
@@ -1110,10 +1113,12 @@ def drop(array: Any, rows: Any = 0, cols: Any = 0) -> list[list[Any]] | float | 
 
 def expand(array: Any, rows: Any = OMITTED, cols: Any = OMITTED, pad_with: Any = OMITTED) -> list[list[Any]] | float | str:
     # ScExpand (interpr1.cxx): pads array to (rows, cols) with pad_with (default #N/A); target < 1 or shrinking is Err:502.
-    err = scalar_args_error(rows, cols, pad_with)
+    err = params_error(rows, cols, pad_with)
     if err is not None:
         return err
-    grid = as_2d(array)
+    grid = shaped_grid(array)
+    if not isinstance(grid, np.ndarray):
+        return grid
     n_rows, n_cols = grid.shape
     target_r = n_rows if rows is OMITTED else whole_number(rows)
     target_c = n_cols if cols is OMITTED else whole_number(cols)
@@ -1121,9 +1126,7 @@ def expand(array: Any, rows: Any = OMITTED, cols: Any = OMITTED, pad_with: Any =
         return ILLEGAL_ARGUMENT_NAN
     if target_r * target_c > MAX_GENERATED_CELLS:
         return VALUE_NAN
-    pad = NA_NAN if pad_with is OMITTED else cell_value(pad_with)
-    if pad is None:
-        pad = ""  # GetDoubleOrString (interpr4.cxx) reads empty cells via GetCellString
+    pad = pad_value(pad_with)
     out = np.full((target_r, target_c), pad, dtype=object)
     out[:n_rows, :n_cols] = grid
     return out.tolist()

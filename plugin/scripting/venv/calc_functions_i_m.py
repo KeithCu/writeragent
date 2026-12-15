@@ -938,8 +938,8 @@ def multinomial(*args: Any) -> float:
 @propagate_errors
 def munit(dimension: Any) -> Any:
     # ScEMat (interpr5.cxx): GetUInt32 truncates, then dimension 0 is IllegalArgument,
-    # so np.eye(0) must not return []. Above MAX_GENERATED_CELLS (1024^2), Calc pushes
-    # MatrixSize when the square is not allocatable; this helper returns "#VALUE!".
+    # so np.eye(0) must not return []. Calc pushes MatrixSize only when the square is not
+    # allocatable; this helper caps at MAX_GENERATED_CELLS to bound worker memory and returns "#VALUE!".
     try:
         size = int(dimension)
     except (ValueError, TypeError, OverflowError):

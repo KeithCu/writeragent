@@ -841,11 +841,16 @@ def test_drop_and_expand():
     assert nan_error_code(calc.expand([[1, 2], [3, 4]], None, 3)) == 502
     assert nan_error_code(calc.expand([[1, 2]], 0, 2)) == 502
     assert nan_error_code(calc.expand([[1]], 100_000, 100_000)) == 519
+    assert nan_error_code(calc.drop([], 1)) == 502
+    assert nan_error_code(calc.expand([], 1, 1)) == 502
+    with pytest.raises(TypeError):
+        calc.expand([[1, 2, 3]], 2, 3, CalcRange([["a", "b", "c"]]))
 
 
 def test_hstack():
     hs = calc.hstack([[1], [2]], [[3, 4]])
     assert hs[0] == [1, 3, 4] and hs[1][0] == 2 and nan_error_code(hs[1][1]) == 0x7FFF
+    assert nan_error_code(calc.hstack([])) == 502
 
 
 def test_decimal_multicell_range_raises():

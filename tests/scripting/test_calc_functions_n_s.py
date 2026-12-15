@@ -796,3 +796,4 @@ def test_sequence_and_randarray():
     assert len(ra_f) == 2 and all(0.0 <= v <= 1.0 for row in ra_f for v in row)
     assert nan_error_code(calc.randarray(1, 1, 10, 5)) == 502
     assert nan_error_code(calc.randarray(100_000, 100_000)) == 519
+    assert calc.randarray(1, 1, 1e300, 1e300, True) == [[1e300]]

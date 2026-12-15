@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 import math
+import numpy as np
 import pytest
 
 import plugin.scripting.calc_functions as calc
@@ -568,3 +569,7 @@ def test_choosecols_chooserows():
     assert nan_error_code(calc.choosecols(grid, 0, NA_NAN)) == 504
     assert nan_error_code(calc.choosecols(grid, "x")) == 504
     assert nan_error_code(calc.choosecols(grid, [1] * 2_000_000)) == 519
+    assert nan_error_code(calc.choosecols(grid, np.array([[1.0, np.nan]]))) == 504
+    assert calc.choosecols(grid, [[1, 3], [2, 1]]) == [[1, 2, 3, 1], [4, 5, 6, 4], [7, 8, 9, 7]]
+    assert nan_error_code(calc.choosecols([], 1)) == 502
+    assert nan_error_code(calc.chooserows([], 1)) == 502

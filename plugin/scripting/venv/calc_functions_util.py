@@ -21,7 +21,7 @@ How a helper reports a sheet error. Each function uses one of these, and its tes
    NA_NAN shows #N/A (na, xmatch miss, textsplit padding, textafter/textbefore miss or empty text, prob size
    mismatch, take count 0, empty tocol/torow, stack/expand/wrap padding), NESTED_ARRAY_NAN shows Err:533 (filter with no match and no if_empty),
    VALUE_NAN shows #VALUE! (textafter/textbefore bad flag or instance, encodeurl and numbervalue empty text,
-   find/search miss, empty pattern, start outside the text (FIND) / past the text (SEARCH), trimrange mode, and the generated-array size cap),
+   find/search miss, empty pattern, start outside the text (FIND) / past the text (SEARCH), trimrange mode, empty vstack()/hstack(), and the generated-array size cap),
    DIV0_NAN shows #DIV/0! (gammadist density at 0 with alpha < 1, averageif/averageifs no match), ILLEGAL_PARAMETER_NAN
    shows Err:504 (xmatch bad mode, choose* index, tocol ignore, wrap count), and ILLEGAL_ARGUMENT_NAN shows Err:502 (the domain checks
    of negbinomdist, hypgeomdist, combina, fact, the bit functions, decimal radix, db, ddb,
@@ -115,8 +115,8 @@ def _require_samples(n: int, k: int, const: bool) -> None:
 _SERIAL_OFFSET: int = 693594
 # Sentinel for an omitted optional argument: a present None is a blank cell, so it cannot mean "omitted".
 OMITTED: Any = object()
-# Cap generated arrays to bound sandbox worker memory; chosen to match the earlier munit 1024-squared
-# bound (Calc's own limit in ScMatrix::IsSizeAllocatable is higher, so the cap belongs to the helper).
+# Cap generated arrays to bound sandbox worker memory to about 1M Python objects (a full
+# 1,048,576-row column; Calc's own limit in ScMatrix::IsSizeAllocatable is higher).
 MAX_GENERATED_CELLS: int = 1024 * 1024
 
 _WEEKEND_MAPPING: dict[int, tuple[int, ...]] = {
@@ -172,11 +172,23 @@ def as_2d(arr: Any, dtype: Any = object) -> np.ndarray:
     return grid
 
 
+def shaped_grid(array: Any) -> np.ndarray | float:
+    """Normalize an array-shaping input with ``as_2d``, returning ``ILLEGAL_ARGUMENT_NAN`` (Err:502) for an empty grid."""
+    grid = as_2d(array)
+    return ILLEGAL_ARGUMENT_NAN if grid.size == 0 else grid
+
+
 def stack_grids(arrays: tuple[Any, ...], axis: int) -> list[list[Any]] | float:
     """ScHorizontalOrVerticalStack (interpr1.cxx): stack 2-D grids along axis, padding the other axis with #N/A."""
     if not arrays:
+        # Calc cannot reach this (MustHaveParamCountMin rejects it; unreachable "No result" would be #N/A).
         return VALUE_NAN
-    grids = [as_2d(a) for a in arrays]
+    grids: list[np.ndarray] = []
+    for arr in arrays:
+        grid = shaped_grid(arr)
+        if not isinstance(grid, np.ndarray):
+            return grid
+        grids.append(grid)
     other = 1 - axis
     max_other = max(g.shape[other] for g in grids)
     if sum(g.shape[axis] for g in grids) * max_other > MAX_GENERATED_CELLS:
@@ -204,7 +216,7 @@ def argument_error(arg: Any) -> float | str | None:
     return first_error(cells.ravel()) if cells.ndim == 0 else first_coded_error(cells.ravel())
 
 
-def scalar_args_error(*params: Any) -> float | str | None:
+def params_error(*params: Any) -> float | str | None:
     """First error across parameters in last-argument-wins order (see ``propagate_errors``).
 
     Callers leave out the data array because shaping functions carry the array's cell errors through
@@ -221,6 +233,16 @@ def py_str(val: Any) -> str:
     """Text of a value, "" for a blank cell. Inline =PY() code calls it to avoid the str( token."""
     val = cell_value(val)
     return "" if val is None else str(val)
+
+
+def pad_value(pad_with: Any) -> Any:
+    """Normalize an optional pad_with scalar: OMITTED -> #N/A, blank -> "", multi-cell -> TypeError (#VALUE!)."""
+    if pad_with is OMITTED:
+        return NA_NAN
+    pad = cell_value(pad_with)
+    if isinstance(pad, (CalcRange, np.ndarray, list)):
+        raise TypeError("expected a scalar pad_with value, not a multi-cell range or array")
+    return "" if pad is None else pad
 
 
 def cell_text(val: Any) -> str:
@@ -297,7 +319,7 @@ def propagate_errors(fn: Callable[..., Any]) -> Callable[..., Any]:
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         args = tuple(cell_value(a) for a in args)
         kwargs = {k: cell_value(v) for k, v in kwargs.items()}
-        err = scalar_args_error(*args, *kwargs.values())
+        err = params_error(*args, *kwargs.values())
         if err is not None:
             return err
         return fn(*args, **kwargs)
