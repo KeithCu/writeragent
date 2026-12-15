@@ -21,7 +21,7 @@ How a helper reports a sheet error. Each function uses one of these, and its tes
    NA_NAN shows #N/A (na, xmatch miss, textsplit padding, textafter/textbefore miss or empty text, prob size
    mismatch), NESTED_ARRAY_NAN shows Err:533 (filter with no match and no if_empty),
    VALUE_NAN shows #VALUE! (textafter/textbefore bad flag or instance, encodeurl and numbervalue empty text,
-   find and search misses),
+   find/search miss, empty pattern, or start past the text),
    DIV0_NAN shows #DIV/0! (gammadist density at 0 with alpha < 1, averageif/averageifs no match), ILLEGAL_PARAMETER_NAN
    shows Err:504 (xmatch bad mode), and ILLEGAL_ARGUMENT_NAN shows Err:502 (the domain checks
    of negbinomdist, hypgeomdist, combina, fact, the bit functions, decimal radix, db, ddb,
@@ -184,8 +184,17 @@ def whole_number(val: Any) -> int:
     return approx_floor(number) if number >= 0 else -approx_floor(-number)
 
 
+def string_position(val: Any) -> int:
+    """String position/count as GetStringPositionArgument reads it (interpre.hxx): approxFloor, blank is 0."""
+    return approx_floor(0.0 if val is None else float(val))
+
+
 def map_scalar_args(fn: Callable[..., float], *args: Any) -> float | np.ndarray:
-    """Apply a scalar ``fn`` (returning ``float``) elementwise when any arg is a multi-cell range or array."""
+    """Apply a scalar ``fn`` (returning ``float``) elementwise when any arg is a multi-cell range or array.
+
+    Per-element ``ValueError`` / ``TypeError`` becomes ``VALUE_NAN`` (``#VALUE!``); a plain NaN blank
+    in a numeric range of 100 or more cells still gives ``Err:502``.
+    """
     arrays = [np.asarray(a, dtype=object) for a in args]
     if all(a.ndim == 0 for a in arrays):
         return fn(*args)
@@ -193,7 +202,10 @@ def map_scalar_args(fn: Callable[..., float], *args: Any) -> float | np.ndarray:
     shape = broadcasted[0].shape
     out = np.empty(shape, dtype=float)
     for idx in np.ndindex(shape):
-        out[idx] = fn(*(a[idx] for a in broadcasted))
+        try:
+            out[idx] = fn(*(a[idx] for a in broadcasted))
+        except (ValueError, TypeError):
+            out[idx] = VALUE_NAN
     return out
 
 
@@ -268,9 +280,21 @@ def parse_number_text(
     dec: str = ".",
     grp: str = ",",
     *,
-    strict_groups: bool = False,
+    for_value: bool = False,
 ) -> float | None:
-    """Parse a number string with decimal/group separators and trailing '%', or None if invalid."""
+    """Parse a number string with decimal/group separators and trailing '%', or None if invalid.
+
+    When ``for_value`` is True (VALUE's en-US scan), grouped digits must be in threes and inner
+    spaces are not separators.
+    """
+    if not for_value:
+        # Spaces, tabs, and line breaks are removed, then each trailing '%'
+        # divides by 100. float("5%") and float("1 000") must not be NaN.
+        s = "".join(ch for ch in s if ch not in " \t\r\n")
+    percent = 0
+    while s.endswith("%"):
+        s = s[:-1].rstrip() if for_value else s[:-1]
+        percent += 1
     # When the group separator equals the decimal separator, do not strip it.
     # numbervalue("1,5", ",") is 1.5, not 15.
     if grp != dec:
@@ -281,7 +305,7 @@ def parse_number_text(
         # them from the fraction would turn "1.2,3" into 1.23.
         split_at = s.find(dec)
         head, tail = (s, "") if split_at < 0 else (s[:split_at], s[split_at:])
-        if strict_groups and grp and grp in head:
+        if for_value and grp and grp in head:
             if not re.fullmatch(rf"[+-]?\d{{1,3}}(?:{re.escape(grp)}\d{{3}})+", head):
                 return None
         for ch in grp:
@@ -289,14 +313,6 @@ def parse_number_text(
         s = head + tail
     if dec != ".":
         s = s.replace(dec, ".", 1)
-    if not strict_groups:
-        # Spaces, tabs, and line breaks are removed, then each trailing '%'
-        # divides by 100. float("5%") and float("1 000") must not be NaN.
-        s = "".join(ch for ch in s if ch not in " \t\r\n")
-    percent = 0
-    while s.endswith("%"):
-        s = s[:-1].rstrip() if strict_groups else s[:-1]
-        percent += 1
     if _NUMBER_TEXT.fullmatch(s) is None:
         return None
     return finite_or_nan(float(s) * (10.0 ** (-2 * percent)))
@@ -305,14 +321,14 @@ def parse_number_text(
 def collect_nonneg_ints(*args: Any) -> list[int] | None:
     """Floored non-negative ints for GCD/LCM (ScGCD/ScLCM, interpr5.cxx), or None if any is negative.
 
-    Scalar strings raise ValueError (Calc GetDouble -> #VALUE!); blanks and text inside a range are skipped.
+    Scalar blanks count as 0.0 (GetDouble of an empty single-cell ref); blanks and text inside a
+    multi-cell range are skipped. Scalar strings raise ValueError (Calc GetDouble -> #VALUE!).
     """
     nums: list[float] = []
     for arg in args:
         arr = np.asarray(arg, dtype=object)
         if arr.ndim == 0:
-            if arg is not None:
-                nums.append(float(arg))
+            nums.append(0.0 if arg is None else float(arg))
         else:
             nums.extend(extract_numeric_array(arg, ignore_bool=False, propagate_nan=False).tolist())
     out: list[int] = []
@@ -863,8 +879,12 @@ def npf_annuity(kind: str, a: Any, b: Any, c: Any, d: Any, type_val: Any) -> flo
     return npf_result(kind, a_f, b_f, c_f, d_f, t)
 
 
-def wildcard_to_regex(pattern: str) -> str:
-    """Translate an Excel/Calc wildcard pattern (*, ?, ~ escape) to a regex pattern string."""
+def wildcard_to_regex(pattern: str) -> re.Pattern[str]:
+    """Compile an Excel/Calc wildcard pattern (*, ?, ~ escape) with IGNORECASE | DOTALL.
+
+    DOTALL matches WildcardSrchFrwrd (i18npool/source/search/textsearch.cxx), which gives newline
+    no special treatment.
+    """
     # pattern is re.escape'd; re.error cannot occur
     out: list[str] = []
     i = 0
@@ -883,12 +903,12 @@ def wildcard_to_regex(pattern: str) -> str:
         else:
             out.append(re.escape(c))
             i += 1
-    return "".join(out)
+    return re.compile("".join(out), flags=re.IGNORECASE | re.DOTALL)
 
 
 def wildcard_fullmatch(pattern: str, text: str) -> bool:
     """Excel-style *, ? and ~ wildcard match against the whole text (case-insensitive)."""
-    return re.fullmatch(wildcard_to_regex(pattern), text, flags=re.IGNORECASE | re.DOTALL) is not None
+    return wildcard_to_regex(pattern).fullmatch(text) is not None
 
 
 _NUMERIC_TYPES = (int, float, np.integer, np.floating, np.bool_)  # bool is an int

@@ -45,8 +45,8 @@ from .calc_functions_util import (
     py_str,
     scipy_stats,
     serial_to_date,
+    string_position,
     variance,
-    whole_number,
     wildcard_to_regex,
     yearfrac,
 )
@@ -272,13 +272,18 @@ def npv(rate: Any, *args: Any) -> float | str:
 
 @propagate_errors
 def numbers(*args: Any) -> np.ndarray | float | str:
-    """Flat 1-D float array of numeric and boolean cells in ``args``, dropping blanks and text.
+    """Flat 1-D float array of numeric and boolean cells in ``args``, dropping blanks, text, and plain NaNs.
 
+    A blank in a numeric range of 100 or more cells arrives as NaN (see ``first_coded_error`` and
+    ``py-data-shapes.md`` Ingress), so plain NaNs are dropped too.
     Matches Calc ``ScInterpreter::IterateParameters`` (interpr6.cxx): booleans count as 1/0.
     Known gap: empty results passed to ``np.mean`` / ``np.std`` / ``np.var`` (or ``np.std`` on
     one number) produce NaN (``#NUM!``) instead of Calc's ``#DIV/0!``, and an error token inside
     a range raises ``TypeError`` (``#VALUE!``) in ``np.*``.
     """
+    if len(args) == 1 and isinstance(args[0], np.ndarray) and np.issubdtype(args[0].dtype, np.floating):
+        arr = args[0]
+        return arr[~np.isnan(arr)].ravel()
     return extract_numeric_array(*args, ignore_bool=False, propagate_nan=False)
 
 
@@ -702,16 +707,10 @@ def rept(text: Any, n: Any) -> str | float:
 
 
 @propagate_errors
-def rsq(data_y: Any, data_x: Any) -> float:
-    # Pearson's r, squared. Same pairs and short-sample NaN as pearson.
-    return pearson(data_y, data_x) ** 2
-
-
-@propagate_errors
 def right(text: Any, n: Any = 1) -> str | float:
     # ScInterpreter::ScRight (interpr1.cxx): GetStringPositionArgument uses approxFloor;
     # negative count is Err:502, zero returns "".
-    count = approx_floor(0.0 if n is None else float(n))
+    count = string_position(n)
     if count < 0:
         return ILLEGAL_ARGUMENT_NAN
     s = cell_text(text)
@@ -721,18 +720,24 @@ def right(text: Any, n: Any = 1) -> str | float:
 
 
 @propagate_errors
+def rsq(data_y: Any, data_x: Any) -> float:
+    # Pearson's r, squared. Same pairs and short-sample NaN as pearson.
+    return pearson(data_y, data_x) ** 2
+
+
+@propagate_errors
 def search(find_text: Any, within_text: Any, start_num: Any = 1) -> float:
     # ScInterpreter::ScSearch (interpr1.cxx): case-insensitive search; start_num < 1 is Err:502,
     # empty pattern or start_num > len(within) or miss is #VALUE!. Calc picks wildcard, regex, or
     # plain from the document setting (DetectSearchType); the venv has no document, so wildcard mode is assumed.
-    start = whole_number(start_num)
+    start = string_position(start_num)
     if start < 1:
         return ILLEGAL_ARGUMENT_NAN
     s = cell_text(within_text)
     pattern = cell_text(find_text)
     if not pattern or start > len(s):
         return VALUE_NAN
-    m = re.search(wildcard_to_regex(pattern), s[start - 1 :], flags=re.IGNORECASE | re.DOTALL)
+    m = wildcard_to_regex(pattern).search(s[start - 1 :])
     return VALUE_NAN if m is None else float(start + m.start())
 
 
@@ -1024,7 +1029,7 @@ def substitute(text: Any, old_text: Any, new_text: Any, instance: Any = OMITTED)
     new_s = cell_text(new_text)
     occ: int | None = None
     if instance is not OMITTED:
-        occ = whole_number(instance)
+        occ = string_position(instance)
         if occ < 1:
             return ILLEGAL_ARGUMENT_NAN
     if not old_s:

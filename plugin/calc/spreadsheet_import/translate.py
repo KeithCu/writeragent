@@ -261,6 +261,10 @@ def _calc(name: str, min_args: int = 1, max_args: int | None = None) -> Callable
     return _arity(name, min_args, max_args, lambda args: f"calc.{name}({', '.join(args)})")
 
 
+def _numbers_agg(name: str, call: str, extra: str = "") -> Callable[[list[str]], str]:
+    return _arity(name, 1, None, lambda args: f"{call}(calc.numbers({', '.join(args)}){extra})")
+
+
 # Calc function name -> emitter. Each emitter takes the arguments already spelled as Python
 # (data, data[i], literals) and returns one expression; a wrong argument count raises
 # TranslationError("UNSUPPORTED_ARITY"). Every calc.NAME( an emitter writes must be in
@@ -282,7 +286,7 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "DDB": _calc("ddb", 4, 5),
     "DISC": _calc("disc", 4, 5),
     # SUM: not translated — keep native =SUM(); inline np.sum(data) is lexer-safe but blank/text semantics differ from Calc.
-    "AVERAGE": _arity("AVERAGE", 1, None, lambda a: f"np.mean(calc.numbers({', '.join(a)}))"),
+    "AVERAGE": _numbers_agg("AVERAGE", "np.mean"),
     "PRODUCT": _arity("PRODUCT", 1, None, lambda a: f"np.prod({a[0]})" if len(a) == 1 else f"np.prod([np.prod(x) for x in [{', '.join(a)}]])"),
     "MAX": _arity("MAX", 1, None, lambda a: f"np.nanmax({a[0]})" if len(a) == 1 else f"np.nanmax([np.nanmax(x) for x in [{', '.join(a)}]])"),
     "MIN": _arity("MIN", 1, None, lambda a: f"np.nanmin({a[0]})" if len(a) == 1 else f"np.nanmin([np.nanmin(x) for x in [{', '.join(a)}]])"),
@@ -340,10 +344,10 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "MONTH": _exact("MONTH", 1, "np.float64(dt.date.fromordinal(np.int64({0}) + 693594).month)"),
     "DAY": _exact("DAY", 1, "np.float64(dt.date.fromordinal(np.int64({0}) + 693594).day)"),
     # Statistical
-    "STDEV": _arity("STDEV", 1, None, lambda a: f"np.std(calc.numbers({', '.join(a)}), ddof=1)"),
-    "STDEVP": _arity("STDEVP", 1, None, lambda a: f"np.std(calc.numbers({', '.join(a)}), ddof=0)"),
-    "VAR": _arity("VAR", 1, None, lambda a: f"np.var(calc.numbers({', '.join(a)}), ddof=1)"),
-    "VARP": _arity("VARP", 1, None, lambda a: f"np.var(calc.numbers({', '.join(a)}), ddof=0)"),
+    "STDEV": _numbers_agg("STDEV", "np.std", ", ddof=1"),
+    "STDEVP": _numbers_agg("STDEVP", "np.std", ", ddof=0"),
+    "VAR": _numbers_agg("VAR", "np.var", ", ddof=1"),
+    "VARP": _numbers_agg("VARP", "np.var", ", ddof=0"),
     "TRANSPOSE": _exact("TRANSPOSE", 1, "np.asarray({0}).T.tolist()"),
     # Lookup & Reference
     "VLOOKUP": _calc("vlookup", 3, 4),
@@ -418,7 +422,7 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "ISNA": _calc("isna", 1, 1),
     "ISERROR": _calc("iserror", 1, 1),
     "LOOKUP": _calc("lookup", 2, 3),
-    "MEDIAN": _arity("MEDIAN", 1, None, lambda a: f"np.median(calc.numbers({', '.join(a)}))"),
+    "MEDIAN": _numbers_agg("MEDIAN", "np.median"),
     "COUNTBLANK": _exact("COUNTBLANK", 1, "sum(1 for x in np.asarray({0}).ravel() if x is None or x == '')"),
     "ROUNDUP": _arity("ROUNDUP", 1, 2, _round_like("ceil", "")),
     "ROUNDDOWN": _arity("ROUNDDOWN", 1, 2, _round_like("floor", "")),
