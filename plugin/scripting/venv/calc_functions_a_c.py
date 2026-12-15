@@ -649,6 +649,21 @@ def betainv(*args: Any) -> float:
 
 
 @propagate_errors
+def bin2dec(number: Any) -> float:
+    return base_to_dec(number, 2)
+
+
+@propagate_errors
+def bin2hex(number: Any, places: Any = OMITTED) -> str | float:
+    return convert_base(number, 2, 16, places)
+
+
+@propagate_errors
+def bin2oct(number: Any, places: Any = OMITTED) -> str | float:
+    return convert_base(number, 2, 8, places)
+
+
+@propagate_errors
 def binomdist(*args: Any) -> float:
     # 0 <= k <= n, n >= 0, 0 <= p <= 1. scipy returns 0 for k > n; Calc wants #NUM!.
     if len(args) < 4:
@@ -1077,18 +1092,3 @@ def choosecols(array: Any, *col_nums: Any) -> list[list[Any]] | float | str:
 
 def chooserows(array: Any, *row_nums: Any) -> list[list[Any]] | float | str:
     return _choose_axis(array, row_nums, axis=0)
-
-
-@propagate_errors
-def bin2dec(number: Any) -> float:
-    return base_to_dec(number, 2)
-
-
-@propagate_errors
-def bin2hex(number: Any, places: Any = OMITTED) -> str | float:
-    return convert_base(number, 2, 16, places)
-
-
-@propagate_errors
-def bin2oct(number: Any, places: Any = OMITTED) -> str | float:
-    return convert_base(number, 2, 8, places)
