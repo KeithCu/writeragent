@@ -857,20 +857,25 @@ def mmult(array1: Any, array2: Any) -> Any:
         return "#VALUE!"
 
 
-@propagate_errors
-def mode(*args: Any) -> Any:
-    # ScModalValue (interpr3.cxx) takes one or more arguments and keeps
-    # numbers only, so mode(1, 2, 2) works and text is not a candidate.
-    # A Calc bool is a numeric cell, so True and 1 are the same value and
-    # must stay merged.
+def _mode_counts(args: tuple[Any, ...]) -> tuple[Counter[float], int] | str:
+    # ScModalValue / ScModalValue_MS (interpr3.cxx) keep numbers only (bool is
+    # numeric in Calc) and push NoValue (#VALUE!) for empty or no repeat.
     arr = extract_numeric_array(*args, ignore_bool=False, propagate_nan=False)
-    # ScModalValue (interpr3.cxx) pushes NoValue (#VALUE!) for empty or no repeat.
     if not arr.size:
         return "#VALUE!"
     counts = Counter(arr.tolist())
     best = max(counts.values())
     if best < 2:
         return "#VALUE!"
+    return counts, best
+
+
+@propagate_errors
+def mode(*args: Any) -> Any:
+    res = _mode_counts(args)
+    if isinstance(res, str):
+        return res
+    counts, best = res
     # Tie-break is the lowest value, the first run after ScModalValue sorts.
     # mode([2, 2, 1, 1]) was 2 when Counter's first key won.
     return float(min(value for value, count in counts.items() if count == best))
@@ -959,7 +964,16 @@ def munit(dimension: Any) -> Any:
     return np.eye(size).tolist()
 
 
-mode_sngl = mode
+@propagate_errors
+def mode_sngl(*args: Any) -> Any:
+    # ScModalValue_MS(bSingle) (interpr3.cxx) sorts tied modes by their first
+    # position in the input and returns the earliest tied value, unlike legacy
+    # ScModalValue which returns the lowest tied value.
+    res = _mode_counts(args)
+    if isinstance(res, str):
+        return res
+    counts, best = res
+    return float(next(value for value, count in counts.items() if count == best))
 
 
 # Do not @propagate_errors: criteria compare error values by their text (see is_criteria_blank).

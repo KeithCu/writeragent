@@ -1079,9 +1079,12 @@ def hypgeomdist(x: Any, n_sample: Any, successes: Any, n_pop: Any) -> float:
 
 
 def erf_precise(x: Any) -> float:
+    # ScErf (interpr7.cxx) takes one argument only, unlike legacy calc.erf's optional upper bound.
     return erf(x)
 
 
+# Excel 2010 names: interpr4.cxx dispatches each MS/PRECISE/LINEAR opcode and its
+# legacy opcode to the same handler (ScErfc, ScFDist, ScFInv, ScForecast, ScGammaLn).
 erfc_precise = erfc
 f_dist_rt = fdist
 f_inv_rt = finv

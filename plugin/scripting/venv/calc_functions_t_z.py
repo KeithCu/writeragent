@@ -1209,6 +1209,8 @@ def ztest(data: Any, x: Any, sigma: Any = OMITTED) -> float:
     return float(st.norm.sf(z))
 
 
+# Excel 2010 names: interpr4.cxx dispatches ocTInv_2T/ocTInv and ocZTest_MS/ocZTest
+# to the same handlers (ScTInv, ScZTest).
 t_inv_2t = tinv
 z_test = ztest
 
