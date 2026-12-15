@@ -1252,8 +1252,11 @@ def roundsig(value: Any, digits: Any) -> float:
     sig = -1 if d == -math.inf else approx_floor(d)
     if sig < 1:
         return ILLEGAL_ARGUMENT_NAN
-    # RoundSignificant (interpr2.cxx:1059-1073): pow(10, -fTemp) overflows to inf above ~308, giving #NUM! (inf/inf).
-    if x != 0.0 and math.isfinite(x) and sig - 1 - math.floor(math.log10(abs(x))) > 308:
-        return float("nan")
+    # RoundSignificant (interpr2.cxx:1059-1075): both pow(10, -fTemp) and the scaled value
+    # fX * pow(10, -fTemp) can overflow to inf, giving #NUM!.
+    if x != 0.0 and math.isfinite(x):
+        scale = sig - 1 - math.floor(math.log10(abs(x)))
+        if scale > 308 or (scale > 0 and abs(x) > sys.float_info.max / 10.0**scale):
+            return float("nan")
     # Cap at 17 significant digits (all a double holds) for speed; the > 308 guard already bounds Decimal precision.
     return finite_or_nan(round_sig(x, min(sig, 17)))

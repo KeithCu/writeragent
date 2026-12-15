@@ -16,6 +16,8 @@ error: ``t``, ``text``, ``textjoin``, ``type``, ``unicode``, ``unique``, ``xor``
 from __future__ import annotations
 
 import datetime as dt
+from decimal import Decimal
+from fractions import Fraction
 import math
 import struct
 import warnings
@@ -914,6 +916,8 @@ def test_todate_toserial():
     assert calc.todate(45306.00000000001) == d_val
     assert calc.todate(-0.5) == dt.datetime(1899, 12, 29, 12, 0, 0)
     assert calc.todate(np.True_) == dt.date(1899, 12, 31)
+    assert calc.todate(Decimal("45306")) == d_val
+    assert calc.todate(Fraction(90613, 2)) == dt_val
     assert calc.todate(np.datetime64("2024-01-15")) == d_val
     assert calc.todate("2024-01-15") == d_val
     assert calc.todate("20240115") == d_val
@@ -935,6 +939,8 @@ def test_todate_toserial():
     assert calc.toserial(dt.datetime(2024, 1, 15, 0, 0, 0, 500000)) == 45306 + 0.5 / 86400
     assert calc.toserial(aware) == 45306.5
     assert calc.toserial(45306.5) == 45306.5
+    assert calc.toserial(Decimal("45306")) == 45306.0
+    assert calc.toserial(Fraction(90613, 2)) == 45306.5
     assert calc.toserial(True) == 1.0
     assert calc.toserial(False) == 0.0
     assert calc.toserial(np.True_) == 1.0

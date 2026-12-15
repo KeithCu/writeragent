@@ -14,6 +14,7 @@ import datetime as dt
 import math
 import re
 from decimal import Decimal
+from fractions import Fraction
 from typing import Any
 
 import numpy as np
@@ -1367,9 +1368,9 @@ def wraprows(vector: Any, wrap_count: Any, pad_with: Any = OMITTED) -> list[list
 
 
 def _parse_serial_str(text: str) -> float | None:
-    # value and datevalue parse only the Calc-style formats in parse_datetime_serial, to match Calc.
-    # todate and toserial are script conveniences, so they try datetime.fromisoformat first;
-    # the forms it accepts depend on the venv's Python version.
+    # value (parse_datetime_serial) and datevalue (parse_date_serial) parse only Calc-style formats,
+    # to match Calc; todate and toserial are script conveniences, so they try datetime.fromisoformat
+    # first (whose accepted forms depend on the venv's Python version).
     s = text.strip()
     try:
         parsed = dt.datetime.fromisoformat(s)
@@ -1384,24 +1385,17 @@ def todate(serial: Any) -> dt.date | dt.datetime | float | str | None:
 
     Whole serials return ``datetime.date`` and fractional serials return ``datetime.datetime``;
     ``None``, plain NaN, ``NaT``, and blank text return ``None`` (coded errors propagate, and
-    multi-cell values return ``#VALUE!``). Serials snap via Calc's 15-digit approximation before
-    splitting (about 9 us resolution for current dates). Strings accept ``datetime.fromisoformat``
-    forms (including compact 8-digit ``YYYYMMDD`` on Python 3.11+), the five ``parse_date_serial``
-    patterns (US ``m/d/Y`` tried before ``d/m/Y``), and four ``parse_time_serial`` patterns;
-    numeric text that is not an ISO date (e.g. ``"45306"``) and ``"15.01.2024"`` return
-    ``Err:502``. Note that ``date`` and ``datetime`` cannot be ordered against each other
-    in Python (e.g. ``sorted``/``min``/``max`` on a mixed column raises ``TypeError``).
+    multi-cell values return ``#VALUE!``). Serials (including parsed strings, which go text ->
+    serial -> 15-digit approximation -> date/datetime) snap via Calc's 15-digit approximation
+    before splitting (about 9 us resolution for current dates). Strings accept
+    ``datetime.fromisoformat`` forms (including compact 8-digit ``YYYYMMDD`` on Python 3.11+),
+    the five ``parse_date_serial`` patterns (US ``m/d/Y`` tried before ``d/m/Y``), and four
+    ``parse_time_serial`` patterns; numeric text that is not an ISO date (e.g. ``"45306"``) and
+    ``"15.01.2024"`` return ``Err:502``. Note that ``date`` and ``datetime`` cannot be ordered
+    against each other in Python (e.g. ``sorted``/``min``/``max`` on a mixed column raises
+    ``TypeError``).
     """
     serial = cell_value(serial)
-    if is_range_blank(serial):
-        return None
-    err = argument_error(serial)
-    if err is not None:
-        return err
-    if np.ndim(serial) > 0:
-        return VALUE_NAN
-    if is_blank_input(serial):
-        return None
     if isinstance(serial, np.datetime64):
         # Try .item() first so D-unit stays dt.date; ns-unit .item() returns int, hence the [us] fallback.
         item = serial.item()
@@ -1409,20 +1403,11 @@ def todate(serial: Any) -> dt.date | dt.datetime | float | str | None:
             return item
         us_val = serial.astype("datetime64[us]").item()
         return us_val if isinstance(us_val, dt.date) else ILLEGAL_ARGUMENT_NAN
-    if isinstance(serial, dt.date):
+    if isinstance(serial, dt.date) and not is_blank_input(serial):
         return serial
-    if isinstance(serial, str):
-        parsed = _parse_serial_str(serial)
-        if parsed is None:
-            return ILLEGAL_ARGUMENT_NAN
-        v = parsed
-    else:
-        try:
-            v = float(serial)
-        except (TypeError, ValueError):
-            return ILLEGAL_ARGUMENT_NAN
-    if not math.isfinite(v):
-        return ILLEGAL_ARGUMENT_NAN
+    v = toserial(serial)
+    if not isinstance(v, float) or not math.isfinite(v):
+        return v
     v = approx_value(v)
     whole = math.floor(v)
     d = serial_to_date(whole)
@@ -1465,7 +1450,7 @@ def toserial(val: Any) -> float | str | None:
     if isinstance(val, str):
         ser = _parse_serial_str(val)
         return ILLEGAL_ARGUMENT_NAN if ser is None else ser
-    if is_number(val) or isinstance(val, (bool, np.bool_)):
+    if is_number(val) or isinstance(val, (bool, np.bool_, Decimal, Fraction)):
         v = float(val)
         return v if math.isfinite(v) else ILLEGAL_ARGUMENT_NAN
     return ILLEGAL_ARGUMENT_NAN

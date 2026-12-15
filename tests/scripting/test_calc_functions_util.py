@@ -34,7 +34,6 @@ from plugin.scripting.venv.calc_functions_util import (
     collect_a_values,
     criteria_reduce,
     criterion_error,
-    datetime_to_serial,
     extract_numeric_array,
     format_quantized,
     nan_error_code,
@@ -812,7 +811,5 @@ def test_stack_grids_empty():
 
 
 def test_approx_value_and_datetime_serial_helpers():
-    assert approx_value(45306.00000000001) == 45306.0
     assert approx_value(45306.5) == 45306.5
     assert parse_datetime_serial("01/15/2024 12:00:00") == 45306.5
-    assert datetime_to_serial(dt.datetime(2024, 1, 15, 0, 0, 0, 500000)) == 45306 + 0.5 / 86400
