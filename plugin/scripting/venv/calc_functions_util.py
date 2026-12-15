@@ -33,7 +33,8 @@ How a helper reports a sheet error. Each function uses one of these, and its tes
    and regression helpers), and the first error of a range (@propagate_errors, criteria_reduce,
    first_error: npv, sumsq, sumproduct, subtotal, aggregate; first_coded_error: D*). "Err:502" /
    "Err:504" come from base, filter shape, index, vlookup/hlookup, xlookup bad mode or return size, growth, trend,
-   linest and logest. "#VALUE!" also from mode with no repeat and fact above 170.
+   linest and logest. "#VALUE!" also from mode with no repeat, fact above 170, and
+   averageifs/countifs/maxifs/minifs arity or shape mismatch.
    @propagate_errors returns an argument's own error (token or coded NaN) before the helper runs,
    and unwraps one-cell ranges.
 4. @calc_function. A ValueError, TypeError or OverflowError inside the helper becomes NaN
@@ -1104,8 +1105,9 @@ def extract_numeric_array(
 def criteria_pairs(args: tuple[Any, ...]) -> list[tuple[Any, Any]] | None:
     """Criteria pairs for AVERAGEIFS, COUNTIFS, MAXIFS, and MINIFS. None means #VALUE!.
 
-    Odd or empty args are None (Calc pushes Err:511 / Err:502; both export as
-    #VALUE!, which averageifs also returns). SUMIFS uses a different empty/odd contract.
+    Odd or empty args are None: Calc's *IFS functions push Err:511 (ParameterExpected,
+    ScMaxIfs_MS etc. in interpr1.cxx), which .xlsx export writes as #VALUE!; callers
+    return "#VALUE!". SUMIFS uses a different empty/odd contract.
     """
     if len(args) % 2 != 0 or not args:
         return None
