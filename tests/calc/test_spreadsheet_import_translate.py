@@ -1179,8 +1179,10 @@ def test_translate_base_conversions():
     assert exec_result(translate_formula('=OCT2DEC("7777777777")', "A1"), []) == -1.0
 
 
+_ANALYSIS_ADDIN_PREFIX = "COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GET"
+
+
 def test_translate_analysis_addin_prefix_stripped():
-    prefix = "COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GET"
     for plain, args in [
         ("EDATE", "43831;2"),
         ("EOMONTH", "43831;1"),
@@ -1190,24 +1192,32 @@ def test_translate_analysis_addin_prefix_stripped():
         ("IMABS", '"3+4i"'),
         ("BESSELI", "1.5;1"),
     ]:
-        prefixed_res = translate_formula(f"={prefix}{plain}({args})", "A1")
+        prefixed_res = translate_formula(f"={_ANALYSIS_ADDIN_PREFIX}{plain}({args})", "A1")
         plain_res = translate_formula(f"={plain}({args})", "A1")
-        assert prefixed_res.ok, f"{prefix}{plain} failed: {prefixed_res.reason}"
+        assert prefixed_res.ok, f"{_ANALYSIS_ADDIN_PREFIX}{plain} failed: {prefixed_res.reason}"
         assert prefixed_res.code == plain_res.code
 
-    bad = translate_formula(f"={prefix}NOSUCHFN(1)", "A1")
+    bad = translate_formula(f"={_ANALYSIS_ADDIN_PREFIX}NOSUCHFN(1)", "A1")
     assert not bad.ok
     assert bad.reason == "UNSUPPORTED_FUNCTION"
 
 
 def test_translate_analysis_addin_double_variants_stay_native():
-    prefix = "COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GET"
     for name, args in [("LCM", "4;6"), ("ISEVEN", "3")]:
-        res = translate_formula(f"={prefix}{name}({args})", "A1")
-        assert not res.ok, f"{prefix}{name} should stay native"
+        res = translate_formula(f"={_ANALYSIS_ADDIN_PREFIX}{name}({args})", "A1")
+        assert not res.ok, f"{_ANALYSIS_ADDIN_PREFIX}{name} should stay native"
         assert res.reason == "UNSUPPORTED_FUNCTION"
 
     plain_lcm = translate_formula("=LCM(4;6)", "A1")
     assert plain_lcm.ok
-    prefixed_edate = translate_formula(f"={prefix}EDATE(43831;2)", "A1")
+    prefixed_edate = translate_formula(f"={_ANALYSIS_ADDIN_PREFIX}EDATE(43831;2)", "A1")
     assert prefixed_edate.ok
+
+
+def test_translate_numbers_agg_rejects_string_literal():
+    res = translate_formula('=AVERAGE(A1:A3;"x")', "B1")
+    assert not res.ok
+    assert res.reason == "UNSUPPORTED_FUNCTION"
+    assert translate_formula("=AVERAGE(1;2)", "A1").ok
+    for fn in ("AVERAGE", "MEDIAN", "STDEV", "STDEVP", "VAR", "VARP"):
+        assert translate_formula(f"={fn}(A1:A3)", "B1").ok

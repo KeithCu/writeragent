@@ -807,6 +807,7 @@ def test_roundsig():
     assert calc.roundsig(0.0012345, 2) == 0.0012
     assert calc.roundsig(-125.0, 2) == -130.0
     assert calc.roundsig(0.0, 3) == 0.0
+    assert calc.roundsig(0, float("inf")) == 0.0
     assert calc.roundsig(None, 3) == 0.0
     for val, digits in (
         (1.5, 1e9),
