@@ -1344,17 +1344,25 @@ def randarray(rows: Any = 1, cols: Any = 1, lo: Any = 0.0, hi: Any = 1.0, whole:
     c = whole_number(cols)
     mn = 0.0 if lo is None else float(lo)
     mx = 0.0 if hi is None else float(hi)
+    if r <= 0 or c <= 0 or not math.isfinite(mn) or not math.isfinite(mx):
+        return ILLEGAL_ARGUMENT_NAN
     is_int = as_nonzero(whole)
     if is_int:
         mn = math.copysign(math.ceil(abs(mn)), mn)
         mx = math.copysign(math.ceil(abs(mx)), mx)
-    if r <= 0 or c <= 0 or not math.isfinite(mn) or not math.isfinite(mx) or mn > mx:
+    if mn > mx:
         return ILLEGAL_ARGUMENT_NAN
     if r * c > MAX_GENERATED_CELLS:
         return VALUE_NAN
     rng = np.random.default_rng()
     if is_int:
+        if not math.isfinite((mx + 1.0) - mn):
+            # Halve wide intervals so Generator.uniform does not overflow hi - lo.
+            samples = 2.0 * rng.uniform(0.5 * mn, 0.5 * mx, size=(r, c))
+            return np.clip(np.floor(samples), mn, mx).tolist()
         return np.minimum(np.floor(rng.uniform(mn, mx + 1, size=(r, c))), mx).tolist()
+    if not math.isfinite(mx - mn):
+        return np.clip(2.0 * rng.uniform(0.5 * mn, 0.5 * mx, size=(r, c)), mn, mx).tolist()
     return rng.uniform(mn, mx, size=(r, c)).tolist()
 
 

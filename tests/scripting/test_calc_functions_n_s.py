@@ -826,6 +826,15 @@ def test_sequence_and_randarray():
     assert nan_error_code(calc.randarray(1, 1, 10, 5)) == 502
     assert nan_error_code(calc.randarray(100_000, 100_000)) == 519
     assert calc.randarray(1, 1, 1e300, 1e300, True) == [[1e300]]
+    assert nan_error_code(calc.randarray(1, 1, 0, float("inf"), True)) == 502
+    assert nan_error_code(calc.randarray(1, 1, float("-inf"), 1, True)) == 502
+    assert math.isnan(calc.randarray(1, 1, 0, float("nan"), True))
+    ra_wide = calc.randarray(2, 2, -1e308, 1e308)
+    assert len(ra_wide) == 2 and all(math.isfinite(v) and -1e308 <= v <= 1e308 for row in ra_wide for v in row)
+    ra_wide_int = calc.randarray(2, 2, -1e308, 1e308, True)
+    assert len(ra_wide_int) == 2 and all(
+        math.isfinite(v) and -1e308 <= v <= 1e308 and v.is_integer() for row in ra_wide_int for v in row
+    )
 
 
 def test_roundsig():

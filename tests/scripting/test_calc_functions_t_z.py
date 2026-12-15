@@ -903,6 +903,10 @@ def test_vstack_and_wrap():
     assert nan_error_code(calc.wrapcols([], 2)) == 502
     with pytest.raises(TypeError):
         calc.wraprows([1, 2, 3], 2, CalcRange([["a", "b", "c"]]))
+    with pytest.raises(TypeError):
+        calc.wraprows([1], 2, (7, 8))
+    with pytest.raises(TypeError):
+        calc.wrapcols([1], 2, (7, 8))
 
 
 def test_todate_toserial():
@@ -937,6 +941,8 @@ def test_todate_toserial():
     assert nan_error_code(calc.todate(DIV0_NAN)) == 532
     assert nan_error_code(calc.todate("not-a-date")) == 502
     assert nan_error_code(calc.todate(np.datetime64("10000-01-01"))) == 502
+    assert nan_error_code(calc.todate(np.datetime64("586524-01-20", "D"))) == 502
+    assert nan_error_code(calc.todate(np.datetime64("586524-01-20", "s"))) == 502
     assert nan_error_code(calc.todate(2958466)) == 502
     assert nan_error_code(calc.todate(np.timedelta64(1, "D"))) == 502
     assert nan_error_code(calc.todate([1, 2])) == 519
@@ -963,6 +969,8 @@ def test_todate_toserial():
     assert calc.toserial(float("nan")) is None
     assert nan_error_code(calc.toserial(DIV0_NAN)) == 532
     assert nan_error_code(calc.toserial("not-a-date")) == 502
+    assert nan_error_code(calc.toserial(np.datetime64("586524-01-20", "D"))) == 502
+    assert nan_error_code(calc.toserial(np.datetime64("586524-01-20", "s"))) == 502
     assert nan_error_code(calc.toserial(float("inf"))) == 502
     assert nan_error_code(calc.toserial(Decimal("sNaN"))) == 502
     assert nan_error_code(calc.toserial(np.datetime64("10000-01-01"))) == 502

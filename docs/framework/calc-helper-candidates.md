@@ -100,7 +100,7 @@ A one-line tip in the `=PY()` docs ("use `calc.numbers(r)` before `np.*` when a 
 
 ### 3.3 Array shaping (LibreOffice 24.8 and 25.8)
 
-All are short NumPy over a 2-D grid. They matter because new workbooks use them and the importer cannot translate any of them today.
+All are short NumPy over a 2-D grid. They matter because new workbooks use them, and the importer now translates these array-shaping helpers.
 
 | Helper | What it does | Effort | Verdict |
 |--------|--------------|:------:|---------|
@@ -232,7 +232,7 @@ These are the inline-emitter parity bugs fixed in step 1 (#4656) by routing thro
 | `GCD`, `LCM` | `math.gcd`, `math.lcm` | Raise `TypeError` on a non-integer float such as `12.5`, which shows `#VALUE!`; check what Calc returns | `=GCD(12.5;5)` |
 | `VALUE` | `np.asarray(x, dtype=float)` | Fails on text Calc accepts, such as `"1,234"` or a date string | `=VALUE("1,234")` |
 
-The aggregate rows did not need new aggregates. For `MEDIAN`, `STDEV`, `VAR` and `AVERAGE`, the emitters keep their NumPy call and wrap each range in `calc.numbers(...)`. For `COVAR`, the emitter passes `bias=True` to `np.cov`, which is the population form. `calc.quotient`, `calc.right`, `calc.trim`, `calc.find` / `calc.search`, `calc.substitute`, `calc.gcd` / `calc.lcm` and `calc.value` now cover the rest. Analysis add-in names also import (`COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GET` is stripped in #4656, and #4662 keys the add-in `DURATION` by its full prefixed name as the one exception to the strip rule).
+The aggregate rows did not need new aggregates. For `MEDIAN`, `STDEV`, `VAR` and `AVERAGE`, the emitters keep their NumPy call and wrap each range in `calc.numbers(...)`. For `COVAR`, the emitter passes `bias=True` to `np.cov`, which is the population form. `calc.quotient`, `calc.right`, `calc.trim`, `calc.find` / `calc.search`, `calc.substitute`, `calc.gcd` / `calc.lcm` and `calc.value` now cover the rest. Analysis add-in names also import (`COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GET` is stripped in #4656), with two exceptions: #4662 keys the add-in `DURATION` by its full prefixed name (`COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GETDURATION`) so it does not collide with built-in `DURATION` (`PDURATION`), and the 10 variants in `_NATIVE_DOUBLE_ADDINS` (`ISEVEN`, `ISODD`, `GCD`, `LCM`, `WEEKNUM`, `NETWORKDAYS`, `EFFECT`, `NOMINAL`, `CUMIPMT`, `CUMPRINC`) are rejected before prefix stripping so they stay native Calc.
 
 **Documentation drift (fixed).** The earlier drift in [Spreadsheet import §8.12](../calc/spreadsheet-to-python-import.md#812-master-function-inventory-goal) (`YIELD`, `ISFORMULA`, `ISREF`, and helper counts) is now fixed; `HELPER_NAMES` has 329 helpers.
 

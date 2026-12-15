@@ -847,6 +847,8 @@ def test_drop_and_expand():
     assert nan_error_code(calc.expand([], 1, 1)) == 502
     with pytest.raises(TypeError):
         calc.expand([[1, 2, 3]], 2, 3, CalcRange([["a", "b", "c"]]))
+    with pytest.raises(TypeError):
+        calc.expand([[1]], 2, 2, (7, 8))
 
 
 def test_hstack():

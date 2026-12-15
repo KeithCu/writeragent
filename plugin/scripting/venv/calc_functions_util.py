@@ -245,7 +245,7 @@ def pad_value(pad_with: Any) -> Any:
     if pad_with is OMITTED:
         return NA_NAN
     pad = cell_value(pad_with)
-    if isinstance(pad, (CalcRange, np.ndarray, list)):
+    if isinstance(pad, (CalcRange, np.ndarray, list, tuple)):
         raise TypeError("expected a scalar pad_with value, not a multi-cell range or array")
     return "" if pad is None else pad
 

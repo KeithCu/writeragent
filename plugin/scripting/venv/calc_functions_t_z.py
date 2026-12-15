@@ -1379,6 +1379,25 @@ def _parse_serial_str(text: str) -> float | None:
     return datetime_to_serial(parsed)
 
 
+_DATETIME64_BOUNDS: dict[str, tuple[int, int]] = {
+    unit: (
+        int(np.datetime64("0001-01-01" if unit in ("Y", "M", "W", "D") else "0001-01-01T00:00:00", unit).view("int64")),
+        int(np.datetime64("9999-12-31" if unit in ("Y", "M", "W", "D") else "9999-12-31T23:59:59.999999", unit).view("int64")),
+    )
+    for unit in ("Y", "M", "W", "D", "h", "m", "s", "ms", "us")
+}
+
+
+def _datetime64_in_range(val: np.datetime64) -> bool:
+    """Return True when val fits inside datetime.date/datetime without astype([us]) int64 overflow."""
+    unit, step = np.datetime_data(val.dtype)
+    bounds = _DATETIME64_BOUNDS.get(unit)
+    if bounds is None:
+        return True
+    raw = int(val.view("int64")) * step
+    return bounds[0] <= raw <= bounds[1]
+
+
 # Do not @propagate_errors: plain NaN (error code 0) is a numeric-range blank and returns None; coded errors still propagate.
 def todate(serial: Any) -> dt.date | dt.datetime | float | str | None:
     """Convert a Calc serial, date/time string, or date object to ``datetime.date`` or ``datetime.datetime``.
@@ -1398,6 +1417,8 @@ def todate(serial: Any) -> dt.date | dt.datetime | float | str | None:
     # pd.NaT and np.datetime64("NaT") are date/datetime instances (let toserial turn them into None);
     # the branches below preserve exact microsecond precision (the serial path snaps to about 9 us).
     if isinstance(serial, np.datetime64) and not is_blank_input(serial):
+        if not _datetime64_in_range(serial):
+            return ILLEGAL_ARGUMENT_NAN
         # Try .item() first so D-unit stays dt.date; ns-unit .item() returns int, hence the [us] fallback.
         item = serial.item()
         if isinstance(item, dt.date):
@@ -1440,6 +1461,8 @@ def toserial(val: Any) -> float | str | None:
     if is_blank_input(val):
         return None
     if isinstance(val, np.datetime64):
+        if not _datetime64_in_range(val):
+            return ILLEGAL_ARGUMENT_NAN
         us_val = val.astype("datetime64[us]").item()
         return datetime_to_serial(us_val) if isinstance(us_val, dt.datetime) else ILLEGAL_ARGUMENT_NAN
     if isinstance(val, dt.datetime):
