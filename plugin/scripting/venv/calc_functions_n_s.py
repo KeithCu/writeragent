@@ -1248,7 +1248,7 @@ def roundsig(value: Any, digits: Any) -> float:
     d = 0.0 if digits is None else float(digits)
     x = 0.0 if value is None else float(value)
     if d == math.inf:
-        return float("nan")
+        return 0.0 if x == 0.0 else float("nan")
     sig = -1 if d == -math.inf else approx_floor(d)
     if sig < 1:
         return ILLEGAL_ARGUMENT_NAN

@@ -816,5 +816,5 @@ def test_stack_grids_empty():
 
 
 def test_approx_value_and_datetime_serial_helpers():
-    assert approx_value(45306.5) == 45306.5
+    assert approx_value(0.1 + 0.2) == 0.3
     assert parse_datetime_serial("01/15/2024 12:00:00") == 45306.5

@@ -1388,15 +1388,15 @@ def todate(serial: Any) -> dt.date | dt.datetime | float | str | None:
     multi-cell values return ``#VALUE!``). Serials (including parsed strings, which go text ->
     serial -> 15-digit approximation -> date/datetime) snap via Calc's 15-digit approximation
     before splitting (about 9 us resolution for current dates). Strings accept
-    ``datetime.fromisoformat`` forms (including compact 8-digit ``YYYYMMDD`` on Python 3.11+),
-    the five ``parse_date_serial`` patterns (US ``m/d/Y`` tried before ``d/m/Y``), and four
-    ``parse_time_serial`` patterns; numeric text that is not an ISO date (e.g. ``"45306"``) and
-    ``"15.01.2024"`` return ``Err:502``. Note that ``date`` and ``datetime`` cannot be ordered
-    against each other in Python (e.g. ``sorted``/``min``/``max`` on a mixed column raises
-    ``TypeError``).
+    ``datetime.fromisoformat`` forms (including ``YYYYMMDD`` on Python 3.11+) and Calc-style
+    date, time, or space-separated date+time strings (US ``m/d/Y`` before ``d/m/Y``); numeric
+    text that is not an ISO date (e.g. ``"45306"``) and ``"15.01.2024"`` return ``Err:502``.
+    Note that ``date`` and ``datetime`` cannot be ordered against each other in Python (e.g.
+    ``sorted``/``min``/``max`` on a mixed column raises ``TypeError``).
     """
     serial = cell_value(serial)
-    if isinstance(serial, np.datetime64):
+    # pd.NaT and np.datetime64("NaT") are date/datetime instances; let toserial turn them into None.
+    if isinstance(serial, np.datetime64) and not is_blank_input(serial):
         # Try .item() first so D-unit stays dt.date; ns-unit .item() returns int, hence the [us] fallback.
         item = serial.item()
         if isinstance(item, dt.date):
@@ -1425,10 +1425,10 @@ def toserial(val: Any) -> float | str | None:
 
     ``None``, plain NaN, ``NaT``, and blank text return ``None`` (coded errors propagate, and
     multi-cell values return ``#VALUE!``). Strings accept ``datetime.fromisoformat`` forms
-    (including compact 8-digit ``YYYYMMDD`` on Python 3.11+), the five ``parse_date_serial``
-    patterns (US ``m/d/Y`` tried before ``d/m/Y``), and four ``parse_time_serial`` patterns;
-    numeric text that is not an ISO date (e.g. ``"45306"``), ``"15.01.2024"``, unparseable
-    strings, and infinite numbers return ``Err:502`` (``ILLEGAL_ARGUMENT_NAN``).
+    (including ``YYYYMMDD`` on Python 3.11+) and Calc-style date, time, or space-separated
+    date+time strings (US ``m/d/Y`` before ``d/m/Y``); numeric text that is not an ISO date
+    (e.g. ``"45306"``), ``"15.01.2024"``, unparseable strings, and infinite/overflowing numbers
+    return ``Err:502`` (``ILLEGAL_ARGUMENT_NAN``).
     """
     val = cell_value(val)
     if is_range_blank(val):
@@ -1450,7 +1450,12 @@ def toserial(val: Any) -> float | str | None:
     if isinstance(val, str):
         ser = _parse_serial_str(val)
         return ILLEGAL_ARGUMENT_NAN if ser is None else ser
+    if isinstance(val, np.timedelta64):
+        return ILLEGAL_ARGUMENT_NAN
     if is_number(val) or isinstance(val, (bool, np.bool_, Decimal, Fraction)):
-        v = float(val)
+        try:
+            v = float(val)
+        except (TypeError, OverflowError):
+            return ILLEGAL_ARGUMENT_NAN
         return v if math.isfinite(v) else ILLEGAL_ARGUMENT_NAN
     return ILLEGAL_ARGUMENT_NAN
