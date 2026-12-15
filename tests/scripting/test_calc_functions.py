@@ -846,7 +846,7 @@ def test_ipmt_beginning_of_period_matches_calc():
 
 
 def test_numpy_financial_annuity_keeps_excel_errors():
-    # numpy-financial ipmt returns 0 when per > nper; Excel/Calc are #NUM!.
+    # numpy-financial ipmt returns 0 when per > nper; Calc and this helper are Err:502.
     assert math.isnan(calc.ipmt(0.1, 4, 3, 8000))
     # Fractional per is truncated, not interpolated.
     assert math.isclose(calc.ipmt(0.1, 1.9, 3, 8000), calc.ipmt(0.1, 1, 3, 8000))
@@ -2085,11 +2085,12 @@ def test_base_conversions():
     assert nan_error_code(calc.hex2bin("200")) == 502  # 512 out of 10-bit signed bin range
 
 
-def test_financial_step7_helpers():
+def test_ppmt_rate_sln_syd_pduration_rri():
     # Closed-form depreciation & growth helpers
     assert calc.pduration(0.025, 2000, 2200) == pytest.approx(math.log(2200 / 2000) / math.log1p(0.025))
     assert nan_error_code(calc.pduration(0, 2000, 2200)) == 502
     assert nan_error_code(calc.pduration(0.05, -100, 200)) == 502
+    assert math.isnan(calc.pduration(0.1, 1e300, 1e-300))  # fv/pv underflow -> #NUM!
 
     assert calc.rri(8, 10000, 11000) == pytest.approx((11000 / 10000) ** (1.0 / 8.0) - 1.0)
     assert calc.rri(1, 100, -50) == pytest.approx(-1.5)
@@ -2116,6 +2117,9 @@ def test_financial_step7_helpers():
     r = calc.rate(48, -200, 8000)
     assert calc.pmt(r, 48, 8000) == pytest.approx(-200.0, rel=1e-5)
     assert calc.rate(48, -200, 8000, 0, 2) == pytest.approx(calc.rate(48, -200, 8000, 0, 1))
+    assert calc.rate(48, -200, 8000, 0, 0, 0) == pytest.approx(0.0077014725, rel=1e-5)
+    assert math.isnan(calc.rate(2, 0, 1, -0.25, 0, -2))  # root <= -1.0 rejected (RateIteration)
+    assert math.isnan(calc.rate(48, -200, 8000, 0, 0, -1))
     assert nan_error_code(calc.ppmt(0.1, 0, 12, 1000)) == 502
     assert nan_error_code(calc.ppmt(0.1, 13, 12, 1000)) == 502
     assert nan_error_code(calc.rate(0, -200, 8000)) == 502

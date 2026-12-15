@@ -1270,19 +1270,22 @@ def oct2hex(number: Any, places: Any = OMITTED) -> str | float:
 
 
 @propagate_errors
-def pduration(rate_val: Any, pv_val: Any, fv_val: Any) -> float:
+def pduration(rate: Any, pv_val: Any, fv_val: Any) -> float:
     # ScInterpreter::ScPDuration (interpr2.cxx): all three inputs must be > 0 (Err:502 otherwise).
-    r = float(rate_val)
+    r = float(rate)
     p = float(pv_val)
     f = float(fv_val)
     if r <= 0.0 or p <= 0.0 or f <= 0.0:
         return ILLEGAL_ARGUMENT_NAN
-    return finite_or_nan(math.log(f / p) / math.log1p(r))
+    ratio = f / p
+    if ratio == 0.0:
+        return float("nan")
+    return finite_or_nan(math.log(ratio) / math.log1p(r))
 
 
 @propagate_errors
-def ppmt(rate_val: Any, per: Any, nper: Any, pv_val: Any, fv_val: Any = 0, type_val: Any = 0) -> float:
-    return npf_period_payment("ppmt", rate_val, per, nper, pv_val, fv_val, type_val)
+def ppmt(rate: Any, per: Any, nper: Any, pv_val: Any, fv_val: Any = 0, type_val: Any = 0) -> float:
+    return npf_period_payment("ppmt", rate, per, nper, pv_val, fv_val, type_val)
 
 
 @propagate_errors
@@ -1296,11 +1299,19 @@ def rate(nper: Any, pmt_val: Any, pv_val: Any, fv_val: Any = 0, type_val: Any = 
     if n <= 0.0:
         return ILLEGAL_ARGUMENT_NAN
     t = calc_bool_flag(type_val)
-    if t is None or not math.isfinite(g):
+    if t is None:
         return float("nan")
+    # numpy-financial divides by rate inside _g_div_gp, so guess == 0 gives NaN where
+    # RateIteration (interpr2.cxx) special-cases fX == 0.0; nudge 0 to 1e-10.
+    if g == 0.0:
+        g = 1e-10
     # ScRate (interpr2.cxx:2178-2200) retries guess*k and guess/k on failure; we run one
     # numpy-financial solve from guess.
-    return npf_result("rate", n, p, pv_f, fv_f, t, g)
+    res = npf_result("rate", n, p, pv_f, fv_f, t, g)
+    # RateIteration (interpr2.cxx:2111): reject roots <= -1.0 (Err:523 in Calc, #NUM! here).
+    if res <= -1.0:
+        return float("nan")
+    return res
 
 
 @propagate_errors
@@ -1311,6 +1322,8 @@ def rri(nper: Any, pv_val: Any, fv_val: Any) -> float:
     f = float(fv_val)
     if n <= 0.0 or p == 0.0:
         return ILLEGAL_ARGUMENT_NAN
+    # math.pow raises ValueError where C pow (ScRRI) returns NaN for negative base with
+    # fractional exponent; ** would return a complex number instead.
     try:
         return finite_or_nan(math.pow(f / p, 1.0 / n) - 1.0)
     except (ValueError, OverflowError):
@@ -1332,6 +1345,7 @@ def sln(cost: Any, salvage: Any, life: Any) -> float:
 def syd(cost: Any, salvage: Any, life: Any, per: Any) -> float:
     # ScInterpreter::ScSYD (interpr2.cxx): uses o3tl::div_allow_zero, which lets +/-inf through
     # PushDouble to IllegalFPOperation (#NUM!, 503), not #DIV/0! like ScSLN.
+    # ScSYD does not range-check per (unlike Excel, which returns #NUM! for per > life).
     c = float(cost)
     s = float(salvage)
     l_val = float(life)

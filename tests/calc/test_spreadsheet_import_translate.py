@@ -1172,7 +1172,7 @@ def test_translate_base_conversions():
     assert exec_result(translate_formula('=OCT2DEC("7777777777")', "A1"), []) == -1.0
 
 
-def test_translate_financial_step7():
+def test_translate_ppmt_rate_sln_syd_pduration_rri():
     assert exec_result(translate_formula("=SLN(30000; 7500; 10)", "A1"), []) == pytest.approx(2250.0)
     assert exec_result(translate_formula("=SYD(30000; 7500; 10; 1)", "A1"), []) == pytest.approx(4090.909090909091)
     assert exec_result(translate_formula("=PDURATION(0.025; 2000; 2200)", "A1"), []) == pytest.approx(

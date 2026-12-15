@@ -6,7 +6,7 @@
 
 Each row is text, a blank, zero, or out of range, and is not already asserted
 in ``test_calc_functions.py``. ``subtotal`` already has that table, so it is
-not repeated. ``na`` takes no arguments. PPMT is not a registered helper.
+not repeated. ``na`` takes no arguments.
 
 ``nan`` is this module's token for ``#NUM!`` / ``#VALUE!`` / ``#DIV/0!``.
 A number or string is the value the helper already returns when that input
@@ -94,6 +94,10 @@ _CASES: list[tuple[str, tuple[object, ...], object, str]] = [
     ("pearson", ("", [1, 2, 3]), "nan", "pearson-blank"),
     ("pearson", ([0, 0, 0], [1, 2, 3]), "nan", "pearson-zero"),
     ("pearson", ([1, 2], [1, 2, 3]), "nan", "pearson-out-of-range"),
+    ("pduration", ("text", 2000, 2200), ValueError, "pduration-text"),
+    ("pduration", (None, 2000, 2200), TypeError, "pduration-blank"),
+    ("pduration", (0, 2000, 2200), "nan", "pduration-zero"),
+    ("pduration", (0.05, -100, 200), "nan", "pduration-out-of-range"),
     ("percentrank", ("text", 1), "nan", "percentrank-text"),
     ("percentrank", ("", 1), "nan", "percentrank-blank"),
     # Significance < 1 returns NaN (#NUM! in Excel/Calc).
@@ -112,6 +116,12 @@ _CASES: list[tuple[str, tuple[object, ...], object, str]] = [
     ("poisson", (0, 0), "nan", "poisson-zero"),
     ("poisson", (0, 0, 0), "nan", "poisson-zero-pmf"),
     ("poisson", (_INF, 1), OverflowError, "poisson-out-of-range"),
+    ("ppmt", ("text", 1, 12, 1000), ValueError, "ppmt-text"),
+    ("ppmt", ("", 1, 12, 1000), ValueError, "ppmt-blank"),
+    ("ppmt", (0, 1, 12, 1000), -1000 / 12, "ppmt-zero-rate"),
+    ("ppmt", (0.01, 0, 12, 1000), "nan", "ppmt-out-of-range"),
+    ("ppmt", (0.01, 1, 12, 1000, 0, None), -78.84878867834168, "ppmt-type-blank"),
+    ("ppmt", (0.01, 1, 12, 1000, 0, "TRUE"), -87.9690977013284, "ppmt-type-true"),
     ("prob", ("text", [0.2, 0.3, 0.5], 1), "nan", "prob-text"),
     ("prob", ("", [0.2, 0.3, 0.5], 1), "nan", "prob-blank"),
     ("prob", ([1, 2], [0, 0], 1), "nan", "prob-zero"),
@@ -125,9 +135,19 @@ _CASES: list[tuple[str, tuple[object, ...], object, str]] = [
     ("rank", ("", [1, 2, 3]), ValueError, "rank-blank"),
     ("rank", (0, [0, 1, 2]), 3.0, "rank-zero"),
     ("rank", (9, [1, 2, 3]), "#N/A", "rank-out-of-range"),
+    ("rate", ("text", -200, 8000), ValueError, "rate-text"),
+    ("rate", ("", -200, 8000), ValueError, "rate-blank"),
+    ("rate", (0, -200, 8000), "nan", "rate-zero-nper"),
+    ("rate", (2, 0, 1, -0.25, 0, -2), "nan", "rate-out-of-range"),
+    ("rate", (48, -200, 8000, 0, None), 0.00770147248823337, "rate-type-blank"),
+    ("rate", (48, -200, 8000, 0, "TRUE"), 0.008052981923938406, "rate-type-true"),
     ("regex", ("abc", ""), "", "regex-blank-pattern"),
     ("rept", ("ab", "text"), ValueError, "rept-text-count"),
     ("rept", ("ab", ""), ValueError, "rept-blank-count"),
+    ("rri", ("text", 10000, 11000), ValueError, "rri-text"),
+    ("rri", ("", 10000, 11000), ValueError, "rri-blank"),
+    ("rri", (0, 10000, 11000), "nan", "rri-zero-nper"),
+    ("rri", (2, 100, -100), "nan", "rri-out-of-range"),
     ("rsq", ("", [1.0, 2.0, 3.0]), "nan", "rsq-blank"),
     ("rsq", (None, [1.0, 2.0, 3.0]), "nan", "rsq-blank-none"),
     ("rsq", ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0]), "nan", "rsq-zero"),
@@ -146,6 +166,10 @@ _CASES: list[tuple[str, tuple[object, ...], object, str]] = [
     ("seriessum", (2, 1, 1, ["a"]), "nan", "seriessum-out-of-range"),
     ("skew", ("text",), "nan", "skew-text"),
     ("skew", ("",), "nan", "skew-blank"),
+    ("sln", ("text", 7500, 10), ValueError, "sln-text"),
+    ("sln", ("", 7500, 10), ValueError, "sln-blank"),
+    ("sln", (30000, 7500, 0), "nan", "sln-zero-life"),
+    ("sln", (_INF, 7500, 10), "nan", "sln-out-of-range"),
     ("slope", ("", [1.0, 2.0, 3.0]), "nan", "slope-blank"),
     ("slope", (None, [1.0, 2.0, 3.0]), "nan", "slope-blank-none"),
     ("slope", ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0]), "nan", "slope-zero"),
@@ -195,6 +219,10 @@ _CASES: list[tuple[str, tuple[object, ...], object, str]] = [
     ("sumsq", ("",), 0.0, "sumsq-blank"),
     ("sumsq", (0,), 0.0, "sumsq-zero"),
     ("sumsq", (), 0.0, "sumsq-empty"),
+    ("syd", ("text", 7500, 10, 1), ValueError, "syd-text"),
+    ("syd", ("", 7500, 10, 1), ValueError, "syd-blank"),
+    ("syd", (30000, 7500, 0, 1), "nan", "syd-zero-life"),
+    ("syd", (_INF, 7500, 10, 1), "nan", "syd-out-of-range"),
 ]
 
 

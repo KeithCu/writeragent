@@ -367,7 +367,7 @@ flowchart TB
   end
 ```
 
-**Coverage:** WriterAgent ships **329** helpers in [`HELPER_NAMES`](../../plugin/scripting/venv/calc_functions.py); the translator maps **378** Calc builtins today (see [§8.12](#812-master-function-inventory-goal)); gaps become TODO cells, inline `np`/`math`, or native Calc (formulas with an omitted argument also stay native). Microsoft has no equivalent library.
+**Coverage:** WriterAgent ships **329** helpers in [`HELPER_NAMES`](../../plugin/scripting/venv/calc_functions.py); the translator maps **397** Calc builtins today (see [§8.12](#812-master-function-inventory-goal)); gaps become TODO cells, inline `np`/`math`, or native Calc (formulas with an omitted argument also stay native). Microsoft has no equivalent library.
 
 **Packaging:** The `calc.*` stack is **WriterAgent-only** for now ([LibrePy exclusion](../scripting/librepy-split.md)); LibrePy keeps explicit `data` args but not formula-parity helpers until spreadsheet conversion ships in core.
 
@@ -565,11 +565,10 @@ Convention: `data` is the primary injected range; `data[n]` is multi-range varar
 
 | Calc function | Python | Tier |
 |---------------|--------|------|
-| `PMT`, `PV`, `FV`, `NPER`, `IPMT`, `MIRR` | `numpy-financial` via `calc.*` (Excel `type` 0/1; NaN on bad input) | P3 |
-| `NPV` | custom. Excel discounts the first cash flow; `numpy-financial.npv` starts at t=0 | P3 |
-| `IRR` | custom. Excel `guess` starts Newton; `numpy-financial` 1.1 ignores `guess` | P3 |
-| `PPMT`, `RATE` | not helpers. `numpy-financial` implements both; import still refuses them (no Excel test contract in this tree) | — |
-| `DB`, `DDB`, `SLN` | specialized | N/A |
+| `PMT`, `PV`, `FV`, `NPER`, `IPMT`, `PPMT`, `RATE`, `MIRR` | `numpy-financial` via `calc.*` (`IPMT`/`PPMT`/`RATE` use Calc `GetBool()` for `type`) | **Shipped** |
+| `NPV` | custom. Excel discounts the first cash flow; `numpy-financial.npv` starts at t=0 | **Shipped** |
+| `IRR` | custom. Excel `guess` starts Newton; `numpy-financial` 1.1 ignores `guess` | **Shipped** |
+| `DB`, `DDB`, `SLN`, `SYD`, `PDURATION`, `RRI` | `calc.*` closed-form depreciation and growth helpers | **Shipped** |
 
 ### 8.9 Array & matrix (P3 / N/A)
 
@@ -606,10 +605,10 @@ Convention: `data` is the primary injected range; `data[n]` is multi-range varar
 
 ### 8.12 Master function inventory (goal)
 
-Curated from [LibreOffice Functions by Category](https://help.libreoffice.org/latest/en-US/text/scalc/01/04060100.html), [Calc Guide 25.2 Ch.9](https://books.libreoffice.org/en/CG252/CG25209-FormulasAndFunctions.html), and [Microsoft–LibreOffice function comparison](https://wiki.documentfoundation.org/Documentation/Calc_Functions) (~508 LO built-ins total). **Status** reflects [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) (378 emitters in `FUNCTION_EMITTERS`).
+Curated from [LibreOffice Functions by Category](https://help.libreoffice.org/latest/en-US/text/scalc/01/04060100.html), [Calc Guide 25.2 Ch.9](https://books.libreoffice.org/en/CG252/CG25209-FormulasAndFunctions.html), and [Microsoft–LibreOffice function comparison](https://wiki.documentfoundation.org/Documentation/Calc_Functions) (~508 LO built-ins total). **Status** reflects [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) (397 emitters in `FUNCTION_EMITTERS`).
 
-**Inventory summary:** **267 / 421** functions in this master list are **Shipped** in [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) (264 emitters including `ROW`/`COLUMN`/`IFS`/`SWITCH` handlers). Fifteen financial names (ODDLYIELD through VDB in the financial table) are **Not started**: the translator used to emit `calc.<name>(...)` for helpers that do not exist, so import reported success and recalc raised `AttributeError`.
- LibreOffice Calc exposes **~508** built-ins ([Calc Guide 25.2 Ch.9](https://books.libreoffice.org/en/CG252/CG25209-FormulasAndFunctions.html), [Functions by Category](https://help.libreoffice.org/latest/en-US/text/scalc/01/04060100.html)); this curated list (~421) is the **conversion goal set** for business/statistical workbooks—not every locale alias (`*_ADD`, `*_EXCEL2003`) or extension-only symbol.
+**Inventory summary:** **412 / 435** functions in this master list are **Shipped** in [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) (397 emitters in `FUNCTION_EMITTERS` plus special-case handlers such as `ROW`/`COLUMN`/`IFS`/`SWITCH`; 10 Not started, 13 N/A). Ten financial names (`ODDLYIELD` through `YIELD` in the financial table) are **Not started**.
+ LibreOffice Calc exposes **~508** built-ins ([Calc Guide 25.2 Ch.9](https://books.libreoffice.org/en/CG252/CG25209-FormulasAndFunctions.html), [Functions by Category](https://help.libreoffice.org/latest/en-US/text/scalc/01/04060100.html)); this curated list (~435) is the **conversion goal set** for business/statistical workbooks—not every locale alias (`*_ADD`, `*_EXCEL2003`) or extension-only symbol.
 
 | Status | Meaning |
 |--------|---------|
@@ -1230,6 +1229,6 @@ All core components (Ingest, Preservation, Parser, Translators, Vectorization, D
 
 - `[idea L few]` LLM fallback that proposes Python for `TODO` cells and shows a diff before applying, for roughly 3-5% more coverage. (§ 10 Phased dev plan, Phase 6)
 - `[feature S few]` "All sheets" conversion scope in the dialog and chat tool, which today handle sheet and selection only. (§ 2 Proposed UX)
-- `[fidelity M few]` Translate the 15 financial functions still marked not started in the inventory, such as `PPMT`, `RATE`, `SYD` and `VDB`. (§ 8.12 Master function inventory, Financial)
+- `[fidelity M few]` Translate the 10 financial functions still marked not started in the inventory, such as `PRICE`, `YIELD`, `TBILL*` and `VDB`. (§ 8.12 Master function inventory, Financial)
 - `[eng S few]` Shrink the Calc helper list only if the importer prototype is revived (non-Writer audit item 28).
 - `[fidelity S few]` Importer parity under the AGENTS rule (wait for a failing cell or a report): `np.int64` in six emitters, `DATE` rollover, and `ISBLANK` of a lone empty cell (`[2658, 2659, 2665]`); restore upstream cells first (`[2660]`).

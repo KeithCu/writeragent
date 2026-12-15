@@ -959,20 +959,20 @@ def npf_annuity(kind: str, a: Any, b: Any, c: Any, d: Any, type_val: Any) -> flo
 
 
 def calc_bool_flag(val: Any) -> int | None:
-    """Convert a Calc boolean flag (GetBool(): 0 vs non-zero) to 0 or 1, or None if non-finite.
+    """Convert a Calc boolean flag (GetBool() via as_nonzero) to 0 or 1, or None if non-finite.
 
-    Unlike npf_annuity (FV/NPER/PMT/PV, which require int(type) == 1) and CUMIPMT/CUMPRINC
-    (which reject flags other than 0 or 1), ScIpmt/ScPpmt/ScRate (interpr2.cxx) use GetBool(),
-    treating any finite non-zero number as 1. A non-finite value maps to #NUM! (None here), and
-    numpy-financial only accepts 0 or 1.
+    Unlike npf_annuity (FV/NPER/PMT/PV, which treat only int(type) == 1 as beginning-of-period)
+    and CUMIPMT/CUMPRINC (which reject flags other than 0 or 1), ScIpmt/ScPpmt/ScRate
+    (interpr2.cxx) use GetBool(), treating any finite non-zero number as 1. A non-finite value
+    maps to #NUM! (None here), and numpy-financial only accepts 0 or 1.
     """
-    f = float(val)
-    if not math.isfinite(f):
+    f = cell_value(val)
+    if is_number(f) and not math.isfinite(float(f)):
         return None
-    return 0 if f == 0.0 else 1
+    return int(as_nonzero(f))
 
 
-def npf_period_payment(kind: str, rate: Any, per: Any, nper: Any, pv_val: Any, fv_val: Any = 0, type_val: Any = 0) -> float:
+def npf_period_payment(kind: str, rate: Any, per: Any, nper: Any, pv_val: Any, fv_val: Any, type_val: Any) -> float:
     """Shared validation and numpy-financial dispatch for IPMT and PPMT (ScIpmt / ScPpmt, interpr2.cxx)."""
     r = float(rate)
     # Excel truncates the period; Calc (ScIpmt/ScPpmt, interpr2.cxx) compares raw fPer without
