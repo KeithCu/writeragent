@@ -1171,6 +1171,7 @@ def test_concurrent_web_researches_overlap_and_append_in_arrival_order() -> None
     with (
         patch("plugin.chatbot.tool_loop_actions.run_in_background", side_effect=capture),
         patch("plugin.chatbot.tool_loop_actions.get_config", return_value=False),
+        patch("plugin.chatbot.tool_loop.get_current_endpoint", return_value="https://api.openai.com/v1"),
         patch("plugin.chatbot.tool_loop.research_group_cap", return_value=2),
     ):
         assert panel._handle_stream_completion(stream_done) is False
@@ -1267,7 +1268,7 @@ def test_next_tool_caps_group_when_endpoint_switched_to_local() -> None:
 
 
 def test_next_tool_caps_group_after_mcp_call_sets_approval() -> None:
-    panel, _session, turn, q = _setup_concurrent_loop()
+    panel, _session, turn, q = _setup_concurrent_loop(group_cap=2)
 
     def execute_fn(_name, args, *_a, **_k):
         if args.get("domain") == "mcp":

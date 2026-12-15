@@ -960,9 +960,14 @@ class ToolCallingMixin:
             return False
 
         if event.kind == EventKind.NEXT_TOOL:
-            # Research workers read the approval setting and the endpoint when
-            # they start, so size the group from the same live settings just
-            # before it is spawned.
+            # Also latch a Stop the panel saw. Research workers read the
+            # approval setting and the endpoint when they start, so size the
+            # group from the same live settings just before it is spawned. The
+            # sidebar shows one approval card at a time and a second card
+            # rejects the first (panel_events.py:104-106), so approval forces a
+            # group of 1; mcp delegations are never concurrent_ok and set
+            # external_mcp_result_seen (tool_loop_actions.py:968-969) before
+            # TOOL_DONE, so the next dispatch already sees approval as needed.
             self._sm_state = dataclasses.replace(
                 self._sm_state,
                 is_stopped=self._sm_state.is_stopped or bool(self._panel.stop_requested),

@@ -108,12 +108,9 @@ Sources: [Claude docs, parallel tool use](https://platform.claude.com/docs/en/ag
 
 Keep `next_state` pure and keep the queue. Generalize "one tool in flight" to "a group in flight":
 
-- **Classify outside the pure function**, the same way `parsed_tool_args` is computed in `_create_event_from_stream_item` (`tool_loop.py:883-899`). Add a parallel list `concurrent_ok: list[bool]`. A call is concurrent-safe only when:
-  - it is `delegate_to_subagent` with `domain == "web_research"` (or a by-name `web_research` call), and
-  - no approval will be needed: `chatbot.prompt_for_web_research` is off and `turn.external_mcp_result_seen` is false, and
-  - the same batch contains no `delegate_to_subagent(domain="mcp")` call. An MCP result sets `external_mcp_result_seen` (`tool_loop_actions.py:940-941`), which turns on approval for later web research in the turn. Starting research before that MCP call finishes would skip a prompt that should appear.
+- **Classify outside the pure function**, the same way `parsed_tool_args` is computed in `_create_event_from_stream_item` (`tool_loop.py:888-901`). Add a parallel list `concurrent_ok: list[bool]`, true only when the call is a web research call (`is_web_research_call`: `delegate_to_subagent` with `domain == "web_research"`, or a by-name `web_research` call).
 
-  Classify via a single helper `is_web_research_call(name, args)` in `plugin/chatbot/tool_loop_actions.py` (shared by `build_tool_execute_fn` and the `STREAM_DONE` classification) rather than adding a `ToolBase` method or widening to `is_async() and not detects_mutation()`. Keeping one owner avoids duplicating the allowlist across `DelegateToSubagent` and `WebResearchTool` and keeps `mcp` and `document_research` serial; approval and the endpoint cap are applied at each `NEXT_TOOL` dispatch.
+  Classify via a single helper `is_web_research_call(name, args)` in `plugin/chatbot/tool_loop_actions.py` (shared by `build_tool_execute_fn` and the `STREAM_DONE` classification) rather than adding a `ToolBase` method or widening to `is_async() and not detects_mutation()`. Keeping one owner avoids duplicating the allowlist across `DelegateToSubagent` and `WebResearchTool` and keeps `mcp` and `document_research` serial. Approval and the endpoint cap are applied at each `NEXT_TOOL` dispatch: when `chatbot.prompt_for_web_research` is on or `turn.external_mcp_result_seen` is set, `group_cap` is forced to `1` because the sidebar has one approval slot (`panel_events.py:104-106`), and an earlier `mcp` delegation runs alone and sets `external_mcp_result_seen` (`tool_loop_actions.py:968-969`) before its `TOOL_DONE` queues the next `NEXT_TOOL`.
 - **State.** Add `in_flight: int = 0` to `ToolLoopState`.
 - **`NEXT_TOOL`.** If `in_flight > 0`, do nothing. Otherwise, if the head of `pending_tools` is concurrent-safe, take the longest run of consecutive concurrent-safe entries (capped, see 4.6) and emit one `SpawnToolWorkerEffect` per entry; set `in_flight` to the group size. A serial head spawns one call with `in_flight = 1`, exactly as today. Only consecutive runs are grouped, so a serial call never starts before the calls listed ahead of it have finished, and never runs beside one.
 - **`TOOL_RESULT`.** Add the `tool` row, decrement `in_flight`, and emit `TriggerNextToolEffect` only when it reaches 0.
@@ -146,7 +143,7 @@ Keep `next_state` pure and keep the queue. Generalize "one tool in flight" to "a
 
 ### 4.7 Approval
 
-Simplest rule (recommended first): no concurrency when approval would be needed, which is what the classification in 4.2 does. The calls then run serially, one card at a time, as today.
+Simplest rule (recommended first): no concurrency when approval would be needed, which is enforced at each `NEXT_TOOL` dispatch (4.2). The calls then run serially, one card at a time, as today.
 
 Later, if users want both: show one card listing every query in the group before spawning it, and pass `approval_callback=None` to the group's workers, as Deep Research does after its preview (`web_research.py:724-731`). That needs a list variant of the inline card in `panel_events.py`, so it is a UI change, not just a loop change.
 
@@ -192,6 +189,6 @@ Steps 1–2 deliver most of the round-trip saving for OpenAI-style providers wit
 ## 7. Risks
 
 - **Stale arguments in edit batches** (section 1): mitigated by the prompt line and, if needed, stop-on-failure.
-- **Approval bypass** if concurrency were allowed with approval on, or before an MCP result in the same batch: blocked by the classification rule in 4.2.
+- **Approval bypass** if concurrency were allowed with approval on, or after an MCP result in the same turn: blocked by the dispatch cap in 4.2.
 - **Thread-safety regressions** if the concurrent set grows beyond web research: the smolagents `upsert_memory` race (`agents.py:1126-1129`) is the example. Keep the allowlist explicit and per tool.
 - **Local model servers** getting two research streams at once: cap to 1 for local endpoints.
