@@ -409,6 +409,10 @@ class _AnchoredShape:
 
     def setPropertyValue(self, key: str, value: object) -> None:
         self.props[key] = value
+        if key == "GraphicURL":
+            # A GraphicURL set that returns has stored a picture. Tests that
+            # model a failed load replace this method and leave Graphic empty.
+            self.props["Graphic"] = _graphic(10000, 6000)
 
     def setSize(self, size: object) -> None:
         self.props["Size"] = size
@@ -646,9 +650,10 @@ def test_image_count_removes_higher_slot():
 
 
 def test_failed_insert_sweeps_extra_slots_while_preserving_slot0():
-    """If insert fails on slot 0, extra slot shapes are swept while slot 0 is preserved."""
+    """A failed reload of a picture still sweeps higher slots and keeps that picture."""
     cell = CalcCellStub(col=3, row=6)
     slot0 = _AnchoredShape(_DRAW_GRAPHIC_SERVICE, _PLOT_SHAPE_NAME_PREFIX, cell)
+    slot0.setPropertyValue("Graphic", _graphic(10000, 5000))
     slot1 = _AnchoredShape(_DRAW_GRAPHIC_SERVICE, f"{_PLOT_SHAPE_NAME_PREFIX}_2", cell)
     page = _DrawPage([slot0, slot1])
 
@@ -663,11 +668,12 @@ def test_failed_insert_sweeps_extra_slots_while_preserving_slot0():
 
     slot0.setPropertyValue = _set_fail
 
-    with _sheet_insert_ctx(sheet, cell):
-        # A failed reload is only logged, so the sweep and later slots still run.
+    with _sheet_insert_ctx(sheet, cell), pytest.raises(ImageEgressError, match="could not load image into graphic shape"):
+        # Revert target: ImageEgressError from _refresh_existing_plot, then the finally sweep.
         insert_image_result_on_sheet(_IMAGE_PAYLOAD, code="plt.show()", doc=target, image_index=0, image_count=1)
 
     assert slot0 in page.shapes
+    assert slot0.getPropertyValue("Graphic") is not None
     assert slot1 not in page.shapes
 
 
@@ -845,32 +851,128 @@ def test_off_main_failure_annotates_and_does_not_raise():
     assert any("WriterAgent image: test egress failure" in t for t in inserted_annotations + ann_text)
 
 
-def test_reused_shape_not_removed_on_failure():
-    """A reused shape whose GraphicURL fails stays on the page with its rectangle, without raising."""
+def test_off_main_later_success_keeps_earlier_failure_note():
+    """A later slot that loads must not erase the note an earlier failed slot wrote."""
+    doc = MagicMock()
+    sheet = MagicMock()
+    cell = CalcCellStub(col=0, row=0)
+    note = {"text": ""}
+
+    class _Ann:
+        def getString(self) -> str:
+            return note["text"]
+
+        def setString(self, text: str) -> None:
+            note["text"] = text
+
+    cell.getAnnotation = lambda: _Ann()
+
+    class _AnnItem:
+        def getPosition(self):
+            return SimpleNamespace(Column=0, Row=0)
+
+    class _Annotations:
+        def insertNew(self, _addr, text: str) -> None:
+            note["text"] = text
+
+        def getCount(self) -> int:
+            return 1 if note["text"] else 0
+
+        def getByIndex(self, _index: int) -> _AnnItem:
+            return _AnnItem()
+
+        def removeByIndex(self, _index: int) -> None:
+            note["text"] = ""
+
+    sheet.getAnnotations.return_value = _Annotations()
+    posted_calls = []
+
+    def _post(fn) -> None:
+        posted_calls.append(fn)
+
+    with (
+        patch("plugin.framework.queue_executor.main.is_current", return_value=False),
+        patch("plugin.framework.queue_executor.main.post", side_effect=_post),
+        patch(
+            "plugin.calc.python.image_egress.locate_formula_cell_in_doc",
+            return_value=(sheet, cell, (0, 0)),
+        ),
+        patch(
+            "plugin.calc.python.image_egress._insert_image_result_on_sheet_impl",
+            side_effect=[ImageEgressError("bad image"), None],
+        ),
+    ):
+        insert_image_result_on_sheet(
+            _IMAGE_PAYLOAD, code="plt.show()", doc=doc, image_index=0, image_count=2, notify_cell=True
+        )
+        insert_image_result_on_sheet(
+            _IMAGE_PAYLOAD, code="plt.show()", doc=doc, image_index=1, image_count=2, notify_cell=True
+        )
+        assert len(posted_calls) == 2
+        posted_calls[0]()
+        posted_calls[1]()
+
+    # Revert target: the clear after every successful slot. Slot 1 would erase this note.
+    assert note["text"].startswith("WriterAgent image: ")
+    assert "bad image" in note["text"]
+
+    posted_calls.clear()
+    with (
+        patch("plugin.framework.queue_executor.main.is_current", return_value=False),
+        patch("plugin.framework.queue_executor.main.post", side_effect=_post),
+        patch(
+            "plugin.calc.python.image_egress.locate_formula_cell_in_doc",
+            return_value=(sheet, cell, (0, 0)),
+        ),
+        patch("plugin.calc.python.image_egress._insert_image_result_on_sheet_impl"),
+    ):
+        insert_image_result_on_sheet(
+            _IMAGE_PAYLOAD, code="plt.show()", doc=doc, image_index=0, image_count=2, notify_cell=True
+        )
+        assert len(posted_calls) == 1
+        posted_calls[0]()
+
+    assert note["text"] == ""
+
+
+@pytest.mark.parametrize("mode", ["empty_removed", "picture_kept", "picture_restored"])
+def test_reused_shape_load_failure_raises(mode: str):
+    """A failed refresh raises, drops an empty shape, and keeps or restores a picture."""
     cell = CalcCellStub(col=3, row=6)
     plot = _AnchoredShape(_DRAW_GRAPHIC_SERVICE, _PLOT_SHAPE_NAME_PREFIX, cell)
     plot.setPosition(Point(100, 200))
     plot.setSize(Size(3000, 2000))
+    saved = None
+    if mode != "empty_removed":
+        saved = _graphic(8000, 4000)
+        plot.setPropertyValue("Graphic", saved)
     page = _DrawPage([plot])
     target = MagicMock(name="target")
     sheet = MagicMock()
     sheet.DrawPage = page
     target.getCurrentController.return_value = None
 
-    def _set_fail(prop, _val):
+    def _set_fail(prop, val):
         if prop == "GraphicURL":
+            if mode == "picture_restored":
+                plot.props.pop("Graphic", None)
             raise RuntimeError("graphic update failed")
+        _AnchoredShape.setPropertyValue(plot, prop, val)
 
     plot.setPropertyValue = _set_fail
 
-    with _sheet_insert_ctx(sheet, cell):
-        # Revert target: log-and-return on GraphicURL failure in _refresh_existing_plot
+    with _sheet_insert_ctx(sheet, cell), pytest.raises(ImageEgressError, match="could not load image into graphic shape"):
+        # Revert target: ImageEgressError from _refresh_existing_plot. An empty shape is
+        # removed; a setter that clears Graphic is undone with the saved picture.
         insert_image_result_on_sheet(_IMAGE_PAYLOAD, code="plt.show()", doc=target, image_index=0)
 
-    # Reused shape remains on the draw page, position and size stay
-    assert plot in page.shapes
-    assert plot.getPosition() == Point(100, 200)
-    assert plot.getSize() == Size(3000, 2000)
+    if mode == "empty_removed":
+        assert plot not in page.shapes
+    else:
+        assert plot in page.shapes
+        assert plot.getPosition() == Point(100, 200)
+        assert plot.getSize() == Size(3000, 2000)
+        assert plot.getPropertyValue("Graphic") is saved
 
 
 def test_off_main_failure_does_not_replace_user_annotation():
@@ -1252,6 +1354,39 @@ def test_mixed_aspect_slots_chain_edges():
     assert slot1.getPosition() == Point(13990, 2000)
 
 
+def test_missing_earlier_slot_chains_from_last_existing():
+    """With slot 0 absent, slot 2 starts at slot 1's right edge instead of the cell edge."""
+    cell = CalcCellStub(col=1, row=2)
+    page = _DrawPage([])
+    sheet = _SheetStub(page)
+    doc = MagicMock(name="doc")
+    doc.getCurrentController.return_value = None
+
+    created_shapes: list[_AnchoredShape] = []
+
+    def _create_shape(service):
+        shape = _AnchoredShape(service, "", cell)
+        created_shapes.append(shape)
+        return shape
+
+    doc.createInstance.side_effect = _create_shape
+
+    cell_pos = Point(1000, 2000)
+    cell_size = Size(3000, 1000)
+    payload1 = _make_png_payload(100, 50)
+    payload2 = _make_png_payload(50, 100)
+
+    with _sheet_insert_ctx(sheet, cell, temp_path=["/tmp/p1.png", "/tmp/p2.png"], geometry=(cell_pos, cell_size)):
+        insert_image_result_on_sheet(payload1, code="plt.show()", doc=doc, image_index=1)
+        insert_image_result_on_sheet(payload2, code="plt.show()", doc=doc, image_index=2)
+
+    assert len(created_shapes) == 2
+    slot1, slot2 = created_shapes
+    # Revert target: break on a missing slot. Both plots would sit at the cell edge, 3990.
+    assert slot2.getPosition() == Point(slot1.getPosition().X + slot1.getSize().Width, slot1.getPosition().Y)
+    assert slot1.getPosition().X == 3990
+
+
 def test_name_tag_routes_untagged_shape_to_recorded_owner():
     """An untagged shape with a wa-plot tag in its Name belongs to its recorded owner, not its anchor cell."""
     from plugin.calc.python.image_egress import _anchored_plot_slots
@@ -1452,8 +1587,9 @@ def test_existing_non_fill_slot_aspect_ratio_change_and_threshold():
     assert slot0.getSize() == Size(8000, 5000)
 
 
-def test_new_shape_graphic_url_failure_leaves_draft_placeholder():
-    """A new shape whose GraphicURL raises stays as a 10 cm x 6 cm placeholder without raising."""
+@pytest.mark.parametrize("silent", [False, True], ids=["setter_raises", "no_graphic"])
+def test_new_shape_graphic_url_failure_removes_shape_and_raises(silent: bool):
+    """A new shape whose load fails is removed and ImageEgressError is raised."""
     cell = CalcCellStub(col=0, row=0)
     page = _DrawPage([])
     sheet = _SheetStub(page)
@@ -1464,22 +1600,27 @@ def test_new_shape_graphic_url_failure_leaves_draft_placeholder():
 
     shape = _AnchoredShape(_DRAW_GRAPHIC_SERVICE, "", cell)
 
-    def _set_fail(prop, _val):
+    def _set_fail(prop, val):
         if prop == "GraphicURL":
+            if silent:
+                # The setter returned, but the shape has no graphic.
+                shape.props[prop] = val
+                shape.props["Graphic"] = None
+                return
             raise RuntimeError("graphic load error")
+        _AnchoredShape.setPropertyValue(shape, prop, val)
 
     shape.setPropertyValue = _set_fail
     doc.createInstance.return_value = shape
 
-    with _sheet_insert_ctx(sheet, cell, temp_path="/tmp/fail.png", geometry=(Point(0, 0), Size(3000, 1000))):
-        # A 1:2 image would be 5000 x 10000; the empty placeholder uses the default size.
+    with (
+        _sheet_insert_ctx(sheet, cell, temp_path="/tmp/fail.png", geometry=(Point(0, 0), Size(3000, 1000))),
+        pytest.raises(ImageEgressError, match="could not load image into graphic shape"),
+    ):
+        # Revert target: remove the new shape and raise in _place_new_plot when the load fails.
         insert_image_result_on_sheet(_make_png_payload(50, 100), code="plt.show()", doc=doc, image_index=0)
 
-    # Collabora parity: draft placeholder is left on the drawing page
-    assert shape in page.shapes
-    assert shape.getPosition() == Point(2990, 0)
-    # Revert target: _aspect_size(None) for a failed load in _place_new_plot
-    assert shape.getSize() == Size(10000, 6000)
+    assert shape not in page.shapes
     annotations.insertNew.assert_not_called()
 
 
@@ -1677,8 +1818,8 @@ def test_parse_and_format_plot_tag():
     assert _parse_plot_tag("not-a-plot-tag") is None
 
 
-def test_new_shape_anchor_failure_chains_graphic_exception():
-    """When graphic load fails and subsequent anchoring fails, graphic_exc is chained on ImageEgressError."""
+def test_new_shape_load_failure_chains_graphic_exception():
+    """A GraphicURL exception is the cause of the load error, and anchoring is not attempted."""
     cell = CalcCellStub(col=0, row=0)
     page = _DrawPage([])
     sheet = _SheetStub(page)
@@ -1696,12 +1837,13 @@ def test_new_shape_anchor_failure_chains_graphic_exception():
 
     with (
         _sheet_insert_ctx(sheet, cell, temp_path="/tmp/test.png", geometry=RuntimeError("geom boom")),
-        pytest.raises(ImageEgressError, match="could not anchor plot to the formula cell") as exc_info,
+        pytest.raises(ImageEgressError, match="could not load image into graphic shape") as exc_info,
     ):
         insert_image_result_on_sheet(_IMAGE_PAYLOAD, code="plt.show()", doc=doc, image_index=0)
 
-    # Revert target: raise ImageEgressError from graphic_exc in _place_new_plot
+    # Revert target: raise ImageEgressError from the GraphicURL exception before positioning.
     assert exc_info.value.__cause__ is graphic_error
+    assert shape not in page.shapes
 
 
 @pytest.mark.parametrize("code", ["plt.show()", None])
