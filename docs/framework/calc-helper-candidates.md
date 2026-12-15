@@ -11,6 +11,8 @@ Research notes, 2026-12-14. No code was changed for this document.
 3. **Several inline emitters in `translate.py` give wrong answers today**, for example `QUOTIENT(-7;2)` and `RIGHT(text;0)` (section 5). Routing those through helpers fixes them.
 4. **About 25 more names are not worth doing** because they need the document, the network or cell metadata (`INDIRECT`, `CELL`, `WEBSERVICE`, …), or because Python already does the job better (`LAMBDA`, `LET`, `FORECAST.ETS.*` parity).
 
+5. **A December 2026 search found little new to add** (section 3.10). LibreOffice 26.2 and 26.8 added no worksheet functions. Excel's trim references (`A1:.E10`) are the one item worth doing now, because the importer accepts them today with a wrong range; Excel's new `HAS` / `HASANY` / `HASALL` are a **Later**, and `FLATTEN` and `IMPORTCSV` are a **Skip**.
+
 The ranked shortlist is in [section 6](#6-ranked-shortlist).
 
 ## Table of contents
@@ -182,6 +184,23 @@ These are the helpers that make hand-written `=PY()` code shorter. Several alrea
 | `col_letter(n)`, `col_index("AB")` | Column number ↔ letters | Small but asked-for in scripts that build addresses; `address` covers full references only | S | **Later** |
 | `err("DIV0")` or constants such as `calc.DIV0` | Return a chosen Calc error | Already possible by returning the string `"#DIV/0!"` ([py-data-shapes § Egress](../calc/py-data-shapes.md#egress-python--calc)); only a readability gain | S | **Later** |
 
+### 3.10 Found in a December 2026 web search
+
+A second pass over what LibreOffice and Excel shipped or previewed in 2025 and 2026, checked against `master` and the open step PRs (#4656–#4662).
+
+- **LibreOffice 25.8** added 14 functions ([what's new](https://whatsnew.libreoffice.org/25.8/)). `TEXTBEFORE`, `TEXTAFTER` and `TEXTSPLIT` are already helpers on `master`; the other 11 (`CHOOSECOLS` … `WRAPROWS`) are in #4659.
+- **LibreOffice 26.2 and 26.8** added no new worksheet functions that I could find ([26.2](https://whatsnew.libreoffice.org/26.2/), [26.8](https://www.omgubuntu.co.uk/2026/08/libreoffice-268-released)). 26.8's Shuffle is a menu command, not a function. The detailed 26.2 release notes on the wiki would not load, so a small function change there may have been missed.
+- **Excel** added trim references, the list-in-a-cell functions and file import:
+
+| Item | What it is | Effort | Verdict |
+|------|------------|:------:|---------|
+| Trim references `A1:.E10`, `A1.:E10`, `A1.:.E10`, `A:.A` | Excel's shorthand for `TRIMRANGE(range, 2, 2)`, `(…, 1, 1)` and `(…, 3, 3)` ([TRIMRANGE](https://support.microsoft.com/en-us/Excel/trimrange-function)). Not a helper. The importer's tokenizer has no case for `.:` / `:.`, and today `translate_formula("=AVERAGE(A1:.A10)", "B1")` reports success with the data range `'A1:'.A10` (a sheet named `A1:`), while `A1.:.A10` passes through as the range text `A1.:.A10`. The translator should either refuse these or, once `calc.trimrange` (#4659) lands, pass the plain range and emit `calc.trimrange(data, r, c)` | S–M (tokenizer and one emitter) | **Do**: the translator call above is the failing case that `plugin/scripting/AGENTS.md` asks for; confirm the converted cell in Calc with `uno-probe.sh` |
+| `has(array, value)`, `hasany(array, values)`, `hasall(array, values)` | Whole-item membership tests for Excel's new lists in a cell ([announcement, 24 September 2026](https://techcommunity.microsoft.com/blog/excelblog/excel-now-supports-multiple-values-in-a-single-cell/4549756), [syntax](https://www.xelplus.com/excel-lists-in-cells/)) | S (`in` and sets over a flattened range) | **Later**: Insiders preview only, and Python's `in` / `set` already do it in scripts. Worth adding once it ships and an imported file uses it |
+| `flatten(array, pad_value, levels)` | Spreads lists held in cells into the grid | — | **Skip**: Calc has no list or array inside a cell, so there is nothing to flatten; `tocol` (#4659) covers flattening a range |
+| `importcsv(path, …)`, `importtext(path, …)` | Read a CSV or text file, local path or URL, as a spilled array ([IMPORTCSV](https://support.microsoft.com/en-us/excel/importcsv-function)) | — | **Skip**: file and network access, which the sandbox blocks by default; with `scripting.python_allow_network` on, `pandas.read_csv` already does it |
+
+- **Python in Excel and pandas / polars.** Nothing new that maps to a `calc.*` helper. `data.to_pandas()` already covers the DataFrame door ([py-data-shapes](../calc/py-data-shapes.md)). A `to_polars()` would be a `CalcRange` method and a new dependency, not a helper, so it is out of scope here.
+
 ## 4. Not worth doing
 
 | Names | Why not |
@@ -231,8 +250,9 @@ Ordered by value per hour, with shared work grouped so each step is one pull req
 | 7 | Financial: `ppmt`, `rate`, `sln`, `syd`, `pduration`, `rri` | 6 | S | Already in the import doc's Open list; `npf_result` covers the first two |
 | 8 | Dotted names with new behaviour (`*_dist` with `cumulative`, left-tail `t` / `chisq` / `f`, `*_exc`, `rank_avg`, `mode_mult`, `confidence_t`, tests) | ~25 | S–M | Finishes the Excel 2010 set |
 | 9 | Lambda-style helpers and the date add-in functions | 13 | S | Cheap; lower demand |
+| 10 | Importer support for Excel trim references (`A1:.E10` and friends) through `calc.trimrange` | 0 new helpers | S–M | Newer `.xlsx` files use them, and today the translator accepts them with a wrong range (3.10) |
 
-Steps 1–5 add about 47 helpers and take the total past 300. Steps 6–9 add about 55 more. The plain aggregates and their aliases stay out, as decided (3.1). Everything marked **Later** or **Skip** can wait for a user report.
+Steps 1–7 have open pull requests (#4656–#4662, 15 December 2026). Steps 1–5 add about 47 helpers and take the total past 300. Steps 6–9 add about 55 more. The plain aggregates and their aliases stay out, as decided (3.1). Everything marked **Later** or **Skip** can wait for a user report.
 
 ## 7. Notes for whoever builds these
 
