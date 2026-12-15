@@ -159,7 +159,7 @@ These match the "15 not started" rows in the [import inventory](../calc/spreadsh
 | `arraytotext(a, fmt=0)`, `valuetotext(v, fmt=0)` | Text form of an array or value | S | **Later** |
 | `rot13(text)` | Add-in `ROT13` (the inventory lists it as N/A) | S | **Later** |
 | `bahttext(n)` | Thai baht in words | M | **Later** |
-| `findb`, `leftb`, `lenb`, `midb`, `replaceb`, `rightb`, `searchb` | Byte-counting variants for double-width text; match LibreOffice 26.2.3, which counts an emoji or other non-BMP character as one character, not two UTF-16 halves (tdf#171165) | M (needs the DBCS width rule) | **Later** |
+| `findb`, `leftb`, `lenb`, `midb`, `replaceb`, `rightb`, `searchb` | Byte-counting variants for double-width text. None exist today, and the importer reports `UNSUPPORTED_FUNCTION` for them, so those cells stay native Calc formulas. Calc's "byte" is not a UTF-8 byte: `ByteLen` in `sc/source/core/tool/interpr1.cxx` counts 2 for a character in a CJK or full-width Unicode block and 1 for anything else, adds a Japanese-locale rule for `\` and `€`, and turns half of a split double-width character into a space; 26.2.3 also fixed emoji and other non-BMP characters (tdf#171165). Mostly used in old Japanese, Chinese and Korean sheets, and Excel counts bytes only when a double-byte language is set for editing. Wait for a failing importer cell or a user report, per the parity rule | M (block table, locale rule, split-character rule) | **Later** |
 | `opt_barrier`, `opt_touch`, `opt_prob_hit`, `opt_prob_inmoney` | Pricing add-in option formulas | M | **Later** |
 
 ### 3.8 Excel 365 functions LibreOffice does not have
