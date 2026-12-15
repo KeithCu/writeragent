@@ -2008,12 +2008,25 @@ def test_base_conversions():
     assert calc.hex2bin("FFFFFFFFFE") == "1111111110"
     assert calc.oct2hex("7777777777") == "FFFFFFFFFF"
 
+    # Negative fractional truncation (dec2bin/dec2oct use GetInt32, dec2hex floors) and blanks
+    assert calc.dec2bin(-1.5) == "1111111111"
+    assert calc.dec2oct(-0.5) == "0"
+    assert calc.dec2hex(-1.5) == "FFFFFFFFFE"
+    assert calc.dec2bin(None) == "0"
+    assert calc.dec2hex(None) == "0"
+    assert calc.hex2dec("ff") == 255.0
+    assert calc.bin2dec("") == 0.0
+
     # Domain / places / digit / length errors -> Err:502
     assert nan_error_code(calc.dec2bin(512)) == 502
     assert nan_error_code(calc.dec2bin(-513)) == 502
     assert nan_error_code(calc.dec2bin(10, 3)) == 502  # needs 4 bits
     assert nan_error_code(calc.dec2bin(1, 0)) == 502
     assert nan_error_code(calc.dec2bin(1, 11)) == 502
+    assert nan_error_code(calc.dec2bin(-1, 11)) == 502
+    assert nan_error_code(calc.dec2bin(5, None)) == 502
     assert nan_error_code(calc.bin2dec("102")) == 502
+    assert nan_error_code(calc.bin2dec("1_0")) == 502
+    assert nan_error_code(calc.hex2dec(" F")) == 502
     assert nan_error_code(calc.bin2dec("10101010101")) == 502
     assert nan_error_code(calc.hex2bin("200")) == 502  # 512 out of 10-bit signed bin range

@@ -276,23 +276,25 @@ def base_to_dec(val: Any, base: int) -> float:
 
 def dec_to_base(val: Any, base: int, places: Any = OMITTED) -> str | float:
     """Format a decimal number as 10-digit two's-complement base-2/8/16 text (ConvertFromDec, analysishelper.cxx)."""
-    f = float(val)
+    f = 0.0 if val is None else float(val)
     if not math.isfinite(f):
         return ILLEGAL_ARGUMENT_NAN
     n = approx_floor(f)
+    # == SCA_MAX{2,8,16}+1 in analysis.cxx: the range is set by the target base
     half = (base**_BASE_MAX_PLACES) // 2
     if n < -half or n >= half:
         return ILLEGAL_ARGUMENT_NAN
     use_places = places is not OMITTED
     p = 0
     if use_places:
-        p = approx_floor(float(places))
+        p = approx_floor(0.0 if places is None else float(places))
         if p <= 0 or p > _BASE_MAX_PLACES:
             return ILLEGAL_ARGUMENT_NAN
     is_neg = n < 0
     if is_neg:
         n = base**_BASE_MAX_PLACES + n
     out = format(n, _BASE_FORMATS[base])
+    # ConvertFromDec: places is range-checked but unused for negatives; two's complement is always 10 digits.
     if use_places and not is_neg:
         if len(out) > p:
             return ILLEGAL_ARGUMENT_NAN
