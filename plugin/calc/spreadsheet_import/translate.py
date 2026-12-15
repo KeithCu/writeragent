@@ -257,10 +257,6 @@ def _exact(name: str, n: int, template: str) -> Callable[[list[str]], str]:
     return _arity(name, n, n, lambda args: template.format(*args))
 
 
-def _at_least_one(name: str, template: str) -> Callable[[list[str]], str]:
-    return _arity(name, 1, None, lambda args: template.format(args[0]))
-
-
 def _calc(name: str, min_args: int = 1, max_args: int | None = None) -> Callable[[list[str]], str]:
     return _arity(name, min_args, max_args, lambda args: f"calc.{name}({', '.join(args)})")
 
@@ -286,7 +282,7 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "DDB": _calc("ddb", 4, 5),
     "DISC": _calc("disc", 4, 5),
     # SUM: not translated — keep native =SUM(); inline np.sum(data) is lexer-safe but blank/text semantics differ from Calc.
-    "AVERAGE": _arity("AVERAGE", 1, None, lambda a: f"np.mean({a[0]})" if len(a) == 1 else f"np.mean(np.concatenate([np.asarray(x).ravel() for x in [{', '.join(a)}]]))"),
+    "AVERAGE": _arity("AVERAGE", 1, None, lambda a: f"np.mean(calc.numbers({', '.join(a)}))"),
     "PRODUCT": _arity("PRODUCT", 1, None, lambda a: f"np.prod({a[0]})" if len(a) == 1 else f"np.prod([np.prod(x) for x in [{', '.join(a)}]])"),
     "MAX": _arity("MAX", 1, None, lambda a: f"np.nanmax({a[0]})" if len(a) == 1 else f"np.nanmax([np.nanmax(x) for x in [{', '.join(a)}]])"),
     "MIN": _arity("MIN", 1, None, lambda a: f"np.nanmin({a[0]})" if len(a) == 1 else f"np.nanmin([np.nanmin(x) for x in [{', '.join(a)}]])"),
@@ -324,18 +320,18 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "CONCATENATE": lambda a: f'"".join(calc.py_str(x) for x in [{", ".join(a)}])',
     "CONCAT": lambda a: f'"".join(calc.py_str(x) for x in np.asarray([{", ".join(a)}]).ravel())',
     "LEFT": _calc("left", 1, 2),
-    "RIGHT": _arity("RIGHT", 1, 2, lambda a: f"calc.py_str({a[0]})[-np.int64({a[1]}):]" if len(a) > 1 else f"calc.py_str({a[0]})[-1:]"),
+    "RIGHT": _calc("right", 1, 2),
     "MID": _calc("mid", 3, 3),
     "LEN": _exact("LEN", 1, "np.float64(len(calc.py_str({0})))"),
     "LOWER": _exact("LOWER", 1, "calc.py_str({0}).lower()"),
     "UPPER": _exact("UPPER", 1, "calc.py_str({0}).upper()"),
     "PROPER": _exact("PROPER", 1, "calc.py_str({0}).title()"),
-    "TRIM": _exact("TRIM", 1, "calc.py_str({0}).strip()"),
-    "SUBSTITUTE": _arity("SUBSTITUTE", 2, 4, lambda a: f"calc.py_str({a[0]}).replace(calc.py_str({a[1]}), calc.py_str({a[2]}))" if len(a) > 2 else f'calc.py_str({a[0]}).replace(calc.py_str({a[1]}), "")'),
+    "TRIM": _calc("trim", 1, 1),
+    "SUBSTITUTE": _calc("substitute", 2, 4),
     "REPLACE": _arity("REPLACE", 4, 4, lambda a: f"(calc.py_str({a[0]})[:max(0, np.int64({a[1]})-1)] + calc.py_str({a[3]}) + calc.py_str({a[0]})[max(0, np.int64({a[1]})-1) + np.int64({a[2]}):])"),
-    "FIND": _arity("FIND", 2, 3, lambda a: f"np.float64(calc.py_str({a[1]}).find(calc.py_str({a[0]})) + 1)"),
-    "SEARCH": _arity("SEARCH", 2, 3, lambda a: f"np.float64(calc.py_str({a[1]}).lower().find(calc.py_str({a[0]}).lower()) + 1)"),
-    "VALUE": _exact("VALUE", 1, "np.asarray({0}, dtype=np.float64)"),
+    "FIND": _calc("find", 2, 3),
+    "SEARCH": _calc("search", 2, 3),
+    "VALUE": _calc("value", 1, 1),
     # Date & Time — use auto-imported ``dt`` (datetime as dt)
     "TODAY": lambda _a: "np.float64(dt.date.today().toordinal() - 693594)",
     # Day 0 is 1899-12-30 and the fraction is the time of day, matching ScGetActTime.
@@ -344,10 +340,10 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "MONTH": _exact("MONTH", 1, "np.float64(dt.date.fromordinal(np.int64({0}) + 693594).month)"),
     "DAY": _exact("DAY", 1, "np.float64(dt.date.fromordinal(np.int64({0}) + 693594).day)"),
     # Statistical
-    "STDEV": _at_least_one("STDEV", "np.std({0}, ddof=1)"),
-    "STDEVP": _at_least_one("STDEVP", "np.std({0}, ddof=0)"),
-    "VAR": _at_least_one("VAR", "np.var({0}, ddof=1)"),
-    "VARP": _at_least_one("VARP", "np.var({0}, ddof=0)"),
+    "STDEV": _arity("STDEV", 1, None, lambda a: f"np.std(calc.numbers({', '.join(a)}), ddof=1)"),
+    "STDEVP": _arity("STDEVP", 1, None, lambda a: f"np.std(calc.numbers({', '.join(a)}), ddof=0)"),
+    "VAR": _arity("VAR", 1, None, lambda a: f"np.var(calc.numbers({', '.join(a)}), ddof=1)"),
+    "VARP": _arity("VARP", 1, None, lambda a: f"np.var(calc.numbers({', '.join(a)}), ddof=0)"),
     "TRANSPOSE": _exact("TRANSPOSE", 1, "np.asarray({0}).T.tolist()"),
     # Lookup & Reference
     "VLOOKUP": _calc("vlookup", 3, 4),
@@ -370,8 +366,8 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "TANH": _exact("TANH", 1, "np.tanh({0})"),
     "DEGREES": _exact("DEGREES", 1, "np.degrees({0})"),
     "RADIANS": _exact("RADIANS", 1, "np.radians({0})"),
-    "GCD": _arity("GCD", 1, None, lambda a: f"math.gcd({', '.join(a)})" if len(a) > 1 else f"math.gcd({a[0]}, 0)"),
-    "LCM": _arity("LCM", 1, None, lambda a: f"math.lcm({', '.join(a)})" if len(a) > 1 else f"np.int64({a[0]})"),
+    "GCD": _calc("gcd", 1),
+    "LCM": _calc("lcm", 1),
     "FACT": _calc("fact", 1, 1),
     "COMBIN": _calc("combin", 2, 2),
     "REPT": _calc("rept", 2, 2),
@@ -422,14 +418,14 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "ISNA": _calc("isna", 1, 1),
     "ISERROR": _calc("iserror", 1, 1),
     "LOOKUP": _calc("lookup", 2, 3),
-    "MEDIAN": _at_least_one("MEDIAN", "np.median({0})"),
+    "MEDIAN": _arity("MEDIAN", 1, None, lambda a: f"np.median(calc.numbers({', '.join(a)}))"),
     "COUNTBLANK": _exact("COUNTBLANK", 1, "sum(1 for x in np.asarray({0}).ravel() if x is None or x == '')"),
     "ROUNDUP": _arity("ROUNDUP", 1, 2, _round_like("ceil", "")),
     "ROUNDDOWN": _arity("ROUNDDOWN", 1, 2, _round_like("floor", "")),
     "CEILING": _arity("CEILING", 1, 2, lambda a: f"np.ceil({a[0]})" if len(a) == 1 else f"(np.ceil({a[0]} / {a[1]}) * {a[1]})"),
     "FLOOR": _arity("FLOOR", 1, 2, lambda a: f"np.floor({a[0]})" if len(a) == 1 else f"(np.floor({a[0]} / {a[1]}) * {a[1]})"),
     "LOG": _arity("LOG", 1, 2, lambda a: f"(np.log({a[0]}) / np.log({a[1]}))" if len(a) > 1 else f"np.log10({a[0]})"),
-    "QUOTIENT": _exact("QUOTIENT", 2, "({0} // {1})"),
+    "QUOTIENT": _calc("quotient", 2, 2),
     "EDATE": _calc("edate", 2, 2),
     "DATEDIF": _calc("datedif", 3, 3),
     "SUMPRODUCT": _calc("sumproduct", 1),
@@ -444,7 +440,7 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "LARGE": _calc("large", 2, 2),
     "SMALL": _calc("small", 2, 2),
     "CORREL": _exact("CORREL", 2, "np.corrcoef(np.asarray({0}).ravel(), np.asarray({1}).ravel())[0, 1]"),
-    "COVAR": _exact("COVAR", 2, "np.cov(np.asarray({0}).ravel(), np.asarray({1}).ravel())[0, 1]"),
+    "COVAR": _exact("COVAR", 2, "np.cov(np.asarray({0}).ravel(), np.asarray({1}).ravel(), bias=True)[0, 1]"),
     "MODE": _calc("mode", 1),
     "AVERAGEA": _calc("averagea", 1),
     "TEXT": _arity("TEXT", 1, 2, lambda a: f"calc.fmt({a[0]}, {a[1]})" if len(a) > 1 else f"calc.py_str({a[0]})"),
