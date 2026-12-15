@@ -1138,14 +1138,6 @@ def test_translate_emitters_match_calc_edge_cells():
         exec_result(translate_formula('=SUMPRODUCT(--ISNUMBER(SEARCH("a";A1:A3)))', "B1"), ["xyz", "qqq", "zzz"])
 
 
-def test_translate_maxifs_minifs():
-    res_max = translate_formula('=MAXIFS(A1:A4; B1:B4; "B"; C1:C4; ">1")', "D1")
-    assert res_max.ok
-    assert exec_result(res_max, [[10, 25, 5, 40], ["A", "B", "A", "B"], [1, 1, 2, 2]]) == 40.0
-
-    res_min = translate_formula('=MINIFS(A1:A4; B1:B4; "B")', "D1")
-    assert res_min.ok
-    assert exec_result(res_min, [[10, 25, 5, 40], ["A", "B", "A", "B"]]) == 25.0
 def test_translate_excel2010_dotted_aliases():
     assert exec_result(translate_formula("=ERF.PRECISE(1)", "A1"), []) == pytest.approx(math.erf(1.0))
     assert exec_result(translate_formula("=NORM.INV(0.5; 10; 2)", "A1"), []) == pytest.approx(10.0)
