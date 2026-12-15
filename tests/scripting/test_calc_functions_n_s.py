@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Bad inputs for public Calc helpers whose names start with N–S.
 
-Each row is text, a blank, zero, or out of range, and is not already asserted
+Each row is text, a blank, zero, out of range, a `"TRUE"` type flag, or an overflow, and is not already asserted
 in ``test_calc_functions.py``. ``subtotal`` already has that table, so it is
 not repeated. ``na`` takes no arguments.
 
@@ -137,8 +137,8 @@ _CASES: list[tuple[str, tuple[object, ...], object, str]] = [
     ("rank", (9, [1, 2, 3]), "#N/A", "rank-out-of-range"),
     ("rate", ("text", -200, 8000), ValueError, "rate-text"),
     ("rate", ("", -200, 8000), ValueError, "rate-blank"),
-    ("rate", (48, -200, 8000, 0, None), pytest.approx(calc.rate(48, -200, 8000, 0, 0)), "rate-type-blank"),
-    ("rate", (48, -200, 8000, 0, "TRUE"), pytest.approx(calc.rate(48, -200, 8000, 0, 1)), "rate-type-true"),
+    ("rate", (48, -200, 8000, 0, None), pytest.approx(0.0077014725, rel=1e-5), "rate-type-blank"),
+    ("rate", (48, -200, 8000, 0, "TRUE"), pytest.approx(0.0080529819, rel=1e-5), "rate-type-true"),
     ("regex", ("abc", ""), "", "regex-blank-pattern"),
     ("rept", ("ab", "text"), ValueError, "rept-text-count"),
     ("rept", ("ab", ""), ValueError, "rept-blank-count"),
@@ -894,10 +894,14 @@ def test_rate():
     assert math.isnan(calc.rate(2, 0, 1, -0.25, 0, -2))  # root <= -1.0 rejected (RateIteration)
     # With an explicit guess, ScRate does not retry and Newton from -1 leaves the valid range (Calc: Err:523).
     assert math.isnan(calc.rate(48, -200, 8000, 0, 0, -1))
-    # Type-1 spurious root near -1.0: omitted guess retries (ScRate), explicit guess stays NaN.
+    # Deliberate divergence from Calc (matching Excel): RateIteration accepts roots at -1+eps (-100%),
+    # whereas calc.rate rejects roots near -1 and retries to find the true rate.
+    assert calc.rate(12, -3359.22, 10000, 0, 1) == pytest.approx(0.4999990545, rel=1e-6)
+    assert calc.rate(24, -2311.95, 10000, 0, 1) == pytest.approx(0.299999725, rel=1e-6)
     assert calc.rate(36, -1261.35, 10000, 0, 1) == pytest.approx(0.14299943, rel=1e-6)
     assert calc.rate(120, -1007.2, 10000, 0, 1) == pytest.approx(0.112, abs=1e-3)
     assert math.isnan(calc.rate(36, -1261.35, 10000, 0, 1, 0.1))
+    # Excel-behaviour regression loop (type-1 loans with high rates where Calc returns -100%).
     rng = random.Random(4662)
     pv = 10000.0
     for _idx in range(200):

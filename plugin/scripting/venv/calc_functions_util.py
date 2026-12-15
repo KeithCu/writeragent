@@ -1126,9 +1126,9 @@ def npf_period_payment(kind: str, rate: Any, per: Any, nper: Any, pv_val: Any, f
     t = calc_bool_flag(type_val)
     if t is None:
         return float("nan")
-    # ScIpmt/ScPpmt (interpr2.cxx) range-check the raw fPer < 1.0 || fPer > fNper (Err:502).
-    # Truncation to int after the check is kept to preserve the pinned ipmt contract
-    # (numpy-financial accepts a fractional per and gives a different payment, and returns 0 when per > nper).
+    # Calc computes at the fractional period (ScGetIpmt / ScPpmt, interpr2.cxx); this helper
+    # truncates on purpose (a deferred divergence) so numpy-financial sees an integer period.
+    # numpy-financial also returns 0 once per > nper, hence the raw range check first (Err:502).
     if per_f < 1.0 or per_f > n:
         return ILLEGAL_ARGUMENT_NAN
     p = int(per_f)

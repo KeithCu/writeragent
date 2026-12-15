@@ -468,7 +468,7 @@ Convention: `data` is the primary injected range; `data[n]` is multi-range varar
 | `CEILING` | `result = float(np.ceil(data))` | Mode args P2 |
 | `FLOOR` | `result = float(np.floor(data))` | |
 | `EVEN` / `ODD` | `np.ceil` / `np.floor` parity helpers | |
-| `AVERAGE` | `result = float(np.mean(data))` | |
+| `AVERAGE` | `result = float(np.mean(calc.numbers(data)))` | |
 | `AVERAGEIF` | masked mean | P2 |
 | `AVERAGEIFS` | multi-criteria mean | P2 |
 | `COUNT` | `result = float(np.sum(~np.isnan(numeric)))` | |
@@ -514,11 +514,11 @@ Convention: `data` is the primary injected range; `data[n]` is multi-range varar
 | Calc function | Python | Tier |
 |---------------|--------|------|
 | `CONCATENATE`, `CONCAT` | `"".join(str(x) for x in args)` | P2 |
-| `LEFT`, `RIGHT`, `MID` | `str` slicing / `calc.right` | P2 |
+| `LEFT`, `RIGHT`, `MID` | `calc.left`, `calc.right`, `calc.mid` | P2 |
 | `LEN` | `len(str(data))` | P2 |
 | `LOWER`, `UPPER`, `PROPER` | `str.lower`, etc. | P2 |
 | `TRIM` | `calc.trim` | P2 |
-| `SUBSTITUTE`, `REPLACE` | `calc.substitute` / `str.replace` | P2 |
+| `SUBSTITUTE`, `REPLACE` | `calc.substitute` / `calc.py_str` slice | P2 |
 | FIND, SEARCH | `calc.find`, `calc.search` | P2 |
 | TEXTJOIN | `_textjoin(delim, ignore_empty, *args)` | P2 |
 | REGEX | `_regex(text, expr, replacement, flags)` | P2 |
@@ -546,7 +546,7 @@ Convention: `data` is the primary injected range; `data[n]` is multi-range varar
 |---------------|--------|------|
 | `STDEV`, `STDEVP` | `np.std(calc.numbers(data), ddof=1/0)` | P2 |
 | `VAR`, `VARP` | `np.var(calc.numbers(data), ddof=1/0)` | P2 |
-| `CORREL`, `COVAR` | `np.corrcoef`, `np.cov` | P2 |
+| `CORREL`, `COVAR` | `np.corrcoef`, `np.cov(..., bias=True)[0, 1]` | P2 |
 | `LINEST`, `LOGEST` | `np.polyfit`, `np.linalg.lstsq` | P3 |
 | `PERCENTILE`, `QUARTILE` | `np.percentile` | P2 |
 | `RANK` | `scipy.stats.rankdata` | P2 |

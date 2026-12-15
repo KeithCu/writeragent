@@ -202,12 +202,16 @@ _ANALYSIS_ADDIN_PREFIX = "COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GET"
 
 
 def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
-    name = str(node.tvalue).upper().replace("_XLFN.", "").removeprefix(_ANALYSIS_ADDIN_PREFIX)
+    raw_name = str(node.tvalue).upper().replace("_XLFN.", "")
+    is_addin = raw_name.startswith(_ANALYSIS_ADDIN_PREFIX)
+    name = raw_name.removeprefix(_ANALYSIS_ADDIN_PREFIX)
     spec = _ROW_COL_EMITTERS.get(name)
     if spec is not None:
         return spec[0](spec[1], node, state)
     args = [_emit_expr(arg, state) for arg in (node.args or [])]
-    emitted = FUNCTION_EMITTERS.get(name)
+    emitted = _ADDIN_ONLY_EMITTERS.get(name) if is_addin else None
+    if emitted is None:
+        emitted = FUNCTION_EMITTERS.get(name)
     if emitted is None:
         raise TranslationError("UNSUPPORTED_FUNCTION", f"unsupported function {name}")
     return emitted(args)
@@ -264,17 +268,10 @@ def _calc(name: str, min_args: int = 1, max_args: int | None = None) -> Callable
     return _arity(name, min_args, max_args, lambda args: f"calc.{name}({', '.join(args)})")
 
 
-def _emit_duration(args: list[str]) -> str:
-    # GRAM_API (core_resource.hrc) spells SC_OPCODE_PDURATION as DURATION (3 args)
-    # and the Analysis add-in DURATION as DURATION (5-6 args).
-    if len(args) == 3:
-        return f"calc.pduration({', '.join(args)})"
-    if 5 <= len(args) <= 6:
-        return f"calc.duration({', '.join(args)})"
-    raise TranslationError(
-        "UNSUPPORTED_ARITY",
-        f"DURATION expects 3 or 5-6 args, got {len(args)}",
-    )
+# Add-in functions whose stripped name collides with a GRAM_API built-in in FUNCTION_EMITTERS.
+_ADDIN_ONLY_EMITTERS: dict[str, Callable[[list[str]], str]] = {
+    "DURATION": _calc("duration", 5, 6),
+}
 
 
 def _numbers_agg(name: str, call: str, extra: str = "") -> Callable[[list[str]], str]:
@@ -483,7 +480,9 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     # Financial
     "DOLLARDE": _calc("dollarde", 2, 2),
     "DOLLARFR": _calc("dollarfr", 2, 2),
-    "DURATION": _emit_duration,
+    # GRAM_API maps DURATION to PDURATION (core_resource.hrc RID_STRLIST_FUNCTION_NAMES_ENGLISH_API);
+    # the Analysis add-in arrives as COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GETDURATION (compiler.cxx fillFromAddInMap).
+    "DURATION": _calc("pduration", 3, 3),
     "EFFECT": _calc("effect", 2, 2),
     "FVSCHEDULE": _calc("fvschedule", 2, 2),
     "INTRATE": _calc("intrate", 4, 5),
@@ -500,6 +499,7 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "RATE": _calc("rate", 3, 6),
     "SLN": _calc("sln", 3, 3),
     "SYD": _calc("syd", 4, 4),
+    # GRAM_API spells RRI as ZGZ (core_resource.hrc RID_STRLIST_FUNCTION_NAMES_ENGLISH_API).
     "ZGZ": _calc("rri", 3, 3),
     # Dynamic array helpers (LO 24.8 / 25.8+); TRIMRANGE is Excel-only (_xlfn.TRIMRANGE)
     "FILTER": _calc("filter", 2, 3),

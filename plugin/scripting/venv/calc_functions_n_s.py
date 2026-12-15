@@ -705,9 +705,12 @@ def rate(nper: Any, pmt_val: Any, pv_val: Any, fv_val: Any = 0, type_val: Any = 
     if t is None:
         return float("nan")
 
-    # r = -1 is a spurious root of the type-1 equation (factor (1 + r) when fv = 0);
-    # numpy-financial approaches -1 from above without reaching it, and RateIteration
-    # requires bValid = (fX > -1.0), so reject roots within 1e-6 of -1.0.
+    # Deliberate divergence from Calc, matching Excel: RateIteration (interpr2.cxx) accepts any root
+    # with fX > -1.0 after Newton converges, so Calc shows -100% for RATE(12;-3359.22;10000;0;1)
+    # (-0.9999999999999969) and RATE(24;-2311.95;10000;0;1) (-0.9999999999999954), and 0.14299942993
+    # for RATE(36;-1261.35;10000;0;1). Rejecting roots within 1e-6 of -1.0 forces a retry that
+    # finds the true rate (0.4999990545 for 12, 0.299999725 for 24). Non-convergence returns #NUM!
+    # rather than Err:523 (also a deliberate divergence).
     def _solve(start: float) -> float | None:
         # numpy-financial divides by rate inside _g_div_gp, so guess == 0 gives NaN where
         # RateIteration (interpr2.cxx) special-cases fX == 0.0; nudge 0 to 1e-10.
@@ -715,18 +718,15 @@ def rate(nper: Any, pmt_val: Any, pv_val: Any, fv_val: Any = 0, type_val: Any = 
         res = npf_result("rate", n, p, pv_f, fv_f, t, s)
         return res if not math.isnan(res) and res > -1.0 + 1e-6 else None
 
-    ans = _solve(g)
-    if ans is not None:
-        return ans
     # ScRate (interpr2.cxx): when guess is omitted (bDefaultGuess), retry g*k and g/k for k=2..10.
+    guesses = [g]
     if default_guess:
         for step in range(2, 11):
-            ans = _solve(g * step)
-            if ans is not None:
-                return ans
-            ans = _solve(g / step)
-            if ans is not None:
-                return ans
+            guesses.extend((g * step, g / step))
+    for start in guesses:
+        ans = _solve(start)
+        if ans is not None:
+            return ans
     return float("nan")
 
 
