@@ -41,8 +41,8 @@ from .calc_functions_util import (
     first_coded_error,
     first_error,
     format_quantized,
+    is_blank_input,
     is_calc_error,
-    is_criteria_blank,
     match_criteria,
     npf_annuity,
     parse_date_serial,
@@ -289,7 +289,7 @@ def _eval_d_criteria(db: Any, field: Any, criteria: Any) -> list[Any] | None:
         if not any(
             all(
                 # lcl_createExcelQuery (doubleref.cxx): an error criterion cell has no text, so it restricts nothing.
-                is_criteria_blank(c) or is_calc_error(c) or match_criteria(row[crit_cols[j]], criterion_text(c))
+                is_blank_input(c) or is_calc_error(c) or match_criteria(row[crit_cols[j]], criterion_text(c))
                 for j, c in enumerate(crit_row)
             )
             for crit_row in crit_arr[1:]

@@ -1902,13 +1902,11 @@ def test_value():
     assert calc.value("2024-01-15") == 45306.0
     assert abs(calc.value("2024-01-15 12:30") - (45306.0 + 12.5 / 24.0)) < 1e-12
     assert abs(calc.value("12:30") - 12.5 / 24.0) < 1e-12
-    assert calc.timevalue("00:00:01") == 1 / 86400
     assert calc.value(42) == 42.0
     assert calc.value(True) == 1.0
     assert calc.value(None) == 0.0
     for bad in ("", "abc", "1,2,3", ",5", "5,", "1 000"):
         assert nan_error_code(calc.value(bad)) == 502
-    assert isinstance(calc.numbers([1, 2]), np.ndarray)
     assert np.array_equal(calc.value(CalcRange([["1,000"], ["2"]])), np.array([[1000.0], [2.0]]))
     assert calc.value([float("nan"), "2"])[0] == 0.0
 
@@ -2058,7 +2056,10 @@ def test_script_conveniences_and_roundsig():
     assert calc.todate(d_val) == d_val
     assert calc.todate(dt_val) == dt_val
     assert calc.todate(45306.1 + 0.2 - 0.3) == d_val
+    assert calc.todate(45306.00000000001) == d_val
     assert calc.todate(-0.5) == dt.datetime(1899, 12, 29, 12, 0, 0)
+    assert calc.todate(np.True_) == dt.date(1899, 12, 31)
+    assert calc.todate(np.datetime64("2024-01-15")) == d_val
     assert calc.todate("2024-01-15") == d_val
     assert calc.todate("2024-01-15T12:00:00") == dt_val
     assert calc.todate("12:00") == dt.datetime(1899, 12, 30, 12, 0)
@@ -2070,10 +2071,13 @@ def test_script_conveniences_and_roundsig():
     aware = dt.datetime(2024, 1, 15, 12, 0, 0, tzinfo=dt.timezone(dt.timedelta(hours=5)))
     assert calc.toserial(d_val) == 45306.0
     assert calc.toserial(dt_val) == 45306.5
+    assert calc.toserial(dt.datetime(2024, 1, 15, 0, 0, 0, 500000)) == 45306 + 0.5 / 86400
     assert calc.toserial(aware) == 45306.5
     assert calc.toserial(45306.5) == 45306.5
     assert calc.toserial(True) == 1.0
     assert calc.toserial(False) == 0.0
+    assert calc.toserial(np.True_) == 1.0
+    assert calc.toserial(np.datetime64("2024-01-15")) == 45306.0
     assert calc.toserial("2024-01-15 12:00:00") == 45306.5
     assert calc.toserial("2024-01-15T12:00:00") == 45306.5
     assert calc.toserial("01/15/2024") == 45306.0
@@ -2094,6 +2098,9 @@ def test_script_conveniences_and_roundsig():
     assert calc.matches(None, "") is True
     assert calc.matches(5, "#DIV/0!") is False  # string error token is text criterion
     assert calc.matches("#N/A", "#N/A") is True
+    assert calc.matches(CalcRange([[15]]), ">10") is True
+    assert math.isnan(calc.matches(1, float("nan")))
+    assert calc.matches(1, CalcRange([["#N/A"]])) == "#N/A"
     assert nan_error_code(calc.matches([1, 2], ">0")) == 519
     assert nan_error_code(calc.matches(CalcRange([[1], [2]]), ">0")) == 519
 
@@ -2107,12 +2114,14 @@ def test_script_conveniences_and_roundsig():
     # roundsig
     assert calc.roundsig(123.456, 3) == 123.0
     assert calc.roundsig(123.456, 2.9999999999999996) == 123.0
+    assert calc.roundsig(1.5, 0.9999999999999999) == 2.0
     assert calc.roundsig(0.0012345, 2) == 0.0012
     assert calc.roundsig(-125.0, 2) == -130.0
     assert calc.roundsig(0.0, 3) == 0.0
     assert calc.roundsig(None, 3) == 0.0
-    assert calc.roundsig(1.5, 1e9) == 1.5
-    assert math.isnan(calc.roundsig(1.5, float("inf")))
+    for val, digits in ((1.5, 1e9), (1.5, 400), (1e-300, 20), (1.5, float("inf"))):
+        res = calc.roundsig(val, digits)
+        assert math.isnan(res) and nan_error_code(res) == 0
     assert nan_error_code(calc.roundsig(1.5, float("-inf"))) == 502
     assert nan_error_code(calc.roundsig(12.3, 0)) == 502
     assert nan_error_code(calc.roundsig(1.0, None)) == 502

@@ -21,7 +21,8 @@ How a helper reports a sheet error. Each function uses one of these, and its tes
    NA_NAN shows #N/A (na, xmatch miss, textsplit padding, textafter/textbefore miss or empty text, prob size
    mismatch, take count 0, empty tocol/torow, stack/expand/wrap padding), NESTED_ARRAY_NAN shows Err:533 (filter with no match and no if_empty),
    VALUE_NAN shows #VALUE! (textafter/textbefore bad flag or instance, encodeurl and numbervalue empty text,
-   find/search miss, empty pattern, start past the text, trimrange mode, and the generated-array size cap),
+   find/search miss, empty pattern, start past the text, trimrange mode, generated-array size cap,
+   and matches on a multi-cell value),
    DIV0_NAN shows #DIV/0! (gammadist density at 0 with alpha < 1, averageif/averageifs no match), ILLEGAL_PARAMETER_NAN
    shows Err:504 (xmatch bad mode, choose* index, tocol ignore, wrap count), and ILLEGAL_ARGUMENT_NAN shows Err:502 (the domain checks
    of negbinomdist, hypgeomdist, combina, fact, the bit functions, decimal radix, db, ddb,
@@ -31,8 +32,8 @@ How a helper reports a sheet error. Each function uses one of these, and its tes
 3. Return an error token string ("#VALUE!", "#N/A", "#NUM!", "#DIV/0!", "Err:502", "Err:504",
    or a propagated Err:<n> token). The add-in shows that error. Used where the cell must show
    a token other than #NUM! and the helper catches its own parse errors (lookup, text, array
-   and regression helpers), and the first error of a range (@propagate_errors, criteria_reduce,
-   matches, mask, first_error: npv, sumsq, sumproduct, subtotal, aggregate; first_coded_error: D*). "Err:502" /
+   and regression helpers), the criterion error of matches/mask/criteria_reduce, and the first error of a range
+   (@propagate_errors, first_error: npv, sumsq, sumproduct, subtotal, aggregate; first_coded_error: D*). "Err:502" /
    "Err:504" come from base, filter shape, index, vlookup/hlookup, xlookup bad mode or return size, growth, trend,
    linest and logest. "#VALUE!" also from mode with no repeat, fact above 170, and
    averageifs/countifs/maxifs/minifs arity or shape mismatch.
@@ -311,6 +312,7 @@ def date_to_serial(d: dt.date) -> float:
 
 
 def _seconds_fraction(t: dt.time | dt.datetime) -> float:
+    # Host twin: plugin/calc/datetime_wire.py (time_day_fraction / datetime_serial); venv cannot import plugin.calc.
     return (t.hour * 3600 + t.minute * 60 + t.second + t.microsecond / 1_000_000.0) / 86400.0
 
 
@@ -606,14 +608,18 @@ def round_sig(x: float, sig: int) -> float:
         return float("nan")
 
 
+def approx_value(x: float) -> float:
+    """Calc's 15-digit approximate float value (rtl_math_approxValue, sal/rtl/math.cxx)."""
+    # Keep integers, values with at most 11 fractional bits, and values from 2**41 up unchanged.
+    if not math.isfinite(x) or abs(x) >= 2**41 or (x * 2048.0).is_integer():
+        return x
+    return round_sig(x, 15)
+
+
 def approx_floor(x: float) -> int:
-    """Floor with Calc's approximate-value nudge (rtl::math::approxFloor and rtl_math_approxValue, sal/rtl/math.cxx)."""
-    # rtl_math_approxValue keeps integers, values with at most 11 fractional bits, and values from 2**41
-    # up as they are. 15-digit rounding would change those.
+    """Floor with Calc's approximate-value nudge (rtl::math::approxFloor, sal/rtl/math.cxx)."""
     # inf raises OverflowError (#NUM!), NaN raises ValueError, like int().
-    if abs(x) >= 2**41 or (x * 2048.0).is_integer():
-        return math.floor(x)
-    return math.floor(round_sig(x, 15))
+    return math.floor(approx_value(x))
 
 
 def _approx_equal(a: float, b: float) -> bool:
@@ -1036,11 +1042,10 @@ def _to_float_or_none(value: Any) -> float | None:
         return None
 
 
-def is_criteria_blank(value: Any) -> bool:
+def is_blank_input(value: Any) -> bool:
     """None, blank text, NaN, NaT or pd.NA.
 
-    Error text is not blank: criteria compare an error cell by its displayed text
-    (ScQueryEvaluator::getCellString, sc/source/core/data/queryevaluator.cxx).
+    Error text such as "#N/A" counts as text, not blank (matches ScQueryEvaluator::getCellString).
     """
     return is_blank_value(value) if isinstance(value, str) else is_missing_value(value)
 
@@ -1077,8 +1082,8 @@ def sorted_match(lookup_val: Any, keys: Iterable[Any]) -> int | None:
 def _parse_criterion(crit: Any) -> Callable[[Any], bool]:
     """Parse an Excel/Calc condition (e.g. '>5', '<=10', '<>apple', '*item*', '=') into a matcher callable."""
     crit = cell_value(crit)
-    if is_criteria_blank(crit):
-        return is_criteria_blank
+    if is_blank_input(crit):
+        return is_blank_input
 
     if isinstance(crit, str):
         m = re.match(r"^(<=|>=|<>|<|>|==|=)(?![<>=])(.*)$", crit)
@@ -1100,7 +1105,7 @@ def value_matcher(op: str, operand: Any) -> Callable[[Any], bool]:
     c_pattern = val_str if val_str is not None else str(operand)
 
     def matcher(val: Any) -> bool:
-        val_is_blank = is_criteria_blank(val)
+        val_is_blank = is_blank_input(val)
         if val_str == "":
             if op == "=":
                 return val_is_blank

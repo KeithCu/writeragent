@@ -16,7 +16,7 @@ import statistics
 import sys
 import unicodedata
 from collections import Counter
-from typing import Any, Callable
+from typing import Any, Callable, cast
 
 import numpy as np
 
@@ -961,7 +961,7 @@ def mode_sngl(*args: Any) -> Any:
     return float(next(value for value, count in counts.items() if count == best))
 
 
-# Do not @propagate_errors: criteria compare error values by their text (see is_criteria_blank).
+# Do not @propagate_errors: criteria compare error values by their text (see is_blank_input).
 def mask(range_arr: Any, criterion: Any) -> np.ndarray | float | str:
     """Boolean array matching ``range_arr``'s shape where each cell satisfies Calc's ``criterion``.
 
@@ -971,13 +971,10 @@ def mask(range_arr: Any, criterion: Any) -> np.ndarray | float | str:
     if err is not None:
         return err
     arr = np.asarray(range_arr, dtype=object)
-    flat_mask = multi_criteria_mask([(arr, criterion)])
-    if flat_mask is None:
-        return "#VALUE!"
-    return flat_mask.reshape(arr.shape)
+    return cast("np.ndarray", multi_criteria_mask([(arr, criterion)])).reshape(arr.shape)
 
 
-# Do not @propagate_errors: criteria compare error values by their text (see is_criteria_blank).
+# Do not @propagate_errors: criteria compare error values by their text (see is_blank_input).
 def matches(value: Any, criterion: Any) -> bool | float | str:
     """True when ``value`` satisfies Calc's ``criterion`` (e.g. ``'>10'``, ``'<>'``, ``'ab*'``).
 

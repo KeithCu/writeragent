@@ -28,6 +28,7 @@ from .calc_functions_util import (
     OMITTED,
     VALUE_NAN,
     approx_floor,
+    approx_value,
     argument_error,
     as_2d,
     as_nonzero,
@@ -44,7 +45,7 @@ from .calc_functions_util import (
     format_quantized,
     is_calc_error,
     is_coded_error,
-    is_criteria_blank,
+    is_blank_input,
     is_number,
     is_range_blank,
     map_scalar_args,
@@ -1350,6 +1351,8 @@ def wraprows(vector: Any, wrap_count: Any, pad_with: Any = OMITTED) -> list[list
 
 
 def _parse_serial_str(text: str) -> float | None:
+    # Differs from parse_datetime_serial on purpose (value/datevalue keep Calc-format parity;
+    # todate/toserial try fromisoformat first, whose accepted forms depend on the venv Python version).
     s = text.strip()
     try:
         parsed = dt.datetime.fromisoformat(s)
@@ -1363,13 +1366,19 @@ def todate(serial: Any) -> dt.date | dt.datetime | float | None:
     """Convert a Calc serial, date/time string, or date object to ``datetime.date`` or ``datetime.datetime``.
 
     Whole serials return ``datetime.date`` and fractional serials return ``datetime.datetime``;
-    ``None``, ``NaT``, and blank text return ``None``. Strings accept ISO forms accepted by the
-    venv's ``datetime.fromisoformat`` as well as Calc date/time formats. Note that ``date`` and
-    ``datetime`` cannot be ordered against each other in Python (e.g. ``sorted``/``min``/``max``
-    on a mixed column raises ``TypeError``).
+    ``None``, ``NaT``, and blank text return ``None``. Serials snap via Calc's 15-digit
+    approximation before splitting (about 9 us resolution for current dates). Strings accept ISO
+    forms accepted by the venv's ``datetime.fromisoformat`` as well as Calc date/time formats.
+    Note that ``date`` and ``datetime`` cannot be ordered against each other in Python
+    (e.g. ``sorted``/``min``/``max`` on a mixed column raises ``TypeError``).
     """
-    if is_criteria_blank(serial):
+    if is_blank_input(serial):
         return None
+    if isinstance(serial, np.datetime64):
+        item = serial.item()
+        if isinstance(item, dt.date):
+            return item
+        return serial.astype("datetime64[us]").item()
     if isinstance(serial, dt.date):
         return serial
     if isinstance(serial, str):
@@ -1384,20 +1393,15 @@ def todate(serial: Any) -> dt.date | dt.datetime | float | None:
             return ILLEGAL_ARGUMENT_NAN
     if not math.isfinite(v):
         return ILLEGAL_ARGUMENT_NAN
-    whole = approx_floor(v)
+    v = approx_value(v)
+    whole = math.floor(v)
     d = serial_to_date(whole)
     if d is None:
         return ILLEGAL_ARGUMENT_NAN
-    # approx_floor can round a value just below an integer up, making v - whole slightly negative.
-    rem = max(0.0, v - whole)
-    try:
-        td = dt.timedelta(days=rem)
-        if td == dt.timedelta(0):
-            return d
-        return dt.datetime(d.year, d.month, d.day) + td
-    except (OverflowError, ValueError):
-        # 9999-12-31 plus a non-zero time fraction overflows datetime.
-        return ILLEGAL_ARGUMENT_NAN
+    td = dt.timedelta(days=v - whole)
+    if td == dt.timedelta(0):
+        return d
+    return dt.datetime(d.year, d.month, d.day) + td
 
 
 @propagate_errors
@@ -1408,8 +1412,13 @@ def toserial(val: Any) -> float | None:
     venv's ``datetime.fromisoformat`` as well as Calc date/time formats. Unparseable strings and
     infinite numbers return ``Err:502`` (``ILLEGAL_ARGUMENT_NAN``).
     """
-    if is_criteria_blank(val):
+    if is_blank_input(val):
         return None
+    if isinstance(val, np.datetime64):
+        us_val = val.astype("datetime64[us]").item()
+        if us_val is None:
+            return None
+        return datetime_to_serial(us_val) if isinstance(us_val, dt.datetime) else date_to_serial(us_val)
     if isinstance(val, dt.datetime):
         return datetime_to_serial(val)
     if isinstance(val, dt.date):
@@ -1417,7 +1426,7 @@ def toserial(val: Any) -> float | None:
     if isinstance(val, str):
         ser = _parse_serial_str(val)
         return ILLEGAL_ARGUMENT_NAN if ser is None else ser
-    if is_number(val) or isinstance(val, bool):
+    if is_number(val) or isinstance(val, (bool, np.bool_)):
         v = float(val)
         return v if math.isfinite(v) else ILLEGAL_ARGUMENT_NAN
     return ILLEGAL_ARGUMENT_NAN
