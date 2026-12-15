@@ -21,6 +21,7 @@ import numpy as np
 
 from .calc_functions_util import (
     ILLEGAL_ARGUMENT_NAN,
+    MAX_GENERATED_CELLS,
     NA_NAN,
     OMITTED,
     VALUE_NAN,
@@ -292,9 +293,11 @@ def numbers(*args: Any) -> np.ndarray | float | str:
     one number) produce NaN (``#NUM!``) instead of Calc's ``#DIV/0!``, and an error token inside
     a range raises ``TypeError`` (``#VALUE!``) in ``np.*``.
     """
-    if len(args) == 1 and isinstance(args[0], np.ndarray) and np.issubdtype(args[0].dtype, np.floating):
-        arr = args[0]
-        return arr[~np.isnan(arr)].ravel()
+    if len(args) == 1:
+        # Speed on large numeric ranges: skip per-cell Python loop when CalcRange/ndarray is already float-dtype.
+        arr = np.asarray(args[0])
+        if np.issubdtype(arr.dtype, np.floating):
+            return arr[~np.isnan(arr)]
     return extract_numeric_array(*args, ignore_bool=False, propagate_nan=False)
 
 
@@ -1135,14 +1138,16 @@ def sumif(r: Any, crit: Any, sr: Any | None = None) -> float | str:
 def sumifs(sr: Any, *args: Any) -> float | str:
     # Criteria ranges must match the sum range in shape. A shorter range, or a
     # 2x3 next to a 3x2, must not truncate or line up after ravel; that is NaN
-    # here, same as an odd argument count. No pairs still sums nothing.
+    # here, same as an odd argument count (ScSumIfs rejects odd arity before
+    # inspecting the sum range, so a text sum range with odd args still returns
+    # NaN). No pairs still sums nothing.
     if not args:
-        return 0.0
-    if isinstance(sr, str):
         return 0.0
     pairs = criteria_pairs(args)
     if pairs is None:
         return float("nan")
+    if isinstance(sr, str):
+        return 0.0
     res = criteria_reduce(sr, pairs, sum)
     return float("nan") if res is None else res
 
@@ -1199,24 +1204,20 @@ quartile_inc = quartile
 rank_eq = rank
 
 
-# Cap generated arrays to bound sandbox worker memory.
-_MAX_GEN_ARRAY_CELLS = 1_000_000
-
-
 @propagate_errors
 def randarray(rows: Any = 1, cols: Any = 1, lo: Any = 0.0, hi: Any = 1.0, whole: Any = False) -> list[list[float]] | float:
     # ScRandArray (interpr1.cxx): whole=True rounds bounds away from zero; lo > hi or rows/cols <= 0 is Err:502.
     r = whole_number(rows)
     c = whole_number(cols)
-    mn = float(lo)
-    mx = float(hi)
+    mn = 0.0 if lo is None else float(lo)
+    mx = 0.0 if hi is None else float(hi)
     is_int = as_nonzero(whole)
     if is_int:
         mn = math.copysign(math.ceil(abs(mn)), mn)
         mx = math.copysign(math.ceil(abs(mx)), mx)
     if r <= 0 or c <= 0 or not math.isfinite(mn) or not math.isfinite(mx) or mn > mx:
         return ILLEGAL_ARGUMENT_NAN
-    if r * c > _MAX_GEN_ARRAY_CELLS:
+    if r * c > MAX_GENERATED_CELLS:
         return VALUE_NAN
     rng = np.random.default_rng()
     if is_int:
@@ -1226,16 +1227,16 @@ def randarray(rows: Any = 1, cols: Any = 1, lo: Any = 0.0, hi: Any = 1.0, whole:
 
 @propagate_errors
 def sequence(rows: Any, cols: Any = 1, start: Any = 1.0, step: Any = 1.0) -> list[list[float]] | float:
-    # ScMatSequence (interpr5.cxx): rows/cols <= 0 is Err:502; uses start + i * step via NumPy instead of repeated addition.
+    # ScMatSequence (interpr5.cxx:1150): rows/cols <= 0 is Err:502; cumsum matches Calc's repeated addition.
     r = whole_number(rows)
     c = whole_number(cols)
-    s = float(start)
-    st = float(step)
+    s = 0.0 if start is None else float(start)
+    st = 0.0 if step is None else float(step)
     if r <= 0 or c <= 0 or not math.isfinite(s) or not math.isfinite(st):
         return ILLEGAL_ARGUMENT_NAN
-    if r * c > _MAX_GEN_ARRAY_CELLS:
+    if r * c > MAX_GENERATED_CELLS:
         return VALUE_NAN
-    vals = s + np.arange(r * c, dtype=float) * st
+    vals = np.cumsum(np.r_[s, np.full(r * c - 1, st, dtype=float)])
     return vals.reshape(r, c).tolist()
 
 

@@ -25,8 +25,9 @@ from plugin.scripting.calc_range import CalcRange
 
 from .calc_functions_util import (
     ILLEGAL_ARGUMENT_NAN,
+    MAX_GENERATED_CELLS,
     VALUE_NAN,
-    as_2d_object,
+    as_2d,
     as_nonzero,
     cell_text,
     cell_value,
@@ -621,9 +622,9 @@ def lcm(*args: Any) -> float:
     if vals is None:
         return ILLEGAL_ARGUMENT_NAN
     try:
-        return finite_or_nan(float(math.lcm(*vals)))
+        return float(math.lcm(*vals))
     except OverflowError:
-        return finite_or_nan(math.inf)
+        return float("nan")  # Calc's inf result shows #NUM!
 
 
 def _regression_line(args: tuple[Any, ...], kwargs: dict[str, Any], *, log: bool) -> list[float]:
@@ -790,7 +791,7 @@ def maxifs(max_range: Any, *args: Any) -> float | str:
 def mdeterm(matrix: Any) -> float:
     # non-numeric or non-square input is left to the worker exception path, which returns #VALUE!
     with np.errstate(all="ignore"):
-        return float(np.linalg.det(as_2d_object(matrix, dtype=float)))
+        return float(np.linalg.det(as_2d(matrix, dtype=float)))
 
 
 @propagate_errors
@@ -815,7 +816,7 @@ def minverse(matrix: Any) -> Any:
         # ScMatInv of a singular matrix is IllegalArgument (Err:502), not
         # #NUM!. This helper reports that as #VALUE!. A scalar is 1×1, so
         # MINVERSE(5) is [[0.2]] rather than #VALUE!.
-        return np.linalg.inv(as_2d_object(matrix, dtype=float)).tolist()
+        return np.linalg.inv(as_2d(matrix, dtype=float)).tolist()
     except (ValueError, TypeError, OverflowError, np.linalg.LinAlgError):
         return "#VALUE!"
 
@@ -832,8 +833,8 @@ def mirr(values: Any, finance_rate: Any, reinvest_rate: Any) -> float:
 
 def mmult(array1: Any, array2: Any) -> Any:
     try:
-        left = as_2d_object(array1, dtype=float)
-        right = as_2d_object(array2, dtype=float)
+        left = as_2d(array1, dtype=float)
+        right = as_2d(array2, dtype=float)
         return np.matmul(left, right).tolist()
     except (ValueError, TypeError, OverflowError):
         return "#VALUE!"
@@ -890,10 +891,10 @@ def mround(number: Any, multiple: Any) -> float:
 def mtrans(matrix: Any) -> Any:
     try:
         raw = np.asarray(matrix)
-        # A scalar stays a scalar. as_2d_object would turn it into 1×1.
+        # A scalar stays a scalar. as_2d would turn it into 1×1.
         if raw.ndim == 0:
             return raw.tolist()
-        return as_2d_object(raw, dtype=None).T.tolist()
+        return as_2d(raw, dtype=None).T.tolist()
     except (ValueError, TypeError, OverflowError):
         return "#VALUE!"
 
@@ -940,8 +941,10 @@ def munit(dimension: Any) -> Any:
         size = int(dimension)
     except (ValueError, TypeError, OverflowError):
         return "#VALUE!"
-    if size < 1 or size > 1024:
+    if size < 1:
         return "#VALUE!"
+    if size * size > MAX_GENERATED_CELLS:
+        return VALUE_NAN
     # np.eye of a size in 1..1024 does not raise
     return np.eye(size).tolist()
 
