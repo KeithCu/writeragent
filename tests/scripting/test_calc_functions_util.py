@@ -909,6 +909,8 @@ def test_base_conversions_places(fn, args, expected):
         (calc.hex2dec, ("\ufb00",), 502),
         (calc.bin2dec, ("10101010101",), 502),
         (calc.hex2bin, ("200",), 502),  # 512 out of 10-bit signed bin range
+        (calc.bin2dec, (DIV0_NAN,), 532),
+        (calc.dec2bin, (5, NA_NAN), 0x7FFF),
     ],
 )
 def test_base_conversions_errors(fn, args, expected_code):

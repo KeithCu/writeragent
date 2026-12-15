@@ -437,7 +437,7 @@ def ddb(cost: Any, salvage: Any, life: Any, period: Any, factor: Any = 2) -> flo
 
 def _int32_base_arg(number: Any) -> int | float:
     # DEC2BIN/DEC2OCT take sal_Int32 (AnalysisAddIn::getDec2Bin/getDec2Oct, analysis.cxx;
-    # ScInterpreter::double_to, interpr4.cxx:2199 truncates toward zero and sets
+    # ScInterpreter::double_to (interpr4.cxx) truncates toward zero and sets
     # IllegalFPOperation / plain NaN on non-finite input).
     try:
         return whole_number(number)
