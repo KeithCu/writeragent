@@ -28,6 +28,7 @@ from .calc_functions_util import (
     as_nonzero,
     build_holiday_set,
     calc_function,
+    cell_text,
     clean_paired_arrays,
     collect_a_values,
     criteria_reduce,
@@ -36,13 +37,17 @@ from .calc_functions_util import (
     first_error,
     is_calc_error,
     is_number,
+    map_scalar_args,
     npf_annuity,
+    parse_number_text,
     parse_weekend,
     propagate_errors,
     py_str,
     scipy_stats,
     serial_to_date,
     variance,
+    whole_number,
+    wildcard_to_regex,
     yearfrac,
 )
 
@@ -60,6 +65,7 @@ __all__ = [
     "normsinv",
     "nper",
     "npv",
+    "numbers",
     "numbervalue",
     "odd",
     "oddfprice",
@@ -74,10 +80,13 @@ __all__ = [
     "pv",
     "py_str",
     "quartile",
+    "quotient",
     "rank",
     "regex",
     "rept",
+    "right",
     "rsq",
+    "search",
     "sec",
     "sech",
     "seriessum",
@@ -91,6 +100,7 @@ __all__ = [
     "stdeva",
     "stdevpa",
     "steyx",
+    "substitute",
     "subtotal",
     "sumif",
     "sumifs",
@@ -260,16 +270,18 @@ def npv(rate: Any, *args: Any) -> float | str:
     return res
 
 
-# Whole-string decimal that rtl_math_stringToDouble accepts. Python float()
-# also accepts "inf", "nan", and "1_000", which ScNumberValue rejects.
-_NUMBER_TEXT = re.compile(r"^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$")
+@propagate_errors
+def numbers(*args: Any) -> np.ndarray | float | str:
+    """Flat 1-D float array of numeric and boolean cells in ``args``, dropping blanks and text.
+
+    Matches Calc ``ScInterpreter::IterateParameters`` (interpr6.cxx): booleans count as 1/0.
+    """
+    return extract_numeric_array(*args, ignore_bool=False, propagate_nan=False)
 
 
 @propagate_errors
 @calc_function
 def numbervalue(text: Any, dec_sep: Any = ".", grp_sep: Any = ",") -> float:
-    # When the group separator equals the decimal separator, do not strip it.
-    # numbervalue("1,5", ",") is 1.5, not 15.
     s = py_str(text)
     dec = py_str(dec_sep)
     grp = py_str(grp_sep)
@@ -278,30 +290,8 @@ def numbervalue(text: Any, dec_sep: Any = ".", grp_sep: Any = ",") -> float:
         return float("nan")
     if not s:
         return VALUE_NAN
-    if grp != dec:
-        # A decimal mark inside the group separator is IllegalArgument.
-        if dec in grp:
-            return float("nan")
-        # Group marks are removed from the integer part only. Stripping
-        # them from the fraction would turn "1.2,3" into 1.23.
-        split_at = s.find(dec)
-        head, tail = (s, "") if split_at < 0 else (s[:split_at], s[split_at:])
-        for ch in grp:
-            head = head.replace(ch, "")
-        s = head + tail
-    if dec != ".":
-        s = s.replace(dec, ".", 1)
-    # Spaces, tabs, and line breaks are removed, then each trailing '%'
-    # divides by 100. float("5%") and float("1 000") must not be NaN.
-    s = "".join(ch for ch in s if ch not in " \t\r\n")
-    percent = 0
-    while s.endswith("%"):
-        s = s[:-1]
-        percent += 1
-    if _NUMBER_TEXT.fullmatch(s) is None:
-        return float("nan")
-    value = float(s) * (10.0 ** (-2 * percent))
-    return finite_or_nan(value)
+    parsed = parse_number_text(s, dec, grp)
+    return float("nan") if parsed is None else parsed
 
 
 @propagate_errors
@@ -586,6 +576,26 @@ def quartile(r: Any, q: Any) -> float | str:
     return float(np.percentile(arr, pct)) if len(arr) else float("nan")
 
 
+def _quotient_scalar(numerator: Any, denominator: Any) -> float:
+    num = 0.0 if numerator is None else float(numerator)
+    den = 0.0 if denominator is None else float(denominator)
+    if den == 0.0 or not math.isfinite(num) or not math.isfinite(den):
+        return ILLEGAL_ARGUMENT_NAN
+    q = num / den
+    if not math.isfinite(q):
+        return ILLEGAL_ARGUMENT_NAN
+    if (num < 0) != (den < 0):
+        return float(-approx_floor(-q))
+    return float(approx_floor(q))
+
+
+@propagate_errors
+def quotient(numerator: Any, denominator: Any) -> float | np.ndarray:
+    # AnalysisAddIn::getQuotient (scaddins/source/analysis/analysis.cxx):
+    # truncates num / denom toward zero with approxFloor/approxCeil; zero denominator is Err:502.
+    return map_scalar_args(_quotient_scalar, numerator, denominator)
+
+
 @propagate_errors
 def rank(val: Any, r: Any, order: int | float = 0) -> float | str:
     # Numbers only. Text, bools, and a plain NaN are ignored; one text cell must not abort the call.
@@ -692,6 +702,33 @@ def rept(text: Any, n: Any) -> str | float:
 def rsq(data_y: Any, data_x: Any) -> float:
     # Pearson's r, squared. Same pairs and short-sample NaN as pearson.
     return pearson(data_y, data_x) ** 2
+
+
+@propagate_errors
+def right(text: Any, n: Any = 1) -> str | float:
+    # ScInterpreter::ScRight (interpr1.cxx): negative count is Err:502, zero returns "".
+    count = whole_number(n)
+    if count < 0:
+        return ILLEGAL_ARGUMENT_NAN
+    s = cell_text(text)
+    if count == 0:
+        return ""
+    return s[-count:]
+
+
+@propagate_errors
+def search(find_text: Any, within_text: Any, start_num: Any = 1) -> float:
+    # ScInterpreter::ScSearch (interpr1.cxx): case-insensitive wildcard search;
+    # start_num < 1 is Err:502, start_num > len(within) or miss is #VALUE!.
+    start = whole_number(start_num)
+    if start < 1:
+        return ILLEGAL_ARGUMENT_NAN
+    s = cell_text(within_text)
+    pattern = cell_text(find_text)
+    if not pattern or start > len(s):
+        return VALUE_NAN
+    m = re.search(wildcard_to_regex(pattern), s[start - 1 :], flags=re.IGNORECASE)
+    return VALUE_NAN if m is None else float(start + m.start())
 
 
 @propagate_errors
@@ -972,6 +1009,31 @@ def steyx(data_y: Any, data_x: Any) -> float:
     if not math.isfinite(resid):
         return float("nan")
     return float(math.sqrt(resid / (n - 2)))
+
+
+@propagate_errors
+def substitute(text: Any, old_text: Any, new_text: Any = "", instance: Any = OMITTED) -> str | float:
+    # ScInterpreter::ScSubstitute (interpr1.cxx): empty old_text is a no-op; instance < 1 is Err:502.
+    s = cell_text(text)
+    old_s = cell_text(old_text)
+    new_s = cell_text(new_text)
+    occ: int | None = None
+    if instance is not OMITTED:
+        occ = whole_number(instance)
+        if occ < 1:
+            return ILLEGAL_ARGUMENT_NAN
+    if not old_s:
+        return s
+    if occ is None:
+        return s.replace(old_s, new_s)
+    pos = -1
+    start = 0
+    for _idx in range(occ):
+        pos = s.find(old_s, start)
+        if pos < 0:
+            return s
+        start = pos + len(old_s)
+    return s[:pos] + new_s + s[pos + len(old_s) :]
 
 
 def _cell_number(val: Any) -> float | None:
