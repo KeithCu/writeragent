@@ -275,6 +275,9 @@ def numbers(*args: Any) -> np.ndarray | float | str:
     """Flat 1-D float array of numeric and boolean cells in ``args``, dropping blanks and text.
 
     Matches Calc ``ScInterpreter::IterateParameters`` (interpr6.cxx): booleans count as 1/0.
+    Known gap: empty results passed to ``np.mean`` / ``np.std`` / ``np.var`` (or ``np.std`` on
+    one number) produce NaN (``#NUM!``) instead of Calc's ``#DIV/0!``, and an error token inside
+    a range raises ``TypeError`` (``#VALUE!``) in ``np.*``.
     """
     return extract_numeric_array(*args, ignore_bool=False, propagate_nan=False)
 
@@ -706,8 +709,9 @@ def rsq(data_y: Any, data_x: Any) -> float:
 
 @propagate_errors
 def right(text: Any, n: Any = 1) -> str | float:
-    # ScInterpreter::ScRight (interpr1.cxx): negative count is Err:502, zero returns "".
-    count = whole_number(n)
+    # ScInterpreter::ScRight (interpr1.cxx): GetStringPositionArgument uses approxFloor;
+    # negative count is Err:502, zero returns "".
+    count = approx_floor(0.0 if n is None else float(n))
     if count < 0:
         return ILLEGAL_ARGUMENT_NAN
     s = cell_text(text)
@@ -718,8 +722,9 @@ def right(text: Any, n: Any = 1) -> str | float:
 
 @propagate_errors
 def search(find_text: Any, within_text: Any, start_num: Any = 1) -> float:
-    # ScInterpreter::ScSearch (interpr1.cxx): case-insensitive wildcard search;
-    # start_num < 1 is Err:502, start_num > len(within) or miss is #VALUE!.
+    # ScInterpreter::ScSearch (interpr1.cxx): case-insensitive search; start_num < 1 is Err:502,
+    # empty pattern or start_num > len(within) or miss is #VALUE!. Calc picks wildcard, regex, or
+    # plain from the document setting (DetectSearchType); the venv has no document, so wildcard mode is assumed.
     start = whole_number(start_num)
     if start < 1:
         return ILLEGAL_ARGUMENT_NAN
@@ -727,7 +732,7 @@ def search(find_text: Any, within_text: Any, start_num: Any = 1) -> float:
     pattern = cell_text(find_text)
     if not pattern or start > len(s):
         return VALUE_NAN
-    m = re.search(wildcard_to_regex(pattern), s[start - 1 :], flags=re.IGNORECASE)
+    m = re.search(wildcard_to_regex(pattern), s[start - 1 :], flags=re.IGNORECASE | re.DOTALL)
     return VALUE_NAN if m is None else float(start + m.start())
 
 
@@ -1012,7 +1017,7 @@ def steyx(data_y: Any, data_x: Any) -> float:
 
 
 @propagate_errors
-def substitute(text: Any, old_text: Any, new_text: Any = "", instance: Any = OMITTED) -> str | float:
+def substitute(text: Any, old_text: Any, new_text: Any, instance: Any = OMITTED) -> str | float:
     # ScInterpreter::ScSubstitute (interpr1.cxx): empty old_text is a no-op; instance < 1 is Err:502.
     s = cell_text(text)
     old_s = cell_text(old_text)
