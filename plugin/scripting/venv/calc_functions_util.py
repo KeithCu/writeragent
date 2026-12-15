@@ -182,6 +182,19 @@ def whole_number(val: Any) -> int:
     return approx_floor(number) if number >= 0 else -approx_floor(-number)
 
 
+def map_scalar_args(fn: Callable[..., float], *args: Any) -> float | np.ndarray:
+    """Apply a scalar function elementwise when any argument is a multi-cell range or array."""
+    arrays = [np.asarray(cell_value(a), dtype=object) for a in args]
+    if all(a.ndim == 0 for a in arrays):
+        return fn(*args)
+    broadcasted = np.broadcast_arrays(*arrays)
+    shape = broadcasted[0].shape
+    out = np.empty(shape, dtype=float)
+    for idx in np.ndindex(shape):
+        out[idx] = fn(*(a[idx] for a in broadcasted))
+    return out
+
+
 def propagate_errors(fn: Callable[..., Any]) -> Callable[..., Any]:
     """Return the error of an argument instead of calling fn.
 
@@ -241,6 +254,43 @@ def parse_time_serial(text: str) -> float | None:
         except ValueError:
             continue
     return None
+
+
+# Whole-string decimal that rtl_math_stringToDouble accepts. Python float()
+# also accepts "inf", "nan", and "1_000", which ScNumberValue/ScValue reject.
+_NUMBER_TEXT = re.compile(r"^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$")
+
+
+def parse_number_text(s: str, dec: str = ".", grp: str = ",") -> float | None:
+    """Parse a number string with decimal/group separators and trailing '%', or None if invalid."""
+    if len(dec) != 1 or not s:
+        return None
+    if grp != dec:
+        # A decimal mark inside the group separator is IllegalArgument.
+        if dec in grp:
+            return None
+        # Group marks are removed from the integer part only. Stripping
+        # them from the fraction would turn "1.2,3" into 1.23.
+        split_at = s.find(dec)
+        head, tail = (s, "") if split_at < 0 else (s[:split_at], s[split_at:])
+        for ch in grp:
+            head = head.replace(ch, "")
+        s = head + tail
+    if dec != ".":
+        s = s.replace(dec, ".", 1)
+    # Spaces, tabs, and line breaks are removed, then each trailing '%'
+    # divides by 100. float("5%") and float("1 000") must not be NaN.
+    s = "".join(ch for ch in s if ch not in " \t\r\n")
+    percent = 0
+    while s.endswith("%"):
+        s = s[:-1]
+        percent += 1
+    if _NUMBER_TEXT.fullmatch(s) is None:
+        return None
+    try:
+        return finite_or_nan(float(s) * (10.0 ** (-2 * percent)))
+    except OverflowError:
+        return float("nan")
 
 
 def collect_nonneg_ints(*args: Any) -> list[int] | None:

@@ -41,8 +41,10 @@ from .calc_functions_util import (
     format_quantized,
     is_calc_error,
     is_number,
+    map_scalar_args,
     number_text,
     parse_date_serial,
+    parse_number_text,
     parse_time_serial,
     parse_weekend,
     propagate_errors,
@@ -602,14 +604,7 @@ def unique(arr: Any, by_col: bool = False, unique_only: bool = False) -> list[An
     return [list(row) for row in zip(*kept)]
 
 
-_VALUE_GROUPED_INT = re.compile(r"^\d{1,3}(?:,\d{3})+$")
-_VALUE_NUM_BODY = re.compile(r"^(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$")
-
-
-@propagate_errors
-def value(text: Any) -> float:
-    # ScInterpreter::ScValue (interpr1.cxx): empty cell is 0, numbers/booleans pass through,
-    # and strings parse thousands-grouped numbers, currency/percent, dates, and times (Err:502 on failure).
+def _value_scalar(text: Any) -> float:
     if text is None:
         return 0.0
     if isinstance(text, (bool, np.bool_)):
@@ -629,19 +624,9 @@ def value(text: Any) -> float:
     if not sign and body and body[0] in "+-":
         sign, body = body[0], body[1:].lstrip()
 
-    percent = 0
-    while body.endswith("%"):
-        body = body[:-1].rstrip()
-        percent += 1
-
-    if "," in body:
-        dot = body.find(".")
-        head, tail = (body, "") if dot < 0 else (body[:dot], body[dot:])
-        if _VALUE_GROUPED_INT.fullmatch(head):
-            body = head.replace(",", "") + tail
-
-    if _VALUE_NUM_BODY.fullmatch(body):
-        return finite_or_nan(float(sign + body) * (10.0 ** (-2 * percent)))
+    parsed = parse_number_text(sign + body)
+    if parsed is not None:
+        return parsed
 
     date_ser = parse_date_serial(s)
     if date_ser is not None:
@@ -656,6 +641,15 @@ def value(text: Any) -> float:
         if d_ser is not None and t_ser is not None:
             return d_ser + t_ser
     return ILLEGAL_ARGUMENT_NAN
+
+
+@propagate_errors
+def value(text: Any) -> float | np.ndarray:
+    # ScInterpreter::ScValue (interpr1.cxx): empty cell is 0, numbers/booleans pass through,
+    # and strings parse grouped numbers, currency/percent, dates, and times (Err:502 on failure).
+    # ScValue parses with the default-locale formatter; the venv has no document locale,
+    # so en-US separators and these currency symbols are assumed.
+    return map_scalar_args(_value_scalar, text)
 
 
 @propagate_errors
