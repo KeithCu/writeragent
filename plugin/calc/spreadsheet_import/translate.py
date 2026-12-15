@@ -401,6 +401,8 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "COUNTIFS": _calc("countifs", 2),
     "AVERAGEIF": _calc("averageif", 2, 3),
     "AVERAGEIFS": _calc("averageifs", 3),
+    "MAXIFS": _calc("maxifs", 3),
+    "MINIFS": _calc("minifs", 3),
     "N": _calc("n", 1, 1),
     "TYPE": _calc("type", 1, 1),
     # Lookup & Reference (XLOOKUP)

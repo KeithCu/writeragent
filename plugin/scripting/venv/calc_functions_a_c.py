@@ -27,6 +27,7 @@ from .calc_functions_util import (
     as_nonzero,
     collect_a_values,
     coupon_schedule,
+    criteria_pairs,
     criteria_reduce,
     criterion_error,
     extract_numeric_array,
@@ -524,20 +525,10 @@ def averageif(r: Any, crit: Any, ar: Any | None = None) -> float | str:
     return float("nan") if res is None else res
 
 
-def _criteria_pairs(args: tuple[Any, ...]) -> list[tuple[Any, Any]] | None:
-    """Criteria pairs for AVERAGEIFS and COUNTIFS. None means #VALUE!.
-
-    Odd or empty args are None. SUMIFS uses a different empty/odd contract.
-    """
-    if len(args) % 2 != 0 or not args:
-        return None
-    return [(args[i], args[i + 1]) for i in range(0, len(args), 2)]
-
-
 def averageifs(ar: Any, *args: Any) -> float | str:
     # Criteria ranges must match the average range in shape, not just in cell
     # count. A 2x3 range and a 3x2 range both ravel to 6 and must not be averaged. Calc returns #VALUE!. No pairs must not average the whole range.
-    pairs = _criteria_pairs(args)
+    pairs = criteria_pairs(args)
     if pairs is None:
         return "#VALUE!"
     res = criteria_reduce(ar, pairs, _mean)
@@ -893,7 +884,7 @@ def countifs(*args: Any) -> float | str:
     # Every criteria range must be the same shape. A 2x3 and a 3x2 both have
     # 6 cells; comparing raveled lengths counted them. Calc returns #VALUE!.
     # No pairs must not sum an empty mask and return 0.
-    pairs = _criteria_pairs(args)
+    pairs = criteria_pairs(args)
     if pairs is None:
         return "#VALUE!"
     err = criterion_error(c for _r, c in pairs)
