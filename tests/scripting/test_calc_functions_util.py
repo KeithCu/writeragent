@@ -830,6 +830,8 @@ def test_approx_value_and_datetime_serial_helpers():
         (calc.dec2bin, (511,), "111111111"),
         (calc.dec2bin, (None,), "0"),
         (calc.dec2hex, (None,), "0"),
+        (calc.dec2hex, (549755813887,), "7FFFFFFFFF"),
+        (calc.dec2oct, (536870911,), "3777777777"),
         (calc.hex2dec, ("A5",), 165.0),
         (calc.hex2dec, ("ff",), 255.0),
         (calc.hex2dec, (100.0,), 256.0),
@@ -894,6 +896,8 @@ def test_base_conversions_places(fn, args, expected):
     [
         (calc.dec2bin, (512,), 502),
         (calc.dec2bin, (-513,), 502),
+        (calc.dec2hex, (549755813888,), 502),
+        (calc.dec2oct, (536870912,), 502),
         (calc.dec2bin, (math.inf,), 0),
         (calc.dec2oct, (-math.inf,), 0),
         (calc.dec2hex, (math.inf,), 502),

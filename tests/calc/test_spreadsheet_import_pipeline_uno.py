@@ -29,7 +29,7 @@ def test_convert_spreadsheet_to_python_basic(ctx, doc):
     sheet.getCellByPosition(1, 1).setFormula("=AVERAGE(A1:A2)")  # B2
     sheet.getCellByPosition(1, 2).setFormula("=EDATE(43831;2)")  # B3 (GRAM_API arrives as ...ANALYSIS.GETEDATE)
     sheet.getCellByPosition(1, 3).setFormula('=BIN2DEC("1010")')  # B4
-    sheet.getCellByPosition(1, 4).setFormula("=DEC2BIN(10)")  # B5
+    sheet.getCellByPosition(1, 4).setFormula("=DEC2BIN(10;8)")  # B5
 
     res = _run_conversion(
         doc,
@@ -58,7 +58,7 @@ def test_convert_spreadsheet_to_python_basic(ctx, doc):
         skip_if_py_worker_unavailable(doc, sheet)
         assert target_sheet.getCellByPosition(1, 2).getValue() == 43891.0
     assert target_sheet.getCellByPosition(1, 3).getValue() == 10.0
-    assert target_sheet.getCellByPosition(1, 4).getString() == "1010"
+    assert target_sheet.getCellByPosition(1, 4).getString() == "00001010"
 
 
 @native_test
