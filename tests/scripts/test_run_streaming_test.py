@@ -660,7 +660,7 @@ def test_named_effort_unsupported_after_parameter_rejected() -> None:
     finally:
         _clear_effort_memory(endpoint, model)
     assert first.status == "UNSUPPORTED"
-    assert "does not enable Anthropic thinking" in first.reason
+    assert "model emitted no thinking" in first.reason
     assert second.status == "UNSUPPORTED"
     assert "already rejected" in second.reason
 
@@ -695,9 +695,9 @@ def test_named_effort_reports_failure_after_effort_learned() -> None:
 
 
 def test_interleaved_thinking_names_missing_client_field() -> None:
-    anthropic = _run_probed_case(_preset("anthropic"), "claude-probe-nothink", "interleaved_thinking", lambda *_a, **_k: _anthropic_sse())
+    anthropic = _run_probed_case(_preset("anthropic"), "claude-haiku-4-5", "interleaved_thinking", lambda *_a, **_k: _anthropic_sse())
     assert anthropic.status == "UNSUPPORTED"
-    assert "does not enable Anthropic thinking" in anthropic.reason
+    assert "no `thinking` field" in anthropic.reason
     google = _run_probed_case(_preset("google"), "gemini-probe", "interleaved_thinking", lambda *_a, **_k: _openai_sse("42"))
     assert google.status == "UNSUPPORTED"
     assert "include_thoughts" in google.reason

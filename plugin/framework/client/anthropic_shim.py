@@ -14,6 +14,7 @@ from plugin.framework.errors import NetworkError
 from plugin.framework.i18n import _
 from .shim_helpers import dict_parts, normalize_usage, system_text, annotate_anthropic_cache, fold_trailing_user_message, split_snapshot_text, tool_call_delta
 from .base_provider_shim import (
+    OUR_EFFORTS,
     BaseProviderShim,
     coerce_raw_b64,
     effort_payload,
@@ -257,6 +258,20 @@ _ANTHROPIC_FINISH_REASONS = {
     "refusal": "content_filter",
 }
 
+# Models that answer thinking {"type": "adaptive"} with HTTP 400 ("adaptive thinking is not
+# supported on this model"). Every model after Claude Opus 4.5 accepts adaptive, so this list
+# does not grow. https://platform.claude.com/docs/en/build-with-claude/thinking-troubleshooting
+# IDs: https://platform.claude.com/docs/en/about-claude/model-deprecations
+_NO_ADAPTIVE_THINKING = (
+    "claude-3-",
+    "claude-opus-4-2025",
+    "claude-sonnet-4-2025",
+    "claude-opus-4-1",
+    "claude-opus-4-5",
+    "claude-sonnet-4-5",
+    "claude-haiku-4-5",
+)
+
 
 def _map_anthropic_finish_reason(reason: Any) -> str | None:
     """Map an Anthropic ``stop_reason`` onto the finish_reason the tool loop checks."""
@@ -332,10 +347,15 @@ class AnthropicShim(BaseProviderShim):
         # Model must be explicitly configured.
         if not model:
             raise NetworkError(_("Anthropic model is not set. Choose a model in Settings."), code="BAD_REQUEST")
+        level = self.requested_effort_level(chat_extra)
+        thinking = level in OUR_EFFORTS and not model.startswith(_NO_ADAPTIVE_THINKING)
         system_msg, converted = _convert_messages(messages)
         converted = annotate_anthropic_cache(converted)
         data: dict[str, Any] = {"model": model, "messages": converted, "max_tokens": max_tokens, "stream": stream}
-        if temperature is not None:
+        # With anthropic-version 2023-06-01, temperature is incompatible with thinking
+        # (https://platform.claude.com/docs/en/build-with-claude/thinking), so a named
+        # effort wins over the temperature setting.
+        if temperature is not None and not thinking:
             data["temperature"] = max(0.0, min(1.0, temperature))
         # Anthropic has no OpenAI response_format field. A json_object grammar
         # call would go out as free text, so one system line is the hint.
@@ -362,7 +382,12 @@ class AnthropicShim(BaseProviderShim):
         prev_id = self.client.anthropic_previous_message_id(cache_session_id)
         data["diagnostics"] = {"previous_message_id": prev_id}
         # effort_payload sends only documented Anthropic levels and logs anything else, including none.
-        data.update(effort_payload("anthropic", self.requested_effort_level(chat_extra)))
+        data.update(effort_payload("anthropic", level))
+        # Adaptive turns thinking on for Opus 4.6-4.8 and Sonnet 4.6, and is the default elsewhere.
+        # Summarized display shows thinking text on models whose default is omitted. Thinking blocks
+        # are never sent back (see docs/chat/chat-prompt-caching.md).
+        if thinking:
+            data["thinking"] = {"type": "adaptive", "display": "summarized"}
 
         return self._post(url, data)
 
