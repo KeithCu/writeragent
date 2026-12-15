@@ -477,7 +477,9 @@ Convention: `data` is the primary injected range; `data[n]` is multi-range varar
 | `COUNTIF` | `result = float(np.sum(mask))` | |
 | `COUNTIFS` | multi mask | P2 |
 | `MAX` | `result = float(np.nanmax(data))` | |
+| `MAXIFS` | multi-criteria max | P2; no match is 0 |
 | `MIN` | `result = float(np.nanmin(data))` | |
+| `MINIFS` | multi-criteria min | P2; no match is 0 |
 | `MEDIAN` | `result = float(np.median(data))` | |
 | `MODE` | `scipy.stats.mode` or pandas | P2 |
 
