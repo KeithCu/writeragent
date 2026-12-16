@@ -270,7 +270,7 @@ There is **no separate file importer** in v1: LibreOffice is the loader. Convers
 | Constant (number/text/bool) | Value | **Same value** (copy) |
 | Constant date | Serial or formatted | Same (document `#` formats copied) |
 | Calc formula | `=SUM(A1:A10)` | `=PY("result = np.sum(data)"; A1:A10)` |
-| Excel trim reference | `=AVERAGE(A1:.A10)` | `=PY("…np.asarray(calc.trimrange(data, 2, 2))…"; A1:A10)`; `.:` is leading (1,1), `.:.` both (3,3); any other dot placement stays a Calc formula. Calc shows `#NAME?` for these formulas, so the Verify option (on by default) has no oracle and restores the Calc formula as `VERIFY_MISMATCH`; untick Verify to keep the converted cell |
+| Excel trim reference | `=AVERAGE(A1:.A10)` | `=PY("…np.asarray(calc.trimrange(data, 2, 2), dtype='object')…"; A1:A10)`; `.:` is leading (1,1), `.:.` both (3,3); any other dot placement stays a Calc formula. Calc shows `#NAME?` for these formulas, so the Verify option (on by default) has no oracle and restores the Calc formula as `VERIFY_MISMATCH`; untick Verify to keep the converted cell |
 | Homogeneous column | `=ABS(A2)*2` filled down | one column `=PY(…; A2:A9; row)` per cell, only for single same-sheet numeric cell refs and element-wise numpy code; everything else converts per cell |
 | Existing `=PY()` / `=PYTHON()` | As-is | Normalize via `PyFormula.parse` / `PyFormula.compose` |
 | Array formula | `{=…}` | **TODO** — keep Calc formula |

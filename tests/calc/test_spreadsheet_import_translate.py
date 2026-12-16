@@ -1263,119 +1263,119 @@ def test_translate_numbers_agg_rejects_string_literal():
     [
         pytest.param(
             "=AVERAGE(A1:.A10)",
-            "np.mean(calc.numbers(np.asarray(calc.trimrange(data, 2, 2))))",
+            "np.mean(calc.numbers(np.asarray(calc.trimrange(data, 2, 2), dtype='object')))",
             ["A1:A10"],
             True,
             id="trailing",
         ),
         pytest.param(
             "=AVERAGE(a1.:A10)",
-            "np.mean(calc.numbers(np.asarray(calc.trimrange(data, 1, 1))))",
+            "np.mean(calc.numbers(np.asarray(calc.trimrange(data, 1, 1), dtype='object')))",
             ["A1:A10"],
             True,
             id="leading_lowercase",
         ),
         pytest.param(
             "=AVERAGE(a1.:.A10)",
-            "np.mean(calc.numbers(np.asarray(calc.trimrange(data, 3, 3))))",
+            "np.mean(calc.numbers(np.asarray(calc.trimrange(data, 3, 3), dtype='object')))",
             ["A1:A10"],
             True,
             id="both_lowercase",
         ),
         pytest.param(
             "=AVERAGE(a:.a)",
-            "np.mean(calc.numbers(np.asarray(calc.trimrange(data, 2, 2))))",
+            "np.mean(calc.numbers(np.asarray(calc.trimrange(data, 2, 2), dtype='object')))",
             ["A:A"],
             True,
             id="whole_col",
         ),
         pytest.param(
             "=AVERAGE(1.:.3)",
-            "np.mean(calc.numbers(np.asarray(calc.trimrange(data, 3, 3))))",
+            "np.mean(calc.numbers(np.asarray(calc.trimrange(data, 3, 3), dtype='object')))",
             ["1:3"],
             True,
             id="whole_row",
         ),
         pytest.param(
             "=COUNT(b1.:.B20)",
-            "np.sum(np.isfinite(np.asarray(np.asarray(calc.trimrange(data, 3, 3)), dtype=float).ravel()))",
+            "np.sum(np.isfinite(np.asarray(np.asarray(calc.trimrange(data, 3, 3), dtype='object'), dtype=float).ravel()))",
             ["B1:B20"],
             True,
             id="count_both",
         ),
         pytest.param(
             "=ROUND(A1:.A10;1)",
-            "(np.sign(np.asarray(calc.trimrange(data, 2, 2))) * np.floor(np.abs(np.asarray(calc.trimrange(data, 2, 2))) * 10.0**np.asarray(1, dtype=np.int64) + 0.5) / 10.0**np.asarray(1, dtype=np.int64))",
+            "(np.sign(np.asarray(calc.trimrange(data, 2, 2), dtype='object')) * np.floor(np.abs(np.asarray(calc.trimrange(data, 2, 2), dtype='object')) * 10.0**np.asarray(1, dtype=np.int64) + 0.5) / 10.0**np.asarray(1, dtype=np.int64))",
             ["A1:A10"],
             True,
             id="round",
         ),
         pytest.param(
             "=A1:.A10",
-            "np.asarray(calc.trimrange(data, 2, 2))",
+            "np.asarray(calc.trimrange(data, 2, 2), dtype='object')",
             ["A1:A10"],
             False,
             id="bare_ref",
         ),
         pytest.param(
             "=VSTACK(A1:.A5;B1:B5)",
-            "calc.vstack(np.asarray(calc.trimrange(data[0], 2, 2)), data[1])",
+            "calc.vstack(np.asarray(calc.trimrange(data[0], 2, 2), dtype='object'), data[1])",
             ["A1:A5", "B1:B5"],
             True,
             id="vstack_order",
         ),
         pytest.param(
             "=IF(A1:.A10>1;1;0)",
-            "(1 if (np.asarray(calc.trimrange(data, 2, 2)) > 1) else 0)",
+            "(1 if (np.asarray(calc.trimrange(data, 2, 2), dtype='object') > 1) else 0)",
             ["A1:A10"],
             True,
             id="if_cond",
         ),
         pytest.param(
             "=_xlfn.trimrange(A1:.A10)",
-            "calc.trimrange(np.asarray(calc.trimrange(data, 2, 2)))",
+            "calc.trimrange(np.asarray(calc.trimrange(data, 2, 2), dtype='object'))",
             ["A1:A10"],
             True,
             id="nested_trimrange",
         ),
         pytest.param(
             "=AVERAGE($Sheet1.A1:.A10)",
-            "np.mean(calc.numbers(np.asarray(calc.trimrange(data, 2, 2))))",
+            "np.mean(calc.numbers(np.asarray(calc.trimrange(data, 2, 2), dtype='object')))",
             ["Sheet1.A1:A10"],
             True,
             id="dollar_sheet",
         ),
         pytest.param(
             "=AVERAGE('My Sheet'.A1.:.A10)",
-            "np.mean(calc.numbers(np.asarray(calc.trimrange(data, 3, 3))))",
+            "np.mean(calc.numbers(np.asarray(calc.trimrange(data, 3, 3), dtype='object')))",
             ["'My Sheet'.A1:A10"],
             True,
             id="quoted_sheet",
         ),
         pytest.param(
             "=AVERAGE($A$1:.$A$10)",
-            "np.mean(calc.numbers(np.asarray(calc.trimrange(data, 2, 2))))",
+            "np.mean(calc.numbers(np.asarray(calc.trimrange(data, 2, 2), dtype='object')))",
             ["A1:A10"],
             True,
             id="dollar_cell",
         ),
         pytest.param(
             "=ROWS(A1:.A10)",
-            "np.float64(np.asarray(np.asarray(calc.trimrange(data, 2, 2))).shape[0])",
+            "np.float64(np.asarray(np.asarray(calc.trimrange(data, 2, 2), dtype='object')).shape[0])",
             ["A1:A10"],
             True,
             id="rows_dynamic",
         ),
         pytest.param(
             "=COLUMNS(A1.:C10)",
-            "np.float64(np.asarray(np.asarray(calc.trimrange(data, 1, 1))).shape[1])",
+            "np.float64(np.asarray(np.asarray(calc.trimrange(data, 1, 1), dtype='object')).shape[1])",
             ["A1:C10"],
             True,
             id="columns_dynamic",
         ),
         pytest.param(
             "=AVERAGE(A1:.A10)+AVERAGE(A1:A10)",
-            "(np.mean(calc.numbers(np.asarray(calc.trimrange(data, 2, 2)))) + np.mean(calc.numbers(data)))",
+            "(np.mean(calc.numbers(np.asarray(calc.trimrange(data, 2, 2), dtype='object'))) + np.mean(calc.numbers(data)))",
             ["A1:A10"],
             True,
             id="dedupe_with_plain",
@@ -1423,6 +1423,14 @@ def test_translate_trim_reference_exec():
     assert res_if.ok
     assert exec_result(res_if, [[5], [None], [None]]) == 1
 
+    res_header_avg = translate_formula("=AVERAGE(A1:.A5)", "B1")
+    assert res_header_avg.ok
+    assert exec_result(res_header_avg, [["Sales"], [10], [20], [None], [None]]) == 15.0
+
+    res_header_bare = translate_formula("=A1:.A5", "B1")
+    assert res_header_bare.ok
+    assert exec_result(res_header_bare, [["Sales"], [10], [20], [None], [None]]).tolist() == [["Sales"], [10], [20]]
+
 
 @pytest.mark.parametrize(
     "formula",
@@ -1449,11 +1457,11 @@ def test_translate_trim_reference_whole_axis_clips():
     res_col = translate_formula("=AVERAGE(a:.a)", "B1")
     assert res_col.ok
     assert emit_py_formula(res_col.code, res_col.data_ranges, sheet_bounds=bounds, current_sheet="Sheet1") == (
-        '=PY("np.mean(calc.numbers(np.asarray(calc.trimrange(data, 2, 2))))";A1:A10)'
+        '=PY("np.mean(calc.numbers(np.asarray(calc.trimrange(data, 2, 2), dtype=\'object\')))";A1:A10)'
     )
 
     res_row = translate_formula("=AVERAGE(1.:.3)", "B1")
     assert res_row.ok
     assert emit_py_formula(res_row.code, res_row.data_ranges, sheet_bounds=bounds, current_sheet="Sheet1") == (
-        '=PY("np.mean(calc.numbers(np.asarray(calc.trimrange(data, 3, 3))))";A1:C3)'
+        '=PY("np.mean(calc.numbers(np.asarray(calc.trimrange(data, 3, 3), dtype=\'object\')))";A1:C3)'
     )
