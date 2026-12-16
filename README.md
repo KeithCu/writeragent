@@ -14,21 +14,19 @@
 
 **An AI assistant and a real Python engine for LibreOffice Writer, Calc, Draw and Impress.**
 
-WriterAgent adds a chat sidebar that can read, edit and build your documents, and lets you run Python, NumPy and pandas right inside spreadsheet cells. Use a local model through [Ollama](https://ollama.com/) or any OpenAI-compatible service such as [OpenRouter](https://openrouter.ai/) or [Together.AI](https://www.together.ai/). With a local model, your documents stay on your computer, unless you use Web or Deep Research or turn on other online services.
+WriterAgent adds an AI chat sidebar and real-time grammar checker to help with your documents—leaving comments, answering questions, or editing when you ask. It also brings Python, NumPy and pandas right into LibreOffice—inside Calc cells, or for calculations and scripts in Writer and Draw. Use a local model through [Ollama](https://ollama.com/) or any OpenAI-compatible service such as [OpenRouter](https://openrouter.ai/) or [Together.AI](https://www.together.ai/).
 
 **[Download the latest release](https://github.com/KeithCu/writeragent/releases/latest)** · [Feature index](https://github.com/KeithCu/writeragent/blob/master/docs/features.md) · [Install guide](https://github.com/KeithCu/writeragent/blob/master/docs/install-troubleshooting.md) · [NumPy in LibreOffice](https://github.com/KeithCu/writeragent/blob/master/docs/enabling_numpy_in_libreoffice.md) · [Discussions](https://github.com/KeithCu/writeragent/discussions)
 
-![WriterAgent chat sidebar building a document](https://raw.githubusercontent.com/KeithCu/writeragent/master/Showcase/WriterAgentUI.png)
+![WriterAgent chat sidebar helping with a document](https://raw.githubusercontent.com/KeithCu/writeragent/master/Showcase/WriterAgentUI.png)
 
 ## What you can do with it
 
-- ✍️ **Write and edit by asking.** Ask the sidebar to restructure a report, rewrite a section, fix a table or add footnotes, and your formatting stays intact.
-- 📊 **Analyze data with Python in a cell.** Run NumPy and pandas on a Calc range with built-in statistics and charts, or ask the sidebar to build a whole dashboard for you.
-- 🔎 **Research the web.** Web Research and Deep Research search several sources and write a cited summary or report into your document.
-- 📐 **Make diagrams, slides and images.** Flowcharts and connectors in Draw, slides and speaker notes in Impress, and image generation or editing in any app.
-- ✅ **Check grammar as you type,** offline on your own machine or with an online checker.
-- 🎙️ **Talk and listen.** Dictate prompts, and hear answers read aloud.
-- 🔌 **Plug in other agents.** Let your coding tools and AI apps work on open documents, or bring outside agents and tools into the sidebar.
+- ✍️ **Write, review, and copy-edit.** Get margin feedback, reviewable edits that preserve your formatting, and real-time AI or offline grammar checking.
+- 📊 **Analyze data with Python and Calc.** Run Python, NumPy, and pandas in cells or scripts, and drive native Calc analytics from chat.
+- 📐 **Create visuals and slides.** Build diagrams in Draw, presentations in Impress, and generate or edit images in any app.
+- 🔎 **Research and dictate.** Pull cited web research into your draft, or use voice input and read-aloud replies.
+- 🔌 **Connect other agents.** Let external AI tools work on open documents, or bring outside agents and MCP servers into the sidebar.
 
 ## Choose a package
 
@@ -42,17 +40,14 @@ The project ships three extensions. **Install only one at a time.**
 
 ## Quick start
 
-1. **Install.** Download your package from **[the latest release](https://github.com/KeithCu/writeragent/releases/latest)** and double-click it, or use **Tools → Extension Manager → Add**.
-2. **Restart** LibreOffice.
-3. **Connect a model** (WriterAgent). Open **WriterAgent → Settings** and enter an endpoint and model: `http://localhost:11434` for a local [Ollama](https://ollama.com/) (no key needed), or an API key for [OpenRouter](https://openrouter.ai/) or [Together.AI](https://www.together.ai/). No GPU? Try [OpenRouter's free models](https://openrouter.ai/collections/free-models).
-4. **Open the chat** (WriterAgent). Choose **View → Sidebar**, then the **WriterAgent** deck.
-5. **Try it** (WriterAgent). Select a paragraph and type `/shorten` or `/proofread`, or ask in your own words, such as "Add a table of contents" in Writer or "Chart sales by month" in Calc.
+1. **Install.** Download your `.oxt` from **[the latest release](https://github.com/KeithCu/writeragent/releases/latest)** and double-click it.
+2. **Connect a model** (WriterAgent). Open **WriterAgent → Settings** and enter `http://localhost:11434` for local [Ollama](https://ollama.com/) (no key needed), or an API key for [OpenRouter](https://openrouter.ai/) or [Together.AI](https://www.together.ai/). No GPU? Try [OpenRouter's free models](https://openrouter.ai/collections/free-models).
+3. **Open the chat** (WriterAgent). Choose **View → Sidebar**, then the **WriterAgent** deck.
+4. **Try it.** Select a paragraph and type `/proofread` or `/shorten`, or ask in your own words, such as "Leave comments on how to tighten this section" in Writer or "Chart sales by month" in Calc.
 
-**LibreHarper** needs no configuration: it downloads the Harper engine automatically on first use and checks weekly for a newer one. Grammar checking itself runs offline in Writer. **For Python** (LibrePy or WriterAgent): open **WriterAgent → Settings → Python** (or **LibrePy → Settings → Python**), point it at a Python environment, and click **Test** to check that NumPy and pandas are found. The [NumPy guide](https://github.com/KeithCu/writeragent/blob/master/docs/enabling_numpy_in_libreoffice.md) walks through it.
+**LibreHarper** works out of the box (offline in Writer). **For Python** (LibrePy or WriterAgent): open **Settings → Python**, point it at a Python environment, and click **Test** ([NumPy guide](https://github.com/KeithCu/writeragent/blob/master/docs/enabling_numpy_in_libreoffice.md)). **Shortcuts:** **Ctrl+Q** continues selected text; **Ctrl+E** rewrites it from your instruction.
 
-**Shortcuts** (WriterAgent, in Writer and Calc): **Ctrl+Q** has the AI continue the selected text, and **Ctrl+E** rewrites the selection from your instruction.
-
-> **Tabbed or ribbon UI?** The menubar is hidden there, so use the buttons at the top of the **WriterAgent** chat sidebar or the **Python** sidebar (Writer and Calc): Settings `⚙`, Run Python `🐍`, LaTeX math or Edit cell, search `🔍` (WriterAgent chat only), and the full menu under `☰`.
+> **Tabbed or ribbon UI?** Use the buttons at the top of the **WriterAgent** or **Python** sidebar: Settings `⚙`, Run Python `🐍`, LaTeX math or Edit cell, search `🔍`, and the full menu under `☰`.
 
 More help: the **[Install and Troubleshooting Guide](https://github.com/KeithCu/writeragent/blob/master/docs/install-troubleshooting.md)**.
 
@@ -62,52 +57,42 @@ More help: the **[Install and Troubleshooting Guide](https://github.com/KeithCu/
 
 ### ✍️ Writing and editing (Writer)
 
-- **Sidebar chat that edits your document.** The assistant reads the document's structure and makes multi-step edits with tools, handing deeper jobs to [specialized sub-agents](https://github.com/KeithCu/writeragent/blob/master/docs/writer/specialized-toolsets.md) for page layout, tables, footnotes, bookmarks, track changes, forms, indexes and tables of contents, watermarks, and CJK ruby (furigana).
-- **Formatting is kept.** Redlines and section rewrites keep bold, italics, highlights, font sizes, tables and nested lists intact.
-- **Review before it lands.** Set **Agent edit review** in Settings to **Record**, and AI edits arrive as normal tracked changes you accept or reject. [Reviewable edits](https://github.com/KeithCu/writeragent/blob/master/docs/writer/reviewable-agent-edits.md)
-- **Modes for bigger jobs.** Switch the sidebar between Chat, Image, Web Research, Deep Research, Brainstorming (talk an idea through to a spec) and Writing Plan (outline, then draft section by section).
-- **Slash commands.** Type `/` for quick actions: `/summarize`, `/proofread`, `/shorten`, `/expand`, `/tone`, `/translate`, `/explain`, `/remember`, `/undo` and more. [Slash commands](https://github.com/KeithCu/writeragent/blob/master/docs/chat/slash-commands.md)
-- **Web research with citations.** A private [smolagents](https://github.com/huggingface/smolagents) loop searches DuckDuckGo, reads several pages, and updates your document with sources. [Agent Search](https://github.com/KeithCu/writeragent/blob/master/docs/chat/search.md)
-- **Real-time grammar and proofreading.** [Harper](https://github.com/Automattic/harper) (fast and offline; its engine downloads automatically on first use and updates weekly), [LanguageTool](https://languagetool.org), or an LLM, with detection of mixed-language sentences. [Details](https://github.com/KeithCu/writeragent/blob/master/docs/writer/grammar-checker-plan.md)
-  - **How Harper gets installed:** the first time grammar checking runs, WriterAgent (or LibreHarper) downloads the `harper-ls` engine for your platform from [Harper's GitHub releases](https://github.com/Automattic/harper/releases), checks its SHA-256 digest, and keeps it in a `harper` folder in your LibreOffice user profile. It also checks for a new Harper release at most once a week and downloads it automatically; if an update fails, it keeps using the version it has. A `harper-ls` already on your `PATH` is used instead, with no download or update check, which is the way to go on an offline or air-gapped machine.
-- **Math and LaTeX.** LaTeX and MathML become native, editable LibreOffice Math objects. [Math Guide](https://github.com/KeithCu/writeragent/blob/master/docs/writer/math-tex.md)
-- **Voice in and out.** Dictate to the agent and hear replies spoken, with local Kokoro or Piper voices or your LLM endpoint.
+- **Comments and reviewable edits.** Get native margin comments across your whole draft without touching your text, or set **Agent edit review** to **Record** so AI edits land as tracked changes that keep formatting, tables and lists intact. [Reviewable edits](https://github.com/KeithCu/writeragent/blob/master/docs/writer/reviewable-agent-edits.md)
+- **Specialized Writer subagents.** Delegate complex document work to [specialized subagents](https://github.com/KeithCu/writeragent/blob/master/docs/writer/specialized-toolsets.md) covering styles, headers/footers, nested tables, footnotes, tables of contents, mail merge and more—all with clean Undo.
+- **Modes and slash commands.** Switch between Chat, Image, Web/Deep Research, Brainstorming and Writing Plan, or type `/` for quick actions (`/proofread`, `/shorten`, `/tone`, `/translate`, `/undo` and more). [Slash commands](https://github.com/KeithCu/writeragent/blob/master/docs/chat/slash-commands.md)
+- **Web research with citations.** A private [smolagents](https://github.com/huggingface/smolagents) loop searches DuckDuckGo, reads pages and brings cited findings into your draft. [Agent Search](https://github.com/KeithCu/writeragent/blob/master/docs/chat/search.md)
+- **Real-time grammar and copy-editing.** Sentence-by-sentence checking powered by an LLM alongside fast offline [Harper](https://github.com/Automattic/harper) and [LanguageTool](https://languagetool.org), with mixed-language detection. [Details](https://github.com/KeithCu/writeragent/blob/master/docs/writer/grammar-checker-plan.md)
+- **Math and voice.** Convert LaTeX and MathML into editable LibreOffice Math objects ([Math Guide](https://github.com/KeithCu/writeragent/blob/master/docs/writer/math-tex.md)), dictate prompts, and hear replies with local Kokoro/Piper voices or your LLM endpoint.
 
 ### 🐍 Python and data (Calc and Writer)
 
-- **`=PY()` formulas in Calc.** Run Python, NumPy and pandas in cells, with results that spill into neighboring cells, a kernel shared across the workbook, and saved scripts.
-  - `=PY("np.mean(data)"; A1:A10)` computes statistics on a range.
-  - `=PY("data.to_pandas(date_cols=True)"; A1:C10)` loads a range into pandas with types and dates parsed.
-  - [NumPy in LibreOffice Guide](https://github.com/KeithCu/writeragent/blob/master/docs/enabling_numpy_in_libreoffice.md) · [Data Shapes & Type Mapping](https://github.com/KeithCu/writeragent/blob/master/docs/calc/py-data-shapes.md)
-- **`=PROMPT()` formulas** *(WriterAgent)*. Send a short request to your model from a cell, such as `=PROMPT("Summarize:" & CHAR(10) & TEXTJOIN(CHAR(10); TRUE; A1:B10))`. [=PROMPT()](https://github.com/KeithCu/writeragent/blob/master/docs/calc/prompt-function.md)
-- **A real code editor.** CodeMirror by default, Monaco optional, with highlighting, autocomplete and diagnostics, for cell code or **Run Python Script**.
-- **Ready-made analysis helpers.** EDA, outlier detection, OLS regression, KMeans clustering, Monte Carlo, SymPy algebra, plotting and unit conversion (`convert_quantity(60, "mph", "m/s")` → `26.8224 m/s`). [Domain Reference](https://github.com/KeithCu/writeragent/blob/master/docs/scripting/numpy-domains.md) · [Analysis Helpers](https://github.com/KeithCu/writeragent/blob/master/docs/calc/analysis-tools.md)
-- **Spreadsheet → Python converter** *(WriterAgent)*. Turns 235+ Calc and Excel functions into Python using the built-in `calc.*` library, keeping constants, dates and cell formats. [Details](https://github.com/KeithCu/writeragent/blob/master/docs/calc/spreadsheet-to-python-import.md)
+- **Specialized Calc subagents.** [Specialized subagents](https://github.com/KeithCu/writeragent/blob/master/docs/calc/specialized-toolsets.md) handle pivot tables, conditional formatting, named ranges, AutoFilters, sorting, dynamic arrays, charts, Goal Seek, Solver, formula diagnostics, cell comments and folder-wide SQL queries—with pre-write safety checks and single-step Undo.
+- **`=PY()` and `=PROMPT()` formulas.** Run Python, NumPy and pandas in Calc cells with spilling results and a shared workbook kernel—e.g. `=PY("np.mean(data)"; A1:A10)` or `=PY("data.to_pandas(date_cols=True)"; A1:C10)` ([NumPy Guide](https://github.com/KeithCu/writeragent/blob/master/docs/enabling_numpy_in_libreoffice.md) · [Data Shapes](https://github.com/KeithCu/writeragent/blob/master/docs/calc/py-data-shapes.md)). In WriterAgent, `=PROMPT()` queries your model directly from a cell ([=PROMPT()](https://github.com/KeithCu/writeragent/blob/master/docs/calc/prompt-function.md)).
+- **Code editor and analysis helpers.** Built-in CodeMirror (or Monaco) editor with autocomplete and diagnostics, plus helpers for EDA, OLS regression, KMeans, Monte Carlo, SymPy, plotting and unit conversion. [Domains](https://github.com/KeithCu/writeragent/blob/master/docs/scripting/numpy-domains.md) · [Analysis Helpers](https://github.com/KeithCu/writeragent/blob/master/docs/calc/analysis-tools.md)
+- **Spreadsheet → Python converter** *(WriterAgent)*. Translates 300+ Calc/Excel functions into Python via the built-in `calc.*` library while keeping constants, dates and formats. [Details](https://github.com/KeithCu/writeragent/blob/master/docs/calc/spreadsheet-to-python-import.md)
 - **Offline OCR.** Pull text from images and scans into Writer and Calc with Docling. [Vision Guide](https://github.com/KeithCu/writeragent/blob/master/docs/images/recognition.md)
-- <img src="https://github.com/KeithCu/writeragent/raw/master/Showcase/jupyter_logo.png" alt="Jupyter logo" height="22" align="absmiddle"> **Jupyter notebooks.** **File → Open** a `.ipynb` (or double-click it, or run `soffice notebook.ipynb`) to get a Writer document with markdown, editable code and ▶ run buttons on a shared Python kernel. [Jupyter in Writer](https://github.com/KeithCu/writeragent/blob/master/docs/writer/jupyter-notebook-import.md)
+- <img src="https://github.com/KeithCu/writeragent/raw/master/Showcase/jupyter_logo.png" alt="Jupyter logo" height="22" align="absmiddle"> **Jupyter notebooks.** Open any `.ipynb` directly in Writer with markdown, editable code and ▶ run buttons on a shared kernel. [Jupyter in Writer](https://github.com/KeithCu/writeragent/blob/master/docs/writer/jupyter-notebook-import.md)
 
 ### 📐 Diagrams, slides and images (Draw and Impress)
 
-- **Diagrams and presentations.** Create and style flowcharts, shapes, connectors, speaker notes and slide transitions from chat or Python. PPT-Master mode builds a deck from a topic using your Python environment. [Details](https://github.com/KeithCu/writeragent/blob/master/docs/draw/impress-specialized-toolsets.md)
-- **Image creation and editing.** Generate an image from a prompt, or edit a selected picture in place, using the same endpoint as chat. Works in Writer, Calc, Draw and Impress. [Image Generation](https://github.com/KeithCu/writeragent/blob/master/docs/images/generation.md)
+- **Diagrams and presentations.** [Specialized subagents](https://github.com/KeithCu/writeragent/blob/master/docs/draw/impress-specialized-toolsets.md) build flowcharts, shapes, connectors, speaker notes and transitions from chat or Python, plus PPT-Master mode to generate a deck from a topic.
+- **Image creation and editing.** Generate images from a prompt or edit a selected picture in place across all four apps using your chat endpoint. [Image Generation](https://github.com/KeithCu/writeragent/blob/master/docs/images/generation.md)
 
 ### 🧠 Working across documents
 
-- **Document structure the AI understands.** The LO-DOM tree gives the agent headings, sections, tables and how they relate across the whole document. [Semantic Tree](https://github.com/KeithCu/writeragent/blob/master/docs/writer/lo-dom-semantic-tree.md)
-- **Search nearby files and remember.** Ask about other documents in the same folder through local embeddings and hybrid search, with memory that carries across sessions. [Embeddings](https://github.com/KeithCu/writeragent/blob/master/docs/embeddings.md) · [Memory](https://github.com/KeithCu/writeragent/blob/master/docs/archive/hermes-agent-patterns.md)
+- **Full-document structure.** The LO-DOM semantic tree gives the agent headings, sections, tables and their relationships across the whole file. [Semantic Tree](https://github.com/KeithCu/writeragent/blob/master/docs/writer/lo-dom-semantic-tree.md)
+- **Folder search and memory.** Search nearby documents via local embeddings and hybrid search, with memory that persists across sessions. [Embeddings](https://github.com/KeithCu/writeragent/blob/master/docs/embeddings.md) · [Memory](https://github.com/KeithCu/writeragent/blob/master/docs/archive/hermes-agent-patterns.md)
 
 ### 🔌 Agents and integrations
 
-- **MCP server.** Let external tools and agents (Cursor, Claude Desktop, LM Studio) read and edit your open documents at `http://localhost:18765/mcp`. [MCP Protocol](https://github.com/KeithCu/writeragent/blob/master/docs/mcp-protocol.md)
-- **MCP client.** Give the sidebar chat tools from your own MCP servers, such as email, calendar or notes on a home server. Add them under **Settings → Integrations**; each call asks before it runs unless you trust that server's read-only tools. [MCP Client](https://github.com/KeithCu/writeragent/blob/master/docs/mcp-client.md)
-- **Other agents as the chat engine.** Switch the sidebar to [Hermes](https://github.com/NousResearch/hermes-agent), [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Mistral Vibe](https://github.com/mistralai/mistral-vibe), [Grok Build](https://zed.dev/acp/agent/grok-build), [OpenCode](https://opencode.ai/docs/acp/) or [Antigravity](https://antigravity.google/docs/cli/acp/) over ACP. (Antigravity runs `agy` with args `acp`; sign in once with `agy` or `agy acp --login`. That login is agy's own, not a WriterAgent API key.) Also: [Cursor Plugin](https://github.com/KeithCu/cursor-libreoffice) · [LO Skill](https://github.com/KeithCu/libreoffice-skill)
+- **MCP server & client.** Expose open documents to external tools (Cursor, Claude Desktop, LM Studio) at `http://localhost:18765/mcp` ([MCP Protocol](https://github.com/KeithCu/writeragent/blob/master/docs/mcp-protocol.md)), or connect your own MCP servers (email, calendar, notes) under **Settings → Integrations** with per-call approval ([MCP Client](https://github.com/KeithCu/writeragent/blob/master/docs/mcp-client.md)).
+- **External agents over ACP.** Run [Hermes](https://github.com/NousResearch/hermes-agent), [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Mistral Vibe](https://github.com/mistralai/mistral-vibe), [Grok Build](https://zed.dev/acp/agent/grok-build), [OpenCode](https://opencode.ai/docs/acp/) or [Antigravity](https://antigravity.google/docs/cli/acp/) (`agy acp`, signed in via `agy acp --login`) right in the sidebar. Also: [Cursor Plugin](https://github.com/KeithCu/cursor-libreoffice) · [LO Skill](https://github.com/KeithCu/libreoffice-skill)
 
 ### 🔒 Privacy and safety
 
-- **Local first.** With a local model, your documents stay on your machine. Web and Deep Research are the exception: their search queries go to DuckDuckGo, and **Prompt for Web Research** in Settings makes them ask first. Harper grammar and Docling OCR run offline; Harper fetches its engine on first use and checks for updates weekly, and Docling needs its model files downloaded once.
-- **Keys in your keychain.** API keys and tokens go into your operating system's credential store. If there is none, or it refuses the save, they're kept in plain text in `writeragent.json`.
-- **Python is sandboxed by default.** Network, file system, OS command and extra-module access are all off until you turn them on in **Settings → Python**. (The external compute service doesn't follow these settings yet.)
-- **Crash-safe.** NumPy runs in a separate process in your own environment, so a bug in a script can't take LibreOffice down.
+- **Local first.** With a local model, documents stay on your machine. Harper grammar and Docling OCR run offline after their one-time downloads.
+- **Keychain storage.** API keys are stored in your OS keychain, falling back to `writeragent.json` if unavailable.
+- **Sandboxed & crash-safe Python.** Network, filesystem, shell and extra-module access are off by default in **Settings → Python** (not yet enforced by the external compute service), and NumPy runs in a separate process so script crashes can't take down LibreOffice.
 
 The full list of capabilities is in the **[Feature index](https://github.com/KeithCu/writeragent/blob/master/docs/features.md)**.
 
