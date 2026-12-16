@@ -18,7 +18,7 @@ WriterAgent adds a chat sidebar that can read, edit and build your documents, an
 
 **[Download the latest release](https://github.com/KeithCu/writeragent/releases/latest)** · [Feature index](https://github.com/KeithCu/writeragent/blob/master/docs/features.md) · [Install guide](https://github.com/KeithCu/writeragent/blob/master/docs/install-troubleshooting.md) · [NumPy in LibreOffice](https://github.com/KeithCu/writeragent/blob/master/docs/enabling_numpy_in_libreoffice.md) · [Discussions](https://github.com/KeithCu/writeragent/discussions)
 
-![WriterAgent chat sidebar building a spreadsheet dashboard](https://raw.githubusercontent.com/KeithCu/writeragent/master/Showcase/Sonnet46Spreadsheet.png)
+![WriterAgent chat sidebar building a document](https://raw.githubusercontent.com/KeithCu/writeragent/master/Showcase/WriterAgentUI.png)
 
 ## What you can do with it
 
