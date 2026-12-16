@@ -366,6 +366,20 @@ def test_build_slash_answer_explain_writer_adds_selection_block():
     assert "Hello world" in text
 
 
+def test_build_slash_answer_translate_sidebar_only_forbids_tools():
+    from plugin.chatbot.slash_commands import build_slash_answer_query
+    from plugin.framework.doc_type import DocumentType
+
+    model = MagicMock()
+    with patch("plugin.chatbot.slash_commands.get_document_type", return_value=DocumentType.WRITER):
+        with patch("plugin.chatbot.slash_commands._writer_has_selection", return_value=False):
+            sidebar_text = build_slash_answer_query(_cmd("translate"), "French", model)
+        with patch("plugin.chatbot.slash_commands._writer_has_selection", return_value=True):
+            selection_text = build_slash_answer_query(_cmd("translate"), "French", model)
+    assert "Do not call or write out any tool." in sidebar_text
+    assert "Do not call or write out any tool." not in selection_text
+
+
 def test_try_dispatch_undo_before_send_busy():
     from plugin.chatbot.slash_commands import SLASH_COMMANDS, try_dispatch_slash_on_send_click
 

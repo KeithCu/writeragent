@@ -255,7 +255,7 @@ def do_edit_selection(
     preserve_paragraph_breaks = bool(
         allow_whole_document and preset_instruction is not None and "\n" in original_text
     )
-    keep_blank_paragraphs = preserve_paragraph_breaks and "\n\n" in original_text
+    keep_blank_paragraphs = preserve_paragraph_breaks and "" in original_text.split("\n")
     if preserve_paragraph_breaks:
         if keep_blank_paragraphs:
             user_input = (

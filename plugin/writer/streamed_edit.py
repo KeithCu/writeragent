@@ -308,6 +308,7 @@ class WriterStreamedRewriteSession(_WriterStreamedSessionBase):
 
     generated_text: str
     preserve_paragraph_breaks: bool
+    keep_blank_paragraphs: bool
 
     def __init__(
         self,

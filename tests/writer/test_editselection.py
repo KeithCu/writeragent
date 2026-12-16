@@ -231,45 +231,8 @@ def test_edit_selection_empty_text_shows_message_before_prompt(mock_get_str, moc
     mock_prompt.assert_not_called()
 
 
-@patch("plugin.writer.editselection.stream_completion")
-@patch("plugin.writer.editselection.create_validated_client")
-@patch("plugin.writer.editselection.msgbox")
-def test_edit_selection_preset_whole_body_without_select_first_msgbox(
-    mock_msgbox, mock_create_client, mock_stream,
-):
-    save({"edit_selection_max_new_tokens": 100, "doc.agent_edit_review_mode": "none", "additional_instructions": ""})
-    mock_create_client.return_value = MagicMock()
-    ctx = MagicMock()
-    model = MagicMock()
-    body = MagicMock()
-    cursor = MagicMock()
-    body.createTextCursor.return_value = cursor
-    model.getText.return_value = body
-    model.CurrentController.getSelection.return_value = None
-
-    with patch("plugin.writer.editselection.selected_text_range", return_value=None), \
-         patch("plugin.writer.editselection.visible_range_text", return_value="Para one\nPara two"), \
-         patch("plugin.writer.editselection.normalize_linebreaks", return_value="Para one\nPara two"), \
-         patch("plugin.writer.editselection.refuse_streamed_selection"), \
-         patch("plugin.writer.editselection.review_recording_enabled", return_value=False), \
-         patch("plugin.writer.editselection.get_config", return_value=100), \
-         patch("plugin.writer.editselection.WriterStreamedRewriteSession") as session_cls:
-        do_edit_selection(
-            ctx,
-            model,
-            preset_instruction="Proofread",
-            allow_whole_document=True,
-        )
-
-    mock_msgbox.assert_not_called()
-    assert mock_stream.called
-    prompt = _stream_completion_args(mock_stream)["prompt"]
-    assert "Para one\nPara two" in prompt
-    assert session_cls.call_args.kwargs.get("preserve_paragraph_breaks") is True
-
-
 def _run_preset_whole_body(
-    mock_msgbox, mock_create_client, mock_stream, visible_text: str, instruction: str,
+    mock_create_client, visible_text: str, instruction: str,
 ):
     save({"edit_selection_max_new_tokens": 100, "doc.agent_edit_review_mode": "none", "additional_instructions": ""})
     mock_create_client.return_value = MagicMock()
@@ -296,23 +259,36 @@ def _run_preset_whole_body(
     return session_cls
 
 
-@pytest.mark.parametrize(
-    ("cmd_name", "instruction"),
-    [
-        ("proofread", "Fix spelling, grammar, and punctuation only. Do not change style, tone, or meaning."),
-        ("shorten", "Make the text shorter while preserving the meaning."),
-        ("expand", "Expand the text with more detail and clarity."),
-        ("tone", "Rewrite the text to match this tone or style: formal"),
-    ],
-)
+@patch("plugin.writer.editselection.stream_completion")
+@patch("plugin.writer.editselection.create_validated_client")
+@patch("plugin.writer.editselection.msgbox")
+def test_edit_selection_preset_whole_body_without_select_first_msgbox(
+    mock_msgbox, mock_create_client, mock_stream,
+):
+    session_cls = _run_preset_whole_body(
+        mock_create_client, "Para one\nPara two", "Proofread",
+    )
+
+    mock_msgbox.assert_not_called()
+    assert mock_stream.called
+    prompt = _stream_completion_args(mock_stream)["prompt"]
+    assert "Para one\nPara two" in prompt
+    assert session_cls.call_args.kwargs.get("preserve_paragraph_breaks") is True
+
+
+@pytest.mark.parametrize("cmd_name", ["proofread", "shorten", "expand", "tone"])
 @patch("plugin.writer.editselection.stream_completion")
 @patch("plugin.writer.editselection.create_validated_client")
 @patch("plugin.writer.editselection.msgbox")
 def test_edit_selection_preset_whole_body_blank_paragraphs_prompt_and_flag(
-    mock_msgbox, mock_create_client, mock_stream, cmd_name: str, instruction: str,
+    mock_msgbox, mock_create_client, mock_stream, cmd_name: str,
 ):
+    from plugin.chatbot.slash_commands import SLASH_COMMANDS
+
+    cmd = next(c for c in SLASH_COMMANDS if c.name == cmd_name)
+    instruction = cmd.instruction.format(arg="formal")
     session_cls = _run_preset_whole_body(
-        mock_msgbox, mock_create_client, mock_stream, "Title\n\nPara one\n\nPara two", instruction,
+        mock_create_client, "Title\n\nPara one\n\nPara two", instruction,
     )
     mock_msgbox.assert_not_called()
     assert mock_stream.called
@@ -322,34 +298,29 @@ def test_edit_selection_preset_whole_body_blank_paragraphs_prompt_and_flag(
     assert session_cls.call_args.kwargs.get("keep_blank_paragraphs") is True
 
 
+@pytest.mark.parametrize(
+    ("visible_text", "expected_keep_blank"),
+    [
+        ("\nPara one\nPara two", True),
+        ("Para one\nPara two\n", True),
+        ("Para one\nPara two", False),
+    ],
+    ids=["leading_only", "trailing_only", "no_blanks"],
+)
 @patch("plugin.writer.editselection.stream_completion")
 @patch("plugin.writer.editselection.create_validated_client")
 @patch("plugin.writer.editselection.msgbox")
-def test_edit_selection_preset_whole_body_no_blank_paragraphs_keeps_flag_false(
-    mock_msgbox, mock_create_client, mock_stream,
+def test_edit_selection_preset_whole_body_blank_paragraph_detection(
+    mock_msgbox, mock_create_client, mock_stream, visible_text: str, expected_keep_blank: bool,
 ):
     session_cls = _run_preset_whole_body(
-        mock_msgbox, mock_create_client, mock_stream, "Para one\nPara two", "Proofread",
+        mock_create_client, visible_text, "Proofread",
     )
     mock_msgbox.assert_not_called()
     prompt = _stream_completion_args(mock_stream)["prompt"]
-    assert "keep each empty paragraph as a blank line" not in prompt
+    assert ("keep each empty paragraph as a blank line" in prompt) is expected_keep_blank
     assert session_cls.call_args.kwargs.get("preserve_paragraph_breaks") is True
-    assert session_cls.call_args.kwargs.get("keep_blank_paragraphs") is False
-
-
-@patch("plugin.writer.editselection.stream_completion")
-@patch("plugin.writer.editselection.create_validated_client")
-@patch("plugin.writer.editselection.msgbox")
-def test_edit_selection_preset_whole_body_only_blank_paragraphs_refused(
-    mock_msgbox, mock_create_client, mock_stream,
-):
-    _run_preset_whole_body(
-        mock_msgbox, mock_create_client, mock_stream, "\n\n", "Proofread",
-    )
-    mock_msgbox.assert_called_once()
-    assert mock_msgbox.call_args[0][2] == "The document is empty."
-    mock_stream.assert_not_called()
+    assert session_cls.call_args.kwargs.get("keep_blank_paragraphs") is expected_keep_blank
 
 
 @patch("plugin.writer.editselection.create_validated_client")

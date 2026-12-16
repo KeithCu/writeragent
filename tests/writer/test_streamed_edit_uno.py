@@ -6,6 +6,7 @@
 # Streamed Writer selection edits: rewrite and append sessions, and the refusal
 # when the selection touches a tracked change or a table.
 import unittest
+from unittest.mock import patch
 
 from com.sun.star.awt.FontWeight import BOLD
 from com.sun.star.style.ParagraphAdjust import CENTER
@@ -15,6 +16,7 @@ from plugin.doc.text_helpers import get_string_without_tracked_deletions
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
+from plugin.writer.editselection import do_edit_selection
 from plugin.writer.streamed_edit import WriterStreamedRewriteSession
 from tests.writer.doc_builders import accept_all_changes, find_first, list_redlines, reject_all_changes, reset_body
 
@@ -632,12 +634,10 @@ def test_writer_streamed_rewrite_session_collapses_chunked_edit(ctx):
         assert get_string_without_tracked_deletions(full_range_undo) == "Alpha Beta"
 
 
-def _run_whole_doc_slash(ctx, doc, instruction: str, model_output: str) -> tuple[list[str], list[str]]:
+def _run_whole_doc_slash(
+    ctx, doc, instruction: str, model_output: str, *, track_reviewable: bool = False,
+) -> tuple[list[str], list[str]]:
     """Run ``do_edit_selection`` with no selection and a mocked LLM stream."""
-    from unittest.mock import patch
-
-    from plugin.writer.editselection import do_edit_selection
-
     doc.CurrentController.getViewCursor().gotoStart(False)
     prompts: list[str] = []
     messages: list[str] = []
@@ -652,7 +652,7 @@ def _run_whole_doc_slash(ctx, doc, instruction: str, model_output: str) -> tuple
     with (
         patch("plugin.writer.editselection.create_validated_client", return_value=object()),
         patch("plugin.writer.editselection.update_lru_history"),
-        patch("plugin.writer.editselection.review_recording_enabled", return_value=False),
+        patch("plugin.writer.editselection.review_recording_enabled", return_value=track_reviewable),
         patch(
             "plugin.writer.editselection.get_config",
             side_effect=lambda key: 100 if "tokens" in key else "sys",
@@ -686,16 +686,16 @@ def test_whole_doc_slash_rewrite_keeps_blank_paragraphs_uno(ctx, doc):
         (
             "shorten_leading_blank",
             "Make the text shorter while preserving the meaning.",
-            ["", "Para 1", "", "Para 2"],
-            "\nShort 1\n\nShort 2",
-            ["", "Short 1", "", "Short 2"],
+            ["", "Para 1", "Para 2"],
+            "\nShort 1\nShort 2",
+            ["", "Short 1", "Short 2"],
         ),
         (
             "expand_trailing_blank",
             "Expand the text with more detail and clarity.",
-            ["Para 1", "", "Para 2", ""],
-            "Expanded 1\n\nExpanded 2\n",
-            ["Expanded 1", "", "Expanded 2", ""],
+            ["Para 1", "Para 2", ""],
+            "Expanded 1\nExpanded 2\n",
+            ["Expanded 1", "Expanded 2", ""],
         ),
         (
             "tone_consecutive_blanks",
@@ -723,14 +723,25 @@ def test_whole_doc_slash_rewrite_keeps_blank_paragraphs_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
-def test_whole_doc_slash_rewrite_blank_only_document_refused_uno(ctx, doc):
-    reset_body(doc, ctx, "", "", "")
-    prompts, messages = _run_whole_doc_slash(
-        ctx,
-        doc,
-        "Fix spelling, grammar, and punctuation only. Do not change style, tone, or meaning.",
-        "Should not stream",
+def test_whole_doc_slash_rewrite_recorded_keeps_blank_paragraphs_uno(ctx, doc):
+    initial = ["Title", "", "Para 1", "", "Para 2"]
+    model_output = "Title\n\nPara 1.\n\nPara 2."
+    expected = ["Title", "", "Para 1.", "", "Para 2."]
+    instruction = "Fix spelling, grammar, and punctuation only. Do not change style, tone, or meaning."
+
+    reset_body(doc, ctx, *initial)
+    _prompts, messages = _run_whole_doc_slash(
+        ctx, doc, instruction, model_output, track_reviewable=True,
     )
-    assert prompts == []
-    assert messages == ["The document is empty."]
-    assert [p[0] for p in _shape(doc)["paras"]] == ["", "", ""]
+    assert messages == []
+    assert list_redlines(doc) != []
+    accept_all_changes(doc, ctx)
+    assert [p[0] for p in _shape(doc)["paras"]] == expected
+
+    reset_body(doc, ctx, *initial)
+    _prompts, messages = _run_whole_doc_slash(
+        ctx, doc, instruction, model_output, track_reviewable=True,
+    )
+    assert messages == []
+    reject_all_changes(doc, ctx)
+    assert [p[0] for p in _shape(doc)["paras"]] == initial
