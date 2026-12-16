@@ -14,19 +14,17 @@
 
 **An AI assistant and a real Python engine for LibreOffice Writer, Calc, Draw and Impress.**
 
-WriterAgent adds an AI chat sidebar and real-time grammar checker to help with your documents—leaving comments, answering questions, or editing when you ask. It also brings Python, NumPy and pandas right into LibreOffice—inside Calc cells, or for calculations and scripts in Writer and Draw. Use a local model through [Ollama](https://ollama.com/) or any OpenAI-compatible service such as [OpenRouter](https://openrouter.ai/) or [Together.AI](https://www.together.ai/).
-
 **[Download the latest release](https://github.com/KeithCu/writeragent/releases/latest)** · [Feature index](https://github.com/KeithCu/writeragent/blob/master/docs/features.md) · [Install guide](https://github.com/KeithCu/writeragent/blob/master/docs/install-troubleshooting.md) · [NumPy in LibreOffice](https://github.com/KeithCu/writeragent/blob/master/docs/enabling_numpy_in_libreoffice.md) · [Discussions](https://github.com/KeithCu/writeragent/discussions)
 
 ![WriterAgent chat sidebar helping with a document](https://raw.githubusercontent.com/KeithCu/writeragent/master/Showcase/WriterAgentUI.png)
 
 ## What you can do with it
 
-- ✍️ **Write, review, and copy-edit.** Get margin feedback, reviewable edits that preserve your formatting, and real-time AI or offline grammar checking.
-- 📊 **Analyze data with Python and Calc.** Run Python, NumPy, and pandas in cells or scripts, and drive native Calc analytics from chat.
+- ✍️ **Write, review, and copy-edit.** Use the AI chat sidebar to answer questions, leave margin feedback, or make reviewable edits that preserve your formatting—plus real-time AI or offline grammar checking.
+- 📊 **Analyze data with Python and Calc.** Run Python, NumPy, and pandas in Calc cells or scripts in Writer and Draw, and drive native Calc analytics from chat.
 - 📐 **Create visuals and slides.** Build diagrams in Draw, presentations in Impress, and generate or edit images in any app.
 - 🔎 **Research and dictate.** Pull cited web research into your draft, or use voice input and read-aloud replies.
-- 🔌 **Connect other agents.** Let external AI tools work on open documents, or bring outside agents and MCP servers into the sidebar.
+- 🔌 **Use any model or agent.** Run local models via [Ollama](https://ollama.com/) or OpenAI-compatible services like [OpenRouter](https://openrouter.ai/) and [Together.AI](https://www.together.ai/), let external AI tools work on open documents, or bring outside agents and MCP servers into the sidebar.
 
 ## Choose a package
 
