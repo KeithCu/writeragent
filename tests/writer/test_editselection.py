@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from plugin.chatbot.selection import stream_completion as _stream_completion_fn
+from plugin.chatbot.slash_commands import SLASH_COMMANDS
 from plugin.writer import editselection
 from plugin.writer.editselection import do_extend_selection, do_edit_selection
 from plugin.writer.streamed_edit import TABLE_SELECTION_MESSAGE, TRACKED_SELECTION_MESSAGE
@@ -283,8 +284,6 @@ def test_edit_selection_preset_whole_body_without_select_first_msgbox(
 def test_edit_selection_preset_whole_body_blank_paragraphs_prompt_and_flag(
     mock_msgbox, mock_create_client, mock_stream, cmd_name: str,
 ):
-    from plugin.chatbot.slash_commands import SLASH_COMMANDS
-
     cmd = next(c for c in SLASH_COMMANDS if c.name == cmd_name)
     instruction = cmd.instruction.format(arg="formal")
     session_cls = _run_preset_whole_body(

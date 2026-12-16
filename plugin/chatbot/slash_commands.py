@@ -619,7 +619,7 @@ def build_slash_answer_query(cmd: SlashCommand, arg: str, model: Any) -> str:
     if slash_answer_is_local_only(cmd, model):
         # No tools are on the wire for this turn, but the chat system prompt still
         # tells the model to read the document with get_content; without this line
-        # models answered with literal <invoke> markup instead of the translation.
+        # models can answer with literal <invoke> markup instead of the translation.
         instruction += "\n\n" + _("Reply with the translation only, in the sidebar. Do not call or write out any tool.")
     if cmd.name == "explain":
         doc_type = get_document_type(model)

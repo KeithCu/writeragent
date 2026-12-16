@@ -12,13 +12,25 @@ from com.sun.star.awt.FontWeight import BOLD
 from com.sun.star.style.ParagraphAdjust import CENTER
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
 
-from plugin.doc.text_helpers import get_string_without_tracked_deletions
+from plugin.doc.text_helpers import (
+    get_string_without_tracked_deletions,
+    normalize_linebreaks,
+    visible_range_text,
+)
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
 from plugin.writer.editselection import do_edit_selection
 from plugin.writer.streamed_edit import WriterStreamedRewriteSession
-from tests.writer.doc_builders import accept_all_changes, find_first, list_redlines, reject_all_changes, reset_body
+from tests.writer.doc_builders import (
+    accept_all_changes,
+    find_first,
+    list_redlines,
+    reject_all_changes,
+    reset_body,
+    seed_styled_body,
+)
+from tests.writer.roundtrip import snapshot
 
 
 @native_test
@@ -745,3 +757,40 @@ def test_whole_doc_slash_rewrite_recorded_keeps_blank_paragraphs_uno(ctx, doc):
     assert messages == []
     reject_all_changes(doc, ctx)
     assert [p[0] for p in _shape(doc)["paras"]] == initial
+
+
+@native_test
+@with_native_doc("writer")
+def test_whole_doc_slash_rewrite_roundtrip_snapshot_uno(ctx, doc):
+    instruction = "Fix spelling, grammar, and punctuation only. Do not change style, tone, or meaning."
+
+    seed_styled_body(
+        doc,
+        [
+            ("Heading 1", "Chapter One"),
+            ("Heading 1", ""),
+            ("Heading 1", "Chapter Two"),
+            ("Standard", "Tail paragraph."),
+        ],
+    )
+    before_heading = snapshot(doc)
+    cursor = doc.getText().createTextCursor()
+    cursor.gotoStart(False)
+    cursor.gotoEnd(True)
+    heading_text = normalize_linebreaks(visible_range_text(doc, cursor))
+    _prompts, messages = _run_whole_doc_slash(ctx, doc, instruction, heading_text)
+    assert messages == []
+    assert [p["text"] for p in snapshot(doc)["body"]] == [p["text"] for p in before_heading["body"]]
+
+    reset_body(doc, ctx, "One", "", "Three")
+    enum = doc.getText().createEnumeration()
+    while enum_has_more(enum):
+        enum.nextElement().setPropertyValue("NumberingStyleName", "List 1")
+    before_list = snapshot(doc)
+    cursor = doc.getText().createTextCursor()
+    cursor.gotoStart(False)
+    cursor.gotoEnd(True)
+    list_text = normalize_linebreaks(visible_range_text(doc, cursor))
+    _prompts, messages = _run_whole_doc_slash(ctx, doc, instruction, list_text)
+    assert messages == []
+    assert [p["text"] for p in snapshot(doc)["body"]] == [p["text"] for p in before_list["body"]]
