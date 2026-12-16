@@ -630,3 +630,107 @@ def test_writer_streamed_rewrite_session_collapses_chunked_edit(ctx):
         full_range_undo.gotoStart(False)
         full_range_undo.gotoEnd(True)
         assert get_string_without_tracked_deletions(full_range_undo) == "Alpha Beta"
+
+
+def _run_whole_doc_slash(ctx, doc, instruction: str, model_output: str) -> tuple[list[str], list[str]]:
+    """Run ``do_edit_selection`` with no selection and a mocked LLM stream."""
+    from unittest.mock import patch
+
+    from plugin.writer.editselection import do_edit_selection
+
+    doc.CurrentController.getViewCursor().gotoStart(False)
+    prompts: list[str] = []
+    messages: list[str] = []
+
+    def fake_stream(
+        _ctx, _client, prompt, _sys, _max_tokens, apply_chunk, on_done, _on_error, **_kw
+    ) -> None:
+        prompts.append(prompt)
+        apply_chunk(model_output)
+        on_done()
+
+    with (
+        patch("plugin.writer.editselection.create_validated_client", return_value=object()),
+        patch("plugin.writer.editselection.update_lru_history"),
+        patch("plugin.writer.editselection.review_recording_enabled", return_value=False),
+        patch(
+            "plugin.writer.editselection.get_config",
+            side_effect=lambda key: 100 if "tokens" in key else "sys",
+        ),
+        patch("plugin.writer.editselection.stream_completion", side_effect=fake_stream),
+        patch(
+            "plugin.writer.editselection.msgbox",
+            side_effect=lambda _ctx, _title, text: messages.append(text),
+        ),
+    ):
+        do_edit_selection(
+            ctx,
+            doc,
+            preset_instruction=instruction,
+            allow_whole_document=True,
+        )
+    return prompts, messages
+
+
+@native_test
+@with_native_doc("writer")
+def test_whole_doc_slash_rewrite_keeps_blank_paragraphs_uno(ctx, doc):
+    cases = [
+        (
+            "proofread_scrolly_shape",
+            "Fix spelling, grammar, and punctuation only. Do not change style, tone, or meaning.",
+            ["Title", "", "Para 1", "", "Para 2", "", "Para 3", "", "Para 4", "", "Para 5"],
+            "Title\n\nPara 1.\n\nPara 2.\n\nPara 3.\n\nPara 4.\n\nPara 5.",
+            ["Title", "", "Para 1.", "", "Para 2.", "", "Para 3.", "", "Para 4.", "", "Para 5."],
+        ),
+        (
+            "shorten_leading_blank",
+            "Make the text shorter while preserving the meaning.",
+            ["", "Para 1", "", "Para 2"],
+            "\nShort 1\n\nShort 2",
+            ["", "Short 1", "", "Short 2"],
+        ),
+        (
+            "expand_trailing_blank",
+            "Expand the text with more detail and clarity.",
+            ["Para 1", "", "Para 2", ""],
+            "Expanded 1\n\nExpanded 2\n",
+            ["Expanded 1", "", "Expanded 2", ""],
+        ),
+        (
+            "tone_consecutive_blanks",
+            "Rewrite the text to match this tone or style: formal",
+            ["Para 1", "", "", "Para 2"],
+            "Formal 1\n\n\nFormal 2",
+            ["Formal 1", "", "", "Formal 2"],
+        ),
+        (
+            "no_blanks_still_collapses_newline_runs",
+            "Fix spelling, grammar, and punctuation only. Do not change style, tone, or meaning.",
+            ["Para 1", "Para 2"],
+            "New 1\n\nNew 2",
+            ["New 1", "New 2"],
+        ),
+    ]
+    for label, instruction, initial, model_output, expected in cases:
+        reset_body(doc, ctx, *initial)
+        prompts, messages = _run_whole_doc_slash(ctx, doc, instruction, model_output)
+        assert messages == [], f"{label}: unexpected msgbox {messages}"
+        assert len(prompts) == 1, f"{label}: expected 1 stream call"
+        actual = [p[0] for p in _shape(doc)["paras"]]
+        assert actual == expected, f"{label}: expected {expected!r}, got {actual!r}"
+
+
+@native_test
+@with_native_doc("writer")
+def test_whole_doc_slash_rewrite_blank_only_document_refused_uno(ctx, doc):
+    reset_body(doc, ctx, "", "", "")
+    prompts, messages = _run_whole_doc_slash(
+        ctx,
+        doc,
+        "Fix spelling, grammar, and punctuation only. Do not change style, tone, or meaning.",
+        "Should not stream",
+    )
+    assert prompts == []
+    assert messages == ["The document is empty."]
+    assert [p[0] for p in _shape(doc)["paras"]] == ["", "", ""]

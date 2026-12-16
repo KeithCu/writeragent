@@ -268,6 +268,90 @@ def test_edit_selection_preset_whole_body_without_select_first_msgbox(
     assert session_cls.call_args.kwargs.get("preserve_paragraph_breaks") is True
 
 
+def _run_preset_whole_body(
+    mock_msgbox, mock_create_client, mock_stream, visible_text: str, instruction: str,
+):
+    save({"edit_selection_max_new_tokens": 100, "doc.agent_edit_review_mode": "none", "additional_instructions": ""})
+    mock_create_client.return_value = MagicMock()
+    ctx = MagicMock()
+    model = MagicMock()
+    body = MagicMock()
+    body.createTextCursor.return_value = MagicMock()
+    model.getText.return_value = body
+    model.CurrentController.getSelection.return_value = None
+
+    with patch("plugin.writer.editselection.selected_text_range", return_value=None), \
+         patch("plugin.writer.editselection.visible_range_text", return_value=visible_text), \
+         patch("plugin.writer.editselection.normalize_linebreaks", return_value=visible_text), \
+         patch("plugin.writer.editselection.refuse_streamed_selection"), \
+         patch("plugin.writer.editselection.review_recording_enabled", return_value=False), \
+         patch("plugin.writer.editselection.get_config", return_value=100), \
+         patch("plugin.writer.editselection.WriterStreamedRewriteSession") as session_cls:
+        do_edit_selection(
+            ctx,
+            model,
+            preset_instruction=instruction,
+            allow_whole_document=True,
+        )
+    return session_cls
+
+
+@pytest.mark.parametrize(
+    ("cmd_name", "instruction"),
+    [
+        ("proofread", "Fix spelling, grammar, and punctuation only. Do not change style, tone, or meaning."),
+        ("shorten", "Make the text shorter while preserving the meaning."),
+        ("expand", "Expand the text with more detail and clarity."),
+        ("tone", "Rewrite the text to match this tone or style: formal"),
+    ],
+)
+@patch("plugin.writer.editselection.stream_completion")
+@patch("plugin.writer.editselection.create_validated_client")
+@patch("plugin.writer.editselection.msgbox")
+def test_edit_selection_preset_whole_body_blank_paragraphs_prompt_and_flag(
+    mock_msgbox, mock_create_client, mock_stream, cmd_name: str, instruction: str,
+):
+    session_cls = _run_preset_whole_body(
+        mock_msgbox, mock_create_client, mock_stream, "Title\n\nPara one\n\nPara two", instruction,
+    )
+    mock_msgbox.assert_not_called()
+    assert mock_stream.called
+    prompt = _stream_completion_args(mock_stream)["prompt"]
+    assert "keep each empty paragraph as a blank line" in prompt
+    assert session_cls.call_args.kwargs.get("preserve_paragraph_breaks") is True
+    assert session_cls.call_args.kwargs.get("keep_blank_paragraphs") is True
+
+
+@patch("plugin.writer.editselection.stream_completion")
+@patch("plugin.writer.editselection.create_validated_client")
+@patch("plugin.writer.editselection.msgbox")
+def test_edit_selection_preset_whole_body_no_blank_paragraphs_keeps_flag_false(
+    mock_msgbox, mock_create_client, mock_stream,
+):
+    session_cls = _run_preset_whole_body(
+        mock_msgbox, mock_create_client, mock_stream, "Para one\nPara two", "Proofread",
+    )
+    mock_msgbox.assert_not_called()
+    prompt = _stream_completion_args(mock_stream)["prompt"]
+    assert "keep each empty paragraph as a blank line" not in prompt
+    assert session_cls.call_args.kwargs.get("preserve_paragraph_breaks") is True
+    assert session_cls.call_args.kwargs.get("keep_blank_paragraphs") is False
+
+
+@patch("plugin.writer.editselection.stream_completion")
+@patch("plugin.writer.editselection.create_validated_client")
+@patch("plugin.writer.editselection.msgbox")
+def test_edit_selection_preset_whole_body_only_blank_paragraphs_refused(
+    mock_msgbox, mock_create_client, mock_stream,
+):
+    _run_preset_whole_body(
+        mock_msgbox, mock_create_client, mock_stream, "\n\n", "Proofread",
+    )
+    mock_msgbox.assert_called_once()
+    assert mock_msgbox.call_args[0][2] == "The document is empty."
+    mock_stream.assert_not_called()
+
+
 @patch("plugin.writer.editselection.create_validated_client")
 def test_edit_selection_preset_length_empty_notifies_sidebar(mock_create_client):
     import json
