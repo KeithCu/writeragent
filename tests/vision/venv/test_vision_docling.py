@@ -844,6 +844,46 @@ def test_resolve_ocr_options_real_docling_builds_each_backend(
         assert opts.backend == expected_rapid_backend
         assert opts.model_size == "medium"
         assert opts.detect_orientation is True
+        assert opts.rapidocr_params == {"Det.box_thresh": 0.3}
+
+
+@pytest.mark.parametrize(
+    ("text_score", "expected"),
+    [(0.0, 0.3), (0.2, 0.3), (0.3, 0.3), (0.4, 0.4), (0.5, 0.5), (0.8, 0.5), (1.0, 0.5)],
+)
+def test_rapidocr_box_thresh_follows_text_score_within_floor_and_ceiling(text_score, expected):
+    assert docling_mod._rapidocr_box_thresh(text_score) == expected
+
+
+@pytest.mark.parametrize("backend_id", ["rapidocr", "rapidocr_openvino", "rapidocr_paddle", "rapidocr_torch"])
+@pytest.mark.parametrize(("text_score", "expected_box_thresh"), [(0.2, 0.3), (0.4, 0.4), (0.8, 0.5)])
+def test_resolve_ocr_options_rapidocr_gets_box_thresh_in_rapidocr_params(
+    backend_id, text_score, expected_box_thresh
+):
+    fake_mod = SimpleNamespace(
+        OcrMode=SimpleNamespace(FULL_PAGE="full", DEFAULT="default"),
+        RapidOcrOptions=dict,
+    )
+    norm = docling_mod.DoclingPipelineParams.from_params({"ocr_backend": backend_id, "text_score": text_score})
+    with (
+        patch.dict(sys.modules, {"docling.datamodel.pipeline_options": fake_mod}),
+        patch.object(docling_mod, "_import_engine_module"),
+    ):
+        opts = docling_mod._resolve_ocr_options(norm)
+
+    assert opts["text_score"] == text_score
+    assert opts["rapidocr_params"] == {"Det.box_thresh": expected_box_thresh}
+    assert "unclip_ratio" not in opts
+
+
+@pytest.mark.parametrize(("a", "b"), [(0.2, 0.4), (0.4, 0.5)])
+def test_box_thresh_change_builds_new_converter_key(a, b):
+    P = docling_mod.DoclingPipelineParams.from_params
+    pa = P({"text_score": a})
+    pb = P({"text_score": b})
+    assert docling_mod._rapidocr_box_thresh(pa.text_score) != docling_mod._rapidocr_box_thresh(pb.text_score)
+    assert pa != pb
+    assert P({"text_score": 0.4}) == P({"text_score": "0.4"})
 
 
 def test_resolve_ocr_options_easyocr_gets_text_score_as_confidence_threshold():
@@ -859,7 +899,7 @@ def test_resolve_ocr_options_easyocr_gets_text_score_as_confidence_threshold():
         opts = docling_mod._resolve_ocr_options(norm)
 
     assert opts["confidence_threshold"] == 0.3
-    for forbidden in ("text_score", "backend", "model_size"):
+    for forbidden in ("text_score", "backend", "model_size", "rapidocr_params"):
         assert forbidden not in opts
 
 
@@ -897,7 +937,7 @@ def test_resolve_ocr_options_ocrmac_gets_recognition(monkeypatch):
         opts = docling_mod._resolve_ocr_options(norm)
 
     assert opts["recognition"] == "fast"
-    for forbidden in ("text_score", "confidence_threshold", "backend", "model_size"):
+    for forbidden in ("text_score", "confidence_threshold", "backend", "model_size", "rapidocr_params"):
         assert forbidden not in opts
 
 
