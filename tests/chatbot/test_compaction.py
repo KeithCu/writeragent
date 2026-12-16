@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import types
 
 import pytest
 
 from plugin.chatbot import compaction as C
+from plugin.chatbot.chat_session import OPEN_TRANSCRIPT, SLASH_LOCAL
 from plugin.framework.client import model_fetcher as MF
+from plugin.framework.errors import NetworkError
 from plugin.framework.send_cancellation import SendCancellation
 
 
@@ -56,12 +59,14 @@ class DummyClient:
         endpoint="https://openrouter.ai/api/v1",
         model="openai/gpt-oss-120b",
         content="compacted summary",
+        reply=None,
         error=None,
     ):
         self.config = GuardConfig(model=model, endpoint=endpoint)
         self._provider = provider
         self._endpoint_url = endpoint
         self._content = content
+        self._reply = reply
         self._error = error
         self.calls = []
 
@@ -75,6 +80,8 @@ class DummyClient:
         self.calls.append({"messages": messages, **kwargs})
         if self._error is not None:
             raise self._error
+        if self._reply is not None:
+            return dict(self._reply)
         return {"content": self._content}
 
 
@@ -244,7 +251,7 @@ def test_after_equals_window_is_not_success(monkeypatch):
     assert session.compaction is prev
 
 
-def test_applied_view_over_reserve_reverts(monkeypatch):
+def test_applied_view_over_reserve_reverts(monkeypatch, caplog):
     session = DummySession(_history_3x1000())
     client = DummyClient()
     real = C.estimate_tokens
@@ -260,9 +267,11 @@ def test_applied_view_over_reserve_reverts(monkeypatch):
         return real(messages)
 
     monkeypatch.setattr(C, "estimate_tokens", _et)
+    caplog.set_level(logging.WARNING, logger="plugin.chatbot.compaction")
     result = C.compact_session(session, client, window=4096)
     assert result.reason == "failed"
     assert session.compaction is None
+    assert "over budget" in caplog.text
 
 
 # --- 3 / 21. Estimator ---------------------------------------------------------
@@ -623,16 +632,25 @@ def test_image_and_audio_charged_2000_not_base64_length():
 # --- 7. Failure leaves history intact ------------------------------------------
 
 
-def test_failure_leaves_history_intact():
+@pytest.mark.parametrize(
+    "error",
+    [
+        RuntimeError("summarizer down"),
+        NetworkError("provider error", code="STREAM_ERROR"),
+    ],
+)
+def test_failure_leaves_history_intact(error, caplog):
     messages = _history_3x1000()
     snapshot = [dict(m) for m in messages]
     session = DummySession(messages)
-    client = DummyClient(error=RuntimeError("summarizer down"))
+    client = DummyClient(error=error)
+    caplog.set_level(logging.ERROR, logger="plugin.chatbot.compaction")
     result = C.compact_session(session, client, window=4096)
     assert result.reason == "failed"
     assert session.compaction is None
     assert session.messages == messages
     assert session.messages == snapshot
+    assert "summarizer request raised" in caplog.text
 
 
 # --- 8. Overflow vs death ------------------------------------------------------
@@ -1173,7 +1191,9 @@ def test_tool_schema_tokens_in_numerator():
 # --- Coverage hardening & edge case tests --------------------------------------
 
 
-def test_empty_or_whitespace_summary_fails():
+def test_empty_or_whitespace_summary_fails(caplog):
+    caplog.set_level(logging.WARNING, logger="plugin.chatbot.compaction")
+
     session1 = DummySession(_history_3x1000())
     client1 = DummyClient(content="")
     result1 = C.compact_session(session1, client1, window=4096)
@@ -1187,6 +1207,33 @@ def test_empty_or_whitespace_summary_fails():
     assert result2.reason == "failed"
     assert result2.compacted is False
     assert session2.compaction is None
+
+    caplog.clear()
+    session3 = DummySession(_history_3x1000())
+    client3 = DummyClient(reply={"content": "", "reasoning": "…", "finish_reason": "length"})
+    result3 = C.compact_session(session3, client3, window=4096)
+    assert result3.reason == "failed"
+    assert result3.compacted is False
+    assert session3.compaction is None
+    assert len(client3.calls) == 2
+    assert "empty after retry" in caplog.text
+
+    caplog.clear()
+    session4 = DummySession(_history_3x1000())
+    client4 = DummyClient(
+        reply={
+            "content": "",
+            "tool_calls": [{"id": "c1", "function": {"name": "x", "arguments": "{}"}}],
+            "finish_reason": "tool_calls",
+        }
+    )
+    result4 = C.compact_session(session4, client4, window=4096)
+    assert result4.reason == "failed"
+    assert result4.compacted is False
+    assert session4.compaction is None
+    assert len(client4.calls) == 2
+    assert "empty after retry" in caplog.text
+    assert "tool_calls=True" in caplog.text
 
 
 def test_summary_truncation_while_loop_and_cap_summary():
@@ -1207,7 +1254,7 @@ def test_summary_truncation_while_loop_and_cap_summary():
     assert C.estimate_tokens(C.summary_pair(session.compaction.summary)) <= C._summary_budget(4096)
 
 
-def test_compact_aborts_when_message_list_is_replaced():
+def test_compact_aborts_when_message_list_is_replaced(caplog):
     """Clear swaps the list while the summarizer is in flight."""
     session = DummySession(_history_3x1000())
     client = DummyClient(content="valid summary")
@@ -1217,13 +1264,15 @@ def test_compact_aborts_when_message_list_is_replaced():
         return {"content": "valid summary"}
 
     client.request_with_tools = _swap
+    caplog.set_level(logging.INFO, logger="plugin.chatbot.compaction")
     result = C.compact_session(session, client, window=4096)
     assert result.reason == "aborted"
     assert result.compacted is False
     assert session.compaction is None
+    assert "session messages replaced" in caplog.text
 
 
-def test_stop_checker_after_http_returns_aborts():
+def test_stop_checker_after_http_returns_aborts(caplog):
     session = DummySession(_history_3x1000())
     client = DummyClient(content="valid summary")
     calls = {"n": 0}
@@ -1233,11 +1282,13 @@ def test_stop_checker_after_http_returns_aborts():
         # False on first call (preflight check), True on second call (after client.request_with_tools)
         return calls["n"] > 1
 
+    caplog.set_level(logging.INFO, logger="plugin.chatbot.compaction")
     result = C.compact_session(session, client, window=4096, cancel=_CancelWhen(_checker))
     assert result.reason == "aborted"
     assert result.compacted is False
     assert session.compaction is None
     assert len(client.calls) == 1
+    assert "stop requested after summarizer reply" in caplog.text
 
 
 def test_flatten_content_and_tool_name_fallbacks():
@@ -1518,15 +1569,14 @@ def test_summarizer_second_chunk_failure_does_not_publish():
     assert len(client.calls) == 2
 
 
-def test_summarizer_stop_between_chunks_aborts():
-    calls_count = 0
+def test_summarizer_stop_between_chunks_aborts(caplog):
+    checks = 0
 
-    class CountingClient(DummyClient):
-        def request_with_tools(self, messages, **kwargs):
-            nonlocal calls_count
-            res = super().request_with_tools(messages, **kwargs)
-            calls_count += 1
-            return res
+    def _checker():
+        nonlocal checks
+        checks += 1
+        # Check 1: before chunk 1; check 2: after chunk 1 reply; check 3: before chunk 2.
+        return checks >= 3
 
     msgs = [
         _system_doc(400),
@@ -1537,13 +1587,16 @@ def test_summarizer_stop_between_chunks_aborts():
         _msg("user", 200, text="tail_user_turn: " + _ascii(190)),
     ]
     session = DummySession(msgs)
-    client = CountingClient(content="test-summary")
+    client = DummyClient(content="test-summary")
+    caplog.set_level(logging.INFO, logger="plugin.chatbot.compaction")
     result = C.compact_session(
-        session, client, window=4096, force=True, cancel=_CancelWhen(lambda: calls_count >= 1)
+        session, client, window=4096, force=True, cancel=_CancelWhen(_checker)
     )
 
     assert result.reason == "aborted"
     assert session.compaction is None
+    assert len(client.calls) == 1
+    assert "aborted before chunk" in caplog.text
 
 
 def test_compact_session_summarizer_user_body_includes_focus():
@@ -1699,8 +1752,6 @@ def test_find_cut_index_skips_non_llm_rows(marker: str):
 
 
 def test_newest_assistant_tool_span_skips_trailing_slash_local():
-    from plugin.chatbot.chat_session import SLASH_LOCAL
-
     slash_row = {"role": "assistant", "content": "Slash commands: /help", SLASH_LOCAL: True}
     base = [
         _system_doc(10),
@@ -1710,3 +1761,89 @@ def test_newest_assistant_tool_span_skips_trailing_slash_local():
     ]
     assert C.newest_assistant_tool_span(base + [slash_row], 1) == (2, 4)
     assert C.newest_assistant_tool_span(base + [slash_row, _msg("user", 10), slash_row], 1) == (2, 4)
+
+
+@pytest.mark.parametrize("marker", [SLASH_LOCAL, OPEN_TRANSCRIPT])
+def test_leading_non_llm_rows_small_history_is_nothing_to_compact(marker: str):
+    row1 = {"role": "assistant", "content": "local/open 1", marker: True}
+    row2 = {"role": "assistant", "content": "local/open 2", marker: True}
+    messages = [_system_doc(100), row1, row2, _msg("user", 100), _msg("assistant", 100)]
+    assert C.find_cut_index(messages, 10_000, 1) is None
+
+    session = DummySession(messages)
+    client = DummyClient()
+    result = C.compact_session(session, client, window=131072, force=True)
+    assert result.reason == "nothing_to_compact"
+    assert result.compacted is False
+    assert client.calls == []
+    assert session.compaction is None
+
+
+def test_leading_slash_rows_large_history_still_compacts():
+    slash = {"role": "assistant", "content": "Slash commands: /help", SLASH_LOCAL: True}
+    turns = [
+        msg
+        for _idx in range(6)
+        for msg in (_msg("user", 3000), _msg("assistant", 3000))
+    ]
+    session = DummySession([_system_doc(100), slash, *turns])
+    client = DummyClient()
+    result = C.compact_session(session, client, window=131072, force=True)
+    assert result.compacted is True
+    assert len(client.calls) == 1
+
+
+def test_summarize_bounded_logs_empty_slice(caplog):
+    caplog.set_level(logging.WARNING, logger="plugin.chatbot.compaction")
+    slash_slice = [{"role": "assistant", "content": "Slash commands: /help", SLASH_LOCAL: True}]
+    client = DummyClient()
+    summary, reason = C._summarize_bounded(
+        client,
+        slash_slice,
+        window=4096,
+        max_out=512,
+        previous_summary="",
+        cancel=None,
+        stale=lambda: False,
+    )
+    assert (summary, reason) == (None, "failed")
+    assert client.calls == []
+    assert "no summarizable rows" in caplog.text
+
+
+def test_summarize_bounded_logs_unfittable_turn(caplog):
+    caplog.set_level(logging.WARNING, logger="plugin.chatbot.compaction")
+    client = DummyClient()
+    summary, reason = C._summarize_bounded(
+        client,
+        [_msg("user", 100)],
+        window=512,
+        max_out=512,
+        previous_summary="",
+        cancel=None,
+        stale=lambda: False,
+    )
+    assert (summary, reason) == (None, "failed")
+    assert client.calls == []
+    assert "cannot fit the summarizer window" in caplog.text
+
+
+def test_summarize_bounded_logs_none_reply(caplog):
+    class NoneReplyClient(DummyClient):
+        def request_with_tools(self, messages, **kwargs):
+            self.calls.append({"messages": messages, **kwargs})
+            return None
+
+    caplog.set_level(logging.WARNING, logger="plugin.chatbot.compaction")
+    client = NoneReplyClient()
+    summary, reason = C._summarize_bounded(
+        client,
+        [_msg("user", 100)],
+        window=4096,
+        max_out=512,
+        previous_summary="",
+        cancel=None,
+        stale=lambda: False,
+    )
+    assert (summary, reason) == (None, "failed")
+    assert "returned no reply" in caplog.text
