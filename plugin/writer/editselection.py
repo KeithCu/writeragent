@@ -255,11 +255,19 @@ def do_edit_selection(
     preserve_paragraph_breaks = bool(
         allow_whole_document and preset_instruction is not None and "\n" in original_text
     )
+    keep_blank_paragraphs = preserve_paragraph_breaks and "\n\n" in original_text
     if preserve_paragraph_breaks:
-        user_input = (
-            user_input
-            + " Preserve paragraph breaks; separate paragraphs with a single newline character."
-        )
+        if keep_blank_paragraphs:
+            user_input = (
+                user_input
+                + " Preserve paragraph breaks and empty paragraphs: separate paragraphs with a single"
+                + " newline character, and keep each empty paragraph as a blank line (two newline characters)."
+            )
+        else:
+            user_input = (
+                user_input
+                + " Preserve paragraph breaks; separate paragraphs with a single newline character."
+            )
 
     if preset_instruction is not None:
         client = create_validated_client(ctx, title)
@@ -278,6 +286,7 @@ def do_edit_selection(
         original_text,
         track_reviewable=review_recording_enabled(),
         preserve_paragraph_breaks=preserve_paragraph_breaks,
+        keep_blank_paragraphs=keep_blank_paragraphs,
     )
     assert client is not None
     _stream_into_session(

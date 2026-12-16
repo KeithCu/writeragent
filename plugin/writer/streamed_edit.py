@@ -317,9 +317,11 @@ class WriterStreamedRewriteSession(_WriterStreamedSessionBase):
         track_reviewable: bool = False,
         *,
         preserve_paragraph_breaks: bool = False,
+        keep_blank_paragraphs: bool = False,
     ) -> None:
         self.generated_text = ""
         self.preserve_paragraph_breaks = preserve_paragraph_breaks
+        self.keep_blank_paragraphs = keep_blank_paragraphs
         super().__init__(doc, text_range, original_text, track_reviewable=track_reviewable)
 
     def _open_preview(self) -> Any:
@@ -362,7 +364,7 @@ class WriterStreamedRewriteSession(_WriterStreamedSessionBase):
                     _replace_range_with_paragraph_text(
                         self._preview,
                         final_text,
-                        collapse_blank_paragraph_lines=True,
+                        collapse_blank_paragraph_lines=not self.keep_blank_paragraphs,
                     )
                 else:
                     self._preview.setString(final_text)
