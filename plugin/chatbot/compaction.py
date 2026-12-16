@@ -344,8 +344,9 @@ def find_cut_index(messages: list[dict[str, Any]], keep_tokens: int, start_index
     message-count floor, WA is a pure token ceiling.
     https://github.com/NousResearch/hermes-agent/blob/v2026.9.7/agent/context_compressor.py#L2589-L2608
     start_index is 1 (skip base system prompt) or the previous
-    first_kept_index. None if nothing to compact or if even the last
-    user turn cannot fit in keep_tokens.
+    first_kept_index. None if nothing before the cut reaches the LLM
+    (e.g. only leading sidebar-only rows or an empty slice) or if even
+    the last turn cannot fit in keep_tokens.
     """
     n = len(messages)
     if keep_tokens <= 0 or n <= start_index:
@@ -364,8 +365,9 @@ def find_cut_index(messages: list[dict[str, Any]], keep_tokens: int, start_index
     # tail, so it cannot exceed keep. If earliest is a tool message, the
     # assistant+tools block goes to the summarized side together.
     cut_index = next((i for i in range(earliest, n) if _is_legal_cut_row(messages[i])), None)
-    if cut_index is None or cut_index <= start_index:
-        return None  # entire unsummarized range already fits — nothing to compact
+    # Nothing before the cut reaches the LLM, so a summary could not shrink the view.
+    if cut_index is None or not any(_reaches_llm(m) for m in messages[start_index:cut_index]):
+        return None
     return cut_index
 
 
@@ -376,11 +378,7 @@ def _is_legal_cut_row(msg: dict[str, Any]) -> bool:
     on one would make messages_for_llm omit the ack and leave two user turns
     adjacent (or orphan tool rows when an open row sits mid-turn).
     """
-    return (
-        msg.get("role") in ("user", "assistant")
-        and not _is_slash_local_message(msg)
-        and not msg.get(OPEN_TRANSCRIPT)
-    )
+    return msg.get("role") in ("user", "assistant") and _reaches_llm(msg)
 
 
 def _is_real_user(msg: dict[str, Any]) -> bool:
@@ -532,6 +530,11 @@ def _is_slash_local_message(msg: dict[str, Any]) -> bool:
     return bool(msg.get(SLASH_LOCAL))
 
 
+def _reaches_llm(msg: dict[str, Any]) -> bool:
+    """Rows ``sanitize_tool_pairs`` forwards to the provider."""
+    return not msg.get(SLASH_LOCAL) and not msg.get(OPEN_TRANSCRIPT)
+
+
 def _summary_lines(messages: list[dict[str, Any]]) -> list[str]:
     """ROLE: text lines. Stub role=tool bodies > PRUNE_MIN_CHARS. Session unchanged.
 
@@ -613,11 +616,7 @@ def sanitize_tool_pairs(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     n = len(messages)
     while i < n:
         msg = messages[i]
-        if msg.get(OPEN_TRANSCRIPT):
-            i += 1
-            continue
-
-        if _is_slash_local_message(msg):
+        if not _reaches_llm(msg):
             i += 1
             continue
         if msg.get("role") == "assistant" and msg.get("tool_calls"):
@@ -864,6 +863,7 @@ def _summarize_bounded(
 ) -> tuple[str | None, str]:
     lines = _summary_lines(slice_messages)
     if not lines:
+        log.warning("Compaction failed: no summarizable rows in slice (n_rows=%d)", len(slice_messages))
         return None, "failed"
 
     running = previous_summary
@@ -885,7 +885,14 @@ def _summarize_bounded(
         )
 
     while idx < len(lines):
-        if is_cancelled(cancel) or stale():
+        cancelled = is_cancelled(cancel)
+        if cancelled or stale():
+            log.info(
+                "Compaction aborted before chunk at line %d/%d: %s",
+                idx,
+                len(lines),
+                "stop requested" if cancelled else "session messages replaced",
+            )
             return None, "aborted"
 
         next_chunk = _next_summary_chunk(
@@ -897,6 +904,14 @@ def _summarize_bounded(
             focus=focus,
         )
         if next_chunk is None:
+            log.warning(
+                "Compaction failed: turn %d of %d cannot fit the summarizer window (window=%s max_out=%s line_chars=%d)",
+                idx + 1,
+                len(lines),
+                window,
+                max_out,
+                len(lines[idx]),
+            )
             return None, "failed"
 
         chunk_text, next_idx = next_chunk
@@ -914,11 +929,17 @@ def _summarize_bounded(
             except Exception as exc:
                 if auth_line_for_error(exc) is not None:
                     raise
-                log.exception("Compaction failed")
+                log.exception(
+                    "Compaction failed: summarizer request raised (window=%s max_out=%s)",
+                    window,
+                    max_tokens_out,
+                )
                 return None, "failed"
             if is_cancelled(cancel):
+                log.info("Compaction aborted: stop requested after summarizer reply")
                 return None, "aborted"
             if result is None:
+                log.warning("Compaction failed: summarizer returned no reply (max_out=%s)", max_tokens_out)
                 return None, "failed"
             content = result.get("content") or ""
             finish_reason = result.get("finish_reason")
@@ -926,9 +947,10 @@ def _summarize_bounded(
                 break
             if attempt_idx + 1 >= len(attempt_outs):
                 log.warning(
-                    "Compaction summarizer still empty after retry (finish_reason=%s, max_out=%s)",
+                    "Compaction failed: summarizer still empty after retry (finish_reason=%s, max_out=%s, tool_calls=%s)",
                     finish_reason,
                     max_tokens_out,
+                    bool(result.get("tool_calls")),
                 )
                 return None, "failed"
             log.warning(
@@ -989,11 +1011,19 @@ def compact_session(
     system_tokens = estimate_message_tokens(messages[0])
     keep = keep_recent_tokens(window, system_tokens, tool_tokens, force=force, snapshot_tokens=tail_tokens)
     if keep is None:
+        log.debug("Compaction skipped: system+snapshot+tools fill window=%s (before=%s)", window, before)
         return CompactResult(False, "nothing_to_compact", before, before)
 
     prev_kept = state.first_kept_index if state is not None else 1
     new_cut, stubbed_ids = _choose_cut(messages, keep, prev_kept)
     if new_cut is None:
+        log.debug(
+            "Compaction skipped: no cut (window=%s keep=%s prev_kept=%s n_messages=%d)",
+            window,
+            keep,
+            prev_kept,
+            len(messages),
+        )
         return CompactResult(False, "nothing_to_compact", before, before)
 
     # NEVER messages[0]; originals (stubs are view-only / serialize-only).
@@ -1025,6 +1055,7 @@ def compact_session(
     # summarizer. Skip the assign when the list has changed, or the summary
     # of the deleted chat lands on the new one.
     if session.messages is not messages:
+        log.info("Compaction aborted: session messages replaced while summarizing")
         return CompactResult(False, "aborted", before, before)
 
     session.compaction = CompactionState(
@@ -1037,6 +1068,15 @@ def compact_session(
     reserve = gen_reserve(window)
     if after > window - reserve:
         session.compaction = state  # revert; do not ship a too-large view
+        log.warning(
+            "Compaction failed: compacted view over budget window=%s reserve=%s tokens_before=%s tokens_after=%s cut=%s prev_kept=%s",
+            window,
+            reserve,
+            before,
+            after,
+            new_cut,
+            prev_kept,
+        )
         return CompactResult(False, "failed", before, after)
     log.info(
         "Compaction ok window=%s tokens_before=%s tokens_after=%s cut=%s prev_kept=%s",
