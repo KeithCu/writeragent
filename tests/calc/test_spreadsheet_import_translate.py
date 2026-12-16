@@ -1256,3 +1256,192 @@ def test_translate_numbers_agg_rejects_string_literal():
     assert translate_formula("=AVERAGE(1;2)", "A1").ok
     for fn in ("AVERAGE", "MEDIAN", "STDEV", "STDEVP", "VAR", "VARP"):
         assert translate_formula(f"={fn}(A1:A3)", "B1").ok
+
+
+@pytest.mark.parametrize(
+    ("formula", "expected_code", "expected_ranges", "expected_has_function"),
+    [
+        pytest.param(
+            "=AVERAGE(A1:.A10)",
+            "np.mean(calc.numbers(calc.trimrange(data, 2, 2)))",
+            ["A1:A10"],
+            True,
+            id="trailing",
+        ),
+        pytest.param(
+            "=AVERAGE(a1.:A10)",
+            "np.mean(calc.numbers(calc.trimrange(data, 1, 1)))",
+            ["A1:A10"],
+            True,
+            id="leading_lowercase",
+        ),
+        pytest.param(
+            "=AVERAGE(a1.:.A10)",
+            "np.mean(calc.numbers(calc.trimrange(data, 3, 3)))",
+            ["A1:A10"],
+            True,
+            id="both_lowercase",
+        ),
+        pytest.param(
+            "=AVERAGE(a:.a)",
+            "np.mean(calc.numbers(calc.trimrange(data, 2, 2)))",
+            ["A:A"],
+            True,
+            id="whole_col",
+        ),
+        pytest.param(
+            "=AVERAGE(1.:.3)",
+            "np.mean(calc.numbers(calc.trimrange(data, 3, 3)))",
+            ["1:3"],
+            True,
+            id="whole_row",
+        ),
+        pytest.param(
+            "=COUNT(b1.:.B20)",
+            "np.sum(np.isfinite(np.asarray(calc.trimrange(data, 3, 3), dtype=float).ravel()))",
+            ["B1:B20"],
+            True,
+            id="count_both",
+        ),
+        pytest.param(
+            "=ROUND(A1:.A10;1)",
+            "(np.sign(calc.trimrange(data, 2, 2)) * np.floor(np.abs(calc.trimrange(data, 2, 2)) * 10.0**np.asarray(1, dtype=np.int64) + 0.5) / 10.0**np.asarray(1, dtype=np.int64))",
+            ["A1:A10"],
+            True,
+            id="round",
+        ),
+        pytest.param(
+            "=A1:.A10",
+            "calc.trimrange(data, 2, 2)",
+            ["A1:A10"],
+            False,
+            id="bare_ref",
+        ),
+        pytest.param(
+            "=VSTACK(A1:.A5;B1:B5)",
+            "calc.vstack(calc.trimrange(data[0], 2, 2), data[1])",
+            ["A1:A5", "B1:B5"],
+            True,
+            id="vstack_order",
+        ),
+        pytest.param(
+            "=IF(A1:.A10>1;1;0)",
+            "(1 if (calc.trimrange(data, 2, 2) > 1) else 0)",
+            ["A1:A10"],
+            True,
+            id="if_cond",
+        ),
+        pytest.param(
+            "=_xlfn.trimrange(A1:.A10)",
+            "calc.trimrange(calc.trimrange(data, 2, 2))",
+            ["A1:A10"],
+            True,
+            id="nested_trimrange",
+        ),
+        pytest.param(
+            "=AVERAGE($Sheet1.A1:.A10)",
+            "np.mean(calc.numbers(calc.trimrange(data, 2, 2)))",
+            ["Sheet1.A1:A10"],
+            True,
+            id="dollar_sheet",
+        ),
+        pytest.param(
+            "=AVERAGE('My Sheet'.A1.:.A10)",
+            "np.mean(calc.numbers(calc.trimrange(data, 3, 3)))",
+            ["'My Sheet'.A1:A10"],
+            True,
+            id="quoted_sheet",
+        ),
+        pytest.param(
+            "=AVERAGE($A$1:.$A$10)",
+            "np.mean(calc.numbers(calc.trimrange(data, 2, 2)))",
+            ["A1:A10"],
+            True,
+            id="dollar_cell",
+        ),
+        pytest.param(
+            "=ROWS(A1:.A10)",
+            "np.float64(np.asarray(calc.trimrange(data, 2, 2)).shape[0])",
+            ["A1:A10"],
+            True,
+            id="rows_dynamic",
+        ),
+        pytest.param(
+            "=COLUMNS(A1.:C10)",
+            "np.float64(np.asarray(calc.trimrange(data, 1, 1)).shape[1])",
+            ["A1:C10"],
+            True,
+            id="columns_dynamic",
+        ),
+        pytest.param(
+            "=AVERAGE(A1:.A10)+AVERAGE(A1:A10)",
+            "(np.mean(calc.numbers(calc.trimrange(data, 2, 2))) + np.mean(calc.numbers(data)))",
+            ["A1:A10"],
+            True,
+            id="dedupe_with_plain",
+        ),
+    ],
+)
+def test_translate_trim_references(formula, expected_code, expected_ranges, expected_has_function):
+    res = translate_formula(formula, "B1")
+    assert res.ok, f"{formula} failed: {res.reason}"
+    assert res.code == expected_code
+    assert res.data_ranges == expected_ranges
+    assert res.has_function is expected_has_function
+
+
+def test_translate_trim_reference_exec():
+    res_vstack = translate_formula("=VSTACK(A1:.A5;B1:B2)", "C1")
+    assert res_vstack.ok
+    assert exec_result(res_vstack, [[[1], [2], [3], [None], [None]], [[7], [8]]]) == [[1], [2], [3], [7], [8]]
+
+    res_avg = translate_formula("=AVERAGE(A1.:A5)", "B1")
+    assert res_avg.ok
+    assert exec_result(res_avg, [None, None, 3, 4, 5]) == 4.0
+
+    res_count = translate_formula("=COUNT(A1.:.A5)", "B1")
+    assert res_count.ok
+    assert exec_result(res_count, [None, 2, None, 4, None]) == 2
+
+    res_trim = translate_formula("=TRIMRANGE(A1:.A5)", "B1")
+    assert res_trim.ok
+    assert exec_result(res_trim, [[None], [2], [3], [None], [None]]) == [[2], [3]]
+
+    res_rows = translate_formula("=ROWS(A1:.A5)", "B1")
+    assert res_rows.ok
+    assert exec_result(res_rows, [[1], [2], [3], [None], [None]]) == 3.0
+
+
+@pytest.mark.parametrize(
+    "formula",
+    [
+        "=AVERAGE(A1:..A10)",
+        "=AVERAGE(.A1:.A10)",
+        "=AVERAGE(A1.:.A10.)",
+        "=AVERAGE(A1:.Sheet2.A10)",
+        "=AVERAGE(Sheet1.A1:.Sheet1.A10)",
+        "=ROW(A1:.A10)",
+        "=COLUMN(A1:.A10)",
+    ],
+)
+def test_translate_trim_reference_odd_forms_stay_native(formula):
+    res = translate_formula(formula, "B1")
+    assert not res.ok
+    assert res.reason == "UNSUPPORTED_FUNCTION"
+
+
+def test_translate_trim_reference_whole_axis_clips():
+    from plugin.calc.spreadsheet_import.emit import emit_py_formula
+
+    bounds = {"SHEET1": (2, 9)}
+    res_col = translate_formula("=AVERAGE(a:.a)", "B1")
+    assert res_col.ok
+    assert emit_py_formula(res_col.code, res_col.data_ranges, sheet_bounds=bounds, current_sheet="Sheet1") == (
+        '=PY("np.mean(calc.numbers(calc.trimrange(data, 2, 2)))";A1:A10)'
+    )
+
+    res_row = translate_formula("=AVERAGE(1.:.3)", "B1")
+    assert res_row.ok
+    assert emit_py_formula(res_row.code, res_row.data_ranges, sheet_bounds=bounds, current_sheet="Sheet1") == (
+        '=PY("np.mean(calc.numbers(calc.trimrange(data, 3, 3)))";A1:C3)'
+    )

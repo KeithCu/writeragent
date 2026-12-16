@@ -5,6 +5,7 @@
 """Translate Calc formulas to ``=PY()`` Python source via vendored AST."""
 
 from __future__ import annotations
+import re
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -13,7 +14,14 @@ if TYPE_CHECKING:
 from plugin.contrib.calc_formula_parser import FunctionNode, OperandNode, OperatorNode, RangeNode, parse_formula
 from plugin.calc.spreadsheet_import.models import ReportCode, TranslationResult
 from plugin.calc.spreadsheet_import.preprocess import normalize_lo_formula_for_parse
-from plugin.calc.address_utils import canonical, canonical_key, parse_address, parse_range_string, split_sheet_prefix
+from plugin.calc.address_utils import (
+    axis_range_bounds,
+    canonical,
+    canonical_key,
+    parse_address,
+    parse_range_string,
+    split_sheet_prefix,
+)
 
 
 class TranslationError(ValueError):
@@ -32,28 +40,29 @@ class TranslationError(ValueError):
 class _CodegenState:
     def __init__(self, cell_addr: str) -> None:
         self.cell_addr: str = cell_addr
-        # Map canonical_key -> index in data array.
+        # Map canonical_key(plain range) -> index in data array.
         # LibreOffice sheet names are case-insensitive: dedupe data_ranges with
-        # canonical_key() while keeping the first-seen canonical() address for emission.
+        # canonical_key() after _split_trim_ref while keeping the first-seen
+        # canonical() address for emission.
         self._ranges: dict[str, int] = {}
         self._range_names: list[str] = []
 
-    def add_range(self, addr: str) -> int:
-        key = canonical_key(addr)
+    def add_range(self, addr: str) -> tuple[int, int]:
+        plain, mode = _split_trim_ref(addr)
+        key = canonical_key(plain)
         if key not in self._ranges:
             self._ranges[key] = len(self._ranges)
-            self._range_names.append(canonical(addr))
-        return self._ranges[key]
+            self._range_names.append(canonical(plain))
+        return self._ranges[key], mode
 
     @property
     def data_ranges(self) -> list[str]:
         return list(self._range_names)
 
     def ref_expr(self, addr: str) -> str:
-        idx = self.add_range(addr)
-        if len(self._ranges) == 1:
-            return "data"
-        return f"data[{idx}]"
+        idx, mode = self.add_range(addr)
+        expr = "data" if len(self._ranges) == 1 else f"data[{idx}]"
+        return f"calc.trimrange({expr}, {mode}, {mode})" if mode else expr
 
 
 def _emit_operand(node: OperandNode) -> str:
@@ -121,8 +130,43 @@ def _emit_operator(node: OperatorNode, state: _CodegenState) -> str:
     return f"({left} {op} {right})"
 
 
+_TRIM_COLON_RE = re.compile(r"(\.?):(\.?)")
+
+
+def _split_trim_ref(addr: str) -> tuple[str, int]:
+    """Split an Excel trim reference into its plain range and calc.trimrange mode.
+
+    Excel writes ``A1:.E10`` for TRIMRANGE(A1:E10, 2, 2) (trailing blanks), ``A1.:E10``
+    for (…, 1, 1) (leading) and ``A1.:.E10`` for (…, 3, 3), also on whole columns and
+    rows (``A:.A``). Calc stores the unparseable text as an ocBad token
+    (sc/source/core/tool/compiler.cxx, ScCompiler::NextNewToken), so getFormulaArray
+    hands it to the importer unchanged apart from case. The first colon is always the
+    range separator because ':' is not a valid sheet-name character
+    (sc/source/core/data/document.cxx, ScDocument::ValidTabName), and Calc syntax never
+    puts a sheet separator beside it. A plain reference returns ``(addr, 0)``. A trimmed
+    reference whose remaining text is not a cell range or whole-axis range is refused so
+    the cell stays native; this runs before canonical() would read the dot as a sheet prefix.
+    """
+    match = _TRIM_COLON_RE.search(addr)
+    if match is None or not (match[1] or match[2]):
+        return addr, 0
+    plain = f"{addr[:match.start()]}:{addr[match.end():]}"
+    _sheet, local = split_sheet_prefix(plain)
+    local = local.replace("$", "")
+    try:
+        valid = ":" in local and (axis_range_bounds(local) is not None or parse_range_string(local) is not None)
+    except ValueError:
+        valid = False
+    if not valid:
+        raise TranslationError("UNSUPPORTED_FUNCTION", f"unsupported trim reference {addr}")
+    return plain, (1 if match[1] else 0) | (2 if match[2] else 0)
+
+
 def _range_bounds(addr: str) -> tuple[tuple[int, int], tuple[int, int]]:
-    _sheet, bare = split_sheet_prefix(addr)
+    plain, mode = _split_trim_ref(addr)
+    if mode:
+        raise TranslationError("UNSUPPORTED_FUNCTION", f"trim reference {addr} has no literal bounds")
+    _sheet, bare = split_sheet_prefix(plain)
     return parse_range_string(bare.replace("$", ""))
 
 
@@ -134,7 +178,7 @@ def _emit_dim_count(axis: int, node: FunctionNode, state: _CodegenState) -> str:
         try:
             (sc, sr), (ec, er) = _range_bounds(arg.address)
             return f"np.float64({abs(er - sr) + 1})" if axis == 0 else f"np.float64({abs(ec - sc) + 1})"
-        except ValueError:
+        except (ValueError, TranslationError):
             pass
     expr = _emit_expr(arg, state)
     return f"np.float64(np.asarray({expr}).shape[{axis}])"
