@@ -51,6 +51,23 @@ def test_replace_range_collapses_doubled_newlines_between_paragraphs():
     assert text_obj.insertControlCharacter.call_count == 2
 
 
+def test_replace_range_keeps_blank_paragraph_lines():
+    from plugin.writer.streamed_edit import _replace_range_with_paragraph_text
+
+    text_obj = MagicMock()
+    text_range = MagicMock()
+    text_range.getText.return_value = text_obj
+    cursor = MagicMock()
+    text_obj.createTextCursorByRange.return_value = cursor
+
+    _replace_range_with_paragraph_text(text_range, "Alpha\n\nBeta\n\nGamma", collapse_blank_paragraph_lines=False)
+
+    assert text_obj.insertControlCharacter.call_count == 4
+    assert [call.args[0] for call in cursor.setString.call_args_list] == [
+        "", "Alpha", "", "Beta", "", "Gamma",
+    ]
+
+
 def test_streamed_retarget_failure_returns_warning_without_fallback_set_string():
     doc = MagicMock()
     text_range = MagicMock()
