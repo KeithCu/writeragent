@@ -30,6 +30,7 @@ def test_convert_spreadsheet_to_python_basic(ctx, doc):
     sheet.getCellByPosition(1, 2).setFormula("=EDATE(43831;2)")  # B3 (GRAM_API arrives as ...ANALYSIS.GETEDATE)
     sheet.getCellByPosition(1, 3).setFormula('=BIN2DEC("1010")')  # B4
     sheet.getCellByPosition(1, 4).setFormula("=DEC2BIN(10;8)")  # B5
+    sheet.getCellByPosition(1, 5).setFormula("=ROWS(A1:.A4)")  # B6 (A3:A4 blank)
 
     res = _run_conversion(
         doc,
@@ -40,7 +41,7 @@ def test_convert_spreadsheet_to_python_basic(ctx, doc):
         verify=False,
     )
     report = res.get("report", {})
-    assert len(report.get("converted", [])) >= 5, f"Expected conversion, got report: {report}"
+    assert len(report.get("converted", [])) >= 6, f"Expected conversion, got report: {report}"
 
     # Verify sheet PythonImport was created
     sheets = doc.getSheets()
@@ -54,11 +55,18 @@ def test_convert_spreadsheet_to_python_basic(ctx, doc):
     assert is_py_formula_text(target_sheet.getCellByPosition(1, 2).getFormula())
     assert is_py_formula_text(target_sheet.getCellByPosition(1, 3).getFormula())
     assert is_py_formula_text(target_sheet.getCellByPosition(1, 4).getFormula())
+    b6_formula = target_sheet.getCellByPosition(1, 5).getFormula()
+    assert is_py_formula_text(b6_formula)
+    assert "calc.trimrange(data, 2, 2)" in b6_formula
+    assert "A1:A4" in b6_formula
     if target_sheet.getCellByPosition(1, 2).getValue() != 43891.0:
         skip_if_py_worker_unavailable(doc, sheet)
         assert target_sheet.getCellByPosition(1, 2).getValue() == 43891.0
     assert target_sheet.getCellByPosition(1, 3).getValue() == 10.0
     assert target_sheet.getCellByPosition(1, 4).getString() == "00001010"
+    if target_sheet.getCellByPosition(1, 5).getValue() != 2.0:
+        skip_if_py_worker_unavailable(doc, sheet)
+        assert target_sheet.getCellByPosition(1, 5).getValue() == 2.0
 
 
 @native_test

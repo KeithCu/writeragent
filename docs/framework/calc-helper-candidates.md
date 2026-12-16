@@ -11,7 +11,7 @@ Status and backlog notes (originally researched 2026-12-14; updated through step
 3. **Several inline emitters in `translate.py` gave wrong answers** (for example `QUOTIENT(-7;2)` and `RIGHT(text;0)`, section 5); step 1 (#4656) routed those through `calc.*` helpers.
 4. **About 25 more names are not worth doing** because they need the document, the network or cell metadata (`INDIRECT`, `CELL`, `WEBSERVICE`, …), or because Python already does the job better (`LAMBDA`, `LET`, `FORECAST.ETS.*` parity).
 
-5. **A December 2026 search found little new to add** (section 3.10). LibreOffice 26.2 and 26.8 added no worksheet functions. Excel's trim references (`A1:.E10`) are the one item worth doing now, because the importer accepts them today with a wrong range; Excel's new `HAS` / `HASANY` / `HASALL` are a **Later**, and `FLATTEN` and `IMPORTCSV` are a **Skip**.
+5. **A December 2026 search found little new to add** (section 3.10). LibreOffice 26.2 and 26.8 added no worksheet functions. Excel's trim references (`A1:.E10`) are now supported in the importer, which passes the plain range and wraps it in `calc.trimrange`; Excel's new `HAS` / `HASANY` / `HASALL` are a **Later**, and `FLATTEN` and `IMPORTCSV` are a **Skip**.
 
 The ranked shortlist is in [section 6](#6-ranked-shortlist).
 
@@ -195,7 +195,7 @@ A second pass over what LibreOffice and Excel shipped or previewed in 2025 and 2
 
 | Item | What it is | Effort | Verdict |
 |------|------------|:------:|---------|
-| Trim references `A1:.E10`, `A1.:E10`, `A1.:.E10`, `A:.A` | Excel's shorthand for `TRIMRANGE(range, 2, 2)`, `(…, 1, 1)` and `(…, 3, 3)` ([TRIMRANGE](https://support.microsoft.com/en-us/Excel/trimrange-function)). Not a helper. The importer's tokenizer has no case for `.:` / `:.`, and today `translate_formula("=AVERAGE(A1:.A10)", "B1")` reports success with the data range `'A1:'.A10` (a sheet named `A1:`), while `A1.:.A10` passes through as the range text `A1.:.A10`. The translator should either refuse these or, once `calc.trimrange` (#4659) lands, pass the plain range and emit `calc.trimrange(data, r, c)` | S–M (tokenizer and one emitter) | **Do**: the translator call above is the failing case that `plugin/scripting/AGENTS.md` asks for; confirm the converted cell in Calc with `uno-probe.sh` |
+| Trim references `A1:.E10`, `A1.:E10`, `A1.:.E10`, `A:.A` | Excel's shorthand for `TRIMRANGE(range, 2, 2)`, `(…, 1, 1)` and `(…, 3, 3)` ([TRIMRANGE](https://support.microsoft.com/en-us/Excel/trimrange-function)). Not a helper. The translator (`_split_trim_ref` in `translate.py`) strips the dots, records the plain range, and emits `np.asarray(calc.trimrange(data, r, c), dtype='object')` with `(2, 2)`, `(1, 1)`, or `(3, 3)`; whole-column and whole-row forms (`A:.A`, `1.:.3`) are clipped like any axis ref; other dot placements and `ROW`/`COLUMN` of a trim reference stay native | S (one helper in the translator) | **Done**: Calc shows `#NAME?` for these formulas, so the Verify option (on by default) has no oracle and restores the Calc formula as `VERIFY_MISMATCH`; untick Verify to keep the converted `=PY` cell (confirmed in Calc with `uno-probe.sh`) |
 | `has(array, value)`, `hasany(array, values)`, `hasall(array, values)` | Whole-item membership tests for Excel's new lists in a cell ([announcement, 24 September 2026](https://techcommunity.microsoft.com/blog/excelblog/excel-now-supports-multiple-values-in-a-single-cell/4549756), [syntax](https://www.xelplus.com/excel-lists-in-cells/)) | S (`in` and sets over a flattened range) | **Later**: Insiders preview only, and Python's `in` / `set` already do it in scripts. Worth adding once it ships and an imported file uses it |
 | `flatten(array, pad_value, levels)` | Spreads lists held in cells into the grid | — | **Skip**: Calc has no list or array inside a cell, so there is nothing to flatten; `tocol` (#4659) covers flattening a range |
 | `importcsv(path, …)`, `importtext(path, …)` | Read a CSV or text file, local path or URL, as a spilled array ([IMPORTCSV](https://support.microsoft.com/en-us/excel/importcsv-function)) | — | **Skip**: a script can already call `pandas.read_csv` on a local path (pandas file I/O is library-level and not gated by `scripting.python_allow_files`, per [the sandbox notes](../enabling_numpy_in_libreoffice.md)), and a URL is network access. A helper would add nothing |
@@ -251,9 +251,9 @@ Ordered by value per hour, with shared work grouped so each step is one pull req
 | 7 | Financial: `ppmt`, `rate`, `sln`, `syd`, `pduration`, `rri` | 6 | S | **Shipped** (#4662; `npf_result` covers the first two) |
 | 8 | Dotted names with new behaviour (`*_dist` with `cumulative`, left-tail `t` / `chisq` / `f`, `*_exc`, `rank_avg`, `mode_mult`, `confidence_t`, tests) | ~25 | S–M | Finishes the Excel 2010 set |
 | 9 | Lambda-style helpers and the date add-in functions | 13 | S | Cheap; lower demand |
-| 10 | Importer support for Excel trim references (`A1:.E10` and friends) through `calc.trimrange` | 0 new helpers | S–M | Newer `.xlsx` files use them, and today the translator accepts them with a wrong range (3.10) |
+| 10 | Importer support for Excel trim references (`A1:.E10` and friends) through `calc.trimrange` | 0 new helpers | S–M | **Shipped** |
 
-Steps 1–7 are **Shipped** (#4656–#4662), 329 helpers; steps 8–9 add about 38 more. The plain aggregates and their aliases stay out, as decided (3.1). Everything marked **Later** or **Skip** can wait for a user report.
+Steps 1–7 and 10 are **Shipped** (#4656–#4662), 329 helpers; steps 8–9 add about 38 more. The plain aggregates and their aliases stay out, as decided (3.1). Everything marked **Later** or **Skip** can wait for a user report.
 
 ## 7. Notes for whoever builds these
 
