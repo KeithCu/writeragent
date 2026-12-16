@@ -62,7 +62,10 @@ class _CodegenState:
     def ref_expr(self, addr: str) -> str:
         idx, mode = self.add_range(addr)
         expr = "data" if len(self._ranges) == 1 else f"data[{idx}]"
-        return f"calc.trimrange({expr}, {mode}, {mode})" if mode else expr
+        # calc.trimrange returns a plain list; np.asarray gives it the elementwise
+        # arithmetic and comparisons a CalcRange operand has (interior blanks
+        # still raise TypeError under *).
+        return f"np.asarray(calc.trimrange({expr}, {mode}, {mode}))" if mode else expr
 
 
 def _emit_operand(node: OperandNode) -> str:
