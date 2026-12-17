@@ -44,11 +44,56 @@ def test_replace_range_collapses_doubled_newlines_between_paragraphs():
     text_range = MagicMock()
     text_range.getText.return_value = text_obj
     cursor = MagicMock()
+    cursor.getText.return_value = text_obj
     text_obj.createTextCursorByRange.return_value = cursor
 
     _replace_range_with_paragraph_text(text_range, "Alpha\n\nBeta\n\nGamma", collapse_blank_paragraph_lines=True)
 
     assert text_obj.insertControlCharacter.call_count == 2
+
+
+@pytest.mark.parametrize(
+    ("keep_blank_paragraphs", "expected_breaks", "expected_parts"),
+    [
+        (True, 4, ["", "", "Alpha", "", "Beta", "", "Gamma"]),
+        (False, 2, ["", "", "Alpha", "Beta", "Gamma"]),
+    ],
+    ids=["keep_blanks", "collapse_blanks"],
+)
+def test_streamed_rewrite_keep_blank_paragraphs_controls_paragraph_breaks(
+    keep_blank_paragraphs: bool, expected_breaks: int, expected_parts: list[str],
+):
+    doc = MagicMock()
+    doc.getPropertyValue.return_value = False
+    text_obj = MagicMock()
+    text_range = MagicMock()
+    text_range.getText.return_value = text_obj
+    cursor = MagicMock()
+    cursor.getText.return_value = text_obj
+    text_obj.createTextCursorByRange.return_value = cursor
+    undo = MagicMock()
+
+    with (
+        patch("plugin.writer.streamed_edit.refuse_streamed_selection"),
+        patch("plugin.writer.streamed_edit.WriterCompoundUndo", return_value=undo),
+        patch("plugin.writer.streamed_edit.headings_if_touched", return_value=[]),
+        patch("plugin.writer.streamed_edit.retarget_renamed_links", return_value=(0, {})),
+    ):
+        session = WriterStreamedRewriteSession(
+            doc,
+            text_range,
+            "Alpha\n\nBeta\n\nGamma",
+            track_reviewable=False,
+            preserve_paragraph_breaks=True,
+            keep_blank_paragraphs=keep_blank_paragraphs,
+        )
+        session.append_chunk("Alpha\n\nBeta\n\nGamma")
+        cursor.setString.reset_mock()
+        text_obj.insertControlCharacter.reset_mock()
+        assert session.finish() is None
+
+    assert text_obj.insertControlCharacter.call_count == expected_breaks
+    assert [call.args[0] for call in cursor.setString.call_args_list] == expected_parts
 
 
 def test_streamed_retarget_failure_returns_warning_without_fallback_set_string():
