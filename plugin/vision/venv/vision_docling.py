@@ -153,6 +153,19 @@ _QUALITY_MAP: dict[str, tuple[str, str]] = {
     "accurate": ("medium", "accurate"),
 }
 
+_RAPIDOCR_BOX_THRESH_MIN = 0.3
+_RAPIDOCR_BOX_THRESH_MAX = 0.5
+
+
+def _rapidocr_box_thresh(text_score: float) -> float:
+    """RapidOCR detection box threshold coupled to the recognition threshold.
+
+    A text_score below RapidOCR's 0.5 default (rapidocr/config.yaml Det.box_thresh) lowers
+    box_thresh with it so faint, historical and sideways scans keep more real word boxes;
+    below 0.3 the extra boxes are mostly junk, and above 0.5 recall drops faster than junk.
+    """
+    return min(_RAPIDOCR_BOX_THRESH_MAX, max(_RAPIDOCR_BOX_THRESH_MIN, text_score))
+
 
 def _is_japanese_ocr_lang(lang: tuple[str, ...]) -> bool:
     """True when the primary OCR language is Japanese (RapidOCR has no PP-OCRv6 tiny Japanese model).
@@ -248,6 +261,10 @@ def _resolve_ocr_options(norm: DoclingPipelineParams) -> Any:
         kwargs["model_size"] = norm.rapidocr_model_size
         # Always on so sideways scans work without a toggle; Docling only re-reads regions with 3+ low-confidence lines.
         kwargs["detect_orientation"] = True
+        # Docling merges rapidocr_params over its own RapidOCR params right before constructing RapidOCR
+        # (docling/models/stages/ocr/rapid_ocr_model.py, RapidOcrModel.__init__), so this one key reaches
+        # Det.box_thresh; unclip_ratio stays at RapidOCR's 1.6 default.
+        kwargs["rapidocr_params"] = {"Det.box_thresh": _rapidocr_box_thresh(norm.text_score)}
     if norm.backend == "ocrmac":
         kwargs["recognition"] = norm.ocrmac_recognition
     if program:
