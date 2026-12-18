@@ -203,6 +203,11 @@ class ComputeSettings:
     ocr_timeout_sec: int = 60
     ocr_max_tasks: int = 100
     max_code_chars: int = 262144
+    max_mirror_cells: int = 20_000
+    max_mirror_bytes: int = 256 * 1024 * 1024  # stored code, data and results, per session
+    cell_wait_sec: float = 5.0
+    results_poll_sec: float = 25.0
+    mirror_idle_sec: float = 3600.0
     ocr_allow_paths: tuple[str, ...] = ()
     # First entry is the format of a matplotlib plot; see _IMAGE_FORMATS above
     # for which formats Collabora's add-in accepts.
@@ -217,6 +222,9 @@ class ComputeSettings:
             tuple(fmt.lower() for fmt in _as_str_tuple(self.image_formats, ",", "image_formats")),
         )
         object.__setattr__(self, "idle_worker_ttl_sec", float(self.idle_worker_ttl_sec))
+        object.__setattr__(self, "cell_wait_sec", float(self.cell_wait_sec))
+        object.__setattr__(self, "results_poll_sec", float(self.results_poll_sec))
+        object.__setattr__(self, "mirror_idle_sec", float(self.mirror_idle_sec))
         object.__setattr__(self, "log_level", normalize_log_level(self.log_level))
         self.validate()
 
@@ -255,6 +263,17 @@ class ComputeSettings:
             raise ConfigError("ocr_max_tasks must be >= 1")
         if self.max_code_chars < MIN_MAX_CODE_CHARS:
             raise ConfigError(f"max_code_chars must be >= {MIN_MAX_CODE_CHARS}")
+        if self.max_mirror_cells < 1:
+            raise ConfigError("max_mirror_cells must be >= 1")
+        if self.max_mirror_bytes < 1:
+            raise ConfigError("max_mirror_bytes must be >= 1")
+        for field_name, sec in (
+            ("cell_wait_sec", self.cell_wait_sec),
+            ("results_poll_sec", self.results_poll_sec),
+            ("mirror_idle_sec", self.mirror_idle_sec),
+        ):
+            if not math.isfinite(sec) or sec <= 0:
+                raise ConfigError(f"{field_name} must be a finite number > 0")
         if not math.isfinite(self.idle_worker_ttl_sec) or self.idle_worker_ttl_sec < 0:
             raise ConfigError("idle_worker_ttl_sec must be a finite number >= 0")
         if self.log_level not in VALID_LOG_LEVELS:
@@ -307,6 +326,9 @@ def _as_int(value: Any, *, field: str) -> int:
 
 
 def _as_float(value: Any, *, field: str) -> float:
+    # JSON true/false is a bool, and float(True) is 1.0.
+    if isinstance(value, bool):
+        raise ConfigError(f"{field} must be a number: {value!r}")
     try:
         number = float(value)
     except (TypeError, ValueError, OverflowError) as exc:
@@ -387,6 +409,11 @@ _SECTION_FIELDS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             ("worker_max_tasks", "worker_max_tasks"),
             ("idle_worker_ttl_sec", "idle_worker_ttl_sec"),
             ("max_code_chars", "max_code_chars"),
+            ("max_mirror_cells", "max_mirror_cells"),
+            ("max_mirror_bytes", "max_mirror_bytes"),
+            ("cell_wait_sec", "cell_wait_sec"),
+            ("results_poll_sec", "results_poll_sec"),
+            ("mirror_idle_sec", "mirror_idle_sec"),
         ),
     ),
     (
@@ -418,6 +445,11 @@ _ENV_FIELD_MAP: tuple[tuple[str, str], ...] = (
     ("PYTHON_COMPUTE_OCR_TIMEOUT_SEC", "ocr_timeout_sec"),
     ("PYTHON_COMPUTE_OCR_MAX_TASKS", "ocr_max_tasks"),
     ("PYTHON_COMPUTE_MAX_CODE_CHARS", "max_code_chars"),
+    ("PYTHON_COMPUTE_MAX_MIRROR_CELLS", "max_mirror_cells"),
+    ("PYTHON_COMPUTE_MAX_MIRROR_BYTES", "max_mirror_bytes"),
+    ("PYTHON_COMPUTE_CELL_WAIT_SEC", "cell_wait_sec"),
+    ("PYTHON_COMPUTE_RESULTS_POLL_SEC", "results_poll_sec"),
+    ("PYTHON_COMPUTE_MIRROR_IDLE_SEC", "mirror_idle_sec"),
     ("PYTHON_COMPUTE_OCR_ALLOW_PATHS", "ocr_allow_paths"),
     ("PYTHON_COMPUTE_IMAGE_FORMATS", "image_formats"),
     ("PYTHON_COMPUTE_LOG_LEVEL", "log_level"),

@@ -11,7 +11,12 @@
     "default_timeout_sec": 30,
     "max_timeout_sec": 600,
     "idle_worker_ttl_sec": 3600.0,
-    "max_code_chars": 262144
+    "max_code_chars": 262144,
+    "max_mirror_cells": 20000,
+    "max_mirror_bytes": 268435456,
+    "cell_wait_sec": 5.0,
+    "results_poll_sec": 25.0,
+    "mirror_idle_sec": 3600.0
   },
   "ocr": {
     "workers": 0,
