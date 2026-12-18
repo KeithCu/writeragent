@@ -190,6 +190,14 @@ def test_parse_data_compact_utf8_and_null() -> None:
         assert isinstance(op, SetCell)
         assert op.data_json == expected
 
+    # Lone surrogate in set-op data falls back to \uXXXX escapes instead of failing the sync.
+    surrogate_body = b'{"sync_id":1,"ops":[{"op":"set","cell":[0,0,0],"code":"data","data":"\\ud800"}]}'
+    surrogate_req = parse_cells_sync(surrogate_body, "application/json")
+    surrogate_op = surrogate_req.ops[0]
+    assert isinstance(surrogate_op, SetCell)
+    assert surrogate_op.data_json == rb'"\ud800"'
+    assert json.loads(surrogate_op.data_json) == "\ud800"
+
     # timeout_ms is stored verbatim without clamping in the parser.
     huge_timeout = parse_cells_sync(_jbytes({"sync_id": 1, "ops": [{"op": "set", "cell": [0, 0, 0], "code": "1", "timeout_ms": 9_999_999}]}), None)
     op = huge_timeout.ops[0]
@@ -481,6 +489,8 @@ def test_bad_req_id_rejected(bad_id: Any) -> None:
 @pytest.mark.parametrize(
     "bad_pos",
     [
+        "A1",
+        None,
         [-1, 0, 0],
         [0, -1, 0],
         [0, 0, -1],
@@ -492,7 +502,7 @@ def test_bad_req_id_rejected(bad_id: Any) -> None:
         [0, None, 0],
     ],
 )
-def test_bad_cell_positions_rejected(bad_pos: list[Any]) -> None:
+def test_bad_cell_positions_rejected(bad_pos: Any) -> None:
     with pytest.raises(ExecuteRequestError) as exc_cells:
         parse_cells_sync(_jbytes({"sync_id": 1, "cells": [bad_pos]}), "application/json")
     assert exc_cells.value.code == ec.BAD_REQUEST_BODY
@@ -500,6 +510,10 @@ def test_bad_cell_positions_rejected(bad_pos: list[Any]) -> None:
     with pytest.raises(ExecuteRequestError) as exc_op:
         parse_cells_sync(_jbytes({"sync_id": 1, "ops": [{"op": "set", "cell": bad_pos, "code": "1"}]}), "application/json")
     assert exc_op.value.code == ec.BAD_REQUEST_BODY
+
+    with pytest.raises(ExecuteRequestError) as exc_move:
+        parse_cells_sync(_jbytes({"sync_id": 1, "ops": [{"op": "move", "from": [0, 0, 0], "to": bad_pos}]}), "application/json")
+    assert exc_move.value.code == ec.BAD_REQUEST_BODY
 
 
 @pytest.mark.parametrize(

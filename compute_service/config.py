@@ -326,6 +326,7 @@ def _as_int(value: Any, *, field: str) -> int:
 
 
 def _as_float(value: Any, *, field: str) -> float:
+    # JSON true/false is a bool, and float(True) is 1.0.
     if isinstance(value, bool):
         raise ConfigError(f"{field} must be a number: {value!r}")
     try:

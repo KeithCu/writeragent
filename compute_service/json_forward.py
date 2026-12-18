@@ -24,9 +24,12 @@ import json
 import math
 import re
 from dataclasses import dataclass
-from typing import Any, Literal, Mapping, NotRequired, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict
 from compute_service import error_codes as ec
 from plugin.scripting.session_key import is_reserved_caller_id, reserved_caller_id_error_message
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 # ``meta`` is id / mode / timeout_ms only. Cap it so a stuffed part cannot
 # force ``json.loads`` of a payload-sized buffer.
@@ -144,10 +147,15 @@ class SetCell:
 
     cell: CellPos
     code: str
+    # The "data" value re-encoded as compact JSON bytes (None if absent); one more
+    # dumps per changed cell than /v1/execute. A raw peel like json_peel can replace
+    # this if large grids make it slow.
     data_json: bytes | None
+    # Stored unclamped here because the parser has no settings; the route clamps
+    # with clamp_timeout_ms when the cell runs.
     timeout_ms: int | None
-    waits_on: tuple[CellPos, ...]
-    seen: int
+    waits_on: tuple[CellPos, ...]  # =PY() cells among its precedents, sorted row-major
+    seen: int  # last result seq the add-in had delivered
 
 
 @dataclass(frozen=True)
@@ -173,12 +181,12 @@ class CellsSyncRequest:
     """Parsed JSON body for ``POST /v1/cells/sync``."""
 
     req_id: str | int | None
-    sync_id: int
-    cells: tuple[CellPos, ...] | None
-    ops: tuple[CellOp, ...]
-    init_script: str | None
-    run: bool
-    reset: bool
+    sync_id: int  # 1 = refill; then +1 each time
+    cells: tuple[CellPos, ...] | None  # every =PY() cell, after a refill scan
+    ops: tuple[CellOp, ...]  # in order; all moves applied as one rekey
+    init_script: str | None  # always the current one
+    run: bool  # F9 or a user hard recalc: rerun all
+    reset: bool  # Reset: empty namespace, then rerun all
 
 
 @dataclass(frozen=True)
@@ -186,45 +194,53 @@ class CellsResultsRequest:
     """Parsed JSON body for ``POST /v1/cells/results``."""
 
     req_id: str | int | None
-    after: int
+    after: int  # last seq seen; 0 at first
 
 
+# Shared by sync and results replies. On sync, "out_of_order" means sync_id != last + 1
+# or a delete/move missed the mirror; on results, it means "after" predates the trimmed
+# results buffer. Either non-"ok" status tells the add-in to refill.
 SyncStatus = Literal["ok", "unknown_session", "out_of_order"]
 
 
 class CellsSyncReply(TypedDict):
     id: NotRequired[str | int]
-    status: SyncStatus
-    sync_id: int
-    pass_id: int | None
-    started: bool
-    missing: list[list[int]]
+    status: SyncStatus  # not "ok": nothing applied; the add-in refills
+    sync_id: int  # last sync applied
+    pass_id: int | None  # pass running or last run; None before the first
+    started: bool  # this sync started pass_id
+    missing: list[list[int]]  # cells in the mirror with no code yet
 
 
 CellStatus = Literal["ok", "error", "timeout", "skipped"]
 
 
 class CellResult(TypedDict):
-    seq: int
+    seq: int  # per session, never reused
     pass_id: int
     cell: list[int]
-    status: CellStatus
-    result: NotRequired[Any]
+    status: CellStatus  # "skipped": no code arrived in time
+    result: NotRequired[Any]  # same JSON value as /v1/execute's "result"
     error: NotRequired[str]
     images: NotRequired[list[dict[str, Any]]]
 
 
 class CellsResultsReply(TypedDict):
     id: NotRequired[str | int]
-    status: Literal["ok", "unknown_session", "out_of_order"]
-    pass_id: int | None
+    status: SyncStatus  # "out_of_order" when "after" is older than the trimmed results buffer
+    pass_id: int | None  # pass running or last run; None before the first
     running: bool
     results: list[CellResult]
 
 
-def _dumps_kit_json(value: Any) -> bytes:
-    """Serialize *value* as strict UTF-8 JSON with lone surrogates replaced by U+FFFD."""
-    text = json.dumps(value, allow_nan=False)
+def dumps_response(payload: Any) -> bytes:
+    """Encode one kit-safe JSON value, with each lone surrogate replaced by U+FFFD.
+
+    Python strings may hold a lone surrogate (``os.fsdecode`` of a non-UTF-8 name).
+    POCO's JSON tokenizer in coolwsd rejects the whole body that carries one, which
+    would hide the real error text behind "Python compute returned non-JSON body".
+    """
+    text = json.dumps(payload, allow_nan=False)
     if r"\ud" in text:
         text = _JSON_SURROGATE_RE.sub(lambda m: r"\ufffd" if len(m[0]) == 6 else m[0], text)
     return text.encode("utf-8")
@@ -236,49 +252,31 @@ def _dumps_dict_with_raw_field(mapping: Mapping[str, Any], key: str, raw_value: 
     inserted = False
     for k, v in mapping.items():
         if k == key:
-            parts.append(_dumps_kit_json(k) + b": " + raw_value)
+            parts.append(dumps_response(k) + b": " + raw_value)
             inserted = True
         else:
-            parts.append(_dumps_kit_json(k) + b": " + _dumps_kit_json(v))
+            parts.append(dumps_response(k) + b": " + dumps_response(v))
     if not inserted:
-        parts.append(_dumps_kit_json(key) + b": " + raw_value)
+        parts.append(dumps_response(key) + b": " + raw_value)
     return b"{" + b", ".join(parts) + b"}"
-
-
-def dumps_response(payload: dict[str, Any]) -> bytes:
-    """Encode one kit-safe JSON reply, with each lone surrogate replaced by U+FFFD.
-
-    Python strings may hold a lone surrogate (``os.fsdecode`` of a non-UTF-8 name).
-    POCO's JSON tokenizer in coolwsd rejects the whole body that carries one, which
-    would hide the real error text behind "Python compute returned non-JSON body".
-    """
-    return _dumps_kit_json(payload)
 
 
 def dumps_cells_results(reply: CellsResultsReply, raw: list[bytes]) -> bytes:
     """Encode a ``/v1/cells/results`` reply, splicing each non-empty ``raw[i]`` into ``results[i]["result"]``.
 
-    Entries with empty ``raw[i]`` (``error``, ``timeout``, ``skipped``) are
-    encoded normally. Non-raw parts keep the kit-safe lone-surrogate escaping
-    of :func:`dumps_response`; raw bytes are spliced unchanged without a
-    second ``json.loads`` or ``json.dumps``.
+    Each non-empty ``raw[i]`` must be the JSON-encoded **result value only**
+    (for example ``b"18"`` or ``b"[[1,2],[3,4]]"``), not the full
+    ``{"status": ..., "result": ...}`` execute envelope produced by
+    :func:`json_forward_envelope`. Entries with empty ``raw[i]`` (``error``,
+    ``timeout``, ``skipped``) are encoded normally. Non-raw parts keep the
+    kit-safe lone-surrogate escaping of :func:`dumps_response`; raw bytes are
+    spliced unchanged without a second ``json.loads`` or ``json.dumps``.
     """
     results = reply["results"]
     if len(raw) != len(results):
         raise ValueError(f"raw length ({len(raw)}) must match results length ({len(results)})")
-    if not results or not any(raw):
-        return _dumps_kit_json(reply)
-    encoded: list[bytes] = []
-    for entry, raw_bytes in zip(results, raw):
-        if not raw_bytes:
-            encoded.append(_dumps_kit_json(entry))
-        elif "result" in entry:
-            encoded.append(_dumps_dict_with_raw_field(entry, "result", raw_bytes))
-        else:
-            base = _dumps_kit_json(entry)
-            encoded.append(base[:-1] + b', "result": ' + raw_bytes + b"}" if len(base) > 2 else b'{"result": ' + raw_bytes + b"}")
-    results_bytes = b"[" + b", ".join(encoded) + b"]"
-    return _dumps_dict_with_raw_field(reply, "results", results_bytes)
+    encoded = [_dumps_dict_with_raw_field(entry, "result", raw_bytes) if raw_bytes else dumps_response(entry) for entry, raw_bytes in zip(results, raw)]
+    return _dumps_dict_with_raw_field(reply, "results", b"[" + b", ".join(encoded) + b"]")
 
 
 def json_forward_envelope(res: dict[str, Any], *, req_id: Any, session_reset: bool = False, namespace_created: bool = False) -> dict[str, Any]:
@@ -727,14 +725,21 @@ def _parse_sorted_positions(value: Any, *, field: str, list_code: str = ec.BAD_R
 
 
 def _parse_cell_op(raw: Any, move_srcs: set[CellPos], move_dsts: set[CellPos]) -> CellOp:
+    """Parse one op from ``ops``.
+
+    Error-code rule: any malformed cell position (wrong type, length, or
+    coordinate) is ``BAD_REQUEST_BODY`` wherever it appears, and unsorted or
+    duplicate ``waits_on`` entries are ``CELLS_NOT_SORTED``. Missing required
+    keys, unknown ops, conflicting moves, and wrong-type non-position op fields
+    are ``BAD_CELL_OP``.
+    """
     if not isinstance(raw, dict):
         raise ExecuteRequestError("Each op must be a JSON object", code=ec.BAD_CELL_OP)
     op = raw.get("op")
     if op == "set":
-        raw_cell = raw.get("cell")
-        if not isinstance(raw_cell, list):
-            raise ExecuteRequestError("set op requires a [sheet, row, col] 'cell'", code=ec.BAD_CELL_OP)
-        cell = _parse_cell_pos(raw_cell, field="op.cell")
+        if "cell" not in raw:
+            raise ExecuteRequestError("set op requires 'cell'", code=ec.BAD_CELL_OP)
+        cell = _parse_cell_pos(raw["cell"], field="op.cell")
         code = raw.get("code")
         if not isinstance(code, str):
             raise ExecuteRequestError("set op requires string 'code'", code=ec.BAD_CELL_OP)
@@ -743,26 +748,30 @@ def _parse_cell_op(raw: Any, move_srcs: set[CellPos], move_dsts: set[CellPos]) -
             data_json: bytes | None = None
         else:
             try:
-                data_json = json.dumps(raw_data, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
-            except (ValueError, UnicodeEncodeError) as exc:
+                data_text = json.dumps(raw_data, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+            except ValueError as exc:
                 raise ExecuteRequestError("Invalid JSON value in set op 'data'", code=ec.BAD_REQUEST_BODY) from exc
+            try:
+                data_json = data_text.encode("utf-8")
+            except UnicodeEncodeError:
+                # Calc strings (OUString) can hold a lone UTF-16 surrogate, which UTF-8 cannot encode.
+                # Re-encode this value with ASCII \u escapes so the op stays valid compact JSON and the
+                # worker's json.loads recovers the same string, matching /v1/execute's raw forwarding.
+                data_json = json.dumps(raw_data, separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode("ascii")
         raw_timeout = raw.get("timeout_ms")
         timeout_ms = None if raw_timeout is None else _require_json_int(raw_timeout, field="op.timeout_ms", code=ec.BAD_CELL_OP)
         waits_on = _parse_sorted_positions(raw["waits_on"], field="op.waits_on", list_code=ec.BAD_CELL_OP) if "waits_on" in raw else ()
         seen = _require_json_int(raw["seen"], field="op.seen", minimum=0, code=ec.BAD_CELL_OP) if "seen" in raw else 0
         return SetCell(cell=cell, code=code, data_json=data_json, timeout_ms=timeout_ms, waits_on=waits_on, seen=seen)
     if op == "delete":
-        raw_cell = raw.get("cell")
-        if not isinstance(raw_cell, list):
-            raise ExecuteRequestError("delete op requires a [sheet, row, col] 'cell'", code=ec.BAD_CELL_OP)
-        return DeleteCell(cell=_parse_cell_pos(raw_cell, field="op.cell"))
+        if "cell" not in raw:
+            raise ExecuteRequestError("delete op requires 'cell'", code=ec.BAD_CELL_OP)
+        return DeleteCell(cell=_parse_cell_pos(raw["cell"], field="op.cell"))
     if op == "move":
-        raw_from = raw.get("from")
-        raw_to = raw.get("to")
-        if not isinstance(raw_from, list) or not isinstance(raw_to, list):
-            raise ExecuteRequestError("move op requires [sheet, row, col] 'from' and 'to'", code=ec.BAD_CELL_OP)
-        src = _parse_cell_pos(raw_from, field="op.from")
-        dst = _parse_cell_pos(raw_to, field="op.to")
+        if "from" not in raw or "to" not in raw:
+            raise ExecuteRequestError("move op requires 'from' and 'to'", code=ec.BAD_CELL_OP)
+        src = _parse_cell_pos(raw["from"], field="op.from")
+        dst = _parse_cell_pos(raw["to"], field="op.to")
         if src in move_srcs:
             raise ExecuteRequestError(f"Duplicate move source {list(src)}", code=ec.BAD_CELL_OP)
         if dst in move_dsts:
@@ -774,7 +783,12 @@ def _parse_cell_op(raw: Any, move_srcs: set[CellPos], move_dsts: set[CellPos]) -
 
 
 def parse_cells_sync(body: bytes, content_type: str | None) -> CellsSyncRequest:
-    """Parse and validate a JSON body for ``POST /v1/cells/sync``."""
+    """Parse and validate a JSON body for ``POST /v1/cells/sync``.
+
+    ``null`` is accepted as absent/``None`` for ``cells``, ``init_script``,
+    ``data``, and ``timeout_ms``, and refused for ``ops``, ``waits_on``,
+    ``seen``, ``run``, and ``reset``.
+    """
     obj = _load_cells_json_object(body, content_type)
     req_id = _parse_cells_req_id(obj)
     if "sync_id" not in obj:
@@ -798,11 +812,11 @@ def parse_cells_sync(body: bytes, content_type: str | None) -> CellsSyncRequest:
     if raw_init is not None and not isinstance(raw_init, str):
         raise ExecuteRequestError("init_script must be a string or null", code=ec.BAD_REQUEST_BODY)
 
-    run = obj["run"] if "run" in obj else False
+    run = obj.get("run", False)
     if not isinstance(run, bool):
         raise ExecuteRequestError("run must be a boolean", code=ec.BAD_REQUEST_BODY)
 
-    reset = obj["reset"] if "reset" in obj else False
+    reset = obj.get("reset", False)
     if not isinstance(reset, bool):
         raise ExecuteRequestError("reset must be a boolean", code=ec.BAD_REQUEST_BODY)
 
