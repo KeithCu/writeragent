@@ -52,11 +52,9 @@ log = logging.getLogger("compute_service.mirror")
 # post-init namespace restoration in one place.
 reset_namespace_per_pass: bool = True
 
-# Extend the post-lease unrun set with pre-lease codes (busy / shutdown) so
-# cell 0 keeps reset_to_init armed until a worker actually receives the call.
+# Codes where no worker ran the cell: the post-lease unrun set plus the pre-lease busy and
+# shutdown codes. Later cells would miss the names that cell defines, so the pass stops there.
 _UNRUN_CODES = ec.UNRUN_RESULT_CODES | frozenset({ec.WORKER_POOL_BUSY, ec.SERVICE_SHUTDOWN})
-# Codes that return before any cell code executes in the worker namespace.
-_NO_NAMESPACE_CODES = _UNRUN_CODES | frozenset({ec.MISSING_CODE})
 
 
 class FormulaPoolLike(Protocol):
@@ -687,6 +685,20 @@ class CellMirror:
             session.results_bytes -= dropped_bytes
             session.trimmed_before_seq = max(session.trimmed_before_seq, dropped["seq"])
 
+    def _end_pass_with_error_unlocked(self, session: _Session, pass_obj: _Pass, error_text: str) -> None:
+        """Publish *error_text* for every cell the pass has not answered, then end it. Caller holds ``session.cond``.
+
+        The add-in shows each cell as busy until its result for the pass arrives, so a pass that
+        cannot go on still answers for every remaining cell.
+        """
+        pass_obj.running_cell = None
+        for pos in pass_obj.order[pass_obj.next_index :]:
+            self._publish_unlocked(session, pass_obj, pos, "error", b"", error_text, None)
+            pass_obj.done.add(pos)
+        pass_obj.next_index = len(pass_obj.order)
+        session.current = None
+        session.cond.notify_all()
+
     def _run_session(self, session: _Session) -> None:
         while True:
             with session.cond:
@@ -721,13 +733,7 @@ class CellMirror:
                 log.exception("Unhandled error in mirror runner for %s", session.session_id)
                 with session.cond:
                     if not _pass_cancelled(session, pass_obj):
-                        pos = pass_obj.running_cell
-                        if pos is None:
-                            pos = pass_obj.order[min(pass_obj.next_index, len(pass_obj.order) - 1)]
-                        pass_obj.running_cell = None
-                        self._publish_unlocked(session, pass_obj, pos, "error", b"", f"{ec.INTERNAL_ERROR}: {exc}", None)
-                        session.current = None
-                        session.cond.notify_all()
+                        self._end_pass_with_error_unlocked(session, pass_obj, f"{ec.INTERNAL_ERROR}: {exc}")
 
     def _run_pass(self, session: _Session, pass_obj: _Pass) -> None:
         did_reset = False
@@ -750,9 +756,7 @@ class CellMirror:
                 if _pass_cancelled(session, pass_obj):
                     return
                 if not reset_ok:
-                    self._publish_unlocked(session, pass_obj, pass_obj.order[0], "error", b"", _format_infra_error(res, default="Session reset failed."), None)
-                    session.current = None
-                    session.cond.notify_all()
+                    self._end_pass_with_error_unlocked(session, pass_obj, _format_infra_error(res, default="Session reset failed."))
                     return
             did_reset = True
 
@@ -805,17 +809,22 @@ class CellMirror:
                 deadline=Deadline(float(cell_timeout)),
                 reset_to_init=use_reset_to_init,
             )
-            if use_reset_to_init and not (envelope.get("result_json") is None and envelope.get("code") in _UNRUN_CODES):
-                need_reset_to_init = False
+            unrun = envelope.get("result_json") is None and envelope.get("code") in _UNRUN_CODES
+            need_reset_to_init = False
 
             cell_status, raw_result_bytes, error_text, images, err_code = _extract_worker_result(envelope)
-            cell_ran = bool(envelope.get("namespace_created")) or bool(envelope.get("session_reset")) or (bool(code) and err_code not in _NO_NAMESPACE_CODES)
+            cell_ran = bool(envelope.get("namespace_created")) or bool(envelope.get("session_reset")) or (bool(code) and err_code != ec.MISSING_CODE)
 
             with session.cond:
                 cur_pos = pass_obj.running_cell
-                pass_obj.running_cell = None
                 if _pass_cancelled(session, pass_obj):
+                    pass_obj.running_cell = None
                     return
+                if unrun:
+                    # The next pass starts again from the first cell, with reset_to_init armed.
+                    self._end_pass_with_error_unlocked(session, pass_obj, _format_infra_error(envelope, default="Execution failed."))
+                    return
+                pass_obj.running_cell = None
                 if envelope.get("session_reset") and pass_obj.ran_cell and not pass_obj.kernel_restarted:
                     # The worker lost the namespace that earlier cells of this pass built; re-run the pass once from cell 0.
                     pass_obj.kernel_restarted = True
