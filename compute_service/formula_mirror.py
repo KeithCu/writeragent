@@ -55,6 +55,8 @@ reset_namespace_per_pass: bool = True
 # Extend the post-lease unrun set with pre-lease codes (busy / shutdown) so
 # cell 0 keeps reset_to_init armed until a worker actually receives the call.
 _UNRUN_CODES = ec.UNRUN_RESULT_CODES | frozenset({ec.WORKER_POOL_BUSY, ec.SERVICE_SHUTDOWN})
+# Codes that return before any cell code executes in the worker namespace.
+_NO_NAMESPACE_CODES = _UNRUN_CODES | frozenset({ec.MISSING_CODE})
 
 
 class FormulaPoolLike(Protocol):
@@ -117,6 +119,8 @@ class _Pass:
     cancelled: bool = False
     needs_reset: bool = False
     kernel_restarted: bool = False
+    # True once an earlier cell of this pass executed code in the worker namespace.
+    ran_cell: bool = False
 
 
 @dataclass
@@ -212,30 +216,34 @@ def _format_infra_error(payload: dict[str, Any], *, default: str) -> str:
     return err_text
 
 
-def _extract_worker_result(envelope: dict[str, Any]) -> tuple[CellStatus, bytes, str | None, list[dict[str, Any]] | None]:
-    """Decode worker envelope into ``(status, raw_result_bytes, error_text, images)`` without parsing ``result``."""
+def _extract_worker_result(envelope: dict[str, Any]) -> tuple[CellStatus, bytes, str | None, list[dict[str, Any]] | None, str | None]:
+    """Decode worker envelope into ``(status, raw_result_bytes, error_text, images, error_code)`` without parsing ``result``."""
     raw_out = envelope.get("result_json")
+    env_code = envelope.get("code")
+    top_code = env_code if isinstance(env_code, str) else None
     if isinstance(raw_out, (bytes, bytearray)):
         if not raw_out:
-            return ("error", b"", f"{ec.EMPTY_RESPONSE}: Worker returned an empty result.", None)
+            return ("error", b"", f"{ec.EMPTY_RESPONSE}: Worker returned an empty result.", None, ec.EMPTY_RESPONSE)
         try:
             fields = scan_worker_result_json(bytes(raw_out))
             status_val = json.loads(fields["status"].decode("utf-8")) if "status" in fields else None
             err_val = json.loads(fields["error"].decode("utf-8")) if "error" in fields else None
             images_val = json.loads(fields["images"].decode("utf-8")) if "images" in fields else None
+            code_val = json.loads(fields["code"].decode("utf-8")) if "code" in fields else None
         except (ValueError, UnicodeDecodeError):
-            return ("error", b"", f"{ec.WORKER_IPC_ERROR}: Malformed worker result JSON.", None)
+            return ("error", b"", f"{ec.WORKER_IPC_ERROR}: Malformed worker result JSON.", None, ec.WORKER_IPC_ERROR)
 
-        if envelope.get("code") == ec.EXECUTION_TIMEOUT:
-            return ("timeout", b"", str(err_val) if err_val else "Execution timed out.", None)
+        err_code = code_val if isinstance(code_val, str) else top_code
+        if top_code == ec.EXECUTION_TIMEOUT:
+            return ("timeout", b"", str(err_val) if err_val else "Execution timed out.", None, ec.EXECUTION_TIMEOUT)
         if status_val == "ok":
             images = images_val if isinstance(images_val, list) and images_val else None
-            return ("ok", fields.get("result", b"null"), None, images)
-        return ("error", b"", str(err_val) if err_val else "Execution failed.", None)
+            return ("ok", fields.get("result", b"null"), None, images, None)
+        return ("error", b"", str(err_val) if err_val else "Execution failed.", None, err_code)
 
     err_text = _format_infra_error(envelope, default="Execution failed.")
-    status: CellStatus = "timeout" if envelope.get("code") == ec.EXECUTION_TIMEOUT else "error"
-    return (status, b"", err_text, None)
+    status: CellStatus = "timeout" if top_code == ec.EXECUTION_TIMEOUT else "error"
+    return (status, b"", err_text, None, top_code)
 
 
 def _stage_mirror(
@@ -659,7 +667,12 @@ class CellMirror:
         cell = session.cells.get(pos)
         if cell is not None:
             new_bytes = raw_result_bytes if cell_status == "ok" else b""
-            digest = hashlib.blake2b(repr((cell_status, new_bytes, error_text, images)).encode("utf-8"), digest_size=16).digest()
+            # Stream raw result bytes directly into blake2b with a length prefix to avoid copying multi-MB payloads under session.cond.
+            h = hashlib.blake2b(digest_size=16)
+            h.update(len(new_bytes).to_bytes(8, "big"))
+            h.update(new_bytes)
+            h.update(repr((cell_status, error_text, images)).encode("utf-8"))
+            digest = h.digest()
             changed = digest != cell.result_digest
             cell.result_digest = digest
             if changed and cell_status != "skipped":
@@ -795,21 +808,25 @@ class CellMirror:
             if use_reset_to_init and not (envelope.get("result_json") is None and envelope.get("code") in _UNRUN_CODES):
                 need_reset_to_init = False
 
-            cell_status, raw_result_bytes, error_text, images = _extract_worker_result(envelope)
+            cell_status, raw_result_bytes, error_text, images, err_code = _extract_worker_result(envelope)
+            cell_ran = bool(envelope.get("namespace_created")) or bool(envelope.get("session_reset")) or (bool(code) and err_code not in _NO_NAMESPACE_CODES)
 
             with session.cond:
                 cur_pos = pass_obj.running_cell
                 pass_obj.running_cell = None
                 if _pass_cancelled(session, pass_obj):
                     return
-                if envelope.get("session_reset") and pass_obj.next_index > 0 and not pass_obj.kernel_restarted:
+                if envelope.get("session_reset") and pass_obj.ran_cell and not pass_obj.kernel_restarted:
                     # The worker lost the namespace that earlier cells of this pass built; re-run the pass once from cell 0.
                     pass_obj.kernel_restarted = True
+                    pass_obj.ran_cell = False
                     pass_obj.next_index = 0
                     pass_obj.done.clear()
                     continue
                 assert cur_pos is not None
                 self._publish_unlocked(session, pass_obj, cur_pos, cell_status, raw_result_bytes, error_text, images)
+                if cell_ran:
+                    pass_obj.ran_cell = True
                 pass_obj.done.add(cur_pos)
                 pass_obj.next_index += 1
                 session.cond.notify_all()

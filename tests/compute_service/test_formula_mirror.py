@@ -1673,6 +1673,43 @@ def test_lost_kernel_mid_pass_reruns_pass_once() -> None:
         mirror.shutdown()
 
 
+def test_empty_first_cell_session_reset_on_second_does_not_rerun() -> None:
+    def _exec(**kw: Any) -> dict[str, Any]:
+        if kw["code"] == "":
+            body = dumps_response({"status": "error", "code": ec.MISSING_CODE, "error": "Missing or invalid 'code' parameter", "stdout": ""})
+            return {"id": None, "status": "error", "result_json": body, "namespace_created": False}
+        env = _ok_env(kw["code"])
+        if kw["code"] == "A":
+            env["session_reset"] = True
+        return env
+
+    pool = _FakePool(exec_fn=_exec)
+    settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=0.5)
+    mirror = _make_mirror(pool, settings)
+    app = create_wsgi_app(settings, mirror=mirror)
+    sid = "empty-first-no-rerun"
+    try:
+        _post_json(
+            app,
+            "/v1/cells/sync",
+            {
+                "sync_id": 1,
+                "cells": [[0, 0, 0], [0, 1, 0], [0, 2, 0]],
+                "ops": [
+                    {"op": "set", "cell": [0, 0, 0], "code": ""},
+                    {"op": "set", "cell": [0, 1, 0], "code": "A"},
+                    {"op": "set", "cell": [0, 2, 0], "code": "B"},
+                ],
+            },
+            session_id=sid,
+        )
+        res, _ = _collect_until(app, sid, after=0, count=3, until_idle=True)
+        assert [c["code"] for c in pool.exec_calls] == ["", "A", "B"]
+        assert [(r["cell"], r["status"]) for r in res] == [([0, 0, 0], "error"), ([0, 1, 0], "ok"), ([0, 2, 0], "ok")]
+    finally:
+        mirror.shutdown()
+
+
 def test_excess_results_poll_returns_503_without_waiting() -> None:
     pool = _FakePool()
     settings = ComputeSettings(workers=1, results_poll_sec=30.0)
@@ -1699,7 +1736,7 @@ def test_excess_results_poll_returns_503_without_waiting() -> None:
         mirror.shutdown()
 
 
-def test_lone_surrogate_code_syncs_and_reports_per_cell() -> None:
+def test_lone_surrogate_code_syncs_without_500() -> None:
     pool = _FakePool()
     settings = ComputeSettings(workers=1, results_poll_sec=0.5)
     mirror = _make_mirror(pool, settings)
@@ -1710,6 +1747,8 @@ def test_lone_surrogate_code_syncs_and_reports_per_cell() -> None:
         code, _hdrs, raw = _wsgi_call(app, "POST", "/v1/cells/sync", query=f"session_id={sid}", body=raw_body)
         body = json.loads(raw.decode("utf-8"))
         assert code == 200 and body["status"] == "ok"
+        res, _ = _collect_until(app, sid, after=0, count=1, until_idle=True)
+        assert len(res) == 1 and res[0]["cell"] == [0, 0, 0]
     finally:
         mirror.shutdown()
 

@@ -91,8 +91,8 @@ def _handle_request(req: dict[str, Any]) -> dict[str, Any]:
     # Geometric recalc resets the shared namespace to its post-init state on the first cell of a pass
     # without re-running init_script: SESSIONS keeps the untouched {session_id}:init executor, and
     # clearing seeded_digest makes seed_shared re-copy shallow references. This runs before any
-    # validation so every reply from a worker that received reset_to_init means the reset happened;
-    # formula_mirror disarms reset_to_init on that guarantee.
+    # validation so every reply from a worker that received reset_to_init means the reset happened
+    # (unless the sandbox import itself is broken); formula_mirror disarms reset_to_init on that guarantee.
     if req.get("reset_to_init") and use_session is not None:
         # imported per request: the sandbox graph is heavy and loads after the ready handshake
         from plugin.scripting.venv.venv_sandbox import SESSIONS
