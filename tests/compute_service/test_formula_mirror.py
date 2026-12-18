@@ -1049,6 +1049,92 @@ def test_reset_failure_reports_cell0_error_and_retries_next_pass() -> None:
         mirror.shutdown()
 
 
+def _three_cell_sync(**extra: Any) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "sync_id": 1,
+        "cells": [[0, 0, 0], [0, 1, 0], [0, 2, 0]],
+        "ops": [
+            {"op": "set", "cell": [0, 0, 0], "code": "a"},
+            {"op": "set", "cell": [0, 1, 0], "code": "b"},
+            {"op": "set", "cell": [0, 2, 0], "code": "c"},
+        ],
+    }
+    body.update(extra)
+    return body
+
+
+def _pass_results_by_cell(results: list[dict[str, Any]], pass_id: int) -> dict[tuple[int, ...], dict[str, Any]]:
+    return {tuple(r["cell"]): r for r in results if r["pass_id"] == pass_id}
+
+
+def test_reset_failure_gives_every_cell_a_result() -> None:
+    # The add-in shows every cell as busy when a pass starts and clears a cell only when its
+    # result arrives, so a pass that ends early must still answer for every cell in it.
+    pool = _FakePool(reset_fn=lambda _sid: {"status": "error", "code": ec.WORKER_POOL_BUSY, "error": "cannot reset now"})
+    settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=0.5)
+    mirror = _make_mirror(pool, settings)
+    app = create_wsgi_app(settings, mirror=mirror)
+    sid = "rst-fail-all-cells"
+    try:
+        _post_json(app, "/v1/cells/sync", _three_cell_sync(reset=True), session_id=sid)
+        res, last = _collect_until(app, sid, after=0, until_idle=True)
+        assert last["running"] is False
+        by_cell = _pass_results_by_cell(res, 1)
+        assert sorted(by_cell) == [(0, 0, 0), (0, 1, 0), (0, 2, 0)]
+        assert pool.exec_calls == []
+    finally:
+        mirror.shutdown()
+
+
+def test_runner_exception_gives_every_later_cell_a_result() -> None:
+    def exec_fn(**kw: Any) -> Any:
+        # None is not an envelope, so _run_pass raises and _run_session's guard ends the pass.
+        return None if kw["code"] == "b" else _ok_env(kw["code"])
+
+    pool = _FakePool(exec_fn=exec_fn)
+    settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=0.5)
+    mirror = _make_mirror(pool, settings)
+    app = create_wsgi_app(settings, mirror=mirror)
+    sid = "guard-all-cells"
+    try:
+        _post_json(app, "/v1/cells/sync", _three_cell_sync(), session_id=sid)
+        res, last = _collect_until(app, sid, after=0, until_idle=True)
+        assert last["running"] is False
+        by_cell = _pass_results_by_cell(res, 1)
+        assert sorted(by_cell) == [(0, 0, 0), (0, 1, 0), (0, 2, 0)]
+        assert by_cell[(0, 1, 0)]["status"] == "error"
+    finally:
+        mirror.shutdown()
+
+
+def test_unrun_infra_error_mid_pass_does_not_run_later_cells_without_it() -> None:
+    # A busy pool never ran cell b, so its names are missing from the shared namespace. Running
+    # cell c next would give it errors Excel never shows; the pass has to run b again first or stop.
+    busy_once = [True]
+
+    def exec_fn(**kw: Any) -> dict[str, Any]:
+        if kw["code"] == "b" and busy_once[0]:
+            busy_once[0] = False
+            return {"status": "error", "code": ec.WORKER_POOL_BUSY, "error": "busy"}
+        return _ok_env(kw["code"])
+
+    pool = _FakePool(exec_fn=exec_fn)
+    settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=0.5)
+    mirror = _make_mirror(pool, settings)
+    app = create_wsgi_app(settings, mirror=mirror)
+    sid = "busy-mid-pass"
+    try:
+        _post_json(app, "/v1/cells/sync", _three_cell_sync(), session_id=sid)
+        res, last = _collect_until(app, sid, after=0, until_idle=True)
+        assert last["running"] is False
+        codes = [c["code"] for c in pool.exec_calls]
+        first_b = codes.index("b")
+        assert codes[first_b + 1 : first_b + 2] != ["c"], codes
+        assert sorted(_pass_results_by_cell(res, 1)) == [(0, 0, 0), (0, 1, 0), (0, 2, 0)]
+    finally:
+        mirror.shutdown()
+
+
 def test_skipped_cell_gets_next_seq_and_later_cells_still_run() -> None:
     pool = _FakePool()
     settings = ComputeSettings(workers=1, cell_wait_sec=0.05, results_poll_sec=0.5)
