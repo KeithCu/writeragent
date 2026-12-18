@@ -625,7 +625,9 @@ def test_real_pool_sandbox_timeout_classified_as_timeout(real_pool: FormulaProce
                 "cells": [[0, 0, 0], [0, 1, 0]],
                 "ops": [
                     {"op": "set", "cell": [0, 0, 0], "code": "import time\ntime.sleep(4)", "timeout_ms": 1000},
-                    {"op": "set", "cell": [0, 1, 0], "code": "99"},
+                    # The timeout kills the worker, so this cell runs on a fresh one that first loads the
+                    # sandbox. A 1 s budget can run out on a busy CI runner before the cell starts.
+                    {"op": "set", "cell": [0, 1, 0], "code": "99", "timeout_ms": 10000},
                 ],
             },
             session_id=sid,
