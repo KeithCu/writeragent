@@ -36,9 +36,6 @@ from plugin.scripting.config_limits import HOST_IPC_READ_GRACE_SEC
 
 log = logging.getLogger("compute_service.formula")
 
-# The child never ran the cell. Dropping the lost-session marker on these
-# codes would hide a reset kernel from the next sticky call.
-_UNRUN_RESULT_CODES = frozenset({ec.QUEUE_TIMEOUT, ec.PAYLOAD_TOO_LARGE, ec.WORKER_SPAWN_FAILED, ec.WORKER_PIPE_BROKEN})
 # Budget for the worker-side reset_session action only (a dictionary drop in the child).
 # Fixed, not the clock's remainder: under MIN_REQUEST_SEC the worker refuses the request
 # before sending, and a short budget above that would SIGKILL the worker, with every
@@ -376,7 +373,7 @@ class FormulaProcessPool(BaseProcessPool):
                 if (
                     session_id is not None
                     and result is not None
-                    and result.get("code") not in _UNRUN_RESULT_CODES
+                    and result.get("code") not in ec.UNRUN_RESULT_CODES
                 ):
                     now = time.monotonic()
                     sess = self._sessions.get(session_id)
@@ -407,6 +404,7 @@ class FormulaProcessPool(BaseProcessPool):
         init_script: str | None = None,
         req_id: str | None = None,
         deadline: Deadline,
+        reset_to_init: bool = False,
     ) -> dict[str, Any]:
         """Execute formula code on an appropriate worker subprocess.
 
@@ -415,7 +413,9 @@ class FormulaProcessPool(BaseProcessPool):
         The HTTP server forwards ``result_json`` directly without a second dumps.
         *deadline* is the admission clock checked before and after the lease.
         A non-empty *session_id* selects the sticky shared kernel; without one the
-        call is isolated.
+        call is isolated. When *reset_to_init* is True on a sticky call, the worker
+        clears cell-defined names and re-seeds from the cached post-init namespace
+        before running *code*.
         """
         if self._is_shutdown or not self.workers:
             return error_dict(ec.SERVICE_SHUTDOWN, "Formula compute pool is shutting down.", req_id=req_id)
@@ -441,6 +441,8 @@ class FormulaProcessPool(BaseProcessPool):
         }
         if data_json is not None:
             payload["data_json"] = bytes(data_json)
+        if reset_to_init and session_id is not None:
+            payload["reset_to_init"] = True
 
         gate = (
             self._session_gate(session_id, max(deadline.left(), 0.0))

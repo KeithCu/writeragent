@@ -204,7 +204,7 @@ class ComputeSettings:
     ocr_max_tasks: int = 100
     max_code_chars: int = 262144
     max_mirror_cells: int = 20_000
-    max_mirror_bytes: int = 256 * 1024 * 1024  # stored code, data and results, per session
+    max_mirror_bytes: int = 256 * 1024 * 1024  # stored code and data, per session
     cell_wait_sec: float = 5.0
     results_poll_sec: float = 25.0
     mirror_idle_sec: float = 3600.0

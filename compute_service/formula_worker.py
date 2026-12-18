@@ -84,6 +84,26 @@ def _handle_request(req: dict[str, Any]) -> dict[str, Any]:
             return res
         return {"id": req_id, "status": "ok"}
 
+    session_id = req.get("session_id")
+    # The pool sends a session id only for a sticky call; isolated calls carry None.
+    use_session: str | None = session_id if isinstance(session_id, str) and session_id else None
+
+    # Geometric recalc resets the shared namespace to its post-init state on the first cell of a pass
+    # without re-running init_script: SESSIONS keeps the untouched {session_id}:init executor, and
+    # clearing seeded_digest makes seed_shared re-copy shallow references. This runs before any
+    # validation so every reply from a worker that received reset_to_init means the reset happened
+    # (unless the sandbox import itself is broken); formula_mirror disarms reset_to_init on that guarantee.
+    if req.get("reset_to_init") and use_session is not None:
+        # imported per request: the sandbox graph is heavy and loads after the ready handshake
+        from plugin.scripting.venv.venv_sandbox import SESSIONS
+
+        executor = SESSIONS.executor(use_session)
+        if executor is not None:
+            executor.state.clear()
+            executor.state["__name__"] = "__main__"
+            executor.custom_tools.clear()
+            SESSIONS.set_seeded_digest(use_session, "")
+
     code = req.get("code")
     if not code or not isinstance(code, str):
         return json_forward_envelope(
@@ -98,7 +118,6 @@ def _handle_request(req: dict[str, Any]) -> dict[str, Any]:
             namespace_created=False,
         )
 
-    session_id = req.get("session_id")
     timeout_sec = req.get("timeout_sec")
     init_script = req.get("init_script")
 
@@ -111,9 +130,6 @@ def _handle_request(req: dict[str, Any]) -> dict[str, Any]:
         from plugin.scripting.venv.venv_sandbox import run_sandboxed_code
 
         eff_timeout = DEFAULT_SETTINGS.default_timeout_sec if timeout_sec is None else timeout_sec
-
-        # The pool sends a session id only for a sticky call; isolated calls carry None.
-        use_session: str | None = session_id if isinstance(session_id, str) and session_id else None
 
         # A shared request always names its init session: the kit sends init_script on
         # every execute while the document has one, so a missing or blank script means
@@ -145,10 +161,14 @@ def _handle_request(req: dict[str, Any]) -> dict[str, Any]:
         raw = run_sandboxed_code(req_obj, force="never")
 
         created = bool(raw.pop("namespace_created", None))
+        is_timeout = raw.get("code") == ec.EXECUTION_TIMEOUT
         res = normalize_execute_response(raw)
         if req_id is not None:
             res["id"] = req_id
-        return json_forward_envelope(res, req_id=req_id, session_reset=bool(req.get("expect_namespace")) and created, namespace_created=created)
+        env = json_forward_envelope(res, req_id=req_id, session_reset=bool(req.get("expect_namespace")) and created, namespace_created=created)
+        if is_timeout:
+            env["code"] = ec.EXECUTION_TIMEOUT
+        return env
     except Exception as exc:
         # A worker fault carries no traceback: format_exc would put server paths on
         # the kit wire. Only json_egress forwards the sandbox's user-frame traceback.

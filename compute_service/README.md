@@ -20,6 +20,7 @@ python compute_service/server.py --host 127.0.0.1 --port 8000
 - `POST /v1/execute[?session_id={id}]` — `application/json` (peel one object) **or** `multipart/form-data` (`meta` + raw `code` + optional `init_script` + optional `data`). Same execute fields; same egress. Peel is the transitional wire; multipart is the preferred wire.
   (`init_script` runs **once** per worker. Later cells are seeded from that namespace. Shared uses one key, `{session_id}:init`, so a changed script replaces the snapshot. Isolated keys on a hash of the script, so a changed script is a new key; old isolated snapshots stay until a per-worker LRU of 32 or the `max_tasks` recycle drops them. A shared request without a non-empty `init_script` drops a previous `{session_id}:init` and the shared namespace it seeded, so removing `PythonInitScript` recalculates against a clean namespace.)
 - `POST /v1/session/reset?session_id={id}` — optional `{ "id?" }` → `{ "id?", "status": "ok" }`. Query-only `session_id` (same L7 sticky reason as execute). Idempotent: unknown / already-gone is still `ok`. Merged Collabora does not call it yet, see [What Collabora sends](#what-collabora-sends).
+- `POST /v1/cells/sync?session_id={id}` and `POST /v1/cells/results?session_id={id}` — geometric-recalc cell mirror and long-polled sequential row-major pass runner (JSON only; query-only `session_id`).
 - Docker (hardened run flags): `./compute_service/start-docker.sh` — see **Production / Collabora Online** below.
 
 ---
@@ -288,15 +289,76 @@ Neither is `400` `MISSING_IMAGE_SOURCE` (not sent to the worker). Both is `400` 
   }
   ```
 
-### 5. HTTP Status Codes & Error Semantics
+### 5. Geometric Recalc Cell Mirror (`POST /v1/cells/sync` & `POST /v1/cells/results`)
+
+Maintains a per-workbook mirror of `=PY()` cells in [`formula_mirror.py`](formula_mirror.py) and evaluates them sequentially in strict row-major order `(sheet, row, col)` on one dedicated runner thread per active session. Both routes require a non-reserved `?session_id={id}` URL query parameter (same L7 sticky routing as `/v1/execute`) and accept `application/json` only (multipart bodies return `400 BAD_REQUEST_BODY`).
+
+- **`POST /v1/cells/sync?session_id={id}`** — applies cell-list updates (`cells`), cell ops (`set`, `delete`, simultaneous `move`), `init_script`, `run`, and `reset` without blocking on cell execution or session reset:
+  ```json
+  {
+    "id": "cs-1",
+    "sync_id": 1,
+    "cells": [[0, 0, 0], [0, 2, 0], [0, 4, 2]],
+    "ops": [
+      {"op": "set", "cell": [0, 0, 0], "code": "x = data * 2; x", "data": 5, "waits_on": [], "seen": 0},
+      {"op": "set", "cell": [0, 2, 0], "code": "y = x + 1; y", "waits_on": [], "seen": 0}
+    ],
+    "init_script": null,
+    "run": false,
+    "reset": false
+  }
+  ```
+  Response (`200 OK`):
+  ```json
+  {
+    "id": "cs-1",
+    "status": "ok",
+    "sync_id": 1,
+    "pass_id": 1,
+    "started": true,
+    "missing": [[0, 4, 2]]
+  }
+  ```
+  - `status` is `"ok"`, `"unknown_session"` (`sync_id > 1` for an unknown or idle-expired session), or `"out_of_order"` (`sync_id != last + 1`, or a `delete`/`move` that misses the mirror or targets an occupied unmoved cell). Non-`"ok"` leaves the mirror unchanged and signals the client to refill with `sync_id: 1`.
+  - Refill (`sync_id: 1`) on a live session replaces the mirror, clears the result buffer and resets trim tracking, and continues `seq` monotonically.
+  - Exceeding `max_mirror_cells` or `max_mirror_bytes` returns `413 MIRROR_TOO_LARGE` without mutating the mirror.
+
+- **`POST /v1/cells/results?session_id={id}`** — long-polls up to `results_poll_sec` for cell results with `seq > after`, splicing each `"ok"` result's raw JSON value bytes directly via `dumps_cells_results`:
+  ```json
+  { "id": "cr-1", "after": 0 }
+  ```
+  Response (`200 OK`):
+  ```json
+  {
+    "id": "cr-1",
+    "status": "ok",
+    "pass_id": 1,
+    "running": true,
+    "results": [
+      {"seq": 1, "pass_id": 1, "cell": [0, 0, 0], "status": "ok", "result": 10},
+      {"seq": 2, "pass_id": 1, "cell": [0, 2, 0], "status": "ok", "result": 11}
+    ]
+  }
+  ```
+  - Top-level `status` is `"ok"`, `"unknown_session"`, or `"out_of_order"` (`after` predates the trimmed result ring or is ahead of the session's sequence counter, e.g. after a service restart or idle eviction; on `unknown_session` or refill to a fresh session, reset `after` to `0`).
+  - The result ring drops acknowledged entries (`seq <= after`), trims the oldest entries above `max(20000, 2 * max_mirror_cells)` entries (40 000 by default), and trims above `max_mirror_bytes` total result bytes (256 MiB by default).
+  - Per-cell `status` is `"ok"` (with `"result"` and optional `"images"`), `"error"` (with `"error"`, including runtime errors and infrastructure faults such as `WORKER_CRASHED`), `"timeout"` (sandbox or host `EXECUTION_TIMEOUT`, with `"error"`), or `"skipped"` (no code arrived within `cell_wait_sec`).
+  - When a mid-pass result carries `session_reset`, the runner reruns the pass once from its first cell so later cells regain bindings from earlier cells.
+  - Long polls use a dedicated permit semaphore (`results_poll_permits = max(32, workers * 16)`) and dedicated listener headroom so waiting polls never starve `/v1/cells/sync`, `/v1/execute`, `/v1/session/reset`, `/v1/vision`, or `/health`.
+
+- **Post-init namespace snapshot per pass (`reset_namespace_per_pass`)**:
+  - By default (`formula_mirror.reset_namespace_per_pass = True`), the first executed cell of each pass clears cell-defined bindings and `custom_tools` and re-seeds shallow references from `{session_id}:init` without re-running `init_script`. Deleted cells therefore drop their variables on the next pass, while `init_script` runs once and `sys.modules` stays warm.
+  - Because re-seeding copies shallow references, rebindings in a cell revert on the next pass, while in-place mutations to containers created by `init_script` persist until an explicit `reset: true` or `init_script` change runs `reset_session` and re-executes `init_script`.
+
+### 6. HTTP Status Codes & Error Semantics
 
 Each error `code` and its status live in [`error_codes.py`](error_codes.py); `tests/compute_service/test_error_codes.py` keeps this table in step.
 
 | HTTP Status | Condition | Response Payload Shape |
 | :--- | :--- | :--- |
-| **`200 OK`** | Evaluation completed (success, runtime evaluation error, or a vision helper error such as VISION_ERROR or INVALID_PARAM); session reset succeeded (including unknown / already-gone). A cell timeout (`EXECUTION_TIMEOUT`), `REQUEST_NOT_SERIALIZABLE`, `MISSING_DEPENDENCIES`, and `MISSING_CODE` take the route default; any formula error inside forwarded `result_json` stays 200 so the sheet shows the text | `{"id"?: "...", "status": "ok"\|"error", "result"\|"error": ..., "traceback"?: "..."}` |
-| **`400 Bad Request`** | Malformed JSON or multipart (`BAD_REQUEST_BODY`), missing `code`, `code` or `init_script` longer than `max_code_chars` (`CODE_TOO_LARGE`; peel and multipart), invalid UTF-8 in a multipart source part, missing/empty reset `session_id`, `session_id` in the request body, reserved `session_id` namespace (`:init` or `isolated:`; `INVALID_SESSION_ID`), a non-finite or non-scalar `id` (`NaN`, `Infinity`, `1e9999`, or a nested value such as `[1e999]`) on execute, vision, or reset, a bad vision multipart body, a missing vision `image` part and `file_path` (`MISSING_IMAGE_SOURCE`; a non-string or empty path that reaches the worker is `INVALID_FILE_PATH`), vision `image` part and `file_path` together (`INVALID_REQUEST`), vision `params` that is not an object, an unknown vision `helper` (`INVALID_REQUEST`; omitted or blank stays `extract_text`), vision `file_path` not under `ocr.allow_paths` (`FILE_PATH_DENIED`), a vision path that is missing, not a regular file, or unreadable (`FILE_NOT_FOUND`, `NOT_A_FILE`, `FILE_READ_ERROR`), `Transfer-Encoding: chunked`, invalid or missing `Content-Length`, truncated body, or mid-read connection error (`BAD_FRAMING`), an unknown or malformed cell op or conflicting moves (`BAD_CELL_OP`), or unsorted or duplicate cell positions (`CELLS_NOT_SORTED`) | `{"id"?: "...", "status": "error", "code"?: "...", "error": "..."}` |
-| **`401 Unauthorized`** | Missing or incorrect `Authorization: Bearer {secret}` on `/v1/execute`, `/v1/session/reset`, or `/v1/vision` (`UNAUTHORIZED`) | `{"status": "error", "code": "UNAUTHORIZED", "error": "Unauthorized"}` + `WWW-Authenticate: Bearer` |
+| **`200 OK`** | Evaluation completed (success, runtime evaluation error, or a vision helper error such as VISION_ERROR or INVALID_PARAM); session reset succeeded (including unknown / already-gone); cell sync or results poll answered (`ok`, `unknown_session`, or `out_of_order`). A cell timeout (`EXECUTION_TIMEOUT`), `REQUEST_NOT_SERIALIZABLE`, `MISSING_DEPENDENCIES`, and `MISSING_CODE` take the route default; any formula error inside forwarded `result_json` stays 200 so the sheet shows the text | `{"id"?: "...", "status": "ok"\|"error", "result"\|"error": ..., "traceback"?: "..."}` |
+| **`400 Bad Request`** | Malformed JSON or multipart (`BAD_REQUEST_BODY`), missing `code`, `code` or `init_script` longer than `max_code_chars` (`CODE_TOO_LARGE`; peel, multipart, and cell sync), invalid UTF-8 in a multipart source part, missing/empty reset or cell-mirror `session_id`, `session_id` in the request body, reserved `session_id` namespace (`:init` or `isolated:`; `INVALID_SESSION_ID`), a non-finite or non-scalar `id` (`NaN`, `Infinity`, `1e9999`, or a nested value such as `[1e999]`) on execute, vision, reset, or cell mirror, a bad vision multipart body, a missing vision `image` part and `file_path` (`MISSING_IMAGE_SOURCE`; a non-string or empty path that reaches the worker is `INVALID_FILE_PATH`), vision `image` part and `file_path` together (`INVALID_REQUEST`), vision `params` that is not an object, an unknown vision `helper` (`INVALID_REQUEST`; omitted or blank stays `extract_text`), vision `file_path` not under `ocr.allow_paths` (`FILE_PATH_DENIED`), a vision path that is missing, not a regular file, or unreadable (`FILE_NOT_FOUND`, `NOT_A_FILE`, `FILE_READ_ERROR`), `Transfer-Encoding: chunked`, invalid or missing `Content-Length`, truncated body, or mid-read connection error (`BAD_FRAMING`), an unknown or malformed cell op or conflicting moves (`BAD_CELL_OP`), or unsorted or duplicate cell positions (`CELLS_NOT_SORTED`) | `{"id"?: "...", "status": "error", "code"?: "...", "error": "..."}` |
+| **`401 Unauthorized`** | Missing or incorrect `Authorization: Bearer {secret}` on `/v1/execute`, `/v1/session/reset`, `/v1/vision`, `/v1/cells/sync`, or `/v1/cells/results` (`UNAUTHORIZED`) | `{"status": "error", "code": "UNAUTHORIZED", "error": "Unauthorized"}` + `WWW-Authenticate: Bearer` |
 | **`403 Forbidden`** | Cross-origin request or non-loopback Host header in keyless mode (`CROSS_ORIGIN_REFUSED`) | `{"status": "error", "code": "CROSS_ORIGIN_REFUSED", "error": "..."}` |
 | **`404 Not Found`** | Unknown path | Plaintext `Not Found` |
 | **`405 Method Not Allowed`** | Known path with wrong HTTP verb; HEAD on any path gets a bodiless 405 with `Allow: GET, POST` and `Connection: close` | Plaintext `Method Not Allowed` + `Allow` header |
@@ -304,7 +366,7 @@ Each error `code` and its status live in [`error_codes.py`](error_codes.py); `te
 | **`413 Payload Too Large`**| Request body exceeds `max_body_bytes` (`PAYLOAD_TOO_LARGE`), the execute frame exceeds the IPC limit (`PAYLOAD_TOO_LARGE`), the result frame does (`RESULT_TOO_LARGE`), a vision image is larger than 32 MiB (`FILE_TOO_LARGE`), or a session cell mirror exceeds `max_mirror_cells` or `max_mirror_bytes` (`MIRROR_TOO_LARGE`) | `{"status": "error", "code"?: "PAYLOAD_TOO_LARGE"\|"RESULT_TOO_LARGE"\|"FILE_TOO_LARGE"\|"MIRROR_TOO_LARGE", "error": "..."}` |
 | **`414 URI Too Long`** | Request line exceeds 65536 bytes | Stdlib HTML error page (not JSON) |
 | **`501 Not Implemented`** | `/v1/vision` when this server's `ocr_workers` is 0 (`VISION_SERVICE_DISABLED`), or the OCR backend module is not in this image (`VISION_BACKEND_MISSING`; retry cannot help). A vision pool already built in-process with workers does not make this HTTP 200. | `{"id"?: "...", "status": "error", "code": "VISION_SERVICE_DISABLED"\|"VISION_BACKEND_MISSING", "error": "..."}` |
-| **`503 Service Unavailable`** | `/v1/execute`, `/v1/session/reset`, or `/v1/vision` when the cell never ran and a proxy may retry (`WORKER_POOL_BUSY`, `VISION_POOL_BUSY`, `SERVICE_SHUTDOWN`, `WORKER_SPAWN_FAILED`, `WORKER_PIPE_BROKEN`, `QUEUE_TIMEOUT`, `VISION_UNAVAILABLE`). A full permit set queues until the request deadline. Execute and vision use the clamped `timeout_ms` (the pool default when it is omitted: `default_timeout_sec` or `ocr_timeout_sec`, at most `max_timeout_sec`). Session reset has no `timeout_ms`; its budget is `max_timeout_sec`, the longest cell it can be queued behind, spent on the permit, the session gate and the worker lease; the worker-side reset action itself has a fixed 5 s budget. 503 is that timeout. A few milliseconds of queueing is the steady state at 200–400 rps and stays HTTP 200. Sticky execute and session reset share a listener cap. A vision request that never leased a worker is `VISION_POOL_BUSY` at 503, same as the route's accept-deadline pre-check. coolwsd treats 503 (any non-200) as transient: the cell shows `#VALUE!` and the AddIn retries after its window. | `{"id"?: "...", "status": "error", "code": "...", "error": "..."}` |
+| **`503 Service Unavailable`** | `/v1/execute`, `/v1/session/reset`, `/v1/vision`, `/v1/cells/sync`, or `/v1/cells/results` when the request never ran and a proxy may retry (`WORKER_POOL_BUSY`, `VISION_POOL_BUSY`, `SERVICE_SHUTDOWN`, `WORKER_SPAWN_FAILED`, `WORKER_PIPE_BROKEN`, `QUEUE_TIMEOUT`, `VISION_UNAVAILABLE`). A full permit set queues until the request deadline. Execute and vision use the clamped `timeout_ms` (the pool default when it is omitted: `default_timeout_sec` or `ocr_timeout_sec`, at most `max_timeout_sec`). Session reset has no `timeout_ms`; its budget is `max_timeout_sec`, the longest cell it can be queued behind, spent on the permit, the session gate and the worker lease; the worker-side reset action itself has a fixed 5 s budget. 503 is that timeout. A few milliseconds of queueing is the steady state at 200–400 rps and stays HTTP 200. Sticky execute, session reset, vision, and `/v1/cells/sync` share the main permit pool, while `/v1/cells/results` uses its own poll permit pool. A vision request that never leased a worker is `VISION_POOL_BUSY` at 503, same as the route's accept-deadline pre-check. coolwsd treats 503 (any non-200) as transient: the cell shows `#VALUE!` and the AddIn retries after its window. | `{"id"?: "...", "status": "error", "code": "...", "error": "..."}` |
 | **`500 Internal Server Error`**| Unhandled server exception (`INTERNAL_ERROR`), missing `wsgi.input`, JSON encoding failure (`INTERNAL_ERROR`), worker-side session reset error, a worker that died, rejected a response frame, or returned no frame (`WORKER_CRASHED`, `WORKER_IPC_ERROR`, `EMPTY_RESPONSE`), or a dict-shaped internal fault (`VISION_WORKER_ERROR`, `WORKER_EXECUTION_ERROR`). A `WORKER_EXECUTION_ERROR` wrapped in forwarded `result_json` stays HTTP 200 | `{"id"?: "...", "status": "error", "code"?: "...", "error": "..."}` |
 
 ---
@@ -328,7 +390,7 @@ Rules:
 - **Host header validation in keyless mode** → When running without an API key, the server rejects requests with a missing, empty, or non-loopback `Host` header with `403 Forbidden` (for example, accessing via a Docker service name such as `http://python-compute:8000` gets 403, and an HTTP/1.0 client that omits `Host` does too). Only loopback Host headers (`localhost`, `127.0.0.1`, `[::1]`) are accepted.
 - **Empty bind address (`--host ""`)** → Binding `--host ""` binds loopback interfaces only.
 - **Any other bind without a key** → `ComputeSettings.validate` refuses to start. This includes `0.0.0.0` and `::`. `docker-entrypoint.sh` only execs the server.
-- **Key configured** → `/v1/execute`, `/v1/session/reset`, and `/v1/vision` require a `Bearer {token}` match
+- **Key configured** → `/v1/execute`, `/v1/session/reset`, `/v1/vision`, `/v1/cells/sync`, and `/v1/cells/results` require a `Bearer {token}` match
   (`hmac.compare_digest` on the UTF-8 bytes). The scheme prefix `Bearer ` is matched case-insensitively per RFC 7235 (`bearer `, `BEARER `, etc.). A non-ASCII token or key is a 401 or a match, not a dropped connection. Failures return HTTP 401 + `WWW-Authenticate: Bearer`.
 - `PYTHON_COMPUTE_API_KEY` is not stripped. A key file drops one trailing newline and keeps surrounding spaces. The same secret text is the same bytes from either source.
 - **Unknown JSON keys** are a startup error. A raw `api_key` in the file is a startup error.
@@ -385,6 +447,11 @@ Example JSON: [`python-compute.example.json`](python-compute.example.json). The 
 | `PYTHON_COMPUTE_OCR_TIMEOUT_SEC` | OCR/Vision execution timeout in seconds | `60` |
 | `PYTHON_COMPUTE_OCR_MAX_TASKS` | Tasks before recycling OCR worker process | `100` |
 | `PYTHON_COMPUTE_MAX_CODE_CHARS` | Max `code` string length | `262144` |
+| `PYTHON_COMPUTE_MAX_MIRROR_CELLS` | Max mirrored `=PY()` cells per session (`413 MIRROR_TOO_LARGE` above) | `20000` |
+| `PYTHON_COMPUTE_MAX_MIRROR_BYTES` | Max stored code and data bytes per session mirror (`413 MIRROR_TOO_LARGE` above); the result ring has its own byte limit of the same size | `268435456` (256 MiB) |
+| `PYTHON_COMPUTE_CELL_WAIT_SEC` | Max seconds a mirror pass waits for missing cell code or fresh `waits_on` data | `5.0` |
+| `PYTHON_COMPUTE_RESULTS_POLL_SEC` | Max seconds `/v1/cells/results` long-polls before returning an empty batch | `25.0` |
+| `PYTHON_COMPUTE_MIRROR_IDLE_SEC` | Idle seconds without an active poll or sync before a session mirror is evicted | `3600.0` (1 hour) |
 | `PYTHON_COMPUTE_OCR_ALLOW_PATHS` | `{os.pathsep}`-separated prefixes allowed for vision `file_path` (empty = deny) | `""` |
 | `PYTHON_COMPUTE_IMAGE_FORMATS` | Comma-separated matplotlib formats for a plot. The first entry is rendered; an `svg` first entry can come back as `png` (see the `images[]` paragraph above). Allowed: `png`, `jpeg`, `webp`, `svg`. Collabora's add-in accepts `png` and `jpeg` and refuses `webp` and `svg`, so put `webp` or `svg` first only for another client. | `png,jpeg,webp` |
 
@@ -512,7 +579,7 @@ The Python Compute Service is structured as a resilient master HTTP server front
 
 ### 1. Master HTTP Router (~20MB RAM)
 - Ultra-thin network process that accepts HTTP connections, verifies Bearer authentication tokens, and forwards each job as a **length-prefixed Pickle 5 envelope** on the worker's stdin pipe. Large formula `data` / results are **raw JSON bytes** inside that envelope (not a second codec stage).
-- **HTTP listener**: The accept pool is $\max(8, W + O + 4)$ threads, where $W$ is formula workers and $O$ is OCR workers (8 by default). Execute (isolated or sticky), session reset and vision share one semaphore of that count minus two, so two threads are always free for `GET /health`. A permit waits until the request deadline instead of failing immediately, and past it the worker pool lease (`lease_specific` / `lease_any`) queues for a worker under the same deadline. A header or body read occupies its listener before the permit. The accept queue is capped (default 128); past the ceiling the accept thread closes the socket and writes no response. Compute HTTP 503 is worker admission, not this path.
+- **HTTP listener**: The base accept pool is $\max(8, W + O + 4)$ threads, where $W$ is formula workers and $O$ is OCR workers (8 by default), plus `results_poll_permits = max(32, W * 16)` dedicated listener slots for `/v1/cells/results` long-polls (threads are created lazily on demand). Execute (isolated or sticky), session reset, vision, and `/v1/cells/sync` share one semaphore of $\max(8, W + O + 4) - 2$, so two threads stay free for `GET /health`; `/v1/cells/results` uses its own `results_poll_permits` semaphore so waiting polls never starve syncs or executes, and excess polls get an immediate 503 with `Retry-After` instead of waiting on a listener thread. Other routes wait on a permit until the request deadline instead of failing immediately, and past it the worker pool lease (`lease_specific` / `lease_any`) queues for a worker under the same deadline. A header or body read occupies its listener before the permit. The accept queue is capped (default 128); past the ceiling the accept thread closes the socket and writes no response. Compute HTTP 503 is worker admission, not this path.
 - **HTTP/1.1 & Transfer Semantics**: The server speaks HTTP/1.1 and parks idle keep-alive connections for the next request. An HTTP/1.0 request is answered with `Connection: close` (keep-alive is not advertised for 1.0). A chunked body is not decoded; body-reading routes return `400 Bad Request` and close. A 401 or a reset permit failure before that read also closes when `Transfer-Encoding` contains `chunked`, including together with `Content-Length`. The reset body is read before the permit. `/v1/execute` and `/v1/vision` also return 400 when `Content-Length` is missing. `/v1/session/reset` treats a missing or zero `Content-Length` as an empty body. A total body-read deadline keeps a slow client from holding a listener thread. Request line and headers use a 10 s per-read socket timeout; a stall past it closes the connection with no response. A pipelined request already in the buffer is served by the same worker; an idle connection holds no thread, closes after 30 s, and the oldest closes when more than 500 are parked.
 - **Sticky sessions**: A sticky call queues for its designated worker inside the pool while holding a shared permit. A burst of sticky calls for one busy worker can take every permit while other workers idle, and isolated calls then wait or return 503. Size listeners for the largest such burst: the permits are $\max(8, W + O + 4) - 2$, so add formula or OCR workers to raise it.
 - **Unbreakable Design**: The master process never executes user code directly, ensuring that user errors, native crashes, or memory spikes cannot destabilize the HTTP service.
