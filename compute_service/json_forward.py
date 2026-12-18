@@ -676,7 +676,7 @@ def _load_cells_json_object(body: bytes, content_type: str | None) -> dict[str, 
         raise ExecuteRequestError("multipart bodies are not accepted on this endpoint", code=ec.BAD_REQUEST_BODY)
     try:
         obj = json.loads(body.decode("utf-8"), parse_constant=reject_json_constant)
-    except (UnicodeDecodeError, ValueError) as exc:
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise ExecuteRequestError("Invalid JSON body", code=ec.BAD_REQUEST_BODY) from exc
     if not isinstance(obj, dict):
         raise ExecuteRequestError("Request body must be a JSON object", code=ec.BAD_REQUEST_BODY)
@@ -749,7 +749,8 @@ def _parse_cell_op(raw: Any, move_srcs: set[CellPos], move_dsts: set[CellPos]) -
         else:
             try:
                 data_text = json.dumps(raw_data, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
-            except ValueError as exc:
+            # json.dumps can refuse nesting that json.loads accepted (Python 3.14).
+            except (ValueError, RecursionError) as exc:
                 raise ExecuteRequestError("Invalid JSON value in set op 'data'", code=ec.BAD_REQUEST_BODY) from exc
             try:
                 data_json = data_text.encode("utf-8")

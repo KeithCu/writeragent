@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from compute_service import error_codes as ec
+from compute_service import json_forward
 from compute_service.config import ComputeSettings, ConfigError, load_settings
 from compute_service.json_forward import (
     CellsResultsReply,
@@ -26,6 +27,9 @@ from compute_service.json_forward import (
     parse_cells_results,
     parse_cells_sync,
 )
+
+
+_DEEP = b"[" * 200_000 + b"]" * 200_000
 
 
 def _jbytes(obj: Any) -> bytes:
@@ -443,6 +447,7 @@ def test_invalid_mirror_settings_from_json_rejected(tmp_path: Path, field_name: 
         (b'{"sync_id": 1, "reset": 0}', "application/json"),
         (b'{"sync_id": 1, "ops": null}', "application/json"),
         (b'{"sync_id": 1, "cells": "A1"}', "application/json"),
+        (b'{"sync_id": 1, "x": ' + _DEEP + b"}", "application/json"),
     ],
 )
 def test_sync_bad_body_and_top_level_fields(body: bytes, content_type: str) -> None:
@@ -465,11 +470,24 @@ def test_sync_bad_body_and_top_level_fields(body: bytes, content_type: str) -> N
         (b'{"after": 0.0}', "application/json"),
         (b'{"after": "0"}', "application/json"),
         (b'{"after": null}', "application/json"),
+        (b'{"after": 0, "x": ' + _DEEP + b"}", "application/json"),
     ],
 )
 def test_results_bad_body_and_fields(body: bytes, content_type: str) -> None:
     with pytest.raises(ExecuteRequestError) as exc_info:
         parse_cells_results(body, content_type)
+    assert exc_info.value.code == ec.BAD_REQUEST_BODY
+
+
+def test_set_data_redump_recursion_is_bad_request_body(monkeypatch: pytest.MonkeyPatch) -> None:
+    body = _jbytes({"sync_id": 1, "ops": [{"op": "set", "cell": [0, 0, 0], "code": "1", "data": [[1]]}]})
+
+    def _too_deep(*_args: Any, **_kwargs: Any) -> str:
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr(json_forward.json, "dumps", _too_deep)
+    with pytest.raises(ExecuteRequestError) as exc_info:
+        parse_cells_sync(body, "application/json")
     assert exc_info.value.code == ec.BAD_REQUEST_BODY
 
 
