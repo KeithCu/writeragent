@@ -35,6 +35,8 @@ FILE_PATH_DENIED = _code("FILE_PATH_DENIED", "400 Bad Request")
 FILE_NOT_FOUND = _code("FILE_NOT_FOUND", "400 Bad Request")
 NOT_A_FILE = _code("NOT_A_FILE", "400 Bad Request")
 FILE_READ_ERROR = _code("FILE_READ_ERROR", "400 Bad Request")
+BAD_CELL_OP = _code("BAD_CELL_OP", "400 Bad Request")
+CELLS_NOT_SORTED = _code("CELLS_NOT_SORTED", "400 Bad Request")
 
 # 401: Bearer auth failed on a protected route.
 UNAUTHORIZED = _code("UNAUTHORIZED", "401 Unauthorized")
@@ -45,10 +47,11 @@ CROSS_ORIGIN_REFUSED = _code("CROSS_ORIGIN_REFUSED", "403 Forbidden")
 # 408: the HTTP layer could not read the full request body in time.
 READ_TIMEOUT = _code("READ_TIMEOUT", "408 Request Timeout")
 
-# 413: a request, result, or vision file over its size cap.
+# 413: a request, result, mirror, or vision file over its size cap.
 PAYLOAD_TOO_LARGE = _code("PAYLOAD_TOO_LARGE", "413 Payload Too Large")
 RESULT_TOO_LARGE = _code("RESULT_TOO_LARGE", "413 Payload Too Large")
 FILE_TOO_LARGE = _code("FILE_TOO_LARGE", "413 Payload Too Large")
+MIRROR_TOO_LARGE = _code("MIRROR_TOO_LARGE", "413 Payload Too Large")
 
 # 500: the cell may have run, or the response itself is the fault; a retry could repeat it.
 # A formula WORKER_EXECUTION_ERROR inside forwarded result_json stays 200.
