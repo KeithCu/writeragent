@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, replace
+import hashlib
 import json
 import logging
 import threading
@@ -99,11 +100,8 @@ class MirrorCell:
     timeout_ms: int | None = None
     waits_on: tuple[CellPos, ...] = ()
     seen: int = 0
-    result_json: bytes | None = None
-    result_status: CellStatus | None = None
-    result_error: str | None = None
-    result_images: list[dict[str, Any]] | None = None
-    result_seq: int = 0
+    # Hash of the last published result; only change detection needs it, so result bytes are not kept.
+    result_digest: bytes | None = None
 
 
 @dataclass
@@ -118,6 +116,7 @@ class _Pass:
     running_cell: CellPos | None = None
     cancelled: bool = False
     needs_reset: bool = False
+    kernel_restarted: bool = False
 
 
 @dataclass
@@ -143,6 +142,7 @@ class _Session:
     stopped: bool
     runner: BackgroundHandle | None
     standalone_reset: bool = False
+    reset_running: bool = False
 
 
 def _normalize_init_script(raw: str | None) -> str | None:
@@ -150,12 +150,10 @@ def _normalize_init_script(raw: str | None) -> str | None:
 
 
 def _cell_bytes(cell: MirrorCell) -> int:
-    # Count stored result_json alongside code and data so max_mirror_bytes bounds
-    # the total per-session memory held in the master HTTP process.
-    code_len = len(cell.code.encode("utf-8")) if cell.code is not None else 0
+    # Count lone surrogates here so sync succeeds; the worker reports them as a per-cell error, like /v1/execute.
+    code_len = len(cell.code.encode("utf-8", "surrogatepass")) if cell.code is not None else 0
     data_len = len(cell.data_json) if cell.data_json is not None else 0
-    res_len = len(cell.result_json) if cell.result_json is not None else 0
-    return code_len + data_len + res_len
+    return code_len + data_len
 
 
 def _result_entry_bytes(entry: CellResult, raw: bytes) -> int:
@@ -413,13 +411,16 @@ class CellMirror:
 
     def _start_pass_unlocked(self, session: _Session, staged: dict[CellPos, MirrorCell]) -> bool:
         """Cancel any active pass and start a new one (or schedule standalone reset on an empty mirror)."""
-        if session.current is not None:
-            session.current.cancelled = True
+        old = session.current
+        if old is not None:
+            old.cancelled = True
         if staged:
             pass_id = session.next_pass_id
             session.next_pass_id += 1
             session.last_pass_id = pass_id
-            session.current = _Pass(pass_id=pass_id, order=tuple(sorted(staged)), done=set(), changed={}, needs_reset=session.pending_reset)
+            # Keep the cancelled pass's markers so a dependent that has not yet seen a change still waits for its data.
+            inherited_changed = dict(old.changed) if old is not None else {}
+            session.current = _Pass(pass_id=pass_id, order=tuple(sorted(staged)), done=set(), changed=inherited_changed, needs_reset=session.pending_reset)
             session.standalone_reset = False
             return True
         session.current = None
@@ -491,13 +492,25 @@ class CellMirror:
                 if req.reset or init_changed:
                     session.pending_reset = True
 
+                if move_map:
+                    if session.current is not None:
+                        _rekey_pass(session.current, move_map)
+                    if session.last_pass is not None:
+                        _rekey_pass(session.last_pass, move_map)
+                    # Entries are copied because a poll reply may still be serializing the old dicts.
+                    rekeyed: deque[tuple[CellResult, bytes, int]] = deque()
+                    for entry, raw, nbytes in session.results:
+                        pos = (entry["cell"][0], entry["cell"][1], entry["cell"][2])
+                        if pos in move_map:
+                            moved_entry = entry.copy()
+                            moved_entry["cell"] = list(move_map[pos])
+                            rekeyed.append((moved_entry, raw, nbytes))
+                        else:
+                            rekeyed.append((entry, raw, nbytes))
+                    session.results = rekeyed
+
                 must_start = req.run or req.reset or init_changed or req.sync_id == 1 or pos_changed or order_changed
                 if not must_start:
-                    if move_map:
-                        if session.current is not None:
-                            _rekey_pass(session.current, move_map)
-                        if session.last_pass is not None:
-                            _rekey_pass(session.last_pass, move_map)
                     ref_pass = session.current or session.last_pass
                     for pos, old_cell in pre_set_state.items():
                         new_cell = staged[pos]
@@ -534,8 +547,8 @@ class CellMirror:
             wait_end = time.monotonic() + min(self._settings.results_poll_sec, max(0.0, deadline.left()))
             with session.cond:
                 while True:
-                    # Include pending standalone_reset on an empty mirror so polls reflect in-flight reset work.
-                    running = (session.current is not None or session.standalone_reset) and not session.stopped
+                    # Pending or in-flight resets on an empty mirror count as running.
+                    running = (session.current is not None or session.standalone_reset or session.reset_running) and not session.stopped
                     if req.after < session.trimmed_before_seq or req.after >= session.next_seq:
                         return (_results_reply(req.req_id, "out_of_order", pass_id=_session_pass_id(session), running=running, results=[]), [])
                     # Drop entries the client has already acknowledged so polled results do not accumulate in RAM.
@@ -645,19 +658,10 @@ class CellMirror:
 
         cell = session.cells.get(pos)
         if cell is not None:
-            new_bytes = raw_result_bytes if cell_status == "ok" else None
-            changed = (
-                cell.result_seq == 0
-                or cell.result_status != cell_status
-                or cell.result_json != new_bytes
-                or cell.result_error != error_text
-                or cell.result_images != images
-            )
-            cell.result_status = cell_status
-            cell.result_json = new_bytes
-            cell.result_error = error_text
-            cell.result_images = images
-            cell.result_seq = seq
+            new_bytes = raw_result_bytes if cell_status == "ok" else b""
+            digest = hashlib.blake2b(repr((cell_status, new_bytes, error_text, images)).encode("utf-8"), digest_size=16).digest()
+            changed = digest != cell.result_digest
+            cell.result_digest = digest
             if changed and cell_status != "skipped":
                 pass_obj.changed[pos] = seq
 
@@ -680,6 +684,7 @@ class CellMirror:
                 if session.current is None and session.standalone_reset:
                     session.standalone_reset = False
                     session.pending_reset = False
+                    session.reset_running = True
                     run_standalone = True
                     pass_obj = None
                 else:
@@ -687,11 +692,14 @@ class CellMirror:
                     pass_obj = session.current
 
             if run_standalone:
-                if self._call_reset_session(session.session_id).get("status") != "ok":
-                    with session.cond:
+                reset_ok = self._call_reset_session(session.session_id).get("status") == "ok"
+                with session.cond:
+                    session.reset_running = False
+                    if not reset_ok:
                         session.pending_reset = True
                         if session.current is not None:
                             session.current.needs_reset = True
+                    session.cond.notify_all()
                 continue
             assert pass_obj is not None
             try:
@@ -794,6 +802,12 @@ class CellMirror:
                 pass_obj.running_cell = None
                 if _pass_cancelled(session, pass_obj):
                     return
+                if envelope.get("session_reset") and pass_obj.next_index > 0 and not pass_obj.kernel_restarted:
+                    # The worker lost the namespace that earlier cells of this pass built; re-run the pass once from cell 0.
+                    pass_obj.kernel_restarted = True
+                    pass_obj.next_index = 0
+                    pass_obj.done.clear()
+                    continue
                 assert cur_pos is not None
                 self._publish_unlocked(session, pass_obj, cur_pos, cell_status, raw_result_bytes, error_text, images)
                 pass_obj.done.add(cur_pos)

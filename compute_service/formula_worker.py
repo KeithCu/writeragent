@@ -84,6 +84,26 @@ def _handle_request(req: dict[str, Any]) -> dict[str, Any]:
             return res
         return {"id": req_id, "status": "ok"}
 
+    session_id = req.get("session_id")
+    # The pool sends a session id only for a sticky call; isolated calls carry None.
+    use_session: str | None = session_id if isinstance(session_id, str) and session_id else None
+
+    # Geometric recalc resets the shared namespace to its post-init state on the first cell of a pass
+    # without re-running init_script: SESSIONS keeps the untouched {session_id}:init executor, and
+    # clearing seeded_digest makes seed_shared re-copy shallow references. This runs before any
+    # validation so every reply from a worker that received reset_to_init means the reset happened;
+    # formula_mirror disarms reset_to_init on that guarantee.
+    if req.get("reset_to_init") and use_session is not None:
+        # imported per request: the sandbox graph is heavy and loads after the ready handshake
+        from plugin.scripting.venv.venv_sandbox import SESSIONS
+
+        executor = SESSIONS.executor(use_session)
+        if executor is not None:
+            executor.state.clear()
+            executor.state["__name__"] = "__main__"
+            executor.custom_tools.clear()
+            SESSIONS.set_seeded_digest(use_session, "")
+
     code = req.get("code")
     if not code or not isinstance(code, str):
         return json_forward_envelope(
@@ -98,7 +118,6 @@ def _handle_request(req: dict[str, Any]) -> dict[str, Any]:
             namespace_created=False,
         )
 
-    session_id = req.get("session_id")
     timeout_sec = req.get("timeout_sec")
     init_script = req.get("init_script")
 
@@ -108,23 +127,9 @@ def _handle_request(req: dict[str, Any]) -> dict[str, Any]:
 
         # Lazy import to avoid loading the heavy sandbox graph at module load time.
         from plugin.scripting.venv.sandbox_request import SandboxRequest
-        from plugin.scripting.venv.venv_sandbox import SESSIONS, run_sandboxed_code
+        from plugin.scripting.venv.venv_sandbox import run_sandboxed_code
 
         eff_timeout = DEFAULT_SETTINGS.default_timeout_sec if timeout_sec is None else timeout_sec
-
-        # The pool sends a session id only for a sticky call; isolated calls carry None.
-        use_session: str | None = session_id if isinstance(session_id, str) and session_id else None
-
-        # Geometric recalc resets the shared cell namespace back to its post-init state on cell 0
-        # without re-running init_script: SESSIONS keeps the untouched {session_id}:init executor,
-        # and clearing seeded_digest makes seed_shared re-copy shallow references before cell 0 runs.
-        if req.get("reset_to_init") and use_session is not None:
-            executor = SESSIONS.executor(use_session)
-            if executor is not None:
-                executor.state.clear()
-                executor.state["__name__"] = "__main__"
-                executor.custom_tools.clear()
-                SESSIONS.set_seeded_digest(use_session, "")
 
         # A shared request always names its init session: the kit sends init_script on
         # every execute while the document has one, so a missing or blank script means

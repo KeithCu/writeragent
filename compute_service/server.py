@@ -796,7 +796,8 @@ def _gated(
         if remaining <= 0:
             return _error(_start, ec.QUEUE_TIMEOUT, "Request deadline expired before execution.", req_id=req_id, extra_headers=[("Retry-After", "1")])
 
-        if not semaphore.acquire(timeout=remaining):
+        # A results poll that finds every poll permit taken answers 503 at once instead of holding a listener thread.
+        if not semaphore.acquire(timeout=0 if route.use_poll_semaphore else remaining):
             return _error(_start, route.busy_code, route.busy_message, req_id=req_id, extra_headers=[("Retry-After", "1")])
         acquired = True
 
