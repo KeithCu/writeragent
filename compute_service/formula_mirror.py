@@ -696,6 +696,8 @@ class CellMirror:
             self._publish_unlocked(session, pass_obj, pos, "error", b"", error_text, None)
             pass_obj.done.add(pos)
         pass_obj.next_index = len(pass_obj.order)
+        # Kept like a finished pass, so a later forward-read update is recognised as settling.
+        session.last_pass = pass_obj
         session.current = None
         session.cond.notify_all()
 

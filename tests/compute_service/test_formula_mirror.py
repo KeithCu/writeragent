@@ -904,6 +904,48 @@ def test_worker_infra_error_reported_without_restarting_pass(err_code: str, err_
         mirror.shutdown()
 
 
+def test_forward_read_update_after_pass_ended_early_does_not_start_a_pass() -> None:
+    def exec_fn(**kw: Any) -> dict[str, Any]:
+        if kw["code"] == "c":
+            return {"status": "error", "code": ec.WORKER_POOL_BUSY, "error": "busy"}
+        return _ok_env(kw["code"])
+
+    pool = _FakePool(exec_fn=exec_fn)
+    settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=0.5)
+    mirror = _make_mirror(pool, settings)
+    app = create_wsgi_app(settings, mirror=mirror)
+    sid = "settle-after-early-end"
+    try:
+        # A reads B, which comes later; C never runs, so pass 1 ends early after B's result changed.
+        _post_json(
+            app,
+            "/v1/cells/sync",
+            {
+                "sync_id": 1,
+                "cells": [[0, 0, 0], [0, 1, 0], [0, 2, 0]],
+                "ops": [
+                    {"op": "set", "cell": [0, 0, 0], "code": "a", "data": 1, "waits_on": [[0, 1, 0]], "seen": 0},
+                    {"op": "set", "cell": [0, 1, 0], "code": "b"},
+                    {"op": "set", "cell": [0, 2, 0], "code": "c"},
+                ],
+            },
+            session_id=sid,
+        )
+        res, _ = _collect_until(app, sid, after=0, count=3, until_idle=True)
+        b_seq = next(r["seq"] for r in res if r["cell"] == [0, 1, 0])
+
+        # Calc sends A's new data once it has seen B's result: that only settles A for the next pass.
+        code, rep, _ = _post_json(
+            app,
+            "/v1/cells/sync",
+            {"sync_id": 2, "ops": [{"op": "set", "cell": [0, 0, 0], "code": "a", "data": 2, "waits_on": [[0, 1, 0]], "seen": b_seq}]},
+            session_id=sid,
+        )
+        assert code == 200 and rep["started"] is False
+    finally:
+        mirror.shutdown()
+
+
 def test_unrun_error_on_cell0_ends_pass_and_next_pass_still_resets() -> None:
     busy_once = [True]
 
