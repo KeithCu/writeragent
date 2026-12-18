@@ -36,9 +36,6 @@ from plugin.scripting.config_limits import HOST_IPC_READ_GRACE_SEC
 
 log = logging.getLogger("compute_service.formula")
 
-# The child never ran the cell. Dropping the lost-session marker on these
-# codes would hide a reset kernel from the next sticky call.
-_UNRUN_RESULT_CODES = frozenset({ec.QUEUE_TIMEOUT, ec.PAYLOAD_TOO_LARGE, ec.WORKER_SPAWN_FAILED, ec.WORKER_PIPE_BROKEN})
 # Budget for the worker-side reset_session action only (a dictionary drop in the child).
 # Fixed, not the clock's remainder: under MIN_REQUEST_SEC the worker refuses the request
 # before sending, and a short budget above that would SIGKILL the worker, with every
@@ -376,7 +373,7 @@ class FormulaProcessPool(BaseProcessPool):
                 if (
                     session_id is not None
                     and result is not None
-                    and result.get("code") not in _UNRUN_RESULT_CODES
+                    and result.get("code") not in ec.UNRUN_RESULT_CODES
                 ):
                     now = time.monotonic()
                     sess = self._sessions.get(session_id)

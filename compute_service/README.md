@@ -340,7 +340,8 @@ Maintains a per-workbook mirror of `=PY()` cells in [`formula_mirror.py`](formul
     ]
   }
   ```
-  - Top-level `status` is `"ok"`, `"unknown_session"`, or `"out_of_order"` (`after` predates the trimmed result ring).
+  - Top-level `status` is `"ok"`, `"unknown_session"`, or `"out_of_order"` (`after` predates the trimmed result ring or is ahead of the session's sequence counter, e.g. after a service restart or idle eviction; on `unknown_session` or refill to a fresh session, reset `after` to `0`).
+  - The result ring drops entries already acknowledged by a poll (`seq <= after`) and trims oldest entries when either the entry count or total result bytes exceed `max_mirror_bytes`.
   - Per-cell `status` is `"ok"` (with `"result"` and optional `"images"`), `"error"` (with `"error"`, including runtime errors and infrastructure faults such as `WORKER_CRASHED`), `"timeout"` (sandbox or host `EXECUTION_TIMEOUT`, with `"error"`), or `"skipped"` (no code arrived within `cell_wait_sec`).
   - Long polls use a dedicated permit semaphore (`results_poll_permits = max(32, workers * 16)`) and dedicated listener headroom so waiting polls never starve `/v1/cells/sync`, `/v1/execute`, `/v1/session/reset`, `/v1/vision`, or `/health`.
 

@@ -74,3 +74,8 @@ WORKER_SPAWN_FAILED = _code("WORKER_SPAWN_FAILED", "503 Service Unavailable")
 WORKER_PIPE_BROKEN = _code("WORKER_PIPE_BROKEN", "503 Service Unavailable")
 QUEUE_TIMEOUT = _code("QUEUE_TIMEOUT", "503 Service Unavailable")
 VISION_UNAVAILABLE = _code("VISION_UNAVAILABLE", "503 Service Unavailable")
+
+# Codes where a leased worker never ran the cell (the host-side lost-session marker stays).
+UNRUN_RESULT_CODES: frozenset[str] = frozenset(
+    {QUEUE_TIMEOUT, PAYLOAD_TOO_LARGE, WORKER_SPAWN_FAILED, WORKER_PIPE_BROKEN}
+)

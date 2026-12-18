@@ -26,6 +26,7 @@ from compute_service.json_forward import (
     dumps_cells_results,
     parse_cells_results,
     parse_cells_sync,
+    scan_worker_result_json,
 )
 
 
@@ -585,3 +586,46 @@ def test_bad_cell_ops_rejected(ops: list[Any]) -> None:
     with pytest.raises(ExecuteRequestError) as exc_info:
         parse_cells_sync(_jbytes({"sync_id": 1, "ops": ops}), "application/json")
     assert exc_info.value.code == ec.BAD_CELL_OP
+
+
+# Worker result_json scanner (inverse of dumps_cells_results splicing)
+
+def test_scan_worker_result_json_escapes_nested_strings_and_key_order() -> None:
+    # Arbitrary key order, escaped quotes/backslashes, and braces/brackets inside nested strings
+    raw_result = rb'{"k": "a \"quoted\" \\\\ } ] [ { end", "grid": [[1, 2], ["x}\\", null]]}'
+    payload = (
+        b'  { "stdout": "ignored } \\" text", '
+        b'"images": [{"format": "png", "data_b64": "AAAA"}], '
+        b'"result": ' + raw_result + b', '
+        b'"status": "ok" }  '
+    )
+    fields = scan_worker_result_json(payload)
+    assert fields == {
+        "status": b'"ok"',
+        "result": raw_result,
+        "images": b'[{"format": "png", "data_b64": "AAAA"}]',
+    }
+    # Empty object returns empty dict; error key extracted alongside status
+    assert scan_worker_result_json(b"{}") == {}
+    err_fields = scan_worker_result_json(rb'{"error": "bad \\\"quote\\\"", "status": "error"}')
+    assert json.loads(err_fields["error"].decode("utf-8")) == 'bad \\"quote\\"'
+    assert json.loads(err_fields["status"].decode("utf-8")) == "error"
+
+
+@pytest.mark.parametrize(
+    "bad_body",
+    [
+        b"",
+        b"[]",
+        b'{"status": "ok"',
+        b'{"status" "ok"}',
+        b'{"status": "unterminated',
+        b'{"status": "trailing-escape\\',
+        b'{"status": [1, 2}',
+        b'{"status": "ok"} trailing',
+        b'{} extra',
+    ],
+)
+def test_scan_worker_result_json_rejects_malformed(bad_body: bytes) -> None:
+    with pytest.raises(ValueError):
+        scan_worker_result_json(bad_body)

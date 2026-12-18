@@ -21,7 +21,7 @@ import json
 import logging
 import threading
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from compute_service import error_codes as ec
 from compute_service.config import ComputeSettings, clamp_timeout_ms
@@ -37,6 +37,7 @@ from compute_service.json_forward import (
     MoveCell,
     SetCell,
     SyncStatus,
+    scan_worker_result_json,
 )
 from plugin.framework.child_runtime import Deadline
 from plugin.framework.worker_pool import BackgroundHandle, run_in_background
@@ -50,19 +51,27 @@ log = logging.getLogger("compute_service.mirror")
 # post-init namespace restoration in one place.
 reset_namespace_per_pass: bool = True
 
-# Pool error codes meaning the request never reached a worker process, so cell 0's
-# reset_to_init flag must remain armed for the next attempt in the same pass.
-_UNRUN_CODES = frozenset(
-    {
-        ec.WORKER_POOL_BUSY,
-        ec.QUEUE_TIMEOUT,
-        ec.PAYLOAD_TOO_LARGE,
-        ec.WORKER_SPAWN_FAILED,
-        ec.WORKER_PIPE_BROKEN,
-        ec.SERVICE_SHUTDOWN,
-    }
-)
-_JSON_WS = frozenset({0x09, 0x0A, 0x0D, 0x20})
+# Extend the post-lease unrun set with pre-lease codes (busy / shutdown) so
+# cell 0 keeps reset_to_init armed until a worker actually receives the call.
+_UNRUN_CODES = ec.UNRUN_RESULT_CODES | frozenset({ec.WORKER_POOL_BUSY, ec.SERVICE_SHUTDOWN})
+
+
+class FormulaPoolLike(Protocol):
+    """Minimal pool surface needed by :class:`CellMirror`."""
+
+    def execute(
+        self,
+        code: str,
+        *,
+        data_json: bytes | None = None,
+        session_id: str | None = None,
+        init_script: str | None = None,
+        req_id: str | None = None,
+        deadline: Deadline,
+        reset_to_init: bool = False,
+    ) -> dict[str, Any]: ...
+
+    def reset_session(self, session_id: str, *, deadline: Deadline) -> dict[str, Any]: ...
 
 
 class MirrorTooLargeError(Exception):
@@ -71,6 +80,14 @@ class MirrorTooLargeError(Exception):
 
 class MirrorShutdownError(Exception):
     """Raised when a mirror operation arrives after ``CellMirror.shutdown``."""
+
+
+@dataclass(frozen=True)
+class SessionStatus:
+    """Read-only snapshot of one live session's runner and poll state."""
+
+    runner_alive: bool
+    active_polls: int
 
 
 @dataclass
@@ -117,7 +134,8 @@ class _Session:
     current: _Pass | None
     last_pass: _Pass | None
     pending_reset: bool
-    results: deque[tuple[CellResult, bytes]]
+    results: deque[tuple[CellResult, bytes, int]]
+    results_bytes: int
     trimmed_before_seq: int
     cond: threading.Condition
     last_poll: float
@@ -132,10 +150,26 @@ def _normalize_init_script(raw: str | None) -> str | None:
 
 
 def _cell_bytes(cell: MirrorCell) -> int:
+    # Count stored result_json alongside code and data so max_mirror_bytes bounds
+    # the total per-session memory held in the master HTTP process.
     code_len = len(cell.code.encode("utf-8")) if cell.code is not None else 0
     data_len = len(cell.data_json) if cell.data_json is not None else 0
     res_len = len(cell.result_json) if cell.result_json is not None else 0
     return code_len + data_len + res_len
+
+
+def _result_entry_bytes(entry: CellResult, raw: bytes) -> int:
+    total = len(raw)
+    err = entry.get("error")
+    if err:
+        total += len(err.encode("utf-8"))
+    images = entry.get("images")
+    if images:
+        for img in images:
+            data_b64 = img.get("data_b64")
+            if isinstance(data_b64, str):
+                total += len(data_b64)
+    return total
 
 
 def _missing_cells(cells: dict[CellPos, MirrorCell]) -> list[list[int]]:
@@ -180,90 +214,6 @@ def _format_infra_error(payload: dict[str, Any], *, default: str) -> str:
     return err_text
 
 
-def _skip_json_ws(buf: bytes, i: int) -> int:
-    n = len(buf)
-    while i < n and buf[i] in _JSON_WS:
-        i += 1
-    return i
-
-
-def _skip_json_string(buf: bytes, i: int) -> int:
-    n = len(buf)
-    if i >= n or buf[i] != 0x22:
-        raise ValueError("Expected JSON string")
-    i += 1
-    while i < n:
-        b = buf[i]
-        if b == 0x5C:
-            i += 2
-            continue
-        if b == 0x22:
-            return i + 1
-        i += 1
-    raise ValueError("Unterminated JSON string")
-
-
-def _skip_json_value(buf: bytes, i: int) -> int:
-    n = len(buf)
-    i = _skip_json_ws(buf, i)
-    if i >= n:
-        raise ValueError("Unexpected end of JSON")
-    b = buf[i]
-    if b == 0x22:
-        return _skip_json_string(buf, i)
-    if b in (0x7B, 0x5B):
-        depth = 1
-        i += 1
-        while i < n and depth > 0:
-            c = buf[i]
-            if c == 0x22:
-                i = _skip_json_string(buf, i)
-                continue
-            if c in (0x7B, 0x5B):
-                depth += 1
-            elif c in (0x7D, 0x5D):
-                depth -= 1
-            i += 1
-        if depth != 0:
-            raise ValueError("Unterminated JSON container")
-        return i
-    while i < n and buf[i] not in _JSON_WS and buf[i] not in (0x2C, 0x7D, 0x5D):
-        i += 1
-    return i
-
-
-def _scan_worker_result_json(buf: bytes) -> dict[str, bytes]:
-    """Return raw byte slices for top-level keys of a worker ``result_json`` object."""
-    n = len(buf)
-    i = _skip_json_ws(buf, 0)
-    if i >= n or buf[i] != 0x7B:
-        raise ValueError("Worker result_json is not a JSON object")
-    i = _skip_json_ws(buf, i + 1)
-    out: dict[str, bytes] = {}
-    if i < n and buf[i] == 0x7D:
-        return out
-    while i < n:
-        i = _skip_json_ws(buf, i)
-        key_end = _skip_json_string(buf, i)
-        key = json.loads(buf[i:key_end].decode("utf-8"))
-        i = _skip_json_ws(buf, key_end)
-        if i >= n or buf[i] != 0x3A:
-            raise ValueError("Expected ':' in worker result_json")
-        val_start = _skip_json_ws(buf, i + 1)
-        val_end = _skip_json_value(buf, val_start)
-        if key in ("status", "result", "error", "images"):
-            out[key] = buf[val_start:val_end]
-        i = _skip_json_ws(buf, val_end)
-        if i >= n:
-            raise ValueError("Unterminated worker result_json object")
-        if buf[i] == 0x7D:
-            return out
-        if buf[i] != 0x2C:
-            raise ValueError("Expected ',' or '}' in worker result_json")
-        i += 1
-    raise ValueError("Unterminated worker result_json object")
-
-
 def _extract_worker_result(envelope: dict[str, Any]) -> tuple[CellStatus, bytes, str | None, list[dict[str, Any]] | None]:
     """Decode worker envelope into ``(status, raw_result_bytes, error_text, images)`` without parsing ``result``."""
     raw_out = envelope.get("result_json")
@@ -271,7 +221,7 @@ def _extract_worker_result(envelope: dict[str, Any]) -> tuple[CellStatus, bytes,
         if not raw_out:
             return ("error", b"", f"{ec.EMPTY_RESPONSE}: Worker returned an empty result.", None)
         try:
-            fields = _scan_worker_result_json(bytes(raw_out))
+            fields = scan_worker_result_json(bytes(raw_out))
             status_val = json.loads(fields["status"].decode("utf-8")) if "status" in fields else None
             err_val = json.loads(fields["error"].decode("utf-8")) if "error" in fields else None
             images_val = json.loads(fields["images"].decode("utf-8")) if "images" in fields else None
@@ -381,16 +331,34 @@ def _results_reply(req_id: str | int | None, status: SyncStatus, *, pass_id: int
 class CellMirror:
     """In-memory per-session cell mirror and sequential pass runner."""
 
-    def __init__(self, pool: Any, settings: ComputeSettings) -> None:
-        self._pool: Any = pool
+    def __init__(
+        self,
+        get_pool: Callable[[], FormulaPoolLike],
+        settings: ComputeSettings,
+        *,
+        max_results: int | None = None,
+        max_result_bytes: int | None = None,
+    ) -> None:
+        self._get_pool: Callable[[], FormulaPoolLike] = get_pool
         self._settings: ComputeSettings = settings
-        self._max_results: int = max(20_000, settings.max_mirror_cells * 2)
+        self._max_results: int = max(20_000, settings.max_mirror_cells * 2) if max_results is None else max(1, max_results)
+        self._max_result_bytes: int = settings.max_mirror_bytes if max_result_bytes is None else max(1, max_result_bytes)
         self._lock: threading.Lock = threading.Lock()
         self._sessions: dict[str, _Session] = {}
         self._shutdown: bool = False
         self._reaper_stop: threading.Event = threading.Event()
         self._reaper_interval: float = max(0.02, min(settings.mirror_idle_sec / 6.0, 60.0))
         self._reaper: BackgroundHandle = run_in_background(self._reaper_loop, name="CellMirror-idle-reaper", dedicated=True)
+
+    def session_status(self, session_id: str) -> SessionStatus | None:
+        """Return runner/poll status for a live session, or ``None`` if absent."""
+        with self._lock:
+            session = self._sessions.get(session_id)
+            if session is None:
+                return None
+            with session.cond:
+                runner_alive = session.runner is not None and session.runner.is_alive()
+                return SessionStatus(runner_alive=runner_alive, active_polls=session.active_polls)
 
     def _is_expired_unlocked(self, session: _Session, now: float) -> bool:
         return session.active_polls == 0 and (now - session.last_poll) >= self._settings.mirror_idle_sec
@@ -461,6 +429,7 @@ class CellMirror:
 
     def sync(self, session_id: str, req: CellsSyncRequest, *, deadline: Deadline) -> CellsSyncReply:
         """Apply one cell-sync request without blocking on worker execution or session reset."""
+        # sync never blocks on worker execution or session reset, so the admission deadline is unused.
         del deadline
         while True:
             session = self._lookup_live_session(session_id)
@@ -482,6 +451,7 @@ class CellMirror:
                     last_pass=None,
                     pending_reset=req.reset,
                     results=deque(),
+                    results_bytes=0,
                     trimmed_before_seq=0,
                     cond=threading.Condition(threading.Lock()),
                     last_poll=time.monotonic(),
@@ -544,6 +514,7 @@ class CellMirror:
                 session.init_script = new_init
                 if req.sync_id == 1:
                     session.results.clear()
+                    session.results_bytes = 0
                     session.trimmed_before_seq = 0
                     session.last_pass = None
 
@@ -563,11 +534,17 @@ class CellMirror:
             wait_end = time.monotonic() + min(self._settings.results_poll_sec, max(0.0, deadline.left()))
             with session.cond:
                 while True:
-                    running = session.current is not None and not session.stopped
-                    if req.after < session.trimmed_before_seq:
+                    # Include pending standalone_reset on an empty mirror so polls reflect in-flight reset work.
+                    running = (session.current is not None or session.standalone_reset) and not session.stopped
+                    if req.after < session.trimmed_before_seq or req.after >= session.next_seq:
                         return (_results_reply(req.req_id, "out_of_order", pass_id=_session_pass_id(session), running=running, results=[]), [])
+                    # Drop entries the client has already acknowledged so polled results do not accumulate in RAM.
+                    while session.results and session.results[0][0]["seq"] <= req.after:
+                        dropped, _raw, dropped_bytes = session.results.popleft()
+                        session.results_bytes -= dropped_bytes
+                        session.trimmed_before_seq = max(session.trimmed_before_seq, dropped["seq"])
                     if session.results and session.results[-1][0]["seq"] > req.after:
-                        pending = [(e, r) for e, r in session.results if e["seq"] > req.after]
+                        pending = [(e, r) for e, r, _nb in session.results if e["seq"] > req.after]
                         return (_results_reply(req.req_id, "ok", pass_id=_session_pass_id(session), running=running, results=[e for e, _r in pending]), [r for _e, r in pending])
                     if session.stopped:
                         return (_results_reply(req.req_id, "ok", pass_id=_session_pass_id(session), running=False, results=[]), [])
@@ -605,14 +582,14 @@ class CellMirror:
 
     def _call_reset_session(self, session_id: str) -> dict[str, Any]:
         try:
-            return self._pool.reset_session(session_id, deadline=Deadline(float(self._settings.max_timeout_sec)))
+            return self._get_pool().reset_session(session_id, deadline=Deadline(float(self._settings.max_timeout_sec)))
         except Exception as exc:
             log.exception("Mirror reset_session failed for %s", session_id)
             return {"status": "error", "code": ec.INTERNAL_ERROR, "error": str(exc)}
 
     def _call_execute(self, *, code: str, data_json: bytes | None, session_id: str, init_script: str | None, deadline: Deadline, reset_to_init: bool) -> dict[str, Any]:
         try:
-            return self._pool.execute(code, data_json=data_json, session_id=session_id, init_script=init_script, deadline=deadline, reset_to_init=reset_to_init)
+            return self._get_pool().execute(code, data_json=data_json, session_id=session_id, init_script=init_script, deadline=deadline, reset_to_init=reset_to_init)
         except Exception as exc:
             log.exception("Mirror pool.execute failed for %s", session_id)
             return {"status": "error", "code": ec.INTERNAL_ERROR, "error": str(exc)}
@@ -684,10 +661,14 @@ class CellMirror:
             if changed and cell_status != "skipped":
                 pass_obj.changed[pos] = seq
 
-        session.results.append((entry, raw_result_bytes if cell_status == "ok" else b""))
-        while len(session.results) > self._max_results:
-            dropped, _raw = session.results.popleft()
-            session.trimmed_before_seq = dropped["seq"]
+        stored_raw = raw_result_bytes if cell_status == "ok" else b""
+        nbytes = _result_entry_bytes(entry, stored_raw)
+        session.results.append((entry, stored_raw, nbytes))
+        session.results_bytes += nbytes
+        while len(session.results) > self._max_results or (len(session.results) > 1 and session.results_bytes > self._max_result_bytes):
+            dropped, _raw, dropped_bytes = session.results.popleft()
+            session.results_bytes -= dropped_bytes
+            session.trimmed_before_seq = max(session.trimmed_before_seq, dropped["seq"])
 
     def _run_session(self, session: _Session) -> None:
         while True:
@@ -713,7 +694,19 @@ class CellMirror:
                             session.current.needs_reset = True
                 continue
             assert pass_obj is not None
-            self._run_pass(session, pass_obj)
+            try:
+                self._run_pass(session, pass_obj)
+            except Exception as exc:
+                log.exception("Unhandled error in mirror runner for %s", session.session_id)
+                with session.cond:
+                    if not _pass_cancelled(session, pass_obj):
+                        pos = pass_obj.running_cell
+                        if pos is None:
+                            pos = pass_obj.order[min(pass_obj.next_index, len(pass_obj.order) - 1)]
+                        pass_obj.running_cell = None
+                        self._publish_unlocked(session, pass_obj, pos, "error", b"", f"{ec.INTERNAL_ERROR}: {exc}", None)
+                        session.current = None
+                        session.cond.notify_all()
 
     def _run_pass(self, session: _Session, pass_obj: _Pass) -> None:
         did_reset = False

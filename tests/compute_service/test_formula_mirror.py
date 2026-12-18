@@ -18,7 +18,7 @@ import pytest
 from compute_service import error_codes as ec
 from compute_service import formula_mirror
 from compute_service.config import ComputeSettings
-from compute_service.formula_mirror import CellMirror
+from compute_service.formula_mirror import CellMirror, FormulaPoolLike
 from compute_service.formula_pool import FormulaProcessPool
 from compute_service.json_forward import dumps_response
 from compute_service.server import create_wsgi_app
@@ -104,6 +104,30 @@ def _collect_until(
     raise AssertionError(f"Timed out polling {session_id}: collected={collected!r}, last_reply={last_reply!r}")
 
 
+def _make_mirror(
+    pool: FormulaPoolLike,
+    settings: ComputeSettings,
+    *,
+    max_results: int | None = None,
+    max_result_bytes: int | None = None,
+) -> CellMirror:
+    return CellMirror(lambda: pool, settings, max_results=max_results, max_result_bytes=max_result_bytes)
+
+
+def _wait_until(predicate: Callable[[], bool], *, timeout: float = 3.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(0.01)
+    assert predicate()
+
+
+def _runner_thread_alive(session_id: str) -> bool:
+    name = f"CellMirror-{session_id}"
+    return any(t.name == name and t.is_alive() for t in threading.enumerate())
+
+
 class _FakePool:
     """Controlled fake FormulaProcessPool for deterministic timing, crashes, and races."""
 
@@ -186,7 +210,7 @@ def real_pool() -> Iterator[FormulaProcessPool]:
 
 def test_doc_pass1_and_pass2_replay_real_pool(real_pool: FormulaProcessPool) -> None:
     settings = ComputeSettings(workers=1, cell_wait_sec=2.0, results_poll_sec=1.0, mirror_idle_sec=60.0)
-    mirror = CellMirror(real_pool, settings)
+    mirror = _make_mirror(real_pool, settings)
     app = create_wsgi_app(settings, mirror=mirror)
     sid = "doc-pass12"
     try:
@@ -320,7 +344,7 @@ def test_doc_pass1_and_pass2_replay_real_pool(real_pool: FormulaProcessPool) -> 
 
 def test_batch_edit_add_delete_and_reset_namespace_toggle(real_pool: FormulaProcessPool, monkeypatch: pytest.MonkeyPatch) -> None:
     settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=1.0)
-    mirror = CellMirror(real_pool, settings)
+    mirror = _make_mirror(real_pool, settings)
     app = create_wsgi_app(settings, mirror=mirror)
     sid = "doc-add-del"
     try:
@@ -397,10 +421,9 @@ def test_batch_edit_add_delete_and_reset_namespace_toggle(real_pool: FormulaProc
 
 def test_init_script_runs_once_shallow_snapshot_and_reset_real_pool(real_pool: FormulaProcessPool) -> None:
     settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=1.0)
-    mirror = CellMirror(real_pool, settings)
+    mirror = _make_mirror(real_pool, settings)
     app = create_wsgi_app(settings, mirror=mirror)
     sid = "doc-init-snap"
-    # Module-level list tracks init executions without relying on worker globals
     init_v1 = "INIT_RUNS = [1]\nBASE = 100\ndef init_fn(v): return v + BASE"
     try:
         # Pass 1: init_script runs once; cell 0 mutates INIT_RUNS, rebinds BASE, defines helper_fn
@@ -439,7 +462,6 @@ def test_init_script_runs_once_shallow_snapshot_and_reset_real_pool(real_pool: F
         )
         r2, _ = _collect_until(app, sid, after=2, count=1, until_idle=True)
         assert r2[0]["status"] == "ok", r2[0]
-        # INIT_RUNS still has 2 elements (init_script did not rerun), BASE reverted to 100
         assert r2[0]["result"] == [2, 100, 101]
 
         # Confirm helper_fn is also gone when called directly (custom_tools cleared)
@@ -476,11 +498,7 @@ def test_init_script_runs_once_shallow_snapshot_and_reset_real_pool(real_pool: F
         _post_json(
             app,
             "/v1/cells/sync",
-            {
-                "sync_id": 5,
-                "ops": [],
-                "init_script": "INIT_RUNS = [1, 2, 3]\nBASE = 500",
-            },
+            {"sync_id": 5, "ops": [], "init_script": "INIT_RUNS = [1, 2, 3]\nBASE = 500"},
             session_id=sid,
         )
         r5, _ = _collect_until(app, sid, after=5, count=1, until_idle=True)
@@ -491,11 +509,7 @@ def test_init_script_runs_once_shallow_snapshot_and_reset_real_pool(real_pool: F
         _post_json(
             app,
             "/v1/cells/sync",
-            {
-                "sync_id": 6,
-                "ops": [],
-                "init_script": None,
-            },
+            {"sync_id": 6, "ops": [], "init_script": None},
             session_id=sid,
         )
         r6, _ = _collect_until(app, sid, after=6, count=1, until_idle=True)
@@ -506,7 +520,7 @@ def test_init_script_runs_once_shallow_snapshot_and_reset_real_pool(real_pool: F
 
 def test_moves_order_preserving_vs_order_changing_real_pool(real_pool: FormulaProcessPool) -> None:
     settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=1.0)
-    mirror = CellMirror(real_pool, settings)
+    mirror = _make_mirror(real_pool, settings)
     app = create_wsgi_app(settings, mirror=mirror)
     sid = "doc-moves"
     try:
@@ -548,17 +562,13 @@ def test_moves_order_preserving_vs_order_changing_real_pool(real_pool: FormulaPr
         code, rep3, _ = _post_json(
             app,
             "/v1/cells/sync",
-            {
-                "sync_id": 3,
-                "ops": [{"op": "move", "from": [0, 5, 0], "to": [0, 1, 0]}],
-            },
+            {"sync_id": 3, "ops": [{"op": "move", "from": [0, 5, 0], "to": [0, 1, 0]}]},
             session_id=sid,
         )
         assert code == 200
         assert rep3["started"] is True
         assert rep3["pass_id"] == 2
         r2, _ = _collect_until(app, sid, after=3, count=3, until_idle=True)
-        # New order: v=1 (1), then v=v*2 (2), then v=v+10 (12)
         assert [(r["cell"], r["result"]) for r in r2] == [([0, 0, 0], 1), ([0, 1, 0], 2), ([0, 3, 0], 12)]
     finally:
         mirror.shutdown()
@@ -566,7 +576,7 @@ def test_moves_order_preserving_vs_order_changing_real_pool(real_pool: FormulaPr
 
 def test_execute_and_session_reset_unchanged_alongside_mirror(real_pool: FormulaProcessPool) -> None:
     settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=1.0)
-    mirror = CellMirror(real_pool, settings)
+    mirror = _make_mirror(real_pool, settings)
     app = create_wsgi_app(settings, execute_fn=real_pool.execute, reset_fn=real_pool.reset_session, mirror=mirror)
     sid = "doc-coexist"
     try:
@@ -603,7 +613,7 @@ def test_execute_and_session_reset_unchanged_alongside_mirror(real_pool: Formula
 
 def test_real_pool_sandbox_timeout_classified_as_timeout(real_pool: FormulaProcessPool) -> None:
     settings = ComputeSettings(workers=1, default_timeout_sec=1, cell_wait_sec=1.0, results_poll_sec=1.0)
-    mirror = CellMirror(real_pool, settings)
+    mirror = _make_mirror(real_pool, settings)
     app = create_wsgi_app(settings, mirror=mirror)
     sid = "doc-real-timeout"
     try:
@@ -628,7 +638,7 @@ def test_real_pool_sandbox_timeout_classified_as_timeout(real_pool: FormulaProce
         mirror.shutdown()
 
 
-# Happy path: deterministic mid-pass edits, moves, forward-read settling, and raw splicing
+# Happy path: deterministic mid-pass edits, moves, forward-read settling, pool resolver, and raw splicing
 
 
 def test_mid_pass_edit_ran_vs_unreached_and_nonblocking_sync() -> None:
@@ -646,7 +656,7 @@ def test_mid_pass_edit_ran_vs_unreached_and_nonblocking_sync() -> None:
 
     pool = _FakePool(exec_fn=exec_fn)
     settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=0.5)
-    mirror = CellMirror(pool, settings)
+    mirror = _make_mirror(pool, settings)
     app = create_wsgi_app(settings, mirror=mirror)
     sid = "mid-pass"
     try:
@@ -666,16 +676,14 @@ def test_mid_pass_edit_ran_vs_unreached_and_nonblocking_sync() -> None:
         )
         assert entered_c0.wait(timeout=5.0)
 
-        # While cell 0 is running, sync editing unreached cell 1 returns immediately without restarting pass 1
+        # While cell 0 is running, sync editing unreached cell 1 feeds pass 1 without restarting
         code, rep2, _ = _post_json(
             app,
             "/v1/cells/sync",
             {"sync_id": 2, "ops": [{"op": "set", "cell": [0, 1, 0], "code": "c1_new"}]},
             session_id=sid,
         )
-        assert code == 200
-        assert rep2["started"] is False
-        assert rep2["pass_id"] == 1
+        assert code == 200 and rep2["started"] is False and rep2["pass_id"] == 1
 
         # Order-preserving move while cell 0 is running rekeys running pass without cancelling
         code, rep3, _ = _post_json(
@@ -684,9 +692,7 @@ def test_mid_pass_edit_ran_vs_unreached_and_nonblocking_sync() -> None:
             {"sync_id": 3, "ops": [{"op": "move", "from": [0, 2, 0], "to": [0, 5, 0]}]},
             session_id=sid,
         )
-        assert code == 200
-        assert rep3["started"] is False
-        assert rep3["pass_id"] == 1
+        assert code == 200 and rep3["started"] is False and rep3["pass_id"] == 1
 
         # Editing the running cell 0 cancels pass 1 and queues pass 2 without blocking sync
         code, rep4, _ = _post_json(
@@ -695,11 +701,8 @@ def test_mid_pass_edit_ran_vs_unreached_and_nonblocking_sync() -> None:
             {"sync_id": 4, "ops": [{"op": "set", "cell": [0, 0, 0], "code": "fast0"}]},
             session_id=sid,
         )
-        assert code == 200
-        assert rep4["started"] is True
-        assert rep4["pass_id"] == 2
+        assert code == 200 and rep4["started"] is True and rep4["pass_id"] == 2
 
-        # Release old cell 0 -> its cancelled result is discarded, pass 2 runs all 3 cells with updated c1_new & moved c2
         release_c0.set()
         res, _ = _collect_until(app, sid, after=0, count=3, until_idle=True)
         assert [(r["pass_id"], r["cell"], r["result"]) for r in res] == [
@@ -727,11 +730,10 @@ def test_forward_read_settles_mid_pass_and_post_pass_then_real_edit_reruns() -> 
 
     pool = _FakePool(exec_fn=exec_fn)
     settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=0.5)
-    mirror = CellMirror(pool, settings)
+    mirror = _make_mirror(pool, settings)
     app = create_wsgi_app(settings, mirror=mirror)
     sid = "fwd-read"
     try:
-        # A1 reads forward from C5 ((0,4,0)) and Sheet2.A1 ((1,0,0))
         _post_json(
             app,
             "/v1/cells/sync",
@@ -750,7 +752,7 @@ def test_forward_read_settles_mid_pass_and_post_pass_then_real_edit_reruns() -> 
         r_mid, _ = _collect_until(app, sid, after=0, count=2)
         assert [r["seq"] for r in r_mid] == [1, 2]
 
-        # Mid-pass forward read settle for (0,4,0) which changed at seq=2 -> no new pass, pass 1 continues
+        # Mid-pass forward read settle for (0,4,0) which changed at seq=2 -> no new pass
         code, rep2, _ = _post_json(
             app,
             "/v1/cells/sync",
@@ -760,14 +762,13 @@ def test_forward_read_settles_mid_pass_and_post_pass_then_real_edit_reruns() -> 
             },
             session_id=sid,
         )
-        assert code == 200
-        assert rep2["started"] is False and rep2["pass_id"] == 1
+        assert code == 200 and rep2["started"] is False and rep2["pass_id"] == 1
 
         release_c2.set()
         r_end, _ = _collect_until(app, sid, after=2, count=1, until_idle=True)
         assert r_end[0]["seq"] == 3
 
-        # Post-pass forward read settle for (1,0,0) which changed at seq=3 -> settles against last_pass, no new pass
+        # Post-pass forward read settle for (1,0,0) which changed at seq=3 -> settles against last_pass
         code, rep3, _ = _post_json(
             app,
             "/v1/cells/sync",
@@ -777,10 +778,9 @@ def test_forward_read_settles_mid_pass_and_post_pass_then_real_edit_reruns() -> 
             },
             session_id=sid,
         )
-        assert code == 200
-        assert rep3["started"] is False and rep3["pass_id"] == 1
+        assert code == 200 and rep3["started"] is False and rep3["pass_id"] == 1
 
-        # Subsequent real edit to A1 with same seen=3 is NOT a forward-read settle -> starts pass 2
+        # Subsequent real edit to A1 with same seen=3 starts pass 2
         code, rep4, _ = _post_json(
             app,
             "/v1/cells/sync",
@@ -790,8 +790,7 @@ def test_forward_read_settles_mid_pass_and_post_pass_then_real_edit_reruns() -> 
             },
             session_id=sid,
         )
-        assert code == 200
-        assert rep4["started"] is True and rep4["pass_id"] == 2
+        assert code == 200 and rep4["started"] is True and rep4["pass_id"] == 2
         r_p2, _ = _collect_until(app, sid, after=3, count=3, until_idle=True)
         assert r_p2[0]["result"] == 99
     finally:
@@ -800,11 +799,10 @@ def test_forward_read_settles_mid_pass_and_post_pass_then_real_edit_reruns() -> 
 
 
 def test_raw_result_splicing_preserves_exact_worker_bytes() -> None:
-    # Distinct spacing/unicode inside worker result_json proves host did not re-loads/re-dumps it
     raw_value = '[[1,  2], ["café",  null]]'.encode("utf-8")
     pool = _FakePool(exec_fn=lambda **_kw: _ok_env(None, raw_result_bytes=raw_value))
     settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=0.5)
-    mirror = CellMirror(pool, settings)
+    mirror = _make_mirror(pool, settings)
     app = create_wsgi_app(settings, mirror=mirror)
     try:
         _post_json(
@@ -813,7 +811,6 @@ def test_raw_result_splicing_preserves_exact_worker_bytes() -> None:
             {"sync_id": 1, "cells": [[0, 0, 0]], "ops": [{"op": "set", "cell": [0, 0, 0], "code": "grid"}]},
             session_id="raw-splice",
         )
-        # Poll directly and inspect raw response bytes
         for _idx in range(20):
             code, reply, raw_body = _post_json(app, "/v1/cells/results", {"after": 0}, session_id="raw-splice")
             assert code == 200
@@ -827,59 +824,182 @@ def test_raw_result_splicing_preserves_exact_worker_bytes() -> None:
         mirror.shutdown()
 
 
-# Unhappy path: crashes, timeouts, infra errors, skipped cells, reset failure
+def test_pool_resolver_follows_replaced_pool() -> None:
+    pool1 = _FakePool(exec_fn=lambda **_kw: _ok_env("from-pool-1"))
+    pool2 = _FakePool(exec_fn=lambda **_kw: _ok_env("from-pool-2"))
+    active: list[_FakePool] = [pool1]
+    settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=0.5)
+    mirror = CellMirror(lambda: active[0], settings)
+    app = create_wsgi_app(settings, mirror=mirror)
+    sid = "pool-swap"
+    try:
+        _post_json(
+            app,
+            "/v1/cells/sync",
+            {"sync_id": 1, "cells": [[0, 0, 0]], "ops": [{"op": "set", "cell": [0, 0, 0], "code": "x"}]},
+            session_id=sid,
+        )
+        r1, _ = _collect_until(app, sid, after=0, count=1, until_idle=True)
+        assert r1[0]["result"] == "from-pool-1"
+
+        # Simulate shutdown_formula_pool() + new get_formula_pool(): next pass uses pool2
+        active[0] = pool2
+        _post_json(app, "/v1/cells/sync", {"sync_id": 2, "run": True, "reset": True}, session_id=sid)
+        r2, _ = _collect_until(app, sid, after=1, count=1, until_idle=True)
+        assert r2[0]["result"] == "from-pool-2"
+        assert pool2.reset_calls == [sid]
+    finally:
+        mirror.shutdown()
 
 
-def test_worker_crash_timeouts_and_infra_errors_mid_pass() -> None:
+# Unhappy path: crashes, timeouts, infra errors, runner guard, skipped cells, reset failure
+
+
+@pytest.mark.parametrize(
+    ("err_code", "err_msg"),
+    [
+        (ec.WORKER_CRASHED, "worker died"),
+        (ec.WORKER_POOL_BUSY, "pool busy"),
+        (ec.QUEUE_TIMEOUT, "queue expired"),
+        (ec.RESULT_TOO_LARGE, "frame too large"),
+    ],
+)
+def test_worker_infra_error_reported_without_restarting_pass(err_code: str, err_msg: str) -> None:
     def exec_fn(**kw: Any) -> dict[str, Any]:
-        c = kw["code"]
-        if c == "busy":
-            return {"status": "error", "code": ec.WORKER_POOL_BUSY, "error": "pool busy"}
-        if c == "crash":
-            return {"status": "error", "code": ec.WORKER_CRASHED, "error": "worker died"}
-        if c == "qtimeout":
-            return {"status": "error", "code": ec.QUEUE_TIMEOUT, "error": "queue expired"}
-        if c == "big":
-            return {"status": "error", "code": ec.RESULT_TOO_LARGE, "error": "frame too large"}
-        if c == "host_to":
-            return {"status": "error", "code": ec.EXECUTION_TIMEOUT, "error": "host timeout"}
-        if c == "sandbox_to":
-            return _err_env("Code execution exceeded 1s", code=ec.EXECUTION_TIMEOUT)
-        return _ok_env(f"ok:{c}")
+        if kw["code"] == "fail":
+            return {"status": "error", "code": err_code, "error": err_msg}
+        return _ok_env("tail-ok")
 
     pool = _FakePool(exec_fn=exec_fn)
     settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=0.5)
-    mirror = CellMirror(pool, settings)
+    mirror = _make_mirror(pool, settings)
     app = create_wsgi_app(settings, mirror=mirror)
-    sid = "err-pass"
+    sid = f"infra-{err_code}"
     try:
-        codes = ["busy", "crash", "qtimeout", "big", "host_to", "sandbox_to", "tail"]
         _post_json(
             app,
             "/v1/cells/sync",
             {
                 "sync_id": 1,
-                "cells": [[0, i, 0] for i in range(len(codes))],
-                "ops": [{"op": "set", "cell": [0, i, 0], "code": c} for i, c in enumerate(codes)],
+                "cells": [[0, 0, 0], [0, 1, 0]],
+                "ops": [
+                    {"op": "set", "cell": [0, 0, 0], "code": "fail"},
+                    {"op": "set", "cell": [0, 1, 0], "code": "tail"},
+                ],
             },
             session_id=sid,
         )
-        res, last = _collect_until(app, sid, after=0, count=len(codes), until_idle=True)
+        res, last = _collect_until(app, sid, after=0, count=2, until_idle=True)
         assert last["running"] is False
-        assert all(r["pass_id"] == 1 for r in res)
+        assert [r["pass_id"] for r in res] == [1, 1]
+        assert res[0]["status"] == "error"
+        assert err_code in res[0]["error"] and err_msg in res[0]["error"]
+        assert res[1]["status"] == "ok" and res[1]["result"] == "tail-ok"
+    finally:
+        mirror.shutdown()
 
-        assert res[0]["status"] == "error" and ec.WORKER_POOL_BUSY in res[0]["error"] and "pool busy" in res[0]["error"]
-        assert res[1]["status"] == "error" and ec.WORKER_CRASHED in res[1]["error"] and "worker died" in res[1]["error"]
-        assert res[2]["status"] == "error" and ec.QUEUE_TIMEOUT in res[2]["error"]
-        assert res[3]["status"] == "error" and ec.RESULT_TOO_LARGE in res[3]["error"]
-        assert res[4]["status"] == "timeout" and ec.EXECUTION_TIMEOUT in res[4]["error"]
-        assert res[5]["status"] == "timeout" and "exceeded" in res[5]["error"]
-        assert res[6]["status"] == "ok" and res[6]["result"] == "ok:tail"
 
-        # Because cell 0 returned an unrun error (WORKER_POOL_BUSY), reset_to_init stayed armed for cell 1
-        assert pool.exec_calls[0]["reset_to_init"] is True
-        assert pool.exec_calls[1]["reset_to_init"] is True
-        assert pool.exec_calls[2]["reset_to_init"] is False
+def test_unrun_error_on_cell0_keeps_reset_to_init_armed() -> None:
+    def exec_fn(**kw: Any) -> dict[str, Any]:
+        if kw["code"] == "c0":
+            return {"status": "error", "code": ec.WORKER_POOL_BUSY, "error": "busy"}
+        return _ok_env(kw["code"])
+
+    pool = _FakePool(exec_fn=exec_fn)
+    settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=0.5)
+    mirror = _make_mirror(pool, settings)
+    app = create_wsgi_app(settings, mirror=mirror)
+    sid = "unrun-armed"
+    try:
+        _post_json(
+            app,
+            "/v1/cells/sync",
+            {
+                "sync_id": 1,
+                "cells": [[0, 0, 0], [0, 1, 0], [0, 2, 0]],
+                "ops": [
+                    {"op": "set", "cell": [0, 0, 0], "code": "c0"},
+                    {"op": "set", "cell": [0, 1, 0], "code": "c1"},
+                    {"op": "set", "cell": [0, 2, 0], "code": "c2"},
+                ],
+            },
+            session_id=sid,
+        )
+        _collect_until(app, sid, after=0, count=3, until_idle=True)
+        assert [c["reset_to_init"] for c in pool.exec_calls] == [True, True, False]
+    finally:
+        mirror.shutdown()
+
+
+def test_host_and_sandbox_timeouts_classified_as_timeout() -> None:
+    def exec_fn(**kw: Any) -> dict[str, Any]:
+        if kw["code"] == "host_to":
+            return {"status": "error", "code": ec.EXECUTION_TIMEOUT, "error": "host timeout"}
+        if kw["code"] == "sandbox_to":
+            return _err_env("Code execution exceeded 1s", code=ec.EXECUTION_TIMEOUT)
+        return _ok_env("done")
+
+    pool = _FakePool(exec_fn=exec_fn)
+    settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=0.5)
+    mirror = _make_mirror(pool, settings)
+    app = create_wsgi_app(settings, mirror=mirror)
+    sid = "to-kinds"
+    try:
+        _post_json(
+            app,
+            "/v1/cells/sync",
+            {
+                "sync_id": 1,
+                "cells": [[0, 0, 0], [0, 1, 0], [0, 2, 0]],
+                "ops": [
+                    {"op": "set", "cell": [0, 0, 0], "code": "host_to"},
+                    {"op": "set", "cell": [0, 1, 0], "code": "sandbox_to"},
+                    {"op": "set", "cell": [0, 2, 0], "code": "tail"},
+                ],
+            },
+            session_id=sid,
+        )
+        res, _ = _collect_until(app, sid, after=0, count=3, until_idle=True)
+        assert res[0]["status"] == "timeout" and ec.EXECUTION_TIMEOUT in res[0]["error"]
+        assert res[1]["status"] == "timeout" and "exceeded" in res[1]["error"]
+        assert res[2]["status"] == "ok" and res[2]["result"] == "done"
+    finally:
+        mirror.shutdown()
+
+
+def test_runner_unhandled_exception_publishes_internal_error_and_stays_alive() -> None:
+    boom = [True]
+
+    def flaky_exec(**kw: Any) -> Any:
+        if boom[0]:
+            boom[0] = False
+            # Returning None makes _run_pass raise AttributeError outside _call_execute,
+            # exercising _run_session's top-level guard without touching private attributes.
+            return None
+        return _ok_env(kw["code"])
+
+    pool = _FakePool(exec_fn=flaky_exec)
+    settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=0.5)
+    mirror = _make_mirror(pool, settings)
+    app = create_wsgi_app(settings, mirror=mirror)
+    sid = "runner-guard"
+    try:
+        _post_json(
+            app,
+            "/v1/cells/sync",
+            {"sync_id": 1, "cells": [[0, 0, 0]], "ops": [{"op": "set", "cell": [0, 0, 0], "code": "a"}]},
+            session_id=sid,
+        )
+        r1, last1 = _collect_until(app, sid, after=0, count=1, until_idle=True)
+        assert last1["running"] is False
+        assert r1[0]["status"] == "error"
+        assert ec.INTERNAL_ERROR in r1[0]["error"]
+
+        # Runner stayed alive and handles the next pass cleanly
+        _post_json(app, "/v1/cells/sync", {"sync_id": 2, "run": True}, session_id=sid)
+        r2, last2 = _collect_until(app, sid, after=1, count=1, until_idle=True)
+        assert last2["running"] is False
+        assert r2[0]["status"] == "ok" and r2[0]["result"] == "a"
     finally:
         mirror.shutdown()
 
@@ -894,7 +1014,7 @@ def test_reset_failure_reports_cell0_error_and_retries_next_pass() -> None:
 
     pool = _FakePool(reset_fn=reset_fn)
     settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=0.5)
-    mirror = CellMirror(pool, settings)
+    mirror = _make_mirror(pool, settings)
     app = create_wsgi_app(settings, mirror=mirror)
     sid = "rst-fail"
     try:
@@ -917,16 +1037,13 @@ def test_reset_failure_reports_cell0_error_and_retries_next_pass() -> None:
         assert r1[0]["cell"] == [0, 0, 0]
         assert r1[0]["status"] == "error"
         assert ec.WORKER_POOL_BUSY in r1[0]["error"] and "cannot reset now" in r1[0]["error"]
-        # Neither cell ran while reset failed
         assert pool.exec_calls == []
 
-        # Next pass retries pending reset and succeeds
         fail_reset[0] = False
         _post_json(app, "/v1/cells/sync", {"sync_id": 2, "run": True}, session_id=sid)
         r2, _ = _collect_until(app, sid, after=1, count=2, until_idle=True)
         assert [r["status"] for r in r2] == ["ok", "ok"]
         assert len(pool.reset_calls) == 2
-        # Because reset_session ran on pass 2, cell 0 did not also pass reset_to_init
         assert pool.exec_calls[0]["reset_to_init"] is False
     finally:
         mirror.shutdown()
@@ -935,7 +1052,7 @@ def test_reset_failure_reports_cell0_error_and_retries_next_pass() -> None:
 def test_skipped_cell_gets_next_seq_and_later_cells_still_run() -> None:
     pool = _FakePool()
     settings = ComputeSettings(workers=1, cell_wait_sec=0.05, results_poll_sec=0.5)
-    mirror = CellMirror(pool, settings)
+    mirror = _make_mirror(pool, settings)
     app = create_wsgi_app(settings, mirror=mirror)
     sid = "skip-test"
     try:
@@ -957,16 +1074,15 @@ def test_skipped_cell_gets_next_seq_and_later_cells_still_run() -> None:
         mirror.shutdown()
 
 
-# Unhappy path: limits, out_of_order, unknown_session, refill, trim, and idle expiry
+# Unhappy path: limits, unknown_session, out_of_order, ring trimming, refill, and idle expiry
 
 
 def test_mirror_limits_413_leaves_mirror_unchanged() -> None:
     pool = _FakePool()
     settings = ComputeSettings(workers=1, max_mirror_cells=2, max_mirror_bytes=40, results_poll_sec=0.5)
-    mirror = CellMirror(pool, settings)
+    mirror = _make_mirror(pool, settings)
     app = create_wsgi_app(settings, mirror=mirror)
     try:
-        # Initial sync_id=1 exceeding max_mirror_cells returns 413 and does not create the session
         code, body, _ = _post_json(
             app,
             "/v1/cells/sync",
@@ -977,7 +1093,6 @@ def test_mirror_limits_413_leaves_mirror_unchanged() -> None:
         code, poll_rep, _ = _post_json(app, "/v1/cells/results", {"after": 0}, session_id="too-big-init")
         assert code == 200 and poll_rep["status"] == "unknown_session"
 
-        # Valid initial session with 1 cell
         code, rep, _ = _post_json(
             app,
             "/v1/cells/sync",
@@ -987,7 +1102,6 @@ def test_mirror_limits_413_leaves_mirror_unchanged() -> None:
         assert code == 200 and rep["status"] == "ok"
         _collect_until(app, "live-lim", after=0, count=1, until_idle=True)
 
-        # Exceeding max_mirror_cells on live session returns 413 without bumping sync_id
         code, body, _ = _post_json(
             app,
             "/v1/cells/sync",
@@ -1002,7 +1116,6 @@ def test_mirror_limits_413_leaves_mirror_unchanged() -> None:
         )
         assert code == 413 and body["code"] == ec.MIRROR_TOO_LARGE
 
-        # Exceeding max_mirror_bytes on live session returns 413 without bumping sync_id
         code, body, _ = _post_json(
             app,
             "/v1/cells/sync",
@@ -1011,7 +1124,6 @@ def test_mirror_limits_413_leaves_mirror_unchanged() -> None:
         )
         assert code == 413 and body["code"] == ec.MIRROR_TOO_LARGE
 
-        # Mirror still expects sync_id=2
         code, rep_ok, _ = _post_json(
             app,
             "/v1/cells/sync",
@@ -1023,21 +1135,28 @@ def test_mirror_limits_413_leaves_mirror_unchanged() -> None:
         mirror.shutdown()
 
 
-def test_unknown_session_out_of_order_refill_and_trimmed_results() -> None:
+def test_unknown_session_on_sync_and_poll() -> None:
+    pool = _FakePool()
+    settings = ComputeSettings(workers=1, results_poll_sec=0.5)
+    mirror = _make_mirror(pool, settings)
+    app = create_wsgi_app(settings, mirror=mirror)
+    try:
+        code, rep, _ = _post_json(app, "/v1/cells/sync", {"sync_id": 2}, session_id="missing")
+        assert code == 200 and rep["status"] == "unknown_session" and rep["sync_id"] == 0
+        code, poll_rep, _ = _post_json(app, "/v1/cells/results", {"after": 0}, session_id="missing")
+        assert code == 200 and poll_rep["status"] == "unknown_session"
+    finally:
+        mirror.shutdown()
+
+
+def test_out_of_order_sync_id_and_invalid_ops() -> None:
     pool = _FakePool()
     settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=0.5)
-    mirror = CellMirror(pool, settings)
+    mirror = _make_mirror(pool, settings)
     app = create_wsgi_app(settings, mirror=mirror)
-    sid = "ooo-sess"
+    sid = "ooo-ops"
     try:
-        # Unknown session on sync > 1 and poll
-        code, rep, _ = _post_json(app, "/v1/cells/sync", {"sync_id": 2}, session_id=sid)
-        assert code == 200 and rep["status"] == "unknown_session" and rep["sync_id"] == 0
-        code, poll_rep, _ = _post_json(app, "/v1/cells/results", {"after": 0}, session_id=sid)
-        assert code == 200 and poll_rep["status"] == "unknown_session"
-
-        # Seed session with two cells
-        code, rep1, _ = _post_json(
+        _post_json(
             app,
             "/v1/cells/sync",
             {
@@ -1050,49 +1169,61 @@ def test_unknown_session_out_of_order_refill_and_trimmed_results() -> None:
             },
             session_id=sid,
         )
-        assert code == 200 and rep1["status"] == "ok"
         _collect_until(app, sid, after=0, count=2, until_idle=True)
 
-        # sync_id gap -> out_of_order, mirror untouched
-        code, rep_gap, _ = _post_json(app, "/v1/cells/sync", {"sync_id": 3}, session_id=sid)
-        assert code == 200 and rep_gap["status"] == "out_of_order" and rep_gap["sync_id"] == 1
+        # sync_id gap, delete unknown, move unknown source, move onto occupied unmoved cell
+        for payload in (
+            {"sync_id": 3},
+            {"sync_id": 2, "ops": [{"op": "delete", "cell": [0, 9, 9]}]},
+            {"sync_id": 2, "ops": [{"op": "move", "from": [0, 9, 9], "to": [0, 8, 8]}]},
+            {"sync_id": 2, "ops": [{"op": "move", "from": [0, 0, 0], "to": [0, 1, 0]}]},
+        ):
+            code, rep, _ = _post_json(app, "/v1/cells/sync", payload, session_id=sid)
+            assert code == 200 and rep["status"] == "out_of_order" and rep["sync_id"] == 1
 
-        # Delete unknown cell -> out_of_order, sync_id still 1
-        code, rep_del, _ = _post_json(
-            app, "/v1/cells/sync", {"sync_id": 2, "ops": [{"op": "delete", "cell": [0, 9, 9]}]}, session_id=sid
-        )
-        assert code == 200 and rep_del["status"] == "out_of_order" and rep_del["sync_id"] == 1
-
-        # Move unknown source -> out_of_order
-        code, rep_msrc, _ = _post_json(
-            app, "/v1/cells/sync", {"sync_id": 2, "ops": [{"op": "move", "from": [0, 9, 9], "to": [0, 8, 8]}]}, session_id=sid
-        )
-        assert code == 200 and rep_msrc["status"] == "out_of_order" and rep_msrc["sync_id"] == 1
-
-        # Move onto occupied unmoved cell -> out_of_order
-        code, rep_mcol, _ = _post_json(
-            app, "/v1/cells/sync", {"sync_id": 2, "ops": [{"op": "move", "from": [0, 0, 0], "to": [0, 1, 0]}]}, session_id=sid
-        )
-        assert code == 200 and rep_mcol["status"] == "out_of_order" and rep_mcol["sync_id"] == 1
-
-        # Valid sync_id=2 still accepted, then duplicate sync_id=2 is out_of_order
+        # Valid sync_id=2 commits; duplicate sync_id=2 is out_of_order
         code, rep2, _ = _post_json(app, "/v1/cells/sync", {"sync_id": 2}, session_id=sid)
         assert code == 200 and rep2["status"] == "ok" and rep2["sync_id"] == 2
         code, rep2_dup, _ = _post_json(app, "/v1/cells/sync", {"sync_id": 2}, session_id=sid)
         assert code == 200 and rep2_dup["status"] == "out_of_order" and rep2_dup["sync_id"] == 2
+    finally:
+        mirror.shutdown()
 
-        # Trim results ring to small cap and verify poll before trimmed_before_seq returns out_of_order
-        mirror._max_results = 2
-        _post_json(app, "/v1/cells/sync", {"sync_id": 3, "run": True}, session_id=sid)
+
+def test_result_ring_count_trim_and_refill_monotonic_seq() -> None:
+    pool = _FakePool()
+    settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=0.5)
+    mirror = _make_mirror(pool, settings, max_results=2)
+    app = create_wsgi_app(settings, mirror=mirror)
+    sid = "ring-count"
+    try:
+        # Run 2 cells (seq 1..2), then run again (seq 3..4) without polling in between -> seq 1..2 trimmed
+        _post_json(
+            app,
+            "/v1/cells/sync",
+            {
+                "sync_id": 1,
+                "cells": [[0, 0, 0], [0, 1, 0]],
+                "ops": [
+                    {"op": "set", "cell": [0, 0, 0], "code": "a"},
+                    {"op": "set", "cell": [0, 1, 0], "code": "b"},
+                ],
+            },
+            session_id=sid,
+        )
+        _collect_until(app, sid, after=0, count=2, until_idle=True)
+
+        _post_json(app, "/v1/cells/sync", {"sync_id": 2, "run": True}, session_id=sid)
         r_trim, _ = _collect_until(app, sid, after=2, count=2, until_idle=True)
         assert [r["seq"] for r in r_trim] == [3, 4]
+
+        # after=1 predates trimmed_before_seq (2) -> out_of_order; after=2 is valid
         code, poll_old, _ = _post_json(app, "/v1/cells/results", {"after": 1}, session_id=sid)
         assert code == 200 and poll_old["status"] == "out_of_order"
-        # after==trimmed_before_seq (2) is valid
         code, poll_edge, _ = _post_json(app, "/v1/cells/results", {"after": 2}, session_id=sid)
         assert code == 200 and poll_edge["status"] == "ok" and [r["seq"] for r in poll_edge["results"]] == [3, 4]
 
-        # Refill sync_id=1 on live session clears results/trim and continues seq monotonically (5)
+        # Refill sync_id=1 on live session clears ring/trim and continues seq monotonically (5)
         code, rep_refill, _ = _post_json(
             app,
             "/v1/cells/sync",
@@ -1106,10 +1237,74 @@ def test_unknown_session_out_of_order_refill_and_trimmed_results() -> None:
         mirror.shutdown()
 
 
+def test_result_ring_byte_trim_and_ack_trim() -> None:
+    pool = _FakePool(exec_fn=lambda **kw: _ok_env(kw["code"] * 10))
+    settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=0.5)
+    # Each result is 12 bytes ("aaaaaaaaaa"), so max_result_bytes=20 fits 1 entry and trims older ones
+    mirror = _make_mirror(pool, settings, max_results=100, max_result_bytes=20)
+    app = create_wsgi_app(settings, mirror=mirror)
+    sid = "ring-bytes"
+    try:
+        _post_json(
+            app,
+            "/v1/cells/sync",
+            {
+                "sync_id": 1,
+                "cells": [[0, 0, 0], [0, 1, 0], [0, 2, 0]],
+                "ops": [
+                    {"op": "set", "cell": [0, 0, 0], "code": "a"},
+                    {"op": "set", "cell": [0, 1, 0], "code": "b"},
+                    {"op": "set", "cell": [0, 2, 0], "code": "c"},
+                ],
+            },
+            session_id=sid,
+        )
+        # Wait until pass finishes (poll with after=2 once seq 3 exists)
+        _wait_until(lambda: _post_json(app, "/v1/cells/results", {"after": 0}, session_id=sid)[1]["status"] == "out_of_order")
+        # Byte trimming dropped seq 1 and 2, keeping seq 3
+        code, poll_old, _ = _post_json(app, "/v1/cells/results", {"after": 1}, session_id=sid)
+        assert code == 200 and poll_old["status"] == "out_of_order"
+        res, _ = _collect_until(app, sid, after=2, count=1, until_idle=True)
+        assert [(r["seq"], r["result"]) for r in res] == [(3, "c" * 10)]
+
+        # Acknowledging after=3 drops seq 3 from the ring so polling after=2 now gets out_of_order
+        code, ack_rep, _ = _post_json(app, "/v1/cells/results", {"after": 3}, session_id=sid)
+        assert code == 200 and ack_rep["status"] == "ok" and ack_rep["results"] == []
+        code, after_ack, _ = _post_json(app, "/v1/cells/results", {"after": 2}, session_id=sid)
+        assert code == 200 and after_ack["status"] == "out_of_order"
+    finally:
+        mirror.shutdown()
+
+
+def test_poll_after_ahead_of_next_seq_returns_out_of_order() -> None:
+    pool = _FakePool()
+    settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=30.0)
+    mirror = _make_mirror(pool, settings)
+    app = create_wsgi_app(settings, mirror=mirror)
+    sid = "stale-after"
+    try:
+        # Simulate service restart: client refills with sync_id=1 on a fresh mirror (next_seq restarts at 1)
+        _post_json(
+            app,
+            "/v1/cells/sync",
+            {"sync_id": 1, "cells": [[0, 0, 0]], "ops": [{"op": "set", "cell": [0, 0, 0], "code": "fresh"}]},
+            session_id=sid,
+        )
+        # Polling with stale pre-restart after=500 returns out_of_order immediately instead of hanging 30s
+        code, rep, _ = _post_json(app, "/v1/cells/results", {"after": 500}, session_id=sid)
+        assert code == 200 and rep["status"] == "out_of_order" and rep["results"] == []
+
+        # Resetting after=0 retrieves the new result
+        res, _ = _collect_until(app, sid, after=0, count=1, until_idle=True)
+        assert [(r["seq"], r["result"]) for r in res] == [(1, "fresh")]
+    finally:
+        mirror.shutdown()
+
+
 def test_idle_expiry_drops_session_and_stops_runner() -> None:
     pool = _FakePool()
     settings = ComputeSettings(workers=1, cell_wait_sec=0.5, results_poll_sec=0.5, mirror_idle_sec=0.12)
-    mirror = CellMirror(pool, settings)
+    mirror = _make_mirror(pool, settings)
     app = create_wsgi_app(settings, mirror=mirror)
     sid = "idle-sess"
     try:
@@ -1120,13 +1315,9 @@ def test_idle_expiry_drops_session_and_stops_runner() -> None:
             session_id=sid,
         )
         _collect_until(app, sid, after=0, count=1, until_idle=True)
-        with mirror._lock:
-            runner = mirror._sessions[sid].runner
-        assert runner is not None
+        assert mirror.session_status(sid) is not None
 
-        # Wait for idle reaper to evict session and stop runner
-        runner.join(timeout=3.0)
-        assert not runner.is_alive()
+        _wait_until(lambda: mirror.session_status(sid) is None and not _runner_thread_alive(sid))
 
         code, rep, _ = _post_json(app, "/v1/cells/sync", {"sync_id": 2}, session_id=sid)
         assert code == 200 and rep["status"] == "unknown_session"
@@ -1137,7 +1328,7 @@ def test_idle_expiry_drops_session_and_stops_runner() -> None:
 def test_poll_semaphore_isolates_sync_and_execute_and_gates_excess_polls() -> None:
     pool = _FakePool()
     settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=0.15, mirror_idle_sec=60.0)
-    mirror = CellMirror(pool, settings)
+    mirror = _make_mirror(pool, settings)
     main_sem = threading.Semaphore(2)
     poll_sem = threading.Semaphore(1)
     app = create_wsgi_app(
@@ -1164,18 +1355,9 @@ def test_poll_semaphore_isolates_sync_and_execute_and_gates_excess_polls() -> No
         )
         _collect_until(app, sid, after=0, count=1, until_idle=True)
 
-        # Occupy the sole poll_semaphore slot with a waiting poll (after=1, no seq>1 yet)
         t1 = threading.Thread(target=_run_poll)
         t1.start()
-        deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline:
-            with mirror._lock:
-                sess = mirror._sessions[sid]
-            with sess.cond:
-                if sess.active_polls == 1:
-                    break
-            time.sleep(0.01)
-        assert sess.active_polls == 1
+        _wait_until(lambda: (st := mirror.session_status(sid)) is not None and st.active_polls == 1)
 
         # While every poll_semaphore slot is occupied, /v1/execute and /v1/cells/sync still return 200 OK
         code_exec, rep_exec, _ = _post_json(app, "/v1/execute", {"code": "1+1"})
@@ -1203,17 +1385,15 @@ def test_poll_semaphore_isolates_sync_and_execute_and_gates_excess_polls() -> No
 def test_http_validation_auth_session_id_and_code_limits() -> None:
     pool = _FakePool()
     settings = ComputeSettings(workers=1, api_key="top-secret", max_code_chars=64, results_poll_sec=0.5)
-    mirror = CellMirror(pool, settings)
+    mirror = _make_mirror(pool, settings)
     app = create_wsgi_app(settings, mirror=mirror)
     auth = {"Authorization": "Bearer top-secret"}
     try:
-        # 401 without Bearer token on both routes
         code, body, _ = _post_json(app, "/v1/cells/sync", {"sync_id": 1}, session_id="s1")
         assert code == 401 and body["code"] == ec.UNAUTHORIZED
         code, body, _ = _post_json(app, "/v1/cells/results", {"after": 0}, session_id="s1")
         assert code == 401 and body["code"] == ec.UNAUTHORIZED
 
-        # Missing, empty, and reserved ?session_id= on both routes
         for path, payload in (("/v1/cells/sync", {"sync_id": 1}), ("/v1/cells/results", {"after": 0})):
             code, body, _ = _post_json(app, path, payload, session_id=None, headers=auth)
             assert code == 400 and body["code"] == ec.BAD_REQUEST_BODY
@@ -1224,7 +1404,6 @@ def test_http_validation_auth_session_id_and_code_limits() -> None:
             code, body, _ = _post_json(app, path, payload, session_id="isolated:abc", headers=auth)
             assert code == 400 and body["code"] == ec.INVALID_SESSION_ID
 
-        # Parser error codes mapped to 400
         code, body, _ = _post_json(app, "/v1/cells/sync", {"sync_id": 1, "ops": [{"op": "nope"}]}, session_id="s1", headers=auth)
         assert code == 400 and body["code"] == ec.BAD_CELL_OP
         code, body, _ = _post_json(app, "/v1/cells/sync", {"sync_id": 1, "cells": [[0, 2, 0], [0, 1, 0]]}, session_id="s1", headers=auth)
@@ -1232,7 +1411,6 @@ def test_http_validation_auth_session_id_and_code_limits() -> None:
         code, _hdrs, raw = _wsgi_call(app, "POST", "/v1/cells/sync", query="session_id=s1", body=b"{bad json", headers=auth)
         assert code == 400 and json.loads(raw)["code"] == ec.BAD_REQUEST_BODY
 
-        # CODE_TOO_LARGE on SetCell.code and init_script
         code, body, _ = _post_json(
             app,
             "/v1/cells/sync",
@@ -1250,7 +1428,6 @@ def test_http_validation_auth_session_id_and_code_limits() -> None:
         )
         assert code == 400 and body["code"] == ec.CODE_TOO_LARGE and body["id"] == "c2"
 
-        # GET returns 405 Method Not Allowed
         code, hdrs, _ = _wsgi_call(app, "GET", "/v1/cells/sync", query="session_id=s1", headers=auth)
         assert code == 405 and hdrs["allow"] == "POST"
     finally:
@@ -1260,7 +1437,7 @@ def test_http_validation_auth_session_id_and_code_limits() -> None:
 def test_graceful_shutdown_wakes_polls_stops_runners_and_returns_503() -> None:
     pool = _FakePool()
     settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=30.0, mirror_idle_sec=60.0)
-    mirror = CellMirror(pool, settings)
+    mirror = _make_mirror(pool, settings)
     app = create_wsgi_app(settings, mirror=mirror)
     sid = "shut-sess"
     poll_out: list[tuple[int, dict[str, Any]]] = []
@@ -1273,33 +1450,21 @@ def test_graceful_shutdown_wakes_polls_stops_runners_and_returns_503() -> None:
     )
     _collect_until(app, sid, after=0, count=1, until_idle=True)
 
-    with mirror._lock:
-        sess = mirror._sessions[sid]
-        runner = sess.runner
-    assert runner is not None
-
     def _wait_poll() -> None:
         code, body, _ = _post_json(app, "/v1/cells/results", {"id": "p-shut", "after": 1}, session_id=sid)
         poll_out.append((code, body))
 
     t = threading.Thread(target=_wait_poll)
     t.start()
-    deadline = time.monotonic() + 2.0
-    while time.monotonic() < deadline:
-        with sess.cond:
-            if sess.active_polls == 1:
-                break
-        time.sleep(0.01)
-    assert sess.active_polls == 1
+    _wait_until(lambda: (st := mirror.session_status(sid)) is not None and st.active_polls == 1)
 
-    # Shutdown wakes the 30s poll immediately and joins the runner
     mirror.shutdown(wait=True, timeout=3.0)
     t.join(timeout=3.0)
     assert not t.is_alive()
-    assert not runner.is_alive()
+    assert mirror.session_status(sid) is None
+    assert not _runner_thread_alive(sid)
     assert poll_out == [(200, {"id": "p-shut", "status": "ok", "pass_id": 1, "running": False, "results": []})]
 
-    # Post-shutdown sync and results return 503 SERVICE_SHUTDOWN
     code, body, _ = _post_json(app, "/v1/cells/sync", {"id": "s-after", "sync_id": 1}, session_id=sid)
     assert code == 503 and body["code"] == ec.SERVICE_SHUTDOWN and body["id"] == "s-after"
     code, body, _ = _post_json(app, "/v1/cells/results", {"id": "r-after", "after": 0}, session_id=sid)

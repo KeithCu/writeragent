@@ -41,6 +41,7 @@ _FORBIDDEN_META_KEYS = ("code", "data", "data_json", "init_script")
 _VISION_PART_NAMES = frozenset({"meta", "image"})
 _VISION_FORBIDDEN_META_KEYS = ("image", "image_b64")
 _ALLOWED_CTE = frozenset({"7bit", "8bit", "binary"})
+_JSON_WS = frozenset({0x09, 0x0A, 0x0D, 0x20})
 
 # Matches in JSON text from json.dumps: an escaped backslash, a surrogate pair, or a lone
 # surrogate. The first two are matched so that the text "\\ud83d" and a real pair are not
@@ -277,6 +278,104 @@ def dumps_cells_results(reply: CellsResultsReply, raw: list[bytes]) -> bytes:
         raise ValueError(f"raw length ({len(raw)}) must match results length ({len(results)})")
     encoded = [_dumps_dict_with_raw_field(entry, "result", raw_bytes) if raw_bytes else dumps_response(entry) for entry, raw_bytes in zip(results, raw)]
     return _dumps_dict_with_raw_field(reply, "results", b"[" + b", ".join(encoded) + b"]")
+
+
+def _skip_json_ws(buf: bytes, i: int) -> int:
+    n = len(buf)
+    while i < n and buf[i] in _JSON_WS:
+        i += 1
+    return i
+
+
+def _skip_json_string(buf: bytes, i: int) -> int:
+    n = len(buf)
+    if i >= n or buf[i] != 0x22:
+        raise ValueError("Expected JSON string")
+    i += 1
+    while i < n:
+        b = buf[i]
+        if b == 0x5C:
+            if i + 1 >= n:
+                raise ValueError("Unterminated escape in JSON string")
+            i += 2
+            continue
+        if b == 0x22:
+            return i + 1
+        i += 1
+    raise ValueError("Unterminated JSON string")
+
+
+def _skip_json_value(buf: bytes, i: int) -> int:
+    n = len(buf)
+    i = _skip_json_ws(buf, i)
+    if i >= n:
+        raise ValueError("Unexpected end of JSON")
+    b = buf[i]
+    if b == 0x22:
+        return _skip_json_string(buf, i)
+    if b in (0x7B, 0x5B):
+        depth = 1
+        i += 1
+        while i < n and depth > 0:
+            c = buf[i]
+            if c == 0x22:
+                i = _skip_json_string(buf, i)
+                continue
+            if c in (0x7B, 0x5B):
+                depth += 1
+            elif c in (0x7D, 0x5D):
+                depth -= 1
+            i += 1
+        if depth != 0:
+            raise ValueError("Unterminated JSON container")
+        return i
+    start = i
+    while i < n and buf[i] not in _JSON_WS and buf[i] not in (0x2C, 0x7D, 0x5D):
+        i += 1
+    if i == start:
+        raise ValueError("Expected JSON value")
+    return i
+
+
+def scan_worker_result_json(buf: bytes) -> dict[str, bytes]:
+    """Extract raw UTF-8 JSON value slices for ``status``, ``result``, ``error``, and ``images``.
+
+    Inverse of :func:`_dumps_dict_with_raw_field` / :func:`dumps_cells_results`:
+    keeps the ``"result"`` value as raw bytes so large grids are not re-loaded
+    or re-dumped on the HTTP host.
+    """
+    n = len(buf)
+    i = _skip_json_ws(buf, 0)
+    if i >= n or buf[i] != 0x7B:
+        raise ValueError("Worker result_json is not a JSON object")
+    i = _skip_json_ws(buf, i + 1)
+    out: dict[str, bytes] = {}
+    if i < n and buf[i] == 0x7D:
+        if _skip_json_ws(buf, i + 1) != n:
+            raise ValueError("Trailing bytes after worker result_json object")
+        return out
+    while i < n:
+        i = _skip_json_ws(buf, i)
+        key_end = _skip_json_string(buf, i)
+        key = json.loads(buf[i:key_end].decode("utf-8"))
+        i = _skip_json_ws(buf, key_end)
+        if i >= n or buf[i] != 0x3A:
+            raise ValueError("Expected ':' in worker result_json")
+        val_start = _skip_json_ws(buf, i + 1)
+        val_end = _skip_json_value(buf, val_start)
+        if key in ("status", "result", "error", "images"):
+            out[key] = buf[val_start:val_end]
+        i = _skip_json_ws(buf, val_end)
+        if i >= n:
+            raise ValueError("Unterminated worker result_json object")
+        if buf[i] == 0x7D:
+            if _skip_json_ws(buf, i + 1) != n:
+                raise ValueError("Trailing bytes after worker result_json object")
+            return out
+        if buf[i] != 0x2C:
+            raise ValueError("Expected ',' or '}' in worker result_json")
+        i += 1
+    raise ValueError("Unterminated worker result_json object")
 
 
 def json_forward_envelope(res: dict[str, Any], *, req_id: Any, session_reset: bool = False, namespace_created: bool = False) -> dict[str, Any]:
