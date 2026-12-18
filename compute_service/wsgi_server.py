@@ -77,6 +77,11 @@ def admission_permits(settings: ComputeSettings) -> int:
     return listener_thread_count(settings.threads) - 2
 
 
+def results_poll_permits(settings: ComputeSettings) -> int:
+    """Dedicated concurrency permits for long-polling ``/v1/cells/results``."""
+    return max(32, settings.workers * 16)
+
+
 # =============================================================================
 # HTTP Server Plumbing
 # =============================================================================

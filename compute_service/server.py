@@ -36,15 +36,30 @@ from compute_service.config import (
     load_settings,
     ocr_path_is_allowed,
 )
-from compute_service.wsgi_server import HTTP_DRAIN_SEC, REQUEST_READ_TIMEOUT_SEC, REQUEST_WRITE_TIMEOUT_SEC, WSGIDualStackServer, admission_permits, listener_thread_count, request_conn
+from compute_service.wsgi_server import (
+    HTTP_DRAIN_SEC,
+    REQUEST_READ_TIMEOUT_SEC,
+    REQUEST_WRITE_TIMEOUT_SEC,
+    WSGIDualStackServer,
+    admission_permits,
+    listener_thread_count,
+    request_conn,
+    results_poll_permits,
+)
 from plugin.framework.child_runtime import Deadline
 from compute_service.json_forward import (
+    CellsResultsRequest,
+    CellsSyncRequest,
     ExecuteRequestError,
     ExecuteRequestParts,
+    SetCell,
     VisionRequestParts,
     check_req_id,
+    dumps_cells_results,
     dumps_response,
     is_multipart_content_type,
+    parse_cells_results,
+    parse_cells_sync,
     parse_execute_request,
     parse_multipart_vision,
     reject_json_constant,
@@ -71,6 +86,13 @@ def _vision():
     from compute_service import vision
 
     return vision
+
+
+def _formula_mirror():
+    """Return ``compute_service.formula_mirror``, imported on first use like ``_formula_pool``."""
+    from compute_service import formula_mirror
+
+    return formula_mirror
 
 
 def _accept_clock(accept_time: float | None) -> float:
@@ -583,6 +605,17 @@ def _parse_session_id(environ: dict[str, Any]) -> str | None:
     return None
 
 
+def _require_session_id(environ: dict[str, Any], start_response: Any, req_id: Any) -> tuple[str | None, list[bytes] | None]:
+    """Extract a required, non-reserved ``?session_id=`` query parameter or return a 400 error."""
+    try:
+        session_id = _parse_session_id(environ)
+    except ExecuteRequestError as exc:
+        return None, _request_error(start_response, exc, req_id)
+    if not session_id:
+        return None, _error(start_response, ec.BAD_REQUEST_BODY, "Missing 'session_id' URL query parameter (?session_id=...).", req_id=req_id)
+    return session_id, None
+
+
 # =============================================================================
 # Route Handlers & WSGI Application Router
 # =============================================================================
@@ -622,12 +655,13 @@ class _Route:
 
     prepare: Prepare
     handle: Handle
-    default_timeout_sec: int
+    default_timeout_sec: float
     parse: Parse | None = None
     multipart_error: str = ""
     other_error: str = ""
     busy_code: str = ec.WORKER_POOL_BUSY
     busy_message: str = "All compute workers are currently busy."
+    use_poll_semaphore: bool = False
 
 
 def _admit_parts(
@@ -655,11 +689,33 @@ def _admit_parts(
     timeout_sec = float(
         clamp_timeout_ms(
             parts.timeout_ms,
-            default=route.default_timeout_sec,
+            default=int(route.default_timeout_sec),
             maximum=settings.max_timeout_sec,
         )
     )
     return _admission(environ, timeout_sec, parts, parts.req_id), None
+
+
+def _admit_cells(
+    environ: dict[str, Any],
+    settings: ComputeSettings,
+    start_response: Any,
+    route: _Route,
+) -> tuple[_Admission | None, list[bytes] | None]:
+    """Read and parse a JSON body for ``/v1/cells/sync`` or ``/v1/cells/results``."""
+    raw_body, err_resp = _read_request_body(environ, settings, start_response)
+    if err_resp is not None:
+        return None, err_resp
+    assert raw_body is not None
+
+    assert route.parse is not None
+    content_type = environ.get("CONTENT_TYPE") or ""
+    try:
+        parsed = route.parse(raw_body, content_type)
+    except ExecuteRequestError as exc:
+        return None, _request_error(start_response, exc, None)
+
+    return _admission(environ, float(route.default_timeout_sec), parsed, parsed.req_id), None
 
 
 def _admit_reset(
@@ -828,13 +884,10 @@ def _handle_session_reset(
     if "session_id" in req_data:
         return _error(start_response, ec.BAD_REQUEST_BODY, "session_id must be provided as a URL query parameter (?session_id=...), not in the JSON body.", req_id=req_id)
 
-    try:
-        session_id = _parse_session_id(environ)
-    except ExecuteRequestError as exc:
-        return _request_error(start_response, exc, req_id)
-
-    if not session_id:
-        return _error(start_response, ec.BAD_REQUEST_BODY, "Missing 'session_id' URL query parameter (?session_id=...).", req_id=req_id)
+    session_id, sid_err = _require_session_id(environ, start_response, req_id)
+    if sid_err is not None:
+        return sid_err
+    assert session_id is not None
 
     # Resolved per request (shutdown can replace the pool); after validation so a bad request does not start workers.
     run_reset = get_reset()
@@ -897,22 +950,98 @@ def _handle_vision(environ: dict[str, Any], start_response: Any, settings: Compu
     return _send_execution_result(start_response, result_payload, req_id)
 
 
-def create_wsgi_app(settings: ComputeSettings, *, execute_fn: ExecuteFn | None = None, reset_fn: ResetFn | None = None, semaphore: threading.Semaphore | None = None) -> Callable[[dict[str, Any], Any], list[bytes]]:
+def _handle_cells_sync(
+    environ: dict[str, Any],
+    start_response: Any,
+    settings: ComputeSettings,
+    admission: _Admission,
+    *,
+    get_mirror: Callable[[], Any],
+) -> list[bytes]:
+    req = admission.parsed
+    assert isinstance(req, CellsSyncRequest)
+    req_id = req.req_id
+
+    session_id, sid_err = _require_session_id(environ, start_response, req_id)
+    if sid_err is not None:
+        return sid_err
+    assert session_id is not None
+
+    if req.init_script is not None and len(req.init_script) > settings.max_code_chars:
+        return _error(start_response, ec.CODE_TOO_LARGE, f"init_script exceeds max_code_chars ({settings.max_code_chars}).", req_id=req_id)
+    for op in req.ops:
+        if isinstance(op, SetCell) and len(op.code) > settings.max_code_chars:
+            return _error(start_response, ec.CODE_TOO_LARGE, f"code exceeds max_code_chars ({settings.max_code_chars}).", req_id=req_id)
+
+    mirror = get_mirror()
+    fm = _formula_mirror()
+    try:
+        reply = mirror.sync(session_id, req, deadline=admission.deadline)
+    except fm.MirrorTooLargeError as exc:
+        return _error(start_response, ec.MIRROR_TOO_LARGE, str(exc), req_id=req_id)
+    except fm.MirrorShutdownError as exc:
+        return _error(start_response, ec.SERVICE_SHUTDOWN, str(exc), req_id=req_id)
+    return _start_json(start_response, "200 OK", reply)
+
+
+def _handle_cells_results(
+    environ: dict[str, Any],
+    start_response: Any,
+    settings: ComputeSettings,
+    admission: _Admission,
+    *,
+    get_mirror: Callable[[], Any],
+) -> list[bytes]:
+    del settings
+    req = admission.parsed
+    assert isinstance(req, CellsResultsRequest)
+    req_id = req.req_id
+
+    session_id, sid_err = _require_session_id(environ, start_response, req_id)
+    if sid_err is not None:
+        return sid_err
+    assert session_id is not None
+
+    mirror = get_mirror()
+    fm = _formula_mirror()
+    try:
+        reply, raw = mirror.results(session_id, req, deadline=admission.deadline)
+    except fm.MirrorShutdownError as exc:
+        return _error(start_response, ec.SERVICE_SHUTDOWN, str(exc), req_id=req_id)
+    return _start_raw_json(start_response, "200 OK", dumps_cells_results(reply, raw))
+
+
+def create_wsgi_app(
+    settings: ComputeSettings,
+    *,
+    execute_fn: ExecuteFn | None = None,
+    reset_fn: ResetFn | None = None,
+    semaphore: threading.Semaphore | None = None,
+    poll_semaphore: threading.Semaphore | None = None,
+    mirror: Any | None = None,
+) -> Callable[[dict[str, Any], Any], list[bytes]]:
     """Build a WSGI app bound to *settings* (and optional test hooks).
 
-    The pools are imported on first use so the HTTP, config and auth layer
-    does not load the process-pool stack (``process_worker``, ``warm_child``,
-    ``managed_subprocess``). Each execute and reset resolves the current pool.
+    The pools and cell mirror are imported on first use so the HTTP, config and
+    auth layer does not load the process-pool stack (``process_worker``,
+    ``warm_child``, ``managed_subprocess``). Each execute and reset resolves
+    the current pool.
 
-    Execute (isolated or sticky), session reset and vision share one
-    semaphore of ``admission_permits`` (listeners minus two, so ``GET /health``
-    always has a listener). Execute and vision wait until the clamped
-    ``timeout_ms`` (the pool default when it is omitted); session reset has no
-    ``timeout_ms`` and waits until ``max_timeout_sec``. The pools queue for their
-    own workers past the permit. Header and body reads occupy a listener before the permit.
-    ``semaphore`` overrides the gate in tests.
+    Execute (isolated or sticky), session reset, vision, and ``/v1/cells/sync``
+    share one semaphore of ``admission_permits`` (listeners minus two, so
+    ``GET /health`` always has a listener). Long-polling ``/v1/cells/results``
+    uses its own ``poll_semaphore`` (default ``results_poll_permits``) so
+    waiting polls never starve syncs or executes. Execute and vision wait until
+    the clamped ``timeout_ms`` (the pool default when it is omitted); session
+    reset has no ``timeout_ms`` and waits until ``max_timeout_sec``. The pools
+    queue for their own workers past the permit. Header and body reads occupy a
+    listener before the permit. ``semaphore`` and ``poll_semaphore`` override
+    the gates in tests.
     """
     permits = semaphore if semaphore is not None else threading.Semaphore(admission_permits(settings))
+    poll_permits = poll_semaphore if poll_semaphore is not None else threading.Semaphore(results_poll_permits(settings))
+    mirror_lock = threading.Lock()
+    resolved_mirror: Any | None = mirror
 
     def _current_formula_pool() -> Any:
         # Resolve the pool on each call. shutdown_formula_pool() can replace
@@ -928,6 +1057,15 @@ def create_wsgi_app(settings: ComputeSettings, *, execute_fn: ExecuteFn | None =
         if reset_fn is not None:
             return reset_fn
         return _current_formula_pool().reset_session
+
+    def _get_mirror() -> Any:
+        nonlocal resolved_mirror
+        if resolved_mirror is not None:
+            return resolved_mirror
+        with mirror_lock:
+            if resolved_mirror is None:
+                resolved_mirror = _formula_mirror().CellMirror(_current_formula_pool(), settings)
+            return resolved_mirror
 
     routes: dict[str, _Route] = {
         "/v1/execute": _Route(
@@ -954,6 +1092,19 @@ def create_wsgi_app(settings: ComputeSettings, *, execute_fn: ExecuteFn | None =
             busy_code=ec.VISION_POOL_BUSY,
             busy_message="All vision workers are currently busy.",
         ),
+        "/v1/cells/sync": _Route(
+            _admit_cells,
+            partial(_handle_cells_sync, get_mirror=_get_mirror),
+            default_timeout_sec=settings.default_timeout_sec,
+            parse=parse_cells_sync,
+        ),
+        "/v1/cells/results": _Route(
+            _admit_cells,
+            partial(_handle_cells_results, get_mirror=_get_mirror),
+            default_timeout_sec=settings.results_poll_sec,
+            parse=parse_cells_results,
+            use_poll_semaphore=True,
+        ),
     }
 
     def wsgi_app(environ: dict[str, Any], start_response: Any) -> list[bytes]:
@@ -973,7 +1124,8 @@ def create_wsgi_app(settings: ComputeSettings, *, execute_fn: ExecuteFn | None =
         if method != "POST":
             return _plain_reply(environ, start_response, "405 Method Not Allowed", b"Method Not Allowed", allow="POST")
 
-        return _gated(environ, start_response, settings, permits, route)
+        sem = poll_permits if route.use_poll_semaphore else permits
+        return _gated(environ, start_response, settings, sem, route)
 
     return wsgi_app
 
@@ -997,13 +1149,15 @@ def run_server(settings: ComputeSettings) -> None:
         if settings.ocr_workers > 0:
             _vision().get_vision_pool(settings)
 
+        listener_threads = listener_thread_count(settings.threads) + results_poll_permits(settings)
         try:
-            server = WSGIDualStackServer(settings.host, settings.port, listener_threads=listener_thread_count(settings.threads))
+            server = WSGIDualStackServer(settings.host, settings.port, listener_threads=listener_threads)
         except OSError as exc:
             print(f"Failed to bind {settings.host}:{settings.port}: {exc}", file=sys.stderr)
             raise
         server.max_body_bytes = settings.max_body_bytes
-        server.set_app(create_wsgi_app(settings))
+        mirror = _formula_mirror().CellMirror(formula_pool, settings)
+        server.set_app(create_wsgi_app(settings, mirror=mirror))
 
         shutdown_signals_received = 0
 
@@ -1031,6 +1185,7 @@ def run_server(settings: ComputeSettings) -> None:
         finally:
             log.info("Stopping Python Compute Service...")
             server.close_sockets()
+            mirror.shutdown(wait=False)
             server.drain_executor(HTTP_DRAIN_SEC)
             server.server_close()
     finally:
