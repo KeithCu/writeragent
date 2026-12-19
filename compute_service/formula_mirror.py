@@ -53,8 +53,8 @@ log = logging.getLogger("compute_service.mirror")
 reset_namespace_per_pass: bool = True
 
 # Codes where no worker ran the cell: the post-lease unrun set plus the pre-lease busy and
-# shutdown codes. Later cells would miss the names that cell defines, so the pass stops there.
-_UNRUN_CODES = ec.UNRUN_RESULT_CODES | frozenset({ec.WORKER_POOL_BUSY, ec.SERVICE_SHUTDOWN})
+# internal-error codes. Later cells would miss the names that cell defines, so the pass stops there.
+_UNRUN_CODES = ec.UNRUN_RESULT_CODES | frozenset({ec.WORKER_POOL_BUSY, ec.INTERNAL_ERROR})
 
 
 class FormulaPoolLike(Protocol):
@@ -349,6 +349,8 @@ class CellMirror:
         self._max_result_bytes: int = settings.max_mirror_bytes if max_result_bytes is None else max(1, max_result_bytes)
         self._lock: threading.Lock = threading.Lock()
         self._sessions: dict[str, _Session] = {}
+        # Evicted sessions whose runner thread may still be finishing an in-flight pool call.
+        self._draining: dict[str, list[_Session]] = {}
         self._shutdown: bool = False
         self._reaper_stop: threading.Event = threading.Event()
         self._reaper_interval: float = max(0.02, min(settings.mirror_idle_sec / 6.0, 60.0))
@@ -370,6 +372,8 @@ class CellMirror:
     def _evict_session_locked(self, session_id: str, session: _Session) -> None:
         """Remove *session_id* and signal its runner to exit. Caller holds ``_lock`` then ``session.cond``."""
         self._sessions.pop(session_id, None)
+        if session.runner is not None and session.runner.is_alive():
+            self._draining.setdefault(session_id, []).append(session)
         session.stopped = True
         if session.current is not None:
             session.current.cancelled = True
@@ -582,6 +586,9 @@ class CellMirror:
             self._shutdown = True
             sessions = list(self._sessions.values())
             self._sessions.clear()
+            for draining in self._draining.values():
+                sessions.extend(draining)
+            self._draining.clear()
         self._reaper_stop.set()
 
         handles: list[BackgroundHandle] = []
@@ -701,41 +708,87 @@ class CellMirror:
         session.current = None
         session.cond.notify_all()
 
-    def _run_session(self, session: _Session) -> None:
-        while True:
-            with session.cond:
-                while not session.stopped and session.current is None and not session.standalone_reset:
-                    session.cond.wait()
-                if session.stopped:
-                    return
-                if session.current is None and session.standalone_reset:
-                    session.standalone_reset = False
-                    session.pending_reset = False
-                    session.reset_running = True
-                    run_standalone = True
-                    pass_obj = None
-                else:
-                    run_standalone = False
-                    pass_obj = session.current
+    def _wait_for_draining(self, session: _Session) -> bool:
+        """Wait until every evicted runner for *session.session_id* has exited.
 
-            if run_standalone:
-                reset_ok = self._call_reset_session(session.session_id).get("status") == "ok"
+        Returns False if *session* stopped or the mirror shut down while waiting.
+        Caller must not hold ``_lock`` or ``session.cond``.
+        """
+        while True:
+            with self._lock:
+                if self._shutdown:
+                    return False
                 with session.cond:
-                    session.reset_running = False
-                    if not reset_ok:
-                        session.pending_reset = True
-                        if session.current is not None:
-                            session.current.needs_reset = True
-                    session.cond.notify_all()
-                continue
-            assert pass_obj is not None
-            try:
-                self._run_pass(session, pass_obj)
-            except Exception as exc:
-                log.exception("Unhandled error in mirror runner for %s", session.session_id)
+                    if session.stopped:
+                        return False
+                draining = self._draining.get(session.session_id)
+                other_runner: BackgroundHandle | None = None
+                if draining:
+                    for old in draining:
+                        if old is session:
+                            continue
+                        if old.runner is not None and old.runner.is_alive():
+                            other_runner = old.runner
+                            break
+                if other_runner is None:
+                    return True
+            other_runner.join(timeout=0.05)
+
+    def _run_session(self, session: _Session) -> None:
+        try:
+            while True:
                 with session.cond:
-                    if not _pass_cancelled(session, pass_obj):
-                        self._end_pass_with_error_unlocked(session, pass_obj, f"{ec.INTERNAL_ERROR}: {exc}")
+                    while not session.stopped and session.current is None and not session.standalone_reset:
+                        session.cond.wait()
+                    if session.stopped:
+                        return
+                    if session.current is None and session.standalone_reset:
+                        session.standalone_reset = False
+                        session.pending_reset = False
+                        session.reset_running = True
+                        run_standalone = True
+                        pass_obj = None
+                    else:
+                        run_standalone = False
+                        pass_obj = session.current
+
+                # Serialize with any evicted runner for the same workbook id and re-check stopped
+                # before touching the pool for either a standalone reset or a pass.
+                if not self._wait_for_draining(session):
+                    with session.cond:
+                        if run_standalone:
+                            session.reset_running = False
+                        session.cond.notify_all()
+                    return
+
+                if run_standalone:
+                    reset_ok = self._call_reset_session(session.session_id).get("status") == "ok"
+                    with session.cond:
+                        session.reset_running = False
+                        if not reset_ok:
+                            session.pending_reset = True
+                            if session.current is not None:
+                                session.current.needs_reset = True
+                        session.cond.notify_all()
+                    continue
+                assert pass_obj is not None
+                try:
+                    self._run_pass(session, pass_obj)
+                except Exception as exc:
+                    log.exception("Unhandled error in mirror runner for %s", session.session_id)
+                    with session.cond:
+                        if not _pass_cancelled(session, pass_obj):
+                            self._end_pass_with_error_unlocked(session, pass_obj, f"{ec.INTERNAL_ERROR}: {exc}")
+        finally:
+            with self._lock:
+                draining = self._draining.get(session.session_id)
+                if draining is not None:
+                    try:
+                        draining.remove(session)
+                    except ValueError:
+                        pass
+                    if not draining:
+                        self._draining.pop(session.session_id, None)
 
     def _run_pass(self, session: _Session, pass_obj: _Pass) -> None:
         did_reset = False
@@ -838,6 +891,7 @@ class CellMirror:
                     pass_obj.ran_cell = False
                     pass_obj.next_index = 0
                     pass_obj.done.clear()
+                    need_reset_to_init = reset_namespace_per_pass
                     continue
                 assert cur_pos is not None
                 self._publish_unlocked(session, pass_obj, cur_pos, cell_status, raw_result_bytes, error_text, images)

@@ -1937,3 +1937,285 @@ def test_empty_mirror_reset_reports_running_until_done() -> None:
     finally:
         release.set()
         mirror.shutdown()
+
+
+def test_evicted_runner_drains_before_reconnected_session_executes() -> None:
+    old_entered = threading.Event()
+    old_release = threading.Event()
+    events: list[tuple[str, str]] = []
+    ev_lock = threading.Lock()
+
+    def _exec(**kw: Any) -> dict[str, Any]:
+        code = kw["code"]
+        with ev_lock:
+            events.append(("exec_start", code))
+        if code == "old":
+            old_entered.set()
+            assert old_release.wait(timeout=5.0)
+        with ev_lock:
+            events.append(("exec_end", code))
+        return _ok_env(code)
+
+    pool = _FakePool(exec_fn=_exec)
+    settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=0.2, mirror_idle_sec=10.0)
+    mirror = _make_mirror(pool, settings)
+    app = create_wsgi_app(settings, mirror=mirror)
+    sid = "evict-drain-exec"
+    try:
+        code, rep1, _ = _post_json(
+            app,
+            "/v1/cells/sync",
+            {
+                "sync_id": 1,
+                "cells": [[0, 0, 0], [0, 1, 0]],
+                "ops": [
+                    {"op": "set", "cell": [0, 0, 0], "code": "old"},
+                    {"op": "set", "cell": [0, 1, 0], "code": "old2"},
+                ],
+            },
+            session_id=sid,
+        )
+        assert code == 200 and rep1["status"] == "ok"
+        assert old_entered.wait(timeout=5.0)
+
+        with mirror._lock:
+            old_sess = mirror._sessions[sid]
+            with old_sess.cond:
+                old_sess.last_poll = time.monotonic() - 100.0
+        mirror._evict_idle_sessions()
+        assert mirror.session_status(sid) is None
+
+        code, rep2, _ = _post_json(
+            app,
+            "/v1/cells/sync",
+            {
+                "sync_id": 1,
+                "cells": [[0, 0, 0]],
+                "ops": [{"op": "set", "cell": [0, 0, 0], "code": "new"}],
+            },
+            session_id=sid,
+        )
+        assert code == 200 and rep2["status"] == "ok"
+        _wait_until(lambda: (st := mirror.session_status(sid)) is not None and st.runner_alive)
+        # Wait briefly while the old runner is still blocked; the new runner must not touch the pool yet.
+        time.sleep(0.05)
+        with pool.lock:
+            assert [c["code"] for c in pool.exec_calls] == ["old"]
+            assert pool.reset_calls == []
+
+        old_release.set()
+        res, _ = _collect_until(app, sid, after=0, count=1, until_idle=True)
+        assert [r["result"] for r in res] == ["new"]
+        assert [c["code"] for c in pool.exec_calls] == ["old", "new"]
+        assert events == [("exec_start", "old"), ("exec_end", "old"), ("exec_start", "new"), ("exec_end", "new")]
+    finally:
+        old_release.set()
+        mirror.shutdown()
+
+
+def test_evicted_runner_blocked_in_reset_drains_before_reconnected_session() -> None:
+    reset_entered = threading.Event()
+    reset_release = threading.Event()
+    events: list[tuple[str, str]] = []
+    ev_lock = threading.Lock()
+
+    def _reset(session_id: str) -> dict[str, Any]:
+        with ev_lock:
+            events.append(("reset_start", session_id))
+        reset_entered.set()
+        assert reset_release.wait(timeout=5.0)
+        with ev_lock:
+            events.append(("reset_end", session_id))
+        return {"status": "ok"}
+
+    def _exec(**kw: Any) -> dict[str, Any]:
+        code = kw["code"]
+        with ev_lock:
+            events.append(("exec_start", code))
+        with ev_lock:
+            events.append(("exec_end", code))
+        return _ok_env(code)
+
+    pool = _FakePool(exec_fn=_exec, reset_fn=_reset)
+    settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=0.2, mirror_idle_sec=10.0)
+    mirror = _make_mirror(pool, settings)
+    app = create_wsgi_app(settings, mirror=mirror)
+    sid = "evict-drain-reset"
+    try:
+        code, rep1, _ = _post_json(
+            app,
+            "/v1/cells/sync",
+            {"sync_id": 1, "cells": [], "reset": True},
+            session_id=sid,
+        )
+        assert code == 200 and rep1["status"] == "ok"
+        assert reset_entered.wait(timeout=5.0)
+
+        with mirror._lock:
+            old_sess = mirror._sessions[sid]
+            with old_sess.cond:
+                old_sess.last_poll = time.monotonic() - 100.0
+        mirror._evict_idle_sessions()
+        assert mirror.session_status(sid) is None
+
+        code, rep2, _ = _post_json(
+            app,
+            "/v1/cells/sync",
+            {
+                "sync_id": 1,
+                "cells": [[0, 0, 0]],
+                "ops": [{"op": "set", "cell": [0, 0, 0], "code": "after_reset"}],
+            },
+            session_id=sid,
+        )
+        assert code == 200 and rep2["status"] == "ok"
+        _wait_until(lambda: (st := mirror.session_status(sid)) is not None and st.runner_alive)
+        time.sleep(0.05)
+        with pool.lock:
+            assert pool.exec_calls == []
+            assert pool.reset_calls == [sid]
+
+        reset_release.set()
+        res, _ = _collect_until(app, sid, after=0, count=1, until_idle=True)
+        assert [r["result"] for r in res] == ["after_reset"]
+        assert pool.reset_calls == [sid]
+        assert events == [("reset_start", sid), ("reset_end", sid), ("exec_start", "after_reset"), ("exec_end", "after_reset")]
+    finally:
+        reset_release.set()
+        mirror.shutdown()
+
+
+def test_shutdown_waits_for_evicted_draining_runner() -> None:
+    exec_entered = threading.Event()
+    exec_release = threading.Event()
+
+    def _exec(**kw: Any) -> dict[str, Any]:
+        exec_entered.set()
+        assert exec_release.wait(timeout=5.0)
+        return _ok_env(kw["code"])
+
+    pool = _FakePool(exec_fn=_exec)
+    settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=0.2, mirror_idle_sec=10.0)
+    mirror = _make_mirror(pool, settings)
+    app = create_wsgi_app(settings, mirror=mirror)
+    sid = "shutdown-evicted-runner"
+    shut_done = threading.Event()
+    shut_thread: threading.Thread | None = None
+    try:
+        code, rep, _ = _post_json(
+            app,
+            "/v1/cells/sync",
+            {
+                "sync_id": 1,
+                "cells": [[0, 0, 0]],
+                "ops": [{"op": "set", "cell": [0, 0, 0], "code": "slow"}],
+            },
+            session_id=sid,
+        )
+        assert code == 200 and rep["status"] == "ok"
+        assert exec_entered.wait(timeout=5.0)
+
+        with mirror._lock:
+            old_sess = mirror._sessions[sid]
+            with old_sess.cond:
+                old_sess.last_poll = time.monotonic() - 100.0
+        mirror._evict_idle_sessions()
+        assert mirror.session_status(sid) is None
+
+        def _shut() -> None:
+            mirror.shutdown(wait=True, timeout=5.0)
+            shut_done.set()
+
+        shut_thread = threading.Thread(target=_shut, daemon=True)
+        shut_thread.start()
+        assert not shut_done.wait(timeout=0.05)
+
+        exec_release.set()
+        assert shut_done.wait(timeout=5.0)
+        shut_thread.join(timeout=5.0)
+        assert not shut_thread.is_alive()
+        assert not _runner_thread_alive(sid)
+    finally:
+        exec_release.set()
+        if shut_thread is not None:
+            shut_thread.join(timeout=5.0)
+        mirror.shutdown()
+
+
+@pytest.mark.parametrize("reset_per_pass", [True, False])
+def test_mid_pass_session_reset_rearms_reset_to_init(monkeypatch: pytest.MonkeyPatch, reset_per_pass: bool) -> None:
+    monkeypatch.setattr(formula_mirror, "reset_namespace_per_pass", reset_per_pass)
+    cell1_calls = 0
+
+    def _exec(**kw: Any) -> dict[str, Any]:
+        nonlocal cell1_calls
+        env = _ok_env(kw["code"])
+        if kw["code"] == "y = 2; y":
+            cell1_calls += 1
+            if cell1_calls == 1:
+                env["session_reset"] = True
+        return env
+
+    pool = _FakePool(exec_fn=_exec)
+    settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=0.5)
+    mirror = _make_mirror(pool, settings)
+    app = create_wsgi_app(settings, mirror=mirror)
+    sid = f"mid-pass-rearm-{reset_per_pass}"
+    try:
+        _post_json(
+            app,
+            "/v1/cells/sync",
+            {
+                "sync_id": 1,
+                "cells": [[0, 0, 0], [0, 1, 0]],
+                "ops": [
+                    {"op": "set", "cell": [0, 0, 0], "code": "x = 1; x"},
+                    {"op": "set", "cell": [0, 1, 0], "code": "y = 2; y"},
+                ],
+            },
+            session_id=sid,
+        )
+        res, _ = _collect_until(app, sid, after=0, count=3, until_idle=True)
+        assert [r["status"] for r in res] == ["ok", "ok", "ok"]
+        assert [(c["code"], c["reset_to_init"]) for c in pool.exec_calls] == [
+            ("x = 1; x", reset_per_pass),
+            ("y = 2; y", False),
+            ("x = 1; x", reset_per_pass),
+            ("y = 2; y", False),
+        ]
+    finally:
+        mirror.shutdown()
+
+
+def test_pool_execute_exception_stops_pass_as_unrun() -> None:
+    def _exec(**kw: Any) -> dict[str, Any]:
+        if kw["code"] == "c0":
+            raise RuntimeError("pool exploded")
+        return _ok_env(kw["code"])
+
+    pool = _FakePool(exec_fn=_exec)
+    settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=0.5)
+    mirror = _make_mirror(pool, settings)
+    app = create_wsgi_app(settings, mirror=mirror)
+    sid = "pool-exc-unrun"
+    try:
+        _post_json(
+            app,
+            "/v1/cells/sync",
+            {
+                "sync_id": 1,
+                "cells": [[0, 0, 0], [0, 1, 0]],
+                "ops": [
+                    {"op": "set", "cell": [0, 0, 0], "code": "c0"},
+                    {"op": "set", "cell": [0, 1, 0], "code": "c1"},
+                ],
+            },
+            session_id=sid,
+        )
+        res, last = _collect_until(app, sid, after=0, count=2, until_idle=True)
+        assert last["running"] is False
+        assert [c["code"] for c in pool.exec_calls] == ["c0"]
+        assert [(r["cell"], r["status"]) for r in res] == [([0, 0, 0], "error"), ([0, 1, 0], "error")]
+        assert all(ec.INTERNAL_ERROR in r["error"] for r in res)
+    finally:
+        mirror.shutdown()

@@ -371,7 +371,8 @@ class FormulaProcessPool(BaseProcessPool):
         try:
             with self._cond:
                 if (
-                    session_id is not None
+                    not self._is_shutdown
+                    and session_id is not None
                     and result is not None
                     and result.get("code") not in ec.UNRUN_RESULT_CODES
                 ):
@@ -386,7 +387,11 @@ class FormulaProcessPool(BaseProcessPool):
                                 sess.stale_since = now
                         else:
                             sess.stale_since = None
-                    else:
+                    elif not (
+                        leased.child is None
+                        and result.get("code") == ec.EXECUTION_TIMEOUT
+                        and result.get("result_json") is None
+                    ):
                         self._sessions[session_id] = _Session(
                             worker=leased,
                             child=leased.child,
