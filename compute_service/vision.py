@@ -137,6 +137,7 @@ def _handle_request(req: dict[str, Any]) -> dict[str, Any]:
             prefixes = ()
         max_bytes = req.get("max_body_bytes")
         if max_bytes is None:
+            # VisionProcessPool always sends max_body_bytes; direct _handle_request callers get the default.
             max_bytes = MAX_BODY_BYTES
         data, err = read_allowlisted_file(file_path, prefixes, max_bytes=max_bytes)
         if err is not None:

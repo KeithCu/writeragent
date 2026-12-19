@@ -32,8 +32,8 @@ from plugin.framework.child_runtime import error_dict
 log = logging.getLogger("compute_service.config")
 
 MIN_MAX_CODE_CHARS = 64
-# HTTP body cap and the vision worker's file_path read cap. One value so a
-# path read cannot accept a file the HTTP layer would have rejected.
+# Default HTTP body cap. VisionProcessPool sends settings.max_body_bytes to the
+# worker so a file_path read cannot accept a file the HTTP layer would reject.
 MAX_BODY_BYTES = 32 * 1024 * 1024
 # StdIO pickle-frame cap for formula and vision children. The frame carries
 # a body of up to MAX_BODY_BYTES plus envelope overhead, so validate() keeps
