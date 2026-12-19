@@ -401,6 +401,66 @@ def test_anthropic_tool_loop_prompt_caching_and_merge():
     assert json.dumps(data).count("cache_control") == 1
 
 
+def test_anthropic_multi_tool_snapshot_on_first_result_stays_one_user_message():
+    """A snapshot on an earlier tool result must not split later tool_results into a second user message."""
+    snap = snapshot_text("Current doc context")
+    data = _build_chat([
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"id": "t1", "function": {"name": "func1", "arguments": "{}"}},
+                {"id": "t2", "function": {"name": "func2", "arguments": "{}"}},
+                {"id": "t3", "function": {"name": "func3", "arguments": "{}"}},
+            ],
+        },
+        {"role": "tool", "tool_call_id": "t1", "content": f"res1\n\n{snap}"},
+        {"role": "tool", "tool_call_id": "t2", "content": "res2"},
+        {"role": "tool", "tool_call_id": "t3", "content": "res3"},
+    ])
+    converted = data["messages"]
+    assert len(converted) == 2
+    assert converted[0]["role"] == "assistant"
+    assert converted[1]["role"] == "user"
+
+    parts = converted[1]["content"]
+    assert len(parts) == 4
+    assert [p["type"] for p in parts] == ["tool_result", "tool_result", "tool_result", "text"]
+    assert [p["tool_use_id"] for p in parts[:3]] == ["t1", "t2", "t3"]
+    assert parts[0]["content"] == [{"type": "text", "text": "res1"}]
+    assert parts[1]["content"] == [{"type": "text", "text": "res2"}]
+    assert parts[2]["content"] == [{"type": "text", "text": "res3"}]
+    assert "cache_control" not in parts[0]
+    assert "cache_control" not in parts[1]
+    assert parts[2].get("cache_control") == {"type": "ephemeral"}
+    assert parts[3] == {"type": "text", "text": snap}
+
+    # A normal user message after tool results still starts its own user message,
+    # and a tool result does not merge into an ordinary user text message.
+    data_follow_up = _build_chat([
+        {"role": "user", "content": [{"type": "text", "text": "Hi"}, {"type": "text", "text": snap}]},
+        {"role": "tool", "tool_call_id": "t0", "content": "res0"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"id": "t1", "function": {"name": "func1", "arguments": "{}"}},
+                {"id": "t2", "function": {"name": "func2", "arguments": "{}"}},
+            ],
+        },
+        {"role": "tool", "tool_call_id": "t1", "content": f"res1\n\n{snap}"},
+        {"role": "tool", "tool_call_id": "t2", "content": "res2"},
+        {"role": "assistant", "content": "Done."},
+        {"role": "user", "content": "Next question"},
+    ])
+    msgs = data_follow_up["messages"]
+    assert [m["role"] for m in msgs] == ["user", "user", "assistant", "user", "assistant", "user"]
+    assert msgs[0]["content"] == [{"type": "text", "text": "Hi"}, {"type": "text", "text": snap}]
+    assert [p["type"] for p in msgs[1]["content"]] == ["tool_result"]
+    assert [p["type"] for p in msgs[3]["content"]] == ["tool_result", "tool_result", "text"]
+    assert msgs[5] == {"role": "user", "content": [{"type": "text", "text": "Next question"}]}
+
+
 def test_anthropic_user_send_prompt_caching():
     snap = snapshot_text("Document snapshot")
     data = _build_chat([
