@@ -593,6 +593,14 @@ class HarperLSClient:
             return
         self._bcp47 = bcp47
         self._lsp_settings = _harper_lsp_settings(bcp47, self.user_config_dir)
+        # harper-ls answers a configuration change by publishing diagnostics for every open
+        # document, without a version and before it has relinted the new text. Close the
+        # document and lint the next text under a new URI, so that publish cannot be taken
+        # for the result of the next lint.
+        if self._doc_opened:
+            self._write(_lsp_notification("textDocument/didClose", {"textDocument": {"uri": self.uri}}))
+            self._doc_opened = False
+            self.uri = f"file:///tmp/writeragent_harper_lint_{time.time_ns()}.txt"
         self._write(_lsp_notification("workspace/didChangeConfiguration", {"settings": self._lsp_settings}))
 
     def _collect_diagnostics(self, version: int, deadline: float) -> list[Any]:
