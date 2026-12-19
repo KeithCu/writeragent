@@ -850,6 +850,28 @@ def test_logical_passes_bools_and_raises_on_error_values():
     assert calc.logical(True) is True
     assert calc.logical(np.bool_(False)) is False
     assert calc.logical(CalcRange([[True]])) is True
-    for err in ("#VALUE!", float("nan")):
-        with pytest.raises(ValueError):
+    from plugin.scripting.venv.calc_functions_util import DIV0_NAN, NA_NAN, CalcErrorValue
+
+    # The raised error keeps Calc's code so the cell shows the same error.
+    cases = [("#VALUE!", "#VALUE!"), (" #N/A ", "#N/A"), (float("nan"), "#NUM!"), (DIV0_NAN, "#DIV/0!"), (NA_NAN, "#N/A")]
+    for err, token in cases:
+        with pytest.raises(CalcErrorValue) as excinfo:
             calc.logical(err)
+        assert excinfo.value.token == token
+        assert str(excinfo.value) == token
+
+
+def test_ifna_catches_only_na_from_logical():
+    from plugin.scripting.venv.calc_functions_util import DIV0_NAN, NA_NAN, CalcErrorValue
+
+    assert calc.ifna(lambda: calc.logical(NA_NAN), 7) == 7
+    with pytest.raises(CalcErrorValue):
+        calc.ifna(lambda: calc.logical(DIV0_NAN), 7)
+    assert calc.iferror(lambda: calc.logical(DIV0_NAN), 7) == 7
+
+
+def test_min_max_or_zero_with_no_numbers():
+    assert calc.min_or_zero(calc.numbers(CalcRange([[None, "x"]]))) == 0.0
+    assert calc.max_or_zero(calc.numbers(CalcRange([[None, "x"]]))) == 0.0
+    assert calc.min_or_zero(calc.numbers(CalcRange([[3.0, None, -2.0]]))) == -2.0
+    assert calc.max_or_zero(calc.numbers(CalcRange([[3.0, "note", -2.0]]))) == 3.0

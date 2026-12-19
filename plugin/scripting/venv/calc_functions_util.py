@@ -88,6 +88,56 @@ def nan_error_code(val: float) -> int:
     return struct.unpack("Q", struct.pack("d", val))[0] & 0xFFFFFFFF
 
 
+_ERROR_CODE_TOKENS: dict[int, str] = {
+    0: "#NUM!",  # a plain NaN is IllegalFPOperation
+    503: "#NUM!",
+    519: "#VALUE!",
+    521: "#NULL!",
+    524: "#REF!",
+    525: "#NAME?",
+    532: "#DIV/0!",
+    0x7FFF: "#N/A",
+}
+
+
+def error_token(val: Any) -> str:
+    """Calc's text for an error value: the token itself, or the token a NaN's code stands for (Err:<n> otherwise)."""
+    if isinstance(val, str) and is_error_token(val):
+        token = val.strip()
+        return "#N/A" if token.upper().startswith("#N/A") else token
+    if isinstance(val, (float, np.floating)) and math.isnan(float(val)):
+        code = nan_error_code(float(val))
+        return _ERROR_CODE_TOKENS.get(code, f"Err:{code}")
+    return "#VALUE!"
+
+
+def error_nan(token: str) -> float:
+    """The coded NaN for a Calc error token (#DIV/0!, #N/A, Err:504); #VALUE! when the token is not known."""
+    t = token.strip().upper()
+    if t.startswith("#N/A"):
+        return NA_NAN
+    for code, name in _ERROR_CODE_TOKENS.items():
+        if code and name == t:
+            return _formula_error_nan(code)
+    match = re.fullmatch(r"ERR:([0-9]{3})", t)
+    return _formula_error_nan(int(match.group(1))) if match else VALUE_NAN
+
+
+class CalcErrorValue(Exception):
+    """A Calc error raised where Python needs a plain value (calc.logical inside IF, NOT or arithmetic).
+
+    The message is the error's token (#DIV/0!, #N/A, Err:504). The =PY() worker reads it back
+    (worker_exception_error_code, plugin/calc/python/addin_values.py), so the cell shows the
+    error Calc would. It is not a ValueError, so IFNA catches it only for #N/A.
+    """
+
+    token: str
+
+    def __init__(self, value: Any) -> None:
+        self.token = error_token(value)
+        super().__init__(self.token)
+
+
 class RegressionError(Exception):
     """A regression input Calc rejects. ``exc.args[0]`` is the error the cell shows (a token or a coded NaN)."""
 
@@ -1413,6 +1463,43 @@ def multi_criteria_mask(
         matcher = _parse_criterion(crit)
         mask &= np.fromiter((matcher(v) for v in flat), dtype=bool, count=width)
     return mask
+
+
+def range_cells(val: CalcRange) -> list[list[Any]]:
+    """A range's cells with blanks as None (a numeric range of 100 or more cells sends blanks as plain NaNs)."""
+    return [[None if is_range_blank(v) else v for v in row] for row in val.values]
+
+
+def compare_cells(a: Any, b: Any) -> int | Any:
+    """Compare two cell values the way Calc does: -1, 0 or 1, or the error value when either is one.
+
+    sc::CompareFunc (sc/source/core/tool/compare.cxx): a blank is 0 next to a number, "" next to
+    text, and equal to another blank; booleans are numbers; any number is less than any text;
+    text compares without case; numbers that are approximately equal (rtl_math_approxEqual) are equal.
+    """
+    for v in (a, b):
+        if is_calc_error(v):
+            return v.strip() if isinstance(v, str) else float(v)
+    if isinstance(a, (bool, np.bool_)):
+        a = float(a)
+    if isinstance(b, (bool, np.bool_)):
+        b = float(b)
+    if a is None and b is None:
+        return 0
+    if a is None:
+        a = "" if isinstance(b, str) else 0.0
+    if b is None:
+        b = "" if isinstance(a, str) else 0.0
+    a_text, b_text = isinstance(a, str), isinstance(b, str)
+    if a_text and b_text:
+        x, y = a.casefold(), b.casefold()
+        return 0 if x == y else (-1 if x < y else 1)
+    if a_text != b_text:
+        return 1 if a_text else -1
+    x, y = float(a), float(b)
+    if _approx_equal(x, y):
+        return 0
+    return -1 if x < y else 1
 
 
 def is_range_like(arg: Any) -> bool:

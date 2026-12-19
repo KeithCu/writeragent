@@ -223,15 +223,16 @@ def test_translate_tier_abc_functions():
     assert "calc.subtotal(" in res.code
     assert exec_result(res, [1.0, 2.0, 3.0, 4.0, 5.0]) == 15.0
 
-    res = translate_formula("=ISBLANK(A1)", "A1")
+    # One empty cell reaches =PY() as 0, so these stay native on a single cell; A1:A1 sends a blank as None.
+    res = translate_formula("=ISBLANK(A1:A1)", "A1")
     assert res.ok
-    assert exec_result(res, "") is True
-    assert exec_result(res, 5.0) is False
+    assert exec_result(res, CalcRange([[None]])) is True
+    assert exec_result(res, CalcRange([[5.0]])) is False
 
-    res = translate_formula("=ISNUMBER(A1)", "A1")
+    res = translate_formula("=ISNUMBER(A1:A1)", "A1")
     assert res.ok
-    assert exec_result(res, 5.0) is True
-    assert exec_result(res, "x") is False
+    assert exec_result(res, CalcRange([[5.0]])) is True
+    assert exec_result(res, CalcRange([["x"]])) is False
 
     res = translate_formula("=IFS(A1>10; \"big\"; A1>5; \"mid\"; TRUE; \"small\")", "A1")
     assert res.ok
@@ -268,9 +269,9 @@ def test_translate_tier_abc_functions():
     assert exec_result(res, []) == 4.0
 
     # Tier B
-    res = translate_formula("=ISTEXT(A1)", "A1")
+    res = translate_formula("=ISTEXT(A1:A1)", "A1")
     assert res.ok
-    assert exec_result(res, "hello") is True
+    assert exec_result(res, CalcRange([["hello"]])) is True
 
     res = translate_formula("=LARGE(A1:A5; 2)", "A1")
     assert res.ok
@@ -976,7 +977,7 @@ def test_translate_does_not_rewrite_text_literals():
     assert res_t.ok
     assert exec_result(res_t, []) == "int(x)"
 
-    res_concat = translate_formula('=A1&"float(z)"', "A1")
+    res_concat = translate_formula('=LOWER(A1)&"float(z)"', "A1")
     assert res_concat.ok
     assert exec_result(res_concat, "a") == "afloat(z)"
 
@@ -1326,7 +1327,7 @@ def test_translate_numbers_agg_rejects_string_literal():
         ),
         pytest.param(
             "=IF(A1:.A10>1;1;0)",
-            "(1 if (np.asarray(calc.trimrange(data, 2, 2), dtype='object') > 1) else 0)",
+            "(1 if calc.compare(np.asarray(calc.trimrange(data, 2, 2), dtype='object'), '>', 1) else 0)",
             ["A1:A10"],
             True,
             id="if_cond",
@@ -1513,3 +1514,73 @@ def test_translate_logical_error_reaches_if_and_iferror():
     # At the top of the formula the error value is the cell's result and stays as it is.
     res = translate_formula("=AND(A1:A2)", "B1")
     assert exec_result(res, CalcRange([["note"], [None]])) == "#VALUE!"
+
+
+def test_translate_logical_error_keeps_its_error_code():
+    # A nested #N/A stays #N/A: IFNA catches it, and IFNA lets other errors through.
+    res = translate_formula("=IFNA(AND(NA())+1;7)", "B1")
+    assert res.ok
+    assert exec_result(res, []) == 7
+    from plugin.scripting.venv.calc_functions_util import DIV0_NAN, CalcErrorValue
+
+    # A #DIV/0! that a nested helper returned (DIV0_NAN stands in for it) is not caught.
+    res = translate_formula("=IFNA(AND(A1)+1;7)", "B1")
+    assert res.ok
+    with pytest.raises(CalcErrorValue) as excinfo:
+        exec_result(res, DIV0_NAN)
+    assert excinfo.value.token == "#DIV/0!"
+
+
+@pytest.mark.parametrize(
+    "formula",
+    [
+        '=IF(A1="";1;2)',
+        '=IF(""<>A1;1;2)',
+        "=ISBLANK(A1)",
+        "=ISNUMBER(Sheet1.A1)",
+        "=ISTEXT(Company_Name)",
+        '=A1&" units"',
+        '="x"&Company_Name',
+        '=IF(Company_Name="";"Company not specified";Company_Name)&" | CHF m"',
+    ],
+)
+def test_translate_single_cell_blank_tests_stay_native(formula):
+    # One empty cell reaches =PY() as 0, so "" tests, ISBLANK/ISNUMBER/ISTEXT and & on it would be
+    # wrong. A name may be one cell, so it is treated the same way.
+    res = translate_formula(formula, "B1")
+    assert not res.ok
+    assert res.reason == "UNSUPPORTED_FUNCTION"
+
+
+@pytest.mark.parametrize("formula", ['=IF(A1="x";1;2)', "=IF(A1>5;1;2)", "=LEN(A1)", '=SUMPRODUCT(--(A1:A3=""))'])
+def test_translate_blank_rule_keeps_other_shapes(formula):
+    assert translate_formula(formula, "B1").ok
+
+
+def test_translate_range_blanks_follow_calc():
+    def run(formula, data):
+        res = translate_formula(formula, "Z1")
+        assert res.ok, formula
+        return exec_result(res, data)
+
+    col = CalcRange([[1.0], [None], [-1.0], [None], [2.0]])
+    # A blank compares as 0 next to a number and as "" next to text.
+    assert run("=SUMPRODUCT(--(A1:A5<=0))", col) == 3.0
+    assert run('=SUMPRODUCT(--(A1:A3=""))', CalcRange([["x"], [None], [""]])) == 2.0
+    # Text compares without case, and any text is greater than any number.
+    assert run('=SUMPRODUCT(--(A1:A2="abc"))', CalcRange([["ABC"], ["x"]])) == 1.0
+    assert run("=SUMPRODUCT(--(A1:A2>5))", CalcRange([["a"], [1.0]])) == 1.0
+    # A blank in arithmetic is 0, so the sum of the row is not lost.
+    assert run("=SUMPRODUCT(A1:A3+B1:B3)", [CalcRange([[1.0], [None], [3.0]]), CalcRange([[1.0], [1.0], [None]])]) == 6.0
+    # ISNUMBER of a range inside SUMPRODUCT is one result per cell.
+    data = [CalcRange([[1.0], [None], ["t"], [2.0]]), CalcRange([[1.0], [1.0], [1.0], [-1.0]])]
+    assert run("=SUMPRODUCT(ISNUMBER(A1:A4)*(B1:B4>0))", data) == 1.0
+    # MIN and MAX skip blanks and text and are 0 when no number is left.
+    assert run("=MIN(F49:L49)", CalcRange([[None, None, None]])) == 0.0
+    assert run("=MAX(A1:A4)", CalcRange([[1.0], ["note"], [None], [7.0]])) == 7.0
+    # A trimmed reference keeps an interior blank as None; arithmetic still counts it as 0.
+    assert run("=SUMPRODUCT(A1:.A3+1)", CalcRange([[1.0], [None], [3.0]])) == 7.0
+    # Text is #VALUE! in range arithmetic, also through ^ (IEEE pow makes NaN ** 0 one).
+    res = run("=SUMPRODUCT(A1:A2^0)", CalcRange([[3.0], ["x"]]))
+    assert nan_error_code(res) == 519
+    assert run("=SUMPRODUCT(A1:A2^2)", CalcRange([[3.0], [None]])) == 9.0

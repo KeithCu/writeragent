@@ -590,3 +590,45 @@ def test_and_skips_plain_nan_blanks_and_rejects_infinity():
     assert nan_error_code(calc.and_([1.0, DIV0_NAN])) == nan_error_code(DIV0_NAN)
     assert math.isnan(calc.and_(float("nan")))
     assert math.isnan(calc.and_(float("inf")))
+
+
+def test_compare_follows_calc_for_blanks_text_and_errors():
+    assert calc.compare(None, "=", 0) is True
+    assert calc.compare(None, "=", "") is True
+    assert calc.compare(None, "<", "a") is True
+    assert calc.compare("ABC", "=", "abc") is True
+    assert calc.compare("a", ">", 1e300) is True
+    assert calc.compare(True, "=", 1) is True
+    assert calc.compare(0.1 + 0.2, "=", 0.3) is True
+    assert calc.compare("#DIV/0!", "=", 1) == "#DIV/0!"
+    grid = CalcRange([[None, 2.0], ["x", float("nan")]])
+    out = calc.compare(grid, "<=", 0)
+    assert out.dtype == bool
+    # A plain NaN in a range is a blank.
+    assert out.tolist() == [[True, False], [False, True]]
+    mixed = calc.compare(np.array([1.0, "#N/A"], dtype=object), ">", 0)
+    assert mixed.tolist() == [True, "#N/A"]
+
+
+def test_arith_cells_counts_blanks_as_zero():
+    out = calc.arith_cells(CalcRange([[1.0, None], [True, float("nan")]]))
+    assert out.dtype == float
+    assert out.tolist() == [[1.0, 0.0], [1.0, 0.0]]
+    assert calc.arith_cells(CalcRange([[None]])) == 0.0
+    # Text is #VALUE! in Calc array arithmetic; an object array would make 2 * "x" into "xx".
+    text = calc.arith_cells(CalcRange([["x", None]]))
+    assert nan_error_code(text[0][0]) == 519 and text[0][1] == 0.0
+    assert nan_error_code((2 * text)[0][0]) == 519
+    # An error token keeps its code; an object array (a trimmed reference) is converted too.
+    tokens = calc.arith_cells(CalcRange([["#DIV/0!"], ["#N/A"], ["Err:504"]]))
+    assert [nan_error_code(v) for v in tokens.ravel()] == [532, 0x7FFF, 504]
+    assert calc.arith_cells(np.array([1.0, None, "x"], dtype=object))[:2].tolist() == [1.0, 0.0]
+    assert calc.arith_cells(5.0) == 5.0
+
+
+def test_cellwise_applies_one_cell_tests_per_cell():
+    grid = CalcRange([[None, ""], [3.0, "t"]])
+    assert calc.cellwise(calc.isblank, grid).tolist() == [[True, False], [False, False]]
+    assert calc.cellwise(calc.isnumber, grid).tolist() == [[False, False], [True, False]]
+    assert calc.cellwise(calc.istext, grid).tolist() == [[False, True], [False, True]]
+    assert calc.cellwise(calc.isnumber, 4.0) is True
