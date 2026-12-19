@@ -2142,8 +2142,17 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
                     warnings.append(res["warning"])
 
         writer = is_writer(ctx.doc)
-        # Invalidate once after unlock so Writer paints the whole batch in one pass.
         if created_shapes and writer:
+            # unlockControllers() runs SwLayAction with SetComplete(false)
+            # (sw/source/core/view/viewsh.cxx:344-349), which shortcuts pages outside VisArea()
+            # (sw/source/core/layout/layact.cxx:577, 1094-1104) -- always true on hidden 0x0 windows
+            # and off-screen pages -- leaving layout to async SwLayIdle. Reading PageCount runs
+            # SwEditShell::CalcLayout() synchronously (sw/source/uibase/uno/unotxvw.cxx:752-766,
+            # sw/source/core/edit/edws.cxx:86-98) so the bbox refresh below sees laid-out shapes.
+            ctrl = ctx.doc.getCurrentController()
+            if ctrl is not None:
+                uno_read(lambda: ctrl.getPropertyValue("PageCount"), None)
+            # Invalidate once after unlock so Writer paints the whole batch in one pass.
             _try_writer_invalidate_and_pump(ctx.doc)
 
         for entry, shape_obj in tracked_entries:
@@ -2151,8 +2160,8 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
             entry["index"] = int(live_obj.getPropertyValue("ZOrder"))
             if writer:
                 # Items were read under lockControllers before Writer ran layout on unlock
-                # (unlockControllers -> ~UnoActionContext -> EndAllAction), so FrameRect
-                # and the derived bbox can be stale until now.
+                # and the CalcLayout flush above, so FrameRect and the derived bbox can be
+                # stale until now.
                 bbox = shape_bbox(live_obj, writer=True)
                 if bbox is not None:
                     entry["bbox"] = bbox

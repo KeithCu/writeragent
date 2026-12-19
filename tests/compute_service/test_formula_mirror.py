@@ -1836,6 +1836,39 @@ def test_empty_first_cell_session_reset_on_second_does_not_rerun() -> None:
         mirror.shutdown()
 
 
+def test_host_kill_first_cell_session_reset_on_second_does_not_rerun() -> None:
+    def _exec(**kw: Any) -> dict[str, Any]:
+        if kw["code"] == "hang":
+            return {"status": "error", "code": ec.EXECUTION_TIMEOUT, "error": "Execution exceeded maximum timeout of 3 seconds."}
+        return {**_ok_env(99), "session_reset": True}
+
+    pool = _FakePool(exec_fn=_exec)
+    settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=0.5)
+    mirror = _make_mirror(pool, settings)
+    app = create_wsgi_app(settings, mirror=mirror)
+    sid = "host-kill-first-no-rerun"
+    try:
+        _post_json(
+            app,
+            "/v1/cells/sync",
+            {
+                "sync_id": 1,
+                "cells": [[0, 0, 0], [0, 1, 0]],
+                "ops": [
+                    {"op": "set", "cell": [0, 0, 0], "code": "hang"},
+                    {"op": "set", "cell": [0, 1, 0], "code": "99"},
+                ],
+            },
+            session_id=sid,
+        )
+        res, _ = _collect_until(app, sid, after=0, count=2, until_idle=True)
+        assert [c["code"] for c in pool.exec_calls] == ["hang", "99"]
+        assert [(r["cell"], r["status"]) for r in res] == [([0, 0, 0], "timeout"), ([0, 1, 0], "ok")]
+        assert res[1]["result"] == 99
+    finally:
+        mirror.shutdown()
+
+
 def test_excess_results_poll_returns_503_without_waiting() -> None:
     pool = _FakePool()
     settings = ComputeSettings(workers=1, results_poll_sec=30.0)

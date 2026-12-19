@@ -14,7 +14,7 @@ import pytest
 
 
 from plugin.framework.config import save
-from plugin.framework.errors import make_tool_error
+from plugin.framework.errors import DocumentDisposedError, make_tool_error
 from plugin.draw.shapes import (
     AlignShapes,
     ConnectShapes,
@@ -23,6 +23,7 @@ from plugin.draw.shapes import (
     GetDrawSummary,
     GroupShapes,
     UpsertShape,
+    UpsertShapesMany,
     _ENHANCED_CUSTOM_SHAPE_ENGINE,
     _apply_shape_properties,
     _clamp_shape_text_autogrow,
@@ -2191,24 +2192,65 @@ def test_live_shape_rejects_control_model_name_hit():
 
 
 def test_upsert_many_locks_controllers_and_invalidates_once_after_unlock():
-    from plugin.draw.shapes import UpsertShapesMany
-
     events: list[str] = []
+    ctx, page, _ctrl = _make_upsert_many_mock_doc(writer=True, events=events)
+
+    def _fake_bbox(_shape, *, writer=False):
+        events.append("shape_bbox")
+        return {"x": 7142, "y": 1442, "width": 1921, "height": 1219} if "page_count" in events else {"x": 7398, "y": 1699, "width": 1921, "height": 1219}
+
+    with (
+        patch("plugin.draw.shapes.DrawBridge") as bridge_cls,
+        patch("plugin.draw.shapes.WriterCompoundUndo"),
+        patch("plugin.draw.shapes._try_writer_invalidate_and_pump", side_effect=lambda _d: events.append("invalidate")),
+        patch("plugin.draw.shapes.shape_bbox", side_effect=_fake_bbox),
+        patch("plugin.draw.shapes.flag_untracked"),
+        patch("plugin.draw.shapes.page_size", return_value=None),
+    ):
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        res = UpsertShapesMany().execute(
+            ctx,
+            shapes=[
+                {"action": "create", "shape_type": "rectangle", "name": "s1", "x": 100, "y": 100, "width": 200, "height": 200},
+                {"action": "create", "shape_type": "rectangle", "name": "s2", "x": 400, "y": 100, "width": 200, "height": 200},
+                {"action": "create", "shape_type": "rectangle", "name": "s3", "x": 700, "y": 100, "width": 200, "height": 200},
+            ],
+        )
+
+    assert res["status"] == "ok", res
+    assert [s["name"] for s in res["shapes"]] == ["s1", "s2", "s3"]
+    assert [s["index"] for s in res["shapes"]] == [0, 1, 2]
+    assert all(s["bbox"] == {"x": 7142, "y": 1442, "width": 1921, "height": 1219} for s in res["shapes"])
+    post_unlock = events[events.index("unlock") :]
+    assert post_unlock == ["unlock", "page_count", "invalidate", "shape_bbox", "shape_bbox", "shape_bbox"]
+    assert events[0] == "lock"
+
+
+def _make_upsert_many_mock_doc(*, writer: bool, events: list[str], page_count_side_effect=None):
     shapes_on_page: list[MagicMock] = []
     page = MagicMock()
     page.getCount.side_effect = lambda: len(shapes_on_page)
     page.getByIndex.side_effect = lambda i: shapes_on_page[i]
+    page.add.side_effect = shapes_on_page.append
 
-    def _add(shape):
-        shapes_on_page.append(shape)
+    ctrl = MagicMock()
 
-    page.add.side_effect = _add
+    def _ctrl_get_prop(prop):
+        if prop == "PageCount":
+            events.append("page_count")
+            if page_count_side_effect is not None:
+                return page_count_side_effect()
+            return 1
+        return None
+
+    ctrl.getPropertyValue.side_effect = _ctrl_get_prop
 
     doc = MagicMock()
-    doc.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.TextDocument"
+    doc.supportsService.side_effect = lambda svc: writer and svc == "com.sun.star.text.TextDocument"
     doc.hasControllersLocked.return_value = False
     doc.lockControllers.side_effect = lambda: events.append("lock")
     doc.unlockControllers.side_effect = lambda: events.append("unlock")
+    doc.getCurrentController.return_value = ctrl
 
     def _make_shape(_uno_type):
         s = MagicMock()
@@ -2227,7 +2269,35 @@ def test_upsert_many_locks_controllers_and_invalidates_once_after_unlock():
     ctx = MagicMock()
     ctx.doc = doc
     ctx.active_page_index = 0
+    return ctx, page, ctrl
 
+
+def test_upsert_many_writer_page_count_disposal_propagates():
+    events: list[str] = []
+
+    def _raise_disposed():
+        raise DisposedException("gone")
+
+    ctx, page, _ctrl = _make_upsert_many_mock_doc(writer=True, events=events, page_count_side_effect=_raise_disposed)
+    with (
+        patch("plugin.draw.shapes.DrawBridge") as bridge_cls,
+        patch("plugin.draw.shapes.WriterCompoundUndo"),
+        patch("plugin.draw.shapes._try_writer_invalidate_and_pump"),
+        patch("plugin.draw.shapes.flag_untracked"),
+        patch("plugin.draw.shapes.page_size", return_value=None),
+    ):
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        with pytest.raises(DocumentDisposedError) as exc_info:
+            UpsertShapesMany().execute(
+                ctx,
+                shapes=[{"action": "create", "shape_type": "rectangle", "name": "s1", "x": 100, "y": 100, "width": 200, "height": 200}],
+            )
+    assert isinstance(exc_info.value.__cause__, DisposedException)
+
+
+def test_upsert_many_non_writer_does_not_read_page_count():
+    events: list[str] = []
+    ctx, page, ctrl = _make_upsert_many_mock_doc(writer=False, events=events)
     with (
         patch("plugin.draw.shapes.DrawBridge") as bridge_cls,
         patch("plugin.draw.shapes.WriterCompoundUndo"),
@@ -2238,17 +2308,12 @@ def test_upsert_many_locks_controllers_and_invalidates_once_after_unlock():
         bridge_cls.return_value.resolve_page.return_value = (page, 0)
         res = UpsertShapesMany().execute(
             ctx,
-            shapes=[
-                {"action": "create", "shape_type": "rectangle", "name": "s1", "x": 100, "y": 100, "width": 200, "height": 200},
-                {"action": "create", "shape_type": "rectangle", "name": "s2", "x": 400, "y": 100, "width": 200, "height": 200},
-                {"action": "create", "shape_type": "rectangle", "name": "s3", "x": 700, "y": 100, "width": 200, "height": 200},
-            ],
+            shapes=[{"action": "create", "shape_type": "rectangle", "name": "s1", "x": 100, "y": 100, "width": 200, "height": 200}],
         )
 
     assert res["status"] == "ok", res
-    assert [s["name"] for s in res["shapes"]] == ["s1", "s2", "s3"]
-    assert [s["index"] for s in res["shapes"]] == [0, 1, 2]
-    assert events == ["lock", "unlock", "invalidate"]
+    assert events == ["lock", "unlock"]
+    ctrl.getPropertyValue.assert_not_called()
 
 
 def test_resolve_top_level_name_refs_rewrites_unique_names_and_preserves_other_refs():

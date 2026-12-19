@@ -811,11 +811,16 @@ class CellMirror:
                 deadline=Deadline(float(cell_timeout)),
                 reset_to_init=use_reset_to_init,
             )
-            unrun = envelope.get("result_json") is None and envelope.get("code") in _UNRUN_CODES
+            has_worker_reply = envelope.get("result_json") is not None
+            unrun = not has_worker_reply and envelope.get("code") in _UNRUN_CODES
             need_reset_to_init = False
 
             cell_status, raw_result_bytes, error_text, images, err_code = _extract_worker_result(envelope)
-            cell_ran = bool(envelope.get("namespace_created")) or bool(envelope.get("session_reset")) or (bool(code) and err_code != ec.MISSING_CODE)
+            # A host error with no result_json means the worker died or was killed, so this cell
+            # left no live namespace for later cells to lose on session_reset.
+            cell_ran = has_worker_reply and (
+                bool(envelope.get("namespace_created")) or bool(envelope.get("session_reset")) or (bool(code) and err_code != ec.MISSING_CODE)
+            )
 
             with session.cond:
                 cur_pos = pass_obj.running_cell
