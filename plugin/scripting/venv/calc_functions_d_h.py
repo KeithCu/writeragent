@@ -45,6 +45,7 @@ from .calc_functions_util import (
     format_quantized,
     is_blank_input,
     is_calc_error,
+    is_range_blank,
     match_criteria,
     npf_annuity,
     pad_value,
@@ -405,7 +406,7 @@ def dcounta(db: Any, field: Any, criteria: Any) -> float | str:
     err = first_coded_error(vals)
     if err is not None:
         return err
-    return float(sum(1 for v in vals if v is not None and v != ""))
+    return float(sum(1 for v in vals if not is_range_blank(v) and v != ""))
 
 
 @propagate_errors

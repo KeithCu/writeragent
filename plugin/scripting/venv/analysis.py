@@ -528,6 +528,7 @@ def clean_and_prepare(
         return error_result("INVALID_PARAM", f"fill_categorical must be mode or blank, got {fill_categorical!r}", helper="clean_and_prepare")
 
     coerced = resolve_df(data, headers=headers, header_row=header_row, sheet_hint=sheet_hint)
+    _reject_duplicate_columns(coerced.df)
     df = coerced.df.copy()
     actions: list[str] = []
 
@@ -858,6 +859,7 @@ def correlation_matrix(
 
     coerced = resolve_df(data, headers=headers, header_row=header_row, sheet_hint=sheet_hint)
     df = coerced.df
+    _reject_duplicate_columns(df)
     numeric = df.select_dtypes(include="number")
     if numeric.shape[1] < 2:
         return error_result("NOT_ENOUGH_NUMERIC", "Need at least two numeric columns.", helper="correlation_matrix")
@@ -1011,6 +1013,7 @@ def cluster_numeric(
 
     coerced = resolve_df(data, headers=headers, header_row=header_row, sheet_hint=sheet_hint)
     df = coerced.df
+    _reject_duplicate_columns(df)
 
     numeric_cols = resolve_columns(df, coerced_cols, numeric=True)
 

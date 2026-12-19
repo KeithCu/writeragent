@@ -7,7 +7,7 @@ Script to automatically translate missing strings using AI.
 Adds a completeness report at start and processes strings in batches.
 Leading/trailing whitespace is stripped before the API call and restored on the result.
 
-``--execute`` uses default model ``google/gemini-3.1-flash-lite-preview`` when ``--model`` is omitted.
+``--execute`` uses default model ``gemini-3.8-flash`` when ``--model`` is omitted.
 ``--review`` requires ``--model`` (use another model than gap-fill for useful critiques)
 and writes a JSON report (never modifies ``.po`` files): stdout lists every string including
 ``No Errors`` rows; the file's ``suggestions`` array lists only ``suggest`` / ``error`` rows.
@@ -17,62 +17,54 @@ by default skips rows whose ``current_msgstr`` no longer matches the PO (use
 ``--force-apply-review`` to apply anyway).
 """
 
-import os
-import re
+import argparse
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
 import json
 import logging
-import subprocess
-from datetime import datetime, timezone
-from typing import List, Dict, Optional, Tuple, Any
+import os
 from pathlib import Path
-from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import re
+import subprocess
+import sys
 import time
+from typing import Any, Dict, List, Optional, Tuple, Union
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 # Ensure polib is available
 try:
     import polib
 except ImportError:
     print("Error: `polib` is required. Run: pip install polib")
-    exit(1)
+    sys.exit(1)
 
-# Import WriterAgent constants and JSON helper
-try:
-    # Add project root to path if running directly
-    import sys
-    sys.path.append(str(Path(__file__).resolve().parent.parent))
-
-    from plugin.framework.constants import USER_AGENT, APP_REFERER, APP_TITLE
-    from plugin.framework.json_utils import safe_json_loads
-except ImportError:
-    # Fallback for when running outside the full WriterAgent environment
-    USER_AGENT = "WriterAgent (https://github.com/KeithCu/writeragent)"
-    APP_REFERER = "https://github.com/KeithCu/writeragent"
-    APP_TITLE = "WriterAgent"
-
-    def safe_json_loads(text: Any, default: Any = None, strict: bool = False) -> Any:
-        """Minimal fallback when plugin imports are unavailable."""
-        if not isinstance(text, str):
-            return default
-        stripped = text.strip()
-        if not stripped:
-            return default
-        try:
-            return json.loads(stripped)
-        except json.JSONDecodeError:
-            try:
-                return json.loads(stripped, strict=False)
-            except json.JSONDecodeError:
-                return default
+from plugin.framework.client.llm_client import LlmClient
 
 # Configure logging
 logging.basicConfig(level=logging.INFO, format='%(levelname)s: %(message)s')
 log = logging.getLogger("translate_missing")
 
-DEFAULT_TRANSLATE_MODEL = "google/gemini-3.1-flash-lite-preview"
-DEFAULT_OPENROUTER_ENDPOINT = "https://openrouter.ai/api/v1"
+DEFAULT_TRANSLATE_MODEL = "gemini-3.8-flash"
+DEFAULT_GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/openai"
+DEFAULT_REASONING_EFFORT = "medium"
+DEFAULT_MAX_TOKENS = 8192
+DEFAULT_REQUEST_TIMEOUT = 120
 # Fixed phrase for acceptable strings in dense review JSON (model must use this verbatim for "ok").
 REVIEW_NO_ERRORS = "No Errors"
+
+# Matches Python brace placeholders ({0}, {name}, {0:.1f}) and printf placeholders (%s, %(name)s, %d),
+# while skipping escaped literals ({{, }}, %%) and bare percent signs such as "50% done".
+_PLACEHOLDER_RE = re.compile(
+    r"\{\{|\}\}|%%"
+    r"|("
+    r"\{(?:[0-9]+|[A-Za-z_][A-Za-z0-9_.\[\]]*)?(?:![rsa])?(?::[^{}]*)?\}"
+    r"|%(?:\([A-Za-z_][A-Za-z0-9_]*\))?[#0\-+]?(?:\*|\d+)?(?:\.(?:\*|\d+))?[diouxXeEfFgGcrsa]"
+    r")"
+)
 
 
 def _libreoffice_gettext_rules_text() -> str:
@@ -243,8 +235,18 @@ def _strip_json_fenced_content(content: str) -> str:
 
 
 def _parse_json_array(content: str, expected_len: Optional[int] = None) -> Optional[List[Any]]:
-    """Parse a model JSON array; tolerant of literal newlines in strings (strict JSON rejects those)."""
-    data = safe_json_loads(_strip_json_fenced_content(content), default=None)
+    """Parse a model JSON array without repair; allows literal newlines inside strings."""
+    stripped = _strip_json_fenced_content(content)
+    if not stripped:
+        return None
+    # strict=False: multiline UI strings (e.g. Calc Python errors) arrive with literal newlines,
+    # which strict RFC JSON rejects as "invalid control character".
+    # No repair: safe_json_loads's LaTeX-escape, literal_eval, and json_repair fallbacks can
+    # silently alter or fabricate translated text; a rejected batch is simply retried next run.
+    try:
+        data = json.loads(stripped, strict=False)
+    except (json.JSONDecodeError, ValueError):
+        return None
     if not isinstance(data, list):
         return None
     if expected_len is not None and len(data) != expected_len:
@@ -252,9 +254,93 @@ def _parse_json_array(content: str, expected_len: Optional[int] = None) -> Optio
     return data
 
 
+def _extract_placeholders(text: str) -> Counter[str]:
+    """Return a multiset of Python brace and printf placeholder tokens in ``text``."""
+    return Counter(m.group(1) for m in _PLACEHOLDER_RE.finditer(text) if m.group(1))
+
+
+def _resolve_api_key(api_key: Optional[str]) -> Optional[str]:
+    """Return ``api_key`` if set, else ``GEMINI_API_KEY`` from the environment."""
+    key = (api_key or os.environ.get("GEMINI_API_KEY") or "").strip()
+    if not key:
+        log.error("No API key available. Provide --api-key or set GEMINI_API_KEY.")
+        return None
+    return key
+
+
+def _build_llm_client(model: str, endpoint: str, api_key: str) -> LlmClient:
+    """Create a fresh LlmClient for a single batch call (never shared across threads)."""
+    config = {
+        "endpoint": endpoint,
+        "api_key": api_key,
+        "model": model,
+        "reasoning_effort": DEFAULT_REASONING_EFFORT,
+        "request_timeout": DEFAULT_REQUEST_TIMEOUT,
+    }
+    return LlmClient(config, None, register_with_send=False)
+
+
+def _request_llm_content(
+    prompt: str,
+    *,
+    locale: str,
+    kind: str,
+    model: str,
+    endpoint: str,
+    api_key: str,
+) -> Optional[str]:
+    """Send one sync batch request via LlmClient; accept only non-empty content with finish_reason=='stop'."""
+    client = _build_llm_client(model, endpoint, api_key)
+    try:
+        result = client.request_with_tools(
+            [{"role": "user", "content": prompt}],
+            max_tokens=DEFAULT_MAX_TOKENS,
+            tools=None,
+            stream=False,
+            model=model,
+            prepend_dev_build_system_prefix=False,
+        )
+    except Exception as e:
+        err_text = str(e).replace(api_key, "[REDACTED]")
+        log.error("%s batch failed (%s, model=%s): %s", kind, locale, model, err_text)
+        return None
+    finally:
+        client.close_connection()
+
+    finish_reason = result.get("finish_reason")
+    if finish_reason != "stop":
+        log.error("%s batch rejected (%s): finish_reason=%r (expected 'stop')", kind, locale, finish_reason)
+        return None
+
+    content = result.get("content")
+    if not isinstance(content, str) or not content.strip():
+        log.error("%s batch rejected (%s): empty or non-string content", kind, locale)
+        return None
+
+    return content
+
+
 def _sanitize_msgstr(s: str) -> str:
     """Remove C0 control chars except tab/newline from model output before writing PO."""
     return "".join(c for c in s if c in "\n\t" or ord(c) >= 32 or ord(c) == 127)
+
+
+def _parse_string_array(content: str, expected_len: int, locale: str) -> Optional[List[str]]:
+    """Parse model output into a JSON list of ``expected_len`` strings, rejecting any non-string element."""
+    data = _parse_json_array(content, expected_len=expected_len)
+    if data is None:
+        log.error("Translate batch rejected (%s): expected JSON array of %d strings", locale, expected_len)
+        return None
+    for idx, item in enumerate(data):
+        if not isinstance(item, str):
+            log.error(
+                "Translate batch rejected (%s): element %d has non-string type %s",
+                locale,
+                idx,
+                type(item).__name__,
+            )
+            return None
+    return data
 
 
 def _build_translate_batch_prompt(texts: List[str], target_lang: str) -> str:
@@ -271,53 +357,58 @@ def _build_translate_batch_prompt(texts: List[str], target_lang: str) -> str:
     )
 
 
-def call_translate_batch(texts: List[str], target_lang: str, model: str = DEFAULT_TRANSLATE_MODEL,
-                         endpoint: str = "https://openrouter.ai/api/v1", api_key: Optional[str] = None) -> List[Optional[str]]:
-    """Call AI with a list of strings and get corresponding translations back."""
-    import urllib.request
+def call_translate_batch(
+    texts: List[str],
+    target_lang: str,
+    model: str = DEFAULT_TRANSLATE_MODEL,
+    endpoint: str = DEFAULT_GEMINI_ENDPOINT,
+    api_key: Optional[str] = None,
+) -> List[Optional[str]]:
+    """Call AI with a list of strings and return validated translations (None for rejected entries)."""
+    if not texts:
+        return []
 
-    api_key = api_key or os.environ.get("OPENROUTER_API_KEY")
-    if not api_key:
-        log.error("No API key available. Provide it via argument or OPENROUTER_API_KEY env.")
+    resolved_key = _resolve_api_key(api_key)
+    if not resolved_key:
         return [None] * len(texts)
 
     prompt = _build_translate_batch_prompt(texts, target_lang)
+    content = _request_llm_content(
+        prompt,
+        locale=target_lang,
+        kind="Translate",
+        model=model,
+        endpoint=endpoint,
+        api_key=resolved_key,
+    )
+    if content is None:
+        return [None] * len(texts)
 
-    url = f"{endpoint}/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-        "HTTP-Referer": APP_REFERER,
-        "X-Title": APP_TITLE,
-        "User-Agent": USER_AGENT
-    }
+    translations = _parse_string_array(content, len(texts), target_lang)
+    if translations is None:
+        return [None] * len(texts)
 
-    data = {
-        "model": model,
-        "messages": [{"role": "user", "content": prompt}],
-        "temperature": 0.1,  # Low temperature for reliability
-    }
-
-    try:
-        req = urllib.request.Request(url=url, data=json.dumps(data).encode("utf-8"), headers=headers, method="POST")
-        with urllib.request.urlopen(req, timeout=45) as response:
-            if response.status != 200:
-                log.error(f"API Error {response.status}")
-                return [None] * len(texts)
-
-            response_data = json.loads(response.read().decode("utf-8"))
-            if "choices" in response_data and len(response_data["choices"]) > 0:
-                content = response_data["choices"][0]["message"]["content"].strip()
-                translations = _parse_json_array(content, expected_len=len(texts))
-                if translations is not None:
-                    return [_sanitize_msgstr(str(t)) for t in translations]
-                log.error("Response size mismatch or invalid JSON array")
-            else:
-                log.error("Unexpected response")
-    except Exception as e:
-        log.error(f"Translate batch error: {e}")
-
-    return [None] * len(texts)
+    validated: List[Optional[str]] = []
+    for source, raw_translated in zip(texts, translations):
+        translated = _sanitize_msgstr(raw_translated)
+        if source.strip() and not translated.strip():
+            log.error("Translate entry rejected (%s): empty translation for %r", target_lang, source)
+            validated.append(None)
+            continue
+        src_placeholders = _extract_placeholders(source)
+        dst_placeholders = _extract_placeholders(translated)
+        if src_placeholders != dst_placeholders:
+            log.error(
+                "Translate entry rejected (%s): placeholder mismatch for %r (expected %s, got %s)",
+                target_lang,
+                source,
+                dict(src_placeholders),
+                dict(dst_placeholders),
+            )
+            validated.append(None)
+            continue
+        validated.append(translated)
+    return validated
 
 
 def entry_is_translated(entry: polib.POEntry) -> bool:
@@ -355,21 +446,19 @@ def collect_translated_entries(po_path: str) -> List[Dict[str, Any]]:
 def parse_review_dense_response(content: str, batch_len: int) -> List[Optional[Dict[str, Any]]]:
     """Parse model JSON: ``batch_len`` objects in order, or reorder by ``index`` when lengths match."""
     none_row: List[Optional[Dict[str, Any]]] = [None] * batch_len
-    data = _parse_json_array(content)
+    data = _parse_json_array(content, expected_len=batch_len)
     if data is None:
-        log.error("Review batch: invalid JSON in model response")
+        log.error("Review batch rejected: expected JSON array of %d objects", batch_len)
         return none_row
 
-    if len(data) != batch_len:
-        log.error("Review response length mismatch: got %s expected %s", len(data), batch_len)
+    if not all(isinstance(item, dict) for item in data):
+        log.error("Review batch rejected: non-object element in JSON array")
         return none_row
 
     indexed: Dict[int, Dict[str, Any]] = {}
     for item in data:
-        if not isinstance(item, dict):
-            continue
         raw = item.get("index")
-        if raw is None:
+        if raw is None or isinstance(raw, bool):
             continue
         try:
             idx0 = int(raw) - 1
@@ -381,14 +470,46 @@ def parse_review_dense_response(content: str, batch_len: int) -> List[Optional[D
     if len(indexed) == batch_len:
         return [indexed[i] for i in range(batch_len)]
 
-    out: List[Optional[Dict[str, Any]]] = []
-    for item in data:
-        out.append(item if isinstance(item, dict) else None)
-    while len(out) < batch_len:
-        out.append(None)
-    if len(out) > batch_len:
-        out = out[:batch_len]
-    return out
+    return data
+
+
+def _review_error_row(base: Dict[str, Any], reason: str) -> Dict[str, Any]:
+    return {
+        **base,
+        "action": "error",
+        "suggested_msgstr": None,
+        "suggested_msgstr_plural": None,
+        "reasoning_en": reason,
+    }
+
+
+def _validate_review_suggestion(
+    orig: Dict[str, Any], mr: Dict[str, Any]
+) -> Union[Tuple[Optional[str], Optional[Dict[Any, str]]], str]:
+    """Validate a review ``suggest`` row; return ``(msgstr, msgstr_plural)`` or an error reason."""
+    sug = mr.get("suggested_msgstr")
+    if sug is not None and not isinstance(sug, str):
+        return "Non-string suggested_msgstr in review response."
+    sanitized_sug = _sanitize_msgstr(sug) if isinstance(sug, str) else None
+    clean_sug = sanitized_sug if sanitized_sug and sanitized_sug.strip() else None
+
+    sug_pl = mr.get("suggested_msgstr_plural")
+    clean_pl: Optional[Dict[Any, str]] = None
+    if sug_pl is not None:
+        if not isinstance(sug_pl, dict) or not all(isinstance(v, str) for v in sug_pl.values()):
+            return "Invalid suggested_msgstr_plural in review response."
+        sanitized_pl = {k: _sanitize_msgstr(v) for k, v in sug_pl.items()}
+        if any(v.strip() for v in sanitized_pl.values()):
+            clean_pl = sanitized_pl
+
+    if clean_sug is None and clean_pl is None:
+        return "Suggest action missing non-empty suggestion."
+
+    if clean_sug and not orig.get("msgid_plural"):
+        if _extract_placeholders(orig["msgid"]) != _extract_placeholders(clean_sug):
+            return "Suggested translation has mismatched placeholders."
+
+    return clean_sug, clean_pl
 
 
 def merge_review_dense(
@@ -409,35 +530,15 @@ def merge_review_dense(
             "current_msgstr_plural": orig.get("msgstr_plural"),
         }
         if mr is None:
-            merged.append(
-                {
-                    **base,
-                    "action": "error",
-                    "suggested_msgstr": None,
-                    "suggested_msgstr_plural": None,
-                    "reasoning_en": "Model or parse error for this entry.",
-                }
-            )
+            merged.append(_review_error_row(base, "Model or parse error for this entry."))
             continue
 
-        act = str(mr.get("action", "")).lower()
-        if act in ("ok", "keep", "no_error", "none", ""):
-            act = "ok"
-        has_sug = mr.get("suggested_msgstr") is not None and str(mr.get("suggested_msgstr", "")).strip() != ""
-        has_pl = bool(mr.get("suggested_msgstr_plural"))
-
-        if act == "suggest" and (has_sug or has_pl):
-            merged.append(
-                {
-                    **base,
-                    "action": "suggest",
-                    "suggested_msgstr": mr.get("suggested_msgstr"),
-                    "suggested_msgstr_plural": mr.get("suggested_msgstr_plural"),
-                    "reasoning_en": str(mr.get("reasoning_en", "")).strip()
-                    or "Suggested alternative (no reason given).",
-                }
-            )
-        else:
+        raw_act = mr.get("action")
+        if not isinstance(raw_act, str):
+            merged.append(_review_error_row(base, "Invalid or missing action in review response."))
+            continue
+        act = raw_act.strip().lower()
+        if act in ("ok", "keep", "no_error"):
             merged.append(
                 {
                     **base,
@@ -447,6 +548,28 @@ def merge_review_dense(
                     "reasoning_en": REVIEW_NO_ERRORS,
                 }
             )
+            continue
+        if act != "suggest":
+            merged.append(_review_error_row(base, f"Unexpected review action: {raw_act!r}."))
+            continue
+
+        validated = _validate_review_suggestion(orig, mr)
+        if isinstance(validated, str):
+            merged.append(_review_error_row(base, validated))
+            continue
+
+        clean_sug, clean_pl = validated
+        raw_reason = mr.get("reasoning_en")
+        reason = raw_reason.strip() if isinstance(raw_reason, str) and raw_reason.strip() else "Suggested alternative (no reason given)."
+        merged.append(
+            {
+                **base,
+                "action": "suggest",
+                "suggested_msgstr": clean_sug,
+                "suggested_msgstr_plural": clean_pl,
+                "reasoning_en": reason,
+            }
+        )
     return merged
 
 
@@ -454,20 +577,17 @@ def call_review_batch(
     batch: List[Dict[str, Any]],
     locale_code: str,
     model: str,
-    endpoint: str = DEFAULT_OPENROUTER_ENDPOINT,
+    endpoint: str = DEFAULT_GEMINI_ENDPOINT,
     api_key: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """Dense review: ``len(batch)`` model objects in, same count of report rows out."""
-    import urllib.request
-
     n = len(batch)
     if n == 0:
         return []
 
-    api_key = api_key or os.environ.get("OPENROUTER_API_KEY")
-    if not api_key:
-        log.error("No API key available. Provide it via argument or OPENROUTER_API_KEY env.")
-        return []
+    resolved_key = _resolve_api_key(api_key)
+    if not resolved_key:
+        return merge_review_dense(batch, [None] * n, locale_code)
 
     items: List[Dict[str, Any]] = []
     for i, ent in enumerate(batch):
@@ -504,37 +624,19 @@ def call_review_batch(
         f"{json.dumps(items, ensure_ascii=False)}"
     )
 
-    url = f"{endpoint}/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-        "HTTP-Referer": APP_REFERER,
-        "X-Title": APP_TITLE,
-        "User-Agent": USER_AGENT,
-    }
-    data = {
-        "model": model,
-        "messages": [{"role": "user", "content": prompt}],
-        "temperature": 0.2,
-    }
+    content = _request_llm_content(
+        prompt,
+        locale=locale_code,
+        kind="Review",
+        model=model,
+        endpoint=endpoint,
+        api_key=resolved_key,
+    )
+    if content is None:
+        return merge_review_dense(batch, [None] * n, locale_code)
 
-    try:
-        req = urllib.request.Request(
-            url=url, data=json.dumps(data).encode("utf-8"), headers=headers, method="POST"
-        )
-        with urllib.request.urlopen(req, timeout=120) as response:
-            if response.status != 200:
-                log.error("Review API HTTP %s", response.status)
-                return merge_review_dense(batch, [None] * n, locale_code)
-            response_data = json.loads(response.read().decode("utf-8"))
-            if "choices" in response_data and len(response_data["choices"]) > 0:
-                content = response_data["choices"][0]["message"]["content"].strip()
-                parsed = parse_review_dense_response(content, n)
-                return merge_review_dense(batch, parsed, locale_code)
-            log.error("Review: unexpected response shape")
-    except Exception as e:
-        log.error("Review batch error: %s", e)
-    return merge_review_dense(batch, [None] * n, locale_code)
+    parsed = parse_review_dense_response(content, n)
+    return merge_review_dense(batch, parsed, locale_code)
 
 
 def review_batch_worker(
@@ -804,20 +906,18 @@ def translate_batch_worker(texts: List[str], lang: str, model: str, api_key: Opt
         edges = [peel_edge_whitespace(t) for t in texts]
         cores = [c for _, c, _ in edges]
         results = call_translate_batch(cores, lang, model=model, api_key=api_key)
-        batch_map = {}
+        batch_map: Dict[str, str] = {}
         for original, (leading, _core, trailing), result in zip(texts, edges, results):
-            if result is None:
+            if not isinstance(result, str):
                 continue
-            batch_map[original] = leading + _sanitize_msgstr(str(result)) + trailing
+            batch_map[original] = leading + result + trailing
         return batch_map
     except Exception as e:
-        log.error(f"Batch worker error: {e}")
+        log.error("Batch worker error (%s): %s", lang, e)
         return {}
 
 
-
 def main():
-    import argparse
     parser = argparse.ArgumentParser(description="Auto-translate missing strings with AI")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--execute", action="store_true", help="Perform actual updates")
@@ -863,7 +963,7 @@ def main():
             + " when omitted."
         ),
     )
-    parser.add_argument("--api-key", type=str, default=None, help="Force API key")
+    parser.add_argument("--api-key", type=str, default=None, help="API key (overrides GEMINI_API_KEY)")
     parser.add_argument(
         "--output",
         type=str,
@@ -959,6 +1059,10 @@ def main():
             log.error("No locales with translated strings to review (check --lang).")
             raise SystemExit(1)
 
+        resolved_key = _resolve_api_key(args.api_key)
+        if not resolved_key:
+            raise SystemExit(1)
+
         locale_codes = [lang for lang, _, _ in review_work_items]
         out_path = args.output or default_review_output_path(locale_codes)
 
@@ -973,7 +1077,7 @@ def main():
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
             futures = {}
             for lang, batch in review_tasks:
-                fut = pool.submit(review_batch_worker, lang, batch, args.model, args.api_key)
+                fut = pool.submit(review_batch_worker, lang, batch, args.model, resolved_key)
                 futures[fut] = lang
                 if args.delay > 0:
                     time.sleep(args.delay)
@@ -992,7 +1096,7 @@ def main():
         report = {
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "model": args.model,
-            "endpoint": DEFAULT_OPENROUTER_ENDPOINT,
+            "endpoint": DEFAULT_GEMINI_ENDPOINT,
             "mode": "review",
             "locales": locale_codes,
             "reviewed_string_count": len(suggestions),
@@ -1044,6 +1148,10 @@ def main():
             print("\n=== All locales up to date. ===\n")
         return
 
+    resolved_key = _resolve_api_key(args.api_key)
+    if not resolved_key:
+        raise SystemExit(1)
+
     batch_size = args.batch_size
     tasks: List[Tuple[str, str, List[str]]] = []
     for lang, f_path, missing in work_items:
@@ -1058,7 +1166,7 @@ def main():
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         futures = {}
         for f_path, lang, texts in tasks:
-            fut = pool.submit(translate_batch_worker, texts, lang, args.model, args.api_key)
+            fut = pool.submit(translate_batch_worker, texts, lang, args.model, resolved_key)
             futures[fut] = (f_path, lang)
             if args.delay > 0:
                 time.sleep(args.delay)

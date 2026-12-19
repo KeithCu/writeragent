@@ -647,3 +647,27 @@ def test_parse_date_column_past_2262_falls_back_to_nat() -> None:
     assert str(out_dt.dtype) == "datetime64[ns]"
     assert pd.isna(out_dt.iloc[0])
     assert out_dt.iloc[1] == pd.Timestamp("2024-01-01")
+
+
+def test_grid_to_dataframe_mixed_timezone_strings_stay_text() -> None:
+    pd = pytest.importorskip("pandas")
+    from plugin.scripting.venv.coerce import grid_to_dataframe
+
+    mixed = grid_to_dataframe(
+        [["ts"], ["2024-01-01 10:00+01:00"], ["2024-01-01 10:00+02:00"]],
+        parse_strings=True,
+    )
+    assert not pd.api.types.is_datetime64_any_dtype(mixed.df["ts"].dtype)
+    assert mixed.df["ts"].tolist() == ["2024-01-01 10:00+01:00", "2024-01-01 10:00+02:00"]
+
+    uniform = grid_to_dataframe(
+        [["ts"], ["2024-01-01 10:00+01:00"], ["2024-01-02 10:00+01:00"]],
+        parse_strings=True,
+    )
+    assert pd.api.types.is_datetime64_any_dtype(uniform.df["ts"].dtype)
+
+    naive = grid_to_dataframe(
+        [["ts"], ["2024-01-01"], ["2024-01-02"]],
+        parse_strings=True,
+    )
+    assert pd.api.types.is_datetime64_any_dtype(naive.df["ts"].dtype)

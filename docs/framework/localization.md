@@ -43,7 +43,7 @@ String extraction and catalog updates are driven by [`scripts/extract_strings.py
 
 **Note:** `make build` runs `preview-translations` (refresh POT + preview), not necessarily the full `extract-strings` + merge. Run **`make extract-strings`** when you add or change marked strings and need all locale files updated from the new template.
 
-**Release / AI assist:** `make release-build` uses `auto-translate` (`scripts/extract_strings.py --auto-translate`), which regenerates strings with `extract-strings`, previews, then (if `OPENROUTER_API_KEY` is set) runs `translate_missing.py --execute` to fill gaps. Manual runs: `make translate-missing` or `python scripts/translate_missing.py --execute`.
+**Release / AI assist:** `make release-build` uses `auto-translate` (`scripts/extract_strings.py --auto-translate`), which regenerates strings with `extract-strings`, previews, then (if `GEMINI_API_KEY` is set) runs `translate_missing.py --execute` to fill gaps. Manual runs: `make translate-missing` or `python scripts/translate_missing.py --execute`.
 
 ## AI-assisted gap filling (`scripts/translate_missing.py`)
 
@@ -52,19 +52,19 @@ Optional automation for translators:
 - Compares each locale’s `writeragent.po` to `writeragent.pot` and finds missing, empty, or **fuzzy** entries.
 - **`--preview`** prints the **completion table** (POT totals, pending, done, percentage) and exits; used by `make preview-translations` / `make build`.
 - With **`--execute`**, prints that same table at start unless `--skip-initial-status`, then fills gaps via the API.
-- Sends strings to an OpenAI-compatible chat API (default model `google/gemini-3.1-flash-lite-preview`, default endpoint OpenRouter) in batches; uses `OPENROUTER_API_KEY` when available.
+- Sends strings to the direct Gemini OpenAI-compatible chat endpoint (`https://generativelanguage.googleapis.com/v1beta/openai`) through WriterAgent's [`LlmClient`](../../plugin/framework/client/llm_client.py) (default model `gemini-3.8-flash` with `"medium"` reasoning effort) in batches; uses `--api-key` or `GEMINI_API_KEY` when available.
 - Preserves leading/trailing whitespace on strings by peeling it before the API call and re-applying it to results.
-- Parses model JSON with [`safe_json_loads`](../plugin/framework/json_utils.py) (`strict=False` and repair fallbacks) so multiline UI strings (e.g. Calc Python editor errors with embedded newlines) do not fail batch fill with “invalid control character” from strict `json.loads`.
+- `LlmClient` retries HTTP 429 and transient errors (with cross-thread per-host pacing). Responses are parsed with `json.loads(..., strict=False)`—allowing literal newlines in multiline UI strings (such as Calc Python editor errors that strict RFC JSON rejects as "invalid control character")—and intentionally without `safe_json_loads` repair fallbacks (LaTeX-escape rewriting, `literal_eval`, `json_repair`) so malformed replies cannot silently alter or fabricate catalog text. Batches and entries are checked for `finish_reason == "stop"`, exact array length, string elements, non-empty translations, and matching placeholders; invalid responses leave strings untranslated for the next run.
 
 ### AI-assisted translation review (`--review`)
 
 Same script as gap fill; **does not modify** any `.po` or `.mo` file.
 
 - **`--review`**: sends every **non-empty** translation (including **fuzzy**) to the model for critique. You must pass **`--model <name>`** (no default on this path—use a different model than gap-fill if you want independent suggestions).
-- **`--execute`** still defaults to `google/gemini-3.1-flash-lite-preview` when `--model` is omitted.
+- **`--execute`** still defaults to `gemini-3.8-flash` when `--model` is omitted.
 - **`--output PATH`**: optional; default file name is `translation_review_<locale>.json` or `translation_review_<l1>_<l2>_….json` with **sorted** locale directory names when multiple locales are reviewed.
 - While running, each finished batch prints **one line per string** to **stdout** (dense: batch size in = lines out). Acceptable rows show the fixed phrase **`No Errors`**; only `suggest` rows include current text, suggestion, and English reasoning.
-- The model returns a JSON array of exactly that many objects (`action`: `ok` or `suggest`). For `ok`, `reasoning_en` must be exactly `No Errors` (the script also normalizes verbose “keep” replies to that literal).
+- The model returns a JSON array of exactly that many objects (`action`: `ok` or `suggest`). For `ok`, `reasoning_en` must be exactly `No Errors` (only `ok`, `keep`, and `no_error` normalize to `ok`; unrecognized actions such as `none` or empty strings, and `suggest` rows without a valid suggestion or with mismatched placeholders, are recorded as `error` rows so `--apply-review` skips them).
 - Report JSON includes `generated_at`, `model`, `endpoint`, `locales`, `reviewed_string_count` (how many strings were reviewed), and **`suggestions`**: only rows with `action` **`suggest`** or **`error`** (no `ok` / `No Errors` rows in the file).
 
 This is a productivity aid, not a substitute for human review of tone and terminology.

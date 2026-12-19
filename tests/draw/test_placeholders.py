@@ -214,14 +214,28 @@ def test_get_placeholder_text_by_role_returns_index():
 def test_set_placeholder_text_empty_role_miss_payload():
     page = _FakePage([])
     with patch("plugin.draw.placeholders.DrawBridge") as bridge_cls:
-        bridge_cls.return_value.resolve_page.return_value = (page, 0)
-        err = SetPlaceholderText().execute(SimpleNamespace(doc=object(), active_page_index=None), text="x", role="title")
+        bridge_cls.return_value.resolve_page.return_value = (page, 2)
+        err = SetPlaceholderText().execute(SimpleNamespace(doc=object(), active_page_index=None), text="x", role="title", page=2)
     assert err["status"] == "error"
     details = err["details"]
     assert details["available"] == []
     assert details["suggest_layout"] == "text"
     assert details["shape_text_count"] == 0
     assert "Placeholder 'title' not found on this slide." == err["message"]
+    assert err["suggested_call"] == {
+        "tool": "delegate_to_subagent",
+        "arguments": {"domain": "slide_layouts", "task": "set layout 'text' on page 2"},
+    }
+
+
+def test_set_placeholder_text_nonempty_role_miss_has_no_suggested_call():
+    page = _FakePage([_FakeShape(shape_type="TitleTextShape", text="T")])
+    with patch("plugin.draw.placeholders.DrawBridge") as bridge_cls:
+        bridge_cls.return_value.resolve_page.return_value = (page, 1)
+        err = SetPlaceholderText().execute(SimpleNamespace(doc=object(), active_page_index=None), text="x", role="body", page=1)
+    assert err["status"] == "error"
+    assert err["details"]["available"]
+    assert "suggested_call" not in err
 
 
 def test_name_only_match():
@@ -320,6 +334,11 @@ def test_get_and_set_role_miss_payloads_match_on_empty_page():
     assert got["message"] == want["message"]
     assert got["details"] == want["details"]
     assert got["details"]["suggest_layout"] == "text"
+    assert "suggested_call" not in got
+    assert want["suggested_call"] == {
+        "tool": "delegate_to_subagent",
+        "arguments": {"domain": "slide_layouts", "task": "set layout 'text' on page 0"},
+    }
 
 
 def test_slide_title_reads_text_handles_missing_and_reraises_disposal():

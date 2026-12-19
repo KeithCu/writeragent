@@ -17,9 +17,11 @@ from unittest.mock import patch
 
 import pytest
 
+from compute_service import error_codes as ec
 from compute_service.config import ComputeSettings
 from compute_service.formula_pool import FormulaProcessPool, get_formula_pool, shutdown_formula_pool
 from compute_service.server import WSGIDualStackServer, create_wsgi_app
+from compute_service.worker_base import BaseProcessWorker
 from plugin.framework.child_runtime import Deadline
 from compute_service.vision import get_vision_pool, shutdown_vision_pool
 from tests.compute_service.conftest import decode_result_json, fake_child, get_free_port, pool_without_children, run_cell, session_worker, worker_sessions
@@ -931,6 +933,92 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    def test_evict_idle_worker_holds_lease_during_kill(self) -> None:
+        """An evicted idle slot stays in _leased while its reap runs so leases cannot cold-claim and respawn it."""
+        pool = FormulaProcessPool(settings=ComputeSettings(workers=1, default_timeout_sec=15, idle_worker_ttl_sec=3600.0))
+        in_kill = threading.Event()
+        release_kill = threading.Event()
+        evict_thread: threading.Thread | None = None
+        try:
+            res = run_cell(pool, code="result = 1", req_id="evict-lease-init")
+            assert res.get("status") == "ok"
+
+            w0 = pool.workers[0]
+            with pool._cond:
+                pool._idle[w0] = time.monotonic() - 4000.0
+
+            real_kill = w0.kill
+            intercepted = False
+
+            def blocking_kill() -> bool:
+                nonlocal intercepted
+                if not intercepted:
+                    intercepted = True
+                    proc = w0.process
+                    assert proc is not None
+                    proc.kill()
+                    proc.wait(timeout=5.0)
+                    in_kill.set()
+                    assert release_kill.wait(timeout=5.0)
+                return real_kill()
+
+            w0.kill = blocking_kill  # type: ignore[method-assign]
+            evict_thread = threading.Thread(target=pool._evict_idle_workers, daemon=True)
+            evict_thread.start()
+
+            assert in_kill.wait(timeout=5.0)
+            assert not w0.is_alive()
+            with pool._cond:
+                assert w0 in pool._leased
+            assert pool.lease_any(timeout_sec=0.0) is None
+            assert pool.lease_specific(w0, timeout_sec=0.0) is None
+
+            release_kill.set()
+            evict_thread.join(timeout=5.0)
+            assert not evict_thread.is_alive()
+
+            assert not w0.is_alive()
+            with pool._cond:
+                assert w0 not in pool._idle
+                assert w0 not in pool._leased
+
+            res2 = run_cell(pool, code="result = 777", req_id="evict-lease-respawn")
+            assert res2.get("status") == "ok"
+            assert res2.get("result") == 777
+        finally:
+            release_kill.set()
+            if evict_thread is not None:
+                evict_thread.join(timeout=5.0)
+            pool.shutdown()
+
+    def test_evict_idle_workers_continues_after_kill_error(self) -> None:
+        """A failing kill on one expired idle worker must not skip reaping the others or leak _leased."""
+        pool = FormulaProcessPool(settings=ComputeSettings(workers=2, default_timeout_sec=15, idle_worker_ttl_sec=3600.0))
+        w0 = pool.workers[0]
+        w1 = pool.workers[1]
+        real_kill = w0.kill
+        try:
+            with pool._cond:
+                assert len(pool._idle) == 2
+                stale = time.monotonic() - 4000.0
+                pool._idle[w0] = stale
+                pool._idle[w1] = stale
+
+            def failing_kill() -> None:
+                raise RuntimeError("kill failed")
+
+            w0.kill = failing_kill  # type: ignore[method-assign]
+            pool._evict_idle_workers()
+
+            assert not w1.is_alive()
+            with pool._cond:
+                assert w0 not in pool._leased
+                assert w1 not in pool._leased
+                assert w1 not in pool._idle
+        finally:
+            w0.kill = real_kill  # type: ignore[method-assign]
+            pool.shutdown()
+
     def test_active_session_routes_to_mapped_worker(self) -> None:
         """Shared session execution routes to _active_sessions[sid] if already mapped."""
         pool = FormulaProcessPool(settings=ComputeSettings(workers=3, default_timeout_sec=15))
@@ -1315,7 +1403,6 @@ class TestFormulaPoolSupervisor:
 
     def test_concurrent_first_calls_gate_prevents_split_placement(self) -> None:
         """Per-session gate ensures concurrent first calls do not pick different workers."""
-        from compute_service.worker_base import BaseProcessWorker
 
         pool = FormulaProcessPool(settings=ComputeSettings(workers=2, default_timeout_sec=15))
         try:
@@ -2248,3 +2335,97 @@ def test_is_session_live_reads_the_child_process(monkeypatch: pytest.MonkeyPatch
     row_mismatched = _Session(worker=worker, child=other_child)
     worker.child = live
     assert pool._is_session_live(row_mismatched) is False
+
+
+def test_finalize_session_after_shutdown_leaves_sessions_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An execute finishing after shutdown must not re-insert into _sessions."""
+    pool = pool_without_children(monkeypatch)
+    worker = BaseProcessWorker(1, "unused.py", start=False)
+    worker.child = fake_child(worker, alive=True)
+    in_exec = threading.Event()
+    release_exec = threading.Event()
+
+    def blocking_exec(payload: dict[str, Any], timeout_sec: float, *, req_id: Any = None) -> dict[str, Any]:
+        del payload, timeout_sec
+        in_exec.set()
+        assert release_exec.wait(timeout=5.0)
+        return {"status": "ok", "id": req_id}
+
+    worker.execute = blocking_exec  # type: ignore[method-assign]
+    pool.workers.append(worker)
+    pool._idle[worker] = time.monotonic()
+
+    results: list[dict[str, Any]] = []
+
+    def _run() -> None:
+        results.append(pool.execute(code="result = 1", session_id="s-shut", deadline=Deadline(5.0)))
+
+    t = threading.Thread(target=_run, daemon=True)
+    try:
+        t.start()
+        assert in_exec.wait(timeout=5.0)
+        pool.shutdown()
+        release_exec.set()
+        t.join(timeout=5.0)
+        assert not t.is_alive()
+        assert len(results) == 1
+        with pool._cond:
+            assert pool._sessions == {}
+    finally:
+        release_exec.set()
+        t.join(timeout=5.0)
+        pool.shutdown()
+
+
+def test_new_session_presend_timeout_does_not_insert_stale_row() -> None:
+    """A pre-send EXECUTION_TIMEOUT on a brand-new session must not insert a stale child=None row."""
+    pool = FormulaProcessPool(settings=ComputeSettings(workers=1, default_timeout_sec=15))
+    try:
+        worker = pool.workers[0]
+        worker.kill()
+        assert not worker.is_alive()
+
+        real_execute = worker.execute
+        fail_next = True
+
+        def mock_execute(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            nonlocal fail_next
+            if fail_next:
+                fail_next = False
+                return {
+                    "status": "error",
+                    "code": ec.EXECUTION_TIMEOUT,
+                    "error": "Execution exceeded maximum timeout of 1 second.",
+                }
+            return real_execute(*args, **kwargs)
+
+        worker.execute = mock_execute  # type: ignore[method-assign]
+        sid = "new-sid-presend-timeout"
+        res1 = run_cell(pool, code="result = 1", session_id=sid)
+        assert res1.get("status") == "error"
+        assert res1.get("code") == ec.EXECUTION_TIMEOUT
+
+        with pool._cond:
+            assert sid not in pool._sessions
+
+        res2 = run_cell(pool, code="result = 2", session_id=sid)
+        assert res2.get("status") == "ok"
+        assert res2.get("result") == 2
+        assert res2.get("session_reset") is not True
+
+        # An existing session whose kernel is lost on a host timeout must still report session_reset.
+        worker.kill()
+        assert not worker.is_alive()
+        fail_next = True
+        res3 = run_cell(pool, code="result = 3", session_id=sid)
+        assert res3.get("code") == ec.EXECUTION_TIMEOUT
+        with pool._cond:
+            assert sid in pool._sessions
+            assert pool._sessions[sid].child is None
+
+        res4 = run_cell(pool, code="result = 4", session_id=sid)
+        assert res4.get("status") == "ok"
+        assert res4.get("result") == 4
+        assert res4.get("session_reset") is True
+    finally:
+        pool.shutdown()

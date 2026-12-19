@@ -632,3 +632,29 @@ def test_cellwise_applies_one_cell_tests_per_cell():
     assert calc.cellwise(calc.isnumber, grid).tolist() == [[False, False], [True, False]]
     assert calc.cellwise(calc.istext, grid).tolist() == [[False, True], [False, True]]
     assert calc.cellwise(calc.isnumber, 4.0) is True
+
+
+def test_compare_list_tuple_and_single_element_arrays():
+    seq_cmp = calc.compare(calc.sequence(3), ">", 1)
+    assert seq_cmp.dtype == bool
+    assert seq_cmp.tolist() == [[False], [True], [True]]
+
+    two_lists = calc.compare([1, 2, 3], "<=", [1, 1, 4])
+    assert two_lists.dtype == bool
+    assert two_lists.tolist() == [True, False, True]
+
+    stacked = calc.vstack([[1, 2]], [[3, 4]])
+    assert calc.compare(stacked, ">=", 3).tolist() == [[False, False], [True, True]]
+
+    filtered = calc.filter([[1], [5], [2]], [True, True, False])
+    assert calc.compare(filtered, ">", 2).tolist() == [[False], [True]]
+
+    tup = calc.compare((1, 2, 3), ">", 1)
+    assert tup.dtype == bool
+    assert tup.tolist() == [False, True, True]
+
+    assert calc.compare([5], "=", 5) is True
+    assert calc.compare([[5]], ">", 3) is True
+    assert calc.compare(np.array([5]), "=", 5) is True
+    assert calc.compare([1], "<", [1, 2, 3]).tolist() == [False, True, True]
+    assert calc.compare([], ">", 1).tolist() == []

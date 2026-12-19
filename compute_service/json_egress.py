@@ -86,6 +86,10 @@ def to_dumb_json_value(obj: Any, *, drop_image_ids: set[int] | None = None) -> A
         return obj
     if isinstance(obj, float):
         return _finite_or_none(obj)
+    # Match desktop =PY(), where addin_values.to_calc_compatible falls back to str(val).
+    # Image payload dicts are handled below before dict value recursion, so their bytes stay base64.
+    if isinstance(obj, (bytes, bytearray, complex)):
+        return str(obj)
     if is_ndarray(obj):
         return _ndarray_to_lists(obj, drop_image_ids=drop_image_ids)
     if is_image_payload(obj):
@@ -115,6 +119,14 @@ def to_dumb_json_value(obj: Any, *, drop_image_ids: set[int] | None = None) -> A
         return {str(k): to_dumb_json_value(v, drop_image_ids=drop_image_ids) for k, v in obj.items()}
     if isinstance(obj, (list, tuple)):
         return [to_dumb_json_value(x, drop_image_ids=drop_image_ids) for x in obj]
+    # Match desktop =PY() spilling unknown iterables as lists (calc_range.result_to_calc_grid).
+    # Sort mutually orderable elements for stable JSON output; keep iteration order for mixed types.
+    if isinstance(obj, (set, frozenset)):
+        items = [to_dumb_json_value(x, drop_image_ids=drop_image_ids) for x in obj]
+        try:
+            return sorted(items)
+        except TypeError:
+            return items
     # numpy scalars that slipped through
     mod = type(obj).__module__
     if mod == "numpy":

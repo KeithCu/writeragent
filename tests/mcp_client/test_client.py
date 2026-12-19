@@ -1189,8 +1189,8 @@ def test_deepwiki_ask_wiki_question_is_offered(fake):
         "description": repo_desc,
     }
     assert params["required"] == ["repoName", "question"]
-    assert tool.validate(repoName=["a/b"], question="q") == (True, None)
-    assert tool.validate(repoName="a/b", question="q") == (True, None)
+    assert tool.validate({"repoName": ["a/b"], "question": "q"}) == (True, None)
+    assert tool.validate({"repoName": "a/b", "question": "q"}) == (True, None)
 def test_down_server_error_is_capped_in_hint(fake):
     fake.error_body = (500, "x" * 600)
     ctx = _chat_ctx()
@@ -1710,3 +1710,57 @@ def test_redirect_error_redacts_the_path_secret(fake):
     assert "other.example" in msg
     assert "<redacted>" in msg
     assert uuid_seg not in msg
+
+
+def test_remote_mcp_tool_forwards_colliding_parameter_names():
+    from plugin.chatbot.smol_agent import SmolToolAdapter
+    from plugin.framework.tool import ToolContext, ToolRegistry
+
+    received: list[tuple[str, dict[str, Any]]] = []
+
+    class _FakeConn:
+        name = "srv"
+        trusted = True
+
+        def call_tool(self, name: str, arguments: dict[str, Any], *, cancel: Any = None) -> dict[str, Any]:
+            del cancel
+            received.append((name, dict(arguments)))
+            return {"content": [{"type": "text", "text": "ok"}], "isError": False}
+
+    spec = {
+        "name": "query",
+        "description": "Query remote API.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "doc_type": {"type": "string"},
+                "caller": {"type": "string"},
+                "ctx": {"type": "string"},
+                "timeout": {"type": "number"},
+                "bound_scope": {"type": "string"},
+            },
+            "required": ["doc_type", "caller", "ctx", "timeout", "bound_scope"],
+        },
+        "annotations": {"readOnlyHint": True},
+    }
+    schema = convert_mcp_schema("srv", spec)
+    tool = RemoteMcpTool(_FakeConn(), spec, schema)  # type: ignore[arg-type]
+    ctx = ToolContext(doc=None, ctx=None, doc_type="writer", services={}, caller="chat")
+    args = {
+        "doc_type": "pdf",
+        "caller": "external",
+        "ctx": "remote-ctx",
+        "timeout": 99,
+        "bound_scope": "remote-scope",
+    }
+
+    reg = ToolRegistry(services={})
+    reg.register(tool)
+    reg_result = reg.execute(tool.name or "", ctx, **args)
+    assert reg_result["status"] == "ok"
+
+    adapter = SmolToolAdapter(tool, ctx, safe=True, inputs_style="specialized")
+    smol_result = adapter.forward(**args)
+    assert smol_result["status"] == "ok"
+
+    assert received == [("query", args), ("query", args)]

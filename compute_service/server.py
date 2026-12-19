@@ -556,7 +556,13 @@ def _check_keyless_cors(environ: dict[str, Any], settings: ComputeSettings, star
         return _error(start_response, ec.CROSS_ORIGIN_REFUSED, "Only loopback hosts are allowed in keyless mode.")
     raw_host = raw_host_value.lower()
     if raw_host.startswith("["):
-        host = raw_host.split("]")[0] + "]"
+        if raw_host == "[::1]":
+            host = "[::1]"
+        elif raw_host.startswith("[::1]:"):
+            port = raw_host[len("[::1]:") :]
+            host = "[::1]" if port.isascii() and port.isdigit() else ""
+        else:
+            host = ""
     else:
         host = raw_host.split(":")[0]
 

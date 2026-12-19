@@ -609,21 +609,9 @@ class TableSetCell(ToolWriterTableBase):
         "Set the plain-text content of ONE table cell, addressed A1-style (e.g. 'B2'). "
         "Writer: the new text keeps the character formatting of the text it replaces, writing the "
         "cell's current text changes nothing, and the write is recorded as a tracked change while "
-        "Track Changes or review mode is on. A cell holding a formula or a number value becomes plain "
-        "text (the formula is removed); while changes are recorded such a cell is refused "
-        "(CELL_VALUE_NOT_TRACKABLE), because rejecting would not bring the formula back. A cell that "
-        "hosts a nested table keeps that table and rewrites only the host paragraphs; edit the nested "
-        "table by its own name. Refuses a protected cell or a cell in a protected section "
-        "(CELLS_PROTECTED, PROTECTED_SECTION), a cell in a row pending "
-        "deletion (MATCH_CROSSES_DELETION), an edit whose changed words overlap another author's pending "
-        "formatting change (MATCH_CROSSES_FORMAT_CHANGE), while changes are recorded, a rewrite that "
-        "keeps a footnote or endnote number but cannot be recorded word by word around it "
-        "(OBJECT_IN_REPLACE_RANGE) or a cell holding another author's pending insertion of its table "
-        "or row (CELL_IN_PENDING_INSERTION), and, while "
-        "Track Changes is off, a cell holding a pending tracked deletion (MATCH_CROSSES_DELETION), "
-        "another author's pending insertion (MATCH_IN_PENDING_INSERTION), or a cell in a row another "
-        "author inserted as a pending change (MATCH_IN_PENDING_INSERTION); for a cell that hosts "
-        "nested tables only its host paragraphs are checked."
+        "Track Changes or review mode is on. With Track Changes off, a cell holding a formula or a "
+        "number value becomes plain text (the formula is removed). A cell that hosts a nested table "
+        "keeps that table and rewrites only the host paragraphs; edit the nested table by its own name."
     )
     is_mutation: bool | None = True
     parameters: dict[str, Any] | None = {
@@ -850,14 +838,7 @@ class ManageTableStructure(ToolWriterTableBase):
         "Cannot delete the last remaining row or column. "
         "A Writer column index counts the cells of the first row. An insert shifts later indexes at once, "
         "also while changes are recorded; a tracked delete shifts nothing until the user accepts it. "
-        "Writer: refuses delete if the row/column hosts a nested table (that would destroy it); "
-        "refuses to delete a row or column that holds a protected cell, or to insert at a protected cell, and refuses both in a protected section; "
-        "refuses to delete a row in which a non-empty cell spanning several rows starts (as a tracked change, also an empty one that is first or last in the row); "
-        "refuses to delete a column that a wider (merged) cell covers together with other columns; "
-        "while changes are recorded, refuses to delete from a table, or delete a row, that is itself a "
-        "pending tracked insertion, or to delete a column from a table that holds a pending tracked row "
-        "insertion (TABLE_DELETE_NOT_TRACKABLE); "
-        "when Track Changes or review mode is on, insert and delete are recorded as tracked changes."
+        "Writer: when Track Changes or review mode is on, insert and delete are recorded as tracked changes."
     )
     is_mutation: bool | None = True
     parameters: dict[str, Any] | None = {
@@ -1286,9 +1267,6 @@ class TableDelete(ToolWriterTableBase):
         "Delete a table by name. Writer: removes a top-level or nested TextTable from its "
         "containing XText. Nested children of the deleted table are removed with it — this is "
         "the intentional remove (table_set_cell only rewrites the host paragraphs and keeps nested tables). "
-        "Refuses a table that has, or is nested in, a protected cell, and, while changes are recorded, "
-        "a table that is itself a pending tracked insertion, holds a pending tracked row insertion, or "
-        "holds a nested table that is or holds one (TABLE_DELETE_NOT_TRACKABLE). "
         "Draw/Impress: removes the TableShape from the page."
     )
     parameters: dict[str, Any] | None = {

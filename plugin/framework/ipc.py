@@ -837,6 +837,12 @@ def _poll_pipe(
     if ready:
         return _PipeWait.READY, 0
     if is_alive is not None and not is_alive():
+        # Re-check after seeing the child exit: a final frame written between
+        # the timed select returning empty and is_alive() returning False is
+        # still buffered in the pipe.
+        ready, _unused, _unused2 = select.select([fd], [], [], 0)
+        if ready:
+            return _PipeWait.READY, 0
         return _PipeWait.DEAD, 0
     return _PipeWait.EMPTY, 0
 

@@ -1513,3 +1513,24 @@ def test_pivot_aggregate_accepts_tuple_values_with_dict_aggfunc():
     rows = res["tables"][0]["rows"]
     assert ["A", 30, 3.0] in rows
     assert ["B", 30, 6.0] in rows
+
+
+def test_clean_prepare_correlation_cluster_reject_duplicate_columns():
+    import pandas as pd
+
+    dup_df = pd.DataFrame([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]], columns=["a", "a", "b"])
+    for name, fn in (
+        ("clean_and_prepare", analysis.clean_and_prepare),
+        ("correlation_matrix", analysis.correlation_matrix),
+        ("cluster_numeric", analysis.cluster_numeric),
+    ):
+        res = fn(dup_df)
+        assert res["status"] == "error", name
+        assert res["code"] == "INVALID_PARAM", name
+        assert "Duplicate column names: a" in res["message"], name
+
+    uniq_df = pd.DataFrame({"a": [1.0, 4.0, 7.0], "b": [2.0, 5.0, 8.0], "c": [3.0, 6.0, 9.0]})
+    dup_grid = [["a", "a", "b"], [1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]]
+    for fn in (analysis.clean_and_prepare, analysis.correlation_matrix, analysis.cluster_numeric):
+        assert fn(uniq_df)["status"] == "ok"
+        assert fn(dup_grid)["status"] == "ok"

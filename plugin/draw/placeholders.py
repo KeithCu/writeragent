@@ -17,8 +17,9 @@ from typing import Any, NamedTuple
 from plugin.draw.base import DRAW_PAGE_PROPERTY
 from plugin.draw.bridge import DrawBridge, shape_has_text, shape_text
 from plugin.draw.shapes import set_shape_string
+from plugin.framework.constants import DELEGATE_SUBAGENT_TOOL
 from plugin.framework.doc_type import IMPRESS_DOCUMENT_SERVICE
-from plugin.framework.errors import make_tool_error, uno_read
+from plugin.framework.errors import make_tool_error, suggest_call, uno_read
 from plugin.framework.tool import ToolBase, ToolContext
 
 # Specific tokens first so matching is not shape-order / substring-any.
@@ -150,9 +151,18 @@ def _role_miss_error_kwargs(scan: list[_ScanRow]) -> dict[str, Any]:
     return extra
 
 
-def _locate_placeholder(ctx: ToolContext, kwargs: dict[str, Any]) -> tuple[Any, int] | dict[str, Any]:
-    """Resolve page and shape by index or role; return (shape, index) or a tool-error payload (role misses carry the available/hint details)."""
-    page, _actual_idx = DrawBridge(ctx.doc).resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
+def _locate_placeholder(
+    ctx: ToolContext,
+    kwargs: dict[str, Any],
+    *,
+    suggest_layout_call: bool = False,
+) -> tuple[Any, int] | dict[str, Any]:
+    """Resolve page and shape by index or role; return (shape, index) or a tool-error payload (role misses carry the available/hint details).
+
+    *suggest_layout_call* is set only by ``placeholder_set_text`` so ``placeholder_get_text``'s
+    role-miss payload stays unchanged.
+    """
+    page, actual_idx = DrawBridge(ctx.doc).resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
     role = kwargs.get("role")
     shape_index = kwargs.get("index")
     if shape_index is not None:
@@ -164,9 +174,20 @@ def _locate_placeholder(ctx: ToolContext, kwargs: dict[str, Any]) -> tuple[Any, 
         shape, found_index = find_placeholder(page, role, scan)
         # found_index is only None when shape is None; checked together to narrow the type.
         if shape is None or found_index is None:
+            miss_details = _role_miss_error_kwargs(scan)
+            suggested = (
+                suggest_call(
+                    DELEGATE_SUBAGENT_TOOL,
+                    domain="slide_layouts",
+                    task=f"set layout 'text' on page {actual_idx}",
+                )
+                if suggest_layout_call and not miss_details["available"]
+                else None
+            )
             return make_tool_error(
                 "Placeholder '%s' not found on this slide." % role,
-                **_role_miss_error_kwargs(scan),
+                suggested_call=suggested,
+                **miss_details,
             )
         return shape, found_index
     return make_tool_error("Specify role or index.")
@@ -231,7 +252,7 @@ class SetPlaceholderText(ToolBase):
     is_mutation: bool | None = True
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
-        located = _locate_placeholder(ctx, kwargs)
+        located = _locate_placeholder(ctx, kwargs, suggest_layout_call=True)
         if isinstance(located, dict):
             return located
         shape, shape_index = located

@@ -177,13 +177,13 @@ def test_indexes_list_survives_an_unreadable_title():
 
 def test_indexes_create_invalid_kind():
     tool = IndexesCreate()
-    ok, message = tool.validate(kind="unknown")
+    ok, message = tool.validate({"kind": "unknown"})
     assert ok is False
     assert message is not None and "kind" in message
 
 def test_indexes_add_mark_invalid_kind():
     tool = IndexesAddMark()
-    ok, message = tool.validate(text="term", kind="unknown")
+    ok, message = tool.validate({"text": "term", "kind": "unknown"})
     assert ok is False
     assert message is not None and "kind" in message
 
@@ -726,7 +726,7 @@ def test_insert_toc_entry_accepts_dollar_math_title():
 
 def test_insert_toc_entry_position_is_schema_enum():
     tool = IndexesInsertTocEntry()
-    ok, message = tool.validate(content="Gamma", position="sideways")
+    ok, message = tool.validate({"content": "Gamma", "position": "sideways"})
     assert ok is False
     assert message is not None and "position" in message
 

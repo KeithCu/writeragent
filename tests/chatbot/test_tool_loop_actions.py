@@ -596,7 +596,7 @@ def test_execute_fn_json_bypass_thread_guard_cannot_skip_marshal(bypass):
         def get_description(self, doc_type=None):
             return self.description
 
-        def validate(self, *, doc_type=None, **kwargs):
+        def validate(self, arguments, *, doc_type=None, caller=None):
             return True, None
 
         def is_async(self):

@@ -12,7 +12,7 @@ from typing import Any
 
 from plugin.framework.errors import NetworkError
 from plugin.framework.i18n import _
-from .shim_helpers import dict_parts, normalize_usage, system_text, annotate_anthropic_cache, fold_trailing_user_message, split_snapshot_text, tool_call_delta
+from .shim_helpers import dict_parts, is_snapshot_block, normalize_usage, system_text, annotate_anthropic_cache, fold_trailing_user_message, split_snapshot_text, tool_call_delta
 from .base_provider_shim import (
     OUR_EFFORTS,
     BaseProviderShim,
@@ -152,14 +152,18 @@ def _append_tool_result(converted: list[dict[str, Any]], block: dict[str, Any]) 
     """Attach ``block`` to the open user tool_result message, or start one.
 
     The chat loop stores one message per tool call. Anthropic requires every
-    tool_result for one assistant turn in a single user message; a separate
-    user message per result is a 400.
+    tool_result for one assistant turn in a single user message before any
+    trailing snapshot text blocks; a separate user message per result is a 400.
     """
     prev = converted[-1] if converted else None
     prev_content = prev.get("content") if isinstance(prev, dict) else None
-    if isinstance(prev, dict) and prev.get("role") == "user" and isinstance(prev_content, list) and prev_content and all(isinstance(part, dict) and part.get("type") == "tool_result" for part in prev_content):
-        prev_content.append(block)
-        return
+    if isinstance(prev, dict) and prev.get("role") == "user" and isinstance(prev_content, list) and prev_content:
+        insert_at = 0
+        while insert_at < len(prev_content) and isinstance(prev_content[insert_at], dict) and prev_content[insert_at].get("type") == "tool_result":
+            insert_at += 1
+        if insert_at > 0 and all(is_snapshot_block(part) for part in prev_content[insert_at:]):
+            prev_content.insert(insert_at, block)
+            return
     converted.append({"role": "user", "content": [block]})
 
 

@@ -409,7 +409,7 @@ def test_bypass_thread_guard_still_works_via_registry(monkeypatch):
         def get_description(self, doc_type=None):
             return self.description
 
-        def validate(self, *, doc_type=None, **kwargs):
+        def validate(self, arguments, *, doc_type=None, caller=None):
             return True, None
 
         def execute(self, ctx, **kwargs):

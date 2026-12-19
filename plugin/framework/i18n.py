@@ -43,7 +43,7 @@ _DOMAIN = "writeragent"
 # When UNO cannot supply ooLocale (tests, early init), use English catalogs.
 _DEFAULT_LOCALE = "en_US"
 
-# Set by init_i18n(); always non-None after init_i18n() returns.
+# Set by init_i18n() on the main thread; stays None if called off-main.
 _translation: Optional[gettext.NullTranslations] = None
 # LO UI locale tag used for the loaded catalog (for fluff-word cache keys).
 _active_locale: str = _DEFAULT_LOCALE
@@ -143,9 +143,10 @@ def init_i18n(ctx: Any | None = None) -> None:
     """Load gettext for the current locale.
 
     Sets :data:`_translation` before return (``NullTranslations`` on any
-    failure) once a real locale read is possible. A background caller with
-    no ``ctx`` returns without installing a catalog so a later UI-thread
-    ``init_i18n(ctx)`` can still load the office locale.
+    failure) once a real locale read is possible. Any off-main caller
+    returns without installing a catalog, even when ``ctx`` is passed,
+    so a later UI-thread ``init_i18n(ctx)`` can still load the office
+    locale.
     """
     # crosshair: off
     global _translation, _active_locale
@@ -153,12 +154,12 @@ def init_i18n(ctx: Any | None = None) -> None:
     if _translation is not None:
         return
 
-    if ctx is None:
-        from plugin.framework.queue_executor import main
+    # Host boundary: compute bundle ships i18n without queue_executor.
+    from plugin.framework.queue_executor import main
 
-        # Do not initialize default locale off the main thread.
-        if not main.is_current():
-            return
+    # Do not initialize default locale off the main thread, even with ctx.
+    if not main.is_current():
+        return
 
     try:
         locale = get_lo_locale(ctx)

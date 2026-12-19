@@ -303,12 +303,12 @@ def _pil_image_to_payload(img: Any) -> dict[str, Any]:
 
 # split_grid's float lane calls float(), which parses b"1.5" as 1.5, while a
 # short list keeps the bytes and Calc shows them as text
-# (addin_values.to_calc_compatible). A list holding bytes therefore stays a
-# plain list at any size.
+# (addin_values.to_calc_compatible). It also stringifies set, frozenset and
+# complex cells. A list holding any of those stays a plain list at any size.
 def _tree_blocks_grid_pack(tree: Any) -> bool:
-    if isinstance(tree, (dict, bytes, bytearray)):
+    if isinstance(tree, (dict, bytes, bytearray, set, frozenset, complex)):
         return True
-    if isinstance(tree, (list, tuple, set, frozenset)):
+    if isinstance(tree, (list, tuple)):
         return any(_tree_blocks_grid_pack(item) for item in tree)
     return False
 
@@ -338,13 +338,13 @@ def to_wire(
     def _walk(val: Any, depth: int, is_packing_root: bool) -> Any:
         """Walk a value and convert to wire-safe format.
 
-        *is_packing_root*: when True, a list or tuple at this node (holding no dict,
-        bytes or bytearray) is handed to `child_pack_result` as one grid, which
-        becomes split_grid when large enough. It is True for the result itself,
-        each dict value, each set element, and a grid rebuilt from a CalcRange,
-        DataFrame, Series or temporal array. It is False for the items of a list
-        or tuple (rows and cells of the grid the outer list packs) and for a list
-        `child_pack_result` already returned.
+        *is_packing_root*: when True, a list or tuple at this node (unless
+        `_tree_blocks_grid_pack` blocks it) is handed to `child_pack_result` as
+        one grid, which becomes split_grid when large enough. It is True for the
+        result itself, each dict value, each set element, and a grid rebuilt from
+        a CalcRange, DataFrame, Series or temporal array. It is False for the
+        items of a list or tuple (rows and cells of the grid the outer list packs)
+        and for a list `child_pack_result` already returned.
         """
         if depth > _MAX_DEPTH:
             raise ValueError("Result is too deeply nested to cross the LibreOffice pickle boundary")
@@ -458,7 +458,13 @@ def to_wire(
         if isinstance(val, datetime.timedelta):
             return val.total_seconds() / 86400.0
         if isinstance(val, (decimal.Decimal, fractions.Fraction)):
-            return float(val)
+            try:
+                return float(val)
+            except OverflowError:
+                # float(Decimal("1e400")) already returns ±inf; match that for
+                # Fraction (the codec's text lane never sees a Fraction because
+                # to_wire floats it first).
+                return math.inf if val > 0 else -math.inf
         if isinstance(val, range):
             return _walk(list(val), depth, is_packing_root)
 

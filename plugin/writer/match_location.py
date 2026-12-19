@@ -182,10 +182,14 @@ class LocationLabeler:
         self._cache = {}
         self._has_indexes = None
 
-    def describe(self, found: Any) -> str:
+    @property
+    def has_indexes(self) -> bool:
         if self._has_indexes is None:
             self._has_indexes = document_has_indexes(self.doc)
-        return describe_match_location(found, self.doc, label_cache=self._cache, has_indexes=self._has_indexes)
+        return self._has_indexes
+
+    def describe(self, found: Any) -> str:
+        return describe_match_location(found, self.doc, label_cache=self._cache, has_indexes=self.has_indexes)
 
 
 def enclosing_paragraph_text(found: Any, deletions: TrackedDeletions) -> str:

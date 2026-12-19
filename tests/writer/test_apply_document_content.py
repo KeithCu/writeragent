@@ -105,7 +105,7 @@ def test_position_param_validation():
     tool = ApplyDocumentContent()
     ctx = MagicMock()
     ctx.doc.getUndoManager.return_value.isLocked.return_value = False
-    ok, err = tool.validate(content=["<p>x</p>"], target="search", old_content="y", position="sideways")
+    ok, err = tool.validate({"content": ["<p>x</p>"], "target": "search", "old_content": "y", "position": "sideways"})
     assert not ok and err is not None and "position" in err
     res = tool.execute(ctx, content=["<p>x</p>"], target="search", old_content="y",
                        position="after", all_matches=True)
@@ -262,9 +262,9 @@ def test_apply_document_content_validate_accepts_string_or_array():
         ["<p>A</p>", "<p>B</p>"],
     ]
     for content in samples:
-        ok, err = tool.validate(content=content, target="end")
+        ok, err = tool.validate({"content": content, "target": "end"})
         assert ok is True and err is None, (content, err)
-    ok, err = tool.validate(content={"html": "<p>x</p>"}, target="end")
+    ok, err = tool.validate({"content": {"html": "<p>x</p>"}, "target": "end"})
     assert ok is False
     assert err is not None and "Invalid type for content" in err
 
@@ -1494,7 +1494,7 @@ def test_folded_pass_when_typed_form_absent():
 @pytest.mark.timeout(5)
 def test_dry_run_search_reraises_disposal():
     ctx = _edit_ctx()
-    with patch("plugin.writer.apply_document_content._find_ranges", side_effect=DisposedException("gone")), \
+    with patch("plugin.writer.search_find.find_replaceable_ranges", side_effect=DisposedException("gone")), \
          patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
          patch("plugin.writer.html_import.content_has_markup", return_value=False):
         with pytest.raises(DocumentDisposedError):
@@ -1507,7 +1507,7 @@ def test_dry_run_search_reraises_disposal():
 def test_dry_run_match_location_reraises_disposal():
     ctx = _edit_ctx()
     found = MagicMock()
-    with patch("plugin.writer.apply_document_content._find_ranges", return_value=([found], MatchMode(True, False))), \
+    with patch("plugin.writer.search_find.find_replaceable_ranges", return_value=([found], MatchMode(True, False))), \
          patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
          patch("plugin.writer.html_import.content_has_markup", return_value=False), \
          patch("plugin.writer.match_location.LocationLabeler.describe", side_effect=DisposedException("gone")):
@@ -1521,7 +1521,7 @@ def test_dry_run_match_location_reraises_disposal():
 def test_dry_run_match_text_reraises_disposal():
     ctx = _edit_ctx()
     found = MagicMock()
-    with patch("plugin.writer.apply_document_content._find_ranges", return_value=([found], MatchMode(True, False))), \
+    with patch("plugin.writer.search_find.find_replaceable_ranges", return_value=([found], MatchMode(True, False))), \
          patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
          patch("plugin.writer.html_import.content_has_markup", return_value=False), \
          patch("plugin.writer.match_location.LocationLabeler.describe", return_value="body"), \
