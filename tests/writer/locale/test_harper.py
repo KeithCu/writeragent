@@ -2135,3 +2135,62 @@ def test_ensure_body_ready_ends_status_bar_indicator() -> None:
         assert not sink.is_active()
     finally:
         grammar_obs.set_grammar_status(None)
+
+
+class _FakeHarperLS:
+    """Scripted harper-ls: lints on didOpen/didChange, and on a configuration change republishes
+    every open document without a version, using the text it already had."""
+
+    def __init__(self, client: HarperLSClient) -> None:
+        self.client = client
+        self.docs: dict[str, tuple[str, int]] = {}
+        self.sent: list[dict[str, Any]] = []
+
+    def _publish(self, uri: str, version: int | None, text: str) -> None:
+        start = text.find("speling")
+        diags = [] if start < 0 else [{"range": {"start": {"line": 0, "character": start}, "end": {"line": 0, "character": start + 7}}, "message": "spelling"}]
+        params: dict[str, Any] = {"uri": uri, "diagnostics": diags}
+        if version is not None:
+            params["version"] = version
+        self.client.stdout_queue.put({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": params})
+
+    def write(self, msg: dict[str, Any]) -> None:
+        self.sent.append(msg)
+        method = msg.get("method")
+        params = msg.get("params", {})
+        if method == "textDocument/didOpen":
+            td = params["textDocument"]
+            self.docs[td["uri"]] = (td["text"], td["version"])
+            self._publish(td["uri"], td["version"], td["text"])
+        elif method == "textDocument/didChange":
+            td = params["textDocument"]
+            self.docs[td["uri"]] = (params["contentChanges"][0]["text"], td["version"])
+            self._publish(td["uri"], td["version"], params["contentChanges"][0]["text"])
+        elif method == "textDocument/didClose":
+            self.docs.pop(params["textDocument"]["uri"], None)
+        elif method == "workspace/didChangeConfiguration":
+            for uri, (text, _version) in self.docs.items():
+                self._publish(uri, None, text)
+        elif "id" in msg:
+            self.client.stdout_queue.put({"jsonrpc": "2.0", "id": msg["id"], "result": []})
+
+
+def test_lint_dialect_switches_do_not_reuse_previous_diagnostics() -> None:
+    """Repeated dialect switches must return each text's own diagnostics, not the previous text's."""
+    client = _bare_harper_client()
+    client._doc_opened = False
+    server = _FakeHarperLS(client)
+    seq = [
+        ("en-US", "This is an test sentence with a speling mistake in it.", 1),
+        ("en-GB", "The colour of the sky is blue and nothing is wrong here.", 0),
+        ("en-GB", "This is an test sentence with a speling mistake in it.", 1),
+        ("en-US", "The color of the sky is blue and nothing is wrong here.", 0),
+        ("en-GB", "The colour of the sky is blue and nothing is wrong here.", 0),
+        ("en-US", "The colour of the sky is blue with a speling mistake.", 1),
+    ]
+    with patch.object(client, "_write", server.write):
+        counts = [len(client.lint(text, loc)) for loc, text, _expected in seq]
+    assert counts == [expected for _loc, _text, expected in seq]
+    opens = [m["params"]["textDocument"]["uri"] for m in server.sent if m.get("method") == "textDocument/didOpen"]
+    assert len(opens) == 5  # first lint plus one fresh document per dialect change
+    assert len(set(opens)) == len(opens)
