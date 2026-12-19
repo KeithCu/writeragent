@@ -987,7 +987,7 @@ class _CommentProxy:
     """Proxy for comment tools."""
 
     def add(self, content: str, *, search: str | None = None, case_sensitive: bool | None = None, occurrence: int = 0, author: str = 'WriterAgent', parent_name: str | None = None) -> _Item:
-        """Add a comment/annotation. For a new root comment, pass search (and optional occurrence) so the comment SPANS the matched passage. To reply without resolving, pass parent_name (the 'name' from a prior comment_add success, or from comment_list); search is not required. Replies nest under that immediate parent (including other replies) and do not mark it resolved — use comment_resolve for reply-and-resolve. Use author to sign the comment.
+        """Add a comment/annotation. For a new root comment, pass search (and optional occurrence) so the comment SPANS the matched passage. To reply without resolving, pass parent_name (the 'name' from a prior comment_add success, or from comment_list); search is not required. Replies nest under that immediate parent (including other replies) and do not mark it resolved — delegate domain='comments' for reply-and-resolve. Use author to sign the comment.
 
         Args:
             content (required): The comment text.
@@ -1276,7 +1276,7 @@ class _FootnoteProxy:
         return _result(call_host_tool("footnote_delete", note=note, index=index))
 
     def edit(self, note: str, index: int, *, text: str | None = None, label: str | None = None) -> _Item:
-        """Edits a footnote or endnote. You must provide the index (from footnote_list) and the new text content. Only the words that differ are replaced, so the rest of the note keeps its fonts, sizes and italics. Refuses notes with text fields, links or several paragraphs, and, with Track Changes off, a rewrite of most of a note whose parts are formatted differently (use apply_content with target='search' and old_content instead). You can optionally provide a new custom label, or set it to an empty string to revert to auto-numbering.
+        """Edits a footnote or endnote. You must provide the index (from footnote_list) and the new text content. Only the words that differ are replaced, so the rest of the note keeps its fonts, sizes and italics. Refuses notes with text fields, links or several paragraphs, and, with Track Changes off, a rewrite of most of a note whose parts are formatted differently; say so in your answer so the main agent can edit the note text directly. You can optionally provide a new custom label, or set it to an empty string to revert to auto-numbering.
 
         Args:
             note (required): Whether to edit a footnote or an endnote. One of: footnote, endnote.
@@ -1492,7 +1492,7 @@ class _ImageProxy:
         return _result(call_host_tool("image_crop_and_highlight", name=name, crop_box=crop_box, highlights=highlights, units=units, width_mm=width_mm, sheet_index=sheet_index))
 
     def delete(self, name: str, *, sheet_index: int | None = None) -> _Item:
-        """Delete an image from the document. Removes the graphic object; any frame created by image_insert_frame is a separate object. When several objects share the name, the error lists their draw-page indexes; rename one with shape_upsert(action='edit', index=N, name=...) or delete one with shape_delete(index=N).
+        """Delete an image from the document. Removes the graphic object; any frame added around it by the image-frame setting is a separate object. When several objects share the name, the error lists their draw-page indexes; report those indexes in your answer so the duplicate can be renamed or deleted.
 
         Args:
             name (required): Name of the image to delete (from image_list).
@@ -2152,7 +2152,7 @@ class _PivotTableProxy:
     """Proxy for pivot_table tools."""
 
     def create(self, name: str, source_range: str, destination_cell: str, data_fields: list[str], *, source_sheet: str | None = None, destination_sheet: str | None = None, row_fields: list[str] | None = None, column_fields: list[str] | None = None, page_fields: list[str] | None = None, data_functions: dict[str, Any] | None = None, page_filters: dict[str, Any] | None = None) -> _Item:
-        """Create a pivot table (DataPilot) from a source data range. Field names must match the header row column titles in the source range. Place the result on an existing sheet at destination_cell (e.g. new sheet via sheet_create first).
+        """Create a pivot table (DataPilot) from a source data range. Field names must match the header row column titles in the source range. Place the result on an existing sheet at destination_cell, or say so in your answer if a new sheet is needed first.
 
         Args:
             name (required): Unique name for this pivot table in the document.
@@ -2477,7 +2477,7 @@ class _ShapeProxy:
         return _result(call_host_tool("shape_get_tree", page=page))
 
     def group(self, *, indices: list[int | str] | None = None, match: str | None = None, name: str | None = None, page: int | None = None) -> _Item:
-        """Group related shapes into one composite object so the user can select and move them together. After you place pieces that belong to the same thing (a flag, logo, diagram, icon), ALWAYS call this before finishing — leaving loose parts is wrong. Pass every related shape index. The result is one group shape you can move with shape_upsert (action edit). All-digit strings are page indices, not Names (only shape_delete accepts name= for digit-only Names).
+        """Group related shapes into one composite object so the user can select and move them together. Group shapes that form one object (a flag, logo, diagram, icon), and leave unrelated shapes separate. Pass every related shape index. The result is one group shape you can move with shape_upsert (action edit). All-digit strings are page indices, not Names (only shape_delete accepts name= for digit-only Names).
 
         Args:
             indices (optional): List of shape indices or Names to group.
@@ -2558,7 +2558,7 @@ class _SheetProxy:
     """Proxy for sheet tools."""
 
     def apply_filter(self, range_name: list[str], criteria: list[dict[str, Any]], *, has_header: bool = True) -> _Item:
-        """Hide rows that do not match a standard Calc filter (not conditional formatting). delegate_to_subagent(domain='sheets'). One column per criterion; chain with connection (AND default) after the first.
+        """Hide rows that do not match a standard Calc filter (not conditional formatting). One column per criterion; chain with connection (AND default) after the first.
 
         Args:
             range_name (required): Range to filter (A1:D20 or a named range). A sheet prefix (Sheet2.A1, 'Data Sheet'.B2) targets that sheet without switching the active sheet.
@@ -2568,7 +2568,7 @@ class _SheetProxy:
         return _result(call_host_tool("sheet_apply_filter", range=range_name, has_header=has_header, criteria=criteria))
 
     def clear_filter(self, range_name: list[str], *, has_header: bool = True) -> _Item:
-        """Remove the active standard sheet filter on a range so all rows show again. Use the same range (and has_header) as sheet_apply_filter. delegate_to_subagent(domain='sheets').
+        """Remove the active standard sheet filter on a range so all rows show again. Use the same range (and has_header) as sheet_apply_filter.
 
         Args:
             range_name (required): Range to filter (A1:D20 or a named range). A sheet prefix (Sheet2.A1, 'Data Sheet'.B2) targets that sheet without switching the active sheet.
@@ -2596,7 +2596,7 @@ class _SheetProxy:
         return _result(call_host_tool("sheet_create", sheet=sheet, position=position))
 
     def get_filter(self, range_name: list[str]) -> _Item:
-        """Return active filter criteria and has_header for a range, or empty if none. delegate_to_subagent(domain='sheets').
+        """Return active filter criteria and has_header for a range, or empty if none.
 
         Args:
             range_name (required): Range to filter (A1:D20 or a named range). A sheet prefix (Sheet2.A1, 'Data Sheet'.B2) targets that sheet without switching the active sheet.
@@ -2977,7 +2977,7 @@ class _TableProxy:
     """Proxy for table tools."""
 
     def delete(self, *, name: str | None = None, page: int | None = None, index: int | None = None) -> _Item:
-        """Delete a table by name. Writer: removes a top-level or nested TextTable from its containing XText. Nested children of the deleted table are removed with it — this is the intentional remove (table_set_cell only rewrites the host paragraphs and keeps nested tables). Refuses a table that has, or is nested in, a protected cell, and, while changes are recorded, a table that is itself a pending tracked insertion, holds a pending tracked row insertion, or holds a nested table that is or holds one (TABLE_DELETE_NOT_TRACKABLE). Draw/Impress: removes the TableShape from the page.
+        """Delete a table by name. Writer: removes a top-level or nested TextTable from its containing XText. Nested children of the deleted table are removed with it — this is the intentional remove (table_set_cell only rewrites the host paragraphs and keeps nested tables). Draw/Impress: removes the TableShape from the page.
 
         Args:
             name (optional): Table name from table_list.
@@ -3019,7 +3019,7 @@ class _TableProxy:
         return _result(call_host_tool("table_list"))
 
     def manage_structure(self, action: str, axis: str, index: int, *, name: str | None = None, page: int | None = None, shape_index: int | None = None) -> _Item:
-        """Insert or delete one table row or column. index is 0-based (for insert, equal to the current count appends at the end). Cannot delete the last remaining row or column. A Writer column index counts the cells of the first row. An insert shifts later indexes at once, also while changes are recorded; a tracked delete shifts nothing until the user accepts it. Writer: refuses delete if the row/column hosts a nested table (that would destroy it); refuses to delete a row or column that holds a protected cell, or to insert at a protected cell, and refuses both in a protected section; refuses to delete a row in which a non-empty cell spanning several rows starts (as a tracked change, also an empty one that is first or last in the row); refuses to delete a column that a wider (merged) cell covers together with other columns; while changes are recorded, refuses to delete from a table, or delete a row, that is itself a pending tracked insertion, or to delete a column from a table that holds a pending tracked row insertion (TABLE_DELETE_NOT_TRACKABLE); when Track Changes or review mode is on, insert and delete are recorded as tracked changes.
+        """Insert or delete one table row or column. index is 0-based (for insert, equal to the current count appends at the end). Cannot delete the last remaining row or column. A Writer column index counts the cells of the first row. An insert shifts later indexes at once, also while changes are recorded; a tracked delete shifts nothing until the user accepts it. Writer: when Track Changes or review mode is on, insert and delete are recorded as tracked changes.
 
         Args:
             action (required): insert or delete one band member. One of: insert, delete.
@@ -3041,7 +3041,7 @@ class _TableProxy:
         return _result(call_host_tool("table_merge_cells", name=name, cell_range=cell_range))
 
     def set_cell(self, cell: str, text: str, *, name: str | None = None, page: int | None = None, index: int | None = None) -> _Item:
-        """Set the plain-text content of ONE table cell, addressed A1-style (e.g. 'B2'). Writer: the new text keeps the character formatting of the text it replaces, writing the cell's current text changes nothing, and the write is recorded as a tracked change while Track Changes or review mode is on. A cell holding a formula or a number value becomes plain text (the formula is removed); while changes are recorded such a cell is refused (CELL_VALUE_NOT_TRACKABLE), because rejecting would not bring the formula back. A cell that hosts a nested table keeps that table and rewrites only the host paragraphs; edit the nested table by its own name. Refuses a protected cell or a cell in a protected section (CELLS_PROTECTED, PROTECTED_SECTION), a cell in a row pending deletion (MATCH_CROSSES_DELETION), an edit whose changed words overlap another author's pending formatting change (MATCH_CROSSES_FORMAT_CHANGE), while changes are recorded, a rewrite that keeps a footnote or endnote number but cannot be recorded word by word around it (OBJECT_IN_REPLACE_RANGE) or a cell holding another author's pending insertion of its table or row (CELL_IN_PENDING_INSERTION), and, while Track Changes is off, a cell holding a pending tracked deletion (MATCH_CROSSES_DELETION), another author's pending insertion (MATCH_IN_PENDING_INSERTION), or a cell in a row another author inserted as a pending change (MATCH_IN_PENDING_INSERTION); for a cell that hosts nested tables only its host paragraphs are checked.
+        """Set the plain-text content of ONE table cell, addressed A1-style (e.g. 'B2'). Writer: the new text keeps the character formatting of the text it replaces, writing the cell's current text changes nothing, and the write is recorded as a tracked change while Track Changes or review mode is on. A cell holding a formula or a number value becomes plain text (the formula is removed). A cell that hosts a nested table keeps that table and rewrites only the host paragraphs; edit the nested table by its own name.
 
         Args:
             cell (required): A1-style cell address, e.g. 'B2'.
@@ -3145,10 +3145,10 @@ class _WriterProxy:
     """Proxy for writer tools."""
 
     def apply_content(self, content: list[str] | str, *, target: str | None = None, old_content: str | None = None, start_anchor: str | None = None, end_anchor: str | None = None, all_matches: bool = False, occurrence: int | None = None, position: str = 'replace', dry_run: bool | None = None, regex: bool = False, case_sensitive: bool | None = None, hyperlink_url: str | None = None) -> _Item:
-        """Insert or replace content. To replace the ENTIRE document use target='full_document' with content only — do NOT pass the whole document as old_content. Use target='beginning', 'end', or 'selection' to insert. Use target='search' with old_content or both start_anchor and end_anchor for find-and-replace of a specific substring or range. selection, end, beginning and anchors refuse protected cells and protected, index or linked sections like search does (PROTECTED_SECTION, LINKED_SECTION, CELLS_PROTECTED); full_document also refuses any body table with a protected cell and any document with a table of contents or other index (DOCUMENT_INDEX). Editing a number or formula cell converts it to plain text with Track Changes off and refuses while changes are recorded (CELL_VALUE_NOT_TRACKABLE). An empty replacement that removes the last text in a table deletes that table.
+        """Insert or replace content. To replace the ENTIRE document use target='full_document' with content only — do NOT pass the whole document as old_content. Use target='beginning', 'end', or 'selection' to insert. Use target='search' with old_content or both start_anchor and end_anchor for find-and-replace of a specific substring or range. target='full_document' is refused when the document has a table of contents or other index. An empty replacement that removes the last text in a table deletes that table.
 
         Args:
-            content (required): HTML or plain-text fragments: prefer a list with one HTML block (<p>, <h1>, ...) per item; one string is also accepted and is read the same way (a list is joined with single newlines: in plain text a newline is a line break and a blank line starts a new paragraph, except that with start_anchor/end_anchor every line becomes its own paragraph and an old_content search replace keeps every newline as a line break; use one <p> per item for paragraphs). Shape and math per the APPLY_DOCUMENT_CONTENT AND HTML rules — the editing-html guidance covers them if they are not already in your context. No Markdown. An empty search replacement deletes the match.
+            content (required): HTML or plain-text fragments: prefer a list with one HTML block (<p>, <h1>, ...) per item; one string is also accepted and is read the same way (a list is joined with single newlines: in plain text a newline is a line break and a blank line starts a new paragraph, except that with start_anchor/end_anchor every line becomes its own paragraph and an old_content search replace keeps every newline as a line break; use one <p> per item for paragraphs). No Markdown. An empty search replacement deletes the match.
             target (optional): Where to apply the content. One of: beginning, end, selection, full_document, search.
             old_content (optional): Substring to find when target='search'; may span paragraphs (newlines). Not for whole-document replace — use target='full_document' instead.
             start_anchor (optional): Literal substring marking the start of a range to replace (target='search'); requires end_anchor. The replaced range includes both anchors and the text between them, so the middle is not copied into the call; it ends at the first end_anchor match in the same text that begins at or after start_anchor's start and ends at or after start_anchor's end (when both match the exact same span, it advances to the next occurrence after start_anchor's end; an end_anchor ending strictly inside start_anchor is refused with ANCHOR_OVERLAP). Multi-line plain text becomes new paragraphs; single-line plain text replaces the span inline and keeps the host paragraph and its style; a renamed heading's links follow it.
