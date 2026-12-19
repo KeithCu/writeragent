@@ -398,9 +398,10 @@ def test_run_inner_domain_tool_agent_calc_union(mock_executor_cls, mock_build):
     assert "for item in wa.sheet" in calc_instructions
     assert "wa.document.undo" in calc_instructions
     assert "wa.shape.upsert" not in calc_instructions
-    from plugin.framework.prompts import WRITER_REVIEW_MODES_RULES
+    from plugin.framework.prompts import WRITER_REVIEW_MODES_RULES, WRITER_REVIEW_MODES_SHORT
 
     assert WRITER_REVIEW_MODES_RULES not in calc_instructions
+    assert WRITER_REVIEW_MODES_SHORT not in calc_instructions
 
 
 @patch("plugin.chatbot.smol_agent.build_toolcalling_agent")
@@ -597,6 +598,43 @@ def test_python_outer_delegation_gets_delegate_tool_domains_and_hint(
     assert domains_input["minItems"] == 1
     assert domains_input["items"]["type"] == "string"
     assert "task" in by_name["python_delegate_domains"].inputs
+    from plugin.framework.prompts import WRITER_REVIEW_MODES_RULES
+
     instructions = mock_agent_class.call_args.kwargs.get("instructions") or ""
+    assert WRITER_REVIEW_MODES_RULES in instructions
     mock_canvas.assert_not_called()
+
+
+@patch("plugin.chatbot.smol_agent.build_toolcalling_agent")
+@patch("plugin.chatbot.smol_agent.SmolAgentExecutor")
+def test_run_inner_domain_tool_agent_read_only_writer_uses_short_review_rules(mock_executor_cls, mock_build):
+    from plugin.framework.prompts import WRITER_REVIEW_MODES_RULES, WRITER_REVIEW_MODES_SHORT
+    from plugin.writer.specialized_base import ToolWriterStructuralBase
+
+    class _StructuralProbe(ToolWriterStructuralBase):
+        name = "nav_probe"
+        description = "Read-only structural probe."
+        parameters = {"type": "object", "properties": {}}
+        is_mutation = False
+
+        def execute(self, ctx, **kwargs):
+            return {"status": "ok"}
+
+    mock_build.return_value = MagicMock()
+    mock_executor_cls.return_value.execute_safe.return_value = {
+        "status": "ok",
+        "finished": True,
+        "answer": "inspected",
+        "message": "Specialized task complete. Normal toolset restored.",
+    }
+    registry = ToolRegistry(services={})
+    registry.register(_StructuralProbe())
+    registry.register(SpecializedWorkflowFinished())
+    parent = _ctx(registry, "writer", "com.sun.star.text.TextDocument")
+
+    result = run_inner_domain_tool_agent(parent, ["structural"], "Inspect headings")
+    assert result["status"] == "ok"
+    instructions = mock_build.call_args.kwargs["instructions"]
+    assert WRITER_REVIEW_MODES_SHORT in instructions
+    assert WRITER_REVIEW_MODES_RULES not in instructions
     assert "Document canvas" not in instructions
