@@ -127,6 +127,7 @@ request shapes, why multipart exists, and the plan to retire peel.
   - `result` is a scalar, a list, or a list of rows.
   - A DataFrame or named Series arrives as rows with the header row first, the same grid desktop `=PY()` spills.
   - Dates, datetimes, Timestamps and `datetime64` arrive as ISO 8601 text (a time zone is dropped and the wall time kept). Times are `HH:MM:SS`, durations a fraction of a day, and `NaT` is null. The text stays text in Calc; real Calc dates need a Core type hint and are not done.
+  - Sets and frozensets arrive as JSON arrays (sorted when elements are mutually orderable, otherwise iteration order). `bytes`, `bytearray`, and `complex` arrive as Python `str()` text, matching desktop `=PY()`.
   - A dict result stays a JSON object, which the kit shows as `#VALUE!`.
 
 - **Evaluation Error Response (`200 OK`)**:
@@ -248,7 +249,7 @@ Neither is `400` `MISSING_IMAGE_SOURCE` (not sent to the worker). Both is `400` 
     ```
   - `image` part (`application/octet-stream`): `{raw binary image bytes}`
 
-- **Example: server file path** — denied unless the resolved path is under `ocr.allow_paths` (default deny). The worker opens the file and checks the opened path against the same prefix list. On Linux that is `/proc/self/fd` for the descriptor, so a symlink swapped in after the name check cannot leave the allowlist. macOS and Windows have no `/proc`; realpath of that string used to deny every file, so those platforms realpath the path that was opened (a swap that landed before `open` returns is still rejected). An authenticated client cannot read an arbitrary file. Files larger than 32 MiB return HTTP 413 with `FILE_TOO_LARGE`. A missing file, a directory, or a read error on a path that was sent returns HTTP 400 (`FILE_NOT_FOUND`, `NOT_A_FILE`, `FILE_READ_ERROR`). `INVALID_FILE_PATH` is the worker's rejection of a non-string or empty path if one reaches `read_allowlisted_file`:
+- **Example: server file path** — denied unless the resolved path is under `ocr.allow_paths` (default deny). The worker opens the file and checks the opened path against the same prefix list. On Linux that is `/proc/self/fd` for the descriptor, so a symlink swapped in after the name check cannot leave the allowlist. macOS and Windows have no `/proc`, so those platforms realpath the path that was opened (a swap that landed before `open` returns is still rejected). An authenticated client cannot read an arbitrary file. Files larger than `max_body_bytes` return HTTP 413 with `FILE_TOO_LARGE`. A missing file, a directory, or a read error on a path that was sent returns HTTP 400 (`FILE_NOT_FOUND`, `NOT_A_FILE`, `FILE_READ_ERROR`). `INVALID_FILE_PATH` is the worker's rejection of a non-string or empty path if one reaches `read_allowlisted_file`:
   - `meta` part (`application/json`):
     ```json
     {
@@ -364,7 +365,7 @@ Each error `code` and its status live in [`error_codes.py`](error_codes.py); `te
 | **`404 Not Found`** | Unknown path | Plaintext `Not Found` |
 | **`405 Method Not Allowed`** | Known path with wrong HTTP verb; HEAD on any path gets a bodiless 405 with `Allow: GET, POST` and `Connection: close` | Plaintext `Method Not Allowed` + `Allow` header |
 | **`408 Request Timeout`** | Body read timeout (JSON body) (`READ_TIMEOUT`) | `{"status": "error", "code": "READ_TIMEOUT", "error": "Request read timeout"}` |
-| **`413 Payload Too Large`**| Request body exceeds `max_body_bytes` (`PAYLOAD_TOO_LARGE`), the execute frame exceeds the IPC limit (`PAYLOAD_TOO_LARGE`), the result frame does (`RESULT_TOO_LARGE`), a vision image is larger than 32 MiB (`FILE_TOO_LARGE`), or a session cell mirror exceeds `max_mirror_cells` or `max_mirror_bytes` (`MIRROR_TOO_LARGE`) | `{"status": "error", "code"?: "PAYLOAD_TOO_LARGE"\|"RESULT_TOO_LARGE"\|"FILE_TOO_LARGE"\|"MIRROR_TOO_LARGE", "error": "..."}` |
+| **`413 Payload Too Large`**| Request body exceeds `max_body_bytes` (`PAYLOAD_TOO_LARGE`), the execute frame exceeds the IPC limit (`PAYLOAD_TOO_LARGE`), the result frame does (`RESULT_TOO_LARGE`), a vision `file_path` image exceeds `max_body_bytes` (`FILE_TOO_LARGE`), or a session cell mirror exceeds `max_mirror_cells` or `max_mirror_bytes` (`MIRROR_TOO_LARGE`) | `{"status": "error", "code"?: "PAYLOAD_TOO_LARGE"\|"RESULT_TOO_LARGE"\|"FILE_TOO_LARGE"\|"MIRROR_TOO_LARGE", "error": "..."}` |
 | **`414 URI Too Long`** | Request line exceeds 65536 bytes | Stdlib HTML error page (not JSON) |
 | **`501 Not Implemented`** | `/v1/vision` when this server's `ocr_workers` is 0 (`VISION_SERVICE_DISABLED`), or the OCR backend module is not in this image (`VISION_BACKEND_MISSING`; retry cannot help). A vision pool already built in-process with workers does not make this HTTP 200. | `{"id"?: "...", "status": "error", "code": "VISION_SERVICE_DISABLED"\|"VISION_BACKEND_MISSING", "error": "..."}` |
 | **`503 Service Unavailable`** | `/v1/execute`, `/v1/session/reset`, `/v1/vision`, `/v1/cells/sync`, or `/v1/cells/results` when the request never ran and a proxy may retry (`WORKER_POOL_BUSY`, `VISION_POOL_BUSY`, `SERVICE_SHUTDOWN`, `WORKER_SPAWN_FAILED`, `WORKER_PIPE_BROKEN`, `QUEUE_TIMEOUT`, `VISION_UNAVAILABLE`). A full permit set queues until the request deadline. Execute and vision use the clamped `timeout_ms` (the pool default when it is omitted: `default_timeout_sec` or `ocr_timeout_sec`, at most `max_timeout_sec`). Session reset has no `timeout_ms`; its budget is `max_timeout_sec`, the longest cell it can be queued behind, spent on the permit, the session gate and the worker lease; the worker-side reset action itself has a fixed 5 s budget. 503 is that timeout. A few milliseconds of queueing is the steady state at 200–400 rps and stays HTTP 200. Sticky execute, session reset, vision, and `/v1/cells/sync` share the main permit pool, while `/v1/cells/results` uses its own poll permit pool. A vision request that never leased a worker is `VISION_POOL_BUSY` at 503, same as the route's accept-deadline pre-check. coolwsd treats 503 (any non-200) as transient: the cell shows `#VALUE!` and the AddIn retries after its window. | `{"id"?: "...", "status": "error", "code": "...", "error": "..."}` |
@@ -438,7 +439,7 @@ Example JSON: [`python-compute.example.json`](python-compute.example.json). The 
 | `PYTHON_COMPUTE_API_KEY_FILE` | Path to secret file (strip one trailing newline) | `""` |
 | `PYTHON_COMPUTE_CONFIG` | Path to JSON config | `""` |
 | `PYTHON_COMPUTE_LOG_LEVEL` | Log verbosity (`DEBUG`, `INFO`, `WARN`, `ERROR`) | `INFO` |
-| `PYTHON_COMPUTE_MAX_BODY_BYTES` | Request body cap | `33554432` (32 MiB) |
+| `PYTHON_COMPUTE_MAX_BODY_BYTES` | Request body and vision `file_path` cap | `33554432` (32 MiB) |
 | `PYTHON_COMPUTE_DEFAULT_TIMEOUT_SEC` | Default execution timeout in seconds | `30` |
 | `PYTHON_COMPUTE_MAX_TIMEOUT_SEC` | Upper bound clamp for `timeout_ms` | `600` |
 | `PYTHON_COMPUTE_WORKERS` | Number of formula worker subprocesses. | `2` |

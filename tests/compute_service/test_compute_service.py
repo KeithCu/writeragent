@@ -267,6 +267,26 @@ class TestJsonEgressUnit:
         assert raw["result"] is None
         assert raw["images"] == [{"format": "png", "data_b64": base64.b64encode(b"abc").decode("ascii")}]
 
+    def test_set_frozenset_bytes_bytearray_complex_egress(self) -> None:
+        # Unorderable after NaN -> None conversion keeps all elements without failing strict JSON.
+        nan_set = to_dumb_json_value({float("nan"), 1.0})
+        assert isinstance(nan_set, list) and len(nan_set) == 2 and set(nan_set) == {None, 1.0}
+
+        # Image payload bytes stay base64-encoded while standalone bytes/bytearray/complex/sets convert.
+        img = {"__wa_payload__": "image", "format": "png", "data": b"\x89PNG"}
+        out = normalize_execute_response(
+            {
+                "status": "ok",
+                "result": {"plot": img, "raw": b"abc", "buf": bytearray(b"xy"), "z": 1 + 2j, "tags": {2, 1}, "frozen": frozenset({"b", "a"})},
+                "stdout": "",
+            }
+        )
+        assert out["status"] == "ok"
+        assert out["result"] == {"plot": None, "raw": "b'abc'", "buf": "bytearray(b'xy')", "z": "(1+2j)", "tags": [1, 2], "frozen": ["a", "b"]}
+        assert len(out["images"]) == 1
+        assert base64.b64decode(out["images"][0]["data_b64"]) == b"\x89PNG"
+        json.dumps(out, allow_nan=False)
+
 
 class TestTimeoutHelpers:
     def test_timeout_ms_rounds_up(self) -> None:
