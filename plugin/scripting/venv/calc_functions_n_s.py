@@ -43,6 +43,7 @@ from .calc_functions_util import (
     first_error,
     is_calc_error,
     is_number,
+    is_range_blank,
     logical_bits,
     map_scalar_args,
     npf_annuity,
@@ -908,7 +909,8 @@ def sech(x: Any) -> float:
         return 0.0
 
 
-def seriessum(x: Any, n: Any, m: Any, coefficients: Any) -> float:
+@propagate_errors
+def seriessum(x: Any, n: Any, m: Any, coefficients: Any) -> float | str:
     # A complex or non-finite term is #NUM!. Python's (-x)**float is complex.
     try:
         x_val = float(x)
@@ -1254,7 +1256,7 @@ def subtotal(fn_num: Any, r: Any) -> float | str:
     if fn == 2:
         return float(len(arr))
     if fn == 3:
-        return float(sum(1 for x in flat if x is not None and x != ""))
+        return float(sum(1 for x in flat if not is_range_blank(x) and x != ""))
     if fn == 4:
         return float(np.max(arr)) if len(arr) else 0.0
     if fn == 5:
@@ -1291,7 +1293,7 @@ def sumifs(sr: Any, *args: Any) -> float | str:
     if pairs is None:
         return float("nan")
     if isinstance(sr, str):
-        return 0.0
+        return sr.strip() if is_calc_error(sr) else 0.0
     res = criteria_reduce(sr, pairs, sum)
     return float("nan") if res is None else res
 

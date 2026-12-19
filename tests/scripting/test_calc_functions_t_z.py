@@ -29,7 +29,7 @@ import pytest
 
 import plugin.scripting.calc_functions as calc
 from plugin.scripting.calc_range import CalcRange
-from plugin.scripting.venv.calc_functions_util import DIV0_NAN, NA_NAN, nan_error_code
+from plugin.scripting.venv.calc_functions_util import DIV0_NAN, NA_NAN, VALUE_NAN, nan_error_code
 
 _INF = float("inf")
 
@@ -750,7 +750,7 @@ def test_vlookup_xmatch_xlookup_text_and_trend_errors():
     assert nan_error_code(calc.textafter("a-b", "-", None)) == 0x7FFF
     assert nan_error_code(calc.textafter("a-b", "-", "x")) == 519
     assert nan_error_code(calc.textbefore("a-b", "-", "x")) == 519
-    assert calc.textafter("a-b", "-", 1, 0, 0, "#DIV/0!") == "#DIV/0!"
+    assert calc.textafter("a-b", "-", 1, 0, 0, "#DIV/0!") == "b"
     assert calc.textsplit("a-b", "-", None, False, 0, "#DIV/0!") == [["a", "b"]]
 
     trend_res = calc.trend([2, 4, 6], [1, 2, 3], [4, "#DIV/0!", 5])
@@ -983,3 +983,74 @@ def test_todate_toserial():
     # Mixed whole + fractional column yields date and datetime
     mixed = [calc.todate(x) for x in [45306.0, 45305.5]]
     assert mixed == [d_val, dt.datetime(2024, 1, 14, 12, 0, 0)]
+
+
+def test_textafter_textbefore_if_not_found_errors():
+    for fn, found in ((calc.textafter, "b"), (calc.textbefore, "a")):
+        assert fn("a-b", "-", if_not_found="#N/A") == found
+        assert fn("a-b", "-", if_not_found=NA_NAN) == found
+        assert fn("a-b", "-", if_not_found=VALUE_NAN) == found
+        assert fn("a-b", "-", if_not_found=CalcRange([["#N/A"]])) == found
+        assert fn("a-b", "-", if_not_found="NF") == found
+
+        assert fn("a-b", ":", if_not_found="#N/A") == "#N/A"
+        miss_na = fn("a-b", ":", if_not_found=NA_NAN)
+        assert isinstance(miss_na, float) and math.isnan(miss_na) and nan_error_code(miss_na) == 0x7FFF
+        miss_val = fn("a-b", ":", if_not_found=VALUE_NAN)
+        assert isinstance(miss_val, float) and math.isnan(miss_val) and nan_error_code(miss_val) == 519
+        assert fn("a-b", ":", if_not_found=CalcRange([["#N/A"]])) == "#N/A"
+        assert fn("a-b", ":", if_not_found="NF") == "NF"
+
+        err_text = fn(VALUE_NAN, "-", if_not_found="NF")
+        assert isinstance(err_text, float) and math.isnan(err_text) and nan_error_code(err_text) == 519
+        assert fn("a-b", "#DIV/0!", if_not_found="NF") == "#DIV/0!"
+        assert fn(NA_NAN, "#DIV/0!", if_not_found="NF") == "#DIV/0!"
+        empty_res = fn("", "-", if_not_found=VALUE_NAN)
+        assert isinstance(empty_res, float) and math.isnan(empty_res) and nan_error_code(empty_res) == 0x7FFF
+
+
+def test_text_propagates_errors():
+    val_err = calc.text(VALUE_NAN, "0")
+    assert isinstance(val_err, float) and math.isnan(val_err) and nan_error_code(val_err) == 519
+    assert calc.text(123, "#N/A") == "#N/A"
+    fmt_err = calc.text(123, NA_NAN)
+    assert isinstance(fmt_err, float) and math.isnan(fmt_err) and nan_error_code(fmt_err) == 0x7FFF
+    cell_err = calc.text(CalcRange([[VALUE_NAN]]), "0")
+    assert isinstance(cell_err, float) and math.isnan(cell_err) and nan_error_code(cell_err) == 519
+    assert calc.text("#DIV/0!", "0") == "#DIV/0!"
+    assert calc.text(None, "0.00") == "0.00"
+
+
+def test_textsplit_propagates_errors_but_keeps_pad_with():
+    text_err = calc.textsplit(VALUE_NAN, ",")
+    assert isinstance(text_err, float) and math.isnan(text_err) and nan_error_code(text_err) == 519
+    assert calc.textsplit("a,b", "#DIV/0!") == "#DIV/0!"
+    delim_err = calc.textsplit("a,b", VALUE_NAN)
+    assert isinstance(delim_err, float) and math.isnan(delim_err) and nan_error_code(delim_err) == 519
+    row_err = calc.textsplit("a,b", ",", row_delimiter=NA_NAN)
+    assert isinstance(row_err, float) and math.isnan(row_err) and nan_error_code(row_err) == 0x7FFF
+    assert calc.textsplit("a,b", ",", ignore_empty="#N/A") == "#N/A"
+    mode_err = calc.textsplit("a,b", ",", match_mode=VALUE_NAN)
+    assert isinstance(mode_err, float) and math.isnan(mode_err) and nan_error_code(mode_err) == 519
+    padded = calc.textsplit("a,b;c", ",", ";")
+    assert padded[0] == ["a", "b"] and padded[1][0] == "c"
+    assert isinstance(padded[1][1], float) and nan_error_code(padded[1][1]) == 0x7FFF
+
+
+def test_xnpv_propagates_errors():
+    rate_err = calc.xnpv(VALUE_NAN, [1], [1])
+    assert isinstance(rate_err, float) and math.isnan(rate_err) and nan_error_code(rate_err) == 519
+    assert calc.xnpv(0.1, [1, "#DIV/0!"], [1, 2]) == "#DIV/0!"
+    date_err = calc.xnpv(0.1, [1, -1], [1, NA_NAN])
+    assert isinstance(date_err, float) and math.isnan(date_err) and nan_error_code(date_err) == 0x7FFF
+    assert calc.xnpv("#N/A", [1], [1]) == "#N/A"
+
+
+def test_xirr_propagates_errors():
+    val_err = calc.xirr([-100, VALUE_NAN], [40000, 40365])
+    assert isinstance(val_err, float) and math.isnan(val_err) and nan_error_code(val_err) == 519
+    date_err = calc.xirr([-100, 120], [40000, NA_NAN])
+    assert isinstance(date_err, float) and math.isnan(date_err) and nan_error_code(date_err) == 0x7FFF
+    assert calc.xirr([-100, 120], [40000, 40365], "#DIV/0!") == "#DIV/0!"
+    guess_err = calc.xirr([-100, 120], [40000, 40365], VALUE_NAN)
+    assert isinstance(guess_err, float) and math.isnan(guess_err) and nan_error_code(guess_err) == 519

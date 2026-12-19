@@ -202,6 +202,7 @@ def _format_number_pattern(value: float, places: int, grouped: bool, *, scale: i
     return format_quantized(round_half_up(Decimal(str(value)) * scale, places), places, commas=grouped)
 
 
+@propagate_errors
 def text(val: Any, fmt: Any) -> str | float:
     val = cell_value(val)
     fmt_str = py_str(fmt).strip('"').strip("'")
@@ -256,6 +257,12 @@ fmt = text
 
 
 def _text_before_or_after(text: Any, delimiter: Any, instance_num: Any, match_mode: Any, match_end: Any, if_not_found: Any, *, after: bool) -> Any:
+    err = params_error(text, delimiter, instance_num, match_mode, match_end)
+    if err is not None:
+        return err
+    text, delimiter, instance_num, match_mode, match_end = (
+        cell_value(a) for a in (text, delimiter, instance_num, match_mode, match_end)
+    )
     try:
         # bool("0") is true, so a zero flag invented a virtual delimiter.
         # ScTextBeforeOrAfter uses GetBool(), which is GetDouble() != 0.
@@ -285,7 +292,7 @@ def _text_before_or_after(text: Any, delimiter: Any, instance_num: Any, match_mo
             # Both signs must not return the same string.
             if use_end and abs_inst == n_matches + 1:
                 return s if (inst < 0) == after else ""
-            return if_not_found
+            return cell_value(if_not_found)
         # A negative instance counts from the end of that same list.
         chosen = spans[inst - 1] if inst > 0 else spans[inst]
         # TEXTAFTER cuts at the chosen span's end and TEXTBEFORE at its start, for
@@ -301,12 +308,10 @@ def _text_before_or_after(text: Any, delimiter: Any, instance_num: Any, match_mo
         return float("nan")
 
 
-@propagate_errors
 def textafter(text: Any, delimiter: Any, instance_num: Any = 1, match_mode: Any = 0, match_end: Any = 0, if_not_found: Any = NA_NAN) -> Any:
     return _text_before_or_after(text, delimiter, instance_num, match_mode, match_end, if_not_found, after=True)
 
 
-@propagate_errors
 def textbefore(text: Any, delimiter: Any, instance_num: Any = 1, match_mode: Any = 0, match_end: Any = 0, if_not_found: Any = NA_NAN) -> Any:
     return _text_before_or_after(text, delimiter, instance_num, match_mode, match_end, if_not_found, after=False)
 
@@ -367,6 +372,9 @@ def _split_pieces(text: str, delimiter: Any, case_insensitive: bool, skip_empty:
 
 
 def textsplit(text: Any, col_delimiter: Any, row_delimiter: Any = None, ignore_empty: Any = False, match_mode: Any = 0, pad_with: Any = NA_NAN) -> Any:
+    err = params_error(text, col_delimiter, row_delimiter, ignore_empty, match_mode)
+    if err is not None:
+        return err
     # Case-insensitive split still returns the original text. lower() would
     # change the pieces, not just the match.
     try:
@@ -876,7 +884,8 @@ def workday_intl(start_date: Any, days: Any, weekend: Any = 1, holidays: Any | N
     return _workday_serial(start_date, days, wk_days, holidays)
 
 
-def xirr(values: Any, dates: Any, guess: Any = 0.1) -> float:
+@propagate_errors
+def xirr(values: Any, dates: Any, guess: Any = 0.1) -> float | str:
     try:
         vals = np.asarray(values, dtype=float).ravel()
         # getXirr takes sal_Int32 dates. A fractional serial was divided
@@ -1076,7 +1085,8 @@ def xmatch(lookup_val: Any, lookup_arr: Any, match_mode: int | float = 0, search
     return NA_NAN
 
 
-def xnpv(rate: Any, values: Any, dates: Any) -> float:
+@propagate_errors
+def xnpv(rate: Any, values: Any, dates: Any) -> float | str:
     try:
         r = float(rate)
         vals = np.asarray(values).ravel()

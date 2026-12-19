@@ -472,6 +472,9 @@ def _compare_operand(val: Any) -> Any:
         if val.shape == (1, 1):
             return range_cells(val)[0][0]
         return np.array(range_cells(val), dtype=object)
+    if isinstance(val, (list, tuple, np.ndarray)):
+        arr = np.asarray(val, dtype=object)
+        return arr.item() if arr.size == 1 else arr
     return val
 
 
