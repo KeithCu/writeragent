@@ -750,7 +750,7 @@ def test_vlookup_xmatch_xlookup_text_and_trend_errors():
     assert nan_error_code(calc.textafter("a-b", "-", None)) == 0x7FFF
     assert nan_error_code(calc.textafter("a-b", "-", "x")) == 519
     assert nan_error_code(calc.textbefore("a-b", "-", "x")) == 519
-    assert calc.textafter("a-b", "-", 1, 0, 0, "#DIV/0!") == "b"
+    assert calc.textafter("a-b", "-", 1, 0, 0, "#DIV/0!") == "#DIV/0!"
     assert calc.textsplit("a-b", "-", None, False, 0, "#DIV/0!") == [["a", "b"]]
 
     trend_res = calc.trend([2, 4, 6], [1, 2, 3], [4, "#DIV/0!", 5])
@@ -986,27 +986,28 @@ def test_todate_toserial():
 
 
 def test_textafter_textbefore_if_not_found_errors():
+    # Calc reads if_not_found with GetString before searching (ScTextBeforeOrAfter,
+    # interpr1.cxx:9325-9326), so an error if_not_found wins even on a match.
     for fn, found in ((calc.textafter, "b"), (calc.textbefore, "a")):
-        assert fn("a-b", "-", if_not_found="#N/A") == found
-        assert fn("a-b", "-", if_not_found=NA_NAN) == found
-        assert fn("a-b", "-", if_not_found=VALUE_NAN) == found
-        assert fn("a-b", "-", if_not_found=CalcRange([["#N/A"]])) == found
         assert fn("a-b", "-", if_not_found="NF") == found
-
-        assert fn("a-b", ":", if_not_found="#N/A") == "#N/A"
-        miss_na = fn("a-b", ":", if_not_found=NA_NAN)
-        assert isinstance(miss_na, float) and math.isnan(miss_na) and nan_error_code(miss_na) == 0x7FFF
-        miss_val = fn("a-b", ":", if_not_found=VALUE_NAN)
-        assert isinstance(miss_val, float) and math.isnan(miss_val) and nan_error_code(miss_val) == 519
-        assert fn("a-b", ":", if_not_found=CalcRange([["#N/A"]])) == "#N/A"
         assert fn("a-b", ":", if_not_found="NF") == "NF"
+
+        for delim in ("-", ":"):
+            assert fn("a-b", delim, if_not_found="#N/A") == "#N/A"
+            na_res = fn("a-b", delim, if_not_found=NA_NAN)
+            assert isinstance(na_res, float) and math.isnan(na_res) and nan_error_code(na_res) == 0x7FFF
+            val_res = fn("a-b", delim, if_not_found=VALUE_NAN)
+            assert isinstance(val_res, float) and math.isnan(val_res) and nan_error_code(val_res) == 519
+            assert fn("a-b", delim, if_not_found=CalcRange([["#N/A"]])) == "#N/A"
 
         err_text = fn(VALUE_NAN, "-", if_not_found="NF")
         assert isinstance(err_text, float) and math.isnan(err_text) and nan_error_code(err_text) == 519
         assert fn("a-b", "#DIV/0!", if_not_found="NF") == "#DIV/0!"
         assert fn(NA_NAN, "#DIV/0!", if_not_found="NF") == "#DIV/0!"
         empty_res = fn("", "-", if_not_found=VALUE_NAN)
-        assert isinstance(empty_res, float) and math.isnan(empty_res) and nan_error_code(empty_res) == 0x7FFF
+        assert isinstance(empty_res, float) and math.isnan(empty_res) and nan_error_code(empty_res) == 519
+        empty_na = fn("", "-", if_not_found="NF")
+        assert isinstance(empty_na, float) and math.isnan(empty_na) and nan_error_code(empty_na) == 0x7FFF
 
 
 def test_text_propagates_errors():

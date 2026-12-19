@@ -960,9 +960,16 @@ def test_power_cells_keeps_errors_through_pow():
     assert calc.power_cells(2.0, 3) == 8.0
 
 
-def test_sumifs_error_token_sum_range():
+def test_sumifs_error_sum_range():
     assert calc.sumifs("#DIV/0!", [1], 1) == "#DIV/0!"
     assert calc.sumifs(" #N/A ", [1], 1) == "#N/A"
+    val_err = calc.sumifs(VALUE_NAN, [1], 1)
+    assert isinstance(val_err, float) and math.isnan(val_err) and nan_error_code(val_err) == 519
+    assert calc.sumifs("#DIV/0!", [2], 1) == 0.0
+    assert calc.sumifs(VALUE_NAN, [2], 1) == 0.0
+    crit_err = calc.sumifs("#DIV/0!", [1], NA_NAN)
+    assert isinstance(crit_err, float) and math.isnan(crit_err) and nan_error_code(crit_err) == 0x7FFF
+    assert math.isnan(calc.sumifs("#DIV/0!", [1, 2], 1, [1], 1))
     assert calc.sumifs("not-a-number", [1], 1) == 0.0
     assert math.isnan(calc.sumifs("#DIV/0!", [1]))
 

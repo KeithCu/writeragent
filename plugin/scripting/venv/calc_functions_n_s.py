@@ -38,14 +38,17 @@ from .calc_functions_util import (
     convert_base,
     criteria_pairs,
     criteria_reduce,
+    criterion_error,
     extract_numeric_array,
     finite_or_nan,
     first_error,
     is_calc_error,
+    is_coded_error,
     is_number,
     is_range_blank,
     logical_bits,
     map_scalar_args,
+    multi_criteria_mask,
     npf_annuity,
     npf_period_payment,
     npf_result,
@@ -1292,8 +1295,17 @@ def sumifs(sr: Any, *args: Any) -> float | str:
     pairs = criteria_pairs(args)
     if pairs is None:
         return float("nan")
+    if is_coded_error(sr):
+        # An error cell sum range follows criterion-error, match, then error order.
+        err = criterion_error(c for _r, c in pairs)
+        if err is not None:
+            return err
+        mask = multi_criteria_mask(pairs)
+        if mask is None:
+            return float("nan")
+        return (sr.strip() if isinstance(sr, str) else float(sr)) if mask.any() else 0.0
     if isinstance(sr, str):
-        return sr.strip() if is_calc_error(sr) else 0.0
+        return 0.0
     res = criteria_reduce(sr, pairs, sum)
     return float("nan") if res is None else res
 
