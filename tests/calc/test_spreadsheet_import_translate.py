@@ -1614,3 +1614,10 @@ def test_translate_implicit_intersection_limits():
     assert exec_result(res, CalcRange([[-1.0], [2.0], [-3.0]])) == 6.0
     res = translate_formula("=ABS(K9:N9)", "N96")
     assert exec_result(res, -5.0) == 5.0
+    # A range read whole elsewhere keeps data[0]; the intersected cell is added as data[1].
+    res = translate_formula("=SUMPRODUCT(A1:A3)+ABS(A1:A3)", "B2")
+    assert res.data_ranges == ["A1:A3", "A2"]
+    assert exec_result(res, [CalcRange([[1.0], [-2.0], [3.0]]), -2.0]) == 4.0
+    # ROWS/COLUMNS read the whole array, so the range inside is not intersected.
+    assert translate_formula("=ROWS(ABS(A1:A3))", "B2").data_ranges == ["A1:A3"]
+    assert translate_formula("=COLUMNS(ABS(A1:C1))", "B2").data_ranges == ["A1:C1"]

@@ -429,7 +429,12 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     name = raw_name if raw_name in FUNCTION_EMITTERS else raw_name.removeprefix(_ANALYSIS_ADDIN_PREFIX)
     spec = _ROW_COL_EMITTERS.get(name)
     if spec is not None:
-        return spec[0](spec[1], node, state)
+        # ROWS/COLUMNS read a whole array, so a one-value function inside must not intersect.
+        state.func_stack.append(name)
+        try:
+            return spec[0](spec[1], node, state)
+        finally:
+            state.func_stack.pop()
     emitted = FUNCTION_EMITTERS.get(name)
     if emitted is None:
         raise TranslationError("UNSUPPORTED_FUNCTION", f"unsupported function {name}")
@@ -1006,7 +1011,9 @@ def translate_formula(formula: str, cell_addr: str, *, functions_only: bool = Fa
         if functions_only and not found_function:
             return TranslationResult(ok=False, has_function=False)
         state, body = _emit_with_ranges(ast, cell_addr, None)
-        if state.used != set(state._ranges):
+        # Emit again when intersection added a range (a bare data spelled before it may now
+        # mean the list of ranges) or left one unread.
+        if state.used != set(state._ranges) or len(state._ranges) != len({canonical_key(_split_trim_ref(n.address)[0]) for n in ast if isinstance(n, RangeNode)}):
             # An intersected range is not read: emit again without it so =PY() is not passed it. The
             # cells read instead are registered up front too, so every reference is spelled data[i].
             keep = [name for name in state.data_ranges if canonical_key(name) in state.used]
