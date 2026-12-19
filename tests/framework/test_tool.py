@@ -1596,10 +1596,12 @@ class TestToolIsolation:
             return _RaceExit(target)
 
         import itertools
+        from types import SimpleNamespace
 
+        fake_time = SimpleNamespace(monotonic=MagicMock(side_effect=itertools.chain([0.0], itertools.repeat(2.0))))
         with (
             patch("plugin.framework.tool.run_in_background", side_effect=fake_run_in_background),
-            patch("plugin.framework.tool.time.monotonic", side_effect=itertools.chain([0.0], itertools.repeat(2.0))),
+            patch("plugin.framework.tool.time", fake_time),
         ):
             result = registry._execute_with_timeout(lambda: result_box, timeout=1.0, tool_name="race_exit")
 

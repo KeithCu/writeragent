@@ -1862,3 +1862,17 @@ def test_reset_main_thread_drops_a_leaked_async_callback() -> None:
     assert main.pending_work_count() == 0
     main.post(ran.append, 2)
     assert ran == [2]
+
+
+def test_fn_label_unwraps_partial_without_arguments() -> None:
+    import functools
+
+    from plugin.framework.queue_executor import _fn_label
+
+    class _Obj:
+        def method(self, value: int, *, x: str) -> tuple[int, str]:
+            return value, x
+
+    label = _fn_label(functools.partial(_Obj().method, 1, x="secret-arg"))
+    assert label == _Obj.method.__qualname__
+    assert "secret-arg" not in label

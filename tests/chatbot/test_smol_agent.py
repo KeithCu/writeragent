@@ -1401,7 +1401,10 @@ def _make_unstarted_test_recorders():
 
 def _called_tool_name(fn) -> str | None:
     """Read the tool name from the bound method wrapped by SmolToolAdapter's functools.partial."""
-    return getattr(getattr(fn.func, "__self__", None), "name", None)
+    import functools
+
+    target = fn.func if isinstance(fn, functools.partial) else fn
+    return getattr(getattr(target, "__self__", None), "name", None)
 
 
 def test_inner_call_recorder_unstarted_call_fails_delegation():

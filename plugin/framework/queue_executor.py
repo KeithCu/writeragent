@@ -37,6 +37,7 @@ MCP HTTP thread still comes through this queue onto the UI thread.
 from __future__ import annotations
 
 import enum
+import functools
 import logging
 import os
 import queue
@@ -158,6 +159,9 @@ def _log_marshal(level: int, msg: str, *args: Any, executor: MainThread | None =
 
 
 def _fn_label(fn: Callable[..., Any]) -> str:
+    # Unwrap partial so logs and timeout errors do not repr() full tool arguments on the UI thread.
+    if isinstance(fn, functools.partial):
+        fn = fn.func
     return getattr(fn, "__qualname__", None) or getattr(fn, "__name__", None) or repr(fn)
 
 
