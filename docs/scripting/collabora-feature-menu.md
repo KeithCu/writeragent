@@ -14,11 +14,13 @@
 
 | Capability | Target App | Summary |
 |---|---|---|
-| **1. `=PY()` Formula Engine** | Calc | In-cell Python with NumPy/pandas, auto-spill, plot insert, error look-aside, shared/isolated kernels |
+| **1a. `=PY()` Formula Engine** | Calc | In-cell Python with NumPy/pandas, auto-spill, plot insert, error look-aside, shared/isolated kernels |
+| **1b. Python Diagnostic Sidebar** | Calc | Required companion UI: live `=PY()` cell overview, filterable error/traceback & `stdout` look-aside, quick actions |
+| **1c. CodeMirror 6 Code Editor** | Calc, Writer, Draw | Required companion UI: browser-native CodeMirror 6 editor for `=PY()` cells and scripts (Jedi completion, theme sync) |
 | **2. Excel `xl()` OOXML Interop** | Calc | Bidirectional `.xlsx` `_xlws.PY` / `xl()` conversion on open and save |
 | **3. Geometric Recalc Order** | Calc | Opt-in row-major ordering for Shared Kernel `=PY()` cells; proposed dual-layer C++ DAG + inhibit gate for Online |
 | **4. Local OCR & Layout Extraction** | Writer, Calc, Draw, Impress | Docling/PaddleOCR extracts text & structured HTML tables from embedded images (`plugin/vision/`) |
-| **5. Script Authoring, CodeMirror & Diagnostic Sidebar** | Calc, Writer, Draw | CodeMirror 6 editor, Python Diagnostic Sidebar, document-embedded & init scripts |
+| **5. Document Scripts & Scripting API** | Calc, Writer, Draw | Attach scripts to documents (`wa.doc` / `wa.scripts`), run document scripts, and opt-in non-UNO WriterAgent tools (`wa.web`, `wa.image.generate`, …) |
 | **6. Trusted Domain Helpers** | Calc, Writer | 40+ curated helpers for EDA, Viz, Forecasting, Optimization, Quant, SymPy, Pint Units, NLP, DuckDB SQL |
 | **7. Calc → `=PY()` Conversion & `calc.*`** | Calc | Convert existing spreadsheet formulas to `=PY()`, backed by 250+ Calc-parity helpers (`calc.sumif`, `calc.xlookup`, …) |
 | **8. Jupyter `.ipynb` Import & Run** | Writer | `File → Open` `.ipynb` into Writer with editable code fields, in-flow ▶ buttons, and shared kernel |
@@ -26,11 +28,11 @@
 | **10. Hybrid FTS5 + Embeddings Search** | All (folder) | Local `corpus.db` combining SQLite FTS5 keyword search and `sqlite-vec` semantic search with RRF fusion |
 | **11. Excel Python Compatibility** | Calc | State of parity: what runs as-is vs. the long tail of `xl()`, pre-imports, object cards, and co-volatility |
 
-The CodeMirror editor, the Python diagnostic sidebar, and OCR are already working in Collabora Online (patches in progress).
+The CodeMirror editor (**1c**), the Python diagnostic sidebar (**1b**), and OCR (**4**) are already working in Collabora Online (patches in progress).
 
 ---
 
-## 1. How `=PY()` Works & How Data Is Massaged
+## 1a. How `=PY()` Works & How Data Is Massaged
 
 ### Execution Model
 
@@ -90,6 +92,25 @@ Result Egress
 
 ---
 
+## 1b. Python Diagnostic Sidebar
+
+The **Calc Python Sidebar** (`LibrePy` deck) is a required companion UI for `=PY()`—independent of full-document scripting (**Section 5**). It gives spreadsheet authors a live overview of all `=PY()` cells in the workbook, a filterable **diagnostic/error list**, and quick actions for **Edit, Run, Init Script, Refresh, and Settings**.
+
+- **Why Online requires it:** In Collabora Online, failing `=PY()` cells must stay true Calc errors (`#VALUE!`) so `ISERROR`/`IFERROR` keep working—which means Python exception messages and tracebacks cannot be written into the cell itself. A browser-side diagnostic sidebar paired with the engine's error look-aside buffer lets authors inspect the full Python error, traceback, and `stdout` for any selected cell without polluting the sheet.
+
+---
+
+## 1c. Code Editing with CodeMirror 6
+
+Multi-line Python formulas are impractical to write inside Calc's single-line formula bar, making an embedded code editor a required companion UI for `=PY()`—again independent of full-document scripting (**Section 5**).
+
+LibrePy defaults to a prebuilt, vendored **CodeMirror 6** frontend (`plugin/contrib/scripting/assets/editor/cm6/`, with Monaco as an optional alternative) inside a shared editor shell (`editor_shell.js`), replacing the heavier Monaco/Rocher dependency ([codemirror-editor-plan.md](codemirror-editor-plan.md)).
+
+- **Edit Python in Cell…:** Extracts a cell's `=PY("…")` code (or follows a code-cell reference like `=PY($A$1; B1:C10)`), provides Jedi autocompletion, and saves back cleanly in one undo step.
+- **Why it fits Online:** Collabora Online's browser UI can host CodeMirror 6 directly inside a sidebar or panel (keystrokes stay in the browser, theme follows Online's `darkmodechanged`, and Run writes `=PY("…")` to the active cell)—no `pywebview` or kit-side editor needed.
+
+---
+
 ## 2. Excel `.xlsx` Python (`xl()`) Bidirectional Interop
 
 Microsoft Excel's Python integration stores scripts in `pythonScripts.xml` and uses `_xlws.PY(index, returnType, deps...)` with runtime `xl("A1:C100", headers=True)` callbacks.
@@ -146,27 +167,29 @@ Document Egress (Host)
 
 ---
 
-## 5. Script Authoring, CodeMirror 6 & Python Diagnostic Sidebar
+## 5. Document-Attached Scripts, Script Libraries & Scripting API
 
-Not every Python workflow belongs inside a single cell formula. LibrePy provides full-document scripting surfaces for **Calc, Writer, and Draw**:
+Separately from `=PY()` and its required editor/sidebar UI (**1a–1c**), Collabora can choose whether to expose **document-level scripting**—storing Python scripts inside documents, calling them as reusable libraries, and running scripts against the active document via `wa.*` (**Section 9**).
 
-- **Run Python Script…:** Opens a code editor to write and run ad-hoc or saved scripts against the active document.
-- **Edit Python in Cell…:** Extracts a cell's `=PY("…")` code (or follows a code-cell reference like `=PY($A$1; B1:C10)`), provides Jedi autocompletion, and saves back cleanly in one undo step.
-- **Document-Attached Scripts (`This Document`) & User Scripts (`My Scripts`):** Scripts can be saved inside the document's `UserDefinedProperties` (traveling with the `.ods`/`.odt`) or in the user's local library.
-- **Named Script Libraries (`wa.scripts.<Name>` / `wa.doc.<Name>`):** Functions defined in saved scripts can be imported directly inside `=PY()` formulas or other scripts, giving teams reusable, versioned workbook logic.
-- **Calc Workbook Initialization Script:** A per-workbook script stored in document properties—ideal for defining custom functions, constants, and imports used across `=PY()` cells. It works in both session modes, running once to seed the starting namespace: in **isolated mode** each `=PY()` cell gets a fresh namespace from that seeded state, and in **shared mode** cells share that namespace across the workbook session.
+### Storing & Calling Scripts
 
-### Code Editing with CodeMirror 6
+- **Document-Attached Scripts (`This Document`) & User Scripts (`My Scripts`):** Scripts can be saved inside a document's `UserDefinedProperties` (traveling with the `.ods`/`.odt`/`.odp`) or in the user's local library.
+- **Named Script Libraries (`wa.scripts.<Name>` / `wa.doc.<Name>`):** Functions defined in saved scripts can be imported and called directly inside `=PY()` formulas or other scripts, giving teams reusable, versioned workbook and document logic.
+- **Calc Workbook Initialization Script:** A per-workbook script stored in document properties—ideal for defining custom functions, constants, and imports used across `=PY()` cells. It runs once to seed the starting namespace in both **isolated** and **shared** session modes. *(Collabora Online already has a Gerrit patchset in progress: https://gerrit.collaboraoffice.com/c/online/+/21287.)* 
+- **Run Python Script…:** Runs ad-hoc or saved scripts against the active Writer, Calc, or Draw document for multi-step automation that does not belong inside a single cell formula.
 
-LibrePy defaults to a prebuilt, vendored **CodeMirror 6** frontend (`plugin/contrib/scripting/assets/editor/cm6/`, with Monaco as an optional alternative) inside a shared editor shell (`editor_shell.js`), replacing the heavier Monaco/Rocher dependency ([codemirror-editor-plan.md](codemirror-editor-plan.md)).
+### What the Scripting API Exposes Today (Including Non-UNO WriterAgent Features)
 
-- **Why it fits Online:** Collabora Online's browser UI can host CodeMirror 6 directly inside a sidebar or panel (keystrokes stay in the browser, theme follows Online's `darkmodechanged`, and Run writes `=PY("…")` to the active cell)—no `pywebview` or kit-side editor needed.
+For document manipulation over the out-of-process boundary, scripts call the `wa.*` proxy API (`writeragent_api.py`, detailed in **Section 9**). Because `wa.*` is generated from WriterAgent's tool schemas, **today it also exposes several non-UNO, WriterAgent-powered capabilities** alongside direct document operations:
 
-### Python Diagnostic Sidebar
+- **Web research (`wa.web.research`):** Runs WriterAgent's web-research workflow from Python and returns synthesized findings and citations.
+- **AI image generation & web image fetch (`wa.image.generate`, `wa.image.download`):** Generates images from a prompt or downloads remote images directly into the document, alongside local vision/OCR helpers (`wa.image.extract_structure`, `wa.image.crop_and_highlight`).
+- **Folder-wide DuckDB SQL (`wa.sql.query_folder`):** Queries sibling CSV, Parquet, XLSX, and ODS files in the active document's folder via DuckDB.
+- **Symbolic math (`wa.math.run_symbolic`):** Runs SymPy symbolic evaluation through the compute worker.
+- **Curated design presets (`wa.design.list`, `wa.design.apply`):** Applies WriterAgent's built-in slide and document design themes.
+- **Agent memory, review workflows & help (`wa.memory.upsert`, `wa.comment.scan_tasks` / `set_workflow`, `wa.manual.read`, `wa.tool.find`):** Persists notes across sessions, drives comment-based review workflows, and inspects built-in docs/tools.
 
-LibrePy includes a dedicated **Calc Python Sidebar** (`LibrePy` deck) that gives authors a live overview of all `=PY()` cells in the workbook, a filterable **diagnostic/error list**, and quick actions for **Edit, Run, Init Script, Refresh, and Settings** 
-- **Why Online needs it:** In Collabora Online, failing `=PY()` cells must stay true Calc errors (`#VALUE!`) so `ISERROR`/`IFERROR` keep working—which means Python exception messages and tracebacks cannot be written into the cell itself. A browser-side diagnostic sidebar paired with the engine's error look-aside buffer lets authors inspect the full Python error, traceback, and `stdout` for any selected cell without polluting the sheet.
-
+**Menu choice / gating:** None of these non-UNO capabilities are mandatory. Because host RPC is gated by a tool-domain allowlist (`DOMAIN_TOOLS` in `plugin/scripting/host_rpc.py`), a Collabora deployment can cleanly choose any tier.
 ---
 
 ## 6. Trusted Scientific & Analysis Helpers
@@ -248,7 +271,7 @@ Jupyter notebooks are linear, flow-based documents—making **LibreOffice Writer
 | **Calc Objects** | `wa.named_range`, `wa.pivot_table`, `wa.conditional_formatting`, `wa.cell_comment`, `wa.sql` | Create named ranges from titles, build pivot tables, conditional formatting rules, cell notes |
 | **Visuals & Math** | `wa.chart`, `wa.image`, `wa.shape`, `wa.math`, `wa.color` | Upsert native LO charts, insert/resize images & shapes, insert math formulas, colour math (`lerp`, `ramp`) |
 | **Review & Forms** | `wa.comment`, `wa.page_comment`, `wa.tracking`, `wa.form`, `wa.placeholder`, `wa.embedded` | List/resolve comments, track changes, form controls, embedded objects |
-| **Utilities** | `wa.design`, `wa.manual`, `wa.memory`, `wa.tool`, `wa.web` | Built-in manual/help, web/tool helpers |
+| **Utilities & WriterAgent Extras *(opt-in)*** | `wa.design`, `wa.manual`, `wa.memory`, `wa.tool`, `wa.web` | Design presets, built-in manual/help, persistent memory, tool lookup, web research (see **Section 5** for non-UNO gating) |
 
 ---
 
