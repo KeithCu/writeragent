@@ -394,9 +394,8 @@ class ToolBase(_ToolErrorMixin, ABC):
                     return False, f"Invalid type for {key}: expected {prop.get('type')}, got {type(value).__name__}"
         return True, None
 
-    # ctx is positional-only because remote MCP schemas can declare a parameter named ctx.
     @abstractmethod
-    def execute(self, ctx: ToolContext, /, **kwargs: Any) -> dict[str, Any]:
+    def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         """Execute the tool.
 
         Args:
@@ -408,10 +407,15 @@ class ToolBase(_ToolErrorMixin, ABC):
         """
         # crosshair: off
 
+    def execute_args(self, ctx: ToolContext, arguments: dict[str, Any]) -> dict[str, Any]:
+        """Execute with *arguments* as a dict so remote MCP keys like ``ctx`` cannot collide."""
+        return self.execute(ctx, **arguments)
+
     def is_async(self) -> bool:
         """Returns True if this tool should execute asynchronously in the background. Defaults to False."""
         return False
 
+    # ctx is positional-only because remote MCP schemas can declare a parameter named ctx.
     def execute_safe(self, ctx: ToolContext, /, **kwargs: Any) -> dict[str, Any]:
         """Execute with simple error containment."""
         # crosshair: off
@@ -429,7 +433,7 @@ class ToolBase(_ToolErrorMixin, ABC):
             # EditReviewSession._pending_tokens must detect dispose itself. Do not "fix" by
             # running this check when is_async() is True.
 
-            return self.execute(ctx, **kwargs)
+            return self.execute_args(ctx, kwargs)
 
         except Exception as e:
             log.exception("Tool '%s' execution failed", self.name or "<unknown>")
