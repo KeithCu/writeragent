@@ -44,7 +44,7 @@ def register_writeragent_prompt_hooks() -> None:
 
     set_python_prompt_extras(lambda _agent: format_venv_import_policy_for_prompt(compact=True))
     set_python_sub_agent_prompt_helpers(
-        lambda: format_venv_import_policy_for_prompt(compact=False),
+        lambda: format_venv_import_policy_for_prompt(compact=True),
         lambda doc_type: format_matplotlib_plot_hint(doc_type=doc_type),
         format_units_helper_hint,
     )

@@ -27,6 +27,7 @@ def test_format_humanizer_guidance_uses_builtin_and_ignores_stale_skill_md(tmp_p
         block = format_humanizer_guidance_prompt_block()
 
     assert HUMANIZER_GUIDANCE.strip() in block
+    assert block.lower().count("chat replies") == 1
     assert stale_content not in block
     assert "apply_document_content" not in block
     assert not any(path.endswith("SKILL.md") for path in opened_paths)
