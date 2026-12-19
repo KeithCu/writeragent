@@ -101,9 +101,39 @@ def _emit_expr(node: Any, state: _CodegenState) -> str:
     raise TranslationError("PARSE_ERROR", f"unknown node {type(node)}")
 
 
+_ARITHMETIC_OPS = frozenset({"+", "-", "*", "/", "^"})
+_COMPARISON_OPS = frozenset({"=", "<>", "<", ">", "<=", ">="})
+# Functions whose emitted code returns a Python or NumPy boolean (or a boolean array).
+_LOGICAL_FUNCTIONS = frozenset({
+    "AND", "OR", "XOR", "NOT", "EXACT",
+    "ISBLANK", "ISERR", "ISERROR", "ISEVEN", "ISFORMULA", "ISLOGICAL", "ISNA",
+    "ISNONTEXT", "ISNUMBER", "ISODD", "ISREF", "ISTEXT",
+})
+
+
+def _is_logical_node(node: Any) -> bool:
+    if isinstance(node, OperatorNode):
+        return node.ttype == "operator-infix" and node.tvalue in _COMPARISON_OPS
+    if isinstance(node, FunctionNode):
+        return str(node.tvalue).upper().replace("_XLFN.", "") in _LOGICAL_FUNCTIONS
+    return False
+
+
+def _emit_number_operand(node: Any, state: _CodegenState) -> str:
+    """Emit an operand of + - * / ^ or a sign, turning a logical result into 1.0 or 0.0.
+
+    Calc arithmetic treats TRUE as 1 and FALSE as 0, so (A1>1)+(B1>1) counts the true
+    conditions and --(A1:A5>0) turns them into numbers. NumPy does not: bool + bool is
+    a logical OR (True + True is True, not 2) and unary minus on a bool array raises
+    TypeError. Multiplying by 1.0 gives Calc's numbers for a scalar and for an array.
+    """
+    expr = _emit_expr(node, state)
+    return f"({expr} * 1.0)" if _is_logical_node(node) else expr
+
+
 def _emit_operator(node: OperatorNode, state: _CodegenState) -> str:
     if node.ttype == "operator-prefix":
-        rhs = _emit_expr(node.right, state)
+        rhs = _emit_number_operand(node.right, state)
         if node.tvalue == "-":
             return f"(-{rhs})"
         if node.tvalue == "+":
@@ -119,9 +149,13 @@ def _emit_operator(node: OperatorNode, state: _CodegenState) -> str:
         raise TranslationError("PARSE_ERROR", f"unsupported postfix op {node.tvalue}")
     if node.ttype != "operator-infix":
         raise TranslationError("PARSE_ERROR", "unsupported operator type")
-    left = _emit_expr(node.left, state)
-    right = _emit_expr(node.right, state)
     op = node.tvalue
+    if op in _ARITHMETIC_OPS:
+        left = _emit_number_operand(node.left, state)
+        right = _emit_number_operand(node.right, state)
+    else:
+        left = _emit_expr(node.left, state)
+        right = _emit_expr(node.right, state)
     if op == "^":
         return f"({left} ** {right})"
     if op == "=":
@@ -415,8 +449,8 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "IF": _arity("IF", 2, 3, lambda a: f"({a[1]} if {a[0]} else False)" if len(a) == 2 else f"({a[1]} if {a[0]} else {a[2]})"),
     "IFS": _arity("IFS", 2, None, _emit_ifs),
     "SWITCH": _arity("SWITCH", 2, None, _emit_switch),
-    "AND": _arity("AND", 1, None, lambda a: f"all([{', '.join(a)}])"),
-    "OR": _arity("OR", 1, None, lambda a: f"any([{', '.join(a)}])"),
+    "AND": _calc("and_", 1, None),
+    "OR": _calc("or_", 1, None),
     # Text
     "CONCATENATE": lambda a: f'"".join(calc.py_str(x) for x in [{", ".join(a)}])',
     "CONCAT": lambda a: f'"".join(calc.py_str(x) for x in np.asarray([{", ".join(a)}]).ravel())',

@@ -43,6 +43,7 @@ from .calc_functions_util import (
     first_error,
     is_calc_error,
     is_number,
+    logical_bits,
     map_scalar_args,
     npf_annuity,
     npf_period_payment,
@@ -82,6 +83,7 @@ __all__ = [
     "oct2dec",
     "oct2hex",
     "odd",
+    "or_",
     "oddfprice",
     "oddfyield",
     "oddlprice",
@@ -359,6 +361,14 @@ def odd(n: Any) -> float:
     if n_abs % 2 == 0:
         n_abs += 1
     return math.copysign(float(n_abs), v)
+
+
+def or_(*args: Any) -> bool | float | str:
+    """Calc OR: TRUE when any number or logical in the arguments is non-zero; ranges skip text and blanks."""
+    bits = logical_bits(args)
+    if not isinstance(bits, list):
+        return bits
+    return any(bits)
 
 
 def _parse_odd_args(

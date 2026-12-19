@@ -332,7 +332,7 @@ Microsoft’s `xl("A1:B10")` is a **data bridge** (UI literals rewritten at edit
 
 | | Microsoft `xl()` | WriterAgent `calc.*` |
 |--|------------------|-------------------|
-| **Shape** | One callable: `xl("A1:C10", headers=True)` (package: `%Pn%` + `_xlws.PY` deps) | Module alias with **329** helpers: `calc.sumif(...)`, `calc.xlookup(...)`, … |
+| **Shape** | One callable: `xl("A1:C10", headers=True)` (package: `%Pn%` + `_xlws.PY` deps) | Module alias with **331** helpers: `calc.sumif(...)`, `calc.xlookup(...)`, … |
 | **Purpose** | Data **ingress** (ranges, tables, names, images, Power Query) → usually a pandas DataFrame | Replicate **Calc/Excel formula semantics** inside Python during spreadsheet conversion |
 | **Where it lives** | Script bank + `_xlws.PY` cell stub (not a long inline `=PY("…")` string) | Data arrives via explicit `=PY(...; range)` args as `data`; `calc` auto-imported from [`AUTO_IMPORTS`](../../plugin/framework/constants.py) |
 | **Plumbing** | Required `import excel` + `excel.set_xl_scalar_conversion(...)` / `excel.set_xl_array_conversion(...)` | [`plugin/scripting/venv/calc_functions_*.py`](../../plugin/scripting/venv/) (WriterAgent OXT only; excluded from LibrePy for now) |
@@ -345,7 +345,7 @@ Microsoft’s `xl("A1:B10")` is a **data bridge** (UI literals rewritten at edit
 - **`xl()`** — pull worksheet objects into Python ([Get started with Python in Excel](https://support.microsoft.com/en-us/excel/python/get-started-with-python-in-excel), [PY function](https://support.microsoft.com/en-us/excel/python/py-function)).
 - **`excel` module** — type conversion plumbing only (`convert_to_scalar`, `convert_to_dataframe`, `client_timezone`, `client_locale`); not formula parity ([initialization settings](https://support.microsoft.com/en-us/office/python-in-excel-initialization-settings-ab0868da-cdfd-4f2d-a61e-1a242a97ea39)).
 - **Pre-loaded analysis stack** — `numpy`, `pandas`, `matplotlib`, `statsmodels`, `seaborn` for aggregation, plotting, and stats **after** data is in Python.
-- **User-defined init helpers** — e.g. `QuickStats`, `kpi_summary`, `format_currency` in the editable initialization pane; community patterns, **not** 329 built-in formula emulators.
+- **User-defined init helpers** — e.g. `QuickStats`, `kpi_summary`, `format_currency` in the editable initialization pane; community patterns, **not** 331 built-in formula emulators.
 - **Excel formulas remain Excel formulas** — Microsoft’s product model keeps `=SUMIF` / `=XLOOKUP` in normal cells and uses Python for analysis on table data pulled via `xl()`. They are **not** converting formula cells to Python the way this import pipeline does.
 
 For a SUMIF-like operation in Python in Excel, the intended path is pandas (e.g. `df.loc[df["Region"] == "East", "Sales"].sum()`) or referencing a cell that still holds `=SUMIF(...)`. WriterAgent’s `calc.*` library exists because **spreadsheet import** must emit readable Python that preserves Calc semantics without hand-rolling 200+ functions per workbook — a gap Microsoft does not fill.
@@ -368,7 +368,7 @@ flowchart TB
   end
 ```
 
-**Coverage:** WriterAgent ships **329** helpers in [`HELPER_NAMES`](../../plugin/scripting/venv/calc_functions.py); the translator has **398** emitters in `FUNCTION_EMITTERS` today (see [§8.12](#812-master-function-inventory-goal)); gaps become TODO cells, inline `np`/`math`, or native Calc (formulas with an omitted argument also stay native). Microsoft has no equivalent library. Formulas arrive from `getFormulaArray` in the API grammar (`RID_STRLIST_FUNCTION_NAMES_ENGLISH_API`); key emitters by those names (`ZGZ`, `DURATION` = PDURATION, `EFFECTIVE`) and key add-ins by their full programmatic name when the stripped name collides.
+**Coverage:** WriterAgent ships **331** helpers in [`HELPER_NAMES`](../../plugin/scripting/venv/calc_functions.py); the translator has **398** emitters in `FUNCTION_EMITTERS` today (see [§8.12](#812-master-function-inventory-goal)); gaps become TODO cells, inline `np`/`math`, or native Calc (formulas with an omitted argument also stay native). Microsoft has no equivalent library. Formulas arrive from `getFormulaArray` in the API grammar (`RID_STRLIST_FUNCTION_NAMES_ENGLISH_API`); key emitters by those names (`ZGZ`, `DURATION` = PDURATION, `EFFECTIVE`) and key add-ins by their full programmatic name when the stripped name collides.
 
 **Packaging:** The `calc.*` stack is **WriterAgent-only** for now ([LibrePy exclusion](../scripting/librepy-split.md)); LibrePy keeps explicit `data` args but not formula-parity helpers until spreadsheet conversion ships in core.
 
@@ -490,8 +490,8 @@ Convention: `data` is the primary injected range; `data[n]` is multi-range varar
 |---------------|---------------------|-------|
 | `IF` | `result = b if cond else a` | `cond` from first `data` or inline |
 | `IFS` | chained `if/elif` | P1; no match is `calc.na()` |
-| `AND` | `result = all(args)` | |
-| `OR` | `result = any(args)` | |
+| `AND` | `calc.and_(…)` | Ranges skip text and blanks; a text argument or no values is `#VALUE!` |
+| `OR` | `calc.or_(…)` | Same rules as `AND` |
 | `NOT` | `result = not data` | |
 | `TRUE` / `FALSE` | `result = True` / `False` | |
 | `IFERROR` | `try/except` wrapper | P2 |
@@ -603,6 +603,8 @@ Convention: `data` is the primary injected range; `data[n]` is multi-range varar
 | `=A1<B1`, `>`, `<=`, `>=` | comparison |
 | `&` (concat) | `str(a) + str(b)` |
 | Unary `-` | `-x` |
+
+**Logical operands:** an operand of `+ - * / ^` or a sign that is a comparison or a logical function (`AND`, `ISNUMBER`, …) is emitted as `(x * 1.0)`. Calc counts TRUE as 1, while NumPy's `bool + bool` is a logical OR and unary minus on a bool array raises, so `(A1>1)+(B1>1)` and `--(A1:A5>0)` need the conversion.
 
 **Semicolon rule:** LibreOffice argument separator is `;` ([`CALC_FORMULA_SYNTAX`](../../plugin/framework/constants.py)). Parser must accept `;` inside formulas while generated `=PY()` strings also use `;`.
 

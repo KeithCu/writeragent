@@ -934,3 +934,15 @@ def test_rate():
     assert nan_error_code(calc.rate(0, -200, 8000)) == 502
     with pytest.raises(ValueError):
         calc.rate(0, -200, 8000, 0, "abc")
+
+
+def test_or_skips_text_and_blanks_in_ranges():
+    from plugin.scripting.calc_range import CalcRange
+
+    assert calc.or_(0, 0.0, True) is True
+    assert calc.or_(0, False) is False
+    assert calc.or_(CalcRange([[0.0], [None], ["text"]])) is False
+    assert calc.or_(CalcRange([[None], [2.0]])) is True
+    assert calc.or_("x") == "#VALUE!"
+    assert calc.or_([0, "#VALUE!"]) == "#VALUE!"
+    assert calc.or_(np.array([0.0, 0.0])) is False

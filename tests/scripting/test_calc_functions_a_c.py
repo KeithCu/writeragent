@@ -571,3 +571,14 @@ def test_choosecols_chooserows():
     assert calc.choosecols(grid, [[1, 3], [2, 1]]) == [[1, 2, 3, 1], [4, 5, 6, 4], [7, 8, 9, 7]]
     assert nan_error_code(calc.choosecols([], 1)) == 502
     assert nan_error_code(calc.chooserows([], 1)) == 502
+
+
+def test_and_skips_text_and_blanks_in_ranges():
+    assert calc.and_(True, 1, -2.5) is True
+    assert calc.and_(True, 0) is False
+    assert calc.and_(CalcRange([[1.0], [None], ["text"]])) is True
+    assert calc.and_([1, "x", 0]) is False
+    assert calc.and_("x") == "#VALUE!"
+    assert calc.and_([None, "x"]) == "#VALUE!"
+    assert calc.and_([1, "#N/A"]) == "#N/A"
+    assert calc.and_(np.array([[True, True], [True, False]])) is False

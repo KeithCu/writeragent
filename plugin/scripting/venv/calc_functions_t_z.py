@@ -43,12 +43,15 @@ from .calc_functions_util import (
     extract_numeric_array,
     finite_or_nan,
     first_error,
+    flatten_range,
     format_quantized,
     is_blank_input,
     is_calc_error,
     is_coded_error,
     is_number,
     is_range_blank,
+    is_range_like,
+    logical_bits,
     map_scalar_args,
     number_text,
     pad_value,
@@ -73,7 +76,7 @@ from .calc_functions_util import (
     wildcard_fullmatch,
     yearfrac,
 )
-from .coerce import is_blank_value, is_error_token
+from .coerce import is_blank_value
 
 
 __all__ = [
@@ -335,9 +338,9 @@ def textjoin(delim: Any, ignore_empty: Any, *args: Any) -> str | float:
     parts = []
     for arg in args:
         # asarray of a ragged list is an object array of lists, and
-        # _flatten_range does not recurse into those elements. Flatten the
-        # Python range first. A string is not a range (_is_calc_range).
-        values = _flatten_range(arg) if _is_calc_range(arg) else np.asarray(arg, dtype=object).ravel()
+        # flatten_range does not recurse into those elements. Flatten the
+        # Python range first. A string is not a range (is_range_like).
+        values = flatten_range(arg) if is_range_like(arg) else np.asarray(arg, dtype=object).ravel()
         for val in values:
             # Formula errors stop TEXTJOIN like Calc; blanks use is_blank_value, not is_missing_value, so #VALUE! is not silently dropped.
             err = first_error([val])
@@ -1098,60 +1101,11 @@ def xnpv(rate: Any, values: Any, dates: Any) -> float:
         return float("nan")
 
 
-def _is_calc_range(arg: Any) -> bool:
-    if isinstance(arg, np.ndarray):
-        return arg.ndim >= 1
-    return isinstance(arg, (list, tuple, CalcRange))
-
-
-def _flatten_range(arg: Any) -> list[Any]:
-    if isinstance(arg, CalcRange):
-        return _flatten_range(arg.values)
-    if isinstance(arg, np.ndarray):
-        return [v.item() if isinstance(v, np.generic) else v for v in arg.ravel()]
-    flat: list[Any] = []
-    for val in arg:
-        if _is_calc_range(val):
-            flat.extend(_flatten_range(val))
-        else:
-            flat.append(val)
-    return flat
-
-
 def xor(*args: Any) -> bool | float | str:
-    # bool(list) is True for any non-empty list, so a range of two TRUEs was
-    # True. bool(ndarray) raises ValueError ("ambiguous truth value"). Walk
-    # scalars instead. Calc ignores text in a range, rejects a text argument
-    # with #VALUE!, and propagates an error token from a cell.
-    trues = 0
-    saw = False
-    for arg in args:
-        in_range = _is_calc_range(arg)
-        values = _flatten_range(arg) if in_range else (arg,)
-        for val in values:
-            # List cells and bare numpy scalars are not unwrapped by _flatten_range.
-            # np.longdouble.item() stays np.longdouble, so the float test stays.
-            if isinstance(val, np.generic):
-                val = val.item()
-            if isinstance(val, int):
-                bit = val != 0
-            elif isinstance(val, (float, np.floating)):
-                number = float(val)
-                if math.isnan(number):
-                    return number
-                bit = number != 0.0
-            elif isinstance(val, str) and is_error_token(val):
-                return val.strip()
-            elif in_range and (val is None or isinstance(val, str)):
-                continue
-            else:
-                return "#VALUE!"
-            saw = True
-            if bit:
-                trues += 1
-    if not saw:
-        return "#VALUE!"
-    return trues % 2 == 1
+    bits = logical_bits(args)
+    if not isinstance(bits, list):
+        return bits
+    return sum(bits) % 2 == 1
 
 
 @propagate_errors
