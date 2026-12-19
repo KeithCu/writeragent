@@ -1584,3 +1584,40 @@ def test_translate_range_blanks_follow_calc():
     res = run("=SUMPRODUCT(A1:A2^0)", CalcRange([[3.0], ["x"]]))
     assert nan_error_code(res) == 519
     assert run("=SUMPRODUCT(A1:A2^2)", CalcRange([[3.0], [None]])) == 9.0
+
+
+@pytest.mark.parametrize(
+    ("formula", "cell", "ranges"),
+    [
+        # A row range gives the cell in the formula's column, a column range the one in its row.
+        ("=ABS(K9:N9)", "N96", ["N9"]),
+        ("=ACOS(L102:L105)", "O104", ["L104"]),
+        ("=ROUND($Inputs.$E$26:$I$26;0)", "F30", ["Inputs.F26"]),
+        # Through IF the argument is still one value; other ranges keep their place in data.
+        ("=IF(A1>0;ROUND(B1:B5;2);0)", "C3", ["A1", "B3"]),
+        ("=A1+ABS(A2:A4)*A1", "B3", ["A1", "A3"]),
+    ],
+)
+def test_translate_one_value_function_uses_implicit_intersection(formula, cell, ranges):
+    res = translate_formula(formula, cell)
+    assert res.ok, formula
+    assert res.data_ranges == ranges
+
+
+def test_translate_implicit_intersection_limits():
+    # No cell on the formula's row or column (Calc shows #VALUE!), or a 2-D range: stays native.
+    assert not translate_formula("=ABS(K9:N9)", "A1").ok
+    assert not translate_formula("=ACOSH(N9:O10)", "O108").ok
+    # Inside SUMPRODUCT the argument is an array, so the whole range is passed.
+    res = translate_formula("=SUMPRODUCT(ABS(A1:A3))", "B2")
+    assert res.ok and res.data_ranges == ["A1:A3"]
+    assert exec_result(res, CalcRange([[-1.0], [2.0], [-3.0]])) == 6.0
+    res = translate_formula("=ABS(K9:N9)", "N96")
+    assert exec_result(res, -5.0) == 5.0
+    # A range read whole elsewhere keeps data[0]; the intersected cell is added as data[1].
+    res = translate_formula("=SUMPRODUCT(A1:A3)+ABS(A1:A3)", "B2")
+    assert res.data_ranges == ["A1:A3", "A2"]
+    assert exec_result(res, [CalcRange([[1.0], [-2.0], [3.0]]), -2.0]) == 4.0
+    # ROWS/COLUMNS read the whole array, so the range inside is not intersected.
+    assert translate_formula("=ROWS(ABS(A1:A3))", "B2").data_ranges == ["A1:A3"]
+    assert translate_formula("=COLUMNS(ABS(A1:C1))", "B2").data_ranges == ["A1:C1"]

@@ -18,6 +18,7 @@ from plugin.calc.address_utils import (
     axis_range_bounds,
     canonical,
     canonical_key,
+    format_address,
     parse_address,
     parse_range_string,
     split_sheet_prefix,
@@ -48,6 +49,10 @@ class _CodegenState:
         self._range_names: list[str] = []
         # The formula's top node: its value is the cell's result, so an error value may stand.
         self.root: Any = None
+        # canonical_key of every range the emitted code reads (an intersected range is not read).
+        self.used: set[str] = set()
+        # Names of the functions whose arguments are being emitted, outermost first.
+        self.func_stack: list[str] = []
 
     def add_range(self, addr: str) -> tuple[int, int]:
         plain, mode = _split_trim_ref(addr)
@@ -63,6 +68,7 @@ class _CodegenState:
 
     def ref_expr(self, addr: str) -> str:
         idx, mode = self.add_range(addr)
+        self.used.add(canonical_key(_split_trim_ref(addr)[0]))
         expr = "data" if len(self._ranges) == 1 else f"data[{idx}]"
         # calc.trimrange returns a plain list; dtype='object' gives elementwise
         # operators while keeping cell types (bare np.asarray would stringify a
@@ -371,6 +377,51 @@ _NATIVE_DOUBLE_ADDINS = frozenset(
 )
 
 
+# Functions that take one value per argument. In a normal (non-array) cell Calc gives such an
+# argument the cell of a range on the formula's own row (column range) or column (row range):
+# implicit intersection, ScInterpreter::DoubleRefToPosSingleRef (interpr4.cxx).
+_ONE_VALUE_FUNCTIONS = frozenset({
+    "ABS", "ACOS", "ACOSH", "ACOT", "ACOTH", "ASIN", "ASINH", "ATAN", "ATAN2", "ATANH",
+    "CEILING", "CHAR", "CLEAN", "CODE", "COS", "COSH", "COT", "COTH", "CSC", "CSCH",
+    "DEGREES", "EVEN", "EXP", "FACT", "FLOOR", "INT", "LEFT", "LEN", "LN", "LOG", "LOG10",
+    "LOWER", "MID", "MOD", "ODD", "POWER", "PROPER", "RADIANS", "REPT", "RIGHT", "ROUND",
+    "ROUNDDOWN", "ROUNDUP", "SEC", "SECH", "SIGN", "SIN", "SINH", "SQRT", "T", "TAN", "TANH",
+    "TRIM", "TRUNC", "UPPER", "VALUE",
+})
+# Functions that pass a one-value result on without forcing array evaluation of their arguments.
+_INTERSECTION_CONTEXT = _ONE_VALUE_FUNCTIONS | frozenset({"IF", "IFERROR", "IFNA", "NOT"})
+
+
+def _intersect_range_arg(arg: Any, state: _CodegenState) -> str | None:
+    """Python for the cell of a literal range on the formula's row or column, or None to leave it.
+
+    Raises TranslationError when the range has no such cell (Calc shows #VALUE!), so the formula stays native.
+    """
+    if _ref_kind(arg) != "range":
+        return None
+    address = str(arg.address)
+    plain, mode = _split_trim_ref(address)
+    if mode:
+        return None
+    _sheet, local = split_sheet_prefix(plain)
+    try:
+        (sc, sr), (ec, er) = parse_range_string(local.replace("$", ""))
+        col, row = parse_address(state.cell_addr.replace("$", ""))
+    except ValueError:
+        return None
+    sc, ec = min(sc, ec), max(sc, ec)
+    sr, er = min(sr, er), max(sr, er)
+    if sc == ec and sr == er:
+        return None
+    if sc == ec and sr <= row <= er:
+        target = (sc, row)
+    elif sr == er and sc <= col <= ec:
+        target = (col, sr)
+    else:
+        raise TranslationError("UNSUPPORTED_FUNCTION", f"range {address} has no cell on the formula's row or column")
+    return state.ref_expr(plain[: len(plain) - len(local)] + format_address(*target))
+
+
 def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     raw_name = str(node.tvalue).upper().replace("_XLFN.", "")
     if raw_name in _NATIVE_DOUBLE_ADDINS:
@@ -378,14 +429,24 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     name = raw_name if raw_name in FUNCTION_EMITTERS else raw_name.removeprefix(_ANALYSIS_ADDIN_PREFIX)
     spec = _ROW_COL_EMITTERS.get(name)
     if spec is not None:
-        return spec[0](spec[1], node, state)
+        # ROWS/COLUMNS read a whole array, so a one-value function inside must not intersect.
+        state.func_stack.append(name)
+        try:
+            return spec[0](spec[1], node, state)
+        finally:
+            state.func_stack.pop()
     emitted = FUNCTION_EMITTERS.get(name)
     if emitted is None:
         raise TranslationError("UNSUPPORTED_FUNCTION", f"unsupported function {name}")
     first = node.args[0] if node.args else None
     if name in _SINGLE_CELL_BLANK_TESTS and _may_be_single_cell(first):
         raise _blank_test_error(name)
-    args = [_emit_expr(arg, state) for arg in (node.args or [])]
+    intersect = name in _ONE_VALUE_FUNCTIONS and all(f in _INTERSECTION_CONTEXT for f in state.func_stack)
+    state.func_stack.append(name)
+    try:
+        args = [(intersect and _intersect_range_arg(arg, state)) or _emit_expr(arg, state) for arg in (node.args or [])]
+    finally:
+        state.func_stack.pop()
     code = emitted(args)
     if name in _CELLWISE_IS and node is not state.root and _may_be_range(first):
         # Inside SUMPRODUCT or arithmetic, ISNUMBER(A1:A5) is one result per cell.
@@ -910,6 +971,20 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
 }
 
 
+def _emit_with_ranges(ast: Any, cell_addr: str, keep: list[str] | None) -> tuple[_CodegenState, str]:
+    """Register the formula's ranges in order (or exactly the ranges in *keep*), then emit the code."""
+    state = _CodegenState(cell_addr)
+    if keep is None:
+        for node in ast:
+            if isinstance(node, RangeNode):
+                state.add_range(node.address)
+    else:
+        for name in keep:
+            state.add_range(name)
+    state.root = ast
+    return state, _emit_expr(ast, state)
+
+
 def translate_formula(formula: str, cell_addr: str, *, functions_only: bool = False) -> TranslationResult:
     """Parse and codegen one Calc formula to ``result = …`` Python.
 
@@ -929,20 +1004,20 @@ def translate_formula(formula: str, cell_addr: str, *, functions_only: bool = Fa
     except (SyntaxError, ValueError, IndexError):
         return TranslationResult(ok=False, reason="PARSE_ERROR")
 
-    state = _CodegenState(cell_addr)
     has_function: bool | None = None
     try:
-        found_function = False
-        for node in ast:
-            if isinstance(node, RangeNode):
-                state.add_range(node.address)
-            elif isinstance(node, FunctionNode):
-                found_function = True
+        found_function = any(isinstance(node, FunctionNode) for node in ast)
         has_function = found_function
         if functions_only and not found_function:
             return TranslationResult(ok=False, has_function=False)
-        state.root = ast
-        body = _emit_expr(ast, state)
+        state, body = _emit_with_ranges(ast, cell_addr, None)
+        # Emit again when intersection added a range (a bare data spelled before it may now
+        # mean the list of ranges) or left one unread.
+        if state.used != set(state._ranges) or len(state._ranges) != len({canonical_key(_split_trim_ref(n.address)[0]) for n in ast if isinstance(n, RangeNode)}):
+            # An intersected range is not read: emit again without it so =PY() is not passed it. The
+            # cells read instead are registered up front too, so every reference is spelled data[i].
+            keep = [name for name in state.data_ranges if canonical_key(name) in state.used]
+            state, body = _emit_with_ranges(ast, cell_addr, keep)
     except TranslationError as exc:
         return TranslationResult(ok=False, reason=exc.reason, has_function=has_function)
     except IndexError:
