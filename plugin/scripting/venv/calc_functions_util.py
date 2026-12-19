@@ -111,6 +111,18 @@ def error_token(val: Any) -> str:
     return "#VALUE!"
 
 
+def error_nan(token: str) -> float:
+    """The coded NaN for a Calc error token (#DIV/0!, #N/A, Err:504); #VALUE! when the token is not known."""
+    t = token.strip().upper()
+    if t.startswith("#N/A"):
+        return NA_NAN
+    for code, name in _ERROR_CODE_TOKENS.items():
+        if code and name == t:
+            return _formula_error_nan(code)
+    match = re.fullmatch(r"ERR:([0-9]{3})", t)
+    return _formula_error_nan(int(match.group(1))) if match else VALUE_NAN
+
+
 class CalcErrorValue(Exception):
     """A Calc error raised where Python needs a plain value (calc.logical inside IF, NOT or arithmetic).
 

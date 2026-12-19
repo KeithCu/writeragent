@@ -1327,7 +1327,7 @@ def test_translate_numbers_agg_rejects_string_literal():
         ),
         pytest.param(
             "=IF(A1:.A10>1;1;0)",
-            "(1 if (np.asarray(calc.trimrange(data, 2, 2), dtype='object') > 1) else 0)",
+            "(1 if calc.compare(np.asarray(calc.trimrange(data, 2, 2), dtype='object'), '>', 1) else 0)",
             ["A1:A10"],
             True,
             id="if_cond",
@@ -1578,3 +1578,9 @@ def test_translate_range_blanks_follow_calc():
     # MIN and MAX skip blanks and text and are 0 when no number is left.
     assert run("=MIN(F49:L49)", CalcRange([[None, None, None]])) == 0.0
     assert run("=MAX(A1:A4)", CalcRange([[1.0], ["note"], [None], [7.0]])) == 7.0
+    # A trimmed reference keeps an interior blank as None; arithmetic still counts it as 0.
+    assert run("=SUMPRODUCT(A1:.A3+1)", CalcRange([[1.0], [None], [3.0]])) == 7.0
+    # Text is #VALUE! in range arithmetic, also through ^ (IEEE pow makes NaN ** 0 one).
+    res = run("=SUMPRODUCT(A1:A2^0)", CalcRange([[3.0], ["x"]]))
+    assert nan_error_code(res) == 519
+    assert run("=SUMPRODUCT(A1:A2^2)", CalcRange([[3.0], [None]])) == 9.0

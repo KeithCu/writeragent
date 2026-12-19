@@ -619,6 +619,10 @@ def test_arith_cells_counts_blanks_as_zero():
     text = calc.arith_cells(CalcRange([["x", None]]))
     assert nan_error_code(text[0][0]) == 519 and text[0][1] == 0.0
     assert nan_error_code((2 * text)[0][0]) == 519
+    # An error token keeps its code; an object array (a trimmed reference) is converted too.
+    tokens = calc.arith_cells(CalcRange([["#DIV/0!"], ["#N/A"], ["Err:504"]]))
+    assert [nan_error_code(v) for v in tokens.ravel()] == [532, 0x7FFF, 504]
+    assert calc.arith_cells(np.array([1.0, None, "x"], dtype=object))[:2].tolist() == [1.0, 0.0]
     assert calc.arith_cells(5.0) == 5.0
 
 

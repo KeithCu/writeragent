@@ -99,7 +99,7 @@ _WORKER_EXC_CODES: dict[str, int] = {
 
 _DUE_TO_EXC_RE = re.compile(r" due to: ([A-Za-z_][A-Za-z0-9_]*): ")
 # calc_functions_util.CalcErrorValue: its message is the Calc error token (calc.logical raises it).
-_CALC_ERROR_VALUE_RE = re.compile(r" due to: CalcErrorValue: (#\S+|Err:[0-9]+)")
+_CALC_ERROR_VALUE_RE = re.compile(r" due to: CalcErrorValue: (#\S+|Err:[0-9]+)", re.IGNORECASE)
 
 # Worker result codes whose run never reached a verdict on the user's code.
 # These and VENV_NOT_FOUND / USER_STOPPED stay text (table in the module

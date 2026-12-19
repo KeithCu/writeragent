@@ -143,7 +143,9 @@ def _ref_kind(node: Any) -> str | None:
     """
     if not isinstance(node, RangeNode):
         return None
-    _sheet, local = split_sheet_prefix(str(node.address))
+    # A trimmed reference (A1:.A10) would read as sheet "A1:" and cell A10 without this.
+    plain, _mode = _split_trim_ref(str(node.address))
+    _sheet, local = split_sheet_prefix(plain)
     local = local.replace("$", "")
     if ":" in local:
         return "range"
@@ -214,6 +216,9 @@ def _emit_operator(node: OperatorNode, state: _CodegenState) -> str:
         left = _emit_expr(node.left, state)
         right = _emit_expr(node.right, state)
     if op == "^":
+        if _may_be_range(node.left) or _may_be_range(node.right):
+            # IEEE pow turns a #VALUE! cell into 1 for x^0 and 1^x.
+            return f"calc.power_cells({left}, {right})"
         return f"({left} ** {right})"
     if op in _COMPARISON_OPS and (_may_be_range(node.left) or _may_be_range(node.right)):
         # Calc compares a blank as 0 or "" and text without case; NumPy sees None or NaN.

@@ -94,6 +94,7 @@ __all__ = [
     "permut",
     "pmt",
     "poisson",
+    "power_cells",
     "ppmt",
     "prob",
     "pv",
@@ -605,6 +606,21 @@ def poisson(x: Any, mean: Any, cumulative: Any = True) -> float:
     if as_nonzero(cumulative):
         return float(st.poisson.cdf(float(k), m))
     return float(st.poisson.pmf(float(k), m))
+
+
+def power_cells(base: Any, exponent: Any) -> Any:
+    """base ^ exponent for range arithmetic, keeping an error in either operand.
+
+    IEEE pow gives 1 for NaN ** 0 and for 1 ** NaN, so a #VALUE! cell (VALUE_NAN from
+    calc.arith_cells) would turn into 1. Calc keeps the error, and so does this.
+    """
+    b = np.asarray(base, dtype=float)
+    e = np.asarray(exponent, dtype=float)
+    with np.errstate(all="ignore"):
+        out = np.power(b, e)
+        # NaN + x keeps the NaN's error code.
+        out = np.where(np.isnan(b) | np.isnan(e), b + e, out)
+    return float(out) if out.ndim == 0 else out
 
 
 @propagate_errors

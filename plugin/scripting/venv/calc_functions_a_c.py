@@ -39,6 +39,7 @@ from .calc_functions_util import (
     criteria_pairs,
     criteria_reduce,
     criterion_error,
+    error_nan,
     extract_numeric_array,
     finite_or_nan,
     first_error,
@@ -501,22 +502,26 @@ def arith_cells(val: Any) -> Any:
 
     CalcRange arithmetic turns a blank into NaN, which makes A1:A5+1 NaN where Calc gives 1.
     A text cell is #VALUE! in Calc's array arithmetic; it becomes VALUE_NAN here, because in an
-    object array 2 * "ab" would repeat the text instead of failing. Anything that is not a
-    CalcRange is unchanged.
+    object array 2 * "ab" would repeat the text instead of failing. An error token keeps its code.
+    An object array (a trimmed reference) gets the same treatment; anything else is unchanged.
     """
-    if not isinstance(val, CalcRange):
-        return val
 
     def number(v: Any) -> Any:
-        if v is None:
+        if is_range_blank(v):
             return 0.0
         if isinstance(v, (bool, np.bool_)):
             return float(v)
         if isinstance(v, (int, float, np.integer, np.floating)):
             return v
+        if isinstance(v, str) and is_calc_error(v):
+            return error_nan(v)
         return VALUE_NAN
 
-    cells = [[number(v) for v in row] for row in range_cells(val)]
+    if isinstance(val, np.ndarray) and val.dtype == object:
+        return np.array([number(v) for v in val.ravel()], dtype=float).reshape(val.shape)
+    if not isinstance(val, CalcRange):
+        return val
+    cells = [[number(v) for v in row] for row in val.values]
     if val.shape == (1, 1):
         return cells[0][0]
     return np.array(cells, dtype=float)

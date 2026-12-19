@@ -946,3 +946,12 @@ def test_or_skips_text_and_blanks_in_ranges():
     assert calc.or_("x") == "#VALUE!"
     assert calc.or_([0, "#VALUE!"]) == "#VALUE!"
     assert calc.or_(np.array([0.0, 0.0])) is False
+
+
+def test_power_cells_keeps_errors_through_pow():
+    from plugin.scripting.venv.calc_functions_util import VALUE_NAN, nan_error_code
+
+    out = calc.power_cells(np.array([3.0, VALUE_NAN, 1.0]), 0)
+    assert out[0] == 1.0 and nan_error_code(out[1]) == 519
+    assert nan_error_code(calc.power_cells(1.0, VALUE_NAN)) == 519
+    assert calc.power_cells(2.0, 3) == 8.0

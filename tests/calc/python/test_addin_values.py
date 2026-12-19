@@ -549,6 +549,7 @@ def test_worker_exception_error_code() -> None:
         ("Code execution failed at line 'x' due to: CalcErrorValue: #N/A", 0x7FFF),
         ("Code execution failed at line 'x' due to: CalcErrorValue: #NUM!", 503),
         ("Code execution failed at line 'x' due to: CalcErrorValue: Err:504", 504),
+        ("Code execution failed at line 'x' due to: CalcErrorValue: err:504", 504),
         ("Code execution failed at line 'x' due to: CalcErrorValue: Err:999", 519),
         ("Unknown worker error", 519),
     ]
