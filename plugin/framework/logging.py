@@ -721,8 +721,14 @@ def _show_hung_status(status_control: Any, text: str) -> None:
     shared = _shared()
     with shared["activity_lock"]:
         act = shared["activity"]
-        # Skip if the turn ended, an approval card opened, or activity resumed since the watchdog tick.
-        if not act["phase"] or act["waiting_for_user"] or (time.monotonic() - act["last_activity"]) < _watchdog_threshold_sec:
+        # Turn ended: update_activity_state("") already posted its clear and later ticks return at `if not phase`, so nothing would remove a late Hung: label.
+        if not act["phase"]:
+            return
+        # A card opened between the watchdog tick and this post must keep its "Waiting for approval…" line.
+        if act["waiting_for_user"]:
+            return
+        # Activity resumed after the tick, so the stall decision is stale.
+        if (time.monotonic() - act["last_activity"]) < _watchdog_threshold_sec:
             return
     status_control.setText(text)
 

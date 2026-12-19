@@ -328,9 +328,11 @@ class MainThread:
         return self._initialized and self._async_callback_service is not None
 
     def _await_pending_slot_locked(self, scope: SendCancellation | None = None) -> bool:
-        """True when the pending list can take one post. Caller holds the lock.
+        """True when the pending list can take one post, marshal became ready, or *scope* was cancelled.
 
-        Waiters sleep on ``_pending_lock`` until a flush or cancel frees a slot.
+        Caller holds ``_pending_lock`` and must recheck readiness and cancellation
+        before appending. Waiters sleep on ``_pending_lock`` until a flush or
+        cancel wakes them.
         """
         deadline = time.monotonic() + _PENDING_POST_WAIT_SEC
         while len(self._pending_posts) >= _PENDING_POST_CAP:
@@ -654,7 +656,7 @@ class MainThread:
                             marshal_thread_tag(self),
                             waited,
                         )
-            elif not finished and not item.event.is_set():
+            elif not finished:
                 raise TimeoutError("Main-thread execution of %s timed out after %ss" % (_fn_label(item.fn), timeout))
 
         if item.exception is not None:
@@ -712,9 +714,10 @@ class MainThread:
         """Post function to main thread without waiting for its result.
 
         Unlike call, this does not return a result. Used for UI updates
-        from background threads. Before AsyncCallback exists, a full pending
-        list waits for a flush and then raises TimeoutError. When
-        AsyncCallback is already known missing, a full list raises that
+        from background threads. Before AsyncCallback exists, a post for a
+        cancelled scope is silently dropped (matching ``_enqueue_work``), and
+        a full pending list waits for a flush and then raises TimeoutError.
+        When AsyncCallback is already known missing, a full list raises that
         TimeoutError immediately and does not store the callable.
         """
         # Spill timer and untagged workers enqueue when AsyncCallback exists; inlining touches UNO off-main.

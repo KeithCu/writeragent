@@ -800,6 +800,10 @@ class TestWorkItemClaimLockTimeoutRace:
         real_lock = qe._claim_lock
 
         class _InterleavingClaimLock:
+            # Choreography depends on exact _claim_lock exit counts:
+            # step 1 = process_queue initial claim, step 2 = _wait_for_result
+            # timeout check, step 3 = process_queue cancel recheck. Any extra
+            # _claim_lock acquisition in either method shifts these step numbers.
             def __init__(self) -> None:
                 self._exits = 0
 
@@ -812,16 +816,13 @@ class TestWorkItemClaimLockTimeoutRace:
                 step = self._exits
                 real_lock.release()
                 if step == 1:
-                    # process_queue just claimed item (lines 483-494).
                     claimed_ev.set()
                     allow_recheck.wait(timeout=2.0)
                 elif step == 2:
-                    # _wait_for_result just exited _claim_lock (lines 629-632).
                     scope.cancel()
                     allow_recheck.set()
                     recheck_done.wait(timeout=2.0)
                 elif step == 3:
-                    # process_queue finished recheck (lines 504-508) and abandoned item.
                     recheck_done.set()
 
         qe._claim_lock = _InterleavingClaimLock()  # type: ignore[assignment]
@@ -860,12 +861,12 @@ class TestWorkItemClaimLockTimeoutRace:
         assert item.cancelled is True
         assert item._claimed is False
 
-    def test_unclaimed_item_abandoned_after_claim_lock_raises_send_cancelled(self):
-        # If an unclaimed item's event is set with SendCancelled between the
-        # waiter releasing _claim_lock and the TimeoutError branch, return the
-        # stored outcome instead of raising TimeoutError.
+    def test_unclaimed_timeout_still_raises_timeout_if_abandoned_after_claim_lock(self):
+        # Once the waiter marks an unclaimed item cancelled on timeout under
+        # _claim_lock, process_queue may immediately dequeue and abandon it with
+        # SendCancelled before the waiter reaches the raise. That is still a
+        # real timeout, not a user Stop, so the waiter must raise TimeoutError.
         from plugin.framework.queue_executor import MainThread, _WorkItem
-        from plugin.framework.send_cancellation import SendCancelled
 
         qe = MainThread()
         item = _WorkItem(lambda: None, (), {}, blocking=True)
@@ -884,7 +885,7 @@ class TestWorkItemClaimLockTimeoutRace:
         assert item.event is not None
         item.event.wait = lambda timeout=None: False  # type: ignore[method-assign]
 
-        with pytest.raises(SendCancelled):
+        with pytest.raises(TimeoutError):
             qe._wait_for_result(item, 0.01)
 
     def test_process_queue_skips_cancelled_item_via_claim_lock(self):
