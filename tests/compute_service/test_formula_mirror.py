@@ -625,7 +625,9 @@ def test_real_pool_sandbox_timeout_classified_as_timeout(real_pool: FormulaProce
                 "cells": [[0, 0, 0], [0, 1, 0]],
                 "ops": [
                     {"op": "set", "cell": [0, 0, 0], "code": "import time\ntime.sleep(4)", "timeout_ms": 1000},
-                    {"op": "set", "cell": [0, 1, 0], "code": "99"},
+                    # The timeout kills the worker, so this cell runs on a fresh one that first loads the
+                    # sandbox. A 1 s budget can run out on a busy CI runner before the cell starts.
+                    {"op": "set", "cell": [0, 1, 0], "code": "99", "timeout_ms": 10000},
                 ],
             },
             session_id=sid,
@@ -856,15 +858,15 @@ def test_pool_resolver_follows_replaced_pool() -> None:
 
 
 @pytest.mark.parametrize(
-    ("err_code", "err_msg"),
+    ("err_code", "err_msg", "cell_ran"),
     [
-        (ec.WORKER_CRASHED, "worker died"),
-        (ec.WORKER_POOL_BUSY, "pool busy"),
-        (ec.QUEUE_TIMEOUT, "queue expired"),
-        (ec.RESULT_TOO_LARGE, "frame too large"),
+        (ec.WORKER_CRASHED, "worker died", True),
+        (ec.WORKER_POOL_BUSY, "pool busy", False),
+        (ec.QUEUE_TIMEOUT, "queue expired", False),
+        (ec.RESULT_TOO_LARGE, "frame too large", True),
     ],
 )
-def test_worker_infra_error_reported_without_restarting_pass(err_code: str, err_msg: str) -> None:
+def test_worker_infra_error_reported_without_restarting_pass(err_code: str, err_msg: str, cell_ran: bool) -> None:
     def exec_fn(**kw: Any) -> dict[str, Any]:
         if kw["code"] == "fail":
             return {"status": "error", "code": err_code, "error": err_msg}
@@ -894,14 +896,64 @@ def test_worker_infra_error_reported_without_restarting_pass(err_code: str, err_
         assert [r["pass_id"] for r in res] == [1, 1]
         assert res[0]["status"] == "error"
         assert err_code in res[0]["error"] and err_msg in res[0]["error"]
-        assert res[1]["status"] == "ok" and res[1]["result"] == "tail-ok"
+        if cell_ran:
+            assert res[1]["status"] == "ok" and res[1]["result"] == "tail-ok"
+        else:
+            # A cell no worker ran ends the pass: the tail gets the same error instead of running without it.
+            assert res[1]["status"] == "error" and err_code in res[1]["error"]
+            assert [c["code"] for c in pool.exec_calls] == ["fail"]
     finally:
         mirror.shutdown()
 
 
-def test_unrun_error_on_cell0_keeps_reset_to_init_armed() -> None:
+def test_forward_read_update_after_pass_ended_early_does_not_start_a_pass() -> None:
     def exec_fn(**kw: Any) -> dict[str, Any]:
-        if kw["code"] == "c0":
+        if kw["code"] == "c":
+            return {"status": "error", "code": ec.WORKER_POOL_BUSY, "error": "busy"}
+        return _ok_env(kw["code"])
+
+    pool = _FakePool(exec_fn=exec_fn)
+    settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=0.5)
+    mirror = _make_mirror(pool, settings)
+    app = create_wsgi_app(settings, mirror=mirror)
+    sid = "settle-after-early-end"
+    try:
+        # A reads B, which comes later; C never runs, so pass 1 ends early after B's result changed.
+        _post_json(
+            app,
+            "/v1/cells/sync",
+            {
+                "sync_id": 1,
+                "cells": [[0, 0, 0], [0, 1, 0], [0, 2, 0]],
+                "ops": [
+                    {"op": "set", "cell": [0, 0, 0], "code": "a", "data": 1, "waits_on": [[0, 1, 0]], "seen": 0},
+                    {"op": "set", "cell": [0, 1, 0], "code": "b"},
+                    {"op": "set", "cell": [0, 2, 0], "code": "c"},
+                ],
+            },
+            session_id=sid,
+        )
+        res, _ = _collect_until(app, sid, after=0, count=3, until_idle=True)
+        b_seq = next(r["seq"] for r in res if r["cell"] == [0, 1, 0])
+
+        # Calc sends A's new data once it has seen B's result: that only settles A for the next pass.
+        code, rep, _ = _post_json(
+            app,
+            "/v1/cells/sync",
+            {"sync_id": 2, "ops": [{"op": "set", "cell": [0, 0, 0], "code": "a", "data": 2, "waits_on": [[0, 1, 0]], "seen": b_seq}]},
+            session_id=sid,
+        )
+        assert code == 200 and rep["started"] is False
+    finally:
+        mirror.shutdown()
+
+
+def test_unrun_error_on_cell0_ends_pass_and_next_pass_still_resets() -> None:
+    busy_once = [True]
+
+    def exec_fn(**kw: Any) -> dict[str, Any]:
+        if kw["code"] == "c0" and busy_once[0]:
+            busy_once[0] = False
             return {"status": "error", "code": ec.WORKER_POOL_BUSY, "error": "busy"}
         return _ok_env(kw["code"])
 
@@ -925,8 +977,16 @@ def test_unrun_error_on_cell0_keeps_reset_to_init_armed() -> None:
             },
             session_id=sid,
         )
-        _collect_until(app, sid, after=0, count=3, until_idle=True)
-        assert [c["reset_to_init"] for c in pool.exec_calls] == [True, True, False]
+        r1, last1 = _collect_until(app, sid, after=0, count=3, until_idle=True)
+        assert last1["running"] is False
+        assert [(r["cell"], r["status"]) for r in r1] == [([0, 0, 0], "error"), ([0, 1, 0], "error"), ([0, 2, 0], "error")]
+        assert all(ec.WORKER_POOL_BUSY in r["error"] for r in r1)
+
+        # The worker never got cell 0, so the next pass still asks it to restore the post-init namespace.
+        _post_json(app, "/v1/cells/sync", {"sync_id": 2, "run": True}, session_id=sid)
+        r2, _ = _collect_until(app, sid, after=r1[-1]["seq"], count=3, until_idle=True)
+        assert [r["status"] for r in r2] == ["ok", "ok", "ok"]
+        assert [(c["code"], c["reset_to_init"]) for c in pool.exec_calls] == [("c0", True), ("c0", True), ("c1", False), ("c2", False)]
     finally:
         mirror.shutdown()
 
@@ -1004,7 +1064,7 @@ def test_runner_unhandled_exception_publishes_internal_error_and_stays_alive() -
         mirror.shutdown()
 
 
-def test_reset_failure_reports_cell0_error_and_retries_next_pass() -> None:
+def test_reset_failure_reports_every_cell_and_retries_next_pass() -> None:
     fail_reset = [True]
 
     def reset_fn(_sid: str) -> dict[str, Any]:
@@ -1032,19 +1092,85 @@ def test_reset_failure_reports_cell0_error_and_retries_next_pass() -> None:
             },
             session_id=sid,
         )
-        r1, last1 = _collect_until(app, sid, after=0, count=1, until_idle=True)
+        r1, last1 = _collect_until(app, sid, after=0, count=2, until_idle=True)
         assert last1["running"] is False
-        assert r1[0]["cell"] == [0, 0, 0]
-        assert r1[0]["status"] == "error"
-        assert ec.WORKER_POOL_BUSY in r1[0]["error"] and "cannot reset now" in r1[0]["error"]
+        assert [(r["cell"], r["status"]) for r in r1] == [([0, 0, 0], "error"), ([0, 1, 0], "error")]
+        assert all(ec.WORKER_POOL_BUSY in r["error"] and "cannot reset now" in r["error"] for r in r1)
         assert pool.exec_calls == []
 
         fail_reset[0] = False
         _post_json(app, "/v1/cells/sync", {"sync_id": 2, "run": True}, session_id=sid)
-        r2, _ = _collect_until(app, sid, after=1, count=2, until_idle=True)
+        r2, _ = _collect_until(app, sid, after=r1[-1]["seq"], count=2, until_idle=True)
         assert [r["status"] for r in r2] == ["ok", "ok"]
         assert len(pool.reset_calls) == 2
         assert pool.exec_calls[0]["reset_to_init"] is False
+    finally:
+        mirror.shutdown()
+
+
+def _three_cell_sync(**extra: Any) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "sync_id": 1,
+        "cells": [[0, 0, 0], [0, 1, 0], [0, 2, 0]],
+        "ops": [
+            {"op": "set", "cell": [0, 0, 0], "code": "a"},
+            {"op": "set", "cell": [0, 1, 0], "code": "b"},
+            {"op": "set", "cell": [0, 2, 0], "code": "c"},
+        ],
+    }
+    body.update(extra)
+    return body
+
+
+def _pass_results_by_cell(results: list[dict[str, Any]], pass_id: int) -> dict[tuple[int, ...], dict[str, Any]]:
+    return {tuple(r["cell"]): r for r in results if r["pass_id"] == pass_id}
+
+
+def test_runner_exception_gives_every_later_cell_a_result() -> None:
+    def exec_fn(**kw: Any) -> Any:
+        # None is not an envelope, so _run_pass raises and _run_session's guard ends the pass.
+        return None if kw["code"] == "b" else _ok_env(kw["code"])
+
+    pool = _FakePool(exec_fn=exec_fn)
+    settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=0.5)
+    mirror = _make_mirror(pool, settings)
+    app = create_wsgi_app(settings, mirror=mirror)
+    sid = "guard-all-cells"
+    try:
+        _post_json(app, "/v1/cells/sync", _three_cell_sync(), session_id=sid)
+        res, last = _collect_until(app, sid, after=0, until_idle=True)
+        assert last["running"] is False
+        by_cell = _pass_results_by_cell(res, 1)
+        assert sorted(by_cell) == [(0, 0, 0), (0, 1, 0), (0, 2, 0)]
+        assert by_cell[(0, 1, 0)]["status"] == "error"
+    finally:
+        mirror.shutdown()
+
+
+def test_unrun_infra_error_mid_pass_does_not_run_later_cells_without_it() -> None:
+    # A busy pool never ran cell b, so its names are missing from the shared namespace. Running
+    # cell c next would give it errors Excel never shows; the pass has to run b again first or stop.
+    busy_once = [True]
+
+    def exec_fn(**kw: Any) -> dict[str, Any]:
+        if kw["code"] == "b" and busy_once[0]:
+            busy_once[0] = False
+            return {"status": "error", "code": ec.WORKER_POOL_BUSY, "error": "busy"}
+        return _ok_env(kw["code"])
+
+    pool = _FakePool(exec_fn=exec_fn)
+    settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=0.5)
+    mirror = _make_mirror(pool, settings)
+    app = create_wsgi_app(settings, mirror=mirror)
+    sid = "busy-mid-pass"
+    try:
+        _post_json(app, "/v1/cells/sync", _three_cell_sync(), session_id=sid)
+        res, last = _collect_until(app, sid, after=0, until_idle=True)
+        assert last["running"] is False
+        codes = [c["code"] for c in pool.exec_calls]
+        first_b = codes.index("b")
+        assert codes[first_b + 1 : first_b + 2] != ["c"], codes
+        assert sorted(_pass_results_by_cell(res, 1)) == [(0, 0, 0), (0, 1, 0), (0, 2, 0)]
     finally:
         mirror.shutdown()
 
