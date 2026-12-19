@@ -609,9 +609,9 @@ class TableSetCell(ToolWriterTableBase):
         "Set the plain-text content of ONE table cell, addressed A1-style (e.g. 'B2'). "
         "Writer: the new text keeps the character formatting of the text it replaces, writing the "
         "cell's current text changes nothing, and the write is recorded as a tracked change while "
-        "Track Changes or review mode is on. A cell holding a formula or a number value becomes plain "
-        "text (the formula is removed). A cell that hosts a nested table keeps that table and rewrites "
-        "only the host paragraphs; edit the nested table by its own name."
+        "Track Changes or review mode is on. With Track Changes off, a cell holding a formula or a "
+        "number value becomes plain text (the formula is removed). A cell that hosts a nested table "
+        "keeps that table and rewrites only the host paragraphs; edit the nested table by its own name."
     )
     is_mutation: bool | None = True
     parameters: dict[str, Any] | None = {

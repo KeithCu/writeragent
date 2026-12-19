@@ -268,7 +268,7 @@ class FootnotesEdit(ToolWriterFootnoteBase):
                 if blockers:
                     return self._tool_error(
                         "Cannot edit %s at index %d with footnote_edit because it contains more than plain text (%s). "
-                        "Report this in your answer so the main agent can edit the text inside it."
+                        "Report this so the text can be edited directly."
                         % (note_type, index, ", ".join(blockers)),
                         code="RICH_CONTENT_NOT_SUPPORTED",
                     )

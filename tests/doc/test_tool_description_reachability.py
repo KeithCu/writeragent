@@ -2,7 +2,11 @@
 # Copyright (c) 2026 KeithCu
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Lint: tool descriptions must not name tools the caller cannot invoke."""
+"""Lint: tool descriptions must not name tools the caller cannot invoke.
+
+Scans each app's main list and base specialized domains (not sub-domain forms
+such as ``python:writer``).
+"""
 
 from __future__ import annotations
 
@@ -17,54 +21,50 @@ _DOC_TYPES = ("writer", "calc", "draw", "impress")
 # Always skipped when scanning descriptions: main-chat delegation helper itself.
 _SKIP_TOOL_NAMES = frozenset({"delegate_to_subagent"})
 
-# Exact (tool_name, named_tool) pairs allowed with a reason. Must stay empty of
-# the five cases fixed by WA-API-DESCRIPTION-FIXES.
-_ALLOWLIST: dict[tuple[str, str], str] = {
-    # English word "search" or target='search' enum value, not the search tool.
-    ("chart_delete", "search"): "English verb 'search' in sheet/page parameter description.",
-    ("chart_get_info", "search"): "English verb 'search' in sheet/page parameter description.",
-    ("chart_list", "search"): "English verb 'search' in sheet/page parameter description.",
-    ("embedded_insert", "search"): "target='search' enum value, not the search tool.",
-    ("frame_insert", "search"): "target='search' enum value, not the search tool.",
-    ("index_add_mark", "search"): "target='search' enum value, not the search tool.",
-    ("index_create", "search"): "target='search' enum value, not the search tool.",
-    ("list_functions", "search"): "English noun 'search' in description.",
-    ("page_replace_header_footer_text", "search"): "Prose 'search-replace', not the search tool.",
-    ("pivot_table_delete", "search"): "English verb 'search' in sheet parameter description.",
-    ("pivot_table_refresh", "search"): "English verb 'search' in sheet parameter description.",
-    ("research_grep_nearby_files", "search"): "English verb 'search' in pattern description.",
-    ("search_cells", "search"): "English verb 'search' in sheet parameter description.",
-    # Pre-existing analogies, negative contrasts, or cross-domain/cross-app notes.
+# Tool names that are also ordinary English words or parameter enum values (e.g.
+# target='search'). Only flag them when written as a call (`search(`).
+_WORD_TOOL_NAMES = frozenset({"search"})
+
+# Legitimate mentions where naming an unreachable tool is accurate and non-misleading
+# (analogies, negative contrasts, hedged clauses, cross-app docs, or round-trip contracts).
+# Must stay empty of the five cases fixed by WA-API-DESCRIPTION-FIXES.
+_ALLOWED: dict[tuple[str, str], str] = {
     ("apply_style", "style_format_text"): "Contrast explaining clear_direct vs style_format_text reset.",
-    ("comment_add", "comment_list"): "Names comment_list as source of parent_name (separate from comment_resolve fix).",
     ("comment_list", "tracking_list"): "Analogy for clamping values below 1.",
     ("deep_research_search_web", "apply_content"): "Hedged: 'only when that tool is in your tool list'.",
     ("form_create_control", "shape_fill_fields"): "Negative contrast for paper-form blanks.",
     ("form_create_control", "shape_upsert"): "Negative contrast for paper-form blanks.",
     ("frame_set_properties", "shape_upsert"): "Negative contrast for Word text boxes.",
     ("get_content", "apply_content"): "Core reader param explains round-trip contract with apply_content.",
-    ("image_crop_and_highlight", "image_get"): "Pre-existing cross-domain verification hint (images domain).",
-    ("image_extract_structure", "image_list"): "Explicitly labeled '(images domain)'.",
-    ("image_get", "get_content"): "Cross-app description naming Writer source tool.",
-    ("image_get", "get_sheet_summary"): "Cross-app description naming Calc source tool.",
-    ("image_get", "image_list"): "Cross-app description naming specialized image_list.",
-    ("image_insert", "page_set_style_properties"): "Pre-existing cross-domain hint (page domain).",
-    ("image_list", "shape_delete"): "Explains what shape_index represents.",
+    ("image_extract_structure", "image_list"): "Explicitly labeled '(images domain)' as source of image_name.",
+    ("image_get", "get_content"): "Cross-app description explicitly qualified 'on Writer/Calc'.",
+    ("image_get", "get_sheet_summary"): "Cross-app description explicitly qualified 'on Writer/Calc'.",
+    ("image_get", "image_list"): "Cross-app description explicitly qualified 'on Writer/Calc'.",
     ("index_add_mark", "field_insert"): "Negative contrast ('Do not use field_insert').",
     ("page_replace_header_footer_text", "apply_content"): "Analogy to apply_content search-replace.",
     ("page_set_header_footer_text", "apply_content"): "Analogy to StarWriter import used by apply_content.",
     ("peer_send_result", "workflow_finished"): "Peers run inside specialized loops where workflow_finished exists.",
     ("peer_send_work", "workflow_finished"): "Peers run inside specialized loops where workflow_finished exists.",
-    ("python_run_script", "image_insert"): "Pre-existing cross-domain hint (python domain).",
     ("read_range", "write_range"): "Core reader description contrasts with write_range.",
-    ("shape_get_summary", "frame_get_info"): "Explains why Writer frames omit size here.",
-    ("shape_get_summary", "image_get_info"): "Explains why Writer pictures omit size here.",
-    ("shape_upsert", "page_get_info"): "Calc lacks page_get_info; shared Draw/Writer description.",
-    ("shape_upsert", "shape_get_tree"): "Pre-existing cross-app/domain note for paper-form blanks.",
-    ("sheet_create", "write_range"): "Pre-existing cross-domain follow-up note (sheets domain).",
+    ("shape_get_summary", "frame_get_info"): "Explains why Writer frames omit size in this summary.",
+    ("shape_get_summary", "image_get_info"): "Explains why Writer pictures omit size in this summary.",
     ("sort_range", "write_range"): "Negative contrast ('not rewrite the block with write_range').",
     ("style_create", "apply_content"): "Explains conditional style behavior on rewrite.",
     ("style_get_info", "page_get_style_properties"): "Analogy describing shared payload shape.",
+}
+
+# Known instructive cross-domain mentions tracked as follow-up debt (do not treat
+# as approved patterns). Follow-up: reword or add to required_core_tools.
+# Must stay empty of the five cases fixed by WA-API-DESCRIPTION-FIXES.
+_KNOWN_UNREACHABLE: dict[tuple[str, str], str] = {
+    ("comment_add", "comment_list"): "Follow-up: main list lacks comment_list (separate from comment_resolve fix).",
+    ("image_crop_and_highlight", "image_get"): "Follow-up: images domain instructs calling image_get.",
+    ("image_insert", "page_set_style_properties"): "Follow-up: images domain instructs calling page_set_style_properties.",
+    ("image_list", "shape_delete"): "Follow-up: images domain references shape_delete for shape_index.",
+    ("python_run_script", "image_insert"): "Follow-up: python domain plot recipe instructs calling image_insert.",
+    ("shape_upsert", "page_get_info"): "Follow-up: Calc shapes domain lacks page_get_info.",
+    ("shape_upsert", "shape_get_tree"): "Follow-up: Writer/Calc shapes domain lacks shape_get_tree.",
+    ("sheet_create", "write_range"): "Follow-up: sheets domain instructs calling write_range after create.",
 }
 
 # Matches a delegation clause like:
@@ -86,6 +86,7 @@ def _iter_description_texts(tool: ToolBase, doc_type: str) -> list[tuple[str, st
     if desc:
         out.append(("description", desc))
 
+    # Walks properties and items only; anyOf/oneOf schemas are not currently scanned.
     def _walk(schema: Any, path: str) -> None:
         if not isinstance(schema, dict):
             return
@@ -107,6 +108,9 @@ def _iter_description_texts(tool: ToolBase, doc_type: str) -> list[tuple[str, st
 
 
 def _domains_for_doc_type(registry: ToolRegistry, doc_type: str) -> list[str]:
+    # Matches plugin/framework/tool.py:_is_specialized_domain_tool: some tools
+    # (document_research, deep_research, brainstorming, writing_plan, peer) set
+    # specialized_domain directly on ToolBase subclasses, not ToolSpecialBase.
     domains = {
         str(getattr(t, "specialized_domain"))
         for t in registry.get_tools(doc_type=doc_type, exclude_tiers=())
@@ -153,9 +157,11 @@ def _find_unreachable_mentions(registry: ToolRegistry) -> list[str]:
                             continue
                         for match in name_re.finditer(sentence):
                             named = match.group(1)
+                            if named in _WORD_TOOL_NAMES and sentence[match.end():match.end() + 1] != "(":
+                                continue
                             if named == tool.name or named in available:
                                 continue
-                            if (tool.name, named) in _ALLOWLIST:
+                            if (tool.name, named) in _ALLOWED or (tool.name, named) in _KNOWN_UNREACHABLE:
                                 continue
                             key = (toolset_label, tool.name, field, named)
                             if key not in seen:

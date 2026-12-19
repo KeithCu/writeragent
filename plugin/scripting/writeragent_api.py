@@ -3041,7 +3041,7 @@ class _TableProxy:
         return _result(call_host_tool("table_merge_cells", name=name, cell_range=cell_range))
 
     def set_cell(self, cell: str, text: str, *, name: str | None = None, page: int | None = None, index: int | None = None) -> _Item:
-        """Set the plain-text content of ONE table cell, addressed A1-style (e.g. 'B2'). Writer: the new text keeps the character formatting of the text it replaces, writing the cell's current text changes nothing, and the write is recorded as a tracked change while Track Changes or review mode is on. A cell holding a formula or a number value becomes plain text (the formula is removed). A cell that hosts a nested table keeps that table and rewrites only the host paragraphs; edit the nested table by its own name.
+        """Set the plain-text content of ONE table cell, addressed A1-style (e.g. 'B2'). Writer: the new text keeps the character formatting of the text it replaces, writing the cell's current text changes nothing, and the write is recorded as a tracked change while Track Changes or review mode is on. With Track Changes off, a cell holding a formula or a number value becomes plain text (the formula is removed). A cell that hosts a nested table keeps that table and rewrites only the host paragraphs; edit the nested table by its own name.
 
         Args:
             cell (required): A1-style cell address, e.g. 'B2'.
@@ -3145,7 +3145,7 @@ class _WriterProxy:
     """Proxy for writer tools."""
 
     def apply_content(self, content: list[str] | str, *, target: str | None = None, old_content: str | None = None, start_anchor: str | None = None, end_anchor: str | None = None, all_matches: bool = False, occurrence: int | None = None, position: str = 'replace', dry_run: bool | None = None, regex: bool = False, case_sensitive: bool | None = None, hyperlink_url: str | None = None) -> _Item:
-        """Insert or replace content. To replace the ENTIRE document use target='full_document' with content only — do NOT pass the whole document as old_content. Use target='beginning', 'end', or 'selection' to insert. Use target='search' with old_content or both start_anchor and end_anchor for find-and-replace of a specific substring or range. target='full_document' is refused when the document has a table of contents or other index. An empty replacement that removes the last text in a table deletes that table.
+        """Insert or replace content. To replace the ENTIRE document use target='full_document' with content only — do NOT pass the whole document as old_content. Use target='beginning', 'end', or 'selection' to insert. Use target='search' with old_content or both start_anchor and end_anchor for find-and-replace of a specific substring or range. target='full_document' is refused when the document has a table of contents or other index. With Track Changes off, editing a number or formula cell converts it to plain text. An empty replacement that removes the last text in a table deletes that table.
 
         Args:
             content (required): HTML or plain-text fragments: prefer a list with one HTML block (<p>, <h1>, ...) per item; one string is also accepted and is read the same way (a list is joined with single newlines: in plain text a newline is a line break and a blank line starts a new paragraph, except that with start_anchor/end_anchor every line becomes its own paragraph and an old_content search replace keeps every newline as a line break; use one <p> per item for paragraphs). No Markdown. An empty search replacement deletes the match.

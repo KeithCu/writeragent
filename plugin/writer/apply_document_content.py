@@ -811,6 +811,7 @@ class ApplyDocumentContent(ToolBase):
         "Use target='beginning', 'end', or 'selection' to insert. "
         "Use target='search' with old_content or both start_anchor and end_anchor for find-and-replace of a specific substring or range. "
         "target='full_document' is refused when the document has a table of contents or other index. "
+        "With Track Changes off, editing a number or formula cell converts it to plain text. "
         "An empty replacement that removes the last text in a table deletes that table."
     )
     parameters: dict[str, Any] | None = {
