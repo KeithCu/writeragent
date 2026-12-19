@@ -52,9 +52,11 @@ log = logging.getLogger("compute_service.mirror")
 # post-init namespace restoration in one place.
 reset_namespace_per_pass: bool = True
 
-# Codes where no worker ran the cell: the post-lease unrun set plus the pre-lease busy and
-# internal-error codes. Later cells would miss the names that cell defines, so the pass stops there.
-_UNRUN_CODES = ec.UNRUN_RESULT_CODES | frozenset({ec.WORKER_POOL_BUSY, ec.INTERNAL_ERROR})
+# Codes where no worker ran the cell (or the service is stopping): the post-lease unrun set plus
+# the pre-lease busy and shutdown codes, and INTERNAL_ERROR, which _call_execute returns when the
+# pool call itself raised (no worker reply). Later cells would miss the names that cell defines,
+# so the pass stops there.
+_UNRUN_CODES = ec.UNRUN_RESULT_CODES | frozenset({ec.WORKER_POOL_BUSY, ec.SERVICE_SHUTDOWN, ec.INTERNAL_ERROR})
 
 
 class FormulaPoolLike(Protocol):
@@ -711,8 +713,11 @@ class CellMirror:
     def _wait_for_draining(self, session: _Session) -> bool:
         """Wait until every evicted runner for *session.session_id* has exited.
 
-        Returns False if *session* stopped or the mirror shut down while waiting.
-        Caller must not hold ``_lock`` or ``session.cond``.
+        The old and new runners share one pool session (the workbook kernel also used by
+        ``/v1/execute`` and ``/v1/session/reset``), so a late call from the old runner must
+        finish before the new runner's first reset or execute. Returns False if *session*
+        stopped or the mirror shut down while waiting. Caller must not hold ``_lock`` or
+        ``session.cond``.
         """
         while True:
             with self._lock:
@@ -721,15 +726,13 @@ class CellMirror:
                 with session.cond:
                     if session.stopped:
                         return False
-                draining = self._draining.get(session.session_id)
                 other_runner: BackgroundHandle | None = None
-                if draining:
-                    for old in draining:
-                        if old is session:
-                            continue
-                        if old.runner is not None and old.runner.is_alive():
-                            other_runner = old.runner
-                            break
+                for old in self._draining.get(session.session_id, ()):
+                    if old is session:
+                        continue
+                    if old.runner is not None and old.runner.is_alive():
+                        other_runner = old.runner
+                        break
                 if other_runner is None:
                     return True
             other_runner.join(timeout=0.05)
@@ -783,10 +786,8 @@ class CellMirror:
             with self._lock:
                 draining = self._draining.get(session.session_id)
                 if draining is not None:
-                    try:
+                    if session in draining:
                         draining.remove(session)
-                    except ValueError:
-                        pass
                     if not draining:
                         self._draining.pop(session.session_id, None)
 
@@ -886,7 +887,8 @@ class CellMirror:
                     return
                 pass_obj.running_cell = None
                 if envelope.get("session_reset") and pass_obj.ran_cell and not pass_obj.kernel_restarted:
-                    # The worker lost the namespace that earlier cells of this pass built; re-run the pass once from cell 0.
+                    # The worker lost the namespace that earlier cells of this pass built; re-run the pass once from cell 0
+                    # and re-arm reset_to_init so the rerun does not see names the resetting cell left in the new namespace.
                     pass_obj.kernel_restarted = True
                     pass_obj.ran_cell = False
                     pass_obj.next_index = 0

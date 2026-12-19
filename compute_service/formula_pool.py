@@ -370,6 +370,7 @@ class FormulaProcessPool(BaseProcessPool):
         """Record the session (the only insert into ``_sessions``) after a cell ran, then release *leased*."""
         try:
             with self._cond:
+                # shutdown() already cleared _sessions; an execute still in flight must not re-insert its row.
                 if (
                     not self._is_shutdown
                     and session_id is not None
@@ -378,7 +379,9 @@ class FormulaProcessPool(BaseProcessPool):
                 ):
                     now = time.monotonic()
                     sess = self._sessions.get(session_id)
-                    # If child is None, the session is registered as stale so the next call reports session_reset.
+                    # An existing row whose child is gone goes stale so the next call reports session_reset.
+                    # A brand-new id whose first call timed out with no reply (spawn spent the clock, or the
+                    # host killed it) owns no namespace yet, so it gets no row and the next call is a plain first call.
                     if sess is not None:
                         sess.worker = leased
                         sess.child = leased.child

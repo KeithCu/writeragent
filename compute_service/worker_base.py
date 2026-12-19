@@ -249,11 +249,13 @@ class BaseProcessPool:
                 self._leased.add(w)
         if not idle_hits:
             return
+        reaped = 0
         try:
             for w in idle_hits:
                 # A child that survives SIGKILL is abandoned inside kill().
                 # The slot is then not alive, and the next lease can respawn it.
-                self._reap(w, "idle eviction")
+                if self._reap(w, "idle eviction"):
+                    reaped += 1
         finally:
             # Do not put the killed process back in idle. Idle is a successful
             # handshake or a consumed response frame. lease_any claims the cold
@@ -262,7 +264,8 @@ class BaseProcessPool:
                 for w in idle_hits:
                     self._leased.discard(w)
                 self._cond.notify_all()
-        log.info("Idle worker reaper terminated %d %s(s) idle for >%.1fs", len(idle_hits), self.worker_name, idle_ttl)
+        if reaped:
+            log.info("Idle worker reaper terminated %d %s(s) idle for >%.1fs", reaped, self.worker_name, idle_ttl)
 
     def is_enabled(self) -> bool:
         return self.num_workers > 0 and not self._is_shutdown
