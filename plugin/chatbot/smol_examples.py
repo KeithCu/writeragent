@@ -75,7 +75,7 @@ Observation: {"status": "switch_mode"}
 
 """
 
-BRAINSTORMING_EXAMPLES = """Task: "Brainstorm a sidebar export feature for WriterAgent."
+BRAINSTORMING_EXAMPLES = """Task: "Brainstorm a one-page project-status memo for the leadership team."
 
 Action:
 {
@@ -87,30 +87,30 @@ Observation: {"status": "ok", "tree": "..."}
 Action:
 {
   "name": "reply_to_user",
-  "arguments": {"answer": "<p>What file format should export support first — PDF only, or Office formats too?</p>"}
+  "arguments": {"answer": "<p>What decision or update matters most to leadership in this memo — schedule status, budget variance, or blockers needing approval?</p>"}
 }
 Observation: {"status": "ok"}
 
-Task: "Office formats too, keep it simple."
+Task: "Schedule status and any blockers needing approval. Keep it concise."
 
 Action:
 {
   "name": "reply_to_user",
-  "arguments": {"answer": "<p><strong>Recommended:</strong> export the active Writer document only, via UNO save APIs.</p><ul><li><strong>Recommended — sidebar button:</strong> one click, uses current doc path; smallest scope.</li><li><strong>Batch folder export:</strong> more UX work; defer unless you need many files.</li><li><strong>Cloud upload:</strong> needs auth and networking; out of scope for v1.</li></ul><p>Does the recommended sidebar-button approach work for you?</p>"}
-}
-Observation: {"status": "ok"}
-
-Action:
-{
-  "name": "reply_to_user",
-  "arguments": {"answer": "<h2>Architecture</h2><p>Sidebar Send handler calls a new export tool on the main thread; the tool resolves the active frame document and invokes UNO store APIs. Errors surface as HTML in chat.</p><p>Does this architecture section look right so far?</p>"}
+  "arguments": {"answer": "<p><strong>Recommended:</strong> a one-page summary led by status and decisions needed.</p><ul><li><strong>Recommended — executive memo:</strong> TL;DR headline, milestone table, and blocker list with owner/ask; fastest to scan.</li><li><strong>Narrative update:</strong> short prose paragraphs; better for nuance, slower for executives.</li><li><strong>Full status deck:</strong> covers background and metrics in depth; out of scope for one page.</li></ul><p>Does the recommended executive-memo format work for you?</p>"}
 }
 Observation: {"status": "ok"}
 
 Action:
 {
   "name": "reply_to_user",
-  "arguments": {"answer": "<p>Self-review: I removed a vague TBD about cloud sync and tightened the testing section before saving.</p>"}
+  "arguments": {"answer": "<h2>Outline / Sections</h2><p>Three parts: (1) headline status and key dates, (2) milestone table (on track / at risk), (3) blockers with owner and decision needed.</p><p>Does this outline section look right so far?</p>"}
+}
+Observation: {"status": "ok"}
+
+Action:
+{
+  "name": "reply_to_user",
+  "arguments": {"answer": "<p>Self-review: I removed a vague TBD on next-quarter goals and tightened the review criteria before saving.</p>"}
 }
 Observation: {"status": "ok"}
 
@@ -118,7 +118,7 @@ Action:
 {
   "name": "brainstorming_save_design_spec",
   "arguments": {
-    "content": ["<h1>Design: Sidebar Export</h1>", "<h2>Goals</h2>", "<ul><li>One-click export from chat sidebar</li></ul>", "<h2>Architecture</h2>", "<p>Main-thread UNO export from the active Writer document.</p>", "<h2>Testing</h2>", "<ul><li>Unit test export tool with mocked document</li><li>UNO smoke test on sample .odt</li></ul>"],
+    "content": ["<h1>Design: Project-Status Memo</h1>", "<h2>Goals</h2>", "<ul><li>Give leadership schedule status and blocker decisions on one page</li></ul>", "<h2>Audience &amp; Purpose</h2>", "<p>Executives scanning in under two minutes to unblock at-risk items.</p>", "<h2>Outline / Sections</h2>", "<ul><li>Headline status and key dates</li><li>Milestone table (on track / at risk)</li><li>Blockers with owner and decision needed</li></ul>", "<h2>Review Criteria</h2>", "<ul><li>Fits on one page</li><li>Every blocker names an owner and a concrete ask</li></ul>"],
     "target": "end"
   }
 }
@@ -127,14 +127,14 @@ Observation: {"status": "ok"}
 Action:
 {
   "name": "reply_to_user",
-  "arguments": {"answer": "<p>I've saved the design spec at the end of your document. Please read it there and tell me if you want any changes before implementation.</p>"}
+  "arguments": {"answer": "<p>I've saved the design spec at the end of your document. Please read it there and tell me if you want any changes before drafting.</p>"}
 }
 Observation: {"status": "ok"}
 
 Action:
 {
   "name": "reply_to_user",
-  "arguments": {"answer": "<p>Spec saved at the end of your document. Ready to implement when you are.</p>", "brainstorming_finished": true, "spec_saved": true}
+  "arguments": {"answer": "<p>Spec saved at the end of your document. Ready to draft when you are.</p>", "brainstorming_finished": true, "spec_saved": true}
 }
 Observation: {"status": "finished"}
 

@@ -125,6 +125,7 @@ def test_python_sub_agent_uses_compact_import_policy() -> None:
     for app in ("Writer", "Calc", "Draw"):
         hint = python_specialized_sub_agent_hint(app)
         assert compact in hint
+        assert "Blocked networking" not in hint
 
 
 def test_venv_policy_lists_blocked_syntax() -> None:

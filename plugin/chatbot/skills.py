@@ -46,8 +46,8 @@ If the user provides a personal writing sample or style preference, match that r
 # Scope rules sit on the heading rather than in HUMANIZER_GUIDANCE so the guidance body stays a
 # generic style list; the heading decides where it applies (document prose, not chat replies).
 HUMANIZER_PROMPT_HEADING = (
-    "[HUMANIZER GUIDANCE — for prose you write or rewrite in the document (body, cell, slide, or shape); "
-    "not chat replies or minimal \"fix this\" corrections.]"
+    "[HUMANIZER GUIDANCE — user-enabled; for prose you write or rewrite in the document (body, cell, slide, or shape); "
+    "not chat replies or minimal \"fix this\" corrections (spelling/grammar in the current sentence).]"
 )
 
 
