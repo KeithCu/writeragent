@@ -819,3 +819,20 @@ def test_apply_content_schema_qualifies_anchor_and_search_newlines() -> None:
 
     desc = ApplyDocumentContent.parameters["properties"]["content"]["description"]
     assert "start_anchor" in desc
+
+
+def test_document_research_bullets_shared_across_apps() -> None:
+    """Writer, Calc, and Draw keep their own triggers but share identical document_research bullet lines."""
+    writer_bullets = WRITER_CORE_DIRECTIVES.splitlines()[1:3]
+    calc_bullets = CALC_CORE_DIRECTIVES.splitlines()[1:3]
+    draw_bullets = DRAW_CORE_DIRECTIVES.splitlines()[1:3]
+    assert len(writer_bullets) == 2
+    assert writer_bullets == calc_bullets == draw_bullets
+
+
+def test_apply_content_html_header_names_real_tool() -> None:
+    """APPLY_DOCUMENT_TARGET_RULES header names apply_content, not the nonexistent APPLY_DOCUMENT_CONTENT."""
+    from plugin.framework.prompts import APPLY_DOCUMENT_TARGET_RULES
+
+    header = APPLY_DOCUMENT_TARGET_RULES.splitlines()[0]
+    assert header == "APPLY_CONTENT AND HTML (CRITICAL):"
