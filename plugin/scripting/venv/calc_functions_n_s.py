@@ -38,13 +38,17 @@ from .calc_functions_util import (
     convert_base,
     criteria_pairs,
     criteria_reduce,
+    criterion_error,
     extract_numeric_array,
     finite_or_nan,
     first_error,
     is_calc_error,
+    is_coded_error,
     is_number,
+    is_range_blank,
     logical_bits,
     map_scalar_args,
+    multi_criteria_mask,
     npf_annuity,
     npf_period_payment,
     npf_result,
@@ -923,7 +927,8 @@ def sech(x: Any) -> float:
         return 0.0
 
 
-def seriessum(x: Any, n: Any, m: Any, coefficients: Any) -> float:
+@propagate_errors
+def seriessum(x: Any, n: Any, m: Any, coefficients: Any) -> float | str:
     # A complex or non-finite term is #NUM!. Python's (-x)**float is complex.
     try:
         x_val = float(x)
@@ -1269,7 +1274,7 @@ def subtotal(fn_num: Any, r: Any) -> float | str:
     if fn == 2:
         return float(len(arr))
     if fn == 3:
-        return float(sum(1 for x in flat if x is not None and x != ""))
+        return float(sum(1 for x in flat if not is_range_blank(x) and x != ""))
     if fn == 4:
         return float(np.max(arr)) if len(arr) else 0.0
     if fn == 5:
@@ -1305,6 +1310,15 @@ def sumifs(sr: Any, *args: Any) -> float | str:
     pairs = criteria_pairs(args)
     if pairs is None:
         return float("nan")
+    if is_coded_error(sr):
+        # An error cell sum range follows criterion-error, match, then error order.
+        err = criterion_error(c for _r, c in pairs)
+        if err is not None:
+            return err
+        mask = multi_criteria_mask(pairs)
+        if mask is None or mask.size != 1:
+            return float("nan")
+        return (sr.strip() if isinstance(sr, str) else float(sr)) if mask.any() else 0.0
     if isinstance(sr, str):
         return 0.0
     res = criteria_reduce(sr, pairs, sum)

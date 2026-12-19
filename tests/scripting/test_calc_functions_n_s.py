@@ -25,7 +25,7 @@ import pytest
 
 import plugin.scripting.calc_functions as calc
 from plugin.scripting.calc_range import CalcRange
-from plugin.scripting.venv.calc_functions_util import DIV0_NAN, nan_error_code
+from plugin.scripting.venv.calc_functions_util import DIV0_NAN, NA_NAN, VALUE_NAN, nan_error_code
 
 _INF = float("inf")
 
@@ -263,7 +263,8 @@ def test_npv_skips_non_numeric():
 
 def test_nan_cells_propagate_in_npv_sumsq_subtotal():
     # na() and error tokens propagate through NPV, SUMSQ, and SUBTOTAL's
-    # numeric functions. COUNT skips errors and COUNTA counts them.
+    # numeric functions. COUNT skips errors and COUNTA counts coded errors
+    # while skipping plain-NaN blanks.
     # NPV counts booleans as 1 and 0.
     nan = float("nan")
     assert math.isnan(calc.npv(0.1, 100, nan, 100))
@@ -283,8 +284,10 @@ def test_nan_cells_propagate_in_npv_sumsq_subtotal():
     assert math.isnan(calc.subtotal(7, [1.0, 3.0, nan]))
     assert calc.subtotal(2, [1.0, nan, 2.0]) == 2.0
     assert calc.subtotal(2, [nan]) == 0.0
-    assert calc.subtotal(3, [1.0, nan]) == 2.0
-    assert calc.subtotal(3, [nan]) == 1.0
+    assert calc.subtotal(3, [1.0, nan]) == 1.0
+    assert calc.subtotal(3, [nan]) == 0.0
+    assert calc.subtotal(3, [1.0, NA_NAN]) == 2.0
+    assert calc.subtotal(3, [NA_NAN]) == 1.0
     assert calc.subtotal(9, []) == 0.0
     # 109 subtracts 100 once and is still SUM, so the NaN still propagates.
     assert math.isnan(calc.subtotal(109, [1.0, nan, 2.0]))
@@ -1005,3 +1008,31 @@ def test_searching_restores_the_default_afterwards():
     with pytest.raises(ZeroDivisionError):
         searching("p", lambda: 1 / 0)
     assert countif(cells, "x*") == 2.0
+
+
+def test_sumifs_error_sum_range():
+    assert calc.sumifs("#DIV/0!", [1], 1) == "#DIV/0!"
+    assert calc.sumifs(" #N/A ", [1], 1) == "#N/A"
+    val_err = calc.sumifs(VALUE_NAN, [1], 1)
+    assert isinstance(val_err, float) and math.isnan(val_err) and nan_error_code(val_err) == 519
+    assert calc.sumifs("#DIV/0!", [2], 1) == 0.0
+    assert calc.sumifs(VALUE_NAN, [2], 1) == 0.0
+    crit_err = calc.sumifs("#DIV/0!", [1], NA_NAN)
+    assert isinstance(crit_err, float) and math.isnan(crit_err) and nan_error_code(crit_err) == 0x7FFF
+    assert math.isnan(calc.sumifs("#DIV/0!", [1, 2], 1))
+    assert math.isnan(calc.sumifs("#DIV/0!", [1, 2], 1, [1], 1))
+    assert calc.sumifs("not-a-number", [1], 1) == 0.0
+    assert math.isnan(calc.sumifs("#DIV/0!", [1]))
+
+
+def test_subtotal_counta_skips_plain_nan_blanks():
+    assert calc.subtotal(3, [1.0, float("nan"), "a", None, ""]) == 2.0
+    assert calc.subtotal(3, [1.0, NA_NAN, "#DIV/0!", float("nan")]) == 3.0
+
+
+def test_seriessum_propagates_errors():
+    x_err = calc.seriessum(VALUE_NAN, 1, 1, [1, 2])
+    assert isinstance(x_err, float) and math.isnan(x_err) and nan_error_code(x_err) == 519
+    c_err = calc.seriessum(2, 1, 1, [1, NA_NAN])
+    assert isinstance(c_err, float) and math.isnan(c_err) and nan_error_code(c_err) == 0x7FFF
+    assert calc.seriessum("#DIV/0!", 1, 1, [1, 2]) == "#DIV/0!"
