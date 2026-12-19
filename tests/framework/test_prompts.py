@@ -473,8 +473,10 @@ def test_draw_prompt_names_only_bound_tools_and_domains(is_impress: bool) -> Non
 
     delegate_desc = next(s["function"]["description"] for s in schemas if s["function"]["name"] == "delegate_to_subagent")
     if is_impress:
-        for name in {"placeholder_list", "placeholder_set_text", "design_list", "design_apply"}:
+        for name in {"design_list", "design_apply"}:
             assert name in prompt
+        assert "IMPRESS TEXT FILLS" not in prompt
+        assert "placeholder_list" not in prompt
         for domain in impress_only_domains:
             assert f"{domain}: " in delegate_desc
     else:
@@ -531,16 +533,19 @@ def test_chat_prompt_domain_list_matches_narrowed_gateway_enum(service: str) -> 
         assert "forms: " in desc
 
 
-def test_kind_prompt_impress_keeps_placeholders_draw_omits_them() -> None:
+def test_kind_prompt_impress_keeps_design_tools_draw_omits_them() -> None:
     from plugin.framework.prompts import get_chat_system_prompt_for_kind
 
     with (
         patch("plugin.framework.config.get_config", return_value=False),
         patch("plugin.framework.client.model_fetcher.has_native_vision", return_value=True),
     ):
-        assert "placeholder_list" in get_chat_system_prompt_for_kind("impress")
+        impress_prompt = get_chat_system_prompt_for_kind("impress")
         draw_prompt = get_chat_system_prompt_for_kind("draw")
-        assert "placeholder_list" not in draw_prompt
+        assert "design_list" in impress_prompt and "design_apply" in impress_prompt
+        assert "IMPRESS TEXT FILLS" not in impress_prompt
+        assert "placeholder_list" not in impress_prompt
+        assert "design_list" not in draw_prompt and "placeholder_list" not in draw_prompt
         for tool_name in ("slide_add", "slide_delete", "slide_duplicate", "slide_move", "slide_rename", "slide_set_active"):
             assert tool_name in draw_prompt
 
@@ -769,22 +774,106 @@ def test_resolve_bullet_covers_every_mode() -> None:
 
 
 def test_writer_specialized_sub_agent_gets_review_rules() -> None:
-    """Writer specialized sub-agents receive WRITER_REVIEW_MODES_RULES once; Calc and Draw do not."""
-    writer_instr = build_specialized_sub_agent_instructions("Writer", "tracking")
-    assert writer_instr.count(WRITER_REVIEW_MODES_RULES) == 1
-    assert WRITER_REVIEW_MODES_RULES not in build_specialized_sub_agent_instructions("Calc", "tracking")
-    assert WRITER_REVIEW_MODES_RULES not in build_specialized_sub_agent_instructions("Draw", "shapes")
+    """Editing/tracking Writer sub-agents get WRITER_REVIEW_MODES_RULES; read-only Writer domains get WRITER_REVIEW_MODES_SHORT; Calc/Draw get none."""
+    from plugin.framework.prompts import (
+        WRITER_REVIEW_MODES_SHORT,
+        WRITER_SHORT_REVIEW_DOMAINS,
+        sub_agent_review_rules,
+    )
+
+    for domain in ("tracking", "tables", "styles", "comments", "vision", "page", "footnotes", "python", "unknown_domain"):
+        instr = build_specialized_sub_agent_instructions("Writer", domain)
+        assert instr.count(WRITER_REVIEW_MODES_RULES) == 1
+        assert WRITER_REVIEW_MODES_SHORT not in instr
+
+    for domain in WRITER_SHORT_REVIEW_DOMAINS:
+        instr = build_specialized_sub_agent_instructions("Writer", domain)
+        assert instr.count(WRITER_REVIEW_MODES_SHORT) == 1
+        assert WRITER_REVIEW_MODES_RULES not in instr
+
+    assert WRITER_REVIEW_MODES_SHORT in sub_agent_review_rules("Writer", ["structural"])
+    assert WRITER_REVIEW_MODES_RULES in sub_agent_review_rules("Writer", ["structural", "tables"])
+    assert WRITER_REVIEW_MODES_RULES in sub_agent_review_rules("Writer")
+
+    for label, domain in (("Calc", "tracking"), ("Calc", "structural"), ("Draw", "shapes"), ("Draw", "structural")):
+        instr = build_specialized_sub_agent_instructions(label, domain)
+        assert WRITER_REVIEW_MODES_RULES not in instr
+        assert WRITER_REVIEW_MODES_SHORT not in instr
+
+
+def test_writer_short_review_domains_exclude_editing_and_tracking() -> None:
+    """Short-review Writer domains must not include tracking, vision, or text/style editing tools."""
+    from plugin.app import get_tools
+    from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE
+    from plugin.framework.prompts import WRITER_SHORT_REVIEW_DOMAINS
+
+    assert "tracking" not in WRITER_SHORT_REVIEW_DOMAINS
+    assert "vision" not in WRITER_SHORT_REVIEW_DOMAINS
+    registry = get_tools()
+    forbidden = {"apply_content", "apply_style", "tracking_manage", "image_extract_structure"}
+    for domain in WRITER_SHORT_REVIEW_DOMAINS:
+        tools = registry.get_tools(
+            doc_type="writer",
+            active_domain=domain,
+            exclude_tiers=(),
+            uno_services_supported=frozenset({TEXT_DOCUMENT_SERVICE}),
+        )
+        names = {t.name for t in tools}
+        assert not (names & forbidden), f"{domain} exposes {names & forbidden}"
+
+
+def test_writer_and_impress_prompts_trimmed_with_guardrails_intact() -> None:
+    """Writer and Impress prompts stay below pre-trim sizes while keeping ambient HTML, Calc FORMULAS, and Draw python routing."""
+    from plugin.framework.prompts import (
+        CALC_FORMULA_SYNTAX_TEMPLATE,
+        PYTHON_ROUTING_HINT,
+        WRITER_APPLY_DOCUMENT_HTML_RULES,
+        get_chat_system_prompt_for_kind,
+    )
+
+    with (
+        patch("plugin.framework.config.get_config", return_value=False),
+        patch("plugin.framework.client.model_fetcher.has_native_vision", return_value=True),
+    ):
+        writer_prompt = get_chat_system_prompt_for_kind("writer")
+        calc_prompt = get_chat_system_prompt_for_kind("calc")
+        draw_prompt = get_chat_system_prompt_for_kind("draw")
+        impress_prompt = get_chat_system_prompt_for_kind("impress")
+
+    assert len(writer_prompt) < 10808
+    assert len(impress_prompt) < 3729
+    # HTML rules stay up front in the ambient Writer prompt.
+    assert WRITER_APPLY_DOCUMENT_HTML_RULES in writer_prompt
+    for token in (
+        "- Lists:",
+        "- Fields:",
+        "- Hand-set formatting:",
+        "warnings[].suggested_call",
+        "data-lo-list-level",
+        "data-lo-para",
+        'title="page-number"',
+    ):
+        assert token in writer_prompt
+    assert CALC_FORMULA_SYNTAX_TEMPLATE.splitlines()[0] in calc_prompt
+    assert PYTHON_ROUTING_HINT in draw_prompt
 
 
 def test_lists_prompt_rule_covers_nesting_auto_lists_and_avoids_reusable_id() -> None:
     """Regression for LISTS-13: Lists rule covers data-lo-list-level and automatic lists, and omits literal new-list-1."""
     from plugin.framework.prompts import SUB_AGENT_HTML_CONTENT_RULES
 
-    list_lines = [line for line in SUB_AGENT_HTML_CONTENT_RULES.splitlines() if line.startswith("- Lists:")]
-    assert len(list_lines) == 1
-    rule = list_lines[0]
+    lines = SUB_AGENT_HTML_CONTENT_RULES.splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith("- Lists:"))
+    end = start + 1
+    while end < len(lines) and lines[end].startswith("  "):
+        end += 1
+    block_lines = lines[start:end]
+    assert len(block_lines) == 3
+    rule = "\n".join(block_lines)
     assert "data-lo-list-level" in rule
     assert "data-lo-list-id" in rule
+    assert "data-lo-list-restart" in rule
+    assert "data-lo-list-unnumbered" in rule
     assert "automatic-style" in rule
     assert "same new `data-lo-list-id`" in rule
     # Literal example id "new-list-1" caused models to reuse it across separate new lists (LISTS-13 / P4b).

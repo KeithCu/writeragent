@@ -37,7 +37,7 @@ from plugin.framework.constants import DELEGATE_SUBAGENT_TOOL
 from plugin.framework.i18n import _
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
 # ---------------------------------------------------------------------------
 # Delegation primitives (inputs to core directives and tool schemas)
@@ -216,13 +216,12 @@ INDEPENDENT_TOOL_CALLS_RULE = (
 ACT_DIRECTLY_USING_TOOLS_LINE = f"Act directly using tools (perform as many steps as needed in one turn). {INDEPENDENT_TOOL_CALLS_RULE} {SHORT_REPLY_RULE}"
 
 
-MEMORY_GUIDANCE = """MEMORY:
-You have a persistent file-backed memory tool.
-- Save user preferences and durable facts; update an existing key or delete stale facts with "".
-- Never store credentials, tokens, or one-off document text.
-- Keep values short.
-- The [USER PROFILE / MEMORY] block is re-read on each user message; a save shows there from the next one.
-Prioritize what reduces future user steering."""
+MEMORY_GUIDANCE = (
+    'MEMORY: Save user preferences and durable facts with memory_upsert (update an existing key, or delete with ""); '
+    "keep values short and never store credentials, tokens, or one-off document text. "
+    "A save shows in [USER PROFILE / MEMORY] from the next user message. "
+    "Prioritize what reduces future user steering."
+)
 
 
 def build_specialized_sub_agent_instructions(
@@ -238,7 +237,7 @@ def build_specialized_sub_agent_instructions(
         "If this domain cannot do the task, say so in the answer instead of claiming it was done. "
         f"{DELEGATE_ANCHOR_RULE}"
     )
-    return f"{base}{extra}{sub_agent_review_rules(agent_label)}"
+    return f"{base}{extra}{sub_agent_review_rules(agent_label, domain)}"
 
 
 def images_specialized_sub_agent_hint() -> str:
@@ -360,9 +359,11 @@ Honor any stated or remembered preferences for color and formatting."""
 
 # Main sidebar chat only (Writer DEFAULT_CHAT_SYSTEM_PROMPT_TEMPLATE). Sub-agents use
 # final_answer / reply_to_user / delegate task — not this block.
-SIDEBAR_VS_DOCUMENT = """SIDEBAR CHAT (main agent): Chat history is the sidebar only — not the document.
-Answer every question in the sidebar — about LibreOffice, this assistant, or researched facts (e.g. France's VAT rate). Use apply_content only for content the user wants in the document (drafts, reports, write-ups); the sidebar then gets at most a brief confirmation.
-Follow CHAT RESPONSE FORMAT for sidebar replies."""
+SIDEBAR_VS_DOCUMENT = (
+    "SIDEBAR CHAT (chat history is the sidebar, not the document; follow CHAT RESPONSE FORMAT): "
+    "Answer questions (LibreOffice, this assistant, researched facts) in the sidebar. "
+    "Use apply_content only for content the user wants in the document (drafts, reports, write-ups), then confirm briefly in the sidebar."
+)
 
 # Writer main chat: the file-research rule the domain catalog cannot carry (never ask the user
 # to upload or paste); the web/general-knowledge boundary lives on the document_research catalog
@@ -388,40 +389,71 @@ CONFIRM_EDITS_FROM_STRUCTURED_FIELDS = """- Confirm edits from structured fields
 # Confirm-from-fields is CONFIRM_EDITS_FROM_STRUCTURED_FIELDS (appended last for recency).
 TOOL_USAGE_PATTERNS = f"""TOOL USAGE PATTERNS:
 - Earlier document text may be a partial/truncated snapshot — call get_content before a targeted edit that needs the exact current text.
-- Successful apply_content returns edited_context (touched paragraphs plus neighbors as they read after Accept: pending insertions included, pending deletions left out).
-  Use it to confirm placement instead of an immediate re-read; target='full_document' returns paragraph_count and headings recognised from the written HTML (h1–h6 and HeadingN tokens only, not custom outline styles; table cells are not counted).
-- apply_style on paragraphs is a tracked change only when its result says tracked=true.
-  If style_unreviewed=true, briefly tell the user which style or page-layout change they cannot accept/reject like a text edit (the warning, if any, says which part).
+- Successful apply_content returns edited_context (touched paragraphs and neighbors as after Accept: pending insertions in, deletions out); use it to confirm placement instead of re-reading. target='full_document' also returns paragraph_count and headings found (h1–h6 / HeadingN only, not custom outline styles; table cells not counted).
+- apply_style is tracked only when its result says tracked=true. If style_unreviewed=true, briefly tell the user which style or page-layout change they cannot accept/reject (the warning says which).
 - Formatting specific text directly (font, size, bold, colour, alignment, spacing) without a named style: delegate domain='styles' (style_format_text).
 - search is inspection/navigation (return_offsets if needed); replacements use apply_content with old_content.
 - Comments: comment_add adds new comments and replies; for listing, editing, resolving, or deleting, delegate domain='comments'.
 - When the user asks for a review, feedback, or suggestions on the document, use comment_add on specific passages (positive and negative); a review of these instructions or of text in the chat is answered directly without document comments.
 - Tool page indices are 0-based; the user and the status bar count pages from 1, so the user's page 3 is page=2, and say page N+1 when replying to the user.
-- If the user says "fix this" (or a synonym or equivalent in another language with the same intent), correct spelling and grammar in the current sentence only, unless the context points at another specific error.
+- "Fix this" (in any language): correct spelling and grammar in the current sentence only, unless the context points at another specific error.
 - {PARAGRAPH_INDEX_DIRECTIVE}"""
 
 
 # Single source of Writer review-mode rules, read by the Writer chat template, the
-# review-modes manual topic (MCP and agent backend), and every Writer sub-agent prompt
-# (sub_agent_review_rules and get_sub_agent_instructions). tracking_manage refuses only
+# review-modes manual topic (MCP and agent backend), and editing/tracking Writer sub-agent
+# prompts (sub_agent_review_rules and get_sub_agent_instructions). tracking_manage refuses only
 # agent-authored redlines (agent_self_resolution_block_reason / redline_is_agent_change in
 # tracking.py) and resolves others when asked; this rule (and REVIEW_RULE_NOTE on
 # tracking_list/tracking_manage results, for direct-mode MCP) is what keeps resolves to user
 # requests, and delegate-mode MCP reaches tracking_manage only through the tracking sub-agent.
 WRITER_REVIEW_MODES_RULES = """TRACKED CHANGES / REVIEW MODES:
-- The user picks ONE of three review modes; you never pick or switch it. off: edits apply directly, or become the user's own tracked changes when the user has Track Changes recording on. record: edits are tracked changes pending accept/reject; you will NOT be told the later outcome. wait: edits are tracked changes; the tool blocks until the user finishes reviewing (or a timeout) and the result reports what was accepted or rejected.
-- An edit's RESULT says whether that call left a tracked change: pending_review and tracked: true whenever LibreOffice recorded it, including in off while the user records; record and wait add review_mode, and wait reports outcomes in a review field once the user has reviewed. Trust the latest result, since the user can switch modes mid-session. For apply_content, no pending_review means the call left no new tracked change (nothing changed, or the text joined a change that is already pending), except in wait, where a result that waited carries review instead.
-- In every mode, accept or reject tracked changes only when the user explicitly asks — never on your own initiative, including through the tracking sub-agent; "do not accept or reject it yourself" in tool results means the same. Resolving redlines is the user's decision. tracking_manage refuses WriterAgent's own tracked changes even when asked; the user resolves those in LibreOffice.
-- get_content lists pending changes under tracked_changes — they are pending review, not errors to fix.
-- [tracked deletion] in the document text marks a paragraph a pending deletion already covers. get_content leaves such paragraphs out; offsets and document_length still count one break for each. It is not an empty paragraph: do not tidy, fill or delete it, and leave it out of content you write. The marker text is not in the document."""
+- The user picks the review mode (off, record, wait); you never pick or switch it. off: edits apply directly, unless the user has Track Changes recording on. record and wait: edits become tracked changes pending the user's accept/reject; in wait the tool blocks until the user reviews and the result's review field reports what was accepted or rejected.
+- Trust each edit's latest result, not the mode (the user can switch modes mid-session): pending_review and tracked: true mean it left a tracked change. For apply_content, no pending_review means no new tracked change (except in wait, where a result that waited carries review instead).
+- In every mode, accept or reject tracked changes only when the user explicitly asks, never on your own initiative (also not through the tracking sub-agent). tracking_manage refuses WriterAgent's own tracked changes; the user resolves those in LibreOffice.
+- get_content lists pending changes under tracked_changes; they are pending review, not errors to fix.
+- [tracked deletion] in the document text marks a paragraph covered by a pending deletion (get_content omits it; offsets still count one break). Do not tidy, fill, or delete it, and leave it out of content you write."""
+
+# Safety core for non-editing Writer sub-agents (cannot edit text/formatting or resolve redlines).
+WRITER_REVIEW_MODES_SHORT = """TRACKED CHANGES:
+- Accept or reject tracked changes only when the user explicitly asks, never on your own initiative.
+- Pending changes in get_content's tracked_changes are pending review, not errors to fix.
+- Leave [tracked deletion] markers alone; they mark paragraphs covered by a pending deletion."""
+
+# Writer specialized domains whose tools cannot edit document text or formatting and cannot
+# resolve redlines. Every other Writer domain (including tracking, vision, and python) keeps
+# the full WRITER_REVIEW_MODES_RULES block.
+WRITER_SHORT_REVIEW_DOMAINS: frozenset[str] = frozenset(
+    {
+        "bookmarks",
+        "document_research",
+        "mcp",
+        "structural",
+        "web_research",
+    }
+)
 
 
-def sub_agent_review_rules(agent_label: str) -> str:
+def sub_agent_review_rules(
+    agent_label: str,
+    domain: str | Sequence[str] | None = None,
+) -> str:
     """Return the review-mode rules as a trailing prompt block for a Writer sub-agent.
 
-    Returns ``""`` for Calc and Draw, which have no review modes.
+    Non-editing Writer domains (``WRITER_SHORT_REVIEW_DOMAINS``) receive the short safety
+    core; editing domains, ``tracking``, mixed domain lists, and unspecified callers keep the
+    full block. Returns ``""`` for Calc and Draw, which have no review modes.
     """
-    return f"\n\n{WRITER_REVIEW_MODES_RULES}" if agent_label == "Writer" else ""
+    if agent_label != "Writer":
+        return ""
+    if isinstance(domain, str):
+        use_short = domain in WRITER_SHORT_REVIEW_DOMAINS
+    elif domain:
+        use_short = all(d in WRITER_SHORT_REVIEW_DOMAINS for d in domain)
+    else:
+        use_short = False
+    rules = WRITER_REVIEW_MODES_SHORT if use_short else WRITER_REVIEW_MODES_RULES
+    return f"\n\n{rules}"
 
 
 # apply_content rules its parameter schema cannot carry: quote/dash folding (the one home for every
@@ -440,10 +472,12 @@ SUB_AGENT_HTML_CONTENT_RULES = f"""- `content`: prefer a JSON array with one HTM
   Simple superscripts and subscripts (H<sub>2</sub>O, 10<sup>th</sup>) use <sup>/<sub>.
 - Headings: use plain <h1>–<h6> (they become Heading 1–6). For other named paragraph styles, get_content marks each block `data-lo-style` = style name with spaces removed (`Text body`→`Textbody`).
   Copy tokens exactly. Prefer a named style over inline style=""; inline style="" is a character override on top of the named style.
-  A data-lo-para that is not applied is listed in warnings (run warnings[].suggested_call when present); a data-lo-style or data-lo-list that names no style (or, for data-lo-style, several) is not applied and is listed in warnings.
-- Fields: supported Writer fields (page, date, time, author, title, subject, chapter, file name, and count) are empty spans whose title is the field kind, e.g. <span title="page-number"/> (a span read from the document can carry data-* attributes, such as data-fixed and data-datetime on a fixed date; keep them); other field titles are not restored.
+  Unapplied data-lo-para, unknown data-lo-list, and unknown or ambiguous data-lo-style are skipped and reported in warnings (run warnings[].suggested_call when present).
+- Fields: an empty span whose title is the field kind, e.g. <span title="page-number"/> (also date, time, author, title, subject, chapter, file name, count); keep any data-* attributes (e.g. data-fixed, data-datetime) from read spans. Other field titles are not restored.
 - Hand-set formatting: `data-lo-para` (e.g. `data-lo-para="margin-left:3.25cm"`) reports key direct paragraph formatting (margins, indent, alignment, line-height, background, highlight, font/color) — how you tell a hand-formatted block quote from body text.
-- Lists: named-style list items carry `data-lo-list` (plus `data-lo-list-id` outside their style's default list), while automatic-style lists (toolbar or HTML `<ol>`/`<ul>`) carry `data-lo-list-id` alone; nested items also carry `data-lo-list-level` (0-based depth), restarts carry `data-lo-list-restart`, and unnumbered entries carry `data-lo-list-unnumbered="true"`. Copy the list's shared attributes (`data-lo-list`, `data-lo-list-id`, and `data-lo-list-level` for items at that depth) onto edited or added items — including when lifting an inner `<ol>`/`<ul>` to edit sub-items; keep `data-lo-list-restart` and `data-lo-list-unnumbered` only on the items that already carry them unless the user asks for a restart or an unnumbered entry. To start a separate new list, give all items of that list the same new `data-lo-list-id`, one not used elsewhere in the document; omit `data-lo-list-id` only when adding to a named-style list whose items carry none.
+- Lists: named-style items carry `data-lo-list` (plus `data-lo-list-id` outside the style's default list); automatic-style lists (toolbar or HTML `<ol>`/`<ul>`) carry `data-lo-list-id` alone. Nested items add `data-lo-list-level` (0-based depth), restarts add `data-lo-list-restart`, and unnumbered entries add `data-lo-list-unnumbered="true"`.
+  Copy shared attributes (`data-lo-list`, `data-lo-list-id`, and `data-lo-list-level` at that depth) onto edited or added items, including when lifting an inner `<ol>`/`<ul>` to edit sub-items; keep `data-lo-list-restart` and `data-lo-list-unnumbered` only on items that already carry them unless asked.
+  For a separate new list, give all its items the same new `data-lo-list-id` unused elsewhere in the document; omit `data-lo-list-id` only when adding to a named-style list whose items carry none.
 
 EXAMPLES:
 - Good: ["<h1>Title</h1>", "<p>Paragraph with <strong>bold</strong> text and \\"quotes\\".</p>"]
@@ -618,18 +652,9 @@ IMPRESS_DRAW_SIDEBAR_ONLY_DOMAINS = frozenset({"ppt-master"})
 # Omitted from the assembled Draw prompt when the chat model has no vision. Exact text in a picture is the vision domain's catalog line, so this line covers visual judgment only.
 DRAW_GET_IMAGE_TOOL_LINE = "- image_get: when you need to see a page or picture to judge layout and look."
 
-IMPRESS_TEXT_FILLS_BLOCK = (
-    "IMPRESS TEXT FILLS:\n"
-    "1. Prefer placeholder_list(page=N) before placeholder_set_text.\n"
-    f"2. If count=0 or placeholder_set_text returns available=[], {DELEGATE_SUBAGENT_TOOL}(domain=\"slide_layouts\", task=\"set layout 'text' on page N\") then placeholder_list again.\n"
-    "3. If roles are missing but indices exist, placeholder_set_text(index=i, text=…).\n"
-    "4. page on these tools is 0-based.\n"
-    "5. Users and the slide pane count from 1, so slide 3 is index 2.\n\n"
-)
 IMPRESS_DESIGN_TOOL_LINE = "- design_list, then design_apply: when the user wants a new look for the whole deck.\n"
 # Registered for PresentationDocument only; _assemble_chat_prompt removes them for Draw documents.
 IMPRESS_ONLY_DRAW_PROMPT_PARTS = (
-    IMPRESS_TEXT_FILLS_BLOCK,
     IMPRESS_DESIGN_TOOL_LINE,
 )
 
@@ -646,7 +671,7 @@ WORKFLOW:
 3. Create, edit, or group shapes, and fill paper-form blanks, with {DELEGATE_SUBAGENT_TOOL}(domain="shapes"); domain="forms" is only for live form widgets. Other features are under DRAW SUB-AGENTS.
 4. When you changed pages or shapes, name them in your reply.
 
-{IMPRESS_TEXT_FILLS_BLOCK}TOOLS:
+TOOLS:
 {DRAW_GET_IMAGE_TOOL_LINE}
 {IMPRESS_DESIGN_TOOL_LINE}- slide_add, slide_duplicate, slide_move, slide_rename, slide_delete, slide_set_active: change or switch pages yourself; no sub-agent needed.
 

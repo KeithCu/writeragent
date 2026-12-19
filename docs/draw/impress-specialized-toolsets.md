@@ -254,7 +254,7 @@ Core **placeholders** remain on the default list (`placeholder_list`, `placehold
 
 > Speaker notes and transition/layout tools use `uno_services = ["com.sun.star.presentation.PresentationDocument"]` only. Master slide tools include both `DrawingDocument` and `PresentationDocument` where applicable.
 
-The Draw/Impress prompt, the delegate enum, and the MCP domain description all come from `catalog_entries_from_base` filtered by the document's probed UNO services. A Draw prompt omits the Impress-only tools, domains, and `IMPRESS TEXT FILLS` block. Delegating to an Impress-only domain in Draw returns `UNSUPPORTED_DOCUMENT` with `details.available`.
+The Draw/Impress prompt, the delegate enum, and the MCP domain description all come from `catalog_entries_from_base` filtered by the document's probed UNO services. A Draw prompt omits Impress-only tools, domains, and the deck-design line (`IMPRESS_DESIGN_TOOL_LINE`); placeholder usage rules live on `placeholder_list` / `placeholder_set_text` rather than the ambient prompt. Delegating to an Impress-only domain in Draw returns `UNSUPPORTED_DOCUMENT` with `details.available`.
 
 ### 4.3 Shared Tools (Draw + Impress + Other Types)
 
