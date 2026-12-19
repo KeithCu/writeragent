@@ -245,26 +245,6 @@ def build_search_replace_response(
     return res
 
 
-def _outside_indexes(found: Any) -> bool:
-    return edit_locks.enclosing_index(found) is None
-
-
-def _find_ranges(
-    doc: Any, pattern: str, regex: bool, cs: bool | None, *, limit: int
-) -> tuple[list[Any], search_normalize.MatchMode]:
-    """Matches for target='search', leaving out hits inside a document index.
-
-    An index entry such as a TOC row repeats its heading, and the next index update
-    rebuilds it, so an edit there is lost and renaming a heading would land in the TOC.
-    """
-    keep = _outside_indexes if match_location.document_has_indexes(doc) else None
-    if regex:
-        resolved_cs = search_options.resolve_case_sensitive(cs)
-        hits = search_find.find_ranges_regex_case(doc, pattern, True, resolved_cs, all_matches=limit > 1, keep=keep)
-        return hits, search_normalize.MatchMode(resolved_cs, False)
-    return search_find.find_literal_ranges(doc, pattern, case_sensitive=cs, limit=limit, keep=keep)
-
-
 # ------------------------------------------------------------------
 # ApplyDocumentContent
 # ------------------------------------------------------------------
@@ -1260,7 +1240,7 @@ class ApplyDocumentContent(ToolBase):
         edit_idx = 0 if occurrence is None else occurrence
 
         try:
-            ranges, mode = _find_ranges(
+            ranges, mode = search_find.find_replaceable_ranges(
                 ctx.doc, params.pattern, params.regex, params.case_sensitive, limit=search_options.MAX_SEARCH_REPLACEMENTS
             )
         except Exception as e:
@@ -1957,7 +1937,7 @@ class ApplyDocumentContent(ToolBase):
             return res
 
         many = params.all_matches or params.occurrence is not None
-        ranges, mode = _find_ranges(
+        ranges, mode = search_find.find_replaceable_ranges(
             doc,
             params.pattern,
             params.regex,

@@ -296,7 +296,7 @@ def test_apply_style_all_matches_refuses_without_undo_manager():
 
 
 def test_apply_style_unknown_family_is_validation_error():
-    ok, err = ApplyStyle().validate(style="Heading 1", family="PageStyles")
+    ok, err = ApplyStyle().validate({"style": "Heading 1", "family": "PageStyles"})
     assert ok is False
     assert err is not None and "Invalid value for family" in err
 

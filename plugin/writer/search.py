@@ -23,19 +23,24 @@ from typing import TYPE_CHECKING, Any
 
 from plugin.doc.text_helpers import TrackedDeletions, iter_elements, with_view_cursor_left_body_locked
 from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE
-from plugin.framework.errors import reraise_if_disposed
+from plugin.framework.errors import reraise_if_disposed, uno_read
 from plugin.framework.tool import ToolBase, ToolBaseDummy
+from plugin.framework.uno_context import uno_same
+from plugin.writer import edit_locks
 from plugin.writer.match_location import LocationLabeler, enclosing_paragraph_text
 from plugin.writer.review_scan import document_has_tracked_deletions
 from plugin.writer.search_find import (
+    find_replaceable_ranges,
     find_text_ranges,
     iter_descriptor_hits_with_text,
     search_descriptor,
 )
 from plugin.writer.search_miss import TRACKED_DELETION_HINT
+from plugin.writer.search_normalize import prepare_old_content
 from plugin.writer.search_options import (
     DEFAULT_SEARCH_RESULTS,
     MAX_SEARCH_HITS,
+    MAX_SEARCH_REPLACEMENTS,
     case_sensitive_param,
     invalid_regex_tool_message,
     resolve_case_sensitive,
@@ -53,6 +58,89 @@ if TYPE_CHECKING:
 
 
 log = logging.getLogger("writeragent.writer")
+
+_EDIT_VIA_INDEX = "index row: edit the heading, then update the index"
+# Fires when a text-model hit is absent from find_replaceable_ranges: past the
+# MAX_SEARCH_REPLACEMENTS (200) cap, dropped by _skip_overlapping, partially
+# overlapping a tracked deletion, or altered by prepare_old_content (markup-like
+# text or collapsed spaces).
+_EDIT_VIA_UNADDRESSABLE = "apply_content with wider old_content"
+
+
+def _same_range(left: Any, right: Any) -> bool:
+    """True when *left* and *right* span the same start and end in the same XText."""
+    left_text = uno_read(lambda: left.getText(), None)
+    right_text = uno_read(lambda: right.getText(), None)
+    if left_text is None or right_text is None:
+        return False
+    if not uno_read(lambda: uno_same(left_text, right_text), False):
+        return False
+    return uno_read(
+        lambda: left_text.compareRegionStarts(left.getStart(), right.getStart()) == 0
+        and left_text.compareRegionStarts(left.getEnd(), right.getEnd()) == 0,
+        False,
+    )
+
+
+def _match_occurrence(found: Any, replaceable_ranges: list[Any]) -> int | None:
+    """0-based index of *found* in apply_content's replaceable match list, or None."""
+    for idx, cand in enumerate(replaceable_ranges):
+        if _same_range(found, cand):
+            return idx
+    return None
+
+
+def _is_index_match(found: Any, labeler: LocationLabeler) -> bool:
+    return labeler.has_indexes and edit_locks.enclosing_index(found) is not None
+
+
+def _build_text_model_matches(
+    doc: Any,
+    hits: list[tuple[Any, str, str, str]],
+    *,
+    use_regex: bool,
+    labeler: LocationLabeler,
+) -> list[dict[str, Any]]:
+    """Attach apply_content edit_args (or edit_via) to returned text-model hits."""
+    # Compute apply_content's replaceable range list once per distinct normalized literal text.
+    replaceable_by_key: dict[str, list[Any]] = {}
+    out: list[dict[str, Any]] = []
+    for found, shown, location, context in hits:
+        entry: dict[str, Any] = {"text": shown, "location": location, "context": context}
+        if _is_index_match(found, labeler):
+            entry["edit_args"] = None
+            entry["edit_via"] = _EDIT_VIA_INDEX
+        elif use_regex:
+            entry["edit_args"] = None
+        else:
+            search_key = prepare_old_content(shown)
+            occ: int | None = None
+            if search_key:
+                if search_key not in replaceable_by_key:
+                    try:
+                        replaceable_by_key[search_key] = find_replaceable_ranges(
+                            doc,
+                            search_key,
+                            False,
+                            True,
+                            limit=MAX_SEARCH_REPLACEMENTS,
+                        )[0]
+                    except Exception as exc:
+                        reraise_if_disposed(exc)
+                        log.exception("search: find_replaceable_ranges failed for edit_args")
+                        replaceable_by_key[search_key] = []
+                occ = _match_occurrence(found, replaceable_by_key[search_key])
+            if occ is not None:
+                entry["edit_args"] = {
+                    "old_content": shown,
+                    "occurrence": occ,
+                    "case_sensitive": True,
+                }
+            else:
+                entry["edit_args"] = None
+                entry["edit_via"] = _EDIT_VIA_UNADDRESSABLE
+        out.append(entry)
+    return out
 
 
 class SearchInDocument(ToolBase):
@@ -142,10 +230,7 @@ class SearchInDocument(ToolBase):
                 top_level={"matched_case_sensitive": case_sensitive},
             )
 
-        matches: list[dict[str, str]] = []
-
-        def add(text: str, location: str, context: str) -> None:
-            matches.append({"text": text, "location": location, "context": context})
+        text_hits: list[tuple[Any, str, str, str]] = []
 
         total_count = 0
         warning = None
@@ -163,12 +248,13 @@ class SearchInDocument(ToolBase):
                 warning = "Search stopped on a zero-width match; count may be incomplete."
                 break
             total_count += 1
-            if len(matches) < max_results:
-                add(
+            if len(text_hits) < max_results:
+                text_hits.append((
+                    found,
                     shown,
                     labeler.describe(found),
                     enclosing_paragraph_text(found, deletions),
-                )
+                ))
             try:
                 found, pre_shown = next(hits, (None, None))
             except Exception as exc:
@@ -177,18 +263,29 @@ class SearchInDocument(ToolBase):
                 warning = "Text-model search ended early after a findNext failure; count may be incomplete."
                 break
 
+        matches = _build_text_model_matches(doc, text_hits, use_regex=use_regex, labeler=labeler)
+
         shape_comment_warning = shape_sweep_skip_reason(pattern, use_regex)
         if shape_comment_warning is None:
-            for extra in (
-                iter_shape_hits(doc, pattern, use_regex, case_sensitive),
-                iter_comment_hits(doc, pattern, use_regex, case_sensitive),
+            # Floating shapes stay edit_args=None: apply_content's shape fallback
+            # (_finish_search_miss) only edits the first shape when nothing in the body
+            # matches and review mode is off, ignoring occurrence.
+            for extra, edit_via in (
+                (iter_shape_hits(doc, pattern, use_regex, case_sensitive), "shape"),
+                (iter_comment_hits(doc, pattern, use_regex, case_sensitive), "comment"),
             ):
                 for hit, location, context in extra:
                     if total_count >= MAX_SEARCH_HITS:
                         break
                     total_count += 1
                     if len(matches) < max_results:
-                        add(hit, location, context)
+                        matches.append({
+                            "text": hit,
+                            "location": location,
+                            "context": context,
+                            "edit_args": None,
+                            "edit_via": edit_via,
+                        })
                 if total_count >= MAX_SEARCH_HITS:
                     break
 

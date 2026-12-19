@@ -487,3 +487,49 @@ def test_get_sheet_summary_first_empty_cells():
     max_summary = SheetAnalyzer(bridge).get_sheet_summary(include_extras=False)
     assert max_summary["first_empty_col"] is None
     assert max_summary["first_empty_row"] == 4
+
+
+def test_get_sheet_summary_columns_with_letters():
+    bridge = MagicMock()
+    sheet = bridge.sheet_or_active.return_value
+    sheet.getName.return_value = "Sheet1"
+
+    # Used area starts at column B (index 1) with a blank header in C.
+    sheet.createCursor.return_value.getRangeAddress.return_value = MagicMock(
+        StartColumn=1, StartRow=1, EndColumn=3, EndRow=4
+    )
+    sheet.getCellRangeByPosition.return_value.getDataArray.return_value = (("Amount", "", "Notes"),)
+    summary_b = SheetAnalyzer(bridge).get_sheet_summary(include_extras=False)
+    assert summary_b["headers"] == ["Amount", None, "Notes"]
+    assert summary_b["columns"] == [
+        {"col": "B", "header": "Amount"},
+        {"col": "C", "header": None},
+        {"col": "D", "header": "Notes"},
+    ]
+
+    # Used area starts at column A (index 0).
+    sheet.createCursor.return_value.getRangeAddress.return_value = MagicMock(
+        StartColumn=0, StartRow=0, EndColumn=1, EndRow=2
+    )
+    sheet.getCellRangeByPosition.return_value.getDataArray.return_value = (("Name", "Amt"),)
+    summary_a = SheetAnalyzer(bridge).get_sheet_summary(include_extras=False)
+    assert summary_a["headers"] == ["Name", "Amt"]
+    assert summary_a["columns"] == [
+        {"col": "A", "header": "Name"},
+        {"col": "B", "header": "Amt"},
+    ]
+
+    # Empty sheet does not fail (both single blank A1 and empty data array).
+    sheet.createCursor.return_value.getRangeAddress.return_value = MagicMock(
+        StartColumn=0, StartRow=0, EndColumn=0, EndRow=0
+    )
+    sheet.getCellRangeByPosition.return_value.getCellByPosition.return_value.getFormula.return_value = ""
+    sheet.getCellRangeByPosition.return_value.getDataArray.return_value = (("",),)
+    empty_a1 = SheetAnalyzer(bridge).get_sheet_summary(include_extras=False)
+    assert empty_a1["headers"] == [None]
+    assert empty_a1["columns"] == [{"col": "A", "header": None}]
+
+    sheet.getCellRangeByPosition.return_value.getDataArray.return_value = ()
+    empty_none = SheetAnalyzer(bridge).get_sheet_summary(include_extras=False)
+    assert empty_none["headers"] == []
+    assert empty_none["columns"] == []

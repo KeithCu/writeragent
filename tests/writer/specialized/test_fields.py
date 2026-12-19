@@ -157,7 +157,7 @@ def test_fields_delete_validation_and_missing_ids(mock_ctx):
     tool = FieldsDelete()
 
     # Schema rejects non-list
-    ok, err = tool.validate(ids="1")
+    ok, err = tool.validate({"ids": "1"})
     assert ok is False
     assert err is not None and "ids" in err
 

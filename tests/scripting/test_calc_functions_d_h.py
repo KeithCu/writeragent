@@ -550,7 +550,7 @@ def test_d_functions_skip_text_and_reject_unknown_headers():
     crit = [["Name"], ["A"], ["B"], ["C"], ["D"], ["E"]]
     assert calc.dsum(db, "Score", crit) == 3.0
     assert calc.dcount(db, "Score", crit) == 2.0
-    assert calc.dcounta(db, "Score", crit) == 4.0
+    assert calc.dcounta(db, "Score", crit) == 3.0
     text_only = [["Name", "Score"], ["A", "5"]]
     assert calc.dsum(text_only, "Score", [["Name"], ["A"]]) == 0.0
     assert calc.dcount(text_only, "Score", [["Name"], ["A"]]) == 0.0
@@ -860,3 +860,19 @@ def test_hstack():
 def test_decimal_multicell_range_raises():
     with pytest.raises(TypeError):
         calc.decimal(CalcRange([["10"], ["20"]]), 10)
+
+
+def test_dcounta_skips_plain_nan_blanks():
+    db = [
+        ["Val", "Tag"],
+        [1.0, "a"],
+        [float("nan"), "a"],
+        [None, "a"],
+        ["", "a"],
+        ["text", "a"],
+        [9.0, "b"],
+    ]
+    assert calc.dcounta(db, "Val", [["Tag"], ["a"]]) == 2.0
+    err_db = [["Val", "Tag"], [1.0, "a"], [NA_NAN, "a"]]
+    err = calc.dcounta(err_db, "Val", [["Tag"], ["a"]])
+    assert isinstance(err, float) and math.isnan(err) and nan_error_code(err) == 0x7FFF

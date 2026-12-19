@@ -847,7 +847,8 @@ def minverse(matrix: Any) -> Any:
         return "#VALUE!"
 
 
-def mirr(values: Any, finance_rate: Any, reinvest_rate: Any) -> float:
+@propagate_errors
+def mirr(values: Any, finance_rate: Any, reinvest_rate: Any) -> float | str:
     vals = [float(x) for x in np.asarray(values).ravel()]
     fr = float(finance_rate)
     rr = float(reinvest_rate)

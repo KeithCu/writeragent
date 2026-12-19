@@ -1104,13 +1104,21 @@ class LlmClient:
 
         Returns a dict: {role, content, tool_calls, finish_reason, images, usage}
         """
+        requested_model = model or self.config.get("model") or "default"
+        stopped_result: dict[str, Any] = {"role": "assistant", "content": "", "tool_calls": None, "finish_reason": "stop", "images": [], "usage": {}, "model": requested_model}
         # =PROMPT() builds this client on the recalc thread without a key and
         # still waits on this worker (pump_idle=False); filling here keeps the
         # keystore read on the worker alongside the HTTP request, and a stopped
-        # run must not open the keyring's unlock prompt.
+        # run must not open the keyring's unlock prompt or resolve auth.
         if not self._stop_latched(cancel):
             fill_api_key(self.config, cancel)
-        requested_model = model or self.config.get("model") or "default"
+        if self._stop_latched(cancel):
+            # Link caller scope briefly so a pre-called client.stop() also cancels it.
+            self._request_scope(cancel)
+            self._release_request_scope(cancel)
+            log.debug("request_with_tools: Stop already requested before connect")
+            self.close_connection()
+            return stopped_result
         n_tool_defs = len(tools) if isinstance(tools, list) else 0
         provider = self.provider()
         log.info("Sending LLM chat request: provider=%s requested_model=%r stream=%s n_messages=%d n_tool_defs=%d", provider, requested_model, stream, len(messages), n_tool_defs)
@@ -1187,7 +1195,6 @@ class LlmClient:
             reasoning_replay = extract_reasoning_replay_from_response(streaming_text="".join(thinking_parts), streaming_meta=thinking_meta)
         else:
             # Sync path (nested smol / specialized). Same Stop-before-connect latch as stream.
-            stopped_result: dict[str, Any] = {"role": "assistant", "content": "", "tool_calls": None, "finish_reason": "stop", "images": [], "usage": {}, "model": requested_model}
             if self._stop_latched(cancel):
                 log.debug("request_with_tools sync: Stop already requested before connect")
                 self.close_connection()

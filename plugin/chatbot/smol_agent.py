@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import functools
 import logging
 from typing import TYPE_CHECKING, Any, Callable, Literal, cast
 
@@ -164,15 +165,26 @@ class SmolToolAdapter(SmolTool):
             )
         else:
             kwargs = prepared.kwargs
+            if self._safe:
+                call_args: tuple[Any, ...] = (ctx,)
+                call_kw = kwargs
+                runner: Callable[..., Any] = tool.execute_safe
+            else:
+                call_args = (ctx, kwargs)
+                call_kw = {}
+                runner = tool.execute_args
+
             if tool.is_async():
                 _spec_log.debug("SmolToolAdapter executing async tool '%s' on worker", self.name)
-                result = (tool.execute_safe if self._safe else tool.execute)(ctx, **kwargs)
+                result = runner(*call_args, **call_kw)
             else:
                 # Note: Even tools that do not strictly require UNO (like Librarian's MemoryTool)
                 # are marshalled to the main thread here if they are sync.
                 # This sync-default policy is intentional and the extra hop is acceptable.
                 _spec_log.debug("SmolToolAdapter executing sync tool '%s' on main thread", self.name)
-                result = main.call(tool.execute_safe if self._safe else tool.execute, ctx, **kwargs)
+                # functools.partial keeps tool kwargs out of main.call's timeout/bound_scope
+                # parameters; execute_args / positional-only ctx on ToolBase.execute_safe avoid ctx collisions.
+                result = main.call(functools.partial(runner, *call_args, **call_kw))
             # Like ToolRegistry.execute: say which arguments were dropped instead of ignoring them silently.
             if prepared.ignored and isinstance(result, dict):
                 result.setdefault("ignored_parameters", prepared.ignored)
