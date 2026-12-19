@@ -113,7 +113,7 @@ class SheetAnalyzer:
 
         Returns:
             dict with keys: sheet_name, used_range, row_count, col_count,
-            first_empty_col, first_empty_row, headers, and optionally
+            first_empty_col, first_empty_row, headers, columns, and optionally
             chart_count, charts, annotation_count, has_merges, shape_count.
         """
         sheet = self.bridge.sheet_or_active(sheet_name)
@@ -140,11 +140,14 @@ class SheetAnalyzer:
             first_empty_col, first_empty_row = "A", 1
 
         headers: list[str | None] = []
+        columns: list[dict[str, str | None]] = []
         for offset, val in enumerate(header_data[0] if header_data else ()):
             if val is not None and not isinstance(val, str):
                 # getDataArray gives raw serials; getString is the displayed text (e.g. dates).
                 val = header_range.getCellByPosition(offset, 0).getString()
-            headers.append(_header_text(val))
+            header = _header_text(val)
+            headers.append(header)
+            columns.append({"col": index_to_column(start_col + offset), "header": header})
 
         result: dict[str, Any] = {
             "sheet_name": sheet.getName(),
@@ -154,6 +157,7 @@ class SheetAnalyzer:
             "first_empty_col": first_empty_col,
             "first_empty_row": first_empty_row,
             "headers": headers,
+            "columns": columns,
         }
 
         if include_extras:

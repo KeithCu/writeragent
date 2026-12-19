@@ -1327,3 +1327,95 @@ def test_search_across_deleted_nested_table_in_cell_uno(ctx, doc):
     accept_all_changes(doc, ctx)
     assert [t for _s, t in body_shape(cell)] == ["The Seller shall pay the fee."]
     assert doc.getTextTables().getElementNames() == ("Outer",)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_search_edit_args_toc_repeated_table_header_case_comment_shape_and_regex_uno(ctx, doc):
+    """search edit_args targets the exact apply_content occurrence across TOC, body, table, header and case variants."""
+    from plugin.writer.specialized.indexes import IndexesCreate
+    from tests.writer.doc_builders import body_paragraphs, reset_body
+
+    reset_body(
+        doc,
+        ctx,
+        "Overview",
+        "First Overview in body and lowercase overview here.",
+        "Second Overview in body.",
+    )
+    body_paragraphs(doc.getText())[0].setPropertyValue("ParaStyleName", "Heading 1")
+
+    tctx = native_writer_tool_context(doc, ctx)
+    assert IndexesCreate().execute(tctx, kind="toc", target="beginning", create_from_outline=True)["status"] == "ok"
+
+    text = doc.getText()
+    insert_named_table(doc, "DataTbl", 1, 2, {"A1": "Table Overview", "B1": "Table overview"}, at=text.getEnd())
+
+    std_page = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    std_page.setPropertyValue("HeaderIsOn", True)
+    std_page.getPropertyValue("HeaderText").setString("Header Overview")
+
+    # Floating drawing shape (paragraph-anchored, not a TextFrame/TextBox and not AS_CHARACTER)
+    shape = doc.createInstance("com.sun.star.drawing.RectangleShape")
+    shape.setName("CalloutShape")
+    shape.setSize(Size(3000, 1500))
+    shape.setPosition(Point(1000, 1000))
+    shape.setPropertyValue("AnchorType", uno.Enum("com.sun.star.text.TextContentAnchorType", "AT_PARAGRAPH"))
+    text.insertTextContent(text.getEnd(), shape, False)
+    shape.setString("Shape Overview")
+
+    # Comment / annotation
+    ann = doc.createInstance("com.sun.star.text.textfield.Annotation")
+    ann.Author = "Reviewer"
+    ann.Content = "Comment Overview"
+    text.insertTextContent(text.getEnd(), ann, False)
+
+    res = _run_search(tctx, pattern="overview")
+    assert res["status"] == "ok", res
+    matches = res["matches"]
+
+    # Index row: edit_args is None, edit_via explains updating the heading + index.
+    toc_matches = [m for m in matches if m["location"].startswith("index '")]
+    assert len(toc_matches) == 1, matches
+    assert toc_matches[0]["edit_args"] is None
+    assert "heading" in toc_matches[0]["edit_via"] and "index" in toc_matches[0]["edit_via"]
+
+    # Shape and comment: edit_args is None with edit_via.
+    shape_matches = [m for m in matches if m["location"] == "shape 'CalloutShape'"]
+    assert len(shape_matches) == 1, matches
+    assert shape_matches[0]["edit_args"] is None
+    assert shape_matches[0]["edit_via"] == "shape"
+
+    comment_matches = [m for m in matches if m["location"] == "comment by 'Reviewer'"]
+    assert len(comment_matches) == 1, matches
+    assert comment_matches[0]["edit_args"] is None
+    assert comment_matches[0]["edit_via"] == "comment"
+
+    # Replaceable matches: heading, two body repeats, lowercase body, two table cells, and header.
+    replaceable_matches = [m for m in matches if m["edit_args"] is not None]
+    assert len(replaceable_matches) == 7, matches
+    assert any(m["location"] == "table 'DataTbl' cell A1" for m in replaceable_matches)
+    assert any(m["location"] == "table 'DataTbl' cell B1" for m in replaceable_matches)
+    assert any(m["location"] == "header (page style 'Standard')" for m in replaceable_matches)
+
+    # First body heading "Overview" is occurrence 0 (the TOC row is NOT counted).
+    upper_replaceable = [m for m in replaceable_matches if m["text"] == "Overview"]
+    lower_replaceable = [m for m in replaceable_matches if m["text"] == "overview"]
+    assert [m["edit_args"]["occurrence"] for m in upper_replaceable] == [0, 1, 2, 3, 4]
+    assert [m["edit_args"]["occurrence"] for m in lower_replaceable] == [0, 1]
+
+    # Every edit_args passes straight into apply_content(..., dry_run=True) and lands on the exact hit.
+    apply_tool = ApplyDocumentContent()
+    for match in replaceable_matches:
+        assert "edit_via" not in match
+        dry = apply_tool.execute(tctx, target="search", content="REPLACED", dry_run=True, **match["edit_args"])
+        assert dry["status"] == "ok", (match, dry)
+        assert dry["selected_occurrence"] == match["edit_args"]["occurrence"], (match, dry)
+        assert dry["selected_match"]["location"] == match["location"], (match, dry)
+        assert dry["selected_match"]["text"] == match["text"], (match, dry)
+
+    # Regex search sets edit_args to None on every match.
+    regex_res = _run_search(tctx, pattern=r"Over\w+", regex=True)
+    assert regex_res["status"] == "ok", regex_res
+    assert regex_res["count"] >= 5
+    assert all(m["edit_args"] is None for m in regex_res["matches"])

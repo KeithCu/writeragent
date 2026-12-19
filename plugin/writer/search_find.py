@@ -36,7 +36,7 @@ from plugin.doc.text_helpers import (
 )
 from plugin.framework.errors import ToolExecutionError, make_tool_error, uno_read
 from plugin.framework.uno_context import uno_same
-from plugin.writer import html_import_styles
+from plugin.writer import edit_locks, html_import_styles, match_location
 from plugin.writer.math.html_math_segment import html_fragment_contains_mixed_math, segment_html_with_mixed_math
 from plugin.writer.search_miss import AnchorMissKind, build_search_not_found_response
 from plugin.writer.search_normalize import (
@@ -50,6 +50,7 @@ from plugin.writer.search_options import (
     MAX_SEARCH_REPLACEMENTS,
     SEARCH_CASE_SENSITIVE_DEFAULT,
     parse_non_negative_int,
+    resolve_case_sensitive,
 )
 
 log = logging.getLogger("writeragent.writer")
@@ -926,3 +927,28 @@ def find_ranges_regex_case(
         hit = next(hits, None)
         return [] if hit is None else [hit]
     return list(islice(hits, MAX_SEARCH_REPLACEMENTS))
+
+
+def _outside_indexes(found: Any) -> bool:
+    return edit_locks.enclosing_index(found) is None
+
+
+def find_replaceable_ranges(
+    doc: Any,
+    pattern: str,
+    regex: bool,
+    cs: bool | None,
+    *,
+    limit: int = MAX_SEARCH_REPLACEMENTS,
+) -> tuple[list[Any], MatchMode]:
+    """Matches for target='search', leaving out hits inside a document index.
+
+    An index entry such as a TOC row repeats its heading, and the next index update
+    rebuilds it, so an edit there is lost and renaming a heading would land in the TOC.
+    """
+    keep = _outside_indexes if match_location.document_has_indexes(doc) else None
+    if regex:
+        resolved_cs = resolve_case_sensitive(cs)
+        hits = find_ranges_regex_case(doc, pattern, True, resolved_cs, all_matches=limit > 1, keep=keep)
+        return hits, MatchMode(resolved_cs, False)
+    return find_literal_ranges(doc, pattern, case_sensitive=cs, limit=limit, keep=keep)

@@ -73,6 +73,10 @@ def test_add_slide_blank_and_none_escape_empty(ctx, doc):
         assert details.get("available") == [], miss
         assert details.get("suggest_layout") == "text", miss
         assert details.get("shape_text_count") == 0, miss
+        assert miss.get("suggested_call") == {
+            "tool": "delegate_to_subagent",
+            "arguments": {"domain": "slide_layouts", "task": f"set layout 'text' on page {page_idx}"},
+        }, miss
 
 
 @native_test

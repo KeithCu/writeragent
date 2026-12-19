@@ -146,12 +146,7 @@ def test_search_in_document_default_max_results_is_20():
     from plugin.framework.tool import prepare_tool_call
     from plugin.writer.search import SearchInDocument
 
-    doc = MagicMock()
-    hits = [MagicMock(**{"getString.return_value": f"hit_{i}"}) for i in range(25)]
-    doc.findFirst.return_value = hits[0]
-    doc.findNext.side_effect = hits[1:] + [None]
-    del doc.getDrawPage
-    doc.getTextFields.return_value.createEnumeration.return_value.hasMoreElements.return_value = False
+    doc = SampleFakeDoc(" ".join(f"hit_{i}" for i in range(25)))
     ctx = MagicMock(doc=doc, doc_type="writer")
 
     prep = prepare_tool_call(SearchInDocument(), ctx, "search", {"pattern": "hit"})
@@ -163,6 +158,8 @@ def test_search_in_document_default_max_results_is_20():
     assert "truncated" not in res
     assert "hint" in res
     assert "25" in res["hint"]
+    assert res["matches"][0]["edit_args"] == {"old_content": "hit", "occurrence": 0, "case_sensitive": True}
+    assert res["matches"][19]["edit_args"] == {"old_content": "hit", "occurrence": 19, "case_sensitive": True}
 
 
 def test_build_page_map_rebuilds_and_unlocks(caplog):
@@ -482,3 +479,85 @@ def test_read_search_forgiving_edit_search_exact_first():
     assert res_replace["replaced_count"] == 1
     assert res_replace["matched_case_sensitive"] is True
     assert doc_replace.text == "Apple pie and cherry tart"
+
+
+def test_search_edit_args_case_variants_cached_and_dry_run_match():
+    from plugin.tests.testing_utils import TestingFactory
+    from plugin.writer import search as search_mod
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+
+    doc = SampleFakeDoc("Apple pie, apple tart, Apple cake, apple crisp")
+    ctx = TestingFactory.create_context(doc=doc, doc_type="writer")
+
+    with patch.object(search_mod, "find_replaceable_ranges", wraps=search_mod.find_replaceable_ranges) as spy:
+        res = _run_search(ctx, pattern="apple")
+    assert res["status"] == "ok"
+    # Only two distinct literal matched strings ("Apple" and "apple"), not four calls.
+    assert spy.call_count == 2
+    assert [m["edit_args"] for m in res["matches"]] == [
+        {"old_content": "Apple", "occurrence": 0, "case_sensitive": True},
+        {"old_content": "apple", "occurrence": 0, "case_sensitive": True},
+        {"old_content": "Apple", "occurrence": 1, "case_sensitive": True},
+        {"old_content": "apple", "occurrence": 1, "case_sensitive": True},
+    ]
+    assert all("edit_via" not in m for m in res["matches"])
+
+    tool = ApplyDocumentContent()
+    for match in res["matches"]:
+        dry = tool.execute(ctx, content="pear", target="search", dry_run=True, **match["edit_args"])
+        assert dry["status"] == "ok", dry
+        assert dry["selected_occurrence"] == match["edit_args"]["occurrence"]
+        assert dry["selected_match"]["text"] == match["text"]
+
+
+def test_search_edit_args_null_for_regex_shapes_comments_and_unchanged_offsets():
+    from plugin.tests.testing_utils import TestingFactory
+    from plugin.writer import search as search_mod
+
+    doc = SampleFakeDoc("Apple pie and apple tart")
+    ctx = TestingFactory.create_context(doc=doc, doc_type="writer")
+
+    with patch.object(search_mod, "find_replaceable_ranges", wraps=search_mod.find_replaceable_ranges) as spy:
+        regex_res = _run_search(ctx, pattern=r"appl\w+", regex=True)
+    assert regex_res["status"] == "ok"
+    assert regex_res["count"] == 2
+    assert all(m["edit_args"] is None for m in regex_res["matches"])
+    assert all("edit_via" not in m for m in regex_res["matches"])
+    spy.assert_not_called()
+
+    # Shape and comment hits get edit_args=None with edit_via.
+    mock_doc = MagicMock()
+    mock_doc.findFirst.return_value = None
+    shape = MagicMock()
+    shape.getString.return_value = "needle in shape"
+    shape.getPropertyValue.return_value = 0
+    shape.supportsService.return_value = False
+    shape.Name = "Box 1"
+    draw_page = MagicMock()
+    draw_page.getCount.return_value = 1
+    draw_page.getByIndex.return_value = shape
+    mock_doc.getDrawPage.return_value = draw_page
+
+    field = MagicMock()
+    field.supportsService.return_value = True
+    field.Content = "needle in comment"
+    field.Author = "Ana"
+    enum = MagicMock()
+    enum.hasMoreElements.side_effect = [True, False]
+    enum.nextElement.return_value = field
+    mock_doc.getTextFields.return_value.createEnumeration.return_value = enum
+
+    sc_res = _run_search(MagicMock(doc=mock_doc), pattern="needle")
+    assert [(m["location"], m["edit_args"], m["edit_via"]) for m in sc_res["matches"]] == [
+        ("shape 'Box 1'", None, "shape"),
+        ("comment by 'Ana'", None, "comment"),
+    ]
+
+    # return_offsets=True leaves the response shape unchanged (no edit_args).
+    with patch("plugin.writer.search.find_text_ranges", return_value=[{"start": 0, "end": 5, "text": "Apple"}]):
+        off_res = _run_search(ctx, pattern="Apple", return_offsets=True)
+    assert off_res == {
+        "status": "ok",
+        "ranges": [{"start": 0, "end": 5, "text": "Apple"}],
+        "matched_case_sensitive": False,
+    }
