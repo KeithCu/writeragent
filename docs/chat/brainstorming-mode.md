@@ -90,17 +90,17 @@ Adapted from [superpowers brainstorming](../superpowers/skills/brainstorming/SKI
 
 | Superpowers section | WriterAgent adaptation |
 |---------------------|------------------------|
-| HARD-GATE | No implementation until `brainstorming_save_design_spec` |
+| HARD-GATE | No document drafting/rewriting until `brainstorming_save_design_spec` |
 | Anti-pattern “too simple” | Short designs still require approval |
-| Scope decomposition | Flag multi-subsystem requests; one sub-project per session |
+| Scope decomposition | Flag multi-topic requests; one part per session |
 | One question / multiple choice | `reply_to_user`, one question per turn |
 | 2–3 approaches + recommendation | HTML `<ul>`, lead with recommended option, YAGNI |
-| Design sections | goals, architecture, components, data flow, error handling, testing |
-| Design for isolation | DESIGN QUALITY block in prompt |
-| Existing codebases | Explore first; targeted improvements only |
+| Design sections | goals, audience/purpose, outline/sections, flow, constraints, review criteria |
+| Design for isolation | `DOCUMENT STRUCTURE` block in prompt |
+| Existing codebases | Explore existing document structure/styles first; targeted fixes only |
 | Spec self-review (4 checks) | Step 5 before `brainstorming_save_design_spec` |
 | User review gate | Step 7 — review spec in document before `reply_to_user` with `brainstorming_finished=true` |
-| Key principles | YAGNI, incremental validation, flexibility |
+| Key principles | Folded into WORKFLOW steps (one question, YAGNI, 2–3 options, incremental approval, go back when unclear) |
 | Visual companion | Not in v1 |
 | Markdown spec + git commit | Replaced by HTML array in Writer document |
 | writing-plans handoff | Optional transition to Writing Plan sidebar mode after spec save |

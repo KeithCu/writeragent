@@ -28,12 +28,9 @@ log = logging.getLogger(__name__)
 # Derived from the Hermes humanizer patterns (MIT) but trimmed and tuned for
 # professional writing, apply_content workflows, and avoiding AI slop
 # while preserving meaning and document intent.
-HUMANIZER_GUIDANCE = """HUMANIZER GUIDANCE (make prose sound natural and human):
+HUMANIZER_GUIDANCE = """Core goal: Remove common AI tells and give the prose natural rhythm and specific, concrete wording.
 
-Core goal: Remove common AI tells and give the prose natural rhythm and specific, concrete wording.
-Apply this to text you write or rewrite for the document, not to chat replies or minimal corrections.
-
-Key rules (prioritized for office/professional writing):
+Key rules (prioritized for office/professional writing; apply silently):
 - Vary sentence length and structure naturally. Mix short punchy sentences with longer ones.
 - Be specific and concrete. Replace vague claims ("vibrant", "crucial", "testament to") with real details.
 - Use simple verbs: prefer "is", "has", "shows" over "serves as", "functions as", "underscores", "highlights its importance".
@@ -43,16 +40,14 @@ Key rules (prioritized for office/professional writing):
 - Avoid hedging and weasel words when you have evidence. Say what you mean directly.
 - Preserve the user's intended meaning and any existing document style. Do not over-polish or change voice unless asked.
 
-When drafting or revising document text, run the output through these rules (silently) so the inserted text feels written by a thoughtful human, not generated.
-
 If the user provides a personal writing sample or style preference, match that rhythm and word choice instead of the generic "natural" voice.
 """
 
 # Scope rules sit on the heading rather than in HUMANIZER_GUIDANCE so the guidance body stays a
 # generic style list; the heading decides where it applies (document prose, not chat replies).
 HUMANIZER_PROMPT_HEADING = (
-    "[HUMANIZER GUIDANCE — the user turned this on for prose you write or rewrite in the document (body, cell, slide, or shape text), not for chat replies. "
-    "Minimal corrections (\"fix this\": spelling and grammar in the current sentence) are exempt.]"
+    "[HUMANIZER GUIDANCE — for prose you write or rewrite in the document (body, cell, slide, or shape); "
+    "not chat replies or minimal \"fix this\" corrections.]"
 )
 
 

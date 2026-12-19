@@ -32,29 +32,19 @@ log = logging.getLogger(__name__)
 
 # WriterAgent owns this block because the finish tool name (workflow_finished) is ours.
 # Agents get this block in place of the vendored default examples in plugin/contrib/smolagents/toolcalling_agent_prompts.py.
-DELEGATE_GENERIC_EXAMPLES_BLOCK = """Task: "Which city has the highest population, Guangzhou or Shanghai?"
-
-The manager's real task is in the user message below; this example only shows the Action/Observation call format.
+DELEGATE_GENERIC_EXAMPLES_BLOCK = """The manager's real task is in the user message below; this example only shows the Action/Observation call format (use the actual tool names listed for you, not the placeholder).
 
 Action:
 {
-    "name": "web_search",
-    "arguments": {"query": "Population Guangzhou"}
+  "name": "example_tool",
+  "arguments": {"arg": "value"}
 }
-Observation: ['Guangzhou has a population of 15 million inhabitants as of 2021.']
-
-
-Action:
-{
-    "name": "web_search",
-    "arguments": {"query": "Population Shanghai"}
-}
-Observation: '26 million (2019)'
+Observation: {"status": "ok", "result": "..."}
 
 Action:
 {
   "name": "workflow_finished",
-  "arguments": {"answer": "Shanghai has the larger population."}
+  "arguments": {"answer": "Summary of what was done or found."}
 }
 """
 

@@ -118,6 +118,15 @@ def test_extra_modules_override_every_blocked_entry() -> None:
         assert import_authorized(e + ".child", (e,)) is True
 
 
+def test_python_sub_agent_uses_compact_import_policy() -> None:
+    from plugin.framework.prompts import python_specialized_sub_agent_hint
+
+    compact = format_venv_import_policy_for_prompt(compact=True)
+    for app in ("Writer", "Calc", "Draw"):
+        hint = python_specialized_sub_agent_hint(app)
+        assert compact in hint
+
+
 def test_venv_policy_lists_blocked_syntax() -> None:
     import ast
     from plugin.contrib.smolagents.local_python_executor import _HANDLERS

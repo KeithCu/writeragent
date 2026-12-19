@@ -54,6 +54,7 @@ class TestToolcallingPromptExamples:
         assert '"name": "workflow_finished"' in block
         assert "specialized_workflow_finished" not in block
         assert '"name": "final_answer"' not in block
+        assert "web_search" not in block
 
     def test_get_examples_block_web_research_uses_final_answer(self):
         from plugin.chatbot.smol_examples import get_examples_block
