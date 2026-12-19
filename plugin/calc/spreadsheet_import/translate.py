@@ -170,6 +170,24 @@ def _is_empty_text(node: Any) -> bool:
     return isinstance(node, OperandNode) and node.tsubtype == "text" and str(node.tvalue) == ""
 
 
+# An error in a cell or range argument makes =PY() return that error (Err:504 for a range)
+# before any Python runs. ISERROR, ISERR and ISNA exist to test a reference for an error, and
+# IFERROR and IFNA to replace its error, so a direct reference passed to them (the first
+# argument of IFERROR and IFNA) keeps the native formula. An error that the formula itself
+# computes, as in IFERROR(A1/B1;0) or IFERROR(VLOOKUP(...);""), still reaches the helper.
+_ERROR_INPUT_FUNCTIONS = frozenset({"ISERR", "ISERROR", "ISNA"})
+_ERROR_FALLBACK_FUNCTIONS = frozenset({"IFERROR", "IFNA"})
+# What ISERROR, ISERR and ISNA give for an error raised while their argument is computed
+# (ZeroDivisionError and the like are never #N/A).
+_RAISED_ERROR_RESULT = {"ISERROR": "True", "ISERR": "True", "ISNA": "False"}
+
+
+def _error_input_ref(name: str, args: list[Any]) -> bool:
+    if name in _ERROR_INPUT_FUNCTIONS:
+        return any(isinstance(arg, RangeNode) for arg in args)
+    return name in _ERROR_FALLBACK_FUNCTIONS and bool(args) and isinstance(args[0], RangeNode)
+
+
 def _blank_test_error(what: str) -> TranslationError:
     return TranslationError("UNSUPPORTED_FUNCTION", f"{what} on a single cell stays native (an empty cell arrives as 0)")
 
@@ -441,6 +459,8 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     first = node.args[0] if node.args else None
     if name in _SINGLE_CELL_BLANK_TESTS and _may_be_single_cell(first):
         raise _blank_test_error(name)
+    if _error_input_ref(name, list(node.args or [])):
+        raise TranslationError("UNSUPPORTED_FUNCTION", f"{name} of a reference stays native (an error there stops =PY() before {name} runs)")
     intersect = name in _ONE_VALUE_FUNCTIONS and all(f in _INTERSECTION_CONTEXT for f in state.func_stack)
     state.func_stack.append(name)
     try:
@@ -451,6 +471,10 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     if name in _CELLWISE_IS and node is not state.root and _may_be_range(first):
         # Inside SUMPRODUCT or arithmetic, ISNUMBER(A1:A5) is one result per cell.
         return f"calc.cellwise(calc.{name.lower()}, {args[0]})"
+    if name in _RAISED_ERROR_RESULT:
+        # Python raises for 1/0 and other errors the formula computes, before the helper sees a
+        # value; in Calc ISERROR(1/0) is TRUE and ISNA(1/0) is FALSE.
+        return f"calc.iferror(lambda: {code}, {_RAISED_ERROR_RESULT[name]})"
     if name in _ERROR_VALUED_LOGICAL and node is not state.root:
         # The helper returns its error as a value; inside IF, NOT or arithmetic a token would read as true.
         return f"calc.logical({code})"

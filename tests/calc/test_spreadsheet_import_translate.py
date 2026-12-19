@@ -564,8 +564,9 @@ _DB_CRIT_SINGLE = [["Tree", "Height"], ["Apple", ">15"]]
         pytest.param("=TODAY()", [], dt.date.today().toordinal() - 693594, id="today"),
         pytest.param("=STDEV(A1:A10)", [1.0, 2.0, 3.0], pytest.approx(1.0, abs=1e-9), id="stdev"),
         pytest.param("=VLOOKUP(A1;B1:C10;2;0)", [2, [[1, 10], [2, 20]]], 20, id="vlookup"),
-        pytest.param("=IFERROR(A1; 0)", float("nan"), 0, id="iferror_nan"),
-        pytest.param("=IFNA(A1; 1)", calc.na(), 1, id="ifna_na"),
+        # IFERROR(A1;...) of a bare reference stays native; a computed NaN still reaches it.
+        pytest.param("=IFERROR(A1*1; 0)", float("nan"), 0, id="iferror_nan"),
+        pytest.param("=IFNA(A1*1; 1)", calc.na(), 1, id="ifna_na"),
         pytest.param('=SWITCH(A1; 1; "one"; 2; "two"; "other")', 2, "two", id="switch"),
         pytest.param("=ASIN(A1)", 1.0, pytest.approx(math.pi / 2, abs=1e-9), id="asin"),
         pytest.param("=ATAN2(A1; B1)", [1.0, 1.0], pytest.approx(math.pi / 4, abs=1e-9), id="atan2"),
@@ -1621,3 +1622,29 @@ def test_translate_implicit_intersection_limits():
     # ROWS/COLUMNS read the whole array, so the range inside is not intersected.
     assert translate_formula("=ROWS(ABS(A1:A3))", "B2").data_ranges == ["A1:A3"]
     assert translate_formula("=COLUMNS(ABS(A1:C1))", "B2").data_ranges == ["A1:C1"]
+
+
+@pytest.mark.parametrize(
+    "formula",
+    ["=ISERROR(A62)", "=ISERR(A1)", "=NOT(ISNA(A1))", "=IFERROR(J8;K8)", "=IFNA(J9;K9)", "=SUMPRODUCT(--ISERROR(A1:A3))"],
+)
+def test_translate_error_test_of_a_reference_stays_native(formula):
+    # An error in a referenced cell makes =PY() return it before ISERROR or IFERROR runs.
+    res = translate_formula(formula, "Z1")
+    assert not res.ok
+    assert res.reason == "UNSUPPORTED_FUNCTION"
+
+
+def test_translate_error_test_of_a_computed_value_converts():
+    res = translate_formula("=IFERROR(A1/B1;0)", "Z1")
+    assert res.ok
+    assert exec_result(res, [1.0, 0.0]) == 0
+    assert translate_formula('=IFERROR(VLOOKUP(A1;B1:C9;2;0);"")', "Z1").ok
+    # An error raised while the argument is computed reaches ISERROR, ISERR and ISNA too.
+    assert exec_result(translate_formula("=ISERROR(A1/0)", "Z1"), 1.0) is True
+    assert exec_result(translate_formula("=ISERR(1/0)", "Z1"), []) is True
+    assert exec_result(translate_formula("=ISNA(1/0)", "Z1"), []) is False
+    assert exec_result(translate_formula("=ISNA(NA()*1)", "Z1"), []) is True
+    assert exec_result(translate_formula('=IF(ISERROR(A1/B1);"error detected")', "Z1"), [1.0, 0.0]) == "error detected"
+    # The fallback may be a reference; only the tested value matters.
+    assert translate_formula("=IFERROR(A1*2;B1)", "Z1").ok
