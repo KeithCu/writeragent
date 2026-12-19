@@ -19,6 +19,8 @@ from typing import Any
 
 import numpy as np
 
+from plugin.scripting.calc_range import CalcRange
+
 from .calc_functions_util import (
     DIV0_NAN,
     ILLEGAL_ARGUMENT_NAN,
@@ -33,11 +35,13 @@ from .calc_functions_util import (
     calc_bool_flag,
     calc_function,
     cell_text,
+    cell_value,
     clean_paired_arrays,
     collect_a_values,
     convert_base,
     criteria_pairs,
     criteria_reduce,
+    error_nan,
     extract_numeric_array,
     finite_or_nan,
     first_error,
@@ -77,6 +81,7 @@ __all__ = [
     "normsinv",
     "nper",
     "npv",
+    "num",
     "numbers",
     "numbervalue",
     "oct2bin",
@@ -152,6 +157,35 @@ def n(val: Any) -> float:
     if isinstance(val, (bool, np.bool_)):
         return 1.0 if val else 0.0
     return 0.0
+
+
+def num(val: Any) -> Any:
+    """A one-value argument of a numeric function, converted the way Calc's GetDouble does.
+
+    TRUE and FALSE are 1 and 0, a blank is 0, text that is a number ("1", " -2.5", "50%") is
+    that number, and other text is #VALUE! (ScInterpreter::ConvertStringToValue with the default
+    "Generate #VALUE! error" setting). An error value is passed on. A multi-cell range or an
+    array is returned unchanged, because there the function works cell by cell.
+    """
+    v = cell_value(val)
+    if isinstance(v, np.ndarray):
+        if v.dtype == object:
+            return np.array([num(x) for x in v.ravel()], dtype=np.float64).reshape(v.shape)
+        return v.astype(np.float64) if v.dtype == np.bool_ else v
+    if isinstance(v, CalcRange):
+        return v
+    if v is None:
+        return 0.0
+    if isinstance(v, (bool, np.bool_)):
+        return 1.0 if v else 0.0
+    if is_number(v):
+        return v
+    if isinstance(v, str):
+        if is_calc_error(v):
+            return error_nan(v)
+        parsed = parse_number_text(v.strip(), for_value=True) if v.strip() else None
+        return VALUE_NAN if parsed is None else parsed
+    return v
 
 
 @propagate_errors

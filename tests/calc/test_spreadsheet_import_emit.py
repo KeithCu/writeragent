@@ -150,14 +150,16 @@ def test_emit_vector_pass_keeps_text_format_per_cell():
     assert output.cells["B1"].formula == '=PY("calc.fmt(data, \'0.0\')";A1)'
     assert output.cells["B2"].formula == '=PY("calc.fmt(data, \'0.0\')";A2)'
     assert output.cells["B3"].formula == '=PY("calc.fmt(data, \'0.0\')";A3)'
-    assert output.cells["C1"].formula == '=PY("((np.abs(np.asarray(data[0]).ravel()) * 2))[int(data[1])]";A1:A3;0)'
-    assert output.cells["C2"].formula == '=PY("((np.abs(np.asarray(data[0]).ravel()) * 2))[int(data[1])]";A1:A3;1)'
-    assert output.cells["C3"].formula == '=PY("((np.abs(np.asarray(data[0]).ravel()) * 2))[int(data[1])]";A1:A3;2)'
+    assert output.cells["C1"].formula == '=PY("((np.abs(calc.num(np.asarray(data[0]).ravel())) * 2))[int(data[1])]";A1:A3;0)'
+    assert output.cells["C2"].formula == '=PY("((np.abs(calc.num(np.asarray(data[0]).ravel())) * 2))[int(data[1])]";A1:A3;1)'
+    assert output.cells["C3"].formula == '=PY("((np.abs(calc.num(np.asarray(data[0]).ravel())) * 2))[int(data[1])]";A1:A3;2)'
     assert report.skipped == []
 
 
 def test_emit_vector_pass_values_match_each_row():
     import numpy as np
+
+    import plugin.scripting.calc_functions as calc
 
     cells = {
         "A1": CellRecord(address="A1", type="constant", value=-1, formula=None, number_format=None),
@@ -175,7 +177,7 @@ def test_emit_vector_pass_values_match_each_row():
         parsed = PyFormula.parse(output.cells[addr].formula or "")
         assert parsed is not None
         assert parsed.data_args() == ["A1:A3", str(idx)]
-        ns: dict[str, object] = {"data": [col_data, idx], "np": np}
+        ns: dict[str, object] = {"data": [col_data, idx], "np": np, "calc": calc}
         exec(f"result = {parsed.code}", ns)
         assert float(ns["result"]) == cells[addr].value
 

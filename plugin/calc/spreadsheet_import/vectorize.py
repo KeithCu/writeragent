@@ -91,10 +91,12 @@ def is_elementwise_code(code: str) -> bool:
                 return False
             continue
         if isinstance(node, ast.Name):
-            if node.id not in ("data", "np"):
+            if node.id not in ("data", "np", "calc"):
                 return False
             continue
         if isinstance(node, ast.Attribute):
+            if isinstance(node.value, ast.Name) and node.value.id == "calc" and node.attr == "num":
+                continue  # calc.num converts a whole column element by element
             if not (isinstance(node.value, ast.Name) and node.value.id == "np" and node.attr in _ELEMENTWISE_NP):
                 return False
             continue

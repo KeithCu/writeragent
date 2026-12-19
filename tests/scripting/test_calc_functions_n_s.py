@@ -955,3 +955,45 @@ def test_power_cells_keeps_errors_through_pow():
     assert out[0] == 1.0 and nan_error_code(out[1]) == 519
     assert nan_error_code(calc.power_cells(1.0, VALUE_NAN)) == 519
     assert calc.power_cells(2.0, 3) == 8.0
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        pytest.param("1", 1.0, id="numeric_text"),
+        pytest.param(" -2.5 ", -2.5, id="padded_text"),
+        pytest.param("50%", 0.5, id="percent_text"),
+        pytest.param("1e3", 1000.0, id="exponent_text"),
+        pytest.param(True, 1.0, id="true"),
+        pytest.param(False, 0.0, id="false"),
+        pytest.param(None, 0.0, id="blank"),
+        pytest.param(7, 7, id="number"),
+    ],
+)
+def test_num_converts_like_calc_get_double(value, expected):
+    from plugin.scripting.calc_functions import num
+
+    assert num(value) == expected
+
+
+@pytest.mark.parametrize("value", ["abc", "", "   "])
+def test_num_non_numeric_text_is_value_error(value):
+    from plugin.scripting.calc_functions import num
+    from plugin.scripting.venv.calc_functions_util import VALUE_NAN, nan_error_code
+
+    assert nan_error_code(num(value)) == nan_error_code(VALUE_NAN)
+
+
+def test_num_keeps_an_error_token_code():
+    from plugin.scripting.calc_functions import num
+    from plugin.scripting.venv.calc_functions_util import nan_error_code
+
+    assert nan_error_code(num("#DIV/0!")) == 532
+
+
+def test_num_converts_an_object_column_element_by_element():
+    from plugin.scripting.calc_functions import num
+
+    out = num(np.array(["1", True, None, 4.0], dtype=object))
+    assert out.dtype == np.float64
+    assert out.tolist() == [1.0, 1.0, 0.0, 4.0]
