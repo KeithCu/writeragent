@@ -1413,3 +1413,65 @@ def multi_criteria_mask(
         matcher = _parse_criterion(crit)
         mask &= np.fromiter((matcher(v) for v in flat), dtype=bool, count=width)
     return mask
+
+
+def is_range_like(arg: Any) -> bool:
+    if isinstance(arg, np.ndarray):
+        return arg.ndim >= 1
+    return isinstance(arg, (list, tuple, CalcRange))
+
+
+def flatten_range(arg: Any) -> list[Any]:
+    if isinstance(arg, CalcRange):
+        return flatten_range(arg.values)
+    if isinstance(arg, np.ndarray):
+        return [v.item() if isinstance(v, np.generic) else v for v in arg.ravel()]
+    flat: list[Any] = []
+    for val in arg:
+        if is_range_like(val):
+            flat.extend(flatten_range(val))
+        else:
+            flat.append(val)
+    return flat
+
+
+def logical_bits(args: tuple[Any, ...]) -> list[bool] | float | str:
+    """Truth values of AND/OR/XOR arguments, or the error the function returns.
+
+    bool(list) is True for any non-empty list and bool(ndarray) raises, so each
+    scalar is walked instead. Calc (ScInterpreter::ScAnd/ScOr/ScXor, interpr1.cxx)
+    skips text and blanks inside a range, rejects a text argument with #VALUE!,
+    propagates an error token or coded NaN from a cell, and returns #VALUE! when
+    nothing was a number or a logical.
+    """
+    bits: list[bool] = []
+    for arg in args:
+        in_range = is_range_like(arg)
+        values = flatten_range(arg) if in_range else (arg,)
+        for val in values:
+            # List cells and bare numpy scalars are not unwrapped by flatten_range.
+            # np.longdouble.item() stays np.longdouble, so the float test stays.
+            if isinstance(val, np.generic):
+                val = val.item()
+            if isinstance(val, int):
+                bits.append(val != 0)
+            elif isinstance(val, (float, np.floating)):
+                number = float(val)
+                if in_range and is_range_blank(number):
+                    # A blank of a numeric range can arrive as a plain NaN (docs/calc/py-data-shapes.md).
+                    continue
+                if math.isnan(number):
+                    return number
+                if math.isinf(number):
+                    # Calc has no infinity; the overflow that made it is #NUM! there.
+                    return float("nan")
+                bits.append(number != 0.0)
+            elif isinstance(val, str) and is_error_token(val):
+                return val.strip()
+            elif in_range and (val is None or isinstance(val, str)):
+                continue
+            else:
+                return "#VALUE!"
+    if not bits:
+        return "#VALUE!"
+    return bits

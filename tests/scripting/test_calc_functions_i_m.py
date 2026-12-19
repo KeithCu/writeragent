@@ -844,3 +844,12 @@ def test_matches_mask():
     assert nan_error_code(calc.mask([1, 2], CalcRange([[1], [2]]))) == 519
     sales = pd.Series([5, 15, 20], name="Sales")
     assert sales[calc.mask(sales, ">10")].tolist() == [15, 20]
+
+
+def test_logical_passes_bools_and_raises_on_error_values():
+    assert calc.logical(True) is True
+    assert calc.logical(np.bool_(False)) is False
+    assert calc.logical(CalcRange([[True]])) is True
+    for err in ("#VALUE!", float("nan")):
+        with pytest.raises(ValueError):
+            calc.logical(err)

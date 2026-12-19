@@ -42,6 +42,7 @@ from .calc_functions_util import (
     from_complex,
     is_calc_error,
     is_range_blank,
+    logical_bits,
     match_criteria,
     multi_criteria_mask,
     propagate_errors,
@@ -64,6 +65,7 @@ __all__ = [
     "aggregate",
     "amordegrc",
     "amorlinc",
+    "and_",
     "arabic",
     "areas",
     "asc",
@@ -445,6 +447,14 @@ _ARABIC_DIGITS: dict[str, tuple[int, bool]] = {
     "V": (5, False),
     "I": (1, True),
 }
+
+
+def and_(*args: Any) -> bool | float | str:
+    """Calc AND: TRUE when every number or logical in the arguments is non-zero; ranges skip text and blanks."""
+    bits = logical_bits(args)
+    if not isinstance(bits, list):
+        return bits
+    return all(bits)
 
 
 @propagate_errors

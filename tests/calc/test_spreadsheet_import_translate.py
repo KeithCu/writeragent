@@ -1465,3 +1465,51 @@ def test_translate_trim_reference_whole_axis_clips():
     assert emit_py_formula(res_row.code, res_row.data_ranges, sheet_bounds=bounds, current_sheet="Sheet1") == (
         '=PY("np.mean(calc.numbers(np.asarray(calc.trimrange(data, 3, 3), dtype=\'object\')))";A1:C3)'
     )
+
+
+def test_translate_added_comparisons_count_true_conditions():
+    # NumPy bool + bool is a logical OR, so two true comparisons summed to True (1), not 2.
+    res = translate_formula("=IF((ABS(A1-B1)<0.1)+(ABS(C1-D1)<0.1)=2;1;0)", "E1")
+    assert res.ok
+    one = CalcRange([[1.0]])
+    assert exec_result(res, [one, one, CalcRange([[2.0]]), CalcRange([[2.0]])]) == 1
+
+    res = translate_formula("=SUMPRODUCT((A1:A3>1)+(B1:B3>1))", "C1")
+    assert res.ok
+    assert exec_result(res, [CalcRange([[2.0], [2.0], [0.0]]), CalcRange([[2.0], [0.0], [0.0]])]) == 3.0
+
+
+def test_translate_double_minus_turns_conditions_into_numbers():
+    # Unary minus on a NumPy bool array raises TypeError (#VALUE!); Calc gives -1/0.
+    res = translate_formula("=SUMPRODUCT(--(A1:A3<=0))", "B1")
+    assert res.ok
+    assert exec_result(res, CalcRange([[1.0], [-1.0], [0.0]])) == 2.0
+
+    res = translate_formula("=SUMPRODUCT(--ISNUMBER(A1:A3);B1:B3)", "C1")
+    assert res.ok
+
+
+def test_translate_and_or_over_ranges():
+    # all([data]) asked for the truth value of the whole range and raised (#VALUE!).
+    res = translate_formula("=AND(A1:A3)", "B1")
+    assert res.ok
+    assert exec_result(res, CalcRange([[1.0], [None], ["note"]])) is True
+    assert exec_result(res, CalcRange([[1.0], [0.0], [None]])) is False
+    assert exec_result(res, CalcRange([[None], ["note"]])) == "#VALUE!"
+
+    res = translate_formula("=OR(A1:A2;B1)", "C1")
+    assert res.ok
+    assert exec_result(res, [CalcRange([[0.0], [None]]), CalcRange([[1.0]])]) is True
+    assert exec_result(res, [CalcRange([[0.0], ["#DIV/0!"]]), CalcRange([[1.0]])]) == "#DIV/0!"
+
+
+def test_translate_logical_error_reaches_if_and_iferror():
+    # and_ returns #VALUE! for a range with no numbers; IF must not read the token as true.
+    res = translate_formula("=IFERROR(IF(AND(A1:A2);1;0);99)", "B1")
+    assert res.ok
+    assert exec_result(res, CalcRange([["note"], [None]])) == 99
+    assert exec_result(res, CalcRange([[1.0], [None]])) == 1
+
+    # At the top of the formula the error value is the cell's result and stays as it is.
+    res = translate_formula("=AND(A1:A2)", "B1")
+    assert exec_result(res, CalcRange([["note"], [None]])) == "#VALUE!"
