@@ -237,7 +237,7 @@ def build_specialized_sub_agent_instructions(
         "If this domain cannot do the task, say so in the answer instead of claiming it was done. "
         f"{DELEGATE_ANCHOR_RULE}"
     )
-    return f"{base}{extra}{sub_agent_review_rules(agent_label, domain)}"
+    return f"{base}{extra}{sub_agent_review_rules(agent_label, (domain,))}"
 
 
 def images_specialized_sub_agent_hint() -> str:
@@ -389,14 +389,14 @@ CONFIRM_EDITS_FROM_STRUCTURED_FIELDS = """- Confirm edits from structured fields
 # Confirm-from-fields is CONFIRM_EDITS_FROM_STRUCTURED_FIELDS (appended last for recency).
 TOOL_USAGE_PATTERNS = f"""TOOL USAGE PATTERNS:
 - Earlier document text may be a partial/truncated snapshot — call get_content before a targeted edit that needs the exact current text.
-- Successful apply_content returns edited_context (touched paragraphs and neighbors as after Accept: pending insertions in, deletions out); use it to confirm placement instead of re-reading. target='full_document' also returns paragraph_count and headings found (h1–h6 / HeadingN only, not custom outline styles; table cells not counted).
+- Successful apply_content returns edited_context (touched paragraphs and neighbors as after Accept: pending insertions in, deletions out); use it to confirm placement instead of re-reading. target='full_document' also returns paragraph_count and headings found in the written HTML (h1–h6 / HeadingN only, not custom outline styles; table cells not counted).
 - apply_style is tracked only when its result says tracked=true. If style_unreviewed=true, briefly tell the user which style or page-layout change they cannot accept/reject (the warning says which).
 - Formatting specific text directly (font, size, bold, colour, alignment, spacing) without a named style: delegate domain='styles' (style_format_text).
 - search is inspection/navigation (return_offsets if needed); replacements use apply_content with old_content.
 - Comments: comment_add adds new comments and replies; for listing, editing, resolving, or deleting, delegate domain='comments'.
 - When the user asks for a review, feedback, or suggestions on the document, use comment_add on specific passages (positive and negative); a review of these instructions or of text in the chat is answered directly without document comments.
 - Tool page indices are 0-based; the user and the status bar count pages from 1, so the user's page 3 is page=2, and say page N+1 when replying to the user.
-- "Fix this" (in any language): correct spelling and grammar in the current sentence only, unless the context points at another specific error.
+- "Fix this" (or a synonym, in any language): correct spelling and grammar in the current sentence only, unless the context points at another specific error.
 - {PARAGRAPH_INDEX_DIRECTIVE}"""
 
 
@@ -408,11 +408,11 @@ TOOL_USAGE_PATTERNS = f"""TOOL USAGE PATTERNS:
 # tracking_list/tracking_manage results, for direct-mode MCP) is what keeps resolves to user
 # requests, and delegate-mode MCP reaches tracking_manage only through the tracking sub-agent.
 WRITER_REVIEW_MODES_RULES = """TRACKED CHANGES / REVIEW MODES:
-- The user picks the review mode (off, record, wait); you never pick or switch it. off: edits apply directly, unless the user has Track Changes recording on. record and wait: edits become tracked changes pending the user's accept/reject; in wait the tool blocks until the user reviews and the result's review field reports what was accepted or rejected.
-- Trust each edit's latest result, not the mode (the user can switch modes mid-session): pending_review and tracked: true mean it left a tracked change. For apply_content, no pending_review means no new tracked change (except in wait, where a result that waited carries review instead).
+- The user picks the review mode (off, record, wait); you never pick or switch it. off: edits apply directly (they become the user's own tracked changes if the user is recording). record: tracked changes pending accept/reject; you are not told the outcome. wait: tracked changes; blocks until the user reviews, and the result's review field reports what was accepted or rejected.
+- Trust each edit's latest result, not the mode (modes can change mid-session, and off records when the user is recording): pending_review and tracked: true mean it left a tracked change. For apply_content, no pending_review means no new tracked change (except in wait, where a result that waited carries review instead).
 - In every mode, accept or reject tracked changes only when the user explicitly asks, never on your own initiative (also not through the tracking sub-agent). tracking_manage refuses WriterAgent's own tracked changes; the user resolves those in LibreOffice.
 - get_content lists pending changes under tracked_changes; they are pending review, not errors to fix.
-- [tracked deletion] in the document text marks a paragraph covered by a pending deletion (get_content omits it; offsets still count one break). Do not tidy, fill, or delete it, and leave it out of content you write."""
+- [tracked deletion] in the document text marks a paragraph covered by a pending deletion (get_content omits it; offsets still count one break). Do not tidy, fill, or delete it, and leave it out of content you write. The marker is not document text."""
 
 # Safety core for non-editing Writer sub-agents (cannot edit text/formatting or resolve redlines).
 WRITER_REVIEW_MODES_SHORT = """TRACKED CHANGES:
@@ -421,8 +421,11 @@ WRITER_REVIEW_MODES_SHORT = """TRACKED CHANGES:
 - Leave [tracked deletion] markers alone; they mark paragraphs covered by a pending deletion."""
 
 # Writer specialized domains whose tools cannot edit document text or formatting and cannot
-# resolve redlines. Every other Writer domain (including tracking, vision, and python) keeps
-# the full WRITER_REVIEW_MODES_RULES block.
+# resolve redlines. Bookmarks qualify even though bookmark_* tools mutate, because a Writer
+# bookmark is a range attribute (SwXBookmark sets bAttribute in sw/source/core/unocore/unotext.cxx)
+# rather than document text or a redline. Every other Writer domain keeps the full
+# WRITER_REVIEW_MODES_RULES block — including tracking, vision (Writer OCR inserts text and
+# flags tracked changes), and python (scripts can reach editing tools through writeragent_api).
 WRITER_SHORT_REVIEW_DOMAINS: frozenset[str] = frozenset(
     {
         "bookmarks",
@@ -434,24 +437,16 @@ WRITER_SHORT_REVIEW_DOMAINS: frozenset[str] = frozenset(
 )
 
 
-def sub_agent_review_rules(
-    agent_label: str,
-    domain: str | Sequence[str] | None = None,
-) -> str:
+def sub_agent_review_rules(agent_label: str, domains: Sequence[str]) -> str:
     """Return the review-mode rules as a trailing prompt block for a Writer sub-agent.
 
     Non-editing Writer domains (``WRITER_SHORT_REVIEW_DOMAINS``) receive the short safety
-    core; editing domains, ``tracking``, mixed domain lists, and unspecified callers keep the
+    core; editing domains, ``tracking``, mixed domain lists, and empty sequences keep the
     full block. Returns ``""`` for Calc and Draw, which have no review modes.
     """
     if agent_label != "Writer":
         return ""
-    if isinstance(domain, str):
-        use_short = domain in WRITER_SHORT_REVIEW_DOMAINS
-    elif domain:
-        use_short = all(d in WRITER_SHORT_REVIEW_DOMAINS for d in domain)
-    else:
-        use_short = False
+    use_short = bool(domains) and all(d in WRITER_SHORT_REVIEW_DOMAINS for d in domains)
     rules = WRITER_REVIEW_MODES_SHORT if use_short else WRITER_REVIEW_MODES_RULES
     return f"\n\n{rules}"
 
@@ -652,9 +647,11 @@ IMPRESS_DRAW_SIDEBAR_ONLY_DOMAINS = frozenset({"ppt-master"})
 # Omitted from the assembled Draw prompt when the chat model has no vision. Exact text in a picture is the vision domain's catalog line, so this line covers visual judgment only.
 DRAW_GET_IMAGE_TOOL_LINE = "- image_get: when you need to see a page or picture to judge layout and look."
 
+IMPRESS_PLACEHOLDER_TOOL_LINE = "- placeholder_list, then placeholder_set_text: fill slide title/body text yourself; no sub-agent needed.\n"
 IMPRESS_DESIGN_TOOL_LINE = "- design_list, then design_apply: when the user wants a new look for the whole deck.\n"
 # Registered for PresentationDocument only; _assemble_chat_prompt removes them for Draw documents.
 IMPRESS_ONLY_DRAW_PROMPT_PARTS = (
+    IMPRESS_PLACEHOLDER_TOOL_LINE,
     IMPRESS_DESIGN_TOOL_LINE,
 )
 
@@ -673,7 +670,7 @@ WORKFLOW:
 
 TOOLS:
 {DRAW_GET_IMAGE_TOOL_LINE}
-{IMPRESS_DESIGN_TOOL_LINE}- slide_add, slide_duplicate, slide_move, slide_rename, slide_delete, slide_set_active: change or switch pages yourself; no sub-agent needed.
+{IMPRESS_PLACEHOLDER_TOOL_LINE}{IMPRESS_DESIGN_TOOL_LINE}- slide_add, slide_duplicate, slide_move, slide_rename, slide_delete, slide_set_active: change or switch pages yourself; no sub-agent needed.
 
 {{specialized_delegation}}
 

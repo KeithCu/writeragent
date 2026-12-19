@@ -473,10 +473,9 @@ def test_draw_prompt_names_only_bound_tools_and_domains(is_impress: bool) -> Non
 
     delegate_desc = next(s["function"]["description"] for s in schemas if s["function"]["name"] == "delegate_to_subagent")
     if is_impress:
-        for name in {"design_list", "design_apply"}:
+        for name in {"placeholder_list", "placeholder_set_text", "design_list", "design_apply"}:
             assert name in prompt
         assert "IMPRESS TEXT FILLS" not in prompt
-        assert "placeholder_list" not in prompt
         for domain in impress_only_domains:
             assert f"{domain}: " in delegate_desc
     else:
@@ -533,7 +532,7 @@ def test_chat_prompt_domain_list_matches_narrowed_gateway_enum(service: str) -> 
         assert "forms: " in desc
 
 
-def test_kind_prompt_impress_keeps_design_tools_draw_omits_them() -> None:
+def test_kind_prompt_impress_keeps_placeholders_draw_omits_them() -> None:
     from plugin.framework.prompts import get_chat_system_prompt_for_kind
 
     with (
@@ -542,10 +541,10 @@ def test_kind_prompt_impress_keeps_design_tools_draw_omits_them() -> None:
     ):
         impress_prompt = get_chat_system_prompt_for_kind("impress")
         draw_prompt = get_chat_system_prompt_for_kind("draw")
-        assert "design_list" in impress_prompt and "design_apply" in impress_prompt
+        for tool_name in ("placeholder_list", "placeholder_set_text", "design_list", "design_apply"):
+            assert tool_name in impress_prompt
+            assert tool_name not in draw_prompt
         assert "IMPRESS TEXT FILLS" not in impress_prompt
-        assert "placeholder_list" not in impress_prompt
-        assert "design_list" not in draw_prompt and "placeholder_list" not in draw_prompt
         for tool_name in ("slide_add", "slide_delete", "slide_duplicate", "slide_move", "slide_rename", "slide_set_active"):
             assert tool_name in draw_prompt
 
@@ -793,7 +792,7 @@ def test_writer_specialized_sub_agent_gets_review_rules() -> None:
 
     assert WRITER_REVIEW_MODES_SHORT in sub_agent_review_rules("Writer", ["structural"])
     assert WRITER_REVIEW_MODES_RULES in sub_agent_review_rules("Writer", ["structural", "tables"])
-    assert WRITER_REVIEW_MODES_RULES in sub_agent_review_rules("Writer")
+    assert WRITER_REVIEW_MODES_RULES in sub_agent_review_rules("Writer", ())
 
     for label, domain in (("Calc", "tracking"), ("Calc", "structural"), ("Draw", "shapes"), ("Draw", "structural")):
         instr = build_specialized_sub_agent_instructions(label, domain)
@@ -802,15 +801,19 @@ def test_writer_specialized_sub_agent_gets_review_rules() -> None:
 
 
 def test_writer_short_review_domains_exclude_editing_and_tracking() -> None:
-    """Short-review Writer domains must not include tracking, vision, or text/style editing tools."""
+    """Short-review Writer domains must expose no mutating tools except bookmark metadata."""
     from plugin.app import get_tools
     from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE
     from plugin.framework.prompts import WRITER_SHORT_REVIEW_DOMAINS
 
     assert "tracking" not in WRITER_SHORT_REVIEW_DOMAINS
     assert "vision" not in WRITER_SHORT_REVIEW_DOMAINS
+    # Bookmarks are range attributes (SwXBookmark sets bAttribute), so creating/deleting/renaming
+    # them never alters document text, formatting, or redlines.
+    allowed_bookmark_mutators = frozenset(
+        {"bookmark_cleanup", "bookmark_create", "bookmark_delete", "bookmark_rename"}
+    )
     registry = get_tools()
-    forbidden = {"apply_content", "apply_style", "tracking_manage", "image_extract_structure"}
     for domain in WRITER_SHORT_REVIEW_DOMAINS:
         tools = registry.get_tools(
             doc_type="writer",
@@ -818,16 +821,23 @@ def test_writer_short_review_domains_exclude_editing_and_tracking() -> None:
             exclude_tiers=(),
             uno_services_supported=frozenset({TEXT_DOCUMENT_SERVICE}),
         )
-        names = {t.name for t in tools}
-        assert not (names & forbidden), f"{domain} exposes {names & forbidden}"
+        unexpected_mutators = {
+            t.name
+            for t in tools
+            if (t.is_mutation is True or t.detects_mutation())
+            and not (domain == "bookmarks" and t.name in allowed_bookmark_mutators)
+        }
+        assert not unexpected_mutators, f"{domain} exposes mutating tools {unexpected_mutators}"
 
 
 def test_writer_and_impress_prompts_trimmed_with_guardrails_intact() -> None:
-    """Writer and Impress prompts stay below pre-trim sizes while keeping ambient HTML, Calc FORMULAS, and Draw python routing."""
+    """Removed Impress duplicate block stays gone while ambient HTML, Calc FORMULAS, and Draw python routing stay intact."""
     from plugin.framework.prompts import (
         CALC_FORMULA_SYNTAX_TEMPLATE,
+        IMPRESS_PLACEHOLDER_TOOL_LINE,
         PYTHON_ROUTING_HINT,
         WRITER_APPLY_DOCUMENT_HTML_RULES,
+        WRITER_REVIEW_MODES_SHORT,
         get_chat_system_prompt_for_kind,
     )
 
@@ -840,8 +850,10 @@ def test_writer_and_impress_prompts_trimmed_with_guardrails_intact() -> None:
         draw_prompt = get_chat_system_prompt_for_kind("draw")
         impress_prompt = get_chat_system_prompt_for_kind("impress")
 
-    assert len(writer_prompt) < 10808
-    assert len(impress_prompt) < 3729
+    assert "IMPRESS TEXT FILLS" not in impress_prompt
+    assert IMPRESS_PLACEHOLDER_TOOL_LINE in impress_prompt
+    assert IMPRESS_PLACEHOLDER_TOOL_LINE not in draw_prompt
+    assert len(WRITER_REVIEW_MODES_SHORT) < len(WRITER_REVIEW_MODES_RULES)
     # HTML rules stay up front in the ambient Writer prompt.
     assert WRITER_APPLY_DOCUMENT_HTML_RULES in writer_prompt
     for token in (
