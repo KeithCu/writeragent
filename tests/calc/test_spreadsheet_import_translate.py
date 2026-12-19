@@ -1513,3 +1513,18 @@ def test_translate_logical_error_reaches_if_and_iferror():
     # At the top of the formula the error value is the cell's result and stays as it is.
     res = translate_formula("=AND(A1:A2)", "B1")
     assert exec_result(res, CalcRange([["note"], [None]])) == "#VALUE!"
+
+
+def test_translate_logical_error_keeps_its_error_code():
+    # A nested #N/A stays #N/A: IFNA catches it, and IFNA lets other errors through.
+    res = translate_formula("=IFNA(AND(NA())+1;7)", "B1")
+    assert res.ok
+    assert exec_result(res, []) == 7
+    from plugin.scripting.venv.calc_functions_util import DIV0_NAN, CalcErrorValue
+
+    # A #DIV/0! that a nested helper returned (DIV0_NAN stands in for it) is not caught.
+    res = translate_formula("=IFNA(AND(A1)+1;7)", "B1")
+    assert res.ok
+    with pytest.raises(CalcErrorValue) as excinfo:
+        exec_result(res, DIV0_NAN)
+    assert excinfo.value.token == "#DIV/0!"

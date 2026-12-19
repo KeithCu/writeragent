@@ -491,7 +491,7 @@ Convention: `data` is the primary injected range; `data[n]` is multi-range varar
 | `IF` | `result = b if cond else a` | `cond` from first `data` or inline |
 | `IFS` | chained `if/elif` | P1; no match is `calc.na()` |
 | `AND` | `calc.and_(…)` | Ranges skip text and blanks; a text argument or no values is `#VALUE!` |
-| `OR` | `calc.or_(…)` | Same rules as `AND`. Inside IF, NOT or arithmetic, `AND`/`OR`/`XOR` are wrapped in `calc.logical(…)`, which raises on their error value so it reaches IF and IFERROR |
+| `OR` | `calc.or_(…)` | Same rules as `AND`. Inside IF, NOT or arithmetic, `AND`/`OR`/`XOR` are wrapped in `calc.logical(…)`, which raises their error as `CalcErrorValue` with the same code (IFERROR catches it, IFNA catches only #N/A, otherwise the cell shows that error) |
 | `NOT` | `result = not data` | |
 | `TRUE` / `FALSE` | `result = True` / `False` | |
 | `IFERROR` | `try/except` wrapper | P2 |

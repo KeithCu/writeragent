@@ -25,6 +25,7 @@ from plugin.scripting.calc_range import CalcRange
 
 from .calc_functions_util import (
     ILLEGAL_ARGUMENT_NAN,
+    CalcErrorValue,
     MAX_GENERATED_CELLS,
     VALUE_NAN,
     as_2d,
@@ -162,6 +163,10 @@ def ifna(f: Callable[[], Any], alt: Any) -> Any:
         val = f()
         return alt if isna(val) else val
     except InterpreterError:
+        raise
+    except CalcErrorValue as exc:
+        if exc.token == "#N/A":
+            return alt
         raise
     except (ValueError, TypeError, OverflowError):
         return alt
@@ -670,13 +675,13 @@ def logical(val: Any) -> bool:
     """Truth value of an AND/OR/XOR result that another part of a formula uses.
 
     Those helpers return an error value (a token or NaN) instead of a bool. Python would
-    treat a token as true and branch on it, so the error is raised here: it then reaches
-    IF, IFERROR and arithmetic the way Calc passes the error on.
+    treat a token as true and branch on it, so the error is raised here as CalcErrorValue:
+    IFERROR catches it, IFNA catches it for #N/A, and otherwise the cell shows that error.
     """
     v = cell_value(val)
     if isinstance(v, (bool, np.bool_)):
         return bool(v)
-    raise ValueError(f"logical function returned an error: {v!r}")
+    raise CalcErrorValue(v)
 
 
 @propagate_errors

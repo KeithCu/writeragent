@@ -88,6 +88,44 @@ def nan_error_code(val: float) -> int:
     return struct.unpack("Q", struct.pack("d", val))[0] & 0xFFFFFFFF
 
 
+_ERROR_CODE_TOKENS: dict[int, str] = {
+    0: "#NUM!",  # a plain NaN is IllegalFPOperation
+    503: "#NUM!",
+    519: "#VALUE!",
+    521: "#NULL!",
+    524: "#REF!",
+    525: "#NAME?",
+    532: "#DIV/0!",
+    0x7FFF: "#N/A",
+}
+
+
+def error_token(val: Any) -> str:
+    """Calc's text for an error value: the token itself, or the token a NaN's code stands for (Err:<n> otherwise)."""
+    if isinstance(val, str) and is_error_token(val):
+        token = val.strip()
+        return "#N/A" if token.upper().startswith("#N/A") else token
+    if isinstance(val, (float, np.floating)) and math.isnan(float(val)):
+        code = nan_error_code(float(val))
+        return _ERROR_CODE_TOKENS.get(code, f"Err:{code}")
+    return "#VALUE!"
+
+
+class CalcErrorValue(Exception):
+    """A Calc error raised where Python needs a plain value (calc.logical inside IF, NOT or arithmetic).
+
+    The message is the error's token (#DIV/0!, #N/A, Err:504). The =PY() worker reads it back
+    (worker_exception_error_code, plugin/calc/python/addin_values.py), so the cell shows the
+    error Calc would. It is not a ValueError, so IFNA catches it only for #N/A.
+    """
+
+    token: str
+
+    def __init__(self, value: Any) -> None:
+        self.token = error_token(value)
+        super().__init__(self.token)
+
+
 class RegressionError(Exception):
     """A regression input Calc rejects. ``exc.args[0]`` is the error the cell shows (a token or a coded NaN)."""
 
