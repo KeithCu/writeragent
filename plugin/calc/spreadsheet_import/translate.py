@@ -179,7 +179,7 @@ _ERROR_INPUT_FUNCTIONS = frozenset({"ISERR", "ISERROR", "ISNA"})
 _ERROR_FALLBACK_FUNCTIONS = frozenset({"IFERROR", "IFNA"})
 # What ISERROR, ISERR and ISNA give for an error raised while their argument is computed
 # (ZeroDivisionError and the like are never #N/A).
-_RAISED_ERROR_RESULT = {"ISERROR": "True", "ISERR": "True", "ISNA": "False"}
+_RAISED_ERROR_TESTS = frozenset({"ISERROR", "ISERR", "ISNA"})
 
 
 def _error_input_ref(name: str, args: list[Any]) -> bool:
@@ -471,10 +471,10 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     if name in _CELLWISE_IS and node is not state.root and _may_be_range(first):
         # Inside SUMPRODUCT or arithmetic, ISNUMBER(A1:A5) is one result per cell.
         return f"calc.cellwise(calc.{name.lower()}, {args[0]})"
-    if name in _RAISED_ERROR_RESULT:
+    if name in _RAISED_ERROR_TESTS:
         # Python raises for 1/0 and other errors the formula computes, before the helper sees a
         # value; in Calc ISERROR(1/0) is TRUE and ISNA(1/0) is FALSE.
-        return f"calc.iferror(lambda: {code}, {_RAISED_ERROR_RESULT[name]})"
+        return f"calc.iserror_raised(lambda: {code}, '{name.lower()}')"
     if name in _ERROR_VALUED_LOGICAL and node is not state.root:
         # The helper returns its error as a value; inside IF, NOT or arithmetic a token would read as true.
         return f"calc.logical({code})"

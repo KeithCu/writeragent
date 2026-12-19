@@ -1645,6 +1645,12 @@ def test_translate_error_test_of_a_computed_value_converts():
     assert exec_result(translate_formula("=ISERR(1/0)", "Z1"), []) is True
     assert exec_result(translate_formula("=ISNA(1/0)", "Z1"), []) is False
     assert exec_result(translate_formula("=ISNA(NA()*1)", "Z1"), []) is True
+    # A computed #N/A raised inside AND, OR or XOR keeps its kind.
+    for fn in ("AND", "OR", "XOR"):
+        assert exec_result(translate_formula(f"=ISNA({fn}(NA()))", "Z1"), []) is True
+        assert exec_result(translate_formula(f"=ISERR({fn}(NA()))", "Z1"), []) is False
+        assert exec_result(translate_formula(f"=ISERROR({fn}(NA()))", "Z1"), []) is True
+    assert exec_result(translate_formula("=ISERR(AND(1/0))", "Z1"), []) is True
     assert exec_result(translate_formula('=IF(ISERROR(A1/B1);"error detected")', "Z1"), [1.0, 0.0]) == "error detected"
     # The fallback may be a reference; only the tested value matters.
     assert translate_formula("=IFERROR(A1*2;B1)", "Z1").ok
