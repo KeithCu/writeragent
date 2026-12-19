@@ -24,7 +24,7 @@ import pytest
 import plugin.scripting.calc_functions as calc
 from plugin.contrib.smolagents.local_python_executor import InterpreterError, LocalPythonExecutor
 from plugin.scripting.calc_range import CalcRange
-from plugin.scripting.venv.calc_functions_util import DIV0_NAN, nan_error_code
+from plugin.scripting.venv.calc_functions_util import DIV0_NAN, NA_NAN, VALUE_NAN, nan_error_code
 
 _NAN = object()
 _INF = float("inf")
@@ -875,3 +875,12 @@ def test_min_max_or_zero_with_no_numbers():
     assert calc.max_or_zero(calc.numbers(CalcRange([[None, "x"]]))) == 0.0
     assert calc.min_or_zero(calc.numbers(CalcRange([[3.0, None, -2.0]]))) == -2.0
     assert calc.max_or_zero(calc.numbers(CalcRange([[3.0, "note", -2.0]]))) == 3.0
+
+
+def test_mirr_propagates_errors():
+    val_err = calc.mirr([1, -1, VALUE_NAN], 0.1, 0.1)
+    assert isinstance(val_err, float) and math.isnan(val_err) and nan_error_code(val_err) == 519
+    assert calc.mirr([1, -1, "#DIV/0!"], 0.1, 0.1) == "#DIV/0!"
+    rate_err = calc.mirr([1, -1], NA_NAN, 0.1)
+    assert isinstance(rate_err, float) and math.isnan(rate_err) and nan_error_code(rate_err) == 0x7FFF
+    assert calc.mirr([1, -1], 0.1, "#N/A") == "#N/A"

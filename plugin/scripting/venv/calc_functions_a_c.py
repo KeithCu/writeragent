@@ -472,11 +472,15 @@ def _compare_operand(val: Any) -> Any:
         if val.shape == (1, 1):
             return range_cells(val)[0][0]
         return np.array(range_cells(val), dtype=object)
+    if isinstance(val, (list, tuple, np.ndarray)):
+        # sequence/filter/sort/vstack return plain lists; the import translator emits calc.compare on them.
+        arr = np.asarray(val, dtype=object)
+        return arr.item() if arr.size == 1 else arr
     return val
 
 
 def compare(left: Any, op: str, right: Any) -> Any:
-    """Calc comparison (=, <>, <, <=, >, >=) of two values, either of which may be a range.
+    """Calc comparison (=, <>, <, <=, >, >=) of two values, either of which may be a range or a list/array result.
 
     Ranges compare cell by cell and give a bool array. A blank cell is 0 next to a number and
     "" next to text, so A1:A5<=0 and A1:A5="" are TRUE for blanks as in Calc (see compare_cells).
