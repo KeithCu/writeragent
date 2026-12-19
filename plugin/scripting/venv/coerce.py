@@ -333,8 +333,13 @@ def _coerce_column_types(
                 if non_null > 0 and all_numeric:
                     out.isetitem(idx, pd.to_numeric(coerced, errors="coerce"))
                 elif non_null > 0:
-                    dt: Any = pd.to_datetime(coerced, errors="coerce", utc=False, format="mixed")
-                    if dt.notna().sum() == non_null:
+                    try:
+                        dt: Any = pd.to_datetime(coerced, errors="coerce", utc=False, format="mixed")
+                    except ValueError:
+                        # pandas 3 raises ValueError("Mixed timezones detected") when a column
+                        # mixes UTC offsets; keep the text instead of shifting times to UTC.
+                        dt = None
+                    if dt is not None and dt.notna().sum() == non_null:
                         out.isetitem(idx, dt)
                     else:
                         out.isetitem(idx, coerced)

@@ -553,3 +553,32 @@ def test_matplotlib_png_chunks_stay_in_addin_allowlist() -> None:
 
     assert payload["format"] == "png"
     assert _png_chunk_types(payload["data"]) <= _ADDIN_ALLOWED_PNG_CHUNKS
+
+
+@pytest.mark.parametrize(
+    ("sample", "elem_type"),
+    [
+        ({1, 2}, set),
+        (frozenset({1, 2}), frozenset),
+        (1 + 2j, complex),
+    ],
+)
+def test_large_lists_of_sets_and_complex_keep_element_types(sample: Any, elem_type: type[Any]) -> None:
+    small = host_unpack_data(to_wire([sample] * 5))
+    large_wire = to_wire([sample] * 120)
+    assert not is_split_grid(large_wire)
+    large = host_unpack_data(large_wire)
+    assert len(small) == 5 and all(type(v) is elem_type for v in small)
+    assert len(large) == 120 and all(type(v) is elem_type for v in large)
+    assert large[0] == small[0]
+
+
+def test_fraction_overflow_matches_decimal_inf() -> None:
+    import fractions
+
+    pos = to_wire(fractions.Fraction(10**400, 1))
+    neg = to_wire(fractions.Fraction(-10**400, 1))
+    assert isinstance(pos, float) and math.isinf(pos) and pos > 0
+    assert isinstance(neg, float) and math.isinf(neg) and neg < 0
+    assert to_wire(fractions.Fraction(3, 2)) == 1.5
+    assert to_wire(decimal.Decimal("2.5")) == 2.5
