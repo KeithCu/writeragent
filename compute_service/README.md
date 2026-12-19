@@ -349,7 +349,7 @@ Maintains a per-workbook mirror of `=PY()` cells in [`formula_mirror.py`](formul
   - Long polls use a dedicated permit semaphore (`results_poll_permits = max(32, workers * 16)`) and dedicated listener headroom so waiting polls never starve `/v1/cells/sync`, `/v1/execute`, `/v1/session/reset`, `/v1/vision`, or `/health`.
 
 - **Post-init namespace snapshot per pass (`reset_namespace_per_pass`)**:
-  - By default (`formula_mirror.reset_namespace_per_pass = True`), the first executed cell of each pass clears cell-defined bindings and `custom_tools` and re-seeds shallow references from `{session_id}:init` without re-running `init_script`. Deleted cells therefore drop their variables on the next pass, while `init_script` runs once and `sys.modules` stays warm.
+  - By default (`formula_mirror.reset_namespace_per_pass = True`), `reset_to_init` rides on each pass's cells until the first one the worker answers, clearing cell-defined bindings and `custom_tools` and re-seeding shallow references from `{session_id}:init` without re-running `init_script`. A host error with no worker reply, such as a timeout before the request was sent, leaves it armed for the next cell. Deleted cells therefore drop their variables on the next pass, while `init_script` runs once and `sys.modules` stays warm.
   - Because re-seeding copies shallow references, rebindings in a cell revert on the next pass, while in-place mutations to containers created by `init_script` persist until an explicit `reset: true` or `init_script` change runs `reset_session` and re-executes `init_script`.
 
 ### 6. HTTP Status Codes & Error Semantics

@@ -2187,6 +2187,59 @@ def test_mid_pass_session_reset_rearms_reset_to_init(monkeypatch: pytest.MonkeyP
         mirror.shutdown()
 
 
+def test_reply_less_timeout_keeps_reset_to_init_armed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(formula_mirror, "reset_namespace_per_pass", True)
+    c0_calls = 0
+    c1_calls = 0
+
+    def _exec(**kw: Any) -> dict[str, Any]:
+        nonlocal c0_calls, c1_calls
+        code = kw["code"]
+        if code == "c1":
+            c1_calls += 1
+            if c1_calls == 1:
+                return {**_ok_env("c1"), "session_reset": True}
+        if code == "c0":
+            c0_calls += 1
+            if c0_calls == 2:
+                return {
+                    "status": "error",
+                    "code": ec.EXECUTION_TIMEOUT,
+                    "error": "Execution exceeded maximum timeout of 3 seconds.",
+                }
+        return _ok_env(code)
+
+    pool = _FakePool(exec_fn=_exec)
+    settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=0.5)
+    mirror = _make_mirror(pool, settings)
+    app = create_wsgi_app(settings, mirror=mirror)
+    sid = "reply-less-timeout-reset-to-init"
+    try:
+        _post_json(
+            app,
+            "/v1/cells/sync",
+            {
+                "sync_id": 1,
+                "cells": [[0, 0, 0], [0, 1, 0]],
+                "ops": [
+                    {"op": "set", "cell": [0, 0, 0], "code": "c0"},
+                    {"op": "set", "cell": [0, 1, 0], "code": "c1"},
+                ],
+            },
+            session_id=sid,
+        )
+        res, _ = _collect_until(app, sid, after=0, count=3, until_idle=True)
+        assert [r["status"] for r in res] == ["ok", "timeout", "ok"]
+        assert [(c["code"], c["reset_to_init"]) for c in pool.exec_calls] == [
+            ("c0", True),
+            ("c1", False),
+            ("c0", True),
+            ("c1", True),
+        ]
+    finally:
+        mirror.shutdown()
+
+
 def test_pool_execute_exception_stops_pass_as_unrun() -> None:
     def _exec(**kw: Any) -> dict[str, Any]:
         if kw["code"] == "c0":

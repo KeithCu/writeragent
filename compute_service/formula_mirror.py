@@ -867,7 +867,10 @@ class CellMirror:
             )
             has_worker_reply = envelope.get("result_json") is not None
             unrun = not has_worker_reply and envelope.get("code") in _UNRUN_CODES
-            need_reset_to_init = False
+            # Only a worker reply proves the worker applied reset_to_init (formula_worker._handle_request
+            # applies it before any validation). A host error with no reply leaves it armed for the next cell.
+            if has_worker_reply:
+                need_reset_to_init = False
 
             cell_status, raw_result_bytes, error_text, images, err_code = _extract_worker_result(envelope)
             # A host error with no result_json means the worker died or was killed, so this cell
