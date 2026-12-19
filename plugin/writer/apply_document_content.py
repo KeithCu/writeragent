@@ -810,15 +810,14 @@ class ApplyDocumentContent(ToolBase):
         "do NOT pass the whole document as old_content. "
         "Use target='beginning', 'end', or 'selection' to insert. "
         "Use target='search' with old_content or both start_anchor and end_anchor for find-and-replace of a specific substring or range. "
-        "selection, end, beginning and anchors refuse protected cells and protected, index or linked sections like search does "
-        "(PROTECTED_SECTION, LINKED_SECTION, CELLS_PROTECTED); full_document also refuses any body table with a protected cell and any document with a table of contents or other index (DOCUMENT_INDEX). "
-        "Editing a number or formula cell converts it to plain text with Track Changes off and refuses while changes are recorded (CELL_VALUE_NOT_TRACKABLE). "
+        "target='full_document' is refused when the document has a table of contents or other index. "
+        "With Track Changes off, editing a number or formula cell converts it to plain text. "
         "An empty replacement that removes the last text in a table deletes that table."
     )
     parameters: dict[str, Any] | None = {
         "type": "object",
         "properties": {
-            "content": {"type": ["array", "string"], "items": {"type": "string"}, "description": "HTML or plain-text fragments: prefer a list with one HTML block (<p>, <h1>, ...) per item; one string is also accepted and is read the same way (a list is joined with single newlines: in plain text a newline is a line break and a blank line starts a new paragraph, except that with start_anchor/end_anchor every line becomes its own paragraph and an old_content search replace keeps every newline as a line break; use one <p> per item for paragraphs). Shape and math per the APPLY_DOCUMENT_CONTENT AND HTML rules — the editing-html guidance covers them if they are not already in your context. No Markdown. An empty search replacement deletes the match."},
+            "content": {"type": ["array", "string"], "items": {"type": "string"}, "description": "HTML or plain-text fragments: prefer a list with one HTML block (<p>, <h1>, ...) per item; one string is also accepted and is read the same way (a list is joined with single newlines: in plain text a newline is a line break and a blank line starts a new paragraph, except that with start_anchor/end_anchor every line becomes its own paragraph and an old_content search replace keeps every newline as a line break; use one <p> per item for paragraphs). No Markdown. An empty search replacement deletes the match."},
             "target": enum_param(INSERT_TARGETS, "Where to apply the content."),
             "old_content": {"type": "string", "description": "Substring to find when target='search'; may span paragraphs (newlines). Not for whole-document replace — use target='full_document' instead."},
             "start_anchor": {"type": "string", "description": "Literal substring marking the start of a range to replace (target='search'); requires end_anchor. The replaced range includes both anchors and the text between them, so the middle is not copied into the call; it ends at the first end_anchor match in the same text that begins at or after start_anchor's start and ends at or after start_anchor's end (when both match the exact same span, it advances to the next occurrence after start_anchor's end; an end_anchor ending strictly inside start_anchor is refused with ANCHOR_OVERLAP). Multi-line plain text becomes new paragraphs; single-line plain text replaces the span inline and keeps the host paragraph and its style; a renamed heading's links follow it."},

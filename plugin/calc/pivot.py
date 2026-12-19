@@ -242,7 +242,7 @@ class CreatePivotTable(ToolCalcPivotBase):
     """Create a DataPilot (pivot) table from a rectangular source range."""
 
     name: str | None = "pivot_table_create"
-    description: str = "Create a pivot table (DataPilot) from a source data range. Field names must match the header row column titles in the source range. Place the result on an existing sheet at destination_cell (e.g. new sheet via sheet_create first)."
+    description: str = "Create a pivot table (DataPilot) from a source data range. Field names must match the header row column titles in the source range. Place the result on an existing sheet at destination_cell, or say so in your answer if a new sheet is needed first."
     parameters: dict[str, Any] | None = {
         "type": "object",
         "properties": {

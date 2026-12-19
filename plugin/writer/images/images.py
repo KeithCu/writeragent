@@ -1482,8 +1482,9 @@ class ImageDelete(ToolWriterImageBase):
     name: str | None = "image_delete"
     description: str = (
         "Delete an image from the document. Removes the graphic object; "
-        "any frame created by image_insert_frame is a separate object."
-        " When several objects share the name, the error lists their draw-page indexes; rename one with shape_upsert(action='edit', index=N, name=...) or delete one with shape_delete(index=N)."
+        "any frame added around it by the image-frame setting is a separate object. "
+        "When several objects share the name, the error lists their draw-page indexes; "
+        "report those indexes in your answer so the duplicate can be renamed or deleted."
     )
     parameters: dict[str, Any] | None = {
         "type": "object",

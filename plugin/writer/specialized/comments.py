@@ -184,7 +184,7 @@ class AddComment(ToolBase):
         "Add a comment/annotation. For a new root comment, pass search (and optional occurrence) "
         "so the comment SPANS the matched passage. To reply without resolving, pass parent_name "
         "(the 'name' from a prior comment_add success, or from comment_list); search is not required. Replies nest under that immediate "
-        "parent (including other replies) and do not mark it resolved — use comment_resolve for "
+        "parent (including other replies) and do not mark it resolved — delegate domain='comments' for "
         "reply-and-resolve. Use author to sign the comment."
     )
     parameters: dict[str, Any] | None = {"type": "object", "properties": {

@@ -1538,8 +1538,7 @@ class GroupShapes(_AnyDocumentShapeTool):
     name: str | None = "shape_group"
     description: str = (
         "Group related shapes into one composite object so the user can select and move them together. "
-        "After you place pieces that belong to the same thing (a flag, logo, diagram, icon), "
-        "ALWAYS call this before finishing — leaving loose parts is wrong. "
+        "Group shapes that form one object (a flag, logo, diagram, icon), and leave unrelated shapes separate. "
         "Pass every related shape index. "
         "The result is one group shape you can move with shape_upsert (action edit)."
         + _DIGIT_REF_SCHEMA_NOTE

@@ -226,7 +226,7 @@ class FootnotesEdit(ToolWriterFootnoteBase):
         "and the new text content. Only the words that differ are replaced, so the rest of the "
         "note keeps its fonts, sizes and italics. Refuses notes with text fields, links or several "
         "paragraphs, and, with Track Changes off, a rewrite of most of a note whose parts are "
-        "formatted differently (use apply_content with target='search' and old_content instead). "
+        "formatted differently; say so in your answer so the main agent can edit the note text directly. "
         "You can optionally provide a new custom label, or set it to an empty string to revert to "
         "auto-numbering."
     )
@@ -268,7 +268,7 @@ class FootnotesEdit(ToolWriterFootnoteBase):
                 if blockers:
                     return self._tool_error(
                         "Cannot edit %s at index %d with footnote_edit because it contains more than plain text (%s). "
-                        "Use apply_content with target='search' and old_content to edit text inside it."
+                        "Report this so the text can be edited directly."
                         % (note_type, index, ", ".join(blockers)),
                         code="RICH_CONTENT_NOT_SUPPORTED",
                     )
