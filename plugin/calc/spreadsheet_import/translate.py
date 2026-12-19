@@ -46,6 +46,8 @@ class _CodegenState:
         # canonical() address for emission.
         self._ranges: dict[str, int] = {}
         self._range_names: list[str] = []
+        # The formula's top node: its value is the cell's result, so an error value may stand.
+        self.root: Any = None
 
     def add_range(self, addr: str) -> tuple[int, int]:
         plain, mode = _split_trim_ref(addr)
@@ -109,6 +111,10 @@ _LOGICAL_FUNCTIONS = frozenset({
     "ISBLANK", "ISERR", "ISERROR", "ISEVEN", "ISFORMULA", "ISLOGICAL", "ISNA",
     "ISNONTEXT", "ISNUMBER", "ISODD", "ISREF", "ISTEXT",
 })
+
+
+# Helpers that return a Calc error as a value (token or NaN) instead of a bool.
+_ERROR_VALUED_LOGICAL = frozenset({"AND", "OR", "XOR"})
 
 
 def _is_logical_node(node: Any) -> bool:
@@ -318,7 +324,11 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     if emitted is None:
         raise TranslationError("UNSUPPORTED_FUNCTION", f"unsupported function {name}")
     args = [_emit_expr(arg, state) for arg in (node.args or [])]
-    return emitted(args)
+    code = emitted(args)
+    if name in _ERROR_VALUED_LOGICAL and node is not state.root:
+        # The helper returns its error as a value; inside IF, NOT or arithmetic a token would read as true.
+        return f"calc.logical({code})"
+    return code
 
 
 def _emit_aggregate(args: list[str]) -> str:
@@ -866,6 +876,7 @@ def translate_formula(formula: str, cell_addr: str, *, functions_only: bool = Fa
         has_function = found_function
         if functions_only and not found_function:
             return TranslationResult(ok=False, has_function=False)
+        state.root = ast
         body = _emit_expr(ast, state)
     except TranslationError as exc:
         return TranslationResult(ok=False, reason=exc.reason, has_function=has_function)

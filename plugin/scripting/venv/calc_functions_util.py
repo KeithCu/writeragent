@@ -1441,8 +1441,8 @@ def logical_bits(args: tuple[Any, ...]) -> list[bool] | float | str:
     bool(list) is True for any non-empty list and bool(ndarray) raises, so each
     scalar is walked instead. Calc (ScInterpreter::ScAnd/ScOr/ScXor, interpr1.cxx)
     skips text and blanks inside a range, rejects a text argument with #VALUE!,
-    propagates an error token from a cell, and returns #VALUE! when nothing was a
-    number or a logical.
+    propagates an error token or coded NaN from a cell, and returns #VALUE! when
+    nothing was a number or a logical.
     """
     bits: list[bool] = []
     for arg in args:
@@ -1457,8 +1457,14 @@ def logical_bits(args: tuple[Any, ...]) -> list[bool] | float | str:
                 bits.append(val != 0)
             elif isinstance(val, (float, np.floating)):
                 number = float(val)
+                if in_range and is_range_blank(number):
+                    # A blank of a numeric range can arrive as a plain NaN (docs/calc/py-data-shapes.md).
+                    continue
                 if math.isnan(number):
                     return number
+                if math.isinf(number):
+                    # Calc has no infinity; the overflow that made it is #NUM! there.
+                    return float("nan")
                 bits.append(number != 0.0)
             elif isinstance(val, str) and is_error_token(val):
                 return val.strip()

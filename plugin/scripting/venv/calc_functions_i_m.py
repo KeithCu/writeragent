@@ -116,6 +116,7 @@ __all__ = [
     "left",
     "linest",
     "logest",
+    "logical",
     "loginv",
     "lognormdist",
     "lookup",
@@ -663,6 +664,19 @@ def mid(text: Any, start: Any, n: Any) -> str | float:
     if pos < 1 or count < 0:
         return ILLEGAL_ARGUMENT_NAN
     return cell_text(text)[pos - 1 : pos - 1 + count]
+
+
+def logical(val: Any) -> bool:
+    """Truth value of an AND/OR/XOR result that another part of a formula uses.
+
+    Those helpers return an error value (a token or NaN) instead of a bool. Python would
+    treat a token as true and branch on it, so the error is raised here: it then reaches
+    IF, IFERROR and arithmetic the way Calc passes the error on.
+    """
+    v = cell_value(val)
+    if isinstance(v, (bool, np.bool_)):
+        return bool(v)
+    raise ValueError(f"logical function returned an error: {v!r}")
 
 
 @propagate_errors

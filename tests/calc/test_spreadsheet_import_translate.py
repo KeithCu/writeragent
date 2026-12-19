@@ -1501,3 +1501,15 @@ def test_translate_and_or_over_ranges():
     assert res.ok
     assert exec_result(res, [CalcRange([[0.0], [None]]), CalcRange([[1.0]])]) is True
     assert exec_result(res, [CalcRange([[0.0], ["#DIV/0!"]]), CalcRange([[1.0]])]) == "#DIV/0!"
+
+
+def test_translate_logical_error_reaches_if_and_iferror():
+    # and_ returns #VALUE! for a range with no numbers; IF must not read the token as true.
+    res = translate_formula("=IFERROR(IF(AND(A1:A2);1;0);99)", "B1")
+    assert res.ok
+    assert exec_result(res, CalcRange([["note"], [None]])) == 99
+    assert exec_result(res, CalcRange([[1.0], [None]])) == 1
+
+    # At the top of the formula the error value is the cell's result and stays as it is.
+    res = translate_formula("=AND(A1:A2)", "B1")
+    assert exec_result(res, CalcRange([["note"], [None]])) == "#VALUE!"

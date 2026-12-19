@@ -1135,7 +1135,10 @@ def test_xor_flattens_ranges_and_does_not_crash_on_arrays():
     assert calc.xor(1, "a", 0) == "#VALUE!"
     assert calc.xor("") == "#VALUE!"
     assert calc.xor([1, "#DIV/0!", 0]) == "#DIV/0!"
-    assert math.isnan(calc.xor([1, float("nan"), 0]))
+    # A plain NaN in a range is a blank of a numeric range (docs/calc/py-data-shapes.md); a coded NaN is an error.
+    assert calc.xor([1, float("nan"), 0]) is True
+    assert nan_error_code(calc.xor([1, DIV0_NAN, 0])) == nan_error_code(DIV0_NAN)
+    assert math.isnan(calc.xor(1, float("nan")))
     assert calc.xor(np.array([1, 0, 1])) is False
     assert calc.xor(np.array([[True, False], [True, False]])) is False
     assert calc.xor(np.int64(1), np.int64(0)) is True
