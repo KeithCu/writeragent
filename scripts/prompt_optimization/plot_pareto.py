@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+
+import matplotlib.patheffects as pe
 import sys
 from pathlib import Path
 from typing import Any
@@ -108,6 +110,13 @@ SHORT_NAMES: dict[str, str] = {
     "qwen/qwen4-35b-a3b": "Qwen4 35B",
     "amazon/ergo-1.0": "Ergo 1.0",
     "upstage/solar-mini-4-5": "Solar Mini 4.5",
+    "meta/muse-glimmer-1.5": "Muse Glimmer 1.5",
+    "meta/muse-ember-1.1": "Muse Ember 1.1",
+    "google/gemini-helium": "Gemini Helium",
+    "mistralai/mistral-5-nano": "Mistral 5 Nano",
+    "mistralai/mistral-5-flash": "Mistral 5 Flash",
+    "deepseek/deepseek-v4.1-flash-1214": "DeepSeek V4.1F 1214",
+    "prime-intellect/intellect-4": "Intellect 4",
     "inception/mercury-2": "Mercury 2",
     "qwen/qwen3.8-27b": "Qwen 3.8 27B",
     "qwen/qwen3.8-flash": "Qwen 3.8F",
@@ -155,53 +164,65 @@ def _plotable_rows(summaries: list[dict[str, Any]]) -> list[dict[str, Any]]:
 # Systematic alternating placements above and below points/curves to prevent collisions.
 MODEL_LABEL_CONFIG: dict[str, tuple[int, int, str, str]] = {
     # Dense mid-tier cluster alternating above / below along the front:
-    "google/gemma-4-31b-it": (0, 12, "center", "bottom"),
-    "meta/muse-spark-1.3-contributor": (0, 7, "center", "bottom"),
-    "z-ai/glm-5.3-flash": (-6, -9, "right", "top"),
+    "google/gemma-4-31b-it": (-6, -10, "right", "top"),
+    "meta/muse-spark-1.3-contributor": (8, -8, "left", "top"),
+    "z-ai/glm-5.3-flash": (0, -12, "center", "top"),
     "deepseek/deepseek-v4-flash-0731": (0, 7, "center", "bottom"),
     "openai/gpt-5.6-luna": (6, -9, "left", "top"),
     "meta/muse-glimmer-30b": (6, 4, "left", "bottom"),
-    "qwen/qwen3.8-27b": (6, 4, "left", "center"),
+    "qwen/qwen3.8-27b": (8, 12, "left", "bottom"),
     # Lower clusters:
     # gpt-oss-120b (cheap/high) + gemma-4-31b (nearby right) previously both
     # labeled toward the gap between them → stacked at ~same SVG translate.
     "openai/gpt-oss-120b": (-2, 10, "right", "bottom"),
     "openai/gpt-oss-20b": (0, 7, "center", "bottom"),
     "upstage/solar-pro4": (-6, 5, "right", "bottom"),
-    "upstage/solar-mini-4-5": (8, -6, "left", "top"),
+    "upstage/solar-mini-4-5": (8, -8, "left", "top"),
     "qwen/qwen4-35b-a3b": (-6, -9, "right", "top"),
-    "google/gemma-4-26b-a4b-it": (-6, -4, "right", "top"),
+    "google/gemma-4-26b-a4b-it": (-6, 6, "right", "bottom"),
     "poolside/laguna-s-2.1": (6, 0, "left", "center"),
     "mistralai/mistral-small-2603": (6, 0, "left", "center"),
     # Laguna XS (left) + Seed Mini (right) were both labeled into the
     # mid-cost gap → unclear/overlapping near Gemma 4 31B.
     "poolside/laguna-xs-2.1": (-8, -10, "right", "top"),
-    "bytedance-seed/seed-2.0-mini": (10, 10, "left", "bottom"),
+    "bytedance-seed/seed-2.0-mini": (0, -12, "center", "top"),
     "ibm-granite/granite-4.2-8b": (6, -8, "left", "top"),
     "inception/mercury-2.5-preview": (6, 6, "left", "bottom"),
     "inception/mercury-3": (6, 6, "left", "bottom"),
     "minimax/minimax-m3": (0, 7, "center", "bottom"),
     "nvidia/nemotron-3.5-lightning": (6, 5, "left", "bottom"),
-    "nvidia/nemotron-3-ultra-550b-a55b": (6, -10, "left", "top"),
+    "nvidia/nemotron-3-ultra-550b-a55b": (-8, -10, "right", "top"),
     # DeepSeek V4.1F (cheaper) + Nemotron Super were labeling into each other;
     # DeepSeek had no MODEL_LABEL_CONFIG entry (LABEL_OFFSETS fallback rightward).
     "deepseek/deepseek-v4.1-flash": (-10, 8, "right", "bottom"),
     "nvidia/nemotron-3-super-120b-a12b": (10, 8, "left", "bottom"),
     "google/gemini-3.5-flash-lite": (6, 0, "left", "center"),
-    "x-ai/grok-4.6": (6, 0, "left", "center"),
+    "x-ai/grok-4.6": (8, -12, "left", "top"),
     "z-ai/glm-5.3": (0, 7, "center", "bottom"),
     "reflection/beam-1.0-501b-a23b": (6, -8, "left", "top"),
     "nvidia/nemotron-3.5-super-vl": (-6, 8, "right", "bottom"),
     "liquid/lfm-2.5-24b-a2b": (6, 0, "left", "center"),
     "anthropic/claude-sonnet-5.5": (6, 10, "left", "bottom"),
     "anthropic/claude-haiku-5.5": (-8, 8, "right", "bottom"),
-    "anthropic/claude-opus-5.5": (8, -10, "left", "top"),
+    "anthropic/claude-opus-5.5": (-8, -10, "right", "top"),
     "meta/muse-ember": (-8, -8, "right", "top"),
     "liquid/lfm-3-1.7b": (8, 4, "left", "bottom"),
     # Hydrogen sits just left of Sonnet; label below so it does not cover Sonnet's marker.
     "google/gemini-4-hydrogen": (-6, -10, "right", "top"),
     "google/gemini-4-neon": (0, 8, "center", "bottom"),
     "thinkingmachines/inkling-2-mini": (6, -8, "left", "top"),
+    # 2026-12-19 board: Mistral 5 Nano and Muse Ember 1.1 sit on top of the Muse Spark 1.3
+    # marker, so Nano goes above Spark and Ember goes to the right, below the frontier line.
+    "mistralai/mistral-5-nano": (0, 20, "center", "bottom"),
+    "meta/muse-ember-1.1": (-12, 12, "right", "bottom"),
+    "mistralai/mistral-5-flash": (6, 9, "left", "bottom"),
+    "google/gemini-helium": (0, -10, "center", "top"),
+    "meta/muse-glimmer-1.5": (-7, -4, "right", "center"),
+    "deepseek/deepseek-v4.1-flash-1214": (8, 2, "left", "center"),
+    "prime-intellect/intellect-4": (6, -8, "left", "top"),
+    "amazon/ergo-1.0": (-8, -6, "right", "top"),
+    "qwen/qwen3.8-flash": (0, -12, "center", "top"),
+    "openai/gpt-6-luna": (-6, 12, "right", "bottom"),
 }
 
 Y_AXIS_MIN = 0.52
@@ -235,6 +256,8 @@ def _annotate_all_labels(ax: Any, rows: list[dict[str, Any]]) -> None:
             fontsize=7.5,
             fontweight="bold",
             color="#3c4043",
+            zorder=10,
+            path_effects=[pe.withStroke(linewidth=2.5, foreground="white")],
         )
 
 
