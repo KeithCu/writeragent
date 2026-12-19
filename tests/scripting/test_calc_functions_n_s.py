@@ -955,3 +955,53 @@ def test_power_cells_keeps_errors_through_pow():
     assert out[0] == 1.0 and nan_error_code(out[1]) == 519
     assert nan_error_code(calc.power_cells(1.0, VALUE_NAN)) == 519
     assert calc.power_cells(2.0, 3) == 8.0
+
+
+# The LibreOffice VLOOKUP sample (sc/qa/unit/data/functions/spreadsheet/fods/vlookup.fods) turns on
+# regular expressions (and case-sensitive comparison, which lookups ignore); these keys and
+# results are LibreOffice 26.8's.
+_REGEX_SAMPLE_TABLE = np.array([["C", 1], ["DD", 2], ["E\nF", 3], ["E.F", 4], ["E\\.F", 5], ["F", 6], ["G", 7]], dtype=object)
+
+
+@pytest.mark.parametrize(
+    ("key", "expected"),
+    [("DD", 2), ("D.", 2), ("E\nF", 3), ("E.F", 4), ("E\\nF", 3), ("E\\.F", 4)],
+)
+def test_searching_exact_vlookup_follows_regular_expressions(key, expected):
+    from plugin.scripting.calc_functions import searching, vlookup
+
+    assert searching("r", lambda: vlookup(key, _REGEX_SAMPLE_TABLE, 2, 0)) == expected
+
+
+def test_searching_follows_whole_cell_and_ignores_case():
+    from plugin.scripting.calc_functions import countif, searching
+
+    cells = np.array([["a"], ["A"], ["banana"]], dtype=object)
+    assert countif(cells, "a") == 2.0
+    # Calc's criteria ignore case even in a case-sensitive document.
+    assert searching("r", lambda: countif(cells, "a")) == 2.0
+    assert searching("wx", lambda: countif(cells, "an")) == 1.0
+    assert searching("p", lambda: countif(np.array([["x*"], ["xy"]], dtype=object), "x*")) == 1.0
+
+
+def test_searching_search_uses_the_pattern_kind_but_ignores_case():
+    from plugin.scripting.calc_functions import search, searching
+    from plugin.scripting.venv.calc_functions_util import VALUE_NAN, nan_error_code
+
+    assert nan_error_code(search("b.", "abc")) == nan_error_code(VALUE_NAN)
+    assert searching("r", lambda: search("B.", "abc")) == 2.0
+
+
+def test_searching_an_unreadable_regular_expression_matches_nothing():
+    from plugin.scripting.calc_functions import countif, searching
+
+    assert searching("r", lambda: countif(np.array([["(a"]], dtype=object), "(a")) == 0.0
+
+
+def test_searching_restores_the_default_afterwards():
+    from plugin.scripting.calc_functions import countif, searching
+
+    cells = np.array([["x*"], ["xy"]], dtype=object)
+    with pytest.raises(ZeroDivisionError):
+        searching("p", lambda: 1 / 0)
+    assert countif(cells, "x*") == 2.0

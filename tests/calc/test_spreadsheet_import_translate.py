@@ -1621,3 +1621,17 @@ def test_translate_implicit_intersection_limits():
     # ROWS/COLUMNS read the whole array, so the range inside is not intersected.
     assert translate_formula("=ROWS(ABS(A1:A3))", "B2").data_ranges == ["A1:A3"]
     assert translate_formula("=COLUMNS(ABS(A1:C1))", "B2").data_ranges == ["A1:C1"]
+
+
+def test_translate_runs_text_matching_under_the_document_search_settings():
+    res = translate_formula("=VLOOKUP(P2;L2:M8;2;0)", "Z1", search_mode="r")
+    assert res.ok
+    assert res.code == "calc.searching('r', lambda: calc.vlookup(data[0], data[1], 2, 0))"
+    keys = np.array([["DD", 2], ["E.F", 4]], dtype=object)
+    assert exec_result(res, ["D.", keys]) == 2
+    assert translate_formula('=COUNTIF(A1:A5;"a")', "Z1", search_mode="p").code.startswith("calc.searching('p', ")
+
+
+def test_translate_leaves_code_alone_under_default_search_settings():
+    assert translate_formula("=VLOOKUP(P2;L2:M8;2;0)", "Z1").code == "calc.vlookup(data[0], data[1], 2, 0)"
+    assert translate_formula("=ABS(A1)", "Z1", search_mode="r").code.startswith("np.abs(")

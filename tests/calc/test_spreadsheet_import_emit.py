@@ -220,3 +220,13 @@ def test_emit_vector_pass_survives_sheet_and_digit_names():
 
     for addr in ("C1", "C2", "D1", "D2"):
         assert addr in report.converted
+
+
+def test_emit_passes_the_document_search_settings_to_each_cell():
+    cells = {
+        "A1": CellRecord(address="A1", type="constant", value="D.", formula=None, number_format=None),
+        "B1": CellRecord(address="B1", type="formula", value=1.0, formula='=COUNTIF(C1:C2;A1)', number_format=None),
+    }
+    model = SheetModel(sheet_name="Sheet1", used_range="A1:C2", cells=cells, search_mode="r")
+    output, _unused_report = build_converted_output_model(model, vectorize=False)
+    assert (output.cells["B1"].formula or "").startswith('=PY("calc.searching(\'r\', lambda: calc.countif(')
