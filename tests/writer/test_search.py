@@ -561,3 +561,24 @@ def test_search_edit_args_null_for_regex_shapes_comments_and_unchanged_offsets()
         "ranges": [{"start": 0, "end": 5, "text": "Apple"}],
         "matched_case_sensitive": False,
     }
+
+
+def test_search_edit_args_walk_failure_falls_back_and_disposal_propagates(caplog):
+    import logging
+    from plugin.tests.testing_utils import TestingFactory
+
+    doc = SampleFakeDoc("Apple pie and Apple cake")
+    ctx = TestingFactory.create_context(doc=doc, doc_type="writer")
+
+    with caplog.at_level(logging.ERROR, logger="writeragent.writer"), \
+         patch("plugin.writer.search.find_replaceable_ranges", side_effect=RuntimeError("stale redline")):
+        res = _run_search(ctx, pattern="Apple")
+    assert res["status"] == "ok"
+    assert res["count"] == 2
+    assert [m["text"] for m in res["matches"]] == ["Apple", "Apple"]
+    assert all(m["edit_args"] is None and "edit_via" in m for m in res["matches"])
+    assert any(r.levelno >= logging.ERROR and r.exc_info for r in caplog.records)
+
+    with patch("plugin.writer.search.find_replaceable_ranges", side_effect=DisposedException("gone")):
+        with pytest.raises(DocumentDisposedError):
+            _run_search(ctx, pattern="Apple")

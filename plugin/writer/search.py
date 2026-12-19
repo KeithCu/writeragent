@@ -60,6 +60,10 @@ if TYPE_CHECKING:
 log = logging.getLogger("writeragent.writer")
 
 _EDIT_VIA_INDEX = "index row: edit the heading, then update the index"
+# Fires when a text-model hit is absent from find_replaceable_ranges: past the
+# MAX_SEARCH_REPLACEMENTS (200) cap, dropped by _skip_overlapping, partially
+# overlapping a tracked deletion, or altered by prepare_old_content (markup-like
+# text or collapsed spaces).
 _EDIT_VIA_UNADDRESSABLE = "apply_content with wider old_content"
 
 
@@ -86,12 +90,8 @@ def _match_occurrence(found: Any, replaceable_ranges: list[Any]) -> int | None:
     return None
 
 
-def _is_index_match(location: str, found: Any, labeler: LocationLabeler) -> bool:
-    return (
-        location == "an index"
-        or location.startswith("index '")
-        or (labeler.has_indexes and edit_locks.enclosing_index(found) is not None)
-    )
+def _is_index_match(found: Any, labeler: LocationLabeler) -> bool:
+    return labeler.has_indexes and edit_locks.enclosing_index(found) is not None
 
 
 def _build_text_model_matches(
@@ -107,7 +107,7 @@ def _build_text_model_matches(
     out: list[dict[str, Any]] = []
     for found, shown, location, context in hits:
         entry: dict[str, Any] = {"text": shown, "location": location, "context": context}
-        if _is_index_match(location, found, labeler):
+        if _is_index_match(found, labeler):
             entry["edit_args"] = None
             entry["edit_via"] = _EDIT_VIA_INDEX
         elif use_regex:
@@ -117,13 +117,18 @@ def _build_text_model_matches(
             occ: int | None = None
             if search_key:
                 if search_key not in replaceable_by_key:
-                    replaceable_by_key[search_key] = find_replaceable_ranges(
-                        doc,
-                        search_key,
-                        False,
-                        True,
-                        limit=MAX_SEARCH_REPLACEMENTS,
-                    )[0]
+                    try:
+                        replaceable_by_key[search_key] = find_replaceable_ranges(
+                            doc,
+                            search_key,
+                            False,
+                            True,
+                            limit=MAX_SEARCH_REPLACEMENTS,
+                        )[0]
+                    except Exception as exc:
+                        reraise_if_disposed(exc)
+                        log.exception("search: find_replaceable_ranges failed for edit_args")
+                        replaceable_by_key[search_key] = []
                 occ = _match_occurrence(found, replaceable_by_key[search_key])
             if occ is not None:
                 entry["edit_args"] = {
@@ -262,6 +267,9 @@ class SearchInDocument(ToolBase):
 
         shape_comment_warning = shape_sweep_skip_reason(pattern, use_regex)
         if shape_comment_warning is None:
+            # Floating shapes stay edit_args=None: apply_content's shape fallback
+            # (_finish_search_miss) only edits the first shape when nothing in the body
+            # matches and review mode is off, ignoring occurrence.
             for extra, edit_via in (
                 (iter_shape_hits(doc, pattern, use_regex, case_sensitive), "shape"),
                 (iter_comment_hits(doc, pattern, use_regex, case_sensitive), "comment"),

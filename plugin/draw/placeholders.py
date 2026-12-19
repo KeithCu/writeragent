@@ -157,7 +157,11 @@ def _locate_placeholder(
     *,
     suggest_layout_call: bool = False,
 ) -> tuple[Any, int] | dict[str, Any]:
-    """Resolve page and shape by index or role; return (shape, index) or a tool-error payload (role misses carry the available/hint details)."""
+    """Resolve page and shape by index or role; return (shape, index) or a tool-error payload (role misses carry the available/hint details).
+
+    *suggest_layout_call* is set only by ``placeholder_set_text`` so ``placeholder_get_text``'s
+    role-miss payload stays unchanged.
+    """
     page, actual_idx = DrawBridge(ctx.doc).resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
     role = kwargs.get("role")
     shape_index = kwargs.get("index")
