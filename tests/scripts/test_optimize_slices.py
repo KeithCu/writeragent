@@ -35,7 +35,7 @@ def test_unknown_slice_raises() -> None:
     ("slice_name", "expected_fragment", "task_id"),
     [
         pytest.param("calc_core", "SORT:", "tax_column", id="calc_core_on_calc"),
-        pytest.param("apply_html", "APPLY_DOCUMENT_CONTENT AND HTML", "table_from_mess", id="apply_html_on_writer"),
+        pytest.param("apply_html", "APPLY_CONTENT AND HTML", "table_from_mess", id="apply_html_on_writer"),
     ],
 )
 def test_slice_injection_replaces_fragment(
@@ -163,7 +163,7 @@ def test_live_eval_student_apply_html_scripted_writer_task() -> None:
         endpoint="https://openrouter.ai/api/v1",
         api_key="",
     )
-    assert "APPLY_DOCUMENT_CONTENT AND HTML" in mod.get_slice_text()
+    assert "APPLY_CONTENT AND HTML" in mod.get_slice_text()
     pred = mod(
         document_content=TABLE_FROM_MESS["document_content"],
         user_question=TABLE_FROM_MESS["user_question"],
