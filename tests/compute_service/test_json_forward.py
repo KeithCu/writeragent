@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import json
+import tracemalloc
 from unittest.mock import patch
 
 import pytest
@@ -16,7 +17,7 @@ from compute_service.config import ComputeSettings
 from compute_service.formula_pool import FormulaProcessPool, shutdown_formula_pool
 from plugin.framework.child_runtime import Deadline
 from tests.compute_service.conftest import decode_result_json, run_cell
-from compute_service.json_forward import ExecuteRequestError, ExecuteRequestParts, MAX_META_BYTES, _disposition_name, dumps_response, is_multipart_content_type, parse_execute_request, parse_multipart_execute, parse_multipart_vision, validate_session_id
+from compute_service.json_forward import ExecuteRequestError, ExecuteRequestParts, MAX_META_BYTES, _disposition_name, dumps_response, is_multipart_content_type, parse_execute_request, parse_multipart_execute, parse_multipart_vision, reject_nonfinite_number, validate_session_id
 from compute_service.json_peel import peel_execute_request
 from compute_service.server import create_wsgi_app
 from tests.compute_service.multipart_encode import encode_multipart_execute, encode_multipart_vision
@@ -956,3 +957,14 @@ def test_validate_session_id_rejects_padded_init_suffix() -> None:
 )
 def test_dumps_response_replaces_only_lone_surrogates(text: str, sent: str) -> None:
     assert json.loads(dumps_response({"k": [text]})) == {"k": [sent]}
+
+
+def test_reject_nonfinite_number_does_not_copy_wide_container() -> None:
+    wide = [1] * 200_000
+    tracemalloc.start()
+    try:
+        reject_nonfinite_number(wide)
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 64 * 1024
