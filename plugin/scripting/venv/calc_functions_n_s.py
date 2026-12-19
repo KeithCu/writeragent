@@ -179,7 +179,7 @@ def num(val: Any, ref: int = 0) -> Any:
             return val
         return num(grid)
     if isinstance(val, np.ndarray):
-        if val.dtype == object:
+        if val.dtype == object or val.dtype.kind in "US":
             return np.array([num(x) for x in val.ravel()], dtype=np.float64).reshape(val.shape)
         return val.astype(np.float64) if val.dtype == np.bool_ else val
     if val is None:

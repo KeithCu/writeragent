@@ -729,7 +729,7 @@ def test_translate_emitter_precedence():
     # 1/POWER(A1, 2)
     res = translate_formula("=1/POWER(A1, 2)", "A1")
     assert res.ok
-    assert res.code == "(1 / (calc.num(data, 1) ** 2))"
+    assert res.code == "(1 / calc.power_cells(calc.num(data, 1), 2))"
     locs = {"data": 4.0, "np": np, "calc": calc}
     exec(f"result = {res.code}", locs)
     assert locs["result"] == 1.0 / 16.0
@@ -1687,3 +1687,14 @@ def test_translate_numeric_function_of_empty_text_cell_is_value_error():
 def test_translate_numeric_function_in_sumproduct_keeps_a_one_cell_range_shaped():
     result = _run("=SUMPRODUCT(K1:K1;INT(J1:J1))", [CalcRange([[0.0]]), CalcRange([[0.0]])])
     assert float(result) == 0.0
+
+
+@pytest.mark.parametrize("formula", ['=POWER("abc";0)', '=POWER(1;"abc")'])
+def test_translate_power_keeps_a_value_error(formula):
+    from plugin.scripting.venv.calc_functions_util import VALUE_NAN, nan_error_code
+
+    assert nan_error_code(float(_run(formula, None))) == nan_error_code(VALUE_NAN)
+
+
+def test_translate_comparison_with_error_spelled_text_stays_text():
+    assert _run('=IF("#N/A"="x";1;0)', None) == 0

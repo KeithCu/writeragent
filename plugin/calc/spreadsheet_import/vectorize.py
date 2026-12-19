@@ -95,8 +95,8 @@ def is_elementwise_code(code: str) -> bool:
                 return False
             continue
         if isinstance(node, ast.Attribute):
-            if isinstance(node.value, ast.Name) and node.value.id == "calc" and node.attr == "num":
-                continue  # calc.num converts a whole column element by element
+            if isinstance(node.value, ast.Name) and node.value.id == "calc" and node.attr in ("num", "power_cells"):
+                continue  # both work on a whole column element by element
             if not (isinstance(node.value, ast.Name) and node.value.id == "np" and node.attr in _ELEMENTWISE_NP):
                 return False
             continue

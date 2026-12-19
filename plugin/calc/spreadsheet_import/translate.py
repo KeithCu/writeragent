@@ -170,6 +170,11 @@ def _is_text_literal(node: Any) -> bool:
     return isinstance(node, OperandNode) and node.tsubtype == "text"
 
 
+def _is_error_spelled_text(node: Any) -> bool:
+    """A quoted text such as "#N/A" or "Err:502": calc.compare would read it as that error, and in Calc it is only text."""
+    return _is_text_literal(node) and str(node.tvalue).startswith(("#", "Err:"))
+
+
 def _is_empty_text(node: Any) -> bool:
     return isinstance(node, OperandNode) and node.tsubtype == "text" and str(node.tvalue) == ""
 
@@ -231,7 +236,12 @@ def _emit_operator(node: OperatorNode, state: _CodegenState) -> str:
             return f"calc.power_cells({left}, {right})"
         return f"({left} ** {right})"
     if op in _COMPARISON_OPS and (
-        _may_be_range(node.left) or _may_be_range(node.right) or _is_text_literal(node.left) or _is_text_literal(node.right)
+        _may_be_range(node.left)
+        or _may_be_range(node.right)
+        or (
+            (_is_text_literal(node.left) or _is_text_literal(node.right))
+            and not (_is_error_spelled_text(node.left) or _is_error_spelled_text(node.right))
+        )
     ):
         # Calc compares a blank as 0 or "" and text without case; NumPy sees None or NaN.
         return f"calc.compare({left}, {op!r}, {right})"
@@ -606,7 +616,8 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     # (2 * a % b), which Python evaluates as (2*a)%b, and 1/LOG(...)
     # becomes (1/np.log(a)/np.log(b)).
     "MOD": _exact("MOD", 2, "({0} % {1})"),
-    "POWER": _exact("POWER", 2, "({0} ** {1})"),
+    # power_cells keeps a #VALUE! operand: IEEE pow gives 1 for NaN ** 0 and 1 ** NaN.
+    "POWER": _exact("POWER", 2, "calc.power_cells({0}, {1})"),
     "ROUND": _arity("ROUND", 1, 2, _round_like("floor", " + 0.5")),
     "SIN": _exact("SIN", 1, "np.sin({0})"),
     "COS": _exact("COS", 1, "np.cos({0})"),

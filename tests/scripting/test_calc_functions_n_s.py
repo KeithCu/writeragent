@@ -1028,3 +1028,9 @@ def test_num_keeps_the_shape_of_a_one_cell_range():
     assert isinstance(out, np.ndarray)
     assert out.shape == (1, 1)
     assert out.tolist() == [[2.0]]
+
+
+def test_num_converts_a_string_array_element_by_element():
+    from plugin.scripting.calc_functions import num
+
+    assert num(np.array(["1", "-2"])).tolist() == [1.0, -2.0]
