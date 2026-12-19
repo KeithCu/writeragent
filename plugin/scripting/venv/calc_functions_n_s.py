@@ -35,7 +35,6 @@ from .calc_functions_util import (
     calc_bool_flag,
     calc_function,
     cell_text,
-    cell_value,
     clean_paired_arrays,
     collect_a_values,
     convert_base,
@@ -159,33 +158,42 @@ def n(val: Any) -> float:
     return 0.0
 
 
-def num(val: Any) -> Any:
+def num(val: Any, ref: int = 0) -> Any:
     """A one-value argument of a numeric function, converted the way Calc's GetDouble does.
 
     TRUE and FALSE are 1 and 0, a blank is 0, text that is a number ("1", " -2.5", "50%") is
     that number, and other text is #VALUE! (ScInterpreter::ConvertStringToValue with the default
-    "Generate #VALUE! error" setting). An error value is passed on. A multi-cell range or an
-    array is returned unchanged, because there the function works cell by cell.
+    "Generate #VALUE! error" setting). An error value is passed on. A range or an array (the
+    function then works cell by cell, as inside SUMPRODUCT) is converted cell by cell and keeps
+    its shape; a range of numbers is returned unchanged.
+
+    ``ref`` is 1 when the argument is a cell reference or a name. Its one cell is used as a
+    value. The add-in sends a blank cell as 0 and ``=""`` as None, so None there is empty text,
+    which Calc rejects with #VALUE!.
     """
-    v = cell_value(val)
-    if isinstance(v, np.ndarray):
-        if v.dtype == object:
-            return np.array([num(x) for x in v.ravel()], dtype=np.float64).reshape(v.shape)
-        return v.astype(np.float64) if v.dtype == np.bool_ else v
-    if isinstance(v, CalcRange):
-        return v
-    if v is None:
-        return 0.0
-    if isinstance(v, (bool, np.bool_)):
-        return 1.0 if v else 0.0
-    if is_number(v):
-        return v
-    if isinstance(v, str):
-        if is_calc_error(v):
-            return error_nan(v)
-        parsed = parse_number_text(v.strip(), for_value=True) if v.strip() else None
+    if isinstance(val, CalcRange):
+        if ref and val.shape == (1, 1):
+            return num(val.values[0][0], ref)
+        grid = np.asarray(val.values, dtype=object)
+        if all(is_number(x) and not isinstance(x, (bool, np.bool_)) for x in grid.ravel()):
+            return val
+        return num(grid)
+    if isinstance(val, np.ndarray):
+        if val.dtype == object:
+            return np.array([num(x) for x in val.ravel()], dtype=np.float64).reshape(val.shape)
+        return val.astype(np.float64) if val.dtype == np.bool_ else val
+    if val is None:
+        return VALUE_NAN if ref else 0.0
+    if isinstance(val, (bool, np.bool_)):
+        return 1.0 if val else 0.0
+    if is_number(val):
+        return val
+    if isinstance(val, str):
+        if is_calc_error(val):
+            return error_nan(val)
+        parsed = parse_number_text(val.strip(), for_value=True) if val.strip() else None
         return VALUE_NAN if parsed is None else parsed
-    return v
+    return val
 
 
 @propagate_errors

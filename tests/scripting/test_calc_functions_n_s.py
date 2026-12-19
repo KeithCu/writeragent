@@ -997,3 +997,34 @@ def test_num_converts_an_object_column_element_by_element():
     out = num(np.array(["1", True, None, 4.0], dtype=object))
     assert out.dtype == np.float64
     assert out.tolist() == [1.0, 1.0, 0.0, 4.0]
+
+
+def test_num_of_a_one_cell_reference_holding_empty_text_is_value_error():
+    # The add-in sends a blank one-cell reference as 0, so None there is ="" (#VALUE! in Calc).
+    from plugin.scripting.calc_functions import num
+    from plugin.scripting.calc_range import CalcRange
+    from plugin.scripting.venv.calc_functions_util import VALUE_NAN, nan_error_code
+
+    assert nan_error_code(num(None, 1)) == nan_error_code(VALUE_NAN)
+    assert nan_error_code(num(CalcRange([[None]]), 1)) == nan_error_code(VALUE_NAN)
+
+
+@pytest.mark.parametrize(("cell", "expected"), [(0, 0.0), ("1.1", 1.1), (True, 1.0)])
+def test_num_of_a_one_cell_reference_is_its_value(cell, expected):
+    # A one-cell reference arrives as a 1x1 CalcRange; a blank one arrives as 0.
+    from plugin.scripting.calc_functions import num
+    from plugin.scripting.calc_range import CalcRange
+
+    assert num(CalcRange([[cell]]), 1) == expected
+
+
+def test_num_keeps_the_shape_of_a_one_cell_range():
+    from plugin.scripting.calc_functions import num
+    from plugin.scripting.calc_range import CalcRange
+
+    numeric = CalcRange([[0.0]])
+    assert num(numeric) is numeric
+    out = num(CalcRange([["2"]]))
+    assert isinstance(out, np.ndarray)
+    assert out.shape == (1, 1)
+    assert out.tolist() == [[2.0]]

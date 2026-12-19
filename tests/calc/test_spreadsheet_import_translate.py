@@ -696,7 +696,7 @@ def test_translate_emitter_precedence():
     # MOD(a+b, c) must not emit a + b % c
     res = translate_formula("=MOD(A1+B1, C1)", "A1")
     assert res.ok
-    assert res.code == "((data[0] + data[1]) % calc.num(data[2]))"
+    assert res.code == "((data[0] + data[1]) % calc.num(data[2], 1))"
     # Exec with real values: (10 + 5) % 4 == 3 (whereas 10 + (5 % 4) == 11)
     locs = {"data": [10.0, 5.0, 4.0], "np": np, "calc": calc}
     exec(f"result = {res.code}", locs)
@@ -705,7 +705,7 @@ def test_translate_emitter_precedence():
     # 2*MOD(A1, B1) must compute 2 * (a % b), not (2 * a) % b
     res = translate_formula("=2*MOD(A1, B1)", "A1")
     assert res.ok
-    assert res.code == "(2 * (calc.num(data[0]) % calc.num(data[1])))"
+    assert res.code == "(2 * (calc.num(data[0], 1) % calc.num(data[1], 1)))"
     locs = {"data": [7.0, 4.0], "np": np, "calc": calc}
     exec(f"result = {res.code}", locs)
     assert locs["result"] == 6.0  # 2 * (7 % 4) == 6; whereas (2*7) % 4 == 2
@@ -713,7 +713,7 @@ def test_translate_emitter_precedence():
     # 1/LOG(A1, 2)
     res = translate_formula("=1/LOG(A1, 2)", "A1")
     assert res.ok
-    assert "(1 / (np.log(calc.num(data)) / np.log(2)))" in res.code
+    assert "(1 / (np.log(calc.num(data, 1)) / np.log(2)))" in res.code
     locs = {"data": 8.0, "np": np, "calc": calc}
     exec(f"result = {res.code}", locs)
     assert abs(locs["result"] - (1.0 / 3.0)) < 1e-6
@@ -729,7 +729,7 @@ def test_translate_emitter_precedence():
     # 1/POWER(A1, 2)
     res = translate_formula("=1/POWER(A1, 2)", "A1")
     assert res.ok
-    assert res.code == "(1 / (calc.num(data) ** 2))"
+    assert res.code == "(1 / (calc.num(data, 1) ** 2))"
     locs = {"data": 4.0, "np": np, "calc": calc}
     exec(f"result = {res.code}", locs)
     assert locs["result"] == 1.0 / 16.0
@@ -1044,7 +1044,7 @@ def test_translate_functions_only_skips_function_free_codegen():
 
     with_fn = translate_formula("=ABS(A1)", "A1", functions_only=True)
     assert with_fn.ok is True
-    assert with_fn.code == "np.abs(calc.num(data))"
+    assert with_fn.code == "np.abs(calc.num(data, 1))"
     assert with_fn.has_function is True
 
 
@@ -1639,12 +1639,14 @@ def _run(formula, data):
         pytest.param("=COS(A1)", True, math.cos(1.0), id="cos_true_cell"),
         pytest.param("=LOG10(A1)", "100", 2.0, id="log10_numeric_text_cell"),
         pytest.param('=MOD("23";"3")', None, 2.0, id="mod_text_literals"),
+        pytest.param("=EVEN(A1)", CalcRange([["1.1"]]), 2.0, id="even_text_cell_as_calc_sends_it"),
+        pytest.param("=FACT(A1)", CalcRange([[True]]), 1.0, id="fact_true_cell_as_calc_sends_it"),
         pytest.param("=ROUNDDOWN(A1;B1)", ["2.567", "1"], 2.5, id="rounddown_text_cells"),
-        pytest.param("=SQRT(A1)", None, 0.0, id="sqrt_blank_cell"),
+        pytest.param("=SQRT(A1:A1)", CalcRange([[None]]), 0.0, id="sqrt_blank_in_range"),
     ],
 )
 def test_translate_numeric_function_converts_text_and_logical_arguments(formula, data, expected):
-    assert float(_run(formula, data)) == pytest.approx(expected)
+    assert float(np.asarray(_run(formula, data)).ravel()[0]) == pytest.approx(expected)
 
 
 def test_translate_numeric_function_of_non_numeric_text_is_value_error():
@@ -1673,3 +1675,15 @@ def test_translate_comparison_with_text_literal_uses_calc_ordering(formula, expe
 def test_translate_percentile_skips_text_and_blanks_in_the_range():
     result = _run("=PERCENTILE(A1:A5;0.5)", [[1.0], ["x"], [None], [3.0], [5.0]])
     assert float(result) == 3.0
+
+
+def test_translate_numeric_function_of_empty_text_cell_is_value_error():
+    from plugin.scripting.venv.calc_functions_util import VALUE_NAN, nan_error_code
+
+    # A1 holds ="": the add-in sends it as None (a blank one-cell reference arrives as 0).
+    assert nan_error_code(float(_run("=ABS(A1)", CalcRange([[None]])))) == nan_error_code(VALUE_NAN)
+
+
+def test_translate_numeric_function_in_sumproduct_keeps_a_one_cell_range_shaped():
+    result = _run("=SUMPRODUCT(K1:K1;INT(J1:J1))", [CalcRange([[0.0]]), CalcRange([[0.0]])])
+    assert float(result) == 0.0

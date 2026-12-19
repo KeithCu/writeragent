@@ -472,9 +472,13 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     intersect = name in _ONE_VALUE_FUNCTIONS and all(f in _INTERSECTION_CONTEXT for f in state.func_stack)
     state.func_stack.append(name)
     try:
-        args = [(intersect and _intersect_range_arg(arg, state)) or _emit_expr(arg, state) for arg in (node.args or [])]
+        crossed = [_intersect_range_arg(arg, state) if intersect else None for arg in (node.args or [])]
+        args = [c or _emit_expr(arg, state) for c, arg in zip(crossed, node.args or [])]
         if name in _NUMERIC_ARG_FUNCTIONS:
-            args = [a if _yields_number(arg) else f"calc.num({a})" for a, arg in zip(args, node.args or [])]
+            args = [
+                a if _yields_number(arg) else f"calc.num({a}{', 1' if not c and _ref_kind(arg) in ('cell', 'name') else ''})"
+                for a, c, arg in zip(args, crossed, node.args or [])
+            ]
     finally:
         state.func_stack.pop()
     code = emitted(args)
