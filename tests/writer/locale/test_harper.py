@@ -113,6 +113,26 @@ def test_harper_lsp_settings_dialect_mapping() -> None:
     assert _harper_lsp_settings("en-US", "/tmp")["harper-ls"]["dialect"] == "American"
     assert _harper_lsp_settings("en-GB", "/tmp")["harper-ls"]["userDictPath"] == str(Path("/tmp") / "harper-dictionary.txt")
 
+def test_apply_bcp47_reopens_document_under_new_uri() -> None:
+    """A dialect or language change must not let harper-ls's unversioned republish answer the next lint."""
+    with patch.object(HarperLSClient, "_initialize", lambda self: None):
+        client = HarperLSClient("/bin/harper-ls", bcp47="en-US")
+    client._doc_opened = True
+    old_uri = client.uri
+    sent: list[dict[str, Any]] = []
+    with patch.object(client, "_write", sent.append):
+        client._apply_bcp47("en-GB")
+    assert [m["method"] for m in sent] == ["textDocument/didClose", "workspace/didChangeConfiguration"]
+    assert sent[0]["params"]["textDocument"]["uri"] == old_uri
+    assert sent[1]["params"]["settings"]["harper-ls"]["dialect"] == "British"
+    assert client.uri != old_uri
+    assert client._doc_opened is False
+    sent.clear()
+    with patch.object(client, "_write", sent.append):
+        client._apply_bcp47("en-GB")
+    assert sent == []
+
+
 @patch("subprocess.Popen")
 def test_harper_ls_client_and_check(mock_popen: MagicMock) -> None:
     mock_popen.return_value = _mock_harper_lsp_stream(
