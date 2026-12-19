@@ -203,3 +203,30 @@ def test_run_trusted_worker_action_explicit_cancel_wins() -> None:
             cancel=explicit,
         )
     assert mock_run.call_args.kwargs["cancel"] is explicit
+
+
+@pytest.mark.parametrize("cancel_code", ["CANCELLED", "USER_STOPPED"])
+def test_parse_worker_dict_result_preserves_cancel_codes(cancel_code: str) -> None:
+    response = {"status": "error", "code": cancel_code, "message": "Stopped by user"}
+    with pytest.raises(ToolExecutionError) as exc_info:
+        parse_worker_dict_result(
+            response,
+            error_code="ANALYSIS_ERROR",
+            error_label="Analysis",
+        )
+    assert exc_info.value.code == cancel_code
+    assert str(exc_info.value) == "Stopped by user"
+    assert exc_info.value.details == {"worker": response}
+
+
+def test_parse_worker_dict_result_non_cancel_code_keeps_domain_code() -> None:
+    response = {"status": "error", "code": "WORKER_CRASH", "message": "Boom"}
+    with pytest.raises(ToolExecutionError) as exc_info:
+        parse_worker_dict_result(
+            response,
+            error_code="ANALYSIS_ERROR",
+            error_label="Analysis",
+        )
+    assert exc_info.value.code == "ANALYSIS_ERROR"
+    assert str(exc_info.value) == "Boom"
+    assert exc_info.value.details == {"worker": response}

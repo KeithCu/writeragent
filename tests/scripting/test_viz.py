@@ -1294,3 +1294,31 @@ def test_dense_svg_is_rerendered_as_smaller_png():
     assert result["status"] == "ok"
     assert result["image"]["format"] == "png"
     assert result["image"]["data"].startswith(b"\x89PNG")
+
+
+@patch("plugin.scripting.venv.viz.plot_image_payload", return_value=_mock_figure_payload())
+@patch("plugin.scripting.venv.viz._require_matplotlib")
+def test_quick_plot_and_plot_data_reject_unknown_x_column(mock_plt, _mock_payload):
+    plt_mod = _mock_plt_module()
+    mock_plt.return_value = plt_mod
+    df = pd.DataFrame({"x": [1.0, 2.0, 3.0], "y": [4.0, 5.0, 6.0]})
+
+    quick_bad = run_viz({"helper": "quick_plot", "params": {"x_col": "nope"}}, df, {})
+    assert quick_bad["status"] == "error"
+    assert quick_bad["code"] == "UNKNOWN_COLUMN"
+    assert quick_bad["helper"] == "quick_plot"
+
+    for chart_type in ("line", "bar", "scatter"):
+        plot_bad = run_viz(
+            {"helper": "plot_data", "params": {"spec": {"chart_type": chart_type, "x": "nope", "y": "y"}}},
+            df,
+            {},
+        )
+        assert plot_bad["status"] == "error", chart_type
+        assert plot_bad["code"] == "UNKNOWN_COLUMN", chart_type
+        assert plot_bad["helper"] == "plot_data", chart_type
+
+    assert run_viz({"helper": "quick_plot", "params": {"x_col": "x"}}, df, {})["status"] == "ok"
+    assert run_viz({"helper": "quick_plot", "params": {}}, df, {})["status"] == "ok"
+    assert run_viz({"helper": "plot_data", "params": {"spec": {"chart_type": "scatter", "x": "x", "y": "y"}}}, df, {})["status"] == "ok"
+    assert run_viz({"helper": "plot_data", "params": {"spec": {"chart_type": "scatter", "y": "y"}}}, df, {})["status"] == "ok"

@@ -19,6 +19,9 @@ from plugin.framework.errors import ToolExecutionError
 from plugin.scripting.venv_worker import run_code_in_user_venv
 
 
+_CANCEL_CODES = ("CANCELLED", "USER_STOPPED")
+
+
 @deal.pre(
     lambda response, error_code="", error_label="": isinstance(response, dict)
     and len(response) <= DEAL_MAX_SHAPE_DIM
@@ -36,7 +39,9 @@ def parse_worker_dict_result(
     """Normalize a warm-worker response into a result dict or raise ToolExecutionError."""
     if response.get("status") != "ok":
         message = str(response.get("message") or f"{error_label} worker failed.")
-        raise ToolExecutionError(message, code=error_code, details={"worker": response})
+        raw_code = response.get("code")
+        code = raw_code if isinstance(raw_code, str) and raw_code in _CANCEL_CODES else error_code
+        raise ToolExecutionError(message, code=code, details={"worker": response})
     result = response.get("result")
     if not isinstance(result, dict):
         raise ToolExecutionError(

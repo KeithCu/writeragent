@@ -2007,11 +2007,12 @@ def test_numpy_complex_scalar_keeps_imaginary_part() -> None:
     assert type(obj[0, 0]) is np.complex64
     assert type(obj[0, 1]) is np.complex128
     packed = serialize_result(obj)
-    assert is_split_grid(packed)
-    assert "2j" in packed["strings"][0]
-    assert "2j" in packed["strings"][1]
+    # to_wire keeps builtin complex values out of split_grid, so serialize_result
+    # preserves complex objects instead of stringifying them.
+    assert not is_split_grid(packed)
     restored = host_unpack_data(packed)
-    assert restored[0] == [str(cell) for cell in cells[:2]]
+    assert restored[0] == [1 + 2j, 1 + 2j]
+    assert all(type(v) is complex for v in restored[0])
 
     bad_obj = np.empty((BINARY_MIN_CELLS, 1), dtype=object)
     bad_obj[:] = np.clongdouble(1 + 2j)

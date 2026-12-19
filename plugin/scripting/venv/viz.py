@@ -11,7 +11,6 @@ import logging
 from typing import TYPE_CHECKING, Any, cast
 
 from plugin.scripting.venv.coerce import (
-    column_by_label,
     parse_date_column,
     resolve_columns,
     resolve_df,
@@ -104,7 +103,7 @@ def quick_plot(
     """Default line or bar chart of one numeric column.
 
     Bar when the frame has 12 or fewer rows, otherwise line. ``x_col`` labels
-    the bar ticks and is the line chart's x values when that column exists.
+    the bar ticks and is the line chart's x values.
     """
     if isinstance(y_col, (list, tuple)):
         return error_result("INVALID_PARAM", "y_col must be one column name", helper="quick_plot")
@@ -117,7 +116,7 @@ def quick_plot(
     df = coerced.df
     y_name = _y_column(df, y_col)
 
-    resolved_x = column_by_label(df, x_col)
+    resolved_x = resolve_columns(df, [x_col])[0] if x_col is not None else None
 
     with _open_figure(plt, (8, 4)) as (fig, ax):
         y_float = df[y_name].astype(float)
@@ -183,7 +182,7 @@ def plot_data(
 
     y_name = _y_column(df, y_col)
 
-    resolved_x = column_by_label(df, x_col)
+    resolved_x = resolve_columns(df, [x_col])[0] if x_col is not None else None
 
     scatter_x: Any = None
     if chart_type == "scatter":
