@@ -383,11 +383,20 @@ def propagate_errors(fn: Callable[..., Any]) -> Callable[..., Any]:
 
 
 def serial_to_date(serial: Any) -> dt.date | None:
-    """Convert an Excel serial date number or date object to datetime.date (+693594 offset), or None."""
+    """Convert an Excel serial date number, a date object, or text Calc reads as a date (+693594 offset), or None.
+
+    Calc converts a date argument given as text ("1999-06-30", "6/30/1999") with its number
+    formatter before a date function runs (ScInterpreter::GetDouble), so text goes through
+    ``text_to_serial``.
+    """
     if isinstance(serial, dt.datetime):
         return serial.date()
     if isinstance(serial, dt.date):
         return serial
+    if isinstance(serial, str):
+        serial = text_to_serial(serial)
+        if serial is None:
+            return None
     try:
         return dt.date.fromordinal(int(float(serial)) + _SERIAL_OFFSET)
     except (ValueError, TypeError, OverflowError):
@@ -413,12 +422,49 @@ def datetime_to_serial(val: dt.datetime) -> float:
 def parse_date_serial(text: str) -> float | None:
     """Parse common date strings to a Calc date serial, or None when unrecognized."""
     s = text.strip().strip('"')
-    for date_fmt in ("%Y-%m-%d", "%m/%d/%Y", "%d/%m/%Y", "%Y/%m/%d", "%d-%b-%Y"):
+    for date_fmt in ("%Y-%m-%d", "%m/%d/%Y", "%d/%m/%Y", "%Y/%m/%d", "%d-%b-%Y", "%b %d, %Y", "%b%d, %Y", "%B %d, %Y"):
         try:
             return date_to_serial(dt.datetime.strptime(s, date_fmt))
         except ValueError:
             continue
     return None
+
+
+def text_to_serial(text: str) -> float | None:
+    """A number or date/time typed as text, read the way Calc's en-US formatter would, or None."""
+    s = text.strip()
+    if not s:
+        return None
+    number = parse_number_text(s, for_value=True)
+    return number if number is not None else parse_datetime_serial(s)
+
+
+def date_part(val: Any, part: str) -> float:
+    """YEAR, MONTH or DAY (``part`` is "year", "month" or "day") of one date argument.
+
+    Like ScGetYear/ScGetMonth/ScGetDay (interpr2.cxx): the serial is floored, TRUE/FALSE are
+    1/0, a blank is 0, text Calc reads as a number or date is used, and other text is #VALUE!.
+    """
+    v = cell_value(val)
+    if v is None:
+        v = 0.0
+    if isinstance(v, (bool, np.bool_)):
+        v = float(v)
+    if isinstance(v, str):
+        if is_calc_error(v):
+            return error_nan(v)
+        serial = text_to_serial(v)
+        if serial is None:
+            return VALUE_NAN
+        v = serial
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return VALUE_NAN
+    if math.isnan(f):
+        return f
+    d = serial_to_date(math.floor(f))
+    return ILLEGAL_ARGUMENT_NAN if d is None else float(getattr(d, part))
 
 
 def parse_time_serial(text: str) -> float | None:

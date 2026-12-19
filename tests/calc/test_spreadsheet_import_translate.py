@@ -1621,3 +1621,9 @@ def test_translate_implicit_intersection_limits():
     # ROWS/COLUMNS read the whole array, so the range inside is not intersected.
     assert translate_formula("=ROWS(ABS(A1:A3))", "B2").data_ranges == ["A1:A3"]
     assert translate_formula("=COLUMNS(ABS(A1:C1))", "B2").data_ranges == ["A1:C1"]
+
+
+def test_translate_year_month_day_use_the_helpers():
+    assert translate_formula("=YEAR(A1)", "Z1").code == "calc.year(data)"
+    assert exec_result(translate_formula("=MONTH(A1)", "Z1"), CalcRange([["6/30/1999"]])) == 6.0
+    assert exec_result(translate_formula("=DATE(98;9;2)", "Z1"), []) == 36040.0

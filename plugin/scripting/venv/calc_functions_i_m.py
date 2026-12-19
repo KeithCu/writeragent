@@ -24,6 +24,7 @@ from plugin.contrib.smolagents.local_python_executor import InterpreterError
 from plugin.scripting.calc_range import CalcRange
 
 from .calc_functions_util import (
+    date_part,
     ILLEGAL_ARGUMENT_NAN,
     CalcErrorValue,
     MAX_GENERATED_CELLS,
@@ -137,6 +138,7 @@ __all__ = [
     "mmult",
     "mode",
     "mode_sngl",
+    "month",
     "mround",
     "mtrans",
     "multinomial",
@@ -724,6 +726,11 @@ def lognormdist(x: Any, mean: Any, stdev: Any, c: Any = 1) -> float:
     else:
         res = math.exp(-0.5 * z * z) / (x_val * s * math.sqrt(2.0 * math.pi))
     return finite_or_nan(res)
+
+
+def month(serial: Any) -> float:
+    """MONTH of a date serial, or of text Calc reads as a date."""
+    return date_part(serial, "month")
 
 
 def _lookup_keys(data: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:

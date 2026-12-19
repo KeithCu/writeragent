@@ -22,6 +22,7 @@ import numpy as np
 from plugin.scripting.calc_range import CalcRange
 
 from .calc_functions_util import (
+    date_part,
     ILLEGAL_ARGUMENT_NAN,
     ILLEGAL_PARAMETER_NAN,
     MAX_GENERATED_CELLS,
@@ -123,6 +124,7 @@ __all__ = [
     "xmatch",
     "xnpv",
     "xor",
+    "year",
     "yearfrac",
     "yielddisc",
     "yieldmat",
@@ -1327,6 +1329,11 @@ def wrapcols(vector: Any, wrap_count: Any, pad_with: Any = OMITTED) -> list[list
 
 def wraprows(vector: Any, wrap_count: Any, pad_with: Any = OMITTED) -> list[list[Any]] | float | str:
     return _wrap_vector(vector, wrap_count, pad_with, by_cols=False)
+
+
+def year(serial: Any) -> float:
+    """YEAR of a date serial, or of text Calc reads as a date."""
+    return date_part(serial, "year")
 
 
 def _parse_serial_str(text: str) -> float | None:

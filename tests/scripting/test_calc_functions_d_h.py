@@ -876,3 +876,59 @@ def test_dcounta_skips_plain_nan_blanks():
     err_db = [["Val", "Tag"], [1.0, "a"], [NA_NAN, "a"]]
     err = calc.dcounta(err_db, "Val", [["Tag"], ["a"]])
     assert isinstance(err, float) and math.isnan(err) and nan_error_code(err) == 0x7FFF
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        pytest.param((98, 9, 2), 36040.0, id="two_digit_year_1998"),
+        pytest.param((1, 2, 1), 36923.0, id="two_digit_year_2001"),
+        pytest.param((1900, 1, 32), 33.0, id="day_rolls_into_february"),
+        pytest.param((1900, 222, 1), 6727.0, id="month_rolls_into_later_years"),
+        pytest.param((1900, 2, 29), 61.0, id="no_1900_leap_day"),
+        pytest.param((1900, 1, 22222), 22223.0, id="many_days"),
+        pytest.param((2000, 0, 1), 36495.0, id="month_zero_is_previous_december"),
+    ],
+)
+def test_date_follows_calc_year_and_rollover_rules(args, expected):
+    # Values are LibreOffice 26.8's (POI's and Gnumeric's DATE test sheets).
+    from plugin.scripting.calc_functions import date
+
+    assert date(*args) == expected
+
+
+def test_date_negative_year_is_illegal_argument():
+    from plugin.scripting.calc_functions import date
+    from plugin.scripting.venv.calc_functions_util import ILLEGAL_ARGUMENT_NAN, nan_error_code
+
+    assert nan_error_code(date(-1, 1, 1)) == nan_error_code(ILLEGAL_ARGUMENT_NAN)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        pytest.param(36923.75, (2001.0, 2.0, 1.0), id="serial_with_time"),
+        pytest.param("1975-06-21", (1975.0, 6.0, 21.0), id="iso_text"),
+        pytest.param("6/30/1999", (1999.0, 6.0, 30.0), id="us_text"),
+        pytest.param(True, (1899.0, 12.0, 31.0), id="true_is_serial_1"),
+        pytest.param(None, (1899.0, 12.0, 30.0), id="blank_is_serial_0"),
+    ],
+)
+def test_year_month_day_read_serials_and_date_text(value, expected):
+    from plugin.scripting.calc_functions import day, month, year
+
+    assert (year(value), month(value), day(value)) == expected
+
+
+def test_year_of_text_that_is_not_a_date_is_value_error():
+    from plugin.scripting.calc_functions import year
+    from plugin.scripting.venv.calc_functions_util import VALUE_NAN, nan_error_code
+
+    assert nan_error_code(year("abc")) == nan_error_code(VALUE_NAN)
+
+
+def test_date_functions_read_a_text_date_argument():
+    from plugin.scripting.calc_functions import eomonth, workday
+
+    assert workday("1999-06-30", 3) == 36346.0
+    assert eomonth("Jan11, 2015", 1) == 42063.0
