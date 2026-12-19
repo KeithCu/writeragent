@@ -1301,7 +1301,7 @@ def sumifs(sr: Any, *args: Any) -> float | str:
         if err is not None:
             return err
         mask = multi_criteria_mask(pairs)
-        if mask is None:
+        if mask is None or mask.size != 1:
             return float("nan")
         return (sr.strip() if isinstance(sr, str) else float(sr)) if mask.any() else 0.0
     if isinstance(sr, str):

@@ -969,6 +969,7 @@ def test_sumifs_error_sum_range():
     assert calc.sumifs(VALUE_NAN, [2], 1) == 0.0
     crit_err = calc.sumifs("#DIV/0!", [1], NA_NAN)
     assert isinstance(crit_err, float) and math.isnan(crit_err) and nan_error_code(crit_err) == 0x7FFF
+    assert math.isnan(calc.sumifs("#DIV/0!", [1, 2], 1))
     assert math.isnan(calc.sumifs("#DIV/0!", [1, 2], 1, [1], 1))
     assert calc.sumifs("not-a-number", [1], 1) == 0.0
     assert math.isnan(calc.sumifs("#DIV/0!", [1]))
