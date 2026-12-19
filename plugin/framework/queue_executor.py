@@ -327,7 +327,7 @@ class MainThread:
         """True when AsyncCallback initialization has completed successfully."""
         return self._initialized and self._async_callback_service is not None
 
-    def _await_pending_slot_locked(self) -> bool:
+    def _await_pending_slot_locked(self, scope: SendCancellation | None = None) -> bool:
         """True when the pending list can take one post. Caller holds the lock.
 
         Waiters sleep on ``_pending_lock`` until a flush or cancel frees a slot.
@@ -337,6 +337,8 @@ class MainThread:
             # Eval harness sets initialized with no service. Flush never runs.
             if self._initialized and self._async_callback_service is None:
                 return False
+            if self.is_marshal_ready() or is_cancelled(scope):
+                return True
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return False
@@ -628,9 +630,10 @@ class MainThread:
             # happen", and a retry applies the document change twice.
             with self._claim_lock:
                 finished = item.event.is_set()
-                if not finished and not item._claimed:
+                claimed = item._claimed
+                if not finished and not claimed:
                     item.cancelled = True
-            if not finished and item._claimed:
+            if not finished and claimed:
                 # Claimed marshal has no second timeout (retry would double-apply).
                 # The main-thread call may still be mutating the document, so the
                 # caller waits it out instead of abandoning it with an unknown
@@ -651,7 +654,7 @@ class MainThread:
                             marshal_thread_tag(self),
                             waited,
                         )
-            elif not finished:
+            elif not finished and not item.event.is_set():
                 raise TimeoutError("Main-thread execution of %s timed out after %ss" % (_fn_label(item.fn), timeout))
 
         if item.exception is not None:
@@ -719,16 +722,41 @@ class MainThread:
             fn(*args, **kwargs)
             return
 
-        if not force_queue and self.policy is not Policy.test_marshal and self._get_async_callback() is None:
-            if self._is_marshal_thread():
-                fn(*args, **kwargs)
-                return
-            # Wait for a flush to free a slot; a dropped icon or status update would look like a normal return.
-            with self._pending_lock:
-                if not self._await_pending_slot_locked():
-                    raise TimeoutError("marshal post timed out: AsyncCallback unavailable and pending list is full (fn=%s)" % _fn_label(fn))
-                self._pending_posts.append((fn, args, kwargs, _resolve_scope(bound_scope)))
-                return
+        if not force_queue and self.policy is not Policy.test_marshal:
+            scope: SendCancellation | None = None
+            scope_bound = False
+            while True:
+                seen_ctx = self._ctx
+                if self._get_async_callback() is not None:
+                    break
+                if self._is_marshal_thread():
+                    fn(*args, **kwargs)
+                    return
+                if not scope_bound:
+                    scope = _resolve_scope(bound_scope)
+                    if scope is not None:
+                        scope.bind_executor(self)
+                    bound_scope = scope
+                    scope_bound = True
+                # Wait for a flush to free a slot; a dropped icon or status update would look like a normal return.
+                with self._pending_lock:
+                    if is_cancelled(scope):
+                        return
+                    if self.is_marshal_ready():
+                        break
+                    # set_context() swaps _ctx before checking _pending_posts; if it ran
+                    # while _pending_posts was empty it skipped creating AsyncCallback, so
+                    # retry outside _pending_lock instead of stranding this post.
+                    if self._ctx is not seen_ctx and self._ctx is not None:
+                        continue
+                    if not self._await_pending_slot_locked(scope):
+                        raise TimeoutError("marshal post timed out: AsyncCallback unavailable and pending list is full (fn=%s)" % _fn_label(fn))
+                    if is_cancelled(scope):
+                        return
+                    if self.is_marshal_ready():
+                        break
+                    self._pending_posts.append((fn, args, kwargs, scope))
+                    return
 
         self._flush_pending_posts()
         self._enqueue_work(fn, args, kwargs, blocking=False, bound_scope=bound_scope)

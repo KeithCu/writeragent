@@ -612,6 +612,56 @@ def test_hung_post_skipped_when_card_opens_first():
         update_activity_state("")
 
 
+def test_hung_post_skipped_when_turn_ends_or_activity_resumes():
+    import time
+    import plugin.framework.logging as logging_mod
+
+    class Ctrl:
+        def __init__(self) -> None:
+            self.text = "Ready"
+
+        def getText(self) -> str:
+            return self.text
+
+        def setText(self, value: str) -> None:
+            self.text = value
+
+    ctrl = Ctrl()
+    shared = logging_mod._shared()
+    saved = shared["hung_shown"]
+    captured: list[tuple[Any, tuple[Any, ...]]] = []
+    try:
+        shared["hung_shown"] = False
+        update_activity_state("tool_execute", 1, "edit", status_control=ctrl)
+        with shared["activity_lock"]:
+            shared["activity"]["last_activity"] = time.monotonic() - 40
+        with patch("plugin.framework.queue_executor.main.post", side_effect=lambda fn, *a: captured.append((fn, a))):
+            logging_mod._watchdog_check(ctrl)
+        assert len(captured) == 1
+        show_fn, show_args = captured[0]
+
+        # Ending the turn clears phase; a late _show_hung_status must leave text unchanged.
+        with patch("plugin.framework.queue_executor.main.post", side_effect=lambda fn, *a: fn(*a)):
+            update_activity_state("")
+        show_fn(*show_args)
+        assert ctrl.text == "Ready"
+
+        # Activity resuming during an active phase also skips the stale show.
+        update_activity_state("tool_execute", 1, "edit", status_control=ctrl)
+        logging_mod.note_activity()
+        show_fn(*show_args)
+        assert ctrl.text == "Ready"
+
+        # With an active stalled phase, _show_hung_status still sets the Hung: label.
+        with shared["activity_lock"]:
+            shared["activity"]["last_activity"] = time.monotonic() - 40
+        show_fn(*show_args)
+        assert ctrl.text.startswith("Hung:")
+    finally:
+        shared["hung_shown"] = saved
+        update_activity_state("")
+
+
 def test_phase_change_ends_waiting_for_user():
     import time
     import plugin.framework.logging as logging_mod

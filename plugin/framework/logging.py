@@ -717,11 +717,12 @@ def _dump_thread_stacks() -> None:
 
 
 def _show_hung_status(status_control: Any, text: str) -> None:
-    """Set Hung: status on the UI thread unless an approval prompt is now waiting on the user."""
+    """Set Hung: status on the UI thread unless the turn ended, activity resumed, or approval is pending."""
     shared = _shared()
     with shared["activity_lock"]:
-        # A card opened between the watchdog tick and this post must keep its "Waiting for approval…" line.
-        if shared["activity"]["waiting_for_user"]:
+        act = shared["activity"]
+        # Skip if the turn ended, an approval card opened, or activity resumed since the watchdog tick.
+        if not act["phase"] or act["waiting_for_user"] or (time.monotonic() - act["last_activity"]) < _watchdog_threshold_sec:
             return
     status_control.setText(text)
 

@@ -779,6 +779,114 @@ class TestWorkItemClaimLockTimeoutRace:
         assert calls["n"] == 2
         assert item.cancelled is False
 
+    def test_claimed_item_cancelled_after_waiter_claim_lock_raises_send_cancelled(self):
+        # If process_queue claims an item, the waiter times out and reads _claimed
+        # under _claim_lock, and then scope.cancel() + the main thread's recheck
+        # resets _claimed=False and abandons the item, the waiter must raise
+        # SendCancelled instead of TimeoutError.
+        from plugin.framework.queue_executor import MainThread, _WorkItem
+        from plugin.framework.send_cancellation import SendCancellation, SendCancelled
+
+        qe = MainThread()
+        scope = SendCancellation()
+        ran: list[bool] = []
+        item = _WorkItem(lambda: ran.append(True), (), {}, blocking=True, scope=scope)
+        qe._work_queue.put(item)
+
+        claimed_ev = threading.Event()
+        allow_recheck = threading.Event()
+        recheck_done = threading.Event()
+        worker_errors: list[BaseException] = []
+        real_lock = qe._claim_lock
+
+        class _InterleavingClaimLock:
+            def __init__(self) -> None:
+                self._exits = 0
+
+            def __enter__(self) -> object:
+                real_lock.acquire()
+                return self
+
+            def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+                self._exits += 1
+                step = self._exits
+                real_lock.release()
+                if step == 1:
+                    # process_queue just claimed item (lines 483-494).
+                    claimed_ev.set()
+                    allow_recheck.wait(timeout=2.0)
+                elif step == 2:
+                    # _wait_for_result just exited _claim_lock (lines 629-632).
+                    scope.cancel()
+                    allow_recheck.set()
+                    recheck_done.wait(timeout=2.0)
+                elif step == 3:
+                    # process_queue finished recheck (lines 504-508) and abandoned item.
+                    recheck_done.set()
+
+        qe._claim_lock = _InterleavingClaimLock()  # type: ignore[assignment]
+
+        assert item.event is not None
+        real_wait = item.event.wait
+        first_wait = {"done": False}
+
+        def wait_timeout_once(timeout: float | None = None) -> bool:
+            if not first_wait["done"]:
+                first_wait["done"] = True
+                return False
+            return real_wait(timeout)
+
+        item.event.wait = wait_timeout_once  # type: ignore[method-assign]
+
+        def run_process_queue() -> None:
+            try:
+                qe.process_queue()
+            except BaseException as exc:
+                worker_errors.append(exc)
+
+        t = threading.Thread(target=run_process_queue)
+        t.start()
+        try:
+            assert claimed_ev.wait(timeout=2.0)
+            with pytest.raises(SendCancelled):
+                qe._wait_for_result(item, 0.01)
+        finally:
+            allow_recheck.set()
+            recheck_done.set()
+            t.join(timeout=2.0)
+        assert not t.is_alive()
+        assert worker_errors == []
+        assert ran == []
+        assert item.cancelled is True
+        assert item._claimed is False
+
+    def test_unclaimed_item_abandoned_after_claim_lock_raises_send_cancelled(self):
+        # If an unclaimed item's event is set with SendCancelled between the
+        # waiter releasing _claim_lock and the TimeoutError branch, return the
+        # stored outcome instead of raising TimeoutError.
+        from plugin.framework.queue_executor import MainThread, _WorkItem
+        from plugin.framework.send_cancellation import SendCancelled
+
+        qe = MainThread()
+        item = _WorkItem(lambda: None, (), {}, blocking=True)
+        real_lock = qe._claim_lock
+
+        class _AbandonOnExit:
+            def __enter__(self) -> object:
+                real_lock.acquire()
+                return self
+
+            def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+                real_lock.release()
+                qe._abandon_unstarted(item)
+
+        qe._claim_lock = _AbandonOnExit()  # type: ignore[assignment]
+        assert item.event is not None
+        item.event.wait = lambda timeout=None: False  # type: ignore[method-assign]
+
+        with pytest.raises(SendCancelled):
+            qe._wait_for_result(item, 0.01)
+
     def test_process_queue_skips_cancelled_item_via_claim_lock(self):
         # Verify process_queue respects item.cancelled when set before claiming.
         from plugin.framework.queue_executor import MainThread, _WorkItem
@@ -1106,6 +1214,112 @@ def test_cancel_drops_pending_posts_for_that_scope_only():
     assert len(qe._pending_posts) == 2
     assert qe._pending_posts[0][3] is other
     assert qe._pending_posts[1][3] is None
+
+
+class _RaceSetContextOnPendingLock:
+    """Condition wrapper that triggers a callback once right before entering."""
+
+    def __init__(self, inner: threading.Condition, on_first_enter: Any) -> None:
+        self._inner = inner
+        self._on_first_enter = on_first_enter
+        self._fired = False
+
+    def __enter__(self) -> object:
+        if not self._fired:
+            self._fired = True
+            self._on_first_enter()
+        return self._inner.__enter__()
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> object:
+        return self._inner.__exit__(exc_type, exc, tb)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
+@pytest.mark.parametrize("mode", ["set_context_empty_pending", "marshal_ready_before_lock"])
+def test_post_does_not_strand_when_marshal_becomes_ready_before_pending_lock(mode: str) -> None:
+    """A worker post preempted before _pending_lock must not strand after set_context."""
+    qe = mt.MainThread()
+    mock_ctx = MagicMock()
+    mock_smgr = MagicMock()
+    mock_svc = MagicMock()
+    mock_smgr.createInstanceWithContext.return_value = mock_svc
+    ran: list[str] = []
+
+    def on_first_enter() -> None:
+        if mode == "set_context_empty_pending":
+            qe.set_context(mock_ctx)
+        else:
+            qe._ctx = mock_ctx
+            qe._initialized = True
+            qe._async_callback_service = mock_svc
+            qe._callback_instance = MagicMock()
+
+    qe._pending_lock = _RaceSetContextOnPendingLock(qe._pending_lock, on_first_enter)  # type: ignore[assignment]
+
+    with (
+        patch("plugin.framework.thread_guard.get_background_task_name", return_value="worker-test"),
+        patch("plugin.framework.uno_context.get_service_manager", return_value=mock_smgr),
+        patch.object(qe, "_make_callback_instance", return_value=MagicMock()),
+        patch.object(qe, "_poke_main_thread", lambda: None),
+    ):
+        qe.post(ran.append, mode)
+
+    assert qe._pending_posts == []
+    assert qe.pending_work_count() == 1
+    qe.process_queue()
+    assert ran == [mode]
+
+
+def test_pending_post_drops_cancelled_scope_and_binds_live_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pending post path must drop cancelled scopes and bind live scopes to the executor."""
+    monkeypatch.setattr(mt, "_PENDING_POST_WAIT_SEC", 0.05)
+    qe = mt.MainThread()
+    cancelled = sc.SendCancellation()
+    cancelled.cancel()
+    live_to_cancel = sc.SendCancellation()
+    live_to_run = sc.SendCancellation()
+    ran: list[str] = []
+
+    with (
+        patch("plugin.framework.thread_guard.get_background_task_name", return_value="worker-test"),
+        patch.object(qe, "_get_async_callback", return_value=None),
+    ):
+        # Already cancelled scope is dropped instead of stored in _pending_posts.
+        qe.post(ran.append, "cancelled-empty", bound_scope=cancelled)
+        assert qe._pending_posts == []
+
+        # Even with a full pending list, a cancelled scope returns without waiting or raising.
+        for _idx in range(mt._PENDING_POST_CAP):
+            qe._pending_posts.append((lambda: None, (), {}, None))
+        qe.post(ran.append, "cancelled-full", bound_scope=cancelled)
+        assert len(qe._pending_posts) == mt._PENDING_POST_CAP
+        qe._pending_posts.clear()
+
+        # Live scopes are stored and bound to this executor so cancel() removes them.
+        qe.post(ran.append, "drop-me", bound_scope=live_to_cancel)
+        qe.post(ran.append, "keep-me", bound_scope=live_to_run)
+        assert len(qe._pending_posts) == 2
+
+    live_to_cancel.cancel()
+    assert len(qe._pending_posts) == 1
+    assert qe._pending_posts[0][3] is live_to_run
+
+    # The surviving live-scope post flushes and executes once set_context provides AsyncCallback.
+    mock_ctx = MagicMock()
+    mock_smgr = MagicMock()
+    mock_smgr.createInstanceWithContext.return_value = MagicMock()
+    with (
+        patch("plugin.framework.uno_context.get_service_manager", return_value=mock_smgr),
+        patch.object(qe, "_make_callback_instance", return_value=MagicMock()),
+        patch.object(qe, "_poke_main_thread", lambda: None),
+    ):
+        qe.set_context(mock_ctx)
+    assert qe._pending_posts == []
+    assert qe.pending_work_count() == 1
+    qe.process_queue()
+    assert ran == ["keep-me"]
 
 
 def test_flush_pending_posts_keeps_original_scope():
