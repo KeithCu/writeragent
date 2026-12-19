@@ -868,3 +868,10 @@ def test_ifna_catches_only_na_from_logical():
     with pytest.raises(CalcErrorValue):
         calc.ifna(lambda: calc.logical(DIV0_NAN), 7)
     assert calc.iferror(lambda: calc.logical(DIV0_NAN), 7) == 7
+
+
+def test_min_max_or_zero_with_no_numbers():
+    assert calc.min_or_zero(calc.numbers(CalcRange([[None, "x"]]))) == 0.0
+    assert calc.max_or_zero(calc.numbers(CalcRange([[None, "x"]]))) == 0.0
+    assert calc.min_or_zero(calc.numbers(CalcRange([[3.0, None, -2.0]]))) == -2.0
+    assert calc.max_or_zero(calc.numbers(CalcRange([[3.0, "note", -2.0]]))) == 3.0

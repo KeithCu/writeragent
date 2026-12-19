@@ -123,11 +123,13 @@ __all__ = [
     "lookup",
     "mask",
     "matches",
+    "max_or_zero",
     "maxa",
     "maxifs",
     "mdeterm",
     "mduration",
     "mid",
+    "min_or_zero",
     "mina",
     "minifs",
     "minverse",
@@ -782,6 +784,12 @@ def _a_extreme(args: tuple[Any, ...], reduce: Callable[[np.ndarray], Any]) -> fl
     return float(reduce(vals))
 
 
+def max_or_zero(values: Any) -> float:
+    """MAX of the numbers calc.numbers collected: 0 when there are none (ScMax, interpr1.cxx)."""
+    arr = np.asarray(values, dtype=float).ravel()
+    return float(np.max(arr)) if arr.size else 0.0
+
+
 @propagate_errors
 def maxa(*args: Any) -> float:
     return _a_extreme(args, np.max)
@@ -812,6 +820,12 @@ def mduration(settlement: Any, maturity: Any, coupon: Any, yld: Any, frequency: 
     if math.isnan(macd):
         return macd
     return macd / (1 + float(yld) / float(frequency))
+
+
+def min_or_zero(values: Any) -> float:
+    """MIN of the numbers calc.numbers collected: 0 when there are none (ScMin, interpr1.cxx)."""
+    arr = np.asarray(values, dtype=float).ravel()
+    return float(np.min(arr)) if arr.size else 0.0
 
 
 @propagate_errors

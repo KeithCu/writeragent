@@ -125,6 +125,47 @@ def _is_logical_node(node: Any) -> bool:
     return False
 
 
+# A single empty cell reaches =PY() as 0, so Python cannot tell it from a 0 or from "".
+# Formulas that test one cell for blank keep the native formula (see _blank_test_error).
+# A multi-cell range sends a blank as None, so range blanks are fixed in the generated code.
+_SINGLE_CELL_BLANK_TESTS = frozenset({"ISBLANK", "ISNUMBER", "ISTEXT"})
+# IS* functions that take one cell and are applied to every cell of a range argument.
+_CELLWISE_IS = frozenset({"ISBLANK", "ISLOGICAL", "ISNONTEXT", "ISNUMBER", "ISTEXT"})
+
+
+_CELL_ADDRESS_RE = re.compile(r"[A-Za-z]{1,3}[0-9]+")
+
+
+def _ref_kind(node: Any) -> str | None:
+    """"cell", "range" or "name" for a reference node, None for anything else.
+
+    A name (a named range) may cover one cell or many, so it counts as both.
+    """
+    if not isinstance(node, RangeNode):
+        return None
+    _sheet, local = split_sheet_prefix(str(node.address))
+    local = local.replace("$", "")
+    if ":" in local:
+        return "range"
+    return "cell" if _CELL_ADDRESS_RE.fullmatch(local) else "name"
+
+
+def _may_be_single_cell(node: Any) -> bool:
+    return _ref_kind(node) in ("cell", "name")
+
+
+def _may_be_range(node: Any) -> bool:
+    return _ref_kind(node) in ("range", "name")
+
+
+def _is_empty_text(node: Any) -> bool:
+    return isinstance(node, OperandNode) and node.tsubtype == "text" and str(node.tvalue) == ""
+
+
+def _blank_test_error(what: str) -> TranslationError:
+    return TranslationError("UNSUPPORTED_FUNCTION", f"{what} on a single cell stays native (an empty cell arrives as 0)")
+
+
 def _emit_number_operand(node: Any, state: _CodegenState) -> str:
     """Emit an operand of + - * / ^ or a sign, turning a logical result into 1.0 or 0.0.
 
@@ -134,6 +175,9 @@ def _emit_number_operand(node: Any, state: _CodegenState) -> str:
     TypeError. Multiplying by 1.0 gives Calc's numbers for a scalar and for an array.
     """
     expr = _emit_expr(node, state)
+    if _may_be_range(node):
+        # CalcRange arithmetic makes a blank NaN; Calc counts it as 0.
+        return f"calc.arith_cells({expr})"
     return f"({expr} * 1.0)" if _is_logical_node(node) else expr
 
 
@@ -156,6 +200,13 @@ def _emit_operator(node: OperatorNode, state: _CodegenState) -> str:
     if node.ttype != "operator-infix":
         raise TranslationError("PARSE_ERROR", "unsupported operator type")
     op = node.tvalue
+    if op in _COMPARISON_OPS and (
+        (_may_be_single_cell(node.left) and _is_empty_text(node.right))
+        or (_may_be_single_cell(node.right) and _is_empty_text(node.left))
+    ):
+        raise _blank_test_error('a comparison with ""')
+    if op == "&" and (_may_be_single_cell(node.left) or _may_be_single_cell(node.right)):
+        raise _blank_test_error("&")
     if op in _ARITHMETIC_OPS:
         left = _emit_number_operand(node.left, state)
         right = _emit_number_operand(node.right, state)
@@ -164,6 +215,9 @@ def _emit_operator(node: OperatorNode, state: _CodegenState) -> str:
         right = _emit_expr(node.right, state)
     if op == "^":
         return f"({left} ** {right})"
+    if op in _COMPARISON_OPS and (_may_be_range(node.left) or _may_be_range(node.right)):
+        # Calc compares a blank as 0 or "" and text without case; NumPy sees None or NaN.
+        return f"calc.compare({left}, {op!r}, {right})"
     if op == "=":
         return f"({left} == {right})"
     if op == "<>":
@@ -323,8 +377,14 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     emitted = FUNCTION_EMITTERS.get(name)
     if emitted is None:
         raise TranslationError("UNSUPPORTED_FUNCTION", f"unsupported function {name}")
+    first = node.args[0] if node.args else None
+    if name in _SINGLE_CELL_BLANK_TESTS and _may_be_single_cell(first):
+        raise _blank_test_error(name)
     args = [_emit_expr(arg, state) for arg in (node.args or [])]
     code = emitted(args)
+    if name in _CELLWISE_IS and node is not state.root and _may_be_range(first):
+        # Inside SUMPRODUCT or arithmetic, ISNUMBER(A1:A5) is one result per cell.
+        return f"calc.cellwise(calc.{name.lower()}, {args[0]})"
     if name in _ERROR_VALUED_LOGICAL and node is not state.root:
         # The helper returns its error as a value; inside IF, NOT or arithmetic a token would read as true.
         return f"calc.logical({code})"
@@ -429,8 +489,8 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     # differ on literal text arguments and error cells (calc-helper-candidates §4).
     "AVERAGE": _numbers_agg("AVERAGE", "np.mean"),
     "PRODUCT": _arity("PRODUCT", 1, None, lambda a: f"np.prod({a[0]})" if len(a) == 1 else f"np.prod([np.prod(x) for x in [{', '.join(a)}]])"),
-    "MAX": _arity("MAX", 1, None, lambda a: f"np.nanmax({a[0]})" if len(a) == 1 else f"np.nanmax([np.nanmax(x) for x in [{', '.join(a)}]])"),
-    "MIN": _arity("MIN", 1, None, lambda a: f"np.nanmin({a[0]})" if len(a) == 1 else f"np.nanmin([np.nanmin(x) for x in [{', '.join(a)}]])"),
+    "MAX": _numbers_agg("MAX", "calc.max_or_zero"),
+    "MIN": _numbers_agg("MIN", "calc.min_or_zero"),
     "COUNT": _arity("COUNT", 1, None, lambda a: f"np.sum(np.isfinite(np.asarray({a[0]}, dtype=float).ravel()))" if len(a) == 1 else f"sum(np.sum(np.isfinite(np.asarray(x, dtype=float).ravel())) for x in [{', '.join(a)}])"),
     "COUNTA": _arity("COUNTA", 1, None, lambda a: f"sum(1 for x in np.asarray({a[0]}).ravel() if x is not None and calc.py_str(x) != '')" if len(a) == 1 else f"sum(sum(1 for val in np.asarray(x).ravel() if val is not None and calc.py_str(val) != '') for x in [{', '.join(a)}])"),
     "ABS": _exact("ABS", 1, "np.abs({0})"),

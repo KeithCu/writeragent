@@ -17,6 +17,8 @@ from typing import Any
 
 import numpy as np
 
+from plugin.scripting.calc_range import CalcRange
+
 from .calc_functions_i_m import mode
 from .calc_functions_util import (
     DIV0_NAN,
@@ -31,6 +33,7 @@ from .calc_functions_util import (
     as_nonzero,
     base_to_dec,
     collect_a_values,
+    compare_cells,
     convert_base,
     coupon_schedule,
     criteria_pairs,
@@ -47,6 +50,7 @@ from .calc_functions_util import (
     multi_criteria_mask,
     propagate_errors,
     py_str,
+    range_cells,
     round_half_up,
     scipy_stats,
     shaped_grid,
@@ -68,6 +72,7 @@ __all__ = [
     "and_",
     "arabic",
     "areas",
+    "arith_cells",
     "asc",
     "avedev",
     "averagea",
@@ -90,6 +95,7 @@ __all__ = [
     "bitor",
     "bitrshift",
     "bitxor",
+    "cellwise",
     "char",
     "chidist",
     "chiinv",
@@ -102,6 +108,7 @@ __all__ = [
     "code",
     "combin",
     "combina",
+    "compare",
     "complex",
     "confidence",
     "confidence_norm",
@@ -447,6 +454,83 @@ _ARABIC_DIGITS: dict[str, tuple[int, bool]] = {
     "V": (5, False),
     "I": (1, True),
 }
+
+
+_COMPARE_RESULT: dict[str, Any] = {
+    "=": lambda c: c == 0,
+    "<>": lambda c: c != 0,
+    "<": lambda c: c < 0,
+    "<=": lambda c: c <= 0,
+    ">": lambda c: c > 0,
+    ">=": lambda c: c >= 0,
+}
+
+
+def _compare_operand(val: Any) -> Any:
+    if isinstance(val, CalcRange):
+        if val.shape == (1, 1):
+            return range_cells(val)[0][0]
+        return np.array(range_cells(val), dtype=object)
+    return val
+
+
+def compare(left: Any, op: str, right: Any) -> Any:
+    """Calc comparison (=, <>, <, <=, >, >=) of two values, either of which may be a range.
+
+    Ranges compare cell by cell and give a bool array. A blank cell is 0 next to a number and
+    "" next to text, so A1:A5<=0 and A1:A5="" are TRUE for blanks as in Calc (see compare_cells).
+    An error value in either operand is the result for that cell.
+    """
+    test = _COMPARE_RESULT[op]
+
+    def one(a: Any, b: Any) -> Any:
+        c = compare_cells(a, b)
+        return test(c) if isinstance(c, int) else c
+
+    a, b = _compare_operand(left), _compare_operand(right)
+    if not isinstance(a, np.ndarray) and not isinstance(b, np.ndarray):
+        return one(a, b)
+    out = np.frompyfunc(one, 2, 1)(np.asarray(a, dtype=object), np.asarray(b, dtype=object))
+    if all(isinstance(v, (bool, np.bool_)) for v in out.ravel()):
+        return out.astype(bool)
+    return out
+
+
+def arith_cells(val: Any) -> Any:
+    """A range ready for + - * / ^: blank cells are 0 and booleans 1 or 0, as in Calc arithmetic.
+
+    CalcRange arithmetic turns a blank into NaN, which makes A1:A5+1 NaN where Calc gives 1.
+    A text cell is #VALUE! in Calc's array arithmetic; it becomes VALUE_NAN here, because in an
+    object array 2 * "ab" would repeat the text instead of failing. Anything that is not a
+    CalcRange is unchanged.
+    """
+    if not isinstance(val, CalcRange):
+        return val
+
+    def number(v: Any) -> Any:
+        if v is None:
+            return 0.0
+        if isinstance(v, (bool, np.bool_)):
+            return float(v)
+        if isinstance(v, (int, float, np.integer, np.floating)):
+            return v
+        return VALUE_NAN
+
+    cells = [[number(v) for v in row] for row in range_cells(val)]
+    if val.shape == (1, 1):
+        return cells[0][0]
+    return np.array(cells, dtype=float)
+
+
+def cellwise(fn: Any, val: Any) -> Any:
+    """Apply a one-cell function such as calc.isnumber to every cell of a range.
+
+    Each cell is passed as a one-cell range, so ISBLANK still tells a blank from a "" formula
+    result. A value that is not a multi-cell range is passed to fn as it is.
+    """
+    if not isinstance(val, CalcRange) or val.shape == (1, 1):
+        return fn(val)
+    return np.array([[fn(CalcRange([[v]])) for v in row] for row in range_cells(val)])
 
 
 def and_(*args: Any) -> bool | float | str:

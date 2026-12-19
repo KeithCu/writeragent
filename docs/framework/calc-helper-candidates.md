@@ -2,7 +2,7 @@
 
 Status and backlog notes (originally researched 2026-12-14; updated through step 7 / #4662).
 
-**Question.** WriterAgent ships 332 `calc.*` helpers that give `=PY()` scripts Calc's own formula semantics (`calc.sumif`, `calc.xlookup`, `calc.networkdays`, …). Which helpers are still missing, which of them are worth building, and which should come next?
+**Question.** WriterAgent ships 337 `calc.*` helpers that give `=PY()` scripts Calc's own formula semantics (`calc.sumif`, `calc.xlookup`, `calc.networkdays`, …). Which helpers are still missing, which of them are worth building, and which should come next?
 
 **Short answer.**
 
@@ -29,7 +29,7 @@ The ranked shortlist is in [section 6](#6-ranked-shortlist).
 
 ## 1. What exists today
 
-`plugin/scripting/venv/calc_functions_*.py` (split alphabetically on purpose) export 332 names through `HELPER_NAMES`. The sandbox binds them as `calc` whenever a formula mentions it ([spreadsheet import §6](../calc/spreadsheet-to-python-import.md#calc-calc-parity-helpers-spreadsheet-import)). By group (pre-stack baseline; steps 1–7 add 67 helpers across these groups):
+`plugin/scripting/venv/calc_functions_*.py` (split alphabetically on purpose) export 337 names through `HELPER_NAMES`. The sandbox binds them as `calc` whenever a formula mentions it ([spreadsheet import §6](../calc/spreadsheet-to-python-import.md#calc-calc-parity-helpers-spreadsheet-import)). By group (pre-stack baseline; steps 1–7 add 67 helpers across these groups):
 
 | Group | Helpers | Examples |
 |-------|--------:|----------|
@@ -234,7 +234,7 @@ These are the inline-emitter parity bugs fixed in step 1 (#4656) by routing thro
 
 The aggregate rows did not need new aggregates. For `MEDIAN`, `STDEV`, `VAR` and `AVERAGE`, the emitters keep their NumPy call and wrap each range in `calc.numbers(...)`. For `COVAR`, the emitter passes `bias=True` to `np.cov`, which is the population form. `calc.quotient`, `calc.right`, `calc.trim`, `calc.find` / `calc.search`, `calc.substitute`, `calc.gcd` / `calc.lcm` and `calc.value` now cover the rest. Analysis add-in names also import (`COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GET` is stripped in #4656), with two exceptions: #4662 keys the add-in `DURATION` by its full prefixed name (`COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GETDURATION`) so it does not collide with built-in `DURATION` (`PDURATION`), and the 10 variants in `_NATIVE_DOUBLE_ADDINS` (`ISEVEN`, `ISODD`, `GCD`, `LCM`, `WEEKNUM`, `NETWORKDAYS`, `EFFECT`, `NOMINAL`, `CUMIPMT`, `CUMPRINC`) are rejected before prefix stripping so they stay native Calc.
 
-**Documentation drift (fixed).** The earlier drift in [Spreadsheet import §8.12](../calc/spreadsheet-to-python-import.md#812-master-function-inventory-goal) (`YIELD`, `ISFORMULA`, `ISREF`, and helper counts) is now fixed; `HELPER_NAMES` has 332 helpers (`and_`, `or_` and `logical` came later, for the importer's `AND`/`OR`).
+**Documentation drift (fixed).** The earlier drift in [Spreadsheet import §8.12](../calc/spreadsheet-to-python-import.md#812-master-function-inventory-goal) (`YIELD`, `ISFORMULA`, `ISREF`, and helper counts) is now fixed; `HELPER_NAMES` has 337 helpers (`and_`, `or_` and `logical` came later, for the importer's `AND`/`OR`; `compare`, `arith_cells`, `cellwise`, `min_or_zero` and `max_or_zero` for empty cells in ranges).
 
 ## 6. Ranked shortlist
 

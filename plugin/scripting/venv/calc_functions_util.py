@@ -1453,6 +1453,43 @@ def multi_criteria_mask(
     return mask
 
 
+def range_cells(val: CalcRange) -> list[list[Any]]:
+    """A range's cells with blanks as None (a numeric range of 100 or more cells sends blanks as plain NaNs)."""
+    return [[None if is_range_blank(v) else v for v in row] for row in val.values]
+
+
+def compare_cells(a: Any, b: Any) -> int | Any:
+    """Compare two cell values the way Calc does: -1, 0 or 1, or the error value when either is one.
+
+    sc::CompareFunc (sc/source/core/tool/compare.cxx): a blank is 0 next to a number, "" next to
+    text, and equal to another blank; booleans are numbers; any number is less than any text;
+    text compares without case; numbers that are approximately equal (rtl_math_approxEqual) are equal.
+    """
+    for v in (a, b):
+        if is_calc_error(v):
+            return v.strip() if isinstance(v, str) else float(v)
+    if isinstance(a, (bool, np.bool_)):
+        a = float(a)
+    if isinstance(b, (bool, np.bool_)):
+        b = float(b)
+    if a is None and b is None:
+        return 0
+    if a is None:
+        a = "" if isinstance(b, str) else 0.0
+    if b is None:
+        b = "" if isinstance(a, str) else 0.0
+    a_text, b_text = isinstance(a, str), isinstance(b, str)
+    if a_text and b_text:
+        x, y = a.casefold(), b.casefold()
+        return 0 if x == y else (-1 if x < y else 1)
+    if a_text != b_text:
+        return 1 if a_text else -1
+    x, y = float(a), float(b)
+    if _approx_equal(x, y):
+        return 0
+    return -1 if x < y else 1
+
+
 def is_range_like(arg: Any) -> bool:
     if isinstance(arg, np.ndarray):
         return arg.ndim >= 1
