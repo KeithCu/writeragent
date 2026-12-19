@@ -279,7 +279,7 @@ def run_inner_domain_tool_agent(parent_ctx: ToolContext, domains: list[str], tas
         f" {DELEGATE_ANCHOR_RULE}"
         " Call workflow_finished with a compact summary when done."
         f"{hints}"
-        f"{sub_agent_review_rules(label)}"
+        f"{sub_agent_review_rules(label, domains)}"
     )
     # Full Args from writeragent_api, not a summary. Sandbox blocks reflection.
     catalog = format_script_api_catalog(domains)
