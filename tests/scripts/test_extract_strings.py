@@ -10,6 +10,8 @@ import os
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 
 from scripts.extract_strings import (
     _find_py_files,
@@ -194,6 +196,7 @@ def test_auto_translate_gated_by_gemini_api_key(
     mock_run: MagicMock,
     mock_pipeline: MagicMock,
     tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     mock_run.return_value = MagicMock(returncode=0)
 
@@ -203,6 +206,9 @@ def test_auto_translate_gated_by_gemini_api_key(
         assert ret == 0
         assert mock_run.call_count == 1
         assert "--preview" in mock_run.call_args_list[0][0][0]
+        skip_out = capsys.readouterr().out
+        assert "GEMINI_API_KEY" in skip_out
+        assert "skipping" in skip_out.lower()
 
     mock_run.reset_mock()
 
@@ -213,3 +219,5 @@ def test_auto_translate_gated_by_gemini_api_key(
         assert "--preview" in mock_run.call_args_list[0][0][0]
         assert "--execute" in mock_run.call_args_list[1][0][0]
         assert "--skip-initial-status" in mock_run.call_args_list[1][0][0]
+        exec_out = capsys.readouterr().out
+        assert "skipping" not in exec_out.lower()

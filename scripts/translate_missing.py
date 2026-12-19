@@ -29,7 +29,7 @@ import re
 import subprocess
 import sys
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
@@ -239,6 +239,10 @@ def _parse_json_array(content: str, expected_len: Optional[int] = None) -> Optio
     stripped = _strip_json_fenced_content(content)
     if not stripped:
         return None
+    # strict=False: multiline UI strings (e.g. Calc Python errors) arrive with literal newlines,
+    # which strict RFC JSON rejects as "invalid control character".
+    # No repair: safe_json_loads's LaTeX-escape, literal_eval, and json_repair fallbacks can
+    # silently alter or fabricate translated text; a rejected batch is simply retried next run.
     try:
         data = json.loads(stripped, strict=False)
     except (json.JSONDecodeError, ValueError):
@@ -479,6 +483,35 @@ def _review_error_row(base: Dict[str, Any], reason: str) -> Dict[str, Any]:
     }
 
 
+def _validate_review_suggestion(
+    orig: Dict[str, Any], mr: Dict[str, Any]
+) -> Union[Tuple[Optional[str], Optional[Dict[Any, str]]], str]:
+    """Validate a review ``suggest`` row; return ``(msgstr, msgstr_plural)`` or an error reason."""
+    sug = mr.get("suggested_msgstr")
+    if sug is not None and not isinstance(sug, str):
+        return "Non-string suggested_msgstr in review response."
+    sanitized_sug = _sanitize_msgstr(sug) if isinstance(sug, str) else None
+    clean_sug = sanitized_sug if sanitized_sug and sanitized_sug.strip() else None
+
+    sug_pl = mr.get("suggested_msgstr_plural")
+    clean_pl: Optional[Dict[Any, str]] = None
+    if sug_pl is not None:
+        if not isinstance(sug_pl, dict) or not all(isinstance(v, str) for v in sug_pl.values()):
+            return "Invalid suggested_msgstr_plural in review response."
+        sanitized_pl = {k: _sanitize_msgstr(v) for k, v in sug_pl.items()}
+        if any(v.strip() for v in sanitized_pl.values()):
+            clean_pl = sanitized_pl
+
+    if clean_sug is None and clean_pl is None:
+        return "Suggest action missing non-empty suggestion."
+
+    if clean_sug and not orig.get("msgid_plural"):
+        if _extract_placeholders(orig["msgid"]) != _extract_placeholders(clean_sug):
+            return "Suggested translation has mismatched placeholders."
+
+    return clean_sug, clean_pl
+
+
 def merge_review_dense(
     batch: List[Dict[str, Any]],
     model_rows: List[Optional[Dict[str, Any]]],
@@ -520,41 +553,20 @@ def merge_review_dense(
             merged.append(_review_error_row(base, f"Unexpected review action: {raw_act!r}."))
             continue
 
-        sug = mr.get("suggested_msgstr")
-        if sug is not None and not isinstance(sug, str):
-            merged.append(_review_error_row(base, "Non-string suggested_msgstr in review response."))
-            continue
-        sanitized_sug = _sanitize_msgstr(sug) if isinstance(sug, str) else None
-        has_sug = sanitized_sug is not None and sanitized_sug.strip() != ""
-
-        sug_pl = mr.get("suggested_msgstr_plural")
-        sanitized_pl: Optional[Dict[Any, str]] = None
-        has_pl = False
-        if sug_pl is not None:
-            if not isinstance(sug_pl, dict) or not all(isinstance(v, str) for v in sug_pl.values()):
-                merged.append(_review_error_row(base, "Invalid suggested_msgstr_plural in review response."))
-                continue
-            sanitized_pl = {k: _sanitize_msgstr(v) for k, v in sug_pl.items()}
-            has_pl = any(v.strip() for v in sanitized_pl.values())
-
-        if not has_sug and not has_pl:
-            merged.append(_review_error_row(base, "Suggest action missing non-empty suggestion."))
+        validated = _validate_review_suggestion(orig, mr)
+        if isinstance(validated, str):
+            merged.append(_review_error_row(base, validated))
             continue
 
-        if has_sug and not orig.get("msgid_plural"):
-            assert sanitized_sug is not None
-            if _extract_placeholders(orig["msgid"]) != _extract_placeholders(sanitized_sug):
-                merged.append(_review_error_row(base, "Suggested translation has mismatched placeholders."))
-                continue
-
+        clean_sug, clean_pl = validated
         raw_reason = mr.get("reasoning_en")
         reason = raw_reason.strip() if isinstance(raw_reason, str) and raw_reason.strip() else "Suggested alternative (no reason given)."
         merged.append(
             {
                 **base,
                 "action": "suggest",
-                "suggested_msgstr": sanitized_sug if has_sug else None,
-                "suggested_msgstr_plural": sanitized_pl if has_pl else None,
+                "suggested_msgstr": clean_sug,
+                "suggested_msgstr_plural": clean_pl,
                 "reasoning_en": reason,
             }
         )
@@ -1047,6 +1059,10 @@ def main():
             log.error("No locales with translated strings to review (check --lang).")
             raise SystemExit(1)
 
+        resolved_key = _resolve_api_key(args.api_key)
+        if not resolved_key:
+            raise SystemExit(1)
+
         locale_codes = [lang for lang, _, _ in review_work_items]
         out_path = args.output or default_review_output_path(locale_codes)
 
@@ -1061,7 +1077,7 @@ def main():
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
             futures = {}
             for lang, batch in review_tasks:
-                fut = pool.submit(review_batch_worker, lang, batch, args.model, args.api_key)
+                fut = pool.submit(review_batch_worker, lang, batch, args.model, resolved_key)
                 futures[fut] = lang
                 if args.delay > 0:
                     time.sleep(args.delay)
@@ -1132,6 +1148,10 @@ def main():
             print("\n=== All locales up to date. ===\n")
         return
 
+    resolved_key = _resolve_api_key(args.api_key)
+    if not resolved_key:
+        raise SystemExit(1)
+
     batch_size = args.batch_size
     tasks: List[Tuple[str, str, List[str]]] = []
     for lang, f_path, missing in work_items:
@@ -1146,7 +1166,7 @@ def main():
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         futures = {}
         for f_path, lang, texts in tasks:
-            fut = pool.submit(translate_batch_worker, texts, lang, args.model, args.api_key)
+            fut = pool.submit(translate_batch_worker, texts, lang, args.model, resolved_key)
             futures[fut] = (f_path, lang)
             if args.delay > 0:
                 time.sleep(args.delay)

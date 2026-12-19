@@ -162,6 +162,7 @@ def auto_translate(root_path: Path = PROJECT_ROOT) -> int:
         )
         return exec_proc.returncode
 
+    print("GEMINI_API_KEY not set; skipping AI translation fill.")
     return preview_proc.returncode
 
 

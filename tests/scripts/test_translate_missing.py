@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import inspect
 import json
 import logging
 import os
@@ -18,6 +19,7 @@ from unittest.mock import patch
 import polib
 import pytest
 
+from plugin.framework.client.llm_client import LlmClient as RealLlmClient
 from plugin.framework.errors import NetworkError
 from scripts import translate_missing as tm
 
@@ -140,6 +142,9 @@ def test_client_built_with_gemini_config_and_env_key(
     assert call["max_tokens"] >= 4096
     assert call["model"] == "gemini-3.8-flash"
     assert call["prepend_dev_build_system_prefix"] is False
+    # Verify our test double's recorded arguments still match the real LlmClient signatures.
+    inspect.signature(RealLlmClient.__init__).bind(None, inst.config, inst.ctx, register_with_send=inst.register_with_send)
+    inspect.signature(RealLlmClient.request_with_tools).bind(None, **call)
 
 
 def test_cli_api_key_and_model_override(
@@ -487,3 +492,30 @@ def test_review_cli_requires_model_and_records_gemini_endpoint(
     assert report["model"] == "gemini-3.8-pro"
     assert report["reviewed_string_count"] == 1
     assert report["suggestions"] == []
+
+
+def test_execute_cli_without_api_key_logs_once_and_exits_early(
+    fake_llm_client: type[_FakeLlmClient],
+    caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    locales_dir = tmp_path / "locales" / "fr" / "LC_MESSAGES"
+    locales_dir.mkdir(parents=True)
+    _write_po(tmp_path / "locales" / "writeragent.pot", [("Save", "", []), ("Open", "", [])])
+    _write_po(locales_dir / "writeragent.po", [("Save", "", []), ("Open", "", [])])
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        "sys.argv",
+        ["translate_missing.py", "--execute", "--lang", "fr", "--batch-size", "1", "--skip-initial-status", "--delay", "0"],
+    )
+    with patch.dict(os.environ, {}, clear=True):
+        with caplog.at_level(logging.ERROR, logger="translate_missing"):
+            with pytest.raises(SystemExit) as exc_info:
+                tm.main()
+
+    assert exc_info.value.code == 1
+    assert fake_llm_client.instances == []
+    key_errors = [rec for rec in caplog.records if "GEMINI_API_KEY" in rec.getMessage()]
+    assert len(key_errors) == 1
