@@ -73,17 +73,19 @@ def reject_nonfinite_number(value: Any) -> None:
 
     ``json.loads`` turns ``1e9999`` into ``inf`` without calling
     ``parse_constant``; echoing that ``id`` through ``allow_nan=False`` would
-    crash the WSGI callable.
+    crash the WSGI callable. Uses an explicit stack so deeply nested JSON
+    cannot raise ``RecursionError``.
     """
-    if isinstance(value, float):
-        if not math.isfinite(value):
-            raise ExecuteRequestError("non-finite JSON number")
-    elif isinstance(value, list):
-        for item in value:
-            reject_nonfinite_number(item)
-    elif isinstance(value, dict):
-        for _k, v in value.items():
-            reject_nonfinite_number(v)
+    stack: list[Any] = [value]
+    while stack:
+        current = stack.pop()
+        if isinstance(current, float):
+            if not math.isfinite(current):
+                raise ExecuteRequestError("non-finite JSON number")
+        elif isinstance(current, list):
+            stack.extend(current)
+        elif isinstance(current, dict):
+            stack.extend(current.values())
 
 
 def check_req_id(req_id: Any) -> None:

@@ -120,7 +120,10 @@ def _coerce_data_json_field(value_slice: bytes) -> bytes:
         except Exception as exc:
             raise ExecuteRequestError("Invalid data_json string") from exc
         if isinstance(decoded, str):
-            return decoded.encode("utf-8")
+            try:
+                return decoded.encode("utf-8")
+            except UnicodeEncodeError as exc:
+                raise ExecuteRequestError("Invalid data_json string") from exc
         raise ExecuteRequestError("data_json string must decode to text")
     return value_slice
 

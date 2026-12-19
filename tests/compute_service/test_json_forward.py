@@ -103,6 +103,15 @@ class TestPeelExecuteRequest:
         parts = peel_execute_request(body)
         assert parts.data_json == inner.encode("utf-8")
 
+    def test_data_json_lone_surrogate_is_rejected(self) -> None:
+        body = b'{"code":"1","data_json":"\\"\\ud800\\""}'
+        with pytest.raises(ExecuteRequestError, match="Invalid data_json string"):
+            peel_execute_request(body)
+        app = create_wsgi_app(ComputeSettings(), execute_fn=lambda **_kw: {"status": "ok", "result": 1, "stdout": ""})
+        status, out = _wsgi_post(app, body, content_type="application/json")
+        assert status.startswith("400")
+        assert json.loads(out)["code"] == "BAD_REQUEST_BODY"
+
     def test_explicit_data_wins_over_data_json(self) -> None:
         body = b'{"data_json":"[0]","data":[9],"code":"result=1"}'
         parts = peel_execute_request(body)
@@ -415,6 +424,22 @@ class TestHttpBlobForward:
         status, out = _wsgi_post(app, b"not-actually-multipart", content_type="multipart/form-data; boundary=wa-compute")
         assert status.startswith("400")
         assert json.loads(out)["error"] == "Invalid multipart execute body"
+
+    @pytest.mark.parametrize("field", ["id", "timeout_ms"])
+    def test_deeply_nested_meta_field_is_400(self, field: str) -> None:
+        depth = 1200
+        meta = f'{{"{field}":'.encode("ascii") + (b"[" * depth) + b"1" + (b"]" * depth) + b"}"
+        content_type, body = _manual_multipart([("meta", meta), ("code", b"result = 1")])
+        app = create_wsgi_app(ComputeSettings(), execute_fn=lambda **_kw: {"status": "ok", "result": 1, "stdout": ""})
+        status, _out = _wsgi_post(app, body, content_type=content_type)
+        assert status.startswith("400")
+
+    def test_deeply_nested_cells_id_is_400(self) -> None:
+        depth = 1200
+        body = b'{"id":' + (b"[" * depth) + b"1" + (b"]" * depth) + b',"ops":[]}'
+        app = create_wsgi_app(ComputeSettings(), execute_fn=lambda **_kw: {"status": "ok", "result": 1, "stdout": ""})
+        status, _out = _wsgi_post(app, body, path="/v1/cells/sync", query="session_id=s1", content_type="application/json")
+        assert status.startswith("400")
 
     def test_multipart_source_reaches_execute_as_text(self) -> None:
         seen: dict = {}

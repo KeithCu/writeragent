@@ -238,7 +238,7 @@ class DeadlineRequestHandler(WSGIRequestHandler):
         """Answer an oversized ``Expect: 100-continue`` body with 413, not 100 Continue."""
         limit = cast("WSGIDualStackServer", self.server).max_body_bytes
         raw_len = self.headers.get("Content-Length", "")
-        if limit is None or not raw_len.isdigit() or int(raw_len) <= limit:
+        if limit is None or not (raw_len.isascii() and raw_len.isdigit()) or int(raw_len) <= limit:
             return super().handle_expect_100()
         body = b'{"status": "error", "code": "PAYLOAD_TOO_LARGE", "error": "Request body too large"}'
         self.send_response(413, "Payload Too Large")
