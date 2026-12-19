@@ -145,11 +145,12 @@ def test_delegate_unstarted_call_is_error(
 
     ctx = _structural_registry(writer_gateway)
 
+    import functools
+
     def _call(fn, *a, **kw):
-        for cell in getattr(fn, "__closure__", None) or ():
-            owner = getattr(cell.cell_contents, "__self__", None)
-            if getattr(owner, "name", None) == "dummy_structural_tool":
-                raise TimeoutError("Main thread busy")
+        target = fn.func if isinstance(fn, functools.partial) else fn
+        if getattr(getattr(target, "__self__", None), "name", None) == "dummy_structural_tool":
+            raise TimeoutError("Main thread busy")
         return fn(*a, **kw)
 
     def fake_run_inner(ctx, tools, **kwargs):

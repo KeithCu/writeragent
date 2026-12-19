@@ -394,6 +394,7 @@ class ToolBase(_ToolErrorMixin, ABC):
                     return False, f"Invalid type for {key}: expected {prop.get('type')}, got {type(value).__name__}"
         return True, None
 
+    # ctx is positional-only because remote MCP schemas can declare a parameter named ctx.
     @abstractmethod
     def execute(self, ctx: ToolContext, /, **kwargs: Any) -> dict[str, Any]:
         """Execute the tool.

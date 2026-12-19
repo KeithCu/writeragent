@@ -1110,18 +1110,13 @@ class LlmClient:
         # still waits on this worker (pump_idle=False); filling here keeps the
         # keystore read on the worker alongside the HTTP request, and a stopped
         # run must not open the keyring's unlock prompt or resolve auth.
+        if not self._stop_latched(cancel):
+            fill_api_key(self.config, cancel)
         if self._stop_latched(cancel):
             # Link caller scope briefly so a pre-called client.stop() also cancels it.
             self._request_scope(cancel)
             self._release_request_scope(cancel)
             log.debug("request_with_tools: Stop already requested before connect")
-            self.close_connection()
-            return stopped_result
-        fill_api_key(self.config, cancel)
-        if self._stop_latched(cancel):
-            self._request_scope(cancel)
-            self._release_request_scope(cancel)
-            log.debug("request_with_tools: Stop requested during credential lookup")
             self.close_connection()
             return stopped_result
         n_tool_defs = len(tools) if isinstance(tools, list) else 0
