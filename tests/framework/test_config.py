@@ -430,6 +430,119 @@ class TestConfigSyncFileIO:
             assert get_config("text_model") == "good-model"
             assert repair_calls == 0
 
+    def test_reload_does_not_advance_mtime_last_checked_before_storing_data(self):
+        """A concurrent reader mid-reload must not see a fresh timestamp with stale data."""
+        from plugin.framework import config as config_mod
+        from plugin.framework.config import _cache
+
+        with open(self.config_path, "w", encoding="utf-8") as f:
+            json.dump({"text_model": "old-model"}, f)
+        reset_config_for_tests()
+        assert get_config("text_model") == "old-model"
+
+        with open(self.config_path, "w", encoding="utf-8") as f:
+            json.dump({"text_model": "new-model-updated"}, f)
+        _cache.mtime_last_checked = 0.0
+
+        real_parse = config_mod.parse_config_json_text
+        real_time = config_mod.time.time
+        in_parse = threading.Event()
+        allow_finish = threading.Event()
+        reader_checked = threading.Event()
+        reader_tid: list[int | None] = [None]
+        t1_out: list[str] = []
+        t2_out: list[str] = []
+        errors: list[BaseException] = []
+
+        def paused_parse(text: str):
+            in_parse.set()
+            assert allow_finish.wait(timeout=5)
+            return real_parse(text)
+
+        def tracked_time() -> float:
+            if reader_tid[0] is not None and threading.get_ident() == reader_tid[0]:
+                reader_checked.set()
+            return real_time()
+
+        def run_reloader() -> None:
+            try:
+                t1_out.append(get_config("text_model"))
+            except BaseException as exc:
+                errors.append(exc)
+
+        def run_reader() -> None:
+            try:
+                reader_tid[0] = threading.get_ident()
+                t2_out.append(get_config("text_model"))
+            except BaseException as exc:
+                errors.append(exc)
+
+        t1 = threading.Thread(target=run_reloader)
+        t2 = threading.Thread(target=run_reader)
+        with (
+            patch("plugin.framework.config.parse_config_json_text", side_effect=paused_parse),
+            patch("plugin.framework.config.time.time", side_effect=tracked_time),
+        ):
+            t1.start()
+            try:
+                assert in_parse.wait(timeout=5)
+                mid_read_checked = _cache.mtime_last_checked
+                t2.start()
+                assert reader_checked.wait(timeout=5)
+            finally:
+                allow_finish.set()
+            t1.join(timeout=5)
+            t2.join(timeout=5)
+
+        assert not t1.is_alive()
+        assert not t2.is_alive()
+        assert errors == []
+        assert mid_read_checked == 0.0
+        assert t1_out == ["new-model-updated"]
+        assert t2_out == ["new-model-updated"]
+        assert _cache.mtime_last_checked > 0.0
+
+    def test_external_change_reloads_when_size_changes_with_same_mtime(self):
+        """stat_id comparison catches external edits even when mtime is unchanged, and preserves mtime-0 reload."""
+        from plugin.framework.config import _cache
+
+        with open(self.config_path, "w", encoding="utf-8") as f:
+            json.dump({"text_model": "short"}, f)
+        st_before = os.stat(self.config_path)
+        reset_config_for_tests()
+        assert get_config("text_model") == "short"
+
+        # Rewrite with a different size while preserving exact nanosecond mtime.
+        with open(self.config_path, "w", encoding="utf-8") as f:
+            json.dump({"text_model": "much-longer-model-name"}, f)
+        os.utime(self.config_path, ns=(st_before.st_atime_ns, st_before.st_mtime_ns))
+        _cache.mtime_last_checked = 0.0
+        assert get_config("text_model") == "much-longer-model-name"
+        assert _cache.mtime_last_checked > 0.0
+
+        # Unchanged file after TTL expiry updates mtime_last_checked without re-reading.
+        _cache.mtime_last_checked = 0.0
+        _orig_open = open
+
+        def _forbid_config_open(file, *args, **kwargs):
+            if file == self.config_path:
+                raise AssertionError("unchanged file should not be re-opened")
+            return _orig_open(file, *args, **kwargs)
+
+        with patch("builtins.open", side_effect=_forbid_config_open):
+            assert get_config("text_model") == "much-longer-model-name"
+        assert _cache.mtime_last_checked > 0.0
+
+        # Guard semantics: mtime == 0 forces a reload even when stat_id matches.
+        os.utime(self.config_path, (0, 0))
+        _cache.mtime_last_checked = 0.0
+        assert get_config("text_model") == "much-longer-model-name"
+        with open(self.config_path, "w", encoding="utf-8") as f:
+            json.dump({"text_model": "mtime-zero-model-value"}, f)
+        os.utime(self.config_path, (0, 0))
+        _cache.mtime_last_checked = 0.0
+        assert get_config("text_model") == "mtime-zero-model-value"
+
     def test_config_trailing_comma_auto_repair(self):
         broken = '{"text_model": "gpt",}'
         with open(self.config_path, 'w', encoding='utf-8') as f:

@@ -66,7 +66,7 @@ So a batch is a queue drained one call at a time. Exactly one tool worker exists
 
 - Stop latches the state machine; `NEXT_TOOL` while stopped exits without spawning (`tool_loop_state.py:424-427`). `turn.close_stopped` adds a cancelled `tool` row for every call that has no result (`_append_cancelled_tool_rows`, `tool_loop_actions.py:643-685`), so a half-run batch still produces valid history. After abort `turn.put` is a no-op, so a late `TOOL_DONE` is dropped.
 - A disposed document ends the loop; any other exception becomes an error payload for that call (`tool_loop_actions.py:750-762`).
-- Anthropic requires every `tool_result` of one turn in a single user message; `_append_tool_result` merges consecutive tool rows (`anthropic_shim.py:150-162`, test `tests/framework/test_client_llm.py:1425`).
+- Anthropic requires every `tool_result` of one turn in a single user message before any trailing snapshot text blocks; `_append_tool_result` merges consecutive tool rows ahead of trailing snapshots (`anthropic_shim.py:151-168`, tests `tests/framework/test_client_llm.py:1425`, `tests/framework/client/test_anthropic_shim.py`).
 
 ### 2.6 The wire flag
 

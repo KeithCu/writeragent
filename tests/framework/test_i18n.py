@@ -89,6 +89,34 @@ class TestI18n:
         assert i18n_module._translation is not None
         i18n_module._translation = None
 
+    def test_background_init_i18n_with_ctx_does_not_stick_english_catalog(self):
+        """An off-main init_i18n(ctx) must leave _translation unset so main thread loads the office locale."""
+        import threading
+
+        holder: dict[str, object] = {}
+
+        def run() -> None:
+            i18n_module.init_i18n(MagicMock())
+            holder["catalog"] = i18n_module._translation
+            holder["text"] = _("Hello")
+
+        worker = threading.Thread(target=run)
+        worker.start()
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+        assert holder["catalog"] is None
+        assert holder["text"] == "Hello"
+        assert i18n_module._translation is None
+
+        with (
+            patch.object(i18n_module, "get_lo_locale", return_value="de_DE"),
+            patch.object(i18n_module, "load_translation", return_value=NullTranslations()) as load,
+        ):
+            i18n_module.init_i18n(MagicMock())
+        load.assert_called_once()
+        assert i18n_module._active_locale == "de_DE"
+        assert i18n_module._translation is not None
+
     def test_locale_detection_default_when_uno_fails(self):
         """When UNO/config is unavailable, locale defaults to English (not OS LANG)."""
         mock_ctx = MagicMock()

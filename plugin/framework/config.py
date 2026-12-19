@@ -333,9 +333,12 @@ def _write_config_file(config_file_path: str, data: dict[str, Any]) -> None:
 
 
 def _invalidate_config_cache() -> None:
+    # Clear the check timestamp before data so unlocked fast-path readers
+    # fall through to the lock instead of treating stale data as fresh.
+    _cache.mtime_last_checked = 0.0
     _cache.data = None
     _cache.mtime = 0
-    _cache.mtime_last_checked = 0.0
+    _cache.stat_id = None
     _cache.error_logged = None
     _cache.unreadable = None
 
@@ -364,6 +367,7 @@ class ConfigCache:
 
     data: Dict[str, Any] | None = None
     mtime: float = 0
+    stat_id: tuple[str, int, int] | None = None
     mtime_last_checked: float = 0.0
     error_logged: tuple[str, int, int] | tuple[str, None, None] | None = None
     # Skips repeated re-reads of an unreadable file until mtime or size changes.
@@ -415,9 +419,12 @@ def _load(config_file_path: str | None = None, *, fail_on_unrepairable: bool = F
         return {}
 
     current_time = time.time()
-    cached = _cache.data
-    if cached is not None and (current_time - _cache.mtime_last_checked) < 2.0:
-        return cached
+    # Check the timestamp before reading data so a concurrent reload that stores
+    # data before advancing mtime_last_checked cannot be observed out of order.
+    if (current_time - _cache.mtime_last_checked) < 2.0:
+        cached = _cache.data
+        if cached is not None:
+            return cached
 
     with _config_write_lock:
         current_time = time.time()
@@ -426,9 +433,8 @@ def _load(config_file_path: str | None = None, *, fail_on_unrepairable: bool = F
 
         stat_id, current_mtime = _config_stat_info(config_file_path)
 
-        _cache.mtime_last_checked = current_time
-
         if stat_id is not None and stat_id == _cache.unreadable:
+            _cache.mtime_last_checked = current_time
             if fail_on_unrepairable:
                 raise ConfigError(
                     f"Could not read or parse {config_file_path}",
@@ -437,7 +443,8 @@ def _load(config_file_path: str | None = None, *, fail_on_unrepairable: bool = F
                 )
             return _cache.data or {}
 
-        if _cache.data is not None and current_mtime == _cache.mtime and current_mtime != 0:
+        if _cache.data is not None and stat_id is not None and stat_id == _cache.stat_id and current_mtime != 0:
+            _cache.mtime_last_checked = current_time
             return _cache.data
 
         try:
@@ -445,6 +452,7 @@ def _load(config_file_path: str | None = None, *, fail_on_unrepairable: bool = F
                 text = f.read()
         except OSError as e:
             _remember_config_read_failure(config_file_path, stat_id)
+            _cache.mtime_last_checked = current_time
             if fail_on_unrepairable:
                 raise ConfigError(
                     f"Failed to read {config_file_path}: {e}",
@@ -460,6 +468,7 @@ def _load(config_file_path: str | None = None, *, fail_on_unrepairable: bool = F
             data = _try_repair_config_dict(text)
             if data is None:
                 _remember_config_read_failure(config_file_path, stat_id)
+                _cache.mtime_last_checked = current_time
                 if fail_on_unrepairable:
                     raise ConfigError(
                         f"Invalid JSON in {config_file_path} could not be repaired",
@@ -564,17 +573,18 @@ def _load(config_file_path: str | None = None, *, fail_on_unrepairable: bool = F
         if repaired_json or to_persist != raw_loaded:
             try:
                 _write_config_file(config_file_path, to_persist)
-                try:
-                    current_mtime = os.path.getmtime(config_file_path)
-                except OSError:
-                    pass
+                stat_id, current_mtime = _config_stat_info(config_file_path)
             except (OSError, ConfigError) as write_err:
                 log.warning("Failed to persist coerced config: %s", write_err)
 
         _cache.data = to_persist
         _cache.mtime = current_mtime
+        _cache.stat_id = stat_id
         _cache.error_logged = None
         _cache.unreadable = None
+        # Advance the check timestamp last so unlocked readers never observe
+        # a fresh timestamp paired with pre-reload data.
+        _cache.mtime_last_checked = current_time
         return to_persist
 
 
