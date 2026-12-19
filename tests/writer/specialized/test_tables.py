@@ -552,7 +552,7 @@ def test_negative_index_errors():
 
 def test_non_integer_index_errors():
     tool = ManageTableStructure()
-    ok, err = tool.validate(action="insert", axis="row", index="two")
+    ok, err = tool.validate({"action": "insert", "axis": "row", "index": "two"})
     assert ok is False
     assert err is not None and "Invalid type for index" in err and "integer" in err
 
@@ -864,19 +864,19 @@ def test_record_table_deletions_removes_nested_via_body_text():
 
 def test_table_insert_rejects_non_integer_dims_and_non_list_data():
     tool = TableInsert()
-    ok, err = tool.validate(rows=[1], columns=2)
+    ok, err = tool.validate({"rows": [1], "columns": 2})
     assert ok is False
     assert err is not None and "Invalid type for rows" in err and "integer" in err
     res = tool.execute_safe(SimpleNamespace(doc=FakeWriterDoc({})), rows=[1], columns=2)
     assert res["status"] == "error"
-    ok_data, err_data = tool.validate(rows=2, columns=2, data="ab")
+    ok_data, err_data = tool.validate({"rows": 2, "columns": 2, "data": "ab"})
     assert ok_data is False
     assert err_data is not None and "Invalid type for data" in err_data and "array" in err_data
 
 
 def test_table_set_cell_non_string_cell():
     tool = TableSetCell()
-    ok, err = tool.validate(name="T", cell=123, text="new")
+    ok, err = tool.validate({"name": "T", "cell": 123, "text": "new"})
     assert ok is False
     assert err is not None and "cell" in err
 
@@ -892,7 +892,7 @@ def test_table_insert_draw_non_numeric_rows_columns():
     ctx = SimpleNamespace(doc=doc, active_page_index=0)
 
     tool = TableInsert()
-    ok, err = tool.validate(rows="invalid", columns=2)
+    ok, err = tool.validate({"rows": "invalid", "columns": 2})
     assert ok is False
     assert err and "integer" in err
 

@@ -216,7 +216,7 @@ def test_image_generate_stop_is_user_stopped():
 
 
 def test_image_generate_rejects_non_integer_base_size():
-    ok, err = ImageGenerate().validate(prompt="a tabby cat", base_size="nope")
+    ok, err = ImageGenerate().validate({"prompt": "a tabby cat", "base_size": "nope"})
     assert ok is False
     assert err is not None
     assert "integer" in err
@@ -1029,7 +1029,7 @@ def test_image_set_properties_rejects_anchor_type():
 
     ctx = TestingFactory.create_context(doc_type="writer")
     tool = ImageSetProperties()
-    ok, err = tool.validate(name="G", anchor_type=9)
+    ok, err = tool.validate({"name": "G", "anchor_type": 9})
     assert not ok
 
     for bad in (9, True):
@@ -1038,7 +1038,7 @@ def test_image_set_properties_rejects_anchor_type():
         assert prep.error["code"] == "VALIDATION_ERROR"
         assert "anchor_type" in prep.error["message"]
 
-    ok2, err2 = tool.validate(name="G", anchor_type=2)
+    ok2, err2 = tool.validate({"name": "G", "anchor_type": 2})
     assert ok2
 
 

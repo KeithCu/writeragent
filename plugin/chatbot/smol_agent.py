@@ -164,15 +164,22 @@ class SmolToolAdapter(SmolTool):
             )
         else:
             kwargs = prepared.kwargs
+            runner = tool.execute_safe if self._safe else tool.execute
+
+            # Invoking runner via a zero-argument closure prevents keyword parameter
+            # collisions with main.call's timeout and bound_scope parameters.
+            def _run_tool() -> Any:
+                return runner(ctx, **kwargs)
+
             if tool.is_async():
                 _spec_log.debug("SmolToolAdapter executing async tool '%s' on worker", self.name)
-                result = (tool.execute_safe if self._safe else tool.execute)(ctx, **kwargs)
+                result = _run_tool()
             else:
                 # Note: Even tools that do not strictly require UNO (like Librarian's MemoryTool)
                 # are marshalled to the main thread here if they are sync.
                 # This sync-default policy is intentional and the extra hop is acceptable.
                 _spec_log.debug("SmolToolAdapter executing sync tool '%s' on main thread", self.name)
-                result = main.call(tool.execute_safe if self._safe else tool.execute, ctx, **kwargs)
+                result = main.call(_run_tool)
             # Like ToolRegistry.execute: say which arguments were dropped instead of ignoring them silently.
             if prepared.ignored and isinstance(result, dict):
                 result.setdefault("ignored_parameters", prepared.ignored)

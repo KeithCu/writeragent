@@ -363,7 +363,7 @@ class ToolBase(_ToolErrorMixin, ABC):
         """Enum values a validation error lists for *caller*; override when some are hidden from it."""
         return enum
 
-    def validate(self, *, doc_type: str | None = None, caller: str | None = None, **kwargs: Any) -> tuple[bool, str | None]:
+    def validate(self, arguments: dict[str, Any], *, doc_type: str | None = None, caller: str | None = None) -> tuple[bool, str | None]:
         """Validate arguments against ``parameters`` schema.
 
         Returns:
@@ -371,15 +371,15 @@ class ToolBase(_ToolErrorMixin, ABC):
         """
         schema = self.get_parameters(doc_type) or {}
         for key in required_keys(schema):
-            if key not in kwargs:
+            if key not in arguments:
                 return False, f"Missing required parameter: {key}"
         # Empty properties {} is a closed schema, not "accept any kwargs".
         props_dict = call_properties(schema)
         if props_dict is not None:
-            for key in kwargs:
+            for key in arguments:
                 if key not in props_dict:
                     return False, f"Unknown parameter: {key}"
-            for key, value in kwargs.items():
+            for key, value in arguments.items():
                 prop = props_dict.get(key)
                 if not isinstance(prop, dict):
                     continue
@@ -395,7 +395,7 @@ class ToolBase(_ToolErrorMixin, ABC):
         return True, None
 
     @abstractmethod
-    def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
+    def execute(self, ctx: ToolContext, /, **kwargs: Any) -> dict[str, Any]:
         """Execute the tool.
 
         Args:
@@ -411,7 +411,7 @@ class ToolBase(_ToolErrorMixin, ABC):
         """Returns True if this tool should execute asynchronously in the background. Defaults to False."""
         return False
 
-    def execute_safe(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
+    def execute_safe(self, ctx: ToolContext, /, **kwargs: Any) -> dict[str, Any]:
         """Execute with simple error containment."""
         # crosshair: off
         try:
@@ -615,7 +615,7 @@ def prepare_tool_call(tool: ToolBase, ctx: Any, tool_name: str, tool_kwargs: dic
         return PreparedToolCall(kwargs, ignored, common_details, make_tool_error(surrogate_err, code="VALIDATION_ERROR", **common_details))
 
     # Validate parameters
-    ok, err = tool.validate(doc_type=doc_type, caller=caller, **kwargs)
+    ok, err = tool.validate(kwargs, doc_type=doc_type, caller=caller)
     if not ok:
         # "Missing required parameter: index" is exactly when the agent sent the value
         # under another name (paragraph_index): show which names were dropped.
@@ -939,13 +939,17 @@ class ToolRegistry:
                 # error dict before ``TOOL_DONE`` is applied. The tool loop
                 # then waits forever for that event.
                 return make_tool_error(f"Tool timed out after {timeout} seconds", code="TOOL_TIMEOUT", tool_name=tool_name)
-            # Dead with nothing queued (the put itself failed, or the
-            # thread exited before the handler ran). Do not block on get().
-            return make_tool_error(
-                f"Tool '{tool_name}' worker exited without a result",
-                code="TOOL_WORKER_EXIT",
-                tool_name=tool_name,
-            )
+            # The worker may have queued its result and exited between the last
+            # empty-queue check and is_alive() returning False.
+            queued = _queued()
+            if queued is None:
+                # Dead with nothing queued (the put itself failed, or the
+                # thread exited before the handler ran). Do not block on get().
+                return make_tool_error(
+                    f"Tool '{tool_name}' worker exited without a result",
+                    code="TOOL_WORKER_EXIT",
+                    tool_name=tool_name,
+                )
 
         result_type, result = queued
         if result_type == "error":

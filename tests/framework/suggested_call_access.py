@@ -58,7 +58,7 @@ def validate_suggested_call(
     if target_tool is None:
         return False, f"Tool '{tool_name}' not found for schema validation"
 
-    ok, err = target_tool.validate(**arguments)
+    ok, err = target_tool.validate(arguments)
     if not ok:
         return False, err
     return True, None

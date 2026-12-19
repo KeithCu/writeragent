@@ -694,7 +694,7 @@ def test_replace_header_footer_rejects_bad_args():
     assert neg["status"] == "error" and "occurrence must be a non-negative integer." in neg["message"]
     empty = tool.execute(SimpleNamespace(doc=doc), style="Standard", region="footer", old_content="", content="A", all_matches=False)
     assert empty["status"] == "error" and "old_content" in empty["message"]
-    ok, err = tool.validate(region="nope", old_content="Annex", content="A")
+    ok, err = tool.validate({"region": "nope", "old_content": "Annex", "content": "A"})
     assert ok is False and err is not None and "region" in err
     doc.getStyleFamilies.assert_not_called()
 

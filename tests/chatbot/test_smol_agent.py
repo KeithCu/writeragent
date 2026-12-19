@@ -376,7 +376,6 @@ def test_smol_tool_adapter_unsafe_uses_execute():
         mock_main.side_effect = lambda fn, *args, **kwargs: fn(*args, **kwargs)
         out = adapter.forward(p="v")
     mock_main.assert_called_once()
-    assert mock_main.call_args[0][0] is tool.execute
     tool.execute.assert_called_once()
     assert out["status"] == "ok"
 
@@ -411,7 +410,6 @@ def test_smol_tool_adapter_handles_positional_arguments():
         _, kwargs = tool.execute.call_args
         assert kwargs.get("p") == "positional_value"
         mock_main.assert_called_once()
-        assert mock_main.call_args[0][0] is tool.execute
 
         # Positional dict argument should be merged
         tool.execute.reset_mock()
@@ -750,7 +748,6 @@ class TestLibrarianSmol:
             mock_main.side_effect = lambda fn, *args, **kwargs: fn(*args, **kwargs)
             smol_memory.forward(key="favorite_color", content="blue")
         mock_main.assert_called_once()
-        assert mock_main.call_args[0][0] is memory_tool.execute
         memory_tool.execute.assert_called_once()
         args, kwargs = memory_tool.execute.call_args
         assert kwargs["key"] == "favorite_color"
@@ -1402,13 +1399,25 @@ def _make_unstarted_test_recorders():
     return edit_rec, finish_rec, calls
 
 
+def _called_tool_name(fn) -> str | None:
+    """Resolve the tool name behind a direct bound method or SmolToolAdapter's _run_tool closure."""
+    owner = getattr(fn, "__self__", None)
+    if owner is not None:
+        return getattr(owner, "name", None)
+    for cell in getattr(fn, "__closure__", None) or ():
+        cell_owner = getattr(cell.cell_contents, "__self__", None)
+        if cell_owner is not None and hasattr(cell_owner, "name"):
+            return getattr(cell_owner, "name", None)
+    return None
+
+
 def test_inner_call_recorder_unstarted_call_fails_delegation():
     from plugin.doc.specialized_catalog import NO_EDIT_TOOL_NOTE, normalize_inner_result
 
     edit_rec, finish_rec, calls = _make_unstarted_test_recorders()
 
     def _call(fn, *a, **kw):
-        if getattr(getattr(fn, "__self__", None), "name", None) == "edit_doc":
+        if _called_tool_name(fn) == "edit_doc":
             raise TimeoutError("Main thread busy")
         return fn(*a, **kw)
 
@@ -1434,7 +1443,7 @@ def test_inner_call_recorder_unstarted_call_recovered_by_retry():
 
     def _call(fn, *a, **kw):
         nonlocal attempts
-        if getattr(getattr(fn, "__self__", None), "name", None) == "edit_doc":
+        if _called_tool_name(fn) == "edit_doc":
             attempts += 1
             if attempts == 1:
                 raise TimeoutError("Main thread busy")
@@ -1615,7 +1624,7 @@ def _fail_edit_doc_on_call(fail_on: int):
 
     def _call(fn, *a, **kw):
         nonlocal attempts
-        if getattr(getattr(fn, "__self__", None), "name", None) == "edit_doc":
+        if _called_tool_name(fn) == "edit_doc":
             attempts += 1
             if attempts == fail_on:
                 raise TimeoutError("Main thread busy")
@@ -1898,3 +1907,44 @@ def test_smol_tool_adapter_read_only_target_passes_arguments_to_detects_mutation
     assert ok_res == {"status": "ok", "mode": "read"}
     assert blocked_res["status"] == "error"
     assert blocked_res["code"] == "READ_ONLY_TARGET"
+
+
+@pytest.mark.parametrize("is_async_tool", [True, False])
+def test_smol_tool_adapter_forward_preserves_ctx_timeout_and_bound_scope(is_async_tool: bool):
+    from plugin.chatbot.smol_agent import SmolToolAdapter
+    from plugin.framework.tool import ToolBase, ToolContext
+
+    class _CollidingTool(ToolBase):
+        name = "colliding_remote_tool"
+        description = "Accepts ctx, timeout, and bound_scope."
+        parameters = {
+            "type": "object",
+            "properties": {
+                "ctx": {"type": "string"},
+                "timeout": {"type": "number"},
+                "bound_scope": {"type": "string"},
+            },
+            "required": ["ctx", "timeout", "bound_scope"],
+        }
+
+        def is_async(self) -> bool:
+            return is_async_tool
+
+        def execute(self, ctx: ToolContext, /, **kwargs):
+            del ctx
+            return {"status": "ok", "args": dict(kwargs)}
+
+    tctx = ToolContext(doc=None, ctx=None, doc_type="writer", services=None, caller="chat")
+    adapter = SmolToolAdapter(_CollidingTool(), tctx, safe=True)
+
+    def _fake_main_call(fn, /, *args, timeout=30.0, bound_scope=None, **kwargs):
+        del timeout, bound_scope
+        return fn(*args, **kwargs)
+
+    with patch("plugin.framework.queue_executor.main.call", side_effect=_fake_main_call):
+        result = adapter.forward(ctx="user-ctx", timeout=42, bound_scope="user-scope")
+
+    assert result == {
+        "status": "ok",
+        "args": {"ctx": "user-ctx", "timeout": 42, "bound_scope": "user-scope"},
+    }

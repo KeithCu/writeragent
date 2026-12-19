@@ -208,17 +208,17 @@ def test_validate():
     tool = ValidTool()
 
     # Valid
-    ok, err = tool.validate(text="hello")
+    ok, err = tool.validate({"text": "hello"})
     assert ok is True
     assert err is None
 
     # Missing required
-    ok, err = tool.validate()
+    ok, err = tool.validate({})
     assert ok is False
     assert "Missing required parameter: text" in err
 
     # Unknown param
-    ok, err = tool.validate(text="hello", extra="bad")
+    ok, err = tool.validate({"text": "hello", "extra": "bad"})
     assert ok is False
     assert "Unknown parameter: extra" in err
 
@@ -232,7 +232,7 @@ def test_validate_enum_error_lists_valid_options():
         def execute(self, ctx, **kwargs):
             return {"status": "ok"}
 
-    ok, err = EnumTool().validate(region="x")
+    ok, err = EnumTool().validate({"region": "x"})
     assert ok is False
     assert err == "Invalid value for region: 'x'. Valid options: header, footer, first_header"
 
@@ -251,7 +251,7 @@ def test_validate_non_list_required():
             return {"status": "ok"}
 
     tool = StringRequiredTool()
-    ok, err = tool.validate()
+    ok, err = tool.validate({})
     assert ok is True
     assert err is None
 
@@ -259,10 +259,37 @@ def test_validate_non_list_required():
 def test_validate_empty_properties_rejects_unknown_kwargs():
     """Gemini/Groq can invent kwargs; empty properties must still reject them."""
     tool = AllDocTool()
-    ok, err = tool.validate(hallucinated="yes")
+    ok, err = tool.validate({"hallucinated": "yes"})
     assert ok is False
     assert err is not None
     assert "Unknown parameter: hallucinated" in err
+
+
+def test_prepare_and_execute_accept_doc_type_and_caller_params():
+    class _CollidingParamTool(ToolBase):
+        name = "colliding_param_tool"
+        description = "Accepts parameters named doc_type and caller."
+        parameters = {
+            "type": "object",
+            "properties": {
+                "doc_type": {"type": "string"},
+                "caller": {"type": "string"},
+            },
+            "required": ["doc_type", "caller"],
+        }
+
+        def is_async(self) -> bool:
+            return True
+
+        def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
+            return {"status": "ok", "args": dict(kwargs)}
+
+    reg = ToolRegistry(services={})
+    reg.register(_CollidingParamTool())
+    ctx = ToolContext(doc=None, ctx=None, doc_type="writer", services={}, caller="chat")
+
+    result = reg.execute("colliding_param_tool", ctx, doc_type="pdf", caller="external")
+    assert result == {"status": "ok", "args": {"doc_type": "pdf", "caller": "external"}}
 
 
 def test_execute_strips_unknown_kwargs_when_properties_empty():
@@ -1543,6 +1570,42 @@ class TestToolIsolation:
         with pytest.raises(RuntimeError, match="boom"):
             registry._execute_with_timeout(boom, timeout=2, tool_name="raises")
 
+    def test_timeout_worker_rechecks_queue_after_exit(self):
+        result_box: dict[str, Any] = {"status": "ok", "from": "worker"}
+
+        class _RaceExit:
+            def __init__(self, target):
+                self._target = target
+                self._done = False
+
+            def join(self, timeout=None):
+                return None
+
+            def is_alive(self):
+                if not self._done:
+                    self._done = True
+                    # Populate the queue right before reporting exit, modeling a worker
+                    # that finishes between the deadline check and is_alive().
+                    self._target()
+                return False
+
+        registry = ToolRegistry(services={})
+
+        def fake_run_in_background(target, name=None, dedicated=False):
+            del name, dedicated
+            return _RaceExit(target)
+
+        import types
+
+        fake_time = types.SimpleNamespace(monotonic=MagicMock(side_effect=[0.0, 2.0]))
+        with (
+            patch("plugin.framework.tool.run_in_background", side_effect=fake_run_in_background),
+            patch("plugin.framework.tool.time", fake_time),
+        ):
+            result = registry._execute_with_timeout(lambda: result_box, timeout=1.0, tool_name="race_exit")
+
+        assert result == result_box
+
 
 class TestToolRegistryMainThreadMarshal:
     """Sync tools invoked via ToolRegistry.execute run on the logical main thread."""
@@ -1774,7 +1837,7 @@ def test_execute_bypass_thread_guard_allows_background_thread() -> None:
         def get_description(self, doc_type=None):
             return self.description
 
-        def validate(self, *, doc_type=None, **kwargs):
+        def validate(self, arguments, *, doc_type=None, caller=None):
             return True, None
 
         def execute(self, ctx, **kwargs):
@@ -1823,7 +1886,7 @@ def _guard_probe_registry():
         def get_description(self, doc_type=None):
             return self.description
 
-        def validate(self, *, doc_type=None, **kwargs):
+        def validate(self, arguments, *, doc_type=None, caller=None):
             return True, None
 
         def is_async(self):

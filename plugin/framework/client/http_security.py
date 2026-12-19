@@ -176,6 +176,12 @@ def apply_redirect(
         return None
     if not parsed.hostname:
         return None
+    # Local import breaks the cycle with provider_detection (which imports log_target from here).
+    from plugin.framework.client.provider_detection import is_local_host
+
+    current_host = _parse_url(current_url).hostname or ""
+    if not is_local_host(current_host) and is_local_host(parsed.hostname):
+        return None
     origin, path = origin_and_path(joined)
     new_method = method
     new_body = body

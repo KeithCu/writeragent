@@ -825,7 +825,7 @@ class RemoteMcpTool(ToolBase):
         # Network I/O must stay off the LibreOffice main thread.
         return True
 
-    def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
+    def execute(self, ctx: ToolContext, /, **kwargs: Any) -> dict[str, Any]:
         cancel = ctx.send_cancellation
         arguments = unrename_tool_args(self._dispatch_schema, kwargs)
         tool_name = self._spec["name"]
