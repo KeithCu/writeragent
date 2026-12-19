@@ -26,6 +26,7 @@ from plugin.scripting.calc_range import CalcRange
 from .calc_functions_util import (
     ILLEGAL_ARGUMENT_NAN,
     CalcErrorValue,
+    CalcText,
     MAX_GENERATED_CELLS,
     VALUE_NAN,
     as_2d,
@@ -116,6 +117,7 @@ __all__ = [
     "lcm",
     "left",
     "linest",
+    "literal_text",
     "logest",
     "logical",
     "loginv",
@@ -724,6 +726,11 @@ def lognormdist(x: Any, mean: Any, stdev: Any, c: Any = 1) -> float:
     else:
         res = math.exp(-0.5 * z * z) / (x_val * s * math.sqrt(2.0 * math.pi))
     return finite_or_nan(res)
+
+
+def literal_text(text: str) -> CalcText:
+    """A quoted text from the formula, such as "#N/A", that a comparison must treat as text and not as an error."""
+    return CalcText(text)
 
 
 def _lookup_keys(data: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:

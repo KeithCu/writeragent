@@ -171,7 +171,7 @@ def _is_text_literal(node: Any) -> bool:
 
 
 def _is_error_spelled_text(node: Any) -> bool:
-    """A quoted text such as "#N/A" or "Err:502": calc.compare would read it as that error, and in Calc it is only text."""
+    """A quoted text such as "#N/A" or "Err:502": calc.compare would read it as that error, so it goes in calc.literal_text."""
     return _is_text_literal(node) and str(node.tvalue).startswith(("#", "Err:"))
 
 
@@ -236,13 +236,12 @@ def _emit_operator(node: OperatorNode, state: _CodegenState) -> str:
             return f"calc.power_cells({left}, {right})"
         return f"({left} ** {right})"
     if op in _COMPARISON_OPS and (
-        _may_be_range(node.left)
-        or _may_be_range(node.right)
-        or (
-            (_is_text_literal(node.left) or _is_text_literal(node.right))
-            and not (_is_error_spelled_text(node.left) or _is_error_spelled_text(node.right))
-        )
+        _may_be_range(node.left) or _may_be_range(node.right) or _is_text_literal(node.left) or _is_text_literal(node.right)
     ):
+        if _is_error_spelled_text(node.left):
+            left = f"calc.literal_text({left})"
+        if _is_error_spelled_text(node.right):
+            right = f"calc.literal_text({right})"
         # Calc compares a blank as 0 or "" and text without case; NumPy sees None or NaN.
         return f"calc.compare({left}, {op!r}, {right})"
     if op == "=":
@@ -486,7 +485,7 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
         args = [c or _emit_expr(arg, state) for c, arg in zip(crossed, node.args or [])]
         if name in _NUMERIC_ARG_FUNCTIONS:
             args = [
-                a if _yields_number(arg) else f"calc.num({a}{', 1' if not c and _ref_kind(arg) in ('cell', 'name') else ''})"
+                a if _yields_number(arg) else f"calc.num({a}{', 1' if c or _ref_kind(arg) in ('cell', 'name') else ''})"
                 for a, c, arg in zip(args, crossed, node.args or [])
             ]
     finally:

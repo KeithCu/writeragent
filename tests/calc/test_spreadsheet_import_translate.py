@@ -1642,7 +1642,7 @@ def _run(formula, data):
         pytest.param("=EVEN(A1)", CalcRange([["1.1"]]), 2.0, id="even_text_cell_as_calc_sends_it"),
         pytest.param("=FACT(A1)", CalcRange([[True]]), 1.0, id="fact_true_cell_as_calc_sends_it"),
         pytest.param("=ROUNDDOWN(A1;B1)", ["2.567", "1"], 2.5, id="rounddown_text_cells"),
-        pytest.param("=SQRT(A1:A1)", CalcRange([[None]]), 0.0, id="sqrt_blank_in_range"),
+        pytest.param("=SQRT(A1:A1)", CalcRange([[0]]), 0.0, id="sqrt_blank_one_cell_range"),
     ],
 )
 def test_translate_numeric_function_converts_text_and_logical_arguments(formula, data, expected):
@@ -1698,3 +1698,17 @@ def test_translate_power_keeps_a_value_error(formula):
 
 def test_translate_comparison_with_error_spelled_text_stays_text():
     assert _run('=IF("#N/A"="x";1;0)', None) == 0
+    assert _run('=IF("#N/A"="#n/a";1;0)', None) == 1
+    cells = CalcRange([["#n/a"], ["x"]])
+    assert np.asarray(_run('=A1:A2="#N/A"', cells)).ravel().tolist() == [True, False]
+
+
+def test_translate_numeric_function_of_an_intersected_cell_uses_its_value():
+    from plugin.scripting.venv.calc_functions_util import VALUE_NAN, nan_error_code
+
+    # In B2, ABS(A1:A3) reads A2, which =PY() gets as a one-cell reference of its own.
+    res = translate_formula("=ABS(A1:A3)", "B2")
+    assert res.data_ranges == ["A2"]
+    assert res.code == "np.abs(calc.num(data, 1))"
+    assert nan_error_code(float(exec_result(res, CalcRange([[None]])))) == nan_error_code(VALUE_NAN)
+    assert float(exec_result(res, CalcRange([[-4.0]]))) == 4.0

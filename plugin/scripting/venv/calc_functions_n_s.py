@@ -171,7 +171,8 @@ def num(val: Any, ref: int = 0) -> Any:
     function then works cell by cell, as inside SUMPRODUCT) is converted cell by cell and keeps
     its shape; a range of numbers is returned unchanged.
 
-    ``ref`` is 1 when the argument is a cell reference or a name. Its one cell is used as a
+    ``ref`` is 1 when the argument is a cell reference, a name, or the one cell that implicit
+    intersection picked out of a range (passed to ``=PY()`` as a reference of its own). Its one cell is used as a
     value. The add-in sends a blank cell as 0 and ``=""`` as None, so None there is empty text,
     which Calc rejects with #VALUE!.
     """
@@ -183,9 +184,11 @@ def num(val: Any, ref: int = 0) -> Any:
             return val
         return num(grid)
     if isinstance(val, np.ndarray):
-        if val.dtype == object or val.dtype.kind in "US":
+        if val.dtype == object or val.dtype.kind in "SU":
             return np.array([num(x) for x in val.ravel()], dtype=np.float64).reshape(val.shape)
         return val.astype(np.float64) if val.dtype == np.bool_ else val
+    if isinstance(val, (bytes, np.bytes_)):
+        val = val.decode("utf-8", errors="replace")
     if val is None:
         return VALUE_NAN if ref else 0.0
     if isinstance(val, (bool, np.bool_)):

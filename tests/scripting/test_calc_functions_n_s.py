@@ -1037,6 +1037,9 @@ def test_num_converts_a_string_array_element_by_element():
     from plugin.scripting.calc_functions import num
 
     assert num(np.array(["1", "-2"])).tolist() == [1.0, -2.0]
+    out = num(np.array([b"3", b"bad"], dtype="S"))
+    assert out[0] == 3.0
+    assert math.isnan(out[1])
 
 
 def test_sumifs_error_sum_range():
