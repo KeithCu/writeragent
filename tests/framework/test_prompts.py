@@ -827,6 +827,7 @@ def test_document_research_bullets_shared_across_apps() -> None:
     calc_bullets = CALC_CORE_DIRECTIVES.splitlines()[1:3]
     draw_bullets = DRAW_CORE_DIRECTIVES.splitlines()[1:3]
     assert len(writer_bullets) == 2
+    assert all(line.startswith("- You MUST") for line in writer_bullets)
     assert writer_bullets == calc_bullets == draw_bullets
 
 

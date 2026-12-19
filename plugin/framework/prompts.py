@@ -374,7 +374,7 @@ WRITER_CORE_DIRECTIVES = (
 
 
 TRANSLATION_RULES = """TRANSLATION: Translate yourself (no translate tool; never decline or claim you lack one). If the user only wants to know what the text says, reply directly without editing.
-Write only when asked: for a short document, replace via get_content(scope=full|selection) + apply_content(target='full_document'|'selection'), or insert below with target='end' or target='search' position='after'. For a long document, translate section by section with target='search' and start_anchor/end_anchor instead of one full_document call, keeping image wrappers (<div|span ... id="Name">) exactly as get_content returned them."""
+Write only when asked: to replace, read with get_content(scope=full|selection) and call apply_content(target='full_document'|'selection') in one call for a short document; to put it below the original, insert after that text (target='end', or target='search' position='after'). For a long document, translate section by section with target='search' and start_anchor/end_anchor instead of one full_document call, keeping image wrappers (<div|span ... id="Name">) exactly as get_content returned them."""
 
 
 # Pulled out of TOOL_USAGE_PATTERNS so the Writer ambient prompt can put it last (recency)
