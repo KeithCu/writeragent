@@ -29,7 +29,7 @@ from compute_service import error_codes as ec
 from plugin.scripting.session_key import is_reserved_caller_id, reserved_caller_id_error_message
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterator, Mapping
 
 # ``meta`` is id / mode / timeout_ms only. Cap it so a stuffed part cannot
 # force ``json.loads`` of a payload-sized buffer.
@@ -73,17 +73,24 @@ def reject_nonfinite_number(value: Any) -> None:
 
     ``json.loads`` turns ``1e9999`` into ``inf`` without calling
     ``parse_constant``; echoing that ``id`` through ``allow_nan=False`` would
-    crash the WSGI callable.
+    crash the WSGI callable. Walks with one iterator per nesting level, so
+    deeply nested JSON cannot raise ``RecursionError`` and a wide list or dict
+    is not copied.
     """
-    if isinstance(value, float):
-        if not math.isfinite(value):
-            raise ExecuteRequestError("non-finite JSON number")
-    elif isinstance(value, list):
-        for item in value:
-            reject_nonfinite_number(item)
-    elif isinstance(value, dict):
-        for _k, v in value.items():
-            reject_nonfinite_number(v)
+    stack: list[Iterator[Any]] = [iter((value,))]
+    while stack:
+        for current in stack[-1]:
+            if isinstance(current, float):
+                if not math.isfinite(current):
+                    raise ExecuteRequestError("non-finite JSON number")
+            elif isinstance(current, list):
+                stack.append(iter(current))
+                break
+            elif isinstance(current, dict):
+                stack.append(iter(current.values()))
+                break
+        else:
+            stack.pop()
 
 
 def check_req_id(req_id: Any) -> None:

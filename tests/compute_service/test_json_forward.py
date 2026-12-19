@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import json
+import tracemalloc
 from unittest.mock import patch
 
 import pytest
@@ -16,7 +17,7 @@ from compute_service.config import ComputeSettings
 from compute_service.formula_pool import FormulaProcessPool, shutdown_formula_pool
 from plugin.framework.child_runtime import Deadline
 from tests.compute_service.conftest import decode_result_json, run_cell
-from compute_service.json_forward import ExecuteRequestError, ExecuteRequestParts, MAX_META_BYTES, _disposition_name, dumps_response, is_multipart_content_type, parse_execute_request, parse_multipart_execute, parse_multipart_vision, validate_session_id
+from compute_service.json_forward import ExecuteRequestError, ExecuteRequestParts, MAX_META_BYTES, _disposition_name, dumps_response, is_multipart_content_type, parse_execute_request, parse_multipart_execute, parse_multipart_vision, reject_nonfinite_number, validate_session_id
 from compute_service.json_peel import peel_execute_request
 from compute_service.server import create_wsgi_app
 from tests.compute_service.multipart_encode import encode_multipart_execute, encode_multipart_vision
@@ -102,6 +103,15 @@ class TestPeelExecuteRequest:
         body = json.dumps({"code": "result = data", "data_json": inner}).encode("utf-8")
         parts = peel_execute_request(body)
         assert parts.data_json == inner.encode("utf-8")
+
+    def test_data_json_lone_surrogate_is_rejected(self) -> None:
+        body = b'{"code":"1","data_json":"\\"\\ud800\\""}'
+        with pytest.raises(ExecuteRequestError, match="Invalid data_json string"):
+            peel_execute_request(body)
+        app = create_wsgi_app(ComputeSettings(), execute_fn=lambda **_kw: {"status": "ok", "result": 1, "stdout": ""})
+        status, out = _wsgi_post(app, body, content_type="application/json")
+        assert status.startswith("400")
+        assert json.loads(out)["code"] == "BAD_REQUEST_BODY"
 
     def test_explicit_data_wins_over_data_json(self) -> None:
         body = b'{"data_json":"[0]","data":[9],"code":"result=1"}'
@@ -415,6 +425,22 @@ class TestHttpBlobForward:
         status, out = _wsgi_post(app, b"not-actually-multipart", content_type="multipart/form-data; boundary=wa-compute")
         assert status.startswith("400")
         assert json.loads(out)["error"] == "Invalid multipart execute body"
+
+    @pytest.mark.parametrize("field", ["id", "timeout_ms"])
+    def test_deeply_nested_meta_field_is_400(self, field: str) -> None:
+        depth = 1200
+        meta = f'{{"{field}":'.encode("ascii") + (b"[" * depth) + b"1" + (b"]" * depth) + b"}"
+        content_type, body = _manual_multipart([("meta", meta), ("code", b"result = 1")])
+        app = create_wsgi_app(ComputeSettings(), execute_fn=lambda **_kw: {"status": "ok", "result": 1, "stdout": ""})
+        status, _out = _wsgi_post(app, body, content_type=content_type)
+        assert status.startswith("400")
+
+    def test_deeply_nested_cells_id_is_400(self) -> None:
+        depth = 1200
+        body = b'{"id":' + (b"[" * depth) + b"1" + (b"]" * depth) + b',"ops":[]}'
+        app = create_wsgi_app(ComputeSettings(), execute_fn=lambda **_kw: {"status": "ok", "result": 1, "stdout": ""})
+        status, _out = _wsgi_post(app, body, path="/v1/cells/sync", query="session_id=s1", content_type="application/json")
+        assert status.startswith("400")
 
     def test_multipart_source_reaches_execute_as_text(self) -> None:
         seen: dict = {}
@@ -931,3 +957,14 @@ def test_validate_session_id_rejects_padded_init_suffix() -> None:
 )
 def test_dumps_response_replaces_only_lone_surrogates(text: str, sent: str) -> None:
     assert json.loads(dumps_response({"k": [text]})) == {"k": [sent]}
+
+
+def test_reject_nonfinite_number_does_not_copy_wide_container() -> None:
+    wide = [1] * 200_000
+    tracemalloc.start()
+    try:
+        reject_nonfinite_number(wide)
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 64 * 1024
