@@ -130,13 +130,13 @@ The full list of capabilities is in the **[Feature index](https://github.com/Kei
 
 WriterAgent's **Eval-1 LLM Evaluation Suite** gives each model real Writer, Calc and Draw jobs, such as reformatting a document, recalculating taxes, or drawing the American flag from shapes. The model works through the same tools the sidebar uses, and the suite scores the exported document. **Correctness** is the average task score from 0 to 1. **Value** is correctness² divided by dollars per task, and the table is ranked by it.
 
-**In short:** `openai/gpt-oss-120b` gives by far the most correctness per dollar. Claude Sonnet 5.5, Claude Opus 5.5, Gemini 4 Neon and Gemini 4 Hydrogen score highest outright.
+**In short:** `openai/gpt-oss-120b` gives by far the most correctness per dollar. Claude Sonnet 5.5, Claude Opus 5.5, Mistral 5 Flash, Gemini 4 Neon and Gemini Helium score highest outright.
 
-**How this board was run:** 41 models × 19 tasks, dual-lane (in-memory tasks plus native headless LibreOffice for the two tasks that need it: the flag drawn with Python shapes, `python_shapes_flag`, and `org_chart_gen`). Rows that hit an infrastructure error or the tool-round limit were retried with `max_tool_rounds=50`. The org-chart code check is too lenient, so org charts were also scored by hand from the rendered gallery, and those hand scores override it. Full methodology: [docs/eval/benchmarks.md](https://github.com/KeithCu/writeragent/blob/master/docs/eval/benchmarks.md).
+**How this board was run:** 43 models × 19 tasks, dual-lane (in-memory tasks plus native headless LibreOffice for the two tasks that need it: the flag drawn with Python shapes, `python_shapes_flag`, and `org_chart_gen`). Rows that hit an infrastructure error or the tool-round limit were retried with `max_tool_rounds=50`. The org-chart code check is too lenient, so org charts were also scored by hand from the rendered gallery, and those hand scores override it. Full methodology: [docs/eval/benchmarks.md](https://github.com/KeithCu/writeragent/blob/master/docs/eval/benchmarks.md).
 
-![Cost–quality Pareto fronts](docs/eval/pareto-fronts-2026-12-06.svg)
+![Cost–quality Pareto fronts](docs/eval/pareto-fronts-2026-12-19.svg)
 
-Distance-to-frontier view: [docs/eval/pareto-distance-2026-12-06.svg](https://github.com/KeithCu/writeragent/blob/master/docs/eval/pareto-distance-2026-12-06.svg).
+Distance-to-frontier view: [docs/eval/pareto-distance-2026-12-19.svg](https://github.com/KeithCu/writeragent/blob/master/docs/eval/pareto-distance-2026-12-19.svg).
 
 | Model | Correctness<br>avg task score (0–1) | Value<br>Correctness² ÷ $/task |
 | ----- | ----- | ----- |
@@ -146,33 +146,35 @@ Distance-to-frontier view: [docs/eval/pareto-distance-2026-12-06.svg](https://gi
 | upstage/solar-pro4 | 0.716 | 352 |
 | google/gemma-4-31b-it | 0.861 | 330 |
 | upstage/solar-mini-4-5 | 0.711 | 268 |
+| mistralai/mistral-5-nano | 0.974 | 259 |
 | google/gemma-4-26b-a4b-it | 0.701 | 216 |
 | qwen/qwen4-35b-a3b | 0.929 | 210 |
 | bytedance-seed/seed-2.0-mini | 0.861 | 179 |
 | poolside/laguna-s-2.1 | 0.777 | 175 |
+| mistralai/mistral-5-flash | 0.989 | 161 |
+| meta/muse-ember-1.1 | 0.971 | 161 |
 | meta/muse-spark-1.3-contributor | 0.981 | 147 |
 | openai/gpt-6-luna | 0.873 | 139 |
 | inception/mercury-3 | 0.906 | 136 |
 | prism-ml/ternary-bonsai-2-27b | 0.843 | 129 |
-| meta/muse-ember | 0.922 | 113 |
 | anthropic/claude-haiku-5.5 | 0.807 | 111 |
 | z-ai/glm-5.3-flash | 0.856 | 87 |
-| deepseek/deepseek-v4.1-flash | 0.921 | 83 |
 | nvidia/nemotron-3.5-super-vl | 0.932 | 79 |
 | ibm-granite/granite-4.2-8b | 0.757 | 77 |
 | liquid/lfm-2.5-24b-a2b | 0.589 | 69 |
 | qwen/qwen3.8-flash | 0.865 | 67 |
-| mistralai/mistral-small-2603 | 0.583 | 64 |
-| meta/muse-glimmer-30b | 0.923 | 60 |
+| meta/muse-glimmer-1.5 | 0.940 | 60 |
 | thinkingmachines/inkling-2-small | 0.885 | 54 |
 | google/gemini-3.5-flash-lite | 0.708 | 49 |
 | nvidia/nemotron-3-super-120b-a12b | 0.861 | 47 |
 | nvidia/nemotron-3.5-lightning | 0.395 | 46 |
+| deepseek/deepseek-v4.1-flash-1214 | 0.947 | 44 |
 | thinkingmachines/inkling-2-mini | 0.774 | 24 |
+| prime-intellect/intellect-4 | 0.871 | 18 |
 | cohere/command-a-plus | 0.694 | 17 |
-| google/gemini-4-hydrogen | 0.985 | 14 |
 | amazon/ergo-1.0 | 0.928 | 14 |
 | reflection/beam-1.0-501b-a23b | 0.879 | 14 |
+| google/gemini-helium | 0.984 | 11 |
 | minimax/minimax-m3 | 0.738 | 10 |
 | anthropic/claude-sonnet-5.5 | 0.994 | 9 |
 | x-ai/grok-4.6 | 0.918 | 9 |
