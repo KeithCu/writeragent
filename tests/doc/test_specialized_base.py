@@ -145,8 +145,11 @@ def test_delegate_unstarted_call_is_error(
 
     ctx = _structural_registry(writer_gateway)
 
+    import functools
+
     def _call(fn, *a, **kw):
-        if getattr(getattr(fn, "__self__", None), "name", None) == "dummy_structural_tool":
+        target = fn.func if isinstance(fn, functools.partial) else fn
+        if getattr(getattr(target, "__self__", None), "name", None) == "dummy_structural_tool":
             raise TimeoutError("Main thread busy")
         return fn(*a, **kw)
 
@@ -365,11 +368,11 @@ def test_domain_declared_after_gateway_creation_is_accepted() -> None:
 
     svcs = frozenset({DRAW_DOCUMENT_SERVICE})
     try:
-        ok, err = gw.validate(doc_type="draw", domain="zz_late", task="x")
+        ok, err = gw.validate({"domain": "zz_late", "task": "x"}, doc_type="draw")
         assert ok, err
         assert "zz_late" in gw.domains_for_services(svcs)
         assert "zz_late: Late domain." in (gw.description_for_services(svcs) or "")
-        assert not gw.validate(doc_type="calc", domain="zz_late", task="x")[0]
+        assert not gw.validate({"domain": "zz_late", "task": "x"}, doc_type="calc")[0]
     finally:
         # __subclasses__ holds weak references; the class is in a reference cycle until collected.
         del _Late

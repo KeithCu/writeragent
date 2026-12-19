@@ -425,7 +425,7 @@ def test_clone_style_rejects_unknown_family_and_existing_name():
     family = _style_family({"Src": MagicMock(), "Dst": MagicMock()})
     mock_ctx = _ctx_with_families(ParagraphStyles=family)
 
-    ok, err = StyleClone().validate(style="Src", new_style="Other", family="FrameStyles")
+    ok, err = StyleClone().validate({"style": "Src", "new_style": "Other", "family": "FrameStyles"})
     assert ok is False
     assert err is not None and "Invalid value for family" in err
 

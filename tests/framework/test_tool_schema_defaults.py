@@ -82,7 +82,7 @@ def test_every_registered_schema_default_validates() -> None:
                     for key in required_keys(schema)
                     if key not in defaults and isinstance(props.get(key), dict)
                 }
-                ok, err = tool.validate(doc_type=dt, **{**req_kwargs, **defaults})
+                ok, err = tool.validate({**req_kwargs, **defaults}, doc_type=dt)
                 assert ok, f"{tool.name} ({dt}): defaults failed validate(): {err}"
 
     assert checked > 0

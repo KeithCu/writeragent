@@ -1077,3 +1077,29 @@ def test_no_low_effort_retry(monkeypatch, caplog, case: str):
         client.request_with_tools([{"role": "user", "content": "hi"}], max_tokens=100, **kwargs)
     assert calls == 1
     assert not [r for r in caplog.records if "retrying once at low reasoning effort" in r.getMessage()]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_request_with_tools_pre_cancelled_without_api_key_returns_stop(stream: bool):
+    from plugin.framework.send_cancellation import SendCancellation
+
+    config = {
+        "endpoint": "https://api.openai.com/v1",
+        "model": "gpt-4o-mini",
+        "request_timeout": 60,
+    }
+    client = LlmClient(config, MagicMock())
+    cancel = SendCancellation()
+    cancel.cancel()
+
+    result = client.request_with_tools(
+        [{"role": "user", "content": "hi"}],
+        max_tokens=100,
+        stream=stream,
+        cancel=cancel,
+    )
+
+    assert result["finish_reason"] == "stop"
+    assert result["content"] == ""
+    assert result["tool_calls"] is None
+    assert result["model"] == "gpt-4o-mini"

@@ -1811,3 +1811,41 @@ def test_read_frame_payload_pipe_wait_closed_returns_none(monkeypatch):
 
     monkeypatch.setattr(ipc, "_poll_pipe", lambda *_a, **_kw: (ipc._PipeWait.CLOSED, 0))
     assert ipc.read_frame_payload(_FakeStream(), timeout_sec=1.0) is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX select() pipe test")
+def test_read_frame_payload_reads_final_frame_written_before_dead(monkeypatch):
+    import select as stdlib_select
+    from plugin.framework import ipc
+
+    payload = b'{"status":"ok","final":true}'
+    frame = struct.pack("!I", len(payload)) + payload
+    r_fd, w_fd = os.pipe()
+    reader = os.fdopen(r_fd, "rb", buffering=0)
+    real_select = stdlib_select.select
+    first_select = True
+    wrote = False
+
+    def _select_miss_once(rlist, wlist, xlist, timeout=None):
+        nonlocal first_select
+        if first_select:
+            first_select = False
+            # Simulate the initial select() timing out just before the child writes its final frame.
+            return [], [], []
+        return real_select(rlist, wlist, xlist, timeout)
+
+    def _is_alive_after_final_write() -> bool:
+        nonlocal wrote
+        if not wrote:
+            wrote = True
+            os.write(w_fd, frame)
+            os.close(w_fd)
+        return False
+
+    monkeypatch.setattr(ipc.select, "select", _select_miss_once)
+    try:
+        assert ipc.read_frame_payload(reader, timeout_sec=1.0, is_alive=_is_alive_after_final_write) == payload
+    finally:
+        reader.close()
+        if not wrote:
+            os.close(w_fd)

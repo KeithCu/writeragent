@@ -274,3 +274,34 @@ def test_public_target_without_scheme(raw: str, expected: str):
     from plugin.framework.client.http_security import public_target
 
     assert public_target(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("current_url", "location"),
+    [
+        ("https://example.com/start", "http://127.0.0.1:8080/secret"),
+        ("https://example.com/start", "http://localhost/secret"),
+        ("https://example.com/start", "http://169.254.169.254/latest/meta-data/"),
+        ("https://example.com/start", "http://[::1]:8080/secret"),
+        ("https://example.com/start", "http://10.0.0.1/internal"),
+    ],
+)
+def test_apply_redirect_blocks_public_to_local(current_url: str, location: str):
+    assert apply_redirect("GET", None, {}, current_url, 302, location) is None
+
+
+@pytest.mark.parametrize(
+    ("current_url", "location", "expected_origin"),
+    [
+        ("http://localhost:11434/v1/chat", "http://127.0.0.1:11434/v1/chat", "http://127.0.0.1:11434"),
+        ("https://example.com/a", "https://cdn.example.com/b", "https://cdn.example.com"),
+    ],
+)
+def test_apply_redirect_allows_local_to_local_and_public_to_public(
+    current_url: str,
+    location: str,
+    expected_origin: str,
+):
+    result = apply_redirect("GET", None, {}, current_url, 302, location)
+    assert result is not None
+    assert result[3] == expected_origin

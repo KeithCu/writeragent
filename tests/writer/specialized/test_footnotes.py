@@ -234,7 +234,7 @@ def test_footnotes_delete_unchanged_count_without_recording_is_an_error():
 
 def test_invalid_note_type():
     tool = FootnotesList()
-    ok, message = tool.validate(note="invalid_type")
+    ok, message = tool.validate({"note": "invalid_type"})
     assert ok is False
     assert message is not None and "note" in message
 
@@ -333,7 +333,7 @@ def test_footnotes_out_of_range_index():
 
 def test_footnotes_schema_validation():
     tool = FootnotesEdit()
-    ok, message = tool.validate(note="footnote", index="non_numeric", text="abc")
+    ok, message = tool.validate({"note": "footnote", "index": "non_numeric", "text": "abc"})
     assert ok is False
     assert message is not None and "index" in message
 

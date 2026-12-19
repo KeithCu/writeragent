@@ -154,8 +154,9 @@ def apply_redirect(
 
     301/302/303 turn a non-GET/HEAD into GET and drop the body. 307/308 keep
     the method and body. Secret headers are dropped when the host changes.
-    Only http and https targets are followed. A bad port or an unmatched
-    bracket URL is ``NetworkError``.
+    Only http and https targets are followed. Redirects from a non-local host
+    to a local, LAN, or link-local host are refused to prevent SSRF. A bad port
+    or an unmatched bracket URL is ``NetworkError``.
     """
     loc = (location or "").strip()
     if not loc or any(ch in loc for ch in "\r\n\x00"):
@@ -175,6 +176,13 @@ def apply_redirect(
     if scheme not in ("http", "https"):
         return None
     if not parsed.hostname:
+        return None
+    # Local import breaks the cycle with provider_detection (which imports log_target from here).
+    from plugin.framework.client.provider_detection import is_local_host
+
+    current_host = _parse_url(current_url).hostname or ""
+    # Refuse public-to-local redirects (loopback, LAN, cloud metadata SSRF); local-to-local stays allowed for Ollama/LM Studio.
+    if not is_local_host(current_host) and is_local_host(parsed.hostname):
         return None
     origin, path = origin_and_path(joined)
     new_method = method

@@ -209,7 +209,7 @@ def test_set_slide_transition_unknown_effect_writes_nothing():
     ],
 )
 def test_set_slide_transition_schema_rejects_invalid_args(kwargs):
-    ok, _err = SetSlideTransition().validate(doc_type="impress", page=0, **kwargs)
+    ok, _err = SetSlideTransition().validate({"page": 0, **kwargs}, doc_type="impress")
     assert ok is False
 
 

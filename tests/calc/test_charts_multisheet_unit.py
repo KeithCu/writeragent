@@ -162,7 +162,9 @@ def test_create_calc_chart_has_header_false():
     ],
 )
 def test_chart_upsert_validate_cases(kwargs, expected_ok, expected_substrings):
-    ok, err = _tool("chart_upsert").validate(**kwargs)
+    args = dict(kwargs)
+    doc_type = args.pop("doc_type")
+    ok, err = _tool("chart_upsert").validate(args, doc_type=doc_type)
     assert ok is expected_ok
     if expected_ok:
         assert err is None
@@ -457,21 +459,21 @@ def test_chart_get_info_and_delete_validate_require_name():
     get_info = _tool("chart_get_info")
     delete = _tool("chart_delete")
     for tool in (get_info, delete):
-        ok, err = tool.validate(doc_type="calc")
+        ok, err = tool.validate({}, doc_type="calc")
         assert ok is False
         assert err is not None
         assert "name" in err
 
-        ok, err = tool.validate(doc_type="calc", name="Chart_0")
+        ok, err = tool.validate({"name": "Chart_0"}, doc_type="calc")
         assert (ok, err) == (True, None)
 
-    ok, err = _tool("chart_upsert").validate(doc_type="calc", chart_type="bar", data_range="A1:B2")
+    ok, err = _tool("chart_upsert").validate({"chart_type": "bar", "data_range": "A1:B2"}, doc_type="calc")
     assert (ok, err) == (True, None)
 
 
 def test_chart_upsert_validate_rejects_unknown_chart_type():
     ok, err = _tool("chart_upsert").validate(
-        doc_type="calc", chart_type="barz", data_range="A1:B2"
+        {"chart_type": "barz", "data_range": "A1:B2"}, doc_type="calc"
     )
     assert ok is False
     assert "chart_type" in (err or "")
@@ -606,19 +608,19 @@ def test_data_arrays_validation_rejects_bad_shapes():
     tool = _tool("chart_upsert")
     for base in ({"name": "Chart_1"}, {"chart_type": "bar"}):
         # Non-numeric cell in data column
-        ok, err = tool.validate(doc_type="writer", headers=["Cat", "Val"], rows=[["A", "not_a_num"]], **base)
+        ok, err = tool.validate({"headers": ["Cat", "Val"], "rows": [["A", "not_a_num"]], **base}, doc_type="writer")
         assert not ok and "must be a number" in (err or "")
 
         # Short row
-        ok, err = tool.validate(doc_type="writer", headers=["Cat", "Val"], rows=[["A"]], **base)
+        ok, err = tool.validate({"headers": ["Cat", "Val"], "rows": [["A"]], **base}, doc_type="writer")
         assert not ok and "does not match" in (err or "")
 
         # Long row
-        ok, err = tool.validate(doc_type="writer", headers=["Cat", "Val"], rows=[["A", 1, 2]], **base)
+        ok, err = tool.validate({"headers": ["Cat", "Val"], "rows": [["A", 1, 2]], **base}, doc_type="writer")
         assert not ok and "does not match" in (err or "")
 
         # Boolean rejected
-        ok, err = tool.validate(doc_type="writer", headers=["Cat", "Val"], rows=[["A", True]], **base)
+        ok, err = tool.validate({"headers": ["Cat", "Val"], "rows": [["A", True]], **base}, doc_type="writer")
         assert not ok and "cannot be boolean" in (err or "")
 
 
@@ -1236,19 +1238,19 @@ def test_upsert_validate_rejects_nan_inf_and_cell_cap():
     tool = _tool("chart_upsert")
 
     # Reject NaN and Inf
-    ok, err = tool.validate(doc_type="writer", chart_type="bar", headers=["Cat", "Val"], rows=[["A", float("nan")]])
+    ok, err = tool.validate({"chart_type": "bar", "headers": ["Cat", "Val"], "rows": [["A", float("nan")]]}, doc_type="writer")
     assert not ok and "finite number" in (err or "")
-    ok, err = tool.validate(doc_type="writer", chart_type="bar", headers=["Cat", "Val"], rows=[["A", "nan"]])
+    ok, err = tool.validate({"chart_type": "bar", "headers": ["Cat", "Val"], "rows": [["A", "nan"]]}, doc_type="writer")
     assert not ok and "finite number" in (err or "")
-    ok, err = tool.validate(doc_type="writer", chart_type="bar", headers=["Cat", "Val"], rows=[["A", float("inf")]])
+    ok, err = tool.validate({"chart_type": "bar", "headers": ["Cat", "Val"], "rows": [["A", float("inf")]]}, doc_type="writer")
     assert not ok and "finite number" in (err or "")
-    ok, err = tool.validate(doc_type="writer", chart_type="bar", headers=["Cat", "Val"], rows=[["A", "-inf"]])
+    ok, err = tool.validate({"chart_type": "bar", "headers": ["Cat", "Val"], "rows": [["A", "-inf"]]}, doc_type="writer")
     assert not ok and "finite number" in (err or "")
 
     # Reject cell count above 10,000
     headers = ["Cat"] + [f"C{i}" for i in range(100)]  # 101 columns
     rows = [["R"] + [1.0] * 100 for _ in range(100)]  # 100 rows * 101 cols = 10100 > 10000
-    ok, err = tool.validate(doc_type="writer", chart_type="bar", headers=headers, rows=rows)
+    ok, err = tool.validate({"chart_type": "bar", "headers": headers, "rows": rows}, doc_type="writer")
     assert not ok and "exceeds limit" in (err or "")
 
 

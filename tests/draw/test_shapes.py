@@ -540,7 +540,7 @@ def test_shape_tools_propagate_resolve_page_errors(tool_cls, kwargs, is_disposed
     ],
 )
 def test_shape_upsert_validate(kwargs, expected_ok, err_substrings):
-    ok, err = UpsertShape().validate(**kwargs)
+    ok, err = UpsertShape().validate(kwargs)
     assert ok is expected_ok
     if expected_ok:
         assert err is None
@@ -1144,11 +1144,11 @@ def test_draw_summary_nested_group_shapes():
 
 def test_upsert_shape_validate_dotted_index():
     tool = UpsertShape()
-    ok, err = tool.validate(action="edit", index="2.0.1")
+    ok, err = tool.validate({"action": "edit", "index": "2.0.1"})
     assert ok is True
     assert err is None
 
-    ok_float, err_float = tool.validate(action="edit", index=2.5)
+    ok_float, err_float = tool.validate({"action": "edit", "index": 2.5})
     assert ok_float is False
     assert err_float is not None
 
@@ -1490,25 +1490,29 @@ def test_shape_upsert_negative_size_create_and_edit() -> None:
 
 def test_shape_upsert_arrowheads_create_and_edit() -> None:
     ok, _err = UpsertShape().validate(
-        action="create",
-        shape_type="line",
-        x=100,
-        y=100,
-        width=2000,
-        height=0,
-        line_end="arrow",
-        line_start="none",
+        {
+            "action": "create",
+            "shape_type": "line",
+            "x": 100,
+            "y": 100,
+            "width": 2000,
+            "height": 0,
+            "line_end": "arrow",
+            "line_start": "none",
+        }
     )
     assert ok is True
 
     bad_ok, bad_err = UpsertShape().validate(
-        action="create",
-        shape_type="line",
-        x=100,
-        y=100,
-        width=2000,
-        height=0,
-        line_end="invalid_marker",
+        {
+            "action": "create",
+            "shape_type": "line",
+            "x": 100,
+            "y": 100,
+            "width": 2000,
+            "height": 0,
+            "line_end": "invalid_marker",
+        }
     )
     assert bad_ok is False
     assert bad_err is not None and "line_end" in bad_err
@@ -1887,37 +1891,37 @@ def test_delete_shape_grouped_text_boxes_failed_rollback_reports_rollback_failed
 def test_upsert_shape_validate_new_parameters():
     tool = UpsertShape()
 
-    ok, _ = tool.validate(action="create", shape_type="polygon", points=[[0, 0], [100, 0], [50, 100]], x=0, y=0, width=100, height=100)
+    ok, _ = tool.validate({"action": "create", "shape_type": "polygon", "points": [[0, 0], [100, 0], [50, 100]], "x": 0, "y": 0, "width": 100, "height": 100})
     assert not ok
 
-    ok, _ = tool.validate(action="create", shape_type="polygon")
+    ok, _ = tool.validate({"action": "create", "shape_type": "polygon"})
     assert not ok
 
-    ok, _ = tool.validate(action="create", shape_type="polygon", points=[[0, 0], [100, 0]])
+    ok, _ = tool.validate({"action": "create", "shape_type": "polygon", "points": [[0, 0], [100, 0]]})
     assert not ok
 
-    ok, _ = tool.validate(action="create", shape_type="polygon", closed=False, points=[[0, 0], [100, 0]])
+    ok, _ = tool.validate({"action": "create", "shape_type": "polygon", "closed": False, "points": [[0, 0], [100, 0]]})
     assert ok
 
-    ok, _ = tool.validate(action="edit", index=0, origin="page")
+    ok, _ = tool.validate({"action": "edit", "index": 0, "origin": "page"})
     assert not ok
 
-    ok, _ = tool.validate(action="edit", index=0, closed=True)
+    ok, _ = tool.validate({"action": "edit", "index": 0, "closed": True})
     assert not ok
 
-    ok, _ = tool.validate(action="edit", index=0, z=-1)
+    ok, _ = tool.validate({"action": "edit", "index": 0, "z": -1})
     assert not ok
 
-    ok, _ = tool.validate(action="edit", index=0, z="middle")
+    ok, _ = tool.validate({"action": "edit", "index": 0, "z": "middle"})
     assert not ok
 
-    ok, _ = tool.validate(action="edit", index=0, transparency=150)
+    ok, _ = tool.validate({"action": "edit", "index": 0, "transparency": 150})
     assert not ok
 
-    ok, _ = tool.validate(action="edit", index=0, gradient_angle=45)
+    ok, _ = tool.validate({"action": "edit", "index": 0, "gradient_angle": 45})
     assert not ok
 
-    ok, _ = tool.validate(action="edit", index=0, gradient=["red", "blue"], fill_style="none")
+    ok, _ = tool.validate({"action": "edit", "index": 0, "gradient": ["red", "blue"], "fill_style": "none"})
     assert not ok
 
 
@@ -2009,14 +2013,14 @@ def test_upsert_many_validate():
     from plugin.draw.shapes import UpsertShapesMany
 
     tool = UpsertShapesMany()
-    ok, _ = tool.validate(shapes=[{"action": "create", "shape_type": "rectangle", "x": 0, "y": 0, "width": 100, "height": 100, "page": 0}])
+    ok, _ = tool.validate({"shapes": [{"action": "create", "shape_type": "rectangle", "x": 0, "y": 0, "width": 100, "height": 100, "page": 0}]})
     assert not ok
 
-    ok, err = tool.validate(shapes=[{"action": "create", "shape_type": "polygon"}])
+    ok, err = tool.validate({"shapes": [{"action": "create", "shape_type": "polygon"}]})
     assert not ok
     assert "Item 0:" in (err or "")
 
-    ok, _ = tool.validate(shapes=[{"action": "create", "shape_type": "rectangle", "x": 0, "y": 0, "width": 100, "height": 100}])
+    ok, _ = tool.validate({"shapes": [{"action": "create", "shape_type": "rectangle", "x": 0, "y": 0, "width": 100, "height": 100}]})
     assert ok
 
 

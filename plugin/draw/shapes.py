@@ -1085,18 +1085,18 @@ class UpsertShape(_AnyDocumentShapeTool):
     }
     is_mutation: bool | None = True
 
-    def validate(self, *, doc_type: str | None = None, caller: str | None = None, **kwargs: Any) -> tuple[Literal[False], str] | tuple[Literal[True], None]:
+    def validate(self, arguments: dict[str, Any], *, doc_type: str | None = None, caller: str | None = None) -> tuple[Literal[False], str] | tuple[Literal[True], None]:
         # Run ToolBase.validate first for the schema type and enum checks; this override adds cross-parameter rules.
-        ok, err = super().validate(doc_type=doc_type, caller=caller, **kwargs)
+        ok, err = super().validate(arguments, doc_type=doc_type, caller=caller)
         if not ok:
             return False, err or "Invalid arguments"
 
-        action = kwargs.get("action")
-        has_points = "points" in kwargs
+        action = arguments.get("action")
+        has_points = "points" in arguments
         if has_points:
-            if any(k in kwargs for k in ("x", "y", "width", "height")):
+            if any(k in arguments for k in ("x", "y", "width", "height")):
                 return False, "Parameter 'points' replaces x, y, width and height; do not pass both."
-            pts = kwargs["points"]
+            pts = arguments["points"]
             if not isinstance(pts, (list, tuple)) or len(pts) < 2:
                 return False, "Parameter 'points' requires at least 2 [x, y] pairs."
             for pt in pts:
@@ -1104,62 +1104,62 @@ class UpsertShape(_AnyDocumentShapeTool):
                     return False, "Each entry in 'points' must be a 2-number [x, y] pair."
 
         if action == "create":
-            if "shape_type" not in kwargs:
+            if "shape_type" not in arguments:
                 return False, "Parameter 'shape_type' is required when action is 'create'"
-            shape_type = str(kwargs["shape_type"])
+            shape_type = str(arguments["shape_type"])
             short_type = shape_type.rsplit(".", 1)[-1]
-            if "closed" in kwargs and shape_type != "polygon":
+            if "closed" in arguments and shape_type != "polygon":
                 return False, "Parameter 'closed' is only supported for shape_type='polygon'"
             if shape_type == "polygon" or short_type in ("PolyPolygonShape", "PolyLineShape"):
                 if not has_points:
                     return False, f"Parameter 'points' is required for shape_type '{shape_type}'"
-                is_closed = bool(kwargs.get("closed", True)) if shape_type == "polygon" else (short_type == "PolyPolygonShape")
-                if is_closed and len(kwargs["points"]) < 3:
+                is_closed = bool(arguments.get("closed", True)) if shape_type == "polygon" else (short_type == "PolyPolygonShape")
+                if is_closed and len(arguments["points"]) < 3:
                     return False, "A closed polygon requires at least 3 [x, y] points."
             elif has_points:
                 if not _is_point_shape(shape_type):
                     return False, f"Parameter 'points' is only supported for polygon and line shapes, not '{shape_type}'"
             else:
                 for r in ("x", "y", "width", "height"):
-                    if r not in kwargs:
+                    if r not in arguments:
                         return False, f"Parameter '{r}' is required when action is 'create'"
         elif action == "edit":
-            if "index" not in kwargs and not _wanted_name(kwargs):
+            if "index" not in arguments and not _wanted_name(arguments):
                 return False, "Parameter 'index' or 'name' is required when action is 'edit'"
             for create_only in ("origin", "closed"):
-                if create_only in kwargs:
+                if create_only in arguments:
                     return False, f"Parameter '{create_only}' is only supported when action is 'create'"
 
-        if "z" in kwargs:
-            z = kwargs["z"]
+        if "z" in arguments:
+            z = arguments["z"]
             if isinstance(z, bool) or (isinstance(z, int) and z < 0) or (isinstance(z, str) and z not in ("front", "back")) or not isinstance(z, (int, str)):
                 return False, "Parameter 'z' must be 'front', 'back', or a non-negative integer"
 
         for t_param in ("transparency", "line_transparency"):
-            if t_param in kwargs:
-                tv = kwargs[t_param]
+            if t_param in arguments:
+                tv = arguments[t_param]
                 if isinstance(tv, bool) or not isinstance(tv, int) or not (0 <= tv <= 100):
                     return False, f"Parameter '{t_param}' must be an integer between 0 and 100"
 
-        if "gradient" in kwargs:
-            grad = kwargs["gradient"]
+        if "gradient" in arguments:
+            grad = arguments["gradient"]
             if not isinstance(grad, (list, tuple)) or len(grad) < 2:
                 return False, "Parameter 'gradient' requires at least 2 colors"
-            if str(kwargs.get("fill_style") or "").lower() in ("none", "transparent"):
+            if str(arguments.get("fill_style") or "").lower() in ("none", "transparent"):
                 return False, "Cannot combine 'gradient' with fill_style='none' or 'transparent'"
-        elif "gradient_angle" in kwargs:
+        elif "gradient_angle" in arguments:
             return False, "Parameter 'gradient_angle' requires 'gradient'"
 
-        ro = kwargs.get("rotation_origin")
+        ro = arguments.get("rotation_origin")
         if ro is not None:
-            if kwargs.get("rotation_angle") is None:
+            if arguments.get("rotation_angle") is None:
                 return False, "Parameter 'rotation_origin' requires 'rotation_angle'."
             if isinstance(ro, str):
                 if ro not in ("center", "top_left"):
                     return False, "Parameter 'rotation_origin' must be 'center', 'top_left' or an [x, y] pair"
             elif not isinstance(ro, (list, tuple)) or len(ro) != 2 or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in ro):
                 return False, "Parameter 'rotation_origin' must be 'center', 'top_left' or an [x, y] pair"
-            if action == "create" and ro != "center" and (kwargs.get("flip_h") or kwargs.get("flip_v")):
+            if action == "create" and ro != "center" and (arguments.get("flip_h") or arguments.get("flip_v")):
                 return False, "Non-'center' rotation_origin cannot be combined with flip_h or flip_v."
 
         return True, None
@@ -1565,11 +1565,11 @@ class GroupShapes(_AnyDocumentShapeTool):
     }
     is_mutation: bool | None = True
 
-    def validate(self, *, doc_type: str | None = None, caller: str | None = None, **kwargs: Any) -> tuple[Literal[False], str] | tuple[Literal[True], None]:
-        ok, err = super().validate(doc_type=doc_type, caller=caller, **kwargs)
+    def validate(self, arguments: dict[str, Any], *, doc_type: str | None = None, caller: str | None = None) -> tuple[Literal[False], str] | tuple[Literal[True], None]:
+        ok, err = super().validate(arguments, doc_type=doc_type, caller=caller)
         if not ok:
             return False, err or "Invalid arguments"
-        if "indices" not in kwargs and "match" not in kwargs:
+        if "indices" not in arguments and "match" not in arguments:
             return False, "Pass indices or match to select shapes to group."
         return True, None
 
@@ -1948,11 +1948,11 @@ class DeleteShape(_AnyDocumentShapeTool):
     }
     is_mutation: bool | None = True
 
-    def validate(self, *, doc_type: str | None = None, caller: str | None = None, **kwargs: Any) -> tuple[Literal[False], str] | tuple[Literal[True], None]:
-        ok, err = super().validate(doc_type=doc_type, caller=caller, **kwargs)
+    def validate(self, arguments: dict[str, Any], *, doc_type: str | None = None, caller: str | None = None) -> tuple[Literal[False], str] | tuple[Literal[True], None]:
+        ok, err = super().validate(arguments, doc_type=doc_type, caller=caller)
         if not ok:
             return False, err or "Invalid arguments"
-        if "index" not in kwargs and not _wanted_name(kwargs):
+        if "index" not in arguments and not _wanted_name(arguments):
             return False, "Pass index or name to address the shape."
         return True, None
 
@@ -2070,11 +2070,11 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
     }
     is_mutation: bool | None = True
 
-    def validate(self, *, doc_type: str | None = None, caller: str | None = None, **kwargs: Any) -> tuple[Literal[False], str] | tuple[Literal[True], None]:
-        ok, err = super().validate(doc_type=doc_type, caller=caller, **kwargs)
+    def validate(self, arguments: dict[str, Any], *, doc_type: str | None = None, caller: str | None = None) -> tuple[Literal[False], str] | tuple[Literal[True], None]:
+        ok, err = super().validate(arguments, doc_type=doc_type, caller=caller)
         if not ok:
             return False, err or "Invalid arguments"
-        items = kwargs.get("shapes")
+        items = arguments.get("shapes")
         if not isinstance(items, list) or not items:
             return False, "Parameter 'shapes' must be a non-empty list."
         upsert_tool = UpsertShape()
@@ -2083,7 +2083,7 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
                 return False, f"Item {idx_item}: must be an object."
             if "page" in item:
                 return False, f"Item {idx_item}: 'page' is not allowed inside items; pass 'page' at the top level."
-            ok_item, err_item = upsert_tool.validate(doc_type=doc_type, caller=caller, **item)
+            ok_item, err_item = upsert_tool.validate(item, doc_type=doc_type, caller=caller)
             if not ok_item:
                 return False, f"Item {idx_item}: {err_item}"
         return True, None
@@ -2256,11 +2256,11 @@ class DeleteShapesMany(_AnyDocumentShapeTool):
     }
     is_mutation: bool | None = True
 
-    def validate(self, *, doc_type: str | None = None, caller: str | None = None, **kwargs: Any) -> tuple[Literal[False], str] | tuple[Literal[True], None]:
-        ok, err = super().validate(doc_type=doc_type, caller=caller, **kwargs)
+    def validate(self, arguments: dict[str, Any], *, doc_type: str | None = None, caller: str | None = None) -> tuple[Literal[False], str] | tuple[Literal[True], None]:
+        ok, err = super().validate(arguments, doc_type=doc_type, caller=caller)
         if not ok:
             return False, err or "Invalid arguments"
-        if "indices" not in kwargs and "match" not in kwargs:
+        if "indices" not in arguments and "match" not in arguments:
             return False, "Pass indices or match to select shapes to delete."
         return True, None
 
@@ -2333,11 +2333,11 @@ class UngroupShape(_AnyDocumentShapeTool):
     }
     is_mutation: bool | None = True
 
-    def validate(self, *, doc_type: str | None = None, caller: str | None = None, **kwargs: Any) -> tuple[Literal[False], str] | tuple[Literal[True], None]:
-        ok, err = super().validate(doc_type=doc_type, caller=caller, **kwargs)
+    def validate(self, arguments: dict[str, Any], *, doc_type: str | None = None, caller: str | None = None) -> tuple[Literal[False], str] | tuple[Literal[True], None]:
+        ok, err = super().validate(arguments, doc_type=doc_type, caller=caller)
         if not ok:
             return False, err or "Invalid arguments"
-        if "index" not in kwargs and not _wanted_name(kwargs):
+        if "index" not in arguments and not _wanted_name(arguments):
             return False, "Pass index or name to address the group."
         return True, None
 
@@ -2393,15 +2393,15 @@ class PageGetInfo(_AnyDocumentShapeTool):
         "required": [],
     }
 
-    def validate(self, *, doc_type: str | None = None, caller: str | None = None, **kwargs: Any) -> tuple[Literal[False], str] | tuple[Literal[True], None]:
-        ok, err = super().validate(doc_type=doc_type, caller=caller, **kwargs)
+    def validate(self, arguments: dict[str, Any], *, doc_type: str | None = None, caller: str | None = None) -> tuple[Literal[False], str] | tuple[Literal[True], None]:
+        ok, err = super().validate(arguments, doc_type=doc_type, caller=caller)
         if not ok:
             return False, err or "Invalid arguments"
-        has_fw = "fit_width" in kwargs
-        has_fh = "fit_height" in kwargs
+        has_fw = "fit_width" in arguments
+        has_fh = "fit_height" in arguments
         if has_fw != has_fh:
             return False, "Pass both fit_width and fit_height together."
-        if has_fw and (kwargs["fit_width"] <= 0 or kwargs["fit_height"] <= 0):
+        if has_fw and (arguments["fit_width"] <= 0 or arguments["fit_height"] <= 0):
             return False, "fit_width and fit_height must be positive."
         return True, None
 

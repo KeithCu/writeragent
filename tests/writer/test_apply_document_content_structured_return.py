@@ -712,10 +712,10 @@ def test_anchor_both_required():
 
 def test_anchor_non_strings():
     tool = ApplyDocumentContent()
-    ok1, err1 = tool.validate(start_anchor=123, end_anchor="bar", content="new")
+    ok1, err1 = tool.validate({"start_anchor": 123, "end_anchor": "bar", "content": "new"})
     assert not ok1 and err1 is not None and "start_anchor" in err1
 
-    ok2, err2 = tool.validate(start_anchor="foo", end_anchor=456, content="new")
+    ok2, err2 = tool.validate({"start_anchor": "foo", "end_anchor": 456, "content": "new"})
     assert not ok2 and err2 is not None and "end_anchor" in err2
 
 
