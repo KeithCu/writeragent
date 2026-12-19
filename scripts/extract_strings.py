@@ -149,7 +149,7 @@ def auto_translate(root_path: Path = PROJECT_ROOT) -> int:
         cwd=str(root_path),
     )
 
-    if os.environ.get("OPENROUTER_API_KEY"):
+    if os.environ.get("GEMINI_API_KEY"):
         print("Auto-translating missing strings with AI...")
         exec_proc = subprocess.run(
             [

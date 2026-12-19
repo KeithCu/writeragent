@@ -190,15 +190,15 @@ def test_missing_msgattrib_or_msgmerge_skips(
 
 @patch("scripts.extract_strings.run_default_pipeline")
 @patch("subprocess.run")
-def test_auto_translate_gated_by_openrouter_api_key(
+def test_auto_translate_gated_by_gemini_api_key(
     mock_run: MagicMock,
     mock_pipeline: MagicMock,
     tmp_path: Path,
 ) -> None:
     mock_run.return_value = MagicMock(returncode=0)
 
-    # Without API key
-    with patch.dict(os.environ, {}, clear=True):
+    # Without GEMINI_API_KEY (even if legacy OPENROUTER_API_KEY is present)
+    with patch.dict(os.environ, {"OPENROUTER_API_KEY": "legacy-key"}, clear=True):
         ret = auto_translate(root_path=tmp_path)
         assert ret == 0
         assert mock_run.call_count == 1
@@ -206,8 +206,8 @@ def test_auto_translate_gated_by_openrouter_api_key(
 
     mock_run.reset_mock()
 
-    # With non-empty API key
-    with patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}, clear=True):
+    # With non-empty GEMINI_API_KEY
+    with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}, clear=True):
         ret = auto_translate(root_path=tmp_path)
         assert ret == 0
         assert "--preview" in mock_run.call_args_list[0][0][0]

@@ -1,0 +1,489 @@
+# WriterAgent - AI Writing Assistant for LibreOffice
+# Copyright (c) 2026 KeithCu
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Tests for scripts/translate_missing.py."""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+import json
+import logging
+import os
+from pathlib import Path
+import threading
+from typing import Any
+from unittest.mock import patch
+
+import polib
+import pytest
+
+from plugin.framework.errors import NetworkError
+from scripts import translate_missing as tm
+
+
+class _FakeLlmClient:
+    """Test double at the LlmClient boundary that records init config and call args."""
+
+    instances: list[_FakeLlmClient] = []
+    response_factory: Any = None
+    lock = threading.Lock()
+
+    def __init__(
+        self,
+        config: dict[str, Any],
+        ctx: Any,
+        *,
+        register_with_send: bool = True,
+    ) -> None:
+        self.config = dict(config)
+        self.ctx = ctx
+        self.register_with_send = register_with_send
+        self.calls: list[dict[str, Any]] = []
+        self.closed = False
+        with self.lock:
+            self.instances.append(self)
+
+    def request_with_tools(
+        self,
+        messages: list[dict[str, Any]],
+        max_tokens: int = 512,
+        tools: Any = None,
+        stream: bool = False,
+        model: str | None = None,
+        prepend_dev_build_system_prefix: bool = True,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        call_info = {
+            "messages": messages,
+            "max_tokens": max_tokens,
+            "tools": tools,
+            "stream": stream,
+            "model": model,
+            "prepend_dev_build_system_prefix": prepend_dev_build_system_prefix,
+            **kwargs,
+        }
+        self.calls.append(call_info)
+        return type(self).response_factory(self, call_info)
+
+    def close_connection(self) -> None:
+        self.closed = True
+
+
+@pytest.fixture
+def fake_llm_client(monkeypatch: pytest.MonkeyPatch) -> type[_FakeLlmClient]:
+    _FakeLlmClient.instances = []
+    _FakeLlmClient.response_factory = lambda client, call: {
+        "role": "assistant",
+        "content": "[]",
+        "tool_calls": None,
+        "finish_reason": "stop",
+        "images": [],
+        "usage": {},
+        "model": call["model"],
+    }
+    monkeypatch.setattr(tm, "LlmClient", _FakeLlmClient)
+    return _FakeLlmClient
+
+
+def _write_po(path: Path, entries: list[tuple[str, str, list[str]]]) -> Path:
+    po = polib.POFile()
+    po.metadata = {"Content-Type": "text/plain; charset=UTF-8"}
+    for msgid, msgstr, flags in entries:
+        po.append(polib.POEntry(msgid=msgid, msgstr=msgstr, flags=list(flags)))
+    po.save(str(path))
+    return path
+
+
+def _translate_into_po(
+    po_path: Path,
+    msgids: list[str],
+    *,
+    lang: str = "fr",
+    model: str = tm.DEFAULT_TRANSLATE_MODEL,
+    api_key: str | None = "test-gemini-key",
+) -> None:
+    translations = tm.translate_batch_worker(msgids, lang, model=model, api_key=api_key)
+    if translations:
+        tm.update_po_file(str(po_path), translations)
+
+
+def test_client_built_with_gemini_config_and_env_key(
+    fake_llm_client: type[_FakeLlmClient],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "env-gemini-key")
+    fake_llm_client.response_factory = lambda client, call: {
+        "role": "assistant",
+        "content": json.dumps(["Enregistrer"]),
+        "finish_reason": "stop",
+    }
+
+    res = tm.call_translate_batch(["Save"], "fr")
+    assert res == ["Enregistrer"]
+    assert len(fake_llm_client.instances) == 1
+
+    inst = fake_llm_client.instances[0]
+    assert inst.ctx is None
+    assert inst.register_with_send is False
+    assert inst.config["endpoint"] == "https://generativelanguage.googleapis.com/v1beta/openai"
+    assert inst.config["api_key"] == "env-gemini-key"
+    assert inst.config["model"] == "gemini-3.8-flash"
+    assert inst.config["reasoning_effort"] == "medium"
+    assert inst.config["request_timeout"] == 120
+    assert inst.closed is True
+
+    assert len(inst.calls) == 1
+    call = inst.calls[0]
+    assert call["stream"] is False
+    assert call["tools"] is None
+    assert call["max_tokens"] >= 4096
+    assert call["model"] == "gemini-3.8-flash"
+    assert call["prepend_dev_build_system_prefix"] is False
+
+
+def test_cli_api_key_and_model_override(
+    fake_llm_client: type[_FakeLlmClient],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "env-gemini-key")
+    fake_llm_client.response_factory = lambda client, call: {
+        "role": "assistant",
+        "content": json.dumps(["Speichern"]),
+        "finish_reason": "stop",
+    }
+
+    res = tm.call_translate_batch(["Save"], "de", model="gemini-3.8-pro", api_key="cli-override-key")
+    assert res == ["Speichern"]
+    inst = fake_llm_client.instances[0]
+    assert inst.config["api_key"] == "cli-override-key"
+    assert inst.config["model"] == "gemini-3.8-pro"
+    assert inst.calls[0]["model"] == "gemini-3.8-pro"
+
+
+def test_missing_api_key_makes_no_request(
+    fake_llm_client: type[_FakeLlmClient],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with patch.dict(os.environ, {}, clear=True):
+        with caplog.at_level(logging.ERROR, logger="translate_missing"):
+            res = tm.call_translate_batch(["Save", "Open"], "fr")
+
+    assert res == [None, None]
+    assert fake_llm_client.instances == []
+    assert any("GEMINI_API_KEY" in rec.getMessage() for rec in caplog.records)
+
+
+def test_concurrent_batches_do_not_share_client_instances(
+    fake_llm_client: type[_FakeLlmClient],
+) -> None:
+    barrier = threading.Barrier(4)
+    seen_ids: list[int] = []
+    seen_lock = threading.Lock()
+
+    def factory(client: _FakeLlmClient, call: dict[str, Any]) -> dict[str, Any]:
+        barrier.wait(timeout=5)
+        with seen_lock:
+            seen_ids.append(id(client))
+        return {
+            "role": "assistant",
+            "content": json.dumps(["OK"]),
+            "finish_reason": "stop",
+        }
+
+    fake_llm_client.response_factory = factory
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [
+            pool.submit(tm.translate_batch_worker, [f"Item {idx}"], "fr", tm.DEFAULT_TRANSLATE_MODEL, "key")
+            for idx in range(4)
+        ]
+        results = [f.result() for f in futures]
+
+    assert len(results) == 4
+    assert len(seen_ids) == 4
+    assert len(set(seen_ids)) == 4
+    assert all(inst.closed for inst in fake_llm_client.instances)
+
+
+def test_client_exception_leaves_batch_untranslated_and_redacts_key(
+    fake_llm_client: type[_FakeLlmClient],
+    caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
+) -> None:
+    po_path = _write_po(tmp_path / "writeragent.po", [("Save", "", [])])
+    before_bytes = po_path.read_bytes()
+    secret_key = "AIza-super-secret-test-key"
+
+    def raise_429(client: _FakeLlmClient, call: dict[str, Any]) -> dict[str, Any]:
+        raise NetworkError(f"HTTP 429 Too Many Requests (key={secret_key})")
+
+    fake_llm_client.response_factory = raise_429
+
+    with caplog.at_level(logging.ERROR, logger="translate_missing"):
+        _translate_into_po(po_path, ["Save"], api_key=secret_key)
+
+    assert po_path.read_bytes() == before_bytes
+    assert polib.pofile(str(po_path)).find("Save").msgstr == ""
+    assert any("429" in rec.getMessage() for rec in caplog.records)
+    assert all(secret_key not in rec.getMessage() for rec in caplog.records)
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        pytest.param(
+            {"role": "assistant", "content": json.dumps(["Enregistrer {0}"]), "finish_reason": "length"},
+            id="finish_reason_length",
+        ),
+        pytest.param(
+            {"role": "assistant", "content": json.dumps(["Enregistrer {0}"]), "finish_reason": "content_filter"},
+            id="finish_reason_content_filter",
+        ),
+        pytest.param(
+            {"role": "assistant", "content": json.dumps(["Enregistrer {0}"])},
+            id="finish_reason_missing",
+        ),
+        pytest.param(
+            {"role": "assistant", "content": "", "finish_reason": "stop"},
+            id="empty_content",
+        ),
+        pytest.param(
+            {"role": "assistant", "content": "   \n ", "finish_reason": "stop"},
+            id="whitespace_content",
+        ),
+        pytest.param(
+            {"role": "assistant", "content": '["Enregistrer {0}', "finish_reason": "stop"},
+            id="truncated_malformed_json",
+        ),
+        pytest.param(
+            {"role": "assistant", "content": '{"error": "bad gateway"}', "finish_reason": "stop"},
+            id="json_object_instead_of_array",
+        ),
+        pytest.param(
+            {"role": "assistant", "content": json.dumps(["Enregistrer {0}", "Extra"]), "finish_reason": "stop"},
+            id="wrong_array_length",
+        ),
+        pytest.param(
+            {"role": "assistant", "content": json.dumps([None]), "finish_reason": "stop"},
+            id="null_element",
+        ),
+        pytest.param(
+            {"role": "assistant", "content": json.dumps([42]), "finish_reason": "stop"},
+            id="number_element",
+        ),
+        pytest.param(
+            {"role": "assistant", "content": json.dumps([True]), "finish_reason": "stop"},
+            id="boolean_element",
+        ),
+        pytest.param(
+            {"role": "assistant", "content": json.dumps([{"text": "Enregistrer {0}"}]), "finish_reason": "stop"},
+            id="object_element",
+        ),
+        pytest.param(
+            {"role": "assistant", "content": json.dumps([["Enregistrer {0}"]]), "finish_reason": "stop"},
+            id="nested_array_element",
+        ),
+        pytest.param(
+            {"role": "assistant", "content": json.dumps([""]), "finish_reason": "stop"},
+            id="empty_translation_for_nonempty_source",
+        ),
+        pytest.param(
+            {"role": "assistant", "content": json.dumps(["   "]), "finish_reason": "stop"},
+            id="whitespace_translation_for_nonempty_source",
+        ),
+        pytest.param(
+            {"role": "assistant", "content": json.dumps(["Enregistrer"]), "finish_reason": "stop"},
+            id="dropped_placeholder",
+        ),
+    ],
+)
+def test_invalid_responses_leave_po_unchanged(
+    fake_llm_client: type[_FakeLlmClient],
+    caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
+    response: dict[str, Any],
+) -> None:
+    po_path = _write_po(tmp_path / "writeragent.po", [("Save {0}", "", [])])
+    before_bytes = po_path.read_bytes()
+
+    fake_llm_client.response_factory = lambda client, call: response
+    with caplog.at_level(logging.ERROR, logger="translate_missing"):
+        _translate_into_po(po_path, ["Save {0}"])
+
+    assert len(fake_llm_client.instances) == 1
+    assert len(fake_llm_client.instances[0].calls) == 1
+    assert po_path.read_bytes() == before_bytes
+    entry = polib.pofile(str(po_path)).find("Save {0}")
+    assert entry is not None
+    assert entry.msgstr == ""
+    assert caplog.records
+
+
+def test_placeholder_mismatch_rejects_only_bad_entry_and_accepts_reordering(
+    fake_llm_client: type[_FakeLlmClient],
+    tmp_path: Path,
+) -> None:
+    msgids = [
+        "Copy {0} to {1}",
+        "Error: %(msg)s (%d)",
+        "Saved {name} ({0} items)",
+    ]
+    po_path = _write_po(tmp_path / "writeragent.po", [(m, "", []) for m in msgids])
+
+    # Entry 0 reorders {1} and {0} (valid), entry 1 drops %d (invalid), entry 2 matches (valid).
+    fake_llm_client.response_factory = lambda client, call: {
+        "role": "assistant",
+        "content": json.dumps([
+            "Vers {1} copier {0}",
+            "Erreur : %(msg)s",
+            "Enregistré {name} ({0} éléments)",
+        ]),
+        "finish_reason": "stop",
+    }
+
+    _translate_into_po(po_path, msgids)
+
+    po = polib.pofile(str(po_path))
+    assert po.find("Copy {0} to {1}").msgstr == "Vers {1} copier {0}"
+    assert po.find("Error: %(msg)s (%d)").msgstr == ""
+    assert po.find("Saved {name} ({0} items)").msgstr == "Enregistré {name} ({0} éléments)"
+
+
+def test_valid_response_writes_po_and_restores_whitespace_and_clears_fuzzy(
+    fake_llm_client: type[_FakeLlmClient],
+    tmp_path: Path,
+) -> None:
+    po_path = _write_po(
+        tmp_path / "writeragent.po",
+        [
+            ("  Save {0}\n", "Ancien", ["fuzzy"]),
+            ("Line 1\nLine 2", "", []),
+        ],
+    )
+    # Response wrapped in markdown fences and containing a literal newline inside the JSON string.
+    fake_llm_client.response_factory = lambda client, call: {
+        "role": "assistant",
+        "content": '```json\n["Enregistrer {0}", "Ligne 1\nLigne 2"]\n```',
+        "finish_reason": "stop",
+    }
+
+    _translate_into_po(po_path, ["  Save {0}\n", "Line 1\nLine 2"])
+
+    po = polib.pofile(str(po_path))
+    e1 = po.find("  Save {0}\n")
+    assert e1 is not None
+    assert e1.msgstr == "  Enregistrer {0}\n"
+    assert "fuzzy" not in e1.flags
+
+    e2 = po.find("Line 1\nLine 2")
+    assert e2 is not None
+    assert e2.msgstr == "Ligne 1\nLigne 2"
+
+
+def test_review_failed_batch_returns_error_rows_and_apply_leaves_po_unchanged(
+    fake_llm_client: type[_FakeLlmClient],
+    tmp_path: Path,
+) -> None:
+    po_path = _write_po(tmp_path / "writeragent.po", [("Save {0}", "Enregistrer {0}", [])])
+    before_bytes = po_path.read_bytes()
+    batch = [
+        {"msgid": "Save {0}", "msgstr": "Enregistrer {0}", "fuzzy": False, "msgid_plural": None, "msgstr_plural": None},
+    ]
+
+    # Case 1: client exception
+    def raise_err(client: _FakeLlmClient, call: dict[str, Any]) -> dict[str, Any]:
+        raise NetworkError("HTTP 503 Service Unavailable")
+
+    fake_llm_client.response_factory = raise_err
+    rows = tm.call_review_batch(batch, "fr", model="gemini-3.8-pro", api_key="test-key")
+    assert len(rows) == 1
+    assert rows[0]["action"] == "error"
+
+    # Case 2: finish_reason == "length"
+    fake_llm_client.response_factory = lambda client, call: {
+        "role": "assistant",
+        "content": json.dumps([{"index": 1, "action": "ok", "reasoning_en": tm.REVIEW_NO_ERRORS}]),
+        "finish_reason": "length",
+    }
+    rows_len = tm.call_review_batch(batch, "fr", model="gemini-3.8-pro", api_key="test-key")
+    assert rows_len[0]["action"] == "error"
+
+    # Case 3: malformed action, non-object element, or suggestion dropping placeholder becomes error, never ok
+    fake_llm_client.response_factory = lambda client, call: {
+        "role": "assistant",
+        "content": json.dumps([{"index": 1, "action": "suggest", "suggested_msgstr": "Enregistrer", "reasoning_en": "bad"}]),
+        "finish_reason": "stop",
+    }
+    rows_ph = tm.call_review_batch(batch, "fr", model="gemini-3.8-pro", api_key="test-key")
+    assert rows_ph[0]["action"] == "error"
+
+    fake_llm_client.response_factory = lambda client, call: {
+        "role": "assistant",
+        "content": json.dumps([{"index": 1, "action": "bogus"}]),
+        "finish_reason": "stop",
+    }
+    rows_bad_act = tm.call_review_batch(batch, "fr", model="gemini-3.8-pro", api_key="test-key")
+    assert rows_bad_act[0]["action"] == "error"
+
+    fake_llm_client.response_factory = lambda client, call: {
+        "role": "assistant",
+        "content": json.dumps([None]),
+        "finish_reason": "stop",
+    }
+    rows_null = tm.call_review_batch(batch, "fr", model="gemini-3.8-pro", api_key="test-key")
+    assert rows_null[0]["action"] == "error"
+
+    all_rows = rows + rows_len + rows_ph + rows_bad_act + rows_null
+    applied, skipped, _warns = tm.apply_review_rows_to_po(str(po_path), all_rows)
+    assert applied == 0
+    assert skipped == 5
+    assert po_path.read_bytes() == before_bytes
+
+
+def test_review_cli_requires_model_and_records_gemini_endpoint(
+    fake_llm_client: type[_FakeLlmClient],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("sys.argv", ["translate_missing.py", "--review"])
+    with pytest.raises(SystemExit) as exc_info:
+        tm.main()
+    assert exc_info.value.code == 2
+
+    locales_dir = tmp_path / "locales" / "fr" / "LC_MESSAGES"
+    locales_dir.mkdir(parents=True)
+    _write_po(locales_dir / "writeragent.po", [("Save", "Enregistrer", [])])
+    out_json = tmp_path / "review.json"
+
+    fake_llm_client.response_factory = lambda client, call: {
+        "role": "assistant",
+        "content": json.dumps([{"index": 1, "action": "ok", "reasoning_en": tm.REVIEW_NO_ERRORS}]),
+        "finish_reason": "stop",
+    }
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "translate_missing.py",
+            "--review",
+            "--model",
+            "gemini-3.8-pro",
+            "--lang",
+            "fr",
+            "--skip-initial-status",
+            "--delay",
+            "0",
+            "--output",
+            str(out_json),
+        ],
+    )
+    tm.main()
+
+    report = json.loads(out_json.read_text(encoding="utf-8"))
+    assert report["endpoint"] == "https://generativelanguage.googleapis.com/v1beta/openai"
+    assert report["model"] == "gemini-3.8-pro"
+    assert report["reviewed_string_count"] == 1
+    assert report["suggestions"] == []
