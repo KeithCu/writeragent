@@ -34,6 +34,22 @@ from tests.compute_service.conftest import get_free_port
 _TINY_PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 
 
+def _write_stub_vision_worker(tmp_path) -> str:
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    stub_worker = tmp_path / "stub_vision_worker.py"
+    stub_worker.write_text(
+        f"import sys, types\n"
+        f"sys.path.insert(0, {repo_root!r})\n"
+        f"mod = types.ModuleType('plugin.vision.venv.vision')\n"
+        f"mod.run_vision = lambda spec, image: {{'status': 'ok', 'text': f\"{{spec['helper']}}:{{len(image)}}\"}}\n"
+        f"sys.modules['plugin.vision.venv.vision'] = mod\n"
+        f"from compute_service.vision import main\n"
+        f"raise SystemExit(main())\n",
+        encoding="utf-8",
+    )
+    return str(stub_worker)
+
+
 @pytest.fixture(autouse=True)
 def cleanup_vision_pool():
     yield
@@ -238,6 +254,48 @@ class TestVisionPoolSupervisor:
         assert ok.get("status") == "ok"
         assert run.call_args.kwargs["image"] == b"png-bytes"
 
+    def test_worker_file_path_uses_request_max_body_bytes(self, tmp_path) -> None:
+        allowed = tmp_path / "allowed"
+        allowed.mkdir()
+        img = allowed / "sized.png"
+        img.write_bytes(b"x" * 2049)
+
+        with patch("plugin.vision.venv.vision.run_vision", return_value={"status": "ok", "text": "ok"}) as run:
+            too_big = _handle_request(
+                {
+                    "id": "cap",
+                    "helper": "extract_text",
+                    "file_path": str(img),
+                    "allow_paths": [str(allowed)],
+                    "max_body_bytes": 2048,
+                }
+            )
+            assert too_big["status"] == "error"
+            assert too_big["code"] == "FILE_TOO_LARGE"
+            assert "2048" in too_big["error"]
+            assert run.call_count == 0
+
+            at_cap = _handle_request(
+                {
+                    "id": "fit",
+                    "helper": "extract_text",
+                    "file_path": str(img),
+                    "allow_paths": [str(allowed)],
+                    "max_body_bytes": 2049,
+                }
+            )
+            default_cap = _handle_request(
+                {
+                    "id": "default",
+                    "helper": "extract_text",
+                    "file_path": str(img),
+                    "allow_paths": [str(allowed)],
+                }
+            )
+        assert at_cap["status"] == "ok"
+        assert default_cap["status"] == "ok"
+        assert run.call_count == 2
+
     def test_worker_missing_ocr_backend_module(self) -> None:
         docling = "plugin.vision.venv.vision_docling"
         swallowed = error_result("VISION_ERROR", f"No module named '{docling}'", helper="extract_text", details={"missing_module": docling})
@@ -438,20 +496,8 @@ class TestVisionHttpEndpoint:
         assert body["status"] == "error"
 
     def test_vision_round_trip_pool_and_http(self, monkeypatch, tmp_path) -> None:
-        repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-        stub_worker = tmp_path / "stub_vision_worker.py"
-        stub_worker.write_text(
-            f"import sys, types\n"
-            f"sys.path.insert(0, {repo_root!r})\n"
-            f"mod = types.ModuleType('plugin.vision.venv.vision')\n"
-            f"mod.run_vision = lambda spec, image: {{'status': 'ok', 'text': f\"{{spec['helper']}}:{{len(image)}}\"}}\n"
-            f"sys.modules['plugin.vision.venv.vision'] = mod\n"
-            f"from compute_service.vision import main\n"
-            f"raise SystemExit(main())\n",
-            encoding="utf-8",
-        )
         # Stub only run_vision so the test exercises pool, stdio framing, and HTTP without OCR dependencies.
-        monkeypatch.setattr("compute_service.vision._WORKER_SCRIPT", str(stub_worker))
+        monkeypatch.setattr("compute_service.vision._WORKER_SCRIPT", _write_stub_vision_worker(tmp_path))
 
         img = base64.b64decode(_TINY_PNG_B64)
         img_path = tmp_path / "allowed.png"
@@ -480,6 +526,45 @@ class TestVisionHttpEndpoint:
             )
             assert status_file == 200
             assert body_file == {"status": "ok", "text": f"extract_text:{len(img)}", "id": "test-ocr-file-ok"}
+
+    def test_vision_file_path_honors_max_body_bytes(self, monkeypatch, tmp_path) -> None:
+        """file_path must enforce the configured max_body_bytes, not only the 32 MiB default."""
+        monkeypatch.setattr("compute_service.vision._WORKER_SCRIPT", _write_stub_vision_worker(tmp_path))
+
+        small = tmp_path / "small.png"
+        small.write_bytes(b"a" * 1024)
+        oversized = tmp_path / "oversized.png"
+        oversized.write_bytes(b"b" * 2049)
+        headers = {"Authorization": "Bearer vision-secret"}
+
+        with self._running_server(max_body_bytes=2048, ocr_allow_paths=(str(tmp_path),)) as url:
+            body_status, body_err = self._post(
+                url,
+                {"id": "body-too-big", "helper": "extract_text"},
+                image=b"b" * 2049,
+                headers=headers,
+            )
+            assert body_status == 413
+            assert body_err["status"] == "error"
+            assert body_err["code"] == "PAYLOAD_TOO_LARGE"
+
+            file_status, file_err = self._post(
+                url,
+                {"id": "file-too-big", "helper": "extract_text", "file_path": str(oversized)},
+                headers=headers,
+            )
+            assert file_status == body_status == 413
+            assert file_err["status"] == "error"
+            assert file_err["code"] == "FILE_TOO_LARGE"
+            assert "2048" in file_err["error"]
+
+            ok_status, ok_body = self._post(
+                url,
+                {"id": "file-ok", "helper": "extract_text", "file_path": str(small)},
+                headers=headers,
+            )
+            assert ok_status == 200
+            assert ok_body == {"status": "ok", "text": "extract_text:1024", "id": "file-ok"}
 
     def test_vision_file_path_denied_by_default(self, vision_server: str, tmp_path) -> None:
         img_path = tmp_path / "endpoint_img.png"

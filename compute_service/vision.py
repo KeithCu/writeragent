@@ -40,6 +40,7 @@ class VisionProcessPool(BaseProcessPool):
 
     def __init__(self, settings: ComputeSettings | None = None) -> None:
         cfg = DEFAULT_SETTINGS if settings is None else settings
+        self.max_body_bytes: int = cfg.max_body_bytes
 
         # The pool frame cap must cover the 32 MiB HTTP body cap; the 16 MiB
         # IPC default would reject a body the HTTP layer accepted.
@@ -80,7 +81,15 @@ class VisionProcessPool(BaseProcessPool):
 
         # Only None means "use the default". Zero is an explicit timeout.
         clock = deadline if deadline is not None else Deadline(float(self.default_timeout_sec if timeout_sec is None else timeout_sec))
-        payload = {"id": req_id, "helper": helper, "image_bytes": image, "file_path": file_path, "params": params, "allow_paths": allow_paths}
+        payload = {
+            "id": req_id,
+            "helper": helper,
+            "image_bytes": image,
+            "file_path": file_path,
+            "params": params,
+            "allow_paths": allow_paths,
+            "max_body_bytes": self.max_body_bytes,
+        }
 
         if clock.usable() is None:
             return error_dict(ec.VISION_POOL_BUSY, _VISION_POOL_BUSY, req_id=req_id)
@@ -126,7 +135,10 @@ def _handle_request(req: dict[str, Any]) -> dict[str, Any]:
         prefixes = req.get("allow_paths")
         if not isinstance(prefixes, (list, tuple)):
             prefixes = ()
-        data, err = read_allowlisted_file(file_path, prefixes, max_bytes=MAX_BODY_BYTES)
+        max_bytes = req.get("max_body_bytes")
+        if max_bytes is None:
+            max_bytes = MAX_BODY_BYTES
+        data, err = read_allowlisted_file(file_path, prefixes, max_bytes=max_bytes)
         if err is not None:
             return error_dict(err["code"], err["error"], req_id=req_id)
         image_bytes = data

@@ -16,8 +16,9 @@ import sys
 from typing import Any
 
 from compute_service.formula_worker import _handle_request
-from compute_service.json_egress import to_dumb_json_value
-from compute_service.json_forward import parse_execute_request
+from compute_service.json_egress import normalize_execute_response, to_dumb_json_value
+from compute_service.json_forward import json_forward_envelope, parse_execute_request
+from plugin.scripting.venv.to_wire import to_wire
 import pytest
 
 
@@ -307,6 +308,57 @@ class TestOnlinePyJsonContract:
         import numpy as np
 
         assert to_dumb_json_value(np.array([[1.0, float("nan")]])) == [[1.0, None]]
+
+    @pytest.mark.parametrize(
+        "code, expected",
+        [
+            pytest.param("result = {3, 1, 2}", [1, 2, 3], id="set_ints"),
+            pytest.param("result = b'abc'", "b'abc'", id="bytes"),
+            pytest.param("result = 1 + 2j", "(1+2j)", id="complex"),
+            pytest.param(
+                "result = [1, {3, 2}, {'s': {5, 4}}]",
+                [1, [2, 3], {"s": [4, 5]}],
+                id="set_nested_in_list_and_dict",
+            ),
+            pytest.param(
+                "import numpy as np\nresult = [np.bytes_(b'xy'), np.complex128(3 + 4j)]",
+                ["b'xy'", "(3+4j)"],
+                id="numpy_bytes_and_complex128",
+            ),
+        ],
+    )
+    def test_set_bytes_and_complex_results(self, code: str, expected: Any) -> None:
+        out = _execute_code(code)
+        assert out["status"] == "ok", out
+        assert out["result"] == expected
+        json.dumps(out, allow_nan=False)
+
+    @pytest.mark.parametrize(
+        "value, expected",
+        [
+            pytest.param(frozenset({"b", "a"}), ["a", "b"], id="frozenset_strs"),
+            pytest.param({frozenset({2, 1}), frozenset({4, 3})}, [[1, 2], [3, 4]], id="nested_frozensets"),
+            pytest.param(bytearray(b"abc"), "bytearray(b'abc')", id="bytearray"),
+            pytest.param([1, {"fs": frozenset({5, 4})}], [1, {"fs": [4, 5]}], id="frozenset_in_list_and_dict"),
+        ],
+    )
+    def test_frozenset_and_bytearray_wire_roundtrip(self, value: Any, expected: Any) -> None:
+        # frozenset and bytearray are not bare sandbox builtins, but libraries return them through to_wire().
+        wired = to_wire(value, force="never")
+        res = normalize_execute_response({"status": "ok", "result": wired, "stdout": ""})
+        env = json_forward_envelope(res, req_id=None)
+        out = json.loads(env["result_json"])
+        assert out["status"] == "ok", out
+        assert out["result"] == expected
+        json.dumps(out, allow_nan=False)
+
+    def test_unorderable_set_result_keeps_all_elements(self) -> None:
+        out = _execute_code("result = {1, 'a'}")
+        assert out["status"] == "ok", out
+        assert isinstance(out["result"], list)
+        assert len(out["result"]) == 2
+        assert set(out["result"]) == {1, "a"}
+        json.dumps(out, allow_nan=False)
 
     def test_error_field_on_sandbox_failure(self) -> None:
         out = _execute_code("import subprocess\nresult = subprocess")
