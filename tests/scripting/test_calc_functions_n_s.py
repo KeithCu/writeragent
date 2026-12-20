@@ -960,6 +960,85 @@ def test_power_cells_keeps_errors_through_pow():
     assert calc.power_cells(2.0, 3) == 8.0
 
 
+# The LibreOffice VLOOKUP sample (sc/qa/unit/data/functions/spreadsheet/fods/vlookup.fods) turns on
+# regular expressions (and case-sensitive comparison, which lookups ignore); these keys and
+# results are LibreOffice 26.8's.
+_REGEX_SAMPLE_TABLE = np.array([["C", 1], ["DD", 2], ["E\nF", 3], ["E.F", 4], ["E\\.F", 5], ["F", 6], ["G", 7]], dtype=object)
+
+
+@pytest.mark.parametrize(
+    ("key", "expected"),
+    [("DD", 2), ("D.", 2), ("E\nF", 3), ("E.F", 4), ("E\\nF", 3), ("E\\.F", 4)],
+)
+def test_searching_exact_vlookup_follows_regular_expressions(key, expected):
+    from plugin.scripting.calc_functions import searching, vlookup
+
+    assert searching("r", lambda: vlookup(key, _REGEX_SAMPLE_TABLE, 2, 0)) == expected
+
+
+def test_searching_follows_whole_cell_and_ignores_case():
+    from plugin.scripting.calc_functions import countif, searching
+
+    cells = np.array([["a"], ["A"], ["banana"]], dtype=object)
+    assert countif(cells, "a") == 2.0
+    # Calc's criteria ignore case even in a case-sensitive document.
+    assert searching("r", lambda: countif(cells, "a")) == 2.0
+    assert searching("wx", lambda: countif(cells, "an")) == 1.0
+    assert searching("p", lambda: countif(np.array([["x*"], ["xy"]], dtype=object), "x*")) == 1.0
+
+
+def test_searching_search_uses_the_pattern_kind_but_ignores_case():
+    from plugin.scripting.calc_functions import search, searching
+    from plugin.scripting.venv.calc_functions_util import VALUE_NAN, nan_error_code
+
+    assert nan_error_code(search("b.", "abc")) == nan_error_code(VALUE_NAN)
+    assert searching("r", lambda: search("B.", "abc")) == 2.0
+
+
+def test_searching_an_unreadable_regular_expression_is_an_error_not_a_miss():
+    import re
+
+    from plugin.scripting.calc_functions import countif, searching
+
+    with pytest.raises(re.error):
+        searching("r", lambda: countif(np.array([["(a"]], dtype=object), "(a"))
+
+
+@pytest.mark.parametrize(
+    ("pattern", "expected"),
+    [(r"\p{L}+", 1.0), (r"\Qx*\E", 1.0), ("[[:digit:]]+", 1.0)],
+)
+def test_searching_reads_common_icu_syntax(pattern, expected):
+    from plugin.scripting.calc_functions import countif, searching
+
+    cells = np.array([["abc"], ["12"], ["x*"]], dtype=object)
+    assert searching("r", lambda: countif(cells, pattern)) == expected
+
+
+def test_searching_regex_whole_cell_uses_the_leftmost_match():
+    from plugin.scripting.calc_functions import countif, searching
+
+    # Calc takes "a" as the leftmost match of "a|ab" in "ab", which does not cover the cell.
+    assert searching("r", lambda: countif(np.array([["ab"]], dtype=object), "a|ab")) == 0.0
+
+
+def test_searching_search_skips_empty_regex_matches():
+    from plugin.scripting.calc_functions import search, searching
+    from plugin.scripting.venv.calc_functions_util import VALUE_NAN, nan_error_code
+
+    assert nan_error_code(searching("r", lambda: search("a*", "bc"))) == nan_error_code(VALUE_NAN)
+    assert searching("r", lambda: search("c$", "bc")) == 2.0
+
+
+def test_searching_restores_the_default_afterwards():
+    from plugin.scripting.calc_functions import countif, searching
+
+    cells = np.array([["x*"], ["xy"]], dtype=object)
+    with pytest.raises(ZeroDivisionError):
+        searching("p", lambda: 1 / 0)
+    assert countif(cells, "x*") == 2.0
+
+
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
@@ -1068,3 +1147,34 @@ def test_seriessum_propagates_errors():
     c_err = calc.seriessum(2, 1, 1, [1, NA_NAN])
     assert isinstance(c_err, float) and math.isnan(c_err) and nan_error_code(c_err) == 0x7FFF
     assert calc.seriessum("#DIV/0!", 1, 1, [1, 2]) == "#DIV/0!"
+
+
+@pytest.mark.parametrize(
+    ("pattern", "text", "expected"),
+    [
+        (r"\p{N}", "²", 1.0),  # a Unicode number that is not a decimal digit
+        (r"\p{L}", "²", 0.0),  # not a letter
+        (r"\p{Lu}", "É", 1.0),
+        (r"\P{L}", "5", 1.0),
+        (r"[\p{L}0-9]+", "é9", 1.0),
+        (r"[[:upper:]]", "É", 1.0),
+        (r"[[:alpha:]]", "²", 0.0),  # ICU Alphabetic: no superscript digits
+        (r"[[:alpha:]]+", "Ⅻé", 1.0),  # a letter number and a letter
+        (r"[[:alnum:]]+", "a1", 1.0),
+    ],
+)
+def test_searching_unicode_properties_match_icu(pattern, text, expected):
+    from plugin.scripting.calc_functions import countif, searching
+
+    cells = np.array([[text]], dtype=object)
+    assert searching("r", lambda: countif(cells, pattern)) == expected
+
+
+@pytest.mark.parametrize("pattern", [r"\p{Greek}", r"[\P{L}]"])
+def test_searching_unsupported_unicode_property_raises(pattern):
+    import re
+
+    from plugin.scripting.calc_functions import countif, searching
+
+    with pytest.raises(re.error):
+        searching("r", lambda: countif(np.array([["a"]], dtype=object), pattern))

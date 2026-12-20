@@ -33,9 +33,9 @@ def emit_py_formula(code: str, data_ranges: list[str], *, sheet_bounds: dict[str
     return PyFormula.compose(code, clipped)
 
 
-def _translate_or_none(addr: str, formula: str) -> TranslationResult | None:
+def _translate_or_none(addr: str, formula: str, search_mode: str = "") -> TranslationResult | None:
     try:
-        return translate_formula(formula, cell_addr=addr, functions_only=True)
+        return translate_formula(formula, cell_addr=addr, functions_only=True, search_mode=search_mode)
     except Exception:
         # parse/_emit recurse the AST; RecursionError escapes translate_formula
         # (it catches only ValueError/TypeError/IndexError/TranslationError).
@@ -50,7 +50,7 @@ def build_converted_output_model(model: SheetModel, *, vectorize: bool, sheet_bo
     circular = {addr for group in model.circular_groups for addr in group}
 
     translations = {
-        addr: _translate_or_none(addr, rec.formula)
+        addr: _translate_or_none(addr, rec.formula, model.search_mode)
         for addr, rec in sorted(model.cells.items())
         if rec.type in ("formula", "error") and rec.formula and addr not in circular
     }
