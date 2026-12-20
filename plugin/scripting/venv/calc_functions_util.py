@@ -832,7 +832,8 @@ def approx_ceil(x: float) -> int:
 
 def _round_arg(val: Any) -> float:
     """A rounding function's number argument: a blank is 0, TRUE/FALSE are 1/0, numeric text such
-    as "50%" or "1,000" is its number and other text is #VALUE! (GetDouble)."""
+    as "50%" or "1,000" is its number, the text TRUE or FALSE is 1 or 0 (ROUND("TRUE";0) is 1) and
+    other text is #VALUE! (GetDouble)."""
     v = cell_value(val)
     if v is None:
         return 0.0
@@ -840,6 +841,9 @@ def _round_arg(val: Any) -> float:
         # An error token from a helper such as calc.index (#REF!) keeps its error.
         if is_error_token(v):
             return error_nan(v)
+        logical = _LOGICAL_TEXT.get(v.strip().upper())
+        if logical is not None:
+            return logical
         parsed = parse_number_text(v.strip(), for_value=True) if v.strip() else None
         return VALUE_NAN if parsed is None else parsed
     try:
@@ -919,6 +923,11 @@ def calc_ceil_floor(value: Any, significance: Any, mode: Any, ceil: bool) -> flo
     return float(approx_floor(q) if toward_floor else approx_ceil(q)) * dec
 
 
+def _finite_or_num_error(x: float) -> float:
+    """x, or #NUM! when a rounded product overflowed to infinity."""
+    return x if math.isfinite(x) else error_nan("#NUM!")
+
+
 def calc_ceil_floor_xcl(value: Any, significance: Any, ceil: bool) -> float:
     """CEILING.XCL or FLOOR.XCL of one value (ScCeil_MS/ScFloor_MS, interpr2.cxx): the Excel
     CEILING and FLOOR that an .xlsx opens with.
@@ -929,7 +938,8 @@ def calc_ceil_floor_xcl(value: Any, significance: Any, ceil: bool) -> float:
     product of the two: positive rounds on x/significance, a negative value rounds on
     x/-significance the other way, and anything else is Err:502, so a positive value with a
     negative significance, or a positive product too small for a double (1E-200 and 1E-200),
-    is Err:502. An infinite argument (EXP(1000)) is #NUM!.
+    is Err:502. An infinite argument (EXP(1000)) or a rounded result past the largest double is
+    #NUM!.
     """
     x = _round_arg(value)
     dec = _round_arg(significance)
@@ -942,12 +952,13 @@ def calc_ceil_floor_xcl(value: Any, significance: Any, ceil: bool) -> float:
         return 0.0
     if dec == 0.0:
         return 0.0 if ceil else ILLEGAL_ARGUMENT_NAN
+    # A rounded product past the largest double (CEILING.XCL(1E308;9E307)) is #NUM!.
     if x * dec > 0:
         q = x / dec
-        return float(approx_ceil(q) if ceil else approx_floor(q)) * dec
+        return _finite_or_num_error(float(approx_ceil(q) if ceil else approx_floor(q)) * dec)
     if x < 0:
         q = x / -dec
-        return float(approx_floor(q) if ceil else approx_ceil(q)) * -dec
+        return _finite_or_num_error(float(approx_floor(q) if ceil else approx_ceil(q)) * -dec)
     return ILLEGAL_ARGUMENT_NAN
 
 

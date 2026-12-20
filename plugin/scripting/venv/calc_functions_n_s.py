@@ -24,6 +24,7 @@ from plugin.contrib.smolagents.local_python_executor import InterpreterError
 from plugin.scripting.calc_range import CalcRange
 
 from .calc_functions_util import (
+    _LOGICAL_TEXT,
     CalcErrorValue,
     CalcText,
     calc_round,
@@ -187,7 +188,7 @@ def num(val: Any, ref: int = 0) -> Any:
     """A one-value argument of a numeric function, converted the way Calc's GetDouble does.
 
     TRUE and FALSE are 1 and 0, a blank is 0, text that is a number ("1", " -2.5", "50%") is
-    that number, and other text is #VALUE! (ScInterpreter::ConvertStringToValue with the default
+    that number, the text TRUE or FALSE (any case) is 1 or 0, and other text is #VALUE! (ScInterpreter::ConvertStringToValue with the default
     "Generate #VALUE! error" setting). An error value is passed on. A range or an array (the
     function then works cell by cell, as inside SUMPRODUCT) is converted cell by cell and keeps
     its shape; a range of numbers is returned unchanged.
@@ -219,6 +220,10 @@ def num(val: Any, ref: int = 0) -> Any:
     if isinstance(val, str):
         if is_calc_error(val):
             return error_nan(val)
+        logical = _LOGICAL_TEXT.get(val.strip().upper())
+        if logical is not None:
+            # Calc's number scanner reads the text TRUE and FALSE: ROUND("TRUE";0) is 1.
+            return logical
         parsed = parse_number_text(val.strip(), for_value=True) if val.strip() else None
         return VALUE_NAN if parsed is None else parsed
     return val
