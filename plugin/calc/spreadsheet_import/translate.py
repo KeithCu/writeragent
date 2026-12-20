@@ -583,6 +583,11 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
             ]
     finally:
         state.func_stack.pop()
+    if name in _BRANCH_ARGS and _is_sum_value(state):
+        # A branch's quoted "#N/A" is text, so SUM(IF(A1>0;"#N/A";0)) is #VALUE!, not #N/A.
+        for i in range(len(arg_nodes))[_BRANCH_ARGS[name]]:
+            if _is_error_spelled_text(arg_nodes[i]):
+                args[i] = f"calc.literal_text({args[i]})"
     if name == "SUM":
         args = [_sum_argument(code, arg, len(arg_nodes) > 1) for code, arg in zip(args, arg_nodes)]
     for i in text_positions:
@@ -651,6 +656,17 @@ def _sum_arg_kind(node: Any) -> str:
             if "reference" in kinds or "mixed" in kinds:
                 return "mixed"
     return "value"
+
+
+def _is_sum_value(state: _CodegenState) -> bool:
+    """True when the function being emitted gives SUM its value: a SUM argument, or a branch of
+    IF/CHOOSE/IFERROR that is itself such a value."""
+    for outer in reversed(state.func_stack):
+        if outer == "SUM":
+            return True
+        if outer not in _BRANCH_ARGS:
+            return False
+    return False
 
 
 def _sum_argument(code: str, node: Any, several: bool) -> str:

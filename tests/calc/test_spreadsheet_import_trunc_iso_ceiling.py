@@ -51,6 +51,11 @@ def check(got, expected):
         ("=ISO.CEILING(213.33;0)", 0.0),
         ('=ISO.CEILING("3";2)', 4.0),
         ("=ISO.CEILING(TRUE();1.3)", 1.3),
+        # The text TRUE is 1, and a result past the largest double is #NUM!.
+        ('=ISO.CEILING("TRUE";1)', 1.0),
+        ('=TRUNC("TRUE";0)', 1.0),
+        ("=ISO.CEILING(1E308;9E307)", 503),
+        ("=ISO.CEILING(EXP(1000);1)", 503),
     ],
 )
 def test_trunc_and_iso_ceiling_match_calc(formula, expected):

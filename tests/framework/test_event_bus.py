@@ -397,16 +397,22 @@ def test_weakref_cleanup_while_lock_held_does_not_deadlock():
     del node
 
     done = threading.Event()
+    deadlock_guard_s = 30.0
 
     def _collect_while_held():
         with bus._lock:
-            gc.collect()
+            # Collect gen 0 first so a normal run avoids scanning a large gen-2
+            # heap; fall back to full GC only if node was already promoted.
+            gc.collect(0)
+            entries = bus._subscribers.get("gone", [])
+            if any(bus._deref(entry) is not None for entry in entries):
+                gc.collect()
         done.set()
 
     worker = threading.Thread(target=_collect_while_held, daemon=True)
     worker.start()
-    assert done.wait(2.0), "weakref cleanup deadlocked on the bus lock"
-    worker.join(timeout=1.0)
+    assert done.wait(deadlock_guard_s), "weakref cleanup deadlocked on the bus lock"
+    worker.join(timeout=deadlock_guard_s)
     assert not worker.is_alive()
     bus.emit("gone")
     assert bus._subscribers.get("gone") == []

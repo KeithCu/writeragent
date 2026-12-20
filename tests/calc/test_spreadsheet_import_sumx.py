@@ -57,6 +57,14 @@ D4 = CalcRange([[2], [4], [6], [8]])
         ("=SUMX2MY2(C1:C3;D1:D4)", [C, D4], 519),
         ("=SUMXMY2(A1:A2;A1:B1)", [CalcRange([[1], [2]]), CalcRange([[1, 3]])], 519),
         ("=SUMX2MY2(A1:B2;D1:E2)", [CalcRange([[1, 3], [2, None]]), CalcRange([[2, 1], [4, 1]])], -7.0),
+        # The text "#REF!" in a cell is text, not an error: that pair is skipped.
+        ("=SUMX2PY2(H1:H2;I1:I2)", [CalcRange([["#REF!"], [2]]), CalcRange([[1], [3]])], 13.0),
+        ("=SUMX2MY2(H1:H2;I1:I2)", [CalcRange([["#REF!"], [2]]), CalcRange([[1], [3]])], -5.0),
+        ("=SUMXMY2(H1:H2;I1:I2)", [CalcRange([["#REF!"], [2]]), CalcRange([[1], [3]])], 519),
+        # Squares past the largest double are #NUM!, and IFNA keeps it.
+        ("=SUMX2PY2(J1:J2;J1:J2)", [CalcRange([[1e308], [1e308]]), CalcRange([[1e308], [1e308]])], 503),
+        ("=IFNA(SUMX2PY2(J1:J2;J1:J2);0)", [CalcRange([[1e308], [1e308]]), CalcRange([[1e308], [1e308]])], 503),
+        ("=SUMX2MY2(J1:J2;K1:K2)", [CalcRange([[1e200], [0]]), CalcRange([[0], [1e200]])], 503),
     ],
 )
 def test_sumx_functions_match_calc(formula, data, expected):
