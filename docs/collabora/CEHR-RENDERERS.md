@@ -2,20 +2,20 @@
 
 # More than one renderer
 
-A cell is drawn by `ScOutputData` (window, tiles, print, PDF, `DrawToDev`), by `CellPrimitiveBuilder` (primitive tiles and vector content) and by the browser's vector client. Each visual rule gets a row in the plan and a cell per renderer, with the `file:line` that implements it:
+Cells render via `ScOutputData` (window, tiles, print, PDF, `DrawToDev`), `CellPrimitiveBuilder` (primitive tiles, vector content), and the browser vector client. Give each visual rule a plan row and one column per renderer with its `file:line`:
 
-- the rectangle, and which pixel holds the grid line and the border;
-- the fit rule (one shared helper, not two copies);
-- z-order against background, borders, sparklines, text, marks;
-- each hide condition (Show Formula, protection, Hide when printing, the cell being edited, a data bar or icon set with "show value" off, a conditional format that hides the value, `bEmptyCellText`). All renderers call one shared predicate; shared helpers go where the shared ones already are (`CellTextFit.hxx`), not in one renderer's header;
-- anything drawn by more than one block or tile (a merged range across a block boundary): drawn once or clipped per block, with a test that uses a half-transparent image, since an opaque one hides a double draw;
-- what each paint costs for one large image: a direct `Graphic::Draw` rescales the full bitmap for every tile it touches;
-- wrappers and clips (a tagged-PDF element, a pushed clip region) are opened when the first item is found, not once per call in every document;
-- right-to-left: who mirrors, the engine or the client, for a bitmap and for a decomposed vector graphic;
-- a merged range: origin out of view, origin in another block, hidden rows and columns inside it;
-- cost per paint: no loop over the rows of a merge or the cells of a sheet ([invariant 12](collabora-engine-house-rules.md#2-invariants));
-- repaint trigger versus drawn extent: a merged image draws from any cell of its range, but `FindChanged` only looks at the formula cells in the scan, so a change is missed when the origin is outside the scanned rows or columns. Vector content has the same gap in another form: a result change marks only the origin row dirty, so when that row is hidden the partial rebuild skips the visible rows of the merge and the browser loses the image (and merged text) while tiles keep it. For each renderer, name what is marked dirty and what is redrawn, with the origin hidden, filtered and out of view.
+- Rectangle, and which pixel holds grid line and border.
+- Fit rule (one shared helper, not two copies).
+- Z-order vs. background, borders, sparklines, text, and marks.
+- Hide conditions: Show Formula, protection, Hide when printing, cell being edited, data bar/icon set with "show value" off, value-hiding conditional format, `bEmptyCellText`. Call one shared predicate placed beside existing shared helpers (`CellTextFit.hxx`).
+- Multi-block/tile draws (merged range across a block boundary): draw once or clip per block; test with a half-transparent image (opaque hides double draws).
+- Cost per paint for large images: direct `Graphic::Draw` rescales the full bitmap per touched tile.
+- Wrappers/clips (tagged-PDF element, pushed clip region): open on first matching item, not unconditionally in every document.
+- Right-to-left: name whether engine or client mirrors bitmaps and decomposed vector graphics.
+- Merged ranges: origin out of view, origin in another block, hidden rows/columns inside.
+- Paint cost: no loop over merge rows or sheet cells ([invariant 12](collabora-engine-house-rules.md#2-invariants)).
+- Repaint trigger vs. drawn extent: merged images draw from any cell in the range, yet `FindChanged` scans only formula cells, missing changes when the origin is outside scanned rows/columns. Vector content marks only the origin row dirty, so when hidden, partial rebuild skips visible merge rows and the browser loses the image/merged text while tiles keep it. Name what is marked dirty and redrawn per renderer for hidden, filtered, and out-of-view origins.
 
-Every z-order comment names the renderer it describes: window and tiles put the image under the text, the builder, browser and print over it. Do not write "as in" another renderer.
+Name the renderer in every z-order comment (window/tiles draw images under text; builder/browser/print over text). Never write "as in" another renderer.
 
-A change to the order or geometry of something every document draws (formula marks, error marks, sparklines) is a shared change ([CEHR-CODING.md](CEHR-CODING.md#house-style)): move only what the feature needs, and give it its own test without the feature.
+Order/geometry changes to all-document items (formula marks, error marks, sparklines) are separate shared changes ([CEHR-CODING.md](CEHR-CODING.md#house-style)): move only what the feature needs and add a non-feature test.

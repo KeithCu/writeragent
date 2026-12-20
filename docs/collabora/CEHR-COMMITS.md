@@ -2,20 +2,20 @@
 
 # Commits and Gerrit
 
-- Series shape: keep whole features together in one commit or one intentional feature series; do not split out small shared-code helpers or refactors unless a Collabora reviewer asks (e.g. core, rendering, UI command, add-in; Kohei, 21132). Stack dependent features cleanly so each commit builds and passes on its own.
+- Series shape: keep whole features in one commit or one intentional series; split shared-code helpers/refactors only if a Collabora reviewer asks (e.g. core, rendering, UI command, add-in; Kohei, 21132). Each commit in a stack builds and passes standalone.
 - Commit message rules:
-  - The subject starts with `WIP: ` on every change not yet ready for Collabora's review (and while open `TODO:` lines remain), followed by an area prefix (`sc:`, `kit:`, `wsd:`, `CODA:`, `mocha:`). Work still owed on an unguarded change is a `TODO:` line.
-  - The body is plain paragraphs: what the user saw or what was missing, then the cause or mechanism, then a "Now ..." paragraph with what the patch does. Aim for about 400 to 1,000 bytes of prose. Once a message has been uploaded, it stays terse and close to its uploaded wording: small word changes and at most one added line per round (Keith, December 2026). A reviewer checks that each sentence is true and that real limitations are listed; length and shape are not findings.
-  - A sentence that states the feature's contract ("reading a number or text from it is #VALUE!", "decoded to 16 Mpx", "anything else is #VALUE!") is written with its exceptions, because reviewers test every site against it. If the exceptions do not fit, weaken the sentence.
-  - Leave out reviewer notes (why another approach would not help, lists of other places that look similar), guard bookkeeping, function-by-function narration, minor edge cases, test names, and any mention of earlier patch sets or review rounds.
-  - Real limitations and `TODO:` lines are always kept in full, in a short `Limitations:` or `TODO:` block after the prose. They are how future work items are tracked, so never cut them to make the size target.
-  - Subject plus body is at most 1690 bytes (stays under 1800 with trailers for Windows Jenkins). If limitations push it over, shorten the prose, not the limitations.
-  - Trailers are `Change-Id` and exactly one `Signed-off-by: Keith Curtis` (no `Tests:`, `Co-Authored-By`, or AI attribution).
+  - Prefix the subject with `WIP: ` while not ready for Collabora review or while `TODO:` lines remain, then an area prefix (`sc:`, `kit:`, `wsd:`, `CODA:`, `mocha:`). Record work owed on an unguarded change as `TODO:`.
+  - Write plain body paragraphs: what the user saw or missed, cause/mechanism, then a `"Now ..."` paragraph. Aim for ~400–1,000 bytes of prose. After upload, keep edits terse and close to uploaded wording (small word changes, at most one added line per round; Keith, December 2026). Reviewers check truth and listed limitations, not length or shape.
+  - State contracts (`"reading a number or text from it is #VALUE!"`, `"decoded to 16 Mpx"`, `"anything else is #VALUE!"`) with their exceptions, or weaken the sentence if exceptions don't fit.
+  - Omit reviewer notes (rejected approaches, similar sites), guard bookkeeping, function-by-function narration, minor edge cases, test names, and mentions of earlier patch sets or review rounds.
+  - Keep every real limitation and `TODO:` line in full under a short `Limitations:` or `TODO:` block after the prose; never trim them for size.
+  - Cap subject plus body at 1690 bytes (under 1800 with trailers for Windows Jenkins). Trim prose, never limitations.
+  - Trailers: `Change-Id` and exactly one `Signed-off-by: Keith Curtis` (no `Tests:`, `Co-Authored-By`, or AI attribution).
   - Pre-push check: `python3 /home/keithcu/Desktop/Python/writeragent/scripts/check_collabora_diff.py --commit-msg "$MSG_FILE" --for-push` (or `--check-head-commit` after committing).
-- Every sentence in the message is true of the diff. After trimming for the byte cap, read each remaining sentence against the diff again.
-- One push approval covers one push. No Gerrit comments or reviewer adds without approval. Diff the patch-set file list against the previous one before pushing.
-- Cover letter: issue #16010, experimental and default off, non-goals, residual risk.
-- Work a Collabora reviewer calls unrelated to the patch (a configure default, a parser swap) goes up as its own Gerrit change; it is not added to the patch set under review.
+- Re-check every sentence against the diff after trimming for the byte cap.
+- One push approval covers one push. No Gerrit comments or reviewer adds without approval. Diff the patch-set file list against the previous patch set before pushing.
+- Cover letter: issue #16010, experimental/default off, non-goals, residual risk.
+- Put reviewer-flagged unrelated work (configure default, parser swap) in its own Gerrit change, not this patch set.
 
 Commit without Cursor's trailer:
 

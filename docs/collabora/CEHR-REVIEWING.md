@@ -8,27 +8,27 @@ Severity, defined once so the verdict means something:
 
 | Severity | Means | Needs |
 |---|---|---|
-| blocker | Data loss, crash or use-after-free, unbounded growth, silent deletion without undo, wrong-cell or wrong-sheet mutation, build or link failure in a supported configuration, a test that cannot pass | A `file:line` trace the fixer can walk, or test code |
-| high | A `handle` cell of the matrix is not met, or an invariant in [collabora-engine-house-rules.md](collabora-engine-house-rules.md#2-invariants) is violated | A trace |
-| medium | A gap outside the matrix, a `handle` cell without a test, or cost that grows with document size on a hot path | A sentence |
+| blocker | Data loss, crash/UAF, unbounded growth, silent deletion without undo, wrong-cell/sheet mutation, build/link failure in a supported config, test that cannot pass | `file:line` trace or test code |
+| high | Unmet `handle` cell in matrix, or violated invariant in [collabora-engine-house-rules.md](collabora-engine-house-rules.md#2-invariants) | Trace |
+| medium | Gap outside matrix, `handle` cell without test, or hot-path cost growing with document size | One sentence |
 | nit | Style, naming, comments, duplication | Optional |
 
-**Landing bar.** Ready to land means no blocker and no high. Mediums and nits are listed and go to the final batch or a follow-up; they do not block, and a reviewer is not asked whether they should. Every review and council triage ends with `Blocking findings: N`, and that line is the only verdict (never "MERGE AFTER FIXES" or "APPROVE"). The human decides landing.
+**Landing bar:** no blocker and no high. Mediums and nits go to the final batch or a follow-up; they do not block. End every review and council triage with `Blocking findings: N`—the only verdict (never "MERGE AFTER FIXES" or "APPROVE"). The human decides landing.
 
-Rules for the reviewer:
+Rules:
 
-- Verify the coder's filled `STATUS.md` checklist against the planner's compiled `file:line` rows so every `handled` row has code and a test.
-- Read [collabora-engine-house-rules.md](collabora-engine-house-rules.md), this card, the change's decided file (`collabora-decided/<change>.md`; if missing, stop and say so), the matrix, and `RECONSIDER-collabora.md` (cross-change reconsider log, if attached or present) before the diff. Do not reopen an `accept`, an `out of scope` cell, a decided item, or a parked item without new evidence (`file:line`, trace, or failing test). "Not re-litigating, but" is reopening.
-- **After a rework, the interdiff gets the most care.** Read `git diff <old> <new>` first, as new code with no history.
-- **Hunt the class.** A reviewer who finds one site of a class (one more switch without the new case, one more chunk type) greps for the rest before reporting, and reports the class with its site list, so the fixer gets one finding and not one per round.
-- **Do not raise:** `WIP:` in a subject; commit splits or clang-format reflow of untouched lines ([CEHR-CODING.md](CEHR-CODING.md#house-style), [CEHR-COMMITS.md](CEHR-COMMITS.md)); "build and run locally"; message length or the missing "what was missing / Now" shape ([CEHR-COMMITS.md](CEHR-COMMITS.md)); a test labelled a guard or control; a hunk the decided file lists as untestable.
-- **Trace, do not skim.** Walk each new path through the layers with concrete values: the interpreter, the AddIn, the kit, wsd, and back. For each new test, trace its setup through the code and confirm the setup is accepted and the assertion can fail. Check each sentence of the commit message against the diff.
-- Verify a claim at `file:line` before reporting it; do not write "verified" or "would fail without the fix" without having traced it. For a claim about Calc behavior, probe stock system Calc headless with an isolated `/tmp` user profile (never build the repo or `pkill soffice`).
-- Round 1 reviews the whole diff against the matrix; later rounds review only the delta since the last reviewed commit plus closure of prior findings (no re-reading the squash for new nits). The final round is one full trace of the whole change.
-- List every finding with an explicit severity tag (`**BLOCKER**`, `**HIGH**`, `**MEDIUM**`, or `**NIT**`). Keep a complete, severity-tagged inventory of all nits and minor findings (no cap). Nits are listed separately from the DO / DO NOT / PARK triage; they do not block landing.
-- No "INFO, no action" entries, no finding you call unreachable yourself, and no hardening for a state that cannot occur.
-- A fix sketch names the smallest change and the existing helper, and does not break an invariant in [collabora-engine-house-rules.md](collabora-engine-house-rules.md#2-invariants) (no new idle flush, setting, or protocol). Before proposing one, check the precedent next to the code (what the sibling slot, the sibling renderer, the sibling insert path already does) and check the sketch's own premise at `file:line`. A test proposal is test code using existing helpers and names the binary. "Add a test for X" without code is a nit.
-- A bug that predates the patch, including behavior of a parent change in the stack, is labelled `pre-existing` and proposed as a separate change. It is not a finding against the patch.
-- In round 1, read new tests against [CEHR-TESTING.md](CEHR-TESTING.md#a-test-a-reviewer-can-follow) and new names against [CEHR-CODING.md](CEHR-CODING.md#house-style). For a Collabora reviewer these are not optional nits.
-- Do not build in a checkout other reviewers are reading. Hand the test code to the fixer, who runs it first ([CEHR-CODING.md](CEHR-CODING.md#fix-rounds)).
-- Output in this order: findings with severity and `file:line` (including every nit); root causes marked `change` or `accept`; DO, DO NOT, PARK lists; then a separate complete nit inventory. End with `Blocking findings: N`.
+- Check the coder's `STATUS.md` against the planner's compiled `file:line` rows: every `handled` row needs code and a test.
+- Read [collabora-engine-house-rules.md](collabora-engine-house-rules.md), this card, `collabora-decided/<change>.md` (stop if missing), the matrix, and `RECONSIDER-collabora.md` (if attached/present) before the diff. Never reopen `accept`, `out of scope`, decided, or parked items without new evidence (`file:line`, trace, failing test); "not re-litigating, but" is reopening.
+- **After rework, scrutinize the interdiff:** read `git diff <old> <new>` first as fresh code.
+- **Hunt the class.** When finding one instance (missing switch case, unchecked chunk type), grep for siblings and report the whole class with its site list.
+- **Do not raise:** `WIP:` in subject; commit splits or clang-format reflow of untouched lines ([CEHR-CODING.md](CEHR-CODING.md#house-style), [CEHR-COMMITS.md](CEHR-COMMITS.md)); "build and run locally"; message length or missing "what was missing / Now" shape ([CEHR-COMMITS.md](CEHR-COMMITS.md)); guard/control labels on tests; hunks listed untestable in the decided file.
+- **Trace, don't skim.** Walk new paths across interpreter, AddIn, kit, wsd, and back with concrete values. Verify each new test's setup is accepted and its assertion can fail. Check every commit-message sentence against the diff.
+- Verify claims at `file:line` before reporting; never claim "verified" or "would fail without the fix" untraced. Probe Calc behavior via headless stock system Calc with isolated `/tmp` profile (never build the repo or `pkill soffice`).
+- Round 1 reviews the full diff against the matrix; later rounds review only the delta since last reviewed SHA plus prior-finding closure (no new nits on untouched squash code). Final round runs one full trace.
+- Tag every finding (`**BLOCKER**`, `**HIGH**`, `**MEDIUM**`, or `**NIT**`). Keep a complete, uncapped nit inventory separate from DO / DO NOT / PARK triage; nits never block.
+- Omit "INFO, no action", self-declared unreachable findings, and hardening for impossible states.
+- Fix sketches name the smallest change and existing helper without breaking [invariants](collabora-engine-house-rules.md#2-invariants) (no new idle flush, setting, or protocol). Check neighboring precedent and the sketch's premise at `file:line`. Test proposals include code using existing helpers and name the binary ("add a test for X" without code is a nit).
+- Label pre-existing bugs (including parent-change behavior) `pre-existing` as separate changes, not findings against this patch.
+- In round 1, check new tests against [CEHR-TESTING.md](CEHR-TESTING.md#a-test-a-reviewer-can-follow) and new names against [CEHR-CODING.md](CEHR-CODING.md#house-style) (Collabora reviewers treat these as real findings).
+- Never build in a checkout other reviewers read; hand test code to the fixer to run first ([CEHR-CODING.md](CEHR-CODING.md#fix-rounds)).
+- Output order: severity-tagged findings with `file:line` (including nits); root causes marked `change` or `accept`; DO, DO NOT, PARK lists; separate complete nit inventory; end with `Blocking findings: N`.

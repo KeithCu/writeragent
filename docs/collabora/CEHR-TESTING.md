@@ -16,60 +16,60 @@
 | `unithttplib` | `http::Request`, `Session`, multipart body, dump and log redaction | `test/HttpRequestTests.cpp` |
 | `scripts/run-wsdunit unit-python-compute` | kit to wsd to HTTP wire, caps, FIFO, disabled, close mid-flight, every async-start exit. Asserts cell text only; it cannot see shapes | `test/UnitPythonCompute.cpp` |
 
-`saveAndReload` already exists in `sc/qa/unit` (`anchor.cxx`, `cond_format.cxx`, `scshapetest.cxx`, `subsequent_export_test*.cxx`). A view-level test already exists in tiledrendering. Do not say a persistence or view test needs new infrastructure.
+`saveAndReload` exists in `sc/qa/unit` (`anchor.cxx`, `cond_format.cxx`, `scshapetest.cxx`, `subsequent_export_test*.cxx`), and view-level tests exist in tiledrendering—neither needs new infrastructure.
 
-The Collabora repo is never built or run locally; Jenkins builds and runs these targets on each uploaded patch set.
+Never build or run the Collabora repo locally; Jenkins runs these targets per patch set.
 
 ## Jenkins is the build
 
-**No local builds.** Code is compiled and tests run only by Jenkins on an uploaded patch set. Reviews may read code before Jenkins has finished, but a test does not count as passing until Jenkins has run it. Because nothing compiles before upload, read new code as a compiler would: includes, declarations, types, `->` versus `.`, and whether each new test's setup is accepted by the code it calls. A missing include, a `->` typo, or a test whose setup the code refuses is otherwise caught only by Jenkins.
+**No local builds.** Jenkins builds and runs tests on uploaded patch sets; tests count as passing only after Jenkins runs them. Read new code like a compiler (includes, declarations, types, `->` vs. `.`, whether test setup is accepted by called code).
 
-- A status file that says a check was "reasoned" or done "by inspection" is not `DONE`; it says `UNBUILT` until Jenkins has run it.
-- After a restack, check the restacked change against the new base's declarations by reading them; a patch that applies cleanly can still fail to compile against the new base.
-- When you change behavior, grep the existing tests for the old behavior before you finish; an unchanged test that asserts the opposite is a build break waiting for Jenkins.
-- A new test target (`CppunitTest_*.mk` plus its `Module_*.mk` line) gets a row in the table above in the same change, and the first Jenkins run is checked to see that the target executed. A gated target that never runs looks the same as one that passes.
-- **The clang plugins are errors on `gerrit_linux_clang_dbgutil_main`, and the local gcc build has none.** `scripts/check_collabora_diff.py` checks `cppunitassertequals` and `unnecessarygetstr` automatically; check the rest manually before upload:
-  - `cppunitassertequals`: use `CPPUNIT_ASSERT_EQUAL(expected, actual)` for `==` and separate asserts for `&&`.
-  - `unnecessarygetstr`: pass `std::string(aOString)` instead of `.getStr()` into string constructors or map lookups.
-  - Unused variables, parameters and static functions, including a test helper that only a later commit in the stack uses.
-  - `override` on every overriding method, no redundant `virtual`, no C-style casts.
-  - For anything else new, read the matching file under `engine/compilerplugins/clang/test/`; each plugin's test lists the exact patterns it rejects.
-- A test's precondition is checked against the constructor it uses. `Graphic(GDIMetaFile())` has a preferred size of 1 by 1, not empty.
-- **Forbidden locally:** building or running tests inside the Collabora `engine`/`online` checkout, switching branches on the laptop checkout, or running `pkill soffice`.
-- **Allowed local probes (outside the repo, e.g. `/tmp`):** scratch C/C++ probes against system libraries (`libpng`, `libjpeg`, `libwebp`, `zlib`) with the same callbacks and limits the tree configures; running emitted JSON through the local `writeragent` Python venv (`calc_range.materialize_inputs`); and headless probes against stock system LibreOffice/Calc (`soffice --headless -env:UserInstallation=file:///tmp/...` with an isolated profile so a running desktop LibreOffice session is never touched). Say what was run.
+- Mark checks done "by inspection" or "reasoned" as `UNBUILT`, never `DONE`, until Jenkins runs them.
+- After restacking, check declarations against the new base—clean applies can still fail to compile.
+- On behavior changes, grep existing tests for the old behavior to prevent stale assertion breaks.
+- Add new test targets (`CppunitTest_*.mk` + `Module_*.mk`) to the table above in the same change, and verify the first Jenkins run actually executes them (gated skipped targets look green).
+- **Clang plugins are errors on `gerrit_linux_clang_dbgutil_main` (absent on local gcc).** `scripts/check_collabora_diff.py` checks `cppunitassertequals` and `unnecessarygetstr`; check the rest manually:
+  - `cppunitassertequals`: `CPPUNIT_ASSERT_EQUAL(expected, actual)` for `==`, separate asserts for `&&`.
+  - `unnecessarygetstr`: `std::string(aOString)`, not `.getStr()`, in string constructors/map lookups.
+  - Unused variables, parameters, and static functions (including helpers only a later commit uses).
+  - `override` on overrides; no redundant `virtual` or C-style casts.
+  - For other new constructs, inspect matching tests in `engine/compilerplugins/clang/test/`.
+- Check test preconditions against constructors: `Graphic(GDIMetaFile())` has preferred size 1×1, not empty.
+- **Forbidden locally:** building/running tests in Collabora `engine`/`online`, switching branches on the laptop checkout, `pkill soffice`.
+- **Allowed local probes (outside repo, e.g. `/tmp`):** C/C++ probes against system libraries (`libpng`, `libjpeg`, `libwebp`, `zlib`) using tree callbacks/limits; running emitted JSON through local `writeragent` venv (`calc_range.materialize_inputs`); headless probes on stock system LibreOffice/Calc (`soffice --headless -env:UserInstallation=file:///tmp/...`). Report what ran.
 
 ## A test counts only if it can fail
 
-A test counts only if it fails when the fix is reverted. Since tests do not run locally, the status names the branch the test reaches and why reverting the fix changes the result; Jenkins then runs it.
+A test counts only if reverting the fix breaks it. State in `STATUS.md` which branch it reaches and why reverting fails it; Jenkins executes it.
 
-- **Use an input that tells the two outcomes apart.** Non-ASCII and escaped text for an encoding claim, not `result=1`. An error other than `#DIV/0!` for "the error is kept", since division produces `#DIV/0!` by itself. A function whose result differs between the two paths, not `N`/`TYPE` where `IsErrFunc` makes both agree.
-- **Exact counts.** `==`, never `>= 1` (`check_collabora_diff.py` flags `>= 1`). A loose count hides a double recalc.
-- **Reach the path you name.** A matrix-argument test uses `InsertMatrixFormula`; `SetString` does not give array context and never reaches `svMatrix`. A threading test contains a `=PY()` call, and it reads every cell of the formula group: one that reads a single cell cannot show that threading ran, since only that cell is interpreted when threading is skipped.
-- **No wall-clock windows** as proof that something did not happen, and no assert on state that is in memory by construction (a flag checked after `saveAndReload` that was never written to the file).
-- **One negative control per gate**: a non-PY add-in through the same path, a non-plot shape, a document without the property.
-- **A new bound is tested at 0, 1, and limit + 1.**
-- **A fix to a predicate or heuristic gets one test row per input shape** (each byte alignment, each RPN sibling shape, each operator).
-- **When two checks refuse the same input, the test needs an input only one of them refuses.** A pre-decode check followed by a post-decode check, an add-in check followed by a vcl refusal, `FillInfo` skipping a hidden column before the new guard sees it: otherwise the test passes with the new code deleted. Either build the input that gets past the other check (pad a GIF past the reader's own size guard, give a PNG a malformed `acTL` that libpng recovers from), or delete the redundant check.
-- **The assertion separates the outcome from its neighbours.** If two different behaviours give the same asserted value, the test proves neither. A refusal helper that checks only `#VALUE!` also passes when the code falls back to "result missing"; assert that the error text is not that one. An order test (check pending, then decode) needs an input whose result differs by order: an undecodable image gives a transient error one way and `#VALUE!` the other, while a good image gives the same result either way. An assertion on data collected in one process (wsd's transient set) cannot show what another process (the add-in) decided.
-- **Each row of a table-driven test carries its name** in the assertion message (`"17 tEXt"`, `"2 PLTE"`), not the first 200 characters of a reply that several rows share.
-- **Each row of an allowlist has an accept test** with a real input that uses it (a palette PNG for PLTE), as well as the refusals at limit + 1. Without it, deleting the row breaks real files and no test.
-- **A "not saved" or "written as" test asserts on what was written**, the XML or the record bytes. A save-and-reload test proves nothing when the importer recalculates every formula, as the XLS importer does.
-- **Read state the way the user's path reads it.** `SfxBindings::QueryState` bypasses the dispatch controller, so it cannot see latched visibility. A context-menu command is tested through the menu JSON. A helper that writes to the object it inspects (`ScDrawLayer::GetObjDataTab` stores the tab it is given) cannot test that field.
-- **An ordering or latching bug needs the order that latches.** Go to the state that sticks first (a cell without the image, then idle, then the cell with it), not the order the feature is normally shown in.
-- **A test that passes on the parent is labelled in the status, not in the code.** If a test is kept as a guard or a negative control, the pre-review `STATUS.md` labels it "guard" ([CEHR-CODING.md](CEHR-CODING.md#authors-pre-review-pass)). Its source comment says only what the test checks, in the style of [CEHR-CODING.md](CEHR-CODING.md#comment-style). A note such as "passes without this change; guards X" describes the patch against its parent, not the code, and does not belong in a comment that lands upstream. A guard that is left out of `STATUS.md` is reported again. A test that asserts a state another paint step overwrites is such a control; label it as a control in `STATUS.md` and list the untested guard in the decided file.
-- **An exact count on process-wide state needs its own scope.** `UnitPythonComputeImages` asserts `TransientErrors.size() == 1` on a static set that other scenarios in the same binary write. Clear the state at the start of the scenario, or assert on the entry by key.
-- **Test inputs come from the real producers, not only from the author.** Each producer named in the plan has one test whose input is that producer's actual output.
-- **A hunk with no deterministic test is listed once**, in the decided file, with the reason (which thread drops the last reference can only be seen with TSan; a dialog-only path whose tested twin makes the same move; a branch that needs an unexported class to reach). Then no reviewer reports it again.
+- **Distinguish outcomes via input.** Non-ASCII/escaped text for encoding (not `result=1`); an error other than `#DIV/0!` for "error preserved" (division produces `#DIV/0!` anyway); a function whose result differs between paths (not `N`/`TYPE` where `IsErrFunc` agrees).
+- **Exact counts:** `==`, never `>= 1` (`check_collabora_diff.py` flags `>= 1`; loose counts hide double recalcs).
+- **Reach the named path.** Matrix-arg tests use `InsertMatrixFormula` (`SetString` skips array context and `svMatrix`). Threading tests include `=PY()` and read every cell of the formula group (reading one skips threading checks).
+- **No wall-clock windows** proving absence, and no asserts on in-memory-only flags after `saveAndReload`.
+- **One negative control per gate:** non-PY add-in through same path, non-plot shape, doc without property.
+- **Bounds:** test at 0, 1, and limit + 1.
+- **Predicates/heuristics:** one test row per input shape (byte alignment, RPN sibling, operator).
+- **Bypass duplicate checks.** When two checks refuse the same input (pre-/post-decode, add-in/vcl, `FillInfo` skipping hidden columns before a new guard), craft an input only the target check refuses (pad GIF past reader guard; malformed `acTL` libpng recovers from) or delete the redundant check.
+- **Separate outcome from neighbours.** Asserting only `#VALUE!` matches fallback "result missing"—assert it isn't that error text. Order tests (pending vs. decode) need an input whose outcome differs by order (undecodable image: transient vs. `#VALUE!`). In-process data (wsd's transient set) cannot prove another process's decision (the add-in's).
+- **Name table rows** in assertion messages (`"17 tEXt"`, `"2 PLTE"`), not a shared 200-char reply prefix.
+- **Accept-test every allowlist row** with real input (palette PNG for PLTE) alongside limit + 1 refusals.
+- **Verify "not saved"/"written as" on output bytes/XML**, not reload (XLS importer recalculates all formulas).
+- **Read state via the user's path.** `SfxBindings::QueryState` bypasses the dispatch controller (misses latched visibility)—test context menus via menu JSON. Mutating helpers (`ScDrawLayer::GetObjDataTab` writes the tab passed) cannot test that field.
+- **Trigger latching order:** visit the sticky state first (cell without image, idle, then cell with image).
+- **Label guards in `STATUS.md`, not source comments.** Mark guards/negative controls in `STATUS.md` ([CEHR-CODING.md](CEHR-CODING.md#authors-pre-review-pass)); source comments describe only what the test checks per [CEHR-CODING.md](CEHR-CODING.md#comment-style), never `"passes without this change; guards X"`. List guards/untested overwrites in `STATUS.md` and the decided file.
+- **Scope counts on process-wide state.** `UnitPythonComputeImages` asserts `TransientErrors.size() == 1` on a shared static set—clear at scenario start or assert by key.
+- **Include real producer outputs** for every producer named in the plan.
+- **List untestable hunks once** in the decided file with reason (TSan-only ref drop, dialog twin, unexported class).
 
 ## A test a reviewer can follow
 
-- Each unguarded change to shared behavior gets one test that does not use `=PY()`, in a binary that is not feature-gated (`sc_ucalc_spilled_range` style).
-- Where a test goes depends on what it tests, not on how many lines it has. A general test of shared behavior goes in the matching general upstream file, even when it is large (for example, spill-engine tests belong in `ucalc_spilled_range.cxx`). A feature-specific test (one that uses `=PY()`, an image result, or any other feature of ours) never goes in a shared upstream file; it goes in a file the feature owns, with its own makefile if needed (`ucalc_pythoncompute.cxx`, `ucalc_imageresult.cxx`, `PythonComputeTest.cxx`, `ImageCellTest.cxx`). A few general tests (tens to a few hundred lines) added to a shared file such as `ucalc.cxx` or `tiledrendering.cxx` are fine.
-- A patch's own test file reads top to bottom, with happy cases first and then a clearly labeled long tail of unhappy cases grouped by theme under short section comments. Section comments are one plain line with no banners (`check_collabora_diff.py`): `// <Theme>` for a happy group (only when there is more than one) and `// Error cases: <theme>` for an unhappy group (e.g. `// Error cases: oversized images`). Do not rename tests just to align prefixes.
-- **Test comments:** put one or two plain `//` lines above `CPPUNIT_TEST_FIXTURE` (not `/** ... */`) stating the observable contract in present tense. Use `"should"` for per-step outcomes, never `"would"`. Describe what the user, view, or document sees—never internal C++ symbols or source filenames. No `Given:`/`When:`/`Then:` openers, no pre-merge notes such as `"passes without this change"` ([A test counts only if it can fail](#a-test-counts-only-if-it-can-fail)), and no generic `// Check that ...` comments (all checked by `check_collabora_diff.py`).
-- Give anonymous-namespace test helpers a one-line `//` (or single-line `/** ... */`) description of the conversion or query. Above local lambdas inside a test, put a plain `//` imperative one-liner.
-- Signpost multi-step tests with action-and-outcome comments (`// Insert a row above G5 to move the group down.`), including non-obvious expected values (why a count is still 1). Annotate wire shapes, magic numbers, and first-call side effects inline: compact `//` JSON snippets with `<id>`/`<UUID>` placeholders below the call, tile sizes (`// Covers A1:C15.`), cell coordinates (`// E1:E2`, `// J10`), and non-obvious boolean args (`/*bRecord*/ true, /*bApi*/ true`).
-- Explain a shared setup or invariant once on the first test, section, or helper that needs it.
+- Add one non-`PY()` test per unguarded shared-behavior change in an ungated binary (`sc_ucalc_spilled_range` style).
+- **Placement follows subject, not size.** Shared-behavior tests go in the matching general upstream file even when large (e.g. `ucalc_spilled_range.cxx`); feature-specific tests (`=PY()`, image results, etc.) go in feature-owned files with their own makefile if needed (`ucalc_pythoncompute.cxx`, `ucalc_imageresult.cxx`, `PythonComputeTest.cxx`, `ImageCellTest.cxx`). Small general additions (tens to hundreds of lines) in `ucalc.cxx`/`tiledrendering.cxx` are fine.
+- Order feature test files top to bottom: happy cases first, then unhappy cases grouped by theme under one-line banner-free section comments (`check_collabora_diff.py`): `// <Theme>` (only with multiple happy groups) and `// Error cases: <theme>` (e.g. `// Error cases: oversized images`). Don't rename tests just to align prefixes.
+- **Test comments:** 1–2 plain `//` lines above `CPPUNIT_TEST_FIXTURE` (not `/** ... */`) stating the observable contract in present tense. Use `"should"` for step outcomes, never `"would"`. Describe user/view/document outcomes—no internal C++ symbols or filenames. No `Given:`/`When:`/`Then:`, no pre-merge notes (`"passes without this change"`), no generic `// Check that ...` (`check_collabora_diff.py`).
+- Give anonymous-namespace helpers one-line `//` (or single-line `/** ... */`) descriptions of conversion/query; put plain `//` imperative one-liners above local lambdas.
+- Signpost multi-step tests with action-and-outcome comments (`// Insert a row above G5 to move the group down.`) and non-obvious expected values (why count stays 1). Annotate wire shapes, magic numbers, and first-call side effects inline: compact `//` JSON with `<id>`/`<UUID>` placeholders below the call, tile sizes (`// Covers A1:C15.`), coordinates (`// E1:E2`, `// J10`), and boolean args (`/*bRecord*/ true, /*bApi*/ true`).
+- Explain shared setup or invariants once on the first test, section, or helper needing them.
 
 ```cpp
 // A change to the inventory of a sheet is pushed to every view as a delta. A
@@ -88,10 +88,10 @@ CPPUNIT_TEST_FIXTURE(ScTiledRenderingTest, testSheetInventoryDeltaCallback)
     // {"partId": "<id>", "tables": {"Table1": {"range": [0, 0, 2, 3], "editable": true}}}
 }
 ```
-- One idea per test. Split a test that walks many cases, and drop cases that go through code the patch does not touch.
-- `ScAddress` variables carry their A1 name (`aA1`, `aB1`, `aOtherA1`), because the formulas in the test use A1 references.
-- No JSON in string literals (`scripts/check_collabora_diff.py` flags them): helpers take typed values and build the reply with `tools::JsonWriter` (`completeOk(2)`, `completeOk("#BUSY!")`).
-- Assert only what the patch decides. When a reviewer leaves a behavior open (does `ISERROR` treat Busy as an error?), no assertion and no commit-message sentence settles it.
-- Do not pin a by-product of the implementation. A test that asserts an accidental outcome (a value 63 arrays deep comes out as `[1]`) makes that outcome a promise; drop it, and if the behavior should change, say so in a follow-up instead (Kohei, 24834).
-- Before adding a test, check whether an existing test already covers the code, or can be minimally extended to cover it. A second test of the same code adds review time and nothing else (Kohei, 24834).
-- Do not assert on error message text; messages are reworded for good reasons. Assert the error code, or that the message is not empty, and when tests must tell error conditions apart, give the result an enum of conditions (`ResultKind`) and assert on that. A message passed through unchanged from the reply may be asserted (Kohei, 24834).
+- One idea per test; split multi-case tests and drop cases touching unpatched code.
+- Name `ScAddress` vars for their A1 coordinates (`aA1`, `aB1`, `aOtherA1`).
+- No JSON string literals (`scripts/check_collabora_diff.py` flags them): helpers take typed values and build replies via `tools::JsonWriter` (`completeOk(2)`, `completeOk("#BUSY!")`).
+- Assert only what the patch decides—leave reviewer-open questions unasserted in tests and commit messages.
+- Don't pin implementation by-products (e.g. 63-deep array yielding `[1]`); drop them or note desired changes as follow-ups (Kohei, 24834).
+- Reuse or minimally extend existing tests covering the same code (Kohei, 24834).
+- Assert error codes or non-emptiness, never error wording; use an enum (`ResultKind`) when distinguishing error conditions. Pass-through reply messages may be asserted (Kohei, 24834).
