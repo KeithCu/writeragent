@@ -247,7 +247,7 @@ shapes are never matched by position. The text above is the historical record of
 
 ### B. Prompt + tool-description steer (no default behavior change)
 
-**Status:** Landed. WORKFLOW `IMPRESS TEXT FILLS` + tighter placeholder/`slide_add` descriptions. Page reminder is **0-based** (aligned with D / #781), not the 1-based `image_get` wording below.
+**Status:** Landed. WORKFLOW `IMPRESS TEXT FILLS` + tighter placeholder/`slide_add` descriptions. Page reminder is **0-based** (aligned with D / #781), not the 1-based `image_get` wording below. In WA-PROMPT-WRITER-IMPRESS-TRIMS, the `IMPRESS TEXT FILLS` block was removed and replaced with a one-line Impress-only `TOOLS` entry (`IMPRESS_PLACEHOLDER_TOOL_LINE`) because the placeholder tool descriptions and the role-miss hint now carry the detailed rules.
 
 **Problem**
 

@@ -102,6 +102,7 @@ __all__ = [
     "isblank",
     "iserr",
     "iserror",
+    "iserror_raised",
     "iseven",
     "islogical",
     "isna",
@@ -470,6 +471,23 @@ def iserr(val: Any) -> bool:
 def iserror(val: Any) -> bool:
     # Real Calc error tokens and any NaN. '#hashtag' is text.
     return is_calc_error(cell_value(val))
+
+
+def iserror_raised(f: Callable[[], Any], kind: str) -> Any:
+    """``f()``, an ISERROR, ISERR or ISNA call, or that test's answer when computing its argument raises.
+
+    A raised CalcErrorValue keeps its token, so a computed #N/A gives ISNA TRUE and ISERR FALSE.
+    Any other exception (1/0, text in arithmetic) is an error other than #N/A.
+    """
+    try:
+        return f()
+    except InterpreterError:
+        raise
+    except CalcErrorValue as exc:
+        na = isna(exc.token)
+    except Exception:
+        na = False
+    return {"isna": na, "iserr": not na}.get(kind, True)
 
 
 def _parity(val: Any) -> int | None:
