@@ -49,6 +49,7 @@ from .calc_functions_util import (
     is_number,
     is_range_blank,
     logical_bits,
+    map_number_args,
     map_scalar_args,
     multi_criteria_mask,
     npf_annuity,
@@ -1459,16 +1460,16 @@ def roundsig(value: Any, digits: Any) -> float:
     return finite_or_nan(res)
 
 
-def round_(number: Any, digits: Any = 0) -> float | np.ndarray:
+def round_(number: Any, digits: Any = 0) -> float | str | np.ndarray:
     """ROUND half away from zero, on the 15-digit value Calc shows (ScRound, rtl::math::round)."""
-    return map_scalar_args(lambda x, d: calc_round(x, d, ROUND_HALF_UP), number, digits)
+    return map_number_args(lambda x, d: calc_round(x, d, ROUND_HALF_UP), number, digits)
 
 
-def roundup(number: Any, digits: Any = 0) -> float | np.ndarray:
+def roundup(number: Any, digits: Any = 0) -> float | str | np.ndarray:
     """ROUNDUP away from zero, on the 15-digit value Calc shows."""
-    return map_scalar_args(lambda x, d: calc_round(x, d, ROUND_UP), number, digits)
+    return map_number_args(lambda x, d: calc_round(x, d, ROUND_UP), number, digits)
 
 
-def rounddown(number: Any, digits: Any = 0) -> float | np.ndarray:
+def rounddown(number: Any, digits: Any = 0) -> float | str | np.ndarray:
     """ROUNDDOWN toward zero, on the 15-digit value Calc shows."""
-    return map_scalar_args(lambda x, d: calc_round(x, d, ROUND_DOWN), number, digits)
+    return map_number_args(lambda x, d: calc_round(x, d, ROUND_DOWN), number, digits)

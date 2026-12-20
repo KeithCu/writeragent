@@ -362,6 +362,24 @@ def map_scalar_args(fn: Callable[..., float], *args: Any) -> float | np.ndarray:
     return out
 
 
+
+def map_number_args(fn: Callable[..., float], *args: Any) -> float | str | np.ndarray:
+    """``map_scalar_args`` for number arguments, reading a one-cell reference as one value.
+
+    A blank one-cell reference arrives as 0, so a None there is empty text (``=""``), which a
+    number argument reads as #VALUE!. Inside a larger range a None is a blank and stays 0.
+    An error in an argument, or the first coded error in a range, is returned unchanged
+    (like ``propagate_errors``, which would unwrap the one-cell reference first).
+    """
+    one = [
+        (VALUE_NAN if a.values[0][0] is None else a.values[0][0]) if isinstance(a, CalcRange) and a.shape == (1, 1) else a
+        for a in args
+    ]
+    err = params_error(*one)
+    if err is not None:
+        return err
+    return map_scalar_args(fn, *one)
+
 def propagate_errors(fn: Callable[..., Any]) -> Callable[..., Any]:
     """Return the error of an argument instead of calling fn.
 

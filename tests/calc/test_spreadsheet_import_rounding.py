@@ -103,3 +103,21 @@ def test_rounding_emits_calc_helper(formula, helper):
     res = translate_formula(formula, "A1")
     assert res.ok
     assert helper in res.code
+
+
+def test_rounding_empty_text_cell_is_value_error():
+    # A blank one-cell reference arrives as 0; =\"\" arrives as None and is #VALUE! in Calc.
+    from plugin.scripting.calc_range import CalcRange
+
+    assert err(calc.round_(CalcRange([[None]]), 1)) == 519
+    assert err(calc.ceiling(CalcRange([[None]]), 1)) == 519
+    assert calc.round_(CalcRange([[0]]), 1) == 0.0
+
+
+def test_rounding_returns_the_error_inside_a_range():
+    from plugin.scripting.calc_range import CalcRange
+    from plugin.scripting.venv.calc_functions_util import NA_NAN
+
+    rng = CalcRange([[1.5], [NA_NAN]])
+    for fn in (calc.round_, calc.roundup, calc.rounddown, calc.ceiling, calc.floor):
+        assert err(fn(rng)) == nan_error_code(NA_NAN)

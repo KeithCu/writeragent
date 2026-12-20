@@ -20,7 +20,7 @@ import numpy as np
 from .calc_functions_t_z import vlookup
 from .calc_functions_util import (
     calc_ceil_floor,
-    map_scalar_args,
+    map_number_args,
     DIV0_NAN,
     ILLEGAL_ARGUMENT_NAN,
     MAX_GENERATED_CELLS,
@@ -1198,10 +1198,10 @@ def hstack(*arrays: Any) -> list[list[Any]] | float:
     return stack_grids(arrays, axis=1)
 
 
-def floor(number: Any, significance: Any = None, mode: Any = None) -> float | np.ndarray:
+def floor(number: Any, significance: Any = None, mode: Any = None) -> float | str | np.ndarray:
     """ODF FLOOR: the mirror of ceiling (ScFloor)."""
     if significance is None:
-        return map_scalar_args(lambda x: calc_ceil_floor(x, None, None, False), number)
+        return map_number_args(lambda x: calc_ceil_floor(x, None, None, False), number)
     if mode is None:
-        return map_scalar_args(lambda x, d: calc_ceil_floor(x, d, None, False), number, significance)
-    return map_scalar_args(lambda x, d, m: calc_ceil_floor(x, d, m, False), number, significance, mode)
+        return map_number_args(lambda x, d: calc_ceil_floor(x, d, None, False), number, significance)
+    return map_number_args(lambda x, d, m: calc_ceil_floor(x, d, m, False), number, significance, mode)
