@@ -2049,6 +2049,14 @@ def _remove_live_shapes(page: Any, shapes: list[tuple[Any, str]], *, doc: Any) -
     remove_shapes(page, [_live_shape(page, s_obj, name) for s_obj, name in shapes], doc=doc)
 
 
+assert UpsertShape.parameters is not None
+# Derive the item schema from UpsertShape so both tools share the same properties without drift.
+_UPSERT_MANY_ITEM_SCHEMA: dict[str, Any] = {
+    **UpsertShape.parameters,
+    "properties": {k: v for k, v in UpsertShape.parameters["properties"].items() if k != "page"},
+}
+
+
 class UpsertShapesMany(_AnyDocumentShapeTool):
     name: str | None = "shape_upsert_many"
     description: str = (
@@ -2061,7 +2069,7 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
         "properties": {
             "shapes": {
                 "type": "array",
-                "items": {"type": "object"},
+                "items": _UPSERT_MANY_ITEM_SCHEMA,
                 "description": "List of shape_upsert argument objects (without page).",
             },
             "page": DRAW_PAGE_PROPERTY,

@@ -2024,6 +2024,19 @@ def test_upsert_many_validate():
     assert ok
 
 
+def test_upsert_many_item_schema_matches_upsert_minus_page():
+    assert UpsertShape.parameters is not None
+    assert UpsertShapesMany.parameters is not None
+    items_schema = UpsertShapesMany.parameters["properties"]["shapes"]["items"]
+    expected_props = {k: v for k, v in UpsertShape.parameters["properties"].items() if k != "page"}
+    assert "page" in UpsertShape.parameters["properties"]
+    assert "page" not in items_schema["properties"]
+    assert items_schema["properties"] == expected_props
+    assert items_schema["type"] == "object"
+    assert items_schema["required"] == ["action"]
+    assert "additionalProperties" not in items_schema
+
+
 def test_apply_shape_properties_line_style_gradient_transparency_and_flip():
     from plugin.draw.shapes import _apply_shape_properties
 
