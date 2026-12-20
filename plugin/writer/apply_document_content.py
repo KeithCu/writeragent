@@ -786,8 +786,7 @@ class ApplyDocumentContent(ToolBase):
     name: str | None = "apply_content"
     description: str = (
         "Insert or replace content. "
-        "To replace the ENTIRE document use target='full_document' with content only — "
-        "do NOT pass the whole document as old_content. "
+        "To replace the ENTIRE document use target='full_document' with content only. "
         "Use target='beginning', 'end', or 'selection' to insert. "
         "Use target='search' with old_content or both start_anchor and end_anchor for find-and-replace of a specific substring or range. "
         "target='full_document' is refused when the document has a table of contents or other index. "
@@ -801,7 +800,7 @@ class ApplyDocumentContent(ToolBase):
             "target": enum_param(INSERT_TARGETS, "Where to apply the content."),
             "old_content": {"type": "string", "description": "Substring to find when target='search'; may span paragraphs (newlines). Not for whole-document replace — use target='full_document' instead."},
             "start_anchor": {"type": "string", "description": "Literal substring marking the start of a range to replace (target='search'); requires end_anchor. The replaced range includes both anchors and the text between them, so the middle is not copied into the call; it ends at the first end_anchor match in the same text that begins at or after start_anchor's start and ends at or after start_anchor's end (when both match the exact same span, it advances to the next occurrence after start_anchor's end; an end_anchor ending strictly inside start_anchor is refused with ANCHOR_OVERLAP). Multi-line plain text becomes new paragraphs; single-line plain text replaces the span inline and keeps the host paragraph and its style; a renamed heading's links follow it."},
-            "end_anchor": {"type": "string", "description": "Literal substring marking the end of a range to replace; requires start_anchor, matching the first occurrence in the same text that begins at or after start_anchor's start and ends at or after start_anchor's end (or the next occurrence after start_anchor's end when both match the exact same span), and the middle is not copied."},
+            "end_anchor": {"type": "string", "description": "Literal substring marking the end of a range to replace; requires start_anchor. Which end_anchor occurrence ends the range is described on start_anchor."},
             "all_matches": {"type": "boolean", "default": False, "description": "Replace all occurrences (true) or first only. Only for target='search' with position='replace' and old_content."},
             "occurrence": {"type": "integer", "minimum": 0, "description": "For target='search': 0-based index into replaceable Writer text matches (body/table/frame) or the start_anchor match (not dry_run shape/comment rows). Index rows (TOC) are not counted, though search lists them; dry_run shows the numbering. Omit for the existing first-match behavior."},
             "position": enum_param(

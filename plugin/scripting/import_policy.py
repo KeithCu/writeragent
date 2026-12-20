@@ -109,7 +109,7 @@ def format_venv_import_policy_for_prompt(*, compact: bool = False) -> str:
 
 
 _DRAW_PLOT_HINT = (
-    "PLOTS: plt.plot(...) or result=fig; then image_insert(image_path=<returned path>) on the slide/page."
+    "PLOTS: plt.plot(...) or result=fig; then insert the returned image_path with image_insert(path=...)."
 )
 
 _MATPLOTLIB_PLOT_HINTS: dict[str | None, str] = {
@@ -118,7 +118,7 @@ _MATPLOTLIB_PLOT_HINTS: dict[str | None, str] = {
         "Do not call image_insert. Use data_range for sheet data."
     ),
     "writer": (
-        "PLOTS: plt.plot(...) or result=fig; then image_insert(image_path=<returned path>). "
+        "PLOTS: plt.plot(...) or result=fig; then insert the returned image_path with image_insert(path=...). "
         "Use document tools for text/data."
     ),
     "draw": _DRAW_PLOT_HINT,

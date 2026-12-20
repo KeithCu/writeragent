@@ -788,7 +788,7 @@ class _CalcProxy:
         return _result(call_host_tool("insert_structure", structure_type=structure_type, start=start, count=count, sheet=sheet))
 
     def list_functions(self, *, filter: str | None = None) -> _Item:
-        """Lists available Calc spreadsheet functions. Use the 'filter' parameter to perform a case-insensitive search for a partial substring anywhere in function names or descriptions to avoid context window bloat.
+        """Lists available Calc spreadsheet functions. Use filter to search function names and descriptions; listing all of them bloats context.
 
         Args:
             filter (optional): Optional substring to filter functions by (case-insensitive search anywhere in the name or description).
@@ -875,7 +875,7 @@ class _CalcProxy:
         return _result(call_host_tool("sort_range", range=range_name, sort_column=sort_column, ascending=ascending, then_by=then_by, has_header=has_header))
 
     def write_range(self, range_name: list[str], *, values: str | list[list[str | float | bool | None] | str | float | bool | None] | None = None, array: bool | None = None, source: str | None = None) -> _Item:
-        """Writes formulas or values to a cell range(s) efficiently. Single string fills entire range; to write many cells at once, send a 2-D array (one inner array per row) that matches the range, or give only the top-left cell and the array sets the size. A JSON string of an array is still accepted. Use an empty string or empty array to clear contents. Prefer plain values/ISO dates for static cells; use an '=' formula only when the cell must stay live (e.g. TODAY(), computed duration). Dates and times: use ISO 8601 only — YYYY-MM-DD, HH:MM[:SS], or YYYY-MM-DDTHH:MM[:SS]. These become real Calc date/time values. Elapsed/stopwatch values: use PTnHnMnS (e.g. PT30H, PT1H30M); these become duration serials with elapsed formatting. Do not include a timezone offset or Z, and do not use locale forms like 08/05/2026; those are stored as text. Prefix with an apostrophe ('2026-08-08) to force text. Reductions that spill a small result: write =PY("result = …"; data range) into one empty cell outside the data range, even where its cells are blank (e.g. F1 for A1:D200, or a new sheet). That cell spills the 2D result (values are in the neighbors). A small peek of the origin or headers is enough — do not dump the input or full spill into chat. If the user wants the result in place or in a cell inside the data range, still put it beside the range or on a new sheet and say where. Tables (headers, mixed types): =PY("result = data.to_pandas().drop_duplicates()"; A1:D200). Use data.to_pandas() rather than pd.DataFrame(data) so row 0 becomes the column names. DO: to copy a block onto another sheet or place, pass source and dest range; do not pass values. Dest is the top-left (or a matching range whose start is used); the copied size is the source extent. Relative formula refs adjust for the dest offset; $ stay.
+        """Writes formulas or values to a cell range(s) efficiently. Prefer plain values/ISO dates for static cells; use an '=' formula only when the cell must stay live (e.g. TODAY(), computed duration). Dates and times: use ISO 8601 only — YYYY-MM-DD, HH:MM[:SS], or YYYY-MM-DDTHH:MM[:SS]. These become real Calc date/time values. Elapsed/stopwatch values: use PTnHnMnS (e.g. PT30H, PT1H30M); these become duration serials with elapsed formatting. Do not include a timezone offset or Z, and do not use locale forms like 08/05/2026; those are stored as text. Prefix with an apostrophe ('2026-08-08) to force text. Reductions that spill a small result: write =PY("result = …"; data range) into one empty cell outside the data range, even where its cells are blank (e.g. F1 for A1:D200, or a new sheet). That cell spills the 2D result (values are in the neighbors). A small peek of the origin or headers is enough — do not dump the input or full spill into chat. If the user wants the result in place or in a cell inside the data range, still put it beside the range or on a new sheet and say where. Tables (headers, mixed types): =PY("result = data.to_pandas().drop_duplicates()"; A1:D200). Use data.to_pandas() rather than pd.DataFrame(data) so row 0 becomes the column names. To copy a block onto another sheet or place, pass source. Relative formula refs adjust for the dest offset; $ stay.
 
         Args:
             range_name (required): Target range(s). One entry per area: A1, A1:D10 or a named range. A sheet prefix (Sheet2.A1, 'Data Sheet'.B2) targets that sheet without switching the active sheet. With source, this is the paste top-left (source extent is copied).
@@ -1334,7 +1334,7 @@ class _FormProxy:
         """Create several live form widgets in one call (Writer/Calc/Draw/Impress). Use this for interactive ControlShapes, not to fill empty paper-form text boxes.
 
         Args:
-            fields (required):
+            fields (required): Controls to create; each item takes the same keys as form_create_control (see its parameters).
         """
         return _result(call_host_tool("form_create", fields=fields))
 
@@ -1537,9 +1537,9 @@ class _ImageProxy:
         """Return an image so you can SEE it (vision-capable models). One of: image=<the graphic's name from shape_get_tree on Draw/Impress, or get_content / get_sheet_summary / image_list on Writer/Calc> for an embedded picture; selection=true for the image currently selected; or page=<n> to render that whole PAGE as an image (Writer/Draw/Impress layout). On Draw/Impress, shape_get_tree is the shape tree — use page= here when you need to see the rendered page. Returns the picture itself, not a description. b64 is stripped from normal reads, so use this when you actually need to look. Pass at most one of image, selection, or page.
 
         Args:
-            image (optional): Name of the embedded graphic to fetch (from shape_get_tree on Draw/Impress, or document reads / image_list). Pass at most one of image, selection, or page.
-            selection (optional): If true, fetch the currently selected image instead of naming one. Pass at most one of image, selection, or page.
-            page (optional): 0-based page/slide index (the user's page 2 is page=1). Renders that whole page layout as an image (Writer/Draw/Impress only). Pass at most one of image, selection, or page.
+            image (optional): Name of the embedded graphic to fetch (from shape_get_tree on Draw/Impress, or document reads / image_list).
+            selection (optional): If true, fetch the currently selected image instead of naming one.
+            page (optional): 0-based page/slide index (the user's page 2 is page=1). Renders that whole page layout as an image (Writer/Draw/Impress only).
             sheet_index (optional): Optional 0-based sheet index on Calc when fetching by image name (disambiguates duplicate names).
         """
         return _result(call_host_tool("image_get", image=image, selection=selection, page=page, sheet_index=sheet_index))
@@ -2375,7 +2375,7 @@ class _ShapeProxy:
     """Proxy for shape tools."""
 
     def align(self, indices: list[int | str], alignment: str, *, page: int | None = None) -> _Item:
-        """Align multiple shapes on a page to a shared edge or center axis. Needs at least two indices or Names. All-digit strings are page indices, not Names (only shape_delete accepts name= for digit-only Names).
+        """Align multiple shapes on a page to a shared edge or center axis. Needs at least two indices or Names. Digit-only strings are page indices, not Names (shape_delete alone accepts name= for them).
 
         Args:
             indices (required): Shape indices or Names to align.
@@ -2385,7 +2385,7 @@ class _ShapeProxy:
         return _result(call_host_tool("shape_align", page=page, indices=indices, alignment=alignment))
 
     def connect(self, start: int | str, end: int | str, *, page: int | None = None, line_color: str | int | None = None, line_width: int | None = None, line_start: str | None = None, line_end: str | None = None) -> _Item:
-        """Connect two shapes on the same page with a connector. All-digit strings are page indices, not Names (only shape_delete accepts name= for digit-only Names).
+        """Connect two shapes on the same page with a connector. Digit-only strings are page indices, not Names (shape_delete alone accepts name= for them).
 
         Args:
             start (required): Index or Name of the starting shape.
@@ -2439,7 +2439,7 @@ class _ShapeProxy:
         return _result(call_host_tool("shape_delete_many", indices=indices, match=match, page=page))
 
     def distribute(self, indices: list[int | str], axis: str, *, page: int | None = None) -> _Item:
-        """Evenly distribute three or more shapes between the first and last along an axis. All-digit strings are page indices, not Names (only shape_delete accepts name= for digit-only Names).
+        """Evenly distribute three or more shapes between the first and last along an axis. Digit-only strings are page indices, not Names (shape_delete alone accepts name= for them).
 
         Args:
             indices (required): Shape indices or Names to distribute.
@@ -2477,7 +2477,7 @@ class _ShapeProxy:
         return _result(call_host_tool("shape_get_tree", page=page))
 
     def group(self, *, indices: list[int | str] | None = None, match: str | None = None, name: str | None = None, page: int | None = None) -> _Item:
-        """Group related shapes into one composite object so the user can select and move them together. Group shapes that form one object (a flag, logo, diagram, icon), and leave unrelated shapes separate. Pass every related shape index. The result is one group shape you can move with shape_upsert (action edit). All-digit strings are page indices, not Names (only shape_delete accepts name= for digit-only Names).
+        """Group related shapes into one composite object so the user can select and move them together. Group shapes that form one object (a flag, logo, diagram, icon), and leave unrelated shapes separate. Pass every related shape index. The result is one group shape you can move with shape_upsert (action edit). Digit-only strings are page indices, not Names (shape_delete alone accepts name= for them).
 
         Args:
             indices (optional): List of shape indices or Names to group.
@@ -2910,7 +2910,7 @@ class _StyleProxy:
             style (required): Name of the new style.
             family (optional): Style family. One of: ParagraphStyles, CharacterStyles.
             parent_style (optional): Name of the style to inherit from (programmatic name, e.g. 'Standard', 'Text body').
-            property_updates (optional): Initial properties to set on the style.
+            property_updates (optional): Initial properties to set on the style (same keys and value forms as style_update's property_updates; see style_update's description).
             conditional_rules (optional): Optional conditional rules (ParagraphStyles only; rewriting such a paragraph with apply_content sets the condition's result style directly).
         """
         return _result(call_host_tool("style_create", style=style, family=family, parent_style=parent_style, property_updates=property_updates, conditional_rules=conditional_rules))
@@ -2960,7 +2960,7 @@ class _StyleProxy:
         return _result(call_host_tool("style_list", family=family))
 
     def update(self, style: str, *, family: str = 'ParagraphStyles', parent_style: str | None = None, property_updates: dict[str, Any] | None = None) -> _Item:
-        """Update the properties of an existing style. Provide 'family' (ParagraphStyles or CharacterStyles), 'style', and 'property_updates': a dictionary of UNO property names to values (e.g. {'CharColor': '#FF0000', 'CharWeight': 150, 'ParaAdjust': 'center'}). ParaAdjust is left/center/right/justify, not 0/1/2/3. Colors can be provided as hex strings or integers. Struct properties take an object of fields: ParaLineSpacing {'Mode': 'prop'|'minimum'|'leading'|'fix', 'Height': N} (Height is a percent for prop -- 150 is 1.5 lines -- and 1/100 mm for the others); the border properties (Left/Right/Top/BottomBorder, and the Char* ones) take a BorderLine2 object; ParaTabStops takes a list of TabStop objects. You can also update the 'parent_style' separately.
+        """Update the properties of an existing style. Provide 'family' (ParagraphStyles or CharacterStyles), 'style', and 'property_updates': a dictionary of UNO property names to values (e.g. {'CharColor': '#FF0000', 'CharWeight': 150, 'ParaAdjust': 'center'}). ParaAdjust is left/center/right/justify, not 0/1/2/3. Colors can be provided as hex strings or integers. Struct properties take an object of fields: ParaLineSpacing {'Mode': 'prop'|'minimum'|'leading'|'fix', 'Height': N} (Height is a percent for prop -- 150 is 1.5 lines -- and 1/100 mm for the others); the border properties (Left/Right/Top/BottomBorder, and the Char* ones) take a BorderLine2 object (Color is a hex string or -1; line widths are 1/100 mm); ParaTabStops takes a list of TabStop objects (Position in 1/100 mm; Alignment LEFT, CENTER, RIGHT, or DECIMAL). Para*Margin and ParaFirstLineIndent are 1/100 mm (1 inch = 2540). Colors also accept -1 / automatic / transparent for automatic or no fill. CharWeight: 100 normal, 150 bold. CharHeight is in points. CharStrikeout: 0=None, 1=Single, 2=Double. CharCaseMap: 0=None, 1=Uppercase, 2=Lowercase, 3=Title, 4=SmallCaps. CharPosture (com.sun.star.awt.FontSlant): 0=None, 1=Oblique, 2=Italic. CharWordMode: underline/strikeout applies only to words. DropCapFormat fields: Lines, Count, Distance. You can also update the 'parent_style' separately. style_create's property_updates takes the same keys and value forms.
 
         Args:
             style (required): Name of the style to modify (e.g., 'Heading 1', 'Source Text').
@@ -3145,14 +3145,14 @@ class _WriterProxy:
     """Proxy for writer tools."""
 
     def apply_content(self, content: list[str] | str, *, target: str | None = None, old_content: str | None = None, start_anchor: str | None = None, end_anchor: str | None = None, all_matches: bool = False, occurrence: int | None = None, position: str = 'replace', dry_run: bool | None = None, regex: bool = False, case_sensitive: bool | None = None, hyperlink_url: str | None = None) -> _Item:
-        """Insert or replace content. To replace the ENTIRE document use target='full_document' with content only — do NOT pass the whole document as old_content. Use target='beginning', 'end', or 'selection' to insert. Use target='search' with old_content or both start_anchor and end_anchor for find-and-replace of a specific substring or range. target='full_document' is refused when the document has a table of contents or other index. With Track Changes off, editing a number or formula cell converts it to plain text. An empty replacement that removes the last text in a table deletes that table.
+        """Insert or replace content. To replace the ENTIRE document use target='full_document' with content only. Use target='beginning', 'end', or 'selection' to insert. Use target='search' with old_content or both start_anchor and end_anchor for find-and-replace of a specific substring or range. target='full_document' is refused when the document has a table of contents or other index. With Track Changes off, editing a number or formula cell converts it to plain text. An empty replacement that removes the last text in a table deletes that table.
 
         Args:
             content (required): HTML or plain-text fragments: prefer a list with one HTML block (<p>, <h1>, ...) per item; one string is also accepted and is read the same way (a list is joined with single newlines: in plain text a newline is a line break and a blank line starts a new paragraph, except that with start_anchor/end_anchor every line becomes its own paragraph and an old_content search replace keeps every newline as a line break; use one <p> per item for paragraphs). No Markdown. An empty search replacement deletes the match.
             target (optional): Where to apply the content. One of: beginning, end, selection, full_document, search.
             old_content (optional): Substring to find when target='search'; may span paragraphs (newlines). Not for whole-document replace — use target='full_document' instead.
             start_anchor (optional): Literal substring marking the start of a range to replace (target='search'); requires end_anchor. The replaced range includes both anchors and the text between them, so the middle is not copied into the call; it ends at the first end_anchor match in the same text that begins at or after start_anchor's start and ends at or after start_anchor's end (when both match the exact same span, it advances to the next occurrence after start_anchor's end; an end_anchor ending strictly inside start_anchor is refused with ANCHOR_OVERLAP). Multi-line plain text becomes new paragraphs; single-line plain text replaces the span inline and keeps the host paragraph and its style; a renamed heading's links follow it.
-            end_anchor (optional): Literal substring marking the end of a range to replace; requires start_anchor, matching the first occurrence in the same text that begins at or after start_anchor's start and ends at or after start_anchor's end (or the next occurrence after start_anchor's end when both match the exact same span), and the middle is not copied.
+            end_anchor (optional): Literal substring marking the end of a range to replace; requires start_anchor. Which end_anchor occurrence ends the range is described on start_anchor.
             all_matches (optional): Replace all occurrences (true) or first only. Only for target='search' with position='replace' and old_content.
             occurrence (optional): For target='search': 0-based index into replaceable Writer text matches (body/table/frame) or the start_anchor match (not dry_run shape/comment rows). Index rows (TOC) are not counted, though search lists them; dry_run shows the numbering. Omit for the existing first-match behavior.
             position (optional): For target='search': 'replace' replaces the match; 'before'/'after' INSERT the content next to the match (refused inside table cells) and leave the matched text untouched, so content must not repeat the matched text (result reports inserted=true instead of replaced_count). Inline content (plain text, <b>, <i>, math, ...) goes at the exact match edge; block content (<p>, headings, lists, tables) goes before/after the whole paragraph that holds the match (result reports snapped_to_paragraph=true when that moved it). One of: replace, before, after.
@@ -3191,7 +3191,7 @@ class _WriterProxy:
         return _result(call_host_tool("get_content", scope=scope, max_chars=max_chars, start=start, end=end, include_images=include_images))
 
     def get_tree(self, *, strategy: str = 'first_lines', depth: int = 1) -> _Item:
-        """Get the document heading tree with bookmarks and content previews, plus document statistics. The stats object includes character_count, word_count, paragraph_count, page_count, and heading_count. Use strategy="heading_only" for a simple outline (headings hierarchy). Creates session-only _mcp_ bookmarks on headings for stable addressing (omitted from saved files). When Tools → Chapter Numbering is on, each heading includes chapter_number (the paint label, e.g. '3.1'); the key is omitted when numbering is off. Use that field — never invent numbers from outline depth, sibling order, or literal titles like 'DOCUMENT 7'. heading:1.2 is sibling-ordinal path, not the chapter label; use chapter_number:3.1 when the field is present. Strategies: heading_only, first_lines, full. depth=0 for unlimited, depth=1 for top-level only.
+        """Get the document heading tree with bookmarks and content previews, plus document statistics. The stats object includes character_count, word_count, paragraph_count, page_count, and heading_count. Use strategy="heading_only" for a simple outline (headings hierarchy). Creates session-only _mcp_ bookmarks on headings for stable addressing (omitted from saved files). When Tools → Chapter Numbering is on, each heading includes chapter_number (the paint label, e.g. '3.1'); the key is omitted when numbering is off. Use that field — never invent numbers from outline depth, sibling order, or literal titles like 'DOCUMENT 7'. heading:1.2 is a sibling-ordinal path, not the chapter label. depth=0 for unlimited, depth=1 for top-level only.
 
         Args:
             strategy (optional): Content to include with headings. One of: heading_only, first_lines, full.

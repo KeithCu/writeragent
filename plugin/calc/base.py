@@ -89,7 +89,7 @@ class ToolCalcWebResearchBase(ToolCalcSpecialBase):
 
 class ToolCalcDocumentResearchBase(ToolCalcSpecialBase):
     specialized_domain: ClassVar[str | None] = "document_research"
-    specialized_domain_description: ClassVar[str | None] = f"{DELEGATION_USER_FILE_DATA_HINT}; one delegation for file(s), matching descriptions"
+    specialized_domain_description: ClassVar[str | None] = f"{DELEGATION_USER_FILE_DATA_HINT}; one delegation for the described file(s)"
 
 
 class ToolCalcCommentBase(ToolCalcSpecialBase):
