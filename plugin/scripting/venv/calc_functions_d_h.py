@@ -1225,12 +1225,12 @@ def hstack(*arrays: Any) -> list[list[Any]] | float:
     return stack_grids(arrays, axis=1)
 
 
-def floor(number: Any, significance: Any = None, mode: Any = None) -> float | str | np.ndarray:
+def floor(number: Any, significance: Any = OMITTED, mode: Any = OMITTED) -> float | str | np.ndarray:
     """ODF FLOOR: the mirror of ceiling (ScFloor)."""
-    if significance is None:
-        if mode is not None:
+    if significance is OMITTED:
+        if mode is not OMITTED:
             return map_number_args(lambda x, m: calc_ceil_floor(x, OMITTED, m, False), number, mode)
         return map_number_args(lambda x: calc_ceil_floor(x, OMITTED, OMITTED, False), number)
-    if mode is None:
+    if mode is OMITTED:
         return map_number_args(lambda x, d: calc_ceil_floor(x, d, OMITTED, False), number, significance)
     return map_number_args(lambda x, d, m: calc_ceil_floor(x, d, m, False), number, significance, mode)

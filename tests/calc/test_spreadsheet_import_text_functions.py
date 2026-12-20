@@ -57,6 +57,11 @@ def test_py_str_writes_values_as_calc(value, text):
     [
         pytest.param("=LEFT(TRUE();2)", None, "1", id="left_logical_is_one"),
         pytest.param("=RIGHT(FALSE())", None, "0", id="right_logical_is_zero"),
+        # Probed in LibreOffice 26.8: a computed logical is 1 or 0 as text too.
+        pytest.param("=LEFT(IF(1>0;TRUE();FALSE());2)", None, "1", id="left_logical_if_is_one"),
+        pytest.param("=LEFT(IF(1>2;TRUE());2)", None, "0", id="left_logical_if_omitted_else_is_zero"),
+        pytest.param('=(1>0)&"x"', None, "1x", id="join_comparison_is_one"),
+        pytest.param('="a"&FALSE()', None, "a0", id="join_false_is_zero"),
         pytest.param('=EXACT(TRUE();"TRUE")', None, False, id="exact_logical_is_a_number"),
         pytest.param("=LEN(1/3)", None, 17.0, id="len_of_a_fraction_uses_15_digits"),
         pytest.param("=UPPER(1E-20)", None, "1E-020", id="upper_of_a_small_number"),
