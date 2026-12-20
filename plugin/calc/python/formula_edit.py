@@ -253,12 +253,31 @@ def assemble_python_formula(prefix: str, token: str, suffix: str, *, quoted: boo
     return f"{prefix}{token}{suffix}"
 
 
+def unquoted_paren_excess(text: str) -> int:
+    """Closing minus opening parentheses in ``text``, outside 'quoted names' and "strings"."""
+    # crosshair: off
+    excess = 0
+    quote = ""
+    for ch in text:
+        if quote:
+            # A doubled quote ('O''Brien') closes and reopens, which leaves the count alone.
+            if ch == quote:
+                quote = ""
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "(":
+            excess -= 1
+        elif ch == ")":
+            excess += 1
+    return excess
+
+
 # CrossHair keeps ASCII here (runner sets ``_DEAL_ASCII_STR = ascii_bounded``)
 # because Unicode strip/split blows up its search; pytest accepts Unicode sheet names.
 # See formal-verification.md (format_data_binding_display bullet).
 @deal.pre(lambda data_suffix: _DEAL_ASCII_STR(data_suffix, DEAL_MAX_SOURCE))
 @deal.post(lambda result: isinstance(result, str))
-@deal.ensure(lambda data_suffix, result: not result or (not result.startswith(";") and not result.startswith(",") and (not result.endswith(")") or result.count(")") <= result.count("("))))
+@deal.ensure(lambda data_suffix, result: not result or (not result.startswith(";") and not result.startswith(",") and (not result.endswith(")") or unquoted_paren_excess(result) <= 0)))
 def format_data_binding_display(data_suffix: str) -> str:
     """Human-readable range/index args from ``data_suffix`` (e.g. ``;A1:B10)`` → ``A1:B10``)."""
     # crosshair: off
@@ -266,8 +285,9 @@ def format_data_binding_display(data_suffix: str) -> str:
     while True:
         prev = s
         s = s.strip().lstrip(";,")
-        # Drop the call's closing parenthesis, but keep one that closes a data argument such as ISBLANK(A1).
-        if s.endswith(")") and s.count(")") > s.count("("):
+        # Drop the call's closing parenthesis, but keep one that closes a data argument such as
+        # ISBLANK(A1). Parentheses in a quoted sheet name ('Open ('.A1) do not count.
+        if s.endswith(")") and unquoted_paren_excess(s) > 0:
             s = s[:-1]
         if s == prev:
             break

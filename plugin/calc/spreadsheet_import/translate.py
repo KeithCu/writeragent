@@ -38,6 +38,10 @@ class TranslationError(ValueError):
         self.reason: ReportCode = reason
 
 
+# A single-cell address: an optional sheet prefix and the cell itself.
+_CELL_PART_RE = re.compile(r"^(.*[.!])?(\$?[A-Za-z]{1,3}\$?\d+)$")
+
+
 class _CodegenState:
     def __init__(self, cell_addr: str) -> None:
         self.cell_addr: str = cell_addr
@@ -82,6 +86,18 @@ class _CodegenState:
             self._ranges[key] = len(self._ranges)
             self._range_names.append(canonical(plain))
         return self._ranges[key], mode
+
+    def cell_range_expr(self, addr: str) -> str:
+        """The one cell *addr* passed to =PY() as the one-cell range A1:A1.
+
+        Calc passes an empty single cell to an add-in as 0, but an empty cell of a range as an
+        empty value, which arrives as None. A ="" cell arrives as None either way.
+        """
+        plain, _mode = _split_trim_ref(addr)
+        m = _CELL_PART_RE.match(plain)
+        if m is None:
+            raise TranslationError("UNSUPPORTED_FUNCTION", f"cannot pass {addr} as a one-cell range")
+        return self.ref_expr(f"{m.group(1) or ''}{m.group(2)}:{m.group(2)}")
 
     @property
     def data_ranges(self) -> list[str]:
@@ -152,9 +168,10 @@ def _is_logical_node(node: Any) -> bool:
     return False
 
 
-# A single empty cell reaches =PY() as 0, so Python cannot tell it from a 0 or from "".
-# Formulas that test one cell for blank keep the native formula (see _blank_test_error).
-# A multi-cell range sends a blank as None, so range blanks are fixed in the generated code.
+# A single empty cell reaches =PY() as 0, so Python cannot tell it from a 0 or from "". Where
+# that matters (ISNUMBER, text arguments, &, a comparison with "") the cell is passed as the
+# one-cell range A1:A1, whose empty cell arrives as None (see _blank_cell). ISBLANK of one cell
+# passes Calc's own ISBLANK(A1). A named single cell keeps the native formula.
 _SINGLE_CELL_BLANK_TESTS = frozenset({"ISBLANK", "ISNUMBER", "ISTEXT"})
 # Text arguments of text functions, by position (None: every argument). A logical value there
 # is the number 1 or 0. CONCAT and CONCATENATE join like &, so a single cell among their
@@ -229,15 +246,15 @@ def _error_input_ref(name: str, args: list[Any]) -> bool:
 
 
 # A formula that would pass Calc's ISBLANK of more single cells than this keeps its native
-# formula, so a converted =PY() stays readable. On the 58 test workbooks 293 of 297 such
-# formulas need 1 or 2.
+# formula, so a converted =PY() stays readable.
 _MAX_BLANK_FLAGS = 3
 
 
-def _blank_aware(node: Any, code: str, state: _CodegenState) -> str:
-    """Code for a one-cell reference that tells an empty cell from 0 and from ="", by Calc's
-    ISBLANK of that cell passed as one more =PY() argument."""
-    return f"calc.cell_blank({code}, {state.blank_flag(node.address)})"
+def _blank_cell(node: Any, state: _CodegenState) -> str:
+    """Code for a one-cell reference where an empty cell must not read as 0 (a text argument, &,
+    a comparison with ""): the cell is passed as A1:A1, so an empty cell arrives as None. A cell
+    holding ="" arrives as None too, which these uses treat alike."""
+    return state.cell_range_expr(node.address)
 
 
 def _blank_test_error(what: str) -> TranslationError:
@@ -294,12 +311,8 @@ def _emit_operator(node: OperatorNode, state: _CodegenState) -> str:
         left = _emit_number_operand(node.left, state)
         right = _emit_number_operand(node.right, state)
     else:
-        left = _emit_expr(node.left, state)
-        right = _emit_expr(node.right, state)
-    if blank_sides[0]:
-        left = _blank_aware(node.left, left, state)
-    if blank_sides[1]:
-        right = _blank_aware(node.right, right, state)
+        left = _blank_cell(node.left, state) if blank_sides[0] else _emit_expr(node.left, state)
+        right = _blank_cell(node.right, state) if blank_sides[1] else _emit_expr(node.right, state)
     if op == "^":
         if _may_be_range(node.left) or _may_be_range(node.right):
             # IEEE pow turns a #VALUE! cell into 1 for x^0 and 1^x.
@@ -553,7 +566,14 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     first = node.args[0] if node.args else None
     if name in _SINGLE_CELL_BLANK_TESTS and _ref_kind(first) == "name":
         raise _blank_test_error(name)
+    if name == "ISTEXT" and _ref_kind(first) == "cell":
+        # A ="" cell is text to Calc but arrives as None like an empty cell, and a cell holding the
+        # text TRUE arrives as a logical, so ISTEXT of one cell keeps the native formula.
+        raise TranslationError("UNSUPPORTED_FUNCTION", "ISTEXT of a single cell stays native")
     if name == "ISBLANK" and isinstance(first, RangeNode) and _ref_kind(first) == "cell" and len(node.args or []) == 1:
+        if node is state.root:
+            # =ISBLANK(A1) alone would only pass Calc's own answer through Python.
+            raise TranslationError("UNSUPPORTED_FUNCTION", "ISBLANK of a single cell alone stays native")
         # Calc's own ISBLANK of the cell is passed in, so the cell itself is not read.
         return f"calc.blank_flag({state.blank_flag(first.address)})"
     if _error_input_ref(name, list(node.args or [])):
@@ -575,7 +595,15 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     state.func_stack.append(name)
     try:
         crossed = [_intersect_range_arg(arg, state) if intersect else None for arg in (node.args or [])]
-        args = [c or _emit_expr(arg, state) for c, arg in zip(crossed, node.args or [])]
+        # An empty cell is "" in a text argument, not "0" (LEN(A1) is 0), and ISNUMBER of an empty
+        # cell is FALSE: such a cell is passed as A1:A1.
+        blank_cells = {i for i in text_positions if _ref_kind(arg_nodes[i]) == "cell"}
+        if name in _SINGLE_CELL_BLANK_TESTS and _ref_kind(first) == "cell":
+            blank_cells.add(0)
+        args = [
+            c or (_blank_cell(arg, state) if i in blank_cells else _emit_expr(arg, state))
+            for i, (c, arg) in enumerate(zip(crossed, node.args or []))
+        ]
         if name in _NUMERIC_ARG_FUNCTIONS:
             args = [
                 a if _yields_number(arg) else f"calc.num({a}{', 1' if c or _ref_kind(arg) in ('cell', 'name') else ''})"
@@ -591,17 +619,12 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     if name == "SUM":
         args = [_sum_argument(code, arg, len(arg_nodes) > 1) for code, arg in zip(args, arg_nodes)]
     for i in text_positions:
-        if _ref_kind(arg_nodes[i]) == "cell":
-            # An empty cell is "" in a text argument, not "0": LEN(A1) is 0.
-            args[i] = _blank_aware(arg_nodes[i], args[i], state)
         if _is_error_spelled_text(arg_nodes[i]):
             # A quoted "#N/A" is text, not an error: CONCAT("#N/A";"x") is "#N/Ax".
             args[i] = f"calc.literal_text({args[i]})"
         if _yields_logical(arg_nodes[i]):
             # A logical value in a text argument is the number 1 or 0: LEFT(TRUE();2) is "1".
             args[i] = f"({args[i]} * 1.0)"
-    if name in _SINGLE_CELL_BLANK_TESTS and _ref_kind(first) == "cell":
-        args[0] = _blank_aware(first, args[0], state)
     code = emitted(args)
     if name in _CELLWISE_IS and node is not state.root and _may_be_range(first):
         # Inside SUMPRODUCT or arithmetic, ISNUMBER(A1:A5) is one result per cell.

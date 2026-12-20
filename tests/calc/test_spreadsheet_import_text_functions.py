@@ -16,7 +16,7 @@ import pytest
 
 import plugin.scripting.calc_functions as calc
 from plugin.calc.spreadsheet_import.translate import translate_formula
-from tests.calc.import_data import with_blank_flags
+from tests.calc.import_data import BLANK, cell_data, with_blank_flags
 from plugin.scripting.calc_range import CalcRange
 from plugin.scripting.venv.calc_functions_util import NA_NAN, nan_error_code, py_str
 
@@ -100,14 +100,14 @@ def test_concatenate_of_a_range_stays_native():
 
 
 def test_joins_of_single_cells_tell_blank_from_zero():
-    # Calc's ISBLANK of each cell is passed in: an empty cell joins as "", a 0 as "0".
+    # Each cell is passed as A1:A1, so an empty cell joins as "" and a 0 as "0".
     res = translate_formula("=CONCAT(A1;B1)", "Z1")
     assert res.ok
-    locs = {"data": with_blank_flags(res, [CalcRange([[0]]), CalcRange([[0]])], (0,)), "np": np, "calc": calc, "math": math, "dt": dt}
+    locs = {"data": cell_data(res, {"A1": BLANK, "B1": 0}), "np": np, "calc": calc, "math": math, "dt": dt}
     exec(f"result = {res.code}", locs)
     assert locs["result"] == "0"
     res = translate_formula('=CONCATENATE(A1;"x")', "Z1")
-    locs = {"data": with_blank_flags(res, CalcRange([[None]])), "np": np, "calc": calc, "math": math, "dt": dt}
+    locs = {"data": cell_data(res, {"A1": ""}), "np": np, "calc": calc, "math": math, "dt": dt}
     exec(f"result = {res.code}", locs)
     assert locs["result"] == "x"
 

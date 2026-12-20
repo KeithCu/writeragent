@@ -16,6 +16,7 @@ from hypothesis import strategies as st
 
 from plugin.calc.python.formula_edit import (
     PyFormula,
+    unquoted_paren_excess,
     _parse_quoted_string,
     _parse_unquoted_code_arg,
     assemble_python_formula,
@@ -722,7 +723,22 @@ def test_hypothesis_format_data_binding_display_invariants(suffix: str) -> None:
     res = format_data_binding_display(suffix)
     assert isinstance(res, str)
     if res:
-        assert not res.startswith(";") and not res.startswith(",") and not res.endswith(")")
+        assert not res.startswith(";") and not res.startswith(",")
+        # A trailing ")" is kept only when it closes a data argument such as ISBLANK(A1).
+        assert not res.endswith(")") or unquoted_paren_excess(res) <= 0
+
+
+@pytest.mark.parametrize(
+    ("suffix", "expected"),
+    [
+        (";A1:B10)", "A1:B10"),
+        (";A1:A1;ISBLANK(A1))", "A1:A1;ISBLANK(A1)"),
+        (";'Open ('.A1)", "'Open ('.A1"),
+        (";ISBLANK('a)b'.A1))", "ISBLANK('a)b'.A1)"),
+    ],
+)
+def test_format_data_binding_display_keeps_argument_parentheses(suffix: str, expected: str) -> None:
+    assert format_data_binding_display(suffix) == expected
 
 
 # CrossHair marked slow (excluded from default make test).

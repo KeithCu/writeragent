@@ -19,7 +19,7 @@ from plugin.scripting.calc_range import CalcRange
 
 from plugin.calc.spreadsheet_import.preprocess import normalize_lo_formula_for_parse
 from plugin.calc.spreadsheet_import.translate import FUNCTION_EMITTERS, TranslationError, translate_formula
-from tests.calc.import_data import with_blank_flags
+from tests.calc.import_data import BLANK, cell_data, with_blank_flags
 from plugin.scripting.venv.calc_functions_util import nan_error_code
 import pytest
 
@@ -942,13 +942,13 @@ def test_translate_mid_and_left_cell_valued_counts():
     res_mid = translate_formula("=MID(A1;B1;C1)", "A1")
     assert res_mid.ok
     # Multiple cell references are passed as a list of arguments matching data[i]
-    locs = {"data": with_blank_flags(res_mid, ["abcdef", 2, 3]), "np": np, "calc": calc, "math": math, "dt": dt}
+    locs = {"data": cell_data(res_mid, {"A1": "abcdef", "B1": 2, "C1": 3}), "np": np, "calc": calc, "math": math, "dt": dt}
     exec(f"result = {res_mid.code}", locs)
     assert locs["result"] == "bcd"
 
     res_left = translate_formula("=LEFT(A1;B1)", "A1")
     assert res_left.ok
-    locs = {"data": with_blank_flags(res_left, ["abcdef", 2]), "np": np, "calc": calc, "math": math, "dt": dt}
+    locs = {"data": cell_data(res_left, {"A1": "abcdef", "B1": 2}), "np": np, "calc": calc, "math": math, "dt": dt}
     exec(f"result = {res_left.code}", locs)
     assert locs["result"] == "ab"
 
@@ -1548,10 +1548,10 @@ def test_translate_single_cell_blank_tests_stay_native(formula):
     assert res.reason == "UNSUPPORTED_FUNCTION"
 
 
-# How one cell reaches =PY(): an empty cell as 0, a cell holding ="" as None. Calc's ISBLANK of
-# the cell is passed too, so Python can tell them apart. Expected values are from LibreOffice
-# 26.8, for an empty cell, ="", 0 and the text "x".
-_ONE_CELL = {"blank": (CalcRange([[0]]), True), "empty_text": (CalcRange([[None]]), False), "zero": (CalcRange([[0]]), False), "text": (CalcRange([["x"]]), False)}
+# How one cell reaches =PY(): passed as A1 an empty cell is 0 and ="" is None; passed as the
+# one-cell range A1:A1 both are None. Calc's ISBLANK(A1) is passed only where the formula itself
+# uses ISBLANK. Expected values are from LibreOffice 26.8, for an empty cell, ="", 0 and "x".
+_ONE_CELL = {"blank": BLANK, "empty_text": "", "zero": 0, "text": "x"}
 
 
 @pytest.mark.parametrize(
@@ -1559,33 +1559,56 @@ _ONE_CELL = {"blank": (CalcRange([[0]]), True), "empty_text": (CalcRange([[None]
     [
         ('=IF(A1="";1;2)', {"blank": 1, "empty_text": 1, "zero": 2, "text": 2}),
         ('=IF(""<>A1;1;2)', {"blank": 2, "empty_text": 2, "zero": 1, "text": 1}),
-        ("=ISBLANK(A1)", {"blank": True, "empty_text": False, "zero": False, "text": False}),
         ("=ISNUMBER(Sheet1.A1)", {"blank": False, "empty_text": False, "zero": True, "text": False}),
-        ("=ISTEXT(A1)", {"blank": False, "empty_text": True, "zero": False, "text": True}),
         ('=A1&" units"', {"blank": " units", "empty_text": " units", "zero": "0 units", "text": "x units"}),
         ("=LEN(A1)", {"blank": 0, "empty_text": 0, "zero": 1, "text": 1}),
         ("=IF(ISBLANK(A1);0;LEN(A1))", {"blank": 0, "empty_text": 0, "zero": 1, "text": 1}),
+        ('=IF(ISBLANK(A1);"none";A1*2)', {"blank": "none", "zero": 0, "text": None}),
+        ('=IF(A1="";0;A1*2)', {"blank": 0, "empty_text": 0, "zero": 0}),
     ],
 )
-def test_translate_single_cell_blank_tests_pass_isblank(formula, expected):
+def test_translate_single_cell_blank_tests(formula, expected):
     res = translate_formula(formula, "B1")
     assert res.ok, res.reason
-    assert any(name.startswith("ISBLANK(") for name in res.data_ranges)
+    # Only a formula that uses ISBLANK itself passes Calc's ISBLANK(A1).
+    assert any(name.startswith("ISBLANK(") for name in res.data_ranges) == ("ISBLANK" in formula)
     for case, want in expected.items():
-        cell, blank = _ONE_CELL[case]
-        locs = {"data": with_blank_flags(res, cell, (0,) if blank else ()), "np": np, "calc": calc, "math": math, "dt": dt}
+        if want is None:
+            continue
+        locs = {"data": cell_data(res, {"A1": _ONE_CELL[case]}), "np": np, "calc": calc, "math": math, "dt": dt}
         exec(f"result = {res.code}", locs)
         got = locs["result"]
         got = got.values[0][0] if isinstance(got, CalcRange) else got
         assert got == want, (case, got)
 
 
-def test_translate_caps_isblank_arguments():
-    # Up to three tested cells convert; more keep the native formula, so =PY() stays readable.
-    assert translate_formula("=CONCAT(A1;B1;C1)", "Z1").ok
-    res = translate_formula("=CONCAT(A1;B1;C1;D1)", "Z1")
+def test_translate_one_cell_is_passed_as_a_one_cell_range():
+    # =LEN(A1) reads A1:A1, whose empty cell arrives as None, so no ISBLANK argument is needed.
+    res = translate_formula("=LEN(A1)", "B1")
+    assert res.ok
+    assert res.data_ranges == ["A1:A1"]
+    assert "ISBLANK" not in res.code
+    res = translate_formula("=CONCAT(Sheet2.$B$3;C1)", "B1")
+    assert res.data_ranges == ["Sheet2.B3:B3", "C1:C1"]
+
+
+@pytest.mark.parametrize("formula", ["=ISTEXT(A1)", "=ISBLANK(A1)"])
+def test_translate_one_cell_type_tests_that_stay_native(formula):
+    # ISTEXT of a ="" cell is TRUE, but that cell arrives as None like an empty one; =ISBLANK(A1)
+    # alone would only pass Calc's own answer through Python.
+    res = translate_formula(formula, "B1")
     assert not res.ok
     assert res.reason == "UNSUPPORTED_FUNCTION"
+
+
+def test_translate_caps_isblank_arguments():
+    # Up to three ISBLANK tests of single cells convert; more keep the native formula, so =PY() stays readable.
+    assert translate_formula("=IF(ISBLANK(A1);1;0)+IF(ISBLANK(B1);1;0)+IF(ISBLANK(C1);1;0)", "Z1").ok
+    res = translate_formula("=IF(ISBLANK(A1);1;0)+IF(ISBLANK(B1);1;0)+IF(ISBLANK(C1);1;0)+IF(ISBLANK(D1);1;0)", "Z1")
+    assert not res.ok
+    assert res.reason == "UNSUPPORTED_FUNCTION"
+    # Joins of single cells need no ISBLANK argument, so they have no cap.
+    assert translate_formula("=CONCAT(A1;B1;C1;D1)", "Z1").ok
 
 
 @pytest.mark.parametrize("formula", ['=IF(A1="x";1;2)', "=IF(A1>5;1;2)", "=LEN(A1)", '=SUMPRODUCT(--(A1:A3=""))'])
