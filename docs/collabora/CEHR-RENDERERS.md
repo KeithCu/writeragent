@@ -7,7 +7,7 @@ A cell is drawn by `ScOutputData` (window, tiles, print, PDF, `DrawToDev`), by `
 - the rectangle, and which pixel holds the grid line and the border;
 - the fit rule (one shared helper, not two copies);
 - z-order against background, borders, sparklines, text, marks;
-- each hide condition (Show Formula, protection, Hide when printing, the cell being edited, a data bar or icon set with "show value" off, a conditional format that hides the value, `bEmptyCellText`). All renderers call one shared predicate; Shared helpers go where the shared ones already are (`CellTextFit.hxx`), not in one renderer's header;
+- each hide condition (Show Formula, protection, Hide when printing, the cell being edited, a data bar or icon set with "show value" off, a conditional format that hides the value, `bEmptyCellText`). All renderers call one shared predicate; shared helpers go where the shared ones already are (`CellTextFit.hxx`), not in one renderer's header;
 - anything drawn by more than one block or tile (a merged range across a block boundary): drawn once or clipped per block, with a test that uses a half-transparent image, since an opaque one hides a double draw;
 - what each paint costs for one large image: a direct `Graphic::Draw` rescales the full bitmap for every tile it touches;
 - wrappers and clips (a tagged-PDF element, a pushed clip region) are opened when the first item is found, not once per call in every document;

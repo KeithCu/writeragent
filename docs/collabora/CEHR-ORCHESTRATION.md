@@ -4,7 +4,7 @@
 
 ## Prompt and card routing
 
-- Every coding and review brief includes [collabora-engine-house-rules.md](collabora-engine-house-rules.md) plus only the matching role card(s); domain cards are compiled by the planner in Round 0. A prompt that asks for "a thorough code review" without them gets findings these rules already settle.
+- Every coding and review brief includes [collabora-engine-house-rules.md](collabora-engine-house-rules.md) plus only the cards chosen for that job; domain cards are compiled by the planner in Round 0. A prompt that asks for "a thorough code review" without them gets findings these rules already settle.
 - Every review brief carries the decided list (`collabora-decided/<change>.md`), including a "fresh" review brief (quote settled and dropped items with one-line reasons). Fresh means the reviewer has not seen earlier findings, not that it is ignorant of decisions.
 - Review briefs name the angles for the kind of change ([CEHR-RESULT-TYPES.md](CEHR-RESULT-TYPES.md), [CEHR-DECODERS-AND-IMPORTERS.md](CEHR-DECODERS-AND-IMPORTERS.md), [CEHR-RENDERERS.md](CEHR-RENDERERS.md), [CEHR-STATE-AND-CACHES.md](CEHR-STATE-AND-CACHES.md)) and grant permission for probes outside the repo when needed, rather than only saying "review this commit".
 - After a rework, pass the previous reviewed SHA so the reviewer reads `git diff <old> <new>` first, as new code with no history.

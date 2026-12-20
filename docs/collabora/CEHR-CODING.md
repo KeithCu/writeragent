@@ -36,9 +36,9 @@
 - Explain a shared setup or invariant once on the first test, section, or helper that needs it. Keep the plain section headings of [House style](#house-style).
 
 ```cpp
-// A change to a dynamic array pushes a delta to every open view. A large
-// change is sent as an invalidation.
-CPPUNIT_TEST_FIXTURE(ScTiledRenderingTest, testDynamicArrayDelta)
+// A change to the inventory of a sheet is pushed to every view as a delta. A
+// large change is sent as an invalidation.
+CPPUNIT_TEST_FIXTURE(ScTiledRenderingTest, testSheetInventoryDeltaCallback)
 {
     // Enter a formula and paint the tile covering A1:C15 to trigger recalc.
     auto enterFormula = ...;
@@ -107,7 +107,7 @@ if (pOld && *pOld == rNew)
 
 - Execute the planner's compiled `file:line` checklist directly; do not re-run Round-0 discovery or open domain cards unless a fix round adds new state or triggers a class sweep.
 - Do not build or run tests locally ([CEHR-TESTING.md](CEHR-TESTING.md#jenkins-is-the-build)). Jenkins (`gerrit_linux_gcc_main` and `gerrit_linux_clang_dbgutil_main`, which build with Python compute enabled and run `scaddins_pythoncompute`, `unit-python-compute`, `sc_ucalc`, and `sc_tiledrendering`) is the build. Inspect new C++ against `engine/compilerplugins/clang` before upload.
-- Run `python3 /home/keithcu/Desktop/Python/writeragent/scripts/check_collabora_diff.py` (pass `--repo` if needed) before writing `STATUS: UNBUILT`, and fix every hit.
+- Run `python3 /home/keithcu/Desktop/Python/writeragent/scripts/check_collabora_diff.py` (pass `--repo` with the worktree you are editing) before writing `STATUS: UNBUILT`, and fix every hit.
 - **Prove the prose.** After every fix, grep the commit message, the README, `coolwsd.xml.in`, `wsd/protocol.txt`, the IDL comments, and nearby code comments for each symbol, number, and behavior you changed or removed. Every "every", "never", "all", "strict", or "RFC" in them has a test that enumerates the set, or weaker wording.
 - Do not commit, amend, push, stash, rebase, or switch branches from an agent session, and never add `Signed-off-by`, `Co-Authored-By`, or `Change-Id`; only Keith or the supervisor commits ([CEHR-COMMITS.md](CEHR-COMMITS.md)).
 - Put deviations in `STATUS.md`: what was skipped, why, which test could not be reached and by which binary. Claims in a status file are produced by a command (`git grep`, `wc -c`, a test run), not from memory.
