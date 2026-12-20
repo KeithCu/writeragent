@@ -936,7 +936,7 @@ def test_date_functions_read_a_text_date_argument():
 
 def test_datevalue_keeps_a_coded_error():
     assert nan_error_code(calc.datevalue(NA_NAN)) == nan_error_code(NA_NAN)
-    assert calc.ifna(calc.datevalue(NA_NAN), 0) == 0
+    assert calc.ifna(lambda: calc.datevalue(NA_NAN), 0) == 0
 
 
 def test_year_month_day_return_the_error_inside_a_range():

@@ -144,3 +144,13 @@ def test_ceiling_and_floor_read_a_blank_significance_as_zero():
 
     for fn in (calc.ceiling, calc.floor):
         assert list(np.asarray(fn(5, CalcRange([[0], [None]]))).ravel()) == [0.0, 0.0]
+
+
+def test_ceiling_and_floor_keep_mode_with_the_default_significance():
+    assert calc.ceiling(-2.5, mode=1) == -3.0
+    assert calc.floor(-2.5, mode=1) == -2.0
+
+
+def test_opposite_tiny_signs_are_err502():
+    assert err(calc.ceiling(1e-200, -1e-200)) == 502
+    assert err(calc.floor(1e-200, -1e-200)) == 502
