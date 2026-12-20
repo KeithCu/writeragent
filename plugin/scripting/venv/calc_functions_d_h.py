@@ -31,6 +31,7 @@ from .calc_functions_util import (
     base_to_dec,
     cell_text,
     cell_value,
+    date_part,
     collect_nonneg_ints,
     convert_base,
     coupon_schedule,
@@ -72,6 +73,7 @@ __all__ = [
     "date",
     "datedif",
     "datevalue",
+    "day",
     "daverage",
     "days",
     "days360",
@@ -193,9 +195,28 @@ def _roll_ymd(year: int, month: int, day: int) -> dt.date:
     return dt.date(year, month, day)
 
 
+# LibreOffice's default "Year (two digits)" setting (Tools > Options > LibreOffice > General):
+# DATE(98;9;2) is 1998 and DATE(1;2;1) is 2001.
+_TWO_DIGIT_YEAR_START = 1930
+
+
 @propagate_errors
 def date(year: Any, month: Any, day: Any) -> float:
-    return date_to_serial(dt.date(whole_number(year), whole_number(month), whole_number(day)))
+    # ScGetDate / GetDateSerial (interpr2.cxx): a negative year is Err:502, a year below 100
+    # takes the two-digit year rule, and months and days past their range roll over into the
+    # next month or year (DATE(2000;14;1) is 2001-02-01, DATE(1900;1;32) is 1900-02-01).
+    y, m, d = whole_number(year), whole_number(month), whole_number(day)
+    if y < 0:
+        return ILLEGAL_ARGUMENT_NAN
+    if y < 100:
+        century = _TWO_DIGIT_YEAR_START // 100 * 100
+        y += century if century + y >= _TWO_DIGIT_YEAR_START else century + 100
+    y += (m - 1) // 12
+    m = (m - 1) % 12 + 1
+    try:
+        return date_to_serial(dt.date(y, m, 1) + dt.timedelta(days=d - 1))
+    except (ValueError, OverflowError):
+        return ILLEGAL_ARGUMENT_NAN
 
 
 @propagate_errors
@@ -241,6 +262,12 @@ def datedif(start_date: Any, end_date: Any, unit: str = "D") -> float:
     # equal, before it checks the unit, so an unknown unit such as "X" is 0
     # then. With different dates an unknown unit is PushIllegalArgument (NaN).
     return 0.0 if sd == ed else float("nan")
+
+
+@propagate_errors
+def day(serial: Any) -> float:
+    """DAY of a date serial, or of text Calc reads as a date."""
+    return date_part(serial, "day")
 
 
 @propagate_errors
