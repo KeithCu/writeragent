@@ -123,6 +123,13 @@ def test_sum_keeps_the_leftmost_error_when_a_function_raises():
     assert run('=IFNA(SUM(NA();INDEX(A1:A2;1/0));0)', CalcRange([[1.0], [2.0]])) == 0
 
 
+def test_sum_of_a_quoted_error_spelling_is_text():
+    # "#N/A" in quotes is text: SUM gives #VALUE!, so IFNA does not catch it (LibreOffice 26.8).
+    assert nan_error_code(run('=SUM(IF(A1>0;"#N/A";0))', CalcRange([[1]]))) == 519
+    assert nan_error_code(run('=IFNA(SUM(IF(A1>0;"#N/A";0));5)', CalcRange([[1]]))) == 519
+    assert nan_error_code(run("=SUM(IF(A1>0;NA();0))", CalcRange([[1]]))) == nan_error_code(NA_NAN)
+
+
 def test_sum_of_an_index_among_several_arguments_skips_its_text():
     assert run("=SUM(INDEX(A1:B1;1;2);2)", CalcRange([[1.0, "txt"]])) == 2.0
 

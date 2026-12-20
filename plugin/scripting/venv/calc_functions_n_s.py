@@ -24,7 +24,9 @@ from plugin.contrib.smolagents.local_python_executor import InterpreterError
 from plugin.scripting.calc_range import CalcRange
 
 from .calc_functions_util import (
+    _LOGICAL_TEXT,
     CalcErrorValue,
+    CalcText,
     calc_round,
     DIV0_NAN,
     ILLEGAL_ARGUMENT_NAN,
@@ -189,7 +191,7 @@ def num(val: Any, ref: int = 0) -> Any:
     """A one-value argument of a numeric function, converted the way Calc's GetDouble does.
 
     TRUE and FALSE are 1 and 0, a blank is 0, text that is a number ("1", " -2.5", "50%") is
-    that number, and other text is #VALUE! (ScInterpreter::ConvertStringToValue with the default
+    that number, the text TRUE or FALSE (any case) is 1 or 0, and other text is #VALUE! (ScInterpreter::ConvertStringToValue with the default
     "Generate #VALUE! error" setting). An error value is passed on. A range or an array (the
     function then works cell by cell, as inside SUMPRODUCT) is converted cell by cell and keeps
     its shape; a range of numbers is returned unchanged.
@@ -221,6 +223,10 @@ def num(val: Any, ref: int = 0) -> Any:
     if isinstance(val, str):
         if is_calc_error(val):
             return error_nan(val)
+        logical = _LOGICAL_TEXT.get(val.strip().upper())
+        if logical is not None:
+            # Calc's number scanner reads the text TRUE and FALSE: ROUND("TRUE";0) is 1.
+            return logical
         parsed = parse_number_text(val.strip(), for_value=True) if val.strip() else None
         return VALUE_NAN if parsed is None else parsed
     return val
@@ -1482,7 +1488,8 @@ def sum_scalar(value: Any, reference: bool = False) -> Any:
             )
         return value
     if isinstance(value, str):
-        return error_nan(value) if is_error_token(value) else VALUE_NAN
+        # A quoted text from the formula is text even when it spells an error.
+        return error_nan(value) if is_error_token(value) and not isinstance(value, CalcText) else VALUE_NAN
     if value is None:
         return 0.0
     return value
@@ -1547,7 +1554,10 @@ def _sumx(x: Any, y: Any, term: Callable[[float, float], float], numbers_only: b
     gx, gy = _sumx_grid(x), _sumx_grid(y)
     if gx.shape != gy.shape:
         return VALUE_NAN
-    err = first_error(v for v in list(gx.ravel()) + list(gy.ravel()) if v is not None)
+    # An error cell stops =PY() before it runs, so the text "#REF!" in a reference is text;
+    # a computed error token (calc.index's "#REF!") or a coded NaN is an error.
+    cells = [(v, isinstance(arg, CalcRange)) for arg, grid in ((x, gx), (y, gy)) for v in grid.ravel()]
+    err = first_error(v for v, ref in cells if v is not None and not (ref and isinstance(v, str)))
     if err is not None:
         return err
     terms = []
@@ -1562,7 +1572,12 @@ def _sumx(x: Any, y: Any, term: Callable[[float, float], float], numbers_only: b
                 return VALUE_NAN
             fa, fb = na, nb
         terms.append(term(fa, fb))
-    return finite_or_nan(math.fsum(terms))
+    try:
+        total = math.fsum(terms)
+    except (OverflowError, ValueError):
+        total = math.inf  # the terms overflow, or hold both +inf and -inf
+    # #NUM! as a coded error, so IFNA(SUMX2PY2(...);0) keeps it as Calc does.
+    return total if math.isfinite(total) else error_nan("#NUM!")
 
 
 def sumx2my2(x: Any, y: Any) -> float | str:
