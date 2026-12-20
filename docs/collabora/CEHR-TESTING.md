@@ -62,7 +62,7 @@ A test counts only if it fails when the fix is reverted. Since tests do not run 
 
 ## A test a reviewer can follow
 
-- A short summary of one or two lines above each test says what it checks, and a `//` note before a step explains what that step sets up or checks when it is not obvious, including an expected value that is not obvious (why a count is still 1). The model is `engine/sc/qa/unit/tiledrendering/CellCursorTest.cxx` ([CEHR-CODING.md](CEHR-CODING.md#comment-style)).
+- A short summary of one or two lines above each test says what it checks, and a `//` note before a step explains what that step sets up or checks when it is not obvious, including an expected value that is not obvious (why a count is still 1). Follow [CEHR-CODING.md](CEHR-CODING.md#comment-style).
 - One idea per test. Split a test that walks many cases, and drop cases that go through code the patch does not touch.
 - `ScAddress` variables carry their A1 name (`aA1`, `aB1`, `aOtherA1`), because the formulas in the test use A1 references.
 - No JSON in string literals (`scripts/check_collabora_diff.py` flags them): helpers take typed values and build the reply with `tools::JsonWriter` (`completeOk(2)`, `completeOk("#BUSY!")`).

@@ -27,28 +27,81 @@
 
 ## Comment style
 
-Test comments and production comments each follow a template written by Kohei Yoshida:
-
-- **Test comments:** `engine/sc/qa/unit/tiledrendering/CellCursorTest.cxx`.
-- **Production comments:** `engine/sc/source/core/data/MatrixFormulas.cxx` and `engine/sc/inc/MatrixFormulas.hxx`, with `engine/sc/source/ui/view/SheetInventory.cxx` and `engine/sc/source/ui/inc/SheetInventory.hxx` as a second reference.
-
 **Test comments**
 
-- A summary of one or two lines above the test says what it checks, using "should" rather than "would" (no `Given:`/`When:`/`Then:` openers; checked by `check_collabora_diff.py`), and no pre-merge notes such as "passes without this change" ([CEHR-TESTING.md](CEHR-TESTING.md#a-test-counts-only-if-it-can-fail)).
-- Test prose describes what the user or the document sees. It does not name internal C++ symbols, source files, or implementation details.
-- Do not repeat the summary under the test as a generic `// Check that ...` step comment. Write a step comment only where a multi-step test needs a signpost or an expected value is not obvious (indented `// Check that ...`, pre-merge notes like `passes without this`, and `TODO`/`FIXME` are flagged by `check_collabora_diff.py`).
-- Explain a shared setup or invariant once, on the first test, section, or helper that needs it. A brief repeat is fine where it helps a reader at that spot, but not the same boilerplate on every test.
-- Keep the plain section headings of [House style](#house-style).
+- Put one or two plain `//` lines above `CPPUNIT_TEST_FIXTURE` (not `/** ... */`) stating the observable contract as a present-tense rule. Use `"should"` for per-step expected outcomes, never `"would"`. No `Given:`/`When:`/`Then:` openers (checked by `check_collabora_diff.py`) and no pre-merge notes such as "passes without this change" ([CEHR-TESTING.md](CEHR-TESTING.md#a-test-counts-only-if-it-can-fail)). Describe what the user, view, or document sees—never internal C++ symbols or source filenames.
+- Give anonymous-namespace test helpers a one-line `//` (or single-line `/** ... */`) description of the conversion or query. Above local lambdas inside a test, put a plain `//` imperative one-liner.
+- Signpost multi-step tests with action-and-outcome comments (`// Insert a row above G5 to move the group down.`), not generic `// Check that ...` comments (indented `// Check that ...`, pre-merge notes like `passes without this`, and `TODO`/`FIXME` are flagged by `check_collabora_diff.py`).
+- Annotate wire shapes, magic numbers, and first-call side effects right where they happen: compact `//` JSON snippets with `<id>`/`<UUID>` placeholders below the call, tile sizes (`// Covers A1:C15.`), cell coordinates (`// E1:E2`, `// J10`), and non-obvious boolean args (`/*bRecord*/ true, /*bApi*/ true`).
+- Explain a shared setup or invariant once on the first test, section, or helper that needs it. Keep the plain section headings of [House style](#house-style).
+
+```cpp
+// A change to a dynamic array pushes a delta to every open view. A large
+// change is sent as an invalidation.
+CPPUNIT_TEST_FIXTURE(ScTiledRenderingTest, testDynamicArrayDelta)
+{
+    // Enter a formula and paint the tile covering A1:C15 to trigger recalc.
+    auto enterFormula = ...;
+
+    // First pull switches on change notifications.
+    getCommandResponse(*pModelObj, ".uno:RangeState?part=0");
+
+    // Insert a table in A1:C4. Every view should receive its full entry.
+    aFunc.AddDBTable(u"Table1"_ustr, ScRange(0, 0, 0, 2, 3, 0),
+                     /*bHeader*/ true, /*bRecord*/ true, /*bApi*/ true, ...);
+    // {"partId": "<id>", "tables": {"Table1": {"range": [0, 0, 2, 3], "editable": true}}}
+}
+```
 
 **Production comments**
 
-- Keep them lean: at most about 10 to 15 percent of lines, sentences of about 10 to 15 words, and no comment blocks of 40 or more words (`check_collabora_diff.py`). Use a multi-line comment only for a genuinely subtle invariant.
-- Open a helper or step comment with an imperative (`Get`, `Write`, `Collect`, `Test whether`, `Skip`), and name the actual parameters where that helps. Do not open with `The ...`, `Whether ...`, or a third-person verb (`Starts`, `Adds`).
-- Use plain `//` on file-local helpers in a `.cxx`. Keep `///` or `/** */` for declarations in a `.hxx`.
-- Avoid the phrasing tells `such as`, clauses chained with `so`, semicolons in prose, `e.g.`, and stacked `of` phrases.
-- Assume the reader is a LibreOffice maintainer. State the one-line consequence for this code, not how another module (StarMath, the HTML tokenizer, the table builders) works internally.
-- State each rule or invariant once, and drop a comment that only restates the code beside it.
-- When shortening a comment, keep every qualifying condition and edge-case guard that changes its meaning. Shortening that drops a condition changes what the comment says.
+- Keep comments lean: at most about 10 to 15 percent of lines, sentences of about 10 to 15 words, single space after periods, and no comment block of 40 or more words (`check_collabora_diff.py`). Use multi-line blocks only for genuinely subtle invariants.
+- **Omit** comments on self-evident getters, setters, trivial bodies, and `.cxx` definitions already documented in the `.hxx`. In an overload family, comment the first overload once and leave siblings bare unless their contract diverges (for example, writing the whole range, not a delta).
+- **Place** short comments on non-obvious private members (what they hold, when they reset) and enum values. Put architectural or lifetime limits after a blank line in the type doc (`Document-level: it must not depend on a view.`). Use a short trailing `//` fragment without a period on non-obvious early returns or `continue` branches (`continue; // nothing changed`).
+- **Markers & names:** in `.hxx`, use `/** ... */` (single-line when brief, multi-line for structs, aliases, or multi-sentence contracts) or `///` on public declarations, and plain `//` on private members and enum values. In `.cxx`, use plain `//` for file-local helpers and inside functions. Always cite exact parameter names (`rPos`, `rNew`, `pOld`, `aKind`, `nTab`).
+- **Voice:** open helper and step comments with an imperative (`Get`, `Write`, `Collect`, `Test whether`, `Skip`), never `The ...`, `Whether ...`, or third-person verbs (`Starts`, `Adds`). Name types and aliases as tight noun phrases (`One styled table: its range, and whether its cells can be edited.`, `The entries of a sheet, keyed by table name.`).
+- **Vocabulary:** prefer plain concrete words (`holds`, `gets`, `keeps`, `sends`, `writes`, `widened to`, `whole, not delta`, `counted from 1`, `none for a regular one`) and explicit nullability (`pOld is null for a new entry, and pNew is null for a removed one.`). Avoid filler (`ensures`, `handles the case where`, `Note that`, `Here we`, `appropriately`, `properly`, `robustly`, `This guarantees that`) and phrasing tells (`such as`, clauses chained with `so`, semicolons in prose, `e.g.`, stacked `of` phrases, casual `we`).
+- Assume a LibreOffice maintainer reader. State the one-line consequence for this code, not how another module works internally. State each rule once, drop comments that restate the code, and keep every qualifying condition and edge-case guard when shortening a comment.
+
+```cpp
+// In .hxx:
+/** One changed entry. pOld is null for a new entry, and pNew is null for a removed one. */
+template <typename Entry> struct EntryChange
+{
+    const Entry* pOld = nullptr;
+    const Entry* pNew = nullptr;
+};
+
+/**
+ * Enters and resizes the array formulas of a document.
+ *
+ * Document-level: it must not depend on the doc shell or a view.
+ */
+class ArrayManager
+{
+    // Ranges changed by a resize and not repainted yet.
+    ScRangeList maResizedRanges;
+
+    /** Collect entries that differ between this state and rNew. */
+    Changes collectChanges(const State& rNew) const;
+};
+
+// In .cxx:
+// Get the range at rPos, widened to its merged area.
+ScRange getMergedRange(ScDocument& rDoc, const ScAddress& rPos);
+
+// Write values that differ from pOld, or all of them when pOld is null.
+void putChangedValues(JsonWriter& rWriter, const Entry* pOld, const Entry& rNew);
+// For a simple range, write the whole thing, not delta.
+void putChangedValues(JsonWriter& rWriter, const Range2D*, const Range2D& rNew);
+void putChangedValues(JsonWriter& rWriter, const OtherEntry* pOld, const OtherEntry& rNew);
+
+// Inside a function (non-obvious invariant or skip branch only):
+// A new group gets an empty entry here.
+ScRangeList& rRanges = aJoinedRanges[aGroupId];
+if (pOld && *pOld == rNew)
+    continue; // nothing changed
+```
 
 ## Implementing
 
