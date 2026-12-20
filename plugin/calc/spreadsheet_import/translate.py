@@ -567,12 +567,6 @@ def _text_arg_positions(name: str, node: FunctionNode) -> list[int]:
     return list(range(count)) if positions is None else [i for i in positions if i < count]
 
 
-def _is_text_arg(node: Any) -> bool:
-    if isinstance(node, OperandNode):
-        return node.tsubtype == "text"
-    return isinstance(node, OperatorNode) and node.tvalue == "&"
-
-
 # Functions that return a reference: SUM skips the text of the cell they point at.
 _REFERENCE_FUNCTIONS = frozenset({"INDEX", "OFFSET", "INDIRECT", "XLOOKUP"})
 # Functions that return one of their arguments, by position.
