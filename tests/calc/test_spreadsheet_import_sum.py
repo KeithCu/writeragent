@@ -16,6 +16,7 @@ import pytest
 
 import plugin.scripting.calc_functions as calc
 from plugin.calc.spreadsheet_import.translate import translate_formula
+from tests.calc.import_data import with_blank_flags
 from plugin.scripting.calc_range import CalcRange
 from plugin.scripting.venv.calc_functions_util import NA_NAN, nan_error_code
 
@@ -23,7 +24,7 @@ from plugin.scripting.venv.calc_functions_util import NA_NAN, nan_error_code
 def run(formula: str, data=None):
     res = translate_formula(formula, "Z1")
     assert res.ok, res.reason
-    locs = {"data": [] if data is None else data, "np": np, "calc": calc, "math": math}
+    locs = {"data": with_blank_flags(res, [] if data is None else data), "np": np, "calc": calc, "math": math}
     exec(f"result = {res.code}", locs)
     return locs["result"]
 
@@ -96,6 +97,7 @@ def test_sum_tells_references_from_computed_values(formula, data, expected):
         # Computed text is #VALUE! in Calc; text reached through a reference is skipped.
         pytest.param("=SUM(BASE(10;2))", None, id="text_function"),
         pytest.param("=SUM(LEFT(A1;1))", CalcRange([["x"]]), id="left"),
+        pytest.param('=SUM(A1&"1")', CalcRange([[1]]), id="join"),
         pytest.param('=SUM(IF(A1>0;"x";0))', CalcRange([[1.0]]), id="if_text_branch"),
         pytest.param("=SUM(VLOOKUP(1;A1:B1;2;0))", CalcRange([[1.0, "txt"]]), id="lookup_text"),
     ],
@@ -128,7 +130,7 @@ def test_sum_of_an_index_among_several_arguments_skips_its_text():
 
 
 # B1 '5 (text). Calc: SUM(IF(A1>0;"x";B1)) is #VALUE! when "x" is taken and 0 when B1 is.
-@pytest.mark.parametrize("formula", ['=SUM("3";A1:A3)', '=SUM(A1&"1")', '=SUM(IFERROR(A1;"none"))', '=SUM(IF(A1>0;"x";B1))', '=SUM(IF(A1>0;B1;TRUE()))'])
+@pytest.mark.parametrize("formula", ['=SUM("3";A1:A3)', '=SUM(IFERROR(A1;"none"))', '=SUM(IF(A1>0;"x";B1))', '=SUM(IF(A1>0;B1;TRUE()))'])
 def test_sum_of_text_arguments_stays_native(formula):
     assert not translate_formula(formula, "Z1").ok
 

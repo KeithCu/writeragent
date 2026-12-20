@@ -19,6 +19,7 @@ from plugin.scripting.calc_range import CalcRange
 
 from plugin.calc.spreadsheet_import.preprocess import normalize_lo_formula_for_parse
 from plugin.calc.spreadsheet_import.translate import FUNCTION_EMITTERS, TranslationError, translate_formula
+from tests.calc.import_data import with_blank_flags
 from plugin.scripting.venv.calc_functions_util import nan_error_code
 import pytest
 
@@ -320,7 +321,7 @@ def test_translate_tier_abc_functions():
 
 
 def exec_result(res, data):
-    locs = {"data": data, "np": np, "calc": calc, "math": math, "dt": dt}
+    locs = {"data": with_blank_flags(res, data), "np": np, "calc": calc, "math": math, "dt": dt}
     code = f"result = {res.code}"
     exec(code, locs)
     return locs["result"]
@@ -941,13 +942,13 @@ def test_translate_mid_and_left_cell_valued_counts():
     res_mid = translate_formula("=MID(A1;B1;C1)", "A1")
     assert res_mid.ok
     # Multiple cell references are passed as a list of arguments matching data[i]
-    locs = {"data": ["abcdef", 2, 3], "np": np, "calc": calc, "math": math, "dt": dt}
+    locs = {"data": with_blank_flags(res_mid, ["abcdef", 2, 3]), "np": np, "calc": calc, "math": math, "dt": dt}
     exec(f"result = {res_mid.code}", locs)
     assert locs["result"] == "bcd"
 
     res_left = translate_formula("=LEFT(A1;B1)", "A1")
     assert res_left.ok
-    locs = {"data": ["abcdef", 2], "np": np, "calc": calc, "math": math, "dt": dt}
+    locs = {"data": with_blank_flags(res_left, ["abcdef", 2]), "np": np, "calc": calc, "math": math, "dt": dt}
     exec(f"result = {res_left.code}", locs)
     assert locs["result"] == "ab"
 
@@ -1535,20 +1536,54 @@ def test_translate_logical_error_keeps_its_error_code():
 @pytest.mark.parametrize(
     "formula",
     [
-        '=IF(A1="";1;2)',
-        '=IF(""<>A1;1;2)',
-        "=ISBLANK(A1)",
-        "=ISNUMBER(Sheet1.A1)",
         "=ISTEXT(Company_Name)",
-        '=A1&" units"',
         '="x"&Company_Name',
         '=IF(Company_Name="";"Company not specified";Company_Name)&" | CHF m"',
     ],
 )
 def test_translate_single_cell_blank_tests_stay_native(formula):
-    # One empty cell reaches =PY() as 0, so "" tests, ISBLANK/ISNUMBER/ISTEXT and & on it would be
-    # wrong. A name may be one cell, so it is treated the same way.
+    # A name may cover one cell or a range, so a blank test on it keeps the native formula.
     res = translate_formula(formula, "B1")
+    assert not res.ok
+    assert res.reason == "UNSUPPORTED_FUNCTION"
+
+
+# How one cell reaches =PY(): an empty cell as 0, a cell holding ="" as None. Calc's ISBLANK of
+# the cell is passed too, so Python can tell them apart. Expected values are from LibreOffice
+# 26.8, for an empty cell, ="", 0 and the text "x".
+_ONE_CELL = {"blank": (CalcRange([[0]]), True), "empty_text": (CalcRange([[None]]), False), "zero": (CalcRange([[0]]), False), "text": (CalcRange([["x"]]), False)}
+
+
+@pytest.mark.parametrize(
+    ("formula", "expected"),
+    [
+        ('=IF(A1="";1;2)', {"blank": 1, "empty_text": 1, "zero": 2, "text": 2}),
+        ('=IF(""<>A1;1;2)', {"blank": 2, "empty_text": 2, "zero": 1, "text": 1}),
+        ("=ISBLANK(A1)", {"blank": True, "empty_text": False, "zero": False, "text": False}),
+        ("=ISNUMBER(Sheet1.A1)", {"blank": False, "empty_text": False, "zero": True, "text": False}),
+        ("=ISTEXT(A1)", {"blank": False, "empty_text": True, "zero": False, "text": True}),
+        ('=A1&" units"', {"blank": " units", "empty_text": " units", "zero": "0 units", "text": "x units"}),
+        ("=LEN(A1)", {"blank": 0, "empty_text": 0, "zero": 1, "text": 1}),
+        ("=IF(ISBLANK(A1);0;LEN(A1))", {"blank": 0, "empty_text": 0, "zero": 1, "text": 1}),
+    ],
+)
+def test_translate_single_cell_blank_tests_pass_isblank(formula, expected):
+    res = translate_formula(formula, "B1")
+    assert res.ok, res.reason
+    assert any(name.startswith("ISBLANK(") for name in res.data_ranges)
+    for case, want in expected.items():
+        cell, blank = _ONE_CELL[case]
+        locs = {"data": with_blank_flags(res, cell, (0,) if blank else ()), "np": np, "calc": calc, "math": math, "dt": dt}
+        exec(f"result = {res.code}", locs)
+        got = locs["result"]
+        got = got.values[0][0] if isinstance(got, CalcRange) else got
+        assert got == want, (case, got)
+
+
+def test_translate_caps_isblank_arguments():
+    # Up to three tested cells convert; more keep the native formula, so =PY() stays readable.
+    assert translate_formula("=CONCAT(A1;B1;C1)", "Z1").ok
+    res = translate_formula("=CONCAT(A1;B1;C1;D1)", "Z1")
     assert not res.ok
     assert res.reason == "UNSUPPORTED_FUNCTION"
 
