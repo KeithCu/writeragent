@@ -1039,6 +1039,88 @@ def test_searching_restores_the_default_afterwards():
     assert countif(cells, "x*") == 2.0
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        pytest.param("1", 1.0, id="numeric_text"),
+        pytest.param(" -2.5 ", -2.5, id="padded_text"),
+        pytest.param("50%", 0.5, id="percent_text"),
+        pytest.param("1e3", 1000.0, id="exponent_text"),
+        pytest.param(True, 1.0, id="true"),
+        pytest.param(False, 0.0, id="false"),
+        pytest.param(None, 0.0, id="blank"),
+        pytest.param(7, 7, id="number"),
+    ],
+)
+def test_num_converts_like_calc_get_double(value, expected):
+    from plugin.scripting.calc_functions import num
+
+    assert num(value) == expected
+
+
+@pytest.mark.parametrize("value", ["abc", "", "   "])
+def test_num_non_numeric_text_is_value_error(value):
+    from plugin.scripting.calc_functions import num
+    from plugin.scripting.venv.calc_functions_util import VALUE_NAN, nan_error_code
+
+    assert nan_error_code(num(value)) == nan_error_code(VALUE_NAN)
+
+
+def test_num_keeps_an_error_token_code():
+    from plugin.scripting.calc_functions import num
+    from plugin.scripting.venv.calc_functions_util import nan_error_code
+
+    assert nan_error_code(num("#DIV/0!")) == 532
+
+
+def test_num_converts_an_object_column_element_by_element():
+    from plugin.scripting.calc_functions import num
+
+    out = num(np.array(["1", True, None, 4.0], dtype=object))
+    assert out.dtype == np.float64
+    assert out.tolist() == [1.0, 1.0, 0.0, 4.0]
+
+
+def test_num_of_a_one_cell_reference_holding_empty_text_is_value_error():
+    # The add-in sends a blank one-cell reference as 0, so None there is ="" (#VALUE! in Calc).
+    from plugin.scripting.calc_functions import num
+    from plugin.scripting.calc_range import CalcRange
+    from plugin.scripting.venv.calc_functions_util import VALUE_NAN, nan_error_code
+
+    assert nan_error_code(num(None, 1)) == nan_error_code(VALUE_NAN)
+    assert nan_error_code(num(CalcRange([[None]]), 1)) == nan_error_code(VALUE_NAN)
+
+
+@pytest.mark.parametrize(("cell", "expected"), [(0, 0.0), ("1.1", 1.1), (True, 1.0)])
+def test_num_of_a_one_cell_reference_is_its_value(cell, expected):
+    # A one-cell reference arrives as a 1x1 CalcRange; a blank one arrives as 0.
+    from plugin.scripting.calc_functions import num
+    from plugin.scripting.calc_range import CalcRange
+
+    assert num(CalcRange([[cell]]), 1) == expected
+
+
+def test_num_keeps_the_shape_of_a_one_cell_range():
+    from plugin.scripting.calc_functions import num
+    from plugin.scripting.calc_range import CalcRange
+
+    numeric = CalcRange([[0.0]])
+    assert num(numeric) is numeric
+    out = num(CalcRange([["2"]]))
+    assert isinstance(out, np.ndarray)
+    assert out.shape == (1, 1)
+    assert out.tolist() == [[2.0]]
+
+
+def test_num_converts_a_string_array_element_by_element():
+    from plugin.scripting.calc_functions import num
+
+    assert num(np.array(["1", "-2"])).tolist() == [1.0, -2.0]
+    out = num(np.array([b"3", b"bad"], dtype="S"))
+    assert out[0] == 3.0
+    assert math.isnan(out[1])
+
+
 def test_sumifs_error_sum_range():
     assert calc.sumifs("#DIV/0!", [1], 1) == "#DIV/0!"
     assert calc.sumifs(" #N/A ", [1], 1) == "#N/A"

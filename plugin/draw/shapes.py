@@ -2049,6 +2049,16 @@ def _remove_live_shapes(page: Any, shapes: list[tuple[Any, str]], *, doc: Any) -
     remove_shapes(page, [_live_shape(page, s_obj, name) for s_obj, name in shapes], doc=doc)
 
 
+# Strict providers (Groq) reject keys an object schema does not declare, so items must list
+# shape_upsert's properties (do not shrink back to {"type": "object"}). Derived from
+# UpsertShape so the two cannot drift; page is top-level only (validate rejects it in items).
+_UPSERT_SHAPE_PARAMS = cast("dict[str, Any]", UpsertShape.parameters)
+_UPSERT_MANY_ITEM_SCHEMA: dict[str, Any] = {
+    **_UPSERT_SHAPE_PARAMS,
+    "properties": {k: v for k, v in _UPSERT_SHAPE_PARAMS["properties"].items() if k != "page"},
+}
+
+
 class UpsertShapesMany(_AnyDocumentShapeTool):
     name: str | None = "shape_upsert_many"
     description: str = (
@@ -2061,7 +2071,7 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
         "properties": {
             "shapes": {
                 "type": "array",
-                "items": {"type": "object"},
+                "items": _UPSERT_MANY_ITEM_SCHEMA,
                 "description": "List of shape_upsert argument objects (without page).",
             },
             "page": DRAW_PAGE_PROPERTY,
