@@ -1076,6 +1076,9 @@ def test_seriessum_propagates_errors():
         (r"\P{L}", "5", 1.0),
         (r"[\p{L}0-9]+", "é9", 1.0),
         (r"[[:upper:]]", "É", 1.0),
+        (r"[[:alpha:]]", "²", 0.0),  # ICU Alphabetic: no superscript digits
+        (r"[[:alpha:]]+", "Ⅻé", 1.0),  # a letter number and a letter
+        (r"[[:alnum:]]+", "a1", 1.0),
     ],
 )
 def test_searching_unicode_properties_match_icu(pattern, text, expected):

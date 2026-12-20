@@ -1250,7 +1250,9 @@ def with_search_mode(mode: str, f: Callable[[], Any]) -> Any:
 # quoting and the common \p{...} properties are rewritten; anything else re rejects raises,
 # so the cell shows an error instead of silently matching nothing.
 _POSIX_CLASSES = {
-    "alpha": "^\\W\\d_", "digit": "\\d", "alnum": "^\\W_", "space": "\\s", "upper": "\\p{Lu}",
+    # ICU alpha is the Alphabetic property: letters, letter numbers and some marks (the marks,
+    # Other_Alphabetic, aren't in unicodedata and are left out).
+    "alpha": "\\p{L}\\p{Nl}", "digit": "\\d", "alnum": "\\p{L}\\p{Nl}\\d", "space": "\\s", "upper": "\\p{Lu}",
     "lower": "\\p{Ll}", "punct": "\\p{P}", "xdigit": "0-9A-Fa-f", "word": "\\w",
 }
 
