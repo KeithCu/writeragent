@@ -1215,6 +1215,8 @@ def chooserows(array: Any, *row_nums: Any) -> list[list[Any]] | float | str:
 def ceiling(number: Any, significance: Any = None, mode: Any = None) -> float | str | np.ndarray:
     """ODF CEILING: Calc's rounding of a negative number toward zero, Err:502 for opposite signs (ScCeil)."""
     if significance is None:
+        if mode is not None:
+            return map_number_args(lambda x, m: calc_ceil_floor(x, OMITTED, m, True), number, mode)
         return map_number_args(lambda x: calc_ceil_floor(x, OMITTED, OMITTED, True), number)
     if mode is None:
         return map_number_args(lambda x, d: calc_ceil_floor(x, d, OMITTED, True), number, significance)

@@ -866,7 +866,8 @@ def calc_ceil_floor(value: Any, significance: Any, mode: Any, ceil: bool) -> flo
     away = m != 0
     if x == 0.0 or dec == 0.0:
         return 0.0
-    if x * dec < 0:
+    # Compare signs, not the product: 1E-200 * -1E-200 underflows to -0.0.
+    if (x < 0) != (dec < 0):
         return ILLEGAL_ARGUMENT_NAN
     q = x / dec
     toward_floor = ceil == (not away and x < 0)
