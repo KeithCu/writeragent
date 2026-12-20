@@ -30,7 +30,7 @@ def test_corpus_sum_left_as_calc():
     "value, value_2",
     [
         pytest.param('=TEXT(B5; "MMMM")', "calc.fmt", id="test_corpus_text_month_emission"),
-        pytest.param("=ROUNDUP(C4; 0)", "np.ceil", id="test_corpus_roundup_emission"),
+        pytest.param("=ROUNDUP(C4; 0)", "calc.roundup", id="test_corpus_roundup_emission"),
     ],
 )
 def test_corpus_text_month_emission(value, value_2):

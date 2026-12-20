@@ -19,6 +19,8 @@ import numpy as np
 
 from .calc_functions_t_z import vlookup
 from .calc_functions_util import (
+    calc_ceil_floor,
+    map_number_args,
     DIV0_NAN,
     ILLEGAL_ARGUMENT_NAN,
     MAX_GENERATED_CELLS,
@@ -124,6 +126,7 @@ __all__ = [
     "finv",
     "fisher",
     "fisherinv",
+    "floor",
     "fixed",
     "forecast",
     "forecast_linear",
@@ -1220,3 +1223,14 @@ def expand(array: Any, rows: Any = OMITTED, cols: Any = OMITTED, pad_with: Any =
 
 def hstack(*arrays: Any) -> list[list[Any]] | float:
     return stack_grids(arrays, axis=1)
+
+
+def floor(number: Any, significance: Any = OMITTED, mode: Any = OMITTED) -> float | str | np.ndarray:
+    """ODF FLOOR: the mirror of ceiling (ScFloor)."""
+    if significance is OMITTED:
+        if mode is not OMITTED:
+            return map_number_args(lambda x, m: calc_ceil_floor(x, OMITTED, m, False), number, mode)
+        return map_number_args(lambda x: calc_ceil_floor(x, OMITTED, OMITTED, False), number)
+    if mode is OMITTED:
+        return map_number_args(lambda x, d: calc_ceil_floor(x, d, OMITTED, False), number, significance)
+    return map_number_args(lambda x, d, m: calc_ceil_floor(x, d, m, False), number, significance, mode)

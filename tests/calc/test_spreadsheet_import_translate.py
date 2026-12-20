@@ -1307,7 +1307,7 @@ def test_translate_numbers_agg_rejects_string_literal():
         ),
         pytest.param(
             "=ROUND(A1:.A10;1)",
-            "(np.sign(calc.num(np.asarray(calc.trimrange(data, 2, 2), dtype='object'))) * np.floor(np.abs(calc.num(np.asarray(calc.trimrange(data, 2, 2), dtype='object'))) * 10.0**np.asarray(1, dtype=np.int64) + 0.5) / 10.0**np.asarray(1, dtype=np.int64))",
+            "calc.round_(calc.num(np.asarray(calc.trimrange(data, 2, 2), dtype='object')), 1)",
             ["A1:A10"],
             True,
             id="round",

@@ -936,10 +936,17 @@ def test_date_functions_read_a_text_date_argument():
 
 def test_datevalue_keeps_a_coded_error():
     assert nan_error_code(calc.datevalue(NA_NAN)) == nan_error_code(NA_NAN)
-    assert calc.ifna(calc.datevalue(NA_NAN), 0) == 0
+    assert calc.ifna(lambda: calc.datevalue(NA_NAN), 0) == 0
 
 
 def test_year_month_day_return_the_error_inside_a_range():
     rng = CalcRange([[36000.0], [NA_NAN]])
     for fn in (calc.year, calc.month, calc.day):
         assert nan_error_code(fn(rng)) == nan_error_code(NA_NAN)
+
+
+@pytest.mark.parametrize(("serial", "part", "expected"), [(36923.0 - 1e-11, "month", 2.0), (21915.999999999996, "year", 1960.0)])
+def test_date_parts_floor_like_calc(serial, part, expected):
+    from plugin.scripting.venv.calc_functions_util import date_part
+
+    assert date_part(serial, part) == expected

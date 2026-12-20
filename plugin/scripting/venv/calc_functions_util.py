@@ -52,7 +52,7 @@ from __future__ import annotations
 import calendar
 import contextvars
 import datetime as dt
-from decimal import Decimal, InvalidOperation, Overflow, ROUND_HALF_UP, localcontext
+from decimal import ROUND_DOWN, ROUND_HALF_UP, ROUND_UP, Decimal, InvalidOperation, Overflow, localcontext
 from functools import lru_cache, wraps
 import math
 import operator
@@ -365,6 +365,62 @@ def map_scalar_args(fn: Callable[..., float], *args: Any) -> float | np.ndarray:
     return out
 
 
+
+def map_number_args(fn: Callable[..., float], *args: Any) -> float | str | np.ndarray:
+    """``map_scalar_args`` for number arguments, reading a one-cell reference as one value.
+
+    A blank one-cell reference arrives as 0, so a None there is empty text (``=""``), which a
+    number argument reads as #VALUE!. Inside a larger range a None is a blank and stays 0.
+    A coded error inside a referenced range is the result. In a computed array, such as a
+    vectorized column, each element keeps its own error: a NaN element (a row whose SQRT failed,
+    an inner CEILING's Err:502) is that element's result and never a blank, so one bad row does
+    not change the others.
+    """
+    one = [
+        (VALUE_NAN if a.values[0][0] is None else a.values[0][0]) if isinstance(a, CalcRange) and a.shape == (1, 1) else a
+        for a in args
+    ]
+    # A coded error inside a referenced range is the result, as for a helper with propagate_errors.
+    err = params_error(*[a for a in one if isinstance(a, CalcRange)])
+    if err is not None:
+        return err
+    # A blank in a large numeric range arrives as a plain NaN; it is 0 like a None blank. A NaN in a
+    # computed array is that element's error and stays.
+    arrays = [_range_blanks_as_none(a) if isinstance(a, CalcRange) else np.asarray(a, dtype=object) for a in one]
+    if all(a.ndim == 0 for a in arrays):
+        return _number_call(fn, one)
+    broadcasted = np.broadcast_arrays(*arrays)
+    out = np.empty(broadcasted[0].shape, dtype=float)
+    for idx in np.ndindex(out.shape):
+        out[idx] = _number_call(fn, [a[idx] for a in broadcasted])
+    return out
+
+
+def _range_blanks_as_none(rng: CalcRange) -> np.ndarray:
+    """A referenced range's values as an object array, with its blanks (None or a plain NaN) as None."""
+    arr = np.asarray(rng.values, dtype=object)
+    out = arr.copy()
+    for idx in np.ndindex(arr.shape):
+        if is_range_blank(arr[idx]):
+            out[idx] = None
+    return out
+
+
+def _number_call(fn: Callable[..., float], values: list[Any]) -> float:
+    """fn of one set of number arguments; the last NaN argument (Calc pops from the last) is the result.
+
+    An overflow (a quotient too large to round) is #NUM! for that element only.
+    """
+    for v in reversed(values):
+        if isinstance(v, (float, np.floating)) and math.isnan(v):
+            return float(v)
+    try:
+        return fn(*values)
+    except OverflowError:
+        return error_nan("#NUM!")
+    except (ValueError, TypeError):
+        return VALUE_NAN
+
 def propagate_errors(fn: Callable[..., Any]) -> Callable[..., Any]:
     """Return the error of an argument instead of calling fn.
 
@@ -466,7 +522,8 @@ def date_part(val: Any, part: str) -> float:
         return VALUE_NAN
     if math.isnan(f):
         return f
-    d = serial_to_date(math.floor(f))
+    # approxFloor: arithmetic that lands just below a whole day still means that day.
+    d = serial_to_date(approx_floor(f))
     return ILLEGAL_ARGUMENT_NAN if d is None else float(getattr(d, part))
 
 
@@ -760,6 +817,100 @@ def approx_floor(x: float) -> int:
     """Floor with Calc's approximate-value nudge (rtl::math::approxFloor, include/rtl/math.hxx)."""
     # inf raises OverflowError (#NUM!), NaN raises ValueError, like int().
     return math.floor(approx_value(x))
+
+
+def approx_ceil(x: float) -> int:
+    """Ceiling with Calc's approximate-value nudge (rtl::math::approxCeil)."""
+    return math.ceil(approx_value(x))
+
+
+def _round_arg(val: Any) -> float:
+    """A rounding function's number argument: a blank is 0, TRUE/FALSE are 1/0, numeric text such
+    as "50%" or "1,000" is its number and other text is #VALUE! (GetDouble)."""
+    v = cell_value(val)
+    if v is None:
+        return 0.0
+    if isinstance(v, str):
+        # An error token from a helper such as calc.index (#REF!) keeps its error.
+        if is_error_token(v):
+            return error_nan(v)
+        parsed = parse_number_text(v.strip(), for_value=True) if v.strip() else None
+        return VALUE_NAN if parsed is None else parsed
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return VALUE_NAN
+
+
+def calc_round(value: Any, digits: Any, rounding: str) -> float:
+    """ROUND, ROUNDUP or ROUNDDOWN of one value (ScRound, interpr2.cxx; rtl::math::round).
+
+    Calc rounds the value it shows to 15 significant digits, so 2.675 rounds to 2.68 and two
+    values that differ only past the 15th digit round alike. ``rounding`` is a decimal module
+    mode: ROUND_HALF_UP, ROUND_UP (away from zero) or ROUND_DOWN (toward zero). A count of
+    places is truncated toward zero; ``digits`` OMITTED is the one-argument form (0 places).
+
+    ROUNDUP of a positive value with a count of places under 12 first cuts the value to 12
+    significant digits (tdf#124286, ScInterpreter::RoundNumber), so ROUNDUP(8.06-8;2) is 0.06,
+    not 0.07. ROUNDDOWN, negative values and the one-argument form skip that step.
+    """
+    omitted = digits is OMITTED
+    x = _round_arg(value)
+    d = 0.0 if omitted else _round_arg(digits)
+    if math.isnan(x) or not math.isfinite(d):
+        return x if math.isnan(x) else (d if math.isnan(d) else ILLEGAL_ARGUMENT_NAN)
+    if math.isinf(x) or x == 0.0:
+        return x
+    places = int(approx_value(d))
+    if rounding == ROUND_UP and not omitted and x > 0 and places < 12 and x < 1e12:
+        x = _truncate_significant(x, 12)
+    v = Decimal(repr(approx_value(x)))
+    # Past the 17th significant digit there is nothing left to round.
+    if places > 17 - v.adjusted():
+        return x
+    if places < -400:
+        return 0.0
+    with localcontext() as ctx:
+        ctx.prec = max(40, v.adjusted() + places + 5)
+        return float(v.quantize(Decimal(1).scaleb(-places), rounding=rounding))
+
+
+def _truncate_significant(x: float, digits: int) -> float:
+    """x cut to ``digits`` significant digits, after taking the 15-digit value Calc shows.
+
+    Calc's ROUNDUP drops the digits past the 12th (5.000000000007 rounds up to 5), and the
+    15-digit step keeps 1.15, stored as 1.1499999..., at 1.15.
+    """
+    v = Decimal(repr(approx_value(x)))
+    with localcontext() as ctx:
+        ctx.prec = 40
+        return float(v.quantize(Decimal(1).scaleb(v.adjusted() - digits + 1), rounding=ROUND_DOWN))
+
+
+def calc_ceil_floor(value: Any, significance: Any, mode: Any, ceil: bool) -> float:
+    """ODF CEILING or FLOOR of one value (ScCeil/ScFloor with bODFF, interpr2.cxx).
+
+    A zero value or significance is 0, opposite signs are Err:502, and a negative value rounds
+    toward zero unless ``mode`` is non-zero (then away from zero). ``significance`` OMITTED means
+    the one-argument form, whose significance is 1 with the value's sign; a blank (None) is 0.
+    """
+    x = _round_arg(value)
+    dec = (-1.0 if x < 0 else 1.0) if significance is OMITTED else _round_arg(significance)
+    m = 0.0 if mode is OMITTED else _round_arg(mode)
+    for arg in (x, dec, m):
+        if math.isnan(arg):
+            return arg
+    if not (math.isfinite(x) and math.isfinite(dec)):
+        return ILLEGAL_ARGUMENT_NAN
+    away = m != 0
+    if x == 0.0 or dec == 0.0:
+        return 0.0
+    # Compare signs, not the product: 1E-200 * -1E-200 underflows to -0.0.
+    if (x < 0) != (dec < 0):
+        return ILLEGAL_ARGUMENT_NAN
+    q = x / dec
+    toward_floor = ceil == (not away and x < 0)
+    return float(approx_floor(q) if toward_floor else approx_ceil(q)) * dec
 
 
 _RADIX_DIGITS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"

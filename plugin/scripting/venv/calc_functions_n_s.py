@@ -15,6 +15,7 @@ import math
 import sys
 import re
 import statistics
+from decimal import ROUND_DOWN, ROUND_HALF_UP, ROUND_UP
 from typing import Any, Callable
 
 import numpy as np
@@ -22,6 +23,7 @@ import numpy as np
 from plugin.scripting.calc_range import CalcRange
 
 from .calc_functions_util import (
+    calc_round,
     DIV0_NAN,
     ILLEGAL_ARGUMENT_NAN,
     MAX_GENERATED_CELLS,
@@ -50,6 +52,7 @@ from .calc_functions_util import (
     is_number,
     is_range_blank,
     logical_bits,
+    map_number_args,
     map_scalar_args,
     multi_criteria_mask,
     npf_annuity,
@@ -120,7 +123,10 @@ __all__ = [
     "regex",
     "rept",
     "right",
+    "round_",
+    "rounddown",
     "roundsig",
+    "roundup",
     "rri",
     "rsq",
     "search",
@@ -1512,3 +1518,24 @@ def roundsig(value: Any, digits: Any) -> float:
     except OverflowError:
         return float("nan")
     return finite_or_nan(res)
+
+
+def round_(number: Any, digits: Any = OMITTED) -> float | str | np.ndarray:
+    """ROUND half away from zero, on the 15-digit value Calc shows (ScRound, rtl::math::round)."""
+    if digits is OMITTED:
+        return map_number_args(lambda x: calc_round(x, OMITTED, ROUND_HALF_UP), number)
+    return map_number_args(lambda x, d: calc_round(x, d, ROUND_HALF_UP), number, digits)
+
+
+def roundup(number: Any, digits: Any = OMITTED) -> float | str | np.ndarray:
+    """ROUNDUP away from zero, on the 15-digit value Calc shows."""
+    if digits is OMITTED:
+        return map_number_args(lambda x: calc_round(x, OMITTED, ROUND_UP), number)
+    return map_number_args(lambda x, d: calc_round(x, d, ROUND_UP), number, digits)
+
+
+def rounddown(number: Any, digits: Any = OMITTED) -> float | str | np.ndarray:
+    """ROUNDDOWN toward zero, on the 15-digit value Calc shows."""
+    if digits is OMITTED:
+        return map_number_args(lambda x: calc_round(x, OMITTED, ROUND_DOWN), number)
+    return map_number_args(lambda x, d: calc_round(x, d, ROUND_DOWN), number, digits)
