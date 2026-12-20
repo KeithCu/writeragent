@@ -2049,11 +2049,13 @@ def _remove_live_shapes(page: Any, shapes: list[tuple[Any, str]], *, doc: Any) -
     remove_shapes(page, [_live_shape(page, s_obj, name) for s_obj, name in shapes], doc=doc)
 
 
-assert UpsertShape.parameters is not None
-# Derive the item schema from UpsertShape so both tools share the same properties without drift.
+# Strict providers (Groq) reject keys an object schema does not declare, so items must list
+# shape_upsert's properties (do not shrink back to {"type": "object"}). Derived from
+# UpsertShape so the two cannot drift; page is top-level only (validate rejects it in items).
+_UPSERT_SHAPE_PARAMS = cast("dict[str, Any]", UpsertShape.parameters)
 _UPSERT_MANY_ITEM_SCHEMA: dict[str, Any] = {
-    **UpsertShape.parameters,
-    "properties": {k: v for k, v in UpsertShape.parameters["properties"].items() if k != "page"},
+    **_UPSERT_SHAPE_PARAMS,
+    "properties": {k: v for k, v in _UPSERT_SHAPE_PARAMS["properties"].items() if k != "page"},
 }
 
 

@@ -15,6 +15,7 @@ import pytest
 
 from plugin.framework.config import save
 from plugin.framework.errors import DocumentDisposedError, make_tool_error
+from plugin.framework.tool import prepare_tool_call
 from plugin.draw.shapes import (
     AlignShapes,
     ConnectShapes,
@@ -2028,13 +2029,42 @@ def test_upsert_many_item_schema_matches_upsert_minus_page():
     assert UpsertShape.parameters is not None
     assert UpsertShapesMany.parameters is not None
     items_schema = UpsertShapesMany.parameters["properties"]["shapes"]["items"]
-    expected_props = {k: v for k, v in UpsertShape.parameters["properties"].items() if k != "page"}
-    assert "page" in UpsertShape.parameters["properties"]
+    src_props = UpsertShape.parameters["properties"]
+    assert "page" in src_props
     assert "page" not in items_schema["properties"]
-    assert items_schema["properties"] == expected_props
+    assert set(items_schema["properties"]) == set(src_props) - {"page"}
+    assert all(items_schema["properties"][k] == src_props[k] for k in items_schema["properties"])
     assert items_schema["type"] == "object"
     assert items_schema["required"] == ["action"]
     assert "additionalProperties" not in items_schema
+
+
+def test_upsert_many_prepare_tool_call_coerces_items_and_drops_optional_nulls():
+    tool = UpsertShapesMany()
+    ctx = SimpleNamespace(doc_type="draw", caller="chat")
+    prepared = prepare_tool_call(
+        tool,
+        ctx,
+        "shape_upsert_many",
+        {
+            "shapes": [
+                {
+                    "action": "create",
+                    "shape_type": "rectangle",
+                    "x": "100",
+                    "y": 0,
+                    "width": 10,
+                    "height": 10,
+                    "text": None,
+                }
+            ]
+        },
+    )
+    assert prepared.error is None
+    item = prepared.kwargs["shapes"][0]
+    assert item["x"] == 100
+    assert type(item["x"]) is int
+    assert "text" not in item
 
 
 def test_apply_shape_properties_line_style_gradient_transparency_and_flip():
