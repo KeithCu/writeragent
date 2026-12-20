@@ -25,6 +25,7 @@ from plugin.scripting.calc_range import CalcRange
 
 from .calc_functions_util import (
     CalcErrorValue,
+    CalcText,
     calc_round,
     DIV0_NAN,
     ILLEGAL_ARGUMENT_NAN,
@@ -1479,7 +1480,8 @@ def sum_scalar(value: Any, reference: bool = False) -> Any:
             )
         return value
     if isinstance(value, str):
-        return error_nan(value) if is_error_token(value) else VALUE_NAN
+        # A quoted text from the formula is text even when it spells an error.
+        return error_nan(value) if is_error_token(value) and not isinstance(value, CalcText) else VALUE_NAN
     if value is None:
         return 0.0
     return value

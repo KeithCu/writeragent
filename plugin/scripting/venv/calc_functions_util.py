@@ -925,22 +925,30 @@ def calc_ceil_floor_xcl(value: Any, significance: Any, ceil: bool) -> float:
 
     The value rounds to a multiple of the significance, up (CEILING) or down (FLOOR) on the
     quotient, so a negative value with a positive significance rounds toward +inf for CEILING.
-    A zero value is 0. A zero significance is 0 for CEILING and Err:502 for FLOOR, and a positive
-    value with a negative significance is Err:502.
+    A zero value is 0. A zero significance is 0 for CEILING and Err:502 for FLOOR. Calc tests the
+    product of the two: positive rounds on x/significance, a negative value rounds on
+    x/-significance the other way, and anything else is Err:502, so a positive value with a
+    negative significance, or a positive product too small for a double (1E-200 and 1E-200),
+    is Err:502. An infinite argument (EXP(1000)) is #NUM!.
     """
     x = _round_arg(value)
     dec = _round_arg(significance)
     for arg in (x, dec):
         if math.isnan(arg):
             return arg
+    if not (math.isfinite(x) and math.isfinite(dec)):
+        return error_nan("#NUM!")
     if x == 0.0:
         return 0.0
     if dec == 0.0:
         return 0.0 if ceil else ILLEGAL_ARGUMENT_NAN
-    if x > 0 and dec < 0:
-        return ILLEGAL_ARGUMENT_NAN
-    q = x / dec
-    return float(approx_ceil(q) if ceil else approx_floor(q)) * dec
+    if x * dec > 0:
+        q = x / dec
+        return float(approx_ceil(q) if ceil else approx_floor(q)) * dec
+    if x < 0:
+        q = x / -dec
+        return float(approx_floor(q) if ceil else approx_ceil(q)) * -dec
+    return ILLEGAL_ARGUMENT_NAN
 
 
 _RADIX_DIGITS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
