@@ -20,9 +20,11 @@ from typing import Any, Callable
 
 import numpy as np
 
+from plugin.contrib.smolagents.local_python_executor import InterpreterError
 from plugin.scripting.calc_range import CalcRange
 
 from .calc_functions_util import (
+    CalcErrorValue,
     calc_round,
     DIV0_NAN,
     ILLEGAL_ARGUMENT_NAN,
@@ -157,6 +159,7 @@ __all__ = [
     "sumif",
     "sumifs",
     "sum_",
+    "sum_scalar",
     "sumproduct",
     "sumsq",
     "syd",
@@ -1429,7 +1432,8 @@ def sum_(*args: Any) -> float | str:
     (SUM(NA();1/0) is #N/A). The sum is compensated (math.fsum), close to Calc's
     Kahan-Babuska summation, and needs one pass over each range.
     """
-    parts = [_sum_numbers(cell_value(arg)) for arg in args]
+    # A reference keeps its CalcRange, so text in a one-cell reference is skipped like any cell text.
+    parts = [_sum_numbers(arg if isinstance(arg, CalcRange) else cell_value(arg)) for arg in args]
     for numbers in parts:
         if any(v != v for v in numbers):
             return first_error([v for v in numbers if v != v]) or float("nan")
@@ -1438,6 +1442,46 @@ def sum_(*args: Any) -> float | str:
     except OverflowError:
         return float("nan")  # Calc shows #NUM! for an overflow
     return finite_or_nan(total)
+
+
+def sum_scalar(value: Any) -> Any:
+    """A SUM argument that is a computed value, not a reference (IterateParameters, interpr6.cxx).
+
+    TRUE and FALSE count as 1 and 0, text is #VALUE! (Calc's default conversion setting) and an
+    error token is that error. A computed array counts its numbers and logicals and skips its
+    text. ``value`` may be a function: a raised error (1/0) is then that argument's error, so
+    SUM can return the leftmost error as Calc does: IFNA(SUM(NA();1/0);0) is 0.
+    """
+    if callable(value):
+        try:
+            value = value()
+        except InterpreterError:
+            raise
+        except CalcErrorValue as exc:
+            return error_nan(str(exc))
+        except ZeroDivisionError:
+            return DIV0_NAN
+        except OverflowError:
+            return error_nan("#NUM!")
+        except (ValueError, TypeError, ArithmeticError):
+            return VALUE_NAN
+    if isinstance(value, CalcRange):
+        return value
+    if isinstance(value, (bool, np.bool_)):
+        return float(value)
+    if isinstance(value, np.ndarray):
+        if value.dtype.kind == "b":
+            return value.astype(float)
+        if value.dtype == object:
+            return np.array(
+                [float(v) if isinstance(v, (bool, np.bool_)) else v for v in value.ravel()], dtype=object
+            )
+        return value
+    if isinstance(value, str):
+        return error_nan(value) if is_error_token(value) else VALUE_NAN
+    if value is None:
+        return 0.0
+    return value
 
 
 @calc_function

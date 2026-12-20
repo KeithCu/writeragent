@@ -73,9 +73,50 @@ def test_sum_keeps_a_computed_error_token():
 
 
 @pytest.mark.parametrize(
-    "formula",
-    ['=SUM("3";A1:A3)', '=SUM(A1&"1")', '=SUM(IF(A1>0;"x";0))', "=SUM(LEFT(A1;1))", '=SUM(IFERROR(A1;"none"))'],
+    ("formula", "data", "expected"),
+    [
+        # Probed in LibreOffice 26.8 (A1=1, B1="txt", E1=7).
+        pytest.param("=SUM(IF(A1>0;TRUE();2))", CalcRange([[1.0]]), 1.0, id="mixed_if_selects_true"),
+        pytest.param("=SUM(IF(A1>0;TRUE();0))", CalcRange([[1.0]]), 1.0, id="mixed_if_true_or_zero"),
+        pytest.param("=SUM(IF(A1>0;TRUE();2))", CalcRange([[0.0]]), 2.0, id="mixed_if_selects_number"),
+        pytest.param(
+            "=SUM(VLOOKUP(1;A1:E1;5;0))", CalcRange([[1.0, "txt", "#REF!", None, 7.0]]), 7.0, id="lookup_number"
+        ),
+        pytest.param("=SUM(INDEX(A1:B1;1;2))", CalcRange([[1.0, "txt"]]), 0.0, id="index_is_a_reference"),
+        pytest.param("=SUM(IF(A1>0;B1;0))", [CalcRange([[1.0]]), CalcRange([["txt"]])], 0.0, id="if_of_a_reference"),
+    ],
 )
+def test_sum_tells_references_from_computed_values(formula, data, expected):
+    assert float(run(formula, data)) == expected
+
+
+@pytest.mark.parametrize(
+    ("formula", "data"),
+    [
+        # Computed text is #VALUE! in Calc; text reached through a reference is skipped.
+        pytest.param("=SUM(BASE(10;2))", None, id="text_function"),
+        pytest.param("=SUM(LEFT(A1;1))", CalcRange([["x"]]), id="left"),
+        pytest.param('=SUM(IF(A1>0;"x";0))', CalcRange([[1.0]]), id="if_text_branch"),
+        pytest.param("=SUM(VLOOKUP(1;A1:B1;2;0))", CalcRange([[1.0, "txt"]]), id="lookup_text"),
+    ],
+)
+def test_sum_of_computed_text_is_value_error(formula, data):
+    assert nan_error_code(run(formula, data)) == 519
+
+
+def test_sum_text_in_a_one_cell_reference_is_skipped():
+    # A cell holding the text "#REF!" is text, not an error: SUM(C1) is 0 in Calc.
+    assert calc.sum_(CalcRange([["#REF!"]])) == 0.0
+    assert run("=SUM(C1;A1)", [CalcRange([["#REF!"]]), CalcRange([[1.0]])]) == 1.0
+
+
+def test_sum_keeps_the_leftmost_error_when_an_argument_raises():
+    # IFNA(SUM(NA();1/0);0) is 0 in Calc: SUM's error is #N/A, not #DIV/0!.
+    assert run("=IFNA(SUM(NA();1/0);0)") == 0
+    assert nan_error_code(run("=SUM(1/0;NA())")) == 532
+
+
+@pytest.mark.parametrize("formula", ['=SUM("3";A1:A3)', '=SUM(A1&"1")', '=SUM(IFERROR(A1;"none"))'])
 def test_sum_of_text_arguments_stays_native(formula):
     assert not translate_formula(formula, "Z1").ok
 

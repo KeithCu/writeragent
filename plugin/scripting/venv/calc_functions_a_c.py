@@ -1234,6 +1234,9 @@ def concat(*args: Any) -> str | float:
     parts: list[str] = []
     for arg in args:
         values = flatten_range(arg) if is_range_like(arg) else np.asarray(arg, dtype=object).ravel()
+        if isinstance(arg, CalcRange):
+            # A blank in a large numeric range arrives as a plain NaN; it adds nothing.
+            values = [v for v in values if not is_range_blank(v)]
         err = first_error(values)
         if err is not None:
             return err
