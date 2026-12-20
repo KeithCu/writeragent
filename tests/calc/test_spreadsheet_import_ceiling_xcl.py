@@ -48,7 +48,20 @@ def check(got, expected):
         ("=FLOOR.XCL(2.5;-2)", 502),
         ("=FLOOR.XCL(2.5;0)", 502),
         ("=FLOOR.XCL(0;0)", 0.0),
+        # Calc tests the product: a positive one too small for a double is Err:502.
+        ("=CEILING.XCL(1E-200;1E-200)", 502),
+        ("=FLOOR.XCL(1E-200;1E-200)", 502),
+        ("=CEILING.XCL(-1E-200;-1E-200)", -1e-200),
+        # EXP(1000) overflows to infinity in Python; Calc shows #NUM!.
+        ("=CEILING.XCL(EXP(1000);0)", 503),
+        ("=FLOOR.XCL(0;EXP(1000))", 503),
         ("=FLOOR.XCL(10.123456;0.23)", 10.120000000000001),
+        # A rounded result past the largest double is #NUM!, not infinity.
+        ("=CEILING.XCL(1E308;9E307)", 503),
+        ("=FLOOR.XCL(-1E308;9E307)", 503),
+        # The text TRUE or FALSE is 1 or 0.
+        ('=CEILING.XCL("TRUE";1)', 1.0),
+        ('=FLOOR.XCL("FALSE";1)', 0.0),
     ],
 )
 def test_ceiling_and_floor_xcl_match_calc(formula, expected):
