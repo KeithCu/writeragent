@@ -50,12 +50,15 @@ How a helper reports a sheet error. Each function uses one of these, and its tes
 from __future__ import annotations
 
 import calendar
+import contextvars
 import datetime as dt
 from decimal import Decimal, InvalidOperation, Overflow, ROUND_HALF_UP, localcontext
-from functools import wraps
+from functools import lru_cache, wraps
 import math
 import operator
 import re
+import unicodedata
+import sys
 import struct
 from typing import Any, Callable, Iterable, Sequence
 
@@ -1275,8 +1278,8 @@ def npf_period_payment(kind: str, rate: Any, per: Any, nper: Any, pv_val: Any, f
     return npf_result(kind, r, p, n, pv_f, fv_f, t)
 
 
-def wildcard_to_regex(pattern: str) -> re.Pattern[str]:
-    """Compile an Excel/Calc wildcard pattern (*, ?, ~ escape) with IGNORECASE | DOTALL.
+def wildcard_to_regex(pattern: str, *, ignore_case: bool = True) -> re.Pattern[str]:
+    """Compile an Excel/Calc wildcard pattern (*, ?, ~ escape) with DOTALL, and IGNORECASE unless asked not to.
 
     DOTALL matches WildcardSrchFrwrd (i18npool/source/search/textsearch.cxx), which gives newline
     no special treatment.
@@ -1299,12 +1302,150 @@ def wildcard_to_regex(pattern: str) -> re.Pattern[str]:
         else:
             out.append(re.escape(c))
             i += 1
-    return re.compile("".join(out), flags=re.IGNORECASE | re.DOTALL)
+    return re.compile("".join(out), flags=(re.IGNORECASE if ignore_case else 0) | re.DOTALL)
 
 
 def wildcard_fullmatch(pattern: str, text: str) -> bool:
     """Excel-style *, ? and ~ wildcard match against the whole text (case-insensitive)."""
     return wildcard_to_regex(pattern).fullmatch(text) is not None
+
+
+# The document's search settings (Tools > Options > LibreOffice Calc > Calculate), which criteria,
+# exact lookups and SEARCH follow (ScInterpreter::DetectSearchType, sc/source/core/tool/interpr4.cxx).
+# The first letter is the pattern kind: "w" wildcards, "r" regular expressions, "p" plain text.
+# "x" lets a criterion match part of a cell (the "Search criteria = and <> must apply to whole
+# cells" box unticked). "w" alone is Calc's default. Matching ignores case either way, as Calc's does.
+_SEARCH_MODE: contextvars.ContextVar[str] = contextvars.ContextVar("calc_search_mode", default="w")
+
+
+def search_mode() -> str:
+    """The search settings in force, as ``searching`` set them ("w" outside it)."""
+    return _SEARCH_MODE.get()
+
+
+def with_search_mode(mode: str, f: Callable[[], Any]) -> Any:
+    """``f()`` with the document's search settings ``mode`` in force (see ``_SEARCH_MODE``)."""
+    token = _SEARCH_MODE.set(mode)
+    try:
+        return f()
+    finally:
+        _SEARCH_MODE.reset(token)
+
+
+# ICU syntax that Python's re spells differently or lacks. POSIX bracket classes, \Q...\E
+# quoting and the common \p{...} properties are rewritten; anything else re rejects raises,
+# so the cell shows an error instead of silently matching nothing.
+_POSIX_CLASSES = {
+    # ICU alpha is the Alphabetic property: letters, letter numbers and some marks (the marks,
+    # Other_Alphabetic, aren't in unicodedata and are left out).
+    "alpha": "\\p{L}\\p{Nl}", "digit": "\\d", "alnum": "\\p{L}\\p{Nl}\\d", "space": "\\s", "upper": "\\p{Lu}",
+    "lower": "\\p{Ll}", "punct": "\\p{P}", "xdigit": "0-9A-Fa-f", "word": "\\w",
+}
+
+
+@lru_cache(maxsize=64)
+def _category_ranges(name: str) -> str:
+    """The code points of Unicode general category ``name`` (one letter for the whole group,
+    like L, or two, like Lu) as character-class ranges for ``re``.
+
+    An unknown name, such as a script or binary property ICU knows, raises ``re.error``.
+    """
+    if not (len(name) in (1, 2) and name[0] in "LMNPSZC" and name.isalpha()):
+        raise re.error(f"unsupported Unicode property {name!r}")
+    parts: list[str] = []
+    start = -1
+    for cp in range(sys.maxunicode + 2):
+        hit = cp <= sys.maxunicode and unicodedata.category(chr(cp)).startswith(name)
+        if hit and start < 0:
+            start = cp
+        elif not hit and start >= 0:
+            last = cp - 1
+            parts.append(re.escape(chr(start)) if start == last else f"{re.escape(chr(start))}-{re.escape(chr(last))}")
+            start = -1
+    if not parts:
+        raise re.error(f"unsupported Unicode property {name!r}")
+    return "".join(parts)
+
+
+def _unicode_properties(pattern: str) -> str:
+    r"""Replace ICU's ``\p{..}`` and ``\P{..}`` with exact classes (``re`` has neither)."""
+    out: list[str] = []
+    depth = 0
+    i = 0
+    while i < len(pattern):
+        ch = pattern[i]
+        if ch == "\\" and i + 1 < len(pattern):
+            nxt = pattern[i + 1]
+            if nxt in "pP" and pattern.startswith("{", i + 2):
+                close = pattern.find("}", i + 3)
+                if close < 0:
+                    raise re.error("unterminated Unicode property")
+                ranges = _category_ranges(pattern[i + 3 : close])
+                if depth:
+                    if nxt == "P":
+                        raise re.error("negated Unicode property inside a set")
+                    out.append(ranges)
+                else:
+                    out.append(f"[{'^' if nxt == 'P' else ''}{ranges}]")
+                i = close + 1
+                continue
+            out.append(pattern[i : i + 2])
+            i += 2
+            continue
+        if ch == "[":
+            depth += 1
+        elif ch == "]" and depth:
+            depth -= 1
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _icu_to_python(pattern: str) -> str:
+    out = re.sub(r"\\Q(.*?)(?:\\E|$)", lambda m: re.escape(m.group(1)), pattern, flags=re.S)
+    out = re.sub(r"\[\[:(\w+):\]\]", lambda m: f"[{_POSIX_CLASSES[m.group(1)]}]" if m.group(1) in _POSIX_CLASSES else m.group(0), out)
+    return _unicode_properties(out)
+
+
+@lru_cache(maxsize=256)
+def search_regex(pattern: str, mode: str, ignore_case: bool) -> re.Pattern[str]:
+    """``pattern`` compiled for the pattern kind of ``mode``.
+
+    A regular expression Python can't read raises ``re.error`` (the cell shows an error) rather
+    than becoming a criterion that never matches.
+    """
+    flags = re.IGNORECASE if ignore_case else 0
+    if mode.startswith("r"):
+        # ICU's "." does not match a line break (RegexMatcher without UREGEX_DOTALL), so no re.DOTALL.
+        return re.compile(_icu_to_python(pattern), flags)
+    if mode.startswith("p"):
+        return re.compile(re.escape(pattern), flags)
+    return wildcard_to_regex(pattern, ignore_case=ignore_case)
+
+
+def first_search_match(rx: re.Pattern[str], text: str) -> re.Match[str] | None:
+    """The leftmost match the way Calc's TextSearch (RESrchFrwrd) takes it: an empty match is
+    skipped, except one at the end of the text for a pattern anchored there ("$")."""
+    for m in rx.finditer(text):
+        if m.end() > m.start() or (m.start() == len(text) and rx.pattern.endswith("$")):
+            return m
+    return None
+
+
+def criterion_text_match(pattern: str, text: str) -> bool:
+    """A text criterion's ``=`` test of ``text``, under the document's search settings.
+
+    For a regular expression Calc takes the leftmost match and needs it to cover the whole cell
+    (so "a|ab" does not match "ab"); wildcards and plain text must match the whole cell.
+    """
+    mode = _SEARCH_MODE.get()
+    rx = search_regex(pattern, mode, True)
+    if "x" in mode:
+        return first_search_match(rx, text) is not None
+    if mode.startswith("r"):
+        m = first_search_match(rx, text)
+        return m is not None and m.span() == (0, len(text))
+    return rx.fullmatch(text) is not None
 
 
 _NUMERIC_TYPES = (int, float, np.integer, np.floating, np.bool_)  # bool is an int
@@ -1408,7 +1549,7 @@ def value_matcher(op: str, operand: Any) -> Callable[[Any], bool]:
             return _CMP[op](v_num, v_num if _approx_equal(v_num, c_num) else c_num)
         if c_num is not None:
             if isinstance(val, str) and val_str is not None and op in ("=", "<>"):
-                matched = wildcard_fullmatch(c_pattern, val)
+                matched = criterion_text_match(c_pattern, val)
                 return matched if op == "=" else not matched
             return op == "<>"
         # With a text criterion Calc compares every cell by its text for = and <>
@@ -1420,9 +1561,9 @@ def value_matcher(op: str, operand: Any) -> Callable[[Any], bool]:
         else:
             v_str = number_text(v_num)
         if op == "=":
-            return wildcard_fullmatch(c_pattern, v_str)
+            return criterion_text_match(c_pattern, v_str)
         if op == "<>":
-            return not wildcard_fullmatch(c_pattern, v_str)
+            return not criterion_text_match(c_pattern, v_str)
         # Ordering criteria with text skip numbers and errors (COUNTIF(…;">a")).
         if v_num is not None or is_error_token(v_str):
             return False
