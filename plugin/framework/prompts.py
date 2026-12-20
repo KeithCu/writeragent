@@ -169,7 +169,6 @@ HTML_FRAGMENT_RULES = """
 # Sidebar / sub-agent examples (single HTML string — not apply_content's array). See docs/chat/sidebar-implementation.md § Chat prompt constants.
 CHAT_SIDEBAR_HTML_EXAMPLES = """
 CHAT HTML EXAMPLES:
-- Good: "<p>Paragraph with <strong>bold</strong> text.</p>"
 - Bad: "**bold**" (Markdown)
 - Bad: "&lt;p&gt;Paragraph&lt;/p&gt;" (escaped entities)"""
 

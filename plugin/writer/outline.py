@@ -51,9 +51,8 @@ class GetDocumentTree(ToolBase):
         "When Tools → Chapter Numbering is on, each heading includes chapter_number "
         "(the paint label, e.g. '3.1'); the key is omitted when numbering is off. "
         "Use that field — never invent numbers from outline depth, sibling order, "
-        "or literal titles like 'DOCUMENT 7'. heading:1.2 is sibling-ordinal path, "
-        "not the chapter label; use chapter_number:3.1 when the field is present. "
-        "Strategies: heading_only, first_lines, full. "
+        "or literal titles like 'DOCUMENT 7'. heading:1.2 is a sibling-ordinal path, "
+        "not the chapter label. "
         "depth=0 for unlimited, depth=1 for top-level only."
     )
     parameters: dict[str, Any] | None = {

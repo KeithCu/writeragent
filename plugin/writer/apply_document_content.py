@@ -786,8 +786,7 @@ class ApplyDocumentContent(ToolBase):
     name: str | None = "apply_content"
     description: str = (
         "Insert or replace content. "
-        "To replace the ENTIRE document use target='full_document' with content only — "
-        "do NOT pass the whole document as old_content. "
+        "To replace the ENTIRE document use target='full_document' with content only. "
         "Use target='beginning', 'end', or 'selection' to insert. "
         "Use target='search' with old_content or both start_anchor and end_anchor for find-and-replace of a specific substring or range. "
         "target='full_document' is refused when the document has a table of contents or other index. "

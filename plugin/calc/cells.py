@@ -405,9 +405,7 @@ class WriteCellRange(ToolBase):
 
     name: str | None = "write_range"
     description: str = (
-        "Writes formulas or values to a cell range(s) efficiently. Single string fills entire range; "
-        "to write many cells at once, send a 2-D array (one inner array per row) that matches the "
-        "range, or give only the top-left cell and the array sets the size. "
+        "Writes formulas or values to a cell range(s) efficiently. "
         "Prefer plain values/ISO "
         "dates for static cells; use an '=' formula only when the cell must stay live (e.g. TODAY(), "
         "computed duration). Dates and times: use ISO 8601 only — YYYY-MM-DD, HH:MM[:SS], or "
@@ -423,9 +421,8 @@ class WriteCellRange(ToolBase):
         "inside the data range, still put it beside the range or on a new sheet and say where. "
         'Tables (headers, mixed types): =PY("result = data.to_pandas().drop_duplicates()"; A1:D200). '
         "Use data.to_pandas() rather than pd.DataFrame(data) so row 0 becomes the column names. "
-        "DO: to copy a block onto another sheet or place, pass source and dest range; do not pass "
-        "values. Dest is the top-left (or a matching range whose start is used); the copied size is "
-        "the source extent. Relative formula refs adjust for the dest offset; $ stay."
+        "To copy a block onto another sheet or place, pass source. "
+        "Relative formula refs adjust for the dest offset; $ stay."
     )
     parameters: dict[str, Any] | None = {
         "type": "object",

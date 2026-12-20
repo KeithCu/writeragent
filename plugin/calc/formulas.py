@@ -110,7 +110,7 @@ class ListCalcFunctions(ToolBase):
     """Retrieve available spreadsheet functions inside LibreOffice Calc."""
 
     name: str | None = "list_functions"
-    description: str = "Lists available Calc spreadsheet functions. Use the 'filter' parameter to perform a case-insensitive search for a partial substring anywhere in function names or descriptions to avoid context window bloat."
+    description: str = "Lists available Calc spreadsheet functions. Use filter to search function names and descriptions; listing all of them bloats context."
     parameters: dict[str, Any] | None = {"type": "object", "properties": {"filter": {"type": "string", "description": "Optional substring to filter functions by (case-insensitive search anywhere in the name or description)."}}, "required": []}
     uno_services: list[str] | None = [CALC_DOCUMENT_SERVICE]
     tier: str = "core"
