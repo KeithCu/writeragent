@@ -79,6 +79,7 @@ More help: the **[Install and Troubleshooting Guide](https://github.com/KeithCu/
 ### 🧠 Working across documents
 
 - **Full-document structure.** The LO-DOM semantic tree gives the agent headings, sections, tables and their relationships across the whole file. [Semantic Tree](https://github.com/KeithCu/writeragent/blob/master/docs/writer/lo-dom-semantic-tree.md)
+- **Cross-document research & peer messaging.** Pull facts from other Writer, Calc, Draw or Impress files in the same folder, or let open sidebars across apps hand tasks and results to each other—for example, Writer asking an open Calc window to compute budget numbers and send the results back. [Multi-Document](https://github.com/KeithCu/writeragent/blob/master/docs/chat/multi-document-dev-plan.md) · [Peer Messaging](https://github.com/KeithCu/writeragent/blob/master/docs/chat/peer-messaging.md)
 - **Folder search and memory.** Search nearby documents via local embeddings and hybrid search, with memory that persists across sessions. [Embeddings](https://github.com/KeithCu/writeragent/blob/master/docs/embeddings.md) · [Memory](https://github.com/KeithCu/writeragent/blob/master/docs/archive/hermes-agent-patterns.md)
 
 ### 🔌 Agents and integrations
@@ -128,11 +129,9 @@ The full list of capabilities is in the **[Feature index](https://github.com/Kei
 
 ## Benchmarks: which model should I use?
 
-WriterAgent's **Eval-1 LLM Evaluation Suite** gives each model real Writer, Calc and Draw jobs, such as reformatting a document, recalculating taxes, or drawing the American flag from shapes. The model works through the same tools the sidebar uses, and the suite scores the exported document. **Correctness** is the average task score from 0 to 1. **Value** is correctness² divided by dollars per task, and the table is ranked by it.
+WriterAgent's **Eval-1 LLM Evaluation Suite** gives each model real Writer, Calc and Draw jobs, such as reformatting a resume, recalculating taxes, or drawing the American flag from shapes. The model works through the same tools the sidebar uses, and the suite scores the exported document. **Correctness** is the average task score from 0 to 1. **Value** is correctness² divided by dollars per task, and the table is ranked by it.
 
-**In short:** `openai/gpt-oss-120b` gives by far the most correctness per dollar. Claude Sonnet 5.5, Claude Opus 5.5, Mistral 5 Flash, Gemini 4 Neon and Gemini Helium score highest outright.
-
-**How this board was run:** 43 models × 19 tasks, dual-lane (in-memory tasks plus native headless LibreOffice for the two tasks that need it: the flag drawn with Python shapes, `python_shapes_flag`, and `org_chart_gen`). Rows that hit an infrastructure error or the tool-round limit were retried with `max_tool_rounds=50`. The org-chart code check is too lenient, so org charts were also scored by hand from the rendered gallery, and those hand scores override it. Full methodology: [docs/eval/benchmarks.md](https://github.com/KeithCu/writeragent/blob/master/docs/eval/benchmarks.md).
+**How this board was run:** 43 models × 19 tasks, dual-lane (in-memory tasks plus native headless LibreOffice for the two tasks that need it: the flag drawn with Python shapes, `python_shapes_flag`, and `org_chart_gen`). Full methodology: [docs/eval/benchmarks.md](https://github.com/KeithCu/writeragent/blob/master/docs/eval/benchmarks.md).
 
 ![Cost–quality Pareto fronts](docs/eval/pareto-fronts-2026-12-19.svg)
 
