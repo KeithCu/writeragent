@@ -93,6 +93,8 @@ def _setup_temp_project(tmp_path: Path) -> Path:
     cb_init.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(PROJECT_ROOT / "plugin" / "chatbot" / "__init__.py", cb_init)
 
+    shutil.copytree(PROJECT_ROOT / "locales", base / "locales")
+
     return base
 
 
@@ -237,6 +239,30 @@ def test_assemble_and_zip_libreharper_bundle(tmp_path: Path) -> None:
         doc_mod = next(m for m in modules if isinstance(m, dict) and m.get("name") == "doc")
         cfg = doc_mod.get("config", {})
         assert cfg.get("grammar_proofreader_enabled", {}).get("default") == "harper"
+
+
+def test_libreharper_bundle_ships_translations_for_its_own_strings(tmp_path: Path) -> None:
+    import gettext
+
+    base = _setup_temp_project(tmp_path)
+    assemble_libreharper_bundle(str(base), strip=False)
+    assert zip_libreharper_bundle(str(base), "build/LibreHarper.oxt") == 0
+
+    with zipfile.ZipFile(base / "build" / "LibreHarper.oxt", "r") as zf:
+        mo = zf.read("locales/sk/LC_MESSAGES/writeragent.mo")
+    (tmp_path / "sk.mo").write_bytes(mo)
+    with open(tmp_path / "sk.mo", "rb") as fh:
+        sk = gettext.GNUTranslations(fh)
+    assert sk.gettext("Choose a replacement below.") == "Vyberte náhradu nižšie."
+    # Only strings used by the bundle: chat UI msgids stay out of the catalog.
+    assert sk.gettext("Convert Sheet to Python...") == "Convert Sheet to Python..."
+
+
+def test_assemble_fails_when_locales_missing(tmp_path: Path) -> None:
+    base = _setup_temp_project(tmp_path)
+    shutil.rmtree(base / "locales")
+    with pytest.raises(LibreHarperBuildError, match="locales"):
+        assemble_libreharper_bundle(str(base), strip=False)
 
 
 def test_assemble_fails_when_vendor_missing(tmp_path: Path) -> None:
