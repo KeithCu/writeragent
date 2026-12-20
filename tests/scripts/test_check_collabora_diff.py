@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 from pathlib import Path
+import subprocess
 import sys
 
 import pytest
@@ -448,14 +449,23 @@ def test_commit_message_rules() -> None:
         assert _rule_ids(check_commit_message(msg)) == ["forbidden-trailer"]
     for body_line in (
         "Generated with Claude.",
+        "Built with Cursor IDE.",
         "Addressed comment from patch set 3.",
         "Fixed after PS2 review.",
     ):
         msg = f"sc: x\n\n{body_line}\n"
         assert _rule_ids(check_commit_message(msg)) == ["commit-meta-leak"]
 
+    # Normal LibreOffice cursor prose is not flagged as an AI tool mention.
+    cursor_prose = "sc: show cell cursor reason\n\nCursor cell only, not a selection.\n"
+    assert check_commit_message(cursor_prose) == []
+
     # Subject must carry an area prefix (after optional WIP:).
-    for bad_subject in ("fix spill recalc", "WIP: fix spill recalc"):
+    for bad_subject in (
+        "fix spill recalc",
+        "WIP: fix spill recalc",
+        "fix a crash when rendering the chart: fallback path",
+    ):
         assert _rule_ids(check_commit_message(f"{bad_subject}\n\nBody.\n")) == [
             "commit-subject-prefix"
         ]
@@ -463,6 +473,10 @@ def test_commit_message_rules() -> None:
         "sc: fix spill",
         "WIP: sc: fix spill",
         "sc/pythoncompute: add helper",
+        "scaddins, desktop, kit, browser: show reason",
+        "WIP: scaddins, sc, wsd: run init script",
+        "WIP: sw HTML import: turn MathML into Math objects",
+        "slide sorter: rename section",
         'Revert "sc: fix spill"',
     ):
         assert check_commit_message(f"{good_subject}\n\nBody.\n") == []
@@ -840,10 +854,18 @@ def test_test_wall_clock_sleep() -> None:
 
 def test_test_querystate_bypass() -> None:
     test_path = "sc/qa/unit/tiledrendering/ImageCellTest.cxx"
-    assert _rule_ids(_check_lines(test_path, "rBindings.QueryState(SID_FOO, pItem);")) == [
-        "test-querystate-bypass"
-    ]
-    assert _check_lines(test_path, "// rBindings.QueryState(SID_FOO, pItem);") == []
+    for line in (
+        "rBindings.QueryState(SID_FOO, pItem);",
+        "rBindings.QueryState(nSlot, pState);",
+    ):
+        assert _rule_ids(_check_lines(test_path, line)) == ["test-querystate-bypass"]
+    for line in (
+        "// rBindings.QueryState(SID_FOO, pItem);",
+        "rBindings.QueryState(SID_TABLE_CELL, pState);",
+        "rBindings.QueryState(SID_LANGUAGE_STATUS, pState);",
+        "rBindings.QueryState(SID_STATUS_SUM, pState);",
+    ):
+        assert _check_lines(test_path, line) == []
     assert (
         _check_lines("sc/source/ui/view/tabview.cxx", "rBindings.QueryState(SID_FOO, pItem);")
         == []
@@ -923,3 +945,29 @@ def test_unused_static_helper(tmp_path: Path, capsys: pytest.CaptureFixture[str]
     out = capsys.readouterr().out
     assert rc == 1
     assert "sc/source/core/foo.cxx:1: [unused-static-helper]" in out
+
+    # Commit the unused helper with a bad trailer, then remove it in HEAD so
+    # --range must inspect the range's end revision rather than the working tree or HEAD.
+    git(repo, "add", ".")
+    git(repo, "commit", "-m", "sc: add helper\n\nBody.\n\nCo-Authored-By: Helper <h@e.com>")
+    bad_sha = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=repo, text=True
+    ).strip()
+
+    cxx_path.write_text("int entry() { return 0; }\n", encoding="utf-8")
+    git(repo, "add", ".")
+    git(repo, "commit", "-m", "sc: remove unused helper")
+
+    rc_range_no_msg = main(
+        ["--repo", str(repo), "--range", f"{bad_sha}~1..{bad_sha}", "--no-commit-check"]
+    )
+    out_range_no_msg = capsys.readouterr().out
+    assert rc_range_no_msg == 1
+    assert "sc/source/core/foo.cxx:1: [unused-static-helper]" in out_range_no_msg
+    assert "[forbidden-trailer]" not in out_range_no_msg
+
+    rc_range_with_msg = main(["--repo", str(repo), "--range", f"{bad_sha}~1..{bad_sha}"])
+    out_range_with_msg = capsys.readouterr().out
+    assert rc_range_with_msg == 1
+    assert "sc/source/core/foo.cxx:1: [unused-static-helper]" in out_range_with_msg
+    assert "[forbidden-trailer]" in out_range_with_msg

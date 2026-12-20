@@ -176,9 +176,15 @@ COMMENT_DOUBLE_SPACE_RE = re.compile(r"(?<!\.)[.!?]  +[A-Za-z]")
 TEST_SLEEP_RE = re.compile(
     r"\b(?:std::this_thread::sleep_for|std::this_thread::sleep_until|osl::Thread::wait|usleep)\s*\("
 )
-TEST_QUERY_STATE_RE = re.compile(r"\bQueryState\s*\(")
+TEST_QUERY_STATE_RE = re.compile(
+    r"\bQueryState\s*\(\s*(?!(?:SID_TABLE_CELL|SID_STATUS_[A-Z0-9_]+|SID_[A-Z0-9_]+_STATUS)\b)"
+)
 COMMIT_WIP_PREFIX_RE = re.compile(r"^WIP:\s*")
-COMMIT_AREA_PREFIX_RE = re.compile(r"^[A-Za-z0-9_./-]+:\s+\S")
+_COMMIT_AREA_TOKEN = r"[A-Za-z0-9_./-]+"
+COMMIT_AREA_PREFIX_RE = re.compile(
+    rf"^(?:{_COMMIT_AREA_TOKEN}(?:\s*,\s*{_COMMIT_AREA_TOKEN})+|"
+    rf"{_COMMIT_AREA_TOKEN}(?:\s+{_COMMIT_AREA_TOKEN}){{0,2}}):\s+\S"
+)
 STATIC_FUNC_START_RE = re.compile(r"^(?:\[\[[^\]]*\]\]\s*)*static\s+")
 STATIC_FUNC_NAME_RE = re.compile(
     r"([A-Za-z_][A-Za-z0-9_:]*|[>*&])\s+([A-Za-z_][A-Za-z0-9_]*)\s*\("
@@ -214,7 +220,8 @@ TRAILER_AI_RE = re.compile(
 TODO_LINE_RE = re.compile(r"^\s*TODO\s*:", re.IGNORECASE)
 COMMIT_META_RE = re.compile(
     r"\b(?:patch\s*set\s*\d+|PS\d+|review\s+round\s*\d+|round\s+\d+\s+review|"
-    r"Claude|Anthropic|OpenAI|ChatGPT|GPT-?\d+|Gemini|Codex|Cursor)\b|"
+    r"Claude|Anthropic|OpenAI|ChatGPT|GPT-?\d+|Gemini|Codex|"
+    r"Cursor\s+(?:AI|IDE|Agent))\b|"
     r"Generated\s+with\b",
     re.IGNORECASE,
 )
@@ -742,7 +749,9 @@ def _strip_cpp_file_code(content: str) -> str:
     return "\n".join(out)
 
 
-def check_unused_static_helpers(hunks: list[DiffHunk], repo: Path) -> list[Finding]:
+def check_unused_static_helpers(
+    hunks: list[DiffHunk], repo: Path, *, rev: str | None = None
+) -> list[Finding]:
     """Flag newly added top-level static functions referenced only at definition."""
     candidates_by_path: dict[str, list[tuple[int, str]]] = {}
     for hunk in hunks:
@@ -763,10 +772,18 @@ def check_unused_static_helpers(hunks: list[DiffHunk], repo: Path) -> list[Findi
 
     findings: list[Finding] = []
     for path, candidates in candidates_by_path.items():
-        file_path = repo / path
-        if not file_path.is_file():
-            continue
-        stripped = _strip_cpp_file_code(file_path.read_text(encoding="utf-8", errors="replace"))
+        if rev is not None:
+            git_path = path.replace("\\", "/")
+            try:
+                content = _run_git(repo, "show", f"{rev}:{git_path}")
+            except subprocess.CalledProcessError:
+                continue
+        else:
+            file_path = repo / path
+            if not file_path.is_file():
+                continue
+            content = file_path.read_text(encoding="utf-8", errors="replace")
+        stripped = _strip_cpp_file_code(content)
         for line_no, func_name in candidates:
             if len(re.findall(rf"\b{re.escape(func_name)}\b", stripped)) == 1:
                 findings.append(
@@ -1508,6 +1525,15 @@ def _run_git(repo: Path, *args: str) -> str:
     return proc.stdout
 
 
+def _range_end_rev(commit_range: str) -> str | None:
+    """Return the target revision of a git diff range, or None when diffing against the working tree."""
+    for sep in ("...", ".."):
+        if sep in commit_range:
+            _, right = commit_range.rsplit(sep, 1)
+            return right or "HEAD"
+    return None
+
+
 def _load_untracked_hunks(repo: Path) -> list[DiffHunk]:
     output = _run_git(repo, "ls-files", "--others", "--exclude-standard")
     hunks: list[DiffHunk] = []
@@ -1565,7 +1591,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--no-commit-check",
         action="store_true",
-        help="Skip automatic HEAD commit message check when --range is passed",
+        help="Skip automatic commit message check when --range is passed",
     )
     parser.add_argument(
         "--for-push",
@@ -1602,8 +1628,9 @@ def main(argv: list[str] | None = None) -> int:
                 hunks = parse_unified_diff(diff_text)
                 hunks.extend(_load_untracked_hunks(repo))
             findings.extend(check_added_lines(hunks))
-            if args.diff_file is None and args.commit_range is None:
-                findings.extend(check_unused_static_helpers(hunks, repo))
+            if args.diff_file is None:
+                end_rev = _range_end_rev(args.commit_range) if args.commit_range is not None else None
+                findings.extend(check_unused_static_helpers(hunks, repo, rev=end_rev))
 
         if args.commit_msg is not None:
             msg_text = Path(args.commit_msg).read_text(encoding="utf-8", errors="replace")
@@ -1611,7 +1638,12 @@ def main(argv: list[str] | None = None) -> int:
         elif args.check_head_commit or (
             args.commit_range is not None and not args.no_commit_check
         ):
-            msg_text = _run_git(repo, "log", "-1", "--format=%B")
+            msg_rev = (
+                "HEAD"
+                if args.check_head_commit or args.commit_range is None
+                else (_range_end_rev(args.commit_range) or "HEAD")
+            )
+            msg_text = _run_git(repo, "log", "-1", "--format=%B", msg_rev)
             findings.extend(check_commit_message(msg_text, for_push=args.for_push))
     except OSError as exc:
         print(f"error: {exc}", file=sys.stderr)

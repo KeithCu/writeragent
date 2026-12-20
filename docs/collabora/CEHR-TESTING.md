@@ -38,7 +38,6 @@ Never build or run the Collabora repo locally; Jenkins runs these targets per pa
 A test counts only if reverting the fix breaks it. State in `STATUS.md` which branch it reaches and why reverting fails it; Jenkins executes it.
 
 - **Distinguish outcomes via input.** Non-ASCII/escaped text for encoding (not `result=1`); an error other than `#DIV/0!` for "error preserved" (division produces `#DIV/0!` anyway); a function whose result differs between paths (not `N`/`TYPE` where `IsErrFunc` agrees).
-- **Exact counts:** `==`, never `>= 1` (loose counts hide double recalcs).
 - **Reach the named path.** Matrix-arg tests use `InsertMatrixFormula` (`SetString` skips array context and `svMatrix`). Threading tests include `=PY()` and read every cell of the formula group (reading one skips threading checks).
 - **No wall-clock windows** proving absence, and no asserts on in-memory-only flags after `saveAndReload`.
 - **One negative control per gate:** non-PY add-in through same path, non-plot shape, doc without property.
@@ -51,7 +50,7 @@ A test counts only if reverting the fix breaks it. State in `STATUS.md` which br
 - **Verify "not saved"/"written as" on output bytes/XML**, not reload (XLS importer recalculates all formulas).
 - **Read state via the user's path.** `SfxBindings::QueryState` bypasses the dispatch controller (misses latched visibility)—test context menus via menu JSON. Mutating helpers (`ScDrawLayer::GetObjDataTab` writes the tab passed) cannot test that field.
 - **Trigger latching order:** visit the sticky state first (cell without image, idle, then cell with image).
-- **Label guards in `STATUS.md`, not source comments.** Mark guards/negative controls in `STATUS.md` ([CEHR-CODING.md](CEHR-CODING.md#authors-pre-review-pass)); source comments describe only what the test checks per [CEHR-CODING.md](CEHR-CODING.md#comment-style), never `"passes without this change; guards X"`. List guards/untested overwrites in `STATUS.md` and the decided file.
+- **Label guards in `STATUS.md`, not source comments.** Mark guards/negative controls in `STATUS.md` ([CEHR-CODING.md](CEHR-CODING.md#authors-pre-review-pass)); source comments describe only what the test checks per [CEHR-CODING.md](CEHR-CODING.md#comment-style). List guards/untested overwrites in `STATUS.md` and the decided file.
 - **Scope counts on process-wide state.** `UnitPythonComputeImages` asserts `TransientErrors.size() == 1` on a shared static set—clear at scenario start or assert by key.
 - **Include real producer outputs** for every producer named in the plan.
 - **List untestable hunks once** in the decided file with reason (TSan-only ref drop, dialog twin, unexported class).
@@ -60,8 +59,8 @@ A test counts only if reverting the fix breaks it. State in `STATUS.md` which br
 
 - Add one non-`PY()` test per unguarded shared-behavior change in an ungated binary (`sc_ucalc_spilled_range` style).
 - **Placement follows subject, not size.** Shared-behavior tests go in the matching general upstream file even when large (e.g. `ucalc_spilled_range.cxx`); feature-specific tests (`=PY()`, image results, etc.) go in feature-owned files with their own makefile if needed (`ucalc_pythoncompute.cxx`, `ucalc_imageresult.cxx`, `PythonComputeTest.cxx`, `ImageCellTest.cxx`). Small general additions (tens to hundreds of lines) in `ucalc.cxx`/`tiledrendering.cxx` are fine.
-- Order feature test files top to bottom: happy cases first, then unhappy cases grouped by theme under one-line banner-free section comments: `// <Theme>` (only with multiple happy groups) and `// Error cases: <theme>` (e.g. `// Error cases: oversized images`). Don't rename tests just to align prefixes.
-- **Test comments:** 1–2 plain `//` lines above `CPPUNIT_TEST_FIXTURE` stating the observable contract in present tense. Use `"should"` for step outcomes, never `"would"`. Describe user/view/document outcomes—no internal C++ symbols, filenames, or pre-merge notes (`"passes without this change"`).
+- Order feature test files top to bottom: happy cases first, then unhappy cases grouped by theme under one-line section comments: `// <Theme>` (only with multiple happy groups) and `// Error cases: <theme>` (e.g. `// Error cases: oversized images`). Don't rename tests just to align prefixes.
+- **Test comments:** 1–2 plain `//` lines above `CPPUNIT_TEST_FIXTURE` stating the observable contract in present tense. Use `"should"` for step outcomes, never `"would"`. Describe user/view/document outcomes—no internal C++ symbols or filenames.
 - Give anonymous-namespace helpers one-line `//` (or single-line `/** ... */`) descriptions of conversion/query; put plain `//` imperative one-liners above local lambdas.
 - Signpost multi-step tests with action-and-outcome comments (`// Insert a row above G5 to move the group down.`) and non-obvious expected values (why count stays 1). Annotate wire shapes, magic numbers, and first-call side effects inline: compact `//` JSON with `<id>`/`<UUID>` placeholders below the call, tile sizes (`// Covers A1:C15.`), coordinates (`// E1:E2`, `// J10`), and boolean args (`/*bRecord*/ true, /*bApi*/ true`).
 - Explain shared setup or invariants once on the first test, section, or helper needing them.

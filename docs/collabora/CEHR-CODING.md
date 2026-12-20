@@ -4,15 +4,13 @@
 
 ## House style
 
-- New files use `engine/TEMPLATE.SOURCECODE.HEADER`; leave existing headers unchanged.
 - C++ namespace `co::pythoncompute`; UNO identity `org.collaboraoffice.sheet.addin.*`. Name source files `addin`, `anyjson`, `bridge`, `volatile` (no `pythoncompute_` prefix); C ABI symbols keep it.
 - Reuse existing helpers (`o3tl::trim`, `tools::JsonWriter::finishAndGetAsStdString()`, `comphelper::containerToSequence`, `comphelper::Base64`, `GraphicFilter`, `ScDrawLayer` anchor helpers, `ScDrawObjData::Type`); grep before writing a new one.
 - Smallest correct diff. No drive-by refactors, forwarders, re-exports, renames of shared names, or header tidying. Delete unnecessary lines.
-- Present-tense invariant comments only—no history, war stories, earlier patch sets, round numbers, or model names in code, comments, READMEs, or commit messages. See [Comment style](#comment-style).
+- Present-tense invariant comments only; see [Comment style](#comment-style).
 - Place feature guards on call sites in `.cxx` files including `config_features.h`, not in headers. Keep a small generic helper unguarded only if correct for every object and build.
 - Keep to the scoped plan; put pre-existing shared-code bugs and shared mechanisms in separate changes, never folded in mid-fix.
 - Test placement, layout, and test comments follow [CEHR-TESTING.md](CEHR-TESTING.md#a-test-a-reviewer-can-follow).
-- Leave initially untracked files alone (`coolkitconfig.xcu`, `diff.txt`, `diff2.txt`, `gerrit-commit-tree.sh`, etc.); never stage them. Never `pkill soffice` or switch the laptop checkout's branch.
 - Match upstream build-file shape. Forkit objects go in `gbuild/StaticLibrary_forkit.mk`; unit tests link `libtesthelpers.la $(CPPUNIT_LIBS)`. After rebasing, verify mergeability with `git range-diff`.
 - English-only help and cell strings are accepted for now; note this in the cover letter rather than translating isolated strings. Text sent to Python or cache keys is a stable ASCII token ([invariant 13](collabora-engine-house-rules.md#2-invariants)).
 - Delete dead branches. Do not look up an id you just minted with a monotonic counter.
@@ -24,7 +22,7 @@
 
 Production comments follow these rules. For tests, see [CEHR-TESTING.md](CEHR-TESTING.md#a-test-a-reviewer-can-follow).
 
-- **Density:** ~10–15% of lines, ~10–15 words/sentence, no 40+-word block; multi-line only for subtle invariants.
+- **Density:** ~10–15% of lines, ~10–15 words/sentence; multi-line only for subtle invariants.
 - **Omit:** self-evident getters/setters, trivial bodies, `.cxx` copies of `.hxx` docs, and identical sibling overloads.
 - **Place:** non-obvious private members (contents, reset trigger), enum values, architectural/lifetime limits (after a blank line in the type doc), and trailing `//` fragments without periods on non-obvious returns/`continue`.
 - **Markers & names:** `.hxx`: `/** ... */` or `///` (public), `//` (private/enum). `.cxx`: `//`. Cite exact parameter names (`rPos`, `aKind`, `nTab`).
