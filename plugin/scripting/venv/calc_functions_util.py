@@ -52,7 +52,7 @@ from __future__ import annotations
 import calendar
 import contextvars
 import datetime as dt
-from decimal import Decimal, InvalidOperation, Overflow, ROUND_HALF_UP, localcontext
+from decimal import ROUND_DOWN, ROUND_HALF_UP, ROUND_UP, Decimal, InvalidOperation, Overflow, localcontext
 from functools import lru_cache, wraps
 import math
 import operator
@@ -384,7 +384,9 @@ def map_number_args(fn: Callable[..., float], *args: Any) -> float | str | np.nd
     err = params_error(*[a for a in one if isinstance(a, CalcRange)])
     if err is not None:
         return err
-    arrays = [np.asarray(a.values if isinstance(a, CalcRange) else a, dtype=object) for a in one]
+    # A blank in a large numeric range arrives as a plain NaN; it is 0 like a None blank. A NaN in a
+    # computed array is that element's error and stays.
+    arrays = [_range_blanks_as_none(a) if isinstance(a, CalcRange) else np.asarray(a, dtype=object) for a in one]
     if all(a.ndim == 0 for a in arrays):
         return _number_call(fn, one)
     broadcasted = np.broadcast_arrays(*arrays)
@@ -394,13 +396,28 @@ def map_number_args(fn: Callable[..., float], *args: Any) -> float | str | np.nd
     return out
 
 
+def _range_blanks_as_none(rng: CalcRange) -> np.ndarray:
+    """A referenced range's values as an object array, with its blanks (None or a plain NaN) as None."""
+    arr = np.asarray(rng.values, dtype=object)
+    out = arr.copy()
+    for idx in np.ndindex(arr.shape):
+        if is_range_blank(arr[idx]):
+            out[idx] = None
+    return out
+
+
 def _number_call(fn: Callable[..., float], values: list[Any]) -> float:
-    """fn of one set of number arguments; the last NaN argument (Calc pops from the last) is the result."""
+    """fn of one set of number arguments; the last NaN argument (Calc pops from the last) is the result.
+
+    An overflow (a quotient too large to round) is #NUM! for that element only.
+    """
     for v in reversed(values):
         if isinstance(v, (float, np.floating)) and math.isnan(v):
             return float(v)
     try:
         return fn(*values)
+    except OverflowError:
+        return error_nan("#NUM!")
     except (ValueError, TypeError):
         return VALUE_NAN
 
@@ -814,6 +831,9 @@ def _round_arg(val: Any) -> float:
     if v is None:
         return 0.0
     if isinstance(v, str):
+        # An error token from a helper such as calc.index (#REF!) keeps its error.
+        if is_error_token(v):
+            return error_nan(v)
         parsed = parse_number_text(v.strip(), for_value=True) if v.strip() else None
         return VALUE_NAN if parsed is None else parsed
     try:
@@ -828,15 +848,22 @@ def calc_round(value: Any, digits: Any, rounding: str) -> float:
     Calc rounds the value it shows to 15 significant digits, so 2.675 rounds to 2.68 and two
     values that differ only past the 15th digit round alike. ``rounding`` is a decimal module
     mode: ROUND_HALF_UP, ROUND_UP (away from zero) or ROUND_DOWN (toward zero). A count of
-    places is truncated toward zero.
+    places is truncated toward zero; ``digits`` OMITTED is the one-argument form (0 places).
+
+    ROUNDUP of a positive value with a count of places under 12 first cuts the value to 12
+    significant digits (tdf#124286, ScInterpreter::RoundNumber), so ROUNDUP(8.06-8;2) is 0.06,
+    not 0.07. ROUNDDOWN, negative values and the one-argument form skip that step.
     """
+    omitted = digits is OMITTED
     x = _round_arg(value)
-    d = _round_arg(digits)
+    d = 0.0 if omitted else _round_arg(digits)
     if math.isnan(x) or not math.isfinite(d):
         return x if math.isnan(x) else (d if math.isnan(d) else ILLEGAL_ARGUMENT_NAN)
     if math.isinf(x) or x == 0.0:
         return x
     places = int(approx_value(d))
+    if rounding == ROUND_UP and not omitted and x > 0 and places < 12 and x < 1e12:
+        x = _truncate_significant(x, 12)
     v = Decimal(repr(approx_value(x)))
     # Past the 17th significant digit there is nothing left to round.
     if places > 17 - v.adjusted():
@@ -846,6 +873,18 @@ def calc_round(value: Any, digits: Any, rounding: str) -> float:
     with localcontext() as ctx:
         ctx.prec = max(40, v.adjusted() + places + 5)
         return float(v.quantize(Decimal(1).scaleb(-places), rounding=rounding))
+
+
+def _truncate_significant(x: float, digits: int) -> float:
+    """x cut to ``digits`` significant digits, after taking the 15-digit value Calc shows.
+
+    Calc's ROUNDUP drops the digits past the 12th (5.000000000007 rounds up to 5), and the
+    15-digit step keeps 1.15, stored as 1.1499999..., at 1.15.
+    """
+    v = Decimal(repr(approx_value(x)))
+    with localcontext() as ctx:
+        ctx.prec = 40
+        return float(v.quantize(Decimal(1).scaleb(v.adjusted() - digits + 1), rounding=ROUND_DOWN))
 
 
 def calc_ceil_floor(value: Any, significance: Any, mode: Any, ceil: bool) -> float:
