@@ -1,6 +1,6 @@
 # Calc document settings block for `=PY()` helpers
 
-**Status:** plan (not built yet).
+**Status:** built (null date, search mode, case); the locale fields are read and sent, and no helper reads them yet.
 
 The converted-formula helpers (`calc.*` in `plugin/scripting/venv/calc_functions_*.py`) run in the
 venv child or the Collabora compute service, where there is no office: `=PY()` passes an empty tool
@@ -33,6 +33,9 @@ sends the block) behaves exactly as now.
 | `months`, `months_abbr`, `days`, `days_abbr` | `LocaleData.getAllCalendars2(locale)` default calendar | TEXT() port (follow-up) |
 | `currency` | `LocaleData.getAllCurrencies2(locale)` default entry | VALUE / TEXT (follow-up) |
 
+A new Calc document is case sensitive (`IgnoreCase` false), while the helpers' default with no block
+stays case-insensitive, as in Excel and in workbooks imported from it.
+
 Text-to-number conversion (Tools > Options > Calc > Formula) is not a document UNO property
 (`ScCalcConfig::meStringConversion`, no entry in `sc/source/ui/unoobj/confuno.cxx`); leave it out of the
 first PR and add it from the `org.openoffice.Office.Calc/Formula/Syntax` config once a probe shows
@@ -44,12 +47,14 @@ documents follow that value.
    `calc_settings_for(doc, state)` that fills `WorkbookState.calc_settings` (new field, `None` until read)
    and returns it. `WorkbookState` is already the per-document cache with the right lifetime (cleared on
    unload, rekeyed on reload). It is called:
-   - from the open-event handler in `workbook_lifecycle.py` (already runs on `OnLoad`/`OnNew`), so the read
-     normally happens before any recalc;
+   - from the open-event handler in `workbook_lifecycle.py` on `OnLoadFinished` and `OnNew` (`OnCreate`
+     comes before a load sets the settings), so the read normally happens before any recalc;
    - from `build_cell_context` in `function.py` on the UI thread when the state has no block yet (a
      document that recalculates while loading). These are read-only property gets.
    - Off the UI thread `build_cell_context` uses `WorkbookState.known(doc)` (no UNO) and sends the cached
-     block if there is one, which today's off-main path cannot do for anything else.
+     block when that lookup finds the state. `known()` matches the document object itself, so a call
+     whose document proxy was never seen on the UI thread (a recalculation driven over the UNO bridge
+     from another process) gets Calc's defaults, as it gets no init script today.
 2. **Carry it.** One new optional field `calc_settings: dict | None` on `SandboxRequest`
    (`sandbox_request.py`). `wire()` / `from_wire()` already walk the fields, so the LibrePy pipe needs no
    other change. `function.py` passes it beside `init_kwargs` into `run_code_in_user_venv`, which hands it to
@@ -72,7 +77,6 @@ documents follow that value.
   until Collabora sends the block, so those sheets stay right there too.
 - `_SERIAL_OFFSET` becomes a property of `DocSettings` (derived from `null_date`).
 - `compare_cells` casefolds only when `ignore_case` is true (Calc's default stays true).
-- `spill.py` reads `NullDate` from the cached block instead of calling UNO on every spill.
 
 ## Tests
 
@@ -81,9 +85,9 @@ documents follow that value.
   restores; `ignore_case=False` makes `"a" = "A"` false.
 - `tests/scripting/test_sandbox_request.py`: `calc_settings` survives `wire()`/`from_wire()`.
 - Compute service: a request with `calc_settings` reaches `run_sandboxed_code` (`tests/compute_service/`).
-- UNO (`test_doc_settings_uno.py`): the block read from a real document has the expected values for
-  en-US and a de-DE document, a 1904 null date sheet recalculates a converted `=PY(...YEAR(A1))` to Calc's
-  value, and a second `=PY()` recalc reads nothing (the cached block is reused).
+- UNO (`tests/calc/python/test_doc_settings_uno.py`): the block read from a de-DE document has its
+  separators, date order, names and currency; a saved 1904 workbook's block makes a converted `YEAR(A1)`
+  match Calc's, and a second call reuses the cached block.
 - The 58 workbooks in the converter test set: match counts must not drop.
 - Overhead: time 1,000 `=PY()` recalcs with and without the block (expect a dict of about 1 KB per call
   and no UNO calls after the first).

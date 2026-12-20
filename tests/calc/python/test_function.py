@@ -312,6 +312,25 @@ def test_build_cell_context_off_main_skips_uno_and_init_kwargs(monkeypatch: pyte
     doc.getURL.assert_not_called()
 
 
+def test_build_cell_context_sends_the_cached_settings_block(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On the UI thread the block is read once per document; off it the cached copy goes with no UNO."""
+    doc = MagicMock()
+    state = WorkbookState(key="settings-doc")
+    reads: list[object] = []
+
+    def read(_ctx: object, read_doc: object) -> dict[str, Any]:
+        reads.append(read_doc)
+        return {"null_date": [1904, 1, 1]}
+
+    monkeypatch.setattr("plugin.calc.python.doc_settings.read_calc_settings", read)
+    monkeypatch.setattr(WorkbookState, "for_doc", classmethod(lambda _cls, _doc: state))
+    monkeypatch.setattr(WorkbookState, "known", classmethod(lambda _cls, _doc: state))
+    monkeypatch.setattr(_function, "_init_kwargs_for_doc", lambda _doc, *, shared_session: {})
+    for on_main in (True, True, False):
+        assert _cell(MagicMock(), "result = 1", doc, on_main=on_main).calc_settings == {"null_date": [1904, 1, 1]}
+    assert reads == [doc]
+
+
 def test_finalize_python_return_triggers_spill_2d(monkeypatch: pytest.MonkeyPatch) -> None:
     """Test that a 2D result triggers block spills via setDataArray on appropriate ranges."""
     doc = CalcDocStub(url="file:///fake2d.ods", selection="B2")

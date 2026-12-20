@@ -12,6 +12,7 @@ from typing import Any, Literal
 from plugin.calc.address_utils import parse_address, parse_range_string
 from plugin.calc.bridge import used_range_address
 from plugin.calc.calc_utils import CELL_CONTENT_FLAGS
+from plugin.calc.python.doc_settings import document_search_mode
 from plugin.calc.spreadsheet_import.emit import build_converted_output_model
 from plugin.calc.spreadsheet_import.ingest import ingest_sheet
 from plugin.calc.spreadsheet_import.models import TodoCell
@@ -32,20 +33,6 @@ def fetch_actual_values(sheet: Any, addresses: list[str]) -> dict[str, Any]:
     # Same representation ingest classified: float / str / "" / None (error).
     grid = sheet.getCellRangeByPosition(min_col, min_row, max_col, max_row).getDataArray()
     return {addr: grid[row - min_row][col - min_col] for addr, (col, row) in zip(addresses, coords)}
-
-
-def document_search_mode(doc: Any) -> str:
-    """The document's search settings as ``translate_formula`` takes them; "" for Calc's default.
-
-    Reads the SpreadsheetDocumentSettings that criteria and exact lookups follow: Wildcards,
-    RegularExpressions and MatchWholeCell. With both pattern kinds off, text is plain. IgnoreCase
-    is not read: Calc's criteria and lookups ignore case even in a case-sensitive document (the
-    LibreOffice VLOOKUP and SUMIF samples show it); the setting changes = and <> on text.
-    """
-    mode = "r" if doc.getPropertyValue("RegularExpressions") else ("w" if doc.getPropertyValue("Wildcards") else "p")
-    if not doc.getPropertyValue("MatchWholeCell"):
-        mode += "x"
-    return "" if mode == "w" else mode
 
 
 def _unique_sheet_name(sheets: Any, base: str) -> str:

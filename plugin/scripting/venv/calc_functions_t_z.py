@@ -223,8 +223,8 @@ def text(val: Any, fmt: Any) -> str | float:
         lower = fmt_str.lower()
         date_fmt = _DATE_FORMATS.get(lower)
         if date_fmt is not None or lower == "mmm d, yyyy":
-            # serial_to_date is the same +693594 ordinal. A bad serial stays
-            # the original text, as the hand-rolled fromordinal path did.
+            # serial_to_date counts from the document's null date. A bad serial stays
+            # the original text.
             # "%d" would zero-pad the day; this format does not.
             day = serial_to_date(val)
             if day is None:
@@ -865,8 +865,7 @@ def _workday_serial(
     end = _advance_workdays(curr, remaining, weekend_days, build_holiday_set(holidays))
     if end is None:
         return float("nan")
-    # The return retyped 693594. date_to_serial subtracts _SERIAL_OFFSET,
-    # the one Excel epoch in this package.
+    # date_to_serial counts from the document's null date, the one epoch in this package.
     return date_to_serial(end)
 
 

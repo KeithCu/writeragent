@@ -20,6 +20,7 @@ from plugin.scripting.venv.calc_functions_a_c import (
 )
 from plugin.scripting.venv.calc_functions_d_h import _dollar_frac
 from plugin.scripting.venv.calc_functions_t_z import _find_match_index
+from plugin.scripting.venv.doc_settings import DocSettings, reset_doc_settings, set_doc_settings
 from plugin.scripting.venv.calc_functions_util import (
     DIV0_NAN,
     NA_NAN,
@@ -48,6 +49,10 @@ from plugin.scripting.venv.calc_functions_util import (
     parse_weekend,
     round_half_up,
     serial_to_date,
+    compare_cells,
+    date_to_serial,
+    search_mode,
+    with_search_mode,
     string_position,
     wildcard_fullmatch,
     clean_paired_arrays,
@@ -925,3 +930,34 @@ def test_base_conversions_places(fn, args, expected):
 def test_base_conversions_errors(fn, args, expected_code):
     result = fn(*args)
     assert math.isnan(result) and nan_error_code(result) == expected_code
+
+
+def test_serials_count_from_the_document_null_date():
+    # A 1904 workbook numbers days from 1904-01-01, 1462 days after Calc's default 1899-12-30.
+    token = set_doc_settings(DocSettings(null_date=(1904, 1, 1)))
+    try:
+        assert serial_to_date(0) == dt.date(1904, 1, 1)
+        assert date_to_serial(dt.date(2026, 6, 8)) == 46181 - 1462
+    finally:
+        reset_doc_settings(token)
+    assert serial_to_date(0) == dt.date(1899, 12, 30)
+
+
+def test_search_mode_follows_the_document_and_searching_overrides_it():
+    token = set_doc_settings(DocSettings(search="r"))
+    try:
+        assert search_mode() == "r"
+        assert with_search_mode("px", search_mode) == "px"
+        assert search_mode() == "r"
+    finally:
+        reset_doc_settings(token)
+    assert search_mode() == "w"
+
+
+def test_text_compare_follows_the_document_case_setting():
+    assert compare_cells("a", "A") == 0
+    token = set_doc_settings(DocSettings(ignore_case=False))
+    try:
+        assert compare_cells("a", "A") == 1
+    finally:
+        reset_doc_settings(token)

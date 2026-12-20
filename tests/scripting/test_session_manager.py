@@ -1120,3 +1120,24 @@ def test_enumerated_matching_models_skips_model_whose_predicate_raises(monkeypat
 
     results = session_manager._enumerated_matching_models(MagicMock(), _pred)
     assert [unwrap_uno(m) for m in results] == [valid]
+
+
+def test_reset_drops_the_cached_settings_block() -> None:
+    """Reset Python Session makes the next =PY() call read the document's settings again."""
+    from plugin.calc.python.workbook_state import WorkbookState
+
+    doc = MagicMock()
+    doc.getURL.return_value = "file:///wb.ods"
+    state = WorkbookState(key="reset-settings", calc_settings={"search": "r"})
+    with (
+        patch.object(WorkbookState, "known", classmethod(lambda _cls, _doc: state)),
+        patch("plugin.scripting.session_manager.get_document_property", return_value=None),
+        patch("plugin.scripting.venv_worker.reset_python_session", return_value={"status": "ok"}),
+        patch("plugin.scripting.document_scripts.build_python_eval_init_kwargs", return_value={}),
+        patch("plugin.scripting.session_manager.python_session_mode", return_value="shared"),
+        patch("plugin.scripting.session_manager._msgbox"),
+    ):
+        from plugin.scripting.session_manager import _reset_calc_python_sessions
+
+        _reset_calc_python_sessions(MagicMock(), doc)
+    assert state.calc_settings is None

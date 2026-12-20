@@ -157,6 +157,12 @@ def test_run_sandboxed_code_injects_bindings():
     assert out["result"] == b"png-bytes"
 
 
+def test_run_sandboxed_code_puts_the_document_settings_in_force():
+    code = "result = calc.year(0)"
+    assert sandbox_run(code, calc_settings={"null_date": [1904, 1, 1]})["result"] == 1904
+    assert sandbox_run(code)["result"] == 1899
+
+
 def test_scalar_dates_and_numbers_round_trip_host_unpickle():
     cases = [
         (date(2026, 8, 13), "2026-08-13"),

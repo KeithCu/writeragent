@@ -377,6 +377,14 @@ def _reset_calc_python_sessions(ctx: Any, doc: Any) -> None:
     # Lazy: document_scripts imports this module at load (cycle).
     from plugin.scripting.document_scripts import build_python_eval_init_kwargs
 
+    # Lazy: workbook_state imports this module at load (cycle). The next =PY() call reads the
+    # document's settings block again, so a changed setting takes effect after a reset.
+    from plugin.calc.python.workbook_state import WorkbookState
+
+    state = WorkbookState.known(doc)
+    if state is not None:
+        state.calc_settings = None
+
     base_key = SessionKey.of(SessionKind.CALC, key)
     session_id = base_key.wire()
     res = _call_reset_python_session(session_id)

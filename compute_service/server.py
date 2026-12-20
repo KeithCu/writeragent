@@ -870,12 +870,14 @@ def _handle_execute(
         session_id = _parse_session_id(environ)
 
         init_script = _validate_source_text(parts.init_script, limit=settings.max_code_chars, label="init_script", required=False, max_bytes=settings.max_body_bytes)
+        if parts.calc_settings is not None and not isinstance(parts.calc_settings, dict):
+            raise ExecuteRequestError("calc_settings must be a JSON object", code=ec.INVALID_REQUEST)
     except ExecuteRequestError as exc:
         return _request_error(start_response, exc, req_id)
 
     # Resolved per request (shutdown can replace the pool); after validation so a bad request does not start workers.
     run_execute = get_execute()
-    result_payload = run_execute(code=code, data_json=parts.data_json, session_id=session_id, init_script=init_script, req_id=req_id, deadline=admission.deadline)
+    result_payload = run_execute(code=code, data_json=parts.data_json, session_id=session_id, init_script=init_script, req_id=req_id, deadline=admission.deadline, calc_settings=parts.calc_settings)
     return _send_execution_result(start_response, result_payload, req_id)
 
 
