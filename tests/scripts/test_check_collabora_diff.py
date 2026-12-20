@@ -18,6 +18,7 @@ from scripts.check_collabora_diff import (
     Finding,
     check_added_lines,
     check_commit_message,
+    check_unused_static_helpers,
     main,
     parse_unified_diff,
 )
@@ -317,6 +318,10 @@ def test_in_band_error_string_flags_prod_and_allows_tests() -> None:
         'if (sVal != u"#VALUE!"_ustr)',
         'if (u"#N/A"_ustr == s)',
         'if (s == "#DISABLED")',
+        'if (s.startsWith(u"#BUSY!"_ustr))',
+        'if (s.equalsAscii("#VALUE!"))',
+        'if (pStr->equals("#N/A"))',
+        'if (s.endsWith("#DISABLED"))',
     ):
         assert _rule_ids(_check_lines(prod_path, line)) == ["in-band-error-string"]
 
@@ -379,6 +384,7 @@ def test_no_py_guard_in_sc_core_scoped_to_core_and_output() -> None:
     for path in (
         "engine/sc/source/core/data/formulacell.cxx",
         "engine/sc/source/ui/view/output2.cxx",
+        "engine/sc/source/ui/view/CellPrimitiveBuilder.cxx",
     ):
         assert _rule_ids(_check_lines(path, "#if HAVE_FEATURE_PYTHON_COMPUTE")) == [
             "no-py-guard-in-sc-core"
@@ -430,6 +436,37 @@ def test_commit_message_rules() -> None:
     )
     assert _rule_ids(check_commit_message(dup_sob)) == ["signed-off-by"]
 
+    # TODO: line requires WIP: prefix.
+    todo_no_wip = "sc: add helper\n\nBody.\n\nTODO: handle errors\n"
+    assert _rule_ids(check_commit_message(todo_no_wip)) == ["wip-todo-mismatch"]
+    todo_with_wip = "WIP: sc: add helper\n\nBody.\n\nTODO: handle errors\n"
+    assert check_commit_message(todo_with_wip) == []
+
+    # AI trailers and body meta leaks.
+    for trailer in ("Assisted-by: Claude", "Generated-by: Codex"):
+        msg = f"sc: x\n\nBody.\n\n{trailer}\n"
+        assert _rule_ids(check_commit_message(msg)) == ["forbidden-trailer"]
+    for body_line in (
+        "Generated with Claude.",
+        "Addressed comment from patch set 3.",
+        "Fixed after PS2 review.",
+    ):
+        msg = f"sc: x\n\n{body_line}\n"
+        assert _rule_ids(check_commit_message(msg)) == ["commit-meta-leak"]
+
+    # Subject must carry an area prefix (after optional WIP:).
+    for bad_subject in ("fix spill recalc", "WIP: fix spill recalc"):
+        assert _rule_ids(check_commit_message(f"{bad_subject}\n\nBody.\n")) == [
+            "commit-subject-prefix"
+        ]
+    for good_subject in (
+        "sc: fix spill",
+        "WIP: sc: fix spill",
+        "sc/pythoncompute: add helper",
+        'Revert "sc: fix spill"',
+    ):
+        assert check_commit_message(f"{good_subject}\n\nBody.\n") == []
+
 
 def test_cli_end_to_end(
     tmp_path: Path,
@@ -469,9 +506,10 @@ def test_cli_end_to_end(
     assert "sc/qa/unit/ucalc_pythoncompute.cxx:7: [cppunitassertequals]" in out
     assert "sc/inc/bad.hxx:1: [config-features-in-header]" in out
 
-    # Revert violation and delete untracked header -> clean exit 0.
+    # Revert violation and delete untracked header; untracked STATUS.md stays clean -> exit 0.
     test_file.write_text(baseline, encoding="utf-8")
     untracked_hdr.unlink()
+    (repo / "STATUS.md").write_text("STATUS: UNBUILT\n", encoding="utf-8")
     assert main(["--repo", str(repo)]) == 0
     capsys.readouterr()
 
@@ -495,3 +533,393 @@ def test_cli_end_to_end(
     rc_stdin = main(["--diff-file", "-"])
     assert rc_stdin == 1
     assert "[comment-banner]" in capsys.readouterr().out
+
+
+def test_redundant_virtual_override() -> None:
+    path = "sc/inc/foo.hxx"
+    assert _rule_ids(_check_lines(path, "    virtual void f() override;")) == [
+        "redundant-virtual-override"
+    ]
+    assert _rule_ids(_check_lines(path, "    virtual ~Foo() final;")) == [
+        "redundant-virtual-override"
+    ]
+    wrapped = _check_lines(
+        path,
+        "    virtual void foo(",
+        "        int x) override;",
+    )
+    assert [(f.line, f.rule_id) for f in wrapped] == [(1, "redundant-virtual-override")]
+
+    for line in (
+        "    void f() override;",
+        "    virtual void f() = 0;",
+        "class Foo final : public virtual Bar { void g() override; };",
+    ):
+        assert _check_lines(path, line) == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "auto n = (int)x;",
+        "double r = (double)n / m;",
+        "auto s = (sal_Int32)v;",
+        "void* q = (const void*)p;",
+        "auto* pCell = (const ScFormulaCell*)pBase;",
+        "n = (int)~0;",
+        "return (unsigned long)v;",
+    ],
+)
+def test_c_style_cast_flags_violations(line: str) -> None:
+    assert _rule_ids(_check_lines("sc/source/core/foo.cxx", line)) == ["c-style-cast"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "(void)unused;",
+        "auto n = static_cast<int>(x);",
+        "void foo(int) const;",
+        "size_t n = sizeof(int);",
+        "std::function<void(int)> f;",
+        "typedef void (*Fn)(int);",
+        "catch (const Foo*)",
+        "#define X(a) ((int)(a))",
+    ],
+)
+def test_c_style_cast_allows_valid_code(line: str) -> None:
+    assert _check_lines("sc/source/core/foo.cxx", line) == []
+
+
+def test_no_grfilter_format_dontknow_and_detect_full_scan() -> None:
+    prod_path = "scaddins/source/pythoncompute/bridge.cxx"
+    assert _rule_ids(
+        _check_lines(prod_path, "aFilter.ImportGraphic(aGfx, aStream, GRFILTER_FORMAT_DONTKNOW);")
+    ) == ["no-grfilter-format-dontknow"]
+    assert (
+        _check_lines(
+            "scaddins/qa/pythoncompute.cxx",
+            "aFilter.ImportGraphic(aGfx, aStream, GRFILTER_FORMAT_DONTKNOW);",
+        )
+        == []
+    )
+    assert _check_lines(prod_path, "// GRFILTER_FORMAT_DONTKNOW") == []
+
+    assert _rule_ids(_check_lines(prod_path, "aDescriptor.Detect(true);")) == [
+        "no-detect-full-scan"
+    ]
+    assert _check_lines(prod_path, "aDescriptor.Detect(false);") == []
+    assert _check_lines("sc/source/ui/view/tabview.cxx", "aDescriptor.Detect(true);") == []
+
+
+def test_no_poco_in_core() -> None:
+    for path in (
+        "sc/source/core/foo.cxx",
+        "engine/tools/source/foo.cxx",
+        "scaddins/source/pythoncompute/bridge.cxx",
+    ):
+        assert _rule_ids(_check_lines(path, "#include <Poco/URI.h>")) == ["no-poco-in-core"]
+        assert _rule_ids(_check_lines(path, '#include "Poco/JSON/Object.h"')) == [
+            "no-poco-in-core"
+        ]
+        assert _rule_ids(_check_lines(path, "Poco::URI aUri(s);")) == ["no-poco-in-core"]
+
+    for path in ("wsd/DocumentBroker.cpp", "kit/Kit.cpp", "net/Socket.cpp", "tools/Config.cpp"):
+        assert _check_lines(path, "#include <Poco/URI.h>", "Poco::URI aUri(s);") == []
+
+
+def test_no_svx_sc_in_addin_and_no_timer_in_addin() -> None:
+    addin_path = "scaddins/source/pythoncompute/bridge.cxx"
+    for line in (
+        "#include <svx/svdograf.hxx>",
+        '#include "sc/inc/document.hxx"',
+        "SdrGrafObj aObj;",
+    ):
+        assert _rule_ids(_check_lines(addin_path, line)) == ["no-svx-sc-in-addin"]
+
+    for line in ("#include <vcl/timer.hxx>", "Idle m_aIdle;"):
+        assert _rule_ids(_check_lines(addin_path, line)) == ["no-timer-in-addin"]
+
+    assert (
+        _check_lines(
+            "sc/source/ui/docshell/docsh.cxx",
+            "#include <svx/svdograf.hxx>",
+            "SdrGrafObj aObj;",
+            "#include <vcl/timer.hxx>",
+            "Idle m_aIdle;",
+        )
+        == []
+    )
+
+
+def test_new_file_license_header() -> None:
+    def _new_file_diff(path: str, *lines: str) -> str:
+        body = "\n".join(f"+{line}" for line in lines)
+        return (
+            f"diff --git a/{path} b/{path}\n"
+            "new file mode 100644\n"
+            "--- /dev/null\n"
+            f"+++ b/{path}\n"
+            f"@@ -0,0 +1,{len(lines)} @@\n"
+            f"{body}\n"
+        )
+
+    missing_mpl = _new_file_diff("sc/source/core/new.cxx", "int x = 1;")
+    assert _rule_ids(check_added_lines(parse_unified_diff(missing_mpl))) == [
+        "new-file-license-header"
+    ]
+
+    gpl_diff = _new_file_diff(
+        "sc/source/core/new.cxx",
+        "// SPDX-License-Identifier: GPL-3.0-or-later",
+        "int x = 1;",
+    )
+    assert _rule_ids(check_added_lines(parse_unified_diff(gpl_diff))) == [
+        "new-file-license-header"
+    ]
+
+    no_fill_col = _new_file_diff(
+        "sc/source/core/new.cxx",
+        "/* SPDX-License-Identifier: MPL-2.0 */",
+        "/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */",
+    )
+    assert _rule_ids(check_added_lines(parse_unified_diff(no_fill_col))) == [
+        "new-file-license-header"
+    ]
+
+    good_core = _new_file_diff(
+        "sc/source/core/new.cxx",
+        "/* -*- Mode: C++; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4; fill-column: 100 -*- */",
+        "/*",
+        " * This file is part of the LibreOffice project.",
+        " *",
+        " * This Source Code Form is subject to the terms of the Mozilla Public",
+        " * License, v. 2.0. If a copy of the MPL was not distributed with this",
+        " * file, You can obtain one at http://mozilla.org/MPL/2.0/.",
+        " */",
+    )
+    assert check_added_lines(parse_unified_diff(good_core)) == []
+
+    good_online = _new_file_diff(
+        "wsd/Foo.cpp",
+        "/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */",
+    )
+    assert check_added_lines(parse_unified_diff(good_online)) == []
+
+    modified_existing = (
+        "diff --git a/sc/source/core/foo.cxx b/sc/source/core/foo.cxx\n"
+        "--- a/sc/source/core/foo.cxx\n"
+        "+++ b/sc/source/core/foo.cxx\n"
+        "@@ -1,0 +1,1 @@\n"
+        "+int x = 1;\n"
+    )
+    assert check_added_lines(parse_unified_diff(modified_existing)) == []
+
+
+def test_test_block_doc_comment() -> None:
+    test_path = "sc/qa/unit/ucalc_pythoncompute.cxx"
+    single = _check_lines(
+        test_path,
+        "/** Single-line doc. */",
+        "CPPUNIT_TEST_FIXTURE(Test, testOne)",
+    )
+    assert [(f.line, f.rule_id) for f in single] == [(1, "test-block-doc-comment")]
+
+    multi = _check_lines(
+        test_path,
+        "/**",
+        " * Multi-line doc.",
+        " */",
+        "CPPUNIT_TEST_FIXTURE(Test, testTwo)",
+    )
+    assert [(f.line, f.rule_id) for f in multi] == [(1, "test-block-doc-comment")]
+
+    assert (
+        _check_lines(
+            test_path,
+            "// Plain comment.",
+            "CPPUNIT_TEST_FIXTURE(Test, testThree)",
+            "/** Helper doc. */",
+            "void helper() {}",
+        )
+        == []
+    )
+
+
+def test_history_or_model_comment() -> None:
+    path = "sc/source/core/foo.cxx"
+    for line in (
+        "// Bugfix: guard null pointer.",
+        "// This used to crash on empty sheets.",
+        "// Previously, we skipped this check.",
+        "// Fixed in patch set 3.",
+        "// Claude suggested this guard.",
+        "// Opus review asked for this.",
+    ):
+        assert _rule_ids(_check_lines(path, line)) == ["history-or-model-comment"]
+
+    for line in (
+        "// Buffer used to hold PNG bytes.",
+        "// Reuse previously decoded bitmap.",
+        "// Support audio/opus codec.",
+    ):
+        assert _check_lines(path, line) == []
+
+
+def test_forbidden_scratch_file() -> None:
+    for path in (
+        "coolkitconfig.xcu",
+        "diff.txt",
+        "diff2.txt",
+        "gerrit-commit-tree.sh",
+        "STATUS.md",
+        "PLAN.md",
+    ):
+        diff = (
+            f"diff --git a/{path} b/{path}\n"
+            "new file mode 100644\n"
+            "--- /dev/null\n"
+            f"+++ b/{path}\n"
+            "@@ -0,0 +1,1 @@\n"
+            "+scratch\n"
+        )
+        assert _rule_ids(check_added_lines(parse_unified_diff(diff))) == [
+            "forbidden-scratch-file"
+        ]
+
+    untracked_hunk = DiffHunk(
+        path="STATUS.md",
+        lines=(AddedLine(line_no=1, text="STATUS: UNBUILT"),),
+        is_new_file=True,
+        is_untracked=True,
+    )
+    assert check_added_lines([untracked_hunk]) == []
+
+
+def test_no_new_formula_error() -> None:
+    for path in ("include/formula/errorcodes.hxx", "engine/include/formula/errorcodes.hxx"):
+        assert _rule_ids(_check_lines(path, "    FooError = 1002,")) == ["no-new-formula-error"]
+        assert _rule_ids(_check_lines(path, "    Bar = 0x400,")) == ["no-new-formula-error"]
+        assert _check_lines(path, "    // FooError = 1002,") == []
+    assert _check_lines("sc/inc/foo.hxx", "    FooError = 1002,") == []
+
+
+def test_comment_double_space() -> None:
+    path = "sc/source/core/foo.cxx"
+    assert _rule_ids(_check_lines(path, "// First sentence.  Second sentence.")) == [
+        "comment-double-space"
+    ]
+    assert _rule_ids(_check_lines(path, "/* Wait?  Really! */")) == ["comment-double-space"]
+    assert _rule_ids(_check_lines(path, "int x = 1; // One.  Two.")) == ["comment-double-space"]
+    for line in (
+        "// First sentence. Second sentence.",
+        "// Wait...  more",
+        "// SPDX-License-Identifier: MPL-2.0.  Note.",
+    ):
+        assert _check_lines(path, line) == []
+
+
+def test_test_wall_clock_sleep() -> None:
+    test_path = "sc/qa/unit/ucalc_pythoncompute.cxx"
+    for line in (
+        "std::this_thread::sleep_for(std::chrono::milliseconds(50));",
+        "std::this_thread::sleep_until(deadline);",
+        "osl::Thread::wait(tv);",
+        "usleep(1000);",
+    ):
+        assert _rule_ids(_check_lines(test_path, line)) == ["test-wall-clock-sleep"]
+    assert (
+        _check_lines(
+            "sc/source/core/foo.cxx",
+            "std::this_thread::sleep_for(std::chrono::milliseconds(50));",
+        )
+        == []
+    )
+    assert _check_lines(test_path, "// usleep(1000);") == []
+
+
+def test_test_querystate_bypass() -> None:
+    test_path = "sc/qa/unit/tiledrendering/ImageCellTest.cxx"
+    assert _rule_ids(_check_lines(test_path, "rBindings.QueryState(SID_FOO, pItem);")) == [
+        "test-querystate-bypass"
+    ]
+    assert _check_lines(test_path, "// rBindings.QueryState(SID_FOO, pItem);") == []
+    assert (
+        _check_lines("sc/source/ui/view/tabview.cxx", "rBindings.QueryState(SID_FOO, pItem);")
+        == []
+    )
+
+
+def test_json_literal_in_prod() -> None:
+    for path in ("sc/source/core/foo.cxx", "scaddins/source/pythoncompute/bridge.cxx"):
+        assert _rule_ids(_check_lines(path, 'const char* j = R"({"status": "ok"})";')) == [
+            "json-literal-in-prod"
+        ]
+        assert _rule_ids(_check_lines(path, r'const char* j = "{\"key\": 1}";')) == [
+            "json-literal-in-prod"
+        ]
+        assert (
+            _check_lines(
+                path,
+                r'const OString s = "{ \"ToPoint\": { \"type\": \"string\", \"value\": \"A2\" } }";',
+            )
+            == []
+        )
+    for path in ("wsd/DocumentBroker.cpp", "kit/Kit.cpp"):
+        assert _check_lines(path, 'const char* j = R"({"status": "ok"})";') == []
+
+
+def test_unused_static_helper(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init")
+    git(repo, "config", "user.name", "Keith Curtis")
+    git(repo, "config", "user.email", "keithcu@gmail.com")
+
+    cxx_path = repo / "sc" / "source" / "core" / "foo.cxx"
+    cxx_path.parent.mkdir(parents=True)
+    cxx_path.write_text("int entry() { return 0; }\n", encoding="utf-8")
+    git(repo, "add", ".")
+    git(repo, "commit", "-m", "sc: base")
+
+    added_content = (
+        "static void unusedHelper(int x)\n"
+        "{\n"
+        "    (void)x;\n"
+        "}\n"
+        "static void usedHelper(int x)\n"
+        "{\n"
+        "    (void)x;\n"
+        "}\n"
+        "[[maybe_unused]] static void suppressed()\n"
+        "{\n"
+        "}\n"
+        'static const OUString sName("x");\n'
+        "int entry()\n"
+        "{\n"
+        "    static Foo local(1);\n"
+        "    usedHelper(1);\n"
+        "    return 0;\n"
+        "}\n"
+    )
+    cxx_path.write_text(added_content, encoding="utf-8")
+    hunk = DiffHunk(
+        path="sc/source/core/foo.cxx",
+        lines=tuple(
+            AddedLine(line_no=idx, text=line)
+            for idx, line in enumerate(added_content.splitlines(), start=1)
+        ),
+    )
+    hdr_hunk = DiffHunk(
+        path="sc/inc/foo.hxx",
+        lines=(AddedLine(line_no=1, text="static void hdrHelper() {}"),),
+    )
+    findings = check_unused_static_helpers([hunk, hdr_hunk], repo)
+    assert [(f.path, f.line, f.rule_id) for f in findings] == [
+        ("sc/source/core/foo.cxx", 1, "unused-static-helper")
+    ]
+
+    rc = main(["--repo", str(repo)])
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "sc/source/core/foo.cxx:1: [unused-static-helper]" in out

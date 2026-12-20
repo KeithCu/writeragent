@@ -4,20 +4,19 @@
 
 ## House style
 
-- New files use `engine/TEMPLATE.SOURCECODE.HEADER` (MPL only, `fill-column: 100`); leave existing headers unchanged.
-- C++ namespace `co::pythoncompute`; UNO identity `org.collaboraoffice.sheet.addin.*`. Use `cpo::uno`, not `com::sun::star::` (`check_collabora_diff.py`). Name source files `addin`, `anyjson`, `bridge`, `volatile` (no `pythoncompute_` prefix); C ABI symbols keep it.
+- New files use `engine/TEMPLATE.SOURCECODE.HEADER`; leave existing headers unchanged.
+- C++ namespace `co::pythoncompute`; UNO identity `org.collaboraoffice.sheet.addin.*`. Name source files `addin`, `anyjson`, `bridge`, `volatile` (no `pythoncompute_` prefix); C ABI symbols keep it.
 - Reuse existing helpers (`o3tl::trim`, `tools::JsonWriter::finishAndGetAsStdString()`, `comphelper::containerToSequence`, `comphelper::Base64`, `GraphicFilter`, `ScDrawLayer` anchor helpers, `ScDrawObjData::Type`); grep before writing a new one.
 - Smallest correct diff. No drive-by refactors, forwarders, re-exports, renames of shared names, or header tidying. Delete unnecessary lines.
-- Present-tense invariant comments only. No "used to", "Bugfix:", war stories, round numbers, or model names in code, comments, or tests. Never describe earlier patch sets in comments, READMEs, or commit messages. See [Comment style](#comment-style).
-- Place feature guards on call sites in `.cxx` files including `config_features.h`, not in headers (`check_collabora_diff.py` flags it). Keep a small generic helper unguarded only if correct for every object and build.
+- Present-tense invariant comments only—no history, war stories, earlier patch sets, round numbers, or model names in code, comments, READMEs, or commit messages. See [Comment style](#comment-style).
+- Place feature guards on call sites in `.cxx` files including `config_features.h`, not in headers. Keep a small generic helper unguarded only if correct for every object and build.
 - Keep to the scoped plan; put pre-existing shared-code bugs and shared mechanisms in separate changes, never folded in mid-fix.
 - Test placement, layout, and test comments follow [CEHR-TESTING.md](CEHR-TESTING.md#a-test-a-reviewer-can-follow).
 - Leave initially untracked files alone (`coolkitconfig.xcu`, `diff.txt`, `diff2.txt`, `gerrit-commit-tree.sh`, etc.); never stage them. Never `pkill soffice` or switch the laptop checkout's branch.
 - Match upstream build-file shape. Forkit objects go in `gbuild/StaticLibrary_forkit.mk`; unit tests link `libtesthelpers.la $(CPPUNIT_LIBS)`. After rebasing, verify mergeability with `git range-diff`.
 - English-only help and cell strings are accepted for now; note this in the cover letter rather than translating isolated strings. Text sent to Python or cache keys is a stable ASCII token ([invariant 13](collabora-engine-house-rules.md#2-invariants)).
 - Delete dead branches. Do not look up an id you just minted with a monotonic counter.
-- Keep `sc` core free of feature special cases: no `=PY()` branch, flag, or PY-specific state behind `HAVE_FEATURE_PYTHON_COMPUTE` in `ScDocument`, `ScFormulaCell`, `ScInterpreter`, or cell rendering (`check_collabora_diff.py` flags it in `sc/source/core/` and rendering). Extend core with general mechanisms (Kohei, 21451, 21132; [invariants 11 and 13](collabora-engine-house-rules.md#2-invariants)).
-- Name new static functions lowerCamelCase with no `lcl_` prefix (`check_collabora_diff.py` flags new `lcl_` declarations). Leave existing ones alone.
+- Keep `sc` core free of feature special cases: no `=PY()` branch, flag, or PY-specific state behind `HAVE_FEATURE_PYTHON_COMPUTE` in `ScDocument`, `ScFormulaCell`, `ScInterpreter`, or cell rendering. Extend core with general mechanisms (Kohei, 21451, 21132; [invariants 11 and 13](collabora-engine-house-rules.md#2-invariants)).
 - Modern C++ signatures: return `std::optional<T>` instead of `bool` plus out-ref; take `std::string_view` for read-only strings so callers pass literals (Kohei, 24834). Key containers by the type callers already hold (`OUString`).
 - Parse JSON with a real parser, never byte scanning: `orcus::json_parser` in production ([invariant 10](collabora-engine-house-rules.md#2-invariants)), `boost::property_tree::read_json` in tests.
 
@@ -25,7 +24,7 @@
 
 Production comments follow these rules. For tests, see [CEHR-TESTING.md](CEHR-TESTING.md#a-test-a-reviewer-can-follow).
 
-- **Density:** ~10–15% of lines, ~10–15 words/sentence, single space after periods, no 40+-word block (`check_collabora_diff.py`); multi-line only for subtle invariants.
+- **Density:** ~10–15% of lines, ~10–15 words/sentence, no 40+-word block; multi-line only for subtle invariants.
 - **Omit:** self-evident getters/setters, trivial bodies, `.cxx` copies of `.hxx` docs, and identical sibling overloads.
 - **Place:** non-obvious private members (contents, reset trigger), enum values, architectural/lifetime limits (after a blank line in the type doc), and trailing `//` fragments without periods on non-obvious returns/`continue`.
 - **Markers & names:** `.hxx`: `/** ... */` or `///` (public), `//` (private/enum). `.cxx`: `//`. Cite exact parameter names (`rPos`, `aKind`, `nTab`).
@@ -113,7 +112,7 @@ Before Round-1 review, copy this template into `STATUS.md` and fill each line fr
 5. **Guard scopes (`EnableUndo(false)`, clip, map mode):**
    - `<file:line>`: covers `<first stmt>` .. `<last stmt>`, restored on every exit via `<RAII / path>`
 6. **Style & clang-plugin checks (every added line, tests included):**
-   - `check_collabora_diff.py`: `<exact summary / 0 hits>`; manual clang-plugin check (`override`, no redundant `virtual`, no C-style casts, no unused symbols in this commit): `<checked>`
+   - `check_collabora_diff.py`: `<exact summary / 0 hits>`; manual clang-plugin check (`override`, C-style casts, unused locals/params in this commit): `<checked>`
 7. **Refusal / error tests (neighbour ruled out):**
    - `<TestName>`: same assertion could come from `<neighbour>`, ruled out by `<input detail>`
 8. **Cross-module error-path claims (`retried`, `refused before decode`, etc.):**

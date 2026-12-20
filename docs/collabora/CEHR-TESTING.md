@@ -28,12 +28,7 @@ Never build or run the Collabora repo locally; Jenkins runs these targets per pa
 - After restacking, check declarations against the new base—clean applies can still fail to compile.
 - On behavior changes, grep existing tests for the old behavior to prevent stale assertion breaks.
 - Add new test targets (`CppunitTest_*.mk` + `Module_*.mk`) to the table above in the same change, and verify the first Jenkins run actually executes them (gated skipped targets look green).
-- **Clang plugins are errors on `gerrit_linux_clang_dbgutil_main` (absent on local gcc).** `scripts/check_collabora_diff.py` checks `cppunitassertequals` and `unnecessarygetstr`; check the rest manually:
-  - `cppunitassertequals`: `CPPUNIT_ASSERT_EQUAL(expected, actual)` for `==`, separate asserts for `&&`.
-  - `unnecessarygetstr`: `std::string(aOString)`, not `.getStr()`, in string constructors/map lookups.
-  - Unused variables, parameters, and static functions (including helpers only a later commit uses).
-  - `override` on overrides; no redundant `virtual` or C-style casts.
-  - For other new constructs, inspect matching tests in `engine/compilerplugins/clang/test/`.
+- **Clang plugins are errors on `gerrit_linux_clang_dbgutil_main` (absent on local gcc).** Check manually what static checks miss: `override` on overrides, no C-style casts, and no unused variables/parameters (or helpers only a later commit uses). For other new constructs, inspect matching tests in `engine/compilerplugins/clang/test/`.
 - Check test preconditions against constructors: `Graphic(GDIMetaFile())` has preferred size 1×1, not empty.
 - **Forbidden locally:** building/running tests in Collabora `engine`/`online`, switching branches on the laptop checkout, `pkill soffice`.
 - **Allowed local probes (outside repo, e.g. `/tmp`):** C/C++ probes against system libraries (`libpng`, `libjpeg`, `libwebp`, `zlib`) using tree callbacks/limits; running emitted JSON through local `writeragent` venv (`calc_range.materialize_inputs`); headless probes on stock system LibreOffice/Calc (`soffice --headless -env:UserInstallation=file:///tmp/...`). Report what ran.
@@ -43,7 +38,7 @@ Never build or run the Collabora repo locally; Jenkins runs these targets per pa
 A test counts only if reverting the fix breaks it. State in `STATUS.md` which branch it reaches and why reverting fails it; Jenkins executes it.
 
 - **Distinguish outcomes via input.** Non-ASCII/escaped text for encoding (not `result=1`); an error other than `#DIV/0!` for "error preserved" (division produces `#DIV/0!` anyway); a function whose result differs between paths (not `N`/`TYPE` where `IsErrFunc` agrees).
-- **Exact counts:** `==`, never `>= 1` (`check_collabora_diff.py` flags `>= 1`; loose counts hide double recalcs).
+- **Exact counts:** `==`, never `>= 1` (loose counts hide double recalcs).
 - **Reach the named path.** Matrix-arg tests use `InsertMatrixFormula` (`SetString` skips array context and `svMatrix`). Threading tests include `=PY()` and read every cell of the formula group (reading one skips threading checks).
 - **No wall-clock windows** proving absence, and no asserts on in-memory-only flags after `saveAndReload`.
 - **One negative control per gate:** non-PY add-in through same path, non-plot shape, doc without property.
@@ -65,8 +60,8 @@ A test counts only if reverting the fix breaks it. State in `STATUS.md` which br
 
 - Add one non-`PY()` test per unguarded shared-behavior change in an ungated binary (`sc_ucalc_spilled_range` style).
 - **Placement follows subject, not size.** Shared-behavior tests go in the matching general upstream file even when large (e.g. `ucalc_spilled_range.cxx`); feature-specific tests (`=PY()`, image results, etc.) go in feature-owned files with their own makefile if needed (`ucalc_pythoncompute.cxx`, `ucalc_imageresult.cxx`, `PythonComputeTest.cxx`, `ImageCellTest.cxx`). Small general additions (tens to hundreds of lines) in `ucalc.cxx`/`tiledrendering.cxx` are fine.
-- Order feature test files top to bottom: happy cases first, then unhappy cases grouped by theme under one-line banner-free section comments (`check_collabora_diff.py`): `// <Theme>` (only with multiple happy groups) and `// Error cases: <theme>` (e.g. `// Error cases: oversized images`). Don't rename tests just to align prefixes.
-- **Test comments:** 1–2 plain `//` lines above `CPPUNIT_TEST_FIXTURE` (not `/** ... */`) stating the observable contract in present tense. Use `"should"` for step outcomes, never `"would"`. Describe user/view/document outcomes—no internal C++ symbols or filenames. No `Given:`/`When:`/`Then:`, no pre-merge notes (`"passes without this change"`), no generic `// Check that ...` (`check_collabora_diff.py`).
+- Order feature test files top to bottom: happy cases first, then unhappy cases grouped by theme under one-line banner-free section comments: `// <Theme>` (only with multiple happy groups) and `// Error cases: <theme>` (e.g. `// Error cases: oversized images`). Don't rename tests just to align prefixes.
+- **Test comments:** 1–2 plain `//` lines above `CPPUNIT_TEST_FIXTURE` stating the observable contract in present tense. Use `"should"` for step outcomes, never `"would"`. Describe user/view/document outcomes—no internal C++ symbols, filenames, or pre-merge notes (`"passes without this change"`).
 - Give anonymous-namespace helpers one-line `//` (or single-line `/** ... */`) descriptions of conversion/query; put plain `//` imperative one-liners above local lambdas.
 - Signpost multi-step tests with action-and-outcome comments (`// Insert a row above G5 to move the group down.`) and non-obvious expected values (why count stays 1). Annotate wire shapes, magic numbers, and first-call side effects inline: compact `//` JSON with `<id>`/`<UUID>` placeholders below the call, tile sizes (`// Covers A1:C15.`), coordinates (`// E1:E2`, `// J10`), and boolean args (`/*bRecord*/ true, /*bApi*/ true`).
 - Explain shared setup or invariants once on the first test, section, or helper needing them.
@@ -90,7 +85,7 @@ CPPUNIT_TEST_FIXTURE(ScTiledRenderingTest, testSheetInventoryDeltaCallback)
 ```
 - One idea per test; split multi-case tests and drop cases touching unpatched code.
 - Name `ScAddress` vars for their A1 coordinates (`aA1`, `aB1`, `aOtherA1`).
-- No JSON string literals (`scripts/check_collabora_diff.py` flags them): helpers take typed values and build replies via `tools::JsonWriter` (`completeOk(2)`, `completeOk("#BUSY!")`).
+- No JSON string literals: helpers take typed values and build replies via `tools::JsonWriter` (`completeOk(2)`, `completeOk("#BUSY!")`).
 - Assert only what the patch decides—leave reviewer-open questions unasserted in tests and commit messages.
 - Don't pin implementation by-products (e.g. 63-deep array yielding `[1]`); drop them or note desired changes as follow-ups (Kohei, 24834).
 - Reuse or minimally extend existing tests covering the same code (Kohei, 24834).
