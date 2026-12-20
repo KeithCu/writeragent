@@ -377,17 +377,38 @@ def map_number_args(fn: Callable[..., float], *args: Any) -> float | str | np.nd
 
     A blank one-cell reference arrives as 0, so a None there is empty text (``=""``), which a
     number argument reads as #VALUE!. Inside a larger range a None is a blank and stays 0.
-    An error in an argument, or the first coded error in a range, is returned unchanged
-    (like ``propagate_errors``, which would unwrap the one-cell reference first).
+    A coded error inside a referenced range is the result. In a computed array, such as a
+    vectorized column, each element keeps its own error: a NaN element (a row whose SQRT failed,
+    an inner CEILING's Err:502) is that element's result and never a blank, so one bad row does
+    not change the others.
     """
     one = [
         (VALUE_NAN if a.values[0][0] is None else a.values[0][0]) if isinstance(a, CalcRange) and a.shape == (1, 1) else a
         for a in args
     ]
-    err = params_error(*one)
+    # A coded error inside a referenced range is the result, as for a helper with propagate_errors.
+    err = params_error(*[a for a in one if isinstance(a, CalcRange)])
     if err is not None:
         return err
-    return map_scalar_args(fn, *one)
+    arrays = [np.asarray(a.values if isinstance(a, CalcRange) else a, dtype=object) for a in one]
+    if all(a.ndim == 0 for a in arrays):
+        return _number_call(fn, one)
+    broadcasted = np.broadcast_arrays(*arrays)
+    out = np.empty(broadcasted[0].shape, dtype=float)
+    for idx in np.ndindex(out.shape):
+        out[idx] = _number_call(fn, [a[idx] for a in broadcasted])
+    return out
+
+
+def _number_call(fn: Callable[..., float], values: list[Any]) -> float:
+    """fn of one set of number arguments; the last NaN argument (Calc pops from the last) is the result."""
+    for v in reversed(values):
+        if isinstance(v, (float, np.floating)) and math.isnan(v):
+            return float(v)
+    try:
+        return fn(*values)
+    except (ValueError, TypeError):
+        return VALUE_NAN
 
 def propagate_errors(fn: Callable[..., Any]) -> Callable[..., Any]:
     """Return the error of an argument instead of calling fn.
@@ -490,7 +511,8 @@ def date_part(val: Any, part: str) -> float:
         return VALUE_NAN
     if math.isnan(f):
         return f
-    d = serial_to_date(math.floor(f))
+    # approxFloor: arithmetic that lands just below a whole day still means that day.
+    d = serial_to_date(approx_floor(f))
     return ILLEGAL_ARGUMENT_NAN if d is None else float(getattr(d, part))
 
 
@@ -792,11 +814,14 @@ def approx_ceil(x: float) -> int:
 
 
 def _round_arg(val: Any) -> float:
-    """A rounding function's number argument: a blank is 0, TRUE/FALSE are 1/0 and text that is
-    not a number is #VALUE! (GetDouble)."""
+    """A rounding function's number argument: a blank is 0, TRUE/FALSE are 1/0, numeric text such
+    as "50%" or "1,000" is its number and other text is #VALUE! (GetDouble)."""
     v = cell_value(val)
     if v is None:
         return 0.0
+    if isinstance(v, str):
+        parsed = parse_number_text(v.strip(), for_value=True) if v.strip() else None
+        return VALUE_NAN if parsed is None else parsed
     try:
         return float(v)
     except (TypeError, ValueError):
@@ -833,12 +858,12 @@ def calc_ceil_floor(value: Any, significance: Any, mode: Any, ceil: bool) -> flo
     """ODF CEILING or FLOOR of one value (ScCeil/ScFloor with bODFF, interpr2.cxx).
 
     A zero value or significance is 0, opposite signs are Err:502, and a negative value rounds
-    toward zero unless ``mode`` is non-zero (then away from zero). ``significance`` None means
-    the one-argument form, whose significance is 1 with the value's sign.
+    toward zero unless ``mode`` is non-zero (then away from zero). ``significance`` OMITTED means
+    the one-argument form, whose significance is 1 with the value's sign; a blank (None) is 0.
     """
     x = _round_arg(value)
-    dec = (-1.0 if x < 0 else 1.0) if significance is None else _round_arg(significance)
-    m = 0.0 if mode is None else _round_arg(mode)
+    dec = (-1.0 if x < 0 else 1.0) if significance is OMITTED else _round_arg(significance)
+    m = 0.0 if mode is OMITTED else _round_arg(mode)
     for arg in (x, dec, m):
         if math.isnan(arg):
             return arg
