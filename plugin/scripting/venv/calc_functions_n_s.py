@@ -1532,16 +1532,22 @@ def roundsig(value: Any, digits: Any) -> float:
     return finite_or_nan(res)
 
 
-def round_(number: Any, digits: Any = 0) -> float | str | np.ndarray:
+def round_(number: Any, digits: Any = OMITTED) -> float | str | np.ndarray:
     """ROUND half away from zero, on the 15-digit value Calc shows (ScRound, rtl::math::round)."""
+    if digits is OMITTED:
+        return map_number_args(lambda x: calc_round(x, OMITTED, ROUND_HALF_UP), number)
     return map_number_args(lambda x, d: calc_round(x, d, ROUND_HALF_UP), number, digits)
 
 
-def roundup(number: Any, digits: Any = 0) -> float | str | np.ndarray:
+def roundup(number: Any, digits: Any = OMITTED) -> float | str | np.ndarray:
     """ROUNDUP away from zero, on the 15-digit value Calc shows."""
+    if digits is OMITTED:
+        return map_number_args(lambda x: calc_round(x, OMITTED, ROUND_UP), number)
     return map_number_args(lambda x, d: calc_round(x, d, ROUND_UP), number, digits)
 
 
-def rounddown(number: Any, digits: Any = 0) -> float | str | np.ndarray:
+def rounddown(number: Any, digits: Any = OMITTED) -> float | str | np.ndarray:
     """ROUNDDOWN toward zero, on the 15-digit value Calc shows."""
+    if digits is OMITTED:
+        return map_number_args(lambda x: calc_round(x, OMITTED, ROUND_DOWN), number)
     return map_number_args(lambda x, d: calc_round(x, d, ROUND_DOWN), number, digits)

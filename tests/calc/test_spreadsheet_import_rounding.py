@@ -154,3 +154,55 @@ def test_ceiling_and_floor_keep_mode_with_the_default_significance():
 def test_opposite_tiny_signs_are_err502():
     assert err(calc.ceiling(1e-200, -1e-200)) == 502
     assert err(calc.floor(1e-200, -1e-200)) == 502
+
+
+@pytest.mark.parametrize(
+    "formula, expected",
+    [
+        # Values below come from LibreOffice 26.8.
+        pytest.param("=ROUNDUP(8.06-8;2)", 0.06, id="roundup_12_digits_first"),
+        pytest.param("=ROUNDUP(0.06000000000005;2)", 0.06, id="roundup_drops_13th_digit"),
+        pytest.param("=ROUNDUP(0.0600000000005;2)", 0.07, id="roundup_keeps_12th_digit"),
+        pytest.param("=ROUNDUP(600000.0000005;0)", 600000.0, id="roundup_large_drops_13th_digit"),
+        pytest.param("=ROUNDUP(600000.000005;0)", 600001.0, id="roundup_large_keeps_12th_digit"),
+        pytest.param("=ROUNDUP(0.0600000000000005;12)", 0.060000000001, id="roundup_12_places_skips"),
+        pytest.param("=ROUNDUP(-8.06+8;2)", -0.07, id="roundup_negative_skips"),
+        pytest.param("=ROUNDUP(5.000000000001)", 6.0, id="roundup_one_argument_skips"),
+        pytest.param("=ROUNDUP(5.000000000007;0)", 5.0, id="roundup_cuts_not_rounds"),
+        pytest.param("=ROUNDUP(5.000000000015;0)", 6.0, id="roundup_keeps_12_digits"),
+        pytest.param("=ROUNDUP(1.15;11)", 1.15, id="roundup_shown_value_first"),
+        pytest.param("=ROUNDDOWN(5.9999999999995;0)", 5.0, id="rounddown_skips"),
+        pytest.param("=ROUNDDOWN(2.999999999999999;0)", 3.0, id="rounddown_15_digits"),
+    ],
+)
+def test_roundup_rounds_to_12_digits_first_like_calc(formula, expected):
+    assert run(formula) == pytest.approx(expected, rel=0, abs=0)
+
+
+def test_a_plain_nan_blank_in_a_referenced_range_is_zero():
+    from plugin.scripting.calc_range import CalcRange
+
+    # A blank in a large numeric range arrives as a plain NaN (docs/calc/py-data-shapes.md).
+    rng = CalcRange([[1.4], [float("nan")], [2.6]])
+    assert list(np.asarray(calc.round_(rng, 0)).ravel()) == [1.0, 0.0, 3.0]
+    assert list(np.asarray(calc.ceiling(rng, 1)).ravel()) == [2.0, 0.0, 3.0]
+
+
+def test_overflow_is_num_error_for_that_element_only():
+    out = np.asarray(calc.ceiling(np.array([1.0, 1e308]), 1e-100)).ravel()
+    assert out[0] == pytest.approx(1.0)
+    assert err(float(out[1])) == 503
+
+
+def test_error_token_text_keeps_its_error():
+    # CEILING(INDEX(A1:A2;3);1) gets "#REF!" from calc.index; Calc shows #REF!.
+    for fn in (calc.ceiling, calc.floor, calc.round_):
+        assert err(fn("#REF!", 1)) == 524
+    assert err(calc.ceiling("abc", 1)) == 519
+
+
+def test_a_blank_significance_from_a_helper_is_zero():
+    # CEILING(5;INDEX(B1:B3;3)) with B3 blank is 0 in Calc.
+    assert calc.ceiling(5, None) == 0.0
+    assert calc.floor(5, None) == 0.0
+    assert calc.ceiling(5) == 5.0
