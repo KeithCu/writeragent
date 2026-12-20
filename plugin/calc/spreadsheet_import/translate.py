@@ -529,6 +529,9 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     finally:
         state.func_stack.pop()
     for i in text_positions:
+        if _is_error_spelled_text(arg_nodes[i]):
+            # A quoted "#N/A" is text, not an error: CONCAT("#N/A";"x") is "#N/Ax".
+            args[i] = f"calc.literal_text({args[i]})"
         if _is_logical_node(arg_nodes[i]) or _is_logical_literal(arg_nodes[i]):
             # A logical value in a text argument is the number 1 or 0: LEFT(TRUE();2) is "1".
             args[i] = f"({args[i]} * 1.0)"
