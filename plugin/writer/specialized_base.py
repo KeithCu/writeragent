@@ -285,7 +285,7 @@ class ToolWriterWebResearchBase(ToolWriterSpecialBase):
 class ToolWriterDocumentResearchBase(ToolWriterSpecialBase):
     specialized_domain: ClassVar[str | None] = "document_research"
     specialized_domain_description: ClassVar[str | None] = (
-        f"{DELEGATION_USER_FILE_DATA_HINT}; one delegation for file(s), matching descriptions; "
+        f"{DELEGATION_USER_FILE_DATA_HINT}; one delegation for the described file(s); "
         "searches only the user's own files; answer public facts yourself"
     )
 

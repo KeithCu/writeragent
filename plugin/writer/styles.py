@@ -129,6 +129,12 @@ _STRUCT_SCHEMA = {
     "ParaTabStops": {"type": "array", "description": "List of tab stops. Position is 1/100 mm. Alignment is LEFT, CENTER, RIGHT, or DECIMAL."},
 }
 _UPDATE_SCHEMA_PROPERTIES = {**_KNOWN_CHARACTER_PROPERTIES, **_KNOWN_PARAGRAPH_PROPERTIES, **_STRUCT_SCHEMA}
+# style_create and style_update share these keys, so each nested description would be sent twice.
+# The names, types and enums stay (strict providers reject undeclared keys); the value forms are
+# stated once, in style_update's description.
+_UPDATE_SCHEMA_PROPERTIES_LLM = {
+    name: {k: v for k, v in spec.items() if k != "description"} for name, spec in _UPDATE_SCHEMA_PROPERTIES.items()
+}
 
 
 def close_style_names(wanted: str, names: list[str]) -> list[str]:
@@ -610,8 +616,15 @@ class StyleUpdate(ToolWriterStyleBase):
         "{'Mode': 'prop'|'minimum'|'leading'|'fix', 'Height': N} (Height is a percent "
         "for prop -- 150 is 1.5 lines -- and 1/100 mm for the others); the border "
         "properties (Left/Right/Top/BottomBorder, and the Char* ones) take a "
-        "BorderLine2 object; ParaTabStops takes a list of TabStop objects. "
-        "You can also update the 'parent_style' separately."
+        "BorderLine2 object (Color is a hex string or -1; line widths are 1/100 mm); "
+        "ParaTabStops takes a list of TabStop objects (Position in 1/100 mm; Alignment LEFT, CENTER, RIGHT, or DECIMAL). "
+        "Para*Margin and ParaFirstLineIndent are 1/100 mm (1 inch = 2540). "
+        "Colors also accept -1 / automatic / transparent for automatic or no fill. "
+        "CharWeight: 100 normal, 150 bold. CharHeight is in points. "
+        "CharStrikeout: 0=None, 1=Single, 2=Double. CharCaseMap: 0=None, 1=Uppercase, 2=Lowercase, 3=Title, 4=SmallCaps. "
+        "CharPosture (com.sun.star.awt.FontSlant): 0=None, 1=Oblique, 2=Italic. "
+        "CharWordMode: underline/strikeout applies only to words. DropCapFormat fields: Lines, Count, Distance. "
+        "You can also update the 'parent_style' separately. style_create's property_updates takes the same keys and value forms."
     )
     parameters: dict[str, Any] | None = {
         "type": "object",
@@ -622,7 +635,7 @@ class StyleUpdate(ToolWriterStyleBase):
             "property_updates": {
                 "type": "object",
                 "description": "Dictionary of UNO property names to values (keys are listed in the schema).",
-                "properties": _UPDATE_SCHEMA_PROPERTIES,
+                "properties": _UPDATE_SCHEMA_PROPERTIES_LLM,
             },
         },
         "required": ["style"],
@@ -734,8 +747,8 @@ class StyleCreate(ToolWriterStyleBase):
             "parent_style": {"type": "string", "description": "Name of the style to inherit from (programmatic name, e.g. 'Standard', 'Text body')."},
             "property_updates": {
                 "type": "object",
-                "description": "Initial properties to set on the style.",
-                "properties": _UPDATE_SCHEMA_PROPERTIES,
+                "description": "Initial properties to set on the style (same keys and value forms as style_update's property_updates; see style_update's description).",
+                "properties": _UPDATE_SCHEMA_PROPERTIES_LLM,
             },
             "conditional_rules": {
                 "type": "array",

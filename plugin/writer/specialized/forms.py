@@ -607,10 +607,16 @@ class FormCreate(ToolWriterFormBase):
         "properties": {
             "fields": {
                 "type": "array",
+                # Each field takes form_create_control's parameters, whose descriptions say what each key means.
+                # Keep the keys, types and enums (strict providers reject undeclared keys) but not the copied descriptions.
+                "description": "Controls to create; each item takes the same keys as form_create_control (see its parameters).",
                 "items": {
                     "type": "object",
                     "properties": {
-                        **_CONTROL_PROPERTIES,
+                        # page keeps its description: every page parameter must carry the 0-based page clause
+                        # (tests/framework/test_tool_schema_defaults.py).
+                        k: (dict(v) if k == "page" else {pk: pv for pk, pv in v.items() if pk != "description"})
+                        for k, v in _CONTROL_PROPERTIES.items()
                     },
                     "required": ["control", "name"],
                 },

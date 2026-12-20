@@ -407,8 +407,7 @@ class WriteCellRange(ToolBase):
     description: str = (
         "Writes formulas or values to a cell range(s) efficiently. Single string fills entire range; "
         "to write many cells at once, send a 2-D array (one inner array per row) that matches the "
-        "range, or give only the top-left cell and the array sets the size. A JSON string of an array "
-        "is still accepted. Use an empty string or empty array to clear contents. "
+        "range, or give only the top-left cell and the array sets the size. "
         "Prefer plain values/ISO "
         "dates for static cells; use an '=' formula only when the cell must stay live (e.g. TODAY(), "
         "computed duration). Dates and times: use ISO 8601 only — YYYY-MM-DD, HH:MM[:SS], or "

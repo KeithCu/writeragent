@@ -127,9 +127,9 @@ class GetImage(ToolBase):
     parameters: dict[str, Any] | None = {
         "type": "object",
         "properties": {
-            "image": {"type": "string", "description": "Name of the embedded graphic to fetch (from shape_get_tree on Draw/Impress, or document reads / image_list). Pass at most one of image, selection, or page."},
-            "selection": {"type": "boolean", "description": "If true, fetch the currently selected image instead of naming one. Pass at most one of image, selection, or page."},
-            "page": page_index_param("Renders that whole page layout as an image (Writer/Draw/Impress only). Pass at most one of image, selection, or page."),
+            "image": {"type": "string", "description": "Name of the embedded graphic to fetch (from shape_get_tree on Draw/Impress, or document reads / image_list)."},
+            "selection": {"type": "boolean", "description": "If true, fetch the currently selected image instead of naming one."},
+            "page": page_index_param("Renders that whole page layout as an image (Writer/Draw/Impress only)."),
             "sheet_index": {"type": "integer", "description": "Optional 0-based sheet index on Calc when fetching by image name (disambiguates duplicate names)."},
         },
         "required": [],
@@ -160,16 +160,15 @@ class GetImage(ToolBase):
         if source is None:
             return params
         out = copy.deepcopy(params)
-        one_mode = _one_mode(doc_type)
-        out["properties"]["image"]["description"] = f"Name of the embedded graphic to fetch (from {source}). {one_mode}"
+        out["properties"]["image"]["description"] = f"Name of the embedded graphic to fetch (from {source})."
         if doc_type == "calc":
             # Calc has no per-page render: calc_png_Export goes through GraphicExportFilter, whose
             # gatherProperties reads only PixelWidth/PixelHeight, and DocumentToGraphicRenderer::getCurrentPage
             # returns page 1 for every non-Writer document. So page is left out of the Calc schema.
             del out["properties"]["page"]
-            out["properties"]["selection"]["description"] = f"If true, fetch the currently selected image instead of naming one. {one_mode}"
+            out["properties"]["selection"]["description"] = "If true, fetch the currently selected image instead of naming one."
         else:
-            out["properties"]["page"] = page_index_param(f"Renders that whole page as an image. {one_mode}")
+            out["properties"]["page"] = page_index_param("Renders that whole page as an image.")
         return out
 
     # Impress also supports DrawingDocument; list both so execution accepts either service set.

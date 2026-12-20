@@ -112,10 +112,9 @@ PYTHON_ROUTING_HINT: str = (
 # the user's edit wording, or a delete-then-generate (observed: Nemotron Super paraphrased
 # an edit into generate-new).
 IMAGE_EDIT_TASK_RULE: str = (
-    "If the user wants to edit, change, or restyle an existing or selected image, delegate domain=images. "
-    "Put the user's own edit wording in task (for example 'make it look like a wizard'); the images "
-    "sub-agent then edits that picture in place. "
-    "Do not paraphrase it as a request for a new image: the sub-agent would restyle with the wrong prompt "
+    "To edit, change, or restyle an existing or selected image, delegate domain=images with the user's own "
+    "edit wording in task (for example 'make it look like a wizard'), so it edits that picture in place. "
+    "Do not paraphrase it as a request for a new image, or the sub-agent may restyle with the wrong prompt "
     "or delete the picture and insert a new one."
 )
 IMAGE_EDIT_TOOL_RULE: str = (
@@ -455,13 +454,12 @@ def sub_agent_review_rules(agent_label: str, domains: Sequence[str]) -> str:
 # Writer search-target tool) and reach. Position, anchor, and regex details live on apply_content's
 # parameters. Design notes: docs/chat/sidebar-implementation.md § Chat prompt constants, docs/writer/math-tex.md.
 APPLY_DOCUMENT_TARGET_RULES = """APPLY_CONTENT AND HTML (CRITICAL):
-- target='search' edits a match of old_content or a start_anchor…end_anchor range; position, anchors, and regex are described on apply_content's parameters.
+- target='search' edits a match of old_content or a start_anchor…end_anchor range.
   Literal search text (here and on other editing tools) matches quotes and dashes as typed first, then any straight/curly quote or dash variant (never for a needle of punctuation alone); matched_case_sensitive and matched_folded in the result name the pass that matched.
 - Reach: body, table cells, text frames, and footnotes/endnotes. target='search' also edits headers and footers. beginning, end, and full_document write the body only.
   In a table cell, block HTML (<p>, <ul>, <h1>) replaces a match (paragraphs take the HTML's style); nested <table> and position='before'/'after' are refused."""
 
-SUB_AGENT_HTML_CONTENT_RULES = f"""- `content`: prefer a JSON array with one HTML fragment per heading or paragraph; one string is also accepted and is read the same way (the array is joined with newlines).
-{HTML_FRAGMENT_RULES}
+SUB_AGENT_HTML_CONTENT_RULES = f"""{HTML_FRAGMENT_RULES}
 - Math (CRITICAL): Formulas and non-trivial equations go in LaTeX — \\(...\\) inline, \\[\u2026\\] for centered display — never as plain text, escaped HTML, or images.
   Cutoff: arithmetic on plain numbers in prose (3 × 4 = 12) stays text; anything with variables (x², E = mc²), fractions, roots, sums, integrals, or matrices is LaTeX.
   Simple superscripts and subscripts (H<sub>2</sub>O, 10<sup>th</sup>) use <sup>/<sub>.

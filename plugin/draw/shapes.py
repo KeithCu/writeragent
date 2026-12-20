@@ -128,7 +128,7 @@ def _reject_duplicate_shapes(addresses: list[int | str]) -> dict[str, Any] | Non
 
 
 _DIGIT_REF_SCHEMA_NOTE = (
-    " All-digit strings are page indices, not Names (only shape_delete accepts name= for digit-only Names)."
+    " Digit-only strings are page indices, not Names (shape_delete alone accepts name= for them)."
 )
 
 
