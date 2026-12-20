@@ -432,6 +432,30 @@ def test_run_inner_domain_tool_agent_calc_union(mock_executor_cls, mock_build):
     assert WRITER_REVIEW_MODES_SHORT not in calc_instructions
 
 
+def test_gather_domain_tools_without_shapes_omits_shape_tools_on_writer():
+    """On Writer, where shape probes match uno_services, omitting shapes drops them from the inner list and allowlist."""
+    from plugin.scripting.host_rpc import inner_script_tool_domain, resolve_allowed_tools
+
+    registry = ToolRegistry(services={})
+    registry.register(FootnotesInsert())
+    registry.register(_ShapeUpsertProbe())
+    registry.register(_ShapeUpsertManyProbe())
+    registry.register(_VenvScriptProbe())
+    registry.register(SpecializedWorkflowFinished())
+    parent = _ctx(registry, "writer", "com.sun.star.text.TextDocument")
+
+    names = {tool.name for tool in gather_domain_tools(parent, ["footnotes"])}
+    assert "footnote_insert" in names
+    assert "shape_upsert" not in names
+    assert "shape_upsert_many" not in names
+
+    allowed = resolve_allowed_tools(inner_script_tool_domain(["footnotes"]))
+    assert allowed is not None
+    assert "footnote_insert" in allowed
+    assert "shape_upsert" not in allowed
+    assert "shape_upsert_many" not in allowed
+
+
 @patch("plugin.chatbot.smol_agent.build_toolcalling_agent")
 @patch("plugin.chatbot.smol_agent.SmolAgentExecutor")
 def test_run_inner_domain_tool_agent_prose_is_incomplete(mock_executor_cls, mock_build):

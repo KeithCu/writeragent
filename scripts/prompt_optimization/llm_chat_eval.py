@@ -16,7 +16,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Literal
 
-from plugin.doc.specialized_catalog import InnerToolCall, normalize_inner_result
+from plugin.doc.specialized_catalog import InnerToolCall, SHAPES_SUBDOMAIN_OMIT, normalize_inner_result
 from plugin.framework.json_utils import safe_json_loads
 from plugin.framework.config import normalize_endpoint_url
 from plugin.framework.client.llm_client import LlmClient
@@ -37,7 +37,7 @@ for _p in (_REPO, _SCRIPTS_PO):
         sys.path.insert(0, str(_p))
 
 from dataset import task_kind
-from eval_catalog import apply_schema_density, apply_schema_patches, prepare_eval_tool_schemas
+from eval_catalog import apply_schema_density, apply_schema_patches, prepare_eval_tool_schemas, schema_tool_name
 from eval_worlds import CalcWorld, DrawWorld, WriterWorld
 from string_eval_tools import dispatch_string_tool
 
@@ -207,8 +207,6 @@ def delegated_domain_schemas(
     shapes lookup does not return it, and ``python_delegate_domains`` is
     omitted so this hop cannot start another one.
     """
-    from eval_catalog import schema_tool_name
-
     hidden: set[str] = set(DELEGATE_TOOL_NAMES)
     hidden.add("python_delegate_domains")
 
@@ -314,6 +312,8 @@ def _run_specialized_inner(
             tools_spec=tools_spec,
             schema_density=schema_density,
         )
+        if domain == "shapes":
+            tools = [row for row in tools if schema_tool_name(row) not in SHAPES_SUBDOMAIN_OMIT]
     if student == "scripted":
         inner_client = client
         messages: list[dict[str, Any]] = []

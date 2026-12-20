@@ -16,8 +16,8 @@ The inner agent gets ``python_run_script`` with ``python_tool_domain`` set
 to those domains plus ``core``, so one script can loop ``writeragent_api``
 (``wa.shape.upsert``, ``wa.document.list_open``, and the rest of the
 catalog). The inner instructions include that catalog (full proxy docstrings
-and Args). Every delegated domain passes its ``ToolBase`` tools (including
-``shapes`` and ``shape_upsert_many``). ``workflow_finished`` is always included.
+and Args). Every delegated domain passes all its registered ``ToolBase`` tools
+(for ``shapes``, that includes ``shape_upsert_many``). ``workflow_finished`` is always included.
 
 The gateway parameter ``python_tool_domain`` stays commented out. This module
 sets the host-only allowlist on the inner ``ToolContext``, not on the outer

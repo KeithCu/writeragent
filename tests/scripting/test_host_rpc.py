@@ -32,10 +32,7 @@ def test_resolve_allowed_tools_disabled():
 
 def test_resolve_allowed_tools_librepy_domain_stays_unrestricted():
     """No writeragent_api: a domain string must not disable every tool RPC."""
-    from plugin.scripting.host_rpc import domain_proxy_tool_names
-
     with patch("plugin.scripting.host_tool_call.writeragent_api_module", return_value=None):
-        assert domain_proxy_tool_names("writer") is None
         assert resolve_allowed_tools("writer") is None
         assert resolve_allowed_tools("shapes, footnotes, core") is None
     # The proxy is present: an unknown name is still a real allowlist.

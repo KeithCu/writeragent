@@ -173,12 +173,6 @@ def summarize_shape_calls(calls: Sequence[InnerToolCall]) -> dict[str, Any]:
         res = call.result
         if not isinstance(res, dict):
             continue
-        if call.name == "shape_upsert_many" and res.get("status") == "error":
-            edits = (res.get("details") or {}).get("applied_edits") or ()
-            shapes_changed += len(edits)
-            for edited in edits:
-                _record_name(changed_names, edited)
-            continue
         if res.get("status") not in ("ok", "partial"):
             continue
 
@@ -194,14 +188,6 @@ def summarize_shape_calls(calls: Sequence[InnerToolCall]) -> dict[str, Any]:
         if name == "shape_upsert" and res.get("action") == "create":
             shapes_created += 1
             _record_name(created_names, res.get("name"))
-        elif name == "shape_upsert_many":
-            for entry in res.get("shapes", ()):
-                if entry.get("action") == "create":
-                    shapes_created += 1
-                    _record_name(created_names, entry.get("name"))
-                else:
-                    shapes_changed += 1
-                    _record_name(changed_names, entry.get("name"))
         elif name == "shape_connect":
             connectors_created += 1
         elif name == "shape_create_diagram":

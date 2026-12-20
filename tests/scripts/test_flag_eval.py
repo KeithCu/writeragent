@@ -18,6 +18,7 @@ from eval_worlds import WriterWorld  # noqa: E402
 from flag_eval import score_flag_example  # noqa: E402
 from llm_chat_eval import (  # noqa: E402
     _dispatch_delegate_tool_domains,
+    _run_specialized_inner,
     delegated_domain_schemas,
 )
 from string_eval_tools import dispatch_string_tool  # noqa: E402
@@ -139,3 +140,35 @@ def test_shapes_hop_exposes_venv_and_shape_tools() -> None:
     assert "workflow_finished" in names
     assert "python_delegate_domains" not in names
     assert "delegate_to_subagent" not in names
+
+
+def test_shapes_subdomain_eval_omits_upsert_many() -> None:
+    from eval_catalog import schema_tool_name
+
+    seen_tools: list[dict[str, object]] = []
+
+    class _RecordingClient:
+        def request_with_tools(self, _messages, *, tools, **_kwargs):
+            seen_tools.extend(tools)
+            return {"content": "done", "tool_calls": None}
+
+    _run_specialized_inner(
+        kind="writer",
+        domain="shapes",
+        task="Draw a box",
+        state=WriterWorld(""),
+        client=_RecordingClient(),
+        endpoint="",
+        api_key="",
+        model="scripted",
+        backend="string",
+        max_tokens=128,
+        verbose=False,
+        student="scripted",
+        usage_acc={},
+        trace=[],
+    )
+    names = {schema_tool_name(row) for row in seen_tools}
+    assert "shape_upsert_many" not in names
+    assert "shape_upsert" in names
+    assert "shape_delete_many" in names
