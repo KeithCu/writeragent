@@ -121,3 +121,26 @@ def test_rounding_returns_the_error_inside_a_range():
     rng = CalcRange([[1.5], [NA_NAN]])
     for fn in (calc.round_, calc.roundup, calc.rounddown, calc.ceiling, calc.floor):
         assert err(fn(rng)) == nan_error_code(NA_NAN)
+
+
+def test_rounding_keeps_each_rows_error_in_a_computed_column():
+    # A vectorized column passes arrays: one row's error must not change the other rows.
+    nested = calc.round_(calc.ceiling(np.array([1.0, -1.0], dtype=object), 1), 2)
+    assert list(np.asarray(nested).ravel()[:1]) == [1.0]
+    assert err(float(np.asarray(nested).ravel()[1])) == 502
+    with np.errstate(invalid="ignore"):
+        rooted = calc.round_(np.sqrt(np.array([4.0, -1.0])), 2)
+    assert float(rooted[0]) == 2.0
+    assert math.isnan(float(rooted[1]))
+
+
+@pytest.mark.parametrize(("text", "expected"), [("50%", 1.0), ("1,000", 1001.0)])
+def test_ceiling_reads_numeric_text(text, expected):
+    assert calc.ceiling(text, 1 if text == "50%" else 7) == expected
+
+
+def test_ceiling_and_floor_read_a_blank_significance_as_zero():
+    from plugin.scripting.calc_range import CalcRange
+
+    for fn in (calc.ceiling, calc.floor):
+        assert list(np.asarray(fn(5, CalcRange([[0], [None]]))).ravel()) == [0.0, 0.0]
