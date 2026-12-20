@@ -121,6 +121,7 @@ __all__ = [
     "rank_eq",
     "rate",
     "regex",
+    "replace",
     "rept",
     "right",
     "round_",
@@ -1249,6 +1250,17 @@ def steyx(data_y: Any, data_x: Any) -> float:
         return float("nan")
     return float(math.sqrt(resid / (n - 2)))
 
+
+
+@propagate_errors
+def replace(text: Any, start: Any, count: Any, new_text: Any) -> str | float:
+    # ScInterpreter::ScReplace (interpr1.cxx): GetStringPositionArgument; start < 1 or count < 0 is Err:502.
+    pos = string_position(start)
+    n = string_position(count)
+    if pos < 1 or n < 0:
+        return ILLEGAL_ARGUMENT_NAN
+    s = cell_text(text)
+    return s[: pos - 1] + cell_text(new_text) + s[pos - 1 + n :]
 
 @propagate_errors
 def substitute(text: Any, old_text: Any, new_text: Any, instance: Any = OMITTED) -> str | float:

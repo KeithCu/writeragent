@@ -1,0 +1,108 @@
+"""Text functions write numbers and logical values the way Calc does.
+
+Calc writes a number in text in its General format: a whole number below 2**53 in full,
+otherwise 15 significant digits with an exponent of at least three digits from 1E15 or
+1E-15 on. A logical value inside a formula is the number 1 or 0, so LEFT(TRUE();2) is "1".
+Expected values were checked in LibreOffice 26.8.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import math
+
+import numpy as np
+import pytest
+
+import plugin.scripting.calc_functions as calc
+from plugin.calc.spreadsheet_import.translate import translate_formula
+from plugin.scripting.calc_range import CalcRange
+from plugin.scripting.venv.calc_functions_util import NA_NAN, nan_error_code, py_str
+
+
+def run(formula: str, data=None):
+    res = translate_formula(formula, "Z1")
+    assert res.ok, res.reason
+    locs = {"data": [] if data is None else data, "np": np, "calc": calc, "math": math, "dt": dt}
+    exec(f"result = {res.code}", locs)
+    return locs["result"]
+
+
+def err(value) -> int | None:
+    return nan_error_code(value) if isinstance(value, float) and math.isnan(value) else None
+
+
+@pytest.mark.parametrize(
+    ("value", "text"),
+    [
+        (2.0, "2"),
+        (1.1, "1.1"),
+        (1 / 3, "0.333333333333333"),
+        (1e15, "1000000000000000"),
+        (2.0**53, "9.00719925474099E+015"),
+        (1e20, "1E+020"),
+        (1e-7, "0.0000001"),
+        (1e-15, "1E-015"),
+        (0.1 + 0.2, "0.3"),
+        (True, "TRUE"),
+        (None, ""),
+    ],
+)
+def test_py_str_writes_values_as_calc(value, text):
+    assert py_str(value) == text
+
+
+@pytest.mark.parametrize(
+    ("formula", "data", "expected"),
+    [
+        pytest.param("=LEFT(TRUE();2)", None, "1", id="left_logical_is_one"),
+        pytest.param("=RIGHT(FALSE())", None, "0", id="right_logical_is_zero"),
+        # Probed in LibreOffice 26.8: a computed logical is 1 or 0 as text too.
+        pytest.param("=LEFT(IF(1>0;TRUE();FALSE());2)", None, "1", id="left_logical_if_is_one"),
+        pytest.param("=LEFT(IF(1>2;TRUE());2)", None, "0", id="left_logical_if_omitted_else_is_zero"),
+        pytest.param('=(1>0)&"x"', None, "1x", id="join_comparison_is_one"),
+        pytest.param('="a"&FALSE()', None, "a0", id="join_false_is_zero"),
+        pytest.param('=EXACT(TRUE();"TRUE")', None, False, id="exact_logical_is_a_number"),
+        pytest.param("=LEN(1/3)", None, 17.0, id="len_of_a_fraction_uses_15_digits"),
+        pytest.param("=UPPER(1E-20)", None, "1E-020", id="upper_of_a_small_number"),
+        pytest.param("=LEN(A1)", CalcRange([[2.0]]), 1.0, id="len_of_a_whole_number_cell"),
+        pytest.param("=CONCAT(A1:B2)", CalcRange([[2.0, 2.9999], [3.0, 3.5]]), "22.999933.5", id="concat_range_numbers"),
+        pytest.param('=CONCAT(A1:B2;"-")', CalcRange([["A", None], ["C", 1.5]]), "AC1.5-", id="concat_range_blank_adds_nothing"),
+        pytest.param('=CONCAT(1=1;"x")', None, "1x", id="concat_comparison_is_one"),
+        pytest.param('=REPLACE("ABCDEF";"3.9";"40";"x")', None, "ABx", id="replace_text_start"),
+        pytest.param('=REPLACE("ABCDEF";2.9;1.9;"x")', None, "AxCDEF", id="replace_truncates"),
+        pytest.param('=REPLACE("ABCDEF";9;1;"x")', None, "ABCDEFx", id="replace_past_the_end"),
+    ],
+)
+def test_text_functions_match_calc(formula, data, expected):
+    result = run(formula, data)
+    if isinstance(expected, bool):
+        assert bool(result) is expected
+    else:
+        assert result == expected
+
+
+@pytest.mark.parametrize(
+    "formula",
+    ['=REPLACE("ABCDEF";-3;4;"xx")', '=REPLACE("ABCDEF";0;1;"x")', '=REPLACE("ABCDEF";2;-1;"x")'],
+)
+def test_replace_bad_position_is_err502(formula):
+    assert err(run(formula)) == 502
+
+
+def test_concat_returns_the_error_inside_a_range():
+    assert err(run("=CONCAT(A1:A2)", CalcRange([[1.0], [NA_NAN]]))) == nan_error_code(NA_NAN)
+
+
+@pytest.mark.parametrize("formula", ["=CONCAT(A1;B1)", '=CONCATENATE(A1;"x")', "=CONCATENATE(A1:A3)"])
+def test_joins_of_a_single_cell_or_a_concatenate_range_stay_native(formula):
+    # A blank single cell arrives as 0 and would join as "0", as for &.
+    assert not translate_formula(formula, "Z1").ok
+
+
+@pytest.mark.parametrize(
+    ("formula", "expected"),
+    [('=CONCAT("#N/A";"x")', "#N/Ax"), ('=REPLACE("#N/A";2;1;"x")', "#x/A"), ('=LEN("#DIV/0!")', 7.0)],
+)
+def test_quoted_error_text_is_text(formula, expected):
+    assert run(formula) == expected

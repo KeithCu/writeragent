@@ -558,7 +558,7 @@ _DB_CRIT_SINGLE = [["Tree", "Height"], ["Apple", ">15"]]
         pytest.param("=SLN(30000; 7500; 10)", [], pytest.approx(2250.0), id="sln"),
         pytest.param("=SYD(30000; 7500; 10; 1)", [], pytest.approx(4090.909090909091), id="syd"),
         # P2 & logical/trig/date/lookup
-        pytest.param("=CONCAT(A1;B1)", ["foo", "bar"], "foobar", id="concat"),
+        pytest.param("=CONCAT(A1:B1)", [["foo", "bar"]], "foobar", id="concat"),
         pytest.param("=LEFT(A1;2)", "hello", "he", id="left"),
         pytest.param("=LEN(A1)", "hello", 5, id="len"),
         pytest.param("=TODAY()", [], dt.date.today().toordinal() - 693594, id="today"),

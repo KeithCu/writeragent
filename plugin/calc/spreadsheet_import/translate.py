@@ -135,6 +135,16 @@ def _is_logical_node(node: Any) -> bool:
 # Formulas that test one cell for blank keep the native formula (see _blank_test_error).
 # A multi-cell range sends a blank as None, so range blanks are fixed in the generated code.
 _SINGLE_CELL_BLANK_TESTS = frozenset({"ISBLANK", "ISNUMBER", "ISTEXT"})
+# Text arguments of text functions, by position (None: every argument). A logical value there
+# is the number 1 or 0. CONCAT and CONCATENATE join like &, so a single cell among their
+# arguments keeps the native formula, as it does for & (a blank would join as "0").
+_JOIN_FUNCTIONS = frozenset({"CONCAT", "CONCATENATE"})
+_TEXT_ARGS: dict[str, tuple[int, ...] | None] = {
+    "LEFT": (0,), "RIGHT": (0,), "MID": (0,), "LEN": (0,), "LOWER": (0,), "UPPER": (0,),
+    "PROPER": (0,), "TRIM": (0,), "SUBSTITUTE": (0, 1, 2), "REPLACE": (0, 3), "FIND": (0, 1),
+    "SEARCH": (0, 1), "REPT": (0,), "EXACT": (0, 1), "T": (0,), "TEXTJOIN": (0,),
+    "CONCAT": None, "CONCATENATE": None,
+}
 # IS* functions that take one cell and are applied to every cell of a range argument.
 _CELLWISE_IS = frozenset({"ISBLANK", "ISLOGICAL", "ISNONTEXT", "ISNUMBER", "ISTEXT"})
 
@@ -267,6 +277,11 @@ def _emit_operator(node: OperatorNode, state: _CodegenState) -> str:
     if op == "<>":
         return f"({left} != {right})"
     if op == "&":
+        # A logical value joined as text is 1 or 0 in Calc: (1>0)&"x" is "1x".
+        if _yields_logical(node.left):
+            left = f"({left} * 1.0)"
+        if _yields_logical(node.right):
+            right = f"({right} * 1.0)"
         return f"(calc.py_str({left}) + calc.py_str({right}))"
     return f"({left} {op} {right})"
 
@@ -499,6 +514,14 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     if _error_input_ref(name, list(node.args or [])):
         raise TranslationError("UNSUPPORTED_FUNCTION", f"{name} of a reference stays native (an error there stops =PY() before {name} runs)")
     intersect = name in _ONE_VALUE_FUNCTIONS and all(f in _INTERSECTION_CONTEXT for f in state.func_stack)
+    text_positions = _text_arg_positions(name, node)
+    arg_nodes = list(node.args or [])
+    for i in text_positions:
+        arg = arg_nodes[i]
+        if name in _JOIN_FUNCTIONS and _may_be_single_cell(arg):
+            raise _blank_test_error(name)
+        if name == "CONCATENATE" and _ref_kind(arg) == "range":
+            raise TranslationError("UNSUPPORTED_FUNCTION", "CONCATENATE of a range stays native")
     state.func_stack.append(name)
     try:
         crossed = [_intersect_range_arg(arg, state) if intersect else None for arg in (node.args or [])]
@@ -510,6 +533,13 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
             ]
     finally:
         state.func_stack.pop()
+    for i in text_positions:
+        if _is_error_spelled_text(arg_nodes[i]):
+            # A quoted "#N/A" is text, not an error: CONCAT("#N/A";"x") is "#N/Ax".
+            args[i] = f"calc.literal_text({args[i]})"
+        if _yields_logical(arg_nodes[i]):
+            # A logical value in a text argument is the number 1 or 0: LEFT(TRUE();2) is "1".
+            args[i] = f"({args[i]} * 1.0)"
     code = emitted(args)
     if name in _CELLWISE_IS and node is not state.root and _may_be_range(first):
         # Inside SUMPRODUCT or arithmetic, ISNUMBER(A1:A5) is one result per cell.
@@ -522,6 +552,31 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
         # The helper returns its error as a value; inside IF, NOT or arithmetic a token would read as true.
         return f"calc.logical({code})"
     return code
+
+
+def _text_arg_positions(name: str, node: FunctionNode) -> list[int]:
+    if name not in _TEXT_ARGS:
+        return []
+    count = len(node.args or [])
+    positions = _TEXT_ARGS[name]
+    return list(range(count)) if positions is None else [i for i in positions if i < count]
+
+
+def _is_logical_literal(node: Any) -> bool:
+    if isinstance(node, FunctionNode):
+        return str(node.tvalue).upper() in ("TRUE", "FALSE") and not node.args
+    return isinstance(node, OperandNode) and node.tsubtype != "text" and str(node.tvalue).upper() in ("TRUE", "FALSE")
+
+
+def _yields_logical(node: Any) -> bool:
+    """True when the emitted code gives a Python or NumPy bool: TRUE(), a comparison, AND, or an
+    IF whose value branches are all logical (an omitted third branch is FALSE)."""
+    if _is_logical_node(node) or _is_logical_literal(node):
+        return True
+    if isinstance(node, FunctionNode) and str(node.tvalue).upper() == "IF":
+        branches = list(node.args or [])[1:3]
+        return bool(branches) and all(b is not None and _yields_logical(b) for b in branches)
+    return False
 
 
 def _emit_aggregate(args: list[str]) -> str:
@@ -647,7 +702,7 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "OR": _calc("or_", 1, None),
     # Text
     "CONCATENATE": lambda a: f'"".join(calc.py_str(x) for x in [{", ".join(a)}])',
-    "CONCAT": lambda a: f'"".join(calc.py_str(x) for x in np.asarray([{", ".join(a)}]).ravel())',
+    "CONCAT": _calc("concat", 1),
     "LEFT": _calc("left", 1, 2),
     "RIGHT": _calc("right", 1, 2),
     "MID": _calc("mid", 3, 3),
@@ -657,7 +712,7 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "PROPER": _exact("PROPER", 1, "calc.py_str({0}).title()"),
     "TRIM": _calc("trim", 1, 1),
     "SUBSTITUTE": _calc("substitute", 3, 4),
-    "REPLACE": _arity("REPLACE", 4, 4, lambda a: f"(calc.py_str({a[0]})[:max(0, np.int64({a[1]})-1)] + calc.py_str({a[3]}) + calc.py_str({a[0]})[max(0, np.int64({a[1]})-1) + np.int64({a[2]}):])"),
+    "REPLACE": _calc("replace", 4, 4),
     "FIND": _calc("find", 2, 3),
     "SEARCH": _calc("search", 2, 3),
     "VALUE": _calc("value", 1, 1),

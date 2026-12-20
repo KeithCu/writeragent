@@ -24,6 +24,8 @@ from .calc_functions_util import (
     calc_ceil_floor,
     map_number_args,
     DIV0_NAN,
+    flatten_range,
+    is_range_like,
     ILLEGAL_ARGUMENT_NAN,
     ILLEGAL_PARAMETER_NAN,
     MAX_GENERATED_CELLS,
@@ -111,6 +113,7 @@ __all__ = [
     "clean",
     "code",
     "combin",
+    "concat",
     "combina",
     "compare",
     "complex",
@@ -1221,3 +1224,18 @@ def ceiling(number: Any, significance: Any = OMITTED, mode: Any = OMITTED) -> fl
     if mode is OMITTED:
         return map_number_args(lambda x, d: calc_ceil_floor(x, d, OMITTED, True), number, significance)
     return map_number_args(lambda x, d, m: calc_ceil_floor(x, d, m, True), number, significance, mode)
+
+
+def concat(*args: Any) -> str | float:
+    """CONCAT (ScConcat_MS, interpr8.cxx): the text of every cell of every argument, in order.
+
+    A blank cell adds nothing and the first error in an argument is the result.
+    """
+    parts: list[str] = []
+    for arg in args:
+        values = flatten_range(arg) if is_range_like(arg) else np.asarray(arg, dtype=object).ravel()
+        err = first_error(values)
+        if err is not None:
+            return err
+        parts.extend(py_str(v) for v in values)
+    return "".join(parts)
