@@ -65,7 +65,7 @@ Core tools use `verb_noun`; specialized tools use `domain_verb` across all apps 
 | `shape_get_summary` | `shapes` | `draw/shapes.py` | Summary of shapes on page (`bbox`, `match`, `fields`) | `com.sun.star.text.TextDocument`, `com.sun.star.sheet.SpreadsheetDocument`, `com.sun.star.drawing.DrawingDocument`, `com.sun.star.presentation.PresentationDocument` |
 | `shape_count` | `shapes` | `draw/shapes.py` | Count top-level shapes or `match` at any depth | same four document services |
 | `shape_upsert` | `shapes` | `draw/shapes.py` | Create or edit shapes (1/100mm); edit by **name** or index; `points`/`polygon`, `origin`, `rotation_origin`, `z`, `flip_h`/`flip_v`, `gradient`, `transparency`, `line_style`, bold/italic, h_align/v_align, wrap_text, corner_radius. `line` may have a zero width or height | same four document services |
-| `shape_upsert_many` | `shapes` | `draw/shapes.py` | Batch create or edit shapes | same four document services |
+| `shape_upsert_many` | `shapes` | `draw/shapes.py` | Batch create or edit shapes (omitted from the `shapes` sub-agent `delegate_to_subagent(domain="shapes")`; still offered to the Python second-level inner agent, script API, and MCP `direct_flat` / `direct_discovery` including `tool_find`) | same four document services |
 | `shape_fill_fields` | `shapes` | `draw/field_fill.py` | Batch-fill paper-form blanks / ControlShape values by name, index, path_index, or `label_hint` | `com.sun.star.drawing.DrawingDocument`, `com.sun.star.presentation.PresentationDocument` |
 | `shape_delete` | `shapes` | `draw/shapes.py` | Delete a shape by page index, dotted path, or **Name** | same four document services |
 | `shape_delete_many` | `shapes` | `draw/shapes.py` | Batch delete shapes by indices or `match` | same four document services |
@@ -102,7 +102,7 @@ Core tools use `verb_noun`; specialized tools use `domain_verb` across all apps 
 > the module during tool discovery, so `transform_engine.py` is not imported at
 > startup. Do not extend the DSL; deleting or finishing it is a separate change.
 
-**Python domain (two-level).** `delegate_to_subagent(domain="python")` uses the same outer→inner path as Writer: do venv / symbolic work on the python toolset, and call `python_delegate_domains` with `domains` (for example `shapes`, `tables`, `images`) and `task` when those domain tools are required. The inner agent gets `python_run_script` allowlisted to those domains (shapes mutators are script API calls, not inner LLM tools). See [Writer specialized toolsets §3.5](../writer/specialized-toolsets.md#35-python-specialized-agent-two-levels).
+**Python domain (two-level).** `delegate_to_subagent(domain="python")` uses the same outer→inner path as Writer: do venv / symbolic work on the python toolset, and call `python_delegate_domains` with `domains` (for example `shapes`, `tables`, `images`) and `task` when those domain tools are required. The inner agent gets `python_run_script` allowlisted to those domains plus every registered tool for those domains (including `shape_upsert_many` when `shapes` is requested). See [Writer specialized toolsets §3.5](../writer/specialized-toolsets.md#35-python-specialized-agent-two-levels).
 
 ### 2.3 Unit & Coordinate System
 
@@ -410,7 +410,7 @@ Use the existing Writer/Calc `image_*` tools (`domain="images"`). On Draw/Impres
 
 | Domain | Tools | Use Case |
 |--------|-------|---------|
-| `shapes` | `shape_upsert`, `shape_upsert_many`, `shape_delete`, `shape_delete_many`, `shape_get_summary`, `shape_count`, `shape_fill_fields`, `shape_create_diagram`, `shape_align`, `shape_distribute`, `shape_connect`, `shape_group`, `shape_ungroup`, `page_get_info` | Vector graphics, flowcharts, paper-form fill |
+| `shapes` | `shape_upsert`, `shape_delete`, `shape_delete_many`, `shape_get_summary`, `shape_count`, `shape_fill_fields`, `shape_create_diagram`, `shape_align`, `shape_distribute`, `shape_connect`, `shape_group`, `shape_ungroup`, `page_get_info` (`shape_upsert_many` is omitted from the `shapes` sub-agent `delegate_to_subagent(domain="shapes")`; still offered to the Python second-level inner agent, script API, and MCP `direct_flat` / `direct_discovery` including `tool_find`) | Vector graphics, flowcharts, paper-form fill |
 | `images` | `image_insert`, `image_list`, `image_delete`, `image_generate` (`source_image='selection'` edits in place) | Images on slides (millimetres) |
 | `tables` | `table_insert`, `table_delete`, `table_list`, `table_get_cells`, `table_set_cell`, `table_manage_structure` | Slide tables |
 | `animations` | `get_animations`, `set_animations`, `add_animation` | Element entrance/motion builds |

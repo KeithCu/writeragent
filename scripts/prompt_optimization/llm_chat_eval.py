@@ -16,7 +16,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Literal
 
-from plugin.doc.specialized_catalog import InnerToolCall, normalize_inner_result
+from plugin.doc.specialized_catalog import InnerToolCall, SHAPES_SUBDOMAIN_OMIT, normalize_inner_result
 from plugin.framework.json_utils import safe_json_loads
 from plugin.framework.config import normalize_endpoint_url
 from plugin.framework.client.llm_client import LlmClient
@@ -37,7 +37,7 @@ for _p in (_REPO, _SCRIPTS_PO):
         sys.path.insert(0, str(_p))
 
 from dataset import task_kind
-from eval_catalog import apply_schema_density, apply_schema_patches, prepare_eval_tool_schemas
+from eval_catalog import apply_schema_density, apply_schema_patches, prepare_eval_tool_schemas, schema_tool_name
 from eval_worlds import CalcWorld, DrawWorld, WriterWorld
 from string_eval_tools import dispatch_string_tool
 
@@ -203,19 +203,12 @@ def delegated_domain_schemas(
 ) -> list[dict[str, Any]]:
     """Schemas for the inner hop after ``python_delegate_domains``.
 
-    Mirrors ``gather_domain_tools``: shape mutators stay off the LLM list
-    (the script calls them), ``python_run_script`` is added because a
+    Mirrors ``gather_domain_tools``: ``python_run_script`` is added because a
     shapes lookup does not return it, and ``python_delegate_domains`` is
     omitted so this hop cannot start another one.
     """
-    from plugin.doc.python_domain_specialized import script_only_llm_tool_names
-
-    from eval_catalog import schema_tool_name
-
     hidden: set[str] = set(DELEGATE_TOOL_NAMES)
     hidden.add("python_delegate_domains")
-    for domain in domains:
-        hidden |= set(script_only_llm_tool_names(domain))
 
     rows: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -292,8 +285,8 @@ def _run_specialized_inner(
 ) -> str:
     """Bounded inner LlmClient loop (not SmolAgents) on the same world.
 
-    ``tools_override`` is the post-``python_delegate_domains`` catalog (venv
-    script, shape mutators hidden). ``python_tool_domain`` is forwarded into
+    ``tools_override`` is the post-``python_delegate_domains`` catalog (includes
+    ``python_run_script`` and the requested domains' tools). ``python_tool_domain`` is forwarded into
     production ``python_run_script`` so the script allowlist matches
     the inner agent (``shapes,core``).
     """
@@ -319,6 +312,8 @@ def _run_specialized_inner(
             tools_spec=tools_spec,
             schema_density=schema_density,
         )
+        if domain == "shapes":
+            tools = [row for row in tools if schema_tool_name(row) not in SHAPES_SUBDOMAIN_OMIT]
     if student == "scripted":
         inner_client = client
         messages: list[dict[str, Any]] = []
@@ -341,8 +336,7 @@ def _run_specialized_inner(
                     extra=(
                         (
                             " Place shapes with one python_run_script "
-                            "(import writeragent as wa; wa.shape.upsert) at page scale. "
-                            "shape_upsert is not in this tool list."
+                            "(import writeragent as wa; wa.shape.upsert) at page scale."
                             if python_tool_domain
                             else ""
                         )

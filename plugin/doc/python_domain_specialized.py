@@ -16,9 +16,8 @@ The inner agent gets ``python_run_script`` with ``python_tool_domain`` set
 to those domains plus ``core``, so one script can loop ``writeragent_api``
 (``wa.shape.upsert``, ``wa.document.list_open``, and the rest of the
 catalog). The inner instructions include that catalog (full proxy docstrings
-and Args). Shapes mutators stay off the inner
-LLM list (``shape_get_summary`` remains for a check). Other domains still pass
-their ``ToolBase`` tools. ``workflow_finished`` is always included.
+and Args). Every delegated domain passes all its registered ``ToolBase`` tools
+(for ``shapes``, that includes ``shape_upsert_many``). ``workflow_finished`` is always included.
 
 The gateway parameter ``python_tool_domain`` stays commented out. This module
 sets the host-only allowlist on the inner ``ToolContext``, not on the outer
@@ -48,7 +47,6 @@ from plugin.framework.queue_executor import main
 from plugin.framework.send_cancellation import SendCancelled, is_cancelled
 from plugin.framework.tool import ToolBase, ToolContext
 from plugin.scripting.host_rpc import (
-    domain_proxy_tool_names,
     format_script_api_catalog,
     inner_script_tool_domain,
 )
@@ -60,10 +58,6 @@ _PYTHON_DOMAIN = "python"
 _VENV_SCRIPT_TOOL = "python_run_script"
 _DOMAINS_ERROR = "domains must be a non-empty list of specialized domain names."
 _DOMAIN_STOPPED_MSG = "Domain tool agent stopped by user."
-# Shapes-first: bulk geometry is a script loop, not N LLM mutator calls.
-# Other domains (footnotes, sheets, …) keep their ToolBase tools.
-_SCRIPT_PLACEMENT_DOMAINS = frozenset({"shapes"})
-_SCRIPT_PLACEMENT_LLM_KEEP = frozenset({"shape_get_summary"})
 
 
 def allowed_specialized_domains(agent_label: str, uno_ctx: Any = None, *, caller: str = "") -> frozenset[str]:
@@ -123,29 +117,13 @@ def _filter_document_research_tools(tools: list[ToolBase], parent_ctx: ToolConte
     return filter_peer_tools_for_specialized(filtered, parent_ctx.ctx, parent_ctx.doc)
 
 
-def script_only_llm_tool_names(domain: str) -> frozenset[str]:
-    """Shape-domain proxy names the inner LLM must not see.
-
-    Scripts still call them: ``python_tool_domain`` allowlists the same
-    ``DOMAIN_TOOLS`` entry. ``shape_get_summary`` stays so the agent can verify.
-    Footnotes and other domains return an empty set and keep their tools.
-    """
-    if domain not in _SCRIPT_PLACEMENT_DOMAINS:
-        return frozenset()
-    names = domain_proxy_tool_names(domain)
-    if not names:
-        return frozenset()
-    return frozenset(name for name in names if name not in _SCRIPT_PLACEMENT_LLM_KEEP)
-
-
 def gather_domain_tools(parent_ctx: ToolContext, domains: list[str]) -> list[ToolBase]:
     """Union of registered tools for *domains*, plus venv script and finish.
 
     Fetched on the main thread. ``python_delegate_domains`` is dropped so the inner
     agent cannot start another outer→inner hop. ``python_run_script`` is
     ``specialized_cross_cutting`` on the python domain, so a shapes/footnotes
-    lookup does not return it; it is fetched by name. Shapes mutators are
-    omitted (see ``script_only_llm_tool_names``).
+    lookup does not return it; it is fetched by name.
     """
     registry = parent_ctx.services.get("tools")
 
@@ -168,17 +146,10 @@ def gather_domain_tools(parent_ctx: ToolContext, domains: list[str]) -> list[Too
                     found = _filter_document_research_tools(list(found), parent_ctx)
                 except Exception:
                     log.exception("document_research filter failed for domain tool agent")
-            hidden = script_only_llm_tool_names(domain)
             added = False
-            hid_script_tools = False
             for tool in found:
                 name = tool.name or ""
                 if not name or name in seen or name == DELEGATE_TOOL_DOMAINS:
-                    continue
-                if name in hidden:
-                    # Still mark seen so a later domain cannot put the mutator back.
-                    seen.add(name)
-                    hid_script_tools = True
                     continue
                 seen.add(name)
                 if name == FINISH_TOOL_NAME:
@@ -186,7 +157,7 @@ def gather_domain_tools(parent_ctx: ToolContext, domains: list[str]) -> list[Too
                 else:
                     body.append(tool)
                     added = True
-            if not added and not hid_script_tools:
+            if not added:
                 log.warning("Domain tool agent: no tools for domain %s", domain)
         # Not returned by a non-python domain lookup. The inner script is how
         # bulk shape placement reaches writeragent_api.
@@ -259,15 +230,14 @@ def run_inner_domain_tool_agent(parent_ctx: ToolContext, domains: list[str], tas
     smol_tools = [InnerCallRecorder(tool, inner_ctx, inner_calls) for tool in ordered]
     domain_list = ", ".join(domains)
     hints = _domain_loop_hints(parent_ctx, domains, label)
-    # Shapes mutators are not on this tool list. One script loops the API.
-    # The catalog (below) is what every delegated domain may call from that script.
+    # The catalog (below) is what every delegated domain may call from python_run_script.
     script_hint = ""
     if "shapes" in domains:
         script_hint = (
             " For create/draw/diagram/composite tasks (including when the task says to write a"
             " script that uses shapes) you MUST write one python_run_script with a Python"
             " for-loop that calls wa.shape.upsert(...) before finishing — actually place shapes"
-            " on the page. Those shape mutators are not LLM tools. Do not invent JSON geometry,"
+            " on the page. Do not invent JSON geometry,"
             " return a pasteable script/macro listing, or finish with prose alone. Size the layout"
             " against the canvas page size given below; a full-page composite spans most of the"
             " page width. shape_get_summary can verify."

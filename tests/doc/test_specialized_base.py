@@ -782,6 +782,46 @@ def test_shapes_delegation_includes_canvas_in_instructions(
     assert any(t.name == "dummy_shape_tool" for t in smol_tools)
 
 
+@pytest.mark.parametrize(
+    ("doc_type", "service"),
+    [
+        ("writer", "com.sun.star.text.TextDocument"),
+        ("draw", "com.sun.star.drawing.DrawingDocument"),
+        ("calc", "com.sun.star.sheet.SpreadsheetDocument"),
+    ],
+)
+def test_shapes_subdomain_hides_upsert_many_only(doc_type: str, service: str) -> None:
+    """shapes subdomain omits shape_upsert_many while keeping shape_upsert and shape_delete_many; the Python inner agent still gets all three."""
+    from plugin.doc.python_domain_specialized import gather_domain_tools
+    from plugin.doc.specialized_base import _gather_domain_tools
+    from plugin.draw.shapes import DeleteShapesMany, UpsertShape, UpsertShapesMany
+
+    reg = ToolRegistry(services={})
+    reg.register(UpsertShape())
+    reg.register(UpsertShapesMany())
+    reg.register(DeleteShapesMany())
+    reg.register(SpecializedWorkflowFinished())
+
+    doc = MagicMock()
+    doc.supportsService = lambda svc, service=service: svc == service
+    ctx = ToolContext(
+        doc,
+        MagicMock(),
+        doc_type,
+        {"tools": reg},
+        uno_services_supported=(service,),
+    )
+
+    subdomain_tools = _gather_domain_tools(ctx, "shapes")[0]
+    subdomain_names = {t.name for t in subdomain_tools}
+    assert "shape_upsert_many" not in subdomain_names
+    assert "shape_upsert" in subdomain_names
+    assert "shape_delete_many" in subdomain_names
+
+    inner_names = {t.name for t in gather_domain_tools(ctx, ["shapes"])}
+    assert {"shape_upsert", "shape_upsert_many", "shape_delete_many"} <= inner_names
+
+
 def test_is_specialized_domain_tool_helper(dummy_draw_tool):
     t = DummyTableTool()
     assert _is_specialized_domain_tool(t, "tables") is True

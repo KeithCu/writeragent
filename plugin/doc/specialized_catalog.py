@@ -230,6 +230,9 @@ class InnerToolCall(NamedTuple):
 FINISH_TOOL_NAME = "workflow_finished"
 NO_EDIT_TOOL_NOTE = "No document-editing tool ran during this delegation; the document is unchanged by it."
 READ_ONLY_DOMAINS: frozenset[str] = frozenset({"document_research", "mcp", "web_research"})
+# Creating shapes one at a time with shape_upsert is enough in the shapes subdomain loop;
+# the batch tool (and its copy of shape_upsert's item schema) is for the script-capable Python inner agent.
+SHAPES_SUBDOMAIN_OMIT: frozenset[str] = frozenset({"shape_upsert_many"})
 
 
 def expects_edits(domains: str | Sequence[str] | frozenset[str]) -> bool:

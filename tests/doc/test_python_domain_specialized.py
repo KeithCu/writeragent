@@ -46,6 +46,24 @@ class _ShapeUpsertProbe(ToolWriterShapeBase):
         return {"status": "ok"}
 
 
+class _ShapeUpsertManyProbe(ToolWriterShapeBase):
+    name = "shape_upsert_many"
+    description = "Create or edit several shapes."
+    parameters = {"type": "object", "properties": {}, "required": []}
+
+    def execute(self, ctx, **kwargs):
+        return {"status": "ok"}
+
+
+class _ShapeDeleteManyProbe(ToolWriterShapeBase):
+    name = "shape_delete_many"
+    description = "Delete several shapes."
+    parameters = {"type": "object", "properties": {}, "required": []}
+
+    def execute(self, ctx, **kwargs):
+        return {"status": "ok"}
+
+
 class _VenvScriptProbe(ToolBase):
     """Fetched by name. Not a shapes-domain tool, so gather must not rely on active_domain."""
 
@@ -235,6 +253,8 @@ def test_run_inner_domain_tool_agent_unions_full_schemas(mock_executor_cls, mock
     registry.register(FootnotesInsert())
     registry.register(_ShapeProbe())
     registry.register(_ShapeUpsertProbe())
+    registry.register(_ShapeUpsertManyProbe())
+    registry.register(_ShapeDeleteManyProbe())
     registry.register(_VenvScriptProbe())
     registry.register(_NestedDelegateProbe())
     registry.register(SpecializedWorkflowFinished())
@@ -266,7 +286,9 @@ def test_run_inner_domain_tool_agent_unions_full_schemas(mock_executor_cls, mock
     by_name = {tool.name: tool for tool in tools_arg}
     assert "footnote_insert" in by_name
     assert "shape_get_summary" in by_name
-    assert "shape_upsert" not in by_name
+    assert "shape_upsert" in by_name
+    assert "shape_upsert_many" in by_name
+    assert "shape_delete_many" in by_name
     assert "python_run_script" in by_name
     assert "python_delegate_domains" not in by_name
     assert tools_arg[-1].name == "workflow_finished"
@@ -292,11 +314,13 @@ def test_run_inner_domain_tool_agent_unions_full_schemas(mock_executor_cls, mock
     assert allowed is not None
     assert set(DOMAIN_TOOLS["core"]) <= allowed
     assert "shape_upsert" in allowed
+    assert "shape_upsert_many" in allowed
     assert "footnote_insert" in allowed
     assert "document_list_open" in allowed
     assert "document_undo" in allowed
     assert "python_run_script" not in allowed
     instructions = mock_build.call_args.kwargs["instructions"]
+    assert "not LLM tools" not in instructions
     assert format_script_api_catalog(["footnotes", "shapes"]) in instructions
     from plugin.framework.prompts import WRITER_REVIEW_MODES_RULES
 
@@ -369,6 +393,8 @@ def test_run_inner_domain_tool_agent_calc_union(mock_executor_cls, mock_build):
     registry = ToolRegistry(services={})
     registry.register(SortRange())
     registry.register(ListSheets())
+    registry.register(_ShapeUpsertProbe())
+    registry.register(_ShapeUpsertManyProbe())
     registry.register(FootnotesInsert())
     registry.register(SpecializedWorkflowFinished())
     parent = _ctx(registry, "calc", "com.sun.star.sheet.SpreadsheetDocument")
@@ -383,6 +409,7 @@ def test_run_inner_domain_tool_agent_calc_union(mock_executor_cls, mock_build):
     by_name = {tool.name: tool for tool in tools_arg}
     assert by_name["sort_range"].inputs["range"]["type"] == "array"
     assert "shape_upsert" not in names
+    assert "shape_upsert_many" not in names
     inner_ctx = mock_build.call_args[0][0]
     assert inner_ctx.python_tool_domain == "sheets,ranges,core"
     from plugin.scripting.host_rpc import resolve_allowed_tools
@@ -392,6 +419,7 @@ def test_run_inner_domain_tool_agent_calc_union(mock_executor_cls, mock_build):
     assert "sheet_list" in allowed
     assert "sort_range" in allowed
     assert "shape_upsert" not in allowed
+    assert "shape_upsert_many" not in allowed
     assert "document_undo" in allowed
     assert "python_run_script" not in allowed
     calc_instructions = mock_build.call_args.kwargs["instructions"]
@@ -402,6 +430,30 @@ def test_run_inner_domain_tool_agent_calc_union(mock_executor_cls, mock_build):
 
     assert WRITER_REVIEW_MODES_RULES not in calc_instructions
     assert WRITER_REVIEW_MODES_SHORT not in calc_instructions
+
+
+def test_gather_domain_tools_without_shapes_omits_shape_tools_on_writer():
+    """On Writer, where shape probes match uno_services, omitting shapes drops them from the inner list and allowlist."""
+    from plugin.scripting.host_rpc import inner_script_tool_domain, resolve_allowed_tools
+
+    registry = ToolRegistry(services={})
+    registry.register(FootnotesInsert())
+    registry.register(_ShapeUpsertProbe())
+    registry.register(_ShapeUpsertManyProbe())
+    registry.register(_VenvScriptProbe())
+    registry.register(SpecializedWorkflowFinished())
+    parent = _ctx(registry, "writer", "com.sun.star.text.TextDocument")
+
+    names = {tool.name for tool in gather_domain_tools(parent, ["footnotes"])}
+    assert "footnote_insert" in names
+    assert "shape_upsert" not in names
+    assert "shape_upsert_many" not in names
+
+    allowed = resolve_allowed_tools(inner_script_tool_domain(["footnotes"]))
+    assert allowed is not None
+    assert "footnote_insert" in allowed
+    assert "shape_upsert" not in allowed
+    assert "shape_upsert_many" not in allowed
 
 
 @patch("plugin.chatbot.smol_agent.build_toolcalling_agent")

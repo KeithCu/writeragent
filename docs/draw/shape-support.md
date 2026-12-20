@@ -191,5 +191,5 @@ red_mask = (rgba[:, :, 0] > 200) & (rgba[:, :, 1] < 60) & (rgba[:, :, 2] < 60)
 - Support non-centre `rotation_origin` on flipped presets `[3416]` and verify the matrix-centre read for rotated children of Writer groups and on right-to-left Calc sheets `[3417]`.
 - The chat snapshot line prints the unrotated position with no rotation marker `[3420]`.
 - Verify `bbox` for Calc cell-anchored and RTL-sheet shapes and Writer `ZOrder` with text boxes `[3395]`. Map integer `z` to real slots in Writer documents with text boxes `[3406]`. Verify group-member coordinates after `shape_group`, seen in a probe `[3476]`.
-- `FillTransparenceGradient` `[3396]`. An opt-in "seal edges" hairline for `line_style='none'` seams `[3466]`. The Draw canvas line gives page size but not borders `[3459]`. Check `shape_upsert_many`'s per-item docs for the return-value and origin wording `[3460]`.
+- `FillTransparenceGradient` `[3396]`. An opt-in "seal edges" hairline for `line_style='none'` seams `[3466]`. The Draw canvas line gives page size but not borders `[3459]`. Check `shape_upsert`'s parameter docs for the return-value and origin wording `[3460]`.
 - The sunset summary could tell "created then rolled back" from "created and grouped" `[3455]`.

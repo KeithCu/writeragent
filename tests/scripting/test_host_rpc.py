@@ -32,10 +32,7 @@ def test_resolve_allowed_tools_disabled():
 
 def test_resolve_allowed_tools_librepy_domain_stays_unrestricted():
     """No writeragent_api: a domain string must not disable every tool RPC."""
-    from plugin.scripting.host_rpc import domain_proxy_tool_names
-
     with patch("plugin.scripting.host_tool_call.writeragent_api_module", return_value=None):
-        assert domain_proxy_tool_names("writer") is None
         assert resolve_allowed_tools("writer") is None
         assert resolve_allowed_tools("shapes, footnotes, core") is None
     # The proxy is present: an unknown name is still a real allowlist.
@@ -139,6 +136,7 @@ def test_resolve_allowed_tools_shapes_and_multi_domain_union():
     shapes = resolve_allowed_tools("shapes")
     assert shapes is not None
     assert "shape_upsert" in shapes
+    assert "shape_upsert_many" in shapes
     assert "shape_get_summary" in shapes
     assert "footnote_insert" not in shapes
     assert "document_list_open" in shapes
@@ -146,6 +144,7 @@ def test_resolve_allowed_tools_shapes_and_multi_domain_union():
     union = resolve_allowed_tools("shapes, footnotes")
     assert union is not None
     assert "shape_upsert" in union
+    assert "shape_upsert_many" in union
     assert "footnote_insert" in union
     assert "sort_range" not in union
     assert "document_list_open" in union

@@ -47,6 +47,7 @@ from plugin.doc.specialized_catalog import (
     FINISH_TOOL_NAME,
     InnerToolCall,
     READ_ONLY_DOMAINS,
+    SHAPES_SUBDOMAIN_OMIT,
     apply_inner_outcome,
     catalog_entries_from_base,
     chat_tier_domains,
@@ -199,6 +200,10 @@ def _gather_domain_tools(ctx: ToolContext, domain: str) -> tuple[list[ToolBase],
     )
     peer_catalog = ""
     document_research_hint = ""
+    if domain == "shapes":
+        # Creating shapes one at a time with shape_upsert is enough in this loop; the batch
+        # tool (and its copy of shape_upsert's item schema) is for the script-capable Python inner agent.
+        tools = [t for t in tools if t.name not in SHAPES_SUBDOMAIN_OMIT]
     if domain == "document_research":
         tools = document_research.filter_document_research_discovery_tools(tools)
         tools = peer_message.filter_peer_tools_for_specialized(tools, ctx.ctx, ctx.doc)

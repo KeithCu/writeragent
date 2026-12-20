@@ -88,16 +88,6 @@ def _domain_names(domain_tools: dict[str, list[str]], domain: str) -> frozenset[
     return frozenset(names) | _DOMAIN_EXTRA_TOOLS.get(domain, frozenset())
 
 
-def domain_proxy_tool_names(python_tool_domain: str) -> frozenset[str] | None:
-    """Proxy tool names for one specialized domain, without ``document_list_open``.
-
-    ``None`` means ``writeragent_api`` is not in this build (LibrePy). An empty
-    set means the name is not a ``DOMAIN_TOOLS`` key.
-    """
-    api = host_tool_call.writeragent_api_module()
-    return None if api is None else _domain_names(api.DOMAIN_TOOLS, python_tool_domain)
-
-
 def inner_script_tool_domain(domains: list[str]) -> str:
     """Allowlist key for the inner ``python_delegate_domains`` script.
 
