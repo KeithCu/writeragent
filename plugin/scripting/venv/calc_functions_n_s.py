@@ -1554,7 +1554,10 @@ def _sumx(x: Any, y: Any, term: Callable[[float, float], float], numbers_only: b
     gx, gy = _sumx_grid(x), _sumx_grid(y)
     if gx.shape != gy.shape:
         return VALUE_NAN
-    err = first_error(v for v in list(gx.ravel()) + list(gy.ravel()) if v is not None)
+    # An error cell stops =PY() before it runs, so the text "#REF!" in a reference is text;
+    # a computed error token (calc.index's "#REF!") or a coded NaN is an error.
+    cells = [(v, isinstance(arg, CalcRange)) for arg, grid in ((x, gx), (y, gy)) for v in grid.ravel()]
+    err = first_error(v for v, ref in cells if v is not None and not (ref and isinstance(v, str)))
     if err is not None:
         return err
     terms = []
@@ -1569,7 +1572,12 @@ def _sumx(x: Any, y: Any, term: Callable[[float, float], float], numbers_only: b
                 return VALUE_NAN
             fa, fb = na, nb
         terms.append(term(fa, fb))
-    return finite_or_nan(math.fsum(terms))
+    try:
+        total = math.fsum(terms)
+    except (OverflowError, ValueError):
+        total = math.inf  # the terms overflow, or hold both +inf and -inf
+    # #NUM! as a coded error, so IFNA(SUMX2PY2(...);0) keeps it as Calc does.
+    return total if math.isfinite(total) else error_nan("#NUM!")
 
 
 def sumx2my2(x: Any, y: Any) -> float | str:
