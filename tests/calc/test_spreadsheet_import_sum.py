@@ -1,0 +1,67 @@
+"""SUM follows Calc (ScSum / IterateParameters in interpr6.cxx).
+
+Cells reach =PY() as int or float for a number (a TRUE() cell is 1), str for text, bool for
+the text TRUE or FALSE, and None for a blank or "" (checked in LibreOffice 26.8). SUM adds the
+numbers and skips the rest. A logical argument or a computed comparison counts TRUE as 1. A
+direct text argument stays native, because Calc converts it by the document's setting.
+"""
+
+from __future__ import annotations
+
+import math
+import time
+
+import numpy as np
+import pytest
+
+import plugin.scripting.calc_functions as calc
+from plugin.calc.spreadsheet_import.translate import translate_formula
+from plugin.scripting.calc_range import CalcRange
+from plugin.scripting.venv.calc_functions_util import NA_NAN, nan_error_code
+
+
+def run(formula: str, data=None):
+    res = translate_formula(formula, "Z1")
+    assert res.ok, res.reason
+    locs = {"data": [] if data is None else data, "np": np, "calc": calc, "math": math}
+    exec(f"result = {res.code}", locs)
+    return locs["result"]
+
+
+@pytest.mark.parametrize(
+    ("formula", "data", "expected"),
+    [
+        # B1 =TRUE(), B2 ="TRUE", B3 '5, B4 2.5, B5 ="", B6 blank: Calc gives 3.5.
+        pytest.param("=SUM(A1:A6)", CalcRange([[1], [True], ["5"], [2.5], [None], [None]]), 3.5, id="range_skips_text_and_blanks"),
+        pytest.param("=SUM(A1)", CalcRange([[1]]), 1.0, id="true_formula_cell_counts"),
+        pytest.param("=SUM(A1)", CalcRange([[True]]), 0.0, id="text_true_cell_is_skipped"),
+        pytest.param("=SUM(A1)", CalcRange([["5"]]), 0.0, id="numeric_text_cell_is_skipped"),
+        pytest.param("=SUM(A1)", CalcRange([[0]]), 0.0, id="blank_cell"),
+        pytest.param("=SUM(TRUE();2)", None, 3.0, id="logical_argument_counts"),
+        pytest.param("=SUM(A1:A3>0)", CalcRange([[1.0], [-1.0], [2.0]]), 2.0, id="comparison_array_counts"),
+        pytest.param("=SUM(A1:A3*2)", CalcRange([[1.0], [None], [2.0]]), 6.0, id="arithmetic_array"),
+        pytest.param("=SUM(0.1;0.2;0.3)", None, 0.6, id="compensated_sum"),
+    ],
+)
+def test_sum_matches_calc(formula, data, expected):
+    assert float(run(formula, data)) == expected
+
+
+def test_sum_returns_a_computed_error():
+    assert nan_error_code(calc.sum_(np.array([1.0, NA_NAN]))) == nan_error_code(NA_NAN)
+
+
+def test_sum_overflow_is_an_error():
+    assert math.isnan(calc.sum_(CalcRange([[1e308], [1e308]])))
+
+
+@pytest.mark.parametrize("formula", ['=SUM("3";A1:A3)', '=SUM(A1&"1")'])
+def test_sum_of_text_arguments_stays_native(formula):
+    assert not translate_formula(formula, "Z1").ok
+
+
+def test_sum_of_a_large_range_is_fast():
+    big = CalcRange([[float(i)] for i in range(200_000)])
+    start = time.perf_counter()
+    assert calc.sum_(big) == float(sum(range(200_000)))
+    assert time.perf_counter() - start < 1.0

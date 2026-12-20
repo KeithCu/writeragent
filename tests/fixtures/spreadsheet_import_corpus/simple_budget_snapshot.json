@@ -23,11 +23,11 @@
     "D4": "formula"
   },
   "expected_conversions": {
-    "B4": "=SUM(B2:B3)",
+    "B4": "=PY(\"calc.sum_(data)\";B2:B3)",
     "C2": "=B2*0.1",
     "C3": "=B3*0.1",
     "D2": "=B2+C2",
     "D3": "=B3+C3",
-    "D4": "=SUM(D2:D3)"
+    "D4": "=PY(\"calc.sum_(data)\";D2:D3)"
   }
 }

@@ -46,6 +46,9 @@ from .calc_functions_util import (
     error_nan,
     extract_numeric_array,
     finite_or_nan,
+    is_range_like,
+    flatten_range,
+    cell_value,
     first_error,
     is_calc_error,
     is_coded_error,
@@ -151,6 +154,7 @@ __all__ = [
     "subtotal",
     "sumif",
     "sumifs",
+    "sum_",
     "sumproduct",
     "sumsq",
     "syd",
@@ -1386,6 +1390,46 @@ def sumifs(sr: Any, *args: Any) -> float | str:
         return 0.0
     res = criteria_reduce(sr, pairs, sum)
     return float("nan") if res is None else res
+
+_SUM_NUMBER_KINDS = frozenset("biuf")
+_SUM_CELL_TYPES = frozenset({int, float})
+
+
+def _sum_numbers(arg: Any) -> list[Any]:
+    """The numbers of one SUM argument that SUM adds (IterateParameters, interpr6.cxx).
+
+    Cells arrive as int or float for a number (a TRUE() cell is 1), str for text, bool for the
+    text TRUE or FALSE, and None for a blank or "". Only the numbers count. A computed array of
+    numbers or comparison results counts every element, TRUE as 1.
+    """
+    if isinstance(arg, np.ndarray) and arg.dtype.kind in _SUM_NUMBER_KINDS:
+        return arg.astype(float, copy=False).ravel().tolist()
+    if isinstance(arg, CalcRange):
+        try:
+            return [v for row in arg.values for v in row if type(v) in _SUM_CELL_TYPES]
+        except TypeError:
+            pass
+    values = flatten_range(arg) if is_range_like(arg) else [arg]
+    return [v for v in values if type(v) in _SUM_CELL_TYPES or isinstance(v, (np.integer, np.floating))]
+
+
+def sum_(*args: Any) -> float | str:
+    """SUM (ScSum, interpr6.cxx) over cells and computed values.
+
+    Numbers add up. Text, the logical text that Python receives as True or False, and blanks
+    are skipped, as Calc skips them in a reference. The first error, from the last argument
+    back as Calc pops them, is the result. The sum is compensated (math.fsum), close to Calc's
+    Kahan-Babuska summation, and needs one pass over each range.
+    """
+    parts = [_sum_numbers(cell_value(arg)) for arg in args]
+    for numbers in reversed(parts):
+        if any(v != v for v in numbers):
+            return first_error([v for v in numbers if v != v]) or float("nan")
+    try:
+        total = math.fsum(v for numbers in parts for v in numbers)
+    except OverflowError:
+        return float("nan")  # Calc shows #NUM! for an overflow
+    return finite_or_nan(total)
 
 
 @calc_function

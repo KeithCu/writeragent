@@ -511,6 +511,9 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     intersect = name in _ONE_VALUE_FUNCTIONS and all(f in _INTERSECTION_CONTEXT for f in state.func_stack)
     text_positions = _text_arg_positions(name, node)
     arg_nodes = list(node.args or [])
+    if name == "SUM" and any(_is_text_arg(arg) for arg in arg_nodes):
+        # Calc converts a direct text argument by the document's conversion setting.
+        raise TranslationError("UNSUPPORTED_FUNCTION", "SUM of a text argument stays native")
     for i in text_positions:
         arg = arg_nodes[i]
         if name in _JOIN_FUNCTIONS and _may_be_single_cell(arg):
@@ -528,6 +531,11 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
             ]
     finally:
         state.func_stack.pop()
+    if name == "SUM":
+        for i, arg in enumerate(arg_nodes):
+            if _is_logical_node(arg) or _is_logical_literal(arg):
+                # A logical argument is the number 1 or 0; a logical cell or text TRUE is skipped.
+                args[i] = f"({args[i]} * 1.0)"
     for i in text_positions:
         if _is_logical_node(arg_nodes[i]) or _is_logical_literal(arg_nodes[i]):
             # A logical value in a text argument is the number 1 or 0: LEFT(TRUE();2) is "1".
@@ -552,6 +560,12 @@ def _text_arg_positions(name: str, node: FunctionNode) -> list[int]:
     count = len(node.args or [])
     positions = _TEXT_ARGS[name]
     return list(range(count)) if positions is None else [i for i in positions if i < count]
+
+
+def _is_text_arg(node: Any) -> bool:
+    if isinstance(node, OperandNode):
+        return node.tsubtype == "text"
+    return isinstance(node, OperatorNode) and node.tvalue == "&"
 
 
 def _is_logical_literal(node: Any) -> bool:
@@ -644,8 +658,7 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "DB": _calc("db", 4, 5),
     "DDB": _calc("ddb", 4, 5),
     "DISC": _calc("disc", 4, 5),
-    # SUM stays native Calc: converting it gains nothing, and np.sum(calc.numbers(...)) would still
-    # differ on literal text arguments and error cells (calc-helper-candidates §4).
+    "SUM": _calc("sum_", 1),
     "AVERAGE": _numbers_agg("AVERAGE", "np.mean"),
     "PRODUCT": _arity("PRODUCT", 1, None, lambda a: f"np.prod({a[0]})" if len(a) == 1 else f"np.prod([np.prod(x) for x in [{', '.join(a)}]])"),
     "MAX": _numbers_agg("MAX", "calc.max_or_zero"),

@@ -54,10 +54,10 @@ def test_build_output_leaves_calc_formula_unchanged():
         start_col=0,
         start_row=0,
         data_array=[[10.0, 20.0]],
-        formula_array=[["=SUM(A1)", ""]],
+        formula_array=[['=SUM("3";A1)', ""]],
     )
     output, _report = build_converted_output_model(model, vectorize=False)
-    assert output.cells["A1"].formula == "=SUM(A1)"
+    assert output.cells["A1"].formula == '=SUM("3";A1)'
     assert output.cells["B1"].value == 20.0
 
 
