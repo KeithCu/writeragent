@@ -872,7 +872,8 @@ def calc_ceil_floor(value: Any, significance: Any, mode: Any, ceil: bool) -> flo
     away = m != 0
     if x == 0.0 or dec == 0.0:
         return 0.0
-    if x * dec < 0:
+    # Compare signs, not the product: 1E-200 * -1E-200 underflows to -0.0.
+    if (x < 0) != (dec < 0):
         return ILLEGAL_ARGUMENT_NAN
     q = x / dec
     toward_floor = ceil == (not away and x < 0)
@@ -1040,8 +1041,8 @@ def parse_weekend(weekend: Any = 1) -> set[int] | float:
 
 def is_calc_error(val: Any) -> bool:
     """Return True if val is a Calc error (NaN or a Calc error token such as #VALUE! or Err:502)."""
-    if isinstance(val, (bool, np.bool_)):
-        return False
+    if isinstance(val, (bool, np.bool_, CalcText)):
+        return False  # a quoted "#N/A" in the formula is text
     if isinstance(val, (float, np.floating)):
         return math.isnan(float(val))
     if isinstance(val, str):
