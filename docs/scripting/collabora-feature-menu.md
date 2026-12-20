@@ -236,10 +236,31 @@ For users who prefer Python over nested Calc formulas—or teams migrating compl
 1. **Convert Sheet to Python (`plugin/calc/spreadsheet_import/`):**
    - **Menu:** `WriterAgent → Convert Sheet to Python…` (converts the active sheet or current selection onto a new `PythonImport` sheet, leaving the original intact for side-by-side verification).
    - **Behavior:** Preserves all constant values, text, dates, and formatting verbatim while deterministically translating standard Calc formulas into `=PY(…)` calls wired to the same cell precedents.
-   - **Auditability:** Generates a conversion report detailing converted, skipped, and `TODO` cells (targeting ~90% automated formula coverage on typical business sheets).
+   - **Auditability:** Generates a conversion report detailing converted, skipped, and `TODO` cells.
+   - **Safety net:** After converting, the importer recalculates and compares every converted cell with Calc's own value. A cell that differs gets its native formula back, so a conversion never silently changes a result on the day it runs.
 2. **`calc.*` Formula-Parity Helpers (`plugin/scripting/calc_functions.py`):**
    - A library of **250+ Calc/Excel-compatible functions** (`calc.sumif`, `calc.countifs`, `calc.xlookup`, `calc.vlookup`, `calc.index`, `calc.pmt`, `calc.npv`, `calc.workday`, etc.) auto-imported as `calc` inside the Python venv.
    - Keeps converted `=PY()` formulas concise and readable, and gives Python-first spreadsheet authors familiar spreadsheet semantics without re-implementing Excel edge cases.
+
+### Current Status (December 2026)
+
+These figures assume the converter fixes from December 19–20 are merged (through #4709). They come from 58 public workbooks: five real financial models (Swiss DCF, LBO and FSA templates, an SBA 7(a) acquisition model and a Packt project-finance model) and the function test files of LibreOffice, Gnumeric, Apache POI, pycel and the `formulas` project. Each workbook was opened in LibreOffice 26.8, converted, and every converted cell compared with Calc's value.
+
+| | Converted cells | Match Calc | Rate |
+| :--- | ---: | ---: | ---: |
+| All 58 workbooks | 9,462 | 9,123 | 96.4% |
+| Five real financial models | 3,587 | 3,585 | 99.94% |
+| All 58 workbooks, first run (Dec 19) | 8,766 | 7,598 | 86.7% |
+
+- **What converts:** arithmetic, comparisons, logical functions, lookups (honoring the document's regex, wildcard and whole-cell settings), dates, rounding, text functions and now `SUM`, with Calc's rules for blanks, text, booleans and errors. On the real models, all but 106 function cells convert.
+- **What stays native, on purpose:** formulas whose answer depends on whether a single referenced cell is empty, because `=PY()` receives an empty cell as `0`. These are `""` comparisons, `ISBLANK`/`ISNUMBER`/`ISTEXT` and `&`/`CONCAT` on one cell. The same goes for a reference passed straight to `ISERROR`/`IFERROR` (an error in it stops `=PY()` before Python runs), direct text arguments to `SUM`, and the remaining unsupported functions. These keep their Calc formula, so they stay correct when inputs change later.
+- **Main remaining gaps (mostly in function test files, rare in real models):**
+  - aggregates (`AVERAGE`, `MAX`, `COUNT`…) over blanks, text and booleans
+  - complex-number functions printing 17 digits where Calc prints 15
+  - an error inside a range argument (Calc gives Err:504 before Python runs)
+  - `TEXT()` format codes and `INDEX` edge cases
+  - array formulas and sorted lookups with wildcards
+  - last-digit float differences (for example one `SUM` in the Packt model), which verify's fixed tolerance flags so the cell stays native
 
 ---
 
