@@ -812,7 +812,7 @@ def test_shapes_subdomain_hides_upsert_many_only(doc_type: str, service: str) ->
         uno_services_supported=(service,),
     )
 
-    subdomain_tools, _, _ = _gather_domain_tools(ctx, "shapes")
+    subdomain_tools = _gather_domain_tools(ctx, "shapes")[0]
     subdomain_names = {t.name for t in subdomain_tools}
     assert "shape_upsert_many" not in subdomain_names
     assert "shape_upsert" in subdomain_names
