@@ -288,9 +288,17 @@ def params_error(*params: Any) -> float | str | None:
 
 
 def py_str(val: Any) -> str:
-    """Text of a value, "" for a blank cell. Inline =PY() code calls it to avoid the str( token."""
+    """Text of a value as Calc writes it: "" for a blank cell, TRUE or FALSE for a logical cell,
+    and a number in Calc's General format (see number_text). Inline =PY() code calls it to
+    avoid the str( token."""
     val = cell_value(val)
-    return "" if val is None else str(val)
+    if val is None:
+        return ""
+    if isinstance(val, (bool, np.bool_)):
+        return "TRUE" if val else "FALSE"
+    if isinstance(val, (int, float, np.integer, np.floating)):
+        return number_text(float(val))
+    return str(val)
 
 
 def pad_value(pad_with: Any) -> Any:
@@ -304,7 +312,7 @@ def pad_value(pad_with: Any) -> Any:
 
 
 def cell_text(val: Any) -> str:
-    """Text of a cell read as a string argument: a whole-number float is "111", not "111.0".
+    """Text of a cell read as a string argument, as py_str writes it: 111.0 is "111".
 
     NaN and infinity are not integers, so they keep their str() text. A multi-cell range or array
     raises TypeError (mapped to #VALUE! by the =PY() worker) because a visible error beats a
@@ -313,8 +321,6 @@ def cell_text(val: Any) -> str:
     val = cell_value(val)
     if isinstance(val, (CalcRange, np.ndarray, list)):
         raise TypeError("expected a scalar text value, not a multi-cell range or array")
-    if isinstance(val, float) and val.is_integer():
-        return str(int(val))
     return py_str(val)
 
 
