@@ -697,7 +697,7 @@ def test_translate_emitter_precedence():
     # MOD(a+b, c) must not emit a + b % c
     res = translate_formula("=MOD(A1+B1, C1)", "A1")
     assert res.ok
-    assert res.code == "((data[0] + data[1]) % data[2])"
+    assert res.code == "((data[0] + data[1]) % calc.num(data[2], 1))"
     # Exec with real values: (10 + 5) % 4 == 3 (whereas 10 + (5 % 4) == 11)
     locs = {"data": [10.0, 5.0, 4.0], "np": np, "calc": calc}
     exec(f"result = {res.code}", locs)
@@ -706,7 +706,7 @@ def test_translate_emitter_precedence():
     # 2*MOD(A1, B1) must compute 2 * (a % b), not (2 * a) % b
     res = translate_formula("=2*MOD(A1, B1)", "A1")
     assert res.ok
-    assert res.code == "(2 * (data[0] % data[1]))"
+    assert res.code == "(2 * (calc.num(data[0], 1) % calc.num(data[1], 1)))"
     locs = {"data": [7.0, 4.0], "np": np, "calc": calc}
     exec(f"result = {res.code}", locs)
     assert locs["result"] == 6.0  # 2 * (7 % 4) == 6; whereas (2*7) % 4 == 2
@@ -714,7 +714,7 @@ def test_translate_emitter_precedence():
     # 1/LOG(A1, 2)
     res = translate_formula("=1/LOG(A1, 2)", "A1")
     assert res.ok
-    assert "(1 / (np.log(data) / np.log(2)))" in res.code
+    assert "(1 / (np.log(calc.num(data, 1)) / np.log(2)))" in res.code
     locs = {"data": 8.0, "np": np, "calc": calc}
     exec(f"result = {res.code}", locs)
     assert abs(locs["result"] - (1.0 / 3.0)) < 1e-6
@@ -730,7 +730,7 @@ def test_translate_emitter_precedence():
     # 1/POWER(A1, 2)
     res = translate_formula("=1/POWER(A1, 2)", "A1")
     assert res.ok
-    assert res.code == "(1 / (data ** 2))"
+    assert res.code == "(1 / calc.power_cells(calc.num(data, 1), 2))"
     locs = {"data": 4.0, "np": np, "calc": calc}
     exec(f"result = {res.code}", locs)
     assert locs["result"] == 1.0 / 16.0
@@ -1045,7 +1045,7 @@ def test_translate_functions_only_skips_function_free_codegen():
 
     with_fn = translate_formula("=ABS(A1)", "A1", functions_only=True)
     assert with_fn.ok is True
-    assert with_fn.code == "np.abs(data)"
+    assert with_fn.code == "np.abs(calc.num(data, 1))"
     assert with_fn.has_function is True
 
 
@@ -1307,7 +1307,7 @@ def test_translate_numbers_agg_rejects_string_literal():
         ),
         pytest.param(
             "=ROUND(A1:.A10;1)",
-            "(np.sign(np.asarray(calc.trimrange(data, 2, 2), dtype='object')) * np.floor(np.abs(np.asarray(calc.trimrange(data, 2, 2), dtype='object')) * 10.0**np.asarray(1, dtype=np.int64) + 0.5) / 10.0**np.asarray(1, dtype=np.int64))",
+            "(np.sign(calc.num(np.asarray(calc.trimrange(data, 2, 2), dtype='object'))) * np.floor(np.abs(calc.num(np.asarray(calc.trimrange(data, 2, 2), dtype='object'))) * 10.0**np.asarray(1, dtype=np.int64) + 0.5) / 10.0**np.asarray(1, dtype=np.int64))",
             ["A1:A10"],
             True,
             id="round",
@@ -1622,6 +1622,97 @@ def test_translate_implicit_intersection_limits():
     # ROWS/COLUMNS read the whole array, so the range inside is not intersected.
     assert translate_formula("=ROWS(ABS(A1:A3))", "B2").data_ranges == ["A1:A3"]
     assert translate_formula("=COLUMNS(ABS(A1:C1))", "B2").data_ranges == ["A1:C1"]
+
+
+def _run(formula, data):
+    res = translate_formula(formula, "Z1")
+    assert res.ok, res.reason
+    locs = {"np": np, "calc": calc, "math": math, "dt": dt, "data": data}
+    exec(f"result = {res.code}", locs)
+    return locs["result"]
+
+
+@pytest.mark.parametrize(
+    ("formula", "data", "expected"),
+    [
+        pytest.param('=ABS("-1")', None, 1.0, id="abs_text_literal"),
+        pytest.param("=ABS(A1)", "-3", 3.0, id="abs_numeric_text_cell"),
+        pytest.param("=COS(A1)", True, math.cos(1.0), id="cos_true_cell"),
+        pytest.param("=LOG10(A1)", "100", 2.0, id="log10_numeric_text_cell"),
+        pytest.param('=MOD("23";"3")', None, 2.0, id="mod_text_literals"),
+        pytest.param("=EVEN(A1)", CalcRange([["1.1"]]), 2.0, id="even_text_cell_as_calc_sends_it"),
+        pytest.param("=FACT(A1)", CalcRange([[True]]), 1.0, id="fact_true_cell_as_calc_sends_it"),
+        pytest.param("=ROUNDDOWN(A1;B1)", ["2.567", "1"], 2.5, id="rounddown_text_cells"),
+        pytest.param("=SQRT(A1:A1)", CalcRange([[0]]), 0.0, id="sqrt_blank_one_cell_range"),
+    ],
+)
+def test_translate_numeric_function_converts_text_and_logical_arguments(formula, data, expected):
+    assert float(np.asarray(_run(formula, data)).ravel()[0]) == pytest.approx(expected)
+
+
+def test_translate_numeric_function_of_non_numeric_text_is_value_error():
+    from plugin.scripting.venv.calc_functions_util import VALUE_NAN, nan_error_code
+
+    assert nan_error_code(float(_run("=ABS(A1)", "abc"))) == nan_error_code(VALUE_NAN)
+
+
+def test_translate_numeric_function_leaves_number_arguments_alone():
+    assert translate_formula("=SQRT(16)", "Z1").code == "np.sqrt(16)"
+    assert translate_formula("=ABS(A1*2)", "Z1").code == "np.abs((data * 2))"
+
+
+@pytest.mark.parametrize(
+    ("formula", "expected"),
+    [
+        pytest.param('=FALSE()>"TRUE"', False, id="logical_vs_text_text_is_greater"),
+        pytest.param('=1<"a"', True, id="number_vs_text_number_is_smaller"),
+        pytest.param('="a"="A"', True, id="text_compare_ignores_case"),
+    ],
+)
+def test_translate_comparison_with_text_literal_uses_calc_ordering(formula, expected):
+    assert bool(_run(formula, None)) is expected
+
+
+def test_translate_percentile_skips_text_and_blanks_in_the_range():
+    result = _run("=PERCENTILE(A1:A5;0.5)", [[1.0], ["x"], [None], [3.0], [5.0]])
+    assert float(result) == 3.0
+
+
+def test_translate_numeric_function_of_empty_text_cell_is_value_error():
+    from plugin.scripting.venv.calc_functions_util import VALUE_NAN, nan_error_code
+
+    # A1 holds ="": the add-in sends it as None (a blank one-cell reference arrives as 0).
+    assert nan_error_code(float(_run("=ABS(A1)", CalcRange([[None]])))) == nan_error_code(VALUE_NAN)
+
+
+def test_translate_numeric_function_in_sumproduct_keeps_a_one_cell_range_shaped():
+    result = _run("=SUMPRODUCT(K1:K1;INT(J1:J1))", [CalcRange([[0.0]]), CalcRange([[0.0]])])
+    assert float(result) == 0.0
+
+
+@pytest.mark.parametrize("formula", ['=POWER("abc";0)', '=POWER(1;"abc")'])
+def test_translate_power_keeps_a_value_error(formula):
+    from plugin.scripting.venv.calc_functions_util import VALUE_NAN, nan_error_code
+
+    assert nan_error_code(float(_run(formula, None))) == nan_error_code(VALUE_NAN)
+
+
+def test_translate_comparison_with_error_spelled_text_stays_text():
+    assert _run('=IF("#N/A"="x";1;0)', None) == 0
+    assert _run('=IF("#N/A"="#n/a";1;0)', None) == 1
+    cells = CalcRange([["#n/a"], ["x"]])
+    assert np.asarray(_run('=A1:A2="#N/A"', cells)).ravel().tolist() == [True, False]
+
+
+def test_translate_numeric_function_of_an_intersected_cell_uses_its_value():
+    from plugin.scripting.venv.calc_functions_util import VALUE_NAN, nan_error_code
+
+    # In B2, ABS(A1:A3) reads A2, which =PY() gets as a one-cell reference of its own.
+    res = translate_formula("=ABS(A1:A3)", "B2")
+    assert res.data_ranges == ["A2"]
+    assert res.code == "np.abs(calc.num(data, 1))"
+    assert nan_error_code(float(exec_result(res, CalcRange([[None]])))) == nan_error_code(VALUE_NAN)
+    assert float(exec_result(res, CalcRange([[-4.0]]))) == 4.0
 
 
 @pytest.mark.parametrize(
