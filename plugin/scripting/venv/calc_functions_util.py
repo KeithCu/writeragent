@@ -980,9 +980,12 @@ def calc_iso_ceiling(value: Any, significance: Any) -> float:
     for arg in (x, dec):
         if math.isnan(arg):
             return arg
+    if not (math.isfinite(x) and math.isfinite(dec)):
+        return error_nan("#NUM!")
     if x == 0.0 or dec == 0.0:
         return 0.0
-    return float(approx_ceil(x / dec)) * dec
+    # A result past the largest double (ISO.CEILING(1E308;9E307)) is #NUM!.
+    return _finite_or_num_error(float(approx_ceil(x / dec)) * dec)
 
 
 def _ddb_term(cost: float, salvage: float, life: float, period: float, factor: float) -> float:
