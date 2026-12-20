@@ -18,7 +18,7 @@
 
 `saveAndReload` already exists in `sc/qa/unit` (`anchor.cxx`, `cond_format.cxx`, `scshapetest.cxx`, `subsequent_export_test*.cxx`). A view-level test already exists in tiledrendering. Do not say a persistence or view test needs new infrastructure.
 
-Nothing is built or run locally. Jenkins builds and runs these targets on each uploaded patch set.
+The Collabora repo is never built or run locally; Jenkins builds and runs these targets on each uploaded patch set.
 
 ## Jenkins is the build
 
@@ -35,7 +35,8 @@ Nothing is built or run locally. Jenkins builds and runs these targets on each u
   - `override` on every overriding method, no redundant `virtual`, no C-style casts.
   - For anything else new, read the matching file under `engine/compilerplugins/clang/test/`; each plugin's test lists the exact patterns it rejects.
 - A test's precondition is checked against the constructor it uses. `Graphic(GDIMetaFile())` has a preferred size of 1 by 1, not empty.
-- "No local builds" covers the repo. A claim about how a third-party library behaves (libpng, libjpeg, libwebp, zlib) is settled by a scratch probe against the system library, in a directory outside the repo, with the same callbacks and limits the tree configures. Say what was run.
+- **Forbidden locally:** building or running tests inside the Collabora `engine`/`online` checkout, switching branches on the laptop checkout, or running `pkill soffice`.
+- **Allowed local probes (outside the repo, e.g. `/tmp`):** scratch C/C++ probes against system libraries (`libpng`, `libjpeg`, `libwebp`, `zlib`) with the same callbacks and limits the tree configures; running emitted JSON through the local `writeragent` Python venv (`calc_range.materialize_inputs`); and headless probes against stock system LibreOffice/Calc (`soffice --headless -env:UserInstallation=file:///tmp/...` with an isolated profile so a running desktop LibreOffice session is never touched). Say what was run.
 
 ## A test counts only if it can fail
 
@@ -62,7 +63,31 @@ A test counts only if it fails when the fix is reverted. Since tests do not run 
 
 ## A test a reviewer can follow
 
-- A short summary of one or two lines above each test says what it checks, and a `//` note before a step explains what that step sets up or checks when it is not obvious, including an expected value that is not obvious (why a count is still 1). Follow [CEHR-CODING.md](CEHR-CODING.md#comment-style).
+- Each unguarded change to shared behavior gets one test that does not use `=PY()`, in a binary that is not feature-gated (`sc_ucalc_spilled_range` style).
+- Where a test goes depends on what it tests, not on how many lines it has. A general test of shared behavior goes in the matching general upstream file, even when it is large (for example, spill-engine tests belong in `ucalc_spilled_range.cxx`). A feature-specific test (one that uses `=PY()`, an image result, or any other feature of ours) never goes in a shared upstream file; it goes in a file the feature owns, with its own makefile if needed (`ucalc_pythoncompute.cxx`, `ucalc_imageresult.cxx`, `PythonComputeTest.cxx`, `ImageCellTest.cxx`). A few general tests (tens to a few hundred lines) added to a shared file such as `ucalc.cxx` or `tiledrendering.cxx` are fine.
+- A patch's own test file reads top to bottom, with happy cases first and then a clearly labeled long tail of unhappy cases grouped by theme under short section comments. Section comments are one plain line with no banners (`check_collabora_diff.py`): `// <Theme>` for a happy group (only when there is more than one) and `// Error cases: <theme>` for an unhappy group (e.g. `// Error cases: oversized images`). Do not rename tests just to align prefixes.
+- **Test comments:** put one or two plain `//` lines above `CPPUNIT_TEST_FIXTURE` (not `/** ... */`) stating the observable contract in present tense. Use `"should"` for per-step outcomes, never `"would"`. Describe what the user, view, or document sees—never internal C++ symbols or source filenames. No `Given:`/`When:`/`Then:` openers, no pre-merge notes such as `"passes without this change"` ([A test counts only if it can fail](#a-test-counts-only-if-it-can-fail)), and no generic `// Check that ...` comments (all checked by `check_collabora_diff.py`).
+- Give anonymous-namespace test helpers a one-line `//` (or single-line `/** ... */`) description of the conversion or query. Above local lambdas inside a test, put a plain `//` imperative one-liner.
+- Signpost multi-step tests with action-and-outcome comments (`// Insert a row above G5 to move the group down.`), including non-obvious expected values (why a count is still 1). Annotate wire shapes, magic numbers, and first-call side effects inline: compact `//` JSON snippets with `<id>`/`<UUID>` placeholders below the call, tile sizes (`// Covers A1:C15.`), cell coordinates (`// E1:E2`, `// J10`), and non-obvious boolean args (`/*bRecord*/ true, /*bApi*/ true`).
+- Explain a shared setup or invariant once on the first test, section, or helper that needs it.
+
+```cpp
+// A change to the inventory of a sheet is pushed to every view as a delta. A
+// large change is sent as an invalidation.
+CPPUNIT_TEST_FIXTURE(ScTiledRenderingTest, testSheetInventoryDeltaCallback)
+{
+    // Enter a formula and paint the tile covering A1:C15 to trigger recalc.
+    auto enterFormula = ...;
+
+    // First pull switches on change notifications.
+    getCommandResponse(*pModelObj, ".uno:RangeState?part=0");
+
+    // Insert a table in A1:C4. Every view should receive its full entry.
+    aFunc.AddDBTable(u"Table1"_ustr, ScRange(0, 0, 0, 2, 3, 0),
+                     /*bHeader*/ true, /*bRecord*/ true, /*bApi*/ true, ...);
+    // {"partId": "<id>", "tables": {"Table1": {"range": [0, 0, 2, 3], "editable": true}}}
+}
+```
 - One idea per test. Split a test that walks many cases, and drop cases that go through code the patch does not touch.
 - `ScAddress` variables carry their A1 name (`aA1`, `aB1`, `aOtherA1`), because the formulas in the test use A1 references.
 - No JSON in string literals (`scripts/check_collabora_diff.py` flags them): helpers take typed values and build the reply with `tools::JsonWriter` (`completeOk(2)`, `completeOk("#BUSY!")`).

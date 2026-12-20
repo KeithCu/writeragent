@@ -10,11 +10,11 @@ The plan is the spec that implementation and review are measured against, and co
 4. **The one mechanism.** Identity, ownership, or lifetime is decided once. Prefer an existing Calc concept (an `ScDrawObjData::Type`, a listener, a reference-update hook) over a name, a position, or a side table. A mechanism that Calc rewrites on ordinary paths (shape names, main-anchor cells, positions) is not an identity.
 5. **Sibling-site table.** For each new flag, guard, hook, or branch, every reader and writer of the state it protects, one line per site, each `handled` or `parked`. [Sibling sets to grep in round 0](#sibling-sets-to-grep-in-round-0) names the sets to grep.
 6. **Bounds table.** For each new string or array from the service or the document: its maximum, where it is stored, and how often it is re-sent, re-hashed, or copied (per cell, per paint, per state frame).
-7. **Skew table**, for any change to request or response JSON, a URL, a `dlsym` symbol, or IDL: new kit with old service, old kit with new service, new `sc` with old AddIn, each with the resulting cell text. New `dlsym` symbols are optional at load. Service claims are checked by running the exact emitted JSON through WriterAgent (`calc_range.materialize_inputs` for inputs), not assumed. The README Wire section names the WriterAgent version required.
-8. **Consumer table**, for any new value kind, token type, `StackVar`, cell state or result flag: the convention in one sentence ([invariant 17](collabora-engine-house-rules.md#2-invariants)), then every site that reads a cell result or switches on the stack type, each `handled`, `deliberate: <what the user sees>` or `parked` ([CEHR-RESULT-TYPES.md](CEHR-RESULT-TYPES.md)).
-9. **Decoder inventory**, for any bytes handed to a parser or decoder: per accepted format, what the decoder allocates or loops over, and the bound for each ([CEHR-DECODERS-AND-IMPORTERS.md](CEHR-DECODERS-AND-IMPORTERS.md#bytes-handed-to-a-decoder)).
-10. **Renderer table**, for anything drawn: one row per visual rule, one column per renderer ([CEHR-RENDERERS.md](CEHR-RENDERERS.md)).
-11. **New-outcome table**, for any cache, eviction, lifetime or state the change adds: each outcome that was impossible before, and what every consumer does with it ([CEHR-STATE-AND-CACHES.md](CEHR-STATE-AND-CACHES.md)).
+7. **Skew table** [If triggered; otherwise write `N/A` in one line.], for any change to request or response JSON, a URL, a `dlsym` symbol, or IDL: new kit with old service, old kit with new service, new `sc` with old AddIn, each with the resulting cell text. New `dlsym` symbols are optional at load. Service claims are checked by running the exact emitted JSON through WriterAgent (`calc_range.materialize_inputs` for inputs), not assumed. The README Wire section names the WriterAgent version required.
+8. **Consumer table** [If triggered; otherwise write `N/A` in one line.], for any new value kind, token type, `StackVar`, cell state or result flag: the convention in one sentence ([invariant 17](collabora-engine-house-rules.md#2-invariants)), then every site that reads a cell result or switches on the stack type, each `handled`, `deliberate: <what the user sees>` or `parked` ([CEHR-RESULT-TYPES.md](CEHR-RESULT-TYPES.md)).
+9. **Decoder inventory** [If triggered; otherwise write `N/A` in one line.], for any bytes handed to a parser or decoder: per accepted format, what the decoder allocates or loops over, and the bound for each ([CEHR-DECODERS-AND-IMPORTERS.md](CEHR-DECODERS-AND-IMPORTERS.md#bytes-handed-to-a-decoder)).
+10. **Renderer table** [If triggered; otherwise write `N/A` in one line.], for anything drawn: one row per visual rule, one column per renderer ([CEHR-RENDERERS.md](CEHR-RENDERERS.md)).
+11. **New-outcome table** [If triggered; otherwise write `N/A` in one line.], for any cache, eviction, lifetime or state the change adds: each outcome that was impossible before, and what every consumer does with it ([CEHR-STATE-AND-CACHES.md](CEHR-STATE-AND-CACHES.md)).
 12. **Lifecycle matrix.** Every event in the template below, with `handle`, `accept`, or `out of scope`, a one-line why, and the test binary for each `handle`. An `accept` on a formula-composition row (`IFERROR`, two calls, `LET`/`LAMBDA`, function wizard) also states what the user sees. There is one matrix per feature, kept with the change's decided file (`collabora-decided/<change>.md`); it is frozen after round 1, fix jobs do not write their own, and new cells go to a follow-up list.
 13. **Hard tests named for round 1.** At least: a persistence round trip, a view-level path, a structural operation, and undo of the most common edit. These are written with the first implementation, not debated later.
 14. **Pre-existing bugs.** Anything found in shared code during research, each as its own change ([CEHR-CODING.md](CEHR-CODING.md#house-style)). If the feature will call the buggy shared pattern, grep every caller of the pattern now and decide one home for the fix.
@@ -31,12 +31,12 @@ The planner hands the coder finished answers, not research tasks:
 - Never tell the coder "follow `CEHR-RESULT-TYPES.md`" or "grep sibling sites". Read every triggered domain card ([CEHR-RESULT-TYPES.md](CEHR-RESULT-TYPES.md), [CEHR-DECODERS-AND-IMPORTERS.md](CEHR-DECODERS-AND-IMPORTERS.md), [CEHR-RENDERERS.md](CEHR-RENDERERS.md), [CEHR-STATE-AND-CACHES.md](CEHR-STATE-AND-CACHES.md)), run the Round-0 greps and library, importer, or producer probes, and compile the answers into concrete `file:line` rows in `PLAN.md`.
 - Every `handled` row names the exact `file:line` site, the exact change, and the existing helper to call (`o3tl::trim`, `tools::JsonWriter`, `comphelper::Base64`, `ScDrawLayer` helpers, etc.).
 - Every Round-1 test row names the target binary (`CppunitTest_*` / `UnitPythonCompute`), the concrete input or producer sample, and the exact assertion separating the outcome from its neighbours.
-- Freeze settled and parked decisions into `collabora-decided/<change>.md` in Round 0 so coder and reviewer do not re-litigate them.
+- Draft settled and parked decisions in `PLAN.md` (the supervisor and Keith freeze them into `collabora-decided/<change>.md` after Round-0 questions are answered; the planner does not create or edit decided files).
 
-Copy this skeleton into `PLAN.md`:
+This skeleton is the canonical format for items 2, 5–11, and 13 above (put `N/A` for untriggered tables instead of emitting empty blocks). Copy it into `PLAN.md`:
 
 ```markdown
-### Compiled site checklist
+### Compiled site checklist (items 5 & 8–11)
 
 | Status | file:line | Required change | Helper / convention |
 |---|---|---|---|
@@ -44,28 +44,28 @@ Copy this skeleton into `PLAN.md`:
 | deliberate | `sc/source/...:456` | leave as `<what user sees>` | [invariant 17](collabora-engine-house-rules.md#2-invariants) |
 | parked | `sc/source/...:789` | defer to `<follow-up>` | `collabora-decided/<change>.md` |
 
-### Bounds & skew
+### Bounds & skew (items 6–7)
 
 | Field / boundary | Max / rule | Storage / reuse | Skew result |
 |---|---|---|---|
 | `<field / wire part>` | `<named constant>` | `<owner; re-send / copy rate>` | `<new/old kit/service/AddIn cell text>` |
 
-### Round-1 test checklist
+### Round-1 test checklist (item 13)
 
 | Test / binary | Concrete input / producer | Distinguishing assertion | Compiled row |
 |---|---|---|---|
 | `CppunitTest_<name>` / `UnitPythonCompute` | `<literal input or captured producer sample>` | `<exact result vs. neighbour>` | `sc/source/...:123` |
 
-### Settled / parked decisions
+### Settled / parked decisions (item 2)
 
-Frozen in `collabora-decided/<change>.md`:
+Drafted here for the supervisor and Keith to freeze into `collabora-decided/<change>.md`:
 
 - **<topic>:** <one-line rule and why>.
 ```
 
 ## Lifecycle matrix template
 
-Use these rows for any feature. Delete rows that cannot apply; do not skip rows because they look unlikely.
+**Include only the groups and events that intersect the layers touched by this change** (for example, omit Draw layer, Rendering, and UI for a pure `wsd`/`net` wire change). Within applicable groups, do not skip rows because they look unlikely.
 
 | Group | Events |
 |---|---|

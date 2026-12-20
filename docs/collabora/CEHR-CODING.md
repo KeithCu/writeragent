@@ -10,12 +10,8 @@
 - Smallest correct diff. No drive-by refactors, forwarders, re-exports, renames of shared names, or header tidying for its own sake. If a line is unnecessary, remove it.
 - Comments are present-tense invariants. No "used to", "Bugfix:", war stories, round numbers, or model names in code, comments, or test names. No sentence in a comment, README, or commit message describes an earlier patch set. Comment voice, density and form follow [Comment style](#comment-style).
 - Feature guards go on call sites in the `.cxx` that includes `config_features.h`, not in headers (`check_collabora_diff.py` flags it). A small generic helper may stay unguarded only if it is correct for every object and build.
-- Keep a whole feature together in one commit (or one intentional feature series); do not split out small shared-code helpers or refactors into separate commits unless a Collabora reviewer asks for it. When a reviewer asks for a split to make review easier, split as asked, for example core, rendering, UI command, add-in (Kohei, 21132).
-- A bug that already exists in shared code and that the feature does not need fixed in order to work (an upstream undo slip, existing `net/` logging) goes into its own change and does not block the feature.
-- Each unguarded change to shared behavior gets one test that does not use `=PY()`, in a binary that is not feature-gated (`sc_ucalc_spilled_range` style).
-- Where a test goes depends on what it tests, not on how many lines it has. A general test of shared behavior goes in the matching general upstream file, even when it is large (for example, spill-engine tests belong in `ucalc_spilled_range.cxx`). A feature-specific test (one that uses `=PY()`, an image result, or any other feature of ours) never goes in a shared upstream file; it goes in a file the feature owns, with its own makefile if needed (`ucalc_pythoncompute.cxx`, `ucalc_imageresult.cxx`, `PythonComputeTest.cxx`, `ImageCellTest.cxx`). A few general tests (tens to a few hundred lines) added to a shared file such as `ucalc.cxx` or `tiledrendering.cxx` are fine.
-- A patch's own test file reads top to bottom, with the happy cases first and then a clearly labeled long tail of unhappy cases grouped by theme, each group under a short section comment, so a reviewer can see the coverage at a glance.
-- Section comments in a test file are one plain line with no banners (`check_collabora_diff.py`): `// <Theme>` for a happy group (only when there is more than one) and `// Error cases: <theme>` for an unhappy group (e.g. `// Error cases: oversized images`). Do not rename tests just to align prefixes.
+- Implement the scoped change as planned; separate pre-existing shared-code bugs or shared mechanisms go in their own separate change per the plan, never folded in mid-fix.
+- Test placement, layout, and test comments follow [CEHR-TESTING.md](CEHR-TESTING.md#a-test-a-reviewer-can-follow).
 - Leave alone every file that was untracked when you started (`coolkitconfig.xcu`, `diff.txt`, `diff2.txt`, `gerrit-commit-tree.sh`, and the like). Never stage them. Never `pkill soffice` or switch the laptop checkout's branch.
 - Build files take upstream's current shape. Forkit objects go in `gbuild/StaticLibrary_forkit.mk`; unit tests link `libtesthelpers.la $(CPPUNIT_LIBS)`. After a rebase, run `git range-diff` and confirm the change is mergeable.
 - English-only help and cell strings are accepted for now; say so in the cover letter rather than translating two strings in isolation. This covers text a person reads. Text handed to Python or used in a cache key is a stable ASCII token ([invariant 13](collabora-engine-house-rules.md#2-invariants)).
@@ -27,41 +23,15 @@
 
 ## Comment style
 
-**Test comments**
+Production comments follow the rules below. For test files, follow [CEHR-TESTING.md](CEHR-TESTING.md#a-test-a-reviewer-can-follow).
 
-- Put one or two plain `//` lines above `CPPUNIT_TEST_FIXTURE` (not `/** ... */`) stating the observable contract as a present-tense rule. Use `"should"` for per-step expected outcomes, never `"would"`. No `Given:`/`When:`/`Then:` openers (checked by `check_collabora_diff.py`) and no pre-merge notes such as "passes without this change" ([CEHR-TESTING.md](CEHR-TESTING.md#a-test-counts-only-if-it-can-fail)). Describe what the user, view, or document sees—never internal C++ symbols or source filenames.
-- Give anonymous-namespace test helpers a one-line `//` (or single-line `/** ... */`) description of the conversion or query. Above local lambdas inside a test, put a plain `//` imperative one-liner.
-- Signpost multi-step tests with action-and-outcome comments (`// Insert a row above G5 to move the group down.`), not generic `// Check that ...` comments (indented `// Check that ...`, pre-merge notes like `passes without this`, and `TODO`/`FIXME` are flagged by `check_collabora_diff.py`).
-- Annotate wire shapes, magic numbers, and first-call side effects right where they happen: compact `//` JSON snippets with `<id>`/`<UUID>` placeholders below the call, tile sizes (`// Covers A1:C15.`), cell coordinates (`// E1:E2`, `// J10`), and non-obvious boolean args (`/*bRecord*/ true, /*bApi*/ true`).
-- Explain a shared setup or invariant once on the first test, section, or helper that needs it. Keep the plain section headings of [House style](#house-style).
-
-```cpp
-// A change to the inventory of a sheet is pushed to every view as a delta. A
-// large change is sent as an invalidation.
-CPPUNIT_TEST_FIXTURE(ScTiledRenderingTest, testSheetInventoryDeltaCallback)
-{
-    // Enter a formula and paint the tile covering A1:C15 to trigger recalc.
-    auto enterFormula = ...;
-
-    // First pull switches on change notifications.
-    getCommandResponse(*pModelObj, ".uno:RangeState?part=0");
-
-    // Insert a table in A1:C4. Every view should receive its full entry.
-    aFunc.AddDBTable(u"Table1"_ustr, ScRange(0, 0, 0, 2, 3, 0),
-                     /*bHeader*/ true, /*bRecord*/ true, /*bApi*/ true, ...);
-    // {"partId": "<id>", "tables": {"Table1": {"range": [0, 0, 2, 3], "editable": true}}}
-}
-```
-
-**Production comments**
-
-- Keep comments lean: at most about 10 to 15 percent of lines, sentences of about 10 to 15 words, single space after periods, and no comment block of 40 or more words (`check_collabora_diff.py`). Use multi-line blocks only for genuinely subtle invariants.
-- **Omit** comments on self-evident getters, setters, trivial bodies, and `.cxx` definitions already documented in the `.hxx`. In an overload family, comment the first overload once and leave siblings bare unless their contract diverges (for example, writing the whole range, not a delta).
-- **Place** short comments on non-obvious private members (what they hold, when they reset) and enum values. Put architectural or lifetime limits after a blank line in the type doc (`Document-level: it must not depend on a view.`). Use a short trailing `//` fragment without a period on non-obvious early returns or `continue` branches (`continue; // nothing changed`).
-- **Markers & names:** in `.hxx`, use `/** ... */` (single-line when brief, multi-line for structs, aliases, or multi-sentence contracts) or `///` on public declarations, and plain `//` on private members and enum values. In `.cxx`, use plain `//` for file-local helpers and inside functions. Always cite exact parameter names (`rPos`, `rNew`, `pOld`, `aKind`, `nTab`).
-- **Voice:** open helper and step comments with an imperative (`Get`, `Write`, `Collect`, `Test whether`, `Skip`), never `The ...`, `Whether ...`, or third-person verbs (`Starts`, `Adds`). Name types and aliases as tight noun phrases (`One styled table: its range, and whether its cells can be edited.`, `The entries of a sheet, keyed by table name.`).
-- **Vocabulary:** prefer plain concrete words (`holds`, `gets`, `keeps`, `sends`, `writes`, `widened to`, `whole, not delta`, `counted from 1`, `none for a regular one`) and explicit nullability (`pOld is null for a new entry, and pNew is null for a removed one.`). Avoid filler (`ensures`, `handles the case where`, `Note that`, `Here we`, `appropriately`, `properly`, `robustly`, `This guarantees that`) and phrasing tells (`such as`, clauses chained with `so`, semicolons in prose, `e.g.`, stacked `of` phrases, casual `we`).
-- Assume a LibreOffice maintainer reader. State the one-line consequence for this code, not how another module works internally. State each rule once, drop comments that restate the code, and keep every qualifying condition and edge-case guard when shortening a comment.
+- Keep comments lean: ~10–15% of lines, ~10–15 words per sentence, single space after periods, and no block of 40+ words (`check_collabora_diff.py`). Use multi-line blocks only for subtle invariants.
+- **Omit** comments on self-evident getters/setters, trivial bodies, `.cxx` definitions already documented in `.hxx`, and sibling overloads unless their contract diverges (e.g. writing the whole range, not a delta).
+- **Place** short comments on non-obvious private members (what they hold, when they reset) and enum values. Put architectural or lifetime limits after a blank line in the type doc. Use a trailing `//` fragment without a period on non-obvious early returns or `continue` branches (`continue; // nothing changed`).
+- **Markers & names:** in `.hxx`, use `/** ... */` or `///` on public declarations and `//` on private members and enum values. In `.cxx`, use `//`. Cite exact parameter names (`rPos`, `rNew`, `pOld`, `aKind`, `nTab`).
+- **Voice:** open helper and step comments with an imperative (`Get`, `Write`, `Collect`, `Test whether`, `Skip`), never `The ...`, `Whether ...`, or third-person verbs (`Starts`, `Adds`). Write type/alias docs as tight noun phrases.
+- **Vocabulary:** use concrete words (`holds`, `gets`, `keeps`, `sends`, `writes`, `widened to`, `whole, not delta`, `counted from 1`, `none for a regular one`) and explicit nullability (`pOld is null for a new entry, and pNew is null for a removed one.`). Avoid filler (`ensures`, `handles the case where`, `Note that`, `Here we`, `appropriately`, `properly`, `robustly`, `This guarantees that`) and phrasing tells (`such as`, `so`-clauses, semicolons in prose, `e.g.`, stacked `of` phrases, casual `we`).
+- Assume a LibreOffice maintainer reader: state each rule once, drop comments that restate code, and keep every qualifying condition and edge-case guard when shortening.
 
 ```cpp
 // In .hxx:
@@ -106,7 +76,7 @@ if (pOld && *pOld == rNew)
 ## Implementing
 
 - Execute the planner's compiled `file:line` checklist directly; do not re-run Round-0 discovery or open domain cards unless a fix round adds new state or triggers a class sweep.
-- Do not build or run tests locally ([CEHR-TESTING.md](CEHR-TESTING.md#jenkins-is-the-build)). Jenkins (`gerrit_linux_gcc_main` and `gerrit_linux_clang_dbgutil_main`, which build with Python compute enabled and run `scaddins_pythoncompute`, `unit-python-compute`, `sc_ucalc`, and `sc_tiledrendering`) is the build. Inspect new C++ against `engine/compilerplugins/clang` before upload.
+- Do not build or run tests locally ([CEHR-TESTING.md](CEHR-TESTING.md#jenkins-is-the-build)). Jenkins (`gerrit_linux_gcc_main` and `gerrit_linux_clang_dbgutil_main`, which build with Python compute enabled and run `scaddins_pythoncompute`, `unit-python-compute`, `sc_ucalc`, and `sc_tiledrendering`) is the build. Inspect new C++ against the clang-plugin rules in [CEHR-TESTING.md](CEHR-TESTING.md#jenkins-is-the-build) before upload.
 - Run `python3 /home/keithcu/Desktop/Python/writeragent/scripts/check_collabora_diff.py` (pass `--repo` with the worktree you are editing) before writing `STATUS: UNBUILT`, and fix every hit.
 - **Prove the prose.** After every fix, grep the commit message, the README, `coolwsd.xml.in`, `wsd/protocol.txt`, the IDL comments, and nearby code comments for each symbol, number, and behavior you changed or removed. Every "every", "never", "all", "strict", or "RFC" in them has a test that enumerates the set, or weaker wording.
 - Do not commit, amend, push, stash, rebase, or switch branches from an agent session, and never add `Signed-off-by`, `Co-Authored-By`, or `Change-Id`; only Keith or the supervisor commits ([CEHR-COMMITS.md](CEHR-COMMITS.md)).
@@ -144,12 +114,7 @@ Before the first review, copy the template below into `STATUS.md` and fill every
 5. **Guard scopes (`EnableUndo(false)`, clip, map mode):**
    - `<file:line>`: covers `<first stmt>` .. `<last stmt>`, restored on every exit via `<RAII / path>`
 6. **Style & clang-plugin checks (every added line, tests included):**
-   - `scripts/check_collabora_diff.py`: `<exact summary / 0 hits>`
-   - Manual clang-plugin pass:
-     - `override`: `<checked / N/A>`
-     - redundant `virtual`: `<checked / N/A>`
-     - C-style casts: `<checked / N/A>`
-     - unused symbols: `<checked / N/A>`
+   - `check_collabora_diff.py`: `<exact summary / 0 hits>`; manual clang-plugin check (`override`, no redundant `virtual`, no C-style casts, no unused symbols in this commit): `<checked>`
 7. **Refusal / error tests (neighbour ruled out):**
    - `<TestName>`: same assertion could come from `<neighbour>`, ruled out by `<input detail>`
 8. **Cross-module error-path claims (`retried`, `refused before decode`, etc.):**

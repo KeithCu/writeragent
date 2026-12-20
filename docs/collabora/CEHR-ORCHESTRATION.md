@@ -4,11 +4,11 @@
 
 ## Prompt and card routing
 
-- Every coding and review brief includes [collabora-engine-house-rules.md](collabora-engine-house-rules.md) plus only the cards chosen for that job; domain cards are compiled by the planner in Round 0. A prompt that asks for "a thorough code review" without them gets findings these rules already settle.
+- Every coding and review brief includes [collabora-engine-house-rules.md](collabora-engine-house-rules.md) plus only the cards chosen for that job; domain cards are compiled by the planner in Round 0. Any coding or fix job that adds or edits tests attaches [CEHR-TESTING.md](CEHR-TESTING.md) alongside [CEHR-CODING.md](CEHR-CODING.md). A prompt asking for "a thorough code review" without them gets findings these rules already settle.
 - Every review brief carries the decided list (`collabora-decided/<change>.md`), including a "fresh" review brief (quote settled and dropped items with one-line reasons). Fresh means the reviewer has not seen earlier findings, not that it is ignorant of decisions.
 - Review briefs name the angles for the kind of change ([CEHR-RESULT-TYPES.md](CEHR-RESULT-TYPES.md), [CEHR-DECODERS-AND-IMPORTERS.md](CEHR-DECODERS-AND-IMPORTERS.md), [CEHR-RENDERERS.md](CEHR-RENDERERS.md), [CEHR-STATE-AND-CACHES.md](CEHR-STATE-AND-CACHES.md)) and grant permission for probes outside the repo when needed, rather than only saying "review this commit".
-- After a rework, pass the previous reviewed SHA so the reviewer reads `git diff <old> <new>` first, as new code with no history.
-- A fix prompt for one change does not include message or documentation nits; those are batched into the last amend ([Round budget](#round-budget)).
+- After a rework, pass the previous reviewed SHA in the review brief.
+- Omit message and documentation nits from fix prompts unless a sentence became false; batch them into the final amend ([Round budget](#round-budget)).
 - Do not forbid a test in a fix prompt. If a test is expensive, the plan says so with a reason.
 - An experimental feature is opt-in in `configure.ac` on both the engine and Online side (`--enable-x`, default off). Before the default changes, ensure a Jenkins job or distro config passes the flag, or the feature's tests stop running without anyone noticing.
 
@@ -22,7 +22,7 @@
 
 ## Decided-file maintenance
 
-- `collabora-decided/<change>.md` exists from Round 0, even when it holds only the plan's answers. A review job that cannot find it stops and says so.
+- The supervisor and Keith create and maintain `collabora-decided/<change>.md` (never the planner, coder, or reviewer), initializing it at the end of Round 0 from `PLAN.md` and Keith's answers—even when it holds only the plan's answers. `RECONSIDER-collabora.md` is an optional cross-change parked/reconsider log attached only when relevant.
 - Copy triage decisions into the change's decided file the same day; a decision that lives only in a triage report does not exist for the next reviewer.
 - A decided entry is a full sentence and is kept true (an entry that is only an identifier from another report cannot be checked). When code moves away from a decision, the same change marks the entry `superseded by <sha>: <new rule>`. Record a finding that is neither fixed nor refused as parked with its reason on triage day.
 - Do not grow the decided file by appending reviewer prose; add one rule row with a one-line why.
@@ -36,8 +36,6 @@
 | 2 | Delta review on the landing bar; test-first fixes | No blocker, no high |
 | 3 | One full trace of the whole change by the strongest reviewer; then one final amend with every batched message, README, and nit item | `Blocking findings: 0`; land |
 
-- **The author's pre-review pass.** Before the first review, the coder completes the 8-item checklist in [CEHR-CODING.md](CEHR-CODING.md#authors-pre-review-pass).
 - **`Blocking findings: 0` ends the loop.** An approval does not queue another job. Nits never count as real bugs for the purpose of another round.
-- **Prefer bottom-up.** Work on the lowest moving change first where you can; every amend below forces a restack and a re-review above. Jumping to a higher change is allowed when it is not blocked by the one below. A review of a SHA that has been superseded is discarded, not triaged.
-- **Message and documentation edits happen once**, in the final amend after the code has converged, unless a sentence has become false.
+- **Prefer bottom-up.** Work on the lowest moving change first where you can; every amend below forces a restack and a re-review above. Jumping to a higher change is allowed when it is not blocked by the one below.
 - At the limit, land as experimental with the accepted limitations in the commit message, or split the commit. "Not ready" with no finish line is not an outcome.
