@@ -995,10 +995,39 @@ def test_searching_search_uses_the_pattern_kind_but_ignores_case():
     assert searching("r", lambda: search("B.", "abc")) == 2.0
 
 
-def test_searching_an_unreadable_regular_expression_matches_nothing():
+def test_searching_an_unreadable_regular_expression_is_an_error_not_a_miss():
+    import re
+
     from plugin.scripting.calc_functions import countif, searching
 
-    assert searching("r", lambda: countif(np.array([["(a"]], dtype=object), "(a")) == 0.0
+    with pytest.raises(re.error):
+        searching("r", lambda: countif(np.array([["(a"]], dtype=object), "(a"))
+
+
+@pytest.mark.parametrize(
+    ("pattern", "expected"),
+    [(r"\p{L}+", 1.0), (r"\Qx*\E", 1.0), ("[[:digit:]]+", 1.0)],
+)
+def test_searching_reads_common_icu_syntax(pattern, expected):
+    from plugin.scripting.calc_functions import countif, searching
+
+    cells = np.array([["abc"], ["12"], ["x*"]], dtype=object)
+    assert searching("r", lambda: countif(cells, pattern)) == expected
+
+
+def test_searching_regex_whole_cell_uses_the_leftmost_match():
+    from plugin.scripting.calc_functions import countif, searching
+
+    # Calc takes "a" as the leftmost match of "a|ab" in "ab", which does not cover the cell.
+    assert searching("r", lambda: countif(np.array([["ab"]], dtype=object), "a|ab")) == 0.0
+
+
+def test_searching_search_skips_empty_regex_matches():
+    from plugin.scripting.calc_functions import search, searching
+    from plugin.scripting.venv.calc_functions_util import VALUE_NAN, nan_error_code
+
+    assert nan_error_code(searching("r", lambda: search("a*", "bc"))) == nan_error_code(VALUE_NAN)
+    assert searching("r", lambda: search("c$", "bc")) == 2.0
 
 
 def test_searching_restores_the_default_afterwards():

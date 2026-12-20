@@ -1244,28 +1244,61 @@ def with_search_mode(mode: str, f: Callable[[], Any]) -> Any:
         _SEARCH_MODE.reset(token)
 
 
+# ICU syntax that Python's re spells differently or lacks. POSIX bracket classes, \Q...\E
+# quoting and the common \p{...} properties are rewritten; anything else re rejects raises,
+# so the cell shows an error instead of silently matching nothing.
+_POSIX_CLASSES = {
+    "alpha": "^\\W\\d_", "digit": "\\d", "alnum": "^\\W_", "space": "\\s", "upper": "A-Z",
+    "lower": "a-z", "punct": "!-/:-@\\[-`{-~", "xdigit": "0-9A-Fa-f", "word": "\\w",
+}
+_UNICODE_PROPERTIES = {"L": "[^\\W\\d_]", "N": "\\d", "Nd": "\\d", "Lu": "[A-Z]", "Ll": "[a-z]", "P": "[!-/:-@\\[-`{-~]", "Z": "\\s"}
+
+
+def _icu_to_python(pattern: str) -> str:
+    out = re.sub(r"\\Q(.*?)(?:\\E|$)", lambda m: re.escape(m.group(1)), pattern, flags=re.S)
+    out = re.sub(r"\[\[:(\w+):\]\]", lambda m: f"[{_POSIX_CLASSES[m.group(1)]}]" if m.group(1) in _POSIX_CLASSES else m.group(0), out)
+    return re.sub(r"\\p\{(\w+)\}", lambda m: _UNICODE_PROPERTIES.get(m.group(1), m.group(0)), out)
+
+
 @lru_cache(maxsize=256)
-def search_regex(pattern: str, mode: str, ignore_case: bool) -> re.Pattern[str] | None:
-    """``pattern`` compiled for the pattern kind of ``mode``; None for a regular expression Python can't read."""
+def search_regex(pattern: str, mode: str, ignore_case: bool) -> re.Pattern[str]:
+    """``pattern`` compiled for the pattern kind of ``mode``.
+
+    A regular expression Python can't read raises ``re.error`` (the cell shows an error) rather
+    than becoming a criterion that never matches.
+    """
     flags = re.IGNORECASE if ignore_case else 0
     if mode.startswith("r"):
         # ICU's "." does not match a line break (RegexMatcher without UREGEX_DOTALL), so no re.DOTALL.
-        try:
-            return re.compile(pattern, flags)
-        except re.error:
-            return None
+        return re.compile(_icu_to_python(pattern), flags)
     if mode.startswith("p"):
         return re.compile(re.escape(pattern), flags)
     return wildcard_to_regex(pattern, ignore_case=ignore_case)
 
 
+def first_search_match(rx: re.Pattern[str], text: str) -> re.Match[str] | None:
+    """The leftmost match the way Calc's TextSearch (RESrchFrwrd) takes it: an empty match is
+    skipped, except one at the end of the text for a pattern anchored there ("$")."""
+    for m in rx.finditer(text):
+        if m.end() > m.start() or (m.start() == len(text) and rx.pattern.endswith("$")):
+            return m
+    return None
+
+
 def criterion_text_match(pattern: str, text: str) -> bool:
-    """A text criterion's ``=`` test of ``text``, under the document's search settings."""
+    """A text criterion's ``=`` test of ``text``, under the document's search settings.
+
+    For a regular expression Calc takes the leftmost match and needs it to cover the whole cell
+    (so "a|ab" does not match "ab"); wildcards and plain text must match the whole cell.
+    """
     mode = _SEARCH_MODE.get()
     rx = search_regex(pattern, mode, True)
-    if rx is None:
-        return False
-    return (rx.search(text) if "x" in mode else rx.fullmatch(text)) is not None
+    if "x" in mode:
+        return first_search_match(rx, text) is not None
+    if mode.startswith("r"):
+        m = first_search_match(rx, text)
+        return m is not None and m.span() == (0, len(text))
+    return rx.fullmatch(text) is not None
 
 
 _NUMERIC_TYPES = (int, float, np.integer, np.floating, np.bool_)  # bool is an int

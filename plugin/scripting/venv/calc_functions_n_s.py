@@ -61,6 +61,7 @@ from .calc_functions_util import (
     string_position,
     variance,
     whole_number,
+    first_search_match,
     search_mode,
     search_regex,
     with_search_mode,
@@ -892,8 +893,7 @@ def search(find_text: Any, within_text: Any, start_num: Any = 1) -> float:
     pattern = cell_text(find_text)
     if not pattern or start > len(s):
         return VALUE_NAN
-    rx = search_regex(pattern, search_mode(), True)
-    m = None if rx is None else rx.search(s[start - 1 :])
+    m = first_search_match(search_regex(pattern, search_mode(), True), s[start - 1 :])
     return VALUE_NAN if m is None else float(start + m.start())
 
 
