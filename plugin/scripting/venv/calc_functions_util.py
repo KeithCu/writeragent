@@ -819,6 +819,16 @@ def approx_value(x: float) -> float:
     return round_sig(x, 15)
 
 
+def approx_equal(a: float, b: float) -> bool:
+    """rtl::math::approxEqual (include/rtl/math.hxx): equal to within about 48 bits."""
+    if a == b:
+        return True
+    if a == 0.0 or b == 0.0:
+        return False
+    d = abs(a - b)
+    return math.isfinite(d) and d < abs(a) * 2.0**-48 and d < abs(b) * 2.0**-48
+
+
 def approx_floor(x: float) -> int:
     """Floor with Calc's approximate-value nudge (rtl::math::approxFloor, include/rtl/math.hxx)."""
     # inf raises OverflowError (#NUM!), NaN raises ValueError, like int().
@@ -941,6 +951,77 @@ def calc_ceil_floor_xcl(value: Any, significance: Any, ceil: bool) -> float:
         return ILLEGAL_ARGUMENT_NAN
     q = x / dec
     return float(approx_ceil(q) if ceil else approx_floor(q)) * dec
+
+
+def _ddb_term(cost: float, salvage: float, life: float, period: float, factor: float) -> float:
+    """ScGetDDB (interpr2.cxx): double-declining depreciation of one period."""
+    rate = factor / life
+    if rate >= 1.0:
+        rate = 1.0
+        old = cost if period == 1.0 else 0.0
+    else:
+        old = cost * math.pow(1.0 - rate, period - 1.0)
+    new = cost * math.pow(1.0 - rate, period)
+    ddb = old - salvage if new < salvage else old - new
+    return max(ddb, 0.0)
+
+
+def _inter_vdb(cost: float, salvage: float, life: float, life1: float, period: float, factor: float) -> float:
+    """ScInterVDB (interpr2.cxx): declining balance that switches to straight line when that is larger."""
+    vdb = 0.0
+    int_end = approx_ceil(period)
+    remaining = cost - salvage
+    now_sln = False
+    sln = 0.0
+    for i in range(1, int_end + 1):
+        if not now_sln:
+            ddb = _ddb_term(cost, salvage, life, float(i), factor)
+            sln = remaining / (life1 - float(i - 1))
+            if sln > ddb:
+                term = sln
+                now_sln = True
+            else:
+                term = ddb
+                remaining -= ddb
+        else:
+            term = sln
+        if i == int_end:
+            term *= period + 1.0 - int_end
+        vdb += term
+    return vdb
+
+
+def calc_vdb(cost: Any, salvage: Any, life: Any, start: Any, end: Any, factor: Any, no_switch: Any) -> float:
+    """VDB of one set of arguments (ScVDB, interpr2.cxx)."""
+    c, s, life_val, st, en, f, ns = (_round_arg(v) for v in (cost, salvage, life, start, end, factor, no_switch))
+    for v in (c, s, life_val, st, en, f, ns):
+        if math.isnan(v):
+            return v
+    if st < 0.0 or en < st or en > life_val or c < 0.0 or s > c or f <= 0.0:
+        return ILLEGAL_ARGUMENT_NAN
+    int_start = approx_floor(st)
+    int_end = approx_ceil(en)
+    if ns != 0.0:
+        terms = []
+        for i in range(int_start + 1, int_end + 1):
+            term = _ddb_term(c, s, life_val, float(i), f)
+            # A partial period at the start or the end counts its share.
+            if i == int_start + 1:
+                term *= min(en, int_start + 1.0) - st
+            elif i == int_end:
+                term *= en + 1.0 - int_end
+            terms.append(term)
+        return math.fsum(terms)
+    part = 0.0
+    if not approx_equal(st, float(int_start)):
+        value = c - _inter_vdb(c, s, life_val, life_val, float(int_start), f)
+        part += (st - int_start) * _inter_vdb(value, s, life_val, life_val - int_start, 1.0, f)
+    if not approx_equal(en, float(int_end)):
+        tmp_start = int_end - 1.0
+        value = c - _inter_vdb(c, s, life_val, life_val, tmp_start, f)
+        part += (int_end - en) * _inter_vdb(value, s, life_val, life_val - tmp_start, int_end - tmp_start, f)
+    c -= _inter_vdb(c, s, life_val, life_val, float(int_start), f)
+    return _inter_vdb(c, s, life_val, life_val - int_start, float(int_end - int_start), f) - part
 
 
 _RADIX_DIGITS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"

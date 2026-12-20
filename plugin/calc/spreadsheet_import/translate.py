@@ -875,6 +875,7 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     # The Excel CEILING and FLOOR an .xlsx opens with (ScCeil_MS/ScFloor_MS).
     "CEILING.XCL": _calc("ceiling_xcl", 2, 2),
     "FLOOR.XCL": _calc("floor_xcl", 2, 2),
+    "VDB": _calc("vdb", 5, 7),
     "LOG": _arity("LOG", 1, 2, lambda a: f"(np.log({a[0]}) / np.log({a[1]}))" if len(a) > 1 else f"np.log10({a[0]})"),
     "QUOTIENT": _calc("quotient", 2, 2),
     "EDATE": _calc("edate", 2, 2),
