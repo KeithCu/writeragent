@@ -519,6 +519,8 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     if name == "SUM" and any(_is_text_operand(arg) for arg in arg_nodes):
         # Calc converts a direct text argument by the document's conversion setting.
         raise TranslationError("UNSUPPORTED_FUNCTION", "SUM of a text argument stays native")
+    if name == "SUM" and any(_sum_arg_kind(arg) == "mixed" for arg in arg_nodes):
+        raise TranslationError("UNSUPPORTED_FUNCTION", "SUM of an IF that mixes a reference and a computed value stays native")
     for i in text_positions:
         arg = arg_nodes[i]
         if name in _JOIN_FUNCTIONS and _may_be_single_cell(arg):
@@ -580,29 +582,25 @@ def _is_text_operand(node: Any) -> bool:
     return isinstance(node, OperandNode) and node.tsubtype == "text"
 
 
-def _is_reference_arg(node: Any) -> bool:
-    """True when the argument is a reference in Calc: a cell, range or name, INDEX/OFFSET/
-    INDIRECT/XLOOKUP, or IF/CHOOSE/IFERROR with a reference among its branches."""
+def _sum_arg_kind(node: Any) -> str:
+    """"reference" when the argument is a reference in Calc (a cell, range or name, INDEX/OFFSET/
+    INDIRECT/XLOOKUP, or IF/CHOOSE/IFERROR whose branches are references or numbers), "value"
+    when no branch is a reference, and "mixed" when it depends on the branch taken:
+    SUM(IF(A1>0;"x";B1)) is #VALUE! when the text is chosen and skips B1's text otherwise."""
     if _ref_kind(node) is not None:
-        return True
+        return "reference"
     if isinstance(node, FunctionNode):
         name = str(node.tvalue).upper().replace("_XLFN.", "")
         if name in _REFERENCE_FUNCTIONS:
-            return True
+            return "reference"
         if name in _BRANCH_ARGS:
-            return any(b is not None and _is_reference_arg(b) for b in list(node.args or [])[_BRANCH_ARGS[name]])
-    return False
-
-
-def _may_raise(node: Any) -> bool:
-    """True when the emitted code can raise instead of returning an error value (1/0, 10^400)."""
-    if isinstance(node, OperatorNode):
-        if node.ttype == "operator-infix" and node.tvalue in ("/", "^"):
-            return True
-        return any(_may_raise(n) for n in (getattr(node, "left", None), getattr(node, "right", None)) if n is not None)
-    if isinstance(node, FunctionNode):
-        return any(a is not None and _may_raise(a) for a in (node.args or []))
-    return False
+            # A number counts the same whether SUM takes it as a reference or a value.
+            kinds = {_sum_arg_kind(b) for b in list(node.args or [])[_BRANCH_ARGS[name]] if b is not None and not _yields_number(b)}
+            if kinds == {"reference"}:
+                return "reference"
+            if "reference" in kinds or "mixed" in kinds:
+                return "mixed"
+    return "value"
 
 
 def _sum_argument(code: str, node: Any, several: bool) -> str:
@@ -610,12 +608,14 @@ def _sum_argument(code: str, node: Any, several: bool) -> str:
 
     A reference passes as it is, so SUM skips the text and logical text of its cells. A computed
     value goes through calc.sum_scalar: TRUE counts 1 and text is #VALUE!, as in
-    SUM(IF(A1>0;TRUE();2)) and SUM(VLOOKUP(...)) of a text cell. With several arguments, one
-    that can raise (1/0) is passed as a function, so the leftmost error still wins.
+    SUM(IF(A1>0;TRUE();2)) and SUM(VLOOKUP(...)) of a text cell. With several arguments, a
+    computed argument is passed as a function, so an error it raises (1/0, LEFT("x";"bad"))
+    becomes its value and the leftmost error still wins.
     """
-    if _is_reference_arg(node):
-        return code
-    lazy = several and _may_raise(node)
+    computed = isinstance(node, (FunctionNode, OperatorNode))
+    if _sum_arg_kind(node) == "reference":
+        return f"calc.sum_scalar(lambda: {code}, reference=True)" if several and computed else code
+    lazy = several and computed
     if _yields_logical(node) and not lazy:
         return f"({code} * 1.0)"
     if _yields_number(node) and not lazy:

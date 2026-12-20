@@ -1444,13 +1444,14 @@ def sum_(*args: Any) -> float | str:
     return finite_or_nan(total)
 
 
-def sum_scalar(value: Any) -> Any:
+def sum_scalar(value: Any, reference: bool = False) -> Any:
     """A SUM argument that is a computed value, not a reference (IterateParameters, interpr6.cxx).
 
     TRUE and FALSE count as 1 and 0, text is #VALUE! (Calc's default conversion setting) and an
     error token is that error. A computed array counts its numbers and logicals and skips its
     text. ``value`` may be a function: a raised error (1/0) is then that argument's error, so
-    SUM can return the leftmost error as Calc does: IFNA(SUM(NA();1/0);0) is 0.
+    SUM can return the leftmost error as Calc does: IFNA(SUM(NA();1/0);0) is 0. With
+    ``reference`` the value is a reference (INDEX(...)): only a raised error is changed.
     """
     if callable(value):
         try:
@@ -1465,7 +1466,7 @@ def sum_scalar(value: Any) -> Any:
             return error_nan("#NUM!")
         except (ValueError, TypeError, ArithmeticError):
             return VALUE_NAN
-    if isinstance(value, CalcRange):
+    if reference or isinstance(value, CalcRange):
         return value
     if isinstance(value, (bool, np.bool_)):
         return float(value)

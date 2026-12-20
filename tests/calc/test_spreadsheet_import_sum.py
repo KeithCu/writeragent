@@ -116,7 +116,19 @@ def test_sum_keeps_the_leftmost_error_when_an_argument_raises():
     assert nan_error_code(run("=SUM(1/0;NA())")) == 532
 
 
-@pytest.mark.parametrize("formula", ['=SUM("3";A1:A3)', '=SUM(A1&"1")', '=SUM(IFERROR(A1;"none"))'])
+def test_sum_keeps_the_leftmost_error_when_a_function_raises():
+    # LEFT("x";"bad") raises in Python; Calc's SUM still returns its leftmost error.
+    assert nan_error_code(run('=SUM(NA();LEFT("x";"bad"))')) == nan_error_code(NA_NAN)
+    assert nan_error_code(run('=SUM(1/0;LEFT("x";"bad"))')) == 532
+    assert run('=IFNA(SUM(NA();INDEX(A1:A2;1/0));0)', CalcRange([[1.0], [2.0]])) == 0
+
+
+def test_sum_of_an_index_among_several_arguments_skips_its_text():
+    assert run("=SUM(INDEX(A1:B1;1;2);2)", CalcRange([[1.0, "txt"]])) == 2.0
+
+
+# B1 '5 (text). Calc: SUM(IF(A1>0;"x";B1)) is #VALUE! when "x" is taken and 0 when B1 is.
+@pytest.mark.parametrize("formula", ['=SUM("3";A1:A3)', '=SUM(A1&"1")', '=SUM(IFERROR(A1;"none"))', '=SUM(IF(A1>0;"x";B1))', '=SUM(IF(A1>0;B1;TRUE()))'])
 def test_sum_of_text_arguments_stays_native(formula):
     assert not translate_formula(formula, "Z1").ok
 
