@@ -665,9 +665,9 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "TODAY": lambda _a: "np.float64(dt.date.today().toordinal() - 693594)",
     # Day 0 is 1899-12-30 and the fraction is the time of day, matching ScGetActTime.
     "NOW": lambda _a: "np.float64((dt.datetime.now() - dt.datetime(1899, 12, 30)) / dt.timedelta(days=1))",
-    "YEAR": _exact("YEAR", 1, "np.float64(dt.date.fromordinal(np.int64({0}) + 693594).year)"),
-    "MONTH": _exact("MONTH", 1, "np.float64(dt.date.fromordinal(np.int64({0}) + 693594).month)"),
-    "DAY": _exact("DAY", 1, "np.float64(dt.date.fromordinal(np.int64({0}) + 693594).day)"),
+    "YEAR": _calc("year", 1, 1),
+    "MONTH": _calc("month", 1, 1),
+    "DAY": _calc("day", 1, 1),
     # Statistical
     "STDEV": _numbers_agg("STDEV", "np.std", ", ddof=1"),
     "STDEVP": _numbers_agg("STDEVP", "np.std", ", ddof=0"),
