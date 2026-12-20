@@ -24,6 +24,9 @@ from plugin.contrib.smolagents.local_python_executor import InterpreterError
 from plugin.scripting.calc_range import CalcRange
 
 from .calc_functions_util import (
+    OMITTED,
+    calc_iso_ceiling,
+    map_number_args,
     date_part,
     ILLEGAL_ARGUMENT_NAN,
     CalcErrorValue,
@@ -67,6 +70,7 @@ from .coerce import is_blank_value
 
 
 __all__ = [
+    "iso_ceiling",
     "iferror",
     "ifna",
     "imabs",
@@ -538,6 +542,13 @@ def isnumber(val: Any) -> bool:
 def isodd(val: Any) -> bool:
     number = _parity(val)
     return number is not None and number % 2 != 0
+
+
+def iso_ceiling(number: Any, significance: Any = OMITTED) -> float | str | np.ndarray:
+    """ISO.CEILING (ScCeil_Precise): up toward +inf to a multiple of the significance's size."""
+    if significance is OMITTED:
+        return map_number_args(lambda x: calc_iso_ceiling(x, OMITTED), number)
+    return map_number_args(lambda x, d: calc_iso_ceiling(x, d), number, significance)
 
 
 @propagate_errors

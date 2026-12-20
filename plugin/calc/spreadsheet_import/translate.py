@@ -431,7 +431,7 @@ _NATIVE_DOUBLE_ADDINS = frozenset(
 _ONE_VALUE_FUNCTIONS = frozenset({
     "ABS", "ACOS", "ACOSH", "ACOT", "ACOTH", "ASIN", "ASINH", "ATAN", "ATAN2", "ATANH",
     "CEILING", "CEILING.XCL", "CHAR", "CLEAN", "CODE", "COS", "COSH", "COT", "COTH", "CSC", "CSCH",
-    "DEGREES", "EVEN", "EXP", "FACT", "FLOOR", "FLOOR.XCL", "INT", "LEFT", "LEN", "LN", "LOG", "LOG10",
+    "DEGREES", "EVEN", "EXP", "FACT", "FLOOR", "FLOOR.XCL", "INT", "ISO.CEILING", "LEFT", "LEN", "LN", "LOG", "LOG10",
     "LOWER", "MID", "MOD", "ODD", "POWER", "PROPER", "RADIANS", "REPT", "RIGHT", "ROUND",
     "ROUNDDOWN", "ROUNDUP", "SEC", "SECH", "SIGN", "SIN", "SINH", "SQRT", "T", "TAN", "TANH",
     "TRIM", "TRUNC", "UPPER", "VALUE",
@@ -735,7 +735,8 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "SQRT": _exact("SQRT", 1, "np.sqrt({0})"),
     "SIGN": _exact("SIGN", 1, "np.sign({0})"),
     "INT": _exact("INT", 1, "np.floor({0})"),
-    "TRUNC": _exact("TRUNC", 1, "np.trunc({0})"),
+    # TRUNC(x;digits) is ROUNDDOWN (ScTrunc rounds toward zero on the 15-digit value).
+    "TRUNC": _arity("TRUNC", 1, 2, lambda a: f"np.trunc({a[0]})" if len(a) == 1 else f"calc.rounddown({a[0]}, {a[1]})"),
     "EXP": _exact("EXP", 1, "np.exp({0})"),
     "LN": _exact("LN", 1, "np.log({0})"),
     "LOG10": _exact("LOG10", 1, "np.log10({0})"),
@@ -872,9 +873,10 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     # ODF CEILING/FLOOR (ScCeil/ScFloor): a negative number rounds toward zero, opposite signs are Err:502.
     "CEILING": _calc("ceiling", 1, 3),
     "FLOOR": _calc("floor", 1, 3),
-    # The Excel CEILING and FLOOR an .xlsx opens with (ScCeil_MS/ScFloor_MS).
+    # The Excel CEILING and FLOOR an .xlsx opens with (ScCeil_MS/ScFloor_MS), and ISO.CEILING.
     "CEILING.XCL": _calc("ceiling_xcl", 2, 2),
     "FLOOR.XCL": _calc("floor_xcl", 2, 2),
+    "ISO.CEILING": _calc("iso_ceiling", 1, 2),
     "VDB": _calc("vdb", 5, 7),
     "SUMX2MY2": _calc("sumx2my2", 2, 2),
     "SUMX2PY2": _calc("sumx2py2", 2, 2),

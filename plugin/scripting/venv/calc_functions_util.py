@@ -953,6 +953,19 @@ def calc_ceil_floor_xcl(value: Any, significance: Any, ceil: bool) -> float:
     return float(approx_ceil(q) if ceil else approx_floor(q)) * dec
 
 
+def calc_iso_ceiling(value: Any, significance: Any) -> float:
+    """ISO.CEILING of one value (ScCeil_Precise, interpr2.cxx): up toward +inf to a multiple of
+    the significance's size; a zero value or significance is 0. ``significance`` OMITTED is 1."""
+    x = _round_arg(value)
+    dec = 1.0 if significance is OMITTED else abs(_round_arg(significance))
+    for arg in (x, dec):
+        if math.isnan(arg):
+            return arg
+    if x == 0.0 or dec == 0.0:
+        return 0.0
+    return float(approx_ceil(x / dec)) * dec
+
+
 def _ddb_term(cost: float, salvage: float, life: float, period: float, factor: float) -> float:
     """ScGetDDB (interpr2.cxx): double-declining depreciation of one period."""
     rate = factor / life
