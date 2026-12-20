@@ -93,3 +93,11 @@ def test_concat_returns_the_error_inside_a_range():
 def test_joins_of_a_single_cell_or_a_concatenate_range_stay_native(formula):
     # A blank single cell arrives as 0 and would join as "0", as for &.
     assert not translate_formula(formula, "Z1").ok
+
+
+@pytest.mark.parametrize(
+    ("formula", "expected"),
+    [('=CONCAT("#N/A";"x")', "#N/Ax"), ('=REPLACE("#N/A";2;1;"x")', "#x/A"), ('=LEN("#DIV/0!")', 7.0)],
+)
+def test_quoted_error_text_is_text(formula, expected):
+    assert run(formula) == expected
