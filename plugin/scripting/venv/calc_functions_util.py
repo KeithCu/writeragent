@@ -1556,6 +1556,12 @@ def range_cells(val: CalcRange) -> list[list[Any]]:
     return [[None if is_range_blank(v) else v for v in row] for row in val.values]
 
 
+class CalcText(str):
+    """A quoted text literal from the formula. Text spelled like an error ("#N/A") is still text."""
+
+    __slots__: tuple[str, ...] = ()
+
+
 def compare_cells(a: Any, b: Any) -> int | Any:
     """Compare two cell values the way Calc does: -1, 0 or 1, or the error value when either is one.
 
@@ -1564,7 +1570,7 @@ def compare_cells(a: Any, b: Any) -> int | Any:
     text compares without case; numbers that are approximately equal (rtl_math_approxEqual) are equal.
     """
     for v in (a, b):
-        if is_calc_error(v):
+        if is_calc_error(v) and not isinstance(v, CalcText):
             return v.strip() if isinstance(v, str) else float(v)
     if isinstance(a, (bool, np.bool_)):
         a = float(a)

@@ -166,6 +166,15 @@ def _may_be_range(node: Any) -> bool:
     return _ref_kind(node) in ("range", "name")
 
 
+def _is_text_literal(node: Any) -> bool:
+    return isinstance(node, OperandNode) and node.tsubtype == "text"
+
+
+def _is_error_spelled_text(node: Any) -> bool:
+    """A quoted text such as "#N/A" or "Err:502": calc.compare would read it as that error, so it goes in calc.literal_text."""
+    return _is_text_literal(node) and str(node.tvalue).startswith(("#", "Err:"))
+
+
 def _is_empty_text(node: Any) -> bool:
     return isinstance(node, OperandNode) and node.tsubtype == "text" and str(node.tvalue) == ""
 
@@ -244,7 +253,13 @@ def _emit_operator(node: OperatorNode, state: _CodegenState) -> str:
             # IEEE pow turns a #VALUE! cell into 1 for x^0 and 1^x.
             return f"calc.power_cells({left}, {right})"
         return f"({left} ** {right})"
-    if op in _COMPARISON_OPS and (_may_be_range(node.left) or _may_be_range(node.right)):
+    if op in _COMPARISON_OPS and (
+        _may_be_range(node.left) or _may_be_range(node.right) or _is_text_literal(node.left) or _is_text_literal(node.right)
+    ):
+        if _is_error_spelled_text(node.left):
+            left = f"calc.literal_text({left})"
+        if _is_error_spelled_text(node.right):
+            right = f"calc.literal_text({right})"
         # Calc compares a blank as 0 or "" and text without case; NumPy sees None or NaN.
         return f"calc.compare({left}, {op!r}, {right})"
     if op == "=":
@@ -406,6 +421,28 @@ _ONE_VALUE_FUNCTIONS = frozenset({
     "ROUNDDOWN", "ROUNDUP", "SEC", "SECH", "SIGN", "SIN", "SINH", "SQRT", "T", "TAN", "TANH",
     "TRIM", "TRUNC", "UPPER", "VALUE",
 })
+# One-value functions whose arguments are all numbers. Calc converts TRUE/FALSE, a blank and
+# numeric text ("1", "50%") for them (ScInterpreter::GetDouble); NumPy raises on text and keeps
+# a bool, so each argument that is not a number literal goes through calc.num.
+_NUMERIC_ARG_FUNCTIONS = frozenset({
+    "ABS", "ACOS", "ACOSH", "ACOT", "ACOTH", "ASIN", "ASINH", "ATAN", "ATAN2", "ATANH",
+    "COS", "COSH", "COT", "COTH", "CSC", "CSCH", "DEGREES", "EVEN", "EXP", "FACT", "INT", "LN",
+    "LOG", "LOG10", "MOD", "ODD", "POWER", "RADIANS", "ROUND", "ROUNDDOWN", "ROUNDUP", "SEC",
+    "SECH", "SIGN", "SIN", "SINH", "SQRT", "TAN", "TANH", "TRUNC",
+})
+
+
+def _yields_number(node: Any) -> bool:
+    """True when the argument is already a number: a number literal, arithmetic, or a numeric function."""
+    if isinstance(node, OperandNode):
+        return node.tsubtype == "number"
+    if isinstance(node, OperatorNode):
+        return not _is_logical_node(node) and node.tvalue != "&"
+    if isinstance(node, FunctionNode):
+        return str(node.tvalue).upper().replace("_XLFN.", "") in _NUMERIC_ARG_FUNCTIONS
+    return False
+
+
 # Functions that pass a one-value result on without forcing array evaluation of their arguments.
 _INTERSECTION_CONTEXT = _ONE_VALUE_FUNCTIONS | frozenset({"IF", "IFERROR", "IFNA", "NOT"})
 
@@ -464,7 +501,13 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     intersect = name in _ONE_VALUE_FUNCTIONS and all(f in _INTERSECTION_CONTEXT for f in state.func_stack)
     state.func_stack.append(name)
     try:
-        args = [(intersect and _intersect_range_arg(arg, state)) or _emit_expr(arg, state) for arg in (node.args or [])]
+        crossed = [_intersect_range_arg(arg, state) if intersect else None for arg in (node.args or [])]
+        args = [c or _emit_expr(arg, state) for c, arg in zip(crossed, node.args or [])]
+        if name in _NUMERIC_ARG_FUNCTIONS:
+            args = [
+                a if _yields_number(arg) else f"calc.num({a}{', 1' if c or _ref_kind(arg) in ('cell', 'name') else ''})"
+                for a, c, arg in zip(args, crossed, node.args or [])
+            ]
     finally:
         state.func_stack.pop()
     code = emitted(args)
@@ -586,7 +629,8 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     # (2 * a % b), which Python evaluates as (2*a)%b, and 1/LOG(...)
     # becomes (1/np.log(a)/np.log(b)).
     "MOD": _exact("MOD", 2, "({0} % {1})"),
-    "POWER": _exact("POWER", 2, "({0} ** {1})"),
+    # power_cells keeps a #VALUE! operand: IEEE pow gives 1 for NaN ** 0 and 1 ** NaN.
+    "POWER": _exact("POWER", 2, "calc.power_cells({0}, {1})"),
     "ROUND": _calc("round_", 1, 2),
     "SIN": _exact("SIN", 1, "np.sin({0})"),
     "COS": _exact("COS", 1, "np.cos({0})"),
@@ -723,7 +767,8 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "ISLOGICAL": _calc("islogical", 1, 1),
     "ISERR": _calc("iserr", 1, 1),
     "ISNONTEXT": _calc("isnontext", 1, 1),
-    "PERCENTILE": _exact("PERCENTILE", 2, "np.percentile(np.asarray({0}, dtype=float).ravel(), np.asarray({1}, dtype=np.float64) * 100)"),
+    # calc.numbers skips text and blanks in the range, as GetNumberSequenceArray does.
+    "PERCENTILE": _exact("PERCENTILE", 2, "np.percentile(calc.numbers({0}), np.asarray({1}, dtype=np.float64) * 100)"),
     "QUARTILE": _calc("quartile", 2, 2),
     "RANK": _calc("rank", 2, 3),
     "LARGE": _calc("large", 2, 2),
