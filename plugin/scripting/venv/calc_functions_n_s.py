@@ -44,6 +44,8 @@ from .calc_functions_util import (
     criteria_reduce,
     criterion_error,
     error_nan,
+    is_error_token,
+    nan_error_code,
     extract_numeric_array,
     finite_or_nan,
     is_range_like,
@@ -1399,30 +1401,36 @@ def _sum_numbers(arg: Any) -> list[Any]:
     """The numbers of one SUM argument that SUM adds (IterateParameters, interpr6.cxx).
 
     Cells arrive as int or float for a number (a TRUE() cell is 1), str for text, bool for the
-    text TRUE or FALSE, and None for a blank or "". Only the numbers count. A computed array of
-    numbers or comparison results counts every element, TRUE as 1.
+    text TRUE or FALSE, and None for a blank or "". A blank in a large numeric range arrives as a
+    plain NaN. Only the numbers count. A computed array of numbers or comparison results counts
+    every element, TRUE as 1. A computed error token, such as "#REF!" from calc.index, is an
+    error; text in a cell is text, because an error cell stops =PY() before SUM runs.
     """
     if isinstance(arg, np.ndarray) and arg.dtype.kind in _SUM_NUMBER_KINDS:
         return arg.astype(float, copy=False).ravel().tolist()
     if isinstance(arg, CalcRange):
         try:
-            return [v for row in arg.values for v in row if type(v) in _SUM_CELL_TYPES]
+            return [v for row in arg.values for v in row if type(v) in _SUM_CELL_TYPES and (v == v or nan_error_code(v))]
         except TypeError:
             pass
     values = flatten_range(arg) if is_range_like(arg) else [arg]
-    return [v for v in values if type(v) in _SUM_CELL_TYPES or isinstance(v, (np.integer, np.floating))]
+    return [
+        error_nan(v) if isinstance(v, str) and is_error_token(v) else v
+        for v in values
+        if type(v) in _SUM_CELL_TYPES or isinstance(v, (np.integer, np.floating)) or (isinstance(v, str) and is_error_token(v))
+    ]
 
 
 def sum_(*args: Any) -> float | str:
     """SUM (ScSum, interpr6.cxx) over cells and computed values.
 
     Numbers add up. Text, the logical text that Python receives as True or False, and blanks
-    are skipped, as Calc skips them in a reference. The first error, from the last argument
-    back as Calc pops them, is the result. The sum is compensated (math.fsum), close to Calc's
+    are skipped, as Calc skips them in a reference. The leftmost argument's error is the result
+    (SUM(NA();1/0) is #N/A). The sum is compensated (math.fsum), close to Calc's
     Kahan-Babuska summation, and needs one pass over each range.
     """
     parts = [_sum_numbers(cell_value(arg)) for arg in args]
-    for numbers in reversed(parts):
+    for numbers in parts:
         if any(v != v for v in numbers):
             return first_error([v for v in numbers if v != v]) or float("nan")
     try:

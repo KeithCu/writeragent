@@ -516,8 +516,9 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     intersect = name in _ONE_VALUE_FUNCTIONS and all(f in _INTERSECTION_CONTEXT for f in state.func_stack)
     text_positions = _text_arg_positions(name, node)
     arg_nodes = list(node.args or [])
-    if name == "SUM" and any(_is_text_arg(arg) for arg in arg_nodes):
-        # Calc converts a direct text argument by the document's conversion setting.
+    if name == "SUM" and any(_may_yield_text(arg) for arg in arg_nodes):
+        # Calc converts a direct or computed text argument by the document's conversion setting
+        # (#VALUE! by default); in a reference it skips text. SUM(IF(A1>0;"x";0)) stays native.
         raise TranslationError("UNSUPPORTED_FUNCTION", "SUM of a text argument stays native")
     for i in text_positions:
         arg = arg_nodes[i]
@@ -538,7 +539,7 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
         state.func_stack.pop()
     if name == "SUM":
         for i, arg in enumerate(arg_nodes):
-            if _is_logical_node(arg) or _is_logical_literal(arg):
+            if _yields_logical(arg):
                 # A logical argument is the number 1 or 0; a logical cell or text TRUE is skipped.
                 args[i] = f"({args[i]} * 1.0)"
     for i in text_positions:
@@ -574,6 +575,33 @@ def _is_text_arg(node: Any) -> bool:
     if isinstance(node, OperandNode):
         return node.tsubtype == "text"
     return isinstance(node, OperatorNode) and node.tvalue == "&"
+
+
+# Functions whose result is text (a SUM argument that is text is #VALUE!, not skipped).
+_TEXT_RESULT_FUNCTIONS = frozenset({
+    "CHAR", "CLEAN", "CONCAT", "CONCATENATE", "DOLLAR", "FIXED", "LEFT", "LEFTB", "LOWER", "MID",
+    "MIDB", "PROPER", "REPLACE", "REPLACEB", "REPT", "RIGHT", "RIGHTB", "SUBSTITUTE", "T", "TEXT",
+    "TEXTJOIN", "TRIM", "UNICHAR", "UPPER",
+})
+# Functions that return one of their arguments: the result may be text when an argument is.
+_BRANCH_ARGS: dict[str, slice] = {
+    "IF": slice(1, 3), "IFERROR": slice(0, 2), "IFNA": slice(0, 2), "CHOOSE": slice(1, None),
+    "IFS": slice(1, None, 2), "SWITCH": slice(1, None),
+}
+
+
+def _may_yield_text(node: Any) -> bool:
+    """True when the argument is text or can compute text: a text literal, &, a text function,
+    or IF/IFERROR/CHOOSE with such a branch."""
+    if _is_text_arg(node):
+        return True
+    if isinstance(node, FunctionNode):
+        name = str(node.tvalue).upper().replace("_XLFN.", "")
+        if name in _TEXT_RESULT_FUNCTIONS:
+            return True
+        if name in _BRANCH_ARGS:
+            return any(b is not None and _may_yield_text(b) for b in list(node.args or [])[_BRANCH_ARGS[name]])
+    return False
 
 
 def _is_logical_literal(node: Any) -> bool:

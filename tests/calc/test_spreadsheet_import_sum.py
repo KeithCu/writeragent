@@ -41,6 +41,11 @@ def run(formula: str, data=None):
         pytest.param("=SUM(A1:A3>0)", CalcRange([[1.0], [-1.0], [2.0]]), 2.0, id="comparison_array_counts"),
         pytest.param("=SUM(A1:A3*2)", CalcRange([[1.0], [None], [2.0]]), 6.0, id="arithmetic_array"),
         pytest.param("=SUM(0.1;0.2;0.3)", None, 0.6, id="compensated_sum"),
+        # Probed in LibreOffice 26.8.
+        pytest.param("=SUM(IF(A1>0;TRUE();FALSE()))", CalcRange([[1.0]]), 1.0, id="logical_if_counts"),
+        pytest.param(
+            "=SUM(A1:A3)", CalcRange([[1.0], [float("nan")], [2.0]]), 3.0, id="plain_nan_blank_in_a_numeric_range"
+        ),
     ],
 )
 def test_sum_matches_calc(formula, data, expected):
@@ -55,7 +60,22 @@ def test_sum_overflow_is_an_error():
     assert math.isnan(calc.sum_(CalcRange([[1e308], [1e308]])))
 
 
-@pytest.mark.parametrize("formula", ['=SUM("3";A1:A3)', '=SUM(A1&"1")'])
+def test_sum_returns_the_leftmost_error():
+    # SUM(NA();ROUND("abc";1)) is #N/A in Calc, so IFNA around it is 0.
+    assert nan_error_code(run('=SUM(NA();ROUND("abc";1))')) == nan_error_code(NA_NAN)
+
+
+def test_sum_keeps_a_computed_error_token():
+    # SUM(INDEX(A1:A2;3);1) is #REF! in Calc; calc.index returns the token.
+    assert nan_error_code(run("=SUM(INDEX(A1:A2;3);1)", CalcRange([[1.0], [2.0]]))) == 524
+    # Text in a cell is text, even when it spells an error.
+    assert calc.sum_(CalcRange([["#REF!"], [2.0]])) == 2.0
+
+
+@pytest.mark.parametrize(
+    "formula",
+    ['=SUM("3";A1:A3)', '=SUM(A1&"1")', '=SUM(IF(A1>0;"x";0))', "=SUM(LEFT(A1;1))", '=SUM(IFERROR(A1;"none"))'],
+)
 def test_sum_of_text_arguments_stays_native(formula):
     assert not translate_formula(formula, "Z1").ok
 
