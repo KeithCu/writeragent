@@ -1065,3 +1065,31 @@ def test_seriessum_propagates_errors():
     c_err = calc.seriessum(2, 1, 1, [1, NA_NAN])
     assert isinstance(c_err, float) and math.isnan(c_err) and nan_error_code(c_err) == 0x7FFF
     assert calc.seriessum("#DIV/0!", 1, 1, [1, 2]) == "#DIV/0!"
+
+
+@pytest.mark.parametrize(
+    ("pattern", "text", "expected"),
+    [
+        (r"\p{N}", "²", 1.0),  # a Unicode number that is not a decimal digit
+        (r"\p{L}", "²", 0.0),  # not a letter
+        (r"\p{Lu}", "É", 1.0),
+        (r"\P{L}", "5", 1.0),
+        (r"[\p{L}0-9]+", "é9", 1.0),
+        (r"[[:upper:]]", "É", 1.0),
+    ],
+)
+def test_searching_unicode_properties_match_icu(pattern, text, expected):
+    from plugin.scripting.calc_functions import countif, searching
+
+    cells = np.array([[text]], dtype=object)
+    assert searching("r", lambda: countif(cells, pattern)) == expected
+
+
+@pytest.mark.parametrize("pattern", [r"\p{Greek}", r"[\P{L}]"])
+def test_searching_unsupported_unicode_property_raises(pattern):
+    import re
+
+    from plugin.scripting.calc_functions import countif, searching
+
+    with pytest.raises(re.error):
+        searching("r", lambda: countif(np.array([["a"]], dtype=object), pattern))

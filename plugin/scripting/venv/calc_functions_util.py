@@ -57,6 +57,8 @@ from functools import lru_cache, wraps
 import math
 import operator
 import re
+import unicodedata
+import sys
 import struct
 from typing import Any, Callable, Iterable, Sequence
 
@@ -1248,16 +1250,73 @@ def with_search_mode(mode: str, f: Callable[[], Any]) -> Any:
 # quoting and the common \p{...} properties are rewritten; anything else re rejects raises,
 # so the cell shows an error instead of silently matching nothing.
 _POSIX_CLASSES = {
-    "alpha": "^\\W\\d_", "digit": "\\d", "alnum": "^\\W_", "space": "\\s", "upper": "A-Z",
-    "lower": "a-z", "punct": "!-/:-@\\[-`{-~", "xdigit": "0-9A-Fa-f", "word": "\\w",
+    "alpha": "^\\W\\d_", "digit": "\\d", "alnum": "^\\W_", "space": "\\s", "upper": "\\p{Lu}",
+    "lower": "\\p{Ll}", "punct": "\\p{P}", "xdigit": "0-9A-Fa-f", "word": "\\w",
 }
-_UNICODE_PROPERTIES = {"L": "[^\\W\\d_]", "N": "\\d", "Nd": "\\d", "Lu": "[A-Z]", "Ll": "[a-z]", "P": "[!-/:-@\\[-`{-~]", "Z": "\\s"}
+
+
+@lru_cache(maxsize=64)
+def _category_ranges(name: str) -> str:
+    """The code points of Unicode general category ``name`` (one letter for the whole group,
+    like L, or two, like Lu) as character-class ranges for ``re``.
+
+    An unknown name, such as a script or binary property ICU knows, raises ``re.error``.
+    """
+    if not (len(name) in (1, 2) and name[0] in "LMNPSZC" and name.isalpha()):
+        raise re.error(f"unsupported Unicode property {name!r}")
+    parts: list[str] = []
+    start = -1
+    for cp in range(sys.maxunicode + 2):
+        hit = cp <= sys.maxunicode and unicodedata.category(chr(cp)).startswith(name)
+        if hit and start < 0:
+            start = cp
+        elif not hit and start >= 0:
+            last = cp - 1
+            parts.append(re.escape(chr(start)) if start == last else f"{re.escape(chr(start))}-{re.escape(chr(last))}")
+            start = -1
+    if not parts:
+        raise re.error(f"unsupported Unicode property {name!r}")
+    return "".join(parts)
+
+
+def _unicode_properties(pattern: str) -> str:
+    r"""Replace ICU's ``\p{..}`` and ``\P{..}`` with exact classes (``re`` has neither)."""
+    out: list[str] = []
+    depth = 0
+    i = 0
+    while i < len(pattern):
+        ch = pattern[i]
+        if ch == "\\" and i + 1 < len(pattern):
+            nxt = pattern[i + 1]
+            if nxt in "pP" and pattern.startswith("{", i + 2):
+                close = pattern.find("}", i + 3)
+                if close < 0:
+                    raise re.error("unterminated Unicode property")
+                ranges = _category_ranges(pattern[i + 3 : close])
+                if depth:
+                    if nxt == "P":
+                        raise re.error("negated Unicode property inside a set")
+                    out.append(ranges)
+                else:
+                    out.append(f"[{'^' if nxt == 'P' else ''}{ranges}]")
+                i = close + 1
+                continue
+            out.append(pattern[i : i + 2])
+            i += 2
+            continue
+        if ch == "[":
+            depth += 1
+        elif ch == "]" and depth:
+            depth -= 1
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 def _icu_to_python(pattern: str) -> str:
     out = re.sub(r"\\Q(.*?)(?:\\E|$)", lambda m: re.escape(m.group(1)), pattern, flags=re.S)
     out = re.sub(r"\[\[:(\w+):\]\]", lambda m: f"[{_POSIX_CLASSES[m.group(1)]}]" if m.group(1) in _POSIX_CLASSES else m.group(0), out)
-    return re.sub(r"\\p\{(\w+)\}", lambda m: _UNICODE_PROPERTIES.get(m.group(1), m.group(0)), out)
+    return _unicode_properties(out)
 
 
 @lru_cache(maxsize=256)
