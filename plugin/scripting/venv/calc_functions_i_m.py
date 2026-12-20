@@ -27,6 +27,7 @@ from .calc_functions_util import (
     date_part,
     ILLEGAL_ARGUMENT_NAN,
     CalcErrorValue,
+    CalcText,
     MAX_GENERATED_CELLS,
     VALUE_NAN,
     as_2d,
@@ -118,6 +119,7 @@ __all__ = [
     "lcm",
     "left",
     "linest",
+    "literal_text",
     "logest",
     "logical",
     "loginv",
@@ -750,6 +752,11 @@ def lognormdist(x: Any, mean: Any, stdev: Any, c: Any = 1) -> float:
 def month(serial: Any) -> float:
     """MONTH of a date serial, or of text Calc reads as a date."""
     return date_part(serial, "month")
+
+
+def literal_text(text: str) -> CalcText:
+    """A quoted text from the formula, such as "#N/A", that a comparison must treat as text and not as an error."""
+    return CalcText(text)
 
 
 def _lookup_keys(data: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
