@@ -237,7 +237,7 @@ For users who prefer Python over nested Calc formulas—or teams migrating compl
    - **Menu:** `WriterAgent → Convert Sheet to Python…` (converts the active sheet or current selection onto a new `PythonImport` sheet, leaving the original intact for side-by-side verification).
    - **Behavior:** Preserves all constant values, text, dates, and formatting verbatim while deterministically translating standard Calc formulas into `=PY(…)` calls wired to the same cell precedents.
    - **Auditability:** Generates a conversion report detailing converted, skipped, and `TODO` cells.
-   - **Safety net:** After converting, the importer recalculates and compares every converted cell with Calc's own value. A cell that differs gets its native formula back, so a conversion never silently changes a result on the day it runs.
+   - **Safety net:** With the dialog's Verify option on (the default), the importer recalculates and compares every converted cell with Calc's own value. A cell whose number differs by more than 1e-9, whose text differs, or that shows an error where Calc shows a value (or the reverse) gets its native formula back. Verify does not tell one error from another, so a cell that gives #VALUE! where Calc gives #N/A stays converted.
 2. **`calc.*` Formula-Parity Helpers (`plugin/scripting/calc_functions.py`):**
    - A library of **300+ Calc/Excel-compatible functions** (`calc.sumif`, `calc.countifs`, `calc.xlookup`, `calc.vlookup`, `calc.index`, `calc.pmt`, `calc.npv`, `calc.workday`, etc.) auto-imported as `calc` inside the Python venv.
    - Keeps converted `=PY()` formulas concise and readable, and gives Python-first spreadsheet authors familiar spreadsheet semantics without re-implementing Excel edge cases.
@@ -259,7 +259,7 @@ These figures come from 58 public workbooks: five real financial models (Swiss D
   - an error inside a range argument (Calc gives Err:504 before Python runs)
   - `TEXT()` format codes and `INDEX` edge cases
   - array formulas and sorted lookups with wildcards
-  - last-digit float differences (for example one `SUM` in the Packt model), which verify's fixed tolerance flags so the cell stays native
+  - float differences above verify's 1e-9 tolerance (for example one `SUM` in the Packt model), which verify flags so the cell stays native
 
 ---
 

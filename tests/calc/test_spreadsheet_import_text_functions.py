@@ -106,3 +106,10 @@ def test_joins_of_a_single_cell_or_a_concatenate_range_stay_native(formula):
 )
 def test_quoted_error_text_is_text(formula, expected):
     assert run(formula) == expected
+
+
+def test_concat_skips_a_plain_nan_blank_in_a_referenced_range():
+    from plugin.scripting.calc_range import CalcRange
+
+    # A blank in a large numeric range arrives as a plain NaN; CONCAT(D1:D3) is "13" in Calc.
+    assert calc.concat(CalcRange([[1.0], [float("nan")], [3.0]])) == "13"
