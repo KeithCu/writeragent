@@ -83,6 +83,9 @@ from .calc_functions_util import (
 
 
 __all__ = [
+    "sumx2my2",
+    "sumx2py2",
+    "sumxmy2",
     "n",
     "na",
     "negbinomdist",
@@ -1507,6 +1510,74 @@ def sumproduct(*args: Any) -> float | str:
         total += math.prod(_cell_number(v) or 0.0 for v in reversed(cells))
     # ScSumProduct (TreatDoubleError): overflow produces NaN.
     return finite_or_nan(float(total))
+
+
+def _sumx_grid(arg: Any) -> np.ndarray:
+    """The cells of a SUMX2MY2/SUMX2PY2/SUMXMY2 argument as a 2-D grid; a blank is None."""
+    if isinstance(arg, CalcRange):
+        rows = [[None if is_range_blank(v) else v for v in row] for row in arg.values]
+        return np.array(rows, dtype=object).reshape(len(rows), len(rows[0]) if rows else 0)
+    # A computed TRUE or FALSE (TRUE(), A1:A3>0) is the number 1 or 0; in a cell it is text.
+    grid = np.vectorize(lambda v: float(v) if isinstance(v, (bool, np.bool_)) else v, otypes=[object])(np.asarray(arg, dtype=object))
+    if grid.ndim == 0:
+        return grid.reshape(1, 1)
+    return grid.reshape(1, -1) if grid.ndim == 1 else grid
+
+
+def _sumx_number(val: Any) -> float | None:
+    """A SUMXMY2 operand as matrix subtraction reads it: a blank is 0, TRUE/FALSE are 1/0,
+    numeric text is its number and other text is None (#VALUE!)."""
+    if val is None:
+        return 0.0
+    if isinstance(val, (bool, np.bool_)):
+        return float(val)
+    if isinstance(val, str):
+        return parse_number_text(val.strip(), for_value=True) if val.strip() else None
+    return float(val)
+
+
+def _sumx(x: Any, y: Any, term: Callable[[float, float], float], numbers_only: bool) -> float | str:
+    """SUMX2MY2, SUMX2PY2 and SUMXMY2 (ScSumX2MY2, ScSumX2DY2, ScSumXMY2; interpr5.cxx).
+
+    The two arguments must have the same rows and columns, or the result is #VALUE!. An error
+    in either is the result. SUMX2MY2 and SUMX2PY2 use only the pairs where both cells are
+    numbers. SUMXMY2 subtracts the arrays first: a blank is 0, numeric text and TRUE count, and
+    other text is #VALUE!.
+    """
+    gx, gy = _sumx_grid(x), _sumx_grid(y)
+    if gx.shape != gy.shape:
+        return VALUE_NAN
+    err = first_error(v for v in list(gx.ravel()) + list(gy.ravel()) if v is not None)
+    if err is not None:
+        return err
+    terms = []
+    for a, b in zip(gx.ravel(), gy.ravel()):
+        if numbers_only:
+            if not (is_number(a) and is_number(b)):
+                continue
+            fa, fb = float(a), float(b)
+        else:
+            na, nb = _sumx_number(a), _sumx_number(b)
+            if na is None or nb is None:
+                return VALUE_NAN
+            fa, fb = na, nb
+        terms.append(term(fa, fb))
+    return finite_or_nan(math.fsum(terms))
+
+
+def sumx2my2(x: Any, y: Any) -> float | str:
+    """Sum of x^2 - y^2 over the pairs of numbers."""
+    return _sumx(x, y, lambda a, b: a * a - b * b, True)
+
+
+def sumx2py2(x: Any, y: Any) -> float | str:
+    """Sum of x^2 + y^2 over the pairs of numbers."""
+    return _sumx(x, y, lambda a, b: a * a + b * b, True)
+
+
+def sumxmy2(x: Any, y: Any) -> float | str:
+    """Sum of (x - y)^2 over every pair, after Calc's array subtraction."""
+    return _sumx(x, y, lambda a, b: (a - b) * (a - b), False)
 
 
 @calc_function
