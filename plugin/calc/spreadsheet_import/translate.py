@@ -277,6 +277,11 @@ def _emit_operator(node: OperatorNode, state: _CodegenState) -> str:
     if op == "<>":
         return f"({left} != {right})"
     if op == "&":
+        # A logical value joined as text is 1 or 0 in Calc: (1>0)&"x" is "1x".
+        if _yields_logical(node.left):
+            left = f"({left} * 1.0)"
+        if _yields_logical(node.right):
+            right = f"({right} * 1.0)"
         return f"(calc.py_str({left}) + calc.py_str({right}))"
     return f"({left} {op} {right})"
 
@@ -540,7 +545,7 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
         if _is_error_spelled_text(arg_nodes[i]):
             # A quoted "#N/A" is text, not an error: CONCAT("#N/A";"x") is "#N/Ax".
             args[i] = f"calc.literal_text({args[i]})"
-        if _is_logical_node(arg_nodes[i]) or _is_logical_literal(arg_nodes[i]):
+        if _yields_logical(arg_nodes[i]):
             # A logical value in a text argument is the number 1 or 0: LEFT(TRUE();2) is "1".
             args[i] = f"({args[i]} * 1.0)"
     code = emitted(args)
@@ -575,6 +580,17 @@ def _is_logical_literal(node: Any) -> bool:
     if isinstance(node, FunctionNode):
         return str(node.tvalue).upper() in ("TRUE", "FALSE") and not node.args
     return isinstance(node, OperandNode) and node.tsubtype != "text" and str(node.tvalue).upper() in ("TRUE", "FALSE")
+
+
+def _yields_logical(node: Any) -> bool:
+    """True when the emitted code gives a Python or NumPy bool: TRUE(), a comparison, AND, or an
+    IF whose value branches are all logical (an omitted third branch is FALSE)."""
+    if _is_logical_node(node) or _is_logical_literal(node):
+        return True
+    if isinstance(node, FunctionNode) and str(node.tvalue).upper() == "IF":
+        branches = list(node.args or [])[1:3]
+        return bool(branches) and all(b is not None and _yields_logical(b) for b in branches)
+    return False
 
 
 def _emit_aggregate(args: list[str]) -> str:
