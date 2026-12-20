@@ -22,7 +22,8 @@ def test_preserve_live_py_formulas_round_trip(ctx, doc):
     sheet = doc.getSheets().getByIndex(0)
     sheet.getCellByPosition(0, 0).setValue(10.0)
     sheet.getCellByPosition(0, 1).setValue(20.0)
-    sheet.getCellByPosition(1, 0).setFormula("=SUM(A1:A2)")
+    # SUM with a direct text argument stays native (Calc gives #VALUE!).
+    sheet.getCellByPosition(1, 0).setFormula('=SUM("3";A1:A2)')
     sheet.getCellByPosition(1, 1).setFormula('=PYTHON("np.sum(data)";A1:A2)')
 
     source_model = ingest_sheet(sheet)
@@ -37,7 +38,7 @@ def test_preserve_live_py_formulas_round_trip(ctx, doc):
 
     assert output.cells["A1"].value == 10.0
     assert output.cells["A2"].value == 20.0
-    assert target.getCellByPosition(1, 0).getFormula() == "=SUM(A1:A2)"
+    assert target.getCellByPosition(1, 0).getFormula() == '=SUM("3";A1:A2)'
 
     col, row = 1, 1
     src_formula = sheet.getCellByPosition(col, row).getFormula()

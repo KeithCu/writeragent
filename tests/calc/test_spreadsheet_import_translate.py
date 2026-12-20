@@ -41,7 +41,7 @@ def test_preprocess_semicolon_to_comma(value, expected):
 @pytest.mark.parametrize(
     "value, expected",
     [
-        pytest.param("=SUM(A1:A10)", "UNSUPPORTED_FUNCTION", id="test_translate_sum_range"),
+        pytest.param('=SUM("3";A1:A10)', "UNSUPPORTED_FUNCTION", id="test_translate_sum_text_argument"),
         pytest.param("not a formula", "PARSE_ERROR", id="test_translate_parse_error"),
     ],
 )
@@ -1027,7 +1027,7 @@ def test_translate_reports_has_function():
     with_fn = translate_formula("=ABS(A1)", "A1")
     assert with_fn.ok and with_fn.has_function is True
 
-    unsupported = translate_formula("=SUM(A1:A3)", "A1")
+    unsupported = translate_formula('=SUM("3";A1:A3)', "A1")
     assert not unsupported.ok
     assert unsupported.reason == "UNSUPPORTED_FUNCTION"
     assert unsupported.has_function is True

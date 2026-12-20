@@ -20,10 +20,10 @@ def _assert_lexer_safe_formula(formula: str | None) -> None:
     assert not _lexer_collision_names(formula)
 
 
-def test_corpus_sum_left_as_calc():
+def test_corpus_sum_uses_the_calc_helper():
     res = translate_formula("=SUM(C5:C6)", "A1")
-    assert not res.ok
-    assert res.reason == "UNSUPPORTED_FUNCTION"
+    assert res.ok
+    assert res.code == "calc.sum_(data)"
 
 
 @pytest.mark.parametrize(

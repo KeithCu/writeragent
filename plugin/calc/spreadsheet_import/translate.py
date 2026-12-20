@@ -516,6 +516,10 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     intersect = name in _ONE_VALUE_FUNCTIONS and all(f in _INTERSECTION_CONTEXT for f in state.func_stack)
     text_positions = _text_arg_positions(name, node)
     arg_nodes = list(node.args or [])
+    if name == "SUM" and any(_may_yield_text(arg) for arg in arg_nodes):
+        # Calc converts a direct or computed text argument by the document's conversion setting
+        # (#VALUE! by default); in a reference it skips text. SUM(IF(A1>0;"x";0)) stays native.
+        raise TranslationError("UNSUPPORTED_FUNCTION", "SUM of a text argument stays native")
     for i in text_positions:
         arg = arg_nodes[i]
         if name in _JOIN_FUNCTIONS and _may_be_single_cell(arg):
@@ -533,6 +537,11 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
             ]
     finally:
         state.func_stack.pop()
+    if name == "SUM":
+        for i, arg in enumerate(arg_nodes):
+            if _yields_logical(arg):
+                # A logical argument is the number 1 or 0; a logical cell or text TRUE is skipped.
+                args[i] = f"({args[i]} * 1.0)"
     for i in text_positions:
         if _is_error_spelled_text(arg_nodes[i]):
             # A quoted "#N/A" is text, not an error: CONCAT("#N/A";"x") is "#N/Ax".
@@ -560,6 +569,39 @@ def _text_arg_positions(name: str, node: FunctionNode) -> list[int]:
     count = len(node.args or [])
     positions = _TEXT_ARGS[name]
     return list(range(count)) if positions is None else [i for i in positions if i < count]
+
+
+def _is_text_arg(node: Any) -> bool:
+    if isinstance(node, OperandNode):
+        return node.tsubtype == "text"
+    return isinstance(node, OperatorNode) and node.tvalue == "&"
+
+
+# Functions whose result is text (a SUM argument that is text is #VALUE!, not skipped).
+_TEXT_RESULT_FUNCTIONS = frozenset({
+    "CHAR", "CLEAN", "CONCAT", "CONCATENATE", "DOLLAR", "FIXED", "LEFT", "LEFTB", "LOWER", "MID",
+    "MIDB", "PROPER", "REPLACE", "REPLACEB", "REPT", "RIGHT", "RIGHTB", "SUBSTITUTE", "T", "TEXT",
+    "TEXTJOIN", "TRIM", "UNICHAR", "UPPER",
+})
+# Functions that return one of their arguments: the result may be text when an argument is.
+_BRANCH_ARGS: dict[str, slice] = {
+    "IF": slice(1, 3), "IFERROR": slice(0, 2), "IFNA": slice(0, 2), "CHOOSE": slice(1, None),
+    "IFS": slice(1, None, 2), "SWITCH": slice(1, None),
+}
+
+
+def _may_yield_text(node: Any) -> bool:
+    """True when the argument is text or can compute text: a text literal, &, a text function,
+    or IF/IFERROR/CHOOSE with such a branch."""
+    if _is_text_arg(node):
+        return True
+    if isinstance(node, FunctionNode):
+        name = str(node.tvalue).upper().replace("_XLFN.", "")
+        if name in _TEXT_RESULT_FUNCTIONS:
+            return True
+        if name in _BRANCH_ARGS:
+            return any(b is not None and _may_yield_text(b) for b in list(node.args or [])[_BRANCH_ARGS[name]])
+    return False
 
 
 def _is_logical_literal(node: Any) -> bool:
@@ -663,8 +705,7 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "DB": _calc("db", 4, 5),
     "DDB": _calc("ddb", 4, 5),
     "DISC": _calc("disc", 4, 5),
-    # SUM stays native Calc: converting it gains nothing, and np.sum(calc.numbers(...)) would still
-    # differ on literal text arguments and error cells (calc-helper-candidates §4).
+    "SUM": _calc("sum_", 1),
     "AVERAGE": _numbers_agg("AVERAGE", "np.mean"),
     "PRODUCT": _arity("PRODUCT", 1, None, lambda a: f"np.prod({a[0]})" if len(a) == 1 else f"np.prod([np.prod(x) for x in [{', '.join(a)}]])"),
     "MAX": _numbers_agg("MAX", "calc.max_or_zero"),
