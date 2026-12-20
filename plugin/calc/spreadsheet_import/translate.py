@@ -430,8 +430,8 @@ _NATIVE_DOUBLE_ADDINS = frozenset(
 # implicit intersection, ScInterpreter::DoubleRefToPosSingleRef (interpr4.cxx).
 _ONE_VALUE_FUNCTIONS = frozenset({
     "ABS", "ACOS", "ACOSH", "ACOT", "ACOTH", "ASIN", "ASINH", "ATAN", "ATAN2", "ATANH",
-    "CEILING", "CHAR", "CLEAN", "CODE", "COS", "COSH", "COT", "COTH", "CSC", "CSCH",
-    "DEGREES", "EVEN", "EXP", "FACT", "FLOOR", "INT", "LEFT", "LEN", "LN", "LOG", "LOG10",
+    "CEILING", "CEILING.XCL", "CHAR", "CLEAN", "CODE", "COS", "COSH", "COT", "COTH", "CSC", "CSCH",
+    "DEGREES", "EVEN", "EXP", "FACT", "FLOOR", "FLOOR.XCL", "INT", "LEFT", "LEN", "LN", "LOG", "LOG10",
     "LOWER", "MID", "MOD", "ODD", "POWER", "PROPER", "RADIANS", "REPT", "RIGHT", "ROUND",
     "ROUNDDOWN", "ROUNDUP", "SEC", "SECH", "SIGN", "SIN", "SINH", "SQRT", "T", "TAN", "TANH",
     "TRIM", "TRUNC", "UPPER", "VALUE",
@@ -872,6 +872,9 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     # ODF CEILING/FLOOR (ScCeil/ScFloor): a negative number rounds toward zero, opposite signs are Err:502.
     "CEILING": _calc("ceiling", 1, 3),
     "FLOOR": _calc("floor", 1, 3),
+    # The Excel CEILING and FLOOR an .xlsx opens with (ScCeil_MS/ScFloor_MS).
+    "CEILING.XCL": _calc("ceiling_xcl", 2, 2),
+    "FLOOR.XCL": _calc("floor_xcl", 2, 2),
     "LOG": _arity("LOG", 1, 2, lambda a: f"(np.log({a[0]}) / np.log({a[1]}))" if len(a) > 1 else f"np.log10({a[0]})"),
     "QUOTIENT": _calc("quotient", 2, 2),
     "EDATE": _calc("edate", 2, 2),

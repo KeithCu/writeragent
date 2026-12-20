@@ -919,6 +919,30 @@ def calc_ceil_floor(value: Any, significance: Any, mode: Any, ceil: bool) -> flo
     return float(approx_floor(q) if toward_floor else approx_ceil(q)) * dec
 
 
+def calc_ceil_floor_xcl(value: Any, significance: Any, ceil: bool) -> float:
+    """CEILING.XCL or FLOOR.XCL of one value (ScCeil_MS/ScFloor_MS, interpr2.cxx): the Excel
+    CEILING and FLOOR that an .xlsx opens with.
+
+    The value rounds to a multiple of the significance, up (CEILING) or down (FLOOR) on the
+    quotient, so a negative value with a positive significance rounds toward +inf for CEILING.
+    A zero value is 0. A zero significance is 0 for CEILING and Err:502 for FLOOR, and a positive
+    value with a negative significance is Err:502.
+    """
+    x = _round_arg(value)
+    dec = _round_arg(significance)
+    for arg in (x, dec):
+        if math.isnan(arg):
+            return arg
+    if x == 0.0:
+        return 0.0
+    if dec == 0.0:
+        return 0.0 if ceil else ILLEGAL_ARGUMENT_NAN
+    if x > 0 and dec < 0:
+        return ILLEGAL_ARGUMENT_NAN
+    q = x / dec
+    return float(approx_ceil(q) if ceil else approx_floor(q)) * dec
+
+
 _RADIX_DIGITS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 # _BASE_MAX_PLACES == SCA_MAXPLACES (analysis.cxx)
 _BASE_MAX_PLACES = 10
