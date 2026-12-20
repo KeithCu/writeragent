@@ -270,6 +270,7 @@ def day(serial: Any) -> float:
     return date_part(serial, "day")
 
 
+@propagate_errors
 def datevalue(text: Any) -> float:
     serial = parse_date_serial(str(text))
     return float("nan") if serial is None else serial

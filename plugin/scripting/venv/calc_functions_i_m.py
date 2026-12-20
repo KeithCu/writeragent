@@ -746,6 +746,7 @@ def lognormdist(x: Any, mean: Any, stdev: Any, c: Any = 1) -> float:
     return finite_or_nan(res)
 
 
+@propagate_errors
 def month(serial: Any) -> float:
     """MONTH of a date serial, or of text Calc reads as a date."""
     return date_part(serial, "month")

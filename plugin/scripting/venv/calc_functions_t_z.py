@@ -1331,6 +1331,7 @@ def wraprows(vector: Any, wrap_count: Any, pad_with: Any = OMITTED) -> list[list
     return _wrap_vector(vector, wrap_count, pad_with, by_cols=False)
 
 
+@propagate_errors
 def year(serial: Any) -> float:
     """YEAR of a date serial, or of text Calc reads as a date."""
     return date_part(serial, "year")

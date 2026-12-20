@@ -932,3 +932,14 @@ def test_date_functions_read_a_text_date_argument():
 
     assert workday("1999-06-30", 3) == 36346.0
     assert eomonth("Jan11, 2015", 1) == 42063.0
+
+
+def test_datevalue_keeps_a_coded_error():
+    assert nan_error_code(calc.datevalue(NA_NAN)) == nan_error_code(NA_NAN)
+    assert calc.ifna(calc.datevalue(NA_NAN), 0) == 0
+
+
+def test_year_month_day_return_the_error_inside_a_range():
+    rng = CalcRange([[36000.0], [NA_NAN]])
+    for fn in (calc.year, calc.month, calc.day):
+        assert nan_error_code(fn(rng)) == nan_error_code(NA_NAN)
