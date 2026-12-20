@@ -74,6 +74,9 @@ REQUIRED_LIBREHARPER_ARCHIVE_PATHS: tuple[str, ...] = (
     "plugin/framework/client/__init__.py",
 )
 
+LIBREHARPER_LOCALES_SOURCE = "locales"
+LIBREHARPER_MO_NAME = "writeragent.mo"
+
 FORBIDDEN_LIBREHARPER_ARCHIVE_PATHS: tuple[str, ...] = (
     "plugin/chatbot/panel_factory.py",
     "plugin/chatbot/__init__.py",
@@ -136,6 +139,11 @@ def validate_libreharper_bundle(bundle_path: str) -> None:
         full = os.path.join(bundle_path, rel.replace("/", os.sep))
         if os.path.exists(full):
             raise LibreHarperBuildError(f"LibreHarper bundle contains forbidden file: {rel}")
+
+    locales_dir = os.path.join(bundle_path, "locales")
+    has_mo = os.path.isdir(locales_dir) and any(os.path.isfile(os.path.join(locales_dir, lang, "LC_MESSAGES", LIBREHARPER_MO_NAME)) for lang in os.listdir(locales_dir))
+    if not has_mo:
+        raise LibreHarperBuildError(f"LibreHarper bundle missing compiled translations (locales/*/LC_MESSAGES/{LIBREHARPER_MO_NAME})")
 
     manifest_xml = os.path.join(bundle_path, "META-INF", "manifest.xml")
     try:
@@ -208,6 +216,42 @@ def validate_libreharper_bundle(bundle_path: str) -> None:
         raise LibreHarperBuildError(
             f"plugin/_manifest.py grammar_proofreader_enabled default is '{default_provider}', expected 'harper'"
         )
+
+
+def _compile_libreharper_locales(base_dir: str, bundle_path: str, plugin_paths: list[str]) -> int:
+    """Write ``locales/<lang>/LC_MESSAGES/writeragent.mo`` holding only the bundle's ``_()`` msgids.
+
+    plugin/framework/i18n.py loads catalogs from ``locales/`` next to the plugin package;
+    without them the proofreader's own hints ("Choose a replacement below.") stay English.
+    """
+    import polib
+
+    from scripts.build_librepy_locales import _extract_python_msgids
+
+    py_files = [os.path.join(base_dir, rel) for rel in plugin_paths if rel.endswith(".py")]
+    allow = _extract_python_msgids(py_files)
+    source = os.path.join(base_dir, LIBREHARPER_LOCALES_SOURCE)
+    if not os.path.isdir(source):
+        raise LibreHarperBuildError(f"Missing source locales dir: {source}")
+
+    compiled = 0
+    for lang in sorted(os.listdir(source)):
+        po_src = os.path.join(source, lang, "LC_MESSAGES", "writeragent.po")
+        if not os.path.isfile(po_src):
+            continue
+        src_po = polib.pofile(po_src)
+        out_po = polib.POFile()
+        out_po.metadata = dict(src_po.metadata)
+        for entry in src_po:
+            if entry.msgid in allow:
+                out_po.append(entry)
+        if not out_po.translated_entries():
+            continue
+        out_dir = os.path.join(bundle_path, "locales", lang, "LC_MESSAGES")
+        os.makedirs(out_dir, exist_ok=True)
+        out_po.save_as_mofile(os.path.join(out_dir, LIBREHARPER_MO_NAME))
+        compiled += 1
+    return compiled
 
 
 def _preflight_libreharper(base_dir: str, plugin_paths: list[str]) -> None:
@@ -317,6 +361,12 @@ def assemble_libreharper_bundle(base_dir: str, *, strip: bool = True) -> int:
             "Vendored %d packages into plugin/lib/ (%s)"
             % (vendor_count, ", ".join(sorted(LIBREHARPER_VENDOR_PACKAGES)))
         )
+
+    locale_count = _compile_libreharper_locales(base_dir, bundle_path, plugin_paths)
+    if locale_count == 0:
+        raise LibreHarperBuildError("No translated locale catalogs for the LibreHarper bundle")
+    count += locale_count
+    print("  Compiled %d locale catalogs for LibreHarper" % locale_count)
 
     if strip:
         strip_production_code(bundle_path, dry_run=False)
