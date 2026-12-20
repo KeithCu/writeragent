@@ -53,6 +53,8 @@ class SheetModel:
     used_range: str
     cells: dict[str, CellRecord]
     circular_groups: list[list[str]] = field(default_factory=list)
+    # The document's search settings as translate_formula takes them; "" is Calc's default.
+    search_mode: str = ""
 
 
 @dataclass

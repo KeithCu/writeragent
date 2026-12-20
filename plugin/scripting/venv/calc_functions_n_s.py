@@ -15,7 +15,7 @@ import math
 import sys
 import re
 import statistics
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 
@@ -64,7 +64,10 @@ from .calc_functions_util import (
     string_position,
     variance,
     whole_number,
-    wildcard_to_regex,
+    first_search_match,
+    search_mode,
+    search_regex,
+    with_search_mode,
     yearfrac,
 )
 
@@ -121,6 +124,7 @@ __all__ = [
     "rri",
     "rsq",
     "search",
+    "searching",
     "sec",
     "sech",
     "sequence",
@@ -925,7 +929,8 @@ def rsq(data_y: Any, data_x: Any) -> float:
 def search(find_text: Any, within_text: Any, start_num: Any = 1) -> float:
     # ScInterpreter::ScSearch (interpr1.cxx): case-insensitive search; start_num < 1 is Err:502,
     # empty pattern or start_num > len(within) or miss is #VALUE!. Calc picks wildcard, regex, or
-    # plain from the document setting (DetectSearchType); the venv has no document, so wildcard mode is assumed.
+    # plain from the document setting (DetectSearchType), which the import passes in with
+    # calc.searching; SEARCH ignores case whatever that setting says.
     start = string_position(start_num)
     if start < 1:
         return ILLEGAL_ARGUMENT_NAN
@@ -933,8 +938,18 @@ def search(find_text: Any, within_text: Any, start_num: Any = 1) -> float:
     pattern = cell_text(find_text)
     if not pattern or start > len(s):
         return VALUE_NAN
-    m = wildcard_to_regex(pattern).search(s[start - 1 :])
+    m = first_search_match(search_regex(pattern, search_mode(), True), s[start - 1 :])
     return VALUE_NAN if m is None else float(start + m.start())
+
+
+def searching(mode: str, f: Callable[[], Any]) -> Any:
+    """``f()``, a cell's whole formula, with its document's search settings in force.
+
+    ``mode`` is "w", "r" or "p" (wildcards, regular expressions or plain text), then "x" when a
+    criterion may match part of a cell. The import adds this only for a document whose settings
+    differ from Calc's default ("w").
+    """
+    return with_search_mode(mode, f)
 
 
 @propagate_errors

@@ -1054,7 +1054,15 @@ def _emit_with_ranges(ast: Any, cell_addr: str, keep: list[str] | None) -> tuple
     return state, _emit_expr(ast, state)
 
 
-def translate_formula(formula: str, cell_addr: str, *, functions_only: bool = False) -> TranslationResult:
+# Helpers whose text matching follows the document's search settings (wildcards, regular
+# expressions, case, whole cell): criteria, exact VLOOKUP/HLOOKUP, and SEARCH.
+_SEARCH_SETTING_CALL_RE = re.compile(
+    r"\bcalc\.(?:vlookup|hlookup|search|matches|mask|countifs?|sumifs?|averageifs?|maxifs|minifs"
+    r"|daverage|dcounta?|dget|dmax|dmin|dproduct|dstdevp?|dsum|dvarp?)\("
+)
+
+
+def translate_formula(formula: str, cell_addr: str, *, functions_only: bool = False, search_mode: str = "") -> TranslationResult:
     """Parse and codegen one Calc formula to ``result = …`` Python.
 
     With ``functions_only=True`` a formula that calls no function returns
@@ -1063,6 +1071,9 @@ def translate_formula(formula: str, cell_addr: str, *, functions_only: bool = Fa
     operator chain (``=A1+A2+…``) from running out of recursion and being reported
     as a failure. The pre-pass walk and the codegen recurse the AST; a
     ``RecursionError`` from a very deep formula escapes to the caller.
+
+    ``search_mode`` is the document's search settings (see ``document_search_mode``); when it is
+    not Calc's default, code that matches text is run inside ``calc.searching``.
     """
     if not formula or not formula.strip().startswith("="):
         return TranslationResult(ok=False, reason="PARSE_ERROR")
@@ -1094,4 +1105,6 @@ def translate_formula(formula: str, cell_addr: str, *, functions_only: bool = Fa
     except (ValueError, TypeError):
         return TranslationResult(ok=False, reason="PARSE_ERROR", has_function=has_function)
 
+    if search_mode and _SEARCH_SETTING_CALL_RE.search(body):
+        body = f"calc.searching({search_mode!r}, lambda: {body})"
     return TranslationResult(ok=True, code=body, data_ranges=state.data_ranges, has_function=has_function)

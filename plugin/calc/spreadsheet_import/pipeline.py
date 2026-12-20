@@ -34,6 +34,20 @@ def fetch_actual_values(sheet: Any, addresses: list[str]) -> dict[str, Any]:
     return {addr: grid[row - min_row][col - min_col] for addr, (col, row) in zip(addresses, coords)}
 
 
+def document_search_mode(doc: Any) -> str:
+    """The document's search settings as ``translate_formula`` takes them; "" for Calc's default.
+
+    Reads the SpreadsheetDocumentSettings that criteria and exact lookups follow: Wildcards,
+    RegularExpressions and MatchWholeCell. With both pattern kinds off, text is plain. IgnoreCase
+    is not read: Calc's criteria and lookups ignore case even in a case-sensitive document (the
+    LibreOffice VLOOKUP and SUMIF samples show it); the setting changes = and <> on text.
+    """
+    mode = "r" if doc.getPropertyValue("RegularExpressions") else ("w" if doc.getPropertyValue("Wildcards") else "p")
+    if not doc.getPropertyValue("MatchWholeCell"):
+        mode += "x"
+    return "" if mode == "w" else mode
+
+
 def _unique_sheet_name(sheets: Any, base: str) -> str:
     """Return ``base``, or ``base 2``/``base 3``/... when the name is taken."""
     if not sheets.hasByName(base):
@@ -72,6 +86,7 @@ def run_sheet_conversion(
         range_addr = selection_range_address(doc.getCurrentController().getSelection())
 
     model = ingest_sheet(source_sheet, range_addr=range_addr)
+    model.search_mode = best_effort(lambda: document_search_mode(doc), "read document search settings", "")
     if preserve_formats:
         enrich_number_formats(source_sheet, model)
 

@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from plugin.calc.spreadsheet_import.pipeline import (
+    document_search_mode,
     _unique_sheet_name,
     fetch_actual_values,
     run_sheet_conversion,
@@ -172,3 +173,24 @@ def test_run_sheet_conversion_re_verifies_after_restore(monkeypatch):
     assert res["report"]["converted"] == []
     assert res["report"]["conversion_rate"] == 0.0
     assert doc.calculateAll.call_count == 3
+
+
+class _SettingsDoc:
+    def __init__(self, **props):
+        self.props = {"Wildcards": True, "RegularExpressions": False, "IgnoreCase": True, "MatchWholeCell": True, **props}
+
+    def getPropertyValue(self, name):
+        return self.props[name]
+
+
+@pytest.mark.parametrize(
+    ("props", "expected"),
+    [
+        pytest.param({}, "", id="calc_default"),
+        pytest.param({"Wildcards": False, "RegularExpressions": True, "IgnoreCase": False}, "r", id="regex_case_sensitive"),
+        pytest.param({"Wildcards": False}, "p", id="plain"),
+        pytest.param({"MatchWholeCell": False}, "wx", id="part_of_cell"),
+    ],
+)
+def test_document_search_mode_reads_the_document_settings(props, expected):
+    assert document_search_mode(_SettingsDoc(**props)) == expected
