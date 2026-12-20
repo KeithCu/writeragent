@@ -199,6 +199,9 @@ def _gather_domain_tools(ctx: ToolContext, domain: str) -> tuple[list[ToolBase],
     )
     peer_catalog = ""
     document_research_hint = ""
+    if domain == "shapes":
+        # shape_upsert_many is offered only to the Python second-level inner agent.
+        tools = [t for t in tools if t.name != "shape_upsert_many"]
     if domain == "document_research":
         tools = document_research.filter_document_research_discovery_tools(tools)
         tools = peer_message.filter_peer_tools_for_specialized(tools, ctx.ctx, ctx.doc)

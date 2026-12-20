@@ -2033,10 +2033,17 @@ def test_upsert_many_item_schema_matches_upsert_minus_page():
     assert "page" in src_props
     assert "page" not in items_schema["properties"]
     assert set(items_schema["properties"]) == set(src_props) - {"page"}
-    assert all(items_schema["properties"][k] == src_props[k] for k in items_schema["properties"])
+    assert all("description" not in prop for prop in items_schema["properties"].values())
+    assert all(
+        items_schema["properties"][k] == {pk: pv for pk, pv in src_props[k].items() if pk != "description"}
+        for k in items_schema["properties"]
+    )
+    assert all("description" in prop for prop in src_props.values())
     assert items_schema["type"] == "object"
     assert items_schema["required"] == ["action"]
     assert "additionalProperties" not in items_schema
+    assert UpsertShapesMany.description
+    assert UpsertShapesMany.parameters["properties"]["shapes"]["description"]
 
 
 def test_upsert_many_prepare_tool_call_coerces_items_and_drops_optional_nulls():

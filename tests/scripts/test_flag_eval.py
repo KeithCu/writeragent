@@ -127,14 +127,15 @@ def test_string_world_refuses_venv_and_domain_delegate() -> None:
     assert "unsupported_in_eval" in refused
 
 
-def test_shapes_hop_exposes_venv_and_hides_shape_upsert() -> None:
+def test_shapes_hop_exposes_venv_and_shape_tools() -> None:
     from eval_catalog import schema_tool_name
 
     rows = delegated_domain_schemas("writer", ["shapes"])
     names = {schema_tool_name(row) for row in rows}
     assert "python_run_script" in names
     assert "shape_get_summary" in names
+    assert "shape_upsert" in names
+    assert "shape_upsert_many" in names
     assert "workflow_finished" in names
-    assert "shape_upsert" not in names
     assert "python_delegate_domains" not in names
     assert "delegate_to_subagent" not in names

@@ -139,6 +139,7 @@ def test_resolve_allowed_tools_shapes_and_multi_domain_union():
     shapes = resolve_allowed_tools("shapes")
     assert shapes is not None
     assert "shape_upsert" in shapes
+    assert "shape_upsert_many" in shapes
     assert "shape_get_summary" in shapes
     assert "footnote_insert" not in shapes
     assert "document_list_open" in shapes
@@ -146,6 +147,7 @@ def test_resolve_allowed_tools_shapes_and_multi_domain_union():
     union = resolve_allowed_tools("shapes, footnotes")
     assert union is not None
     assert "shape_upsert" in union
+    assert "shape_upsert_many" in union
     assert "footnote_insert" in union
     assert "sort_range" not in union
     assert "document_list_open" in union
