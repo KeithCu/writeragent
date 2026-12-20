@@ -3,7 +3,7 @@
 ER: [CollaboraOnline/online#16010](https://github.com/CollaboraOnline/online/issues/16010).
 
 Related architecture comparison (AI chat / kit protocol, not Python compute): [../chat/collabora-online-ai.md](../chat/collabora-online-ai.md).
-Companion documents: the rules every planner, coder, and reviewer must follow are in [collabora-engine-house-rules.md](collabora-engine-house-rules.md), and the broader PM/dev feature roadmap beyond `=PY()` is in [collabora-feature-menu.md](collabora-feature-menu.md). This file keeps the architecture, the decisions behind it, and the history. Feature designs are in `docs/calc/` ([plot plan](../calc/collabora-engine-plot-plan.md), [spill plan](../calc/collabora-engine-spill-plan.md)).
+Companion documents: the rules every planner, coder, and reviewer must follow are in [collabora-engine-house-rules.md](../collabora/collabora-engine-house-rules.md), and the broader PM/dev feature roadmap beyond `=PY()` is in [collabora-feature-menu.md](collabora-feature-menu.md). This file keeps the architecture, the decisions behind it, and the history. Feature designs are in `docs/calc/` ([plot plan](../calc/collabora-engine-plot-plan.md), [spill plan](../calc/collabora-engine-spill-plan.md)).
 
 ## Product picture
 
@@ -337,7 +337,7 @@ What landed on the superseded branch, in one paragraph. The AddIn passes `images
 
 Design and decisions: [collabora-engine-plot-plan.md](../calc/collabora-engine-plot-plan.md). The accepted limitations and the lifecycle matrix travel with the branch and go into the commit message at landing. Tests: `sc_ucalc`, `sc_anchor_test`, `sc_tiledrendering`, `scaddins_pythoncompute`, `unit-python-compute` (`PlotImages`).
 
-Lesson recorded in the [house rules](collabora-engine-house-rules.md): this feature took eleven single review rounds and four parallel rounds because identity was first keyed on a shape name plus the main anchor, both of which Calc rewrites on ordinary paths, and because the lifecycle matrix was discovered one cell per round instead of written in the plan.
+Lesson recorded in the [house rules](../collabora/collabora-engine-house-rules.md): this feature took eleven single review rounds and four parallel rounds because identity was first keyed on a shape name plus the main anchor, both of which Calc rewrites on ordinary paths, and because the lifecycle matrix was discovered one cell per round instead of written in the plan.
 
 ---
 
@@ -542,7 +542,7 @@ the zero-POST disabled invariant. Remaining coverage gaps:
 
 ### G9 — Series, naming, and hygiene
 
-The review notes from Meeks (2026-08) and Tomaž (2026-09, 2026-10), the Cursor `Co-authored-by` commit recipe, and the series shape now live in [collabora-engine-house-rules.md](collabora-engine-house-rules.md) (sections 3 and 9). Hygiene is done in tree; the series split (generic Calc fixes, Core AddIn, Online kit/wsd, feature branches) is prepared when Keith asks for it.
+The review notes from Meeks (2026-08) and Tomaž (2026-09, 2026-10), the Cursor `Co-authored-by` commit recipe, and the series shape now live in [collabora-engine-house-rules.md](../collabora/collabora-engine-house-rules.md) ([CEHR-CODING.md](../collabora/CEHR-CODING.md) and [CEHR-COMMITS.md](../collabora/CEHR-COMMITS.md)). Hygiene is done in tree; the series split (generic Calc fixes, Core AddIn, Online kit/wsd, feature branches) is prepared when Keith asks for it.
 
 ### Reviewer-facing cleanup
 
@@ -568,7 +568,7 @@ LibrePy **does not** register Collabora's UNO service (that would add a second F
 
 ## Bug classes fixed (and how we prevent them)
 
-History of what went wrong in the patch-set series and how each class was closed. The rule column is restated without history in [house rules section 2](collabora-engine-house-rules.md#2-invariants).
+History of what went wrong in the patch-set series and how each class was closed. The rule column is restated without history in [house rules section 2](../collabora/collabora-engine-house-rules.md#2-invariants).
 
 From the patch-set history (`jsplan-backup-r9`…`r13` → `gerrit/python-compute`), Tomaž's reviews, Chief's audits (2026-10-24, 2026-10-26) and the DeepSeek review of the rebased series. Grouped by class.
 
