@@ -2,21 +2,61 @@
 
 # Planning a feature
 
-The plan defines the spec for implementation and review, compiling triggered domain rules and Round-0 discovery into coder checklists. Order:
+The plan defines the spec for implementation and review, compiling triggered domain rules and Round-0 discovery into coder checklists. `PLAN.md` follows this numbered order; the tables under items 2, 5, 6, and 13 are its only templates.
 
 1. **Base and scope.** Base commit SHA, branch, and explicit out-of-scope items.
 2. **Decisions.** One sentence per choice left open by the brief, with `file:line` evidence; name rejected alternatives and why.
+
+   Write the decisions in this form:
+
+   ```markdown
+   ### Settled / parked decisions (item 2)
+
+   Drafted here for the supervisor and Keith to freeze into `collabora-decided/<change>.md`:
+
+   - **<topic>:** <one-line rule and why>.
+   ```
 3. **Questions for Keith, before coding.** Behavior, Excel-compatibility, policy, or interface questions unsettled by code, each with options and a recommendation. Coding waits on open mechanism questions. See [Questions to settle in the plan](#questions-to-settle-in-the-plan).
 4. **The one mechanism.** Decide identity, ownership, and lifetime once. Prefer existing Calc concepts (`ScDrawObjData::Type`, listener, reference-update hook) over names, positions, or side tables—Calc rewrites shape names, main anchors, and positions on ordinary paths.
 5. **Sibling-site table.** For each new flag, guard, hook, or branch, list every reader/writer (`handled` or `parked`, one line each). See [Sibling sets to grep in round 0](#sibling-sets-to-grep-in-round-0).
+
+   Items 5 and 8–11 share this one table. An untriggered item among 8–11 is one `N/A` line, not an empty table.
+
+   ```markdown
+   ### Compiled site checklist (items 5 & 8–11)
+
+   | Status | file:line | Required change | Helper / convention |
+   |---|---|---|---|
+   | handled | `sc/source/...:123` | ... | `o3tl::trim` / existing helper |
+   | deliberate | `sc/source/...:456` | leave as `<what user sees>` | [invariant 17](collabora-engine-house-rules.md#2-invariants) |
+   | parked | `sc/source/...:789` | defer to `<follow-up>` | `collabora-decided/<change>.md` |
+   ```
 6. **Bounds table.** For each new service/document string or array: max, storage, and re-send/re-hash/copy rate (per cell, paint, or state frame).
+
+   Items 6 and 7 share this one table. If item 7 is untriggered, write `N/A` in the skew column.
+
+   ```markdown
+   ### Bounds & skew (items 6–7)
+
+   | Field / boundary | Max / rule | Storage / reuse | Skew result |
+   |---|---|---|---|
+   | `<field / wire part>` | `<named constant>` | `<owner; re-send / copy rate>` | `<new/old kit/service/AddIn cell text>` |
+   ```
 7. **Skew table** [`N/A` if untriggered]. For JSON, URL, `dlsym`, or IDL changes: new kit/old service, old kit/new service, new `sc`/old AddIn, with resulting cell text. Optional-load new `dlsym` symbols. Run emitted JSON through WriterAgent (`calc_range.materialize_inputs` for inputs); record required WriterAgent version in README Wire.
-8. **Consumer table** [`N/A` if untriggered]. For new value kinds, token types, `StackVar`, cell states, or result flags: one-sentence convention ([invariant 17](collabora-engine-house-rules.md#2-invariants)), then every result-reading/stack-switch site marked `handled`, `deliberate: <what the user sees>`, or `parked` ([CEHR-RESULT-TYPES.md](CEHR-RESULT-TYPES.md)).
-9. **Decoder inventory** [`N/A` if untriggered]. For bytes handed to a parser/decoder: per accepted format, what it allocates/loops over and its bound ([CEHR-DECODERS-AND-IMPORTERS.md](CEHR-DECODERS-AND-IMPORTERS.md#bytes-handed-to-a-decoder)).
-10. **Renderer table** [`N/A` if untriggered]. For anything drawn: one row per visual rule, one column per renderer ([CEHR-RENDERERS.md](CEHR-RENDERERS.md)).
-11. **New-outcome table** [`N/A` if untriggered]. For new caches, evictions, lifetimes, or states: each newly possible outcome and every consumer's action ([CEHR-STATE-AND-CACHES.md](CEHR-STATE-AND-CACHES.md)).
-12. **Lifecycle matrix.** Every template event marked `handle`, `accept`, or `out of scope`, with one-line why and test binary per `handle`. `accept` on formula composition (`IFERROR`, two calls, `LET`/`LAMBDA`, function wizard) states what the user sees. One matrix per feature in `collabora-decided/<change>.md`, frozen after round 1 (follow-ups go to a separate list; fix jobs don't write their own).
+8. **Consumer table** [`N/A` if untriggered]. For new value kinds, token types, `StackVar`, cell states, or result flags: one-sentence convention ([invariant 17](collabora-engine-house-rules.md#2-invariants)), then every result-reading/stack-switch site marked `handled`, `deliberate: <what the user sees>`, or `parked` ([CEHR-RESULT-TYPES.md](CEHR-RESULT-TYPES.md)). Record triggered rows in the compiled site checklist under item 5.
+9. **Decoder inventory** [`N/A` if untriggered]. For bytes handed to a parser/decoder: per accepted format, what it allocates/loops over and its bound ([CEHR-DECODERS-AND-IMPORTERS.md](CEHR-DECODERS-AND-IMPORTERS.md#bytes-handed-to-a-decoder)). Record triggered rows in the compiled site checklist under item 5.
+10. **Renderer table** [`N/A` if untriggered]. For anything drawn: one row per visual rule, one column per renderer ([CEHR-RENDERERS.md](CEHR-RENDERERS.md)). Record triggered rows in the compiled site checklist under item 5.
+11. **New-outcome table** [`N/A` if untriggered]. For new caches, evictions, lifetimes, or states: each newly possible outcome and every consumer's action ([CEHR-STATE-AND-CACHES.md](CEHR-STATE-AND-CACHES.md)). Record triggered rows in the compiled site checklist under item 5.
+12. **Lifecycle matrix.** Every event in the [lifecycle matrix template](#lifecycle-matrix-template) groups that intersect the layers this change touches, marked `handle`, `accept`, or `out of scope`, with one-line why and test binary per `handle`. `accept` on formula composition (`IFERROR`, two calls, `LET`/`LAMBDA`, function wizard) states what the user sees. One matrix per feature in `collabora-decided/<change>.md`, frozen after round 1 (follow-ups go to a separate list; fix jobs don't write their own).
 13. **Hard tests named for round 1.** At minimum: persistence round trip, view-level path, structural operation, and undo of the common edit—written with Round-1 code.
+
+   ```markdown
+   ### Round-1 test checklist (item 13)
+
+   | Test / binary | Concrete input / producer | Distinguishing assertion | Compiled row |
+   |---|---|---|---|
+   | `CppunitTest_<name>` / `UnitPythonCompute` | `<literal input or captured producer sample>` | `<exact result vs. neighbour>` | `sc/source/...:123` |
+   ```
 14. **Pre-existing bugs.** Shared-code findings, each its own change ([CEHR-CODING.md](CEHR-CODING.md#house-style)). If the feature calls the buggy pattern, grep all callers now and pick one home for the fix.
 15. **Stack shape.** Branch stacking and which commit first introduces APIs each test file calls. Keep every commit correct as top of stack (e.g. if render fills a cache only a later gc empties, reorder or note in `Limitations:`).
 16. **Landing bar.** [CEHR-REVIEWING.md](CEHR-REVIEWING.md#reviewing) default unless overridden.
@@ -32,36 +72,6 @@ Hand the coder finished answers, not research tasks:
 - Every `handled` row names the exact `file:line`, required change, and existing helper (`o3tl::trim`, `tools::JsonWriter`, `comphelper::Base64`, `ScDrawLayer` helpers, etc.).
 - Every Round-1 test row names the binary (`CppunitTest_*` / `UnitPythonCompute`), concrete input or producer sample, and assertion separating the outcome from neighbours.
 - Draft settled/parked decisions in `PLAN.md`; supervisor and Keith freeze them into `collabora-decided/<change>.md` after Round-0 answers.
-
-Copy this canonical skeleton for items 2, 5–11, and 13 into `PLAN.md` (write `N/A` for untriggered tables):
-
-```markdown
-### Compiled site checklist (items 5 & 8–11)
-
-| Status | file:line | Required change | Helper / convention |
-|---|---|---|---|
-| handled | `sc/source/...:123` | ... | `o3tl::trim` / existing helper |
-| deliberate | `sc/source/...:456` | leave as `<what user sees>` | [invariant 17](collabora-engine-house-rules.md#2-invariants) |
-| parked | `sc/source/...:789` | defer to `<follow-up>` | `collabora-decided/<change>.md` |
-
-### Bounds & skew (items 6–7)
-
-| Field / boundary | Max / rule | Storage / reuse | Skew result |
-|---|---|---|---|
-| `<field / wire part>` | `<named constant>` | `<owner; re-send / copy rate>` | `<new/old kit/service/AddIn cell text>` |
-
-### Round-1 test checklist (item 13)
-
-| Test / binary | Concrete input / producer | Distinguishing assertion | Compiled row |
-|---|---|---|---|
-| `CppunitTest_<name>` / `UnitPythonCompute` | `<literal input or captured producer sample>` | `<exact result vs. neighbour>` | `sc/source/...:123` |
-
-### Settled / parked decisions (item 2)
-
-Drafted here for the supervisor and Keith to freeze into `collabora-decided/<change>.md`:
-
-- **<topic>:** <one-line rule and why>.
-```
 
 ## Lifecycle matrix template
 

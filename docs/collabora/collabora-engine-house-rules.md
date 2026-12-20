@@ -1,6 +1,6 @@
 # Collabora engine house rules for `=PY()` work
 
-Core doc: read in full before touching Python compute code in Collabora Online/Office (`engine/scaddins/source/pythoncompute/`, `engine/sc/`, `kit/`, `wsd/`, `net/`). Role and domain cards live under [Specialized cards](#specialized-cards). History/rationale: [numpy-jailsafe.md](../scripting/numpy-jailsafe.md). Feature designs: [plot plan](../calc/collabora-engine-plot-plan.md), [spill plan](../calc/collabora-engine-spill-plan.md).
+Core doc: read in full before touching Python compute code in Collabora Online/Office (`engine/scaddins/source/pythoncompute/`, `engine/sc/`, `kit/`, `wsd/`, `net/`). History/rationale: [numpy-jailsafe.md](../scripting/numpy-jailsafe.md). Feature designs: [plot plan](../calc/collabora-engine-plot-plan.md), [spill plan](../calc/collabora-engine-spill-plan.md).
 
 Source: Gerrit reviews by Michael Meeks, Tomaž Vajngerl, and Kohei Yoshida.
 
@@ -59,24 +59,3 @@ Never regress these. IDs `#1`–`#19` are stable across `collabora-decided/` log
 - **#17 — One convention per result type, written once.** Align calc stack, range iterators, and UI heuristics; `Err:502`, `Err:504`, `0`, or `""` in a calc path is a defect unless the consumer table ([CEHR-RESULT-TYPES.md](CEHR-RESULT-TYPES.md)) marks it `deliberate`. Image result: `#VALUE!` on ref, range, or direct stack; skipped where text is skipped (e.g. `SUM`/`COUNT` over a ref); `""` in UI heuristics (sort/filter entries, validation, autocomplete); never a number, text, or blank.
 - **#18 — Share heavy token objects, never copy.** Hold `Graphic` or other main-thread-only objects as `std::shared_ptr<const T>`. `Clone()` shares the pointer, equality is pointer identity, and calc threads never create or drop the last reference (by-value members deep-copy animated `Graphic` on workers).
 - **#19 — Disabled, not hidden.** Set `bDisable` in state methods for inapplicable commands, matching adjacent sparkline/note slots. Never put `SfxVisibilityItem` (`check_collabora_diff.py` flags it): the dispatch controller latches hidden state and ignores subsequent queries. Online context menus already omit `enabled: false`.
-
-## Specialized cards
-
-Always include this core. Attach only the cards relevant to a pool job; a job uses only this core and its attached cards.
-
-### By role
-
-- Planning a feature: [CEHR-PLANNING.md](CEHR-PLANNING.md) (plan structure, lifecycle matrix template, questions to settle, sibling sets to grep).
-- Coding or fixing a change: [CEHR-CODING.md](CEHR-CODING.md) (house style, comment style, implementing, fix rounds, author's pre-review pass).
-- Writing, changing, or auditing tests: [CEHR-TESTING.md](CEHR-TESTING.md) (build and test inventory, Jenkins rules, clang plugins, test quality and clarity).
-- Reviewing a change or triaging review rounds: [CEHR-REVIEWING.md](CEHR-REVIEWING.md) (severity, landing bar, reviewer rules).
-- Writing commit messages or pushing to Gerrit: [CEHR-COMMITS.md](CEHR-COMMITS.md) (commit format, trailers, push rules, `commit-tree` recipe).
-
-### By domain / task
-
-*The planner compiles the concrete `file:line` rows of the domain cards attached to the job into the plan in Round 0; the coder executes those compiled rows.*
-
-- Adding a value kind, token type, `StackVar`, cell state, or result flag: [CEHR-RESULT-TYPES.md](CEHR-RESULT-TYPES.md) (consumer sweep).
-- Passing bytes to an image decoder or untrusted markup to a foreign importer: [CEHR-DECODERS-AND-IMPORTERS.md](CEHR-DECODERS-AND-IMPORTERS.md) (decoder inventory, allowlists, importer rules).
-- Changing anything drawn on screen, in tiles, print, PDF, or the browser vector client: [CEHR-RENDERERS.md](CEHR-RENDERERS.md) (multi-renderer rules and visual table).
-- Adding a cache, eviction, lifetime, or new outcome across a process boundary: [CEHR-STATE-AND-CACHES.md](CEHR-STATE-AND-CACHES.md) (new-outcome table and consumer trace).
