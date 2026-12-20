@@ -713,6 +713,74 @@ def approx_floor(x: float) -> int:
     return math.floor(approx_value(x))
 
 
+def approx_ceil(x: float) -> int:
+    """Ceiling with Calc's approximate-value nudge (rtl::math::approxCeil)."""
+    return math.ceil(approx_value(x))
+
+
+def _round_arg(val: Any) -> float:
+    """A rounding function's number argument: a blank is 0, TRUE/FALSE are 1/0 and text that is
+    not a number is #VALUE! (GetDouble)."""
+    v = cell_value(val)
+    if v is None:
+        return 0.0
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return VALUE_NAN
+
+
+def calc_round(value: Any, digits: Any, rounding: str) -> float:
+    """ROUND, ROUNDUP or ROUNDDOWN of one value (ScRound, interpr2.cxx; rtl::math::round).
+
+    Calc rounds the value it shows to 15 significant digits, so 2.675 rounds to 2.68 and two
+    values that differ only past the 15th digit round alike. ``rounding`` is a decimal module
+    mode: ROUND_HALF_UP, ROUND_UP (away from zero) or ROUND_DOWN (toward zero). A count of
+    places is truncated toward zero.
+    """
+    x = _round_arg(value)
+    d = _round_arg(digits)
+    if math.isnan(x) or not math.isfinite(d):
+        return x if math.isnan(x) else (d if math.isnan(d) else ILLEGAL_ARGUMENT_NAN)
+    if math.isinf(x) or x == 0.0:
+        return x
+    places = int(approx_value(d))
+    v = Decimal(repr(approx_value(x)))
+    # Past the 17th significant digit there is nothing left to round.
+    if places > 17 - v.adjusted():
+        return x
+    if places < -400:
+        return 0.0
+    with localcontext() as ctx:
+        ctx.prec = max(40, v.adjusted() + places + 5)
+        return float(v.quantize(Decimal(1).scaleb(-places), rounding=rounding))
+
+
+def calc_ceil_floor(value: Any, significance: Any, mode: Any, ceil: bool) -> float:
+    """ODF CEILING or FLOOR of one value (ScCeil/ScFloor with bODFF, interpr2.cxx).
+
+    A zero value or significance is 0, opposite signs are Err:502, and a negative value rounds
+    toward zero unless ``mode`` is non-zero (then away from zero). ``significance`` None means
+    the one-argument form, whose significance is 1 with the value's sign.
+    """
+    x = _round_arg(value)
+    dec = (-1.0 if x < 0 else 1.0) if significance is None else _round_arg(significance)
+    m = 0.0 if mode is None else _round_arg(mode)
+    for arg in (x, dec, m):
+        if math.isnan(arg):
+            return arg
+    if not (math.isfinite(x) and math.isfinite(dec)):
+        return ILLEGAL_ARGUMENT_NAN
+    away = m != 0
+    if x == 0.0 or dec == 0.0:
+        return 0.0
+    if x * dec < 0:
+        return ILLEGAL_ARGUMENT_NAN
+    q = x / dec
+    toward_floor = ceil == (not away and x < 0)
+    return float(approx_floor(q) if toward_floor else approx_ceil(q)) * dec
+
+
 _RADIX_DIGITS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 # _BASE_MAX_PLACES == SCA_MAXPLACES (analysis.cxx)
 _BASE_MAX_PLACES = 10

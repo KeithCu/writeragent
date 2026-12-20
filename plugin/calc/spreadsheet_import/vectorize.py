@@ -67,6 +67,10 @@ _ELEMENTWISE_OPS = (
 )
 
 
+# calc helpers that map over a whole column (map_scalar_args) and so keep a vectorized column per row.
+_ELEMENTWISE_CALC = frozenset({"round_", "roundup", "rounddown", "ceiling", "floor"})
+
+
 def is_elementwise_code(code: str) -> bool:
     """True when ``code`` evaluates element-wise on a 1D column ``data``.
 
@@ -91,10 +95,12 @@ def is_elementwise_code(code: str) -> bool:
                 return False
             continue
         if isinstance(node, ast.Name):
-            if node.id not in ("data", "np"):
+            if node.id not in ("data", "np", "calc"):
                 return False
             continue
         if isinstance(node, ast.Attribute):
+            if isinstance(node.value, ast.Name) and node.value.id == "calc" and node.attr in _ELEMENTWISE_CALC:
+                continue
             if not (isinstance(node.value, ast.Name) and node.value.id == "np" and node.attr in _ELEMENTWISE_NP):
                 return False
             continue

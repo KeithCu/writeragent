@@ -21,6 +21,8 @@ from plugin.scripting.calc_range import CalcRange
 
 from .calc_functions_i_m import mode
 from .calc_functions_util import (
+    calc_ceil_floor,
+    map_scalar_args,
     DIV0_NAN,
     ILLEGAL_ARGUMENT_NAN,
     ILLEGAL_PARAMETER_NAN,
@@ -96,6 +98,7 @@ __all__ = [
     "bitor",
     "bitrshift",
     "bitxor",
+    "ceiling",
     "cellwise",
     "char",
     "chidist",
@@ -1207,3 +1210,12 @@ def choosecols(array: Any, *col_nums: Any) -> list[list[Any]] | float | str:
 
 def chooserows(array: Any, *row_nums: Any) -> list[list[Any]] | float | str:
     return _choose_axis(array, row_nums, axis=0)
+
+
+def ceiling(number: Any, significance: Any = None, mode: Any = None) -> float | np.ndarray:
+    """ODF CEILING: Calc's rounding of a negative number toward zero, Err:502 for opposite signs (ScCeil)."""
+    if significance is None:
+        return map_scalar_args(lambda x: calc_ceil_floor(x, None, None, True), number)
+    if mode is None:
+        return map_scalar_args(lambda x, d: calc_ceil_floor(x, d, None, True), number, significance)
+    return map_scalar_args(lambda x, d, m: calc_ceil_floor(x, d, m, True), number, significance, mode)

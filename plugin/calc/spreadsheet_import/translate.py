@@ -514,16 +514,6 @@ def _arity(name: str, lo: int, hi: int | None, build: Callable[[list[str]], str]
     return emitter
 
 
-def _round_like(fn: str, half: str) -> Callable[[list[str]], str]:
-    def build(a: list[str]) -> str:
-        if len(a) == 1:
-            return f"(np.sign({a[0]}) * np.{fn}(np.abs({a[0]}){half}))"
-        scale = f"10.0**np.asarray({a[1]}, dtype=np.int64)"
-        return f"(np.sign({a[0]}) * np.{fn}(np.abs({a[0]}) * {scale}{half}) / {scale})"
-
-    return build
-
-
 def _exact(name: str, n: int, template: str) -> Callable[[list[str]], str]:
     return _arity(name, n, n, lambda args: template.format(*args))
 
@@ -597,7 +587,7 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     # becomes (1/np.log(a)/np.log(b)).
     "MOD": _exact("MOD", 2, "({0} % {1})"),
     "POWER": _exact("POWER", 2, "({0} ** {1})"),
-    "ROUND": _arity("ROUND", 1, 2, _round_like("floor", " + 0.5")),
+    "ROUND": _calc("round_", 1, 2),
     "SIN": _exact("SIN", 1, "np.sin({0})"),
     "COS": _exact("COS", 1, "np.cos({0})"),
     "TAN": _exact("TAN", 1, "np.tan({0})"),
@@ -717,11 +707,12 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "LOOKUP": _calc("lookup", 2, 3),
     "MEDIAN": _numbers_agg("MEDIAN", "np.median"),
     "COUNTBLANK": _exact("COUNTBLANK", 1, "sum(1 for x in np.asarray({0}).ravel() if x is None or x == '')"),
-    "ROUNDUP": _arity("ROUNDUP", 1, 2, _round_like("ceil", "")),
-    "ROUNDDOWN": _arity("ROUNDDOWN", 1, 2, _round_like("floor", "")),
+    "ROUNDUP": _calc("roundup", 1, 2),
+    "ROUNDDOWN": _calc("rounddown", 1, 2),
     "ROUNDSIG": _calc("roundsig", 2, 2),
-    "CEILING": _arity("CEILING", 1, 2, lambda a: f"np.ceil({a[0]})" if len(a) == 1 else f"(np.ceil({a[0]} / {a[1]}) * {a[1]})"),
-    "FLOOR": _arity("FLOOR", 1, 2, lambda a: f"np.floor({a[0]})" if len(a) == 1 else f"(np.floor({a[0]} / {a[1]}) * {a[1]})"),
+    # ODF CEILING/FLOOR (ScCeil/ScFloor): a negative number rounds toward zero, opposite signs are Err:502.
+    "CEILING": _calc("ceiling", 1, 3),
+    "FLOOR": _calc("floor", 1, 3),
     "LOG": _arity("LOG", 1, 2, lambda a: f"(np.log({a[0]}) / np.log({a[1]}))" if len(a) > 1 else f"np.log10({a[0]})"),
     "QUOTIENT": _calc("quotient", 2, 2),
     "EDATE": _calc("edate", 2, 2),
