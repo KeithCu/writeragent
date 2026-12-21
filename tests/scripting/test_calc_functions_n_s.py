@@ -1178,3 +1178,32 @@ def test_searching_unsupported_unicode_property_raises(pattern):
 
     with pytest.raises(re.error):
         searching("r", lambda: countif(np.array([["a"]], dtype=object), pattern))
+
+
+@pytest.mark.parametrize(
+    ("call", "expected"),
+    [
+        # Values from LibreOffice 26.8. Any nonzero type pays in advance (GetBool).
+        (lambda: calc.pmt(0.0199 / 12, 36, 25000, 0, 0), -715.9553344373916),
+        (lambda: calc.pmt(0.0199 / 12, 36, 25000, 0, 1), -714.7700075082737),
+        (lambda: calc.pmt(0.0199 / 12, 36, 25000, 0, 2), -714.7700075082737),
+        (lambda: calc.pmt(0.0199 / 12, 36, 25000, 0, -20), -714.7700075082737),
+        (lambda: calc.pmt(0.01, 12, 100, 0, 0.5), -8.796909770132842),
+        (lambda: calc.fv(0.01, 12, -100, 0, 2), 1280.9328043328946),
+        (lambda: calc.pv(0.01, 12, -100, 0, 2), 1136.7628248219485),
+        (lambda: calc.nper(0.01, -100, 1000, 0, 2), 10.478145085116825),
+        # Number text and the text TRUE are read as numbers.
+        (lambda: calc.pmt("0.01", "12", "200", "-300", "TRUE"), 5.82661274042987),
+        (lambda: calc.fv("0.01", "12", "-100"), 1268.2503013196979),
+        # A tiny rate stays accurate.
+        (lambda: calc.pmt(1e-16, 10, 1000, 0, 0), -100.00000000000004),
+        (lambda: calc.pmt(4.567e-15, 10, 1000, 0, 0), -100.0000000000025),
+    ],
+)
+def test_annuity_functions_match_calc(call, expected):
+    assert call() == pytest.approx(expected, rel=1e-12)
+
+
+def test_annuity_type_text_that_is_not_a_number_is_value_error():
+    with pytest.raises(ValueError):
+        calc.pmt(0.01, 12, 100, 0, "x")

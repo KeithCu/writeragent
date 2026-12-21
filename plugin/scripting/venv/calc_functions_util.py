@@ -1517,16 +1517,52 @@ def npf_result(kind: str, *args: Any) -> float:
     return finite_or_nan(result)
 
 
+def _annuity_number(val: Any) -> float:
+    """An annuity argument as GetDouble reads it: the text TRUE or FALSE is 1 or 0 and numeric
+    text such as "0.01" or "1,000" is its number (PMT("0.01";"12";"200";"-300";"TRUE") works in
+    Calc). Other text raises ValueError, shown as #VALUE!."""
+    val = cell_value(val)
+    if isinstance(val, str):
+        text = val.strip()
+        logical = _LOGICAL_TEXT.get(text.upper())
+        if logical is not None:
+            return logical
+        parsed = parse_number_text(text, for_value=True) if text else None
+        if parsed is None:
+            raise ValueError(f"not a number: {val!r}")
+        return parsed
+    return float(val)
+
+
+def _calc_pmt(rate: float, nper: float, pv: float, fv: float, in_advance: bool) -> float:
+    """ScGetPMT (interpr2.cxx), with log1p and expm1 so a tiny rate such as 1E-16 stays accurate."""
+    if rate == 0.0:
+        return -(pv + fv) / nper
+    # rtl::math::log1p(-1) is -inf, so a rate of -100% pays 0 (Python's log1p raises there).
+    log_growth = -math.inf if rate == -1.0 else math.log1p(rate)
+    growth = nper * log_growth
+    if in_advance:
+        payment = (fv + pv * math.exp(growth)) * rate / (math.expm1((nper + 1) * log_growth) - rate)
+    else:
+        payment = (fv + pv * math.exp(growth)) * rate / math.expm1(growth)
+    return -payment
+
+
 def npf_annuity(kind: str, a: Any, b: Any, c: Any, d: Any, type_val: Any) -> float:
-    """Evaluate a numpy-financial annuity function (fv, nper, pmt, pv) with type 1 as beginning-of-period."""
-    # Only type 1 is beginning-of-period (FV, NPER, PMT, PV all use this rule; differs from Calc GetBool);
-    # any other type is end-of-period, never a multiplier in (1 + rate*type).
+    """FV, NPER, PMT or PV, with any nonzero type as beginning-of-period (GetBool, like Calc)."""
     # float() of an oversized int raises OverflowError, which the worker returns as #NUM! (Excel: #VALUE!).
-    a_f = float(a)
-    b_f = float(b)
-    c_f = float(c)
-    d_f = float(d)
-    t = 1 if int(float(type_val)) == 1 else 0
+    a_f = _annuity_number(a)
+    b_f = _annuity_number(b)
+    c_f = _annuity_number(c)
+    d_f = _annuity_number(d)
+    t = calc_bool_flag(type_val)
+    if t is None:
+        return float("nan")
+    if kind == "pmt":
+        try:
+            return finite_or_nan(_calc_pmt(a_f, b_f, c_f, d_f, bool(t)))
+        except (OverflowError, ZeroDivisionError):
+            return float("nan")
     return npf_result(kind, a_f, b_f, c_f, d_f, t)
 
 
