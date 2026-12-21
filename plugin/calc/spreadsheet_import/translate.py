@@ -679,6 +679,9 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
             for arg in arg_nodes:
                 _check_sumx_single_cells(arg, "SUMX2MY2 or SUMX2PY2")
             blank_cells.update(i for i, arg in enumerate(arg_nodes) if _ref_kind(arg) == "cell")
+        if name in _NUMBERS_FUNCTIONS:
+            # AVERAGE(A1;B1) skips an empty cell; passed as A1 it would arrive as 0 and count.
+            blank_cells.update(i for i, arg in enumerate(arg_nodes) if _ref_kind(arg) == "cell")
         if name in _LOOKUP_VALUE_FUNCTIONS and _ref_kind(first) == "cell":
             # An empty lookup cell finds nothing in Calc (#N/A); passed as A1 it would be 0 and find 0.
             blank_cells.add(0)
@@ -926,6 +929,10 @@ def _emit_duration(args: list[str]) -> str:
     if 5 <= len(args) <= 6:
         return f"calc.duration({', '.join(args)})"
     raise TranslationError("UNSUPPORTED_ARITY", f"DURATION expects 3 or 5-6 args, got {len(args)}")
+
+
+# Aggregates that read their arguments through calc.numbers, which skips blanks and text.
+_NUMBERS_FUNCTIONS = frozenset({"AVERAGE", "MAX", "MIN", "STDEV", "STDEVP", "VAR", "VARP", "MEDIAN"})
 
 
 def _numbers_agg(name: str, call: str, extra: str = "") -> Callable[[list[str]], str]:

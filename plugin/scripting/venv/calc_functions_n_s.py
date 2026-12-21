@@ -403,7 +403,15 @@ def numbers(*args: Any) -> np.ndarray:
         arr = np.asarray(args[0])
         if np.issubdtype(arr.dtype, np.floating):
             return arr[~np.isnan(arr)]
-    return extract_numeric_array(*args, ignore_bool=False, propagate_nan=False)
+    # A logical cell arrives as its number, while the =PY() bridge turns the text TRUE or FALSE in a
+    # cell into a bool, so a bool inside a reference is text and is skipped like other text. A
+    # direct or computed TRUE still counts as 1.
+    cleaned = [
+        [v for v in np.asarray(a.values, dtype=object).ravel() if not isinstance(v, (bool, np.bool_))]
+        if isinstance(a, CalcRange) else a
+        for a in args
+    ]
+    return extract_numeric_array(*cleaned, ignore_bool=False, propagate_nan=False)
 
 
 @propagate_errors
