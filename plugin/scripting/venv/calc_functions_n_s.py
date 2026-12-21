@@ -403,15 +403,7 @@ def numbers(*args: Any) -> np.ndarray:
         arr = np.asarray(args[0])
         if np.issubdtype(arr.dtype, np.floating):
             return arr[~np.isnan(arr)]
-    # A logical cell arrives as its number, while the =PY() bridge turns the text TRUE or FALSE in a
-    # cell into a bool, so a bool inside a reference is text and is skipped like other text. A
-    # direct or computed TRUE still counts as 1.
-    cleaned = [
-        [v for v in np.asarray(a.values, dtype=object).ravel() if not isinstance(v, (bool, np.bool_))]
-        if isinstance(a, CalcRange) else a
-        for a in args
-    ]
-    return extract_numeric_array(*cleaned, ignore_bool=False, propagate_nan=False)
+    return extract_numeric_array(*args, ignore_bool=False, propagate_nan=False)
 
 
 @propagate_errors
@@ -1536,10 +1528,7 @@ def sum_scalar(value: Any, reference: bool = False) -> Any:
 def sumproduct(*args: Any) -> float | str:
     if not args:
         return 0.0
-    # One value, whether a scalar such as K1>1 or a one-cell range K1:K1, is a 1x1 array, so
-    # SUMPRODUCT(K1:K1;J1:J1>1) multiplies the two cells instead of failing on a shape mismatch.
     arrays = [np.asarray(a, dtype=object) for a in args]
-    arrays = [a.reshape(1, 1) if a.size == 1 else a for a in arrays]
     # Excel SUMPRODUCT returns #VALUE! when the arrays are not the same shape.
     # Ravelling and stopping at min_len must not drop the tail and return a partial sum.
     shape = arrays[0].shape

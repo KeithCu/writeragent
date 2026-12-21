@@ -238,11 +238,23 @@ def _may_be_range(node: Any) -> bool:
     return _ref_kind(node) in ("range", "name")
 
 
-def _is_range_arithmetic(node: Any) -> bool:
-    """True for an operator expression with a multi-cell range operand, such as A1:A6>0 or -B1:B3."""
-    if not isinstance(node, OperatorNode):
+def _computes_from_range(node: Any) -> bool:
+    """True for a computed argument that reads a multi-cell range, a name or a reference function
+    somewhere inside, such as A1:A6>0, ABS(A1:A3) or INDEX(A1:A2;1).
+
+    Outside an array formula Calc intersects such a range with the formula's row, and COUNTA counts
+    an empty cell that INDEX returns as nothing; a single cell (A1*2) reads the same in Python.
+    """
+    children: list[Any]
+    if isinstance(node, OperatorNode):
+        children = [node.left, node.right]
+    elif isinstance(node, FunctionNode):
+        if str(node.tvalue).upper().replace("_XLFN.", "") in _REFERENCE_FUNCTIONS:
+            return True
+        children = list(node.args or [])
+    else:
         return False
-    return any(_may_be_range(side) or _is_range_arithmetic(side) for side in (node.left, node.right) if side is not None)
+    return any(_may_be_range(c) or _computes_from_range(c) for c in children if c is not None)
 
 
 def _is_text_literal(node: Any) -> bool:
@@ -575,7 +587,7 @@ _LOOKUP_VALUE_FUNCTIONS = frozenset({"VLOOKUP", "HLOOKUP", "LOOKUP", "MATCH", "X
 _INTERSECTION_CONTEXT = _ONE_VALUE_FUNCTIONS | frozenset({"IF", "IFERROR", "IFNA", "NOT"})
 
 
-def _intersect_range_arg(arg: Any, state: _CodegenState) -> str | None:
+def _intersect_range_arg(arg: Any, state: _CodegenState, *, as_range: bool = False) -> str | None:
     """Python for the cell of a literal range on the formula's row or column, or None to leave it.
 
     Raises TranslationError when the range has no such cell (Calc shows #VALUE!), so the formula stays native.
@@ -610,7 +622,9 @@ def _intersect_range_arg(arg: Any, state: _CodegenState) -> str | None:
         target = (col, sr)
     else:
         raise TranslationError("UNSUPPORTED_FUNCTION", f"range {address} has no cell on the formula's row or column")
-    return state.ref_expr(plain[: len(plain) - len(local)] + format_address(*target))
+    cell = plain[: len(plain) - len(local)] + format_address(*target)
+    # A lookup value is passed as a one-cell range, so an empty cell arrives as None, not 0.
+    return state.cell_range_expr(cell) if as_range else state.ref_expr(cell)
 
 
 def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
@@ -651,7 +665,7 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     if name in _SUM_LIKE | _A_FUNCTIONS and any(_is_text_operand(arg) for arg in arg_nodes):
         # Calc converts a direct text argument by the document's conversion setting.
         raise TranslationError("UNSUPPORTED_FUNCTION", f"{name} of a text argument stays native")
-    if name in _COUNT_FUNCTIONS and any(_is_range_arithmetic(arg) for arg in arg_nodes):
+    if name in _COUNT_FUNCTIONS and any(_computes_from_range(arg) for arg in arg_nodes):
         # Outside an array formula Calc intersects A1:A6>0 with the formula's row first, so
         # COUNT(A1:A6>0) counts one value or none, not six.
         raise TranslationError("UNSUPPORTED_FUNCTION", f"{name} of a computed range stays native")
@@ -667,7 +681,7 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     state.func_stack.append(name)
     try:
         crossed = [
-            _intersect_range_arg(arg, state) if intersect or (lookup_value and i == 0) else None
+            _intersect_range_arg(arg, state, as_range=lookup_value and i == 0) if intersect or (lookup_value and i == 0) else None
             for i, arg in enumerate(node.args or [])
         ]
         # An empty cell is "" in a text argument, not "0" (LEN(A1) is 0), and ISNUMBER of an empty
@@ -680,9 +694,6 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
             # which Calc drops: SUMX2PY2(A1;B1) is 0 when A1 is empty and B1 is 3.
             for arg in arg_nodes:
                 _check_sumx_single_cells(arg, "SUMX2MY2 or SUMX2PY2")
-            blank_cells.update(i for i, arg in enumerate(arg_nodes) if _ref_kind(arg) == "cell")
-        if name in _NUMBERS_FUNCTIONS:
-            # AVERAGE(A1;B1) skips an empty cell; passed as A1 it would arrive as 0 and count.
             blank_cells.update(i for i, arg in enumerate(arg_nodes) if _ref_kind(arg) == "cell")
         if name in _LOOKUP_VALUE_FUNCTIONS and _ref_kind(first) == "cell":
             # An empty lookup cell finds nothing in Calc (#N/A); passed as A1 it would be 0 and find 0.
@@ -945,10 +956,6 @@ def _emit_text(args: list[str]) -> str:
         except UnsupportedFormat as exc:
             raise TranslationError("UNSUPPORTED_FUNCTION", f"TEXT format {code} needs Calc's own formatter ({exc})") from exc
     return f"calc.fmt({value}, {code})"
-
-
-# Aggregates that read their arguments through calc.numbers, which skips blanks and text.
-_NUMBERS_FUNCTIONS = frozenset({"AVERAGE", "MAX", "MIN", "STDEV", "STDEVP", "VAR", "VARP", "MEDIAN"})
 
 
 def _numbers_agg(name: str, call: str, extra: str = "") -> Callable[[list[str]], str]:

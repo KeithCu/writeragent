@@ -15,6 +15,12 @@ from plugin.scripting.editor_host import DeferredEditorResult
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _isolate_monaco_run_in_flight(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give each test its own _monaco_run_in_flight set so reused MagicMock ids cannot collide across tests."""
+    monkeypatch.setattr(pr, "_monaco_run_in_flight", set())
+
+
 def _patch_modal_native():
     return patch.object(ui, "native_run_script_modeless_enabled", return_value=False)
 
@@ -1115,6 +1121,7 @@ def test_run_python_monaco_refuses_stale_doc_script_save_after_save_as():
         run_res = captured["on_save"]("old = 1", False, None, "run")
         assert isinstance(run_res, DeferredEditorResult)
         mock_set_prop.assert_not_called()
+        _complete_monaco_run(run_res, {"ok": True, "status_ok_text": "done"})
 
         # Editing the code (save or run) refuses to write to the new URL.
         save_res = captured["on_save"]("new = 2", False, None, "save")
