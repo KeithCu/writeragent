@@ -17,7 +17,8 @@ FORMULA_LIKE_TYPES: frozenset[CellType] = frozenset({"formula", "py_formula", "a
 
 # Report codes for unconverted formula cells:
 # - translate: UNSUPPORTED_FUNCTION (function or reference with no emitter),
-#   UNSUPPORTED_ARITY (wrong argument count), PARSE_ERROR (parser or codegen cannot read it)
+#   UNSUPPORTED_ARITY (wrong argument count), PARSE_ERROR (parser or codegen cannot read it),
+#   CODE_TOO_LONG (generated code longer than a Calc string allows)
 # - emit: PROMPT and ARRAY_FORMULA (cell kinds never converted), CIRCULAR_REF,
 #   EMIT_ERROR (unexpected exception for that one cell)
 # - verify: VERIFY_MISMATCH (converted cell value disagreed with the snapshot and was restored)
@@ -25,6 +26,7 @@ ReportCode = Literal[
     "UNSUPPORTED_FUNCTION",
     "UNSUPPORTED_ARITY",
     "PARSE_ERROR",
+    "CODE_TOO_LONG",
     "PROMPT",
     "ARRAY_FORMULA",
     "CIRCULAR_REF",

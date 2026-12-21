@@ -1823,3 +1823,15 @@ def test_translate_error_test_of_a_computed_value_converts():
     assert exec_result(translate_formula('=IF(ISERROR(A1/B1);"error detected")', "Z1"), [1.0, 0.0]) == "error detected"
     # The fallback may be a reference; only the tested value matters.
     assert translate_formula("=IFERROR(A1*2;B1)", "Z1").ok
+
+
+def test_translate_refuses_code_longer_than_a_calc_string():
+    # Calc shows Err:513 for a string over 1,023 characters (checked in LibreOffice 26.8), so a
+    # formula whose generated code is longer keeps its native form.
+    from plugin.calc.spreadsheet_import.translate import MAX_CODE_CHARS
+
+    long_text = "a" * (MAX_CODE_CHARS - 10)
+    res = translate_formula(f'=LEN("{long_text}")', "B1")
+    assert not res.ok
+    assert res.reason == "CODE_TOO_LONG"
+    assert translate_formula('=LEN("abc")', "B1").ok

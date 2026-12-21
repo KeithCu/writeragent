@@ -42,6 +42,11 @@ class TranslationError(ValueError):
 _CELL_PART_RE = re.compile(r"^(.*[.!])?(\$?[A-Za-z]{1,3}\$?\d+)$")
 
 
+# Calc's longest string in a formula is 1,023 characters (MAXSTRLEN, sc/inc/compiler.hxx): a
+# =PY() whose code is longer shows Err:513, so such a formula keeps its native form.
+MAX_CODE_CHARS = 1023
+
+
 class _CodegenState:
     def __init__(self, cell_addr: str) -> None:
         self.cell_addr: str = cell_addr
@@ -1426,4 +1431,6 @@ def translate_formula(formula: str, cell_addr: str, *, functions_only: bool = Fa
 
     if search_mode and _SEARCH_SETTING_CALL_RE.search(body):
         body = f"calc.searching({search_mode!r}, lambda: {body})"
+    if len(body) > MAX_CODE_CHARS:
+        return TranslationResult(ok=False, reason="CODE_TOO_LONG", has_function=has_function)
     return TranslationResult(ok=True, code=body, data_ranges=state.data_ranges, has_function=has_function)
