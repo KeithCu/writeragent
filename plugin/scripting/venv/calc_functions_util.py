@@ -697,10 +697,34 @@ def _actual_actual_year_length(start: dt.date, end: dt.date) -> float:
     return 365.0
 
 
+def _yearfrac_days_us(sd: dt.date, ed: dt.date) -> float:
+    """YEARFRAC basis 0 (US 30/360) day count, as GetYearFrac in analysishelper.cxx.
+
+    It differs from DAYS360's US rule at the end of February: the end date moves
+    to the 30th only when the start date is also the last day of February, so
+    2010-02-28 to 2011-02-28 is 360 days (DAYS360 gives 358).
+    """
+    y1, m1, d1 = sd.year, sd.month, sd.day
+    y2, m2, d2 = ed.year, ed.month, ed.day
+    if d1 == 31:
+        d1 = 30
+    if d1 == 30 and d2 == 31:
+        d2 = 30
+    elif m1 == 2 and d1 == calendar.monthrange(y1, 2)[1]:
+        d1 = 30
+        if m2 == 2 and d2 == calendar.monthrange(y2, 2)[1]:
+            d2 = 30
+    return float((y2 - y1) * 360 + (m2 - m1) * 30 + (d2 - d1))
+
+
 @propagate_errors
 def yearfrac(start_date: Any, end_date: Any, basis: Any = 0) -> float:
     # Swap when start is after end. Excel and LibreOffice GetYearFrac return
     # a non-negative fraction either way. Bond callers check order themselves.
+    if isinstance(start_date, str):
+        start_date = text_to_serial(start_date)
+    if isinstance(end_date, str):
+        end_date = text_to_serial(end_date)
     try:
         s = float(start_date)
         e = float(end_date)
@@ -716,7 +740,7 @@ def yearfrac(start_date: Any, end_date: Any, basis: Any = 0) -> float:
     ed = serial_to_date(e)
     if sd is None or ed is None:
         return float("nan")
-    days = _days_between_dates(sd, ed, b)
+    days = _yearfrac_days_us(sd, ed) if b == 0 else _days_between_dates(sd, ed, b)
     if b == 1:
         return days / _actual_actual_year_length(sd, ed)
     return days / (365.0 if b == 3 else 360.0)
@@ -1445,19 +1469,38 @@ def scipy_stats() -> Any | None:
 
 
 def collect_a_values(*args: Any) -> np.ndarray:
-    """Collect flat float array for *A functions (AVERAGEA, MAXA, etc.)."""
-    # *A functions skip None (an empty cell). Callers are @propagate_errors, so
-    # no error token reaches here; text and blank strings count as 0, and a plain NaN stays NaN.
+    """Values for the *A functions (AVERAGEA, MAXA, MINA, STDEVA, VARA and their P forms).
+
+    An empty cell is skipped. Text in a referenced cell counts as 0, even "1.1" (MINA of cells
+    holding the text 1, 1.1 and 3 is 0). A logical cell arrives as its number, while the =PY()
+    bridge turns the text TRUE or FALSE into a bool, so a bool in a reference is text and counts
+    as 0 too. A direct or computed TRUE is 1 and direct text is 0. Callers check errors first.
+    """
     vals: list[float] = []
     for arg in args:
-        for v in np.asarray(arg, dtype=object).ravel():
-            if v is None:
+        in_ref = isinstance(arg, CalcRange)
+        for v in np.asarray(arg.values if in_ref else arg, dtype=object).ravel():
+            if is_range_blank(v) if in_ref else v is None:
+                continue
+            if isinstance(v, str) or (in_ref and isinstance(v, (bool, np.bool_))):
+                vals.append(0.0)
                 continue
             # A Python int bigger than the float range raises OverflowError, which
             # _to_float_or_none turns into None so the cell counts as 0 like other non-numbers.
             f = _to_float_or_none(v)
             vals.append(0.0 if f is None else f)
     return np.asarray(vals, dtype=float)
+
+
+def a_function(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """``propagate_errors`` for the *A functions, which keeps a one-cell range as a range so
+    collect_a_values can tell a referenced cell from a direct value."""
+    @wraps(fn)
+    def wrapper(*args: Any) -> Any:
+        err = params_error(*args)
+        return err if err is not None else fn(*args)
+
+    return wrapper
 
 
 def variance(values: np.ndarray, ddof: int, *, root: bool = False) -> float:
@@ -1493,16 +1536,53 @@ def npf_result(kind: str, *args: Any) -> float:
     return finite_or_nan(result)
 
 
+def _annuity_number(val: Any) -> float:
+    """An annuity argument as GetDouble reads it: the text TRUE or FALSE is 1 or 0 and numeric
+    text such as "0.01" or "1,000" is its number (PMT("0.01";"12";"200";"-300";"TRUE") works in
+    Calc). Other text raises ValueError, shown as #VALUE!."""
+    val = cell_value(val)
+    if isinstance(val, str):
+        text = val.strip()
+        logical = _LOGICAL_TEXT.get(text.upper())
+        if logical is not None:
+            return logical
+        parsed = parse_number_text(text, for_value=True) if text else None
+        if parsed is None:
+            raise ValueError(f"not a number: {val!r}")
+        return parsed
+    return float(val)
+
+
+def _calc_pmt(rate: float, nper: float, pv: float, fv: float, in_advance: bool) -> float:
+    """ScGetPMT (interpr2.cxx), with log1p and expm1 so a tiny rate such as 1E-16 stays accurate."""
+    if rate == 0.0:
+        return -(pv + fv) / nper
+    # rtl::math::log1p(-1) is -inf, so a rate of -100% pays 0 (Python's log1p raises there).
+    log_growth = -math.inf if rate == -1.0 else math.log1p(rate)
+    growth = nper * log_growth
+    if in_advance:
+        payment = (fv + pv * math.exp(growth)) * rate / (math.expm1((nper + 1) * log_growth) - rate)
+    else:
+        payment = (fv + pv * math.exp(growth)) * rate / math.expm1(growth)
+    return -payment
+
+
 def npf_annuity(kind: str, a: Any, b: Any, c: Any, d: Any, type_val: Any) -> float:
-    """Evaluate a numpy-financial annuity function (fv, nper, pmt, pv) with type 1 as beginning-of-period."""
-    # Only type 1 is beginning-of-period (FV, NPER, PMT, PV all use this rule; differs from Calc GetBool);
-    # any other type is end-of-period, never a multiplier in (1 + rate*type).
+    """FV, NPER, PMT or PV, with any nonzero type as beginning-of-period (GetBool, like Calc)."""
     # float() of an oversized int raises OverflowError, which the worker returns as #NUM! (Excel: #VALUE!).
-    a_f = float(a)
-    b_f = float(b)
-    c_f = float(c)
-    d_f = float(d)
-    t = 1 if int(float(type_val)) == 1 else 0
+    a_f = _annuity_number(a)
+    b_f = _annuity_number(b)
+    c_f = _annuity_number(c)
+    d_f = _annuity_number(d)
+    t = calc_bool_flag(type_val)
+    if t is None:
+        return float("nan")
+    if kind == "pmt":
+        try:
+            return finite_or_nan(_calc_pmt(a_f, b_f, c_f, d_f, bool(t)))
+        except (OverflowError, ZeroDivisionError, ValueError):
+            # A rate below -100% has no logarithm; Calc's log1p gives NaN there (#NUM!).
+            return float("nan")
     return npf_result(kind, a_f, b_f, c_f, d_f, t)
 
 
@@ -1892,16 +1972,15 @@ def criteria_reduce(
     return float(reduce(extract_numeric_array(cells, ignore_bool=False, propagate_nan=False).tolist())) if err is None else err
 
 
-def _complex_coeff(n: float) -> str:
-    """Format complex coefficient without trailing .0 on integers."""
-    return str(int(n)) if n.is_integer() else str(n)
-
-
 def from_complex(c: complex, suffix: str = "i") -> str:
-    """Convert Python complex to Calc string.
+    """Convert Python complex to Calc string, as ``Complex::GetString`` (``analysishelper.cxx``).
 
-    ``Complex::GetString`` (``analysishelper.cxx``) calls ``finiteOrThrow``
-    on both parts. Non-finite components raise ValueError instead of printing ``inf`` strings. macOS libm returns a non-finite complex for
+    Each part is written with ``%.15g`` (``GetString(double, bLeadingSign, 15)``), so IMCOS("1+j")
+    is 0.833730025131149-0.988897705762865j, not Python's 17-digit repr. An imaginary part of 1 or
+    -1 is written as the unit alone.
+
+    ``GetString`` calls ``finiteOrThrow`` on both parts. Non-finite components raise ValueError
+    instead of printing ``inf`` strings. macOS libm returns a non-finite complex for
     ``(1+1j)**inf`` and does not raise. Linux raises ``OverflowError``.
     Callers map this ``ValueError`` to ``#VALUE!``.
     """
@@ -1909,12 +1988,18 @@ def from_complex(c: complex, suffix: str = "i") -> str:
         raise ValueError("non-finite complex")
     real = c.real
     imag = c.imag
-    if imag == 0:
-        return _complex_coeff(real)
-    imag_part = ("-" if imag < 0 else "") + ("" if abs(imag) == 1 else _complex_coeff(abs(imag))) + suffix
-    if real == 0:
-        return imag_part
-    return _complex_coeff(real) + ("+" if imag > 0 else "") + imag_part
+    has_imag = imag != 0.0
+    has_real = not has_imag or real != 0.0
+    text = "%.15g" % real if has_real else ""
+    if has_imag:
+        if imag == 1.0:
+            text += "+" if has_real else ""
+        elif imag == -1.0:
+            text += "-"
+        else:
+            text += ("%+.15g" if has_real else "%.15g") % imag
+        text += "j" if suffix == "j" else "i"
+    return text
 
 
 def multi_criteria_mask(

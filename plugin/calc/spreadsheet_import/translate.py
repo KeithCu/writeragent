@@ -9,7 +9,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping
 
 from plugin.contrib.calc_formula_parser import FunctionNode, OperandNode, OperatorNode, RangeNode, parse_formula
 from plugin.calc.spreadsheet_import.models import ReportCode, TranslationResult
@@ -42,9 +42,16 @@ class TranslationError(ValueError):
 _CELL_PART_RE = re.compile(r"^(.*[.!])?(\$?[A-Za-z]{1,3}\$?\d+)$")
 
 
+# Calc's longest string in a formula is 1,023 characters (MAXSTRLEN, sc/inc/compiler.hxx): a
+# =PY() whose code is longer shows Err:513, so such a formula keeps its native form.
+MAX_CODE_CHARS = 1023
+
+
 class _CodegenState:
-    def __init__(self, cell_addr: str) -> None:
+    def __init__(self, cell_addr: str, names: Mapping[str, str] | None = None) -> None:
         self.cell_addr: str = cell_addr
+        # Named ranges by upper-case name -> absolute address ("$Sheet1.$A$1:$A$9"), when known.
+        self.names: Mapping[str, str] = names or {}
         # Map canonical_key(plain range) -> index in data array.
         # LibreOffice sheet names are case-insensitive: dedupe data_ranges with
         # canonical_key() after _split_trim_ref while keeping the first-seen
@@ -192,7 +199,10 @@ _SUMX_NUMBERS_ONLY = frozenset({"SUMX2MY2", "SUMX2PY2"})
 _SUM_LIKE = frozenset({"SUM", "PRODUCT"})
 # Functions where an empty single cell must not count as 0: the cell is passed as A1:A1.
 # PRODUCT(A1;2) is 2 and COUNT(A1) is 0 when A1 is empty.
-_CELL_AS_RANGE = frozenset({"PRODUCT", "COUNT", "COUNTA"})
+# The *A functions read a referenced cell's text as 0 but a direct text by the document's conversion
+# setting, so a single cell is passed as a range for the helper to tell them apart.
+_A_FUNCTIONS = frozenset({"AVERAGEA", "MAXA", "MINA", "STDEVA", "STDEVPA", "VARA", "VARPA"})
+_CELL_AS_RANGE = frozenset({"PRODUCT", "COUNT", "COUNTA"}) | _A_FUNCTIONS
 # COUNT and COUNTA skip, or count, an argument whose computation fails: COUNT(1/0;2) is 1 and
 # COUNTA(1/0) is 1. A computed argument is passed as a function so its error can be caught.
 _COUNT_FUNCTIONS = frozenset({"COUNT", "COUNTA"})
@@ -536,6 +546,15 @@ _ONE_VALUE_FUNCTIONS = frozenset({
     "LOWER", "MID", "MOD", "ODD", "POWER", "PROPER", "RADIANS", "REPT", "RIGHT", "ROUND",
     "ROUNDDOWN", "ROUNDUP", "SEC", "SECH", "SIGN", "SIN", "SINH", "SQRT", "T", "TAN", "TANH",
     "TRIM", "TRUNC", "UPPER", "VALUE",
+    # Every argument of these is one value too: COMBIN(E13:G13;2) in column F reads F13.
+    "ARABIC", "BASE", "BIN2DEC", "BIN2HEX", "BIN2OCT", "BITAND", "BITLSHIFT", "BITOR", "BITRSHIFT",
+    "BITXOR", "COMBIN", "COMBINA", "DATE", "DATEDIF", "DATEVALUE", "DAY", "DAYS", "DAYS360",
+    "DEC2BIN", "DEC2HEX", "DEC2OCT", "DECIMAL", "DELTA", "DOLLAR", "EDATE", "EOMONTH", "EXACT",
+    "FACTDOUBLE", "FIND", "FISHER", "FISHERINV", "FIXED", "GAMMA", "GAMMALN", "GESTEP", "HEX2BIN",
+    "HEX2DEC", "HEX2OCT", "HOUR", "ISEVEN", "ISODD", "ISOWEEKNUM", "MINUTE", "MONTH", "MROUND",
+    "NUMBERVALUE", "OCT2BIN", "OCT2DEC", "OCT2HEX", "PERMUT", "QUOTIENT", "REPLACE", "SEARCH",
+    "SECOND", "SUBSTITUTE", "TEXT", "TIME", "TIMEVALUE", "UNICHAR", "UNICODE", "WEEKDAY", "WEEKNUM",
+    "YEAR", "YEARFRAC",
 })
 # One-value functions whose arguments are all numbers. Calc converts TRUE/FALSE, a blank and
 # numeric text ("1", "50%") for them (ScInterpreter::GetDouble); NumPy raises on text and keeps
@@ -559,18 +578,29 @@ def _yields_number(node: Any) -> bool:
     return False
 
 
+# Lookups whose first argument is one value: outside an array formula Calc intersects a range
+# there with the formula's row or column, so VLOOKUP(A1:A9;...) in row 3 looks up A3.
+_LOOKUP_VALUE_FUNCTIONS = frozenset({"VLOOKUP", "HLOOKUP", "LOOKUP", "MATCH", "XLOOKUP", "XMATCH"})
 # Functions that pass a one-value result on without forcing array evaluation of their arguments.
 _INTERSECTION_CONTEXT = _ONE_VALUE_FUNCTIONS | frozenset({"IF", "IFERROR", "IFNA", "NOT"})
 
 
-def _intersect_range_arg(arg: Any, state: _CodegenState) -> str | None:
+def _intersect_range_arg(arg: Any, state: _CodegenState, *, as_range: bool = False) -> str | None:
     """Python for the cell of a literal range on the formula's row or column, or None to leave it.
 
     Raises TranslationError when the range has no such cell (Calc shows #VALUE!), so the formula stays native.
     """
-    if _ref_kind(arg) != "range":
+    kind = _ref_kind(arg)
+    if kind == "name":
+        # A named column in a one-value position is intersected like its range: VLOOKUP(column1;...)
+        # reads the cell of column1 on the formula's row.
+        address = state.names.get(str(arg.address).upper(), "")
+        if ":" not in address:
+            return None
+    elif kind == "range":
+        address = str(arg.address)
+    else:
         return None
-    address = str(arg.address)
     plain, mode = _split_trim_ref(address)
     if mode:
         return None
@@ -590,7 +620,9 @@ def _intersect_range_arg(arg: Any, state: _CodegenState) -> str | None:
         target = (col, sr)
     else:
         raise TranslationError("UNSUPPORTED_FUNCTION", f"range {address} has no cell on the formula's row or column")
-    return state.ref_expr(plain[: len(plain) - len(local)] + format_address(*target))
+    cell = plain[: len(plain) - len(local)] + format_address(*target)
+    # A lookup value is passed as a one-cell range, so an empty cell arrives as None, not 0.
+    return state.cell_range_expr(cell) if as_range else state.ref_expr(cell)
 
 
 def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
@@ -612,10 +644,11 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     first = node.args[0] if node.args else None
     if name in _SINGLE_CELL_BLANK_TESTS and _ref_kind(first) == "name":
         raise _blank_test_error(name)
-    if name == "ISTEXT" and _ref_kind(first) == "cell":
-        # A ="" cell is text to Calc but arrives as None like an empty cell, and a cell holding the
-        # text TRUE arrives as a logical, so ISTEXT of one cell keeps the native formula.
-        raise TranslationError("UNSUPPORTED_FUNCTION", "ISTEXT of a single cell stays native")
+    if name in ("ISTEXT", "ISLOGICAL") and _ref_kind(first) == "cell":
+        # A ="" cell is text to Calc but arrives as None like an empty cell, a cell holding the
+        # text TRUE arrives as a logical, and a TRUE() cell arrives as the number 1, so ISTEXT and
+        # ISLOGICAL of one cell keep the native formula.
+        raise TranslationError("UNSUPPORTED_FUNCTION", f"{name} of a single cell stays native")
     if name == "ISBLANK" and isinstance(first, RangeNode) and _ref_kind(first) == "cell" and len(node.args or []) == 1:
         if node is state.root:
             # =ISBLANK(A1) alone would only pass Calc's own answer through Python.
@@ -627,7 +660,7 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     intersect = name in _ONE_VALUE_FUNCTIONS and all(f in _INTERSECTION_CONTEXT for f in state.func_stack)
     text_positions = _text_arg_positions(name, node)
     arg_nodes = list(node.args or [])
-    if name in _SUM_LIKE and any(_is_text_operand(arg) for arg in arg_nodes):
+    if name in _SUM_LIKE | _A_FUNCTIONS and any(_is_text_operand(arg) for arg in arg_nodes):
         # Calc converts a direct text argument by the document's conversion setting.
         raise TranslationError("UNSUPPORTED_FUNCTION", f"{name} of a text argument stays native")
     if name in _COUNT_FUNCTIONS and any(_computes_from_range(arg) for arg in arg_nodes):
@@ -642,9 +675,13 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
             raise _blank_test_error(name)
         if name == "CONCATENATE" and _ref_kind(arg) == "range":
             raise TranslationError("UNSUPPORTED_FUNCTION", "CONCATENATE of a range stays native")
+    lookup_value = name in _LOOKUP_VALUE_FUNCTIONS and all(f in _INTERSECTION_CONTEXT for f in state.func_stack)
     state.func_stack.append(name)
     try:
-        crossed = [_intersect_range_arg(arg, state) if intersect else None for arg in (node.args or [])]
+        crossed = [
+            _intersect_range_arg(arg, state, as_range=lookup_value and i == 0) if intersect or (lookup_value and i == 0) else None
+            for i, arg in enumerate(node.args or [])
+        ]
         # An empty cell is "" in a text argument, not "0" (LEN(A1) is 0), and ISNUMBER of an empty
         # cell is FALSE: such a cell is passed as A1:A1.
         blank_cells = {i for i in text_positions if _ref_kind(arg_nodes[i]) == "cell"}
@@ -656,10 +693,18 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
             for arg in arg_nodes:
                 _check_sumx_single_cells(arg, "SUMX2MY2 or SUMX2PY2")
             blank_cells.update(i for i, arg in enumerate(arg_nodes) if _ref_kind(arg) == "cell")
+        if name in _LOOKUP_VALUE_FUNCTIONS and _ref_kind(first) == "cell":
+            # An empty lookup cell finds nothing in Calc (#N/A); passed as A1 it would be 0 and find 0.
+            blank_cells.add(0)
         if name in _CELL_AS_RANGE:
             for arg in arg_nodes:
                 _check_sumx_single_cells(arg, name)
             blank_cells.update(i for i, arg in enumerate(arg_nodes) if _ref_kind(arg) == "cell")
+        if name == "NPV":
+            # NPV skips an empty cell without counting a period, so its value cells are passed as ranges.
+            for arg in arg_nodes[1:]:
+                _check_sumx_single_cells(arg, name)
+            blank_cells.update(i for i, arg in enumerate(arg_nodes) if i > 0 and _ref_kind(arg) == "cell")
         args = [
             c or (_blank_cell(arg, state) if i in blank_cells else _emit_expr(arg, state))
             for i, (c, arg) in enumerate(zip(crossed, node.args or []))
@@ -1361,10 +1406,30 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
 }
 
 
-def _emit_with_ranges(ast: Any, cell_addr: str, keep: list[str] | None, flags: list[str] | None = None) -> tuple[_CodegenState, str]:
+def _in_formula_order(range_names: list[str], ast: Any) -> list[str]:
+    """*range_names* in the order their references appear in the formula, so the code reads
+    data[0], data[1], ... left to right. A cell passed as a one-cell range (A1:A1) takes the place
+    of A1; a name the formula does not spell keeps its relative place at the end."""
+    spelled = [canonical_key(_split_trim_ref(n.address)[0]) for n in ast if isinstance(n, RangeNode)]
+
+    def position(name: str) -> int:
+        key = canonical_key(name)
+        if key not in spelled and ":" in key:
+            head, _sep, tail = key.rpartition(":")
+            sheet, _dot, first = head.rpartition(".")
+            if first == tail.rpartition(".")[2]:
+                key = f"{sheet}.{first}" if sheet else first
+        return spelled.index(key) if key in spelled else len(spelled)
+
+    return sorted(range_names, key=position)
+
+
+def _emit_with_ranges(
+    ast: Any, cell_addr: str, keep: list[str] | None, flags: list[str] | None = None, names: Mapping[str, str] | None = None
+) -> tuple[_CodegenState, str]:
     """Register the formula's ranges in order (or exactly the ranges in *keep*, then the ISBLANK
     flags in *flags*), then emit the code."""
-    state = _CodegenState(cell_addr)
+    state = _CodegenState(cell_addr, names)
     if keep is None:
         for node in ast:
             if isinstance(node, RangeNode):
@@ -1386,7 +1451,9 @@ _SEARCH_SETTING_CALL_RE = re.compile(
 )
 
 
-def translate_formula(formula: str, cell_addr: str, *, functions_only: bool = False, search_mode: str = "") -> TranslationResult:
+def translate_formula(
+    formula: str, cell_addr: str, *, functions_only: bool = False, search_mode: str = "", names: Mapping[str, str] | None = None
+) -> TranslationResult:
     """Parse and codegen one Calc formula to ``result = …`` Python.
 
     With ``functions_only=True`` a formula that calls no function returns
@@ -1398,6 +1465,9 @@ def translate_formula(formula: str, cell_addr: str, *, functions_only: bool = Fa
 
     ``search_mode`` is the document's search settings (see ``document_search_mode``); when it is
     not Calc's default, code that matches text is run inside ``calc.searching``.
+
+    ``names`` maps the document's named ranges (upper-case name) to their absolute addresses, so a
+    named column in a one-value position can be intersected like a literal range.
     """
     if not formula or not formula.strip().startswith("="):
         return TranslationResult(ok=False, reason="PARSE_ERROR")
@@ -1414,21 +1484,21 @@ def translate_formula(formula: str, cell_addr: str, *, functions_only: bool = Fa
         has_function = found_function
         if functions_only and not found_function:
             return TranslationResult(ok=False, has_function=False)
-        state, body = _emit_with_ranges(ast, cell_addr, None)
+        state, body = _emit_with_ranges(ast, cell_addr, None, names=names)
         # Emit again when intersection added a range (a bare data spelled before it may now
         # mean the list of ranges) or left one unread.
         if state.used != set(state._ranges) or len(state._ranges) != len({canonical_key(_split_trim_ref(n.address)[0]) for n in ast if isinstance(n, RangeNode)}):
             # An intersected range is not read: emit again without it so =PY() is not passed it. The
             # cells read instead are registered up front too, so every reference is spelled data[i].
-            keep = [name for name in state._range_names if canonical_key(name) in state.used]
-            state, body = _emit_with_ranges(ast, cell_addr, keep)
+            keep = _in_formula_order([name for name in state._range_names if canonical_key(name) in state.used], ast)
+            state, body = _emit_with_ranges(ast, cell_addr, keep, names=names)
         if len(state.flag_names) > _MAX_BLANK_FLAGS:
             raise TranslationError("UNSUPPORTED_FUNCTION", f"more than {_MAX_BLANK_FLAGS} single cells tested for blank stay native")
         if state.flag_names:
             # The ISBLANK flags follow the ranges, so emit again with all of them known: every
             # argument is then spelled data[i] at its final place.
             keep = [name for name in state._range_names if canonical_key(name) in state.used]
-            state, body = _emit_with_ranges(ast, cell_addr, keep, state.flag_names)
+            state, body = _emit_with_ranges(ast, cell_addr, keep, state.flag_names, names=names)
     except TranslationError as exc:
         return TranslationResult(ok=False, reason=exc.reason, has_function=has_function)
     except IndexError:
@@ -1438,4 +1508,6 @@ def translate_formula(formula: str, cell_addr: str, *, functions_only: bool = Fa
 
     if search_mode and _SEARCH_SETTING_CALL_RE.search(body):
         body = f"calc.searching({search_mode!r}, lambda: {body})"
+    if len(body) > MAX_CODE_CHARS:
+        return TranslationResult(ok=False, reason="CODE_TOO_LONG", has_function=has_function)
     return TranslationResult(ok=True, code=body, data_ranges=state.data_ranges, has_function=has_function)

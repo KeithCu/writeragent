@@ -10,7 +10,7 @@ import re
 from typing import Any, TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
 from plugin.calc.address_utils import A1_CELL_RE, format_address, format_range, split_sheet_prefix
 from plugin.calc.bridge import used_range_address
@@ -39,8 +39,12 @@ def _local_refs(formula_upper: str, sheet_upper: str) -> list[str]:
     return [f"{col}{row}" for col, row in A1_CELL_RE.findall(masked)]
 
 
-def classify_cell(raw_val: Any, raw_formula: str) -> tuple[CellType, Any, str | None]:
+def classify_cell(raw_val: Any, raw_formula: str, is_formula: Callable[[], bool] | None = None) -> tuple[CellType, Any, str | None]:
     """Classify one cell from bulk ``getDataArray`` / ``getFormulaArray`` entries.
+
+    ``is_formula`` asks the sheet whether the cell holds a formula. It is called only when the two
+    entries cannot tell: a text cell "=B1" and a formula =B1 whose result is the text "=B1" read
+    the same in both arrays.
 
     Returns ``(type, value, formula)``.
     """
@@ -48,6 +52,10 @@ def classify_cell(raw_val: Any, raw_formula: str) -> tuple[CellType, Any, str | 
     if raw_text.startswith("{") and raw_text.endswith("}"):
         # Array formulas keep the ``{=…}`` wrapper; normalize would strip the braces.
         return "array_formula", raw_val, raw_text
+    if raw_text.startswith("=") and isinstance(raw_val, str) and raw_val == raw_text and not (is_formula is not None and is_formula()):
+        # A text cell that starts with "=" (typed into a Text-formatted cell) reads the same in
+        # getFormulaArray and getDataArray; a formula cell's data is its result, never its own text.
+        return "constant", raw_val, None
     if raw_text.startswith("="):
         if is_py_formula_text(raw_text):
             return "py_formula", raw_val, raw_text
@@ -61,8 +69,19 @@ def classify_cell(raw_val: Any, raw_formula: str) -> tuple[CellType, Any, str | 
     return "empty", None, None
 
 
-def ingest_from_arrays(*, sheet_name: str, start_col: int, start_row: int, data_array: Sequence[Sequence[Any]], formula_array: Sequence[Sequence[str]]) -> SheetModel:
-    """Build a :class:`SheetModel` from mocked or UNO-fetched 2D arrays."""
+def ingest_from_arrays(
+    *,
+    sheet_name: str,
+    start_col: int,
+    start_row: int,
+    data_array: Sequence[Sequence[Any]],
+    formula_array: Sequence[Sequence[str]],
+    is_formula_at: Callable[[int, int], bool] | None = None,
+) -> SheetModel:
+    """Build a :class:`SheetModel` from mocked or UNO-fetched 2D arrays.
+
+    ``is_formula_at(col, row)`` answers whether a cell holds a formula; see ``classify_cell``.
+    """
     if len(data_array) != len(formula_array):
         raise ValueError("data_array and formula_array row counts differ")
 
@@ -78,7 +97,8 @@ def ingest_from_arrays(*, sheet_name: str, start_col: int, start_row: int, data_
         for col_idx, (raw_val, raw_formula) in enumerate(zip(data_row, formula_row, strict=True)):
             abs_col = start_col + col_idx
             address = format_address(abs_col, abs_row)
-            cell_type, value, formula = classify_cell(raw_val, raw_formula)
+            ask = (lambda c=abs_col, r=abs_row: is_formula_at(c, r)) if is_formula_at is not None else None
+            cell_type, value, formula = classify_cell(raw_val, raw_formula, ask)
             cells[address] = CellRecord(address=address, type=cell_type, value=value, formula=formula, number_format=None)
 
     for cell in cells.values():
@@ -100,4 +120,14 @@ def ingest_sheet(sheet: Any, *, range_addr: Any | None = None) -> SheetModel:
     data_array = cell_range.getDataArray()
     formula_array = cell_range.getFormulaArray()
 
-    return ingest_from_arrays(sheet_name=sheet_name, start_col=addr.StartColumn, start_row=addr.StartRow, data_array=data_array, formula_array=formula_array)
+    def is_formula_at(col: int, row: int) -> bool:
+        return sheet.getCellByPosition(col, row).getType().value == "FORMULA"
+
+    return ingest_from_arrays(
+        sheet_name=sheet_name,
+        start_col=addr.StartColumn,
+        start_row=addr.StartRow,
+        data_array=data_array,
+        formula_array=formula_array,
+        is_formula_at=is_formula_at,
+    )

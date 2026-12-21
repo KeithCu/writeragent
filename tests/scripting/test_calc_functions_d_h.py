@@ -371,7 +371,8 @@ _D_H_BAD_INPUTS = [
     ("forecast-blank", "forecast", ("", [1.0, 2.0], [1.0, 2.0]), ValueError),
     ("forecast-zero", "forecast", (6, [1.0, 2.0], [0.0, 0.0]), _NAN),
     ("fv-blank", "fv", ("", 12, -100), ValueError),
-    ("fv-oor", "fv", (0.01, 12, -100, 0, float("inf")), OverflowError),
+    # An infinite type flag is #NUM!, the same cell result the OverflowError gave.
+    ("fv-oor", "fv", (0.01, 12, -100, 0, float("inf")), _NAN),
     ("fvschedule-text", "fvschedule", ("x", [0.1]), ValueError),
     ("fvschedule-blank", "fvschedule", ("", [0.1]), ValueError),
     ("fvschedule-oor", "fvschedule", (100, ["a"]), ValueError),

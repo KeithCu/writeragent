@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import re
+
 from dataclasses import asdict
 from typing import Any, Literal
 
@@ -57,6 +59,30 @@ def selection_range_address(selection: Any) -> Any:
     raise ValueError("Select a range of cells to convert, not a shape or object.")
 
 
+# A named range LibreOffice stores as one absolute cell or range: $Sheet1.$A$1 or $'My Sheet'.$A$1:$A$9.
+# The sheet must be absolute too: a relative sheet ("Sheet1." without "$") moves with the cell using the name.
+_ABSOLUTE_RANGE_RE = re.compile(r"\$(?:'(?:[^']|'')+'|[^.':;~!]+)\.\$[A-Z]{1,3}\$[0-9]+(?::\$[A-Z]{1,3}\$[0-9]+)?")
+
+
+def document_range_names(doc: Any, sheet: Any) -> dict[str, str]:
+    """The document's named ranges whose content is one absolute cell or range, by upper-case name.
+
+    A name local to *sheet* hides a document name of the same spelling there, so it is left out.
+    Relative names, multi-area names and expressions are left out too.
+    """
+    names: dict[str, str] = {}
+    ranges = doc.NamedRanges
+    for name in ranges.getElementNames():
+        content = str(ranges.getByName(name).getContent())
+        if _ABSOLUTE_RANGE_RE.fullmatch(content):
+            names[str(name).upper()] = content
+    local = getattr(sheet, "NamedRanges", None)
+    if local is not None:
+        for name in local.getElementNames():
+            names.pop(str(name).upper(), None)
+    return names
+
+
 def run_sheet_conversion(
     doc: Any,
     source_sheet: Any,
@@ -74,6 +100,7 @@ def run_sheet_conversion(
 
     model = ingest_sheet(source_sheet, range_addr=range_addr)
     model.search_mode = best_effort(lambda: document_search_mode(doc), "read document search settings", "")
+    model.names = best_effort(lambda: document_range_names(doc, source_sheet), "read named ranges", {})
     if preserve_formats:
         enrich_number_formats(source_sheet, model)
 

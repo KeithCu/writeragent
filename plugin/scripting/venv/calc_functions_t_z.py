@@ -40,6 +40,7 @@ from .calc_functions_util import (
     cell_text,
     cell_value,
     clean_paired_arrays,
+    a_function,
     collect_a_values,
     date_to_serial,
     datetime_to_serial,
@@ -683,12 +684,12 @@ def value(text: Any) -> float | np.ndarray:
     return map_scalar_args(_value_scalar, text)
 
 
-@propagate_errors
+@a_function
 def vara(*args: Any) -> float:
     return variance(collect_a_values(*args), 1)
 
 
-@propagate_errors
+@a_function
 def varpa(*args: Any) -> float:
     return variance(collect_a_values(*args), 0)
 
@@ -1058,7 +1059,8 @@ def xlookup(lookup_val: Any, lookup_arr: Any, return_arr: Any, if_not_found: Any
         return "Err:504"
     lookup_val = cell_value(lookup_val)
     err = first_error([lookup_val])
-    best_idx = None if err is not None else _find_match_index(lookup_val, lookup_arr, mm, sm)
+    # An empty lookup value finds nothing in Calc, not the first empty cell.
+    best_idx = None if err is not None or lookup_val is None or lookup_val == "" else _find_match_index(lookup_val, lookup_arr, mm, sm)
     if best_idx is None:
         # ScXLookup pushes #N/A (or the lookup error) when the 4th argument is omitted.
         # An explicit None is still returned.
@@ -1081,7 +1083,8 @@ def xmatch(lookup_val: Any, lookup_arr: Any, match_mode: int | float = 0, search
     err = first_error([lookup_val])
     if err is not None:
         return err
-    best_idx = _find_match_index(lookup_val, lookup_arr, mm, sm)
+    # An empty lookup value finds nothing in Calc (MATCH(D1;A1:A4;0) is #N/A when D1 is empty).
+    best_idx = None if lookup_val is None or lookup_val == "" else _find_match_index(lookup_val, lookup_arr, mm, sm)
     if best_idx is not None:
         return float(best_idx + 1)
     return NA_NAN

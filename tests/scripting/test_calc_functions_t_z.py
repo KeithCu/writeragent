@@ -231,6 +231,34 @@ def test_yearfrac_reversed_dates():
     assert abs(fwd - rev) < 1e-9
 
 
+def _serial(y: int, m: int, d: int) -> float:
+    return float((dt.date(y, m, d) - dt.date(1899, 12, 30)).days)
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "expected"),
+    [
+        # Values from LibreOffice 26.8 YEARFRAC(...;0). GetYearFrac moves the end date to the
+        # 30th only when the start is also the last day of February, unlike DAYS360.
+        ((2010, 2, 28), (2011, 2, 28), 1.0),
+        ((2000, 2, 29), (2008, 2, 29), 8.0),
+        ((2008, 2, 29), (2010, 2, 28), 2.0),
+        ((2010, 2, 28), (2010, 3, 31), 31 / 360),
+        ((2010, 1, 31), (2010, 2, 28), 28 / 360),
+        ((2010, 1, 31), (2010, 3, 31), 60 / 360),
+        ((2010, 3, 30), (2010, 3, 31), 0.0),
+        ((2010, 3, 31), (2010, 2, 28), 31 / 360),
+    ],
+)
+def test_yearfrac_basis0_matches_calc(start, end, expected):
+    assert calc.yearfrac(_serial(*start), _serial(*end), 0) == pytest.approx(expected)
+
+
+def test_yearfrac_reads_date_text():
+    # YEARFRAC("2008-01-31";DATE(2008;5;1);0) is 0.252777... in LibreOffice 26.8.
+    assert calc.yearfrac("2008-01-31", _serial(2008, 5, 1), 0) == pytest.approx(91 / 360)
+
+
 def test_trimmean_skips_blanks_and_text():
     # Regression R2: trimmean skips blanks, text, and bools per Excel spec
     assert calc.trimmean([1, 2, None, 4, 5], 0.2) == 3.0

@@ -884,3 +884,28 @@ def test_mirr_propagates_errors():
     rate_err = calc.mirr([1, -1], NA_NAN, 0.1)
     assert isinstance(rate_err, float) and math.isnan(rate_err) and nan_error_code(rate_err) == 0x7FFF
     assert calc.mirr([1, -1], 0.1, "#N/A") == "#N/A"
+
+
+@pytest.mark.parametrize(
+    ("call", "expected"),
+    [
+        # Values from LibreOffice 26.8: each part has 15 significant digits (%.15g).
+        (lambda: calc.imcos("1+j"), "0.833730025131149-0.988897705762865j"),
+        (lambda: calc.imdiv("1-j", "3-j"), "0.4-0.2j"),
+        (lambda: calc.imexp("9-2j"), "-3372.07274273649-7368.11336469684j"),
+        (lambda: calc.imlog10("3-j"), "0.5-0.139734490323774j"),
+        (lambda: calc.impower("8-2j", 9.2), "-169691027.479611-208555947.133373j"),
+        (lambda: calc.imsqrt("1+j"), "1.09868411346781+0.455089860562227j"),
+        # IMPOWER goes through log and polar form like libstdc++'s std::pow.
+        (lambda: calc.impower("2+3i", 3), "-46+9.00000000000001i"),
+        (lambda: calc.impower("i", 2), "-1+1.22464679914735e-16i"),
+        (lambda: calc.impower("3", 2), "9"),
+        (lambda: calc.complex(123456789012345678, 1), "1.23456789012346e+17+i"),
+        # A unit imaginary part is the unit alone.
+        (lambda: calc.imconjugate("3-i"), "3+i"),
+        (lambda: calc.imconjugate("-j"), "j"),
+        (lambda: calc.imconjugate("2.5i"), "-2.5i"),
+    ],
+)
+def test_complex_text_has_fifteen_digits(call, expected):
+    assert call() == expected
