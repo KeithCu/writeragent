@@ -141,6 +141,7 @@ __all__ = [
     "rept",
     "right",
     "round_",
+    "row_numbers",
     "rounddown",
     "roundsig",
     "roundup",
@@ -1794,3 +1795,8 @@ def rounddown(number: Any, digits: Any = OMITTED) -> float | str | np.ndarray:
     if digits is OMITTED:
         return map_number_args(lambda x: calc_round(x, OMITTED, ROUND_DOWN), number)
     return map_number_args(lambda x, d: calc_round(x, d, ROUND_DOWN), number, digits)
+
+
+def row_numbers(first: int, last: int) -> np.ndarray:
+    """ROW of a range: the row numbers first..last as one column, like the range itself."""
+    return np.arange(first, last + 1, dtype=float).reshape(-1, 1)

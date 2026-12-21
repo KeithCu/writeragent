@@ -479,8 +479,10 @@ def _emit_row_col(axis: int, node: FunctionNode, state: _CodegenState) -> str:
     start, end = (sr, er) if axis == 0 else (sc, ec)
     if start == end:
         return f"np.float64({start + 1})"
-    values = [float(v) for v in range(start + 1, end + 2)]
-    return f"np.array({values}, dtype=float)"
+    # A column of row numbers or a row of column numbers, shaped like the range, so
+    # (A1:A3>0)*ROW(A1:A3) pairs each cell with its own row.
+    helper = "row_numbers" if axis == 0 else "column_numbers"
+    return f"calc.{helper}({start + 1}, {end + 1})"
 
 
 def _fold_if(pairs: list[str], default: str, cond_of: Callable[[str], str]) -> str:
@@ -667,6 +669,10 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
             raise TranslationError("UNSUPPORTED_FUNCTION", "ISBLANK of a single cell alone stays native")
         # Calc's own ISBLANK of the cell is passed in, so the cell itself is not read.
         return f"calc.blank_flag({state.blank_flag(first.address)})"
+    if name in ("LINEST", "LOGEST") and len(node.args or []) > 3 and not _is_false_literal((node.args or [])[3]):
+        # The statistics rows (standard errors, r2, F, ...) are not ported, so a formula that asks
+        # for them keeps the native formula: INDEX(LOGEST(...;TRUE();TRUE());2;1) is a standard error.
+        raise TranslationError("UNSUPPORTED_FUNCTION", f"{name} statistics stay native")
     if _error_input_ref(name, list(node.args or [])):
         raise TranslationError("UNSUPPORTED_FUNCTION", f"{name} of a reference stays native (an error there stops =PY() before {name} runs)")
     intersect = name in _ONE_VALUE_FUNCTIONS and all(f in _INTERSECTION_CONTEXT for f in state.func_stack)
@@ -765,6 +771,12 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
             if isinstance(arg_nodes[i], (FunctionNode, OperatorNode)):
                 args[i] = f"lambda: {args[i]}"
     code = emitted(args)
+    if name == "INDEX" and one_value_context:
+        top_left = _index_whole_line_top_left(arg_nodes, state)
+        if top_left is not None:
+            # INDEX(I108:J109;0;1) is the column I108:I109, and a formula that wants one value
+            # reads its cell on the formula's own row, as for a range written in place.
+            code = f"{code[:-1]}, formula_cell='{state.cell_addr.replace('$', '')}', top_left='{top_left}')"
     if name == "INDEX" and _index_gives_sumx_reference(node, state):
         # INDEX returns a plain list, so a reference it gives loses its cell types: pass it as a range.
         code = f"calc.ref_cells({code})"
@@ -860,6 +872,54 @@ def _returns_reference(node: Any) -> bool:
         branches = [b for b in args[_BRANCH_ARGS[name]] if b is not None]
         return bool(branches) and all(_returns_reference(b) for b in branches)
     return False
+
+
+def _is_false_literal(node: Any) -> bool:
+    """FALSE(), FALSE, 0 or a left-out argument."""
+    if node is None:
+        return True
+    if isinstance(node, OperandNode):
+        text = str(node.tvalue).upper()
+        return text == "FALSE" or (node.tsubtype == "number" and float(text) == 0)
+    return isinstance(node, FunctionNode) and str(node.tvalue).upper() == "FALSE" and not node.args
+
+
+def _index_whole_line_top_left(args: list[Any], state: _CodegenState) -> str | None:
+    """Top-left cell of an INDEX source range when a row or column argument may be 0 or left out.
+
+    Such an INDEX gives a whole row or column of the range, which Calc then intersects with the
+    formula's cell. None when every position is a number other than 0, or the source is not a
+    range written in the formula or a named range.
+    """
+    source = args[0] if args else None
+    kind = _ref_kind(source)
+    if source is None:
+        return None
+    if kind == "name":
+        address = state.names.get(str(source.address).upper(), "")
+    elif kind == "range":
+        address = str(source.address)
+    else:
+        return None
+    plain, mode = _split_trim_ref(address)
+    _sheet, local = split_sheet_prefix(plain)
+    if mode or ":" not in local:
+        return None
+    try:
+        (sc, sr), (ec, er) = parse_range_string(local.replace("$", ""))
+    except ValueError:
+        return None
+    positions = args[1:3]
+    two_d = sc != ec and sr != er
+    if len(positions) < 2 and two_d:
+        # INDEX(A1:C3;2) is the whole second row.
+        return format_address(min(sc, ec), min(sr, er))
+    for arg in positions:
+        if arg is None or _ref_kind(arg) is not None:
+            return format_address(min(sc, ec), min(sr, er))
+        if isinstance(arg, OperandNode) and arg.tsubtype == "number" and float(str(arg.tvalue)) == 0:
+            return format_address(min(sc, ec), min(sr, er))
+    return None
 
 
 def _index_gives_sumx_reference(node: FunctionNode, state: _CodegenState) -> bool:

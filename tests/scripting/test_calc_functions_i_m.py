@@ -909,3 +909,19 @@ def test_mirr_propagates_errors():
 )
 def test_complex_text_has_fifteen_digits(call, expected):
     assert call() == expected
+
+
+def test_index_of_a_whole_line_reads_the_formula_cell():
+    grid = [["a", "b"], ["c", "d"]]  # I108:J109
+    # Column I on the formula's row: B108 reads I108, B109 reads I109, B107 has none (#VALUE!).
+    assert calc.index(grid, 0, 1, formula_cell="B109", top_left="I108") == "c"
+    assert calc.index(grid, None, 1, formula_cell="B108", top_left="I108") == "a"
+    assert calc.index(grid, 0, 1, formula_cell="B107", top_left="I108") == "#VALUE!"
+    # A whole row of a 3x3 range in column B, which the range does not cover.
+    three = [["a", "b", "c"], ["d", "e", "f"], ["g", "h", "i"]]
+    assert calc.index(three, 1, formula_cell="B19", top_left="H2") == "#VALUE!"
+    assert calc.index(three, 2, formula_cell="I19", top_left="H2") == "e"
+    # The whole range in one formula cell is #VALUE!.
+    assert calc.index(three, 0, 0, formula_cell="I3", top_left="H2") == "#VALUE!"
+    # Without the formula's cell the whole line is returned as before.
+    assert calc.index(grid, 0, 1) == [["a"], ["c"]]
