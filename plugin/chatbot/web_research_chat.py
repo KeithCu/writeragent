@@ -11,6 +11,7 @@ import posixpath
 from typing import Any, Mapping
 
 from plugin.chatbot.chat_session import ChatSession, message_text
+from plugin.chatbot.commons_search import is_commons_search_query, rewrite_commons_search_query
 from plugin.framework.i18n import _
 
 HISTORY_CLIP_CHARS = 4000
@@ -80,7 +81,11 @@ def web_search_engine_step_chat_text(query_for_engine: str) -> str:
     ``PanelEventsController.begin_inline_web_approval``.
     """
     block = "\n" + _("Tool: %s") % "web_search" + "\n"
-    block += _("This search query '%s' will be sent to the search engine.") % (query_for_engine,) + "\n\n"
+    if is_commons_search_query(query_for_engine):
+        shown = rewrite_commons_search_query(query_for_engine) or query_for_engine
+        block += _("This search query '%s' will be sent to Wikimedia Commons.") % (shown,) + "\n\n"
+    else:
+        block += _("This search query '%s' will be sent to the search engine.") % (query_for_engine,) + "\n\n"
     return block
 
 

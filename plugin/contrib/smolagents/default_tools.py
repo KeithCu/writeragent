@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 
+from plugin.chatbot.commons_search import is_commons_search_query, rewrite_commons_search_query, search_commons
 from plugin.framework.client.request_controls import wait_abortable
 from plugin.framework.client.requests import sync_request
 from plugin.framework.constants import BROWSER_USER_AGENT, USER_AGENT
@@ -51,7 +52,7 @@ _GARBAGE_RATIO_THRESHOLD = 0.5
 def _get_user_agent_for_url(url: str | None = None) -> str:
     """Return the appropriate User-Agent for a given URL.
 
-    - DuckDuckGo and Wikipedia: WriterAgent UA (truthful identification).
+    - DuckDuckGo, Wikipedia, and Wikimedia: WriterAgent UA (truthful identification).
     - Everything else: browser-style UA (assume random sites are paranoid).
     """
     if not url:
@@ -61,7 +62,7 @@ def _get_user_agent_for_url(url: str | None = None) -> str:
     except Exception:
         return USER_AGENT
 
-    if "duckduckgo.com" in host or "wikipedia.org" in host:
+    if "duckduckgo.com" in host or "wikipedia.org" in host or "wikimedia.org" in host:
         return USER_AGENT
     return BROWSER_USER_AGENT
 
@@ -434,6 +435,9 @@ class DuckDuckGoSearchTool(Tool):
             _SEARCH_GATE.release()
 
     def forward(self, query: str, recency: str | None = None) -> str:
+        if is_commons_search_query(query):
+            return self._forward_commons(query)
+
         recency_token = _norm_recency(recency)
         cache_key = _search_cache_key(query, recency_token)
         max_age_days = min(
@@ -564,6 +568,39 @@ class DuckDuckGoSearchTool(Tool):
                     result,
                     self._cache_max_mb * 1024 * 1024,
                 )
+        return result
+
+    def _forward_commons(self, query: str) -> str:
+        """Search Wikimedia Commons directly; recency does not apply."""
+        rewritten = rewrite_commons_search_query(query)
+        cache_key = "commons|" + " ".join(rewritten.split()).lower()
+        if self._cache_path and self._cache_max_mb > 0 and cache_key:
+            cached = _web_cache_get(
+                self._cache_path,
+                "search",
+                cache_key,
+                max_age_days=self._cache_max_age_days,
+            )
+            if cached is not None:
+                log.debug("web_cache: commons hit: %s" % (cache_key[:60] + "..." if len(cache_key) > 60 else cache_key))
+                return cached
+            log.debug("web_cache: commons miss: %s" % (cache_key[:60] + "..." if len(cache_key) > 60 else cache_key))
+
+        result = search_commons(query, max_results=self.max_results, cancel=self._cancel)
+        if (
+            self._cache_path
+            and self._cache_max_mb > 0
+            and cache_key
+            and not result.startswith(SEARCH_ERROR_PREFIX)
+            and not result.startswith("No results found")
+        ):
+            _web_cache_set(
+                self._cache_path,
+                "search",
+                cache_key,
+                result,
+                self._cache_max_mb * 1024 * 1024,
+            )
         return result
 
 

@@ -95,6 +95,44 @@ def test_web_search_recency_any_or_none_omits_df():
         assert "df" not in captured["params"], f"recency={recency} should omit df"
 
 
+def test_web_search_commons_query_does_not_call_duckduckgo():
+    captured = {}
+
+    def _fake_commons(query, max_results=10, cancel=None):
+        captured["query"] = query
+        captured["max_results"] = max_results
+        return "<h2>Search Results</h2>\nFile:PC Koubou Higashi-Osaka.jpg"
+
+    with (
+        patch("plugin.contrib.smolagents.default_tools.search_commons", side_effect=_fake_commons),
+        patch("plugin.contrib.smolagents.default_tools.sync_request") as ddg,
+    ):
+        result = DuckDuckGoSearchTool(cache_max_age_days=30).forward(
+            'site:commons.wikimedia.org "PC Koubou" jpg'
+        )
+
+    ddg.assert_not_called()
+    assert captured["query"] == 'site:commons.wikimedia.org "PC Koubou" jpg'
+    assert "File:PC Koubou Higashi-Osaka.jpg" in result
+
+
+def test_web_search_ordinary_query_still_posts_to_duckduckgo():
+    captured = {}
+
+    def _fake_sync_request(_url, data=None, _headers=None, **_kwargs):
+        captured["data"] = data
+        return _http_ok(b"<html><body>no results</body></html>")
+
+    with (
+        patch("plugin.contrib.smolagents.default_tools.sync_request", side_effect=_fake_sync_request),
+        patch("plugin.contrib.smolagents.default_tools.search_commons") as commons,
+    ):
+        DuckDuckGoSearchTool(cache_max_age_days=30).forward("AI news")
+
+    commons.assert_not_called()
+    assert captured["data"] == b"q=AI+news"
+
+
 def test_web_search_cache_key_includes_recency():
     plain = _search_cache_key("AI news", None)
     assert plain == "any|ai news"
