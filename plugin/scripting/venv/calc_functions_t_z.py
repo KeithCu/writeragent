@@ -1060,7 +1060,7 @@ def xlookup(lookup_val: Any, lookup_arr: Any, return_arr: Any, if_not_found: Any
     lookup_val = cell_value(lookup_val)
     err = first_error([lookup_val])
     # An empty lookup value finds nothing in Calc, not the first empty cell.
-    best_idx = None if err is not None or is_blank_value(lookup_val) else _find_match_index(lookup_val, lookup_arr, mm, sm)
+    best_idx = None if err is not None or lookup_val is None or lookup_val == "" else _find_match_index(lookup_val, lookup_arr, mm, sm)
     if best_idx is None:
         # ScXLookup pushes #N/A (or the lookup error) when the 4th argument is omitted.
         # An explicit None is still returned.
@@ -1084,7 +1084,7 @@ def xmatch(lookup_val: Any, lookup_arr: Any, match_mode: int | float = 0, search
     if err is not None:
         return err
     # An empty lookup value finds nothing in Calc (MATCH(D1;A1:A4;0) is #N/A when D1 is empty).
-    best_idx = None if is_blank_value(lookup_val) else _find_match_index(lookup_val, lookup_arr, mm, sm)
+    best_idx = None if lookup_val is None or lookup_val == "" else _find_match_index(lookup_val, lookup_arr, mm, sm)
     if best_idx is not None:
         return float(best_idx + 1)
     return NA_NAN

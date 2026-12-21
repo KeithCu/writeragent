@@ -573,7 +573,7 @@ _LOOKUP_VALUE_FUNCTIONS = frozenset({"VLOOKUP", "HLOOKUP", "LOOKUP", "MATCH", "X
 _INTERSECTION_CONTEXT = _ONE_VALUE_FUNCTIONS | frozenset({"IF", "IFERROR", "IFNA", "NOT"})
 
 
-def _intersect_range_arg(arg: Any, state: _CodegenState) -> str | None:
+def _intersect_range_arg(arg: Any, state: _CodegenState, *, as_range: bool = False) -> str | None:
     """Python for the cell of a literal range on the formula's row or column, or None to leave it.
 
     Raises TranslationError when the range has no such cell (Calc shows #VALUE!), so the formula stays native.
@@ -608,7 +608,9 @@ def _intersect_range_arg(arg: Any, state: _CodegenState) -> str | None:
         target = (col, sr)
     else:
         raise TranslationError("UNSUPPORTED_FUNCTION", f"range {address} has no cell on the formula's row or column")
-    return state.ref_expr(plain[: len(plain) - len(local)] + format_address(*target))
+    cell = plain[: len(plain) - len(local)] + format_address(*target)
+    # A lookup value is passed as a one-cell range, so an empty cell arrives as None, not 0.
+    return state.cell_range_expr(cell) if as_range else state.ref_expr(cell)
 
 
 def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
@@ -665,7 +667,7 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     state.func_stack.append(name)
     try:
         crossed = [
-            _intersect_range_arg(arg, state) if intersect or (lookup_value and i == 0) else None
+            _intersect_range_arg(arg, state, as_range=lookup_value and i == 0) if intersect or (lookup_value and i == 0) else None
             for i, arg in enumerate(node.args or [])
         ]
         # An empty cell is "" in a text argument, not "0" (LEN(A1) is 0), and ISNUMBER of an empty
