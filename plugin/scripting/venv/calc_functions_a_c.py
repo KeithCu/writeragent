@@ -1068,7 +1068,9 @@ def count(*args: Any) -> float:
             n += 1
         elif isinstance(val, str) and not is_coded_error(val):
             text = val.strip()
-            n += int(text.upper() in _LOGICAL_TEXT or (bool(text) and parse_number_text(text, for_value=True) is not None))
+            parsed = parse_number_text(text, for_value=True) if text else None
+            # "1e999" parses to an error NaN, which is not a number to count.
+            n += int(text.upper() in _LOGICAL_TEXT or (parsed is not None and math.isfinite(parsed)))
     return float(n)
 
 

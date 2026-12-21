@@ -236,11 +236,22 @@ def _may_be_range(node: Any) -> bool:
     return _ref_kind(node) in ("range", "name")
 
 
-def _is_range_arithmetic(node: Any) -> bool:
-    """True for an operator expression with a multi-cell range operand, such as A1:A6>0 or -B1:B3."""
-    if not isinstance(node, OperatorNode):
+def _computes_from_range(node: Any) -> bool:
+    """True for a computed argument that reads a multi-cell range, a name or a reference function
+    somewhere inside, such as A1:A6>0, ABS(A1:A3) or INDEX(A1:A2;1).
+
+    Outside an array formula Calc intersects such a range with the formula's row, and COUNTA counts
+    an empty cell that INDEX returns as nothing; a single cell (A1*2) reads the same in Python.
+    """
+    if isinstance(node, OperatorNode):
+        children = [node.left, node.right]
+    elif isinstance(node, FunctionNode):
+        if str(node.tvalue).upper().replace("_XLFN.", "") in _REFERENCE_FUNCTIONS:
+            return True
+        children = list(node.args or [])
+    else:
         return False
-    return any(_may_be_range(side) or _is_range_arithmetic(side) for side in (node.left, node.right) if side is not None)
+    return any(_may_be_range(c) or _computes_from_range(c) for c in children if c is not None)
 
 
 def _is_text_literal(node: Any) -> bool:
@@ -651,7 +662,7 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     if name in _SUM_LIKE | _A_FUNCTIONS and any(_is_text_operand(arg) for arg in arg_nodes):
         # Calc converts a direct text argument by the document's conversion setting.
         raise TranslationError("UNSUPPORTED_FUNCTION", f"{name} of a text argument stays native")
-    if name in _COUNT_FUNCTIONS and any(_is_range_arithmetic(arg) for arg in arg_nodes):
+    if name in _COUNT_FUNCTIONS and any(_computes_from_range(arg) for arg in arg_nodes):
         # Outside an array formula Calc intersects A1:A6>0 with the formula's row first, so
         # COUNT(A1:A6>0) counts one value or none, not six.
         raise TranslationError("UNSUPPORTED_FUNCTION", f"{name} of a computed range stays native")
