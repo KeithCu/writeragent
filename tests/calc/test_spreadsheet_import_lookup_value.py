@@ -62,6 +62,7 @@ def test_document_range_names_keeps_absolute_ranges_not_hidden_by_the_sheet():
         "column1": "$Sheet1.$AE$2:$AE$9",
         "Spaced": "$'My Sheet'.$B$2",
         "relative": "$Sheet1.A1:A9",
+        "relative_sheet": "Sheet1.$A$1:$A$9",
         "formula": "SUM($Sheet1.$A$1:$A$3)",
         "local": "$Sheet1.$A$1:$A$3",
     }))
