@@ -1859,3 +1859,21 @@ def test_npv_skips_the_blanks_of_a_large_range():
     # A blank in a range of 100 or more numbers arrives as a plain NaN, which is not an error.
     values = CalcRange([[1.0], [float("nan")], [2.0]] + [[None]] * 100)
     assert calc.npv(0.1, values) == pytest.approx(1 / 1.1 + 2 / 1.1**2)
+
+
+@pytest.mark.parametrize(
+    ("formula", "data", "expected"),
+    [
+        # An empty single cell is skipped (LibreOffice 26.8): VAR(1;2;3;E20) with E20 empty is 1.
+        ("=VAR(1;2;3;E20)", CalcRange([[None]]), 1.0),
+        ("=AVERAGE(A1;B1)", [CalcRange([[4]]), CalcRange([[None]])], 4.0),
+        ("=MIN(A1;B1)", [CalcRange([[4]]), CalcRange([[None]])], 4.0),
+        # The text TRUE in a cell arrives as a logical and is text: skipped. A direct TRUE counts.
+        ("=AVERAGE(A1:A2)", CalcRange([[True], [4]]), 4.0),
+        ("=AVERAGE(TRUE();3)", None, 2.0),
+    ],
+)
+def test_number_aggregates_skip_empty_cells_and_text(formula, data, expected):
+    res = translate_formula(formula, "Z9")
+    assert res.ok
+    assert eval(res.code, {"calc": calc, "np": np, "math": math, "data": data}) == pytest.approx(expected)
