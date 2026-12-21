@@ -87,6 +87,10 @@ def same_cell_ref(left: str, right: str) -> bool:
 
 def arg_overlaps_box(arg: str, box: tuple[int, int, int, int], *, sheet_name: str | None = None) -> bool:
     """True when a data-arg token (cell or range) shares a cell with the inclusive (left, top, right, bottom) *box*."""
+    token = arg.strip()
+    if token.upper().startswith("ISBLANK(") and token.endswith(")"):
+        # A spreadsheet import passes Calc's ISBLANK of one cell; that cell is the precedent.
+        arg = token[len("ISBLANK(") : -1]
     sheet, _rest = split_sheet_prefix(arg)
     if sheet and (sheet_name is None or sheet.casefold() != sheet_name.casefold()):
         return False
