@@ -98,6 +98,7 @@ LIBREPY_PLUGIN_FILES: tuple[str, ...] = (
     "plugin/calc/python/sheet_modify.py",
     "plugin/calc/python/collabora_formula.py",
     "plugin/calc/python/diagnostics.py",
+    "plugin/calc/python/doc_settings.py",
     "plugin/calc/python/init_script_editor.py",
     "plugin/calc/python/workbook_lifecycle.py",
     "plugin/calc/python/workbook_state.py",

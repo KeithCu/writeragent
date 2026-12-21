@@ -29,6 +29,7 @@ def test_sandbox_request_pickle_roundtrip() -> None:
         init_session_id="calc:doc1:init",
         init_script_hash="abc123",
         sandbox_policy={"network": False, "files": True, "os": False, "extra_modules": ""},
+        calc_settings={"null_date": [1904, 1, 1], "search": "r"},
     )
     frame_bytes = pack_pickle_frame(req.wire(), max_payload_bytes=DEFAULT_MAX_PAYLOAD_BYTES)
     decoded = read_pickle_frame(

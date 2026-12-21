@@ -29,7 +29,7 @@ def peel_execute_request(body: bytes) -> ExecuteRequestParts:
     delete this file. Multipart is the long-term ingress.
 
     Does not ``json.loads`` the ``data`` value (the large grid). ``code`` /
-    ``mode`` / ``timeout_ms`` / ``id`` / ``init_script`` are loaded as isolated
+    ``mode`` / ``timeout_ms`` / ``id`` / ``init_script`` / ``calc_settings`` are loaded as isolated
     values so the host can auth, route, and validate without a second codec
     stage for the payload.
     """
@@ -79,7 +79,7 @@ def peel_execute_request(body: bytes) -> ExecuteRequestParts:
             # both appear (last ``data`` still wins). Goes away with peel.
             if data_json is None:
                 data_json = _coerce_data_json_field(value_slice)
-        elif key in ("id", "code", "mode", "timeout_ms", "init_script", "session_id"):
+        elif key in ("id", "code", "mode", "timeout_ms", "init_script", "session_id", "calc_settings"):
             # mode is decoded only so a non-finite value is still a 400; routing reads ?session_id=
             fields[key] = _loads_small(value_slice)
 
@@ -105,7 +105,7 @@ def peel_execute_request(body: bytes) -> ExecuteRequestParts:
     if timeout_ms is not None and (not isinstance(timeout_ms, (int, float)) or isinstance(timeout_ms, bool)):
         raise ExecuteRequestError("timeout_ms must be a scalar", code=ec.INVALID_REQUEST)
 
-    return ExecuteRequestParts(req_id=req_id, code=fields.get("code"), timeout_ms=timeout_ms, init_script=fields.get("init_script"), data_json=data_json, has_session_id="session_id" in fields)
+    return ExecuteRequestParts(req_id=req_id, code=fields.get("code"), timeout_ms=timeout_ms, init_script=fields.get("init_script"), data_json=data_json, has_session_id="session_id" in fields, calc_settings=fields.get("calc_settings"))
 
 
 def _coerce_data_json_field(value_slice: bytes) -> bytes:

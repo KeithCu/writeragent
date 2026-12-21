@@ -31,6 +31,7 @@ import time
 from typing import Any, Callable
 
 from plugin.calc.python.collabora_formula import maybe_rewrite_collabora_py_formulas
+from plugin.calc.python.doc_settings import calc_settings_for
 from plugin.calc.python.geometric_recalc import (
     clear_in_memory_geometric_state,
     maybe_geometric_on_document_open,
@@ -306,6 +307,8 @@ _SAVE_DONE_EVENTS = frozenset({"OnSaveDone", "OnSaveAsDone", "OnSaveToDone"})
 # Factory ``private:factory/scalc`` fires OnNew, not OnLoadFinished. Geometric
 # strip state and the unload listener are set up on these events too.
 _OPEN_EVENTS = frozenset({"OnLoadFinished", "OnNew", "OnLoad", "OnCreate"})
+# Open events sent once the document's settings are in place: OnCreate comes before a load sets them.
+_SETTINGS_EVENTS = frozenset({"OnLoadFinished", "OnNew"})
 
 
 def _geometric_open_job(ctx: Any, doc: Any) -> None:
@@ -316,6 +319,17 @@ def _geometric_open_job(ctx: Any, doc: Any) -> None:
         state = best_effort(lambda: WorkbookState.for_doc(doc), "python_workbook_lifecycle: unload listener install")
         if state is not None:
             best_effort(lambda: arm_spill_registry(ctx, doc, state), "python_workbook_lifecycle: spill registry arm")
+
+
+def _open_jobs(ctx: Any, doc: Any, read_settings: bool) -> None:
+    # One marshal for both, so an open that cannot reach the main thread waits for one timeout.
+    best_effort(lambda: _geometric_open_job(ctx, doc), "python_workbook_lifecycle: geometric open")
+    # Read the =PY() settings block now, outside any recalculation, so the cells' calls send the
+    # cached copy. Only the events after which the document's settings are loaded ask for it.
+    if read_settings and is_calc(doc):
+        state = best_effort(lambda: WorkbookState.for_doc(doc), "python_workbook_lifecycle: settings state")
+        if state is not None:
+            calc_settings_for(ctx, doc, state)
 
 
 def _doc_from_event(event: Any) -> Any | None:
@@ -371,9 +385,9 @@ class _GlobalDocumentEventListener(BaseDocumentEventListener):
                 # builds), so a leftover shared =PY() sees the session id. Release bundles
                 # keep UNTAGGED_DUMMY_IS_CURRENT False, so a URP open there still marshals
                 # and can time out.
-                main.run(_geometric_open_job, self._ctx, doc)
+                main.run(_open_jobs, self._ctx, doc, name in _SETTINGS_EVENTS)
             except Exception:
-                log.warning("geometric recalc on open failed", exc_info=True)
+                log.warning("geometric recalc or settings read on open failed", exc_info=True)
         if name == "OnLoadFinished" or name in _SAVE_DONE_EVENTS:
             # Lazy: Run Python Script imports this module in Writer.
             from plugin.calc.excel_py_convert.auto_open import (
