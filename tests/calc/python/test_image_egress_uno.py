@@ -486,28 +486,25 @@ def test_image_note_joins_formula_undo_step_uno(ctx, doc):
 
     sheet = doc.getSheets().getByIndex(0)
     annotations = sheet.getAnnotations()
-    controller = doc.getCurrentController()
-    controller.setActiveSheet(sheet)
     um = doc.getUndoManager()
     assert um is not None
     um.clear()
 
-    dispatcher = ctx.ServiceManager.createInstanceWithContext("com.sun.star.frame.DispatchHelper", ctx)
-    frame = controller.getFrame()
     code = "result = 4109"
     formula = f'=PY("{code}")'
-
-    def enter_string(cell, text: str) -> None:
-        controller.select(cell)
-        prop = PropertyValue()
-        prop.Name = "StringName"
-        prop.Value = text
-        dispatcher.executeDispatch(frame, ".uno:EnterString", "", 0, (prop,))
 
     b3 = sheet.getCellByPosition(1, 2)
     d1 = sheet.getCellByPosition(3, 0)
     try:
-        enter_string(b3, formula)
+        # AutoCalc (and .uno:EnterString, which passes bInteraction=true) would
+        # interpret =PY("result = 4109") inside soffice; that non-image result
+        # posts clear_image_results_on_sheet and removes the note this test
+        # checks. UNO setFormula passes bInteraction=false and skips evaluation
+        # while AutoCalc is off (ScDocFunc::SetFormulaCell in
+        # sc/source/ui/docshell/docfunc.cxx), while still recording the cell's
+        # undo step.
+        doc.enableAutomaticCalculation(False)
+        b3.setFormula(formula)
         undo_titles = list(um.getAllUndoActionTitles())
         assert len(undo_titles) == 1
 
@@ -521,8 +518,8 @@ def test_image_note_joins_formula_undo_step_uno(ctx, doc):
         assert b3.getAnnotation().getString() == ""
 
         um.redo()
-        enter_string(d1, "a")
-        enter_string(d1, "b")
+        d1.setString("a")
+        d1.setString("b")
         um.undo()
         undo_before = list(um.getAllUndoActionTitles())
         redo_before = list(um.getAllRedoActionTitles())
@@ -539,6 +536,7 @@ def test_image_note_joins_formula_undo_step_uno(ctx, doc):
             annotations.removeByIndex(0)
         b3.setFormula("")
         d1.setFormula("")
+        doc.enableAutomaticCalculation(True)
         um.clear()
 
 
