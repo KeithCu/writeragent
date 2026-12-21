@@ -1528,7 +1528,10 @@ def sum_scalar(value: Any, reference: bool = False) -> Any:
 def sumproduct(*args: Any) -> float | str:
     if not args:
         return 0.0
+    # One value, whether a scalar such as K1>1 or a one-cell range K1:K1, is a 1x1 array, so
+    # SUMPRODUCT(K1:K1;J1:J1>1) multiplies the two cells instead of failing on a shape mismatch.
     arrays = [np.asarray(a, dtype=object) for a in args]
+    arrays = [a.reshape(1, 1) if a.size == 1 else a for a in arrays]
     # Excel SUMPRODUCT returns #VALUE! when the arrays are not the same shape.
     # Ravelling and stopping at min_len must not drop the tail and return a partial sum.
     shape = arrays[0].shape
