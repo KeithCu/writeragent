@@ -187,6 +187,15 @@ _TEXT_ARGS: dict[str, tuple[int, ...] | None] = {
 _CELLWISE_IS = frozenset({"ISBLANK", "ISLOGICAL", "ISNONTEXT", "ISNUMBER", "ISTEXT"})
 # SUMX2MY2 and SUMX2PY2 skip a pair when either cell is empty; SUMXMY2 counts an empty cell as 0.
 _SUMX_NUMBERS_ONLY = frozenset({"SUMX2MY2", "SUMX2PY2"})
+# SUM and PRODUCT read their arguments alike (IterateParameters, interpr6.cxx): a reference adds
+# its numbers and skips text, a computed TRUE is 1 and computed text is #VALUE!.
+_SUM_LIKE = frozenset({"SUM", "PRODUCT"})
+# Functions where an empty single cell must not count as 0: the cell is passed as A1:A1.
+# PRODUCT(A1;2) is 2 and COUNT(A1) is 0 when A1 is empty.
+_CELL_AS_RANGE = frozenset({"PRODUCT", "COUNT", "COUNTA"})
+# COUNT and COUNTA skip, or count, an argument whose computation fails: COUNT(1/0;2) is 1 and
+# COUNTA(1/0) is 1. A computed argument is passed as a function so its error can be caught.
+_COUNT_FUNCTIONS = frozenset({"COUNT", "COUNTA"})
 _SUMX_FUNCTIONS = _SUMX_NUMBERS_ONLY | {"SUMXMY2"}
 
 
@@ -215,6 +224,13 @@ def _may_be_single_cell(node: Any) -> bool:
 
 def _may_be_range(node: Any) -> bool:
     return _ref_kind(node) in ("range", "name")
+
+
+def _is_range_arithmetic(node: Any) -> bool:
+    """True for an operator expression with a multi-cell range operand, such as A1:A6>0 or -B1:B3."""
+    if not isinstance(node, OperatorNode):
+        return False
+    return any(_may_be_range(side) or _is_range_arithmetic(side) for side in (node.left, node.right) if side is not None)
 
 
 def _is_text_literal(node: Any) -> bool:
@@ -253,18 +269,19 @@ def _error_input_ref(name: str, args: list[Any]) -> bool:
 _MAX_BLANK_FLAGS = 3
 
 
-def _check_sumx_single_cells(node: Any) -> None:
-    """Keep SUMX2MY2 and SUMX2PY2 native when a named range, which may be one empty cell, is an
-    operand, and when a single cell is chosen by IF or CHOOSE, which passes it as the cell."""
+def _check_sumx_single_cells(node: Any, what: str) -> None:
+    """Keep a function where an empty cell must not count as 0 (SUMX2MY2, SUMX2PY2, PRODUCT,
+    COUNT, COUNTA) native when a named range, which may be one empty cell, is an operand, and when
+    a single cell is chosen by IF or CHOOSE, which passes it as the cell."""
     if _ref_kind(node) == "name":
-        raise _blank_test_error("SUMX2MY2 or SUMX2PY2")
+        raise _blank_test_error(what)
     if isinstance(node, FunctionNode) and str(node.tvalue).upper() in ("IF", "CHOOSE"):
         branches = list(node.args or [])[_BRANCH_ARGS[str(node.tvalue).upper()]]
         if any(_ref_kind(b) in ("cell", "name") for b in branches if b is not None):
-            raise _blank_test_error("SUMX2MY2 or SUMX2PY2")
+            raise _blank_test_error(what)
         for b in branches:
             if b is not None:
-                _check_sumx_single_cells(b)
+                _check_sumx_single_cells(b, what)
 
 
 def _blank_cell(node: Any, state: _CodegenState) -> str:
@@ -598,11 +615,15 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     intersect = name in _ONE_VALUE_FUNCTIONS and all(f in _INTERSECTION_CONTEXT for f in state.func_stack)
     text_positions = _text_arg_positions(name, node)
     arg_nodes = list(node.args or [])
-    if name == "SUM" and any(_is_text_operand(arg) for arg in arg_nodes):
+    if name in _SUM_LIKE and any(_is_text_operand(arg) for arg in arg_nodes):
         # Calc converts a direct text argument by the document's conversion setting.
-        raise TranslationError("UNSUPPORTED_FUNCTION", "SUM of a text argument stays native")
-    if name == "SUM" and any(_sum_arg_kind(arg) == "mixed" for arg in arg_nodes):
-        raise TranslationError("UNSUPPORTED_FUNCTION", "SUM of an IF that mixes a reference and a computed value stays native")
+        raise TranslationError("UNSUPPORTED_FUNCTION", f"{name} of a text argument stays native")
+    if name in _COUNT_FUNCTIONS and any(_is_range_arithmetic(arg) for arg in arg_nodes):
+        # Outside an array formula Calc intersects A1:A6>0 with the formula's row first, so
+        # COUNT(A1:A6>0) counts one value or none, not six.
+        raise TranslationError("UNSUPPORTED_FUNCTION", f"{name} of a computed range stays native")
+    if name in _SUM_LIKE and any(_sum_arg_kind(arg) == "mixed" for arg in arg_nodes):
+        raise TranslationError("UNSUPPORTED_FUNCTION", f"{name} of an IF that mixes a reference and a computed value stays native")
     for i in text_positions:
         arg = arg_nodes[i]
         if name in _JOIN_FUNCTIONS and _ref_kind(arg) == "name":
@@ -621,7 +642,11 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
             # An empty single cell arrives as 0, and SUMX2MY2 and SUMX2PY2 would count that pair,
             # which Calc drops: SUMX2PY2(A1;B1) is 0 when A1 is empty and B1 is 3.
             for arg in arg_nodes:
-                _check_sumx_single_cells(arg)
+                _check_sumx_single_cells(arg, "SUMX2MY2 or SUMX2PY2")
+            blank_cells.update(i for i, arg in enumerate(arg_nodes) if _ref_kind(arg) == "cell")
+        if name in _CELL_AS_RANGE:
+            for arg in arg_nodes:
+                _check_sumx_single_cells(arg, name)
             blank_cells.update(i for i, arg in enumerate(arg_nodes) if _ref_kind(arg) == "cell")
         args = [
             c or (_blank_cell(arg, state) if i in blank_cells else _emit_expr(arg, state))
@@ -639,8 +664,10 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
         for i in range(len(arg_nodes))[_BRANCH_ARGS[name]]:
             if _is_error_spelled_text(arg_nodes[i]):
                 args[i] = f"calc.literal_text({args[i]})"
-    if name == "SUM":
+    if name in _SUM_LIKE:
         args = [_sum_argument(code, arg, len(arg_nodes) > 1) for code, arg in zip(args, arg_nodes)]
+    if name in _COUNT_FUNCTIONS:
+        args = [f"lambda: {a}" if isinstance(n, (FunctionNode, OperatorNode)) and not _is_logical_literal(n) else a for a, n in zip(args, arg_nodes)]
     if name in _SUMX_FUNCTIONS:
         # A single cell arrives as its value, so one holding the text "#REF!" would be that error:
         # pass a reference as a range. INDEX wraps itself, only when its source is a reference.
@@ -727,7 +754,7 @@ def _is_sum_value(state: _CodegenState) -> bool:
     """True when the function being emitted gives SUM or VDB its value: a SUM or VDB argument, or a
     branch of IF/CHOOSE/IFERROR that is itself such a value."""
     for outer in reversed(state.func_stack):
-        if outer in ("SUM", "VDB"):
+        if outer in ("SUM", "PRODUCT", "VDB"):
             return True
         if outer not in _BRANCH_ARGS:
             return False
@@ -893,11 +920,11 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "DISC": _calc("disc", 4, 5),
     "SUM": _calc("sum_", 1),
     "AVERAGE": _numbers_agg("AVERAGE", "np.mean"),
-    "PRODUCT": _arity("PRODUCT", 1, None, lambda a: f"np.prod({a[0]})" if len(a) == 1 else f"np.prod([np.prod(x) for x in [{', '.join(a)}]])"),
+    "PRODUCT": _calc("product", 1),
     "MAX": _numbers_agg("MAX", "calc.max_or_zero"),
     "MIN": _numbers_agg("MIN", "calc.min_or_zero"),
-    "COUNT": _arity("COUNT", 1, None, lambda a: f"np.sum(np.isfinite(np.asarray({a[0]}, dtype=float).ravel()))" if len(a) == 1 else f"sum(np.sum(np.isfinite(np.asarray(x, dtype=float).ravel())) for x in [{', '.join(a)}])"),
-    "COUNTA": _arity("COUNTA", 1, None, lambda a: f"sum(1 for x in np.asarray({a[0]}).ravel() if x is not None and calc.py_str(x) != '')" if len(a) == 1 else f"sum(sum(1 for val in np.asarray(x).ravel() if val is not None and calc.py_str(val) != '') for x in [{', '.join(a)}])"),
+    "COUNT": _calc("count", 1),
+    "COUNTA": _calc("counta", 1),
     "ABS": _exact("ABS", 1, "np.abs({0})"),
     "SQRT": _exact("SQRT", 1, "np.sqrt({0})"),
     "SIGN": _exact("SIGN", 1, "np.sign({0})"),

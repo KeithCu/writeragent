@@ -17,10 +17,12 @@ from typing import Any
 
 import numpy as np
 
+from plugin.contrib.smolagents.local_python_executor import InterpreterError
 from plugin.scripting.calc_range import CalcRange
 
 from .calc_functions_i_m import mode
 from .calc_functions_util import (
+    _LOGICAL_TEXT,
     calc_ceil_floor,
     calc_ceil_floor_xcl,
     map_number_args,
@@ -51,9 +53,11 @@ from .calc_functions_util import (
     from_complex,
     is_calc_error,
     is_range_blank,
+    is_coded_error,
     logical_bits,
     match_criteria,
     multi_criteria_mask,
+    parse_number_text,
     propagate_errors,
     py_str,
     range_cells,
@@ -123,6 +127,8 @@ __all__ = [
     "confidence_norm",
     "cot",
     "coth",
+    "count",
+    "counta",
     "countif",
     "countifs",
     "coupdaybs",
@@ -1017,6 +1023,73 @@ def coth(x: Any) -> float:
     if not math.isfinite(xv):
         return float("nan")
     return float(1.0 / math.tanh(xv))
+
+
+def _count_arg(arg: Any) -> tuple[bool, Any]:
+    """(ok, value) of one COUNT or COUNTA argument; a computed argument arrives as a function, and
+    ok is False when computing it fails (1/0), as an error value in Calc."""
+    if callable(arg) and not isinstance(arg, CalcRange):
+        try:
+            return True, arg()
+        except InterpreterError:
+            raise
+        except Exception:
+            return False, None
+    return True, arg
+
+
+def _is_count_number(v: Any) -> bool:
+    return isinstance(v, (int, float, np.integer, np.floating)) and not isinstance(v, (bool, np.bool_)) and math.isfinite(float(v))
+
+
+def count(*args: Any) -> float:
+    """COUNT (ScCount, interpr6.cxx): the numbers among the arguments.
+
+    In a reference only number cells count: text, the text TRUE (which arrives as a logical) and
+    blanks do not, while a TRUE() cell arrives as 1 and counts. A computed value counts when it is
+    a number, a logical, or text that reads as a number: COUNT(TRUE();"1";"x";1) is 3. An error,
+    computed or raised, does not count: COUNT(1/0;2) is 1. A computed array counts its numbers, and
+    every element of a comparison such as A1:A3>0.
+    """
+    n = 0
+    for arg in args:
+        ok, val = _count_arg(arg)
+        if not ok:
+            continue
+        if isinstance(val, CalcRange):
+            n += sum(1 for row in val.values for v in row if _is_count_number(v))
+        elif isinstance(val, np.ndarray) and val.dtype.kind == "b":
+            n += val.size
+        elif isinstance(val, (np.ndarray, list, tuple)):
+            # An object array can hold cells (a trimmed range), where a logical is the text TRUE.
+            n += sum(1 for v in np.asarray(val, dtype=object).ravel() if _is_count_number(v))
+        elif isinstance(val, (bool, np.bool_)) or _is_count_number(val):
+            n += 1
+        elif isinstance(val, str) and not is_coded_error(val):
+            text = val.strip()
+            n += int(text.upper() in _LOGICAL_TEXT or (bool(text) and parse_number_text(text, for_value=True) is not None))
+    return float(n)
+
+
+def counta(*args: Any) -> float:
+    """COUNTA (ScCount2, interpr6.cxx): the non-empty values among the arguments.
+
+    In a reference every cell that is not empty counts. A cell holding ="" counts in Calc but
+    arrives as None like an empty cell, so it is not counted here. Every computed value counts,
+    even "" or an error: COUNTA("";1) is 2 and COUNTA(1/0) is 1.
+    """
+    n = 0
+    for arg in args:
+        ok, val = _count_arg(arg)
+        if not ok:
+            n += 1
+        elif isinstance(val, CalcRange):
+            n += sum(1 for row in val.values for v in row if not is_range_blank(v))
+        elif isinstance(val, (np.ndarray, list, tuple)):
+            n += sum(1 for v in np.asarray(val, dtype=object).ravel() if v is not None)
+        else:
+            n += 1
+    return float(n)
 
 
 def countif(r: Any, crit: Any) -> float | str:
