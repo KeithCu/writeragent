@@ -71,7 +71,6 @@ from .coerce import is_blank_value
 
 __all__ = [
     "blank_flag",
-    "cell_blank",
     "iso_ceiling",
     "iferror",
     "ifna",
@@ -471,19 +470,6 @@ def blank_flag(flag: Any) -> bool:
         while isinstance(value, (list, tuple)) and value:
             value = value[0]
     return bool(value) and not isinstance(value, str)
-
-
-def cell_blank(value: Any, flag: Any) -> Any:
-    """One cell's value as Calc sees it, given ISBLANK(cell) from Calc.
-
-    A single cell reaches =PY() as 0 when it is empty and as None when it holds ="", so Python
-    cannot tell those apart from a 0 or a blank. With the flag, an empty cell is None (as a blank
-    in a range) and a cell holding ="" is "".
-    """
-    if blank_flag(flag):
-        return None
-    cell = cell_value(value)
-    return "" if cell is None else value
 
 
 def isblank(val: Any) -> bool:
