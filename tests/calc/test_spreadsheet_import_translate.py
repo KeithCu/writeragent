@@ -1843,3 +1843,19 @@ def test_an_argument_of_only_spaces_is_empty():
     assert not res.ok
     assert res.reason == "UNSUPPORTED_ARITY"
     assert translate_formula("=PMT(0.01; 12; 100)", "Z1").ok
+
+
+def test_npv_skips_an_empty_single_cell_without_a_period():
+    # NPV(0.5;F1;F2;F3;F4) with F2 and F4 empty is 1/1.5 + 3/1.5^2 in Calc: an empty cell is no period.
+    res = translate_formula("=NPV(0.5;F1;F2;F3;F4)", "A4")
+    assert res.ok
+    assert res.data_ranges == ["F1:F1", "F2:F2", "F3:F3", "F4:F4"]
+    data = [CalcRange([[1]]), CalcRange([[None]]), CalcRange([[3]]), CalcRange([[None]])]
+    got = eval(res.code, {"calc": calc, "np": np, "math": math, "data": data})
+    assert got == pytest.approx(1 / 1.5 + 3 / 1.5**2)
+
+
+def test_npv_skips_the_blanks_of_a_large_range():
+    # A blank in a range of 100 or more numbers arrives as a plain NaN, which is not an error.
+    values = CalcRange([[1.0], [float("nan")], [2.0]] + [[None]] * 100)
+    assert calc.npv(0.1, values) == pytest.approx(1 / 1.1 + 2 / 1.1**2)

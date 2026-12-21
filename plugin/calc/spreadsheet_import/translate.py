@@ -674,6 +674,11 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
             for arg in arg_nodes:
                 _check_sumx_single_cells(arg, name)
             blank_cells.update(i for i, arg in enumerate(arg_nodes) if _ref_kind(arg) == "cell")
+        if name == "NPV":
+            # NPV skips an empty cell without counting a period, so its value cells are passed as ranges.
+            for arg in arg_nodes[1:]:
+                _check_sumx_single_cells(arg, name)
+            blank_cells.update(i for i, arg in enumerate(arg_nodes) if i > 0 and _ref_kind(arg) == "cell")
         args = [
             c or (_blank_cell(arg, state) if i in blank_cells else _emit_expr(arg, state))
             for i, (c, arg) in enumerate(zip(crossed, node.args or []))

@@ -28,6 +28,7 @@ from .calc_functions_util import (
     CalcErrorValue,
     CalcErrorToken,
     CalcText,
+    argument_error,
     calc_round,
     DIV0_NAN,
     ILLEGAL_ARGUMENT_NAN,
@@ -362,11 +363,16 @@ def nper(rate: Any, pmt_val: Any, pv_val: Any, fv_val: Any = 0, type_val: Any = 
 def npv(rate: Any, *args: Any) -> float | str:
     # ScNPV (interpr2.cxx): the first error in argument order (rate first) is the result;
     # booleans are numbers; blank and text cells are skipped without a period.
-    cells = [v for arg in args for v in np.asarray(arg, dtype=object).ravel()]
-    err = first_error([*np.asarray(rate, dtype=object).ravel(), *cells])
+    # A blank in a large numeric range arrives as a plain NaN; it is skipped like None. A single
+    # cell arrives as a one-cell range, so an empty one is skipped too (NPV(0.5;F1;F2) with F1 empty
+    # has one period, not two).
+    err = first_error([cell_value(rate)])
+    if err is None:
+        err = next((e for e in (argument_error(arg) for arg in args) if e is not None), None)
     if err is not None:
         return err
-    r = float(rate)
+    cells = [v for arg in args for v in np.asarray(arg.values if isinstance(arg, CalcRange) else arg, dtype=object).ravel() if not is_range_blank(v)]
+    r = float(cell_value(rate))
     res = 0.0
     period = 0
     try:
