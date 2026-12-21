@@ -19,6 +19,7 @@ from plugin.framework.uno_context import create_property_value, get_desktop
 from plugin.scripting.venv_worker import run_code_in_user_venv
 from plugin.testing_runner import native_test
 from tests.harness.uno_profile_config import repo_venv_in_profile
+from tests.testing_utils import TestingFactory
 
 
 def _new_calc(ctx):
@@ -42,7 +43,7 @@ def test_settings_block_reads_the_document_locale_and_options(ctx):
         assert block["days"][0] == "Sonntag" and len(block["days"]) == 7, block
         assert block["currency"] == "€", block
     finally:
-        doc.close(True)
+        TestingFactory.close_doc(doc)
 
 
 @native_test(timeout=90)
@@ -57,7 +58,7 @@ def test_converted_year_follows_a_1904_null_date(ctx):
         sheet.getCellRangeByName("A1").setValue(0)
         sheet.getCellRangeByName("B1").setFormula("=YEAR(A1)")
         doc.storeToURL(url, ())
-        doc.close(True)
+        TestingFactory.close_doc(doc)
         doc = get_desktop(ctx).loadComponentFromURL(url, "_blank", 0, (create_property_value("Hidden", True),))
         tr = translate_formula("=YEAR(A1)", "C1")
         assert tr.ok, tr
@@ -70,5 +71,5 @@ def test_converted_year_follows_a_1904_null_date(ctx):
         native = doc.getSheets().getByIndex(0).getCellRangeByName("B1").getValue()
         assert native == 1904 and res["result"] == native, (native, res)
     finally:
-        doc.close(True)
+        TestingFactory.close_doc(doc)
         shutil.rmtree(tmp, ignore_errors=True)
