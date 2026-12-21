@@ -39,6 +39,7 @@ from .calc_functions_util import (
     as_2d,
     as_nonzero,
     base_to_dec,
+    a_function,
     collect_a_values,
     compare_cells,
     convert_base,
@@ -639,7 +640,7 @@ def avedev(*args: Any) -> float:
     return float(np.mean(np.abs(arr - np.mean(arr))))
 
 
-@propagate_errors
+@a_function
 def averagea(*args: Any) -> float:
     # Blank strings and whitespace stay in the denominator as 0, same as text:
     # Calc AVERAGEA(10,"",20) is 10, not 15. collect_a_values counts blank

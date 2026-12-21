@@ -197,7 +197,10 @@ _SUMX_NUMBERS_ONLY = frozenset({"SUMX2MY2", "SUMX2PY2"})
 _SUM_LIKE = frozenset({"SUM", "PRODUCT"})
 # Functions where an empty single cell must not count as 0: the cell is passed as A1:A1.
 # PRODUCT(A1;2) is 2 and COUNT(A1) is 0 when A1 is empty.
-_CELL_AS_RANGE = frozenset({"PRODUCT", "COUNT", "COUNTA"})
+# The *A functions read a referenced cell's text as 0 but a direct text by the document's conversion
+# setting, so a single cell is passed as a range for the helper to tell them apart.
+_A_FUNCTIONS = frozenset({"AVERAGEA", "MAXA", "MINA", "STDEVA", "STDEVPA", "VARA", "VARPA"})
+_CELL_AS_RANGE = frozenset({"PRODUCT", "COUNT", "COUNTA"}) | _A_FUNCTIONS
 # COUNT and COUNTA skip, or count, an argument whose computation fails: COUNT(1/0;2) is 1 and
 # COUNTA(1/0) is 1. A computed argument is passed as a function so its error can be caught.
 _COUNT_FUNCTIONS = frozenset({"COUNT", "COUNTA"})
@@ -605,10 +608,11 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     first = node.args[0] if node.args else None
     if name in _SINGLE_CELL_BLANK_TESTS and _ref_kind(first) == "name":
         raise _blank_test_error(name)
-    if name == "ISTEXT" and _ref_kind(first) == "cell":
-        # A ="" cell is text to Calc but arrives as None like an empty cell, and a cell holding the
-        # text TRUE arrives as a logical, so ISTEXT of one cell keeps the native formula.
-        raise TranslationError("UNSUPPORTED_FUNCTION", "ISTEXT of a single cell stays native")
+    if name in ("ISTEXT", "ISLOGICAL") and _ref_kind(first) == "cell":
+        # A ="" cell is text to Calc but arrives as None like an empty cell, a cell holding the
+        # text TRUE arrives as a logical, and a TRUE() cell arrives as the number 1, so ISTEXT and
+        # ISLOGICAL of one cell keep the native formula.
+        raise TranslationError("UNSUPPORTED_FUNCTION", f"{name} of a single cell stays native")
     if name == "ISBLANK" and isinstance(first, RangeNode) and _ref_kind(first) == "cell" and len(node.args or []) == 1:
         if node is state.root:
             # =ISBLANK(A1) alone would only pass Calc's own answer through Python.
@@ -620,7 +624,7 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     intersect = name in _ONE_VALUE_FUNCTIONS and all(f in _INTERSECTION_CONTEXT for f in state.func_stack)
     text_positions = _text_arg_positions(name, node)
     arg_nodes = list(node.args or [])
-    if name in _SUM_LIKE and any(_is_text_operand(arg) for arg in arg_nodes):
+    if name in _SUM_LIKE | _A_FUNCTIONS and any(_is_text_operand(arg) for arg in arg_nodes):
         # Calc converts a direct text argument by the document's conversion setting.
         raise TranslationError("UNSUPPORTED_FUNCTION", f"{name} of a text argument stays native")
     if name in _COUNT_FUNCTIONS and any(_is_range_arithmetic(arg) for arg in arg_nodes):

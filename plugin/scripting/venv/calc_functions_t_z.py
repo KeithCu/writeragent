@@ -40,6 +40,7 @@ from .calc_functions_util import (
     cell_text,
     cell_value,
     clean_paired_arrays,
+    a_function,
     collect_a_values,
     date_to_serial,
     datetime_to_serial,
@@ -683,12 +684,12 @@ def value(text: Any) -> float | np.ndarray:
     return map_scalar_args(_value_scalar, text)
 
 
-@propagate_errors
+@a_function
 def vara(*args: Any) -> float:
     return variance(collect_a_values(*args), 1)
 
 
-@propagate_errors
+@a_function
 def varpa(*args: Any) -> float:
     return variance(collect_a_values(*args), 0)
 

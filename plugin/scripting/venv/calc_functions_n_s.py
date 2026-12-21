@@ -43,6 +43,7 @@ from .calc_functions_util import (
     calc_function,
     cell_text,
     clean_paired_arrays,
+    a_function,
     collect_a_values,
     convert_base,
     criteria_pairs,
@@ -1234,12 +1235,12 @@ def standardize(x: Any, mean: Any, stdev: Any) -> float:
     return float((val - m) / s)
 
 
-@propagate_errors
+@a_function
 def stdeva(*args: Any) -> float:
     return variance(collect_a_values(*args), 1, root=True)
 
 
-@propagate_errors
+@a_function
 def stdevpa(*args: Any) -> float:
     return variance(collect_a_values(*args), 0, root=True)
 

@@ -39,6 +39,7 @@ from .calc_functions_util import (
     cell_text,
     cell_value,
     clean_paired_arrays,
+    a_function,
     collect_a_values,
     collect_nonneg_ints,
     criteria_pairs,
@@ -861,7 +862,7 @@ def max_or_zero(values: Any) -> float:
     return float(np.max(arr)) if arr.size else 0.0
 
 
-@propagate_errors
+@a_function
 def maxa(*args: Any) -> float:
     return _a_extreme(args, np.max)
 
@@ -899,7 +900,7 @@ def min_or_zero(values: Any) -> float:
     return float(np.min(arr)) if arr.size else 0.0
 
 
-@propagate_errors
+@a_function
 def mina(*args: Any) -> float:
     return _a_extreme(args, np.min)
 

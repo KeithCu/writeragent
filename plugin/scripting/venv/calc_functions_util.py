@@ -1469,19 +1469,38 @@ def scipy_stats() -> Any | None:
 
 
 def collect_a_values(*args: Any) -> np.ndarray:
-    """Collect flat float array for *A functions (AVERAGEA, MAXA, etc.)."""
-    # *A functions skip None (an empty cell). Callers are @propagate_errors, so
-    # no error token reaches here; text and blank strings count as 0, and a plain NaN stays NaN.
+    """Values for the *A functions (AVERAGEA, MAXA, MINA, STDEVA, VARA and their P forms).
+
+    An empty cell is skipped. Text in a referenced cell counts as 0, even "1.1" (MINA of cells
+    holding the text 1, 1.1 and 3 is 0). A logical cell arrives as its number, while the =PY()
+    bridge turns the text TRUE or FALSE into a bool, so a bool in a reference is text and counts
+    as 0 too. A direct or computed TRUE is 1 and direct text is 0. Callers check errors first.
+    """
     vals: list[float] = []
     for arg in args:
-        for v in np.asarray(arg, dtype=object).ravel():
-            if v is None:
+        in_ref = isinstance(arg, CalcRange)
+        for v in np.asarray(arg.values if in_ref else arg, dtype=object).ravel():
+            if is_range_blank(v) if in_ref else v is None:
+                continue
+            if isinstance(v, str) or (in_ref and isinstance(v, (bool, np.bool_))):
+                vals.append(0.0)
                 continue
             # A Python int bigger than the float range raises OverflowError, which
             # _to_float_or_none turns into None so the cell counts as 0 like other non-numbers.
             f = _to_float_or_none(v)
             vals.append(0.0 if f is None else f)
     return np.asarray(vals, dtype=float)
+
+
+def a_function(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """``propagate_errors`` for the *A functions, which keeps a one-cell range as a range so
+    collect_a_values can tell a referenced cell from a direct value."""
+    @wraps(fn)
+    def wrapper(*args: Any) -> Any:
+        err = params_error(*args)
+        return err if err is not None else fn(*args)
+
+    return wrapper
 
 
 def variance(values: np.ndarray, ddof: int, *, root: bool = False) -> float:
