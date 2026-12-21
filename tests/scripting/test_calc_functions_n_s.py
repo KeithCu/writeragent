@@ -1204,6 +1204,10 @@ def test_annuity_functions_match_calc(call, expected):
     assert call() == pytest.approx(expected, rel=1e-12)
 
 
+def test_pmt_rate_below_minus_one_is_num():
+    assert math.isnan(calc.pmt(-2, 12, 100))
+
+
 def test_annuity_type_text_that_is_not_a_number_is_value_error():
     with pytest.raises(ValueError):
         calc.pmt(0.01, 12, 100, 0, "x")
