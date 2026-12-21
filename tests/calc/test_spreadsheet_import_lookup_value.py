@@ -4,10 +4,16 @@ the same way once its address is known."""
 
 from __future__ import annotations
 
+import math
 from types import SimpleNamespace
 
+import numpy as np
+
+import plugin.scripting.calc_functions as calc
 from plugin.calc.spreadsheet_import.pipeline import document_range_names
 from plugin.calc.spreadsheet_import.translate import translate_formula
+from plugin.scripting.calc_range import CalcRange
+from plugin.scripting.venv.calc_functions_util import nan_error_code
 
 NAMES = {"COLUMN1": "$Sheet1.$AE$2:$AE$9", "TABLE": "$Sheet1.$A$1:$B$9", "ONE": "$Sheet1.$C$3"}
 
@@ -70,3 +76,21 @@ def test_one_value_functions_read_the_cell_of_a_range_on_the_formula_row_or_colu
     assert translate_formula("=EXACT(J9:L9;K9)", "K492").data_ranges == ["K9", "K9:K9"]
     # A range with no cell on the formula's row or column is #VALUE! in Calc: the formula stays native.
     assert not translate_formula("=DOLLAR(K9:L10)", "M436").ok
+
+
+def test_an_empty_lookup_cell_finds_nothing():
+    # LibreOffice 26.8: VLOOKUP, HLOOKUP, LOOKUP, MATCH, XLOOKUP and XMATCH of an empty cell are #N/A.
+    table = CalcRange([[0, "zero"], [5, "five"], [None, "blank"], [9, "nine"]])
+    keys = CalcRange([[0], [5], [None], [9]])
+    empty = CalcRange([[None]])
+    for formula, data in [
+        ("=VLOOKUP(D1;A1:B4;2;1)", [empty, table]),
+        ("=VLOOKUP(D1;A1:B4;2;0)", [empty, table]),
+        ("=MATCH(D1;A1:A4;0)", [empty, keys]),
+        ("=MATCH(D1;A1:A4)", [empty, keys]),
+        ("=XMATCH(D1;A1:A4)", [empty, keys]),
+    ]:
+        res = translate_formula(formula, "K1")
+        assert res.ok and res.data_ranges[0] == "D1:D1", formula
+        got = eval(res.code, {"calc": calc, "np": np, "math": math, "data": data})
+        assert nan_error_code(got) == 32767 or got == "#N/A", formula

@@ -679,6 +679,9 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
             for arg in arg_nodes:
                 _check_sumx_single_cells(arg, "SUMX2MY2 or SUMX2PY2")
             blank_cells.update(i for i, arg in enumerate(arg_nodes) if _ref_kind(arg) == "cell")
+        if name in _LOOKUP_VALUE_FUNCTIONS and _ref_kind(first) == "cell":
+            # An empty lookup cell finds nothing in Calc (#N/A); passed as A1 it would be 0 and find 0.
+            blank_cells.add(0)
         if name in _CELL_AS_RANGE:
             for arg in arg_nodes:
                 _check_sumx_single_cells(arg, name)
@@ -1389,6 +1392,24 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
 }
 
 
+def _in_formula_order(range_names: list[str], ast: Any) -> list[str]:
+    """*range_names* in the order their references appear in the formula, so the code reads
+    data[0], data[1], ... left to right. A cell passed as a one-cell range (A1:A1) takes the place
+    of A1; a name the formula does not spell keeps its relative place at the end."""
+    spelled = [canonical_key(_split_trim_ref(n.address)[0]) for n in ast if isinstance(n, RangeNode)]
+
+    def position(name: str) -> int:
+        key = canonical_key(name)
+        if key not in spelled and ":" in key:
+            head, _sep, tail = key.rpartition(":")
+            sheet, _dot, first = head.rpartition(".")
+            if first == tail.rpartition(".")[2]:
+                key = f"{sheet}.{first}" if sheet else first
+        return spelled.index(key) if key in spelled else len(spelled)
+
+    return sorted(range_names, key=position)
+
+
 def _emit_with_ranges(
     ast: Any, cell_addr: str, keep: list[str] | None, flags: list[str] | None = None, names: Mapping[str, str] | None = None
 ) -> tuple[_CodegenState, str]:
@@ -1455,7 +1476,7 @@ def translate_formula(
         if state.used != set(state._ranges) or len(state._ranges) != len({canonical_key(_split_trim_ref(n.address)[0]) for n in ast if isinstance(n, RangeNode)}):
             # An intersected range is not read: emit again without it so =PY() is not passed it. The
             # cells read instead are registered up front too, so every reference is spelled data[i].
-            keep = [name for name in state._range_names if canonical_key(name) in state.used]
+            keep = _in_formula_order([name for name in state._range_names if canonical_key(name) in state.used], ast)
             state, body = _emit_with_ranges(ast, cell_addr, keep, names=names)
         if len(state.flag_names) > _MAX_BLANK_FLAGS:
             raise TranslationError("UNSUPPORTED_FUNCTION", f"more than {_MAX_BLANK_FLAGS} single cells tested for blank stay native")
