@@ -686,11 +686,11 @@ def test_translate_multiple_arguments_aggregates():
 
     res = translate_formula("=PRODUCT(A1; B1)", "A1")
     assert res.ok
-    assert "np.prod" in res.code
+    assert res.code == "calc.product(data[0], data[1])"
 
     res = translate_formula("=COUNT(A1; B1)", "A1")
     assert res.ok
-    assert "sum(np.sum" in res.code
+    assert res.code == "calc.count(data[0], data[1])"
 
 
 def test_translate_emitter_precedence():
@@ -1301,7 +1301,7 @@ def test_translate_numbers_agg_rejects_string_literal():
         ),
         pytest.param(
             "=COUNT(b1.:.B20)",
-            "np.sum(np.isfinite(np.asarray(np.asarray(calc.trimrange(data, 3, 3), dtype='object'), dtype=float).ravel()))",
+            "calc.count(np.asarray(calc.trimrange(data, 3, 3), dtype='object'))",
             ["B1:B20"],
             True,
             id="count_both",

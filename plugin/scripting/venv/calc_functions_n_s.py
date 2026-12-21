@@ -165,6 +165,7 @@ __all__ = [
     "subtotal",
     "sumif",
     "sumifs",
+    "product",
     "sum_",
     "sum_scalar",
     "sumproduct",
@@ -1453,6 +1454,25 @@ def sum_(*args: Any) -> float | str:
     except OverflowError:
         return float("nan")  # Calc shows #NUM! for an overflow
     return finite_or_nan(total)
+
+
+def product(*args: Any) -> float | str:
+    """PRODUCT (ScProduct, interpr6.cxx), with SUM's rules for its arguments.
+
+    Numbers multiply. Text, the logical text that Python receives as True or False, and blanks in
+    a reference are skipped; a computed argument goes through calc.sum_scalar. The leftmost
+    argument's error is the result. With no number at all the result is 0, as in Calc:
+    PRODUCT(A1:A2) is 0 when both cells hold text.
+    """
+    parts = [_sum_numbers(arg if isinstance(arg, CalcRange) else cell_value(arg)) for arg in args]
+    for numbers in parts:
+        if any(v != v for v in numbers):
+            return first_error([v for v in numbers if v != v]) or float("nan")
+    values = [float(v) for numbers in parts for v in numbers]
+    if not values:
+        return 0.0
+    total = math.prod(values)
+    return total if math.isfinite(total) else error_nan("#NUM!")
 
 
 def sum_scalar(value: Any, reference: bool = False) -> Any:
