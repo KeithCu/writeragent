@@ -30,6 +30,7 @@ def test_from_wire_keeps_known_keys_and_ignores_the_rest() -> None:
         pytest.param(None, id="none"),
         pytest.param("w", id="not_a_dict"),
         pytest.param({"null_date": [1904, 13, 1]}, id="bad_date"),
+        pytest.param({"null_date": [2147483648, 1, 1]}, id="year_overflow"),
         pytest.param({"null_date": "1904-01-01"}, id="date_as_text"),
         pytest.param({"ignore_case": 0}, id="int_for_bool"),
         pytest.param({"search": 1}, id="number_for_search"),
@@ -44,3 +45,10 @@ def test_set_and_reset_restore_the_previous_settings() -> None:
     assert doc_settings().search == "p"
     reset_doc_settings(token)
     assert doc_settings() is DEFAULTS
+
+
+def test_init_digest_changes_only_for_non_default_settings() -> None:
+    assert DEFAULTS.init_digest("abc") == "abc"
+    assert DocSettings.from_wire({"months": ["Januar"]}).init_digest("abc") == "abc"
+    d1904 = DocSettings(null_date=(1904, 1, 1)).init_digest("abc")
+    assert d1904 != "abc" and d1904 == DocSettings(null_date=(1904, 1, 1)).init_digest("abc")

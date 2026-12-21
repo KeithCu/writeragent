@@ -530,7 +530,7 @@ def test_doc_from_event_onnew_controller_throw_still_returns_calc_source():
 
 
 def test_onload_rewrites_collabora_py_via_call():
-    """OnLoadFinished marshals geometric open and the settings read (ctx, doc), then Collabora rewrite (doc only)."""
+    """OnLoadFinished marshals geometric open with the settings read (one call), then Collabora rewrite (doc only)."""
     from plugin.calc.python.collabora_formula import maybe_rewrite_collabora_py_formulas
 
     ctx = MagicMock()
@@ -550,8 +550,7 @@ def test_onload_rewrites_collabora_py_via_call():
         listener.on_document_event(event)
         convert.assert_called_once()
         assert [c.args for c in marshal.call_args_list] == [
-            (lifecycle._geometric_open_job, ctx, doc),
-            (lifecycle._settings_open_job, ctx, doc),
+            (lifecycle._open_jobs, ctx, doc, True),
             (maybe_rewrite_collabora_py_formulas, doc),
         ]
 
@@ -669,8 +668,7 @@ def test_onnew_records_geometric_session_via_call():
         listener.on_document_event(_NewEvent())
         convert.assert_not_called()
         assert [c.args for c in marshal.call_args_list] == [
-            (lifecycle._geometric_open_job, ctx, doc),
-            (lifecycle._settings_open_job, ctx, doc),
+            (lifecycle._open_jobs, ctx, doc, True),
         ]
 
 

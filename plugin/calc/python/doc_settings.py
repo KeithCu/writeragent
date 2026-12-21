@@ -87,10 +87,13 @@ def read_calc_settings(ctx: Any, doc: Any) -> dict[str, Any]:
         out["ignore_case"] = bool(doc.getPropertyValue("IgnoreCase"))
         out["calc_as_shown"] = bool(doc.getPropertyValue("CalcAsShown"))
 
+    def _locale() -> None:
+        locale = resolve_document_locale(doc)
+        out["locale"] = "-".join(p for p in (locale.Language, locale.Country) if p)
+        out.update(_locale_block(ctx, locale))
+
     best_effort(_calc_options, "read Calc document options")
-    locale = resolve_document_locale(doc)
-    out["locale"] = "-".join(p for p in (locale.Language, locale.Country) if p)
-    best_effort(lambda: out.update(_locale_block(ctx, locale)), "read document locale data")
+    best_effort(_locale, "read document locale data")
     return out
 
 

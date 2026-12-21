@@ -18,6 +18,7 @@ from __future__ import annotations
 from contextvars import ContextVar
 from dataclasses import dataclass, field, fields, replace
 import datetime as dt
+import hashlib
 from typing import Any
 
 
@@ -62,11 +63,20 @@ class DocSettings:
                 value = tuple(value)
             try:
                 out = replace(out, **{f.name: value})
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 continue
             if type(getattr(out, f.name)) is not type(getattr(DEFAULTS, f.name)):
                 out = replace(out, **{f.name: getattr(DEFAULTS, f.name)})
         return out
+
+
+    def init_digest(self, script_digest: str) -> str:
+        """*script_digest* extended with these settings, so an init script run under other
+        settings is not reused. Calc's defaults leave the digest unchanged."""
+        if self == DEFAULTS:
+            return script_digest
+        settings = repr(tuple(getattr(self, f.name) for f in fields(self) if f.init))
+        return hashlib.sha256(f"{script_digest}|{settings}".encode()).hexdigest()
 
 
 DEFAULTS = DocSettings()

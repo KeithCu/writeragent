@@ -1378,7 +1378,8 @@ def run_sandboxed_code(
     dir_token = _CURRENT_SANDBOX_SCOPED_DIR.set(host_folder)
     # The calc.* helpers read the calling document's settings from this variable. Set here, before
     # the init script and the timeout fallback's copy_context(), so both see the same settings.
-    settings_token = set_doc_settings(DocSettings.from_wire(req.calc_settings))
+    settings = DocSettings.from_wire(req.calc_settings)
+    settings_token = set_doc_settings(settings)
 
     relaxed_roots = policy_relaxed_roots(policy)
     _unused, file_os_ids = get_file_os_proxy(files=policy.files)
@@ -1388,7 +1389,9 @@ def run_sandboxed_code(
 
     try:
         init_sid = req.init_session_id if isinstance(req.init_session_id, str) and req.init_session_id.strip() else None
-        init_digest = _resolve_init_digest(req.init_script, req.init_script_hash)
+        # An init script can compute values from the settings (a date from the null date), so
+        # its snapshot is keyed on them too: the same script under other settings runs again.
+        init_digest = settings.init_digest(_resolve_init_digest(req.init_script, req.init_script_hash))
 
         if req.session_id:
             SESSIONS.drop_if_policy_mismatch(req.session_id, policy)
