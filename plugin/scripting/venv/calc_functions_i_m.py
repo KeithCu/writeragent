@@ -24,6 +24,9 @@ from plugin.contrib.smolagents.local_python_executor import InterpreterError
 from plugin.scripting.calc_range import CalcRange
 
 from .calc_functions_util import (
+    OMITTED,
+    calc_iso_ceiling,
+    map_number_args,
     date_part,
     ILLEGAL_ARGUMENT_NAN,
     CalcErrorValue,
@@ -67,6 +70,8 @@ from .coerce import is_blank_value
 
 
 __all__ = [
+    "blank_flag",
+    "iso_ceiling",
     "iferror",
     "ifna",
     "imabs",
@@ -456,6 +461,17 @@ def irr(values: Any, guess: Any = 0.1) -> float:
     return float("nan")
 
 
+def blank_flag(flag: Any) -> bool:
+    """The value of Calc's ISBLANK(cell), passed to =PY() as its own argument."""
+    value = cell_value(flag)
+    if isinstance(value, np.ndarray):
+        value = value.ravel()[0] if value.size else None
+    elif isinstance(value, (list, tuple)):
+        while isinstance(value, (list, tuple)) and value:
+            value = value[0]
+    return bool(value) and not isinstance(value, str)
+
+
 def isblank(val: Any) -> bool:
     # ScIsEmpty (interpr1.cxx) is true only for CELLTYPE_NONE, not ="", so a one-cell range holding ""
     # is not blank. A bare scalar goes through is_blank_value, which also counts "" as blank.
@@ -538,6 +554,13 @@ def isnumber(val: Any) -> bool:
 def isodd(val: Any) -> bool:
     number = _parity(val)
     return number is not None and number % 2 != 0
+
+
+def iso_ceiling(number: Any, significance: Any = OMITTED) -> float | str | np.ndarray:
+    """ISO.CEILING (ScCeil_Precise): up toward +inf to a multiple of the significance's size."""
+    if significance is OMITTED:
+        return map_number_args(lambda x: calc_iso_ceiling(x, OMITTED), number)
+    return map_number_args(lambda x, d: calc_iso_ceiling(x, d), number, significance)
 
 
 @propagate_errors

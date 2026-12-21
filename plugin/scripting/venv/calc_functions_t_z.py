@@ -22,6 +22,8 @@ import numpy as np
 from plugin.scripting.calc_range import CalcRange
 
 from .calc_functions_util import (
+    calc_vdb,
+    map_number_args,
     date_part,
     ILLEGAL_ARGUMENT_NAN,
     ILLEGAL_PARAMETER_NAN,
@@ -82,6 +84,7 @@ from .coerce import is_blank_value
 
 __all__ = [
     "fmt",
+    "vdb",
     "t",
     "t_inv_2t",
     "take",
@@ -1451,3 +1454,9 @@ def toserial(val: Any) -> float | str | None:
             return ILLEGAL_ARGUMENT_NAN
         return v if math.isfinite(v) else ILLEGAL_ARGUMENT_NAN
     return ILLEGAL_ARGUMENT_NAN
+
+
+def vdb(cost: Any, salvage: Any, life: Any, start: Any, end: Any, factor: Any = 2.0, no_switch: Any = 0.0) -> float | str | np.ndarray:
+    """VDB (ScVDB): declining-balance depreciation from ``start`` to ``end``, switching to straight
+    line unless ``no_switch`` is true. Out-of-range arguments are Err:502."""
+    return map_number_args(calc_vdb, cost, salvage, life, start, end, factor, no_switch)

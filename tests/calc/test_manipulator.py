@@ -1175,6 +1175,17 @@ def test_plan_write_refuses_py_inside_its_data_range():
     assert exc_uni.value.code == "PY_CIRCULAR"
     assert (exc_uni.value.details or {})["data_range"] == "'Données'.A1:A2"
 
+    # A spreadsheet import passes Calc's ISBLANK of one cell as a data argument; writing that
+    # formula onto the cell is circular too.
+    sheet.getName.return_value = "Sheet1"
+    flag_formula = '=PY("(1 if calc.blank_flag(data) else 2)"; ISBLANK(A1))'
+    with pytest.raises(CalcError) as exc_flag:
+        manipulator.plan_write("A1", flag_formula)
+    assert exc_flag.value.code == "PY_CIRCULAR"
+    assert (exc_flag.value.details or {})["data_range"] == "ISBLANK(A1)"
+    # The mock resolves any other address to A1, so B2 stands for a cell outside A1.
+    assert manipulator.plan_write("B2", '=PY("(1 if calc.blank_flag(data) else 2)"; ISBLANK(B1))').kind == "cells"
+
 
 def test_plan_write_refuses_py_array_inside_its_data_range():
     bridge = MagicMock()

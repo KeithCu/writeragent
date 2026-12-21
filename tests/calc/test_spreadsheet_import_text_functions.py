@@ -16,6 +16,7 @@ import pytest
 
 import plugin.scripting.calc_functions as calc
 from plugin.calc.spreadsheet_import.translate import translate_formula
+from tests.calc.import_data import BLANK, cell_data, with_blank_flags
 from plugin.scripting.calc_range import CalcRange
 from plugin.scripting.venv.calc_functions_util import NA_NAN, nan_error_code, py_str
 
@@ -23,7 +24,7 @@ from plugin.scripting.venv.calc_functions_util import NA_NAN, nan_error_code, py
 def run(formula: str, data=None):
     res = translate_formula(formula, "Z1")
     assert res.ok, res.reason
-    locs = {"data": [] if data is None else data, "np": np, "calc": calc, "math": math, "dt": dt}
+    locs = {"data": with_blank_flags(res, [] if data is None else data), "np": np, "calc": calc, "math": math, "dt": dt}
     exec(f"result = {res.code}", locs)
     return locs["result"]
 
@@ -94,10 +95,21 @@ def test_concat_returns_the_error_inside_a_range():
     assert err(run("=CONCAT(A1:A2)", CalcRange([[1.0], [NA_NAN]]))) == nan_error_code(NA_NAN)
 
 
-@pytest.mark.parametrize("formula", ["=CONCAT(A1;B1)", '=CONCATENATE(A1;"x")', "=CONCATENATE(A1:A3)"])
-def test_joins_of_a_single_cell_or_a_concatenate_range_stay_native(formula):
-    # A blank single cell arrives as 0 and would join as "0", as for &.
-    assert not translate_formula(formula, "Z1").ok
+def test_concatenate_of_a_range_stays_native():
+    assert not translate_formula("=CONCATENATE(A1:A3)", "Z1").ok
+
+
+def test_joins_of_single_cells_tell_blank_from_zero():
+    # Each cell is passed as A1:A1, so an empty cell joins as "" and a 0 as "0".
+    res = translate_formula("=CONCAT(A1;B1)", "Z1")
+    assert res.ok
+    locs = {"data": cell_data(res, {"A1": BLANK, "B1": 0}), "np": np, "calc": calc, "math": math, "dt": dt}
+    exec(f"result = {res.code}", locs)
+    assert locs["result"] == "0"
+    res = translate_formula('=CONCATENATE(A1;"x")', "Z1")
+    locs = {"data": cell_data(res, {"A1": ""}), "np": np, "calc": calc, "math": math, "dt": dt}
+    exec(f"result = {res.code}", locs)
+    assert locs["result"] == "x"
 
 
 @pytest.mark.parametrize(

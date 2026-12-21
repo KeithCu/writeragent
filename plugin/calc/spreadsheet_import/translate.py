@@ -38,6 +38,10 @@ class TranslationError(ValueError):
         self.reason: ReportCode = reason
 
 
+# A single-cell address: an optional sheet prefix and the cell itself.
+_CELL_PART_RE = re.compile(r"^(.*[.!])?(\$?[A-Za-z]{1,3}\$?\d+)$")
+
+
 class _CodegenState:
     def __init__(self, cell_addr: str) -> None:
         self.cell_addr: str = cell_addr
@@ -53,6 +57,27 @@ class _CodegenState:
         self.used: set[str] = set()
         # Names of the functions whose arguments are being emitted, outermost first.
         self.func_stack: list[str] = []
+        # Cells whose ISBLANK() Calc passes as an extra argument after the ranges, by canonical_key.
+        self._flags: dict[str, int] = {}
+        self._flag_names: list[str] = []
+
+    def add_flag(self, addr: str) -> int:
+        plain, _mode = _split_trim_ref(addr)
+        key = canonical_key(plain)
+        if key not in self._flags:
+            self._flags[key] = len(self._flags)
+            self._flag_names.append(canonical(plain))
+        return self._flags[key]
+
+    def blank_flag(self, addr: str) -> str:
+        """The data argument that holds Calc's ISBLANK() of the one cell *addr*."""
+        pos = self.add_flag(addr)
+        total = len(self._ranges) + len(self._flags)
+        return "data" if total == 1 else f"data[{len(self._ranges) + pos}]"
+
+    @property
+    def flag_names(self) -> list[str]:
+        return list(self._flag_names)
 
     def add_range(self, addr: str) -> tuple[int, int]:
         plain, mode = _split_trim_ref(addr)
@@ -62,14 +87,26 @@ class _CodegenState:
             self._range_names.append(canonical(plain))
         return self._ranges[key], mode
 
+    def cell_range_expr(self, addr: str) -> str:
+        """The one cell *addr* passed to =PY() as the one-cell range A1:A1.
+
+        Calc passes an empty single cell to an add-in as 0, but an empty cell of a range as an
+        empty value, which arrives as None. A ="" cell arrives as None either way.
+        """
+        plain, _mode = _split_trim_ref(addr)
+        m = _CELL_PART_RE.match(plain)
+        if m is None:
+            raise TranslationError("UNSUPPORTED_FUNCTION", f"cannot pass {addr} as a one-cell range")
+        return self.ref_expr(f"{m.group(1) or ''}{m.group(2)}:{m.group(2)}")
+
     @property
     def data_ranges(self) -> list[str]:
-        return list(self._range_names)
+        return list(self._range_names) + [f"ISBLANK({name})" for name in self._flag_names]
 
     def ref_expr(self, addr: str) -> str:
         idx, mode = self.add_range(addr)
         self.used.add(canonical_key(_split_trim_ref(addr)[0]))
-        expr = "data" if len(self._ranges) == 1 else f"data[{idx}]"
+        expr = "data" if len(self._ranges) + len(self._flags) == 1 else f"data[{idx}]"
         # calc.trimrange returns a plain list; dtype='object' gives elementwise
         # operators while keeping cell types (bare np.asarray would stringify a
         # header-plus-numbers grid; interior blanks still raise TypeError under *).
@@ -131,9 +168,10 @@ def _is_logical_node(node: Any) -> bool:
     return False
 
 
-# A single empty cell reaches =PY() as 0, so Python cannot tell it from a 0 or from "".
-# Formulas that test one cell for blank keep the native formula (see _blank_test_error).
-# A multi-cell range sends a blank as None, so range blanks are fixed in the generated code.
+# A single empty cell reaches =PY() as 0, so Python cannot tell it from a 0 or from "". Where
+# that matters (ISNUMBER, text arguments, &, a comparison with "") the cell is passed as the
+# one-cell range A1:A1, whose empty cell arrives as None (see _blank_cell). ISBLANK of one cell
+# passes Calc's own ISBLANK(A1). A named single cell keeps the native formula.
 _SINGLE_CELL_BLANK_TESTS = frozenset({"ISBLANK", "ISNUMBER", "ISTEXT"})
 # Text arguments of text functions, by position (None: every argument). A logical value there
 # is the number 1 or 0. CONCAT and CONCATENATE join like &, so a single cell among their
@@ -207,6 +245,18 @@ def _error_input_ref(name: str, args: list[Any]) -> bool:
     return name in _ERROR_FALLBACK_FUNCTIONS and bool(args) and isinstance(args[0], RangeNode)
 
 
+# A formula that would pass Calc's ISBLANK of more single cells than this keeps its native
+# formula, so a converted =PY() stays readable.
+_MAX_BLANK_FLAGS = 3
+
+
+def _blank_cell(node: Any, state: _CodegenState) -> str:
+    """Code for a one-cell reference where an empty cell must not read as 0 (a text argument, &,
+    a comparison with ""): the cell is passed as A1:A1, so an empty cell arrives as None. A cell
+    holding ="" arrives as None too, which these uses treat alike."""
+    return state.cell_range_expr(node.address)
+
+
 def _blank_test_error(what: str) -> TranslationError:
     return TranslationError("UNSUPPORTED_FUNCTION", f"{what} on a single cell stays native (an empty cell arrives as 0)")
 
@@ -245,19 +295,24 @@ def _emit_operator(node: OperatorNode, state: _CodegenState) -> str:
     if node.ttype != "operator-infix":
         raise TranslationError("PARSE_ERROR", "unsupported operator type")
     op = node.tvalue
+    blank_sides: tuple[bool, bool] = (False, False)
     if op in _COMPARISON_OPS and (
         (_may_be_single_cell(node.left) and _is_empty_text(node.right))
         or (_may_be_single_cell(node.right) and _is_empty_text(node.left))
     ):
-        raise _blank_test_error('a comparison with ""')
-    if op == "&" and (_may_be_single_cell(node.left) or _may_be_single_cell(node.right)):
-        raise _blank_test_error("&")
+        if _ref_kind(node.left) == "name" or _ref_kind(node.right) == "name":
+            raise _blank_test_error('a comparison with ""')
+        blank_sides = (_ref_kind(node.left) == "cell", _ref_kind(node.right) == "cell")
+    if op == "&":
+        if _ref_kind(node.left) == "name" or _ref_kind(node.right) == "name":
+            raise _blank_test_error("&")
+        blank_sides = (_ref_kind(node.left) == "cell", _ref_kind(node.right) == "cell")
     if op in _ARITHMETIC_OPS:
         left = _emit_number_operand(node.left, state)
         right = _emit_number_operand(node.right, state)
     else:
-        left = _emit_expr(node.left, state)
-        right = _emit_expr(node.right, state)
+        left = _blank_cell(node.left, state) if blank_sides[0] else _emit_expr(node.left, state)
+        right = _blank_cell(node.right, state) if blank_sides[1] else _emit_expr(node.right, state)
     if op == "^":
         if _may_be_range(node.left) or _may_be_range(node.right):
             # IEEE pow turns a #VALUE! cell into 1 for x^0 and 1^x.
@@ -431,7 +486,7 @@ _NATIVE_DOUBLE_ADDINS = frozenset(
 _ONE_VALUE_FUNCTIONS = frozenset({
     "ABS", "ACOS", "ACOSH", "ACOT", "ACOTH", "ASIN", "ASINH", "ATAN", "ATAN2", "ATANH",
     "CEILING", "CEILING.XCL", "CHAR", "CLEAN", "CODE", "COS", "COSH", "COT", "COTH", "CSC", "CSCH",
-    "DEGREES", "EVEN", "EXP", "FACT", "FLOOR", "FLOOR.XCL", "INT", "LEFT", "LEN", "LN", "LOG", "LOG10",
+    "DEGREES", "EVEN", "EXP", "FACT", "FLOOR", "FLOOR.XCL", "INT", "ISO.CEILING", "LEFT", "LEN", "LN", "LOG", "LOG10",
     "LOWER", "MID", "MOD", "ODD", "POWER", "PROPER", "RADIANS", "REPT", "RIGHT", "ROUND",
     "ROUNDDOWN", "ROUNDUP", "SEC", "SECH", "SIGN", "SIN", "SINH", "SQRT", "T", "TAN", "TANH",
     "TRIM", "TRUNC", "UPPER", "VALUE",
@@ -509,8 +564,18 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     if emitted is None:
         raise TranslationError("UNSUPPORTED_FUNCTION", f"unsupported function {name}")
     first = node.args[0] if node.args else None
-    if name in _SINGLE_CELL_BLANK_TESTS and _may_be_single_cell(first):
+    if name in _SINGLE_CELL_BLANK_TESTS and _ref_kind(first) == "name":
         raise _blank_test_error(name)
+    if name == "ISTEXT" and _ref_kind(first) == "cell":
+        # A ="" cell is text to Calc but arrives as None like an empty cell, and a cell holding the
+        # text TRUE arrives as a logical, so ISTEXT of one cell keeps the native formula.
+        raise TranslationError("UNSUPPORTED_FUNCTION", "ISTEXT of a single cell stays native")
+    if name == "ISBLANK" and isinstance(first, RangeNode) and _ref_kind(first) == "cell" and len(node.args or []) == 1:
+        if node is state.root:
+            # =ISBLANK(A1) alone would only pass Calc's own answer through Python.
+            raise TranslationError("UNSUPPORTED_FUNCTION", "ISBLANK of a single cell alone stays native")
+        # Calc's own ISBLANK of the cell is passed in, so the cell itself is not read.
+        return f"calc.blank_flag({state.blank_flag(first.address)})"
     if _error_input_ref(name, list(node.args or [])):
         raise TranslationError("UNSUPPORTED_FUNCTION", f"{name} of a reference stays native (an error there stops =PY() before {name} runs)")
     intersect = name in _ONE_VALUE_FUNCTIONS and all(f in _INTERSECTION_CONTEXT for f in state.func_stack)
@@ -523,14 +588,22 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
         raise TranslationError("UNSUPPORTED_FUNCTION", "SUM of an IF that mixes a reference and a computed value stays native")
     for i in text_positions:
         arg = arg_nodes[i]
-        if name in _JOIN_FUNCTIONS and _may_be_single_cell(arg):
+        if name in _JOIN_FUNCTIONS and _ref_kind(arg) == "name":
             raise _blank_test_error(name)
         if name == "CONCATENATE" and _ref_kind(arg) == "range":
             raise TranslationError("UNSUPPORTED_FUNCTION", "CONCATENATE of a range stays native")
     state.func_stack.append(name)
     try:
         crossed = [_intersect_range_arg(arg, state) if intersect else None for arg in (node.args or [])]
-        args = [c or _emit_expr(arg, state) for c, arg in zip(crossed, node.args or [])]
+        # An empty cell is "" in a text argument, not "0" (LEN(A1) is 0), and ISNUMBER of an empty
+        # cell is FALSE: such a cell is passed as A1:A1.
+        blank_cells = {i for i in text_positions if _ref_kind(arg_nodes[i]) == "cell"}
+        if name in _SINGLE_CELL_BLANK_TESTS and _ref_kind(first) == "cell":
+            blank_cells.add(0)
+        args = [
+            c or (_blank_cell(arg, state) if i in blank_cells else _emit_expr(arg, state))
+            for i, (c, arg) in enumerate(zip(crossed, node.args or []))
+        ]
         if name in _NUMERIC_ARG_FUNCTIONS:
             args = [
                 a if _yields_number(arg) else f"calc.num({a}{', 1' if c or _ref_kind(arg) in ('cell', 'name') else ''})"
@@ -751,7 +824,8 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "SQRT": _exact("SQRT", 1, "np.sqrt({0})"),
     "SIGN": _exact("SIGN", 1, "np.sign({0})"),
     "INT": _exact("INT", 1, "np.floor({0})"),
-    "TRUNC": _exact("TRUNC", 1, "np.trunc({0})"),
+    # TRUNC(x;digits) is ROUNDDOWN (ScTrunc rounds toward zero on the 15-digit value).
+    "TRUNC": _arity("TRUNC", 1, 2, lambda a: f"np.trunc({a[0]})" if len(a) == 1 else f"calc.rounddown({a[0]}, {a[1]})"),
     "EXP": _exact("EXP", 1, "np.exp({0})"),
     "LN": _exact("LN", 1, "np.log({0})"),
     "LOG10": _exact("LOG10", 1, "np.log10({0})"),
@@ -888,9 +962,14 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     # ODF CEILING/FLOOR (ScCeil/ScFloor): a negative number rounds toward zero, opposite signs are Err:502.
     "CEILING": _calc("ceiling", 1, 3),
     "FLOOR": _calc("floor", 1, 3),
-    # The Excel CEILING and FLOOR an .xlsx opens with (ScCeil_MS/ScFloor_MS).
+    # The Excel CEILING and FLOOR an .xlsx opens with (ScCeil_MS/ScFloor_MS), and ISO.CEILING.
     "CEILING.XCL": _calc("ceiling_xcl", 2, 2),
     "FLOOR.XCL": _calc("floor_xcl", 2, 2),
+    "ISO.CEILING": _calc("iso_ceiling", 1, 2),
+    "VDB": _calc("vdb", 5, 7),
+    "SUMX2MY2": _calc("sumx2my2", 2, 2),
+    "SUMX2PY2": _calc("sumx2py2", 2, 2),
+    "SUMXMY2": _calc("sumxmy2", 2, 2),
     "LOG": _arity("LOG", 1, 2, lambda a: f"(np.log({a[0]}) / np.log({a[1]}))" if len(a) > 1 else f"np.log10({a[0]})"),
     "QUOTIENT": _calc("quotient", 2, 2),
     "EDATE": _calc("edate", 2, 2),
@@ -1165,8 +1244,9 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
 }
 
 
-def _emit_with_ranges(ast: Any, cell_addr: str, keep: list[str] | None) -> tuple[_CodegenState, str]:
-    """Register the formula's ranges in order (or exactly the ranges in *keep*), then emit the code."""
+def _emit_with_ranges(ast: Any, cell_addr: str, keep: list[str] | None, flags: list[str] | None = None) -> tuple[_CodegenState, str]:
+    """Register the formula's ranges in order (or exactly the ranges in *keep*, then the ISBLANK
+    flags in *flags*), then emit the code."""
     state = _CodegenState(cell_addr)
     if keep is None:
         for node in ast:
@@ -1175,6 +1255,8 @@ def _emit_with_ranges(ast: Any, cell_addr: str, keep: list[str] | None) -> tuple
     else:
         for name in keep:
             state.add_range(name)
+        for name in flags or []:
+            state.add_flag(name)
     state.root = ast
     return state, _emit_expr(ast, state)
 
@@ -1221,8 +1303,15 @@ def translate_formula(formula: str, cell_addr: str, *, functions_only: bool = Fa
         if state.used != set(state._ranges) or len(state._ranges) != len({canonical_key(_split_trim_ref(n.address)[0]) for n in ast if isinstance(n, RangeNode)}):
             # An intersected range is not read: emit again without it so =PY() is not passed it. The
             # cells read instead are registered up front too, so every reference is spelled data[i].
-            keep = [name for name in state.data_ranges if canonical_key(name) in state.used]
+            keep = [name for name in state._range_names if canonical_key(name) in state.used]
             state, body = _emit_with_ranges(ast, cell_addr, keep)
+        if len(state.flag_names) > _MAX_BLANK_FLAGS:
+            raise TranslationError("UNSUPPORTED_FUNCTION", f"more than {_MAX_BLANK_FLAGS} single cells tested for blank stay native")
+        if state.flag_names:
+            # The ISBLANK flags follow the ranges, so emit again with all of them known: every
+            # argument is then spelled data[i] at its final place.
+            keep = [name for name in state._range_names if canonical_key(name) in state.used]
+            state, body = _emit_with_ranges(ast, cell_addr, keep, state.flag_names)
     except TranslationError as exc:
         return TranslationResult(ok=False, reason=exc.reason, has_function=has_function)
     except IndexError:
