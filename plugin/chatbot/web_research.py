@@ -503,7 +503,7 @@ def _run_web_agent(
     """Run one shallow ReAct web-research sub-agent; returns report text or error payload dict."""
     from plugin.chatbot.smol_agent import SmolAgentExecutor, StepConsoleLogger
     from plugin.chatbot.smol_examples import get_examples_block
-    from plugin.contrib.smolagents.default_tools import DuckDuckGoSearchTool, VisitWebpageTool
+    from plugin.contrib.smolagents.default_tools import DuckDuckGoSearchTool, ImagesSearchTool, VisitWebpageTool
 
     max_steps = params.max_steps
     base_intro = (
@@ -511,7 +511,9 @@ def _run_web_agent(
         "Use the conversation context provided below to resolve any ambiguity in the user's query. "
         "Avoid visiting Yelp (yelp.com) links, as Yelp blocks automated requests and returns 403 errors; rely on other sources instead. "
         "For fast-changing topics (news, prices, model releases), prefer recent sources and pass "
-        "recency='day' or recency='week' to web_search so results are not stale."
+        "recency='day' or recency='week' to web_search so results are not stale. "
+        "To find images, use images_search with a plain search phrase; it returns Wikimedia Commons "
+        "file titles and direct image URLs."
     )
     if research_goal:
         base_intro += f"\n\nResearch goal for this sub-task: {research_goal.strip()}"
@@ -519,7 +521,7 @@ def _run_web_agent(
     budget_text = (
         f"Step limit: at most {max_steps} agent steps total (each step is one tool call, "
         "including final_answer). "
-        f"Use at most {tool_steps_budget} step(s) for web_search, visit_webpage, read_page and find_in_page; "
+        f"Use at most {tool_steps_budget} step(s) for web_search, images_search, visit_webpage, read_page and find_in_page; "
         "reserve your last step for the final_answer tool so the run finishes before the hard limit. "
         "If you have enough evidence earlier, call final_answer sooner."
     )
@@ -556,6 +558,12 @@ def _run_web_agent(
     agent = WebResearchToolCallingAgent(
         tools=[
             DuckDuckGoSearchTool(
+                cache_path=params.cache_path,
+                cache_max_mb=params.cache_max_mb,
+                cache_max_age_days=params.cache_max_age_days,
+                cancel=params.cancel,
+            ),
+            ImagesSearchTool(
                 cache_path=params.cache_path,
                 cache_max_mb=params.cache_max_mb,
                 cache_max_age_days=params.cache_max_age_days,
@@ -615,6 +623,34 @@ def _run_web_agent(
 
             web_search_step_index += 1
             status_msg = f"Search: {q[:25]}"
+        elif step.name == "images_search":
+            from plugin.contrib.smolagents.default_tools import IMAGES_SEARCH_MAX_PHRASES, images_search_phrases
+
+            args = as_dict(step.arguments)
+            # Preview the rewritten phrases that will actually be sent, one per line.
+            shown = [rewritten for _key, rewritten in images_search_phrases(args.get("query", ""))[:IMAGES_SEARCH_MAX_PHRASES]]
+            if params.approval_callback and shown:
+                preview = "\n".join(shown)
+
+                def echo_images(text: str) -> None:
+                    if params.chat_append_callback:
+                        params.chat_append_callback(
+                            "\n" + _("Tool: %s") % "images_search" + "\n"
+                            + _("This search query '%s' will be sent to Wikimedia Commons.") % (text,) + "\n\n"
+                        )
+
+                echo_images(preview)
+                proceed, query_override = unpack_approval(params.approval_callback(preview, "images_search", step.arguments))
+                if not proceed:
+                    return web_search_stopped_payload()
+                if query_override is not None:
+                    # The edit dialog is multiline; each line is one phrase.
+                    edited = [line.strip() for line in str(query_override).splitlines() if line.strip()]
+                    args["query"] = edited
+                    step.arguments = args
+                    if "\n".join(edited) != preview:
+                        echo_images("\n".join(edited))
+            status_msg = "Images: %s" % ((shown[0] if shown else "")[:25],)
         elif step.name == "visit_webpage":
             visit_args = as_dict(step.arguments)
             raw_urls = visit_args["urls"] if "urls" in visit_args else visit_args.get("url")

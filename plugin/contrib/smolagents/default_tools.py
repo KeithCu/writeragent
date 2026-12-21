@@ -9,7 +9,12 @@ from dataclasses import dataclass
 from typing import Any
 
 
-from plugin.chatbot.commons_search import is_commons_search_query, rewrite_commons_search_query, search_commons
+from plugin.chatbot.commons_search import (
+    is_commons_search_query,
+    rewrite_commons_search_query,
+    search_commons,
+    search_commons_images,
+)
 from plugin.framework.client.request_controls import wait_abortable
 from plugin.framework.client.requests import sync_request
 from plugin.framework.constants import BROWSER_USER_AGENT, USER_AGENT
@@ -604,6 +609,118 @@ class DuckDuckGoSearchTool(Tool):
         return result
 
 
+def images_search_phrases(query: str | list[str] | tuple[str, ...]) -> list[tuple[str, str]]:
+    """Distinct searchable phrases as (cache key, rewritten phrase), in input order.
+
+    Phrases that rewrite to nothing (blank, or only operators such as
+    ``filetype:jpg``) are dropped, and phrases that rewrite to the same Commons
+    query are kept once.
+    """
+    phrases = query if isinstance(query, (list, tuple)) else [query]
+    unique: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for phrase in phrases:
+        rewritten = rewrite_commons_search_query(" ".join(str(phrase or "").split()))
+        key = " ".join(rewritten.split()).lower()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        unique.append((key, rewritten))
+    return unique
+
+
+# One call searches at most this many distinct phrases, so one step cannot start an unbounded batch of Commons requests.
+IMAGES_SEARCH_MAX_PHRASES = 5
+
+
+class ImagesSearchTool(Tool):
+    name = "images_search"
+    description = (
+        "Searches Wikimedia Commons for images matching a plain search phrase and returns file titles "
+        "with direct image URLs (upload.wikimedia.org). Use this to find images; do not call the Commons API through visit_webpage."
+    )
+    inputs = {
+        "query": {
+            "type": ["string", "array"],
+            "items": {"type": "string"},
+            "description": "A plain search phrase, or a list of up to 5 phrases to search in one call.",
+        },
+    }
+    output_type = "string"
+    # query may be a string or a list of strings.
+    skip_forward_signature_validation: bool = True
+
+    def __init__(
+        self,
+        cache_max_age_days: int = 30,
+        max_results: int = 10,
+        cache_path: str | None = None,
+        cache_max_mb: int = 50,
+        cancel: SendCancellation | None = None,
+        **kwargs,
+    ):
+        super().__init__()
+        self.max_results = max_results
+        self._cache_path = cache_path
+        self._cache_max_mb = max(cache_max_mb, 0)
+        self._cache_max_age_days = max(cache_max_age_days, 1)
+        self._cancel = cancel
+        # Results of this run, keyed by normalized phrase, so a repeated phrase is not fetched again.
+        self._results: dict[str, str] = {}
+
+    def _cache_enabled(self) -> bool:
+        return bool(self._cache_path) and self._cache_max_mb > 0
+
+    def _search_one(self, key: str, rewritten: str) -> str:
+        result = self._results.get(key)
+        if result is not None:
+            return result
+
+        # Same web cache database, size limit and age limit as web_search; kind keeps image results apart.
+        cache_key = "images|" + key
+        if self._cache_enabled() and self._cache_path:
+            cached = _web_cache_get(self._cache_path, "images", cache_key, max_age_days=self._cache_max_age_days)
+            if cached is not None:
+                log.debug("web_cache: images hit: %s" % (cache_key[:60] + "..." if len(cache_key) > 60 else cache_key))
+                self._results[key] = cached
+                return cached
+            log.debug("web_cache: images miss: %s" % (cache_key[:60] + "..." if len(cache_key) > 60 else cache_key))
+
+        result = search_commons_images(rewritten, max_results=self.max_results, cancel=self._cancel)
+        # Keep errors too, so repeating a phrase after a rate limit does not hit Commons again in this run.
+        if result != _SEARCH_STOPPED:
+            self._results[key] = result
+        # Errors (such as HTTP 429) and empty results are not written to the disk cache.
+        if (
+            self._cache_enabled()
+            and self._cache_path
+            and not result.startswith(SEARCH_ERROR_PREFIX)
+            and not result.startswith("No images found")
+        ):
+            _web_cache_set(
+                self._cache_path,
+                "images",
+                cache_key,
+                result,
+                self._cache_max_mb * 1024 * 1024,
+            )
+        return result
+
+    def forward(self, query: str | list[str]) -> str:
+        phrases = images_search_phrases(query)
+        if not phrases:
+            return "images_search needs a search phrase."
+        skipped = len(phrases) - IMAGES_SEARCH_MAX_PHRASES
+        phrases = phrases[:IMAGES_SEARCH_MAX_PHRASES]
+
+        blocks = [self._search_one(key, rewritten) for key, rewritten in phrases]
+        if skipped > 0:
+            blocks.append(
+                f"[{skipped} more phrase(s) skipped: images_search searches at most {IMAGES_SEARCH_MAX_PHRASES} phrases per call.]"
+            )
+        return "\n\n".join(blocks)
+
+
 class VisitWebpageTool(Tool):
     name = "visit_webpage"
     description = "Visits a webpage at the given url and reads its content as a markdown string. Use this to browse webpages."
@@ -737,6 +854,7 @@ TOOL_MAPPING = {
     tool_class.name: tool_class
     for tool_class in [
         DuckDuckGoSearchTool,
+        ImagesSearchTool,
         VisitWebpageTool,
     ]
 }
@@ -744,5 +862,6 @@ TOOL_MAPPING = {
 __all__ = [
     "FinalAnswerTool",
     "DuckDuckGoSearchTool",
+    "ImagesSearchTool",
     "VisitWebpageTool",
 ]
