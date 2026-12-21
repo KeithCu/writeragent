@@ -1971,16 +1971,15 @@ def criteria_reduce(
     return float(reduce(extract_numeric_array(cells, ignore_bool=False, propagate_nan=False).tolist())) if err is None else err
 
 
-def _complex_coeff(n: float) -> str:
-    """Format complex coefficient without trailing .0 on integers."""
-    return str(int(n)) if n.is_integer() else str(n)
-
-
 def from_complex(c: complex, suffix: str = "i") -> str:
-    """Convert Python complex to Calc string.
+    """Convert Python complex to Calc string, as ``Complex::GetString`` (``analysishelper.cxx``).
 
-    ``Complex::GetString`` (``analysishelper.cxx``) calls ``finiteOrThrow``
-    on both parts. Non-finite components raise ValueError instead of printing ``inf`` strings. macOS libm returns a non-finite complex for
+    Each part is written with ``%.15g`` (``GetString(double, bLeadingSign, 15)``), so IMCOS("1+j")
+    is 0.833730025131149-0.988897705762865j, not Python's 17-digit repr. An imaginary part of 1 or
+    -1 is written as the unit alone.
+
+    ``GetString`` calls ``finiteOrThrow`` on both parts. Non-finite components raise ValueError
+    instead of printing ``inf`` strings. macOS libm returns a non-finite complex for
     ``(1+1j)**inf`` and does not raise. Linux raises ``OverflowError``.
     Callers map this ``ValueError`` to ``#VALUE!``.
     """
@@ -1988,12 +1987,18 @@ def from_complex(c: complex, suffix: str = "i") -> str:
         raise ValueError("non-finite complex")
     real = c.real
     imag = c.imag
-    if imag == 0:
-        return _complex_coeff(real)
-    imag_part = ("-" if imag < 0 else "") + ("" if abs(imag) == 1 else _complex_coeff(abs(imag))) + suffix
-    if real == 0:
-        return imag_part
-    return _complex_coeff(real) + ("+" if imag > 0 else "") + imag_part
+    has_imag = imag != 0.0
+    has_real = not has_imag or real != 0.0
+    text = "%.15g" % real if has_real else ""
+    if has_imag:
+        if imag == 1.0:
+            text += "+" if has_real else ""
+        elif imag == -1.0:
+            text += "-"
+        else:
+            text += ("%+.15g" if has_real else "%.15g") % imag
+        text += "j" if suffix == "j" else "i"
+    return text
 
 
 def multi_criteria_mask(

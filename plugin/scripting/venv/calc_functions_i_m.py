@@ -300,12 +300,27 @@ def imlog2(c: complex) -> complex:
     return cmath.log(c, 2)
 
 
+def _complex_power(c: complex, power: float) -> complex:
+    """std::pow(complex, double) as Complex::Power (analysishelper.cxx) gets it from libstdc++:
+    a positive real base uses the real pow, anything else polar(exp(y * log|c|), y * arg(c)).
+    So IMPOWER("i";2) is -1+1.22464679914735e-16i in Calc, where Python's c ** y gives -1."""
+    if c.imag == 0.0 and c.real > 0.0:
+        return complex(c.real**power)
+    if c == 0:
+        # Complex::Power rejects a power <= 0 of zero; log(0) is -inf, so the result is 0.
+        if power <= 0:
+            raise ValueError("zero to a power <= 0")
+        return 0j
+    log_c = cmath.log(c)
+    return cmath.rect(math.exp(power * log_c.real), power * log_c.imag)
+
+
 @propagate_errors
 def impower(inumber: Any, number: Any) -> str:
     try:
         number_c, suffix = _parse_complex(inumber)
         power = float(number)
-        return from_complex(number_c**power, _im_suffix(suffix))
+        return from_complex(_complex_power(number_c, power), _im_suffix(suffix))
     except _IM_ERRORS:
         return "#VALUE!"
 
