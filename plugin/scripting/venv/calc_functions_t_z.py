@@ -177,12 +177,12 @@ def text(val: Any, fmt: Any) -> str | float:
     if isinstance(val, dt.date):
         value = datetime_to_serial(val) if isinstance(val, dt.datetime) else date_to_serial(val)
     elif isinstance(val, str):
-        number = text_to_serial(val)
+        number = text_to_serial(val, settings.format_locale.decimal_sep, settings.format_locale.group_sep)
         value = val if number is None else number
     else:
         value = 0.0 if val is None else float(val)
-        if not math.isfinite(value):
-            return float("nan")  # no Calc cell holds an infinity
+    if isinstance(value, float) and not math.isfinite(value):
+        return float("nan")  # no Calc cell holds an infinity
     try:
         out = format_value(value, py_str(fmt), settings.format_locale, settings.serial_offset)
     except UnsupportedFormat:

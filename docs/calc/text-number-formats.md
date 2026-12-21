@@ -23,7 +23,7 @@ The module follows the C++ sources, and its names point back to them:
 
 Separators, month and day names, AM/PM, quarters and the currency come from the [document settings block](../framework/calc-document-settings.md) as a `FormatLocale`. Without a block the en-US values apply.
 
-Calc's formatter follows the office's **locale setting**, not the document's language, so the block carries that locale. In an office with another locale than en-US, a code may be English or local (`YYYY-MM-DD` and `JJJJ-MM-TT`). Calc tries English first and takes the code as a local one when it also reads, differently, as such. `_guess` does the same, with Calc's own surprises: with a German locale `[Red]0` is an error, because the color is `[ROT]` there.
+Calc's formatter follows the office's **locale setting**, not the document's language, so the block carries that locale. In an office with another locale than en-US, a code may be English or local (`YYYY-MM-DD` and `JJJJ-MM-TT`). Calc tries English first and takes the code as a local one when it also reads, differently, as such. `_guess` does the same, with Calc's own surprises: with a German locale `[Red]0` is an error, because the color is `[ROT]` there. `[$-409]` changes the names only: `TEXT(1.5;"[$-409]0.0")` is `02` with that locale, in Calc too.
 
 ## What is covered
 
@@ -34,7 +34,7 @@ All number, percent, currency, scientific, fraction, date, time, text and BOOLEA
 `UnsupportedFormat`; a literal code of this kind keeps the formula native on import, and at run time `calc.fmt` gives #VALUE!:
 
 - native numerals and spelled-out numbers (`[NatNum1]`, `[DBNum1]`, `[NatNum12 cardinal]`)
-- other calendars and eras (`[~jewish]`, `G`, `E`, `R`, `AAA`)
+- other calendars and eras (`[~jewish]`, `G`, `E`, `R`, `AAA`), and every date code in fa-IR, the one locale whose default calendar is not Gregorian
 - the names of a third language (`[$-407]MMMM` where the locale is en-US)
 
 Known differences, all in codes no sheet is likely to have: a `$` between date parts next to a letter that is also a keyword, blanks alone in the text section, `[` alone, `"TRUE";"TRUE";"FALSE"` in a locale with other words for them. A cell whose own number format names a language uses that language in Calc; the port uses the locale setting.

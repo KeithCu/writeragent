@@ -495,12 +495,15 @@ def parse_date_serial(text: str) -> float | None:
     return None
 
 
-def text_to_serial(text: str) -> float | None:
-    """A number or date/time typed as text, read the way Calc's en-US formatter would, or None."""
+def text_to_serial(text: str, dec: str = ".", grp: str = ",") -> float | None:
+    """A number or date/time typed as text, read the way Calc's en-US formatter would, or None.
+
+    *dec* and *grp* are the separators of a number in another locale; dates are read as in en-US.
+    """
     s = text.strip()
     if not s:
         return None
-    number = parse_number_text(s, for_value=True)
+    number = parse_number_text(s, dec, grp, for_value=True)
     return number if number is not None else parse_datetime_serial(s)
 
 
@@ -598,6 +601,8 @@ def parse_number_text(
             head = head.replace(ch, "")
         s = head + tail
     if dec != ".":
+        if "." in s:
+            return None  # neither separator, so "1.5" is no number where "," is the decimal one
         s = s.replace(dec, ".", 1)
     if not for_value:
         # Spaces, tabs, and line breaks are removed, then each trailing '%'

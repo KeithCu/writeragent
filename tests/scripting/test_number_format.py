@@ -50,6 +50,7 @@ _HINDI = {"locale": "hi-IN", "general": "Standard"}
         (1234.5, "$ #,##0.00 ;[RED]$ -#,##0.00", "$ 1,234.50 "),
         (1234.5, "[$€-407]#,##0.00", "€1,234.50"),
         (1234567, '0.0,,"M"', "1.2M"),
+        (-1.5, r'0\";"n"', '-2";n'),  # the quote after a backslash still hides the ";"
         (1, "0.0.0", "1.0.0"),
         (12.34567, "General", "12.34567"),
         (12200000, "0.00E+00", "1.22E+07"),
@@ -100,6 +101,7 @@ def test_format_value_matches_calc_in_english(value, code, expected) -> None:
         (_GERMAN, 45350.123456, "[ROT]0,0", "45350,1"),
         (_GERMAN, 45350.123456, "[Red]0.0", None),
         (_GERMAN, 1, "WW", "52"),
+        (_GERMAN, 1.5, "[$-409]0.0", "02"),  # [$-409] changes the names, not how the code is read
         # The month takes another case after a day number.
         (_CZECH, 45350, "D. MMMM YYYY", "28. února 2024"),
         (_CZECH, 45350, "MMMM YYYY", "únor 2024"),
@@ -129,6 +131,7 @@ def test_text_reads_its_arguments_as_calc_does() -> None:
     assert calc.fmt(None, "0.00") == "0.00"
     assert calc.fmt(5, 0) == "5"
     assert calc.fmt(dt.datetime(2024, 2, 28, 12, 0), "YYYY-MM-DD HH:MM") == "2024-02-28 12:00"
+    assert math.isnan(calc.fmt("1e999", "# ?/?"))
     assert math.isnan(calc.fmt(1, "0/"))
     assert math.isnan(calc.fmt(1, "[NatNum1]0"))
 
@@ -138,5 +141,9 @@ def test_text_uses_the_settings_block_of_the_document() -> None:
     try:
         assert calc.fmt(0, "D. MMMM YYYY") == "1. Januar 1904"
         assert calc.fmt(1234.5, "#,##0.00") == "1.234,50"
+        # Text is a number when it is one with this locale's separators.
+        assert calc.fmt("1,5", "0.00") == "1,50"
+        assert calc.fmt("1.234,5", "0,00") == "1234,50"
+        assert calc.fmt("1.5", "0.00") == "1.5"
     finally:
         reset_doc_settings(token)
