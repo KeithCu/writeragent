@@ -157,6 +157,7 @@ def _handle_request(req: dict[str, Any]) -> dict[str, Any]:
             one_figure=True,
             # Absent or empty uses this process's default. The pool sends the configured list.
             image_formats=tuple(req.get("image_formats") or DEFAULT_SETTINGS.image_formats),
+            calc_settings=req.get("calc_settings") if isinstance(req.get("calc_settings"), dict) else None,
         )
         raw = run_sandboxed_code(req_obj, force="never")
 

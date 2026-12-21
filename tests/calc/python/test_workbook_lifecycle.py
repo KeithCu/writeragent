@@ -530,7 +530,7 @@ def test_doc_from_event_onnew_controller_throw_still_returns_calc_source():
 
 
 def test_onload_rewrites_collabora_py_via_call():
-    """OnLoadFinished marshals geometric open (ctx, doc) then Collabora rewrite (doc only)."""
+    """OnLoadFinished marshals geometric open with the settings read (one call), then Collabora rewrite (doc only)."""
     from plugin.calc.python.collabora_formula import maybe_rewrite_collabora_py_formulas
 
     ctx = MagicMock()
@@ -550,7 +550,7 @@ def test_onload_rewrites_collabora_py_via_call():
         listener.on_document_event(event)
         convert.assert_called_once()
         assert [c.args for c in marshal.call_args_list] == [
-            (lifecycle._geometric_open_job, ctx, doc),
+            (lifecycle._open_jobs, ctx, doc, True),
             (maybe_rewrite_collabora_py_formulas, doc),
         ]
 
@@ -667,9 +667,9 @@ def test_onnew_records_geometric_session_via_call():
     ):
         listener.on_document_event(_NewEvent())
         convert.assert_not_called()
-        assert marshal.call_count == 1
-        assert marshal.call_args_list[0][0][0] is lifecycle._geometric_open_job
-        assert marshal.call_args_list[0][0][1:] == (ctx, doc)
+        assert [c.args for c in marshal.call_args_list] == [
+            (lifecycle._open_jobs, ctx, doc, True),
+        ]
 
 
 class _ProbeRecordingEvent:
@@ -810,3 +810,16 @@ def test_failed_listener_attach_leaves_no_registration(monkeypatch: pytest.Monke
 
     ensure_python_session_cleared_on_unload(_NoBroadcasterDoc(), "rps:file:///b.odt")
     assert lifecycle._LISTENERS == {}
+
+
+@pytest.mark.parametrize(("event", "reads"), [("OnLoadFinished", 1), ("OnNew", 1), ("OnCreate", 0), ("OnLoad", 0)])
+def test_open_reads_the_settings_block_once_settings_are_loaded(monkeypatch: pytest.MonkeyPatch, event: str, reads: int) -> None:
+    """OnCreate comes before a load sets the document's settings, so only later events read them."""
+    doc = CalcDocStub(url="file:///settings-open.ods", props={"RuntimeUID": "uid-settings-open"})
+    seen: list[object] = []
+    monkeypatch.setattr(lifecycle, "_geometric_open_job", lambda _ctx, _doc: None)
+    monkeypatch.setattr(lifecycle, "_doc_from_event", lambda _event: doc)
+    monkeypatch.setattr(lifecycle, "calc_settings_for", lambda _ctx, d, _state: seen.append(d))
+    monkeypatch.setattr(lifecycle.main, "run", lambda fn, *args: fn(*args))
+    lifecycle._GlobalDocumentEventListener(MagicMock()).on_document_event(MagicMock(EventName=event))
+    assert seen == [doc] * reads

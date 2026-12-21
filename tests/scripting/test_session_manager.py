@@ -1120,3 +1120,28 @@ def test_enumerated_matching_models_skips_model_whose_predicate_raises(monkeypat
 
     results = session_manager._enumerated_matching_models(MagicMock(), _pred)
     assert [unwrap_uno(m) for m in results] == [valid]
+
+
+def test_reset_rereads_the_settings_block_and_reseeds_under_it() -> None:
+    """Reset Python Session reads the document's settings again and runs the init script under them."""
+    from plugin.calc.python.workbook_state import WorkbookState
+
+    doc = MagicMock()
+    doc.getURL.return_value = "file:///wb.ods"
+    state = WorkbookState(key="reset-settings", calc_settings={"search": "r"})
+    with (
+        patch.object(WorkbookState, "known", classmethod(lambda _cls, _doc: state)),
+        patch("plugin.scripting.session_manager.get_document_property", return_value=None),
+        patch("plugin.scripting.venv_worker.reset_python_session", return_value={"status": "ok"}),
+        patch("plugin.calc.python.doc_settings.read_calc_settings", return_value={"search": "p"}),
+        patch("plugin.scripting.document_scripts.build_python_eval_init_kwargs", return_value={"init_script": "X = 1", "init_session_id": "calc:file:///wb.ods:init", "init_script_hash": "h"}),
+        patch("plugin.scripting.session_manager.python_session_mode", return_value="shared"),
+        patch("plugin.scripting.session_manager.get_document_directory", return_value=None),
+        patch("plugin.scripting.venv_worker.run_code_in_user_venv", return_value={"status": "ok"}) as mock_run_code,
+        patch("plugin.scripting.session_manager._msgbox"),
+    ):
+        from plugin.scripting.session_manager import _reset_calc_python_sessions
+
+        _reset_calc_python_sessions(MagicMock(), doc)
+    assert state.calc_settings == {"search": "p"}
+    assert mock_run_code.call_args.kwargs["calc_settings"] == {"search": "p"}

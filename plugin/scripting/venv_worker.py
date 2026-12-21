@@ -1171,6 +1171,7 @@ def run_code_in_user_venv(
     action: str | None = None,
     cancel: SendCancellation | None = None,
     one_figure: bool = False,
+    calc_settings: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Execute *code* or handle *action* via :class:`PythonWorkerManager` (warm process).
 
@@ -1188,6 +1189,9 @@ def run_code_in_user_venv(
     ``ctx.doc`` without putting that id on the child namespace.
 
     *one_figure* selects Excel-style single-figure picking for ``=PY()`` cells.
+
+    *calc_settings* is the calling Calc document's settings block (see
+    ``SandboxRequest.calc_settings``).
     """
     if not action and not (code or "").strip():
         return _worker_error("WORKER_IPC_ERROR", "No code provided.")
@@ -1230,6 +1234,7 @@ def run_code_in_user_venv(
             cancel=cancel,
             sandbox_policy=sandbox_policy,
             one_figure=one_figure,
+            calc_settings=calc_settings,
         )
     )
 

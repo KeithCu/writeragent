@@ -377,6 +377,17 @@ def _reset_calc_python_sessions(ctx: Any, doc: Any) -> None:
     # Lazy: document_scripts imports this module at load (cycle).
     from plugin.scripting.document_scripts import build_python_eval_init_kwargs
 
+    # Lazy: workbook_state imports this module at load (cycle). The document's settings block is
+    # read again here, on the UI thread, so a changed setting takes effect after a reset, off-main
+    # cells get the new block without UNO, and the init script below re-runs under it.
+    from plugin.calc.python.doc_settings import read_calc_settings
+    from plugin.calc.python.workbook_state import WorkbookState
+
+    calc_settings = read_calc_settings(ctx, doc)
+    state = WorkbookState.known(doc)
+    if state is not None:
+        state.calc_settings = calc_settings
+
     base_key = SessionKey.of(SessionKind.CALC, key)
     session_id = base_key.wire()
     res = _call_reset_python_session(session_id)
@@ -400,6 +411,7 @@ def _reset_calc_python_sessions(ctx: Any, doc: Any) -> None:
             # Match =PY() recalc so workbook init code cannot invoke document tools or read stored scripts on reset.
             python_tool_domain="",
             bindings={"scoped_dir": get_document_directory(doc)},
+            calc_settings=calc_settings,
             **init_kwargs,
         )
         if _msgbox_reset_failure(ctx, seed, _("Could not restore the initialization script.")):

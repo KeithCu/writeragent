@@ -565,8 +565,7 @@ def iso_ceiling(number: Any, significance: Any = OMITTED) -> float | str | np.nd
 
 @propagate_errors
 def isoweeknum(serial: Any) -> float:
-    # Same ordinal as every other serial helper. The inline fromordinal
-    # retyped 693594 and used except Exception.
+    # serial_to_date counts from the document's null date, like every other serial helper.
     d = serial_to_date(serial)
     if d is None:
         return float("nan")

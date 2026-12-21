@@ -391,6 +391,29 @@ class TestHttpBlobForward:
         assert "data" not in seen
         assert out == CUSTOM_RESULT_JSON
 
+    @pytest.mark.parametrize("use_multipart", [False, True], ids=["peel", "multipart"])
+    def test_calc_settings_reach_the_pool(self, use_multipart: bool) -> None:
+        seen: dict = {}
+
+        def execute_fn(**kwargs):
+            seen.update(kwargs)
+            return {"status": "ok", "result_json": CUSTOM_RESULT_JSON}
+
+        app = create_wsgi_app(ComputeSettings(), execute_fn=execute_fn)
+        settings = {"null_date": [1904, 1, 1], "search": "r"}
+        if use_multipart:
+            content_type, body = encode_multipart_execute({"calc_settings": settings}, GRID_BYTES, code="result = 1")
+        else:
+            content_type, body = "application/json", json.dumps({"code": "result = 1", "calc_settings": settings}).encode()
+        status, _out = _wsgi_post(app, body, content_type=content_type)
+        assert status.startswith("200")
+        assert seen["calc_settings"] == settings
+
+    def test_calc_settings_that_is_not_an_object_is_400(self) -> None:
+        app = create_wsgi_app(ComputeSettings(), execute_fn=lambda **_kw: {"status": "ok", "result_json": CUSTOM_RESULT_JSON})
+        status, _out = _wsgi_post(app, b'{"code": "result = 1", "calc_settings": "r"}', content_type="application/json")
+        assert status.startswith("400")
+
     def test_multipart_host_does_not_json_loads_grid(self) -> None:
         real_loads = json.loads
         loaded: list[str] = []
