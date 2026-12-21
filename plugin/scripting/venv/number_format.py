@@ -33,7 +33,7 @@ import itertools
 import locale as _stdlib_locale
 import math
 import re
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, final
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
@@ -427,6 +427,7 @@ def _strip_quotes(text: str) -> str:
     return text
 
 
+@final
 class _Scanner:
     """Parses one section (ImpSvNumberformatScan).
 
@@ -440,7 +441,14 @@ class _Scanner:
         self.target = target
         # An English keyword counts beside the local ones, except where the code is read strictly.
         self.allow_english = allow_english and source.language in _LOCAL_KEYWORDS
+        self.cur = _upper(source.currency)
+        self.cur_pos = -1  # where the currency symbol stands in the code
+        self.types: list[int] = []
+        self.texts: list[str] = []
         self.kind = ""
+        self.text = ""
+        self.decimals_seen = False
+        self._bracket = self._skip = False  # what _symbol_kind asks _find_kind to jump over
         # What _find_kind has met so far: an hour, a minute, General, the separator before a second's fraction.
         self._time_seen = self._minute_seen = self._general_seen = self._separator_seen = False
 
@@ -505,10 +513,8 @@ class _Scanner:
 
     def _split(self, code: str) -> int:
         """Fill ``types`` and ``texts``; an error position, or 0 (Symbol_Division)."""
-        self.cur = _upper(self.source.currency)
         self.cur_pos = _currency_position(_upper(code), self.cur)
-        self.types: list[int] = []
-        self.texts: list[str] = []
+        self.types, self.texts = [], []
         pos = 0
         star = False
         while pos < len(code) and len(self.types) < _MAX_SYMBOLS:
@@ -1189,6 +1195,7 @@ def _blanks(symbol: str) -> str:
     return " " * (int(_BLANK_WIDTHS[ord(symbol[1]) - 32]) if symbol[1] <= "\x7f" else 2)
 
 
+@final
 class NumberFormat:
     """A parsed format code (SvNumberformat): up to three sections for numbers and one for text.
 
@@ -1207,6 +1214,7 @@ class NumberFormat:
         self._code = code
         self._pos = 0
         self._stored: list[str] = []
+        self.kind = "defined"
         self.unported = ""  # what the code needs that is not here; no matter while only its text is compared
         self._parse()
         self.code = "".join(self._stored)
@@ -1473,6 +1481,7 @@ def _write_literals(section: _Section) -> str:
 # --------------------------------------------------------------------------- numbers
 
 
+@final
 class _NumberWriter:
     """Writes a number, percent, currency, scientific or fraction section.
 
@@ -1489,6 +1498,10 @@ class _NumberWriter:
         self.x = abs(x)
         self.text = ""
         self.at = 0
+        # Integer digits written, and the counts at which a group separator goes.
+        self.count = 0
+        self.edges = loc.group_edges()
+        self.edge = next(self.edges)
 
     def _insert(self, symbol: str, at: int | None = None) -> None:
         at = self.at if at is None else at
@@ -1672,9 +1685,6 @@ class _NumberWriter:
         info = self.section
         places = info.before
         leading = 0  # characters of strings put before the number
-        self.count = 0
-        self.edges = self.loc.group_edges()
-        self.edge = next(self.edges)
         divided = info.thousands == 0
         for n in range(j, -1, -1):
             kind, symbol = self.symbols[n]
