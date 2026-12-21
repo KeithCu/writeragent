@@ -325,8 +325,18 @@ def cell_text(val: Any) -> str:
 
 
 def whole_number(val: Any) -> int:
-    """An index argument as GetInt32 reads it (interpr4.cxx): approxFloor toward zero, a blank cell is 0."""
+    """An index argument as GetInt32 reads it (interpr4.cxx): approxFloor toward zero, a blank cell is 0.
+
+    A text cell is read by Calc's number scan, so the text TRUE is 1 and "2" is 2
+    (poi-lookup-test-cases: VLOOKUP(F18;J2:L11;G18;H18) with G18 the text TRUE reads column 1).
+    """
     val = cell_value(val)
+    if isinstance(val, str) and not is_calc_error(val):
+        logical = _LOGICAL_TEXT.get(val.strip().upper())
+        parsed = parse_number_text(val.strip(), for_value=True) if logical is None and val.strip() else None
+        if logical is None and parsed is None:
+            raise ValueError(f"not a number: {val!r}")
+        val = logical if logical is not None else parsed
     number = 0.0 if val is None else float(val)
     return approx_floor(number) if number >= 0 else -approx_floor(-number)
 
@@ -1477,9 +1487,8 @@ def collect_a_values(*args: Any) -> np.ndarray:
     """Values for the *A functions (AVERAGEA, MAXA, MINA, STDEVA, VARA and their P forms).
 
     An empty cell is skipped. Text in a referenced cell counts as 0, even "1.1" (MINA of cells
-    holding the text 1, 1.1 and 3 is 0). A logical cell arrives as its number, while the =PY()
-    bridge turns the text TRUE or FALSE into a bool, so a bool in a reference is text and counts
-    as 0 too. A direct or computed TRUE is 1 and direct text is 0. Callers check errors first.
+    holding the text 1, 1.1 and 3 is 0). A logical cell arrives as its number, so a bool in a
+    reference is not a cell's logical and counts as 0 too. A direct or computed TRUE is 1 and direct text is 0. Callers check errors first.
     """
     vals: list[float] = []
     for arg in args:

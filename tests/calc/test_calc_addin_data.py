@@ -14,8 +14,6 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from plugin.calc.calc_addin_data import (
-    _FALSE_STRINGS,
-    _TRUE_STRINGS,
     _normalize_data_range_addresses,
     _unwrap_cell,
     resolve_python_data,
@@ -130,28 +128,13 @@ def test_pack_calc_data_for_wire_uses_list_below_threshold():
     assert isinstance(wire["data"], list)
     assert not is_split_grid(wire["data"])
 
-def test_logical_coercion_standard_scope():
-    """Verify coercion for formulas, plain text, and Python constants."""
-    assert calc_addin_data_to_python("=TRUE()") == [[True]]
-    assert calc_addin_data_to_python(" =FALSE() ") == [[False]]
-    assert calc_addin_data_to_python("TRUE") == [[True]]
-    assert calc_addin_data_to_python("FALSE") == [[False]]
-    assert calc_addin_data_to_python("True") == [[True]]
-    assert calc_addin_data_to_python("False") == [[False]]
+def test_logical_text_stays_text():
+    """Calc passes a logical cell as 1.0 or 0.0, so a string that reads TRUE or FALSE is text and stays text."""
+    for text in ("=TRUE()", " =FALSE() ", "TRUE", "FALSE", "True", "False", "true", "VERDADERO"):
+        assert calc_addin_data_to_python(text) == [[text]]
 
     grid = [["=TRUE()", "Normal"], ["False", 10]]
-    expected = [[True, "Normal"], [False, 10]]
-    assert calc_addin_data_to_python(grid) == expected
-
-
-def test_logical_coercion_negative_controls():
-    """Ensure unrelated strings are not coerced even if they look similar.
-
-    Exact case is intentional: only Calc's English logical strings coerce; lowercase stays text.
-    """
-    assert calc_addin_data_to_python("true") == [["true"]]
-    assert calc_addin_data_to_python("True()") == [["True()"]]
-    assert calc_addin_data_to_python("VERDADERO") == [["VERDADERO"]]
+    assert calc_addin_data_to_python(grid) == grid
 
 
 def test_calc_logical_float_sums_through_wire():
@@ -297,10 +280,6 @@ def test_unwrap_cell_invariants(val) -> None:
     res = _unwrap_cell(val)
     if val == "":
         assert res is None
-    elif isinstance(val, str) and val.strip() in _TRUE_STRINGS:
-        assert res is True
-    elif isinstance(val, str) and val.strip() in _FALSE_STRINGS:
-        assert res is False
     elif isinstance(val, float) and math.isnan(val):
         assert isinstance(res, float) and math.isnan(res)
     else:
@@ -328,17 +307,15 @@ def test_calc_addin_data_to_python_rectangular_invariant(data) -> None:
                 assert len(row) == first_len
 
 
-def test_split_grid_logical_coercion_at_calc_ingress():
-    """Verify that logical strings like "TRUE" and "FALSE" are coerced to bools during unwrap."""
+def test_text_true_stays_text_at_calc_ingress():
+    """A cell holding the text TRUE or FALSE is text, as in Calc; a logical cell arrives as its number."""
 
-    # 1. Test unwrap cell directly
-    assert _unwrap_cell("TRUE") is True
+    assert _unwrap_cell("TRUE") == "TRUE"
+    assert _unwrap_cell("=FALSE()") == "=FALSE()"
     assert _unwrap_cell("banana") == "banana"
 
-    # 2. Test grid ingestion coercion
-    raw_grid = [["TRUE", "FALSCH"], ["banana", 100.0]]
-    coerced = calc_addin_data_to_python(raw_grid)
-    assert coerced == [[True, "FALSCH"], ["banana", 100.0]]
+    raw_grid = [["TRUE", "FALSCH"], ["banana", 1.0]]
+    assert calc_addin_data_to_python(raw_grid) == [["TRUE", "FALSCH"], ["banana", 1.0]]
 
 
 def test_unwrap_cell_comprehensive():
@@ -349,8 +326,8 @@ def test_unwrap_cell_comprehensive():
     assert _unwrap_cell(42) == 42
     assert _unwrap_cell(True) is True
 
-    # 2. Formula string conversions
-    assert _unwrap_cell("  TRUE  ") is True
+    # 2. Text is kept as it is
+    assert _unwrap_cell("  TRUE  ") == "  TRUE  "
 
     # 3. UNO Mock Wrap types (e.g. uno.Any type emulation)
     class MockUnoAny:
@@ -359,7 +336,7 @@ def test_unwrap_cell_comprehensive():
 
     MockUnoAny.__name__ = "Any"
     assert _unwrap_cell(MockUnoAny(10.5)) == 10.5
-    assert _unwrap_cell(MockUnoAny("TRUE")) is True
+    assert _unwrap_cell(MockUnoAny("TRUE")) == "TRUE"
 
 
 @pytest.mark.parametrize(

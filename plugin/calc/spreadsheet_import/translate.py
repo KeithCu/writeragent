@@ -647,9 +647,8 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     if name in _SINGLE_CELL_BLANK_TESTS and _ref_kind(first) == "name":
         raise _blank_test_error(name)
     if name in ("ISTEXT", "ISLOGICAL") and _ref_kind(first) == "cell":
-        # A ="" cell is text to Calc but arrives as None like an empty cell, a cell holding the
-        # text TRUE arrives as a logical, and a TRUE() cell arrives as the number 1, so ISTEXT and
-        # ISLOGICAL of one cell keep the native formula.
+        # A ="" cell is text to Calc but arrives as None like an empty cell, and a TRUE() cell
+        # arrives as the number 1, so ISTEXT and ISLOGICAL of one cell keep the native formula.
         raise TranslationError("UNSUPPORTED_FUNCTION", f"{name} of a single cell stays native")
     if name == "ISBLANK" and isinstance(first, RangeNode) and _ref_kind(first) == "cell" and len(node.args or []) == 1:
         if node is state.root:
@@ -758,6 +757,9 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
         # Inside SUMPRODUCT or arithmetic, ISNUMBER(A1:A5) is one result per cell.
         return f"calc.cellwise(calc.{name.lower()}, {args[0]})"
     if name in _RAISED_ERROR_TESTS:
+        if _is_error_spelled_text(first):
+            # A quoted "#N/A" is text: ISERROR("#N/A") and ISNA("#N/A") are FALSE.
+            code = emitted([f"calc.literal_text({args[0]})"])
         # Python raises for 1/0 and other errors the formula computes, before the helper sees a
         # value; in Calc ISERROR(1/0) is TRUE and ISNA(1/0) is FALSE.
         return f"calc.iserror_raised(lambda: {code}, '{name.lower()}')"

@@ -403,9 +403,8 @@ def numbers(*args: Any) -> np.ndarray:
         arr = np.asarray(args[0])
         if np.issubdtype(arr.dtype, np.floating):
             return arr[~np.isnan(arr)]
-    # A logical cell arrives as its number, while the =PY() bridge turns the text TRUE or FALSE in a
-    # cell into a bool, so a bool inside a reference is text and is skipped like other text. A
-    # direct or computed TRUE still counts as 1.
+    # A logical cell arrives as its number, so a bool inside a reference is not a cell's logical
+    # and is skipped like text. A direct or computed TRUE still counts as 1.
     cleaned = [
         [v for v in np.asarray(a.values, dtype=object).ravel() if not isinstance(v, (bool, np.bool_))]
         if isinstance(a, CalcRange) else a
