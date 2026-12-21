@@ -697,10 +697,34 @@ def _actual_actual_year_length(start: dt.date, end: dt.date) -> float:
     return 365.0
 
 
+def _yearfrac_days_us(sd: dt.date, ed: dt.date) -> float:
+    """YEARFRAC basis 0 (US 30/360) day count, as GetYearFrac in analysishelper.cxx.
+
+    It differs from DAYS360's US rule at the end of February: the end date moves
+    to the 30th only when the start date is also the last day of February, so
+    2010-02-28 to 2011-02-28 is 360 days (DAYS360 gives 358).
+    """
+    y1, m1, d1 = sd.year, sd.month, sd.day
+    y2, m2, d2 = ed.year, ed.month, ed.day
+    if d1 == 31:
+        d1 = 30
+    if d1 == 30 and d2 == 31:
+        d2 = 30
+    elif m1 == 2 and d1 == calendar.monthrange(y1, 2)[1]:
+        d1 = 30
+        if m2 == 2 and d2 == calendar.monthrange(y2, 2)[1]:
+            d2 = 30
+    return float((y2 - y1) * 360 + (m2 - m1) * 30 + (d2 - d1))
+
+
 @propagate_errors
 def yearfrac(start_date: Any, end_date: Any, basis: Any = 0) -> float:
     # Swap when start is after end. Excel and LibreOffice GetYearFrac return
     # a non-negative fraction either way. Bond callers check order themselves.
+    if isinstance(start_date, str):
+        start_date = text_to_serial(start_date)
+    if isinstance(end_date, str):
+        end_date = text_to_serial(end_date)
     try:
         s = float(start_date)
         e = float(end_date)
@@ -716,7 +740,7 @@ def yearfrac(start_date: Any, end_date: Any, basis: Any = 0) -> float:
     ed = serial_to_date(e)
     if sd is None or ed is None:
         return float("nan")
-    days = _days_between_dates(sd, ed, b)
+    days = _yearfrac_days_us(sd, ed) if b == 0 else _days_between_dates(sd, ed, b)
     if b == 1:
         return days / _actual_actual_year_length(sd, ed)
     return days / (365.0 if b == 3 else 360.0)
