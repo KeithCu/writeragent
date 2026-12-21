@@ -57,6 +57,8 @@ class SheetModel:
     circular_groups: list[list[str]] = field(default_factory=list)
     # The document's search settings as translate_formula takes them; "" is Calc's default.
     search_mode: str = ""
+    # The document's named ranges with an absolute address, by upper-case name (translate_formula's names).
+    names: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass

@@ -1,0 +1,62 @@
+"""Outside an array formula Calc intersects a range in a lookup's first argument with the
+formula's row or column: VLOOKUP(A1:A9;...) in row 3 looks up A3. A named column is intersected
+the same way once its address is known."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+from plugin.calc.spreadsheet_import.pipeline import document_range_names
+from plugin.calc.spreadsheet_import.translate import translate_formula
+
+NAMES = {"COLUMN1": "$Sheet1.$AE$2:$AE$9", "TABLE": "$Sheet1.$A$1:$B$9", "ONE": "$Sheet1.$C$3"}
+
+
+def test_a_range_lookup_value_reads_the_cell_on_the_formula_row():
+    res = translate_formula("=VLOOKUP(AE2:AE9;A1:B9;2;0)", "AH3")
+    assert res.ok
+    assert res.code == "calc.vlookup(data[1], data[0], 2, 0)"
+    assert res.data_ranges == ["A1:B9", "AE3"]
+
+
+def test_a_named_column_lookup_value_reads_the_cell_on_the_formula_row():
+    res = translate_formula("=VLOOKUP(column1;table;2;0)", "AH3", names=NAMES)
+    assert res.ok
+    assert res.data_ranges == ["TABLE", "Sheet1.AE3"]
+
+
+def test_a_single_cell_name_and_an_unknown_name_are_left_as_names():
+    assert translate_formula("=VLOOKUP(One;table;2;0)", "AH3", names=NAMES).data_ranges == ["ONE", "TABLE"]
+    assert translate_formula("=VLOOKUP(column1;table;2;0)", "AH3").data_ranges == ["COLUMN1", "TABLE"]
+
+
+def test_a_lookup_value_range_with_no_cell_on_the_row_stays_native():
+    assert not translate_formula("=VLOOKUP(column1;table;2;0)", "AH20", names=NAMES).ok
+
+
+def test_a_lookup_value_inside_an_array_function_is_not_intersected():
+    res = translate_formula("=SUMPRODUCT(MATCH(A1:A3;B1:B3;0))", "Z2")
+    assert res.data_ranges == ["A1:A3", "B1:B3"]
+
+
+class _Names:
+    def __init__(self, contents: dict[str, str]) -> None:
+        self._contents = contents
+
+    def getElementNames(self):  # noqa: N802 - UNO method name
+        return tuple(self._contents)
+
+    def getByName(self, name):  # noqa: N802 - UNO method name
+        return SimpleNamespace(getContent=lambda: self._contents[name])
+
+
+def test_document_range_names_keeps_absolute_ranges_not_hidden_by_the_sheet():
+    doc = SimpleNamespace(NamedRanges=_Names({
+        "column1": "$Sheet1.$AE$2:$AE$9",
+        "Spaced": "$'My Sheet'.$B$2",
+        "relative": "$Sheet1.A1:A9",
+        "formula": "SUM($Sheet1.$A$1:$A$3)",
+        "local": "$Sheet1.$A$1:$A$3",
+    }))
+    sheet = SimpleNamespace(NamedRanges=_Names({"local": "$Sheet1.$B$1"}))
+    assert document_range_names(doc, sheet) == {"COLUMN1": "$Sheet1.$AE$2:$AE$9", "SPACED": "$'My Sheet'.$B$2"}
