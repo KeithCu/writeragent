@@ -1835,3 +1835,11 @@ def test_translate_refuses_code_longer_than_a_calc_string():
     assert not res.ok
     assert res.reason == "CODE_TOO_LONG"
     assert translate_formula('=LEN("abc")', "B1").ok
+
+
+def test_an_argument_of_only_spaces_is_empty():
+    # IPMT(...;8000; ;1) has an empty fv; dropping it would make 1 the fv instead of the type.
+    res = translate_formula("=IPMT(0.06/52; 30; 4*52; 8000; ;1)", "Z1")
+    assert not res.ok
+    assert res.reason == "UNSUPPORTED_ARITY"
+    assert translate_formula("=PMT(0.01; 12; 100)", "Z1").ok

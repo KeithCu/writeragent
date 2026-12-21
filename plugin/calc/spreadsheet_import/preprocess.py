@@ -48,6 +48,13 @@ def _scan_quotes(s: str) -> str:
         elif ch == ";" and depth == 0:
             out.append(",")
             i += 1
+            # An argument of only spaces (IPMT(r;p;n;pv; ;1)) is an empty argument, like ";;". The
+            # parser would drop it and shift the next argument into its place.
+            j = i
+            while j < len(s) and s[j] == " ":
+                j += 1
+            if j < len(s) and s[j] in ";)":
+                i = j
             continue
         else:
             step = 1
