@@ -69,7 +69,7 @@ from .calc_functions_util import (
     scipy_stats,
     serial_to_date,
     shaped_grid,
-    sorted_match,
+    sorted_lookup,
     stack_grids,
     text_to_serial,
     trend_fit,
@@ -953,6 +953,11 @@ def _return_axis(lookup: np.ndarray, ret: np.ndarray) -> int | None:
 
 
 def vlookup(lookup_val: Any, table: Any, col_index: Any, is_sorted: Any = True) -> Any:
+    return table_lookup(lookup_val, table, col_index, is_sorted, by_row=True)
+
+
+def table_lookup(lookup_val: Any, table: Any, col_index: Any, is_sorted: Any, *, by_row: bool) -> Any:
+    """VLOOKUP of ``table``; HLOOKUP passes the transposed table with ``by_row`` False."""
     # CalculateLookup (interpr1.cxx) reads is_sorted, then the index and its range check, then the lookup value.
     err = first_error([cell_value(is_sorted), cell_value(col_index)])
     if err is not None:
@@ -971,7 +976,7 @@ def vlookup(lookup_val: Any, table: Any, col_index: Any, is_sorted: Any = True) 
         return err
     keys = arr[:, 0]
     if approximate:
-        row = sorted_match(val, keys)
+        row = sorted_lookup(val, list(keys), by_row=by_row)
     elif is_blank_value(val):
         row = None
     else:
