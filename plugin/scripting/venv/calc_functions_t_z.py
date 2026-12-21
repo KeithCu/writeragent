@@ -48,7 +48,6 @@ from .calc_functions_util import (
     finite_or_nan,
     first_error,
     flatten_range,
-    format_quantized,
     is_blank_input,
     is_calc_error,
     is_coded_error,
@@ -67,12 +66,12 @@ from .calc_functions_util import (
     propagate_errors,
     py_str,
     regression_result,
-    round_half_up,
     scipy_stats,
     serial_to_date,
     shaped_grid,
     sorted_match,
     stack_grids,
+    text_to_serial,
     trend_fit,
     value_matcher,
     variance,
@@ -81,6 +80,8 @@ from .calc_functions_util import (
     yearfrac,
 )
 from .coerce import is_blank_value
+from .doc_settings import doc_settings
+from .number_format import UnsupportedFormat, format_value
 
 
 __all__ = [
@@ -164,93 +165,29 @@ def tdist(x: Any, df: Any, tails: Any) -> float:
     return float(p if tail_count == 1 else 2 * p)
 
 
-# Excel/Calc numeric formats, not Python format specs.
-_TEXT_NUMBER_FORMATS: dict[str, tuple[int, bool, int, str]] = {
-    "0": (0, False, 1, ""),
-    "0.0": (1, False, 1, ""),
-    "0.00": (2, False, 1, ""),
-    "0.000": (3, False, 1, ""),
-    "#,##0": (0, True, 1, ""),
-    "#,##0.0": (1, True, 1, ""),
-    "#,##0.00": (2, True, 1, ""),
-    "#,##0.000": (3, True, 1, ""),
-    "0%": (0, False, 100, "%"),
-    "0.0%": (1, False, 100, "%"),
-    "0.00%": (2, False, 100, "%"),
-}
-
-_DATE_FORMATS: dict[str, str] = {
-    "yyyy-mm-dd": "%Y-%m-%d",
-    "yyyy/mm/dd": "%Y/%m/%d",
-    "dd/mm/yyyy": "%d/%m/%Y",
-    "mm/dd/yyyy": "%m/%d/%Y",
-    "dd-mm-yyyy": "%d-%m-%Y",
-    "yyyy": "%Y",
-    "yy": "%y",
-    "mm": "%m",
-    "dd": "%d",
-    "mmm": "%b",
-    "mmmm": "%B",
-    "ddd": "%a",
-    "dddd": "%A",
-}
-
-
-def _format_number_pattern(value: float, places: int, grouped: bool, *, scale: int = 1) -> str:
-    """Round half away from zero and apply numeric TEXT specs.
-
-    ``scale`` is applied in Decimal. Multiplying the float first turned
-    0.285 into 28.499999999999996, so TEXT(0.285,"0%") was "28%" instead
-    of the "29%" Calc's percent format produces.
-    """
-    if not math.isfinite(value):
-        return str(value)
-    return format_quantized(round_half_up(Decimal(str(value)) * scale, places), places, commas=grouped)
-
-
 @propagate_errors
 def text(val: Any, fmt: Any) -> str | float:
-    fmt_str = py_str(fmt).strip('"').strip("'")
-    # TEXT(blank;"0.00") is "0.00" in Calc; an empty format gives "".
-    if val is None:
-        val = 0.0 if fmt_str else ""
+    """TEXT(value; format code), written by the port of Calc's number formatter (number_format.py).
+
+    Text that Calc reads as a number is formatted as one; other text only goes through a code
+    with an "@" section (ScInterpreter::ScText, interpr1.cxx).
+    """
+    settings = doc_settings()
+    value: float | str
+    if isinstance(val, dt.date):
+        value = datetime_to_serial(val) if isinstance(val, dt.datetime) else date_to_serial(val)
+    elif isinstance(val, str):
+        number = text_to_serial(val)
+        value = val if number is None else number
+    else:
+        value = 0.0 if val is None else float(val)
+        if not math.isfinite(value):
+            return float("nan")  # no Calc cell holds an infinity
     try:
-        spec = _TEXT_NUMBER_FORMATS.get(fmt_str)
-        if spec is not None:
-            places, grouped, scale, suffix = spec
-            number = float(val)
-            formatted = _format_number_pattern(number, places, grouped, scale=scale)
-            # A non-finite value is not a percent. "inf%" would look formatted.
-            if suffix and math.isfinite(number):
-                return f"{formatted}{suffix}"
-            return formatted
-        lower = fmt_str.lower()
-        date_fmt = _DATE_FORMATS.get(lower)
-        if date_fmt is not None or lower == "mmm d, yyyy":
-            # serial_to_date counts from the document's null date. A bad serial stays
-            # the original text.
-            # "%d" would zero-pad the day; this format does not.
-            day = serial_to_date(val)
-            if day is None:
-                return str(val)
-            if date_fmt is not None:
-                return day.strftime(date_fmt)
-            return f"{day.strftime('%b')} {day.day}, {day.year}"
-        if lower == "hh:mm:ss":
-            total_sec = round(float(val) * 86400.0) % 86400
-            h, rem = divmod(total_sec, 3600)
-            m, s = divmod(rem, 60)
-            return f"{h:02d}:{m:02d}:{s:02d}"
-    except (ValueError, TypeError, OverflowError):
-        return str(val)
-    # ScText calls NFGetPreviewStringGuess and PushIllegalArgument (Err:502)
-    # when the format is rejected. The tables above are the whole set this
-    # helper implements. str(val) made text(1234.5, "$#,##0.00") return
-    # "1234.5". An empty format stays the value's text. A known format that
-    # cannot parse the value still returns str(val) above.
-    if fmt_str == "":
-        return str(val)
-    return float("nan")
+        out = format_value(value, py_str(fmt), settings.format_locale, settings.serial_offset)
+    except UnsupportedFormat:
+        return VALUE_NAN
+    return ILLEGAL_ARGUMENT_NAN if out is None else out
 
 
 # Alias for spreadsheet-import emission: Calc's formula lexer treats ``TEXT(`` inside

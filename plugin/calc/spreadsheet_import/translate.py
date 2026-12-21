@@ -5,6 +5,7 @@
 """Translate Calc formulas to ``=PY()`` Python source via vendored AST."""
 
 from __future__ import annotations
+import ast
 import re
 from typing import TYPE_CHECKING, Any
 
@@ -23,6 +24,7 @@ from plugin.calc.address_utils import (
     parse_range_string,
     split_sheet_prefix,
 )
+from plugin.scripting.venv.number_format import EN_US, UnsupportedFormat, format_value
 
 
 class TranslationError(ValueError):
@@ -931,6 +933,20 @@ def _emit_duration(args: list[str]) -> str:
     raise TranslationError("UNSUPPORTED_ARITY", f"DURATION expects 3 or 5-6 args, got {len(args)}")
 
 
+def _emit_text(args: list[str]) -> str:
+    value, code = args
+    try:
+        literal = ast.literal_eval(code)
+    except (SyntaxError, ValueError):
+        literal = None  # a cell or an expression
+    if isinstance(literal, str):
+        try:
+            format_value(0.0, literal, EN_US, 0)
+        except UnsupportedFormat as exc:
+            raise TranslationError("UNSUPPORTED_FUNCTION", f"TEXT format {code} needs Calc's own formatter ({exc})") from exc
+    return f"calc.fmt({value}, {code})"
+
+
 # Aggregates that read their arguments through calc.numbers, which skips blanks and text.
 _NUMBERS_FUNCTIONS = frozenset({"AVERAGE", "MAX", "MIN", "STDEV", "STDEVP", "VAR", "VARP", "MEDIAN"})
 
@@ -1146,7 +1162,7 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "COVAR": _exact("COVAR", 2, "np.cov(np.asarray({0}).ravel(), np.asarray({1}).ravel(), bias=True)[0, 1]"),
     "MODE": _calc("mode", 1),
     "AVERAGEA": _calc("averagea", 1),
-    "TEXT": _arity("TEXT", 1, 2, lambda a: f"calc.fmt({a[0]}, {a[1]})" if len(a) > 1 else f"calc.py_str({a[0]})"),
+    "TEXT": _arity("TEXT", 2, 2, _emit_text),
     "EVEN": _calc("even", 1, 1),
     "ODD": _calc("odd", 1, 1),
     "RAND": lambda _a: "np.float64(np.random.random())",

@@ -348,7 +348,7 @@ def test_text_percent_scales_in_decimal():
     assert calc.text(0.285, "0%") == "29%"
     assert calc.text(-0.285, "0%") == "-29%"
     assert calc.text(0.145, "0%") == "15%"
-    assert calc.text(float("inf"), "0%") == "inf"
+    assert math.isnan(calc.text(float("inf"), "0%"))
 
 
 def test_yearfrac_basis1_is_actual_actual():
@@ -590,11 +590,12 @@ def test_xirr_and_xnpv_truncate_dates():
     assert isinstance(early, float) and math.isfinite(early)
 
 
-def test_text_unknown_format_is_nan():
-    assert math.isnan(calc.text(1234.5, "$#,##0.00"))
-    assert math.isnan(calc.text(1234.5, "0.00E+00"))
-    assert math.isnan(calc.text(1234.5, "yyyy-mm-dd hh:mm"))
-    assert calc.text(1234.5, "") == "1234.5"
+def test_text_rejected_format_is_nan():
+    assert math.isnan(calc.text(1234.5, "0/"))
+    assert calc.text(1234.5, "$#,##0.00") == "$1,234.50"
+    assert calc.text(1234.5, "0.00E+00") == "1.23E+03"
+    assert calc.text(1234.5, "yyyy-mm-dd hh:mm") == "1903-05-18 12:00"
+    assert calc.text(1234.5, "") == ""  # as ScText does for a number and an empty format
     assert calc.text("abc", "0") == "abc"
     assert calc.text(1234.5, "0.00") == "1234.50"
 
@@ -660,7 +661,6 @@ def test_text_and_trend_shared_helpers_unchanged():
     assert calc.text(-0.001, "0.00") == "0.00"
     assert calc.text(-2.5, "0") == "-3"
     assert calc.text(1e30, "#,##0.00") == "1," + "000," * 9 + "000.00"
-    assert calc.text(float("inf"), "0.00") == "inf"
     assert np.allclose(calc.trend([1, 2, 3], [[1, 2, 3]], [[4], [5]]), [4.0, 5.0])
     assert np.allclose(calc.trend([1, 2, 3, 4], [[1, 2, 3, 4], [2, 1, 5, 4]], [[5], [6]]), [5.0])
     assert calc.trend(5, 3) == "Err:504"

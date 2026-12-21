@@ -298,6 +298,9 @@ def test_translate_tier_abc_functions():
     assert res.ok
     assert "calc.fmt" in res.code
     assert "calc.text(" not in res.code
+    # A code the port of Calc's formatter leaves out, and one argument (an error in Calc), stay native.
+    assert translate_formula('=TEXT(B5; "[NatNum1]0")', "A1").reason == "UNSUPPORTED_FUNCTION"
+    assert translate_formula("=TEXT(B5)", "A1").reason == "UNSUPPORTED_ARITY"
     # 46181 is 2026-06-08. Executing the translated formula raises
     # AttributeError unless calc.fmt is exported.
     assert exec_result(res, 46181) == "June"

@@ -21,6 +21,8 @@ import datetime as dt
 import hashlib
 from typing import Any
 
+from plugin.scripting.venv.number_format import EN_US, FormatLocale
+
 
 @dataclass(frozen=True)
 class DocSettings:
@@ -37,8 +39,10 @@ class DocSettings:
     search: str = "w"
     # "Case sensitive" unticked: = and <> on text ignore case (sc::CompareFunc, compare.cxx).
     ignore_case: bool = True
-    # The document's default language as a BCP 47 tag.
+    # The office's locale setting as a BCP 47 tag; Calc's number formats follow it.
     locale: str = "en-US"
+    # The separators, names and currency TEXT() formats with.
+    format_locale: FormatLocale = EN_US
     # date.fromordinal(serial + serial_offset) is the date of a Calc serial number.
     serial_offset: int = field(init=False, repr=False, compare=False)
 
@@ -47,16 +51,12 @@ class DocSettings:
 
     @staticmethod
     def from_wire(raw: Any) -> DocSettings:
-        """Settings from the dict the office sent; unknown or malformed keys keep the default.
-
-        The office sends keys the helpers do not read yet (separators, month names); they are
-        ignored here until a helper needs them.
-        """
+        """Settings from the dict the office sent; unknown or malformed keys keep the default."""
         if not isinstance(raw, dict):
             return DEFAULTS
         out = DEFAULTS
         for f in fields(DocSettings):
-            if not f.init or f.name not in raw:
+            if not f.init or f.name == "format_locale" or f.name not in raw:
                 continue
             value = raw[f.name]
             if f.name == "null_date" and isinstance(value, (list, tuple)):
@@ -67,8 +67,7 @@ class DocSettings:
                 continue
             if type(getattr(out, f.name)) is not type(getattr(DEFAULTS, f.name)):
                 out = replace(out, **{f.name: getattr(DEFAULTS, f.name)})
-        return out
-
+        return replace(out, format_locale=FormatLocale.from_wire(raw))
 
     def init_digest(self, script_digest: str) -> str:
         """*script_digest* extended with these settings, so an init script run under other
