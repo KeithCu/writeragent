@@ -20,6 +20,7 @@ import numpy as np
 from .calc_functions_t_z import vlookup
 from .calc_functions_util import (
     calc_ceil_floor,
+    calc_ceil_floor_xcl,
     map_number_args,
     DIV0_NAN,
     ILLEGAL_ARGUMENT_NAN,
@@ -72,6 +73,7 @@ from .coerce import header_label
 
 
 __all__ = [
+    "floor_xcl",
     "date",
     "datedif",
     "datevalue",
@@ -1223,6 +1225,11 @@ def expand(array: Any, rows: Any = OMITTED, cols: Any = OMITTED, pad_with: Any =
 
 def hstack(*arrays: Any) -> list[list[Any]] | float:
     return stack_grids(arrays, axis=1)
+
+
+def floor_xcl(number: Any, significance: Any) -> float | str | np.ndarray:
+    """FLOOR.XCL, the Excel FLOOR an .xlsx opens with (ScFloor_MS)."""
+    return map_number_args(lambda x, d: calc_ceil_floor_xcl(x, d, False), number, significance)
 
 
 def floor(number: Any, significance: Any = OMITTED, mode: Any = OMITTED) -> float | str | np.ndarray:

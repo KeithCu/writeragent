@@ -59,6 +59,8 @@ def err(value) -> int | None:
         pytest.param("=FLOOR(5;0)", 0.0, id="floor_zero_significance"),
         pytest.param("=FLOOR(4.7)", 4.0, id="floor_one_arg"),
         pytest.param('=ROUND("1.25";1)', 1.3, id="round_numeric_text"),
+        pytest.param('=ROUND("TRUE";0)', 1.0, id="round_logical_text_true"),
+        pytest.param('=ROUND("FALSE";0)', 0.0, id="round_logical_text_false"),
     ],
 )
 def test_rounding_matches_calc(formula, expected):

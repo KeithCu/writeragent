@@ -22,6 +22,7 @@ from plugin.scripting.calc_range import CalcRange
 from .calc_functions_i_m import mode
 from .calc_functions_util import (
     calc_ceil_floor,
+    calc_ceil_floor_xcl,
     map_number_args,
     DIV0_NAN,
     flatten_range,
@@ -66,6 +67,7 @@ from .calc_functions_util import (
 
 
 __all__ = [
+    "ceiling_xcl",
     "accrint",
     "accrintm",
     "acot",
@@ -1224,6 +1226,11 @@ def ceiling(number: Any, significance: Any = OMITTED, mode: Any = OMITTED) -> fl
     if mode is OMITTED:
         return map_number_args(lambda x, d: calc_ceil_floor(x, d, OMITTED, True), number, significance)
     return map_number_args(lambda x, d, m: calc_ceil_floor(x, d, m, True), number, significance, mode)
+
+
+def ceiling_xcl(number: Any, significance: Any) -> float | str | np.ndarray:
+    """CEILING.XCL, the Excel CEILING an .xlsx opens with (ScCeil_MS)."""
+    return map_number_args(lambda x, d: calc_ceil_floor_xcl(x, d, True), number, significance)
 
 
 def concat(*args: Any) -> str | float:
