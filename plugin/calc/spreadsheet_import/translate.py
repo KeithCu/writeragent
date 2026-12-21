@@ -233,6 +233,7 @@ def _computes_from_range(node: Any) -> bool:
     Outside an array formula Calc intersects such a range with the formula's row, and COUNTA counts
     an empty cell that INDEX returns as nothing; a single cell (A1*2) reads the same in Python.
     """
+    children: list[Any]
     if isinstance(node, OperatorNode):
         children = [node.left, node.right]
     elif isinstance(node, FunctionNode):
