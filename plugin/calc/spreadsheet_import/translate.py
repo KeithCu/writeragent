@@ -185,6 +185,9 @@ _TEXT_ARGS: dict[str, tuple[int, ...] | None] = {
 }
 # IS* functions that take one cell and are applied to every cell of a range argument.
 _CELLWISE_IS = frozenset({"ISBLANK", "ISLOGICAL", "ISNONTEXT", "ISNUMBER", "ISTEXT"})
+# SUMX2MY2 and SUMX2PY2 skip a pair when either cell is empty; SUMXMY2 counts an empty cell as 0.
+_SUMX_NUMBERS_ONLY = frozenset({"SUMX2MY2", "SUMX2PY2"})
+_SUMX_FUNCTIONS = _SUMX_NUMBERS_ONLY | {"SUMXMY2"}
 
 
 _CELL_ADDRESS_RE = re.compile(r"[A-Za-z]{1,3}[0-9]+")
@@ -248,6 +251,20 @@ def _error_input_ref(name: str, args: list[Any]) -> bool:
 # A formula that would pass Calc's ISBLANK of more single cells than this keeps its native
 # formula, so a converted =PY() stays readable.
 _MAX_BLANK_FLAGS = 3
+
+
+def _check_sumx_single_cells(node: Any) -> None:
+    """Keep SUMX2MY2 and SUMX2PY2 native when a named range, which may be one empty cell, is an
+    operand, and when a single cell is chosen by IF or CHOOSE, which passes it as the cell."""
+    if _ref_kind(node) == "name":
+        raise _blank_test_error("SUMX2MY2 or SUMX2PY2")
+    if isinstance(node, FunctionNode) and str(node.tvalue).upper() in ("IF", "CHOOSE"):
+        branches = list(node.args or [])[_BRANCH_ARGS[str(node.tvalue).upper()]]
+        if any(_ref_kind(b) in ("cell", "name") for b in branches if b is not None):
+            raise _blank_test_error("SUMX2MY2 or SUMX2PY2")
+        for b in branches:
+            if b is not None:
+                _check_sumx_single_cells(b)
 
 
 def _blank_cell(node: Any, state: _CodegenState) -> str:
@@ -600,6 +617,12 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
         blank_cells = {i for i in text_positions if _ref_kind(arg_nodes[i]) == "cell"}
         if name in _SINGLE_CELL_BLANK_TESTS and _ref_kind(first) == "cell":
             blank_cells.add(0)
+        if name in _SUMX_NUMBERS_ONLY:
+            # An empty single cell arrives as 0, and SUMX2MY2 and SUMX2PY2 would count that pair,
+            # which Calc drops: SUMX2PY2(A1;B1) is 0 when A1 is empty and B1 is 3.
+            for arg in arg_nodes:
+                _check_sumx_single_cells(arg)
+            blank_cells.update(i for i, arg in enumerate(arg_nodes) if _ref_kind(arg) == "cell")
         args = [
             c or (_blank_cell(arg, state) if i in blank_cells else _emit_expr(arg, state))
             for i, (c, arg) in enumerate(zip(crossed, node.args or []))
@@ -618,6 +641,12 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
                 args[i] = f"calc.literal_text({args[i]})"
     if name == "SUM":
         args = [_sum_argument(code, arg, len(arg_nodes) > 1) for code, arg in zip(args, arg_nodes)]
+    if name in _SUMX_FUNCTIONS:
+        # INDEX returns a plain list, so a reference it gives loses its cell types: pass it as a range.
+        args = [f"calc.ref_cells({a})" if _sum_arg_kind(n) == "reference" else a for a, n in zip(args, arg_nodes)]
+    if name == "VDB":
+        # A quoted "#N/A" is text, so VDB(1000;0;5;0;1;2;"#N/A") is #VALUE!, not #N/A.
+        args = [f"calc.literal_text({a})" if _is_error_spelled_text(n) else a for a, n in zip(args, arg_nodes)]
     for i in text_positions:
         if _is_error_spelled_text(arg_nodes[i]):
             # A quoted "#N/A" is text, not an error: CONCAT("#N/A";"x") is "#N/Ax".

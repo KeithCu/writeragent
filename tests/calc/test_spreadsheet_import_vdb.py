@@ -25,6 +25,7 @@ def run(formula: str, data=None):
 
 def check(got, expected):
     if isinstance(expected, int) and expected >= 500:
+        assert math.isnan(float(got))
         assert nan_error_code(float(got)) == expected
     else:
         assert float(got) == pytest.approx(expected, abs=1e-9)
@@ -53,10 +54,50 @@ def check(got, expected):
         ("=VDB(2400;300;10;-1;1)", 502),
         ("=VDB(2400;300;10;0;1;0)", 502),
         ('=VDB(1000;0;5;0;1;2;"x")', 519),
+        # A quoted text that spells an error is text in every argument, so it is #VALUE!.
+        ('=VDB("#N/A";0;5;0;1)', 519),
+        ('=VDB(1000;"#N/A";5;0;1)', 519),
+        ('=VDB(1000;0;"Err:502";0;1)', 519),
+        ('=VDB(1000;0;5;"#N/A";1)', 519),
+        ('=VDB(1000;0;5;0;"#REF!")', 519),
+        ('=VDB(1000;0;5;0;1;"#DIV/0!")', 519),
+        ('=VDB(1000;0;5;0;1;2;"#N/A")', 519),
+        ('=IFNA(VDB(1000;0;5;0;1;2;"#N/A");123)', 519),
+        # Calc pops the arguments last first and keeps the first error set, so the last
+        # argument's error wins over the #VALUE! of an earlier text argument.
+        ('=VDB("x";0;5;0;1;2;NA())', 32767),
+        ('=VDB("x";0;5;0;1;NA())', 32767),
+        ('=VDB(NA();0;5;0;1;2;"x")', 32767),
+        # A bound that rounds to a whole period is that whole period (rtl::math::approxEqual).
+        ('=VDB(1E15;0;5;1.000000000000004;1.000000000000004)', 0.0),
+        ('=VDB(1E15;0;5;1.000000000000004;2)', 240000000000000.0),
+        ('=VDB(1E15;0;5;0;1.000000000000004)', 400000000000000.0),
     ],
 )
 def test_vdb_matches_calc(formula, expected):
     check(run(formula), expected)
+
+
+def test_vdb_error_in_cell_still_propagates():
+    # Only a quoted text is wrapped; an error in a cell keeps its error.
+    got = run('=VDB(1000;0;5;0;1;2;A1)', [CalcRange([["#N/A"]])])
+    assert nan_error_code(float(np.asarray(got).ravel()[0])) == 32767
+
+
+@pytest.mark.parametrize(
+    ("formula", "expected"),
+    [
+        # An infinite result is #NUM! (a plain NaN), which IFERROR replaces.
+        ("=VDB(1E308;-1E308;1;0;1)", "#NUM!"),
+        ("=IFERROR(VDB(1E308;-1E308;1;0;1);-1)", -1.0),
+    ],
+)
+def test_vdb_infinite_result_is_num(formula, expected):
+    got = run(formula)
+    if expected == "#NUM!":
+        assert math.isnan(float(got)) and nan_error_code(float(got)) == 0
+    else:
+        check(got, expected)
 
 
 def test_vdb_of_cells():

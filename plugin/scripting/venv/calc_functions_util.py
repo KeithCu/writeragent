@@ -849,7 +849,8 @@ def _round_arg(val: Any) -> float:
         return 0.0
     if isinstance(v, str):
         # An error token from a helper such as calc.index (#REF!) keeps its error.
-        if is_error_token(v):
+        # A quoted text from the formula (calc.literal_text) is text even when it spells an error.
+        if is_error_token(v) and not isinstance(v, CalcText):
             return error_nan(v)
         logical = _LOGICAL_TEXT.get(v.strip().upper())
         if logical is not None:
@@ -1029,7 +1030,9 @@ def _inter_vdb(cost: float, salvage: float, life: float, life1: float, period: f
 def calc_vdb(cost: Any, salvage: Any, life: Any, start: Any, end: Any, factor: Any, no_switch: Any) -> float:
     """VDB of one set of arguments (ScVDB, interpr2.cxx)."""
     c, s, life_val, st, en, f, ns = (_round_arg(v) for v in (cost, salvage, life, start, end, factor, no_switch))
-    for v in (c, s, life_val, st, en, f, ns):
+    # ScVDB pops its arguments last first, and the first error set stays, so the last argument's
+    # error is the result: VDB("x";0;5;0;1;2;NA()) is #N/A.
+    for v in (ns, f, en, st, life_val, s, c):
         if math.isnan(v):
             return v
     if st < 0.0 or en < st or en > life_val or c < 0.0 or s > c or f <= 0.0:
@@ -1046,17 +1049,18 @@ def calc_vdb(cost: Any, salvage: Any, life: Any, start: Any, end: Any, factor: A
             elif i == int_end:
                 term *= en + 1.0 - int_end
             terms.append(term)
-        return math.fsum(terms)
+        return finite_or_nan(math.fsum(terms))
     part = 0.0
-    if not approx_equal(st, float(int_start)):
+    if not _approx_equal(st, float(int_start)):
         value = c - _inter_vdb(c, s, life_val, life_val, float(int_start), f)
         part += (st - int_start) * _inter_vdb(value, s, life_val, life_val - int_start, 1.0, f)
-    if not approx_equal(en, float(int_end)):
+    if not _approx_equal(en, float(int_end)):
         tmp_start = int_end - 1.0
         value = c - _inter_vdb(c, s, life_val, life_val, tmp_start, f)
         part += (int_end - en) * _inter_vdb(value, s, life_val, life_val - tmp_start, int_end - tmp_start, f)
     c -= _inter_vdb(c, s, life_val, life_val, float(int_start), f)
-    return _inter_vdb(c, s, life_val, life_val - int_start, float(int_end - int_start), f) - part
+    # An infinite result is #NUM!: VDB(1E308;-1E308;1;0;1).
+    return finite_or_nan(_inter_vdb(c, s, life_val, life_val - int_start, float(int_end - int_start), f) - part)
 
 
 _RADIX_DIGITS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
