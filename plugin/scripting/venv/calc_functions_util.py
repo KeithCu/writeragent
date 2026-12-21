@@ -2062,7 +2062,7 @@ def sorted_lookup(lookup_val: Any, keys: Sequence[Any], *, by_row: bool = True) 
         return found
     # On an equal key, move to the last of the run of equal keys.
     while True:
-        nxt, _ = perform(found + 1, "=", range_lookup, False)
+        nxt, _stopped = perform(found + 1, "=", range_lookup, False)
         if nxt is None:
             return found
         found = nxt
