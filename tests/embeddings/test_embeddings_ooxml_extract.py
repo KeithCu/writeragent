@@ -32,10 +32,21 @@ def test_extract_plaintext_paragraphs_blank_lines(tmp_path: Path, value, value_2
     path.write_text(value_2, encoding="utf-8")
     assert ooxml.extract_plaintext_paragraphs(str(path)) == [value_3, value_4]
 
-def test_extract_rtf_paragraphs(tmp_path: Path):
+@pytest.mark.parametrize(
+    "rtf, expected",
+    [
+        pytest.param(r"{\rtf1 hello \par world}", ["hello", "world"], id="paragraphs"),
+        pytest.param(r"{\rtf1 \pard\plain Fee\par}", ["Fee"], id="pard-is-not-par"),
+        pytest.param(r"{\rtf1 Fee is {\deleted\revauthdel1 five {\b bold} }{\revised\revauth1 nine} percent.}", ["Fee is nine percent."], id="deleted-group"),
+        pytest.param(r"{\rtf1 {\deleted gone\deleted0 kept}}", ["kept"], id="deletion-turned-off"),
+        pytest.param(r"{\rtf1 \deleted gone\par\pard\plain Next.}", ["Next."], id="plain-resets-deletion"),
+        pytest.param(r"{\rtf1 {\deleted a \} b}Kept.}", ["Kept."], id="escaped-brace-in-deletion"),
+    ],
+)
+def test_extract_rtf_paragraphs(tmp_path: Path, rtf: str, expected: list[str]):
     path = tmp_path / "doc.rtf"
-    path.write_text(r"{\rtf1 hello \par world}", encoding="utf-8")
-    assert ooxml.extract_rtf_paragraphs(str(path)) == ["hello", "world"]
+    path.write_text(rtf, encoding="utf-8")
+    assert ooxml.extract_rtf_paragraphs(str(path)) == expected
 
 
 @pytest.mark.parametrize(

@@ -154,6 +154,25 @@ def test_extract_odf_paragraph_runs_mixed_locales(tmp_path: Path) -> None:
     assert passage[runs[1].char_start : runs[1].char_end] == "Guten Tag."
 
 
+def test_extract_odf_reads_headings_and_skips_tracked_deletions(tmp_path: Path) -> None:
+    content = b"""<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+ xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+  <office:body><office:text>
+    <text:tracked-changes>
+      <text:changed-region text:id="c1"><text:deletion>
+        <text:h text:outline-level="1">Old heading</text:h><text:p>five</text:p>
+      </text:deletion></text:changed-region>
+    </text:tracked-changes>
+    <text:h text:outline-level="1">Indemnity</text:h>
+    <text:p>Fee is <text:change text:change-id="c1"/>nine percent.</text:p>
+  </office:text></office:body>
+</office:document-content>"""
+    odt = tmp_path / "redline.odt"
+    _write_odt_with_content(odt, content=content, styles=ODF_STYLES_EN)
+    assert [passage for passage, _runs in loc_mod.extract_odf_paragraph_runs(str(odt))] == ["Indemnity", "Fee is nine percent."]
+
+
 def test_extract_odf_merges_adjacent_same_locale_runs(tmp_path: Path) -> None:
     content = b"""<?xml version="1.0" encoding="UTF-8"?>
 <office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"

@@ -126,6 +126,30 @@ def extract_plaintext_paragraphs(path: str) -> list[str]:
 
 
 _RTF_CONTROL = re.compile(r"\\([a-z]+-?\d* ?|[{}])")
+_RTF_PARAGRAPH_END = re.compile(r"\\(par|line)(?![a-z])")
+_RTF_DELETION_SCOPE = re.compile(r"[{}]|\\[\\{}]|\\(deleted|plain)(-?\d+)?(?![a-z])")
+
+
+def _without_rtf_deletions(raw: str) -> str:
+    """Drop tracked-deleted text: ``\\deleted`` holds until ``\\deleted0``, ``\\plain`` or the end of its group."""
+    kept: list[str] = []
+    deleted = [False]
+    pos = 0
+    for match in _RTF_DELETION_SCOPE.finditer(raw):
+        if not deleted[-1]:
+            kept.append(raw[pos : match.start()])
+        pos = match.start()
+        token = match.group()
+        if token == "{":
+            deleted.append(deleted[-1])
+        elif token == "}":
+            if len(deleted) > 1:
+                deleted.pop()
+        elif match.group(1):
+            deleted[-1] = match.group(1) == "deleted" and match.group(2) != "0"
+    if not deleted[-1]:
+        kept.append(raw[pos:])
+    return "".join(kept)
 
 
 def extract_rtf_paragraphs(path: str) -> list[str]:
@@ -135,7 +159,7 @@ def extract_rtf_paragraphs(path: str) -> list[str]:
     except OSError as exc:
         log.debug("extract_rtf_paragraphs failed for %s", path, exc_info=True)
         raise RuntimeError(f"extract_rtf_paragraphs failed for {path}") from exc
-    text = raw.replace("\\par", "\n").replace("\\line", "\n")
+    text = _RTF_PARAGRAPH_END.sub("\n", _without_rtf_deletions(raw))
     text = _RTF_CONTROL.sub("", text)
     text = text.replace("{", "").replace("}", "")
     return [line.strip() for line in text.splitlines() if line.strip()]
