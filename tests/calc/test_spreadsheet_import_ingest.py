@@ -39,6 +39,17 @@ def test_classify_constant_number(value_2, expected):
     assert value == expected
     assert formula is None
 
+def test_classify_text_that_starts_with_equals_is_a_constant():
+    # A text cell "=SUM(1;2)" reads the same in getFormulaArray and getDataArray (LibreOffice 26.8);
+    # converting it would turn text into a live formula.
+    cell_type, value, formula = classify_cell("=DATEDIF($K2;$L2;K$1)", "=DATEDIF($K2;$L2;K$1)")
+    assert cell_type == "constant"
+    assert value == "=DATEDIF($K2;$L2;K$1)"
+    assert formula is None
+    # ="=A1" is a formula whose result is the text =A1.
+    assert classify_cell("=A1", '="=A1"')[0] == "formula"
+
+
 def test_classify_sum_formula():
     cell_type, value, formula = classify_cell(10.0, "=SUM(A1:A3)")
     assert cell_type == "formula"

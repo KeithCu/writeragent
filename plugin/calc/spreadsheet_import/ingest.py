@@ -48,6 +48,10 @@ def classify_cell(raw_val: Any, raw_formula: str) -> tuple[CellType, Any, str | 
     if raw_text.startswith("{") and raw_text.endswith("}"):
         # Array formulas keep the ``{=…}`` wrapper; normalize would strip the braces.
         return "array_formula", raw_val, raw_text
+    if raw_text.startswith("=") and isinstance(raw_val, str) and raw_val == raw_text:
+        # A text cell that starts with "=" (typed into a Text-formatted cell) reads the same in
+        # getFormulaArray and getDataArray; a formula cell's data is its result, never its own text.
+        return "constant", raw_val, None
     if raw_text.startswith("="):
         if is_py_formula_text(raw_text):
             return "py_formula", raw_val, raw_text
