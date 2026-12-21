@@ -69,6 +69,7 @@ from plugin.scripting.named_scripts import (
 )
 from plugin.scripting.venv.to_wire import UnsupportedResultTypeError, plot_image_payload, to_wire
 from plugin.scripting.venv import optional_import
+from plugin.scripting.venv.doc_settings import DocSettings, reset_doc_settings, set_doc_settings
 from plugin.framework.ipc import UserStopped
 from plugin.framework.constants import auto_imports
 from plugin.scripting.venv.results import DEFER_TIMEOUT_FINALIZE, error_result
@@ -1375,6 +1376,10 @@ def run_sandboxed_code(
     # copy_context() already carries it.
     host_folder = _host_scoped_dir(req.bindings)
     dir_token = _CURRENT_SANDBOX_SCOPED_DIR.set(host_folder)
+    # The calc.* helpers read the calling document's settings from this variable. Set here, before
+    # the init script and the timeout fallback's copy_context(), so both see the same settings.
+    settings = DocSettings.from_wire(req.calc_settings)
+    settings_token = set_doc_settings(settings)
 
     relaxed_roots = policy_relaxed_roots(policy)
     _unused, file_os_ids = get_file_os_proxy(files=policy.files)
@@ -1384,7 +1389,9 @@ def run_sandboxed_code(
 
     try:
         init_sid = req.init_session_id if isinstance(req.init_session_id, str) and req.init_session_id.strip() else None
-        init_digest = _resolve_init_digest(req.init_script, req.init_script_hash)
+        # An init script can compute values from the settings (a date from the null date), so
+        # its snapshot is keyed on them too: the same script under other settings runs again.
+        init_digest = settings.init_digest(_resolve_init_digest(req.init_script, req.init_script_hash))
 
         if req.session_id:
             SESSIONS.drop_if_policy_mismatch(req.session_id, policy)
@@ -1439,6 +1446,7 @@ def run_sandboxed_code(
         SANDBOX_EXTRA_MODULES.reset(extra_token)
         SANDBOX_BLOCKED_MODULES.reset(blocked_token)
         SANDBOX_POLICY_CONTEXT.reset(policy_token)
+        reset_doc_settings(settings_token)
         _CURRENT_SANDBOX_SCOPED_DIR.reset(dir_token)
         _CURRENT_SANDBOX_SESSION.reset(token)
         _SANDBOX_EXECUTE.reset(active_token)

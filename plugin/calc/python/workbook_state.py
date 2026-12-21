@@ -128,6 +128,9 @@ class WorkbookState:
     pending_spills: dict[tuple[str, int, int], int] = field(default_factory=dict)
     pending_off_main_codes: set[str] = field(default_factory=set)
     _spill_seq: int = 0
+    # The document's settings block for =PY() calls (plugin.calc.python.doc_settings), read once;
+    # None until then.
+    calc_settings: dict[str, Any] | None = None
 
     def mark_spill_registry_dirty(self, doc: Any) -> None:
         """Schedule a single non-re-armed settle-delay registry save if not already dirty."""

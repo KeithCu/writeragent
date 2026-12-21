@@ -413,6 +413,7 @@ class FormulaProcessPool(BaseProcessPool):
         req_id: str | None = None,
         deadline: Deadline,
         reset_to_init: bool = False,
+        calc_settings: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Execute formula code on an appropriate worker subprocess.
 
@@ -423,7 +424,8 @@ class FormulaProcessPool(BaseProcessPool):
         A non-empty *session_id* selects the sticky shared kernel; without one the
         call is isolated. When *reset_to_init* is True on a sticky call, the worker
         clears cell-defined names and re-seeds from the cached post-init namespace
-        before running *code*.
+        before running *code*. *calc_settings* is the document's settings block, passed to the
+        sandbox as ``SandboxRequest.calc_settings``.
         """
         if self._is_shutdown or not self.workers:
             return error_dict(ec.SERVICE_SHUTDOWN, "Formula compute pool is shutting down.", req_id=req_id)
@@ -451,6 +453,8 @@ class FormulaProcessPool(BaseProcessPool):
             payload["data_json"] = bytes(data_json)
         if reset_to_init and session_id is not None:
             payload["reset_to_init"] = True
+        if calc_settings is not None:
+            payload["calc_settings"] = calc_settings
 
         gate = (
             self._session_gate(session_id, max(deadline.left(), 0.0))

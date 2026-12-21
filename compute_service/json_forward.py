@@ -132,6 +132,8 @@ class ExecuteRequestParts:
     init_script: Any
     data_json: bytes | None
     has_session_id: bool
+    # The document's Calc settings block (``SandboxRequest.calc_settings``), a JSON object, or None.
+    calc_settings: Any = None
 
 
 @dataclass(frozen=True)
@@ -449,6 +451,7 @@ def parse_multipart_execute(body: bytes, content_type: str) -> ExecuteRequestPar
         init_script=named.get("init_script"),
         data_json=named.get("data"),
         has_session_id="session_id" in meta,
+        calc_settings=meta.get("calc_settings"),
     )
 
 

@@ -135,3 +135,8 @@ result = pd.Series([i * 1.5 for i in range(200)])
     for i, val in enumerate(res_unnamed):
         assert type(val) is float
         assert val == i * 1.5
+
+
+def test_calc_settings_reach_the_helpers() -> None:
+    env = _handle_request({"code": "result = calc.year(0)", "calc_settings": {"null_date": [1904, 1, 1]}})
+    assert json.loads(env["result_json"])["result"] == 1904

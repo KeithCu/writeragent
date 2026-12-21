@@ -157,6 +157,20 @@ def test_run_sandboxed_code_injects_bindings():
     assert out["result"] == b"png-bytes"
 
 
+def test_run_sandboxed_code_puts_the_document_settings_in_force():
+    code = "result = calc.year(0)"
+    assert sandbox_run(code, calc_settings={"null_date": [1904, 1, 1]})["result"] == 1904
+    assert sandbox_run(code)["result"] == 1899
+
+
+def test_init_snapshot_reruns_under_other_document_settings():
+    """An init value computed from the settings is not reused by a call with other settings."""
+    init = {"init_script": "BASE = calc.year(0)", "init_session_id": "isolated:settings-init:init"}
+    code = "result = BASE"
+    assert sandbox_run(code, calc_settings={"null_date": [1904, 1, 1]}, **init)["result"] == 1904
+    assert sandbox_run(code, **init)["result"] == 1899
+
+
 def test_scalar_dates_and_numbers_round_trip_host_unpickle():
     cases = [
         (date(2026, 8, 13), "2026-08-13"),
