@@ -563,7 +563,12 @@ def _run_web_agent(
                 cache_max_age_days=params.cache_max_age_days,
                 cancel=params.cancel,
             ),
-            ImagesSearchTool(cancel=params.cancel),
+            ImagesSearchTool(
+                cache_path=params.cache_path,
+                cache_max_mb=params.cache_max_mb,
+                cache_max_age_days=params.cache_max_age_days,
+                cancel=params.cancel,
+            ),
             visit_tool,
             ReadPageTool(params.pages),
             FindInPageTool(params.pages),
@@ -618,6 +623,34 @@ def _run_web_agent(
 
             web_search_step_index += 1
             status_msg = f"Search: {q[:25]}"
+        elif step.name == "images_search":
+            from plugin.contrib.smolagents.default_tools import IMAGES_SEARCH_MAX_PHRASES, images_search_phrases
+
+            args = as_dict(step.arguments)
+            # Preview the rewritten phrases that will actually be sent, one per line.
+            shown = [rewritten for _key, rewritten in images_search_phrases(args.get("query", ""))[:IMAGES_SEARCH_MAX_PHRASES]]
+            if params.approval_callback and shown:
+                preview = "\n".join(shown)
+
+                def echo_images(text: str) -> None:
+                    if params.chat_append_callback:
+                        params.chat_append_callback(
+                            "\n" + _("Tool: %s") % "images_search" + "\n"
+                            + _("This search query '%s' will be sent to Wikimedia Commons.") % (text,) + "\n\n"
+                        )
+
+                echo_images(preview)
+                proceed, query_override = unpack_approval(params.approval_callback(preview, "images_search", step.arguments))
+                if not proceed:
+                    return web_search_stopped_payload()
+                if query_override is not None:
+                    # The edit dialog is multiline; each line is one phrase.
+                    edited = [line.strip() for line in str(query_override).splitlines() if line.strip()]
+                    args["query"] = edited
+                    step.arguments = args
+                    if "\n".join(edited) != preview:
+                        echo_images("\n".join(edited))
+            status_msg = "Images: %s" % ((shown[0] if shown else "")[:25],)
         elif step.name == "visit_webpage":
             visit_args = as_dict(step.arguments)
             raw_urls = visit_args["urls"] if "urls" in visit_args else visit_args.get("url")
