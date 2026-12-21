@@ -523,7 +523,7 @@ Convention: `data` is the primary injected range; `data[n]` is multi-range varar
 | FIND, SEARCH | `calc.find`, `calc.search` | P2 |
 | TEXTJOIN | `_textjoin(delim, ignore_empty, *args)` | P2 |
 | REGEX | `_regex(text, expr, replacement, flags)` | P2 |
-| `TEXT` | format spec → f-string | P2 partial |
+| `TEXT` | `calc.fmt`, a port of Calc's number formatter ([text-number-formats.md](text-number-formats.md)) | P2 |
 | `VALUE` | `calc.value` | P2 |
 
 ### 8.5 Lookup & reference (P2 — high user value)

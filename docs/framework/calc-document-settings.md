@@ -1,6 +1,6 @@
 # Calc document settings block for `=PY()` helpers
 
-**Status:** built (null date, search mode, case); the locale fields are read and sent, and no helper reads them yet.
+**Status:** built. The helpers read the null date, search mode and case, and `TEXT()` reads the locale fields ([text-number-formats.md](../calc/text-number-formats.md)).
 
 The converted-formula helpers (`calc.*` in `plugin/scripting/venv/calc_functions_*.py`) run in the
 venv child or the Collabora compute service, where there is no office: `=PY()` passes an empty tool
@@ -27,11 +27,15 @@ sends the block) behaves exactly as now.
 | `search` `"w"`/`"r"`/`"p"` + `"x"` | existing `pipeline.document_search_mode(doc)` | `search_mode()` |
 | `ignore_case` | doc `IgnoreCase` | `compare_cells` (`=`/`<>` on text) |
 | `calc_as_shown` | doc `CalcAsShown` | carried only (precision-as-shown later) |
-| `locale` `"de-DE"` | existing `calc_utils.resolve_document_locale(doc)` | carried; consumers in follow-ups |
-| `decimal_sep`, `group_sep`, `date_sep`, `time_sep`, `am`, `pm` | `i18n.LocaleData.getLocaleItem(locale)` | VALUE / NUMBERVALUE defaults (follow-up) |
+| `locale` `"de-DE"` | the office's locale setting: `ooSetupSystemLocale` in `/org.openoffice.Setup/L10N`, else `SystemLocale` in `/org.openoffice.System/L10N`. Calc's number formatter follows it, not the document's `CharLocale` | TEXT |
+| `decimal_sep`, `group_sep`, `date_sep`, `time_sep`, `am`, `pm` | `i18n.LocaleData.getLocaleItem(locale)` | TEXT; VALUE / NUMBERVALUE defaults (follow-up) |
+| `second_sep`, `day_name_sep` | the same item: `time100SecSeparator`, `LongDateDayOfWeekSeparator` | TEXT |
+| `general`, `true_word`, `false_word`, `quarters`, `quarters_abbr` | `LocaleData.getAllFormats(locale)` index 0; `getReservedWord(locale)` | TEXT |
 | `date_order` `"MDY"`/`"DMY"`/`"YMD"` | standard date format string via existing `calc_utils.standard_temporal_format_keys` | DATEVALUE (follow-up) |
-| `months`, `months_abbr`, `days`, `days_abbr` | `LocaleData.getAllCalendars2(locale)` default calendar | TEXT() port (follow-up) |
-| `currency` | `LocaleData.getAllCurrencies2(locale)` default entry | VALUE / TEXT (follow-up) |
+| `calendar`, `months`, `months_abbr`, `months_narrow`, `days`, `days_abbr`, `week_start`, `week_min_days` | `LocaleData.getAllCalendars2(locale)` default calendar | TEXT |
+| `months_genitive`, `months_partitive` and their `_abbr` | the same calendar, sent only where they differ from `months` ("28. února") | TEXT |
+| `currency` | `LocaleData.getAllCurrencies2(locale)` default entry | VALUE (follow-up) |
+| `format_currency`, `format_currency_code` | the entry with `UsedInCompatibleFormatCodes` | TEXT |
 
 A new Calc document is case sensitive (`IgnoreCase` false), while the helpers' default with no block
 stays case-insensitive, as in Excel and in workbooks imported from it.
@@ -85,8 +89,8 @@ documents follow that value.
   restores; `ignore_case=False` makes `"a" = "A"` false.
 - `tests/scripting/test_sandbox_request.py`: `calc_settings` survives `wire()`/`from_wire()`.
 - Compute service: a request with `calc_settings` reaches `run_sandboxed_code` (`tests/compute_service/`).
-- UNO (`tests/calc/python/test_doc_settings_uno.py`): the block read from a de-DE document has its
-  separators, date order, names and currency; a saved 1904 workbook's block makes a converted `YEAR(A1)`
+- UNO (`tests/calc/python/test_doc_settings_uno.py`): the block's month name is what `TEXT()` shows,
+  the de-DE and cs-CZ data have their separators, names and currency, and the port matches `TEXT()`; a saved 1904 workbook's block makes a converted `YEAR(A1)`
   match Calc's, and a second call reuses the cached block.
 - The 58 workbooks in the converter test set: match counts must not drop.
 - Overhead: time 1,000 `=PY()` recalcs with and without the block (expect a dict of about 1 KB per call
@@ -94,5 +98,5 @@ documents follow that value.
 
 ## Follow-ups (separate PRs)
 
-Locale consumers one at a time (VALUE/NUMBERVALUE separators, DATEVALUE order, then the TEXT() format
-port), text-to-number conversion, precision as shown.
+Locale consumers one at a time (VALUE/NUMBERVALUE separators, DATEVALUE order), text-to-number
+conversion, precision as shown.

@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from plugin.calc.python.doc_settings import calc_settings_for, document_search_mode, read_calc_settings
+from plugin.calc.python.doc_settings import _format_locale, calc_settings_for, document_search_mode, read_calc_settings
 from plugin.calc.python.workbook_state import WorkbookState
 
 
@@ -25,7 +25,7 @@ class _SettingsDoc:
             "IgnoreCase": True,
             "MatchWholeCell": True,
             "CalcAsShown": False,
-            "CharLocale": SimpleNamespace(Language="de", Country="DE", Variant=""),
+            "CharLocale": SimpleNamespace(Language="it", Country="IT", Variant=""),
             **props,
         }
         self.reads = 0
@@ -39,23 +39,52 @@ class _SettingsDoc:
 
 
 class _LocaleData:
-    def getLocaleItem(self, _locale: Any) -> Any:
-        return SimpleNamespace(decimalSeparator=",", thousandSeparator=".", dateSeparator=".", timeSeparator=":", timeAM="AM", timePM="PM")
+    def getLocaleItem(self, locale: Any) -> Any:
+        assert (locale.Language, locale.Country) == ("de", "DE")
+        return SimpleNamespace(
+            decimalSeparator=",", thousandSeparator=".", dateSeparator=".", timeSeparator=":", time100SecSeparator=",", LongDateDayOfWeekSeparator=", ", timeAM="AM", timePM="PM"
+        )
+
+    def getReservedWord(self, _locale: Any) -> tuple[str, ...]:
+        return ("wahr", "falsch", "1. Quartal", "2. Quartal", "3. Quartal", "4. Quartal", "oben", "unten", "Q1", "Q2", "Q3", "Q4")
+
+    def getAllFormats(self, _locale: Any) -> tuple[Any, ...]:
+        return (SimpleNamespace(formatIndex=1, formatCode="0"), SimpleNamespace(formatIndex=0, formatCode="Standard"))
 
     def getDateAcceptancePatterns(self, _locale: Any) -> tuple[str, ...]:
         return ("D.M.", "D.M.Y")
 
     def getAllCalendars2(self, _locale: Any) -> tuple[Any, ...]:
-        month = SimpleNamespace(FullName="Januar", AbbrevName="Jan")
-        day = SimpleNamespace(FullName="Sonntag", AbbrevName="So")
-        return (SimpleNamespace(Default=True, Months=(month,), Days=(day,)),)
+        month = SimpleNamespace(FullName="Januar", AbbrevName="Jan", NarrowName="J")
+        partitive = SimpleNamespace(FullName="Januars", AbbrevName="Jan", NarrowName="J")
+        days = (SimpleNamespace(ID="sun", FullName="Sonntag", AbbrevName="So"), SimpleNamespace(ID="mon", FullName="Montag", AbbrevName="Mo"))
+        return (
+            SimpleNamespace(
+                Default=True, Name="gregorian", Months=(month,), GenitiveMonths=(month,), PartitiveMonths=(partitive,), Days=days, StartOfWeek="mon", MinimumNumberOfDaysForFirstWeek=4
+            ),
+        )
 
     def getAllCurrencies2(self, _locale: Any) -> tuple[Any, ...]:
-        return (SimpleNamespace(Default=False, Symbol="DM"), SimpleNamespace(Default=True, Symbol="€"))
+        return (
+            SimpleNamespace(Default=False, Symbol="DM", BankSymbol="DEM", UsedInCompatibleFormatCodes=True),
+            SimpleNamespace(Default=True, Symbol="€", BankSymbol="EUR", UsedInCompatibleFormatCodes=False),
+        )
 
 
-def _ctx(locale_data: Any) -> Any:
-    def create(_name: str, _ctx: Any) -> Any:
+class _Configuration:
+    """The two configuration nodes the locale setting is read from."""
+
+    def __init__(self, setting: str = "de-DE", system: str = "fr-FR") -> None:
+        self.values = {"ooSetupSystemLocale": setting, "SystemLocale": system}
+
+    def createInstanceWithArguments(self, _name: str, _args: Any) -> Any:
+        return SimpleNamespace(getPropertyValue=self.values.__getitem__)
+
+
+def _ctx(locale_data: Any, configuration: _Configuration | None = None) -> Any:
+    def create(name: str, _ctx: Any) -> Any:
+        if name == "com.sun.star.configuration.ConfigurationProvider":
+            return configuration or _Configuration()
         if isinstance(locale_data, Exception):
             raise locale_data
         return locale_data
@@ -88,15 +117,40 @@ def test_read_calc_settings_reads_options_and_locale_data():
         "group_sep": ".",
         "date_sep": ".",
         "time_sep": ":",
+        "second_sep": ",",
+        "day_name_sep": ", ",
         "am": "AM",
         "pm": "PM",
         "date_order": "DMY",
+        "true_word": "wahr",
+        "false_word": "falsch",
+        "quarters": ["1. Quartal", "2. Quartal", "3. Quartal", "4. Quartal"],
+        "quarters_abbr": ["Q1", "Q2", "Q3", "Q4"],
+        "general": "Standard",
+        "calendar": "gregorian",
         "months": ["Januar"],
         "months_abbr": ["Jan"],
-        "days": ["Sonntag"],
-        "days_abbr": ["So"],
+        "months_narrow": ["J"],
+        "months_partitive": ["Januars"],
+        "months_partitive_abbr": ["Jan"],
+        "days": ["Sonntag", "Montag"],
+        "days_abbr": ["So", "Mo"],
+        "week_start": 1,
+        "week_min_days": 4,
         "currency": "€",
+        "format_currency": "DM",
+        "format_currency_code": "DEM",
     }
+
+
+def test_format_locale_falls_back_to_the_system_locale():
+    assert _tag(_format_locale(_ctx(None, _Configuration(setting="")))) == ("fr", "FR", "")
+    assert _tag(_format_locale(_ctx(None, _Configuration(setting="", system="")))) == ("en", "US", "")
+    assert _tag(_format_locale(_ctx(None, _Configuration(setting="sr-Latn-RS")))) == ("qlt", "RS", "sr-Latn-RS")
+
+
+def _tag(locale: Any) -> tuple[str, str, str]:
+    return (locale.Language, locale.Country, locale.Variant)
 
 
 def test_read_calc_settings_keeps_the_options_when_locale_data_fails():
