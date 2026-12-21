@@ -9,7 +9,12 @@ from dataclasses import dataclass
 from typing import Any
 
 
-from plugin.chatbot.commons_search import is_commons_search_query, rewrite_commons_search_query, search_commons
+from plugin.chatbot.commons_search import (
+    is_commons_search_query,
+    rewrite_commons_search_query,
+    search_commons,
+    search_commons_images,
+)
 from plugin.framework.client.request_controls import wait_abortable
 from plugin.framework.client.requests import sync_request
 from plugin.framework.constants import BROWSER_USER_AGENT, USER_AGENT
@@ -604,6 +609,56 @@ class DuckDuckGoSearchTool(Tool):
         return result
 
 
+class ImagesSearchTool(Tool):
+    name = "images_search"
+    description = (
+        "Searches Wikimedia Commons for images matching a plain search phrase and returns file titles "
+        "with direct image URLs (upload.wikimedia.org). Use this to find images; do not call the Commons API through visit_webpage."
+    )
+    inputs = {
+        "query": {
+            "type": ["string", "array"],
+            "items": {"type": "string"},
+            "description": "A plain search phrase, or a list of phrases to search in one call.",
+        },
+    }
+    output_type = "string"
+    # query may be a string or a list of strings.
+    skip_forward_signature_validation: bool = True
+
+    def __init__(self, max_results: int = 10, cancel: SendCancellation | None = None, **kwargs):
+        super().__init__()
+        self.max_results = max_results
+        self._cancel = cancel
+        # Results of this run, keyed by normalized phrase, so a repeated phrase is not fetched again.
+        self._results: dict[str, str] = {}
+
+    def forward(self, query: str | list[str]) -> str:
+        phrases = query if isinstance(query, (list, tuple)) else [query]
+        unique: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for phrase in phrases:
+            text = " ".join(str(phrase or "").split())
+            key = " ".join(rewrite_commons_search_query(text).split()).lower()
+            if not text or key in seen:
+                continue
+            seen.add(key)
+            unique.append((key, text))
+        if not unique:
+            return "images_search needs a search phrase."
+
+        blocks = []
+        for key, text in unique:
+            result = self._results.get(key)
+            if result is None:
+                result = search_commons_images(text, max_results=self.max_results, cancel=self._cancel)
+                # Keep errors too, so repeating a phrase after a rate limit does not hit Commons again.
+                if result != _SEARCH_STOPPED:
+                    self._results[key] = result
+            blocks.append(result)
+        return "\n\n".join(blocks)
+
+
 class VisitWebpageTool(Tool):
     name = "visit_webpage"
     description = "Visits a webpage at the given url and reads its content as a markdown string. Use this to browse webpages."
@@ -737,6 +792,7 @@ TOOL_MAPPING = {
     tool_class.name: tool_class
     for tool_class in [
         DuckDuckGoSearchTool,
+        ImagesSearchTool,
         VisitWebpageTool,
     ]
 }
@@ -744,5 +800,6 @@ TOOL_MAPPING = {
 __all__ = [
     "FinalAnswerTool",
     "DuckDuckGoSearchTool",
+    "ImagesSearchTool",
     "VisitWebpageTool",
 ]

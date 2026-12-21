@@ -503,7 +503,7 @@ def _run_web_agent(
     """Run one shallow ReAct web-research sub-agent; returns report text or error payload dict."""
     from plugin.chatbot.smol_agent import SmolAgentExecutor, StepConsoleLogger
     from plugin.chatbot.smol_examples import get_examples_block
-    from plugin.contrib.smolagents.default_tools import DuckDuckGoSearchTool, VisitWebpageTool
+    from plugin.contrib.smolagents.default_tools import DuckDuckGoSearchTool, ImagesSearchTool, VisitWebpageTool
 
     max_steps = params.max_steps
     base_intro = (
@@ -511,7 +511,9 @@ def _run_web_agent(
         "Use the conversation context provided below to resolve any ambiguity in the user's query. "
         "Avoid visiting Yelp (yelp.com) links, as Yelp blocks automated requests and returns 403 errors; rely on other sources instead. "
         "For fast-changing topics (news, prices, model releases), prefer recent sources and pass "
-        "recency='day' or recency='week' to web_search so results are not stale."
+        "recency='day' or recency='week' to web_search so results are not stale. "
+        "To find images, use images_search with a plain search phrase; it returns Wikimedia Commons "
+        "file titles and direct image URLs."
     )
     if research_goal:
         base_intro += f"\n\nResearch goal for this sub-task: {research_goal.strip()}"
@@ -519,7 +521,7 @@ def _run_web_agent(
     budget_text = (
         f"Step limit: at most {max_steps} agent steps total (each step is one tool call, "
         "including final_answer). "
-        f"Use at most {tool_steps_budget} step(s) for web_search, visit_webpage, read_page and find_in_page; "
+        f"Use at most {tool_steps_budget} step(s) for web_search, images_search, visit_webpage, read_page and find_in_page; "
         "reserve your last step for the final_answer tool so the run finishes before the hard limit. "
         "If you have enough evidence earlier, call final_answer sooner."
     )
@@ -561,6 +563,7 @@ def _run_web_agent(
                 cache_max_age_days=params.cache_max_age_days,
                 cancel=params.cancel,
             ),
+            ImagesSearchTool(cancel=params.cancel),
             visit_tool,
             ReadPageTool(params.pages),
             FindInPageTool(params.pages),
