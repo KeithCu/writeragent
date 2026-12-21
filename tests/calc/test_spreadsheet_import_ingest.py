@@ -48,6 +48,9 @@ def test_classify_text_that_starts_with_equals_is_a_constant():
     assert formula is None
     # ="=A1" is a formula whose result is the text =A1.
     assert classify_cell("=A1", '="=A1"')[0] == "formula"
+    # =B1 where B1 holds the text "=B1" reads like a text cell; the sheet says it is a formula.
+    assert classify_cell("=B1", "=B1", lambda: True)[0] == "formula"
+    assert classify_cell("=B1", "=B1", lambda: False)[0] == "constant"
 
 
 def test_classify_sum_formula():
