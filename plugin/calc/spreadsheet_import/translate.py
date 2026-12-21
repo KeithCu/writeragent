@@ -534,6 +534,15 @@ _ONE_VALUE_FUNCTIONS = frozenset({
     "LOWER", "MID", "MOD", "ODD", "POWER", "PROPER", "RADIANS", "REPT", "RIGHT", "ROUND",
     "ROUNDDOWN", "ROUNDUP", "SEC", "SECH", "SIGN", "SIN", "SINH", "SQRT", "T", "TAN", "TANH",
     "TRIM", "TRUNC", "UPPER", "VALUE",
+    # Every argument of these is one value too: COMBIN(E13:G13;2) in column F reads F13.
+    "ARABIC", "BASE", "BIN2DEC", "BIN2HEX", "BIN2OCT", "BITAND", "BITLSHIFT", "BITOR", "BITRSHIFT",
+    "BITXOR", "COMBIN", "COMBINA", "DATE", "DATEDIF", "DATEVALUE", "DAY", "DAYS", "DAYS360",
+    "DEC2BIN", "DEC2HEX", "DEC2OCT", "DECIMAL", "DELTA", "DOLLAR", "EDATE", "EOMONTH", "EXACT",
+    "FACTDOUBLE", "FIND", "FISHER", "FISHERINV", "FIXED", "GAMMA", "GAMMALN", "GESTEP", "HEX2BIN",
+    "HEX2DEC", "HEX2OCT", "HOUR", "ISEVEN", "ISODD", "ISOWEEKNUM", "MINUTE", "MONTH", "MROUND",
+    "NUMBERVALUE", "OCT2BIN", "OCT2DEC", "OCT2HEX", "PERMUT", "QUOTIENT", "REPLACE", "SEARCH",
+    "SECOND", "SUBSTITUTE", "TEXT", "TIME", "TIMEVALUE", "UNICHAR", "UNICODE", "WEEKDAY", "WEEKNUM",
+    "YEAR", "YEARFRAC",
 })
 # One-value functions whose arguments are all numbers. Calc converts TRUE/FALSE, a blank and
 # numeric text ("1", "50%") for them (ScInterpreter::GetDouble); NumPy raises on text and keeps

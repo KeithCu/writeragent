@@ -60,3 +60,12 @@ def test_document_range_names_keeps_absolute_ranges_not_hidden_by_the_sheet():
     }))
     sheet = SimpleNamespace(NamedRanges=_Names({"local": "$Sheet1.$B$1"}))
     assert document_range_names(doc, sheet) == {"COLUMN1": "$Sheet1.$AE$2:$AE$9", "SPACED": "$'My Sheet'.$B$2"}
+
+
+def test_one_value_functions_read_the_cell_of_a_range_on_the_formula_row_or_column():
+    # COMBIN(E13:G13;2) in F264 reads F13, and COMBIN(23;D263:D265) in L264 reads D264.
+    assert translate_formula("=COMBIN(E13:G13;2)", "F264").data_ranges == ["F13"]
+    assert translate_formula("=COMBIN(23;D263:D265)", "L264").data_ranges == ["D264"]
+    assert translate_formula("=EXACT(J9:L9;K9)", "K492").data_ranges == ["K9"]
+    # A range with no cell on the formula's row or column is #VALUE! in Calc: the formula stays native.
+    assert not translate_formula("=DOLLAR(K9:L10)", "M436").ok
