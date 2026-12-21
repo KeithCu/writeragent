@@ -586,6 +586,14 @@ def _yields_number(node: Any) -> bool:
 # Lookups whose first argument is one value: outside an array formula Calc intersects a range
 # there with the formula's row or column, so VLOOKUP(A1:A9;...) in row 3 looks up A3.
 _LOOKUP_VALUE_FUNCTIONS = frozenset({"VLOOKUP", "HLOOKUP", "LOOKUP", "MATCH", "XLOOKUP", "XMATCH"})
+# Where each function takes a criterion. Outside an array formula Calc reads a range criterion as
+# its cell on the formula's row or column (PopDoubleRefOrSingleRef in ScCountIf and
+# IterateParametersIfs, interpr1.cxx), so COUNTIF(G7:K7;E8:G8) in column F uses F8.
+_CRITERION_POSITIONS = {
+    "COUNTIF": slice(1, 2), "SUMIF": slice(1, 2), "AVERAGEIF": slice(1, 2),
+    "COUNTIFS": slice(1, None, 2), "SUMIFS": slice(2, None, 2), "AVERAGEIFS": slice(2, None, 2),
+    "MAXIFS": slice(2, None, 2), "MINIFS": slice(2, None, 2),
+}
 # Functions that pass a one-value result on without forcing array evaluation of their arguments.
 _INTERSECTION_CONTEXT = _ONE_VALUE_FUNCTIONS | frozenset({"IF", "IFERROR", "IFNA", "NOT"})
 
@@ -679,11 +687,15 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
             raise _blank_test_error(name)
         if name == "CONCATENATE" and _ref_kind(arg) == "range":
             raise TranslationError("UNSUPPORTED_FUNCTION", "CONCATENATE of a range stays native")
-    lookup_value = name in _LOOKUP_VALUE_FUNCTIONS and all(f in _INTERSECTION_CONTEXT for f in state.func_stack)
+    one_value_context = all(f in _INTERSECTION_CONTEXT for f in state.func_stack)
+    lookup_value = name in _LOOKUP_VALUE_FUNCTIONS and one_value_context
     state.func_stack.append(name)
     try:
+        criteria = set(range(len(arg_nodes))[_CRITERION_POSITIONS[name]]) if name in _CRITERION_POSITIONS and one_value_context else set()
         crossed = [
-            _intersect_range_arg(arg, state, as_range=lookup_value and i == 0) if intersect or (lookup_value and i == 0) else None
+            _intersect_range_arg(arg, state, as_range=lookup_value and i == 0)
+            if intersect or (lookup_value and i == 0) or i in criteria
+            else None
             for i, arg in enumerate(node.args or [])
         ]
         # An empty cell is "" in a text argument, not "0" (LEN(A1) is 0), and ISNUMBER of an empty

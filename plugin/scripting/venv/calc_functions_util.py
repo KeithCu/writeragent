@@ -2087,7 +2087,14 @@ def value_matcher(op: str, operand: Any) -> Callable[[Any], bool]:
     c_num: float | None = None
     if val_str is not None:
         logical = _LOGICAL_TEXT.get(val_str.strip().upper())
-        c_num = _to_float_or_none(val_str) if logical is None else logical
+        if logical is not None:
+            c_num = logical
+        else:
+            # Calc reads the criterion with its number formatter, so "<5/3/2011" is a date and
+            # "<=0,005" is 5 in en-US (ScQueryParamBase::FillInExcelSyntax, queryparam.cxx).
+            c_num = _to_float_or_none(val_str)
+            if c_num is None:
+                c_num = text_to_serial(val_str)
     elif isinstance(operand, _NUMERIC_TYPES):
         c_num = _to_float_or_none(operand)
     # Only a text criterion matches text cells; COUNTIF(A1;1) and COUNTIF(A1;TRUE()) do not match the text "1" or "TRUE".

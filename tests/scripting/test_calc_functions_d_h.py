@@ -951,3 +951,14 @@ def test_date_parts_floor_like_calc(serial, part, expected):
     from plugin.scripting.venv.calc_functions_util import date_part
 
     assert date_part(serial, part) == expected
+
+
+def test_d_functions_skip_an_empty_criteria_row():
+    # Calc makes no condition for an empty criteria row, so it does not match every record
+    # (lo-database-dsum.fods: DSUM(database;"Weight";criteria) is 97, not the 433 of all rows).
+    db = [["Name", "Age", "Weight"], ["Andy", 9, 40], ["Irene", 13, 42], ["Ivan", 15, 55]]
+    crit = [["Age", "Weight"], [">12", None], [None, None]]
+    assert calc.dsum(db, "Weight", crit) == 97.0
+    assert calc.dcount(db, "Weight", crit) == 2.0
+    # With no condition in any row, every record matches.
+    assert calc.dsum(db, "Weight", [["Age"], [None]]) == 137.0

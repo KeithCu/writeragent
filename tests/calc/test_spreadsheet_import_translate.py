@@ -1925,3 +1925,23 @@ def test_space_between_two_ranges_stays_native():
     res = translate_formula("=SUM(A1:A3 B2:B5)", "Z1")
     assert not res.ok
     assert res.reason == "PARSE_ERROR"
+
+
+@pytest.mark.parametrize(
+    ("formula", "cell", "ranges"),
+    [
+        # Outside an array formula Calc reads a range criterion as its cell on the formula's
+        # column or row (poi-formula-eval-test-data: COUNTIF(G7:K7;E8:G8) in F304 uses F8).
+        pytest.param("=COUNTIF(G7:K7;E8:G8)", "F304", ["G7:K7", "F8"], id="countif_row_range"),
+        pytest.param("=SUMIFS(A1:A9;B1:B9;C1:C9)", "D4", ["A1:A9", "B1:B9", "C4"], id="sumifs_column_range"),
+        pytest.param("=SUMPRODUCT(COUNTIF(A1:A9;B1:B9))", "D4", ["A1:A9", "B1:B9"], id="array_context_keeps_range"),
+    ],
+)
+def test_range_criterion_is_its_cell_on_the_formula_line(formula, cell, ranges):
+    res = translate_formula(formula, cell)
+    assert res.ok
+    assert res.data_ranges == ranges
+
+
+def test_range_criterion_off_the_formula_line_stays_native():
+    assert not translate_formula("=COUNTIF(G7:K7;E8:G8)", "Z304").ok

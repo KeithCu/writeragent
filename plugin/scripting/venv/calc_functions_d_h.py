@@ -328,16 +328,17 @@ def _eval_d_criteria(db: Any, field: Any, criteria: Any) -> list[Any] | None:
             return None
         crit_cols.append(col)
 
+    # lcl_createExcelQuery (doubleref.cxx) makes one condition per criterion cell with text; an
+    # error cell has no text. A row without any adds no condition, so it does not match every
+    # record, unless no row has one.
+    crit_rows = [
+        [(crit_cols[j], c) for j, c in enumerate(crit_row) if not (is_blank_input(c) or is_calc_error(c))]
+        for crit_row in crit_arr[1:]
+    ]
+    crit_rows = [r for r in crit_rows if r] or [[]]
     matching_vals: list[Any] = []
     for row in db_arr[1:]:
-        if not any(
-            all(
-                # lcl_createExcelQuery (doubleref.cxx): an error criterion cell has no text, so it restricts nothing.
-                is_blank_input(c) or is_calc_error(c) or match_criteria(row[crit_cols[j]], criterion_text(c))
-                for j, c in enumerate(crit_row)
-            )
-            for crit_row in crit_arr[1:]
-        ):
+        if not any(all(match_criteria(row[col], criterion_text(c)) for col, c in crit_row) for crit_row in crit_rows):
             continue
         matching_vals.append(row[f_idx])
     return matching_vals
