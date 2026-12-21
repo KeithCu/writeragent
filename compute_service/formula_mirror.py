@@ -72,6 +72,7 @@ class FormulaPoolLike(Protocol):
         req_id: str | None = None,
         deadline: Deadline,
         reset_to_init: bool = False,
+        calc_settings: dict[str, Any] | None = None,
     ) -> dict[str, Any]: ...
 
     def reset_session(self, session_id: str, *, deadline: Deadline) -> dict[str, Any]: ...

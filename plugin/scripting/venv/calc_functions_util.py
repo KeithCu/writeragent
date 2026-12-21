@@ -50,7 +50,7 @@ How a helper reports a sheet error. Each function uses one of these, and its tes
 from __future__ import annotations
 
 import calendar
-import contextvars
+from dataclasses import replace
 import datetime as dt
 from decimal import ROUND_DOWN, ROUND_HALF_UP, ROUND_UP, Decimal, InvalidOperation, Overflow, localcontext
 from functools import lru_cache, wraps
@@ -67,6 +67,7 @@ import numpy as np
 from plugin.scripting.calc_range import CalcRange
 
 from .coerce import is_blank_value, is_error_token, is_missing_value
+from .doc_settings import doc_settings, reset_doc_settings, set_doc_settings
 
 
 def _formula_error_nan(code: int) -> float:
@@ -170,7 +171,6 @@ def _require_samples(n: int, k: int, const: bool) -> None:
         raise RegressionError("Err:504")
 
 
-_SERIAL_OFFSET: int = 693594
 # Sentinel for an omitted optional argument: a present None is a blank cell, so it cannot mean "omitted".
 OMITTED: Any = object()
 # Cap generated arrays to bound sandbox worker memory to about 1M Python objects (a full
@@ -448,7 +448,7 @@ def propagate_errors(fn: Callable[..., Any]) -> Callable[..., Any]:
 
 
 def serial_to_date(serial: Any) -> dt.date | None:
-    """Convert an Excel serial date number, a date object, or text Calc reads as a date (+693594 offset), or None.
+    """Convert a Calc serial date number (counted from the document's null date), a date object, or text Calc reads as a date, or None.
 
     Calc converts a date argument given as text ("1999-06-30", "6/30/1999") with its number
     formatter before a date function runs (ScInterpreter::GetDouble), so text goes through
@@ -463,14 +463,14 @@ def serial_to_date(serial: Any) -> dt.date | None:
         if serial is None:
             return None
     try:
-        return dt.date.fromordinal(int(float(serial)) + _SERIAL_OFFSET)
+        return dt.date.fromordinal(int(float(serial)) + doc_settings().serial_offset)
     except (ValueError, TypeError, OverflowError):
         return None
 
 
 def date_to_serial(d: dt.date) -> float:
-    """Convert a datetime.date object to Excel serial date number (-693594 offset)."""
-    return float(d.toordinal() - _SERIAL_OFFSET)
+    """Convert a datetime.date object to a Calc serial date number counted from the document's null date."""
+    return float(d.toordinal() - doc_settings().serial_offset)
 
 
 def _seconds_fraction(t: dt.time | dt.datetime) -> float:
@@ -1567,26 +1567,18 @@ def wildcard_fullmatch(pattern: str, text: str) -> bool:
     return wildcard_to_regex(pattern).fullmatch(text) is not None
 
 
-# The document's search settings (Tools > Options > LibreOffice Calc > Calculate), which criteria,
-# exact lookups and SEARCH follow (ScInterpreter::DetectSearchType, sc/source/core/tool/interpr4.cxx).
-# The first letter is the pattern kind: "w" wildcards, "r" regular expressions, "p" plain text.
-# "x" lets a criterion match part of a cell (the "Search criteria = and <> must apply to whole
-# cells" box unticked). "w" alone is Calc's default. Matching ignores case either way, as Calc's does.
-_SEARCH_MODE: contextvars.ContextVar[str] = contextvars.ContextVar("calc_search_mode", default="w")
-
-
 def search_mode() -> str:
-    """The search settings in force, as ``searching`` set them ("w" outside it)."""
-    return _SEARCH_MODE.get()
+    """The document's search settings (``DocSettings.search``), or the ``calc.searching`` override."""
+    return doc_settings().search
 
 
 def with_search_mode(mode: str, f: Callable[[], Any]) -> Any:
-    """``f()`` with the document's search settings ``mode`` in force (see ``_SEARCH_MODE``)."""
-    token = _SEARCH_MODE.set(mode)
+    """``f()`` with search settings ``mode`` in force in place of the document's own."""
+    token = set_doc_settings(replace(doc_settings(), search=mode))
     try:
         return f()
     finally:
-        _SEARCH_MODE.reset(token)
+        reset_doc_settings(token)
 
 
 # ICU syntax that Python's re spells differently or lacks. POSIX bracket classes, \Q...\E
@@ -1695,7 +1687,7 @@ def criterion_text_match(pattern: str, text: str) -> bool:
     For a regular expression Calc takes the leftmost match and needs it to cover the whole cell
     (so "a|ab" does not match "ab"); wildcards and plain text must match the whole cell.
     """
-    mode = _SEARCH_MODE.get()
+    mode = search_mode()
     rx = search_regex(pattern, mode, True)
     if "x" in mode:
         return first_search_match(rx, text) is not None
@@ -1965,7 +1957,7 @@ def compare_cells(a: Any, b: Any) -> int | Any:
 
     sc::CompareFunc (sc/source/core/tool/compare.cxx): a blank is 0 next to a number, "" next to
     text, and equal to another blank; booleans are numbers; any number is less than any text;
-    text compares without case; numbers that are approximately equal (rtl_math_approxEqual) are equal.
+    text compares without case unless the document is case sensitive; numbers that are approximately equal (rtl_math_approxEqual) are equal.
     """
     for v in (a, b):
         if is_calc_error(v) and not isinstance(v, CalcText):
@@ -1982,7 +1974,7 @@ def compare_cells(a: Any, b: Any) -> int | Any:
         b = "" if isinstance(a, str) else 0.0
     a_text, b_text = isinstance(a, str), isinstance(b, str)
     if a_text and b_text:
-        x, y = a.casefold(), b.casefold()
+        x, y = (a.casefold(), b.casefold()) if doc_settings().ignore_case else (a, b)
         return 0 if x == y else (-1 if x < y else 1)
     if a_text != b_text:
         return 1 if a_text else -1

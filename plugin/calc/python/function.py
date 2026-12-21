@@ -33,6 +33,7 @@ from plugin.calc.python.addin_values import (
     py_addin_cell_value,
     result_as_spill_grid,
 )
+from plugin.calc.python.doc_settings import calc_settings_for
 from plugin.calc.python.diagnostics import diagnostics_workbook_key, get_diagnostics_store
 from plugin.calc.python.formula_locator_cache import FormulaOrigin, bind_formula_locate_memo, locate_formula_cell_in_doc
 from plugin.calc.python.geometric_recalc import ensure_geometric_strip_index_for_eval, maybe_strip_geometric_eval_args
@@ -75,6 +76,8 @@ class CellContext:
     is_matrix: bool  # origin is part of a multi-cell array block; False whenever origin is None
     diag_workbook_key: str = "unknown"  # diagnostics_workbook_key(doc) on main (reads, never mints), else "unknown"
     code: str = ""
+    # The document's settings block, read once per document and kept on state (no UNO after that).
+    calc_settings: dict[str, Any] | None = None
 
 
 def _init_kwargs_for_doc(doc: Any, *, shared_session: bool) -> dict[str, Any]:
@@ -99,6 +102,7 @@ def build_cell_context(ctx: Any, doc: Any, code: str, *, on_main: bool) -> CellC
         init_kwargs = _init_kwargs_for_doc(doc, shared_session=session_id is not None)
         scoped_dir = get_document_directory(doc)
         diag_workbook_key = diagnostics_workbook_key(doc)
+        calc_settings = calc_settings_for(ctx, doc, state) if state is not None else None
     else:
         state = WorkbookState.known(doc) if doc is not None else None
         session_id = None
@@ -107,6 +111,8 @@ def build_cell_context(ctx: Any, doc: Any, code: str, *, on_main: bool) -> CellC
         init_kwargs = {}
         scoped_dir = None
         diag_workbook_key = "unknown"
+        # Off the UI thread only a block already read on it is sent; reading would need UNO.
+        calc_settings = state.calc_settings if state is not None else None
     return CellContext(
         ctx=ctx,
         on_main=on_main,
@@ -119,6 +125,7 @@ def build_cell_context(ctx: Any, doc: Any, code: str, *, on_main: bool) -> CellC
         is_matrix=is_matrix,
         diag_workbook_key=diag_workbook_key,
         code=code,
+        calc_settings=calc_settings,
     )
 
 
@@ -269,10 +276,11 @@ def _execute_python_addin_impl(ctx: Any, code: str, data: Any = None, *, doc: An
             worker_data = None
 
         log.debug(
-            "PYTHON eval: target_doc=%s session_id=%r has_init=%s on_main=%s in_sync_host=%s",
+            "PYTHON eval: target_doc=%s session_id=%r has_init=%s has_settings=%s on_main=%s in_sync_host=%s",
             doc is not None,
             cell_ctx.session_id,
             "init_script" in cell_ctx.init_kwargs,
+            cell_ctx.calc_settings is not None,
             cell_ctx.on_main,
             in_sync_host_dispatch(),
         )
@@ -283,6 +291,7 @@ def _execute_python_addin_impl(ctx: Any, code: str, data: Any = None, *, doc: An
             session_id=cell_ctx.session_id,
             python_tool_domain="",
             one_figure=True,
+            calc_settings=cell_ctx.calc_settings,
             **cell_ctx.init_kwargs,
         )
         if res.get("status") == "ok":

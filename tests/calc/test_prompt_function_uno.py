@@ -48,6 +48,7 @@ def test_python_addin_execution(ctx, doc):
             session_id=None,
             python_tool_domain="",
             one_figure=True,
+            calc_settings=unittest.mock.ANY,
         )
 
         mock_run.reset_mock()
@@ -61,6 +62,7 @@ def test_python_addin_execution(ctx, doc):
             session_id=None,
             python_tool_domain="",
             one_figure=True,
+            calc_settings=unittest.mock.ANY,
         )
 
         mock_run.reset_mock()
@@ -137,4 +139,5 @@ def test_python_addin_execution(ctx, doc):
             session_id=None,
             python_tool_domain="",
             one_figure=True,
+            calc_settings=unittest.mock.ANY,
         )

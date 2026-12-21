@@ -40,6 +40,11 @@ class SandboxRequest:
     # entry is the format drawn. ``wire()`` omits None, so the LibrePy frame
     # does not grow a key.
     image_formats: tuple[str, ...] | None = None
+    # The calling Calc document's settings (null date, search mode, case, locale) as a plain
+    # dict, read once per document by the office (``plugin.calc.python.doc_settings``). The
+    # ``calc.*`` helpers read it through ``plugin.scripting.venv.doc_settings``; None means
+    # Calc's defaults.
+    calc_settings: dict[str, Any] | None = None
 
     def wire(self) -> dict[str, Any]:
         """Plain dict for Pickle5 IPC, walking only ``SandboxRequest`` fields.
