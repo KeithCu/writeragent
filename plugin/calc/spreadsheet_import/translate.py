@@ -185,6 +185,9 @@ _TEXT_ARGS: dict[str, tuple[int, ...] | None] = {
 }
 # IS* functions that take one cell and are applied to every cell of a range argument.
 _CELLWISE_IS = frozenset({"ISBLANK", "ISLOGICAL", "ISNONTEXT", "ISNUMBER", "ISTEXT"})
+# SUMX2MY2 and SUMX2PY2 skip a pair when either cell is empty; SUMXMY2 counts an empty cell as 0.
+_SUMX_NUMBERS_ONLY = frozenset({"SUMX2MY2", "SUMX2PY2"})
+_SUMX_FUNCTIONS = _SUMX_NUMBERS_ONLY | {"SUMXMY2"}
 
 
 _CELL_ADDRESS_RE = re.compile(r"[A-Za-z]{1,3}[0-9]+")
@@ -248,6 +251,20 @@ def _error_input_ref(name: str, args: list[Any]) -> bool:
 # A formula that would pass Calc's ISBLANK of more single cells than this keeps its native
 # formula, so a converted =PY() stays readable.
 _MAX_BLANK_FLAGS = 3
+
+
+def _check_sumx_single_cells(node: Any) -> None:
+    """Keep SUMX2MY2 and SUMX2PY2 native when a named range, which may be one empty cell, is an
+    operand, and when a single cell is chosen by IF or CHOOSE, which passes it as the cell."""
+    if _ref_kind(node) == "name":
+        raise _blank_test_error("SUMX2MY2 or SUMX2PY2")
+    if isinstance(node, FunctionNode) and str(node.tvalue).upper() in ("IF", "CHOOSE"):
+        branches = list(node.args or [])[_BRANCH_ARGS[str(node.tvalue).upper()]]
+        if any(_ref_kind(b) in ("cell", "name") for b in branches if b is not None):
+            raise _blank_test_error("SUMX2MY2 or SUMX2PY2")
+        for b in branches:
+            if b is not None:
+                _check_sumx_single_cells(b)
 
 
 def _blank_cell(node: Any, state: _CodegenState) -> str:
@@ -600,6 +617,12 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
         blank_cells = {i for i in text_positions if _ref_kind(arg_nodes[i]) == "cell"}
         if name in _SINGLE_CELL_BLANK_TESTS and _ref_kind(first) == "cell":
             blank_cells.add(0)
+        if name in _SUMX_NUMBERS_ONLY:
+            # An empty single cell arrives as 0, and SUMX2MY2 and SUMX2PY2 would count that pair,
+            # which Calc drops: SUMX2PY2(A1;B1) is 0 when A1 is empty and B1 is 3.
+            for arg in arg_nodes:
+                _check_sumx_single_cells(arg)
+            blank_cells.update(i for i, arg in enumerate(arg_nodes) if _ref_kind(arg) == "cell")
         args = [
             c or (_blank_cell(arg, state) if i in blank_cells else _emit_expr(arg, state))
             for i, (c, arg) in enumerate(zip(crossed, node.args or []))
@@ -618,6 +641,13 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
                 args[i] = f"calc.literal_text({args[i]})"
     if name == "SUM":
         args = [_sum_argument(code, arg, len(arg_nodes) > 1) for code, arg in zip(args, arg_nodes)]
+    if name in _SUMX_FUNCTIONS:
+        # A single cell arrives as its value, so one holding the text "#REF!" would be that error:
+        # pass a reference as a range. INDEX wraps itself, only when its source is a reference.
+        args = [f"calc.ref_cells({a})" if _ref_kind(n) is not None else a for a, n in zip(args, arg_nodes)]
+    if name == "VDB":
+        # A quoted "#N/A" is text, so VDB(1000;0;5;0;1;2;"#N/A") is #VALUE!, not #N/A.
+        args = [f"calc.literal_text({a})" if _is_error_spelled_text(n) else a for a, n in zip(args, arg_nodes)]
     for i in text_positions:
         if _is_error_spelled_text(arg_nodes[i]):
             # A quoted "#N/A" is text, not an error: CONCAT("#N/A";"x") is "#N/Ax".
@@ -626,6 +656,9 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
             # A logical value in a text argument is the number 1 or 0: LEFT(TRUE();2) is "1".
             args[i] = f"({args[i]} * 1.0)"
     code = emitted(args)
+    if name == "INDEX" and _index_gives_sumx_reference(node, state):
+        # INDEX returns a plain list, so a reference it gives loses its cell types: pass it as a range.
+        code = f"calc.ref_cells({code})"
     if name in _CELLWISE_IS and node is not state.root and _may_be_range(first):
         # Inside SUMPRODUCT or arithmetic, ISNUMBER(A1:A5) is one result per cell.
         return f"calc.cellwise(calc.{name.lower()}, {args[0]})"
@@ -682,12 +715,48 @@ def _sum_arg_kind(node: Any) -> str:
 
 
 def _is_sum_value(state: _CodegenState) -> bool:
-    """True when the function being emitted gives SUM its value: a SUM argument, or a branch of
-    IF/CHOOSE/IFERROR that is itself such a value."""
+    """True when the function being emitted gives SUM or VDB its value: a SUM or VDB argument, or a
+    branch of IF/CHOOSE/IFERROR that is itself such a value."""
     for outer in reversed(state.func_stack):
-        if outer == "SUM":
+        if outer in ("SUM", "VDB"):
             return True
         if outer not in _BRANCH_ARGS:
+            return False
+    return False
+
+
+# Functions that pass a reference operand on to the function around them.
+_REFERENCE_PASSTHROUGH = frozenset(_BRANCH_ARGS) | {"INDEX"}
+
+
+def _returns_reference(node: Any) -> bool:
+    """True when node is a reference in Calc and every branch it can take is one: a cell, range or
+    name, INDEX of such a source, or IF/CHOOSE/IFERROR whose branches are. INDEX of a computed
+    array, such as INDEX(A1:A2>0;0;1), returns computed values, not a reference."""
+    if _ref_kind(node) is not None:
+        return True
+    if not isinstance(node, FunctionNode):
+        return False
+    name = str(node.tvalue).upper().replace("_XLFN.", "")
+    args = list(node.args or [])
+    if name == "INDEX":
+        return bool(args) and _returns_reference(args[0])
+    if name in _BRANCH_ARGS:
+        branches = [b for b in args[_BRANCH_ARGS[name]] if b is not None]
+        return bool(branches) and all(_returns_reference(b) for b in branches)
+    return False
+
+
+def _index_gives_sumx_reference(node: FunctionNode, state: _CodegenState) -> bool:
+    """True when this INDEX returns a sheet reference that a SUMX2MY2, SUMX2PY2 or SUMXMY2 operand
+    uses, directly or through IF/CHOOSE/IFERROR branches or another INDEX."""
+    args = list(node.args or [])
+    if not args or not _returns_reference(args[0]):
+        return False
+    for outer in reversed(state.func_stack):
+        if outer in _SUMX_FUNCTIONS:
+            return True
+        if outer not in _REFERENCE_PASSTHROUGH:
             return False
     return False
 

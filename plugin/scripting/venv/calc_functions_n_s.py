@@ -26,6 +26,7 @@ from plugin.scripting.calc_range import CalcRange
 from .calc_functions_util import (
     _LOGICAL_TEXT,
     CalcErrorValue,
+    CalcErrorToken,
     CalcText,
     calc_round,
     DIV0_NAN,
@@ -88,6 +89,7 @@ __all__ = [
     "sumx2my2",
     "sumx2py2",
     "sumxmy2",
+    "ref_cells",
     "n",
     "na",
     "negbinomdist",
@@ -1519,6 +1521,23 @@ def sumproduct(*args: Any) -> float | str:
     return finite_or_nan(float(total))
 
 
+def ref_cells(value: Any) -> Any:
+    """A SUMX operand that is a reference in Calc, as a CalcRange so its cells keep their types.
+
+    INDEX returns a plain list, and a single cell of it as a scalar, so without this a cell holding
+    the text TRUE would count as 1 and a cell holding the text "#REF!" would be that error.
+    INDEX's own error ("#REF!" when it is out of bounds) is a CalcErrorToken and stays the error.
+    A cell holding the text "#REF!" is a plain str and becomes a one-cell range, so it stays text.
+    """
+    if isinstance(value, CalcRange) or isinstance(value, CalcErrorToken):
+        return value
+    if isinstance(value, np.ndarray):
+        value = value.tolist()
+    if isinstance(value, (list, tuple)):
+        return CalcRange([list(row) if isinstance(row, (list, tuple)) else [row] for row in value])
+    return CalcRange([[value]])
+
+
 def _sumx_grid(arg: Any) -> np.ndarray:
     """The cells of a SUMX2MY2/SUMX2PY2/SUMXMY2 argument as a 2-D grid; a blank is None."""
     if isinstance(arg, CalcRange):
@@ -1539,6 +1558,10 @@ def _sumx_number(val: Any) -> float | None:
     if isinstance(val, (bool, np.bool_)):
         return float(val)
     if isinstance(val, str):
+        logical = _LOGICAL_TEXT.get(val.strip().upper())
+        if logical is not None:
+            # Calc's number scanner reads the text TRUE and FALSE: SUMXMY2("TRUE";2) is 1.
+            return logical
         return parse_number_text(val.strip(), for_value=True) if val.strip() else None
     return float(val)
 

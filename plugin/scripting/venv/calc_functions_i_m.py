@@ -30,6 +30,7 @@ from .calc_functions_util import (
     date_part,
     ILLEGAL_ARGUMENT_NAN,
     CalcErrorValue,
+    CalcErrorToken,
     CalcText,
     MAX_GENERATED_CELLS,
     VALUE_NAN,
@@ -351,17 +352,22 @@ imtan = _im_unary(cmath.tan)
 imtanh = _im_unary(cmath.tanh)
 
 
+def _index_error(err: Any) -> Any:
+    """INDEX's own error, marked so calc.ref_cells can tell it from a cell holding the same text."""
+    return CalcErrorToken(err) if isinstance(err, str) else err
+
+
 def index(source: Any, row: Any = 0, col: Any = None) -> Any:
     # ScIndex (interpr1.cxx) pops the column first, so its error wins; 0 or a blank is the whole row or column.
     err = first_error([cell_value(col), cell_value(row)])
     if err is not None:
-        return err
+        return _index_error(err)
     try:
         r, c = whole_number(row), whole_number(col)
     except (ValueError, TypeError, OverflowError):
-        return "#VALUE!"
+        return CalcErrorToken("#VALUE!")
     if r < 0 or c < 0:
-        return "Err:502"
+        return CalcErrorToken("Err:502")
     arr = np.asarray(source, dtype=object)
     if arr.ndim < 2:
         arr = arr.reshape(-1, 1)
@@ -369,7 +375,7 @@ def index(source: Any, row: Any = 0, col: Any = None) -> Any:
     if col is None and arr.shape[0] == 1:
         r, c = 0, r
     if r > arr.shape[0] or c > arr.shape[1]:
-        return "#REF!"
+        return CalcErrorToken("#REF!")
     if r:
         arr = arr[r - 1 : r]
     if c:
