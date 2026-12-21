@@ -1580,7 +1580,8 @@ def npf_annuity(kind: str, a: Any, b: Any, c: Any, d: Any, type_val: Any) -> flo
     if kind == "pmt":
         try:
             return finite_or_nan(_calc_pmt(a_f, b_f, c_f, d_f, bool(t)))
-        except (OverflowError, ZeroDivisionError):
+        except (OverflowError, ZeroDivisionError, ValueError):
+            # A rate below -100% has no logarithm; Calc's log1p gives NaN there (#NUM!).
             return float("nan")
     return npf_result(kind, a_f, b_f, c_f, d_f, t)
 

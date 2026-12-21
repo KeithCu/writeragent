@@ -149,27 +149,46 @@ def test_run_blocking_in_thread_pump_idle_true_toolkit_missing_or_raises_drains_
     ctx = MagicMock()
     unblock_worker = threading.Event()
     result_holder: list[str] = []
+    error_holder: list[BaseException] = []
+    deadlock_guard_s = 10.0
 
     def worker_func() -> str:
-        if not unblock_worker.wait(timeout=2):
+        # Keep the worker wait longer than the join guard so a missing-poll
+        # hang trips hung_msg rather than racing with TimeoutError.
+        if not unblock_worker.wait(timeout=deadlock_guard_s + 5.0):
             raise TimeoutError("worker timed out waiting for marshal queue pump")
         return expected_result
 
     def fake_pump_main_thread_work_queue() -> None:
         unblock_worker.set()
 
-    with patch("plugin.framework.uno_context.get_toolkit", **patch_kwargs):
-        with patch("plugin.framework.blocking_wait.pump_ui_idle") as mock_pump_ui:
-            with patch("plugin.framework.blocking_wait.pump_main_thread_work_queue", side_effect=fake_pump_main_thread_work_queue) as mock_pump_marshal:
-                def waiter() -> None:
-                    res = run_blocking_in_thread(ctx, worker_func, pump_idle=True)
-                    result_holder.append(res)
+    # automatic_gc_suspended.__exit__ runs a full gen-2 gc.collect() when
+    # pump_vcl is False. Patch it here so an unrelated heap sweep on a busy
+    # xdist worker cannot hold the waiter thread past the hang guard.
+    with (
+        patch.object(gc, "collect"),
+        patch("plugin.framework.uno_context.get_toolkit", **patch_kwargs),
+        patch("plugin.framework.blocking_wait.pump_ui_idle") as mock_pump_ui,
+        patch("plugin.framework.blocking_wait.pump_main_thread_work_queue", side_effect=fake_pump_main_thread_work_queue) as mock_pump_marshal,
+    ):
+        def waiter() -> None:
+            try:
+                res = run_blocking_in_thread(ctx, worker_func, pump_idle=True)
+                result_holder.append(res)
+            except BaseException as exc:
+                error_holder.append(exc)
 
-                waiter_thread = threading.Thread(target=waiter, daemon=True)
-                waiter_thread.start()
-                waiter_thread.join(timeout=2)
-                assert not waiter_thread.is_alive(), hung_msg
+        waiter_thread = threading.Thread(target=waiter, daemon=True)
+        waiter_thread.start()
+        try:
+            waiter_thread.join(timeout=deadlock_guard_s)
+            assert not waiter_thread.is_alive(), hung_msg
+        finally:
+            if waiter_thread.is_alive():
+                unblock_worker.set()
+                waiter_thread.join(timeout=5.0)
 
+    assert not error_holder, f"waiter raised unexpectedly: {error_holder[0]!r}"
     assert result_holder == [expected_result]
     mock_pump_ui.assert_not_called()
     mock_pump_marshal.assert_called()

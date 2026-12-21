@@ -81,6 +81,11 @@ def test_product_overflow_is_num():
         "=COUNTA((A1:A3>0)*1)",
         # A named range may be one empty cell, which would arrive as 0.
         "=COUNT(Total)",
+        # A range inside a function is intersected too.
+        "=COUNT(ABS(A1:A3))",
+        "=COUNT(IF(TRUE();A1:A3>0;0))",
+        # INDEX returns a reference, and COUNTA does not count an empty cell it returns.
+        "=COUNTA(INDEX(A1:A2;1))",
     ],
 )
 def test_shapes_that_stay_native(formula):
@@ -90,3 +95,12 @@ def test_shapes_that_stay_native(formula):
 def test_single_cells_are_passed_as_one_cell_ranges():
     res = translate_formula("=PRODUCT(A1;B2)", "Z1")
     assert res.data_ranges == ["A1:A1", "B2:B2"]
+
+
+def test_count_skips_number_text_that_overflows():
+    # "1e999" is not a finite number, so COUNT does not count it.
+    assert calc.count("1e999", 2) == 1.0
+
+
+def test_count_of_a_computed_single_cell_still_converts():
+    assert translate_formula("=COUNT(A1*2;3)", "Z1").ok

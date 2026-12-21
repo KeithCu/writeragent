@@ -348,18 +348,9 @@ def test_undone_formula_on_deleted_sheet_preserves_neighbour_plot_uno(ctx, doc):
     assert um is not None
     um.clear()
 
-    dispatcher = ctx.ServiceManager.createInstanceWithContext("com.sun.star.frame.DispatchHelper", ctx)
-    frame = controller.getFrame()
     code = "result = 4108"
     formula = f'=PY("{code}")'
     payload = {"__wa_payload__": "image", "format": "png", "data": _png_bytes(20, 10)}
-
-    def enter_string(cell, text: str) -> None:
-        controller.select(cell)
-        prop = PropertyValue()
-        prop.Name = "StringName"
-        prop.Value = text
-        dispatcher.executeDispatch(frame, ".uno:EnterString", "", 0, (prop,))
 
     try:
         initial_sheets = sheets.getCount()
@@ -370,13 +361,22 @@ def test_undone_formula_on_deleted_sheet_preserves_neighbour_plot_uno(ctx, doc):
         assert dp1.getCount() == 1
         um.clear()
 
+        # AutoCalc (and .uno:EnterString, which passes bInteraction=true) would
+        # interpret =PY("result = 4108") inside soffice; that non-image result
+        # posts clear_image_results_on_sheet and removes the Sheet2 plot this
+        # test checks. UNO setFormula passes bInteraction=false and skips
+        # evaluation while AutoCalc is off (ScDocFunc::SetFormulaCell in
+        # sc/source/ui/docshell/docfunc.cxx), while still recording the cell's
+        # undo step.
+        doc.enableAutomaticCalculation(False)
+
         # Insert Sheet2 and place a =PY() plot on Sheet2.A1.
         sheets.insertNewByName("Sheet2", 1)
         assert sheets.getCount() == initial_sheets + 1
         sheet2 = sheets.getByIndex(1)
         dp2 = sheet2.getDrawPage()
         controller.setActiveSheet(sheet2)
-        enter_string(sheet2.getCellByPosition(0, 0), formula)
+        sheet2.getCellByPosition(0, 0).setFormula(formula)
         _insert_image_result_on_sheet_impl(payload, code=code, doc=doc, image_index=0, image_count=1)
         assert dp2.getCount() == 1
 
@@ -401,6 +401,7 @@ def test_undone_formula_on_deleted_sheet_preserves_neighbour_plot_uno(ctx, doc):
             sheets.removeByName(sheets.getByIndex(sheets.getCount() - 1).Name)
         while dp1.getCount():
             dp1.remove(dp1.getByIndex(0))
+        doc.enableAutomaticCalculation(True)
         um.clear()
 
 
