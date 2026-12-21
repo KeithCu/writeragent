@@ -531,14 +531,14 @@ class ExcelParser(ExcelParserTokens):
                     pass
                 elif (not (
                     (
-                        (tokens.next().ttype == self.TOK_TYPE_FUNCTION)
-                        and (tokens.next().tsubtype
+                        (tokens.peek().ttype == self.TOK_TYPE_FUNCTION)
+                        and (tokens.peek().tsubtype
                              == self.TOK_SUBTYPE_START)
                     ) or (
-                        (tokens.next().ttype == self.TOK_TYPE_SUBEXPR)
-                        and (tokens.next().tsubtype == self.TOK_SUBTYPE_START)
+                        (tokens.peek().ttype == self.TOK_TYPE_SUBEXPR)
+                        and (tokens.peek().tsubtype == self.TOK_SUBTYPE_START)
                     ) or (
-                        tokens.next().ttype == self.TOK_TYPE_OPERAND)
+                        tokens.peek().ttype == self.TOK_TYPE_OPERAND)
                 )):
                     pass
                 else:

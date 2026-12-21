@@ -353,6 +353,9 @@ def _emit_operator(node: OperatorNode, state: _CodegenState) -> str:
     if node.ttype != "operator-infix":
         raise TranslationError("PARSE_ERROR", "unsupported operator type")
     op = node.tvalue
+    if op not in _ARITHMETIC_OPS | _COMPARISON_OPS | {"&"}:
+        # A range operator such as the intersection (a space or !) stays in Calc.
+        raise TranslationError("PARSE_ERROR", f"unsupported operator {op!r}")
     blank_sides: tuple[bool, bool] = (False, False)
     if op in _COMPARISON_OPS and (
         (_may_be_single_cell(node.left) and _is_empty_text(node.right))
