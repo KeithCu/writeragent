@@ -1211,3 +1211,13 @@ def test_pmt_rate_below_minus_one_is_num():
 def test_annuity_type_text_that_is_not_a_number_is_value_error():
     with pytest.raises(ValueError):
         calc.pmt(0.01, 12, 100, 0, "x")
+
+
+def test_sumproduct_of_one_cell_ranges_and_single_values():
+    # SUMPRODUCT(K1:K1;J1:J1>1) multiplies the two cells: a one-cell range and the scalar the
+    # comparison gives are both 1x1 (LibreOffice 26.8).
+    one = CalcRange([[5]])
+    assert calc.sumproduct(one, True) == 5.0
+    assert calc.sumproduct(one, 3, CalcRange([[2]])) == 30.0
+    # A wider range beside a single value is still a size mismatch.
+    assert math.isnan(calc.sumproduct(CalcRange([[1], [2], [3]]), 2))
