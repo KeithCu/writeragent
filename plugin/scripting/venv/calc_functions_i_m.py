@@ -155,16 +155,24 @@ __all__ = [
 ]
 
 
+def _fallback(alt: Any) -> Any:
+    """The fallback of IFERROR or IFNA. A computed fallback arrives as a function, so it runs only
+    when it is used, as in Calc: IFERROR(5;1/0) is 5."""
+    return alt() if callable(alt) and not isinstance(alt, CalcRange) else alt
+
+
 def iferror(f: Callable[[], Any], alt: Any) -> Any:
     # NaN and Calc error tokens (#VALUE!, #REF!, …). A float-only check misses the tokens.
     # Re-raise InterpreterError before the broad catch so sandbox refusals are not hidden.
+    val: Any = None
     try:
         val = f()
-        return alt if is_calc_error(cell_value(val)) else val
+        failed = is_calc_error(cell_value(val))
     except InterpreterError:
         raise
     except Exception:
-        return alt
+        failed = True
+    return _fallback(alt) if failed else val
 
 
 def ifna(f: Callable[[], Any], alt: Any) -> Any:
@@ -172,17 +180,19 @@ def ifna(f: Callable[[], Any], alt: Any) -> Any:
     # (e.g. np.int64 of a NaN or token, text + number, or a date built from INT_MIN).
     # Same InterpreterError re-raise as iferror; IndexError is not caught because
     # translated INDEX and lookups use helpers that return error values.
+    val: Any = None
     try:
         val = f()
-        return alt if isna(val) else val
+        failed = isna(val)
     except InterpreterError:
         raise
     except CalcErrorValue as exc:
-        if exc.token == "#N/A":
-            return alt
-        raise
+        if exc.token != "#N/A":
+            raise
+        failed = True
     except (ValueError, TypeError, OverflowError):
-        return alt
+        failed = True
+    return _fallback(alt) if failed else val
 
 
 def _parse_complex(val: Any) -> tuple[complex, str]:

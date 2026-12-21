@@ -655,6 +655,12 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
         if _yields_logical(arg_nodes[i]):
             # A logical value in a text argument is the number 1 or 0: LEFT(TRUE();2) is "1".
             args[i] = f"({args[i]} * 1.0)"
+    if name in _LAZY_ARGS:
+        # Calc evaluates only the argument it returns: IFERROR(5;1/0) is 5 and CHOOSE(1;2;1/0) is 2.
+        # A computed argument is passed as a function so Python skips it too.
+        for i in range(len(arg_nodes))[_LAZY_ARGS[name]]:
+            if isinstance(arg_nodes[i], (FunctionNode, OperatorNode)):
+                args[i] = f"lambda: {args[i]}"
     code = emitted(args)
     if name == "INDEX" and _index_gives_sumx_reference(node, state):
         # INDEX returns a plain list, so a reference it gives loses its cell types: pass it as a range.
@@ -682,6 +688,9 @@ def _text_arg_positions(name: str, node: FunctionNode) -> list[int]:
 
 # Functions that return a reference: SUM skips the text of the cell they point at.
 _REFERENCE_FUNCTIONS = frozenset({"INDEX", "OFFSET", "INDIRECT", "XLOOKUP"})
+# Arguments that Calc evaluates only when it returns them: the fallback of IFERROR and IFNA, and
+# the options of CHOOSE. IF, IFS and SWITCH become Python conditionals, which are lazy already.
+_LAZY_ARGS: dict[str, slice] = {"IFERROR": slice(1, 2), "IFNA": slice(1, 2), "CHOOSE": slice(1, None)}
 # Functions that return one of their arguments, by position.
 _BRANCH_ARGS: dict[str, slice] = {
     "IF": slice(1, 3), "IFERROR": slice(0, 2), "IFNA": slice(0, 2), "CHOOSE": slice(1, None),

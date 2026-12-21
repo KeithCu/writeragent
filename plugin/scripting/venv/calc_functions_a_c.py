@@ -912,7 +912,9 @@ def choose(index: Any, *args: Any) -> Any:
         return err
     idx = int(float(index))
     if 1 <= idx <= len(args):
-        return args[idx - 1]
+        picked = args[idx - 1]
+        # A computed option arrives as a function, so only the picked one runs, as in Calc.
+        return picked() if callable(picked) and not isinstance(picked, CalcRange) else picked
     return float("nan")
 
 
