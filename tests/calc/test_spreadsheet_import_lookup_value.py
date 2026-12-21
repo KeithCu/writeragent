@@ -22,13 +22,14 @@ def test_a_range_lookup_value_reads_the_cell_on_the_formula_row():
     res = translate_formula("=VLOOKUP(AE2:AE9;A1:B9;2;0)", "AH3")
     assert res.ok
     assert res.code == "calc.vlookup(data[1], data[0], 2, 0)"
-    assert res.data_ranges == ["A1:B9", "AE3"]
+    # The cell is passed as a one-cell range, so an empty one arrives as None and finds nothing.
+    assert res.data_ranges == ["A1:B9", "AE3:AE3"]
 
 
 def test_a_named_column_lookup_value_reads_the_cell_on_the_formula_row():
     res = translate_formula("=VLOOKUP(column1;table;2;0)", "AH3", names=NAMES)
     assert res.ok
-    assert res.data_ranges == ["TABLE", "Sheet1.AE3"]
+    assert res.data_ranges == ["TABLE", "Sheet1.AE3:AE3"]
 
 
 def test_a_single_cell_name_and_an_unknown_name_are_left_as_names():
@@ -61,6 +62,7 @@ def test_document_range_names_keeps_absolute_ranges_not_hidden_by_the_sheet():
         "column1": "$Sheet1.$AE$2:$AE$9",
         "Spaced": "$'My Sheet'.$B$2",
         "relative": "$Sheet1.A1:A9",
+        "relative_sheet": "Sheet1.$A$1:$A$9",
         "formula": "SUM($Sheet1.$A$1:$A$3)",
         "local": "$Sheet1.$A$1:$A$3",
     }))
@@ -94,3 +96,9 @@ def test_an_empty_lookup_cell_finds_nothing():
         assert res.ok and res.data_ranges[0] == "D1:D1", formula
         got = eval(res.code, {"calc": calc, "np": np, "math": math, "data": data})
         assert nan_error_code(got) == 32767 or got == "#N/A", formula
+
+
+def test_a_lookup_value_of_spaces_is_looked_up():
+    # Only an empty value finds nothing; " " is text to look for.
+    assert calc.xmatch(" ", [[" "], ["x"]], 0) == 1.0
+    assert calc.xlookup(" ", [[" "], ["x"]], [[1], [2]]) == 1
