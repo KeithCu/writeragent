@@ -132,3 +132,32 @@ def test_sumx_reference_cells_and_logical_text(formula, data, expected):
         assert got == expected
     else:
         check(got, expected)
+
+
+@pytest.mark.parametrize(
+    ("formula", "data", "expected"),
+    [
+        # INDEX of a computed array returns computed values, not a reference: TRUE and FALSE are 1 and 0.
+        ("=SUMX2PY2(INDEX(A1:A2>0;0;1);B1:B2)", [CalcRange([[1], [0]]), CalcRange([[2], [3]])], 14.0),
+        ("=SUMX2MY2(INDEX(A1:A2>0;0;1);B1:B2)", [CalcRange([[1], [0]]), CalcRange([[2], [3]])], -12.0),
+        ("=SUMXMY2(INDEX(A1:A2>0;0;1);B1:B2)", [CalcRange([[1], [0]]), CalcRange([[2], [3]])], 10.0),
+        ("=SUMX2PY2(INDEX(A1:A2*2;0;1);B1:B2)", [CalcRange([[1], [0]]), CalcRange([[2], [3]])], 17.0),
+        ("=SUMX2PY2(IF(TRUE();INDEX(A1:A2>0;0;1);B1:B2);B1:B2)", [CalcRange([[1], [0]]), CalcRange([[2], [3]])], 14.0),
+        ("=SUMX2PY2(INDEX(A1:A2>0;1;1);B1)", [CalcRange([[1], [0]]), CalcRange([[2]])], 5.0),
+        # INDEX of a parenthesized range is still a reference.
+        ("=SUMX2PY2(INDEX((K1:K3);0;1);D1:D3)", [K, D3], 50.0),
+        # One cell from INDEX that holds the text "#REF!" is text, not an error.
+        ("=SUMX2PY2(INDEX(H1:H2;1;1);I1)", [H, CalcRange([[1]])], 0.0),
+        ("=SUMX2MY2(INDEX(H1:H2;1;1);I1)", [H, CalcRange([[1]])], 0.0),
+        ("=SUMXMY2(INDEX(H1:H2;1;1);I1)", [H, CalcRange([[1]])], 519),
+        # INDEX out of bounds is still #REF!.
+        ("=SUMX2PY2(INDEX(H1:H2;5;1);I1)", [H, CalcRange([[1]])], "#REF!"),
+        ("=INDEX(H1:H2;5;1)", H, "#REF!"),
+    ],
+)
+def test_sumx_index_of_computed_array_and_single_text_cell(formula, data, expected):
+    got = run(formula, data)
+    if isinstance(expected, str):
+        assert got == expected
+    else:
+        check(got, expected)

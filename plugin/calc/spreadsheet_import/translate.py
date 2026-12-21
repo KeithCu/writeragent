@@ -642,8 +642,9 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     if name == "SUM":
         args = [_sum_argument(code, arg, len(arg_nodes) > 1) for code, arg in zip(args, arg_nodes)]
     if name in _SUMX_FUNCTIONS:
-        # INDEX returns a plain list, so a reference it gives loses its cell types: pass it as a range.
-        args = [f"calc.ref_cells({a})" if _sum_arg_kind(n) == "reference" else a for a, n in zip(args, arg_nodes)]
+        # A single cell arrives as its value, so one holding the text "#REF!" would be that error:
+        # pass a reference as a range. INDEX wraps itself, only when its source is a reference.
+        args = [f"calc.ref_cells({a})" if _ref_kind(n) is not None else a for a, n in zip(args, arg_nodes)]
     if name == "VDB":
         # A quoted "#N/A" is text, so VDB(1000;0;5;0;1;2;"#N/A") is #VALUE!, not #N/A.
         args = [f"calc.literal_text({a})" if _is_error_spelled_text(n) else a for a, n in zip(args, arg_nodes)]
@@ -655,6 +656,9 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
             # A logical value in a text argument is the number 1 or 0: LEFT(TRUE();2) is "1".
             args[i] = f"({args[i]} * 1.0)"
     code = emitted(args)
+    if name == "INDEX" and _index_gives_sumx_reference(node, state):
+        # INDEX returns a plain list, so a reference it gives loses its cell types: pass it as a range.
+        code = f"calc.ref_cells({code})"
     if name in _CELLWISE_IS and node is not state.root and _may_be_range(first):
         # Inside SUMPRODUCT or arithmetic, ISNUMBER(A1:A5) is one result per cell.
         return f"calc.cellwise(calc.{name.lower()}, {args[0]})"
@@ -711,12 +715,48 @@ def _sum_arg_kind(node: Any) -> str:
 
 
 def _is_sum_value(state: _CodegenState) -> bool:
-    """True when the function being emitted gives SUM its value: a SUM argument, or a branch of
-    IF/CHOOSE/IFERROR that is itself such a value."""
+    """True when the function being emitted gives SUM or VDB its value: a SUM or VDB argument, or a
+    branch of IF/CHOOSE/IFERROR that is itself such a value."""
     for outer in reversed(state.func_stack):
-        if outer == "SUM":
+        if outer in ("SUM", "VDB"):
             return True
         if outer not in _BRANCH_ARGS:
+            return False
+    return False
+
+
+# Functions that pass a reference operand on to the function around them.
+_REFERENCE_PASSTHROUGH = frozenset(_BRANCH_ARGS) | {"INDEX"}
+
+
+def _returns_reference(node: Any) -> bool:
+    """True when node is a reference in Calc and every branch it can take is one: a cell, range or
+    name, INDEX of such a source, or IF/CHOOSE/IFERROR whose branches are. INDEX of a computed
+    array, such as INDEX(A1:A2>0;0;1), returns computed values, not a reference."""
+    if _ref_kind(node) is not None:
+        return True
+    if not isinstance(node, FunctionNode):
+        return False
+    name = str(node.tvalue).upper().replace("_XLFN.", "")
+    args = list(node.args or [])
+    if name == "INDEX":
+        return bool(args) and _returns_reference(args[0])
+    if name in _BRANCH_ARGS:
+        branches = [b for b in args[_BRANCH_ARGS[name]] if b is not None]
+        return bool(branches) and all(_returns_reference(b) for b in branches)
+    return False
+
+
+def _index_gives_sumx_reference(node: FunctionNode, state: _CodegenState) -> bool:
+    """True when this INDEX returns a sheet reference that a SUMX2MY2, SUMX2PY2 or SUMXMY2 operand
+    uses, directly or through IF/CHOOSE/IFERROR branches or another INDEX."""
+    args = list(node.args or [])
+    if not args or not _returns_reference(args[0]):
+        return False
+    for outer in reversed(state.func_stack):
+        if outer in _SUMX_FUNCTIONS:
+            return True
+        if outer not in _REFERENCE_PASSTHROUGH:
             return False
     return False
 

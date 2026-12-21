@@ -102,3 +102,23 @@ def test_vdb_infinite_result_is_num(formula, expected):
 
 def test_vdb_of_cells():
     assert run("=VDB(A1;B1;10;0;1)", [CalcRange([[2400.0]]), CalcRange([[300.0]])]) == 480.0
+
+
+@pytest.mark.parametrize(
+    "formula",
+    [
+        # A quoted "#N/A" in an IF or CHOOSE branch is text too, so VDB gives #VALUE!, not #N/A.
+        '=VDB(IF(TRUE();"#N/A";"x");0;5;0;1)',
+        '=VDB(IF(FALSE();"x";"#N/A");0;5;0;1)',
+        '=VDB(CHOOSE(1;"#N/A";"x");0;5;0;1)',
+        '=VDB(IF(TRUE();IF(TRUE();"#N/A";1);"x");0;5;0;1)',
+        '=VDB(IFERROR("#N/A";1);0;5;0;1)',
+        '=VDB(1000;IF(TRUE();"#REF!";1);5;0;1)',
+    ],
+)
+def test_vdb_error_spelled_text_in_branch_is_value(formula):
+    check(run(formula), 519)
+
+
+def test_vdb_real_na_in_branch_stays_na():
+    check(run('=VDB(IF(TRUE();NA();1);0;5;0;1)'), 32767)

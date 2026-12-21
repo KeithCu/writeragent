@@ -1956,6 +1956,13 @@ class CalcText(str):
     __slots__: tuple[str, ...] = ()
 
 
+class CalcErrorToken(str):
+    """An error a helper produced, such as calc.index's "#REF!" when it is out of bounds, as opposed to
+    a cell's text that happens to spell an error. It reads as the error everywhere a plain token does."""
+
+    __slots__: tuple[str, ...] = ()
+
+
 def compare_cells(a: Any, b: Any) -> int | Any:
     """Compare two cell values the way Calc does: -1, 0 or 1, or the error value when either is one.
 

@@ -26,6 +26,7 @@ from plugin.scripting.calc_range import CalcRange
 from .calc_functions_util import (
     _LOGICAL_TEXT,
     CalcErrorValue,
+    CalcErrorToken,
     CalcText,
     calc_round,
     DIV0_NAN,
@@ -1525,9 +1526,10 @@ def ref_cells(value: Any) -> Any:
 
     INDEX returns a plain list, and a single cell of it as a scalar, so without this a cell holding
     the text TRUE would count as 1 and a cell holding the text "#REF!" would be that error.
-    INDEX's own error ("#REF!" when it is out of bounds) stays the error.
+    INDEX's own error ("#REF!" when it is out of bounds) is a CalcErrorToken and stays the error.
+    A cell holding the text "#REF!" is a plain str and becomes a one-cell range, so it stays text.
     """
-    if isinstance(value, CalcRange) or (isinstance(value, str) and is_error_token(value)):
+    if isinstance(value, CalcRange) or isinstance(value, CalcErrorToken):
         return value
     if isinstance(value, np.ndarray):
         value = value.tolist()
