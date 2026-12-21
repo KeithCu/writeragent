@@ -144,6 +144,16 @@ def test_web_search_engine_step_chat_text():
     assert "approval required" not in text.lower()
 
 
+def test_web_search_engine_step_chat_text_commons_shows_rewritten_query():
+    from plugin.chatbot.web_research_chat import web_search_engine_step_chat_text
+
+    q = 'site:commons.wikimedia.org "PC Koubou" OR "PC工房" jpg'
+    text = web_search_engine_step_chat_text(q)
+    assert "Tool: web_search" in text
+    assert '"PC Koubou" OR "PC工房"' in text
+    assert "site:commons.wikimedia.org" not in text
+
+
 def test_web_research_cache_chat_text_hit_and_saved():
     assert web_research_cache_chat_text({}) == ""
     hit = web_research_cache_chat_text({
