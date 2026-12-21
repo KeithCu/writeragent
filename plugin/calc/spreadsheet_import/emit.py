@@ -19,18 +19,19 @@ from plugin.calc.spreadsheet_import.models import (
     TodoCell,
     TranslationResult,
 )
+from plugin.calc.spreadsheet_import.pretty import readable_code
 from plugin.calc.spreadsheet_import.preserve import formula_output_cell, output_cell_from_record
 from plugin.calc.spreadsheet_import.range_clip import clip_workbook_data_ranges
-from plugin.calc.spreadsheet_import.translate import translate_formula
+from plugin.calc.spreadsheet_import.translate import MAX_CODE_CHARS, translate_formula
 from plugin.calc.spreadsheet_import.vectorize import detect_vectorized_columns
 
 log = logging.getLogger(__name__)
 
 
 def emit_py_formula(code: str, data_ranges: list[str], *, sheet_bounds: dict[str, tuple[int, int]] | None = None, current_sheet: str | None = None) -> str:
-    """Build canonical ``=PY("…"; ranges…)``."""
+    """Build canonical ``=PY("…"; ranges…)``, its code laid out to read (see pretty.readable_code)."""
     clipped = clip_workbook_data_ranges(data_ranges, sheet_bounds=sheet_bounds, current_sheet=current_sheet)
-    return PyFormula.compose(code, clipped)
+    return PyFormula.compose(readable_code(code, MAX_CODE_CHARS), clipped)
 
 
 def _translate_or_none(addr: str, formula: str, search_mode: str = "", names: dict[str, str] | None = None) -> TranslationResult | None:
