@@ -36,6 +36,7 @@ import signal
 import string
 import sys
 import threading
+import time
 import types
 import uuid
 import warnings
@@ -46,7 +47,7 @@ from plugin.contrib.smolagents import local_python_executor as lpe
 from plugin.contrib.smolagents.local_python_executor import ExecutionTimeoutError, InterpreterError
 from plugin.framework.errors import is_disposal
 from plugin.scripting.sandbox import active_blocked_imports, active_extra_imports
-from plugin.scripting.sandbox_cache import get_hot_entry, rejection_lineno
+from plugin.scripting.sandbox_cache import _MAX_CACHED_SOURCE_CHARS, get_hot_entry, rejection_lineno
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
@@ -88,10 +89,11 @@ _ALARM_FUNCTIONS = frozenset({"alarm", "pthread_kill", "pthread_sigmask", "raise
 
 # After the time limit the alarm repeats, so a script that discards one alarm inside a blocking call meets the next.
 _ALARM_REPEAT_SEC = 0.2
+# The watchdog comes after the alarm, whose traceback shows where the script was.
+_WATCHDOG_DELAY_SEC = 0.1
 
 _MAX_VERDICTS = 4096
 _MAX_CODES = 256
-_MAX_CACHED_SOURCE_CHARS = 65536
 _MAX_POLICIES = 8
 
 _BuiltinMethod = types.BuiltinMethodType
@@ -225,8 +227,13 @@ class _Rewriter(ast.NodeTransformer):
         return ast.If(self._call("expired", at=at), [ast.Expr(self._call("stop", at=at), **_at(at))], [], **_at(at))
 
     def _refuse_binding(self, name: str | None, node: ast.AST) -> None:
-        if name == "__builtins__":
+        # A function keeps its direct calls of ``super`` when a later cell runs, so the name has to stay what it is.
+        if name in ("__builtins__", "super"):
             raise _Refusal(node, f"Cannot assign to name '{name}'")
+
+    def _refuse_tool(self, name: str | None, node: ast.AST) -> None:
+        if name in self._tools:
+            raise _Refusal(node, f"Cannot assign to name '{name}': doing this would erase the existing tool!")
 
     def _keep_value(self, statement: ast.stmt, out: list[ast.stmt]) -> None:
         """Record the value of a cell's last statement, by the walker's rules for each kind of statement.
@@ -259,8 +266,8 @@ class _Rewriter(ast.NodeTransformer):
                 return self._call("undefined", self._constant(node.id, node), at=node)
             return node
         self._refuse_binding(node.id, node)
-        if isinstance(node.ctx, ast.Store) and node.id in self._tools and not self._in_class:
-            raise _Refusal(node, f"Cannot assign to name '{node.id}': doing this would erase the existing tool!")
+        if isinstance(node.ctx, ast.Store) and not self._in_class:
+            self._refuse_tool(node.id, node)
         return node
 
     def _attribute_name(self, node: ast.Attribute) -> ast.expr:
@@ -342,10 +349,14 @@ class _Rewriter(ast.NodeTransformer):
 
     def visit_Assign(self, node: ast.Assign) -> ast.stmt:
         node.value = self.visit(node.value)
-        shapes = {_shape(target) for target in node.targets} - {()}
-        for shape in shapes:
-            node.value = self._call("unpack", node.value, self._constant(shape, node), at=node.value)
+        shapes = tuple(_shape(target) for target in node.targets)
         node.targets = [self.visit(target) for target in node.targets]
+        if len(shapes) == 1 and shapes[0]:
+            node.value = self._call("unpack", node.value, self._constant(shapes[0], node), at=node.value)
+        elif any(shapes):
+            # ``a, b = c = value`` becomes ``(a, b), c = ...``, so that ``c`` gets the value itself.
+            node.value = self._call("unpack_each", node.value, self._constant(shapes, node), at=node.value)
+            node.targets = [ast.Tuple(node.targets, ast.Store(), **_at(node))]
         return node
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> ast.stmt | list[ast.stmt]:
@@ -413,6 +424,9 @@ class _Rewriter(ast.NodeTransformer):
 
     def visit_ClassDef(self, node: ast.ClassDef) -> list[ast.stmt]:
         self._refuse_binding(node.name, node)
+        # A function of the script may take a tool's name, because what it returns has been checked. A
+        # class may not: its metaclass can return anything, also to a direct call from an earlier cell.
+        self._refuse_tool(node.name, node)
         node.bases = [self.visit(base) for base in node.bases]
         for keyword in node.keywords:
             if keyword.arg != "metaclass":
@@ -443,6 +457,7 @@ class _Rewriter(ast.NodeTransformer):
 
     def visit_ExceptHandler(self, node: ast.ExceptHandler) -> ast.ExceptHandler:
         self._refuse_binding(node.name, node)
+        self._refuse_tool(node.name, node)
         if node.type is None:
             node.type = self._guard("any_error", node)
         else:
@@ -453,8 +468,7 @@ class _Rewriter(ast.NodeTransformer):
     def visit_Global(self, node: ast.Global) -> ast.stmt:
         for name in node.names:
             self._refuse_binding(name, node)
-            if name in self._tools:
-                raise _Refusal(node, f"Cannot assign to name '{name}': doing this would erase the existing tool!")
+            self._refuse_tool(name, node)
         return node
 
     def visit_Assert(self, node: ast.Assert) -> ast.stmt:
@@ -559,27 +573,121 @@ class _Managed:
 
 
 @final
+class _Run:
+    """The script that is running, one at a time in a process.
+
+    All guards share it. A script calls functions of earlier cells, and those can hold the guards of
+    another ``_Guards``: they too have to stop when the time of this run is up.
+    """
+
+    def __init__(self) -> None:
+        # Holding this lock means that time is up. ``locked`` is a C call without arguments that
+        # returns a bool, the cheapest test compiled code can make of something that changes.
+        self._time_up = threading.Lock()
+        self.expired = self._time_up.locked
+        self.active = False
+        self.abandoned = False
+        self.thread_ident = 0
+        self.limit_message = ""
+        self.value: Any = None
+        self.state: dict[Any, Any] = {}
+        self._verdicts: list[Callable[[], Any]] = []
+        self._changed = threading.Condition()
+        self._deadline: float | None = None
+        self._next_look: float | None = None
+        self._watchdog: threading.Thread | None = None
+
+    def begin(self, timeout_seconds: int | None) -> None:
+        """Start a run on this thread. ``end`` has to follow, however the run goes."""
+        self.thread_ident = threading.get_ident()
+        self.limit_message = f"Code execution exceeded the maximum execution time of {timeout_seconds} seconds"
+        with self._changed:
+            self._reset()
+            if timeout_seconds is not None:
+                self._watch_until(time.monotonic() + timeout_seconds + _WATCHDOG_DELAY_SEC)
+        self.active = True
+
+    def end(self) -> None:
+        """Forget the run. A second call finishes the work when an alarm cut the first one short."""
+        self._forget_verdicts()
+        # From here on ``_repeat_alarm`` lets the alarm pass: the script has ended, and the lock has to be released.
+        self.active = False
+        with self._changed:
+            self._reset()
+
+    def _reset(self) -> None:
+        self._deadline = None
+        self.abandoned = False
+        self.value, self.state = None, {}
+        if self.expired():
+            self._time_up.release()
+
+    def expire(self) -> None:
+        self._time_up.acquire(blocking=False)
+
+    def abandon(self) -> _Frames | None:
+        """Give up waiting for a script on another thread. It stops at its next deadline check.
+
+        Returns where the script was, or ``None`` if it has ended by itself.
+        """
+        with self._changed:
+            if not self.active:
+                return None
+            self.abandoned = True
+            self.expire()
+            return _running_frames(self.thread_ident)
+
+    def _watch_until(self, deadline: float) -> None:
+        """Have the time run out at *deadline*, whatever the script does to signals and handlers.
+
+        The thread sleeps on between runs. A new run wakes it only if it would look too late.
+        """
+        self._deadline = deadline
+        if self._watchdog is None or not self._watchdog.is_alive():
+            self._watchdog = threading.Thread(target=self._watch, name="py-time-limit", daemon=True)
+            self._watchdog.start()
+        elif self._next_look is None or self._next_look > deadline:
+            self._changed.notify()
+
+    def _watch(self) -> None:
+        with self._changed:
+            while True:
+                now = time.monotonic()
+                if self._deadline is not None and now >= self._deadline:
+                    self._deadline = None
+                    self.expire()
+                self._next_look = self._deadline
+                self._changed.wait(None if self._deadline is None else self._deadline - now)
+
+    def note_verdict(self, forget: Callable[[], Any]) -> None:
+        """Remember how to drop a verdict on an object of the script. A class of a script holds its whole session."""
+        if len(self._verdicts) >= _MAX_VERDICTS:
+            self._forget_verdicts()
+        self._verdicts.append(forget)
+
+    def _forget_verdicts(self) -> None:
+        noted = self._verdicts[:]
+        for forget in noted:
+            forget()
+        del self._verdicts[: len(noted)]
+
+
+_RUN = _Run()
+
+
+@final
 class _Guards:
     """The guard functions for one policy, with the verdicts they remember.
 
     A verdict depends on the policy, so an instance is only used for the policy and tools it was
     built for (see ``_guards_for``). It outlives the sessions that use it: what a verdict keeps
-    alive is dropped at the end of the run, unless a module holds it anyway.
+    alive is dropped at the end of the run (``_Run``), unless a module holds it anyway.
     """
 
     def __init__(self, static_tools: dict[str, Any], authorized_imports: list[str]) -> None:
         self._imports = authorized_imports
         self._static_tools = static_tools
         self.codes: OrderedDict[Any, types.CodeType] = OrderedDict()
-        # Holding this lock means that time is up. ``locked`` is a C call without arguments that
-        # returns a bool, the cheapest test compiled code can make of something that changes.
-        self._time_up = threading.Lock()
-        self.limit_message = ""
-        self.running = False
-        self.value: Any = None
-        self.state: dict[str, Any] = {}
-        self._run_verdicts: list[Callable[[], Any]] = []
-
         self._unchecked_tools: dict[int, Callable[..., Any]] = {}
         self.table = self._make_guards()
         self.tool_names = frozenset(static_tools)
@@ -595,24 +703,6 @@ class _Guards:
             "super": super,
             **lpe.ERRORS,
         }
-
-    # -- time limit
-
-    def expired(self) -> bool:
-        return self._time_up.locked()
-
-    def expire(self) -> None:
-        self._time_up.acquire(blocking=False)
-
-    def reset_deadline(self) -> None:
-        if self._time_up.locked():
-            self._time_up.release()
-
-    def forget_run(self) -> None:
-        """Drop the verdicts that hold a script's own objects. A class of a script holds its whole session."""
-        for forget in self._run_verdicts:
-            forget()
-        self._run_verdicts.clear()
 
     # -- guards
 
@@ -639,9 +729,7 @@ class _Guards:
         # id -> (object, what the script gets for it). Holding the object keeps the id from being reused.
         entered: dict[int, tuple[Any, Any]] = {}
         called: dict[int, tuple[Any, Any]] = {}
-        time_up = self._time_up.locked
         unchecked_tools = self._unchecked_tools
-        run_verdicts = self._run_verdicts
         function_type, method_type, builtin_method = types.FunctionType, types.MethodType, _BuiltinMethod
 
         def remember(verdicts: dict[int, tuple[Any, Any]], value: Any, result: Any) -> None:
@@ -650,7 +738,12 @@ class _Guards:
                 verdicts.update(replacements)
             verdicts[id(value)] = (value, result)
             if not _is_module_level(value):
-                run_verdicts.append(functools.partial(verdicts.pop, id(value), None))
+                _RUN.note_verdict(functools.partial(verdicts.pop, id(value), None))
+
+        def hashes_normally(kind: type) -> bool:
+            # A set of types runs the ``__hash__`` and ``__eq__`` of their metaclass, which can be the script's.
+            meta: Any = type(kind)
+            return meta.__hash__ is type.__hash__ and meta.__eq__ is type.__eq__
 
         def is_script_function(func: types.FunctionType) -> bool:
             return _source_of(func.__code__) is not None
@@ -674,6 +767,9 @@ class _Guards:
             verdict = entered.get(id(value))
             if verdict is not None and verdict[0] is value:
                 return verdict[1]
+            if kind is lpe._DelegatingSafeModule:
+                # ``evaluate_import`` returns the walker's ``operator`` and ``string``; take this engine's.
+                return entered[id(lpe._REAL_MODULES[id(value)])][1]
             if isinstance(value, (types.FrameType, types.CodeType)):
                 _refuse(f"Forbidden access to {kind.__name__} object")
             lpe.check_safer_result(value, imports)
@@ -685,13 +781,13 @@ class _Guards:
                 if kind is not builtin_method and kind is not method_type:
                     remember(entered, value, result)
                 return result
-            if not isinstance(value, (dict, importlib.machinery.ModuleSpec, importlib.abc.Loader)):
+            if hashes_normally(kind) and not isinstance(value, (dict, importlib.machinery.ModuleSpec, importlib.abc.Loader)):
                 if len(safe_types) >= _MAX_VERDICTS:
                     safe_types.clear()
                     safe_types.update(_SAFE_TYPES)
                 safe_types.add(kind)
                 if not _is_module_level(kind):
-                    run_verdicts.append(functools.partial(safe_types.discard, kind))
+                    _RUN.note_verdict(functools.partial(safe_types.discard, kind))
             return value
 
         def adapt(func: Any) -> Any:
@@ -753,7 +849,7 @@ class _Guards:
             owner: Any = getattr(func, "__self__", None)
             if kind is builtin_method and not isinstance(owner, types.ModuleType):
                 # A bound method is a new object on every read, so the verdict is kept for its owner's type.
-                if result is func and owner is not None and not isinstance(owner, type):
+                if result is func and owner is not None and not isinstance(owner, type) and hashes_normally(type(owner)):
                     if len(methods) >= _MAX_VERDICTS:
                         for known in (methods, fixed_methods):
                             known.clear()
@@ -761,7 +857,7 @@ class _Guards:
                     owner_kind = type(owner)
                     methods.add((owner_kind, name))
                     if not _is_module_level(owner_kind):
-                        run_verdicts.append(functools.partial(methods.discard, (owner_kind, name)))
+                        _RUN.note_verdict(functools.partial(methods.discard, (owner_kind, name)))
             elif kind is method_type:
                 if result is func:
                     inner: Any = getattr(func, "__func__")  # noqa: B009 - the checkers take func for a plain function here
@@ -859,6 +955,9 @@ class _Guards:
             (string, safe_module(string, Formatter=Formatter)),
             (getattr, named_attribute),
             (lpe.nodunder_getattr, named_attribute),
+            # The walker's own versions check names, but not what is called.
+            (lpe._safe_methodcaller, methodcaller),
+            (lpe._SafeFormatter, Formatter),
         ]
         replacements: dict[int, tuple[Any, Any]] = {id(real): (real, safe) for real, safe in safe_versions}
         entered.update(replacements)
@@ -880,7 +979,7 @@ class _Guards:
 
         def enter(*params: Any, **named: Any) -> None:
             """Prologue of a lambda. A lambda cannot rebind a parameter, but it calls it through ``callee``."""
-            if time_up():
+            if _RUN.expired():
                 stop()
             check_all(params)
             if named:
@@ -908,6 +1007,9 @@ class _Guards:
                 if inner:
                     unpack(part, inner)
             return parts
+
+        def unpack_each(value: Any, shapes: tuple[tuple[Any, ...], ...]) -> tuple[Any, ...]:
+            return tuple(unpack(value, shape) if shape else value for shape in shapes)
 
         def items(iterable: Any, shape: tuple[Any, ...]) -> Iterable[Any]:
             if shape:
@@ -966,25 +1068,25 @@ class _Guards:
         def import_from(module: str, name: str, target: str) -> Any:
             value = run_import(ast.ImportFrom(module, [ast.alias(name, target)], 0))[target]
             if module in ("operator", "string"):
-                # evaluate_import returns the walker's versions of these; take this engine's.
+                # Read the name from this engine's version of the module.
                 return named_attribute(import_(module, None, module), name)
             return check(value)
 
         def import_star(module: str) -> None:
             names = run_import(ast.ImportFrom(module, [ast.alias("*", None)], 0))
             for name in names:
-                self.state[name] = import_from(module, name, name)
+                _RUN.state[name] = import_from(module, name, name)
 
         def last(value: Any) -> Any:
             if value is not None:
-                self.value = value
+                _RUN.value = value
             return value
 
         def undefined(name: str) -> NoReturn:
             raise NameError(f"name '{name}' is not defined", name=name)
 
         def stop() -> NoReturn:
-            raise ExecutionTimeoutError(self.limit_message)
+            raise ExecutionTimeoutError(_RUN.limit_message)
 
         return {
             "any_error": Exception,
@@ -996,7 +1098,7 @@ class _Guards:
             "check_values": check_values,
             "deletable": deletable,
             "enter": enter,
-            "expired": time_up,
+            "expired": _RUN.expired,
             "import_": import_,
             "import_from": import_from,
             "import_star": import_star,
@@ -1009,6 +1111,7 @@ class _Guards:
             "type": type,
             "undefined": undefined,
             "unpack": unpack,
+            "unpack_each": unpack_each,
             "writable": writable,
         }
 
@@ -1027,8 +1130,7 @@ def _guards_for(static_tools: dict[str, Any], authorized_imports: list[str]) -> 
         frozenset((name, id(tool)) for name, tool in static_tools.items()),
     )
     guards = _guard_sets.get(key)
-    if guards is None or guards.expired():
-        # Expired means that a script which ran out of time is still on its thread. It keeps its guards, and so its deadline.
+    if guards is None:
         guards = _guard_sets[key] = _Guards(static_tools, authorized_imports)
         if len(_guard_sets) > _MAX_POLICIES:
             _guard_sets.popitem(last=False)
@@ -1173,17 +1275,19 @@ def _failure(exc: Exception, code: str, module: ast.Module, at: tuple[int, int])
     return InterpreterError(f"Code execution failed at line '{ast.get_source_segment(code, statement)}' due to: {kind}: {exc}")
 
 
-def _repeat_alarm(guards: _Guards) -> None:
+def _repeat_alarm() -> None:
     """Make the alarm that ``lpe.timeout`` armed set the deadline too, and repeat.
 
     ``lpe.timeout`` cancels the timer and restores the handler it replaced when the script is done.
+    Outside a run the alarm does nothing: it has come after the script's end, and would cut the cleanup short.
     """
     raise_timeout = signal.getsignal(signal.SIGALRM)
     assert callable(raise_timeout)
 
     def on_alarm(signum: int, frame: types.FrameType | None) -> None:
-        guards.expire()
-        raise_timeout(signum, frame)
+        if _RUN.active:
+            _RUN.expire()
+            raise_timeout(signum, frame)
 
     signal.signal(signal.SIGALRM, on_alarm)
     remaining, _interval = signal.getitimer(signal.ITIMER_REAL)
@@ -1224,19 +1328,18 @@ def evaluate(
         script_builtins.clear()
         script_builtins.update(names)
 
+    if _RUN.abandoned:
+        raise InterpreterError("An earlier script ran past its time limit and is still running. Try again when it has stopped.")
     # A named library loads while its cell runs, on the cell's time.
-    in_a_cell = guards.running
-    thread_ident = 0
-    finished = False
+    in_a_cell = _RUN.active
 
     def run() -> Any:
-        nonlocal thread_ident, finished
-        thread_ident = threading.get_ident()
-        if limited is not run and threading.current_thread() is threading.main_thread():
-            _repeat_alarm(guards)
-        outer = guards.running, guards.value, guards.state, guards.limit_message
-        guards.running, guards.value, guards.state = True, None, state
-        guards.limit_message = f"Code execution exceeded the maximum execution time of {timeout_seconds} seconds"
+        outer = _RUN.value, _RUN.state
+        if not in_a_cell:
+            _RUN.begin(timeout_seconds)
+            if timeout_seconds is not None and threading.current_thread() is threading.main_thread():
+                _repeat_alarm()
+        _RUN.value, _RUN.state = None, state
         state["__builtins__"] = script_builtins
         print_stack = lpe._get_print_stack()
         print_stack.append(printed)
@@ -1244,9 +1347,9 @@ def evaluate(
             if module.body:
                 # The script, with its guards compiled in.
                 exec(_compile(code, filename, module, guards, state), state)  # nosec B102
-            if guards.expired():
-                raise ExecutionTimeoutError(guards.limit_message)
-            return guards.value
+            if _RUN.expired():
+                raise ExecutionTimeoutError(_RUN.limit_message)
+            return _RUN.value
         except ExecutionTimeoutError as exc:
             exc.user_traceback = _user_traceback(exc, code)
             raise
@@ -1270,25 +1373,31 @@ def evaluate(
             printed.value = lpe.truncate_content(str(printed), max_length=max_print_outputs_length)
             # Functions keep the builtins they were made with. Nothing else may read this name from the state.
             state.pop("__builtins__", None)
-            guards.running, guards.value, guards.state, guards.limit_message = outer
-            guards.forget_run()
-            finished = True
-            if not in_a_cell:
-                guards.reset_deadline()
+            if in_a_cell:
+                _RUN.value, _RUN.state = outer
+            else:
+                _RUN.end()
 
-    limited = run if timeout_seconds is None or in_a_cell else lpe.timeout(timeout_seconds)(run)
+    if in_a_cell:
+        return run()
+    printing = len(lpe._get_print_stack())
+    limited = run if timeout_seconds is None else lpe.timeout(timeout_seconds)(run)
     try:
         return limited()
     except ExecutionTimeoutError as exc:
-        if not finished:
-            # The thread fallback: the script is still running on its own thread and stops at its next deadline check.
-            exc.__dict__[lpe._USER_FRAMES_ATTR] = _running_frames(thread_ident)
-            guards.expire()
-            if finished:
-                guards.reset_deadline()  # it ended by itself just now, after its own reset
+        # On another thread the script can still be running.
+        frames = None if _RUN.thread_ident == threading.get_ident() else _RUN.abandon()
+        if frames is not None:
+            exc.__dict__[lpe._USER_FRAMES_ATTR] = frames
             exc.user_traceback = lpe._format_user_traceback(exc, code)
-            lpe.finalize_thread_pool_timeout()
+        lpe.finalize_thread_pool_timeout()
         raise
+    finally:
+        if _RUN.active and _RUN.thread_ident == threading.get_ident():
+            # The alarm came during the cleanup of ``run``.
+            del lpe._get_print_stack()[printing:]
+            state.pop("__builtins__", None)
+            _RUN.end()
 
 
 @final
