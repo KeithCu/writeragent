@@ -225,6 +225,16 @@ ResetFn = Callable[..., dict[str, Any]]
 # =============================================================================
 
 
+def _parse_content_length(raw_len: Any) -> int | None:
+    """Parse a Content-Length header value containing ASCII digits only."""
+    if not isinstance(raw_len, str) or not (raw_len.isascii() and raw_len.isdigit()):
+        return None
+    try:
+        return int(raw_len)
+    except ValueError:
+        return None
+
+
 def _drain_body_before_error(environ: dict[str, Any], max_bytes: int = 1024 * 1024) -> None:
     """Read the unread request body before an error reply so the client does not get a TCP RST.
 
@@ -241,11 +251,15 @@ def _drain_body_before_error(environ: dict[str, Any], max_bytes: int = 1024 * 10
     # Already buffered: reading Content-Length again would eat the next request.
     if rc.raw_body is not None:
         return
-    try:
-        length = int(environ.get("CONTENT_LENGTH") or 0)
-    except (TypeError, ValueError):
-        rc.close_connection = True
-        return
+    raw_len = environ.get("CONTENT_LENGTH")
+    if raw_len:
+        parsed_len = _parse_content_length(raw_len)
+        if parsed_len is None:
+            rc.close_connection = True
+            return
+        length = parsed_len
+    else:
+        length = 0
     stream = environ.get("wsgi.input")
     cap = min(length, max_bytes)
     done = 0
@@ -284,10 +298,8 @@ def _has_declared_body(environ: dict[str, Any]) -> bool:
         return True
     raw_len = environ.get("CONTENT_LENGTH")
     if raw_len:
-        try:
-            return int(raw_len) > 0
-        except (ValueError, TypeError):
-            return True
+        parsed = _parse_content_length(raw_len)
+        return parsed is None or parsed > 0
     return False
 
 
@@ -392,12 +404,8 @@ def _read_request_body(environ: dict[str, Any], settings: ComputeSettings, start
     if raw_len is None or raw_len == "":
         rc.close_connection = True
         return None, _error(start_response, ec.BAD_FRAMING, "Missing Content-Length")
-    try:
-        content_length = int(raw_len)
-    except (TypeError, ValueError):
-        rc.close_connection = True
-        return None, _error(start_response, ec.BAD_FRAMING, "Invalid Content-Length")
-    if content_length <= 0:
+    content_length = _parse_content_length(raw_len)
+    if content_length is None or content_length <= 0:
         rc.close_connection = True
         return None, _error(start_response, ec.BAD_FRAMING, "Invalid Content-Length")
     if content_length > settings.max_body_bytes:
@@ -504,11 +512,8 @@ def _read_optional_request_json(environ: dict[str, Any], settings: ComputeSettin
     raw_len = environ.get("CONTENT_LENGTH")
     if not raw_len:
         return {}, None
-    try:
-        if int(raw_len) == 0:
-            return {}, None
-    except (TypeError, ValueError):
-        pass
+    if _parse_content_length(raw_len) == 0:
+        return {}, None
     return _read_request_json(environ, settings, start_response)
 
 

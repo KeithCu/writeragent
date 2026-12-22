@@ -1342,6 +1342,132 @@ class TestRequestBodyLimits:
         assert parsed["status"] == "error"
         assert parsed.get("code") == "BAD_FRAMING"
 
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("0", 0),
+            ("00", 0),
+            ("12", 12),
+            ("1024", 1024),
+            ("+12", None),
+            ("-12", None),
+            (" 12 ", None),
+            (" 12", None),
+            ("12 ", None),
+            ("1_0", None),
+            ("", None),
+            (None, None),
+            ("²", None),
+            ("١٢", None),
+            ("abc", None),
+            ("9" * 5000, None),
+            (12, None),
+        ],
+    )
+    def test_parse_content_length_accepts_ascii_digits_only(self, raw: Any, expected: int | None) -> None:
+        from compute_service.server import _parse_content_length
+
+        assert _parse_content_length(raw) == expected
+
+    @pytest.mark.parametrize("raw_len", ["+12", " 12 ", "1_0", "²", "-1", "0"])
+    def test_execute_rejects_non_ascii_digit_content_length(self, raw_len: str) -> None:
+        app = create_wsgi_app(ComputeSettings(), execute_fn=lambda **_kw: {"status": "ok", "result": 1, "stdout": ""})
+        status_holder: list[str] = []
+
+        def start_response(status: str, _headers: list) -> None:
+            status_holder.append(status)
+
+        payload = b'{"code":"result=1"}'
+        environ = {"PATH_INFO": "/v1/execute", "REQUEST_METHOD": "POST", "CONTENT_LENGTH": raw_len, "HTTP_HOST": "127.0.0.1", "wsgi.input": io.BytesIO(payload)}
+        body = b"".join(app(environ, start_response))
+        assert status_holder[0].startswith("400")
+        parsed = json.loads(body)
+        assert parsed["code"] == "BAD_FRAMING"
+        assert parsed["error"] == "Invalid Content-Length"
+        assert request_conn(environ).close_connection is True
+
+    @pytest.mark.parametrize("raw_len", ["+12", " 12 ", "1_0", "+0", " 0 ", "²", "-1"])
+    def test_reset_rejects_non_ascii_digit_content_length(self, raw_len: str) -> None:
+        app = create_wsgi_app(ComputeSettings(), reset_fn=lambda _sid, **_kw: {"status": "ok"})
+        status_holder: list[str] = []
+
+        def start_response(status: str, _headers: list) -> None:
+            status_holder.append(status)
+
+        environ = {
+            "PATH_INFO": "/v1/session/reset",
+            "REQUEST_METHOD": "POST",
+            "QUERY_STRING": "session_id=s1",
+            "CONTENT_LENGTH": raw_len,
+            "HTTP_HOST": "127.0.0.1",
+            "wsgi.input": io.BytesIO(b'{"id":"r1"}'),
+        }
+        body = b"".join(app(environ, start_response))
+        assert status_holder[0].startswith("400")
+        parsed = json.loads(body)
+        assert parsed["code"] == "BAD_FRAMING"
+        assert parsed["error"] == "Invalid Content-Length"
+        assert request_conn(environ).close_connection is True
+
+    @pytest.mark.parametrize(("raw_len", "expected"), [(None, False), ("", False), ("0", False), ("12", True), ("+12", True), (" 12 ", True), ("1_0", True), ("+0", True), (" 0 ", True), ("-1", True), ("²", True)])
+    def test_has_declared_body_uses_strict_content_length(self, raw_len: str | None, expected: bool) -> None:
+        from compute_service.server import _has_declared_body
+
+        environ: dict[str, Any] = {}
+        if raw_len is not None:
+            environ["CONTENT_LENGTH"] = raw_len
+        assert _has_declared_body(environ) is expected
+
+    @pytest.mark.parametrize("raw_len", ["+12", " 12 ", "1_0", "-1", "²"])
+    def test_drain_body_closes_on_non_ascii_digit_content_length(self, raw_len: str) -> None:
+        from compute_service.server import _drain_body_before_error
+
+        stream = io.BytesIO(b"123456789012")
+        environ = {"CONTENT_LENGTH": raw_len, "wsgi.input": stream}
+        _drain_body_before_error(environ)
+        assert request_conn(environ).close_connection is True
+        assert stream.tell() == 0
+
+    @pytest.mark.parametrize("raw_len", [None, "", "0"])
+    def test_execute_missing_content_length_keeps_missing_message(self, raw_len: str | None) -> None:
+        app = create_wsgi_app(ComputeSettings(), execute_fn=lambda **_kw: {"status": "ok", "result": 1, "stdout": ""})
+        status_holder: list[str] = []
+
+        def start_response(status: str, _headers: list) -> None:
+            status_holder.append(status)
+
+        environ: dict[str, Any] = {"PATH_INFO": "/v1/execute", "REQUEST_METHOD": "POST", "HTTP_HOST": "127.0.0.1", "wsgi.input": io.BytesIO(b"{}")}
+        if raw_len is not None:
+            environ["CONTENT_LENGTH"] = raw_len
+        body = b"".join(app(environ, start_response))
+        assert status_holder[0].startswith("400")
+        parsed = json.loads(body)
+        assert parsed["code"] == "BAD_FRAMING"
+        expected_msg = "Invalid Content-Length" if raw_len == "0" else "Missing Content-Length"
+        assert parsed["error"] == expected_msg
+        assert request_conn(environ).close_connection is True
+
+    @pytest.mark.parametrize("raw_len", [None, "", "0"])
+    def test_reset_empty_or_zero_content_length_still_succeeds(self, raw_len: str | None) -> None:
+        app = create_wsgi_app(ComputeSettings(), reset_fn=lambda _sid, **_kw: {"status": "ok"})
+        status_holder: list[str] = []
+
+        def start_response(status: str, _headers: list) -> None:
+            status_holder.append(status)
+
+        environ: dict[str, Any] = {
+            "PATH_INFO": "/v1/session/reset",
+            "REQUEST_METHOD": "POST",
+            "QUERY_STRING": "session_id=s1",
+            "HTTP_HOST": "127.0.0.1",
+            "wsgi.input": io.BytesIO(b""),
+        }
+        if raw_len is not None:
+            environ["CONTENT_LENGTH"] = raw_len
+        body = b"".join(app(environ, start_response))
+        assert status_holder[0].startswith("200")
+        assert json.loads(body)["status"] == "ok"
+
     def test_truncated_body_returns_400(self) -> None:
         """wsgi.input.read() returning fewer bytes than CONTENT_LENGTH must yield 400, not a
         misleading 'Invalid JSON' error."""
