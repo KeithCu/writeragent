@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 from plugin.contrib.calc_formula_parser import FunctionNode, OperandNode, OperatorNode, RangeNode, parse_formula
 from plugin.calc.spreadsheet_import.models import ReportCode, TranslationResult
 from plugin.calc.spreadsheet_import.preprocess import normalize_lo_formula_for_parse
+from plugin.calc.spreadsheet_import.table_refs import has_table_item
 from plugin.calc.address_utils import (
     axis_range_bounds,
     canonical,
@@ -1643,6 +1644,9 @@ def translate_formula(
     if not formula or not formula.strip().startswith("="):
         return TranslationResult(ok=False, reason="PARSE_ERROR")
 
+    if has_table_item(formula):
+        # The parser would split Sales[[#Headers];[Price]] at its semicolon.
+        return TranslationResult(ok=False, reason="PARSE_ERROR")
     normalized = normalize_lo_formula_for_parse(formula)
     try:
         ast = parse_formula(normalized)

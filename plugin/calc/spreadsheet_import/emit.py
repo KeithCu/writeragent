@@ -22,6 +22,7 @@ from plugin.calc.spreadsheet_import.models import (
 from plugin.calc.spreadsheet_import.pretty import readable_code
 from plugin.calc.spreadsheet_import.preserve import formula_output_cell, output_cell_from_record
 from plugin.calc.spreadsheet_import.range_clip import clip_workbook_data_ranges
+from plugin.calc.spreadsheet_import.table_refs import resolve_this_row
 from plugin.calc.spreadsheet_import.translate import MAX_CODE_CHARS, translate_formula
 from plugin.calc.spreadsheet_import.vectorize import detect_vectorized_columns
 
@@ -36,6 +37,7 @@ def emit_py_formula(code: str, data_ranges: list[str], *, sheet_bounds: dict[str
 
 def _translate_or_none(addr: str, formula: str, model: SheetModel, text_cells: set[str]) -> TranslationResult | None:
     try:
+        formula = resolve_this_row(formula, addr, model.sheet_name, model.tables)
         return translate_formula(
             formula, cell_addr=addr, functions_only=True, search_mode=model.search_mode, names=model.names, text_cells=text_cells
         )
