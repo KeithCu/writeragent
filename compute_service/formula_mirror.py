@@ -1,14 +1,14 @@
-# WriterAgent - Python Compute Service Geometric Recalc Cell Mirror
+# WriterAgent - Python Compute Service Geometric Session Manager
 # Copyright (c) 2026 KeithCu
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Per-session cell mirror and sequential row-major pass runner for geometric recalc.
+"""Geometric session manager: per-session cell mirrors and sequential row-major pass runners for geometric recalc.
 
 Each active workbook session owns a mirrored cell table, a bounded result ring,
 and one dedicated runner thread that executes cells in row-major order directly
 on ``FormulaProcessPool``.
 
-Lock order is strictly ``CellMirror._lock`` -> ``_Session.cond`` and is never
+Lock order is strictly ``GeometricSessionManager._lock`` -> ``_Session.cond`` and is never
 reversed. Neither lock is held across ``pool.execute``, ``pool.reset_session``,
 or thread ``join``.
 """
@@ -60,7 +60,7 @@ _UNRUN_CODES = ec.UNRUN_RESULT_CODES | frozenset({ec.WORKER_POOL_BUSY, ec.SERVIC
 
 
 class FormulaPoolLike(Protocol):
-    """Minimal pool surface needed by :class:`CellMirror`."""
+    """Minimal pool surface needed by :class:`GeometricSessionManager`."""
 
     def execute(
         self,
@@ -83,7 +83,7 @@ class MirrorTooLargeError(Exception):
 
 
 class MirrorShutdownError(Exception):
-    """Raised when a mirror operation arrives after ``CellMirror.shutdown``."""
+    """Raised when a mirror operation arrives after ``GeometricSessionManager.shutdown``."""
 
 
 @dataclass(frozen=True)
@@ -335,8 +335,8 @@ def _results_reply(req_id: str | int | None, status: SyncStatus, *, pass_id: int
     return reply
 
 
-class CellMirror:
-    """In-memory per-session cell mirror and sequential pass runner."""
+class GeometricSessionManager:
+    """Owns the in-memory geometric sessions, each with its mirrored cells and sequential pass runner."""
 
     def __init__(
         self,
@@ -357,7 +357,7 @@ class CellMirror:
         self._shutdown: bool = False
         self._reaper_stop: threading.Event = threading.Event()
         self._reaper_interval: float = max(0.02, min(settings.mirror_idle_sec / 6.0, 60.0))
-        self._reaper: BackgroundHandle = run_in_background(self._reaper_loop, name="CellMirror-idle-reaper", dedicated=True)
+        self._reaper: BackgroundHandle = run_in_background(self._reaper_loop, name="GeometricSessionManager-idle-reaper", dedicated=True)
 
     def session_status(self, session_id: str) -> SessionStatus | None:
         """Return runner/poll status for a live session, or ``None`` if absent."""
@@ -406,7 +406,7 @@ class CellMirror:
             try:
                 self._evict_idle_sessions()
             except Exception as exc:
-                log.exception("CellMirror idle reaper tick failed: %s", exc)
+                log.exception("GeometricSessionManager idle reaper tick failed: %s", exc)
 
     def _evict_idle_sessions(self) -> None:
         now = time.monotonic()
@@ -420,7 +420,7 @@ class CellMirror:
 
     def _ensure_runner_unlocked(self, session: _Session) -> None:
         if not session.stopped and (session.runner is None or not session.runner.is_alive()):
-            session.runner = run_in_background(self._run_session, session, name=f"CellMirror-{session.session_id}", dedicated=True)
+            session.runner = run_in_background(self._run_session, session, name=f"GeometricSessionManager-{session.session_id}", dedicated=True)
 
     def _start_pass_unlocked(self, session: _Session, staged: dict[CellPos, MirrorCell]) -> bool:
         """Cancel any active pass and start a new one (or schedule standalone reset on an empty mirror)."""
