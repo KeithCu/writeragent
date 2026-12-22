@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from plugin.framework.config import save
 from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE
 from plugin.framework.errors import ToolExecutionError
 
@@ -530,6 +531,48 @@ def test_form_generate_passes_stop_checker_and_handles_user_stopped(monkeypatch)
         _, kwargs = mock_client.chat_completion_sync.call_args
         assert kwargs.get("cancel") is scope
         assert kwargs.get("status_callback") is status_callback
+
+
+def test_form_generate_empty_reply_is_an_error(monkeypatch):
+    tool = FormGenerate()
+    monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: False)
+    monkeypatch.setattr("plugin.framework.queue_executor.main.run", lambda fn, *args, **kwargs: fn(*args, **kwargs))
+
+    mock_client = MagicMock()
+    mock_client.chat_completion_sync.return_value = ""
+
+    ctx = _mock_form_ctx()
+    ctx.send_cancellation = None
+    ctx.status_callback = None
+
+    with patch("plugin.writer.specialized.forms.get_api_config"), \
+         patch("plugin.framework.client.llm_client.LlmClient", return_value=mock_client), \
+         patch.object(tool, "_insert_text") as mock_insert:
+        res = tool.execute(ctx, description="test form")
+
+    assert res["status"] == "error"
+    mock_insert.assert_not_called()
+
+
+def test_form_generate_uses_chat_max_tokens(monkeypatch):
+    save({"chat_max_tokens": 5000})
+    tool = FormGenerate()
+    monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: False)
+    monkeypatch.setattr("plugin.framework.queue_executor.main.run", lambda fn, *args, **kwargs: {"status": "ok"})
+
+    mock_client = MagicMock()
+    mock_client.chat_completion_sync.return_value = "<p>Hi</p>"
+
+    ctx = MagicMock()
+    ctx.send_cancellation = None
+    ctx.status_callback = None
+
+    with patch("plugin.writer.specialized.forms.get_api_config"), \
+         patch("plugin.framework.client.llm_client.LlmClient", return_value=mock_client):
+        res = tool.execute(ctx, description="test form")
+
+    assert res["status"] == "ok"
+    assert mock_client.chat_completion_sync.call_args.kwargs["max_tokens"] == 5000
 
 
 def test_form_create_control_listbox():

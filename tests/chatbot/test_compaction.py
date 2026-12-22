@@ -13,6 +13,7 @@ from plugin.chatbot.chat_session import OPEN_TRANSCRIPT, SLASH_LOCAL
 from plugin.framework.client import model_fetcher as MF
 from plugin.framework.errors import NetworkError
 from plugin.framework.send_cancellation import SendCancellation
+from tests.harness.strip_bundle import is_release_build
 
 
 class _CancelWhen:
@@ -1280,7 +1281,8 @@ def test_compact_aborts_when_message_list_is_replaced(caplog):
     assert result.reason == "aborted"
     assert result.compacted is False
     assert session.compaction is None
-    assert "session messages replaced" in caplog.text
+    if not is_release_build():  # log.info call site is stripped in release bundles
+        assert "session messages replaced" in caplog.text
 
 
 def test_stop_checker_after_http_returns_aborts(caplog):
@@ -1299,7 +1301,8 @@ def test_stop_checker_after_http_returns_aborts(caplog):
     assert result.compacted is False
     assert session.compaction is None
     assert len(client.calls) == 1
-    assert "stop requested after summarizer reply" in caplog.text
+    if not is_release_build():  # log.info call site is stripped in release bundles
+        assert "stop requested after summarizer reply" in caplog.text
 
 
 def test_flatten_content_and_tool_name_fallbacks():
@@ -1607,7 +1610,8 @@ def test_summarizer_stop_between_chunks_aborts(caplog):
     assert result.reason == "aborted"
     assert session.compaction is None
     assert len(client.calls) == 1
-    assert "aborted before chunk" in caplog.text
+    if not is_release_build():  # log.info call site is stripped in release bundles
+        assert "aborted before chunk" in caplog.text
 
 
 def test_compact_session_summarizer_user_body_includes_focus():

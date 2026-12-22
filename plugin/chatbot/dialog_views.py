@@ -1220,7 +1220,7 @@ class EndpointCombinedListener(BaseListener, XItemListener, XTextListener):
         rows = (
             (get_optional(self._dlg, "text_model"), get_text_model(), _MODEL_LRU_KEYS["text_model"], text_models),
             (get_optional(self._dlg, "audio__stt_model"), get_stt_model(), _MODEL_LRU_KEYS["audio__stt_model"], self._speech_remote_models(resolved, resolved_provider, models, "stt", key_ov)),
-            (get_optional(self._dlg, "audio__tts_model"), str(get_config("audio.tts_model") or get_tts_model()), _MODEL_LRU_KEYS["audio__tts_model"], self._speech_remote_models(resolved, resolved_provider, models, "tts", key_ov)),
+            (get_optional(self._dlg, "audio__tts_model"), get_tts_model(), _MODEL_LRU_KEYS["audio__tts_model"], self._speech_remote_models(resolved, resolved_provider, models, "tts", key_ov)),
             (get_optional(self._dlg, "image_model"), get_image_model(), "image_model_lru", image_models),
         )
         for ctrl, fallback, lru_key, remote in rows:

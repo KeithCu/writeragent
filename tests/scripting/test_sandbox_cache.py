@@ -133,6 +133,15 @@ def test_validate_sandbox_ast_rejects_global() -> None:
     assert "yield x" in yield_entry.error
 
 
+def test_extra_syntax_is_part_of_the_cached_answer() -> None:
+    imports = list(BASE_BUILTIN_MODULES)
+    code = "def f():\n    global x\n    x = 1"
+    assert get_hot_entry(code, imports, frozenset({ast.Global})).error is None
+    refused = get_hot_entry(code, imports).error
+    assert refused is not None
+    assert refused.startswith("Global is not supported on line 2.")
+
+
 def test_validate_sandbox_ast_writeragent_star_still_blocks_secrets() -> None:
     """A passed-in writeragent.* must not authorize config or LlmClient."""
     allowed = ["writeragent.*", "plugin.scripting.analysis", "duckdb", "duckdb.*"]

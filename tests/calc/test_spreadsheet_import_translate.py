@@ -6,16 +6,24 @@
 
 from __future__ import annotations
 
+import ast
 import cmath
 import datetime as dt
 import inspect
 import math
 import re
+import symtable
+import types
+from collections.abc import Iterator, Mapping
+from typing import Any
 import numpy as np
 
 
 import plugin.scripting.calc_functions as calc
+from plugin.contrib.smolagents.local_python_executor import ERRORS
 from plugin.scripting.calc_range import CalcRange
+from plugin.scripting.sandbox import build_sandbox_policy
+from plugin.scripting.venv.venv_sandbox import CellNamespace
 
 from plugin.calc.spreadsheet_import.preprocess import normalize_lo_formula_for_parse
 from plugin.calc.spreadsheet_import.translate import FUNCTION_EMITTERS, TranslationError, translate_formula
@@ -499,7 +507,7 @@ _DB_CRIT_SINGLE = [["Tree", "Height"], ["Apple", ">15"]]
         pytest.param('=DECIMAL("1010", 2)', [], 10, id="decimal"),
         pytest.param("=MULTINOMIAL(2, 3)", [], 10, id="multinomial"),
         pytest.param("=SERIESSUM(1, 0, 1, A1:A3)", [1, 2, 3], 6, id="seriessum"),
-        pytest.param("=FREQUENCY(A1:A5, B1:B2)", [[1, 2, 3, 4, 5], [2, 4]], [2, 2, 1], id="frequency"),
+        pytest.param("=FREQUENCY(A1:A5, B1:B2)", [[1, 2, 3, 4, 5], [2, 4]], [[2], [2], [1]], id="frequency"),
         pytest.param("=GROWTH(A1:A3, B1:B3, C1:C2)", [[10, 20, 40], [1, 2, 3], [4, 5]], lambda v: len(v) == 2, id="growth"),
         # Complex
         pytest.param('=COMPLEX(3; 4; "j")', [], "3+4j", id="complex"),
@@ -578,7 +586,7 @@ _DB_CRIT_SINGLE = [["Tree", "Height"], ["Apple", ">15"]]
         pytest.param("=GCD(A1; B1)", [12, 8], 4, id="gcd"),
         pytest.param("=DATE(2023; 10; 5)", [], dt.date(2023, 10, 5).toordinal() - 693594, id="date"),
         pytest.param("=HOUR(A1)", 0.5, 12, id="hour"),
-        pytest.param("=ROW(C10:C20)", [], lambda v: list(v) == list(range(10, 21)), id="row_range"),
+        pytest.param("=ROW(C10:C20)", [], lambda v: v.ravel().tolist() == list(range(10, 21)), id="row_range"),
         pytest.param("=ROWS(A1:B10)", [], 10, id="rows"),
         pytest.param("=COLUMNS(A1:B10)", [], 2, id="columns"),
         # Financial group A & distributions & stats
@@ -767,11 +775,11 @@ def test_translate_row_column():
     # Cross-sheet range reference with sheet prefix
     res = translate_formula("=ROW(Sheet2.A1:A3)", "A1")
     assert res.ok
-    assert "1.0, 2.0, 3.0" in res.code
+    assert res.code == "calc.row_numbers(1, 3)"
 
     res = translate_formula("=ROW(Sheet2.$A$1:$A$3)", "A1")
     assert res.ok
-    assert "1.0, 2.0, 3.0" in res.code
+    assert res.code == "calc.row_numbers(1, 3)"
 
     # COLUMN with absolute reference
     res = translate_formula("=COLUMN($C$5)", "A1")
@@ -781,7 +789,7 @@ def test_translate_row_column():
     # COLUMN with cross-sheet range
     res = translate_formula("=COLUMN(Sheet2.B1:D3)", "A1")
     assert res.ok
-    assert "2.0, 3.0, 4.0" in res.code
+    assert res.code == "calc.column_numbers(2, 4)"
 
     # Argless ROW/COLUMN with provided cell_addr
     res = translate_formula("=ROW()", cell_addr="B10")
@@ -906,11 +914,8 @@ def test_translate_quoted_sheet_names():
     assert "'My Sheet'.A1" in py_f
 
 
-def test_calc_helper_name_and_arity_contracts():
-    """Verify that every calc.* helper emitted by the translate table is in HELPER_NAMES with valid arity."""
-    import plugin.scripting.venv.calc_functions as vcf
-
-    checked: set[str] = set()
+def _iter_function_emitter_samples() -> Iterator[tuple[str, list[str], str]]:
+    """Yield ``(fn_name, args, code)`` for each accepted arity in 0..10 of every FUNCTION_EMITTERS row."""
     for fn_name, emitter in FUNCTION_EMITTERS.items():
         accepted = 0
         for count in range(11):
@@ -920,14 +925,162 @@ def test_calc_helper_name_and_arity_contracts():
             except TranslationError:
                 continue
             accepted += 1
-            for helper in re.findall(r"\bcalc\.(\w+)\(", code):
-                assert helper in vcf.HELPER_NAMES, f"calc.{helper} (from {fn_name} with {count} args) not in HELPER_NAMES"
-                checked.add(helper)
-                if code == f"calc.{helper}({', '.join(args)})":
-                    inspect.signature(getattr(vcf, helper)).bind(*args)
+            yield fn_name, args, code
         assert accepted > 0, f"{fn_name} accepted no argument count in 0..10"
 
+
+def test_calc_helper_name_and_arity_contracts():
+    """Verify that every calc.* helper emitted by the translate table is in HELPER_NAMES with valid arity."""
+    import plugin.scripting.venv.calc_functions as vcf
+
+    checked: set[str] = set()
+    for fn_name, args, code in _iter_function_emitter_samples():
+        for helper in re.findall(r"\bcalc\.(\w+)\(", code):
+            assert helper in vcf.HELPER_NAMES, f"calc.{helper} (from {fn_name} with {len(args)} args) not in HELPER_NAMES"
+            checked.add(helper)
+            if code == f"calc.{helper}({', '.join(args)})":
+                inspect.signature(getattr(vcf, helper)).bind(*args)
+
     assert {"py_str", "iferror", "ifna", "subtotal", "fmt", "poisson", "na", "aggregate"} <= checked
+
+
+def _free_names(code: str) -> set[str]:
+    """Return free names in expression *code*, using Python's symtable to resolve scopes."""
+    names: set[str] = set()
+
+    def walk(table: symtable.SymbolTable) -> None:
+        for sym in table.get_symbols():
+            if sym.is_global() and not sym.is_assigned():
+                names.add(sym.get_name())
+        for child in table.get_children():
+            walk(child)
+
+    walk(symtable.symtable(code, "<formula>", "eval"))
+    return names
+
+
+def _sandbox_name_violations(
+    code: str,
+    allowed_names: frozenset[str],
+    state: Mapping[Any, Any],
+) -> list[str]:
+    """Return violations when *code* references a name or module attribute absent from the =PY() sandbox."""
+    free = _free_names(code)
+    violations = [f"name {name!r}" for name in sorted(free - allowed_names)]
+    seen_attrs: set[str] = set()
+    for node in ast.walk(ast.parse(code, mode="eval")):
+        if not isinstance(node, ast.Attribute):
+            continue
+        chain: list[str] = []
+        cur: ast.AST = node
+        while isinstance(cur, ast.Attribute):
+            chain.append(cur.attr)
+            cur = cur.value
+        if not isinstance(cur, ast.Name) or cur.id not in free:
+            continue
+        obj = state.get(cur.id)
+        if not isinstance(obj, types.ModuleType):
+            continue
+        path = cur.id
+        for attr in reversed(chain):
+            path = f"{path}.{attr}"
+            try:
+                obj = getattr(obj, attr)
+            except AttributeError:
+                if path not in seen_attrs:
+                    seen_attrs.add(path)
+                    violations.append(f"attribute {path!r}")
+                break
+    return violations
+
+
+def test_emitted_formulas_use_only_sandbox_names():
+    """Verify every translator emitter references only names exposed in the default =PY() sandbox.
+
+    Other tests in this file exec emitted code with full Python builtins, so names the sandbox
+    omits (such as bare ``object``, fixed in #4671) pass them and only fail in LibreOffice.
+    Deriving the allowed set from a fresh CellNamespace catches missing builtins and module
+    helpers here.
+    """
+    ns = CellNamespace.fresh(build_sandbox_policy())
+    ns.bind(code="", data=None)
+    executor = ns.executor
+    allowed_names = frozenset(
+        {k for k in executor.state if isinstance(k, str) and not k.startswith("_")}
+        | set(executor.static_tools)
+        | set(executor.custom_tools)
+        | set(ERRORS)
+    )
+
+    # Confirm the checker rejects both a non-sandbox builtin and a missing module helper.
+    assert _sandbox_name_violations(
+        "np.asarray(calc.trimrange(data, 2, 2), dtype=object)", allowed_names, executor.state
+    ) == ["name 'object'"]
+    assert _sandbox_name_violations(
+        "calc.no_such_helper(data)", allowed_names, executor.state
+    ) == ["attribute 'calc.no_such_helper'"]
+
+    violations: list[str] = []
+    for fn_name, args, code in _iter_function_emitter_samples():
+        for issue in _sandbox_name_violations(code, allowed_names, executor.state):
+            violations.append(f"{fn_name}({len(args)}): {issue} in {code!r}")
+
+    # Hand-maintained formulas for codegen paths outside FUNCTION_EMITTERS (trim references,
+    # ROW/COLUMN/ROWS/COLUMNS, operators, function wrappers, search_mode). Any new calc.* helper
+    # or builtin emitted outside FUNCTION_EMITTERS needs a formula here, because the emitter loop
+    # cannot reach it.
+    formula_cases: tuple[tuple[str, str, str], ...] = (
+        ("=ROW()", "B5", ""),
+        ("=COLUMN()", "B5", ""),
+        ("=ROW(A1)", "B5", ""),
+        ("=ROW(A1:A3)", "B5", ""),
+        ("=COLUMN(A1:C1)", "B5", ""),
+        ("=ROWS(A1:A3)", "B5", ""),
+        ("=ROWS(A1:.A3)", "B5", ""),
+        ("=COLUMNS(A1:C1)", "B5", ""),
+        ("=COLUMNS(A1:.C1)", "B5", ""),
+        ("=A1:.A10", "B1", ""),
+        ("=AVERAGE(A1:.A10)", "B1", ""),
+        ("=VSTACK(A1:.A5;B1:B5)", "C1", ""),
+        ("=-A1+B1*2/3-50%", "C1", ""),
+        ("=A1^2", "C1", ""),
+        ("=A1:A3^2", "C1", ""),
+        ("=SUM(A1:A3+1)", "C1", ""),
+        ("=--(A1>0)", "C1", ""),
+        ("=A1=B1", "C1", ""),
+        ("=A1<>B1", "C1", ""),
+        ('=A1:A3="#N/A"', "C1", ""),
+        ("=(1>0)&A1", "C1", ""),
+        ("=IF(ISBLANK(A1);1;0)", "C1", ""),
+        ("=ABS(A1)", "C1", ""),
+        ('=ABS(IF(A1>0;"1";"2"))', "C1", ""),
+        ("=IF(A1;1;2)", "C1", ""),
+        ('=TYPE("#N/A")', "C1", ""),
+        ('=SUM(IF(A1>0;"#N/A";0))', "C1", ""),
+        ('=CONCAT("#N/A";"x")', "C1", ""),
+        ("=SUM(INDEX(A1:A3;1);B1)", "C1", ""),
+        ("=SUM(IF(A1>0;1;2);B1)", "C1", ""),
+        ("=SUM(IF(A1>0;1;2))", "C1", ""),
+        ("=SUM(TRUE())", "C1", ""),
+        ("=COUNT(1/0;2)", "C1", ""),
+        ("=SUMXMY2(A1:A3;B1:B3)", "C1", ""),
+        ("=SUMXMY2(INDEX(A1:A3;1);B1)", "C1", ""),
+        ("=LEFT(TRUE();2)", "C1", ""),
+        ("=IFERROR(5;1/0)", "C1", ""),
+        ("=CHOOSE(1;2;1/0)", "C1", ""),
+        ("=SUMPRODUCT(ISNUMBER(A1:A3))", "C1", ""),
+        ("=ISERROR(1/0)", "C1", ""),
+        ('=ISNA("#N/A")', "C1", ""),
+        ("=IF(AND(A1;B1);1;0)", "C1", ""),
+        ("=VLOOKUP(A1;B1:C5;2;0)", "D1", "regex"),
+    )
+    for formula, cell, search_mode in formula_cases:
+        res = translate_formula(formula, cell, search_mode=search_mode)
+        assert res.ok and res.code is not None, f"{formula} failed to translate: {res.reason}"
+        for issue in _sandbox_name_violations(res.code, allowed_names, executor.state):
+            violations.append(f"{formula}: {issue} in {res.code!r}")
+
+    assert violations == [], "\n".join(violations)
 
 
 def test_translate_value_text_argument():
@@ -1945,6 +2098,58 @@ def test_range_criterion_is_its_cell_on_the_formula_line(formula, cell, ranges):
 
 def test_range_criterion_off_the_formula_line_stays_native():
     assert not translate_formula("=COUNTIF(G7:K7;E8:G8)", "Z304").ok
+
+
+@pytest.mark.parametrize(
+    ("formula", "code"),
+    [
+        # A row or column of 0 picks a whole line, which Calc intersects with the formula's own cell. That
+        # cell depends on where the formula stands, also after it is moved, so the formula stays native.
+        pytest.param("=INDEX(A1:C3;0;2)", None, id="whole_column"),
+        pytest.param("=INDEX(A1:C3;2;0)", None, id="whole_row"),
+        pytest.param("=INDEX(A1:C3;2)", None, id="row_only_of_2d_range"),
+        pytest.param("=IF(E1>0;INDEX(A1:C3;0;2);0)", None, id="in_an_if_branch"),
+        pytest.param("=INDEX(A1:C1;0;E1)", "calc.index(data[0], 0, data[1])", id="row_0_of_one_row"),
+        pytest.param("=INDEX(A1:C1;E1)", "calc.index(data[0], data[1])", id="position_in_one_row"),
+        pytest.param("=INDEX(A1:C3;E1;F1)", "calc.index(data[0], data[1], data[2])", id="cell_positions"),
+        pytest.param("=INDEX(A1:C3;2;3)", "calc.index(data, 2, 3)", id="fixed_positions"),
+        pytest.param("=SUM(INDEX(A1:C3;0;2))", "calc.sum_(calc.index(data, 0, 2))", id="whole_column_summed"),
+    ],
+)
+def test_index_of_a_whole_line_stays_native_where_one_value_is_needed(formula, code):
+    assert translate_formula(formula, "D3").code == code
+
+
+@pytest.mark.parametrize(
+    ("formula", "data", "expected"),
+    [
+        # ROW of a column range is a column, so each cell pairs with its own row (6, not 18).
+        pytest.param("=SUMPRODUCT((A1:A3>0)*ROW(A1:A3))", [[[1], [2], [3]]], 6.0, id="row_pairs_with_column"),
+        pytest.param("=SUMPRODUCT((A1:C1>0)*COLUMN(A1:C1))", [[[1, 2, 3]]], 6.0, id="column_pairs_with_row"),
+        # pycel-excelcompiler: INDEX(COLUMN(A1:B1);1;2) is 2.
+        pytest.param("=INDEX(COLUMN(A1:B1);1;2)", [], 2.0, id="index_of_column_numbers"),
+        # FREQUENCY is a column too: 1*1 + 2*2 + 3*0.
+        pytest.param("=SUMPRODUCT(ROW(A1:A3)*FREQUENCY(B1:B3;C1:C2))", [[[1], [2], [2]], [[1], [2]]], 5.0, id="row_pairs_with_frequency"),
+        # TREND has the shape of its x values: 1*2 + 2*4 + 3*6.
+        pytest.param("=SUMPRODUCT(ROW(A1:A3)*TREND(B1:B3;A1:A3))", [[[1], [2], [3]], [[2], [4], [6]]], 28.0, id="row_pairs_with_trend"),
+    ],
+)
+def test_row_and_column_numbers_have_the_range_shape(formula, data, expected):
+    assert exec_result(translate_formula(formula, "E1"), data) == expected
+
+
+@pytest.mark.parametrize(
+    ("formula", "ok"),
+    [
+        # The statistics rows of LINEST and LOGEST are not ported (lo-spreadsheet-index:
+        # INDEX(LOGEST(...;TRUE();TRUE());2;1) is a standard error, not a coefficient).
+        pytest.param("=INDEX(LOGEST(K11:O11;K12:O12;TRUE();TRUE());2;1)", False, id="logest_stats"),
+        pytest.param("=LINEST(A1:A5;B1:B5;TRUE();FALSE())", True, id="linest_no_stats"),
+        pytest.param("=LINEST(A1:A5;B1:B5)", True, id="linest_default"),
+    ],
+)
+def test_regression_statistics_stay_native(formula, ok):
+    assert translate_formula(formula, "Z1").ok is ok
 
 
 @pytest.mark.parametrize(
