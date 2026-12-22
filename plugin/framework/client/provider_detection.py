@@ -79,6 +79,22 @@ def get_provider_from_endpoint(endpoint: str) -> str | None:
     return None
 
 
+def canonical_model_id(model_id: str, endpoint: str) -> str:
+    """The id form used for lookups and requests on *endpoint*.
+
+    Google's model list returns ``models/gemini-…`` while the catalog and the
+    chat API use ``gemini-…``, so the prefix is dropped on Google's host. Other
+    servers may use ``models/…`` as a real id, so theirs is returned unchanged.
+    Reads the host only, so a half-typed port does not raise.
+    """
+    if not model_id.startswith("models/"):
+        return model_id
+    host = get_url_hostname(normalize_endpoint_url(endpoint)).lower()
+    if not host_matches(host, "generativelanguage.googleapis.com"):
+        return model_id
+    return model_id.removeprefix("models/")
+
+
 def is_local_host(host: str) -> bool:
     """Heuristic: is this host a localhost / LAN address where self-signed TLS is common?"""
     host = (host or "").strip().lower()

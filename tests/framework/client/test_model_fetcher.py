@@ -2505,3 +2505,60 @@ def test_get_grammar_model_per_endpoint_and_fallback(tmp_path):
         # Switching back to B follows B.
         save({"endpoint": ep_b})
         assert get_grammar_model() == "grammar-b"
+
+
+def test_google_catalog_ids_drop_models_prefix():
+    from plugin.framework.client import model_fetcher as mf
+
+    endpoint = "https://generativelanguage.googleapis.com/v1beta/openai"
+    payload = {
+        "data": [
+            {"id": "models/gemini-3.1-pro"},
+            {"id": "models/imagen-4.0-generate-001"},
+        ]
+    }
+    mf._catalog_memos.clear()
+    try:
+        with patch("plugin.framework.client.requests.sync_request", return_value=payload):
+            text_models = mf.fetch_available_models(endpoint, api_key_override="sk-google")
+            image_models = mf.fetch_available_image_models(endpoint, api_key_override="sk-google")
+        assert text_models == ["gemini-3.1-pro", "imagen-4.0-generate-001"]
+        assert image_models == ["imagen-4.0-generate-001"]
+    finally:
+        mf._catalog_memos.clear()
+
+
+def test_saved_prefixed_gemini_id_resolves_on_google(tmp_path):
+    from plugin.framework.client.llm_client import LlmClient
+    from plugin.framework.client.model_fetcher import (
+        get_grammar_model,
+        get_text_model,
+        resolve_context_window,
+    )
+    from plugin.framework.config import get_api_config, reset_config_for_tests, save
+    from plugin.framework.constants import ModelCapability
+    from plugin.framework.default_models import get_model_capability
+
+    cfg_file = tmp_path / "writeragent.json"
+    google_ep = "https://generativelanguage.googleapis.com/v1beta/openai"
+    reset_config_for_tests()
+    try:
+        with patch("plugin.framework.config.get_config_file_path", return_value=str(cfg_file)):
+            reset_config_for_tests()
+            save({
+                "endpoint": google_ep,
+                "text_model": "models/gemini-3.1-pro",
+                "doc.grammar_proofreader_model": {google_ep: "models/gemini-3.1-pro"},
+            })
+            assert get_text_model() == "gemini-3.1-pro"
+            assert get_grammar_model() == "gemini-3.1-pro"
+            caps = get_model_capability(get_text_model(), google_ep)
+            assert caps & ModelCapability.CHAT
+
+            client = LlmClient(get_api_config(with_api_key=False), None)
+            assert resolve_context_window(client) == 1048576
+
+            save({"endpoint": "http://localhost:8080"})
+            assert get_text_model() == "models/gemini-3.1-pro"
+    finally:
+        reset_config_for_tests()
