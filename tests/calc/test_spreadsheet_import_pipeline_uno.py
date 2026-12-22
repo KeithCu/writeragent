@@ -160,24 +160,28 @@ def test_array_formulas_keep_working(ctx, doc):
 @with_native_doc("calc")
 def test_formulas_keep_their_number_format(ctx, doc):
     # On the new sheet a converted date showed as 46377, a price without its currency and TRUE as 1.
+    # Without automatic calculation, a formula set in a General cell takes over the format of D5 at the next one.
     from com.sun.star.lang import Locale
 
     sheet = doc.getCurrentController().getActiveSheet()
-    euro = doc.getNumberFormats().addNew("[$€-407]#,##0.00", Locale())
-    sheet.getCellRangeByName("A1").setValue(1234.5)
-    sheet.getCellRangeByName("B1").setFormula("=ROUND(A1;1)")
-    sheet.getCellRangeByName("B2").setFormula("=A1*2")
-    sheet.getCellRangeByName("B3:B4").setArrayFormula("=A1:A2*3")
-    sheet.getCellRangeByName("B1:B4").setPropertyValue("NumberFormat", euro)
+    dollars, euros = (doc.getNumberFormats().addNew(f"[${sign}-409]#,##0.00", Locale()) for sign in "$€")
+    sheet.getCellRangeByName("D5").setValue(1234.5)
+    sheet.getCellRangeByName("D5").setPropertyValue("NumberFormat", dollars)
+    sheet.getCellRangeByName("B1").setFormula("=ROUND(D5;1)")
+    sheet.getCellRangeByName("B2").setFormula("=D5*2")
+    sheet.getCellRangeByName("B3:B4").setArrayFormula("=D5:D6*3")
     sheet.getCellRangeByName("C1").setFormula("=DATE(2026;12;21)")
     sheet.getCellRangeByName("C2").setFormula("=ISNUMBER(3)")
     doc.calculateAll()
+    sheet.getCellRangeByName("B1:B4").setPropertyValue("NumberFormat", euros)
     cells = ("B1", "B2", "B3", "B4", "C1", "C2")
     shown = [sheet.getCellRangeByName(address).getString() for address in cells]
-    assert shown[0] == "€1,234.50" and shown[5] == "TRUE", shown
+    assert shown[:2] == ["€1,234.50", "€2,469.00"] and shown[5] == "TRUE", shown
 
+    doc.enableAutomaticCalculation(False)
     report = _run_conversion(doc, ctx, scope="sheet", output_mode="new_sheet", vectorize=False, verify=False)["report"]
     assert {"B1", "C1", "C2"} <= set(report["converted"]), report
+    doc.calculateAll()
     target = doc.getSheets().getByName("PythonImport")
     if target.getCellRangeByName("B1").getValue() != 1234.5:
         skip_if_py_worker_unavailable(doc, sheet)

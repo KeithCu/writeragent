@@ -65,7 +65,7 @@ def array_formulas(sheet: Any, model: SheetModel) -> dict[tuple[int, int, int, i
 
 
 def apply_output_to_sheet(target_sheet: Any, output: OutputSheetModel, arrays: dict[tuple[int, int, int, int], str]) -> None:
-    """Write *output* onto *target_sheet* (per-cell value or formula, then number formats) and the
+    """Write *output* onto *target_sheet* (per-cell number format, then value or formula) and the
     array formulas onto their ranges. Skip empty cells; the target must be fresh or already cleared."""
     for area, formula in arrays.items():
         target_sheet.getCellRangeByPosition(*area).setArrayFormula(formula)
@@ -76,6 +76,9 @@ def apply_output_to_sheet(target_sheet: Any, output: OutputSheetModel, arrays: d
             continue
         col, row = parse_address(address)
         cell = target_sheet.getCellByPosition(col, row)
+        # Before the formula: a formula set in a General cell takes the format of its result, now and at the next calculation.
+        if oc.number_format is not None:
+            cell.setPropertyValue("NumberFormat", oc.number_format)
         # Do not str()/float() preserved values: leading zeros and formula-looking text stay as written.
         # Bools store 1.0/0.0 (setValue), not the text "True", the same as CellManipulator._classify_write_cell.
         if oc.formula:
@@ -88,5 +91,3 @@ def apply_output_to_sheet(target_sheet: Any, output: OutputSheetModel, arrays: d
             cell.setValue(value)
         elif not blank:
             cell.setString(value if isinstance(value, str) else str(value))
-        if oc.number_format is not None:
-            cell.setPropertyValue("NumberFormat", oc.number_format)
