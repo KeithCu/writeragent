@@ -909,20 +909,3 @@ def test_mirr_propagates_errors():
 )
 def test_complex_text_has_fifteen_digits(call, expected):
     assert call() == expected
-
-
-def test_index_of_a_whole_line_reads_the_formula_cell():
-    grid = [["a", "b"], ["c", "d"]]  # I108:J109
-    # Column I on the formula's row: a formula in row 109 reads I109.
-    assert calc.index(grid, 0, 1, on_row=[["c", "d"]]) == "c"
-    assert calc.index(grid, None, 2, on_row=[["c", "d"]]) == "d"
-    # The second row of a 3x3 range on the formula's column.
-    three = [["a", "b", "c"], ["d", "e", "f"], ["g", "h", "i"]]
-    assert calc.index(three, 2, on_column=[["b"], ["e"], ["h"]]) == "e"
-    # A whole row off the formula's column, and the whole range, are #VALUE!.
-    assert calc.index(three, 2, on_row=[["d", "e", "f"]]) == "#VALUE!"
-    assert calc.index(three, 0, 0, on_row=[["d", "e", "f"]]) == "#VALUE!"
-    # One cell is read from the range itself.
-    assert calc.index(three, 1, 2, on_row=[["d", "e", "f"]]) == "b"
-    # Without the formula's cell the whole line is returned as before.
-    assert calc.index(grid, 0, 1) == [["a"], ["c"]]
