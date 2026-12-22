@@ -383,13 +383,8 @@ def _index_error(err: Any) -> Any:
     return CalcErrorToken(err) if isinstance(err, str) else err
 
 
-def index(source: Any, row: Any = 0, col: Any = None, *, on_row: Any = None, on_column: Any = None) -> Any:
-    """INDEX of a range. 0 or a blank row or column picks the whole row or column.
-
-    ``on_row`` and ``on_column`` are the source's cells on the formula's own row and column. A whole
-    column then gives its cell on that row, and a whole row its cell on that column, as Calc does
-    in a cell that wants one value (DoubleRefToPosSingleRef, interpr4.cxx).
-    """
+def index(source: Any, row: Any = 0, col: Any = None) -> Any:
+    """INDEX of a range. 0 or a blank row or column picks the whole row or column."""
     # ScIndex (interpr1.cxx) pops the column first, so its error wins; 0 or a blank is the whole row or column.
     err = first_error([cell_value(col), cell_value(row)])
     if err is not None:
@@ -412,13 +407,6 @@ def index(source: Any, row: Any = 0, col: Any = None, *, on_row: Any = None, on_
         arr = arr[r - 1 : r]
     if c:
         arr = arr[:, c - 1 : c]
-    if arr.size > 1 and (on_row is not None or on_column is not None):
-        rows, cols = arr.shape
-        if cols == 1 and on_row is not None:
-            return np.asarray(on_row, dtype=object).ravel()[max(c - 1, 0)]
-        if rows == 1 and on_column is not None:
-            return np.asarray(on_column, dtype=object).ravel()[max(r - 1, 0)]
-        return CalcErrorToken("#VALUE!")
     return arr[0, 0] if arr.size == 1 else arr.tolist()
 
 
