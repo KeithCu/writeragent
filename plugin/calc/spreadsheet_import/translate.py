@@ -336,17 +336,25 @@ def _emit_number_operand(node: Any, state: _CodegenState) -> str:
         return f"calc.arith_cells({expr})"
     if _holds_text(node, state):
         # Calc reads the number in a text, so "5"*2 is 10; Python repeats it, "55".
-        return f"calc.number({expr})"
+        # number raises #VALUE! for other text; ISNUMBER(--A1) and the like take the error as a value.
+        return f"calc.num({expr}, 1)" if state.func_stack and state.func_stack[-1] in _TYPE_TESTS else f"calc.number({expr})"
     return f"({expr} * 1.0)" if _is_logical_node(node) else expr
 
 
+_TYPE_TESTS = frozenset({"ISNUMBER", "ISTEXT", "ISNONTEXT", "ISLOGICAL", "TYPE"})
+
+
 def _holds_text(node: Any, state: _CodegenState) -> bool:
-    """True for a text literal, a joined text, a function that returns text, and a single cell
-    that holds text when the sheet is imported (a cell of another sheet is not looked up)."""
+    """True for a text literal, a joined text, a function that returns text, a single cell that
+    holds text when the sheet is imported (a cell of another sheet is not looked up), and an IF or
+    CHOOSE with such a branch."""
     if isinstance(node, OperatorNode):
         return node.tvalue == "&"
     if isinstance(node, FunctionNode):
-        return str(node.tvalue).upper().replace("_XLFN.", "") in _TEXT_RESULT_FUNCTIONS
+        name = str(node.tvalue).upper().replace("_XLFN.", "")
+        if name in _BRANCH_ARGS:
+            return any(_holds_text(branch, state) for branch in list(node.args or [])[_BRANCH_ARGS[name]])
+        return name in _TEXT_RESULT_FUNCTIONS
     if _ref_kind(node) == "cell":
         return str(node.address).replace("$", "").upper() in state.text_cells
     return _is_text_literal(node)
@@ -1612,16 +1620,14 @@ _LEFT_OUT_IS_ZERO = frozenset({
 
 
 def _fill_left_out_arguments(ast: Any) -> None:
-    """Write 0 for a left-out argument where Calc reads it as 0. IF(A1>0;5;) and IFERROR(A1;) give
-    an empty value, which the cell itself shows as 0 but a text around it would show as nothing, so
-    they are filled only as the whole formula."""
+    """Write 0 for a left-out argument where Calc reads it as 0. IF(A1>0;5;) and IFERROR(A1;) are not
+    among them: they give an empty value, so the cell shows 0 but a test of it for "" is true."""
     for node in ast:
         if not isinstance(node, FunctionNode):
             continue
         name = str(node.tvalue).upper().replace("_XLFN.", "").removeprefix(_ANALYSIS_ADDIN_PREFIX)
-        if name in _LEFT_OUT_IS_ZERO or (name in ("IF", "IFERROR") and node is ast):
-            # IFERROR(;"A") is an error in Calc, so only the branches of IF and IFERROR are filled.
-            for arg in list(node.args or [])[0 if name in _LEFT_OUT_IS_ZERO else 1 :]:
+        if name in _LEFT_OUT_IS_ZERO:
+            for arg in node.args or []:
                 if isinstance(arg, OperandNode) and arg.tsubtype == "none":
                     arg.token.tvalue, arg.token.tsubtype = "0", "number"
 

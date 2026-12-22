@@ -236,7 +236,8 @@ def num(val: Any, ref: int = 0) -> Any:
         if logical is not None:
             # Calc's number scanner reads the text TRUE and FALSE: ROUND("TRUE";0) is 1.
             return logical
-        parsed = text_to_serial(val)
+        # The date patterns are slow, and a column of names or "n/a" would try them all in every cell.
+        parsed = text_to_serial(val) if any(ch.isdigit() for ch in val) else None
         return VALUE_NAN if parsed is None else parsed
     return val
 

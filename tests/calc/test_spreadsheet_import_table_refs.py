@@ -18,7 +18,7 @@ from plugin.calc.spreadsheet_import.translate import translate_formula
 
 # Header in row 7 (0-based 6), data in rows 8 to 37.
 JANUAR = TableArea("Januar", 0, 6, 36, ("DATUM", "BEGINN", "ENDE", "ARBEITS#ZEIT"))
-TABLES = {"JANUAR": JANUAR, "ANDERE": TableArea("Zweites Blatt", 2, 0, 40, ("WERT", "X"))}
+TABLES = {"JANUAR": JANUAR, "ANDERE": TableArea("Zweites Blatt", 2, 0, 40, ("WERT", "X")), "\\_T.1": TableArea("Januar", 2, 6, 36, ("N", "M"))}
 
 
 @pytest.mark.parametrize(
@@ -28,31 +28,35 @@ TABLES = {"JANUAR": JANUAR, "ANDERE": TableArea("Zweites Blatt", 2, 0, 40, ("WER
         pytest.param("=SUM(januar[[#this row];[beginn]:[ende]])", "=SUM(B9:C9)", id="column_span_any_case"),
         pytest.param("=SUM($C$8:Januar[[#This Row];[Ende]])", "=SUM($C$8:C9)", id="running_total"),
         pytest.param("=Januar[[#This Row];[Arbeits'#Zeit]]", "=D9", id="escaped_name"),
-        pytest.param("=ABS(Andere[[#This Row];[Wert]])", "=ABS($'Zweites Blatt'.C9)", id="other_sheet"),
+        pytest.param("=ABS(Andere[[#This Row];[Wert]])", "=ABS(Andere[[#This Row];[Wert]])", id="table_on_another_sheet"),
+        pytest.param("=COUNTIF(Januar[Arbeits'#Zeit];Januar[[#This Row];[Arbeits'#Zeit]])", "=COUNTIF(Januar[Arbeits'#Zeit];D9)", id="after_an_escaped_column"),
+        pytest.param(r"=\_t.1[[#This Row];[n]]*2", "=C9*2", id="name_with_a_backslash"),
         pytest.param('=LEN("Januar[[#This Row];[Ende]]")', '=LEN("Januar[[#This Row];[Ende]]")', id="inside_a_text"),
         pytest.param("=Januar[[#This Row];[Fehlt]]", "=Januar[[#This Row];[Fehlt]]", id="unknown_column"),
         pytest.param("=SUM(Januar[Ende])", "=SUM(Januar[Ende])", id="whole_column"),
     ],
 )
 def test_this_row_becomes_a_cell(formula, expected):
-    assert resolve_this_row(formula, "F9", "Januar", TABLES) == expected
+    assert resolve_this_row(formula, "D9", "Januar", TABLES) == expected
 
 
-def test_a_row_outside_the_table_is_left():
+@pytest.mark.parametrize("cell", ["D7", "D38", "E9"])
+def test_a_formula_outside_the_table_is_left(cell):
+    # Beside the table (E9), the reference reads whatever row the formula stands on, also after a row is
+    # inserted into the table; the plain cell would move with the table.
     formula = "=ABS(Januar[[#This Row];[Ende]])"
-    assert resolve_this_row(formula, "F7", "Januar", TABLES) == formula
-    assert resolve_this_row(formula, "F38", "Januar", TABLES) == formula
+    assert resolve_this_row(formula, cell, "Januar", TABLES) == formula
 
 
 def test_a_table_formula_converts():
     # churun_data in gh-66: 7,043 cells of =IF(T[[#This Row];[Churn]]="Yes";1;...) were refused as
     # an IF with four arguments.
     formula = '=IF(Januar[[#This Row];[Ende]]="Yes";1;0)'
-    cells = {"F9": CellRecord("F9", "formula", 1.0, formula, None)}
-    model = SheetModel("Januar", "A1:F9", cells, tables=TABLES)
+    cells = {"D9": CellRecord("D9", "formula", 1.0, formula, None)}
+    model = SheetModel("Januar", "A1:D9", cells, tables=TABLES)
     output, report = build_converted_output_model(model, vectorize=False)
-    assert report.converted == ["F9"]
-    assert output.cells["F9"].formula == """=PY("1 if calc.compare(data, '=', 'Yes') else 0";C9)"""
+    assert report.converted == ["D9"]
+    assert output.cells["D9"].formula == """=PY("1 if calc.compare(data, '=', 'Yes') else 0";C9)"""
 
 
 @pytest.mark.parametrize("formula", ["=SUM(T[[#Headers];[x]])", "=SUM($E$8:T[[#This Row];[x]])"])

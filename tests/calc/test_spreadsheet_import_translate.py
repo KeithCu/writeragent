@@ -1096,8 +1096,10 @@ def test_translate_lookup_ifs_switch_miss_is_na():
 
 
 def test_translate_omitted_args_and_lookup_helpers():
-    res_linest = translate_formula("=LINEST(A1:A3;;0)", "C1")
-    assert res_linest.ok is False and res_linest.reason == "UNSUPPORTED_ARITY"
+    # An IF without its branch gives an empty value: the cell shows 0, but a test of it for "" is true.
+    for formula in ("=LINEST(A1:A3;;0)", "=IF(A1;;3)", "=IF(A1>5;A1*2;)", "=IFERROR(A1*2;)"):
+        res = translate_formula(formula, "C1")
+        assert res.ok is False and res.reason == "UNSUPPORTED_ARITY"
 
     quoted_none = translate_formula('=IF(A1;"None";3)', "C1")
     assert quoted_none.ok is True
@@ -2073,6 +2075,7 @@ def test_cell_condition_reads_text_logicals(formula, cell, expected):
         pytest.param('=ABS("5"*2)', "x", 10, id="literal"),
         pytest.param("=IF(TRUE();--LEFT(A1;2)*2;0)", "12ab", 24, id="text_function"),
         pytest.param('=ABS((A1&"0")*2)', "5", 100, id="joined"),
+        pytest.param("=ABS(IF(TRUE();A1;0)*2)", "5", 10, id="if_branch"),
     ],
 )
 def test_arithmetic_reads_the_number_in_a_text(formula, cell, expected):
@@ -2083,6 +2086,19 @@ def test_arithmetic_reads_the_number_in_a_text(formula, cell, expected):
 def test_arithmetic_on_text_that_is_no_number_is_an_error():
     # lo-logical-iferror A15: a NaN would compare as false and pick a branch of the IF.
     assert exec_result(translate_formula('=IFERROR(IF("foo"+1<=1;0;1);"bad")', "Z1"), []) == "bad"
+
+
+@pytest.mark.parametrize(
+    ("formula", "expected"),
+    [
+        ("=ISNUMBER(A1*1)", False), ("=ISNUMBER(--A1)", False), ("=IF(ISNUMBER(A1*1);A1*1;0)", 0),
+        ("=ISTEXT(A1*1)", False), ("=ISNONTEXT(A1*1)", True), ("=ISLOGICAL(A1*1)", False), ("=TYPE(A1*1)", 16),
+    ],
+)
+def test_type_test_of_arithmetic_on_text(formula, expected):
+    # The usual test for a typed number, with "abc" in A1. Each result is LibreOffice 26.8's.
+    res = translate_formula(formula, "Z1", text_cells={"A1"})
+    assert eval(res.code, {"calc": calc, "np": np, "math": math, "data": CalcRange([["abc"]])}) == expected
 
 
 def test_arithmetic_on_a_number_cell_stays_plain():
@@ -2100,21 +2116,10 @@ def test_arithmetic_on_a_number_cell_stays_plain():
         pytest.param("=MATCH(3;A1:A3;)", 2, id="match_exact"),
         pytest.param("=ROUND(2.567;)", 3, id="round"),
         pytest.param("=PMT(0.01;12;100;;1)", -8.796909770132842, id="pmt"),
-        pytest.param("=IF(1>2;5;)", 0, id="if"),
     ],
 )
 def test_left_out_argument_is_zero(formula, expected):
     assert exec_result(translate_formula(formula, "Z1"), [[[5], [3], [8]]]) == pytest.approx(expected)
-
-
-def test_left_out_value_of_iferror_stays_native():
-    # =IFERROR(;"A") is an error in Calc.
-    assert not translate_formula('=IFERROR(;"A")', "Z1").ok
-
-
-def test_left_out_branch_inside_text_stays_native():
-    # =IF(TRUE();;3)&"x" is "x", not "0x".
-    assert not translate_formula('=IF(TRUE();;3)&"x"', "Z1").ok
 
 
 @pytest.mark.parametrize(
