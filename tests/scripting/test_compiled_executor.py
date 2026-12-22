@@ -699,6 +699,24 @@ def test_compiled_cells_are_reused_and_bounded(monkeypatch: pytest.MonkeyPatch) 
 # ---------------------------------------------------------------------------
 
 
+def test_setting_is_on_by_default() -> None:
+    from plugin.framework.config_schema import resolve_default
+
+    assert resolve_default("scripting.python_compiled") is True
+
+
+def test_global_in_an_init_function_changes_the_init_scripts_name() -> None:
+    from plugin.scripting.venv.venv_sandbox import reset_sandbox_session
+
+    init = "n = 0\ndef bump():\n    global n\n    n += 1\n    return n"
+    sid = "calc:init-global"
+    try:
+        cell = "[bump(), bump(), n]"
+        assert sandbox_run(cell, session_id=sid, init_script=init, init_session_id=f"{sid}:init")["result"] == [1, 2, 0]
+    finally:
+        reset_sandbox_session(sid)
+
+
 def test_default_policy_compiles_cell_init_script_and_library() -> None:
     """Only the compiled engine runs ``global``, so a value from each of the three shows that it ran them all."""
     from plugin.scripting.venv.venv_sandbox import reset_sandbox_session
