@@ -1471,7 +1471,10 @@ def trend_fit(known_y: Any, known_x: Any, new_x: Any, const: Any, *, log: bool =
     center, base, slopes = least_squares(y, x, with_intercept)
     fitted = (at - center) @ slopes + base
     errors = [first_error(row) for row in cells]
-    return [f if e is None else e for f, e in zip((np.exp(fitted) if log else fitted).tolist(), errors)]
+    result = np.array([f if e is None else e for f, e in zip((np.exp(fitted) if log else fitted).tolist(), errors)], dtype=object)
+    # With one x variable the result has the shape of the x values it predicts for.
+    predicted = np.asarray(next(v for v in (new_x, known_x, known_y) if v is not None), dtype=object)
+    return (result.reshape(predicted.shape) if k == 1 and predicted.ndim == 2 else result).tolist()
 
 
 def scipy_stats() -> Any | None:
