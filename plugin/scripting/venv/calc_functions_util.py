@@ -128,7 +128,8 @@ def error_nan(token: str) -> float:
 
 
 class CalcErrorValue(Exception):
-    """A Calc error raised where Python needs a plain value (calc.logical inside IF, NOT or arithmetic).
+    """A Calc error raised where Python needs a plain value (calc.logical inside IF, NOT or arithmetic,
+    or calc.py_str inside &, CONCATENATE and text functions).
 
     The message is the error's token (#DIV/0!, #N/A, Err:504). The =PY() worker reads it back
     (worker_exception_error_code, plugin/calc/python/addin_values.py), so the cell shows the
@@ -289,9 +290,12 @@ def params_error(*params: Any) -> float | str | None:
 
 def py_str(val: Any) -> str:
     """Text of a value as Calc writes it: "" for a blank cell, TRUE or FALSE for a logical cell,
-    and a number in Calc's General format (see number_text). Inline =PY() code calls it to
-    avoid the str( token."""
+    and a number in Calc's General format (see number_text). A Calc error value raises
+    CalcErrorValue so &, CONCATENATE, LEN, LOWER, UPPER, PROPER and EXACT pass the error on
+    instead of turning it into text. Inline =PY() code calls it to avoid the str( token."""
     val = cell_value(val)
+    if is_calc_error(val):
+        raise CalcErrorValue(val)
     if val is None:
         return ""
     if isinstance(val, (bool, np.bool_)):
@@ -314,9 +318,9 @@ def pad_value(pad_with: Any) -> Any:
 def cell_text(val: Any) -> str:
     """Text of a cell read as a string argument, as py_str writes it: 111.0 is "111".
 
-    NaN and infinity are not integers, so they keep their str() text. A multi-cell range or array
-    raises TypeError (mapped to #VALUE! by the =PY() worker) because a visible error beats a
-    silently wrong count or slice on "CalcRange(...)".
+    Infinity is not an integer, so it keeps its str() text; Calc errors raise CalcErrorValue
+    through py_str. A multi-cell range or array raises TypeError (mapped to #VALUE! by the =PY()
+    worker) because a visible error beats a silently wrong count or slice on "CalcRange(...)".
     """
     val = cell_value(val)
     if isinstance(val, (CalcRange, np.ndarray, list)):

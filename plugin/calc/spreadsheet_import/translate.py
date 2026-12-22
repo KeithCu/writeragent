@@ -418,6 +418,10 @@ def _emit_operator(node: OperatorNode, state: _CodegenState) -> str:
     if op == "<>":
         return f"({left} != {right})"
     if op == "&":
+        if _is_error_spelled_text(node.left):
+            left = f"calc.literal_text({left})"
+        if _is_error_spelled_text(node.right):
+            right = f"calc.literal_text({right})"
         # A logical value joined as text is 1 or 0 in Calc: (1>0)&"x" is "1x".
         if _yields_logical(node.left):
             left = f"({left} * 1.0)"
