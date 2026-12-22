@@ -206,4 +206,4 @@ These live outside `plugin/chatbot` and show up in the findings above.
 
 ## Open
 
-Both converted items are shipped: `image_model_selector` commits through `_SelectorFocusCommitListener` (`plugin/chatbot/panel_factory.py`), and `_pin_button_width` measures `_(lab)` (`plugin/chatbot/panel_wiring.py`). Unconverted findings above, such as PPT-Master document binding in §6, are still open.
+Both converted items are shipped: `image_model_selector` commits through `_SelectorFocusCommitListener` (`plugin/chatbot/panel_factory.py`), and `_pin_button_width` measures `_(lab)` (`plugin/chatbot/panel_wiring.py`). Unconverted findings above, such as the `dialogs.py` helpers in §10 that call `dispose()` after `execute()` without `finally`, are still open.
