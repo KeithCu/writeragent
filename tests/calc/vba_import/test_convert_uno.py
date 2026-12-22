@@ -22,6 +22,7 @@ from plugin.calc.vba_import import convert
 from plugin.calc.vba_import.convert import apply, plan_conversion
 from plugin.calc.vba_import.dialog import _loads_basic_code, report
 from plugin.calc.vba_import.saved_answers import ERROR
+from plugin.calc.vba_import.survey import survey
 from plugin.scripting.document_scripts import get_calc_init_script, set_calc_init_script
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
@@ -72,6 +73,9 @@ def test_convert_cells_uno(ctx, doc):
         set_calc_init_script(doc, "fee = 5")
         with patch.object(convert, "_shown", lambda cell: 6.0):
             assert [o.why_not for o in plan_conversion(doc).outcomes][:2] == ["The initialization script already defines fee.", ""]
+        set_calc_init_script(doc, "vba = 5")
+        with patch.object(convert, "_shown", lambda cell: 6.0):
+            assert plan_conversion(doc).outcomes[0].why_not == "The initialization script already defines vba."
         set_calc_init_script(doc, "x = 5")
         with patch.object(convert, "_shown", lambda cell: 6.0):  # every cell shows 6 before and after
             assert [o.why_not for o in plan_conversion(doc).outcomes][:2] == ["", ""]
@@ -92,8 +96,14 @@ def test_convert_cells_uno(ctx, doc):
         assert sheet.getCellRangeByName("C1").getFormula().upper() == "{=FEE(A1:A2)}"
         assert dates.getCellRangeByName("B1").getFormula().upper() == "=FEE($A$1)"
         assert get_calc_init_script(doc).startswith("x = 5\n\n\n# --- VBA functions, converted by WriterAgent ---\nimport writeragent.scripting.vba as vba\n")
-        doc.getUndoManager().undo()
-        assert now() == before
+        undo = doc.getUndoManager()
+        undo.undo()
+        assert now() == before and get_calc_init_script(doc) == "x = 5"
+        undo.redo()
+        assert get_calc_init_script(doc) == plan.script
+        set_calc_init_script(doc, "x = 6")  # the user's own change stays
+        undo.undo()
+        assert now() == before and get_calc_init_script(doc) == "x = 6"
     finally:
         # Later tests get the same pooled document.
         doc.BasicLibraries.removeLibrary("VBAProject")
@@ -122,6 +132,25 @@ def test_formats_in_a_range_uno(ctx, doc):
     finally:
         doc.NamedRanges.removeByName("MyPrices")
         doc.NamedRanges.removeByName("LeftOfMe")
+
+
+@native_test
+@with_native_doc("calc")
+def test_answers_that_converting_would_lose_uno(ctx, doc):
+    """With macros off, a cell that keeps calling VBA shows an error when a cell that it uses changes."""
+    sheet = doc.Sheets.getByIndex(0)
+    formulas = {"A1": "5", "B1": "=FEE(A1)", "C1": "=SUM(B1)", "D1": "=EXTRA(C1)", "D2": "=EXTRA(A1)", "D3": '=IF(D1>0;EXTRA(5);"")', "D4": "=EXTRA()", "D5": "=IF(C1=C1;0;EXTRA(5))"}
+    for address, formula in formulas.items():
+        sheet.getCellRangeByName(address).setFormula(formula)
+    doc.BasicLibraries.createLibrary("VBAProject").insertByName("M", _SOURCE)
+    try:
+        assert not doc.AllowMacroExecution
+        workbook = convert._Workbook(doc, {f.procedure.name.lower(): f for f in survey(doc)})
+        workbook.before = dict.fromkeys(workbook.cells, 1.0)  # an .xlsm file from Excel shows its saved answers
+        lost = workbook.lost({(sheet.getName(), "B1"): ""})
+        assert lost == [f"{sheet.getName()}.{address}" for address in ("D1", "D3")], lost
+    finally:
+        doc.BasicLibraries.removeLibrary("VBAProject")
 
 
 @native_test

@@ -9,10 +9,12 @@ from __future__ import annotations
 import ast
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock, patch
 import zipfile
 
 import pytest
 
+from plugin.calc.vba_import import dialog
 from plugin.calc.vba_import.convert import Outcome, Plan, _defined_names, _new_script, _with_callers, _without_block, _Workbook
 from plugin.calc.vba_import.dialog import report
 from plugin.calc.vba_import.kinds import Kind
@@ -130,6 +132,12 @@ def test_a_number_that_ends_as_text_must_not_be_a_date(source, kind):
     assert isinstance(answer, TranslatedFunction) and answer.arguments == (kind,)
 
 
+@pytest.mark.parametrize("formula", ["=FEE(A1))", "=FEE(A1", "=)"])
+def test_a_formula_with_a_missing_bracket_stays(formula):
+    assert replace_calls(formula, lambda _name, _arguments: "x") == formula
+    assert _NoFormats(formula).new_formula(("S", "A1"), _translated()) is None
+
+
 def test_calls_in_an_array_formula_are_found():
     assert called_names("{=FEE({1;2})+note(A1)}") == {"fee", "note"}
 
@@ -213,3 +221,14 @@ def test_the_report_names_what_stays_and_why():
     ]
     assert lines.split("\n\n")[-1].startswith("A cell keeps calling a function that can be converted when")
     assert "Macros" not in report(Plan(outcomes, {}, "", {}), macros_on=True)[0]
+    summary, lines = report(Plan(outcomes, {}, "", {}, ["S.A3", "S.A4"]), macros_on=False)
+    assert "Converting makes 2 of them do that now" in summary and "after converting: S.A3, S.A4." in lines
+
+
+def test_the_dialog_is_for_the_window_whose_menu_was_used():
+    ctx, frame = MagicMock(), MagicMock()
+    with patch.object(dialog, "msgbox") as msgbox, patch.object(dialog, "get_document_from_frame", return_value=None) as found, patch.object(dialog, "get_desktop") as desktop:
+        dialog.show_vba_dialog(ctx, frame)
+    found.assert_called_once_with(frame)
+    desktop.assert_not_called()
+    msgbox.assert_called_once_with(ctx, "Convert VBA Functions to Python", "Active document is not a spreadsheet.")

@@ -301,7 +301,9 @@ class Module:
     name: str
     compare_text: bool = False  # Option Compare Text
     lower_bound: int = 0  # Option Base
+    def_type: str = ""  # DefInt and the like: a type for every name that starts with some letter
     constants: dict[str, Variable] = field(default_factory=dict)  # by key()
+    private: set[str] = field(default_factory=set)  # key()s of the constants that other modules do not see
     variables: set[str] = field(default_factory=set)  # key()s of module variables
     dll_functions: set[str] = field(default_factory=set)  # key()s of Declare names
     procedures: list[Procedure] = field(default_factory=list)

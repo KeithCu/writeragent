@@ -424,8 +424,10 @@ class _Parser:
         following = self.peek(1)
         if following.text == "=" or (following.text == "." and not following.spaced):  # Width = 3: a name, whatever the word is
             if self.next_is("debug", "."):
+                start = self.pos
                 self.skip_statement()
-                return ()
+                may_call = any(token.text == "(" for token in self.tokens[start : self.pos])  # a function may change its argument
+                return (OtherStmt(line, "Debug.Print"),) if may_call else ()
             return (self.assignment_or_call(line),)
         if token.kind == "name" and word in _READERS:
             self.pos += 1
@@ -484,9 +486,9 @@ class _Parser:
         if self.accept("resume", "next"):
             return OnError(line, "next")
         self.expect("goto")
-        self.accept("-")  # GoTo -1 clears the error, as GoTo 0 does
+        clears = self.accept("-")  # GoTo -1 clears the error, as GoTo 0 does
         label = self.take().text
-        return OnError(line, "0" if label == "1" else label)
+        return OnError(line, "0" if clears else label)
 
     def read_with(self, line: int) -> Stmt:
         subject = self.expression()
@@ -632,8 +634,13 @@ def _read_module_line(module: Module, parser: _Parser, is_conditional: bool) -> 
         if parser.accept("base"):
             module.lower_bound = int(parser.take().text)
         return
-    is_declaration = False
+    word = parser.peek().text
+    if _DEF_TYPE_RE.fullmatch(word):
+        module.def_type = word
+        return
+    is_declaration = is_public = False
     while parser.next_is("public") or parser.next_is("private") or parser.next_is("global") or parser.next_is("dim"):
+        is_public |= parser.next_is("public") or parser.next_is("global")
         parser.pos += 1
         is_declaration = True
     if parser.accept("declare"):
@@ -643,12 +650,14 @@ def _read_module_line(module: Module, parser: _Parser, is_conditional: bool) -> 
     elif parser.accept("const"):
         if is_conditional:
             return
-        module.constants.update((key(constant.name), constant) for constant in parser.comma_list(parser.constant))
+        constants = {key(constant.name): constant for constant in parser.comma_list(parser.constant)}
+        module.constants.update(constants)
+        module.private |= set() if is_public else constants.keys()
     elif is_declaration:
         module.variables.update(key(variable.name) for variable in parser.comma_list(parser.variable))
 
 
-def _read_enum(module: Module, lines: list[str]) -> None:
+def _read_enum(module: Module, lines: list[str], is_private: bool) -> None:
     """The members of an Enum are constants that count up from 0 or from the last given value."""
     value: Expr | None = None
     for text in lines:
@@ -661,21 +670,22 @@ def _read_enum(module: Module, lines: list[str]) -> None:
         else:
             value = Number("0") if value is None else Binary("+", value, Number("1"))
         module.constants[key(name)] = Variable(name, "long", value=value)
+        module.private |= {key(name)} if is_private else set()
 
 
-_TYPE_RE = re.compile(r"\s*(?:(?:public|private)\s+)?(?P<kind>type|enum)\s+\w", re.IGNORECASE)
+_DEF_TYPE_RE = re.compile(r"def(?:bool|byte|cur|date|dbl|dec|int|lng|lnglng|lngptr|obj|sng|str|var)", re.IGNORECASE)
+_TYPE_RE = re.compile(r"\s*(?:(?:public|(?P<private>private))\s+)?(?P<kind>type|enum)\s+\w", re.IGNORECASE)
 
 
 def parse_module(name: str, text: str) -> Module:
     """Read one module. A module-level line that is not understood is left out."""
     module = Module(name)
     lines = _logical_lines(text)
-    is_conditional = False
+    depth = 0  # of #If
     for number, line in lines:
         directive = _DIRECTIVE_RE.match(line)
         if directive is not None:
-            if directive["word"].lower() != "const":
-                is_conditional = directive["word"].lower() != "end"
+            depth += {"if": 1, "end": -1}.get(directive["word"].lower(), 0)
             continue
         header = _HEADER_RE.match(line)
         if header is not None:
@@ -698,9 +708,9 @@ def parse_module(name: str, text: str) -> Module:
                 members.append(member)
         try:
             if block is None:
-                _read_module_line(module, _Parser(list(_tokens(line, number))), is_conditional)
-            elif block["kind"].lower() == "enum":
-                _read_enum(module, members)
+                _read_module_line(module, _Parser(list(_tokens(line, number))), depth > 0)
+            elif block["kind"].lower() == "enum" and depth == 0:
+                _read_enum(module, members, block["private"] is not None)
         except VbaSyntaxError:
             continue
     return module

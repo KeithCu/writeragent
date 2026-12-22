@@ -189,6 +189,7 @@ What a cell holds is not known, so each use converts it: `total + vba.number(r.c
 **Known differences that are accepted:**
 
 - `Integer` and `Long` arithmetic that overflows is an error in Excel. The Python gives the correct larger number, also when it is stored in or returned as a typed whole number.
+- Whole numbers above 2^53 are exact here, and a `Double` in VBA has about 15 digits: `x * x - 1E+16` for 100000001 gives 200000001 instead of 200000000.
 - `And`, `Or` and `IIf` evaluate everything in VBA. `x <> 0 And 1 / x > 1` and `IIf(x = 0, 0, 1 / x)` are errors in Excel for 0, and give `False` and `0` here.
 - Excel shows `#VALUE!` for any error inside a function. `=PY()` shows the kind: `#DIV/0!`, `#NUM!`, `#VALUE!`.
 - A function that returns the text `"#N/A"` shows text in Excel and a real `#N/A` error here.
@@ -210,6 +211,7 @@ Calc evaluates the arguments and the rest of the formula, so this works for any 
 - The functions go into the workbook's [initialization script](../enabling_numpy_in_libreoffice.md#initialization-scripts), in a block between two marker comments. Converting again replaces the functions that it converts and keeps the others, because cells may call them. Text outside the markers is the user's and is never changed. A function is refused when that text already defines one of its names. All scripts of a document share a limit of 900,000 bytes, and a read-only document takes none; both are reported before any cell changes.
 - The whole new script is run once, in a session of its own, before it is stored. A script that fails is not saved, because it would break every `=PY()` cell in the workbook.
 - Everything is tried in a hidden copy first. With macros off, a cell that calls a VBA function shows Excel's answer only until something makes it recalculate, and undo does not bring that answer back. So a cell whose function stays VBA is never touched.
+- Such a cell still recalculates when it uses a cell that is converted, and then its answer is lost. The report counts and names these cells before anything is changed.
 - A cell stays as it is when it passes a logical value to an argument that is not `As Boolean` (VBA counts `True` as -1), a date to an argument that may be used as text, or nothing at all (`F(A1;;2)`). So does a cell that also calls a function that stays VBA.
 - Dates and logical values are recognised by the format of the cell that is passed and by the outermost function or comparison in the formula. A date from an expression (`F(A2+1)`) and a logical value from `IF()` are not; only a cell with an answer to compare with shows the difference.
 - A blank cell arrives in `=PY()` as 0, but as a blank in a range. For an argument that may be used as text, where the two differ, and for a range argument, the cell passes `A1:A1`.
@@ -236,7 +238,7 @@ A menu item, **Convert VBA Functions to Python…** ([dialog.py](../../plugin/ca
 >
 > Bonus stays VBA. Sheet1.D7 gave 120.0 instead of 121.0. Cells that call it: 9.
 
-A reason names the line and the word that caused it. One undo step takes back the cells. The script block stays, because it is a document property that undo does not reach; unused functions do no harm.
+A reason names the line and the word that caused it. One undo step takes back the cells and the initialization script. A script that was edited since stays as it is.
 
 It ships in WriterAgent first. LibrePy and the compute bundle get the helper module at once, so that converted workbooks run there, and the menu item only if it is wanted.
 

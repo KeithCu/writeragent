@@ -586,11 +586,9 @@ class _Function:
             raise Refused(text)
         is_single = text[-1] == "!"
         text = text.rstrip("%&!#^").lower().replace("d", "e")
-        if text.isdigit():
-            return Code(str(int(text)))
         mantissa, e, exponent = text.partition("e")
         mantissa = ("0" if mantissa.startswith(".") else "") + mantissa + ("0" if mantissa.endswith(".") else "")
-        code = mantissa + e + exponent
+        code = str(int(text)) if text.isdigit() else mantissa + e + exponent
         return Code(f"vba.single({code})" if is_single and vba.single(float(code)) != float(code) else code)
 
     def name_code(self, node: Name) -> Code:
@@ -773,6 +771,8 @@ class _Function:
             raise Refused(f"{name.title()}()")
         if name in ("chr", "chrw") and (code := _whole_literal(args[0])) is not None and 0 <= code < 128:
             return self.code(Text(chr(code)))
+        if name == "isnumeric" and Kind.DATE in self.possible(args[0]):  # False in VBA
+            raise Refused(f"IsNumeric({_word(args[0])})")
         if name == "len" and self.kind(args[0]) in NUMBERS:  # the size of the variable in memory
             raise Refused("Len of a number")
         if name == "join" and self.element_kind(args[0]) in (Kind.DATE, Kind.SINGLE):
@@ -818,7 +818,8 @@ class _Function:
         for argument, parameter in zip(args, callee.params, strict=False):
             # An element of an array is one too.
             variable = argument.target if isinstance(argument, Call) else argument.range if isinstance(argument, Cell) and argument.is_range else argument
-            if not parameter.by_value and key(parameter.name) in changed and isinstance(variable, Name) and names_in(variable)[0] in self.names.keys() - {self.me}:
+            is_own = isinstance(variable, Name) and names_in(variable)[0] in self.names.keys() - ({self.me} if isinstance(argument, Call) else set())  # F(1) calls F again
+            if not parameter.by_value and key(parameter.name) in changed and is_own:
                 raise Refused(f"{callee.name}, which changes {parameter.name}")
             # The text of a date or a Single is not that of its number, and the function called does not know which one it gets.
             if parameter.type in (None, "variant", "string") and self.possible(argument) & {Kind.DATE, Kind.SINGLE}:
@@ -850,13 +851,14 @@ class _Function:
         """*node* as VBA stores it in a variable of the type *declared*."""
         kind = self.kind(node)
         wanted, helper = DECLARED[declared]
+        literal = _whole_literal(node)
         if wanted is Kind.ANY or (wanted is kind and kind in (Kind.WHOLE, Kind.FLAG, Kind.SINGLE)):
             return self.code(node)
         if wanted is Kind.TEXT:
             return self.text(node)
         if wanted is Kind.FLAG and kind in NUMBERS:
             return self.condition(node)
-        if wanted is Kind.NUMBER or (wanted is Kind.DATE and kind in NUMBERS) or (wanted is Kind.SINGLE and _whole_literal(node) is not None):
+        if wanted is Kind.NUMBER or (wanted is Kind.DATE and kind in NUMBERS) or (wanted is Kind.SINGLE and literal is not None and abs(literal) <= 2**24):
             return self.number(node)
         return Code(f"vba.{helper}({self.code(node).text})")
 
@@ -869,7 +871,8 @@ class _Function:
             if self.kinds[name] is Kind.ARRAY:
                 if self.kind(statement.value) is not Kind.ARRAY:
                     raise Refused(self.spelled[name])
-                return f"{self.names[name]} = {self.code(statement.value).text}{'.copy()' if isinstance(statement.value, Name) else ''}"
+                is_new = isinstance(statement.value, Call) and function_name(statement.value.target) != "iif"
+                return f"{self.names[name]} = {self.code(statement.value).text if is_new else self.code(statement.value).at(_ATOM) + '.copy()'}"
             if self.kind(statement.value) is Kind.ARRAY:
                 raise Refused(self.spelled[name])
             return f"{self.names[name]} = {self.converted(self.declared[name], statement.value).text}"
@@ -954,7 +957,8 @@ class _Function:
         subject = statement.subject
         is_true = subject == Name("True")  # Select Case True: the first case that holds
         case_name = _CASE
-        if not is_true and not isinstance(subject, Name):
+        is_kept = not is_true and not isinstance(subject, Name)
+        if is_kept:
             while case_name in self.names:  # a Select inside another one
                 case_name += "_"
             python = "case"
@@ -974,7 +978,8 @@ class _Function:
             tests = [self.condition(test) for test in case.tests] if is_true else self.case_tests(subject, case.tests)
             lines += [f"{word} {tests[0].text if len(tests) == 1 else ' or '.join(test.at(_AND) for test in tests)}:", *self.block(case.body)]
             word = "elif"
-        self.names.pop(case_name, None)
+        if is_kept:
+            del self.names[case_name]
         return lines
 
     def case_tests(self, subject: Expr, tests: tuple[Expr, ...]) -> list[Code]:
@@ -1068,6 +1073,8 @@ class _Function:
         procedure = self.procedure
         if self.module.compare_text:
             raise Refused("Option Compare Text")
+        if self.module.def_type:
+            raise Refused(self.module.def_type)
         for self.line, word in loop_problems(procedure.body, self.me):
             raise Refused(word)
         body = self.body
@@ -1088,6 +1095,9 @@ class _Function:
         lines += self.lines(body)
         if self.keeps_result:
             lines.append("return " + self.held_answer())
+        constants = [python_name(constant.name).upper() for constant in self.local_constants.values()] + [line.partition(" =")[0] for line in self.constants.values()]
+        if twice := next((constant for constant in constants if constants.count(constant) > 1), None):  # TaxRate and Tax_Rate
+            raise Refused(f"two constants {twice}")
         name = python_name(procedure.name)
         code = "\n".join([f"def {name}({', '.join(self.signature())}):", *("    " + line for line in lines)])
         kinds = tuple(self.used_as(key(parameter.name)) for parameter in procedure.params)
