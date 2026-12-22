@@ -17,8 +17,10 @@ from enum import Enum
 from plugin.calc.vba_import.nodes import (
     Assign,
     Block,
+    Branch,
     Call,
     CallStmt,
+    Case,
     Declare,
     Expr,
     For,
@@ -58,6 +60,7 @@ class Reason(Enum):
     DIALOG = "dialog"
     STATE = "state"
     CHANGES = "changes"
+    WRITES = "writes"
     JUMP = "jump"
     ARRAY_RESULT = "array result"
     STATEMENT = "statement"
@@ -88,6 +91,7 @@ def _sentence(reason: Reason) -> str:
         Reason.DIALOG: _("Line {line} shows a dialog ({word})."),
         Reason.STATE: _("Line {line} uses a value kept between calls ({word})."),
         Reason.CHANGES: _("Line {line} gives another answer on each run ({word})."),
+        Reason.WRITES: _("Line {line} changes a cell ({word})."),
         Reason.JUMP: _("Line {line} jumps to another line ({word})."),
         Reason.ARRAY_RESULT: _("Line {line}: the function returns more than one value ({word})."),
         Reason.STATEMENT: _("Line {line} uses a statement that is not converted ({word})."),
@@ -147,19 +151,6 @@ def _statements(block: Block) -> Iterator[Stmt]:
 
     for statement in block:
         yield from inside(statement)
-
-
-def _expressions(statement: Stmt) -> Iterator[Expr]:
-    """The expressions of *statement* itself, without those of the statements inside it."""
-
-    def outside_blocks(node: Node) -> Iterator[Expr]:
-        for child in children(node):
-            if isinstance(child, Expr):
-                yield child
-            elif not isinstance(child, Stmt):
-                yield from outside_blocks(child)
-
-    return outside_blocks(statement)
 
 
 def _dotted(node: Expr) -> tuple[str, ...]:
@@ -274,8 +265,19 @@ class _Scope:
             self.add(Reason.STATEMENT, statement.word)
         elif isinstance(statement, CallStmt) and self.is_volatile(statement.target):
             return
-        for expression in _expressions(statement):
-            self.check_expression(expression)
+        elif isinstance(statement, Assign) and not statement.is_set and self.is_cell(statement.target):
+            self.add(Reason.WRITES, ".".join(_dotted(statement.target)))
+        for part in children(statement):
+            self.line = part.line if isinstance(part, (Branch, Case)) else statement.line
+            for expression in (part,) if isinstance(part, Expr) else () if isinstance(part, Stmt) else children(part):
+                if isinstance(expression, Expr):
+                    self.check_expression(expression)
+
+    def is_cell(self, target: Expr) -> bool:
+        """``rng.Value`` for any range argument; ``rng`` and ``rng(1)`` where the type says that it is a range."""
+        if not self.is_range(target):
+            return False
+        return isinstance(target, Member) or self.types[key(_dotted(target)[0])] not in (None, "variant")
 
     def is_volatile(self, target: Expr) -> bool:
         if [key(name) for name in _dotted(target)] != ["application", "volatile"]:
