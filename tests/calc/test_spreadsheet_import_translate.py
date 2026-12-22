@@ -1945,3 +1945,15 @@ def test_range_criterion_is_its_cell_on_the_formula_line(formula, cell, ranges):
 
 def test_range_criterion_off_the_formula_line_stays_native():
     assert not translate_formula("=COUNTIF(G7:K7;E8:G8)", "Z304").ok
+
+
+    ("formula", "expected"),
+    [
+        # A quoted error is text, also when an IF branch gives it to ISNA or TYPE.
+        pytest.param('=ISNA(IF(TRUE();"#N/A";"x"))', False, id="isna_of_branch"),
+        pytest.param('=TYPE("#N/A")', 2.0, id="type_of_literal"),
+        pytest.param('=TYPE(IF(TRUE();"#N/A";1))', 2.0, id="type_of_branch"),
+    ],
+)
+def test_quoted_error_text_in_a_branch_stays_text(formula, expected):
+    assert exec_result(translate_formula(formula, "Z1"), []) == expected
