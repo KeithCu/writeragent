@@ -217,6 +217,10 @@ def grade(points, marks):
         ("Function F() As Single: F = 16777217: End Function", "f()", 16777216),
         ("Function F(): F = 16777217!: End Function", "f()", 16777216),
         ("Function F(n)\na = Array(n): b = IIf(True, a, a): b(0) = 0: F = a(0) * 1\nEnd Function", "f(7)", 7),
+        # The first test that holds ends it, so the later ones are not calculated.
+        ("Function F(x As Double): Select Case x\nCase 0, 1 / x: F = 1\nCase Else: F = 2\nEnd Select\nEnd Function", "[f(0), f(1), f(2)]", [1, 1, 2]),
+        ("Function F(x As Double): Select Case x\nCase Is <= 0, 1, 4 / x: F = 1\nCase Else: F = 2\nEnd Select\nEnd Function", "[f(0), f(1), f(2), f(3)]", [1, 1, 1, 2]),
+        ("Function F(x As Long): Select Case x\nCase 0, G(x): F = 1\nCase 3, -4, 5 To 6, 8, 9: F = 2\nEnd Select\nEnd Function\nFunction G(x As Long): G = 2 / x: End Function", "[f(n) for n in (0, 1, -4, 5, 9, 7)]", [1, 0, 2, 2, 2, 0]),
         ("Function F(x, y)\nSelect Case x + 1\nCase 1\nSelect Case y\nCase 1: F = 10\nCase Else: F = 20\nEnd Select\nCase 2: F = 30\nEnd Select\nEnd Function", "f(1, 5)", 30),
     ],
 )
@@ -255,7 +259,8 @@ def test_answers_in_the_sandbox(body, call, expected):
         ("Function F(d As Date): F = G(d): End Function\nFunction G(x): G = \"Due \" & x: End Function", "d for G"),
         ("Function F(d As Date): F = G(d + 1): End Function\nFunction G(s As String): G = s: End Function", "d for G"),
         ("Function F(s As Single): F = G(s): End Function\nFunction G(x): G = x / 3: End Function", "s for G"),
-        ("Function F(n As Long): F = Len(n): End Function", "Len of a number"),
+        ("Function F(n As Long): F = Len(n): End Function", "Len of a number or a logical value"),
+        ("Function F(b As Boolean): F = Len(b): End Function", "Len of a number or a logical value"),
         ("Function F(d As Date): F = \"Day \" & Int(d): End Function", "Int() as text"),
         ("Function F(d As Date, x): F = \"Day \" & IIf(x > 1, d, 0): End Function", "IIf() as text"),
         ("Function F(s As Single, x)\nv = 1\nIf x > 1 Then v = s\nF = v & \"\"\nEnd Function", "v as text"),

@@ -23,6 +23,7 @@ from plugin.calc.vba_import.saved_answers import ERROR, excel_answers
 from plugin.calc.vba_import.scope import Blocker, Project, Reason
 from plugin.calc.vba_import.survey import CallingCell, SurveyedFunction, called_names, replace_calls
 from plugin.calc.vba_import.translate import TranslatedFunction, translate
+from plugin.doc.compound_undo import undo_unavailable_error, undo_unavailable_user_message
 
 _SOURCE = """
 Function Fee(x): Fee = x * 2: End Function
@@ -71,10 +72,11 @@ class _NoFormats(_Workbook):
         self.doc = type("Doc", (), {"Sheets": type("Sheets", (), {"getByName": lambda self, name: type("Sheet", (), {"isProtected": lambda self: False})()})()})()
 
     def has_format(self, sheet: str, argument: str, format_type: int) -> bool:
+        assert argument != "A:A"  # looking at every cell of what is too large takes long
         return False
 
     def cells_of(self, sheet: str, argument: str) -> Any:
-        size = {"A1": 0, "$S.A$1": 0, "RATE": 0, "A1:A9": 8, "PRICES": 5, "A:A": 1048575}.get(argument)
+        size = {"A1": 0, "$S.A$1": 0, "RATE": 0, "A1:A9": 8, "PRICES": 5, "A:A": 1048575, "A1:A249999": 249998, "A1:A250000": 249999}.get(argument)
         address = SimpleNamespace(StartRow=0, EndRow=size, StartColumn=0, EndColumn=0)
         return None if size is None else SimpleNamespace(getRangeAddress=lambda: address)
 
@@ -109,6 +111,8 @@ class _NoFormats(_Workbook):
         ("=OVER(OFFSET(A1;1;0)*(1+2);3)", None),
         ("=OVER({1;2};3)", None),
         ("=OVER(A:A;3)", None),
+        ("=OVER(A1:A249999;3)", '=PY("over(data[0], data[1])"; A1:A249999; 3)'),
+        ("=OVER(A1:A250000;3)", None),  # one cell too many with the 3
         ("=TODAY2()", None),
         ("=FEE(B2)+TODAY2()", None),
     ],
@@ -153,6 +157,8 @@ def test_the_block_in_the_initialization_script_is_replaced():
     assert _without_block(script) == "import math\nx = 5"
     assert _without_block(script + "y = 6\n") == "import math\nx = 5\ny = 6"
     assert _new_script(script, functions) == script
+    used = script + "\n\ncached = fee(1)\n"
+    assert _new_script(used, functions) == used
 
 
 def test_an_earlier_conversion_is_kept():
@@ -167,8 +173,8 @@ def test_an_earlier_conversion_is_kept():
 
 def test_names_that_a_script_defines():
     """A name inside one of its functions is no clash, and neither is an import that both have."""
-    code = "import math\nimport re as r\nRATE = 5\nfor i in range(3):\n    a, b = i, i\ndef f(x):\n    fee = x\nclass C:\n    late = 1\nimport vba\nfrom cmath import phase as math"
-    assert _defined_names(ast.parse(code)) == {"r", "RATE", "i", "a", "b", "f", "C", "vba", "math"}
+    code = "import math\nimport re as r\nRATE = 5\nfor i in range(3):\n    a, b = i, i\ndef f(x):\n    fee = x\nclass C:\n    late = 1\nimport vba\nfrom cmath import phase as math\nd = [fee * 2 for fee in (1, 2) if (last := fee)]"
+    assert _defined_names(ast.parse(code)) == {"r", "RATE", "i", "a", "b", "f", "C", "vba", "math", "d", "last"}
 
 
 def _workbook(path, application="Microsoft Excel"):
@@ -232,3 +238,19 @@ def test_the_dialog_is_for_the_window_whose_menu_was_used():
     found.assert_called_once_with(frame)
     desktop.assert_not_called()
     msgbox.assert_called_once_with(ctx, "Convert VBA Functions to Python", "Active document is not a spreadsheet.")
+
+
+def test_the_dialog_says_when_nothing_was_changed_because_undo_is_off():
+    ctx, frame = MagicMock(), MagicMock()
+    plan = Plan([Outcome(_surveyed()["fee"])], {}, "", {})
+    with (
+        patch.object(dialog, "msgbox") as msgbox,
+        patch.object(dialog, "get_document_from_frame"),
+        patch.object(dialog, "is_calc", return_value=True),
+        patch.object(dialog, "plan_conversion", return_value=plan),
+        patch.object(dialog, "load_writeragent_dialog"),
+        patch.object(dialog, "run_dialog_with_listeners", side_effect=lambda _dialog, ok, _cancel: ok.on_action_performed(None)),
+        patch.object(dialog, "apply", side_effect=undo_unavailable_error("this conversion")),
+    ):
+        dialog.show_vba_dialog(ctx, frame)
+    msgbox.assert_called_once_with(ctx, "Convert VBA Functions to Python", undo_unavailable_user_message())

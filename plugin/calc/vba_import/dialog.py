@@ -10,7 +10,9 @@ from typing import TYPE_CHECKING, Any
 
 from plugin.calc.vba_import.convert import NotConverted, apply, plan_conversion
 from plugin.chatbot.dialogs import DismissDialogListener, load_writeragent_dialog, msgbox, run_dialog_with_listeners, set_control_visible
+from plugin.doc.compound_undo import undo_unavailable_user_text
 from plugin.framework.doc_type import is_calc
+from plugin.framework.errors import ToolExecutionError
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import create_property_value, get_desktop, get_document_from_frame
 from plugin.framework.uno_listeners import BaseActionListener
@@ -101,3 +103,8 @@ def show_vba_dialog(ctx: Any, frame: Any = None) -> None:
             apply(doc, plan)
     except NotConverted as error:
         msgbox(ctx, title, str(error))
+    except ToolExecutionError as error:
+        text = undo_unavailable_user_text(error)
+        if text is None:
+            raise
+        msgbox(ctx, title, text)

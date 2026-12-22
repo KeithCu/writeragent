@@ -91,6 +91,7 @@ _RANGE = vba.cells(CalcRange([[1, "b"], [2, None]]))
         (vba.asc("€uro"), 128),
         (vba.val(" 1 2.5e1kg"), 125),
         (vba.val("kg"), 0),
+        (vba.val("\u0663"), 0),  # a digit in Arabic, not in VBA
         (vba.val("&HFFFF"), -1),
         (vba.isnumeric("-1.5E3"), True),
         (vba.isnumeric("abc"), False),
@@ -168,6 +169,7 @@ def test_answers(answer, expected):
         lambda: vba.array(0, 3, 0)[-1],
         lambda: vba.redim(vba.array(0, 1), 1, 2),
         lambda: vba.value(CalcRange([[1, 2]])),
+        lambda: vba.val("&HFFFFFFFFF"),
     ],
 )
 def test_an_error_where_vba_gives_one_or_its_answer_is_not_known(call):

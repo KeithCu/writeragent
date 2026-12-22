@@ -15,6 +15,7 @@ from __future__ import annotations
 import builtins
 import calendar
 from dataclasses import dataclass
+from itertools import groupby
 import json
 import keyword
 import re
@@ -773,8 +774,8 @@ class _Function:
             return self.code(Text(chr(code)))
         if name == "isnumeric" and Kind.DATE in self.possible(args[0]):  # False in VBA
             raise Refused(f"IsNumeric({_word(args[0])})")
-        if name == "len" and self.kind(args[0]) in NUMBERS:  # the size of the variable in memory
-            raise Refused("Len of a number")
+        if name == "len" and self.kind(args[0]) in NUMBERS | {Kind.FLAG}:  # the size of the variable in memory
+            raise Refused("Len of a number or a logical value")
         if name == "join" and self.element_kind(args[0]) in (Kind.DATE, Kind.SINGLE):
             raise Refused(f"{_word(args[0])} as text")
         # To IsNumeric, a date is no number.
@@ -983,23 +984,31 @@ class _Function:
         return lines
 
     def case_tests(self, subject: Expr, tests: tuple[Expr, ...]) -> list[Code]:
+        """The tests of one Case, in their order: VBA does not calculate those after the first that holds."""
         codes = []
-        plain = [test for test in tests if not isinstance(test, (Span, CaseIs))]
-        kinds = {self.kind(test) for test in (*plain, subject)}
-        if len(plain) > 1 and (kinds <= {Kind.WHOLE, Kind.NUMBER} or kinds == {Kind.TEXT}):
-            codes.append(Code(f"{self.code(subject).at(_ADD)} in ({', '.join(self.code(test).text for test in plain)})", _COMPARE))
-            plain = []
-        for test in tests:
-            if isinstance(test, CaseIs):
-                codes.append(self.comparison(test.op, subject, test.value))
-            elif isinstance(test, Span):
-                kinds = {self.kind(test.low), self.kind(test.high), self.kind(subject)}
-                if not (kinds <= NUMBERS - {Kind.SINGLE} or kinds == {Kind.TEXT}):
-                    raise Refused("Case … To")
-                codes.append(Code(f"{self.code(test.low).at(_ADD)} <= {self.code(subject).at(_ADD)} <= {self.code(test.high).at(_ADD)}", _COMPARE))
-            elif test in plain:
-                codes.append(self.comparison("=", subject, test))
+        for is_plain, group in groupby(tests, lambda test: not isinstance(test, (Span, CaseIs))):
+            run = [*group]
+            kinds = {self.kind(test) for test in (*run, subject)} if is_plain else set()
+            if len(run) > 1 and all(self.cannot_fail(test) for test in run[1:]) and (kinds == {Kind.TEXT} or (kinds and kinds <= {Kind.WHOLE, Kind.NUMBER})):
+                codes.append(Code(f"{self.code(subject).at(_ADD)} in ({', '.join(self.code(test).text for test in run)})", _COMPARE))
+            else:
+                codes += [self.case_test(subject, test) for test in run]
         return codes
+
+    def cannot_fail(self, test: Expr) -> bool:
+        """Whether *test* is a number, a text, a variable or a constant, so that calculating it early changes nothing."""
+        test = test.operand if isinstance(test, Unary) else test
+        return isinstance(test, (Number, Text)) or (isinstance(test, Name) and "(" not in self.code(test).text)  # Case G calls the function G
+
+    def case_test(self, subject: Expr, test: Expr) -> Code:
+        if isinstance(test, CaseIs):
+            return self.comparison(test.op, subject, test.value)
+        if not isinstance(test, Span):
+            return self.comparison("=", subject, test)
+        kinds = {self.kind(test.low), self.kind(test.high), self.kind(subject)}
+        if not (kinds <= NUMBERS - {Kind.SINGLE} or kinds == {Kind.TEXT}):
+            raise Refused("Case … To")
+        return Code(f"{self.code(test.low).at(_ADD)} <= {self.code(subject).at(_ADD)} <= {self.code(test.high).at(_ADD)}", _COMPARE)
 
     def for_lines(self, statement: For) -> list[str]:
         (counter,) = names_in(statement.counter)

@@ -23,6 +23,7 @@ from plugin.calc.vba_import.convert import apply, plan_conversion
 from plugin.calc.vba_import.dialog import _loads_basic_code, report
 from plugin.calc.vba_import.saved_answers import ERROR
 from plugin.calc.vba_import.survey import survey
+from plugin.framework.errors import ToolExecutionError
 from plugin.scripting.document_scripts import get_calc_init_script, set_calc_init_script
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
@@ -89,14 +90,23 @@ def test_convert_cells_uno(ctx, doc):
 
         with patch.object(convert, "_shown", lambda cell: ERROR):
             plan = plan_conversion(doc)
-        assert now() == before
+        undo = doc.getUndoManager()
+        undo.lock()
+        try:
+            apply(doc, plan)
+        except ToolExecutionError as error:
+            assert error.code == "UNDO_UNAVAILABLE"
+        else:
+            raise AssertionError("changed the workbook with no way back")
+        finally:
+            undo.unlock()
+        assert now() == before and get_calc_init_script(doc) == "x = 5"
         apply(doc, plan)
         changed = [f.replace("ORG.EXTENSION.WRITERAGENT.PYTHONFUNCTION.", "") for f in now()]
         assert [f.lower() for f in changed] == [f.lower() for f in (*_CHANGED.values(), *before[len(_CHANGED) :])]
         assert sheet.getCellRangeByName("C1").getFormula().upper() == "{=FEE(A1:A2)}"
         assert dates.getCellRangeByName("B1").getFormula().upper() == "=FEE($A$1)"
         assert get_calc_init_script(doc).startswith("x = 5\n\n\n# --- VBA functions, converted by WriterAgent ---\nimport writeragent.scripting.vba as vba\n")
-        undo = doc.getUndoManager()
         undo.undo()
         assert now() == before and get_calc_init_script(doc) == "x = 5"
         undo.redo()

@@ -166,7 +166,7 @@ What a cell holds is not known, so each use converts it: `total + vba.number(r.c
 | `Chr(150)` is an en dash and `Asc("€")` is 128 (Windows code page) | `'\x96'` and 8364 | `chr` for a literal below 128, else `vba.chr`, `vba.asc`; `ChrW` and `AscW` are plain |
 | `IsNumeric("$5")` and `IsNumeric("&H10")` are `True` | depends on the helper | `vba.isnumeric` answers for plain numbers and for text without digits, and is an error for the forms in between until Excel has settled them ([section 12](#12-not-known-yet)) |
 | `CLng("&HFF")` is 255 | an error | `vba.number` reads `&H` and `&O`. `Val("&HFFFF")` is -1, as the literal is |
-| `Len(x)` of a number counts bytes, of an untyped value its characters | an error, or the characters | refuse when `x` is a number |
+| `Len(x)` of a number counts bytes, of an untyped value its characters | an error, or the characters | refuse when `x` is a number or a logical value |
 | `DateAdd("d", 1.5, d)` rounds the count | adds half a day | an error until Excel has settled which way ([section 12](#12-not-known-yet)) |
 | A function that sets nothing returns `0`, `""` or `Empty`, and the cell shows `0` for `Empty` | an empty cell | end with `return 0` or `return ""` |
 | `Trim` removes spaces only | `strip()` removes tabs too | `strip(" ")` |

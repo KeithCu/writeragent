@@ -173,6 +173,10 @@ class _Workbook:
                 return name.getReferredCells() if _FIXED_RE.fullmatch(name.getContent()) else None
         return None
 
+    def size(self, sheet: str, argument: str) -> int:
+        cells = self.cells_of(sheet, argument)
+        return 1 if cells is None else _size(cells)
+
     def format_types(self, sheet: str, argument: str) -> int:
         """Every type of number format (com.sun.star.util.NumberFormat) that the cells of *argument* have."""
         types = self.types.get((sheet, argument))
@@ -211,7 +215,7 @@ class _Workbook:
         cells = self.cells_of(sheet, argument)
         if cells is None:
             return _GIVES_RANGE_RE.fullmatch(_outermost(argument)) is not None
-        return _size(cells) <= configured_python_max_data_cells() and not self.has_format(sheet, argument, _EMPTY_TEXT)
+        return not self.has_format(sheet, argument, _EMPTY_TEXT)
 
     def is_logical(self, sheet: str, argument: str) -> bool:
         return _LOGICAL_RE.fullmatch(_outermost(argument)) is not None or self.has_format(sheet, argument, _LOGICAL_FORMAT)
@@ -219,12 +223,16 @@ class _Workbook:
     def new_formula(self, place: tuple[str, str], functions: dict[str, TranslatedFunction]) -> str | None:
         """The formula with ``=PY()`` for the calls of *functions*; None when it has to stay as it is."""
         cell = self.cells[place]
+        limit = configured_python_max_data_cells()  # for all the arguments of one =PY()
         stays = False
 
         def replace(name: str, arguments: list[str]) -> str | None:
             nonlocal stays
             function = functions.get(key(name))
             if function is None:
+                return None
+            if sum(self.size(cell.sheet, argument) for argument in arguments) > limit:
+                stays = True
                 return None
             for argument, kind in zip(arguments, function.arguments, strict=False):
                 stays |= not argument.strip()
@@ -326,6 +334,8 @@ def _defined_names(*nodes: ast.AST) -> set[str]:
             names |= {node.asname or node.name} if (node.name, node.asname) not in _IMPORTS else set()
         elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
             names.add(node.id)
+        elif isinstance(node, ast.comprehension):  # the names after its "for" exist only inside it
+            names |= _defined_names(node.iter, *node.ifs)
         else:
             names |= _defined_names(*ast.iter_child_nodes(node))
     return names
@@ -334,16 +344,19 @@ def _defined_names(*nodes: ast.AST) -> set[str]:
 def _new_script(code: str, functions: dict[str, TranslatedFunction]) -> str:
     """The initialization script *code* with *functions* in its block, in place of those with the same name.
 
-    What else the block holds comes from an earlier conversion, and cells may call it.
+    What else the block holds comes from an earlier conversion, and cells may call it. The block stays where
+    it is, because the lines after it may use its functions.
     """
     new = script([*functions.values()])
     names, lines = _defined_names(ast.parse(new)), new.splitlines()
+    before, after = code.strip("\n"), ""
     if old := _BLOCK_RE.search(code):
+        before, after = code[: old.start()], code[old.end() :].strip("\n")
         for node in ast.parse(old[0]).body:
             text = str(ast.get_source_segment(old[0], node))
             if text not in lines and not _defined_names(node) & names:
                 new += f"\n\n{text}\n"
-    return f"{_without_block(code)}\n\n\n{_START}\n{new}{_END}\n".lstrip()
+    return "\n\n".join(part for part in (before, f"\n{_START}\n{new}{_END}\n", after and f"{after}\n") if part).lstrip("\n")
 
 
 def _with_callers(names: set[str], functions: dict[str, TranslatedFunction]) -> set[str]:
@@ -422,7 +435,7 @@ def apply(doc: Any, plan: Plan) -> None:
             set_calc_init_script(doc, new)
 
     title = _("Convert VBA functions to Python")
-    with UndoStepOrRollback(doc, title):
+    with UndoStepOrRollback(doc, title, what="this conversion"):
         _store_script(doc, plan.script)
         add_undo_action(doc.getUndoManager(), title, lambda: swap(plan.script, before), lambda: swap(before, plan.script))
         for place, formula in plan.formulas.items():

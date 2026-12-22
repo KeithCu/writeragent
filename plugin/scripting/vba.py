@@ -28,8 +28,8 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
 
 _EPOCH = datetime.datetime(1899, 12, 30)
-_NUMBER_RE = re.compile(r"[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)(?:[ED][+-]?\d+)?", re.IGNORECASE)
-_LEADING_NUMBER_RE = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[ED][+-]?\d+)?", re.IGNORECASE)
+_NUMBER_RE = re.compile(r"[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)(?:[ED][+-]?\d+)?", re.IGNORECASE | re.ASCII)
+_LEADING_NUMBER_RE = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[ED][+-]?\d+)?", re.IGNORECASE | re.ASCII)
 _NOT_IN_1252 = (0x81, 0x8D, 0x8F, 0x90, 0x9D)  # codes that Windows passes on as they are
 _BASED_NUMBER_RE = re.compile(r"&(?:H(?P<hex>[0-9A-F]+)|O(?P<octal>[0-7]+))&?", re.IGNORECASE)
 
@@ -302,6 +302,8 @@ def val(s: str) -> Any:
     based = _BASED_NUMBER_RE.match(s)
     if based is not None:  # Val("&HFFFF") is -1, as an Integer with these bits is
         bits = _parse(based.group())
+        if bits >= 2**32:
+            raise OverflowError(f"{based.group()} has more than 32 bits")
         size = 16 if bits < 2**16 and not based.group().endswith("&") else 32
         return bits - 2**size if bits >= 2 ** (size - 1) else bits
     match = _LEADING_NUMBER_RE.match(s)
