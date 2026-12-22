@@ -128,6 +128,7 @@ Block = tuple[Stmt, ...]
 @dataclass(frozen=True)
 class Comment(Stmt):
     text: str
+    is_trailing: bool = False  # stands behind a statement, on the same line
 
 
 @dataclass(frozen=True)
@@ -268,7 +269,6 @@ class Procedure:
     kind: str  # "function", "sub" or "property"
     name: str
     line: int
-    is_private: bool = False
     is_static: bool = False
     params: tuple[Parameter, ...] = ()
     type: str | None = None
@@ -284,7 +284,6 @@ class Module:
     lower_bound: int = 0  # Option Base
     constants: dict[str, Variable] = field(default_factory=dict)  # by key()
     variables: set[str] = field(default_factory=set)  # key()s of module variables
-    types: set[str] = field(default_factory=set)  # key()s of Type and Enum names
     dll_functions: set[str] = field(default_factory=set)  # key()s of Declare names
     procedures: list[Procedure] = field(default_factory=list)
 
@@ -308,3 +307,30 @@ def walk(*nodes: Node) -> Iterator[Node]:
     for node in nodes:
         yield node
         yield from walk(*children(node))
+
+
+def statements(block: Block) -> Iterator[Stmt]:
+    """Every statement in *block* and in the blocks inside it."""
+
+    def inside(node: Node) -> Iterator[Stmt]:
+        if isinstance(node, Stmt):
+            yield node
+        if not isinstance(node, Expr):
+            for child in children(node):
+                yield from inside(child)
+
+    for statement in block:
+        yield from inside(statement)
+
+
+def expressions(statement: Stmt) -> Iterator[Expr]:
+    """The expressions of *statement* itself, without those of the statements inside it."""
+
+    def outside_blocks(node: Node) -> Iterator[Expr]:
+        for child in children(node):
+            if isinstance(child, Expr):
+                yield child
+            elif not isinstance(child, Stmt):
+                yield from outside_blocks(child)
+
+    return outside_blocks(statement)

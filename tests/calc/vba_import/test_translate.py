@@ -1,0 +1,263 @@
+# WriterAgent - AI Writing Assistant for LibreOffice
+# Copyright (c) 2026 KeithCu
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Tests for the Python that VBA functions become, and for what is refused."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from plugin.calc.vba_import.parser import parse_module
+from plugin.calc.vba_import.scope import Blocker, Project, Reason
+from plugin.calc.vba_import.translate import TranslatedFunction, python_name, script, translate
+from plugin.framework.uno_bootstrap import register_alias_importer
+from plugin.scripting.sandbox import install_alias_authorizer
+from tests.scripting.sandbox_support import sandbox_run
+
+
+def _translate(*modules: str) -> dict[str, TranslatedFunction | Blocker]:
+    return translate(Project([parse_module(f"Module{i}", text) for i, text in enumerate(modules)]))
+
+
+def _script(source: str) -> str:
+    functions = []
+    for answer in _translate(source).values():
+        assert isinstance(answer, TranslatedFunction), answer
+        functions.append(answer)
+    return script(functions)
+
+
+@pytest.fixture(autouse=True)
+def _writeragent_imports(alias_import_state):
+    """What the worker that runs =PY() does when it starts."""
+    install_alias_authorizer()
+    register_alias_importer()
+
+
+def _run(source: str, call: str) -> Any:
+    """The answer of a =PY() cell with the functions in the workbook's initialization script."""
+    outcome = sandbox_run(call, init_script=_script(source), init_session_id="init:vba", init_script_hash=str(hash(source)))
+    assert outcome["status"] == "ok", outcome
+    return outcome["result"]
+
+
+def test_the_menus_example():
+    source = """
+Function Commission(sales)
+  ' Two rates.
+  If sales > 10000 Then
+    Commission = sales * 0.08 ' the better one
+  Else
+    Commission = sales * 0.05
+  End If
+End Function
+"""
+    assert _script(source) == '''import writeragent.scripting.vba as vba
+
+
+def commission(sales):
+    # Two rates.
+    sales = vba.number(sales)
+    if sales > 10000:
+        return sales * 0.08  # the better one
+    else:
+        return sales * 0.05
+'''
+
+
+def test_types_constants_and_a_variable_that_holds_the_answer():
+    source = """
+Private Const TaxRate = 0.2
+Function NetTotal(price As Double, count As Integer, Optional code As String = "A") As Single
+  Dim i As Long, str As String, list(1 To 3) As Double
+  For i = 1 To count
+    If i Mod 2 = 0 Then list(2) = price: Exit For
+    NetTotal = NetTotal + price * (1 - TaxRate)
+  Next i
+  str = Left(code, 1) & i_text(count)
+  If str = "A2" Then Exit Function
+  NetTotal = NetTotal + list(2)
+End Function
+Function i_text(n As Integer) As String: i_text = CStr(n): End Function
+"""
+    assert _script(source) == '''import writeragent.scripting.vba as vba
+
+TAX_RATE = 0.2
+
+
+def net_total(price, count, code="A"):
+    price = vba.number(price)
+    count = vba.integer(count)
+    code = vba.text(code)
+    result = 0
+    list_ = vba.array(1, 3, 0)
+    for i in range(1, count + 1):
+        if i % 2 == 0:
+            list_[2] = price
+            break
+        result = vba.single(result + price * (1 - TAX_RATE))
+    str_ = code[:1] + i_text(count)
+    if str_ == "A2":
+        return result
+    result = vba.single(result + list_[2])
+    return result
+
+
+def i_text(n):
+    n = vba.integer(n)
+    return str(n)
+'''
+
+
+def test_select_and_loops():
+    source = """
+Function Grade(points As Double, marks As String)
+  Dim part
+  Select Case points / 10
+    Case Is < 0: Grade = "?"
+    Case 0 To 4, 5: Grade = "F"
+    Case Else
+      For Each part In Split(marks, ",")
+        If part = "x" Then Grade = "X": Exit Function
+      Next
+      Do Until Len(marks) > 3
+        marks = marks & "."
+      Loop
+      Grade = marks
+  End Select
+End Function
+"""
+    assert _script(source) == '''import writeragent.scripting.vba as vba
+
+
+def grade(points, marks):
+    points = vba.number(points)
+    marks = vba.text(marks)
+    case = points / 10
+    if case < 0:
+        return "?"
+    elif 0 <= case <= 4 or case == 5:
+        return "F"
+    else:
+        for part in vba.split(marks, ","):
+            if part == "x":
+                return "X"
+        while len(marks) <= 3:
+            marks = marks + "."
+        return marks
+'''
+
+
+@pytest.mark.parametrize(
+    ("body", "call", "expected"),
+    [
+        # Arguments: what a cell can hold.
+        ("Function F(x): F = x * 2: End Function", "[f(None), f('12'), f(True)]", [0, 24, -2]),
+        ("Function F(x As String): F = x & 1: End Function", "[f(None), f(2.0), f('a')]", ["1", "21", "a1"]),
+        ("Function F(x): If x = \"\" Then F = \"blank\" Else F = x\nEnd Function", "[f(None), f(0), f('a')]", ["blank", 0, "a"]),
+        ("Function F(x As Integer): F = x: End Function", "[f(2.5), f(3.5)]", [2, 4]),
+        ("Function F(a, b): F = a + b: End Function", "[f(1, 2), f('1', '2'), f('1', 2)]", [3, "12", 3]),
+        # 7 + " " is an error, so the + does not make a text of a number.
+        ("Function F(a): On Error GoTo 0: F = a + \"x\": End Function", "f('a')", "ax"),
+        # Answers: Empty shows as 0, a typed function has its own start value.
+        ("Function F(x): If x > 1 Then F = \"big\"\nEnd Function", "[f(2), f(1)]", ["big", 0]),
+        ("Function F(x) As String: If x > 1 Then F = \"big\"\nEnd Function", "[f(2), f(1)]", ["big", ""]),
+        ("Function F(n As Long)\nDim i\nFor i = 1 To n: F = F & i: Next\nEnd Function", "[f(3), f(0)]", ["123", 0]),
+        # Operators
+        ("Function F(a As Double, b As Double): F = (a \\ b) & \"/\" & (a Mod b): End Function", "[f(-7, 2), f(7.5, 2)]", ["-3/-1", "4/0"]),
+        ("Function F(x As Double): F = -x ^ 2 + 2 ^ 3 ^ 2: End Function", "f(2)", 60),
+        ("Function F(x As Boolean, n As Long): F = x * n: End Function", "f(True, 5)", -5),
+        ("Function F(a As Single, b As Double) As Boolean: F = a = b: End Function", "f(0.1, 0.1)", True),
+        ("Function F(s As Single): F = s & \"\": End Function", "f(0.1)", "0.1"),
+        ("Function F(x As Double): F = Not (x > 1 And x < 5) Xor x = 0: End Function", "[f(0), f(1), f(2)]", [False, True, False]),
+        ("Function F(s As String): F = s Like \"[A-Z]#*\": End Function", "[f('B12'), f('b12')]", [True, False]),
+        # Loops: limits that are not whole numbers, and steps down.
+        ("Function F(n As Double)\nDim i As Integer\nFor i = 0 To n: F = F + 1: Next\nEnd Function", "[f(2.5), f(3.5)]", [3, 5]),
+        ("Function F(n As Double)\nFor i = 1 To n: F = F + 1: Next\nEnd Function", "[f(2.9), f(0)]", [2, 0]),
+        ("Function F(n As Long)\nFor i = n To 1 Step -2: F = F & i: Next\nEnd Function", "f(5)", "531"),
+        ("Function F(n As Long)\nDo: n = n + 2: Loop While n < 5\nF = n\nEnd Function", "[f(1), f(9)]", [5, 11]),
+        # Arrays
+        ("Function F(n As Long)\nDim a(), b\nReDim a(1 To 2): a(1) = n\nb = a: b(1) = 0\nReDim Preserve a(1 To 3)\nF = a(1) & UBound(a) & UBound(b)\nEnd Function", "f(7)", "732"),
+        ("Function F(s As String): F = Split(s, \"-\")(1): End Function", "f('a-b')", "b"),
+        # Functions that call each other, and themselves.
+        ("Function F(n)\nIf n <= 1 Then F = 1 Else F = n * F(n - 1)\nEnd Function", "f(5)", 120),
+        ("Function F(ByVal s As String): F = G(s, 2): End Function\nFunction G(t, Optional n As Long): G = VBA.Right$(t, n): End Function", "[f('abc'), g('abc')]", ["bc", ""]),
+        # Dates are serial numbers.
+        ("Function F(d As Date): F = DateSerial(Year(d), Month(d) + 1, 0) - #1/1/2024#: End Function", "f(45337.5)", 59),
+        # Text with signs that mean something in Python.
+        ("Function F(s): F = \"a\\n\"\"\" & s & vbLf & Chr(9): End Function", "f('{}')", 'a\\n"{}\n\t'),
+    ],
+)
+def test_answers_in_the_sandbox(body, call, expected):
+    assert _run(body, call) == expected
+
+
+@pytest.mark.parametrize(
+    ("body", "word"),
+    [
+        ("Function F(x): F = Format(x, \"0.00\"): End Function", "Format()"),
+        ("Function F(x): F = Round(x, 2): End Function", "Round()"),
+        ("Function F(x As Long): F = x And 1: End Function", "And"),
+        ("Function F(x As Long): F = Not x: End Function", "Not"),
+        ("Function F(d As Date): F = \"Due \" & d: End Function", "d as text"),
+        ("Function F(x As Currency): F = x: End Function", "x As Currency"),
+        ("Function F(r As Range): F = r.Value: End Function", "r As Range"),
+        ("Function F(ParamArray a()): F = a(0): End Function", "a()"),
+        ("Function F(Optional a): F = 1: End Function", "Optional a"),
+        ("Function F(s As String): Mid(s, 1, 1) = \"x\": F = s: End Function", "Mid statement"),
+        ("Function F(x): On Error GoTo Bad: F = 1 / x\nExit Function\nBad: F = 0\nEnd Function", "On Error GoTo"),
+        ("Function F(n As Long)\nDim i\nFor i = 1 To n: Next\nF = i\nEnd Function", "i after its loop"),
+        ("Function F(n As Long)\nDim i\nFor i = 1 To n: i = i + 1: Next\nEnd Function", "i changes inside its loop"),
+        ("Function F(n As Long)\nDim i\nFor i = 0 To 1 Step 0.1: F = F + i: Next\nEnd Function", "Step"),
+        ("Function F(n As Long)\nDo While n > 0\nFor i = 1 To 3: Exit Do: Next\nLoop\nEnd Function", "Exit Do from an inner loop"),
+        ("Function F(n As Long)\nDim a(1, 2)\nF = a(0, 0)\nEnd Function", "a(…, …)"),
+        ("Function F(n As Long): F = Array(n, 2): End Function", "Array"),
+        ("Function F(n As Long): F = &HFFFF: End Function", "&HFFFF"),
+        ("Function F(n As Long): F = #May 5, 2024#: End Function", "#May 5, 2024#"),
+        ("Function F(n As Long): F = Len(n): End Function", "Len of a number"),
+    ],
+)
+def test_refused(body, word):
+    answer = _translate(body)["f"]
+    assert isinstance(answer, Blocker) and answer.word == word, answer
+
+
+def test_a_function_that_changes_its_callers_variable_is_not_called():
+    source = "Function F(n As Long)\nDim m As Long\nm = n\nF = G(m) + m\nEnd Function\nFunction G({} x As Long)\nx = x + 1\nG = x\nEnd Function"
+    refused = _translate(source.format("ByRef"))
+    assert isinstance(refused["f"], Blocker) and refused["f"].word == "G, which changes x"
+    assert isinstance(refused["g"], TranslatedFunction)
+    assert _run(source.format("ByVal"), "f(5)") == 11
+
+
+def test_refusals_reach_the_functions_that_call():
+    answers = _translate("Function F(x): F = G(x): End Function\nFunction G(x): G = H(x): End Function", "Function H(x): H = Hex(x): End Function")
+    assert [answer.word for answer in answers.values() if isinstance(answer, Blocker)] == ["G", "H", "Hex()"]
+
+
+def test_option_compare_text_and_option_base_are_refused():
+    for option, body in (("Option Compare Text", "F = 1"), ("Option Base 1", "Dim a(3)\nF = a(1)")):
+        answer = _translate(f"{option}\nFunction F(x)\n{body}\nEnd Function")["f"]
+        assert isinstance(answer, Blocker) and answer.word == option.removesuffix(" 1")
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [("TaxBand", "tax_band"), ("TAXBAND", "taxband"), ("HTMLText", "html_text"), ("Col2Row", "col2_row"), ("Lambda", "lambda_"), ("Data", "data_"), ("Len2", "len2")],
+)
+def test_python_name(name, expected):
+    assert python_name(name) == expected
+
+
+def test_two_different_things_with_one_python_name():
+    one = "Const RATE = 2\nFunction TaxBand(x)\nTaxBand = x * RATE\nEnd Function\n"
+    two = "Private Const RATE = 3\nFunction Fee(x)\nFee = x * RATE\nEnd Function\nFunction Tax_Band(x)\nTax_Band = -x\nEnd Function\n"
+    answers = _translate(one, two)
+    assert isinstance(answers["taxband"], TranslatedFunction)
+    assert answers["fee"] == Blocker(2, Reason.TWICE, "RATE")
+    assert answers["tax_band"] == Blocker(5, Reason.TWICE, "tax_band")
+    # The same constant in both modules is no problem.
+    assert isinstance(_translate(one, two.replace("3", "2"))["fee"], TranslatedFunction)

@@ -1,6 +1,6 @@
 # VBA functions to Python for `=PY()`: plan
 
-**Status: being built, one PR at a time ([section 10](#10-pull-requests)).** Built so far: reading the modules, finding the calling cells, and the reasons a function stays VBA (`plugin/calc/vba_import/`). Nothing is converted yet and there is no menu item. The pitch is in [collabora-feature-menu.md § 11](../scripting/collabora-feature-menu.md#11-vba-functions--python-not-implemented).
+**Status: being built, one PR at a time ([section 10](#10-pull-requests)).** Built so far (`plugin/calc/vba_import/`): reading the modules, finding the calling cells, the reasons a function stays VBA, and the translation of a function into Python. No cell is changed yet and there is no menu item. The pitch is in [collabora-feature-menu.md § 11](../scripting/collabora-feature-menu.md#11-vba-functions--python-not-implemented).
 
 Many Excel workbooks carry functions written in VBA and called from cells like built-in ones. This project translates the ones that take values and return a value into readable Python, and makes the cells call that Python through `=PY()`. Functions it cannot translate stay as they are, and the user is told why.
 
@@ -14,7 +14,7 @@ Function Commission(sales)                    def commission(sales):
 End Function
 ```
 
-The right side is the output of a throwaway prototype written to test this plan. `=Commission(B2)` becomes `=PY("commission(data)"; B2)`.
+The right side is what the translator writes. `=Commission(B2)` becomes `=PY("commission(data)"; B2)`.
 
 ## Contents
 
@@ -54,16 +54,16 @@ Many of those files are copies of the same workbook. They call 109 different fun
 
 The feature menu's 56% and 84% came from the word search and were upper bounds.
 
-**The prototype** translates 231 of those 541 functions. Its answers were compared four ways:
+**The translator in the repo** ([translate.py](../../plugin/calc/vba_import/translate.py)) translates 326 of those 541 functions (60%). Its answers were compared four ways:
 
 | Compared with | Result |
 |---|---|
-| The answers Excel saved in the Enron `.xls` files, read with a separate library because LibreOffice drops them ([section 9](#9-how-answers-are-checked)) | 25,404 of 25,404 cells equal, in type and value; 8 functions, many cells in copies of one workbook |
-| The answers Excel saved in public `.xlsm` files, read from the file | 65 of 65 cells equal, 6 functions |
-| LibreOffice Basic running the original on generated inputs, 152 functions finished | 117 equal on every input; 8 gave a different value at least once; 27 differ only in whether there is an error |
-| The worked examples in xlib's comments | 88 equal, 19 not |
+| The answers Excel saved in the Enron `.xls` files, read with a separate library because LibreOffice drops them ([section 9](#9-how-answers-are-checked)) | 24,315 of 24,315 cells equal, in type and value; 12 functions, many cells in copies of one workbook |
+| LibreOffice Basic running the original on generated inputs, 322 functions finished | 273 equal on every input; 45 differ only in whether there is an error; 4 gave a different value at least once, each time where Basic does not do what Microsoft documents |
+| The worked examples in xlib's comments | 106 equal, 5 not: the comment gives a number where the function returns text (3), an old name of the library, and an error where the code gives none |
+| The same Python in both `=PY()` engines and outside them | 1,520 of 1,520 calls equal |
 
-The differences were worth more than the matches. They are the source of several rules in section 6.
+A prototype came first. Where it differed from Excel or Basic is where several rules in section 6 come from.
 
 ## 2. Scope
 
@@ -91,7 +91,7 @@ LibreOffice already does it. When it opens an `.xlsm`, `.xlsb` or `.xls`, every 
 
 ## 4. Parser
 
-Hand-written: a line joiner, a tokenizer, an expression parser with VBA's operator order, and a statement parser. The prototype is about 350 lines and reads 1,955 of 1,964 functions in the public collections and 848 of 853 in the Enron files. LibreOffice's own Basic parser is not reachable from Python.
+Hand-written: a line joiner, a tokenizer, an expression parser with VBA's operator order, and a statement parser. LibreOffice's own Basic parser is not reachable from Python.
 
 One rule: **a line the parser does not understand refuses the function that holds it, never the module, and is never skipped.** A function that contains conditional compilation (`#If VBA7`) is refused too.
 
@@ -106,21 +106,21 @@ One rule: **a line the parser does not understand refuses the function that hold
 | `As String`, or no type but only used as text | `x = vba.text(x)` | `""` | `"12"` | `"abc"` | error |
 | No type, used both ways | `x = vba.value(x)` | `None` | `"12"` | `"abc"` | error |
 
-"Only used as a number" is decided from the body: an operand of `-`, `*`, `/`, `^`, `Mod`, `\`, compared with a number, or passed to `Abs`, `Int` and the like. If an argument without a type is also compared with, or added to, another argument without a type, numeric text could change the answer (VBA compares and joins text). Then the door is `vba.number(x, text=False)`, which gives an error for text instead of guessing.
+"Only used as a number" is decided from the body: an operand of `-`, `*`, `/`, `^`, `Mod`, `\`, compared with a number, or passed to `Abs`, `Int` and the like. If an argument without a type is also compared with, or added to, another argument without a type, numeric text could change the answer (VBA compares and joins text). Then the door is `vba.number(x, text=False)`, which gives an error for text instead of guessing. An argument that is compared with `""` keeps its kind (`vba.value`), because a number would hide a blank.
 
-**The way out.** A path that ends in an untyped value can end in `Empty`, which Excel shows as 0 and `=PY()` as an empty cell. Only those functions return through `vba.result(x)`. A whole number too large for a cell is an error there and in the helpers, as in VBA; plain Python would return its digits as text.
+**The way out.** A path that ends in an untyped value can end in `Empty`, which Excel shows as 0 and `=PY()` as an empty cell. Only those functions return through `vba.result(x)`, or `return result or 0` when some path sets no answer. A whole number too large for a cell is an error there and in the helpers, as in VBA; plain Python would return its digits as text.
 
 **A helper only where the plain operator would be silently wrong.** `a * b`, `a > b` and `len(s)` stay as they are when both types are known. `vba.mod(a, b)` appears because Python's `%` gives another sign.
 
-**The helper module.** `plugin/scripting/vba.py`: standard library only, no UNO, imported in the generated code as `from writeragent.scripting import vba`, with `plugin.scripting.vba` listed in `PUBLIC_PLUGIN_IMPORTS`. It has to be in both the LibrePy and the compute bundle. The `calc.*` helpers are in neither, so translated code must not depend on them. The one helper it borrows is [`number_format.py`](../../plugin/scripting/venv/number_format.py), which ships in both.
+**The helper module.** `plugin/scripting/vba.py`: standard library only, no UNO, imported in the generated code as `import writeragent.scripting.vba as vba`, with `plugin.scripting.vba` listed in `PUBLIC_PLUGIN_IMPORTS`. It has to be in both the LibrePy and the compute bundle. The `calc.*` helpers are in neither, so translated code must not depend on them. The one it can borrow later, for `Format`, is [`number_format.py`](../../plugin/scripting/venv/number_format.py), which ships in both.
 
 **Style.**
 
 - `TaxBand` becomes `tax_band`. VBA names ignore case, so the spelling in the declaration wins. A name that Python or `=PY()` uses gets a trailing `_`: `str`, `len`, `data`, `ranges`, `result`, the pre-imported `np`, `pd`, `plt`, `dt`, `st`, `xl`, and the injected `run_sql`, `session_duckdb`, `scoped_dir`.
 - `TaxBand = x` as the last step on a path becomes `return x`. Otherwise a local `result` holds it.
-- Comments are kept above the statement they stood on.
+- Comments are kept, on their own line or behind the statement they stood behind.
 - Variables are set at the top only when some path reads them before setting them.
-- Syntax the sandbox refuses (`:=`, `match`, decorators, `yield`, `global`) is not generated. 780 of 780 prototype calls gave the same answer in the sandbox and in plain Python.
+- Syntax the sandbox refuses (`:=`, `match`, decorators, `yield`, `global`) is not generated. The import has to be written with `as`: the sandbox refuses `from writeragent.scripting import vba`.
 
 ## 6. Where VBA and Python differ quietly
 
@@ -149,7 +149,9 @@ One rule: **a line the parser does not understand refuses the function that hold
 | `"Due " & d` with a `Date` writes the short date of the user's region | the serial number, `Due 46378` | refuse text made from a `Date`, except `Format` with a fixed code; refuse the function when a calling cell passes a date-formatted cell to an argument used as text |
 | `Chr(150)` is an en dash and `Asc("€")` is 128 (Windows code page) | `'\x96'` and 8364 | `chr` for a literal below 128, else `vba.chr`, `vba.asc`; `ChrW` and `AscW` are plain |
 | `IsNumeric("$5")` and `IsNumeric("&H10")` are `True` | depends on the helper | `vba.isnumeric` answers for plain numbers and for text without digits, and is an error for the forms in between until Excel has settled them ([section 12](#12-not-known-yet)) |
-| `CLng("&HFF")` is 255 | an error | `vba.number` reads `&H` and `&O` |
+| `CLng("&HFF")` is 255 | an error | `vba.number` reads `&H` and `&O`. `Val("&HFFFF")` is -1, as the literal is |
+| `Len(x)` of a number counts bytes, of an untyped value its characters | an error, or the characters | refuse when `x` is a number |
+| `DateAdd("d", 1.5, d)` rounds the count | adds half a day | an error until Excel has settled which way ([section 12](#12-not-known-yet)) |
 | A function that sets nothing returns `0`, `""` or `Empty`, and the cell shows `0` for `Empty` | an empty cell | end with `return 0` or `return ""` |
 | `Trim` removes spaces only | `strip()` removes tabs too | `strip(" ")` |
 | `Round(2.5)` is 2 | 2 | plain `round` for one argument; `Round(x, n)` is refused until Excel has settled how it treats `2.675` ([section 12](#12-not-known-yet)) |
@@ -164,7 +166,7 @@ One rule: **a line the parser does not understand refuses the function that hold
 **Two things `=PY()` does to a cell before Python sees it** ([calc_addin_data.py](../../plugin/calc/calc_addin_data.py), `_unwrap_cell`):
 
 - Empty text becomes a blank. A cell with `=IF(A1="";"";…)` counts as 0 here, while Excel gives `#VALUE!` for `""` into a `Double`. `IsEmpty` on an argument is refused, because it cannot tell the two apart.
-- The text `TRUE` or `FALSE` becomes a logical value, and a logical cell becomes `1` or `0`. VBA sees text in the first case and `-1` or `0` in the second.
+- A logical cell becomes `1` or `0`. VBA sees `-1` or `0`.
 
 **Known differences that are accepted:**
 
@@ -172,6 +174,8 @@ One rule: **a line the parser does not understand refuses the function that hold
 - `And`, `Or` and `IIf` evaluate everything in VBA. `x <> 0 And 1 / x > 1` and `IIf(x = 0, 0, 1 / x)` are errors in Excel for 0, and give `False` and `0` here.
 - Excel shows `#VALUE!` for any error inside a function. `=PY()` shows the kind: `#DIV/0!`, `#NUM!`, `#VALUE!`.
 - A function that returns the text `"#N/A"` shows text in Excel and a real `#N/A` error here.
+- `UCase("ß")` is `ß` in VBA and `SS` in Python.
+- A product of whole numbers above 1.8E308 is an overflow in Excel. Python has no limit there, and the cell shows an error or the digits.
 - Characters outside the basic plane count as 2 in VBA's `Len` and 1 in Python.
 
 ## 7. Cells
@@ -224,12 +228,12 @@ It ships in WriterAgent first. LibrePy and the compute bundle get the helper mod
 
 ## 10. Pull requests
 
-Stacked, each with its tests. Percentages are of the 541 public functions that qualify. The one for PR 2 was measured with the prototype. Those for PR 4 to 7 add up the first reason the prototype gave for each refusal. A function can have a second reason, so they are upper limits.
+Stacked, each with its tests. Percentages are of the 541 public functions that qualify. Those for PR 4 to 7 add up the first reason the prototype gave for each refusal. A function can have a second reason, so they are upper limits.
 
 | # | What | Measured by | Stop if |
 |---|---|---|---|
 | 1 | **Read and report** (built). `plugin/calc/vba_import/`: get the modules (`survey.py`), parse (`parser.py`, `nodes.py`), list each function with the cells that call it and what stops it from being converted (`scope.py`). | Reads 99% of the functions in the samples | below 95% |
-| 2 | **Translate.** Types, the door, arithmetic, comparison, `If`, `Select Case`, loops, one-dimensional arrays, common text, number and date functions, `vba.py`. No menu yet. | About 40% translated; the table in section 6 as tests; Basic and xlib agree | a quiet difference turns up that is neither a rule nor on the list of accepted ones, and cannot be made one |
+| 2 | **Translate** (built: `translate.py`, `kinds.py`, `flow.py`, `plugin/scripting/vba.py`). Types, the door, arithmetic, comparison, `If`, `Select Case`, loops, one-dimensional arrays, common text, number and date functions, `vba.py`. No menu yet. | 60% translated; the table in section 6 as tests; Basic and xlib agree | a quiet difference turns up that is neither a rule nor on the list of accepted ones, and cannot be made one |
 | 3 | **Cells.** Replace calls, store the script, compare with saved answers, menu item, report. First version for users. | First test: saved answers are read from an `.xlsm`, filled-down formulas included. Then a real `=PY()` cell through the initialization script, and a wrong translation planted in the test is caught | saved answers cannot be read reliably |
 | 4 | **Range arguments** read for their values, also `As Object`. Reading past the end of the range is an error, because VBA would read the next cells. | Enron: 25 of 109 functions, 173,000 of 268,000 cells | |
 | 5 | **More language:** `ParamArray`, arrays in a `Variant`, two dimensions, the `Mid` statement, `IsMissing`, omitted arguments. | At most 80% | it adds less than 10 points |
