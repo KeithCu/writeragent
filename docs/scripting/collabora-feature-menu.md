@@ -22,7 +22,7 @@
 | **4. Local OCR & Layout Extraction** | Writer, Calc, Draw, Impress | Docling/PaddleOCR extracts text & structured HTML tables from embedded images (`plugin/vision/`) |
 | **5. Document Scripts & Scripting API** | Calc, Writer, Draw | Attach scripts to documents (`wa.doc` / `wa.scripts`), run document scripts, and opt-in non-UNO WriterAgent tools (`wa.web`, `wa.image.generate`, …) |
 | **6. Trusted Domain Helpers** | Calc, Writer | 40+ curated helpers for EDA, Viz, Forecasting, Optimization, Quant, SymPy, Pint Units, NLP, DuckDB SQL |
-| **7. Calc → `=PY()` Conversion & `calc.*`** | Calc | Convert existing spreadsheet formulas to `=PY()`, backed by 370 Calc-parity helpers (`calc.sumif`, `calc.xlookup`, …) |
+| **7. Calc → `=PY()` Conversion & `calc.*`** | Calc | Convert existing spreadsheet formulas to `=PY()`, backed by 371 Calc-parity helpers (`calc.sumif`, `calc.xlookup`, …) |
 | **8. Jupyter `.ipynb` Import & Run** | Writer | `File → Open` `.ipynb` into Writer with editable code fields, in-flow ▶ buttons, and shared kernel |
 | **9. `writeragent_api.py` (`wa.*`)** | Calc, Writer, Draw | 36+ Pythonic object proxies (`wa.writer`, `wa.calc`, `wa.chart`, `wa.table`, …) generated from LLM tool schemas |
 | **10. Hybrid FTS5 + Embeddings Search** | All (folder) | Local `corpus.db` combining SQLite FTS5 keyword search and `sqlite-vec` semantic search with RRF fusion |
@@ -237,7 +237,7 @@ A few helpers are short on purpose (`format_currency`, `symbolic_simplify`, `dif
 - **What it does:** `=ROUND(B2*C2;2)` becomes `=PY("calc.round_(data[0] * data[1], 2)";B2;C2)`. The ranges are arguments of `=PY()`, so Calc still recalculates in the right order.
 - **Readable output:** the code has no parentheses it does not need, and a long formula goes over several lines with each `IF` branch on its own.
 - **Safety net:** by default every converted cell is compared with Calc's own value, and a cell that differs gets its Calc formula back. It checks today's values only, ignores differences in the last digits, and does not tell one error from another.
-- **`calc.*` helpers:** 370 functions with Calc's own rules (`calc.sumif`, `calc.xlookup`, `calc.pmt`, …). Any `=PY()` cell or script in WriterAgent can use them.
+- **`calc.*` helpers:** 371 functions with Calc's own rules (`calc.sumif`, `calc.xlookup`, `calc.pmt`, …). Any `=PY()` cell or script in WriterAgent can use them.
 
 ### Current Status (December 2026)
 
@@ -251,7 +251,6 @@ Measured on 188 public workbooks in LibreOffice 26.8: 58 test workbooks the conv
 | 70 newer workbooks (GitHub) | 40,576 | 31,972 | 31,138 | 97.4% |
 
 - **What stays a Calc formula:** mostly array formulas, links to other files, `SUBTOTAL`, broken references and a workbook's own VBA functions. A formula without a function, such as `=A1*2`, stays too.
-- **Main limit today:** `$` in references is lost, so a converted cell cannot be copied down. It has a small fix.
 - **Speed:** each converted cell is a call to Python, so a sheet with thousands of them recalculates slowly. A cell took 6 to 16 ms, measured before the compiled `=PY()` engine became the default.
 
 ---

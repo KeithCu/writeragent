@@ -1356,6 +1356,13 @@ def test_excel_2010_names_without_an_older_twin():
     assert exec_result(translate_formula("=COVARIANCE.S(A1:A5;B1:B5)", "C1"), data) == pytest.approx(4.1)
 
 
+def test_covariance_skips_pairs_with_text_or_an_empty_cell():
+    # LibreOffice 26.8: 3.28 and 4.1, from the five complete pairs.
+    data = [["Age", 1, 2, 4, 7, 3, None], ["Pay", 5, 3, 9, 8, 4, 6]]
+    assert exec_result(translate_formula("=COVAR(A1:A7;B1:B7)", "C1"), data) == pytest.approx(3.28)
+    assert exec_result(translate_formula("=COVARIANCE.S(A1:A7;B1:B7)", "C1"), data) == pytest.approx(4.1)
+
+
 def test_correl_skips_a_header_row():
     data = [["Age", 1, 2, 4, 7, 3], ["Pay", 5, 3, 9, 8, 4]]
     assert exec_result(translate_formula("=CORREL(A1:A6;B1:B6)", "C1"), data) == pytest.approx(0.688031814737283)
@@ -1572,7 +1579,7 @@ def test_translate_numbers_agg_rejects_string_literal():
         pytest.param(
             "=AVERAGE($A$1:.$A$10)",
             "np.mean(calc.numbers(np.asarray(calc.trimrange(data, 2, 2), dtype='object')))",
-            ["A1:A10"],
+            ["$A$1:$A$10"],
             True,
             id="dollar_cell",
         ),
@@ -1674,13 +1681,13 @@ def test_translate_trim_reference_whole_axis_clips():
     res_col = translate_formula("=AVERAGE(a:.a)", "B1")
     assert res_col.ok
     assert emit_py_formula(res_col.code, res_col.data_ranges, sheet_bounds=bounds, current_sheet="Sheet1") == (
-        '=PY("np.mean(calc.numbers(np.asarray(calc.trimrange(data, 2, 2), dtype=\'object\')))";A1:A10)'
+        '=PY("np.mean(calc.numbers(np.asarray(calc.trimrange(data, 2, 2), dtype=\'object\')))";A$1:A$10)'
     )
 
     res_row = translate_formula("=AVERAGE(1.:.3)", "B1")
     assert res_row.ok
     assert emit_py_formula(res_row.code, res_row.data_ranges, sheet_bounds=bounds, current_sheet="Sheet1") == (
-        '=PY("np.mean(calc.numbers(np.asarray(calc.trimrange(data, 3, 3), dtype=\'object\')))";A1:C3)'
+        '=PY("np.mean(calc.numbers(np.asarray(calc.trimrange(data, 3, 3), dtype=\'object\')))";$A1:$C3)'
     )
 
 
@@ -1796,6 +1803,22 @@ def test_translate_single_cell_blank_tests(formula, expected):
         assert got == want, (case, got)
 
 
+@pytest.mark.parametrize(
+    ("formula", "expected"),
+    [
+        ("=SUM($A$1:$A$3)", ["$A$1:$A$3"]),
+        ("=VLOOKUP(A2;$H$2:$J$9;3;0)", ["A2:A2", "$H$2:$J$9"]),
+        ("=ROUND(B$2*$C3;2)", ["B$2", "$C3"]),
+        ("=SUM($Sheet2.$A$1:B2)", ["Sheet2.$A$1:B2"]),
+        ("=ABS(A1)+ABS($A$1)", ["A1", "$A$1"]),  # they part when the formula is copied
+        ("=ABS($A$1)+ROUND($A$1;0)", ["$A$1"]),
+        ('=IF(ISBLANK($A$1);0;B1)', ["B1", "ISBLANK($A$1)"]),
+    ],
+)
+def test_translate_keeps_the_dollar_signs(formula, expected):
+    assert translate_formula(formula, "E2").data_ranges == expected
+
+
 def test_translate_one_cell_is_passed_as_a_one_cell_range():
     # =LEN(A1) reads A1:A1, whose empty cell arrives as None, so no ISBLANK argument is needed.
     res = translate_formula("=LEN(A1)", "B1")
@@ -1803,7 +1826,7 @@ def test_translate_one_cell_is_passed_as_a_one_cell_range():
     assert res.data_ranges == ["A1:A1"]
     assert "ISBLANK" not in res.code
     res = translate_formula("=CONCAT(Sheet2.$B$3;C1)", "B1")
-    assert res.data_ranges == ["Sheet2.B3:B3", "C1:C1"]
+    assert res.data_ranges == ["Sheet2.$B$3:$B$3", "C1:C1"]
 
 
 @pytest.mark.parametrize("formula", ["=ISTEXT(A1)", "=ISBLANK(A1)"])
@@ -1865,7 +1888,7 @@ def test_translate_range_blanks_follow_calc():
         # A row range gives the cell in the formula's column, a column range the one in its row.
         ("=ABS(K9:N9)", "N96", ["N9"]),
         ("=ACOS(L102:L105)", "O104", ["L104"]),
-        ("=ROUND($Inputs.$E$26:$I$26;0)", "F30", ["Inputs.F26"]),
+        ("=ROUND($Inputs.$E$26:$I$26;0)", "F30", ["Inputs.F$26"]),
         # Through IF the argument is still one value; other ranges keep their place in data.
         ("=IF(A1>0;ROUND(B1:B5;2);0)", "C3", ["A1", "B3"]),
         ("=A1+ABS(A2:A4)*A1", "B3", ["A1", "A3"]),

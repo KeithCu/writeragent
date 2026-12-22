@@ -14,7 +14,7 @@ import ast
 import re
 from typing import TYPE_CHECKING
 
-from plugin.calc.address_utils import format_range, parse_address, split_sheet_prefix
+from plugin.calc.address_utils import index_to_column, parse_address, split_sheet_prefix
 from plugin.calc.spreadsheet_import.models import SheetModel, TranslationResult, VectorRun
 
 if TYPE_CHECKING:
@@ -116,7 +116,7 @@ def is_elementwise_code(code: str) -> bool:
     return True
 
 
-def _single_numeric_ref(model: SheetModel, translation: TranslationResult | None) -> tuple[int, int, str] | None:
+def _single_numeric_ref(model: SheetModel, translation: TranslationResult | None) -> tuple[int, int, str, str] | None:
     if translation is None or not (translation.ok and translation.code and translation.data_ranges and len(translation.data_ranges) == 1):
         return None
     ref = translation.data_ranges[0]
@@ -127,13 +127,14 @@ def _single_numeric_ref(model: SheetModel, translation: TranslationResult | None
     # Check model.cells before parse_address so a named range (e.g. PRICES)
     # returns None instead of hitting parse_address's column-letter contract.
     # One text or blank cell would make numpy fail for the whole shared =PY column.
-    record = model.cells.get(ref)
+    cell = ref.replace("$", "")
+    record = model.cells.get(cell)
     if record is None or isinstance(record.value, bool) or not isinstance(record.value, (int, float)):
         return None
     if not is_elementwise_code(translation.code):
         return None
-    ref_col, ref_row = parse_address(ref)
-    return ref_col, ref_row, translation.code
+    ref_col, ref_row = parse_address(cell)
+    return ref_col, ref_row, translation.code, "$" if ref.startswith("$") else ""
 
 
 def detect_vectorized_columns(
@@ -143,20 +144,21 @@ def detect_vectorized_columns(
     """Detect consecutive filled-down columns that one shared ``=PY()`` can compute."""
     runs: list[VectorRun] = []
     current_cells: list[str] = []
-    current_key: tuple[int, str, int, int] | None = None
+    current_key: tuple[int, str, int, int, str] | None = None
     first_ref_row = 0
     last_row = -1
 
     def _flush() -> None:
         if len(current_cells) >= 2 and current_key is not None:
-            _col, code, ref_col, _row_offset = current_key
+            _col, code, ref_col, _row_offset, dollar = current_key
             # Flatten data[0] (the 2-D column range) to 1-D so [int(data[1])] indexes by the 0-based row offset.
             # Multi-arg =PY() passes all arguments in data[], so index data[0] (the column range)
             # by int(data[1]) (the 0-based row offset). The element-wise gate has already rejected
             # string constants, so this only touches the name `data`.
             vec_code = re.sub(r"(?<!np\.asarray\()\bdata\b", "np.asarray(data[0]).ravel()", code)
             vec_code = f"({vec_code})[int(data[1])]"
-            col_range = format_range(ref_col, first_ref_row, ref_col, first_ref_row + len(current_cells) - 1)
+            letter = f"{dollar}{index_to_column(ref_col)}"
+            col_range = f"{letter}{first_ref_row + 1}:{letter}{first_ref_row + len(current_cells)}"
             runs.append(VectorRun(cells=list(current_cells), code=vec_code, column=col_range))
 
     for addr in sorted(translations, key=parse_address):
@@ -169,8 +171,8 @@ def detect_vectorized_columns(
             current_cells = []
             current_key = None
             continue
-        ref_col, ref_row, code = ref_info
-        key = (col, code, ref_col, ref_row - row)
+        ref_col, ref_row, code, dollar = ref_info
+        key = (col, code, ref_col, ref_row - row, dollar)
         if current_cells and key == current_key and row == last_row + 1:
             current_cells.append(addr)
         else:

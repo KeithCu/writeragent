@@ -512,6 +512,9 @@ class _ContentCellsEnum:
     def getByIndex(self, index):
         return self._ranges[int(index)]
 
+    def getRangeAddresses(self):
+        return tuple(rng.getRangeAddress() for rng in self._ranges)
+
 
 class CalcSheetsStub:
     """XSpreadsheets-like collection."""

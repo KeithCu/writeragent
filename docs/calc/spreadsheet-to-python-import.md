@@ -41,6 +41,8 @@ A message box then gives the counts and, when verify put formulas back, the firs
 
 Only cells that convert are written. Formats, colors, widths, names, charts and pivot tables stay as they were. A spreadsheet that is open read-only has to be switched to Edit Mode first, because Calc does not copy its sheets.
 
+The copy also holds the `=PY()` cells the sheet already had. If such a cell spills its result into the cells next to it, there are now two with the same code, and neither updates its spill until one of the sheets is deleted. Copying a sheet by hand does the same.
+
 ## What converts and what stays
 
 | Before | After |
@@ -66,7 +68,7 @@ A long formula is laid out over several lines, one `IF` branch to a line:
 )
 ```
 
-Every range the formula reads is an argument of `=PY()`, so Calc still knows what depends on what and recalculates in the right order. A whole column or row is cut to the used cells: `F:F` becomes `F1:F55`, and data added below row 55 later is not read. The code never looks a cell up by itself. This is the difference from Excel's `xl("A1:B10")`, where the reference is inside the code.
+Every range the formula reads is an argument of `=PY()`, so Calc still knows what depends on what and recalculates in the right order. A reference keeps its `$` signs, so a converted cell can be copied down like the original. The exceptions are `ROW`, `COLUMN`, `ROWS` and `COLUMNS`, which are written as a number. A whole column or row is cut to the used cells: `F:F` becomes `F$1:F$55`, and data added below row 55 later is not read. The code never looks a cell up by itself. This is the difference from Excel's `xl("A1:B10")`, where the reference is inside the code.
 
 Constants, text and existing `=PY()` cells are kept. A formula with no function call, such as `=A1*2` or `=B3`, stays a Calc formula on purpose: Python would add nothing.
 
@@ -118,7 +120,7 @@ The report gives each cell that stayed native a reason: `UNSUPPORTED_FUNCTION`, 
 
 ## The `calc.*` helpers
 
-Where plain Python would give a different answer from Calc, the code calls a helper: `calc.sumif`, `calc.xlookup`, `calc.networkdays`. There are 370, in `plugin/scripting/venv/calc_functions_*.py`, and any `=PY()` cell or script in WriterAgent can use them. `calc` is there without an import, like `np` and `pd`.
+Where plain Python would give a different answer from Calc, the code calls a helper: `calc.sumif`, `calc.xlookup`, `calc.networkdays`. There are 371, in `plugin/scripting/venv/calc_functions_*.py`, and any `=PY()` cell or script in WriterAgent can use them. `calc` is there without an import, like `np` and `pd`.
 
 Some have no Calc function of their own and are useful in hand-written code:
 
@@ -217,17 +219,16 @@ A converted cell takes 6 to 16 ms to recalculate, so a sheet with 7,000 of them 
 
 ## What is still worth doing
 
-**Recommendation: stop adding functions, fix three things in the menu command, then make the code easier to read.** Coverage has reached the point where more of it helps very few workbooks. Of 17,436 formulas left in the fresh workbooks, 78 need a function we could add. Array formulas are the largest group, but most of the ones that could convert are in one workbook. The rest are links to missing files, broken references, VBA, or formulas that are better left to Calc.
+**Recommendation: stop adding functions, fix two things in the menu command, then make the code easier to read.** Coverage has reached the point where more of it helps very few workbooks. Of 17,436 formulas left in the fresh workbooks, 78 need a function we could add. Array formulas are the largest group, but most of the ones that could convert are in one workbook. The rest are links to missing files, broken references, VBA, or formulas that are better left to Calc.
 
-The match rates above do not show the three problems below. They were found by running the menu command itself and using the sheet it makes.
+The match rates above do not show the two problems below. They were found by running the menu command itself and using the sheet it makes.
 
 ### Fix these first
 
 | | Problem | Seen in | Work |
 | :--- | :--- | :--- | :--- |
-| 1 | **`$` is dropped from references.** `=SUM($A$1:$A$3)` becomes `…;A1:A3)`. The value is right, but copying the cell down then reads the wrong cells, without any error. | 13,213 of 61,168 converted cells, in 70 workbooks | Small. Keep the reference as it was written |
-| 2 | **Looking up an empty cell in a range of 100 cells or more goes wrong.** `INDEX`, `VLOOKUP` and `XLOOKUP` give `#NUM!` where Calc gives 0 or nothing, and `IF(INDEX(…)<>0;…)` takes the wrong branch. Verify catches it only if the cell is empty on the day of conversion. | 531 cells in one workbook when it is converted in place. Any lookup table with a hole can hit it | Small. The helper gets NaN for the empty cell and should treat it as empty |
-| 3 | **Nobody is told what stayed native.** The message box gives counts only. | Every conversion | Small. The report already has each cell and its reason; list them in the box or on a sheet |
+| 1 | **Looking up an empty cell in a range of 100 cells or more goes wrong.** `INDEX`, `VLOOKUP` and `XLOOKUP` give `#NUM!` where Calc gives 0 or nothing, and `IF(INDEX(…)<>0;…)` takes the wrong branch. Verify catches it only if the cell is empty on the day of conversion. | 531 cells in one workbook when it is converted in place. Any lookup table with a hole can hit it | Small. The helper gets NaN for the empty cell and should treat it as empty |
+| 2 | **Nobody is told what stayed native.** The message box gives counts only. | Every conversion | Small. The report already has each cell and its reason; list them in the box or on a sheet |
 
 ### Worth it only if someone asks
 
@@ -297,7 +298,6 @@ Not worth a helper at all:
 
 ## Open
 
-- `[fidelity S many]` `$` is dropped from references, so a converted cell cannot be copied down. (§ Fix these first)
 - `[fidelity S few]` `INDEX`, `VLOOKUP` and `XLOOKUP` of an empty cell in a range of 100 cells or more give `#NUM!`. (§ Fix these first)
 - `[feature S many]` Show which cells stayed native and why; the report has it. (§ Fix these first)
 - `[feature M few]` Easier code: names instead of `data[0]`, shorter comparisons and joins. (§ Easier to read)
