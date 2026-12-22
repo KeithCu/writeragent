@@ -824,3 +824,117 @@ def test_keep_text_yields_to_missing_key_placeholder():
             keep_text=True,
         )
     ctrl.setText.assert_called_with("(Enter API Key to load models)")
+
+
+def test_google_combo_lists_each_model_once(tmp_path):
+    from plugin.framework.config import reset_config_for_tests, save
+
+    cfg_file = tmp_path / "writeragent.json"
+    google_ep = "https://generativelanguage.googleapis.com/v1beta/openai"
+    google_norm = "https://generativelanguage.googleapis.com"
+    reset_config_for_tests()
+    try:
+        with patch("plugin.framework.config.get_config_file_path", return_value=str(cfg_file)):
+            reset_config_for_tests()
+            save({
+                "endpoint": google_ep,
+                "text_model": "models/gemini-4-helium",
+                f"model_lru@{google_norm}": ["models/gemini-4-helium", "gemini-4-helium"],
+            })
+            ctrl = MagicMock()
+            ctrl.getItemCount.return_value = 0
+            shown = populate_combobox_with_lru(
+                ctrl,
+                "models/gemini-4-helium",
+                "model_lru",
+                google_ep,
+                remote_models=["gemini-4-helium", "gemini-3.1-pro"],
+                api_key_override="sk-google",
+            )
+            items = list(ctrl.addItems.call_args[0][0])
+            assert items.count("gemini-4-helium") == 1
+            assert "models/gemini-4-helium" not in items
+            assert shown == "gemini-4-helium"
+            ctrl.setText.assert_called_with("gemini-4-helium")
+    finally:
+        reset_config_for_tests()
+
+
+def test_google_image_combo_normalizes_fallback_from_other_saved_endpoint(tmp_path):
+    from plugin.framework.config import reset_config_for_tests, save
+
+    cfg_file = tmp_path / "writeragent.json"
+    anthropic_ep = "https://api.anthropic.com/v1"
+    google_ep = "https://generativelanguage.googleapis.com/v1beta/openai"
+    reset_config_for_tests()
+    try:
+        with patch("plugin.framework.config.get_config_file_path", return_value=str(cfg_file)):
+            reset_config_for_tests()
+            save({
+                "endpoint": anthropic_ep,
+                "image_model": "models/gemini-3.1-flash-image",
+            })
+            ctrl = MagicMock()
+            ctrl.getItemCount.return_value = 0
+            shown = populate_combobox_with_lru(
+                ctrl,
+                "",
+                "image_model_lru",
+                google_ep,
+                remote_models=["gemini-3.1-flash-image"],
+                api_key_override="sk-google",
+            )
+            items = list(ctrl.addItems.call_args[0][0])
+            assert items == ["gemini-3.1-flash-image"]
+            assert shown == "gemini-3.1-flash-image"
+            ctrl.setText.assert_called_with("gemini-3.1-flash-image")
+    finally:
+        reset_config_for_tests()
+
+
+def test_saved_gemini_model_not_shown_on_anthropic(tmp_path):
+    from plugin.framework.config import reset_config_for_tests, save
+    from plugin.framework.model_lru import MODEL_PLACEHOLDER_CONN_FAILED
+
+    cfg_file = tmp_path / "writeragent.json"
+    google_ep = "https://generativelanguage.googleapis.com/v1beta/openai"
+    anthropic_ep = "https://api.anthropic.com/v1"
+    reset_config_for_tests()
+    try:
+        with patch("plugin.framework.config.get_config_file_path", return_value=str(cfg_file)):
+            reset_config_for_tests()
+            save({
+                "endpoint": google_ep,
+                "text_model": "models/gemini-4-helium",
+                "api_keys_by_endpoint": {"https://api.anthropic.com": "sk-ant"},
+            })
+
+            ctrl_remote = MagicMock()
+            ctrl_remote.getItemCount.return_value = 0
+            shown_remote = populate_combobox_with_lru(
+                ctrl_remote,
+                "",
+                "model_lru",
+                anthropic_ep,
+                remote_models=["claude-x"],
+            )
+            remote_items = list(ctrl_remote.addItems.call_args[0][0])
+            assert shown_remote == "claude-x"
+            ctrl_remote.setText.assert_called_with("claude-x")
+            assert all("gemini" not in m and not m.startswith("models/") for m in remote_items)
+
+            ctrl_offline = MagicMock()
+            ctrl_offline.getItemCount.return_value = 0
+            shown_offline = populate_combobox_with_lru(
+                ctrl_offline,
+                "",
+                "model_lru",
+                anthropic_ep,
+                remote_models=None,
+            )
+            offline_items = list(ctrl_offline.addItems.call_args[0][0])
+            assert shown_offline == MODEL_PLACEHOLDER_CONN_FAILED
+            ctrl_offline.setText.assert_called_with(MODEL_PLACEHOLDER_CONN_FAILED)
+            assert offline_items == [MODEL_PLACEHOLDER_CONN_FAILED]
+    finally:
+        reset_config_for_tests()

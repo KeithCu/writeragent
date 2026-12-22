@@ -50,7 +50,12 @@ from plugin.framework.default_models import (
 )
 from plugin.framework.url_utils import normalize_endpoint_url, get_api_version_suffix
 from plugin.framework.client.http_security import log_target
-from plugin.framework.client.provider_detection import get_provider_from_endpoint, is_openrouter_endpoint, is_openwebui_endpoint
+from plugin.framework.client.provider_detection import (
+    canonical_model_id,
+    get_provider_from_endpoint,
+    is_openrouter_endpoint,
+    is_openwebui_endpoint,
+)
 from plugin.framework.errors import NetworkError, best_effort
 from plugin.framework.openrouter_model_id import openrouter_model_ids_equivalent, resolve_openrouter_catalog_id
 from plugin.framework.queue_executor import main
@@ -540,8 +545,14 @@ def fetch_available_models(endpoint: str, api_key_override: str | None = None) -
         data = fetch_catalog_json(endpoint, url, api_key_override)
         entries = _v1_models_entries_from_body(data)
         if entries is not None:
-            models = _model_ids_from_v1_entries(entries)
             provider = get_provider_from_endpoint(key_slot)
+            if provider == "google":
+                entries = [
+                    {**row, "id": canonical_model_id(row["id"], key_slot)}
+                    for row in entries
+                    if isinstance(row, dict) and isinstance(row.get("id"), str)
+                ]
+            models = _model_ids_from_v1_entries(entries)
             # Ollama, LM Studio, and other non-Together hosts usually omit
             # architecture/type image ids, so a memo of only those ids is []
             # while keyword matching finds flux/sdxl/…. Settings reads the
@@ -1236,10 +1247,10 @@ def sanitize_stored_model_value(val: Any) -> str:
 
 def _stored_or_default(config_key: str, default_field: str) -> str:
     """Stored model id, or the current endpoint's provider default."""
+    current_endpoint = get_current_endpoint()
     val = sanitize_stored_model_value(get_config(config_key))
     if val:
-        return val
-    current_endpoint = get_current_endpoint()
+        return canonical_model_id(val, current_endpoint)
     provider = get_provider_from_endpoint(current_endpoint)
     defaults = get_provider_defaults(provider)
     return str(defaults.get(default_field, "") or "").strip()
