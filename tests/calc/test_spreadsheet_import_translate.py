@@ -1995,3 +1995,15 @@ def test_row_and_column_numbers_have_the_range_shape(formula, data, expected):
 )
 def test_regression_statistics_stay_native(formula, ok):
     assert translate_formula(formula, "Z1").ok is ok
+
+
+    ("formula", "expected"),
+    [
+        # A quoted error is text, also when an IF branch gives it to ISNA or TYPE.
+        pytest.param('=ISNA(IF(TRUE();"#N/A";"x"))', False, id="isna_of_branch"),
+        pytest.param('=TYPE("#N/A")', 2.0, id="type_of_literal"),
+        pytest.param('=TYPE(IF(TRUE();"#N/A";1))', 2.0, id="type_of_branch"),
+    ],
+)
+def test_quoted_error_text_in_a_branch_stays_text(formula, expected):
+    assert exec_result(translate_formula(formula, "Z1"), []) == expected

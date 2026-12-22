@@ -673,3 +673,9 @@ def test_compare_list_tuple_and_single_element_arrays():
 def test_countif_reads_criterion_numbers_like_calc(values, criterion, expected):
     assert calc.countif(values, criterion) == expected
     assert calc.countifs(values, criterion) == expected
+
+
+def test_choose_reads_a_text_index_like_calc():
+    # A cell holding the text TRUE stays text at the bridge; CHOOSE reads it as 1, as Calc does.
+    assert calc.choose("TRUE", 10, 20) == 10
+    assert calc.choose("2", 10, 20) == 20
