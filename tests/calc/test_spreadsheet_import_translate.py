@@ -494,7 +494,7 @@ _DB_CRIT_SINGLE = [["Tree", "Height"], ["Apple", ">15"]]
         pytest.param('=DECIMAL("1010", 2)', [], 10, id="decimal"),
         pytest.param("=MULTINOMIAL(2, 3)", [], 10, id="multinomial"),
         pytest.param("=SERIESSUM(1, 0, 1, A1:A3)", [1, 2, 3], 6, id="seriessum"),
-        pytest.param("=FREQUENCY(A1:A5, B1:B2)", [[1, 2, 3, 4, 5], [2, 4]], [2, 2, 1], id="frequency"),
+        pytest.param("=FREQUENCY(A1:A5, B1:B2)", [[1, 2, 3, 4, 5], [2, 4]], [[2], [2], [1]], id="frequency"),
         pytest.param("=GROWTH(A1:A3, B1:B3, C1:C2)", [[10, 20, 40], [1, 2, 3], [4, 5]], lambda v: len(v) == 2, id="growth"),
         # Complex
         pytest.param('=COMPLEX(3; 4; "j")', [], "3+4j", id="complex"),
@@ -1980,23 +1980,23 @@ def test_range_criterion_off_the_formula_line_stays_native():
 
 
 @pytest.mark.parametrize(
-    ("formula", "cell", "code", "ranges"),
+    ("formula", "code"),
     [
-        # A row or column of 0 picks a whole line, which Calc intersects with the formula's cell
-        # (poi-index-test-cases: INDEX($I$108:$J$109;E109;F109) in B109 with E109 empty is I109). The
-        # cells on that line are data references, so Calc moves them when rows are inserted.
-        pytest.param("=INDEX($I$108:$J$109;E109;F109)", "B109", "calc.index(data[0], data[1], data[2], on_row=data[3])", ["I108:J109", "E109", "F109", "I109:J109"], id="cell_positions"),
-        pytest.param("=INDEX(A1:C3;2)", "B4", "calc.index(data[0], 2, on_column=data[1])", ["A1:C3", "B1:B3"], id="row_only_of_2d_range"),
-        pytest.param("=INDEX(Data.B14:C15;0;2)", "E15", "calc.index(data[0], 0, 2, on_row=data[1])", ["Data.B14:C15", "Data.B15:C15"], id="literal_zero"),
-        pytest.param("=INDEX(A1:C3;E1;F1)", "D4", "calc.index(data[0], data[1], data[2])", ["A1:C3", "E1", "F1"], id="off_the_range"),
-        pytest.param("=INDEX(J20:S20;1;E1)", "T20", "calc.index(data[0], 1, data[1])", ["J20:S20", "E1"], id="beside_a_one_row_range"),
-        pytest.param("=INDEX(A1:C3;2;3)", "D3", "calc.index(data, 2, 3)", ["A1:C3"], id="fixed_positions"),
-        pytest.param("=SUM(INDEX(A1:C3;0;2))", "D3", "calc.sum_(calc.index(data, 0, 2))", ["A1:C3"], id="whole_column_summed"),
+        # A row or column of 0 picks a whole line, which Calc intersects with the formula's own cell. That
+        # cell depends on where the formula stands, also after it is moved, so the formula stays native.
+        pytest.param("=INDEX(A1:C3;0;2)", None, id="whole_column"),
+        pytest.param("=INDEX(A1:C3;2;0)", None, id="whole_row"),
+        pytest.param("=INDEX(A1:C3;2)", None, id="row_only_of_2d_range"),
+        pytest.param("=IF(E1>0;INDEX(A1:C3;0;2);0)", None, id="in_an_if_branch"),
+        pytest.param("=INDEX(A1:C1;0;E1)", "calc.index(data[0], 0, data[1])", id="row_0_of_one_row"),
+        pytest.param("=INDEX(A1:C1;E1)", "calc.index(data[0], data[1])", id="position_in_one_row"),
+        pytest.param("=INDEX(A1:C3;E1;F1)", "calc.index(data[0], data[1], data[2])", id="cell_positions"),
+        pytest.param("=INDEX(A1:C3;2;3)", "calc.index(data, 2, 3)", id="fixed_positions"),
+        pytest.param("=SUM(INDEX(A1:C3;0;2))", "calc.sum_(calc.index(data, 0, 2))", id="whole_column_summed"),
     ],
 )
-def test_index_of_a_whole_line_reads_the_cells_on_the_formula_line(formula, cell, code, ranges):
-    res = translate_formula(formula, cell)
-    assert (res.ok, res.code, res.data_ranges) == (True, code, ranges)
+def test_index_of_a_whole_line_stays_native_where_one_value_is_needed(formula, code):
+    assert translate_formula(formula, "D3").code == code
 
 
 @pytest.mark.parametrize(
@@ -2007,6 +2007,10 @@ def test_index_of_a_whole_line_reads_the_cells_on_the_formula_line(formula, cell
         pytest.param("=SUMPRODUCT((A1:C1>0)*COLUMN(A1:C1))", [[[1, 2, 3]]], 6.0, id="column_pairs_with_row"),
         # pycel-excelcompiler: INDEX(COLUMN(A1:B1);1;2) is 2.
         pytest.param("=INDEX(COLUMN(A1:B1);1;2)", [], 2.0, id="index_of_column_numbers"),
+        # FREQUENCY is a column too: 1*1 + 2*2 + 3*0.
+        pytest.param("=SUMPRODUCT(ROW(A1:A3)*FREQUENCY(B1:B3;C1:C2))", [[[1], [2], [2]], [[1], [2]]], 5.0, id="row_pairs_with_frequency"),
+        # TREND has the shape of its x values: 1*2 + 2*4 + 3*6.
+        pytest.param("=SUMPRODUCT(ROW(A1:A3)*TREND(B1:B3;A1:A3))", [[[1], [2], [3]], [[2], [4], [6]]], 28.0, id="row_pairs_with_trend"),
     ],
 )
 def test_row_and_column_numbers_have_the_range_shape(formula, data, expected):

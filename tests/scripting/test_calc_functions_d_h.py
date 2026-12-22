@@ -163,7 +163,7 @@ def test_growth_rejects_non_positive_known_y():
     assert calc.growth(5) == "Err:504"
     assert calc.growth([1, 2, 4], 5, None, False) == "Err:502"
     assert calc.growth([1, 2, 4], 5, [6, 7], False) == "Err:502"
-    assert len(calc.growth([[1, 2], [4, 8]], [[1, 2], [3, 4]])) == 4
+    assert np.shape(calc.growth([[1, 2], [4, 8]], [[1, 2], [3, 4]])) == (2, 2)
     assert math.isclose(calc.growth(5, 3, 4, False)[0], math.exp(math.log(5.0) * 4.0 / 3.0), rel_tol=1e-9)
     assert calc.growth([1.0, 2.0, 4.0], [1.0, 2.0, 3.0], 4) == fitted
 
@@ -583,11 +583,11 @@ def test_frequency_bincount():
     # >6 and <=10: 7, 9 (count 2)
     # >10: count 0
     freqs = calc.frequency(data, bins)
-    assert freqs == [4, 1, 2, 0]
-    assert calc.frequency([], []) == [0]
-    assert calc.frequency([1, 2, 3], []) == [3]
-    assert calc.frequency([], [1, 2]) == [0, 0, 0]
-    assert calc.frequency(["a"], []) == [0]
+    assert freqs == [[4], [1], [2], [0]]
+    assert calc.frequency([], []) == [[0]]
+    assert calc.frequency([1, 2, 3], []) == [[3]]
+    assert calc.frequency([], [1, 2]) == [[0], [0], [0]]
+    assert calc.frequency(["a"], []) == [[0]]
 
 
 def test_frequency_conversion_error_raises():
