@@ -2,10 +2,11 @@
 
 Back to [NumPy in LibreOffice](../enabling_numpy_in_libreoffice.md).
 
-**Status, December 2026.** Steps 1 to 3 are done: the engine is
-[`compiled_executor.py`](../../plugin/scripting/venv/compiled_executor.py), and
-`scripting.python_compiled` in `writeragent.json` turns it on. The setting is internal, so it is not
-in the Settings dialog. The current engine stays the default in this step.
+**Status, December 2026.** Done: the engine is
+[`compiled_executor.py`](../../plugin/scripting/venv/compiled_executor.py), and scripts, `=PY()` cells
+and the compute service run on it. Until the AST walker is removed, `"scripting.python_compiled": false`
+in `writeragent.json` goes back to it. That setting is internal, so it is not in the Settings dialog.
+In this document "today" is the time before the change, when the walker ran everything.
 
 ## The idea
 
@@ -93,9 +94,8 @@ Where there is no `SIGALRM` (Windows, or a run off the main thread) the existing
 sets the same deadline flag, and a Python loop on that thread stops at its next step. A script may
 not change the alarm. A C call that never returns is still the host's to kill, as today.
 
-The walker also stops at ten million operations. The deadline check covers a runaway loop, which
-is what that counter is for, so the proposal is to drop the counter in the new engine. Keith
-decides that before the default changes; until then the new engine has no counter.
+The walker also stops at ten million operations. That counter is for a runaway loop, which the
+deadline check covers, so the new engine has none.
 
 ## Differences from today's engine
 
@@ -164,19 +164,24 @@ it imports the policy functions from the vendored file. `COMPUTE_PLUGIN_FILES` i
 
 ## Steps
 
-Each step is one PR, stacked on the one before. The old engine is the default throughout.
+Each step is one PR, stacked on the one before.
 
 1. **The engine, whole, selected only by tests (done).** Every guard in the table, both timeout
    paths, prints, the cell's value, and error text and tracebacks with the user's own lines. The
    refusals and ordinary scripts are tested on both engines. An engine with half its guards is never
    on master.
-2. **Selectable, off by default (done).** Sessions, init scripts and named libraries run on the engine
+2. **Selectable (done).** Sessions, init scripts and named libraries run on the engine
    that `SandboxPolicy.compiled` names, so a session gets a new executor when the setting changes. The
    compute service has its own setting (`engine.compiled`). The sandbox test files run on both.
 3. **Side by side (done).** Library docstring examples and real cells on both engines, with every
    difference explained or fixed. See the results above.
-4. **The default.** Only on Keith's word, with the old engine still selectable. The prompt text in
-   `import_policy.py` then stops listing `global` and `nonlocal` as blocked.
+4. **The default (done).** The old engine is still selectable. The prompt text in `import_policy.py`
+   no longer lists `global` and `nonlocal` as blocked.
+5. **Remove the walker.** What goes: `scripting.python_compiled`, `SandboxPolicy.compiled` and the
+   branch in `venv_sandbox._new_executor`, `engine.compiled` in the compute service, the `both_engines`
+   fixture, and in `local_python_executor.py` the `evaluate_*` functions except `evaluate_import`,
+   `create_function`, `create_class`, `_HANDLERS` and `_Ops`, about 1,100 lines. The policy functions
+   there stay, because the compiled engine calls them.
 
 **When to stop.** The idea is dropped, and the module deleted, if after step 1 a timeout case
 cannot be made to stop, a refusal that holds today cannot be kept, or keeping them costs so much

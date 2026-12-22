@@ -1297,7 +1297,7 @@ def _name_error_text(exc: NameError, source: str, line: int, state: dict[Any, An
         if any(name in _bound_names([node for node in function.body if node is not around[-1]]) for function in around[:-1]):
             return f"{text}. Add `nonlocal {name}` at the top of the function to change the outer function's {name}."
         if name in state:
-            return f"{text}. Add `global {name}` at the top of the function to change the cell's own {name}."
+            return f"{text}. Add `global {name}` at the top of the function to change the {name} outside it."
         return text
     name = exc.name
     if not name or text != f"name '{name}' is not defined":

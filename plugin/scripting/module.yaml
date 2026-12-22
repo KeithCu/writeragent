@@ -192,10 +192,10 @@ config:
     default: false
     internal: true
 
-  # The compiled engine for scripts and =PY() cells (docs/scripting/compiled-py-engine-plan.md).
+  # The engine for scripts and =PY() cells; false goes back to the AST walker (docs/scripting/compiled-py-engine-plan.md).
   python_compiled:
     type: bool
-    default: false
+    default: true
     internal: true
 
   native_run_script_modeless:
