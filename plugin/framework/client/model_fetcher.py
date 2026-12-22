@@ -319,7 +319,7 @@ def _parse_positive_ctx(value: Any) -> int | None:
 
 
 def _context_tokens_from_v1_entries(entries: list[Any]) -> dict[str, int]:
-    """Harvest advertised windows. Prefer context_length (OR/Together) over context_window (Groq).
+    """Harvest advertised windows: context_length (OpenRouter/Together), context_window (Groq), then max_input_tokens (Anthropic).
 
     Do not read max_context_length — that is a trained max (LM Studio / Ollama-class
     #570), not the live load window.
@@ -334,6 +334,8 @@ def _context_tokens_from_v1_entries(entries: list[Any]) -> dict[str, int]:
         tokens = _parse_positive_ctx(m.get("context_length"))
         if tokens is None:
             tokens = _parse_positive_ctx(m.get("context_window"))
+        if tokens is None:
+            tokens = _parse_positive_ctx(m.get("max_input_tokens"))
         if tokens is not None:
             out[str(mid)] = tokens
     return out

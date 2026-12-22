@@ -175,7 +175,7 @@ Priority order for `has_native_vision(model_id, endpoint)`:
    - Ollama: `POST /api/show` → `capabilities` contains `"vision"`.
    Lookups check warm in-process memos without I/O. When cold, calls on the UI thread never fetch; they schedule a background lookup and return `None` (unknown). Calls off the UI thread fetch inline. Lookups never persist provider answers to `vision_support_map`.
 4. **Static catalog and provider-wide defaults** (fallback only when the API fetch failed or the provider has no vision API):
-   - `DEFAULT_MODELS` entries with `ModelCapability.VISION` → `True` (Groq / Z.ai).
+   - `DEFAULT_MODELS` entries with `ModelCapability.VISION` → `True` (Anthropic / Groq / Z.ai).
    - `PROVIDER_VISION` → `True` for `google`.
    - Catalog row without `VISION` (`caps != ModelCapability.NONE`) → `False`.
    - Else `None`. No name heuristics.
@@ -184,7 +184,7 @@ Priority order for `has_native_vision(model_id, endpoint)`:
 
 | Provider | Field | List URL | Smart default |
 |---|---|---|---|
-| Anthropic (`anthropic`) | `capabilities.image_input.supported` | `GET /v1/models` | Live lookup |
+| Anthropic (`anthropic`) | `capabilities.image_input.supported` | `GET /v1/models` | Live lookup, then catalog |
 | Google Gemini (`google`) | — | — | `PROVIDER_VISION` (`True`) |
 | OpenRouter (`openrouter`) | `architecture.input_modalities` | `GET /v1/models` | Live lookup |
 | Together (`together`) | `input_modalities` | `GET /v1/models` | Live lookup |

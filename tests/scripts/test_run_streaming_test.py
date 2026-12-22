@@ -253,7 +253,7 @@ def test_resolve_api_key_local_and_missing() -> None:
 
 def test_resolve_model_precedence() -> None:
     deepseek = _preset("deepseek")
-    anthropic = _preset("anthropic")
+    xai = _preset("xai")
 
     def boom() -> list[str]:
         raise AssertionError("live fetch")
@@ -271,16 +271,16 @@ def test_resolve_model_precedence() -> None:
     with pytest.raises(ValueError, match="unknown provider"):
         probe.parse_model_overrides(["not-a-provider=x"])
     model, source = probe.resolve_model_for_preset(
-        anthropic,
-        config_data={f"model_lru@{anthropic.normalized_url}": ["(Enter API Key to load models)", "claude-sonnet-4-5"]},
+        xai,
+        config_data={f"model_lru@{xai.normalized_url}": ["(Enter API Key to load models)", "grok-4"]},
     )
-    assert model == "claude-sonnet-4-5"
+    assert model == "grok-4"
     assert source == "writeragent.json"
-    model, source = probe.resolve_model_for_preset(anthropic, config_data={"endpoint": anthropic.url, "text_model": "claude-from-settings"})
-    assert model == "claude-from-settings" and source == "writeragent.json"
-    model, source = probe.resolve_model_for_preset(anthropic, live_model_fetcher=lambda: ["claude-live"])
-    assert model == "claude-live" and source == "/v1/models"
-    model, source = probe.resolve_model_for_preset(anthropic)
+    model, source = probe.resolve_model_for_preset(xai, config_data={"endpoint": xai.url, "text_model": "grok-from-settings"})
+    assert model == "grok-from-settings" and source == "writeragent.json"
+    model, source = probe.resolve_model_for_preset(xai, live_model_fetcher=lambda: ["grok-live"])
+    assert model == "grok-live" and source == "/v1/models"
+    model, source = probe.resolve_model_for_preset(xai)
     assert model == "" and source == ""
 
 

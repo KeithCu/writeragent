@@ -824,3 +824,27 @@ def test_keep_text_yields_to_missing_key_placeholder():
             keep_text=True,
         )
     ctrl.setText.assert_called_with("(Enter API Key to load models)")
+
+
+def test_anthropic_switch_without_lru_ignores_other_providers_model():
+    from plugin.framework.default_models import get_provider_defaults
+
+    ctrl = MagicMock()
+    ctrl.getItemCount.return_value = 0
+    with (
+        patch("plugin.chatbot.config_ui_helpers.get_config", return_value=[]),
+        patch("plugin.chatbot.config_ui_helpers.has_api_key_for_endpoint", return_value=True),
+        patch.dict(
+            "plugin.chatbot.config_ui_helpers._REQ_CAP_DEFAULTS",
+            {"text": ("text_model", lambda: "inception/mercury-2.5")},
+        ),
+    ):
+        selected = populate_combobox_with_lru(
+            ctrl,
+            "",
+            "model_lru",
+            "https://api.anthropic.com",
+        )
+    assert selected == get_provider_defaults("anthropic")["text_model"]
+    items = list(ctrl.addItems.call_args[0][0])
+    assert "inception/mercury-2.5" not in items
