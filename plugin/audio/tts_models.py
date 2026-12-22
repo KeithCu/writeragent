@@ -303,8 +303,8 @@ def _download_to_inner(
                 if isinstance(headers, DownloadOutcome):
                     _unlink_temp(tmp_path)
                     return headers
-                ct: str | None = headers.get("Content-Type") if headers is not None else None
-                cl: str | None = headers.get("Content-Length") if headers is not None else None
+                ct: str | None = headers.get("Content-Type")
+                cl: str | None = headers.get("Content-Length")
 
                 if ct:
                     ct_base = ct.split(";", 1)[0].strip().lower()

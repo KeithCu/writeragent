@@ -245,7 +245,7 @@ def test_overlapping_downloads_cancel_owner_waiter_becomes_owner(tmp_path):
             owner_in_read.set()
             while not cancel_owner.is_cancelled():
                 time.sleep(0.05)
-            raise OSError("owner cancelled")
+            raise OSError("connection dropped after Stop")
 
     def fake_urlopen(req, timeout=30.0):
         nonlocal urlopen_calls
@@ -1033,16 +1033,10 @@ def test_percent_callbacks_throttled(tmp_path):
     chunks = [b"A" * 1000 for _ in range(10)]
     total = 10000
 
-    class Stream:
-        def __init__(self):
+    class Stream(_FakeResponse):
+        def __init__(self) -> None:
+            super().__init__(headers={"Content-Length": str(total)})
             self.idx = 0
-            self.headers = {"Content-Length": str(total)}
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            pass
 
         def read(self, n=-1):
             if self.idx < len(chunks):
@@ -1196,14 +1190,9 @@ def test_download_to_rejects_oversize_content_length_before_reading(tmp_path):
     urlopen_calls = 0
     read_calls = 0
 
-    class OversizeHeaderStream:
-        headers = {"Content-Length": "1000"}
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            pass
+    class OversizeHeaderStream(_FakeResponse):
+        def __init__(self) -> None:
+            super().__init__(headers={"Content-Length": "1000"})
 
         def read(self, n=-1):
             nonlocal read_calls
@@ -1231,15 +1220,7 @@ def test_download_to_aborts_oversize_stream_without_content_length_early(tmp_pat
     urlopen_calls = 0
     read_calls = 0
 
-    class ChunkedOversizeStream:
-        headers: dict[str, str] = {}
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            pass
-
+    class ChunkedOversizeStream(_FakeResponse):
         def read(self, n=-1):
             nonlocal read_calls
             if read_calls >= 10:
