@@ -87,7 +87,16 @@ RecordOp = Literal[
 
 
 class RoundtripMismatchError(AssertionError):
-    """Raised when a read-then-write cycle changes the document snapshot or fails unexpectedly."""
+    """Raised when a read-then-write cycle changes the document snapshot or fails unexpectedly.
+
+    ``visible`` lists the changes a reader of the document would see (see :func:`visible`). It is
+    empty when only hidden properties changed, and None when the failure is not a comparison of
+    two wide snapshots.
+    """
+
+    def __init__(self, message: str, visible: list[str] | None = None) -> None:
+        super().__init__(message)
+        self.visible = visible
 
 
 class RecordedOutcomeError(RoundtripMismatchError):
@@ -309,9 +318,18 @@ def _table_border(table: Any) -> tuple[Any, ...] | None:
     return sides
 
 
+def _has_text(frame: Any) -> bool:
+    """False for a frame some Word files load with no text inside, which raises on every text read."""
+    try:
+        frame.getText().getStart()
+    except RuntimeException:
+        return False
+    return True
+
+
 def _object(obj: Any) -> tuple[Any, ...]:
     if obj.supportsService("com.sun.star.text.TextFrame"):
-        kind, text = "frame", obj.getText().getString()
+        kind, text = "frame", obj.getText().getString() if _has_text(obj) else ""
     elif obj.supportsService("com.sun.star.text.TextGraphicObject"):
         kind, text = "graphic", ""
     elif obj.supportsService("com.sun.star.text.TextEmbeddedObject"):
@@ -567,7 +585,7 @@ def snapshot(doc: Any, *, include_direct: bool = False, wide: bool = True) -> di
     frame_coll = doc.getTextFrames()
     for name in sorted(frame_coll.getElementNames()):
         frame = frame_coll.getByName(name)
-        frames.append((name, _get(frame, "AnchorType"), _elements(frame.getText(), lists, named_lists, include_direct)))
+        frames.append((name, _get(frame, "AnchorType"), _elements(frame.getText(), lists, named_lists, include_direct) if _has_text(frame) else []))
 
     graphics: list[tuple[str, Any, int, int]] = []
     gfx_coll = doc.getGraphicObjects()
@@ -653,10 +671,126 @@ def _walk(a: Any, b: Any, path: str, out: list[str]) -> None:
     out.append(f"{path}: {a!r} -> {b!r}")
 
 
-def _differences(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
+def differences(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
     diffs: list[str] = []
     _walk(before, after, "", diffs)
     return diffs
+
+
+# Scripts LibreOffice formats with the Asian and Complex copies of the character properties.
+_ASIAN_RE = re.compile("[\u1100-\u11ff\u2e80-\u9fff\ua960-\ua97f\uac00-\ud7ff\uf900-\ufaff\uff00-\uffef\U00020000-\U0003ffff]")
+_COMPLEX_RE = re.compile("[\u0590-\u109f\u1780-\u18af\ufb1d-\ufdff\ufe70-\ufeff]")
+_BLANKS_RE = re.compile(r"(\s+)")
+_LATIN_LOOK = ("CharFontName", "CharHeight", "CharWeight", "CharPosture")
+_VISIBLE_PARA = (
+    "text",
+    "ListLabelString",
+    "ParaLineSpacing",
+    "ParaTopMargin",
+    "ParaBottomMargin",
+    "PageDescName",
+    "BreakType",
+    "PageNumberOffset",
+)
+# An empty paragraph shows none of these.
+_VISIBLE_TEXT_PARA = ("ParaAdjust", "ParaLeftMargin", "ParaRightMargin", "ParaFirstLineIndent", "ParaBackColor", "WritingMode")
+_VISIBLE_TABLE = ("rows", "cols", "cell_names", "Width", "HoriOrient", "RepeatHeadline", "HeaderRowCount", "TableColumnSeparators")
+# Portions that mark a place in the text without showing anything.
+_UNSEEN_PORTIONS = frozenset({"Bookmark", "ReferenceMark", "DocumentIndexMark", "InContentMetadata", "ContentControl", "Redline"})
+
+
+def _visible_look(look: tuple[Any, ...], text: str) -> tuple[tuple[str, Any], ...]:
+    """The character properties in *look* that change how *text* is drawn."""
+    prop = dict(zip(_CHAR, look))
+    seen: dict[str, Any] = {}
+    latin = _COMPLEX_RE.sub("", _ASIAN_RE.sub("", text))
+    for suffix, shown in (("", latin), ("Asian", _ASIAN_RE.search(text)), ("Complex", _COMPLEX_RE.search(text))):
+        if shown:
+            seen.update((name + suffix, prop[name + suffix]) for name in _LATIN_LOOK)
+            # A font name may list fallbacks after a semicolon; the first one draws the text.
+            seen["CharFontName" + suffix] = seen["CharFontName" + suffix].split(";")[0]
+    if not text.strip():
+        # A blank has a width and a height, but no strokes to draw bold, slanted or colored.
+        for name in ("CharWeight", "CharPosture"):
+            seen.pop(name, None)
+    elif prop["CharColor"] not in (-1, 0):
+        # Automatic color draws black on a light background, as color 0 does.
+        seen["CharColor"] = prop["CharColor"]
+    for name in ("CharUnderline", "CharStrikeout"):
+        if prop[name]:
+            seen[name] = prop[name]
+            seen["CharWordMode"] = prop["CharWordMode"]
+    if prop["CharUnderline"] and prop["CharUnderlineHasColor"]:
+        seen["CharUnderlineColor"] = prop["CharUnderlineColor"]
+    background = prop["CharHighlight"] if prop["CharHighlight"] not in (None, -1) else prop["CharBackColor"]
+    if background != -1:
+        seen["background"] = background
+    if prop["CharEscapement"]:
+        seen["CharEscapement"] = (prop["CharEscapement"], prop["CharEscapementHeight"])
+    for name in ("CharCaseMap", "CharKerning", "CharHidden", "CharEmphasis", "HyperLinkURL"):
+        if prop[name]:
+            seen[name] = prop[name]
+    return tuple(sorted(seen.items()))
+
+
+def _visible_elements(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for item in elements:
+        if "table" in item:
+            table: dict[str, Any] = {name: item[name] for name in _VISIBLE_TABLE}
+            table["cells"] = [
+                (name, {p: cprops[p] for p in ("BackColor", "VertOrient", *_CELL_BORDERS)}, _visible_elements(els))
+                for name, _text, cprops, els in item["cells"]
+            ]
+            out.append(table)
+            continue
+        names = _VISIBLE_PARA + (_VISIBLE_TEXT_PARA if item["text"] else ())
+        if "\t" in item["text"] or item["ListLabelString"]:
+            names += ("ParaTabStops",)
+        para = {name: item[name] for name in names}
+        runs: list[tuple[Any, ...]] = []
+        for run in item["runs"]:
+            if run[0] == "text":
+                # Blanks are judged on their own, so bold moving on or off the space between two words is not a change.
+                for part in _BLANKS_RE.split(run[2]):
+                    if not part:
+                        continue
+                    look = _visible_look(run[1], part)
+                    if runs and runs[-1][:2] == ("text", look):
+                        runs[-1] = ("text", look, runs[-1][2] + part)
+                    else:
+                        runs.append(("text", look, part))
+            elif run[0] == "object":
+                runs.append((run[0], run[1], *run[3:]))
+            elif run[0] not in _UNSEEN_PORTIONS:
+                runs.append(run)
+        para["runs"] = runs
+        para["anchored"] = [(obj[0], *obj[2:]) for obj in item["anchored"]]
+        out.append(para)
+    return out
+
+
+def visible(snap: dict[str, Any]) -> dict[str, Any]:
+    """Project a wide :func:`snapshot` down to what a reader of the document can see.
+
+    Left out: style names, outline levels, list ids and styles, proofing languages, bookmarks,
+    section names, object names, line-break rules (keep together, orphans and widows), and the
+    copies of a character property for scripts the text does not use. Link targets, comments,
+    notes and field results stay, because a reader meets them.
+    """
+    return {
+        "body": _visible_elements(snap["body"]),
+        "notes": [(kind, label, _visible_elements(els)) for kind, label, els in snap["notes"]],
+        "sections": sorted(((shown, cols) for shown, _locked, cols in snap["sections"].values()), key=repr),
+        "frames": [(anchor, _visible_elements(els)) for _name, anchor, els in snap["frames"]],
+        "graphics": sorted((g[1:] for g in snap["graphics"]), key=repr),
+        "embedded": sorted((e[1:] for e in snap["embedded"]), key=repr),
+        "shapes": snap["shapes"],
+        "indexes": len(snap["indexes"]),
+        "fields": sorted((shown for _services, shown, _props in snap["fields"]), key=repr),
+        "comments": snap["comments"],
+        "page_regions": {name: _visible_elements(els) for name, els in snap["page_regions"].items()},
+    }
 
 
 def content_str(content: Any) -> str:
@@ -860,10 +994,12 @@ def _require_ok(op: RoundTripOp, stage: str, result: dict[str, Any]) -> None:
 
 
 def _check_diff(op: RoundTripOp, label: str, expected: dict[str, Any], actual: dict[str, Any], html: str = "") -> None:
-    changed = _differences(expected, actual)
+    changed = differences(expected, actual)
     if changed:
         tail = f"\nread: {html[:600]}" if html else ""
-        raise RoundtripMismatchError(f"{op} write-back of {label} changed it:\n" + "\n".join(changed[:30]) + tail)
+        # Only a wide snapshot has the draw-page lists; recorded outcomes and ``wide=False`` do not.
+        seen = differences(visible(expected), visible(actual)) if "graphics" in expected else None
+        raise RoundtripMismatchError(f"{op} write-back of {label} changed it:\n" + "\n".join(changed[:30]) + tail, seen)
 
 
 _OUTCOME_LABELS = {
