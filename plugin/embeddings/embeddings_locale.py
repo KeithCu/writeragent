@@ -28,7 +28,9 @@ FO_NS = "{urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0}"
 DC_NS = "{http://purl.org/dc/elements/1.1/}"
 TEXT_NS = "{urn:oasis:names:tc:opendocument:xmlns:text:1.0}"
 XML_NS = "{http://www.w3.org/XML/1998/namespace}"
+_ODF_PARAGRAPH_TAGS = (f"{TEXT_NS}p", f"{TEXT_NS}h")
 W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+_DOCX_REMOVED_TAGS = (f"{W_NS}del", f"{W_NS}moveFrom")
 
 _LANGDETECT_SAMPLE_MAX = 8000
 
@@ -289,12 +291,18 @@ def _locale_from_style_name(style_name: str | None, style_map: dict[str, str], d
     return doc_default
 
 
-def _odf_note_body_paragraphs(content_root: Element) -> set[Element]:
-    excluded: set[Element] = set()
-    for note_body in content_root.iter(f"{TEXT_NS}note-body"):
-        for p_el in note_body.iter(f"{TEXT_NS}p"):
-            excluded.add(p_el)
-    return excluded
+def _odf_body_paragraphs(el: Element) -> Iterator[Element]:
+    """Yield the paragraphs and headings of the body text, in document order.
+
+    ``text:tracked-changes`` holds the wording that tracked deletions removed, so
+    reading it would index that wording as if it were still in the document.
+    """
+    for child in el:
+        if child.tag in (f"{TEXT_NS}note-body", f"{TEXT_NS}tracked-changes"):
+            continue
+        if child.tag in _ODF_PARAGRAPH_TAGS:
+            yield child
+        yield from _odf_body_paragraphs(child)
 
 
 def _merge_locale_text_pieces(pieces: list[tuple[str, str | None]]) -> list[tuple[str, str | None]]:
@@ -377,7 +385,7 @@ def _odf_collect_text_and_locale(
     style_name = (el.get(f"{TEXT_NS}style-name") or "").strip() or None
     current_locale = direct_locale or _locale_from_style_name(style_name, style_map, None) or inherited_locale or _locale_from_style_name(paragraph_style, style_map, doc_default)
 
-    pieces: list[tuple[str, str | None]] = [(el.text, current_locale)] if el.text and tag != f"{TEXT_NS}p" else []
+    pieces: list[tuple[str, str | None]] = [(el.text, current_locale)] if el.text and tag not in _ODF_PARAGRAPH_TAGS else []
     for child in el:
         pieces.extend(
             _odf_collect_text_and_locale(
@@ -423,11 +431,8 @@ def _odf_paragraph_runs_from_roots(
     doc_default: str | None,
 ) -> list[tuple[str, list[LocaleTextRun]]]:
     style_map = load_odf_style_locale_map(styles_root, content_root)
-    excluded = _odf_note_body_paragraphs(content_root)
     paragraphs: list[tuple[str, list[LocaleTextRun]]] = []
-    for p_el in content_root.iter(f"{TEXT_NS}p"):
-        if p_el in excluded:
-            continue
+    for p_el in _odf_body_paragraphs(content_root):
         passage, runs = _odf_paragraph_to_passage_and_runs(p_el, style_map=style_map, doc_default=doc_default)
         if passage and runs:
             paragraphs.append((passage, runs))
@@ -485,6 +490,20 @@ def load_docx_style_locale_map(styles_root: Element | None, doc_default: str | N
     return style_map
 
 
+def _docx_current_paragraphs(el: Element) -> Iterator[Element]:
+    """Yield the paragraphs that are still in the document.
+
+    Text inside a deleted text box is not marked as deleted itself; only the
+    ``w:del`` around the box says so.
+    """
+    for child in el:
+        if child.tag in _DOCX_REMOVED_TAGS:
+            continue
+        if child.tag == f"{W_NS}p":
+            yield child
+        yield from _docx_current_paragraphs(child)
+
+
 def _docx_current_runs(el: Element) -> Iterator[Element]:
     """Yield the ``w:r`` runs of one ``w:p`` that belong to the document's current text.
 
@@ -497,7 +516,7 @@ def _docx_current_runs(el: Element) -> Iterator[Element]:
     for child in el:
         if child.tag == f"{W_NS}r":
             yield child
-        elif child.tag not in (f"{W_NS}del", f"{W_NS}moveFrom"):
+        elif child.tag not in _DOCX_REMOVED_TAGS:
             yield from _docx_current_runs(child)
 
 
@@ -508,7 +527,7 @@ def _docx_paragraph_runs_from_document(
     doc_default: str | None,
 ) -> list[tuple[str, list[LocaleTextRun]]]:
     paragraphs: list[tuple[str, list[LocaleTextRun]]] = []
-    for p_el in document_root.iter(f"{W_NS}p"):
+    for p_el in _docx_current_paragraphs(document_root):
         p_pr = p_el.find(f"{W_NS}pPr")
         para_style_id: str | None = None
         if p_pr is not None:

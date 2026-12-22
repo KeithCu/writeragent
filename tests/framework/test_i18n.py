@@ -117,6 +117,19 @@ class TestI18n:
         assert i18n_module._active_locale == "de_DE"
         assert i18n_module._translation is not None
 
+    def test_gettext_and_init_without_queue_executor(self):
+        """Compute bundles ship i18n without queue_executor; _() installs NullTranslations."""
+        with patch.dict(sys.modules, {"plugin.framework.queue_executor": None}):
+            assert _("Hello") == "Hello"
+            assert type(i18n_module._translation) is NullTranslations
+            assert i18n_module.get_active_locale() == "en_US"
+
+            i18n_module.reset_i18n()
+            i18n_module.init_i18n()
+            assert type(i18n_module._translation) is NullTranslations
+            assert i18n_module.get_active_locale() == "en_US"
+            assert _("World") == "World"
+
     def test_locale_detection_default_when_uno_fails(self):
         """When UNO/config is unavailable, locale defaults to English (not OS LANG)."""
         mock_ctx = MagicMock()
