@@ -35,17 +35,16 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 from scripts.lo_kill import kill, office_pids  # noqa: E402
-from scripts.lo_paths import find, path_without_venv_bins, profile_url  # noqa: E402
+from scripts.lo_paths import VENV_ENV_KEYS, find, path_without_venv_bins, profile_url  # noqa: E402
 
-# unopkg imports the extension's Python components in-process; keep the caller's venv out.
-_SCRUB = ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "__PYVENV_LAUNCHER__")
 _CONFIGMGR_INI = "user/uno_packages/cache/registry/com.sun.star.comp.deployment.configuration.PackageRegistryBackend/configmgr.ini"
 # Omit tests/: build_oxt only warns when absent, producing a dev OXT without test files.
 _BUILD_INPUTS = ("plugin", "extension", "locales", "scripts")
 
 
 def _scrubbed_env() -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if k not in _SCRUB}
+    # unopkg imports the extension's Python components in-process; keep the caller's venv out.
+    env = {k: v for k, v in os.environ.items() if k not in VENV_ENV_KEYS}
     # A venv bin dir on PATH also makes unopkg die with std::bad_alloc.
     kept, _removed = path_without_venv_bins(env.get("PATH", ""))
     env["PATH"] = kept
