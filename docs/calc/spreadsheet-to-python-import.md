@@ -32,17 +32,14 @@ Open the workbook in Calc and choose **WriterAgent → Convert Sheet to Python�
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| Scope | Active sheet | Or the selected range. There is no "all sheets" |
-| Output mode | New sheet | A new sheet `PythonImport` (then `PythonImport 2`, …) beside the original. "In-place replacement" writes over the sheet |
-| Preserve number formats | on | Copies the number formats to the new sheet |
+| Scope | Active sheet | Or the selected range: only its formulas convert, and a new sheet still holds the whole sheet. There is no "all sheets" |
+| Output mode | New sheet | A copy of the sheet at the end of the workbook, `PythonImport` (then `PythonImport 2`, …), with the converted formulas in it. "In-place replacement" changes the sheet itself |
 | Verify recalc | on | Compares every converted cell with Calc's value and puts the Calc formula back where they differ |
 | Vectorize columns when safe | on | Lets a filled-down column of one simple formula share one piece of code |
 
 A message box then gives the counts and, when verify put formulas back, the first of them. It does not list the cells that stayed Calc formulas or say why. The report has that, but nothing shows it yet.
 
-**Limits of the new sheet.** Values, formulas, number formats and the names defined on the original sheet go across. Colors, column widths, charts and pivot tables do not. Converting in place keeps them all.
-
-**Links to missing files.** Calc shows the last value it stored for a link to another file. The converter writes every formula again, also the ones it leaves alone, and a link whose file is missing then shows an error. This happens in place too.
+Only cells that convert are written. Formats, colors, widths, names, charts and pivot tables stay as they were. A spreadsheet that is open read-only has to be switched to Edit Mode first, because Calc does not copy its sheets.
 
 ## What converts and what stays
 
@@ -69,7 +66,7 @@ A long formula is laid out over several lines, one `IF` branch to a line:
 )
 ```
 
-Every range the formula reads is an argument of `=PY()`, so Calc still knows what depends on what and recalculates in the right order. The code never looks a cell up by itself. This is the difference from Excel's `xl("A1:B10")`, where the reference is inside the code.
+Every range the formula reads is an argument of `=PY()`, so Calc still knows what depends on what and recalculates in the right order. A whole column or row is cut to the used cells: `F:F` becomes `F1:F55`, and data added below row 55 later is not read. The code never looks a cell up by itself. This is the difference from Excel's `xl("A1:B10")`, where the reference is inside the code.
 
 Constants, text and existing `=PY()` cells are kept. A formula with no function call, such as `=A1*2` or `=B3`, stays a Calc formula on purpose: Python would add nothing.
 
@@ -85,7 +82,7 @@ These keep their Calc formula. In the first group that is a choice, because a Py
 | `IFERROR(A1;…)`, `IFNA(A1;…)`, `ISERROR(A1)`, `ISERR(A1)`, `ISNA(A1)` | An error in `A1` stops `=PY()` before the code runs. `IFERROR(A1/B1;0)` converts, and catches the errors its own calculation makes |
 | `SUBTOTAL`, and `AGGREGATE` with options other than 4 and 6 | They skip filtered rows and other subtotals, which `=PY()` cannot see |
 | Text written straight into `SUM`, `PRODUCT`, `MAXA` and similar; `COUNT` of a calculated range | Calc's rules there differ from those for cells |
-| Array formulas `{=…}` | Not translated. They are copied as array formulas |
+| Array formulas `{=…}` | Not translated |
 | `INDIRECT`, `OFFSET`, `CELL`, `INFO`, `SHEET`, `ISFORMULA`, `GETPIVOTDATA`, `MULTIPLE.OPERATIONS`, `STYLE`, `HYPERLINK`, `DDE`, `WEBSERVICE` | They need the document or the network |
 | References to another file, `#REF!` in the formula, a range operator such as intersection | Left as they are |
 | A formula beside an Excel table that reads the table's row, and items such as `[[#Headers];[Price]]` | The cell would not follow the table when rows move. Inside the table, `Sales[[#This Row];[Price]]` becomes the cell it means |
@@ -100,7 +97,7 @@ The code is in [`plugin/calc/spreadsheet_import/`](../../plugin/calc/spreadsheet
 1. **Read** (`ingest.py`, `graph.py`): values and formulas of the used area in two bulk reads. Each cell gets a type, and circular references are found. The search settings, named ranges and tables of the document are read too.
 2. **Translate** (`table_refs.py`, `preprocess.py`, `translate.py`): table references become cells, the formula is parsed, and the tree becomes one Python expression plus the ranges it reads. Formulas arrive in Calc's API grammar, so functions are looked up by those names (`ZGZ` is `RRI`, and `DURATION` is `PDURATION`).
 3. **Share columns** (`vectorize.py`): a filled-down column that applies the same element-by-element math to one numeric cell per row passes the whole column.
-4. **Write** (`emit.py`, `pretty.py`, `range_clip.py`, `preserve.py`): the code is laid out, whole-column references are cut to the used area, and the sheet is written.
+4. **Write** (`emit.py`, `pretty.py`, `range_clip.py`, `preserve.py`): the code is laid out, whole-column references are cut to the used area, the sheet is copied unless it is converted in place, and the new formulas are written.
 5. **Verify** (`verify.py`): Calc recalculates everything. A converted cell must match within 1e-13 of its size, or 1e-9; text must be equal. A cell that does not match gets its Calc formula back, and the rest is checked again, until nothing changes.
 
 Verify has two blind spots. It sees today's inputs only, which is why the first group above stays native. And it does not tell one error value from another. Formulas that change by themselves (`NOW`, `RAND`) rarely match, so they normally stay native. Excel's trim references (`A1:.A10`) convert, but Calc shows `#NAME?` for them, so verify always puts them back; turn verify off to keep them.
@@ -220,18 +217,17 @@ A converted cell takes 6 to 16 ms to recalculate, so a sheet with 7,000 of them 
 
 ## What is still worth doing
 
-**Recommendation: stop adding functions, fix four things in the menu command, then make the code easier to read.** Coverage has reached the point where more of it helps very few workbooks. Of 17,436 formulas left in the fresh workbooks, 78 need a function we could add. Array formulas are the largest group, but most of the ones that could convert are in one workbook. The rest are links to missing files, broken references, VBA, or formulas that are better left to Calc.
+**Recommendation: stop adding functions, fix three things in the menu command, then make the code easier to read.** Coverage has reached the point where more of it helps very few workbooks. Of 17,436 formulas left in the fresh workbooks, 78 need a function we could add. Array formulas are the largest group, but most of the ones that could convert are in one workbook. The rest are links to missing files, broken references, VBA, or formulas that are better left to Calc.
 
-The match rates above do not show the four problems below. They were found by running the menu command itself and using the sheet it makes.
+The match rates above do not show the three problems below. They were found by running the menu command itself and using the sheet it makes.
 
 ### Fix these first
 
 | | Problem | Seen in | Work |
 | :--- | :--- | :--- | :--- |
-| 1 | **The new sheet loses colors, column widths and pivot tables.** Formulas that read a pivot table show an error. A link to a missing file loses its stored value. | Every formatted sheet. Three workbooks have about 120 wrong cells from missing pivot tables, and one has 53 from a missing linked file | Small. Copy the original sheet, and write only the cells that convert. Copying alone fixed the three workbooks with pivot tables |
-| 2 | **`$` is dropped from references.** `=SUM($A$1:$A$3)` becomes `…;A1:A3)`. The value is right, but copying the cell down then reads the wrong cells, without any error. | 13,213 of 61,168 converted cells, in 70 workbooks | Small. Keep the reference as it was written |
-| 3 | **Looking up an empty cell in a range of 100 cells or more goes wrong.** `INDEX`, `VLOOKUP` and `XLOOKUP` give `#NUM!` where Calc gives 0 or nothing, and `IF(INDEX(…)<>0;…)` takes the wrong branch. Verify catches it only if the cell is empty on the day of conversion. | 531 cells in one workbook when it is converted in place. Any lookup table with a hole can hit it | Small. The helper gets NaN for the empty cell and should treat it as empty |
-| 4 | **Nobody is told what stayed native.** The message box gives counts only. | Every conversion | Small. The report already has each cell and its reason; list them in the box or on a sheet |
+| 1 | **`$` is dropped from references.** `=SUM($A$1:$A$3)` becomes `…;A1:A3)`. The value is right, but copying the cell down then reads the wrong cells, without any error. | 13,213 of 61,168 converted cells, in 70 workbooks | Small. Keep the reference as it was written |
+| 2 | **Looking up an empty cell in a range of 100 cells or more goes wrong.** `INDEX`, `VLOOKUP` and `XLOOKUP` give `#NUM!` where Calc gives 0 or nothing, and `IF(INDEX(…)<>0;…)` takes the wrong branch. Verify catches it only if the cell is empty on the day of conversion. | 531 cells in one workbook when it is converted in place. Any lookup table with a hole can hit it | Small. The helper gets NaN for the empty cell and should treat it as empty |
+| 3 | **Nobody is told what stayed native.** The message box gives counts only. | Every conversion | Small. The report already has each cell and its reason; list them in the box or on a sheet |
 
 ### Worth it only if someone asks
 
@@ -301,7 +297,6 @@ Not worth a helper at all:
 
 ## Open
 
-- `[fidelity S many]` The new sheet loses colors, widths and pivot tables; copy the sheet and write only the cells that convert, which also keeps the stored values of links to missing files. (§ Fix these first)
 - `[fidelity S many]` `$` is dropped from references, so a converted cell cannot be copied down. (§ Fix these first)
 - `[fidelity S few]` `INDEX`, `VLOOKUP` and `XLOOKUP` of an empty cell in a range of 100 cells or more give `#NUM!`. (§ Fix these first)
 - `[feature S many]` Show which cells stayed native and why; the report has it. (§ Fix these first)

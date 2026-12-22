@@ -7,11 +7,14 @@
 from __future__ import annotations
 
 import math
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from plugin.calc.error_detector import is_calc_error_display
 from plugin.calc.python.cell_discovery import is_py_formula_text
-from plugin.calc.spreadsheet_import.models import ConversionReport, OutputSheetModel, SheetModel, VerifyMismatch
+from plugin.calc.spreadsheet_import.models import ConversionReport, SheetModel, VerifyMismatch
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 
 def _values_equal(expected: Any, actual: Any) -> tuple[bool, str]:
@@ -40,7 +43,7 @@ def _values_equal(expected: Any, actual: Any) -> tuple[bool, str]:
 
 def verify_converted_cells(
     source: SheetModel,
-    output: OutputSheetModel,
+    formulas: Mapping[str, str],
     report: ConversionReport,
     *,
     actual_values: dict[str, Any],
@@ -48,13 +51,13 @@ def verify_converted_cells(
     """Compare converted cell values against the source ingest oracle."""
     failed: list[VerifyMismatch] = []
     for addr in report.converted:
-        oc = output.cells.get(addr)
-        if oc is None or not oc.formula or not is_py_formula_text(oc.formula):
+        formula = formulas.get(addr)
+        if not formula or not is_py_formula_text(formula):
             failed.append(
                 VerifyMismatch(
                     address=addr,
                     expected="=PY(...)",
-                    actual=oc.formula if oc else None,
+                    actual=formula,
                     message="missing PY formula",
                 )
             )

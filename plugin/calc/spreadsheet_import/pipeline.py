@@ -11,14 +11,13 @@ import re
 from dataclasses import asdict
 from typing import Any, Literal
 
-from plugin.calc.address_utils import parse_address, parse_range_string
+from plugin.calc.address_utils import parse_address
 from plugin.calc.bridge import used_range_address
-from plugin.calc.calc_utils import CELL_CONTENT_FLAGS
 from plugin.calc.python.doc_settings import document_search_mode
 from plugin.calc.spreadsheet_import.emit import build_converted_output_model
 from plugin.calc.spreadsheet_import.ingest import ingest_sheet
 from plugin.calc.spreadsheet_import.models import TodoCell
-from plugin.calc.spreadsheet_import.preserve import apply_output_to_sheet, array_formulas, enrich_number_formats
+from plugin.calc.spreadsheet_import.preserve import apply_formulas_to_sheet, copy_sheet
 from plugin.calc.spreadsheet_import.table_refs import TableArea
 from plugin.calc.spreadsheet_import.verify import verify_converted_cells
 from plugin.framework.errors import best_effort
@@ -84,21 +83,6 @@ def document_range_names(doc: Any, sheet: Any) -> dict[str, str]:
     return names
 
 
-def copy_sheet_names(source_sheet: Any, target_sheet: Any) -> None:
-    """Give *target_sheet* the names local to *source_sheet*, pointing at its own cells as Calc's copy of a sheet does."""
-
-    def prefix(sheet: Any) -> str:
-        return str(sheet.getCellByPosition(0, 0).AbsoluteName).removesuffix("$A$1")
-
-    names = source_sheet.NamedRanges
-    for name in names.getElementNames():
-        named = names.getByName(name)
-        position = named.getReferencePosition()
-        position.Sheet = target_sheet.getRangeAddress().Sheet
-        content = str(named.getContent()).replace(prefix(source_sheet), prefix(target_sheet))
-        target_sheet.NamedRanges.addNewByName(name, content, position, named.getType())
-
-
 def document_tables(doc: Any) -> dict[str, TableArea]:
     """The document's named database ranges with a header row, which is what an Excel table opens as."""
     tables: dict[str, TableArea] = {}
@@ -123,9 +107,8 @@ def run_sheet_conversion(
     output_mode: Literal["new_sheet", "in_place"] = "new_sheet",
     vectorize: bool = True,
     verify: bool = True,
-    preserve_formats: bool = True,
 ) -> dict[str, Any]:
-    """Convert *source_sheet* (or the selection) to =PY() formulas; return {"status", "report", "summary", "failed_verifications"}."""
+    """Convert *source_sheet* (or the selection) to =PY() formulas, on a copy of the sheet or in place; return {"status", "report", "summary", "failed_verifications"}."""
     range_addr = None
     if scope == "selection":
         range_addr = selection_range_address(doc.getCurrentController().getSelection())
@@ -134,8 +117,6 @@ def run_sheet_conversion(
     model.search_mode = best_effort(lambda: document_search_mode(doc), "read document search settings", "")
     model.names = best_effort(lambda: document_range_names(doc, source_sheet), "read named ranges", {})
     model.tables = best_effort(lambda: document_tables(doc), "read tables", {})
-    if preserve_formats:
-        enrich_number_formats(source_sheet, model)
 
     sheet_bounds: dict[str, tuple[int, int]] = {}
 
@@ -148,22 +129,14 @@ def run_sheet_conversion(
 
     best_effort(_collect_bounds, "collect workbook sheet bounds")
 
-    output, report = build_converted_output_model(model, vectorize=vectorize, sheet_bounds=sheet_bounds)
+    formulas, report = build_converted_output_model(model, vectorize=vectorize, sheet_bounds=sheet_bounds)
 
-    arrays = array_formulas(source_sheet, model)
+    target_sheet = source_sheet
     if output_mode == "new_sheet":
         sheets = doc.getSheets()
-        target_name = _unique_sheet_name(sheets, "PythonImport")
-        sheets.insertNewByName(target_name, sheets.getCount())
-        target_sheet = sheets.getByName(target_name)
-        copy_sheet_names(source_sheet, target_sheet)
-    else:
-        target_sheet = source_sheet
-        (sc, sr), (ec, er) = parse_range_string(output.used_range)
-        cell_range = target_sheet.getCellRangeByPosition(sc, sr, ec, er)
-        cell_range.clearContents(CELL_CONTENT_FLAGS)
+        target_sheet = copy_sheet(sheets, source_sheet, _unique_sheet_name(sheets, "PythonImport"))
 
-    apply_output_to_sheet(target_sheet, output, arrays)
+    apply_formulas_to_sheet(target_sheet, formulas)
 
     failed_verifications = []
     if verify:
@@ -173,7 +146,7 @@ def run_sheet_conversion(
         while report.converted:
             doc.calculateAll()
             actual_values = fetch_actual_values(target_sheet, report.converted)
-            mismatches = verify_converted_cells(model, output, report, actual_values=actual_values)
+            mismatches = verify_converted_cells(model, formulas, report, actual_values=actual_values)
             if not mismatches:
                 break
             for item in mismatches:

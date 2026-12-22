@@ -423,6 +423,8 @@ def _emit_operator(node: OperatorNode, state: _CodegenState) -> str:
         return f"({left} ** {right})"
     if op in _COMPARISON_OPS and (
         _may_be_range(node.left) or _may_be_range(node.right) or _is_text_literal(node.left) or _is_text_literal(node.right)
+        # calc.num gives a type test its error as NaN, and NaN < 2 is a plain False.
+        or (state.func_stack and state.func_stack[-1] in _TYPE_TESTS and "calc.num(" in left + right)
     ):
         left, right = _wrap_error_spelled_text(left, node.left), _wrap_error_spelled_text(right, node.right)
         # Calc compares a blank as 0 or "" and text without case; NumPy sees None or NaN.
@@ -489,7 +491,8 @@ def _emit_dim_count(axis: int, node: FunctionNode, state: _CodegenState) -> str:
     arg = node.args[0]
     if isinstance(arg, RangeNode):
         try:
-            (sc, sr), (ec, er) = _range_bounds(arg.address)
+            # A whole column or row is cut to the used cells later, so its size is counted here.
+            (sc, sr), (ec, er) = axis_range_bounds(split_sheet_prefix(arg.address)[1]) or _range_bounds(arg.address)
             return f"np.float64({abs(er - sr) + 1})" if axis == 0 else f"np.float64({abs(ec - sc) + 1})"
         except ValueError:
             pass
