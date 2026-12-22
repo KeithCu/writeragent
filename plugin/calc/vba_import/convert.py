@@ -20,6 +20,8 @@ import re
 from typing import Any
 import uuid
 
+from com.sun.star.util import NotNumericException
+
 from plugin.calc.address_utils import format_address
 from plugin.calc.calc_utils import CELL_FLAG_FORMULA, FORMULA_RESULT_VALUE
 from plugin.calc.vba_import.kinds import Kind
@@ -119,6 +121,7 @@ class _Workbook:
     excel: dict[tuple[str, str], object]  # the answers that Excel saved
     before: dict[tuple[str, str], object]  # what the cells show now
     types: dict[tuple[str, str], int]  # by sheet and argument
+    formatter: Any
 
     def __init__(self, doc: Any, functions: dict[str, SurveyedFunction]) -> None:
         self.doc = doc
@@ -129,7 +132,9 @@ class _Workbook:
         wanted = self.cells.keys()
         self.excel = best_effort(lambda: excel_answers(path, wanted), "read the answers saved in the workbook", {}) if path and path.lower().endswith(".xlsm") else {}
         # An error here often means only that macros are off, so it says nothing about the function.
-        self.types: dict[tuple[str, str], int] = {}
+        self.types = {}
+        self.formatter = get_ctx().getServiceManager().createInstance("com.sun.star.util.NumberFormatter")
+        self.formatter.attachNumberFormatsSupplier(doc)
         self.before = {place: answer for place, cell in self.cells.items() if (answer := _shown(_uno_cell(doc, cell))) is not ERROR}
 
     def is_fixed(self, cell: CallingCell) -> bool:
@@ -156,15 +161,22 @@ class _Workbook:
             if cells is not None:
                 formats = self.doc.getNumberFormats()
                 ranges = cells.getUniqueCellFormatRanges()
-                parts = [ranges.getByIndex(i) for i in range(ranges.getCount())]
-                # A formula without a format shows its answer as a date where it is one.
+                for index in range(ranges.getCount()):
+                    types |= formats.getByKey(ranges.getByIndex(index).NumberFormat).Type
                 formulas = cells.queryContentCells(CELL_FLAG_FORMULA).getCells().createEnumeration()
                 while formulas.hasMoreElements():
-                    parts.append(formulas.nextElement())
-                for number_format in {part.NumberFormat for part in parts}:
-                    types |= formats.getByKey(number_format).Type
+                    types |= self.shown_type(formulas.nextElement())
             self.types[sheet, argument] = types
         return types
+
+    def shown_type(self, cell: Any) -> int:
+        """The type that a formula shows: without a format of its own it shows TRUE, or a date, where the answer is one."""
+        if cell.FormulaResultType2 != FORMULA_RESULT_VALUE:
+            return 0
+        try:
+            return self.doc.getNumberFormats().getByKey(self.formatter.detectNumberFormat(0, cell.getString())).Type
+        except NotNumericException:
+            return 0
 
     def has_format(self, sheet: str, argument: str, format_type: int) -> bool:
         return bool(self.format_types(sheet, argument) & format_type)
@@ -212,8 +224,7 @@ class _Workbook:
     def with_blank(self, argument: str, kind: Kind) -> str:
         """An empty cell arrives in =PY() as 0, and as a blank when it is written ``A1:A1``. As text the two differ."""
         match = _CELL_RE.fullmatch(argument)
-        is_cell = match is not None and match["end"] is None
-        return f"{argument}:{match['cell']}" if is_cell and kind in (Kind.TEXT, Kind.ANY, Kind.RANGE, Kind.NUMBER_RANGE) else argument
+        return f"{argument}:{match['cell']}" if match is not None and match["end"] is None and kind in (Kind.TEXT, Kind.ANY, Kind.RANGE, Kind.NUMBER_RANGE) else argument
 
     def expected(self, place: tuple[str, str]) -> object:
         return self.excel.get(place, self.before.get(place))
