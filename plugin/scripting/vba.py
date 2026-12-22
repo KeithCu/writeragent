@@ -24,7 +24,7 @@ import struct
 from typing import TYPE_CHECKING, Any, final
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Iterator
 
 _EPOCH = datetime.datetime(1899, 12, 30)
 _NUMBER_RE = re.compile(r"[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)?(?:\.\d*)?(?:[ED][+-]?\d+)?", re.IGNORECASE)
@@ -433,6 +433,37 @@ class Array(list[Any]):  # pyright: ignore[reportUninitializedInstanceVariable]
 
     def copy(self) -> Array:
         return Array(self, self.low)
+
+
+class Range:
+    """A range argument: ``rng.Cells(row, column)`` is ``rng.cell(row, column)``. The first cell is 1."""
+
+    def __init__(self, cells: list[list[Any]]) -> None:
+        self._cells = cells
+        self.rows = len(cells)
+        self.columns = len(cells[0])
+        self.count = self.rows * self.columns
+
+    def cell(self, row: Any, column: Any = None) -> Any:
+        """``rng(5)`` counts along the first row, then along the next one."""
+        down, across = divmod(long(row) - 1, self.columns) if column is None else (long(row) - 1, long(column) - 1)
+        if not (0 <= down < self.rows and 0 <= across < self.columns):
+            raise IndexError("the function reads a cell outside the range it was given")
+        return value(self._cells[down][across])
+
+    @property
+    def value(self) -> Any:
+        if self.count != 1:
+            raise TypeError("the function takes one cell here, not a range")
+        return self.cell(1)
+
+    def __iter__(self) -> Iterator[Any]:
+        return (value(x) for row in self._cells for x in row)
+
+
+def cells(x: Any) -> Range:
+    """The range that a cell, or another function, passes."""
+    return x if isinstance(x, Range) else Range(x.values)
 
 
 def array(low: int, high: int, fill: Any = None) -> Array:

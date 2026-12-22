@@ -67,6 +67,22 @@ class Call(Expr):
 
 
 @dataclass(frozen=True)
+class Cell(Expr):
+    """The value of a cell in a range argument: ``rng.Cells(i, 1).Value``. ranges.py makes these."""
+
+    range: Name
+    args: tuple[Expr, ...]  # none: the only cell
+
+
+@dataclass(frozen=True)
+class Size(Expr):
+    """``rng.Rows.Count``."""
+
+    range: Name
+    what: str  # "rows", "columns" or "count"
+
+
+@dataclass(frozen=True)
 class Unary(Expr):
     op: str  # "-" or "not"
     operand: Expr
