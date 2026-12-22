@@ -40,7 +40,6 @@ from .calc_functions_util import (
     as_2d,
     as_nonzero,
     base_to_dec,
-    clean_paired_arrays,
     a_function,
     collect_a_values,
     compare_cells,
@@ -61,6 +60,7 @@ from .calc_functions_util import (
     match_criteria,
     multi_criteria_mask,
     parse_number_text,
+    pearson_covar,
     propagate_errors,
     py_str,
     range_cells,
@@ -1165,13 +1165,9 @@ def couppcd(settlement: Any, maturity: Any, frequency: Any, basis: Any = 0) -> f
     return _coupon(settlement, maturity, frequency, basis, 0)
 
 
-@propagate_errors
-def covar(data1: Any, data2: Any, sample: bool = False) -> float:
-    """COVAR, or COVARIANCE.S with *sample*. A pair with a text or an empty cell is left out."""
-    cleaned = clean_paired_arrays(data1, data2)
-    if cleaned is None or (sample and len(cleaned[0]) < 2):
-        return float("nan")
-    return finite_or_nan(float(np.cov(*cleaned, bias=not sample)[0, 1]))
+def covar(data1: Any, data2: Any, sample: bool = False) -> float | str:
+    """COVAR, or COVARIANCE.S with *sample* (ScCovarianceP / ScCovarianceS, interpr3.cxx)."""
+    return pearson_covar(data1, data2, correlation=False, sample=sample)
 
 
 @propagate_errors

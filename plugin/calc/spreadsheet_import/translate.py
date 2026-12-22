@@ -1335,9 +1335,9 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "RANK": _calc("rank", 2, 3),
     "LARGE": _calc("large", 2, 2),
     "SMALL": _calc("small", 2, 2),
-    # CORREL and PEARSON are the same calculation in Calc.
+    # CORREL is identical to PEARSON (ScCorrel -> ScPearson -> CalculatePearsonCovar, interpr3.cxx).
     "CORREL": _calc("pearson", 2, 2),
-    # COVAR is population covariance (ocCovar -> ScCovarianceP, interpr3.cxx).
+    # COVAR is population covariance (ocCovar -> ScCovarianceP -> CalculatePearsonCovar, interpr3.cxx).
     "COVAR": _calc("covar", 2, 2),
     "COVARIANCE.S": _exact("COVARIANCE.S", 2, "calc.covar({0}, {1}, sample=True)"),
     "MODE": _calc("mode", 1),
