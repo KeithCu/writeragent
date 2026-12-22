@@ -59,6 +59,7 @@ CONV_OOO = 0  # com.sun.star.sheet.AddressConvention.OOO
 CONV_XL_A1 = 1  # com.sun.star.sheet.AddressConvention.XL_A1
 GROUP_SPECIAL = 0  # com.sun.star.sheet.FormulaMapGroup.SPECIAL
 GROUP_ARRAY_SEPARATORS = 2  # com.sun.star.sheet.FormulaMapGroup.ARRAY_SEPARATORS
+GROUP_FUNCTIONS = 16  # com.sun.star.sheet.FormulaMapGroup.FUNCTIONS
 GROUP_ALL_EXCEPT_SPECIAL = 0x7FFFFFFF  # com.sun.star.sheet.FormulaMapGroup.ALL_EXCEPT_SPECIAL
 SPECIAL_BAD = 7  # com.sun.star.sheet.FormulaMapGroupSpecialOffset.BAD
 _SHEET_RELATIVE = 16  # com.sun.star.sheet.ReferenceFlags.SHEET_RELATIVE
