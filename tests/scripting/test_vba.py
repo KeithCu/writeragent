@@ -12,6 +12,7 @@ from plugin.scripting import vba
 from plugin.scripting.calc_range import CalcRange
 
 NAN = float("nan")
+_RANGE = vba.cells(CalcRange([[1, "b"], [2, None]]))
 
 
 @pytest.mark.parametrize(
@@ -55,6 +56,13 @@ NAN = float("nan")
         (vba.compare("a", "B"), 1),
         (vba.compare(5, "Blue"), -1),
         (vba.sgn(-0.5), -1),
+        # Ranges
+        (_RANGE.cell(2), "b"),
+        (_RANGE.cell(3), 2),
+        (_RANGE.cell(2, "2"), None),
+        ((_RANGE.rows, _RANGE.columns, _RANGE.count), (2, 2, 4)),
+        (list(vba.cells(_RANGE)), [1, "b", 2, None]),
+        (vba.cells(CalcRange([[5]])).value, 5),
         # Text
         (vba.left("abc", 5), "abc"),
         (vba.right("abc", 0), ""),
@@ -146,6 +154,13 @@ def test_answers(answer, expected):
         lambda: vba.instr(0, "abc", "a"),
         lambda: vba.asc(""),
         lambda: vba.isnumeric("$5"),
+        # VBA would read the cells beside the range, which =PY() does not get.
+        lambda: _RANGE.cell(5),
+        lambda: _RANGE.cell(0),
+        lambda: _RANGE.cell(1, 3),
+        lambda: _RANGE.cell(1.5),
+        lambda: _RANGE.value,
+        lambda: list(vba.cells(CalcRange([[1], [NAN]]))),
         lambda: vba.weekday(45351, 0),
         lambda: vba.dateadd("d", 1.5, 45351),
         lambda: vba.array(1, 3, 0)[0],

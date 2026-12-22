@@ -471,7 +471,10 @@ class Range:
 
     def cell(self, row: Any, column: Any = None) -> Any:
         """``rng(5)`` counts along the first row, then along the next one."""
-        down, across = divmod(long(row) - 1, self.columns) if column is None else (long(row) - 1, long(column) - 1)
+        row, column = number(row), None if column is None else number(column)
+        if not isinstance(row, int) or not isinstance(column, (int, type(None))):
+            raise ValueError("how Excel rounds a cell number with decimals is not known")
+        down, across = divmod(row - 1, self.columns) if column is None else (row - 1, column - 1)
         if not (0 <= down < self.rows and 0 <= across < self.columns):
             raise IndexError("the function reads a cell outside the range it was given")
         return value(self._cells[down][across])

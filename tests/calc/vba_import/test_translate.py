@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from plugin.calc.vba_import.kinds import Kind
 from plugin.calc.vba_import.parser import parse_module
 from plugin.calc.vba_import.scope import Blocker, Project, Reason
 from plugin.calc.vba_import.translate import TranslatedFunction, python_name, script, translate
@@ -338,3 +339,66 @@ def test_two_different_things_with_one_python_name():
 def test_the_line_of_a_refusal_is_that_of_the_condition():
     answer = translate(Project([parse_module("M", 'Function F(a)\nIf a = 1 Then\nF = 1\nElseIf Format(a, "0") = "2" Then\nF = 2\nEnd If\nEnd Function')]))["f"]
     assert answer == Blocker(4, Reason.NOT_YET, "Format()")
+
+
+def test_range_arguments():
+    """The many ways to read a cell become one, and a parameter for one cell is an ordinary value."""
+    source = """
+Function LastPrice(prices As Range, day As Date, label As Range)
+  Dim i As Long
+  For i = 1 To prices.Rows.Count
+    If prices.Cells(i, 1).Value <= day And Not IsEmpty(prices(i, 2)) Then LastPrice = prices.Item(i, 2) * 1
+  Next i
+  If label.Value = "" Then LastPrice = 0
+End Function
+Function Total(r) As Double
+  Dim c As Range
+  Total = 0
+  For Each c In r.Cells
+    Total = Total + c.Value
+  Next
+End Function
+Function Share(x As Object): Share = x(1) / Total(x): End Function
+"""
+    assert _script(source).partition("\n\n\n")[2] == '''def last_price(prices, day, label):
+    prices = vba.cells(prices)
+    day = vba.date(day)
+    label = vba.value(label)
+    result = 0
+    for i in range(1, prices.rows + 1):
+        if vba.compare(prices.cell(i, 1), day) <= 0 and prices.cell(i, 2) is not None:
+            result = vba.number(prices.cell(i, 2)) * 1
+    if label in (None, ""):
+        result = 0
+    return result
+
+
+def total(r):
+    r = vba.cells(r)
+    result = 0
+    for c in r:
+        result = result + vba.number(c)
+    return result
+
+
+def share(x):
+    x = vba.cells(x)
+    return vba.number(x.cell(1)) / total(x)
+'''
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("For Each c In r: F = F + c * 2: Next", Kind.NUMBER_RANGE),
+        ("F = r(1) & \"\"", Kind.RANGE),
+        ("n = r(1): F = \"No. \" & n", Kind.RANGE),
+        ("For Each c In r: If IsNumeric(c) Then F = F + 1\nNext", Kind.RANGE),
+        ("If r(1) = \"x\" Then F = r(2)", Kind.RANGE),
+        ("If r(1) = 2 Then F = \"x\" Else F = Year(r(2))", Kind.NUMBER_RANGE),
+    ],
+)
+def test_where_a_date_in_a_range_matters(body, expected):
+    """VBA writes a date as text in its own form, and IsNumeric is false for it."""
+    answer = _translate(f"Function F(r As Range)\n{body}\nEnd Function")["f"]
+    assert isinstance(answer, TranslatedFunction) and answer.arguments == (expected,)
