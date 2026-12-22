@@ -1,6 +1,6 @@
 # VBA functions to Python for `=PY()`: plan
 
-**Status: plan only, nothing is built.** Build order: after the faster `=PY()` engine and the current round of [spreadsheet import](spreadsheet-to-python-import.md) fixes. The pitch is in [collabora-feature-menu.md § 11](../scripting/collabora-feature-menu.md#11-vba-functions--python-not-implemented).
+**Status: being built, one PR at a time ([section 10](#10-pull-requests)).** Built so far: reading the modules, finding the calling cells, and the reasons a function stays VBA (`plugin/calc/vba_import/`). Nothing is converted yet and there is no menu item. The pitch is in [collabora-feature-menu.md § 11](../scripting/collabora-feature-menu.md#11-vba-functions--python-not-implemented).
 
 Many Excel workbooks carry functions written in VBA and called from cells like built-in ones. This project translates the ones that take values and return a value into readable Python, and makes the cells call that Python through `=PY()`. Functions it cannot translate stay as they are, and the user is told why.
 
@@ -43,6 +43,8 @@ The right side is the output of a throwaway prototype written to test this plan.
 
 Many of those files are copies of the same workbook. They call 109 different functions. 22 of the 109 (107,000 of 268,000 cells) only take values and return one. Most of the others look things up on other sheets.
 
+**The parser in the repo** ([parser.py](../../plugin/calc/vba_import/parser.py)) reads 1,933 of 1,933 functions in the Enron files. In the public collections it refuses 89 of 2,241, copies included: 86 of them contain conditional compilation, which is refused on purpose, and three do not compile in VBA either.
+
 **Public code.** A parser instead of the earlier word search, with duplicates dropped, and with a function counted as blocked when a function it calls is blocked:
 
 | Sample | Different functions | Take values, return one |
@@ -82,7 +84,7 @@ No new WriterAgent API is part of this plan. Section 11 has the numbers for choo
 
 LibreOffice already does it. When it opens an `.xlsm`, `.xlsb` or `.xls`, every VBA module is in `doc.BasicLibraries` as text, also with macros disabled. Compared with a separate VBA extractor (olevba) on 406 modules from 200 workbooks, 405 were identical and one was missing. So there is **no file parser to write and no new dependency**.
 
-- Skip the lines LibreOffice adds (`Rem Attribute VBA_ModuleType=…`, `Option VBASupport 1`).
+- Skip the lines LibreOffice adds (`Rem Attribute VBA_ModuleType=…`, `Option VBASupport 1`). Line numbers in the report count without them, as in Excel's editor.
 - Read standard modules (`VBAModule`). Sheet, workbook and class modules cannot hold functions that cells call.
 - If the option *Load Basic code* (Load/Save, VBA Properties) is off, there is no text. Say so and name the option.
 - **Pasted text** goes through the same parser and translator, for a function from a mail or a forum. It has no cells to convert and nothing to check against. The code path is there for the tests from PR 1; a box to paste into waits until someone asks.
@@ -226,7 +228,7 @@ Stacked, each with its tests. Percentages are of the 541 public functions that q
 
 | # | What | Measured by | Stop if |
 |---|---|---|---|
-| 1 | **Read and report.** `plugin/calc/vba_import/`: get the modules, parse, list each function with the cells that call it and why it can or cannot be converted. Useful alone: it shows what a workbook has. | Reads 99% of the functions in the samples | below 95% |
+| 1 | **Read and report** (built). `plugin/calc/vba_import/`: get the modules (`survey.py`), parse (`parser.py`, `nodes.py`), list each function with the cells that call it and what stops it from being converted (`scope.py`). | Reads 99% of the functions in the samples | below 95% |
 | 2 | **Translate.** Types, the door, arithmetic, comparison, `If`, `Select Case`, loops, one-dimensional arrays, common text, number and date functions, `vba.py`. No menu yet. | About 40% translated; the table in section 6 as tests; Basic and xlib agree | a quiet difference turns up that is neither a rule nor on the list of accepted ones, and cannot be made one |
 | 3 | **Cells.** Replace calls, store the script, compare with saved answers, menu item, report. First version for users. | First test: saved answers are read from an `.xlsm`, filled-down formulas included. Then a real `=PY()` cell through the initialization script, and a wrong translation planted in the test is caught | saved answers cannot be read reliably |
 | 4 | **Range arguments** read for their values, also `As Object`. Reading past the end of the range is an error, because VBA would read the next cells. | Enron: 25 of 109 functions, 173,000 of 268,000 cells | |
