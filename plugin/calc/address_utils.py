@@ -113,6 +113,8 @@ def split_sheet_prefix(ref: str) -> tuple[str | None, str]:
     ('Data Sheet', 'B2')
     >>> split_sheet_prefix("'O''Brien'.A1")
     ("O'Brien", 'A1')
+    >>> split_sheet_prefix("'Total '.A1")
+    ('Total ', 'A1')
     >>> split_sheet_prefix("A1:C5")
     (None, 'A1:C5')
     """
@@ -127,13 +129,14 @@ def split_sheet_prefix(ref: str) -> tuple[str | None, str]:
     # 'O''Brien'.C5:D6 does not match and the sheet is dropped.
     quoted = match.group("quoted")
     if quoted is not None:
+        # A sheet name can begin or end with a space ('Total ' is another sheet than 'Total').
         name = quoted.replace("''", "'")
     else:
-        name = match.group("bare")
+        name = match.group("bare").strip()
         # Calc prefixes absolute sheets with $ before the name ($Sheet1.$A$1); strip that marker, not a literal $ in the name.
         if name.startswith("$"):
             name = name[1:]
-    return name.strip(), match.group("rest").strip()
+    return name, match.group("rest").strip()
 
 
 def _is_bare_sheet_name(name: str) -> bool:

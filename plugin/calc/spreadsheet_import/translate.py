@@ -713,6 +713,10 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
         # The statistics rows (standard errors, r2, F, ...) are not ported, so a formula that asks
         # for them keeps the native formula: INDEX(LOGEST(...;TRUE();TRUE());2;1) is a standard error.
         raise TranslationError("UNSUPPORTED_FUNCTION", f"{name} statistics stay native")
+    if name == "AGGREGATE" and [str(a.tvalue) for a in (node.args or [])[1:2]] not in (["4"], ["6"]):
+        # Options 4 and 6 skip nothing or errors. Every other option leaves out hidden rows or cells
+        # that hold a SUBTOTAL or AGGREGATE of their own, which =PY() cannot see in the values.
+        raise TranslationError("UNSUPPORTED_FUNCTION", "AGGREGATE that skips hidden rows or nested totals stays native")
     if name == "INDEX" and all(f in _INTERSECTION_CONTEXT for f in state.func_stack) and _index_picks_a_line(list(node.args or []), state):
         # A formula that wants one value reads the cell of that row or column on its own line, which
         # moves with the formula and not with the range. =PY() cannot know where it is.
@@ -1238,7 +1242,9 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "EOMONTH": _calc("eomonth", 2, 2),
     "NETWORKDAYS": _calc("networkdays", 2, 3),
     # Information, rounding and other common functions
-    "SUBTOTAL": _arity("SUBTOTAL", 1, 2, lambda a: f"calc.subtotal({a[0]}, {a[1]})" if len(a) > 1 else f"calc.subtotal(9, {a[0]})"),
+    # SUBTOTAL has no emitter: it leaves out filtered rows and cells that hold a SUBTOTAL of their
+    # own, so a grand total does not count its subtotals twice (ScSubTotal, interpr1.cxx), and
+    # =PY() is passed only the values.
     "ISBLANK": _calc("isblank", 1, 1),
     "ISNUMBER": _calc("isnumber", 1, 1),
     "ISNA": _calc("isna", 1, 1),
