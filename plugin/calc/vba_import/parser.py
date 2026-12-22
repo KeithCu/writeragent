@@ -111,7 +111,7 @@ _ATTRIBUTE_RE = re.compile(r"\s*Attribute\s+[\w.]*VB_", re.IGNORECASE)
 _CONTINUED_RE = re.compile(r"(?:^|[ \t])_[ \t]*$")
 _HEADER_RE = re.compile(r"\s*(?:(?:public|private|friend|global)\s+)?(?P<static>static\s+)?(?P<kind>sub|function|property\s+(?:get|let|set))\s+(?=(?P<name>[^\W\d]\w*))", re.IGNORECASE)
 # "End Function", also behind a colon that is not in a text or a comment.
-_END_RE = re.compile(r"""(?P<before>(?:(?!\s*rem\b)(?:[^'"]|"[^"]*")*:)?)\s*end\s+(?:sub|function|property)\s*(?:'.*)?$""", re.IGNORECASE)
+_END_RE = re.compile(r"""(?P<before>(?:(?!\s*rem\b)(?:[^'":]|"[^"]*")*:)*)\s*end\s+(?:sub|function|property)\s*(?:'.*)?$""", re.IGNORECASE)
 _DIRECTIVE_RE = re.compile(r"\s*#\s*(?P<word>if|elseif|else|end|const)\b", re.IGNORECASE)
 
 

@@ -166,7 +166,7 @@ def test_a_line_that_is_not_understood_refuses_only_its_function():
     assert mac.problem is not None and (mac.problem.line, mac.problem.word) == (7, "#If Mac Then")
 
 
-@pytest.mark.parametrize("line", ["' note: End Function", "Rem note: End Function", 'x = ": End Function"'])
+@pytest.mark.parametrize("line", ["' note: End Function", "Rem note: End Function", "x = 1: Rem note: End Function", 'x = ": End Function"'])
 def test_the_end_is_not_in_a_comment_or_a_text(line):
     module = parse_module("Module1", f"Function F()\n{line}\nF = 1: End Function ' done\nFunction G(): End Function\n")
     assert [p.name for p in module.procedures] == ["F", "G"]
