@@ -401,7 +401,7 @@ Review on the stack included ten findings on [#4799](https://github.com/KeithCu/
 
 ### How results are checked
 
-The converter tries everything in a hidden copy of the workbook. The answers there are compared with the ones Excel saved in the file, or else with what the cells show now. If one cell differs, that function stays VBA, and so does every function that calls it. LibreOffice Basic is a second check for the test suite: in about 40 of 199 small tests, Basic did something else than Microsoft documents (`-2 ^ 2` gives 4, and Microsoft documents -4). So the answers Excel saved in the workbook come first.
+The converter tries everything in a hidden copy of the workbook. The answers there are compared with the ones Excel saved in the file, or else with what the cells show now. A cell with no answer to compare with is reported as unchecked and does not by itself keep the function as VBA. If one cell differs, that function stays VBA, and so does every function that calls it. LibreOffice Basic is a second check for the test suite: in about 40 of 199 small tests, Basic did something else than Microsoft documents (`-2 ^ 2` gives 4, and Microsoft documents -4). So the answers Excel saved in the workbook come first.
 
 A cell also stays as it is when VBA and Python would see its arguments differently, such as a logical value (VBA counts `True` as -1) or a date used as text. With macros off, a cell that keeps calling VBA is never rewritten, because rewriting a precedent would lose the answer it still shows. The report names cells that would lose their answer when a precedent is converted.
 
