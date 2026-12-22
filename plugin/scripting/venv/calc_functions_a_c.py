@@ -918,7 +918,8 @@ def choose(index: Any, *args: Any) -> Any:
     err = argument_error(index)
     if err is not None:
         return err
-    idx = int(float(index))
+    # GetInt32 reads the index, text included: CHOOSE("TRUE";10;20) is 10.
+    idx = whole_number(index)
     if 1 <= idx <= len(args):
         picked = args[idx - 1]
         # A computed option arrives as a function, so only the picked one runs, as in Calc.
