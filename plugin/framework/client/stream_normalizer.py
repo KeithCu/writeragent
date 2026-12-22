@@ -106,42 +106,69 @@ def accumulate_streaming_thinking(text_parts: list[str], meta: dict[str, Any], d
         meta.setdefault("detail_fragments", []).append(copy.deepcopy(item))
 
 
+def _detail_index(entry: Mapping[str, Any]) -> int | None:
+    """Return an entry's integer block index, or None if missing, null, or non-int."""
+    idx = entry.get("index")
+    return idx if isinstance(idx, int) and not isinstance(idx, bool) else None
+
+
+def _can_merge_unindexed(prev: dict[str, Any], item: dict[str, Any]) -> bool:
+    """Return True when an unindexed fragment continues the immediately preceding unindexed block."""
+    if prev.get("index") is not None:
+        return False
+    item_type = item.get("type")
+    if item_type == "reasoning.encrypted" or prev.get("type") != item_type:
+        return False
+    # A cryptographic signature closes its thinking block; later unindexed fragments start a new block.
+    if prev.get("signature"):
+        return False
+    prev_id = prev.get("id")
+    item_id = item.get("id")
+    return prev_id is None or item_id is None or prev_id == item_id
+
+
+def _merge_detail_fragment(dest: dict[str, Any], item: dict[str, Any]) -> None:
+    for field in _DETAIL_TEXT_FIELDS:
+        piece = item.get(field)
+        if isinstance(piece, str) and piece:
+            dest[field] = (dest.get(field) or "") + piece
+    if item.get("signature") is not None:
+        dest["signature"] = item.get("signature")
+    for field in ("format", "id"):
+        if field in item and dest.get(field) is None:
+            dest[field] = item.get(field)
+
+
 @deal.pre(lambda entries: isinstance(entries, list))
 @deal.post(lambda result: isinstance(result, list))
 @deal.ensure(lambda entries, result: len(result) <= sum(1 for e in entries if type(e) is dict))
 def _merge_reasoning_details(entries: list[Any]) -> list[Any]:
-    """Merge ``reasoning_details`` fragments (same type + index) into one entry per block."""
+    """Merge ``reasoning_details`` fragments (same type + index, or adjacent unindexed) into one entry per block."""
     # deepcopy of dict fragments with unbounded string fields.
     # crosshair: off
     if not entries:
         return []
-    merged: dict[tuple[Any, Any], dict[str, Any]] = {}
-    order: list[tuple[Any, Any]] = []
-    extra: list[Any] = []
+    indexed: dict[tuple[Any, int], dict[str, Any]] = {}
+    result: list[dict[str, Any]] = []
     for item in entries:
         # Plain dict only — CrossHair AttrDict is isinstance(dict) but deepcopy can KeyError.
         if type(item) is not dict:
             continue
-        idx = item.get("index")
-        if not isinstance(idx, int):
-            extra.append(copy.deepcopy(item))
+        idx = _detail_index(item)
+        if idx is not None:
+            key = (item.get("type"), idx)
+            if key in indexed:
+                _merge_detail_fragment(indexed[key], item)
+                continue
+            copied = copy.deepcopy(item)
+            indexed[key] = copied
+            result.append(copied)
             continue
-        key = (item.get("type"), idx)
-        if key not in merged:
-            merged[key] = copy.deepcopy(item)
-            order.append(key)
+        if item.get("index") is None and result and _can_merge_unindexed(result[-1], item):
+            _merge_detail_fragment(result[-1], item)
             continue
-        dest = merged[key]
-        for field in _DETAIL_TEXT_FIELDS:
-            piece = item.get(field)
-            if isinstance(piece, str) and piece:
-                dest[field] = (dest.get(field) or "") + piece
-        if item.get("signature") is not None:
-            dest["signature"] = item.get("signature")
-        for field in ("format", "id"):
-            if field in item and dest.get(field) is None:
-                dest[field] = item.get(field)
-    return [merged[k] for k in order] + extra
+        result.append(copy.deepcopy(item))
+    return result
 
 
 @deal.post(lambda result: isinstance(result, dict) and set(result.keys()) <= {"reasoning", "reasoning_content", "reasoning_details"})
@@ -167,7 +194,7 @@ def _streaming_replay(text: str, meta: Mapping[str, Any]) -> dict[str, Any]:
         details = [d for d in merged if d.get("type") == "reasoning.encrypted" or d.get("text") or d.get("summary")]
         if not details:
             return {}
-        details.sort(key=lambda d: d.get("index", 0))
+        details.sort(key=lambda d: _detail_index(d) or 0)
         return {"reasoning_details": details}
 
     if not text:

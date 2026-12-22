@@ -126,10 +126,10 @@ def test_hypothesis_accumulate_thinking_concat(chunks: list[str]) -> None:
 @given(
     a=st.text(max_size=20),
     b=st.text(max_size=20),
-    idx=st.integers(min_value=0, max_value=5),
+    idx=st.one_of(st.none(), st.integers(min_value=0, max_value=5)),
 )
 @settings(max_examples=vhs_max_examples(40, 400), deadline=None)
-def test_hypothesis_merge_reasoning_details_chunked_equals_full(a: str, b: str, idx: int) -> None:
+def test_hypothesis_merge_reasoning_details_chunked_equals_full(a: str, b: str, idx: int | None) -> None:
     chunked = _merge_reasoning_details(
         [
             {"type": "reasoning.text", "text": a, "index": idx},
