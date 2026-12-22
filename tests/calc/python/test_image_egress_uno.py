@@ -7,6 +7,9 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Any
 
 import uno
 from com.sun.star.awt import Point, Size
@@ -52,6 +55,26 @@ def _png_bytes(width: int, height: int) -> bytes:
     rows = b"".join(b"\x00" + b"\xff\x00\x00" * width for _row in range(height))
     header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+
+
+@contextmanager
+def _autocalc_off(doc: Any) -> Iterator[None]:
+    """Disable Calc AutoCalc for the block and restore its prior state on exit.
+
+    AutoCalc (and .uno:EnterString, which passes bInteraction=true) interprets
+    =PY(...) inside soffice; that unmocked non-image result posts
+    clear_image_results_on_sheet and removes the plot or image note a test
+    checks. UNO setFormula passes bInteraction=false and skips evaluation while
+    AutoCalc is off (ScDocFunc::SetFormulaCell in
+    sc/source/ui/docshell/docfunc.cxx), while still recording the cell's undo
+    step.
+    """
+    was_enabled = bool(doc.isAutomaticCalculationEnabled())
+    doc.enableAutomaticCalculation(False)
+    try:
+        yield
+    finally:
+        doc.enableAutomaticCalculation(was_enabled)
 
 
 @native_test
@@ -243,23 +266,12 @@ def test_py_plot_joins_formula_undo_step_uno(ctx, doc):
 
     sheet = doc.getSheets().getByIndex(0)
     draw_page = sheet.getDrawPage()
-    controller = doc.getCurrentController()
-    controller.setActiveSheet(sheet)
     um = doc.getUndoManager()
     assert um is not None
     um.clear()
 
-    dispatcher = ctx.ServiceManager.createInstanceWithContext("com.sun.star.frame.DispatchHelper", ctx)
-    frame = controller.getFrame()
     code = "result = 4107"
     formula = f'=PY("{code}")'
-
-    def enter_string(cell, text: str) -> None:
-        controller.select(cell)
-        prop = PropertyValue()
-        prop.Name = "StringName"
-        prop.Value = text
-        dispatcher.executeDispatch(frame, ".uno:EnterString", "", 0, (prop,))
 
     payloads = [
         {"__wa_payload__": "image", "format": "png", "data": _png_bytes(20 + i, 10)} for i in range(3)
@@ -271,65 +283,66 @@ def test_py_plot_joins_formula_undo_step_uno(ctx, doc):
 
     b3 = sheet.getCellByPosition(1, 2)
     d1 = sheet.getCellByPosition(3, 0)
-    try:
-        enter_string(b3, formula)
-        entered_formula = b3.getFormula()
-        assert entered_formula != ""
-        undo_titles = list(um.getAllUndoActionTitles())
-        assert len(undo_titles) == 1
+    with _autocalc_off(doc):
+        try:
+            b3.setFormula(formula)
+            entered_formula = b3.getFormula()
+            assert entered_formula != ""
+            undo_titles = list(um.getAllUndoActionTitles())
+            assert len(undo_titles) == 1
 
-        # Step 1: Place 2 slots. Undo titles unchanged, names are WriterAgentPlot, WriterAgentPlot_2.
-        place(2)
-        assert list(um.getAllUndoActionTitles()) == undo_titles
-        assert draw_page.getCount() == 2
-        assert [draw_page.getByIndex(i).getPropertyValue("Name").split(" ")[0] for i in range(2)] == [
-            "WriterAgentPlot",
-            "WriterAgentPlot_2",
-        ]
+            # Step 1: Place 2 slots. Undo titles unchanged, names are WriterAgentPlot, WriterAgentPlot_2.
+            place(2)
+            assert list(um.getAllUndoActionTitles()) == undo_titles
+            assert draw_page.getCount() == 2
+            assert [draw_page.getByIndex(i).getPropertyValue("Name").split(" ")[0] for i in range(2)] == [
+                "WriterAgentPlot",
+                "WriterAgentPlot_2",
+            ]
 
-        # Step 2: Undo removes formula and plots.
-        um.undo()
-        pump_main_thread_work_queue(max_items=20)
-        assert draw_page.getCount() == 0
-        assert b3.getFormula() == ""
+            # Step 2: Undo removes formula and plots.
+            um.undo()
+            pump_main_thread_work_queue(max_items=20)
+            assert draw_page.getCount() == 0
+            assert b3.getFormula() == ""
 
-        # Step 3: Redo and place 2 slots again -> both plots are back.
-        um.redo()
-        assert b3.getFormula() == entered_formula
-        place(2)
-        assert draw_page.getCount() == 2
-        assert list(um.getAllUndoActionTitles()) == undo_titles
+            # Step 3: Redo and place 2 slots again -> both plots are back.
+            um.redo()
+            assert b3.getFormula() == entered_formula
+            place(2)
+            assert draw_page.getCount() == 2
+            assert list(um.getAllUndoActionTitles()) == undo_titles
 
-        # Step 4: Type "a" then "b" in D1, undo once so redo is pending. Place 3 slots, then 1.
-        enter_string(d1, "a")
-        enter_string(d1, "b")
-        um.undo()
-        undo_before = list(um.getAllUndoActionTitles())
-        redo_before = list(um.getAllRedoActionTitles())
-        assert len(redo_before) > 0
-        place(3)
-        assert draw_page.getCount() == 3
-        place(1)
-        assert draw_page.getCount() == 1
-        assert list(um.getAllUndoActionTitles()) == undo_before
-        assert list(um.getAllRedoActionTitles()) == redo_before
+            # Step 4: Type "a" then "b" in D1, undo once so redo is pending. Place 3 slots, then 1.
+            d1.setString("a")
+            d1.setString("b")
+            um.undo()
+            undo_before = list(um.getAllUndoActionTitles())
+            redo_before = list(um.getAllRedoActionTitles())
+            assert len(redo_before) > 0
+            place(3)
+            assert draw_page.getCount() == 3
+            place(1)
+            assert draw_page.getCount() == 1
+            assert list(um.getAllUndoActionTitles()) == undo_before
+            assert list(um.getAllRedoActionTitles()) == redo_before
 
-        # Step 5: Undo the unrelated entry "a": WriterAgentPlot remains.
-        um.undo()
-        pump_main_thread_work_queue(max_items=20)
-        assert draw_page.getCount() == 1
-        assert draw_page.getByIndex(0).getPropertyValue("Name").startswith("WriterAgentPlot ")
+            # Step 5: Undo the unrelated entry "a": WriterAgentPlot remains.
+            um.undo()
+            pump_main_thread_work_queue(max_items=20)
+            assert draw_page.getCount() == 1
+            assert draw_page.getByIndex(0).getPropertyValue("Name").startswith("WriterAgentPlot ")
 
-        # Step 6: Undo the formula: no shapes.
-        um.undo()
-        pump_main_thread_work_queue(max_items=20)
-        assert draw_page.getCount() == 0
-    finally:
-        while draw_page.getCount():
-            draw_page.remove(draw_page.getByIndex(0))
-        b3.setFormula("")
-        d1.setFormula("")
-        um.clear()
+            # Step 6: Undo the formula: no shapes.
+            um.undo()
+            pump_main_thread_work_queue(max_items=20)
+            assert draw_page.getCount() == 0
+        finally:
+            while draw_page.getCount():
+                draw_page.remove(draw_page.getByIndex(0))
+            b3.setFormula("")
+            d1.setFormula("")
+            um.clear()
 
 
 @native_test
@@ -352,57 +365,48 @@ def test_undone_formula_on_deleted_sheet_preserves_neighbour_plot_uno(ctx, doc):
     formula = f'=PY("{code}")'
     payload = {"__wa_payload__": "image", "format": "png", "data": _png_bytes(20, 10)}
 
-    try:
-        initial_sheets = sheets.getCount()
-        # Place a plot on Sheet1.A1 (tool-style, no formula).
-        a1 = sheet1.getCellByPosition(0, 0)
-        controller.select(a1)
-        _insert_image_result_on_sheet_impl(payload, doc=doc, image_index=0, image_count=1)
-        assert dp1.getCount() == 1
-        um.clear()
+    with _autocalc_off(doc):
+        try:
+            initial_sheets = sheets.getCount()
+            # Place a plot on Sheet1.A1 (tool-style, no formula).
+            a1 = sheet1.getCellByPosition(0, 0)
+            controller.select(a1)
+            _insert_image_result_on_sheet_impl(payload, doc=doc, image_index=0, image_count=1)
+            assert dp1.getCount() == 1
+            um.clear()
 
-        # AutoCalc (and .uno:EnterString, which passes bInteraction=true) would
-        # interpret =PY("result = 4108") inside soffice; that non-image result
-        # posts clear_image_results_on_sheet and removes the Sheet2 plot this
-        # test checks. UNO setFormula passes bInteraction=false and skips
-        # evaluation while AutoCalc is off (ScDocFunc::SetFormulaCell in
-        # sc/source/ui/docshell/docfunc.cxx), while still recording the cell's
-        # undo step.
-        doc.enableAutomaticCalculation(False)
+            # Insert Sheet2 and place a =PY() plot on Sheet2.A1.
+            sheets.insertNewByName("Sheet2", 1)
+            assert sheets.getCount() == initial_sheets + 1
+            sheet2 = sheets.getByIndex(1)
+            dp2 = sheet2.getDrawPage()
+            controller.setActiveSheet(sheet2)
+            sheet2.getCellByPosition(0, 0).setFormula(formula)
+            _insert_image_result_on_sheet_impl(payload, code=code, doc=doc, image_index=0, image_count=1)
+            assert dp2.getCount() == 1
 
-        # Insert Sheet2 and place a =PY() plot on Sheet2.A1.
-        sheets.insertNewByName("Sheet2", 1)
-        assert sheets.getCount() == initial_sheets + 1
-        sheet2 = sheets.getByIndex(1)
-        dp2 = sheet2.getDrawPage()
-        controller.setActiveSheet(sheet2)
-        sheet2.getCellByPosition(0, 0).setFormula(formula)
-        _insert_image_result_on_sheet_impl(payload, code=code, doc=doc, image_index=0, image_count=1)
-        assert dp2.getCount() == 1
+            # Ordinary single undo still passes the DrawPage identity check and removes Sheet2's plot.
+            um.undo()
+            pump_main_thread_work_queue(max_items=20)
+            assert dp2.getCount() == 0
 
-        # Ordinary single undo still passes the DrawPage identity check and removes Sheet2's plot.
-        um.undo()
-        pump_main_thread_work_queue(max_items=20)
-        assert dp2.getCount() == 0
+            # Redo and re-place on Sheet2, then undo the formula and delete Sheet2 before pumping:
+            # Sheet2's proxy shifts to Sheet1, and the DrawPage identity guard preserves Sheet1's plot.
+            um.redo()
+            _insert_image_result_on_sheet_impl(payload, code=code, doc=doc, image_index=0, image_count=1)
+            assert dp2.getCount() == 1
 
-        # Redo and re-place on Sheet2, then undo the formula and delete Sheet2 before pumping:
-        # Sheet2's proxy shifts to Sheet1, and the DrawPage identity guard preserves Sheet1's plot.
-        um.redo()
-        _insert_image_result_on_sheet_impl(payload, code=code, doc=doc, image_index=0, image_count=1)
-        assert dp2.getCount() == 1
-
-        um.undo()
-        sheets.removeByName("Sheet2")
-        pump_main_thread_work_queue(max_items=20)
-        assert sheets.getCount() == initial_sheets
-        assert dp1.getCount() == 1
-    finally:
-        while sheets.getCount() > 1:
-            sheets.removeByName(sheets.getByIndex(sheets.getCount() - 1).Name)
-        while dp1.getCount():
-            dp1.remove(dp1.getByIndex(0))
-        doc.enableAutomaticCalculation(True)
-        um.clear()
+            um.undo()
+            sheets.removeByName("Sheet2")
+            pump_main_thread_work_queue(max_items=20)
+            assert sheets.getCount() == initial_sheets
+            assert dp1.getCount() == 1
+        finally:
+            while sheets.getCount() > 1:
+                sheets.removeByName(sheets.getByIndex(sheets.getCount() - 1).Name)
+            while dp1.getCount():
+                dp1.remove(dp1.getByIndex(0))
+            um.clear()
 
 
 @native_test
@@ -496,49 +500,41 @@ def test_image_note_joins_formula_undo_step_uno(ctx, doc):
 
     b3 = sheet.getCellByPosition(1, 2)
     d1 = sheet.getCellByPosition(3, 0)
-    try:
-        # AutoCalc (and .uno:EnterString, which passes bInteraction=true) would
-        # interpret =PY("result = 4109") inside soffice; that non-image result
-        # posts clear_image_results_on_sheet and removes the note this test
-        # checks. UNO setFormula passes bInteraction=false and skips evaluation
-        # while AutoCalc is off (ScDocFunc::SetFormulaCell in
-        # sc/source/ui/docshell/docfunc.cxx), while still recording the cell's
-        # undo step.
-        doc.enableAutomaticCalculation(False)
-        b3.setFormula(formula)
-        undo_titles = list(um.getAllUndoActionTitles())
-        assert len(undo_titles) == 1
+    with _autocalc_off(doc):
+        try:
+            b3.setFormula(formula)
+            undo_titles = list(um.getAllUndoActionTitles())
+            assert len(undo_titles) == 1
 
-        _set_image_cell_annotation(doc, code, "boom")
-        assert b3.getAnnotation().getString() == "WriterAgent image: boom"
-        assert list(um.getAllUndoActionTitles()) == undo_titles
+            _set_image_cell_annotation(doc, code, "boom")
+            assert b3.getAnnotation().getString() == "WriterAgent image: boom"
+            assert list(um.getAllUndoActionTitles()) == undo_titles
 
-        um.undo()
-        pump_main_thread_work_queue(max_items=20)
-        assert b3.getFormula() == ""
-        assert b3.getAnnotation().getString() == ""
+            um.undo()
+            pump_main_thread_work_queue(max_items=20)
+            assert b3.getFormula() == ""
+            assert b3.getAnnotation().getString() == ""
 
-        um.redo()
-        d1.setString("a")
-        d1.setString("b")
-        um.undo()
-        undo_before = list(um.getAllUndoActionTitles())
-        redo_before = list(um.getAllRedoActionTitles())
-        assert len(redo_before) > 0
+            um.redo()
+            d1.setString("a")
+            d1.setString("b")
+            um.undo()
+            undo_before = list(um.getAllUndoActionTitles())
+            redo_before = list(um.getAllRedoActionTitles())
+            assert len(redo_before) > 0
 
-        _set_image_cell_annotation(doc, code, "again")
-        assert b3.getAnnotation().getString() == "WriterAgent image: again"
-        _clear_image_cell_annotation(doc, code)
-        assert b3.getAnnotation().getString() == ""
-        assert list(um.getAllUndoActionTitles()) == undo_before
-        assert list(um.getAllRedoActionTitles()) == redo_before
-    finally:
-        while annotations.getCount():
-            annotations.removeByIndex(0)
-        b3.setFormula("")
-        d1.setFormula("")
-        doc.enableAutomaticCalculation(True)
-        um.clear()
+            _set_image_cell_annotation(doc, code, "again")
+            assert b3.getAnnotation().getString() == "WriterAgent image: again"
+            _clear_image_cell_annotation(doc, code)
+            assert b3.getAnnotation().getString() == ""
+            assert list(um.getAllUndoActionTitles()) == undo_before
+            assert list(um.getAllRedoActionTitles()) == redo_before
+        finally:
+            while annotations.getCount():
+                annotations.removeByIndex(0)
+            b3.setFormula("")
+            d1.setFormula("")
+            um.clear()
 
 
 @native_test
@@ -883,45 +879,40 @@ def test_py_undecodable_plot_is_error_text_uno(ctx, doc):
             return execute_python_addin(ctx, code, doc=doc)
 
     kept = None
-    try:
-        for shape in _writeragent_plots(page):
-            page.remove(shape)
-        # AutoCalc would interpret this formula inside soffice, unmocked. That
-        # run is not an image result, so it clears the plot this test keeps
-        # (clear_image_results_on_sheet). UNO setFormula does not interpret
-        # when AutoCalc is off (ScDocFunc::SetFormulaCell bInteraction=false,
-        # sc/source/ui/docshell/docfunc.cxx). The pooled-doc reset turns it back on.
-        doc.enableAutomaticCalculation(False)
-        cell.setFormula(f'=PY("{code}")')
+    with _autocalc_off(doc):
+        try:
+            for shape in _writeragent_plots(page):
+                page.remove(shape)
+            cell.setFormula(f'=PY("{code}")')
 
-        failed = run(bad)
-        assert isinstance(failed, str) and failed.startswith("Error:")
-        assert "could not load image" in failed
-        assert _writeragent_plots(page) == []
+            failed = run(bad)
+            assert isinstance(failed, str) and failed.startswith("Error:")
+            assert "could not load image" in failed
+            assert _writeragent_plots(page) == []
 
-        assert run(good) == "Image inserted"
-        kept = _writeragent_plots(page)
-        assert len(kept) == 1
-        assert kept[0].getPropertyValue("Graphic") is not None
-        # Drop the proxy before the refresh walks the page, or its release can
-        # detach the shape the slot scan is about to fetch.
-        kept = None
-        time.sleep(0.05)  # settled_shapes waits out this URP release (tests/draw/draw_tool_helpers.py)
+            assert run(good) == "Image inserted"
+            kept = _writeragent_plots(page)
+            assert len(kept) == 1
+            assert kept[0].getPropertyValue("Graphic") is not None
+            # Drop the proxy before the refresh walks the page, or its release can
+            # detach the shape the slot scan is about to fetch.
+            kept = None
+            time.sleep(0.05)  # settled_shapes waits out this URP release (tests/draw/draw_tool_helpers.py)
 
-        refreshed = run(bad)
-        assert isinstance(refreshed, str) and refreshed.startswith("Error:")
-        assert "could not load image" in refreshed
-        kept = _writeragent_plots(page)
-        assert len(kept) == 1
-        assert kept[0].getPropertyValue("Graphic") is not None
-    finally:
-        kept = None
-        for shape in _writeragent_plots(page):
-            page.remove(shape)
-        cell.setFormula("")
-        st = WorkbookState.known(doc)
-        if st is not None:
-            WorkbookState.forget_key(st.key)
+            refreshed = run(bad)
+            assert isinstance(refreshed, str) and refreshed.startswith("Error:")
+            assert "could not load image" in refreshed
+            kept = _writeragent_plots(page)
+            assert len(kept) == 1
+            assert kept[0].getPropertyValue("Graphic") is not None
+        finally:
+            kept = None
+            for shape in _writeragent_plots(page):
+                page.remove(shape)
+            cell.setFormula("")
+            st = WorkbookState.known(doc)
+            if st is not None:
+                WorkbookState.forget_key(st.key)
 
 
 @native_test

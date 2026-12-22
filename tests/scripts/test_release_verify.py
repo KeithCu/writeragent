@@ -149,10 +149,10 @@ def test_platform_profile_and_seed(
 
 
 def test_uno_env_isolation_and_pytest_bundle_target(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("PYTHONPATH", "/fake/checkout")
     monkeypatch.setenv("VIRTUAL_ENV", "/fake/venv")
     monkeypatch.setenv("PYTHONHOME", "/fake/home")
     monkeypatch.setenv("__PYVENV_LAUNCHER__", "/fake/launcher")
-    monkeypatch.delenv("PYTHONPATH", raising=False)
     monkeypatch.delenv("LO_PYTHON_ENV", raising=False)
 
     run = _run_verify_with_mocks(monkeypatch, tmp_path, platform="linux", lo_python="/usr/bin/python3")
