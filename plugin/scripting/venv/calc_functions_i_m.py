@@ -383,23 +383,12 @@ def _index_error(err: Any) -> Any:
     return CalcErrorToken(err) if isinstance(err, str) else err
 
 
-def _cell_position(address: str) -> tuple[int, int]:
-    """(row, column), counted from 0, of an A1 cell address such as "B109"."""
-    m = re.fullmatch(r"([A-Za-z]+)(\d+)", address)
-    if m is None:
-        raise ValueError(f"not a cell address: {address!r}")
-    col = 0
-    for ch in m.group(1).upper():
-        col = col * 26 + ord(ch) - 64
-    return int(m.group(2)) - 1, col - 1
-
-
-def index(source: Any, row: Any = 0, col: Any = None, *, formula_cell: str | None = None, top_left: str | None = None) -> Any:
+def index(source: Any, row: Any = 0, col: Any = None, *, on_row: Any = None, on_column: Any = None) -> Any:
     """INDEX of a range. 0 or a blank row or column picks the whole row or column.
 
-    With ``formula_cell`` and ``top_left`` (the source range's first cell), a whole row or column
-    gives its one cell on the formula's row or column, and #VALUE! when there is none, as Calc
-    does for a reference in a cell that wants one value (DoubleRefToPosSingleRef, interpr4.cxx).
+    ``on_row`` and ``on_column`` are the source's cells on the formula's own row and column. A whole
+    column then gives its cell on that row, and a whole row its cell on that column, as Calc does
+    in a cell that wants one value (DoubleRefToPosSingleRef, interpr4.cxx).
     """
     # ScIndex (interpr1.cxx) pops the column first, so its error wins; 0 or a blank is the whole row or column.
     err = first_error([cell_value(col), cell_value(row)])
@@ -423,16 +412,12 @@ def index(source: Any, row: Any = 0, col: Any = None, *, formula_cell: str | Non
         arr = arr[r - 1 : r]
     if c:
         arr = arr[:, c - 1 : c]
-    if arr.size > 1 and formula_cell and top_left:
-        here_row, here_col = _cell_position(formula_cell)
-        first_row, first_col = _cell_position(top_left)
-        first_row += max(r - 1, 0)
-        first_col += max(c - 1, 0)
+    if arr.size > 1 and (on_row is not None or on_column is not None):
         rows, cols = arr.shape
-        if cols == 1 and first_row <= here_row < first_row + rows:
-            return arr[here_row - first_row, 0]
-        if rows == 1 and first_col <= here_col < first_col + cols:
-            return arr[0, here_col - first_col]
+        if cols == 1 and on_row is not None:
+            return np.asarray(on_row, dtype=object).ravel()[max(c - 1, 0)]
+        if rows == 1 and on_column is not None:
+            return np.asarray(on_column, dtype=object).ravel()[max(r - 1, 0)]
         return CalcErrorToken("#VALUE!")
     return arr[0, 0] if arr.size == 1 else arr.tolist()
 
