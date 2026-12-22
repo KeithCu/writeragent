@@ -50,6 +50,12 @@ Function Due(d As Date, months As Long)
   e = DateSerial(Year(d), Month(d) + months, 0)
   Due = e - d & ";" & DateDiff("m", d, e) & ";" & Weekday(e, vbMonday)
 End Function
+Function OptionPrice(price As Double, strike As Double)
+  Dim h As Double
+  If price <= 0 Or Not Application.IsNumber(strike) Then Exit Function
+  h = (Application.WorksheetFunction.Ln(price / strike) + 0.02) / 0.2
+  OptionPrice = WorksheetFunction.Max(0, price - strike) & ";" & Round(1000000 * (price * Application.NormSDist(h) - strike * Application.NormSDist(h - 0.2)))
+End Function
 Function Primes(n As Long, unused)
   Dim sieve() As Boolean, i As Long, k As Long
   If n < 2 Then Exit Function
@@ -73,6 +79,7 @@ _CASES = {
     "Half": (_NUMBERS, _NUMBERS),
     "Initials": (("", "ada lovelace", "a,b", "Mia"), (" ", ",")),
     "Due": ((45351, 45657, 36526), (0, 1, 13, -5)),
+    "OptionPrice": ((0, 80, 100.5, 180), (90, 100)),
     "Primes": ((1, 2, 30, 97), (0,)),
 }
 
@@ -87,7 +94,7 @@ def test_translations_agree_with_basic_uno(ctx, doc):
         answer = answers[name.lower()]
         assert isinstance(answer, TranslatedFunction), answer
         names[name] = answer.name
-        exec("import math\n" + "\n".join((*answer.constants, answer.code)), module)
+        exec("import math, statistics\n" + "\n".join((*answer.constants, answer.code)), module)
 
     library = doc.BasicLibraries.createLibrary("VbaTranslation")
     library.insertByName("Module1", "Option VBASupport 1\n" + _SOURCE)

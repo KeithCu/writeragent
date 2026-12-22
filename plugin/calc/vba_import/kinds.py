@@ -118,6 +118,11 @@ BUILTINS: dict[str, Builtin] = {
     "isnumeric": Builtin((Kind.ANY,), 1, _F, "vba.isnumeric({0})"),
     "lbound": Builtin((_A,), 1, _W, "vba.lbound({0})"),
     "ubound": Builtin((_A,), 1, _W, "vba.ubound({0})"),
+    # Excel's worksheet functions, called as Application.Ln(x) or WorksheetFunction.Ln(x)
+    "application.isnumber": Builtin((Kind.ANY,), 1, _F, "isinstance({0}, (int, float))"),
+    "application.ln": Builtin((_N,), 1, _N, "math.log({0})"),
+    "application.max": Builtin((_N,) * 30, 2, _N, "max({all})"),
+    "application.normsdist": Builtin((_N,), 1, _N, "statistics.NormalDist().cdf({0})"),
 }
 
 # Functions with a typed result. The others give a Variant, but Left$(s, 1) gives a String.

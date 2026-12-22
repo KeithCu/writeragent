@@ -46,7 +46,7 @@ Cells = dict[tuple[str, str], CallingCell]  # by sheet name and address
 Formulas = dict[tuple[str, str], str]
 
 # The imports of the converted functions, which do no harm to a script that has them too.
-_IMPORTS = {("math", None), ("writeragent.scripting.vba", "vba")}
+_IMPORTS = {("math", None), ("statistics", None), ("writeragent.scripting.vba", "vba")}
 _START = "# --- VBA functions, converted by WriterAgent ---"
 _END = "# --- end of the VBA functions ---"
 _BLOCK_RE = re.compile(rf"\n*{_START}\n.*?{_END}\n?", re.DOTALL)

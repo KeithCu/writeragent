@@ -217,6 +217,11 @@ def grade(points, marks):
         ("Function F() As Single: F = 16777217: End Function", "f()", 16777216),
         ("Function F(): F = 16777217!: End Function", "f()", 16777216),
         ("Function F(n)\na = Array(n): b = IIf(True, a, a): b(0) = 0: F = a(0) * 1\nEnd Function", "f(7)", 7),
+        # Excel's worksheet functions
+        ("Function F(u, x, v): h = Application.Ln(u / x) / v: F = Round(1000000 * WorksheetFunction.NormSDist(h) * Application.Max(0, u - x, -1)): End Function", "f(110, 100, 0.2)", 6831590),
+        ("Function F(x): F = Application.WorksheetFunction.IsNumber(x): End Function", "[f(2), f(0.5), f('2'), f(None)]", [True, True, False, False]),
+        ("Function Max(x): Max = Application.Max(x * 2, 1): End Function", "[max_(3), max_(0)]", [6, 1]),
+        ("Function F(r As Range) As Double: For Each c In r: If Application.IsNumber(c) Then F = Application.Max(F, c.Value * 1)\nNext: End Function", "f(vba.Range([[3, 'a'], [None, 9]]))", 9),
         # The first test that holds ends it, so the later ones are not calculated.
         ("Function F(x As Double): Select Case x\nCase 0, 1 / x: F = 1\nCase Else: F = 2\nEnd Select\nEnd Function", "[f(0), f(1), f(2)]", [1, 1, 2]),
         ("Function F(x As Double): Select Case x\nCase Is <= 0, 1, 4 / x: F = 1\nCase Else: F = 2\nEnd Select\nEnd Function", "[f(0), f(1), f(2), f(3)]", [1, 1, 1, 2]),
@@ -234,6 +239,13 @@ def test_answers_in_the_sandbox(body, call, expected):
     [
         ("Function F(x): F = Format(x, \"0.00\"): End Function", "Format()"),
         ("Function F(x): F = Round(x, 2): End Function", "Round()"),
+        # Excel skips a cell that is blank or has a text.
+        ("Function F(x): F = Application.Max(x, -1): End Function", "Max(x)"),
+        ("Function F(r As Range): F = Application.Max(r, -1): End Function", "Max(r)"),
+        ("Function F(r As Range): F = Application.Max(r(1, 2), -1): End Function", "Max(r)"),
+        ("Function F(n As Long): For i = 1 To n: F = Application.Max(F, -i): Next\nEnd Function", "Max(F)"),
+        ("Function F(x): F = Application.Max(x): End Function", "Application.Max()"),
+        ("Function F(a As Double): F = Application.IsNumber(a > 1): End Function", "IsNumber(a)"),
         ("Function F(x As Long): F = x And 1: End Function", "And"),
         ("Function F(x As Long): F = Not x: End Function", "Not"),
         ("Function F(d As Date): F = \"Due \" & d: End Function", "d as text"),

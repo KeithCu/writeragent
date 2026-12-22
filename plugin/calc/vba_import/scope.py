@@ -14,6 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
+from plugin.calc.vba_import.kinds import BUILTINS
 from plugin.calc.vba_import.nodes import (
     Assign,
     Branch,
@@ -141,7 +142,13 @@ _FUNCTION_MODULES = frozenset("conversion datetime information math strings vba"
 
 
 def function_name(target: Expr) -> str | None:
-    """The key() of the name in the calls ``Left(…)``, ``Left$(…)`` and ``VBA.Left(…)``; None for anything else."""
+    """The key() of the name in the calls ``Left(…)``, ``Left$(…)`` and ``VBA.Left(…)``; None for anything else.
+
+    ``application.max`` for ``Application.Max(…)``, ``WorksheetFunction.Max(…)`` and ``Application.WorksheetFunction.Max(…)``.
+    """
+    names = [key(name) for name in _dotted(target)]
+    if names[:-1] in (["application"], ["worksheetfunction"], ["application", "worksheetfunction"]):
+        return "application." + names[-1]
     if isinstance(target, Member) and isinstance(target.base, Name) and key(target.base.name) in _FUNCTION_MODULES:
         return key(split_type_suffix(target.name)[0])
     return key(split_type_suffix(target.name)[0]) if isinstance(target, Name) else None
@@ -328,6 +335,8 @@ class _Scope:
             if key(split_type_suffix(names[1])[0]) in self.project.functions:  # VBA.Abs, where the workbook has an Abs of its own
                 self.add(Reason.NOT_YET, word)
             self.check_name(names[1])
+        elif function_name(node) in BUILTINS:  # Application.Max
+            return
         elif keys[0] == "worksheetfunction" or keys[:2] == ["application", "worksheetfunction"]:
             self.add(Reason.WORKSHEET_FUNCTION, names[-1])
         elif keys[0] == "application":

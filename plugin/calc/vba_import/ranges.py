@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from plugin.calc.vba_import.scope import Project
 
 RANGE_TYPES = ("range", "excel.range", "object")
-_MAY_BE_RANGE = (None, "variant", *RANGE_TYPES)
+MAY_BE_RANGE = (None, "variant", *RANGE_TYPES)
 _VALUE = ("value", "value2")
 
 N = TypeVar("N", bound=Node)
@@ -41,7 +41,7 @@ def range_parameters(project: Project) -> dict[str, set[str]]:
     such a parameter. One that is only read as ``x`` or ``x.Value`` takes a single cell.
     """
     ranges: dict[str, set[str]] = {}
-    may_be = {name: {key(p.name) for p in procedure.params if p.type in _MAY_BE_RANGE and not p.is_array and not p.is_rest} for name, (procedure, _module) in project.functions.items()}
+    may_be = {name: {key(p.name) for p in procedure.params if p.type in MAY_BE_RANGE and not p.is_array and not p.is_rest} for name, (procedure, _module) in project.functions.items()}
     for name, (procedure, _module) in project.functions.items():
         read = {variable_key(s.items) for s in statements(procedure.body) if isinstance(s, ForEach)}
         for node in walk(*procedure.body):
@@ -75,7 +75,7 @@ class _Reader:
     def __init__(self, procedure: Procedure, ranges: set[str]) -> None:
         self.ranges = ranges
         # Names that stand for one value, where c and c.Value are the same: a parameter for one cell, and c in For Each c In rng.
-        self.cells = {key(p.name) for p in procedure.params if p.type in _MAY_BE_RANGE} - ranges
+        self.cells = {key(p.name) for p in procedure.params if p.type in MAY_BE_RANGE} - ranges
         self.objects = {name for s in statements(procedure.body) if isinstance(s, ForEach) and self.whole(s.items) and (name := variable_key(s.variable))}
         self.cells |= self.objects
 

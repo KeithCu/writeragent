@@ -54,12 +54,13 @@ Many of those files are copies of the same workbook. They call 109 different fun
 
 The feature menu's 56% and 84% came from the word search and were upper bounds.
 
-**The translator in the repo** ([translate.py](../../plugin/calc/vba_import/translate.py)) translates 344 of those 541 functions (64%), and the functions behind 168,000 of the 268,000 Enron cells (63%). Its answers were compared four ways:
+**The translator in the repo** ([translate.py](../../plugin/calc/vba_import/translate.py)) translates 363 of the 621 public functions that qualify (58%), and the functions behind 206,000 of the 268,000 Enron cells (77%). The 621 is a newer count than the 541 in the table: it takes two versions of a function for two, and it includes those that need one of the four worksheet functions below. Its answers were compared these ways:
 
 | Compared with | Result |
 |---|---|
 | The answers Excel saved in the Enron `.xls` files, read with a separate library because LibreOffice drops them ([section 9](#9-how-answers-are-checked)) | 32,496 of 32,501 cells equal, in type and value; 19 functions, many cells in copies of one workbook. The other 5 read cells with a currency format ([section 6](#6-where-vba-and-python-differ-quietly)) |
-| The answers Excel saved in 61 public `.xlsm` files, converted in LibreOffice through the menu item's code | 72 of 72 cells equal, in 11 files |
+| The same for the functions that call Excel's `NormSDist` | 100 cells: 10 errors in both, and 90 numbers that differ by less than 0.000001. Excel of that time took `NORMSDIST` from a formula good to 7 digits (Abramowitz and Stegun 26.2.17). With that formula in its place, 87 of the 90 differ by less than 1E-9, and the other 3 by less than 1E-8 |
+| The answers Excel saved in 61 public `.xlsm` files, converted in LibreOffice through the menu item's code | 75 of 75 cells equal, in 14 files |
 | LibreOffice Basic running the original on generated inputs, 322 functions finished | 273 equal on every input; 45 differ only in whether there is an error; 4 gave a different value at least once, each time where Basic does not do what Microsoft documents |
 | The same for the functions that take a range: 392 calls with numbers, blanks and text in the range | 245 equal. 103 are errors here, where the function reads outside its range, calculates with text or uses a cell number with decimals. 44 gave a different value: an answer that was never set (0 here, as in Excel, and empty text from Basic), and three functions that Basic ends early, for example at `r(1)` of a range of one cell |
 | The worked examples in xlib's comments | 106 equal, 5 not: the comment gives a number where the function returns text (3), an old name of the library, and an error where the code gives none |
@@ -173,6 +174,8 @@ What a cell holds is not known, so each use converts it: `total + vba.number(r.c
 | `Round(2.5)` is 2 | 2 | plain `round` for one argument; `Round(x, n)` is refused until Excel has settled how it treats `2.675` ([section 12](#12-not-known-yet)) |
 | `r(i).Value` of a cell with a currency format has 4 decimals | all decimals | none: only the comparison with Excel's answer shows it, and then the function stays VBA |
 | `r(1.5)`: which way Excel rounds the cell number is not known | an error | an error until Excel has settled it ([section 12](#12-not-known-yet)) |
+| `Application.Max(x, 0)` skips `x` when it is a cell that is blank or has a text | `max` counts a blank as 0 | `max` for calculated numbers; refuse an argument, or a cell of a range, that is passed on as it is |
+| `Application.IsNumber(True)` is `False` | `True` is an `int` | `isinstance(x, (int, float))`; refuse when `x` can be a logical value |
 | `Hex(-1)` is `FFFF` for an Integer, `FFFFFFFF` for a Long | `-1` | refuse; later `vba.hex` with the declared size |
 | `Option Compare Text` makes `=` and `InStr` ignore case | case matters | refuse until PR 6 |
 | `Dim a(1 To n)` | lists start at 0 | the lower bound of `vba.Array` |
@@ -258,23 +261,24 @@ It ships in WriterAgent first. LibrePy and the compute bundle get the helper mod
 
 ## 10. Pull requests
 
-Stacked, each with its tests. Percentages are of the 541 public functions that qualify. Those for PR 4 to 7 add up the first reason the prototype gave for each refusal. A function can have a second reason, so they are upper limits.
+Stacked, each with its tests. Percentages are of the public functions that qualify. Those for PR 5 to 7 add up the first reason the prototype gave for each refusal. A function can have a second reason, so they are upper limits.
 
 | # | What | Measured by | Stop if |
 |---|---|---|---|
 | 1 | **Read and report** (built). `plugin/calc/vba_import/`: get the modules (`survey.py`), parse (`parser.py`, `nodes.py`), list each function with the cells that call it and what stops it from being converted (`scope.py`). | Reads 99% of the functions in the samples | below 95% |
-| 2 | **Translate** (built: `translate.py`, `kinds.py`, `flow.py`, `plugin/scripting/vba.py`). Types, the door, arithmetic, comparison, `If`, `Select Case`, loops, one-dimensional arrays, common text, number and date functions, `vba.py`. No menu yet. | 60% translated; the table in section 6 as tests; Basic and xlib agree | a quiet difference turns up that is neither a rule nor on the list of accepted ones, and cannot be made one |
+| 2 | **Translate** (built: `translate.py`, `kinds.py`, `flow.py`, `plugin/scripting/vba.py`). Types, the door, arithmetic, comparison, `If`, `Select Case`, loops, one-dimensional arrays, common text, number and date functions, `vba.py`. No menu yet. | 54% translated; the table in section 6 as tests; Basic and xlib agree | a quiet difference turns up that is neither a rule nor on the list of accepted ones, and cannot be made one |
 | 3 | **Cells** (built: `convert.py`, `saved_answers.py`, `dialog.py`). Replace calls, store the script, compare with saved answers, menu item, report. First version for users. | First test: saved answers are read from an `.xlsm`, filled-down formulas included. Then a real `=PY()` cell through the initialization script, and a wrong translation planted in the test is caught | saved answers cannot be read reliably |
-| 4 | **Range arguments** (built: `ranges.py`) read for their values, also `As Object`. | 64% translated; Enron: 168,000 of 268,000 cells | |
+| 4 | **Range arguments** (built: `ranges.py`) read for their values, also `As Object`. | 57% translated; Enron: 168,000 of 268,000 cells | |
+| 4b | **Four worksheet functions** (built, in `kinds.py`): `NormSDist`, `Ln`, `Max` and `IsNumber`, called through `Application` or `WorksheetFunction`. They become `statistics.NormalDist().cdf`, `math.log`, `max` and `isinstance`. | 58% translated; Enron: 206,000 of 268,000 cells | |
 | 5 | **More language:** `ParamArray`, arrays in a `Variant`, two dimensions, the `Mid` statement, `IsMissing`, omitted arguments. | At most 80% | it adds less than 10 points |
 | 6 | **`Option Compare Text`, `On Error GoTo`, `CVErr`** | At most 91% | |
 | 7 | **`Format`** with a fixed code, through `number_format.py`; codes where VBA and Calc differ (`nn`, `q`, `@`, named formats) translated or refused. | At most 94%; the last 6% change between runs | |
 
-PR 1 to 4 are the basics, and the plan stops here until it is decided what comes next. In the Enron files, everything in PR 5 to 7 together would add about 5,000 cells to the 168,000. Four worksheet functions would add 38,500 ([section 11](#11-later-which-missing-office-calls-block-the-most)).
+The plan stops after 4b until it is decided what comes next. In the Enron files, everything in PR 5 to 7 together would add about 6,000 cells to the 206,000 ([section 11](#11-later-which-missing-office-calls-block-the-most)).
 
 ## 11. Later: which missing Office calls block the most
 
-For choosing API additions. "Only this" counts functions that would be convertible if that one thing existed. A function can need several.
+For choosing API additions. "Only this" counts functions that would be convertible if that one thing existed. A function can need several. This table is from before 4b.
 
 | Missing | Enron, called from cells (87 skipped): needs / only this | Three collections (500 skipped): needs / only this | xlib (129 skipped): needs / only this |
 |---|---:|---:|---:|
@@ -289,18 +293,18 @@ For choosing API additions. "Only this" counts functions that would be convertib
 | Facts about Excel or the calling cell | 1 / 0 | 27 / 10 | 38 / 0 |
 | Module variables, classes, own types (language, not an API) | 4 / 0 | 168 / 49 | 21 / 2 |
 
-The same for the 99,000 Enron cells that stay VBA with PR 4, by the number of cells:
+The same for the 62,000 Enron cells that stay VBA after 4b, by the number of cells:
 
 | Missing | Cells that need it | Only this |
 |---|---:|---:|
-| Excel worksheet functions | 55,600 | 38,500 |
 | Reading cells or sheets that were not passed in | 33,900 | 30,400 |
-| More of the language (PR 5 to 7, module variables, `GoTo`) | 18,500 | 5,000 |
+| More of the language (PR 5 to 7, module variables, `GoTo`) | 19,500 | 6,000 |
+| Excel worksheet functions | 17,000 | 0 |
 | DLL calls | 8,300 | 100 |
 
 **Reading this list:**
 
-- **Worksheet functions are the cheapest.** Four of them (`NormSDist`, `Ln`, `Max`, `IsNumber`) would take the Enron cells from 168,000 to about 207,000 of 268,000 (77%). The next most used in public code are `Match`, `Min`, `Substitute`, `Sum`, `Average` and `Transpose`. `calc.*` already has them; it would have to ship in the compute bundle, or the few be added to `vba.py`.
+- **More worksheet functions are the cheapest.** The four most used are built. The next in public code are `Match`, `Min`, `Substitute`, `Transpose`, `Sum` and `Average`, mostly on a whole range. `calc.*` already has them; it would have to ship in the compute bundle, or the few be added to `vba.py`.
 - **Reading other cells unlocks the most functions and is the hard one.** A cell read inside the function is not an argument, so Calc does not know to recalculate when it changes. The safe form passes the sheet range as an extra argument, which works only when the address is fixed in the code.
 - `Dictionary`, `Collection` and regular expressions need no Office at all. Python has them, and they are language work like PR 5.
 
