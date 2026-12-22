@@ -65,10 +65,8 @@ def array_formulas(sheet: Any, model: SheetModel) -> dict[tuple[int, int, int, i
 
 
 def apply_output_to_sheet(target_sheet: Any, output: OutputSheetModel, arrays: dict[tuple[int, int, int, int], str]) -> None:
-    """Write *output* onto *target_sheet* (per-cell number format, then value or formula) and the
-    array formulas onto their ranges. Skip empty cells; the target must be fresh or already cleared."""
-    for area, formula in arrays.items():
-        target_sheet.getCellRangeByPosition(*area).setArrayFormula(formula)
+    """Write *output* onto *target_sheet* (per-cell number format, then value or formula), then
+    the array formulas onto their ranges. Skip empty cells; the target must be fresh or already cleared."""
     for address, oc in output.cells.items():
         value = oc.value
         blank = value in (None, "")
@@ -82,7 +80,7 @@ def apply_output_to_sheet(target_sheet: Any, output: OutputSheetModel, arrays: d
         # Do not str()/float() preserved values: leading zeros and formula-looking text stay as written.
         # Bools store 1.0/0.0 (setValue), not the text "True", the same as CellManipulator._classify_write_cell.
         if oc.formula:
-            # Array formulas are written above: setFormula would store {=A1:A3*2} as text, one cell at a time.
+            # Array formulas are written below: setFormula would store {=A1:A3*2} as text, one cell at a time.
             if not oc.formula.startswith("{="):
                 cell.setFormula(oc.formula)
         elif isinstance(value, bool):
@@ -91,3 +89,5 @@ def apply_output_to_sheet(target_sheet: Any, output: OutputSheetModel, arrays: d
             cell.setValue(value)
         elif not blank:
             cell.setString(value if isinstance(value, str) else str(value))
+    for area, formula in arrays.items():
+        target_sheet.getCellRangeByPosition(*area).setArrayFormula(formula)
