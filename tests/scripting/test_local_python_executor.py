@@ -2356,10 +2356,12 @@ def test_numpy_pickle_policy_enforcement(monkeypatch):
         "pd.eval('host_name + 1', 'pandas', None, None, None, (), 1)",
         "list(map(df.query, ['a > @host_name']))",
         "getattr(df, 'query')('a > @host_name')",
+        "df.apply('query', expr='a > @host_name')",
+        "df.agg('eval', expr='a + @host_name', level=2)",
     ],
 )
 def test_pandas_eval_and_query_see_no_host_names(monkeypatch, expression):
-    """pandas resolves names from the frame that calls it, which is the executor's and not the script's."""
+    """pandas takes names from a frame of its caller, which is the executor's or its own and not the script's."""
     pytest.importorskip("pandas")
     monkeypatch.setattr(lpe, "host_name", 5, raising=False)
     executor = LocalPythonExecutor(["pandas"])
@@ -2378,6 +2380,7 @@ def test_pandas_eval_and_query_see_no_host_names(monkeypatch, expression):
         ("pd.eval('df.a + x', local_dict={'df': df, 'x': 1}).tolist()", [2, 10]),
         ("pd.eval('x + 1', 'pandas', None, {'x': 3})", 4),
         ("pd.eval('x + 1', resolvers=[{'x': 3}])", 4),
+        ("pd.eval('1 + 1')", 2),
     ],
 )
 def test_pandas_eval_and_query_use_the_names_they_are_given(expression, expected):
@@ -2385,6 +2388,14 @@ def test_pandas_eval_and_query_use_the_names_they_are_given(expression, expected
     executor = LocalPythonExecutor(["pandas"])
     executor.send_tools({})
     assert executor(f"import pandas as pd\ndf = pd.DataFrame({{'a': [1, 9]}})\n{expression}").output == expected
+
+
+def test_pandas_eval_reports_an_argument_given_twice():
+    pytest.importorskip("pandas")
+    executor = LocalPythonExecutor(["pandas"])
+    executor.send_tools({})
+    with pytest.raises(InterpreterError, match="multiple values for argument 'local_dict'"):
+        executor("import pandas as pd\npd.eval('x + 1', 'pandas', None, {'x': 3}, local_dict={'x': 8})")
 
 
 def test_pandas_expression_internals_are_not_callable():
