@@ -381,7 +381,7 @@ Lexical leg: BM25 + FTS5 **`NEAR`** on `passages` — same `corpus.db`, stdlib `
 - **Index grain (tabular/slides):** 512-character windows, 64 overlap — RecursiveCharacterTextSplitter for Calc rows, Impress/Draw slides, spreadsheets, etc. (`prose=False` in [`embeddings_fs.py`](../plugin/embeddings/embeddings_fs.py)).
 - **Extract grain:** ODF paragraph, Calc row, Impress slide body ([`embeddings_fs.py`](../plugin/embeddings/embeddings_fs.py)).
 - **Invalidation:** `content_hash` per chunk text ([Incremental maintenance](#incremental-updates)).
-- **Schema:** `EMBEDDINGS_SCHEMA_VERSION` **6** — cold rebuild on upgrade from v5 (per-document locale only) or v4 English-only / fixed 512-char prose chunks.
+- **Schema:** `EMBEDDINGS_SCHEMA_VERSION` **7** — cold rebuild on upgrade from any older version. v7 indexes `.docx` text inside tracked insertions, hyperlinks and simple fields; v6 added run-level locales, v5 per-document locales. Bump it when an extractor starts returning different text, because a file with an unchanged mtime is otherwise never read again.
 
 #### Index granularity {#index-granularity}
 
@@ -457,7 +457,7 @@ Resolve **document default once per file**; resolve **run locale** from content 
 
 **Run locale (ODF):** walk `text:p` children (`text:span`, `text:s`, …); resolve `xml:lang` → inline `style:text-properties` → named/automatic style (`styles.xml` + `content.xml` automatic styles) → paragraph `text:style-name` → document default.
 
-**Run locale (DOCX):** walk `w:p` / `w:r` / `w:rPr/w:lang`; paragraph `w:pStyle` and `word/styles.xml` doc defaults as fallbacks (host-side stdlib XML, not `python-docx`).
+**Run locale (DOCX):** walk `w:p` / `w:r` / `w:rPr/w:lang`; paragraph `w:pStyle` and `word/styles.xml` doc defaults as fallbacks (host-side stdlib XML, not `python-docx`). Runs count wherever they are nested in the paragraph (`w:ins`, `w:moveTo`, `w:hyperlink`, `w:fldSimple`, content controls), except under `w:del` and `w:moveFrom`, so a redline is indexed as it would read with its changes accepted. Headers, footers, footnotes, endnotes and comments are not indexed.
 
 Resolution order for **document default**:
 

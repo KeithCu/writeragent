@@ -22,6 +22,7 @@ from plugin.embeddings.search_ui import (
     heartbeat_counts_from_payload,
     show_search_dialog,
 )
+from plugin.framework.constants import EMBEDDINGS_SCHEMA_VERSION
 
 _UNSET = object()
 
@@ -322,7 +323,7 @@ class TestSearchDialog:
         meta.write_text(
             json.dumps(
                 {
-                    "schema_version": "6",
+                    "schema_version": EMBEDDINGS_SCHEMA_VERSION,
                     "embedding_model": "old-model",
                     "chunk_count": "2",
                     "dim": "384",

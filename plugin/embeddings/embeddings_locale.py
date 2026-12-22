@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 import defusedxml.ElementTree as ET
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from xml.etree.ElementTree import Element  # nosemgrep: use-defused-xml  # type hints only; parse via defusedxml above
 
 from plugin.embeddings.embeddings_fs import LocaleTextRun
@@ -484,6 +485,22 @@ def load_docx_style_locale_map(styles_root: Element | None, doc_default: str | N
     return style_map
 
 
+def _docx_current_runs(el: Element) -> Iterator[Element]:
+    """Yield the ``w:r`` runs of one ``w:p`` that belong to the document's current text.
+
+    Word nests runs in wrappers: ``w:ins`` and ``w:moveTo`` for tracked changes,
+    ``w:hyperlink``, ``w:fldSimple``, content controls. ``w:del`` and ``w:moveFrom``
+    hold wording that is no longer there; ``w:moveFrom`` keeps it in ordinary
+    ``w:t``, so reading it would index moved text at both places. The walk stops at
+    each run because a text box inside one holds paragraphs of its own.
+    """
+    for child in el:
+        if child.tag == f"{W_NS}r":
+            yield child
+        elif child.tag not in (f"{W_NS}del", f"{W_NS}moveFrom"):
+            yield from _docx_current_runs(child)
+
+
 def _docx_paragraph_runs_from_document(
     document_root: Element,
     *,
@@ -501,7 +518,7 @@ def _docx_paragraph_runs_from_document(
         para_locale = _locale_from_style_name(para_style_id, style_map, doc_default)
 
         pieces: list[tuple[str, str | None]] = []
-        for r_el in p_el.findall(f"{W_NS}r"):
+        for r_el in _docx_current_runs(p_el):
             r_pr = r_el.find(f"{W_NS}rPr")
             run_locale = _docx_lang_from_r_pr(r_pr) or para_locale
             for t_el in r_el.findall(f"{W_NS}t"):
