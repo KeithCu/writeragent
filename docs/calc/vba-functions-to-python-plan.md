@@ -1,6 +1,6 @@
 # VBA functions to Python for `=PY()`: plan
 
-**Status: being built, one PR at a time ([section 10](#10-pull-requests)).** Built so far (`plugin/calc/vba_import/`): reading the modules, finding the calling cells, the reasons a function stays VBA, the translation of a function into Python, and the menu item that changes the cells after comparing their answers. The pitch is in [collabora-feature-menu.md § 11](../scripting/collabora-feature-menu.md#11-vba-functions--python-not-implemented).
+**Status: being built, one PR at a time ([section 10](#10-pull-requests)).** Built so far (`plugin/calc/vba_import/`): reading the modules, finding the calling cells, the reasons a function stays VBA, the translation of a function into Python, functions that take a range, and the menu item that changes the cells after comparing their answers. The pitch is in [collabora-feature-menu.md § 11](../scripting/collabora-feature-menu.md#11-vba-functions--python-not-implemented).
 
 Many Excel workbooks carry functions written in VBA and called from cells like built-in ones. This project translates the ones that take values and return a value into readable Python, and makes the cells call that Python through `=PY()`. Functions it cannot translate stay as they are, and the user is told why.
 
@@ -54,13 +54,14 @@ Many of those files are copies of the same workbook. They call 109 different fun
 
 The feature menu's 56% and 84% came from the word search and were upper bounds.
 
-**The translator in the repo** ([translate.py](../../plugin/calc/vba_import/translate.py)) translates 326 of those 541 functions (60%). Its answers were compared four ways:
+**The translator in the repo** ([translate.py](../../plugin/calc/vba_import/translate.py)) translates 346 of those 541 functions (64%), and the functions behind 168,000 of the 268,000 Enron cells (63%). Its answers were compared four ways:
 
 | Compared with | Result |
 |---|---|
-| The answers Excel saved in the Enron `.xls` files, read with a separate library because LibreOffice drops them ([section 9](#9-how-answers-are-checked)) | 24,315 of 24,315 cells equal, in type and value; 12 functions, many cells in copies of one workbook |
+| The answers Excel saved in the Enron `.xls` files, read with a separate library because LibreOffice drops them ([section 9](#9-how-answers-are-checked)) | 32,496 of 32,501 cells equal, in type and value; 19 functions, many cells in copies of one workbook. The other 5 read cells with a currency format ([section 6](#6-where-vba-and-python-differ-quietly)) |
 | The answers Excel saved in 61 public `.xlsm` files, converted in LibreOffice through the menu item's code | 72 of 72 cells equal, in 11 files |
 | LibreOffice Basic running the original on generated inputs, 322 functions finished | 273 equal on every input; 45 differ only in whether there is an error; 4 gave a different value at least once, each time where Basic does not do what Microsoft documents |
+| The same for the functions that take a range: 420 calls with numbers, blanks and text in the range | 270 equal. 97 are errors here, where the function reads outside its range or calculates with text. 53 gave a different value: a blank answer that Basic shows as empty text, a range of one cell, and a cell number with decimals |
 | The worked examples in xlib's comments | 106 equal, 5 not: the comment gives a number where the function returns text (3), an old name of the library, and an error where the code gives none |
 | The same Python in both `=PY()` engines and outside them | 1,520 of 1,520 calls equal |
 
@@ -108,6 +109,18 @@ One rule: **a line the parser does not understand refuses the function that hold
 | No type, used both ways | `x = vba.value(x)` | `None` | `"12"` | `"abc"` | error |
 
 "Only used as a number" is decided from the body: an operand of `-`, `*`, `/`, `^`, `Mod`, `\`, compared with a number, or passed to `Abs`, `Int` and the like. If an argument without a type is also compared with, or added to, another value without a type, numeric text could change the answer (VBA joins two texts, and puts any text above any number). Then the door is `vba.number(x, text=False)`, which gives an error for text instead of guessing. An argument that is compared with `""` keeps its kind (`vba.value`), because a number would hide a blank.
+
+**Ranges** ([ranges.py](../../plugin/calc/vba_import/ranges.py)). An argument that the body reads cell by cell, or passes to such an argument, starts with `x = vba.cells(x)`. All the ways to read it become a few:
+
+| VBA | Python |
+|---|---|
+| `r(i)`, `r.Item(i)`, `r.Cells(i).Value` | `r.cell(i)`, counted along the first row, then the next |
+| `r(i, j)`, `r.Cells(i, j).Value2` | `r.cell(i, j)` |
+| `r.Rows.Count`, `r.Columns.Count`, `r.Count`, `r.Cells.Count` | `r.rows`, `r.columns`, `r.count` |
+| `For Each c In r` … `c.Value` | `for c in r:` … `c` |
+| `IsEmpty(r(i))` | `r.cell(i) is None` |
+
+What a cell holds is not known, so each use converts it: `total + vba.number(r.cell(i))`. An `As Range` argument that is only read as one value (`r` or `r.Value`) is an ordinary argument without a type. Reading outside the range is an error, because VBA would read the neighbouring cells and `=PY()` does not have them. Anything else on a range (`Offset`, `Address`, `Row`, a written cell) is refused.
 
 **The way out.** A path that ends in an untyped value can end in `Empty`, which Excel shows as 0 and `=PY()` as an empty cell. Only those functions return through `vba.result(x)`. The 0 is right for a cell and wrong for a VBA caller, where `"item" & F(1)` adds nothing, so a function that calls one of them is refused. A whole number too large for a cell is an error there and in the helpers, as in VBA; plain Python would return its digits as text.
 
@@ -158,6 +171,8 @@ One rule: **a line the parser does not understand refuses the function that hold
 | A function that sets nothing returns `0`, `""` or `Empty`, and the cell shows `0` for `Empty` | an empty cell | end with `return 0` or `return ""` |
 | `Trim` removes spaces only | `strip()` removes tabs too | `strip(" ")` |
 | `Round(2.5)` is 2 | 2 | plain `round` for one argument; `Round(x, n)` is refused until Excel has settled how it treats `2.675` ([section 12](#12-not-known-yet)) |
+| `r(i).Value` of a cell with a currency format has 4 decimals | all decimals | none: only the comparison with Excel's answer shows it, and then the function stays VBA |
+| `r(1.5)`: which way Excel rounds the cell number is not known | an error | an error until Excel has settled it ([section 12](#12-not-known-yet)) |
 | `Hex(-1)` is `FFFF` for an Integer, `FFFFFFFF` for a Long | `-1` | refuse; later `vba.hex` with the declared size |
 | `Option Compare Text` makes `=` and `InStr` ignore case | case matters | refuse until PR 6 |
 | `Dim a(1 To n)` | lists start at 0 | the lower bound of `vba.Array` |
@@ -168,7 +183,7 @@ One rule: **a line the parser does not understand refuses the function that hold
 
 **Two things `=PY()` does to a cell before Python sees it** ([calc_addin_data.py](../../plugin/calc/calc_addin_data.py), `_unwrap_cell`):
 
-- Empty text becomes a blank. A cell with `=IF(A1="";"";…)` counts as 0 here, while Excel gives `#VALUE!` for `""` into a `Double`. `IsEmpty` on an argument is refused, because it cannot tell the two apart.
+- Empty text becomes a blank. A cell with `=IF(A1="";"";…)` counts as 0 here, while Excel gives `#VALUE!` for `""` into a `Double`. `IsEmpty` on an argument is refused, because it cannot tell the two apart. On a cell of a range it is translated, because real functions use it there to skip unused cells, and a cell with empty text counts as unused too.
 - A logical cell becomes `1` or `0`. VBA sees `True` or `False`, which count as `-1` or `0`. `x = True` is refused when `x` has no type. A cell that passes a logical value to an argument that is not `As Boolean` stays VBA.
 
 **Known differences that are accepted:**
@@ -197,7 +212,9 @@ Calc evaluates the arguments and the rest of the formula, so this works for any 
 - Everything is tried in a hidden copy first. With macros off, a cell that calls a VBA function shows Excel's answer only until something makes it recalculate, and undo does not bring that answer back. So a cell whose function stays VBA is never touched.
 - A cell stays as it is when it passes a logical value to an argument that is not `As Boolean` (VBA counts `True` as -1), a date to an argument that may be used as text, or nothing at all (`F(A1;;2)`). So does a cell that also calls a function that stays VBA.
 - Dates and logical values are recognised by the format of the cell that is passed and by the outermost function or comparison in the formula. A date from an expression (`F(A2+1)`) and a logical value from `IF()` are not; only a cell with an answer to compare with shows the difference.
-- A blank cell arrives in `=PY()` as 0, but as a blank in a range. For an argument that may be used as text, where the two differ, the cell passes `A1:A1`.
+- A blank cell arrives in `=PY()` as 0, but as a blank in a range. For an argument that may be used as text, where the two differ, and for a range argument, the cell passes `A1:A1`.
+- A range is checked cell by cell for logical values, and for dates where the function may use a cell as text. A named range counts as the cells it names. When the argument is a function that gives a range (`OFFSET`, `INDEX`, `INDIRECT`, `CHOOSE`), the cells are known only by comparing answers.
+- A cell that passes more than `=PY()` takes at once (250,000 cells by default), or whole columns, stays as it is. A range that holds an error cell makes the whole call an error, also when the function would not have read that cell.
 - An error proves nothing: a cell that gave an error before and gives one now is counted on its own in the report.
 - A function named like a built-in one (`Max`) is never called by the cell. Excel uses its own, and so does Calc.
 - Array formulas (`{=MONTHNAMES()}`), cells on a protected sheet and functions returning an array stay as they are.
@@ -246,7 +263,7 @@ Stacked, each with its tests. Percentages are of the 541 public functions that q
 | 1 | **Read and report** (built). `plugin/calc/vba_import/`: get the modules (`survey.py`), parse (`parser.py`, `nodes.py`), list each function with the cells that call it and what stops it from being converted (`scope.py`). | Reads 99% of the functions in the samples | below 95% |
 | 2 | **Translate** (built: `translate.py`, `kinds.py`, `flow.py`, `plugin/scripting/vba.py`). Types, the door, arithmetic, comparison, `If`, `Select Case`, loops, one-dimensional arrays, common text, number and date functions, `vba.py`. No menu yet. | 60% translated; the table in section 6 as tests; Basic and xlib agree | a quiet difference turns up that is neither a rule nor on the list of accepted ones, and cannot be made one |
 | 3 | **Cells** (built: `convert.py`, `saved_answers.py`, `dialog.py`). Replace calls, store the script, compare with saved answers, menu item, report. First version for users. | First test: saved answers are read from an `.xlsm`, filled-down formulas included. Then a real `=PY()` cell through the initialization script, and a wrong translation planted in the test is caught | saved answers cannot be read reliably |
-| 4 | **Range arguments** read for their values, also `As Object`. Reading past the end of the range is an error, because VBA would read the next cells. | Enron: 25 of 109 functions, 173,000 of 268,000 cells | |
+| 4 | **Range arguments** (built: `ranges.py`) read for their values, also `As Object`. | 64% translated; Enron: 168,000 of 268,000 cells | |
 | 5 | **More language:** `ParamArray`, arrays in a `Variant`, two dimensions, the `Mid` statement, `IsMissing`, omitted arguments. | At most 80% | it adds less than 10 points |
 | 6 | **`Option Compare Text`, `On Error GoTo`, `CVErr`** | At most 91% | |
 | 7 | **`Format`** with a fixed code, through `number_format.py`; codes where VBA and Calc differ (`nn`, `q`, `@`, named formats) translated or refused. | At most 94%; the last 6% change between runs | |
@@ -272,7 +289,7 @@ For choosing API additions. "Only this" counts functions that would be convertib
 
 **Reading this list:**
 
-- **Worksheet functions are the cheapest.** With range arguments (PR 4), five of them (`NormSDist`, `Ln`, `IsNumber`, `Max`, `IsLogical`) take the Enron cells from 173,000 to 212,000 of 268,000 (79%). The next most used in public code are `Match`, `Min`, `Substitute`, `Sum`, `Average` and `Transpose`. `calc.*` already has them; it would have to ship in the compute bundle, or the few be added to `vba.py`.
+- **Worksheet functions are the cheapest.** With range arguments (PR 4), five of them (`NormSDist`, `Ln`, `IsNumber`, `Max`, `IsLogical`) would take the Enron cells from 168,000 to about 207,000 of 268,000 (77%). The next most used in public code are `Match`, `Min`, `Substitute`, `Sum`, `Average` and `Transpose`. `calc.*` already has them; it would have to ship in the compute bundle, or the few be added to `vba.py`.
 - **Reading other cells unlocks the most functions and is the hard one.** A cell read inside the function is not an argument, so Calc does not know to recalculate when it changes. The safe form passes the sheet range as an extra argument, which works only when the address is fixed in the code.
 - `Dictionary`, `Collection` and regular expressions need no Office at all. Python has them, and they are language work like PR 5.
 
@@ -289,6 +306,7 @@ For choosing API additions. "Only this" counts functions that would be convertib
     Dim i As Long: For i = 1 To 2.6: Debug.Print i;: Next: Debug.Print
     Debug.Print IsNumeric("$5"), IsNumeric("5%"), IsNumeric("(5)"), IsNumeric("&H10")
     v = "Blue": Debug.Print v = 0, v > 0
+    Debug.Print Range("A1:A9")(1.5).Row, Range("A1:A9")(2.5).Row
     v = "5": w = 5: Debug.Print v = 5, v = w, v > 4
   End Sub
   ```
@@ -296,6 +314,7 @@ For choosing API additions. "Only this" counts functions that would be convertib
   - `Round(2.675, 2)` is 2.67 if VBA rounds the stored number and 2.68 if it multiplies by 100 first.
   - `For i = 1 To 2.6` with `i As Long` runs three times if the end is rounded to the counter's type, as the translation does, and twice if not.
   - An untyped argument holding text and compared with a number: Microsoft's page says `"Blue" = 0` is an error. xlib depends on it being false, and its examples show that. When an argument is compared with both text and numbers, the plan follows xlib for text that is not a number and gives an error for numeric text. When it is only used as a number, text is an error at the door.
+  - A cell number with decimals, `r(2.5)`: LibreOffice Basic reads the third cell, and `CLng(2.5)` is 2.
   - Numbers below 0.0001 turned into text are an error until the second line is known.
 - **Speed.** Each converted call is one `=PY()` evaluation, and takes about 7 milliseconds: 1,200 cells took 9 seconds to compare and 9 to convert. The busiest Enron workbooks have over 10,000 such cells, so about a minute for each.
 
