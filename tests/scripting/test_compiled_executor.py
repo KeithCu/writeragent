@@ -7,7 +7,10 @@
 from __future__ import annotations
 
 import gc
+import signal
 import sys
+import threading
+import time
 import types
 import weakref
 from typing import Any
@@ -141,6 +144,9 @@ def test_library_loaders_refused_by_both_engines(either: LocalPythonExecutor, co
         "a, (b, *c), *(d, e) = 1, (2, 3, 4), 5, 6\n[a, b, c, d, e]",
         "[*rest, (x, y)] = 1, 2, (3, 4)\n[rest, x, y]",
         "a = b, c = iter([1, 2])\n[b, c]",
+        "a, b = c = range(2)\n[a, b, c]",
+        "a, b = c = [1, 2]\nc.append(a)\nc",
+        "a, *b = c, d = 'xy'\n[a, b, c, d]",
         "[(k, v) for k, (v, _unused) in {'a': (1, 2)}.items()]",
         "[(i, j) for i in range(3) for j in range(i) if (i + j) % 2]",
         "{k: v for k, v in zip('ab', [1, 2])}",
@@ -251,6 +257,15 @@ def test_unbound_local_without_outer_name_gets_no_hint() -> None:
         "import math as __builtins__",
         "from math import pi as __builtins__",
         "try:\n    1 / 0\nexcept ZeroDivisionError as __builtins__: pass",
+        # A function compiled in an earlier cell calls these directly.
+        "class len: pass",
+        "class A:\n    class len: pass",
+        "try:\n    1 / 0\nexcept ZeroDivisionError as len: pass",
+        "super = 1",
+        "def super(): pass",
+        "class super: pass",
+        "import math as super",
+        "def f():\n    global super\n    super = 1",
     ],
 )
 def test_protected_names_cannot_be_bound(code: str) -> None:
@@ -314,6 +329,13 @@ def test_script_builtins_leave_no_trace_in_the_session() -> None:
     assert executor("f()").output == 1
     executor("def maker(): return lambda: len([1, 2])")
     assert executor("maker()()").output == 2
+
+
+@pytest.mark.parametrize("module, name", [("operator", "attrgetter"), ("operator", "methodcaller"), ("string", "Formatter")])
+def test_helpers_that_reach_attributes_by_name_are_this_engines(module: str, name: str) -> None:
+    executor = _executor()
+    found = executor(f"import {module}\nfrom {module} import {name} as one\n[one, {module}.{name}, getattr({module}, '{name}')]").output
+    assert {helper.__module__ for helper in found} == {compiled_executor.__name__}
 
 
 def test_verdict_is_not_shared_by_name_between_objects() -> None:
@@ -399,6 +421,86 @@ def test_time_limit_stops_a_script_that_discards_it(monkeypatch: pytest.MonkeyPa
 def test_script_cannot_change_its_alarm(call: str) -> None:
     with pytest.raises(InterpreterError, match="Forbidden access to function"):
         _executor()(f"import signal\n{call}")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="No SIGALRM")
+def test_time_limit_holds_without_the_alarm() -> None:
+    executor = _executor(timeout_seconds=1)
+    executor.send_tools({"lose_alarm": lambda: signal.setitimer(signal.ITIMER_REAL, 0) and None})
+    with pytest.raises(ExecutionTimeoutError, match=_LIMIT):
+        executor("lose_alarm()\nwhile True: pass")
+    assert executor("1 + 1").output == 2
+
+
+@pytest.mark.parametrize("alarm", [True, False], ids=["alarm", "thread"])
+def test_time_limit_holds_in_a_function_with_other_guards(monkeypatch: pytest.MonkeyPatch, alarm: bool) -> None:
+    """A changed policy or tool gives later cells new guards. A function keeps the ones it was compiled with."""
+    if not alarm:
+        refuse_sigalrm(monkeypatch)
+    executor = _executor(timeout_seconds=1)
+    executor("def spin():\n    while True:\n        try:\n            while True: pass\n        except Exception: pass")
+    executor.authorized_imports = [*executor.authorized_imports, "wave"]
+    with pytest.raises(ExecutionTimeoutError, match=_LIMIT):
+        executor("spin()")
+    assert lpe.abandoned_timeout is False
+    assert executor("1 + 1").output == 2
+
+
+@pytest.mark.parametrize("library", ["x = 1", "while True:\n    pass"], ids=["loads", "never-loads"])
+@pytest.mark.parametrize("alarm", [True, False], ids=["alarm", "thread"])
+@pytest.mark.filterwarnings("ignore::SyntaxWarning")
+def test_time_limit_holds_for_a_cell_that_loads_a_library(monkeypatch: pytest.MonkeyPatch, library: str, alarm: bool) -> None:
+    """A named library runs inside the cell's run, on its time."""
+    if not alarm:
+        refuse_sigalrm(monkeypatch)
+    executor = _executor(timeout_seconds=1)
+    assert isinstance(executor, CompiledPythonExecutor)
+    executor.send_tools({"load": lambda: executor.evaluate(library, {"__name__": "library"}, "<library>")})
+    with pytest.raises(ExecutionTimeoutError, match=_LIMIT):
+        executor("import time\nwhile True:\n    try:\n        load()\n        time.sleep(0.05)\n    finally:\n        continue")
+    assert lpe.abandoned_timeout is False
+    assert executor("1 + 1").output == 2
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="No SIGALRM")
+def test_alarm_during_the_cleanup_leaves_nothing_behind(monkeypatch: pytest.MonkeyPatch) -> None:
+    executor = _executor(timeout_seconds=1)
+    run = compiled_executor._RUN
+    forget = run._forget_verdicts
+
+    def slow() -> None:
+        monkeypatch.setattr(run, "_forget_verdicts", forget)
+        time.sleep(5)
+
+    monkeypatch.setattr(run, "_forget_verdicts", slow)
+    with pytest.raises(ExecutionTimeoutError, match=_LIMIT):
+        executor("class A: pass\nprint(A())")
+    assert not run.active and not run.expired() and not run._verdicts
+    assert "__builtins__" not in executor.state
+    assert executor("print('next')\n1 + 1").output == 2
+    assert executor.logs == "next\n"
+
+
+def test_script_left_running_on_its_thread_blocks_the_next_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    refuse_sigalrm(monkeypatch)
+    release = threading.Event()
+    executor = _executor(timeout_seconds=1)
+    executor.send_tools({"wait": release.wait})
+    monkeypatch.setattr(lpe, "abandoned_timeout", False)
+    monkeypatch.setattr(lpe, "finalize_thread_pool_timeout", lambda: None)
+    try:
+        with pytest.raises(ExecutionTimeoutError, match=_LIMIT):
+            executor("wait()")
+        with pytest.raises(InterpreterError, match="still running"):
+            executor("1 + 1")
+    finally:
+        release.set()
+        pending = lpe._pending_timeout_future
+        assert pending is not None
+        pending.exception(timeout=10)
+        monkeypatch.undo()
+        lpe.finalize_thread_pool_timeout()
+    assert executor("1 + 1").output == 2
 
 
 @pytest.mark.parametrize("alarm", [True, False], ids=["alarm", "thread"])
@@ -492,6 +594,30 @@ def test_session_is_released_when_its_executor_goes() -> None:
     del executor
     gc.collect()
     assert big() is None
+
+
+def test_verdicts_of_one_run_are_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(compiled_executor, "_MAX_VERDICTS", 50)
+    executor = _executor()
+    noted: list[int] = []
+    executor.send_tools({"count": lambda: noted.append(len(compiled_executor._RUN._verdicts))})
+    assert executor("def make(i):\n    class A:\n        def me(self): return i\n    return A()\nt = 0\n"
+                    "for i in range(200):\n    t += make(i).me()\n    count()\nt").output == sum(range(200))
+    assert 0 < max(noted) <= 50
+    assert not compiled_executor._RUN._verdicts
+
+
+def test_no_script_code_runs_when_verdicts_are_dropped() -> None:
+    """A set of types calls the ``__hash__`` of their metaclass."""
+    executor = _executor()
+    calls: list[str] = []
+    executor.send_tools({"note": calls.append})
+    executor(
+        "class M(type):\n    def __hash__(cls):\n        note('hash')\n        return 1\n"
+        "class A(metaclass=M):\n    def me(self): return self\n[A()][0].me()\nnote('end')"
+    )
+    assert "hash" in calls
+    assert calls[-1] == "end"
 
 
 def test_compiled_cells_are_reused_and_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
