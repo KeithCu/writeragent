@@ -13,6 +13,7 @@ long call one per line. The result is the same Python: it parses to the same tre
 from __future__ import annotations
 
 import ast
+from functools import cache
 
 LINE_WIDTH = 100
 _INDENT = "    "
@@ -103,10 +104,13 @@ def _hug(pieces: list[tuple[str, ast.expr, int]], indent: str, column: int, clos
     text = ""
     for i, (prefix, node, minimum) in enumerate(pieces):
         text += prefix
-        part = _render(node, indent, minimum, _after(text, column))
-        if "\n" in part and i < len(pieces) - 1:
-            return None
-        text += part
+        if i < len(pieces) - 1:
+            # Only the last piece may break, so an earlier one needs no layout of its own.
+            text += _inline(node, minimum)
+            if not _fits(text, column):
+                return None
+        else:
+            text += _render(node, indent, minimum, column + len(text))
     text += close
     lines = text.split("\n")
     if len(lines) > 1 and not (lines[0].endswith("(") and lines[-1].strip().strip(")") == ""):
@@ -114,6 +118,7 @@ def _hug(pieces: list[tuple[str, ast.expr, int]], indent: str, column: int, clos
     return text if _fits(text, column) else None
 
 
+@cache  # A last operand that does not hug is laid out again, at every level of nesting.
 def _render(node: ast.expr, indent: str, minimum: int, column: int | None = None) -> str:
     """The node starting at *column* (the end of *indent* by default); a line after the first
     carries its own indentation, *indent* or deeper."""
@@ -192,4 +197,6 @@ def readable_code(code: str, max_chars: int | None = None) -> str:
                 return text
     except (SyntaxError, ValueError, RecursionError):
         pass
+    finally:
+        _render.cache_clear()
     return code

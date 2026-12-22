@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import ast
+import time
 
 import pytest
 
@@ -73,3 +74,11 @@ def test_code_too_long_to_break_stays_on_one_line():
 
 def test_code_that_is_not_one_expression_is_kept():
     assert readable_code("x = 1") == "x = 1"
+
+
+def test_deep_nesting_is_laid_out_quickly():
+    # Each level used to be laid out twice: 12 levels took 44 seconds, 30 would not finish.
+    code = "(" * 60 + "data[0]" + "".join(f" * data[1]) + {i}.25)" for i in range(30))
+    started = time.perf_counter()
+    assert "\n" in readable_code(code)
+    assert time.perf_counter() - started < 5
