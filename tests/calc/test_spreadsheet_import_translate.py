@@ -1925,3 +1925,15 @@ def test_space_between_two_ranges_stays_native():
     res = translate_formula("=SUM(A1:A3 B2:B5)", "Z1")
     assert not res.ok
     assert res.reason == "PARSE_ERROR"
+
+
+    ("formula", "expected"),
+    [
+        # A quoted error is text, also when an IF branch gives it to ISNA or TYPE.
+        pytest.param('=ISNA(IF(TRUE();"#N/A";"x"))', False, id="isna_of_branch"),
+        pytest.param('=TYPE("#N/A")', 2.0, id="type_of_literal"),
+        pytest.param('=TYPE(IF(TRUE();"#N/A";1))', 2.0, id="type_of_branch"),
+    ],
+)
+def test_quoted_error_text_in_a_branch_stays_text(formula, expected):
+    assert exec_result(translate_formula(formula, "Z1"), []) == expected
