@@ -226,6 +226,30 @@ def test_table_set_cell_host_keeps_nested_table_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+def test_table_set_cell_host_crlf_single_linebreak_uno(ctx, doc):
+    """CRLF in table_set_cell on a nested-table host cell writes one line break, not two."""
+    outer = insert_named_table(doc, "HostCrlfOuter", 2, 2)
+    host = outer.getCellByName("B2")
+    host.setString("OLD_CAPTION")
+    nested = doc.createInstance("com.sun.star.text.TextTable")
+    nested.initialize(1, 1)
+    host.insertTextContent(host.getEnd(), nested, False)
+    nested.setName("HostCrlfNested")
+    nested.getCellByName("A1").setString("INNER")
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    res = TableSetCell().execute(
+        tool_ctx, name="HostCrlfOuter", cell="B2", text="L1\r\nL2"
+    )
+    assert res.get("status") == "ok", res
+    assert doc.getTextTables().hasByName("HostCrlfNested")
+    assert nested.getCellByName("A1").getString() == "INNER"
+    cells = TableGetCells().execute(tool_ctx, name="HostCrlfOuter")
+    assert cells["cells"]["B2"] == "L1\nL2", repr(cells["cells"]["B2"])
+
+
+@native_test
+@with_native_doc("writer")
 def test_table_in_frame_not_in_cell_xtext_is_not_hosted_uno(ctx, doc):
     """A TextFrame inserted into a cell is not in that cell's XText (probed).
 
@@ -1716,6 +1740,28 @@ def test_table_set_cell_formula_cell_becomes_text_uno(ctx, doc):
 
     table.getCellByName("A1").setValue(150)
     assert a3.getString() == "999"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_set_cell_value_and_formula_crlf_single_linebreak_uno(ctx, doc):
+    """CRLF in table_set_cell on a value or formula cell writes one line break, not two."""
+    table = insert_named_table(doc, "ValueCrlfTable", 3, 1)
+    a1 = table.getCellByName("A1")
+    a1.setValue(100)
+    a2 = table.getCellByName("A2")
+    a2.setValue(250)
+    a3 = table.getCellByName("A3")
+    a3.setFormula("sum <A1:A2>")
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    res_val = TableSetCell().execute_safe(tool_ctx, name="ValueCrlfTable", cell="A1", text="L1\r\nL2")
+    assert res_val["status"] == "ok", res_val
+    res_fml = TableSetCell().execute_safe(tool_ctx, name="ValueCrlfTable", cell="A3", text="L3\r\nL4")
+    assert res_fml["status"] == "ok", res_fml
+    assert a3.getFormula() == ""
+    assert a1.getString().replace("\r\n", "\n").replace("\r", "\n") == "L1\nL2", repr(a1.getString())
+    assert a3.getString().replace("\r\n", "\n").replace("\r", "\n") == "L3\nL4", repr(a3.getString())
 
 
 @native_test
