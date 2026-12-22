@@ -209,14 +209,20 @@ def test_https_image_url_becomes_anthropic_url_source():
             {"type": "text", "text": "look"},
             {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}},
             {"type": "image_url", "image_url": "http://example.com/b.png"},
+            {"type": "image_url", "image_url": {"url": "HTTPS://example.com/c.png"}},
+            {"type": "image_url", "image_url": {"url": "httpx://example.com/d.png"}},
         ]},
     ]
     _method, _path, body, _headers = shim.build_chat_request(
         messages, 20, None, None, False, "claude-sonnet-4-5", None, None
     )
     content = _message_blocks(body)[0]["content"]
-    assert content[1] == {"type": "image", "source": {"type": "url", "url": "https://example.com/a.png"}}
-    assert content[2] == {"type": "image", "source": {"type": "url", "url": "http://example.com/b.png"}}
+    assert content == [
+        {"type": "text", "text": "look"},
+        {"type": "image", "source": {"type": "url", "url": "https://example.com/a.png"}},
+        {"type": "image", "source": {"type": "url", "url": "http://example.com/b.png"}},
+        {"type": "image", "source": {"type": "url", "url": "HTTPS://example.com/c.png"}},
+    ]
 
 
 def test_blank_anthropic_model_raises():

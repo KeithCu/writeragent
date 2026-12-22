@@ -19,7 +19,7 @@ import os
 import posixpath
 import urllib.parse
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
 
 from plugin.framework.deal_shim import deal
 
@@ -148,6 +148,11 @@ def get_url_path_and_query(url: Any) -> str:
     parsed = _parse(url)
     path = parsed.path or "/"
     return f"{path}?{parsed.query}" if parsed.query else path
+
+
+def is_http_url(url: Any) -> TypeGuard[str]:
+    """Return True when *url* starts with ``http://`` or ``https://`` (case-insensitive)."""
+    return isinstance(url, str) and url[:8].lower().startswith(("http://", "https://"))
 
 
 @deal.post(lambda result: isinstance(result, bool))

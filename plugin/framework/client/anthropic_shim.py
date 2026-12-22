@@ -12,6 +12,7 @@ from typing import Any
 
 from plugin.framework.errors import NetworkError
 from plugin.framework.i18n import _
+from plugin.framework.url_utils import is_http_url
 from .shim_helpers import dict_parts, is_snapshot_block, normalize_usage, system_text, annotate_anthropic_cache, fold_trailing_user_message, split_snapshot_text, tool_call_delta
 from .base_provider_shim import (
     OUR_EFFORTS,
@@ -39,7 +40,7 @@ def _anthropic_image_block(image_url: Any) -> dict[str, Any] | None:
         return None
     if not url_val:
         return None
-    if url_val.lower().startswith(("http://", "https://")):
+    if is_http_url(url_val):
         return {"type": "image", "source": {"type": "url", "url": url_val}}
     if not url_val.startswith("data:"):
         return None
