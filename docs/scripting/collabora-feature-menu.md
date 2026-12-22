@@ -309,7 +309,7 @@ Beyond Python execution, WriterAgent includes a local **Cross-File Search** engi
 
 <a id="11-vba-functions--python-not-implemented"></a>
 
-> **Status:** Not on `master`. Five stacked open pull requests implement the basics, from reading a workbook's VBA functions through converting the cells that call them. The plan, with the measurements behind the numbers below, is in [vba-functions-to-python-plan.md](../calc/vba-functions-to-python-plan.md).
+> **Status:** Not on `master`. Five stacked open pull requests implement the basics, from reading a workbook's VBA functions through converting the cells that call them. The plan on `master` is still the original design record: [vba-functions-to-python-plan.md](../calc/vba-functions-to-python-plan.md). The measurements below are the ones recorded on the stack tip, in the [plan on #4803](https://github.com/KeithCu/writeragent/blob/claude/vba-worksheet-functions/docs/calc/vba-functions-to-python-plan.md).
 
 Some Excel workbooks carry their own functions, written in VBA and called from cells like built-in ones. This item translates those functions into Python that `=PY()` can call. It is the companion to **Section 7**, which converts Calc's built-in formulas but not functions people wrote themselves.
 
@@ -355,6 +355,8 @@ End Function
 The translator writes this function into the workbook's Initialization Script (**Section 5**), and the cell becomes `=PY("commission(data)"; B2)`:
 
 ```python
+import writeragent.scripting.vba as vba
+
 def commission(sales):
     sales = vba.number(sales)
     if sales > 10000:
@@ -365,7 +367,7 @@ def commission(sales):
 
 - **Read:** LibreOffice already puts `.xlsm`, `.xlsb`, and `.xls` module text in `doc.BasicLibraries`, including with macros off. The parser reads 1,933 of 1,933 functions in the Enron spreadsheets. In the public collections it refuses 89 of 2,241: 86 contain `#If`, which is refused on purpose, and three do not compile in VBA either.
 - **Translate:** Each argument is converted once (`vba.number(sales)`), then the body uses plain Python. A helper stands only where Python would quietly give another answer (`-7 Mod 3` is -1 in VBA and 2 in Python). Whatever cannot be translated for certain is refused, with the line and the word.
-- **Convert:** The menu lists every function, the ones that can be converted and how many cells gave the right answer, and the ones that stay VBA with the reason. Convert writes the functions into the initialization script and changes only the cells whose answers matched. A nested call such as `=IF(C2>0;ROUND(TaxBand(B2*12;"x");2);0)` becomes `=IF(C2>0;ROUND(PY("tax_band(data[0], data[1])"; B2*12; "x");2);0)`.
+- **Convert:** The menu lists every function, the ones that can be converted and how many cells gave the right answer, and the ones that stay VBA with the reason. Convert writes the functions into the initialization script and rewrites the cells of functions that were not refused. A cell with no saved or displayed answer to compare with is counted as unchecked and can still convert. One mismatched answer keeps that function as VBA, and so do the functions that call it. A nested call such as `=IF(C2>0;ROUND(TaxBand(B2*12;"x");2);0)` becomes `=IF(C2>0;ROUND(PY("tax_band(data[0], data[1])"; B2*12; "x");2);0)`.
 - **Ranges:** A function that only reads the range it was given starts with `r = vba.cells(r)`. Reading past the end of that range is an error, because VBA would read the neighbouring cells and `=PY()` does not have them.
 - **Four worksheet functions:** `Application.NormSDist(h)` becomes `statistics.NormalDist().cdf(h)`, `Ln` becomes `math.log`, `Max` of calculated numbers becomes `max`, and `IsNumber` becomes `type(x) in (int, float)`. `Max` of a whole range, or of an argument passed on as it is, stays VBA.
 
