@@ -421,7 +421,8 @@ _DB_CRIT_SINGLE = [["Tree", "Height"], ["Apple", ">15"]]
         pytest.param('=N("abc")', [], 0.0, id="n_str"),
         pytest.param("=TYPE(123)", [], 1.0, id="type_num"),
         pytest.param('=TYPE("abc")', [], 2.0, id="type_str"),
-        pytest.param("=TYPE(TRUE)", [], 4.0, id="type_bool"),
+        # LibreOffice 26.8 gives 1 for a logical (Excel gives 4).
+        pytest.param("=TYPE(TRUE)", [], 1.0, id="type_bool"),
         # Lookup, date/time, logic, char, database
         pytest.param('=CHOOSE(2; "a"; "b"; "c")', [], "b", id="choose"),
         pytest.param("=ADDRESS(1; 1)", [], "$A$1", id="address"),
@@ -1880,3 +1881,33 @@ def test_number_aggregates_skip_empty_cells_and_text(formula, data, expected):
     res = translate_formula(formula, "Z9")
     assert res.ok
     assert eval(res.code, {"calc": calc, "np": np, "math": math, "data": data}) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(
+    ("formula", "expected"),
+    [
+        # LibreOffice 26.8: a quoted error is text, and a logical is a number.
+        ('=ISERROR("#N/A")', False),
+        ('=ISNA("#N/A")', False),
+        ('=ISERR("#DIV/0!")', False),
+        ("=TYPE(TRUE())", 1.0),
+        ("=TYPE(1=1)", 1.0),
+    ],
+)
+def test_quoted_errors_are_text_and_logicals_are_numbers(formula, expected):
+    res = translate_formula(formula, "A1")
+    assert res.ok
+    assert eval(res.code, {"calc": calc, "np": np, "math": math}) == expected
+
+
+@pytest.mark.parametrize(
+    ("formula", "expected"),
+    [
+        # A quoted error is text, also when an IF branch gives it to ISNA or TYPE.
+        pytest.param('=ISNA(IF(TRUE();"#N/A";"x"))', False, id="isna_of_branch"),
+        pytest.param('=TYPE("#N/A")', 2.0, id="type_of_literal"),
+        pytest.param('=TYPE(IF(TRUE();"#N/A";1))', 2.0, id="type_of_branch"),
+    ],
+)
+def test_quoted_error_text_in_a_branch_stays_text(formula, expected):
+    assert exec_result(translate_formula(formula, "Z1"), []) == expected

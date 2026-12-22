@@ -474,11 +474,9 @@ def type(val: Any) -> float:
     val = cell_value(val)
     if isinstance(val, CalcRange):
         return 64.0
-    # np.bool_ is logical (4), same as bool (bool subclasses int).
     if is_calc_error(val):
         return 16.0
-    if isinstance(val, (bool, np.bool_)):
-        return 4.0
+    # A logical value is a number in Calc: TYPE(TRUE()) and TYPE(1=1) are 1, not Excel's 4.
     if isinstance(val, str):
         return 2.0
     if isinstance(val, (list, np.ndarray)):
