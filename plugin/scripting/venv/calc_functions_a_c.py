@@ -120,6 +120,7 @@ __all__ = [
     "chooserows",
     "clean",
     "code",
+    "column_numbers",
     "combin",
     "concat",
     "combina",
@@ -1329,6 +1330,11 @@ def concat(*args: Any) -> str | float:
             return err
         parts.extend(py_str(v) for v in values)
     return "".join(parts)
+
+
+def column_numbers(first: int, last: int) -> np.ndarray:
+    """COLUMN of a range: the column numbers first..last as one row, like the range itself."""
+    return np.arange(first, last + 1, dtype=float).reshape(1, -1)
 
 
 def as_bool(val: Any) -> bool:

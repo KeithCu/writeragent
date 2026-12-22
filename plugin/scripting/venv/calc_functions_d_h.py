@@ -1004,13 +1004,13 @@ def forecast(x: Any, data_y: Any, data_x: Any) -> float:
 @propagate_errors
 def frequency(data: Any, bins: Any) -> Any:
     # Numeric cells only, bins sorted, counts from searchsorted, plus the
-    # overflow bin. A text cell is skipped, not an empty result.
+    # overflow bin. A text cell is skipped, not an empty result. The result is a column.
     data_arr = extract_numeric_array(data, propagate_nan=False)
     bins_arr = extract_numeric_array(bins, propagate_nan=False)
     sorted_bins = np.sort(bins_arr)
     indices = np.searchsorted(sorted_bins, data_arr, side="left")
     counts = np.bincount(indices, minlength=len(sorted_bins) + 1)
-    return counts.tolist()
+    return counts.reshape(-1, 1).tolist()
 
 
 @propagate_errors

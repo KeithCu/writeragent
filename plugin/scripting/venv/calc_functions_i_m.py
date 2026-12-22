@@ -384,6 +384,7 @@ def _index_error(err: Any) -> Any:
 
 
 def index(source: Any, row: Any = 0, col: Any = None) -> Any:
+    """INDEX of a range. 0 or a blank row or column picks the whole row or column."""
     # ScIndex (interpr1.cxx) pops the column first, so its error wins; 0 or a blank is the whole row or column.
     err = first_error([cell_value(col), cell_value(row)])
     if err is not None:

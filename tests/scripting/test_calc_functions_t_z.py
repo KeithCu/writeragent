@@ -326,8 +326,7 @@ def test_trend_const_and_multivariate():
 
     # Same-shaped 2x2 blocks are one x variable, matching Calc CheckMatrix nCase 1.
     same_shape = calc.trend([[1, 2], [4, 8]], [[1, 2], [3, 4]])
-    assert len(same_shape) == 4
-    assert np.allclose(same_shape, [0.3, 2.6, 4.9, 7.2], atol=1e-9)
+    assert np.allclose(same_shape, [[0.3, 2.6], [4.9, 7.2]], atol=1e-9)
 
     # Large x near 1e8 stays centred and matches the 1..5 fit.
     y5 = [3, 5, 20, 25, 90]
@@ -661,7 +660,7 @@ def test_text_and_trend_shared_helpers_unchanged():
     assert calc.text(-0.001, "0.00") == "0.00"
     assert calc.text(-2.5, "0") == "-3"
     assert calc.text(1e30, "#,##0.00") == "1," + "000," * 9 + "000.00"
-    assert np.allclose(calc.trend([1, 2, 3], [[1, 2, 3]], [[4], [5]]), [4.0, 5.0])
+    assert np.allclose(calc.trend([1, 2, 3], [[1, 2, 3]], [[4], [5]]), [[4.0], [5.0]])
     assert np.allclose(calc.trend([1, 2, 3, 4], [[1, 2, 3, 4], [2, 1, 5, 4]], [[5], [6]]), [5.0])
     assert calc.trend(5, 3) == "Err:504"
     assert calc.trend(5) == "Err:504"

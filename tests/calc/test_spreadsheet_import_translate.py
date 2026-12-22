@@ -499,7 +499,7 @@ _DB_CRIT_SINGLE = [["Tree", "Height"], ["Apple", ">15"]]
         pytest.param('=DECIMAL("1010", 2)', [], 10, id="decimal"),
         pytest.param("=MULTINOMIAL(2, 3)", [], 10, id="multinomial"),
         pytest.param("=SERIESSUM(1, 0, 1, A1:A3)", [1, 2, 3], 6, id="seriessum"),
-        pytest.param("=FREQUENCY(A1:A5, B1:B2)", [[1, 2, 3, 4, 5], [2, 4]], [2, 2, 1], id="frequency"),
+        pytest.param("=FREQUENCY(A1:A5, B1:B2)", [[1, 2, 3, 4, 5], [2, 4]], [[2], [2], [1]], id="frequency"),
         pytest.param("=GROWTH(A1:A3, B1:B3, C1:C2)", [[10, 20, 40], [1, 2, 3], [4, 5]], lambda v: len(v) == 2, id="growth"),
         # Complex
         pytest.param('=COMPLEX(3; 4; "j")', [], "3+4j", id="complex"),
@@ -578,7 +578,7 @@ _DB_CRIT_SINGLE = [["Tree", "Height"], ["Apple", ">15"]]
         pytest.param("=GCD(A1; B1)", [12, 8], 4, id="gcd"),
         pytest.param("=DATE(2023; 10; 5)", [], dt.date(2023, 10, 5).toordinal() - 693594, id="date"),
         pytest.param("=HOUR(A1)", 0.5, 12, id="hour"),
-        pytest.param("=ROW(C10:C20)", [], lambda v: list(v) == list(range(10, 21)), id="row_range"),
+        pytest.param("=ROW(C10:C20)", [], lambda v: v.ravel().tolist() == list(range(10, 21)), id="row_range"),
         pytest.param("=ROWS(A1:B10)", [], 10, id="rows"),
         pytest.param("=COLUMNS(A1:B10)", [], 2, id="columns"),
         # Financial group A & distributions & stats
@@ -767,11 +767,11 @@ def test_translate_row_column():
     # Cross-sheet range reference with sheet prefix
     res = translate_formula("=ROW(Sheet2.A1:A3)", "A1")
     assert res.ok
-    assert "1.0, 2.0, 3.0" in res.code
+    assert res.code == "calc.row_numbers(1, 3)"
 
     res = translate_formula("=ROW(Sheet2.$A$1:$A$3)", "A1")
     assert res.ok
-    assert "1.0, 2.0, 3.0" in res.code
+    assert res.code == "calc.row_numbers(1, 3)"
 
     # COLUMN with absolute reference
     res = translate_formula("=COLUMN($C$5)", "A1")
@@ -781,7 +781,7 @@ def test_translate_row_column():
     # COLUMN with cross-sheet range
     res = translate_formula("=COLUMN(Sheet2.B1:D3)", "A1")
     assert res.ok
-    assert "2.0, 3.0, 4.0" in res.code
+    assert res.code == "calc.column_numbers(2, 4)"
 
     # Argless ROW/COLUMN with provided cell_addr
     res = translate_formula("=ROW()", cell_addr="B10")
@@ -1945,6 +1945,58 @@ def test_range_criterion_is_its_cell_on_the_formula_line(formula, cell, ranges):
 
 def test_range_criterion_off_the_formula_line_stays_native():
     assert not translate_formula("=COUNTIF(G7:K7;E8:G8)", "Z304").ok
+
+
+@pytest.mark.parametrize(
+    ("formula", "code"),
+    [
+        # A row or column of 0 picks a whole line, which Calc intersects with the formula's own cell. That
+        # cell depends on where the formula stands, also after it is moved, so the formula stays native.
+        pytest.param("=INDEX(A1:C3;0;2)", None, id="whole_column"),
+        pytest.param("=INDEX(A1:C3;2;0)", None, id="whole_row"),
+        pytest.param("=INDEX(A1:C3;2)", None, id="row_only_of_2d_range"),
+        pytest.param("=IF(E1>0;INDEX(A1:C3;0;2);0)", None, id="in_an_if_branch"),
+        pytest.param("=INDEX(A1:C1;0;E1)", "calc.index(data[0], 0, data[1])", id="row_0_of_one_row"),
+        pytest.param("=INDEX(A1:C1;E1)", "calc.index(data[0], data[1])", id="position_in_one_row"),
+        pytest.param("=INDEX(A1:C3;E1;F1)", "calc.index(data[0], data[1], data[2])", id="cell_positions"),
+        pytest.param("=INDEX(A1:C3;2;3)", "calc.index(data, 2, 3)", id="fixed_positions"),
+        pytest.param("=SUM(INDEX(A1:C3;0;2))", "calc.sum_(calc.index(data, 0, 2))", id="whole_column_summed"),
+    ],
+)
+def test_index_of_a_whole_line_stays_native_where_one_value_is_needed(formula, code):
+    assert translate_formula(formula, "D3").code == code
+
+
+@pytest.mark.parametrize(
+    ("formula", "data", "expected"),
+    [
+        # ROW of a column range is a column, so each cell pairs with its own row (6, not 18).
+        pytest.param("=SUMPRODUCT((A1:A3>0)*ROW(A1:A3))", [[[1], [2], [3]]], 6.0, id="row_pairs_with_column"),
+        pytest.param("=SUMPRODUCT((A1:C1>0)*COLUMN(A1:C1))", [[[1, 2, 3]]], 6.0, id="column_pairs_with_row"),
+        # pycel-excelcompiler: INDEX(COLUMN(A1:B1);1;2) is 2.
+        pytest.param("=INDEX(COLUMN(A1:B1);1;2)", [], 2.0, id="index_of_column_numbers"),
+        # FREQUENCY is a column too: 1*1 + 2*2 + 3*0.
+        pytest.param("=SUMPRODUCT(ROW(A1:A3)*FREQUENCY(B1:B3;C1:C2))", [[[1], [2], [2]], [[1], [2]]], 5.0, id="row_pairs_with_frequency"),
+        # TREND has the shape of its x values: 1*2 + 2*4 + 3*6.
+        pytest.param("=SUMPRODUCT(ROW(A1:A3)*TREND(B1:B3;A1:A3))", [[[1], [2], [3]], [[2], [4], [6]]], 28.0, id="row_pairs_with_trend"),
+    ],
+)
+def test_row_and_column_numbers_have_the_range_shape(formula, data, expected):
+    assert exec_result(translate_formula(formula, "E1"), data) == expected
+
+
+@pytest.mark.parametrize(
+    ("formula", "ok"),
+    [
+        # The statistics rows of LINEST and LOGEST are not ported (lo-spreadsheet-index:
+        # INDEX(LOGEST(...;TRUE();TRUE());2;1) is a standard error, not a coefficient).
+        pytest.param("=INDEX(LOGEST(K11:O11;K12:O12;TRUE();TRUE());2;1)", False, id="logest_stats"),
+        pytest.param("=LINEST(A1:A5;B1:B5;TRUE();FALSE())", True, id="linest_no_stats"),
+        pytest.param("=LINEST(A1:A5;B1:B5)", True, id="linest_default"),
+    ],
+)
+def test_regression_statistics_stay_native(formula, ok):
+    assert translate_formula(formula, "Z1").ok is ok
 
 
 @pytest.mark.parametrize(
