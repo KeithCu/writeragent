@@ -34,3 +34,12 @@ def alias_import_state():
                     sys.modules[key] = prev_wa[key]
                 else:
                     del sys.modules[key]
+
+
+@pytest.fixture(params=["walker", "compiled"])
+def both_engines(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run the test once on each ``=PY()`` engine. On the walker, a request for the compiled engine gets the walker too."""
+    from plugin.scripting.venv import venv_sandbox
+
+    if request.param == "walker":
+        monkeypatch.setattr(venv_sandbox, "CompiledPythonExecutor", venv_sandbox.LocalPythonExecutor)

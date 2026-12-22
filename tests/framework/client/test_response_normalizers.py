@@ -56,6 +56,27 @@ def test_extract_structured_image_url_block():
     ]
 
 
+def test_extract_structured_http_image_url_case_insensitive():
+    msg = {
+        "role": "assistant",
+        "content": [
+            {"type": "image_url", "image_url": {"url": "HTTP://example.com/a.png"}},
+            {"type": "image_url", "image_url": "HTTPS://example.com/b.png"},
+            {"type": "image_url", "image_url": {"url": "ftp://example.com/c.png"}},
+        ],
+    }
+    extracted = extract_and_strip_images_from_message(msg, strip_structured_image_blocks=True)
+    assert extracted == [
+        {"url": "HTTP://example.com/a.png"},
+        {"url": "HTTPS://example.com/b.png"},
+    ]
+    assert msg["content"] == [
+        {"type": "text", "text": "[Image Ref]"},
+        {"type": "text", "text": "[Image Ref]"},
+        {"type": "image_url", "image_url": {"url": "ftp://example.com/c.png"}},
+    ]
+
+
 def test_extract_keeps_structured_block_when_not_stripping():
     block = {"type": "image_url", "image_url": {"url": "data:image/png;base64,abc123"}}
     msg = {"role": "user", "content": [block]}

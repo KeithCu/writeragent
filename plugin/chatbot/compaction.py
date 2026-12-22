@@ -862,15 +862,12 @@ def _summarize_bounded(
     focus: str | None = None,
 ) -> tuple[str | None, str]:
     lines = _summary_lines(slice_messages)
-    if not lines:
-        log.warning("Compaction failed: no summarizable rows in slice (n_rows=%d)", len(slice_messages))
-        return None, "failed"
 
     running = previous_summary
     idx = 0
     summarizer_extra = {"reasoning": {"effort": "low"}}
 
-    def _request_summary(user_body: str, max_tokens_out: int) -> dict[str, Any] | None:
+    def _request_summary(user_body: str, max_tokens_out: int) -> dict[str, Any]:
         return client.request_with_tools(
             [
                 {"role": "system", "content": SUMMARIZATION_SYSTEM_PROMPT},
@@ -938,9 +935,6 @@ def _summarize_bounded(
             if is_cancelled(cancel):
                 log.info("Compaction aborted: stop requested after summarizer reply")
                 return None, "aborted"
-            if result is None:
-                log.warning("Compaction failed: summarizer returned no reply (max_out=%s)", max_tokens_out)
-                return None, "failed"
             content = result.get("content") or ""
             finish_reason = result.get("finish_reason")
             if content.strip():

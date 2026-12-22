@@ -505,14 +505,64 @@ class TestEndpointImageProvider:
         assert mock_sync.call_args.kwargs["max_bytes"] == IMAGE_DOWNLOAD_MAX_BYTES
 
     @patch("plugin.writer.images.image_utils.sync_request")
+    def test_openrouter_image_ref_uppercase_http_and_non_url_http_prefix(self, mock_sync):
+        self.mock_client.config.get.side_effect = lambda k, d=None: True if k == "is_openrouter" else d
+        self.mock_client.make_chat_request.return_value = ("POST", "/chat", "{}", {})
+        png_bytes = b"\x89PNG\r\n\x1a\nupper-http-image"
+        mock_sync.return_value = HttpResult(200, png_bytes, "image/png")
+
+        self.mock_client.request_with_tools.return_value = {
+            "content": "",
+            "images": [{"image_url": {"url": "HTTPS://example.com/upper.png"}}],
+        }
+        paths, err = self.provider.generate("test prompt")
+        assert len(paths) == 1
+        assert err == ""
+        try:
+            assert mock_sync.call_args.args == ("HTTPS://example.com/upper.png",)
+        finally:
+            os.unlink(paths[0])
+
+        mock_sync.reset_mock()
+        for non_url in ("http error occurred", "httpx://example.com/bad.png"):
+            self.mock_client.request_with_tools.return_value = {
+                "content": non_url,
+                "images": [],
+            }
+            paths, err = self.provider.generate("test prompt")
+            assert paths == []
+            assert err == "No image data returned from provider"
+        mock_sync.assert_not_called()
+
+    @patch("plugin.writer.images.image_utils.sync_request")
     def test_generate_url_non_http_scheme_refused(self, mock_sync):
         self.mock_client.config.get.return_value = False
-        for bad_url in ("file:///etc/passwd", "ftp://example.com/x.png"):
+        for bad_url in (
+            "file:///etc/passwd",
+            "ftp://example.com/x.png",
+            'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg"/>',
+        ):
             self.mock_client.image_completion.return_value = [bad_url]
             paths, err = self.provider.generate("test prompt")
             assert paths == []
             assert "Unsupported URL scheme" in err
         mock_sync.assert_not_called()
+
+    @patch("plugin.writer.images.image_utils.sync_request")
+    def test_generate_standard_uppercase_url_downloads(self, mock_sync):
+        self.mock_client.config.get.return_value = False
+        png_bytes = b"\x89PNG\r\n\x1a\nupper-url-bytes"
+        self.mock_client.image_completion.return_value = ["HTTP://cdn.example/img.png"]
+        mock_sync.return_value = HttpResult(200, png_bytes, "image/png")
+
+        paths, err = self.provider.generate("test prompt")
+
+        assert len(paths) == 1
+        assert err == ""
+        try:
+            assert mock_sync.call_args.args == ("HTTP://cdn.example/img.png",)
+        finally:
+            os.unlink(paths[0])
 
     @patch("plugin.writer.images.image_utils.sync_request")
     def test_generate_url_oversized_fails_cleanly(self, mock_sync, tmp_path, monkeypatch):

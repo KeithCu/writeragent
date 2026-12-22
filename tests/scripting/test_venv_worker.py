@@ -823,18 +823,18 @@ def test_run_code_in_user_venv_reads_sandbox_policy_flags():
             return ''
         with patch('plugin.scripting.venv_worker.get_config', side_effect=fake_get_config):
             run_code_in_user_venv('result = 1')
-            assert mock_execute.call_args.args[0].sandbox_policy == {'network': False, 'files': False, 'os': True, 'extra_modules': 'custom_mod'}
+            assert mock_execute.call_args.args[0].sandbox_policy == {'network': False, 'files': False, 'os': True, 'extra_modules': 'custom_mod', 'compiled': False}
         mock_execute.reset_mock()
 
         def fake_get_config_net_files(key: str):
-            if key in ('scripting.python_allow_network', 'scripting.python_allow_files'):
+            if key in ('scripting.python_allow_network', 'scripting.python_allow_files', 'scripting.python_compiled'):
                 return True
             if key == 'scripting.python_extra_modules':
                 return ''
             return False
         with patch('plugin.scripting.venv_worker.get_config', side_effect=fake_get_config_net_files):
             run_code_in_user_venv('result = 1')
-            assert mock_execute.call_args.args[0].sandbox_policy == {'network': True, 'files': True, 'os': False, 'extra_modules': ''}
+            assert mock_execute.call_args.args[0].sandbox_policy == {'network': True, 'files': True, 'os': False, 'extra_modules': '', 'compiled': True}
             assert mock_execute.call_args.args[0].one_figure is False
         mock_execute.reset_mock()
 
@@ -1379,12 +1379,12 @@ def test_venv_worker_blocked_statements_include_line_and_traceback():
     """Blocked AST statements fail pre-execution with VENV_EXEC_ERROR, line, and <sandbox> traceback."""
     mgr = PythonWorkerManager(sys.executable, {'PATH': os.environ.get('PATH', '')})
     try:
-        res_global = mgr.execute(ExecRequest(code='y = 1\nglobal x\nresult = 2', timeout_sec=10))
-        assert res_global['status'] == 'error'
-        assert res_global.get('code') == 'VENV_EXEC_ERROR'
-        assert res_global.get('message') == 'Global is not supported on line 2.'
-        assert 'File "<sandbox>", line 2, in <module>' in res_global.get('traceback', '')
-        assert 'global x' in res_global.get('traceback', '')
+        res_match = mgr.execute(ExecRequest(code='y = 1\nmatch y:\n    case 1: result = 2', timeout_sec=10))
+        assert res_match['status'] == 'error'
+        assert res_match.get('code') == 'VENV_EXEC_ERROR'
+        assert res_match.get('message') == 'Match is not supported on line 2.'
+        assert 'File "<sandbox>", line 2, in <module>' in res_match.get('traceback', '')
+        assert 'match y' in res_match.get('traceback', '')
 
         res_dec = mgr.execute(ExecRequest(code='x = 1\n@dec\ndef f():\n    return 1', timeout_sec=10))
         assert res_dec['status'] == 'error'

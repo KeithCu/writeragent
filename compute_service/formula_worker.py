@@ -154,6 +154,7 @@ def _handle_request(req: dict[str, Any]) -> dict[str, Any]:
             init_script=init_code,
             init_session_id=init_sid,
             init_script_hash=init_hash,
+            sandbox_policy={"compiled": bool(req.get("compiled", True))},
             one_figure=True,
             # Absent or empty uses this process's default. The pool sends the configured list.
             image_formats=tuple(req.get("image_formats") or DEFAULT_SETTINGS.image_formats),

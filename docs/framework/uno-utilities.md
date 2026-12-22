@@ -360,6 +360,7 @@ Three **different** PathSettings properties; do not collapse the meanings.
 |--------|---------|
 | `normalize_endpoint_url` / `get_api_version_suffix` | Strip/restore `/v1`, Open WebUI `/api`, Z.ai `/api/paas/v4`, Gemini `/v1beta/openai`. |
 | `get_url_hostname` / `get_url_domain` / `get_url_path` / `get_url_query_dict` / `get_url_path_and_query` | Safe `urllib.parse` for HTTP endpoints. |
+| `is_http_url` | Case-insensitive `http://` / `https://` scheme check (`TypeGuard[str]`). |
 | `is_pdf_url` | HTTP path ends with `.pdf`. |
 | `matches_extension_dispatch_url` / `dispatch_command_from_url` | LibreOffice **dispatch** URLs (`org.extension.librepy:` and `org.extension.writeragent:`), not `file:`. |
 | `path_to_file_url` | Filesystem path → document `file:` URL (`Path.as_uri()`). No `@deal`. |

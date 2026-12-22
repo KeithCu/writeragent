@@ -411,6 +411,8 @@ def _emit_operator(node: OperatorNode, state: _CodegenState) -> str:
         return f"({left} ** {right})"
     if op in _COMPARISON_OPS and (
         _may_be_range(node.left) or _may_be_range(node.right) or _is_text_literal(node.left) or _is_text_literal(node.right)
+        # calc.num gives a type test its error as NaN, and NaN < 2 is a plain False.
+        or (state.func_stack and state.func_stack[-1] in _TYPE_TESTS and "calc.num(" in left + right)
     ):
         if _is_error_spelled_text(node.left):
             left = f"calc.literal_text({left})"
@@ -478,9 +480,10 @@ def _emit_dim_count(axis: int, node: FunctionNode, state: _CodegenState) -> str:
     arg = node.args[0]
     if isinstance(arg, RangeNode):
         try:
-            (sc, sr), (ec, er) = _range_bounds(arg.address)
+            # A whole column or row is cut to the used cells later, so its size is counted here.
+            (sc, sr), (ec, er) = axis_range_bounds(split_sheet_prefix(arg.address)[1]) or _range_bounds(arg.address)
             return f"np.float64({abs(er - sr) + 1})" if axis == 0 else f"np.float64({abs(ec - sc) + 1})"
-        except (ValueError, TranslationError):
+        except ValueError:
             pass
     expr = _emit_expr(arg, state)
     return f"np.float64(np.asarray({expr}).shape[{axis}])"
@@ -606,8 +609,10 @@ _NUMERIC_ARG_FUNCTIONS = frozenset({
 
 # Functions whose result is text, which arithmetic reads as a number: --LEFT(A1;2) is common.
 _TEXT_RESULT_FUNCTIONS = frozenset({
-    "CHAR", "CLEAN", "CONCAT", "CONCATENATE", "DOLLAR", "FIXED", "LEFT", "LOWER", "MID", "PROPER",
-    "REPLACE", "REPT", "RIGHT", "SUBSTITUTE", "T", "TEXT", "TEXTJOIN", "TRIM", "UNICHAR", "UPPER",
+    "ASC", "BASE", "BIN2HEX", "BIN2OCT", "CHAR", "CLEAN", "CONCAT", "CONCATENATE", "DEC2BIN",
+    "DEC2HEX", "DEC2OCT", "DOLLAR", "ENCODEURL", "FIXED", "HEX2BIN", "HEX2OCT", "JIS", "LEFT",
+    "LOWER", "MID", "OCT2BIN", "OCT2HEX", "PROPER", "REGEX", "REPLACE", "REPT", "RIGHT",
+    "SUBSTITUTE", "T", "TEXT", "TEXTAFTER", "TEXTBEFORE", "TEXTJOIN", "TRIM", "UNICHAR", "UPPER",
 })
 
 
@@ -1186,9 +1191,8 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "SEARCH": _calc("search", 2, 3),
     "VALUE": _calc("value", 1, 1),
     # Date & Time — use auto-imported ``dt`` (datetime as dt)
-    "TODAY": lambda _a: "np.float64(dt.date.today().toordinal() - 693594)",
-    # Day 0 is 1899-12-30 and the fraction is the time of day, matching ScGetActTime.
-    "NOW": lambda _a: "np.float64((dt.datetime.now() - dt.datetime(1899, 12, 30)) / dt.timedelta(days=1))",
+    "TODAY": lambda _a: "np.float64(calc.toserial(dt.date.today()))",
+    "NOW": lambda _a: "np.float64(calc.toserial(dt.datetime.now()))",
     "YEAR": _calc("year", 1, 1),
     "MONTH": _calc("month", 1, 1),
     "DAY": _calc("day", 1, 1),
@@ -1310,8 +1314,8 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     # CORREL and PEARSON are the same calculation in Calc.
     "CORREL": _calc("pearson", 2, 2),
     # COVAR is population covariance (ocCovar -> ScCovarianceP, interpr3.cxx).
-    "COVAR": _exact("COVAR", 2, "np.cov(np.asarray({0}).ravel(), np.asarray({1}).ravel(), bias=True)[0, 1]"),
-    "COVARIANCE.S": _exact("COVARIANCE.S", 2, "np.cov(np.asarray({0}).ravel(), np.asarray({1}).ravel())[0, 1]"),
+    "COVAR": _calc("covar", 2, 2),
+    "COVARIANCE.S": _exact("COVARIANCE.S", 2, "calc.covar({0}, {1}, sample=True)"),
     "MODE": _calc("mode", 1),
     "AVERAGEA": _calc("averagea", 1),
     "TEXT": _arity("TEXT", 2, 2, _emit_text),
@@ -1635,7 +1639,8 @@ def _fill_left_out_arguments(ast: Any) -> None:
             continue
         name = str(node.tvalue).upper().replace("_XLFN.", "").removeprefix(_ANALYSIS_ADDIN_PREFIX)
         if name in _LEFT_OUT_IS_ZERO:
-            for arg in node.args or []:
+            # The text of LEFT and RIGHT is read as "", so only their count is filled in.
+            for arg in (node.args or [])[1 if name in ("LEFT", "RIGHT") else 0 :]:
                 if isinstance(arg, OperandNode) and arg.tsubtype == "none":
                     arg.token.tvalue, arg.token.tsubtype = "0", "number"
 

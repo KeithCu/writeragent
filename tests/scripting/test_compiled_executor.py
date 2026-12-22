@@ -14,6 +14,7 @@ import time
 import types
 import weakref
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -21,7 +22,7 @@ from plugin.contrib.smolagents import local_python_executor as lpe
 from plugin.contrib.smolagents.local_python_executor import ExecutionTimeoutError, InterpreterError, LocalPythonExecutor
 from plugin.scripting.venv import compiled_executor
 from plugin.scripting.venv.compiled_executor import CompiledPythonExecutor
-from tests.scripting.sandbox_support import refuse_sigalrm
+from tests.scripting.sandbox_support import refuse_sigalrm, sandbox_run
 
 _LIMIT = "exceeded the maximum execution time"
 
@@ -192,6 +193,10 @@ def test_same_value_as_cpython_on_both_engines(either: LocalPythonExecutor, code
         ("x = [1]\nx += [2]", [1, 2]),
         ("if True:\n    7\n    None", 7),
         ("for i in range(3):\n    i * 2", 4),
+        ("x = {'a': 1}\nx['a'] *= 3", 3),
+        ("x = [1, 2, 3]\nx[:2] += [4]", [1, 2, 4]),
+        ("x = [0]\nfor i in range(3): x[0] += i", 3),
+        ("class P: n = 1\np = P()\np.n += 2", 3),
         ("for i in range(3):\n    if i == 1: i * 10", 10),
         ("while False: 1", None),
         ("import math", None),
@@ -377,6 +382,10 @@ def test_numpy_file_functions_find_open(tmp_path: Any) -> None:
     executor.send_variables({"path": str(tmp_path / "a.bin")})
     code = "import numpy as np\nnp.array([1, 2], dtype='u1').tofile(path)\nnp.fromfile(path, dtype='u1').tolist()"
     assert executor(code).output == [1, 2]
+    for array in ("np.rec.array([(1,)], dtype=[('a', 'u1')])", "np.char.array(['a'])", "np.arange(2).view(Mine)"):
+        executor(f"import numpy as np\nclass Mine(np.ndarray): pass\n{array}.tofile(path)")
+        assert (tmp_path / "a.bin").stat().st_size
+    assert executor("np.ndarray.tofile(np.arange(5, dtype='u1'), path)\nnp.fromfile(path, dtype='u1').tolist()").output == [0, 1, 2, 3, 4]
 
 
 # ---------------------------------------------------------------------------
@@ -460,6 +469,18 @@ def test_time_limit_holds_for_a_cell_that_loads_a_library(monkeypatch: pytest.Mo
         executor("import time\nwhile True:\n    try:\n        load()\n        time.sleep(0.05)\n    finally:\n        continue")
     assert lpe.abandoned_timeout is False
     assert executor("1 + 1").output == 2
+
+
+def test_timeouts_do_not_chain_while_a_script_unwinds() -> None:
+    """CPython walks the chain on every raise, so a long one takes longer than the script's own time."""
+    with pytest.raises(ExecutionTimeoutError) as exc_info:
+        _executor(timeout_seconds=1)("def f(n):\n    try:\n        while n == 0: pass\n        f(n - 1)\n    finally:\n        f(0)\nf(50)")
+    chain: list[BaseException] = []
+    link: BaseException | None = exc_info.value
+    while link is not None:
+        chain.append(link)
+        link = link.__context__
+    assert len(chain) <= 2
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="No SIGALRM")
@@ -548,6 +569,32 @@ def test_traceback_has_the_scripts_lines_and_no_host_path() -> None:
     ]
 
 
+def test_name_hint_does_not_suggest_the_missing_name() -> None:
+    executor = _executor()
+    assert isinstance(executor, CompiledPythonExecutor)
+    library: dict[str, Any] = {"__name__": "library"}
+    executor.evaluate("def price(): return rate + 1", library, "<library>")
+    executor.state["price"] = library["price"]
+    with pytest.raises(InterpreterError, match="name 'rate' is not defined") as exc_info:
+        executor("rate = 2\nprice()")
+    assert "'rate'," not in str(exc_info.value) and "['rate'" not in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    "code, statement",
+    [
+        ("a = 1; b = a / 0; c = 2", "b = a / 0"),
+        ("def f(): return 1 / 0\nx = 1; f(); y = 2", "f()"),
+        ("if True: x = 1; 1 / 0\ny = 2", "if True: x = 1; 1 / 0"),
+        ("a = 'é'; [1,\n1 / 0]", "[1,\n1 / 0]"),
+    ],
+)
+def test_error_names_the_statement_that_failed_on_both_engines(either: LocalPythonExecutor, code: str, statement: str) -> None:
+    with pytest.raises(InterpreterError) as exc_info:
+        either(code)
+    assert f"'{statement}' due to" in str(exc_info.value)
+
+
 @pytest.mark.parametrize(
     "code, text",
     [
@@ -607,6 +654,23 @@ def test_verdicts_of_one_run_are_bounded(monkeypatch: pytest.MonkeyPatch) -> Non
     assert not compiled_executor._RUN._verdicts
 
 
+def test_replacements_hold_while_old_verdicts_are_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The alarm can stop the script in the middle of it, and the guards serve later cells."""
+    monkeypatch.setattr(compiled_executor, "_MAX_VERDICTS", 50)
+    executor = _executor()
+    seen: list[Any] = []
+    kept: list[Any] = []
+
+    def watch(value: Any) -> None:
+        guards = next(reversed(compiled_executor._guard_sets.values()))
+        kept.append(weakref.ref(value, lambda _ref: seen.append(guards.table["check"](str.format))))
+
+    executor.send_tools({"watch": watch})
+    executor("import functools\nwatch(functools.partial(abs, 0))\nmany = [functools.partial(abs, i) for i in range(100)]")
+    assert len(seen) == 1
+    assert seen[0] is not str.format
+
+
 def test_no_script_code_runs_when_verdicts_are_dropped() -> None:
     """A set of types calls the ``__hash__`` of their metaclass."""
     executor = _executor()
@@ -628,3 +692,52 @@ def test_compiled_cells_are_reused_and_bounded(monkeypatch: pytest.MonkeyPatch) 
         executor(code)
     (guards,) = compiled_executor._guard_sets.values()
     assert [key[0] for key in guards.codes] == ["2", "3"]
+
+
+# ---------------------------------------------------------------------------
+# Selecting the engine
+# ---------------------------------------------------------------------------
+
+
+def test_setting_is_on_by_default() -> None:
+    from plugin.framework.config_schema import resolve_default
+
+    assert resolve_default("scripting.python_compiled") is True
+
+
+def test_global_in_an_init_function_ends_with_its_namespace() -> None:
+    from plugin.scripting.venv.venv_sandbox import reset_sandbox_session
+
+    init = "_n = 0\nn = 0\ndef bump():\n    global _n, n, extra\n    _n += 1\n    n = extra = _n\n    return n"
+    cell = "[bump(), bump(), n]"
+    sid = "calc:init-global"
+
+    def run(session_id: str | None) -> Any:
+        return sandbox_run(cell, session_id=session_id, init_script=init, init_session_id=f"{sid}:init")["result"]
+
+    try:
+        assert [run(None), run(None)] == [[1, 2, 0], [1, 2, 0]]
+        # A shared namespace keeps the change, and so do the functions it was seeded with.
+        assert [run(sid), run(sid)] == [[1, 2, 0], [3, 4, 0]]
+    finally:
+        reset_sandbox_session(sid)
+
+
+def test_default_policy_compiles_cell_init_script_and_library() -> None:
+    """Only the compiled engine runs ``global``, so a value from each of the three shows that it ran them all."""
+    from plugin.scripting.venv.venv_sandbox import reset_sandbox_session
+    from tests.scripting.test_named_scripts import _helpers_rpc
+
+    bodies = {"Helpers": "n = 0\ndef bump():\n    global n\n    n += 1\n    return n\n"}
+    init = "total = 0\ndef add(x):\n    global total\n    total += x\n    return total"
+    cell = "import writeragent as wa\nc = 0\ndef f():\n    global c\n    c = add(2) + wa.scripts.Helpers.bump()\nf()\nc"
+    sid = "calc:engine"
+    try:
+        with patch("plugin.scripting.named_scripts.call_host_tool", side_effect=_helpers_rpc(bodies)):
+            res = sandbox_run(cell, session_id=sid, init_script=init, init_session_id=f"{sid}:init")
+        assert res.get("status") == "ok", res
+        assert res.get("result") == 3
+        # The other engine starts with an executor of its own.
+        assert sandbox_run("c", session_id=sid, sandbox_policy={"compiled": False})["status"] == "error"
+    finally:
+        reset_sandbox_session(sid)

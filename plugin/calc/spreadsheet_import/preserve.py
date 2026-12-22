@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from plugin.calc.address_utils import parse_address
-from plugin.calc.bridge import used_range_address
+from plugin.calc.calc_utils import CELL_FLAG_FORMULA
 from plugin.calc.python.formula_edit import PyFormula
 
 if TYPE_CHECKING:
@@ -31,14 +31,19 @@ def copy_sheet(sheets: Any, source: Any, name: str) -> Any:
     """
     sheets.copyByName(source.getName(), name, sheets.getCount())
     target = sheets.getByName(name)
-    used = used_range_address(source)
+    # Only the block that holds the formulas: a value in a far corner of the sheet must not make this huge.
+    blocks = source.queryContentCells(CELL_FLAG_FORMULA).getRangeAddresses()
+    if not blocks:
+        return target
+    left, top = min(b.StartColumn for b in blocks), min(b.StartRow for b in blocks)
+    right, bottom = max(b.EndColumn for b in blocks), max(b.EndRow for b in blocks)
 
     def formulas(sheet: Any) -> Any:
-        return sheet.getCellRangeByPosition(0, 0, used.EndColumn, used.EndRow).getFormulaArray()
+        return sheet.getCellRangeByPosition(left, top, right, bottom).getFormulaArray()
 
-    for row, (wanted, copied) in enumerate(zip(formulas(source), formulas(target))):
-        for col, formula in enumerate(wanted):
-            if formula == copied[col]:
+    for row, (wanted, copied) in enumerate(zip(formulas(source), formulas(target)), top):
+        for col, (formula, copy) in enumerate(zip(wanted, copied), left):
+            if formula == copy:
                 continue
             cell = target.getCellByPosition(col, row)
             if formula.startswith("{="):
