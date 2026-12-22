@@ -584,6 +584,9 @@ _DB_CRIT_SINGLE = [["Tree", "Height"], ["Apple", ">15"]]
         pytest.param("=HOUR(A1)", 0.5, 12, id="hour"),
         pytest.param("=ROW(C10:C20)", [], lambda v: v.ravel().tolist() == list(range(10, 21)), id="row_range"),
         pytest.param("=ROWS(A1:B10)", [], 10, id="rows"),
+        pytest.param("=ROWS(A:B)", [], 1048576, id="rows-whole-columns"),
+        pytest.param("=COLUMNS(Data.A:XFD)", [], 16384, id="columns-whole-sheet"),
+        pytest.param("=COLUMNS($2:$3)", [], 16384, id="columns-whole-rows"),
         pytest.param("=COLUMNS(A1:B10)", [], 2, id="columns"),
         # Financial group A & distributions & stats
         pytest.param("=ACCRINT(A1, B1, C1, 0.05, 100, 2)", [45000, 45100, 45200], pytest.approx(2.722222, abs=1e-4), id="accrint"),
@@ -2274,6 +2277,7 @@ def test_arithmetic_on_text_that_is_no_number_is_an_error():
     [
         ("=ISNUMBER(A1*1)", False), ("=ISNUMBER(--A1)", False), ("=IF(ISNUMBER(A1*1);A1*1;0)", 0),
         ("=ISTEXT(A1*1)", False), ("=ISNONTEXT(A1*1)", True), ("=ISLOGICAL(A1*1)", False), ("=TYPE(A1*1)", 16),
+        ("=ISLOGICAL(A1+1<2)", False), ("=TYPE(2>A1+1)", 16), ("=ISNUMBER(A1+1=2)", False),
     ],
 )
 def test_type_test_of_arithmetic_on_text(formula, expected):

@@ -32,7 +32,7 @@ Open the workbook in Calc and choose **WriterAgent → Convert Sheet to Python�
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| Scope | Active sheet | Or the selected range. There is no "all sheets" |
+| Scope | Active sheet | Or the selected range: only its formulas convert, and a new sheet still holds the whole sheet. There is no "all sheets" |
 | Output mode | New sheet | A copy of the sheet, `PythonImport` (then `PythonImport 2`, …), with the converted formulas in it. "In-place replacement" changes the sheet itself |
 | Verify recalc | on | Compares every converted cell with Calc's value and puts the Calc formula back where they differ |
 | Vectorize columns when safe | on | Lets a filled-down column of one simple formula share one piece of code |
@@ -66,7 +66,7 @@ A long formula is laid out over several lines, one `IF` branch to a line:
 )
 ```
 
-Every range the formula reads is an argument of `=PY()`, so Calc still knows what depends on what and recalculates in the right order. The code never looks a cell up by itself. This is the difference from Excel's `xl("A1:B10")`, where the reference is inside the code.
+Every range the formula reads is an argument of `=PY()`, so Calc still knows what depends on what and recalculates in the right order. A whole column or row is cut to the used cells: `F:F` becomes `F1:F55`, and data added below row 55 later is not read. The code never looks a cell up by itself. This is the difference from Excel's `xl("A1:B10")`, where the reference is inside the code.
 
 Constants, text and existing `=PY()` cells are kept. A formula with no function call, such as `=A1*2` or `=B3`, stays a Calc formula on purpose: Python would add nothing.
 
