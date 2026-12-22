@@ -186,3 +186,24 @@ def test_formulas_keep_their_number_format(ctx, doc):
     if target.getCellRangeByName("B1").getValue() != 1234.5:
         skip_if_py_worker_unavailable(doc, sheet)
     assert [target.getCellRangeByName(address).getString() for address in cells] == shown
+
+
+@native_test
+@with_native_doc("calc")
+def test_new_sheet_keeps_the_sheet_names(ctx, doc):
+    # START on the sheet hides the document's START, and the new sheet used the document's.
+    from com.sun.star.table import CellAddress
+
+    sheet = doc.getCurrentController().getActiveSheet()
+    sheet.setName("Q1 Plan")
+    sheet.getCellRangeByName("A1").setValue(5)
+    sheet.getCellRangeByName("A2").setValue(1000)
+    doc.NamedRanges.addNewByName("START", "$'Q1 Plan'.$A$2", CellAddress(), 0)
+    sheet.NamedRanges.addNewByName("START", "$'Q1 Plan'.$A$1", CellAddress(), 0)
+    sheet.getCellRangeByName("B1").setFormula("=START*2")
+
+    _run_conversion(doc, ctx, scope="sheet", output_mode="new_sheet", vectorize=False, verify=False)
+    target = doc.getSheets().getByName("PythonImport")
+    assert target.getCellRangeByName("B1").getValue() == 10
+    target.getCellRangeByName("A1").setValue(6)
+    assert target.getCellRangeByName("B1").getValue() == 12

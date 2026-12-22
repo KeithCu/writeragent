@@ -84,6 +84,21 @@ def document_range_names(doc: Any, sheet: Any) -> dict[str, str]:
     return names
 
 
+def copy_sheet_names(source_sheet: Any, target_sheet: Any) -> None:
+    """Give *target_sheet* the names local to *source_sheet*, pointing at its own cells as Calc's copy of a sheet does."""
+
+    def prefix(sheet: Any) -> str:
+        return str(sheet.getCellByPosition(0, 0).AbsoluteName).removesuffix("$A$1")
+
+    names = source_sheet.NamedRanges
+    for name in names.getElementNames():
+        named = names.getByName(name)
+        position = named.getReferencePosition()
+        position.Sheet = target_sheet.getRangeAddress().Sheet
+        content = str(named.getContent()).replace(prefix(source_sheet), prefix(target_sheet))
+        target_sheet.NamedRanges.addNewByName(name, content, position, named.getType())
+
+
 def document_tables(doc: Any) -> dict[str, TableArea]:
     """The document's named database ranges with a header row, which is what an Excel table opens as."""
     tables: dict[str, TableArea] = {}
@@ -141,6 +156,7 @@ def run_sheet_conversion(
         target_name = _unique_sheet_name(sheets, "PythonImport")
         sheets.insertNewByName(target_name, sheets.getCount())
         target_sheet = sheets.getByName(target_name)
+        copy_sheet_names(source_sheet, target_sheet)
     else:
         target_sheet = source_sheet
         (sc, sr), (ec, er) = parse_range_string(output.used_range)
