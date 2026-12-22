@@ -8,7 +8,7 @@
 
 ## Executive Summary
 
-**`=PY()` is only the tip of the iceberg.** In LibrePy and WriterAgent, that same out-of-process Python runtime powers a broad suite of productivity, scientific, document-automation, and search capabilities across **Calc, Writer, and Draw**. This document serves as a **high-level menu of choices** for Collabora PMs and developers—explaining what exists today, how `=PY()` and its data marshalling work, why `wa.*` exists, and which capabilities fit **Collabora Online** vs. **Collabora Office Classic**. Item **11** is the exception: it is an idea that is not implemented.
+**`=PY()` is only the tip of the iceberg.** In LibrePy and WriterAgent, that same out-of-process Python runtime powers a broad suite of productivity, scientific, document-automation, and search capabilities across **Calc, Writer, and Draw**. This document serves as a **high-level menu of choices** for Collabora PMs and developers—explaining what exists today, how `=PY()` and its data marshalling work, why `wa.*` exists, and which capabilities fit **Collabora Online** vs. **Collabora Office Classic**.
 
 ### At-a-Glance Feature Menu
 
@@ -22,11 +22,11 @@
 | **4. Local OCR & Layout Extraction** | Writer, Calc, Draw, Impress | Docling/PaddleOCR extracts text & structured HTML tables from embedded images (`plugin/vision/`) |
 | **5. Document Scripts & Scripting API** | Calc, Writer, Draw | Attach scripts to documents (`wa.doc` / `wa.scripts`), run document scripts, and opt-in non-UNO WriterAgent tools (`wa.web`, `wa.image.generate`, …) |
 | **6. Trusted Domain Helpers** | Calc, Writer | 40+ curated helpers for EDA, Viz, Forecasting, Optimization, Quant, SymPy, Pint Units, NLP, DuckDB SQL |
-| **7. Calc → `=PY()` Conversion & `calc.*`** | Calc | Convert existing spreadsheet formulas to `=PY()`, backed by 250+ Calc-parity helpers (`calc.sumif`, `calc.xlookup`, …) |
+| **7. Calc → `=PY()` Conversion & `calc.*`** | Calc | Convert existing spreadsheet formulas to `=PY()`, backed by 371 Calc-parity helpers (`calc.sumif`, `calc.xlookup`, …) |
 | **8. Jupyter `.ipynb` Import & Run** | Writer | `File → Open` `.ipynb` into Writer with editable code fields, in-flow ▶ buttons, and shared kernel |
 | **9. `writeragent_api.py` (`wa.*`)** | Calc, Writer, Draw | 36+ Pythonic object proxies (`wa.writer`, `wa.calc`, `wa.chart`, `wa.table`, …) generated from LLM tool schemas |
 | **10. Hybrid FTS5 + Embeddings Search** | All (folder) | Local `corpus.db` combining SQLite FTS5 keyword search and `sqlite-vec` semantic search with RRF fusion |
-| **11. VBA Functions → Python** *(not implemented)* | Calc | Idea, no code yet: translate a workbook's own VBA functions into Python for `=PY()`, so they can run in Online with macros off |
+| **11. VBA Functions → Python** | Calc | Translate eligible workbook VBA functions into Python for `=PY()` and convert the calling cells, so they can run with macros off |
 | **12. Excel Python Compatibility** | Calc | State of parity: what runs as-is vs. the long tail of `xl()`, pre-imports, object cards, and co-volatility |
 
 The CodeMirror editor (**1c**), the Python diagnostic sidebar (**1b**), and OCR (**4**) are already working in Collabora Online (patches in progress).
@@ -232,35 +232,26 @@ A few helpers are short on purpose (`format_currency`, `symbolic_simplify`, `dif
 
 ## 7. Calc → `=PY()` Spreadsheet Conversion & `calc.*` Parity Library
 
-For users who prefer Python over nested Calc formulas—or teams migrating complex workbooks—WriterAgent includes two complementary pieces:
+**WriterAgent → Convert Sheet to Python…** rewrites the formulas of a sheet or selection as `=PY()` cells, on a copy of the sheet at the end of the workbook or in place. The details are in [spreadsheet-to-python-import.md](../calc/spreadsheet-to-python-import.md).
 
-1. **Convert Sheet to Python (`plugin/calc/spreadsheet_import/`):**
-   - **Menu:** `WriterAgent → Convert Sheet to Python…` (converts the active sheet or current selection onto a new `PythonImport` sheet, leaving the original intact for side-by-side verification).
-   - **Behavior:** Preserves all constant values, text, dates, and formatting verbatim while deterministically translating standard Calc formulas into `=PY(…)` calls wired to the same cell precedents.
-   - **Auditability:** Generates a conversion report detailing converted, skipped, and `TODO` cells.
-   - **Safety net:** With the dialog's Verify option on (the default), the importer recalculates and compares every converted cell with Calc's own value. A cell whose number differs by more than 1e-9, whose text differs, or that shows an error where Calc shows a value (or the reverse) gets its native formula back. Verify does not tell one error from another, so a cell that gives #VALUE! where Calc gives #N/A stays converted.
-2. **`calc.*` Formula-Parity Helpers (`plugin/scripting/calc_functions.py`):**
-   - A library of **300+ Calc/Excel-compatible functions** (`calc.sumif`, `calc.countifs`, `calc.xlookup`, `calc.vlookup`, `calc.index`, `calc.pmt`, `calc.npv`, `calc.workday`, etc.) auto-imported as `calc` inside the Python venv.
-   - Keeps converted `=PY()` formulas concise and readable, and gives Python-first spreadsheet authors familiar spreadsheet semantics without re-implementing Excel edge cases.
+- **What it does:** `=ROUND(B2*C2;2)` becomes `=PY("calc.round_(data[0] * data[1], 2)";B2;C2)`. The ranges are arguments of `=PY()`, so Calc still recalculates in the right order.
+- **Readable output:** the code has no parentheses it does not need, and a long formula goes over several lines with each `IF` branch on its own.
+- **Safety net:** by default every converted cell is compared with Calc's own value, and a cell that differs gets its Calc formula back. It checks today's values only, ignores differences below 0.000000001 or in the last digits, and does not tell one error from another.
+- **`calc.*` helpers:** 371 functions with Calc's own rules (`calc.sumif`, `calc.xlookup`, `calc.pmt`, …). Any `=PY()` cell or script in WriterAgent can use them.
 
 ### Current Status (December 2026)
 
-These figures come from 58 public workbooks: five real financial models (Swiss DCF, LBO and FSA templates, an SBA 7(a) acquisition model and a Packt project-finance model) and test files of LibreOffice, Gnumeric, Apache POI, pycel and the `formulas` project. Each workbook was opened in LibreOffice 26.8, converted, and every converted cell compared with Calc's value.
+Measured on 188 public workbooks in LibreOffice 26.8: 58 test workbooks the converter was fixed against, and 130 picked afterwards that it had never met.
 
-| | Converted cells | Match Calc | Rate |
-| :--- | ---: | ---: | ---: |
-| All 58 workbooks | 9,462 | 9,123 | 96.4% |
-| Five real financial models | 3,587 | 3,585 | 99.94% |
+| | Formulas with a function | Converted | Match Calc | Of those converted |
+| :--- | ---: | ---: | ---: | ---: |
+| 58 test workbooks | 12,749 | 9,747 | 9,650 | 99.0% |
+| Five real financial models among them | 3,693 | 3,625 | 3,625 | 100% |
+| 60 business workbooks (Enron) | 28,281 | 19,449 | 19,309 | 99.3% |
+| 70 newer workbooks (GitHub) | 40,576 | 31,972 | 31,138 | 97.4% |
 
-- **What converts:** arithmetic, comparisons, logical functions, lookups (honoring the document's regex, wildcard and whole-cell settings), dates, rounding, text functions and `SUM`, with Calc's rules for blanks, text, booleans and errors. On the real models, all but 106 function cells convert.
-- **What stays native, on purpose:** some formulas whose answer depends on whether a single referenced cell is empty, because `=PY()` receives an empty cell as `0`. `""` comparisons, `&`/`CONCAT` and `ISNUMBER` on one cell now convert: the cell is passed as the one-cell range `A1:A1`, whose empty cell arrives empty, and `ISBLANK` of one cell inside a formula passes Calc's own `ISBLANK(A1)`. Still native are `ISTEXT` of one cell, `=ISBLANK(A1)` alone, a named single cell in these tests, and a formula that would pass more than three `ISBLANK` flags. The same goes for a reference passed straight to `ISERROR`/`IFERROR` (an error in it stops `=PY()` before Python runs), direct text arguments to `SUM`, and the remaining unsupported functions. These keep their Calc formula, so they stay correct when inputs change later.
-- **Main remaining gaps (mostly in function test files, rare in real models):**
-  - aggregates (`AVERAGE`, `MAX`, `COUNT`…) over blanks, text and booleans
-  - complex-number functions printing 17 digits where Calc prints 15
-  - an error inside a range argument (Calc gives Err:504 before Python runs)
-  - `TEXT()` format codes and `INDEX` edge cases
-  - array formulas and sorted lookups with wildcards
-  - float differences above verify's 1e-9 tolerance (for example one `SUM` in the Packt model), which verify flags so the cell stays native
+- **What stays a Calc formula:** mostly array formulas, links to other files, `SUBTOTAL`, broken references and a workbook's own VBA functions. A formula without a function, such as `=A1*2`, stays too.
+- **Speed:** each converted cell is a call to Python, so a sheet with thousands of them recalculates slowly. A cell took 6 to 16 ms, measured before the compiled `=PY()` engine became the default.
 
 ---
 
@@ -305,13 +296,15 @@ Beyond Python execution, WriterAgent includes a local **Cross-File Search** engi
 
 ---
 
-## 11. VBA Functions → Python (Not Implemented)
+## 11. VBA Functions → Python
 
-> **Status:** Not implemented, unlike everything else in this menu. It is not rocket science, so it comes down to whether there is interest. The plan is in [vba-functions-to-python-plan.md](../calc/vba-functions-to-python-plan.md).
+<a id="11-vba-functions--python-not-implemented"></a>
 
-Some Excel workbooks carry their own functions, written in VBA and called from cells like built-in ones. This item would translate those functions into Python that `=PY()` can call. It is the companion to **Section 7**, which converts Calc's built-in formulas but not functions people wrote themselves.
+> **Status:** WriterAgent can read a workbook's VBA functions, translate the ones that qualify, and convert the cells that call them. The plan and the measurements behind the numbers below are in [vba-functions-to-python-plan.md](../calc/vba-functions-to-python-plan.md).
 
-### What It Would Do
+Some Excel workbooks carry their own functions, written in VBA and called from cells like built-in ones. WriterAgent translates those functions into Python that `=PY()` can call. It is the companion to **Section 7**, which converts Calc's built-in formulas but not functions people wrote themselves.
+
+### What it does
 
 A workbook has this function in a macro module, and a cell calls it with `=Commission(B2)`:
 
@@ -325,47 +318,79 @@ Function Commission(sales)
 End Function
 ```
 
-It would become this function in the workbook's Initialization Script (**Section 5**), and the cell would become `=PY("commission(data)"; B2)`:
+**Convert VBA Functions to Python…** writes this function into the workbook's Initialization Script (**Section 5**), and the cell becomes `=PY("commission(data)"; B2)`:
 
 ```python
+import writeragent.scripting.vba as vba
+
 def commission(sales):
+    sales = vba.number(sales)
     if sales > 10000:
         return sales * 0.08
     else:
         return sales * 0.05
 ```
 
-The Python half already runs: with that initialization script, the `=PY()` sandbox gives the same answers as LibreOffice running the VBA (960 for 12,000 and 500 for 10,000). What is missing is the translator.
+- **Read:** LibreOffice already puts `.xlsm`, `.xlsb`, and `.xls` module text in `doc.BasicLibraries`, including with macros off. The parser reads 1,933 of 1,933 functions in the Enron spreadsheets. In the public collections it refuses 89 of 2,241: 86 contain `#If`, which is refused on purpose, and three do not compile in VBA either.
+- **Translate:** Each argument is converted once (`vba.number(sales)`), then the body uses plain Python. A helper stands only where Python would quietly give another answer (`-7 Mod 3` is -1 in VBA and 2 in Python). Whatever cannot be translated for certain is refused, with the line and the word.
+- **Convert:** The menu lists every function, the ones that can be converted and how many cells gave the right answer, and the ones that stay VBA with the reason. Convert writes the functions into the initialization script and rewrites the cells of functions that were not refused, in one undo step. A cell with no saved or displayed answer to compare with is counted as unchecked and can still convert. One mismatched answer keeps that function as VBA, and so do the functions that call it. A nested call such as `=IF(C2>0;ROUND(TaxBand(B2*12;"x");2);0)` becomes `=IF(C2>0;ROUND(PY("tax_band(data[0], data[1])"; B2*12; "x");2);0)`.
+- **Ranges:** A function that only reads the range it was given starts with `r = vba.cells(r)`. Reading past the end of that range is an error, because VBA would read the neighbouring cells and `=PY()` does not have them.
+- **Four worksheet functions:** `Application.NormSDist(h)` becomes `statistics.NormalDist().cdf(h)`, `Ln` becomes `math.log`, `Max` of calculated numbers becomes `max`, and `IsNumber` becomes `type(x) in (int, float)`. `Max` of a whole range, or of an argument passed on as it is, stays VBA.
 
-### What Happens Today
+The helper module ships in WriterAgent, LibrePy, and the compute bundle. The menu item ships in WriterAgent.
 
-| Where | `=Commission(B2)` |
+### Unconverted cells
+
+Until a cell is converted, `=Commission(B2)` still depends on VBA:
+
+| Where | Unconverted `=Commission(B2)` |
 |---|---|
 | **Excel** | Works in a macro-enabled workbook |
 | **LibreOffice and Collabora Office Classic** | LibreOffice runs many VBA functions itself when macros are allowed. With macros disabled, a recalculated cell shows `#MACRO?` |
 | **Collabora Online** | Macros are off by default (`enable_macros_execution` in `coolwsd.xml`), so the function does not run |
 | **Convert Sheet to Python (Section 7)** | Reports an unsupported function and leaves the formula as it is |
 
-- **Why it fits Online:** The translated function would run in the Python Compute Service like any other `=PY()` code, so the workbook would calculate with macros still off. It depends on the Initialization Script reaching the service, which is the patchset mentioned in **Section 5**.
+- **Why it fits Online:** The translated function runs in the Python Compute Service like any other `=PY()` code, so a converted workbook can calculate with macros still off. It depends on the Initialization Script reaching the service, which is the patchset mentioned in **Section 5**.
 - **On the desktop** the gain is smaller, because users who allow macros can already run these functions.
+
+### Measured coverage
+
+| Compared with | Result |
+|---|---|
+| Public functions that qualify | 363 of 621 translated (58%). |
+| Enron cells that call a VBA function | Functions behind 206,000 of 268,000 cells (77%). Functions that only take single values stand behind 107,000. |
+| Excel's saved answers in the Enron `.xls` files | 32,496 of 32,501 cells equal, in type and value; 19 functions. The other five read cells with a currency format. |
+| Enron cells that call `NormSDist` | 100 cells: 10 errors in both, and 90 numbers that differ from Excel's saved answer by less than 0.000001. With Excel's 7-digit `NORMSDIST` formula in place of the exact one, 87 of the 90 differ by less than 1E-9, and the other 3 by less than 1E-8. |
+| 61 public `.xlsm` files through the menu item's code | 75 of 75 changed cells equal Excel's answers, in 14 files. |
+| LibreOffice Basic on generated inputs | 322 functions: 273 equal on every input, 45 differ only in whether there is an error, and 4 differ in a value where LibreOffice Basic disagrees with Microsoft's documented behavior. |
+| Same Python in both `=PY()` engines and in plain Python | 1,520 of 1,520 calls equal. |
+| Speed | 1,200 cells take about 9 seconds to check and 9 to change, about 7 milliseconds per converted call. |
+
+Known limits: a call such as `=F(5)` for a function that wants a range is an error in Excel and gives a value here; dates and logical values that come from an expression such as `A2+1` are noticed only when there is an answer to compare with.
 
 ### Scope
 
-- **In:** Functions that take values and return a value, including loops, `Select Case`, arrays, optional arguments, and VBA's own string, date, and math functions.
-- **Out:** Macros and functions that work on Excel itself, such as reading other cells, formatting, opening files, or showing dialogs. These would be listed in the conversion report and left alone.
-- **How much that covers:** Of 780 different functions in three public VBA collections on GitHub, 280 (36%) only take values and return one, counting the functions they call. In a fourth, a library written for use in cells, it is 261 of 390 (67%). In one company's 20,893 Excel files from 2000 to 2002, cells call 109 different functions of their own, and 22 qualify. Those 22 stand behind 107,000 of the 268,000 calling cells. Most of the others look things up on other sheets.
+- **Translated:** Functions whose result depends only on their arguments, constants, and other such functions. That includes loops, `Select Case`, one-dimensional arrays, a range argument that is only read, and the four worksheet functions above.
+- **Left alone, and named in the report:** Macros and functions that work on Excel itself, such as reading other cells that were not passed in, formatting, opening files, or showing dialogs. Also left alone: `On Error Resume Next`, answers that change between runs (`Rnd`, `Now`), array formulas, protected sheets, and a workbook whose date base is not 1899-12-30.
+- **How much value-only functions cover:** Of 780 different functions in three public VBA collections on GitHub, 280 (36%) only take values and return one, counting the functions they call. In a fourth, a library written for use in cells, it is 261 of 390 (67%). In one company's 20,893 Excel files from 2000 to 2002, cells call 109 different functions of their own, and 22 only take values. Those 22 stand behind 107,000 of the 268,000 calling cells. Most of the others look things up on other sheets.
 
-### How Results Would Be Checked
+### How results are checked
 
-LibreOffice Basic runs the original function, the sandbox runs the Python, and both get the same inputs. The answers have to match, as they do for the converter in **Section 7**. Five VBA functions written to try this (`Select Case`, `Split`, rounding, `Format`, optional arguments) gave the expected answers in LibreOffice 26.8.
+The converter tries everything in a hidden copy of the workbook. The answers there are compared with the ones Excel saved in the file, or else with what the cells show now. A cell with no answer to compare with is reported as unchecked and does not by itself keep the function as VBA. If one cell differs, that function stays VBA, and so does every function that calls it. LibreOffice Basic is a second check for the test suite: in about 40 of 199 small tests, LibreOffice Basic disagrees with Microsoft's documented behavior (`-2 ^ 2` gives 4 in LibreOffice Basic, while Microsoft documents -4). The answers Excel saved in the workbook are therefore the first check.
 
-The work is in the details where VBA and Python differ, such as rules for blank cells, text that looks like a number, integer overflow, `On Error`, and names that ignore case.
+A cell also stays as it is when VBA and Python would see its arguments differently, such as a logical value (VBA counts `True` as -1) or a date used as text. With macros off, a cell that keeps calling VBA is never rewritten, because rewriting a precedent would lose the answer it still shows. The report names cells that would lose their answer when a precedent is converted.
 
-### What We Do Not Know
+### What remains unimplemented
 
-- **Demand:** In the same company files, 623 (3%) hold a VBA function and 260 (1.2%) call one from a cell. Files from Collabora customers would show how that looks today.
-- **Effort:** Four pull requests for the basics and up to three more for the rest of the language, by the plan's count.
-- **LibreOffice as the reference:** In about 40 of 199 small tests, LibreOffice Basic did something else than Microsoft documents (`-2 ^ 2` gives 4, not -4). So the answers Excel saved in the workbook come first as the check.
+The current translator stops after the four worksheet functions. Still unbuilt:
+
+- **More of the language:** `ParamArray`, arrays in a `Variant`, two dimensions, the `Mid` statement, `IsMissing`, omitted arguments; then `Option Compare Text`, `On Error GoTo`, and `CVErr`; then `Format` with a fixed code. In the Enron files, that remaining language work would add about 6,000 cells to the 206,000.
+- **More worksheet functions:** the next names in public code are `Match`, `Min`, `Substitute`, `Transpose`, `Sum`, and `Average`, mostly on a whole range.
+- **Reading cells or sheets that were not passed in:** this unlocks the most remaining functions and is the hard one, because Calc would not know to recalculate when those cells change. Of the 62,000 Enron cells that stay VBA, 33,900 need it.
+- **Collabora Online:** converted workbooks still need the initialization script to reach the Python Compute Service.
+- **LibrePy menu:** the helper ships there so converted workbooks can run; the menu item is WriterAgent-only unless it is wanted later.
+- **Demand today:** in the 2000–2002 company files, 623 (3%) hold a VBA function and 260 (1.2%) call one from a cell. Files from Collabora customers would show how that looks now.
+- **A few answers only Excel can settle:** `Round(2.675, 2)`, some `IsNumeric` forms, and a cell number with decimals such as `r(2.5)`. Until then the translator refuses or gives an error.
 
 ---
 

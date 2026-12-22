@@ -584,6 +584,9 @@ _DB_CRIT_SINGLE = [["Tree", "Height"], ["Apple", ">15"]]
         pytest.param("=HOUR(A1)", 0.5, 12, id="hour"),
         pytest.param("=ROW(C10:C20)", [], lambda v: v.ravel().tolist() == list(range(10, 21)), id="row_range"),
         pytest.param("=ROWS(A1:B10)", [], 10, id="rows"),
+        pytest.param("=ROWS(A:B)", [], 1048576, id="rows-whole-columns"),
+        pytest.param("=COLUMNS(Data.A:XFD)", [], 16384, id="columns-whole-sheet"),
+        pytest.param("=COLUMNS($2:$3)", [], 16384, id="columns-whole-rows"),
         pytest.param("=COLUMNS(A1:B10)", [], 2, id="columns"),
         # Financial group A & distributions & stats
         pytest.param("=ACCRINT(A1, B1, C1, 0.05, 100, 2)", [45000, 45100, 45200], pytest.approx(2.722222, abs=1e-4), id="accrint"),
@@ -1353,6 +1356,13 @@ def test_excel_2010_names_without_an_older_twin():
     assert exec_result(translate_formula("=COVARIANCE.S(A1:A5;B1:B5)", "C1"), data) == pytest.approx(4.1)
 
 
+def test_covariance_skips_pairs_with_text_or_an_empty_cell():
+    # LibreOffice 26.8: 3.28 and 4.1, from the five complete pairs.
+    data = [["Age", 1, 2, 4, 7, 3, None], ["Pay", 5, 3, 9, 8, 4, 6]]
+    assert exec_result(translate_formula("=COVAR(A1:A7;B1:B7)", "C1"), data) == pytest.approx(3.28)
+    assert exec_result(translate_formula("=COVARIANCE.S(A1:A7;B1:B7)", "C1"), data) == pytest.approx(4.1)
+
+
 def test_correl_skips_a_header_row():
     data = [["Age", 1, 2, 4, 7, 3], ["Pay", 5, 3, 9, 8, 4]]
     assert exec_result(translate_formula("=CORREL(A1:A6;B1:B6)", "C1"), data) == pytest.approx(0.688031814737283)
@@ -1386,6 +1396,48 @@ def test_translate_emitters_match_calc_edge_cells():
     # Known gap until SEARCH broadcasts over ranges; a visible #VALUE! beats the old silent 'CalcRange(...)' text.
     with pytest.raises(TypeError):
         exec_result(translate_formula('=SUMPRODUCT(--ISNUMBER(SEARCH("a";A1:A3)))', "B1"), ["xyz", "qqq", "zzz"])
+
+
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        pytest.param([1, None, 3, 4], [2, 4, 5, 9], id="blank_none_in_first"),
+        pytest.param([1, 2, 3, 4], [2, None, 5, 9], id="blank_none_in_second"),
+        pytest.param([1.0, float("nan"), 3.0, 4.0], [2.0, 4.0, 5.0, 9.0], id="blank_nan_in_first"),
+        pytest.param([1.0, 2.0, 3.0, 4.0], [2.0, float("nan"), 5.0, 9.0], id="blank_nan_in_second"),
+        pytest.param([1, "hi", 3, 4], [2, 4, 5, 9], id="text_in_first"),
+        pytest.param([1, 2, 3, 4], [2, "hi", 5, 9], id="text_in_second"),
+        pytest.param([1, "2", 3, 4], [2, 4, 5, 9], id="numeric_text_in_first"),
+        pytest.param([1, "", 3, 4], [2, 4, 5, 9], id="empty_text_in_first"),
+    ],
+)
+def test_correl_and_covar_skip_blanks_and_text(a, b):
+    correl_res = exec_result(translate_formula("=CORREL(A1:A4;B1:B4)", "C1"), [a, b])
+    covar_res = exec_result(translate_formula("=COVAR(A1:A4;B1:B4)", "C1"), [a, b])
+    assert correl_res == pytest.approx(0.96312313730186)
+    assert covar_res == pytest.approx(31.0 / 9.0)
+
+
+def test_correl_and_covar_error_propagation_and_edges():
+    correl_t = translate_formula("=CORREL(A1:A4;B1:B4)", "C1")
+    covar_t = translate_formula("=COVAR(A1:A4;B1:B4)", "C1")
+
+    # Error paired with a number propagates its error code.
+    assert exec_result(correl_t, [[1, "#DIV/0!", 3, 4], [2, 4, 5, 9]]) == "#DIV/0!"
+    assert exec_result(covar_t, [[1, "#DIV/0!", 3, 4], [2, 4, 5, 9]]) == "#DIV/0!"
+    # Error paired with a blank or text cell is skipped (CalculatePearsonCovar, interpr3.cxx).
+    assert exec_result(correl_t, [[1, "#DIV/0!", 3, 4], [2, None, 5, 9]]) == pytest.approx(0.96312313730186)
+    assert exec_result(covar_t, [[1, "#DIV/0!", 3, 4], [2, "hi", 5, 9]]) == pytest.approx(31.0 / 9.0)
+    assert exec_result(covar_t, [[1, None, 3, 4], [2, "#N/A", 5, 9]]) == pytest.approx(31.0 / 9.0)
+    # Single numeric pair: CORREL is #DIV/0! (532), COVAR is 0.0.
+    assert nan_error_code(exec_result(correl_t, [[1, "x", None, None], [2, 4, 5, 6]])) == 532
+    assert exec_result(covar_t, [[1, "x", None, None], [2, 4, 5, 6]]) == 0.0
+    # Zero numeric pairs: #VALUE! (519).
+    assert nan_error_code(exec_result(correl_t, [[None, "x", None, "y"], [2, 4, 5, 6]])) == 519
+    assert nan_error_code(exec_result(covar_t, [[None, "x", None, "y"], [2, 4, 5, 6]])) == 519
+    # Shape mismatch: Err:502 (502).
+    assert nan_error_code(exec_result(correl_t, [[1, 2, 3], [2, 4, 5, 9]])) == 502
+    assert nan_error_code(exec_result(covar_t, [[1, 2, 3], [2, 4, 5, 9]])) == 502
 
 
 def test_translate_excel2010_dotted_aliases():
@@ -1569,7 +1621,7 @@ def test_translate_numbers_agg_rejects_string_literal():
         pytest.param(
             "=AVERAGE($A$1:.$A$10)",
             "np.mean(calc.numbers(np.asarray(calc.trimrange(data, 2, 2), dtype='object')))",
-            ["A1:A10"],
+            ["$A$1:$A$10"],
             True,
             id="dollar_cell",
         ),
@@ -1671,13 +1723,13 @@ def test_translate_trim_reference_whole_axis_clips():
     res_col = translate_formula("=AVERAGE(a:.a)", "B1")
     assert res_col.ok
     assert emit_py_formula(res_col.code, res_col.data_ranges, sheet_bounds=bounds, current_sheet="Sheet1") == (
-        '=PY("np.mean(calc.numbers(np.asarray(calc.trimrange(data, 2, 2), dtype=\'object\')))";A1:A10)'
+        '=PY("np.mean(calc.numbers(np.asarray(calc.trimrange(data, 2, 2), dtype=\'object\')))";A$1:A$10)'
     )
 
     res_row = translate_formula("=AVERAGE(1.:.3)", "B1")
     assert res_row.ok
     assert emit_py_formula(res_row.code, res_row.data_ranges, sheet_bounds=bounds, current_sheet="Sheet1") == (
-        '=PY("np.mean(calc.numbers(np.asarray(calc.trimrange(data, 3, 3), dtype=\'object\')))";A1:C3)'
+        '=PY("np.mean(calc.numbers(np.asarray(calc.trimrange(data, 3, 3), dtype=\'object\')))";$A1:$C3)'
     )
 
 
@@ -1793,6 +1845,22 @@ def test_translate_single_cell_blank_tests(formula, expected):
         assert got == want, (case, got)
 
 
+@pytest.mark.parametrize(
+    ("formula", "expected"),
+    [
+        ("=SUM($A$1:$A$3)", ["$A$1:$A$3"]),
+        ("=VLOOKUP(A2;$H$2:$J$9;3;0)", ["A2:A2", "$H$2:$J$9"]),
+        ("=ROUND(B$2*$C3;2)", ["B$2", "$C3"]),
+        ("=SUM($Sheet2.$A$1:B2)", ["Sheet2.$A$1:B2"]),
+        ("=ABS(A1)+ABS($A$1)", ["A1", "$A$1"]),  # they part when the formula is copied
+        ("=ABS($A$1)+ROUND($A$1;0)", ["$A$1"]),
+        ('=IF(ISBLANK($A$1);0;B1)', ["B1", "ISBLANK($A$1)"]),
+    ],
+)
+def test_translate_keeps_the_dollar_signs(formula, expected):
+    assert translate_formula(formula, "E2").data_ranges == expected
+
+
 def test_translate_one_cell_is_passed_as_a_one_cell_range():
     # =LEN(A1) reads A1:A1, whose empty cell arrives as None, so no ISBLANK argument is needed.
     res = translate_formula("=LEN(A1)", "B1")
@@ -1800,7 +1868,7 @@ def test_translate_one_cell_is_passed_as_a_one_cell_range():
     assert res.data_ranges == ["A1:A1"]
     assert "ISBLANK" not in res.code
     res = translate_formula("=CONCAT(Sheet2.$B$3;C1)", "B1")
-    assert res.data_ranges == ["Sheet2.B3:B3", "C1:C1"]
+    assert res.data_ranges == ["Sheet2.$B$3:$B$3", "C1:C1"]
 
 
 @pytest.mark.parametrize("formula", ["=ISTEXT(A1)", "=ISBLANK(A1)"])
@@ -1862,7 +1930,7 @@ def test_translate_range_blanks_follow_calc():
         # A row range gives the cell in the formula's column, a column range the one in its row.
         ("=ABS(K9:N9)", "N96", ["N9"]),
         ("=ACOS(L102:L105)", "O104", ["L104"]),
-        ("=ROUND($Inputs.$E$26:$I$26;0)", "F30", ["Inputs.F26"]),
+        ("=ROUND($Inputs.$E$26:$I$26;0)", "F30", ["Inputs.F$26"]),
         # Through IF the argument is still one value; other ranges keep their place in data.
         ("=IF(A1>0;ROUND(B1:B5;2);0)", "C3", ["A1", "B3"]),
         ("=A1+ABS(A2:A4)*A1", "B3", ["A1", "A3"]),
@@ -2274,6 +2342,7 @@ def test_arithmetic_on_text_that_is_no_number_is_an_error():
     [
         ("=ISNUMBER(A1*1)", False), ("=ISNUMBER(--A1)", False), ("=IF(ISNUMBER(A1*1);A1*1;0)", 0),
         ("=ISTEXT(A1*1)", False), ("=ISNONTEXT(A1*1)", True), ("=ISLOGICAL(A1*1)", False), ("=TYPE(A1*1)", 16),
+        ("=ISLOGICAL(A1+1<2)", False), ("=TYPE(2>A1+1)", 16), ("=ISNUMBER(A1+1=2)", False),
     ],
 )
 def test_type_test_of_arithmetic_on_text(formula, expected):

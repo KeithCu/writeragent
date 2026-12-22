@@ -29,7 +29,6 @@ from .calc_functions_util import (
     OMITTED,
     VALUE_NAN,
     approx_floor,
-    as_2d,
     as_nonzero,
     base_to_dec,
     cell_text,
@@ -1111,9 +1110,9 @@ def gcd(*args: Any) -> float:
 def geomean(*args: Any) -> float:
     # exp(mean(log(arr))). Same result as scipy.stats.gmean, without the import.
     arr = extract_numeric_array(*args, propagate_nan=False)
-    if not arr.size or np.any(arr <= 0):
+    if not arr.size or np.any(arr < 0):
         return float("nan")
-    return float(np.exp(np.mean(np.log(arr))))
+    return float(np.exp(np.mean(np.log(arr)))) if np.all(arr) else 0.0
 
 
 @propagate_errors
@@ -1152,7 +1151,7 @@ def hex2oct(number: Any, places: Any = OMITTED) -> str | float:
 
 def hlookup(lookup_val: Any, table: Any, row_index: Any, is_sorted: Any = True) -> Any:
     # HLOOKUP searches the first row without Calc's binary search (it is for rows only).
-    return table_lookup(lookup_val, as_2d(table).T, row_index, is_sorted, by_row=False)
+    return table_lookup(lookup_val, table, row_index, is_sorted, by_row=False)
 
 
 @propagate_errors

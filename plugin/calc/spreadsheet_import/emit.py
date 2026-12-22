@@ -2,7 +2,7 @@
 # Copyright (c) 2026 KeithCu
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Emit ``=PY()`` formulas and build converted output models."""
+"""Emit ``=PY()`` formulas and build the converted sheet's new formulas."""
 
 from __future__ import annotations
 
@@ -10,17 +10,14 @@ import logging
 
 from plugin.calc.python.formula_edit import PyFormula
 from plugin.calc.spreadsheet_import.models import (
-    CellRecord,
     ConversionReport,
-    OutputCell,
-    OutputSheetModel,
     ReportCode,
     SheetModel,
     TodoCell,
     TranslationResult,
 )
 from plugin.calc.spreadsheet_import.pretty import readable_code
-from plugin.calc.spreadsheet_import.preserve import formula_output_cell, output_cell_from_record
+from plugin.calc.spreadsheet_import.preserve import normalized_py_formula
 from plugin.calc.spreadsheet_import.range_clip import clip_workbook_data_ranges
 from plugin.calc.spreadsheet_import.table_refs import resolve_this_row
 from plugin.calc.spreadsheet_import.translate import MAX_CODE_CHARS, translate_formula
@@ -49,8 +46,8 @@ def _translate_or_none(addr: str, formula: str, model: SheetModel, text_cells: s
         return None
 
 
-def build_converted_output_model(model: SheetModel, *, vectorize: bool, sheet_bounds: dict[str, tuple[int, int]] | None = None) -> tuple[OutputSheetModel, ConversionReport]:
-    """Translate formula cells to ``=PY()``; preserve constants and normalized PY."""
+def build_converted_output_model(model: SheetModel, *, vectorize: bool, sheet_bounds: dict[str, tuple[int, int]] | None = None) -> tuple[dict[str, str], ConversionReport]:
+    """The new formula of each cell that changes (translated, or an existing ``=PY()`` normalized), and the report."""
     report = ConversionReport()
     circular = {addr for group in model.circular_groups for addr in group}
 
@@ -60,7 +57,7 @@ def build_converted_output_model(model: SheetModel, *, vectorize: bool, sheet_bo
         for addr, rec in sorted(model.cells.items())
         if rec.type in ("formula", "error") and rec.formula and addr not in circular
     }
-    cells: dict[str, OutputCell] = {}
+    formulas: dict[str, str] = {}
 
     for run in (detect_vectorized_columns(model, translations) if vectorize else []):
         try:
@@ -71,51 +68,50 @@ def build_converted_output_model(model: SheetModel, *, vectorize: bool, sheet_bo
         except Exception:
             log.exception("build_converted_output_model: vector group at %s failed", run.cells[0])
             continue
-        for addr, formula in group_formulas.items():
-            cells[addr] = formula_output_cell(addr, formula)
+        formulas.update(group_formulas)
         report.converted.extend(group_formulas)
 
-    def _pass_through(addr: str, record: CellRecord, reason: ReportCode | None) -> None:
+    def _pass_through(addr: str, reason: ReportCode | None, function: str = "") -> None:
         report.pass_through.append(addr)
         if reason is not None:
-            report.skipped.append(TodoCell(address=addr, reason=reason))
-        cells[addr] = output_cell_from_record(record)
+            report.skipped.append(TodoCell(address=addr, reason=reason, function=function))
 
     for addr in sorted(model.cells):
-        if addr in cells:
+        if addr in formulas:
             continue
 
         record = model.cells[addr]
-        if record.type in ("py_formula", "empty", "constant") or not record.formula:
-            cells[addr] = output_cell_from_record(record)
+        if record.type in ("empty", "constant") or not record.formula:
+            continue
+        if record.type == "py_formula":
+            formulas[addr] = normalized_py_formula(record.formula)
             continue
         if record.type == "prompt":
-            _pass_through(addr, record, "PROMPT")
+            _pass_through(addr, "PROMPT")
             continue
         if record.type == "array_formula":
-            _pass_through(addr, record, "ARRAY_FORMULA")
+            _pass_through(addr, "ARRAY_FORMULA")
             continue
         if addr in circular:
-            _pass_through(addr, record, "CIRCULAR_REF")
+            _pass_through(addr, "CIRCULAR_REF")
             continue
 
         translation = translations[addr]
         if translation is None:
-            _pass_through(addr, record, "EMIT_ERROR")
+            _pass_through(addr, "EMIT_ERROR")
             continue
         try:
             if translation.has_function is False:
                 # A formula with no function call (=A1*2, =B3) stays native Calc; it is not a skip.
-                _pass_through(addr, record, None)
+                _pass_through(addr, None)
             elif translation.ok and translation.code and translation.data_ranges is not None:
-                cells[addr] = formula_output_cell(addr, emit_py_formula(translation.code, translation.data_ranges, sheet_bounds=sheet_bounds, current_sheet=model.sheet_name))
+                formulas[addr] = emit_py_formula(translation.code, translation.data_ranges, sheet_bounds=sheet_bounds, current_sheet=model.sheet_name)
                 report.converted.append(addr)
             else:
-                _pass_through(addr, record, translation.reason or "UNSUPPORTED_FUNCTION")
+                _pass_through(addr, translation.reason or "UNSUPPORTED_FUNCTION", translation.function)
         except Exception:
             # Per-cell emit failure (e.g. range_clip / PyFormula) must not abort the sheet.
             log.exception("build_converted_output_model: cell %s failed", addr)
-            _pass_through(addr, record, "EMIT_ERROR")
+            _pass_through(addr, "EMIT_ERROR")
 
-    output = OutputSheetModel(sheet_name=model.sheet_name, used_range=model.used_range, cells=cells)
-    return output, report
+    return formulas, report

@@ -7,8 +7,10 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Literal
+from itertools import groupby
+from typing import Any, Literal, TYPE_CHECKING
 
+from plugin.calc.address_utils import format_address, parse_address
 from plugin.calc.bridge import CalcBridge
 from plugin.calc.spreadsheet_import.pipeline import run_sheet_conversion
 from plugin.chatbot.dialogs import (
@@ -23,11 +25,74 @@ from plugin.framework.i18n import _
 from plugin.framework.uno_context import get_desktop
 from plugin.framework.uno_listeners import BaseActionListener
 
+if TYPE_CHECKING:
+    from plugin.calc.spreadsheet_import.models import ReportCode
+    from collections.abc import Iterable
+
 log = logging.getLogger(__name__)
+
+
+_MAX_REASONS = 12
+_MAX_AREAS = 6
+
+
+def _areas(addresses: Iterable[str]) -> list[str]:
+    """The cells as ranges, by row: B2, B3, C2 and C3 are B2:C3."""
+    columns: dict[int, list[int]] = {}
+    for col, row in sorted(map(parse_address, addresses)):
+        columns.setdefault(col, []).append(row)
+    # (first row, last row) -> the columns that hold that run of cells
+    runs: dict[tuple[int, int], list[int]] = {}
+    for col, rows in columns.items():
+        for _offset, group in groupby(enumerate(rows), key=lambda item: item[1] - item[0]):
+            run = [row for _index, row in group]
+            runs.setdefault((run[0], run[-1]), []).append(col)
+    areas = []
+    for (top, bottom), cols in sorted(runs.items()):
+        for _offset, group in groupby(enumerate(cols), key=lambda item: item[1] - item[0]):
+            line = [col for _index, col in group]
+            first, last = format_address(line[0], top), format_address(line[-1], bottom)
+            areas.append(first if first == last else f"{first}:{last}")
+    return areas
+
+
+def _reason_text(reason: ReportCode, function: str) -> str:
+    texts: dict[ReportCode, str] = {
+        "PARSE_ERROR": _("a link to another file, #REF! or something else that cannot be read"),
+        "CODE_TOO_LONG": _("the Python code would be too long"),
+        "PROMPT": _("an AI prompt"),
+        "ARRAY_FORMULA": _("an array formula"),
+        "CIRCULAR_REF": _("a circular reference"),
+        "EMIT_ERROR": _("an unexpected error, see the log"),
+        "VERIFY_MISMATCH": _("Python gave another value"),
+    }
+    return texts.get(reason) or _("{0} is not converted here").format(function or _("part of the formula"))
+
+
+def native_cells_text(report: dict[str, Any]) -> str:
+    """The cells that stayed Calc formulas, one line per reason, the reasons with the most cells first."""
+    by_reason: dict[str, list[str]] = {}
+    for cell in report["skipped"]:
+        by_reason.setdefault(_reason_text(cell["reason"], cell["function"]), []).append(cell["address"])
+    lines = []
+    for text, addresses in sorted(by_reason.items(), key=lambda item: -len(item[1])):
+        areas = _areas(addresses)
+        shown = ", ".join(areas[:_MAX_AREAS]) + (", …" if len(areas) > _MAX_AREAS else "")
+        lines.append(f"{shown} ({len(addresses)}): {text}")
+    if len(lines) > _MAX_REASONS:
+        lines[_MAX_REASONS:] = [_("… and {0} more reasons").format(len(lines) - _MAX_REASONS)]
+    if lines:
+        lines.insert(0, _("These stayed Calc formulas:"))
+    plain = len(report["pass_through"]) - len(report["skipped"])
+    if plain:
+        lines.append(_("{0} formula(s) without a function, like =A1*2, stay as they are.").format(plain))
+    return "\n".join(lines)
 
 
 def result_message(outcome: dict[str, Any]) -> tuple[str, str]:
     """Title and body for the result box; warns when verification found mismatches."""
+    native = native_cells_text(outcome["report"])
+    summary = outcome["summary"] + (f"\n\n{native}" if native else "")
     failed = outcome["failed_verifications"]
     if failed:
         first = failed[0]
@@ -37,10 +102,10 @@ def result_message(outcome: dict[str, Any]) -> tuple[str, str]:
                 len(failed),
                 first.get("address"),
                 first.get("message"),
-                outcome["summary"],
+                summary,
             ),
         )
-    return _("Success"), _("Conversion completed successfully!\n\n{0}").format(outcome["summary"])
+    return _("Success"), _("Conversion completed successfully!\n\n{0}").format(summary)
 
 
 def show_import_dialog(ctx: Any) -> None:
@@ -50,6 +115,10 @@ def show_import_dialog(ctx: Any) -> None:
         doc = desktop.getCurrentComponent()
         if not is_calc(doc):
             msgbox(ctx, _("Error"), _("Active document is not a spreadsheet."))
+            return
+        if doc.isReadonly():
+            # Calc does not copy a sheet of a read-only document.
+            msgbox(ctx, _("Error"), _("This spreadsheet is open read-only. Turn on Edit > Edit Mode, then convert it."))
             return
 
         source_sheet = CalcBridge(doc).get_active_sheet()
@@ -72,7 +141,6 @@ def show_import_dialog(ctx: Any) -> None:
                     )
                     vectorize = get_checkbox_state(dlg.getControl("OptVector")) == 1
                     verify = get_checkbox_state(dlg.getControl("OptVerify")) == 1
-                    preserve_formats = get_checkbox_state(dlg.getControl("OptFormats")) == 1
 
                     _outcome = run_sheet_conversion(
                         doc,
@@ -81,7 +149,6 @@ def show_import_dialog(ctx: Any) -> None:
                         output_mode=output_mode,
                         vectorize=vectorize,
                         verify=verify,
-                        preserve_formats=preserve_formats,
                     )
                     dlg.endDialog(1)
                 except Exception as e:

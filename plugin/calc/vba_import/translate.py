@@ -101,6 +101,8 @@ _TAKEN = frozenset(dir(builtins)) | frozenset(
     run_sql scoped_dir session_duckdb sp st statistics vba xl""".split()
 )
 _COMPARISONS = {"=": "==", "<>": "!=", "<": "<", ">": ">", "<=": "<=", ">=": ">="}
+_KEEP_KIND = ("abs", "fix", "int")  # a date stays a date, and a Single a Single
+_WRITTEN_OTHERWISE = frozenset({Kind.DATE, Kind.SINGLE})  # as text these are not what their number is as text
 _CASE = " case"  # stands for the subject of a Select; no VBA name has a blank
 
 
@@ -305,7 +307,12 @@ class _Function:
         if callee is not None and callee.me in callee.held:
             return callee.held[callee.me]
         kind = self.kind(node)
-        return set() if kind is None else {kind}
+        found = set() if kind is None else {kind}
+        operands = node.args[:1] if isinstance(node, Call) and name in _KEEP_KIND else (node.operand,) if isinstance(node, Unary) else (node.left, node.right) if isinstance(node, Binary) and node.op in ("+", "-", "*", "/") else ()
+        for held in map(self.possible, operands):
+            if len(held) > 1:  # -v, v + 1 and Int(v) are dates when v holds one
+                found |= held & _WRITTEN_OTHERWISE
+        return found
 
     def is_variant(self, node: Expr) -> bool:
         """Whether VBA sees a Variant here: two of them compare by what they hold, a number before any text."""
@@ -455,12 +462,18 @@ class _Function:
             return self.kinds[name]
         if name in CONSTANTS:
             return CONSTANTS[name][0]
-        scope, constant = self, self.local_constants.get(name)
-        if constant is None and (found := self.translator.project.constant(name, self.module)) is not None:
-            scope, constant = self.translator.outside(found[1]), found[0]
-        if constant is not None and constant.value is not None:
-            return DECLARED[constant.type].kind if constant.type in DECLARED and constant.type else scope.kind(constant.value)
+        if (found := self.constant(name)) is not None:
+            constant, scope = found
+            if constant.value is not None:
+                return DECLARED[constant.type].kind if constant.type in DECLARED and constant.type else scope.kind(constant.value)
         return self.call_kind(Call(node, ()))
+
+    def constant(self, name: str) -> tuple[Variable, _Function] | None:
+        """The constant *name* of this function or of the project, and what its value sees."""
+        if name in self.local_constants:
+            return self.local_constants[name], self
+        found = self.translator.project.constant(name, self.module)
+        return None if found is None else (found[0], self.translator.outside(found[1]))
 
     def binary_kind(self, node: Binary) -> Kind | None:
         if node.op == "&":
@@ -490,9 +503,17 @@ class _Function:
         literal = _whole_literal(node)
         if literal is not None:
             return abs(literal) < 0x8000 and "&" not in repr(node)
-        if isinstance(node, Name) and (declared := self.declared.get(names_in(node)[0])) is not None:
-            return declared in ("integer", "byte")
-        return isinstance(node, Call) and function_name(node.target) in ("cbyte", "cint", "day", "hour", "minute", "month", "second", "weekday", "year")
+        if isinstance(node, Unary):
+            return node.op == "-" and self.is_integer(node.operand)
+        if isinstance(node, Binary):
+            return node.op in ("+", "-", "*", "\\", "mod") and self.is_integer(node.left) and self.is_integer(node.right)
+        name = names_in(node)[0] if isinstance(node, Name) else function_name(node.target) if isinstance(node, Call) else None
+        if name in self.declared:
+            return self.declared[name] in ("integer", "byte")
+        if isinstance(node, Name) and (found := self.constant(names_in(node)[0])) is not None:
+            constant, scope = found
+            return constant.type in ("integer", "byte") or (constant.type is None and constant.value is not None and scope.is_integer(constant.value))
+        return name in ("cbyte", "cint", "day", "hour", "minute", "month", "second", "weekday", "year")
 
     def call_kind(self, node: Call) -> Kind | None:
         name = function_name(node.target)
@@ -517,7 +538,7 @@ class _Function:
             return Kind.FLAG
         if name in ("strconv", "strcomp"):
             return Kind.TEXT if name == "strconv" else Kind.WHOLE
-        if name in ("abs", "int", "fix") and node.args and (kind := self.kind(node.args[0])) in (Kind.DATE, Kind.SINGLE):
+        if name in _KEEP_KIND and node.args and (kind := self.kind(node.args[0])) in _WRITTEN_OTHERWISE:
             return kind
         return BUILTINS[name].result if name in BUILTINS else Kind.ANY
 
@@ -638,7 +659,7 @@ class _Function:
         if kind is Kind.TEXT:
             return code
         # A date is written in the form of the user's region, and a Single with 7 digits.
-        if kind in (Kind.DATE, Kind.ARRAY) or (kind is not Kind.SINGLE and self.possible(node) & {Kind.DATE, Kind.SINGLE}):
+        if kind in (Kind.DATE, Kind.ARRAY) or (kind is not Kind.SINGLE and self.possible(node) & _WRITTEN_OTHERWISE):
             raise Refused(f"{_word(node)} as text")
         if _whole_literal(node) is not None:
             return Code(f'"{code.text}"')
@@ -753,6 +774,8 @@ class _Function:
         if name == "isempty" and len(args) == 1 and (isinstance(args[0], Cell) or variable_key(args[0]) in self.cells):
             return Code(f"{self.code(args[0]).at(_ADD)} is None", _COMPARE)
         if name == "array" and self.module.lower_bound == 0:
+            if self.element_kind(node) is Kind.ANY:
+                self.check_elements(args)
             return Code(f"vba.Array([{', '.join(self.code(item).text for item in args)}])")
         if name == "strcomp" and len(args) == 2:
             return Code(f"vba.compare({self.text(args[0]).text}, {self.text(args[1]).text})")
@@ -772,13 +795,13 @@ class _Function:
             raise Refused(f"{name.title()}()")
         if name in ("chr", "chrw") and (code := _whole_literal(args[0])) is not None and 0 <= code < 128:
             return self.code(Text(chr(code)))
-        if name == "isnumeric" and Kind.DATE in self.possible(args[0]):  # False in VBA
+        if name == "isnumeric" and self.possible(args[0]) & {Kind.DATE, Kind.ARRAY}:  # False in VBA
             raise Refused(f"IsNumeric({_word(args[0])})")
         if name == "application.max" and (word := next((_word(a) for a in args if self.kind(a) not in NUMBERS or self.may_be_blank(a)), None)) is not None:
             raise Refused(f"Max({word})")
         if name == "len" and self.kind(args[0]) in NUMBERS | {Kind.FLAG}:  # the size of the variable in memory
             raise Refused("Len of a number or a logical value")
-        if name == "join" and self.element_kind(args[0]) in (Kind.DATE, Kind.SINGLE):
+        if name == "join" and self.element_kind(args[0]) in _WRITTEN_OTHERWISE:
             raise Refused(f"{_word(args[0])} as text")
         # To IsNumeric, a date is no number.
         self.writes_numbers |= name == "isnumeric" or (name == "join" and self.element_kind(args[0]) is not Kind.TEXT)
@@ -832,7 +855,7 @@ class _Function:
             if not parameter.by_value and key(parameter.name) in changed and is_own:
                 raise Refused(f"{callee.name}, which changes {parameter.name}")
             # The text of a date or a Single is not that of its number, and the function called does not know which one it gets.
-            if parameter.type in (None, "variant", "string") and self.possible(argument) & {Kind.DATE, Kind.SINGLE}:
+            if parameter.type in (None, "variant", "string") and self.possible(argument) & _WRITTEN_OTHERWISE:
                 raise Refused(f"{_word(argument)} for {callee.name}")
             if parameter.type in (None, "variant", "string", *RANGE_TYPES):
                 self.writes_numbers |= self.kind(argument) is Kind.NUMBER or (bool(self.ranges) and self.kind(argument) is Kind.ANY)
@@ -854,6 +877,12 @@ class _Function:
         if len(args) != 1:
             raise Refused(f"{self.spelled[name]}({', '.join('…' for _arg in args)})")
         return f"{self.names[name]}[{self.code(args[0]).text}]"
+
+    def check_elements(self, items: tuple[Expr, ...]) -> None:
+        """Refuse a date or a Single in an array that holds other values too: an element does not tell which one it is."""
+        for item in items:
+            if self.possible(item) & _WRITTEN_OTHERWISE:
+                raise Refused(f"{_word(item)} in an array")
 
     # --- Statements ---
 
@@ -881,6 +910,8 @@ class _Function:
             if self.kinds[name] is Kind.ARRAY:
                 if self.kind(statement.value) is not Kind.ARRAY:
                     raise Refused(self.spelled[name])
+                if self.elements[name] is Kind.ANY and self.element_kind(statement.value) in _WRITTEN_OTHERWISE:
+                    raise Refused(f"{_word(statement.value)} in {self.spelled[name]}")
                 is_new = isinstance(statement.value, Call) and function_name(statement.value.target) != "iif"
                 return f"{self.names[name]} = {self.code(statement.value).text if is_new else self.code(statement.value).at(_ATOM) + '.copy()'}"
             if self.kind(statement.value) is Kind.ARRAY:
@@ -889,6 +920,8 @@ class _Function:
         array = function_name(target.target) if isinstance(target, Call) else None
         if not isinstance(target, Call) or array is None or self.kinds.get(array) is not Kind.ARRAY:
             raise Refused(f"{_word(target)} is changed" if isinstance(target, Cell) else "Mid statement" if array in ("mid", "midb") else target.name if isinstance(target, Member) else f"{array}()")
+        if self.elements[array] is Kind.ANY:
+            self.check_elements((statement.value,))
         return f"{self.element(array, target.args)} = {self.converted(self.declared[array], statement.value).text}"
 
     def lines(self, block: Block) -> list[str]:

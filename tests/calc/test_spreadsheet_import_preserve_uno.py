@@ -17,7 +17,7 @@ def test_preserve_live_py_formulas_round_trip(ctx, doc):
     from plugin.calc.python.formula_edit import PyFormula
     from plugin.calc.spreadsheet_import.emit import build_converted_output_model
     from plugin.calc.spreadsheet_import.ingest import ingest_sheet
-    from plugin.calc.spreadsheet_import.preserve import apply_output_to_sheet, enrich_number_formats
+    from plugin.calc.spreadsheet_import.preserve import apply_formulas_to_sheet
 
     sheet = doc.getSheets().getByIndex(0)
     sheet.getCellByPosition(0, 0).setValue(10.0)
@@ -29,15 +29,13 @@ def test_preserve_live_py_formulas_round_trip(ctx, doc):
     source_model = ingest_sheet(sheet)
     assert source_model.cells["B2"].type == "py_formula"
 
-    enrich_number_formats(sheet, source_model)
-    output, _report = build_converted_output_model(source_model, vectorize=False)
+    formulas, _report = build_converted_output_model(source_model, vectorize=False)
     sheets = doc.getSheets()
-    sheets.insertNewByName("PythonImport", sheets.getCount())
+    sheets.copyByName(sheet.getName(), "PythonImport", sheets.getCount())
     target = sheets.getByName("PythonImport")
-    apply_output_to_sheet(target, output)
+    apply_formulas_to_sheet(target, formulas)
 
-    assert output.cells["A1"].value == 10.0
-    assert output.cells["A2"].value == 20.0
+    assert list(formulas) == ["B2"]
     assert target.getCellByPosition(1, 0).getFormula() == '=SUM("3";A1:A2)'
 
     col, row = 1, 1

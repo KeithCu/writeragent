@@ -45,7 +45,6 @@ class CellRecord:
     type: CellType
     value: Any
     formula: str | None
-    number_format: int | None  # UNO NumberFormat key; None in bulk ingest path
     precedents: list[str] = field(default_factory=list)
 
 
@@ -66,16 +65,6 @@ class SheetModel:
 
 
 @dataclass
-class OutputCell:
-    """One cell in a preserve-phase output grid."""
-
-    address: str
-    value: Any
-    formula: str | None
-    number_format: int | None
-
-
-@dataclass
 class TranslationResult:
     """Outcome of translating one Calc formula to Python.
 
@@ -90,14 +79,17 @@ class TranslationResult:
     data_ranges: list[str] | None = None
     reason: ReportCode | None = None
     has_function: bool | None = None
+    # The function that did not convert, "" when the reason is not about one.
+    function: str = ""
 
 
 @dataclass
 class TodoCell:
-    """Formula cell left unconverted, with its report code (see ``ReportCode``)."""
+    """Formula cell left unconverted, with its report code (see ``ReportCode``) and the function that did not convert."""
 
     address: str
     reason: ReportCode
+    function: str = ""
 
 
 @dataclass
@@ -135,15 +127,6 @@ class VerifyMismatch:
     expected: Any
     actual: Any
     message: str
-
-
-@dataclass
-class OutputSheetModel:
-    """Output grid after preserve pass (constants + normalized PY + pass-through formulas)."""
-
-    sheet_name: str
-    used_range: str
-    cells: dict[str, OutputCell]
 
 
 @dataclass(frozen=True, slots=True)

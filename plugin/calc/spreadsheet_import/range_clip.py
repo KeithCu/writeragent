@@ -35,9 +35,11 @@ def _clip_one_range(range_ref: str, sheet_bounds: dict[str, tuple[int, int]], *,
 
     if (start, end) in (("A", index_to_column(MAX_COL)), ("1", str(MAX_ROW + 1))):
         # The whole sheet, as in =INDEX($A:$XFD;5;2).
-        clipped = f"A1:{index_to_column(end_col)}{end_row + 1}"
+        clipped = f"$A$1:${index_to_column(end_col)}${end_row + 1}"
     else:
-        clipped = f"{start}1:{end}{end_row + 1}" if kind == "col" else f"A{start}:{index_to_column(end_col)}{end}"
+        # The clipped side is absolute, as it is in F:F, so a copied formula reads all of the column.
+        first, _colon, last = address.upper().partition(":")
+        clipped = f"{first}$1:{last}${end_row + 1}" if kind == "col" else f"$A{first}:${index_to_column(end_col)}{last}"
     # PyFormula.compose re-quotes the sheet by its own rule when it writes the =PY() data argument,
     # so this only has to hand it a reference split_sheet_prefix can read back.
     return qualify_a1(sheet, clipped) if sheet else clipped

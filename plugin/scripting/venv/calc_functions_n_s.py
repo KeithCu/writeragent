@@ -24,6 +24,7 @@ from plugin.contrib.smolagents.local_python_executor import InterpreterError
 from plugin.scripting.calc_range import CalcRange
 
 from .calc_functions_util import (
+    aggregate_value,
     _LOGICAL_TEXT,
     CalcErrorValue,
     CalcErrorToken,
@@ -71,6 +72,7 @@ from .calc_functions_util import (
     npf_period_payment,
     npf_result,
     parse_number_text,
+    pearson_covar,
     text_to_serial,
     parse_weekend,
     propagate_errors,
@@ -86,6 +88,7 @@ from .calc_functions_util import (
     with_search_mode,
     yearfrac,
 )
+from .coerce import EmptyCell
 
 
 __all__ = [
@@ -416,7 +419,7 @@ def numbers(*args: Any) -> np.ndarray:
     one number) produce NaN (``#NUM!``) instead of Calc's ``#DIV/0!``, and an error token inside
     a range raises ``TypeError`` (``#VALUE!``) in ``np.*``.
     """
-    if len(args) == 1:
+    if len(args) == 1 and not isinstance(args[0], EmptyCell):
         # Speed on large numeric ranges: skip per-cell Python loop when CalcRange/ndarray is already float-dtype.
         arr = np.asarray(args[0])
         if np.issubdtype(arr.dtype, np.floating):
@@ -425,7 +428,7 @@ def numbers(*args: Any) -> np.ndarray:
     # and is skipped like text. A direct or computed TRUE still counts as 1.
     cleaned = [
         [v for v in np.asarray(a.values, dtype=object).ravel() if not isinstance(v, (bool, np.bool_))]
-        if isinstance(a, CalcRange) else a
+        if isinstance(a, CalcRange) else aggregate_value(a)
         for a in args
     ]
     return extract_numeric_array(*cleaned, ignore_bool=False, propagate_nan=False)
@@ -626,19 +629,8 @@ def pduration(rate: Any, pv_val: Any, fv_val: Any) -> float:
     return finite_or_nan(math.log(ratio) / math.log1p(r))
 
 
-@propagate_errors
-def pearson(data1: Any, data2: Any) -> float:
-    # inputs are pre-cleaned finite floats; corrcoef does not raise.
-    cleaned = clean_paired_arrays(data1, data2)
-    if cleaned is None:
-        return float("nan")
-    d1_clean, d2_clean = cleaned
-    if len(d1_clean) <= 1:
-        return float("nan")
-    # ScPearson is the correlation. np.corrcoef is the same value rsq squares.
-    with np.errstate(all="ignore"):
-        corr = float(np.corrcoef(d1_clean, d2_clean)[0, 1])
-    return finite_or_nan(corr)
+def pearson(data1: Any, data2: Any) -> float | str:
+    return pearson_covar(data1, data2, correlation=True)
 
 
 @propagate_errors
@@ -979,10 +971,10 @@ def rri(nper: Any, pv_val: Any, fv_val: Any) -> float:
         return float("nan")
 
 
-@propagate_errors
-def rsq(data_y: Any, data_x: Any) -> float:
-    # Pearson's r, squared. Same pairs and short-sample NaN as pearson.
-    return pearson(data_y, data_x) ** 2
+def rsq(data_y: Any, data_x: Any) -> float | str:
+    # Pearson's r, squared (ScRSQ -> ScPearson, interpr3.cxx).
+    r = pearson(data_y, data_x)
+    return r if isinstance(r, str) else r * r
 
 
 @propagate_errors
@@ -1477,7 +1469,7 @@ def sum_(*args: Any) -> float | str:
     Kahan-Babuska summation, and needs one pass over each range.
     """
     # A reference keeps its CalcRange, so text in a one-cell reference is skipped like any cell text.
-    parts = [_sum_numbers(arg if isinstance(arg, CalcRange) else cell_value(arg)) for arg in args]
+    parts = [_sum_numbers(aggregate_value(arg)) for arg in args]
     for numbers in parts:
         if any(v != v for v in numbers):
             return first_error([v for v in numbers if v != v]) or float("nan")
@@ -1496,7 +1488,7 @@ def product(*args: Any) -> float | str:
     argument's error is the result. With no number at all the result is 0, as in Calc:
     PRODUCT(A1:A2) is 0 when both cells hold text.
     """
-    parts = [_sum_numbers(arg if isinstance(arg, CalcRange) else cell_value(arg)) for arg in args]
+    parts = [_sum_numbers(aggregate_value(arg)) for arg in args]
     for numbers in parts:
         if any(v != v for v in numbers):
             return first_error([v for v in numbers if v != v]) or float("nan")
