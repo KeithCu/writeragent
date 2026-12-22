@@ -458,7 +458,7 @@ def test_corpus_meta_load_update_save_and_predicates(tmp_path):
     assert meta.chunk_count == 0
 
     meta.update(
-        schema_version="6",
+        schema_version=embeddings_cache.SCHEMA_VERSION,
         embedding_model="model-x",
         dim=256,
         chunk_count=10,
@@ -468,7 +468,7 @@ def test_corpus_meta_load_update_save_and_predicates(tmp_path):
 
     loaded = embeddings_cache.CorpusMeta.load(meta_path)
     assert loaded.is_valid
-    assert loaded.schema_version == "6"
+    assert loaded.schema_version == embeddings_cache.SCHEMA_VERSION
     assert loaded.embedding_model == "model-x"
     assert loaded.dim == 256
     assert loaded.chunk_count == 10

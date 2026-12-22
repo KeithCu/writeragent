@@ -182,6 +182,64 @@ def test_extract_docx_paragraph_runs_mixed_locales(tmp_path: Path) -> None:
     assert runs[1].locale_bcp47 == "de-DE"
 
 
+@pytest.mark.parametrize(
+    "paragraph_xml, expected",
+    [
+        pytest.param(
+            """<w:r><w:t xml:space="preserve">Fee is </w:t></w:r>
+            <w:del w:id="1" w:author="A"><w:r><w:delText>five</w:delText></w:r></w:del>
+            <w:ins w:id="2" w:author="A"><w:r><w:t>nine</w:t></w:r></w:ins>
+            <w:r><w:t xml:space="preserve"> percent.</w:t></w:r>""",
+            ["Fee is nine percent."],
+            id="insertion-replaces-deletion",
+        ),
+        pytest.param(
+            """<w:ins w:id="1" w:author="A"><w:r><w:t>Kept.</w:t></w:r>
+            <w:del w:id="2" w:author="B"><w:r><w:delText>Dropped.</w:delText></w:r></w:del></w:ins>""",
+            ["Kept."],
+            id="deletion-inside-insertion",
+        ),
+        pytest.param(
+            """<w:moveFrom w:id="1" w:author="A"><w:r><w:t>Moved clause.</w:t></w:r></w:moveFrom></w:p>
+            <w:p><w:moveTo w:id="2" w:author="A"><w:r><w:t>Moved clause.</w:t></w:r></w:moveTo>""",
+            ["Moved clause."],
+            id="moved-text-only-at-destination",
+        ),
+        pytest.param(
+            """<w:r><w:t xml:space="preserve">See </w:t></w:r>
+            <w:hyperlink w:anchor="x"><w:r><w:t>Exhibit A</w:t></w:r></w:hyperlink>""",
+            ["See Exhibit A"],
+            id="hyperlink",
+        ),
+        pytest.param(
+            """<w:fldSimple w:instr=" REF clause "><w:r><w:t>Section 4</w:t></w:r></w:fldSimple>
+            <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+            <w:r><w:instrText xml:space="preserve"> REF other </w:instrText></w:r>
+            <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+            <w:r><w:t xml:space="preserve"> and 5</w:t></w:r>
+            <w:r><w:fldChar w:fldCharType="end"/></w:r>""",
+            ["Section 4 and 5"],
+            id="field-result-not-instruction",
+        ),
+        pytest.param(
+            """<w:r><w:t>Body.</w:t><w:pict><w:txbxContent>
+            <w:p><w:r><w:t>Text box.</w:t></w:r></w:p>
+            </w:txbxContent></w:pict></w:r>""",
+            ["Body.", "Text box."],
+            id="text-box-is-its-own-paragraph",
+        ),
+    ],
+)
+def test_extract_docx_paragraph_runs_reads_current_text(tmp_path: Path, paragraph_xml: str, expected: list[str]) -> None:
+    docx = tmp_path / "redline.docx"
+    with zipfile.ZipFile(docx, "w") as zf:
+        zf.writestr(
+            "word/document.xml",
+            f'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p>{paragraph_xml}</w:p></w:body></w:document>',
+        )
+    assert [passage for passage, _runs in loc_mod.extract_docx_paragraph_runs(str(docx))] == expected
+
+
 def test_locale_runs_for_plain_passage(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(loc_mod, "_langdetect_from_sample", lambda _sample: "fr-FR")
     runs = loc_mod.locale_runs_for_plain_passage("Bonjour.", fallback_doc_locale="en-US")

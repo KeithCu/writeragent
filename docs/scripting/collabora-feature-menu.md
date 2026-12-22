@@ -8,7 +8,7 @@
 
 ## Executive Summary
 
-**`=PY()` is only the tip of the iceberg.** In LibrePy and WriterAgent, that same out-of-process Python runtime powers a broad suite of productivity, scientific, document-automation, and search capabilities across **Calc, Writer, and Draw**. This document serves as a **high-level menu of choices** for Collabora PMs and developers—explaining what exists today, how `=PY()` and its data marshalling work, why `wa.*` exists, and which capabilities fit **Collabora Online** vs. **Collabora Office Classic**.
+**`=PY()` is only the tip of the iceberg.** In LibrePy and WriterAgent, that same out-of-process Python runtime powers a broad suite of productivity, scientific, document-automation, and search capabilities across **Calc, Writer, and Draw**. This document serves as a **high-level menu of choices** for Collabora PMs and developers—explaining what exists today, how `=PY()` and its data marshalling work, why `wa.*` exists, and which capabilities fit **Collabora Online** vs. **Collabora Office Classic**. Item **11** is the exception: it is an idea that is not implemented.
 
 ### At-a-Glance Feature Menu
 
@@ -26,7 +26,8 @@
 | **8. Jupyter `.ipynb` Import & Run** | Writer | `File → Open` `.ipynb` into Writer with editable code fields, in-flow ▶ buttons, and shared kernel |
 | **9. `writeragent_api.py` (`wa.*`)** | Calc, Writer, Draw | 36+ Pythonic object proxies (`wa.writer`, `wa.calc`, `wa.chart`, `wa.table`, …) generated from LLM tool schemas |
 | **10. Hybrid FTS5 + Embeddings Search** | All (folder) | Local `corpus.db` combining SQLite FTS5 keyword search and `sqlite-vec` semantic search with RRF fusion |
-| **11. Excel Python Compatibility** | Calc | State of parity: what runs as-is vs. the long tail of `xl()`, pre-imports, object cards, and co-volatility |
+| **11. VBA Functions → Python** *(not implemented)* | Calc | Idea, no code yet: translate a workbook's own VBA functions into Python for `=PY()`, so they can run in Online with macros off |
+| **12. Excel Python Compatibility** | Calc | State of parity: what runs as-is vs. the long tail of `xl()`, pre-imports, object cards, and co-volatility |
 
 The CodeMirror editor (**1c**), the Python diagnostic sidebar (**1b**), and OCR (**4**) are already working in Collabora Online (patches in progress).
 
@@ -304,7 +305,71 @@ Beyond Python execution, WriterAgent includes a local **Cross-File Search** engi
 
 ---
 
-## 11. Excel Python Compatibility: What Works Today vs. the Long Tail
+## 11. VBA Functions → Python (Not Implemented)
+
+> **Status:** Not implemented, unlike everything else in this menu. It is not rocket science, so it comes down to whether there is interest. The plan is in [vba-functions-to-python-plan.md](../calc/vba-functions-to-python-plan.md).
+
+Some Excel workbooks carry their own functions, written in VBA and called from cells like built-in ones. This item would translate those functions into Python that `=PY()` can call. It is the companion to **Section 7**, which converts Calc's built-in formulas but not functions people wrote themselves.
+
+### What It Would Do
+
+A workbook has this function in a macro module, and a cell calls it with `=Commission(B2)`:
+
+```vba
+Function Commission(sales)
+  If sales > 10000 Then
+    Commission = sales * 0.08
+  Else
+    Commission = sales * 0.05
+  End If
+End Function
+```
+
+It would become this function in the workbook's Initialization Script (**Section 5**), and the cell would become `=PY("commission(data)"; B2)`:
+
+```python
+def commission(sales):
+    if sales > 10000:
+        return sales * 0.08
+    else:
+        return sales * 0.05
+```
+
+The Python half already runs: with that initialization script, the `=PY()` sandbox gives the same answers as LibreOffice running the VBA (960 for 12,000 and 500 for 10,000). What is missing is the translator.
+
+### What Happens Today
+
+| Where | `=Commission(B2)` |
+|---|---|
+| **Excel** | Works in a macro-enabled workbook |
+| **LibreOffice and Collabora Office Classic** | LibreOffice runs many VBA functions itself when macros are allowed. With macros disabled, a recalculated cell shows `#MACRO?` |
+| **Collabora Online** | Macros are off by default (`enable_macros_execution` in `coolwsd.xml`), so the function does not run |
+| **Convert Sheet to Python (Section 7)** | Reports an unsupported function and leaves the formula as it is |
+
+- **Why it fits Online:** The translated function would run in the Python Compute Service like any other `=PY()` code, so the workbook would calculate with macros still off. It depends on the Initialization Script reaching the service, which is the patchset mentioned in **Section 5**.
+- **On the desktop** the gain is smaller, because users who allow macros can already run these functions.
+
+### Scope
+
+- **In:** Functions that take values and return a value, including loops, `Select Case`, arrays, optional arguments, and VBA's own string, date, and math functions.
+- **Out:** Macros and functions that work on Excel itself, such as reading other cells, formatting, opening files, or showing dialogs. These would be listed in the conversion report and left alone.
+- **How much that covers:** Of 780 different functions in three public VBA collections on GitHub, 280 (36%) only take values and return one, counting the functions they call. In a fourth, a library written for use in cells, it is 261 of 390 (67%). In one company's 20,893 Excel files from 2000 to 2002, cells call 109 different functions of their own, and 22 qualify. Those 22 stand behind 107,000 of the 268,000 calling cells. Most of the others look things up on other sheets.
+
+### How Results Would Be Checked
+
+LibreOffice Basic runs the original function, the sandbox runs the Python, and both get the same inputs. The answers have to match, as they do for the converter in **Section 7**. Five VBA functions written to try this (`Select Case`, `Split`, rounding, `Format`, optional arguments) gave the expected answers in LibreOffice 26.8.
+
+The work is in the details where VBA and Python differ, such as rules for blank cells, text that looks like a number, integer overflow, `On Error`, and names that ignore case.
+
+### What We Do Not Know
+
+- **Demand:** In the same company files, 623 (3%) hold a VBA function and 260 (1.2%) call one from a cell. Files from Collabora customers would show how that looks today.
+- **Effort:** Four pull requests for the basics and up to three more for the rest of the language, by the plan's count.
+- **LibreOffice as the reference:** In about 40 of 199 small tests, LibreOffice Basic did something else than Microsoft documents (`-2 ^ 2` gives 4, not -4). So the answers Excel saved in the workbook come first as the check.
+
+---
+
+## 12. Excel Python Compatibility: What Works Today vs. the Long Tail
 
 A common question is: *"How much massaging does an existing Excel `=PY()` script need to run in LibrePy / Collabora?"* Standard Python, NumPy, pandas, and Matplotlib code generally runs untouched, and our OOXML rewriter handles static `xl()` calls—but true 100% Excel parity has a **long tail** of subtle differences ([ms-py-compatibility.md](ms-py-compatibility.md)).
 
