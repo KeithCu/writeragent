@@ -55,6 +55,7 @@ from plugin.calc.vba_import.nodes import (
 )
 from plugin.calc.vba_import.parser import split_type_suffix
 from plugin.calc.vba_import.scope import Blocker, Reason, blockers, function_name
+from plugin.scripting import vba
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -466,9 +467,18 @@ class _Function:
             return Kind.ANY
         if Kind.DATE in kinds:
             return Kind.DATE if node.op == "+" or (node.op == "-" and right is not Kind.DATE) else Kind.NUMBER
-        if Kind.SINGLE in kinds and Kind.NUMBER not in kinds:
+        if Kind.SINGLE in kinds and all(self.kind(side) in (Kind.SINGLE, Kind.FLAG) or self.is_integer(side) for side in (node.left, node.right)):
             return Kind.SINGLE
         return Kind.WHOLE if kinds == {Kind.WHOLE} and node.op != "/" else Kind.NUMBER
+
+    def is_integer(self, node: Expr) -> bool:
+        """Whether VBA has *node* as an Integer: with a Single that gives a Single, and a Long gives a Double."""
+        literal = _whole_literal(node)
+        if literal is not None:
+            return abs(literal) < 0x8000 and "&" not in repr(node)
+        if isinstance(node, Name) and (declared := self.declared.get(names_in(node)[0])) is not None:
+            return declared in ("integer", "byte")
+        return isinstance(node, Call) and function_name(node.target) in ("cbyte", "cint", "day", "hour", "minute", "month", "second", "weekday", "year")
 
     def call_kind(self, node: Call) -> Kind | None:
         name = function_name(node.target)
@@ -491,8 +501,8 @@ class _Function:
             return Kind.ARRAY
         if name in ("strconv", "strcomp"):
             return Kind.TEXT if name == "strconv" else Kind.WHOLE
-        if name in ("abs", "int", "fix") and node.args and self.kind(node.args[0]) is Kind.DATE:
-            return Kind.DATE
+        if name in ("abs", "int", "fix") and node.args and (kind := self.kind(node.args[0])) in (Kind.DATE, Kind.SINGLE):
+            return kind
         return BUILTINS[name].result if name in BUILTINS else Kind.ANY
 
     def element_kind(self, node: Expr) -> Kind | None:
@@ -527,7 +537,8 @@ class _Function:
                 raise Refused("Not")
             return Code("not " + operand.at(_NOT), _NOT)
         if isinstance(node, Binary):
-            return self.binary_code(node)
+            code = self.binary_code(node)
+            return Code(f"vba.single({code.text})") if self.kind(node) is Kind.SINGLE else code
         if isinstance(node, Call):
             return self.call_code(node)
         if isinstance(node, Omitted):
@@ -546,12 +557,14 @@ class _Function:
             return Code(str(value))
         if text[-1] == "@":
             raise Refused(text)
+        is_single = text[-1] == "!"
         text = text.rstrip("%&!#^").lower().replace("d", "e")
         if text.isdigit():
             return Code(str(int(text)))
         mantissa, e, exponent = text.partition("e")
         mantissa = ("0" if mantissa.startswith(".") else "") + mantissa + ("0" if mantissa.endswith(".") else "")
-        return Code(mantissa + e + exponent)
+        code = mantissa + e + exponent
+        return Code(f"vba.single({code})" if is_single and vba.single(float(code)) != float(code) else code)
 
     def name_code(self, node: Name) -> Code:
         (name,) = names_in(node)
@@ -639,10 +652,12 @@ class _Function:
                 return Code(f"{self.code(left).at(_ADD)} + {self.code(right).at(_MULTIPLY)}", _ADD)
             if not kinds & NUMBERS:
                 return Code(f"vba.add({self.code(left).text}, {self.code(right).text})")
-        if op in ("+", "-"):
-            return Code(f"{self.number(left).at(_ADD)} {op} {self.number(right).at(_MULTIPLY)}", _ADD)
-        if op in ("*", "/"):
-            return Code(f"{self.number(left).at(_MULTIPLY)} {op} {self.number(right).at(_NEGATE)}", _MULTIPLY)
+        if op in ("+", "-", "*", "/"):
+            # Singles are rounded once, at the end.
+            first, second = (self.binary_code(s) if isinstance(s, Binary) and self.kind(s) is Kind.SINGLE and self.kind(node) is Kind.SINGLE else self.number(s) for s in (left, right))
+            if op in ("+", "-"):
+                return Code(f"{first.at(_ADD)} {op} {second.at(_MULTIPLY)}", _ADD)
+            return Code(f"{first.at(_MULTIPLY)} {op} {second.at(_NEGATE)}", _MULTIPLY)
         if op in ("\\", "mod"):
             if names_in(left)[:1] and isinstance(left, Name) and names_in(left)[0] in self.positive and (_whole_literal(right) or 0) > 0:
                 return Code(f"{self.code(left).text} {'%' if op == 'mod' else '//'} {self.code(right).text}", _MULTIPLY)
@@ -794,7 +809,7 @@ class _Function:
         """*node* as VBA stores it in a variable of the type *declared*."""
         kind = self.kind(node)
         wanted, helper = DECLARED[declared]
-        if wanted is Kind.ANY or (wanted is Kind.WHOLE and kind is Kind.WHOLE) or (wanted is Kind.FLAG and kind is Kind.FLAG):
+        if wanted is Kind.ANY or (wanted is kind and kind in (Kind.WHOLE, Kind.FLAG, Kind.SINGLE)):
             return self.code(node)
         if wanted is Kind.TEXT:
             return self.text(node)
