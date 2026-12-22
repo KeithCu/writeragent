@@ -277,7 +277,7 @@ def populate_combobox_with_lru(
             to_show.remove("openrouter/free")
             to_show.insert(0, "openrouter/free")
 
-    curr_val_str = canonical_model_id(sanitize_model_combobox_value(current_val), endpoint)
+    curr_val_str = sanitize_model_combobox_value(current_val)
     stay_blank = keep_blank and not curr_val_str and not auth_blocked
     if not auth_blocked and not curr_val_str and not keep_blank and req_cap in _REQ_CAP_DEFAULTS:
         if req_cap == "text":
@@ -292,6 +292,7 @@ def populate_combobox_with_lru(
         if not curr_val_str:
             curr_val_str = sanitize_model_combobox_value(str(fetcher() or ""))
 
+    curr_val_str = canonical_model_id(curr_val_str, endpoint)
     is_incompatible = _is_incompatible_model_for_provider(curr_val_str, provider)
     if auth_blocked:
         curr_val_str = ""

@@ -860,8 +860,41 @@ def test_google_combo_lists_each_model_once(tmp_path):
         reset_config_for_tests()
 
 
+def test_google_image_combo_normalizes_fallback_from_other_saved_endpoint(tmp_path):
+    from plugin.framework.config import reset_config_for_tests, save
+
+    cfg_file = tmp_path / "writeragent.json"
+    anthropic_ep = "https://api.anthropic.com/v1"
+    google_ep = "https://generativelanguage.googleapis.com/v1beta/openai"
+    reset_config_for_tests()
+    try:
+        with patch("plugin.framework.config.get_config_file_path", return_value=str(cfg_file)):
+            reset_config_for_tests()
+            save({
+                "endpoint": anthropic_ep,
+                "image_model": "models/gemini-3.1-flash-image",
+            })
+            ctrl = MagicMock()
+            ctrl.getItemCount.return_value = 0
+            shown = populate_combobox_with_lru(
+                ctrl,
+                "",
+                "image_model_lru",
+                google_ep,
+                remote_models=["gemini-3.1-flash-image"],
+                api_key_override="sk-google",
+            )
+            items = list(ctrl.addItems.call_args[0][0])
+            assert items == ["gemini-3.1-flash-image"]
+            assert shown == "gemini-3.1-flash-image"
+            ctrl.setText.assert_called_with("gemini-3.1-flash-image")
+    finally:
+        reset_config_for_tests()
+
+
 def test_saved_gemini_model_not_shown_on_anthropic(tmp_path):
     from plugin.framework.config import reset_config_for_tests, save
+    from plugin.framework.model_lru import MODEL_PLACEHOLDER_CONN_FAILED
 
     cfg_file = tmp_path / "writeragent.json"
     google_ep = "https://generativelanguage.googleapis.com/v1beta/openai"
@@ -900,7 +933,8 @@ def test_saved_gemini_model_not_shown_on_anthropic(tmp_path):
                 remote_models=None,
             )
             offline_items = list(ctrl_offline.addItems.call_args[0][0])
-            assert "gemini" not in shown_offline and not shown_offline.startswith("models/")
-            assert all("gemini" not in m and not m.startswith("models/") for m in offline_items)
+            assert shown_offline == MODEL_PLACEHOLDER_CONN_FAILED
+            ctrl_offline.setText.assert_called_with(MODEL_PLACEHOLDER_CONN_FAILED)
+            assert offline_items == [MODEL_PLACEHOLDER_CONN_FAILED]
     finally:
         reset_config_for_tests()
