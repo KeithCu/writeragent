@@ -33,11 +33,17 @@ def excel_answers(path: str, wanted: AbstractSet[tuple[str, str]]) -> dict[tuple
         for sheet in workbook_sheets(file):
             if sheet.title not in sheets:
                 continue
-            for cell in ET.fromstring(file.read(sheet.part_name)).iter():
-                place = (sheet.title, cell.attrib.get("r", ""))
-                if local_name(cell.tag) != "c" or place not in wanted or find_child(cell, "v") is None:
-                    continue
-                text = cell_string_value(cell, strings)
-                kind = cell.attrib.get("t", "n")
-                answers[place] = ERROR if kind == "e" else float(text) if kind in ("n", "b") else text
+            for _event, element in ET.iterparse(file.open(sheet.part_name)):
+                tag, place = local_name(element.tag), (sheet.title, element.attrib.get("r", ""))
+                if tag == "c" and place in wanted and find_child(element, "v") is not None:
+                    text = cell_string_value(element, strings)
+                    kind = element.attrib.get("t", "n")
+                    if kind == "e":
+                        answers[place] = ERROR
+                    elif kind not in ("n", "b"):
+                        answers[place] = text
+                    elif text:
+                        answers[place] = float(text)
+                elif tag == "row":
+                    element.clear()  # a big sheet does not fit in memory as elements
     return answers

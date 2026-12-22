@@ -28,7 +28,7 @@ _IMPORTED_HEADER = "Rem Attribute VBA_ModuleType=VBAModule\nOption VBASupport 1\
 # The parts of a formula that say where a call and its arguments end. Text, quoted sheet names and
 # {1;2|3} are matched first, because they can hold brackets and semicolons of their own. {=F()} is an
 # array formula.
-_FORMULA_RE = re.compile(r"\"(?:[^\"]|\"\")*\"|'(?:[^']|'')*'|\{(?!=)(?:\"(?:[^\"]|\"\")*\"|[^\"{}])*\}|(?P<open>(?<![\w.])(?P<name>[^\W\d]\w*)?\()|[;)]")
+_FORMULA_RE = re.compile(r"\"(?:[^\"]|\"\")*\"|'(?:[^']|'')*'|\{(?!=)(?:\"(?:[^\"]|\"\")*\"|[^\"{}])*\}|(?P<open>(?P<name>(?<![\w.])[^\W\d][\w.]*)?\()|[;)]")
 
 
 @dataclass(frozen=True)

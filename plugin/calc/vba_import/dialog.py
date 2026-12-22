@@ -34,9 +34,10 @@ def outcome_line(outcome: Outcome) -> str:
         parts.append(_("Cells that give the answer they show now: {0}.").format(outcome.as_before))
     if outcome.unchecked:
         parts.append(_("Cells without an answer to compare with: {0}.").format(outcome.unchecked))
+    if outcome.errors:
+        parts.append(_("Cells that give an error, and gave one before or had no answer: {0}.").format(outcome.errors))
     if outcome.left:
-        # Dates used as text, logical values, omitted arguments and array formulas.
-        parts.append(_("Cells that keep calling the VBA function, because of what they pass to it: {0}.").format(", ".join(outcome.left)))
+        parts.append(_("Cells that keep calling the VBA function: {0}.").format(", ".join(outcome.left)))
     if not cells:
         parts.append(_("No cell calls it."))
     return " ".join(parts)
@@ -48,6 +49,8 @@ def report(plan: Plan, macros_on: bool) -> tuple[str, str]:
     summary = _("VBA functions that can be converted: {0} of {1}. Cells that would change: {2}.").format(len(converted), len(plan.outcomes), len(plan.formulas))
     if not macros_on and any(o.left or (o.why_not and o.function.cells) for o in plan.outcomes):
         summary += " " + _("Macros are off, so a cell that keeps calling a VBA function shows an error as soon as it recalculates.")
+    if any(o.left for o in plan.outcomes):
+        summary += " " + _("A cell keeps calling a function that can be converted when it passes a logical value, a date or nothing where that would count differently in Python, when it also calls one that stays VBA, and when it is protected or part of an array formula.")
     ordered = sorted(plan.outcomes, key=lambda o: (bool(o.why_not), not o.function.cells))
     return summary, "\n\n".join(outcome_line(outcome) for outcome in ordered)
 

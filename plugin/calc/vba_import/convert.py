@@ -16,13 +16,9 @@ from __future__ import annotations
 
 import ast
 from dataclasses import dataclass, field
-import os
 import re
-import tempfile
 from typing import Any
 import uuid
-
-import uno
 
 from plugin.calc.address_utils import format_address
 from plugin.calc.calc_utils import FORMULA_RESULT_VALUE
@@ -36,20 +32,22 @@ from plugin.doc.text_helpers import get_document_path
 from plugin.framework.errors import best_effort
 from plugin.framework.i18n import _
 from plugin.framework.scratch_writer import load_scratch_document
-from plugin.framework.uno_context import get_desktop
-from plugin.scripting.document_scripts import get_calc_init_script, set_calc_init_script
+from plugin.framework.uno_context import create_property_value, get_ctx, get_desktop
+from plugin.scripting.document_scripts import get_calc_init_script, is_document_readonly_for_scripts, set_calc_init_script
 from plugin.scripting.named_scripts import script_body_hash
 from plugin.scripting.venv_worker import run_code_in_user_venv
 
 Cells = dict[tuple[str, str], CallingCell]  # by sheet name and address
 Formulas = dict[tuple[str, str], str]
 
+# The imports of the converted functions, which do no harm to a script that has them too.
+_IMPORTS = {("math", None), ("writeragent.scripting.vba", "vba")}
 _START = "# --- VBA functions, converted by WriterAgent ---"
 _END = "# --- end of the VBA functions ---"
 _BLOCK_RE = re.compile(rf"\n*{_START}\n.*?{_END}\n?", re.DOTALL)
 _CELL_RE = re.compile(r"\s*(?:\$?(?:'(?P<quoted>(?:[^']|'')+)'|(?P<sheet>[^.'!;()\s]+))\.)?(?P<cell>\$?[A-Z]{1,3}\$?[0-9]+)\s*")
 # An argument that is a logical value. =PY() gets 1 or 0 for it, and VBA counts True as -1.
-_LOGICAL_RE = re.compile(r"\s*(?:TRUE|FALSE|NOT|AND|OR|XOR|EXACT|IS[A-Z]+)\s*|.*[<>=].*", re.DOTALL | re.IGNORECASE)
+_LOGICAL_RE = re.compile(r"\s*(?:TRUE|FALSE|NOT|AND|OR|XOR|EXACT|IS(?:BLANK|ERR|ERROR|EVEN|FORMULA|LOGICAL|NA|NONTEXT|NUMBER|ODD|REF|TEXT))\s*|.*[<>=].*", re.DOTALL | re.IGNORECASE)
 _DATE_FORMAT, _LOGICAL_FORMAT = 2, 1024  # com.sun.star.util.NumberFormat
 
 
@@ -66,6 +64,7 @@ class Outcome:
     from_excel: int = 0  # cells that give the answer Excel saved
     as_before: int = 0  # cells that show what they showed before
     unchecked: int = 0  # cells with no answer from before
+    errors: int = 0  # cells that give an error, and gave one before or had no answer
     left: list[str] = field(default_factory=list)  # cells that still call the VBA function
 
 
@@ -91,6 +90,16 @@ def _uno_cell(doc: Any, cell: CallingCell) -> Any:
     return doc.Sheets.getByName(cell.sheet).getCellByPosition(cell.column, cell.row)
 
 
+def _hidden_copy(doc: Any) -> Any:
+    """Made in memory, because the workbook may be protected with a password."""
+    manager = get_ctx().getServiceManager()
+    calc = create_property_value("FilterName", "calc8")
+    written = manager.createInstance("com.sun.star.io.SequenceOutputStream")
+    doc.storeToURL("private:stream", (calc, create_property_value("OutputStream", written)))
+    stream = manager.createInstanceWithArguments("com.sun.star.io.SequenceInputStream", (written.getWrittenBytes(),))
+    return load_scratch_document(get_desktop(), "private:stream", props=(calc, create_property_value("InputStream", stream)), normal_view=True)
+
+
 def _same(expected: object, got: object) -> bool:
     if isinstance(expected, float) and isinstance(got, float):
         return abs(expected - got) <= 1e-9 * max(1.0, abs(expected))
@@ -102,6 +111,7 @@ class _Workbook:
 
     doc: Any
     functions: dict[str, SurveyedFunction]
+    called: dict[str, SurveyedFunction]
     cells: Cells
     excel: dict[tuple[str, str], object]  # the answers that Excel saved
     before: dict[tuple[str, str], object]  # what the cells show now
@@ -109,12 +119,17 @@ class _Workbook:
     def __init__(self, doc: Any, functions: dict[str, SurveyedFunction]) -> None:
         self.doc = doc
         self.functions = functions
+        self.called = {name: f for name, f in functions.items() if f.cells}  # not those with the name of a built-in one
         self.cells = {(c.sheet, format_address(c.column, c.row)): c for f in functions.values() for c in f.cells}
         path = None if doc.isModified() else get_document_path(doc)
         wanted = self.cells.keys()
         self.excel = best_effort(lambda: excel_answers(path, wanted), "read the answers saved in the workbook", {}) if path and path.lower().endswith(".xlsm") else {}
         # An error here often means only that macros are off, so it says nothing about the function.
         self.before = {place: answer for place, cell in self.cells.items() if (answer := _shown(_uno_cell(doc, cell))) is not ERROR}
+
+    def is_fixed(self, cell: CallingCell) -> bool:
+        """An array formula ``{=F()}``, or a cell on a protected sheet."""
+        return cell.formula.startswith("{") or self.doc.Sheets.getByName(cell.sheet).isProtected()
 
     def has_format(self, sheet: str, argument: str, format_type: int) -> bool:
         match = _CELL_RE.fullmatch(argument)
@@ -146,41 +161,51 @@ class _Workbook:
                 stays |= kind in (Kind.TEXT, Kind.ANY) and self.has_format(cell.sheet, argument, _DATE_FORMAT)
             stays |= not function.required <= len(arguments) <= len(function.arguments)
             values = ["data"] if len(arguments) == 1 else [f"data[{i}]" for i in range(len(arguments))]
-            return f'PY("{function.name}({", ".join(values)})"{"".join("; " + argument.strip() for argument in arguments)})'
+            data = [self.with_blank(argument.strip(), kind) for argument, kind in zip(arguments, function.arguments, strict=False)]
+            return f'PY("{function.name}({", ".join(values)})"{"".join("; " + argument for argument in data)})'
 
+        # A cell that also calls a function that stays VBA would be an error while macros are off.
+        if self.is_fixed(cell) or called_names(cell.formula) & self.called.keys() - functions.keys():
+            return None
         formula = replace_calls(cell.formula, replace)
-        is_locked = cell.formula.startswith("{") or self.doc.Sheets.getByName(cell.sheet).isProtected()  # {=F()} is an array formula
-        return None if stays or is_locked or formula == cell.formula else formula
+        return None if stays else formula
 
-    def try_out(self, own_script: str, functions: dict[str, TranslatedFunction]) -> tuple[Formulas, dict[str, Outcome]]:
+    def with_blank(self, argument: str, kind: Kind) -> str:
+        """An empty cell arrives in =PY() as 0, and as a blank when it is written ``A1:A1``. As text the two differ."""
+        match = _CELL_RE.fullmatch(argument)
+        return f"{argument}:{match['cell']}" if match is not None and kind in (Kind.TEXT, Kind.ANY) else argument
+
+    def expected(self, place: tuple[str, str]) -> object:
+        return self.excel.get(place, self.before.get(place))
+
+    def try_out(self, script_code: str, functions: dict[str, TranslatedFunction]) -> tuple[Formulas, dict[str, Outcome]]:
         """The new formulas, and how their answers in a copy of the workbook compare."""
         formulas = {place: formula for place in self.cells if (formula := self.new_formula(place, functions)) is not None}
         outcomes = {name: Outcome(self.functions[name]) for name in functions}
-        with tempfile.TemporaryDirectory() as folder:
-            url = uno.systemPathToFileUrl(os.path.join(folder, "copy.ods"))
-            self.doc.storeToURL(url, ())
-            copy = load_scratch_document(get_desktop(), url, normal_view=True)
-            try:
-                _store_script(copy, _init_script(own_script, functions))
-                for place, cell in self.cells.items():
+        copy = _hidden_copy(self.doc)
+        try:
+            _store_script(copy, script_code)
+            for place, cell in self.cells.items():
+                if place in formulas:
+                    _uno_cell(copy, cell).setFormula(formulas[place])
+                elif (answer := self.expected(place)) not in (None, ERROR) and not self.is_fixed(cell):  # macros are off in the copy
+                    _uno_cell(copy, cell).setDataArray(((answer,),))
+            copy.calculate()
+            for place, cell in self.cells.items():
+                for name in called_names(cell.formula) & functions.keys():
                     if place in formulas:
-                        _uno_cell(copy, cell).setFormula(formulas[place])
-                    elif place in self.before and not cell.formula.startswith("{"):  # macros are off in the copy
-                        _uno_cell(copy, cell).setDataArray(((self.before[place],),))
-                copy.calculate()
-                for place, cell in self.cells.items():
-                    for name in called_names(cell.formula) & functions.keys():
-                        if place in formulas:
-                            self.compare(place, _shown(_uno_cell(copy, cell)), outcomes[name])
-                        else:
-                            outcomes[name].left.append(".".join(place))
-            finally:
-                copy.close(True)
+                        self.compare(place, _shown(_uno_cell(copy, cell)), outcomes[name])
+                    else:
+                        outcomes[name].left.append(".".join(place))
+        finally:
+            copy.close(True)
         return formulas, outcomes
 
     def compare(self, place: tuple[str, str], got: object, outcome: Outcome) -> None:
-        expected = self.excel.get(place, self.before.get(place))
-        if expected is None:
+        expected = self.expected(place)
+        if got is ERROR and expected in (None, ERROR):
+            outcome.errors += 1
+        elif expected is None:
             outcome.unchecked += 1
         elif not _same(expected, got):
             outcome.why_not = outcome.why_not or _("{0} gave {1} instead of {2}.").format(".".join(place), _written(got), _written(expected))
@@ -190,17 +215,34 @@ class _Workbook:
             outcome.as_before += 1
 
 
-def _defined_names(code: str) -> set[str]:
-    """The names that a script defines at any level."""
-    names = set()
-    for node in ast.walk(ast.parse(code)):
+def _defined_names(*nodes: ast.AST) -> set[str]:
+    """The names that these statements define for the whole script."""
+    names: set[str] = set()
+    for node in nodes:
         if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
             names.add(node.name)
         elif isinstance(node, ast.alias):
-            names.add(node.asname or node.name)
+            names |= {node.asname or node.name} if (node.name, node.asname) not in _IMPORTS else set()
         elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
             names.add(node.id)
+        else:
+            names |= _defined_names(*ast.iter_child_nodes(node))
     return names
+
+
+def _new_script(code: str, functions: dict[str, TranslatedFunction]) -> str:
+    """The initialization script *code* with *functions* in its block, in place of those with the same name.
+
+    What else the block holds comes from an earlier conversion, and cells may call it.
+    """
+    new = script([*functions.values()])
+    names, lines = _defined_names(ast.parse(new)), new.splitlines()
+    if old := _BLOCK_RE.search(code):
+        for node in ast.parse(old[0]).body:
+            text = str(ast.get_source_segment(old[0], node))
+            if text not in lines and not _defined_names(node) & names:
+                new += f"\n\n{text}\n"
+    return f"{_without_block(code)}\n\n\n{_START}\n{new}{_END}\n".lstrip()
 
 
 def _with_callers(names: set[str], functions: dict[str, TranslatedFunction]) -> set[str]:
@@ -212,13 +254,6 @@ def _with_callers(names: set[str], functions: dict[str, TranslatedFunction]) -> 
 
 def _without_block(code: str) -> str:
     return _BLOCK_RE.sub("\n", code).strip("\n")
-
-
-def _init_script(own: str, functions: dict[str, TranslatedFunction]) -> str:
-    """The workbook's *own* initialization script with the block of converted functions."""
-    if not functions:
-        return own
-    return f"{own}\n\n\n{_START}\n{script([*functions.values()])}{_END}\n".lstrip()
 
 
 def _check_script(code: str) -> None:
@@ -236,39 +271,40 @@ def _store_script(doc: Any, code: str) -> None:
 
 def plan_conversion(doc: Any) -> Plan:
     """Try the conversion in a copy of *doc*; `apply` makes the changes."""
+    if is_document_readonly_for_scripts(doc):
+        raise NotConverted(_("This workbook is read-only."))
     surveyed = {key(f.procedure.name): f for f in survey(doc)}
     outcomes = {name: Outcome(function) for name, function in surveyed.items()}
     functions: dict[str, TranslatedFunction] = {}
-    own = _without_block(get_calc_init_script(doc))
+    code = get_calc_init_script(doc)
     try:
-        taken = _defined_names(own)
+        taken = _defined_names(ast.parse(_without_block(code)))
     except SyntaxError as error:
         raise NotConverted(_("The initialization script of this workbook has an error in line {0}.").format(error.lineno)) from error
+    clashes = {}
     for name, outcome in outcomes.items():
         python = outcome.function.python
         if isinstance(python, Blocker):
             outcome.why_not = python.message()
         else:
             functions[name] = python
-    for name in _with_callers({name for name, f in functions.items() if f.name in taken}, functions):
-        outcomes[name].why_not = _("The initialization script already defines {0}.").format(functions.pop(name).name)
-    if not functions:
-        return Plan([*outcomes.values()], {}, own, {})
-
-    _check_script(_init_script(own, functions))
+            clashes[name] = ", ".join(sorted(_defined_names(ast.parse(script([python]))) & taken))
+    for name in _with_callers({name for name, names in clashes.items() if names}, functions):
+        outcomes[name].why_not = _("The initialization script already defines {0}.").format(clashes[name]) if clashes[name] else _("It calls a function that stays VBA.")
+        del functions[name]
     workbook = _Workbook(doc, surveyed)
     while functions:
-        formulas, tried = workbook.try_out(own, functions)
+        new = _new_script(code, functions)
+        _check_script(new)
+        formulas, tried = workbook.try_out(new, functions)
         outcomes.update(tried)
         wrong = {name for name, outcome in tried.items() if outcome.why_not}
         if not wrong:
-            break
+            return Plan([*outcomes.values()], formulas, new, workbook.cells)
         for name in _with_callers(wrong, functions):
             outcomes[name].why_not = outcomes[name].why_not or _("It calls a function that gave another answer.")
             del functions[name]
-    else:
-        formulas = {}  # none is left
-    return Plan([*outcomes.values()], formulas, _init_script(own, functions), workbook.cells)
+    return Plan([*outcomes.values()], {}, code, {})
 
 
 def apply(doc: Any, plan: Plan) -> None:

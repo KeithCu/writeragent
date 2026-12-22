@@ -6,11 +6,12 @@
 
 from __future__ import annotations
 
+import ast
 import zipfile
 
 import pytest
 
-from plugin.calc.vba_import.convert import Outcome, Plan, _init_script, _with_callers, _without_block, _Workbook
+from plugin.calc.vba_import.convert import Outcome, Plan, _defined_names, _new_script, _with_callers, _without_block, _Workbook
 from plugin.calc.vba_import.dialog import report
 from plugin.calc.vba_import.parser import parse_module
 from plugin.calc.vba_import.saved_answers import ERROR, excel_answers
@@ -38,7 +39,7 @@ def _translated() -> dict[str, TranslatedFunction]:
 
 
 def test_replace_calls_keeps_everything_else():
-    formula = """=IF(C2>0;ROUND(FEE(B2*12;"x;)(");2);0)+SUM({1;2|"}"})+'a(b'.A1+(1+NOW())+FEE(FEE(A1);;2)"""
+    formula = """=IF(C2>0;ROUND(FEE(B2*12;"x;)(");2);0)+SUM({1;2|"}"})+'a(b'.A1+(1+NOW())+FEE(FEE(A1);;2)+STDEV.S(A1)"""
     seen = []
     assert replace_calls(formula, lambda name, arguments: seen.append((name, arguments))) == formula
     assert seen == [
@@ -49,6 +50,7 @@ def test_replace_calls_keeps_everything_else():
         ("NOW", []),
         ("FEE", ["A1"]),
         ("FEE", ["FEE(A1)", "", "2"]),
+        ("STDEV.S", ["A1"]),
     ]
 
 
@@ -57,6 +59,8 @@ class _NoFormats(_Workbook):
 
     def __init__(self, formula: str) -> None:
         self.cells = {("S", "A1"): CallingCell("S", 0, 0, formula)}
+        self.called = {name: function for name, function in _surveyed().items() if name != "late"}
+        self.excel = self.before = {}
         self.doc = type("Doc", (), {"Sheets": type("Sheets", (), {"getByName": lambda self, name: type("Sheet", (), {"isProtected": lambda self: False})()})()})()
 
     def has_format(self, sheet: str, argument: str, format_type: int) -> bool:
@@ -70,6 +74,9 @@ class _NoFormats(_Workbook):
         ("=IF(C2>0;ROUND(fee(B2*12);2);0)", '=IF(C2>0;ROUND(PY("fee(data)"; B2*12);2);0)'),
         ('=NOTE("a;b"; 2)&NOTE(FEE(A1))', '=PY("note_(data[0], data[1])"; "a;b"; 2)&PY("note_(data)"; PY("fee(data)"; A1))'),
         ("=FEE(IF(A1>2;3;4))", '=PY("fee(data)"; IF(A1>2;3;4))'),
+        ("=FEE(ISOWEEKNUM(A1))", '=PY("fee(data)"; ISOWEEKNUM(A1))'),
+        # A blank cell is 0 in =PY(), and nothing in a range.
+        ("=NOTE($S.A$1;B2)", '=PY("note_(data[0], data[1])"; $S.A$1:A$1; B2)'),
         ("=LATE(A1>2)", '=PY("late(data)"; A1>2)'),
         # A logical value counts as -1 in VBA and arrives as 1 here.
         ("=FEE(A1>2)", None),
@@ -80,6 +87,7 @@ class _NoFormats(_Workbook):
         ("=FEE(1;2)", None),
         ("{=FEE(B2)}", None),
         ("=TODAY2()", None),
+        ("=FEE(B2)+TODAY2()", None),
     ],
 )
 def test_new_formula(formula, expected):
@@ -97,11 +105,27 @@ def test_functions_that_call_a_wrong_one_are_wrong_too():
 
 def test_the_block_in_the_initialization_script_is_replaced():
     functions = _translated()
-    script = _init_script("import math\nx = 5", functions)
+    script = _new_script("import math\nx = 5", functions)
     assert script.startswith("import math\nx = 5\n\n\n# --- VBA functions") and "def total(x):" in script
     assert _without_block(script) == "import math\nx = 5"
     assert _without_block(script + "y = 6\n") == "import math\nx = 5\ny = 6"
-    assert _init_script("x = 5", {}) == "x = 5"
+    assert _new_script(script, functions) == script
+
+
+def test_an_earlier_conversion_is_kept():
+    """Cells may call it, and the VBA of the function may be gone or changed to something that stays VBA."""
+    functions = _translated()
+    old = _new_script("x = 5", {name: function for name, function in functions.items() if name in ("fee", "note")})
+    assert "import writeragent.scripting.vba as vba\n" in old
+    new = _new_script(old, {"fee": TranslatedFunction(**{**vars(functions["fee"]), "code": "def fee(x):\n    return 1\n"})})
+    assert _defined_names(ast.parse(new)) == {"x", "fee", "note"} and new.count("def fee(") == 1 and "return 1" in new
+    assert "import writeragent.scripting.vba as vba\n" in new
+
+
+def test_names_that_a_script_defines():
+    """A name inside one of its functions is no clash, and neither is an import that both have."""
+    code = "import math\nimport re as r\nRATE = 5\nfor i in range(3):\n    a, b = i, i\ndef f(x):\n    fee = x\nclass C:\n    late = 1\nimport vba"
+    assert _defined_names(ast.parse(code)) == {"r", "RATE", "i", "a", "b", "f", "C", "vba"}
 
 
 def _workbook(path, application="Microsoft Excel"):
@@ -113,13 +137,13 @@ def _workbook(path, application="Microsoft Excel"):
         file.writestr("xl/_rels/workbook.xml.rels", f'<Relationships {relations}><Relationship Id="rId1" Type="worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
         cells = """<c r="A1"><f t="shared" ref="A1:A2" si="0">Fee(B1)</f><v>715.52001953125</v></c><c r="A2"><f t="shared" si="0"/><v>3</v></c>
             <c r="A3" t="str"><f>Note(B1)</f><v>a1</v></c><c r="A4" t="b"><f>Late(B1)</f><v>1</v></c><c r="A5" t="e"><f>Fee(B9)</f><v>#VALUE!</v></c>
-            <c r="A6"><f>Fee(B2)</f></c><c r="A7"><v>9</v></c>"""
+            <c r="A6"><f>Fee(B2)</f></c><c r="A7"><v>9</v></c><c r="A8"><f>Fee(B3)</f><v/></c>"""
         file.writestr("xl/worksheets/sheet1.xml", f"<worksheet {main}><sheetData><row>{cells}</row></sheetData></worksheet>")
     return str(path)
 
 
 def test_excels_saved_answers(tmp_path):
-    wanted = {("My sheet", f"A{row}") for row in range(1, 7)} | {("Gone", "A1")}
+    wanted = {("My sheet", f"A{row}") for row in (*range(1, 7), 8)} | {("Gone", "A1")}
     answers = excel_answers(_workbook(tmp_path / "a.xlsm"), wanted)
     # A2 is a filled-down formula: the file has its text only in A1.
     assert answers == {("My sheet", "A1"): 715.52001953125, ("My sheet", "A2"): 3.0, ("My sheet", "A3"): "a1", ("My sheet", "A4"): 1.0, ("My sheet", "A5"): ERROR}
@@ -135,7 +159,8 @@ def test_answers_are_compared_with_excels_first():
     workbook.compare(("S", "A2"), ERROR, outcome)
     workbook.compare(("S", "A3"), "3", outcome)
     workbook.compare(("S", "A4"), 5.0, outcome)
-    assert (outcome.from_excel, outcome.as_before, outcome.unchecked, outcome.why_not) == (2, 1, 1, "")
+    workbook.compare(("S", "A5"), ERROR, outcome)
+    assert (outcome.from_excel, outcome.as_before, outcome.unchecked, outcome.errors, outcome.why_not) == (1, 1, 1, 2, "")
     workbook.compare(("S", "A3"), 3.0, outcome)  # a number is not the same as its text
     assert outcome.why_not == "S.A3 gave 3.0 instead of '3'."
 
@@ -143,11 +168,11 @@ def test_answers_are_compared_with_excels_first():
 def test_the_report_names_what_stays_and_why():
     cell = CallingCell("S", 0, 0, "")
     functions = _surveyed({"fee": [cell, cell, cell], "today2": [cell]})
-    outcomes = [Outcome(functions["late"]), Outcome(functions["today2"], why_not=Blocker(6, Reason.CHANGES, "Now").message()), Outcome(functions["fee"], from_excel=1, as_before=1, left=["S.A3"])]
+    outcomes = [Outcome(functions["late"]), Outcome(functions["today2"], why_not=Blocker(6, Reason.CHANGES, "Now").message()), Outcome(functions["fee"], from_excel=1, as_before=1, errors=2, left=["S.A3"])]
     summary, lines = report(Plan(outcomes, {("S", "A1"): ""}, "", {}), macros_on=False)
     assert summary.startswith("VBA functions that can be converted: 2 of 3. Cells that would change: 1. Macros are off")
     assert lines.split("\n\n") == [
-        "Fee can be converted. Cells that give the answer Excel saved: 1. Cells that give the answer they show now: 1. Cells that keep calling the VBA function, because of what they pass to it: S.A3.",
+        "Fee can be converted. Cells that give the answer Excel saved: 1. Cells that give the answer they show now: 1. Cells that give an error, and gave one before or had no answer: 2. Cells that keep calling the VBA function: S.A3.",
         "Late can be converted. No cell calls it.",
         "Today2 stays VBA. Line 6 gives another answer on each run (Now). Cells that call it: 1.",
     ]

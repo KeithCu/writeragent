@@ -192,10 +192,13 @@ Only the call is replaced, inside the formula it stands in:
 
 Calc evaluates the arguments and the rest of the formula, so this works for any formula and **does not touch the formula converter**. A later converter change could fold such a call into a fully converted formula.
 
-- The functions go into the workbook's [initialization script](../enabling_numpy_in_libreoffice.md#initialization-scripts), in a block between two marker comments. Converting again replaces the block. Text outside the markers is the user's and is never changed. A name that is already defined there is refused, not replaced. All scripts of a document share a limit of 900,000 bytes, and a read-only document takes none; both are reported before any cell changes.
+- The functions go into the workbook's [initialization script](../enabling_numpy_in_libreoffice.md#initialization-scripts), in a block between two marker comments. Converting again replaces the functions that it converts and keeps the others, because cells may call them. Text outside the markers is the user's and is never changed. A function is refused when that text already defines one of its names. All scripts of a document share a limit of 900,000 bytes, and a read-only document takes none; both are reported before any cell changes.
 - The whole new script is run once, in a session of its own, before it is stored. A script that fails is not saved, because it would break every `=PY()` cell in the workbook.
 - Everything is tried in a hidden copy first. With macros off, a cell that calls a VBA function shows Excel's answer only until something makes it recalculate, and undo does not bring that answer back. So a cell whose function stays VBA is never touched.
-- A cell stays as it is when it passes a logical value to an argument that is not `As Boolean` (VBA counts `True` as -1), a date to an argument that may be used as text, or nothing at all (`F(A1;;2)`).
+- A cell stays as it is when it passes a logical value to an argument that is not `As Boolean` (VBA counts `True` as -1), a date to an argument that may be used as text, or nothing at all (`F(A1;;2)`). So does a cell that also calls a function that stays VBA.
+- Dates and logical values are recognised by the format of the cell that is passed and by the outermost function or comparison in the formula. A date from an expression (`F(A2+1)`) and a logical value from `IF()` are not; only a cell with an answer to compare with shows the difference.
+- A blank cell arrives in `=PY()` as 0, but as a blank in a range. For an argument that may be used as text, where the two differ, the cell passes `A1:A1`.
+- An error proves nothing: a cell that gave an error before and gives one now is counted on its own in the report.
 - A function named like a built-in one (`Max`) is never called by the cell. Excel uses its own, and so does Calc.
 - Array formulas (`{=MONTHNAMES()}`), cells on a protected sheet and functions returning an array stay as they are.
 - A function that returns `True` or `False` gives 1 or 0 through `=PY()`. Calc calculates with them in the same way, but a cell without a number format shows 1.

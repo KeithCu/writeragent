@@ -36,8 +36,8 @@ Function Extra(x)
 Extra = x + Range("A1").Value
 End Function
 """
-_KEPT = ["=LABEL($'My dates'.A2)", "=FEE(A3)", "=EXTRA(FEE2)", "=SUM(A1:A2)"]
-_CHANGED = {"=FEE(A1)": '=PY("fee(data)"; A1)', '=IF(A1>1;LABEL("a;b")&FEE(A1);0)': '=IF(A1>1;PY("label(data)"; "a;b")&PY("fee(data)"; A1);0)', "=EXTRA(FEE(A1))": '=EXTRA(PY("fee(data)"; A1))'}
+_KEPT = ["=LABEL($'My dates'.A2)", "=FEE(A3)", "=EXTRA(FEE(A1))", "=SUM(A1:A2)"]
+_CHANGED = {"=FEE(A1)": '=PY("fee(data)"; A1)', '=IF(A1>1;LABEL("a;b")&FEE(A1);0)': '=IF(A1>1;PY("label(data)"; "a;b")&PY("fee(data)"; A1);0)'}
 
 
 @native_test
@@ -56,14 +56,19 @@ def test_convert_cells_uno(ctx, doc):
     for row, formula in enumerate(formulas):
         sheet.getCellByPosition(1, row).setFormula(formula)
     sheet.getCellRangeByName("C1:C2").setArrayFormula("=FEE(A1:A2)")
+    dates.getCellRangeByName("B1").setFormula("=FEE($A$1)")
+    dates.protect("")
     doc.BasicLibraries.createLibrary("VBAProject").insertByName("M", _SOURCE)
 
     def now() -> list[str]:
         return [sheet.getCellByPosition(1, row).getFormula() for row in range(len(formulas))]
 
     before = now()
-    calling = len(formulas) - 1 + 2  # all but SUM, and the two cells of the array formula
+    calling = len(formulas) - 1 + 2 + 1  # all but SUM, the two cells of the array formula, and the protected one
     try:
+        set_calc_init_script(doc, "fee = 5")
+        with patch.object(convert, "_shown", lambda cell: 6.0):
+            assert [o.why_not for o in plan_conversion(doc).outcomes][:2] == ["The initialization script already defines fee.", ""]
         set_calc_init_script(doc, "x = 5")
         with patch.object(convert, "_shown", lambda cell: 6.0):  # every cell shows 6 before and after
             assert [o.why_not for o in plan_conversion(doc).outcomes][:2] == ["", ""]
@@ -71,7 +76,7 @@ def test_convert_cells_uno(ctx, doc):
             wrong = plan_conversion(doc)
         assert [o.function.procedure.name for o in wrong.outcomes if not o.why_not] == []
         first = report(wrong, macros_on=True)[1].splitlines()[0]
-        assert first == f"Fee stays VBA. {sheet.getName()}.B1 gave an error instead of 6.0. Cells that call it: 6.", first
+        assert first == f"Fee stays VBA. {sheet.getName()}.B1 gave an error instead of 6.0. Cells that call it: 7.", first
         assert wrong.formulas == {} and wrong.script == "x = 5"
         assert now() == before
 
@@ -82,6 +87,7 @@ def test_convert_cells_uno(ctx, doc):
         changed = [f.replace("ORG.EXTENSION.WRITERAGENT.PYTHONFUNCTION.", "") for f in now()]
         assert [f.lower() for f in changed] == [f.lower() for f in (*_CHANGED.values(), *before[len(_CHANGED) :])]
         assert sheet.getCellRangeByName("C1").getFormula().upper() == "{=FEE(A1:A2)}"
+        assert dates.getCellRangeByName("B1").getFormula().upper() == "=FEE($A$1)"
         assert get_calc_init_script(doc).startswith("x = 5\n\n\n# --- VBA functions, converted by WriterAgent ---\nimport writeragent.scripting.vba as vba\n")
         doc.getUndoManager().undo()
         assert now() == before
