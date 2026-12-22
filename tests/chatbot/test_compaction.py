@@ -914,7 +914,7 @@ def test_resolve_context_window_anthropic_without_live_list():
     client = DummyClient(
         provider="anthropic",
         endpoint="https://api.anthropic.com",
-        model="claude-sonnet-5-5",
+        model="claude-sonnet-5-6",
     )
     window = MF.resolve_context_window(client)
     assert isinstance(window, int) and window > 0

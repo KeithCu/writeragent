@@ -50,8 +50,6 @@ Do **not** harvest `max_context_length` (LM Studio trained max ≠ loaded window
 | Claude Opus 5.6 | 1000000 | `anthropic`: `claude-opus-5-6` |
 | Claude Fable 5.2 | 1000000 | `anthropic`: `claude-fable-5-2` |
 | Claude Haiku 5.5 | 1000000 | `anthropic`: `claude-haiku-5-5` |
-| Claude Sonnet 5.5 | 1000000 | `anthropic`: `claude-sonnet-5-5` |
-| Claude Opus 5.5 | 1000000 | `anthropic`: `claude-opus-5-5` |
 | WriterAgent Mock | 32768 | `mock`: `writeragent-mock` |
 
 Audio/image-only rows omit `context_length` (expected). Offline sync helper: `scripts/sync_orca_openrouter_catalog.py` + `scripts/lib/orca_catalog.py` (curated merge, not runtime).

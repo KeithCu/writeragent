@@ -799,7 +799,7 @@ class TestHasNativeVision:
             with patch("plugin.framework.client.requests.sync_request", side_effect=OSError("down")), \
                  patch("plugin.framework.client.model_fetcher.get_api_key_for_endpoint", return_value="sk-ant-test"):
                 assert has_native_vision("claude-unlisted", endpoint) is None
-                assert has_native_vision("claude-opus-5-5", endpoint) is True
+                assert has_native_vision("claude-opus-5-6", endpoint) is True
         assert vision_config == {}
 
     def test_mistral_and_deepseek_live_lookup(self, vision_config):
