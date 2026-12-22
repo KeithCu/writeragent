@@ -476,7 +476,7 @@ def _emit_dim_count(axis: int, node: FunctionNode, state: _CodegenState) -> str:
         try:
             (sc, sr), (ec, er) = _range_bounds(arg.address)
             return f"np.float64({abs(er - sr) + 1})" if axis == 0 else f"np.float64({abs(ec - sc) + 1})"
-        except (ValueError, TranslationError):
+        except ValueError:
             pass
     expr = _emit_expr(arg, state)
     return f"np.float64(np.asarray({expr}).shape[{axis}])"
@@ -1182,9 +1182,8 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "SEARCH": _calc("search", 2, 3),
     "VALUE": _calc("value", 1, 1),
     # Date & Time — use auto-imported ``dt`` (datetime as dt)
-    "TODAY": lambda _a: "np.float64(dt.date.today().toordinal() - 693594)",
-    # Day 0 is 1899-12-30 and the fraction is the time of day, matching ScGetActTime.
-    "NOW": lambda _a: "np.float64((dt.datetime.now() - dt.datetime(1899, 12, 30)) / dt.timedelta(days=1))",
+    "TODAY": lambda _a: "np.float64(calc.toserial(dt.date.today()))",
+    "NOW": lambda _a: "np.float64(calc.toserial(dt.datetime.now()))",
     "YEAR": _calc("year", 1, 1),
     "MONTH": _calc("month", 1, 1),
     "DAY": _calc("day", 1, 1),
