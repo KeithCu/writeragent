@@ -38,7 +38,7 @@ class TranslationError(ValueError):
     def __init__(self, reason: ReportCode, message: str) -> None:
         super().__init__(message)
         self.reason: ReportCode = reason
-        self.function = ""  # the innermost function being translated
+        self.function: str = ""  # the innermost function being translated
 
 
 def _range_key(ref: str) -> str:
