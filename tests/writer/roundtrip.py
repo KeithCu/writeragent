@@ -91,7 +91,7 @@ class RoundtripMismatchError(AssertionError):
 
     ``visible`` lists the changes a reader of the document would see (see :func:`visible`). It is
     empty when only hidden properties changed, and None when the failure is not a comparison of
-    two wide snapshots.
+    two wide snapshots without ``include_direct``.
     """
 
     def __init__(self, message: str, visible: list[str] | None = None) -> None:
@@ -638,6 +638,7 @@ def snapshot(doc: Any, *, include_direct: bool = False, wide: bool = True) -> di
     first_page_style = _get(cur, "PageStyleName")
 
     return {
+        "direct_pairs": include_direct,
         "body": body,
         "notes": notes,
         "bookmarks": bookmarks,
@@ -691,13 +692,14 @@ _VISIBLE_PARA = (
     "ParaLineSpacing",
     "ParaTopMargin",
     "ParaBottomMargin",
+    "ParaBackColor",
     "PageDescName",
     "BreakType",
     "PageNumberOffset",
 )
 # An empty paragraph shows none of these.
-_VISIBLE_TEXT_PARA = ("ParaAdjust", "ParaLeftMargin", "ParaRightMargin", "ParaFirstLineIndent", "ParaBackColor", "WritingMode")
-_VISIBLE_TABLE = ("rows", "cols", "cell_names", "Width", "HoriOrient", "RepeatHeadline", "HeaderRowCount", "TableColumnSeparators")
+_VISIBLE_TEXT_PARA = ("ParaAdjust", "ParaLeftMargin", "ParaRightMargin", "ParaFirstLineIndent", "WritingMode")
+_VISIBLE_TABLE = ("rows", "cols", "cell_names", "Width", "HoriOrient", "RepeatHeadline", "HeaderRowCount", "TableColumnSeparators", "BreakType", "PageDescName")
 # Portions that mark a place in the text without showing anything.
 _UNSEEN_PORTIONS = frozenset({"Bookmark", "ReferenceMark", "DocumentIndexMark", "InContentMetadata", "ContentControl", "Redline"})
 
@@ -792,7 +794,7 @@ def visible(snap: dict[str, Any]) -> dict[str, Any]:
         "body": _visible_elements(snap["body"]),
         "notes": [(kind, label, _visible_elements(els)) for kind, label, els in snap["notes"]],
         "sections": sorted(((shown, cols) for shown, _locked, cols in snap["sections"].values()), key=repr),
-        "frames": [(anchor, _visible_elements(els)) for _name, anchor, els in snap["frames"]],
+        "frames": sorted(((anchor, _visible_elements(els)) for _name, anchor, els in snap["frames"]), key=repr),
         "graphics": sorted((g[1:] for g in snap["graphics"]), key=repr),
         "embedded": sorted((e[1:] for e in snap["embedded"]), key=repr),
         "shapes": snap["shapes"],
@@ -827,6 +829,14 @@ def _parse_elements(html: str) -> list[dict[str, Any]]:
     return out
 
 
+def _find_in_text(html: str, needle: str, start: int, end: int) -> int:
+    """``html.find`` that skips hits inside a tag, such as the same words in a link's address."""
+    pos = html.find(needle, start, end)
+    while pos >= 0 and html.rfind("<", 0, pos) > html.rfind(">", 0, pos):
+        pos = html.find(needle, pos + 1, end)
+    return pos
+
+
 def block_span_for(
     html: str, needle: str, *, search_from: int = 0, search_to: int | None = None
 ) -> tuple[int, int, str] | None:
@@ -840,9 +850,9 @@ def block_span_for(
     ]
     norm_needle = needle.replace("\xa0", " ")
     chosen: dict[str, Any] | None = None
-    pos = html.find(needle, search_from, hi)
+    pos = _find_in_text(html, needle, search_from, hi)
     if pos < 0:
-        pos = html.find(html_mod.escape(needle, quote=False), search_from, hi)
+        pos = _find_in_text(html, html_mod.escape(needle, quote=False), search_from, hi)
     if pos >= 0:
         holds = [e for e in candidates if e["start"] <= pos < e["end"]]
         if holds:
@@ -1007,8 +1017,9 @@ def _check_diff(op: RoundTripOp, label: str, expected: dict[str, Any], actual: d
     changed = differences(expected, actual)
     if changed:
         tail = f"\nread: {html[:600]}" if html else ""
-        # Only a wide snapshot has the draw-page lists; recorded outcomes and ``wide=False`` do not.
-        seen = differences(visible(expected), visible(actual)) if "graphics" in expected else None
+        # Recorded outcomes and ``wide=False`` snapshots lack the look of the text; ``include_direct`` ones pair it.
+        plain = expected.get("direct_pairs") is False
+        seen = differences(visible(expected), visible(actual)) if plain else None
         raise RoundtripMismatchError(f"{op} write-back of {label} changed it:\n" + "\n".join(changed[:30]) + tail, seen)
 
 

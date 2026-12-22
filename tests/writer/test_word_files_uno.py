@@ -103,9 +103,11 @@ def test_word_files_uno(ctx: Any) -> None:
     folder = os.environ.get("WRITERAGENT_WORD_FILES")
     if not folder:
         raise unittest.SkipTest("set WRITERAGENT_WORD_FILES to a folder of .docx files")
+    sources = sorted(Path(folder).glob("*.docx"))
+    assert sources, f"no .docx files in {folder}"
     totals: Counter[str] = Counter()
     damaged: list[str] = []
-    for source in sorted(Path(folder).glob("*.docx")):
+    for source in sources:
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as work:
             copy = Path(work) / "in.docx"
             shutil.copyfile(source, copy)
