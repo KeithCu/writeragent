@@ -110,8 +110,9 @@ _NOT_LABELS = frozenset("beep do end loop next return stop wend else".split())
 _ATTRIBUTE_RE = re.compile(r"\s*Attribute\s+[\w.]*VB_", re.IGNORECASE)
 _CONTINUED_RE = re.compile(r"(?:^|[ \t])_[ \t]*$")
 _HEADER_RE = re.compile(r"\s*(?:(?:public|private|friend|global)\s+)?(?P<static>static\s+)?(?P<kind>sub|function|property\s+(?:get|let|set))\s+(?=(?P<name>[^\W\d]\w*))", re.IGNORECASE)
-_END_RE = re.compile(r"(?:^|:)\s*end\s+(?:sub|function|property)\s*(?:'.*)?$", re.IGNORECASE)
-_DIRECTIVE_RE = re.compile(r"\s*#\s*(?:if|elseif|else|end|const)\b", re.IGNORECASE)
+# "End Function", also behind a colon that is not in a text or a comment.
+_END_RE = re.compile(r"""(?P<before>(?:(?!\s*rem\b)(?:[^'":]|"[^"]*")*:)*)\s*end\s+(?:sub|function|property)\s*(?:'.*)?$""", re.IGNORECASE)
+_DIRECTIVE_RE = re.compile(r"\s*#\s*(?P<word>if|elseif|else|end|const)\b", re.IGNORECASE)
 
 
 def _tokens(text: str, line: int) -> Iterator[Token]:
@@ -498,17 +499,18 @@ class _Parser:
         self.expect("then")
         if self.peek().kind not in ("eol", "comment"):
             body = self.line_block()
-            return If(line, (Branch(test, body),), self.line_block() if self.accept("else") else None)
+            return If(line, (Branch(line, test, body),), self.line_block() if self.accept("else") else None)
         stops = (("elseif",), ("else",), ("end", "if"), ("endif",))
-        branches = [Branch(test, self.block(*stops))]
-        while self.accept("elseif"):
+        branches = [Branch(line, test, self.block(*stops))]
+        while self.next_is("elseif"):
+            line = self.take().line
             test = self.expression()
             self.expect("then")
-            branches.append(Branch(test, self.block(*stops)))
+            branches.append(Branch(line, test, self.block(*stops)))
         otherwise = self.block(("end", "if"), ("endif",)) if self.accept("else") else None
         if not self.accept("endif"):
             self.expect("end", "if")
-        return If(line, tuple(branches), otherwise)
+        return If(branches[0].line, tuple(branches), otherwise)
 
     def read_select(self, line: int) -> Stmt:
         self.expect("case")
@@ -516,9 +518,10 @@ class _Parser:
         stops = (("case",), ("end", "select"))
         before = self.block(*stops)  # comments only
         cases: list[Case] = []
-        while self.accept("case"):
+        while self.next_is("case"):
+            case_line = self.take().line
             tests = None if self.accept("else") else self.comma_list(self.case_test)
-            cases.append(Case(tests, before + self.block(*stops)))
+            cases.append(Case(case_line, tests, before + self.block(*stops)))
             before = ()
         self.expect("end", "select")
         return Select(line, subject, tuple(cases))
@@ -619,8 +622,11 @@ def _read_procedure(header: re.Match[str], lines: list[tuple[int, str]]) -> Proc
     return procedure
 
 
-def _read_module_line(module: Module, parser: _Parser) -> None:
-    """A line outside the procedures: options, constants, variables, DLL functions."""
+def _read_module_line(module: Module, parser: _Parser, is_conditional: bool) -> None:
+    """A line outside the procedures: options, constants, variables, DLL functions.
+
+    *is_conditional*: it stands inside ``#If``, where a constant may not be the one that is used.
+    """
     if parser.accept("option"):
         module.compare_text = module.compare_text or parser.accept("compare", "text")
         if parser.accept("base"):
@@ -635,6 +641,8 @@ def _read_module_line(module: Module, parser: _Parser) -> None:
         parser.pos += 1  # Function or Sub
         module.dll_functions.add(key(split_type_suffix(parser.take_name())[0]))
     elif parser.accept("const"):
+        if is_conditional:
+            return
         module.constants.update((key(constant.name), constant) for constant in parser.comma_list(parser.constant))
     elif is_declaration:
         module.variables.update(key(variable.name) for variable in parser.comma_list(parser.variable))
@@ -662,31 +670,37 @@ def parse_module(name: str, text: str) -> Module:
     """Read one module. A module-level line that is not understood is left out."""
     module = Module(name)
     lines = _logical_lines(text)
+    is_conditional = False
     for number, line in lines:
+        directive = _DIRECTIVE_RE.match(line)
+        if directive is not None:
+            if directive["word"].lower() != "const":
+                is_conditional = directive["word"].lower() != "end"
+            continue
         header = _HEADER_RE.match(line)
         if header is not None:
             procedure_lines = [(number, line)]
-            while _END_RE.search(procedure_lines[-1][1]) is None:
+            while _END_RE.match(procedure_lines[-1][1]) is None:
                 following = next(lines, None)
                 if following is None:
                     break
                 procedure_lines.append(following)
             last_number, last = procedure_lines[-1]
-            procedure_lines[-1] = (last_number, _END_RE.sub("", last))
+            procedure_lines[-1] = (last_number, _END_RE.sub(r"\g<before>", last))
             module.procedures.append(_read_procedure(header, procedure_lines))
             continue
         block = _TYPE_RE.match(line)
+        members: list[str] = []  # the lines inside it
         if block is not None:
-            members = []
             for _number, member in lines:
                 if re.match(rf"\s*end\s+{block['kind']}\b", member, re.IGNORECASE):
                     break
                 members.append(member)
-            if block["kind"].lower() == "enum":
-                _read_enum(module, members)
-            continue
         try:
-            _read_module_line(module, _Parser(list(_tokens(line, number))))
+            if block is None:
+                _read_module_line(module, _Parser(list(_tokens(line, number))), is_conditional)
+            elif block["kind"].lower() == "enum":
+                _read_enum(module, members)
         except VbaSyntaxError:
             continue
     return module

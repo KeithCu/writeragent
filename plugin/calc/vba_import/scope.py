@@ -16,8 +16,10 @@ from enum import Enum
 
 from plugin.calc.vba_import.nodes import (
     Assign,
+    Branch,
     Call,
     CallStmt,
+    Case,
     Declare,
     Expr,
     For,
@@ -34,7 +36,6 @@ from plugin.calc.vba_import.nodes import (
     Stmt,
     Variable,
     children,
-    expressions,
     key,
     statements,
 )
@@ -55,6 +56,7 @@ class Reason(Enum):
     DIALOG = "dialog"
     STATE = "state"
     CHANGES = "changes"
+    WRITES = "writes"
     JUMP = "jump"
     ARRAY_RESULT = "array result"
     STATEMENT = "statement"
@@ -86,6 +88,7 @@ def _sentence(reason: Reason) -> str:
         Reason.DIALOG: _("Line {line} shows a dialog ({word})."),
         Reason.STATE: _("Line {line} uses a value kept between calls ({word})."),
         Reason.CHANGES: _("Line {line} gives another answer on each run ({word})."),
+        Reason.WRITES: _("Line {line} changes a cell ({word})."),
         Reason.JUMP: _("Line {line} jumps to another line ({word})."),
         Reason.ARRAY_RESULT: _("Line {line}: the function returns more than one value ({word})."),
         Reason.STATEMENT: _("Line {line} uses a statement that is not converted ({word})."),
@@ -174,9 +177,9 @@ class Project:
         self.variables = {name for module in modules for name in module.variables}
         self.dll_functions = {name for module in modules for name in module.dll_functions}
 
-    def constant(self, name: str, module: Module) -> Variable | None:
-        """The Const or Enum member *name* that code in *module* sees; its own one hides the others."""
-        return next((m.constants[name] for m in (module, *self.modules) if name in m.constants), None)
+    def constant(self, name: str, module: Module) -> tuple[Variable, Module] | None:
+        """The Const or Enum member *name* that code in *module* sees, with its module; its own one hides the others."""
+        return next(((m.constants[name], m) for m in (module, *self.modules) if name in m.constants), None)
 
 
 @final
@@ -256,8 +259,19 @@ class _Scope:
             self.add(Reason.STATEMENT, statement.word)
         elif isinstance(statement, CallStmt) and self.is_volatile(statement.target):
             return
-        for expression in expressions(statement):
-            self.check_expression(expression)
+        elif isinstance(statement, Assign) and not statement.is_set and self.is_cell(statement.target):
+            self.add(Reason.WRITES, ".".join(_dotted(statement.target)))
+        for part in children(statement):
+            self.line = part.line if isinstance(part, (Branch, Case)) else statement.line
+            for expression in (part,) if isinstance(part, Expr) else () if isinstance(part, Stmt) else children(part):
+                if isinstance(expression, Expr):
+                    self.check_expression(expression)
+
+    def is_cell(self, target: Expr) -> bool:
+        """``rng.Value`` for any range argument; ``rng`` and ``rng(1)`` where the type says that it is a range."""
+        if not self.is_range(target):
+            return False
+        return isinstance(target, Member) or self.types[key(_dotted(target)[0])] not in (None, "variant")
 
     def is_volatile(self, target: Expr) -> bool:
         if [key(name) for name in _dotted(target)] != ["application", "volatile"]:

@@ -21,7 +21,7 @@ from typing import Any
 import uuid
 
 from plugin.calc.address_utils import format_address
-from plugin.calc.calc_utils import FORMULA_RESULT_VALUE
+from plugin.calc.calc_utils import CELL_FLAG_FORMULA, FORMULA_RESULT_VALUE
 from plugin.calc.vba_import.kinds import Kind
 from plugin.calc.vba_import.nodes import key
 from plugin.calc.vba_import.saved_answers import ERROR, excel_answers
@@ -33,6 +33,7 @@ from plugin.framework.errors import best_effort
 from plugin.framework.i18n import _
 from plugin.framework.scratch_writer import load_scratch_document
 from plugin.framework.uno_context import create_property_value, get_ctx, get_desktop
+from plugin.scripting.config_limits import configured_python_max_data_cells
 from plugin.scripting.document_scripts import get_calc_init_script, is_document_readonly_for_scripts, set_calc_init_script
 from plugin.scripting.named_scripts import script_body_hash
 from plugin.scripting.venv_worker import run_code_in_user_venv
@@ -45,7 +46,9 @@ _IMPORTS = {("math", None), ("writeragent.scripting.vba", "vba")}
 _START = "# --- VBA functions, converted by WriterAgent ---"
 _END = "# --- end of the VBA functions ---"
 _BLOCK_RE = re.compile(rf"\n*{_START}\n.*?{_END}\n?", re.DOTALL)
-_CELL_RE = re.compile(r"\s*(?:\$?(?:'(?P<quoted>(?:[^']|'')+)'|(?P<sheet>[^.'!;()\s]+))\.)?(?P<cell>\$?[A-Z]{1,3}\$?[0-9]+)\s*")
+_CELL_RE = re.compile(r"\s*(?:\$?(?:'(?P<quoted>(?:[^']|'')+)'|(?P<sheet>[^.'!;()\s]+))\.)?(?P<cell>\$?[A-Z]{1,3}\$?[0-9]+)(?P<end>:\$?[A-Z]{1,3}\$?[0-9]+)?\s*")
+# Functions that give a range, also to a function that wants one.
+_GIVES_RANGE_RE = re.compile(r"\s*(?:CHOOSE|INDEX|INDIRECT|OFFSET)\s*\(.*\)\s*", re.DOTALL | re.IGNORECASE)
 # An argument that is a logical value. =PY() gets 1 or 0 for it, and VBA counts True as -1.
 _LOGICAL_RE = re.compile(r"\s*(?:TRUE|FALSE|NOT|AND|OR|XOR|EXACT|IS(?:BLANK|ERR|ERROR|EVEN|FORMULA|LOGICAL|NA|NONTEXT|NUMBER|ODD|REF|TEXT))\s*|.*[<>=].*", re.DOTALL | re.IGNORECASE)
 _DATE_FORMAT, _LOGICAL_FORMAT = 2, 1024  # com.sun.star.util.NumberFormat
@@ -115,6 +118,7 @@ class _Workbook:
     cells: Cells
     excel: dict[tuple[str, str], object]  # the answers that Excel saved
     before: dict[tuple[str, str], object]  # what the cells show now
+    types: dict[tuple[str, str], int]  # by sheet and argument
 
     def __init__(self, doc: Any, functions: dict[str, SurveyedFunction]) -> None:
         self.doc = doc
@@ -125,19 +129,53 @@ class _Workbook:
         wanted = self.cells.keys()
         self.excel = best_effort(lambda: excel_answers(path, wanted), "read the answers saved in the workbook", {}) if path and path.lower().endswith(".xlsm") else {}
         # An error here often means only that macros are off, so it says nothing about the function.
+        self.types: dict[tuple[str, str], int] = {}
         self.before = {place: answer for place, cell in self.cells.items() if (answer := _shown(_uno_cell(doc, cell))) is not ERROR}
 
     def is_fixed(self, cell: CallingCell) -> bool:
         """An array formula ``{=F()}``, or a cell on a protected sheet."""
         return cell.formula.startswith("{") or self.doc.Sheets.getByName(cell.sheet).isProtected()
 
-    def has_format(self, sheet: str, argument: str, format_type: int) -> bool:
+    def cells_of(self, sheet: str, argument: str) -> Any | None:
+        """The cells that *argument* names: ``A1``, ``Rates.$A$1:$B$9`` or a range name."""
         match = _CELL_RE.fullmatch(argument)
-        if match is None:
-            return False
-        named = match["sheet"] or (match["quoted"] or "").replace("''", "'")
-        cell = self.doc.Sheets.getByName(named or sheet).getCellRangeByName(match["cell"])
-        return bool(self.doc.getNumberFormats().getByKey(cell.NumberFormat).Type & format_type)
+        if match is not None:
+            named = match["sheet"] or (match["quoted"] or "").replace("''", "'")
+            return self.doc.Sheets.getByName(named or sheet).getCellRangeByName(match["cell"] + (match["end"] or ""))
+        for names in (self.doc.Sheets.getByName(sheet).NamedRanges, self.doc.NamedRanges):
+            if names.hasByName(argument.strip()):
+                return names.getByName(argument.strip()).getReferredCells()
+        return None
+
+    def format_types(self, sheet: str, argument: str) -> int:
+        """Every type of number format (com.sun.star.util.NumberFormat) that the cells of *argument* have."""
+        types = self.types.get((sheet, argument))
+        if types is None:
+            types = 0
+            cells = self.cells_of(sheet, argument)
+            if cells is not None:
+                formats = self.doc.getNumberFormats()
+                ranges = cells.getUniqueCellFormatRanges()
+                parts = [ranges.getByIndex(i) for i in range(ranges.getCount())]
+                # A formula without a format shows its answer as a date where it is one.
+                formulas = cells.queryContentCells(CELL_FLAG_FORMULA).getCells().createEnumeration()
+                while formulas.hasMoreElements():
+                    parts.append(formulas.nextElement())
+                for number_format in {part.NumberFormat for part in parts}:
+                    types |= formats.getByKey(number_format).Type
+            self.types[sheet, argument] = types
+        return types
+
+    def has_format(self, sheet: str, argument: str, format_type: int) -> bool:
+        return bool(self.format_types(sheet, argument) & format_type)
+
+    def is_range(self, sheet: str, argument: str) -> bool:
+        """Whether *argument* is a range that ``=PY()`` takes, and not a value."""
+        cells = self.cells_of(sheet, argument)
+        if cells is None:
+            return _GIVES_RANGE_RE.fullmatch(argument) is not None
+        address = cells.getRangeAddress()
+        return (address.EndRow - address.StartRow + 1) * (address.EndColumn - address.StartColumn + 1) <= configured_python_max_data_cells()
 
     def is_logical(self, sheet: str, argument: str) -> bool:
         outside = re.sub(r'"[^"]*"', "", argument)
@@ -158,7 +196,8 @@ class _Workbook:
             for argument, kind in zip(arguments, function.arguments, strict=False):
                 stays |= not argument.strip()
                 stays |= kind is not Kind.FLAG and self.is_logical(cell.sheet, argument)
-                stays |= kind in (Kind.TEXT, Kind.ANY) and self.has_format(cell.sheet, argument, _DATE_FORMAT)
+                stays |= kind in (Kind.TEXT, Kind.ANY, Kind.RANGE) and self.has_format(cell.sheet, argument, _DATE_FORMAT)
+                stays |= kind in (Kind.RANGE, Kind.NUMBER_RANGE) and not self.is_range(cell.sheet, argument)
             stays |= not function.required <= len(arguments) <= len(function.arguments)
             values = ["data"] if len(arguments) == 1 else [f"data[{i}]" for i in range(len(arguments))]
             data = [self.with_blank(argument.strip(), kind) for argument, kind in zip(arguments, function.arguments, strict=False)]
@@ -173,7 +212,8 @@ class _Workbook:
     def with_blank(self, argument: str, kind: Kind) -> str:
         """An empty cell arrives in =PY() as 0, and as a blank when it is written ``A1:A1``. As text the two differ."""
         match = _CELL_RE.fullmatch(argument)
-        return f"{argument}:{match['cell']}" if match is not None and kind in (Kind.TEXT, Kind.ANY) else argument
+        is_cell = match is not None and match["end"] is None
+        return f"{argument}:{match['cell']}" if is_cell and kind in (Kind.TEXT, Kind.ANY, Kind.RANGE, Kind.NUMBER_RANGE) else argument
 
     def expected(self, place: tuple[str, str]) -> object:
         return self.excel.get(place, self.before.get(place))
@@ -273,6 +313,9 @@ def plan_conversion(doc: Any) -> Plan:
     """Try the conversion in a copy of *doc*; `apply` makes the changes."""
     if is_document_readonly_for_scripts(doc):
         raise NotConverted(_("This workbook is read-only."))
+    first_day = doc.getNumberFormatSettings().getPropertyValue("NullDate")
+    if (first_day.Year, first_day.Month, first_day.Day) != (1899, 12, 30):
+        raise NotConverted(_("This workbook counts dates from {0}, and VBA from 1899-12-30.").format(f"{first_day.Year}-{first_day.Month:02}-{first_day.Day:02}"))
     surveyed = {key(f.procedure.name): f for f in survey(doc)}
     outcomes = {name: Outcome(function) for name, function in surveyed.items()}
     functions: dict[str, TranslatedFunction] = {}

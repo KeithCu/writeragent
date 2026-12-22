@@ -7,12 +7,15 @@
 from __future__ import annotations
 
 import ast
+from types import SimpleNamespace
+from typing import Any
 import zipfile
 
 import pytest
 
 from plugin.calc.vba_import.convert import Outcome, Plan, _defined_names, _new_script, _with_callers, _without_block, _Workbook
 from plugin.calc.vba_import.dialog import report
+from plugin.calc.vba_import.kinds import Kind
 from plugin.calc.vba_import.parser import parse_module
 from plugin.calc.vba_import.saved_answers import ERROR, excel_answers
 from plugin.calc.vba_import.scope import Blocker, Project, Reason
@@ -25,6 +28,8 @@ Function Note(s As String, Optional n As Long = 1) As String: Note = s & n: End 
 Function Late(b As Boolean): Late = b: End Function
 Function Total(x): Total = Fee(x) + 1: End Function
 Function Today2(): Today2 = Now: End Function
+Function Over(r As Range, limit): For Each c In r: If c > limit Then Over = Over + 1
+Next: End Function
 """
 
 
@@ -66,6 +71,11 @@ class _NoFormats(_Workbook):
     def has_format(self, sheet: str, argument: str, format_type: int) -> bool:
         return False
 
+    def cells_of(self, sheet: str, argument: str) -> Any:
+        size = {"A1": 0, "A1:A9": 8, "PRICES": 5, "A:A": 1048575}.get(argument)
+        address = SimpleNamespace(StartRow=0, EndRow=size, StartColumn=0, EndColumn=0)
+        return None if size is None else SimpleNamespace(getRangeAddress=lambda: address)
+
 
 @pytest.mark.parametrize(
     ("formula", "expected"),
@@ -86,6 +96,14 @@ class _NoFormats(_Workbook):
         ("=FEE()", None),
         ("=FEE(1;2)", None),
         ("{=FEE(B2)}", None),
+        ("=OVER(A1:A9;3)", '=PY("over(data[0], data[1])"; A1:A9; 3)'),
+        ("=OVER(PRICES;3)", '=PY("over(data[0], data[1])"; PRICES; 3)'),
+        ("=OVER(A1;3)", '=PY("over(data[0], data[1])"; A1:A1; 3)'),
+        ("=OVER(OFFSET(A1;1;0;5);3)", '=PY("over(data[0], data[1])"; OFFSET(A1;1;0;5); 3)'),
+        # A value is an error where VBA wants a range, and =PY() does not take a whole column.
+        ("=OVER(A1+1;3)", None),
+        ("=OVER({1;2};3)", None),
+        ("=OVER(A:A;3)", None),
         ("=TODAY2()", None),
         ("=FEE(B2)+TODAY2()", None),
     ],
@@ -93,6 +111,20 @@ class _NoFormats(_Workbook):
 def test_new_formula(formula, expected):
     functions = {name: function if name != "note" else TranslatedFunction(**{**vars(function), "name": "note_"}) for name, function in _translated().items()}
     assert _NoFormats(formula).new_formula(("S", "A1"), functions) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "kind"),
+    [
+        ("Function F(d): F = d + 30: End Function", Kind.NUMBER),
+        ("Function F(d As Double): F = \"Due \" & (d + 30): End Function", Kind.NUMBER),
+        ("Function F(d): F = \"Due \" & (d + 30): End Function", Kind.ANY),
+        ("Function F(d): F = G(d + 30): End Function\nFunction G(s As String): G = s: End Function", Kind.ANY),
+    ],
+)
+def test_a_number_that_ends_as_text_must_not_be_a_date(source, kind):
+    answer = translate(Project([parse_module("M", source)]))["f"]
+    assert isinstance(answer, TranslatedFunction) and answer.arguments == (kind,)
 
 
 def test_calls_in_an_array_formula_are_found():

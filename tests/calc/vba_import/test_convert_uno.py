@@ -14,6 +14,8 @@ from __future__ import annotations
 from unittest.mock import patch
 
 from com.sun.star.lang import Locale
+from com.sun.star.table import CellAddress
+from com.sun.star.util import Date
 from com.sun.star.util.NumberFormat import DATE, LOGICAL
 
 from plugin.calc.vba_import import convert
@@ -96,6 +98,39 @@ def test_convert_cells_uno(ctx, doc):
         doc.BasicLibraries.removeLibrary("VBAProject")
         set_calc_init_script(doc, "")
         doc.Sheets.removeByName("My dates")
+
+
+@native_test
+@with_native_doc("calc")
+def test_formats_in_a_range_uno(ctx, doc):
+    """The cells of a range can have different formats, and a formula shows a date without a format of its own."""
+    sheet = doc.Sheets.getByIndex(0)
+    formats = doc.getNumberFormats()
+    for address, formula in (("A1", "1"), ("A2", "2"), ("B1", "=DATE(2024;1;2)"), ("C1", "=TRUE()"), ("D3", "3")):
+        sheet.getCellRangeByName(address).setFormula(formula)
+    sheet.getCellRangeByName("D3").NumberFormat = formats.getStandardFormat(DATE, Locale())
+    doc.NamedRanges.addNewByName("MyPrices", f"$'{sheet.getName()}'.$D$1:$D$4", CellAddress(), 0)
+    workbook = convert._Workbook(doc, {})
+    try:
+        found = {a: (workbook.has_format(sheet.getName(), a, DATE), workbook.has_format(sheet.getName(), a, LOGICAL)) for a in ("A1:A9", "$A$1:$B$2", "A1:C1", "D1:D2", "D1:D4", "MyPrices", "A1+1")}
+        assert found == {"A1:A9": (False, False), "$A$1:$B$2": (True, False), "A1:C1": (True, True), "D1:D2": (False, False), "D1:D4": (True, False), "MyPrices": (True, False), "A1+1": (False, False)}, found
+    finally:
+        doc.NamedRanges.removeByName("MyPrices")
+
+
+@native_test
+@with_native_doc("calc")
+def test_dates_from_another_day_uno(ctx, doc):
+    settings = doc.getNumberFormatSettings()
+    first_day = settings.getPropertyValue("NullDate")
+    try:
+        settings.setPropertyValue("NullDate", Date(1, 1, 1904))
+        plan_conversion(doc)
+        raise AssertionError("converted")
+    except convert.NotConverted as error:
+        assert "1904-01-01" in str(error), error
+    finally:
+        settings.setPropertyValue("NullDate", first_day)
 
 
 @native_test
