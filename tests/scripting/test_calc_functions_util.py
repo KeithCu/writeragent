@@ -961,3 +961,12 @@ def test_text_compare_follows_the_document_case_setting():
         assert compare_cells("a", "A") == 1
     finally:
         reset_doc_settings(token)
+
+
+def test_whole_number_reads_text_like_calc():
+    # Calc's number scan reads an index typed as text (poi-lookup-test-cases VL-oddArgs B18).
+    assert whole_number("TRUE") == 1
+    assert whole_number(" false ") == 0
+    assert whole_number("2") == 2
+    with pytest.raises(ValueError):
+        whole_number("two")

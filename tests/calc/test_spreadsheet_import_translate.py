@@ -421,7 +421,8 @@ _DB_CRIT_SINGLE = [["Tree", "Height"], ["Apple", ">15"]]
         pytest.param('=N("abc")', [], 0.0, id="n_str"),
         pytest.param("=TYPE(123)", [], 1.0, id="type_num"),
         pytest.param('=TYPE("abc")', [], 2.0, id="type_str"),
-        pytest.param("=TYPE(TRUE)", [], 4.0, id="type_bool"),
+        # LibreOffice 26.8 gives 1 for a logical (Excel gives 4).
+        pytest.param("=TYPE(TRUE)", [], 1.0, id="type_bool"),
         # Lookup, date/time, logic, char, database
         pytest.param('=CHOOSE(2; "a"; "b"; "c")', [], "b", id="choose"),
         pytest.param("=ADDRESS(1; 1)", [], "$A$1", id="address"),
@@ -1880,3 +1881,60 @@ def test_number_aggregates_skip_empty_cells_and_text(formula, data, expected):
     res = translate_formula(formula, "Z9")
     assert res.ok
     assert eval(res.code, {"calc": calc, "np": np, "math": math, "data": data}) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(
+    ("formula", "expected"),
+    [
+        # LibreOffice 26.8: a quoted error is text, and a logical is a number.
+        ('=ISERROR("#N/A")', False),
+        ('=ISNA("#N/A")', False),
+        ('=ISERR("#DIV/0!")', False),
+        ("=TYPE(TRUE())", 1.0),
+        ("=TYPE(1=1)", 1.0),
+    ],
+)
+def test_quoted_errors_are_text_and_logicals_are_numbers(formula, expected):
+    res = translate_formula(formula, "A1")
+    assert res.ok
+    assert eval(res.code, {"calc": calc, "np": np, "math": math}) == expected
+
+
+@pytest.mark.parametrize(
+    ("spaced", "plain"),
+    [
+        pytest.param("=SUM( A1:A3 )", "=SUM(A1:A3)", id="inside_parentheses"),
+        pytest.param("=A1 + B1", "=A1+B1", id="around_operator"),
+        pytest.param("=(A1 )*2", "=(A1)*2", id="before_close"),
+        pytest.param("=SUMPRODUCT($K$4:$K$9 * $J$4:$J$9;$L$4:$L$9=L4)", "=SUMPRODUCT($K$4:$K$9*$J$4:$J$9;$L$4:$L$9=L4)", id="range_product"),
+        pytest.param("=IPMT(0.06/52; 30; 4*52; 8000; 0 ;1)", "=IPMT(0.06/52;30;4*52;8000;0;1)", id="before_separator"),
+        pytest.param('=COUNTIFS(AF2:AF7; "<" & AF6;AG2:AG7;"<" & AG4)', '=COUNTIFS(AF2:AF7;"<"&AF6;AG2:AG7;"<"&AG4)', id="around_concat"),
+        pytest.param('=TEXT(4.34 ;"0.0")', '=TEXT(4.34;"0.0")', id="number_then_separator"),
+        pytest.param('=SWITCH( I2; 1; "Amy"; "x" )', '=SWITCH(I2;1;"Amy";"x")', id="function_padding"),
+    ],
+)
+def test_spaces_in_a_formula_are_ignored(spaced, plain):
+    # The tokenizer peeked past a space with next(), which moved on and lost tokens.
+    res = translate_formula(spaced, "Z1")
+    assert res.ok, res.reason
+    assert res == translate_formula(plain, "Z1")
+
+
+def test_space_between_two_ranges_stays_native():
+    # A space between two references is an intersection, which is not translated.
+    res = translate_formula("=SUM(A1:A3 B2:B5)", "Z1")
+    assert not res.ok
+    assert res.reason == "PARSE_ERROR"
+
+
+@pytest.mark.parametrize(
+    ("formula", "expected"),
+    [
+        # A quoted error is text, also when an IF branch gives it to ISNA or TYPE.
+        pytest.param('=ISNA(IF(TRUE();"#N/A";"x"))', False, id="isna_of_branch"),
+        pytest.param('=TYPE("#N/A")', 2.0, id="type_of_literal"),
+        pytest.param('=TYPE(IF(TRUE();"#N/A";1))', 2.0, id="type_of_branch"),
+    ],
+)
+def test_quoted_error_text_in_a_branch_stays_text(formula, expected):
+    assert exec_result(translate_formula(formula, "Z1"), []) == expected

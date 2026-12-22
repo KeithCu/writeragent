@@ -66,7 +66,7 @@ WORKFLOW_TASK_PREFIXES: tuple[str, ...] = ("TODO-AI", "FIX", "QUESTION", "VALIDA
 # Local sentence-transformers default until multi-model bench picks a winner (docs/embeddings.md).
 DEFAULT_EMBEDDING_MODEL = "paraphrase-multilingual-MiniLM-L12-v2"
 # Host corpus_meta.json schema version (docs/embeddings.md).
-EMBEDDINGS_SCHEMA_VERSION = "6"
+EMBEDDINGS_SCHEMA_VERSION = "7"
 # Background folder index tick when embeddings cache is enabled (docs/embeddings.md).
 EMBEDDINGS_INDEX_INTERVAL_S = 300
 # Worker heartbeat during long folder maintain RPC (docs/embeddings.md).

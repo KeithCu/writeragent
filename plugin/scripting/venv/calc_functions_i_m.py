@@ -565,6 +565,9 @@ def islogical(val: Any) -> bool:
 def isna(val: Any) -> bool:
     """True for the two tokens egress shows as #N/A or a NaN carrying #N/A."""
     val = cell_value(val)
+    if isinstance(val, CalcText):
+        # A quoted "#N/A" in the formula is text (ISNA("#N/A") is FALSE).
+        return False
     if isinstance(val, str):
         return val.strip() in ("#N/A", "#N/A N/A")
     return is_calc_error(val) and nan_error_code(float(val)) == 0x7FFF

@@ -15,6 +15,7 @@ from plugin.embeddings.embeddings_fs import ParagraphChunk, WriterFileEntry
 from plugin.embeddings.venv import embeddings_folder_maintain
 from plugin.embeddings.venv.embeddings_zvec import maintain_folder_zvec
 from plugin.embeddings.venv.heartbeat_throttle import HeartbeatThrottle
+from plugin.framework.constants import EMBEDDINGS_SCHEMA_VERSION
 
 
 def _write_min_odt(path: Path, text: str = "Hello") -> None:
@@ -62,7 +63,7 @@ def test_maintain_incremental_skips_fresh_file(tmp_path: Path):
     # maybe_upgrade_legacy_index wipe corpus.db before the incremental pass, so a
     # file that is already indexed looks stale and is re-embedded.
     meta.write_text(
-        '{"schema_version":"6","embedding_model":"all-MiniLM-L6-v2","chunk_count":"1"}',
+        f'{{"schema_version":"{EMBEDDINGS_SCHEMA_VERSION}","embedding_model":"all-MiniLM-L6-v2","chunk_count":"1"}}',
         encoding="utf-8",
     )
 
@@ -123,7 +124,7 @@ def test_incremental_refresh_marks_stale_on_embed_failure(tmp_path: Path):
     db_path = tmp_path / "writeragent_embeddings" / "corpus.db"
     meta.parent.mkdir(parents=True)
     meta.write_text(
-        '{"schema_version":"6","embedding_model":"all-MiniLM-L6-v2","chunk_count":"1"}',
+        f'{{"schema_version":"{EMBEDDINGS_SCHEMA_VERSION}","embedding_model":"all-MiniLM-L6-v2","chunk_count":"1"}}',
         encoding="utf-8",
     )
     import sqlite3
@@ -157,12 +158,44 @@ def test_incremental_refresh_marks_stale_on_embed_failure(tmp_path: Path):
     assert info["file_mtime"] == 0.0
 
 
+def test_schema_6_index_is_rebuilt_for_unchanged_docx(tmp_path: Path):
+    """Schema 6 indexes lack Word tracked insertions, and an unchanged mtime alone would keep them that way."""
+    import sqlite3
+    from plugin.embeddings.venv.embeddings_sqlite import ensure_schema, insert_paragraph_rows, mark_file_indexed_in_db
+
+    doc = tmp_path / "redline.docx"
+    with zipfile.ZipFile(doc, "w") as zf:
+        zf.writestr(
+            "word/document.xml",
+            """<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p>
+            <w:r><w:t xml:space="preserve">Governing law: </w:t></w:r>
+            <w:ins w:id="1" w:author="A"><w:r><w:t>Michigan</w:t></w:r></w:ins>
+            </w:p></w:body></w:document>""",
+        )
+    db_path = tmp_path / "writeragent_embeddings" / "corpus.db"
+    db_path.parent.mkdir()
+    (db_path.parent / "corpus_meta.json").write_text('{"schema_version":"6","embedding_model":"","chunk_count":"1"}', encoding="utf-8")
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    ensure_schema(conn, with_fts=True, with_vec=False)
+    insert_paragraph_rows(conn, [{"text": "Governing law:", "doc_url": doc.as_uri(), "para_index": 0, "content_hash": "old"}], with_fts=True)
+    mark_file_indexed_in_db(conn, doc.as_uri(), doc.stat().st_mtime, indexed_at=0.0)
+    conn.close()
+
+    embeddings_folder_maintain.maintain_folder_corpus(str(tmp_path), search_mode="fts")
+
+    conn = sqlite3.connect(db_path)
+    texts = [row[0] for row in conn.execute("SELECT body FROM chunks")]
+    conn.close()
+    assert texts == ["Governing law: Michigan"]
+
+
 def test_incremental_refresh_removes_deleted_files(tmp_path: Path):
     meta = tmp_path / "writeragent_embeddings" / "corpus_meta.json"
     db_path = tmp_path / "writeragent_embeddings" / "corpus.db"
     meta.parent.mkdir(parents=True)
     meta.write_text(
-        '{"schema_version":"6","embedding_model":"all-MiniLM-L6-v2","chunk_count":"1"}',
+        f'{{"schema_version":"{EMBEDDINGS_SCHEMA_VERSION}","embedding_model":"all-MiniLM-L6-v2","chunk_count":"1"}}',
         encoding="utf-8",
     )
 
@@ -208,7 +241,7 @@ def test_incremental_refresh_handles_empty_text_files(tmp_path: Path):
     db_path = tmp_path / "writeragent_embeddings" / "corpus.db"
     meta.parent.mkdir(parents=True)
     meta.write_text(
-        '{"schema_version":"6","embedding_model":"all-MiniLM-L6-v2","chunk_count":"1"}',
+        f'{{"schema_version":"{EMBEDDINGS_SCHEMA_VERSION}","embedding_model":"all-MiniLM-L6-v2","chunk_count":"1"}}',
         encoding="utf-8",
     )
 
@@ -244,7 +277,7 @@ def test_zvec_incremental_maintain_skips_matching_mtime_doc(tmp_path: Path):
     meta_dir = tmp_path / "writeragent_embeddings"
     meta_dir.mkdir(parents=True)
     meta_path = meta_dir / "corpus_meta.json"
-    meta_path.write_text('{"schema_version":"6","embedding_model":"m","chunk_count":5}', encoding="utf-8")
+    meta_path.write_text(f'{{"schema_version":"{EMBEDDINGS_SCHEMA_VERSION}","embedding_model":"m","chunk_count":5}}', encoding="utf-8")
 
     doc = tmp_path / "test.odt"
     _write_min_odt(doc, "content")
@@ -278,7 +311,7 @@ def test_zvec_incremental_maintain_does_not_skip_with_existing_meta(tmp_path: Pa
     meta_dir = tmp_path / "writeragent_embeddings"
     meta_dir.mkdir(parents=True)
     meta_path = meta_dir / "corpus_meta.json"
-    meta_path.write_text('{"schema_version":"6","embedding_model":"m","chunk_count":5}', encoding="utf-8")
+    meta_path.write_text(f'{{"schema_version":"{EMBEDDINGS_SCHEMA_VERSION}","embedding_model":"m","chunk_count":5}}', encoding="utf-8")
 
     doc = tmp_path / "test.odt"
     _write_min_odt(doc, "content")
@@ -300,7 +333,7 @@ def test_zvec_incremental_maintain_delete_failure_skips_file(tmp_path: Path):
     meta_dir = tmp_path / "writeragent_embeddings"
     meta_dir.mkdir(parents=True)
     meta_path = meta_dir / "corpus_meta.json"
-    meta_path.write_text('{"schema_version":"6","embedding_model":"m","chunk_count":5}', encoding="utf-8")
+    meta_path.write_text(f'{{"schema_version":"{EMBEDDINGS_SCHEMA_VERSION}","embedding_model":"m","chunk_count":5}}', encoding="utf-8")
 
     doc = tmp_path / "test.odt"
     _write_min_odt(doc, "content")
@@ -328,7 +361,7 @@ def test_zvec_maintain_stale_purge_failed_delete_skips_sqlite_removal(tmp_path: 
     meta_dir = tmp_path / "writeragent_embeddings"
     meta_dir.mkdir(parents=True)
     meta_path = meta_dir / "corpus_meta.json"
-    meta_path.write_text('{"schema_version":"6","embedding_model":"m","chunk_count":0}', encoding="utf-8")
+    meta_path.write_text(f'{{"schema_version":"{EMBEDDINGS_SCHEMA_VERSION}","embedding_model":"m","chunk_count":0}}', encoding="utf-8")
 
     mock_coll = MagicMock()
     mock_coll.delete_by_filter.side_effect = RuntimeError("purge I/O error")
@@ -353,7 +386,7 @@ def _write_populated_meta(listing, model: str, *, sqlite: bool = True, collectio
     (base / "corpus_meta.json").write_text(
         json.dumps(
             {
-                "schema_version": "6",
+                "schema_version": EMBEDDINGS_SCHEMA_VERSION,
                 "embedding_model": model,
                 "chunk_count": chunk_count,
                 "dim": "384",

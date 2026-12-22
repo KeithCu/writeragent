@@ -945,7 +945,8 @@ def test_text_numeric_formats_round_half_away_and_keep_separators():
 
 def test_type_errors_are_16_and_hash_text_is_text():
     assert calc.type(1) == 1.0
-    assert calc.type(True) == 4.0
+    # LibreOffice gives 1 for a logical (Excel gives 4).
+    assert calc.type(True) == 1.0
     assert calc.type("hello") == 2.0
     assert calc.type("") == 2.0
     assert calc.type("#hashtag") == 2.0
