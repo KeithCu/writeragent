@@ -1,0 +1,1419 @@
+# WriterAgent - AI Writing Assistant for LibreOffice
+# Copyright (c) 2026 KeithCu (modifications and relicensing)
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+"""Compiled ``=PY()`` engine: the sandbox policy as guards inside compiled code.
+
+``local_python_executor`` (``lpe`` below) evaluates a script node by node and checks every value on
+the way. This engine rewrites the syntax tree once, so that each place where a value enters the
+script calls a guard, then compiles the tree and lets CPython run it. The guards call the policy
+functions of ``lpe``; this module holds no policy of its own beyond what compiled code adds
+(frames, code objects, the alarm).
+
+The rule the rewrite follows: every value is checked where it enters the script, and after that a
+name only holds checked values. See docs/scripting/compiled-py-engine-plan.md.
+
+Guards live in the constants of the compiled code, not in a namespace. The rewriter emits a
+placeholder string for each guard and ``_bind`` swaps in the function. A script has no name to
+shadow and nothing to assign.
+"""
+
+from __future__ import annotations
+
+import ast
+import builtins
+import contextlib
+import functools
+import importlib.abc
+import importlib.machinery
+import itertools
+import operator
+import re
+import signal
+import string
+import sys
+import threading
+import time
+import types
+import uuid
+import warnings
+from collections import OrderedDict
+from typing import TYPE_CHECKING, Any, NoReturn, final
+
+from plugin.contrib.smolagents import local_python_executor as lpe
+from plugin.contrib.smolagents.local_python_executor import ExecutionTimeoutError, InterpreterError
+from plugin.framework.errors import is_disposal
+from plugin.scripting.sandbox import active_blocked_imports, active_extra_imports
+from plugin.scripting.sandbox_cache import _MAX_CACHED_SOURCE_CHARS, get_hot_entry, rejection_lineno
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable, Iterator
+
+# A script cannot know this text, so none of its own string constants is taken for a guard.
+_PLACEHOLDER = f"\0{uuid.uuid4().hex}:"
+
+# Tools whose result is a plain value, a container or an iterator over its arguments. A direct call
+# needs no guard: items are checked when the script takes them out.
+_DIRECT_TOOLS = frozenset({
+    "abs", "all", "any", "bool", "callable", "chr", "complex", "divmod", "enumerate", "filter", "float",
+    "hasattr", "int", "isinstance", "issubclass", "len", "list", "map", "ord", "print", "range", "repr",
+    "round", "set", "sorted", "str", "tuple", "zip",
+})
+
+# Names CPython resolves for its own use. ``__import__`` and ``__build_class__`` have to be in the
+# builtins of compiled code, where a script would otherwise find them.
+_HIDDEN_NAMES = frozenset({"__builtins__", "__import__", "__build_class__", "__class__"})
+
+# Statements this engine runs and the walker refuses. A function that changes a cell's name has to say so here.
+EXTRA_SYNTAX: frozenset[type[ast.stmt]] = frozenset({ast.Global, ast.Nonlocal})
+
+_SAFE_TYPES = frozenset({
+    type(None), bool, int, float, complex, str, bytes, range, list, tuple, set, frozenset, slice,
+    type(Ellipsis), type(NotImplemented),
+})
+_PLAIN_OWNERS = (str, list, dict, set, frozenset, tuple, int, float, bytes, bool, complex)
+_FORMAT_NAMES = ("format", "format_map")
+# (owner type, method name) pairs that need no further check when called.
+_PLAIN_METHODS = frozenset(
+    (owner, name)
+    for owner in _PLAIN_OWNERS
+    for name in dir(owner)
+    if not name.startswith("__") and not (owner is str and name in _FORMAT_NAMES)
+)
+
+# Changing the alarm or its handler would switch off the script's own time limit.
+_ALARM_FUNCTIONS = frozenset({"alarm", "pthread_kill", "pthread_sigmask", "raise_signal", "setitimer", "siginterrupt", "signal"})
+
+# After the time limit the alarm repeats, so a script that discards one alarm inside a blocking call meets the next.
+_ALARM_REPEAT_SEC = 0.2
+# The watchdog comes after the alarm, whose traceback shows where the script was.
+_WATCHDOG_DELAY_SEC = 0.1
+
+_MAX_VERDICTS = 4096
+_MAX_CODES = 256
+_MAX_POLICIES = 8
+
+_BuiltinMethod = types.BuiltinMethodType
+
+
+@final
+class _Source:
+    """The script a code object came from. It is the last constant of every code object this module makes."""
+
+    def __init__(self, label: str, code: str) -> None:
+        self.label = label
+        self.code = code
+        self._lines = lpe.PHYSICAL_LINE_END_RE.split(code)
+        self._nodes: dict[int, ast.Pass] = {}
+
+    def line_node(self, line: int) -> ast.Pass:
+        """A stand-in for source *line*, for ``lpe``'s traceback formatter.
+
+        One object per line: the formatter folds repeated entries of a recursion by comparing them.
+        """
+        node = self._nodes.get(line)
+        if node is None:
+            width = len(self._lines[line - 1].encode("utf-8"))
+            node = self._nodes[line] = ast.Pass(lineno=line, end_lineno=line, col_offset=0, end_col_offset=width)
+        return node
+
+
+def _source_of(code: types.CodeType) -> _Source | None:
+    consts = code.co_consts
+    return consts[-1] if consts and type(consts[-1]) is _Source else None
+
+
+@final
+class _Refusal(Exception):
+    """The rewriter met something the script may not do; *node* is where."""
+
+    def __init__(self, node: Any, message: str) -> None:
+        super().__init__(message)
+        self.node = node
+
+
+# ---------------------------------------------------------------------------
+# Rewriter
+# ---------------------------------------------------------------------------
+
+
+def _at(node: Any) -> dict[str, Any]:
+    return {
+        "lineno": node.lineno,
+        "col_offset": node.col_offset,
+        "end_lineno": node.end_lineno,
+        "end_col_offset": node.end_col_offset,
+    }
+
+
+def _shape(target: ast.expr | None) -> tuple[Any, ...]:
+    """Nesting of an unpacking target, for the ``unpack`` guard.
+
+    A plain target is ``()`` and ``a, (b, c)`` is ``((), ((), ()))``. With a starred part the tuple
+    is ``(Ellipsis, shapes before it, its own shape, shapes after it)``.
+    """
+    if not isinstance(target, (ast.Tuple, ast.List)):
+        return ()
+    shapes = tuple(_shape(part.value if isinstance(part, ast.Starred) else part) for part in target.elts)
+    for index, part in enumerate(target.elts):
+        if isinstance(part, ast.Starred):
+            return (Ellipsis, shapes[:index], shapes[index], shapes[index + 1:])
+    return shapes
+
+
+def _bound_names(body: Iterable[ast.stmt]) -> set[str]:
+    names: set[str] = set()
+    for node in itertools.chain.from_iterable(map(ast.walk, body)):
+        if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            names.add(node.id)
+        elif isinstance(node, ast.arg):
+            names.add(node.arg)
+        elif isinstance(node, (ast.FunctionDef, ast.ClassDef, ast.ExceptHandler)) and node.name:
+            names.add(node.name)
+    return names
+
+
+@final
+class _Rewriter(ast.NodeTransformer):
+    """Put a guard at every place where a value enters the script.
+
+    The input has passed ``validate_sandbox_ast``: node types outside ``lpe._HANDLERS`` and
+    ``EXTRA_SYNTAX``, decorators, blocked imports and forbidden dunder attributes are refused there.
+    """
+
+    def __init__(self, tools: frozenset[str], direct: frozenset[str]) -> None:
+        self._tools = tools
+        self._direct = direct
+        self._in_class = False
+        self._class_name = ""
+
+    def rewrite(self, module: ast.Module) -> ast.Module:
+        tail = len(module.body) - 1
+        body: list[ast.stmt] = []
+        for index, statement in enumerate(module.body):
+            if index == tail:
+                self._keep_value(statement, body)
+            else:
+                body.append(statement)
+        module.body = self._statements(body)
+        return module
+
+    # -- helpers
+
+    def _guard(self, name: str, at: ast.AST) -> ast.expr:
+        return ast.Constant(_PLACEHOLDER + name, **_at(at))
+
+    def _constant(self, value: Any, at: ast.AST) -> ast.expr:
+        return ast.Constant(value, **_at(at))
+
+    def _call(self, name: str, *args: ast.expr, at: ast.AST) -> ast.expr:
+        return ast.Call(self._guard(name, at), list(args), [], **_at(at))
+
+    def _statements(self, body: list[ast.stmt]) -> list[ast.stmt]:
+        out: list[ast.stmt] = []
+        for statement in body:
+            result = self.visit(statement)
+            if isinstance(result, list):
+                out.extend(result)
+            else:
+                out.append(result)
+        return out
+
+    def _deadline(self, at: ast.AST) -> ast.stmt:
+        """``if expired(): stop()``: once time is up, raises at every step until the script is gone."""
+        return ast.If(self._call("expired", at=at), [ast.Expr(self._call("stop", at=at), **_at(at))], [], **_at(at))
+
+    def _refuse_binding(self, name: str | None, node: ast.AST) -> None:
+        # A function keeps its direct calls of ``super`` when a later cell runs, so the name has to stay what it is.
+        if name in ("__builtins__", "super"):
+            raise _Refusal(node, f"Cannot assign to name '{name}'")
+
+    def _refuse_tool(self, name: str | None, node: ast.AST) -> None:
+        if name in self._tools:
+            raise _Refusal(node, f"Cannot assign to name '{name}': doing this would erase the existing tool!")
+
+    def _keep_value(self, statement: ast.stmt, out: list[ast.stmt]) -> None:
+        """Record the value of a cell's last statement, by the walker's rules for each kind of statement.
+
+        A loop or an ``if`` has the value of the last inner statement whose value is not None.
+        """
+        out.append(statement)
+        shown: ast.expr | None = None
+        if isinstance(statement, (ast.Expr, ast.Assign)) or (isinstance(statement, ast.AnnAssign) and statement.value):
+            assert statement.value is not None
+            statement.value = self._call("last", statement.value, at=statement.value)
+        elif isinstance(statement, ast.AugAssign) and isinstance(statement.target, ast.Name):
+            shown = ast.Name(statement.target.id, ast.Load(), **_at(statement))
+        elif isinstance(statement, (ast.FunctionDef, ast.ClassDef)):
+            shown = ast.Name(statement.name, ast.Load(), **_at(statement))
+        elif isinstance(statement, (ast.If, ast.For)):
+            for field in ("body", "orelse"):
+                inner: list[ast.stmt] = []
+                for child in getattr(statement, field):
+                    self._keep_value(child, inner)
+                setattr(statement, field, inner)
+        if shown is not None:
+            out.append(ast.Expr(self._call("last", shown, at=statement), **_at(statement)))
+
+    # -- names
+
+    def visit_Name(self, node: ast.Name) -> ast.expr:
+        if isinstance(node.ctx, ast.Load):
+            if node.id in _HIDDEN_NAMES:
+                return self._call("undefined", self._constant(node.id, node), at=node)
+            return node
+        self._refuse_binding(node.id, node)
+        if isinstance(node.ctx, ast.Store) and not self._in_class:
+            self._refuse_tool(node.id, node)
+        return node
+
+    def _attribute_name(self, node: ast.Attribute) -> ast.expr:
+        """The attribute's name as a constant, with a class's private names mangled as CPython does."""
+        name = node.attr
+        owner = self._class_name.lstrip("_")
+        if owner and name.startswith("__") and not name.endswith("__"):
+            name = f"_{owner}{name}"
+        return self._constant(name, node)
+
+    # -- values that enter through an expression
+
+    def visit_Constant(self, node: ast.Constant) -> ast.expr:
+        # A guard placed by _keep_value before the visit is left as it is, like any constant.
+        return node
+
+    def visit_Attribute(self, node: ast.Attribute) -> ast.expr:
+        node.value = self.visit(node.value)
+        if isinstance(node.ctx, ast.Load):
+            return self._call("attribute", node.value, self._attribute_name(node), at=node)
+        node.value = self._call("writable" if isinstance(node.ctx, ast.Store) else "deletable", node.value, at=node.value)
+        return node
+
+    def visit_Subscript(self, node: ast.Subscript) -> ast.expr:
+        self.generic_visit(node)
+        return self._call("check", node, at=node) if isinstance(node.ctx, ast.Load) else node
+
+    def visit_Call(self, node: ast.Call) -> ast.expr:
+        func = node.func
+        if isinstance(func, ast.Constant) and isinstance(func.value, str) and func.value.startswith(_PLACEHOLDER):
+            self.generic_visit(node)
+            return node
+        node.args = [self.visit(arg) for arg in node.args]
+        node.keywords = [self.visit(keyword) for keyword in node.keywords]
+        if isinstance(func, ast.Name) and func.id in self._direct:
+            return node
+        if isinstance(func, ast.Attribute):
+            node.func = self._call("method", self.visit(func.value), self._attribute_name(func), at=func)
+        else:
+            node.func = self._call("callee", self.visit(func), at=func)
+        return self._call("check", node, at=node)
+
+    # -- iteration
+
+    def _iterable(self, iterable: ast.expr, target: ast.expr) -> ast.expr:
+        if (
+            isinstance(iterable, ast.Call)
+            and isinstance(iterable.func, ast.Name)
+            and iterable.func.id == "range"
+            and "range" in self._direct
+        ):
+            return self.visit(iterable)
+        shape = self._constant(_shape(target), iterable)
+        return self._call("items", self.visit(iterable), shape, at=iterable)
+
+    def visit_For(self, node: ast.For) -> ast.stmt:
+        node.iter = self._iterable(node.iter, node.target)
+        node.target = self.visit(node.target)
+        node.body = [self._deadline(node), *self._statements(node.body)]
+        node.orelse = self._statements(node.orelse)
+        return node
+
+    def visit_While(self, node: ast.While) -> ast.stmt:
+        node.test = self.visit(node.test)
+        node.body = [self._deadline(node), *self._statements(node.body)]
+        node.orelse = self._statements(node.orelse)
+        return node
+
+    def visit_comprehension(self, node: ast.comprehension) -> ast.comprehension:
+        iterable = node.iter
+        node.iter = self._iterable(iterable, node.target)
+        node.target = self.visit(node.target)
+        running = ast.UnaryOp(ast.Not(), self._call("expired", at=iterable), **_at(iterable))
+        step = ast.BoolOp(ast.Or(), [running, self._call("stop", at=iterable)], **_at(iterable))
+        node.ifs = [step, *(self.visit(test) for test in node.ifs)]
+        return node
+
+    # -- assignment
+
+    def visit_Assign(self, node: ast.Assign) -> ast.stmt:
+        node.value = self.visit(node.value)
+        shapes = tuple(_shape(target) for target in node.targets)
+        node.targets = [self.visit(target) for target in node.targets]
+        if len(shapes) == 1 and shapes[0]:
+            node.value = self._call("unpack", node.value, self._constant(shapes[0], node), at=node.value)
+        elif any(shapes):
+            # ``a, b = c = value`` becomes ``(a, b), c = ...``, so that ``c`` gets the value itself.
+            node.value = self._call("unpack_each", node.value, self._constant(shapes, node), at=node.value)
+            node.targets = [ast.Tuple(node.targets, ast.Store(), **_at(node))]
+        return node
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> ast.stmt | list[ast.stmt]:
+        if self._in_class:
+            # A class body keeps its annotations: NamedTuple and similar bases read them.
+            self.generic_visit(node)
+            return node
+        # The walker never evaluates an annotation outside a class body.
+        if node.value is None:
+            return ast.Pass(**_at(node))
+        return self.visit_Assign(ast.Assign([node.target], node.value, **_at(node)))
+
+    # -- functions and classes
+
+    def _checked_parameters(self, args: ast.arguments, at: ast.AST) -> list[tuple[str, str]]:
+        """``(parameter, guard)`` for each parameter; C code can pass a script's function anything."""
+        for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg):
+            if arg is not None:
+                arg.annotation = None  # not evaluated by the walker either
+                self._refuse_binding(arg.arg, at)
+        checks = [(arg.arg, "check") for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)]
+        if args.vararg:
+            checks.append((args.vararg.arg, "check_all"))
+        if args.kwarg:
+            checks.append((args.kwarg.arg, "check_values"))
+        return checks
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.stmt:
+        self._refuse_binding(node.name, node)
+        node.returns = None
+        checks = self._checked_parameters(node.args, node)
+        node.args = self.visit(node.args)
+        outer, self._in_class = self._in_class, False
+        has_docstring = ast.get_docstring(node, clean=False) is not None
+        prologue: list[ast.stmt] = [self._deadline(node)]
+        for name, guard in checks:
+            value = ast.Name(name, ast.Load(), **_at(node))
+            assign: ast.stmt = ast.Assign([ast.Name(name, ast.Store(), **_at(node))], self._call(guard, value, at=node), **_at(node))
+            if guard == "check":
+                # ``check`` starts with this test. Inline, it saves a call for each plain argument.
+                new = ast.Compare(self._call("type", value, at=node), [ast.NotIn()], [self._guard("safe_types", node)], **_at(node))
+                assign = ast.If(new, [assign], [], **_at(node))
+            prologue.append(assign)
+        body = self._statements(node.body)
+        node.body = [*body[:has_docstring], *prologue, *body[has_docstring:]]
+        self._in_class = outer
+        return node
+
+    def visit_Lambda(self, node: ast.Lambda) -> ast.expr:
+        checks = self._checked_parameters(node.args, node)
+        node.args = self.visit(node.args)
+        outer, self._in_class = self._in_class, False
+        body = self.visit(node.body)
+        self._in_class = outer
+        # ``enter(a, b, *args, **kw)`` returns None, so ``or`` goes on to the body.
+        enter = ast.Call(self._guard("enter", body), [], [], **_at(body))
+        for name, guard in checks:
+            value = ast.Name(name, ast.Load(), **_at(body))
+            if guard == "check_values":
+                enter.keywords.append(ast.keyword(None, value, **_at(body)))
+            else:
+                enter.args.append(ast.Starred(value, ast.Load(), **_at(body)) if guard == "check_all" else value)
+        node.body = ast.BoolOp(ast.Or(), [enter, body], **_at(body))
+        return node
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> list[ast.stmt]:
+        self._refuse_binding(node.name, node)
+        # A function of the script may take a tool's name, because what it returns has been checked. A
+        # class may not: its metaclass can return anything, also to a direct call from an earlier cell.
+        self._refuse_tool(node.name, node)
+        node.bases = [self.visit(base) for base in node.bases]
+        for keyword in node.keywords:
+            if keyword.arg != "metaclass":
+                raise _Refusal(node, f"Unsupported class keyword argument '{keyword.arg}'")
+            keyword.value = self._call("callee", self.visit(keyword.value), at=keyword.value)
+        outer = self._in_class, self._class_name
+        self._in_class, self._class_name = True, node.name
+        node.body = self._statements(node.body)
+        self._in_class, self._class_name = outer
+        # A metaclass can be any callable, so the class statement binds a call result.
+        checked = ast.Assign(
+            [ast.Name(node.name, ast.Store(), **_at(node))],
+            self._call("check", ast.Name(node.name, ast.Load(), **_at(node)), at=node),
+            **_at(node),
+        )
+        return [node, checked]
+
+    # -- statements that bind or catch
+
+    def visit_With(self, node: ast.With) -> ast.stmt:
+        for item in node.items:
+            shape = self._constant(_shape(item.optional_vars), node)
+            item.context_expr = self._call("managed", self.visit(item.context_expr), shape, at=item.context_expr)
+            if item.optional_vars is not None:
+                item.optional_vars = self.visit(item.optional_vars)
+        node.body = self._statements(node.body)
+        return node
+
+    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> ast.ExceptHandler:
+        self._refuse_binding(node.name, node)
+        self._refuse_tool(node.name, node)
+        if node.type is None:
+            node.type = self._guard("any_error", node)
+        else:
+            node.type = self._call("catchable", self.visit(node.type), at=node.type)
+        node.body = self._statements(node.body)
+        return node
+
+    def visit_Global(self, node: ast.Global) -> ast.stmt:
+        for name in node.names:
+            self._refuse_binding(name, node)
+            self._refuse_tool(name, node)
+        return node
+
+    def visit_Assert(self, node: ast.Assert) -> ast.stmt:
+        if node.msg is None:
+            node.msg = self._constant(f"Assertion failed: {ast.unparse(node.test)}", node)
+        self.generic_visit(node)
+        return node
+
+    def visit_Import(self, node: ast.Import) -> list[ast.stmt]:
+        out: list[ast.stmt] = []
+        for alias in node.names:
+            target = alias.asname or alias.name.split(".", 1)[0]
+            self._refuse_binding(target, node)
+            args = [self._constant(value, node) for value in (alias.name, alias.asname, target)]
+            out.append(ast.Assign([ast.Name(target, ast.Store(), **_at(node))], self._call("import_", *args, at=node), **_at(node)))
+        return out
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> ast.stmt | list[ast.stmt]:
+        if node.names[0].name == "*":
+            return ast.Expr(self._call("import_star", self._constant(node.module, node), at=node), **_at(node))
+        out: list[ast.stmt] = []
+        for alias in node.names:
+            target = alias.asname or alias.name
+            self._refuse_binding(target, node)
+            args = [self._constant(value, node) for value in (node.module, alias.name, target)]
+            out.append(ast.Assign([ast.Name(target, ast.Store(), **_at(node))], self._call("import_from", *args, at=node), **_at(node)))
+        return out
+
+
+def _bind(code: types.CodeType, guards: dict[str, Any], source: _Source) -> types.CodeType:
+    """Swap the guards into *code* and every code object inside it, and append *source*."""
+    consts: list[Any] = []
+    for value in code.co_consts:
+        if isinstance(value, types.CodeType):
+            value = _bind(value, guards, source)
+        elif type(value) is str and value.startswith(_PLACEHOLDER):
+            value = guards[value[len(_PLACEHOLDER):]]
+        consts.append(value)
+    return code.replace(co_consts=(*consts, source))
+
+
+# ---------------------------------------------------------------------------
+# Guards
+# ---------------------------------------------------------------------------
+
+
+def _refuse(message: str) -> NoReturn:
+    raise InterpreterError(message)
+
+
+def _from_this_frame(func: Callable[..., Any]) -> Callable[..., Any]:
+    """Call *func* from a frame with the normal builtins.
+
+    NumPy's C file functions take ``open`` from the builtins of the calling Python frame
+    (numpy/_core/src/common/npy_compat, npy_PyFile_OpenFile), and a script's builtins have none.
+    """
+
+    @functools.wraps(func)
+    def call(*args: Any, **kwargs: Any) -> Any:
+        return func(*args, **kwargs)
+
+    return call
+
+
+def _needs_normal_builtins(func: Any) -> bool:
+    name = getattr(func, "__name__", "")
+    if name == "fromfile":
+        return getattr(func, "__module__", "") == "numpy"
+    return name == "tofile" and type(func) is _BuiltinMethod and type(func.__self__).__module__ == "numpy"
+
+
+def _is_module_level(value: Any) -> bool:
+    """True when a module holds *value* under its own name, so keeping a reference to it costs nothing."""
+    module = sys.modules.get(getattr(value, "__module__", None) or "")
+    name = getattr(value, "__name__", None)
+    return isinstance(name, str) and module is not None and vars(module).get(name) is value
+
+
+@final
+class _Managed:
+    """A script's context manager, with the entered value checked.
+
+    ``__exit__`` can suppress an ordinary error but not the time limit, a host stop or an exit.
+    """
+
+    __slots__ = ("_check", "_manager")
+
+    def __init__(self, manager: Any, check: Callable[[Any], Any]) -> None:
+        self._manager = manager
+        self._check = check
+
+    def __enter__(self) -> Any:
+        return self._check(self._manager.__enter__())
+
+    def __exit__(self, kind: type[BaseException] | None, exc: BaseException | None, trace: types.TracebackType | None) -> Any:
+        if exc is None or isinstance(exc, Exception):
+            return self._manager.__exit__(kind, exc, trace)
+        # The error that ends the script is on its way and matters more than one from here.
+        with contextlib.suppress(Exception):
+            self._manager.__exit__(None, None, None)
+        return False
+
+
+@final
+class _Run:
+    """The script that is running, one at a time in a process.
+
+    All guards share it. A script calls functions of earlier cells, and those can hold the guards of
+    another ``_Guards``: they too have to stop when the time of this run is up.
+    """
+
+    def __init__(self) -> None:
+        # Holding this lock means that time is up. ``locked`` is a C call without arguments that
+        # returns a bool, the cheapest test compiled code can make of something that changes.
+        self._time_up = threading.Lock()
+        self.expired = self._time_up.locked
+        self.active = False
+        self.abandoned = False
+        self.thread_ident = 0
+        self.limit_message = ""
+        self.value: Any = None
+        self.state: dict[Any, Any] = {}
+        self._verdicts: list[Callable[[], Any]] = []
+        self._changed = threading.Condition()
+        self._deadline: float | None = None
+        self._next_look: float | None = None
+        self._watchdog: threading.Thread | None = None
+
+    def begin(self, timeout_seconds: int | None) -> None:
+        """Start a run on this thread. ``end`` has to follow, however the run goes."""
+        self.thread_ident = threading.get_ident()
+        self.limit_message = f"Code execution exceeded the maximum execution time of {timeout_seconds} seconds"
+        with self._changed:
+            self._reset()
+            if timeout_seconds is not None:
+                self._watch_until(time.monotonic() + timeout_seconds + _WATCHDOG_DELAY_SEC)
+        self.active = True
+
+    def end(self) -> None:
+        """Forget the run. A second call finishes the work when an alarm cut the first one short."""
+        self._forget_verdicts()
+        # From here on ``_repeat_alarm`` lets the alarm pass: the script has ended, and the lock has to be released.
+        self.active = False
+        with self._changed:
+            self._reset()
+
+    def _reset(self) -> None:
+        self._deadline = None
+        self.abandoned = False
+        self.value, self.state = None, {}
+        if self.expired():
+            self._time_up.release()
+
+    def expire(self) -> None:
+        self._time_up.acquire(blocking=False)
+
+    def abandon(self) -> _Frames | None:
+        """Give up waiting for a script on another thread. It stops at its next deadline check.
+
+        Returns where the script was, or ``None`` if it has ended by itself.
+        """
+        with self._changed:
+            if not self.active:
+                return None
+            self.abandoned = True
+            self.expire()
+            return _running_frames(self.thread_ident)
+
+    def _watch_until(self, deadline: float) -> None:
+        """Have the time run out at *deadline*, whatever the script does to signals and handlers.
+
+        The thread sleeps on between runs. A new run wakes it only if it would look too late.
+        """
+        self._deadline = deadline
+        if self._watchdog is None or not self._watchdog.is_alive():
+            # Scripts run outside the LibreOffice process, so there is no UNO object this thread could touch.
+            self._watchdog = threading.Thread(target=self._watch, name="py-time-limit", daemon=True)  # nosemgrep: raw-uno-thread-ban
+            self._watchdog.start()
+        elif self._next_look is None or self._next_look > deadline:
+            self._changed.notify()
+
+    def _watch(self) -> None:
+        with self._changed:
+            while True:
+                now = time.monotonic()
+                if self._deadline is not None and now >= self._deadline:
+                    self._deadline = None
+                    self.expire()
+                self._next_look = self._deadline
+                self._changed.wait(None if self._deadline is None else self._deadline - now)
+
+    def note_verdict(self, forget: Callable[[], Any]) -> None:
+        """Remember how to drop a verdict on an object of the script. A class of a script holds its whole session."""
+        if len(self._verdicts) >= _MAX_VERDICTS:
+            self._forget_verdicts()
+        self._verdicts.append(forget)
+
+    def _forget_verdicts(self) -> None:
+        noted = self._verdicts[:]
+        for forget in noted:
+            forget()
+        del self._verdicts[: len(noted)]
+
+
+_RUN = _Run()
+
+
+@final
+class _Guards:
+    """The guard functions for one policy, with the verdicts they remember.
+
+    A verdict depends on the policy, so an instance is only used for the policy and tools it was
+    built for (see ``_guards_for``). It outlives the sessions that use it: what a verdict keeps
+    alive is dropped at the end of the run (``_Run``), unless a module holds it anyway.
+    """
+
+    def __init__(self, static_tools: dict[str, Any], authorized_imports: list[str]) -> None:
+        self._imports = authorized_imports
+        self._static_tools = static_tools
+        self.codes: OrderedDict[Any, types.CodeType] = OrderedDict()
+        self._unchecked_tools: dict[int, Callable[..., Any]] = {}
+        self.table = self._make_guards()
+        self.tool_names = frozenset(static_tools)
+        self.direct = frozenset(name for name in _DIRECT_TOOLS if static_tools.get(name) is lpe.BASE_PYTHON_TOOLS[name]) | {"super"}
+        self.tools = {
+            name: tool if name in self.direct or isinstance(tool, type) else self._checked_tool(tool)
+            for name, tool in static_tools.items()
+        }
+        self.builtins: dict[str, Any] = {
+            "__build_class__": builtins.__build_class__,
+            # C code imports through the ``__import__`` of the running frame's builtins (CPython import.c, PyImport_Import).
+            "__import__": builtins.__import__,
+            "super": super,
+            **lpe.ERRORS,
+        }
+
+    # -- guards
+
+    def _checked_tool(self, tool: Callable[..., Any]) -> Callable[..., Any]:
+        """*tool* with its result checked, also when C code (``map``, ``sorted``) is what calls it."""
+        check, callee = self.table["check"], self.table["callee"]
+
+        @functools.wraps(tool)
+        def checked(*args: Any, **kwargs: Any) -> Any:
+            return check(callee(tool)(*args, **kwargs))
+
+        self._unchecked_tools[id(checked)] = tool
+        return checked
+
+    def _make_guards(self) -> dict[str, Any]:
+        # Closures over local names: every script step goes through these, and a local is the fastest lookup.
+        imports = self._imports
+        static_tools = self._static_tools
+        safe_types: set[type] = set(_SAFE_TYPES)
+        methods: set[tuple[Any, ...]] = set(_PLAIN_METHODS)
+        # The pairs for which reading the name from an instance always gives that same method: the type
+        # defines it in C, looks attributes up in the usual way, and its instances have no ``__dict__``.
+        fixed_methods: set[tuple[Any, ...]] = set(_PLAIN_METHODS)
+        # id -> (object, what the script gets for it). Holding the object keeps the id from being reused.
+        entered: dict[int, tuple[Any, Any]] = {}
+        called: dict[int, tuple[Any, Any]] = {}
+        unchecked_tools = self._unchecked_tools
+        function_type, method_type, builtin_method = types.FunctionType, types.MethodType, _BuiltinMethod
+
+        def remember(verdicts: dict[int, tuple[Any, Any]], value: Any, result: Any) -> None:
+            if len(verdicts) >= _MAX_VERDICTS:
+                verdicts.clear()
+                verdicts.update(replacements)
+            verdicts[id(value)] = (value, result)
+            if not _is_module_level(value):
+                _RUN.note_verdict(functools.partial(verdicts.pop, id(value), None))
+
+        def hashes_normally(kind: type) -> bool:
+            # A set of types runs the ``__hash__`` and ``__eq__`` of their metaclass, which can be the script's.
+            meta: Any = type(kind)
+            return meta.__hash__ is type.__hash__ and meta.__eq__ is type.__eq__
+
+        def is_script_function(func: types.FunctionType) -> bool:
+            return _source_of(func.__code__) is not None
+
+        def check(value: Any) -> Any:
+            """The value the script may hold for *value*; raises InterpreterError when there is none."""
+            return value if type(value) in safe_types else check_new(value)
+
+        def check_new(value: Any) -> Any:
+            kind: Any = type(value)
+            if kind is dict:
+                if "__builtins__" in value or "__build_class__" in value:
+                    _refuse("Forbidden access to module namespace")
+                if "__spec__" in value:
+                    lpe.check_safer_result(value, imports)
+                return value
+            if kind is function_type and is_script_function(value):
+                return value
+            if kind is builtin_method and (type(value.__self__), value.__name__) in methods:
+                return value
+            verdict = entered.get(id(value))
+            if verdict is not None and verdict[0] is value:
+                return verdict[1]
+            if kind is lpe._DelegatingSafeModule:
+                # ``evaluate_import`` returns the walker's ``operator`` and ``string``; take this engine's.
+                return entered[id(lpe._REAL_MODULES[id(value)])][1]
+            if isinstance(value, (types.FrameType, types.CodeType)):
+                _refuse(f"Forbidden access to {kind.__name__} object")
+            lpe.check_safer_result(value, imports)
+            if isinstance(value, types.ModuleType):
+                remember(entered, value, value)
+                return value
+            if callable(value):
+                result = adapt(value)
+                if kind is not builtin_method and kind is not method_type:
+                    remember(entered, value, result)
+                return result
+            if hashes_normally(kind) and not isinstance(value, (dict, importlib.machinery.ModuleSpec, importlib.abc.Loader)):
+                if len(safe_types) >= _MAX_VERDICTS:
+                    safe_types.clear()
+                    safe_types.update(_SAFE_TYPES)
+                safe_types.add(kind)
+                if not _is_module_level(kind):
+                    _RUN.note_verdict(functools.partial(safe_types.discard, kind))
+            return value
+
+        def adapt(func: Any) -> Any:
+            """*func*, or what the script gets instead of it. The policy has already allowed *func*."""
+            owner = getattr(func, "__self__", None)
+            name = getattr(func, "__name__", "")
+            if name in _FORMAT_NAMES and isinstance(owner, str):
+                return functools.partial(format_text, owner) if name == "format" else functools.partial(format_map_text, owner)
+            if name in _ALARM_FUNCTIONS and getattr(func, "__module__", "") in ("signal", "_signal"):
+                _refuse(f"Forbidden access to function: {name}")
+            return _from_this_frame(func) if _needs_normal_builtins(func) else lpe._maybe_wrap_callable(func)
+
+        def callee(func: Any) -> Any:
+            """What to call for a call of *func*."""
+            kind: Any = type(func)
+            if kind is builtin_method:
+                if (type(func.__self__), func.__name__) in methods:
+                    return func
+            elif kind is function_type:
+                if is_script_function(func):
+                    return func
+            elif kind is method_type:
+                inner = func.__func__
+                if type(inner) is function_type and is_script_function(inner):
+                    return func
+                verdict = called.get(id(inner))
+                if verdict is not None and verdict[0] is inner:
+                    return func
+            verdict = called.get(id(func))
+            if verdict is not None and verdict[0] is func:
+                return verdict[1]
+            return callee_new(func)
+
+        def callee_new(func: Any) -> Any:
+            if not callable(func):
+                return func  # the call itself raises CPython's TypeError
+            if id(func) in unchecked_tools:
+                # A direct call checks the result itself, so it takes the tool without its wrapper.
+                tool = callee(unchecked_tools[id(func)])
+                remember(called, func, tool)
+                return tool
+            kind: Any = type(func)
+            name = getattr(func, "__name__", None)
+            if (
+                kind is builtin_method
+                and func.__module__ == "builtins"
+                and not any(func is tool for tool in static_tools.values())
+            ):
+                _refuse(f"Invoking a builtin function that has not been explicitly added as a tool is not allowed ({name}).")
+            if (
+                isinstance(name, str)
+                and name.startswith("__")
+                and name.endswith("__")
+                and name not in static_tools
+                and name not in lpe.ALLOWED_DUNDER_METHODS
+            ):
+                _refuse(f"Forbidden call to dunder function: {name}")
+            result = check(func)
+            owner: Any = getattr(func, "__self__", None)
+            if kind is builtin_method and not isinstance(owner, types.ModuleType):
+                # A bound method is a new object on every read, so the verdict is kept for its owner's type.
+                if result is func and owner is not None and not isinstance(owner, type) and hashes_normally(type(owner)):
+                    if len(methods) >= _MAX_VERDICTS:
+                        for known in (methods, fixed_methods):
+                            known.clear()
+                            known.update(_PLAIN_METHODS)
+                    owner_kind = type(owner)
+                    methods.add((owner_kind, name))
+                    if not _is_module_level(owner_kind):
+                        _RUN.note_verdict(functools.partial(methods.discard, (owner_kind, name)))
+            elif kind is method_type:
+                if result is func:
+                    inner: Any = getattr(func, "__func__")  # noqa: B009 - the checkers take func for a plain function here
+                    remember(called, inner, inner)
+            else:
+                remember(called, func, result)
+            return result
+
+        def method(owner: Any, name: str) -> Any:
+            """``callee(owner.name)``."""
+            func = getattr(owner, name)
+            kind: Any = type(owner)
+            if (kind, name) in fixed_methods:
+                return func
+            if type(func) is not builtin_method:
+                return callee(func)
+            verdict = called.get(id(func))
+            if verdict is not None and verdict[0] is func:
+                return verdict[1]
+            result = callee(func)
+            if kind is types.ModuleType:
+                # The module holds this object, as ``random`` holds a method of its shared generator.
+                remember(called, func, result)
+            elif (
+                func.__name__ == name
+                and (kind, name) in methods
+                and kind.__dictoffset__ == 0
+                and kind.__getattribute__ is object.__getattribute__
+                and _is_module_level(kind)
+                and type(getattr(kind, name, None)) is types.MethodDescriptorType
+            ):
+                fixed_methods.add((kind, name))
+            return result
+
+        def attribute(owner: Any, name: str) -> Any:
+            value = getattr(owner, name)
+            return value if type(value) in safe_types else check_new(value)
+
+        def named_attribute(owner: Any, name: Any, *default: Any) -> Any:
+            """``getattr`` for a name that is only known at run time."""
+            if isinstance(name, str) and lpe.is_forbidden_dunder_attribute(name):
+                _refuse(f"Forbidden access to dunder attribute: {name}")
+            return check(getattr(owner, name, *default))
+
+        def attrgetter(*names: Any) -> Any:
+            if not names or not all(isinstance(name, str) for name in names):
+                return operator.attrgetter(*names)  # CPython's TypeError
+
+            def read(owner: Any, dotted: str) -> Any:
+                for name in dotted.split("."):
+                    owner = named_attribute(owner, name)
+                return owner
+
+            if len(names) == 1:
+                return lambda owner: read(owner, names[0])
+            return lambda owner: tuple(read(owner, name) for name in names)
+
+        def methodcaller(name: Any, *args: Any, **kwargs: Any) -> Any:
+            if not isinstance(name, str):
+                raise TypeError("method name must be a string")
+            return lambda owner: check(callee(named_attribute(owner, name))(*args, **kwargs))
+
+        class Formatter(string.Formatter):
+            def get_field(self, field_name: str, args: Any, kwargs: Any) -> Any:
+                first, rest = lpe._string.formatter_field_name_split(field_name)
+                steps = list(rest)
+                for is_attribute, key in steps:
+                    if is_attribute and lpe.is_forbidden_dunder_attribute(str(key)):
+                        _refuse(f"Forbidden access to dunder attribute: {key}")
+                value = check(self.get_value(first, args, kwargs))
+                for is_attribute, key in steps:
+                    value = named_attribute(value, key) if is_attribute else check(value[key])
+                return value, first
+
+        def format_text(template: str, /, *args: Any, **kwargs: Any) -> str:
+            return Formatter().vformat(template, args, kwargs)
+
+        def format_map_text(template: str, mapping: Any, /) -> str:
+            return Formatter().vformat(template, (), mapping)
+
+        def safe_module(real: types.ModuleType, **safe: Any) -> types.ModuleType:
+            proxy = lpe._DelegatingSafeModule(real, imports)
+            for name, value in safe.items():
+                setattr(proxy, name, value)
+            return proxy
+
+        # Objects that reach attributes by name in C code, and what a script gets for each.
+        safe_versions: list[tuple[Any, Any]] = [
+            (operator.attrgetter, attrgetter),
+            (operator.methodcaller, methodcaller),
+            (string.Formatter, Formatter),
+            (str.format, format_text),
+            (str.format_map, format_map_text),
+            (operator, safe_module(operator, attrgetter=attrgetter, methodcaller=methodcaller)),
+            (string, safe_module(string, Formatter=Formatter)),
+            (getattr, named_attribute),
+            (lpe.nodunder_getattr, named_attribute),
+            # The walker's own versions check names, but not what is called.
+            (lpe._safe_methodcaller, methodcaller),
+            (lpe._SafeFormatter, Formatter),
+        ]
+        replacements: dict[int, tuple[Any, Any]] = {id(real): (real, safe) for real, safe in safe_versions}
+        entered.update(replacements)
+        called.update(replacements)
+
+        def check_all(values: Any) -> Any:
+            """*values*, a tuple or a list, with each item checked; a copy where an item had to change."""
+            changed: list[Any] | None = None
+            for index, value in enumerate(values):
+                if type(value) not in safe_types:
+                    checked = check_new(value)
+                    if checked is not value:
+                        changed = changed or list(values)
+                        changed[index] = checked
+            return values if changed is None else type(values)(changed)
+
+        def check_values(mapping: dict[str, Any]) -> dict[str, Any]:
+            return dict(zip(mapping, check_all(list(mapping.values()))))
+
+        def enter(*params: Any, **named: Any) -> None:
+            """Prologue of a lambda. A lambda cannot rebind a parameter, but it calls it through ``callee``."""
+            if _RUN.expired():
+                stop()
+            check_all(params)
+            if named:
+                check_values(named)
+
+        def unpack(value: Any, shape: tuple[Any, ...]) -> Any:
+            starred = shape[0] is Ellipsis
+            if type(value) in (tuple, list):
+                parts = value
+            elif not hasattr(value, "__iter__") and not hasattr(value, "__getitem__"):
+                return value  # the assignment itself raises CPython's TypeError
+            else:
+                # One item more than there are targets is enough for CPython to raise "too many values".
+                parts = tuple(value if starred else itertools.islice(value, len(shape) + 1))
+            parts = check_all(parts)
+            if starred:
+                before, middle, after = shape[1:]
+                end = len(parts) - len(after)
+                if middle and end >= len(before):
+                    unpack(parts[len(before):end], middle)
+                pairs: Iterable[tuple[Any, Any]] = [*zip(parts, before), *zip(parts[max(end, 0):], after)]
+            else:
+                pairs = zip(parts, shape)
+            for part, inner in pairs:
+                if inner:
+                    unpack(part, inner)
+            return parts
+
+        def unpack_each(value: Any, shapes: tuple[tuple[Any, ...], ...]) -> tuple[Any, ...]:
+            return tuple(unpack(value, shape) if shape else value for shape in shapes)
+
+        def items(iterable: Any, shape: tuple[Any, ...]) -> Iterable[Any]:
+            if shape:
+                return unpacked_items(iterable, shape)
+            if type(iterable) in (range, str, bytes):
+                return iterable
+            return checked_items(iterable)
+
+        def checked_items(iterable: Iterable[Any]) -> Iterator[Any]:
+            for item in iterable:
+                yield item if type(item) in safe_types else check_new(item)
+
+        def unpacked_items(iterable: Iterable[Any], shape: tuple[Any, ...]) -> Iterator[Any]:
+            flat = not any(shape)
+            for item in iterable:
+                if flat and type(item) is tuple:
+                    for part in item:
+                        if type(part) not in safe_types:
+                            item = unpack(item, shape)
+                            break
+                    yield item
+                else:
+                    yield unpack(item, shape)
+
+        def managed(manager: Any, shape: tuple[Any, ...]) -> _Managed:
+            return _Managed(manager, (lambda value: unpack(check(value), shape)) if shape else check)
+
+        def catchable(kind: Any) -> Any:
+            """The exception types of an ``except`` clause, without the ones that end a script."""
+            if isinstance(kind, tuple):
+                return tuple(catchable(item) for item in kind)
+            if kind is BaseException:
+                return Exception
+            if isinstance(kind, type) and issubclass(kind, BaseException) and not issubclass(kind, Exception):
+                return ()
+            return kind
+
+        def writable(owner: Any) -> Any:
+            if isinstance(owner, (types.ModuleType, type)):
+                lpe._reject_shared_object_mutation(owner)
+            return owner
+
+        def deletable(owner: Any) -> Any:
+            if isinstance(owner, (types.ModuleType, type)):
+                lpe._reject_shared_object_deletion(owner)
+            return owner
+
+        def run_import(node: ast.Import | ast.ImportFrom) -> dict[str, Any]:
+            names: dict[str, Any] = {}
+            lpe.evaluate_import(node, names, imports, static_tools)
+            return names
+
+        def import_(name: str, asname: str | None, target: str) -> Any:
+            return check(run_import(ast.Import([ast.alias(name, asname)]))[target])
+
+        def import_from(module: str, name: str, target: str) -> Any:
+            value = run_import(ast.ImportFrom(module, [ast.alias(name, target)], 0))[target]
+            if module in ("operator", "string"):
+                # Read the name from this engine's version of the module.
+                return named_attribute(import_(module, None, module), name)
+            return check(value)
+
+        def import_star(module: str) -> None:
+            names = run_import(ast.ImportFrom(module, [ast.alias("*", None)], 0))
+            for name in names:
+                _RUN.state[name] = import_from(module, name, name)
+
+        def last(value: Any) -> Any:
+            if value is not None:
+                _RUN.value = value
+            return value
+
+        def undefined(name: str) -> NoReturn:
+            raise NameError(f"name '{name}' is not defined", name=name)
+
+        def stop() -> NoReturn:
+            raise ExecutionTimeoutError(_RUN.limit_message)
+
+        return {
+            "any_error": Exception,
+            "attribute": attribute,
+            "callee": callee,
+            "catchable": catchable,
+            "check": check,
+            "check_all": check_all,
+            "check_values": check_values,
+            "deletable": deletable,
+            "enter": enter,
+            "expired": _RUN.expired,
+            "import_": import_,
+            "import_from": import_from,
+            "import_star": import_star,
+            "items": items,
+            "last": last,
+            "managed": managed,
+            "method": method,
+            "safe_types": safe_types,
+            "stop": stop,
+            "type": type,
+            "undefined": undefined,
+            "unpack": unpack,
+            "unpack_each": unpack_each,
+            "writable": writable,
+        }
+
+
+_guard_sets: OrderedDict[Any, _Guards] = OrderedDict()
+
+
+def _guards_for(static_tools: dict[str, Any], authorized_imports: list[str]) -> _Guards:
+    """The guards for the active policy and these tools, reused so that verdicts and compiled cells carry over."""
+    key = (
+        frozenset(authorized_imports),
+        lpe.SANDBOX_POLICY_CONTEXT.get(),
+        frozenset(active_blocked_imports()),
+        frozenset(active_extra_imports()),
+        # The guards hold the tools, so an id in the key cannot be reused while the entry exists.
+        frozenset((name, id(tool)) for name, tool in static_tools.items()),
+    )
+    guards = _guard_sets.get(key)
+    if guards is None:
+        guards = _guard_sets[key] = _Guards(static_tools, authorized_imports)
+        if len(_guard_sets) > _MAX_POLICIES:
+            _guard_sets.popitem(last=False)
+    _guard_sets.move_to_end(key)
+    return guards
+
+
+# ---------------------------------------------------------------------------
+# Running a script
+# ---------------------------------------------------------------------------
+
+
+def _compile(code: str, label: str, module: ast.Module, guards: _Guards, state: dict[Any, Any]) -> types.CodeType:
+    # A tool the session or the script has rebound is an ordinary name, so its calls need the guards.
+    rebound = guards.direct.intersection(state)
+    key = (code, label, rebound)
+    compiled = guards.codes.get(key)
+    if compiled is not None:
+        guards.codes.move_to_end(key)
+        return compiled
+    # *module* is the cached parse, shared with later runs, so the rewrite works on a parse of its own.
+    direct = guards.direct - rebound - _bound_names(module.body)
+    tree = _Rewriter(guards.tool_names, direct).rewrite(ast.parse(code))
+    with warnings.catch_warnings():
+        # A placeholder is a string constant in call position, which CPython warns about.
+        warnings.simplefilter("ignore", SyntaxWarning)
+        plain = compile(tree, label, "exec", dont_inherit=True)
+    compiled = _bind(plain, guards.table, _Source(label, code))
+    if len(code) <= _MAX_CACHED_SOURCE_CHARS:
+        guards.codes[key] = compiled
+        if len(guards.codes) > _MAX_CODES:
+            guards.codes.popitem(last=False)
+    return compiled
+
+
+_Frames = list[tuple[tuple[str, str, str], ast.Pass]]
+
+
+def _script_frame(code: types.CodeType, line: int) -> _Frames:
+    """The ``lpe`` traceback entry for a frame of *code* at *line*; empty when it is not a script's frame."""
+    source = _source_of(code)
+    return [] if source is None else [((code.co_name, source.code, source.label), source.line_node(line))]
+
+
+def _traceback_frames(exc: BaseException) -> _Frames:
+    """The script's frames in the traceback of *exc*, innermost first."""
+    frames: _Frames = []
+    trace = exc.__traceback__
+    while trace is not None:
+        frames += _script_frame(trace.tb_frame.f_code, trace.tb_lineno)
+        trace = trace.tb_next
+    return frames[::-1]
+
+
+def _running_frames(thread_ident: int) -> _Frames:
+    """The script's frames on a thread that is still running, innermost first."""
+    frames: _Frames = []
+    frame = sys._current_frames().get(thread_ident)
+    while frame is not None:
+        frames += _script_frame(frame.f_code, frame.f_lineno)
+        frame = frame.f_back
+    return frames
+
+
+def _user_traceback(exc: BaseException, code: str) -> str:
+    """``lpe``'s traceback text, from the real tracebacks of *exc* and the exceptions it chains from."""
+    seen: set[int] = set()
+    link: BaseException | None = exc
+    while link is not None and id(link) not in seen:
+        seen.add(id(link))
+        frames = _traceback_frames(link)
+        if frames:
+            link.__dict__[lpe._USER_FRAMES_ATTR] = frames
+        if link.__cause__ is not None:
+            link = link.__cause__
+            if link.__traceback__ is None:
+                # A cause that was never raised: the empty list makes it print its one line.
+                link.__dict__.setdefault(lpe._USER_FRAMES_ATTR, [])
+        else:
+            link = None if link.__suppress_context__ else link.__context__
+    return lpe._format_user_traceback(exc, code)
+
+
+def _rejection(message: str, code: str, filename: str) -> InterpreterError:
+    """The error for a script that is refused before it runs, laid out as ``lpe.evaluate_python_code`` does."""
+    error = InterpreterError(message)
+    line = rejection_lineno(message)
+    if line is not None:
+        entry = (("<module>", code, filename), _Source(filename, code).line_node(line))
+        error.user_traceback = lpe._format_user_frames(InterpreterError(message.partition("\n")[0]), [entry], code)
+    return error
+
+
+_UNBOUND_LOCAL_RE = re.compile(r"local variable '(\w+)'")
+
+
+def _name_error_text(exc: NameError, source: str, line: int, state: dict[Any, Any]) -> str:
+    """The text of *exc*, raised at *line* of *source*, with what the script's author can do about it."""
+    text = str(exc)
+    tree = ast.parse(source)
+    unbound = _UNBOUND_LOCAL_RE.search(text) if type(exc) is UnboundLocalError else None
+    if unbound is not None:
+        name = unbound.group(1)
+        # ast.walk goes outside in, so the last one is the function that failed and the others enclose it.
+        around = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.lineno <= line <= (node.end_lineno or 0)]
+        if any(name in _bound_names([node for node in function.body if node is not around[-1]]) for function in around[:-1]):
+            return f"{text}. Add `nonlocal {name}` at the top of the function to change the outer function's {name}."
+        if name in state:
+            return f"{text}. Add `global {name}` at the top of the function to change the cell's own {name}."
+        return text
+    name = exc.name
+    if not name or text != f"name '{name}' is not defined":
+        return text
+    if any(
+        isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == name and node.lineno <= line <= (node.end_lineno or 0)
+        for node in ast.walk(tree)
+    ):
+        text = f"Forbidden function evaluation: '{name}' is not among the explicitly allowed tools or defined/imported in the preceding code"
+    elif name != "dir":
+        text += lpe._close_match_hint(name, [other for other in state if other != "__builtins__"], label="variables")
+    return f"{text}. {lpe._DIR_HELP_HINT}" if name == "dir" else text
+
+
+def _failure(exc: Exception, code: str, module: ast.Module, line: int) -> InterpreterError:
+    """The error a caller of the executor gets for *exc*, raised at *line* of the cell's own statements."""
+    statement = next((node for node in module.body if node.lineno <= line <= (node.end_lineno or node.lineno)), module.body[0])
+    # An uncaught NameError is labelled InterpreterError so that Calc shows #VALUE! and not #NAME?.
+    kind = "InterpreterError" if isinstance(exc, (NameError, _Refusal)) else type(exc).__name__
+    return InterpreterError(f"Code execution failed at line '{ast.get_source_segment(code, statement)}' due to: {kind}: {exc}")
+
+
+def _repeat_alarm() -> None:
+    """Make the alarm that ``lpe.timeout`` armed set the deadline too, and repeat.
+
+    ``lpe.timeout`` cancels the timer and restores the handler it replaced when the script is done.
+    Outside a run the alarm does nothing: it has come after the script's end, and would cut the cleanup short.
+    """
+    raise_timeout = signal.getsignal(signal.SIGALRM)
+    assert callable(raise_timeout)
+
+    def on_alarm(signum: int, frame: types.FrameType | None) -> None:
+        if _RUN.active:
+            _RUN.expire()
+            raise_timeout(signum, frame)
+
+    signal.signal(signal.SIGALRM, on_alarm)
+    remaining, _interval = signal.getitimer(signal.ITIMER_REAL)
+    signal.setitimer(signal.ITIMER_REAL, remaining, _ALARM_REPEAT_SEC)
+
+
+def evaluate(
+    code: str,
+    static_tools: dict[str, Any],
+    custom_tools: dict[str, Any],
+    state: dict[Any, Any],
+    authorized_imports: list[str],
+    max_print_outputs_length: int = lpe.DEFAULT_MAX_LEN_OUTPUT,
+    timeout_seconds: int | None = lpe.MAX_EXECUTION_TIME_SECONDS,
+    filename: str = lpe.USER_CODE_FILE,
+    script_builtins: dict[str, Any] | None = None,
+) -> Any:
+    """Compiled counterpart of ``lpe.evaluate_python_code``: run *code* in *state* and return its value.
+
+    *script_builtins* is the namespace behind the script's globals. A caller that keeps it across
+    runs lets functions of an earlier cell see the custom tools of this one.
+    """
+    hot = get_hot_entry(code, authorized_imports, EXTRA_SYNTAX)
+    if hot.error is not None:
+        raise _rejection(hot.error, code, filename)
+    module = hot.module
+    assert module is not None
+
+    static_tools = {**static_tools, "print": lpe._sandboxed_print}
+    guards = _guards_for(static_tools, authorized_imports)
+    printed = lpe.PrintContainer(max_length=max_print_outputs_length)
+    state[lpe._PRINT_OUTPUTS_KEY] = printed
+
+    names = {**guards.builtins, **custom_tools, **guards.tools}
+    if script_builtins is None:
+        script_builtins = names
+    elif script_builtins.keys() != names.keys() or any(script_builtins[name] is not value for name, value in names.items()):
+        script_builtins.clear()
+        script_builtins.update(names)
+
+    if _RUN.abandoned:
+        raise InterpreterError("An earlier script ran past its time limit and is still running. Try again when it has stopped.")
+    # A named library loads while its cell runs, on the cell's time.
+    in_a_cell = _RUN.active
+
+    def run() -> Any:
+        outer = _RUN.value, _RUN.state
+        if not in_a_cell:
+            _RUN.begin(timeout_seconds)
+            if timeout_seconds is not None and threading.current_thread() is threading.main_thread():
+                _repeat_alarm()
+        _RUN.value, _RUN.state = None, state
+        state["__builtins__"] = script_builtins
+        print_stack = lpe._get_print_stack()
+        print_stack.append(printed)
+        try:
+            if module.body:
+                # The script, with its guards compiled in.
+                exec(_compile(code, filename, module, guards, state), state)  # nosec B102
+            if _RUN.expired():
+                raise ExecutionTimeoutError(_RUN.limit_message)
+            return _RUN.value
+        except ExecutionTimeoutError as exc:
+            exc.user_traceback = _user_traceback(exc, code)
+            raise
+        except _Refusal as refusal:
+            error = _failure(refusal, code, module, refusal.node.lineno)
+            entry = (("<module>", code, filename), refusal.node)
+            error.user_traceback = lpe._format_user_frames(InterpreterError(str(refusal)), [entry], code)
+            raise error from None
+        except Exception as exc:
+            if is_disposal(exc):
+                raise
+            frames = _traceback_frames(exc)
+            if isinstance(exc, NameError) and frames:
+                (_function, source, _label), node = frames[0]
+                exc.args = (_name_error_text(exc, source, node.lineno, state),)
+            error = _failure(exc, code, module, frames[-1][1].lineno if frames else 1)
+            error.user_traceback = _user_traceback(exc, code)
+            raise error
+        finally:
+            print_stack.pop()
+            printed.value = lpe.truncate_content(str(printed), max_length=max_print_outputs_length)
+            # Functions keep the builtins they were made with. Nothing else may read this name from the state.
+            state.pop("__builtins__", None)
+            if in_a_cell:
+                _RUN.value, _RUN.state = outer
+            else:
+                _RUN.end()
+
+    if in_a_cell:
+        return run()
+    printing = len(lpe._get_print_stack())
+    limited = run if timeout_seconds is None else lpe.timeout(timeout_seconds)(run)
+    try:
+        return limited()
+    except ExecutionTimeoutError as exc:
+        # On another thread the script can still be running.
+        frames = None if _RUN.thread_ident == threading.get_ident() else _RUN.abandon()
+        if frames is not None:
+            exc.__dict__[lpe._USER_FRAMES_ATTR] = frames
+            exc.user_traceback = lpe._format_user_traceback(exc, code)
+        lpe.finalize_thread_pool_timeout()
+        raise
+    finally:
+        if _RUN.active and _RUN.thread_ident == threading.get_ident():
+            # The alarm came during the cleanup of ``run``.
+            del lpe._get_print_stack()[printing:]
+            state.pop("__builtins__", None)
+            _RUN.end()
+
+
+@final
+class CompiledPythonExecutor(lpe.LocalPythonExecutor):
+    """``LocalPythonExecutor`` that runs its scripts compiled.
+
+    The ``final_answer`` tool of smolagents' agents is not supported; ``=PY()`` scripts have none.
+    """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._script_builtins: dict[str, Any] = {}
+
+    def __call__(self, code_action: str, filename: str = lpe.USER_CODE_FILE) -> lpe.CodeOutput:
+        output = self.evaluate(code_action, self.state, filename)
+        self.logs = lpe.print_outputs_from_state(self.state)
+        return lpe.CodeOutput(output=output, logs=self.logs, is_final_answer=False)
+
+    def evaluate(self, code: str, state: dict[Any, Any], filename: str) -> Any:
+        """Run *code* in *state* with this executor's tools, policy and limits."""
+        return evaluate(
+            code,
+            static_tools=self.static_tools,
+            custom_tools=self.custom_tools,
+            state=state,
+            authorized_imports=self.authorized_imports,
+            max_print_outputs_length=self.max_print_outputs_length,
+            timeout_seconds=self.timeout_seconds,
+            filename=filename,
+            script_builtins=self._script_builtins,
+        )
