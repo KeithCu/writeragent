@@ -1276,9 +1276,10 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "RANK": _calc("rank", 2, 3),
     "LARGE": _calc("large", 2, 2),
     "SMALL": _calc("small", 2, 2),
-    "CORREL": _exact("CORREL", 2, "np.corrcoef(np.asarray({0}).ravel(), np.asarray({1}).ravel())[0, 1]"),
-    # COVAR is population covariance (ocCovar -> ScCovarianceP, interpr3.cxx).
-    "COVAR": _exact("COVAR", 2, "np.cov(np.asarray({0}).ravel(), np.asarray({1}).ravel(), bias=True)[0, 1]"),
+    # CORREL is identical to PEARSON (ScCorrel -> ScPearson -> CalculatePearsonCovar, interpr3.cxx).
+    "CORREL": _calc("pearson", 2, 2),
+    # COVAR is population covariance (ocCovar -> ScCovarianceP -> CalculatePearsonCovar, interpr3.cxx).
+    "COVAR": _calc("covar", 2, 2),
     "MODE": _calc("mode", 1),
     "AVERAGEA": _calc("averagea", 1),
     "TEXT": _arity("TEXT", 2, 2, _emit_text),

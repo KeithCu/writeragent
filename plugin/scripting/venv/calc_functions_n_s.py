@@ -71,6 +71,7 @@ from .calc_functions_util import (
     npf_period_payment,
     npf_result,
     parse_number_text,
+    pearson_covar,
     text_to_serial,
     parse_weekend,
     propagate_errors,
@@ -626,19 +627,8 @@ def pduration(rate: Any, pv_val: Any, fv_val: Any) -> float:
     return finite_or_nan(math.log(ratio) / math.log1p(r))
 
 
-@propagate_errors
-def pearson(data1: Any, data2: Any) -> float:
-    # inputs are pre-cleaned finite floats; corrcoef does not raise.
-    cleaned = clean_paired_arrays(data1, data2)
-    if cleaned is None:
-        return float("nan")
-    d1_clean, d2_clean = cleaned
-    if len(d1_clean) <= 1:
-        return float("nan")
-    # ScPearson is the correlation. np.corrcoef is the same value rsq squares.
-    with np.errstate(all="ignore"):
-        corr = float(np.corrcoef(d1_clean, d2_clean)[0, 1])
-    return finite_or_nan(corr)
+def pearson(data1: Any, data2: Any) -> float | str:
+    return pearson_covar(data1, data2, correlation=True)
 
 
 @propagate_errors
@@ -979,10 +969,10 @@ def rri(nper: Any, pv_val: Any, fv_val: Any) -> float:
         return float("nan")
 
 
-@propagate_errors
-def rsq(data_y: Any, data_x: Any) -> float:
-    # Pearson's r, squared. Same pairs and short-sample NaN as pearson.
-    return pearson(data_y, data_x) ** 2
+def rsq(data_y: Any, data_x: Any) -> float | str:
+    # Pearson's r, squared (ScRSQ -> ScPearson, interpr3.cxx).
+    r = pearson(data_y, data_x)
+    return r if isinstance(r, str) else r * r
 
 
 @propagate_errors

@@ -59,6 +59,7 @@ from .calc_functions_util import (
     match_criteria,
     multi_criteria_mask,
     parse_number_text,
+    pearson_covar,
     propagate_errors,
     py_str,
     range_cells,
@@ -140,6 +141,7 @@ __all__ = [
     "coupncd",
     "coupnum",
     "couppcd",
+    "covar",
     "critbinom",
     "csc",
     "csch",
@@ -1159,6 +1161,10 @@ def coupnum(settlement: Any, maturity: Any, frequency: Any, basis: Any = 0) -> f
 @propagate_errors
 def couppcd(settlement: Any, maturity: Any, frequency: Any, basis: Any = 0) -> float:
     return _coupon(settlement, maturity, frequency, basis, 0)
+
+
+def covar(data1: Any, data2: Any) -> float | str:
+    return pearson_covar(data1, data2, correlation=False)
 
 
 @propagate_errors

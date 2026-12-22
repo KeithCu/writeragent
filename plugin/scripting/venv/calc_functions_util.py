@@ -24,13 +24,13 @@ How a helper reports a sheet error. Each function uses one of these, and its tes
    mismatch, take count 0, empty tocol/torow, stack/expand/wrap padding), NESTED_ARRAY_NAN shows Err:533 (filter with no match and no if_empty),
    VALUE_NAN shows #VALUE! (textafter/textbefore bad flag or instance, encodeurl and numbervalue empty text,
    find/search miss, empty pattern, start outside the text (FIND) / past the text (SEARCH), trimrange mode, empty vstack()/hstack(), generated-array size cap,
-   matches/todate/toserial on a multi-cell value, matches/mask with a multi-cell criterion, and dec2bin/dec2hex/dec2oct text they cannot read as a number),
-   DIV0_NAN shows #DIV/0! (gammadist density at 0 with alpha < 1, averageif/averageifs no match, sln), ILLEGAL_PARAMETER_NAN
+   matches/todate/toserial on a multi-cell value, matches/mask with a multi-cell criterion, dec2bin/dec2hex/dec2oct text they cannot read as a number, and pearson/covar with no numeric pairs),
+   DIV0_NAN shows #DIV/0! (gammadist density at 0 with alpha < 1, averageif/averageifs no match, sln, and pearson with zero variance or one pair), ILLEGAL_PARAMETER_NAN
    shows Err:504 (xmatch bad mode, choose* index, tocol ignore, wrap count), and ILLEGAL_ARGUMENT_NAN shows Err:502 (the domain checks
    of negbinomdist, hypgeomdist, combina, fact, the bit functions, decimal radix, db, ddb,
    cumipmt/cumprinc, ipmt/ppmt, rate, pduration, rri, ttest, tdist, tinv, fdist, finv, percentrank significance, trimmean percent,
    left, mid, quotient, right, search, substitute, gcd, lcm, value, expand shrink, 2-D wrap, sequence/randarray sizes
-   and bounds, roundsig, todate, toserial, and the base conversions (bin2dec ... oct2hex: bad digit, length,
+   and bounds, roundsig, todate, toserial, pearson/covar shape mismatch, and the base conversions (bin2dec ... oct2hex: bad digit, length,
    range, places)).
 3. Return an error token string ("#VALUE!", "#N/A", "#NUM!", "#DIV/0!", "Err:502", "Err:504",
    or a propagated Err:<n> token). The add-in shows that error. Used where the cell must show
@@ -1351,6 +1351,81 @@ def clean_paired_arrays(data1: Any, data2: Any) -> tuple[np.ndarray, np.ndarray]
     if not c1:
         return None
     return np.asarray(c1, dtype=float), np.asarray(c2, dtype=float)
+
+
+def pearson_covar(data1: Any, data2: Any, *, correlation: bool) -> float | str:
+    """Correlation (PEARSON/CORREL) or population covariance (COVAR) of paired numeric cells.
+
+    Matches ScInterpreter::CalculatePearsonCovar (sc/source/core/tool/interpr3.cxx):
+    both arguments must share the same 2-D shape (otherwise Err:502, unless a scalar
+    argument already holds an error). Column-major scanning skips any pair where either
+    cell is blank or non-error text (including numeric text); an error paired with a
+    blank or text cell is skipped, while an error paired with a numeric or error cell
+    propagates (second argument first on the same cell, matching Calc's popped pMat1/pMat2).
+    Zero numeric pairs return #VALUE!; for correlation, zero variance (including one pair)
+    returns #DIV/0!, whereas population covariance returns 0.0.
+    """
+    g1 = as_2d(data1, dtype=object)
+    g2 = as_2d(data2, dtype=object)
+    if g1.shape != g2.shape:
+        for arg in (data1, data2):
+            v = cell_value(arg)
+            if not is_range_like(v) and is_calc_error(v):
+                return v.strip() if isinstance(v, str) else float(v)
+        return ILLEGAL_ARGUMENT_NAN
+    if g1.size == 0:
+        return VALUE_NAN
+
+    single = g1.size == 1
+    is_err = is_calc_error if single else is_coded_error
+
+    xs: list[float] = []
+    ys: list[float] = []
+    rows, cols = g1.shape
+    for c in range(cols):
+        for r in range(rows):
+            v1 = g1[r, c]
+            v2 = g2[r, c]
+            e1 = is_err(v1)
+            e2 = is_err(v2)
+            # Only numeric and error cells pass !IsStringOrEmpty; blanks, plain NaNs
+            # in multi-cell ranges, and text (including numeric text) drop the pair.
+            if not e1 and (not isinstance(v1, _NUMERIC_TYPES) or (not single and is_range_blank(v1))):
+                continue
+            if not e2 and (not isinstance(v2, _NUMERIC_TYPES) or (not single and is_range_blank(v2))):
+                continue
+            # Calc pops arg2 as pMat1 and reads it before pMat2 (arg1).
+            if e2:
+                return v2.strip() if isinstance(v2, str) else float(v2)
+            if e1:
+                return v1.strip() if isinstance(v1, str) else float(v1)
+            f1 = float(v1)
+            f2 = float(v2)
+            if not (math.isfinite(f1) and math.isfinite(f2)):
+                return float("nan")
+            xs.append(f1)
+            ys.append(f2)
+
+    n = len(xs)
+    if n == 0:
+        return VALUE_NAN
+
+    ax = np.asarray(xs, dtype=np.float64)
+    ay = np.asarray(ys, dtype=np.float64)
+    with np.errstate(all="ignore"):
+        dx = ax - np.mean(ax)
+        dy = ay - np.mean(ay)
+        sxy = float(np.sum(dx * dy))
+        if not correlation:
+            return finite_or_nan(sxy / n)
+        sxx = float(np.sum(dx * dx))
+        syy = float(np.sum(dy * dy))
+    # tdf#94962 (interpr3.cxx:5068-5075): sums below DBL_MIN produce #DIV/0!;
+    # dividing by sqrt(sxx * syy) matches CalculatePearsonCovar (and keeps exact 1.0 on linear pairs).
+    if sxx < sys.float_info.min or syy < sys.float_info.min:
+        return DIV0_NAN
+    with np.errstate(all="ignore"):
+        return finite_or_nan(sxy / math.sqrt(sxx * syy))
 
 
 def _orient_columns(arr: np.ndarray, known_y: np.ndarray, size: int, axis: int) -> np.ndarray:

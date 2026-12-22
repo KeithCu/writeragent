@@ -679,3 +679,49 @@ def test_choose_reads_a_text_index_like_calc():
     # A cell holding the text TRUE stays text at the bridge; CHOOSE reads it as 1, as Calc does.
     assert calc.choose("TRUE", 10, 20) == 10
     assert calc.choose("2", 10, 20) == 20
+
+
+def test_covar_and_pearson_calc_parity():
+    # Population covariance and correlation over CalcRange columns with blanks and text.
+    x = CalcRange([[1], [None], [3], [4]])
+    y = CalcRange([[2], [4], [5], [9]])
+    assert calc.covar(x, y) == pytest.approx(31.0 / 9.0)
+    assert calc.pearson(x, y) == pytest.approx(0.96312313730186)
+
+    # Numeric text is skipped like other text (IsStringOrEmpty in CalculatePearsonCovar).
+    assert calc.covar([1, "2", 3, 4], [2, 4, 5, 9]) == pytest.approx(31.0 / 9.0)
+    assert calc.pearson([1, "2", 3, 4], [2, 4, 5, 9]) == pytest.approx(0.96312313730186)
+
+    # Logical values count as 1/0.
+    assert calc.covar([1, True, 3, 4], [2, 4, 5, 9]) == pytest.approx(3.0)
+    assert calc.pearson([1, True, 3, 4], [2, 4, 5, 9]) == pytest.approx(0.9058216273156766)
+
+    # 2-D matching shapes work; mismatched shapes with the same element count are Err:502.
+    grid = CalcRange([[1, 2], [3, 4]])
+    assert calc.covar(grid, grid) == pytest.approx(1.25)
+    assert calc.pearson(grid, grid) == pytest.approx(1.0)
+    mismatch = calc.covar(grid, CalcRange([[1], [2], [3], [4]]))
+    assert math.isnan(mismatch) and nan_error_code(mismatch) == 502
+
+    # Error propagation: skipped when paired with blank/text; earlier pair wins; arg2 wins on same cell.
+    assert calc.covar([1, DIV0_NAN, 3, 4], [2, None, 5, 9]) == pytest.approx(31.0 / 9.0)
+    assert calc.pearson([1, "#DIV/0!", 3, 4], [2, "hi", 5, 9]) == pytest.approx(0.96312313730186)
+    earlier = calc.covar([1, DIV0_NAN, 3, 4], [2, 4, NA_NAN, 9])
+    assert math.isnan(earlier) and nan_error_code(earlier) == 532
+    same_cell = calc.covar([1, DIV0_NAN, 3, 4], [2, NA_NAN, 5, 9])
+    assert math.isnan(same_cell) and nan_error_code(same_cell) == 0x7FFF
+
+    # Constant values and single pair: COVAR is 0.0, PEARSON is #DIV/0! (532).
+    assert calc.covar([5, 5, 5], [1, 2, 3]) == 0.0
+    const_r = calc.pearson([5, 5, 5], [1, 2, 3])
+    assert math.isnan(const_r) and nan_error_code(const_r) == 532
+    assert calc.covar(1, 2) == 0.0
+    one_r = calc.pearson(1, 2)
+    assert math.isnan(one_r) and nan_error_code(one_r) == 532
+
+    # Zero valid pairs (including 1x1 blank CalcRange): #VALUE! (519).
+    blank_res = calc.covar(CalcRange([[None]]), CalcRange([[2]]))
+    assert math.isnan(blank_res) and nan_error_code(blank_res) == 519
+    # Scalar error propagates even across shape mismatch.
+    scalar_err = calc.covar(DIV0_NAN, [1, 2, 3])
+    assert math.isnan(scalar_err) and nan_error_code(scalar_err) == 532

@@ -1335,6 +1335,48 @@ def test_translate_emitters_match_calc_edge_cells():
         exec_result(translate_formula('=SUMPRODUCT(--ISNUMBER(SEARCH("a";A1:A3)))', "B1"), ["xyz", "qqq", "zzz"])
 
 
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        pytest.param([1, None, 3, 4], [2, 4, 5, 9], id="blank_none_in_first"),
+        pytest.param([1, 2, 3, 4], [2, None, 5, 9], id="blank_none_in_second"),
+        pytest.param([1.0, float("nan"), 3.0, 4.0], [2.0, 4.0, 5.0, 9.0], id="blank_nan_in_first"),
+        pytest.param([1.0, 2.0, 3.0, 4.0], [2.0, float("nan"), 5.0, 9.0], id="blank_nan_in_second"),
+        pytest.param([1, "hi", 3, 4], [2, 4, 5, 9], id="text_in_first"),
+        pytest.param([1, 2, 3, 4], [2, "hi", 5, 9], id="text_in_second"),
+        pytest.param([1, "2", 3, 4], [2, 4, 5, 9], id="numeric_text_in_first"),
+        pytest.param([1, "", 3, 4], [2, 4, 5, 9], id="empty_text_in_first"),
+    ],
+)
+def test_correl_and_covar_skip_blanks_and_text(a, b):
+    correl_res = exec_result(translate_formula("=CORREL(A1:A4;B1:B4)", "C1"), [a, b])
+    covar_res = exec_result(translate_formula("=COVAR(A1:A4;B1:B4)", "C1"), [a, b])
+    assert correl_res == pytest.approx(0.96312313730186)
+    assert covar_res == pytest.approx(31.0 / 9.0)
+
+
+def test_correl_and_covar_error_propagation_and_edges():
+    correl_t = translate_formula("=CORREL(A1:A4;B1:B4)", "C1")
+    covar_t = translate_formula("=COVAR(A1:A4;B1:B4)", "C1")
+
+    # Error paired with a number propagates its error code.
+    assert exec_result(correl_t, [[1, "#DIV/0!", 3, 4], [2, 4, 5, 9]]) == "#DIV/0!"
+    assert exec_result(covar_t, [[1, "#DIV/0!", 3, 4], [2, 4, 5, 9]]) == "#DIV/0!"
+    # Error paired with a blank or text cell is skipped (CalculatePearsonCovar, interpr3.cxx).
+    assert exec_result(correl_t, [[1, "#DIV/0!", 3, 4], [2, None, 5, 9]]) == pytest.approx(0.96312313730186)
+    assert exec_result(covar_t, [[1, "#DIV/0!", 3, 4], [2, "hi", 5, 9]]) == pytest.approx(31.0 / 9.0)
+    assert exec_result(covar_t, [[1, None, 3, 4], [2, "#N/A", 5, 9]]) == pytest.approx(31.0 / 9.0)
+    # Single numeric pair: CORREL is #DIV/0! (532), COVAR is 0.0.
+    assert nan_error_code(exec_result(correl_t, [[1, "x", None, None], [2, 4, 5, 6]])) == 532
+    assert exec_result(covar_t, [[1, "x", None, None], [2, 4, 5, 6]]) == 0.0
+    # Zero numeric pairs: #VALUE! (519).
+    assert nan_error_code(exec_result(correl_t, [[None, "x", None, "y"], [2, 4, 5, 6]])) == 519
+    assert nan_error_code(exec_result(covar_t, [[None, "x", None, "y"], [2, 4, 5, 6]])) == 519
+    # Shape mismatch: Err:502 (502).
+    assert nan_error_code(exec_result(correl_t, [[1, 2, 3], [2, 4, 5, 9]])) == 502
+    assert nan_error_code(exec_result(covar_t, [[1, 2, 3], [2, 4, 5, 9]])) == 502
+
+
 def test_translate_excel2010_dotted_aliases():
     assert exec_result(translate_formula("=ERF.PRECISE(1)", "A1"), []) == pytest.approx(math.erf(1.0))
     assert exec_result(translate_formula("=NORM.INV(0.5; 10; 2)", "A1"), []) == pytest.approx(10.0)
