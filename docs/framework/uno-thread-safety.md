@@ -332,7 +332,7 @@ The following items are tracked for future enhancement:
 
 | Item | Description & Rationale |
 |---|---|
-| **Native Socket-Bridge `=PY("1+1")` under `lo-test-threadguard`** | GUI formula bar recalculation executes on the main thread and hides bridge worker issues. Adding a native test case that assigns formulas over a socket bridge will exercise remote bridge execution paths against live LibreOffice. |
+| **Live `=PY()` Shared Session over the Bridge** | Live `=PY()` cells over a remote bridge are covered: `plugin/testing_runner.py` drives headless soffice from a separate process (URP over a named pipe), and `tests/calc/python/test_function_uno.py` sets `=PY()` formulas, recalculates, and asserts values, spills, and error codes. Layer A is on by default in the dev build that PR CI installs. The Shared session between two live cells is not covered: headless soffice evaluates `=PY()` off the Python main thread, where the add-in gets no Shared `session_id`, so `test_geometric_shared_kernel_a3_reads_a1_f9_stable` (`tests/calc/python/test_geometric_recalc_uno.py`) is skipped. Its skip checks `show_window`, but `--visible` sets that and still starts soffice with `--headless`, and `--user-profile`, the only non-headless start, does not select this file. No runner mode therefore gives the test the Shared session it needs. |
 | **Opengrep Inter-File Taint (`--taint-interfile`)** | Opengrep inter-file taint is currently in alpha (`v1.28.0-interfile.alpha.2`). Until mature, the gate uses `--taint-intrafile` and cross-file workers rely on explicit `@background` decorators. |
 | **AST Linter Target Scope & Cross-File Taint** | `scripts/lint_thread_safety.py` scans `plugin/` with whole-codebase AST call graph tracing. It traces paths starting from `@background` entrypoints and `run_in_background` callbacks across files to `RED_UNO_SOURCES`, with `main.call` / `main.post` / `main.run` and `main.is_current()` serving as sanitizers. |
 | **`uno_thread_safety` Pytest Fixture Adoption** | The fixture is currently opt-in for unit tests. Expanding its default use in tests that touch document helpers ensures off-main mock access is caught early in unit suites. |
@@ -529,7 +529,7 @@ Wrong bug class. Everything in 12.1 runs on the main UI thread (red). Layers A�
 
 ## Open
 
-- `[eng M few]` Native test that assigns `=PY("1+1")` over a socket bridge under `lo-test-threadguard`, so remote-bridge worker paths run against live LibreOffice (GUI formula-bar recalculation hides them). (§ 11. Open Items & Ongoing Audits)
+- `[eng M few]` Give `test_geometric_shared_kernel_a3_reads_a1_f9_stable` a runner mode where `=PY()` evaluates on the Python main thread, then run it in CI, so one live `=PY()` cell reading a name set in another (Shared session) is covered. Default runs skip it, and `--visible` lifts the skip but still starts headless soffice, which has no Shared session. (§ 11. Open Items & Ongoing Audits)
 - `[eng S few]` Switch the opt-in `uno_thread_safety` pytest fixture on by default for unit tests that touch document helpers, so off-main mock access is caught early. (§ 11. Open Items & Ongoing Audits)
 - `[eng S few]` Move the Opengrep gate from `--taint-intrafile` to `--taint-interfile` once the upstream inter-file taint mode leaves alpha. (§ 11. Open Items & Ongoing Audits)
 - `[eng S few]` Audit every new UNO service factory or model loader so it wraps what it returns in `guard_uno` at birth, keeping the viral proxy intact. (§ 11. Open Items & Ongoing Audits)

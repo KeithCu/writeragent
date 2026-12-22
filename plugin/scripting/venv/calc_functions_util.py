@@ -24,13 +24,13 @@ How a helper reports a sheet error. Each function uses one of these, and its tes
    mismatch, take count 0, empty tocol/torow, stack/expand/wrap padding), NESTED_ARRAY_NAN shows Err:533 (filter with no match and no if_empty),
    VALUE_NAN shows #VALUE! (textafter/textbefore bad flag or instance, encodeurl and numbervalue empty text,
    find/search miss, empty pattern, start outside the text (FIND) / past the text (SEARCH), trimrange mode, empty vstack()/hstack(), generated-array size cap,
-   matches/todate/toserial on a multi-cell value, matches/mask with a multi-cell criterion, and dec2bin/dec2hex/dec2oct text they cannot read as a number),
-   DIV0_NAN shows #DIV/0! (gammadist density at 0 with alpha < 1, averageif/averageifs no match, sln), ILLEGAL_PARAMETER_NAN
+   matches/todate/toserial on a multi-cell value, matches/mask with a multi-cell criterion, dec2bin/dec2hex/dec2oct text they cannot read as a number, and pearson/covar with no numeric pairs),
+   DIV0_NAN shows #DIV/0! (gammadist density at 0 with alpha < 1, averageif/averageifs no match, sln, and pearson with zero variance or one pair), ILLEGAL_PARAMETER_NAN
    shows Err:504 (xmatch bad mode, choose* index, tocol ignore, wrap count), and ILLEGAL_ARGUMENT_NAN shows Err:502 (the domain checks
    of negbinomdist, hypgeomdist, combina, fact, the bit functions, decimal radix, db, ddb,
    cumipmt/cumprinc, ipmt/ppmt, rate, pduration, rri, ttest, tdist, tinv, fdist, finv, percentrank significance, trimmean percent,
    left, mid, quotient, right, search, substitute, gcd, lcm, value, expand shrink, 2-D wrap, sequence/randarray sizes
-   and bounds, roundsig, todate, toserial, and the base conversions (bin2dec ... oct2hex: bad digit, length,
+   and bounds, roundsig, todate, toserial, pearson/covar shape mismatch, and the base conversions (bin2dec ... oct2hex: bad digit, length,
    range, places)).
 3. Return an error token string ("#VALUE!", "#N/A", "#NUM!", "#DIV/0!", "Err:502", "Err:504",
    or a propagated Err:<n> token). The add-in shows that error. Used where the cell must show
@@ -66,7 +66,7 @@ import numpy as np
 
 from plugin.scripting.calc_range import CalcRange
 
-from .coerce import EmptyCell, is_blank_value, is_error_token, is_missing_value
+from .coerce import EmptyCell, HiddenEmptyCell, is_blank_value, is_error_token, is_missing_value
 from .doc_settings import doc_settings, reset_doc_settings, set_doc_settings
 
 
@@ -211,6 +211,12 @@ def calc_function(fn: Callable[..., Any]) -> Callable[..., Any]:
 def cell_value(val: Any) -> Any:
     """The cell of a one-cell CalcRange, None for an empty cell a lookup found; any other value unchanged."""
     return None if isinstance(val, EmptyCell) else _unwrapped(val)
+
+
+def aggregate_value(val: Any) -> Any:
+    """``val`` as SUM, AVERAGE or AND counts it when a lookup found an empty cell: INDEX and XLOOKUP give a
+    reference, which is skipped (None), VLOOKUP, HLOOKUP and LOOKUP a value, which is 0."""
+    return val if not isinstance(val, EmptyCell) else 0.0 if isinstance(val, HiddenEmptyCell) else None
 
 
 def _unwrapped(val: Any) -> Any:
@@ -1381,6 +1387,80 @@ def clean_paired_arrays(data1: Any, data2: Any) -> tuple[np.ndarray, np.ndarray]
     return np.asarray(c1, dtype=float), np.asarray(c2, dtype=float)
 
 
+def _paired_cell(val: Any) -> float | str | None:
+    """One cell for CalculatePearsonCovar: finite number, error (token or NaN), or None to skip."""
+    if not isinstance(val, CalcText) and is_coded_error(val):
+        return val.strip() if isinstance(val, str) else float(val)
+    if isinstance(val, _NUMERIC_TYPES) and not is_range_blank(val):
+        return finite_or_nan(float(val))
+    return None
+
+
+def pearson_covar(data1: Any, data2: Any, *, correlation: bool, sample: bool = False) -> float | str:
+    """Correlation (PEARSON/CORREL) or covariance (COVAR / COVARIANCE.S) of paired numeric cells.
+
+    Matches ScInterpreter::CalculatePearsonCovar (sc/source/core/tool/interpr3.cxx):
+    scalar or one-cell error arguments propagate first (second argument first, matching
+    Calc's popped stack order). Both arguments must otherwise share the same 2-D shape
+    (Err:502 on mismatch). Column-major scanning skips any pair where either cell is blank
+    or non-error text (including numeric text); an error paired with a blank or text cell
+    is skipped, while an error paired with a numeric or error cell propagates (second
+    argument first on the same cell, matching Calc's popped pMat1/pMat2). Fewer than 1
+    numeric pair (or fewer than 2 when *sample* is True) returns #VALUE!; for correlation,
+    zero variance (including one pair) returns #DIV/0!, whereas population covariance
+    returns 0.0.
+    """
+    scalar_err = first_error(v for arg in (data2, data1) if not is_range_like(v := cell_value(arg)))
+    if scalar_err is not None:
+        return scalar_err
+
+    g1 = as_2d(data1, dtype=object)
+    g2 = as_2d(data2, dtype=object)
+    if g1.shape != g2.shape:
+        return ILLEGAL_ARGUMENT_NAN
+    if g1.size == 0:
+        return VALUE_NAN
+
+    xs: list[float] = []
+    ys: list[float] = []
+    rows, cols = g1.shape
+    for c in range(cols):
+        for r in range(rows):
+            v1 = _paired_cell(g1[r, c])
+            v2 = _paired_cell(g2[r, c])
+            if v1 is None or v2 is None:
+                continue
+            # Calc pops arg2 as pMat1 and reads it before pMat2 (arg1).
+            if isinstance(v2, str) or math.isnan(v2):
+                return v2
+            if isinstance(v1, str) or math.isnan(v1):
+                return v1
+            xs.append(v1)
+            ys.append(v2)
+
+    n = len(xs)
+    if n < (2 if sample else 1):
+        return VALUE_NAN
+
+    # Compensated summation (matching Calc's KahanSum) avoids tiny nonzero variance
+    # on constant columns, which would otherwise return a number instead of #DIV/0!.
+    try:
+        mx = math.fsum(xs) / n
+        my = math.fsum(ys) / n
+        sxy = math.fsum((x - mx) * (y - my) for x, y in zip(xs, ys))
+        if not correlation:
+            return finite_or_nan(sxy / (n - 1 if sample else n))
+        sxx = math.fsum((x - mx) * (x - mx) for x in xs)
+        syy = math.fsum((y - my) * (y - my) for y in ys)
+    except (OverflowError, ValueError):
+        return float("nan")
+    # CalculatePearsonCovar (interpr3.cxx, tdf#94962): sums below DBL_MIN produce #DIV/0!;
+    # dividing by sqrt(sxx * syy) matches Calc and keeps exact 1.0 on linear pairs.
+    if sxx < sys.float_info.min or syy < sys.float_info.min:
+        return DIV0_NAN
+    return finite_or_nan(sxy / math.sqrt(sxx * syy))
+
+
 def _orient_columns(arr: np.ndarray, known_y: np.ndarray, size: int, axis: int) -> np.ndarray:
     """A regression range with one variable per column.
 
@@ -1525,7 +1605,7 @@ def collect_a_values(*args: Any) -> np.ndarray:
     for arg in args:
         in_ref = isinstance(arg, CalcRange)
         for v in np.asarray(arg.values if in_ref else arg, dtype=object).ravel():
-            if is_range_blank(v) if in_ref else v is None:
+            if is_range_blank(v) if in_ref else aggregate_value(v) is None:
                 continue
             if isinstance(v, str) or (in_ref and isinstance(v, (bool, np.bool_))):
                 vals.append(0.0)
@@ -2199,7 +2279,7 @@ def extract_numeric_array(
                 continue
             if isinstance(x, str):
                 continue
-            v = _to_float_or_none(x)
+            v = _to_float_or_none(aggregate_value(x))
             if v is None or (not propagate_nan and math.isnan(v)):
                 continue
             vals.append(v)
@@ -2381,6 +2461,8 @@ def logical_bits(args: tuple[Any, ...]) -> list[bool] | float | str:
         in_range = is_range_like(arg)
         values = flatten_range(arg) if in_range else (arg,)
         for val in values:
+            if val is not None and aggregate_value(val) is None:
+                continue
             # List cells and bare numpy scalars are not unwrapped by flatten_range.
             # np.longdouble.item() stays np.longdouble, so the float test stays.
             if isinstance(val, np.generic):
