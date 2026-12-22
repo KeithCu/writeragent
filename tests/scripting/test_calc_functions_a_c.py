@@ -658,3 +658,9 @@ def test_compare_list_tuple_and_single_element_arrays():
     assert calc.compare(np.array([5]), "=", 5) is True
     assert calc.compare([1], "<", [1, 2, 3]).tolist() == [False, True, True]
     assert calc.compare([], ">", 1).tolist() == []
+
+
+def test_choose_reads_a_text_index_like_calc():
+    # A cell holding the text TRUE stays text at the bridge; CHOOSE reads it as 1, as Calc does.
+    assert calc.choose("TRUE", 10, 20) == 10
+    assert calc.choose("2", 10, 20) == 20
