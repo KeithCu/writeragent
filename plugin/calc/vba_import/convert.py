@@ -45,10 +45,10 @@ _IMPORTS = {("math", None), ("writeragent.scripting.vba", "vba")}
 _START = "# --- VBA functions, converted by WriterAgent ---"
 _END = "# --- end of the VBA functions ---"
 _BLOCK_RE = re.compile(rf"\n*{_START}\n.*?{_END}\n?", re.DOTALL)
-_CELL_RE = re.compile(r"\s*(?:\$?(?:'(?P<quoted>(?:[^']|'')+)'|(?P<sheet>[^.'!;()\s]+))\.)?(?P<cell>\$?[A-Z]{1,3}\$?[0-9]+)\s*")
+_CELL_RE = re.compile(r"\s*(?:\$?(?:'(?P<quoted>(?:[^']|'')+)'|(?P<sheet>\w+))\.)?(?P<cell>\$?[A-Z]{1,3}\$?[0-9]+)\s*")
 # An argument that is a logical value. =PY() gets 1 or 0 for it, and VBA counts True as -1.
 _LOGICAL_RE = re.compile(r"\s*(?:TRUE|FALSE|NOT|AND|OR|XOR|EXACT|IS(?:BLANK|ERR|ERROR|EVEN|FORMULA|LOGICAL|NA|NONTEXT|NUMBER|ODD|REF|TEXT))\s*|.*[<>=].*", re.DOTALL | re.IGNORECASE)
-_DATE_FORMAT, _LOGICAL_FORMAT = 2, 1024  # com.sun.star.util.NumberFormat
+_DATE_FORMAT, _LOGICAL_FORMAT = 6, 1024  # com.sun.star.util.NumberFormat: DATE and TIME, to VBA both are dates
 
 
 class NotConverted(Exception):

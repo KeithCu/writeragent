@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 from com.sun.star.lang import Locale
 from com.sun.star.util import Date
-from com.sun.star.util.NumberFormat import DATE, LOGICAL
+from com.sun.star.util.NumberFormat import DATE, LOGICAL, TIME
 
 from plugin.calc.vba_import import convert
 from plugin.calc.vba_import.convert import apply, plan_conversion
@@ -37,8 +37,8 @@ Function Extra(x)
 Extra = x + Range("A1").Value
 End Function
 """
-_KEPT = ["=LABEL($'My dates'.A2)", "=FEE(A3)", "=EXTRA(FEE(A1))", "=SUM(A1:A2)"]
-_CHANGED = {"=FEE(A1)": '=PY("fee(data)"; A1)', '=IF(A1>1;LABEL("a;b")&FEE(A1);0)': '=IF(A1>1;PY("label(data)"; "a;b")&PY("fee(data)"; A1);0)'}
+_KEPT = ["=LABEL($'My dates'.A2)", "=LABEL($'My dates'.A3)", "=FEE(A3)", "=EXTRA(FEE(A1))", "=SUM(A1:A2)"]
+_CHANGED = {"=FEE(A1)": '=PY("fee(data)"; A1)', "=FEE(A1*Sheet1.A1)": '=PY("fee(data)"; A1*Sheet1.A1)', '=IF(A1>1;LABEL("a;b")&FEE(A1);0)': '=IF(A1>1;PY("label(data)"; "a;b")&PY("fee(data)"; A1);0)'}
 
 
 @native_test
@@ -50,6 +50,7 @@ def test_convert_cells_uno(ctx, doc):
     formats = doc.getNumberFormats()
     dates.getCellRangeByName("A2").setValue(45418)
     dates.getCellRangeByName("A2").NumberFormat = formats.getStandardFormat(DATE, Locale())
+    dates.getCellRangeByName("A3").NumberFormat = formats.getStandardFormat(TIME, Locale())
     sheet.getCellRangeByName("A1").setValue(3)
     sheet.getCellRangeByName("A3").setValue(1)
     sheet.getCellRangeByName("A3").NumberFormat = formats.getStandardFormat(LOGICAL, Locale())
@@ -77,7 +78,7 @@ def test_convert_cells_uno(ctx, doc):
             wrong = plan_conversion(doc)
         assert [o.function.procedure.name for o in wrong.outcomes if not o.why_not] == []
         first = report(wrong, macros_on=True)[1].splitlines()[0]
-        assert first == f"Fee stays VBA. {sheet.getName()}.B1 gave an error instead of 6.0. Cells that call it: 7.", first
+        assert first == f"Fee stays VBA. {sheet.getName()}.B1 gave an error instead of 6.0. Cells that call it: 8.", first
         assert wrong.formulas == {} and wrong.script == "x = 5"
         assert now() == before
 
