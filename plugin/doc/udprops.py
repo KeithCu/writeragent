@@ -45,7 +45,9 @@ def _user_defined_properties(model: Any) -> Any:
     doc_props = _document_properties_bag(model)
     if doc_props is None:
         return None
-    return thread_guard.unwrap_uno(doc_props.UserDefinedProperties)
+    return thread_guard.unwrap_uno(
+        uno_call(lambda: doc_props.UserDefinedProperties, "Get user-defined properties")
+    )
 
 
 def read_document_property(model: Any, name: str, default: Any = None) -> Any:
@@ -98,9 +100,8 @@ def get_document_property(model: Any, name: str, default: Any = None) -> Any:
         return read_document_property(model, name, default)
     except UnoObjectError:
         log.exception("get_document_property failed")
-    except DocumentDisposedError:
-        raise
-    except Exception:
+    except Exception as exc:
+        reraise_if_disposed(exc)
         log.exception("Unexpected error in get_document_property")
     return default
 
