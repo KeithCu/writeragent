@@ -68,7 +68,7 @@ A long formula is laid out over several lines, one `IF` branch to a line:
 )
 ```
 
-Every range the formula reads is an argument of `=PY()`, so Calc still knows what depends on what and recalculates in the right order. A reference keeps its `$` signs, so a converted cell can be copied down like the original. The exceptions are `ROW`, `COLUMN`, `ROWS` and `COLUMNS`, which are written as a number. A whole column or row is cut to the used cells: `F:F` becomes `F$1:F$55`, and data added below row 55 later is not read. The code never looks a cell up by itself. This is the difference from Excel's `xl("A1:B10")`, where the reference is inside the code.
+Every range the formula reads is an argument of `=PY()`, so Calc still knows what depends on what and recalculates in the right order. A reference keeps its `$` signs, so a converted cell can be copied down like the original. There are two exceptions. `ROW`, `COLUMN`, `ROWS` and `COLUMNS` are written as a number, and a column that shares one piece of code reads one range for all its rows. A whole column or row is cut to the used cells: `F:F` becomes `F$1:F$55`, and data added below row 55 later is not read. The code never looks a cell up by itself. This is the difference from Excel's `xl("A1:B10")`, where the reference is inside the code.
 
 Constants, text and existing `=PY()` cells are kept. A formula with no function call, such as `=A1*2` or `=B3`, stays a Calc formula on purpose: Python would add nothing.
 
@@ -162,7 +162,7 @@ With no block, text compares without case, as in Excel. A new Calc document is c
 
 - **Covered:** number, percent, currency, scientific, fraction, date, time and text codes; up to four sections with conditions; `[H]`; `General`; `[$€-407]` symbols; and the month cases of Slavic languages. Colors are read and ignored.
 - **Locale:** names and separators come from the settings block, which follows the office's locale setting, as Calc's formatter does. In another locale a code may be English or local (`YYYY-MM-DD`, `JJJJ-MM-TT`), and the port chooses as Calc does.
-- **Not covered:** other numerals and spelled-out numbers (`[NatNum1]`), other calendars and eras, and names in a language other than en-US and the office's own. A formula with such a code stays native; in hand-written code `calc.fmt` gives `#VALUE!`.
+- **Not covered:** other numerals and spelled-out numbers (`[NatNum1]`), other calendars and eras, and names in a language other than en-US and the office's own. A formula with such a code written in it stays native. A code read from a cell is not checked, and `calc.fmt` gives `#VALUE!` for it, as in hand-written code.
 - **When it changes:** compare it with a live Calc, with values and codes in two columns, `=TEXT(A1;B1)` in a third, and `format_value` on the same pairs. The port was checked this way with 46,000 pairs in en-US and 5,900 in each of 15 other locales.
 
 ## Results

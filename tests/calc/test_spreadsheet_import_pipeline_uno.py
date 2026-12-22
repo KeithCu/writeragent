@@ -319,10 +319,13 @@ def test_lookup_of_an_empty_cell(ctx, doc):
         "ISNUMBER({0})", "ISTEXT({0})", '{0}&"x"', "LEN({0})", "UPPER({0})", 'TEXT({0};"0.00")', "SUM({0};1)",
         "AVERAGE({0};1)", "MAX({0};-1)", "MIN({0};3)", "ROUND({0};2)", "COUNTIF(A1:A200;{0})",
         "VLOOKUP({0};A1:B200;2;0)", "MATCH({0};A1:A200;0)",
+        'IFERROR(AVERAGE({0});"none")',
     ]
     formulas = ["=" + use.format(lookup) for lookup in lookups for use in uses]
     formulas += ["=SUM(INDEX(B1:B200;0;1))", "=SUM(INDEX(A1:B200;5;0))", "=SUM(XLOOKUP(5;A1:A200;A1:B200))"]
     formulas += ["=HLOOKUP(20;A2:B200;4;0)", "=HLOOKUP(20;A2:B200;4;0)+1", "=HLOOKUP(20;A2:B20;4;0)"]
+    # An error in a computed array is not an empty cell.
+    formulas += ['=IFERROR(INDEX(SQRT(A1:A3-2);1);"error")', '=IFERROR(LOOKUP(1;A1:A3;SQRT(A1:A3-2));"error")']
     for row, formula in enumerate(formulas):
         sheet.getCellByPosition(3, row).setFormula(formula)
     _run_conversion(doc, ctx, output_mode="new_sheet", vectorize=False, verify=False)

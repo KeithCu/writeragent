@@ -86,7 +86,7 @@ from .calc_functions_util import (
     with_search_mode,
     yearfrac,
 )
-from .coerce import HiddenEmptyCell
+from .coerce import EmptyCell, HiddenEmptyCell
 
 
 __all__ = [
@@ -417,7 +417,7 @@ def numbers(*args: Any) -> np.ndarray:
     one number) produce NaN (``#NUM!``) instead of Calc's ``#DIV/0!``, and an error token inside
     a range raises ``TypeError`` (``#VALUE!``) in ``np.*``.
     """
-    if len(args) == 1:
+    if len(args) == 1 and not isinstance(args[0], EmptyCell):
         # Speed on large numeric ranges: skip per-cell Python loop when CalcRange/ndarray is already float-dtype.
         arr = np.asarray(args[0])
         if np.issubdtype(arr.dtype, np.floating):

@@ -217,12 +217,17 @@ def _unwrapped(val: Any) -> Any:
     return val.values[0][0] if isinstance(val, CalcRange) and val.shape == (1, 1) else val
 
 
-def found_cell(cell: Any, source: np.ndarray, empty: type[EmptyCell] = EmptyCell) -> Any:
-    """The cell a lookup found in ``source``. An empty one, None or a plain NaN, is ``empty()``.
+def is_empty_in(cell: Any, source: Any) -> bool:
+    """True when a ``cell`` of ``source`` is empty: None, or a plain NaN in a range of several cells.
 
-    In a one-cell source a plain NaN is an error, not a blank.
+    In a one-cell range or a computed array, such as SQRT(A1:A2), a plain NaN is an error.
     """
-    return empty() if cell is None or (source.size > 1 and is_range_blank(cell)) else cell
+    return cell is None or (isinstance(source, CalcRange) and source.shape != (1, 1) and is_range_blank(cell))
+
+
+def found_cell(cell: Any, source: Any, empty: type[EmptyCell] = EmptyCell) -> Any:
+    """The cell a lookup found in the range or array ``source``: ``empty()`` for an empty one."""
+    return empty() if is_empty_in(cell, source) else cell
 
 
 def as_2d(arr: Any, dtype: Any = object) -> np.ndarray:
