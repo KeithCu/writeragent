@@ -76,6 +76,7 @@ from plugin.chatbot.tool_loop_actions import (
     finalize_sidebar_assistant_response,
     is_web_research_call,
     note_stop_partial,
+    openai_tool_schemas,
     persist_assistant_on_turn,
     put_for_turn,
     research_group_cap,
@@ -501,42 +502,9 @@ class ToolCallingMixin:
         # that turn (a mode click also swaps the session). Do not start another
         # turn here: a new turn would bind to the other chat and this reply
         # would be written there.
-        entered = running_turn(self._panel)
-        if entered is None:
+        if running_turn(self._panel) is None:
             return
-        try:
-            log.debug("_do_send: importing core modules...")
-            # Lazy: plugin.app bootstrap boundary.
-            from plugin.app import get_tools
-
-            log.debug("_do_send: core modules imported OK")
-        except Exception as e:
-            log.exception("_do_send: core modules import FAILED")
-            self._panel._append_response("\n[Import error - core: %s]\n" % e)
-            assign_send_outcome(self._panel, "error")
-            return
-
-        try:
-            log.debug("_do_send: loading %s schema..." % doc_type_str)
-            if entered.slash_sidebar_only:
-                # Slash answer presets are sidebar-only; mid-loop refresh must not re-add tools.
-                active_tools: list[Any] = []
-            else:
-                active_tools = get_tools().get_schemas(
-                    "openai",
-                    doc_type=doc_type_str,
-                    uno_services_supported=self._panel.cached_uno_services,
-                    ctx=self._panel.ctx,
-                    doc=model,
-                )
-            log_peer_tool_on_wire(active_tools)
-            execute_fn = build_tool_execute_fn(self._panel, doc_type_str)
-
-        except Exception as e:
-            log.exception("_do_send: tool import FAILED")
-            self._panel._append_response("\n[Import error - tools: %s]\n" % e)
-            assign_send_outcome(self._panel, "error")
-            return
+        execute_fn = build_tool_execute_fn(self._panel, doc_type_str)
 
         synced_model = sync_sidebar_text_model(self._panel.model_selector)
         if synced_model:
@@ -655,7 +623,7 @@ class ToolCallingMixin:
 
         max_tool_rounds = cast("int", api_config["chat_max_tool_rounds"])
         self._start_tool_calling_async(
-            client, model, max_tokens, active_tools, execute_fn, max_tool_rounds, query_text=query_text
+            client, model, max_tokens, execute_fn, max_tool_rounds, query_text=query_text
         )
 
         log.debug("=== _do_send END (async started, level=logging.INFO) ===")
@@ -670,18 +638,14 @@ class ToolCallingMixin:
         if turn is None:
             return
         if turn.slash_sidebar_only:
-            # Same rule as _do_send: local-only slash replies keep an empty tool list every round.
+            # Local-only slash replies keep an empty tool list every round.
             turn.active_tools = []
             return
         try:
-            # Lazy: plugin.app bootstrap boundary.
-            from plugin.app import get_tools
-
             refresh_doc = turn.model
             if refresh_doc is None:
                 refresh_doc = self._panel.get_document_model()
-            turn.active_tools = get_tools().get_schemas(
-                "openai",
+            turn.active_tools = openai_tool_schemas(
                 doc_type=self._panel.cached_doc_type,
                 uno_services_supported=self._panel.cached_uno_services,
                 ctx=self._panel.ctx,
@@ -1096,7 +1060,7 @@ class ToolCallingMixin:
         """``async_stream`` ``on_error`` still takes a bool; ``True`` keeps the drain."""
         return stream_error_keeps_drain(self._handle_stream_error(payload))
 
-    def _start_tool_calling_async(self, client: LlmClient, model: Any, max_tokens: int, tools: list[dict[str, Any]], execute_tool_fn: Callable[..., Any], max_tool_rounds: int, query_text: str | None = None) -> None:
+    def _start_tool_calling_async(self, client: LlmClient, model: Any, max_tokens: int, execute_tool_fn: Callable[..., Any], max_tool_rounds: int, query_text: str | None = None) -> None:
         """Tool-calling event loop: single queue, main-thread drain.
 
         Background threads push messages onto q. The main thread drains via
@@ -1141,7 +1105,6 @@ class ToolCallingMixin:
 
             turn.active_client = client
             turn.active_max_tokens = max_tokens
-            turn.active_tools = tools
             turn.active_execute_tool_fn = execute_tool_fn
             turn.active_query_text = query_text
             self._panel._tool_loop_interpreter = ToolLoopEffectInterpreter(self._panel)

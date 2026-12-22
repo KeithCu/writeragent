@@ -1544,14 +1544,51 @@ def test_slash_sidebar_only_sends_empty_tool_list(test_instance, mock_get_tools)
     assert turn is not None
     turn.slash_sidebar_only = True
 
-    def capture_start(_client, _model, _max_tokens, tools, *_args, **_kwargs):
+    def mock_drain(*_args, **kwargs):
+        kwargs["on_drain_started"]()
+
+    def capture_spawn(_q, _client, _max_tokens, tools, _round_num):
         captured.append(tools)
 
-    with patch.object(test_instance, "_start_tool_calling_async", side_effect=capture_start):
+    with (
+        patch("plugin.chatbot.tool_loop.run_stream_drain_loop", side_effect=mock_drain),
+        patch.object(test_instance, "spawn_llm_worker", side_effect=capture_spawn),
+    ):
         test_instance._do_send_chat_with_tools("translate", MagicMock(), "writer")
 
     mock_get_tools.get_schemas.assert_not_called()
     assert captured == [[]]
+
+
+def test_do_send_computes_tool_schemas_once_at_start(test_instance, mock_get_tools):
+    schemas = [{"function": {"name": "apply_content"}}]
+    mock_get_tools.get_schemas.return_value = schemas
+    test_instance.cached_doc_type = "writer"
+    test_instance.cached_uno_services = frozenset({"com.sun.star.text.TextDocument"})
+    turn = current_turn(test_instance)
+    assert turn is not None
+    captured: list[list] = []
+
+    def mock_drain(*_args, **kwargs):
+        kwargs["on_drain_started"]()
+
+    def capture_spawn(_q, _client, _max_tokens, tools, _round_num):
+        captured.append(tools)
+
+    with (
+        patch("plugin.chatbot.tool_loop.run_stream_drain_loop", side_effect=mock_drain),
+        patch.object(test_instance, "spawn_llm_worker", side_effect=capture_spawn),
+    ):
+        test_instance._do_send_chat_with_tools("hello", turn.model, "writer")
+
+    mock_get_tools.get_schemas.assert_called_once_with(
+        "openai",
+        doc_type="writer",
+        uno_services_supported=frozenset({"com.sun.star.text.TextDocument"}),
+        ctx=test_instance.ctx,
+        doc=turn.model,
+    )
+    assert captured == [schemas]
 
 
 def test_slash_sidebar_only_refresh_keeps_empty_tools(test_instance, mock_get_tools):
