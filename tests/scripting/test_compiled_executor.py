@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import gc
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -53,6 +54,8 @@ def either(request: pytest.FixtureRequest) -> LocalPythonExecutor:
         "import os.path as p, ctypes",
         "def f():\n    import pickle\nf()",
         "import importlib",
+        "import timeit, doctest, code",
+        "from cProfile import run",
         "import os\nos.system('true')",
         "import os\nos.listdir('.')",
         # files without the file setting
@@ -374,6 +377,93 @@ def test_pandas_eval_and_query_see_only_the_names_they_are_given() -> None:
     for code in ("df.query('a > @x')", "df.eval('a + @lpe')", "pd.eval('x + 1')", "list(map(df.query, ['a > @x']))"):
         with pytest.raises(InterpreterError, match="is not defined"):
             executor(code)
+
+
+@pytest.mark.parametrize(
+    "module, code, expected",
+    [
+        ("sympy", "str(sympy.sympify('2*x + x'))", "3*x"),
+        ("sympy", "str(sympy.simplify('sin(x)**2 + cos(x)**2').subs('x', 3))", "1"),
+        ("sympy", "sympy.lambdify('x', 'sqrt(x) + abs(x)')(4)", 6.0),
+        ("patsy", "patsy.dmatrix('x + center(x)', {'x': [1.0, 2.0]}).shape", (2, 3)),
+        # A variable with the name of a builtin function.
+        ("sympy", "str(sympy.sympify('id + 1', locals={'id': sympy.Symbol('id')}))", "id + 1"),
+        ("sympy", "str(sympy.parse_expr('id + 1', local_dict={'id': sympy.Symbol('id')}, evaluate=False))", "id + 1"),
+        ("sympy", "sympy.lambdify(sympy.Symbol('id'), sympy.Symbol('id') + 1)(2)", 3),
+        ("patsy", "patsy.dmatrix('id', {'id': [1.0, 2.0]}).tolist()", [[1.0, 1.0], [1.0, 2.0]]),
+        ("patsy", "import pandas\npatsy.dmatrix('id - 1', pandas.DataFrame({'id': [1.0, 2.0]})).tolist()", [[1.0], [2.0]]),
+    ],
+)
+def test_formulas_given_as_text_work_on_both_engines(either: LocalPythonExecutor, module: str, code: str, expected: Any) -> None:
+    pytest.importorskip(module)
+    assert either(f"import {module}\n{code}").output == expected
+
+
+@pytest.mark.parametrize(
+    "module, code",
+    [
+        ("sympy", "sympy.sympify('open')"),
+        ("sympy", "sympy.parse_expr('open', evaluate=False)"),
+        ("sympy", "sympy.lambdify('x', 'open(x)')"),
+        ("patsy", "patsy.dmatrix('open', {'x': [1.0]})"),
+    ],
+)
+def test_text_that_breaks_the_scripts_rules_is_refused(either: LocalPythonExecutor, module: str, code: str) -> None:
+    pytest.importorskip(module)
+    with pytest.raises(InterpreterError, match="Forbidden"):
+        either(f"import {module}\n{code}")
+
+
+@pytest.mark.parametrize("engine", ["CompiledPythonExecutor", "LocalPythonExecutor"])
+@pytest.mark.parametrize(
+    "module, code",
+    [
+        ("sympy", "from sympy.parsing.sympy_parser import eval_expr\neval_expr('open', {}, {})"),
+        ("patsy", "from patsy import EvalEnvironment\nenv = EvalEnvironment([{}])\nenv.eval('open')"),
+    ],
+)
+def test_a_new_process_checks_from_the_first_use(engine: str, module: str, code: str) -> None:
+    pytest.importorskip(module)
+    script = f"""
+from plugin.contrib.smolagents.local_python_executor import BASE_PYTHON_TOOLS, InterpreterError, LocalPythonExecutor
+from plugin.scripting.venv.compiled_executor import CompiledPythonExecutor
+executor = {engine}(additional_authorized_imports=["*"])
+executor.send_tools({{}})
+try:
+    executor({code!r})
+except InterpreterError as error:
+    print(error)
+"""
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60)
+    assert "Forbidden name in code given as text: open" in done.stdout, done.stderr
+
+
+def _check(text: str, *namespaces: Any, mode: str = "eval") -> dict[str, Any]:
+    return lpe._check_code(compile(text, "<text>", mode), *namespaces)
+
+
+@pytest.mark.parametrize("text", ["open(x)", "x.__class__", "__loader__", "f(getattr)", "[eval for x in y]", "[0 for open in x] + [open(1)]"])
+def test_code_given_as_text_gets_the_scripts_rules(text: str) -> None:
+    with pytest.raises(InterpreterError, match="Forbidden"):
+        _check(text)
+
+
+@pytest.mark.parametrize("text", ["import os", "from os import path", "def f():\n    return vars()", "def f():\n    import os"])
+def test_statements_given_as_text_get_the_scripts_rules(text: str) -> None:
+    with pytest.raises(InterpreterError, match="Forbidden"):
+        _check(text, mode="exec")
+
+
+@pytest.mark.parametrize("text", ["x**2 + y", "Integer(2)*Symbol('x').diff(y)", "abs(x) + max(x, y)", "'__class__'", "(lambda id: id + 1)(2)"])
+def test_ordinary_text_is_left_alone(text: str) -> None:
+    assert _check(text) == {}
+
+
+def test_a_variable_may_have_the_name_of_a_builtin() -> None:
+    assert _check("id + x", {}, {"id": 2}) == {"id": 2}
+    for text, variables in (("id + x", {"id": id}), ("id + x", {"x": 1}), ("(lambda: id)()", {"id": 2})):
+        with pytest.raises(InterpreterError, match="Forbidden name"):
+            _check(text, variables)
 
 
 def test_numpy_file_functions_find_open(tmp_path: Any) -> None:
