@@ -178,6 +178,9 @@ def grade(points, marks):
         ("Function F(a As Single, b As Single): F = -1 * a * b: End Function", "f(0.1, 0.2)", -0.020000001415610313),
         ("Function F(a As Single, n As Long): F = a * n: End Function", "f(0.1, 3)", 0.30000000447034836),
         ("Function F(a As Single, b As Double): F = a * b: End Function", "f(0.1, 3)", 0.30000000447034836),
+        ("Function F(a As Single)\nDim n(0) As Integer\nn(0) = 3: F = a * n(0)\nEnd Function", "f(0.1)", 0.30000001192092896),
+        ("Function F(a As Single, m As Integer)\nConst K As Integer = 2\nF = a * (m + K)\nEnd Function", "f(0.1, 1)", 0.30000001192092896),
+        ("Const K = 3, L As Long = 3\nFunction F(a As Single): F = a * K: End Function\nFunction G(a As Single): G = a * L: End Function", "[f(0.1), g(0.1)]", [0.30000001192092896, 0.30000000447034836]),
         ("Function F(a As Single): F = Abs(a) & \"/\" & a * 2 & \"/\" & 0.1!: End Function", "f(-0.1)", "0.1/-0.2/0.1"),
         ("Function F(a As Single) As Boolean: F = a = 0.1!: End Function", "f(0.1)", True),
         # Loops: limits that are not whole numbers, and steps down.
@@ -213,6 +216,10 @@ def grade(points, marks):
         ("Function F(x)\ntaxRate = Tax_Rate(x)\nF = taxRate\nEnd Function\nFunction Tax_Rate(x): Tax_Rate = x * 2: End Function", "f(3)", 6),
         ("Function F(s As String) As String\nFor i = Len(s) To 1 Step -1: F = F & Mid(s, i, 1): Next\nEnd Function", "f('abc')", "cba"),
         ("Function F(s): F = \"a\\n\"\"\" & s & vbLf & Chr(9): End Function", "f('{}')", 'a\\n"{}\n\t'),
+        ("Function F() As Single: F = 16777217: End Function", "f()", 16777216),
+        ("Function F(): F = 16777217!: End Function", "f()", 16777216),
+        ("Function F(n)\na = Array(n): b = IIf(True, a, a): b(0) = 0: F = a(0) * 1\nEnd Function", "f(7)", 7),
+        ("Function F(x, y)\nSelect Case x + 1\nCase 1\nSelect Case y\nCase 1: F = 10\nCase Else: F = 20\nEnd Select\nCase 2: F = 30\nEnd Select\nEnd Function", "f(1, 5)", 30),
     ],
 )
 def test_answers_in_the_sandbox(body, call, expected):
@@ -249,10 +256,21 @@ def test_answers_in_the_sandbox(body, call, expected):
         ("Function F(d As Date): F = \"Day \" & Int(d): End Function", "Int() as text"),
         ("Function F(d As Date, x): F = \"Day \" & IIf(x > 1, d, 0): End Function", "IIf() as text"),
         ("Function F(s As Single, x)\nv = 1\nIf x > 1 Then v = s\nF = v & \"\"\nEnd Function", "v as text"),
+        ("Function F(d As Date, x)\nv = d\nIf x > 1 Then v = \"1\"\nF = Int(v) & \"\"\nEnd Function", "Int() as text"),
+        ("Function F(d As Date, x)\nv = d\nIf x > 1 Then v = \"1\"\nF = (v + 1) & \"\"\nEnd Function", "v as text"),
+        ("Function F(d As Date): F = Join(Array(d, \"x\"), \",\"): End Function", "d in an array"),
+        ("Function F(s As Single)\nDim a(1)\na(0) = s: F = a(0) & \"\"\nEnd Function", "s in an array"),
+        ("Function F(d As Date)\na = Array(d): a(0) = \"x\": F = a(0) & \"\"\nEnd Function", "Array() in a"),
+        ("Function F(x): F = IsNumeric(Array(1)): End Function", "IsNumeric(Array())"),
         ("Function F(x): If x = True Then F = 1\nEnd Function", "x = True"),
         ("Function F(n As Long): For F = 1 To n: Next\nEnd Function", "f after its loop"),
         ("Function F(n As Long)\nDim i As String\nFor i = 1 To n: Next\nEnd Function", "For i"),
         ("Function F(x): Exit Sub: End Function", "Exit Sub"),
+        ("DefInt A-N\nFunction F(x): i = x: F = i: End Function", "DefInt"),
+        ("Function F(d As Date): F = IsNumeric(d): End Function", "IsNumeric(d)"),
+        ("Function F(n As Long) As Long: F = n: m = G(F): End Function\nFunction G(x As Long) As Long: x = x + 1: G = x: End Function", "G, which changes x"),
+        ("Function F(x)\nConst TaxRate = 1, Tax_Rate = 2\nF = x * TaxRate * Tax_Rate\nEnd Function", "two constants TAX_RATE"),
+        ("Const TaxRate = 1, Tax_Rate = 2\nFunction F(x): F = x * TaxRate * Tax_Rate: End Function", "two constants TAX_RATE"),
         ("Function F(x): Set F = x: End Function", "Set"),
     ],
 )
@@ -294,6 +312,17 @@ def test_numbers_without_a_type_refuse_text_when_they_are_compared():
 def test_refusals_reach_the_functions_that_call():
     answers = _translate("Function F(x): F = G(x): End Function\nFunction G(x) As Double: G = H(x): End Function", "Function H(x) As Double: H = Hex(x): End Function")
     assert [answer.word for answer in answers.values() if isinstance(answer, Blocker)] == ["G", "H", "Hex()"]
+
+
+def test_what_stops_a_function_before_it_is_translated():
+    for body, word in (("Debug.Print Bump(x)", "Debug.Print"), ("On Error GoTo 1\nF = 1 / x\nExit Function\n1: F = 2", "On Error GoTo"), ("F = VBA.Abs(x)", "VBA.Abs"), ("F = VBA.Left$(x, 1)", "VBA.Left$")):
+        answer = _translate(f"Function F(x)\n{body}\nEnd Function\nFunction Abs(x): Abs = x * 2: End Function\nFunction Left(x, n): Left = n: End Function")["f"]
+        assert isinstance(answer, Blocker) and answer.word == word, answer
+
+
+def test_a_private_constant_is_not_seen_by_other_modules():
+    answer = _translate("Function F(x): F = x * Rate: End Function", "Private Const Rate = 5", "Const Rate = 6", "Public Const Rate = 10")["f"]
+    assert isinstance(answer, TranslatedFunction) and answer.constants == ("RATE = 10",)
 
 
 def test_the_value_of_a_constant_uses_the_names_of_its_own_module():

@@ -89,6 +89,20 @@
               <value>_self</value>
             </prop>
           </node>
+          <node oor:name="M06a" oor:op="replace">
+            <prop oor:name="Title">
+              <value xml:lang="en-US">Convert VBA Functions to Python...</value>
+            </prop>
+            <prop oor:name="URL">
+              <value>org.extension.writeragent:calc.convert_vba_functions</value>
+            </prop>
+            <prop oor:name="Context" oor:type="xs:string">
+              <value>com.sun.star.sheet.SpreadsheetDocument</value>
+            </prop>
+            <prop oor:name="Target" oor:type="xs:string">
+              <value>_self</value>
+            </prop>
+          </node>
           <node oor:name="M07" oor:op="replace">
             <prop oor:name="Title">
               <value xml:lang="en-US">Search Nearby Files...</value>

@@ -131,8 +131,8 @@ _NAMES: dict[str, Reason] = {
 
 # Application.X is a worksheet function (Application.Max) unless it is one of these.
 _APPLICATION_MEMBERS = frozenset(
-    """caller calculation cursor cutcopymode displayalerts enableevents filedialog getopenfilename getsaveasfilename goto hwnd
-    international name ontime operatingsystem path pathseparator quit run screenupdating statusbar thiscell username version wait
+    """caller calculation cursor cutcopymode defaultfilepath displayalerts enableevents filedialog getopenfilename getsaveasfilename goto hwnd
+    international name ontime operatingsystem path pathseparator quit run screenupdating speech statusbar thiscell username version wait
     windows""".split()
 )
 
@@ -179,7 +179,7 @@ class Project:
 
     def constant(self, name: str, module: Module) -> tuple[Variable, Module] | None:
         """The Const or Enum member *name* that code in *module* sees, with its module; its own one hides the others."""
-        return next(((m.constants[name], m) for m in (module, *self.modules) if name in m.constants), None)
+        return next(((m.constants[name], m) for m in (module, *self.modules) if name in m.constants and (m is module or name not in m.private)), None)
 
 
 @final
@@ -325,6 +325,8 @@ class _Scope:
             if not (keys[0] in self.ranges and _RANGE_READS.issuperset(keys[1:])):
                 self.add(Reason.OBJECT, word)
         elif keys[0] in _FUNCTION_MODULES and len(names) == 2:
+            if key(split_type_suffix(names[1])[0]) in self.project.functions:  # VBA.Abs, where the workbook has an Abs of its own
+                self.add(Reason.NOT_YET, word)
             self.check_name(names[1])
         elif keys[0] == "worksheetfunction" or keys[:2] == ["application", "worksheetfunction"]:
             self.add(Reason.WORKSHEET_FUNCTION, names[-1])
