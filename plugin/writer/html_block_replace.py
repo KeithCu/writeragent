@@ -78,6 +78,19 @@ def _direct_list_tag(cursor: Any) -> str | None:
     return "ol" if para.getPropertyValue("ListLabelString") else "ul"
 
 
+def _host_styles(rng: Any) -> list[html_import_styles.HostStyle | None]:
+    """Style of each paragraph *rng* covers, for new blocks that name none; None for a heading or a table.
+
+    ``get_content`` gives a heading an ``<h1>``-``<h6>`` tag, so a ``<p>`` in its place asks for body text.
+    """
+    return [
+        html_import_styles.HostStyle(el.getPropertyValue("ParaStyleName"), bool(el.getPropertyValue("ListId")))
+        if supports_service(el, "com.sun.star.text.Paragraph") and el.getPropertyValue("OutlineLevel") == 0
+        else None
+        for el in iter_elements(enumerable_range(rng).createEnumeration())
+    ]
+
+
 def _elements_from(text_obj: Any, anchor: Any, end: Any) -> list[Any]:
     """Top-level elements of *text_obj* from *anchor*'s paragraph (or text start) through *end*.
 
@@ -363,7 +376,6 @@ def _replace_whole_paragraphs(
     rng: Any,
     content: str,
     *,
-    apply_styles: bool,
     hosts: Sequence[host_para_props.HostPara | None],
     old_table_names: Sequence[str] = (),
     break_error_code: str = "OBJECT_IN_REPLACE_RANGE",
@@ -454,6 +466,7 @@ def _replace_whole_paragraphs(
     keep_layout = html_import_styles.first_block_keeps_layout(
         content, host_style, _direct_list_tag(cursor)
     )
+    host_styles = _host_styles(rng)
     kept_char = language_at_start(rng)
     if keep_layout:
         kept_char |= _direct_uniform_font(text_obj.createTextCursorByRange(rng))
@@ -575,14 +588,14 @@ def _replace_whole_paragraphs(
         ctx,
         cursor,
         content,
-        apply_styles=apply_styles,
         replaced_bookmarks=replaced_bm_names,
         struck_bookmarks=struck_bm_names,
         auto_list_rules=auto_list_rules,
         old_table_names=old_table_names,
+        host_styles=host_styles,
     )
     first_host = hosts[0] if hosts else None
-    whole_hosts = hosts if keep_layout and apply_styles else (None, *hosts[1:])
+    whole_hosts = hosts if keep_layout else (None, *hosts[1:])
     whole_stamped = host_para_props.imported_para_props(first_host) if keep_layout else {}
     new_elems: list[Any] | None = None
     if host_para_props.hosts_have_props(whole_hosts) or whole_stamped:
@@ -844,7 +857,6 @@ def import_block_range_replace(
             ctx,
             rng,
             content,
-            apply_styles=plan.apply_styles,
             hosts=plan.hosts,
             old_table_names=old_table_names,
             break_error_code=break_error_code,

@@ -11,7 +11,7 @@ import, and resolves/applies paragraph styles via UNO after import.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import difflib
 import html as html_mod
 import logging
@@ -243,6 +243,8 @@ class BlockRecord:
     list_unnumbered: bool = False
     in_list: bool = False
     filled: bool = False
+    # A tag that names no paragraph style of its own, as <h1> or <pre> does.
+    plain: bool = False
 
     def has_list_attrs(self) -> bool:
         """True when this block carries any ``data-lo-list*`` attribute."""
@@ -276,6 +278,7 @@ class BlockRecord:
             self.list_unnumbered = True
         if other.in_list:
             self.in_list = True
+        self.plain = self.plain and other.plain
 
 
 @final
@@ -421,6 +424,7 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
             list_level=self._list_level_of(attrs),
             list_unnumbered=self._list_unnumbered_of(attrs),
             in_list=in_list,
+            plain=tag in ("p", "li", "div"),
         )
         parent = self._open[-1] if self._open else None
         if (
@@ -998,6 +1002,28 @@ class ExtractedBlockStyles(NamedTuple):
                 for i, r in enumerate(self.records)
             ]
         )
+
+
+class HostStyle(NamedTuple):
+    """Paragraph style of a replaced paragraph, for the new blocks that name none."""
+
+    name: str
+    in_list: bool
+
+
+def fill_host_styles(records: Sequence[BlockRecord], hosts: Sequence[HostStyle | None]) -> list[BlockRecord]:
+    """Give each plain block without ``data-lo-style`` the style of the old paragraph at its position.
+
+    Blocks past the last old paragraph take that one's style. A list item takes only the style of
+    an old list paragraph.
+    """
+    filled: list[BlockRecord] = []
+    for idx, rec in enumerate(records):
+        host = hosts[min(idx, len(hosts) - 1)]
+        if host is not None and rec.plain and rec.style is None and (host.in_list or not rec.in_list):
+            rec = replace(rec, style=host.name)
+        filled.append(rec)
+    return filled
 
 
 def extract_block_lo_styles(html: str, *, track_lists: bool = False) -> ExtractedBlockStyles:

@@ -1556,3 +1556,16 @@ def test_block_slot_insert_offsets():
         "Beta",
         "Gamm",
     ]
+
+
+def test_fill_host_styles_names_only_plain_blocks() -> None:
+    """A block that names no style takes the replaced paragraph's; one with its own tag or style does not."""
+    html = '<p>a</p><h2>b</h2><p data-lo-style="Caption">c</p><ul><li>d</li></ul><blockquote><p>e</p></blockquote><p>f</p>'
+    records = html_import_styles.extract_block_lo_styles(html, track_lists=True).records
+    body = html_import_styles.HostStyle("Standard", in_list=False)
+    in_list = html_import_styles.HostStyle("List Paragraph", in_list=True)
+    fill = html_import_styles.fill_host_styles
+    assert [r.style for r in fill(records, [body])] == ["Standard", None, "Caption", None, None, "Standard"]
+    assert [r.style for r in fill(records, [None, body, body, in_list, body, body])] == [
+        None, None, "Caption", "List Paragraph", None, "Standard",
+    ]
