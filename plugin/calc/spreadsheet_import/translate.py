@@ -624,42 +624,48 @@ _CRITERION_POSITIONS = {
 _INTERSECTION_CONTEXT = _ONE_VALUE_FUNCTIONS | frozenset({"IF", "IFERROR", "IFNA", "NOT"})
 
 
-def _intersect_range_arg(arg: Any, state: _CodegenState, *, as_range: bool = False) -> str | None:
-    """Python for the cell of a literal range on the formula's row or column, or None to leave it.
-
-    Raises TranslationError when the range has no such cell (Calc shows #VALUE!), so the formula stays native.
-    """
+def _source_box(arg: Any, state: _CodegenState) -> tuple[str, int, int, int, int] | None:
+    """Sheet prefix, first column, first row, last column and last row of a range written in the
+    formula or named there; None for anything else (one cell, a whole column, a trimmed range)."""
     kind = _ref_kind(arg)
     if kind == "name":
-        # A named column in a one-value position is intersected like its range: VLOOKUP(column1;...)
-        # reads the cell of column1 on the formula's row.
         address = state.names.get(str(arg.address).upper(), "")
-        if ":" not in address:
-            return None
     elif kind == "range":
         address = str(arg.address)
     else:
         return None
     plain, mode = _split_trim_ref(address)
-    if mode:
-        return None
     _sheet, local = split_sheet_prefix(plain)
+    if mode or ":" not in local:
+        return None
     try:
         (sc, sr), (ec, er) = parse_range_string(local.replace("$", ""))
-        col, row = parse_address(state.cell_addr.replace("$", ""))
     except ValueError:
         return None
-    sc, ec = min(sc, ec), max(sc, ec)
-    sr, er = min(sr, er), max(sr, er)
+    return plain[: len(plain) - len(local)], min(sc, ec), min(sr, er), max(sc, ec), max(sr, er)
+
+
+def _intersect_range_arg(arg: Any, state: _CodegenState, *, as_range: bool = False) -> str | None:
+    """Python for the cell of a literal or named range on the formula's row or column, or None to leave it.
+
+    A named column is intersected like its range: VLOOKUP(column1;...) reads the cell of column1 on
+    the formula's row. Raises TranslationError when the range has no such cell (Calc shows #VALUE!),
+    so the formula stays native.
+    """
+    box = _source_box(arg, state)
+    if box is None:
+        return None
+    prefix, sc, sr, ec, er = box
     if sc == ec and sr == er:
         return None
+    col, row = parse_address(state.cell_addr.replace("$", ""))
     if sc == ec and sr <= row <= er:
         target = (sc, row)
     elif sr == er and sc <= col <= ec:
         target = (col, sr)
     else:
-        raise TranslationError("UNSUPPORTED_FUNCTION", f"range {address} has no cell on the formula's row or column")
-    cell = plain[: len(plain) - len(local)] + format_address(*target)
+        raise TranslationError("UNSUPPORTED_FUNCTION", f"range {arg.address} has no cell on the formula's row or column")
+    cell = prefix + format_address(*target)
     # A lookup value is passed as a one-cell range, so an empty cell arrives as None, not 0.
     return state.cell_range_expr(cell) if as_range else state.ref_expr(cell)
 
@@ -809,11 +815,9 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
                 args[i] = f"lambda: {args[i]}"
     code = emitted(args)
     if name == "INDEX" and one_value_context:
-        top_left = _index_whole_line_top_left(arg_nodes, state)
-        if top_left is not None:
-            # INDEX(I108:J109;0;1) is the column I108:I109, and a formula that wants one value
-            # reads its cell on the formula's own row, as for a range written in place.
-            code = f"{code[:-1]}, formula_cell='{state.cell_addr.replace('$', '')}', top_left='{top_left}')"
+        # INDEX(I108:J109;0;1) is the column I108:I109, and a formula that wants one value reads
+        # its cell on the formula's own row, as for a range written in place.
+        code = f"{code[:-1]}{_index_line_cells(arg_nodes, state)})"
     if name == "INDEX" and _index_gives_sumx_reference(node, state):
         # INDEX returns a plain list, so a reference it gives loses its cell types: pass it as a range.
         code = f"calc.ref_cells({code})"
@@ -926,42 +930,29 @@ def _is_false_literal(node: Any) -> bool:
     return isinstance(node, FunctionNode) and str(node.tvalue).upper() == "FALSE" and not node.args
 
 
-def _index_whole_line_top_left(args: list[Any], state: _CodegenState) -> str | None:
-    """Top-left cell of an INDEX source range when a row or column argument may be 0 or left out.
+def _index_line_cells(args: list[Any], state: _CodegenState) -> str:
+    """The on_row and on_column arguments of calc.index: the source's cells on the formula's row and
+    column, which Calc reads when a row or column argument is 0 or left out.
 
-    Such an INDEX gives a whole row or column of the range, which Calc then intersects with the
-    formula's cell. None when every position is a number other than 0, or the source is not a
-    range written in the formula or a named range.
+    Empty when every position is a number other than 0, when the source is not a range written in the
+    formula or a named range, or when it has no cell on the formula's row or column. A range of one
+    row has no whole column to intersect, and one of one column no whole row.
     """
-    source = args[0] if args else None
-    kind = _ref_kind(source)
-    if source is None:
-        return None
-    if kind == "name":
-        address = state.names.get(str(source.address).upper(), "")
-    elif kind == "range":
-        address = str(source.address)
-    else:
-        return None
-    plain, mode = _split_trim_ref(address)
-    _sheet, local = split_sheet_prefix(plain)
-    if mode or ":" not in local:
-        return None
-    try:
-        (sc, sr), (ec, er) = parse_range_string(local.replace("$", ""))
-    except ValueError:
-        return None
-    positions = args[1:3]
-    two_d = sc != ec and sr != er
-    if len(positions) < 2 and two_d:
-        # INDEX(A1:C3;2) is the whole second row.
-        return format_address(min(sc, ec), min(sr, er))
-    for arg in positions:
-        if arg is None or _ref_kind(arg) is not None:
-            return format_address(min(sc, ec), min(sr, er))
-        if isinstance(arg, OperandNode) and arg.tsubtype == "number" and float(str(arg.tvalue)) == 0:
-            return format_address(min(sc, ec), min(sr, er))
-    return None
+    box = _source_box(args[0], state)
+    if box is None:
+        return ""
+    prefix, sc, sr, ec, er = box
+    # INDEX(A1:C3;2) is the whole second row.
+    whole = len(args) < 3 and sc != ec and sr != er
+    if not whole and not any(arg is None or _ref_kind(arg) or _is_false_literal(arg) for arg in args[1:3]):
+        return ""
+    col, row = parse_address(state.cell_addr.replace("$", ""))
+    code = ""
+    if sr != er and sr <= row <= er:
+        code += f", on_row={state.ref_expr(f'{prefix}{format_address(sc, row)}:{format_address(ec, row)}')}"
+    if sc != ec and sc <= col <= ec:
+        code += f", on_column={state.ref_expr(f'{prefix}{format_address(col, sr)}:{format_address(col, er)}')}"
+    return code
 
 
 def _index_gives_sumx_reference(node: FunctionNode, state: _CodegenState) -> bool:
