@@ -658,3 +658,24 @@ def test_compare_list_tuple_and_single_element_arrays():
     assert calc.compare(np.array([5]), "=", 5) is True
     assert calc.compare([1], "<", [1, 2, 3]).tolist() == [False, True, True]
     assert calc.compare([], ">", 1).tolist() == []
+
+
+@pytest.mark.parametrize(
+    ("values", "criterion", "expected"),
+    [
+        # Calc reads a criterion with its number formatter: a date, a grouped number, a percent.
+        pytest.param([40664.0, 40665.0, 40666.0, 40667.0], "<5/3/2011", 2.0, id="date"),
+        pytest.param([0.01, 0.02, 6.0], "<=0,005", 2.0, id="grouped_number"),
+        pytest.param([0.4, 0.5, 0.6], ">=50%", 2.0, id="percent"),
+        pytest.param([1.0, 2.0], ">0 ", 2.0, id="trailing_space"),
+    ],
+)
+def test_countif_reads_criterion_numbers_like_calc(values, criterion, expected):
+    assert calc.countif(values, criterion) == expected
+    assert calc.countifs(values, criterion) == expected
+
+
+def test_choose_reads_a_text_index_like_calc():
+    # A cell holding the text TRUE stays text at the bridge; CHOOSE reads it as 1, as Calc does.
+    assert calc.choose("TRUE", 10, 20) == 10
+    assert calc.choose("2", 10, 20) == 20

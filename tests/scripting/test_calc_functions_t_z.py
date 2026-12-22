@@ -285,9 +285,9 @@ def test_textsplit_preserves_case():
 
 
 def test_type_numpy_bool_and_calc_errors():
-    # Bug Z7: type recognizes np.bool_ as 4.0 and calc errors as 16.0
-    assert calc.type(np.bool_(True)) == 4.0
-    assert calc.type(True) == 4.0
+    # Bug Z7: calc errors are 16.0. A logical is a number in LibreOffice: TYPE(TRUE()) is 1 (26.8).
+    assert calc.type(np.bool_(True)) == 1.0
+    assert calc.type(True) == 1.0
     assert calc.type(10) == 1.0
     assert calc.type(np.int64(10)) == 1.0
     assert calc.type("#VALUE!") == 16.0
@@ -298,7 +298,7 @@ def test_type_unwraps_one_cell_range():
     assert calc.type(CalcRange([["a"]])) == 2.0
     assert calc.type("a") == 2.0
     assert calc.type(CalcRange([[1]])) == 1.0
-    assert calc.type(CalcRange([[True]])) == 4.0
+    assert calc.type(CalcRange([[True]])) == 1.0
     assert calc.type(CalcRange([[None]])) == 1.0
     assert calc.type(CalcRange([[float("nan")]])) == 16.0
     assert calc.type(CalcRange([["#VALUE!"]])) == 16.0
@@ -1083,3 +1083,9 @@ def test_xirr_propagates_errors():
     assert calc.xirr([-100, 120], [40000, 40365], "#DIV/0!") == "#DIV/0!"
     guess_err = calc.xirr([-100, 120], [40000, 40365], VALUE_NAN)
     assert isinstance(guess_err, float) and math.isnan(guess_err) and nan_error_code(guess_err) == 519
+
+
+def test_vlookup_column_given_as_the_text_true():
+    # poi-lookup-test-cases VL-oddArgs B18: the column index cell holds the text TRUE, which Calc reads as 1.
+    table = [[47.0, "a"], [48.0, "b"]]
+    assert calc.vlookup(47.0, table, "TRUE", False) == 47.0

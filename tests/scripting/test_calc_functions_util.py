@@ -38,6 +38,7 @@ from plugin.scripting.venv.calc_functions_util import (
     extract_numeric_array,
     format_quantized,
     nan_error_code,
+    sorted_lookup,
     parse_datetime_serial,
     propagate_errors,
     py_str,
@@ -961,3 +962,43 @@ def test_text_compare_follows_the_document_case_setting():
         assert compare_cells("a", "A") == 1
     finally:
         reset_doc_settings(token)
+
+
+def test_whole_number_reads_text_like_calc():
+    # Calc's number scan reads an index typed as text (poi-lookup-test-cases VL-oddArgs B18).
+    assert whole_number("TRUE") == 1
+    assert whole_number(" false ") == 0
+    assert whole_number("2") == 2
+    with pytest.raises(ValueError):
+        whole_number("two")
+
+
+@pytest.mark.parametrize(
+    ("query", "keys", "by_row", "expected"),
+    [
+        # Each expected row is what LibreOffice 26.8 returned for VLOOKUP (by_row) or HLOOKUP with sorted lookup on.
+        pytest.param("ba", ["10", "côte", None, "ab", "a_b", "_b"], True, 0, id="text_first_key_above_skipped"),
+        pytest.param(2, [None, 1, 10, 5, 2, 2], True, 1, id="unsorted_stops_at_first_larger"),
+        pytest.param(3, [10, 10, 10, 0, -1, None, 2], True, None, id="first_key_larger_is_na"),
+        pytest.param(4, ["B", 5, "ab", 4, "ba"], False, None, id="hlookup_stops_at_larger"),
+        pytest.param(4, ["AB", None, 4, 5, -1], True, 2, id="number_skips_text"),
+        pytest.param(4, [2, -1, -1, 1, 7, 1], False, 3, id="hlookup_walks_unsorted"),
+        pytest.param("B", [7, "cat", "a", " a", "ab"], True, None, id="text_after_number_stops"),
+        pytest.param(6, ["a b", -1, 10, 5, 2, 1], True, 1, id="binary_search_lands_early"),
+        pytest.param("d", ["Côté", 2], True, None, id="text_cannot_end_on_number"),
+        pytest.param(2, [0, 2, 7, 2, "c", 1], False, 1, id="equal_key_wins"),
+        pytest.param("a-b", [0, "1x", None, 4, 4, None, 9], True, None, id="text_query_numbers_only"),
+        pytest.param("-a", ["cat", 1, 7, 10, 4, -1, "_b", " a"], False, 7, id="icu_punctuation_order"),
+    ],
+)
+def test_sorted_lookup_follows_calc(query, keys, by_row, expected):
+    keys = [float(k) if isinstance(k, int) else k for k in keys]
+    assert sorted_lookup(float(query) if isinstance(query, int) else query, keys, by_row=by_row) == expected
+
+
+def test_sorted_lookup_with_a_wildcard_takes_the_matching_key():
+    # poi-lookup-test-cases VL-basic B70: VLOOKUP("$not*";J38:K52;2;1) in a wildcard document is something13.
+    keys = ["BLA16", "Got bugs?", "3*2=6", "$not beginning", "simple vector [2,3,4]"]
+    assert calc.searching("w", lambda: sorted_lookup("$not*", keys)) == 3
+    # Without a matching key the sorted answer stands.
+    assert calc.searching("w", lambda: sorted_lookup("zz*", ["a", "b"])) == 1

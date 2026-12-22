@@ -421,7 +421,8 @@ _DB_CRIT_SINGLE = [["Tree", "Height"], ["Apple", ">15"]]
         pytest.param('=N("abc")', [], 0.0, id="n_str"),
         pytest.param("=TYPE(123)", [], 1.0, id="type_num"),
         pytest.param('=TYPE("abc")', [], 2.0, id="type_str"),
-        pytest.param("=TYPE(TRUE)", [], 4.0, id="type_bool"),
+        # LibreOffice 26.8 gives 1 for a logical (Excel gives 4).
+        pytest.param("=TYPE(TRUE)", [], 1.0, id="type_bool"),
         # Lookup, date/time, logic, char, database
         pytest.param('=CHOOSE(2; "a"; "b"; "c")', [], "b", id="choose"),
         pytest.param("=ADDRESS(1; 1)", [], "$A$1", id="address"),
@@ -1880,3 +1881,95 @@ def test_number_aggregates_skip_empty_cells_and_text(formula, data, expected):
     res = translate_formula(formula, "Z9")
     assert res.ok
     assert eval(res.code, {"calc": calc, "np": np, "math": math, "data": data}) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(
+    ("formula", "expected"),
+    [
+        # LibreOffice 26.8: a quoted error is text, and a logical is a number.
+        ('=ISERROR("#N/A")', False),
+        ('=ISNA("#N/A")', False),
+        ('=ISERR("#DIV/0!")', False),
+        ("=TYPE(TRUE())", 1.0),
+        ("=TYPE(1=1)", 1.0),
+    ],
+)
+def test_quoted_errors_are_text_and_logicals_are_numbers(formula, expected):
+    res = translate_formula(formula, "A1")
+    assert res.ok
+    assert eval(res.code, {"calc": calc, "np": np, "math": math}) == expected
+
+
+@pytest.mark.parametrize(
+    ("spaced", "plain"),
+    [
+        pytest.param("=SUM( A1:A3 )", "=SUM(A1:A3)", id="inside_parentheses"),
+        pytest.param("=A1 + B1", "=A1+B1", id="around_operator"),
+        pytest.param("=(A1 )*2", "=(A1)*2", id="before_close"),
+        pytest.param("=SUMPRODUCT($K$4:$K$9 * $J$4:$J$9;$L$4:$L$9=L4)", "=SUMPRODUCT($K$4:$K$9*$J$4:$J$9;$L$4:$L$9=L4)", id="range_product"),
+        pytest.param("=IPMT(0.06/52; 30; 4*52; 8000; 0 ;1)", "=IPMT(0.06/52;30;4*52;8000;0;1)", id="before_separator"),
+        pytest.param('=COUNTIFS(AF2:AF7; "<" & AF6;AG2:AG7;"<" & AG4)', '=COUNTIFS(AF2:AF7;"<"&AF6;AG2:AG7;"<"&AG4)', id="around_concat"),
+        pytest.param('=TEXT(4.34 ;"0.0")', '=TEXT(4.34;"0.0")', id="number_then_separator"),
+        pytest.param('=SWITCH( I2; 1; "Amy"; "x" )', '=SWITCH(I2;1;"Amy";"x")', id="function_padding"),
+    ],
+)
+def test_spaces_in_a_formula_are_ignored(spaced, plain):
+    # The tokenizer peeked past a space with next(), which moved on and lost tokens.
+    res = translate_formula(spaced, "Z1")
+    assert res.ok, res.reason
+    assert res == translate_formula(plain, "Z1")
+
+
+def test_space_between_two_ranges_stays_native():
+    # A space between two references is an intersection, which is not translated.
+    res = translate_formula("=SUM(A1:A3 B2:B5)", "Z1")
+    assert not res.ok
+    assert res.reason == "PARSE_ERROR"
+
+
+@pytest.mark.parametrize(
+    ("formula", "cell", "ranges"),
+    [
+        # Outside an array formula Calc reads a range criterion as its cell on the formula's
+        # column or row (poi-formula-eval-test-data: COUNTIF(G7:K7;E8:G8) in F304 uses F8).
+        pytest.param("=COUNTIF(G7:K7;E8:G8)", "F304", ["G7:K7", "F8"], id="countif_row_range"),
+        pytest.param("=SUMIFS(A1:A9;B1:B9;C1:C9)", "D4", ["A1:A9", "B1:B9", "C4"], id="sumifs_column_range"),
+        pytest.param("=SUMPRODUCT(COUNTIF(A1:A9;B1:B9))", "D4", ["A1:A9", "B1:B9"], id="array_context_keeps_range"),
+    ],
+)
+def test_range_criterion_is_its_cell_on_the_formula_line(formula, cell, ranges):
+    res = translate_formula(formula, cell)
+    assert res.ok
+    assert res.data_ranges == ranges
+
+
+def test_range_criterion_off_the_formula_line_stays_native():
+    assert not translate_formula("=COUNTIF(G7:K7;E8:G8)", "Z304").ok
+
+
+@pytest.mark.parametrize(
+    ("formula", "expected"),
+    [
+        # A quoted error is text, also when an IF branch gives it to ISNA or TYPE.
+        pytest.param('=ISNA(IF(TRUE();"#N/A";"x"))', False, id="isna_of_branch"),
+        pytest.param('=TYPE("#N/A")', 2.0, id="type_of_literal"),
+        pytest.param('=TYPE(IF(TRUE();"#N/A";1))', 2.0, id="type_of_branch"),
+    ],
+)
+def test_quoted_error_text_in_a_branch_stays_text(formula, expected):
+    assert exec_result(translate_formula(formula, "Z1"), []) == expected
+
+
+@pytest.mark.parametrize(
+    ("formula", "cell", "expected"),
+    [
+        # A cell holding the text FALSE stays text at the bridge; as a condition Calc reads it as FALSE.
+        pytest.param("=IF(A1;1;2)", "FALSE", 2, id="if_text_false"),
+        pytest.param("=IF(A1;1;2)", "TRUE", 1, id="if_text_true"),
+        pytest.param("=IF(A1;1;2)", 0.0, 2, id="if_zero"),
+        pytest.param("=NOT(A1)", "FALSE", True, id="not_text_false"),
+    ],
+)
+def test_cell_condition_reads_text_logicals(formula, cell, expected):
+    res = translate_formula(formula, "Z1")
+    assert eval(res.code, {"calc": calc, "np": np, "math": math, "data": CalcRange([[cell]])}) == expected

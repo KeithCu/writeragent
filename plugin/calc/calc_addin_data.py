@@ -33,14 +33,6 @@ from plugin.framework.deal_shim import deal
 from plugin.framework.errors import CalcError, reraise_if_disposed
 
 
-# Logical string coercion targets: static English sets. These strings cannot
-# be discovered at runtime: XFormulaOpCodeMapper offers only getMappings /
-# getAvailableMappings (offapi/com/sun/star/sheet/XFormulaOpCodeMapper.idl)
-# and FormulaToken has OpCode and Data, no Token (FormulaToken.idl).
-_TRUE_STRINGS: set[str] = {"=TRUE()", "TRUE", "True"}
-_FALSE_STRINGS: set[str] = {"=FALSE()", "FALSE", "False"}
-
-
 def _unwrap_cell(value: Any) -> Any:
     """Normalize a single cell value from UNO / Calc."""
     if value is None:
@@ -49,15 +41,9 @@ def _unwrap_cell(value: Any) -> Any:
     if type(value).__name__ == "Any" and hasattr(value, "value"):
         value = value.value
 
-    if isinstance(value, str):
-        if value == "":
-            return None
-        val_stripped = value.strip()
-        if val_stripped in _TRUE_STRINGS:
-            return True
-        if val_stripped in _FALSE_STRINGS:
-            return False
-
+    # Text stays text: a cell holding the text TRUE is a string, and a logical cell arrives as 1.0 or 0.0.
+    if isinstance(value, str) and value == "":
+        return None
     return value
 
 

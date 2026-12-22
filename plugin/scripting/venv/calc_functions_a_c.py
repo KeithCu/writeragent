@@ -73,6 +73,7 @@ from .calc_functions_util import (
 
 __all__ = [
     "ceiling_xcl",
+    "as_bool",
     "accrint",
     "accrintm",
     "acot",
@@ -917,7 +918,8 @@ def choose(index: Any, *args: Any) -> Any:
     err = argument_error(index)
     if err is not None:
         return err
-    idx = int(float(index))
+    # GetInt32 reads the index, text included: CHOOSE("TRUE";10;20) is 10.
+    idx = whole_number(index)
     if 1 <= idx <= len(args):
         picked = args[idx - 1]
         # A computed option arrives as a function, so only the picked one runs, as in Calc.
@@ -1046,8 +1048,8 @@ def _is_count_number(v: Any) -> bool:
 def count(*args: Any) -> float:
     """COUNT (ScCount, interpr6.cxx): the numbers among the arguments.
 
-    In a reference only number cells count: text, the text TRUE (which arrives as a logical) and
-    blanks do not, while a TRUE() cell arrives as 1 and counts. A computed value counts when it is
+    In a reference only number cells count: text and blanks do not, while a TRUE() cell arrives as
+    1 and counts. A computed value counts when it is
     a number, a logical, or text that reads as a number: COUNT(TRUE();"1";"x";1) is 3. An error,
     computed or raised, does not count: COUNT(1/0;2) is 1. A computed array counts its numbers, and
     every element of a comparison such as A1:A3>0.
@@ -1062,7 +1064,7 @@ def count(*args: Any) -> float:
         elif isinstance(val, np.ndarray) and val.dtype.kind == "b":
             n += val.size
         elif isinstance(val, (np.ndarray, list, tuple)):
-            # An object array can hold cells (a trimmed range), where a logical is the text TRUE.
+            # An object array can hold cells (a trimmed range), where a logical cell is already a number.
             n += sum(1 for v in np.asarray(val, dtype=object).ravel() if _is_count_number(v))
         elif isinstance(val, (bool, np.bool_)) or _is_count_number(val):
             n += 1
@@ -1327,3 +1329,12 @@ def concat(*args: Any) -> str | float:
             return err
         parts.extend(py_str(v) for v in values)
     return "".join(parts)
+
+
+def as_bool(val: Any) -> bool:
+    """A cell used as a condition, as Calc's GetBool reads it: a number is true when not 0, the
+    text TRUE or FALSE is that value, a blank is false, and other text is #VALUE!.
+
+    IF(A1;1;2) with A1 holding the text FALSE is 2, which Python's own truth test gets wrong.
+    """
+    return as_nonzero(val)

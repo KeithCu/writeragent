@@ -353,6 +353,9 @@ def _emit_operator(node: OperatorNode, state: _CodegenState) -> str:
     if node.ttype != "operator-infix":
         raise TranslationError("PARSE_ERROR", "unsupported operator type")
     op = node.tvalue
+    if op not in _ARITHMETIC_OPS | _COMPARISON_OPS | {"&"}:
+        # A range operator such as the intersection (a space or !) stays in Calc.
+        raise TranslationError("PARSE_ERROR", f"unsupported operator {op!r}")
     blank_sides: tuple[bool, bool] = (False, False)
     if op in _COMPARISON_OPS and (
         (_may_be_single_cell(node.left) and _is_empty_text(node.right))
@@ -583,6 +586,14 @@ def _yields_number(node: Any) -> bool:
 # Lookups whose first argument is one value: outside an array formula Calc intersects a range
 # there with the formula's row or column, so VLOOKUP(A1:A9;...) in row 3 looks up A3.
 _LOOKUP_VALUE_FUNCTIONS = frozenset({"VLOOKUP", "HLOOKUP", "LOOKUP", "MATCH", "XLOOKUP", "XMATCH"})
+# Where each function takes a criterion. Outside an array formula Calc reads a range criterion as
+# its cell on the formula's row or column (PopDoubleRefOrSingleRef in ScCountIf and
+# IterateParametersIfs, interpr1.cxx), so COUNTIF(G7:K7;E8:G8) in column F uses F8.
+_CRITERION_POSITIONS = {
+    "COUNTIF": slice(1, 2), "SUMIF": slice(1, 2), "AVERAGEIF": slice(1, 2),
+    "COUNTIFS": slice(1, None, 2), "SUMIFS": slice(2, None, 2), "AVERAGEIFS": slice(2, None, 2),
+    "MAXIFS": slice(2, None, 2), "MINIFS": slice(2, None, 2),
+}
 # Functions that pass a one-value result on without forcing array evaluation of their arguments.
 _INTERSECTION_CONTEXT = _ONE_VALUE_FUNCTIONS | frozenset({"IF", "IFERROR", "IFNA", "NOT"})
 
@@ -647,9 +658,8 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     if name in _SINGLE_CELL_BLANK_TESTS and _ref_kind(first) == "name":
         raise _blank_test_error(name)
     if name in ("ISTEXT", "ISLOGICAL") and _ref_kind(first) == "cell":
-        # A ="" cell is text to Calc but arrives as None like an empty cell, a cell holding the
-        # text TRUE arrives as a logical, and a TRUE() cell arrives as the number 1, so ISTEXT and
-        # ISLOGICAL of one cell keep the native formula.
+        # A ="" cell is text to Calc but arrives as None like an empty cell, and a TRUE() cell
+        # arrives as the number 1, so ISTEXT and ISLOGICAL of one cell keep the native formula.
         raise TranslationError("UNSUPPORTED_FUNCTION", f"{name} of a single cell stays native")
     if name == "ISBLANK" and isinstance(first, RangeNode) and _ref_kind(first) == "cell" and len(node.args or []) == 1:
         if node is state.root:
@@ -677,11 +687,15 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
             raise _blank_test_error(name)
         if name == "CONCATENATE" and _ref_kind(arg) == "range":
             raise TranslationError("UNSUPPORTED_FUNCTION", "CONCATENATE of a range stays native")
-    lookup_value = name in _LOOKUP_VALUE_FUNCTIONS and all(f in _INTERSECTION_CONTEXT for f in state.func_stack)
+    one_value_context = all(f in _INTERSECTION_CONTEXT for f in state.func_stack)
+    lookup_value = name in _LOOKUP_VALUE_FUNCTIONS and one_value_context
     state.func_stack.append(name)
     try:
+        criteria = set(range(len(arg_nodes))[_CRITERION_POSITIONS[name]]) if name in _CRITERION_POSITIONS and one_value_context else set()
         crossed = [
-            _intersect_range_arg(arg, state, as_range=lookup_value and i == 0) if intersect or (lookup_value and i == 0) else None
+            _intersect_range_arg(arg, state, as_range=lookup_value and i == 0)
+            if intersect or (lookup_value and i == 0) or i in criteria
+            else None
             for i, arg in enumerate(node.args or [])
         ]
         # An empty cell is "" in a text argument, not "0" (LEN(A1) is 0), and ISNUMBER of an empty
@@ -721,6 +735,12 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
             ]
     finally:
         state.func_stack.pop()
+    if name in _CONDITION_ARGS:
+        # A cell as a condition is read with Calc's rules: the text FALSE is false, not a
+        # non-empty Python string.
+        for i in range(len(arg_nodes))[_CONDITION_ARGS[name]]:
+            if _ref_kind(arg_nodes[i]) == "cell":
+                args[i] = f"calc.as_bool({args[i]})"
     if name in _BRANCH_ARGS and _is_sum_value(state):
         # A branch's quoted "#N/A" is text, so SUM(IF(A1>0;"#N/A";0)) is #VALUE!, not #N/A.
         for i in range(len(arg_nodes))[_BRANCH_ARGS[name]]:
@@ -734,6 +754,9 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
         # A single cell arrives as its value, so one holding the text "#REF!" would be that error:
         # pass a reference as a range. INDEX wraps itself, only when its source is a reference.
         args = [f"calc.ref_cells({a})" if _ref_kind(n) is not None else a for a, n in zip(args, arg_nodes)]
+    if name == "TYPE" and _is_error_spelled_text(first):
+        # A quoted "#N/A" is text: TYPE("#N/A") is 2, not 16.
+        args[0] = f"calc.literal_text({args[0]})"
     if name == "VDB":
         # A quoted "#N/A" is text, so VDB(1000;0;5;0;1;2;"#N/A") is #VALUE!, not #N/A.
         args = [f"calc.literal_text({a})" if _is_error_spelled_text(n) else a for a, n in zip(args, arg_nodes)]
@@ -758,6 +781,9 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
         # Inside SUMPRODUCT or arithmetic, ISNUMBER(A1:A5) is one result per cell.
         return f"calc.cellwise(calc.{name.lower()}, {args[0]})"
     if name in _RAISED_ERROR_TESTS:
+        if _is_error_spelled_text(first):
+            # A quoted "#N/A" is text: ISERROR("#N/A") and ISNA("#N/A") are FALSE.
+            code = emitted([f"calc.literal_text({args[0]})"])
         # Python raises for 1/0 and other errors the formula computes, before the helper sees a
         # value; in Calc ISERROR(1/0) is TRUE and ISNA(1/0) is FALSE.
         return f"calc.iserror_raised(lambda: {code}, '{name.lower()}')"
@@ -812,11 +838,16 @@ def _sum_arg_kind(node: Any) -> str:
     return "value"
 
 
+# Arguments that each function tests for truth.
+_CONDITION_ARGS = {"IF": slice(0, 1), "NOT": slice(0, 1), "IFS": slice(0, None, 2)}
+
+
 def _is_sum_value(state: _CodegenState) -> bool:
-    """True when the function being emitted gives SUM or VDB its value: a SUM or VDB argument, or a
-    branch of IF/CHOOSE/IFERROR that is itself such a value."""
+    """True when the function being emitted gives SUM, VDB, TYPE or an error test its value: their
+    argument, or a branch of IF/CHOOSE/IFERROR that is itself such a value. ISNA(IF(...;"#N/A";...))
+    tests quoted text, which is no error."""
     for outer in reversed(state.func_stack):
-        if outer in ("SUM", "PRODUCT", "VDB"):
+        if outer in ("SUM", "PRODUCT", "VDB", "TYPE") or outer in _RAISED_ERROR_TESTS:
             return True
         if outer not in _BRANCH_ARGS:
             return False
