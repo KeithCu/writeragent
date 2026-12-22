@@ -40,7 +40,8 @@ _HARPER_RELEASES_API = "https://api.github.com/repos/Automattic/harper/releases/
 _DOWNLOAD_MAX_BYTES = 20 * 1024 * 1024
 _DOWNLOAD_TIMEOUT_SEC = 120
 _RELEASE_CHECK_INTERVAL_SEC = 7 * 24 * 3600
-_RELEASE_FAILURE_BACKOFF_SEC = 6 * 3600
+# Two days covers morning-to-morning starts on a firewalled network; 24 h would be a coin toss for daily use.
+_RELEASE_FAILURE_BACKOFF_SEC = 2 * 24 * 3600
 _RELEASE_CACHE_FILENAME = "harper-ls.release.json"
 
 
@@ -134,7 +135,10 @@ def _read_persisted_release(harper_dir: Path, asset_name: str) -> HarperReleaseA
 
 
 def _is_release_check_in_backoff(harper_dir: Path) -> bool:
-    """Return True when a recent release-check failure is still within the retry backoff window."""
+    """Return True when a recent release-check failure is still within the retry backoff window.
+
+    Rejects future timestamps (``elapsed < 0``) so a clock rollback cannot suppress release checks.
+    """
     data = _read_release_cache(harper_dir)
     if data is None:
         return False
@@ -275,28 +279,27 @@ def get_harper_binary(user_config_dir: str, *, heartbeat_fn: Callable[[dict[str,
     suffix = ".exe" if os.name == "nt" else ""
     binary_path = harper_dir / f"harper-ls{suffix}"
     installed = _read_installed_version(harper_dir)
+    installed_label = f"v{installed}" if installed else binary_path.name
 
-    if binary_path.is_file() and _is_release_check_in_backoff(harper_dir):
-        log.info(
-            "[harper] Skipping release check during failure backoff; using installed %s",
-            f"v{installed}" if installed else binary_path.name,
-        )
+    def _use_installed() -> str:
         if installed:
             emit_progress(heartbeat_fn, _("Using installed harper-ls v{version}").format(version=installed))
         return str(binary_path)
+
+    # A network that drops packets holds the release check for its full timeout,
+    # and Harper does not start until it returns. After a failure, start the
+    # installed binary without checking. With no binary installed there is
+    # nothing to start, so always try.
+    if binary_path.is_file() and _is_release_check_in_backoff(harper_dir):
+        log.info("[harper] Skipping release check during failure backoff; using installed %s", installed_label)
+        return _use_installed()
 
     try:
         release = _fetch_latest_release_asset(harper_dir, heartbeat_fn=heartbeat_fn)
     except Exception as e:
         if binary_path.is_file():
-            log.warning(
-                "[harper] Release check failed; continuing with installed %s: %s",
-                f"v{installed}" if installed else binary_path.name,
-                e,
-            )
-            if installed:
-                emit_progress(heartbeat_fn, _("Using installed harper-ls v{version}").format(version=installed))
-            return str(binary_path)
+            log.warning("[harper] Release check failed; continuing with installed %s: %s", installed_label, e)
+            return _use_installed()
         raise
 
     if not binary_path.exists() or installed != release.version:

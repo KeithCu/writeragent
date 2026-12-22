@@ -706,7 +706,11 @@ def test_get_harper_binary_rechecks_after_failure_backoff_expires(tmp_path: Path
         patch("plugin.writer.locale.harper_binary.platform.machine", return_value="x86_64"),
         patch(
             "plugin.writer.locale.harper_binary._github_api_request",
-            side_effect=[urllib.error.URLError("offline"), _sample_api_payload("2.6.0")],
+            side_effect=[
+                urllib.error.URLError("offline"),
+                urllib.error.URLError("still offline"),
+                _sample_api_payload("2.6.0"),
+            ],
         ) as mock_api,
     ):
         # Start 1: failure records last_failed_at and falls back to installed binary.
@@ -719,18 +723,24 @@ def test_get_harper_binary_rechecks_after_failure_backoff_expires(tmp_path: Path
         assert harper_binary_module.get_harper_binary(str(tmp_path)) == str(binary_path)
         assert mock_api.call_count == 1
 
-        # Start 3: once backoff expires, release check runs again and clears last_failed_at.
+        # Start 3: once backoff expires, release check runs again; another failure refreshes last_failed_at.
         now[0] += 1
         assert harper_binary_module.get_harper_binary(str(tmp_path)) == str(binary_path)
         assert mock_api.call_count == 2
+        assert json.loads(cache_path.read_text(encoding="utf-8"))["last_failed_at"] == now[0]
+
+        # Start 4: a clock rollback leaving last_failed_at in the future does not suppress the check.
+        now[0] -= 60
+        assert harper_binary_module.get_harper_binary(str(tmp_path)) == str(binary_path)
+        assert mock_api.call_count == 3
         updated = json.loads(cache_path.read_text(encoding="utf-8"))
         assert "last_failed_at" not in updated
         assert updated["checked_at"] == now[0]
 
-        # Start 4: normal weekly cache interval remains active after a successful check.
+        # Start 5: normal weekly cache interval remains active after a successful check.
         now[0] += 60
         assert harper_binary_module.get_harper_binary(str(tmp_path)) == str(binary_path)
-        assert mock_api.call_count == 2
+        assert mock_api.call_count == 3
 
 
 def test_get_harper_binary_raises_when_weekly_check_fails_and_not_installed(tmp_path: Path) -> None:
