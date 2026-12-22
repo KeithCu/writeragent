@@ -2395,7 +2395,7 @@ def test_get_selection_text_raw_disposed_propagates():
     calc_controller.getSelection.return_value = _DisposedSelection()
     calc_model.getCurrentController.return_value = calc_controller
 
-    with pytest.raises(DisposedException):
+    with pytest.raises(DocumentDisposedError):
         get_selection_text(calc_model)
 
     writer_model = MagicMock()
@@ -2404,7 +2404,7 @@ def test_get_selection_text_raw_disposed_propagates():
     writer_controller.getSelection.return_value = _DisposedSelection()
     writer_model.getCurrentController.return_value = writer_controller
 
-    with pytest.raises(DisposedException):
+    with pytest.raises(DocumentDisposedError):
         get_selection_text(writer_model)
 
 

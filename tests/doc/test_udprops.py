@@ -67,6 +67,19 @@ def test_set_document_property_disposed():
         set_document_property(doc, "SomeProp", "Value")
 
 
+def test_set_document_property_raw_disposed_on_user_defined_properties():
+    class _DisposedDocProps:
+        @property
+        def UserDefinedProperties(self):
+            raise DisposedException("doc props gone")
+
+    doc = MagicMock()
+    doc.getDocumentProperties.return_value = _DisposedDocProps()
+
+    with pytest.raises(DocumentDisposedError):
+        set_document_property(doc, "SomeProp", "Value")
+
+
 def test_set_document_property_twice_uses_set_not_add():
     props = UserDefinedProperties()
     doc = DocWithUserDefinedProperties(props)

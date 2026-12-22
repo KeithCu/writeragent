@@ -45,7 +45,9 @@ def _user_defined_properties(model: Any) -> Any:
     doc_props = _document_properties_bag(model)
     if doc_props is None:
         return None
-    return thread_guard.unwrap_uno(doc_props.UserDefinedProperties)
+    return thread_guard.unwrap_uno(
+        uno_call(lambda: doc_props.UserDefinedProperties, "Get user-defined properties")
+    )
 
 
 def read_document_property(model: Any, name: str, default: Any = None) -> Any:

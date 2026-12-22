@@ -26,7 +26,7 @@ from plugin.chatbot.dialogs import (
     set_control_enabled,
 )
 from plugin.framework.doc_type import is_writer
-from plugin.framework.errors import is_disposal
+from plugin.framework.errors import DocumentDisposedError
 from plugin.framework.i18n import _
 from plugin.framework.queue_executor import main
 from plugin.framework.uno_context import get_active_document, get_runtime_uid
@@ -207,9 +207,7 @@ class TextAnalyticsDialog:
 
             try:
                 text, context = resolve_text_analytics_document_inputs(doc, helper, scope=scope)
-            except Exception as exc:
-                if not is_disposal(exc):
-                    raise
+            except DocumentDisposedError:
                 res_ctrl.getModel().Text = _("The document was closed.")
                 return
 

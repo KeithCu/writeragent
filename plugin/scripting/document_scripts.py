@@ -894,13 +894,11 @@ def handle_editor_script_message(
             session_doc_url=session_doc_url,
             send_list=_send_list,
         )
-    except Exception as exc:
-        if not is_disposal(exc):
-            raise
-        # Known handlers and set_document_scripts re-raise disposal (DocumentDisposedError
-        # or a raw DisposedException from unwrapped reads). An unknown kind never enters
-        # this except because the handler lookup returns False first. A second disposal
-        # uses _closed_document_scripts_list, which does not touch the document.
+    except DocumentDisposedError:
+        # Known handlers and set_document_scripts re-raise DocumentDisposedError.
+        # An unknown kind never enters this except because the handler lookup
+        # returns False first. A second disposal uses _closed_document_scripts_list,
+        # which does not touch the document.
         log.exception("scripts picker: document disposed during %s", kind)
         closed = _("The document was closed.")
         try:

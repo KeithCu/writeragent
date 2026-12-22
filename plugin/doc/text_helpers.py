@@ -1863,8 +1863,8 @@ def get_selection_text(model: Any) -> str | None:
                 if parts:
                     return "\n".join(parts)
     except Exception as exc:
-        if is_disposal(exc):
-            raise
+        # A closed document must not read as "nothing selected".
+        reraise_if_disposed(exc)
         log.debug("get_selection_text failed (%s)", type(exc).__name__)
     return None
 
