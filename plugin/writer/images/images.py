@@ -341,7 +341,7 @@ class ImageGenerate(ToolWriterImageBase):
 
         status_callback = ctx.status_callback
         cancel = ctx.send_cancellation
-        mt_timeout = float(get_config("request_timeout"))
+        mt_timeout = get_config("request_timeout")
         add_to_gallery = bool(get_config("image_auto_gallery"))
         add_frame = bool(get_config("image_insert_frame"))
 
@@ -1611,7 +1611,7 @@ IMAGE_CACHE_MAX_BYTES = 256 * 1024 * 1024
 
 def _unlink_stale_partials(cache_dir: str) -> None:
     now = time.time()
-    cutoff_age = max(600, int(float(get_config("request_timeout"))) + 30)
+    cutoff_age = max(600, get_config("request_timeout") + 30)
     try:
         for entry in os.scandir(cache_dir):
             if entry.is_file() and entry.name.endswith(".partial"):

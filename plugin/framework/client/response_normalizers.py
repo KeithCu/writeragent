@@ -20,6 +20,7 @@ import re
 from typing import Any, cast
 
 from plugin.framework.deal_shim import deal
+from plugin.framework.url_utils import is_http_url
 
 __all__ = ["LLM_DEV_BUILD_SYSTEM_PREFIX", "extract_and_strip_images_from_message", "normalize_message_content", "normalize_multimodal_messages", "prepare_chat_messages", "prepend_dev_build_system_prefix_to_messages", "should_prepend_dev_llm_system_prefix", "strip_leaked_chat_template_control_tokens", "text_of"]
 
@@ -160,7 +161,7 @@ def extract_and_strip_images_from_message(message: dict[str, Any], strip_structu
                     if match:
                         _record_image(extracted_images, match.group(1), match.group(2))
                         part = {"type": "text", "text": "[Image Ref]"}
-                elif url_val.startswith(("http://", "https://")):
+                elif is_http_url(url_val):
                     extracted_images.append({"url": url_val})
                     part = {"type": "text", "text": "[Image Ref]"}
             new_content_list.append(part)

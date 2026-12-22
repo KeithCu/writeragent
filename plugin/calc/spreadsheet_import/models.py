@@ -11,6 +11,8 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
+from plugin.calc.spreadsheet_import.table_refs import TableArea
+
 CellType = Literal["empty", "constant", "formula", "py_formula", "prompt", "array_formula", "error"]
 
 FORMULA_LIKE_TYPES: frozenset[CellType] = frozenset({"formula", "py_formula", "array_formula", "error"})
@@ -59,6 +61,8 @@ class SheetModel:
     search_mode: str = ""
     # The document's named ranges with an absolute address, by upper-case name (translate_formula's names).
     names: dict[str, str] = field(default_factory=dict)
+    # The document's tables by upper-case name (see table_refs.resolve_this_row).
+    tables: dict[str, TableArea] = field(default_factory=dict)
 
 
 @dataclass

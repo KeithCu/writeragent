@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -280,6 +281,7 @@ def test_lo_python_env_darwin_and_non_darwin(
 
 def test_child_env_drops_venv_keys_leaves_home_intact(tmp_path: Path) -> None:
     base_env = {
+        "PYTHONPATH": "/path/to/checkout",
         "VIRTUAL_ENV": "/path/to/venv",
         "__PYVENV_LAUNCHER__": "/path/to/bin/python",
         "PYTHONHOME": "/path/to/home",
@@ -287,6 +289,7 @@ def test_child_env_drops_venv_keys_leaves_home_intact(tmp_path: Path) -> None:
         "CUSTOM_KEY": "keep_me",
     }
     child = lo_paths.build_child_env(tmp_path / "python", base_env=base_env)
+    assert "PYTHONPATH" not in child
     assert "VIRTUAL_ENV" not in child
     assert "__PYVENV_LAUNCHER__" not in child
     assert "PYTHONHOME" not in child
@@ -326,7 +329,20 @@ def test_child_env_pythonpath_handling(
     child_linux = lo_paths.build_child_env(
         tmp_path / "python", base_env={"PYTHONPATH": "."}
     )
-    assert child_linux["PYTHONPATH"] == "."
+    assert "PYTHONPATH" not in child_linux
+
+    child_override = lo_paths.build_child_env(
+        tmp_path / "python",
+        base_env={"PYTHONPATH": ".", "LO_PYTHON_ENV": "PYTHONPATH=/from/lo_env"},
+    )
+    assert child_override["PYTHONPATH"] == "/from/lo_env"
+
+    child_set = lo_paths.build_child_env(
+        tmp_path / "python",
+        base_env={"PYTHONPATH": "."},
+        set_vars={"PYTHONPATH": "/explicit"},
+    )
+    assert child_set["PYTHONPATH"] == "/explicit"
 
     monkeypatch.setattr(lo_paths.sys, "platform", "darwin")
     app = tmp_path / "LibreOffice.app"
@@ -339,6 +355,27 @@ def test_child_env_pythonpath_handling(
         child_darwin["PYTHONPATH"]
         == f"{app / 'Contents' / 'Resources'}{os.pathsep}{app / 'Contents' / 'Frameworks'}"
     )
+
+
+def test_probe_uno_strips_venv_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PYTHONPATH", "/path/to/checkout")
+    monkeypatch.setenv("PYTHONHOME", "/path/to/home")
+    monkeypatch.setenv("VIRTUAL_ENV", "/path/to/venv")
+    monkeypatch.setenv("__PYVENV_LAUNCHER__", "/path/to/bin/python")
+    captured: dict[str, str] = {}
+
+    def fake_run(*_args: object, **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        env = kwargs["env"]
+        assert isinstance(env, dict)
+        captured.update(env)
+        return subprocess.CompletedProcess([], 0)
+
+    monkeypatch.setattr(lo_paths.subprocess, "run", fake_run)
+    assert lo_paths._probe_uno("/usr/bin/python3") is True
+    assert "PYTHONPATH" not in captured
+    assert "PYTHONHOME" not in captured
+    assert "VIRTUAL_ENV" not in captured
+    assert "__PYVENV_LAUNCHER__" not in captured
 
 
 def test_check_lo_python_empty_and_failed_import(
@@ -436,8 +473,6 @@ def test_uno_link_dirs_single_other_version(linux: Path) -> None:
 
 
 def test_uno_link_dirs_multiple_versions_follow_system_python(linux: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import subprocess
-
     _touch(linux / "usr_lib" / "python3.11" / "site-packages" / "uno.py")
     target_uno = _touch(linux / "usr_lib" / "python3.12" / "site-packages" / "uno.py")
     sys_py = _touch(linux / "bin" / "python3")

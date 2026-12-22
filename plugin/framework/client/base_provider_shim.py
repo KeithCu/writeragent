@@ -15,7 +15,7 @@ from typing import Any
 from plugin.framework.config_schema import WriterAgentConfig
 from plugin.framework.errors import NetworkError
 from plugin.framework.i18n import _
-from plugin.framework.url_utils import get_url_path_and_query
+from plugin.framework.url_utils import get_url_path_and_query, is_http_url
 
 from .response_normalizers import normalize_message_content
 from .shim_helpers import dict_parts
@@ -51,9 +51,14 @@ LOWEST_SENTINEL = "minimal"
 # and effort_retry_bodies walks to the next value. When a model rejects the effort
 # parameter entirely, that parameter is dropped immediately without walking the ladder.
 # Unlisted providers (custom, LM Studio, DeepSeek, Groq, Ollama, ...) get our levels unchanged.
+# DeepSeek documents low/high/max and maps medium and xhigh to high itself.
+# A row here would send medium as low.
+# https://api-docs.deepseek.com/guides/thinking_mode/
 # https://platform.claude.com/docs/en/build-with-claude/effort
 # https://ai.google.dev/gemini-api/docs/openai (Gemini 4 Argon / 3.8 Flash reject minimal)
-# https://docs.mistral.ai/studio/conversations/reasoning ("none" turns thinking off)
+# https://docs.mistral.ai/inference/conversations/reasoning ("none" turns thinking off;
+# our row omits minimal and xhigh: the API-wide enum has them, but no model on this page accepts them)
+# https://docs.together.ai/docs/inference/chat/reasoning (low/medium/high; GLM-5.3 also accepts max)
 _PROVIDER_EFFORTS: dict[str, tuple[str, ...]] = {
     "openrouter": ("minimal", "low", "medium", "high", "xhigh", "max"),
     "openai": ("minimal", "low", "medium", "high", "xhigh", "max"),
@@ -61,10 +66,11 @@ _PROVIDER_EFFORTS: dict[str, tuple[str, ...]] = {
     "google": ("low", "medium", "high"),
     "xai": ("low", "medium", "high", "xhigh"),
     "mistral": ("none", "low", "medium", "high", "max"),
+    "together": ("low", "medium", "high", "max"),
 }
 # Providers whose docs omit "none" for reasoning effort:
 # https://platform.claude.com/docs/en/build-with-claude/effort
-# https://docs.together.ai/reference/chat-completions-1
+# https://docs.together.ai/reference/chat-completions
 # Other providers receive "none" unchanged, and a model that rejects it gets the 400 ladder.
 _NO_EFFORT_NONE: frozenset[str] = frozenset({"anthropic", "together"})
 # Values that turn thinking off. A named level never steps down to one.
@@ -435,7 +441,7 @@ def coerce_image_data_url(image_url: str | None = None, source_image: str | None
     # again would nest two data: prefixes. Raw selection bytes stay PNG:
     # get_selected_image_base64 always exports PNG, and raw base64 has no MIME
     # to sniff.
-    if ref.startswith(("data:", "http://", "https://")):
+    if ref.startswith("data:") or is_http_url(ref):
         return ref
     return "data:image/png;base64," + ref
 
@@ -449,7 +455,7 @@ def coerce_raw_b64(image_url: str | None = None, source_image: str | None = None
     # Refuse http(s) URLs as these routes require base64 or data URLs.
     # https://docs.ollama.com/api/generate
     # https://ai.google.dev/gemini-api/docs/generate-content/image-understanding
-    if ref.startswith(("http://", "https://")):
+    if is_http_url(ref):
         raise ValueError("Ollama and Gemini image edits need raw base64 or a data URL, not an http(s) URL.")
     # A data URL with no comma stays the whole string. Stripping at the first
     # comma is the only split; Anthropic skips that shape before calling here.
@@ -696,6 +702,6 @@ class BaseProviderShim:
         for it in dict_parts(response_data.get("data")):
             if b64 := it.get("b64_json"):
                 out.append(b64)
-            elif isinstance(url := it.get("url"), str) and url.startswith(("http://", "https://")):
+            elif is_http_url(url := it.get("url")):
                 out.append(url)
         return out

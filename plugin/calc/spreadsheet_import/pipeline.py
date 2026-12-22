@@ -19,6 +19,7 @@ from plugin.calc.spreadsheet_import.emit import build_converted_output_model
 from plugin.calc.spreadsheet_import.ingest import ingest_sheet
 from plugin.calc.spreadsheet_import.models import TodoCell
 from plugin.calc.spreadsheet_import.preserve import apply_output_to_sheet, enrich_number_formats
+from plugin.calc.spreadsheet_import.table_refs import TableArea
 from plugin.calc.spreadsheet_import.verify import verify_converted_cells
 from plugin.framework.errors import best_effort
 
@@ -83,6 +84,22 @@ def document_range_names(doc: Any, sheet: Any) -> dict[str, str]:
     return names
 
 
+def document_tables(doc: Any) -> dict[str, TableArea]:
+    """The document's named database ranges with a header row, which is what an Excel table opens as."""
+    tables: dict[str, TableArea] = {}
+    ranges = doc.DatabaseRanges
+    for name in ranges.getElementNames():
+        db_range = ranges.getByName(name)
+        if not db_range.ContainsHeader:
+            continue
+        area = db_range.getDataArea()
+        sheet = doc.getSheets().getByIndex(area.Sheet)
+        header = sheet.getCellRangeByPosition(area.StartColumn, area.StartRow, area.EndColumn, area.StartRow).getDataArray()[0]
+        columns = tuple(h.upper() if isinstance(h, str) else f"{h:.15g}" for h in header)
+        tables[str(name).upper()] = TableArea(sheet.getName(), area.StartColumn, area.StartRow, area.EndRow, columns)
+    return tables
+
+
 def run_sheet_conversion(
     doc: Any,
     source_sheet: Any,
@@ -101,6 +118,7 @@ def run_sheet_conversion(
     model = ingest_sheet(source_sheet, range_addr=range_addr)
     model.search_mode = best_effort(lambda: document_search_mode(doc), "read document search settings", "")
     model.names = best_effort(lambda: document_range_names(doc, source_sheet), "read named ranges", {})
+    model.tables = best_effort(lambda: document_tables(doc), "read tables", {})
     if preserve_formats:
         enrich_number_formats(source_sheet, model)
 
