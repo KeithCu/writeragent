@@ -104,12 +104,12 @@ def test_expression(source, expected):
 @pytest.mark.parametrize(
     ("source", "expected"),
     [
-        ("If a Then x = 1 Else x = 2", If(2, (Branch(A, (Assign(2, X, ONE),)),), (Assign(2, X, TWO),))),
-        ("If a Then: x = 1: x = 2", If(2, (Branch(A, (Assign(2, X, ONE), Assign(2, X, TWO))),), None)),
-        ("If a Then\nx = 1\nElseIf b Then\nx = 2\nElse: x = 3\nEnd If", If(2, (Branch(A, (Assign(3, X, ONE),)), Branch(B, (Assign(5, X, TWO),))), (Assign(6, X, THREE),))),
+        ("If a Then x = 1 Else x = 2", If(2, (Branch(2, A, (Assign(2, X, ONE),)),), (Assign(2, X, TWO),))),
+        ("If a Then: x = 1: x = 2", If(2, (Branch(2, A, (Assign(2, X, ONE), Assign(2, X, TWO))),), None)),
+        ("If a Then\nx = 1\nElseIf b Then\nx = 2\nElse: x = 3\nEnd If", If(2, (Branch(2, A, (Assign(3, X, ONE),)), Branch(4, B, (Assign(5, X, TWO),))), (Assign(6, X, THREE),))),
         (
             "Select Case a\nCase 1, 2: x = 1\nCase 1 To 3, Is > 2\nCase Else\nx = 2\nEnd Select",
-            Select(2, A, (Case((ONE, TWO), (Assign(3, X, ONE),)), Case((Span(ONE, THREE), CaseIs(">", TWO)), ()), Case(None, (Assign(6, X, TWO),)))),
+            Select(2, A, (Case(3, (ONE, TWO), (Assign(3, X, ONE),)), Case(4, (Span(ONE, THREE), CaseIs(">", TWO)), ()), Case(5, None, (Assign(6, X, TWO),)))),
         ),
         ("For x = 1 To 2 Step 3\nExit For\nNext x", For(2, X, ONE, TWO, THREE, (Exit(3, "for"),))),
         ("For x = 1 To 2: For c = 1 To 3: Next c, x", For(2, X, ONE, TWO, None, (For(2, C, ONE, THREE, None, ()),))),
@@ -136,12 +136,12 @@ def test_statement(source, expected):
 
 def test_labels_and_jumps():
     body = _function("Again: x = 1\nIf a Then 20\nGoTo Again\n20 x = 2").body
-    assert body == (Label(2, "Again"), Assign(2, X, ONE), If(3, (Branch(A, (GoTo(3, "20"),)),), None), GoTo(4, "Again"), Label(5, "20"), Assign(5, X, TWO))
+    assert body == (Label(2, "Again"), Assign(2, X, ONE), If(3, (Branch(3, A, (GoTo(3, "20"),)),), None), GoTo(4, "Again"), Label(5, "20"), Assign(5, X, TWO))
 
 
 def test_comments_stay_at_their_place():
     body = _function("' first\nIf a Then ' why\nx = 1 ' one\nEnd If\nRem last").body
-    assert body == (Comment(2, "first"), If(3, (Branch(A, (Comment(3, "why", is_trailing=True), Assign(4, X, ONE), Comment(4, "one", is_trailing=True))),), None), Comment(6, "last"))
+    assert body == (Comment(2, "first"), If(3, (Branch(3, A, (Comment(3, "why", is_trailing=True), Assign(4, X, ONE), Comment(4, "one", is_trailing=True))),), None), Comment(6, "last"))
 
 
 def test_joined_lines_keep_the_line_number_of_the_first():
@@ -164,6 +164,19 @@ def test_a_line_that_is_not_understood_refuses_only_its_function():
     assert bad.body == ()
     assert good.problem is None and good.body == (Assign(5, Name("Good"), ONE),)
     assert mac.problem is not None and (mac.problem.line, mac.problem.word) == (7, "#If Mac Then")
+
+
+@pytest.mark.parametrize("line", ["' note: End Function", "Rem note: End Function", 'x = ": End Function"'])
+def test_the_end_is_not_in_a_comment_or_a_text(line):
+    module = parse_module("Module1", f"Function F()\n{line}\nF = 1: End Function ' done\nFunction G(): End Function\n")
+    assert [p.name for p in module.procedures] == ["F", "G"]
+    assert module.procedures[0].body[-1] == Assign(3, Name("F"), ONE)
+
+
+def test_module_lines_that_cannot_be_relied_on_are_left_out():
+    """Which side of #If counts is not known, nor is an Enum member behind one that is not understood."""
+    module = parse_module("Module1", "Enum Size\n  Small\n  Big = 1 +* 2\n  Huge\nEnd Enum\n#If Mac Then\nConst Sep = 1\nDim total\n#Else\nConst Sep = 2\n#End If\n#Const Test = 1\nConst Last = 3\n")
+    assert module.constants.keys() == {"small", "last"} and module.variables == {"total"}
 
 
 def test_module_level():

@@ -10,7 +10,7 @@ from dataclasses import dataclass, replace
 import itertools
 from typing import TYPE_CHECKING
 
-from plugin.calc.vba_import.nodes import Assign, Block, Branch, Case, Call, Comment, Declare, Do, Exit, Expr, For, ForEach, If, Name, Select, Stmt, expressions, key, statements, walk
+from plugin.calc.vba_import.nodes import Assign, Block, Call, Comment, Declare, Do, Exit, Expr, For, ForEach, If, Name, Select, Stmt, expressions, key, statements, walk
 from plugin.calc.vba_import.parser import split_type_suffix
 
 if TYPE_CHECKING:
@@ -115,10 +115,10 @@ def with_returns(body: Block, function: str) -> Block | None:
                     raise _KeepsResult
                 return (*out, Return(statement.line, statement.value), *itertools.takewhile(lambda s: isinstance(s, Comment), block[index + 1 :]))
             if isinstance(statement, If):
-                branches = tuple(Branch(b.test, convert(b.body, ends_here)) for b in statement.branches)
+                branches = tuple(replace(b, body=convert(b.body, ends_here)) for b in statement.branches)
                 statement = replace(statement, branches=branches, otherwise=None if statement.otherwise is None else convert(statement.otherwise, ends_here))
             elif isinstance(statement, Select):
-                statement = replace(statement, cases=tuple(Case(c.tests, convert(c.body, ends_here)) for c in statement.cases))
+                statement = replace(statement, cases=tuple(replace(c, body=convert(c.body, ends_here)) for c in statement.cases))
             elif isinstance(statement, (For, ForEach, Do)):
                 statement = replace(statement, body=convert(statement.body, False))
             out.append(statement)

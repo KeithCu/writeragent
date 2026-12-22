@@ -303,3 +303,8 @@ def test_two_different_things_with_one_python_name():
     assert answers["tax_band"] == Blocker(5, Reason.TWICE, "tax_band")
     # The same constant in both modules is no problem.
     assert isinstance(_translate(one, two.replace("3", "2"))["fee"], TranslatedFunction)
+
+
+def test_the_line_of_a_refusal_is_that_of_the_condition():
+    answer = translate(Project([parse_module("M", 'Function F(a)\nIf a = 1 Then\nF = 1\nElseIf Format(a, "0") = "2" Then\nF = 2\nEnd If\nEnd Function')]))["f"]
+    assert answer == Blocker(4, Reason.NOT_YET, "Format()")

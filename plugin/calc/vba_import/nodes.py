@@ -160,6 +160,7 @@ class Declare(Stmt):
 
 @dataclass(frozen=True)
 class Branch(Node):
+    line: int
     test: Expr
     body: Block
 
@@ -172,6 +173,7 @@ class If(Stmt):
 
 @dataclass(frozen=True)
 class Case(Node):
+    line: int
     tests: tuple[Expr, ...] | None  # None: Case Else
     body: Block
 
