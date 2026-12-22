@@ -21,6 +21,8 @@ class Kind(Enum):
     FLAG = "flag"
     ANY = "any"
     ARRAY = "array"
+    RANGE = "range"
+    NUMBER_RANGE = "number range"  # its cells are only used as numbers, so a date may be one of them
 
 
 NUMBERS = frozenset({Kind.WHOLE, Kind.NUMBER, Kind.SINGLE, Kind.DATE})

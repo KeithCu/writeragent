@@ -15,18 +15,20 @@ from __future__ import annotations
 import builtins
 import calendar
 from dataclasses import dataclass
+from itertools import groupby
 import json
 import keyword
 import re
 from typing import TYPE_CHECKING, NamedTuple, final
 
-from plugin.calc.vba_import.flow import Return, assigned_name, changed_names, loop_problems, names_in, read_before_set, read_expressions, with_returns
+from plugin.calc.vba_import.flow import Return, assigned_name, changed_names, loop_problems, names_in, read_before_set, read_expressions, variable_key, with_returns
 from plugin.calc.vba_import.kinds import BUILTINS, CONSTANTS, CONVERSIONS, DECLARED, EMPTY_VALUE, NUMBERS, TYPED_RESULTS, Kind
 from plugin.calc.vba_import.nodes import (
     Assign,
     Binary,
     Call,
     CaseIs,
+    Cell,
     Comment,
     DateLiteral,
     Declare,
@@ -46,6 +48,7 @@ from plugin.calc.vba_import.nodes import (
     OnError,
     Procedure,
     Select,
+    Size,
     Span,
     Text,
     Unary,
@@ -54,6 +57,7 @@ from plugin.calc.vba_import.nodes import (
     walk,
 )
 from plugin.calc.vba_import.parser import split_type_suffix
+from plugin.calc.vba_import.ranges import RANGE_TYPES, range_parameters, with_cells
 from plugin.calc.vba_import.scope import Blocker, Reason, blockers, function_name
 from plugin.scripting import vba
 
@@ -150,9 +154,12 @@ class _Function:
     """One function: first what is known about its names, then its Python."""
 
     def __init__(self, translator: Translator, module: Module, procedure: Procedure) -> None:
+        self.ranges = translator.ranges.get(key(procedure.name), set())
+        procedure = with_cells(procedure, self.ranges)
         self.translator = translator
         self.module = module
         self.procedure = procedure
+        self.cells = {variable_key(s.variable) for s in statements(procedure.body) if isinstance(s, ForEach) and variable_key(s.items) in self.ranges}
         self.me = key(procedure.name)
         self.line = procedure.line
         self.constants: dict[str, str] = {}  # key(): the line that defines it
@@ -211,9 +218,12 @@ class _Function:
         for parameter in procedure.params:
             if parameter.is_array or parameter.is_rest:
                 raise Refused(f"{parameter.name}()")
-            if parameter.optional and parameter.type in (None, "variant") and parameter.default is None:
+            is_range = key(parameter.name) in self.ranges
+            if parameter.optional and (is_range or (parameter.type in (None, "variant") and parameter.default is None)):
                 raise Refused(f"Optional {parameter.name}")
             self.declare(parameter.name, parameter.type)
+            if is_range:
+                self.kinds[key(parameter.name)] = Kind.RANGE
         self.declare(procedure.name, procedure.type)
         for statement in statements(procedure.body):
             self.line = statement.line
@@ -306,6 +316,8 @@ class _Function:
 
     def is_variant(self, node: Expr) -> bool:
         """Whether VBA sees a Variant here: two of them compare by what they hold, a number before any text."""
+        if isinstance(node, Cell):
+            return True
         if isinstance(node, Name):
             (name,) = names_in(node)
             return self.is_untyped(name) if name in self.names else name in self.translator.project.functions and self.is_variant(Call(node, ()))
@@ -346,6 +358,8 @@ class _Function:
         """The kind of a parameter, for the cells that call the function."""
         kind = self.kinds[name] or Kind.ANY
         # A date is a number here, but VBA writes it as a date.
+        if kind is Kind.RANGE:
+            return kind if self.writes_numbers else Kind.NUMBER_RANGE
         return Kind.ANY if kind is Kind.NUMBER and self.is_untyped(name) and self.writes_numbers else kind
 
     def uses(self, name: str) -> list[str]:
@@ -440,7 +454,7 @@ class _Function:
             return self.binary_kind(node)
         if isinstance(node, Call):
             return self.call_kind(node)
-        return Kind.ANY
+        return Kind.WHOLE if isinstance(node, Size) else Kind.ANY
 
     def name_kind(self, node: Name) -> Kind | None:
         (name,) = names_in(node)
@@ -520,6 +534,8 @@ class _Function:
             return _merged({self.kind(node.args[1]), self.kind(node.args[2])})
         if name == "array":
             return Kind.ARRAY
+        if name == "isempty":
+            return Kind.FLAG
         if name in ("strconv", "strcomp"):
             return Kind.TEXT if name == "strconv" else Kind.WHOLE
         if name in _KEEP_KIND and node.args and (kind := self.kind(node.args[0])) in _WRITTEN_OTHERWISE:
@@ -556,17 +572,29 @@ class _Function:
             operand = self.code(node.operand)
             if self.kind(node.operand) is not Kind.FLAG:
                 raise Refused("Not")
+            if operand.text.endswith(" is None") and operand.level == _COMPARE:
+                return Code(operand.text.removesuffix(" is None") + " is not None", _COMPARE)
             return Code("not " + operand.at(_NOT), _NOT)
         if isinstance(node, Binary):
             code = self.binary_code(node)
             return Code(f"vba.single({code.text})") if self.kind(node) is Kind.SINGLE else code
         if isinstance(node, Call):
             return self.call_code(node)
+        if isinstance(node, Cell):
+            return self.cell_code(node)
+        if isinstance(node, Size):
+            return Code(f"{self.code(node.range).text}.{node.what}")
         if isinstance(node, Omitted):
             raise Refused("omitted argument")
         if isinstance(node, NamedArg):
             raise Refused(node.name + ":=")
         raise Refused(node.name if isinstance(node, Member) else node.word if isinstance(node, ObjectExpr) else "To")
+
+    def cell_code(self, node: Cell) -> Code:
+        name = self.code(node.range).text
+        if any(self.kind(argument) is Kind.TEXT for argument in node.args) or len(node.args) > 2:  # Cells(1, "B")
+            raise Refused(f"{node.range.name}()")
+        return Code(f"{name}.cell({', '.join(self.code(argument).text for argument in node.args)})" if node.args else f"{name}.value")
 
     def number_code(self, node: Number) -> Code:
         text = node.text
@@ -743,6 +771,8 @@ class _Function:
             return self.converted(CONVERSIONS[name], args[0])
         if name == "iif" and len(args) == 3:
             return Code(f"{self.code(args[1]).at(_OR)} if {self.condition(args[0]).at(_OR)} else {self.code(args[2]).text}", _CONDITIONAL)
+        if name == "isempty" and len(args) == 1 and (isinstance(args[0], Cell) or variable_key(args[0]) in self.cells):
+            return Code(f"{self.code(args[0]).at(_ADD)} is None", _COMPARE)
         if name == "array" and self.module.lower_bound == 0:
             if self.element_kind(node) is Kind.ANY:
                 self.check_elements(args)
@@ -767,10 +797,12 @@ class _Function:
             return self.code(Text(chr(code)))
         if name == "isnumeric" and self.possible(args[0]) & {Kind.DATE, Kind.ARRAY}:  # False in VBA
             raise Refused(f"IsNumeric({_word(args[0])})")
-        if name == "len" and self.kind(args[0]) in NUMBERS:  # the size of the variable in memory
-            raise Refused("Len of a number")
+        if name == "len" and self.kind(args[0]) in NUMBERS | {Kind.FLAG}:  # the size of the variable in memory
+            raise Refused("Len of a number or a logical value")
         if name == "join" and self.element_kind(args[0]) in _WRITTEN_OTHERWISE:
             raise Refused(f"{_word(args[0])} as text")
+        # To IsNumeric, a date is no number.
+        self.writes_numbers |= name == "isnumeric" or (name == "join" and self.element_kind(args[0]) is not Kind.TEXT)
         short = self.slice(name, args)
         if short is not None:
             return short
@@ -808,19 +840,29 @@ class _Function:
             raise Refused(callee.name + "()")
         changed = changed_names(callee.body)
         for argument, parameter in zip(args, callee.params, strict=False):
-            variable = argument.target if isinstance(argument, Call) else argument  # an element of an array is one too
-            is_own = isinstance(variable, Name) and names_in(variable)[0] in self.names.keys() - ({self.me} if variable is not argument else set())  # F(1) calls F again
+            # An element of an array is one too.
+            variable = argument.target if isinstance(argument, Call) else argument.range if isinstance(argument, Cell) and argument.is_range else argument
+            is_own = isinstance(variable, Name) and names_in(variable)[0] in self.names.keys() - ({self.me} if isinstance(argument, Call) else set())  # F(1) calls F again
             if not parameter.by_value and key(parameter.name) in changed and is_own:
                 raise Refused(f"{callee.name}, which changes {parameter.name}")
             # The text of a date or a Single is not that of its number, and the function called does not know which one it gets.
             if parameter.type in (None, "variant", "string") and self.possible(argument) & _WRITTEN_OTHERWISE:
                 raise Refused(f"{_word(argument)} for {callee.name}")
-            self.writes_numbers |= parameter.type in (None, "variant", "string") and self.kind(argument) is Kind.NUMBER
+            if parameter.type in (None, "variant", "string", *RANGE_TYPES):
+                self.writes_numbers |= self.kind(argument) is Kind.NUMBER or (bool(self.ranges) and self.kind(argument) is Kind.ANY)
         prepared = self if name == self.me else self.translator.prepared(name)
         if prepared is not None and prepared.can_be_empty:
             raise Refused(f"{callee.name}, which can end without an answer")
         self.calls[name] = None
-        return Code(f"{python_name(callee.name)}({', '.join(self.code(argument).text for argument in args)})")
+        takes_range = [key(parameter.name) in self.translator.ranges[name] for parameter in callee.params]
+        codes = [self.range_code(argument) if is_range else self.code(argument) for argument, is_range in zip(args, takes_range, strict=False)]
+        return Code(f"{python_name(callee.name)}({', '.join(code.text for code in codes)})")
+
+    def range_code(self, node: Expr) -> Code:
+        """*node* for a function that takes a range."""
+        if not isinstance(node, Cell) or not node.is_range:
+            raise Refused(f"{_word(node)} as a range")
+        return self.code(node.range)
 
     def element(self, name: str, args: tuple[Expr, ...]) -> str:
         if len(args) != 1:
@@ -868,7 +910,7 @@ class _Function:
             return f"{self.names[name]} = {self.converted(self.declared[name], statement.value).text}"
         array = function_name(target.target) if isinstance(target, Call) else None
         if not isinstance(target, Call) or array is None or self.kinds.get(array) is not Kind.ARRAY:
-            raise Refused("Mid statement" if array in ("mid", "midb") else target.name if isinstance(target, Member) else f"{array}()")
+            raise Refused(f"{_word(target)} is changed" if isinstance(target, Cell) else "Mid statement" if array in ("mid", "midb") else target.name if isinstance(target, Member) else f"{array}()")
         if self.elements[array] is Kind.ANY:
             self.check_elements((statement.value,))
         return f"{self.element(array, target.args)} = {self.converted(self.declared[array], statement.value).text}"
@@ -904,7 +946,7 @@ class _Function:
         if isinstance(statement, For):
             return self.for_lines(statement)
         if isinstance(statement, ForEach):
-            if self.kind(statement.items) is not Kind.ARRAY:
+            if self.kind(statement.items) not in (Kind.ARRAY, Kind.RANGE):
                 raise Refused("For Each")
             return [f"for {self.code(statement.variable).text} in {self.code(statement.items).text}:", *self.block(statement.body)]
         if isinstance(statement, Do):
@@ -975,23 +1017,31 @@ class _Function:
         return lines
 
     def case_tests(self, subject: Expr, tests: tuple[Expr, ...]) -> list[Code]:
+        """The tests of one Case, in their order: VBA does not calculate those after the first that holds."""
         codes = []
-        plain = [test for test in tests if not isinstance(test, (Span, CaseIs))]
-        kinds = {self.kind(test) for test in (*plain, subject)}
-        if len(plain) > 1 and (kinds <= {Kind.WHOLE, Kind.NUMBER} or kinds == {Kind.TEXT}):
-            codes.append(Code(f"{self.code(subject).at(_ADD)} in ({', '.join(self.code(test).text for test in plain)})", _COMPARE))
-            plain = []
-        for test in tests:
-            if isinstance(test, CaseIs):
-                codes.append(self.comparison(test.op, subject, test.value))
-            elif isinstance(test, Span):
-                kinds = {self.kind(test.low), self.kind(test.high), self.kind(subject)}
-                if not (kinds <= NUMBERS - {Kind.SINGLE} or kinds == {Kind.TEXT}):
-                    raise Refused("Case … To")
-                codes.append(Code(f"{self.code(test.low).at(_ADD)} <= {self.code(subject).at(_ADD)} <= {self.code(test.high).at(_ADD)}", _COMPARE))
-            elif test in plain:
-                codes.append(self.comparison("=", subject, test))
+        for is_plain, group in groupby(tests, lambda test: not isinstance(test, (Span, CaseIs))):
+            run = [*group]
+            kinds = {self.kind(test) for test in (*run, subject)} if is_plain else set()
+            if len(run) > 1 and all(self.cannot_fail(test) for test in run[1:]) and (kinds == {Kind.TEXT} or (kinds and kinds <= {Kind.WHOLE, Kind.NUMBER})):
+                codes.append(Code(f"{self.code(subject).at(_ADD)} in ({', '.join(self.code(test).text for test in run)})", _COMPARE))
+            else:
+                codes += [self.case_test(subject, test) for test in run]
         return codes
+
+    def cannot_fail(self, test: Expr) -> bool:
+        """Whether *test* is a number, a text, a variable or a constant, so that calculating it early changes nothing."""
+        test = test.operand if isinstance(test, Unary) else test
+        return isinstance(test, (Number, Text)) or (isinstance(test, Name) and "(" not in self.code(test).text)  # Case G calls the function G
+
+    def case_test(self, subject: Expr, test: Expr) -> Code:
+        if isinstance(test, CaseIs):
+            return self.comparison(test.op, subject, test.value)
+        if not isinstance(test, Span):
+            return self.comparison("=", subject, test)
+        kinds = {self.kind(test.low), self.kind(test.high), self.kind(subject)}
+        if not (kinds <= NUMBERS - {Kind.SINGLE} or kinds == {Kind.TEXT}):
+            raise Refused("Case … To")
+        return Code(f"{self.code(test.low).at(_ADD)} <= {self.code(subject).at(_ADD)} <= {self.code(test.high).at(_ADD)}", _COMPARE)
 
     def for_lines(self, statement: For) -> list[str]:
         (counter,) = names_in(statement.counter)
@@ -1099,6 +1149,8 @@ class _Function:
     def door(self, name: str) -> str:
         """The line that converts an argument when the function starts."""
         declared = self.params[name].type
+        if name in self.ranges:
+            return f"{self.names[name]} = vba.cells({self.names[name]})"
         helper = DECLARED[declared].helper
         if declared in (None, "variant"):
             helper = {Kind.NUMBER: "number", Kind.TEXT: "text"}.get(self.kinds[name] or Kind.ANY, "value")
@@ -1124,6 +1176,7 @@ class Translator:
 
     def __init__(self, project: Project) -> None:
         self.project = project
+        self.ranges = range_parameters(project)
         self.functions: dict[str, _Function | Refused | None] = {}  # None while it is being looked at
 
     def outside(self, module: Module) -> _Function:

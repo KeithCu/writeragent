@@ -4,8 +4,8 @@
   dlg:id="VbaReportDialog" dlg:left="100" dlg:top="50" dlg:width="360" dlg:height="220"
   dlg:closeable="true" dlg:moveable="true" dlg:title="Convert VBA Functions to Python">
  <dlg:bulletinboard>
-  <dlg:text dlg:id="SummaryLbl" dlg:left="8" dlg:top="8" dlg:width="344" dlg:height="20" dlg:value="" dlg:align="left" dlg:multiline="true"/>
-  <dlg:textfield dlg:id="ReportEdit" dlg:left="8" dlg:top="32" dlg:width="344" dlg:height="158" dlg:tabstop="true" dlg:multiline="true" dlg:vscroll="true" dlg:readonly="true"/>
+  <dlg:text dlg:id="SummaryLbl" dlg:left="8" dlg:top="8" dlg:width="344" dlg:height="40" dlg:value="" dlg:align="left" dlg:multiline="true"/>
+  <dlg:textfield dlg:id="ReportEdit" dlg:left="8" dlg:top="52" dlg:width="344" dlg:height="138" dlg:tabstop="true" dlg:multiline="true" dlg:vscroll="true" dlg:readonly="true"/>
   <dlg:button dlg:id="BtnOK" dlg:left="230" dlg:top="198" dlg:width="60" dlg:height="14" dlg:value="Convert" dlg:tabstop="true"/>
   <dlg:button dlg:id="BtnCancel" dlg:left="296" dlg:top="198" dlg:width="56" dlg:height="14" dlg:value="Cancel" dlg:tabstop="true"/>
  </dlg:bulletinboard>

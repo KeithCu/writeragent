@@ -35,8 +35,9 @@ log = logging.getLogger(__name__)
 CELL_FLAG_DATETIME = 2  # com.sun.star.sheet.CellFlags.DATETIME
 CELL_FLAG_FORMULA = 16  # com.sun.star.sheet.CellFlags.FORMULA
 CELL_CONTENT_FLAGS = 23  # CellFlags: VALUE=1, DATETIME=2, STRING=4, FORMULA=16
-# com.sun.star.sheet.FormulaResult.VALUE (offapi/com/sun/star/sheet/FormulaResult.idl).
+# com.sun.star.sheet.FormulaResult (offapi/com/sun/star/sheet/FormulaResult.idl).
 FORMULA_RESULT_VALUE = 1
+FORMULA_RESULT_STRING = 2
 
 
 def range_args(raw: Any, *, exactly_one: bool = False) -> list[Any]:

@@ -14,6 +14,7 @@ from __future__ import annotations
 from unittest.mock import patch
 
 from com.sun.star.lang import Locale
+from com.sun.star.table import CellAddress
 from com.sun.star.util import Date
 from com.sun.star.util.NumberFormat import DATE, LOGICAL, TIME
 
@@ -22,6 +23,7 @@ from plugin.calc.vba_import.convert import apply, plan_conversion
 from plugin.calc.vba_import.dialog import _loads_basic_code, report
 from plugin.calc.vba_import.saved_answers import ERROR
 from plugin.calc.vba_import.survey import survey
+from plugin.framework.errors import ToolExecutionError
 from plugin.scripting.document_scripts import get_calc_init_script, set_calc_init_script
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
@@ -88,14 +90,23 @@ def test_convert_cells_uno(ctx, doc):
 
         with patch.object(convert, "_shown", lambda cell: ERROR):
             plan = plan_conversion(doc)
-        assert now() == before
+        undo = doc.getUndoManager()
+        undo.lock()
+        try:
+            apply(doc, plan)
+        except ToolExecutionError as error:
+            assert error.code == "UNDO_UNAVAILABLE"
+        else:
+            raise AssertionError("changed the workbook with no way back")
+        finally:
+            undo.unlock()
+        assert now() == before and get_calc_init_script(doc) == "x = 5"
         apply(doc, plan)
         changed = [f.replace("ORG.EXTENSION.WRITERAGENT.PYTHONFUNCTION.", "") for f in now()]
         assert [f.lower() for f in changed] == [f.lower() for f in (*_CHANGED.values(), *before[len(_CHANGED) :])]
         assert sheet.getCellRangeByName("C1").getFormula().upper() == "{=FEE(A1:A2)}"
         assert dates.getCellRangeByName("B1").getFormula().upper() == "=FEE($A$1)"
         assert get_calc_init_script(doc).startswith("x = 5\n\n\n# --- VBA functions, converted by WriterAgent ---\nimport writeragent.scripting.vba as vba\n")
-        undo = doc.getUndoManager()
         undo.undo()
         assert now() == before and get_calc_init_script(doc) == "x = 5"
         undo.redo()
@@ -108,6 +119,29 @@ def test_convert_cells_uno(ctx, doc):
         doc.BasicLibraries.removeLibrary("VBAProject")
         set_calc_init_script(doc, "")
         doc.Sheets.removeByName("My dates")
+
+
+@native_test
+@with_native_doc("calc")
+def test_formats_in_a_range_uno(ctx, doc):
+    """The cells of a range can have different formats, and a formula shows a date without a format of its own."""
+    sheet = doc.Sheets.getByIndex(0)
+    formats = doc.getNumberFormats()
+    for address, formula in (("A1", "1"), ("A2", "2"), ("B1", "=DATE(2024;1;2)"), ("C1", "=TRUE()"), ("D3", "3"), ("E1", '=""'), ("E2", "=1")):
+        sheet.getCellRangeByName(address).setFormula(formula)
+    sheet.getCellRangeByName("D3").NumberFormat = formats.getStandardFormat(DATE, Locale())
+    doc.NamedRanges.addNewByName("MyPrices", f"$'{sheet.getName()}'.$D$1:$D$4", CellAddress(), 0)
+    doc.NamedRanges.addNewByName("LeftOfMe", f"$'{sheet.getName()}'.$D1:$D4", CellAddress(), 0)  # other rows for each cell that uses it
+    workbook = convert._Workbook(doc, {})
+    try:
+        found = {a: (workbook.has_format(sheet.getName(), a, DATE), workbook.has_format(sheet.getName(), a, LOGICAL)) for a in ("A1:A9", "$A$1:$B$2", "A1:C1", "D1:D2", "D1:D4", "MyPrices", "A1+1")}
+        assert found == {"A1:A9": (False, False), "$A$1:$B$2": (True, False), "A1:C1": (True, True), "D1:D2": (False, False), "D1:D4": (True, False), "MyPrices": (True, False), "A1+1": (False, False)}, found
+        # =PY() takes "" for a blank. VBA does not.
+        taken = [a for a in ("A1:A9", "MyPrices", "LeftOfMe", "E1:E2", "E2", "A:A") if workbook.is_range(sheet.getName(), a)]
+        assert taken == ["A1:A9", "MyPrices", "E2"], taken
+    finally:
+        doc.NamedRanges.removeByName("MyPrices")
+        doc.NamedRanges.removeByName("LeftOfMe")
 
 
 @native_test

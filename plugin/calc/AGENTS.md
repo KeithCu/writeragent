@@ -8,7 +8,7 @@ default tool lists).
 
 - `=PROMPT()`: `prompt_addin.py`, `prompt_function.py`
 - `=PYTHON()` / LibrePy: `python/addin.py`, `python/addin_librepy.py`, `python/function.py`, `python/spill.py`, `python/addin_values.py`
-- VBA functions called from cells, to Python (in progress, no menu item yet): `vba_import/`, [plan](../../docs/calc/vba-functions-to-python-plan.md)
+- VBA functions called from cells, to Python (**Convert VBA Functions to Python…**): `vba_import/`, [plan](../../docs/calc/vba-functions-to-python-plan.md)
 - Document open / save / close events: `python/workbook_lifecycle.py` (the one `GlobalEventBroadcaster` listener and each workbook's unload listener)
 - Do **not** drop `analyzer.py` from the LibrePy bundle (reserved).
 

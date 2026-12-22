@@ -25,11 +25,11 @@ import struct
 from typing import TYPE_CHECKING, Any, final
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Iterator
 
 _EPOCH = datetime.datetime(1899, 12, 30)
-_NUMBER_RE = re.compile(r"[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)(?:[ED][+-]?\d+)?", re.IGNORECASE)
-_LEADING_NUMBER_RE = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[ED][+-]?\d+)?", re.IGNORECASE)
+_NUMBER_RE = re.compile(r"[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)(?:[ED][+-]?\d+)?", re.IGNORECASE | re.ASCII)
+_LEADING_NUMBER_RE = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[ED][+-]?\d+)?", re.IGNORECASE | re.ASCII)
 _NOT_IN_1252 = (0x81, 0x8D, 0x8F, 0x90, 0x9D)  # codes that Windows passes on as they are
 _BASED_NUMBER_RE = re.compile(r"&(?:H(?P<hex>[0-9A-F]+)|O(?P<octal>[0-7]+))&?", re.IGNORECASE)
 
@@ -308,6 +308,8 @@ def val(s: str) -> Any:
     based = _BASED_NUMBER_RE.match(s)
     if based is not None:  # Val("&HFFFF") is -1, as an Integer with these bits is
         bits = _parse(based.group())
+        if bits >= 2**32:
+            raise OverflowError(f"{based.group()} has more than 32 bits")
         size = 16 if bits < 2**16 and not based.group().endswith("&") else 32
         return bits - 2**size if bits >= 2 ** (size - 1) else bits
     match = _LEADING_NUMBER_RE.match(s)
@@ -479,6 +481,41 @@ class Array(list[Any]):  # pyright: ignore[reportUninitializedInstanceVariable]
 
     def copy(self) -> Array:
         return Array(self, self.low)
+
+
+@final
+class Range:
+    """A range argument: ``rng.Cells(row, column)`` is ``rng.cell(row, column)``. The first cell is 1."""
+
+    def __init__(self, cells: list[list[Any]]) -> None:
+        self._cells = cells
+        self.rows = len(cells)
+        self.columns = len(cells[0])
+        self.count = self.rows * self.columns
+
+    def cell(self, *place: Any) -> Any:
+        """``cell(row, column)``, or ``cell(5)``, which counts along the first row, then along the next one."""
+        first, *column = (number(x) - 1 for x in place)
+        if not all(isinstance(x, int) for x in (first, *column)):
+            raise ValueError("how Excel rounds a cell number with decimals is not known")
+        down, across = (first, *column) if column else divmod(first, self.columns)
+        if not (0 <= down < self.rows and 0 <= across < self.columns):
+            raise IndexError("the function reads a cell outside the range it was given")
+        return value(self._cells[down][across])
+
+    @property
+    def value(self) -> Any:
+        if self.count != 1:
+            raise TypeError("the function takes one cell here, not a range")
+        return self.cell(1)
+
+    def __iter__(self) -> Iterator[Any]:
+        return (value(x) for row in self._cells for x in row)
+
+
+def cells(x: Any) -> Range:
+    """The range that a cell, or another function, passes."""
+    return x if isinstance(x, Range) else Range(x.values)
 
 
 def array(low: int, high: int, fill: Any = None) -> Array:

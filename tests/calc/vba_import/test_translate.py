@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from plugin.calc.vba_import.kinds import Kind
 from plugin.calc.vba_import.parser import parse_module
 from plugin.calc.vba_import.scope import Blocker, Project, Reason
 from plugin.calc.vba_import.translate import TranslatedFunction, python_name, script, translate
@@ -219,6 +220,10 @@ def grade(points, marks):
         ("Function F() As Single: F = 16777217: End Function", "f()", 16777216),
         ("Function F(): F = 16777217!: End Function", "f()", 16777216),
         ("Function F(n)\na = Array(n): b = IIf(True, a, a): b(0) = 0: F = a(0) * 1\nEnd Function", "f(7)", 7),
+        # The first test that holds ends it, so the later ones are not calculated.
+        ("Function F(x As Double): Select Case x\nCase 0, 1 / x: F = 1\nCase Else: F = 2\nEnd Select\nEnd Function", "[f(0), f(1), f(2)]", [1, 1, 2]),
+        ("Function F(x As Double): Select Case x\nCase Is <= 0, 1, 4 / x: F = 1\nCase Else: F = 2\nEnd Select\nEnd Function", "[f(0), f(1), f(2), f(3)]", [1, 1, 1, 2]),
+        ("Function F(x As Long): Select Case x\nCase 0, G(x): F = 1\nCase 3, -4, 5 To 6, 8, 9: F = 2\nEnd Select\nEnd Function\nFunction G(x As Long): G = 2 / x: End Function", "[f(n) for n in (0, 1, -4, 5, 9, 7)]", [1, 0, 2, 2, 2, 0]),
         ("Function F(x, y)\nSelect Case x + 1\nCase 1\nSelect Case y\nCase 1: F = 10\nCase Else: F = 20\nEnd Select\nCase 2: F = 30\nEnd Select\nEnd Function", "f(1, 5)", 30),
     ],
 )
@@ -235,7 +240,12 @@ def test_answers_in_the_sandbox(body, call, expected):
         ("Function F(x As Long): F = Not x: End Function", "Not"),
         ("Function F(d As Date): F = \"Due \" & d: End Function", "d as text"),
         ("Function F(x As Currency): F = x: End Function", "x As Currency"),
-        ("Function F(r As Range): F = r.Value: End Function", "r As Range"),
+        ("Function F(r As Range): r(1).Value = 2: End Function", "r.Value"),
+        ("Function F(r As Range): F = r.Rows(1).Cells(1): End Function", "Cells"),
+        ("Function F(r As Range): F = r.Cells(1, \"B\"): End Function", "r()"),
+        ("Function F(r As Range): F = UBound(r) + r(1): End Function", "r"),
+        ("Function F(Optional r As Range): F = r(1): End Function", "Optional r"),
+        ("Function F(x): F = G(x * 2): End Function\nFunction G(r As Range) As Double: G = r(1): End Function", "x as a range"),
         ("Function F(ParamArray a()): F = a(0): End Function", "a()"),
         ("Function F(Optional a): F = 1: End Function", "Optional a"),
         ("Function F(s As String): Mid(s, 1, 1) = \"x\": F = s: End Function", "Mid statement"),
@@ -252,7 +262,8 @@ def test_answers_in_the_sandbox(body, call, expected):
         ("Function F(d As Date): F = G(d): End Function\nFunction G(x): G = \"Due \" & x: End Function", "d for G"),
         ("Function F(d As Date): F = G(d + 1): End Function\nFunction G(s As String): G = s: End Function", "d for G"),
         ("Function F(s As Single): F = G(s): End Function\nFunction G(x): G = x / 3: End Function", "s for G"),
-        ("Function F(n As Long): F = Len(n): End Function", "Len of a number"),
+        ("Function F(n As Long): F = Len(n): End Function", "Len of a number or a logical value"),
+        ("Function F(b As Boolean): F = Len(b): End Function", "Len of a number or a logical value"),
         ("Function F(d As Date): F = \"Day \" & Int(d): End Function", "Int() as text"),
         ("Function F(d As Date, x): F = \"Day \" & IIf(x > 1, d, 0): End Function", "IIf() as text"),
         ("Function F(s As Single, x)\nv = 1\nIf x > 1 Then v = s\nF = v & \"\"\nEnd Function", "v as text"),
@@ -264,6 +275,11 @@ def test_answers_in_the_sandbox(body, call, expected):
         ("Function F(x): F = IsNumeric(Array(1)): End Function", "IsNumeric(Array())"),
         ("Function F(x): If x = True Then F = 1\nEnd Function", "x = True"),
         ("Function F(n As Long): For F = 1 To n: Next\nEnd Function", "f after its loop"),
+        ("Function F(r As Range): For Each F In r: Next\nEnd Function", "f after its loop"),
+        ("Function F(x): F = IsEmpty(x): End Function", "Isempty()"),
+        # An array: For Each goes down its columns.
+        ("Function F(r As Range): F = r.Count + G(r.Value): End Function\nFunction G(v) As Double: For Each c In v: G = c: Next\nEnd Function", "r as a range"),
+        ("Function F(r As Range): F = G(r) + r(1): End Function\nFunction G(x): x = x + 1: G = x: End Function", "G, which changes x"),
         ("Function F(n As Long)\nDim i As String\nFor i = 1 To n: Next\nEnd Function", "For i"),
         ("Function F(x): Exit Sub: End Function", "Exit Sub"),
         ("DefInt A-N\nFunction F(x): i = x: F = i: End Function", "DefInt"),
@@ -362,3 +378,75 @@ def test_two_different_things_with_one_python_name():
 def test_the_line_of_a_refusal_is_that_of_the_condition():
     answer = translate(Project([parse_module("M", 'Function F(a)\nIf a = 1 Then\nF = 1\nElseIf Format(a, "0") = "2" Then\nF = 2\nEnd If\nEnd Function')]))["f"]
     assert answer == Blocker(4, Reason.NOT_YET, "Format()")
+
+
+def test_range_arguments():
+    """The many ways to read a cell become one, and a parameter for one cell is an ordinary value."""
+    source = """
+Function LastPrice(prices As Range, day As Date, label As Range)
+  Dim i As Long
+  For i = 1 To prices.Rows.Count
+    If prices.Cells(i, 1).Value <= day And Not IsEmpty(prices(i, 2)) Then LastPrice = prices.Item(i, 2) * 1
+  Next i
+  If label.Value = "" Then LastPrice = 0
+End Function
+Function Total(r) As Double
+  Dim c As Range
+  Total = 0
+  For Each c In r.Cells
+    Total = Total + c.Value
+  Next
+End Function
+Function Second(r As Range) As Long: Second = IIf(Not IsEmpty(r(IIf(IsEmpty(r(1)), 2, 3))), 1, 0): End Function
+Function Share(x As Object): Share = x(1) / Total(x): End Function
+"""
+    assert _script(source).partition("\n\n\n")[2] == '''def last_price(prices, day, label):
+    prices = vba.cells(prices)
+    day = vba.date(day)
+    label = vba.value(label)
+    result = 0
+    for i in range(1, prices.rows + 1):
+        if vba.compare(prices.cell(i, 1), day) <= 0 and prices.cell(i, 2) is not None:
+            result = vba.number(prices.cell(i, 2)) * 1
+    if label in (None, ""):
+        result = 0
+    return result
+
+
+def total(r):
+    r = vba.cells(r)
+    result = 0
+    for c in r:
+        result = result + vba.number(c)
+    return result
+
+
+def second(r):
+    r = vba.cells(r)
+    return 1 if r.cell(2 if r.cell(1) is None else 3) is not None else 0
+
+
+def share(x):
+    x = vba.cells(x)
+    return vba.number(x.cell(1)) / total(x)
+'''
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("For Each c In r: F = F + c * 2: Next", Kind.NUMBER_RANGE),
+        ("F = r(1) & \"\"", Kind.RANGE),
+        ("n = r(1): F = \"No. \" & n", Kind.RANGE),
+        ("For Each c In r: If IsNumeric(c) Then F = F + 1\nNext", Kind.RANGE),
+        ("If r(1) = \"x\" Then F = r(2)", Kind.RANGE),
+        ("If r(1) = 2 Then F = \"x\" Else F = Year(r(2))", Kind.NUMBER_RANGE),
+        ("For Each c In r: F = F + Len(H(c)): Next", Kind.RANGE),
+        ("F = Len(G(r))", Kind.RANGE),
+    ],
+)
+def test_where_a_date_in_a_range_matters(body, expected):
+    """VBA writes a date as text in its own form, and IsNumeric is false for it."""
+    others = "\nFunction H(y): H = y & \"!\": End Function\nFunction G(s): G = \"Due \" & s(1): End Function"
+    answer = _translate(f"Function F(r As Range)\n{body}\nEnd Function{others}")["f"]
+    assert isinstance(answer, TranslatedFunction) and answer.arguments == (expected,)
