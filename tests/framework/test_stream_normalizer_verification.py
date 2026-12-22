@@ -134,9 +134,10 @@ def test_hypothesis_merge_reasoning_details_chunked_equals_full(a: str, b: str, 
         [
             {"type": "reasoning.text", "text": a, "index": idx},
             {"type": "reasoning.text", "text": b, "index": idx},
-        ]
+        ],
+        join_unindexed=True,
     )
-    full = _merge_reasoning_details([{"type": "reasoning.text", "text": a + b, "index": idx}])
+    full = _merge_reasoning_details([{"type": "reasoning.text", "text": a + b, "index": idx}], join_unindexed=True)
     assert chunked == full
     assert len(chunked) == 1
     assert chunked[0]["text"] == a + b

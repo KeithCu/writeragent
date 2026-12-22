@@ -715,6 +715,38 @@ def test_streaming_replay_unindexed_keeps_indexed_block_separate_and_handles_non
     }
 
 
+def test_sync_replay_keeps_unindexed_whole_blocks_separate():
+    details = [
+        {"type": "reasoning.text", "text": "A"},
+        {"type": "reasoning.text", "text": "B", "signature": "sig-b"},
+        {"type": "reasoning.summary", "summary": "S1"},
+        {"type": "reasoning.summary", "summary": "S2"},
+    ]
+    replay = sn.extract_reasoning_replay_from_response(sync_message={"reasoning_details": details})
+    assert replay == {"reasoning_details": details}
+
+
+def test_streaming_replay_second_pass_is_idempotent_for_mixed_unindexed_and_indexed():
+    parts: list[str] = []
+    meta = sn.new_streaming_thinking_meta()
+    deltas = [
+        {"reasoning_details": [{"type": "reasoning.text", "text": "A"}]},
+        {"reasoning_details": [{"type": "reasoning.text", "text": "X", "index": 1}]},
+        {"reasoning_details": [{"type": "reasoning.text", "text": "B"}]},
+    ]
+    for delta in deltas:
+        sn.accumulate_streaming_thinking(parts, meta, delta)
+    replay = sn.extract_reasoning_replay_from_response(streaming_text="".join(parts), streaming_meta=meta)
+    assert replay == {
+        "reasoning_details": [
+            {"type": "reasoning.text", "text": "A"},
+            {"type": "reasoning.text", "text": "B"},
+            {"type": "reasoning.text", "text": "X", "index": 1},
+        ]
+    }
+    assert sn.reasoning_replay_from_assistant_response(replay) == replay
+
+
 def test_streaming_replay_string_sources_truncated_to_32k():
     long_text = "R" * 32050
     replay_content = sn._streaming_replay(long_text, {"source": "reasoning_content"})

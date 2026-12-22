@@ -40,10 +40,11 @@ def new_streaming_thinking_meta() -> dict[str, Any]:
     """Initial meta for ``accumulate_streaming_thinking`` / streaming replay.
 
     **OpenRouter (implemented):** ``reasoning_details`` replay merges streamed
-    fragments per ``(type, index)`` so each block keeps its own type, text or
-    summary, signature, format and id, and ``reasoning.encrypted`` blobs stay
-    separate per index. See docs/framework/streaming-and-threading.md §3.4 and
-    OpenRouter reasoning-tokens docs.
+    fragments per ``(type, index)`` or adjacent fragments with no index so each
+    block keeps its own type, text or summary, signature, format and id, and
+    ``reasoning.encrypted`` blobs stay separate per index. See
+    docs/framework/streaming-and-threading.md §3.4 and OpenRouter
+    reasoning-tokens docs.
 
     **Future provider-specific work (not implemented — extend here or in a small
     replay filter before the next request):**
@@ -139,11 +140,11 @@ def _merge_detail_fragment(dest: dict[str, Any], item: dict[str, Any]) -> None:
             dest[field] = item.get(field)
 
 
-@deal.pre(lambda entries: isinstance(entries, list))
+@deal.pre(lambda entries, join_unindexed=False: isinstance(entries, list))
 @deal.post(lambda result: isinstance(result, list))
-@deal.ensure(lambda entries, result: len(result) <= sum(1 for e in entries if type(e) is dict))
-def _merge_reasoning_details(entries: list[Any]) -> list[Any]:
-    """Merge ``reasoning_details`` fragments (same type + index, or adjacent unindexed) into one entry per block."""
+@deal.ensure(lambda entries, result, join_unindexed=False: len(result) <= sum(1 for e in entries if type(e) is dict))
+def _merge_reasoning_details(entries: list[Any], *, join_unindexed: bool = False) -> list[Any]:
+    """Merge ``reasoning_details`` fragments (same type + index, and optionally adjacent unindexed) into one entry per block."""
     # deepcopy of dict fragments with unbounded string fields.
     # crosshair: off
     if not entries:
@@ -164,9 +165,12 @@ def _merge_reasoning_details(entries: list[Any]) -> list[Any]:
             indexed[key] = copied
             result.append(copied)
             continue
-        if item.get("index") is None and result and _can_merge_unindexed(result[-1], item):
+        # Only stream entries are per-chunk fragments; sync replies and second-pass replays
+        # already carry whole blocks, so unindexed entries stay separate unless join_unindexed is set.
+        if join_unindexed and item.get("index") is None and result and _can_merge_unindexed(result[-1], item):
             _merge_detail_fragment(result[-1], item)
             continue
+        # An unrecognized non-int index (e.g. a string) is still an explicit block label, so keep it as sent.
         result.append(copy.deepcopy(item))
     return result
 
@@ -180,7 +184,8 @@ def _streaming_replay(text: str, meta: Mapping[str, Any]) -> dict[str, Any]:
     # Each streamed block is replayed whole. OpenRouter forbids rearranging or modifying
     # the reasoning sequence, and Anthropic checks each signature against its own block's text.
     if source == "reasoning_details":
-        merged = _merge_reasoning_details(meta.get("detail_fragments") or [])
+        # Stream entries arrive as per-chunk fragments, so adjacent unindexed fragments join here.
+        merged = _merge_reasoning_details(meta.get("detail_fragments") or [], join_unindexed=True)
         readable = [d for d in merged if d.get("type") != "reasoning.encrypted"]
         if not any(d.get("text") or d.get("summary") for d in readable):
             # No fragment carried readable text. The Responses shim streams summaries as
