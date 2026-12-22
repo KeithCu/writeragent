@@ -11,7 +11,7 @@ from plugin.framework.config import (
     set_reasoning_effort_for_endpoint,
 )
 from plugin.framework.client.auth import provider_requires_api_key, provider_requires_slug_model_id
-from plugin.framework.client.provider_detection import get_provider_from_endpoint
+from plugin.framework.client.provider_detection import canonical_model_id, get_provider_from_endpoint
 from plugin.framework.client.model_fetcher import (
     get_image_model,
     get_text_model,
@@ -91,14 +91,19 @@ def _is_model_id_associated_with_other_provider(model_id: str, current_provider:
 # providers' catalog rows also use. Their models are therefore not stray-filtered
 # against DEFAULT_MODELS.
 _OPEN_CATALOG_PROVIDERS: frozenset[str] = frozenset({"ollama", "lmstudio", "huggingface"})
+# Among the known hosted providers, only Google serves bare gemini-/imagen- and models/ ids.
+_GOOGLE_ID_PREFIXES: tuple[str, ...] = ("models/", "gemini-", "imagen-")
 
 
 def _is_incompatible_model_for_provider(model_id: str, provider: str | None) -> bool:
     """True when model_id should not appear on this provider's combobox."""
     if not model_id or not provider:
         return False
-    if provider not in _OPEN_CATALOG_PROVIDERS and _is_model_id_associated_with_other_provider(model_id, provider):
-        return True
+    if provider not in _OPEN_CATALOG_PROVIDERS:
+        if provider != "google" and model_id.startswith(_GOOGLE_ID_PREFIXES):
+            return True
+        if _is_model_id_associated_with_other_provider(model_id, provider):
+            return True
     if provider_requires_slug_model_id(provider) and "/" not in model_id:
         return True
     return False
@@ -226,7 +231,9 @@ def populate_combobox_with_lru(
 
     to_show: list[str] = []
     # get_config LRU values are JSON-shaped; normalize to str ids for the filter.
-    lru_clean = drop_typed_partials([str(m) for m in lru if not is_model_combobox_placeholder(str(m))])
+    lru_clean = drop_typed_partials(
+        list(dict.fromkeys(canonical_model_id(str(m), endpoint) for m in lru if not is_model_combobox_placeholder(str(m))))
+    )
     lru_head = ""
     if not auth_blocked:
         to_show = _filter_models_for_provider(lru_clean, provider)
@@ -285,6 +292,7 @@ def populate_combobox_with_lru(
         if not curr_val_str:
             curr_val_str = sanitize_model_combobox_value(str(fetcher() or ""))
 
+    curr_val_str = canonical_model_id(curr_val_str, endpoint)
     is_incompatible = _is_incompatible_model_for_provider(curr_val_str, provider)
     if auth_blocked:
         curr_val_str = ""

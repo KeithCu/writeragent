@@ -6,16 +6,24 @@
 
 from __future__ import annotations
 
+import ast
 import cmath
 import datetime as dt
 import inspect
 import math
 import re
+import symtable
+import types
+from collections.abc import Iterator, Mapping
+from typing import Any
 import numpy as np
 
 
 import plugin.scripting.calc_functions as calc
+from plugin.contrib.smolagents.local_python_executor import ERRORS
 from plugin.scripting.calc_range import CalcRange
+from plugin.scripting.sandbox import build_sandbox_policy
+from plugin.scripting.venv.venv_sandbox import CellNamespace
 
 from plugin.calc.spreadsheet_import.preprocess import normalize_lo_formula_for_parse
 from plugin.calc.spreadsheet_import.translate import FUNCTION_EMITTERS, TranslationError, translate_formula
@@ -901,11 +909,8 @@ def test_translate_quoted_sheet_names():
     assert "'My Sheet'.A1" in py_f
 
 
-def test_calc_helper_name_and_arity_contracts():
-    """Verify that every calc.* helper emitted by the translate table is in HELPER_NAMES with valid arity."""
-    import plugin.scripting.venv.calc_functions as vcf
-
-    checked: set[str] = set()
+def _iter_function_emitter_samples() -> Iterator[tuple[str, list[str], str]]:
+    """Yield ``(fn_name, args, code)`` for each accepted arity in 0..10 of every FUNCTION_EMITTERS row."""
     for fn_name, emitter in FUNCTION_EMITTERS.items():
         accepted = 0
         for count in range(11):
@@ -915,14 +920,162 @@ def test_calc_helper_name_and_arity_contracts():
             except TranslationError:
                 continue
             accepted += 1
-            for helper in re.findall(r"\bcalc\.(\w+)\(", code):
-                assert helper in vcf.HELPER_NAMES, f"calc.{helper} (from {fn_name} with {count} args) not in HELPER_NAMES"
-                checked.add(helper)
-                if code == f"calc.{helper}({', '.join(args)})":
-                    inspect.signature(getattr(vcf, helper)).bind(*args)
+            yield fn_name, args, code
         assert accepted > 0, f"{fn_name} accepted no argument count in 0..10"
 
+
+def test_calc_helper_name_and_arity_contracts():
+    """Verify that every calc.* helper emitted by the translate table is in HELPER_NAMES with valid arity."""
+    import plugin.scripting.venv.calc_functions as vcf
+
+    checked: set[str] = set()
+    for fn_name, args, code in _iter_function_emitter_samples():
+        for helper in re.findall(r"\bcalc\.(\w+)\(", code):
+            assert helper in vcf.HELPER_NAMES, f"calc.{helper} (from {fn_name} with {len(args)} args) not in HELPER_NAMES"
+            checked.add(helper)
+            if code == f"calc.{helper}({', '.join(args)})":
+                inspect.signature(getattr(vcf, helper)).bind(*args)
+
     assert {"py_str", "iferror", "ifna", "fmt", "poisson", "na", "aggregate"} <= checked
+
+
+def _free_names(code: str) -> set[str]:
+    """Return free names in expression *code*, using Python's symtable to resolve scopes."""
+    names: set[str] = set()
+
+    def walk(table: symtable.SymbolTable) -> None:
+        for sym in table.get_symbols():
+            if sym.is_global() and not sym.is_assigned():
+                names.add(sym.get_name())
+        for child in table.get_children():
+            walk(child)
+
+    walk(symtable.symtable(code, "<formula>", "eval"))
+    return names
+
+
+def _sandbox_name_violations(
+    code: str,
+    allowed_names: frozenset[str],
+    state: Mapping[Any, Any],
+) -> list[str]:
+    """Return violations when *code* references a name or module attribute absent from the =PY() sandbox."""
+    free = _free_names(code)
+    violations = [f"name {name!r}" for name in sorted(free - allowed_names)]
+    seen_attrs: set[str] = set()
+    for node in ast.walk(ast.parse(code, mode="eval")):
+        if not isinstance(node, ast.Attribute):
+            continue
+        chain: list[str] = []
+        cur: ast.AST = node
+        while isinstance(cur, ast.Attribute):
+            chain.append(cur.attr)
+            cur = cur.value
+        if not isinstance(cur, ast.Name) or cur.id not in free:
+            continue
+        obj = state.get(cur.id)
+        if not isinstance(obj, types.ModuleType):
+            continue
+        path = cur.id
+        for attr in reversed(chain):
+            path = f"{path}.{attr}"
+            try:
+                obj = getattr(obj, attr)
+            except AttributeError:
+                if path not in seen_attrs:
+                    seen_attrs.add(path)
+                    violations.append(f"attribute {path!r}")
+                break
+    return violations
+
+
+def test_emitted_formulas_use_only_sandbox_names():
+    """Verify every translator emitter references only names exposed in the default =PY() sandbox.
+
+    Other tests in this file exec emitted code with full Python builtins, so names the sandbox
+    omits (such as bare ``object``, fixed in #4671) pass them and only fail in LibreOffice.
+    Deriving the allowed set from a fresh CellNamespace catches missing builtins and module
+    helpers here.
+    """
+    ns = CellNamespace.fresh(build_sandbox_policy())
+    ns.bind(code="", data=None)
+    executor = ns.executor
+    allowed_names = frozenset(
+        {k for k in executor.state if isinstance(k, str) and not k.startswith("_")}
+        | set(executor.static_tools)
+        | set(executor.custom_tools)
+        | set(ERRORS)
+    )
+
+    # Confirm the checker rejects both a non-sandbox builtin and a missing module helper.
+    assert _sandbox_name_violations(
+        "np.asarray(calc.trimrange(data, 2, 2), dtype=object)", allowed_names, executor.state
+    ) == ["name 'object'"]
+    assert _sandbox_name_violations(
+        "calc.no_such_helper(data)", allowed_names, executor.state
+    ) == ["attribute 'calc.no_such_helper'"]
+
+    violations: list[str] = []
+    for fn_name, args, code in _iter_function_emitter_samples():
+        for issue in _sandbox_name_violations(code, allowed_names, executor.state):
+            violations.append(f"{fn_name}({len(args)}): {issue} in {code!r}")
+
+    # Hand-maintained formulas for codegen paths outside FUNCTION_EMITTERS (trim references,
+    # ROW/COLUMN/ROWS/COLUMNS, operators, function wrappers, search_mode). Any new calc.* helper
+    # or builtin emitted outside FUNCTION_EMITTERS needs a formula here, because the emitter loop
+    # cannot reach it.
+    formula_cases: tuple[tuple[str, str, str], ...] = (
+        ("=ROW()", "B5", ""),
+        ("=COLUMN()", "B5", ""),
+        ("=ROW(A1)", "B5", ""),
+        ("=ROW(A1:A3)", "B5", ""),
+        ("=COLUMN(A1:C1)", "B5", ""),
+        ("=ROWS(A1:A3)", "B5", ""),
+        ("=ROWS(A1:.A3)", "B5", ""),
+        ("=COLUMNS(A1:C1)", "B5", ""),
+        ("=COLUMNS(A1:.C1)", "B5", ""),
+        ("=A1:.A10", "B1", ""),
+        ("=AVERAGE(A1:.A10)", "B1", ""),
+        ("=VSTACK(A1:.A5;B1:B5)", "C1", ""),
+        ("=-A1+B1*2/3-50%", "C1", ""),
+        ("=A1^2", "C1", ""),
+        ("=A1:A3^2", "C1", ""),
+        ("=SUM(A1:A3+1)", "C1", ""),
+        ("=--(A1>0)", "C1", ""),
+        ("=A1=B1", "C1", ""),
+        ("=A1<>B1", "C1", ""),
+        ('=A1:A3="#N/A"', "C1", ""),
+        ("=(1>0)&A1", "C1", ""),
+        ("=IF(ISBLANK(A1);1;0)", "C1", ""),
+        ("=ABS(A1)", "C1", ""),
+        ('=ABS(IF(A1>0;"1";"2"))', "C1", ""),
+        ("=IF(A1;1;2)", "C1", ""),
+        ('=TYPE("#N/A")', "C1", ""),
+        ('=SUM(IF(A1>0;"#N/A";0))', "C1", ""),
+        ('=CONCAT("#N/A";"x")', "C1", ""),
+        ("=SUM(INDEX(A1:A3;1);B1)", "C1", ""),
+        ("=SUM(IF(A1>0;1;2);B1)", "C1", ""),
+        ("=SUM(IF(A1>0;1;2))", "C1", ""),
+        ("=SUM(TRUE())", "C1", ""),
+        ("=COUNT(1/0;2)", "C1", ""),
+        ("=SUMXMY2(A1:A3;B1:B3)", "C1", ""),
+        ("=SUMXMY2(INDEX(A1:A3;1);B1)", "C1", ""),
+        ("=LEFT(TRUE();2)", "C1", ""),
+        ("=IFERROR(5;1/0)", "C1", ""),
+        ("=CHOOSE(1;2;1/0)", "C1", ""),
+        ("=SUMPRODUCT(ISNUMBER(A1:A3))", "C1", ""),
+        ("=ISERROR(1/0)", "C1", ""),
+        ('=ISNA("#N/A")', "C1", ""),
+        ("=IF(AND(A1;B1);1;0)", "C1", ""),
+        ("=VLOOKUP(A1;B1:C5;2;0)", "D1", "regex"),
+    )
+    for formula, cell, search_mode in formula_cases:
+        res = translate_formula(formula, cell, search_mode=search_mode)
+        assert res.ok and res.code is not None, f"{formula} failed to translate: {res.reason}"
+        for issue in _sandbox_name_violations(res.code, allowed_names, executor.state):
+            violations.append(f"{formula}: {issue} in {res.code!r}")
+
+    assert violations == [], "\n".join(violations)
 
 
 def test_translate_value_text_argument():
@@ -2036,6 +2189,14 @@ def test_cell_condition_reads_text_logicals(formula, cell, expected):
         pytest.param("=ABS(A1*2)", "2001-01-02", 73786, id="date_text"),
         pytest.param('=ABS("5"*2)', "x", 10, id="literal"),
         pytest.param("=IF(TRUE();--LEFT(A1;2)*2;0)", "12ab", 24, id="text_function"),
+        pytest.param('=REGEX(A1;"[0-9]+")*2', "a5", 10, id="regex"),
+        pytest.param('=TEXTBEFORE(A1;"-")*2', "7-x", 14, id="text_before"),
+        pytest.param('=TEXTAFTER(A1;"-")*2', "x-7", 14, id="text_after"),
+        pytest.param("=ASC(A1)*2", "5", 10, id="asc"),
+        pytest.param("=ENCODEURL(A1)*2", "5", 10, id="encode_url"),
+        pytest.param("=BASE(5;2)*2", "x", 202, id="base"),
+        pytest.param("=DEC2BIN(5)*2", "x", 202, id="dec2bin"),
+        pytest.param('=HEX2BIN("5")+1', "x", 102, id="hex2bin"),
         pytest.param('=ABS((A1&"0")*2)', "5", 100, id="joined"),
         pytest.param("=ABS(IF(TRUE();A1;0)*2)", "5", 10, id="if_branch"),
     ],
@@ -2104,3 +2265,10 @@ def test_sheet_name_keeps_its_outer_spaces():
     # enron-32: the sheet is named 'TCO Stg  ', and 'TCO Stg' is #NAME?.
     res = translate_formula("=SUM($'TCO Stg  '.C8:E8)", "F8")
     assert res.ok and res.data_ranges == ["'TCO Stg  '.C8:E8"]
+
+
+def test_left_out_text_argument_stays_native():
+    # Calc reads it as "", not 0: =LEFT(;1) is "", while the left-out count in =LEFT("abc";) is 0.
+    assert not translate_formula("=LEFT(;1)", "Z1").ok
+    assert not translate_formula("=RIGHT(;1)", "Z1").ok
+    assert exec_result(translate_formula('=LEFT("abc";)', "Z1"), []) == ""

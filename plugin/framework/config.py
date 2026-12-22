@@ -78,7 +78,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict
 if TYPE_CHECKING:
     from plugin.framework.send_cancellation import SendCancellation
 
-from plugin.framework.client.provider_detection import is_openrouter_endpoint, is_openwebui_endpoint
+from plugin.framework.client.provider_detection import canonical_model_id, is_openrouter_endpoint, is_openwebui_endpoint
 from plugin.framework.errors import ConfigError, ConfigValidationError, UnoObjectError, uno_call
 from plugin.framework.i18n import _
 from plugin.framework.log_redaction import register_known_secret
@@ -1149,7 +1149,7 @@ def set_reasoning_effort_for_endpoint(endpoint: Any, effort: Any, *, event_key: 
 def get_stored_grammar_model(endpoint: Any = None) -> str:
     """Return the stored grammar model id for *endpoint* (default: current endpoint)."""
     target = get_current_endpoint() if endpoint is None else endpoint
-    return _get_endpoint_text_slot("doc.grammar_proofreader_model", target)
+    return canonical_model_id(_get_endpoint_text_slot("doc.grammar_proofreader_model", target), target)
 
 
 # --- Bundled API config ---

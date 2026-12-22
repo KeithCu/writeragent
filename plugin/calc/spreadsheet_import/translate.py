@@ -602,8 +602,10 @@ _NUMERIC_ARG_FUNCTIONS = frozenset({
 
 # Functions whose result is text, which arithmetic reads as a number: --LEFT(A1;2) is common.
 _TEXT_RESULT_FUNCTIONS = frozenset({
-    "CHAR", "CLEAN", "CONCAT", "CONCATENATE", "DOLLAR", "FIXED", "LEFT", "LOWER", "MID", "PROPER",
-    "REPLACE", "REPT", "RIGHT", "SUBSTITUTE", "T", "TEXT", "TEXTJOIN", "TRIM", "UNICHAR", "UPPER",
+    "ASC", "BASE", "BIN2HEX", "BIN2OCT", "CHAR", "CLEAN", "CONCAT", "CONCATENATE", "DEC2BIN",
+    "DEC2HEX", "DEC2OCT", "DOLLAR", "ENCODEURL", "FIXED", "HEX2BIN", "HEX2OCT", "JIS", "LEFT",
+    "LOWER", "MID", "OCT2BIN", "OCT2HEX", "PROPER", "REGEX", "REPLACE", "REPT", "RIGHT",
+    "SUBSTITUTE", "T", "TEXT", "TEXTAFTER", "TEXTBEFORE", "TEXTJOIN", "TRIM", "UNICHAR", "UPPER",
 })
 
 
@@ -1088,6 +1090,8 @@ def _numbers_agg(name: str, call: str, extra: str = "") -> Callable[[list[str]],
 # (data, data[i], literals) and returns one expression; a wrong argument count raises
 # TranslationError("UNSUPPORTED_ARITY"). Every calc.NAME( an emitter writes must be in
 # HELPER_NAMES; test_calc_helper_name_and_arity_contracts probes each row to check that.
+# Any other name an emitter writes must exist in the =PY() sandbox, checked by
+# test_emitted_formulas_use_only_sandbox_names.
 FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "ACCRINT": _calc("accrint", 6, 8),
     "ACCRINTM": _calc("accrintm", 3, 5),
@@ -1604,7 +1608,8 @@ def _fill_left_out_arguments(ast: Any) -> None:
             continue
         name = str(node.tvalue).upper().replace("_XLFN.", "").removeprefix(_ANALYSIS_ADDIN_PREFIX)
         if name in _LEFT_OUT_IS_ZERO:
-            for arg in node.args or []:
+            # The text of LEFT and RIGHT is read as "", so only their count is filled in.
+            for arg in (node.args or [])[1 if name in ("LEFT", "RIGHT") else 0 :]:
                 if isinstance(arg, OperandNode) and arg.tsubtype == "none":
                     arg.token.tvalue, arg.token.tsubtype = "0", "number"
 

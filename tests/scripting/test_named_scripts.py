@@ -13,6 +13,9 @@ from plugin.scripting.named_scripts import (
 from plugin.scripting.sandbox import build_sandbox_policy
 
 
+pytestmark = pytest.mark.usefixtures("both_engines")
+
+
 def test_python_identifier_from_script_name():
     assert python_identifier_from_script_name("Hello World") == "Hello_World"
     assert python_identifier_from_script_name("  spaced  ") == "spaced"
@@ -260,6 +263,28 @@ def test_shared_session_picks_up_script_edit():
             )
         assert r2.get("status") == "ok", r2
         assert r2.get("result") == 2
+    finally:
+        reset_sandbox_session(sid)
+
+
+def test_policy_picks_the_engine_for_cell_init_script_and_library():
+    """Only the compiled engine runs ``global``, so a value from each of the three shows that it ran them all."""
+    from plugin.scripting.venv.venv_sandbox import reset_sandbox_session
+    from tests.scripting.sandbox_support import sandbox_run
+
+    bodies = {"Helpers": "n = 0\ndef bump():\n    global n\n    n += 1\n    return n\n"}
+    init = "total = 0\ndef add(x):\n    global total\n    total += x\n    return total"
+    cell = "import writeragent as wa\nc = 0\ndef f():\n    global c\n    c = add(2) + wa.scripts.Helpers.bump()\nf()\nc"
+    sid = "calc:engine"
+    try:
+        with patch("plugin.scripting.named_scripts.call_host_tool", side_effect=_helpers_rpc(bodies)):
+            res = sandbox_run(
+                cell, session_id=sid, init_script=init, init_session_id=f"{sid}:init", sandbox_policy={"compiled": True}
+            )
+        assert res.get("status") == "ok", res
+        assert res.get("result") == 3
+        # The other engine starts with an executor of its own.
+        assert sandbox_run("c", session_id=sid)["status"] == "error"
     finally:
         reset_sandbox_session(sid)
 

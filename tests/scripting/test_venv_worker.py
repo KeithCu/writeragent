@@ -823,18 +823,18 @@ def test_run_code_in_user_venv_reads_sandbox_policy_flags():
             return ''
         with patch('plugin.scripting.venv_worker.get_config', side_effect=fake_get_config):
             run_code_in_user_venv('result = 1')
-            assert mock_execute.call_args.args[0].sandbox_policy == {'network': False, 'files': False, 'os': True, 'extra_modules': 'custom_mod'}
+            assert mock_execute.call_args.args[0].sandbox_policy == {'network': False, 'files': False, 'os': True, 'extra_modules': 'custom_mod', 'compiled': False}
         mock_execute.reset_mock()
 
         def fake_get_config_net_files(key: str):
-            if key in ('scripting.python_allow_network', 'scripting.python_allow_files'):
+            if key in ('scripting.python_allow_network', 'scripting.python_allow_files', 'scripting.python_compiled'):
                 return True
             if key == 'scripting.python_extra_modules':
                 return ''
             return False
         with patch('plugin.scripting.venv_worker.get_config', side_effect=fake_get_config_net_files):
             run_code_in_user_venv('result = 1')
-            assert mock_execute.call_args.args[0].sandbox_policy == {'network': True, 'files': True, 'os': False, 'extra_modules': ''}
+            assert mock_execute.call_args.args[0].sandbox_policy == {'network': True, 'files': True, 'os': False, 'extra_modules': '', 'compiled': True}
             assert mock_execute.call_args.args[0].one_figure is False
         mock_execute.reset_mock()
 

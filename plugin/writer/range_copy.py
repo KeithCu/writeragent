@@ -14,7 +14,7 @@ from typing import Any, Iterator, Literal, NamedTuple, cast
 import uno
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
-from plugin.framework.errors import DocumentDisposedError, best_effort, reraise_if_disposed, uno_read
+from plugin.framework.errors import best_effort, reraise_if_disposed, uno_read
 from plugin.framework.uno_context import lo_version_below, supports_service, uno_any
 from plugin.doc.text_helpers import (
     FAILED,
@@ -499,9 +499,8 @@ def apply_temp_para_style(
             _sync_existing_paragraph_style(src_doc, temp_doc, para_styles, style)
         temp_cursor.setPropertyValue("ParaStyleName", style)
         return True
-    except DocumentDisposedError:
-        raise
-    except Exception:
+    except Exception as exc:
+        reraise_if_disposed(exc)
         log.debug(
             "range export: skipped paragraph style %r on the scratch document",
             style,
