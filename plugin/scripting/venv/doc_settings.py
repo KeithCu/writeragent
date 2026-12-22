@@ -8,7 +8,7 @@ The ``calc.*`` helpers run where there is no office (the venv child, the Collabo
 service), so the office reads these settings once per document and sends them as a plain dict
 (``SandboxRequest.calc_settings``). ``run_sandboxed_code`` puts them in a context variable for
 the call. A key that is missing keeps Calc's default, so a sender that sends nothing behaves as
-a default document. See docs/framework/calc-document-settings.md.
+a default document. See docs/calc/spreadsheet-to-python-import.md.
 
 Standard library only: plain scripts import this through the sandbox and must not load NumPy.
 """
