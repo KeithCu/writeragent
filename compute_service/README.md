@@ -457,7 +457,7 @@ Example JSON: [`python-compute.example.json`](python-compute.example.json). The 
 | `PYTHON_COMPUTE_RESULTS_POLL_SEC` | Max seconds `/v1/cells/results` long-polls before returning an empty batch | `25.0` |
 | `PYTHON_COMPUTE_MIRROR_IDLE_SEC` | Idle seconds without an active poll or sync before a session mirror is evicted | `3600.0` (1 hour) |
 | `PYTHON_COMPUTE_OCR_ALLOW_PATHS` | `{os.pathsep}`-separated prefixes allowed for vision `file_path` (empty = deny) | `""` |
-| `PYTHON_COMPUTE_COMPILED` | `true` runs cells on the compiled engine, which is many times faster on loops ([plan](../docs/scripting/compiled-py-engine-plan.md)). Experimental; JSON key `engine.compiled` | `false` |
+| `PYTHON_COMPUTE_COMPILED` | Cells run on the compiled engine ([plan](../docs/scripting/compiled-py-engine-plan.md)). `false` goes back to the older, much slower one; JSON key `engine.compiled` | `true` |
 | `PYTHON_COMPUTE_IMAGE_FORMATS` | Comma-separated matplotlib formats for a plot. The first entry is rendered; an `svg` first entry can come back as `png` (see the `images[]` paragraph above). Allowed: `png`, `jpeg`, `webp`, `svg`. Collabora's add-in accepts `png` and `jpeg` and refuses `webp` and `svg`, so put `webp` or `svg` first only for another client. | `png,jpeg,webp` |
 
 Key file permissions: readable only by the service user (e.g. mode `0400`). `./compute_service/start-docker.sh` runs the container as the invoking uid and gid, so a mode `600` file owned by that user is readable. The image user's uid does not have to match the host file.
