@@ -80,12 +80,14 @@ def replace_calls(formula: str, replace: Callable[[str, list[str]], str | None])
         elif match[0] == ";":
             arguments.append("")
         elif match[0] == ")":
+            if len(open_calls) == 1:  # one too many, in a cell that shows an error
+                return formula
             name, arguments = open_calls.pop()
             new = replace(name, [] if arguments == [""] else arguments) if name else None
             open_calls[-1][1][-1] += f"{name}({';'.join(arguments)})" if new is None else new
         else:
             arguments[-1] += match[0]
-    return open_calls[0][1][-1] + formula[position:]
+    return open_calls[0][1][-1] + formula[position:] if len(open_calls) == 1 else formula
 
 
 def _formula_cells(doc: Any) -> Iterator[CallingCell]:

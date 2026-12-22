@@ -49,8 +49,12 @@ def report(plan: Plan, macros_on: bool) -> tuple[str, str]:
     summary = _("VBA functions that can be converted: {0} of {1}. Cells that would change: {2}.").format(len(converted), len(plan.outcomes), len(plan.formulas))
     if not macros_on and any(o.left or (o.why_not and o.function.cells) for o in plan.outcomes):
         summary += " " + _("Macros are off, so a cell that keeps calling a VBA function shows an error as soon as it recalculates.")
+    if plan.lost:
+        summary += " " + _("Converting makes {0} of them do that now, because they use a cell that changes, and undo does not bring their answers back.").format(len(plan.lost))
     ordered = sorted(plan.outcomes, key=lambda o: (bool(o.why_not), not o.function.cells))
     lines = [outcome_line(outcome) for outcome in ordered]
+    if plan.lost:
+        lines.append(_("Cells that would show an error after converting: {0}. With macros on they keep working.").format(", ".join(plan.lost)))
     if any(o.left for o in plan.outcomes):
         lines.append(_("A cell keeps calling a function that can be converted when it passes a logical value, a date or nothing where that would count differently in Python, when it also calls one that stays VBA, and when it is protected or part of an array formula."))
     return summary, "\n\n".join(lines)
@@ -78,6 +82,8 @@ def show_vba_dialog(ctx: Any, frame: Any = None) -> None:
             msgbox(ctx, title, text)
             return
         dialog = load_writeragent_dialog("VbaReportDialog", ctx)
+        if dialog is None:
+            return
         summary, lines = report(plan, doc.AllowMacroExecution)
         dialog.getControl("SummaryLbl").setText(summary)
         dialog.getControl("ReportEdit").setText(lines)

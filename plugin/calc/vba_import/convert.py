@@ -29,7 +29,7 @@ from plugin.calc.vba_import.scope import Blocker
 from plugin.calc.vba_import.survey import CallingCell, SurveyedFunction, called_names, replace_calls, survey
 from plugin.calc.vba_import.translate import TranslatedFunction, script
 from plugin.doc.text_helpers import get_document_path
-from plugin.doc.compound_undo import add_undo_action
+from plugin.doc.compound_undo import UndoStepOrRollback, add_undo_action
 from plugin.framework.errors import best_effort
 from plugin.framework.i18n import _
 from plugin.framework.scratch_writer import load_scratch_document
@@ -76,6 +76,7 @@ class Plan:
     formulas: Formulas
     script: str  # the whole initialization script
     cells: Cells
+    lost: list[str] = field(default_factory=list)  # cells that show an answer now and an error after the change
 
 
 def _written(answer: object) -> str:
@@ -170,7 +171,7 @@ class _Workbook:
         if self.is_fixed(cell) or called_names(cell.formula) & self.called.keys() - functions.keys():
             return None
         formula = replace_calls(cell.formula, replace)
-        return None if stays else formula
+        return None if stays or formula == cell.formula else formula
 
     def with_blank(self, argument: str, kind: Kind) -> str:
         """An empty cell arrives in =PY() as 0, and as a blank when it is written ``A1:A1``. As text the two differ."""
@@ -202,6 +203,30 @@ class _Workbook:
         finally:
             copy.close(True)
         return formulas, outcomes
+
+    def lost(self, formulas: Formulas) -> list[str]:
+        """The cells that keep calling VBA with macros off, show an answer, and use a cell that *formulas* changes."""
+        kept = [place for place, cell in self.cells.items() if place in self.before and place not in formulas and not self.is_fixed(cell)]
+        if self.doc.AllowMacroExecution or not kept:
+            return []
+        copy = _hidden_copy(self.doc)
+        try:
+            for place in formulas:
+                _uno_cell(copy, self.cells[place]).setDataArray(((0.0 if (answer := self.expected(place)) in (None, ERROR) else answer,),))
+            copy.calculateAll()
+            kept = [place for place in kept if _shown(_uno_cell(copy, self.cells[place])) is ERROR]  # not IF(FALSE();F(1);0)
+            for place in kept:
+                # A random number that changes only when a cell that the formula uses is calculated.
+                used = replace_calls(self.cells[place].formula, lambda name, arguments: f"COUNTA({';'.join(['0', *arguments])})" if key(name) in self.called else None)
+                _uno_cell(copy, self.cells[place]).setFormula(f"=RAND.NV()+0*ISERROR({used[1:]})")
+            copy.calculate()
+            before = {place: _uno_cell(copy, self.cells[place]).getValue() for place in kept}
+            for place in formulas:
+                _uno_cell(copy, self.cells[place]).setValue(0)
+            copy.calculate()
+            return [".".join(place) for place in kept if _uno_cell(copy, self.cells[place]).getValue() != before[place]]
+        finally:
+            copy.close(True)
 
     def compare(self, place: tuple[str, str], got: object, outcome: Outcome) -> None:
         expected = self.expected(place)
@@ -307,7 +332,7 @@ def plan_conversion(doc: Any) -> Plan:
         outcomes.update(tried)
         wrong = {name for name, outcome in tried.items() if outcome.why_not}
         if not wrong:
-            return Plan([*outcomes.values()], formulas, new, workbook.cells)
+            return Plan([*outcomes.values()], formulas, new, workbook.cells, workbook.lost(formulas))
         for name in _with_callers(wrong, functions):
             outcomes[name].why_not = outcomes[name].why_not or _("It calls a function that gave another answer.")
             del functions[name]
@@ -317,18 +342,15 @@ def plan_conversion(doc: Any) -> Plan:
 def apply(doc: Any, plan: Plan) -> None:
     """Store the functions in *doc* and change the cells, as one undo step."""
     before = get_calc_init_script(doc)
-    _store_script(doc, plan.script)
 
     def swap(old: str, new: str) -> None:
         if get_calc_init_script(doc) == old:  # not edited since
             set_calc_init_script(doc, new)
 
-    undo, title = doc.getUndoManager(), _("Convert VBA functions to Python")
-    undo.enterUndoContext(title)
-    try:
-        add_undo_action(undo, title, lambda: swap(plan.script, before), lambda: swap(before, plan.script))
+    title = _("Convert VBA functions to Python")
+    with UndoStepOrRollback(doc, title):
+        _store_script(doc, plan.script)
+        add_undo_action(doc.getUndoManager(), title, lambda: swap(plan.script, before), lambda: swap(before, plan.script))
         for place, formula in plan.formulas.items():
             _uno_cell(doc, plan.cells[place]).setFormula(formula)
-    finally:
-        undo.leaveUndoContext()
     doc.calculate()

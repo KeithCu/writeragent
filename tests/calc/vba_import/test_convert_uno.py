@@ -21,6 +21,7 @@ from plugin.calc.vba_import import convert
 from plugin.calc.vba_import.convert import apply, plan_conversion
 from plugin.calc.vba_import.dialog import _loads_basic_code, report
 from plugin.calc.vba_import.saved_answers import ERROR
+from plugin.calc.vba_import.survey import survey
 from plugin.scripting.document_scripts import get_calc_init_script, set_calc_init_script
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
@@ -107,6 +108,25 @@ def test_convert_cells_uno(ctx, doc):
         doc.BasicLibraries.removeLibrary("VBAProject")
         set_calc_init_script(doc, "")
         doc.Sheets.removeByName("My dates")
+
+
+@native_test
+@with_native_doc("calc")
+def test_answers_that_converting_would_lose_uno(ctx, doc):
+    """With macros off, a cell that keeps calling VBA shows an error when a cell that it uses changes."""
+    sheet = doc.Sheets.getByIndex(0)
+    formulas = {"A1": "5", "B1": "=FEE(A1)", "C1": "=SUM(B1)", "D1": "=EXTRA(C1)", "D2": "=EXTRA(A1)", "D3": '=IF(D1>0;EXTRA(5);"")', "D4": "=EXTRA()", "D5": "=IF(C1=C1;0;EXTRA(5))"}
+    for address, formula in formulas.items():
+        sheet.getCellRangeByName(address).setFormula(formula)
+    doc.BasicLibraries.createLibrary("VBAProject").insertByName("M", _SOURCE)
+    try:
+        assert not doc.AllowMacroExecution
+        workbook = convert._Workbook(doc, {f.procedure.name.lower(): f for f in survey(doc)})
+        workbook.before = dict.fromkeys(workbook.cells, 1.0)  # an .xlsm file from Excel shows its saved answers
+        lost = workbook.lost({(sheet.getName(), "B1"): ""})
+        assert lost == [f"{sheet.getName()}.{address}" for address in ("D1", "D3")], lost
+    finally:
+        doc.BasicLibraries.removeLibrary("VBAProject")
 
 
 @native_test

@@ -112,6 +112,12 @@ def test_a_number_that_ends_as_text_must_not_be_a_date(source, kind):
     assert isinstance(answer, TranslatedFunction) and answer.arguments == (kind,)
 
 
+@pytest.mark.parametrize("formula", ["=FEE(A1))", "=FEE(A1", "=)"])
+def test_a_formula_with_a_missing_bracket_stays(formula):
+    assert replace_calls(formula, lambda _name, _arguments: "x") == formula
+    assert _NoFormats(formula).new_formula(("S", "A1"), _translated()) is None
+
+
 def test_calls_in_an_array_formula_are_found():
     assert called_names("{=FEE({1;2})+note(A1)}") == {"fee", "note"}
 
@@ -195,6 +201,8 @@ def test_the_report_names_what_stays_and_why():
     ]
     assert lines.split("\n\n")[-1].startswith("A cell keeps calling a function that can be converted when")
     assert "Macros" not in report(Plan(outcomes, {}, "", {}), macros_on=True)[0]
+    summary, lines = report(Plan(outcomes, {}, "", {}, ["S.A3", "S.A4"]), macros_on=False)
+    assert "Converting makes 2 of them do that now" in summary and "after converting: S.A3, S.A4." in lines
 
 
 def test_the_dialog_is_for_the_window_whose_menu_was_used():
