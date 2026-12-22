@@ -78,7 +78,6 @@ class _Reader:
         self.cells = {key(p.name) for p in procedure.params if p.type in _MAY_BE_RANGE} - ranges
         self.objects = {name for s in statements(procedure.body) if isinstance(s, ForEach) and self.whole(s.items) and (name := variable_key(s.variable))}
         self.cells |= self.objects
-        self.objects |= {key(p.name) for p in procedure.params if p.type in RANGE_TYPES}
 
     def whole(self, node: Expr | None) -> Name | None:
         """The parameter, where *node* is all of it: ``rng`` or ``rng.Cells``."""
@@ -90,9 +89,10 @@ class _Reader:
     def read(self, node: Expr) -> Expr | None:
         """The `Cell`, `Size` or variable that *node* reads; None for anything else."""
         if (name := self.whole(node)) is not None:
-            return Cell(name, ())
+            return Cell(name, (), is_range=True)
         if (inner := _member(node, *_VALUE)) is not None:
-            return inner if variable_key(inner) in self.cells else self.read(inner)
+            found = self.read(inner)
+            return inner if variable_key(inner) in self.cells else replace(found, is_range=False) if isinstance(found, Cell) else None
         if isinstance(node, Call) and (name := self.whole(node.target) or self.whole(_member(node.target, "item"))) is not None:
             return Cell(name, tuple(self.rewritten(argument) for argument in node.args))
         if (inner := _member(node, "count")) is not None:

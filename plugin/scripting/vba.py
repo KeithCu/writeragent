@@ -469,12 +469,12 @@ class Range:
         self.columns = len(cells[0])
         self.count = self.rows * self.columns
 
-    def cell(self, row: Any, column: Any = None) -> Any:
-        """``rng(5)`` counts along the first row, then along the next one."""
-        row, column = number(row), None if column is None else number(column)
-        if not isinstance(row, int) or not isinstance(column, (int, type(None))):
+    def cell(self, *place: Any) -> Any:
+        """``cell(row, column)``, or ``cell(5)``, which counts along the first row, then along the next one."""
+        first, *column = (number(x) - 1 for x in place)
+        if not all(isinstance(x, int) for x in (first, *column)):
             raise ValueError("how Excel rounds a cell number with decimals is not known")
-        down, across = divmod(row - 1, self.columns) if column is None else (row - 1, column - 1)
+        down, across = (first, *column) if column else divmod(first, self.columns)
         if not (0 <= down < self.rows and 0 <= across < self.columns):
             raise IndexError("the function reads a cell outside the range it was given")
         return value(self._cells[down][across])

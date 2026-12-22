@@ -23,7 +23,7 @@ import uuid
 from com.sun.star.util import NotNumericException
 
 from plugin.calc.address_utils import format_address
-from plugin.calc.calc_utils import CELL_FLAG_FORMULA, FORMULA_RESULT_VALUE
+from plugin.calc.calc_utils import FORMULA_RESULT_STRING, FORMULA_RESULT_VALUE
 from plugin.calc.vba_import.kinds import Kind
 from plugin.calc.vba_import.nodes import key
 from plugin.calc.vba_import.saved_answers import ERROR, excel_answers
@@ -48,12 +48,15 @@ _IMPORTS = {("math", None), ("writeragent.scripting.vba", "vba")}
 _START = "# --- VBA functions, converted by WriterAgent ---"
 _END = "# --- end of the VBA functions ---"
 _BLOCK_RE = re.compile(rf"\n*{_START}\n.*?{_END}\n?", re.DOTALL)
-_CELL_RE = re.compile(r"\s*(?:\$?(?:'(?P<quoted>(?:[^']|'')+)'|(?P<sheet>[^.'!;()\s]+))\.)?(?P<cell>\$?[A-Z]{1,3}\$?[0-9]+)(?P<end>:\$?[A-Z]{1,3}\$?[0-9]+)?\s*")
+_CELL_RE = re.compile(r"\s*(?:\$?(?:'(?P<quoted>(?:[^']|'')+)'|(?P<sheet>\w+))\.)?(?P<cell>\$?[A-Z]{1,3}\$?[0-9]+)(?P<end>:\$?[A-Z]{1,3}\$?[0-9]+)?\s*")
 # Functions that give a range, also to a function that wants one.
-_GIVES_RANGE_RE = re.compile(r"\s*(?:CHOOSE|INDEX|INDIRECT|OFFSET)\s*\(.*\)\s*", re.DOTALL | re.IGNORECASE)
+_GIVES_RANGE_RE = re.compile(r"\s*(?:CHOOSE|INDEX|INDIRECT|OFFSET)\s*", re.IGNORECASE)
+# What a range name stands for, when that does not depend on the cell that uses the name.
+_FIXED_RE = re.compile(r"\$?(?:'(?:[^']|'')+'|\w+)\.\$[A-Z]{1,3}\$[0-9]+(?::\$[A-Z]{1,3}\$[0-9]+)?")
 # An argument that is a logical value. =PY() gets 1 or 0 for it, and VBA counts True as -1.
 _LOGICAL_RE = re.compile(r"\s*(?:TRUE|FALSE|NOT|AND|OR|XOR|EXACT|IS(?:BLANK|ERR|ERROR|EVEN|FORMULA|LOGICAL|NA|NONTEXT|NUMBER|ODD|REF|TEXT))\s*|.*[<>=].*", re.DOTALL | re.IGNORECASE)
-_DATE_FORMAT, _LOGICAL_FORMAT = 2, 1024  # com.sun.star.util.NumberFormat
+_DATE_FORMAT, _LOGICAL_FORMAT = 6, 1024  # com.sun.star.util.NumberFormat: DATE and TIME, to VBA both are dates
+_EMPTY_TEXT = 1 << 16  # not in LibreOffice: a formula that gives "", which =PY() takes for a blank
 
 
 class NotConverted(Exception):
@@ -95,6 +98,19 @@ def _uno_cell(doc: Any, cell: CallingCell) -> Any:
     return doc.Sheets.getByName(cell.sheet).getCellByPosition(cell.column, cell.row)
 
 
+def _size(cells: Any) -> int:
+    address = cells.getRangeAddress()
+    return (address.EndRow - address.StartRow + 1) * (address.EndColumn - address.StartColumn + 1)
+
+
+def _outermost(argument: str) -> str:
+    """*argument* without its texts and what stands in brackets."""
+    outside = re.sub(r'"[^"]*"', "", argument)
+    while (shorter := re.sub(r"\([^()]*\)", "", outside)) != outside:
+        outside = shorter
+    return outside
+
+
 def _hidden_copy(doc: Any) -> Any:
     """Made in memory, because the workbook may be protected with a password."""
     manager = get_ctx().getServiceManager()
@@ -120,7 +136,8 @@ class _Workbook:
     cells: Cells
     excel: dict[tuple[str, str], object]  # the answers that Excel saved
     before: dict[tuple[str, str], object]  # what the cells show now
-    types: dict[tuple[str, str], int]  # by sheet and argument
+    types: dict[tuple[str, str], int]  # of the cells in an argument, by sheet and argument
+    shown: dict[tuple[int, int, int], int]  # of one formula cell, by sheet, column and row
     formatter: Any
 
     def __init__(self, doc: Any, functions: dict[str, SurveyedFunction]) -> None:
@@ -131,7 +148,7 @@ class _Workbook:
         path = None if doc.isModified() else get_document_path(doc)
         wanted = self.cells.keys()
         self.excel = best_effort(lambda: excel_answers(path, wanted), "read the answers saved in the workbook", {}) if path and path.lower().endswith(".xlsm") else {}
-        self.types = {}
+        self.types, self.shown = {}, {}
         self.formatter = get_ctx().getServiceManager().createInstance("com.sun.star.util.NumberFormatter")
         self.formatter.attachNumberFormatsSupplier(doc)
         # An error here often means only that macros are off, so it says nothing about the function.
@@ -149,7 +166,8 @@ class _Workbook:
             return self.doc.Sheets.getByName(named or sheet).getCellRangeByName(match["cell"] + (match["end"] or ""))
         for names in (self.doc.Sheets.getByName(sheet).NamedRanges, self.doc.NamedRanges):
             if names.hasByName(argument.strip()):
-                return names.getByName(argument.strip()).getReferredCells()
+                name = names.getByName(argument.strip())
+                return name.getReferredCells() if _FIXED_RE.fullmatch(name.getContent()) else None
         return None
 
     def format_types(self, sheet: str, argument: str) -> int:
@@ -163,20 +181,24 @@ class _Workbook:
                 ranges = cells.getUniqueCellFormatRanges()
                 for index in range(ranges.getCount()):
                     types |= formats.getByKey(ranges.getByIndex(index).NumberFormat).Type
-                formulas = cells.queryContentCells(CELL_FLAG_FORMULA).getCells().createEnumeration()
-                while formulas.hasMoreElements():
-                    types |= self.shown_type(formulas.nextElement())
+                for part in cells.queryFormulaCells(FORMULA_RESULT_VALUE | FORMULA_RESULT_STRING).getRangeAddresses():
+                    for column in range(part.StartColumn, part.EndColumn + 1):
+                        for row in range(part.StartRow, part.EndRow + 1):
+                            types |= self.shown_type(part.Sheet, column, row)
             self.types[sheet, argument] = types
         return types
 
-    def shown_type(self, cell: Any) -> int:
+    def shown_type(self, sheet: int, column: int, row: int) -> int:
         """The type that a formula shows: without a format of its own it shows TRUE, or a date, where the answer is one."""
-        if cell.FormulaResultType2 != FORMULA_RESULT_VALUE:
-            return 0
-        try:
-            return self.doc.getNumberFormats().getByKey(self.formatter.detectNumberFormat(0, cell.getString())).Type
-        except NotNumericException:
-            return 0
+        found = self.shown.get((sheet, column, row))
+        if found is None:
+            text = self.doc.Sheets.getByIndex(sheet).getCellByPosition(column, row).getString()
+            try:
+                found = self.doc.getNumberFormats().getByKey(self.formatter.detectNumberFormat(0, text)).Type if text else _EMPTY_TEXT
+            except NotNumericException:
+                found = 0
+            self.shown[sheet, column, row] = found
+        return found
 
     def has_format(self, sheet: str, argument: str, format_type: int) -> bool:
         return bool(self.format_types(sheet, argument) & format_type)
@@ -185,15 +207,11 @@ class _Workbook:
         """Whether *argument* is a range that ``=PY()`` takes, and not a value."""
         cells = self.cells_of(sheet, argument)
         if cells is None:
-            return _GIVES_RANGE_RE.fullmatch(argument) is not None
-        address = cells.getRangeAddress()
-        return (address.EndRow - address.StartRow + 1) * (address.EndColumn - address.StartColumn + 1) <= configured_python_max_data_cells()
+            return _GIVES_RANGE_RE.fullmatch(_outermost(argument)) is not None
+        return _size(cells) <= configured_python_max_data_cells() and not self.has_format(sheet, argument, _EMPTY_TEXT)
 
     def is_logical(self, sheet: str, argument: str) -> bool:
-        outside = re.sub(r'"[^"]*"', "", argument)
-        while (shorter := re.sub(r"\([^()]*\)", "", outside)) != outside:
-            outside = shorter
-        return _LOGICAL_RE.fullmatch(outside) is not None or self.has_format(sheet, argument, _LOGICAL_FORMAT)
+        return _LOGICAL_RE.fullmatch(_outermost(argument)) is not None or self.has_format(sheet, argument, _LOGICAL_FORMAT)
 
     def new_formula(self, place: tuple[str, str], functions: dict[str, TranslatedFunction]) -> str | None:
         """The formula with ``=PY()`` for the calls of *functions*; None when it has to stay as it is."""
@@ -212,7 +230,7 @@ class _Workbook:
                 stays |= kind in (Kind.RANGE, Kind.NUMBER_RANGE) and not self.is_range(cell.sheet, argument)
             stays |= not function.required <= len(arguments) <= len(function.arguments)
             values = ["data"] if len(arguments) == 1 else [f"data[{i}]" for i in range(len(arguments))]
-            data = [self.with_blank(argument.strip(), kind) for argument, kind in zip(arguments, function.arguments, strict=False)]
+            data = [self.with_blank(cell.sheet, argument.strip(), kind) for argument, kind in zip(arguments, function.arguments, strict=False)]
             return f'PY("{function.name}({", ".join(values)})"{"".join("; " + argument for argument in data)})'
 
         # A cell that also calls a function that stays VBA would be an error while macros are off.
@@ -221,10 +239,13 @@ class _Workbook:
         formula = replace_calls(cell.formula, replace)
         return None if stays else formula
 
-    def with_blank(self, argument: str, kind: Kind) -> str:
+    def with_blank(self, sheet: str, argument: str, kind: Kind) -> str:
         """An empty cell arrives in =PY() as 0, and as a blank when it is written ``A1:A1``. As text the two differ."""
+        cells = self.cells_of(sheet, argument) if kind in (Kind.TEXT, Kind.ANY, Kind.RANGE, Kind.NUMBER_RANGE) else None
         match = _CELL_RE.fullmatch(argument)
-        return f"{argument}:{match['cell']}" if match is not None and match["end"] is None and kind in (Kind.TEXT, Kind.ANY, Kind.RANGE, Kind.NUMBER_RANGE) else argument
+        if cells is None or _size(cells) > 1 or (match is not None and match["end"]):
+            return argument
+        return f"{argument}:{argument if match is None else match['cell']}"
 
     def expected(self, place: tuple[str, str]) -> object:
         return self.excel.get(place, self.before.get(place))

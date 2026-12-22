@@ -16,7 +16,7 @@ from unittest.mock import patch
 from com.sun.star.lang import Locale
 from com.sun.star.table import CellAddress
 from com.sun.star.util import Date
-from com.sun.star.util.NumberFormat import DATE, LOGICAL
+from com.sun.star.util.NumberFormat import DATE, LOGICAL, TIME
 
 from plugin.calc.vba_import import convert
 from plugin.calc.vba_import.convert import apply, plan_conversion
@@ -38,8 +38,8 @@ Function Extra(x)
 Extra = x + Range("A1").Value
 End Function
 """
-_KEPT = ["=LABEL($'My dates'.A2)", "=FEE(A3)", "=EXTRA(FEE(A1))", "=SUM(A1:A2)"]
-_CHANGED = {"=FEE(A1)": '=PY("fee(data)"; A1)', '=IF(A1>1;LABEL("a;b")&FEE(A1);0)': '=IF(A1>1;PY("label(data)"; "a;b")&PY("fee(data)"; A1);0)'}
+_KEPT = ["=LABEL($'My dates'.A2)", "=LABEL($'My dates'.A3)", "=FEE(A3)", "=EXTRA(FEE(A1))", "=SUM(A1:A2)"]
+_CHANGED = {"=FEE(A1)": '=PY("fee(data)"; A1)', "=FEE(A1*Sheet1.A1)": '=PY("fee(data)"; A1*Sheet1.A1)', '=IF(A1>1;LABEL("a;b")&FEE(A1);0)': '=IF(A1>1;PY("label(data)"; "a;b")&PY("fee(data)"; A1);0)'}
 
 
 @native_test
@@ -51,6 +51,7 @@ def test_convert_cells_uno(ctx, doc):
     formats = doc.getNumberFormats()
     dates.getCellRangeByName("A2").setValue(45418)
     dates.getCellRangeByName("A2").NumberFormat = formats.getStandardFormat(DATE, Locale())
+    dates.getCellRangeByName("A3").NumberFormat = formats.getStandardFormat(TIME, Locale())
     sheet.getCellRangeByName("A1").setValue(3)
     sheet.getCellRangeByName("A3").setValue(1)
     sheet.getCellRangeByName("A3").NumberFormat = formats.getStandardFormat(LOGICAL, Locale())
@@ -78,7 +79,7 @@ def test_convert_cells_uno(ctx, doc):
             wrong = plan_conversion(doc)
         assert [o.function.procedure.name for o in wrong.outcomes if not o.why_not] == []
         first = report(wrong, macros_on=True)[1].splitlines()[0]
-        assert first == f"Fee stays VBA. {sheet.getName()}.B1 gave an error instead of 6.0. Cells that call it: 7.", first
+        assert first == f"Fee stays VBA. {sheet.getName()}.B1 gave an error instead of 6.0. Cells that call it: 8.", first
         assert wrong.formulas == {} and wrong.script == "x = 5"
         assert now() == before
 
@@ -106,16 +107,21 @@ def test_formats_in_a_range_uno(ctx, doc):
     """The cells of a range can have different formats, and a formula shows a date without a format of its own."""
     sheet = doc.Sheets.getByIndex(0)
     formats = doc.getNumberFormats()
-    for address, formula in (("A1", "1"), ("A2", "2"), ("B1", "=DATE(2024;1;2)"), ("C1", "=TRUE()"), ("D3", "3")):
+    for address, formula in (("A1", "1"), ("A2", "2"), ("B1", "=DATE(2024;1;2)"), ("C1", "=TRUE()"), ("D3", "3"), ("E1", '=""'), ("E2", "=1")):
         sheet.getCellRangeByName(address).setFormula(formula)
     sheet.getCellRangeByName("D3").NumberFormat = formats.getStandardFormat(DATE, Locale())
     doc.NamedRanges.addNewByName("MyPrices", f"$'{sheet.getName()}'.$D$1:$D$4", CellAddress(), 0)
+    doc.NamedRanges.addNewByName("LeftOfMe", f"$'{sheet.getName()}'.$D1:$D4", CellAddress(), 0)  # other rows for each cell that uses it
     workbook = convert._Workbook(doc, {})
     try:
         found = {a: (workbook.has_format(sheet.getName(), a, DATE), workbook.has_format(sheet.getName(), a, LOGICAL)) for a in ("A1:A9", "$A$1:$B$2", "A1:C1", "D1:D2", "D1:D4", "MyPrices", "A1+1")}
         assert found == {"A1:A9": (False, False), "$A$1:$B$2": (True, False), "A1:C1": (True, True), "D1:D2": (False, False), "D1:D4": (True, False), "MyPrices": (True, False), "A1+1": (False, False)}, found
+        # =PY() takes "" for a blank. VBA does not.
+        taken = [a for a in ("A1:A9", "MyPrices", "LeftOfMe", "E1:E2", "E2", "A:A") if workbook.is_range(sheet.getName(), a)]
+        assert taken == ["A1:A9", "MyPrices", "E2"], taken
     finally:
         doc.NamedRanges.removeByName("MyPrices")
+        doc.NamedRanges.removeByName("LeftOfMe")
 
 
 @native_test

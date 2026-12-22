@@ -212,12 +212,11 @@ def blocks_in(statement: Stmt) -> tuple[Block, ...]:
 
 def loop_problems(body: Block, function: str) -> Iterator[tuple[int, str]]:
     """(line, word) of what a Python ``for`` would do in another way."""
-    loops = [s for s in statements(body) if isinstance(s, For)]
-    for loop in loops:
-        counter = variable_key(loop.counter)
+    for loop in statements(body):
+        counter = assigned_name(loop) if isinstance(loop, (For, ForEach)) else None
         if counter == function:  # the answer is what the counter holds after the loop
             yield loop.line, f"{counter} after its loop"
-        if counter is None:
+        if counter is None or not isinstance(loop, For):
             continue
         for inner in statements(loop.body):
             if assigned_name(inner) == counter:

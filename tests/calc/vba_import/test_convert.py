@@ -72,7 +72,7 @@ class _NoFormats(_Workbook):
         return False
 
     def cells_of(self, sheet: str, argument: str) -> Any:
-        size = {"A1": 0, "A1:A9": 8, "PRICES": 5, "A:A": 1048575}.get(argument)
+        size = {"A1": 0, "$S.A$1": 0, "RATE": 0, "A1:A9": 8, "PRICES": 5, "A:A": 1048575}.get(argument)
         address = SimpleNamespace(StartRow=0, EndRow=size, StartColumn=0, EndColumn=0)
         return None if size is None else SimpleNamespace(getRangeAddress=lambda: address)
 
@@ -98,10 +98,13 @@ class _NoFormats(_Workbook):
         ("{=FEE(B2)}", None),
         ("=OVER(A1:A9;3)", '=PY("over(data[0], data[1])"; A1:A9; 3)'),
         ("=OVER(PRICES;3)", '=PY("over(data[0], data[1])"; PRICES; 3)'),
+        ("=OVER(RATE;3)", '=PY("over(data[0], data[1])"; RATE:RATE; 3)'),
+        ("=NOTE(RATE)", '=PY("note_(data)"; RATE:RATE)'),
         ("=OVER(A1;3)", '=PY("over(data[0], data[1])"; A1:A1; 3)'),
         ("=OVER(OFFSET(A1;1;0;5);3)", '=PY("over(data[0], data[1])"; OFFSET(A1;1;0;5); 3)'),
         # A value is an error where VBA wants a range, and =PY() does not take a whole column.
         ("=OVER(A1+1;3)", None),
+        ("=OVER(OFFSET(A1;1;0)*(1+2);3)", None),
         ("=OVER({1;2};3)", None),
         ("=OVER(A:A;3)", None),
         ("=TODAY2()", None),

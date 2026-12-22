@@ -72,6 +72,7 @@ class Cell(Expr):
 
     range: Name
     args: tuple[Expr, ...]  # none: the only cell
+    is_range: bool = False  # written as the range itself, so that a function gets all of it
 
 
 @dataclass(frozen=True)

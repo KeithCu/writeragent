@@ -257,6 +257,11 @@ def test_answers_in_the_sandbox(body, call, expected):
         ("Function F(s As Single, x)\nv = 1\nIf x > 1 Then v = s\nF = v & \"\"\nEnd Function", "v as text"),
         ("Function F(x): If x = True Then F = 1\nEnd Function", "x = True"),
         ("Function F(n As Long): For F = 1 To n: Next\nEnd Function", "f after its loop"),
+        ("Function F(r As Range): For Each F In r: Next\nEnd Function", "f after its loop"),
+        ("Function F(x): F = IsEmpty(x): End Function", "Isempty()"),
+        # An array: For Each goes down its columns.
+        ("Function F(r As Range): F = r.Count + G(r.Value): End Function\nFunction G(v) As Double: For Each c In v: G = c: Next\nEnd Function", "r as a range"),
+        ("Function F(r As Range): F = G(r) + r(1): End Function\nFunction G(x): x = x + 1: G = x: End Function", "G, which changes x"),
         ("Function F(n As Long)\nDim i As String\nFor i = 1 To n: Next\nEnd Function", "For i"),
         ("Function F(x): Exit Sub: End Function", "Exit Sub"),
         ("Function F(x): Set F = x: End Function", "Set"),
@@ -358,6 +363,7 @@ Function Total(r) As Double
     Total = Total + c.Value
   Next
 End Function
+Function Second(r As Range) As Long: Second = IIf(Not IsEmpty(r(IIf(IsEmpty(r(1)), 2, 3))), 1, 0): End Function
 Function Share(x As Object): Share = x(1) / Total(x): End Function
 """
     assert _script(source).partition("\n\n\n")[2] == '''def last_price(prices, day, label):
@@ -381,6 +387,11 @@ def total(r):
     return result
 
 
+def second(r):
+    r = vba.cells(r)
+    return 1 if r.cell(2 if r.cell(1) is None else 3) is not None else 0
+
+
 def share(x):
     x = vba.cells(x)
     return vba.number(x.cell(1)) / total(x)
@@ -396,9 +407,12 @@ def share(x):
         ("For Each c In r: If IsNumeric(c) Then F = F + 1\nNext", Kind.RANGE),
         ("If r(1) = \"x\" Then F = r(2)", Kind.RANGE),
         ("If r(1) = 2 Then F = \"x\" Else F = Year(r(2))", Kind.NUMBER_RANGE),
+        ("For Each c In r: F = F + Len(H(c)): Next", Kind.RANGE),
+        ("F = Len(G(r))", Kind.RANGE),
     ],
 )
 def test_where_a_date_in_a_range_matters(body, expected):
     """VBA writes a date as text in its own form, and IsNumeric is false for it."""
-    answer = _translate(f"Function F(r As Range)\n{body}\nEnd Function")["f"]
+    others = "\nFunction H(y): H = y & \"!\": End Function\nFunction G(s): G = \"Due \" & s(1): End Function"
+    answer = _translate(f"Function F(r As Range)\n{body}\nEnd Function{others}")["f"]
     assert isinstance(answer, TranslatedFunction) and answer.arguments == (expected,)

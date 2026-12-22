@@ -159,6 +159,7 @@ def test_answers(answer, expected):
         lambda: _RANGE.cell(0),
         lambda: _RANGE.cell(1, 3),
         lambda: _RANGE.cell(1.5),
+        lambda: _RANGE.cell(1, None),
         lambda: _RANGE.value,
         lambda: list(vba.cells(CalcRange([[1], [NAN]]))),
         lambda: vba.weekday(45351, 0),
