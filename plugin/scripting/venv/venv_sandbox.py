@@ -104,6 +104,8 @@ _INIT_SCRIPT_FILE = "<init script>"
 class SessionRecord:
     executor: LocalPythonExecutor | None = None
     init_script_hash: str | None = None
+    # What the init script left in its state, by name. Its functions can rebind those names later.
+    init_state: dict[str, Any] | None = None
     seeded_digest: str | None = None
 
 
@@ -184,8 +186,21 @@ class SessionStore:
             key = SessionKey.parse(init_session_id)
             rec = self._records.setdefault(key, SessionRecord())
             rec.init_script_hash = script_digest
+            rec.init_state = dict(rec.executor.state) if rec.executor is not None else None
             if key.kind is SessionKind.ISOLATED:
                 self._note_isolated_access_unlocked(key)
+
+    def restore_init_state(self, init_session_id: str) -> None:
+        """Undo what cells rebound with ``global`` in functions of the init script.
+
+        The init session serves more than one cell, and in the compute service more than one workbook.
+        """
+        with self._lock:
+            rec = self._records.get(SessionKey.parse(init_session_id))
+            if rec is not None and rec.executor is not None and rec.init_state is not None:
+                state = rec.executor.state
+                state.clear()
+                state.update(rec.init_state)
 
     def drop_committed_init(self, init_session_id: str) -> None:
         """Clear a committed init and its cell companion, as a changed init script does.
@@ -249,6 +264,7 @@ class SessionStore:
         if rec is not None:
             rec.executor = None
             rec.init_script_hash = None
+            rec.init_state = None
             if key.kind is SessionKind.ISOLATED:
                 self._isolated_init_lru.pop(key, None)
             self._maybe_drop_record(key)
@@ -732,6 +748,7 @@ def _seed_executor_from_init(
     *,
     copy_values: bool = False,
 ) -> None:
+    SESSIONS.restore_init_state(init_session_id)
     bindings = _snapshot_init_bindings(init_session_id)
     if copy_values and bindings:
         bindings = {key: _copy_isolated_seed_value(value) for key, value in bindings.items()}

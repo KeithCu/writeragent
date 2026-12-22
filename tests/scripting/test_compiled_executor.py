@@ -705,14 +705,20 @@ def test_setting_is_on_by_default() -> None:
     assert resolve_default("scripting.python_compiled") is True
 
 
-def test_global_in_an_init_function_changes_the_init_scripts_name() -> None:
+def test_global_in_an_init_function_ends_with_its_namespace() -> None:
     from plugin.scripting.venv.venv_sandbox import reset_sandbox_session
 
-    init = "n = 0\ndef bump():\n    global n\n    n += 1\n    return n"
+    init = "_n = 0\nn = 0\ndef bump():\n    global _n, n, extra\n    _n += 1\n    n = extra = _n\n    return n"
+    cell = "[bump(), bump(), n]"
     sid = "calc:init-global"
+
+    def run(session_id: str | None) -> Any:
+        return sandbox_run(cell, session_id=session_id, init_script=init, init_session_id=f"{sid}:init")["result"]
+
     try:
-        cell = "[bump(), bump(), n]"
-        assert sandbox_run(cell, session_id=sid, init_script=init, init_session_id=f"{sid}:init")["result"] == [1, 2, 0]
+        assert [run(None), run(None)] == [[1, 2, 0], [1, 2, 0]]
+        # A shared namespace keeps the change, and so do the functions it was seeded with.
+        assert [run(sid), run(sid)] == [[1, 2, 0], [3, 4, 0]]
     finally:
         reset_sandbox_session(sid)
 
