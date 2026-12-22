@@ -12,14 +12,15 @@ import datetime as dt
 import inspect
 import math
 import re
+import symtable
 import types
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from typing import Any
 import numpy as np
 
 
 import plugin.scripting.calc_functions as calc
-from plugin.contrib.smolagents.local_python_executor import ERRORS, is_forbidden_dunder_attribute
+from plugin.contrib.smolagents.local_python_executor import ERRORS
 from plugin.scripting.calc_range import CalcRange
 from plugin.scripting.sandbox import build_sandbox_policy
 from plugin.scripting.venv.venv_sandbox import CellNamespace
@@ -913,11 +914,8 @@ def test_translate_quoted_sheet_names():
     assert "'My Sheet'.A1" in py_f
 
 
-def test_calc_helper_name_and_arity_contracts():
-    """Verify that every calc.* helper emitted by the translate table is in HELPER_NAMES with valid arity."""
-    import plugin.scripting.venv.calc_functions as vcf
-
-    checked: set[str] = set()
+def _iter_function_emitter_samples() -> Iterator[tuple[str, list[str], str]]:
+    """Yield ``(fn_name, args, code)`` for each accepted arity in 0..10 of every FUNCTION_EMITTERS row."""
     for fn_name, emitter in FUNCTION_EMITTERS.items():
         accepted = 0
         for count in range(11):
@@ -927,14 +925,38 @@ def test_calc_helper_name_and_arity_contracts():
             except TranslationError:
                 continue
             accepted += 1
-            for helper in re.findall(r"\bcalc\.(\w+)\(", code):
-                assert helper in vcf.HELPER_NAMES, f"calc.{helper} (from {fn_name} with {count} args) not in HELPER_NAMES"
-                checked.add(helper)
-                if code == f"calc.{helper}({', '.join(args)})":
-                    inspect.signature(getattr(vcf, helper)).bind(*args)
+            yield fn_name, args, code
         assert accepted > 0, f"{fn_name} accepted no argument count in 0..10"
 
+
+def test_calc_helper_name_and_arity_contracts():
+    """Verify that every calc.* helper emitted by the translate table is in HELPER_NAMES with valid arity."""
+    import plugin.scripting.venv.calc_functions as vcf
+
+    checked: set[str] = set()
+    for fn_name, args, code in _iter_function_emitter_samples():
+        for helper in re.findall(r"\bcalc\.(\w+)\(", code):
+            assert helper in vcf.HELPER_NAMES, f"calc.{helper} (from {fn_name} with {len(args)} args) not in HELPER_NAMES"
+            checked.add(helper)
+            if code == f"calc.{helper}({', '.join(args)})":
+                inspect.signature(getattr(vcf, helper)).bind(*args)
+
     assert {"py_str", "iferror", "ifna", "subtotal", "fmt", "poisson", "na", "aggregate"} <= checked
+
+
+def _free_names(code: str) -> set[str]:
+    """Return free names in expression *code*, using Python's symtable to resolve scopes."""
+    names: set[str] = set()
+
+    def walk(table: symtable.SymbolTable) -> None:
+        for sym in table.get_symbols():
+            if sym.is_global() and not sym.is_assigned():
+                names.add(sym.get_name())
+        for child in table.get_children():
+            walk(child)
+
+    walk(symtable.symtable(code, "<formula>", "eval"))
+    return names
 
 
 def _sandbox_name_violations(
@@ -943,77 +965,43 @@ def _sandbox_name_violations(
     state: Mapping[Any, Any],
 ) -> list[str]:
     """Return violations when *code* references a name or module attribute absent from the =PY() sandbox."""
-    tree = ast.parse(code, mode="eval")
-    violations: list[str] = []
-
-    def visit(node: ast.AST, bound: frozenset[str]) -> None:
-        if isinstance(node, ast.Name):
-            if isinstance(node.ctx, ast.Load) and node.id not in bound and node.id not in allowed_names:
-                violations.append(f"name {node.id!r}")
-            return
-        if isinstance(node, ast.Attribute):
-            chain: list[str] = []
-            cur: ast.AST = node
-            while isinstance(cur, ast.Attribute):
-                chain.append(cur.attr)
-                cur = cur.value
-            if isinstance(cur, ast.Name):
-                visit(cur, bound)
-                obj = state.get(cur.id) if cur.id not in bound else None
-                check_module = isinstance(obj, types.ModuleType)
-                path = cur.id
-                for attr in reversed(chain):
-                    if is_forbidden_dunder_attribute(attr):
-                        violations.append(f"forbidden attribute {attr!r}")
-                    if check_module:
-                        path = f"{path}.{attr}"
-                        if not hasattr(obj, attr):
-                            violations.append(f"attribute {path!r}")
-                            check_module = False
-                        else:
-                            obj = getattr(obj, attr)
-                return
-            if is_forbidden_dunder_attribute(node.attr):
-                violations.append(f"forbidden attribute {node.attr!r}")
-            visit(node.value, bound)
-            return
-        if isinstance(node, ast.Lambda):
-            for default in node.args.defaults:
-                visit(default, bound)
-            for default in node.args.kw_defaults:
-                if default is not None:
-                    visit(default, bound)
-            params = [a.arg for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)]
-            if node.args.vararg:
-                params.append(node.args.vararg.arg)
-            if node.args.kwarg:
-                params.append(node.args.kwarg.arg)
-            visit(node.body, bound | frozenset(params))
-            return
-        if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
-            comp_bound = set(bound)
-            for gen in node.generators:
-                visit(gen.iter, frozenset(comp_bound))
-                for target in ast.walk(gen.target):
-                    if isinstance(target, ast.Name) and isinstance(target.ctx, ast.Store):
-                        comp_bound.add(target.id)
-                for if_clause in gen.ifs:
-                    visit(if_clause, frozenset(comp_bound))
-            if isinstance(node, ast.DictComp):
-                visit(node.key, frozenset(comp_bound))
-                visit(node.value, frozenset(comp_bound))
-            else:
-                visit(node.elt, frozenset(comp_bound))
-            return
-        for child in ast.iter_child_nodes(node):
-            visit(child, bound)
-
-    visit(tree, frozenset())
+    free = _free_names(code)
+    violations = [f"name {name!r}" for name in sorted(free - allowed_names)]
+    seen_attrs: set[str] = set()
+    for node in ast.walk(ast.parse(code, mode="eval")):
+        if not isinstance(node, ast.Attribute):
+            continue
+        chain: list[str] = []
+        cur: ast.AST = node
+        while isinstance(cur, ast.Attribute):
+            chain.append(cur.attr)
+            cur = cur.value
+        if not isinstance(cur, ast.Name) or cur.id not in free:
+            continue
+        obj = state.get(cur.id)
+        if not isinstance(obj, types.ModuleType):
+            continue
+        path = cur.id
+        for attr in reversed(chain):
+            path = f"{path}.{attr}"
+            try:
+                obj = getattr(obj, attr)
+            except AttributeError:
+                if path not in seen_attrs:
+                    seen_attrs.add(path)
+                    violations.append(f"attribute {path!r}")
+                break
     return violations
 
 
 def test_emitted_formulas_use_only_sandbox_names():
-    """Verify every translator emitter references only names exposed in the default =PY() sandbox."""
+    """Verify every translator emitter references only names exposed in the default =PY() sandbox.
+
+    Other tests in this file exec emitted code with full Python builtins, so names the sandbox
+    omits (such as bare ``object``, fixed in #4671) pass them and only fail in LibreOffice.
+    Deriving the allowed set from a fresh CellNamespace catches missing builtins and module
+    helpers here.
+    """
     ns = CellNamespace.fresh(build_sandbox_policy())
     ns.bind(code="", data=None)
     executor = ns.executor
@@ -1024,27 +1012,23 @@ def test_emitted_formulas_use_only_sandbox_names():
         | set(ERRORS)
     )
 
-    # Confirm the checker rejects a builtin absent from the sandbox, such as bare `object`.
+    # Confirm the checker rejects both a non-sandbox builtin and a missing module helper.
     assert _sandbox_name_violations(
         "np.asarray(calc.trimrange(data, 2, 2), dtype=object)", allowed_names, executor.state
     ) == ["name 'object'"]
+    assert _sandbox_name_violations(
+        "calc.no_such_helper(data)", allowed_names, executor.state
+    ) == ["attribute 'calc.no_such_helper'"]
 
     violations: list[str] = []
-    for fn_name, emitter in FUNCTION_EMITTERS.items():
-        accepted = 0
-        for count in range(11):
-            args = [str(i + 1) for i in range(count)]
-            try:
-                code = emitter(args)
-            except TranslationError:
-                continue
-            accepted += 1
-            for issue in _sandbox_name_violations(code, allowed_names, executor.state):
-                violations.append(f"{fn_name}({count}): {issue} in {code!r}")
-        assert accepted > 0, f"{fn_name} accepted no argument count in 0..10"
+    for fn_name, args, code in _iter_function_emitter_samples():
+        for issue in _sandbox_name_violations(code, allowed_names, executor.state):
+            violations.append(f"{fn_name}({len(args)}): {issue} in {code!r}")
 
-    # Cover codegen paths outside FUNCTION_EMITTERS: trim references, ROW/COLUMN/ROWS/COLUMNS,
-    # operators, function wrappers, and search_mode.
+    # Hand-maintained formulas for codegen paths outside FUNCTION_EMITTERS (trim references,
+    # ROW/COLUMN/ROWS/COLUMNS, operators, function wrappers, search_mode). Any new calc.* helper
+    # or builtin emitted outside FUNCTION_EMITTERS needs a formula here, because the emitter loop
+    # cannot reach it.
     formula_cases: tuple[tuple[str, str, str], ...] = (
         ("=ROW()", "B5", ""),
         ("=COLUMN()", "B5", ""),
