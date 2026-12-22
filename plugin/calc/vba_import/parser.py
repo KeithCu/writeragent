@@ -109,7 +109,7 @@ _NOT_LABELS = frozenset("beep do end loop next return stop wend else".split())
 # "Attribute Tax.VB_Description = …" is in exported modules; the VBA editor does not show it.
 _ATTRIBUTE_RE = re.compile(r"\s*Attribute\s+[\w.]*VB_", re.IGNORECASE)
 _CONTINUED_RE = re.compile(r"(?:^|[ \t])_[ \t]*$")
-_HEADER_RE = re.compile(r"\s*(?:(?P<scope>public|private|friend|global)\s+)?(?P<static>static\s+)?(?P<kind>sub|function|property\s+(?:get|let|set))\s+(?=(?P<name>[^\W\d]\w*))", re.IGNORECASE)
+_HEADER_RE = re.compile(r"\s*(?:(?:public|private|friend|global)\s+)?(?P<static>static\s+)?(?P<kind>sub|function|property\s+(?:get|let|set))\s+(?=(?P<name>[^\W\d]\w*))", re.IGNORECASE)
 # "End Function", also behind a colon that is not in a text or a comment.
 _END_RE = re.compile(r"""(?P<before>(?:(?!\s*rem\b)(?:[^'":]|"[^"]*")*:)*)\s*end\s+(?:sub|function|property)\s*(?:'.*)?$""", re.IGNORECASE)
 _DIRECTIVE_RE = re.compile(r"\s*#\s*(?P<word>if|elseif|else|end|const)\b", re.IGNORECASE)
@@ -387,8 +387,9 @@ class _Parser:
                 return tuple(body)
             token = self.peek()
             if token.kind == "comment":
+                is_trailing = self.pos > 0 and self.peek(-1).kind != "eol"
                 self.pos += 1
-                body.append(Comment(token.line, token.text))
+                body.append(Comment(token.line, token.text, is_trailing))
             elif token.kind == "eol" or self.accept(":"):
                 self.pos += token.kind == "eol"
             else:
@@ -603,8 +604,7 @@ def _read_procedure(header: re.Match[str], lines: list[tuple[int, str]]) -> Proc
     """The procedure on *lines*, from its header to the line before ``End Function``."""
     first, text = lines[0]
     signature = text[header.end() :]
-    scope = (header["scope"] or "").lower()
-    procedure = Procedure(header["kind"].split()[0].lower(), header["name"], first, is_private=scope == "private", is_static=bool(header["static"]))
+    procedure = Procedure(header["kind"].split()[0].lower(), header["name"], first, is_static=bool(header["static"]))
     try:
         tokens: list[Token] = []
         for number, text in [(first, signature), *lines[1:]]:
@@ -663,7 +663,7 @@ def _read_enum(module: Module, lines: list[str]) -> None:
         module.constants[key(name)] = Variable(name, "long", value=value)
 
 
-_TYPE_RE = re.compile(r"\s*(?:(?:public|private)\s+)?(?P<kind>type|enum)\s+(?P<name>\w+)", re.IGNORECASE)
+_TYPE_RE = re.compile(r"\s*(?:(?:public|private)\s+)?(?P<kind>type|enum)\s+\w", re.IGNORECASE)
 
 
 def parse_module(name: str, text: str) -> Module:
@@ -692,7 +692,6 @@ def parse_module(name: str, text: str) -> Module:
         block = _TYPE_RE.match(line)
         members: list[str] = []  # the lines inside it
         if block is not None:
-            module.types.add(key(block["name"]))
             for _number, member in lines:
                 if re.match(rf"\s*end\s+{block['kind']}\b", member, re.IGNORECASE):
                     break

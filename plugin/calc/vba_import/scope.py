@@ -16,7 +16,6 @@ from enum import Enum
 
 from plugin.calc.vba_import.nodes import (
     Assign,
-    Block,
     Branch,
     Call,
     CallStmt,
@@ -30,7 +29,6 @@ from plugin.calc.vba_import.nodes import (
     Module,
     Name,
     NamedArg,
-    Node,
     ObjectExpr,
     OnError,
     OtherStmt,
@@ -39,13 +37,11 @@ from plugin.calc.vba_import.nodes import (
     Variable,
     children,
     key,
+    statements,
 )
 from plugin.calc.vba_import.parser import split_type_suffix
 from plugin.framework.i18n import _
-from typing import TYPE_CHECKING, final
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
+from typing import final
 
 
 class Reason(Enum):
@@ -67,6 +63,7 @@ class Reason(Enum):
     UNKNOWN = "unknown"
     TWICE = "twice"
     CALLS = "calls"
+    NOT_YET = "not yet"
 
 
 @dataclass(frozen=True)
@@ -97,6 +94,7 @@ def _sentence(reason: Reason) -> str:
         Reason.STATEMENT: _("Line {line} uses a statement that is not converted ({word})."),
         Reason.UNKNOWN: _("Line {line} uses a name that is not in the workbook ({word})."),
         Reason.TWICE: _("Line {line}: {word} is defined more than once in the workbook."),
+        Reason.NOT_YET: _("Line {line} uses something that is not converted yet ({word})."),
         Reason.CALLS: _("Line {line} calls {word}, which cannot be converted."),
     }[reason]
 
@@ -139,18 +137,14 @@ _APPLICATION_MEMBERS = frozenset(
 )
 
 
-def _statements(block: Block) -> Iterator[Stmt]:
-    """Every statement in *block* and in the blocks inside it."""
+_FUNCTION_MODULES = frozenset("conversion datetime information math strings vba".split())
 
-    def inside(node: Node) -> Iterator[Stmt]:
-        if isinstance(node, Stmt):
-            yield node
-        if not isinstance(node, Expr):
-            for child in children(node):
-                yield from inside(child)
 
-    for statement in block:
-        yield from inside(statement)
+def function_name(target: Expr) -> str | None:
+    """The key() of the name in the calls ``Left(…)``, ``Left$(…)`` and ``VBA.Left(…)``; None for anything else."""
+    if isinstance(target, Member) and isinstance(target.base, Name) and key(target.base.name) in _FUNCTION_MODULES:
+        return key(split_type_suffix(target.name)[0])
+    return key(split_type_suffix(target.name)[0]) if isinstance(target, Name) else None
 
 
 def _dotted(node: Expr) -> tuple[str, ...]:
@@ -183,9 +177,9 @@ class Project:
         self.variables = {name for module in modules for name in module.variables}
         self.dll_functions = {name for module in modules for name in module.dll_functions}
 
-    def constant(self, name: str, module: Module) -> Variable | None:
-        """The Const or Enum member *name* that code in *module* sees; its own one hides the others."""
-        return next((m.constants[name] for m in (module, *self.modules) if name in m.constants), None)
+    def constant(self, name: str, module: Module) -> tuple[Variable, Module] | None:
+        """The Const or Enum member *name* that code in *module* sees, with its module; its own one hides the others."""
+        return next(((m.constants[name], m) for m in (module, *self.modules) if name in m.constants), None)
 
 
 @final
@@ -206,7 +200,7 @@ class _Scope:
     def collect_locals(self) -> None:
         """Names the function declares or sets: VBA makes a variable of any unknown name that is set."""
         self.types[key(self.procedure.name)] = self.procedure.type
-        for statement in _statements(self.procedure.body):
+        for statement in statements(self.procedure.body):
             if isinstance(statement, Declare):
                 self.types.update((key(variable.name), variable.type) for variable in statement.variables)
             elif isinstance(statement, (Assign, For, ForEach)):
@@ -238,7 +232,7 @@ class _Scope:
             self.add(Reason.ARRAY_RESULT, procedure.name)
         if procedure.is_static:
             self.add(Reason.STATE, "Static")
-        for statement in _statements(procedure.body):
+        for statement in statements(procedure.body):
             self.line = statement.line
             self.check_statement(statement)
 
@@ -330,7 +324,7 @@ class _Scope:
         if keys[0] in self.types:
             if not (keys[0] in self.ranges and _RANGE_READS.issuperset(keys[1:])):
                 self.add(Reason.OBJECT, word)
-        elif keys[0] in ("vba", "math", "strings", "conversion", "information", "datetime") and len(names) == 2:
+        elif keys[0] in _FUNCTION_MODULES and len(names) == 2:
             self.check_name(names[1])
         elif keys[0] == "worksheetfunction" or keys[:2] == ["application", "worksheetfunction"]:
             self.add(Reason.WORKSHEET_FUNCTION, names[-1])

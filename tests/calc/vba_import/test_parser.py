@@ -141,7 +141,7 @@ def test_labels_and_jumps():
 
 def test_comments_stay_at_their_place():
     body = _function("' first\nIf a Then ' why\nx = 1 ' one\nEnd If\nRem last").body
-    assert body == (Comment(2, "first"), If(3, (Branch(3, A, (Comment(3, "why"), Assign(4, X, ONE), Comment(4, "one"))),), None), Comment(6, "last"))
+    assert body == (Comment(2, "first"), If(3, (Branch(3, A, (Comment(3, "why", is_trailing=True), Assign(4, X, ONE), Comment(4, "one", is_trailing=True))),), None), Comment(6, "last"))
 
 
 def test_joined_lines_keep_the_line_number_of_the_first():
@@ -151,7 +151,7 @@ def test_joined_lines_keep_the_line_number_of_the_first():
 
 def test_signature():
     f = _function("", "Private Static Function Rate%(ByVal a As Double, b() As String, Optional c = 1, Optional d$)")
-    assert (f.name, f.type, f.is_private, f.is_static, f.returns_array) == ("Rate", "integer", True, True, False)
+    assert (f.name, f.type, f.is_static, f.returns_array) == ("Rate", "integer", True, False)
     assert f.params == (Parameter("a", "double", by_value=True), Parameter("b", "string", is_array=True), Parameter("c", None, optional=True, default=ONE), Parameter("d", "string", optional=True))
     f = _function("", "Function Split2(ParamArray a()) As String()")
     assert (f.type, f.returns_array, f.params) == ("string", True, (Parameter("a", None, is_array=True, is_rest=True),))
@@ -197,6 +197,5 @@ def test_module_level():
             "huge": Variable("Huge", "long", value=Binary("+", THREE, ONE)),
         },
         variables={"total", "seen"},
-        types={"point", "size"},
         dll_functions={"tick"},
     )
