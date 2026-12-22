@@ -26,6 +26,6 @@
     "formats": ["png", "jpeg", "webp"]
   },
   "engine": {
-    "compiled": false
+    "compiled": true
   }
 }

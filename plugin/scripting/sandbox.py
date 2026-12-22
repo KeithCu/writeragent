@@ -337,7 +337,7 @@ class SandboxPolicy:
     files: bool = False
     os: bool = False
     extra: tuple[str, ...] = ()
-    compiled: bool = False  # run scripts on the compiled engine (venv/compiled_executor.py)
+    compiled: bool = True  # the engine: venv/compiled_executor.py, or the AST walker
 
 
 def parse_extra_modules(text: str) -> tuple[str, ...]:
@@ -361,7 +361,7 @@ def build_sandbox_policy(
     files: bool = False,
     os_: bool = False,
     extra: Sequence[str] = (),
-    compiled: bool = False,
+    compiled: bool = True,
 ) -> SandboxPolicy:
     return SandboxPolicy(
         network=bool(network),
