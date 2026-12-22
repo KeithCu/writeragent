@@ -7,7 +7,9 @@ Script to automatically translate missing strings using AI.
 Adds a completeness report at start and processes strings in batches.
 Leading/trailing whitespace is stripped before the API call and restored on the result.
 
-``--execute`` uses default model ``gemini-3.8-flash`` when ``--model`` is omitted.
+``--execute`` uses default model ``gemini-3.8-flash`` when ``--model`` is omitted,
+prints rejected batch/entry totals at the end, and exits nonzero if any batch is
+rejected (zero accepted translations).
 ``--review`` requires ``--model`` (use another model than gap-fill for useful critiques)
 and writes a JSON report (never modifies ``.po`` files): stdout lists every string including
 ``No Errors`` rows; the file's ``suggestions`` array lists only ``suggest`` / ``error`` rows.
@@ -1163,24 +1165,31 @@ def main():
     aggregated: Dict[str, Dict[str, str]] = defaultdict(dict)
     total_tasks = len(tasks)
     completed_batches = 0
+    rejected_batches = 0
+    rejected_entries = 0
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         futures = {}
         for f_path, lang, texts in tasks:
             fut = pool.submit(translate_batch_worker, texts, lang, args.model, resolved_key)
-            futures[fut] = (f_path, lang)
+            futures[fut] = (f_path, lang, texts)
             if args.delay > 0:
                 time.sleep(args.delay)
 
         for fut in as_completed(futures):
-            f_path, lang = futures[fut]
+            f_path, lang, texts = futures[fut]
             try:
                 batch_res = fut.result()
                 aggregated[f_path].update(batch_res)
                 completed_batches += 1
+                rejected_entries += sum(1 for orig in texts if orig not in batch_res)
+                if not batch_res:
+                    rejected_batches += 1
                 log.info(f"Batch ({completed_batches}/{total_tasks}) complete ({lang}).")
                 for orig, res in batch_res.items():
                     print(f"{orig} - {res}", flush=True)
             except Exception as e:
+                rejected_batches += 1
+                rejected_entries += len(texts)
                 log.error(f"Batch failed with exception: {e}")
 
     did_update = False
@@ -1193,6 +1202,15 @@ def main():
     if did_update:
         print("\n=== Post Translation Status ===")
         print_status_report()
+
+    print(
+        f"Summary: {rejected_batches}/{total_tasks} batches rejected, "
+        f"{rejected_entries} entries rejected.",
+        flush=True,
+    )
+    if rejected_batches > 0:
+        # Exit nonzero when any batch yields zero accepted translations so release builds notice.
+        raise SystemExit(1)
 
 
 
