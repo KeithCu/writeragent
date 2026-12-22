@@ -519,3 +519,147 @@ def test_execute_cli_without_api_key_logs_once_and_exits_early(
     assert fake_llm_client.instances == []
     key_errors = [rec for rec in caplog.records if "GEMINI_API_KEY" in rec.getMessage()]
     assert len(key_errors) == 1
+
+
+def _setup_execute_cli(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    msgids: list[str],
+    *,
+    batch_size: int = 1,
+) -> Path:
+    locales_dir = tmp_path / "locales" / "fr" / "LC_MESSAGES"
+    locales_dir.mkdir(parents=True)
+    entries = [(m, "", []) for m in msgids]
+    _write_po(tmp_path / "locales" / "writeragent.pot", entries)
+    po_path = _write_po(locales_dir / "writeragent.po", entries)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "translate_missing.py",
+            "--execute",
+            "--lang",
+            "fr",
+            "--batch-size",
+            str(batch_size),
+            "--jobs",
+            "1",
+            "--skip-initial-status",
+            "--delay",
+            "0",
+        ],
+    )
+    return po_path
+
+
+def test_execute_exits_nonzero_when_all_batches_rejected(
+    fake_llm_client: type[_FakeLlmClient],
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    po_path = _setup_execute_cli(tmp_path, monkeypatch, ["Save", "Open"], batch_size=1)
+    before_bytes = po_path.read_bytes()
+    fake_llm_client.response_factory = lambda client, call: {
+        "role": "assistant",
+        "content": json.dumps(["Enregistrer"]),
+        "finish_reason": "length",
+    }
+
+    with pytest.raises(SystemExit) as exc_info:
+        tm.main()
+
+    assert exc_info.value.code == 1
+    assert po_path.read_bytes() == before_bytes
+    assert "Summary: 2/2 batches rejected, 2 entries rejected." in capsys.readouterr().out
+
+
+def test_execute_saves_good_batch_and_exits_nonzero_when_any_batch_rejected(
+    fake_llm_client: type[_FakeLlmClient],
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    po_path = _setup_execute_cli(tmp_path, monkeypatch, ["Save", "Open"], batch_size=1)
+
+    def factory(client: _FakeLlmClient, call: dict[str, Any]) -> dict[str, Any]:
+        prompt = call["messages"][0]["content"]
+        if '"Save"' in prompt:
+            return {"role": "assistant", "content": json.dumps(["Enregistrer"]), "finish_reason": "stop"}
+        return {"role": "assistant", "content": "not json", "finish_reason": "stop"}
+
+    fake_llm_client.response_factory = factory
+
+    with pytest.raises(SystemExit) as exc_info:
+        tm.main()
+
+    assert exc_info.value.code == 1
+    po = polib.pofile(str(po_path))
+    assert po.find("Save").msgstr == "Enregistrer"
+    assert po.find("Open").msgstr == ""
+    assert "Summary: 1/2 batches rejected, 1 entries rejected." in capsys.readouterr().out
+
+
+def test_execute_exits_zero_on_single_entry_rejection_and_reports_total(
+    fake_llm_client: type[_FakeLlmClient],
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    po_path = _setup_execute_cli(tmp_path, monkeypatch, ["Save {0}", "Open {0}"], batch_size=2)
+    fake_llm_client.response_factory = lambda client, call: {
+        "role": "assistant",
+        "content": json.dumps(["Enregistrer {0}", "Ouvrir"]),
+        "finish_reason": "stop",
+    }
+
+    tm.main()
+
+    po = polib.pofile(str(po_path))
+    assert po.find("Save {0}").msgstr == "Enregistrer {0}"
+    assert po.find("Open {0}").msgstr == ""
+    assert "Summary: 0/1 batches rejected, 1 entries rejected." in capsys.readouterr().out
+
+
+def test_execute_exits_zero_when_all_batches_succeed(
+    fake_llm_client: type[_FakeLlmClient],
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    po_path = _setup_execute_cli(tmp_path, monkeypatch, ["Save", "Open"], batch_size=2)
+    fake_llm_client.response_factory = lambda client, call: {
+        "role": "assistant",
+        "content": json.dumps(["Enregistrer", "Ouvrir"]),
+        "finish_reason": "stop",
+    }
+
+    tm.main()
+
+    po = polib.pofile(str(po_path))
+    assert po.find("Save").msgstr == "Enregistrer"
+    assert po.find("Open").msgstr == "Ouvrir"
+    assert "Summary: 0/1 batches rejected, 0 entries rejected." in capsys.readouterr().out
+
+
+def test_execute_counts_worker_exception_as_rejected_batch(
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    po_path = _setup_execute_cli(tmp_path, monkeypatch, ["Save", "Open"], batch_size=2)
+    before_bytes = po_path.read_bytes()
+
+    def boom(*args: Any, **kwargs: Any) -> dict[str, str]:
+        raise RuntimeError("worker crash")
+
+    monkeypatch.setattr(tm, "translate_batch_worker", boom)
+
+    with pytest.raises(SystemExit) as exc_info:
+        tm.main()
+
+    assert exc_info.value.code == 1
+    assert po_path.read_bytes() == before_bytes
+    assert "Summary: 1/1 batches rejected, 2 entries rejected." in capsys.readouterr().out

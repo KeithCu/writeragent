@@ -52,7 +52,7 @@ from .calc_functions_util import (
     from_complex,
     is_calc_error,
     is_number,
-    is_range_blank,
+    is_empty_in,
     least_squares,
     match_criteria,
     multi_criteria_mask,
@@ -397,7 +397,7 @@ def index(source: Any, row: Any = 0, col: Any = None) -> Any:
         return CalcErrorToken("#VALUE!")
     if r < 0 or c < 0:
         return CalcErrorToken("Err:502")
-    arr = cells = np.asarray(source, dtype=object)
+    arr = np.asarray(source, dtype=object)
     if arr.ndim < 2:
         arr = arr.reshape(-1, 1)
     # A one-row range with only a row argument is indexed along the row.
@@ -410,8 +410,8 @@ def index(source: Any, row: Any = 0, col: Any = None) -> Any:
     if c:
         arr = arr[:, c - 1 : c]
     if arr.size == 1:
-        return found_cell(arr[0, 0], cells)
-    return [[None if is_range_blank(cell) else cell for cell in line] for line in arr.tolist()]
+        return found_cell(arr[0, 0], source)
+    return [[None if is_empty_in(cell, source) else cell for cell in line] for line in arr.tolist()]
 
 
 @propagate_errors
@@ -869,7 +869,7 @@ def lookup(lookup_val: Any, *args: Any) -> Any:
     best_idx = sorted_match(lookup_val, vec)
     if best_idx is None or best_idx >= len(result):
         return "#N/A"
-    return found_cell(result[best_idx], result, HiddenEmptyCell)
+    return found_cell(result[best_idx], args[-1], HiddenEmptyCell)
 
 
 def _a_extreme(args: tuple[Any, ...], reduce: Callable[[np.ndarray], Any]) -> float:

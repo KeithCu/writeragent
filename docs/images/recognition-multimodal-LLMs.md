@@ -204,7 +204,7 @@ Priority order for `has_native_vision(model_id, endpoint)`:
 ### Ollama
 
 - Primary detection: `POST /api/show`, `"vision"` in `capabilities` (cached).
-- Wire: OpenAI-compatible `/v1/chat/completions`; `image_url` with `data:image/png;base64,...` in user messages. `OllamaShim` inherits `OpenAIShim`.
+- Wire: OpenAI-compatible `/v1/chat/completions`; `image_url` with `data:image/png;base64,...` in user messages. `OllamaShim` subclasses `BaseProviderShim`.
 - Tool-result images must still obey OpenAI's "images in user role" rule → `normalize_multimodal_messages` move-to-user logic applies.
 - Caveat: some vision-tagged Ollama models lack tool-calling; main chat tool loop may be limited.
 

@@ -791,7 +791,7 @@ def language_at_start(rng: Any) -> dict[str, Any]:
 
 def uniform_language(rng: Any) -> dict[str, Any]:
     """Language properties over all of *rng*; a mixed-language range reads as None."""
-    span = rng.getText().createTextCursorByRange(rng)
+    span = clone_text_range(rng)
     return {name: span.getPropertyValue(name) for name in _LANGUAGE_PROPERTIES}
 
 

@@ -855,9 +855,11 @@ Headless/user-profile bootstrap now `PIPE`s soffice **stderr** and drains it
 on a dedicated thread so the SalAbort line is not only inherited onto the
 terminal. `TEST end … OK` also prints `exit=` (`-` while the child lives).
 
-The soffice child PATH drops every entry whose parent directory contains
-``pyvenv.cfg`` (``path_without_venv_bins`` in ``scripts/lo_paths.py``, the
-same filter ``scripts/lo_profile.py`` uses for unopkg). LibreOffice's
+The soffice child drops the caller's Python/venv env keys (``VENV_ENV_KEYS``
+in ``scripts/lo_paths.py``, shared with ``scripts/lo_profile.py`` and
+``lo_paths.build_child_env``) and every ``PATH`` entry whose parent directory
+contains ``pyvenv.cfg`` (``path_without_venv_bins`` in ``scripts/lo_paths.py``,
+the same filter ``scripts/lo_profile.py`` uses for unopkg). LibreOffice's
 pythonloader (``pyuno/source/loader/pyuno_loader.cxx`` ``pythonInit``) calls
 ``Py_Initialize()`` with no program name, and distro builds set no
 ``PYUNO_LOADER_PYTHONHOME``. CPython then searches PATH for ``python3``,

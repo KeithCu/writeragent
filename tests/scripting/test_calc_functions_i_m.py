@@ -932,3 +932,25 @@ def test_lookup_of_an_empty_cell_is_zero_and_empty_text(empty):
     assert calc.sum_(calc.index(values, 0, 1)) == 40
     # The one cell of a one-cell range: NaN is an error there.
     assert calc.iserror(calc.index(CalcRange([[float("nan")]]), 1))
+
+
+def test_lookup_of_an_error_in_a_computed_array_stays_an_error():
+    # LibreOffice 26.8: =INDEX(SQRT(A1:A2);1) with -1 in A1 is Err:502, and a NaN in a one-cell range is an error too.
+    nan = float("nan")
+    computed = np.array([[nan], [2.0]])
+    found = [
+        calc.index(computed, 1),
+        calc.index(computed, 0)[0][0],
+        calc.lookup(1, CalcRange([[1], [2]]), computed),
+        calc.vlookup(1, np.array([[1.0, nan], [2.0, 5.0]]), 2, 0),
+        calc.xlookup(1, CalcRange([[1], [2]]), computed),
+        calc.xlookup(1, CalcRange([[1]]), CalcRange([[nan]])),
+    ]
+    assert all(isinstance(value, float) and math.isnan(value) for value in found), found
+
+
+def test_average_of_an_empty_cell_a_lookup_found():
+    # LibreOffice 26.8: AVERAGE skips the empty cell of INDEX, a reference, and counts the one of VLOOKUP as 0.
+    cells = CalcRange([[1, None], [2, 5]])
+    assert calc.numbers(calc.index(cells, 1, 2)).tolist() == []
+    assert calc.numbers(calc.vlookup(1, cells, 2, 0)).tolist() == [0.0]

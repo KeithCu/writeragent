@@ -1256,21 +1256,17 @@ def _soffice_bootstrap_command() -> tuple[list[str], str]:
     ], accept
 
 
-# Inherited checkout / venv env makes soffice load mixed plugin sources; URP
-# then reports the bridge disposed (testing_runner._bootstrap_office).
-# __PYVENV_LAUNCHER__ is the Darwin venv leak into a child interpreter.
-_SOFFICE_STRIP_ENV = ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "__PYVENV_LAUNCHER__")
-
-
 def _child_env_without_runner_python(*, uno_thread_guard: bool | None = None) -> tuple[dict[str, str], list[str]]:
     """Env for a LibreOffice child, plus venv bin dirs removed from PATH."""
     # In-function import: plugin.main._run_test_suite loads this module inside
     # soffice, where scripts/ is not shipped. Release verify puts a staged copy
     # of lo_paths.py on the runner's PYTHONPATH so the import resolves there.
-    from scripts.lo_paths import path_without_venv_bins
+    from scripts.lo_paths import VENV_ENV_KEYS, path_without_venv_bins
 
+    # Inherited checkout/venv Python env makes soffice load mixed plugin sources;
+    # URP then reports the bridge disposed (_bootstrap_office).
     env = dict(os.environ)
-    for key in _SOFFICE_STRIP_ENV:
+    for key in VENV_ENV_KEYS:
         env.pop(key, None)
     # Why a venv bin is removed: path_without_venv_bins.
     kept, removed = path_without_venv_bins(env.get("PATH", ""))
@@ -1498,7 +1494,7 @@ def _bootstrap_user_profile_gui() -> Any:
     _progress_verbose(
         "BOOTSTRAP path=user-profile stripped=%s officehelper=%s soffice_cmd=%r"
         % (
-            [key for key in _SOFFICE_STRIP_ENV if key in os.environ],
+            sorted(key for key in os.environ if key not in child_env),
             getattr(officehelper, "__file__", "?"),
             cmd,
         )
@@ -1689,7 +1685,7 @@ def _bootstrap_office() -> Any:
             _progress_verbose(
                 "BOOTSTRAP path=headless stripped=%s officehelper=%s soffice_cmd=%r resolved_soffice=%s"
                 % (
-                    [key for key in _SOFFICE_STRIP_ENV if key in os.environ],
+                    sorted(key for key in os.environ if key not in child_env),
                     getattr(officehelper, "__file__", "?"),
                     cmd,
                     cmd[0],
