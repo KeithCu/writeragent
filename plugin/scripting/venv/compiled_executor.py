@@ -575,6 +575,7 @@ class _Guards:
         # returns a bool, the cheapest test compiled code can make of something that changes.
         self._time_up = threading.Lock()
         self.limit_message = ""
+        self.running = False
         self.value: Any = None
         self.state: dict[str, Any] = {}
         self._run_verdicts: list[Callable[[], Any]] = []
@@ -1210,16 +1211,18 @@ def evaluate(
         script_builtins.clear()
         script_builtins.update(names)
 
+    # A named library loads while its cell runs, on the cell's time.
+    in_a_cell = guards.running
     thread_ident = 0
     finished = False
 
     def run() -> Any:
         nonlocal thread_ident, finished
         thread_ident = threading.get_ident()
-        if timeout_seconds is not None and threading.current_thread() is threading.main_thread():
+        if limited is not run and threading.current_thread() is threading.main_thread():
             _repeat_alarm(guards)
-        outer = guards.value, guards.state, guards.limit_message
-        guards.value, guards.state = None, state
+        outer = guards.running, guards.value, guards.state, guards.limit_message
+        guards.running, guards.value, guards.state = True, None, state
         guards.limit_message = f"Code execution exceeded the maximum execution time of {timeout_seconds} seconds"
         state["__builtins__"] = script_builtins
         print_stack = lpe._get_print_stack()
@@ -1254,12 +1257,13 @@ def evaluate(
             printed.value = lpe.truncate_content(str(printed), max_length=max_print_outputs_length)
             # Functions keep the builtins they were made with. Nothing else may read this name from the state.
             state.pop("__builtins__", None)
-            guards.value, guards.state, guards.limit_message = outer
+            guards.running, guards.value, guards.state, guards.limit_message = outer
             guards.forget_run()
             finished = True
-            guards.reset_deadline()
+            if not in_a_cell:
+                guards.reset_deadline()
 
-    limited = run if timeout_seconds is None else lpe.timeout(timeout_seconds)(run)
+    limited = run if timeout_seconds is None or in_a_cell else lpe.timeout(timeout_seconds)(run)
     try:
         return limited()
     except ExecutionTimeoutError as exc:

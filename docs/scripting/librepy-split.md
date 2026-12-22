@@ -168,6 +168,7 @@ flowchart TB
 | `scripting.python_allow_files` | Allow file read and write (open, pathlib, shutil, io, tempfile, glob, os file calls). Default blocks both. |
 | `scripting.python_allow_os` | Allow OS access (real `os`, `subprocess`, `multiprocessing`, `pty`; implies file access) |
 | `scripting.python_extra_modules` | Comma-separated extra allowed module names |
+| `scripting.python_compiled` | Compile scripts and `=PY()` cells before they run (experimental, default off) |
 
 Stored in **`writeragent.json`** today ([`plugin/framework/config.py`](../../plugin/framework/config.py)). A core extension would choose whether to reuse that file, use a dedicated JSON name, or bind LO Tools → Options.
 

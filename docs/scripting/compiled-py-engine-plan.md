@@ -2,9 +2,10 @@
 
 Back to [NumPy in LibreOffice](../enabling_numpy_in_libreoffice.md).
 
-**Status, December 2026.** Step 1 is done: the engine is
-[`compiled_executor.py`](../../plugin/scripting/venv/compiled_executor.py), and only its tests use it.
-The current engine stays the default until Keith says otherwise.
+**Status, December 2026.** Steps 1 and 2 are done: the engine is
+[`compiled_executor.py`](../../plugin/scripting/venv/compiled_executor.py), and Settings → Python →
+Compile Python (`scripting.python_compiled`) turns it on. The current engine stays the default until
+Keith says otherwise.
 
 ## The idea
 
@@ -94,7 +95,7 @@ not change the alarm. A C call that never returns is still the host's to kill, a
 
 The walker also stops at ten million operations. The deadline check covers a runaway loop, which
 is what that counter is for, so the proposal is to drop the counter in the new engine. Keith
-decides that when the engine becomes selectable.
+decides that before the default changes; until then the new engine has no counter.
 
 ## Differences from today's engine
 
@@ -142,9 +143,8 @@ for a six-line cell. Compiled cells are kept in a cache with the same size limit
 `plugin/contrib` takes bug fixes only, so the engine is a new module,
 `plugin/scripting/venv/compiled_executor.py`. It has a subclass of `LocalPythonExecutor`, so
 sessions, init scripts, named libraries and the compute worker keep the object they use now, and
-it imports the policy functions from the vendored file. It goes into both bundle lists
-(`scripts/build_compute_bundle.py`, `scripts/librepy_bundle_paths.py`) when something outside the
-tests can select it.
+it imports the policy functions from the vendored file. `COMPUTE_PLUGIN_FILES` in
+`scripts/build_compute_bundle.py` ships it to the compute service.
 
 ## Steps
 
@@ -154,11 +154,13 @@ Each step is one PR, stacked on the one before. The old engine is the default th
    paths, prints, the cell's value, and error text and tracebacks with the user's own lines. The
    refusals and ordinary scripts are tested on both engines. An engine with half its guards is never
    on master.
-2. **Selectable, off by default.** Sessions, init scripts, named libraries and the compute worker
-   run on the engine a setting names. The sandbox test files run on both.
+2. **Selectable, off by default (done).** Sessions, init scripts and named libraries run on the engine
+   that `SandboxPolicy.compiled` names, so a session gets a new executor when the setting changes. The
+   compute service has its own setting (`engine.compiled`). The sandbox test files run on both.
 3. **Side by side.** The library docstring examples (today's engine agrees with CPython on 99.0%
    of 14,461) and real cells, on both engines, with every difference explained or fixed.
-4. **The default.** Only on Keith's word, with the old engine still selectable.
+4. **The default.** Only on Keith's word, with the old engine still selectable. The prompt text in
+   `import_policy.py` then stops listing `global` and `nonlocal` as blocked.
 
 **When to stop.** The idea is dropped, and the module deleted, if after step 1 a timeout case
 cannot be made to stop, a refusal that holds today cannot be kept, or keeping them costs so much

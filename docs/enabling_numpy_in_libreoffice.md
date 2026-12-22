@@ -109,6 +109,7 @@ No terminal is required after the venv is set up. An optional [chat assistant](#
 | `scripting.python_allow_files`   | Allow file access (`open`, `pathlib`, `shutil`, `io`, `tempfile`, `glob`, and filtered `os` file proxy). Reads and writes anywhere; default blocks both. | `false` |
 | `scripting.python_allow_os`      | Allow OS access (real `os`, `subprocess`, `multiprocessing`, `pty`, e.g. `os.system`, `subprocess.run`). Implies file access. Default `false`. | `false` |
 | `scripting.python_extra_modules` | Comma-separated extra allowed modules (each name also grants `name.*`). Overrides every built-in blocklist, including `os`, `socket` and `subprocess`. | `""` |
+| `scripting.python_compiled` | Compile scripts and `=PY()` cells before they run. Loops and function calls run many times faster, with the same sandbox and time limit. Experimental; see [the plan](scripting/compiled-py-engine-plan.md). Default `false`. | `false` |
 
 
 

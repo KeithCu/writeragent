@@ -412,6 +412,22 @@ def test_timeout_traceback_shows_where_the_script_was(monkeypatch: pytest.Monkey
     assert files[-1].endswith(", in spin")
 
 
+@pytest.mark.parametrize("library", ["x = 1", "while True:\n    pass"], ids=["loads", "never-loads"])
+@pytest.mark.parametrize("alarm", [True, False], ids=["alarm", "thread"])
+@pytest.mark.filterwarnings("ignore::SyntaxWarning")
+def test_time_limit_holds_for_a_cell_that_loads_a_library(monkeypatch: pytest.MonkeyPatch, library: str, alarm: bool) -> None:
+    """A named library runs inside the cell's run, with the same guards."""
+    if not alarm:
+        refuse_sigalrm(monkeypatch)
+    executor = _executor(timeout_seconds=1)
+    assert isinstance(executor, CompiledPythonExecutor)
+    executor.send_tools({"load": lambda: executor.evaluate(library, {"__name__": "library"}, "<library>")})
+    with pytest.raises(ExecutionTimeoutError, match=_LIMIT):
+        executor("import time\nwhile True:\n    try:\n        load()\n        time.sleep(0.05)\n    finally:\n        continue")
+    assert lpe.abandoned_timeout is False
+    assert executor("1 + 1").output == 2
+
+
 def test_host_stop_passes_a_suppressing_manager() -> None:
     class HostStop(BaseException):
         pass

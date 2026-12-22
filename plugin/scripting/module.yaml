@@ -84,6 +84,17 @@ config:
     helper: Ensures PY cells evaluate in sheet order. Most useful with Shared kernel.
     public: true
     width: 250
+    inline: true
+
+  python_compiled:
+    type: boolean
+    default: false
+    widget: checkbox
+    label: Compile Python (experimental)
+    helper: When checked, Python scripts and =PY() cells are compiled before they run. Loops and function calls run many times faster, with the same sandbox and time limit. Functions follow standard Python scoping, so a function that changes a variable of the cell must declare it with global.
+    public: true
+    x: 262
+    width: 190
 
   python_auto_spill:
     type: bool

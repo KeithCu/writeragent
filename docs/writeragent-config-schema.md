@@ -177,6 +177,7 @@ Top-level keys from the config dataclass (Settings dialog, chat, images).
 | `python_max_data_cells` | `int` | `250000` | `1000`–`2000000` | Maximum cells in =PYTHON() data or Run Python Script data/data_range. Larger values use more RAM and time; UNO range read still dominates. |
 | `python_session_mode` | `string` | `"isolated"` |  | Isolated: each =PYTHON() cell gets a fresh namespace. Shared: one namespace per workbook (variables carry between cells). Options: isolated (Isolated (default)), shared (Shared kernel) |
 | `python_geometric_recalc_order` | `bool` | `false` |  | Ensures PY cells evaluate in sheet order. Most useful with Shared kernel. |
+| `python_compiled` | `boolean` | `false` |  | When checked, Python scripts and =PY() cells are compiled before they run. Loops and function calls run many times faster, with the same sandbox and time limit. Functions follow standard Python scoping, so a function that changes a variable of the cell must declare it with global. |
 | `python_auto_spill` | `bool` | `true` |  | Automatically spill multi-cell array/DataFrame results from =PYTHON() into adjacent cells. |
 | `xl_static_rewrite` | `bool` | `false` |  | On Edit Python in Cell save, lift static xl("A1:…") onto =PY data args and rewrite to data / data[i] / .to_pandas(). |
 | `python_allow_network` | `boolean` | `false` |  | When checked, Python may open network connections (socket, requests, http, urllib, ssl, and the other network imports). When unchecked, those imports are blocked. |
