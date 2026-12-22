@@ -34,7 +34,7 @@ def test_preserve_live_py_formulas_round_trip(ctx, doc):
     sheets = doc.getSheets()
     sheets.insertNewByName("PythonImport", sheets.getCount())
     target = sheets.getByName("PythonImport")
-    apply_output_to_sheet(target, output)
+    apply_output_to_sheet(target, output, {})
 
     assert output.cells["A1"].value == 10.0
     assert output.cells["A2"].value == 20.0
