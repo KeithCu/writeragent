@@ -180,7 +180,7 @@ class _CountingReader:
         self.failures += 1
 
 
-def _style_comparable_char_names(portion: Any, style: Any) -> list[str] | object:
+def _style_comparable_char_names(portion: Any, style: Any) -> tuple[str, ...] | object:
     """``writable_char_names`` that paragraph *style* also has.
 
     CharStyleName and the other run-only names have no style value to compare with, and a
@@ -191,7 +191,7 @@ def _style_comparable_char_names(portion: Any, style: Any) -> list[str] | object
     if names is None:
         return _READ_FAILED
     info = style.getPropertySetInfo()
-    return [name for name in names if info.hasPropertyByName(name)]
+    return tuple(name for name in names if info.hasPropertyByName(name))
 
 
 def _capture_paragraphs(read: _CountingReader, para_enum: Any, notes: list[str]) -> Iterator[Any]:
@@ -251,7 +251,7 @@ def _capture_direct_char_overrides(
     Cached across calls via *style_cache*, which holds three key shapes:
       - style name -> style UNO object or _READ_FAILED
       - (style name, prop name) -> comparable style value or _READ_FAILED
-      - _CHAR_PROPS_KEY -> list of writable Char* property names or _READ_FAILED
+      - _CHAR_PROPS_KEY -> tuple of writable Char* property names or _READ_FAILED
     """
     read = _CountingReader()
     notes: list[str] = []
@@ -293,9 +293,14 @@ def _capture_direct_char_overrides(
             if not char_names:
                 continue
 
+            # One batched read keeps a long document from freezing the UI. getPropertyValues raises
+            # as a whole when any one name fails (SwXTextPortion::getPropertyValues, unoport.cxx),
+            # so a failed batch is read name by name to keep the readable values.
+            values = uno_read(lambda: portion.getPropertyValues(char_names), None)
+
             props: dict[str, Any] = {}
-            for prop_name in char_names:
-                val = read(portion.getPropertyValue, prop_name)
+            for i, prop_name in enumerate(char_names):
+                val = read(portion.getPropertyValue, prop_name) if values is None else values[i]
                 if val is _READ_FAILED:
                     continue
 
