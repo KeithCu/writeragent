@@ -320,6 +320,8 @@ def _defined_names(*nodes: ast.AST) -> set[str]:
     for node in nodes:
         if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
             names.add(node.name)
+        elif isinstance(node, ast.ImportFrom):
+            names |= {alias.asname or alias.name for alias in node.names}
         elif isinstance(node, ast.alias):
             names |= {node.asname or node.name} if (node.name, node.asname) not in _IMPORTS else set()
         elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):

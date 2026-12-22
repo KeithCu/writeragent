@@ -167,8 +167,8 @@ def test_an_earlier_conversion_is_kept():
 
 def test_names_that_a_script_defines():
     """A name inside one of its functions is no clash, and neither is an import that both have."""
-    code = "import math\nimport re as r\nRATE = 5\nfor i in range(3):\n    a, b = i, i\ndef f(x):\n    fee = x\nclass C:\n    late = 1\nimport vba"
-    assert _defined_names(ast.parse(code)) == {"r", "RATE", "i", "a", "b", "f", "C", "vba"}
+    code = "import math\nimport re as r\nRATE = 5\nfor i in range(3):\n    a, b = i, i\ndef f(x):\n    fee = x\nclass C:\n    late = 1\nimport vba\nfrom cmath import phase as math"
+    assert _defined_names(ast.parse(code)) == {"r", "RATE", "i", "a", "b", "f", "C", "vba", "math"}
 
 
 def _workbook(path, application="Microsoft Excel"):

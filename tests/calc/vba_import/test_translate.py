@@ -317,8 +317,8 @@ def test_refusals_reach_the_functions_that_call():
 
 
 def test_what_stops_a_function_before_it_is_translated():
-    for body, word in (("Debug.Print Bump(x)", "Debug.Print"), ("On Error GoTo 1\nF = 1 / x\nExit Function\n1: F = 2", "On Error GoTo"), ("F = VBA.Abs(x)", "VBA.Abs")):
-        answer = _translate(f"Function F(x)\n{body}\nEnd Function\nFunction Abs(x): Abs = x * 2: End Function")["f"]
+    for body, word in (("Debug.Print Bump(x)", "Debug.Print"), ("On Error GoTo 1\nF = 1 / x\nExit Function\n1: F = 2", "On Error GoTo"), ("F = VBA.Abs(x)", "VBA.Abs"), ("F = VBA.Left$(x, 1)", "VBA.Left$")):
+        answer = _translate(f"Function F(x)\n{body}\nEnd Function\nFunction Abs(x): Abs = x * 2: End Function\nFunction Left(x, n): Left = n: End Function")["f"]
         assert isinstance(answer, Blocker) and answer.word == word, answer
 
 
