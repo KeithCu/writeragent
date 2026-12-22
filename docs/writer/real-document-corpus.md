@@ -76,7 +76,7 @@ Each operation (and `record_*` variant) has one `@native_test` (`test_roundtrip_
 
 ### Visible and hidden changes
 
-A strict comparison also reports changes no reader can see, such as the font size for Arabic text on an English sentence. `visible(snapshot(doc))` keeps only what shows on the page: text, list labels, spacing, alignment, colors, borders, pictures, link targets, comments, notes and field results. It leaves out style names, outline levels, list ids, proofing languages, bookmarks, object names, keep-together and widow rules, and the copies of a character property for scripts the text does not use. Bold or slanted blanks do not count either. The suite stays strict. When it fails, `RoundtripMismatchError.visible` lists the changes a reader would see.
+A strict comparison also reports changes no reader can see, such as the font size for Arabic text on an English sentence. `visible(snapshot(doc))` keeps only what shows on the page: text, list labels, spacing, alignment, colors, borders, pictures, link targets, comments, notes and field results. It leaves out style names, outline levels, list ids, proofing languages, bookmarks, object names, keep-together and widow rules, and the copies of a character property for scripts the text does not use. Bold or slanted blanks, blanks at the end of a paragraph, and a no-break space in place of a space do not count either. The suite stays strict. When it fails, `RoundtripMismatchError.visible` lists the changes a reader would see.
 
 ## Real files saved by Word
 
@@ -86,7 +86,7 @@ A strict comparison also reports changes no reader can see, such as the font siz
 WRITERAGENT_WORD_FILES=~/word-files make test-uno-full FILTER=tests/writer/test_word_files_uno.py
 ```
 
-For each file it writes back the whole document, then one paragraph of each kind (style, list, alignment, table cell or body). Each write prints one line: `same`, `hidden` (something changed, but nothing a reader can see), `refused` with the tool's code, or `VISIBLE` with the change. The test fails when anything visible changed. Without the variable it is skipped.
+For each file it writes back the whole document, then one paragraph of each kind (style, list, alignment, table cell or body). Each write prints one line: `same`, `hidden` (something changed, but nothing a reader can see), `refused` with the tool's code, `FAILED` with an error the tool did not plan for, or `VISIBLE` with the change. The test fails on the last two. Without the variable it is skipped.
 
 Keep the files out of the repository unless their license allows it. Public sources of everyday documents saved by Word: [goheather/contract-templates](https://github.com/goheather/contract-templates) (contracts and government forms, with a license for each file), [open-agreements](https://github.com/open-agreements/open-agreements) (Common Paper and Bonterms contracts) and [ditap-curriculum-update](https://github.com/usds/ditap-curriculum-update) (US government training papers).
 

@@ -1992,6 +1992,7 @@ def test_roundtrip_visible_ignores_what_a_reader_cannot_see_uno(ctx: Any, doc: A
     assert not seen(lambda: _format(doc, paras[0], 0, 5, "CharWeightAsian", 150.0))
     assert not seen(lambda: _format(doc, paras[0], 5, 1, "CharWeight", 150.0))
     assert not seen(lambda: paras[2].setPropertyValue("ParaKeepTogether", True))
+    assert not seen(lambda: doc.getText().insertString(paras[2].getEnd(), "\xa0 ", False))
     assert seen(lambda: _format(doc, paras[1], 0, 2, "CharWeightAsian", 150.0))
     assert seen(lambda: _format(doc, paras[0], 0, 5, "CharWeight", 150.0))
     assert seen(lambda: paras[2].setPropertyValue("ParaBottomMargin", 247))

@@ -7,8 +7,8 @@
 For every ``.docx`` in the folder, the whole document and then one paragraph of each kind are
 read with ``get_content`` and written back unchanged with ``apply_content``. A printed line per
 write says ``same``, ``hidden`` (only properties no reader can see changed), ``refused`` with the
-tool's code, or ``VISIBLE`` with what changed. The test fails when any write changed something a
-reader would see. The files stay out of the repository: see docs/writer/real-document-corpus.md.
+tool's code, ``FAILED`` with an error the tool did not plan for, or ``VISIBLE`` with what changed.
+The test fails on those last two. The files stay out of the repository: see docs/writer/real-document-corpus.md.
 """
 
 from __future__ import annotations
@@ -61,6 +61,8 @@ def _outcome(before: dict[str, Any], doc: Any, wrote: dict[str, Any]) -> tuple[s
     seen = differences(visible(before), visible(after))
     if seen:
         return "VISIBLE", "; ".join(seen)[:600]
+    if wrote.get("code") == "TOOL_EXECUTION_ERROR":
+        return "FAILED", str(wrote.get("message"))
     if wrote.get("status") != "ok":
         return "refused", str(wrote.get("code") or wrote.get("message"))
     return ("hidden" if after != before else "same"), ""
@@ -111,7 +113,7 @@ def test_word_files_uno(ctx: Any) -> None:
                 line = f"{source.name} {what}: {outcome} {detail}".rstrip()
                 print(line, flush=True)
                 totals[outcome] += 1
-                if outcome == "VISIBLE":
+                if outcome in ("VISIBLE", "FAILED"):
                     damaged.append(line)
     print(dict(totals), flush=True)
     assert not damaged, "\n".join(damaged)

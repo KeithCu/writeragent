@@ -318,18 +318,21 @@ def _table_border(table: Any) -> tuple[Any, ...] | None:
     return sides
 
 
-def _has_text(frame: Any) -> bool:
-    """False for a frame some Word files load with no text inside, which raises on every text read."""
-    try:
-        frame.getText().getStart()
-    except RuntimeException:
-        return False
-    return True
+def _frame_text(frame: Any) -> str:
+    """Text of *frame*; empty for one that holds only a table, as a Word table with text wrapping loads.
+
+    ``SwXTextFrame::createTextCursor`` (sw/source/core/unocore/unoframe.cxx) raises there, and with
+    it every text read. The paragraph enumeration works and gives the table.
+    """
+    first = next(iter(body_elements(frame.getText())), None)
+    if first is not None and first.supportsService(_TABLE):
+        return ""
+    return frame.getText().getString()
 
 
 def _object(obj: Any) -> tuple[Any, ...]:
     if obj.supportsService("com.sun.star.text.TextFrame"):
-        kind, text = "frame", obj.getText().getString() if _has_text(obj) else ""
+        kind, text = "frame", _frame_text(obj)
     elif obj.supportsService("com.sun.star.text.TextGraphicObject"):
         kind, text = "graphic", ""
     elif obj.supportsService("com.sun.star.text.TextEmbeddedObject"):
@@ -585,7 +588,7 @@ def snapshot(doc: Any, *, include_direct: bool = False, wide: bool = True) -> di
     frame_coll = doc.getTextFrames()
     for name in sorted(frame_coll.getElementNames()):
         frame = frame_coll.getByName(name)
-        frames.append((name, _get(frame, "AnchorType"), _elements(frame.getText(), lists, named_lists, include_direct) if _has_text(frame) else []))
+        frames.append((name, _get(frame, "AnchorType"), _elements(frame.getText(), lists, named_lists, include_direct)))
 
     graphics: list[tuple[str, Any, int, int]] = []
     gfx_coll = doc.getGraphicObjects()
@@ -727,9 +730,12 @@ def _visible_look(look: tuple[Any, ...], text: str) -> tuple[tuple[str, Any], ..
         seen["background"] = background
     if prop["CharEscapement"]:
         seen["CharEscapement"] = (prop["CharEscapement"], prop["CharEscapementHeight"])
-    for name in ("CharCaseMap", "CharKerning", "CharHidden", "CharEmphasis", "HyperLinkURL"):
+    for name in ("CharCaseMap", "CharKerning", "CharHidden", "CharEmphasis"):
         if prop[name]:
             seen[name] = prop[name]
+    if prop["HyperLinkURL"]:
+        # A bare host opens the same page with or without its closing slash.
+        seen["HyperLinkURL"] = prop["HyperLinkURL"].rstrip("/")
     return tuple(sorted(seen.items()))
 
 
@@ -744,15 +750,17 @@ def _visible_elements(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
             ]
             out.append(table)
             continue
-        names = _VISIBLE_PARA + (_VISIBLE_TEXT_PARA if item["text"] else ())
+        names = _VISIBLE_PARA + (_VISIBLE_TEXT_PARA if item["text"].strip() else ())
         if "\t" in item["text"] or item["ListLabelString"]:
             names += ("ParaTabStops",)
         para = {name: item[name] for name in names}
+        # A no-break space looks like a space, and blanks at the end of a paragraph show nothing.
+        para["text"] = item["text"].replace("\xa0", " ").rstrip()
         runs: list[tuple[Any, ...]] = []
         for run in item["runs"]:
             if run[0] == "text":
                 # Blanks are judged on their own, so bold moving on or off the space between two words is not a change.
-                for part in _BLANKS_RE.split(run[2]):
+                for part in _BLANKS_RE.split(run[2].replace("\xa0", " ")):
                     if not part:
                         continue
                     look = _visible_look(run[1], part)
@@ -764,6 +772,8 @@ def _visible_elements(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 runs.append((run[0], run[1], *run[3:]))
             elif run[0] not in _UNSEEN_PORTIONS:
                 runs.append(run)
+        while runs and runs[-1][0] == "text" and not runs[-1][2].strip():
+            runs.pop()
         para["runs"] = runs
         para["anchored"] = [(obj[0], *obj[2:]) for obj in item["anchored"]]
         out.append(para)
