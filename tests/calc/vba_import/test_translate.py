@@ -220,6 +220,7 @@ def grade(points, marks):
         # The first test that holds ends it, so the later ones are not calculated.
         ("Function F(x As Double): Select Case x\nCase 0, 1 / x: F = 1\nCase Else: F = 2\nEnd Select\nEnd Function", "[f(0), f(1), f(2)]", [1, 1, 2]),
         ("Function F(x As Double): Select Case x\nCase Is <= 0, 1, 4 / x: F = 1\nCase Else: F = 2\nEnd Select\nEnd Function", "[f(0), f(1), f(2), f(3)]", [1, 1, 1, 2]),
+        ("Function F(x As Double, s As String): Select Case x\nCase 0, -s: F = 1\nEnd Select\nEnd Function", "[f(0, 'bad'), f(-2, '2')]", [1, 1]),
         ("Function F(x As Long): Select Case x\nCase 0, G(x): F = 1\nCase 3, -4, 5 To 6, 8, 9: F = 2\nEnd Select\nEnd Function\nFunction G(x As Long): G = 2 / x: End Function", "[f(n) for n in (0, 1, -4, 5, 9, 7)]", [1, 0, 2, 2, 2, 0]),
         ("Function F(x, y)\nSelect Case x + 1\nCase 1\nSelect Case y\nCase 1: F = 10\nCase Else: F = 20\nEnd Select\nCase 2: F = 30\nEnd Select\nEnd Function", "f(1, 5)", 30),
     ],

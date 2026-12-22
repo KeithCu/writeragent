@@ -997,8 +997,8 @@ class _Function:
 
     def cannot_fail(self, test: Expr) -> bool:
         """Whether *test* is a number, a text, a variable or a constant, so that calculating it early changes nothing."""
-        test = test.operand if isinstance(test, Unary) else test
-        return isinstance(test, (Number, Text)) or (isinstance(test, Name) and "(" not in self.code(test).text)  # Case G calls the function G
+        # Case G calls the function G, and Case -s turns the text s into a number.
+        return isinstance(test, (Number, Text)) or (isinstance(test, (Name, Unary)) and "(" not in self.code(test).text)
 
     def case_test(self, subject: Expr, test: Expr) -> Code:
         if isinstance(test, CaseIs):
