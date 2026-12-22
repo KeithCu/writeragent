@@ -1103,3 +1103,41 @@ def test_request_with_tools_pre_cancelled_without_api_key_returns_stop(stream: b
     assert result["content"] == ""
     assert result["tool_calls"] is None
     assert result["model"] == "gpt-4o-mini"
+
+
+def test_stream_completion_retries_thinking_only_reply_at_low_effort():
+    config = {
+        "endpoint": "https://api.anthropic.com/v1",
+        "api_key": "test-key",
+        "model": "claude-sonnet-5-5",
+        "request_timeout": 60,
+    }
+    client = LlmClient(config, MagicMock())
+    conns = [
+        _mock_connection_with_sse_lines(
+            _make_sse_lines(
+                {"type": "content_block_delta", "delta": {"type": "thinking_delta", "thinking": "hmm"}},
+                {"type": "message_delta", "delta": {"stop_reason": "max_tokens"}},
+                {"type": "message_stop"},
+                done=False,
+            )
+        ),
+        _mock_connection_with_sse_lines(
+            _make_sse_lines(
+                {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "done"}},
+                {"type": "message_delta", "delta": {"stop_reason": "end_turn"}},
+                {"type": "message_stop"},
+                done=False,
+            )
+        ),
+    ]
+    conns_iter = iter(conns)
+    client._transport.get_connection = lambda: next(conns_iter)
+
+    appended: list[str] = []
+    finish = client.stream_completion("prompt", "system", 1000, append_callback=appended.append)
+
+    assert appended == ["done"]
+    assert finish == "stop"
+    second_body = json.loads(conns[1].request.call_args.kwargs["body"])
+    assert second_body["output_config"] == {"effort": "low"}
