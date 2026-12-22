@@ -296,7 +296,7 @@ Neither is `400` `MISSING_IMAGE_SOURCE` (not sent to the worker). Both is `400` 
   }
   ```
 
-### 5. Geometric Recalc Cell Mirror (`POST /v1/session/sync` & `POST /v1/session/results`)
+### 5. Geometric Session (`POST /v1/session/sync` & `POST /v1/session/results`)
 
 Maintains a per-workbook mirror of `=PY()` cells in [`formula_mirror.py`](formula_mirror.py) and evaluates them sequentially in strict row-major order `(sheet, row, col)` on one dedicated runner thread per active session. Both routes require a non-reserved `?session_id={id}` URL query parameter (same L7 sticky routing as `/v1/execute`) and accept `application/json` only (multipart bodies return `400 BAD_REQUEST_BODY`).
 
@@ -305,7 +305,7 @@ One `CellMirror` per service process holds one `_Session` per workbook `session_
 - **`POST /v1/session/sync?session_id={id}`** — applies cell-list updates (`cells`), cell ops (`set`, `delete`, simultaneous `move`), `init_script`, `run`, and `reset` without blocking on cell execution or session reset:
   ```json
   {
-    "id": "cs-1",
+    "id": "CORRELATION_ID_001",
     "sync_id": 1,
     "cells": [[0, 0, 0], [0, 2, 0], [0, 4, 2]],
     "ops": [
@@ -320,7 +320,7 @@ One `CellMirror` per service process holds one `_Session` per workbook `session_
   Response (`200 OK`):
   ```json
   {
-    "id": "cs-1",
+    "id": "CORRELATION_ID_001",
     "status": "ok",
     "sync_id": 1,
     "pass_id": 1,
@@ -334,12 +334,12 @@ One `CellMirror` per service process holds one `_Session` per workbook `session_
 
 - **`POST /v1/session/results?session_id={id}`** — long-polls up to `results_poll_sec` for cell results with `seq > after`, splicing each `"ok"` result's raw JSON value bytes directly via `dumps_cells_results`:
   ```json
-  { "id": "cr-1", "after": 0 }
+  { "id": "CORRELATION_ID_002", "after": 0 }
   ```
   Response (`200 OK`):
   ```json
   {
-    "id": "cr-1",
+    "id": "CORRELATION_ID_002",
     "status": "ok",
     "pass_id": 1,
     "running": true,
