@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import platform
 import shutil
@@ -39,6 +40,8 @@ _HARPER_RELEASES_API = "https://api.github.com/repos/Automattic/harper/releases/
 _DOWNLOAD_MAX_BYTES = 20 * 1024 * 1024
 _DOWNLOAD_TIMEOUT_SEC = 120
 _RELEASE_CHECK_INTERVAL_SEC = 7 * 24 * 3600
+# Two days covers morning-to-morning starts on a firewalled network; 24 h would be a coin toss for daily use.
+_RELEASE_FAILURE_BACKOFF_SEC = 2 * 24 * 3600
 _RELEASE_CACHE_FILENAME = "harper-ls.release.json"
 
 
@@ -91,7 +94,14 @@ def _github_api_request(url: str) -> dict[str, Any]:
     return payload
 
 
-def _read_persisted_release(harper_dir: Path, asset_name: str) -> HarperReleaseAsset | None:
+def _parse_timestamp(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    ts = float(value)
+    return ts if math.isfinite(ts) else None
+
+
+def _read_release_cache(harper_dir: Path) -> dict[str, Any] | None:
     path = harper_dir / _RELEASE_CACHE_FILENAME
     if not path.is_file():
         return None
@@ -99,14 +109,19 @@ def _read_persisted_release(harper_dir: Path, asset_name: str) -> HarperReleaseA
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    if not isinstance(data, dict) or data.get("asset_name") != asset_name:
+    return data if isinstance(data, dict) else None
+
+
+def _read_persisted_release(harper_dir: Path, asset_name: str) -> HarperReleaseAsset | None:
+    data = _read_release_cache(harper_dir)
+    if data is None or data.get("asset_name") != asset_name:
         return None
-    checked_at = data.get("checked_at")
+    checked_at = _parse_timestamp(data.get("checked_at"))
     version = data.get("version")
     download_url = data.get("download_url")
     sha256 = data.get("sha256")
     # Malformed or partial cache entries are treated as a miss.
-    if isinstance(checked_at, bool) or not isinstance(checked_at, (int, float)):
+    if checked_at is None:
         return None
     if not isinstance(version, str) or not version.strip():
         return None
@@ -114,9 +129,24 @@ def _read_persisted_release(harper_dir: Path, asset_name: str) -> HarperReleaseA
         return None
     if not isinstance(sha256, str):
         return None
-    if (time.time() - float(checked_at)) >= _RELEASE_CHECK_INTERVAL_SEC:
+    if (time.time() - checked_at) >= _RELEASE_CHECK_INTERVAL_SEC:
         return None
     return HarperReleaseAsset(version=version, asset_name=asset_name, download_url=download_url, sha256=sha256)
+
+
+def _is_release_check_in_backoff(harper_dir: Path) -> bool:
+    """Return True when a recent release-check failure is still within the retry backoff window.
+
+    Rejects future timestamps (``elapsed < 0``) so a clock rollback cannot suppress release checks.
+    """
+    data = _read_release_cache(harper_dir)
+    if data is None:
+        return False
+    last_failed_at = _parse_timestamp(data.get("last_failed_at"))
+    if last_failed_at is None:
+        return False
+    elapsed = time.time() - last_failed_at
+    return 0 <= elapsed < _RELEASE_FAILURE_BACKOFF_SEC
 
 
 def _write_persisted_release(harper_dir: Path, release: HarperReleaseAsset) -> None:
@@ -125,15 +155,19 @@ def _write_persisted_release(harper_dir: Path, release: HarperReleaseAsset) -> N
     atomic_write_text(str(harper_dir / _RELEASE_CACHE_FILENAME), json.dumps(payload))
 
 
-def _fetch_latest_release_asset(harper_dir: Path, *, heartbeat_fn: Callable[[dict[str, str]], None] | None = None) -> HarperReleaseAsset:
-    """Resolve the latest harper-ls asset for this platform (checked at most once per week)."""
-    asset_name = _resolve_harper_asset(platform.system().lower(), platform.machine().lower())
+def _record_release_check_failure(harper_dir: Path) -> None:
+    """Record ``last_failed_at`` in the release cache while preserving any existing fields."""
 
-    persisted = _read_persisted_release(harper_dir, asset_name)
-    if persisted is not None:
-        return persisted
+    def _write() -> None:
+        payload = _read_release_cache(harper_dir) or {}
+        payload["last_failed_at"] = time.time()
+        harper_dir.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(str(harper_dir / _RELEASE_CACHE_FILENAME), json.dumps(payload))
 
-    emit_progress(heartbeat_fn, _("Checking Harper release…"))
+    best_effort(_write, "[harper] release failure timestamp write failed")
+
+
+def _request_latest_release_asset(asset_name: str) -> HarperReleaseAsset:
     try:
         release = _github_api_request(_HARPER_RELEASES_API)
     except Exception as e:
@@ -154,11 +188,27 @@ def _fetch_latest_release_asset(harper_dir: Path, *, heartbeat_fn: Callable[[dic
         download_url = str(asset.get("browser_download_url") or "").strip()
         if not download_url:
             _fail(f"Harper asset {asset_name} has no download URL")
-        info = HarperReleaseAsset(version=version, asset_name=asset_name, download_url=download_url, sha256=_parse_github_digest(asset.get("digest")))
-        _write_persisted_release(harper_dir, info)
-        return info
+        return HarperReleaseAsset(version=version, asset_name=asset_name, download_url=download_url, sha256=_parse_github_digest(asset.get("digest")))
 
     _fail(f"Harper asset {asset_name} not found in latest release {tag_name}")
+
+
+def _fetch_latest_release_asset(harper_dir: Path, *, heartbeat_fn: Callable[[dict[str, str]], None] | None = None) -> HarperReleaseAsset:
+    """Resolve the latest harper-ls asset for this platform (checked at most once per week)."""
+    asset_name = _resolve_harper_asset(platform.system().lower(), platform.machine().lower())
+
+    persisted = _read_persisted_release(harper_dir, asset_name)
+    if persisted is not None:
+        return persisted
+
+    emit_progress(heartbeat_fn, _("Checking Harper release…"))
+    try:
+        info = _request_latest_release_asset(asset_name)
+    except Exception:
+        _record_release_check_failure(harper_dir)
+        raise
+    _write_persisted_release(harper_dir, info)
+    return info
 
 
 def _read_installed_version(harper_dir: Path) -> str | None:
@@ -229,19 +279,27 @@ def get_harper_binary(user_config_dir: str, *, heartbeat_fn: Callable[[dict[str,
     suffix = ".exe" if os.name == "nt" else ""
     binary_path = harper_dir / f"harper-ls{suffix}"
     installed = _read_installed_version(harper_dir)
+    installed_label = f"v{installed}" if installed else binary_path.name
+
+    def _use_installed() -> str:
+        if installed:
+            emit_progress(heartbeat_fn, _("Using installed harper-ls v{version}").format(version=installed))
+        return str(binary_path)
+
+    # A network that drops packets holds the release check for its full timeout,
+    # and Harper does not start until it returns. After a failure, start the
+    # installed binary without checking. With no binary installed there is
+    # nothing to start, so always try.
+    if binary_path.is_file() and _is_release_check_in_backoff(harper_dir):
+        log.info("[harper] Skipping release check during failure backoff; using installed %s", installed_label)
+        return _use_installed()
 
     try:
         release = _fetch_latest_release_asset(harper_dir, heartbeat_fn=heartbeat_fn)
     except Exception as e:
         if binary_path.is_file():
-            log.warning(
-                "[harper] Release check failed; continuing with installed %s: %s",
-                f"v{installed}" if installed else binary_path.name,
-                e,
-            )
-            if installed:
-                emit_progress(heartbeat_fn, _("Using installed harper-ls v{version}").format(version=installed))
-            return str(binary_path)
+            log.warning("[harper] Release check failed; continuing with installed %s: %s", installed_label, e)
+            return _use_installed()
         raise
 
     if not binary_path.exists() or installed != release.version:

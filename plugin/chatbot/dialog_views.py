@@ -344,20 +344,23 @@ class SettingsDialog:
         if edit_config_btn:
             edit_config_btn.addActionListener(EditConfigListener(self._ctx))
 
+        # Starter button endpoint URLs come from ENDPOINT_PRESETS so the buttons
+        # and the endpoint combobox share one URL table.
+        preset_urls = dict(ENDPOINT_PRESETS)
         starters = (
-            ("btn_openrouter", "openrouter", "https://openrouter.ai/api", "https://openrouter.ai/keys"),
-            ("btn_together", "together", "https://api.together.xyz", "https://api.together.ai/settings/api-keys"),
-            ("btn_hf", "huggingface", "https://router.huggingface.co/v1", "https://huggingface.co/settings/tokens"),
-            ("btn_nvidia", "nvidia", "https://integrate.api.nvidia.com/v1", "https://build.nvidia.com/settings/api-keys"),
+            ("btn_openrouter", "openrouter", "OpenRouter", "https://openrouter.ai/keys"),
+            ("btn_together", "together", "Together AI", "https://api.together.ai/settings/api-keys"),
+            ("btn_hf", "huggingface", "Hugging Face", "https://huggingface.co/settings/tokens"),
+            ("btn_nvidia", "nvidia", "NVIDIA NIM", "https://build.nvidia.com/settings/api-keys"),
         )
-        for btn_id, stem, ep_url, signup_url in starters:
+        for btn_id, stem, preset_label, signup_url in starters:
             btn = get_optional(self._dlg, btn_id)
             if not btn:
                 continue
             starter = ProviderStarterListener(
                 self._ctx,
                 self._dlg,
-                ep_url,
+                preset_urls[preset_label],
                 signup_url,
                 get_listener=lambda: self._endpoint_listener,
             )

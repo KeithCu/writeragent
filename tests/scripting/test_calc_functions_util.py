@@ -22,7 +22,10 @@ from plugin.scripting.venv.calc_functions_d_h import _dollar_frac
 from plugin.scripting.venv.calc_functions_t_z import _find_match_index
 from plugin.scripting.venv.doc_settings import DocSettings, reset_doc_settings, set_doc_settings
 from plugin.scripting.venv.calc_functions_util import (
+    CalcErrorValue,
+    CalcText,
     DIV0_NAN,
+    ILLEGAL_ARGUMENT_NAN,
     NA_NAN,
     _approx_equal,
     approx_floor,
@@ -809,10 +812,34 @@ def test_cell_text_drops_the_point_zero_of_a_whole_number_float():
     assert cell_text(111.0) == "111"
     assert cell_text(CalcRange([[5.0]])) == "5"
     assert cell_text(1.5) == "1.5"
-    assert cell_text(float("nan")) == "nan"
+    with pytest.raises(CalcErrorValue) as exc_info:
+        cell_text(float("nan"))
+    assert exc_info.value.token == "#NUM!"
     assert cell_text(float("inf")) == "inf"
     assert cell_text(None) == ""
     assert cell_text(" 7 ") == " 7 "
+
+
+@pytest.mark.parametrize(
+    ("value", "expected_token"),
+    [
+        (float("nan"), "#NUM!"),
+        (ILLEGAL_ARGUMENT_NAN, "Err:502"),
+        (NA_NAN, "#N/A"),
+        ("#REF!", "#REF!"),
+        ("Err:502", "Err:502"),
+        (CalcRange([[DIV0_NAN]]), "#DIV/0!"),
+    ],
+)
+def test_py_str_raises_calc_error_value_on_errors(value, expected_token):
+    with pytest.raises(CalcErrorValue) as exc_info:
+        py_str(value)
+    assert exc_info.value.token == expected_token
+
+
+def test_py_str_keeps_literal_and_cell_error_spelled_text():
+    assert py_str(CalcText("#N/A")) == "#N/A"
+    assert py_str(CalcRange([["#N/A"]])) == "#N/A"
 
 
 def test_stack_grids_empty():

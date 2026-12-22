@@ -293,6 +293,7 @@ By default, every flag is off. Users can selectively enable capabilities under *
 ##### Known residuals
 
 - **Library-level file I/O**: File I/O through pandas (`read_csv`, `to_csv`), numpy (`load`, `save`), matplotlib (`plt.savefig` to a path), PIL (`Image.open`, `Image.save`), and DuckDB file I/O stay library-level. Stdlib path helpers such as `configparser.read`, `netrc`, `dbm`, `mailbox`, and `wave` are not gated either.
+- **Code given as text**: The modules that run Python text (`timeit`, `doctest`, `code`, `profile`, …) are blocked. Text that SymPy, statsmodels and patsy run as Python may use the same builtins and attribute names as a script. Other libraries have such functions too, and those are not gated.
 - **Library-level network**: The network flag gates listed network modules (`socket`, `requests`, `urllib`, `http`, `ssl`, etc.). Allowed third-party libraries that embed compiled network clients can perform network I/O.
 - Subprocess isolation remains the primary security boundary.
 
