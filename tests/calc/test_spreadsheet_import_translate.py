@@ -29,6 +29,7 @@ from plugin.calc.spreadsheet_import.preprocess import normalize_lo_formula_for_p
 from plugin.calc.spreadsheet_import.translate import FUNCTION_EMITTERS, TranslationError, translate_formula
 from tests.calc.import_data import BLANK, cell_data, with_blank_flags
 from plugin.scripting.venv.calc_functions_util import nan_error_code
+from plugin.scripting.venv.doc_settings import DocSettings, reset_doc_settings, set_doc_settings
 import pytest
 
 
@@ -1211,12 +1212,31 @@ def test_translate_now_keeps_time_of_day():
     res = translate_formula("=NOW()", "A1")
     assert res.ok and res.code is not None
     expected = (dt.datetime.now() - dt.datetime(1899, 12, 30)) / dt.timedelta(days=1)
-    ns: dict[str, object] = {"np": np, "dt": dt}
+    ns: dict[str, object] = {"np": np, "dt": dt, "calc": calc}
     exec(f"result = {res.code}", ns)
     actual = float(ns["result"])  # type: ignore[arg-type]
     assert abs(actual - expected) < 2.0 / 86400.0
     if expected % 1 != 0:
         assert actual % 1 != 0
+
+
+def test_translate_today_and_now_follow_doc_null_date():
+    today_res = translate_formula("=TODAY()", "A1")
+    now_res = translate_formula("=NOW()", "A1")
+    assert today_res.ok and today_res.code is not None
+    assert now_res.ok and now_res.code is not None
+    token = set_doc_settings(DocSettings(null_date=(1904, 1, 1)))
+    try:
+        today_ns: dict[str, object] = {"np": np, "dt": dt, "calc": calc}
+        exec(f"result = {today_res.code}", today_ns)
+        assert float(today_ns["result"]) == float(dt.date.today().toordinal() - dt.date(1904, 1, 1).toordinal())  # type: ignore[arg-type]
+
+        expected_now = (dt.datetime.now() - dt.datetime(1904, 1, 1)) / dt.timedelta(days=1)
+        now_ns: dict[str, object] = {"np": np, "dt": dt, "calc": calc}
+        exec(f"result = {now_res.code}", now_ns)
+        assert abs(float(now_ns["result"]) - expected_now) < 2.0 / 86400.0  # type: ignore[arg-type]
+    finally:
+        reset_doc_settings(token)
 
 
 def test_translate_match_types():

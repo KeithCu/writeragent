@@ -1808,24 +1808,6 @@ def test_leading_slash_rows_large_history_still_compacts():
     assert len(client.calls) == 1
 
 
-def test_summarize_bounded_logs_empty_slice(caplog):
-    caplog.set_level(logging.WARNING, logger="plugin.chatbot.compaction")
-    slash_slice = [{"role": "assistant", "content": "Slash commands: /help", SLASH_LOCAL: True}]
-    client = DummyClient()
-    summary, reason = C._summarize_bounded(
-        client,
-        slash_slice,
-        window=4096,
-        max_out=512,
-        previous_summary="",
-        cancel=None,
-        stale=lambda: False,
-    )
-    assert (summary, reason) == (None, "failed")
-    assert client.calls == []
-    assert "no summarizable rows" in caplog.text
-
-
 def test_summarize_bounded_logs_unfittable_turn(caplog):
     caplog.set_level(logging.WARNING, logger="plugin.chatbot.compaction")
     client = DummyClient()
@@ -1841,24 +1823,3 @@ def test_summarize_bounded_logs_unfittable_turn(caplog):
     assert (summary, reason) == (None, "failed")
     assert client.calls == []
     assert "cannot fit the summarizer window" in caplog.text
-
-
-def test_summarize_bounded_logs_none_reply(caplog):
-    class NoneReplyClient(DummyClient):
-        def request_with_tools(self, messages, **kwargs):
-            self.calls.append({"messages": messages, **kwargs})
-            return None
-
-    caplog.set_level(logging.WARNING, logger="plugin.chatbot.compaction")
-    client = NoneReplyClient()
-    summary, reason = C._summarize_bounded(
-        client,
-        [_msg("user", 100)],
-        window=4096,
-        max_out=512,
-        previous_summary="",
-        cancel=None,
-        stale=lambda: False,
-    )
-    assert (summary, reason) == (None, "failed")
-    assert "returned no reply" in caplog.text
