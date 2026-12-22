@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from plugin.embeddings.document_research_fts_tool import SearchNearbyFiles
+from plugin.framework.constants import EMBEDDINGS_SCHEMA_VERSION
 from plugin.framework.send_cancellation import SendCancellation
 
 _UNSET = object()
@@ -138,7 +139,7 @@ def test_search_nearby_files_model_change_does_not_query(tmp_path):
     meta.write_text(
         json.dumps(
             {
-                "schema_version": "6",
+                "schema_version": EMBEDDINGS_SCHEMA_VERSION,
                 "embedding_model": "old-model",
                 "chunk_count": "3",
                 "dim": "384",
