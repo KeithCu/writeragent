@@ -17,7 +17,7 @@ from typing import Any, Callable
 
 import numpy as np
 
-from .calc_functions_t_z import vlookup
+from .calc_functions_t_z import table_lookup
 from .calc_functions_util import (
     calc_ceil_floor,
     calc_ceil_floor_xcl,
@@ -1148,7 +1148,8 @@ def hex2oct(number: Any, places: Any = OMITTED) -> str | float:
 
 
 def hlookup(lookup_val: Any, table: Any, row_index: Any, is_sorted: Any = True) -> Any:
-    return vlookup(lookup_val, as_2d(table).T, row_index, is_sorted)
+    # HLOOKUP searches the first row without Calc's binary search (it is for rows only).
+    return table_lookup(lookup_val, as_2d(table).T, row_index, is_sorted, by_row=False)
 
 
 @propagate_errors

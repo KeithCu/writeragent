@@ -1854,6 +1854,220 @@ def sorted_match(lookup_val: Any, keys: Iterable[Any]) -> int | None:
     return max((i for i, value in enumerate(keys) if _matches(value)), default=None)
 
 
+# ASCII punctuation and symbols in ICU's root collation order, which Calc's collator follows.
+_ICU_PUNCTUATION_ORDER = "_-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$"
+
+
+def collation_key(text: str) -> tuple[tuple[tuple[int, str], ...], str]:
+    """An approximation of Calc's case-insensitive collator (ICU) for comparing two texts.
+
+    Letters compare without accents first and accents break a tie, case is ignored, and spaces,
+    then punctuation, then digits sort before letters.
+    """
+    folded = unicodedata.normalize("NFD", text.casefold())
+    base = "".join(ch for ch in folded if not unicodedata.combining(ch))
+
+    def rank(ch: str) -> tuple[int, str]:
+        if ch.isspace():
+            return (0, ch)
+        if ch.isdigit():
+            return (2, ch)
+        if ch.isalpha():
+            return (3, ch)
+        order = _ICU_PUNCTUATION_ORDER.find(ch)
+        return (1, chr(order + 32) if order >= 0 else ch)
+
+    return tuple(rank(ch) for ch in base), folded
+
+
+def _collate(a: str, b: str) -> int:
+    ka, kb = collation_key(a), collation_key(b)
+    return (ka > kb) - (ka < kb)
+
+
+def _is_search_pattern(text: str, mode: str) -> bool:
+    """True when Calc reads *text* as a pattern under the search settings *mode*
+    (DetectSearchType with MayBeWildcard or MayBeRegExp, interpr1.cxx)."""
+    if mode.startswith("w"):
+        return any(ch in text for ch in "*?~")
+    if mode.startswith("r"):
+        return any(ch in text for ch in ".[]{}()*+?\\^$|")
+    return False
+
+
+def sorted_lookup(lookup_val: Any, keys: Sequence[Any], *, by_row: bool = True) -> int | None:
+    """Position VLOOKUP or HLOOKUP finds with sorted lookup on, as Calc finds it in a cell range.
+
+    A port of ScQueryCellIterator::FindEqualOrSortedLastInRange with BinarySearch
+    (sc/source/core/data/queryiter.cxx), which VLOOKUP and HLOOKUP use for a range
+    (CalculateLookup, interpr1.cxx). Calc first tries a binary search for the last key <= the
+    value (VLOOKUP only, rows), then walks on from there or from the start and stops at the first
+    key that does not fit, so unsorted keys give Calc's answer rather than the last smaller key.
+    A number looks only at number cells; text looks at text and passes over numbers but
+    cannot end on one. An equal key moves to the last of a run of equal keys. Empty cells are
+    skipped.
+    """
+    if isinstance(lookup_val, str) and _is_search_pattern(lookup_val, search_mode()):
+        # With a wildcard or regular expression Calc keeps on looking for a key that matches
+        # the pattern and takes the last of the first run of matching keys
+        # (FindEqualOrSortedLastInRange, queryiter.cxx); with none it keeps the sorted answer.
+        matches = [isinstance(k, str) and criterion_text_match(lookup_val, k) for k in keys]
+        if any(matches):
+            first = matches.index(True)
+            last = first
+            while last + 1 < len(matches) and matches[last + 1]:
+                last += 1
+            return last
+    cells: list[Any] = [None if is_range_blank(v) else v for v in keys]
+    by_text = isinstance(lookup_val, str)
+    number_query = None if by_text else _lookup_number(lookup_val)
+    if not by_text and number_query is None:
+        return None
+    query: float = 0.0 if number_query is None else number_query
+    n = len(cells)
+
+    def is_text(v: Any) -> bool:
+        return isinstance(v, str) and not is_coded_error(v)
+
+    def number(v: Any) -> float | None:
+        return None if v is None or isinstance(v, str) or is_coded_error(v) else _lookup_number(v)
+
+    def valid(v: Any, op: str, range_lookup: bool) -> tuple[bool, bool]:
+        """(matches, equal) for one non-empty cell, like ScQueryEvaluator::ValidQuery."""
+        if by_text:
+            if is_text(v):
+                res = _collate(v, lookup_val)
+                return (res <= 0 if op == "<=" else res == 0), res == 0
+            # A number is below any text in a range lookup (compareByRangeLookup).
+            return (range_lookup and op == "<=" and number(v) is not None), False
+        num = number(v)
+        if num is None:
+            return False, False
+        eq = approx_equal(num, query)
+        return (eq or (op == "<=" and num < query)), eq
+
+    def perform(start: int, op: str, range_lookup: bool, ignore_strings: bool) -> tuple[int | None, bool]:
+        """ScQueryCellIteratorBase::PerformQuery with stop on mismatch: (row, equal)."""
+        all_string_ignore = ignore_strings and not by_text
+        first_string_ignore = ignore_strings and by_text and start == 0
+        i = start
+        while i < n:
+            v = cells[i]
+            if v is None:
+                # Across rows an empty cell keeps the first-text allowance; HLOOKUP moves to the
+                # next column, which ends it.
+                first_string_ignore = first_string_ignore and by_row
+                i += 1
+                continue
+            if all_string_ignore and is_text(v):
+                i += 1
+                first_string_ignore = False
+                continue
+            ok, eq = valid(v, op, range_lookup)
+            if ok:
+                return i, eq
+            if not (first_string_ignore and is_text(v)):
+                return None, False
+            i += 1
+            first_string_ignore = False
+        return None, False
+
+    def binary_search() -> tuple[bool, int]:
+        """ScQueryCellIteratorBase::BinarySearch for <=: (in range, start row)."""
+        row = 0
+        if by_text and row < n and is_text(cells[row]) and _collate(cells[row], lookup_val) > 0:
+            row += 1
+        while row < n and cells[row] is None:
+            row += 1
+        if not by_text:
+            while row < n and (cells[row] is None or is_text(cells[row])):
+                row += 1
+        rows = [r for r in range(row, n) if cells[r] is not None]
+        if not rows:
+            return False, n
+        lo, hi = 0, len(rows) - 1
+        last_in_range = lo
+        first = cells[rows[0]]
+        last_num = number(first) if not is_text(first) else None
+        last_value = -sys.float_info.max if last_num is None else last_num
+        last_text = first if is_text(first) else ""
+        found: int | None = None
+        order_broken = False
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            v = cells[rows[mid]]
+            if is_text(v) and by_text:
+                res = _collate(v, lookup_val)
+                if res < 0:
+                    if _collate(last_text, v) <= 0:
+                        last_text, last_in_range = v, mid
+                    else:
+                        order_broken = True
+                        break
+            elif not is_text(v) and not by_text:
+                num = number(v)
+                num = 0.0 if num is None else num
+                if num < query and not approx_equal(num, query):
+                    res = -1
+                    if last_value <= num:
+                        last_value, last_in_range = num, mid
+                    else:
+                        order_broken = True
+                        break
+                elif num > query and not approx_equal(num, query):
+                    res = 1
+                else:
+                    res = 0
+            elif by_text:
+                res = -1  # a number is below any text
+                last_in_range = mid
+            else:
+                res = 1  # text is above any number
+            if res < 0:
+                lo = mid + 1
+            elif res > 0:
+                if mid == 0:
+                    break
+                hi = mid - 1
+            else:
+                found, last_in_range, lo = mid, mid, mid + 1
+        if order_broken:
+            return False, rows[0]
+        if found is not None:
+            lo, in_range = found, True
+        else:
+            in_range = lo != 0
+            lo = last_in_range
+        if lo <= hi:
+            return in_range, rows[lo]
+        return False, n
+
+    in_range, start = binary_search() if by_row else (False, 0)
+    if in_range:
+        found, equal = perform(start, "<=", False, True)
+        range_lookup = False
+    else:
+        found, equal = perform(0, "<=", True, True)
+        range_lookup = True
+    if found is None:
+        return None
+    while not equal:
+        nxt, nxt_equal = perform(found + 1, "<=", range_lookup, True)
+        if nxt is None:
+            break
+        found, equal = nxt, nxt_equal
+    if not equal:
+        if range_lookup and not valid(cells[found], "<=", False)[0]:
+            return None
+        return found
+    # On an equal key, move to the last of the run of equal keys.
+    while True:
+        nxt, _stopped = perform(found + 1, "=", range_lookup, False)
+        if nxt is None:
+            return found
+        found = nxt
+
+
 def _parse_criterion(crit: Any) -> Callable[[Any], bool]:
     """Parse an Excel/Calc condition (e.g. '>5', '<=10', '<>apple', '*item*', '=') into a matcher callable."""
     crit = cell_value(crit)
