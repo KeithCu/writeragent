@@ -33,7 +33,7 @@ Open the workbook in Calc and choose **WriterAgent → Convert Sheet to Python�
 | Option | Default | Meaning |
 | --- | --- | --- |
 | Scope | Active sheet | Or the selected range: only its formulas convert, and a new sheet still holds the whole sheet. There is no "all sheets" |
-| Output mode | New sheet | A copy of the sheet, `PythonImport` (then `PythonImport 2`, …), with the converted formulas in it. "In-place replacement" changes the sheet itself |
+| Output mode | New sheet | A copy of the sheet at the end of the workbook, `PythonImport` (then `PythonImport 2`, …), with the converted formulas in it. "In-place replacement" changes the sheet itself |
 | Verify recalc | on | Compares every converted cell with Calc's value and puts the Calc formula back where they differ |
 | Vectorize columns when safe | on | Lets a filled-down column of one simple formula share one piece of code |
 
