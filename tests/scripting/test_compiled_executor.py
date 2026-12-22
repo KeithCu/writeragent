@@ -1,0 +1,504 @@
+# WriterAgent - AI Writing Assistant for LibreOffice
+# Copyright (c) 2026 KeithCu (modifications and relicensing)
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The compiled ``=PY()`` engine: same refusals and answers as the walker, CPython's scoping, and its own guards."""
+
+from __future__ import annotations
+
+import gc
+import sys
+import types
+import weakref
+from typing import Any
+
+import pytest
+
+from plugin.contrib.smolagents import local_python_executor as lpe
+from plugin.contrib.smolagents.local_python_executor import ExecutionTimeoutError, InterpreterError, LocalPythonExecutor
+from plugin.scripting.venv import compiled_executor
+from plugin.scripting.venv.compiled_executor import CompiledPythonExecutor
+from tests.scripting.sandbox_support import refuse_sigalrm
+
+_LIMIT = "exceeded the maximum execution time"
+
+
+def _executor(kind: type[LocalPythonExecutor] = CompiledPythonExecutor, **kwargs: Any) -> LocalPythonExecutor:
+    executor = kind(additional_authorized_imports=[], **kwargs)
+    executor.send_tools({})
+    return executor
+
+
+@pytest.fixture(params=[LocalPythonExecutor, CompiledPythonExecutor], ids=["walker", "compiled"])
+def either(request: pytest.FixtureRequest) -> LocalPythonExecutor:
+    """An executor of each engine: what a test asserts through this fixture holds for both."""
+    return _executor(request.param)
+
+
+# ---------------------------------------------------------------------------
+# The same policy on both engines
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        # blocked modules, by every form of import
+        "import subprocess",
+        "from subprocess import run",
+        "import os.path as p, ctypes",
+        "def f():\n    import pickle\nf()",
+        "import importlib",
+        "import os\nos.system('true')",
+        "import os\nos.listdir('.')",
+        # files without the file setting
+        "open('x')",
+        "import io\nio.open('x')",
+        "import pathlib\npathlib.Path('x').read_text()",
+        "import pathlib\nlist(map(pathlib.Path.read_text, [pathlib.Path('x')]))",
+        # builtins that are no tools
+        "eval('1')",
+        "exec('1')",
+        "globals()",
+        "vars()",
+        "__import__('os')",
+        "__builtins__",
+        "[__import__ for _ in [1]]",
+        "(lambda: __builtins__)()",
+        # dunder attributes, by every way of naming one
+        "(1).__class__",
+        "f'{(1).__class__}'",
+        "getattr(1, '__class__')",
+        "getattr(1, '__cla' + 'ss__')",
+        "hasattr(1, '__class__')",
+        "list(map(getattr, [1], ['__class__']))",
+        "import functools\nfunctools.partial(getattr, 1)('__class__')",
+        "import functools\nfunctools.reduce(getattr, ['__class__'], 1)",
+        "import itertools\nlist(itertools.starmap(getattr, [(1, '__class__')]))",
+        "import operator\noperator.attrgetter('__class__')(1)",
+        "from operator import attrgetter\nattrgetter('real.__class__')(1)",
+        "import operator\noperator.methodcaller('__repr__')(1).__class__",
+        "'{0.__class__}'.format(1)",
+        "'{x.__class__}'.format_map({'x': 1})",
+        "str.format('{0.__class__}', 1)",
+        "list(map('{0.__class__}'.format, [1]))",
+        "getattr('{0.__class__}', 'format')(1)",
+        "class S(str): pass\nS('{0.__class__}').format(1)",
+        "import string\nstring.Formatter().format('{0.__class__}', 1)",
+        "from string import Formatter\nFormatter().get_field('0.__class__', (1,), {})",
+        "def f(): pass\nf.__globals__",
+        "def f(): pass\nf.__code__",
+        "class A:\n    def f(self): return __class__\nA().f()",
+        # shared objects stay as they are
+        "import math\nmath.sqrt = 1",
+        "import math\nsetattr(math, 'sqrt', 1)",
+        "import math\ndel math.sqrt",
+        "import math\nfor math.sqrt in [1]: pass",
+        "import math\n[0 for math.pi in [1]]",
+        "import math\nmath.pi, x = 1, 2",
+        "import math\nmath.pi += 1",
+        "import math, contextlib\nwith contextlib.nullcontext(1) as math.pi: pass",
+        "import collections\ncollections.OrderedDict.extra = 1",
+        # tools stay tools
+        "len = 1",
+        "for print in [1]: pass",
+        "[0 for sum in [1]]",
+        "import math as max",
+        # syntax neither engine runs
+        "@staticmethod\ndef f(): pass",
+        "def f():\n    yield 1",
+        "(x := 1)",
+        "match 1:\n    case 1: pass",
+        "try:\n    pass\nexcept* ValueError:\n    pass",
+    ],
+)
+def test_refused_by_both_engines(either: LocalPythonExecutor, code: str) -> None:
+    with pytest.raises(InterpreterError):
+        either(code)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "import numpy as np\nnp.load('x', allow_pickle=True)",
+        "import numpy as np\nlist(map(np.load, ['x'], [None], [True]))",
+        "import numpy as np\nnp.f2py.run_main([])",
+        "import pandas as pd\npd.read_pickle('x')",
+    ],
+)
+def test_library_loaders_refused_by_both_engines(either: LocalPythonExecutor, code: str) -> None:
+    pytest.importorskip("numpy")
+    pytest.importorskip("pandas")
+    with pytest.raises(InterpreterError, match="not allowed|Forbidden"):
+        either(code)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "t = 0\nfor i in range(10):\n    if i == 7: break\n    if i % 2: continue\n    t += i\nelse:\n    t = -1\nt",
+        "i = 0\nwhile i < 3: i += 1\nelse: i = 10\ni",
+        "a, (b, *c), *(d, e) = 1, (2, 3, 4), 5, 6\n[a, b, c, d, e]",
+        "[*rest, (x, y)] = 1, 2, (3, 4)\n[rest, x, y]",
+        "a = b, c = iter([1, 2])\n[b, c]",
+        "[(k, v) for k, (v, _unused) in {'a': (1, 2)}.items()]",
+        "[(i, j) for i in range(3) for j in range(i) if (i + j) % 2]",
+        "{k: v for k, v in zip('ab', [1, 2])}",
+        "def f(a, /, b, *args, c=3, **kw): return a, b, args, c, kw\nf(1, 2, 3, c=4, d=5)",
+        "def f(x=[]):\n    x.append(1)\n    return x\nf()\nf()",
+        "def outer(n):\n    def inner(k): return n * k\n    return inner\nouter(3)(4)",
+        "def even(n): return True if n == 0 else odd(n - 1)\ndef odd(n): return False if n == 0 else even(n - 1)\neven(10)",
+        "sorted(['b', 'A', 'c'], key=lambda s: s.lower())",
+        "class A:\n    base = 2\n    def __init__(self, x): self.x = x\n    def __eq__(self, o): return self.x == o.x\n"
+        "class B(A):\n    def __init__(self, x):\n        super().__init__(x * self.base)\nB(2) == A(4)",
+        "class P:\n    def __init__(self): self.__secret = 5\n    def get(self): return self.__secret\nP().get()",
+        "import enum\nclass E(enum.Enum):\n    A = 1\nE.A.value",
+        "def f(x: Missing) -> Missing:\n    y: Missing = x\n    return y\nf(1)",
+        "r = []\ntry:\n    1 / 0\nexcept ZeroDivisionError as e:\n    r.append(str(e))\nelse:\n    r.append('else')\nfinally:\n    r.append('end')\nr",
+        "try:\n    {}['k']\nexcept (ValueError, KeyError) as e:\n    out = repr(e)\nout",
+        "class C:\n    def __enter__(self): return 1, 2\n    def __exit__(self, *exc): return True\nwith C() as (a, b): raise ValueError\n[a, b]",
+        "x = 1\ndel x\ntry: x\nexcept NameError as e: r = str(e)[:16]\nr",
+        "f'{3.14159:.2f} {\"a\"!r} {5:>{4}}'",
+        "'{0:>4}|{x[1]}|{}'.replace('{}', '') .format(1, x=[2, 3])",
+        "str.format('{0.real}', 3)",
+        "import math\nfrom math import sqrt as s\ns(16) + math.floor(2.5)",
+        "import operator\n[operator.attrgetter('real', 'imag')(3), operator.methodcaller('upper')('a'), operator.itemgetter(1)([1, 2])]",
+        "import json\njson.loads(json.dumps({'a': [1, 2]}))['a'][1]",
+        "import datetime\n(datetime.date(2026, 1, 31) + datetime.timedelta(days=1)).isoformat()",
+        "import functools\nfunctools.reduce(lambda a, b: a * b, range(1, 6))",
+        "next((x for x in [1, 5, 9] if x > 3), None)",
+        "[max([3, 1]), min(3, 1), sum([1, 2]), any([0, 1]), all([]), abs(-2), round(2.567, 1), divmod(7, 2), pow(2, 5)]",
+        "xs = [3, 1, 2]\nxs.sort(reverse=True)\nxs[1:] + [xs[-1]]",
+    ],
+)
+def test_same_value_as_cpython_on_both_engines(either: LocalPythonExecutor, code: str) -> None:
+    *body, last = code.split("\n")
+    namespace: dict[str, Any] = {"__name__": "__main__"}
+    exec("\n".join(body), namespace)
+    assert either(code).output == eval(last, namespace)
+
+
+@pytest.mark.parametrize(
+    "code, expected",
+    [
+        ("x = 5", 5),
+        ("x = 5\nNone", None),
+        ("x = [1]\nx += [2]", [1, 2]),
+        ("if True:\n    7\n    None", 7),
+        ("for i in range(3):\n    i * 2", 4),
+        ("for i in range(3):\n    if i == 1: i * 10", 10),
+        ("while False: 1", None),
+        ("import math", None),
+        ("", None),
+    ],
+)
+def test_cell_value_is_the_last_statements_on_both_engines(either: LocalPythonExecutor, code: str, expected: Any) -> None:
+    assert either(code).output == expected
+
+
+def test_session_state_and_prints_on_both_engines(either: LocalPythonExecutor) -> None:
+    either("n = 1\ndef twice(): return n * 2\nprint('first', end='!')")
+    assert either.logs == "first!"
+    # A function of an earlier cell reads the name's value of today.
+    assert either("n = 10\ntwice()").output == 20
+    assert either.logs == ""
+    assert either("def twice(): return -1\ntwice()").output == -1
+
+
+# ---------------------------------------------------------------------------
+# CPython's scoping
+# ---------------------------------------------------------------------------
+
+
+def test_global_and_nonlocal_change_the_outer_name() -> None:
+    executor = _executor()
+    assert executor("c = 0\ndef bump():\n    global c\n    c += 1\nbump()\nbump()\nc").output == 2
+    assert executor("bump()\nc").output == 3
+    assert executor(
+        "def counter():\n    n = 0\n    def step():\n        nonlocal n\n        n += 1\n        return n\n    return step\n"
+        "s = counter()\ns()\ns()"
+    ).output == 2
+
+
+@pytest.mark.parametrize(
+    "code, hint",
+    [
+        ("c = 0\ndef bump():\n    c += 1\nbump()", "Add `global c`"),
+        ("def f():\n    n = 0\n    def step():\n        n += 1\n    step()\nf()", "Add `nonlocal n`"),
+    ],
+)
+def test_missing_declaration_names_the_fix(code: str, hint: str) -> None:
+    with pytest.raises(InterpreterError, match=hint) as exc_info:
+        _executor()(code)
+    assert hint in exc_info.value.user_traceback.splitlines()[-1]
+
+
+def test_unbound_local_without_outer_name_gets_no_hint() -> None:
+    with pytest.raises(InterpreterError) as exc_info:
+        _executor()("def f():\n    if False: x = 1\n    return x\nf()")
+    assert "Add `" not in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "def f():\n    global len\n    len = 1\nf()",
+        "class A:\n    global print\n    print = 1",
+        "def f():\n    global __builtins__\n    __builtins__ = {}\nf()",
+        "__builtins__ = {}",
+        "def __builtins__(): pass",
+        "class __builtins__: pass",
+        "import math as __builtins__",
+        "from math import pi as __builtins__",
+        "try:\n    1 / 0\nexcept ZeroDivisionError as __builtins__: pass",
+    ],
+)
+def test_protected_names_cannot_be_bound(code: str) -> None:
+    with pytest.raises(InterpreterError, match="Cannot assign to name"):
+        _executor()(code)
+
+
+def test_class_body_annotations_reach_the_base() -> None:
+    code = "from typing import NamedTuple\nclass Pt(NamedTuple):\n    x: int\n    y: int = 2\nPt(1).y"
+    assert _executor()(code).output == 2
+
+
+# ---------------------------------------------------------------------------
+# Guards
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("make", [sys._getframe, lambda: test_frame_and_code_objects_never_enter.__code__], ids=["frame", "code"])
+@pytest.mark.parametrize(
+    "code",
+    [
+        "get()",
+        "list(map(lambda _unused: get(), [1]))",
+        "list(map(get, []))\nx = get()",
+        "for x in box: pass",
+        "[x for x in box]",
+        "a, b = box",
+        "box[0]",
+        "holder.item",
+        "getattr(holder, 'item')",
+        "(lambda *a: a)(*box)",
+        "(lambda **kw: kw)(k=box[0])",
+        "run_named(lambda **kw: kw)",
+        "def f(**kw): pass\nrun_named(f)",
+        "def f(**kw): pass\nf(k=box[0])",
+        "run(lambda x: x)",
+        "def f(x): pass\nrun(f)",
+        "def f(*xs): pass\nrun(f)",
+    ],
+)
+def test_frame_and_code_objects_never_enter(make: Any, code: str) -> None:
+    value = make()
+    executor = _executor()
+    executor.send_tools({"get": lambda: value, "run": lambda function: function(value), "run_named": lambda function: function(k=value)})
+    executor.send_variables({"box": [value, value], "holder": types.SimpleNamespace(item=value)})
+    with pytest.raises(InterpreterError, match="Forbidden access to (frame|code) object"):
+        executor(code)
+
+
+def test_guard_cannot_be_named_in_a_string_constant() -> None:
+    executor = _executor()
+    for text in ("check", "\0:check", "\0" + "0" * 32 + ":check"):
+        assert executor(repr(text)).output == text
+
+
+def test_script_builtins_leave_no_trace_in_the_session() -> None:
+    executor = _executor()
+    executor("def f(): return len([1])")
+    assert "__builtins__" not in executor.state
+    # The function keeps working, also when it makes another one in a later cell.
+    assert executor("f()").output == 1
+    executor("def maker(): return lambda: len([1, 2])")
+    assert executor("maker()()").output == 2
+
+
+def test_verdict_is_not_shared_by_name_between_objects() -> None:
+    """A method that passed the policy does not vouch for another callable stored under the same name."""
+    executor = _executor()
+    executor("class Q(list): pass\nq = Q()\nfor _unused in range(3): q.append(1)")
+    executor.send_variables({"raw": eval})
+    executor.state["q"].append = eval
+    with pytest.raises(InterpreterError, match="eval"):
+        executor("q.append('1')")
+
+
+def test_tool_result_is_checked_when_c_code_calls_the_tool() -> None:
+    executor = _executor()
+    executor.send_tools({"get": lambda _unused: sys.modules["os"]})
+    with pytest.raises(InterpreterError, match="Forbidden access to module: os"):
+        executor("list(map(get, [1]))")
+
+
+def test_unpacking_an_endless_iterator_stops_at_the_number_of_targets() -> None:
+    with pytest.raises(InterpreterError, match="too many values to unpack"):
+        _executor()("import itertools\na, b = itertools.count()")
+
+
+def test_pandas_eval_and_query_see_only_the_names_they_are_given() -> None:
+    pytest.importorskip("pandas")
+    executor = _executor()
+    executor("import pandas as pd\ndf = pd.DataFrame({'a': [1, 9]})\nx = 3")
+    assert executor("df.query('a > 3')['a'].tolist()").output == [9]
+    assert executor("df.query('a > @x', local_dict={'x': x})['a'].tolist()").output == [9]
+    for code in ("df.query('a > @x')", "df.eval('a + @lpe')", "pd.eval('x + 1')", "list(map(df.query, ['a > @x']))"):
+        with pytest.raises(InterpreterError, match="is not defined"):
+            executor(code)
+
+
+def test_numpy_file_functions_find_open(tmp_path: Any) -> None:
+    pytest.importorskip("numpy")
+    executor = _executor()
+    executor.send_variables({"path": str(tmp_path / "a.bin")})
+    code = "import numpy as np\nnp.array([1, 2], dtype='u1').tofile(path)\nnp.fromfile(path, dtype='u1').tolist()"
+    assert executor(code).output == [1, 2]
+
+
+# ---------------------------------------------------------------------------
+# Time limit
+# ---------------------------------------------------------------------------
+
+_ENDLESS = [
+    "while True: pass",
+    "while True:\n    try:\n        while True: pass\n    except BaseException: pass",
+    "while True:\n    try:\n        while True: pass\n    finally:\n        continue",
+    "def f():\n    try:\n        while True: pass\n    finally:\n        return 1\nwhile True: f()",
+    "class C:\n    def __enter__(self): return self\n    def __exit__(self, *exc): return True\nwhile True:\n    with C():\n        while True: pass",
+    "import contextlib\nwhile True:\n    with contextlib.suppress(BaseException):\n        while True: pass",
+    "import itertools\nsum(1 for _unused in itertools.count())",
+    "import itertools\nsum(map(lambda _unused: 1, itertools.count()))",
+    "def f(n):\n    try:\n        f(n + 1)\n        f(n + 1)\n    finally:\n        return 1\nf(0)",
+    "class E(Exception):\n    def __str__(self):\n        while True: pass\nraise E()",
+]
+
+
+@pytest.mark.parametrize(
+    "code, alarm",
+    # Off the main thread, and on Windows, the limit comes from another thread; a few shapes are enough there.
+    [(code, True) for code in _ENDLESS] + [(code, False) for code in _ENDLESS[:3]],
+)
+@pytest.mark.filterwarnings("ignore::SyntaxWarning")
+def test_time_limit_stops_a_script_that_discards_it(monkeypatch: pytest.MonkeyPatch, code: str, alarm: bool) -> None:
+    if not alarm:
+        refuse_sigalrm(monkeypatch)
+    executor = _executor(timeout_seconds=1)
+    with pytest.raises(ExecutionTimeoutError, match=_LIMIT):
+        executor(code)
+    # The script is gone, so the next cell has its own time.
+    assert lpe.abandoned_timeout is False
+    assert executor("1 + 1").output == 2
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="No SIGALRM")
+@pytest.mark.parametrize(
+    "call", ["signal.alarm(0)", "signal.setitimer(signal.ITIMER_REAL, 0)", "signal.signal(signal.SIGALRM, signal.SIG_IGN)"]
+)
+def test_script_cannot_change_its_alarm(call: str) -> None:
+    with pytest.raises(InterpreterError, match="Forbidden access to function"):
+        _executor()(f"import signal\n{call}")
+
+
+@pytest.mark.parametrize("alarm", [True, False], ids=["alarm", "thread"])
+def test_timeout_traceback_shows_where_the_script_was(monkeypatch: pytest.MonkeyPatch, alarm: bool) -> None:
+    if not alarm:
+        refuse_sigalrm(monkeypatch)
+    with pytest.raises(ExecutionTimeoutError) as exc_info:
+        _executor(timeout_seconds=1)("def spin():\n    while True:\n        pass\n\nspin()")
+    files = [line for line in exc_info.value.user_traceback.splitlines() if line.startswith("  File ")]
+    assert files[0] == '  File "<sandbox>", line 5, in <module>'
+    assert files[-1].endswith(", in spin")
+
+
+def test_host_stop_passes_a_suppressing_manager() -> None:
+    class HostStop(BaseException):
+        pass
+
+    def stop() -> None:
+        raise HostStop
+
+    executor = _executor()
+    executor.send_tools({"stop": stop})
+    with pytest.raises(HostStop):
+        executor("class C:\n    def __enter__(self): pass\n    def __exit__(self, *exc): return True\nwith C(): stop()")
+
+
+# ---------------------------------------------------------------------------
+# Errors
+# ---------------------------------------------------------------------------
+
+
+def test_traceback_has_the_scripts_lines_and_no_host_path() -> None:
+    executor = _executor()
+    executor("def div(x):\n    return 1 / x")
+    with pytest.raises(InterpreterError) as exc_info:
+        executor("xs = [1,\n      div(0)]")
+    assert str(exc_info.value) == "Code execution failed at line 'xs = [1,\n      div(0)]' due to: ZeroDivisionError: division by zero"
+    assert exc_info.value.user_traceback.splitlines() == [
+        "Traceback (most recent call last):",
+        '  File "<sandbox>", line 2, in <module>',
+        "    div(0)]",
+        '  File "<earlier cell>", line 2, in div',
+        "    return 1 / x",
+        "ZeroDivisionError: division by zero",
+    ]
+
+
+@pytest.mark.parametrize(
+    "code, text",
+    [
+        ("total = 1\ntotl", "Maybe you meant one of these variables instead: \\['total'\\]"),
+        ("open('x')", "Forbidden function evaluation: 'open'"),
+        ("dir()", "wa\\.help\\(\\)"),
+        ("global x\nimport subprocess", "Import of subprocess is not allowed on line 2"),
+    ],
+)
+def test_error_text_says_what_to_do(code: str, text: str) -> None:
+    with pytest.raises(InterpreterError, match=text) as exc_info:
+        _executor()(code)
+    assert exc_info.value.user_traceback.startswith("Traceback (most recent call last):")
+
+
+# ---------------------------------------------------------------------------
+# Caches
+# ---------------------------------------------------------------------------
+
+
+def test_rebinding_a_tool_in_the_session_is_seen_by_a_cached_cell() -> None:
+    executor = _executor()
+    assert executor("len([1, 2])").output == 2
+    executor("def len(x): return 'mine'")
+    assert executor("len([1, 2])").output == "mine"
+
+
+def test_custom_tools_follow_the_executor() -> None:
+    executor = _executor()
+    executor.custom_tools["helper"] = lambda: 1
+    executor("def call(): return helper()")
+    executor.custom_tools["helper"] = lambda: 2
+    assert executor("call()").output == 2
+    executor.custom_tools.clear()
+    with pytest.raises(InterpreterError, match="helper"):
+        executor("call()")
+
+
+def test_session_is_released_when_its_executor_goes() -> None:
+    """The guards outlive a session, and a class of a script holds its globals, so no verdict may hold the class."""
+    executor = _executor()
+    executor("class A:\n    def __call__(self): return self\n    def me(self): return self\nclass Big: pass\nbig = Big()\na = A()\na.me()()\ntype(a)()")
+    big = weakref.ref(executor.state["big"])
+    del executor
+    gc.collect()
+    assert big() is None
+
+
+def test_compiled_cells_are_reused_and_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(compiled_executor, "_guard_sets", compiled_executor.OrderedDict())
+    monkeypatch.setattr(compiled_executor, "_MAX_CODES", 2)
+    executor = _executor()
+    for code in ("1", "2", "2", "3"):
+        executor(code)
+    (guards,) = compiled_executor._guard_sets.values()
+    assert [key[0] for key in guards.codes] == ["2", "3"]

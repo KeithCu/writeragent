@@ -59,13 +59,17 @@ _DEFAULT_MAX_ENTRIES = 256
 _MAX_CACHED_SOURCE_CHARS = 65536
 
 
-@deal.pre(lambda module, authorized_imports: _deal_sandbox_imports_ok(authorized_imports))
+@deal.pre(lambda module, authorized_imports, extra_syntax=frozenset(): _deal_sandbox_imports_ok(authorized_imports))
 @deal.post(lambda result: result is None or (isinstance(result, tuple) and len(result) == 2 and isinstance(result[0], str)))
 def validate_sandbox_ast(
     module: ast.Module,
     authorized_imports: Sequence[str],
+    extra_syntax: frozenset[type[ast.stmt]] = frozenset(),
 ) -> tuple[str, int | None] | None:
-    """Return ``(error_message, lineno)`` if *module* violates sandbox policy, else ``None``."""
+    """Return ``(error_message, lineno)`` if *module* violates sandbox policy, else ``None``.
+
+    *extra_syntax* is what the calling engine runs beyond the walker's ``_HANDLERS``.
+    """
     # AST walk on a symbolic module hangs deep check.
     # crosshair: off
     effective_blocked = tuple(active_blocked_imports())
@@ -74,7 +78,7 @@ def validate_sandbox_ast(
         if isinstance(node, (ast.stmt, ast.expr)):
             node_type = type(node)
             # ExceptHandler is handled inside evaluate_try rather than in evaluate_ast.
-            if node_type not in _HANDLERS and node_type is not ast.ExceptHandler:
+            if node_type not in _HANDLERS and node_type is not ast.ExceptHandler and node_type not in extra_syntax:
                 lineno = node.lineno
                 return f"{node.__class__.__name__} is not supported on line {lineno}.", lineno
         if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.decorator_list:
@@ -127,15 +131,16 @@ def _fingerprint(names: tuple[str, ...]) -> str:
     # the policy. Sort and dedupe or the same allowlist misses the cache.
     # Names are joined with newline. A newline or NUL in a name would alias
     # two allowlists; test_blocked_entries_fit_cache_key locks that out.
-    # _cache_key then joins source and this fingerprint with NUL. Neither
+    # _cache_key then joins source and these fingerprints with NUL. No
     # fingerprint contains NUL, so the key material splits uniquely at its
-    # last two NULs, and a NUL inside the source cannot alias another key.
+    # last three NULs, and a NUL inside the source cannot alias another key.
     return "\n".join(sorted(set(names)))
 
 
 def _cache_key(
     code: str,
     authorized_imports: Sequence[str],
+    extra_syntax: frozenset[type[ast.stmt]] = frozenset(),
 ) -> str:
     # crosshair: off
     blocked = active_blocked_imports()
@@ -145,6 +150,8 @@ def _cache_key(
         + _fingerprint(tuple(authorized_imports))
         + "\0"
         + _fingerprint(tuple(blocked))
+        + "\0"
+        + _fingerprint(tuple(node_type.__name__ for node_type in extra_syntax))
     )
     return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
@@ -184,6 +191,7 @@ def _format_syntax_error(exc: SyntaxError) -> str:
 def _build_entry(
     code: str,
     authorized_imports: Sequence[str],
+    extra_syntax: frozenset[type[ast.stmt]],
 ) -> HotEntry:
     # A long 1+1+... chain makes ast.parse or validate_sandbox_ast raise
     # RecursionError. That is bad user source, not an internal fault: return
@@ -199,7 +207,7 @@ def _build_entry(
                 error=f"Code parsing failed due to: {type(exc).__name__}: {exc}",
             )
         compile(module, "<sandbox>", "exec", dont_inherit=True)
-        rejection = validate_sandbox_ast(module, authorized_imports)
+        rejection = validate_sandbox_ast(module, authorized_imports, extra_syntax)
         if rejection is None:
             return HotEntry(module=module, error=None)
         msg, lineno = rejection
@@ -215,21 +223,22 @@ def _build_entry(
         return HotEntry(module=None, error="Code parsing failed: expression is too deeply nested")
 
 
-@deal.pre(lambda code, authorized_imports: _deal_sandbox_imports_ok(authorized_imports) and _deal_sandbox_code_ok(code))
+@deal.pre(lambda code, authorized_imports, extra_syntax=frozenset(): _deal_sandbox_imports_ok(authorized_imports) and _deal_sandbox_code_ok(code))
 def get_hot_entry(
     code: str,
     authorized_imports: Sequence[str],
+    extra_syntax: frozenset[type[ast.stmt]] = frozenset(),
 ) -> HotEntry:
     """Return cached or freshly built parse + static validation for *code*."""
     # crosshair: off
     if len(code) > _MAX_CACHED_SOURCE_CHARS:
-        return _build_entry(code, authorized_imports)
-    key = _cache_key(code, authorized_imports)
+        return _build_entry(code, authorized_imports, extra_syntax)
+    key = _cache_key(code, authorized_imports, extra_syntax)
     with _lock:
         if key in _cache:
             _cache.move_to_end(key)
             return _cache[key]
-    entry = _build_entry(code, authorized_imports)
+    entry = _build_entry(code, authorized_imports, extra_syntax)
     with _lock:
         _cache[key] = entry
         if len(_cache) > _DEFAULT_MAX_ENTRIES:
