@@ -185,7 +185,13 @@ def grade(points, marks):
         # Functions that call each other, and themselves.
         ("Function F(n)\nIf n <= 1 Then F = 1 Else F = n * F(n - 1)\nEnd Function", "f(5)", 120),
         ("Function F(ByVal s As String): F = G(s, 2): End Function\nFunction G(t, Optional n As Long): G = VBA.Right$(t, n): End Function", "[f('abc'), g('abc')]", ["bc", ""]),
+        # Elements that are set from other elements of the same array.
+        ("Function F(s As String)\nDim a\na = Split(s, \",\")\nt = a(0): a(0) = a(1): a(1) = t\nF = a(0) & a(1)\nEnd Function", "f('x,y')", "yx"),
+        ("Function F(n)\nDim a\nReDim a(3)\na(0) = n\nFor i = 1 To 3: a(i) = a(i - 1) * 2: Next\nF = a(3)\nEnd Function", "f(1)", 8),
+        # The kind of e changes with that of e: a date minus a number is a date, and minus a date it is not.
+        ("Function F(d As Date)\nDim e\ne = 1\nFor i = 1 To 2: e = d - e: Next\nF = e\nEnd Function", "f(45000)", 1),
         # Dates are serial numbers.
+        ("Function F(): F = #01/02/2020#: End Function", "f()", 43832),
         ("Function F(d As Date): F = DateSerial(Year(d), Month(d) + 1, 0) - #1/1/2024#: End Function", "f(45337.5)", 59),
         # Text with signs that mean something in Python.
         # Empty: a variable or an answer without a type that was never set is 0 in a sum and in a cell, and "" as text.
@@ -229,6 +235,10 @@ def test_answers_in_the_sandbox(body, call, expected):
         ("Function F(n As Long): F = Array(n, 2): End Function", "Array"),
         ("Function F(n As Long): F = &HFFFF: End Function", "&HFFFF"),
         ("Function F(n As Long): F = #May 5, 2024#: End Function", "#May 5, 2024#"),
+        ("Function F(n As Long): F = #13/5/2024#: End Function", "#13/5/2024#"),
+        ("Function F(d As Date): F = G(d): End Function\nFunction G(x): G = \"Due \" & x: End Function", "d for G"),
+        ("Function F(d As Date): F = G(d + 1): End Function\nFunction G(s As String): G = s: End Function", "d for G"),
+        ("Function F(s As Single): F = G(s): End Function\nFunction G(x): G = x / 3: End Function", "s for G"),
         ("Function F(n As Long): F = Len(n): End Function", "Len of a number"),
         ("Function F(d As Date): F = \"Day \" & Int(d): End Function", "Int() as text"),
         ("Function F(d As Date, x): F = \"Day \" & IIf(x > 1, d, 0): End Function", "IIf() as text"),
@@ -280,6 +290,15 @@ def test_refusals_reach_the_functions_that_call():
     assert [answer.word for answer in answers.values() if isinstance(answer, Blocker)] == ["G", "H", "Hex()"]
 
 
+def test_the_value_of_a_constant_uses_the_names_of_its_own_module():
+    one = "Const RATE = 2\nConst TOP = RATE * 2\nFunction F(rate): F = TOP + rate: End Function\n"
+    assert _run(one, "f(1)") == 5
+    two = "Private Const RATE = 3\nPublic Const LIMIT = RATE * 10\n"
+    answers = _translate("Private Const RATE = 2\nFunction F(x): F = x + LIMIT: End Function\nFunction G(x): G = x + LIMIT + RATE: End Function", two)
+    assert isinstance(answers["f"], TranslatedFunction) and answers["f"].constants == ("RATE = 3", "LIMIT = RATE * 10")
+    assert isinstance(answers["g"], Blocker) and answers["g"].word == "two constants rate"
+
+
 def test_option_compare_text_and_option_base_are_refused():
     for option, body in (("Option Compare Text", "F = 1"), ("Option Base 1", "Dim a(3)\nF = a(1)")):
         answer = _translate(f"{option}\nFunction F(x)\n{body}\nEnd Function")["f"]
@@ -288,7 +307,7 @@ def test_option_compare_text_and_option_base_are_refused():
 
 @pytest.mark.parametrize(
     ("name", "expected"),
-    [("TaxBand", "tax_band"), ("TAXBAND", "taxband"), ("HTMLText", "html_text"), ("Col2Row", "col2_row"), ("Lambda", "lambda_"), ("Data", "data_"), ("Len2", "len2")],
+    [("TaxBand", "tax_band"), ("TAXBAND", "taxband"), ("HTMLText", "html_text"), ("Col2Row", "col2_row"), ("Lambda", "lambda_"), ("Calc", "calc_"), ("Random", "random_"), ("Data", "data_"), ("Len2", "len2")],
 )
 def test_python_name(name, expected):
     assert python_name(name) == expected

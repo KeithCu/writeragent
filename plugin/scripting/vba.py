@@ -16,6 +16,7 @@ Standard library only, because this runs in LibrePy, in Collabora's compute serv
 
 from __future__ import annotations
 
+import builtins
 import datetime
 from decimal import Decimal
 import math
@@ -27,8 +28,9 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
 
 _EPOCH = datetime.datetime(1899, 12, 30)
-_NUMBER_RE = re.compile(r"[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)?(?:\.\d*)?(?:[ED][+-]?\d+)?", re.IGNORECASE)
+_NUMBER_RE = re.compile(r"[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)(?:[ED][+-]?\d+)?", re.IGNORECASE)
 _LEADING_NUMBER_RE = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[ED][+-]?\d+)?", re.IGNORECASE)
+_NOT_IN_1252 = (0x81, 0x8D, 0x8F, 0x90, 0x9D)  # codes that Windows passes on as they are
 _BASED_NUMBER_RE = re.compile(r"&(?:H(?P<hex>[0-9A-F]+)|O(?P<octal>[0-7]+))&?", re.IGNORECASE)
 
 
@@ -227,7 +229,7 @@ def instr(start: int, s: str, find: str, compare_text: int = 0) -> int:
     if not s or start > len(s):
         return 0
     if compare_text:
-        s, find = s.lower(), find.lower()
+        s, find = lower(s), lower(find)
     return s.find(find, start - 1) + 1
 
 
@@ -242,7 +244,7 @@ def instrrev(s: str, find: str, start: int = -1, compare_text: int = 0) -> int:
     if not find:
         return start
     if compare_text:
-        s, find = s.lower(), find.lower()
+        s, find = lower(s), lower(find)
     return s.rfind(find, 0, start) + 1
 
 
@@ -264,12 +266,34 @@ def string(count: int, character: Any) -> str:
 
 def chr(code: int) -> str:
     """``Chr``: the character with a code from 0 to 255 in the Windows code page 1252."""
-    return bytes([code]).decode("cp1252")
+    return bytes([code]).decode("cp1252") if code not in _NOT_IN_1252 else builtins.chr(code)
 
 
 def asc(s: str) -> int:
     """``Asc``: the Windows code of the first character; an error for one the code page does not have."""
-    return s[0].encode("cp1252")[0]
+    return s[0].encode("cp1252")[0] if ord(s[0]) not in _NOT_IN_1252 else ord(s[0])
+
+
+def chrw(code: int) -> str:
+    """``ChrW``: the character with a code from -32768 to 65535, where -1 is 65535."""
+    if not -0x8000 <= code <= 0xFFFF or 0xD800 <= code & 0xFFFF < 0xE000:
+        raise ValueError(f"ChrW({code}) is not a character")
+    return builtins.chr(code & 0xFFFF)
+
+
+def ascw(s: str) -> int:
+    """``AscW``: the first 16 bits of the text as an Integer, so negative from U+8000 on."""
+    return int.from_bytes(s[0].encode("utf-16-le")[:2], "little", signed=True)
+
+
+def upper(s: str) -> str:
+    """``UCase``: one character for one, so the ``ß`` that Python writes as ``SS`` stays."""
+    return "".join(up if len(up := c.upper()) == 1 else c for c in s)
+
+
+def lower(s: str) -> str:
+    """``LCase``."""
+    return "".join(low if len(low := c.lower()) == 1 else c for c in s)
 
 
 def val(s: str) -> Any:
@@ -288,7 +312,7 @@ def isnumeric(x: Any) -> bool:
     x = value(x)
     if not isinstance(x, str):
         return True
-    if not any(c.isdigit() for c in x):
+    if not any(c.isdigit() for c in x) or re.fullmatch(r"\s*[+-]?\.?[ED][+-]?\d+\s*", x, re.IGNORECASE):  # "E5" is no number
         return False
     if _NUMBER_RE.fullmatch(x.strip()) is None:  # "$5", "5%", "(5)", "&H10" and dates depend on the region
         raise ValueError(f"whether VBA takes {x!r} for a number is not known")
@@ -297,7 +321,7 @@ def isnumeric(x: Any) -> bool:
 
 def proper(s: str) -> str:
     """``StrConv(s, vbProperCase)``: a capital after each blank, small letters elsewhere."""
-    return re.sub(r"[^\s\0]+", lambda word: word.group().capitalize(), s)
+    return re.sub(r"[^\s\0]+", lambda word: upper(word.group()[0]) + lower(word.group()[1:]), s)
 
 
 def like(s: str, pattern: str) -> bool:
