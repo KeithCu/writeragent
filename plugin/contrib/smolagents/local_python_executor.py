@@ -20,6 +20,7 @@ from __future__ import annotations
 import ast
 import builtins
 import difflib
+import dis
 import importlib.abc
 import importlib.machinery
 import inspect
@@ -36,6 +37,7 @@ import functools
 import time
 import weakref
 from abc import ABC, abstractmethod
+from collections import ChainMap
 from collections.abc import Callable, Generator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeoutError
@@ -44,7 +46,7 @@ from dataclasses import dataclass
 from functools import wraps
 from importlib import import_module
 from itertools import groupby
-from types import BuiltinFunctionType, FrameType, FunctionType, ModuleType
+from types import BuiltinFunctionType, CodeType, FrameType, FunctionType, MappingProxyType, MethodType, ModuleType
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -381,60 +383,111 @@ def _limit_pandas_names() -> None:
     module.Scope.__init__ = limited
 
 
-# Library code that runs text as Python: (module, class or None, function, where the text is).
-_CODE_TEXT_FUNCTIONS: tuple[tuple[str, str | None, str, str], ...] = (
-    ("sympy.parsing.sympy_parser", None, "eval_expr", "arguments"),
-    ("patsy.eval", "EvalEnvironment", "eval", "arguments"),
-    # This one writes the Python that lambdify runs, with text of the caller in it.
-    ("sympy.utilities.lambdify", "_EvaluatorPrinter", "doprint", "result"),
-)
+def _is_other_builtin(value: Any) -> bool:
+    """True for a builtin function that a script does not get, or gets in its own version."""
+    return isinstance(value, BuiltinFunctionType) and getattr(builtins, value.__name__, None) is value and BASE_PYTHON_TOOLS.get(value.__name__) is not value
 
 
-def _check_code_text(text: Any) -> None:
-    """Raise when *text* names what a script may not: a dunder, or a builtin function that is not the script's own."""
-    if not isinstance(text, str):
-        return
-    try:
-        tree = ast.parse(text.strip())
-    except SyntaxError:
-        return  # the library's own error says more
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Attribute) and is_forbidden_dunder_attribute(node.attr):
-            raise InterpreterError(f"Forbidden access to dunder attribute: {node.attr}")
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
-            raise InterpreterError("Forbidden import in code given as text")
-        if isinstance(node, ast.Name):
-            builtin = getattr(builtins, node.id, None)
-            if is_forbidden_dunder_attribute(node.id) or (isinstance(builtin, BuiltinFunctionType) and BASE_PYTHON_TOOLS.get(node.id) is not builtin):
-                raise InterpreterError(f"Forbidden name in code given as text: {node.id}")
+def _check_code(code: CodeType, *namespaces: Any) -> dict[str, Any]:
+    """Raise when *code* uses what a script may not: a dunder, an import, or a builtin function that is not the script's own.
 
-
-def _limit_code_text() -> None:
-    """Hold text that a library runs as Python to the names a script may use.
-
-    WriterAgent local patch (2026-12): formulas such as ``sympify("x**2 + y")`` keep working.
+    A variable may have the name of a builtin (a data column called ``id``). *namespaces* are where the library looks for
+    variables, in order. Returns the values found for such names, for the library to use instead of looking again.
     """
-    for module_name, class_name, name, where in _CODE_TEXT_FUNCTIONS:
+    found: dict[str, Any] = {}
+    for instruction in dis.get_instructions(code):
+        operation, name = instruction.opname, instruction.argval
+        if operation.startswith("IMPORT_"):
+            raise InterpreterError("Forbidden import in code given as text")
+        if not isinstance(name, str) or operation.endswith("_CONST"):
+            continue
+        if is_forbidden_dunder_attribute(name):
+            raise InterpreterError(f"Forbidden access to dunder attribute: {name}")
+        if operation not in ("LOAD_NAME", "LOAD_GLOBAL") or not _is_other_builtin(getattr(builtins, name, None)):
+            continue
+        value = getattr(builtins, name)
+        if operation == "LOAD_NAME":  # LOAD_GLOBAL does not see the variables
+            for namespace in namespaces:
+                try:
+                    value = namespace[name]
+                    break
+                except KeyError:
+                    pass
+        if _is_other_builtin(value):
+            raise InterpreterError(f"Forbidden name in code given as text: {name}")
+        found[name] = value
+    for constant in code.co_consts:
+        if isinstance(constant, CodeType):
+            _check_code(constant)
+    return found
+
+
+def _checked_sympy_eval(function: Callable[..., Any]) -> Callable[..., Any]:
+    def eval_expr(code: Any, local_dict: Any, global_dict: Any) -> Any:
+        if not isinstance(code, CodeType):
+            code = compile(str.lstrip(code, " \t"), "<string>", "eval", dont_inherit=True)
+        found = _check_code(code, local_dict)
+        return function(code, ChainMap(found, local_dict) if found else local_dict, global_dict)
+
+    return eval_expr
+
+
+def _checked_patsy_eval(function: Callable[..., Any]) -> Callable[..., Any]:
+    def eval(self: Any, expr: Any, source_name: str = "<string>", inner_namespace: Any = MappingProxyType({})) -> Any:
+        expr = str.strip(expr)
+        found = _check_code(compile(expr, source_name, "eval", dont_inherit=True), inner_namespace, *self._namespaces)
+        return function(self, expr, source_name, ChainMap(found, inner_namespace) if found else inner_namespace)
+
+    return eval
+
+
+def _checked_sympy_printer(function: Callable[..., Any]) -> Callable[..., Any]:
+    def doprint(self: Any, *args: Any, **kwargs: Any) -> Any:
+        source = function(self, *args, **kwargs)
+        _check_code(compile(source, "<lambdifygenerated>", "exec", dont_inherit=True))
+        return source
+
+    return doprint
+
+
+# Library code that runs text as Python: (module, class or None, function, how to check it).
+# The last one writes the Python that lambdify runs, with text of the caller in it.
+_CODE_TEXT_FUNCTIONS: list[tuple[str, str | None, str, Callable[[Callable[..., Any]], Callable[..., Any]]]] = [
+    ("sympy.parsing.sympy_parser", None, "eval_expr", _checked_sympy_eval),
+    ("patsy.eval", "EvalEnvironment", "eval", _checked_patsy_eval),
+    ("sympy.utilities.lambdify", "_EvaluatorPrinter", "doprint", _checked_sympy_printer),
+]
+
+
+_CHECKED_FUNCTIONS: dict[int, Callable[..., Any]] = {}  # id of the library's function: the one with the check
+
+
+def _with_limited_code_text(val: Any) -> Any:
+    """*val*, with the check on it when it is one of ``_CODE_TEXT_FUNCTIONS``.
+
+    WriterAgent local patch (2026-12): text that a library runs as Python may use the names that a script may use.
+    Formulas such as ``sympify("x**2 + y")`` keep working. The library itself gets the checked functions as well, on the
+    first call here after its import. *val* can be from before that.
+    """
+    for entry in tuple(_CODE_TEXT_FUNCTIONS):
+        module_name, class_name, name, with_check = entry
         module = sys.modules.get(module_name)
         owner = module if class_name is None else getattr(module, class_name, None)
         function = getattr(owner, name, None)
-        if function is not None and not getattr(function, "_checks_code_text", False):
-            setattr(owner, name, _with_checked_text(function, where))
-
-
-def _with_checked_text(function: Callable[..., Any], where: str) -> Callable[..., Any]:
-    @wraps(function)
-    def checked(*args: Any, **kwargs: Any) -> Any:
-        if where == "arguments":
-            for value in (*args, *kwargs.values()):
-                _check_code_text(value)
-        result = function(*args, **kwargs)
-        if where == "result":
-            _check_code_text(result)
-        return result
-
-    setattr(checked, "_checks_code_text", True)
-    return checked
+        if function is None:
+            continue  # not imported yet
+        try:
+            _CODE_TEXT_FUNCTIONS.remove(entry)
+        except ValueError:
+            continue  # another thread has it
+        checked = with_check(function)
+        checked.__doc__ = function.__doc__
+        _CHECKED_FUNCTIONS[id(function)] = checked  # which keeps *function*, and so its id
+        setattr(owner, name, checked)
+    if type(val) is MethodType:
+        checked = _CHECKED_FUNCTIONS.get(id(val.__func__))
+        return val if checked is None else MethodType(checked, val.__self__)
+    return _CHECKED_FUNCTIONS.get(id(val), val)
 
 
 def _is_pandas_expression_internal(func: Any) -> bool:
@@ -470,7 +523,7 @@ def _maybe_wrap_callable(val: Any) -> Any:
     needs_wrap = False
     if module.startswith("pandas"):
         _limit_pandas_names()
-    _limit_code_text()
+    val = _with_limited_code_text(val)
     if module.startswith("numpy"):
         if name == "load_library" or any(module.startswith(p) for p in _NUMPY_CALL_DENIED):
             needs_wrap = True
