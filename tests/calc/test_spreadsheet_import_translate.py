@@ -1356,6 +1356,13 @@ def test_excel_2010_names_without_an_older_twin():
     assert exec_result(translate_formula("=COVARIANCE.S(A1:A5;B1:B5)", "C1"), data) == pytest.approx(4.1)
 
 
+def test_covariance_skips_pairs_with_text_or_an_empty_cell():
+    # LibreOffice 26.8: 3.28 and 4.1, from the five complete pairs.
+    data = [["Age", 1, 2, 4, 7, 3, None], ["Pay", 5, 3, 9, 8, 4, 6]]
+    assert exec_result(translate_formula("=COVAR(A1:A7;B1:B7)", "C1"), data) == pytest.approx(3.28)
+    assert exec_result(translate_formula("=COVARIANCE.S(A1:A7;B1:B7)", "C1"), data) == pytest.approx(4.1)
+
+
 def test_correl_skips_a_header_row():
     data = [["Age", 1, 2, 4, 7, 3], ["Pay", 5, 3, 9, 8, 4]]
     assert exec_result(translate_formula("=CORREL(A1:A6;B1:B6)", "C1"), data) == pytest.approx(0.688031814737283)

@@ -1314,8 +1314,8 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     # CORREL and PEARSON are the same calculation in Calc.
     "CORREL": _calc("pearson", 2, 2),
     # COVAR is population covariance (ocCovar -> ScCovarianceP, interpr3.cxx).
-    "COVAR": _exact("COVAR", 2, "np.cov(np.asarray({0}).ravel(), np.asarray({1}).ravel(), bias=True)[0, 1]"),
-    "COVARIANCE.S": _exact("COVARIANCE.S", 2, "np.cov(np.asarray({0}).ravel(), np.asarray({1}).ravel())[0, 1]"),
+    "COVAR": _calc("covar", 2, 2),
+    "COVARIANCE.S": _exact("COVARIANCE.S", 2, "calc.covar({0}, {1}, sample=True)"),
     "MODE": _calc("mode", 1),
     "AVERAGEA": _calc("averagea", 1),
     "TEXT": _arity("TEXT", 2, 2, _emit_text),

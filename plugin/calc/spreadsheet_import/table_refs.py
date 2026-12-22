@@ -35,7 +35,7 @@ _COLUMN = r"\[(?P<{0}>(?:'.|[^'\[\]])*)\]"
 # Text, a quoted sheet name and a plain column, as in Sales[Order '#], where an apostrophe opens nothing.
 _SKIP = r"""(?P<skip>"(?:[^"]|"")*"|'(?:[^']|'')*'|\[(?:'.|[^'\[\]])*\])"""
 _THIS_ROW_RE = re.compile(
-    _SKIP + r"|(?P<table>(?:[^\W\d]|\\)[\w.\\?]*)\[\[\#This\ Row\];"
+    _SKIP + r"|(?<![\w.\\?])(?P<table>(?:[^\W\d]|\\)[\w.\\?]*)\[\[\#This\ Row\];"
     + _COLUMN.format("first") + "(?::" + _COLUMN.format("last") + r")?\]",
     re.IGNORECASE,
 )

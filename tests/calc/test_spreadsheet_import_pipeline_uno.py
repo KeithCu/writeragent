@@ -294,3 +294,44 @@ def test_converted_cells_can_be_copied_down(ctx, doc):
     for address in ("D2", "E2", "F2", "G2", "H1"):
         assert "PY(" in target.getCellRangeByName(address).getFormula(), address
         assert target.getCellRangeByName(address).getValue() == sheet.getCellRangeByName(address).getValue(), address
+
+
+@native_test
+@with_native_doc("calc")
+def test_a_value_in_a_far_corner_does_not_slow_a_selection(ctx, doc):
+    # The copy read every cell up to the last used one: 140 million formulas for these three cells.
+    from plugin.calc.python.cell_discovery import is_py_formula_text
+    from plugin.calc.spreadsheet_import.pipeline import run_sheet_conversion
+
+    sheets = doc.getSheets()
+    sheet = sheets.getByIndex(0)
+    sheets.insertNewByName("Data", 1)
+    sheet.getCellRangeByName("B2").setFormula("=Data.A1")
+    sheet.getCellRangeByName("C3").setFormula("=ABS(-2)")
+    sheet.getCellRangeByName("ZZ200000").setValue(1.0)
+    doc.getCurrentController().select(sheet.getCellRangeByName("A1:C3"))
+
+    result = run_sheet_conversion(doc, sheet, scope="selection", vectorize=False, verify=False)
+    assert result["status"] == "ok"
+    target = sheets.getByName("PythonImport")
+    assert target.getCellRangeByName("B2").getFormula() == "=Data.A1"
+    assert is_py_formula_text(target.getCellRangeByName("C3").getFormula())
+    assert target.getCellRangeByName("ZZ200000").getValue() == 1.0
+
+
+@native_test
+@with_native_doc("calc")
+def test_covariance_matches_calc_with_text_and_empty_cells(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1:B6").setDataArray((("Age", "Pay"), (1.0, 5.0), (2.0, 3.0), (4.0, 9.0), (7.0, 8.0), (3.0, 4.0)))
+    sheet.getCellRangeByName("B7").setValue(6.0)
+    sheet.getCellRangeByName("C1").setFormula("=COVAR(A1:A7;B1:B7)")
+    sheet.getCellRangeByName("C2").setFormula("=COVARIANCE.S(A1:A7;B1:B7)")
+
+    assert [round(row[0], 9) for row in sheet.getCellRangeByName("C1:C2").getDataArray()] == [3.28, 4.1]
+
+    result = _run_conversion(doc, ctx, output_mode="new_sheet", vectorize=False, verify=True)
+    if result["failed_verifications"]:
+        skip_if_py_worker_unavailable(doc, sheet)
+    assert not result["failed_verifications"], result["failed_verifications"]
+    assert "sample=True" in doc.getSheets().getByName("PythonImport").getCellRangeByName("C2").getFormula()
