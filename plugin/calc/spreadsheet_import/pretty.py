@@ -1,0 +1,202 @@
+# WriterAgent - AI Writing Assistant for LibreOffice
+# Copyright (c) 2026 KeithCu
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Lay out converted =PY() code so a person can read it.
+
+The translator writes one expression with parentheses around every operation. Here the
+redundant parentheses go, and an expression longer than one line is broken: each IF branch
+of a chain on its own line, each term of a long sum on its own line, and the arguments of a
+long call one per line. The result is the same Python: it parses to the same tree.
+"""
+
+from __future__ import annotations
+
+import ast
+from functools import cache
+
+LINE_WIDTH = 100
+_INDENT = "    "
+
+# Python's own precedence, lowest first (ast._Precedence in the standard library).
+_LAMBDA, _IFEXP, _OR, _AND, _NOT, _CMP, _BOR, _BXOR, _BAND, _SHIFT, _ARITH, _TERM, _FACTOR, _POWER, _ATOM = range(15)
+_BINOP_PRECEDENCE: dict[type[ast.operator], int] = {
+    ast.BitOr: _BOR, ast.BitXor: _BXOR, ast.BitAnd: _BAND, ast.LShift: _SHIFT, ast.RShift: _SHIFT,
+    ast.Add: _ARITH, ast.Sub: _ARITH,
+    ast.Mult: _TERM, ast.MatMult: _TERM, ast.Div: _TERM, ast.FloorDiv: _TERM, ast.Mod: _TERM,
+    ast.Pow: _POWER,
+}
+_BINOP_TEXT: dict[type[ast.operator], str] = {
+    ast.Add: "+", ast.Sub: "-", ast.Mult: "*", ast.MatMult: "@", ast.Div: "/", ast.FloorDiv: "//",
+    ast.Mod: "%", ast.Pow: "**", ast.BitOr: "|", ast.BitXor: "^", ast.BitAnd: "&",
+    ast.LShift: "<<", ast.RShift: ">>",
+}
+
+
+_CMP_TEXT: dict[type[ast.cmpop], str] = {
+    ast.Eq: "==", ast.NotEq: "!=", ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">=",
+    ast.Is: "is", ast.IsNot: "is not", ast.In: "in", ast.NotIn: "not in",
+}
+
+
+def _precedence(node: ast.expr) -> int:
+    if isinstance(node, ast.Lambda):
+        return _LAMBDA
+    if isinstance(node, ast.IfExp):
+        return _IFEXP
+    if isinstance(node, ast.BoolOp):
+        return _OR if isinstance(node.op, ast.Or) else _AND
+    if isinstance(node, ast.UnaryOp):
+        return _NOT if isinstance(node.op, ast.Not) else _FACTOR
+    if isinstance(node, ast.Compare):
+        return _CMP
+    if isinstance(node, ast.BinOp):
+        return _BINOP_PRECEDENCE[type(node.op)]
+    return _ATOM
+
+
+def _inline(node: ast.expr, minimum: int) -> str:
+    """The node on one line, in parentheses when its precedence is below *minimum*."""
+    text = ast.unparse(node)
+    return f"({text})" if _precedence(node) < minimum else text
+
+
+def _chain(node: ast.BinOp) -> tuple[list[ast.expr], list[ast.operator]]:
+    """Operands and operators of a left-to-right run such as a + b - c."""
+    level = _BINOP_PRECEDENCE[type(node.op)]
+    operands: list[ast.expr] = [node.right]
+    ops: list[ast.operator] = [node.op]
+    left = node.left
+    while level != _POWER and isinstance(left, ast.BinOp) and _BINOP_PRECEDENCE[type(left.op)] == level:
+        operands.append(left.right)
+        ops.append(left.op)
+        left = left.left
+    operands.append(left)
+    return operands[::-1], ops[::-1]
+
+
+def _fits(text: str, column: int) -> bool:
+    """Every line of *text* fits: the first one starts at *column*, the others carry their own indentation."""
+    first, *rest = text.split("\n")
+    return column + len(first) <= LINE_WIDTH and all(len(line) <= LINE_WIDTH for line in rest)
+
+
+def _after(text: str, column: int) -> int:
+    """The column where the next text goes once *text* is written at *column*."""
+    return column + len(text) if "\n" not in text else len(text.rsplit("\n", 1)[1])
+
+
+def _line(pieces: list[tuple[str, ast.expr, int]], indent: str, column: int) -> str:
+    """Pieces written one after another on a line; an operand breaks only where it does not fit."""
+    text = ""
+    for prefix, node, minimum in pieces:
+        text += prefix
+        text += _render(node, indent, minimum, _after(text, column))
+    return text
+
+
+def _hug(pieces: list[tuple[str, ast.expr, int]], indent: str, column: int, close: str) -> str | None:
+    """The pieces on one line when only the last one breaks and every line fits, else None.
+
+    That keeps a short start such as a * (1 + ( or calc.searching('r', lambda: ( on the line
+    where the long part opens.
+    """
+    text = ""
+    for i, (prefix, node, minimum) in enumerate(pieces):
+        text += prefix
+        if i < len(pieces) - 1:
+            # Only the last piece may break, so an earlier one needs no layout of its own.
+            text += _inline(node, minimum)
+            if not _fits(text, column):
+                return None
+        else:
+            text += _render(node, indent, minimum, column + len(text))
+    text += close
+    lines = text.split("\n")
+    if len(lines) > 1 and not (lines[0].endswith("(") and lines[-1].strip().strip(")") == ""):
+        return None
+    return text if _fits(text, column) else None
+
+
+@cache  # A last operand that does not hug is laid out again, at every level of nesting.
+def _render(node: ast.expr, indent: str, minimum: int, column: int | None = None) -> str:
+    """The node starting at *column* (the end of *indent* by default); a line after the first
+    carries its own indentation, *indent* or deeper."""
+    col = len(indent) if column is None else column
+    flat = _inline(node, minimum)
+    if _fits(flat, col):
+        return flat
+    inner = indent + _INDENT
+    if isinstance(node, ast.IfExp):
+        # One line per branch: "x if test", then "else y if test2", then "else z".
+        lines: list[str] = []
+        branch: ast.expr = node
+        while isinstance(branch, ast.IfExp):
+            lead = "else " if lines else ""
+            lines.append(_line([(lead, branch.body, _IFEXP + 1), (" if ", branch.test, _IFEXP + 1)], inner, len(inner)))
+            branch = branch.orelse
+        lines.append(_line([("else ", branch, _IFEXP)], inner, len(inner)))
+        return "(\n" + "".join(f"{inner}{line}\n" for line in lines) + f"{indent})"
+    if isinstance(node, ast.BinOp):
+        operands, ops = _chain(node)
+        level = _BINOP_PRECEDENCE[type(node.op)]
+        # A left operand at the same level is already in the chain; a right one needs parentheses.
+        left_min, right_min = level + (level == _POWER), level + (level != _POWER)
+        wrap = level < minimum
+        # Kept on one line when only one operand is long: a * (1 + (... if ... else ...)).
+        pieces = [("(" if wrap else "", operands[0], left_min)]
+        pieces += [(f" {_BINOP_TEXT[type(op)]} ", operand, right_min) for op, operand in zip(ops, operands[1:])]
+        hugged = _hug(pieces, indent, col, ")" if wrap else "")
+        if hugged is not None:
+            return hugged
+        first = _render(operands[0], inner, left_min)
+        rest = [_line([(f"{_BINOP_TEXT[type(op)]} ", operand, right_min)], inner, len(inner)) for op, operand in zip(ops, operands[1:])]
+        return "(\n" + "".join(f"{inner}{line}\n" for line in [first, *rest]) + f"{indent})"
+    if isinstance(node, (ast.Compare, ast.BoolOp)):
+        # The operands may break; the comparison or and/or stays between them.
+        if isinstance(node, ast.Compare):
+            level = _CMP
+            pieces = [("", node.left, level + 1)]
+            pieces += [(f" {_CMP_TEXT[type(op)]} ", right, level + 1) for op, right in zip(node.ops, node.comparators)]
+        else:
+            level = _precedence(node)
+            word = "or" if isinstance(node.op, ast.Or) else "and"
+            pieces = [("", node.values[0], level + 1)]
+            pieces += [(f" {word} ", value, level + 1) for value in node.values[1:]]
+        wrap = level < minimum
+        pieces[0] = ("(" if wrap else "", pieces[0][1], pieces[0][2])
+        return _line(pieces, indent, col) + (")" if wrap else "")
+    if isinstance(node, ast.Call) and (node.args or node.keywords):
+        func = _inline(node.func, _ATOM)
+        values = [(None, arg) for arg in node.args] + [(kw.arg, kw.value) for kw in node.keywords]
+        pieces = [((f"{func}(" if i == 0 else ", ") + (f"{name}=" if name else ""), value, _LAMBDA) for i, (name, value) in enumerate(values)]
+        # Only a one-argument call or a last lambda keeps its start on the line: calc.logical(calc.or_(
+        # or calc.searching('r', lambda: (. Other arguments go one per line.
+        hugged = _hug(pieces, indent, col, ")") if len(values) == 1 or isinstance(values[-1][1], ast.Lambda) else None
+        if hugged is not None:
+            return hugged
+        args = [(f"{name}=" if name else "") + _render(value, inner, _LAMBDA) for name, value in values]
+        return f"{func}(\n" + ",\n".join(f"{inner}{arg}" for arg in args) + f"\n{indent})"
+    if isinstance(node, ast.Lambda) and not node.args.args:
+        return _line([("lambda: ", node.body, _LAMBDA)], indent, col)
+    return flat
+
+
+def readable_code(code: str, max_chars: int | None = None) -> str:
+    """*code* without redundant parentheses, broken over lines when one line is too long.
+
+    When the broken layout is longer than *max_chars*, the code stays on one line. Code that
+    does not parse as one expression is returned as it is.
+    """
+    try:
+        tree = ast.parse(code, mode="eval")
+        for text in (_render(tree.body, "", _LAMBDA), ast.unparse(tree.body)):
+            if max_chars is not None and len(text) > max_chars:
+                continue
+            if ast.dump(ast.parse(text, mode="eval")) == ast.dump(tree):
+                return text
+    except (SyntaxError, ValueError, RecursionError):
+        pass
+    finally:
+        _render.cache_clear()
+    return code

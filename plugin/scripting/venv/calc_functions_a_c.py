@@ -73,6 +73,7 @@ from .calc_functions_util import (
 
 __all__ = [
     "ceiling_xcl",
+    "as_bool",
     "accrint",
     "accrintm",
     "acot",
@@ -119,6 +120,7 @@ __all__ = [
     "chooserows",
     "clean",
     "code",
+    "column_numbers",
     "combin",
     "concat",
     "combina",
@@ -1328,3 +1330,17 @@ def concat(*args: Any) -> str | float:
             return err
         parts.extend(py_str(v) for v in values)
     return "".join(parts)
+
+
+def column_numbers(first: int, last: int) -> np.ndarray:
+    """COLUMN of a range: the column numbers first..last as one row, like the range itself."""
+    return np.arange(first, last + 1, dtype=float).reshape(1, -1)
+
+
+def as_bool(val: Any) -> bool:
+    """A cell used as a condition, as Calc's GetBool reads it: a number is true when not 0, the
+    text TRUE or FALSE is that value, a blank is false, and other text is #VALUE!.
+
+    IF(A1;1;2) with A1 holding the text FALSE is 2, which Python's own truth test gets wrong.
+    """
+    return as_nonzero(val)

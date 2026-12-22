@@ -17,7 +17,7 @@ from typing import Any, Callable
 
 import numpy as np
 
-from .calc_functions_t_z import vlookup
+from .calc_functions_t_z import table_lookup
 from .calc_functions_util import (
     calc_ceil_floor,
     calc_ceil_floor_xcl,
@@ -328,16 +328,17 @@ def _eval_d_criteria(db: Any, field: Any, criteria: Any) -> list[Any] | None:
             return None
         crit_cols.append(col)
 
+    # lcl_createExcelQuery (doubleref.cxx) makes one condition per criterion cell with text; an
+    # error cell has no text. A row without any adds no condition, so it does not match every
+    # record, unless no row has one.
+    crit_rows = [
+        [(crit_cols[j], c) for j, c in enumerate(crit_row) if not (is_blank_input(c) or is_calc_error(c))]
+        for crit_row in crit_arr[1:]
+    ]
+    crit_rows = [r for r in crit_rows if r] or [[]]
     matching_vals: list[Any] = []
     for row in db_arr[1:]:
-        if not any(
-            all(
-                # lcl_createExcelQuery (doubleref.cxx): an error criterion cell has no text, so it restricts nothing.
-                is_blank_input(c) or is_calc_error(c) or match_criteria(row[crit_cols[j]], criterion_text(c))
-                for j, c in enumerate(crit_row)
-            )
-            for crit_row in crit_arr[1:]
-        ):
+        if not any(all(match_criteria(row[col], criterion_text(c)) for col, c in crit_row) for crit_row in crit_rows):
             continue
         matching_vals.append(row[f_idx])
     return matching_vals
@@ -1003,13 +1004,13 @@ def forecast(x: Any, data_y: Any, data_x: Any) -> float:
 @propagate_errors
 def frequency(data: Any, bins: Any) -> Any:
     # Numeric cells only, bins sorted, counts from searchsorted, plus the
-    # overflow bin. A text cell is skipped, not an empty result.
+    # overflow bin. A text cell is skipped, not an empty result. The result is a column.
     data_arr = extract_numeric_array(data, propagate_nan=False)
     bins_arr = extract_numeric_array(bins, propagate_nan=False)
     sorted_bins = np.sort(bins_arr)
     indices = np.searchsorted(sorted_bins, data_arr, side="left")
     counts = np.bincount(indices, minlength=len(sorted_bins) + 1)
-    return counts.tolist()
+    return counts.reshape(-1, 1).tolist()
 
 
 @propagate_errors
@@ -1148,7 +1149,8 @@ def hex2oct(number: Any, places: Any = OMITTED) -> str | float:
 
 
 def hlookup(lookup_val: Any, table: Any, row_index: Any, is_sorted: Any = True) -> Any:
-    return vlookup(lookup_val, as_2d(table).T, row_index, is_sorted)
+    # HLOOKUP searches the first row without Calc's binary search (it is for rows only).
+    return table_lookup(lookup_val, as_2d(table).T, row_index, is_sorted, by_row=False)
 
 
 @propagate_errors

@@ -479,8 +479,10 @@ def _emit_row_col(axis: int, node: FunctionNode, state: _CodegenState) -> str:
     start, end = (sr, er) if axis == 0 else (sc, ec)
     if start == end:
         return f"np.float64({start + 1})"
-    values = [float(v) for v in range(start + 1, end + 2)]
-    return f"np.array({values}, dtype=float)"
+    # A column of row numbers or a row of column numbers, shaped like the range, so
+    # (A1:A3>0)*ROW(A1:A3) pairs each cell with its own row.
+    helper = "row_numbers" if axis == 0 else "column_numbers"
+    return f"calc.{helper}({start + 1}, {end + 1})"
 
 
 def _fold_if(pairs: list[str], default: str, cond_of: Callable[[str], str]) -> str:
@@ -586,46 +588,60 @@ def _yields_number(node: Any) -> bool:
 # Lookups whose first argument is one value: outside an array formula Calc intersects a range
 # there with the formula's row or column, so VLOOKUP(A1:A9;...) in row 3 looks up A3.
 _LOOKUP_VALUE_FUNCTIONS = frozenset({"VLOOKUP", "HLOOKUP", "LOOKUP", "MATCH", "XLOOKUP", "XMATCH"})
+# Where each function takes a criterion. Outside an array formula Calc reads a range criterion as
+# its cell on the formula's row or column (PopDoubleRefOrSingleRef in ScCountIf and
+# IterateParametersIfs, interpr1.cxx), so COUNTIF(G7:K7;E8:G8) in column F uses F8.
+_CRITERION_POSITIONS = {
+    "COUNTIF": slice(1, 2), "SUMIF": slice(1, 2), "AVERAGEIF": slice(1, 2),
+    "COUNTIFS": slice(1, None, 2), "SUMIFS": slice(2, None, 2), "AVERAGEIFS": slice(2, None, 2),
+    "MAXIFS": slice(2, None, 2), "MINIFS": slice(2, None, 2),
+}
 # Functions that pass a one-value result on without forcing array evaluation of their arguments.
 _INTERSECTION_CONTEXT = _ONE_VALUE_FUNCTIONS | frozenset({"IF", "IFERROR", "IFNA", "NOT"})
 
 
-def _intersect_range_arg(arg: Any, state: _CodegenState, *, as_range: bool = False) -> str | None:
-    """Python for the cell of a literal range on the formula's row or column, or None to leave it.
-
-    Raises TranslationError when the range has no such cell (Calc shows #VALUE!), so the formula stays native.
-    """
+def _source_box(arg: Any, state: _CodegenState) -> tuple[str, int, int, int, int] | None:
+    """Sheet prefix, first column, first row, last column and last row of a range written in the
+    formula or named there; None for anything else (one cell, a whole column, a trimmed range)."""
     kind = _ref_kind(arg)
     if kind == "name":
-        # A named column in a one-value position is intersected like its range: VLOOKUP(column1;...)
-        # reads the cell of column1 on the formula's row.
         address = state.names.get(str(arg.address).upper(), "")
-        if ":" not in address:
-            return None
     elif kind == "range":
         address = str(arg.address)
     else:
         return None
     plain, mode = _split_trim_ref(address)
-    if mode:
-        return None
     _sheet, local = split_sheet_prefix(plain)
+    if mode or ":" not in local:
+        return None
     try:
         (sc, sr), (ec, er) = parse_range_string(local.replace("$", ""))
-        col, row = parse_address(state.cell_addr.replace("$", ""))
     except ValueError:
         return None
-    sc, ec = min(sc, ec), max(sc, ec)
-    sr, er = min(sr, er), max(sr, er)
+    return plain[: len(plain) - len(local)], min(sc, ec), min(sr, er), max(sc, ec), max(sr, er)
+
+
+def _intersect_range_arg(arg: Any, state: _CodegenState, *, as_range: bool = False) -> str | None:
+    """Python for the cell of a literal or named range on the formula's row or column, or None to leave it.
+
+    A named column is intersected like its range: VLOOKUP(column1;...) reads the cell of column1 on
+    the formula's row. Raises TranslationError when the range has no such cell (Calc shows #VALUE!),
+    so the formula stays native.
+    """
+    box = _source_box(arg, state)
+    if box is None:
+        return None
+    prefix, sc, sr, ec, er = box
     if sc == ec and sr == er:
         return None
+    col, row = parse_address(state.cell_addr.replace("$", ""))
     if sc == ec and sr <= row <= er:
         target = (sc, row)
     elif sr == er and sc <= col <= ec:
         target = (col, sr)
     else:
-        raise TranslationError("UNSUPPORTED_FUNCTION", f"range {address} has no cell on the formula's row or column")
-    cell = plain[: len(plain) - len(local)] + format_address(*target)
+        raise TranslationError("UNSUPPORTED_FUNCTION", f"range {arg.address} has no cell on the formula's row or column")
+    cell = prefix + format_address(*target)
     # A lookup value is passed as a one-cell range, so an empty cell arrives as None, not 0.
     return state.cell_range_expr(cell) if as_range else state.ref_expr(cell)
 
@@ -659,6 +675,14 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
             raise TranslationError("UNSUPPORTED_FUNCTION", "ISBLANK of a single cell alone stays native")
         # Calc's own ISBLANK of the cell is passed in, so the cell itself is not read.
         return f"calc.blank_flag({state.blank_flag(first.address)})"
+    if name in ("LINEST", "LOGEST") and len(node.args or []) > 3 and not _is_false_literal((node.args or [])[3]):
+        # The statistics rows (standard errors, r2, F, ...) are not ported, so a formula that asks
+        # for them keeps the native formula: INDEX(LOGEST(...;TRUE();TRUE());2;1) is a standard error.
+        raise TranslationError("UNSUPPORTED_FUNCTION", f"{name} statistics stay native")
+    if name == "INDEX" and all(f in _INTERSECTION_CONTEXT for f in state.func_stack) and _index_picks_a_line(list(node.args or []), state):
+        # A formula that wants one value reads the cell of that row or column on its own line, which
+        # moves with the formula and not with the range. =PY() cannot know where it is.
+        raise TranslationError("UNSUPPORTED_FUNCTION", "INDEX of a whole row or column stays native where one value is needed")
     if _error_input_ref(name, list(node.args or [])):
         raise TranslationError("UNSUPPORTED_FUNCTION", f"{name} of a reference stays native (an error there stops =PY() before {name} runs)")
     intersect = name in _ONE_VALUE_FUNCTIONS and all(f in _INTERSECTION_CONTEXT for f in state.func_stack)
@@ -679,11 +703,15 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
             raise _blank_test_error(name)
         if name == "CONCATENATE" and _ref_kind(arg) == "range":
             raise TranslationError("UNSUPPORTED_FUNCTION", "CONCATENATE of a range stays native")
-    lookup_value = name in _LOOKUP_VALUE_FUNCTIONS and all(f in _INTERSECTION_CONTEXT for f in state.func_stack)
+    one_value_context = all(f in _INTERSECTION_CONTEXT for f in state.func_stack)
+    lookup_value = name in _LOOKUP_VALUE_FUNCTIONS and one_value_context
     state.func_stack.append(name)
     try:
+        criteria = set(range(len(arg_nodes))[_CRITERION_POSITIONS[name]]) if name in _CRITERION_POSITIONS and one_value_context else set()
         crossed = [
-            _intersect_range_arg(arg, state, as_range=lookup_value and i == 0) if intersect or (lookup_value and i == 0) else None
+            _intersect_range_arg(arg, state, as_range=lookup_value and i == 0)
+            if intersect or (lookup_value and i == 0) or i in criteria
+            else None
             for i, arg in enumerate(node.args or [])
         ]
         # An empty cell is "" in a text argument, not "0" (LEN(A1) is 0), and ISNUMBER of an empty
@@ -723,6 +751,12 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
             ]
     finally:
         state.func_stack.pop()
+    if name in _CONDITION_ARGS:
+        # A cell as a condition is read with Calc's rules: the text FALSE is false, not a
+        # non-empty Python string.
+        for i in range(len(arg_nodes))[_CONDITION_ARGS[name]]:
+            if _ref_kind(arg_nodes[i]) == "cell":
+                args[i] = f"calc.as_bool({args[i]})"
     if name in _BRANCH_ARGS and _is_sum_value(state):
         # A branch's quoted "#N/A" is text, so SUM(IF(A1>0;"#N/A";0)) is #VALUE!, not #N/A.
         for i in range(len(arg_nodes))[_BRANCH_ARGS[name]]:
@@ -820,6 +854,10 @@ def _sum_arg_kind(node: Any) -> str:
     return "value"
 
 
+# Arguments that each function tests for truth.
+_CONDITION_ARGS = {"IF": slice(0, 1), "NOT": slice(0, 1), "IFS": slice(0, None, 2)}
+
+
 def _is_sum_value(state: _CodegenState) -> bool:
     """True when the function being emitted gives SUM, VDB, TYPE or an error test its value: their
     argument, or a branch of IF/CHOOSE/IFERROR that is itself such a value. ISNA(IF(...;"#N/A";...))
@@ -852,6 +890,28 @@ def _returns_reference(node: Any) -> bool:
         branches = [b for b in args[_BRANCH_ARGS[name]] if b is not None]
         return bool(branches) and all(_returns_reference(b) for b in branches)
     return False
+
+
+def _is_false_literal(node: Any) -> bool:
+    """FALSE(), FALSE, 0 or a left-out argument."""
+    if node is None:
+        return True
+    if isinstance(node, OperandNode):
+        text = str(node.tvalue).upper()
+        return text == "FALSE" or (node.tsubtype == "number" and float(text) == 0)
+    return isinstance(node, FunctionNode) and str(node.tvalue).upper() == "FALSE" and not node.args
+
+
+def _index_picks_a_line(args: list[Any], state: _CodegenState) -> bool:
+    """True for an INDEX written to give a whole row or column of a range: INDEX(A1:C3;0;2), INDEX(A1:C3;2)."""
+    box = _source_box(args[0], state)
+    if box is None:
+        return False
+    _sheet, sc, sr, ec, er = box
+    if len(args) == 2:
+        return (sc != ec and sr != er) or (_is_false_literal(args[1]) and (sc != ec or sr != er))
+    # The row 0 of a one-row range is that row's one cell.
+    return (sr != er and _is_false_literal(args[1])) or (sc != ec and _is_false_literal(args[2]))
 
 
 def _index_gives_sumx_reference(node: FunctionNode, state: _CodegenState) -> bool:
