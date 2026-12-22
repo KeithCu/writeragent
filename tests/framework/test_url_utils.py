@@ -12,6 +12,7 @@ from plugin.framework.url_utils import (
     get_url_path_and_query,
     get_url_query_dict,
     host_matches,
+    is_http_url,
     is_pdf_url,
     matches_extension_dispatch_url,
     normalize_endpoint_url,
@@ -267,6 +268,24 @@ class TestUrlAccessors:
         assert get_url_path_and_query("https://example.com/foo?q=1") == "/foo?q=1"
         assert get_url_path_and_query("https://example.com") == "/"
         assert get_url_path_and_query(None) == "/"
+
+    def test_is_http_url(self):
+        assert is_http_url("http://example.com/a.png") is True
+        assert is_http_url("https://example.com/a.png") is True
+        assert is_http_url("HTTP://example.com/a.png") is True
+        assert is_http_url("HTTPS://example.com/a.png") is True
+        assert is_http_url("HtTpS://example.com/a.png") is True
+        assert is_http_url("http") is False
+        assert is_http_url("http:example.com") is False
+        assert is_http_url("httpx://example.com/a.png") is False
+        assert is_http_url("ftp://example.com/a.png") is False
+        assert is_http_url("file:///tmp/a.png") is False
+        assert is_http_url("data:image/png;base64,abc") is False
+        assert is_http_url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg"/>') is False
+        assert is_http_url("/rel.png") is False
+        assert is_http_url("") is False
+        assert is_http_url(None) is False
+        assert is_http_url(5) is False
 
     def test_is_pdf_url(self):
         assert is_pdf_url("https://example.com/doc.pdf") is True

@@ -57,7 +57,10 @@ _DARWIN_CASKROOM_DIRS = (
     Path("/usr/local/Caskroom/libreoffice"),
 )
 
-_STRIP_VENV_KEYS = ("VIRTUAL_ENV", "__PYVENV_LAUNCHER__", "PYTHONHOME")
+# Caller checkout/venv Python env keys dropped before starting LibreOffice or its
+# Python (lo_paths, lo_profile, testing_runner). __PYVENV_LAUNCHER__ is the
+# Darwin venv leak into a child interpreter.
+VENV_ENV_KEYS = ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "__PYVENV_LAUNCHER__")
 
 _CHECK_EMPTY_MSG = """\
 error: LO_PYTHON is empty — no interpreter that can import uno was found.
@@ -272,7 +275,7 @@ def _darwin_candidate_apps() -> list[Path]:
 def _probe_uno(interpreter: Path | str) -> bool:
     """Check if the interpreter can import uno in a subprocess without venv leaks."""
     env = os.environ.copy()
-    for key in _STRIP_VENV_KEYS:
+    for key in VENV_ENV_KEYS:
         env.pop(key, None)
     try:
         res = subprocess.run(
@@ -383,7 +386,7 @@ def build_child_env(
 ) -> dict[str, str]:
     """Construct execution environment for LibreOffice Python child process."""
     env = (base_env if base_env is not None else os.environ).copy()
-    for key in _STRIP_VENV_KEYS:
+    for key in VENV_ENV_KEYS:
         env.pop(key, None)
 
     if "LO_PYTHON_ENV" in env:

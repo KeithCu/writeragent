@@ -2,9 +2,11 @@
 
 Back to [NumPy in LibreOffice](../enabling_numpy_in_libreoffice.md).
 
-**Status, December 2026.** Step 1 is done: the engine is
-[`compiled_executor.py`](../../plugin/scripting/venv/compiled_executor.py), and only its tests use it.
-The current engine stays the default until Keith says otherwise.
+**Status, December 2026.** Done: the engine is
+[`compiled_executor.py`](../../plugin/scripting/venv/compiled_executor.py), and scripts, `=PY()` cells
+and the compute service run on it. Until the AST walker is removed, `"scripting.python_compiled": false`
+in `writeragent.json` goes back to it. That setting is internal, so it is not in the Settings dialog.
+In this document "today" is the time before the change, when the walker ran everything.
 
 ## The idea
 
@@ -92,14 +94,13 @@ Where there is no `SIGALRM` (Windows, or a run off the main thread) the existing
 sets the same deadline flag, and a Python loop on that thread stops at its next step. A script may
 not change the alarm. A C call that never returns is still the host's to kill, as today.
 
-The walker also stops at ten million operations. The deadline check covers a runaway loop, which
-is what that counter is for, so the proposal is to drop the counter in the new engine. Keith
-decides that when the engine becomes selectable.
+The walker also stops at ten million operations. That counter is for a runaway loop, which the
+deadline check covers, so the new engine has none.
 
 ## Differences from today's engine
 
-These follow from running real Python. In each case the new result is CPython's, and a script that
-wants to change a cell's name from a function says so with `global`, as everywhere else in Python.
+These follow from running real Python. Apart from the refused names, the new result is CPython's, and
+a script that wants to change a cell's name from a function says so with `global`, as everywhere else in Python.
 
 | Script | Today | Compiled |
 |---|---|---|
@@ -107,11 +108,27 @@ wants to change a cell's name from a function says so with `global`, as everywhe
 | Lambdas made in a comprehension and called later | each keeps its own loop value | all see the last value |
 | A comprehension in a class body reads a class variable | works | `NameError` |
 | `for` and `if` in a class body, `super()` when the first parameter is not `self` | refused | works |
+| `self.__x` in a class | the name stays as written | `_Class__x`, so two classes keep theirs apart |
+| `super = 1`, a class or an `except ... as` name that takes the name of a builtin tool (`class len`) | works | refused, as `len = 1` is on both |
+| Unpacking an object that has only `__getitem__` | refused | works |
 | Function docstrings, class and function `repr`, wording of argument errors | the engine's own | CPython's |
 
 The first is Keith's decision: today's result is silently wrong. The second can change a value
-without an error, so the side-by-side run in step 3 counts how often it occurs in real cells before
-the default changes.
+without an error. It did not occur in any script of the side-by-side run below.
+
+## Side by side
+
+Both engines ran the same scripts, and value, printed text and errors were compared:
+
+| Scripts | Compared | Real differences |
+|---|---:|---|
+| Docstring examples of NumPy, pandas, SciPy, SymPy, scikit-learn, NetworkX and the standard library | 33,370 | none; 16 more agree with CPython than on today's engine |
+| Distinct cells the Calc converter made from 24 public workbooks, with the workbooks' values | 2,639 | none |
+| Cells of the demo workbook | 34 | none |
+| Notebook and documentation examples in this repo | 346 | none |
+
+Uninitialized memory, the clock and unseeded random numbers differ from run to run on either engine
+and are not counted.
 
 ## Speed
 
@@ -142,23 +159,29 @@ for a six-line cell. Compiled cells are kept in a cache with the same size limit
 `plugin/contrib` takes bug fixes only, so the engine is a new module,
 `plugin/scripting/venv/compiled_executor.py`. It has a subclass of `LocalPythonExecutor`, so
 sessions, init scripts, named libraries and the compute worker keep the object they use now, and
-it imports the policy functions from the vendored file. It goes into both bundle lists
-(`scripts/build_compute_bundle.py`, `scripts/librepy_bundle_paths.py`) when something outside the
-tests can select it.
+it imports the policy functions from the vendored file. `COMPUTE_PLUGIN_FILES` in
+`scripts/build_compute_bundle.py` ships it to the compute service.
 
 ## Steps
 
-Each step is one PR, stacked on the one before. The old engine is the default throughout.
+Each step is one PR, stacked on the one before.
 
 1. **The engine, whole, selected only by tests (done).** Every guard in the table, both timeout
    paths, prints, the cell's value, and error text and tracebacks with the user's own lines. The
    refusals and ordinary scripts are tested on both engines. An engine with half its guards is never
    on master.
-2. **Selectable, off by default.** Sessions, init scripts, named libraries and the compute worker
-   run on the engine a setting names. The sandbox test files run on both.
-3. **Side by side.** The library docstring examples (today's engine agrees with CPython on 99.0%
-   of 14,461) and real cells, on both engines, with every difference explained or fixed.
-4. **The default.** Only on Keith's word, with the old engine still selectable.
+2. **Selectable (done).** Sessions, init scripts and named libraries run on the engine
+   that `SandboxPolicy.compiled` names, so a session gets a new executor when the setting changes. The
+   compute service has its own setting (`engine.compiled`). The sandbox test files run on both.
+3. **Side by side (done).** Library docstring examples and real cells on both engines, with every
+   difference explained or fixed. See the results above.
+4. **The default (done).** The old engine is still selectable. The prompt text in `import_policy.py`
+   no longer lists `global` and `nonlocal` as blocked.
+5. **Remove the walker.** What goes: `scripting.python_compiled`, `SandboxPolicy.compiled` and the
+   branch in `venv_sandbox._new_executor`, `engine.compiled` in the compute service, the `both_engines`
+   fixture, and in `local_python_executor.py` the `evaluate_*` functions except `evaluate_import`,
+   `create_function`, `create_class`, `_HANDLERS` and `_Ops`, about 1,100 lines. The policy functions
+   there stay, because the compiled engine calls them.
 
 **When to stop.** The idea is dropped, and the module deleted, if after step 1 a timeout case
 cannot be made to stop, a refusal that holds today cannot be kept, or keeping them costs so much

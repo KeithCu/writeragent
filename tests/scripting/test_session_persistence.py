@@ -14,7 +14,7 @@ from plugin.scripting.venv.venv_sandbox import reset_sandbox_session
 from tests.scripting.sandbox_support import sandbox_run
 from plugin.scripting.venv.worker_harness import _handle_request
 
-pytestmark = pytest.mark.usefixtures("fresh_sandbox_sessions")
+pytestmark = pytest.mark.usefixtures("both_engines", "fresh_sandbox_sessions")
 
 
 def test_shared_session_persists_variables():

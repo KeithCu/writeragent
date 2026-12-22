@@ -1500,7 +1500,7 @@ class TestAuthenticatedLocalModelsFetch:
             assert headers.get("Authorization") == f"Bearer {api_key}"
 
     def test_query_ollama_show_with_key_sends_bearer(self):
-        from plugin.framework.client.model_fetcher import query_ollama_show
+        from plugin.framework.client.model_fetcher import CATALOG_MAX_BYTES, query_ollama_show
         with patch('plugin.framework.client.model_fetcher.get_api_key_for_endpoint', return_value="ollama-key"), \
              patch('plugin.framework.client.requests.sync_request') as mock_sync:
             mock_sync.return_value = {"capabilities": ["vision"], "model_info": {}}
@@ -1510,6 +1510,7 @@ class TestAuthenticatedLocalModelsFetch:
             assert args[0] == "http://127.0.0.1:11434/api/show"
             assert kwargs["headers"].get("Authorization") == "Bearer ollama-key"
             assert kwargs["headers"].get("Content-Type") == "application/json"
+            assert kwargs["max_bytes"] == CATALOG_MAX_BYTES
             assert json.loads(kwargs["data"].decode("utf-8")) == {"model": "llava"}
             assert info["capabilities"] == ["vision"]
 

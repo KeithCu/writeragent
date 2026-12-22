@@ -213,7 +213,7 @@ Measured on December 21, 2026 in LibreOffice 26.8 on master plus pull requests 4
 
 ### Speed
 
-A converted cell takes 6 to 16 ms to recalculate, so a sheet with 7,000 of them takes about 25 seconds, where Calc needs almost none. The cost is one call to Python per cell. The converter can do little about it, and the faster `=PY()` engine is separate work.
+A converted cell takes 6 to 16 ms to recalculate, so a sheet with 7,000 of them takes about 25 seconds, where Calc needs almost none. The cost is one call to Python per cell. The converter can do little about it. These times are from before the compiled `=PY()` engine became the default.
 
 ## What is still worth doing
 

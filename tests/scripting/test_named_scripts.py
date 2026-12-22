@@ -13,6 +13,9 @@ from plugin.scripting.named_scripts import (
 from plugin.scripting.sandbox import build_sandbox_policy
 
 
+pytestmark = pytest.mark.usefixtures("both_engines")
+
+
 def test_python_identifier_from_script_name():
     assert python_identifier_from_script_name("Hello World") == "Hello_World"
     assert python_identifier_from_script_name("  spaced  ") == "spaced"

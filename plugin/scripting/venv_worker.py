@@ -1214,6 +1214,7 @@ def run_code_in_user_venv(
             "files": allow_files,
             "os": allow_os,
             "extra_modules": extra_modules,
+            "compiled": bool(get_config("scripting.python_compiled")),
         }
 
     return manager.execute(
