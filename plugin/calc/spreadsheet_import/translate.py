@@ -265,8 +265,17 @@ def _is_text_literal(node: Any) -> bool:
 
 
 def _is_error_spelled_text(node: Any) -> bool:
-    """A quoted text such as "#N/A" or "Err:502": calc.compare would read it as that error, so it goes in calc.literal_text."""
-    return _is_text_literal(node) and str(node.tvalue).startswith(("#", "Err:"))
+    """A quoted text such as "#N/A", " #N/A" or "err:502": helpers such as calc.compare and
+    calc.py_str treat an error-spelled string as that error, so it goes in calc.literal_text."""
+    if not _is_text_literal(node):
+        return False
+    stripped = str(node.tvalue).strip()
+    return stripped.startswith("#") or stripped.lower().startswith("err:")
+
+
+def _wrap_error_spelled_text(expr: str, node: Any) -> str:
+    """Wrap a quoted error-spelled text in calc.literal_text so helpers read it as text."""
+    return f"calc.literal_text({expr})" if _is_error_spelled_text(node) else expr
 
 
 def _is_empty_text(node: Any) -> bool:
@@ -397,6 +406,13 @@ def _emit_operator(node: OperatorNode, state: _CodegenState) -> str:
     if op in _ARITHMETIC_OPS:
         left = _emit_number_operand(node.left, state)
         right = _emit_number_operand(node.right, state)
+    elif op == "&":
+        state.func_stack.append("&")
+        try:
+            left = _blank_cell(node.left, state) if blank_sides[0] else _emit_expr(node.left, state)
+            right = _blank_cell(node.right, state) if blank_sides[1] else _emit_expr(node.right, state)
+        finally:
+            state.func_stack.pop()
     else:
         left = _blank_cell(node.left, state) if blank_sides[0] else _emit_expr(node.left, state)
         right = _blank_cell(node.right, state) if blank_sides[1] else _emit_expr(node.right, state)
@@ -408,10 +424,7 @@ def _emit_operator(node: OperatorNode, state: _CodegenState) -> str:
     if op in _COMPARISON_OPS and (
         _may_be_range(node.left) or _may_be_range(node.right) or _is_text_literal(node.left) or _is_text_literal(node.right)
     ):
-        if _is_error_spelled_text(node.left):
-            left = f"calc.literal_text({left})"
-        if _is_error_spelled_text(node.right):
-            right = f"calc.literal_text({right})"
+        left, right = _wrap_error_spelled_text(left, node.left), _wrap_error_spelled_text(right, node.right)
         # Calc compares a blank as 0 or "" and text without case; NumPy sees None or NaN.
         return f"calc.compare({left}, {op!r}, {right})"
     if op == "=":
@@ -419,6 +432,8 @@ def _emit_operator(node: OperatorNode, state: _CodegenState) -> str:
     if op == "<>":
         return f"({left} != {right})"
     if op == "&":
+        # py_str raises for a string that spells an error, so quoted text is marked as literal_text.
+        left, right = _wrap_error_spelled_text(left, node.left), _wrap_error_spelled_text(right, node.right)
         # A logical value joined as text is 1 or 0 in Calc: (1>0)&"x" is "1x".
         if _yields_logical(node.left):
             left = f"({left} * 1.0)"
@@ -476,7 +491,7 @@ def _emit_dim_count(axis: int, node: FunctionNode, state: _CodegenState) -> str:
         try:
             (sc, sr), (ec, er) = _range_bounds(arg.address)
             return f"np.float64({abs(er - sr) + 1})" if axis == 0 else f"np.float64({abs(ec - sc) + 1})"
-        except (ValueError, TranslationError):
+        except ValueError:
             pass
     expr = _emit_expr(arg, state)
     return f"np.float64(np.asarray({expr}).shape[{axis}])"
@@ -631,8 +646,8 @@ _CRITERION_POSITIONS = {
     "COUNTIFS": slice(1, None, 2), "SUMIFS": slice(2, None, 2), "AVERAGEIFS": slice(2, None, 2),
     "MAXIFS": slice(2, None, 2), "MINIFS": slice(2, None, 2),
 }
-# Functions that pass a one-value result on without forcing array evaluation of their arguments.
-_INTERSECTION_CONTEXT = _ONE_VALUE_FUNCTIONS | frozenset({"IF", "IFERROR", "IFNA", "NOT"})
+# Functions (and &) that pass a one-value result on without forcing array evaluation of their arguments.
+_INTERSECTION_CONTEXT = _ONE_VALUE_FUNCTIONS | frozenset({"IF", "IFERROR", "IFNA", "NOT", "&"})
 
 
 def _source_box(arg: Any, state: _CodegenState) -> tuple[str, int, int, int, int] | None:
@@ -683,6 +698,7 @@ def _intersect_range_arg(arg: Any, state: _CodegenState, *, as_range: bool = Fal
 
 def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     raw_name = str(node.tvalue).upper().replace("_XLFN.", "")
+    raw_name = _EXCEL_2010_NAMES.get(raw_name, raw_name)
     if raw_name in _NATIVE_DOUBLE_ADDINS:
         raise TranslationError("UNSUPPORTED_FUNCTION", f"add-in variant {raw_name} differs from built-in helper")
     name = raw_name if raw_name in FUNCTION_EMITTERS else raw_name.removeprefix(_ANALYSIS_ADDIN_PREFIX)
@@ -796,8 +812,8 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
         for i in range(len(arg_nodes))[_CONDITION_ARGS[name]]:
             if _ref_kind(arg_nodes[i]) == "cell":
                 args[i] = f"calc.as_bool({args[i]})"
-    if name in _BRANCH_ARGS and _is_sum_value(state):
-        # A branch's quoted "#N/A" is text, so SUM(IF(A1>0;"#N/A";0)) is #VALUE!, not #N/A.
+    if name in _BRANCH_ARGS and _needs_literal_text(state):
+        # A branch's quoted "#N/A" is text, so SUM(IF(A1>0;"#N/A";0)) is #VALUE! and LEN(IF(A1>0;"#N/A";"ok")) is 4.
         for i in range(len(arg_nodes))[_BRANCH_ARGS[name]]:
             if _is_error_spelled_text(arg_nodes[i]):
                 args[i] = f"calc.literal_text({args[i]})"
@@ -897,12 +913,15 @@ def _sum_arg_kind(node: Any) -> str:
 _CONDITION_ARGS = {"IF": slice(0, 1), "NOT": slice(0, 1), "IFS": slice(0, None, 2)}
 
 
-def _is_sum_value(state: _CodegenState) -> bool:
-    """True when the function being emitted gives SUM, VDB, TYPE or an error test its value: their
-    argument, or a branch of IF/CHOOSE/IFERROR that is itself such a value. ISNA(IF(...;"#N/A";...))
-    tests quoted text, which is no error."""
+_LITERAL_TEXT_CONTEXT = frozenset({"SUM", "PRODUCT", "VDB", "TYPE", "&"}) | _RAISED_ERROR_TESTS | frozenset(_TEXT_ARGS)
+
+
+def _needs_literal_text(state: _CodegenState) -> bool:
+    """True when a branch's quoted error-spelled text ("#N/A", "err:502") would be misread as an
+    error by an enclosing SUM/PRODUCT/VDB/TYPE, error test, text function, or & operator.
+    ISNA(IF(...;"#N/A";...)) and LEN(IF(...;"#N/A";"ok")) both see text, not an error."""
     for outer in reversed(state.func_stack):
-        if outer in ("SUM", "PRODUCT", "VDB", "TYPE") or outer in _RAISED_ERROR_TESTS:
+        if outer in _LITERAL_TEXT_CONTEXT:
             return True
         if outer not in _BRANCH_ARGS:
             return False
@@ -1086,6 +1105,25 @@ def _numbers_agg(name: str, call: str, extra: str = "") -> Callable[[list[str]],
     return _arity(name, 1, None, build)
 
 
+# Excel 2010 names that are the older function under a new name, with the same arguments.
+_EXCEL_2010_NAMES = {
+    "BINOM.DIST": "BINOMDIST",
+    "COVARIANCE.P": "COVAR",
+    "EXPON.DIST": "EXPONDIST",
+    "GAMMA.DIST": "GAMMADIST",
+    "GAMMA.INV": "GAMMAINV",
+    "LOGNORM.INV": "LOGINV",
+    "NORM.DIST": "NORMDIST",
+    "PERCENTILE.INC": "PERCENTILE",
+    "POISSON.DIST": "POISSON",
+    "STDEV.P": "STDEVP",
+    "STDEV.S": "STDEV",
+    "T.TEST": "TTEST",
+    "VAR.P": "VARP",
+    "VAR.S": "VAR",
+    "WEIBULL.DIST": "WEIBULL",
+}
+
 # Calc function name -> emitter. Each emitter takes the arguments already spelled as Python
 # (data, data[i], literals) and returns one expression; a wrong argument count raises
 # TranslationError("UNSUPPORTED_ARITY"). Every calc.NAME( an emitter writes must be in
@@ -1162,9 +1200,8 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "SEARCH": _calc("search", 2, 3),
     "VALUE": _calc("value", 1, 1),
     # Date & Time — use auto-imported ``dt`` (datetime as dt)
-    "TODAY": lambda _a: "np.float64(dt.date.today().toordinal() - 693594)",
-    # Day 0 is 1899-12-30 and the fraction is the time of day, matching ScGetActTime.
-    "NOW": lambda _a: "np.float64((dt.datetime.now() - dt.datetime(1899, 12, 30)) / dt.timedelta(days=1))",
+    "TODAY": lambda _a: "np.float64(calc.toserial(dt.date.today()))",
+    "NOW": lambda _a: "np.float64(calc.toserial(dt.datetime.now()))",
     "YEAR": _calc("year", 1, 1),
     "MONTH": _calc("month", 1, 1),
     "DAY": _calc("day", 1, 1),
@@ -1283,9 +1320,11 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "RANK": _calc("rank", 2, 3),
     "LARGE": _calc("large", 2, 2),
     "SMALL": _calc("small", 2, 2),
-    "CORREL": _exact("CORREL", 2, "np.corrcoef(np.asarray({0}).ravel(), np.asarray({1}).ravel())[0, 1]"),
+    # CORREL and PEARSON are the same calculation in Calc.
+    "CORREL": _calc("pearson", 2, 2),
     # COVAR is population covariance (ocCovar -> ScCovarianceP, interpr3.cxx).
     "COVAR": _exact("COVAR", 2, "np.cov(np.asarray({0}).ravel(), np.asarray({1}).ravel(), bias=True)[0, 1]"),
+    "COVARIANCE.S": _exact("COVARIANCE.S", 2, "np.cov(np.asarray({0}).ravel(), np.asarray({1}).ravel())[0, 1]"),
     "MODE": _calc("mode", 1),
     "AVERAGEA": _calc("averagea", 1),
     "TEXT": _arity("TEXT", 2, 2, _emit_text),
@@ -1532,6 +1571,7 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "GAMMALN.PRECISE": _calc("gammaln_precise", 1, 1),
     "MODE.SNGL": _calc("mode_sngl", 1),
     "NORM.INV": _calc("norm_inv", 3, 3),
+    "NORM.S.DIST": _exact("NORM.S.DIST", 2, "calc.normdist({0}, 0, 1, {1})"),
     "NORM.S.INV": _calc("norm_s_inv", 1, 1),
     "PERCENTRANK.INC": _calc("percentrank_inc", 2, 3),
     "QUARTILE.INC": _calc("quartile_inc", 2, 2),

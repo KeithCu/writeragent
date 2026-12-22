@@ -34,6 +34,7 @@ from plugin.mcp_server.cors import (
     set_extra_allowed_origins,
 )
 from plugin.mcp_server.wire_types import MCP_PROTOCOL_VERSION
+from tests.mcp_server.conftest import MockHandler
 
 
 def setup_function():
@@ -93,44 +94,18 @@ def test_is_safe_host_configured_tunnel_host(monkeypatch):
 
 
 def test_reject_forbidden_host():
-    from io import BytesIO
-    from tests.mcp_server.conftest import StubConnection
-
-    class DummyHandler:
-        def __init__(self, headers):
-            self.headers = headers
-            self.rfile = BytesIO()
-            self.wfile = BytesIO()
-            self.connection = StubConnection()
-            self.sent_responses = []
-            self.sent_headers = []
-            self._response_started = False
-            self.close_connection = False
-
-        def send_response(self, code):
-            self.sent_responses.append(code)
-
-        def send_header(self, k, v):
-            self.sent_headers.append((k, v))
-
-        def end_headers(self):
-            pass
-
-        def mark_response_started(self):
-            self._response_started = True
-
-    safe = DummyHandler({"Host": "127.0.0.1:18765"})
+    safe = MockHandler({"Host": "127.0.0.1:18765"})
     assert not reject_forbidden_host(safe)
     assert safe.sent_responses == []
 
-    forbidden = DummyHandler({"Host": "attacker.com"})
+    forbidden = MockHandler({"Host": "attacker.com"})
     assert reject_forbidden_host(forbidden)
     assert forbidden.sent_responses == [403]
     assert forbidden._response_started is True
     assert ("Content-Length", "0") in forbidden.sent_headers
     assert ("Connection", "close") in forbidden.sent_headers
 
-    missing = DummyHandler({})
+    missing = MockHandler({})
     assert reject_forbidden_host(missing)
     assert missing.sent_responses == [403]
 

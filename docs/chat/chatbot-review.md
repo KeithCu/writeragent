@@ -81,7 +81,7 @@ Smaller, same area: `_selected_chat_model`'s docstring still says send handlers 
 
 ## Settings and panel shell
 
-### 8. Settings open and endpoint presets
+### 8. Settings open and endpoint presets (Shipped)
 
 **Shipped (`plugin/chatbot/dialog_views.py`):** `_populate_fields` fills the first model combo from LRU plus provider defaults instead of fetching synchronously on the UI thread.
 
@@ -89,7 +89,7 @@ Smaller, same area: `_selected_chat_model`'s docstring still says send handlers 
 
 **Shipped (`plugin/chatbot/dialog_views.py`):** `_sync_api_key` guards against overwriting a newly typed key when the resolved URL has not changed or the field does not hold the previous URL's saved key.
 
-**Shipped (`plugin/chatbot/dialog_views.py`):** The Hugging Face preset points at `https://router.huggingface.co/v1`. Still open: `ENDPOINT_PRESETS` has no Hugging Face row and `get_provider_from_endpoint` has no HF host, so the button is the only UI that sets this URL. Build the four starter buttons from `ENDPOINT_PRESETS`; OpenRouter, Together, and NVIDIA already match.
+**Shipped (`plugin/chatbot/dialog_views.py`, `plugin/framework/client/model_fetcher.py`, `plugin/framework/client/provider_detection.py`):** `ENDPOINT_PRESETS` includes Hugging Face (`https://router.huggingface.co/v1`), `get_provider_from_endpoint` recognizes `router.huggingface.co`, and all four Settings starter buttons resolve their endpoint URLs from `ENDPOINT_PRESETS`.
 
 ### 9. Vision OK closes after a failed save
 
@@ -206,4 +206,4 @@ These live outside `plugin/chatbot` and show up in the findings above.
 
 ## Open
 
-Both converted items are shipped: `image_model_selector` commits through `_SelectorFocusCommitListener` (`plugin/chatbot/panel_factory.py`), and `_pin_button_width` measures `_(lab)` (`plugin/chatbot/panel_wiring.py`). Unconverted findings above, such as the Hugging Face preset row in §8, are still open.
+Both converted items are shipped: `image_model_selector` commits through `_SelectorFocusCommitListener` (`plugin/chatbot/panel_factory.py`), and `_pin_button_width` measures `_(lab)` (`plugin/chatbot/panel_wiring.py`). Unconverted findings above, such as the `dialogs.py` helpers in §10 that call `dispose()` after `execute()` without `finally`, are still open.

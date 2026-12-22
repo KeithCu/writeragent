@@ -548,7 +548,7 @@ Convention: `data` is the primary injected range; `data[n]` is multi-range varar
 |---------------|--------|------|
 | `STDEV`, `STDEVP` | `np.std(calc.numbers(data), ddof=1/0)` | P2 |
 | `VAR`, `VARP` | `np.var(calc.numbers(data), ddof=1/0)` | P2 |
-| `CORREL`, `COVAR` | `np.corrcoef`, `np.cov(..., bias=True)[0, 1]` | P2 |
+| `CORREL`, `COVAR` | `calc.pearson(...)`, `np.cov(..., bias=True)[0, 1]` | P2 |
 | `LINEST`, `LOGEST` | `np.polyfit`, `np.linalg.lstsq` | P3 |
 | `PERCENTILE`, `QUARTILE` | `np.percentile` | P2 |
 | `RANK` | `scipy.stats.rankdata` | P2 |
@@ -1092,26 +1092,43 @@ Use `list_functions` (chat tool) against a live Calc session for the authoritati
 | `OCT2HEX` | Shipped |
 | `ROT13` | N/A |
 
-### Excel 2010 dotted names (18/18 shipped)
+### Excel 2010 dotted names (35/35 shipped)
 | Function | Status |
 |----------|--------|
+| `BINOM.DIST` | Shipped |
 | `BINOM.INV` | Shipped |
 | `CHISQ.DIST.RT` | Shipped |
 | `CHISQ.INV.RT` | Shipped |
 | `CONFIDENCE.NORM` | Shipped |
+| `COVARIANCE.P` | Shipped |
+| `COVARIANCE.S` | Shipped |
 | `ERF.PRECISE` | Shipped |
 | `ERFC.PRECISE` | Shipped |
+| `EXPON.DIST` | Shipped |
 | `F.DIST.RT` | Shipped |
 | `F.INV.RT` | Shipped |
 | `FORECAST.LINEAR` | Shipped |
+| `GAMMA.DIST` | Shipped |
+| `GAMMA.INV` | Shipped |
 | `GAMMALN.PRECISE` | Shipped |
+| `LOGNORM.INV` | Shipped |
 | `MODE.SNGL` | Shipped |
+| `NORM.DIST` | Shipped |
 | `NORM.INV` | Shipped |
+| `NORM.S.DIST` | Shipped |
 | `NORM.S.INV` | Shipped |
+| `PERCENTILE.INC` | Shipped |
 | `PERCENTRANK.INC` | Shipped |
+| `POISSON.DIST` | Shipped |
 | `QUARTILE.INC` | Shipped |
 | `RANK.EQ` | Shipped |
+| `STDEV.P` | Shipped |
+| `STDEV.S` | Shipped |
 | `T.INV.2T` | Shipped |
+| `T.TEST` | Shipped |
+| `VAR.P` | Shipped |
+| `VAR.S` | Shipped |
+| `WEIBULL.DIST` | Shipped |
 | `Z.TEST` | Shipped |
 
 

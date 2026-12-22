@@ -53,6 +53,10 @@ def test_clip_workbook_data_ranges_local_and_lowercase_bounds():
     assert clip_workbook_data_ranges(["F:F"], sheet_bounds=bounds, current_sheet=None) == ["F:F"]
 
 
+def test_clip_workbook_data_ranges_whole_sheet():
+    assert clip_workbook_data_ranges(["Data.$A:$XFD", "Data.$1:$1048576"], sheet_bounds={"DATA": (5, 54)}) == ["Data.A1:F55"] * 2
+
+
 def test_clip_workbook_data_ranges_none_or_unknown_sheet():
     original = ["Actual.F:F", "Unknown.F:F"]
     res_none = clip_workbook_data_ranges(original, sheet_bounds=None)

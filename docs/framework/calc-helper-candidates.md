@@ -86,6 +86,8 @@ A one-line tip in the `=PY()` docs ("use `calc.numbers(r)` before `np.*` when a 
 
 `.xlsx` files use these names and LibreOffice supports all of them. About half are exact aliases of a helper that exists; the rest add a `cumulative` flag, switch to the left tail, or are a new method. Python names would use underscores, as `networkdays_intl` does (`norm_dist`, `t_inv_2t`).
 
+The importer does not need a helper for a name that only renames an older function: `_EXCEL_2010_NAMES` in `translate.py` sends `STDEV.S`, `VAR.P`, `NORM.DIST`, `T.TEST` and the like to the older function's emitter.
+
 | Helper | Maps to | Effort | Verdict |
 |--------|---------|:------:|---------|
 | `binom_inv`, `chisq_dist_rt`, `chisq_inv_rt`, `confidence_norm`, `erf_precise`, `erfc_precise`, `f_dist_rt`, `f_inv_rt`, `forecast_linear`, `gammaln_precise`, `norm_inv`, `norm_s_inv`, `percentrank_inc`, `quartile_inc`, `rank_eq`, `t_inv_2t`, `z_test` | Pure aliases of `critbinom`, `chidist`, `chiinv`, `confidence`, `erf` (one argument), `erfc`, `fdist`, `finv`, `forecast`, `gammaln`, `norminv`, `normsinv`, `percentrank`, `quartile`, `rank`, `tinv`, `ztest` | S (one line each) | **Shipped** |

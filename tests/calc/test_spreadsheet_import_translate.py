@@ -29,6 +29,7 @@ from plugin.calc.spreadsheet_import.preprocess import normalize_lo_formula_for_p
 from plugin.calc.spreadsheet_import.translate import FUNCTION_EMITTERS, TranslationError, translate_formula
 from tests.calc.import_data import BLANK, cell_data, with_blank_flags
 from plugin.scripting.venv.calc_functions_util import nan_error_code
+from plugin.scripting.venv.doc_settings import DocSettings, reset_doc_settings, set_doc_settings
 import pytest
 
 
@@ -1206,12 +1207,31 @@ def test_translate_now_keeps_time_of_day():
     res = translate_formula("=NOW()", "A1")
     assert res.ok and res.code is not None
     expected = (dt.datetime.now() - dt.datetime(1899, 12, 30)) / dt.timedelta(days=1)
-    ns: dict[str, object] = {"np": np, "dt": dt}
+    ns: dict[str, object] = {"np": np, "dt": dt, "calc": calc}
     exec(f"result = {res.code}", ns)
     actual = float(ns["result"])  # type: ignore[arg-type]
     assert abs(actual - expected) < 2.0 / 86400.0
     if expected % 1 != 0:
         assert actual % 1 != 0
+
+
+def test_translate_today_and_now_follow_doc_null_date():
+    today_res = translate_formula("=TODAY()", "A1")
+    now_res = translate_formula("=NOW()", "A1")
+    assert today_res.ok and today_res.code is not None
+    assert now_res.ok and now_res.code is not None
+    token = set_doc_settings(DocSettings(null_date=(1904, 1, 1)))
+    try:
+        today_ns: dict[str, object] = {"np": np, "dt": dt, "calc": calc}
+        exec(f"result = {today_res.code}", today_ns)
+        assert float(today_ns["result"]) == float(dt.date.today().toordinal() - dt.date(1904, 1, 1).toordinal())  # type: ignore[arg-type]
+
+        expected_now = (dt.datetime.now() - dt.datetime(1904, 1, 1)) / dt.timedelta(days=1)
+        now_ns: dict[str, object] = {"np": np, "dt": dt, "calc": calc}
+        exec(f"result = {now_res.code}", now_ns)
+        assert abs(float(now_ns["result"]) - expected_now) < 2.0 / 86400.0  # type: ignore[arg-type]
+    finally:
+        reset_doc_settings(token)
 
 
 def test_translate_match_types():
@@ -1298,6 +1318,44 @@ def test_effect_plain_and_api_spellings():
 
     addin = translate_formula("=COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GETEFFECT(0.0525; 4)", "A1")
     assert addin.ok is False and addin.reason == "UNSUPPORTED_FUNCTION"
+
+
+@pytest.mark.parametrize(
+    "new, old",
+    [
+        ("BINOM.DIST(3;10;0.4;1)", "BINOMDIST(3;10;0.4;1)"),
+        ("COVARIANCE.P(A1:A9;B1:B9)", "COVAR(A1:A9;B1:B9)"),
+        ("EXPON.DIST(1;2;1)", "EXPONDIST(1;2;1)"),
+        ("GAMMA.DIST(1;2;3;1)", "GAMMADIST(1;2;3;1)"),
+        ("GAMMA.INV(0.4;2;3)", "GAMMAINV(0.4;2;3)"),
+        ("LOGNORM.INV(0.4;2;3)", "LOGINV(0.4;2;3)"),
+        ("NORM.DIST(3;2;1.5;1)", "NORMDIST(3;2;1.5;1)"),
+        ("PERCENTILE.INC(A1:A9;0.3)", "PERCENTILE(A1:A9;0.3)"),
+        ("POISSON.DIST(2;3;1)", "POISSON(2;3;1)"),
+        ("STDEV.P(A1:A9)", "STDEVP(A1:A9)"),
+        ("_xlfn.STDEV.S(A1:A9)", "STDEV(A1:A9)"),
+        ("T.TEST(A1:A9;B1:B9;2;1)", "TTEST(A1:A9;B1:B9;2;1)"),
+        ("VAR.P(A1:A9)", "VARP(A1:A9)"),
+        ("VAR.S(A1:A9)", "VAR(A1:A9)"),
+        ("WEIBULL.DIST(1;2;3;1)", "WEIBULL(1;2;3;1)"),
+    ],
+)
+def test_excel_2010_name_is_the_older_function(new, old):
+    renamed = translate_formula(f"={new}", "C1")
+    assert renamed.ok and renamed.code == translate_formula(f"={old}", "C1").code
+
+
+def test_excel_2010_names_without_an_older_twin():
+    # LibreOffice 26.8: 0.691462461274013, 0.3520653267643 and 4.1.
+    assert exec_result(translate_formula("=NORM.S.DIST(0.5;1)", "C1"), []) == pytest.approx(0.691462461274013)
+    assert exec_result(translate_formula("=NORM.S.DIST(0.5;0)", "C1"), []) == pytest.approx(0.3520653267643)
+    data = [[1, 2, 4, 7, 3], [5, 3, 9, 8, 4]]
+    assert exec_result(translate_formula("=COVARIANCE.S(A1:A5;B1:B5)", "C1"), data) == pytest.approx(4.1)
+
+
+def test_correl_skips_a_header_row():
+    data = [["Age", 1, 2, 4, 7, 3], ["Pay", 5, 3, 9, 8, 4]]
+    assert exec_result(translate_formula("=CORREL(A1:A6;B1:B6)", "C1"), data) == pytest.approx(0.688031814737283)
 
 
 def test_translate_emitters_match_calc_edge_cells():
