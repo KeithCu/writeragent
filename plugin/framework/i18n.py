@@ -146,7 +146,8 @@ def init_i18n(ctx: Any | None = None) -> None:
     failure) once a real locale read is possible. Any off-main caller
     returns without installing a catalog, even when ``ctx`` is passed,
     so a later UI-thread ``init_i18n(ctx)`` can still load the office
-    locale.
+    locale. When ``queue_executor`` is absent (compute bundle), installs
+    ``NullTranslations`` directly.
     """
     # crosshair: off
     global _translation, _active_locale
@@ -155,7 +156,12 @@ def init_i18n(ctx: Any | None = None) -> None:
         return
 
     # Host boundary: compute bundle ships i18n without queue_executor.
-    from plugin.framework.queue_executor import main
+    try:
+        from plugin.framework.queue_executor import main
+    except ImportError:
+        _active_locale = _DEFAULT_LOCALE
+        _translation = gettext.NullTranslations()
+        return
 
     # Do not initialize default locale off the main thread, even with ctx.
     if not main.is_current():
