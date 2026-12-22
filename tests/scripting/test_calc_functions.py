@@ -1624,6 +1624,7 @@ def test_input_error_code_is_kept(err_kind: str):
     _check(calc.rank(1.0, [1.0, err, 3.0]))
     _check(calc.pearson([1.0, err], [1.0, 2.0]))
     _check(calc.covar([1.0, err], [1.0, 2.0]))
+    _check(calc.rsq([1.0, err], [1.0, 2.0]))
     _check(calc.trimmean([1.0, err, 3.0], 0.2))
     assert calc.large([1, float("nan"), 3], 1) == 3.0
 
