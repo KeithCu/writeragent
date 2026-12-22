@@ -154,3 +154,56 @@ def test_array_formulas_keep_working(ctx, doc):
         assert [row[0] for row in target.getCellRangeByName("B1:B3").getDataArray()] == [2.0, 4.0, 6.0], output_mode
         assert target.getCellRangeByName("C1").getArrayFormula() == "{=SUM(A1:A3*B1:B3)}", output_mode
         assert target.getCellRangeByName("C1").getValue() == 28.0, output_mode
+
+
+@native_test
+@with_native_doc("calc")
+def test_formulas_keep_their_number_format(ctx, doc):
+    # On the new sheet a converted date showed as 46377, a price without its currency and TRUE as 1.
+    # Without automatic calculation, a formula set in a General cell takes over the format of D5 at the next one.
+    from com.sun.star.lang import Locale
+
+    sheet = doc.getCurrentController().getActiveSheet()
+    dollars, euros = (doc.getNumberFormats().addNew(f"[${sign}-409]#,##0.00", Locale()) for sign in "$€")
+    sheet.getCellRangeByName("D5").setValue(1234.5)
+    sheet.getCellRangeByName("D5").setPropertyValue("NumberFormat", dollars)
+    sheet.getCellRangeByName("B1").setFormula("=ROUND(D5;1)")
+    sheet.getCellRangeByName("B2").setFormula("=D5*2")
+    sheet.getCellRangeByName("B3:B4").setArrayFormula("=D5:D6*3")
+    sheet.getCellRangeByName("C1").setFormula("=DATE(2026;12;21)")
+    sheet.getCellRangeByName("C2").setFormula("=ISNUMBER(3)")
+    doc.calculateAll()
+    sheet.getCellRangeByName("B1:B4").setPropertyValue("NumberFormat", euros)
+    cells = ("B1", "B2", "B3", "B4", "C1", "C2")
+    shown = [sheet.getCellRangeByName(address).getString() for address in cells]
+    assert shown[:2] == ["€1,234.50", "€2,469.00"] and shown[5] == "TRUE", shown
+
+    doc.enableAutomaticCalculation(False)
+    report = _run_conversion(doc, ctx, scope="sheet", output_mode="new_sheet", vectorize=False, verify=False)["report"]
+    assert {"B1", "C1", "C2"} <= set(report["converted"]), report
+    doc.calculateAll()
+    target = doc.getSheets().getByName("PythonImport")
+    if target.getCellRangeByName("B1").getValue() != 1234.5:
+        skip_if_py_worker_unavailable(doc, sheet)
+    assert [target.getCellRangeByName(address).getString() for address in cells] == shown
+
+
+@native_test
+@with_native_doc("calc")
+def test_new_sheet_keeps_the_sheet_names(ctx, doc):
+    # START on the sheet hides the document's START, and the new sheet used the document's.
+    from com.sun.star.table import CellAddress
+
+    sheet = doc.getCurrentController().getActiveSheet()
+    sheet.setName("Q1 Plan")
+    sheet.getCellRangeByName("A1").setValue(5)
+    sheet.getCellRangeByName("A2").setValue(1000)
+    doc.NamedRanges.addNewByName("START", "$'Q1 Plan'.$A$2", CellAddress(), 0)
+    sheet.NamedRanges.addNewByName("START", "$'Q1 Plan'.$A$1", CellAddress(), 0)
+    sheet.getCellRangeByName("B1").setFormula("=START*2")
+
+    _run_conversion(doc, ctx, scope="sheet", output_mode="new_sheet", vectorize=False, verify=False)
+    target = doc.getSheets().getByName("PythonImport")
+    assert target.getCellRangeByName("B1").getValue() == 10
+    target.getCellRangeByName("A1").setValue(6)
+    assert target.getCellRangeByName("B1").getValue() == 12

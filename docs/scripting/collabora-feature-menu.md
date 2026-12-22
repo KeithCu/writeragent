@@ -251,7 +251,7 @@ Measured on 188 public workbooks in LibreOffice 26.8: 58 test workbooks the conv
 | 70 newer workbooks (GitHub) | 40,576 | 31,972 | 31,138 | 97.4% |
 
 - **What stays a Calc formula:** mostly array formulas, links to other files, `SUBTOTAL`, broken references and a workbook's own VBA functions. A formula without a function, such as `=A1*2`, stays too.
-- **Main limits today:** the new sheet does not keep the formats of formula cells or names defined on the original sheet, and `$` in references is lost. Each has a small fix.
+- **Main limits today:** the new sheet does not keep colors, column widths and pivot tables, and `$` in references is lost. Each has a small fix.
 - **Speed:** each converted cell is a call to Python, 6 to 16 ms, so a sheet with thousands of them recalculates slowly.
 
 ---

@@ -34,13 +34,13 @@ Open the workbook in Calc and choose **WriterAgent → Convert Sheet to Python�
 | --- | --- | --- |
 | Scope | Active sheet | Or the selected range. There is no "all sheets" |
 | Output mode | New sheet | A new sheet `PythonImport` (then `PythonImport 2`, …) beside the original. "In-place replacement" writes over the sheet |
-| Preserve number formats | on | Copies the number format of constants to the new sheet |
+| Preserve number formats | on | Copies the number formats to the new sheet |
 | Verify recalc | on | Compares every converted cell with Calc's value and puts the Calc formula back where they differ |
 | Vectorize columns when safe | on | Lets a filled-down column of one simple formula share one piece of code |
 
 A message box then gives the counts and, when verify put formulas back, the first of them. It does not list the cells that stayed Calc formulas or say why. The report has that, but nothing shows it yet.
 
-**Limits of the new sheet.** Only values, formulas and the number formats of constants go across. A formula cell loses its format, so a date shows as `46378` and `50.00%` as `0.5`. Colors, column widths, pivot tables and names defined on the original sheet are not copied either. Converting in place keeps them all.
+**Limits of the new sheet.** Values, formulas, number formats and the names defined on the original sheet go across. Colors, column widths, charts and pivot tables do not. Converting in place keeps them all.
 
 **Links to missing files.** Calc shows the last value it stored for a link to another file. The converter writes every formula again, also the ones it leaves alone, and a link whose file is missing then shows an error. This happens in place too.
 
@@ -208,7 +208,7 @@ Measured on December 21, 2026 in LibreOffice 26.8 on master plus pull requests 4
 
 | Cause | Cells | Workbooks |
 | :--- | ---: | ---: |
-| Names defined on the original sheet, and `INDEX` of an empty cell in a long range, both [fixable](#fix-these-first) | about 355 | 1 |
+| Names defined on the original sheet (fixed in 4776), and `INDEX` of an empty cell in a long range, both [fixable](#fix-these-first) | about 355 | 1 |
 | `ISNUMBER` of a cell that holds an error | 314 | 1 |
 | Errors in the inputs, where Calc and Python stop at different points | about 130 | several |
 | `NOW`, random numbers and what depends on them | about 120 | several |
@@ -228,7 +228,7 @@ The match rates above do not show the four problems below. They were found by ru
 
 | | Problem | Seen in | Work |
 | :--- | :--- | :--- | :--- |
-| 1 | **The new sheet loses formats, names and pivot tables.** Dates show as `46378`, percentages as `0.5`, and colors and widths are gone. Formulas that use a name defined on the original sheet, or read its pivot table, show an error. A link to a missing file loses its stored value. | Every conversion to a new sheet with a date, percentage or currency result. One workbook has 532 wrong cells from missing names, three have about 120 from missing pivot tables, and one has 53 from a missing linked file | Small. Copy the original sheet, and write only the cells that convert. Copying alone fixed the four workbooks with missing names and pivot tables |
+| 1 | **The new sheet loses colors, column widths and pivot tables.** Formulas that read a pivot table show an error. A link to a missing file loses its stored value. | Every formatted sheet. Three workbooks have about 120 wrong cells from missing pivot tables, and one has 53 from a missing linked file | Small. Copy the original sheet, and write only the cells that convert. Copying alone fixed the three workbooks with pivot tables |
 | 2 | **`$` is dropped from references.** `=SUM($A$1:$A$3)` becomes `…;A1:A3)`. The value is right, but copying the cell down then reads the wrong cells, without any error. | 13,213 of 61,168 converted cells, in 70 workbooks | Small. Keep the reference as it was written |
 | 3 | **Looking up an empty cell in a range of 100 cells or more goes wrong.** `INDEX`, `VLOOKUP` and `XLOOKUP` give `#NUM!` where Calc gives 0 or nothing, and `IF(INDEX(…)<>0;…)` takes the wrong branch. Verify catches it only if the cell is empty on the day of conversion. | 531 cells in one workbook when it is converted in place. Any lookup table with a hole can hit it | Small. The helper gets NaN for the empty cell and should treat it as empty |
 | 4 | **Nobody is told what stayed native.** The message box gives counts only. | Every conversion | Small. The report already has each cell and its reason; list them in the box or on a sheet |
@@ -301,7 +301,7 @@ Not worth a helper at all:
 
 ## Open
 
-- `[fidelity S many]` The new sheet loses the formats of formula cells, colors, widths and names defined on the original sheet; copy the sheet and write only the cells that convert, which also keeps the stored values of links to missing files. (§ Fix these first)
+- `[fidelity S many]` The new sheet loses colors, widths and pivot tables; copy the sheet and write only the cells that convert, which also keeps the stored values of links to missing files. (§ Fix these first)
 - `[fidelity S many]` `$` is dropped from references, so a converted cell cannot be copied down. (§ Fix these first)
 - `[fidelity S few]` `INDEX`, `VLOOKUP` and `XLOOKUP` of an empty cell in a range of 100 cells or more give `#NUM!`. (§ Fix these first)
 - `[feature S many]` Show which cells stayed native and why; the report has it. (§ Fix these first)

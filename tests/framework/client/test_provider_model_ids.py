@@ -51,6 +51,16 @@ _PRESET_EXPECTED_PROVIDER = {
         ("huggingface", "MiniMaxAI/MiniMax-M3", True),
         ("huggingface", "deepseek-ai/DeepSeek-V4-Flash-0731", True),
         (None, "llama3.2", True),
+        ("anthropic", "models/gemini-4-helium", False),
+        ("anthropic", "gemini-4-helium", False),
+        ("anthropic", "models/gemini-3.1-pro", False),
+        ("groq", "imagen-4.0-generate-001", False),
+        ("google", "gemini-4-helium", True),
+        ("google", "models/gemini-4-helium", True),
+        ("ollama", "models/gemini-4-helium", True),
+        ("lmstudio", "models/gemini-4-helium", True),
+        (None, "models/gemini-4-helium", True),
+        ("openrouter", "google/gemini-4-helium", True),
     ],
 )
 def test_is_incompatible_model_for_provider_matrix(provider, model_id, compatible):
