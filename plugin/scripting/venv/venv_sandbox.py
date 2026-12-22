@@ -1326,7 +1326,7 @@ def run_sandboxed_code(
     *,
     force: ForceBinary = "auto",
 ) -> dict[str, Any]:
-    """Run ``req.code`` in LocalPythonExecutor, or in CompiledPythonExecutor when the policy asks for it.
+    """Run ``req.code`` in CompiledPythonExecutor, or in LocalPythonExecutor when the policy asks for it.
 
     Without ``req.session_id``, each call uses a new namespace. With ``req.session_id``,
     reuse one executor per id (shared kernel / workbook session).
@@ -1356,7 +1356,7 @@ def run_sandboxed_code(
             files=bool(policy_dict.get("files", False)),
             os_=bool(policy_dict.get("os", False)),
             extra=parse_extra_modules(raw_extra),
-            compiled=bool(policy_dict.get("compiled", False)),
+            compiled=bool(policy_dict.get("compiled", True)),
         )
     except ValueError as e:
         return error_result(message=str(e), stdout="")

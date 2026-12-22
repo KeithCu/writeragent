@@ -212,7 +212,7 @@ class ComputeSettings:
     # First entry is the format of a matplotlib plot; see _IMAGE_FORMATS above
     # for which formats Collabora's add-in accepts.
     image_formats: tuple[str, ...] = ("png", "jpeg", "webp")
-    compiled: bool = False  # run cells on the compiled engine
+    compiled: bool = True  # the engine for cells; False goes back to the AST walker
     log_level: str = "INFO"
 
     def __post_init__(self) -> None:
