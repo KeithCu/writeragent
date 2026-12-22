@@ -636,18 +636,17 @@ def test_get_harper_binary_uses_installed_when_weekly_check_fails(
     binary_path = harper_dir / _harper_binary_name()
     binary_path.write_bytes(b"installed")
     (harper_dir / "harper-ls.version").write_text("2.6.0", encoding="utf-8")
-    stale_cache = json.dumps(
-        {
-            "checked_at": time.time() - harper_binary_module._RELEASE_CHECK_INTERVAL_SEC - 60,
-            "version": "2.6.0",
-            "asset_name": "harper-ls-x86_64-unknown-linux-gnu.tar.gz",
-            "download_url": "https://example.com/harper.tar.gz",
-            "sha256": "abc123",
-        }
-    )
+    stale_payload = {
+        "checked_at": time.time() - harper_binary_module._RELEASE_CHECK_INTERVAL_SEC - 60,
+        "version": "2.6.0",
+        "asset_name": "harper-ls-x86_64-unknown-linux-gnu.tar.gz",
+        "download_url": "https://example.com/harper.tar.gz",
+        "sha256": "abc123",
+    }
     cache_path = harper_dir / "harper-ls.release.json"
-    cache_path.write_text(stale_cache, encoding="utf-8")
+    cache_path.write_text(json.dumps(stale_payload), encoding="utf-8")
 
+    before = time.time()
     with (
         patch("plugin.writer.locale.harper_binary.shutil.which", return_value=None),
         patch("plugin.writer.locale.harper_binary.platform.system", return_value="Linux"),
@@ -655,22 +654,111 @@ def test_get_harper_binary_uses_installed_when_weekly_check_fails(
         patch("plugin.writer.locale.harper_binary._github_api_request", **api_patch) as mock_api,
     ):
         path = harper_binary_module.get_harper_binary(str(tmp_path))
+    after = time.time()
 
     mock_api.assert_called_once()
     assert path == str(binary_path)
-    # Failed check must not refresh checked_at so the next start retries.
-    assert cache_path.read_text(encoding="utf-8") == stale_cache
+    # Failed check records last_failed_at without refreshing checked_at or dropping cached fields.
+    cached = json.loads(cache_path.read_text(encoding="utf-8"))
+    assert cached["checked_at"] == stale_payload["checked_at"]
+    assert cached["version"] == stale_payload["version"]
+    assert cached["asset_name"] == stale_payload["asset_name"]
+    assert cached["download_url"] == stale_payload["download_url"]
+    assert cached["sha256"] == stale_payload["sha256"]
+    assert isinstance(cached["last_failed_at"], float)
+    assert before <= cached["last_failed_at"] <= after
 
 
-def test_get_harper_binary_raises_when_weekly_check_fails_and_not_installed(tmp_path: Path) -> None:
+def test_get_harper_binary_skips_network_during_failure_backoff(tmp_path: Path) -> None:
+    harper_dir = tmp_path / "harper"
+    harper_dir.mkdir()
+    binary_path = harper_dir / _harper_binary_name()
+    binary_path.write_bytes(b"installed")
+    (harper_dir / "harper-ls.version").write_text("2.6.0", encoding="utf-8")
+
     with (
         patch("plugin.writer.locale.harper_binary.shutil.which", return_value=None),
         patch("plugin.writer.locale.harper_binary.platform.system", return_value="Linux"),
         patch("plugin.writer.locale.harper_binary.platform.machine", return_value="x86_64"),
-        patch("plugin.writer.locale.harper_binary._github_api_request", side_effect=urllib.error.URLError("offline")),
+        patch("plugin.writer.locale.harper_binary._github_api_request", side_effect=urllib.error.URLError("offline")) as mock_api,
+    ):
+        first_path = harper_binary_module.get_harper_binary(str(tmp_path))
+        second_path = harper_binary_module.get_harper_binary(str(tmp_path))
+
+    assert first_path == str(binary_path)
+    assert second_path == str(binary_path)
+    mock_api.assert_called_once()
+
+
+def test_get_harper_binary_rechecks_after_failure_backoff_expires(tmp_path: Path) -> None:
+    harper_dir = tmp_path / "harper"
+    harper_dir.mkdir()
+    binary_path = harper_dir / _harper_binary_name()
+    binary_path.write_bytes(b"installed")
+    (harper_dir / "harper-ls.version").write_text("2.6.0", encoding="utf-8")
+    cache_path = harper_dir / "harper-ls.release.json"
+    now = [1_700_000_000.0]
+
+    with (
+        patch("plugin.writer.locale.harper_binary.time.time", side_effect=lambda: now[0]),
+        patch("plugin.writer.locale.harper_binary.shutil.which", return_value=None),
+        patch("plugin.writer.locale.harper_binary.platform.system", return_value="Linux"),
+        patch("plugin.writer.locale.harper_binary.platform.machine", return_value="x86_64"),
+        patch(
+            "plugin.writer.locale.harper_binary._github_api_request",
+            side_effect=[
+                urllib.error.URLError("offline"),
+                urllib.error.URLError("still offline"),
+                _sample_api_payload("2.6.0"),
+            ],
+        ) as mock_api,
+    ):
+        # Start 1: failure records last_failed_at and falls back to installed binary.
+        assert harper_binary_module.get_harper_binary(str(tmp_path)) == str(binary_path)
+        assert mock_api.call_count == 1
+        assert json.loads(cache_path.read_text(encoding="utf-8"))["last_failed_at"] == now[0]
+
+        # Start 2: just before backoff expires, network is still skipped.
+        now[0] += harper_binary_module._RELEASE_FAILURE_BACKOFF_SEC - 1
+        assert harper_binary_module.get_harper_binary(str(tmp_path)) == str(binary_path)
+        assert mock_api.call_count == 1
+
+        # Start 3: once backoff expires, release check runs again; another failure refreshes last_failed_at.
+        now[0] += 1
+        assert harper_binary_module.get_harper_binary(str(tmp_path)) == str(binary_path)
+        assert mock_api.call_count == 2
+        assert json.loads(cache_path.read_text(encoding="utf-8"))["last_failed_at"] == now[0]
+
+        # Start 4: a clock rollback leaving last_failed_at in the future does not suppress the check.
+        now[0] -= 60
+        assert harper_binary_module.get_harper_binary(str(tmp_path)) == str(binary_path)
+        assert mock_api.call_count == 3
+        updated = json.loads(cache_path.read_text(encoding="utf-8"))
+        assert "last_failed_at" not in updated
+        assert updated["checked_at"] == now[0]
+
+        # Start 5: normal weekly cache interval remains active after a successful check.
+        now[0] += 60
+        assert harper_binary_module.get_harper_binary(str(tmp_path)) == str(binary_path)
+        assert mock_api.call_count == 3
+
+
+def test_get_harper_binary_raises_when_weekly_check_fails_and_not_installed(tmp_path: Path) -> None:
+    cache_path = tmp_path / "harper" / "harper-ls.release.json"
+    with (
+        patch("plugin.writer.locale.harper_binary.shutil.which", return_value=None),
+        patch("plugin.writer.locale.harper_binary.platform.system", return_value="Linux"),
+        patch("plugin.writer.locale.harper_binary.platform.machine", return_value="x86_64"),
+        patch("plugin.writer.locale.harper_binary._github_api_request", side_effect=urllib.error.URLError("offline")) as mock_api,
     ):
         with pytest.raises(RuntimeError, match="Harper releases API request failed"):
             harper_binary_module.get_harper_binary(str(tmp_path))
+        assert "last_failed_at" in json.loads(cache_path.read_text(encoding="utf-8"))
+        # Without an installed binary, a later attempt still retries instead of staying locked out.
+        with pytest.raises(RuntimeError, match="Harper releases API request failed"):
+            harper_binary_module.get_harper_binary(str(tmp_path))
+
+    assert mock_api.call_count == 2
 
 
 
