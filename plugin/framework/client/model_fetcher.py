@@ -1593,7 +1593,14 @@ def query_ollama_show(endpoint: str, model_id: str) -> dict[str, Any] | None:
         mini = {"endpoint": endpoint, "api_key": api_key}
         headers = auth.build_auth_headers(auth.resolve_auth_for_config(mini))
         headers["Content-Type"] = "application/json"
-        res = http_requests.sync_request(url, data=json.dumps(req_body).encode("utf-8"), headers=headers, parse_json=True, timeout=_MODEL_FETCH_TIMEOUT)
+        res = http_requests.sync_request(
+            url,
+            data=json.dumps(req_body).encode("utf-8"),
+            headers=headers,
+            parse_json=True,
+            timeout=_MODEL_FETCH_TIMEOUT,
+            max_bytes=CATALOG_MAX_BYTES,
+        )
         if isinstance(res, dict):
             caps = res.get("capabilities") or []
             if not isinstance(caps, list):

@@ -17,6 +17,13 @@ def test_values_equal_float_tolerance():
     assert ok
 
 
+def test_values_equal_ignores_the_last_digits_of_a_large_sum():
+    # enron-54 X55 and enron-51 H7: Calc's sum and math.fsum differ in the 16th digit.
+    assert _values_equal(-11193492.100000001, -11193492.1)[0]
+    assert _values_equal(11687165.68847371, 11687165.688473709)[0]
+    assert not _values_equal(11687165.68847371, 11687165.6884)[0]
+
+
 def test_values_equal_string():
     ok, _ = _values_equal("hello", "hello")
     assert ok

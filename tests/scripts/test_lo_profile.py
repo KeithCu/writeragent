@@ -106,10 +106,14 @@ def test_verify_requires_calc_addins(tmp_path: Path) -> None:
 
 def test_env_scrubs_python_and_sets_scratch_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("PYTHONPATH", ".")
+    monkeypatch.setenv("PYTHONHOME", "/pyhome")
     monkeypatch.setenv("VIRTUAL_ENV", "/venv")
+    monkeypatch.setenv("__PYVENV_LAUNCHER__", "/venv/bin/python")
     env = lo_profile._env(tmp_path)
     assert "PYTHONPATH" not in env
+    assert "PYTHONHOME" not in env
     assert "VIRTUAL_ENV" not in env
+    assert "__PYVENV_LAUNCHER__" not in env
     assert env["HOME"] == str(tmp_path)
 
 
