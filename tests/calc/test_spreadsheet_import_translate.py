@@ -1927,6 +1927,7 @@ def test_space_between_two_ranges_stays_native():
     assert res.reason == "PARSE_ERROR"
 
 
+@pytest.mark.parametrize(
     ("formula", "expected"),
     [
         # A quoted error is text, also when an IF branch gives it to ISNA or TYPE.
