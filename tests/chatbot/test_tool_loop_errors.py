@@ -1544,14 +1544,82 @@ def test_slash_sidebar_only_sends_empty_tool_list(test_instance, mock_get_tools)
     assert turn is not None
     turn.slash_sidebar_only = True
 
-    def capture_start(_client, _model, _max_tokens, tools, *_args, **_kwargs):
+    def mock_drain(*_args, **kwargs):
+        kwargs["on_drain_started"]()
+
+    def capture_spawn(_q, _client, _max_tokens, tools, _round_num):
         captured.append(tools)
 
-    with patch.object(test_instance, "_start_tool_calling_async", side_effect=capture_start):
+    with (
+        patch("plugin.chatbot.tool_loop.run_stream_drain_loop", side_effect=mock_drain),
+        patch.object(test_instance, "spawn_llm_worker", side_effect=capture_spawn),
+    ):
         test_instance._do_send_chat_with_tools("translate", MagicMock(), "writer")
 
     mock_get_tools.get_schemas.assert_not_called()
     assert captured == [[]]
+
+
+def test_do_send_computes_tool_schemas_once_at_start(test_instance, mock_get_tools):
+    schemas = [{"function": {"name": "apply_content"}}]
+    mock_get_tools.get_schemas.return_value = schemas
+    test_instance.cached_doc_type = "writer"
+    test_instance.cached_uno_services = frozenset({"com.sun.star.text.TextDocument"})
+    turn = current_turn(test_instance)
+    assert turn is not None
+    captured: list[list] = []
+
+    def mock_drain(*_args, **kwargs):
+        kwargs["on_drain_started"]()
+
+    def capture_spawn(_q, _client, _max_tokens, tools, _round_num):
+        captured.append(tools)
+
+    with (
+        patch("plugin.chatbot.tool_loop.run_stream_drain_loop", side_effect=mock_drain),
+        patch.object(test_instance, "spawn_llm_worker", side_effect=capture_spawn),
+    ):
+        test_instance._do_send_chat_with_tools("hello", turn.model, "writer")
+
+    mock_get_tools.get_schemas.assert_called_once_with(
+        "openai",
+        doc_type="writer",
+        uno_services_supported=frozenset({"com.sun.star.text.TextDocument"}),
+        ctx=test_instance.ctx,
+        doc=turn.model,
+    )
+    assert captured == [schemas]
+
+
+def test_do_send_aborts_when_initial_schema_fetch_fails(test_instance, mock_get_tools):
+    mock_get_tools.get_schemas.side_effect = RuntimeError("boom")
+    turn = current_turn(test_instance)
+    assert turn is not None
+    msgs_before = list(test_instance.session.messages)
+
+    with (
+        patch("plugin.chatbot.tool_loop.run_stream_drain_loop") as mock_drain,
+        patch.object(test_instance, "spawn_llm_worker") as mock_spawn,
+    ):
+        test_instance._do_send_chat_with_tools("hello", turn.model, "writer")
+
+    mock_drain.assert_not_called()
+    mock_spawn.assert_not_called()
+    assert any("Failed to load tools" in r for r in test_instance.responses)
+    assert send_outcome_terminal_display(test_instance) == "Error"
+    assert test_instance.session.messages == msgs_before
+
+
+def test_refresh_active_tools_keeps_previous_list_on_error(test_instance, mock_get_tools):
+    previous = [{"function": {"name": "apply_content"}}]
+    turn = current_turn(test_instance)
+    assert turn is not None
+    turn.active_tools = previous
+    mock_get_tools.get_schemas.side_effect = RuntimeError("boom")
+
+    test_instance.refresh_active_tools_for_session()
+
+    assert turn.active_tools == previous
 
 
 def test_slash_sidebar_only_refresh_keeps_empty_tools(test_instance, mock_get_tools):
