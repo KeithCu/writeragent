@@ -1152,9 +1152,22 @@ def _name_error_text(exc: NameError, source: str, line: int, state: dict[Any, An
     return f"{text}. {lpe._DIR_HELP_HINT}" if name == "dir" else text
 
 
-def _failure(exc: Exception, code: str, module: ast.Module, line: int) -> InterpreterError:
-    """The error a caller of the executor gets for *exc*, raised at *line* of the cell's own statements."""
-    statement = next((node for node in module.body if node.lineno <= line <= (node.end_lineno or node.lineno)), module.body[0])
+def _failed_at(exc: Exception) -> tuple[int, int]:
+    """The line and column of the cell's own statements where *exc* came up."""
+    trace = exc.__traceback__
+    while trace is not None:
+        script = trace.tb_frame.f_code
+        if _source_of(script) is not None:
+            _line, _end, column, _end_column = next(itertools.islice(script.co_positions(), trace.tb_lasti // 2, None))
+            return trace.tb_lineno, column or 0
+        trace = trace.tb_next
+    return 1, 0
+
+
+def _failure(exc: Exception, code: str, module: ast.Module, at: tuple[int, int]) -> InterpreterError:
+    """The error a caller of the executor gets for *exc*. *at* picks the statement, of several on one line too."""
+    before = [node for node in module.body if (node.lineno, node.col_offset) <= at]
+    statement = before[-1] if before else module.body[0]
     # An uncaught NameError is labelled InterpreterError so that Calc shows #VALUE! and not #NAME?.
     kind = "InterpreterError" if isinstance(exc, (NameError, _Refusal)) else type(exc).__name__
     return InterpreterError(f"Code execution failed at line '{ast.get_source_segment(code, statement)}' due to: {kind}: {exc}")
@@ -1238,7 +1251,7 @@ def evaluate(
             exc.user_traceback = _user_traceback(exc, code)
             raise
         except _Refusal as refusal:
-            error = _failure(refusal, code, module, refusal.node.lineno)
+            error = _failure(refusal, code, module, (refusal.node.lineno, refusal.node.col_offset))
             entry = (("<module>", code, filename), refusal.node)
             error.user_traceback = lpe._format_user_frames(InterpreterError(str(refusal)), [entry], code)
             raise error from None
@@ -1249,7 +1262,7 @@ def evaluate(
             if isinstance(exc, NameError) and frames:
                 (_function, source, _label), node = frames[0]
                 exc.args = (_name_error_text(exc, source, node.lineno, state),)
-            error = _failure(exc, code, module, frames[-1][1].lineno if frames else 1)
+            error = _failure(exc, code, module, _failed_at(exc))
             error.user_traceback = _user_traceback(exc, code)
             raise error
         finally:

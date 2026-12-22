@@ -2,7 +2,7 @@
 
 Back to [NumPy in LibreOffice](../enabling_numpy_in_libreoffice.md).
 
-**Status, December 2026.** Steps 1 and 2 are done: the engine is
+**Status, December 2026.** Steps 1 to 3 are done: the engine is
 [`compiled_executor.py`](../../plugin/scripting/venv/compiled_executor.py), and Settings → Python →
 Compile Python (`scripting.python_compiled`) turns it on. The current engine stays the default until
 Keith says otherwise.
@@ -111,8 +111,21 @@ wants to change a cell's name from a function says so with `global`, as everywhe
 | Function docstrings, class and function `repr`, wording of argument errors | the engine's own | CPython's |
 
 The first is Keith's decision: today's result is silently wrong. The second can change a value
-without an error, so the side-by-side run in step 3 counts how often it occurs in real cells before
-the default changes.
+without an error. It did not occur in any script of the side-by-side run below.
+
+## Side by side
+
+Both engines ran the same scripts, and value, printed text and errors were compared:
+
+| Scripts | Compared | Real differences |
+|---|---:|---|
+| Docstring examples of NumPy, pandas, SciPy, SymPy, scikit-learn, NetworkX and the standard library | 33,370 | none; 16 more agree with CPython than on today's engine |
+| Distinct cells the Calc converter made from 25 public workbooks, with the workbooks' values | 2,639 | none |
+| Cells of the demo workbook | 34 | none |
+| Notebook and documentation examples in this repo | 346 | none |
+
+Uninitialized memory, the clock and unseeded random numbers differ from run to run on either engine
+and are not counted.
 
 ## Speed
 
@@ -157,8 +170,8 @@ Each step is one PR, stacked on the one before. The old engine is the default th
 2. **Selectable, off by default (done).** Sessions, init scripts and named libraries run on the engine
    that `SandboxPolicy.compiled` names, so a session gets a new executor when the setting changes. The
    compute service has its own setting (`engine.compiled`). The sandbox test files run on both.
-3. **Side by side.** The library docstring examples (today's engine agrees with CPython on 99.0%
-   of 14,461) and real cells, on both engines, with every difference explained or fixed.
+3. **Side by side (done).** Library docstring examples and real cells on both engines, with every
+   difference explained or fixed. See the results above.
 4. **The default.** Only on Keith's word, with the old engine still selectable. The prompt text in
    `import_policy.py` then stops listing `global` and `nonlocal` as blocked.
 

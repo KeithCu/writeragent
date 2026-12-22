@@ -463,6 +463,21 @@ def test_traceback_has_the_scripts_lines_and_no_host_path() -> None:
 
 
 @pytest.mark.parametrize(
+    "code, statement",
+    [
+        ("a = 1; b = a / 0; c = 2", "b = a / 0"),
+        ("def f(): return 1 / 0\nx = 1; f(); y = 2", "f()"),
+        ("if True: x = 1; 1 / 0\ny = 2", "if True: x = 1; 1 / 0"),
+        ("a = 'é'; [1,\n1 / 0]", "[1,\n1 / 0]"),
+    ],
+)
+def test_error_names_the_statement_that_failed_on_both_engines(either: LocalPythonExecutor, code: str, statement: str) -> None:
+    with pytest.raises(InterpreterError) as exc_info:
+        either(code)
+    assert f"'{statement}' due to" in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
     "code, text",
     [
         ("total = 1\ntotl", "Maybe you meant one of these variables instead: \\['total'\\]"),
