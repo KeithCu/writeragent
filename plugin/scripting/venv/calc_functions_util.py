@@ -66,7 +66,7 @@ import numpy as np
 
 from plugin.scripting.calc_range import CalcRange
 
-from .coerce import is_blank_value, is_error_token, is_missing_value
+from .coerce import EmptyCell, is_blank_value, is_error_token, is_missing_value
 from .doc_settings import doc_settings, reset_doc_settings, set_doc_settings
 
 
@@ -208,8 +208,21 @@ def calc_function(fn: Callable[..., Any]) -> Callable[..., Any]:
 
 
 def cell_value(val: Any) -> Any:
+    """The cell of a one-cell CalcRange, None for an empty cell a lookup found; any other value unchanged."""
+    return None if isinstance(val, EmptyCell) else _unwrapped(val)
+
+
+def _unwrapped(val: Any) -> Any:
     """The cell of a one-cell CalcRange; any other value unchanged."""
     return val.values[0][0] if isinstance(val, CalcRange) and val.shape == (1, 1) else val
+
+
+def found_cell(cell: Any, source: np.ndarray, empty: type[EmptyCell] = EmptyCell) -> Any:
+    """The cell a lookup found in ``source``. An empty one, None or a plain NaN, is ``empty()``.
+
+    In a one-cell source a plain NaN is an error, not a blank.
+    """
+    return empty() if cell is None or (source.size > 1 and is_range_blank(cell)) else cell
 
 
 def as_2d(arr: Any, dtype: Any = object) -> np.ndarray:
@@ -447,8 +460,8 @@ def propagate_errors(fn: Callable[..., Any]) -> Callable[..., Any]:
     """
     @wraps(fn)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
-        args = tuple(cell_value(a) for a in args)
-        kwargs = {k: cell_value(v) for k, v in kwargs.items()}
+        args = tuple(_unwrapped(a) for a in args)
+        kwargs = {k: _unwrapped(v) for k, v in kwargs.items()}
         err = params_error(*args, *kwargs.values())
         if err is not None:
             return err
@@ -1282,7 +1295,7 @@ def first_error(cells: Iterable[Any]) -> float | str | None:
 
 def is_range_blank(val: Any) -> bool:
     """True for None or a plain NaN (error code 0), which is how numeric-range blanks arrive."""
-    if val is None:
+    if val is None or isinstance(val, EmptyCell):
         return True
     return isinstance(val, (float, np.floating)) and math.isnan(float(val)) and nan_error_code(float(val)) == 0
 
@@ -2293,6 +2306,7 @@ def compare_cells(a: Any, b: Any) -> int | Any:
     text, and equal to another blank; booleans are numbers; any number is less than any text;
     text compares without case unless the document is case sensitive; numbers that are approximately equal (rtl_math_approxEqual) are equal.
     """
+    a, b = cell_value(a), cell_value(b)
     for v in (a, b):
         if is_calc_error(v) and not isinstance(v, CalcText):
             return v.strip() if isinstance(v, str) else float(v)

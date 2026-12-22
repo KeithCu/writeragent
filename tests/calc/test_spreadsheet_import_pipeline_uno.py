@@ -295,3 +295,45 @@ def test_converted_cells_can_be_copied_down(ctx, doc):
     for address in ("D2", "E2", "F2", "G2", "H1"):
         assert "PY(" in target.getCellRangeByName(address).getFormula(), address
         assert target.getCellRangeByName(address).getValue() == sheet.getCellRangeByName(address).getValue(), address
+
+
+@native_test
+@with_native_doc("calc")
+def test_lookup_of_an_empty_cell(ctx, doc):
+    # An empty cell in a numeric range of 100 or more cells arrives as NaN, so a lookup that found one
+    # gave #NUM!. In a short range it arrives as None, and arithmetic on it gave #VALUE!.
+    sheet = doc.getCurrentController().getActiveSheet()
+    rows = tuple((float(i), "" if i == 5 else i * 10.0) for i in range(1, 201))
+    sheet.getCellRangeByName("A1:B200").setDataArray(rows)
+    sheet.getCellRangeByName("B5").setString("")
+    lookups = []
+    for last in (200, 20):
+        lookups += [
+            f"INDEX(B1:B{last};5)",
+            f"VLOOKUP(5;A1:B{last};2;0)",
+            f"LOOKUP(5;A1:A{last};B1:B{last})",
+            f"XLOOKUP(5;A1:A{last};B1:B{last})",
+        ]
+    uses = [
+        "{0}", "{0}+1", "-{0}", "1/{0}", "{0}*2+{0}^2", 'IF({0}="";"empty";"full")', "IF({0}<>0;1;2)", "IF({0};1;2)",
+        "IF({0}>1;1;2)", "IF({0}={0};1;2)", "IF(A1:A1=1;{0};0)", "CHOOSE(1;{0};3)", "IFERROR({0};7)", "ISBLANK({0})",
+        "ISNUMBER({0})", "ISTEXT({0})", '{0}&"x"', "LEN({0})", "UPPER({0})", 'TEXT({0};"0.00")', "SUM({0};1)",
+        "AVERAGE({0};1)", "MAX({0};-1)", "MIN({0};3)", "ROUND({0};2)", "COUNTIF(A1:A200;{0})",
+        "VLOOKUP({0};A1:B200;2;0)", "MATCH({0};A1:A200;0)",
+    ]
+    formulas = ["=" + use.format(lookup) for lookup in lookups for use in uses]
+    formulas += ["=SUM(INDEX(B1:B200;0;1))", "=SUM(INDEX(A1:B200;5;0))", "=SUM(XLOOKUP(5;A1:A200;A1:B200))"]
+    formulas += ["=HLOOKUP(20;A2:B200;4;0)", "=HLOOKUP(20;A2:B200;4;0)+1", "=HLOOKUP(20;A2:B20;4;0)"]
+    for row, formula in enumerate(formulas):
+        sheet.getCellByPosition(3, row).setFormula(formula)
+    _run_conversion(doc, ctx, output_mode="new_sheet", vectorize=False, verify=False)
+    target = doc.getSheets().getByName("PythonImport")
+    doc.calculateAll()
+    skip_if_py_worker_unavailable(doc, sheet, col=30)
+    wrong = []
+    for row, formula in enumerate(formulas):
+        expected, actual = (each.getCellByPosition(3, row) for each in (sheet, target))
+        assert "PY(" in actual.getFormula(), formula
+        if (actual.getString(), actual.getValue()) != (expected.getString(), expected.getValue()):
+            wrong.append(f"{formula}: {actual.getString()!r} instead of {expected.getString()!r}")
+    assert not wrong, "\n".join(wrong)
