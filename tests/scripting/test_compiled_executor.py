@@ -53,6 +53,8 @@ def either(request: pytest.FixtureRequest) -> LocalPythonExecutor:
         "import os.path as p, ctypes",
         "def f():\n    import pickle\nf()",
         "import importlib",
+        "import timeit, doctest, code",
+        "from cProfile import run",
         "import os\nos.system('true')",
         "import os\nos.listdir('.')",
         # files without the file setting
@@ -374,6 +376,37 @@ def test_pandas_eval_and_query_see_only_the_names_they_are_given() -> None:
     for code in ("df.query('a > @x')", "df.eval('a + @lpe')", "pd.eval('x + 1')", "list(map(df.query, ['a > @x']))"):
         with pytest.raises(InterpreterError, match="is not defined"):
             executor(code)
+
+
+@pytest.mark.parametrize(
+    "module, code, expected",
+    [
+        ("sympy", "str(sympy.sympify('2*x + x'))", "3*x"),
+        ("sympy", "str(sympy.simplify('sin(x)**2 + cos(x)**2').subs('x', 3))", "1"),
+        ("sympy", "sympy.lambdify('x', 'sqrt(x) + abs(x)')(4)", 6.0),
+        ("patsy", "patsy.dmatrix('x + center(x)', {'x': [1.0, 2.0]}).shape", (2, 3)),
+    ],
+)
+def test_formulas_given_as_text_work_on_both_engines(either: LocalPythonExecutor, module: str, code: str, expected: Any) -> None:
+    pytest.importorskip(module)
+    assert either(f"import {module}\n{code}").output == expected
+    # The first call into a library sets the limit, for everything that runs text there.
+    for module_name, class_name, name, _where in lpe._CODE_TEXT_FUNCTIONS:
+        loaded = sys.modules.get(module_name)
+        if loaded is not None:
+            owner = getattr(loaded, class_name) if class_name else loaded
+            assert getattr(owner, name)._checks_code_text
+
+
+@pytest.mark.parametrize("text", ["open(x)", "x.__class__", "__loader__", "f(getattr)", "[eval for x in y]", "import os", "def f():\n    return vars()"])
+def test_code_given_as_text_gets_the_scripts_rules(text: str) -> None:
+    with pytest.raises(InterpreterError, match="Forbidden"):
+        lpe._check_code_text(text)
+
+
+@pytest.mark.parametrize("text", ["x**2 + y", "Integer(2)*Symbol('x').diff(y)", "abs(x) + max(x, y)", "not python (", "", None, 3])
+def test_ordinary_text_is_left_alone(text: Any) -> None:
+    lpe._check_code_text(text)
 
 
 def test_numpy_file_functions_find_open(tmp_path: Any) -> None:
