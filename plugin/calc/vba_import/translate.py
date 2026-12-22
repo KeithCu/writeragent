@@ -57,7 +57,7 @@ from plugin.calc.vba_import.nodes import (
     walk,
 )
 from plugin.calc.vba_import.parser import split_type_suffix
-from plugin.calc.vba_import.ranges import RANGE_TYPES, range_parameters, with_cells
+from plugin.calc.vba_import.ranges import MAY_BE_RANGE, RANGE_TYPES, range_parameters, with_cells
 from plugin.calc.vba_import.scope import Blocker, Reason, blockers, function_name
 from plugin.scripting import vba
 
@@ -797,6 +797,8 @@ class _Function:
             return self.code(Text(chr(code)))
         if name == "isnumeric" and self.possible(args[0]) & {Kind.DATE, Kind.ARRAY}:  # False in VBA
             raise Refused(f"IsNumeric({_word(args[0])})")
+        if name == "application.max" and (word := next((_word(a) for a in args if self.kind(a) not in NUMBERS or self.may_be_blank(a)), None)) is not None:
+            raise Refused(f"Max({word})")
         if name == "len" and self.kind(args[0]) in NUMBERS | {Kind.FLAG}:  # the size of the variable in memory
             raise Refused("Len of a number or a logical value")
         if name == "join" and self.element_kind(args[0]) in _WRITTEN_OTHERWISE:
@@ -809,9 +811,16 @@ class _Function:
         if name == "replace" and len(args) == 3 and isinstance(args[1], Text) and args[1].value:
             return Code(f"{self.text(args[0]).at(_ATOM)}.replace({self.text(args[1]).text}, {self.text(args[2]).text})")
         codes = [self.as_kind(argument, kind) for argument, kind in zip(args, builtin.args, strict=False)]
-        python = builtin.python
-        first = codes[0].at(_ATOM) if python.startswith("{0}") else codes[0].text
-        return Code(python.replace("{all}", ", ".join(code.text for code in codes)).replace("{0}", first))
+        first = codes[0].at(_ATOM) if builtin.python.startswith("{0}") else codes[0].text
+        parts = {"{0}": first, "{all}": ", ".join(code.text for code in codes)}
+        return Code(re.sub(r"\{(?:0|all)\}", lambda part: parts[part.group()], builtin.python))
+
+    def may_be_blank(self, node: Expr) -> bool:
+        """Whether *node* may be a cell or have no value yet. Excel's Max does not count a cell that is blank or has a text."""
+        name = variable_key(node)
+        if name in self.params:
+            return self.params[name].type in MAY_BE_RANGE
+        return isinstance(node, Cell) or name in self.cells or (name in self.unset and self.is_untyped(name))
 
     def slice(self, name: str, args: tuple[Expr, ...]) -> Code | None:
         """``Left`` and ``Mid`` as a slice, where the position is known to be 1 or more."""
@@ -1030,8 +1039,8 @@ class _Function:
 
     def cannot_fail(self, test: Expr) -> bool:
         """Whether *test* is a number, a text, a variable or a constant, so that calculating it early changes nothing."""
-        test = test.operand if isinstance(test, Unary) else test
-        return isinstance(test, (Number, Text)) or (isinstance(test, Name) and "(" not in self.code(test).text)  # Case G calls the function G
+        # Case G calls the function G, and Case -s turns the text s into a number.
+        return isinstance(test, (Number, Text)) or (isinstance(test, (Name, Unary)) and "(" not in self.code(test).text)
 
     def case_test(self, subject: Expr, test: Expr) -> Code:
         if isinstance(test, CaseIs):
@@ -1236,5 +1245,6 @@ def script(functions: Sequence[TranslatedFunction]) -> str:
     """The Python source that defines *functions*."""
     code = "\n\n".join(function.code for function in functions)
     constants = "".join(line + "\n" for line in dict.fromkeys(line for function in functions for line in function.constants))
-    imports = ("import math\n\n" if "math." in constants + code else "") + "import writeragent.scripting.vba as vba\n"
+    modules = "".join(f"import {module}\n" for module in ("math", "statistics") if module + "." in constants + code)
+    imports = modules + ("\n" if modules else "") + "import writeragent.scripting.vba as vba\n"
     return f"{imports}\n{constants}\n\n{code}" if constants else f"{imports}\n\n{code}"

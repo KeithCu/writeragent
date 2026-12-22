@@ -175,7 +175,7 @@ def test_the_end_is_not_in_a_comment_or_a_text(line):
 
 def test_module_lines_that_cannot_be_relied_on_are_left_out():
     """Which side of #If counts is not known, nor is an Enum member behind one that is not understood."""
-    module = parse_module("Module1", "Enum Size\n  Small\n  Big = 1 +* 2\n  Huge\nEnd Enum\n#If Mac Then\nConst Sep = 1\nDim total\n#Else\n#If Win64 Then\n#End If\nConst Sep = 2\nEnum Fee\n  Low = 1\nEnd Enum\n#End If\n#Const Test = 1\nConst Last = 3\n")
+    module = parse_module("Module1", "Enum Size\n  Small\n  Big = 1 +* 2\n  Huge\nEnd Enum\n#If Mac Then\nConst Sep = 1\nDim total\n#Else\n#If Win64 Then\n#End If\nConst Sep = 2\nEnum Fee\n  Low = 1\nEnd Enum\n#End If\nEnum Mode\n#If Mac Then\n  First\n#Else\n  First = 2\n#End If\n  Second\nEnd Enum\n#Const Test = 1\nConst Last = 3\n")
     assert module.constants.keys() == {"small", "last"} and module.variables == {"total"}
 
 
