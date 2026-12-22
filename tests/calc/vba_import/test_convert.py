@@ -169,13 +169,13 @@ def _workbook(path, application="Microsoft Excel"):
         file.writestr("xl/_rels/workbook.xml.rels", f'<Relationships {relations}><Relationship Id="rId1" Type="worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
         cells = """<c r="A1"><f t="shared" ref="A1:A2" si="0">Fee(B1)</f><v>715.52001953125</v></c><c r="A2"><f t="shared" si="0"/><v>3</v></c>
             <c r="A3" t="str"><f>Note(B1)</f><v>a1</v></c><c r="A4" t="b"><f>Late(B1)</f><v>1</v></c><c r="A5" t="e"><f>Fee(B9)</f><v>#VALUE!</v></c>
-            <c r="A6"><f>Fee(B2)</f></c><c r="A7"><v>9</v></c><c r="A8"><f>Fee(B3)</f><v/></c>"""
+            <c r="A6"><f>Fee(B2)</f></c><c r="A7"><v>9</v></c><c r="A8"><f>Fee(B3)</f><v/></c><c r="A9" t="e"><f>Fee(B4)</f><v>#NAME?</v></c>"""
         file.writestr("xl/worksheets/sheet1.xml", f"<worksheet {main}><sheetData><row>{cells}</row></sheetData></worksheet>")
     return str(path)
 
 
 def test_excels_saved_answers(tmp_path):
-    wanted = {("My sheet", f"A{row}") for row in (*range(1, 7), 8)} | {("Gone", "A1")}
+    wanted = {("My sheet", f"A{row}") for row in (*range(1, 7), 8, 9)} | {("Gone", "A1")}
     answers = excel_answers(_workbook(tmp_path / "a.xlsm"), wanted)
     # A2 is a filled-down formula: the file has its text only in A1.
     assert answers == {("My sheet", "A1"): 715.52001953125, ("My sheet", "A2"): 3.0, ("My sheet", "A3"): "a1", ("My sheet", "A4"): 1.0, ("My sheet", "A5"): ERROR}

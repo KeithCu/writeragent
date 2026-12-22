@@ -38,6 +38,8 @@ def excel_answers(path: str, wanted: AbstractSet[tuple[str, str]]) -> dict[tuple
                 if tag == "c" and place in wanted and find_child(element, "v") is not None:
                     text = cell_string_value(element, strings)
                     kind = element.attrib.get("t", "n")
+                    if text == "#NAME?" and kind == "e":  # saved while macros were off
+                        continue
                     if kind == "e":
                         answers[place] = ERROR
                     elif kind not in ("n", "b"):

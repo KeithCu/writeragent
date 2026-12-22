@@ -174,6 +174,12 @@ def grade(points, marks):
         ("Function F(s As Single): F = s & \"\": End Function", "f(0.1)", "0.1"),
         ("Function F(x As Double): F = Not (x > 1 And x < 5) Xor x = 0: End Function", "[f(0), f(1), f(2)]", [False, True, False]),
         ("Function F(s As String): F = s Like \"[A-Z]#*\": End Function", "[f('B12'), f('b12')]", [True, False]),
+        # A Single times an Integer is a Single, and times a Long or a Double it is a Double. Excel shows more digits of it.
+        ("Function F(a As Single, b As Single): F = -1 * a * b: End Function", "f(0.1, 0.2)", -0.020000001415610313),
+        ("Function F(a As Single, n As Long): F = a * n: End Function", "f(0.1, 3)", 0.30000000447034836),
+        ("Function F(a As Single, b As Double): F = a * b: End Function", "f(0.1, 3)", 0.30000000447034836),
+        ("Function F(a As Single): F = Abs(a) & \"/\" & a * 2 & \"/\" & 0.1!: End Function", "f(-0.1)", "0.1/-0.2/0.1"),
+        ("Function F(a As Single) As Boolean: F = a = 0.1!: End Function", "f(0.1)", True),
         # Loops: limits that are not whole numbers, and steps down.
         ("Function F(n As Double)\nDim i As Integer\nFor i = 0 To n: F = F + 1: Next\nEnd Function", "[f(2.5), f(3.5)]", [3, 5]),
         ("Function F(n As Double)\nFor i = 1 To n: F = F + 1: Next\nEnd Function", "[f(2.9), f(0)]", [2, 0]),
