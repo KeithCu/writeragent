@@ -1089,6 +1089,8 @@ def _numbers_agg(name: str, call: str, extra: str = "") -> Callable[[list[str]],
 # (data, data[i], literals) and returns one expression; a wrong argument count raises
 # TranslationError("UNSUPPORTED_ARITY"). Every calc.NAME( an emitter writes must be in
 # HELPER_NAMES; test_calc_helper_name_and_arity_contracts probes each row to check that.
+# Any other name an emitter writes must exist in the =PY() sandbox, checked by
+# test_emitted_formulas_use_only_sandbox_names.
 FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "ACCRINT": _calc("accrint", 6, 8),
     "ACCRINTM": _calc("accrintm", 3, 5),

@@ -69,6 +69,7 @@ from plugin.scripting.named_scripts import (
 )
 from plugin.scripting.venv.to_wire import UnsupportedResultTypeError, plot_image_payload, to_wire
 from plugin.scripting.venv import optional_import
+from plugin.scripting.venv.compiled_executor import CompiledPythonExecutor
 from plugin.scripting.venv.doc_settings import DocSettings, reset_doc_settings, set_doc_settings
 from plugin.framework.ipc import UserStopped
 from plugin.framework.constants import auto_imports
@@ -666,7 +667,8 @@ def _new_executor(
     # open must be in static_tools; pass in additional_functions so send_tools keeps it.
     additional_functions = {"open": open} if policy.files else None
     # timeout_seconds uses the vendored default until _arm_alarm writes it before each run.
-    executor = LocalPythonExecutor(
+    engine = CompiledPythonExecutor if policy.compiled else LocalPythonExecutor
+    executor = engine(
         additional_authorized_imports=policy_allowlist(policy),
         additional_functions=additional_functions,
     )
@@ -1324,7 +1326,7 @@ def run_sandboxed_code(
     *,
     force: ForceBinary = "auto",
 ) -> dict[str, Any]:
-    """Run ``req.code`` in LocalPythonExecutor.
+    """Run ``req.code`` in LocalPythonExecutor, or in CompiledPythonExecutor when the policy asks for it.
 
     Without ``req.session_id``, each call uses a new namespace. With ``req.session_id``,
     reuse one executor per id (shared kernel / workbook session).
@@ -1354,6 +1356,7 @@ def run_sandboxed_code(
             files=bool(policy_dict.get("files", False)),
             os_=bool(policy_dict.get("os", False)),
             extra=parse_extra_modules(raw_extra),
+            compiled=bool(policy_dict.get("compiled", False)),
         )
     except ValueError as e:
         return error_result(message=str(e), stdout="")

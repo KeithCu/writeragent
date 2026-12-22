@@ -53,7 +53,8 @@ from plugin.framework.errors import best_effort
 
 log = logging.getLogger("writeragent.grammar")
 
-# Mercury and other reasoning models may return null content when effort is unconstrained.
+# Shared by grammar checks and language detection: unconstrained reasoning can spend
+# their small output caps on thinking or return null content (e.g. Mercury).
 _GRAMMAR_CHAT_EXTRA = {"reasoning": {"effort": "minimal"}}
 
 _grammar_worker_tls = threading.local()
@@ -490,6 +491,7 @@ def language_detect_llm_sync(ec: GrammarWorkerContext, messages: list[dict[str, 
             model=model,
             response_format={"type": "json_object"},
             prepend_dev_build_system_prefix=False,
+            chat_extra=_GRAMMAR_CHAT_EXTRA,
         )
         if content.strip():
             return content
