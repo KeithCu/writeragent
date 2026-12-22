@@ -297,14 +297,14 @@ class _Function:
             return self.is_variant(node.left) or self.is_variant(node.right)
         if not isinstance(node, Call):
             return False
-        name = function_name(node.target)
-        if name in self.names and name != self.me:
-            return self.is_untyped(name)
-        if name in self.translator.project.functions:
-            return self.translator.project.functions[name][0].type in (None, "variant")
-        if name is None:  # Split(s)(0) is a String
+        called = function_name(node.target)
+        if called in self.names and called != self.me:
+            return self.is_untyped(called)
+        if called in self.translator.project.functions:
+            return self.translator.project.functions[called][0].type in (None, "variant")
+        if called is None:  # Split(s)(0) is a String
             return not (isinstance(node.target, Call) and function_name(node.target.target) == "split")
-        return name not in CONVERSIONS and name not in TYPED_RESULTS and not (isinstance(node.target, Name) and node.target.name.endswith("$"))
+        return called not in CONVERSIONS and called not in TYPED_RESULTS and not (isinstance(node.target, Name) and node.target.name.endswith("$"))
 
     def parameter_kind(self, name: str) -> Kind:
         """How the body uses a parameter without a type: only as a number, only as text, or both.
