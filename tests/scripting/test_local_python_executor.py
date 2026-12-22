@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from plugin.contrib.smolagents import local_python_executor as lpe
 from plugin.contrib.smolagents.local_python_executor import (
     BASE_BUILTIN_MODULES,
     InterpreterError,
@@ -2340,6 +2341,58 @@ def test_numpy_pickle_policy_enforcement(monkeypatch):
     with pytest.raises(InterpreterError) as exc:
         executor_import("from numpy import save as s\ns('file', [1, 2], allow_pickle=True)")
     assert "allow_pickle=True" in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "df.query('a > @host_name')",
+        "df.eval('a + @host_name')",
+        "df.eval('a + @host_name', level=1)",
+        "df.query('a > @host_name', local_dict=None, global_dict=None)",
+        "df.query('a > @host_name', local_dict={'x': 1})",
+        "pd.DataFrame.query(df, 'a > @host_name')",
+        "pd.eval('host_name + 1')",
+        "pd.eval('host_name + 1', 'pandas', None, None, None, (), 1)",
+        "list(map(df.query, ['a > @host_name']))",
+        "getattr(df, 'query')('a > @host_name')",
+    ],
+)
+def test_pandas_eval_and_query_see_no_host_names(monkeypatch, expression):
+    """pandas resolves names from the frame that calls it, which is the executor's and not the script's."""
+    pytest.importorskip("pandas")
+    monkeypatch.setattr(lpe, "host_name", 5, raising=False)
+    executor = LocalPythonExecutor(["pandas"])
+    executor.send_tools({})
+    with pytest.raises(InterpreterError, match="host_name' is not defined"):
+        executor(f"import pandas as pd\ndf = pd.DataFrame({{'a': [1, 9]}})\n{expression}")
+
+
+@pytest.mark.parametrize(
+    "expression, expected",
+    [
+        ("df.query('a > 3')['a'].tolist()", [9]),
+        ("df.eval('a * 2').tolist()", [2, 18]),
+        ("df.query('a > @x', local_dict={'x': 3})['a'].tolist()", [9]),
+        ("df.query('a > @x', global_dict={'x': 3})['a'].tolist()", [9]),
+        ("pd.eval('df.a + x', local_dict={'df': df, 'x': 1}).tolist()", [2, 10]),
+        ("pd.eval('x + 1', 'pandas', None, {'x': 3})", 4),
+        ("pd.eval('x + 1', resolvers=[{'x': 3}])", 4),
+    ],
+)
+def test_pandas_eval_and_query_use_the_names_they_are_given(expression, expected):
+    pytest.importorskip("pandas")
+    executor = LocalPythonExecutor(["pandas"])
+    executor.send_tools({})
+    assert executor(f"import pandas as pd\ndf = pd.DataFrame({{'a': [1, 9]}})\n{expression}").output == expected
+
+
+def test_pandas_expression_internals_are_not_callable():
+    pytest.importorskip("pandas")
+    executor = LocalPythonExecutor(["pandas"])
+    executor.send_tools({})
+    with pytest.raises(InterpreterError, match="Forbidden call to pandas.core.computation"):
+        executor("import pandas as pd\npd.core.computation.scope.ensure_scope(0)")
 
 
 def test_numpy_pickle_policy_enforcement_real_numpy(tmp_path):

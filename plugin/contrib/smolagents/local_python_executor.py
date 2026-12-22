@@ -362,6 +362,29 @@ def _apply_pickle_policy(name: str, args: list[Any] | tuple[Any, ...], kwargs: d
     return kwargs
 
 
+# WriterAgent local patch (2026-12): pandas resolves names in eval() and query() text from the frame that calls it
+# (pandas/core/computation/scope.py, Scope.__init__). Here that frame is this module's, never the script's.
+_PANDAS_EVAL_PARAMS = ("expr", "parser", "engine", "local_dict", "global_dict", "resolvers", "level", "target", "inplace")
+
+
+def _is_pandas_eval(func: Any) -> bool:
+    """True for ``pandas.eval``, ``DataFrame.eval`` and ``DataFrame.query``."""
+    module = getattr(func, "__module__", "") or ""
+    return getattr(func, "__name__", "") in ("eval", "query") and module.startswith("pandas")
+
+
+def _limit_pandas_names(func: Any, args: list[Any], kwargs: dict[str, Any]) -> None:
+    """Leave pandas only the names the script passes in ``local_dict`` and ``global_dict``. Changes both in place."""
+    if not _is_pandas_eval(func):
+        return
+    # Only pandas.eval takes these by position; the DataFrame methods take a frame and the text at most.
+    kwargs.update(zip(_PANDAS_EVAL_PARAMS[3:], args[3:]))
+    del args[3:]
+    for name in ("local_dict", "global_dict"):
+        if kwargs.get(name) is None:
+            kwargs[name] = {}
+
+
 _WRAPPED_CALLABLES_WEAK: weakref.WeakKeyDictionary[Any, Any] = weakref.WeakKeyDictionary()
 _WRAPPED_CALLABLES_BY_ID: dict[int, Any] = {}
 
@@ -393,6 +416,8 @@ def _maybe_wrap_callable(val: Any) -> Any:
             needs_wrap = True
     elif module.startswith("pandas") and name in ("read_pickle", "to_pickle"):
         needs_wrap = True
+    elif _is_pandas_eval(val) or module.startswith("pandas.core.computation."):
+        needs_wrap = True
     elif _file_io_kind(val):
         needs_wrap = True
 
@@ -410,11 +435,16 @@ def _maybe_wrap_callable(val: Any) -> Any:
             raise InterpreterError(f"Forbidden call to {module}.{name}")
         if module.startswith("pandas") and name in ("read_pickle", "to_pickle"):
             raise InterpreterError(f"Forbidden call to {module}.{name}")
+        _reject_pandas_expression_internals(val)
+        limited_args = list(args)
+        _limit_pandas_names(val, limited_args, kwargs)
         if name in _NUMPY_PICKLE_RULES:
             kwargs = _apply_pickle_policy(name, args, kwargs)
-        return val(*args, **kwargs)
+        return val(*limited_args, **kwargs)
 
-    _set_cached_wrapped_callable(val, _wrapped)
+    # A cached wrapper of a bound method would keep its DataFrame alive for the life of the worker.
+    if not _is_pandas_eval(val):
+        _set_cached_wrapped_callable(val, _wrapped)
     return _wrapped
 
 
@@ -1567,6 +1597,13 @@ def _reject_pandas_pickle(func: Any, args: list[Any], kwargs: dict[str, Any]) ->
         raise InterpreterError(f"Forbidden call to {module}.{name}")
 
 
+def _reject_pandas_expression_internals(func: Any) -> None:
+    """Block the classes behind ``pandas.eval``, which read the calling frame themselves."""
+    module = getattr(func, "__module__", "") or ""
+    if module.startswith("pandas.core.computation."):
+        raise InterpreterError(f"Forbidden call to {module}.{getattr(func, '__name__', '')}")
+
+
 _PATH_MUTATOR_NAMES = frozenset({
     "write_text",
     "write_bytes",
@@ -1791,6 +1828,8 @@ def evaluate_call(
             raise InterpreterError(f"Forbidden call to dunder function: {func.__name__}")
         _reject_numpy_code_exec(func, args, kwargs)
         _reject_pandas_pickle(func, args, kwargs)
+        _reject_pandas_expression_internals(func)
+        _limit_pandas_names(func, args, kwargs)
         _reject_sandboxed_file_io(func, args, kwargs)
         _check_dangerous_value(func, authorized_imports)
         return func(*args, **kwargs)
