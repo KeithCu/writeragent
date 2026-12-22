@@ -2,7 +2,7 @@
 # Copyright (c) 2026 KeithCu
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Wire types, parsers, settings, error codes, and result splicing for /v1/cells/*."""
+"""Wire types, parsers, settings, error codes, and result splicing for /v1/session/sync and /v1/session/results."""
 
 from __future__ import annotations
 

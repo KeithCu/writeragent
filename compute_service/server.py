@@ -703,7 +703,7 @@ def _admit_cells(
     start_response: Any,
     route: _Route,
 ) -> tuple[_Admission | None, list[bytes] | None]:
-    """Read and parse a JSON body for ``/v1/cells/sync`` or ``/v1/cells/results``."""
+    """Read and parse a JSON body for ``/v1/session/sync`` or ``/v1/session/results``."""
     raw_body, err_resp = _read_request_body(environ, settings, start_response)
     if err_resp is not None:
         return None, err_resp
@@ -1031,9 +1031,9 @@ def create_wsgi_app(
     ``warm_child``, ``managed_subprocess``). Each execute and reset resolves
     the current pool.
 
-    Execute (isolated or sticky), session reset, vision, and ``/v1/cells/sync``
+    Execute (isolated or sticky), session reset, vision, and ``/v1/session/sync``
     share one semaphore of ``admission_permits`` (listeners minus two, so
-    ``GET /health`` always has a listener). Long-polling ``/v1/cells/results``
+    ``GET /health`` always has a listener). Long-polling ``/v1/session/results``
     uses its own ``poll_semaphore`` (default ``results_poll_permits``) so
     waiting polls never starve syncs or executes. Execute and vision wait until
     the clamped ``timeout_ms`` (the pool default when it is omitted); session
@@ -1096,13 +1096,13 @@ def create_wsgi_app(
             busy_code=ec.VISION_POOL_BUSY,
             busy_message="All vision workers are currently busy.",
         ),
-        "/v1/cells/sync": _Route(
+        "/v1/session/sync": _Route(
             _admit_cells,
             partial(_handle_cells_sync, get_mirror=_get_mirror),
             default_timeout_sec=settings.default_timeout_sec,
             parse=parse_cells_sync,
         ),
-        "/v1/cells/results": _Route(
+        "/v1/session/results": _Route(
             _admit_cells,
             partial(_handle_cells_results, get_mirror=_get_mirror),
             default_timeout_sec=settings.results_poll_sec,
