@@ -2,6 +2,7 @@
 # Writer/Calc document stubs.
 # Import via plugin.tests.testing_utils (this file is an implementation detail).
 
+import copy
 import sys
 from types import SimpleNamespace
 from typing import Any
@@ -469,6 +470,9 @@ class CalcSheetStub:
         sheet = self
 
         class _UsedCursor:
+            def gotoStartOfUsedArea(self, _expand=False):
+                pass
+
             def gotoEndOfUsedArea(self, _expand=False):
                 pass
 
@@ -549,6 +553,13 @@ class CalcSheetsStub:
             return
         self._order.insert(idx, name)
         self._sheets[name] = sheet
+
+    def copyByName(self, source, name, index):
+        self.insertNewByName(name, index)
+        copied = self._sheets[name]
+        for key, cell in self._sheets[source]._cells.items():
+            copied._cells[key] = copy.copy(cell)
+            copied._cells[key]._sheet = copied
 
     def removeByName(self, name):
         if name in self._sheets:

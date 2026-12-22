@@ -52,11 +52,11 @@ def test_a_table_formula_converts():
     # churun_data in gh-66: 7,043 cells of =IF(T[[#This Row];[Churn]]="Yes";1;...) were refused as
     # an IF with four arguments.
     formula = '=IF(Januar[[#This Row];[Ende]]="Yes";1;0)'
-    cells = {"D9": CellRecord("D9", "formula", 1.0, formula, None)}
+    cells = {"D9": CellRecord("D9", "formula", 1.0, formula)}
     model = SheetModel("Januar", "A1:D9", cells, tables=TABLES)
     output, report = build_converted_output_model(model, vectorize=False)
     assert report.converted == ["D9"]
-    assert output.cells["D9"].formula == """=PY("1 if calc.compare(data, '=', 'Yes') else 0";C9)"""
+    assert output["D9"] == """=PY("1 if calc.compare(data, '=', 'Yes') else 0";C9)"""
 
 
 @pytest.mark.parametrize("formula", ["=SUM(T[[#Headers];[x]])", "=SUM($E$8:T[[#This Row];[x]])"])

@@ -23,18 +23,18 @@ def _translate_model(model: SheetModel) -> dict[str, TranslationResult | None]:
 
 def test_detect_vectorized_columns():
     cells = {
-        "A1": CellRecord(address="A1", type="constant", value=10, formula=None, number_format=None),
-        "A2": CellRecord(address="A2", type="constant", value=20, formula=None, number_format=None),
-        "A3": CellRecord(address="A3", type="constant", value=30, formula=None, number_format=None),
-        "A4": CellRecord(address="A4", type="constant", value=40, formula=None, number_format=None),
-        "A5": CellRecord(address="A5", type="constant", value=50, formula=None, number_format=None),
-        "A6": CellRecord(address="A6", type="constant", value=60, formula=None, number_format=None),
-        "B1": CellRecord(address="B1", type="formula", value=20, formula="=ABS(A1)*2", number_format=None),
-        "B2": CellRecord(address="B2", type="formula", value=40, formula="=ABS(A2)*2", number_format=None),
-        "B3": CellRecord(address="B3", type="formula", value=60, formula="=ABS(A3)*2", number_format=None),
-        "B4": CellRecord(address="B4", type="formula", value=99, formula="=99", number_format=None),
-        "B5": CellRecord(address="B5", type="formula", value=100, formula="=ABS(A5)*2", number_format=None),
-        "B6": CellRecord(address="B6", type="formula", value=120, formula="=ABS(A6)*2", number_format=None),
+        "A1": CellRecord(address="A1", type="constant", value=10, formula=None),
+        "A2": CellRecord(address="A2", type="constant", value=20, formula=None),
+        "A3": CellRecord(address="A3", type="constant", value=30, formula=None),
+        "A4": CellRecord(address="A4", type="constant", value=40, formula=None),
+        "A5": CellRecord(address="A5", type="constant", value=50, formula=None),
+        "A6": CellRecord(address="A6", type="constant", value=60, formula=None),
+        "B1": CellRecord(address="B1", type="formula", value=20, formula="=ABS(A1)*2"),
+        "B2": CellRecord(address="B2", type="formula", value=40, formula="=ABS(A2)*2"),
+        "B3": CellRecord(address="B3", type="formula", value=60, formula="=ABS(A3)*2"),
+        "B4": CellRecord(address="B4", type="formula", value=99, formula="=99"),
+        "B5": CellRecord(address="B5", type="formula", value=100, formula="=ABS(A5)*2"),
+        "B6": CellRecord(address="B6", type="formula", value=120, formula="=ABS(A6)*2"),
     }
     model = SheetModel(sheet_name="Sheet1", used_range="A1:B6", cells=cells)
     translations = _translate_model(model)
@@ -48,33 +48,33 @@ def test_detect_vectorized_columns():
 
 def test_detect_skips_columns_one_shared_py_cannot_compute():
     cells = {
-        "A1": CellRecord(address="A1", type="constant", value=1, formula=None, number_format=None),
-        "A2": CellRecord(address="A2", type="constant", value=2, formula=None, number_format=None),
-        "A3": CellRecord(address="A3", type="constant", value=3, formula=None, number_format=None),
-        "C1": CellRecord(address="C1", type="constant", value=10, formula=None, number_format=None),
-        "C2": CellRecord(address="C2", type="constant", value=20, formula=None, number_format=None),
-        "H1": CellRecord(address="H1", type="constant", value="alpha", formula=None, number_format=None),
-        "H2": CellRecord(address="H2", type="constant", value="beta", formula=None, number_format=None),
-        "J1": CellRecord(address="J1", type="constant", value=1, formula=None, number_format=None),
-        "J2": CellRecord(address="J2", type="constant", value="oops", formula=None, number_format=None),
+        "A1": CellRecord(address="A1", type="constant", value=1, formula=None),
+        "A2": CellRecord(address="A2", type="constant", value=2, formula=None),
+        "A3": CellRecord(address="A3", type="constant", value=3, formula=None),
+        "C1": CellRecord(address="C1", type="constant", value=10, formula=None),
+        "C2": CellRecord(address="C2", type="constant", value=20, formula=None),
+        "H1": CellRecord(address="H1", type="constant", value="alpha", formula=None),
+        "H2": CellRecord(address="H2", type="constant", value="beta", formula=None),
+        "J1": CellRecord(address="J1", type="constant", value=1, formula=None),
+        "J2": CellRecord(address="J2", type="constant", value="oops", formula=None),
         # Absolute ref
-        "B1": CellRecord(address="B1", type="formula", value=2, formula="=ABS($A$1)*2", number_format=None),
-        "B2": CellRecord(address="B2", type="formula", value=2, formula="=ABS($A$1)*2", number_format=None),
+        "B1": CellRecord(address="B1", type="formula", value=2, formula="=ABS($A$1)*2"),
+        "B2": CellRecord(address="B2", type="formula", value=2, formula="=ABS($A$1)*2"),
         # Shifted window
-        "D1": CellRecord(address="D1", type="formula", value=1.5, formula="=AVERAGE(A1:A2)", number_format=None),
-        "D2": CellRecord(address="D2", type="formula", value=2.5, formula="=AVERAGE(A2:A3)", number_format=None),
+        "D1": CellRecord(address="D1", type="formula", value=1.5, formula="=AVERAGE(A1:A2)"),
+        "D2": CellRecord(address="D2", type="formula", value=2.5, formula="=AVERAGE(A2:A3)"),
         # Two refs
-        "E1": CellRecord(address="E1", type="formula", value=11, formula="=ABS(A1)+ABS(C1)", number_format=None),
-        "E2": CellRecord(address="E2", type="formula", value=22, formula="=ABS(A2)+ABS(C2)", number_format=None),
+        "E1": CellRecord(address="E1", type="formula", value=11, formula="=ABS(A1)+ABS(C1)"),
+        "E2": CellRecord(address="E2", type="formula", value=22, formula="=ABS(A2)+ABS(C2)"),
         # Cross-sheet ref
-        "F1": CellRecord(address="F1", type="formula", value=1, formula="=ABS(Sheet2.A1)", number_format=None),
-        "F2": CellRecord(address="F2", type="formula", value=2, formula="=ABS(Sheet2.A2)", number_format=None),
+        "F1": CellRecord(address="F1", type="formula", value=1, formula="=ABS(Sheet2.A1)"),
+        "F2": CellRecord(address="F2", type="formula", value=2, formula="=ABS(Sheet2.A2)"),
         # Text helper
-        "G1": CellRecord(address="G1", type="formula", value="alp", formula="=LEFT(H1;3)", number_format=None),
-        "G2": CellRecord(address="G2", type="formula", value="bet", formula="=LEFT(H2;3)", number_format=None),
+        "G1": CellRecord(address="G1", type="formula", value="alp", formula="=LEFT(H1;3)"),
+        "G2": CellRecord(address="G2", type="formula", value="bet", formula="=LEFT(H2;3)"),
         # Mixed text in referenced column
-        "K1": CellRecord(address="K1", type="formula", value=1, formula="=ABS(J1)", number_format=None),
-        "K2": CellRecord(address="K2", type="formula", value=0, formula="=ABS(J2)", number_format=None),
+        "K1": CellRecord(address="K1", type="formula", value=1, formula="=ABS(J1)"),
+        "K2": CellRecord(address="K2", type="formula", value=0, formula="=ABS(J2)"),
     }
     model = SheetModel(sheet_name="Sheet1", used_range="A1:K3", cells=cells)
     translations = _translate_model(model)
@@ -83,10 +83,10 @@ def test_detect_skips_columns_one_shared_py_cannot_compute():
 
 def test_detect_skips_same_column_recurrence():
     cells = {
-        "B1": CellRecord(address="B1", type="constant", value=100, formula=None, number_format=None),
-        "B2": CellRecord(address="B2", type="formula", value=105, formula="=ROUND(B1*1.05;2)", number_format=None),
-        "B3": CellRecord(address="B3", type="formula", value=110.25, formula="=ROUND(B2*1.05;2)", number_format=None),
-        "B4": CellRecord(address="B4", type="formula", value=115.76, formula="=ROUND(B3*1.05;2)", number_format=None),
+        "B1": CellRecord(address="B1", type="constant", value=100, formula=None),
+        "B2": CellRecord(address="B2", type="formula", value=105, formula="=ROUND(B1*1.05;2)"),
+        "B3": CellRecord(address="B3", type="formula", value=110.25, formula="=ROUND(B2*1.05;2)"),
+        "B4": CellRecord(address="B4", type="formula", value=115.76, formula="=ROUND(B3*1.05;2)"),
     }
     model = SheetModel(sheet_name="Sheet1", used_range="B1:B4", cells=cells)
     assert detect_vectorized_columns(model, _translate_model(model)) == []

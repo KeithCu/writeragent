@@ -2,88 +2,62 @@
 # Copyright (c) 2026 KeithCu
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Preserve constants, normalize existing PY cells, enrich number formats, and write output onto the target sheet."""
+"""Normalize existing PY formulas, copy the sheet and write the new formulas onto the copy."""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from plugin.calc.address_utils import parse_address
+from plugin.calc.bridge import used_range_address
 from plugin.calc.python.formula_edit import PyFormula
-from plugin.calc.spreadsheet_import.models import CellRecord, OutputCell, OutputSheetModel, SheetModel
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 
-def formula_output_cell(address: str, formula: str | None) -> OutputCell:
-    """Create an ``OutputCell`` holding a formula with no cached value or number format."""
-    return OutputCell(address=address, value=None, formula=formula, number_format=None)
+def normalized_py_formula(formula: str) -> str:
+    """An existing ``=PY()``/``=PYTHON()`` as canonical ``=PY("…"; ranges…)``; one that does not parse keeps its text."""
+    parsed = PyFormula.parse(formula)
+    return formula if parsed is None else PyFormula.compose(parsed.code, parsed.data_args())
 
 
-def output_cell_from_record(cell: CellRecord) -> OutputCell:
-    """Convert *cell* to an ``OutputCell`` under the preserve rule.
+def copy_sheet(sheets: Any, source: Any, name: str) -> Any:
+    """Copy *source* to the end of the workbook as *name*, with its formats, names, pivot tables and charts.
 
-    A constant keeps its value and number format; an existing ``=PY()``/``=PYTHON()``
-    is rewritten as canonical ``=PY("…"; ranges…)``, and one that does not parse keeps
-    its text; every other formula passes through.
+    Calc changes some references on the way: ``=Data.A6`` without a ``$`` before the sheet moves
+    along to another sheet or ``#REF!``, and a range in another file loses its second corner. Those
+    formulas get the source's text again.
     """
-    if cell.type == "constant":
-        return OutputCell(address=cell.address, value=cell.value, formula=None, number_format=cell.number_format)
-    formula = cell.formula
-    if cell.type == "py_formula" and formula:
-        parsed = PyFormula.parse(formula)
-        if parsed is not None:
-            formula = PyFormula.compose(parsed.code, parsed.data_args())
-    return formula_output_cell(cell.address, formula)
+    sheets.copyByName(source.getName(), name, sheets.getCount())
+    target = sheets.getByName(name)
+    used = used_range_address(source)
+
+    def formulas(sheet: Any) -> Any:
+        return sheet.getCellRangeByPosition(0, 0, used.EndColumn, used.EndRow).getFormulaArray()
+
+    for row, (wanted, copied) in enumerate(zip(formulas(source), formulas(target))):
+        for col, formula in enumerate(wanted):
+            if formula == copied[col]:
+                continue
+            cell = target.getCellByPosition(col, row)
+            if formula.startswith("{="):
+                if cell.getFormula() == formula:
+                    continue  # set with an earlier cell of the same array
+                cursor = target.createCursorByRange(cell)
+                cursor.collapseToCurrentArray()
+                cursor.setArrayFormula(formula[1:-1])
+            else:
+                cell.setFormula(formula)
+    return target
 
 
-def enrich_number_formats(sheet: Any, model: SheetModel) -> None:
-    """Fill ``number_format`` on ingested cells (constants only)."""
-    for addr, record in model.cells.items():
-        if record.type != "constant":
-            continue
-        col, row = parse_address(addr)
-        record.number_format = int(sheet.getCellByPosition(col, row).getPropertyValue("NumberFormat"))
+def apply_formulas_to_sheet(target_sheet: Any, formulas: Mapping[str, str]) -> None:
+    """Write *formulas* (by cell address) onto *target_sheet*, which already holds everything else.
 
-
-def array_formulas(sheet: Any, model: SheetModel) -> dict[tuple[int, int, int, int], str]:
-    """The sheet's array formulas without their braces, by first column, first row, last column and last row."""
-    found: dict[tuple[int, int, int, int], str] = {}
-    seen: set[tuple[int, int]] = set()
-    for addr, record in model.cells.items():
-        col, row = parse_address(addr)
-        if record.type != "array_formula" or (col, row) in seen:
-            continue
-        cursor = sheet.createCursorByRange(sheet.getCellByPosition(col, row))
-        cursor.collapseToCurrentArray()
-        area = cursor.getRangeAddress()
-        found[area.StartColumn, area.StartRow, area.EndColumn, area.EndRow] = str(record.formula)[1:-1]
-        seen.update((c, r) for c in range(area.StartColumn, area.EndColumn + 1) for r in range(area.StartRow, area.EndRow + 1))
-    return found
-
-
-def apply_output_to_sheet(target_sheet: Any, output: OutputSheetModel, arrays: dict[tuple[int, int, int, int], str]) -> None:
-    """Write *output* onto *target_sheet* (per-cell value or formula, then number formats) and the
-    array formulas onto their ranges. Skip empty cells; the target must be fresh or already cleared."""
-    for area, formula in arrays.items():
-        target_sheet.getCellRangeByPosition(*area).setArrayFormula(formula)
-    for address, oc in output.cells.items():
-        if oc.formula and oc.formula.startswith("{="):
-            # Written above: setFormula would store {=A1:A3*2} as text, one cell at a time.
-            continue
-        value = oc.value
-        blank = value in (None, "")
-        if not oc.formula and oc.number_format is None and blank:
-            continue
+    The other cells are not touched: written again, a link to a missing file loses its stored value
+    and an array formula turns into text.
+    """
+    for address, formula in formulas.items():
         col, row = parse_address(address)
-        cell = target_sheet.getCellByPosition(col, row)
-        # Do not str()/float() preserved values: leading zeros and formula-looking text stay as written.
-        # Bools store 1.0/0.0 (setValue), not the text "True", the same as CellManipulator._classify_write_cell.
-        if oc.formula:
-            cell.setFormula(oc.formula)
-        elif isinstance(value, bool):
-            cell.setValue(1.0 if value else 0.0)
-        elif isinstance(value, (int, float)):
-            cell.setValue(value)
-        elif not blank:
-            cell.setString(value if isinstance(value, str) else str(value))
-        if oc.number_format is not None:
-            cell.setPropertyValue("NumberFormat", oc.number_format)
+        target_sheet.getCellByPosition(col, row).setFormula(formula)

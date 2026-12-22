@@ -54,14 +54,12 @@ def test_vectorize_skipped_for_cross_sheet_sumifs():
             type="formula",
             value=0,
             formula='=SUMIFS(Actual.F:F;Actual.C:C;\'Dashboard Finished\'.C4;Actual.D:D;B8)',
-            number_format=None,
         ),
         "C9": CellRecord(
             address="C9",
             type="formula",
             value=0,
             formula='=SUMIFS(Actual.F:F;Actual.C:C;\'Dashboard Finished\'.C4;Actual.D:D;B9)',
-            number_format=None,
         ),
     }
     model = SheetModel(sheet_name="Dashboard Finished", used_range="C8:C9", cells=cells)
@@ -69,9 +67,9 @@ def test_vectorize_skipped_for_cross_sheet_sumifs():
     non_vec, _non_vec_report = build_converted_output_model(model, vectorize=False)
     assert len(report.converted) == 2
     for addr in ("C8", "C9"):
-        formula = output.cells[addr].formula
+        formula = output[addr]
         _assert_lexer_safe_formula(formula)
-        assert formula == non_vec.cells[addr].formula
+        assert formula == non_vec[addr]
 
 
 def test_clip_whole_column_data_ranges():
@@ -113,4 +111,4 @@ def test_income_statement_style_grid():
     output, report = build_converted_output_model(model, vectorize=False)
     assert len(report.converted) == 2
     for addr in report.converted:
-        _assert_lexer_safe_formula(output.cells[addr].formula)
+        _assert_lexer_safe_formula(output[addr])

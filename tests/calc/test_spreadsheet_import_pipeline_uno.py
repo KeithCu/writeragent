@@ -154,3 +154,71 @@ def test_array_formulas_keep_working(ctx, doc):
         assert [row[0] for row in target.getCellRangeByName("B1:B3").getDataArray()] == [2.0, 4.0, 6.0], output_mode
         assert target.getCellRangeByName("C1").getArrayFormula() == "{=SUM(A1:A3*B1:B3)}", output_mode
         assert target.getCellRangeByName("C1").getValue() == 28.0, output_mode
+
+
+@native_test
+@with_native_doc("calc")
+def test_new_sheet_keeps_formats_names_and_pivot_tables(ctx, doc):
+    # On a blank new sheet a date showed as 46378 and a name of the original sheet or its pivot table gave an error.
+    import uno
+
+    sheet = doc.getCurrentController().getActiveSheet()
+    formats, locale = doc.getNumberFormats(), uno.createUnoStruct("com.sun.star.lang.Locale")
+    percent = formats.queryKey("0.00%", locale, False)
+    sheet.getCellRangeByName("A1:B4").setDataArray((("Kind", "Amount"), ("a", 1.0), ("b", 2.0), ("a", 4.0)))
+    sheet.NamedRanges.addNewByName("amounts", f"$'{sheet.getName()}'.$B$2:$B$4", uno.createUnoStruct("com.sun.star.table.CellAddress"), 0)
+    pivots = sheet.getDataPilotTables()
+    descriptor = pivots.createDataPilotDescriptor()
+    descriptor.setSourceRange(sheet.getCellRangeByName("A1:B4").getRangeAddress())
+    fields = descriptor.getDataPilotFields()
+    fields.getByIndex(0).Orientation = uno.Enum("com.sun.star.sheet.DataPilotFieldOrientation", "ROW")
+    fields.getByIndex(1).Orientation = uno.Enum("com.sun.star.sheet.DataPilotFieldOrientation", "DATA")
+    pivots.insertNewByName("pivot", sheet.getCellRangeByName("G1").getCellAddress(), descriptor)
+
+    formulas = {
+        "D1": "=DATE(2026;12;22)",
+        "D2": "=ROUND(B2/B4;4)",
+        "D3": "=SUM(amounts)",
+        "D4": '=GETPIVOTDATA("Amount";$G$1)',
+        "D5": "='file:///missing/book.ods'#$Sheet1.A1",
+    }
+    for address, formula in formulas.items():
+        sheet.getCellRangeByName(address).setFormula(formula)
+    sheet.getCellRangeByName("D2").NumberFormat = percent
+    sheet.getCellRangeByName("D2").CellBackColor = 0xFFFF00
+    sheet.getColumns().getByName("D").Width = 7000
+    doc.calculateAll()
+
+    _run_conversion(doc, ctx, output_mode="new_sheet", vectorize=False, verify=True)
+    target = doc.getSheets().getByName("PythonImport")
+    skip_if_py_worker_unavailable(doc, sheet, col=30)
+    for address in ("D1", "D2", "D3"):
+        assert "PY(" in target.getCellRangeByName(address).getFormula(), address
+    for address in formulas:
+        assert target.getCellRangeByName(address).getString() == sheet.getCellRangeByName(address).getString(), address
+    assert target.getCellRangeByName("D3").getValue() == 7.0
+    assert target.getCellRangeByName("D4").getValue() == 7.0
+    assert target.getCellRangeByName("D2").CellBackColor == 0xFFFF00
+    assert abs(target.getColumns().getByName("D").Width - 7000) < 20
+
+
+@native_test
+@with_native_doc("calc")
+def test_new_sheet_keeps_relative_sheet_references(ctx, doc):
+    # Copying a sheet turned =Data.A1 (no $ before the sheet) into a reference to another sheet or #REF!.
+    sheets = doc.getSheets()
+    sheet = sheets.getByIndex(0)
+    sheets.insertNewByName("Data", 1)
+    sheets.insertNewByName("Other", 2)
+    data = sheets.getByName("Data")
+    data.getCellRangeByName("A1:A3").setDataArray(((1.0,), (2.0,), (4.0,)))
+    sheet.getCellRangeByName("A1").setFormula("=Data.A1")
+    sheet.getCellRangeByName("A2").setFormula("=ABS(Data.A2)")
+    sheet.getCellRangeByName("B1:B3").setArrayFormula("=Data.A1:A3*2")
+
+    _run_conversion(doc, ctx, output_mode="new_sheet", vectorize=False, verify=False)
+    target = sheets.getByName("PythonImport")
+    assert target.getCellRangeByName("A1").getFormula() == "=Data.A1"
+    assert "Data.A2" in target.getCellRangeByName("A2").getFormula()
+    assert target.getCellRangeByName("B1:B3").getArrayFormula() == "{=Data.A1:A3*2}"
+    assert [row[0] for row in target.getCellRangeByName("B1:B3").getDataArray()] == [2.0, 4.0, 8.0]

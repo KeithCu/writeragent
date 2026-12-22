@@ -232,7 +232,7 @@ A few helpers are short on purpose (`format_currency`, `symbolic_simplify`, `dif
 
 ## 7. Calc → `=PY()` Spreadsheet Conversion & `calc.*` Parity Library
 
-**WriterAgent → Convert Sheet to Python…** rewrites the formulas of a sheet or selection as `=PY()` cells, on a new sheet beside the original or in place. The details are in [spreadsheet-to-python-import.md](../calc/spreadsheet-to-python-import.md).
+**WriterAgent → Convert Sheet to Python…** rewrites the formulas of a sheet or selection as `=PY()` cells, on a copy of the sheet or in place. The details are in [spreadsheet-to-python-import.md](../calc/spreadsheet-to-python-import.md).
 
 - **What it does:** `=ROUND(B2*C2;2)` becomes `=PY("calc.round_(data[0] * data[1], 2)";B2;C2)`. The ranges are arguments of `=PY()`, so Calc still recalculates in the right order.
 - **Readable output:** the code has no parentheses it does not need, and a long formula goes over several lines with each `IF` branch on its own.
@@ -251,7 +251,7 @@ Measured on 188 public workbooks in LibreOffice 26.8: 58 test workbooks the conv
 | 70 newer workbooks (GitHub) | 40,576 | 31,972 | 31,138 | 97.4% |
 
 - **What stays a Calc formula:** mostly array formulas, links to other files, `SUBTOTAL`, broken references and a workbook's own VBA functions. A formula without a function, such as `=A1*2`, stays too.
-- **Main limits today:** the new sheet does not keep the formats of formula cells or names defined on the original sheet, and `$` in references is lost. Each has a small fix.
+- **Main limit today:** `$` in references is lost, so a converted cell cannot be copied down. It has a small fix.
 - **Speed:** each converted cell is a call to Python, 6 to 16 ms, so a sheet with thousands of them recalculates slowly.
 
 ---
