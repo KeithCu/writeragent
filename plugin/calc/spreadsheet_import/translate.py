@@ -720,6 +720,12 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
             ]
     finally:
         state.func_stack.pop()
+    if name in _CONDITION_ARGS:
+        # A cell as a condition is read with Calc's rules: the text FALSE is false, not a
+        # non-empty Python string.
+        for i in range(len(arg_nodes))[_CONDITION_ARGS[name]]:
+            if _ref_kind(arg_nodes[i]) == "cell":
+                args[i] = f"calc.as_bool({args[i]})"
     if name in _BRANCH_ARGS and _is_sum_value(state):
         # A branch's quoted "#N/A" is text, so SUM(IF(A1>0;"#N/A";0)) is #VALUE!, not #N/A.
         for i in range(len(arg_nodes))[_BRANCH_ARGS[name]]:
@@ -815,6 +821,10 @@ def _sum_arg_kind(node: Any) -> str:
             if "reference" in kinds or "mixed" in kinds:
                 return "mixed"
     return "value"
+
+
+# Arguments that each function tests for truth.
+_CONDITION_ARGS = {"IF": slice(0, 1), "NOT": slice(0, 1), "IFS": slice(0, None, 2)}
 
 
 def _is_sum_value(state: _CodegenState) -> bool:

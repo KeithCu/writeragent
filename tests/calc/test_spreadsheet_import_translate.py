@@ -1911,3 +1911,18 @@ def test_quoted_errors_are_text_and_logicals_are_numbers(formula, expected):
 )
 def test_quoted_error_text_in_a_branch_stays_text(formula, expected):
     assert exec_result(translate_formula(formula, "Z1"), []) == expected
+
+
+@pytest.mark.parametrize(
+    ("formula", "cell", "expected"),
+    [
+        # A cell holding the text FALSE stays text at the bridge; as a condition Calc reads it as FALSE.
+        pytest.param("=IF(A1;1;2)", "FALSE", 2, id="if_text_false"),
+        pytest.param("=IF(A1;1;2)", "TRUE", 1, id="if_text_true"),
+        pytest.param("=IF(A1;1;2)", 0.0, 2, id="if_zero"),
+        pytest.param("=NOT(A1)", "FALSE", True, id="not_text_false"),
+    ],
+)
+def test_cell_condition_reads_text_logicals(formula, cell, expected):
+    res = translate_formula(formula, "Z1")
+    assert eval(res.code, {"calc": calc, "np": np, "math": math, "data": CalcRange([[cell]])}) == expected
