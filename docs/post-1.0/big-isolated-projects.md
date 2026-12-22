@@ -16,7 +16,7 @@ That shape is:
 | # | Candidate | What gives the right answer | Measured today | Size (estimate) |
 |---|-----------|-----------------------------|----------------|-----------------|
 | 1 | [Faster `=PY()` engine](#1-faster-py-engine) | CPython | 99% the same results; loops run tens to hundreds of times slower than CPython | 8 to 12 PRs |
-| 2 | [VBA functions to Python](#2-vba-functions-to-python) | LibreOffice Basic running the original | 56% of 1,182 public functions touch no Office objects | 10 to 15 PRs |
+| 2 | [VBA functions to Python](#2-vba-functions-to-python) | the answer Excel saved, then LibreOffice Basic | 36% of 780 distinct public functions take values and return one | 4 to 7 PRs |
 | 3 | [Typed numbers and dates](#3-typed-numbers-and-dates) | live Calc | `VALUE()` agrees on 79% (en-US) and 55% (de-DE) of 288 inputs | 3 to 5 PRs |
 | 4 | [Real Word files in Writer](#4-real-word-files-in-writer) | the document before the edit | a strict check flags 15 of 27 files; how many a reader would notice is not known | 10 or more PRs |
 
@@ -66,23 +66,20 @@ All sizes are guesses from the size of the code, not from a plan.
 **What was measured.**
 
 - *The check works* ([script D](#d-vba)): five functions written for the test (`Select Case`, `Split`, banker's rounding, `Format`, optional arguments) gave the expected values in headless LibreOffice 26.8.3, and one was also called from a cell.
-- *How many functions qualify.* A text search for Office object names, over public VBA:
+- *How many functions qualify* ([script D](#d-vba)). A parser over the same public VBA, with duplicate functions dropped and a function counted as blocked when a function it calls is blocked:
 
-  | Repository | Functions | No Office objects |
-  |------------|----------:|------------------:|
-  | AllenMattson/VBA | 816 | 434 |
-  | Vitosh/VBA_personal | 345 | 212 |
-  | bluetata/concise-excel-vba | 21 | 13 |
-  | **Together** | **1,182** | **659 (56%)** |
-  | x-vba/xlib (a library of cell functions) | 804 | 675 (84%) |
+  | Sample | Distinct functions | Take values, return one |
+  |--------|-------------------:|------------------------:|
+  | Three collections (AllenMattson/VBA, Vitosh/VBA_personal, bluetata/concise-excel-vba) | 780 | 280 (36%) |
+  | x-vba/xlib (a library of cell functions) | 390 | 261 (67%) |
 
-  This is an upper bound: a function that calls another function using Office objects still counts.
+  An earlier word search over the same files gave 56% and 84%; those were upper bounds, because they counted duplicates and did not follow calls. The parser figures replace them, and match the count in the VBA-to-Python plan.
 
-**Not measured.** How many real workbooks have such functions, and how often LibreOffice Basic itself differs from Excel. No downloaded VBA was run.
+**Not measured here.** How often LibreOffice Basic itself differs from Excel (the VBA plan found about 40 of 199 small cases, so the answer Excel saved in the workbook comes first). No public VBA was run in this pass.
 
 **Who benefits.** Workbooks with their own functions where macros are off, which is the default in Collabora Online ([numpy-jailsafe.md](../scripting/numpy-jailsafe.md)). Desktop LibreOffice users can already run these functions by allowing macros.
 
-**Main risk.** Low demand. Count such workbooks in a public collection before starting.
+**Main risk.** Low demand. In one company's 20,893 files, 1.2% call a function of their own from a cell; worth confirming against Collabora customer files.
 
 ## 3. Typed numbers and dates
 
@@ -347,7 +344,7 @@ print(dict(counts))
 
 ### D. VBA
 
-The count is a regular expression over `.bas`, `.cls`, `.frm`, `.vb`, `.vba`, `.txt` and `.md` files: a `Function … End Function` block qualifies when, with comments removed, none of these words appears in it: `Range`, `Worksheet(s)`, `Sheets`, `ActiveSheet`, `ActiveCell`, `ActiveWorkbook`, `ThisWorkbook`, `Workbook(s)`, `Cells`, `Selection`, `Application`, `CreateObject`, `GetObject`, `Shell`, `MsgBox`, `InputBox`, `UserForm`, `FileSystemObject`, `Environ`, `FreeFile`, `Kill`, `Dir`, `ActiveDocument`, `Presentation`, `DoEvents`, `Recordset`, `New`.
+The share counts distinct functions with a parser: a `Function … End Function` that only takes values and returns one, following calls so a function is blocked when a function it calls is blocked. A function is blocked when it touches Excel itself (a range, sheet, workbook, the application, files, dialogs or external objects). An earlier, rougher pass used a word search for those names; it over-counted, and the VBA-to-Python plan has the parser method in full.
 
 To run VBA in headless LibreOffice, open a hidden Calc document with `MacroExecutionMode=4`, then (`doc` is that document):
 
