@@ -102,23 +102,23 @@ def test_build_output_empty_cells():
     assert output.cells["A1"].formula is None
 
 
-def test_enrich_number_formats_updates_constants():
+def test_enrich_number_formats_updates_constants_and_formulas():
     model = SheetModel(
         sheet_name="S",
-        used_range="A1:B1",
+        used_range="A1:C1",
         cells={
             "A1": CellRecord("A1", "constant", 42.0, None, None),
-            "B1": CellRecord("B1", "formula", "=SUM(1)", None, None),
+            "B1": CellRecord("B1", "formula", 1.0, "=SUM(1)", None),
+            "C1": CellRecord("C1", "empty", None, None, None),
         },
     )
     sheet = MagicMock()
-    cell_a1 = MagicMock()
-    cell_a1.getPropertyValue.return_value = 4
-    sheet.getCellByPosition.return_value = cell_a1
+    sheet.getCellByPosition.return_value.getPropertyValue.return_value = 4
 
     enrich_number_formats(sheet, model)
     assert model.cells["A1"].number_format == 4
-    assert model.cells["B1"].number_format is None
+    assert model.cells["B1"].number_format == 4
+    assert model.cells["C1"].number_format is None
 
 
 def test_apply_output_to_sheet():
@@ -149,7 +149,7 @@ def test_apply_output_to_sheet():
     cells[(0, 0)].setFormula.assert_called_once_with("=SUM(1, 2)")
     sheet.getCellRangeByPosition.assert_called_once_with(1, 0, 1, 0)
     sheet.getCellRangeByPosition.return_value.setArrayFormula.assert_called_once_with("=A1:A2")
-    assert (1, 0) not in cells
+    cells[(1, 0)].setFormula.assert_not_called()
     assert (2, 0) not in cells
     cells[(3, 0)].setValue.assert_called_once_with(42.5)
     cells[(3, 0)].setPropertyValue.assert_called_once_with("NumberFormat", 5)

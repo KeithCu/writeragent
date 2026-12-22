@@ -154,3 +154,31 @@ def test_array_formulas_keep_working(ctx, doc):
         assert [row[0] for row in target.getCellRangeByName("B1:B3").getDataArray()] == [2.0, 4.0, 6.0], output_mode
         assert target.getCellRangeByName("C1").getArrayFormula() == "{=SUM(A1:A3*B1:B3)}", output_mode
         assert target.getCellRangeByName("C1").getValue() == 28.0, output_mode
+
+
+@native_test
+@with_native_doc("calc")
+def test_formulas_keep_their_number_format(ctx, doc):
+    # On the new sheet a converted date showed as 46377, a price without its currency and TRUE as 1.
+    from com.sun.star.lang import Locale
+
+    sheet = doc.getCurrentController().getActiveSheet()
+    euro = doc.getNumberFormats().addNew("[$€-407]#,##0.00", Locale())
+    sheet.getCellRangeByName("A1").setValue(1234.5)
+    sheet.getCellRangeByName("B1").setFormula("=ROUND(A1;1)")
+    sheet.getCellRangeByName("B2").setFormula("=A1*2")
+    sheet.getCellRangeByName("B3:B4").setArrayFormula("=A1:A2*3")
+    sheet.getCellRangeByName("B1:B4").setPropertyValue("NumberFormat", euro)
+    sheet.getCellRangeByName("C1").setFormula("=DATE(2026;12;21)")
+    sheet.getCellRangeByName("C2").setFormula("=ISNUMBER(3)")
+    doc.calculateAll()
+    cells = ("B1", "B2", "B3", "B4", "C1", "C2")
+    shown = [sheet.getCellRangeByName(address).getString() for address in cells]
+    assert shown[0] == "€1,234.50" and shown[5] == "TRUE", shown
+
+    report = _run_conversion(doc, ctx, scope="sheet", output_mode="new_sheet", vectorize=False, verify=False)["report"]
+    assert {"B1", "C1", "C2"} <= set(report["converted"]), report
+    target = doc.getSheets().getByName("PythonImport")
+    if target.getCellRangeByName("B1").getValue() != 1234.5:
+        skip_if_py_worker_unavailable(doc, sheet)
+    assert [target.getCellRangeByName(address).getString() for address in cells] == shown

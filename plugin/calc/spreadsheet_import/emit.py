@@ -72,7 +72,7 @@ def build_converted_output_model(model: SheetModel, *, vectorize: bool, sheet_bo
             log.exception("build_converted_output_model: vector group at %s failed", run.cells[0])
             continue
         for addr, formula in group_formulas.items():
-            cells[addr] = formula_output_cell(addr, formula)
+            cells[addr] = formula_output_cell(model.cells[addr], formula)
         report.converted.extend(group_formulas)
 
     def _pass_through(addr: str, record: CellRecord, reason: ReportCode | None) -> None:
@@ -108,7 +108,7 @@ def build_converted_output_model(model: SheetModel, *, vectorize: bool, sheet_bo
                 # A formula with no function call (=A1*2, =B3) stays native Calc; it is not a skip.
                 _pass_through(addr, record, None)
             elif translation.ok and translation.code and translation.data_ranges is not None:
-                cells[addr] = formula_output_cell(addr, emit_py_formula(translation.code, translation.data_ranges, sheet_bounds=sheet_bounds, current_sheet=model.sheet_name))
+                cells[addr] = formula_output_cell(record, emit_py_formula(translation.code, translation.data_ranges, sheet_bounds=sheet_bounds, current_sheet=model.sheet_name))
                 report.converted.append(addr)
             else:
                 _pass_through(addr, record, translation.reason or "UNSUPPORTED_FUNCTION")
