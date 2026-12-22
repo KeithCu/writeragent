@@ -16,6 +16,7 @@ a second host table. Add a provider host in ``get_provider_from_endpoint``.
 from __future__ import annotations
 
 import ipaddress
+import socket
 import urllib.parse
 
 from plugin.framework.client.http_security import log_target
@@ -98,7 +99,11 @@ def canonical_model_id(model_id: str, endpoint: str) -> str:
 
 
 def is_local_host(host: str) -> bool:
-    """Heuristic: is this host a localhost / LAN address where self-signed TLS is common?"""
+    """True for localhost, .local, or loopback/private/link-local IP addresses.
+
+    Falls back to ``socket.inet_aton`` for legacy IPv4 spellings (``127.1``,
+    ``2130706433``, ``0x7f000001``, octal) without performing DNS lookups.
+    """
     host = (host or "").strip().lower()
     if not host:
         return False
@@ -108,9 +113,12 @@ def is_local_host(host: str) -> bool:
         return True
     try:
         ip = ipaddress.ip_address(host)
-        return ip.is_loopback or ip.is_private or ip.is_link_local
     except ValueError:
-        return False
+        try:
+            ip = ipaddress.IPv4Address(socket.inet_aton(host))
+        except (OSError, ValueError):
+            return False
+    return ip.is_loopback or ip.is_private or ip.is_link_local
 
 
 def is_openrouter_endpoint(endpoint: str, explicit_is_openrouter: bool | None = False) -> bool:

@@ -5,6 +5,7 @@
 """Unit tests for TTS model downloading and cache resolution."""
 
 import email.message
+import http.client
 import io
 import os
 import queue
@@ -63,6 +64,16 @@ def _piper_cache(tmp_path, monkeypatch):
     return _isolate_home_cache(tmp_path, monkeypatch) / "piper"
 
 
+class _FakeResponse(io.BytesIO):
+    """Minimal stand-in for an ``http.client.HTTPResponse`` returned by ``urlopen``."""
+
+    def __init__(self, data: bytes = b"", headers: dict[str, str] | None = None) -> None:
+        super().__init__(data)
+        self.headers = http.client.HTTPMessage()
+        for key, value in (headers or {}).items():
+            self.headers[key] = value
+
+
 def test_download_to_cancellable_and_cleans_tmp(tmp_path):
     """Bug 1: _download_to aborts when cancelled and cleans up .tmp file."""
     dest = tmp_path / "model.bin"
@@ -70,7 +81,7 @@ def test_download_to_cancellable_and_cleans_tmp(tmp_path):
     call_count = 0
     cancel = SendCancellation()
 
-    class SlowStream(io.BytesIO):
+    class SlowStream(_FakeResponse):
         def read(self, n=-1):
             nonlocal call_count
             call_count += 1
@@ -97,7 +108,7 @@ def test_download_to_cancellable_and_cleans_tmp(tmp_path):
         assert list(tmp_path.glob("*.tmp")) == []
         assert list(tmp_path.glob("writeragent_tts_*")) == []
 
-    with patch("urllib.request.urlopen", return_value=io.BytesIO(b"full-model-data")):
+    with patch("urllib.request.urlopen", return_value=_FakeResponse(b"full-model-data")):
         outcome = _download_to("https://example.com/model", str(dest), timeout=10.0)
         assert outcome is DownloadOutcome.OK
         assert dest.exists()
@@ -113,7 +124,7 @@ def test_overlapping_downloads_waiter_shares_result(tmp_path):
     allow_owner_finish = threading.Event()
     urlopen_calls = 0
 
-    class BlockingStream(io.BytesIO):
+    class BlockingStream(_FakeResponse):
         def read(self, n=-1):
             owner_in_read.set()
             assert allow_owner_finish.wait(timeout=5.0)
@@ -171,7 +182,7 @@ def test_overlapping_downloads_cancel_waiter_only(tmp_path):
     allow_owner_finish = threading.Event()
     urlopen_calls = 0
 
-    class BlockingStream(io.BytesIO):
+    class BlockingStream(_FakeResponse):
         def read(self, n=-1):
             owner_in_read.set()
             assert allow_owner_finish.wait(timeout=5.0)
@@ -222,6 +233,8 @@ def test_overlapping_downloads_cancel_owner_waiter_becomes_owner(tmp_path):
     urlopen_calls = 0
 
     class StreamOwner:
+        headers = http.client.HTTPMessage()
+
         def __enter__(self):
             return self
 
@@ -232,14 +245,14 @@ def test_overlapping_downloads_cancel_owner_waiter_becomes_owner(tmp_path):
             owner_in_read.set()
             while not cancel_owner.is_cancelled():
                 time.sleep(0.05)
-            raise InterruptedError("owner cancelled")
+            raise OSError("connection dropped after Stop")
 
     def fake_urlopen(req, timeout=30.0):
         nonlocal urlopen_calls
         urlopen_calls += 1
         if urlopen_calls == 1:
             return StreamOwner()
-        return io.BytesIO(b"waiter-content")
+        return _FakeResponse(b"waiter-content")
 
     outcome_owner = None
     outcome_waiter = None
@@ -285,7 +298,7 @@ def test_different_destinations_download_concurrently(tmp_path):
     def fake_urlopen(req, timeout=30.0):
         nonlocal urlopen_calls
         urlopen_calls += 1
-        return io.BytesIO(b"data")
+        return _FakeResponse(b"data")
 
     with patch("urllib.request.urlopen", side_effect=fake_urlopen):
         res1 = _download_to("https://example.com/1", str(dest1))
@@ -331,7 +344,7 @@ def test_resolve_piper_model_file_ondemand_download(tmp_path, monkeypatch):
     monkeypatch.setattr("plugin.audio.tts_models.PIPER_ONNX_MIN_BYTES", 1)
     monkeypatch.setattr("plugin.audio.tts_models.PIPER_JSON_MIN_BYTES", 1)
     cache_dir = _piper_cache(tmp_path, monkeypatch)
-    with patch("urllib.request.urlopen", side_effect=lambda req, timeout=None: io.BytesIO(b"fake-piper-model-bytes")):
+    with patch("urllib.request.urlopen", side_effect=lambda req, timeout=None: _FakeResponse(b"fake-piper-model-bytes")):
         resolved = resolve_piper_model_file("de_DE-thorsten-medium")
         assert resolved == str(cache_dir / "de_DE-thorsten-medium.onnx")
         assert os.path.exists(resolved)
@@ -343,7 +356,7 @@ def test_resolve_piper_model_file_reports_download_status(tmp_path, monkeypatch)
     monkeypatch.setattr("plugin.audio.tts_models.PIPER_JSON_MIN_BYTES", 1)
     messages: list[str] = []
     cache_dir = _piper_cache(tmp_path, monkeypatch)
-    with patch("urllib.request.urlopen", side_effect=lambda req, timeout=None: io.BytesIO(b"fake-piper-model-bytes")):
+    with patch("urllib.request.urlopen", side_effect=lambda req, timeout=None: _FakeResponse(b"fake-piper-model-bytes")):
         resolved = resolve_piper_model_file("de_DE-thorsten-medium", on_status=messages.append)
 
     assert resolved == str(cache_dir / "de_DE-thorsten-medium.onnx")
@@ -667,8 +680,7 @@ def test_piper_unknown_voice_id_returns_failed(tmp_path):
 
 def test_download_to_short_body_fails(tmp_path):
     dest = tmp_path / "file.bin"
-    resp = io.BytesIO(b"short")
-    setattr(resp, "headers", {"Content-Length": "100"})
+    resp = _FakeResponse(b"short", {"Content-Length": "100"})
     with patch("urllib.request.urlopen", return_value=resp):
         outcome = _download_to("https://example.com/f", str(dest))
     assert outcome is DownloadOutcome.FAILED
@@ -677,8 +689,7 @@ def test_download_to_short_body_fails(tmp_path):
 
 def test_download_to_html_fails(tmp_path):
     dest = tmp_path / "file.bin"
-    resp = io.BytesIO(b"<html>error</html>")
-    setattr(resp, "headers", {"Content-Type": "text/html; charset=utf-8"})
+    resp = _FakeResponse(b"<html>error</html>", {"Content-Type": "text/html; charset=utf-8"})
     with patch("urllib.request.urlopen", return_value=resp):
         outcome = _download_to("https://example.com/f", str(dest))
     assert outcome is DownloadOutcome.FAILED
@@ -760,7 +771,7 @@ def test_kokoro_tilde_small_override_never_overwritten(tmp_path, monkeypatch):
 
 def test_piper_floor_rejects_10_byte_body(tmp_path):
     dest = tmp_path / "voice.onnx"
-    resp = io.BytesIO(b"0123456789")
+    resp = _FakeResponse(b"0123456789")
     with patch("urllib.request.urlopen", return_value=resp):
         outcome = _download_to("https://example.com/v", str(dest), min_bytes=100_000)
     assert outcome is DownloadOutcome.FAILED
@@ -773,6 +784,8 @@ def test_download_to_socket_timeout_retries_and_succeeds(tmp_path):
     urlopen_calls = 0
 
     class RetryingStream:
+        headers = http.client.HTTPMessage()
+
         def __enter__(self):
             return self
 
@@ -811,7 +824,7 @@ def test_download_to_503_then_200_succeeds(tmp_path):
         calls += 1
         if calls == 1:
             raise urllib.error.HTTPError(req.full_url if hasattr(req, "full_url") else str(req), 503, "Service Unavailable", email.message.Message(), None)
-        return io.BytesIO(b"data-after-retry")
+        return _FakeResponse(b"data-after-retry")
 
     with patch("urllib.request.urlopen", side_effect=fake_urlopen):
         outcome = _download_to("https://example.com/f", str(dest))
@@ -827,9 +840,7 @@ def test_content_type_failure_is_one_attempt(tmp_path):
     def fake_urlopen(req, timeout=30.0):
         nonlocal calls
         calls += 1
-        resp = io.BytesIO(b"html error")
-        setattr(resp, "headers", {"Content-Type": "text/html"})
-        return resp
+        return _FakeResponse(b"html error", {"Content-Type": "text/html"})
 
     with patch("urllib.request.urlopen", side_effect=fake_urlopen):
         outcome = _download_to("https://example.com/f", str(dest))
@@ -1022,16 +1033,10 @@ def test_percent_callbacks_throttled(tmp_path):
     chunks = [b"A" * 1000 for _ in range(10)]
     total = 10000
 
-    class Stream:
-        def __init__(self):
+    class Stream(_FakeResponse):
+        def __init__(self) -> None:
+            super().__init__(headers={"Content-Length": str(total)})
             self.idx = 0
-            self.headers = {"Content-Length": str(total)}
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            pass
 
         def read(self, n=-1):
             if self.idx < len(chunks):
@@ -1052,10 +1057,8 @@ def test_download_to_text_ok_controls_text_and_json_content_types(tmp_path):
     json_dest = tmp_path / "voice.onnx.json"
     model_dest = tmp_path / "voice.onnx"
 
-    def make_resp(body: bytes, content_type: str) -> io.BytesIO:
-        resp = io.BytesIO(body)
-        setattr(resp, "headers", {"Content-Type": content_type})
-        return resp
+    def make_resp(body: bytes, content_type: str) -> _FakeResponse:
+        return _FakeResponse(body, {"Content-Type": content_type})
 
     with patch(
         "urllib.request.urlopen",
@@ -1103,12 +1106,8 @@ def test_download_piper_pair_accepts_text_plain_json(tmp_path, monkeypatch):
     def fake_urlopen(req, timeout=30.0):
         url = req.full_url
         if url.endswith(".onnx.json"):
-            resp = io.BytesIO(b'{"sample_rate": 22050}')
-            setattr(resp, "headers", {"Content-Type": "text/plain; charset=utf-8"})
-            return resp
-        resp = io.BytesIO(b"ONNX_BINARY_BYTES")
-        setattr(resp, "headers", {"Content-Type": "application/octet-stream"})
-        return resp
+            return _FakeResponse(b'{"sample_rate": 22050}', {"Content-Type": "text/plain; charset=utf-8"})
+        return _FakeResponse(b"ONNX_BINARY_BYTES", {"Content-Type": "application/octet-stream"})
 
     with patch("urllib.request.urlopen", side_effect=fake_urlopen):
         outcome = _download_piper_pair("en_US-lessac-medium", str(onnx_path), str(json_path))
@@ -1130,10 +1129,9 @@ def test_concurrent_download_piper_pair_dedups_and_leaves_both_files(tmp_path, m
     waiter_started = threading.Event()
     allow_onnx_finish = threading.Event()
 
-    class BlockingOnnxStream(io.BytesIO):
+    class BlockingOnnxStream(_FakeResponse):
         def __init__(self, data: bytes) -> None:
-            super().__init__(data)
-            self.headers = {"Content-Type": "application/octet-stream"}
+            super().__init__(data, {"Content-Type": "application/octet-stream"})
 
         def read(self, n=-1):
             onnx_in_read.set()
@@ -1146,14 +1144,10 @@ def test_concurrent_download_piper_pair_dedups_and_leaves_both_files(tmp_path, m
             requested_urls.append(url)
             onnx_count = sum(1 for u in requested_urls if u.endswith(".onnx"))
         if url.endswith(".onnx.json"):
-            resp = io.BytesIO(b'{"sample_rate": 22050}')
-            setattr(resp, "headers", {"Content-Type": "text/plain; charset=utf-8"})
-            return resp
+            return _FakeResponse(b'{"sample_rate": 22050}', {"Content-Type": "text/plain; charset=utf-8"})
         if onnx_count > 1:
             allow_onnx_finish.set()
-            resp = io.BytesIO(b"ONNX_MODEL_BYTES")
-            setattr(resp, "headers", {"Content-Type": "application/octet-stream"})
-            return resp
+            return _FakeResponse(b"ONNX_MODEL_BYTES", {"Content-Type": "application/octet-stream"})
         return BlockingOnnxStream(b"ONNX_MODEL_BYTES")
 
     outcomes: list[DownloadOutcome | None] = [None, None]
@@ -1196,14 +1190,9 @@ def test_download_to_rejects_oversize_content_length_before_reading(tmp_path):
     urlopen_calls = 0
     read_calls = 0
 
-    class OversizeHeaderStream:
-        headers = {"Content-Length": "1000"}
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            pass
+    class OversizeHeaderStream(_FakeResponse):
+        def __init__(self) -> None:
+            super().__init__(headers={"Content-Length": "1000"})
 
         def read(self, n=-1):
             nonlocal read_calls
@@ -1231,15 +1220,7 @@ def test_download_to_aborts_oversize_stream_without_content_length_early(tmp_pat
     urlopen_calls = 0
     read_calls = 0
 
-    class ChunkedOversizeStream:
-        headers: dict[str, str] = {}
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            pass
-
+    class ChunkedOversizeStream(_FakeResponse):
         def read(self, n=-1):
             nonlocal read_calls
             if read_calls >= 10:

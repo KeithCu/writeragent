@@ -21,7 +21,7 @@ from plugin.scripting.venv.venv_sandbox import reset_sandbox_session
 from tests.scripting.sandbox_support import sandbox_run
 from tests.doc.udprops_fakes import DocWithUserDefinedProperties, UserDefinedProperties
 
-pytestmark = pytest.mark.usefixtures("fresh_sandbox_sessions")
+pytestmark = pytest.mark.usefixtures("both_engines", "fresh_sandbox_sessions")
 
 
 def test_get_set_calc_init_script_roundtrip():

@@ -47,6 +47,7 @@ from compute_service.wsgi_server import (
     WSGIDualStackServer,
     admission_permits,
     listener_thread_count,
+    parse_content_length,
     request_conn,
     results_poll_permits,
 )
@@ -241,9 +242,8 @@ def _drain_body_before_error(environ: dict[str, Any], max_bytes: int = 1024 * 10
     # Already buffered: reading Content-Length again would eat the next request.
     if rc.raw_body is not None:
         return
-    try:
-        length = int(environ.get("CONTENT_LENGTH") or 0)
-    except (TypeError, ValueError):
+    length = parse_content_length(environ.get("CONTENT_LENGTH") or "0")
+    if length is None:
         rc.close_connection = True
         return
     stream = environ.get("wsgi.input")
@@ -284,10 +284,8 @@ def _has_declared_body(environ: dict[str, Any]) -> bool:
         return True
     raw_len = environ.get("CONTENT_LENGTH")
     if raw_len:
-        try:
-            return int(raw_len) > 0
-        except (ValueError, TypeError):
-            return True
+        parsed = parse_content_length(raw_len)
+        return parsed is None or parsed > 0
     return False
 
 
@@ -392,12 +390,8 @@ def _read_request_body(environ: dict[str, Any], settings: ComputeSettings, start
     if raw_len is None or raw_len == "":
         rc.close_connection = True
         return None, _error(start_response, ec.BAD_FRAMING, "Missing Content-Length")
-    try:
-        content_length = int(raw_len)
-    except (TypeError, ValueError):
-        rc.close_connection = True
-        return None, _error(start_response, ec.BAD_FRAMING, "Invalid Content-Length")
-    if content_length <= 0:
+    content_length = parse_content_length(raw_len)
+    if content_length is None or content_length <= 0:
         rc.close_connection = True
         return None, _error(start_response, ec.BAD_FRAMING, "Invalid Content-Length")
     if content_length > settings.max_body_bytes:
@@ -504,11 +498,8 @@ def _read_optional_request_json(environ: dict[str, Any], settings: ComputeSettin
     raw_len = environ.get("CONTENT_LENGTH")
     if not raw_len:
         return {}, None
-    try:
-        if int(raw_len) == 0:
-            return {}, None
-    except (TypeError, ValueError):
-        pass
+    if parse_content_length(raw_len) == 0:
+        return {}, None
     return _read_request_json(environ, settings, start_response)
 
 
