@@ -1997,6 +1997,7 @@ def test_regression_statistics_stay_native(formula, ok):
     assert translate_formula(formula, "Z1").ok is ok
 
 
+@pytest.mark.parametrize(
     ("formula", "expected"),
     [
         # A quoted error is text, also when an IF branch gives it to ISNA or TYPE.
