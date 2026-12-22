@@ -83,7 +83,7 @@ All sizes are guesses from the size of the code, not from a plan.
 
 ## 3. Typed numbers and dates
 
-**What it is.** The other half of the `TEXT()` port: reading typed text as Calc does (`"1.234,50 €"`, `"31. Dezember 2025"`, `"1 1/2"`) in the office's locale. In LibreOffice this is `ImpSvNumberInputScan` (`svl/source/numbers/zforfind.cxx`). `VALUE()` here assumes en-US separators and month names. [calc-document-settings.md](../framework/calc-document-settings.md) already lists `VALUE` / `NUMBERVALUE` separators and `DATEVALUE` order as follow-ups; this does them as one port.
+**What it is.** The other half of the `TEXT()` port: reading typed text as Calc does (`"1.234,50 €"`, `"31. Dezember 2025"`, `"1 1/2"`) in the office's locale. In LibreOffice this is `ImpSvNumberInputScan` (`svl/source/numbers/zforfind.cxx`). `VALUE()` here assumes en-US separators and month names. The converter document's [open list](../calc/spreadsheet-to-python-import.md#open) has it as a small follow-up; this does it as one port.
 
 **Why it is isolated.** One new module beside [`number_format.py`](../../plugin/scripting/venv/number_format.py), using the locale data the settings block mostly carries already. `value`, `datevalue`, `timevalue` and `text_to_serial` would call it.
 
@@ -136,7 +136,7 @@ The last column is the one that matters most, because nothing shows that it went
 | OCR accuracy | Worth doing, but engines and settings already have their own open list in [recognition.md](../images/recognition.md). |
 | LaTeX and MathML import | Read only, not tested. Few users, and judging the result needs an eye on the formula. |
 | Jupyter notebook import | Read only, not tested. Few users. |
-| Converter leftovers (array formulas, readable output, more spreadsheets) | Already planned as part of the converter work. |
+| Converter leftovers (array formulas, readable output, more spreadsheets) | Measured on 188 workbooks: little left to gain. See [what is still worth doing](../calc/spreadsheet-to-python-import.md#what-is-still-worth-doing). |
 | Another general cleanup pass | Already running ([excess-complexity-archaeology.md](../framework/excess-complexity-archaeology.md)). |
 
 ---

@@ -571,7 +571,7 @@ Snapshot **2026-08-27**: **48 verified / 8 partial** in [`verification_status.js
 
 #### 4. Optional new Tier-0 slice (only after 1–2)
 
-[`plugin/calc/spreadsheet_import/translate.py`](../../plugin/calc/spreadsheet_import/translate.py) is **not** the next slice — spreadsheet import is a low-priority prototype. Secondary if needed: pure mm/px helpers in [`plugin/doc/visual_helpers.py`](../../plugin/doc/visual_helpers.py) (`parse_color_to_uno_int` already moved to [`plugin/framework/color.py`](../../plugin/framework/color.py)). Skip vendored `plugin/lib/**`.
+[`plugin/calc/spreadsheet_import/translate.py`](../../plugin/calc/spreadsheet_import/translate.py) is **not** the next slice — the spreadsheet import is checked against Calc on real workbooks instead. Secondary if needed: pure mm/px helpers in [`plugin/doc/visual_helpers.py`](../../plugin/doc/visual_helpers.py) (`parse_color_to_uno_int` already moved to [`plugin/framework/color.py`](../../plugin/framework/color.py)). Skip vendored `plugin/lib/**`.
 
 #### 5. Tooling (low code, high leverage)
 
@@ -579,7 +579,7 @@ Snapshot **2026-08-27**: **48 verified / 8 partial** in [`verification_status.js
 - Keep `CROSSHAIR_*_SKIP` empty; hostility = shim / `# crosshair: off` / refactor.
 - Stale “Practical Implementation Guide” samples below still mention old paths—treat Phase 9 + this section as source of truth over the illustrative CI YAML.
 
-**Suggested next session (single track):** one remaining named FSM legality property (send idle-Stop no-op). Do not remove `next_state` offs. Do not reopen json_utils / errors / payload_codec to “force verified.” Do not start `translate.py` contracts (spreadsheet import is a low-priority prototype).
+**Suggested next session (single track):** one remaining named FSM legality property (send idle-Stop no-op). Do not remove `next_state` offs. Do not reopen json_utils / errors / payload_codec to “force verified.” Do not start `translate.py` contracts (the spreadsheet import is checked against Calc on real workbooks instead).
 
 ---
 

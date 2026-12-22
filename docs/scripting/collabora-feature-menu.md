@@ -22,7 +22,7 @@
 | **4. Local OCR & Layout Extraction** | Writer, Calc, Draw, Impress | Docling/PaddleOCR extracts text & structured HTML tables from embedded images (`plugin/vision/`) |
 | **5. Document Scripts & Scripting API** | Calc, Writer, Draw | Attach scripts to documents (`wa.doc` / `wa.scripts`), run document scripts, and opt-in non-UNO WriterAgent tools (`wa.web`, `wa.image.generate`, …) |
 | **6. Trusted Domain Helpers** | Calc, Writer | 40+ curated helpers for EDA, Viz, Forecasting, Optimization, Quant, SymPy, Pint Units, NLP, DuckDB SQL |
-| **7. Calc → `=PY()` Conversion & `calc.*`** | Calc | Convert existing spreadsheet formulas to `=PY()`, backed by 250+ Calc-parity helpers (`calc.sumif`, `calc.xlookup`, …) |
+| **7. Calc → `=PY()` Conversion & `calc.*`** | Calc | Convert existing spreadsheet formulas to `=PY()`, backed by 370 Calc-parity helpers (`calc.sumif`, `calc.xlookup`, …) |
 | **8. Jupyter `.ipynb` Import & Run** | Writer | `File → Open` `.ipynb` into Writer with editable code fields, in-flow ▶ buttons, and shared kernel |
 | **9. `writeragent_api.py` (`wa.*`)** | Calc, Writer, Draw | 36+ Pythonic object proxies (`wa.writer`, `wa.calc`, `wa.chart`, `wa.table`, …) generated from LLM tool schemas |
 | **10. Hybrid FTS5 + Embeddings Search** | All (folder) | Local `corpus.db` combining SQLite FTS5 keyword search and `sqlite-vec` semantic search with RRF fusion |
@@ -232,35 +232,27 @@ A few helpers are short on purpose (`format_currency`, `symbolic_simplify`, `dif
 
 ## 7. Calc → `=PY()` Spreadsheet Conversion & `calc.*` Parity Library
 
-For users who prefer Python over nested Calc formulas—or teams migrating complex workbooks—WriterAgent includes two complementary pieces:
+**WriterAgent → Convert Sheet to Python…** rewrites the formulas of a sheet or selection as `=PY()` cells, on a new sheet beside the original or in place. The details are in [spreadsheet-to-python-import.md](../calc/spreadsheet-to-python-import.md).
 
-1. **Convert Sheet to Python (`plugin/calc/spreadsheet_import/`):**
-   - **Menu:** `WriterAgent → Convert Sheet to Python…` (converts the active sheet or current selection onto a new `PythonImport` sheet, leaving the original intact for side-by-side verification).
-   - **Behavior:** Preserves all constant values, text, dates, and formatting verbatim while deterministically translating standard Calc formulas into `=PY(…)` calls wired to the same cell precedents.
-   - **Auditability:** Generates a conversion report detailing converted, skipped, and `TODO` cells.
-   - **Safety net:** With the dialog's Verify option on (the default), the importer recalculates and compares every converted cell with Calc's own value. A cell whose number differs by more than 1e-9, whose text differs, or that shows an error where Calc shows a value (or the reverse) gets its native formula back. Verify does not tell one error from another, so a cell that gives #VALUE! where Calc gives #N/A stays converted.
-2. **`calc.*` Formula-Parity Helpers (`plugin/scripting/calc_functions.py`):**
-   - A library of **300+ Calc/Excel-compatible functions** (`calc.sumif`, `calc.countifs`, `calc.xlookup`, `calc.vlookup`, `calc.index`, `calc.pmt`, `calc.npv`, `calc.workday`, etc.) auto-imported as `calc` inside the Python venv.
-   - Keeps converted `=PY()` formulas concise and readable, and gives Python-first spreadsheet authors familiar spreadsheet semantics without re-implementing Excel edge cases.
+- **What it does:** `=ROUND(B2*C2;2)` becomes `=PY("calc.round_(data[0] * data[1], 2)";B2;C2)`. The ranges are arguments of `=PY()`, so Calc still recalculates in the right order.
+- **Readable output:** the code has no parentheses it does not need, and a long formula goes over several lines with each `IF` branch on its own.
+- **Safety net:** by default every converted cell is compared with Calc's own value, and a cell that differs gets its Calc formula back.
+- **`calc.*` helpers:** 370 functions with Calc's own rules (`calc.sumif`, `calc.xlookup`, `calc.pmt`, …). Any `=PY()` cell or script in WriterAgent can use them.
 
 ### Current Status (December 2026)
 
-These figures come from 58 public workbooks: five real financial models (Swiss DCF, LBO and FSA templates, an SBA 7(a) acquisition model and a Packt project-finance model) and test files of LibreOffice, Gnumeric, Apache POI, pycel and the `formulas` project. Each workbook was opened in LibreOffice 26.8, converted, and every converted cell compared with Calc's value.
+Measured on 188 public workbooks in LibreOffice 26.8: 58 test workbooks the converter was fixed against, and 130 picked afterwards that it had never met.
 
-| | Converted cells | Match Calc | Rate |
-| :--- | ---: | ---: | ---: |
-| All 58 workbooks | 9,462 | 9,123 | 96.4% |
-| Five real financial models | 3,587 | 3,585 | 99.94% |
+| | Formulas with a function | Converted | Match Calc | Of those converted |
+| :--- | ---: | ---: | ---: | ---: |
+| 58 test workbooks | 12,749 | 9,747 | 9,650 | 99.0% |
+| Five real financial models among them | 3,693 | 3,625 | 3,625 | 100% |
+| 60 business workbooks (Enron) | 28,281 | 19,449 | 19,309 | 99.3% |
+| 70 newer workbooks (GitHub) | 40,576 | 31,972 | 31,138 | 97.4% |
 
-- **What converts:** arithmetic, comparisons, logical functions, lookups (honoring the document's regex, wildcard and whole-cell settings), dates, rounding, text functions and `SUM`, with Calc's rules for blanks, text, booleans and errors. On the real models, all but 106 function cells convert.
-- **What stays native, on purpose:** some formulas whose answer depends on whether a single referenced cell is empty, because `=PY()` receives an empty cell as `0`. `""` comparisons, `&`/`CONCAT` and `ISNUMBER` on one cell now convert: the cell is passed as the one-cell range `A1:A1`, whose empty cell arrives empty, and `ISBLANK` of one cell inside a formula passes Calc's own `ISBLANK(A1)`. Still native are `ISTEXT` of one cell, `=ISBLANK(A1)` alone, a named single cell in these tests, and a formula that would pass more than three `ISBLANK` flags. The same goes for a reference passed straight to `ISERROR`/`IFERROR` (an error in it stops `=PY()` before Python runs), direct text arguments to `SUM`, and the remaining unsupported functions. These keep their Calc formula, so they stay correct when inputs change later.
-- **Main remaining gaps (mostly in function test files, rare in real models):**
-  - aggregates (`AVERAGE`, `MAX`, `COUNT`…) over blanks, text and booleans
-  - complex-number functions printing 17 digits where Calc prints 15
-  - an error inside a range argument (Calc gives Err:504 before Python runs)
-  - `TEXT()` format codes and `INDEX` edge cases
-  - array formulas and sorted lookups with wildcards
-  - float differences above verify's 1e-9 tolerance (for example one `SUM` in the Packt model), which verify flags so the cell stays native
+- **What stays a Calc formula:** mostly array formulas, links to other files, `SUBTOTAL`, broken references and a workbook's own VBA functions. A formula without a function, such as `=A1*2`, stays too.
+- **Main limits today:** the new sheet does not keep colors, column widths and pivot tables, and `$` in references is lost. Each has a small fix.
+- **Speed:** each converted cell is a call to Python, 6 to 16 ms, so a sheet with thousands of them recalculates slowly.
 
 ---
 
