@@ -7,6 +7,7 @@ from plugin.chatbot.dialog_views import (
     SettingsDialog,
     setup_module_tabs,
 )
+from plugin.framework.client.model_fetcher import ENDPOINT_PRESETS
 from plugin.tests.testing_utils import DisposedException
 from tests.harness.strip_bundle import skip_if_release_build
 
@@ -1911,6 +1912,58 @@ def test_settings_hf_button_uses_router():
     ):
         dialog._setup_tabs()
     assert seen == ["https://router.huggingface.co/v1"]
+
+
+def test_settings_starter_buttons_read_urls_from_endpoint_presets():
+    """All four Settings starter buttons resolve their endpoint URL from ENDPOINT_PRESETS."""
+    dialog = SettingsDialog.__new__(SettingsDialog)
+    dialog._dlg = MagicMock()
+    dialog._ctx = MagicMock()
+    button_names = ("btn_openrouter", "btn_together", "btn_hf", "btn_nvidia")
+
+    def _wire(presets):
+        controls = {name: MagicMock() for name in button_names}
+
+        def _capture(_ctx, _dlg, endpoint_url, _signup, **_kw):
+            listener = MagicMock()
+            listener.endpoint_url = endpoint_url
+            return listener
+
+        with (
+            patch("plugin.chatbot.dialog_views.ENDPOINT_PRESETS", presets),
+            patch("plugin.chatbot.dialog_views.get_optional", side_effect=lambda _dlg, name: controls.get(name)),
+            patch("plugin.chatbot.dialog_views.ProviderStarterListener", side_effect=_capture),
+            patch("plugin.chatbot.dialog_views.apply_provider_button_icon"),
+            patch("plugin.chatbot.dialog_views.setup_module_tabs"),
+        ):
+            dialog._setup_tabs()
+
+        wired: dict[str, str] = {}
+        for name, ctrl in controls.items():
+            ctrl.addActionListener.assert_called_once()
+            wired[name] = ctrl.addActionListener.call_args[0][0].endpoint_url
+        return wired
+
+    real_urls = dict(ENDPOINT_PRESETS)
+    assert _wire(ENDPOINT_PRESETS) == {
+        "btn_openrouter": real_urls["OpenRouter"],
+        "btn_together": real_urls["Together AI"],
+        "btn_hf": real_urls["Hugging Face"],
+        "btn_nvidia": real_urls["NVIDIA NIM"],
+    }
+
+    sentinel_presets = [
+        ("OpenRouter", "https://sentinel.example/openrouter"),
+        ("Together AI", "https://sentinel.example/together"),
+        ("Hugging Face", "https://sentinel.example/hf"),
+        ("NVIDIA NIM", "https://sentinel.example/nvidia"),
+    ]
+    assert _wire(sentinel_presets) == {
+        "btn_openrouter": "https://sentinel.example/openrouter",
+        "btn_together": "https://sentinel.example/together",
+        "btn_hf": "https://sentinel.example/hf",
+        "btn_nvidia": "https://sentinel.example/nvidia",
+    }
 
 
 def test_settings_cleanup_detaches_each_listener_and_disposes():
