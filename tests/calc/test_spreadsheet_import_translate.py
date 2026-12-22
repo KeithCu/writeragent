@@ -1947,6 +1947,7 @@ def test_range_criterion_off_the_formula_line_stays_native():
     assert not translate_formula("=COUNTIF(G7:K7;E8:G8)", "Z304").ok
 
 
+@pytest.mark.parametrize(
     ("formula", "expected"),
     [
         # A quoted error is text, also when an IF branch gives it to ISNA or TYPE.
