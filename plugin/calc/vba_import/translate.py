@@ -774,8 +774,6 @@ class _Function:
             return self.code(Text(chr(code)))
         if name == "isnumeric" and Kind.DATE in self.possible(args[0]):  # False in VBA
             raise Refused(f"IsNumeric({_word(args[0])})")
-        if name == "application.isnumber" and Kind.FLAG in self.possible(args[0]):  # to Python, True is a number
-            raise Refused(f"IsNumber({_word(args[0])})")
         if name == "application.max" and (word := next((_word(a) for a in args if self.kind(a) not in NUMBERS or self.may_be_blank(a)), None)) is not None:
             raise Refused(f"Max({word})")
         if name == "len" and self.kind(args[0]) in NUMBERS | {Kind.FLAG}:  # the size of the variable in memory
@@ -790,9 +788,9 @@ class _Function:
         if name == "replace" and len(args) == 3 and isinstance(args[1], Text) and args[1].value:
             return Code(f"{self.text(args[0]).at(_ATOM)}.replace({self.text(args[1]).text}, {self.text(args[2]).text})")
         codes = [self.as_kind(argument, kind) for argument, kind in zip(args, builtin.args, strict=False)]
-        python = builtin.python
-        first = codes[0].at(_ATOM) if python.startswith("{0}") else codes[0].text
-        return Code(python.replace("{all}", ", ".join(code.text for code in codes)).replace("{0}", first))
+        first = codes[0].at(_ATOM) if builtin.python.startswith("{0}") else codes[0].text
+        parts = {"{0}": first, "{all}": ", ".join(code.text for code in codes)}
+        return Code(re.sub(r"\{(?:0|all)\}", lambda part: parts[part.group()], builtin.python))
 
     def may_be_blank(self, node: Expr) -> bool:
         """Whether *node* may be a cell or have no value yet. Excel's Max does not count a cell that is blank or has a text."""

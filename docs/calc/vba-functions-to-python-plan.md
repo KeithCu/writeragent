@@ -175,7 +175,7 @@ What a cell holds is not known, so each use converts it: `total + vba.number(r.c
 | `r(i).Value` of a cell with a currency format has 4 decimals | all decimals | none: only the comparison with Excel's answer shows it, and then the function stays VBA |
 | `r(1.5)`: which way Excel rounds the cell number is not known | an error | an error until Excel has settled it ([section 12](#12-not-known-yet)) |
 | `Application.Max(x, 0)` skips `x` when it is a cell that is blank or has a text | `max` counts a blank as 0 | `max` for calculated numbers; refuse an argument, or a cell of a range, that is passed on as it is |
-| `Application.IsNumber(True)` is `False` | `True` is an `int` | `isinstance(x, (int, float))`; refuse when `x` can be a logical value |
+| `Application.IsNumber(True)` is `False` | `True` is an `int` | `type(x) in (int, float)` |
 | `Hex(-1)` is `FFFF` for an Integer, `FFFFFFFF` for a Long | `-1` | refuse; later `vba.hex` with the declared size |
 | `Option Compare Text` makes `=` and `InStr` ignore case | case matters | refuse until PR 6 |
 | `Dim a(1 To n)` | lists start at 0 | the lower bound of `vba.Array` |
@@ -191,7 +191,7 @@ What a cell holds is not known, so each use converts it: `total + vba.number(r.c
 
 **Known differences that are accepted:**
 
-- `Integer` and `Long` arithmetic that overflows is an error in Excel. The Python gives the correct larger number, also when it is stored in or returned as a typed whole number.
+- `Byte`, `Integer` and `Long` arithmetic that overflows is an error in Excel. The Python gives the correct larger number, also when it is stored in or returned as a typed whole number.
 - Whole numbers above 2^53 are exact here, and a `Double` in VBA has about 15 digits: `x * x - 1E+16` for 100000001 gives 200000001 instead of 200000000.
 - `And`, `Or` and `IIf` evaluate everything in VBA. `x <> 0 And 1 / x > 1` and `IIf(x = 0, 0, 1 / x)` are errors in Excel for 0, and give `False` and `0` here.
 - Excel shows `#VALUE!` for any error inside a function. `=PY()` shows the kind: `#DIV/0!`, `#NUM!`, `#VALUE!`.
@@ -253,7 +253,7 @@ It ships in WriterAgent first. LibrePy and the compute bundle get the helper mod
    - **`.xlsm`:** read from the file itself (a zip of XML, standard library only), as long as the workbook has not been changed since it was opened. LibreOffice's own copy is not enough: with macros off it kept 689 of 950 such answers in ordinary cells and lost the rest, among them filled-down formulas (`t="shared"` in the file) and cells that depend on an array formula or on `TODAY()`.
    - They count as Excel's only when Excel wrote the file (`docProps/app.xml`).
    - **Any other file, or a workbook that was changed since:** the answer the cell shows now. With macros on that is LibreOffice Basic's. A cell that shows an error has no answer to compare with; in an `.xls` file with macros off that is all of them, because LibreOffice drops them on loading.
-   - **Equal** means the same kind (number, text, error) and, for numbers, within 1e-9 of the value. One cell that differs means the function stays VBA, and so do the functions that call it.
+   - **Equal** means the same kind (number, text, error) and, for numbers, a difference of at most 1e-9 times the value, or 1e-9 for values below 1. One cell that differs means the function stays VBA, and so do the functions that call it.
 2. **LibreOffice Basic** running the original on generated inputs (`Option VBASupport 1`, LibreOffice 25.2 or newer). For the test suite, not for users' files. Of 199 small probes in 26.8.3, about **40 did not do what Microsoft documents**. It gives 4 for `-2 ^ 2`, never overflows an `Integer`, shares an array on `b = a`, compares `"10" < 9` as text, accepts a negative length in `Mid`, and reads `nn` in `Format` as a weekday. A list of these is kept beside the test, each with the documented answer and its source, so that a match with Basic is not taken as proof there.
 3. **Worked examples from xlib** (`=SubstrFind("One Two Three", "NE ", " THR") -> "#VALUE!"`), written by the author from Excel.
 
@@ -269,7 +269,7 @@ Stacked, each with its tests. Percentages are of the public functions that quali
 | 2 | **Translate** (built: `translate.py`, `kinds.py`, `flow.py`, `plugin/scripting/vba.py`). Types, the door, arithmetic, comparison, `If`, `Select Case`, loops, one-dimensional arrays, common text, number and date functions, `vba.py`. No menu yet. | 54% translated; the table in section 6 as tests; Basic and xlib agree | a quiet difference turns up that is neither a rule nor on the list of accepted ones, and cannot be made one |
 | 3 | **Cells** (built: `convert.py`, `saved_answers.py`, `dialog.py`). Replace calls, store the script, compare with saved answers, menu item, report. First version for users. | First test: saved answers are read from an `.xlsm`, filled-down formulas included. Then a real `=PY()` cell through the initialization script, and a wrong translation planted in the test is caught | saved answers cannot be read reliably |
 | 4 | **Range arguments** (built: `ranges.py`) read for their values, also `As Object`. | 57% translated; Enron: 168,000 of 268,000 cells | |
-| 4b | **Four worksheet functions** (built, in `kinds.py`): `NormSDist`, `Ln`, `Max` and `IsNumber`, called through `Application` or `WorksheetFunction`. They become `statistics.NormalDist().cdf`, `math.log`, `max` and `isinstance`. | 58% translated; Enron: 206,000 of 268,000 cells | |
+| 4b | **Four worksheet functions** (built, in `kinds.py`): `NormSDist`, `Ln`, `Max` and `IsNumber`, called through `Application` or `WorksheetFunction`. They become `statistics.NormalDist().cdf`, `math.log`, `max` and `type(x) in (int, float)`. | 58% translated; Enron: 206,000 of 268,000 cells | |
 | 5 | **More language:** `ParamArray`, arrays in a `Variant`, two dimensions, the `Mid` statement, `IsMissing`, omitted arguments. | At most 80% | it adds less than 10 points |
 | 6 | **`Option Compare Text`, `On Error GoTo`, `CVErr`** | At most 91% | |
 | 7 | **`Format`** with a fixed code, through `number_format.py`; codes where VBA and Calc differ (`nn`, `q`, `@`, named formats) translated or refused. | At most 94%; the last 6% change between runs | |

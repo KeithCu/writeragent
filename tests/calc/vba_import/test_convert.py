@@ -15,7 +15,7 @@ import zipfile
 import pytest
 
 from plugin.calc.vba_import import dialog
-from plugin.calc.vba_import.convert import Outcome, Plan, _defined_names, _new_script, _with_callers, _without_block, _Workbook
+from plugin.calc.vba_import.convert import NotConverted, Outcome, Plan, _defined_names, _new_script, _with_callers, _without_block, _Workbook
 from plugin.calc.vba_import.dialog import report
 from plugin.calc.vba_import.kinds import Kind
 from plugin.calc.vba_import.parser import parse_module
@@ -113,6 +113,9 @@ class _NoFormats(_Workbook):
         ("=OVER(A:A;3)", None),
         ("=OVER(A1:A249999;3)", '=PY("over(data[0], data[1])"; A1:A249999; 3)'),
         ("=OVER(A1:A250000;3)", None),  # one cell too many with the 3
+        ("=FEE(A1:A9)", None),
+        ("=FEE(PRICES)", None),
+        ("=FEE($S.B:B)", None),
         ("=TODAY2()", None),
         ("=FEE(B2)+TODAY2()", None),
     ],
@@ -169,6 +172,15 @@ def test_an_earlier_conversion_is_kept():
     new = _new_script(old, {"fee": TranslatedFunction(**{**vars(functions["fee"]), "code": "def fee(x):\n    return 1\n"})})
     assert _defined_names(ast.parse(new)) == {"x", "fee", "note"} and new.count("def fee(") == 1 and "return 1" in new
     assert "import writeragent.scripting.vba as vba\n" in new
+
+
+def test_a_kept_function_does_not_get_another_constant():
+    """Its cells are not compared again."""
+    fee, note = (_translated()[name] for name in ("fee", "note"))
+    old = _new_script("", {"fee": TranslatedFunction(**{**vars(fee), "constants": ("RATE = 0.2",), "code": "def fee(x):\n    return x * RATE\n"})})
+    assert _new_script(old, {"note": TranslatedFunction(**{**vars(note), "constants": ("RATE = 0.2",)})}).count("RATE = ") == 1
+    with pytest.raises(NotConverted, match="fee from an earlier conversion needs another value of RATE"):
+        _new_script(old, {"note": TranslatedFunction(**{**vars(note), "constants": ("RATE = 0.5",)})})
 
 
 def test_names_that_a_script_defines():

@@ -658,7 +658,9 @@ def _read_module_line(module: Module, parser: _Parser, is_conditional: bool) -> 
 
 
 def _read_enum(module: Module, lines: list[str], is_private: bool) -> None:
-    """The members of an Enum are constants that count up from 0 or from the last given value."""
+    """The members of an Enum are constants that count up from 0 or from the last given value. Which side of an #If counts is not known."""
+    if any(_DIRECTIVE_RE.match(text) for text in lines):
+        return
     value: Expr | None = None
     for text in lines:
         parser = _Parser(list(_tokens(text, 0)))

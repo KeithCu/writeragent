@@ -278,7 +278,7 @@ class _Scope:
         """``rng.Value`` for any range argument; ``rng`` and ``rng(1)`` where the type says that it is a range."""
         if not self.is_range(target):
             return False
-        return isinstance(target, Member) or self.types[key(_dotted(target)[0])] not in (None, "variant")
+        return isinstance(target, Member) or self.types.get(key(_dotted(target)[0])) not in (None, "variant")
 
     def is_volatile(self, target: Expr) -> bool:
         if [key(name) for name in _dotted(target)] != ["application", "volatile"]:

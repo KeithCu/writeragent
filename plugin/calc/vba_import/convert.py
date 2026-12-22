@@ -238,7 +238,10 @@ class _Workbook:
                 stays |= not argument.strip()
                 stays |= kind is not Kind.FLAG and self.is_logical(cell.sheet, argument)
                 stays |= kind in (Kind.TEXT, Kind.ANY, Kind.RANGE) and self.has_format(cell.sheet, argument, _DATE_FORMAT)
-                stays |= kind in (Kind.RANGE, Kind.NUMBER_RANGE) and not self.is_range(cell.sheet, argument)
+                if kind in (Kind.RANGE, Kind.NUMBER_RANGE):
+                    stays |= not self.is_range(cell.sheet, argument)
+                else:  # of =FEE(A1:A9) and =FEE(A:A), Excel takes the cell in the row of the formula
+                    stays |= ":" in _outermost(argument) or self.size(cell.sheet, argument) > 1
             stays |= not function.required <= len(arguments) <= len(function.arguments)
             values = ["data"] if len(arguments) == 1 else [f"data[{i}]" for i in range(len(arguments))]
             data = [self.with_blank(cell.sheet, argument.strip(), kind) for argument, kind in zip(arguments, function.arguments, strict=False)]
@@ -352,10 +355,17 @@ def _new_script(code: str, functions: dict[str, TranslatedFunction]) -> str:
     before, after = code.strip("\n"), ""
     if old := _BLOCK_RE.search(code):
         before, after = code[: old.start()], code[old.end() :].strip("\n")
+        changed: set[str] = set()  # constants with another value than before
         for node in ast.parse(old[0]).body:
             text = str(ast.get_source_segment(old[0], node))
-            if text not in lines and not _defined_names(node) & names:
+            if text in lines:
+                continue
+            if not _defined_names(node) & names:
                 new += f"\n\n{text}\n"
+                if used := changed & {part.id for part in ast.walk(node) if isinstance(part, ast.Name)}:
+                    raise NotConverted(_("{0} from an earlier conversion needs another value of {1}.").format(getattr(node, "name", text), ", ".join(sorted(used))))
+            elif isinstance(node, ast.Assign):
+                changed |= _defined_names(node)
     return "\n\n".join(part for part in (before, f"\n{_START}\n{new}{_END}\n", after and f"{after}\n") if part).lstrip("\n")
 
 

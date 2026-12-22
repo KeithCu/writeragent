@@ -119,7 +119,7 @@ BUILTINS: dict[str, Builtin] = {
     "lbound": Builtin((_A,), 1, _W, "vba.lbound({0})"),
     "ubound": Builtin((_A,), 1, _W, "vba.ubound({0})"),
     # Excel's worksheet functions, called as Application.Ln(x) or WorksheetFunction.Ln(x)
-    "application.isnumber": Builtin((Kind.ANY,), 1, _F, "isinstance({0}, (int, float))"),
+    "application.isnumber": Builtin((Kind.ANY,), 1, _F, "type({0}) in (int, float)"),
     "application.ln": Builtin((_N,), 1, _N, "math.log({0})"),
     "application.max": Builtin((_N,) * 30, 2, _N, "max({all})"),
     "application.normsdist": Builtin((_N,), 1, _N, "statistics.NormalDist().cdf({0})"),

@@ -47,6 +47,7 @@ def test_takes_values_and_returns_one(body):
         ("F = Tick()", Reason.OUTSIDE, "Tick"),
         ("MsgBox a", Reason.DIALOG, "MsgBox"),
         ("total = total + a", Reason.STATE, "total"),
+        ("For Each total In rng\ntotal = 1\nNext", Reason.STATE, "total"),
         ("Static n", Reason.STATE, "Static"),
         ("Application.Volatile", Reason.CHANGES, "Application.Volatile"),
         ("F = Now", Reason.CHANGES, "Now"),

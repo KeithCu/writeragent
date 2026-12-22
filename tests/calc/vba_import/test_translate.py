@@ -220,6 +220,8 @@ def grade(points, marks):
         # Excel's worksheet functions
         ("Function F(u, x, v): h = Application.Ln(u / x) / v: F = Round(1000000 * WorksheetFunction.NormSDist(h) * Application.Max(0, u - x, -1)): End Function", "f(110, 100, 0.2)", 6831590),
         ("Function F(x): F = Application.WorksheetFunction.IsNumber(x): End Function", "[f(2), f(0.5), f('2'), f(None)]", [True, True, False, False]),
+        ("Function F(a As Double): F = G(a > 1): End Function\nFunction G(x): G = Application.IsNumber(x): End Function", "f(2)", False),
+        ("Function F(s As String): F = Right(\"{0}{all}\", 2) & Right(s, 1): End Function", "f('{0}')", "l}}"),
         ("Function Max(x): Max = Application.Max(x * 2, 1): End Function", "[max_(3), max_(0)]", [6, 1]),
         ("Function F(r As Range) As Double: For Each c In r: If Application.IsNumber(c) Then F = Application.Max(F, c.Value * 1)\nNext: End Function", "f(vba.Range([[3, 'a'], [None, 9]]))", 9),
         # The first test that holds ends it, so the later ones are not calculated.
@@ -245,7 +247,6 @@ def test_answers_in_the_sandbox(body, call, expected):
         ("Function F(r As Range): F = Application.Max(r(1, 2), -1): End Function", "Max(r)"),
         ("Function F(n As Long): For i = 1 To n: F = Application.Max(F, -i): Next\nEnd Function", "Max(F)"),
         ("Function F(x): F = Application.Max(x): End Function", "Application.Max()"),
-        ("Function F(a As Double): F = Application.IsNumber(a > 1): End Function", "IsNumber(a)"),
         ("Function F(x As Long): F = x And 1: End Function", "And"),
         ("Function F(x As Long): F = Not x: End Function", "Not"),
         ("Function F(d As Date): F = \"Due \" & d: End Function", "d as text"),
