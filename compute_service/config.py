@@ -212,6 +212,7 @@ class ComputeSettings:
     # First entry is the format of a matplotlib plot; see _IMAGE_FORMATS above
     # for which formats Collabora's add-in accepts.
     image_formats: tuple[str, ...] = ("png", "jpeg", "webp")
+    compiled: bool = True  # the engine for cells; False goes back to the AST walker
     log_level: str = "INFO"
 
     def __post_init__(self) -> None:
@@ -343,6 +344,15 @@ def _as_float(value: Any, *, field: str) -> float:
     return number
 
 
+def _as_bool(value: Any, *, field: str) -> bool:
+    # The environment has only text, and bool("false") is True.
+    known = {"true": True, "1": True, "false": False, "0": False}
+    result = known.get(str(value).strip().lower())
+    if result is None:
+        raise ConfigError(f"{field} must be true or false: {value!r}")
+    return result
+
+
 def _key_file_access_detail(key_path: Path) -> str:
     """Process uid/gid and file mode/owner, so a PermissionError shows a uid mismatch (empty on Windows)."""
     geteuid = getattr(os, "geteuid", None)
@@ -426,6 +436,7 @@ _SECTION_FIELDS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         ),
     ),
     ("images", (("formats", "image_formats"),)),
+    ("engine", (("compiled", "compiled"),)),
     ("logging", (("level", "log_level"), ("log_level", "log_level"))),
 )
 
@@ -452,6 +463,7 @@ _ENV_FIELD_MAP: tuple[tuple[str, str], ...] = (
     ("PYTHON_COMPUTE_MIRROR_IDLE_SEC", "mirror_idle_sec"),
     ("PYTHON_COMPUTE_OCR_ALLOW_PATHS", "ocr_allow_paths"),
     ("PYTHON_COMPUTE_IMAGE_FORMATS", "image_formats"),
+    ("PYTHON_COMPUTE_COMPILED", "compiled"),
     ("PYTHON_COMPUTE_LOG_LEVEL", "log_level"),
 )
 
@@ -463,7 +475,7 @@ def _reject_unknown_keys(section: Mapping[str, Any], allowed: frozenset[str], la
 
 
 def _flatten_config_json(raw: Mapping[str, Any]) -> dict[str, Any]:
-    """Map the nested ``listen`` / ``auth`` / ``limits`` / ``ocr`` / ``images`` / ``logging`` sections onto settings fields; any other top-level key is an error."""
+    """Map the nested ``listen`` / ``auth`` / ``limits`` / ``ocr`` / ``images`` / ``engine`` / ``logging`` sections onto settings fields; any other top-level key is an error."""
     auth = raw.get("auth")
     if "api_key" in raw or (isinstance(auth, Mapping) and "api_key" in auth):
         raise ConfigError("Do not put api_key in the JSON config. Set PYTHON_COMPUTE_API_KEY or auth.api_key_file.")
@@ -540,6 +552,9 @@ def load_settings(
     for float_field in _FLOAT_FIELDS:
         if float_field in values:
             values[float_field] = _as_float(values[float_field], field=float_field)
+
+    if "compiled" in values:
+        values["compiled"] = _as_bool(values["compiled"], field="compiled")
 
     if "host" in values:
         if not values["host"]:

@@ -178,6 +178,8 @@ def run_worker_stdio_loop(handler: Callable[[dict[str, Any]], dict[str, Any]], *
             out = error_dict(ec.RESULT_TOO_LARGE, f"Result exceeds maximum payload size: {exc}", req_id=req.get("id"))
             if should_exit:
                 out["exiting"] = True
+            if res.get("session_reset") is True:
+                out["session_reset"] = True
             try:
                 write_pickle_frame(stdout_bin, out, max_payload_bytes=max_payload_bytes)
                 wrote = True

@@ -29,6 +29,7 @@ from plugin.calc.spreadsheet_import.preprocess import normalize_lo_formula_for_p
 from plugin.calc.spreadsheet_import.translate import FUNCTION_EMITTERS, TranslationError, translate_formula
 from tests.calc.import_data import BLANK, cell_data, with_blank_flags
 from plugin.scripting.venv.calc_functions_util import nan_error_code
+from plugin.scripting.venv.doc_settings import DocSettings, reset_doc_settings, set_doc_settings
 import pytest
 
 
@@ -1206,12 +1207,31 @@ def test_translate_now_keeps_time_of_day():
     res = translate_formula("=NOW()", "A1")
     assert res.ok and res.code is not None
     expected = (dt.datetime.now() - dt.datetime(1899, 12, 30)) / dt.timedelta(days=1)
-    ns: dict[str, object] = {"np": np, "dt": dt}
+    ns: dict[str, object] = {"np": np, "dt": dt, "calc": calc}
     exec(f"result = {res.code}", ns)
     actual = float(ns["result"])  # type: ignore[arg-type]
     assert abs(actual - expected) < 2.0 / 86400.0
     if expected % 1 != 0:
         assert actual % 1 != 0
+
+
+def test_translate_today_and_now_follow_doc_null_date():
+    today_res = translate_formula("=TODAY()", "A1")
+    now_res = translate_formula("=NOW()", "A1")
+    assert today_res.ok and today_res.code is not None
+    assert now_res.ok and now_res.code is not None
+    token = set_doc_settings(DocSettings(null_date=(1904, 1, 1)))
+    try:
+        today_ns: dict[str, object] = {"np": np, "dt": dt, "calc": calc}
+        exec(f"result = {today_res.code}", today_ns)
+        assert float(today_ns["result"]) == float(dt.date.today().toordinal() - dt.date(1904, 1, 1).toordinal())  # type: ignore[arg-type]
+
+        expected_now = (dt.datetime.now() - dt.datetime(1904, 1, 1)) / dt.timedelta(days=1)
+        now_ns: dict[str, object] = {"np": np, "dt": dt, "calc": calc}
+        exec(f"result = {now_res.code}", now_ns)
+        assert abs(float(now_ns["result"]) - expected_now) < 2.0 / 86400.0  # type: ignore[arg-type]
+    finally:
+        reset_doc_settings(token)
 
 
 def test_translate_match_types():
@@ -2227,6 +2247,14 @@ def test_cell_condition_reads_text_logicals(formula, cell, expected):
         pytest.param("=ABS(A1*2)", "2001-01-02", 73786, id="date_text"),
         pytest.param('=ABS("5"*2)', "x", 10, id="literal"),
         pytest.param("=IF(TRUE();--LEFT(A1;2)*2;0)", "12ab", 24, id="text_function"),
+        pytest.param('=REGEX(A1;"[0-9]+")*2', "a5", 10, id="regex"),
+        pytest.param('=TEXTBEFORE(A1;"-")*2', "7-x", 14, id="text_before"),
+        pytest.param('=TEXTAFTER(A1;"-")*2', "x-7", 14, id="text_after"),
+        pytest.param("=ASC(A1)*2", "5", 10, id="asc"),
+        pytest.param("=ENCODEURL(A1)*2", "5", 10, id="encode_url"),
+        pytest.param("=BASE(5;2)*2", "x", 202, id="base"),
+        pytest.param("=DEC2BIN(5)*2", "x", 202, id="dec2bin"),
+        pytest.param('=HEX2BIN("5")+1', "x", 102, id="hex2bin"),
         pytest.param('=ABS((A1&"0")*2)', "5", 100, id="joined"),
         pytest.param("=ABS(IF(TRUE();A1;0)*2)", "5", 10, id="if_branch"),
     ],
@@ -2295,3 +2323,10 @@ def test_sheet_name_keeps_its_outer_spaces():
     # enron-32: the sheet is named 'TCO Stg  ', and 'TCO Stg' is #NAME?.
     res = translate_formula("=SUM($'TCO Stg  '.C8:E8)", "F8")
     assert res.ok and res.data_ranges == ["'TCO Stg  '.C8:E8"]
+
+
+def test_left_out_text_argument_stays_native():
+    # Calc reads it as "", not 0: =LEFT(;1) is "", while the left-out count in =LEFT("abc";) is 0.
+    assert not translate_formula("=LEFT(;1)", "Z1").ok
+    assert not translate_formula("=RIGHT(;1)", "Z1").ok
+    assert exec_result(translate_formula('=LEFT("abc";)', "Z1"), []) == ""

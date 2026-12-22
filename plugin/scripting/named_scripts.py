@@ -278,10 +278,13 @@ def _executor_slot(executor: Any, attr: str, factory: Callable[[], Any]) -> Any:
 def _eval_library(executor: Any, source: str, ident: str, filename: str) -> SimpleNamespace:
     # Weight: the vendored executor loads ~70 modules; the host imports this module through document_scripts at start-up.
     from plugin.contrib.smolagents.local_python_executor import evaluate_python_code
+    from plugin.scripting.venv.compiled_executor import CompiledPythonExecutor
 
     extracted = extract_library_source(source)
     state: dict[str, Any] = {"__name__": ident}
-    if extracted.strip():
+    if extracted.strip() and isinstance(executor, CompiledPythonExecutor):
+        executor.evaluate(extracted, state, filename)
+    elif extracted.strip():
         # Library functions look helpers up in the executor's own dict when called, so a helper
         # a later cell redefines is the one they call. The evaluator never writes custom_tools;
         # library defs stay in the library state (evaluate_function_def).

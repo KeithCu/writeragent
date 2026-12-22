@@ -35,6 +35,7 @@ from plugin.framework.config import get_api_config, get_config
 from plugin.framework.config_schema import DEFAULT_IMAGE_BASE_SIZE
 from plugin.framework.errors import NetworkError, ToolExecutionError, resolve_exception_message
 from plugin.framework.send_cancellation import SendCancellation, is_cancelled
+from plugin.framework.url_utils import is_http_url
 
 log = logging.getLogger(__name__)
 
@@ -191,7 +192,7 @@ class EndpointImageProvider:
                 return self._save_b64(b64)
             if not fetch_http_if_data_failed:
                 return None
-        if http_text.startswith("http"):
+        if is_http_url(http_text):
             return self._save_url(http_text, cancel=cancel, status_callback=status_callback)
         return None
 
@@ -220,7 +221,9 @@ class EndpointImageProvider:
                 status_callback=status_callback,
             )
             for ref in refs:
-                # base64 never contains ":", so "://" marks a data[].url item to download.
+                # Base64 never contains ":", so any scheme:// URL (including non-http
+                # schemes like file:// or ftp://) routes to _save_url, where
+                # fetch_image_url enforces the http/https scheme check.
                 paths.append(
                     self._save_url(ref, cancel=cancel, status_callback=status_callback)
                     if "://" in ref
