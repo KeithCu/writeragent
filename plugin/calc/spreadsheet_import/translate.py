@@ -733,6 +733,9 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
         # A single cell arrives as its value, so one holding the text "#REF!" would be that error:
         # pass a reference as a range. INDEX wraps itself, only when its source is a reference.
         args = [f"calc.ref_cells({a})" if _ref_kind(n) is not None else a for a, n in zip(args, arg_nodes)]
+    if name == "TYPE" and _is_error_spelled_text(first):
+        # A quoted "#N/A" is text: TYPE("#N/A") is 2, not 16.
+        args[0] = f"calc.literal_text({args[0]})"
     if name == "VDB":
         # A quoted "#N/A" is text, so VDB(1000;0;5;0;1;2;"#N/A") is #VALUE!, not #N/A.
         args = [f"calc.literal_text({a})" if _is_error_spelled_text(n) else a for a, n in zip(args, arg_nodes)]
@@ -815,10 +818,11 @@ def _sum_arg_kind(node: Any) -> str:
 
 
 def _is_sum_value(state: _CodegenState) -> bool:
-    """True when the function being emitted gives SUM or VDB its value: a SUM or VDB argument, or a
-    branch of IF/CHOOSE/IFERROR that is itself such a value."""
+    """True when the function being emitted gives SUM, VDB, TYPE or an error test its value: their
+    argument, or a branch of IF/CHOOSE/IFERROR that is itself such a value. ISNA(IF(...;"#N/A";...))
+    tests quoted text, which is no error."""
     for outer in reversed(state.func_stack):
-        if outer in ("SUM", "PRODUCT", "VDB"):
+        if outer in ("SUM", "PRODUCT", "VDB", "TYPE") or outer in _RAISED_ERROR_TESTS:
             return True
         if outer not in _BRANCH_ARGS:
             return False

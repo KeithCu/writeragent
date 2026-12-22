@@ -1898,3 +1898,16 @@ def test_quoted_errors_are_text_and_logicals_are_numbers(formula, expected):
     res = translate_formula(formula, "A1")
     assert res.ok
     assert eval(res.code, {"calc": calc, "np": np, "math": math}) == expected
+
+
+@pytest.mark.parametrize(
+    ("formula", "expected"),
+    [
+        # A quoted error is text, also when an IF branch gives it to ISNA or TYPE.
+        pytest.param('=ISNA(IF(TRUE();"#N/A";"x"))', False, id="isna_of_branch"),
+        pytest.param('=TYPE("#N/A")', 2.0, id="type_of_literal"),
+        pytest.param('=TYPE(IF(TRUE();"#N/A";1))', 2.0, id="type_of_branch"),
+    ],
+)
+def test_quoted_error_text_in_a_branch_stays_text(formula, expected):
+    assert exec_result(translate_formula(formula, "Z1"), []) == expected
