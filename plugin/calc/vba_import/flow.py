@@ -14,7 +14,7 @@ from plugin.calc.vba_import.nodes import Assign, Block, Branch, Case, Call, Comm
 from plugin.calc.vba_import.parser import split_type_suffix
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterable, Iterator
 
 
 @dataclass(frozen=True)
@@ -64,6 +64,15 @@ def names_in(*nodes: Expr) -> list[str]:
     return [name for node in walk(*nodes) if isinstance(node, Expr) and (name := variable_key(node))]
 
 
+def _names_read(function: str, *nodes: Expr) -> list[str]:
+    """The names in *nodes*, without *function* where it calls itself."""
+    names = names_in(*nodes)
+    for node in walk(*nodes):
+        if isinstance(node, Call) and variable_key(node.target) == function:
+            names.remove(function)
+    return names
+
+
 # --- Answers ---
 
 
@@ -89,9 +98,7 @@ def with_returns(body: Block, function: str) -> Block | None:
     None when some path sets the answer and goes on, or reads it back.
     """
     for statement in statements(body):
-        nodes = list(walk(*read_expressions(statement)))
-        recursive_calls = sum(isinstance(node, Call) and variable_key(node.target) == function for node in nodes)
-        if sum(isinstance(node, Name) and variable_key(node) == function for node in nodes) > recursive_calls:
+        if function in _names_read(function, *read_expressions(statement)):
             return None
 
     def convert(block: Block, is_last: bool) -> Block:
@@ -103,7 +110,7 @@ def with_returns(body: Block, function: str) -> Block | None:
             ends_here = leaves_next or (is_last and not following)
             if isinstance(statement, Exit) and statement.word == "function":
                 return (*out, Return(statement.line, None))
-            if isinstance(statement, Assign) and assigned_name(statement) == function:
+            if isinstance(statement, Assign) and assigned_name(statement) == function and not statement.is_set:
                 if not ends_here:
                     raise _KeepsResult
                 return (*out, Return(statement.line, statement.value), *itertools.takewhile(lambda s: isinstance(s, Comment), block[index + 1 :]))
@@ -127,15 +134,18 @@ def with_returns(body: Block, function: str) -> Block | None:
 # --- Variables that are read before they are set ---
 
 
-def read_before_set(body: Block, known: set[str], result: str | None = None) -> list[str]:
+def read_before_set(body: Block, known: set[str], function: str, keeps_result: bool) -> list[str]:
     """The names that some path reads before it sets them, in the order they are met.
 
-    *known* are the names that have a value from the start. *result* is the function's own name when
-    a variable holds its answer: the end of the function and ``Exit Function`` read it.
+    *known* are the names that have a value from the start. With *keeps_result* a variable holds the
+    answer of *function*: the end of the function and ``Exit Function`` read it.
     """
     found: list[str] = []
 
-    def read(names: list[str], have: frozenset[str]) -> None:
+    def read(expressions_read: Iterable[Expr], have: frozenset[str]) -> None:
+        note(_names_read(function, *expressions_read), have)
+
+    def note(names: list[str], have: frozenset[str]) -> None:
         found.extend(name for name in dict.fromkeys(names) if name not in have and name not in found)
 
     def merge(before: frozenset[str], ends: list[tuple[Block, frozenset[str]]]) -> frozenset[str]:
@@ -148,32 +158,32 @@ def read_before_set(body: Block, known: set[str], result: str | None = None) -> 
             if isinstance(statement, If):
                 ends = []
                 for branch in statement.branches:
-                    read(names_in(branch.test), have)
+                    read([branch.test], have)
                     ends.append((branch.body, run(branch.body, have)))
                 ends.append((statement.otherwise or (), run(statement.otherwise or (), have)))
                 have = merge(have, ends)
             elif isinstance(statement, Select):
-                read(names_in(*expressions(statement)), have)
+                read(expressions(statement), have)
                 ends = [(case.body, run(case.body, have)) for case in statement.cases]
                 if all(case.tests is not None for case in statement.cases):
                     ends.append(((), have))
                 have = merge(have, ends)
             elif isinstance(statement, Do):
                 if statement.before is not None:
-                    read(names_in(statement.before.test), have)
+                    read([statement.before.test], have)
                 inside = run(statement.body, have)
                 if statement.after is not None:
-                    read(names_in(statement.after.test), inside)
+                    read([statement.after.test], inside)
                     if not any(isinstance(s, Exit) for s in statements(statement.body)):
                         have = inside
             else:
-                read(names_in(*read_expressions(statement)), have)
-                if isinstance(statement, Exit) and statement.word == "function" and result is not None:
-                    read([result], have)
+                read(read_expressions(statement), have)
+                if isinstance(statement, Exit) and statement.word == "function" and keeps_result:
+                    note([function], have)
                 if isinstance(statement, Declare) and statement.word.startswith("redim"):
                     names = [key(variable.name) for variable in statement.variables]
                     if statement.word == "redim preserve":
-                        read(names, have)
+                        note(names, have)
                     have |= set(names)
                 name = assigned_name(statement)
                 if isinstance(statement, (For, ForEach)):
@@ -183,8 +193,8 @@ def read_before_set(body: Block, known: set[str], result: str | None = None) -> 
         return have
 
     at_end = run(body, frozenset(known))
-    if result is not None and not _ends(body):
-        read([result], at_end)
+    if keeps_result and not _ends(body):
+        note([function], at_end)
     return found
 
 
@@ -200,11 +210,13 @@ def blocks_in(statement: Stmt) -> tuple[Block, ...]:
     return (statement.body,) if isinstance(statement, (For, ForEach, Do)) else ()
 
 
-def loop_problems(body: Block) -> Iterator[tuple[int, str]]:
+def loop_problems(body: Block, function: str) -> Iterator[tuple[int, str]]:
     """(line, word) of what a Python ``for`` would do in another way."""
     loops = [s for s in statements(body) if isinstance(s, For)]
     for loop in loops:
         counter = variable_key(loop.counter)
+        if counter == function:  # the answer is what the counter holds after the loop
+            yield loop.line, f"{counter} after its loop"
         if counter is None:
             continue
         for inner in statements(loop.body):

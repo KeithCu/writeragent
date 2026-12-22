@@ -106,9 +106,9 @@ One rule: **a line the parser does not understand refuses the function that hold
 | `As String`, or no type but only used as text | `x = vba.text(x)` | `""` | `"12"` | `"abc"` | error |
 | No type, used both ways | `x = vba.value(x)` | `None` | `"12"` | `"abc"` | error |
 
-"Only used as a number" is decided from the body: an operand of `-`, `*`, `/`, `^`, `Mod`, `\`, compared with a number, or passed to `Abs`, `Int` and the like. If an argument without a type is also compared with, or added to, another argument without a type, numeric text could change the answer (VBA compares and joins text). Then the door is `vba.number(x, text=False)`, which gives an error for text instead of guessing. An argument that is compared with `""` keeps its kind (`vba.value`), because a number would hide a blank.
+"Only used as a number" is decided from the body: an operand of `-`, `*`, `/`, `^`, `Mod`, `\`, compared with a number, or passed to `Abs`, `Int` and the like. If an argument without a type is also compared with, or added to, another value without a type, numeric text could change the answer (VBA joins two texts, and puts any text above any number). Then the door is `vba.number(x, text=False)`, which gives an error for text instead of guessing. An argument that is compared with `""` keeps its kind (`vba.value`), because a number would hide a blank.
 
-**The way out.** A path that ends in an untyped value can end in `Empty`, which Excel shows as 0 and `=PY()` as an empty cell. Only those functions return through `vba.result(x)`, or `return result or 0` when some path sets no answer. A whole number too large for a cell is an error there and in the helpers, as in VBA; plain Python would return its digits as text.
+**The way out.** A path that ends in an untyped value can end in `Empty`, which Excel shows as 0 and `=PY()` as an empty cell. Only those functions return through `vba.result(x)`. The 0 is right for a cell and wrong for a VBA caller, where `"item" & F(1)` adds nothing, so a function that calls one of them is refused. A whole number too large for a cell is an error there and in the helpers, as in VBA; plain Python would return its digits as text.
 
 **A helper only where the plain operator would be silently wrong.** `a * b`, `a > b` and `len(s)` stay as they are when both types are known. `vba.mod(a, b)` appears because Python's `%` gives another sign.
 
@@ -140,13 +140,15 @@ One rule: **a line the parser does not understand refuses the function that hold
 | `"12" * 2` is 24 | `"1212"` | the door makes it a number |
 | `0.1 + 0.2 & ""` is `0.3` | `0.30000000000000004` | `vba.text` (15 digits, `1E+20` form) |
 | A blank equals both `0` and `""` | equals neither | the door, or `vba.compare` |
+| A variable without a type that was never set is 0 in a sum and `""` as text | an error | it starts as `0` when it is only calculated with, else as `None` |
+| `Left(s, 2) = n`: two values without a type compare by what they hold, and any text is above any number. A `String` makes the other side text | `False`, or an error for `<` | `vba.compare`, which gives an error for text that looks like a number; `vba.text` beside a `String` |
 | `Mid(s, 0)`, `Left(s, -1)` are errors | take from the other end of the string | a slice only when the start is known to be 1 or more, else `vba.mid`, `vba.left`, `vba.right` |
 | `a(-1)` is an error | the last element | `vba.Array`: a list with a lower bound and checked index |
 | `b = a` copies an array | both names share it | `.copy()` |
-| A function changes a `ByRef` argument | the caller sees nothing | fine from a cell; refuse when another translated function passes a variable to it |
+| A function changes a `ByRef` argument | the caller sees nothing | fine from a cell; refuse when another translated function passes a variable or an array element to it |
 | After `For i = 1 To 3`, `i` is 4 | 3 | refuse if the counter is read after the loop or set inside it |
 | `For x = 0 To 1 Step 0.1` adds up the step | `range` cannot | refuse |
-| `"Due " & d` with a `Date` writes the short date of the user's region | the serial number, `Due 46378` | refuse text made from a `Date`, except `Format` with a fixed code; refuse the function when a calling cell passes a date-formatted cell to an argument used as text |
+| `"Due " & d` with a `Date` writes the short date of the user's region | the serial number, `Due 46378` | refuse text made from a `Date`, also after `Int`, `IIf` or a variable that can hold one, except `Format` with a fixed code; refuse the function when a calling cell passes a date-formatted cell to an argument used as text |
 | `Chr(150)` is an en dash and `Asc("€")` is 128 (Windows code page) | `'\x96'` and 8364 | `chr` for a literal below 128, else `vba.chr`, `vba.asc`; `ChrW` and `AscW` are plain |
 | `IsNumeric("$5")` and `IsNumeric("&H10")` are `True` | depends on the helper | `vba.isnumeric` answers for plain numbers and for text without digits, and is an error for the forms in between until Excel has settled them ([section 12](#12-not-known-yet)) |
 | `CLng("&HFF")` is 255 | an error | `vba.number` reads `&H` and `&O`. `Val("&HFFFF")` is -1, as the literal is |
@@ -166,7 +168,7 @@ One rule: **a line the parser does not understand refuses the function that hold
 **Two things `=PY()` does to a cell before Python sees it** ([calc_addin_data.py](../../plugin/calc/calc_addin_data.py), `_unwrap_cell`):
 
 - Empty text becomes a blank. A cell with `=IF(A1="";"";…)` counts as 0 here, while Excel gives `#VALUE!` for `""` into a `Double`. `IsEmpty` on an argument is refused, because it cannot tell the two apart.
-- A logical cell becomes `1` or `0`. VBA sees `-1` or `0`.
+- A logical cell becomes `1` or `0`. VBA sees `True` or `False`, which count as `-1` or `0`. `x = True` is refused when `x` has no type. PR 3 refuses the function when a calling cell passes a logical cell to an argument that is not `As Boolean`.
 
 **Known differences that are accepted:**
 
@@ -275,6 +277,7 @@ For choosing API additions. "Only this" counts functions that would be convertib
     Dim v, w
     Debug.Print Round(2.675, 2), Round(1.005, 2), Round(0.285, 2)
     Debug.Print 0.0000123456789 & "", 0.00001 & "", 0.0001 & "", 1E+15 & ""
+    Dim i As Long: For i = 1 To 2.6: Debug.Print i;: Next: Debug.Print
     Debug.Print IsNumeric("$5"), IsNumeric("5%"), IsNumeric("(5)"), IsNumeric("&H10")
     v = "Blue": Debug.Print v = 0, v > 0
     v = "5": w = 5: Debug.Print v = 5, v = w, v > 4
@@ -282,6 +285,7 @@ For choosing API additions. "Only this" counts functions that would be convertib
   ```
 
   - `Round(2.675, 2)` is 2.67 if VBA rounds the stored number and 2.68 if it multiplies by 100 first.
+  - `For i = 1 To 2.6` with `i As Long` runs three times if the end is rounded to the counter's type, as the translation does, and twice if not.
   - An untyped argument holding text and compared with a number: Microsoft's page says `"Blue" = 0` is an error. xlib depends on it being false, and its examples show that. When an argument is compared with both text and numbers, the plan follows xlib for text that is not a number and gives an error for numeric text. When it is only used as a number, text is an error at the door.
   - Numbers below 0.0001 turned into text are an error until the second line is known.
 - **Speed.** Each converted call is one `=PY()` evaluation. The busiest Enron workbooks have over 10,000 such cells. PR 3 measures a sheet of that size on the new engine.

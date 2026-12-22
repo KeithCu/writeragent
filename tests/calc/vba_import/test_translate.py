@@ -188,6 +188,18 @@ def grade(points, marks):
         # Dates are serial numbers.
         ("Function F(d As Date): F = DateSerial(Year(d), Month(d) + 1, 0) - #1/1/2024#: End Function", "f(45337.5)", 59),
         # Text with signs that mean something in Python.
+        # Empty: a variable or an answer without a type that was never set is 0 in a sum and in a cell, and "" as text.
+        ("Function F(x)\nDim n\nIf x > 0 Then n = 5\nF = \"n=\" & n\nEnd Function", "[f(0), f(1)]", ["n=", "n=5"]),
+        ("Function F(x)\nIf x > 0 Then F = \"pos\"\nIf x < 0 Then F = \"\"\nEnd Function", "[f(1), f(0), f(-1)]", ["pos", 0, ""]),
+        ("Function F(x)\nIf x > 0 Then F = True\nIf x > 1 Then F = False\nEnd Function", "[f(1), f(0)]", [True, 0]),
+        # Two values without a type compare by what they hold: the text 10 is not the number 10.
+        ("Function F(s As String, n)\nw = n * 1\nIf Left(s, 2) = w Then F = 1 Else F = 2\nEnd Function", "f('ab', 10)", 2),
+        ("Function F(s As String, n)\nw = n * 1\nIf s = w Then F = 1 Else F = 2\nEnd Function", "[f('10', 10), f('10.0', 10)]", [1, 2]),
+        ("Function F(x)\nDim v, n As Long\nv = Array(0, 0): v(0) = x * 1.1\nn = v(0)\nF = v(0) & \"/\" & n\nEnd Function", "f(3)", "3.3/3"),
+        ("Function F(b As Boolean)\nFor i = 1 To IIf(b, 5, 10): F = F + 1: Next\nEnd Function", "[f(True), f(False)]", [5, 10]),
+        ("Function F(s, n)\nSelect Case UCase(s)\nCase \"A\"\nSelect Case n + 1\nCase 2: F = \"a2\"\nCase Else: F = \"a\"\nEnd Select\nCase \"B\": F = \"b\"\nEnd Select\nEnd Function", "[f('a', 1), f('a', 2), f('b', 1), f('c', 1)]", ["a2", "a", "b", 0]),
+        ("Function F(x)\ntaxRate = Tax_Rate(x)\nF = taxRate\nEnd Function\nFunction Tax_Rate(x): Tax_Rate = x * 2: End Function", "f(3)", 6),
+        ("Function F(s As String) As String\nFor i = Len(s) To 1 Step -1: F = F & Mid(s, i, 1): Next\nEnd Function", "f('abc')", "cba"),
         ("Function F(s): F = \"a\\n\"\"\" & s & vbLf & Chr(9): End Function", "f('{}')", 'a\\n"{}\n\t'),
     ],
 )
@@ -218,6 +230,14 @@ def test_answers_in_the_sandbox(body, call, expected):
         ("Function F(n As Long): F = &HFFFF: End Function", "&HFFFF"),
         ("Function F(n As Long): F = #May 5, 2024#: End Function", "#May 5, 2024#"),
         ("Function F(n As Long): F = Len(n): End Function", "Len of a number"),
+        ("Function F(d As Date): F = \"Day \" & Int(d): End Function", "Int() as text"),
+        ("Function F(d As Date, x): F = \"Day \" & IIf(x > 1, d, 0): End Function", "IIf() as text"),
+        ("Function F(s As Single, x)\nv = 1\nIf x > 1 Then v = s\nF = v & \"\"\nEnd Function", "v as text"),
+        ("Function F(x): If x = True Then F = 1\nEnd Function", "x = True"),
+        ("Function F(n As Long): For F = 1 To n: Next\nEnd Function", "f after its loop"),
+        ("Function F(n As Long)\nDim i As String\nFor i = 1 To n: Next\nEnd Function", "For i"),
+        ("Function F(x): Exit Sub: End Function", "Exit Sub"),
+        ("Function F(x): Set F = x: End Function", "Set"),
     ],
 )
 def test_refused(body, word):
@@ -233,8 +253,30 @@ def test_a_function_that_changes_its_callers_variable_is_not_called():
     assert _run(source.format("ByVal"), "f(5)") == 11
 
 
+@pytest.mark.parametrize("argument", ["m", "a(0)"])
+def test_an_array_element_is_a_variable_too(argument):
+    source = f"Function F(n As Long)\nDim m As Long, a(1) As Long\nF = G({argument})\nEnd Function\nFunction G(x As Long)\nx = x + 1\nG = x\nEnd Function"
+    refused = _translate(source)["f"]
+    assert isinstance(refused, Blocker) and refused.word == "G, which changes x"
+
+
+@pytest.mark.parametrize("body", ["If x > 1 Then G = \"s\"", "G = x", "Dim v\nIf x > 1 Then v = 1\nIf v = \"\" Then Exit Function\nG = v"])
+def test_a_function_that_can_answer_empty_is_not_called(body):
+    """A cell shows 0 for Empty, and ``"item" & G(1)`` in VBA adds nothing."""
+    answers = _translate(f"Function F(x): F = \"item\" & G(x): End Function\nFunction G(x)\n{body}\nEnd Function")
+    assert isinstance(answers["g"], TranslatedFunction)
+    assert isinstance(answers["f"], Blocker) and answers["f"].word == "G, which can end without an answer"
+
+
+def test_numbers_without_a_type_refuse_text_when_they_are_compared():
+    """VBA would put the text 5 above any number there."""
+    source = "Function F(x, a, b)\ntotal = a * b\nF = x > total\nEnd Function\nFunction G(a, b)\nG = a = b\nn = a - b\nEnd Function"
+    for call in ("f('5', 10, 2)", "g('5', 5)", "g(5, '5')"):
+        assert sandbox_run(call, init_script=_script(source), init_session_id="init:vba", init_script_hash="1")["status"] == "error"
+
+
 def test_refusals_reach_the_functions_that_call():
-    answers = _translate("Function F(x): F = G(x): End Function\nFunction G(x): G = H(x): End Function", "Function H(x): H = Hex(x): End Function")
+    answers = _translate("Function F(x): F = G(x): End Function\nFunction G(x) As Double: G = H(x): End Function", "Function H(x) As Double: H = Hex(x): End Function")
     assert [answer.word for answer in answers.values() if isinstance(answer, Blocker)] == ["G", "H", "Hex()"]
 
 

@@ -118,6 +118,9 @@ BUILTINS: dict[str, Builtin] = {
     "ubound": Builtin((_A,), 1, _W, "vba.ubound({0})"),
 }
 
+# Functions with a typed result. The others give a Variant, but Left$(s, 1) gives a String.
+TYPED_RESULTS = frozenset({"join", "replace", "strreverse", "val"})
+
 # CInt(x) and the like: the type each one converts to.
 CONVERSIONS: dict[str, str] = {"cbool": "boolean", "cbyte": "byte", "cdate": "date", "cdbl": "double", "cint": "integer", "clng": "long", "csng": "single", "cstr": "string", "cvdate": "date"}
 
