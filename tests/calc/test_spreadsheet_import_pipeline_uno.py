@@ -275,3 +275,23 @@ def test_new_sheet_keeps_relative_sheet_references(ctx, doc):
     assert "Data.A2" in target.getCellRangeByName("A2").getFormula()
     assert target.getCellRangeByName("B1:B3").getArrayFormula() == "{=Data.A1:A3*2}"
     assert [row[0] for row in target.getCellRangeByName("B1:B3").getDataArray()] == [2.0, 4.0, 8.0]
+
+
+@native_test
+@with_native_doc("calc")
+def test_converted_cells_can_be_copied_down(ctx, doc):
+    # The $ signs were dropped, so a copy of =SUM($A$1:$A$3) read A2:A4.
+    sheet = doc.getCurrentController().getActiveSheet()
+    sheet.getCellRangeByName("A1:B4").setDataArray(((1.0, 1.0), (2.0, 2.0), (4.0, 3.0), (8.0, 4.0)))
+    for address, formula in (("D1", "=SUM($A$1:$A$3)*B1"), ("E1", "=VLOOKUP(B1;$B$1:$B$3;1)"), ("F1", "=SUM($A:$A)"), ("G1", "=ABS($A1)")):
+        sheet.getCellRangeByName(address).setFormula(formula)
+    _run_conversion(doc, ctx, output_mode="new_sheet", vectorize=False, verify=False)
+    target = doc.getSheets().getByName("PythonImport")
+    for each in (sheet, target):
+        each.copyRange(each.getCellRangeByName("D2").getCellAddress(), each.getCellRangeByName("D1:G1").getRangeAddress())
+        each.copyRange(each.getCellRangeByName("H1").getCellAddress(), each.getCellRangeByName("G1").getRangeAddress())
+    doc.calculateAll()
+    skip_if_py_worker_unavailable(doc, sheet, col=30)
+    for address in ("D2", "E2", "F2", "G2", "H1"):
+        assert "PY(" in target.getCellRangeByName(address).getFormula(), address
+        assert target.getCellRangeByName(address).getValue() == sheet.getCellRangeByName(address).getValue(), address

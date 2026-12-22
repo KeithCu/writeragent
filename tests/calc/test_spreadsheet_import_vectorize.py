@@ -119,3 +119,15 @@ def test_is_elementwise_code(formula: str, expected: bool):
     res = translate_formula(formula, cell_addr="B1", functions_only=True)
     assert res.ok and res.code is not None
     assert is_elementwise_code(res.code) is expected
+
+
+def test_vectorized_column_keeps_the_dollar_sign():
+    cells = {
+        "A1": CellRecord(address="A1", type="constant", value=1, formula=None),
+        "A2": CellRecord(address="A2", type="constant", value=2, formula=None),
+        "B1": CellRecord(address="B1", type="formula", value=2, formula="=ABS($A1)*2"),
+        "B2": CellRecord(address="B2", type="formula", value=4, formula="=ABS($A2)*2"),
+    }
+    model = SheetModel(sheet_name="S", used_range="A1:B2", cells=cells)
+    translations = {addr: translate_formula(cells[addr].formula or "", addr) for addr in ("B1", "B2")}
+    assert [run.column for run in detect_vectorized_columns(model, translations)] == ["$A1:$A2"]
