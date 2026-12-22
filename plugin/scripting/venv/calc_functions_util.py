@@ -1920,10 +1920,10 @@ def sorted_lookup(lookup_val: Any, keys: Sequence[Any], *, by_row: bool = True) 
             return last
     cells: list[Any] = [None if is_range_blank(v) else v for v in keys]
     by_text = isinstance(lookup_val, str)
-    if not by_text:
-        query = _lookup_number(lookup_val)
-        if query is None:
-            return None
+    number_query = None if by_text else _lookup_number(lookup_val)
+    if not by_text and number_query is None:
+        return None
+    query: float = 0.0 if number_query is None else number_query
     n = len(cells)
 
     def is_text(v: Any) -> bool:
