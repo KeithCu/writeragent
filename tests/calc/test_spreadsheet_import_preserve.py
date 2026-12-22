@@ -144,10 +144,12 @@ def test_apply_output_to_sheet():
         },
     )
 
-    apply_output_to_sheet(sheet, output)
+    apply_output_to_sheet(sheet, output, {(1, 0, 1, 0): "=A1:A2"})
 
     cells[(0, 0)].setFormula.assert_called_once_with("=SUM(1, 2)")
-    cells[(1, 0)].setFormula.assert_called_once_with("{=A1:A2}")
+    sheet.getCellRangeByPosition.assert_called_once_with(1, 0, 1, 0)
+    sheet.getCellRangeByPosition.return_value.setArrayFormula.assert_called_once_with("=A1:A2")
+    assert (1, 0) not in cells
     assert (2, 0) not in cells
     cells[(3, 0)].setValue.assert_called_once_with(42.5)
     cells[(3, 0)].setPropertyValue.assert_called_once_with("NumberFormat", 5)
@@ -158,7 +160,7 @@ def test_apply_output_empty_model_does_not_raise():
     model = ingest_from_arrays(sheet_name="S", start_col=0, start_row=0, data_array=[], formula_array=[])
     output, _report = build_converted_output_model(model, vectorize=False)
     sheet = MagicMock()
-    apply_output_to_sheet(sheet, output)
+    apply_output_to_sheet(sheet, output, {})
     assert sheet.getCellByPosition.call_count == 0
 
 
@@ -172,7 +174,7 @@ def test_apply_output_ragged_model_writes_only_existing_cells():
     )
     output, _report = build_converted_output_model(model, vectorize=False)
     sheet = MagicMock()
-    apply_output_to_sheet(sheet, output)
+    apply_output_to_sheet(sheet, output, {})
     assert sheet.getCellByPosition.call_count == 3
     assert ("B2" in output.cells) is False
 
@@ -202,7 +204,7 @@ def test_apply_output_keeps_text_that_looks_numeric():
         },
     )
 
-    apply_output_to_sheet(sheet, output)
+    apply_output_to_sheet(sheet, output, {})
 
     cells[(0, 0)].setString.assert_called_once_with("00123")
     cells[(0, 0)].setValue.assert_not_called()

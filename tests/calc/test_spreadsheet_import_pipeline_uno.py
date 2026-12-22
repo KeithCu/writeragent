@@ -134,3 +134,23 @@ def test_convert_api_grammar_financial_names(ctx, doc):
     assert abs(target_sheet.getCellByPosition(0, 0).getValue() - 3.859866162622648) < 1e-9
     assert abs(target_sheet.getCellByPosition(0, 1).getValue() - 0.011985024140399592) < 1e-9
     assert abs(target_sheet.getCellByPosition(0, 2).getValue() - 0.103812890625) < 1e-9
+
+
+@native_test
+@with_native_doc("calc")
+def test_array_formulas_keep_working(ctx, doc):
+    # Written cell by cell, {=A1:A3*2} became text, and the formulas that read it showed errors.
+    sheet = doc.getCurrentController().getActiveSheet()
+    for row in range(3):
+        sheet.getCellByPosition(0, row).setValue(row + 1)  # A1:A3
+    sheet.getCellRangeByName("B1:B3").setArrayFormula("=A1:A3*2")
+    sheet.getCellRangeByName("C1").setArrayFormula("=SUM(A1:A3*B1:B3)")
+    sheet.getCellRangeByName("D1").setFormula("=SUM(B1:B3)")
+
+    for output_mode, name in (("new_sheet", "PythonImport"), ("in_place", sheet.getName())):
+        _run_conversion(doc, ctx, scope="sheet", output_mode=output_mode, vectorize=False, verify=False)
+        target = doc.getSheets().getByName(name)
+        assert target.getCellRangeByName("B1:B3").getArrayFormula() == "{=A1:A3*2}", output_mode
+        assert [row[0] for row in target.getCellRangeByName("B1:B3").getDataArray()] == [2.0, 4.0, 6.0], output_mode
+        assert target.getCellRangeByName("C1").getArrayFormula() == "{=SUM(A1:A3*B1:B3)}", output_mode
+        assert target.getCellRangeByName("C1").getValue() == 28.0, output_mode

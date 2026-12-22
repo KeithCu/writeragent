@@ -18,7 +18,7 @@ from plugin.calc.python.doc_settings import document_search_mode
 from plugin.calc.spreadsheet_import.emit import build_converted_output_model
 from plugin.calc.spreadsheet_import.ingest import ingest_sheet
 from plugin.calc.spreadsheet_import.models import TodoCell
-from plugin.calc.spreadsheet_import.preserve import apply_output_to_sheet, enrich_number_formats
+from plugin.calc.spreadsheet_import.preserve import apply_output_to_sheet, array_formulas, enrich_number_formats
 from plugin.calc.spreadsheet_import.table_refs import TableArea
 from plugin.calc.spreadsheet_import.verify import verify_converted_cells
 from plugin.framework.errors import best_effort
@@ -135,6 +135,7 @@ def run_sheet_conversion(
 
     output, report = build_converted_output_model(model, vectorize=vectorize, sheet_bounds=sheet_bounds)
 
+    arrays = array_formulas(source_sheet, model)
     if output_mode == "new_sheet":
         sheets = doc.getSheets()
         target_name = _unique_sheet_name(sheets, "PythonImport")
@@ -146,7 +147,7 @@ def run_sheet_conversion(
         cell_range = target_sheet.getCellRangeByPosition(sc, sr, ec, er)
         cell_range.clearContents(CELL_CONTENT_FLAGS)
 
-    apply_output_to_sheet(target_sheet, output)
+    apply_output_to_sheet(target_sheet, output, arrays)
 
     failed_verifications = []
     if verify:

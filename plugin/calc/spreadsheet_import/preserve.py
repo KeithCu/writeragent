@@ -44,9 +44,31 @@ def enrich_number_formats(sheet: Any, model: SheetModel) -> None:
         record.number_format = int(sheet.getCellByPosition(col, row).getPropertyValue("NumberFormat"))
 
 
-def apply_output_to_sheet(target_sheet: Any, output: OutputSheetModel) -> None:
-    """Write *output* onto *target_sheet* (per-cell value or formula, then number formats). Skip empty cells; the target must be fresh or already cleared."""
+def array_formulas(sheet: Any, model: SheetModel) -> dict[tuple[int, int, int, int], str]:
+    """The sheet's array formulas without their braces, by first column, first row, last column and last row."""
+    found: dict[tuple[int, int, int, int], str] = {}
+    seen: set[tuple[int, int]] = set()
+    for addr, record in model.cells.items():
+        col, row = parse_address(addr)
+        if record.type != "array_formula" or (col, row) in seen:
+            continue
+        cursor = sheet.createCursorByRange(sheet.getCellByPosition(col, row))
+        cursor.collapseToCurrentArray()
+        area = cursor.getRangeAddress()
+        found[area.StartColumn, area.StartRow, area.EndColumn, area.EndRow] = str(record.formula)[1:-1]
+        seen.update((c, r) for c in range(area.StartColumn, area.EndColumn + 1) for r in range(area.StartRow, area.EndRow + 1))
+    return found
+
+
+def apply_output_to_sheet(target_sheet: Any, output: OutputSheetModel, arrays: dict[tuple[int, int, int, int], str]) -> None:
+    """Write *output* onto *target_sheet* (per-cell value or formula, then number formats) and the
+    array formulas onto their ranges. Skip empty cells; the target must be fresh or already cleared."""
+    for area, formula in arrays.items():
+        target_sheet.getCellRangeByPosition(*area).setArrayFormula(formula)
     for address, oc in output.cells.items():
+        if oc.formula and oc.formula.startswith("{="):
+            # Written above: setFormula would store {=A1:A3*2} as text, one cell at a time.
+            continue
         value = oc.value
         blank = value in (None, "")
         if not oc.formula and oc.number_format is None and blank:
