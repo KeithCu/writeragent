@@ -14,7 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-
+from plugin.tests.testing_utils import DisposedException
 
 from plugin.scripting.document_scripts import (
     DOCUMENT_SCRIPTS_UDPROP,
@@ -948,6 +948,45 @@ def test_handle_editor_script_message_disposed_document_returns_list_error():
                 "save_script",
                 {"name": "A", "code": "x = 1", "origin": "document"},
                 session_doc=MagicMock(),
+                session_doc_url="",
+                send=sent.append,
+            )
+            is True
+        )
+    assert sent[-1]["type"] == "scripts_list"
+    assert "closed" in sent[-1]["status_error_text"].lower()
+
+
+def test_handle_editor_script_message_raw_disposed_on_save_returns_list_error():
+    class _DisposedOnWriteDocProps:
+        def __init__(self):
+            self.calls = 0
+
+        @property
+        def UserDefinedProperties(self):
+            self.calls += 1
+            if self.calls == 1:
+                return UserDefinedProperties()
+            raise DisposedException("doc props gone mid-save")
+
+    doc = MagicMock()
+    doc.isReadonly.return_value = False
+    doc.getDocumentProperties.return_value = _DisposedOnWriteDocProps()
+
+    sent: list = []
+    with (
+        patch("plugin.framework.config.get_config", side_effect=lambda k: {} if k == "saved_python_scripts" else ""),
+        patch(
+            "plugin.scripting.document_scripts.resolve_run_script_name_config_key",
+            return_value="last_python_script_name_writer",
+        ),
+        patch("plugin.scripting.domain_registry.PICKER_WIRING", ()),
+    ):
+        assert (
+            handle_editor_script_message(
+                "save_script",
+                {"name": "A", "code": "x = 1", "origin": "document"},
+                session_doc=doc,
                 session_doc_url="",
                 send=sent.append,
             )

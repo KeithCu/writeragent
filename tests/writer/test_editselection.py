@@ -349,7 +349,8 @@ def test_edit_selection_preset_length_empty_notifies_sidebar(mock_create_client)
         f'data: {json.dumps({"choices": [{"finish_reason": "length", "delta": {}}]})}'.encode(),
         b"data: [DONE]\n\n",
     ]
-    resp = create_mock_http_response(sse_lines=sse_lines)
+    resp1 = create_mock_http_response(sse_lines=sse_lines)
+    resp2 = create_mock_http_response(sse_lines=sse_lines)
 
     def sync_run_stream(
         ctx_arg,
@@ -382,7 +383,7 @@ def test_edit_selection_preset_length_empty_notifies_sidebar(mock_create_client)
     ):
         mock_conn = MagicMock()
         mock_https.return_value = mock_conn
-        mock_conn.getresponse.return_value = resp
+        mock_conn.getresponse.side_effect = [resp1, resp2]
         do_edit_selection(
             ctx,
             model,

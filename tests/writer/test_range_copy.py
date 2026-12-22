@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from plugin.framework.errors import DocumentDisposedError
+from plugin.tests.testing_utils import DisposedException
 from plugin.writer import range_copy as rc
 
 
@@ -147,6 +148,15 @@ def test_apply_temp_para_style_disposal_propagates() -> None:
 
     with pytest.raises(DocumentDisposedError):
         rc.apply_temp_para_style(temp_doc, temp_cursor, "CustomStyle", src_doc=src_doc)
+
+
+def test_apply_temp_para_style_raw_disposed_propagates() -> None:
+    temp_doc = MagicMock()
+    temp_cursor = MagicMock()
+    temp_doc.getStyleFamilies.side_effect = DisposedException("scratch doc disposed")
+
+    with pytest.raises(DocumentDisposedError):
+        rc.apply_temp_para_style(temp_doc, temp_cursor, "Text body")
 
 
 def test_every_para_writer_property_is_copied_by_range_reads(monkeypatch) -> None:

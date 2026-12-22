@@ -205,7 +205,7 @@ Measured on December 21, 2026 in LibreOffice 26.8 on master plus pull requests 4
 
 | Cause | Cells | Workbooks |
 | :--- | ---: | ---: |
-| Names defined on the original sheet (fixed since), and `INDEX` of an empty cell in a long range, both [fixable](#fix-these-first) | about 355 | 1 |
+| Names defined on the original sheet (fixed in 4776), and `INDEX` of an empty cell in a long range, both [fixable](#fix-these-first) | about 355 | 1 |
 | `ISNUMBER` of a cell that holds an error | 314 | 1 |
 | Errors in the inputs, where Calc and Python stop at different points | about 130 | several |
 | `NOW`, random numbers and what depends on them | about 120 | several |

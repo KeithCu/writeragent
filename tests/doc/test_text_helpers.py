@@ -15,6 +15,7 @@ from plugin.doc.text_helpers import (
     find_heading_by_chapter_number,
     get_document_directory,
     get_document_path,
+    get_selection_text,
     get_string_without_tracked_deletions,
     normalize_linebreaks,
     textfield_service_name,
@@ -2381,6 +2382,30 @@ def test_get_selection_text_writer_none_and_disposal():
         with patch("plugin.doc.text_helpers.visible_range_text", side_effect=DocumentDisposedError("gone")):
             with pytest.raises(DocumentDisposedError):
                 get_selection_text(model)
+
+
+def test_get_selection_text_raw_disposed_propagates():
+    class _DisposedSelection:
+        def __getattr__(self, name):
+            raise DisposedException("selection gone")
+
+    calc_model = MagicMock()
+    calc_model.supportsService.side_effect = lambda svc: svc == "com.sun.star.sheet.SpreadsheetDocument"
+    calc_controller = MagicMock()
+    calc_controller.getSelection.return_value = _DisposedSelection()
+    calc_model.getCurrentController.return_value = calc_controller
+
+    with pytest.raises(DocumentDisposedError):
+        get_selection_text(calc_model)
+
+    writer_model = MagicMock()
+    writer_model.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.TextDocument"
+    writer_controller = MagicMock()
+    writer_controller.getSelection.return_value = _DisposedSelection()
+    writer_model.getCurrentController.return_value = writer_controller
+
+    with pytest.raises(DocumentDisposedError):
+        get_selection_text(writer_model)
 
 
 class _MultiStatesCursor:

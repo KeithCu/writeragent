@@ -138,6 +138,10 @@ def test_language_detect_llm_sync_retries_on_empty() -> None:
     assert "en-US" in out
     assert client.chat_completion_sync.call_count == 2
     assert client.chat_completion_sync.call_args_list[1].kwargs["max_tokens"] >= 256
+    assert [call.kwargs.get("chat_extra") for call in client.chat_completion_sync.call_args_list] == [
+        {"reasoning": {"effort": "minimal"}},
+        {"reasoning": {"effort": "minimal"}},
+    ]
 
 
 def test_detect_languages_for_chunk_langdetect_mode() -> None:

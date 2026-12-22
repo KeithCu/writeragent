@@ -16,6 +16,7 @@ from plugin.doc.udprops import (
     write_builtin_document_properties,
 )
 from plugin.framework.errors import DocumentDisposedError, UnoObjectError
+from plugin.tests.testing_utils import DisposedException
 from tests.doc.udprops_fakes import (
     DocWithUserDefinedProperties,
     UserDefinedProperties,
@@ -45,9 +46,35 @@ def test_get_document_property_disposed():
         get_document_property(doc, "SomeProp")
 
 
+def test_get_document_property_raw_disposed_on_user_defined_properties():
+    class _DisposedDocProps:
+        @property
+        def UserDefinedProperties(self):
+            raise DisposedException("doc props gone")
+
+    doc = MagicMock()
+    doc.getDocumentProperties.return_value = _DisposedDocProps()
+
+    with pytest.raises(DocumentDisposedError):
+        get_document_property(doc, "SomeProp", default="fallback")
+
+
 def test_set_document_property_disposed():
     doc = MagicMock()
     doc.getDocumentProperties.side_effect = DocumentDisposedError("stale")
+
+    with pytest.raises(DocumentDisposedError):
+        set_document_property(doc, "SomeProp", "Value")
+
+
+def test_set_document_property_raw_disposed_on_user_defined_properties():
+    class _DisposedDocProps:
+        @property
+        def UserDefinedProperties(self):
+            raise DisposedException("doc props gone")
+
+    doc = MagicMock()
+    doc.getDocumentProperties.return_value = _DisposedDocProps()
 
     with pytest.raises(DocumentDisposedError):
         set_document_property(doc, "SomeProp", "Value")
