@@ -1379,12 +1379,12 @@ def test_venv_worker_blocked_statements_include_line_and_traceback():
     """Blocked AST statements fail pre-execution with VENV_EXEC_ERROR, line, and <sandbox> traceback."""
     mgr = PythonWorkerManager(sys.executable, {'PATH': os.environ.get('PATH', '')})
     try:
-        res_global = mgr.execute(ExecRequest(code='y = 1\nglobal x\nresult = 2', timeout_sec=10))
-        assert res_global['status'] == 'error'
-        assert res_global.get('code') == 'VENV_EXEC_ERROR'
-        assert res_global.get('message') == 'Global is not supported on line 2.'
-        assert 'File "<sandbox>", line 2, in <module>' in res_global.get('traceback', '')
-        assert 'global x' in res_global.get('traceback', '')
+        res_match = mgr.execute(ExecRequest(code='y = 1\nmatch y:\n    case 1: result = 2', timeout_sec=10))
+        assert res_match['status'] == 'error'
+        assert res_match.get('code') == 'VENV_EXEC_ERROR'
+        assert res_match.get('message') == 'Match is not supported on line 2.'
+        assert 'File "<sandbox>", line 2, in <module>' in res_match.get('traceback', '')
+        assert 'match y' in res_match.get('traceback', '')
 
         res_dec = mgr.execute(ExecRequest(code='x = 1\n@dec\ndef f():\n    return 1', timeout_sec=10))
         assert res_dec['status'] == 'error'
