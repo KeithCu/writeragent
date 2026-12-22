@@ -368,7 +368,7 @@ flowchart TB
   end
 ```
 
-**Coverage:** WriterAgent ships **338** helpers in [`HELPER_NAMES`](../../plugin/scripting/venv/calc_functions.py); the translator has **398** emitters in `FUNCTION_EMITTERS` today (see [§8.12](#812-master-function-inventory-goal)); gaps become TODO cells, inline `np`/`math`, or native Calc (formulas with an omitted argument also stay native). Microsoft has no equivalent library. Formulas arrive from `getFormulaArray` in the API grammar (`RID_STRLIST_FUNCTION_NAMES_ENGLISH_API`); key emitters by those names (`ZGZ`, `DURATION` = PDURATION, `EFFECTIVE`) and key add-ins by their full programmatic name when the stripped name collides.
+**Coverage:** WriterAgent ships **338** helpers in [`HELPER_NAMES`](../../plugin/scripting/venv/calc_functions.py); the translator has **398** emitters in `FUNCTION_EMITTERS` today (see [§8.12](#812-master-function-inventory-goal)); gaps become TODO cells, inline `np`/`math`, or native Calc (an omitted argument is written as 0 in the functions that read it so, such as `SUM(A1:A3;)` and `MATCH(x;r;)`; elsewhere the formula stays native). Microsoft has no equivalent library. Formulas arrive from `getFormulaArray` in the API grammar (`RID_STRLIST_FUNCTION_NAMES_ENGLISH_API`); key emitters by those names (`ZGZ`, `DURATION` = PDURATION, `EFFECTIVE`) and key add-ins by their full programmatic name when the stripped name collides.
 
 **Packaging:** The `calc.*` stack is **WriterAgent-only** for now ([LibrePy exclusion](../scripting/librepy-split.md)); LibrePy keeps explicit `data` args but not formula-parity helpers until spreadsheet conversion ships in core.
 

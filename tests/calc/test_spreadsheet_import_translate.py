@@ -1101,9 +1101,8 @@ def test_translate_lookup_ifs_switch_miss_is_na():
 
 
 def test_translate_omitted_args_and_lookup_helpers():
-    for formula in ("=LINEST(A1:A3;;0)", "=IF(A1;;3)", "=FV(0.1;3;;5)", "=ROUND(2.5;)"):
-        res = translate_formula(formula, "C1")
-        assert res.ok is False and res.reason == "UNSUPPORTED_ARITY"
+    res_linest = translate_formula("=LINEST(A1:A3;;0)", "C1")
+    assert res_linest.ok is False and res_linest.reason == "UNSUPPORTED_ARITY"
 
     quoted_none = translate_formula('=IF(A1;"None";3)', "C1")
     assert quoted_none.ok is True
@@ -1842,10 +1841,10 @@ def test_translate_refuses_code_longer_than_a_calc_string():
 
 
 def test_an_argument_of_only_spaces_is_empty():
-    # IPMT(...;8000; ;1) has an empty fv; dropping it would make 1 the fv instead of the type.
+    # IPMT(...;8000; ;1) has an empty fv, read as 0; dropping it would make 1 the fv instead of the type.
     res = translate_formula("=IPMT(0.06/52; 30; 4*52; 8000; ;1)", "Z1")
-    assert not res.ok
-    assert res.reason == "UNSUPPORTED_ARITY"
+    assert res.ok and res.code is not None
+    assert res.code.endswith("8000, 0, 1)")
     assert translate_formula("=PMT(0.01; 12; 100)", "Z1").ok
 
 
@@ -2023,3 +2022,61 @@ def test_quoted_error_text_in_a_branch_stays_text(formula, expected):
 def test_cell_condition_reads_text_logicals(formula, cell, expected):
     res = translate_formula(formula, "Z1")
     assert eval(res.code, {"calc": calc, "np": np, "math": math, "data": CalcRange([[cell]])}) == expected
+
+
+@pytest.mark.parametrize(
+    ("formula", "cell", "expected"),
+    [
+        # Each result is LibreOffice 26.8's for a cell holding this text.
+        pytest.param("=ABS(A1*2)", "5", 10, id="times"),
+        pytest.param("=ABS(A1+A1)", "5", 10, id="plus"),
+        pytest.param("=ABS(-A1)", "5", 5, id="sign"),
+        pytest.param("=ABS(A1^2)", "5", 25, id="power"),
+        pytest.param("=ABS(A1%)", "5", 0.05, id="percent"),
+        pytest.param("=ABS(A1+1)", "TRUE", 2, id="logical_text"),
+        pytest.param("=ABS(A1*2)", "2001-01-02", 73786, id="date_text"),
+        pytest.param('=ABS("5"*2)', "x", 10, id="literal"),
+        pytest.param("=IF(TRUE();--LEFT(A1;2)*2;0)", "12ab", 24, id="text_function"),
+        pytest.param('=ABS((A1&"0")*2)', "5", 100, id="joined"),
+    ],
+)
+def test_arithmetic_reads_the_number_in_a_text(formula, cell, expected):
+    res = translate_formula(formula, "Z1", text_cells={"A1"})
+    assert eval(res.code, {"calc": calc, "np": np, "math": math, "data": CalcRange([[cell]])}) == pytest.approx(expected)
+
+
+def test_arithmetic_on_text_that_is_no_number_is_an_error():
+    # lo-logical-iferror A15: a NaN would compare as false and pick a branch of the IF.
+    assert exec_result(translate_formula('=IFERROR(IF("foo"+1<=1;0;1);"bad")', "Z1"), []) == "bad"
+
+
+def test_arithmetic_on_a_number_cell_stays_plain():
+    assert translate_formula("=ABS(A1*2)", "Z1").code == "np.abs((data * 2))"
+
+
+@pytest.mark.parametrize(
+    ("formula", "expected"),
+    [
+        # Each result is LibreOffice 26.8's.
+        pytest.param("=SUM(A1:A3;)", 16, id="sum"),
+        pytest.param("=COUNT(3;)", 2, id="count"),
+        pytest.param("=MAX(-3;)", 0, id="max"),
+        pytest.param("=AVERAGE(3;)", 1.5, id="average"),
+        pytest.param("=MATCH(3;A1:A3;)", 2, id="match_exact"),
+        pytest.param("=ROUND(2.567;)", 3, id="round"),
+        pytest.param("=PMT(0.01;12;100;;1)", -8.796909770132842, id="pmt"),
+        pytest.param("=IF(1>2;5;)", 0, id="if"),
+    ],
+)
+def test_left_out_argument_is_zero(formula, expected):
+    assert exec_result(translate_formula(formula, "Z1"), [[[5], [3], [8]]]) == pytest.approx(expected)
+
+
+def test_left_out_value_of_iferror_stays_native():
+    # =IFERROR(;"A") is an error in Calc.
+    assert not translate_formula('=IFERROR(;"A")', "Z1").ok
+
+
+def test_left_out_branch_inside_text_stays_native():
+    # =IF(TRUE();;3)&"x" is "x", not "0x".
+    assert not translate_formula('=IF(TRUE();;3)&"x"', "Z1").ok

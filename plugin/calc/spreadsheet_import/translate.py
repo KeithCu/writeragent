@@ -10,7 +10,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Collection, Mapping
 
 from plugin.contrib.calc_formula_parser import FunctionNode, OperandNode, OperatorNode, RangeNode, parse_formula
 from plugin.calc.spreadsheet_import.models import ReportCode, TranslationResult
@@ -50,8 +50,10 @@ MAX_CODE_CHARS = 1023
 
 
 class _CodegenState:
-    def __init__(self, cell_addr: str, names: Mapping[str, str] | None = None) -> None:
+    def __init__(self, cell_addr: str, names: Mapping[str, str] | None = None, text_cells: Collection[str] = ()) -> None:
         self.cell_addr: str = cell_addr
+        # Cells of the formula's own sheet that hold text now, as "A1".
+        self.text_cells: Collection[str] = text_cells
         # Named ranges by upper-case name -> absolute address ("$Sheet1.$A$1:$A$9"), when known.
         self.names: Mapping[str, str] = names or {}
         # Map canonical_key(plain range) -> index in data array.
@@ -331,7 +333,22 @@ def _emit_number_operand(node: Any, state: _CodegenState) -> str:
     if _may_be_range(node):
         # CalcRange arithmetic makes a blank NaN; Calc counts it as 0.
         return f"calc.arith_cells({expr})"
+    if _holds_text(node, state):
+        # Calc reads the number in a text, so "5"*2 is 10; Python repeats it, "55".
+        return f"calc.number({expr})"
     return f"({expr} * 1.0)" if _is_logical_node(node) else expr
+
+
+def _holds_text(node: Any, state: _CodegenState) -> bool:
+    """True for a text literal, a joined text, a function that returns text, and a single cell
+    that holds text when the sheet is imported (a cell of another sheet is not looked up)."""
+    if isinstance(node, OperatorNode):
+        return node.tvalue == "&"
+    if isinstance(node, FunctionNode):
+        return str(node.tvalue).upper().replace("_XLFN.", "") in _TEXT_RESULT_FUNCTIONS
+    if _ref_kind(node) == "cell":
+        return str(node.address).replace("$", "").upper() in state.text_cells
+    return _is_text_literal(node)
 
 
 def _emit_operator(node: OperatorNode, state: _CodegenState) -> str:
@@ -347,7 +364,7 @@ def _emit_operator(node: OperatorNode, state: _CodegenState) -> str:
         # ^ and * / (check -50% and 2^50%). The parser builds a postfix
         # operator node; rejecting that node drops a legal formula.
         if node.tvalue == "%":
-            expr = _emit_expr(node.left, state)
+            expr = _emit_number_operand(node.left, state)
             return f"({expr} * 0.01)"
         raise TranslationError("PARSE_ERROR", f"unsupported postfix op {node.tvalue}")
     if node.ttype != "operator-infix":
@@ -571,6 +588,13 @@ _NUMERIC_ARG_FUNCTIONS = frozenset({
     "COS", "COSH", "COT", "COTH", "CSC", "CSCH", "DEGREES", "EVEN", "EXP", "FACT", "INT", "LN",
     "LOG", "LOG10", "MOD", "ODD", "POWER", "RADIANS", "ROUND", "ROUNDDOWN", "ROUNDUP", "SEC",
     "SECH", "SIGN", "SIN", "SINH", "SQRT", "TAN", "TANH", "TRUNC",
+})
+
+
+# Functions whose result is text, which arithmetic reads as a number: --LEFT(A1;2) is common.
+_TEXT_RESULT_FUNCTIONS = frozenset({
+    "CHAR", "CLEAN", "CONCAT", "CONCATENATE", "DOLLAR", "FIXED", "LEFT", "LOWER", "MID", "PROPER",
+    "REPLACE", "REPT", "RIGHT", "SUBSTITUTE", "T", "TEXT", "TEXTJOIN", "TRIM", "UNICHAR", "UPPER",
 })
 
 
@@ -1539,11 +1563,16 @@ def _in_formula_order(range_names: list[str], ast: Any) -> list[str]:
 
 
 def _emit_with_ranges(
-    ast: Any, cell_addr: str, keep: list[str] | None, flags: list[str] | None = None, names: Mapping[str, str] | None = None
+    ast: Any,
+    cell_addr: str,
+    keep: list[str] | None,
+    flags: list[str] | None = None,
+    names: Mapping[str, str] | None = None,
+    text_cells: Collection[str] = (),
 ) -> tuple[_CodegenState, str]:
     """Register the formula's ranges in order (or exactly the ranges in *keep*, then the ISBLANK
     flags in *flags*), then emit the code."""
-    state = _CodegenState(cell_addr, names)
+    state = _CodegenState(cell_addr, names, text_cells)
     if keep is None:
         for node in ast:
             if isinstance(node, RangeNode):
@@ -1565,8 +1594,38 @@ _SEARCH_SETTING_CALL_RE = re.compile(
 )
 
 
+# Functions that read a left-out argument, as in SUM(A1:A3;) or MATCH(A1;B1:B9;), as 0
+# (svMissing in ScInterpreter::GetDouble, interpr4.cxx); COUNT(3;) is 2. Each was checked in LibreOffice 26.8.
+_LEFT_OUT_IS_ZERO = frozenset({
+    "AND", "AVERAGE", "COUNT", "COUNTA", "FV", "HLOOKUP", "INDEX", "IPMT", "LEFT", "MATCH", "MAX",
+    "MIN", "NPER", "OR", "PMT", "POWER", "PPMT", "PRODUCT", "PV", "RATE", "RIGHT", "ROUND",
+    "ROUNDDOWN", "ROUNDUP", "SUM", "TRUNC", "VLOOKUP",
+})
+
+
+def _fill_left_out_arguments(ast: Any) -> None:
+    """Write 0 for a left-out argument where Calc reads it as 0. IF(A1>0;5;) and IFERROR(A1;) give
+    an empty value, which the cell itself shows as 0 but a text around it would show as nothing, so
+    they are filled only as the whole formula."""
+    for node in ast:
+        if not isinstance(node, FunctionNode):
+            continue
+        name = str(node.tvalue).upper().replace("_XLFN.", "").removeprefix(_ANALYSIS_ADDIN_PREFIX)
+        if name in _LEFT_OUT_IS_ZERO or (name in ("IF", "IFERROR") and node is ast):
+            # IFERROR(;"A") is an error in Calc, so only the branches of IF and IFERROR are filled.
+            for arg in list(node.args or [])[0 if name in _LEFT_OUT_IS_ZERO else 1 :]:
+                if isinstance(arg, OperandNode) and arg.tsubtype == "none":
+                    arg.token.tvalue, arg.token.tsubtype = "0", "number"
+
+
 def translate_formula(
-    formula: str, cell_addr: str, *, functions_only: bool = False, search_mode: str = "", names: Mapping[str, str] | None = None
+    formula: str,
+    cell_addr: str,
+    *,
+    functions_only: bool = False,
+    search_mode: str = "",
+    names: Mapping[str, str] | None = None,
+    text_cells: Collection[str] = (),
 ) -> TranslationResult:
     """Parse and codegen one Calc formula to ``result = …`` Python.
 
@@ -1582,6 +1641,9 @@ def translate_formula(
 
     ``names`` maps the document's named ranges (upper-case name) to their absolute addresses, so a
     named column in a one-value position can be intersected like a literal range.
+
+    ``text_cells`` are the cells of the formula's own sheet that hold text ("A1"): arithmetic on
+    one of them reads the number in the text.
     """
     if not formula or not formula.strip().startswith("="):
         return TranslationResult(ok=False, reason="PARSE_ERROR")
@@ -1591,6 +1653,7 @@ def translate_formula(
         ast = parse_formula(normalized)
     except (SyntaxError, ValueError, IndexError):
         return TranslationResult(ok=False, reason="PARSE_ERROR")
+    _fill_left_out_arguments(ast)
 
     has_function: bool | None = None
     try:
@@ -1598,21 +1661,21 @@ def translate_formula(
         has_function = found_function
         if functions_only and not found_function:
             return TranslationResult(ok=False, has_function=False)
-        state, body = _emit_with_ranges(ast, cell_addr, None, names=names)
+        state, body = _emit_with_ranges(ast, cell_addr, None, names=names, text_cells=text_cells)
         # Emit again when intersection added a range (a bare data spelled before it may now
         # mean the list of ranges) or left one unread.
         if state.used != set(state._ranges) or len(state._ranges) != len({canonical_key(_split_trim_ref(n.address)[0]) for n in ast if isinstance(n, RangeNode)}):
             # An intersected range is not read: emit again without it so =PY() is not passed it. The
             # cells read instead are registered up front too, so every reference is spelled data[i].
             keep = _in_formula_order([name for name in state._range_names if canonical_key(name) in state.used], ast)
-            state, body = _emit_with_ranges(ast, cell_addr, keep, names=names)
+            state, body = _emit_with_ranges(ast, cell_addr, keep, names=names, text_cells=text_cells)
         if len(state.flag_names) > _MAX_BLANK_FLAGS:
             raise TranslationError("UNSUPPORTED_FUNCTION", f"more than {_MAX_BLANK_FLAGS} single cells tested for blank stay native")
         if state.flag_names:
             # The ISBLANK flags follow the ranges, so emit again with all of them known: every
             # argument is then spelled data[i] at its final place.
             keep = [name for name in state._range_names if canonical_key(name) in state.used]
-            state, body = _emit_with_ranges(ast, cell_addr, keep, state.flag_names, names=names)
+            state, body = _emit_with_ranges(ast, cell_addr, keep, state.flag_names, names=names, text_cells=text_cells)
     except TranslationError as exc:
         return TranslationResult(ok=False, reason=exc.reason, has_function=has_function)
     except IndexError:
