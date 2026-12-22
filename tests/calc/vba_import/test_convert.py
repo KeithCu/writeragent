@@ -7,10 +7,12 @@
 from __future__ import annotations
 
 import ast
+from unittest.mock import MagicMock, patch
 import zipfile
 
 import pytest
 
+from plugin.calc.vba_import import dialog
 from plugin.calc.vba_import.convert import Outcome, Plan, _defined_names, _new_script, _with_callers, _without_block, _Workbook
 from plugin.calc.vba_import.dialog import report
 from plugin.calc.vba_import.kinds import Kind
@@ -193,3 +195,12 @@ def test_the_report_names_what_stays_and_why():
     ]
     assert lines.split("\n\n")[-1].startswith("A cell keeps calling a function that can be converted when")
     assert "Macros" not in report(Plan(outcomes, {}, "", {}), macros_on=True)[0]
+
+
+def test_the_dialog_is_for_the_window_whose_menu_was_used():
+    ctx, frame = MagicMock(), MagicMock()
+    with patch.object(dialog, "msgbox") as msgbox, patch.object(dialog, "get_document_from_frame", return_value=None) as found, patch.object(dialog, "get_desktop") as desktop:
+        dialog.show_vba_dialog(ctx, frame)
+    found.assert_called_once_with(frame)
+    desktop.assert_not_called()
+    msgbox.assert_called_once_with(ctx, "Convert VBA Functions to Python", "Active document is not a spreadsheet.")

@@ -29,12 +29,14 @@ from plugin.calc.vba_import.scope import Blocker
 from plugin.calc.vba_import.survey import CallingCell, SurveyedFunction, called_names, replace_calls, survey
 from plugin.calc.vba_import.translate import TranslatedFunction, script
 from plugin.doc.text_helpers import get_document_path
+from plugin.doc.compound_undo import add_undo_action
 from plugin.framework.errors import best_effort
 from plugin.framework.i18n import _
 from plugin.framework.scratch_writer import load_scratch_document
 from plugin.framework.uno_context import create_property_value, get_ctx, get_desktop
 from plugin.scripting.document_scripts import get_calc_init_script, is_document_readonly_for_scripts, set_calc_init_script
 from plugin.scripting.named_scripts import script_body_hash
+from plugin.scripting.session_key import SessionKey, SessionKind
 from plugin.scripting.venv_worker import run_code_in_user_venv
 
 Cells = dict[tuple[str, str], CallingCell]  # by sheet name and address
@@ -258,7 +260,7 @@ def _without_block(code: str) -> str:
 
 def _check_script(code: str) -> None:
     """Run the script in a session of its own: a broken one would break every =PY() cell in the workbook."""
-    answer = run_code_in_user_venv("0", init_script=code, init_session_id=f"vba-check-{uuid.uuid4()}", init_script_hash=script_body_hash(code), python_tool_domain="")
+    answer = run_code_in_user_venv("0", init_script=code, init_session_id=SessionKey(SessionKind.ISOLATED, f"vba-check-{uuid.uuid4()}").wire(), init_script_hash=script_body_hash(code), python_tool_domain="")
     if answer.get("status") != "ok":
         raise NotConverted(_("Python could not run the converted functions: {0}").format(answer.get("message") or answer.get("error")))
 
@@ -291,7 +293,9 @@ def plan_conversion(doc: Any) -> Plan:
             outcome.why_not = python.message()
         else:
             functions[name] = python
-            clashes[name] = ", ".join(sorted(_defined_names(ast.parse(script([python]))) & taken))
+            code_of_one = ast.parse(script([python]))
+            imported = {alias.asname or alias.name for alias in ast.walk(code_of_one) if isinstance(alias, ast.alias)}
+            clashes[name] = ", ".join(sorted((_defined_names(code_of_one) | imported) & taken))
     for name in _with_callers({name for name, names in clashes.items() if names}, functions):
         outcomes[name].why_not = _("The initialization script already defines {0}.").format(clashes[name]) if clashes[name] else _("It calls a function that stays VBA.")
         del functions[name]
@@ -312,10 +316,17 @@ def plan_conversion(doc: Any) -> Plan:
 
 def apply(doc: Any, plan: Plan) -> None:
     """Store the functions in *doc* and change the cells, as one undo step."""
+    before = get_calc_init_script(doc)
     _store_script(doc, plan.script)
-    undo = doc.getUndoManager()
-    undo.enterUndoContext(_("Convert VBA functions to Python"))
+
+    def swap(old: str, new: str) -> None:
+        if get_calc_init_script(doc) == old:  # not edited since
+            set_calc_init_script(doc, new)
+
+    undo, title = doc.getUndoManager(), _("Convert VBA functions to Python")
+    undo.enterUndoContext(title)
     try:
+        add_undo_action(undo, title, lambda: swap(plan.script, before), lambda: swap(before, plan.script))
         for place, formula in plan.formulas.items():
             _uno_cell(doc, plan.cells[place]).setFormula(formula)
     finally:

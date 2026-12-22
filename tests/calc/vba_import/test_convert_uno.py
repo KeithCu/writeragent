@@ -71,6 +71,9 @@ def test_convert_cells_uno(ctx, doc):
         set_calc_init_script(doc, "fee = 5")
         with patch.object(convert, "_shown", lambda cell: 6.0):
             assert [o.why_not for o in plan_conversion(doc).outcomes][:2] == ["The initialization script already defines fee.", ""]
+        set_calc_init_script(doc, "vba = 5")
+        with patch.object(convert, "_shown", lambda cell: 6.0):
+            assert plan_conversion(doc).outcomes[0].why_not == "The initialization script already defines vba."
         set_calc_init_script(doc, "x = 5")
         with patch.object(convert, "_shown", lambda cell: 6.0):  # every cell shows 6 before and after
             assert [o.why_not for o in plan_conversion(doc).outcomes][:2] == ["", ""]
@@ -91,8 +94,14 @@ def test_convert_cells_uno(ctx, doc):
         assert sheet.getCellRangeByName("C1").getFormula().upper() == "{=FEE(A1:A2)}"
         assert dates.getCellRangeByName("B1").getFormula().upper() == "=FEE($A$1)"
         assert get_calc_init_script(doc).startswith("x = 5\n\n\n# --- VBA functions, converted by WriterAgent ---\nimport writeragent.scripting.vba as vba\n")
-        doc.getUndoManager().undo()
-        assert now() == before
+        undo = doc.getUndoManager()
+        undo.undo()
+        assert now() == before and get_calc_init_script(doc) == "x = 5"
+        undo.redo()
+        assert get_calc_init_script(doc) == plan.script
+        set_calc_init_script(doc, "x = 6")  # the user's own change stays
+        undo.undo()
+        assert now() == before and get_calc_init_script(doc) == "x = 6"
     finally:
         # Later tests get the same pooled document.
         doc.BasicLibraries.removeLibrary("VBAProject")

@@ -174,6 +174,7 @@ One rule: **a line the parser does not understand refuses the function that hold
 **Known differences that are accepted:**
 
 - `Integer` and `Long` arithmetic that overflows is an error in Excel. The Python gives the correct larger number, also when it is stored in or returned as a typed whole number.
+- Whole numbers above 2^53 are exact here, and a `Double` in VBA has about 15 digits: `x * x - 1E+16` for 100000001 gives 200000001 instead of 200000000.
 - `And`, `Or` and `IIf` evaluate everything in VBA. `x <> 0 And 1 / x > 1` and `IIf(x = 0, 0, 1 / x)` are errors in Excel for 0, and give `False` and `0` here.
 - Excel shows `#VALUE!` for any error inside a function. `=PY()` shows the kind: `#DIV/0!`, `#NUM!`, `#VALUE!`.
 - A function that returns the text `"#N/A"` shows text in Excel and a real `#N/A` error here.
@@ -219,7 +220,7 @@ A menu item, **Convert VBA Functions to Python…** ([dialog.py](../../plugin/ca
 >
 > Bonus stays VBA. Sheet1.D7 gave 120.0 instead of 121.0. Cells that call it: 9.
 
-A reason names the line and the word that caused it. One undo step takes back the cells. The script block stays, because it is a document property that undo does not reach; unused functions do no harm.
+A reason names the line and the word that caused it. One undo step takes back the cells and the initialization script. A script that was edited since stays as it is.
 
 It ships in WriterAgent first. LibrePy and the compute bundle get the helper module at once, so that converted workbooks run there, and the menu item only if it is wanted.
 

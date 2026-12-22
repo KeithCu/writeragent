@@ -12,7 +12,7 @@ from plugin.calc.vba_import.convert import NotConverted, apply, plan_conversion
 from plugin.chatbot.dialogs import DismissDialogListener, load_writeragent_dialog, msgbox, run_dialog_with_listeners, set_control_visible
 from plugin.framework.doc_type import is_calc
 from plugin.framework.i18n import _
-from plugin.framework.uno_context import create_property_value, get_desktop
+from plugin.framework.uno_context import create_property_value, get_desktop, get_document_from_frame
 from plugin.framework.uno_listeners import BaseActionListener
 
 if TYPE_CHECKING:
@@ -62,8 +62,9 @@ def _loads_basic_code(ctx: Any) -> bool:
     return provider.createInstanceWithArguments("com.sun.star.configuration.ConfigurationAccess", (node,)).getPropertyValue("Load")
 
 
-def show_vba_dialog(ctx: Any) -> None:
-    doc = get_desktop(ctx).getCurrentComponent()
+def show_vba_dialog(ctx: Any, frame: Any = None) -> None:
+    """*frame*: the window whose menu was used; None for the active one."""
+    doc = get_desktop(ctx).getCurrentComponent() if frame is None else get_document_from_frame(frame)
     title = _("Convert VBA Functions to Python")
     if not is_calc(doc):
         msgbox(ctx, title, _("Active document is not a spreadsheet."))
