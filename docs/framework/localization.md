@@ -5,7 +5,7 @@ This document describes how translated UI strings are produced, loaded at runtim
 ## What ships today
 
 - **GNU gettext** (`.pot` template, per-locale `writeragent.po`, compiled `writeragent.mo` under `locales/<lang>/LC_MESSAGES/`).
-- **Runtime loading** in [`plugin/framework/i18n.py`](../plugin/framework/i18n.py): `init_i18n()` installs a `gettext.translation` for domain `writeragent`; user code wraps strings with `_()`.
+- **Runtime loading** in [`plugin/framework/i18n.py`](../plugin/framework/i18n.py): `init_i18n()` installs a `gettext.translation` for domain `writeragent`; user code wraps strings with `_()`. Standalone compute bundles without `queue_executor` install `gettext.NullTranslations` directly.
 - **Locale source**: LibreOffice’s UI locale from configuration path `/org.openoffice.Setup/L10N` → property `ooLocale` (see `get_lo_locale()`). Values like `en-US` are normalized to gettext-style `en_US`. If lookup fails, the code falls back to `en_US` so behavior stays predictable in tests or early init.
 - **Missing strings**: `fallback=True` on the translation object means untranslated or absent catalogs show the English `msgid`.
 
