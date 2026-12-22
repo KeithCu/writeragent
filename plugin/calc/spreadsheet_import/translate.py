@@ -679,6 +679,10 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
         # The statistics rows (standard errors, r2, F, ...) are not ported, so a formula that asks
         # for them keeps the native formula: INDEX(LOGEST(...;TRUE();TRUE());2;1) is a standard error.
         raise TranslationError("UNSUPPORTED_FUNCTION", f"{name} statistics stay native")
+    if name == "INDEX" and all(f in _INTERSECTION_CONTEXT for f in state.func_stack) and _index_picks_a_line(list(node.args or []), state):
+        # A formula that wants one value reads the cell of that row or column on its own line, which
+        # moves with the formula and not with the range. =PY() cannot know where it is.
+        raise TranslationError("UNSUPPORTED_FUNCTION", "INDEX of a whole row or column stays native where one value is needed")
     if _error_input_ref(name, list(node.args or [])):
         raise TranslationError("UNSUPPORTED_FUNCTION", f"{name} of a reference stays native (an error there stops =PY() before {name} runs)")
     intersect = name in _ONE_VALUE_FUNCTIONS and all(f in _INTERSECTION_CONTEXT for f in state.func_stack)
@@ -786,10 +790,6 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
             if isinstance(arg_nodes[i], (FunctionNode, OperatorNode)):
                 args[i] = f"lambda: {args[i]}"
     code = emitted(args)
-    if name == "INDEX" and one_value_context:
-        # INDEX(I108:J109;0;1) is the column I108:I109, and a formula that wants one value reads
-        # its cell on the formula's own row, as for a range written in place.
-        code = f"{code[:-1]}{_index_line_cells(arg_nodes, state)})"
     if name == "INDEX" and _index_gives_sumx_reference(node, state):
         # INDEX returns a plain list, so a reference it gives loses its cell types: pass it as a range.
         code = f"calc.ref_cells({code})"
@@ -902,29 +902,16 @@ def _is_false_literal(node: Any) -> bool:
     return isinstance(node, FunctionNode) and str(node.tvalue).upper() == "FALSE" and not node.args
 
 
-def _index_line_cells(args: list[Any], state: _CodegenState) -> str:
-    """The on_row and on_column arguments of calc.index: the source's cells on the formula's row and
-    column, which Calc reads when a row or column argument is 0 or left out.
-
-    Empty when every position is a number other than 0, when the source is not a range written in the
-    formula or a named range, or when it has no cell on the formula's row or column. A range of one
-    row has no whole column to intersect, and one of one column no whole row.
-    """
+def _index_picks_a_line(args: list[Any], state: _CodegenState) -> bool:
+    """True for an INDEX written to give a whole row or column of a range: INDEX(A1:C3;0;2), INDEX(A1:C3;2)."""
     box = _source_box(args[0], state)
     if box is None:
-        return ""
-    prefix, sc, sr, ec, er = box
-    # INDEX(A1:C3;2) is the whole second row.
-    whole = len(args) < 3 and sc != ec and sr != er
-    if not whole and not any(arg is None or _ref_kind(arg) or _is_false_literal(arg) for arg in args[1:3]):
-        return ""
-    col, row = parse_address(state.cell_addr.replace("$", ""))
-    code = ""
-    if sr != er and sr <= row <= er:
-        code += f", on_row={state.ref_expr(f'{prefix}{format_address(sc, row)}:{format_address(ec, row)}')}"
-    if sc != ec and sc <= col <= ec:
-        code += f", on_column={state.ref_expr(f'{prefix}{format_address(col, sr)}:{format_address(col, er)}')}"
-    return code
+        return False
+    _sheet, sc, sr, ec, er = box
+    if len(args) == 2:
+        return (sc != ec and sr != er) or (_is_false_literal(args[1]) and (sc != ec or sr != er))
+    # The row 0 of a one-row range is that row's one cell.
+    return (sr != er and _is_false_literal(args[1])) or (sc != ec and _is_false_literal(args[2]))
 
 
 def _index_gives_sumx_reference(node: FunctionNode, state: _CodegenState) -> bool:
