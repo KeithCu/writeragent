@@ -10,7 +10,7 @@ references do not materialize full spreadsheet dimensions.
 
 from __future__ import annotations
 
-from plugin.calc.address_utils import index_to_column, qualify_a1, split_axis, split_sheet_prefix
+from plugin.calc.address_utils import MAX_COL, MAX_ROW, index_to_column, qualify_a1, split_axis, split_sheet_prefix
 
 
 def clip_workbook_data_ranges(ranges: list[str], *, sheet_bounds: dict[str, tuple[int, int]] | None, current_sheet: str | None = None) -> list[str]:
@@ -33,7 +33,11 @@ def _clip_one_range(range_ref: str, sheet_bounds: dict[str, tuple[int, int]], *,
 
     end_col, end_row = sheet_bounds[resolved_sheet]
 
-    clipped = f"{start}1:{end}{end_row + 1}" if kind == "col" else f"A{start}:{index_to_column(end_col)}{end}"
+    if (start, end) in (("A", index_to_column(MAX_COL)), ("1", str(MAX_ROW + 1))):
+        # The whole sheet, as in =INDEX($A:$XFD;5;2).
+        clipped = f"A1:{index_to_column(end_col)}{end_row + 1}"
+    else:
+        clipped = f"{start}1:{end}{end_row + 1}" if kind == "col" else f"A{start}:{index_to_column(end_col)}{end}"
     # PyFormula.compose re-quotes the sheet by its own rule when it writes the =PY() data argument,
     # so this only has to hand it a reference split_sheet_prefix can read back.
     return qualify_a1(sheet, clipped) if sheet else clipped

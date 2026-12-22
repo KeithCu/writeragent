@@ -667,6 +667,7 @@ def _intersect_range_arg(arg: Any, state: _CodegenState, *, as_range: bool = Fal
 
 def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     raw_name = str(node.tvalue).upper().replace("_XLFN.", "")
+    raw_name = _EXCEL_2010_NAMES.get(raw_name, raw_name)
     if raw_name in _NATIVE_DOUBLE_ADDINS:
         raise TranslationError("UNSUPPORTED_FUNCTION", f"add-in variant {raw_name} differs from built-in helper")
     name = raw_name if raw_name in FUNCTION_EMITTERS else raw_name.removeprefix(_ANALYSIS_ADDIN_PREFIX)
@@ -1098,6 +1099,25 @@ def _numbers_agg(name: str, call: str, extra: str = "") -> Callable[[list[str]],
     return _arity(name, 1, None, build)
 
 
+# Excel 2010 names that are the older function under a new name, with the same arguments.
+_EXCEL_2010_NAMES = {
+    "BINOM.DIST": "BINOMDIST",
+    "COVARIANCE.P": "COVAR",
+    "EXPON.DIST": "EXPONDIST",
+    "GAMMA.DIST": "GAMMADIST",
+    "GAMMA.INV": "GAMMAINV",
+    "LOGNORM.INV": "LOGINV",
+    "NORM.DIST": "NORMDIST",
+    "PERCENTILE.INC": "PERCENTILE",
+    "POISSON.DIST": "POISSON",
+    "STDEV.P": "STDEVP",
+    "STDEV.S": "STDEV",
+    "T.TEST": "TTEST",
+    "VAR.P": "VARP",
+    "VAR.S": "VAR",
+    "WEIBULL.DIST": "WEIBULL",
+}
+
 # Calc function name -> emitter. Each emitter takes the arguments already spelled as Python
 # (data, data[i], literals) and returns one expression; a wrong argument count raises
 # TranslationError("UNSUPPORTED_ARITY"). Every calc.NAME( an emitter writes must be in
@@ -1293,9 +1313,11 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "RANK": _calc("rank", 2, 3),
     "LARGE": _calc("large", 2, 2),
     "SMALL": _calc("small", 2, 2),
-    "CORREL": _exact("CORREL", 2, "np.corrcoef(np.asarray({0}).ravel(), np.asarray({1}).ravel())[0, 1]"),
+    # CORREL and PEARSON are the same calculation in Calc.
+    "CORREL": _calc("pearson", 2, 2),
     # COVAR is population covariance (ocCovar -> ScCovarianceP, interpr3.cxx).
     "COVAR": _exact("COVAR", 2, "np.cov(np.asarray({0}).ravel(), np.asarray({1}).ravel(), bias=True)[0, 1]"),
+    "COVARIANCE.S": _exact("COVARIANCE.S", 2, "np.cov(np.asarray({0}).ravel(), np.asarray({1}).ravel())[0, 1]"),
     "MODE": _calc("mode", 1),
     "AVERAGEA": _calc("averagea", 1),
     "TEXT": _arity("TEXT", 2, 2, _emit_text),
@@ -1542,6 +1564,7 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "GAMMALN.PRECISE": _calc("gammaln_precise", 1, 1),
     "MODE.SNGL": _calc("mode_sngl", 1),
     "NORM.INV": _calc("norm_inv", 3, 3),
+    "NORM.S.DIST": _exact("NORM.S.DIST", 2, "calc.normdist({0}, 0, 1, {1})"),
     "NORM.S.INV": _calc("norm_s_inv", 1, 1),
     "PERCENTRANK.INC": _calc("percentrank_inc", 2, 3),
     "QUARTILE.INC": _calc("quartile_inc", 2, 2),
