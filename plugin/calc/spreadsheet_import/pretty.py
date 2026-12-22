@@ -124,7 +124,7 @@ def _render(node: ast.expr, indent: str, minimum: int, column: int | None = None
     inner = indent + _INDENT
     if isinstance(node, ast.IfExp):
         # One line per branch: "x if test", then "else y if test2", then "else z".
-        lines = []
+        lines: list[str] = []
         branch: ast.expr = node
         while isinstance(branch, ast.IfExp):
             lead = "else " if lines else ""
