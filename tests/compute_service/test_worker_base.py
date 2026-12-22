@@ -492,6 +492,55 @@ def test_run_worker_stdio_loop_oversized_result_recovers(monkeypatch: pytest.Mon
     assert res2["id"] == "req-2"
 
 
+def test_run_worker_stdio_loop_oversized_result_preserves_session_reset(monkeypatch: pytest.MonkeyPatch) -> None:
+    """RESULT_TOO_LARGE copies session_reset=True from the dropped result and omits it otherwise."""
+    import io
+    import types
+    from compute_service.worker_stdio import run_worker_stdio_loop
+    from plugin.framework.ipc import pack_pickle_frame, read_pickle_frame
+
+    reqs = [
+        {"id": "req-reset-true", "session_reset": True},
+        {"id": "req-reset-absent"},
+        {"id": "req-reset-false", "session_reset": False},
+    ]
+    fake_stdin = io.BytesIO(b"".join(pack_pickle_frame(r) for r in reqs))
+    fake_stdout = io.BytesIO()
+
+    monkeypatch.setattr(sys, "stdin", types.SimpleNamespace(buffer=fake_stdin))
+    monkeypatch.setattr(sys, "stdout", types.SimpleNamespace(buffer=fake_stdout))
+
+    def handler(req: dict) -> dict:
+        out = {"id": req["id"], "status": "ok", "big": b"x" * 2000}
+        if "session_reset" in req:
+            out["session_reset"] = req["session_reset"]
+        return out
+
+    assert run_worker_stdio_loop(handler, max_payload_bytes=1024) == 0
+
+    fake_stdout.seek(0)
+    ready = read_pickle_frame(fake_stdout, max_payload_bytes=1024)
+    assert isinstance(ready, dict) and ready["status"] == "ready"
+
+    res_true = read_pickle_frame(fake_stdout, max_payload_bytes=1024)
+    assert isinstance(res_true, dict)
+    assert res_true["id"] == "req-reset-true"
+    assert res_true["code"] == "RESULT_TOO_LARGE"
+    assert res_true["session_reset"] is True
+
+    res_absent = read_pickle_frame(fake_stdout, max_payload_bytes=1024)
+    assert isinstance(res_absent, dict)
+    assert res_absent["id"] == "req-reset-absent"
+    assert res_absent["code"] == "RESULT_TOO_LARGE"
+    assert "session_reset" not in res_absent
+
+    res_false = read_pickle_frame(fake_stdout, max_payload_bytes=1024)
+    assert isinstance(res_false, dict)
+    assert res_false["id"] == "req-reset-false"
+    assert res_false["code"] == "RESULT_TOO_LARGE"
+    assert "session_reset" not in res_false
+
+
 def test_run_worker_stdio_loop_catches_base_exception(monkeypatch: pytest.MonkeyPatch) -> None:
     """BaseException in user code is caught and returned as error frame without killing worker."""
     import io
