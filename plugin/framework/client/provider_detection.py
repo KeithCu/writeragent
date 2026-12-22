@@ -23,6 +23,8 @@ from plugin.framework.errors import ConfigError
 from plugin.framework.url_utils import get_url_hostname, host_matches, normalize_endpoint_url
 
 
+_GOOGLE_HOST = "generativelanguage.googleapis.com"
+
 # First match wins. Keys are disjoint under host_matches (exact or subdomain).
 # The "ollama" hostname is here; port 11434 / 1234 are extra rules below it.
 _PROVIDER_HOSTS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -36,7 +38,7 @@ _PROVIDER_HOSTS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("cerebras", ("api.cerebras.ai",)),
     ("xai", ("api.x.ai",)),
     ("anthropic", ("api.anthropic.com",)),
-    ("google", ("generativelanguage.googleapis.com",)),
+    ("google", (_GOOGLE_HOST,)),
     ("zai", ("z.ai",)),
     ("nvidia", ("integrate.api.nvidia.com", "api.nvidia.com")),
     ("huggingface", ("router.huggingface.co",)),
@@ -77,6 +79,22 @@ def get_provider_from_endpoint(endpoint: str) -> str | None:
     if is_local_host(host) and port == 1234:
         return "lmstudio"
     return None
+
+
+def canonical_model_id(model_id: str, endpoint: str) -> str:
+    """The id form used for lookups and requests on *endpoint*.
+
+    Google's model list returns ``models/gemini-…`` while the catalog and the
+    chat API use ``gemini-…``, so the prefix is dropped on Google's host. Other
+    servers may use ``models/…`` as a real id, so theirs is returned unchanged.
+    Reads the host only, so a half-typed port does not raise.
+    """
+    if not model_id.startswith("models/"):
+        return model_id
+    host = get_url_hostname(normalize_endpoint_url(endpoint)).lower()
+    if not host_matches(host, _GOOGLE_HOST):
+        return model_id
+    return model_id.removeprefix("models/")
 
 
 def is_local_host(host: str) -> bool:

@@ -341,7 +341,6 @@ def test_compute_disposed_document_sets_closed_message(monkeypatch):
     assert called_background is False
 
 
-
 def test_busy_click_does_not_clear_or_reschedule(monkeypatch):
     dlg_obj, fake_dlg = _make_dialog()
     sentinel = {"status": "ok", "result": {"sentinel": True}}

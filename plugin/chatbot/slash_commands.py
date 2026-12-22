@@ -31,7 +31,7 @@ from plugin.framework.doc_type import DocumentType, get_document_type
 from plugin.framework.i18n import N_, _
 from plugin.framework.send_cancellation import SendCancellation, is_cancelled
 from plugin.chatbot.send_state import spawn_scope, SendEvent, SendEventKind
-from plugin.chatbot.tool_loop_actions import assign_send_outcome
+from plugin.chatbot.tool_loop_actions import assign_send_outcome, openai_tool_schemas
 
 if TYPE_CHECKING:
     from plugin.chatbot.compaction import CompactResult
@@ -665,16 +665,11 @@ def try_dispatch_slash_on_send_click(host: SlashHost) -> bool:
 
 def tool_schemas_for_slash_compact(host: SlashHost, ctx: Any) -> list[Any]:
     """OpenAI tool schemas for ``/compact`` — same shape as the main tool loop."""
-    from plugin.app import get_tools
-
-    model = host.slash_document_model()
-    doc_type_str = host.cached_doc_type or "writer"
-    return get_tools().get_schemas(
-        "openai",
-        doc_type=doc_type_str,
+    return openai_tool_schemas(
+        doc_type=host.cached_doc_type or "writer",
         uno_services_supported=host.cached_uno_services,
         ctx=ctx,
-        doc=model,
+        doc=host.slash_document_model(),
     )
 
 

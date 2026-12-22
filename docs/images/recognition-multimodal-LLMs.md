@@ -46,7 +46,7 @@ Status as of PR #364 and related multimodal work. Code paths below are live; do 
 
 | Item | Location | Notes |
 |------|----------|-------|
-| `has_native_vision(model_id, endpoint)` | [`model_fetcher.py`](../../plugin/framework/client/model_fetcher.py) | Tiered: `vision_support_map` (explicit False wins) → in-process provider memos (OpenRouter/Together/DeepSeek `input_modalities`, Mistral `capabilities.vision`, and Anthropic `capabilities.image_input.supported` from `/v1/models`; xAI `input_modalities` from `/v1/language-models`; LM Studio `capabilities.vision` from `/api/v1/models`; Ollama `POST /api/show`) → `DEFAULT_MODELS` / `PROVIDER_VISION` fallback when API fetch failed or provider has no vision API (`ModelCapability.VISION` → True, `PROVIDER_VISION` Google → True, catalog row without `VISION` → False) → None. The UI thread never fetches: it schedules background resolution and returns None (unknown). Off the UI thread, a cold memo fetches inline. Stored config answers are read but never written by lookups (in-process memo only; `set_native_vision_support` writes only for user settings / image error recovery). Callers attach images on `is True` and hide `image_get` on `is False`. No name heuristics. |
+| `has_native_vision(model_id, endpoint)` | [`model_fetcher.py`](../../plugin/framework/client/model_fetcher.py) | Tiered: `vision_support_map` (explicit False wins) → in-process provider memos (OpenRouter/Together/DeepSeek `input_modalities`, Mistral `capabilities.vision`, and Anthropic `capabilities.image_input.supported` from `/v1/models`; xAI `input_modalities` from `/v1/language-models`; LM Studio `capabilities.vision` from `/api/v1/models`; Ollama `POST /api/show`) → `DEFAULT_MODELS` / `PROVIDER_VISION` fallback when API fetch failed or provider has no vision API (`ModelCapability.VISION` → True, `PROVIDER_VISION` Google → True, catalog row without `VISION` → False) → None. The UI thread never fetches: it schedules a background lookup and answers from the catalog, or None when the catalog has no answer. Off the UI thread, a cold memo fetches inline. Stored config answers are read but never written by lookups (in-process memo only; `set_native_vision_support` writes only for user settings / image error recovery). Callers attach images on `is True` and hide `image_get` on `is False`. No name heuristics. |
 | `set_native_vision_support(model_id, endpoint, supported)` | same | Persists to `vision_support_map` |
 | `query_ollama_model_capabilities` | same | Cached Ollama `/api/show` probe (shared cache also keeps runtime `num_ctx` for the #570 crash sentence; never trained `model_info["*.context_length"]`) |
 | Vision models in catalog | [`default_models.py`](../../plugin/framework/default_models.py) | Minimal fallback only for providers whose `/models` API does not report vision (Groq `qwen/qwen3.8-27b`, Z.ai `glm-5.3-flash`, `glm-5.3-flashx`) |
@@ -173,9 +173,9 @@ Priority order for `has_native_vision(model_id, endpoint)`:
    - xAI (`input_modalities` + `aliases`) from `/v1/language-models`.
    - LM Studio (`capabilities.vision`, keyed by `key`) from `/api/v1/models`.
    - Ollama: `POST /api/show` → `capabilities` contains `"vision"`.
-   Lookups check warm in-process memos without I/O. When cold, calls on the UI thread never fetch; they schedule a background lookup and return `None` (unknown). Calls off the UI thread fetch inline. Lookups never persist provider answers to `vision_support_map`.
+   Lookups check warm in-process memos without I/O. When cold, calls on the UI thread never fetch; they schedule a background lookup and answer from the catalog, or `None` when the catalog has no answer. Calls off the UI thread fetch inline. Lookups never persist provider answers to `vision_support_map`.
 4. **Static catalog and provider-wide defaults** (fallback only when the API fetch failed or the provider has no vision API):
-   - `DEFAULT_MODELS` entries with `ModelCapability.VISION` → `True` (Groq / Z.ai).
+   - `DEFAULT_MODELS` entries with `ModelCapability.VISION` → `True` (Anthropic / Groq / Z.ai).
    - `PROVIDER_VISION` → `True` for `google`.
    - Catalog row without `VISION` (`caps != ModelCapability.NONE`) → `False`.
    - Else `None`. No name heuristics.
@@ -184,7 +184,7 @@ Priority order for `has_native_vision(model_id, endpoint)`:
 
 | Provider | Field | List URL | Smart default |
 |---|---|---|---|
-| Anthropic (`anthropic`) | `capabilities.image_input.supported` | `GET /v1/models` | Live lookup |
+| Anthropic (`anthropic`) | `capabilities.image_input.supported` | `GET /v1/models` | Live lookup, then catalog |
 | Google Gemini (`google`) | — | — | `PROVIDER_VISION` (`True`) |
 | OpenRouter (`openrouter`) | `architecture.input_modalities` | `GET /v1/models` | Live lookup |
 | Together (`together`) | `input_modalities` | `GET /v1/models` | Live lookup |

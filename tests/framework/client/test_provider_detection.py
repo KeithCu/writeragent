@@ -1,6 +1,10 @@
 import pytest
 
-from plugin.framework.client.provider_detection import get_provider_from_endpoint, is_local_host
+from plugin.framework.client.provider_detection import (
+    canonical_model_id,
+    get_provider_from_endpoint,
+    is_local_host,
+)
 
 def test_get_provider_from_endpoint():
     assert get_provider_from_endpoint("https://api.together.xyz/v1") == "together"
@@ -46,3 +50,20 @@ def test_invalid_endpoint_details_hide_secrets(endpoint, secrets):
     for secret in secrets:
         assert secret not in shown
         assert secret not in tb
+
+
+@pytest.mark.parametrize(
+    ("model_id", "endpoint", "expected"),
+    [
+        ("models/gemini-3.1-pro", "https://generativelanguage.googleapis.com", "gemini-3.1-pro"),
+        ("models/gemini-3.1-pro", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.1-pro"),
+        ("gemini-3.1-pro", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.1-pro"),
+        ("models/gemini-4-helium", "http://localhost:8080", "models/gemini-4-helium"),
+        ("models/gemini-4-helium", "https://openrouter.ai/api", "models/gemini-4-helium"),
+        ("models/gemini-4-helium", "", "models/gemini-4-helium"),
+        ("models/gemini-4-helium", "http://localhost:1a34", "models/gemini-4-helium"),
+        ("models/gemini-4-helium", "http://[::1", "models/gemini-4-helium"),
+    ],
+)
+def test_canonical_model_id(model_id, endpoint, expected):
+    assert canonical_model_id(model_id, endpoint) == expected

@@ -910,6 +910,17 @@ def test_resolve_context_window_does_not_fetch_v1_models():
         mock_sync.assert_not_called()
 
 
+def test_resolve_context_window_anthropic_without_live_list():
+    _clear_v1_context_cache_keys("api.anthropic.com")
+    client = DummyClient(
+        provider="anthropic",
+        endpoint="https://api.anthropic.com",
+        model="claude-sonnet-5-6",
+    )
+    window = MF.resolve_context_window(client)
+    assert isinstance(window, int) and window > 0
+
+
 def test_compact_session_max_tokens_never_reads_chat_max_tokens():
     session = DummySession(_history_3x1000())
     client = DummyClient()
