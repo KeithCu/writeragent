@@ -120,7 +120,7 @@ Both engines ran the same scripts, and value, printed text and errors were compa
 | Scripts | Compared | Real differences |
 |---|---:|---|
 | Docstring examples of NumPy, pandas, SciPy, SymPy, scikit-learn, NetworkX and the standard library | 33,370 | none; 16 more agree with CPython than on today's engine |
-| Distinct cells the Calc converter made from 25 public workbooks, with the workbooks' values | 2,639 | none |
+| Distinct cells the Calc converter made from 24 public workbooks, with the workbooks' values | 2,639 | none |
 | Cells of the demo workbook | 34 | none |
 | Notebook and documentation examples in this repo | 346 | none |
 
