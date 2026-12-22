@@ -14,6 +14,7 @@ import time
 import types
 import weakref
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -21,7 +22,7 @@ from plugin.contrib.smolagents import local_python_executor as lpe
 from plugin.contrib.smolagents.local_python_executor import ExecutionTimeoutError, InterpreterError, LocalPythonExecutor
 from plugin.scripting.venv import compiled_executor
 from plugin.scripting.venv.compiled_executor import CompiledPythonExecutor
-from tests.scripting.sandbox_support import refuse_sigalrm
+from tests.scripting.sandbox_support import refuse_sigalrm, sandbox_run
 
 _LIMIT = "exceeded the maximum execution time"
 
@@ -691,3 +692,52 @@ def test_compiled_cells_are_reused_and_bounded(monkeypatch: pytest.MonkeyPatch) 
         executor(code)
     (guards,) = compiled_executor._guard_sets.values()
     assert [key[0] for key in guards.codes] == ["2", "3"]
+
+
+# ---------------------------------------------------------------------------
+# Selecting the engine
+# ---------------------------------------------------------------------------
+
+
+def test_setting_is_on_by_default() -> None:
+    from plugin.framework.config_schema import resolve_default
+
+    assert resolve_default("scripting.python_compiled") is True
+
+
+def test_global_in_an_init_function_ends_with_its_namespace() -> None:
+    from plugin.scripting.venv.venv_sandbox import reset_sandbox_session
+
+    init = "_n = 0\nn = 0\ndef bump():\n    global _n, n, extra\n    _n += 1\n    n = extra = _n\n    return n"
+    cell = "[bump(), bump(), n]"
+    sid = "calc:init-global"
+
+    def run(session_id: str | None) -> Any:
+        return sandbox_run(cell, session_id=session_id, init_script=init, init_session_id=f"{sid}:init")["result"]
+
+    try:
+        assert [run(None), run(None)] == [[1, 2, 0], [1, 2, 0]]
+        # A shared namespace keeps the change, and so do the functions it was seeded with.
+        assert [run(sid), run(sid)] == [[1, 2, 0], [3, 4, 0]]
+    finally:
+        reset_sandbox_session(sid)
+
+
+def test_default_policy_compiles_cell_init_script_and_library() -> None:
+    """Only the compiled engine runs ``global``, so a value from each of the three shows that it ran them all."""
+    from plugin.scripting.venv.venv_sandbox import reset_sandbox_session
+    from tests.scripting.test_named_scripts import _helpers_rpc
+
+    bodies = {"Helpers": "n = 0\ndef bump():\n    global n\n    n += 1\n    return n\n"}
+    init = "total = 0\ndef add(x):\n    global total\n    total += x\n    return total"
+    cell = "import writeragent as wa\nc = 0\ndef f():\n    global c\n    c = add(2) + wa.scripts.Helpers.bump()\nf()\nc"
+    sid = "calc:engine"
+    try:
+        with patch("plugin.scripting.named_scripts.call_host_tool", side_effect=_helpers_rpc(bodies)):
+            res = sandbox_run(cell, session_id=sid, init_script=init, init_session_id=f"{sid}:init")
+        assert res.get("status") == "ok", res
+        assert res.get("result") == 3
+        # The other engine starts with an executor of its own.
+        assert sandbox_run("c", session_id=sid, sandbox_policy={"compiled": False})["status"] == "error"
+    finally:
+        reset_sandbox_session(sid)

@@ -32,11 +32,9 @@ _ALLOW_ALL_NOTE = (
     "All other non-internal imports are allowed. Extra modules in Settings override this list; "
     "each also allows name.*."
 )
-# Maps every AST stmt/expr node type absent from local_python_executor._HANDLERS
-# to (compact_label, full_label). Tested against AST subclasses in test_import_policy.
+# Maps every AST stmt/expr node type that is absent from local_python_executor._HANDLERS
+# and from compiled_executor.EXTRA_SYNTAX to (compact_label, full_label). Tested against AST subclasses in test_import_policy.
 BLOCKED_SYNTAX_LABELS: dict[str, tuple[str, str]] = {
-    "Global": ("global", "global"),
-    "Nonlocal": ("nonlocal", "nonlocal"),
     "Yield": ("yield", "yield"),
     "YieldFrom": ("yield from", "yield from"),
     "AsyncFunctionDef": ("async/await", "async / await (async def, async for, async with, await)"),

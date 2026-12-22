@@ -132,6 +132,7 @@ def test_venv_policy_lists_blocked_syntax() -> None:
     import ast
     from plugin.contrib.smolagents.local_python_executor import _HANDLERS
     from plugin.scripting.import_policy import BLOCKED_SYNTAX_LABELS
+    from plugin.scripting.venv.compiled_executor import EXTRA_SYNTAX
 
     def _subclasses(cls: type[ast.AST]) -> set[type[ast.AST]]:
         subs: set[type[ast.AST]] = set()
@@ -143,7 +144,7 @@ def test_venv_policy_lists_blocked_syntax() -> None:
     blocked_nodes = {
         c.__name__
         for c in (_subclasses(ast.stmt) | _subclasses(ast.expr))
-        if c not in _HANDLERS and c is not ast.ExceptHandler and not issubclass(c, ast.Constant)
+        if c not in _HANDLERS and c not in EXTRA_SYNTAX and c is not ast.ExceptHandler and not issubclass(c, ast.Constant)
     }
     assert blocked_nodes <= set(BLOCKED_SYNTAX_LABELS)
     assert {n for n in BLOCKED_SYNTAX_LABELS if hasattr(ast, n)} == blocked_nodes
