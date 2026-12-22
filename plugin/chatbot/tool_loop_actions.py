@@ -869,6 +869,26 @@ class ToolLoopActionHost(Protocol):
     def get_document_model(self) -> Any: ...
 
 
+def openai_tool_schemas(
+    *,
+    doc_type: str | None,
+    uno_services_supported: frozenset[str] | None,
+    ctx: Any,
+    doc: Any,
+) -> list[dict[str, Any]]:
+    """Return OpenAI-format tool schemas for the sidebar tool loop and slash commands."""
+    # Lazy: bootstrap boundary (plugin.app.get_tools).
+    from plugin.app import get_tools
+
+    return get_tools().get_schemas(
+        "openai",
+        doc_type=doc_type,
+        uno_services_supported=uno_services_supported,
+        ctx=ctx,
+        doc=doc,
+    )
+
+
 def build_tool_execute_fn(
     host: ToolLoopActionHost,
     doc_type_str: str,

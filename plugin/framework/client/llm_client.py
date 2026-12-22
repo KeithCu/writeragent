@@ -705,7 +705,16 @@ class LlmClient:
         if system_prompt:
             messages.append({"role": "system", "content": system_prompt})
         messages.append({"role": "user", "content": prompt})
-        return self.stream_chat_response(messages, max_tokens, append_callback, append_thinking_callback, cancel=cancel, status_callback=status_callback)
+        # request_with_tools retries once at low effort when thinking used the whole cap.
+        result = self.stream_request_with_tools(
+            messages,
+            max_tokens,
+            append_callback=append_callback,
+            append_thinking_callback=append_thinking_callback,
+            cancel=cancel,
+            status_callback=status_callback,
+        )
+        return result["finish_reason"]
 
     def _run_streaming_loop(
         self,

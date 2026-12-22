@@ -50,7 +50,12 @@ from plugin.framework.default_models import (
 )
 from plugin.framework.url_utils import normalize_endpoint_url, get_api_version_suffix
 from plugin.framework.client.http_security import log_target
-from plugin.framework.client.provider_detection import get_provider_from_endpoint, is_openrouter_endpoint, is_openwebui_endpoint
+from plugin.framework.client.provider_detection import (
+    canonical_model_id,
+    get_provider_from_endpoint,
+    is_openrouter_endpoint,
+    is_openwebui_endpoint,
+)
 from plugin.framework.errors import NetworkError, best_effort
 from plugin.framework.openrouter_model_id import openrouter_model_ids_equivalent, resolve_openrouter_catalog_id
 from plugin.framework.queue_executor import main
@@ -319,7 +324,7 @@ def _parse_positive_ctx(value: Any) -> int | None:
 
 
 def _context_tokens_from_v1_entries(entries: list[Any]) -> dict[str, int]:
-    """Harvest advertised windows. Prefer context_length (OR/Together) over context_window (Groq).
+    """Harvest advertised windows: context_length (OpenRouter/Together), context_window (Groq), then max_input_tokens (Anthropic).
 
     Do not read max_context_length — that is a trained max (LM Studio / Ollama-class
     #570), not the live load window.
@@ -334,6 +339,8 @@ def _context_tokens_from_v1_entries(entries: list[Any]) -> dict[str, int]:
         tokens = _parse_positive_ctx(m.get("context_length"))
         if tokens is None:
             tokens = _parse_positive_ctx(m.get("context_window"))
+        if tokens is None:
+            tokens = _parse_positive_ctx(m.get("max_input_tokens"))
         if tokens is not None:
             out[str(mid)] = tokens
     return out
@@ -540,8 +547,14 @@ def fetch_available_models(endpoint: str, api_key_override: str | None = None) -
         data = fetch_catalog_json(endpoint, url, api_key_override)
         entries = _v1_models_entries_from_body(data)
         if entries is not None:
-            models = _model_ids_from_v1_entries(entries)
             provider = get_provider_from_endpoint(key_slot)
+            if provider == "google":
+                entries = [
+                    {**row, "id": canonical_model_id(row["id"], key_slot)}
+                    for row in entries
+                    if isinstance(row, dict) and isinstance(row.get("id"), str)
+                ]
+            models = _model_ids_from_v1_entries(entries)
             # Ollama, LM Studio, and other non-Together hosts usually omit
             # architecture/type image ids, so a memo of only those ids is []
             # while keyword matching finds flux/sdxl/…. Settings reads the
@@ -1236,10 +1249,10 @@ def sanitize_stored_model_value(val: Any) -> str:
 
 def _stored_or_default(config_key: str, default_field: str) -> str:
     """Stored model id, or the current endpoint's provider default."""
+    current_endpoint = get_current_endpoint()
     val = sanitize_stored_model_value(get_config(config_key))
     if val:
-        return val
-    current_endpoint = get_current_endpoint()
+        return canonical_model_id(val, current_endpoint)
     provider = get_provider_from_endpoint(current_endpoint)
     defaults = get_provider_defaults(provider)
     return str(defaults.get(default_field, "") or "").strip()
@@ -1508,8 +1521,9 @@ def has_native_vision(model_id: Any, endpoint: Any, *, api_key_override: str | N
     # that dropped VISION for OpenRouter still resolve via PROVIDER_VISION["google"].
     if provider and provider in PROVIDER_VISION:
         return PROVIDER_VISION[provider]
-    # Live-vision providers drop VISION from DEFAULT_MODELS, so a catalog row
-    # without VISION on those providers means "not in catalog for vision", not False.
+    # On a provider with a live vision API, a catalog row without VISION means
+    # unknown, not False: the live list is the authority and the row may simply
+    # be unmarked.
     has_live_api = bool(provider in _VISION_FROM_V1_MODELS or provider == "ollama" or _vision_list_url(provider, raw_ep))
     if not has_live_api and caps != ModelCapability.NONE:
         return False

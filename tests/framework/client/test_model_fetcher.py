@@ -798,7 +798,8 @@ class TestHasNativeVision:
             clear_settings_catalog_cache(endpoint, api_key_override="sk-ant-test")
             with patch("plugin.framework.client.requests.sync_request", side_effect=OSError("down")), \
                  patch("plugin.framework.client.model_fetcher.get_api_key_for_endpoint", return_value="sk-ant-test"):
-                assert has_native_vision("claude-opus-5-5", endpoint) is None
+                assert has_native_vision("claude-unlisted", endpoint) is None
+                assert has_native_vision("claude-opus-5-6", endpoint) is True
         assert vision_config == {}
 
     def test_mistral_and_deepseek_live_lookup(self, vision_config):
@@ -1028,7 +1029,7 @@ class TestFilterFetchedModels:
 
 
 class TestV1ContextHarvest:
-    """Harvest context_length / context_window from /v1/models; lookup never HTTP."""
+    """Harvest context_length / context_window / max_input_tokens from /v1/models; lookup never HTTP."""
 
     ENDPOINT = "http://127.0.0.1:58923"
 
@@ -1097,6 +1098,24 @@ class TestV1ContextHarvest:
         with patch("plugin.framework.client.requests.sync_request") as mock_sync:
             assert mf.cached_v1_context_tokens(self.ENDPOINT, "openai/gpt-oss-120b") is None
             mock_sync.assert_not_called()
+
+    def test_anthropic_max_input_tokens_harvested(self):
+        from plugin.framework.client import model_fetcher as mf
+
+        payload = {
+            "data": [
+                {"id": "claude-unlisted", "max_input_tokens": 200000},
+                {"id": "claude-null", "max_input_tokens": None},
+                {"id": "claude-zero", "max_input_tokens": 0},
+                {"id": "claude-both", "context_length": 1000, "max_input_tokens": 2000},
+            ]
+        }
+        with patch("plugin.framework.client.requests.sync_request", return_value=payload):
+            mf.fetch_available_models(self.ENDPOINT)
+        assert mf.cached_v1_context_tokens(self.ENDPOINT, "claude-unlisted") == 200000
+        assert mf.cached_v1_context_tokens(self.ENDPOINT, "claude-null") is None
+        assert mf.cached_v1_context_tokens(self.ENDPOINT, "claude-zero") is None
+        assert mf.cached_v1_context_tokens(self.ENDPOINT, "claude-both") == 1000
 
 
 class TestGetSttModel:
@@ -2505,3 +2524,60 @@ def test_get_grammar_model_per_endpoint_and_fallback(tmp_path):
         # Switching back to B follows B.
         save({"endpoint": ep_b})
         assert get_grammar_model() == "grammar-b"
+
+
+def test_google_catalog_ids_drop_models_prefix():
+    from plugin.framework.client import model_fetcher as mf
+
+    endpoint = "https://generativelanguage.googleapis.com/v1beta/openai"
+    payload = {
+        "data": [
+            {"id": "models/gemini-3.1-pro"},
+            {"id": "models/imagen-4.0-generate-001"},
+        ]
+    }
+    mf._catalog_memos.clear()
+    try:
+        with patch("plugin.framework.client.requests.sync_request", return_value=payload):
+            text_models = mf.fetch_available_models(endpoint, api_key_override="sk-google")
+            image_models = mf.fetch_available_image_models(endpoint, api_key_override="sk-google")
+        assert text_models == ["gemini-3.1-pro", "imagen-4.0-generate-001"]
+        assert image_models == ["imagen-4.0-generate-001"]
+    finally:
+        mf._catalog_memos.clear()
+
+
+def test_saved_prefixed_gemini_id_resolves_on_google(tmp_path):
+    from plugin.framework.client.llm_client import LlmClient
+    from plugin.framework.client.model_fetcher import (
+        get_grammar_model,
+        get_text_model,
+        resolve_context_window,
+    )
+    from plugin.framework.config import get_api_config, reset_config_for_tests, save
+    from plugin.framework.constants import ModelCapability
+    from plugin.framework.default_models import get_model_capability
+
+    cfg_file = tmp_path / "writeragent.json"
+    google_ep = "https://generativelanguage.googleapis.com/v1beta/openai"
+    reset_config_for_tests()
+    try:
+        with patch("plugin.framework.config.get_config_file_path", return_value=str(cfg_file)):
+            reset_config_for_tests()
+            save({
+                "endpoint": google_ep,
+                "text_model": "models/gemini-3.1-pro",
+                "doc.grammar_proofreader_model": {google_ep: "models/gemini-3.1-pro"},
+            })
+            assert get_text_model() == "gemini-3.1-pro"
+            assert get_grammar_model() == "gemini-3.1-pro"
+            caps = get_model_capability(get_text_model(), google_ep)
+            assert caps & ModelCapability.CHAT
+
+            client = LlmClient(get_api_config(with_api_key=False), None)
+            assert resolve_context_window(client) == 1048576
+
+            save({"endpoint": "http://localhost:8080"})
+            assert get_text_model() == "models/gemini-3.1-pro"
+    finally:
+        reset_config_for_tests()
