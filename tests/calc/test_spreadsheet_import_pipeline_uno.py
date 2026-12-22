@@ -6,6 +6,9 @@
 
 from __future__ import annotations
 
+from com.sun.star.lang import Locale
+from com.sun.star.table import CellAddress
+
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import skip_if_py_worker_unavailable, with_native_doc
 
@@ -161,8 +164,6 @@ def test_array_formulas_keep_working(ctx, doc):
 def test_formulas_keep_their_number_format(ctx, doc):
     # On the new sheet a converted date showed as 46377, a price without its currency and TRUE as 1.
     # Without automatic calculation, a formula set in a General cell takes over the format of D5 at the next one.
-    from com.sun.star.lang import Locale
-
     sheet = doc.getCurrentController().getActiveSheet()
     dollars, euros = (doc.getNumberFormats().addNew(f"[${sign}-409]#,##0.00", Locale()) for sign in "$€")
     sheet.getCellRangeByName("D5").setValue(1234.5)
@@ -192,8 +193,6 @@ def test_formulas_keep_their_number_format(ctx, doc):
 @with_native_doc("calc")
 def test_new_sheet_keeps_the_sheet_names(ctx, doc):
     # START on the sheet hides the document's START, and the new sheet used the document's.
-    from com.sun.star.table import CellAddress
-
     sheet = doc.getCurrentController().getActiveSheet()
     sheet.setName("Q1 Plan")
     sheet.getCellRangeByName("A1").setValue(5)
