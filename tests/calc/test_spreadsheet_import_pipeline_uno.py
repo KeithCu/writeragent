@@ -319,11 +319,14 @@ def test_lookup_of_an_empty_cell(ctx, doc):
         "ISNUMBER({0})", "ISTEXT({0})", '{0}&"x"', "LEN({0})", "UPPER({0})", 'TEXT({0};"0.00")', "SUM({0};1)",
         "AVERAGE({0};1)", "MAX({0};-1)", "MIN({0};3)", "ROUND({0};2)", "COUNTIF(A1:A200;{0})",
         "VLOOKUP({0};A1:B200;2;0)", "MATCH({0};A1:A200;0)",
-        'IFERROR(AVERAGE({0});"none")',
+        'IFERROR(AVERAGE({0});"none")', "AVERAGEA({0};10)", "MAXA({0};-1)", "MINA({0};3)", "STDEVA({0};1;2)", "PRODUCT({0};5)",
+        "SUMSQ({0};2)", "MEDIAN({0};4)", "STDEV({0};1;3)", "GEOMEAN({0};4;1)",
+        "GCD({0};4)", "MULTINOMIAL({0};2)", "DEVSQ({0};2)", "AVEDEV({0};2)", "VARPA({0};2)", "AND({0};1)", "OR({0};0)",
     ]
     formulas = ["=" + use.format(lookup) for lookup in lookups for use in uses]
     formulas += ["=SUM(INDEX(B1:B200;0;1))", "=SUM(INDEX(A1:B200;5;0))", "=SUM(XLOOKUP(5;A1:A200;A1:B200))"]
     formulas += ["=HLOOKUP(20;A2:B200;4;0)", "=HLOOKUP(20;A2:B200;4;0)+1", "=HLOOKUP(20;A2:B20;4;0)"]
+    formulas += ["=GEOMEAN(2;0;8)"]
     # An error in a computed array is not an empty cell.
     formulas += ['=IFERROR(INDEX(SQRT(A1:A3-2);1);"error")', '=IFERROR(LOOKUP(1;A1:A3;SQRT(A1:A3-2));"error")']
     for row, formula in enumerate(formulas):
@@ -344,7 +347,7 @@ def test_lookup_of_an_empty_cell(ctx, doc):
 @native_test
 @with_native_doc("calc")
 def test_a_value_in_a_far_corner_does_not_slow_a_selection(ctx, doc):
-    # The copy read every cell up to the last used one: 140 million formulas for these three cells.
+    # The copy read every cell up to the last used one: 140 million formulas for these few cells.
     from plugin.calc.python.cell_discovery import is_py_formula_text
     from plugin.calc.spreadsheet_import.pipeline import run_sheet_conversion
 
@@ -353,6 +356,7 @@ def test_a_value_in_a_far_corner_does_not_slow_a_selection(ctx, doc):
     sheets.insertNewByName("Data", 1)
     sheet.getCellRangeByName("B2").setFormula("=Data.A1")
     sheet.getCellRangeByName("C3").setFormula("=ABS(-2)")
+    sheet.getCellRangeByName("ZZ199999").setFormula("=Data.A2")
     sheet.getCellRangeByName("ZZ200000").setValue(1.0)
     doc.getCurrentController().select(sheet.getCellRangeByName("A1:C3"))
 
@@ -361,6 +365,7 @@ def test_a_value_in_a_far_corner_does_not_slow_a_selection(ctx, doc):
     target = sheets.getByName("PythonImport")
     assert target.getCellRangeByName("B2").getFormula() == "=Data.A1"
     assert is_py_formula_text(target.getCellRangeByName("C3").getFormula())
+    assert target.getCellRangeByName("ZZ199999").getFormula() == "=Data.A2"
     assert target.getCellRangeByName("ZZ200000").getValue() == 1.0
 
 

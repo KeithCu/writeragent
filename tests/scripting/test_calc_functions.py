@@ -1584,8 +1584,8 @@ def test_devsq_geomean_harmean():
     # geomean: (2*4*8)^(1/3) = 64^(1/3) = 4.0
     assert abs(calc.geomean(data) - 4.0) < 1e-12
     assert abs(calc.geomean(2.0, 4.0, 8.0) - 4.0) < 1e-12
-    # Non-positive or empty returns nan
-    assert math.isnan(calc.geomean([2.0, 0.0, 8.0]))
+    # LibreOffice 26.8: a 0 makes GEOMEAN 0; a negative number or no number is an error.
+    assert calc.geomean([2.0, 0.0, 8.0]) == 0.0
     assert math.isnan(calc.geomean([2.0, -4.0, 8.0]))
     assert math.isnan(calc.geomean([]))
 

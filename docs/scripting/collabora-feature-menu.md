@@ -236,7 +236,7 @@ A few helpers are short on purpose (`format_currency`, `symbolic_simplify`, `dif
 
 - **What it does:** `=ROUND(B2*C2;2)` becomes `=PY("calc.round_(data[0] * data[1], 2)";B2;C2)`. The ranges are arguments of `=PY()`, so Calc still recalculates in the right order.
 - **Readable output:** the code has no parentheses it does not need, and a long formula goes over several lines with each `IF` branch on its own.
-- **Safety net:** by default every converted cell is compared with Calc's own value, and a cell that differs gets its Calc formula back. It checks today's values only, ignores differences in the last digits, and does not tell one error from another.
+- **Safety net:** by default every converted cell is compared with Calc's own value, and a cell that differs gets its Calc formula back. It checks today's values only, ignores differences below 0.000000001 or in the last digits, and does not tell one error from another.
 - **`calc.*` helpers:** 371 functions with Calc's own rules (`calc.sumif`, `calc.xlookup`, `calc.pmt`, …). Any `=PY()` cell or script in WriterAgent can use them.
 
 ### Current Status (December 2026)

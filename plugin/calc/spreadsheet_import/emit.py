@@ -71,10 +71,10 @@ def build_converted_output_model(model: SheetModel, *, vectorize: bool, sheet_bo
         formulas.update(group_formulas)
         report.converted.extend(group_formulas)
 
-    def _pass_through(addr: str, reason: ReportCode | None) -> None:
+    def _pass_through(addr: str, reason: ReportCode | None, function: str = "") -> None:
         report.pass_through.append(addr)
         if reason is not None:
-            report.skipped.append(TodoCell(address=addr, reason=reason))
+            report.skipped.append(TodoCell(address=addr, reason=reason, function=function))
 
     for addr in sorted(model.cells):
         if addr in formulas:
@@ -108,7 +108,7 @@ def build_converted_output_model(model: SheetModel, *, vectorize: bool, sheet_bo
                 formulas[addr] = emit_py_formula(translation.code, translation.data_ranges, sheet_bounds=sheet_bounds, current_sheet=model.sheet_name)
                 report.converted.append(addr)
             else:
-                _pass_through(addr, translation.reason or "UNSUPPORTED_FUNCTION")
+                _pass_through(addr, translation.reason or "UNSUPPORTED_FUNCTION", translation.function)
         except Exception:
             # Per-cell emit failure (e.g. range_clip / PyFormula) must not abort the sheet.
             log.exception("build_converted_output_model: cell %s failed", addr)

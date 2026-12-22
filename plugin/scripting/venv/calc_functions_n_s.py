@@ -24,6 +24,7 @@ from plugin.contrib.smolagents.local_python_executor import InterpreterError
 from plugin.scripting.calc_range import CalcRange
 
 from .calc_functions_util import (
+    aggregate_value,
     _LOGICAL_TEXT,
     CalcErrorValue,
     CalcErrorToken,
@@ -86,7 +87,7 @@ from .calc_functions_util import (
     with_search_mode,
     yearfrac,
 )
-from .coerce import EmptyCell, HiddenEmptyCell
+from .coerce import EmptyCell
 
 
 __all__ = [
@@ -424,10 +425,9 @@ def numbers(*args: Any) -> np.ndarray:
             return arr[~np.isnan(arr)]
     # A logical cell arrives as its number, so a bool inside a reference is not a cell's logical
     # and is skipped like text. A direct or computed TRUE still counts as 1.
-    # VLOOKUP gives a value, so an empty cell it found counts as 0; INDEX gives a reference, and it is skipped.
     cleaned = [
         [v for v in np.asarray(a.values, dtype=object).ravel() if not isinstance(v, (bool, np.bool_))]
-        if isinstance(a, CalcRange) else float(a) if isinstance(a, HiddenEmptyCell) else cell_value(a)
+        if isinstance(a, CalcRange) else aggregate_value(a)
         for a in args
     ]
     return extract_numeric_array(*cleaned, ignore_bool=False, propagate_nan=False)
@@ -1479,7 +1479,7 @@ def sum_(*args: Any) -> float | str:
     Kahan-Babuska summation, and needs one pass over each range.
     """
     # A reference keeps its CalcRange, so text in a one-cell reference is skipped like any cell text.
-    parts = [_sum_numbers(arg if isinstance(arg, CalcRange) else cell_value(arg)) for arg in args]
+    parts = [_sum_numbers(aggregate_value(arg)) for arg in args]
     for numbers in parts:
         if any(v != v for v in numbers):
             return first_error([v for v in numbers if v != v]) or float("nan")
@@ -1498,7 +1498,7 @@ def product(*args: Any) -> float | str:
     argument's error is the result. With no number at all the result is 0, as in Calc:
     PRODUCT(A1:A2) is 0 when both cells hold text.
     """
-    parts = [_sum_numbers(arg if isinstance(arg, CalcRange) else cell_value(arg)) for arg in args]
+    parts = [_sum_numbers(aggregate_value(arg)) for arg in args]
     for numbers in parts:
         if any(v != v for v in numbers):
             return first_error([v for v in numbers if v != v]) or float("nan")

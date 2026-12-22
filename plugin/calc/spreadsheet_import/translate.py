@@ -38,6 +38,7 @@ class TranslationError(ValueError):
     def __init__(self, reason: ReportCode, message: str) -> None:
         super().__init__(message)
         self.reason: ReportCode = reason
+        self.function: str = ""  # the innermost function being translated
 
 
 def _range_key(ref: str) -> str:
@@ -158,7 +159,12 @@ def _emit_expr(node: Any, state: _CodegenState) -> str:
     if isinstance(node, OperatorNode):
         return _emit_operator(node, state)
     if isinstance(node, FunctionNode):
-        return _emit_function(node, state)
+        try:
+            return _emit_function(node, state)
+        except TranslationError as exc:
+            name = str(node.tvalue).upper().removeprefix("_XLFN.").removeprefix(_ANALYSIS_ADDIN_PREFIX)
+            exc.function = exc.function or ("{…}" if name == "ARRAY" else name)
+            raise
     raise TranslationError("PARSE_ERROR", f"unknown node {type(node)}")
 
 
@@ -1725,7 +1731,7 @@ def translate_formula(
             keep = [name for name in state._range_names if _range_key(name) in state.used]
             state, body = _emit_with_ranges(ast, cell_addr, keep, state.flag_names, names=names, text_cells=text_cells)
     except TranslationError as exc:
-        return TranslationResult(ok=False, reason=exc.reason, has_function=has_function)
+        return TranslationResult(ok=False, reason=exc.reason, has_function=has_function, function=exc.function)
     except IndexError:
         return TranslationResult(ok=False, reason="UNSUPPORTED_ARITY", has_function=has_function)
     except (ValueError, TypeError):

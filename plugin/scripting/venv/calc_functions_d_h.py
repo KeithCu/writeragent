@@ -1110,9 +1110,9 @@ def gcd(*args: Any) -> float:
 def geomean(*args: Any) -> float:
     # exp(mean(log(arr))). Same result as scipy.stats.gmean, without the import.
     arr = extract_numeric_array(*args, propagate_nan=False)
-    if not arr.size or np.any(arr <= 0):
+    if not arr.size or np.any(arr < 0):
         return float("nan")
-    return float(np.exp(np.mean(np.log(arr))))
+    return float(np.exp(np.mean(np.log(arr)))) if np.all(arr) else 0.0
 
 
 @propagate_errors

@@ -37,11 +37,21 @@ Open the workbook in Calc and choose **WriterAgent → Convert Sheet to Python�
 | Verify recalc | on | Compares every converted cell with Calc's value and puts the Calc formula back where they differ |
 | Vectorize columns when safe | on | Lets a filled-down column of one simple formula share one piece of code |
 
-A message box then gives the counts and, when verify put formulas back, the first of them. It does not list the cells that stayed Calc formulas or say why. The report has that, but nothing shows it yet.
+A message box then gives the counts and lists the cells that stayed Calc formulas, with the reason:
+
+```text
+Converted 671 / 779 formula cells (86.1%)
+
+These stayed Calc formulas:
+J15, AO21:AO107 (88): ISNA is not converted here
+20 formula(s) without a function, like =A1*2, stay as they are.
+```
+
+Long lists are cut. When verify put formulas back, those cells are in the list too, and the first one's two values are shown.
 
 Only cells that convert are written. Formats, colors, widths, names, charts and pivot tables stay as they were. A spreadsheet that is open read-only has to be switched to Edit Mode first, because Calc does not copy its sheets.
 
-The copy also holds the `=PY()` cells the sheet already had. If such a cell spills its result into the cells next to it, there are now two with the same code, and neither updates its spill until one of the sheets is deleted. Copying a sheet by hand does the same.
+The copy also holds the `=PY()` cells the sheet already had. If such a cell spills its result into the cells next to it, there are now two with the same code, and neither updates its spill until you delete the copy. To keep the copy instead, delete the original and clear the old spilled cells on the copy. Copying a sheet by hand does the same.
 
 ## What converts and what stays
 
@@ -148,10 +158,10 @@ It is a plain dict. Every key may be missing, and then the helpers use Calc's de
 
 | Keys | From | Used by |
 | --- | --- | --- |
-| `null_date` | the document's `NullDate` | all date helpers |
+| `null_date`, as `[year, month, day]` | the document's `NullDate` | all date helpers |
 | `search` (`w`, `r` or `p`, then `x` for part of a cell), `ignore_case` | the document's Calculate options | criteria and lookups; `=` and `<>` on text |
 | `calc_as_shown` | the same | nothing yet |
-| `locale`, separators, `am`, `pm`, `general`, `true_word`, `false_word`, quarters, months, days, `week_start`, `week_min_days`, `calendar`, `format_currency`, `format_currency_code` | the office's locale setting, through `LocaleData` | `TEXT()` |
+| `locale`, `decimal_sep`, `group_sep` and the other separators, `am`, `pm`, `general`, `true_word`, `false_word`, quarters, months, days, `week_start`, `week_min_days`, `calendar`, `format_currency`, `format_currency_code` | the office's locale setting, through `LocaleData` | `TEXT()` |
 | `date_order`, `currency` | the same | nothing yet: meant for `DATEVALUE` and `VALUE` |
 
 With no block, text compares without case, as in Excel. A new Calc document is case sensitive, and the block says so.
@@ -219,15 +229,7 @@ A converted cell takes 6 to 16 ms to recalculate, so a sheet with 7,000 of them 
 
 ## What is still worth doing
 
-**Recommendation: stop adding functions, fix one thing in the menu command, then make the code easier to read.** Coverage has reached the point where more of it helps very few workbooks. Of 17,436 formulas left in the fresh workbooks, 78 need a function we could add. Array formulas are the largest group, but most of the ones that could convert are in one workbook. The rest are links to missing files, broken references, VBA, or formulas that are better left to Calc.
-
-The match rates above do not show the problem below.
-
-### Fix this first
-
-| | Problem | Seen in | Work |
-| :--- | :--- | :--- | :--- |
-| 1 | **Nobody is told what stayed native.** The message box gives counts only. | Every conversion | Small. The report already has each cell and its reason; list them in the box or on a sheet |
+**Recommendation: stop adding functions, and make the code easier to read.** Coverage has reached the point where more of it helps very few workbooks. Of 17,436 formulas left in the fresh workbooks, 78 need a function we could add. Array formulas are the largest group, but most of the ones that could convert are in one workbook. The rest are links to missing files, broken references, VBA, or formulas that are better left to Calc.
 
 ### Worth it only if someone asks
 
@@ -297,7 +299,6 @@ Not worth a helper at all:
 
 ## Open
 
-- `[feature S many]` Show which cells stayed native and why; the report has it. (§ Fix this first)
 - `[feature M few]` Easier code: names instead of `data[0]`, shorter comparisons and joins. (§ Easier to read)
 - `[feature M few]` Array formulas that fill one cell. (§ Worth it only if someone asks)
 - `[feature S few]` An "all sheets" scope in the dialog.

@@ -66,7 +66,7 @@ import numpy as np
 
 from plugin.scripting.calc_range import CalcRange
 
-from .coerce import EmptyCell, is_blank_value, is_error_token, is_missing_value
+from .coerce import EmptyCell, HiddenEmptyCell, is_blank_value, is_error_token, is_missing_value
 from .doc_settings import doc_settings, reset_doc_settings, set_doc_settings
 
 
@@ -211,6 +211,12 @@ def calc_function(fn: Callable[..., Any]) -> Callable[..., Any]:
 def cell_value(val: Any) -> Any:
     """The cell of a one-cell CalcRange, None for an empty cell a lookup found; any other value unchanged."""
     return None if isinstance(val, EmptyCell) else _unwrapped(val)
+
+
+def aggregate_value(val: Any) -> Any:
+    """``val`` as SUM, AVERAGE or AND counts it when a lookup found an empty cell: INDEX and XLOOKUP give a
+    reference, which is skipped (None), VLOOKUP, HLOOKUP and LOOKUP a value, which is 0."""
+    return val if not isinstance(val, EmptyCell) else 0.0 if isinstance(val, HiddenEmptyCell) else None
 
 
 def _unwrapped(val: Any) -> Any:
@@ -1525,7 +1531,7 @@ def collect_a_values(*args: Any) -> np.ndarray:
     for arg in args:
         in_ref = isinstance(arg, CalcRange)
         for v in np.asarray(arg.values if in_ref else arg, dtype=object).ravel():
-            if is_range_blank(v) if in_ref else v is None:
+            if is_range_blank(v) if in_ref else aggregate_value(v) is None:
                 continue
             if isinstance(v, str) or (in_ref and isinstance(v, (bool, np.bool_))):
                 vals.append(0.0)
@@ -2199,7 +2205,7 @@ def extract_numeric_array(
                 continue
             if isinstance(x, str):
                 continue
-            v = _to_float_or_none(x)
+            v = _to_float_or_none(aggregate_value(x))
             if v is None or (not propagate_nan and math.isnan(v)):
                 continue
             vals.append(v)
@@ -2381,6 +2387,8 @@ def logical_bits(args: tuple[Any, ...]) -> list[bool] | float | str:
         in_range = is_range_like(arg)
         values = flatten_range(arg) if in_range else (arg,)
         for val in values:
+            if val is not None and aggregate_value(val) is None:
+                continue
             # List cells and bare numpy scalars are not unwrapped by flatten_range.
             # np.longdouble.item() stays np.longdouble, so the float test stays.
             if isinstance(val, np.generic):

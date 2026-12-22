@@ -22,6 +22,7 @@ from plugin.scripting.calc_range import CalcRange
 
 from .calc_functions_i_m import mode
 from .calc_functions_util import (
+    aggregate_value,
     _LOGICAL_TEXT,
     calc_ceil_floor,
     calc_ceil_floor_xcl,
@@ -1060,6 +1061,7 @@ def count(*args: Any) -> float:
     n = 0
     for arg in args:
         ok, val = _count_arg(arg)
+        val = aggregate_value(val)
         if not ok:
             continue
         if isinstance(val, CalcRange):
@@ -1095,7 +1097,7 @@ def counta(*args: Any) -> float:
             n += sum(1 for row in val.values for v in row if not is_range_blank(v))
         elif isinstance(val, (np.ndarray, list, tuple)):
             n += sum(1 for v in np.asarray(val, dtype=object).ravel() if v is not None)
-        else:
+        elif val is None or aggregate_value(val) is not None:
             n += 1
     return float(n)
 
