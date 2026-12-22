@@ -50,6 +50,8 @@ def test_takes_values_and_returns_one(body):
         ("Static n", Reason.STATE, "Static"),
         ("Application.Volatile", Reason.CHANGES, "Application.Volatile"),
         ("F = Now", Reason.CHANGES, "Now"),
+        ("rng.Value = 1", Reason.WRITES, "rng.Value"),
+        ("rng(2) = 1", Reason.WRITES, "rng"),
         ("On Error Resume Next", Reason.JUMP, "On Error Resume Next"),
         ("GoTo Done", Reason.JUMP, "GoTo Done"),
         ("GoSub Done", Reason.STATEMENT, "GoSub"),
@@ -60,6 +62,11 @@ def test_takes_values_and_returns_one(body):
 def test_first_blocker(body, reason, word):
     found = _found(body, rest='Dim total\nPrivate Declare Function Tick Lib "k" () As Long\nSub Helper(x)\nEnd Sub\n')
     assert found[0] == (2, reason, word)
+
+
+@pytest.mark.parametrize("body", ["If a Then\nF = 1\nElseIf Now Then\nEnd If", "Select Case a\nCase 1\nCase Now\nEnd Select", "Do\nF = 1\nF = Now\nLoop"])
+def test_the_line_is_that_of_the_condition(body):
+    assert _found(body) == [(4, Reason.CHANGES, "Now")]
 
 
 def test_blocked_by_the_signature():

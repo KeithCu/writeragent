@@ -858,6 +858,7 @@ class _Function:
     def if_lines(self, statement: If) -> list[str]:
         lines = []
         for index, branch in enumerate(statement.branches):
+            self.line = branch.line
             lines += [f"{'elif' if index else 'if'} {self.condition(branch.test).text}:", *self.block(branch.body)]
         if statement.otherwise:
             lines += ["else:", *self.block(statement.otherwise)]
@@ -880,6 +881,7 @@ class _Function:
             subject = Name(case_name)
         word = "if"
         for case in statement.cases:
+            self.line = case.line
             if case.tests is None:
                 body = self.block(case.body)
                 lines += ["else:", *body] if word == "elif" else [line[4:] for line in body]
