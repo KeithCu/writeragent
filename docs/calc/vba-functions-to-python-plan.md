@@ -268,7 +268,7 @@ Stacked, each with its tests. Percentages are of the 541 public functions that q
 | 6 | **`Option Compare Text`, `On Error GoTo`, `CVErr`** | At most 91% | |
 | 7 | **`Format`** with a fixed code, through `number_format.py`; codes where VBA and Calc differ (`nn`, `q`, `@`, named formats) translated or refused. | At most 94%; the last 6% change between runs | |
 
-PR 1 to 4 are the basics. After PR 4 the plan stops for a look at real files, which decide whether 5 to 7 are wanted, and in which order. Then the numbers in section 11 are taken again and the API question is open.
+PR 1 to 4 are the basics, and the plan stops here until it is decided what comes next. In the Enron files, everything in PR 5 to 7 together would add about 5,000 cells to the 168,000. Four worksheet functions would add 38,500 ([section 11](#11-later-which-missing-office-calls-block-the-most)).
 
 ## 11. Later: which missing Office calls block the most
 
@@ -287,9 +287,18 @@ For choosing API additions. "Only this" counts functions that would be convertib
 | Facts about Excel or the calling cell | 1 / 0 | 27 / 10 | 38 / 0 |
 | Module variables, classes, own types (language, not an API) | 4 / 0 | 168 / 49 | 21 / 2 |
 
+The same for the 99,000 Enron cells that stay VBA with PR 4, by the number of cells:
+
+| Missing | Cells that need it | Only this |
+|---|---:|---:|
+| Excel worksheet functions | 55,600 | 38,500 |
+| Reading cells or sheets that were not passed in | 33,900 | 30,400 |
+| More of the language (PR 5 to 7, module variables, `GoTo`) | 18,500 | 5,000 |
+| DLL calls | 8,300 | 100 |
+
 **Reading this list:**
 
-- **Worksheet functions are the cheapest.** With range arguments (PR 4), five of them (`NormSDist`, `Ln`, `IsNumber`, `Max`, `IsLogical`) would take the Enron cells from 168,000 to about 207,000 of 268,000 (77%). The next most used in public code are `Match`, `Min`, `Substitute`, `Sum`, `Average` and `Transpose`. `calc.*` already has them; it would have to ship in the compute bundle, or the few be added to `vba.py`.
+- **Worksheet functions are the cheapest.** Four of them (`NormSDist`, `Ln`, `Max`, `IsNumber`) would take the Enron cells from 168,000 to about 207,000 of 268,000 (77%). The next most used in public code are `Match`, `Min`, `Substitute`, `Sum`, `Average` and `Transpose`. `calc.*` already has them; it would have to ship in the compute bundle, or the few be added to `vba.py`.
 - **Reading other cells unlocks the most functions and is the hard one.** A cell read inside the function is not an argument, so Calc does not know to recalculate when it changes. The safe form passes the sheet range as an extra argument, which works only when the address is fixed in the code.
 - `Dictionary`, `Collection` and regular expressions need no Office at all. Python has them, and they are language work like PR 5.
 
