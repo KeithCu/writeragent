@@ -116,6 +116,8 @@ def test_joins_of_single_cells_tell_blank_from_zero():
     ("formula", "expected"),
     [
         ('="#N/A"&"x"', "#N/Ax"),
+        ('="x"&" #N/A"', "x #N/A"),
+        ('="err:502"&"x"', "err:502x"),
         ('=CONCATENATE("#N/A";"x")', "#N/Ax"),
         ('=CONCAT("#N/A";"x")', "#N/Ax"),
         ('=REPLACE("#N/A";2;1;"x")', "#x/A"),
@@ -125,6 +127,34 @@ def test_joins_of_single_cells_tell_blank_from_zero():
 )
 def test_quoted_error_text_is_text(formula, expected):
     assert run(formula) == expected
+
+
+@pytest.mark.parametrize(
+    ("formula", "data", "expected"),
+    [
+        pytest.param('=A1&"x"', CalcRange([["#N/A"]]), "#N/Ax", id="cell_error_text_in_join"),
+        pytest.param('=CONCATENATE(A1;"x")', CalcRange([["#N/A"]]), "#N/Ax", id="cell_error_text_in_concatenate"),
+        pytest.param("=LEN(A1)", CalcRange([["#N/A"]]), 4.0, id="cell_error_text_in_len"),
+        pytest.param('=A1&" #N/A"', CalcRange([["ok"]]), "ok #N/A", id="leading_space_error_text_in_join"),
+        pytest.param('="err:502"&A1', CalcRange([["ok"]]), "err:502ok", id="lowercase_err_text_in_join"),
+        pytest.param(
+            '=IFERROR(VLOOKUP("missing";A1:B2;2;0);"#N/A")&" (missing)"',
+            CalcRange([["k", 1], ["m", 2]]),
+            "#N/A (missing)",
+            id="iferror_fallback_literal_in_join",
+        ),
+        pytest.param(
+            '=LEN(IFERROR(VLOOKUP("missing";A1:B2;2;0);"#N/A"))',
+            CalcRange([["k", 1], ["m", 2]]),
+            4.0,
+            id="iferror_fallback_literal_in_len",
+        ),
+        pytest.param('=IF(A1>0;"#N/A";"ok")&"!"', 1.0, "#N/A!", id="if_branch_literal_in_join"),
+        pytest.param('=LEN(IF(A1>0;"#N/A";"ok"))', 1.0, 4.0, id="if_branch_literal_in_len"),
+    ],
+)
+def test_cell_and_branch_error_spelled_text_stays_text(formula, data, expected):
+    assert run(formula, data) == expected
 
 
 @pytest.mark.parametrize(
@@ -143,6 +173,8 @@ def test_quoted_error_text_is_text(formula, expected):
         pytest.param('=EXACT("a";DEC2HEX(A1))', 1e12, "Err:502", id="exact_error"),
         pytest.param("=LEN(NA())", None, "#N/A", id="len_na"),
         pytest.param('=EXACT("a";NA())', None, "#N/A", id="exact_na"),
+        pytest.param('=IF(A1>0;NA();"ok")&"!"', 1.0, "#N/A", id="real_na_in_if_branch_join"),
+        pytest.param('=LEN(IF(A1>0;NA();"ok"))', 1.0, "#N/A", id="real_na_in_if_branch_len"),
     ],
 )
 def test_error_inside_join_and_text_functions_propagates(formula, data, expected_token):

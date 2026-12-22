@@ -837,8 +837,9 @@ def test_py_str_raises_calc_error_value_on_errors(value, expected_token):
     assert exc_info.value.token == expected_token
 
 
-def test_py_str_keeps_literal_error_spelled_text():
+def test_py_str_keeps_literal_and_cell_error_spelled_text():
     assert py_str(CalcText("#N/A")) == "#N/A"
+    assert py_str(CalcRange([["#N/A"]])) == "#N/A"
 
 
 def test_stack_grids_empty():

@@ -290,11 +290,16 @@ def params_error(*params: Any) -> float | str | None:
 
 def py_str(val: Any) -> str:
     """Text of a value as Calc writes it: "" for a blank cell, TRUE or FALSE for a logical cell,
-    and a number in Calc's General format (see number_text). A Calc error value raises
-    CalcErrorValue so &, CONCATENATE, LEN, LOWER, UPPER, PROPER and EXACT pass the error on
-    instead of turning it into text. Inline =PY() code calls it to avoid the str( token."""
+    and a number in Calc's General format (see number_text). A Calc error raises CalcErrorValue
+    so the formula shows the error instead of joining it as text. Inline =PY() code calls it to
+    avoid the str( token."""
+    from_cell = isinstance(val, CalcRange)
     val = cell_value(val)
-    if is_calc_error(val):
+    # On stock Calc a real error cell stops =PY() before Python runs (docs/calc/py-data-shapes.md),
+    # so a string from a cell is text even when it spells "#N/A". Online's Gerrit 21286 sends a real
+    # error cell in A1:A1 as the same string, so there it joins as text; coded NaNs and computed
+    # error tokens (such as calc.index's "#REF!") still raise.
+    if is_calc_error(val) and not (from_cell and isinstance(val, str)):
         raise CalcErrorValue(val)
     if val is None:
         return ""
