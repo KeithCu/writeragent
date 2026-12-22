@@ -110,7 +110,7 @@ def test_run_sheet_conversion_restores_formula_on_verification_failure(monkeypat
     assert target_sheet.getCellByPosition(2, 0).getFormula().startswith("=PY(")
     assert res["report"]["converted"] == ["C1"]
     assert "B1" in res["report"]["pass_through"]
-    assert {"address": "B1", "reason": "VERIFY_MISMATCH"} in res["report"]["skipped"]
+    assert {"address": "B1", "reason": "VERIFY_MISMATCH", "function": ""} in res["report"]["skipped"]
     assert res["report"]["conversion_rate"] == 0.5
     assert "1 / 2" in res["summary"]
     assert doc.calculateAll.call_count == 2

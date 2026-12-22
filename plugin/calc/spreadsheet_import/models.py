@@ -79,14 +79,17 @@ class TranslationResult:
     data_ranges: list[str] | None = None
     reason: ReportCode | None = None
     has_function: bool | None = None
+    # The function that did not convert, "" when the reason is not about one.
+    function: str = ""
 
 
 @dataclass
 class TodoCell:
-    """Formula cell left unconverted, with its report code (see ``ReportCode``)."""
+    """Formula cell left unconverted, with its report code (see ``ReportCode``) and the function that did not convert."""
 
     address: str
     reason: ReportCode
+    function: str = ""
 
 
 @dataclass
