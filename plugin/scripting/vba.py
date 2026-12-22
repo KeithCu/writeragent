@@ -115,8 +115,14 @@ def date(x: Any) -> Any:
     """A date as a serial number. Text is read only as 2024-12-31, because other forms depend on the region."""
     x = value(x)
     if isinstance(x, str):
-        return (datetime.datetime.strptime(x.strip(), "%Y-%m-%d") - _EPOCH).days
-    return number(x)
+        return _in_range((datetime.datetime.strptime(x.strip(), "%Y-%m-%d") - _EPOCH).days)
+    return _in_range(number(x))
+
+
+def _in_range(serial: Any) -> Any:
+    if not -657434 <= math.trunc(serial) <= 2958465:
+        raise OverflowError("a date is in the years 100 to 9999")
+    return serial
 
 
 def text(x: Any, digits: int = 15) -> str:
@@ -305,7 +311,13 @@ def val(s: str) -> Any:
         size = 16 if bits < 2**16 and not based.group().endswith("&") else 32
         return bits - 2**size if bits >= 2 ** (size - 1) else bits
     match = _LEADING_NUMBER_RE.match(s)
-    return number(_parse(match.group())) if match else 0
+    if match is None:
+        return 0
+    found = number(_parse(match.group()))
+    limit = {"%": 2**15, "&": 2**31}.get(s[match.end() : match.end() + 1])  # 5% is an Integer and 5& a Long
+    if limit is not None and (not match.group().lstrip("+-").isdigit() or abs(found) >= limit):
+        raise TypeError(f"Val cannot read {s!r}")
+    return found
 
 
 def isnumeric(x: Any) -> bool:
@@ -335,6 +347,8 @@ def like(s: str, pattern: str) -> bool:
             regex += f"[{'^' if group[1] else ''}{members}]" if members else "!" if group[1] else ""
             rest = rest[group.end() :]
             continue
+        if rest[0] == "[":
+            raise ValueError(f"[ has no ] in the pattern {pattern!r}")
         regex += {"*": ".*", "?": ".", "#": "[0-9]"}.get(rest[0]) or re.escape(rest[0])
         rest = rest[1:]
     return re.fullmatch(regex, s, re.DOTALL) is not None
@@ -343,14 +357,22 @@ def like(s: str, pattern: str) -> bool:
 # --- Dates, as serial numbers ---
 
 
-def _moment(serial: Any) -> datetime.datetime:
-    serial = date(serial)
-    days = math.floor(serial)
-    if serial < 0:
-        # -1.25 is 6:00 on the day before day 0: the fraction counts forward on negative days too.
-        days = math.trunc(serial)
-        return _EPOCH + datetime.timedelta(days=days, seconds=round((days - serial) * 86400))
-    return _EPOCH + datetime.timedelta(days=days, seconds=round((serial - days) * 86400))
+def _elapsed(d: Any) -> Any:
+    """The days since day 0. -1.25 is 6:00 on the day before, so -0.75: the time counts forward on negative days too."""
+    serial = date(d)
+    return math.trunc(serial) + abs(serial - math.trunc(serial))
+
+
+def _serial(elapsed: Any) -> Any:
+    """The date that is *elapsed* days after day 0."""
+    days = math.floor(elapsed)
+    return _in_range(number(elapsed if elapsed >= 0 else days - (elapsed - days)))
+
+
+def _moment(d: Any) -> datetime.datetime:
+    elapsed = _elapsed(d)
+    days = math.floor(elapsed)
+    return _EPOCH + datetime.timedelta(days=days, seconds=round((elapsed - days) * 86400))
 
 
 def year(d: Any) -> int:
@@ -390,7 +412,7 @@ def dateserial(year_: Any, month_: Any, day_: Any) -> int:
     if 0 <= year_ < 100:
         year_ += 2000 if year_ < 30 else 1900
     months = year_ * 12 + month_ - 1
-    return (datetime.datetime(months // 12, months % 12 + 1, 1) - _EPOCH).days + day_ - 1
+    return _in_range((datetime.datetime(months // 12, months % 12 + 1, 1) - _EPOCH).days + day_ - 1)
 
 
 def timeserial(hour_: Any, minute_: Any, second_: Any) -> float:
@@ -403,15 +425,15 @@ _MONTHS = {"yyyy": 12, "q": 3, "m": 1}
 
 def dateadd(interval: str, count: Any, d: Any) -> Any:
     """Adding months keeps the day, or takes the last one of a shorter month."""
-    interval, count, d = interval.lower(), number(count), date(d)
+    interval, count, d = interval.lower(), number(count), _elapsed(d)
     if not isinstance(count, int):
         raise ValueError(f"DateAdd needs a whole number, not {count}")
     if interval in _DAYS:
-        return number(d + count * _DAYS[interval]) if _DAYS[interval] >= 1 else d + count * _DAYS[interval]
-    start = _moment(d)
+        return _serial(d + count * _DAYS[interval])
+    start = _EPOCH + datetime.timedelta(days=math.floor(d))
     months = start.year * 12 + start.month - 1 + count * _MONTHS[interval]
     last_day = _EPOCH + datetime.timedelta(days=dateserial(months // 12, months % 12 + 2, 0))
-    return dateserial(months // 12, months % 12 + 1, min(start.day, last_day.day)) + d - math.floor(d)
+    return _serial(dateserial(months // 12, months % 12 + 1, min(start.day, last_day.day)) + d - math.floor(d))
 
 
 def datediff(interval: str, d1: Any, d2: Any) -> int:
@@ -461,14 +483,20 @@ class Array(list[Any]):  # pyright: ignore[reportUninitializedInstanceVariable]
 
 def array(low: int, high: int, fill: Any = None) -> Array:
     """``Dim a(low To high)``."""
-    return Array([fill] * (high - low + 1), low)
+    return Array([fill] * _size(low, high), low)
+
+
+def _size(low: int, high: int) -> int:
+    if high < low:
+        raise IndexError(f"an array cannot go from {low} to {high}")
+    return high - low + 1
 
 
 def redim(old: Array, low: int, high: int, fill: Any = None) -> Array:
     """``ReDim Preserve a(low To high)``."""
     if old and low != old.low:
         raise IndexError("ReDim Preserve cannot change the lower bound")
-    size = high - low + 1
+    size = _size(low, high)
     return Array([*old, *[fill] * (size - len(old))][:size], low)
 
 
