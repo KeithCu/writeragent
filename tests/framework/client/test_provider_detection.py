@@ -28,6 +28,30 @@ def test_is_local_host():
 
 
 @pytest.mark.parametrize(
+    ("host", "expected"),
+    [
+        ("127.1", True),
+        ("2130706433", True),
+        ("0x7f000001", True),
+        ("0177.0.0.1", True),
+        ("10.1", True),
+        ("169.254.43518", True),
+        ("0xa9fea9fe", True),
+        ("134744072", False),
+        ("0x08080808", False),
+        ("1681915905", False),
+        ("1.1.1.1", False),
+        ("example.com", False),
+        ("api.openai.com", False),
+        ("127.example.com", False),
+        ("127.0.0.1\x00x", False),
+    ],
+)
+def test_is_local_host_legacy_ipv4_and_public(host: str, expected: bool):
+    assert is_local_host(host) is expected
+
+
+@pytest.mark.parametrize(
     ("endpoint", "secrets"),
     [
         (
