@@ -436,7 +436,6 @@ def test_capture_direct_char_overrides_reads_each_portion_in_one_batch():
     assert [props for _pc, props in overrides] == [{"CharWeight": 150, "CharColor": 7}] * 2
     assert (failures, notes) == (0, [])
     for portion in portions:
-        # PyUNO converts only a tuple to a UNO sequence.
         portion.getPropertyValues.assert_called_once_with(("CharWeight", "CharHeight", "CharColor"))
         portion.getPropertyValue.assert_called_once_with("TextPortionType")
 

@@ -293,9 +293,11 @@ def _capture_direct_char_overrides(
             if not char_names:
                 continue
 
-            # One batched read keeps a long document from freezing the UI. getPropertyValues raises
-            # as a whole when any one name fails (SwXTextPortion::getPropertyValues, unoport.cxx),
-            # so a failed batch is read name by name to keep the readable values.
+            # A portion has up to 88 names, and one batched read costs about a tenth of reading
+            # them singly. This walk runs on LibreOffice's main thread, so that time is a UI freeze.
+            # getPropertyValues raises as a whole when any one name fails
+            # (SwXTextPortion::getPropertyValues, unoport.cxx), so a failed batch is read name by
+            # name to keep the readable values.
             values = uno_read(lambda: portion.getPropertyValues(char_names), None)
 
             props: dict[str, Any] = {}
