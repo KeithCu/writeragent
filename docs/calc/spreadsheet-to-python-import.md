@@ -68,7 +68,7 @@ A long formula is laid out over several lines, one `IF` branch to a line:
 )
 ```
 
-Every range the formula reads is an argument of `=PY()`, so Calc still knows what depends on what and recalculates in the right order. A reference keeps its `$` signs, so a converted cell can be copied down like the original. The exceptions are `ROW`, `COLUMN`, `ROWS` and `COLUMNS`, which are written as a number. A whole column or row is cut to the used cells: `F:F` becomes `F$1:F$55`, and data added below row 55 later is not read. The code never looks a cell up by itself. This is the difference from Excel's `xl("A1:B10")`, where the reference is inside the code.
+Every range the formula reads is an argument of `=PY()`, so Calc still knows what depends on what and recalculates in the right order. A reference keeps its `$` signs, so a converted cell can be copied down like the original. There are two exceptions. `ROW`, `COLUMN`, `ROWS` and `COLUMNS` are written as a number, and a column that shares one piece of code reads one range for all its rows. A whole column or row is cut to the used cells: `F:F` becomes `F$1:F$55`, and data added below row 55 later is not read. The code never looks a cell up by itself. This is the difference from Excel's `xl("A1:B10")`, where the reference is inside the code.
 
 Constants, text and existing `=PY()` cells are kept. A formula with no function call, such as `=A1*2` or `=B3`, stays a Calc formula on purpose: Python would add nothing.
 
@@ -108,7 +108,7 @@ The report gives each cell that stayed native a reason: `UNSUPPORTED_FUNCTION`, 
 
 ## How values are kept the same as in Calc
 
-- **Empty cells.** One empty cell arrives as `0`; an empty cell in a range arrives as `None`, or as NaN in a numeric range of 100 cells or more. So a formula that compares a cell with `""`, joins it with `&`, or looks it up passes it as the one-cell range `A2:A2`, which arrives empty. `ISBLANK` of a cell inside a larger formula is passed as Calc's own `ISBLANK(A2)`.
+- **Empty cells.** One empty cell arrives as `0`; an empty cell in a range arrives as `None`, or as NaN in a numeric range of 100 cells or more. So a formula that compares a cell with `""`, joins it with `&`, or looks it up passes it as the one-cell range `A2:A2`, which arrives empty. `ISBLANK` of a cell inside a larger formula is passed as Calc's own `ISBLANK(A2)`. An empty cell that `INDEX`, `XLOOKUP`, `VLOOKUP`, `HLOOKUP` or `LOOKUP` finds is 0 in arithmetic and `""` as text; alone, the first two show 0 and the others an empty cell, as in Calc.
 - **Comparing.** `calc.compare` follows Calc: an empty cell equals both `0` and `""`, text compares without case (unless the document says otherwise), and any number is less than any text.
 - **Arithmetic with text and ranges.** A cell that holds text is read as a number, as Calc does (`calc.num`). A range in arithmetic goes through `calc.arith_cells`: empty is 0, text is `#VALUE!`, an error stays that error.
 - **Logic.** `calc.and_` and `calc.or_` skip text and empty cells in ranges. TRUE counts as 1 in arithmetic.
@@ -162,7 +162,7 @@ With no block, text compares without case, as in Excel. A new Calc document is c
 
 - **Covered:** number, percent, currency, scientific, fraction, date, time and text codes; up to four sections with conditions; `[H]`; `General`; `[$€-407]` symbols; and the month cases of Slavic languages. Colors are read and ignored.
 - **Locale:** names and separators come from the settings block, which follows the office's locale setting, as Calc's formatter does. In another locale a code may be English or local (`YYYY-MM-DD`, `JJJJ-MM-TT`), and the port chooses as Calc does.
-- **Not covered:** other numerals and spelled-out numbers (`[NatNum1]`), other calendars and eras, and names in a language other than en-US and the office's own. A formula with such a code stays native; in hand-written code `calc.fmt` gives `#VALUE!`.
+- **Not covered:** other numerals and spelled-out numbers (`[NatNum1]`), other calendars and eras, and names in a language other than en-US and the office's own. A formula with such a code written in it stays native. A code read from a cell is not checked, and `calc.fmt` gives `#VALUE!` for it, as in hand-written code.
 - **When it changes:** compare it with a live Calc, with values and codes in two columns, `=TEXT(A1;B1)` in a third, and `format_value` on the same pairs. The port was checked this way with 46,000 pairs in en-US and 5,900 in each of 15 other locales.
 
 ## Results
@@ -207,11 +207,11 @@ Measured on December 21, 2026 in LibreOffice 26.8 on master plus pull requests 4
 
 | Cause | Cells | Workbooks |
 | :--- | ---: | ---: |
-| Names defined on the original sheet (fixed in 4776), and `INDEX` of an empty cell in a long range, both [fixable](#fix-these-first) | about 355 | 1 |
+| Names defined on the original sheet, and `INDEX` of an empty cell in a long range, both fixed since | about 355 | 1 |
 | `ISNUMBER` of a cell that holds an error | 314 | 1 |
 | Errors in the inputs, where Calc and Python stop at different points | about 130 | several |
 | `NOW`, random numbers and what depends on them | about 120 | several |
-| Dates in a file that counts from 1904, an empty `VLOOKUP` result, others | about 55 | several |
+| Dates in a file that counts from 1904, an empty `VLOOKUP` result (fixed since), others | about 55 | several |
 
 ### Speed
 
@@ -219,16 +219,15 @@ A converted cell takes 6 to 16 ms to recalculate, so a sheet with 7,000 of them 
 
 ## What is still worth doing
 
-**Recommendation: stop adding functions, fix two things in the menu command, then make the code easier to read.** Coverage has reached the point where more of it helps very few workbooks. Of 17,436 formulas left in the fresh workbooks, 78 need a function we could add. Array formulas are the largest group, but most of the ones that could convert are in one workbook. The rest are links to missing files, broken references, VBA, or formulas that are better left to Calc.
+**Recommendation: stop adding functions, fix one thing in the menu command, then make the code easier to read.** Coverage has reached the point where more of it helps very few workbooks. Of 17,436 formulas left in the fresh workbooks, 78 need a function we could add. Array formulas are the largest group, but most of the ones that could convert are in one workbook. The rest are links to missing files, broken references, VBA, or formulas that are better left to Calc.
 
-The match rates above do not show the two problems below. They were found by running the menu command itself and using the sheet it makes.
+The match rates above do not show the problem below.
 
-### Fix these first
+### Fix this first
 
 | | Problem | Seen in | Work |
 | :--- | :--- | :--- | :--- |
-| 1 | **Looking up an empty cell in a range of 100 cells or more goes wrong.** `INDEX`, `VLOOKUP` and `XLOOKUP` give `#NUM!` where Calc gives 0 or nothing, and `IF(INDEX(…)<>0;…)` takes the wrong branch. Verify catches it only if the cell is empty on the day of conversion. | 531 cells in one workbook when it is converted in place. Any lookup table with a hole can hit it | Small. The helper gets NaN for the empty cell and should treat it as empty |
-| 2 | **Nobody is told what stayed native.** The message box gives counts only. | Every conversion | Small. The report already has each cell and its reason; list them in the box or on a sheet |
+| 1 | **Nobody is told what stayed native.** The message box gives counts only. | Every conversion | Small. The report already has each cell and its reason; list them in the box or on a sheet |
 
 ### Worth it only if someone asks
 
@@ -298,8 +297,7 @@ Not worth a helper at all:
 
 ## Open
 
-- `[fidelity S few]` `INDEX`, `VLOOKUP` and `XLOOKUP` of an empty cell in a range of 100 cells or more give `#NUM!`. (§ Fix these first)
-- `[feature S many]` Show which cells stayed native and why; the report has it. (§ Fix these first)
+- `[feature S many]` Show which cells stayed native and why; the report has it. (§ Fix this first)
 - `[feature M few]` Easier code: names instead of `data[0]`, shorter comparisons and joins. (§ Easier to read)
 - `[feature M few]` Array formulas that fill one cell. (§ Worth it only if someone asks)
 - `[feature S few]` An "all sheets" scope in the dialog.
