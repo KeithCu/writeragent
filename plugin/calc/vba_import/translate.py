@@ -166,6 +166,7 @@ class _Function:
         self.strict: set[str] = set()  # numbers for which text is refused
         self.positive: set[str] = set()  # loop counters that are 1 or more, inside their loop
         self.local_constants: dict[str, Variable] = {}
+        self.writes_numbers = False  # as text, here or in a function that it calls
         functions = translator.project.functions
         self.called = {python_name(functions[name][0].name) for s in statements(procedure.body) for name in names_in(*read_expressions(s)) if name in functions}
         self.collect_names()
@@ -332,6 +333,12 @@ class _Function:
                 self.strict.add(name)
             return Kind.NUMBER
         return Kind.TEXT if kinds == {"text"} else Kind.ANY
+
+    def used_as(self, name: str) -> Kind:
+        """The kind of a parameter, for the cells that call the function."""
+        kind = self.kinds[name] or Kind.ANY
+        # A date is a number here, but VBA writes it as a date.
+        return Kind.ANY if kind is Kind.NUMBER and self.is_untyped(name) and self.writes_numbers else kind
 
     def uses(self, name: str) -> list[str]:
         """"number", "text", "either" or "other" for each place that reads the parameter *name*."""
@@ -596,6 +603,7 @@ class _Function:
             raise Refused(f"{_word(node)} as text")
         if _whole_literal(node) is not None:
             return Code(f'"{code.text}"')
+        self.writes_numbers = True
         if kind is Kind.WHOLE:
             return Code(f"str({code.text})")
         return Code(f"vba.text({code.text}, 7)" if kind is Kind.SINGLE else f"vba.text({code.text})")
@@ -768,6 +776,7 @@ class _Function:
             # The text of a date or a Single is not that of its number, and the function called does not know which one it gets.
             if parameter.type in (None, "variant", "string") and self.possible(argument) & {Kind.DATE, Kind.SINGLE}:
                 raise Refused(f"{_word(argument)} for {callee.name}")
+            self.writes_numbers |= parameter.type in (None, "variant", "string") and self.kind(argument) is Kind.NUMBER
         prepared = self if name == self.me else self.translator.prepared(name)
         if prepared is not None and prepared.can_be_empty:
             raise Refused(f"{callee.name}, which can end without an answer")
@@ -1025,7 +1034,7 @@ class _Function:
             lines.append("return " + self.held_answer())
         name = python_name(procedure.name)
         code = "\n".join([f"def {name}({', '.join(self.signature())}):", *("    " + line for line in lines)])
-        kinds = tuple(self.kinds[key(parameter.name)] or Kind.ANY for parameter in procedure.params)
+        kinds = tuple(self.used_as(key(parameter.name)) for parameter in procedure.params)
         required = sum(not parameter.optional for parameter in procedure.params)
         return TranslatedFunction(name, code + "\n", tuple(self.constants.values()), tuple(self.calls), kinds, required)
 

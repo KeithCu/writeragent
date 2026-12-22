@@ -14,6 +14,7 @@ from __future__ import annotations
 from unittest.mock import patch
 
 from com.sun.star.lang import Locale
+from com.sun.star.util import Date
 from com.sun.star.util.NumberFormat import DATE, LOGICAL
 
 from plugin.calc.vba_import import convert
@@ -96,6 +97,21 @@ def test_convert_cells_uno(ctx, doc):
         doc.BasicLibraries.removeLibrary("VBAProject")
         set_calc_init_script(doc, "")
         doc.Sheets.removeByName("My dates")
+
+
+@native_test
+@with_native_doc("calc")
+def test_dates_from_another_day_uno(ctx, doc):
+    settings = doc.getNumberFormatSettings()
+    first_day = settings.getPropertyValue("NullDate")
+    try:
+        settings.setPropertyValue("NullDate", Date(1, 1, 1904))
+        plan_conversion(doc)
+        raise AssertionError("converted")
+    except convert.NotConverted as error:
+        assert "1904-01-01" in str(error), error
+    finally:
+        settings.setPropertyValue("NullDate", first_day)
 
 
 @native_test

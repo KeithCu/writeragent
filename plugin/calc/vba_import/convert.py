@@ -273,6 +273,9 @@ def plan_conversion(doc: Any) -> Plan:
     """Try the conversion in a copy of *doc*; `apply` makes the changes."""
     if is_document_readonly_for_scripts(doc):
         raise NotConverted(_("This workbook is read-only."))
+    first_day = doc.getNumberFormatSettings().getPropertyValue("NullDate")
+    if (first_day.Year, first_day.Month, first_day.Day) != (1899, 12, 30):
+        raise NotConverted(_("This workbook counts dates from {0}, and VBA from 1899-12-30.").format(f"{first_day.Year}-{first_day.Month:02}-{first_day.Day:02}"))
     surveyed = {key(f.procedure.name): f for f in survey(doc)}
     outcomes = {name: Outcome(function) for name, function in surveyed.items()}
     functions: dict[str, TranslatedFunction] = {}

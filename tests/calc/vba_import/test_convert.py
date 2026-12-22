@@ -13,6 +13,7 @@ import pytest
 
 from plugin.calc.vba_import.convert import Outcome, Plan, _defined_names, _new_script, _with_callers, _without_block, _Workbook
 from plugin.calc.vba_import.dialog import report
+from plugin.calc.vba_import.kinds import Kind
 from plugin.calc.vba_import.parser import parse_module
 from plugin.calc.vba_import.saved_answers import ERROR, excel_answers
 from plugin.calc.vba_import.scope import Blocker, Project, Reason
@@ -93,6 +94,20 @@ class _NoFormats(_Workbook):
 def test_new_formula(formula, expected):
     functions = {name: function if name != "note" else TranslatedFunction(**{**vars(function), "name": "note_"}) for name, function in _translated().items()}
     assert _NoFormats(formula).new_formula(("S", "A1"), functions) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "kind"),
+    [
+        ("Function F(d): F = d + 30: End Function", Kind.NUMBER),
+        ("Function F(d As Double): F = \"Due \" & (d + 30): End Function", Kind.NUMBER),
+        ("Function F(d): F = \"Due \" & (d + 30): End Function", Kind.ANY),
+        ("Function F(d): F = G(d + 30): End Function\nFunction G(s As String): G = s: End Function", Kind.ANY),
+    ],
+)
+def test_a_number_that_ends_as_text_must_not_be_a_date(source, kind):
+    answer = translate(Project([parse_module("M", source)]))["f"]
+    assert isinstance(answer, TranslatedFunction) and answer.arguments == (kind,)
 
 
 def test_calls_in_an_array_formula_are_found():
