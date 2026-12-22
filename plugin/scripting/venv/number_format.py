@@ -21,7 +21,7 @@ Names and separators come from a ``FormatLocale``, built from the document setti
 (``[NatNum1]``, ``[DBNum1]``), other calendars and eras, and the names of a third language.
 
 Standard library only: the spreadsheet import also loads this inside the office's own Python.
-See docs/calc/text-number-formats.md.
+See docs/calc/spreadsheet-to-python-import.md.
 """
 
 from __future__ import annotations

@@ -49,10 +49,12 @@ from .calc_functions_util import (
     finite_or_nan,
     first_error,
     flatten_range,
+    found_cell,
     is_blank_input,
     is_calc_error,
     is_coded_error,
     is_number,
+    is_empty_in,
     is_range_blank,
     is_range_like,
     logical_bits,
@@ -80,7 +82,7 @@ from .calc_functions_util import (
     wildcard_fullmatch,
     yearfrac,
 )
-from .coerce import is_blank_value
+from .coerce import HiddenEmptyCell, is_blank_value
 from .doc_settings import doc_settings
 from .number_format import UnsupportedFormat, format_value
 
@@ -932,12 +934,6 @@ def _find_match_index(
     return best_idx
 
 
-def _scalar_if_singleton(values: list[Any]) -> Any:
-    if len(values) == 1:
-        return values[0]
-    return values
-
-
 def _return_axis(lookup: np.ndarray, ret: np.ndarray) -> int | None:
     """The axis of ret that runs along the lookup vector, or None on a size mismatch (ScXLookup, interpr1.cxx).
 
@@ -960,7 +956,7 @@ def vlookup(lookup_val: Any, table: Any, col_index: Any, is_sorted: Any = True) 
 
 
 def table_lookup(lookup_val: Any, table: Any, col_index: Any, is_sorted: Any, *, by_row: bool) -> Any:
-    """VLOOKUP of ``table``; HLOOKUP passes the transposed table with ``by_row`` False."""
+    """VLOOKUP of ``table``, or HLOOKUP with ``by_row`` False."""
     # CalculateLookup (interpr1.cxx) reads is_sorted, then the index and its range check, then the lookup value.
     err = first_error([cell_value(is_sorted), cell_value(col_index)])
     if err is not None:
@@ -970,7 +966,7 @@ def table_lookup(lookup_val: Any, table: Any, col_index: Any, is_sorted: Any, *,
         col = whole_number(col_index) - 1
     except (ValueError, TypeError, OverflowError):
         return "#VALUE!"
-    arr = as_2d(table)
+    arr = as_2d(table) if by_row else as_2d(table).T
     if not 0 <= col < arr.shape[1]:
         return "Err:502"
     val = cell_value(lookup_val)
@@ -985,7 +981,7 @@ def table_lookup(lookup_val: Any, table: Any, col_index: Any, is_sorted: Any, *,
     else:
         matches = value_matcher("=", val)
         row = next((i for i, key in enumerate(keys) if matches(key)), None)
-    return NA_NAN if row is None else arr[row, col]
+    return NA_NAN if row is None else found_cell(arr[row, col], table, HiddenEmptyCell)
 
 
 def xlookup(lookup_val: Any, lookup_arr: Any, return_arr: Any, if_not_found: Any = OMITTED, match_mode: int | float = 0, search_mode: int | float = 1) -> Any:
@@ -1011,9 +1007,10 @@ def xlookup(lookup_val: Any, lookup_arr: Any, return_arr: Any, if_not_found: Any
             return "#N/A" if err is None else err
         return if_not_found
     if ret.ndim == 2:
-        return _scalar_if_singleton(ret.take(best_idx, axis=axis).tolist())
+        found = [None if is_empty_in(cell, return_arr) else cell for cell in ret.take(best_idx, axis=axis).tolist()]
+        return found_cell(found[0], return_arr) if len(found) == 1 else found
     # A 1-D numeric return is an np.int64 / np.float64, so unwrap numpy scalars.
-    cell = ret.ravel()[best_idx]
+    cell = found_cell(ret.ravel()[best_idx], return_arr)
     return cell.item() if isinstance(cell, np.generic) else cell
 
 

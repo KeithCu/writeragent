@@ -99,7 +99,7 @@ def test_translations_agree_with_basic_uno(ctx, doc):
             for args in itertools.product(*pools):
                 expected = basic.invoke(args, (), ())[0]
                 got = module[names[name]](*args)
-                same = got == expected if isinstance(expected, str) else abs(float(got) - float(expected or 0)) <= 1e-9 * max(1, abs(float(got)))
+                same = got == expected if isinstance(expected, str) else type(got) in (int, float) and abs(float(got) - float(expected or 0)) <= 1e-9 * max(1, abs(float(got)))
                 if not same:
                     differences.append((name, args, expected, got))
     finally:

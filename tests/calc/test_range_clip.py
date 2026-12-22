@@ -21,11 +21,11 @@ def test_clip_workbook_data_ranges_quoted_and_bare_sheets():
     ]
     clipped = clip_workbook_data_ranges(ranges, sheet_bounds=bounds)
     assert clipped == [
-        "Actual.F1:F55",
-        "'Dashboard Finished'.C1:C55",
-        "'O''Brien'.F1:F55",
-        "Actual.F1:F55",
-        "Actual.F1:F55",
+        "Actual.F$1:F$55",
+        "'Dashboard Finished'.C$1:C$55",
+        "'O''Brien'.F$1:F$55",
+        "Actual.F$1:F$55",
+        "Actual.$F$1:$F$55",
     ]
 
 
@@ -38,23 +38,23 @@ def test_clip_workbook_data_ranges_special_names():
     ]
     clipped = clip_workbook_data_ranges(ranges, sheet_bounds=bounds)
     assert clipped == [
-        "'$Prices'.F1:F55",
-        "'2024'.F1:F55",
-        "'Q1-Sales'.F1:F55",
+        "'$Prices'.F$1:F$55",
+        "'2024'.F$1:F$55",
+        "'Q1-Sales'.F$1:F$55",
     ]
 
 
 def test_clip_workbook_data_ranges_local_and_lowercase_bounds():
     bounds_lower = {"actual": (5, 54)}
-    assert clip_workbook_data_ranges(["Actual.F:F"], sheet_bounds=bounds_lower) == ["Actual.F1:F55"]
+    assert clip_workbook_data_ranges(["Actual.F:F"], sheet_bounds=bounds_lower) == ["Actual.F$1:F$55"]
 
     bounds = {"DASHBOARD FINISHED": (5, 54)}
-    assert clip_workbook_data_ranges(["F:F"], sheet_bounds=bounds, current_sheet="Dashboard Finished") == ["F1:F55"]
+    assert clip_workbook_data_ranges(["F:F"], sheet_bounds=bounds, current_sheet="Dashboard Finished") == ["F$1:F$55"]
     assert clip_workbook_data_ranges(["F:F"], sheet_bounds=bounds, current_sheet=None) == ["F:F"]
 
 
 def test_clip_workbook_data_ranges_whole_sheet():
-    assert clip_workbook_data_ranges(["Data.$A:$XFD", "Data.$1:$1048576"], sheet_bounds={"DATA": (5, 54)}) == ["Data.A1:F55"] * 2
+    assert clip_workbook_data_ranges(["Data.$A:$XFD", "Data.$1:$1048576"], sheet_bounds={"DATA": (5, 54)}) == ["Data.$A$1:$F$55"] * 2
 
 
 def test_clip_workbook_data_ranges_none_or_unknown_sheet():
@@ -75,11 +75,11 @@ def test_clip_workbook_data_ranges_non_axis_unchanged():
 
 def test_clip_multi_column_and_row_ranges():
     bounds = {"S": (5, 54), "ACTUAL": (5, 54), "Q1.2024": (5, 54)}
-    assert clip_workbook_data_ranges(["A:C"], sheet_bounds=bounds, current_sheet="S") == ["A1:C55"]
-    assert clip_workbook_data_ranges(["1:3"], sheet_bounds=bounds, current_sheet="S") == ["A1:F3"]
-    assert clip_workbook_data_ranges(["Actual.A:C"], sheet_bounds=bounds) == ["Actual.A1:C55"]
-    assert clip_workbook_data_ranges(["Actual.1:3"], sheet_bounds=bounds) == ["Actual.A1:F3"]
-    assert clip_workbook_data_ranges(["'Q1.2024'.A:C"], sheet_bounds=bounds) == ["'Q1.2024'.A1:C55"]
+    assert clip_workbook_data_ranges(["A:C"], sheet_bounds=bounds, current_sheet="S") == ["A$1:C$55"]
+    assert clip_workbook_data_ranges(["1:3"], sheet_bounds=bounds, current_sheet="S") == ["$A1:$F3"]
+    assert clip_workbook_data_ranges(["Actual.A:C"], sheet_bounds=bounds) == ["Actual.A$1:C$55"]
+    assert clip_workbook_data_ranges(["Actual.1:3"], sheet_bounds=bounds) == ["Actual.$A1:$F3"]
+    assert clip_workbook_data_ranges(["'Q1.2024'.A:C"], sheet_bounds=bounds) == ["'Q1.2024'.A$1:C$55"]
 
 
 def test_clipped_range_in_emitted_formula():
@@ -91,14 +91,14 @@ def test_clipped_range_in_emitted_formula():
         "Q1.2024": (5, 54),
     }
     cases = [
-        ("Actual.F:F", '=PY("x";Actual.F1:F55)'),
-        ("Actual!F:F", '=PY("x";Actual.F1:F55)'),
-        ("'Actual'.F:F", '=PY("x";Actual.F1:F55)'),
-        ("$Actual.$F:$F", '=PY("x";Actual.F1:F55)'),
-        ("'Dashboard Finished'.C:C", '=PY("x";\'Dashboard Finished\'.C1:C55)'),
-        ("'O''Brien'.F:F", '=PY("x";\'O\'\'Brien\'.F1:F55)'),
-        ("2024.F:F", '=PY("x";\'2024\'.F1:F55)'),
-        ("'Q1.2024'.1:3", '=PY("x";\'Q1.2024\'.A1:F3)'),
+        ("Actual.F:F", '=PY("x";Actual.F$1:F$55)'),
+        ("Actual!F:F", '=PY("x";Actual.F$1:F$55)'),
+        ("'Actual'.F:F", '=PY("x";Actual.F$1:F$55)'),
+        ("$Actual.$F:$F", '=PY("x";Actual.$F$1:$F$55)'),
+        ("'Dashboard Finished'.C:C", '=PY("x";\'Dashboard Finished\'.C$1:C$55)'),
+        ("'O''Brien'.F:F", '=PY("x";\'O\'\'Brien\'.F$1:F$55)'),
+        ("2024.F:F", '=PY("x";\'2024\'.F$1:F$55)'),
+        ("'Q1.2024'.1:3", '=PY("x";\'Q1.2024\'.$A1:$F3)'),
     ]
     for raw_range, expected in cases:
         assert emit_py_formula("x", [raw_range], sheet_bounds=bounds, current_sheet="Actual") == expected

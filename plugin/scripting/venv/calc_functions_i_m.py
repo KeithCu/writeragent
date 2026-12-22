@@ -48,9 +48,11 @@ from .calc_functions_util import (
     extract_numeric_array,
     finite_or_nan,
     first_error,
+    found_cell,
     from_complex,
     is_calc_error,
     is_number,
+    is_empty_in,
     least_squares,
     match_criteria,
     multi_criteria_mask,
@@ -68,7 +70,7 @@ from .calc_functions_util import (
 )
 from .calc_functions_d_h import duration
 from .calc_functions_n_s import slope
-from .coerce import is_blank_value
+from .coerce import HiddenEmptyCell, is_blank_value
 
 
 __all__ = [
@@ -407,7 +409,9 @@ def index(source: Any, row: Any = 0, col: Any = None) -> Any:
         arr = arr[r - 1 : r]
     if c:
         arr = arr[:, c - 1 : c]
-    return arr[0, 0] if arr.size == 1 else arr.tolist()
+    if arr.size == 1:
+        return found_cell(arr[0, 0], source)
+    return [[None if is_empty_in(cell, source) else cell for cell in line] for line in arr.tolist()]
 
 
 @propagate_errors
@@ -865,7 +869,7 @@ def lookup(lookup_val: Any, *args: Any) -> Any:
     best_idx = sorted_match(lookup_val, vec)
     if best_idx is None or best_idx >= len(result):
         return "#N/A"
-    return result[best_idx]
+    return found_cell(result[best_idx], args[-1], HiddenEmptyCell)
 
 
 def _a_extreme(args: tuple[Any, ...], reduce: Callable[[np.ndarray], Any]) -> float:

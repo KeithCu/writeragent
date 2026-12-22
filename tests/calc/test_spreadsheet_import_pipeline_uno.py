@@ -6,6 +6,9 @@
 
 from __future__ import annotations
 
+from com.sun.star.lang import Locale
+from com.sun.star.table import CellAddress
+
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import skip_if_py_worker_unavailable, with_native_doc
 
@@ -134,3 +137,246 @@ def test_convert_api_grammar_financial_names(ctx, doc):
     assert abs(target_sheet.getCellByPosition(0, 0).getValue() - 3.859866162622648) < 1e-9
     assert abs(target_sheet.getCellByPosition(0, 1).getValue() - 0.011985024140399592) < 1e-9
     assert abs(target_sheet.getCellByPosition(0, 2).getValue() - 0.103812890625) < 1e-9
+
+
+@native_test
+@with_native_doc("calc")
+def test_array_formulas_keep_working(ctx, doc):
+    # Written cell by cell, {=A1:A3*2} became text, and the formulas that read it showed errors.
+    sheet = doc.getCurrentController().getActiveSheet()
+    for row in range(3):
+        sheet.getCellByPosition(0, row).setValue(row + 1)  # A1:A3
+    sheet.getCellRangeByName("B1:B3").setArrayFormula("=A1:A3*2")
+    sheet.getCellRangeByName("C1").setArrayFormula("=SUM(A1:A3*B1:B3)")
+    sheet.getCellRangeByName("D1").setFormula("=SUM(B1:B3)")
+
+    for output_mode, name in (("new_sheet", "PythonImport"), ("in_place", sheet.getName())):
+        _run_conversion(doc, ctx, scope="sheet", output_mode=output_mode, vectorize=False, verify=False)
+        target = doc.getSheets().getByName(name)
+        assert target.getCellRangeByName("B1:B3").getArrayFormula() == "{=A1:A3*2}", output_mode
+        assert [row[0] for row in target.getCellRangeByName("B1:B3").getDataArray()] == [2.0, 4.0, 6.0], output_mode
+        assert target.getCellRangeByName("C1").getArrayFormula() == "{=SUM(A1:A3*B1:B3)}", output_mode
+        assert target.getCellRangeByName("C1").getValue() == 28.0, output_mode
+
+
+@native_test
+@with_native_doc("calc")
+def test_formulas_keep_their_number_format(ctx, doc):
+    # On the new sheet a converted date showed as 46377, a price without its currency and TRUE as 1.
+    # Without automatic calculation, a formula set in a General cell takes over the format of D5 at the next one.
+    sheet = doc.getCurrentController().getActiveSheet()
+    dollars, euros = (doc.getNumberFormats().addNew(f"[${sign}-409]#,##0.00", Locale()) for sign in "$€")
+    sheet.getCellRangeByName("D5").setValue(1234.5)
+    sheet.getCellRangeByName("D5").setPropertyValue("NumberFormat", dollars)
+    sheet.getCellRangeByName("B1").setFormula("=ROUND(D5;1)")
+    sheet.getCellRangeByName("B2").setFormula("=D5*2")
+    sheet.getCellRangeByName("B3:B4").setArrayFormula("=D5:D6*3")
+    sheet.getCellRangeByName("C1").setFormula("=DATE(2026;12;21)")
+    sheet.getCellRangeByName("C2").setFormula("=ISNUMBER(3)")
+    doc.calculateAll()
+    sheet.getCellRangeByName("B1:B4").setPropertyValue("NumberFormat", euros)
+    cells = ("B1", "B2", "B3", "B4", "C1", "C2")
+    shown = [sheet.getCellRangeByName(address).getString() for address in cells]
+    assert shown[:2] == ["€1,234.50", "€2,469.00"] and shown[5] == "TRUE", shown
+
+    doc.enableAutomaticCalculation(False)
+    report = _run_conversion(doc, ctx, scope="sheet", output_mode="new_sheet", vectorize=False, verify=False)["report"]
+    assert {"B1", "C1", "C2"} <= set(report["converted"]), report
+    doc.calculateAll()
+    target = doc.getSheets().getByName("PythonImport")
+    if target.getCellRangeByName("B1").getValue() != 1234.5:
+        skip_if_py_worker_unavailable(doc, sheet)
+    assert [target.getCellRangeByName(address).getString() for address in cells] == shown
+
+
+@native_test
+@with_native_doc("calc")
+def test_new_sheet_keeps_the_sheet_names(ctx, doc):
+    # START on the sheet hides the document's START, and the new sheet used the document's.
+    sheet = doc.getCurrentController().getActiveSheet()
+    sheet.setName("Q1 Plan")
+    sheet.getCellRangeByName("A1").setValue(5)
+    sheet.getCellRangeByName("A2").setValue(1000)
+    doc.NamedRanges.addNewByName("START", "$'Q1 Plan'.$A$2", CellAddress(), 0)
+    sheet.NamedRanges.addNewByName("START", "$'Q1 Plan'.$A$1", CellAddress(), 0)
+    sheet.getCellRangeByName("B1").setFormula("=START*2")
+
+    _run_conversion(doc, ctx, scope="sheet", output_mode="new_sheet", vectorize=False, verify=False)
+    target = doc.getSheets().getByName("PythonImport")
+    assert target.getCellRangeByName("B1").getValue() == 10
+    target.getCellRangeByName("A1").setValue(6)
+    assert target.getCellRangeByName("B1").getValue() == 12
+
+
+@native_test
+@with_native_doc("calc")
+def test_new_sheet_keeps_formats_names_and_pivot_tables(ctx, doc):
+    # On a blank new sheet a date showed as 46378 and a name of the original sheet or its pivot table gave an error.
+    import uno
+
+    sheet = doc.getCurrentController().getActiveSheet()
+    formats, locale = doc.getNumberFormats(), uno.createUnoStruct("com.sun.star.lang.Locale")
+    percent = formats.queryKey("0.00%", locale, False)
+    sheet.getCellRangeByName("A1:B4").setDataArray((("Kind", "Amount"), ("a", 1.0), ("b", 2.0), ("a", 4.0)))
+    sheet.NamedRanges.addNewByName("amounts", f"$'{sheet.getName()}'.$B$2:$B$4", uno.createUnoStruct("com.sun.star.table.CellAddress"), 0)
+    pivots = sheet.getDataPilotTables()
+    descriptor = pivots.createDataPilotDescriptor()
+    descriptor.setSourceRange(sheet.getCellRangeByName("A1:B4").getRangeAddress())
+    fields = descriptor.getDataPilotFields()
+    fields.getByIndex(0).Orientation = uno.Enum("com.sun.star.sheet.DataPilotFieldOrientation", "ROW")
+    fields.getByIndex(1).Orientation = uno.Enum("com.sun.star.sheet.DataPilotFieldOrientation", "DATA")
+    pivots.insertNewByName("pivot", sheet.getCellRangeByName("G1").getCellAddress(), descriptor)
+
+    formulas = {
+        "D1": "=DATE(2026;12;22)",
+        "D2": "=ROUND(B2/B4;4)",
+        "D3": "=SUM(amounts)",
+        "D4": '=GETPIVOTDATA("Amount";$G$1)',
+        "D5": "='file:///missing/book.ods'#$Sheet1.A1",
+    }
+    for address, formula in formulas.items():
+        sheet.getCellRangeByName(address).setFormula(formula)
+    sheet.getCellRangeByName("D2").NumberFormat = percent
+    sheet.getCellRangeByName("D2").CellBackColor = 0xFFFF00
+    sheet.getColumns().getByName("D").Width = 7000
+    doc.calculateAll()
+
+    _run_conversion(doc, ctx, output_mode="new_sheet", vectorize=False, verify=True)
+    target = doc.getSheets().getByName("PythonImport")
+    skip_if_py_worker_unavailable(doc, sheet, col=30)
+    for address in ("D1", "D2", "D3"):
+        assert "PY(" in target.getCellRangeByName(address).getFormula(), address
+    for address in formulas:
+        assert target.getCellRangeByName(address).getString() == sheet.getCellRangeByName(address).getString(), address
+    assert target.getCellRangeByName("D3").getValue() == 7.0
+    assert target.getCellRangeByName("D4").getValue() == 7.0
+    assert target.getCellRangeByName("D2").CellBackColor == 0xFFFF00
+    assert abs(target.getColumns().getByName("D").Width - 7000) < 20
+
+
+@native_test
+@with_native_doc("calc")
+def test_new_sheet_keeps_relative_sheet_references(ctx, doc):
+    # Copying a sheet turned =Data.A1 (no $ before the sheet) into a reference to another sheet or #REF!.
+    sheets = doc.getSheets()
+    sheet = sheets.getByIndex(0)
+    sheets.insertNewByName("Data", 1)
+    sheets.insertNewByName("Other", 2)
+    data = sheets.getByName("Data")
+    data.getCellRangeByName("A1:A3").setDataArray(((1.0,), (2.0,), (4.0,)))
+    sheet.getCellRangeByName("A1").setFormula("=Data.A1")
+    sheet.getCellRangeByName("A2").setFormula("=ABS(Data.A2)")
+    sheet.getCellRangeByName("B1:B3").setArrayFormula("=Data.A1:A3*2")
+
+    _run_conversion(doc, ctx, output_mode="new_sheet", vectorize=False, verify=False)
+    target = sheets.getByName("PythonImport")
+    assert target.getCellRangeByName("A1").getFormula() == "=Data.A1"
+    assert "Data.A2" in target.getCellRangeByName("A2").getFormula()
+    assert target.getCellRangeByName("B1:B3").getArrayFormula() == "{=Data.A1:A3*2}"
+    assert [row[0] for row in target.getCellRangeByName("B1:B3").getDataArray()] == [2.0, 4.0, 8.0]
+
+
+@native_test
+@with_native_doc("calc")
+def test_converted_cells_can_be_copied_down(ctx, doc):
+    # The $ signs were dropped, so a copy of =SUM($A$1:$A$3) read A2:A4.
+    sheet = doc.getCurrentController().getActiveSheet()
+    sheet.getCellRangeByName("A1:B4").setDataArray(((1.0, 1.0), (2.0, 2.0), (4.0, 3.0), (8.0, 4.0)))
+    for address, formula in (("D1", "=SUM($A$1:$A$3)*B1"), ("E1", "=VLOOKUP(B1;$B$1:$B$3;1)"), ("F1", "=SUM($A:$A)"), ("G1", "=ABS($A1)")):
+        sheet.getCellRangeByName(address).setFormula(formula)
+    _run_conversion(doc, ctx, output_mode="new_sheet", vectorize=False, verify=False)
+    target = doc.getSheets().getByName("PythonImport")
+    for each in (sheet, target):
+        each.copyRange(each.getCellRangeByName("D2").getCellAddress(), each.getCellRangeByName("D1:G1").getRangeAddress())
+        each.copyRange(each.getCellRangeByName("H1").getCellAddress(), each.getCellRangeByName("G1").getRangeAddress())
+    doc.calculateAll()
+    skip_if_py_worker_unavailable(doc, sheet, col=30)
+    for address in ("D2", "E2", "F2", "G2", "H1"):
+        assert "PY(" in target.getCellRangeByName(address).getFormula(), address
+        assert target.getCellRangeByName(address).getValue() == sheet.getCellRangeByName(address).getValue(), address
+
+
+@native_test
+@with_native_doc("calc")
+def test_lookup_of_an_empty_cell(ctx, doc):
+    # An empty cell in a numeric range of 100 or more cells arrives as NaN, so a lookup that found one
+    # gave #NUM!. In a short range it arrives as None, and arithmetic on it gave #VALUE!.
+    sheet = doc.getCurrentController().getActiveSheet()
+    rows = tuple((float(i), "" if i == 5 else i * 10.0) for i in range(1, 201))
+    sheet.getCellRangeByName("A1:B200").setDataArray(rows)
+    sheet.getCellRangeByName("B5").setString("")
+    lookups = []
+    for last in (200, 20):
+        lookups += [
+            f"INDEX(B1:B{last};5)",
+            f"VLOOKUP(5;A1:B{last};2;0)",
+            f"LOOKUP(5;A1:A{last};B1:B{last})",
+            f"XLOOKUP(5;A1:A{last};B1:B{last})",
+        ]
+    uses = [
+        "{0}", "{0}+1", "-{0}", "1/{0}", "{0}*2+{0}^2", 'IF({0}="";"empty";"full")', "IF({0}<>0;1;2)", "IF({0};1;2)",
+        "IF({0}>1;1;2)", "IF({0}={0};1;2)", "IF(A1:A1=1;{0};0)", "CHOOSE(1;{0};3)", "IFERROR({0};7)", "ISBLANK({0})",
+        "ISNUMBER({0})", "ISTEXT({0})", '{0}&"x"', "LEN({0})", "UPPER({0})", 'TEXT({0};"0.00")', "SUM({0};1)",
+        "AVERAGE({0};1)", "MAX({0};-1)", "MIN({0};3)", "ROUND({0};2)", "COUNTIF(A1:A200;{0})",
+        "VLOOKUP({0};A1:B200;2;0)", "MATCH({0};A1:A200;0)",
+        'IFERROR(AVERAGE({0});"none")',
+    ]
+    formulas = ["=" + use.format(lookup) for lookup in lookups for use in uses]
+    formulas += ["=SUM(INDEX(B1:B200;0;1))", "=SUM(INDEX(A1:B200;5;0))", "=SUM(XLOOKUP(5;A1:A200;A1:B200))"]
+    formulas += ["=HLOOKUP(20;A2:B200;4;0)", "=HLOOKUP(20;A2:B200;4;0)+1", "=HLOOKUP(20;A2:B20;4;0)"]
+    # An error in a computed array is not an empty cell.
+    formulas += ['=IFERROR(INDEX(SQRT(A1:A3-2);1);"error")', '=IFERROR(LOOKUP(1;A1:A3;SQRT(A1:A3-2));"error")']
+    for row, formula in enumerate(formulas):
+        sheet.getCellByPosition(3, row).setFormula(formula)
+    _run_conversion(doc, ctx, output_mode="new_sheet", vectorize=False, verify=False)
+    target = doc.getSheets().getByName("PythonImport")
+    doc.calculateAll()
+    skip_if_py_worker_unavailable(doc, sheet, col=30)
+    wrong = []
+    for row, formula in enumerate(formulas):
+        expected, actual = (each.getCellByPosition(3, row) for each in (sheet, target))
+        assert "PY(" in actual.getFormula(), formula
+        if (actual.getString(), actual.getValue()) != (expected.getString(), expected.getValue()):
+            wrong.append(f"{formula}: {actual.getString()!r} instead of {expected.getString()!r}")
+    assert not wrong, "\n".join(wrong)
+
+
+@native_test
+@with_native_doc("calc")
+def test_a_value_in_a_far_corner_does_not_slow_a_selection(ctx, doc):
+    # The copy read every cell up to the last used one: 140 million formulas for these three cells.
+    from plugin.calc.python.cell_discovery import is_py_formula_text
+    from plugin.calc.spreadsheet_import.pipeline import run_sheet_conversion
+
+    sheets = doc.getSheets()
+    sheet = sheets.getByIndex(0)
+    sheets.insertNewByName("Data", 1)
+    sheet.getCellRangeByName("B2").setFormula("=Data.A1")
+    sheet.getCellRangeByName("C3").setFormula("=ABS(-2)")
+    sheet.getCellRangeByName("ZZ200000").setValue(1.0)
+    doc.getCurrentController().select(sheet.getCellRangeByName("A1:C3"))
+
+    result = run_sheet_conversion(doc, sheet, scope="selection", vectorize=False, verify=False)
+    assert result["status"] == "ok"
+    target = sheets.getByName("PythonImport")
+    assert target.getCellRangeByName("B2").getFormula() == "=Data.A1"
+    assert is_py_formula_text(target.getCellRangeByName("C3").getFormula())
+    assert target.getCellRangeByName("ZZ200000").getValue() == 1.0
+
+
+@native_test
+@with_native_doc("calc")
+def test_paired_statistics_skip_text_and_empty_cells(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1:B6").setDataArray((("Age", "Pay"), (1.0, 5.0), (2.0, 3.0), (4.0, 9.0), (7.0, 8.0), (3.0, 4.0)))
+    sheet.getCellRangeByName("B7:B8").setDataArray(((6.0,), (7.0,)))
+    sheet.getCellRangeByName("A8").setString("3")
+    for row, name in enumerate(("COVAR", "COVARIANCE.S", "CORREL", "SLOPE", "INTERCEPT", "RSQ", "STEYX", "SUMXMY2")):
+        sheet.getCellByPosition(2, row).setFormula(f"={name}(A1:A8;B1:B8)")
+    assert [round(row[0], 9) for row in sheet.getCellRangeByName("C1:C2").getDataArray()] == [3.28, 4.1]
+
+    result = _run_conversion(doc, ctx, output_mode="new_sheet", vectorize=False, verify=True)
+    if result["failed_verifications"]:
+        skip_if_py_worker_unavailable(doc, sheet)
+    assert not result["failed_verifications"], result["failed_verifications"]
+    assert "sample=True" in doc.getSheets().getByName("PythonImport").getCellRangeByName("C2").getFormula()

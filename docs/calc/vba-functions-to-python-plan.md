@@ -193,7 +193,6 @@ What a cell holds is not known, so each use converts it: `total + vba.number(r.c
 - `And`, `Or` and `IIf` evaluate everything in VBA. `x <> 0 And 1 / x > 1` and `IIf(x = 0, 0, 1 / x)` are errors in Excel for 0, and give `False` and `0` here.
 - Excel shows `#VALUE!` for any error inside a function. `=PY()` shows the kind: `#DIV/0!`, `#NUM!`, `#VALUE!`.
 - A function that returns the text `"#N/A"` shows text in Excel and a real `#N/A` error here.
-- `UCase("ß")` is `ß` in VBA and `SS` in Python.
 - A product of whole numbers above 1.8E308 is an overflow in Excel. Python has no limit there, and the cell shows an error or the digits.
 - Characters outside the basic plane count as 2 in VBA's `Len` and 1 in Python.
 

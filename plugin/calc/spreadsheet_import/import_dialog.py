@@ -51,6 +51,10 @@ def show_import_dialog(ctx: Any) -> None:
         if not is_calc(doc):
             msgbox(ctx, _("Error"), _("Active document is not a spreadsheet."))
             return
+        if doc.isReadonly():
+            # Calc does not copy a sheet of a read-only document.
+            msgbox(ctx, _("Error"), _("This spreadsheet is open read-only. Turn on Edit > Edit Mode, then convert it."))
+            return
 
         source_sheet = CalcBridge(doc).get_active_sheet()
 
@@ -72,7 +76,6 @@ def show_import_dialog(ctx: Any) -> None:
                     )
                     vectorize = get_checkbox_state(dlg.getControl("OptVector")) == 1
                     verify = get_checkbox_state(dlg.getControl("OptVerify")) == 1
-                    preserve_formats = get_checkbox_state(dlg.getControl("OptFormats")) == 1
 
                     _outcome = run_sheet_conversion(
                         doc,
@@ -81,7 +84,6 @@ def show_import_dialog(ctx: Any) -> None:
                         output_mode=output_mode,
                         vectorize=vectorize,
                         verify=verify,
-                        preserve_formats=preserve_formats,
                     )
                     dlg.endDialog(1)
                 except Exception as e:

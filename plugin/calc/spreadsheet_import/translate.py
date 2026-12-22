@@ -18,9 +18,8 @@ from plugin.calc.spreadsheet_import.preprocess import normalize_lo_formula_for_p
 from plugin.calc.spreadsheet_import.table_refs import has_table_item
 from plugin.calc.address_utils import (
     axis_range_bounds,
-    canonical,
-    canonical_key,
-    format_address,
+    canonical_absolute,
+    index_to_column,
     parse_address,
     parse_range_string,
     split_sheet_prefix,
@@ -41,6 +40,11 @@ class TranslationError(ValueError):
         self.reason: ReportCode = reason
 
 
+def _range_key(ref: str) -> str:
+    """What makes two references the same argument: A1 and $A$1 differ, since they part when the formula is copied."""
+    return canonical_absolute(ref).casefold()
+
+
 # A single-cell address: an optional sheet prefix and the cell itself.
 _CELL_PART_RE = re.compile(r"^(.*[.!])?(\$?[A-Za-z]{1,3}\$?\d+)$")
 
@@ -57,28 +61,28 @@ class _CodegenState:
         self.text_cells: Collection[str] = text_cells
         # Named ranges by upper-case name -> absolute address ("$Sheet1.$A$1:$A$9"), when known.
         self.names: Mapping[str, str] = names or {}
-        # Map canonical_key(plain range) -> index in data array.
+        # Map _range_key(plain range) -> index in data array.
         # LibreOffice sheet names are case-insensitive: dedupe data_ranges with
-        # canonical_key() after _split_trim_ref while keeping the first-seen
-        # canonical() address for emission.
+        # _range_key() after _split_trim_ref while keeping the first-seen
+        # canonical_absolute() address for emission.
         self._ranges: dict[str, int] = {}
         self._range_names: list[str] = []
         # The formula's top node: its value is the cell's result, so an error value may stand.
         self.root: Any = None
-        # canonical_key of every range the emitted code reads (an intersected range is not read).
+        # _range_key of every range the emitted code reads (an intersected range is not read).
         self.used: set[str] = set()
         # Names of the functions whose arguments are being emitted, outermost first.
         self.func_stack: list[str] = []
-        # Cells whose ISBLANK() Calc passes as an extra argument after the ranges, by canonical_key.
+        # Cells whose ISBLANK() Calc passes as an extra argument after the ranges, by _range_key.
         self._flags: dict[str, int] = {}
         self._flag_names: list[str] = []
 
     def add_flag(self, addr: str) -> int:
         plain, _mode = _split_trim_ref(addr)
-        key = canonical_key(plain)
+        key = _range_key(plain)
         if key not in self._flags:
             self._flags[key] = len(self._flags)
-            self._flag_names.append(canonical(plain))
+            self._flag_names.append(canonical_absolute(plain))
         return self._flags[key]
 
     def blank_flag(self, addr: str) -> str:
@@ -93,10 +97,10 @@ class _CodegenState:
 
     def add_range(self, addr: str) -> tuple[int, int]:
         plain, mode = _split_trim_ref(addr)
-        key = canonical_key(plain)
+        key = _range_key(plain)
         if key not in self._ranges:
             self._ranges[key] = len(self._ranges)
-            self._range_names.append(canonical(plain))
+            self._range_names.append(canonical_absolute(plain))
         return self._ranges[key], mode
 
     def cell_range_expr(self, addr: str) -> str:
@@ -117,7 +121,7 @@ class _CodegenState:
 
     def ref_expr(self, addr: str) -> str:
         idx, mode = self.add_range(addr)
-        self.used.add(canonical_key(_split_trim_ref(addr)[0]))
+        self.used.add(_range_key(_split_trim_ref(addr)[0]))
         expr = "data" if len(self._ranges) + len(self._flags) == 1 else f"data[{idx}]"
         # calc.trimrange returns a plain list; dtype='object' gives elementwise
         # operators while keeping cell types (bare np.asarray would stringify a
@@ -423,6 +427,8 @@ def _emit_operator(node: OperatorNode, state: _CodegenState) -> str:
         return f"({left} ** {right})"
     if op in _COMPARISON_OPS and (
         _may_be_range(node.left) or _may_be_range(node.right) or _is_text_literal(node.left) or _is_text_literal(node.right)
+        # calc.num gives a type test its error as NaN, and NaN < 2 is a plain False.
+        or (state.func_stack and state.func_stack[-1] in _TYPE_TESTS and "calc.num(" in left + right)
     ):
         left, right = _wrap_error_spelled_text(left, node.left), _wrap_error_spelled_text(right, node.right)
         # Calc compares a blank as 0 or "" and text without case; NumPy sees None or NaN.
@@ -489,7 +495,8 @@ def _emit_dim_count(axis: int, node: FunctionNode, state: _CodegenState) -> str:
     arg = node.args[0]
     if isinstance(arg, RangeNode):
         try:
-            (sc, sr), (ec, er) = _range_bounds(arg.address)
+            # A whole column or row is cut to the used cells later, so its size is counted here.
+            (sc, sr), (ec, er) = axis_range_bounds(split_sheet_prefix(arg.address)[1]) or _range_bounds(arg.address)
             return f"np.float64({abs(er - sr) + 1})" if axis == 0 else f"np.float64({abs(ec - sc) + 1})"
         except ValueError:
             pass
@@ -685,13 +692,15 @@ def _intersect_range_arg(arg: Any, state: _CodegenState, *, as_range: bool = Fal
     if sc == ec and sr == er:
         return None
     col, row = parse_address(state.cell_addr.replace("$", ""))
+    first = split_sheet_prefix(state.names.get(str(arg.address).upper(), "") or str(arg.address))[1].partition(":")[0]
     if sc == ec and sr <= row <= er:
-        target = (sc, row)
+        # The cell follows the formula down, in a column that stays when the range has $ on it.
+        cell = f"{'$' if first.startswith('$') else ''}{index_to_column(sc)}{row + 1}"
     elif sr == er and sc <= col <= ec:
-        target = (col, sr)
+        cell = f"{index_to_column(col)}{'$' if '$' in first[1:] else ''}{sr + 1}"
     else:
         raise TranslationError("UNSUPPORTED_FUNCTION", f"range {arg.address} has no cell on the formula's row or column")
-    cell = prefix + format_address(*target)
+    cell = prefix + cell
     # A lookup value is passed as a one-cell range, so an empty cell arrives as None, not 0.
     return state.cell_range_expr(cell) if as_range else state.ref_expr(cell)
 
@@ -1323,8 +1332,8 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     # CORREL and PEARSON are the same calculation in Calc.
     "CORREL": _calc("pearson", 2, 2),
     # COVAR is population covariance (ocCovar -> ScCovarianceP, interpr3.cxx).
-    "COVAR": _exact("COVAR", 2, "np.cov(np.asarray({0}).ravel(), np.asarray({1}).ravel(), bias=True)[0, 1]"),
-    "COVARIANCE.S": _exact("COVARIANCE.S", 2, "np.cov(np.asarray({0}).ravel(), np.asarray({1}).ravel())[0, 1]"),
+    "COVAR": _calc("covar", 2, 2),
+    "COVARIANCE.S": _exact("COVARIANCE.S", 2, "calc.covar({0}, {1}, sample=True)"),
     "MODE": _calc("mode", 1),
     "AVERAGEA": _calc("averagea", 1),
     "TEXT": _arity("TEXT", 2, 2, _emit_text),
@@ -1585,10 +1594,10 @@ def _in_formula_order(range_names: list[str], ast: Any) -> list[str]:
     """*range_names* in the order their references appear in the formula, so the code reads
     data[0], data[1], ... left to right. A cell passed as a one-cell range (A1:A1) takes the place
     of A1; a name the formula does not spell keeps its relative place at the end."""
-    spelled = [canonical_key(_split_trim_ref(n.address)[0]) for n in ast if isinstance(n, RangeNode)]
+    spelled = [_range_key(_split_trim_ref(n.address)[0]) for n in ast if isinstance(n, RangeNode)]
 
     def position(name: str) -> int:
-        key = canonical_key(name)
+        key = _range_key(name)
         if key not in spelled and ":" in key:
             head, _sep, tail = key.rpartition(":")
             sheet, _dot, first = head.rpartition(".")
@@ -1703,17 +1712,17 @@ def translate_formula(
         state, body = _emit_with_ranges(ast, cell_addr, None, names=names, text_cells=text_cells)
         # Emit again when intersection added a range (a bare data spelled before it may now
         # mean the list of ranges) or left one unread.
-        if state.used != set(state._ranges) or len(state._ranges) != len({canonical_key(_split_trim_ref(n.address)[0]) for n in ast if isinstance(n, RangeNode)}):
+        if state.used != set(state._ranges) or len(state._ranges) != len({_range_key(_split_trim_ref(n.address)[0]) for n in ast if isinstance(n, RangeNode)}):
             # An intersected range is not read: emit again without it so =PY() is not passed it. The
             # cells read instead are registered up front too, so every reference is spelled data[i].
-            keep = _in_formula_order([name for name in state._range_names if canonical_key(name) in state.used], ast)
+            keep = _in_formula_order([name for name in state._range_names if _range_key(name) in state.used], ast)
             state, body = _emit_with_ranges(ast, cell_addr, keep, names=names, text_cells=text_cells)
         if len(state.flag_names) > _MAX_BLANK_FLAGS:
             raise TranslationError("UNSUPPORTED_FUNCTION", f"more than {_MAX_BLANK_FLAGS} single cells tested for blank stay native")
         if state.flag_names:
             # The ISBLANK flags follow the ranges, so emit again with all of them known: every
             # argument is then spelled data[i] at its final place.
-            keep = [name for name in state._range_names if canonical_key(name) in state.used]
+            keep = [name for name in state._range_names if _range_key(name) in state.used]
             state, body = _emit_with_ranges(ast, cell_addr, keep, state.flag_names, names=names, text_cells=text_cells)
     except TranslationError as exc:
         return TranslationResult(ok=False, reason=exc.reason, has_function=has_function)

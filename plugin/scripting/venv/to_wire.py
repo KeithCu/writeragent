@@ -28,7 +28,7 @@ from plugin.scripting.payload_codec import (
     wire_str_key,
 )
 from plugin.scripting.venv import optional_import
-from plugin.scripting.venv.coerce import dedupe_column_names, flat_label
+from plugin.scripting.venv.coerce import EmptyCell, dedupe_column_names, flat_label
 
 log = logging.getLogger(__name__)
 
@@ -354,6 +354,9 @@ def to_wire(
             if val.shape == (1, 1):
                 return _walk(val.values[0][0], depth + 1, is_packing_root)
             return _walk(val.values, depth, True)
+
+        if isinstance(val, EmptyCell):
+            return val.shown
 
         # 2. Matplotlib Figure
         if mpl_fig is not None and isinstance(val, mpl_fig.Figure):

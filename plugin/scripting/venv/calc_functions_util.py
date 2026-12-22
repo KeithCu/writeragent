@@ -66,7 +66,7 @@ import numpy as np
 
 from plugin.scripting.calc_range import CalcRange
 
-from .coerce import is_blank_value, is_error_token, is_missing_value
+from .coerce import EmptyCell, is_blank_value, is_error_token, is_missing_value
 from .doc_settings import doc_settings, reset_doc_settings, set_doc_settings
 
 
@@ -209,8 +209,26 @@ def calc_function(fn: Callable[..., Any]) -> Callable[..., Any]:
 
 
 def cell_value(val: Any) -> Any:
+    """The cell of a one-cell CalcRange, None for an empty cell a lookup found; any other value unchanged."""
+    return None if isinstance(val, EmptyCell) else _unwrapped(val)
+
+
+def _unwrapped(val: Any) -> Any:
     """The cell of a one-cell CalcRange; any other value unchanged."""
     return val.values[0][0] if isinstance(val, CalcRange) and val.shape == (1, 1) else val
+
+
+def is_empty_in(cell: Any, source: Any) -> bool:
+    """True when a ``cell`` of ``source`` is empty: None, or a plain NaN in a range of several cells.
+
+    In a one-cell range or a computed array, such as SQRT(A1:A2), a plain NaN is an error.
+    """
+    return cell is None or (isinstance(source, CalcRange) and source.shape != (1, 1) and is_range_blank(cell))
+
+
+def found_cell(cell: Any, source: Any, empty: type[EmptyCell] = EmptyCell) -> Any:
+    """The cell a lookup found in the range or array ``source``: ``empty()`` for an empty one."""
+    return empty() if is_empty_in(cell, source) else cell
 
 
 def as_2d(arr: Any, dtype: Any = object) -> np.ndarray:
@@ -456,8 +474,8 @@ def propagate_errors(fn: Callable[..., Any]) -> Callable[..., Any]:
     """
     @wraps(fn)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
-        args = tuple(cell_value(a) for a in args)
-        kwargs = {k: cell_value(v) for k, v in kwargs.items()}
+        args = tuple(_unwrapped(a) for a in args)
+        kwargs = {k: _unwrapped(v) for k, v in kwargs.items()}
         err = params_error(*args, *kwargs.values())
         if err is not None:
             return err
@@ -1291,7 +1309,7 @@ def first_error(cells: Iterable[Any]) -> float | str | None:
 
 def is_range_blank(val: Any) -> bool:
     """True for None or a plain NaN (error code 0), which is how numeric-range blanks arrive."""
-    if val is None:
+    if val is None or isinstance(val, EmptyCell):
         return True
     return isinstance(val, (float, np.floating)) and math.isnan(float(val)) and nan_error_code(float(val)) == 0
 
@@ -1350,7 +1368,8 @@ def clean_paired_arrays(data1: Any, data2: Any) -> tuple[np.ndarray, np.ndarray]
     c1: list[float] = []
     c2: list[float] = []
     for x, y in zip(d1, d2):
-        if isinstance(x, (bool, np.bool_)) or isinstance(y, (bool, np.bool_)):
+        # Calc leaves out a pair with any text cell, also one that holds a number as text.
+        if isinstance(x, (bool, np.bool_, str)) or isinstance(y, (bool, np.bool_, str)):
             continue
         xf = _to_float_or_none(x)
         yf = _to_float_or_none(y)
@@ -2302,6 +2321,7 @@ def compare_cells(a: Any, b: Any) -> int | Any:
     text, and equal to another blank; booleans are numbers; any number is less than any text;
     text compares without case unless the document is case sensitive; numbers that are approximately equal (rtl_math_approxEqual) are equal.
     """
+    a, b = cell_value(a), cell_value(b)
     for v in (a, b):
         if is_calc_error(v) and not isinstance(v, CalcText):
             return v.strip() if isinstance(v, str) else float(v)

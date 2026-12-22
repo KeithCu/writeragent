@@ -1,1259 +1,304 @@
----
-name: Calc Spreadsheet → Python Import
-overview: Prototype (low priority). Import or convert an open Calc workbook so cell data stays the same while spreadsheet formulas become =PY() Python. Not a product pillar; Phase 6 LLM fallback is not scheduled.
-todos:
-  - id: phase0-spec
-    content: "Phase 0: Spec + benchmark corpus + coverage metrics (this doc)"
-    status: completed
-  - id: phase1-ingest
-    content: "Phase 1: Sheet ingest module — used range, values, formulas, dependency graph"
-    status: completed
-  - id: phase2-extract
-    content: "Phase 2: Normalize existing =PY() cells; preserve constants and formats"
-    status: completed
-  - id: phase3-translate-p1
-    content: "Phase 3: Deterministic translator for P1 functions (~70% of formula cells in corpus)"
-    status: completed
-  - id: phase4-translate-p2
-    content: "Phase 4: P2 functions + Tier A/B/C port (131 fns) + vectorized column detection (~90% cumulative)"
-    status: completed
-  - id: phase5-apply-verify
-    content: "Phase 5: Apply to new sheet, oracle diff, report TODO cells, menu + chat tool"
-    status: completed
-  - id: phase6-llm-fallback
-    content: "Phase 6: LLM assist for remaining cells + cross-sheet edge cases"
-    status: cancelled
-isProject: false
----
-
-# Calc Spreadsheet → Python Import (PM / Dev Plan)
+# Converting spreadsheet formulas to `=PY()`
 
 Back to [Enabling NumPy & Python in LibreOffice](../enabling_numpy_in_libreoffice.md).
 
-**Status: Prototype — low priority.** An interesting in-workbook rewrite (Phases 0–5 exist). It is **not** a product pillar and is **not** next engineering work. Do not pick Phase 6 (LLM fallback), extra function coverage, or `translate.py` formal verification unless this is explicitly revived.
+**WriterAgent → Convert Sheet to Python…** rewrites the formulas of an open Calc or Excel sheet as `=PY()` cells that give the same values. This is the one document about it: how to use it, how it works, what stays a Calc formula and why, the `calc.*` helpers it writes, how well it does on real workbooks, and what is left.
 
-## Executive summary
+Close neighbours with their own documents:
 
-**Product goal:** A user opens a spreadsheet in LibreOffice Calc (`.ods`, `.xlsx`, or an existing document) and runs **WriterAgent → Convert Sheet to Python…**. The result is a workbook where:
+- [What shape the data has inside `=PY()`](py-data-shapes.md)
+- [Microsoft's Python in Excel, `xl()` and the converter for those files](../scripting/ms-py-compatibility.md)
+- [A workbook's own VBA functions](vba-functions-to-python-plan.md) (a plan)
 
-- **Data is unchanged** — constants, text, dates, and evaluated values in non-formula cells stay as-is (or are copied verbatim to a new sheet).
-- **Logic becomes Python** — each converted formula cell becomes `=PY("…"; …)` (or `=PYTHON(…)` alias), executing in the user’s venv with explicit `data` wiring so Calc’s recalc DAG stays correct.
+**Status (December 2026):** works and is in the WriterAgent extension. LibrePy and the Collabora compute bundle do not have it. On 188 public workbooks, 98.2% of the 61,168 converted cells match Calc, and the others get their Calc formula back. See [Results](#results) and [What is still worth doing](#what-is-still-worth-doing).
 
-**Coverage target:** **~90% of formula cells** on a curated benchmark corpus of typical business spreadsheets (see [§ Coverage model](#coverage-model)). The remaining **~10%** are left as original Calc formulas or marked with a visible **TODO** comment in the generated Python / a companion audit sheet.
+## Contents
 
-This plan is **in-workbook** conversion (formulas stay in Calc as `=PY()`). It does **not** replace the two-phase chat workflow ([compute in venv → write back with tools](../enabling_numpy_in_libreoffice.md#two-phase-llm-workflow)); it automates that rewrite for existing sheets.
+1. [Using it](#using-it)
+2. [What converts and what stays](#what-converts-and-what-stays)
+3. [How it works](#how-it-works)
+4. [How values are kept the same as in Calc](#how-values-are-kept-the-same-as-in-calc)
+5. [The `calc.*` helpers](#the-calc-helpers)
+6. [The document settings block](#the-document-settings-block)
+7. [`TEXT()` number formats](#text-number-formats)
+8. [Results](#results)
+9. [What is still worth doing](#what-is-still-worth-doing)
+10. [Notes for whoever changes it](#notes-for-whoever-changes-it)
+11. [Open](#open)
 
-**Related:** [Jupyter notebook import](../writer/jupyter-notebook-import.md) (external `.ipynb` → Writer) · [Enabling NumPy in LibreOffice](../enabling_numpy_in_libreoffice.md) (shipped `=PY()` infrastructure) · [Calc UX backlog](../enabling_numpy_in_libreoffice.md#calc-ux-backlog) · [Analysis sub-agent](analysis-sub-agent.md) (xlcalculator / excel_in_python references) · [Microsoft `xl()` vs WriterAgent `calc.*`](#microsoft-xl-vs-writeragent-calc) (formula-parity helpers vs Excel data bridge)
+## Using it
 
----
+Open the workbook in Calc and choose **WriterAgent → Convert Sheet to Python…** (also in the chat panel's menu). It is a menu command, not a chat tool.
 
-## Table of contents
+| Option | Default | Meaning |
+| --- | --- | --- |
+| Scope | Active sheet | Or the selected range: only its formulas convert, and a new sheet still holds the whole sheet. There is no "all sheets" |
+| Output mode | New sheet | A copy of the sheet at the end of the workbook, `PythonImport` (then `PythonImport 2`, …), with the converted formulas in it. "In-place replacement" changes the sheet itself |
+| Verify recalc | on | Compares every converted cell with Calc's value and puts the Calc formula back where they differ |
+| Vectorize columns when safe | on | Lets a filled-down column of one simple formula share one piece of code |
 
-1. [PM: goals, users, success metrics](#1-pm-goals-users-success-metrics)
-2. [PM: user stories & UX](#2-pm-user-stories--ux)
-3. [PM: milestones & risks](#3-pm-milestones--risks)
-4. [Technical overview](#4-technical-overview)
-5. [Conversion pipeline](#5-conversion-pipeline)
-6. [Cell handling rules](#6-cell-handling-rules)
-7. [API tables](#7-api-tables)
-8. [Calc function → Python mapping](#8-calc-function--python-mapping) (§8.12 = master inventory)
-9. [Coverage model](#9-coverage-model)
-10. [Phased dev plan](#10-phased-dev-plan)
-11. [Testing strategy](#11-testing-strategy)
-12. [Non-goals & known gaps](#12-non-goals--known-gaps)
-13. [External research](#13-external-research)
+A message box then gives the counts and, when verify put formulas back, the first of them. It does not list the cells that stayed Calc formulas or say why. The report has that, but nothing shows it yet.
 
----
+Only cells that convert are written. Formats, colors, widths, names, charts and pivot tables stay as they were. A spreadsheet that is open read-only has to be switched to Edit Mode first, because Calc does not copy its sheets.
 
-## 1. PM: goals, users, success metrics
+The copy also holds the `=PY()` cells the sheet already had. If such a cell spills its result into the cells next to it, there are now two with the same code, and neither updates its spill until one of the sheets is deleted. Copying a sheet by hand does the same.
 
-### Goals
-
-| # | Goal |
-|---|------|
-| G1 | Preserve **all constant / text / numeric data** exactly (byte-for-byte where Calc allows; dates as serials unless user opts into datetime objects). |
-| G2 | Replace **formula cells** with `=PY()` equivalents that reproduce the same **displayed values** after full recalc (within float tolerance). |
-| G3 | Keep **recalc correctness** — downstream cells update when upstream data changes (native Calc DAG on `data` arguments). |
-| G4 | Hit **≥90% automated conversion** on the internal benchmark corpus (by formula-cell count). |
-| G5 | Produce an **audit trail** — conversion report: converted / skipped / failed / TODO with reasons. |
-
-### Primary users
-
-- **Analysts** migrating legacy Calc models toward NumPy/pandas without leaving LibreOffice.
-- **Power users** who already use `=PY()` and want bulk normalization across a sheet.
-- **Chat users** who ask the agent to “convert this sheet to Python” (Phase 5 tool).
-
-### Success metrics
-
-| Metric | Target | Measurement |
-|--------|--------|-------------|
-| **Corpus conversion rate** | ≥ 90% formula cells | Count on `tests/fixtures/spreadsheet_import_corpus/` |
-| **Value fidelity** | ≥ 99% cells match oracle | `ABS(converted - original) < 1e-9` or string equality |
-| **Regression** | 0 crashes on corpus | `make test` + optional UNO suite |
-| **Time to convert** | &lt; 5 s for 10k used cells | Main-thread budget; progress dialog if longer |
-| **User-visible failures** | 100% explained | Every non-converted formula has a reason code |
-
-### Out of scope (v1)
-
-- Standalone `.py` export only (no `=PY()` in workbook) — defer to Phase 6+ optional export.
-- Google Sheets / cloud API import.
-- Rewriting pivot tables, charts, conditional formatting, or solver models into Python.
-
----
-
-## 2. PM: user stories & UX
-
-### User stories
-
-| ID | As a… | I want… | So that… |
-|----|--------|---------|----------|
-| US1 | Calc user | to convert the **active sheet** to Python | I can use NumPy on existing logic without retyping |
-| US2 | Calc user | to convert **only my selection** | I can migrate one table at a time |
-| US3 | Calc user | output on a **new sheet** `PythonImport` (suffixed `PythonImport 2`, … if taken) | I can diff against the original before replacing |
-| US4 | Calc user | a **conversion report** | I know which formulas still need manual work |
-| US5 | Chat user | to say “convert this range to Python” | the agent runs the tool and shows the report |
-| US6 | Power user | existing `=PY()` cells **normalized** not duplicated | Monaco-edited code stays canonical |
-
-### Proposed UX (shipped in Phase 5)
-
-1. **Menu:** `WriterAgent → Convert Sheet to Python…`
-2. **Dialog:**
-   - Scope: Active sheet / Selection / All sheets (all sheets = Phase 6)
-   - Output: New sheet (default) / In-place (confirm destructive)
-   - Options: ☑ Preserve number formats · ☑ Run verification recalc · ☑ Vectorize columns when safe
-3. **Progress:** Status bar + cancel (long sheets).
-4. **Result dialog:** `Converted 847 / 923 formula cells (91.8%)` + **Open report** + **Go to first TODO**.
-
-### Chat tool (Phase 5)
-
-| Tool | `convert_spreadsheet_to_python` |
-|------|----------------------------------|
-| Parameters | `scope` (`sheet` \| `selection`), `output_mode` (`new_sheet` \| `in_place`), `verify` (bool) |
-| Returns | `report` dict: counts, `todo_cells[]`, `sample_conversions[]` |
-| Mutation | Yes — writes `=PY()` formulas when `output_mode` allows |
-
----
-
-## 3. PM: milestones & risks
-
-### Milestone timeline (engineering estimate)
-
-| Phase | Deliverable | Est. effort | Cumulative coverage | Status |
-|-------|-------------|-------------|---------------------|--------|
-| 6 | LLM fallback for long tail | 2–3 wk | ~93–95% with assist | Pending |
-
-### Risks
-
-| Risk | Impact | Mitigation |
-|------|--------|------------|
-| LibreOffice `;` vs Excel `,` in formulas | Wrong AST / wrong Python | Normalize at ingest; corpus includes `.ods` and `.xlsx` |
-| Localized function names (`SOMME`, `WENN`) | Translator misses calls | Map via `FunctionOpCodeMapper` + English canonical names |
-| Array / matrix formulas | Low automation | Leave as Calc + TODO; document in report |
-| Circular references | Infinite recalc | Only true cycle cells are skipped with `CIRCULAR_REF`; cells downstream of a cycle convert normally and Calc propagates the error through the `data` range |
-| Float / date semantics | False verify failures | Use same rules as [calc-py-data-shapes](py-data-shapes.md#empty-cells-vs-nan) |
-| Main-thread UNO on large sheets | UI freeze | Batch reads (`getDataArray`); optional background ingest later |
-| 90% marketing vs reality | User trust | Report exact %; never silent fallback |
-
----
-
-## 4. Technical overview
-
-### What exists today (reuse, do not rebuild)
-
-| Capability | Module |
-|------------|--------|
-| Bulk read values + formulas | [`CellInspector.read_range`](../../plugin/calc/inspector.py) |
-| Bulk write | [`CellManipulator.write_formula_range`](../../plugin/calc/manipulator.py) |
-| `=PY()` parse/rebuild | [`python_formula_edit.py`](../../plugin/calc/python/formula_edit.py) |
-| `data` / `result` contract | [`calc_addin_data.py`](../../plugin/calc/calc_addin_data.py), [`function.py`](../../plugin/calc/python/function.py) |
-| Precedents | [`formula_dep_chain.py`](../../plugin/calc/formula_dep_chain.py), regex in inspector |
-| Function catalog | [`list_functions`](../../plugin/calc/formulas.py) → `FunctionDescriptions` |
-| Formula pre-eval / oracle | [`evaluate_formula`](../../plugin/calc/formulas.py) (sheet-copy pattern) |
-| Error scan | [`error_detector.py`](../../plugin/calc/error_detector.py) |
-| Benchmark corpus | [`tests/fixtures/spreadsheet_import_corpus/`](../../tests/fixtures/spreadsheet_import_corpus/) |
-
-### What does not exist
-
-- Formula AST parser for Calc syntax.
-- LO function → Python codegen.
-- Import menu / conversion orchestrator.
-
-### Architecture choice: explicit `data` args (not Excel `xl()`)
-
-Per [../enabling_numpy_in_libreoffice.md — Microsoft Python in Excel vs WriterAgent](../enabling_numpy_in_libreoffice.md#microsoft-python-in-excel-vs-writeragent):
-
-- **Do not** parse Python strings for hidden range references.
-- **Do** pass every precedent range as a `=PY()` argument so Calc’s DAG tracks dependencies natively.
-
-```mermaid
-flowchart LR
-  subgraph input [Input workbook]
-    Const[Constants and text]
-    Form[Calc formulas]
-    PyExisting[Existing PY cells]
-  end
-  subgraph engine [Conversion engine]
-    Ingest[Ingest graph]
-    Trans[Translate AST to Python]
-    Wire[Wire data ranges]
-  end
-  subgraph output [Output workbook]
-    Const2[Same constants]
-    PyNew["=PY(result=...; ranges)"]
-    Todo[Original formula or TODO]
-  end
-  Const --> Ingest
-  Form --> Ingest
-  PyExisting --> Ingest
-  Ingest --> Trans --> Wire
-  Wire --> Const2
-  Wire --> PyNew
-  Wire --> Todo
-```
-
-### Modules
-
-| Module | Role |
-|--------|------|
-| `plugin/calc/spreadsheet_import/` | Package root (`__init__.py`: Calc spreadsheet → Python import pipeline) |
-| `ingest.py` | Ingest Calc sheet snapshots into `SheetModel` |
-| `models.py` | Records every stage passes along |
-| `preprocess.py` | Normalize LibreOffice formula strings for Excel-oriented parsers |
-| `preserve.py` | Preserve constants, normalize existing PY cells under the preserve rule, enrich number formats, and write output |
-| `range_clip.py` | Clip whole-column/row PY data refs to a workbook sheet's used area |
-| `graph.py` | Dependency graph and circular-reference groups |
-| `translate.py` | Translate Calc formulas to `=PY()` Python source via vendored AST; `TranslationResult.has_function` tells emit which formulas stay native |
-| `vectorize.py` | Finds filled-down columns one shared `=PY()` can compute |
-| `emit.py` | Emit `=PY()` formulas and build converted output models |
-| `verify.py` | Verify converted cells against ingest snapshot oracles |
-| `pipeline.py` | Run the sheet → `=PY()` import stages in order |
-| `import_dialog.py` | Options dialog (`SpreadsheetImportDialog.xdl`) |
-
-**Optional dependency (evaluate in Phase 3 spike):** vendored or dev-only [`formulas`](https://github.com/vinci1it2000/formulas) for ODS AST — only if a minimal in-tree parser is too costly. Default path: **small hand-rolled parser** for P1 grammar + `list_functions` metadata.
-
----
-
-## 5. Conversion pipeline
-
-### End-to-end steps
-
-| Step | Action | Output |
-|------|--------|--------|
-| 1. **Resolve scope** | Active sheet / selection → used range cursor | `RangeAddress` |
-| 2. **Snapshot** | `getDataArray` + `getFormulaArray` on scope | 2D cell matrix |
-| 3. **Classify cells** | Per cell: `empty`, `constant`, `formula`, `py_formula`, `error` | Tagged grid |
-| 4. **Build graph** | Precedents per formula (`XFormulaQuery` + regex) | DAG |
-| 5. **Order** | Topological sort for conversion (constants first) | Ordered formula list |
-| 6. **Translate** | Per formula → Python body assigning `result` | Code string |
-| 7. **Wire** | Map precedents → `data` / `data[0]`… / scalar second arg | `=PY("…"; A1:B2; …)` |
-| 8. **Emit** | Write to target sheet; copy constants unchanged | New grid |
-| 9. **Verify** | Full recalc; compare to snapshot oracle; restore original formula on mismatch (volatile formulas like `RAND`/`RANDBETWEEN`/`NOW` normally stay native when verify is on) | Pass/fail per cell |
-| 10. **Report** | Aggregate stats + TODO list | JSON + dialog |
-
-### Import vs in-place
-
-| Mode | When |
-|------|------|
-| **Open in Calc** | User already has `.ods` / `.xlsx` open — primary path |
-| **File picker** | Same as above; LO opens file, then user runs convert |
-| **Chat attachment** | Future — agent reads `read_range` then proposes conversions |
-
-There is **no separate file importer** in v1: LibreOffice is the loader. Conversion operates on the **open document model**.
-
----
-
-## 6. Cell handling rules
-
-| Cell type | Original | After conversion |
-|-----------|----------|----------------|
-| Empty | — | Empty |
-| Constant (number/text/bool) | Value | **Same value** (copy) |
-| Constant date | Serial or formatted | Same (document `#` formats copied) |
-| Calc formula | `=SUM(A1:A10)` | `=PY("result = np.sum(data)"; A1:A10)` |
-| Excel trim reference | `=AVERAGE(A1:.A10)` | `=PY("…np.asarray(calc.trimrange(data, 2, 2), dtype='object')…"; A1:A10)`; `.:` is leading (1,1), `.:.` both (3,3); any other dot placement stays a Calc formula. Calc shows `#NAME?` for these formulas, so the Verify option (on by default) has no oracle and restores the Calc formula as `VERIFY_MISMATCH`; untick Verify to keep the converted cell |
-| Homogeneous column | `=ABS(A2)*2` filled down | one column `=PY(…; A2:A9; row)` per cell, only for single same-sheet numeric cell refs and element-wise numpy code; everything else converts per cell |
-| Existing `=PY()` / `=PYTHON()` | As-is | Normalize via `PyFormula.parse` / `PyFormula.compose` |
-| Array formula | `{=…}` | **TODO** — keep Calc formula |
-| Reference to other sheet | `=Sheet2.A1` | `=PY(…; Sheet2.A1)` if UNO range resolves; else TODO |
-| Pivot / CF / chart | N/A | Unchanged (not formula cells) |
-| Error cell (`#DIV/0!`) | Error | Convert formula anyway; verify may fail until data fixed |
-
-### `result` and `data` conventions
-
-Generated Python **must** assign **`result`** (WriterAgent sandbox contract). Examples:
-
-```python
-# Scalar
-result = data * 2
-
-# Aggregation
-result = float(np.sum(data))
-
-# Conditional
-result = data[1] if data[0] else data[2]
-
-# Multi-range (varargs)
-result = float(np.sum(data[0]) + np.sum(data[1]))
-```
-
-Formula emission (LibreOffice semicolons):
-
-```calc
-=PY("result = float(np.sum(data))"; A1:A10)
-```
-
-Tier-1 **code cell** (long scripts):
-
-```calc
-' Cell A1 (text): multi-line Python assigning result
-' Cell B2: =PY(A1; C1:D100)
-```
-
-Uses existing Monaco dual-save pattern ([../scripting/monaco-editor-dev-plan.md](../scripting/monaco-editor-dev-plan.md)).
-
-### `calc` Calc-parity helpers (spreadsheet import)
-
-Complex Calc functions that need shared semantics (SUMIF, XLOOKUP, FILTER, date helpers, etc.) emit **`calc.*` calls** — not pasted `def` blocks. The venv sandbox auto-imports [`plugin.scripting.calc_functions`](../../plugin/scripting/calc_functions.py) as **`calc`** (same mechanism as `np` / `pd`). The alias used to be `xl`; it was renamed so Microsoft’s Excel data-bridge `xl()` can own that name (binding-only over `=PY` data args — [`excel_xl.py`](../../plugin/scripting/excel_xl.py)).
-
-```calc
-=PY("calc.sumif(data[0], \">10\", data[1])"; A1:A5; B1:B5)
-=PY("calc.xlookup(\"apple\", data[0], data[1], \"Not Found\")"; A1:A3; B1:B3)
-```
-
-- **Excel tables:** in a formula inside the table, a reference to its own row, `Sales[[#This Row];[Price]]`, is written as the cell it means (`C5`) by [`table_refs.py`](../../plugin/calc/spreadsheet_import/table_refs.py) before parsing. A formula beside the table stays native, because the cell would not follow it when rows are inserted or sorted. Other items, such as `[[#Headers];[Price]]`, stay native; `Sales[Price]` is passed to `=PY()` as it is.
-- **Translator:** [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) maps Calc builtins to `calc.foo(...)` or inline `np`/`math` expressions.
-- **Runtime:** [`AUTO_IMPORTS`](../../plugin/framework/constants.py) + [`inject_auto_imports`](../../plugin/scripting/venv/venv_sandbox.py) bind `calc` when the formula references it.
-- **Tests:** behavioral parity in [`test_calc_functions.py`](../../tests/scripting/test_calc_functions.py); emitter shape in [`test_spreadsheet_import_translate.py`](../../tests/calc/test_spreadsheet_import_translate.py). `test_calc_helper_name_and_arity_contracts` calls every table row with 0–10 arguments and checks each `calc.NAME(` it writes against `HELPER_NAMES`, and the helper's signature when the call passes the arguments straight through.
-
-Workbooks converted before this change may still contain inline pasted helpers or old `xl.*` helper calls; re-import to shrink formulas / pick up `calc.*`.
-
-#### Microsoft `xl()` vs WriterAgent `calc.*` (different APIs) {#microsoft-xl-vs-writeragent-calc}
-
-Microsoft’s `xl("A1:B10")` is a **data bridge** (UI literals rewritten at edit/save to `xl(%Pn%)` in `pythonScripts.xml` plus trailing deps on `_xlws.PY` — [ms-py §5.8](../scripting/ms-py-compatibility.md#58-ooxml--xlfnpy-import)). WriterAgent’s `calc.sumif(...)` is a **Calc formula emulator**. There is no Microsoft-shipped `calc.sumif` / `xl.sumif` formula-parity library.
-
-| | Microsoft `xl()` | WriterAgent `calc.*` |
-|--|------------------|-------------------|
-| **Shape** | One callable: `xl("A1:C10", headers=True)` (package: `%Pn%` + `_xlws.PY` deps) | Module alias with **338** helpers: `calc.sumif(...)`, `calc.xlookup(...)`, … |
-| **Purpose** | Data **ingress** (ranges, tables, names, images, Power Query) → usually a pandas DataFrame | Replicate **Calc/Excel formula semantics** inside Python during spreadsheet conversion |
-| **Where it lives** | Script bank + `_xlws.PY` cell stub (not a long inline `=PY("…")` string) | Data arrives via explicit `=PY(...; range)` args as `data`; `calc` auto-imported from [`AUTO_IMPORTS`](../../plugin/framework/constants.py) |
-| **Plumbing** | Required `import excel` + `excel.set_xl_scalar_conversion(...)` / `excel.set_xl_array_conversion(...)` | [`plugin/scripting/venv/calc_functions_*.py`](../../plugin/scripting/venv/) (WriterAgent OXT only; excluded from LibrePy for now) |
-| **Spreadsheet math** | Use **pandas/NumPy** after `xl()` pull, or leave formulas as Excel cells | Translator emits **`calc.foo(...)`** from [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) |
-
-**Do not confuse with xlwings** — a third-party library (`@xw.func` UDFs, Excel object-model automation). Unrelated to either API above.
-
-**What Microsoft actually ships for “Excel-like things in Python”:**
-
-- **`xl()`** — pull worksheet objects into Python ([Get started with Python in Excel](https://support.microsoft.com/en-us/excel/python/get-started-with-python-in-excel), [PY function](https://support.microsoft.com/en-us/excel/python/py-function)).
-- **`excel` module** — type conversion plumbing only (`convert_to_scalar`, `convert_to_dataframe`, `client_timezone`, `client_locale`); not formula parity ([initialization settings](https://support.microsoft.com/en-us/office/python-in-excel-initialization-settings-ab0868da-cdfd-4f2d-a61e-1a242a97ea39)).
-- **Pre-loaded analysis stack** — `numpy`, `pandas`, `matplotlib`, `statsmodels`, `seaborn` for aggregation, plotting, and stats **after** data is in Python.
-- **User-defined init helpers** — e.g. `QuickStats`, `kpi_summary`, `format_currency` in the editable initialization pane; community patterns, **not** 338 built-in formula emulators.
-- **Excel formulas remain Excel formulas** — Microsoft’s product model keeps `=SUMIF` / `=XLOOKUP` in normal cells and uses Python for analysis on table data pulled via `xl()`. They are **not** converting formula cells to Python the way this import pipeline does.
-
-For a SUMIF-like operation in Python in Excel, the intended path is pandas (e.g. `df.loc[df["Region"] == "East", "Sales"].sum()`) or referencing a cell that still holds `=SUMIF(...)`. WriterAgent’s `calc.*` library exists because **spreadsheet import** must emit readable Python that preserves Calc semantics without hand-rolling 200+ functions per workbook — a gap Microsoft does not fill.
-
-```mermaid
-flowchart TB
-  subgraph msExcel [Microsoft Python in Excel]
-    MS_PY["=PY code string"]
-    MS_xl["xl range ref inside string"]
-    MS_pd["pandas / numpy ops"]
-    MS_PY --> MS_xl --> MS_pd
-  end
-  subgraph waCalc [WriterAgent spreadsheet import]
-    LO_form[Calc formula cell]
-    Trans[translate.py]
-    WA_PY["=PY code; data ranges"]
-    WA_calc["calc.sumif etc in code"]
-    LO_form --> Trans --> WA_PY
-    WA_PY --> WA_calc
-  end
-```
-
-**Coverage:** WriterAgent ships **338** helpers in [`HELPER_NAMES`](../../plugin/scripting/venv/calc_functions.py); the translator has **398** emitters in `FUNCTION_EMITTERS` today (see [§8.12](#812-master-function-inventory-goal)); gaps become TODO cells, inline `np`/`math`, or native Calc (an omitted argument is written as 0 in the functions that read it so, such as `SUM(A1:A3;)` and `MATCH(x;r;)`; elsewhere the formula stays native). Microsoft has no equivalent library. Formulas arrive from `getFormulaArray` in the API grammar (`RID_STRLIST_FUNCTION_NAMES_ENGLISH_API`); key emitters by those names (`ZGZ`, `DURATION` = PDURATION, `EFFECTIVE`) and key add-ins by their full programmatic name when the stripped name collides.
-
-**Packaging:** The `calc.*` stack is **WriterAgent-only** for now ([LibrePy exclusion](../scripting/librepy-split.md)); LibrePy keeps explicit `data` args but not formula-parity helpers until spreadsheet conversion ships in core.
-
-**See also:** [Enabling NumPy — Microsoft Python in Excel vs WriterAgent](../enabling_numpy_in_libreoffice.md#microsoft-python-in-excel-vs-writeragent) for `=PY` architecture, dependency tracking, and runtime comparison (canonical doc for data ingress — this section covers the **`calc.*` formula-parity** angle only).
-
----
-
-## 7. API tables
-
-### Table A — UNO & WriterAgent ingestion APIs
-
-| API / tool | Purpose | Returns / behavior | Import phase |
-|------------|---------|-------------------|--------------|
-| `SpreadsheetDocument.getSheets()` | Enumerate sheets | `XSpreadsheets` | Scope (multi-sheet P6) |
-| `XSpreadsheet.createCursor()` | Used area | `RangeAddress` | 1 Snapshot |
-| `XCellRange.getDataArray()` | Bulk values | 2D array | 1 Snapshot |
-| `XCellRange.getFormulaArray()` | Bulk formulas | 2D strings (`=…`) | 1 Snapshot |
-| `XCell.queryFormulaCells()` | Formula cell enumeration | Cell collection | 1 alternate path |
-| `XCell.getFormula()` / `getFormula()` | Single formula | String | 1 |
-| `XCell.getType()` / `CellContentType` | empty/value/text/formula | Enum | 1 Classify |
-| `XFormulaQuery.queryPrecedents()` | Dependency ranges | Range addresses | 4 Graph |
-| `Document.getCommandValues(".uno:FormulaDepChain")` | Rich dep JSON | JSON | 4 Graph |
-| `FunctionDescriptions` | Built-in catalog | Name, args, category | 3 Translate |
-| `FormulaOpCodeMapper` | Localized names | English opcode | 3 Translate |
-| `read_range` (tool) | Chat read path | JSON grid | 5 Chat |
-| `get_sheet_summary` | Bounds + headers hint | Dict | 1 |
-| `list_functions` | Filterable catalog | List[dict] | 3 / docs |
-| `evaluate_formula` | Oracle for one cell | Evaluated value | 9 Verify |
-| `detect_errors` | Pre-flight errors | Error report | 1 optional |
-
-### Table B — Emission & execution APIs
-
-| API | Role in import | Limitation |
-|-----|----------------|------------|
-| `=PY()` / `=PYTHON()` add-in | Target cell format | Venv required; timeout from settings |
-| `calc_addin_data_to_python` | Shape check for `data` | Max cells `scripting.python_max_data_cells` |
-| `to_calc_compatible` | Egress type coercion | No raw int in matrices |
-| `write_range` | Apply converted grid | Semicolon formulas; `=` prefix → formula |
-| `PyFormula.parse` / `PyFormula.compose` | Round-trip existing PY | String-level only |
-| `python_editor` / Monaco | Edit generated code | Manual fix for TODO cells |
-| `python_run_script` | Chat dry-run | Does not write sheet alone |
-
-### Table C — WriterAgent tools (orchestration)
-
-| Tool | Use in import workflow |
-|------|------------------------|
-| `read_range` | Agent inspect before convert |
-| `write_range` | Agent apply after user confirms |
-| `convert_spreadsheet_to_python` | Menu action (Calc → Convert Sheet to Python…), not an agent tool |
-| `list_functions` | Agent lookup unsupported function |
-| `detect_errors` | Pre/post validation |
-| `delegate_to_subagent` | N/A for v1 |
-
-### Table D — External libraries (research; not shipped)
-
-| Project | Input | ODS / LO fit | Use in this project |
-|---------|-------|--------------|---------------------|
-| [formulas](https://github.com/vinci1it2000/formulas) | xlsx, **ods**, json | **Strong** — ODS compile path | Phase 3 spike for AST |
-| [xlcalculator](https://github.com/bradbase/xlcalculator) | xlsx, dict | Weak — Excel comma syntax | Reference for function mapping |
-| [Sheet2Code](https://sheet2code.com/) | Sheets / Excel | Parser design reference | DAG + codegen patterns |
-| [excel_in_python](https://github.com/ncalm/excel_in_python) | pandas | Function semantics | P2 lookup helpers |
-| Mito / FlyingKoala | Excel UI | UX only | Column vectorization ideas |
-| LLM + `CALC_PYTHON_FORMULA_LLM_HINT` | In-doc context | **Low** (not scheduled) | Prototype long tail |
-
-**Recommendation:** Phase 3 — hand-rolled parser for P1; parallel spike on `formulas` ODS load. Do **not** add PyPI deps to OXT without vendoring review.
-
----
-
-## 8. Calc function → Python mapping
-
-LibreOffice exposes **~508** built-in functions ([Calc Guide 25.2 Ch.9](https://books.libreoffice.org/en/CG252/CG25209-FormulasAndFunctions.html)); [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) currently ships **398** emitters in `FUNCTION_EMITTERS` (plus special-case handlers such as `ROW`, `COLUMN`, `IFS`, `SWITCH`).
-
-**Source of truth for done vs not done:** [§8.12 Master function inventory](#812-master-function-inventory-goal). Subsections §8.1–§8.11 below retain **conceptual Python shapes** from the original plan; tier labels (P1/P2/P3) are historical—check §8.12 **Status** column for current implementation.
-
-**Coverage tiers (historical plan):** P1 ≈70% of formula cells; P1+P2 ≈90%; P3 / N/A = LLM, manual, or leave-as-Calc. Tier **D** (financial suite, `OFFSET`/`INDIRECT`, database functions) is **in progress**—see §8.12.
-
-Convention: `data` is the primary injected range; `data[n]` is multi-range varargs. Scalar ranges collapse to scalar per [`calc_addin_data`](plugin/calc/calc_addin_data.py). Use `float(...)` when Calc expects a scalar double.
-
-### 8.1 Arithmetic & aggregates (P1)
-
-| Calc function | Python / `=PY` body (conceptual) | Notes |
-|---------------|----------------------------------|-------|
-| `SUM` | `result = float(np.sum(data))` | Empty → 0 in Calc |
-| `SUMIF` | `result = float(np.sum(np.where(cond, data, 0)))` | Needs criteria range wired |
-| `SUMIFS` | pandas mask or `np.sum` on boolean | Multi-range |
-| `PRODUCT` | `result = float(np.prod(data))` | |
-| `QUOTIENT` | `result = calc.quotient(data[0], data[1])` | |
-| `MOD` | `result = float(data[0] % data[1])` | |
-| `POWER` | `result = float(data[0] ** data[1])` | |
-| `SQRT` | `result = float(np.sqrt(data))` | |
-| `ABS` | `result = float(np.abs(data))` | |
-| `SIGN` | `result = float(np.sign(data))` | |
-| `INT` | `result = float(np.floor(data))` | |
-| `TRUNC` | `result = float(np.trunc(data))` | |
-| `ROUND` | `result = float(np.round(data, n))` | |
-| `ROUNDUP` | `result = float(np.ceil(data * 10**n) / 10**n)` | |
-| `ROUNDDOWN` | `result = float(np.floor(data * 10**n) / 10**n)` | |
-| `CEILING` | `result = float(np.ceil(data))` | Mode args P2 |
-| `FLOOR` | `result = float(np.floor(data))` | |
-| `EVEN` / `ODD` | `np.ceil` / `np.floor` parity helpers | |
-| `AVERAGE` | `result = float(np.mean(calc.numbers(data)))` | |
-| `AVERAGEIF` | masked mean | P2 |
-| `AVERAGEIFS` | multi-criteria mean | P2 |
-| `COUNT` | `result = float(np.sum(~np.isnan(numeric)))` | |
-| `COUNTA` | `result = float(sum(x is not None and x != "" for x in flat))` | |
-| `COUNTBLANK` | `result = float(sum(x is None or x == "" for x in flat))` | |
-| `COUNTIF` | `result = float(np.sum(mask))` | |
-| `COUNTIFS` | multi mask | P2 |
-| `MAX` | `calc.max_or_zero(calc.numbers(…))` | Skips blanks and text in ranges; 0 when no number is left, as in Calc |
-| `MAXIFS` | multi-criteria max | P2; no match is 0 |
-| `MIN` | `calc.min_or_zero(calc.numbers(…))` | Same rules as `MAX` |
-| `MINIFS` | multi-criteria min | P2; no match is 0 |
-| `MEDIAN` | `result = float(np.median(calc.numbers(data)))` | |
-| `MODE` | `scipy.stats.mode` or pandas | P2 |
-
-### 8.2 Logical (P1)
-
-| Calc function | Python / `=PY` body | Notes |
-|---------------|---------------------|-------|
-| `IF` | `result = b if cond else a` | `cond` from first `data` or inline |
-| `IFS` | chained `if/elif` | P1; no match is `calc.na()` |
-| `AND` | `calc.and_(…)` | Ranges skip text and blanks; a text argument or no values is `#VALUE!` |
-| `OR` | `calc.or_(…)` | Same rules as `AND`. Inside IF, NOT or arithmetic, `AND`/`OR`/`XOR` are wrapped in `calc.logical(…)`, which raises their error as `CalcErrorValue` with the same code (IFERROR catches it, IFNA catches only #N/A, otherwise the cell shows that error) |
-| `NOT` | `result = not data` | |
-| `TRUE` / `FALSE` | `result = True` / `False` | |
-| `IFERROR` | `try/except` wrapper | P2 |
-| `IFNA` | `calc.ifna(lambda: …, alt)` | P2 |
-| `SWITCH` | dict lookup | P2; no match is `calc.na()` |
-
-### 8.3 Math & trig (P1–P2)
-
-| Calc function | Python | Tier |
-|---------------|--------|------|
-| `EXP`, `LN`, `LOG`, `LOG10` | `np.exp`, `np.log`, `np.log10` | P1 |
-| `SIN`, `COS`, `TAN` | `np.sin`, `np.cos`, `np.tan` | P1 |
-| `ASIN`, `ACOS`, `ATAN`, `ATAN2` | `np.*` | P2 |
-| `DEGREES`, `RADIANS` | `np.degrees`, `np.radians` | P2 |
-| `PI` | `result = math.pi` | P1 |
-| `RAND`, `RANDBETWEEN` | `np.random.*` | P2 — non-deterministic flag |
-| `GCD`, `LCM` | `calc.gcd`, `calc.lcm` | P2 |
-
-### 8.4 Text (P2)
-
-| Calc function | Python | Tier |
-|---------------|--------|------|
-| `CONCATENATE`, `CONCAT` | `"".join(str(x) for x in args)` | P2 |
-| `LEFT`, `RIGHT`, `MID` | `calc.left`, `calc.right`, `calc.mid` | P2 |
-| `LEN` | `len(str(data))` | P2 |
-| `LOWER`, `UPPER`, `PROPER` | `str.lower`, etc. | P2 |
-| `TRIM` | `calc.trim` | P2 |
-| `SUBSTITUTE`, `REPLACE` | `calc.substitute` / `calc.py_str` slice | P2 |
-| FIND, SEARCH | `calc.find`, `calc.search` | P2 |
-| TEXTJOIN | `_textjoin(delim, ignore_empty, *args)` | P2 |
-| REGEX | `_regex(text, expr, replacement, flags)` | P2 |
-| `TEXT` | `calc.fmt`, a port of Calc's number formatter ([text-number-formats.md](text-number-formats.md)) | P2 |
-| `VALUE` | `calc.value` | P2 |
-
-### 8.5 Lookup & reference (P2 — high user value)
-
-| Calc function | Python | Tier |
-|---------------|--------|------|
-| `VLOOKUP` | `calc.vlookup(...)` | P2; sorted by default, case-insensitive, wildcards, `Err:502` |
-| `HLOOKUP` | `calc.hlookup(...)` | P2; sorted by default, case-insensitive, wildcards, `Err:502` |
-| `INDEX` | `calc.index(...)` | P2; `#REF!`, `Err:502`, 0 for whole row/col |
-| MATCH | `np.argmax` / `searchsorted` | P2 |
-| XLOOKUP | `_xlookup(val, l_arr, r_arr, not_found, match_mode, search_mode)` | P2 |
-| OFFSET | slice with computed origin | P3 |
-| `INDIRECT` | **N/A** — dynamic string ref | N/A |
-| `ROW`, `COLUMN` | context from spill / explicit | P2 |
-| `ROWS`, `COLUMNS` | `len` | P2 |
-| `ADDRESS` | string build only | P3 |
-
-### 8.6 Statistical (P2)
-
-| Calc function | Python | Tier |
-|---------------|--------|------|
-| `STDEV`, `STDEVP` | `np.std(calc.numbers(data), ddof=1/0)` | P2 |
-| `VAR`, `VARP` | `np.var(calc.numbers(data), ddof=1/0)` | P2 |
-| `CORREL`, `COVAR` | `calc.pearson(...)`, `np.cov(..., bias=True)[0, 1]` | P2 |
-| `LINEST`, `LOGEST` | `np.polyfit`, `np.linalg.lstsq` | P3 |
-| `PERCENTILE`, `QUARTILE` | `np.percentile` | P2 |
-| `RANK` | `scipy.stats.rankdata` | P2 |
-| `LARGE`, `SMALL` | `np.partition` | P2 |
-
-### 8.7 Date & time (P2)
-
-| Calc function | Python | Tier |
-|---------------|--------|------|
-| `TODAY`, `NOW` | `dt.date.today()`, `dt.datetime.now()` | P2 |
-| `DATE` | `dt.date(y,m,d).toordinal()` adjust | P2 |
-| `YEAR`, `MONTH`, `DAY` | `.year`, `.month`, `.day` | P2 |
-| `HOUR`, `MINUTE`, `SECOND` | time parts | P2 |
-| `DATEDIF` | `relativedelta` or day delta | P2 |
-| `NETWORKDAYS` | `np.busday_count` | P3 |
-
-### 8.8 Financial (P3 / N/A)
-
-| Calc function | Python | Tier |
-|---------------|--------|------|
-| `PMT`, `PV`, `FV`, `NPER`, `IPMT`, `PPMT`, `RATE`, `MIRR` | `numpy-financial` via `calc.*` (`IPMT`/`PPMT`/`RATE` use Calc `GetBool()` for `type`) | P3 |
-| `NPV` | custom. Excel discounts the first cash flow; `numpy-financial.npv` starts at t=0 | P3 |
-| `IRR` | custom. Excel `guess` starts Newton; `numpy-financial` 1.1 ignores `guess` | P3 |
-| `DB`, `DDB`, `SLN`, `SYD`, `PDURATION`, `RRI` | `calc.*` depreciation and growth helpers | P3 |
-
-### 8.9 Array & matrix (P3 / N/A)
-
-| Calc function | Python | Tier |
-|---------------|--------|------|
-| `ARRAYFORMULA` style `{=…}` | NumPy broadcast | N/A v1 |
-| `TRANSPOSE` | `np.array(data).T.tolist()` | **Shipped** |
-| `MMULT` | `np.matmul` | Planned (P3) |
-| `FILTER`, `SORT`, `UNIQUE`, `SORTBY` | `_filter`, `_sort`, `_unique`, `_sortby` | **Shipped** (array return) |
-| `VSTACK`, `HSTACK`, `TAKE`, `DROP`, `CHOOSECOLS`, `CHOOSEROWS`, `TOCOL`, `TOROW`, `WRAPROWS`, `WRAPCOLS`, `EXPAND`, `SEQUENCE`, `RANDARRAY`, `TRIMRANGE` | `calc.*` array-shaping helpers (`TRIMRANGE` Excel-only) | **Shipped** |
-
-### 8.10 Already Python / special
-
-| Cell content | Action |
-|--------------|--------|
-| `=PY(…)` / `=PYTHON(…)` | Extract + normalize only |
-| `=PROMPT(…)` | **Skip** — LLM cell; user choice in dialog |
-| Add-in functions | **TODO** unless allowed by the sandbox (blocked host escapes excluded) |
-
-### 8.11 Operators (P1)
-
-| Calc syntax | Python |
-|-------------|--------|
-| `A1+B1` | `data[0] + data[1]` or inline refs |
-| `A1-B1`, `*`, `/` | arithmetic |
-| `A1^B1` | `**` |
-| `=A1=B1` | `==` |
-| `=A1<>B1` | `!=` |
-| `=A1<B1`, `>`, `<=`, `>=` | comparison |
-| `&` (concat) | `str(a) + str(b)` |
-| Unary `-` | `-x` |
-
-**Logical operands:** an operand of `+ - * / ^` or a sign that is a comparison or a logical function (`AND`, `ISNUMBER`, …) is emitted as `(x * 1.0)`. Calc counts TRUE as 1, while NumPy's `bool + bool` is a logical OR and unary minus on a bool array raises, so `(A1>1)+(B1>1)` and `--(A1:A5>0)` need the conversion.
-
-**Empty cells:** one empty cell reaches `=PY()` as `0`, while a multi-cell range sends a blank as `None` (or a plain NaN in a numeric range of 100 or more cells). So a formula that tests one cell, or a named range that may be one cell, for blank stays native: a comparison with `""`, `ISBLANK`, `ISNUMBER` or `ISTEXT` of it, and `&` on it. For multi-cell ranges the generated code follows Calc: a comparison with a range goes through `calc.compare` (a blank is 0 next to a number and `""` next to text, text compares without case, and any number is less than any text); a range in `+ - * / ^` goes through `calc.arith_cells` (a blank is 0, where `CalcRange` arithmetic gives NaN; text is #VALUE! and an error token keeps its code), and `^` with a range uses `calc.power_cells` so an error survives `x^0`; `ISBLANK`, `ISNUMBER`, `ISTEXT`, `ISNONTEXT` and `ISLOGICAL` of a range inside a larger formula are applied cell by cell with `calc.cellwise`. Known gap: the add-in sends a `=""` formula result the same way as a blank (`_unwrap_cell` turns `""` into `None`), so a range holding `=""` gives 0 in arithmetic where Calc gives #VALUE!; verify catches it when the sheet is converted.
-
-**Semicolon rule:** LibreOffice argument separator is `;` ([`CALC_FORMULA_SYNTAX`](../../plugin/framework/constants.py)). Parser must accept `;` inside formulas while generated `=PY()` strings also use `;`.
-
-### 8.12 Master function inventory (goal)
-
-Curated from [LibreOffice Functions by Category](https://help.libreoffice.org/latest/en-US/text/scalc/01/04060100.html), [Calc Guide 25.2 Ch.9](https://books.libreoffice.org/en/CG252/CG25209-FormulasAndFunctions.html), and [Microsoft–LibreOffice function comparison](https://wiki.documentfoundation.org/Documentation/Calc_Functions) (~508 LO built-ins total). **Status** reflects [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) (398 emitters in `FUNCTION_EMITTERS`).
-
-**Inventory summary:** **412 / 435** functions in this master list are **Shipped** in [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) (398 emitters in `FUNCTION_EMITTERS` plus special-case handlers such as `ROW`/`COLUMN`/`IFS`/`SWITCH`; 10 Not started, 13 N/A). Ten financial names (`ODDLYIELD` through `YIELD` in the financial table) are **Not started**. Not-started names have no emitter (an emitter for a missing helper imports cleanly then fails on recalc with `AttributeError`); `test_calc_helper_name_and_arity_contracts` enforces this.
- LibreOffice Calc exposes **~508** built-ins ([Calc Guide 25.2 Ch.9](https://books.libreoffice.org/en/CG252/CG25209-FormulasAndFunctions.html), [Functions by Category](https://help.libreoffice.org/latest/en-US/text/scalc/01/04060100.html)); this curated list (~435) is the **conversion goal set** for business/statistical workbooks—not every locale alias (`*_ADD`, `*_EXCEL2003`) or extension-only symbol.
-
-| Status | Meaning |
-|--------|---------|
-| **Shipped** | Deterministic codegen in `translate.py` |
-| **Not started** | Goal function; `UNSUPPORTED_FUNCTION` today |
-| **Planned (P3)** | Financial, database, matrix, or LLM-assist tier (Tier D deferred) |
-| **N/A** | Leave as Calc (dynamic refs, meta cells, hyperlinks) |
-
-Use `list_functions` (chat tool) against a live Calc session for the authoritative runtime catalog and descriptions.
-
-### Database (12/12 shipped)
-| Function | Status |
-|----------|--------|
-| `DAVERAGE` | Shipped |
-| `DCOUNT` | Shipped |
-| `DCOUNTA` | Shipped |
-| `DGET` | Shipped |
-| `DMAX` | Shipped |
-| `DMIN` | Shipped |
-| `DPRODUCT` | Shipped |
-| `DSTDEV` | Shipped |
-| `DSTDEVP` | Shipped |
-| `DSUM` | Shipped |
-| `DVAR` | Shipped |
-| `DVARP` | Shipped |
-
-### Date & Time (25/25 shipped)
-| Function | Status |
-|----------|--------|
-| `DATE` | Shipped |
-| `DATEDIF` | Shipped |
-| `DATEVALUE` | Shipped |
-| `DAY` | Shipped |
-| `DAYS` | Shipped |
-| `DAYS360` | Shipped |
-| `EDATE` | Shipped |
-| `EOMONTH` | Shipped |
-| `HOUR` | Shipped |
-| `ISOWEEKNUM` | Shipped |
-| `MINUTE` | Shipped |
-| `MONTH` | Shipped |
-| `NETWORKDAYS` | Shipped |
-| `NETWORKDAYS.INTL` | Shipped |
-| `NOW` | Shipped |
-| `SECOND` | Shipped |
-| `TIME` | Shipped |
-| `TIMEVALUE` | Shipped |
-| `TODAY` | Shipped |
-| `WEEKDAY` | Shipped |
-| `WEEKNUM` | Shipped |
-| `WORKDAY` | Shipped |
-| `WORKDAY.INTL` | Shipped |
-| `YEAR` | Shipped |
-| `YEARFRAC` | Shipped |
-
-### Financial (45/55 shipped, 10 not started)
-| Function | Status |
-|----------|--------|
-| `ACCRINT` | Shipped |
-| `ACCRINTM` | Shipped |
-| `AMORDEGRC` | Shipped |
-| `AMORLINC` | Shipped |
-| `COUPDAYBS` | Shipped |
-| `COUPDAYS` | Shipped |
-| `COUPDAYSNC` | Shipped |
-| `COUPNCD` | Shipped |
-| `COUPNUM` | Shipped |
-| `COUPPCD` | Shipped |
-| `CUMIPMT` | Shipped |
-| `CUMPRINC` | Shipped |
-| `DB` | Shipped |
-| `DDB` | Shipped |
-| `DISC` | Shipped |
-| `DOLLARDE` | Shipped |
-| `DOLLARFR` | Shipped |
-| `DURATION` | Shipped |
-| `EFFECT` | Shipped |
-| `FV` | Shipped |
-| `FVSCHEDULE` | Shipped |
-| `INTRATE` | Shipped |
-| `IPMT` | Shipped |
-| `IRR` | Shipped |
-| `ISPMT` | Shipped |
-| `MDURATION` | Shipped |
-| `MIRR` | Shipped |
-| `NOMINAL` | Shipped |
-| `NPER` | Shipped |
-| `NPV` | Shipped |
-| `ODDFPRICE` | Shipped |
-| `ODDFYIELD` | Shipped |
-| `ODDLPRICE` | Shipped |
-| `ODDLYIELD` | Not started |
-| `PDURATION` | Shipped |
-| `PMT` | Shipped |
-| `PPMT` | Shipped |
-| `PRICE` | Not started |
-| `PRICEDISC` | Not started |
-| `PRICEMAT` | Not started |
-| `PV` | Shipped |
-| `RATE` | Shipped |
-| `RECEIVED` | Not started |
-| `RRI` | Shipped |
-| `SLN` | Shipped |
-| `SYD` | Shipped |
-| `TBILLEQ` | Not started |
-| `TBILLPRICE` | Not started |
-| `TBILLYIELD` | Not started |
-| `VDB` | Not started |
-| `XIRR` | Shipped |
-| `XNPV` | Shipped |
-| `YIELD` | Not started |
-| `YIELDDISC` | Shipped |
-| `YIELDMAT` | Shipped |
-
-### Information (15/21 shipped, 6 N/A)
-| Function | Status |
-|----------|--------|
-| `CELL` | N/A |
-| `CURRENT` | N/A |
-| `FORMULA` | N/A |
-| `IFERROR` | Shipped |
-| `IFNA` | Shipped |
-| `INFO` | N/A |
-| `ISBLANK` | Shipped |
-| `ISERR` | Shipped |
-| `ISERROR` | Shipped |
-| `ISEVEN` | Shipped |
-| `ISFORMULA` | N/A |
-| `ISLOGICAL` | Shipped |
-| `ISNA` | Shipped |
-| `ISNONTEXT` | Shipped |
-| `ISNUMBER` | Shipped |
-| `ISODD` | Shipped |
-| `ISREF` | N/A |
-| `ISTEXT` | Shipped |
-| `N` | Shipped |
-| `NA` | Shipped |
-| `TYPE` | Shipped |
-
-### Logical (11/11 shipped)
-| Function | Status |
-|----------|--------|
-| `AND` | Shipped |
-| `FALSE` | Shipped |
-| `IF` | Shipped |
-| `IFERROR` | Shipped |
-| `IFNA` | Shipped |
-| `IFS` | Shipped |
-| `NOT` | Shipped |
-| `OR` | Shipped |
-| `SWITCH` | Shipped |
-| `TRUE` | Shipped |
-| `XOR` | Shipped |
-
-### Mathematical (65/65 shipped)
-| Function | Status |
-|----------|--------|
-| `ABS` | Shipped |
-| `ACOS` | Shipped |
-| `ACOSH` | Shipped |
-| `ACOT` | Shipped |
-| `ACOTH` | Shipped |
-| `AGGREGATE` | Shipped for options 4 and 6; the others skip hidden rows or nested totals and stay native |
-| `ASIN` | Shipped |
-| `ASINH` | Shipped |
-| `ATAN` | Shipped |
-| `ATAN2` | Shipped |
-| `ATANH` | Shipped |
-| `BASE` | Shipped |
-| `CEILING` | Shipped |
-| `COMBIN` | Shipped |
-| `COMBINA` | Shipped |
-| `COS` | Shipped |
-| `COSH` | Shipped |
-| `COT` | Shipped |
-| `COTH` | Shipped |
-| `CSC` | Shipped |
-| `CSCH` | Shipped |
-| `DECIMAL` | Shipped |
-| `DEGREES` | Shipped |
-| `EVEN` | Shipped |
-| `EXP` | Shipped |
-| `FACT` | Shipped |
-| `FACTDOUBLE` | Shipped |
-| `FLOOR` | Shipped |
-| `GCD` | Shipped |
-| `INT` | Shipped |
-| `LCM` | Shipped |
-| `LN` | Shipped |
-| `LOG` | Shipped |
-| `LOG10` | Shipped |
-| `MOD` | Shipped |
-| `MROUND` | Shipped |
-| `MULTINOMIAL` | Shipped |
-| `ODD` | Shipped |
-| `PI` | Shipped |
-| `POWER` | Shipped |
-| `PRODUCT` | Shipped |
-| `QUOTIENT` | Shipped |
-| `RADIANS` | Shipped |
-| `RAND` | Shipped |
-| `RANDBETWEEN` | Shipped |
-| `ROUND` | Shipped |
-| `ROUNDDOWN` | Shipped |
-| `ROUNDSIG` | Shipped |
-| `ROUNDUP` | Shipped |
-| `SEC` | Shipped |
-| `SECH` | Shipped |
-| `SERIESSUM` | Shipped |
-| `SIGN` | Shipped |
-| `SIN` | Shipped |
-| `SINH` | Shipped |
-| `SQRT` | Shipped |
-| `SQRTPI` | Shipped |
-| `SUBTOTAL` | Native: skips filtered rows and nested subtotals, which `=PY()` cannot see |
-| `SUM` | Shipped |
-| `SUMIF` | Shipped |
-| `SUMIFS` | Shipped |
-| `SUMSQ` | Shipped |
-| `TAN` | Shipped |
-| `TANH` | Shipped |
-| `TRUNC` | Shipped |
-
-### Array (30/30 shipped)
-| Function | Status |
-|----------|--------|
-| `CHOOSECOLS` | Shipped |
-| `CHOOSEROWS` | Shipped |
-| `DROP` | Shipped |
-| `EXPAND` | Shipped |
-| `FILTER` | Shipped |
-| `FREQUENCY` | Shipped |
-| `GROWTH` | Shipped |
-| `HSTACK` | Shipped |
-| `LINEST` | Shipped |
-| `LOGEST` | Shipped |
-| `MDETERM` | Shipped |
-| `MINVERSE` | Shipped |
-| `MMULT` | Shipped |
-| `MTRANS` | Shipped |
-| `MUNIT` | Shipped |
-| `RANDARRAY` | Shipped |
-| `SEQUENCE` | Shipped |
-| `SORT` | Shipped |
-| `SORTBY` | Shipped |
-| `SUMPRODUCT` | Shipped |
-| `TAKE` | Shipped |
-| `TOCOL` | Shipped |
-| `TOROW` | Shipped |
-| `TRANSPOSE` | Shipped |
-| `TREND` | Shipped |
-| `TRIMRANGE` | Shipped (Excel-only) |
-| `UNIQUE` | Shipped |
-| `VSTACK` | Shipped |
-| `WRAPCOLS` | Shipped |
-| `WRAPROWS` | Shipped |
-
-### Statistical (85/85 shipped)
-| Function | Status |
-|----------|--------|
-| `AVEDEV` | Shipped |
-| `AVERAGE` | Shipped |
-| `AVERAGEA` | Shipped |
-| `AVERAGEIF` | Shipped |
-| `AVERAGEIFS` | Shipped |
-| `BETADIST` | Shipped |
-| `BETAINV` | Shipped |
-| `BINOMDIST` | Shipped |
-| `CHIDIST` | Shipped |
-| `CHIINV` | Shipped |
-| `CONFIDENCE` | Shipped |
-| `CORREL` | Shipped |
-| `COUNT` | Shipped |
-| `COUNTA` | Shipped |
-| `COUNTBLANK` | Shipped |
-| `COUNTIF` | Shipped |
-| `COUNTIFS` | Shipped |
-| `COVAR` | Shipped |
-| `CRITBINOM` | Shipped |
-| `DEVSQ` | Shipped |
-| `EXPONDIST` | Shipped |
-| `FDIST` | Shipped |
-| `FINV` | Shipped |
-| `FISHER` | Shipped |
-| `FISHERINV` | Shipped |
-| `FORECAST` | Shipped |
-| `FREQUENCY` | Shipped |
-| `GAMMA` | Shipped |
-| `GAMMADIST` | Shipped |
-| `GAMMAINV` | Shipped |
-| `GAMMALN` | Shipped |
-| `GAUSS` | Shipped |
-| `GEOMEAN` | Shipped |
-| `GROWTH` | Shipped |
-| `HARMEAN` | Shipped |
-| `HYPGEOMDIST` | Shipped |
-| `INTERCEPT` | Shipped |
-| `KURT` | Shipped |
-| `LARGE` | Shipped |
-| `LINEST` | Shipped |
-| `LOGEST` | Shipped |
-| `LOGINV` | Shipped |
-| `LOGNORMDIST` | Shipped |
-| `MAX` | Shipped |
-| `MAXA` | Shipped |
-| `MAXIFS` | Shipped |
-| `MEDIAN` | Shipped |
-| `MIN` | Shipped |
-| `MINA` | Shipped |
-| `MINIFS` | Shipped |
-| `MODE` | Shipped |
-| `NEGBINOMDIST` | Shipped |
-| `NORMDIST` | Shipped |
-| `NORMINV` | Shipped |
-| `NORMSDIST` | Shipped |
-| `NORMSINV` | Shipped |
-| `PEARSON` | Shipped |
-| `PERCENTILE` | Shipped |
-| `PERCENTRANK` | Shipped |
-| `PERMUT` | Shipped |
-| `POISSON` | Shipped |
-| `PROB` | Shipped |
-| `QUARTILE` | Shipped |
-| `RANK` | Shipped |
-| `RSQ` | Shipped |
-| `SKEW` | Shipped |
-| `SLOPE` | Shipped |
-| `SMALL` | Shipped |
-| `STANDARDIZE` | Shipped |
-| `STDEV` | Shipped |
-| `STDEVA` | Shipped |
-| `STDEVP` | Shipped |
-| `STDEVPA` | Shipped |
-| `STEYX` | Shipped |
-| `TDIST` | Shipped |
-| `TINV` | Shipped |
-| `TREND` | Shipped |
-| `TRIMMEAN` | Shipped |
-| `TTEST` | Shipped |
-| `VAR` | Shipped |
-| `VARA` | Shipped |
-| `VARP` | Shipped |
-| `VARPA` | Shipped |
-| `WEIBULL` | Shipped |
-| `ZTEST` | Shipped |
-
-### Spreadsheet / Lookup (14/20 shipped, 6 N/A)
-| Function | Status |
-|----------|--------|
-| `ADDRESS` | Shipped |
-| `AREAS` | Shipped |
-| `CHOOSE` | Shipped |
-| `COLUMN` | Shipped |
-| `COLUMNS` | Shipped |
-| `FORMULATEXT` | N/A |
-| `GETPIVOTDATA` | N/A |
-| `HLOOKUP` | Shipped |
-| `HYPERLINK` | N/A |
-| `INDEX` | Shipped |
-| `INDIRECT` | N/A |
-| `LOOKUP` | Shipped |
-| `MATCH` | Shipped |
-| `OFFSET` | N/A |
-| `ROW` | Shipped |
-| `ROWS` | Shipped |
-| `RTD` | N/A |
-| `VLOOKUP` | Shipped |
-| `XLOOKUP` | Shipped |
-| `XMATCH` | Shipped |
-
-### Text (39/39 shipped)
-| Function | Status |
-|----------|--------|
-| `ARABIC` | Shipped |
-| `ASC` | Shipped |
-| `BAHTTEXT` | Shipped |
-| `ASC` | Shipped |
-| `BAHTTEXT` | Shipped |
-| `CHAR` | Shipped |
-| `CLEAN` | Shipped |
-| `CODE` | Shipped |
-| `CONCAT` | Shipped |
-| `CONCATENATE` | Shipped |
-| `DOLLAR` | Shipped |
-| `ENCODEURL` | Shipped |
-| `EXACT` | Shipped |
-| `FIND` | Shipped |
-| `FIXED` | Shipped |
-| `JIS` | Shipped |
-| `LEFT` | Shipped |
-| `LEN` | Shipped |
-| `LOWER` | Shipped |
-| `MID` | Shipped |
-| `NUMBERVALUE` | Shipped |
-| `PROPER` | Shipped |
-| `REGEX` | Shipped |
-| `REPLACE` | Shipped |
-| `REPT` | Shipped |
-| `RIGHT` | Shipped |
-| `SEARCH` | Shipped |
-| `SUBSTITUTE` | Shipped |
-| `T` | Shipped |
-| `TEXT` | Shipped |
-| `TEXTAFTER` | Shipped |
-| `TEXTBEFORE` | Shipped |
-| `TEXTJOIN` | Shipped |
-| `TEXTSPLIT` | Shipped |
-| `TRIM` | Shipped |
-| `UNICHAR` | Shipped |
-| `UNICODE` | Shipped |
-| `UPPER` | Shipped |
-| `VALUE` | Shipped |
-
-### Bitwise (5/5 shipped)
-| Function | Status |
-|----------|--------|
-| `BITAND` | Shipped |
-| `BITOR` | Shipped |
-| `BITXOR` | Shipped |
-| `BITLSHIFT` | Shipped |
-| `BITRSHIFT` | Shipped |
-
-### Add-in / Analysis (48/49 shipped, 1 N/A)
-| Function | Status |
-|----------|--------|
-| `BESSELI` | Shipped |
-| `BESSELJ` | Shipped |
-| `BESSELK` | Shipped |
-| `BESSELY` | Shipped |
-| `BIN2DEC` | Shipped |
-| `BIN2HEX` | Shipped |
-| `BIN2OCT` | Shipped |
-| `COMPLEX` | Shipped |
-| `DEC2BIN` | Shipped |
-| `DEC2HEX` | Shipped |
-| `DEC2OCT` | Shipped |
-| `DELTA` | Shipped |
-| `ERF` | Shipped |
-| `ERFC` | Shipped |
-| `EUROCONVERT` | Shipped |
-| `GESTEP` | Shipped |
-| `HEX2BIN` | Shipped |
-| `HEX2DEC` | Shipped |
-| `HEX2OCT` | Shipped |
-| `IMABS` | Shipped |
-| `IMAGINARY` | Shipped |
-| `IMARGUMENT` | Shipped |
-| `IMCONJUGATE` | Shipped |
-| `IMCOS` | Shipped |
-| `IMDIV` | Shipped |
-| `IMEXP` | Shipped |
-| `IMLN` | Shipped |
-| `IMLOG10` | Shipped |
-| `IMLOG2` | Shipped |
-| `IMPOWER` | Shipped |
-| `IMPRODUCT` | Shipped |
-| `IMREAL` | Shipped |
-| `IMSIN` | Shipped |
-| `IMCOSH` | Shipped |
-| `IMCOT` | Shipped |
-| `IMCSC` | Shipped |
-| `IMCSCH` | Shipped |
-| `IMSEC` | Shipped |
-| `IMSECH` | Shipped |
-| `IMSINH` | Shipped |
-| `IMSQRT` | Shipped |
-| `IMSUB` | Shipped |
-| `IMSUM` | Shipped |
-| `IMTAN` | Shipped |
-| `IMTANH` | Shipped |
-| `OCT2BIN` | Shipped |
-| `OCT2DEC` | Shipped |
-| `OCT2HEX` | Shipped |
-| `ROT13` | N/A |
-
-### Excel 2010 dotted names (35/35 shipped)
-| Function | Status |
-|----------|--------|
-| `BINOM.DIST` | Shipped |
-| `BINOM.INV` | Shipped |
-| `CHISQ.DIST.RT` | Shipped |
-| `CHISQ.INV.RT` | Shipped |
-| `CONFIDENCE.NORM` | Shipped |
-| `COVARIANCE.P` | Shipped |
-| `COVARIANCE.S` | Shipped |
-| `ERF.PRECISE` | Shipped |
-| `ERFC.PRECISE` | Shipped |
-| `EXPON.DIST` | Shipped |
-| `F.DIST.RT` | Shipped |
-| `F.INV.RT` | Shipped |
-| `FORECAST.LINEAR` | Shipped |
-| `GAMMA.DIST` | Shipped |
-| `GAMMA.INV` | Shipped |
-| `GAMMALN.PRECISE` | Shipped |
-| `LOGNORM.INV` | Shipped |
-| `MODE.SNGL` | Shipped |
-| `NORM.DIST` | Shipped |
-| `NORM.INV` | Shipped |
-| `NORM.S.DIST` | Shipped |
-| `NORM.S.INV` | Shipped |
-| `PERCENTILE.INC` | Shipped |
-| `PERCENTRANK.INC` | Shipped |
-| `POISSON.DIST` | Shipped |
-| `QUARTILE.INC` | Shipped |
-| `RANK.EQ` | Shipped |
-| `STDEV.P` | Shipped |
-| `STDEV.S` | Shipped |
-| `T.INV.2T` | Shipped |
-| `T.TEST` | Shipped |
-| `VAR.P` | Shipped |
-| `VAR.S` | Shipped |
-| `WEIBULL.DIST` | Shipped |
-| `Z.TEST` | Shipped |
-
-
----
-
-## 9. Coverage model
-
-### How we define “90%”
-
-```
-conversion_rate = converted_formula_cells / total_formula_cells_in_scope
-```
-
-Measured on **`tests/fixtures/spreadsheet_import_corpus/`** (five workbooks today; the table below is the target mix):
-
-| Fixture class | Example content | Expected P1+P2 rate |
-|---------------|-----------------|---------------------|
-| **Simple budget** | SUM, IF, % | ~98% |
-| **Sales rollup** | SUMIF, VLOOKUP, dates | ~92% |
-| **Scientific** | trig, STDEV, MMULT | ~75% → needs P3 |
-| **Legacy model** | INDIRECT, array, circular | ~40% — outlier |
-
-**Portfolio target:** weighted by formula count across **10 fixtures** representing typical business use → **≥90%**.
-
-### What counts as “converted”
-
-| Outcome | Counts toward 90%? |
-|---------|-------------------|
-| `=PY()` emitted, verify passes | Yes |
-| Existing `=PY()` normalized only | Yes |
-| Left as Calc + `TODO` row in report | No |
-| Skipped `=PROMPT()` by user option | Excluded from denominator |
-
-### Vectorization bonus (Phase 4)
-
-If 50 cells share one pattern `=A{row}*2`, one matrix `=PY()` counts as **50 converted** in the rate.
-
----
-
-## 10. Phased dev plan
-
-### Phase 6 — LLM fallback (not scheduled)
-
-Prototype long-tail only. Do not start this unless spreadsheet import is explicitly revived.
-
-**Deliverables**
-
-- For `TODO` cells: batch prompt with formula + precedents + `CALC_PYTHON_FORMULA_LLM_HINT` (alias of `CALC_FORMULA_SYNTAX`; not a shorter sibling prompt)
-- User reviews diff before apply (never silent)
-- Target +3–5% coverage on corpus
-
----
-
-
-## 11. Testing strategy
-
-| Layer | Location | Content |
-|-------|----------|---------|
-| **Unit** | `tests/calc/test_spreadsheet_import_ingest.py` | Graph, classify |
-| **Unit** | `tests/calc/test_spreadsheet_import_pipeline.py` | Pipeline stage orchestration, selection, unique sheet names |
-| **UNO** | `tests/calc/test_spreadsheet_import_pipeline_uno.py` | End-to-end sheet conversion in a live LibreOffice |
-| **Unit** | `tests/calc/test_spreadsheet_import_preserve.py` | Output model preserve rules and PY normalization |
-| **UNO** | `tests/calc/test_spreadsheet_import_preserve_uno.py` | `serialization_tests.xlsx` PY round-trip |
-| **Unit** | `tests/calc/test_spreadsheet_import_translate.py` | Per-function golden outputs |
-| **Unit** | `tests/calc/test_spreadsheet_import_emit.py` | `=PY()` string shape, semicolons |
-| **Integration** | `tests/calc/test_spreadsheet_import_verify.py` | Mock inspector grids |
-| **Corpus** | `tests/calc/test_spreadsheet_import_corpus.py` | ≥90% rate gate (may `xfail` until Phase 4) |
-| **UNO** | `tests/calc/test_spreadsheet_import_corpus_uno.py` | Corpus pipeline in a live LibreOffice |
-
-Run with `make test`. New tests follow module naming in [AGENTS.md](../../AGENTS.md).
-
-**Golden example (P1):**
+## What converts and what stays
 
 | Before | After |
-|--------|-------|
-| `=SUM(A1:A10)` | `=PY("result = float(np.sum(data))"; A1:A10)` |
-| `=IF(A1>0;B1;C1)` | `=PY("result = data[1] if data[0]>0 else data[2]"; A1; B1; C1)` |
-| `42` | `42` |
+| --- | --- |
+| `=SUM(B2:B9)` | `=PY("calc.sum_(data)";B2:B9)` |
+| `=ROUND(B2*C2;2)` | `=PY("calc.round_(data[0] * data[1], 2)";B2;C2)` |
+| `=SUMIF(A2:A9;"East";B2:B9)` | `=PY("calc.sumif(data[0], 'East', data[1])";A2:A9;B2:B9)` |
+| `=IFERROR(B2/C2;0)` | `=PY("calc.iferror(lambda: data[0] / data[1], 0)";B2;C2)` |
+| `=TEXT(B2;"0.00")` | `=PY("calc.fmt(data, '0.00')";B2)` |
 
----
+A long formula is laid out over several lines, one `IF` branch to a line:
 
-## 12. Non-goals & known gaps
+```calc
+=IF(B2>1000;"High tier customer";IF(B2>500;"Middle tier customer";IF(B2>100;"Low tier customer";"No tier")))
+```
 
-| Feature | v1 handling |
-|---------|-------------|
-| Pivot tables | Not converted |
-| Charts / images | Preserved as objects |
-| Conditional formatting | Preserved |
-| Data validation rules | Preserved |
-| Named ranges | Wire by resolving name → range (Phase 4); else TODO |
-| Dynamic arrays / auto-spill | Matrix `=PY` manual range |
-| `INDIRECT`, `OFFSET` heavy models | TODO |
-| Circular references | Skip + report |
-| `=PROMPT()` | User opt-out |
-| Macros / Basic | Out of scope |
+```python
+(
+    'High tier customer' if data > 1000
+    else 'Middle tier customer' if data > 500
+    else 'Low tier customer' if data > 100
+    else 'No tier'
+)
+```
 
-**Long tail (~10%):** array formulas, financial functions, INDIRECT, add-ins, localized-only syntax errors, and sheets with &gt; `python_max_data_cells` in one `data` arg (split or TODO).
+Every range the formula reads is an argument of `=PY()`, so Calc still knows what depends on what and recalculates in the right order. A reference keeps its `$` signs, so a converted cell can be copied down like the original. There are two exceptions. `ROW`, `COLUMN`, `ROWS` and `COLUMNS` are written as a number, and a column that shares one piece of code reads one range for all its rows. A whole column or row is cut to the used cells: `F:F` becomes `F$1:F$55`, and data added below row 55 later is not read. The code never looks a cell up by itself. This is the difference from Excel's `xl("A1:B10")`, where the reference is inside the code.
 
----
+Constants, text and existing `=PY()` cells are kept. A formula with no function call, such as `=A1*2` or `=B3`, stays a Calc formula on purpose: Python would add nothing.
 
-## 13. External research
+About 420 functions convert: arithmetic, logic, lookups, dates, text, statistics, finance, database, complex numbers, base conversion and the newer array functions. The exact list is `FUNCTION_EMITTERS` and `_EXCEL_2010_NAMES` in [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py).
 
-| Source | Takeaway for WriterAgent |
-|--------|--------------------------|
-| [LibreOffice Functions by Category](https://help.libreoffice.org/latest/en-US/text/scalc/01/04060100.html) | Master inventory categories (§8.12 goal list) |
-| [Calc Guide 25.2 Ch.9](https://books.libreoffice.org/en/CG252/CG25209-FormulasAndFunctions.html) | ~508 built-ins; examples and category overview |
-| [formulas](https://github.com/vinci1it2000/formulas) ODS compile | Candidate AST backend; JSON round-trip for regression |
-| [xlcalculator](https://github.com/bradbase/xlcalculator) | Function coverage checklist; Excel-centric |
-| [Sheet2Code](https://sheet2code.com/) | Chevrotain AST + dependency graph codegen |
-| [analysis-sub-agent.md](analysis-sub-agent.md) | xlcalculator / excel_in_python as eval references |
-| [../enabling_numpy_in_libreoffice.md](../enabling_numpy_in_libreoffice.md) | Explicit `data` &gt; `xl()` for LO |
-| [LibrePythonista comparison](../enabling_numpy_in_libreoffice.md) | `lp()` collapse / DataFrame — not auto-imported |
+### Formulas that stay native
 
----
+These keep their Calc formula. In the first group that is a choice, because a Python version could be wrong later even when it is right today.
 
-## Implementation status
+| Formula | Why |
+| --- | --- |
+| `ISTEXT` or `ISLOGICAL` of one cell, `=ISBLANK(A1)` alone, a named single cell tested for blank, more than three `ISBLANK` tests of single cells in one formula | One empty cell reaches `=PY()` as `0` |
+| `IFERROR(A1;…)`, `IFNA(A1;…)`, `ISERROR(A1)`, `ISERR(A1)`, `ISNA(A1)` | An error in `A1` stops `=PY()` before the code runs. `IFERROR(A1/B1;0)` converts, and catches the errors its own calculation makes |
+| `SUBTOTAL`, and `AGGREGATE` with options other than 4 and 6 | They skip filtered rows and other subtotals, which `=PY()` cannot see |
+| Text written straight into `SUM`, `PRODUCT`, `MAXA` and similar; `COUNT` of a calculated range | Calc's rules there differ from those for cells |
+| Array formulas `{=…}` | Not translated |
+| `INDIRECT`, `OFFSET`, `CELL`, `INFO`, `SHEET`, `ISFORMULA`, `GETPIVOTDATA`, `MULTIPLE.OPERATIONS`, `STYLE`, `HYPERLINK`, `DDE`, `WEBSERVICE` | They need the document or the network |
+| References to another file, `#REF!` in the formula, a range operator such as intersection | Left as they are |
+| A formula beside an Excel table that reads the table's row, and items such as `[[#Headers];[Price]]` | The cell would not follow the table when rows move. Inside the table, `Sales[[#This Row];[Price]]` becomes the cell it means |
+| Code longer than 1,023 characters | LibreOffice's limit for one piece of text in a formula |
+| Circular references, `=PROMPT()` | Left as they are |
+| Functions with no translation yet | See [the helper backlog](#functions-with-no-translation) |
 
-All core components (Ingest, Preservation, Parser, Translators, Vectorization, Dialog, Chat tool) exist in-tree as a **prototype**.
+## How it works
 
-**Not scheduled:** Phase 6 LLM fallback, more builtin coverage, or promoting this to a product feature.
+The code is in [`plugin/calc/spreadsheet_import/`](../../plugin/calc/spreadsheet_import/). `pipeline.py` runs the steps in this order:
+
+1. **Read** (`ingest.py`, `graph.py`): values and formulas of the used area in two bulk reads. Each cell gets a type, and circular references are found. The search settings, named ranges and tables of the document are read too.
+2. **Translate** (`table_refs.py`, `preprocess.py`, `translate.py`): table references become cells, the formula is parsed, and the tree becomes one Python expression plus the ranges it reads. Formulas arrive in Calc's API grammar, so functions are looked up by those names (`ZGZ` is `RRI`, and `DURATION` is `PDURATION`).
+3. **Share columns** (`vectorize.py`): a filled-down column that applies the same element-by-element math to one numeric cell per row passes the whole column.
+4. **Write** (`emit.py`, `pretty.py`, `range_clip.py`, `preserve.py`): the code is laid out, whole-column references are cut to the used area, the sheet is copied unless it is converted in place, and the new formulas are written.
+5. **Verify** (`verify.py`): Calc recalculates everything. A converted cell must match within 1e-13 of its size, or 1e-9; text must be equal. A cell that does not match gets its Calc formula back, and the rest is checked again, until nothing changes.
+
+Verify has two blind spots. It sees today's inputs only, which is why the first group above stays native. And it does not tell one error value from another. Formulas that change by themselves (`NOW`, `RAND`) rarely match, so they normally stay native. Excel's trim references (`A1:.A10`) convert, but Calc shows `#NAME?` for them, so verify always puts them back; turn verify off to keep them.
+
+The report gives each cell that stayed native a reason: `UNSUPPORTED_FUNCTION`, `UNSUPPORTED_ARITY`, `PARSE_ERROR`, `CODE_TOO_LONG`, `PROMPT`, `ARRAY_FORMULA`, `CIRCULAR_REF`, `EMIT_ERROR` or `VERIFY_MISMATCH`.
+
+## How values are kept the same as in Calc
+
+- **Empty cells.** One empty cell arrives as `0`; an empty cell in a range arrives as `None`, or as NaN in a numeric range of 100 cells or more. So a formula that compares a cell with `""`, joins it with `&`, or looks it up passes it as the one-cell range `A2:A2`, which arrives empty. `ISBLANK` of a cell inside a larger formula is passed as Calc's own `ISBLANK(A2)`. An empty cell that `INDEX`, `XLOOKUP`, `VLOOKUP`, `HLOOKUP` or `LOOKUP` finds is 0 in arithmetic and `""` as text; alone, the first two show 0 and the others an empty cell, as in Calc.
+- **Comparing.** `calc.compare` follows Calc: an empty cell equals both `0` and `""`, text compares without case (unless the document says otherwise), and any number is less than any text.
+- **Arithmetic with text and ranges.** A cell that holds text is read as a number, as Calc does (`calc.num`). A range in arithmetic goes through `calc.arith_cells`: empty is 0, text is `#VALUE!`, an error stays that error.
+- **Logic.** `calc.and_` and `calc.or_` skip text and empty cells in ranges. TRUE counts as 1 in arithmetic.
+- **Errors.** A calculation that fails gives Calc's error for it, and `calc.iferror`, `calc.ifna` and `calc.iserror` catch those inside the formula.
+- **One value from a range.** Where a function takes one value and gets a column, Calc reads the cell on the formula's own row. The one-value functions and lookups do the same, for named columns too.
+- **Left-out arguments.** `SUM(A1:A3;)` reads the missing one as 0, in the functions where Calc does.
+- **Search settings.** Wildcards, regular expressions and whole-cell matching follow the document. A setting other than Calc's default is written into the formula as `calc.searching(…)`.
+- **Known gap.** A cell whose formula returns `""` arrives as empty, so in range arithmetic it gives 0 where Calc gives `#VALUE!`.
+
+## The `calc.*` helpers
+
+Where plain Python would give a different answer from Calc, the code calls a helper: `calc.sumif`, `calc.xlookup`, `calc.networkdays`. There are 371, in `plugin/scripting/venv/calc_functions_*.py`, and any `=PY()` cell or script in WriterAgent can use them. `calc` is there without an import, like `np` and `pd`.
+
+Some have no Calc function of their own and are useful in hand-written code:
+
+| Helper | Use |
+| --- | --- |
+| `calc.numbers(r)` | The numbers of a range without blanks and text, ready for `np.mean` and the like |
+| `calc.matches(value, ">10")`, `calc.mask(range, "ab*")` | Calc's criteria text as a test or a True/False array |
+| `calc.todate(serial)`, `calc.toserial(date)` | Calc's date numbers to Python dates and back |
+
+LibrePy leaves the helpers out for now ([why](../scripting/librepy-split.md#calc-parity-xl-helpers-deferred-from-librepy)), and so does the Collabora compute bundle, so converted sheets need WriterAgent.
+
+### Microsoft `xl()` and WriterAgent `calc.*`
+
+They do different jobs. Microsoft's `xl("A1:C10", headers=True)` brings cells into Python, usually as a DataFrame. WriterAgent does that with the arguments of `=PY()`. `calc.*` does the calculation the way a spreadsheet function would; Microsoft has nothing like it, because in Excel `SUMIF` stays in an Excel formula. For files that use `xl()`, see [ms-py-compatibility.md](../scripting/ms-py-compatibility.md).
+
+## The document settings block
+
+`=PY()` code runs in another process, or on a server with no office, so a helper cannot ask Calc for the document's settings. The office reads them once per document and sends them with each call. Recalculation makes no UNO calls for them. They are taken not to change while the document is open; **Reset Python Session** reads them again.
+
+- **Reading:** [`plugin/calc/python/doc_settings.py`](../../plugin/calc/python/doc_settings.py), kept in the document's `WorkbookState`, normally filled when the document opens.
+- **Sending:** the field `calc_settings` of `SandboxRequest`. The compute service takes the same field in its request; Collabora does not send it yet.
+- **Using:** [`plugin/scripting/venv/doc_settings.py`](../../plugin/scripting/venv/doc_settings.py), `doc_settings()`, standard library only.
+
+It is a plain dict. Every key may be missing, and then the helpers use Calc's default for en-US.
+
+| Keys | From | Used by |
+| --- | --- | --- |
+| `null_date` | the document's `NullDate` | all date helpers |
+| `search` (`w`, `r` or `p`, then `x` for part of a cell), `ignore_case` | the document's Calculate options | criteria and lookups; `=` and `<>` on text |
+| `calc_as_shown` | the same | nothing yet |
+| `locale`, separators, `am`, `pm`, `general`, `true_word`, `false_word`, quarters, months, days, `week_start`, `week_min_days`, `calendar`, `format_currency`, `format_currency_code` | the office's locale setting, through `LocaleData` | `TEXT()` |
+| `date_order`, `currency` | the same | nothing yet: meant for `DATEVALUE` and `VALUE` |
+
+With no block, text compares without case, as in Excel. A new Calc document is case sensitive, and the block says so.
+
+## `TEXT()` number formats
+
+`calc.fmt` formats a value the way Calc's `TEXT()` does, with a Python port of LibreOffice's number formatter in [`number_format.py`](../../plugin/scripting/venv/number_format.py). Its names and comments point to the C++ it follows (`zforscan.cxx`, `zformat.cxx`, `ScInterpreter::ScText`).
+
+- **Covered:** number, percent, currency, scientific, fraction, date, time and text codes; up to four sections with conditions; `[H]`; `General`; `[$€-407]` symbols; and the month cases of Slavic languages. Colors are read and ignored.
+- **Locale:** names and separators come from the settings block, which follows the office's locale setting, as Calc's formatter does. In another locale a code may be English or local (`YYYY-MM-DD`, `JJJJ-MM-TT`), and the port chooses as Calc does.
+- **Not covered:** other numerals and spelled-out numbers (`[NatNum1]`), other calendars and eras, and names in a language other than en-US and the office's own. A formula with such a code written in it stays native. A code read from a cell is not checked, and `calc.fmt` gives `#VALUE!` for it, as in hand-written code.
+- **When it changes:** compare it with a live Calc, with values and codes in two columns, `=TEXT(A1;B1)` in a third, and `format_value` on the same pairs. The port was checked this way with 46,000 pairs in en-US and 5,900 in each of 15 other locales.
+
+## Results
+
+Measured on December 21, 2026 in LibreOffice 26.8 on master plus pull requests 4772 to 4776. Each workbook was opened, every sheet converted, and every converted cell compared with Calc's value.
+
+| Workbooks | Formulas with a function | Converted | Match Calc | Of those converted |
+| :--- | ---: | ---: | ---: | ---: |
+| 58 test workbooks | 12,749 | 9,747 | 9,650 | 99.0% |
+| Five real financial models among them | 3,693 | 3,625 | 3,625 | 100% |
+| 60 business workbooks (Enron) | 28,281 | 19,449 | 19,309 | 99.3% |
+| 70 newer workbooks (GitHub) | 40,576 | 31,972 | 31,138 | 97.4% |
+
+- The **58 test workbooks** are the ones the converter was fixed against: five financial models and the function test files of LibreOffice, Gnumeric, Apache POI, pycel and `formulas`.
+- The **130 others** were picked afterwards to see how it does on files it had never met: spreadsheets from the public Enron e-mail release, and Excel files that each come from a different GitHub repository. Pull requests 4773 to 4775 fix most of what they showed.
+- Another 69,576 formulas have no function call and stay native on purpose. They are not in the table.
+- In 56 of the 122 fresh workbooks that have such formulas, every one converts and matches.
+
+### What does not convert
+
+17,436 formulas in the 130 fresh workbooks:
+
+| Cause | Cells | Workbooks |
+| :--- | ---: | ---: |
+| Array formulas | 7,716 | 21 |
+| Links to another file | 3,814 | 12 |
+| `SUBTOTAL` | 1,457 | 3 |
+| `#REF!` in the formula itself | 1,320 | 16 |
+| The workbook's own VBA functions | 1,211 | 3 |
+| `IFERROR`, `ISNA` or `ISERROR` of a plain reference | 647 | 3 |
+| Excel's `@` operator, which Calc does not know | 359 | 1 |
+| `OFFSET` | 189 | 4 |
+| Table references that do not follow the row | 116 | 4 |
+| `GETPIVOTDATA` | 113 | 3 |
+| Code over 1,023 characters | 98 | 3 |
+| Functions we could still add (`FORECAST.ETS.*`, `ROMAN`, `QUARTILE.EXC`, `CHISQ.TEST`) | 78 | 6 |
+| Everything else | about 320 | |
+
+### What converts but differs
+
+974 cells in the 130 workbooks. Verify puts the Calc formula back in all of them.
+
+| Cause | Cells | Workbooks |
+| :--- | ---: | ---: |
+| Names defined on the original sheet, and `INDEX` of an empty cell in a long range, both fixed since | about 355 | 1 |
+| `ISNUMBER` of a cell that holds an error | 314 | 1 |
+| Errors in the inputs, where Calc and Python stop at different points | about 130 | several |
+| `NOW`, random numbers and what depends on them | about 120 | several |
+| Dates in a file that counts from 1904, an empty `VLOOKUP` result (fixed since), others | about 55 | several |
+
+### Speed
+
+A converted cell takes 6 to 16 ms to recalculate, so a sheet with 7,000 of them takes about 25 seconds, where Calc needs almost none. The cost is one call to Python per cell. The converter can do little about it. These times are from before the compiled `=PY()` engine became the default.
+
+## What is still worth doing
+
+**Recommendation: stop adding functions, fix one thing in the menu command, then make the code easier to read.** Coverage has reached the point where more of it helps very few workbooks. Of 17,436 formulas left in the fresh workbooks, 78 need a function we could add. Array formulas are the largest group, but most of the ones that could convert are in one workbook. The rest are links to missing files, broken references, VBA, or formulas that are better left to Calc.
+
+The match rates above do not show the problem below.
+
+### Fix this first
+
+| | Problem | Seen in | Work |
+| :--- | :--- | :--- | :--- |
+| 1 | **Nobody is told what stayed native.** The message box gives counts only. | Every conversion | Small. The report already has each cell and its reason; list them in the box or on a sheet |
+
+### Worth it only if someone asks
+
+| What | Would gain | Work |
+| :--- | :--- | :--- |
+| Array formulas that fill one cell | About 1,500 formulas, but 1,310 of them are in one workbook. In a quick trial, 1,174 of 2,287 gave Calc's value | Medium: no one-row reading inside them, a cell-by-cell `IF`, and `calc.mmult` and others must return arrays that can be calculated with |
+| Array formulas that fill a range | 127 in the 130 workbooks; 30 worked in the trial | Large |
+| `ISNUMBER` and similar of a cell that holds an error | 314 cells in one workbook. `=PY()` never runs when an argument is an error | Stay native: small. Convert: large |
+| Dates in files that count from 1904 | 17 cells in one workbook | Small |
+
+### Leave alone
+
+Links to other files, `#REF!`, `SUBTOTAL`, `IFERROR` of a plain reference, `OFFSET`, `INDIRECT`, `GETPIVOTDATA`, and an AI model that guesses at the remaining formulas. Calc does these correctly now, and a Python version would be slower or could be wrong later. VBA functions have [their own plan](vba-functions-to-python-plan.md).
+
+### Easier to read: pick from this list
+
+The layout and extra parentheses are done. These would come next, best first. Shares are of the 61,168 converted cells.
+
+| | Now | Could be | Cells | Work |
+| :--- | :--- | :--- | ---: | :--- |
+| A | `calc.round_(data[0] * data[1], 2)` | `price, qty = data` on the first line, then `calc.round_(price * qty, 2)`, with names from the column headers and `data[0]` kept where there is no clear header | 45% | Medium |
+| B | `calc.compare(data[0], '=', 'Yes')` | `calc.eq(data[0], 'Yes')`, and `calc.is_empty(data[0])` for a test against `""` | 20% | Small |
+| C | `calc.py_str(calc.py_str(calc.left(data[0], 3)) + calc.py_str('-')) + calc.py_str(data[1])` | `calc.concat(calc.left(data[0], 3), '-', data[1])` | 7% | Small |
+| D | `np.mean(calc.numbers(data))`, `calc.max_or_zero(calc.numbers(data))` | `calc.average(data)`, `calc.max(data)` | 7% | Small, but it reverses the earlier choice to have no helpers for plain totals |
+| E | `calc.logical(calc.and_(data[0] > 0, data[1] < 5))` | `data[0] > 0 and data[1] < 5` when each part is a plain test | 2% | Small |
+| F | `0 if calc.iserror_raised(lambda: calc.iserror(x), 'iserror') else x` | `calc.iferror(lambda: x, 0)` | 1% | Small |
+| G | `50 * 0.01`, `np.float64(2)` | `0.5`, `2` | 1% | Small |
+
+A changes the most cells and helps the most. B, C, E, F and G together are about one pull request. The one-cell range `A2:A2` (20% of cells) looks odd but has to stay, since it is how an empty cell arrives as empty.
+
+## Notes for whoever changes it
+
+- **New helpers** go in the `calc_functions_*.py` file for their first letter and in its `__all__`. The files are split by letter on purpose. A change to a Calc rule needs a failing cell or a user's report ([`plugin/scripting/AGENTS.md`](../../plugin/scripting/AGENTS.md)).
+- **Names** are lower case with underscores for dots (`networkdays_intl`). A Python keyword gets a trailing underscore (`and_`, `or_`). Inside the helper modules, a helper that shares a built-in's name hides it, so call `builtins.filter` or `builtins.complex` there.
+- **Rules for blanks, text and errors** are shared in `calc_functions_util.py`. Use them, and name the `interpr*.cxx` function a rule comes from.
+- **SciPy and numpy-financial** load on first use (`scipy_stats()`, `npf_result`), so `calc` works without them.
+- **An emitter for a missing helper** converts and then fails in the cell. `test_calc_helper_name_and_arity_contracts` calls every emitter and checks each helper it names.
+- **A renamed function needs no helper.** `_EXCEL_2010_NAMES` sends `STDEV.S` and similar names to the older function's emitter.
+- **Ten Analysis add-in functions** (`_NATIVE_DOUBLE_ADDINS`, such as `ISEVEN_ADD` and `GCD_EXCEL2003`) stay native because they differ from the Calc function with the same short name.
+
+Tests:
+
+| Where | What |
+| --- | --- |
+| `tests/calc/test_spreadsheet_import_*.py` | One file per step, and `_translate` for the Python each formula becomes |
+| `tests/calc/test_spreadsheet_import_*_uno.py` | Whole conversions in a running LibreOffice, including the five workbooks in `tests/fixtures/spreadsheet_import_corpus/` |
+| `tests/scripting/test_calc_functions_*.py` | What the helpers return |
+| `tests/scripting/test_number_format.py`, `tests/scripting/test_doc_settings.py`, `tests/calc/python/test_doc_settings_uno.py` | `TEXT()` and the settings block |
+
+### Functions with no translation
+
+These stay native. Almost none of them turned up in the 130 fresh workbooks, so wait for a workbook that needs one.
+
+| Group | Functions |
+| --- | --- |
+| Statistics, simple with SciPy | `BETA.DIST`, `BETA.INV`, `CHISQ.DIST`, `CHISQ.INV`, `CHISQ.TEST`, `CONFIDENCE.T`, `F.DIST`, `F.INV`, `F.TEST`, `HYPGEOM.DIST`, `LOGNORM.DIST`, `NEGBINOM.DIST`, `T.DIST`, `T.DIST.RT`, `T.DIST.2T`, `T.INV`, `B`, `PERMUTATIONA`, `PHI`, `SKEWP` |
+| Statistics with their own rules | `PERCENTILE.EXC`, `QUARTILE.EXC`, `PERCENTRANK.EXC`, `RANK.AVG`, `MODE.MULT` |
+| Finance | `PRICE`, `YIELD`, `PRICEDISC`, `PRICEMAT`, `RECEIVED`, `TBILLEQ`, `TBILLPRICE`, `TBILLYIELD`, `ODDLYIELD`, `OPT_*` |
+| Rounding | `CEILING.MATH`, `CEILING.PRECISE`, `FLOOR.MATH`, `FLOOR.PRECISE` |
+| Dates | `DAYSINMONTH`, `DAYSINYEAR`, `ISLEAPYEAR`, `WEEKSINYEAR`, `WEEKS`, `MONTHS`, `YEARS`, `EASTERSUNDAY` |
+| Text and others | `ROMAN`, `BAHTTEXT`, `ROT13`, `LENB` and the other byte functions, `CONVERT`, `FOURIER`, `COLOR`, `ERROR.TYPE` |
+
+Not worth a helper at all:
+
+- **Python does it better:** `LET`, `LAMBDA`, `GOALSEEK`, `GROUPBY`, `PIVOTBY`, and forecasting. The [Forecast domain](../scripting/numpy-domains.md) does that for scripts, so `FORECAST.ETS.*` would be much work for little.
+- **Need the document or the network:** the functions in [the table above](#formulas-that-stay-native), and Excel's `STOCKHISTORY`, `IMAGE`, `TRANSLATE` and `COPILOT`.
 
 ## Open
 
-- `[idea L few]` LLM fallback that proposes Python for `TODO` cells and shows a diff before applying, for roughly 3-5% more coverage. (§ 10 Phased dev plan, Phase 6)
-- `[feature S few]` "All sheets" conversion scope in the dialog and chat tool, which today handle sheet and selection only. (§ 2 Proposed UX)
-- `[fidelity M few]` Translate the 10 financial functions still marked not started in the inventory, such as `PRICE`, `YIELD`, `TBILL*` and `VDB`. (§ 8.12 Master function inventory, Financial)
-- `[eng S few]` Shrink the Calc helper list only if the importer prototype is revived (non-Writer audit item 28).
-- `[fidelity S few]` Importer parity under the AGENTS rule (wait for a failing cell or a report): `np.int64` in six emitters, `DATE` rollover, and `ISBLANK` of a lone empty cell (`[2658, 2659, 2665]`); restore upstream cells first (`[2660]`).
+- `[feature S many]` Show which cells stayed native and why; the report has it. (§ Fix this first)
+- `[feature M few]` Easier code: names instead of `data[0]`, shorter comparisons and joins. (§ Easier to read)
+- `[feature M few]` Array formulas that fill one cell. (§ Worth it only if someone asks)
+- `[feature S few]` An "all sheets" scope in the dialog.
+- `[fidelity S few]` `VALUE`, `NUMBERVALUE` and `DATEVALUE` read text by the document's locale; the settings block already carries what they need.
