@@ -300,12 +300,12 @@ Neither is `400` `MISSING_IMAGE_SOURCE` (not sent to the worker). Both is `400` 
 
 Maintains a per-workbook mirror of `=PY()` cells in [`formula_mirror.py`](formula_mirror.py) and evaluates them sequentially in strict row-major order `(sheet, row, col)` on one dedicated runner thread per active session. Both routes require a non-reserved `?session_id={id}` URL query parameter (same L7 sticky routing as `/v1/execute`) and accept `application/json` only (multipart bodies return `400 BAD_REQUEST_BODY`).
 
-Each `?session_id=` identifies one workbook session, which may or may not have synced `=PY()` cells attached: a workbook that only calls `/v1/execute` has none, and `/v1/session/results` answers `"unknown_session"` for it until its first `/v1/session/sync`. The URL already names the workbook, so entries in `cells`, `ops`, and `results` identify a cell by `[sheet, row, col]` alone.
+Each `?session_id=` identifies one workbook session, which may or may not have synced `=PY()` cells attached. A workbook session with a cell mirror is a geometric session: its cells recalculate in row-major sheet order, and the mirror is held in memory by the replica that received the sync. A workbook that only calls `/v1/execute` has no mirror, so `/v1/session/results` answers `"unknown_session"` until a `/v1/session/sync` with `sync_id: 1` creates one. The URL already names the workbook, so entries in `cells`, `ops`, and `results` identify a cell by `[sheet, row, col]` alone.
 
 - **`POST /v1/session/sync?session_id={id}`** — applies cell-list updates (`cells`), cell ops (`set`, `delete`, simultaneous `move`), `init_script`, `run`, and `reset` without blocking on cell execution or session reset:
   ```json
   {
-    "id": "CORRELATION_ID_001",
+    "id": "corr-1",
     "sync_id": 1,
     "cells": [[0, 0, 0], [0, 2, 0], [0, 4, 2]],
     "ops": [
@@ -320,7 +320,7 @@ Each `?session_id=` identifies one workbook session, which may or may not have s
   Response (`200 OK`):
   ```json
   {
-    "id": "CORRELATION_ID_001",
+    "id": "corr-1",
     "status": "ok",
     "sync_id": 1,
     "pass_id": 1,
@@ -334,12 +334,12 @@ Each `?session_id=` identifies one workbook session, which may or may not have s
 
 - **`POST /v1/session/results?session_id={id}`** — long-polls up to `results_poll_sec` for cell results with `seq > after`, splicing each `"ok"` result's raw JSON value bytes directly via `dumps_cells_results`:
   ```json
-  { "id": "cr-1", "after": 0 }
+  { "id": "corr-1", "after": 0 }
   ```
   Response (`200 OK`):
   ```json
   {
-    "id": "cr-1",
+    "id": "corr-1",
     "status": "ok",
     "pass_id": 1,
     "running": true,
