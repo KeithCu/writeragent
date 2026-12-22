@@ -320,6 +320,7 @@ Complex Calc functions that need shared semantics (SUMIF, XLOOKUP, FILTER, date 
 =PY("calc.xlookup(\"apple\", data[0], data[1], \"Not Found\")"; A1:A3; B1:B3)
 ```
 
+- **Excel tables:** a reference to the formula's own row, `Sales[[#This Row];[Price]]`, is written as the cell it means (`C5`) by [`table_refs.py`](../../plugin/calc/spreadsheet_import/table_refs.py) before parsing. Other items, such as `[[#Headers];[Price]]`, stay native; `Sales[Price]` is passed to `=PY()` as it is.
 - **Translator:** [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) maps Calc builtins to `calc.foo(...)` or inline `np`/`math` expressions.
 - **Runtime:** [`AUTO_IMPORTS`](../../plugin/framework/constants.py) + [`inject_auto_imports`](../../plugin/scripting/venv/venv_sandbox.py) bind `calc` when the formula references it.
 - **Tests:** behavioral parity in [`test_calc_functions.py`](../../tests/scripting/test_calc_functions.py); emitter shape in [`test_spreadsheet_import_translate.py`](../../tests/calc/test_spreadsheet_import_translate.py). `test_calc_helper_name_and_arity_contracts` calls every table row with 0–10 arguments and checks each `calc.NAME(` it writes against `HELPER_NAMES`, and the helper's signature when the call passes the arguments straight through.

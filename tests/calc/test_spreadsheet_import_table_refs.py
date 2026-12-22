@@ -1,0 +1,76 @@
+# WriterAgent - AI Writing Assistant for LibreOffice
+# Copyright (c) 2026 KeithCu
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Table references of the formula's own row, as Excel tables write them."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from plugin.calc.spreadsheet_import.emit import build_converted_output_model
+from plugin.calc.spreadsheet_import.models import CellRecord, SheetModel
+from plugin.calc.spreadsheet_import.pipeline import document_tables
+from plugin.calc.spreadsheet_import.table_refs import TableArea, resolve_this_row
+from plugin.calc.spreadsheet_import.translate import translate_formula
+
+# Header in row 7 (0-based 6), data in rows 8 to 37.
+JANUAR = TableArea("Januar", 0, 6, 36, ("DATUM", "BEGINN", "ENDE", "ARBEITS#ZEIT"))
+TABLES = {"JANUAR": JANUAR, "ANDERE": TableArea("Zweites Blatt", 2, 0, 40, ("WERT", "X"))}
+
+
+@pytest.mark.parametrize(
+    ("formula", "expected"),
+    [
+        pytest.param("=Januar[[#This Row];[Ende]]-Januar[[#This Row];[Beginn]]", "=C9-B9", id="two_columns"),
+        pytest.param("=SUM(januar[[#this row];[beginn]:[ende]])", "=SUM(B9:C9)", id="column_span_any_case"),
+        pytest.param("=SUM($C$8:Januar[[#This Row];[Ende]])", "=SUM($C$8:C9)", id="running_total"),
+        pytest.param("=Januar[[#This Row];[Arbeits'#Zeit]]", "=D9", id="escaped_name"),
+        pytest.param("=ABS(Andere[[#This Row];[Wert]])", "=ABS($'Zweites Blatt'.C9)", id="other_sheet"),
+        pytest.param('=LEN("Januar[[#This Row];[Ende]]")', '=LEN("Januar[[#This Row];[Ende]]")', id="inside_a_text"),
+        pytest.param("=Januar[[#This Row];[Fehlt]]", "=Januar[[#This Row];[Fehlt]]", id="unknown_column"),
+        pytest.param("=SUM(Januar[Ende])", "=SUM(Januar[Ende])", id="whole_column"),
+    ],
+)
+def test_this_row_becomes_a_cell(formula, expected):
+    assert resolve_this_row(formula, "F9", "Januar", TABLES) == expected
+
+
+def test_a_row_outside_the_table_is_left():
+    formula = "=ABS(Januar[[#This Row];[Ende]])"
+    assert resolve_this_row(formula, "F7", "Januar", TABLES) == formula
+    assert resolve_this_row(formula, "F38", "Januar", TABLES) == formula
+
+
+def test_a_table_formula_converts():
+    # churun_data in gh-66: 7,043 cells of =IF(T[[#This Row];[Churn]]="Yes";1;...) were refused as
+    # an IF with four arguments.
+    formula = '=IF(Januar[[#This Row];[Ende]]="Yes";1;0)'
+    cells = {"F9": CellRecord("F9", "formula", 1.0, formula, None)}
+    model = SheetModel("Januar", "A1:F9", cells, tables=TABLES)
+    output, report = build_converted_output_model(model, vectorize=False)
+    assert report.converted == ["F9"]
+    assert output.cells["F9"].formula == """=PY("1 if calc.compare(data, '=', 'Yes') else 0";C9)"""
+
+
+@pytest.mark.parametrize("formula", ["=SUM(T[[#Headers];[x]])", "=SUM($E$8:T[[#This Row];[x]])"])
+def test_an_unresolved_item_stays_native(formula):
+    # Split at its semicolon, the reference would be read as two arguments.
+    assert not translate_formula(formula, "F9").ok
+
+
+def test_document_tables_reads_the_header_row():
+    header = SimpleNamespace(getDataArray=lambda: (("Datum", 2024.0),))
+    sheet = SimpleNamespace(getName=lambda: "S", getCellRangeByPosition=lambda *_args: header)
+    area = SimpleNamespace(Sheet=0, StartColumn=1, StartRow=2, EndColumn=2, EndRow=9)
+    ranges = {
+        "Tab": SimpleNamespace(ContainsHeader=True, getDataArea=lambda: area),
+        "Plain": SimpleNamespace(ContainsHeader=False, getDataArea=lambda: area),
+    }
+    doc = SimpleNamespace(
+        DatabaseRanges=SimpleNamespace(getElementNames=lambda: list(ranges), getByName=ranges.__getitem__),
+        getSheets=lambda: SimpleNamespace(getByIndex=lambda _i: sheet),
+    )
+    assert document_tables(doc) == {"TAB": TableArea("S", 1, 2, 9, ("DATUM", "2024"))}
