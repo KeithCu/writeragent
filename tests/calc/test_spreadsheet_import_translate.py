@@ -1980,25 +1980,23 @@ def test_range_criterion_off_the_formula_line_stays_native():
 
 
 @pytest.mark.parametrize(
-    ("formula", "cell", "keywords"),
+    ("formula", "cell", "code", "ranges"),
     [
         # A row or column of 0 picks a whole line, which Calc intersects with the formula's cell
-        # (poi-index-test-cases: INDEX($I$108:$J$109;E109;F109) in B109 with E109 empty is I109).
-        pytest.param("=INDEX($I$108:$J$109;E109;F109)", "B109", "formula_cell='B109', top_left='I108'", id="cell_positions"),
-        pytest.param("=INDEX(A1:C3;2)", "D4", "formula_cell='D4', top_left='A1'", id="row_only_of_2d_range"),
-        pytest.param("=INDEX(B14:C15;0;2)", "E768", "formula_cell='E768', top_left='B14'", id="literal_zero"),
-        pytest.param("=INDEX(A1:C3;2;3)", "D4", None, id="fixed_positions"),
-        pytest.param("=INDEX(A1:C10;MATCH(1;A1:A10;0);2)", "D4", None, id="match_position"),
-        pytest.param("=SUM(INDEX(A1:C3;0;2))", "D4", None, id="whole_column_summed"),
+        # (poi-index-test-cases: INDEX($I$108:$J$109;E109;F109) in B109 with E109 empty is I109). The
+        # cells on that line are data references, so Calc moves them when rows are inserted.
+        pytest.param("=INDEX($I$108:$J$109;E109;F109)", "B109", "calc.index(data[0], data[1], data[2], on_row=data[3])", ["I108:J109", "E109", "F109", "I109:J109"], id="cell_positions"),
+        pytest.param("=INDEX(A1:C3;2)", "B4", "calc.index(data[0], 2, on_column=data[1])", ["A1:C3", "B1:B3"], id="row_only_of_2d_range"),
+        pytest.param("=INDEX(Data.B14:C15;0;2)", "E15", "calc.index(data[0], 0, 2, on_row=data[1])", ["Data.B14:C15", "Data.B15:C15"], id="literal_zero"),
+        pytest.param("=INDEX(A1:C3;E1;F1)", "D4", "calc.index(data[0], data[1], data[2])", ["A1:C3", "E1", "F1"], id="off_the_range"),
+        pytest.param("=INDEX(J20:S20;1;E1)", "T20", "calc.index(data[0], 1, data[1])", ["J20:S20", "E1"], id="beside_a_one_row_range"),
+        pytest.param("=INDEX(A1:C3;2;3)", "D3", "calc.index(data, 2, 3)", ["A1:C3"], id="fixed_positions"),
+        pytest.param("=SUM(INDEX(A1:C3;0;2))", "D3", "calc.sum_(calc.index(data, 0, 2))", ["A1:C3"], id="whole_column_summed"),
     ],
 )
-def test_index_of_a_whole_line_knows_the_formula_cell(formula, cell, keywords):
+def test_index_of_a_whole_line_reads_the_cells_on_the_formula_line(formula, cell, code, ranges):
     res = translate_formula(formula, cell)
-    assert res.ok
-    if keywords is None:
-        assert "formula_cell" not in res.code
-    else:
-        assert res.code.endswith(f", {keywords})")
+    assert (res.ok, res.code, res.data_ranges) == (True, code, ranges)
 
 
 @pytest.mark.parametrize(
