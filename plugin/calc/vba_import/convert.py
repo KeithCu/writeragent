@@ -131,10 +131,10 @@ class _Workbook:
         path = None if doc.isModified() else get_document_path(doc)
         wanted = self.cells.keys()
         self.excel = best_effort(lambda: excel_answers(path, wanted), "read the answers saved in the workbook", {}) if path and path.lower().endswith(".xlsm") else {}
-        # An error here often means only that macros are off, so it says nothing about the function.
         self.types = {}
         self.formatter = get_ctx().getServiceManager().createInstance("com.sun.star.util.NumberFormatter")
         self.formatter.attachNumberFormatsSupplier(doc)
+        # An error here often means only that macros are off, so it says nothing about the function.
         self.before = {place: answer for place, cell in self.cells.items() if (answer := _shown(_uno_cell(doc, cell))) is not ERROR}
 
     def is_fixed(self, cell: CallingCell) -> bool:
