@@ -6,16 +6,23 @@
 
 from __future__ import annotations
 
+import ast
 import cmath
 import datetime as dt
 import inspect
 import math
 import re
+import types
+from collections.abc import Mapping
+from typing import Any
 import numpy as np
 
 
 import plugin.scripting.calc_functions as calc
+from plugin.contrib.smolagents.local_python_executor import ERRORS, is_forbidden_dunder_attribute
 from plugin.scripting.calc_range import CalcRange
+from plugin.scripting.sandbox import build_sandbox_policy
+from plugin.scripting.venv.venv_sandbox import CellNamespace
 
 from plugin.calc.spreadsheet_import.preprocess import normalize_lo_formula_for_parse
 from plugin.calc.spreadsheet_import.translate import FUNCTION_EMITTERS, TranslationError, translate_formula
@@ -928,6 +935,168 @@ def test_calc_helper_name_and_arity_contracts():
         assert accepted > 0, f"{fn_name} accepted no argument count in 0..10"
 
     assert {"py_str", "iferror", "ifna", "subtotal", "fmt", "poisson", "na", "aggregate"} <= checked
+
+
+def _sandbox_name_violations(
+    code: str,
+    allowed_names: frozenset[str],
+    state: Mapping[Any, Any],
+) -> list[str]:
+    """Return violations when *code* references a name or module attribute absent from the =PY() sandbox."""
+    tree = ast.parse(code, mode="eval")
+    violations: list[str] = []
+
+    def visit(node: ast.AST, bound: frozenset[str]) -> None:
+        if isinstance(node, ast.Name):
+            if isinstance(node.ctx, ast.Load) and node.id not in bound and node.id not in allowed_names:
+                violations.append(f"name {node.id!r}")
+            return
+        if isinstance(node, ast.Attribute):
+            chain: list[str] = []
+            cur: ast.AST = node
+            while isinstance(cur, ast.Attribute):
+                chain.append(cur.attr)
+                cur = cur.value
+            if isinstance(cur, ast.Name):
+                visit(cur, bound)
+                obj = state.get(cur.id) if cur.id not in bound else None
+                check_module = isinstance(obj, types.ModuleType)
+                path = cur.id
+                for attr in reversed(chain):
+                    if is_forbidden_dunder_attribute(attr):
+                        violations.append(f"forbidden attribute {attr!r}")
+                    if check_module:
+                        path = f"{path}.{attr}"
+                        if not hasattr(obj, attr):
+                            violations.append(f"attribute {path!r}")
+                            check_module = False
+                        else:
+                            obj = getattr(obj, attr)
+                return
+            if is_forbidden_dunder_attribute(node.attr):
+                violations.append(f"forbidden attribute {node.attr!r}")
+            visit(node.value, bound)
+            return
+        if isinstance(node, ast.Lambda):
+            for default in node.args.defaults:
+                visit(default, bound)
+            for default in node.args.kw_defaults:
+                if default is not None:
+                    visit(default, bound)
+            params = [a.arg for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)]
+            if node.args.vararg:
+                params.append(node.args.vararg.arg)
+            if node.args.kwarg:
+                params.append(node.args.kwarg.arg)
+            visit(node.body, bound | frozenset(params))
+            return
+        if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            comp_bound = set(bound)
+            for gen in node.generators:
+                visit(gen.iter, frozenset(comp_bound))
+                for target in ast.walk(gen.target):
+                    if isinstance(target, ast.Name) and isinstance(target.ctx, ast.Store):
+                        comp_bound.add(target.id)
+                for if_clause in gen.ifs:
+                    visit(if_clause, frozenset(comp_bound))
+            if isinstance(node, ast.DictComp):
+                visit(node.key, frozenset(comp_bound))
+                visit(node.value, frozenset(comp_bound))
+            else:
+                visit(node.elt, frozenset(comp_bound))
+            return
+        for child in ast.iter_child_nodes(node):
+            visit(child, bound)
+
+    visit(tree, frozenset())
+    return violations
+
+
+def test_emitted_formulas_use_only_sandbox_names():
+    """Verify every translator emitter references only names exposed in the default =PY() sandbox."""
+    ns = CellNamespace.fresh(build_sandbox_policy())
+    ns.bind(code="", data=None)
+    executor = ns.executor
+    allowed_names = frozenset(
+        {k for k in executor.state if isinstance(k, str) and not k.startswith("_")}
+        | set(executor.static_tools)
+        | set(executor.custom_tools)
+        | set(ERRORS)
+    )
+
+    # Confirm the checker rejects a builtin absent from the sandbox, such as bare `object`.
+    assert _sandbox_name_violations(
+        "np.asarray(calc.trimrange(data, 2, 2), dtype=object)", allowed_names, executor.state
+    ) == ["name 'object'"]
+
+    violations: list[str] = []
+    for fn_name, emitter in FUNCTION_EMITTERS.items():
+        accepted = 0
+        for count in range(11):
+            args = [str(i + 1) for i in range(count)]
+            try:
+                code = emitter(args)
+            except TranslationError:
+                continue
+            accepted += 1
+            for issue in _sandbox_name_violations(code, allowed_names, executor.state):
+                violations.append(f"{fn_name}({count}): {issue} in {code!r}")
+        assert accepted > 0, f"{fn_name} accepted no argument count in 0..10"
+
+    # Cover codegen paths outside FUNCTION_EMITTERS: trim references, ROW/COLUMN/ROWS/COLUMNS,
+    # operators, function wrappers, and search_mode.
+    formula_cases: tuple[tuple[str, str, str], ...] = (
+        ("=ROW()", "B5", ""),
+        ("=COLUMN()", "B5", ""),
+        ("=ROW(A1)", "B5", ""),
+        ("=ROW(A1:A3)", "B5", ""),
+        ("=COLUMN(A1:C1)", "B5", ""),
+        ("=ROWS(A1:A3)", "B5", ""),
+        ("=ROWS(A1:.A3)", "B5", ""),
+        ("=COLUMNS(A1:C1)", "B5", ""),
+        ("=COLUMNS(A1:.C1)", "B5", ""),
+        ("=A1:.A10", "B1", ""),
+        ("=AVERAGE(A1:.A10)", "B1", ""),
+        ("=VSTACK(A1:.A5;B1:B5)", "C1", ""),
+        ("=-A1+B1*2/3-50%", "C1", ""),
+        ("=A1^2", "C1", ""),
+        ("=A1:A3^2", "C1", ""),
+        ("=SUM(A1:A3+1)", "C1", ""),
+        ("=--(A1>0)", "C1", ""),
+        ("=A1=B1", "C1", ""),
+        ("=A1<>B1", "C1", ""),
+        ('=A1:A3="#N/A"', "C1", ""),
+        ("=(1>0)&A1", "C1", ""),
+        ("=IF(ISBLANK(A1);1;0)", "C1", ""),
+        ("=ABS(A1)", "C1", ""),
+        ('=ABS(IF(A1>0;"1";"2"))', "C1", ""),
+        ("=IF(A1;1;2)", "C1", ""),
+        ('=TYPE("#N/A")', "C1", ""),
+        ('=SUM(IF(A1>0;"#N/A";0))', "C1", ""),
+        ('=CONCAT("#N/A";"x")', "C1", ""),
+        ("=SUM(INDEX(A1:A3;1);B1)", "C1", ""),
+        ("=SUM(IF(A1>0;1;2);B1)", "C1", ""),
+        ("=SUM(IF(A1>0;1;2))", "C1", ""),
+        ("=SUM(TRUE())", "C1", ""),
+        ("=COUNT(1/0;2)", "C1", ""),
+        ("=SUMXMY2(A1:A3;B1:B3)", "C1", ""),
+        ("=SUMXMY2(INDEX(A1:A3;1);B1)", "C1", ""),
+        ("=LEFT(TRUE();2)", "C1", ""),
+        ("=IFERROR(5;1/0)", "C1", ""),
+        ("=CHOOSE(1;2;1/0)", "C1", ""),
+        ("=SUMPRODUCT(ISNUMBER(A1:A3))", "C1", ""),
+        ("=ISERROR(1/0)", "C1", ""),
+        ('=ISNA("#N/A")', "C1", ""),
+        ("=IF(AND(A1;B1);1;0)", "C1", ""),
+        ("=VLOOKUP(A1;B1:C5;2;0)", "D1", "regex"),
+    )
+    for formula, cell, search_mode in formula_cases:
+        res = translate_formula(formula, cell, search_mode=search_mode)
+        assert res.ok and res.code is not None, f"{formula} failed to translate: {res.reason}"
+        for issue in _sandbox_name_violations(res.code, allowed_names, executor.state):
+            violations.append(f"{formula}: {issue} in {res.code!r}")
+
+    assert violations == [], "\n".join(violations)
 
 
 def test_translate_value_text_argument():
