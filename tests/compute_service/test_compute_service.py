@@ -1342,6 +1342,137 @@ class TestRequestBodyLimits:
         assert parsed["status"] == "error"
         assert parsed.get("code") == "BAD_FRAMING"
 
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("0", 0),
+            ("00", 0),
+            ("12", 12),
+            ("1024", 1024),
+            ("+12", None),
+            ("-12", None),
+            (" 12 ", None),
+            (" 12", None),
+            ("12 ", None),
+            ("1_0", None),
+            ("", None),
+            (None, None),
+            ("²", None),
+            ("١٢", None),
+            ("abc", None),
+            ("9" * 5000, None),
+            (12, None),
+        ],
+    )
+    def test_parse_content_length_accepts_ascii_digits_only(self, raw: Any, expected: int | None) -> None:
+        from compute_service.wsgi_server import parse_content_length
+
+        assert parse_content_length(raw) == expected
+
+    @pytest.mark.parametrize("raw_len", ["+12", " 12 ", "1_0", "²", "-1", "0"])
+    def test_execute_rejects_non_ascii_digit_content_length(self, raw_len: str) -> None:
+        app = create_wsgi_app(ComputeSettings(), execute_fn=lambda **_kw: {"status": "ok", "result": 1, "stdout": ""})
+        status_holder: list[str] = []
+
+        def start_response(status: str, _headers: list) -> None:
+            status_holder.append(status)
+
+        payload = b'{"code":"result=1"}'
+        environ = {"PATH_INFO": "/v1/execute", "REQUEST_METHOD": "POST", "CONTENT_LENGTH": raw_len, "HTTP_HOST": "127.0.0.1", "wsgi.input": io.BytesIO(payload)}
+        body = b"".join(app(environ, start_response))
+        assert status_holder[0].startswith("400")
+        parsed = json.loads(body)
+        assert parsed["code"] == "BAD_FRAMING"
+        assert parsed["error"] == "Invalid Content-Length"
+        assert request_conn(environ).close_connection is True
+
+    @pytest.mark.parametrize("raw_len", ["+12", " 12 ", "1_0", "+0", " 0 ", "²", "-1"])
+    def test_reset_rejects_non_ascii_digit_content_length(self, raw_len: str) -> None:
+        app = create_wsgi_app(ComputeSettings(), reset_fn=lambda _sid, **_kw: {"status": "ok"})
+        status_holder: list[str] = []
+
+        def start_response(status: str, _headers: list) -> None:
+            status_holder.append(status)
+
+        environ = {
+            "PATH_INFO": "/v1/session/reset",
+            "REQUEST_METHOD": "POST",
+            "QUERY_STRING": "session_id=s1",
+            "CONTENT_LENGTH": raw_len,
+            "HTTP_HOST": "127.0.0.1",
+            "wsgi.input": io.BytesIO(b'{"id":"r1"}'),
+        }
+        body = b"".join(app(environ, start_response))
+        assert status_holder[0].startswith("400")
+        parsed = json.loads(body)
+        assert parsed["code"] == "BAD_FRAMING"
+        assert parsed["error"] == "Invalid Content-Length"
+        assert request_conn(environ).close_connection is True
+
+    @pytest.mark.parametrize(("raw_len", "expected_close"), [(None, False), ("", False), ("0", False), ("12", True), ("+12", True), (" 12 ", True), ("1_0", True), ("+0", True), (" 0 ", True), ("-1", True), ("²", True)])
+    def test_health_closes_connection_on_declared_or_invalid_content_length(self, raw_len: str | None, expected_close: bool) -> None:
+        app = create_wsgi_app(ComputeSettings())
+        status_holder: list[str] = []
+
+        def start_response(status: str, _headers: list) -> None:
+            status_holder.append(status)
+
+        environ: dict[str, Any] = {"PATH_INFO": "/health", "REQUEST_METHOD": "GET", "HTTP_HOST": "127.0.0.1", "wsgi.input": io.BytesIO(b"")}
+        if raw_len is not None:
+            environ["CONTENT_LENGTH"] = raw_len
+        _ = b"".join(app(environ, start_response))
+        assert status_holder[0].startswith("200")
+        assert request_conn(environ).close_connection is expected_close
+
+    @pytest.mark.parametrize("raw_len", ["+12", " 12 ", "1_0", "-1", "²"])
+    def test_drain_body_closes_on_non_ascii_digit_content_length(self, raw_len: str) -> None:
+        from compute_service.server import _drain_body_before_error
+
+        stream = io.BytesIO(b"123456789012")
+        environ = {"CONTENT_LENGTH": raw_len, "wsgi.input": stream}
+        _drain_body_before_error(environ)
+        assert request_conn(environ).close_connection is True
+        assert stream.tell() == 0
+
+    @pytest.mark.parametrize("raw_len", [None, ""])
+    def test_execute_missing_content_length_keeps_missing_message(self, raw_len: str | None) -> None:
+        app = create_wsgi_app(ComputeSettings(), execute_fn=lambda **_kw: {"status": "ok", "result": 1, "stdout": ""})
+        status_holder: list[str] = []
+
+        def start_response(status: str, _headers: list) -> None:
+            status_holder.append(status)
+
+        environ: dict[str, Any] = {"PATH_INFO": "/v1/execute", "REQUEST_METHOD": "POST", "HTTP_HOST": "127.0.0.1", "wsgi.input": io.BytesIO(b"{}")}
+        if raw_len is not None:
+            environ["CONTENT_LENGTH"] = raw_len
+        body = b"".join(app(environ, start_response))
+        assert status_holder[0].startswith("400")
+        parsed = json.loads(body)
+        assert parsed["code"] == "BAD_FRAMING"
+        assert parsed["error"] == "Missing Content-Length"
+        assert request_conn(environ).close_connection is True
+
+    @pytest.mark.parametrize("raw_len", [None, "", "0"])
+    def test_reset_empty_or_zero_content_length_still_succeeds(self, raw_len: str | None) -> None:
+        app = create_wsgi_app(ComputeSettings(), reset_fn=lambda _sid, **_kw: {"status": "ok"})
+        status_holder: list[str] = []
+
+        def start_response(status: str, _headers: list) -> None:
+            status_holder.append(status)
+
+        environ: dict[str, Any] = {
+            "PATH_INFO": "/v1/session/reset",
+            "REQUEST_METHOD": "POST",
+            "QUERY_STRING": "session_id=s1",
+            "HTTP_HOST": "127.0.0.1",
+            "wsgi.input": io.BytesIO(b""),
+        }
+        if raw_len is not None:
+            environ["CONTENT_LENGTH"] = raw_len
+        body = b"".join(app(environ, start_response))
+        assert status_holder[0].startswith("200")
+        assert json.loads(body)["status"] == "ok"
+
     def test_truncated_body_returns_400(self) -> None:
         """wsgi.input.read() returning fewer bytes than CONTENT_LENGTH must yield 400, not a
         misleading 'Invalid JSON' error."""
@@ -2253,8 +2384,9 @@ def test_expect_100_oversized_body_gets_413_without_continue() -> None:
         thread.join(timeout=5)
 
 
-def test_expect_100_non_ascii_content_length_does_not_crash() -> None:
-    """Latin-1 digits such as '²' pass str.isdigit() but fail int(); fall through instead of crashing."""
+@pytest.mark.parametrize("raw_len", ["²", "9" * 5000])
+def test_expect_100_invalid_content_length_does_not_crash(raw_len: str) -> None:
+    """Non-ASCII or oversized-digit Content-Length values fall through to 400 instead of crashing."""
     from compute_service.server import WSGIDualStackServer
 
     port = get_free_port()
@@ -2267,7 +2399,7 @@ def test_expect_100_non_ascii_content_length_does_not_crash() -> None:
     sock: socket.socket | None = None
     try:
         sock = socket.create_connection(("127.0.0.1", port), timeout=5)
-        request = "POST /v1/execute HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: ²\r\nExpect: 100-continue\r\n\r\n".encode("latin1")
+        request = f"POST /v1/execute HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {raw_len}\r\nExpect: 100-continue\r\n\r\n".encode("latin1")
         sock.sendall(request)
         sock.settimeout(2)
         response = b""
@@ -2280,6 +2412,39 @@ def test_expect_100_non_ascii_content_length_does_not_crash() -> None:
                 break
         assert response.startswith(b"HTTP/1.1 100 Continue\r\n\r\n")
         assert b"HTTP/1.1 400" in response
+    finally:
+        if sock is not None:
+            sock.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_trailing_space_in_content_length_succeeds() -> None:
+    """RFC 9110 trailing OWS on Content-Length is stripped at the HTTP boundary."""
+    from compute_service.server import WSGIDualStackServer
+
+    port = get_free_port()
+    settings = ComputeSettings(host="127.0.0.1", port=port, workers=1)
+    server = WSGIDualStackServer("127.0.0.1", port, listener_threads=8)
+    server.max_body_bytes = settings.max_body_bytes
+    server.set_app(create_wsgi_app(settings, execute_fn=lambda **_kw: {"status": "ok", "result": 1, "stdout": ""}))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    sock: socket.socket | None = None
+    try:
+        sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+        body = b'{"code":"result=1"}'
+        request = f"POST /v1/execute HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {len(body)} \r\nConnection: close\r\n\r\n".encode("ascii") + body
+        sock.sendall(request)
+        sock.settimeout(2)
+        response = b""
+        while True:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            response += chunk
+        assert response.startswith(b"HTTP/1.1 200")
     finally:
         if sock is not None:
             sock.close()
