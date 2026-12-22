@@ -1354,7 +1354,8 @@ def clean_paired_arrays(data1: Any, data2: Any) -> tuple[np.ndarray, np.ndarray]
     c1: list[float] = []
     c2: list[float] = []
     for x, y in zip(d1, d2):
-        if isinstance(x, (bool, np.bool_)) or isinstance(y, (bool, np.bool_)):
+        # Calc leaves out a pair with any text cell, also one that holds a number as text.
+        if isinstance(x, (bool, np.bool_, str)) or isinstance(y, (bool, np.bool_, str)):
             continue
         xf = _to_float_or_none(x)
         yf = _to_float_or_none(y)
