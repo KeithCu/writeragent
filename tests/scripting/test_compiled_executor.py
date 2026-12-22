@@ -321,7 +321,7 @@ def test_verdict_is_not_shared_by_name_between_objects() -> None:
     executor = _executor()
     executor("class Q(list): pass\nq = Q()\nfor _unused in range(3): q.append(1)")
     executor.send_variables({"raw": eval})
-    executor.state["q"].append = eval
+    setattr(executor.state["q"], "append", eval)
     with pytest.raises(InterpreterError, match="eval"):
         executor("q.append('1')")
 

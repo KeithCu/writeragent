@@ -40,9 +40,7 @@ import types
 import uuid
 import warnings
 from collections import OrderedDict
-from typing import TYPE_CHECKING, Any, NoReturn
-
-import _string
+from typing import TYPE_CHECKING, Any, NoReturn, final
 
 from plugin.contrib.smolagents import local_python_executor as lpe
 from plugin.contrib.smolagents.local_python_executor import ExecutionTimeoutError, InterpreterError
@@ -99,6 +97,7 @@ _MAX_POLICIES = 8
 _BuiltinMethod = types.BuiltinMethodType
 
 
+@final
 class _Source:
     """The script a code object came from. It is the last constant of every code object this module makes."""
 
@@ -125,6 +124,7 @@ def _source_of(code: types.CodeType) -> _Source | None:
     return consts[-1] if consts and type(consts[-1]) is _Source else None
 
 
+@final
 class _Refusal(Exception):
     """The rewriter met something the script may not do; *node* is where."""
 
@@ -174,6 +174,7 @@ def _bound_names(body: Iterable[ast.stmt]) -> set[str]:
     return names
 
 
+@final
 class _Rewriter(ast.NodeTransformer):
     """Put a guard at every place where a value enters the script.
 
@@ -532,6 +533,7 @@ def _is_module_level(value: Any) -> bool:
     return isinstance(name, str) and module is not None and vars(module).get(name) is value
 
 
+@final
 class _Managed:
     """A script's context manager, with the entered value checked.
 
@@ -556,6 +558,7 @@ class _Managed:
         return False
 
 
+@final
 class _Guards:
     """The guard functions for one policy, with the verdicts they remember.
 
@@ -822,7 +825,7 @@ class _Guards:
 
         class Formatter(string.Formatter):
             def get_field(self, field_name: str, args: Any, kwargs: Any) -> Any:
-                first, rest = _string.formatter_field_name_split(field_name)
+                first, rest = lpe._string.formatter_field_name_split(field_name)
                 steps = list(rest)
                 for is_attribute, key in steps:
                     if is_attribute and lpe.is_forbidden_dunder_attribute(str(key)):
@@ -897,7 +900,7 @@ class _Guards:
                 end = len(parts) - len(after)
                 if middle and end >= len(before):
                     unpack(parts[len(before):end], middle)
-                pairs = [*zip(parts, before), *zip(parts[max(end, 0):], after)]
+                pairs: Iterable[tuple[Any, Any]] = [*zip(parts, before), *zip(parts[max(end, 0):], after)]
             else:
                 pairs = zip(parts, shape)
             for part, inner in pairs:
@@ -1129,10 +1132,8 @@ def _name_error_text(exc: NameError, source: str, line: int, state: dict[Any, An
     if unbound is not None:
         name = unbound.group(1)
         # ast.walk goes outside in, so the last one is the function that failed and the others enclose it.
-        *outer, failed = [
-            node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.lineno <= line <= (node.end_lineno or 0)
-        ] or [None]
-        if any(name in _bound_names([node for node in function.body if node is not failed]) for function in outer if function):
+        around = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.lineno <= line <= (node.end_lineno or 0)]
+        if any(name in _bound_names([node for node in function.body if node is not around[-1]]) for function in around[:-1]):
             return f"{text}. Add `nonlocal {name}` at the top of the function to change the outer function's {name}."
         if name in state:
             return f"{text}. Add `global {name}` at the top of the function to change the cell's own {name}."
@@ -1225,7 +1226,8 @@ def evaluate(
         print_stack.append(printed)
         try:
             if module.body:
-                exec(_compile(code, filename, module, guards, state), state)
+                # The script, with its guards compiled in.
+                exec(_compile(code, filename, module, guards, state), state)  # nosec B102
             if guards.expired():
                 raise ExecutionTimeoutError(guards.limit_message)
             return guards.value
@@ -1272,6 +1274,7 @@ def evaluate(
         raise
 
 
+@final
 class CompiledPythonExecutor(lpe.LocalPythonExecutor):
     """``LocalPythonExecutor`` that runs its scripts compiled.
 
