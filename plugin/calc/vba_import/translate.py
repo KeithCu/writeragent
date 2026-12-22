@@ -13,6 +13,7 @@ docs/calc/vba-functions-to-python-plan.md, sections 5 and 6.
 from __future__ import annotations
 
 import builtins
+import calendar
 from dataclasses import dataclass
 import json
 import keyword
@@ -88,7 +89,10 @@ class TranslatedFunction:
 
 
 # Names a generated one must not take: Python's own, those of the generated code, and those =PY() defines.
-_TAKEN = frozenset(dir(builtins)) | frozenset("data dt math np pd plt ranges result run_sql scoped_dir session_duckdb st vba xl".split())
+_TAKEN = frozenset(dir(builtins)) | frozenset(
+    """calc collections csv data dt invalidate_session_tables itertools json math np pd plt query_folder_df random ranges re result
+    run_sql scoped_dir session_duckdb sp st statistics vba xl""".split()
+)
 _COMPARISONS = {"=": "==", "<>": "!=", "<": "<", ">": ">", "<=": "<=", ">=": ">="}
 _CASE = " case"  # stands for the subject of a Select; no VBA name has a blank
 
@@ -252,24 +256,29 @@ class _Function:
         return kind in (*NUMBERS, Kind.FLAG) and not set(self.uses(name)) <= {"number", "either"}
 
     def settle(self, unknown: list[str], fixed: dict[str, Kind | None] | None = None) -> None:
+        """Work out what the *unknown* names hold. What is found is only added to, so that this ends."""
         self.kinds.update(dict.fromkeys(unknown) | (fixed or {}))
         self.held = {name: set() for name in unknown}
+        for name in unknown:
+            self.elements.pop(name, None)
         changed = True
         while changed:
             changed = False
             for name in unknown:
-                held = {kind for source in self.sources[name] for kind in self.possible(source)}
+                held = self.held[name].union(*(self.possible(source) for source in self.sources[name]))
                 if held != self.held[name]:
                     self.held[name] = held
                     self.kinds[name] = _merged({*held})
                     changed = True
                 if self.kinds[name] is Kind.ARRAY:
                     items = [self.element_kind(source) for source in self.sources[name]] + [self.kind(item) for item in self.items.get(name, ())]
-                    element = _merged(set(items)) or Kind.ANY
+                    element = _merged({*items, self.elements.get(name)})
                     changed = changed or element is not self.elements.get(name)
-                    self.elements[name] = element
+                    if element is not None:
+                        self.elements[name] = element
         for name in unknown:
             self.kinds[name] = self.kinds[name] or Kind.ANY
+            self.elements.setdefault(name, Kind.ANY)
 
     def possible(self, node: Expr) -> set[Kind]:
         """Every kind that *node* can have; `kind` gives the one that covers them."""
@@ -422,9 +431,11 @@ class _Function:
             return self.kinds[name]
         if name in CONSTANTS:
             return CONSTANTS[name][0]
-        constant = self.local_constants.get(name) or self.translator.project.constant(name, self.module)
+        scope, constant = self, self.local_constants.get(name)
+        if constant is None and (found := self.translator.project.constant(name, self.module)) is not None:
+            scope, constant = self.translator.outside(found[1]), found[0]
         if constant is not None and constant.value is not None:
-            return DECLARED[constant.type].kind if constant.type in DECLARED and constant.type else self.kind(constant.value)
+            return DECLARED[constant.type].kind if constant.type in DECLARED and constant.type else scope.kind(constant.value)
         return self.call_kind(Call(node, ()))
 
     def binary_kind(self, node: Binary) -> Kind | None:
@@ -457,7 +468,7 @@ class _Function:
         if name is None:
             return self.element_kind(node.target) if isinstance(node.target, Call) else Kind.ANY
         if self.kinds.get(name) is Kind.ARRAY:
-            return self.elements[name]
+            return self.elements.get(name)
         if name in self.translator.project.functions:
             callee = self.translator.prepared(name)
             if callee is None:  # it is being worked out now: the function calls itself
@@ -493,9 +504,10 @@ class _Function:
             return Code(json.dumps(node.value, ensure_ascii=False))  # JSON and Python write text the same way
         if isinstance(node, DateLiteral):
             match = re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{4})", node.text)  # month first, on any system
-            if match is None:
+            month, day, year = map(int, match.groups()) if match else (0, 0, 0)
+            if not 1 <= month <= 12 or not 1 <= day <= calendar.monthrange(year, month)[1]:
                 raise Refused(f"#{node.text}#")
-            return Code(f"vba.dateserial({match[3]}, {match[1]}, {match[2]})")
+            return Code(f"vba.dateserial({year}, {month}, {day})")
         if isinstance(node, Name):
             return self.name_code(node)
         if isinstance(node, Unary):
@@ -540,9 +552,14 @@ class _Function:
             return Code(python_name(self.local_constants[name].name).upper())
         if name in CONSTANTS:
             return Code(CONSTANTS[name][1])
-        constant = self.translator.project.constant(name, self.module)
-        if constant is not None:
-            self.constants[name] = self.constant_line(constant)
+        found = self.translator.project.constant(name, self.module)
+        if found is not None:
+            constant, module = found
+            scope = self.translator.outside(module)  # a name in its value is never one of this function
+            line = scope.constant_line(constant)
+            for needed, its_line in {**scope.constants, name: line}.items():
+                if self.constants.setdefault(needed, its_line) != its_line:
+                    raise Refused(f"two constants {needed}")
             return Code(python_name(constant.name).upper())
         if name in self.translator.project.functions:
             return self.call_code(Call(node, ()))
@@ -687,9 +704,9 @@ class _Function:
         if name == "strcomp" and len(args) == 2:
             return Code(f"vba.compare({self.text(args[0]).text}, {self.text(args[1]).text})")
         if name == "strconv" and len(args) == 2:
-            method = {"1": "{}.upper()", "2": "{}.lower()", "3": "vba.proper({})"}.get(self.code(args[1]).text)
+            method = {"1": "vba.upper({})", "2": "vba.lower({})", "3": "vba.proper({})"}.get(self.code(args[1]).text)
             if method is not None:
-                return Code(method.format(self.text(args[0]).at(_ATOM)))
+                return Code(method.format(self.text(args[0]).text))
         return self.builtin_call(name, args)
 
     def builtin_call(self, name: str, args: tuple[Expr, ...]) -> Code:
@@ -746,6 +763,9 @@ class _Function:
             variable = argument.target if isinstance(argument, Call) else argument  # an element of an array is one too
             if not parameter.by_value and key(parameter.name) in changed and isinstance(variable, Name) and names_in(variable)[0] in self.names.keys() - {self.me}:
                 raise Refused(f"{callee.name}, which changes {parameter.name}")
+            # The text of a date or a Single is not that of its number, and the function called does not know which one it gets.
+            if parameter.type in (None, "variant", "string") and self.possible(argument) & {Kind.DATE, Kind.SINGLE}:
+                raise Refused(f"{_word(argument)} for {callee.name}")
         prepared = self if name == self.me else self.translator.prepared(name)
         if prepared is not None and prepared.can_be_empty:
             raise Refused(f"{callee.name}, which can end without an answer")
@@ -1034,6 +1054,10 @@ class Translator:
     def __init__(self, project: Project) -> None:
         self.project = project
         self.functions: dict[str, _Function | Refused | None] = {}  # None while it is being looked at
+
+    def outside(self, module: Module) -> _Function:
+        """What code in *module* sees outside its functions."""
+        return _Function(self, module, Procedure("function", "", 0))
 
     def prepared(self, name: str) -> _Function | None:
         """The function with its kinds; None for one that is refused, or that is being looked at now."""

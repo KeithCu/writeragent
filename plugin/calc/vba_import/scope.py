@@ -177,9 +177,9 @@ class Project:
         self.variables = {name for module in modules for name in module.variables}
         self.dll_functions = {name for module in modules for name in module.dll_functions}
 
-    def constant(self, name: str, module: Module) -> Variable | None:
-        """The Const or Enum member *name* that code in *module* sees; its own one hides the others."""
-        return next((m.constants[name] for m in (module, *self.modules) if name in m.constants), None)
+    def constant(self, name: str, module: Module) -> tuple[Variable, Module] | None:
+        """The Const or Enum member *name* that code in *module* sees, with its module; its own one hides the others."""
+        return next(((m.constants[name], m) for m in (module, *self.modules) if name in m.constants), None)
 
 
 @final
