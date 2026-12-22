@@ -6,6 +6,7 @@
 Backlog of *still-open* work. Day-to-day orientation: [`AGENTS.md`](../AGENTS.md).
 Entry points and topic hubs: [`repo-map.md`](repo-map.md). Product map: [`features.md`](features.md).
 Deferred follow-on after 1.0: [`post-1.0/README.md`](post-1.0/README.md).
+Candidates for the next big project: [`post-1.0/big-isolated-projects.md`](post-1.0/big-isolated-projects.md).
 Do not duplicate those catalogs here.
 
 ## Immediate focus
@@ -55,6 +56,7 @@ Open work already has a topic doc. Do not copy those Open lists here.
 | [chat/peer-messaging.md](chat/peer-messaging.md) | A1 on master; specialized-inner experiment (document_research only); later: A2 / multiplex / waiting chrome |
 | [chat/responses-api-plan.md](chat/responses-api-plan.md) | Opt-in Responses API + `previous_response_id` (unstarted) |
 | [scripting/monaco-editor-dev-plan.md](scripting/monaco-editor-dev-plan.md) | Syntax squiggles, range picker, Flatpak extra windows |
+| [scripting/compiled-py-engine-plan.md](scripting/compiled-py-engine-plan.md) | Compile `=PY()` scripts behind the same sandbox policy; engine unstarted |
 | [eval/eval-dev-plan.md](eval/eval-dev-plan.md) | Live 17-task ranking run; multimodal eval; LO ranking still out of scope |
 | [eval/benchmark-cli-dev-plan.md](eval/benchmark-cli-dev-plan.md) | Ad-hoc `--task` / `--document` examples |
 | [eval/dspy-prompt-optimization-plan.md](eval/dspy-prompt-optimization-plan.md) | Run MIPROv2; apply winning instruction |
