@@ -1985,9 +1985,10 @@ def _sse_content_lines(*parts: str) -> list[bytes]:
 
 def test_stream_completion_returns_finish_reason(client):
     payload = json.dumps({"choices": [{"finish_reason": "length", "delta": {}}]})
-    resp = create_mock_http_response(sse_lines=[f"data: {payload}".encode(), b"data: [DONE]"])
+    resp1 = create_mock_http_response(sse_lines=[f"data: {payload}".encode(), b"data: [DONE]"])
+    resp2 = create_mock_http_response(sse_lines=[f"data: {payload}".encode(), b"data: [DONE]"])
     with patch("http.client.HTTPSConnection") as mock_https:
-        _https_steps(mock_https, resp)
+        _https_steps(mock_https, resp1, resp2)
         finish = client.stream_completion("prompt", "system", 10, append_callback=lambda _t: None)
     assert finish == "length"
 
