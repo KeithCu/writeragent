@@ -324,7 +324,7 @@ def _parse_positive_ctx(value: Any) -> int | None:
 
 
 def _context_tokens_from_v1_entries(entries: list[Any]) -> dict[str, int]:
-    """Harvest advertised windows. Prefer context_length (OR/Together) over context_window (Groq).
+    """Harvest advertised windows: context_length (OpenRouter/Together), context_window (Groq), then max_input_tokens (Anthropic).
 
     Do not read max_context_length — that is a trained max (LM Studio / Ollama-class
     #570), not the live load window.
@@ -339,6 +339,8 @@ def _context_tokens_from_v1_entries(entries: list[Any]) -> dict[str, int]:
         tokens = _parse_positive_ctx(m.get("context_length"))
         if tokens is None:
             tokens = _parse_positive_ctx(m.get("context_window"))
+        if tokens is None:
+            tokens = _parse_positive_ctx(m.get("max_input_tokens"))
         if tokens is not None:
             out[str(mid)] = tokens
     return out
@@ -1519,8 +1521,9 @@ def has_native_vision(model_id: Any, endpoint: Any, *, api_key_override: str | N
     # that dropped VISION for OpenRouter still resolve via PROVIDER_VISION["google"].
     if provider and provider in PROVIDER_VISION:
         return PROVIDER_VISION[provider]
-    # Live-vision providers drop VISION from DEFAULT_MODELS, so a catalog row
-    # without VISION on those providers means "not in catalog for vision", not False.
+    # On a provider with a live vision API, a catalog row without VISION means
+    # unknown, not False: the live list is the authority and the row may simply
+    # be unmarked.
     has_live_api = bool(provider in _VISION_FROM_V1_MODELS or provider == "ollama" or _vision_list_url(provider, raw_ep))
     if not has_live_api and caps != ModelCapability.NONE:
         return False

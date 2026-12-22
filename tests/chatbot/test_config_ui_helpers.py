@@ -826,6 +826,30 @@ def test_keep_text_yields_to_missing_key_placeholder():
     ctrl.setText.assert_called_with("(Enter API Key to load models)")
 
 
+def test_anthropic_switch_without_lru_ignores_other_providers_model():
+    from plugin.framework.default_models import get_provider_defaults
+
+    ctrl = MagicMock()
+    ctrl.getItemCount.return_value = 0
+    with (
+        patch("plugin.chatbot.config_ui_helpers.get_config", return_value=[]),
+        patch("plugin.chatbot.config_ui_helpers.has_api_key_for_endpoint", return_value=True),
+        patch.dict(
+            "plugin.chatbot.config_ui_helpers._REQ_CAP_DEFAULTS",
+            {"text": ("text_model", lambda: "inception/mercury-2.5")},
+        ),
+    ):
+        selected = populate_combobox_with_lru(
+            ctrl,
+            "",
+            "model_lru",
+            "https://api.anthropic.com",
+        )
+    assert selected == get_provider_defaults("anthropic")["text_model"]
+    items = list(ctrl.addItems.call_args[0][0])
+    assert "inception/mercury-2.5" not in items
+
+
 def test_google_combo_lists_each_model_once(tmp_path):
     from plugin.framework.config import reset_config_for_tests, save
 
@@ -894,11 +918,15 @@ def test_google_image_combo_normalizes_fallback_from_other_saved_endpoint(tmp_pa
 
 def test_saved_gemini_model_not_shown_on_anthropic(tmp_path):
     from plugin.framework.config import reset_config_for_tests, save
+    from plugin.framework.default_models import get_provider_defaults
     from plugin.framework.model_lru import MODEL_PLACEHOLDER_CONN_FAILED
 
     cfg_file = tmp_path / "writeragent.json"
     google_ep = "https://generativelanguage.googleapis.com/v1beta/openai"
     anthropic_ep = "https://api.anthropic.com/v1"
+    # xai has no text default in DEFAULT_MODELS, so empty current_val falls through to the saved Google model.
+    xai_ep = "https://api.x.ai/v1"
+    anthropic_default = get_provider_defaults("anthropic")["text_model"]
     reset_config_for_tests()
     try:
         with patch("plugin.framework.config.get_config_file_path", return_value=str(cfg_file)):
@@ -906,8 +934,25 @@ def test_saved_gemini_model_not_shown_on_anthropic(tmp_path):
             save({
                 "endpoint": google_ep,
                 "text_model": "models/gemini-4-helium",
-                "api_keys_by_endpoint": {"https://api.anthropic.com": "sk-ant"},
+                "api_keys_by_endpoint": {
+                    "https://api.anthropic.com": "sk-ant",
+                    "https://api.x.ai": "sk-xai",
+                },
             })
+
+            ctrl_ant = MagicMock()
+            ctrl_ant.getItemCount.return_value = 0
+            shown_ant = populate_combobox_with_lru(
+                ctrl_ant,
+                "models/gemini-4-helium",
+                "model_lru",
+                anthropic_ep,
+                remote_models=["claude-x"],
+            )
+            ant_items = list(ctrl_ant.addItems.call_args[0][0])
+            assert shown_ant == anthropic_default
+            ctrl_ant.setText.assert_called_with(anthropic_default)
+            assert all("gemini" not in m and not m.startswith("models/") for m in ant_items)
 
             ctrl_remote = MagicMock()
             ctrl_remote.getItemCount.return_value = 0
@@ -915,12 +960,12 @@ def test_saved_gemini_model_not_shown_on_anthropic(tmp_path):
                 ctrl_remote,
                 "",
                 "model_lru",
-                anthropic_ep,
-                remote_models=["claude-x"],
+                xai_ep,
+                remote_models=["grok-x"],
             )
             remote_items = list(ctrl_remote.addItems.call_args[0][0])
-            assert shown_remote == "claude-x"
-            ctrl_remote.setText.assert_called_with("claude-x")
+            assert shown_remote == "grok-x"
+            ctrl_remote.setText.assert_called_with("grok-x")
             assert all("gemini" not in m and not m.startswith("models/") for m in remote_items)
 
             ctrl_offline = MagicMock()
@@ -929,7 +974,7 @@ def test_saved_gemini_model_not_shown_on_anthropic(tmp_path):
                 ctrl_offline,
                 "",
                 "model_lru",
-                anthropic_ep,
+                xai_ep,
                 remote_models=None,
             )
             offline_items = list(ctrl_offline.addItems.call_args[0][0])

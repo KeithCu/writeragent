@@ -798,7 +798,8 @@ class TestHasNativeVision:
             clear_settings_catalog_cache(endpoint, api_key_override="sk-ant-test")
             with patch("plugin.framework.client.requests.sync_request", side_effect=OSError("down")), \
                  patch("plugin.framework.client.model_fetcher.get_api_key_for_endpoint", return_value="sk-ant-test"):
-                assert has_native_vision("claude-opus-5-5", endpoint) is None
+                assert has_native_vision("claude-unlisted", endpoint) is None
+                assert has_native_vision("claude-opus-5-6", endpoint) is True
         assert vision_config == {}
 
     def test_mistral_and_deepseek_live_lookup(self, vision_config):
@@ -1028,7 +1029,7 @@ class TestFilterFetchedModels:
 
 
 class TestV1ContextHarvest:
-    """Harvest context_length / context_window from /v1/models; lookup never HTTP."""
+    """Harvest context_length / context_window / max_input_tokens from /v1/models; lookup never HTTP."""
 
     ENDPOINT = "http://127.0.0.1:58923"
 
@@ -1097,6 +1098,24 @@ class TestV1ContextHarvest:
         with patch("plugin.framework.client.requests.sync_request") as mock_sync:
             assert mf.cached_v1_context_tokens(self.ENDPOINT, "openai/gpt-oss-120b") is None
             mock_sync.assert_not_called()
+
+    def test_anthropic_max_input_tokens_harvested(self):
+        from plugin.framework.client import model_fetcher as mf
+
+        payload = {
+            "data": [
+                {"id": "claude-unlisted", "max_input_tokens": 200000},
+                {"id": "claude-null", "max_input_tokens": None},
+                {"id": "claude-zero", "max_input_tokens": 0},
+                {"id": "claude-both", "context_length": 1000, "max_input_tokens": 2000},
+            ]
+        }
+        with patch("plugin.framework.client.requests.sync_request", return_value=payload):
+            mf.fetch_available_models(self.ENDPOINT)
+        assert mf.cached_v1_context_tokens(self.ENDPOINT, "claude-unlisted") == 200000
+        assert mf.cached_v1_context_tokens(self.ENDPOINT, "claude-null") is None
+        assert mf.cached_v1_context_tokens(self.ENDPOINT, "claude-zero") is None
+        assert mf.cached_v1_context_tokens(self.ENDPOINT, "claude-both") == 1000
 
 
 class TestGetSttModel:
