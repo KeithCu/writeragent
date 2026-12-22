@@ -532,7 +532,6 @@ class ToolCallingMixin:
 
         client = _ensure_llm_client(self._panel, api_config)
 
-        self._panel._set_status(_("Reading document..."))
         started = running_turn(self._panel)
         if started is not None:
             # has_native_vision returns False on an empty model id, so the
@@ -546,6 +545,18 @@ class ToolCallingMixin:
             # Clear replaced messages, or Stop aborted the turn, while this
             # send was still starting. The user row must not land on the wiped chat.
             return
+        if started.model is None:
+            started.model = model
+        self.refresh_active_tools_for_session()
+        if started.active_tools is None:
+            # Without this check, a failed initial fetch sends a tool-less
+            # request and the user sees no error.
+            self._panel._append_response("\n" + _("[Failed to load tools.]") + "\n")
+            assign_send_outcome(self._panel, "error")
+            self._panel._set_status(_("Error"))
+            return
+
+        self._panel._set_status(_("Reading document..."))
         turn_session = started.session
         try:
             # Capture the Writer selection on the UI thread at Send so a caret
@@ -653,7 +664,7 @@ class ToolCallingMixin:
             )
             log_peer_tool_on_wire(turn.active_tools)
         except Exception as e:
-            log.warning("Failed to refresh active tools: %s", e)
+            log.warning("Failed to refresh active tools: %s", e, exc_info=True)
 
     def _bind_spawn(self, client: LlmClient) -> _BoundSpawn:
         turn = current_turn(self._panel)
@@ -1114,8 +1125,6 @@ class ToolCallingMixin:
 
             # toolkit may be None in tests; the drain still arms before the first LLM worker runs.
             toolkit = get_toolkit(self._panel.ctx)
-
-            self.refresh_active_tools_for_session()
 
             # run_stream_drain_loop must flush the batcher on Stop so one interval of text is not lost.
             run_stream_drain_loop(

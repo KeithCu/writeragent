@@ -1591,6 +1591,37 @@ def test_do_send_computes_tool_schemas_once_at_start(test_instance, mock_get_too
     assert captured == [schemas]
 
 
+def test_do_send_aborts_when_initial_schema_fetch_fails(test_instance, mock_get_tools):
+    mock_get_tools.get_schemas.side_effect = RuntimeError("boom")
+    turn = current_turn(test_instance)
+    assert turn is not None
+    msgs_before = list(test_instance.session.messages)
+
+    with (
+        patch("plugin.chatbot.tool_loop.run_stream_drain_loop") as mock_drain,
+        patch.object(test_instance, "spawn_llm_worker") as mock_spawn,
+    ):
+        test_instance._do_send_chat_with_tools("hello", turn.model, "writer")
+
+    mock_drain.assert_not_called()
+    mock_spawn.assert_not_called()
+    assert any("Failed to load tools" in r for r in test_instance.responses)
+    assert send_outcome_terminal_display(test_instance) == "Error"
+    assert test_instance.session.messages == msgs_before
+
+
+def test_refresh_active_tools_keeps_previous_list_on_error(test_instance, mock_get_tools):
+    previous = [{"function": {"name": "apply_content"}}]
+    turn = current_turn(test_instance)
+    assert turn is not None
+    turn.active_tools = previous
+    mock_get_tools.get_schemas.side_effect = RuntimeError("boom")
+
+    test_instance.refresh_active_tools_for_session()
+
+    assert turn.active_tools == previous
+
+
 def test_slash_sidebar_only_refresh_keeps_empty_tools(test_instance, mock_get_tools):
     mock_get_tools.get_schemas.return_value = [{"function": {"name": "apply_content"}}]
 
