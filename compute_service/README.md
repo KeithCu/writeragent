@@ -431,7 +431,7 @@ For what Collabora sends on `/v1/execute`, see [What Collabora sends](#what-coll
 Precedence (later wins): defaults → `--config` / `PYTHON_COMPUTE_CONFIG` JSON →
 `PYTHON_COMPUTE_*` env → `--host` / `--port` / `--api-key-file`. An empty value is ignored and falls back to JSON or the default, with a warning.
 
-Example JSON: [`python-compute.example.json`](python-compute.example.json). The file takes only the nested `listen`, `auth`, `limits`, `ocr`, `images`, and `logging` sections; a flat top-level key such as `port` is an unknown-key error.
+Example JSON: [`python-compute.example.json`](python-compute.example.json). The file takes only the nested `listen`, `auth`, `limits`, `ocr`, `images`, `engine`, and `logging` sections; a flat top-level key such as `port` is an unknown-key error.
 
 | Variable | Meaning | Default |
 |----------|---------|---------|
@@ -457,6 +457,7 @@ Example JSON: [`python-compute.example.json`](python-compute.example.json). The 
 | `PYTHON_COMPUTE_RESULTS_POLL_SEC` | Max seconds `/v1/cells/results` long-polls before returning an empty batch | `25.0` |
 | `PYTHON_COMPUTE_MIRROR_IDLE_SEC` | Idle seconds without an active poll or sync before a session mirror is evicted | `3600.0` (1 hour) |
 | `PYTHON_COMPUTE_OCR_ALLOW_PATHS` | `{os.pathsep}`-separated prefixes allowed for vision `file_path` (empty = deny) | `""` |
+| `PYTHON_COMPUTE_COMPILED` | Cells run on the compiled engine ([plan](../docs/scripting/compiled-py-engine-plan.md)). `false` goes back to the older, much slower one; JSON key `engine.compiled` | `true` |
 | `PYTHON_COMPUTE_IMAGE_FORMATS` | Comma-separated matplotlib formats for a plot. The first entry is rendered; an `svg` first entry can come back as `png` (see the `images[]` paragraph above). Allowed: `png`, `jpeg`, `webp`, `svg`. Collabora's add-in accepts `png` and `jpeg` and refuses `webp` and `svg`, so put `webp` or `svg` first only for another client. | `png,jpeg,webp` |
 
 Key file permissions: readable only by the service user (e.g. mode `0400`). `./compute_service/start-docker.sh` runs the container as the invoking uid and gid, so a mode `600` file owned by that user is readable. The image user's uid does not have to match the host file.

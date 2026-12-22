@@ -905,6 +905,15 @@ class TestComputeSettings:
         assert s.default_timeout_sec == 12
         assert s.idle_worker_ttl_sec == 1800.0
 
+    def test_compiled_engine_is_on_unless_configured(self, tmp_path) -> None:
+        assert load_settings(environ={}).compiled is True
+        cfg = tmp_path / "engine.json"
+        cfg.write_text(json.dumps({"engine": {"compiled": False}}), encoding="utf-8")
+        assert load_settings(config_path=cfg, environ={}).compiled is False
+        assert load_settings(config_path=cfg, environ={"PYTHON_COMPUTE_COMPILED": "true"}).compiled is True
+        with pytest.raises(ConfigError, match="compiled must be true or false"):
+            load_settings(environ={"PYTHON_COMPUTE_COMPILED": "maybe"})
+
     def test_image_formats_default(self) -> None:
         assert load_settings(environ={}).image_formats == ("png", "jpeg", "webp")
         assert ComputeSettings().image_formats == ("png", "jpeg", "webp")
