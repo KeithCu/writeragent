@@ -80,8 +80,12 @@ def test_openrouter_effort_object() -> None:
 
 
 def test_other_host_top_level() -> None:
-    # Grok and Ollama keep xhigh
-    for shim_cls, model, provider in [(GrokShim, "grok-2", "xai"), (OllamaShim, "llama3", "ollama")]:
+    # Grok, Ollama and custom keep xhigh
+    for shim_cls, model, provider in [
+        (GrokShim, "grok-2", "xai"),
+        (OllamaShim, "llama3", "ollama"),
+        (BaseProviderShim, "test-model", "custom"),
+    ]:
         shim = shim_cls(DummyClient(config={"is_openrouter": False, "reasoning_effort": "xhigh"}, provider=provider))
         _method, _path, body, _headers = shim.build_chat_request(
             [{"role": "user", "content": "hi"}], 100, None, None, False, model, None
@@ -89,15 +93,6 @@ def test_other_host_top_level() -> None:
         data = json.loads(body)
         assert data.get("reasoning_effort") == "xhigh"
         assert "reasoning" not in data
-
-    # Base (custom) passes xhigh through; a 400 retry steps it down
-    shim_custom = BaseProviderShim(DummyClient(config={"is_openrouter": False, "reasoning_effort": "xhigh"}, provider="custom"))
-    _method, _path, body_c, _headers = shim_custom.build_chat_request(
-        [{"role": "user", "content": "hi"}], 100, None, None, False, "test-model", None
-    )
-    data_c = json.loads(body_c)
-    assert data_c.get("reasoning_effort") == "xhigh"
-    assert "reasoning" not in data_c
 
     # Google and Together clamp xhigh to high
     for shim_cls, model, provider in [
@@ -236,6 +231,9 @@ def test_effort_payload_passthrough() -> None:
     assert effort_payload("mistral", "low") == {"reasoning_effort": "low"}
     assert effort_payload("mistral", "medium") == {"reasoning_effort": "medium"}
     assert effort_payload("mistral", "max") == {"reasoning_effort": "max"}
+    # DeepSeek maps medium and xhigh to high itself, so keep both passed through.
+    assert effort_payload("deepseek", "medium") == {"reasoning_effort": "medium"}
+    assert effort_payload("deepseek", "xhigh") == {"reasoning_effort": "xhigh"}
 
 
 def test_effort_payload_nearest_lower_word() -> None:

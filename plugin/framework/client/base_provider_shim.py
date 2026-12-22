@@ -51,12 +51,13 @@ LOWEST_SENTINEL = "minimal"
 # and effort_retry_bodies walks to the next value. When a model rejects the effort
 # parameter entirely, that parameter is dropped immediately without walking the ladder.
 # Unlisted providers (custom, LM Studio, DeepSeek, Groq, Ollama, ...) get our levels unchanged.
-# DeepSeek's chat reasoning_effort maps requested medium/xhigh to high server-side,
-# so leaving it on OUR_EFFORTS preserves its medium -> high mapping rather than stepping medium down to low:
+# DeepSeek documents low/high/max and maps medium and xhigh to high itself.
+# A row here would send medium as low.
 # https://api-docs.deepseek.com/guides/thinking_mode/
 # https://platform.claude.com/docs/en/build-with-claude/effort
 # https://ai.google.dev/gemini-api/docs/openai (Gemini 4 Argon / 3.8 Flash reject minimal)
-# https://docs.mistral.ai/inference/conversations/reasoning ("none" turns thinking off; lists values documented on Mistral models, not unused API-wide enum values)
+# https://docs.mistral.ai/inference/conversations/reasoning ("none" turns thinking off;
+# our row omits minimal and xhigh: the API-wide enum has them, but no model on this page accepts them)
 # https://docs.together.ai/docs/inference/chat/reasoning (low/medium/high; GLM-5.3 also accepts max)
 _PROVIDER_EFFORTS: dict[str, tuple[str, ...]] = {
     "openrouter": ("minimal", "low", "medium", "high", "xhigh", "max"),
