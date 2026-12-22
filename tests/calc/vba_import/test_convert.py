@@ -171,9 +171,10 @@ def test_the_report_names_what_stays_and_why():
     outcomes = [Outcome(functions["late"]), Outcome(functions["today2"], why_not=Blocker(6, Reason.CHANGES, "Now").message()), Outcome(functions["fee"], from_excel=1, as_before=1, errors=2, left=["S.A3"])]
     summary, lines = report(Plan(outcomes, {("S", "A1"): ""}, "", {}), macros_on=False)
     assert summary.startswith("VBA functions that can be converted: 2 of 3. Cells that would change: 1. Macros are off")
-    assert lines.split("\n\n") == [
+    assert lines.split("\n\n")[:-1] == [
         "Fee can be converted. Cells that give the answer Excel saved: 1. Cells that give the answer they show now: 1. Cells that give an error, and gave one before or had no answer: 2. Cells that keep calling the VBA function: S.A3.",
         "Late can be converted. No cell calls it.",
         "Today2 stays VBA. Line 6 gives another answer on each run (Now). Cells that call it: 1.",
     ]
+    assert lines.split("\n\n")[-1].startswith("A cell keeps calling a function that can be converted when")
     assert "Macros" not in report(Plan(outcomes, {}, "", {}), macros_on=True)[0]

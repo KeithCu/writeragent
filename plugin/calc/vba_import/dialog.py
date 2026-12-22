@@ -49,10 +49,11 @@ def report(plan: Plan, macros_on: bool) -> tuple[str, str]:
     summary = _("VBA functions that can be converted: {0} of {1}. Cells that would change: {2}.").format(len(converted), len(plan.outcomes), len(plan.formulas))
     if not macros_on and any(o.left or (o.why_not and o.function.cells) for o in plan.outcomes):
         summary += " " + _("Macros are off, so a cell that keeps calling a VBA function shows an error as soon as it recalculates.")
-    if any(o.left for o in plan.outcomes):
-        summary += " " + _("A cell keeps calling a function that can be converted when it passes a logical value, a date or nothing where that would count differently in Python, when it also calls one that stays VBA, and when it is protected or part of an array formula.")
     ordered = sorted(plan.outcomes, key=lambda o: (bool(o.why_not), not o.function.cells))
-    return summary, "\n\n".join(outcome_line(outcome) for outcome in ordered)
+    lines = [outcome_line(outcome) for outcome in ordered]
+    if any(o.left for o in plan.outcomes):
+        lines.append(_("A cell keeps calling a function that can be converted when it passes a logical value, a date or nothing where that would count differently in Python, when it also calls one that stays VBA, and when it is protected or part of an array formula."))
+    return summary, "\n\n".join(lines)
 
 
 def _loads_basic_code(ctx: Any) -> bool:
