@@ -6,6 +6,7 @@
 Backlog of *still-open* work. Day-to-day orientation: [`AGENTS.md`](../AGENTS.md).
 Entry points and topic hubs: [`repo-map.md`](repo-map.md). Product map: [`features.md`](features.md).
 Deferred follow-on after 1.0: [`post-1.0/README.md`](post-1.0/README.md).
+Candidates for the next big project: [`post-1.0/big-isolated-projects.md`](post-1.0/big-isolated-projects.md).
 Do not duplicate those catalogs here.
 
 ## Immediate focus
