@@ -331,10 +331,13 @@ def alias_has_authorized_child(fullname: str) -> bool:
 
 @dataclasses.dataclass(frozen=True)
 class SandboxPolicy:
+    """What an executor is built from. A session whose policy changes gets a new executor."""
+
     network: bool = False
     files: bool = False
     os: bool = False
     extra: tuple[str, ...] = ()
+    compiled: bool = False  # run scripts on the compiled engine (venv/compiled_executor.py)
 
 
 def parse_extra_modules(text: str) -> tuple[str, ...]:
@@ -358,12 +361,14 @@ def build_sandbox_policy(
     files: bool = False,
     os_: bool = False,
     extra: Sequence[str] = (),
+    compiled: bool = False,
 ) -> SandboxPolicy:
     return SandboxPolicy(
         network=bool(network),
         files=bool(files or os_),
         os=bool(os_),
         extra=tuple(extra),
+        compiled=bool(compiled),
     )
 
 

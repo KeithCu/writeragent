@@ -2227,6 +2227,14 @@ def test_cell_condition_reads_text_logicals(formula, cell, expected):
         pytest.param("=ABS(A1*2)", "2001-01-02", 73786, id="date_text"),
         pytest.param('=ABS("5"*2)', "x", 10, id="literal"),
         pytest.param("=IF(TRUE();--LEFT(A1;2)*2;0)", "12ab", 24, id="text_function"),
+        pytest.param('=REGEX(A1;"[0-9]+")*2', "a5", 10, id="regex"),
+        pytest.param('=TEXTBEFORE(A1;"-")*2', "7-x", 14, id="text_before"),
+        pytest.param('=TEXTAFTER(A1;"-")*2', "x-7", 14, id="text_after"),
+        pytest.param("=ASC(A1)*2", "5", 10, id="asc"),
+        pytest.param("=ENCODEURL(A1)*2", "5", 10, id="encode_url"),
+        pytest.param("=BASE(5;2)*2", "x", 202, id="base"),
+        pytest.param("=DEC2BIN(5)*2", "x", 202, id="dec2bin"),
+        pytest.param('=HEX2BIN("5")+1', "x", 102, id="hex2bin"),
         pytest.param('=ABS((A1&"0")*2)', "5", 100, id="joined"),
         pytest.param("=ABS(IF(TRUE();A1;0)*2)", "5", 10, id="if_branch"),
     ],
@@ -2295,3 +2303,10 @@ def test_sheet_name_keeps_its_outer_spaces():
     # enron-32: the sheet is named 'TCO Stg  ', and 'TCO Stg' is #NAME?.
     res = translate_formula("=SUM($'TCO Stg  '.C8:E8)", "F8")
     assert res.ok and res.data_ranges == ["'TCO Stg  '.C8:E8"]
+
+
+def test_left_out_text_argument_stays_native():
+    # Calc reads it as "", not 0: =LEFT(;1) is "", while the left-out count in =LEFT("abc";) is 0.
+    assert not translate_formula("=LEFT(;1)", "Z1").ok
+    assert not translate_formula("=RIGHT(;1)", "Z1").ok
+    assert exec_result(translate_formula('=LEFT("abc";)', "Z1"), []) == ""
