@@ -362,6 +362,32 @@ def _apply_pickle_policy(name: str, args: list[Any] | tuple[Any, ...], kwargs: d
     return kwargs
 
 
+def _limit_pandas_names() -> None:
+    """Leave the text of ``eval`` and ``query`` only the columns and the names passed in ``local_dict`` and ``global_dict``.
+
+    WriterAgent local patch (2026-12): pandas fills in the names it is not given from a frame of its
+    caller (pandas/core/computation/scope.py, Scope.__init__). Here that is a frame of the engine and
+    never the script's. All ways to evaluate text make a Scope, so the limit is set there.
+    """
+    module = sys.modules.get("pandas.core.computation.scope")
+    if module is None or hasattr(module.Scope.__init__, "__wrapped__"):
+        return
+    initialize = module.Scope.__init__
+
+    @wraps(initialize)
+    def limited(self: Any, level: int, global_dict: Any = None, local_dict: Any = None, *args: Any, **kwargs: Any) -> None:
+        initialize(self, level, {} if global_dict is None else global_dict, {} if local_dict is None else local_dict, *args, **kwargs)
+
+    module.Scope.__init__ = limited
+
+
+def _is_pandas_expression_internal(func: Any) -> bool:
+    """True for what is behind ``pandas.eval``: it can read frames of its caller."""
+    module = getattr(func, "__module__", "") or ""
+    # pandas 2 names this private module as the home of the public ``eval`` itself.
+    return module.startswith("pandas.core.computation.") and getattr(func, "__name__", "") != "eval"
+
+
 _WRAPPED_CALLABLES_WEAK: weakref.WeakKeyDictionary[Any, Any] = weakref.WeakKeyDictionary()
 _WRAPPED_CALLABLES_BY_ID: dict[int, Any] = {}
 
@@ -386,12 +412,16 @@ def _maybe_wrap_callable(val: Any) -> Any:
     module = getattr(val, "__module__", "") or ""
     name = getattr(val, "__name__", "") or ""
     needs_wrap = False
+    if module.startswith("pandas"):
+        _limit_pandas_names()
     if module.startswith("numpy"):
         if name == "load_library" or any(module.startswith(p) for p in _NUMPY_CALL_DENIED):
             needs_wrap = True
         elif name in _NUMPY_PICKLE_RULES:
             needs_wrap = True
     elif module.startswith("pandas") and name in ("read_pickle", "to_pickle"):
+        needs_wrap = True
+    elif _is_pandas_expression_internal(val):
         needs_wrap = True
     elif _file_io_kind(val):
         needs_wrap = True
@@ -410,6 +440,7 @@ def _maybe_wrap_callable(val: Any) -> Any:
             raise InterpreterError(f"Forbidden call to {module}.{name}")
         if module.startswith("pandas") and name in ("read_pickle", "to_pickle"):
             raise InterpreterError(f"Forbidden call to {module}.{name}")
+        _reject_pandas_expression_internals(val)
         if name in _NUMPY_PICKLE_RULES:
             kwargs = _apply_pickle_policy(name, args, kwargs)
         return val(*args, **kwargs)
@@ -1567,6 +1598,11 @@ def _reject_pandas_pickle(func: Any, args: list[Any], kwargs: dict[str, Any]) ->
         raise InterpreterError(f"Forbidden call to {module}.{name}")
 
 
+def _reject_pandas_expression_internals(func: Any) -> None:
+    if _is_pandas_expression_internal(func):
+        raise InterpreterError(f"Forbidden call to {func.__module__}.{getattr(func, '__name__', '')}")
+
+
 _PATH_MUTATOR_NAMES = frozenset({
     "write_text",
     "write_bytes",
@@ -1791,6 +1827,7 @@ def evaluate_call(
             raise InterpreterError(f"Forbidden call to dunder function: {func.__name__}")
         _reject_numpy_code_exec(func, args, kwargs)
         _reject_pandas_pickle(func, args, kwargs)
+        _reject_pandas_expression_internals(func)
         _reject_sandboxed_file_io(func, args, kwargs)
         _check_dangerous_value(func, authorized_imports)
         return func(*args, **kwargs)
