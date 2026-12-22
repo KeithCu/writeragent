@@ -407,6 +407,7 @@ class CalcSheetStub:
         self._cells = {}
         self._modify_listeners: list = []
         self.DrawPage = MagicMock(name=f"{name}.DrawPage")
+        self.NamedRanges = _CalcNamedRangesStub()
         if data is not None:
             self._seed_data(data)
 
