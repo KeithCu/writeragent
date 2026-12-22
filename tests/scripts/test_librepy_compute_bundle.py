@@ -339,3 +339,46 @@ assert "uno" not in sys.modules
 
     res = _run_in_bundle(assembled_bundle, worker_test_code)
     assert res.returncode == 0, f"Helper domain test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+
+
+def _rel_path_to_module(rel: str) -> str:
+    stem = rel[:-3] if rel.endswith(".py") else rel
+    parts = stem.split("/")
+    if parts[-1] == "__init__":
+        parts = parts[:-1]
+    return ".".join(parts)
+
+
+def test_compute_bundle_imports_all_plugin_files_and_gettext_without_queue_executor(
+    assembled_bundle: Path,
+) -> None:
+    """Every module in COMPUTE_PLUGIN_FILES imports and _() works without queue_executor."""
+    bundle_modules = sorted({_rel_path_to_module(rel) for rel in COMPUTE_PLUGIN_FILES})
+    modules_literal = repr(bundle_modules)
+
+    test_code = f"""
+import gettext
+import importlib
+
+try:
+    importlib.import_module("plugin.framework.queue_executor")
+except ModuleNotFoundError:
+    pass
+else:
+    raise AssertionError("plugin.framework.queue_executor must not ship in compute bundle")
+
+for mod in {modules_literal}:
+    importlib.import_module(mod)
+
+import plugin.framework.i18n as i18n
+from plugin.framework.errors import format_error_for_display
+from plugin.framework.i18n import _
+
+assert _("Hello") == "Hello"
+assert type(i18n._translation) is gettext.NullTranslations
+assert i18n.get_active_locale() == "en_US"
+assert format_error_for_display(RuntimeError("boom")) == "Error: boom"
+"""
+
+    res = _run_in_bundle(assembled_bundle, test_code)
+    assert res.returncode == 0, f"Bundle i18n test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
