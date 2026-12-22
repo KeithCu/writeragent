@@ -128,8 +128,8 @@ _NAMES: dict[str, Reason] = {
 
 # Application.X is a worksheet function (Application.Max) unless it is one of these.
 _APPLICATION_MEMBERS = frozenset(
-    """caller calculation cursor cutcopymode displayalerts enableevents filedialog getopenfilename getsaveasfilename goto hwnd
-    international name ontime operatingsystem path pathseparator quit run screenupdating statusbar thiscell username version wait
+    """caller calculation cursor cutcopymode defaultfilepath displayalerts enableevents filedialog getopenfilename getsaveasfilename goto hwnd
+    international name ontime operatingsystem path pathseparator quit run screenupdating speech statusbar thiscell username version wait
     windows""".split()
 )
 

@@ -386,6 +386,7 @@ def update_dialog_xlb(library_dir, dialog_names, tpl_path=None):
         "LatexInputDialog",
         "SearchDialog",
         "SpreadsheetImportDialog",
+        "VbaReportDialog",
         "PythonScriptDialog",
         "PythonCellEditorDialog",
         "PythonSidebarDialog",

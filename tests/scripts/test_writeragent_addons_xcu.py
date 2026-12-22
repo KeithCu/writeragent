@@ -99,6 +99,7 @@ def test_writeragent_calc_only_items():
     for url in (
         _PROTOCOL + "scripting.edit_python_cell",
         _PROTOCOL + "calc.convert_spreadsheet_to_python",
+        _PROTOCOL + "calc.convert_vba_functions",
     ):
         assert url in items, f"missing menu item {url}"
         ctx = _prop_text(items[url], "Context")

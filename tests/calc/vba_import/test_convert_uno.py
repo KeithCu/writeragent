@@ -1,0 +1,97 @@
+# WriterAgent - AI Writing Assistant for LibreOffice
+# Copyright (c) 2026 KeithCu
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""UNO tests for converting the cells of a real document.
+
+These tests drive LibreOffice from another process, where =PY() runs without the initialization
+script, so every converted function gives an error here. That shows that a function with another answer
+stays VBA; without an answer to compare with, the changes to the document can be checked.
+"""
+
+from __future__ import annotations
+
+from unittest.mock import patch
+
+from com.sun.star.lang import Locale
+from com.sun.star.util.NumberFormat import DATE, LOGICAL
+
+from plugin.calc.vba_import import convert
+from plugin.calc.vba_import.convert import apply, plan_conversion
+from plugin.calc.vba_import.dialog import _loads_basic_code, report
+from plugin.calc.vba_import.saved_answers import ERROR
+from plugin.scripting.document_scripts import get_calc_init_script, set_calc_init_script
+from plugin.testing_runner import native_test
+from plugin.tests.testing_utils import with_native_doc
+
+_SOURCE = """Rem Attribute VBA_ModuleType=VBAModule
+Option VBASupport 1
+Function Fee(x)
+Fee = x * 2
+End Function
+Function Label(x)
+Label = "v" & x
+End Function
+Function Extra(x)
+Extra = x + Range("A1").Value
+End Function
+"""
+_KEPT = ["=LABEL($'My dates'.A2)", "=FEE(A3)", "=EXTRA(FEE2)", "=SUM(A1:A2)"]
+_CHANGED = {"=FEE(A1)": '=PY("fee(data)"; A1)', '=IF(A1>1;LABEL("a;b")&FEE(A1);0)': '=IF(A1>1;PY("label(data)"; "a;b")&PY("fee(data)"; A1);0)', "=EXTRA(FEE(A1))": '=EXTRA(PY("fee(data)"; A1))'}
+
+
+@native_test
+@with_native_doc("calc")
+def test_convert_cells_uno(ctx, doc):
+    sheet = doc.Sheets.getByIndex(0)
+    doc.Sheets.insertNewByName("My dates", 1)
+    dates = doc.Sheets.getByName("My dates")
+    formats = doc.getNumberFormats()
+    dates.getCellRangeByName("A2").setValue(45418)
+    dates.getCellRangeByName("A2").NumberFormat = formats.getStandardFormat(DATE, Locale())
+    sheet.getCellRangeByName("A1").setValue(3)
+    sheet.getCellRangeByName("A3").setValue(1)
+    sheet.getCellRangeByName("A3").NumberFormat = formats.getStandardFormat(LOGICAL, Locale())
+    formulas = [*_CHANGED, *_KEPT]
+    for row, formula in enumerate(formulas):
+        sheet.getCellByPosition(1, row).setFormula(formula)
+    sheet.getCellRangeByName("C1:C2").setArrayFormula("=FEE(A1:A2)")
+    doc.BasicLibraries.createLibrary("VBAProject").insertByName("M", _SOURCE)
+
+    def now() -> list[str]:
+        return [sheet.getCellByPosition(1, row).getFormula() for row in range(len(formulas))]
+
+    before = now()
+    calling = len(formulas) - 1 + 2  # all but SUM, and the two cells of the array formula
+    try:
+        set_calc_init_script(doc, "x = 5")
+        with patch.object(convert, "_shown", lambda cell: 6.0):  # every cell shows 6 before and after
+            assert [o.why_not for o in plan_conversion(doc).outcomes][:2] == ["", ""]
+        with patch.object(convert, "_shown", side_effect=[*[6.0] * calling, *[ERROR] * calling * 3]):  # the document first, then its copies
+            wrong = plan_conversion(doc)
+        assert [o.function.procedure.name for o in wrong.outcomes if not o.why_not] == []
+        first = report(wrong, macros_on=True)[1].splitlines()[0]
+        assert first == f"Fee stays VBA. {sheet.getName()}.B1 gave an error instead of 6.0. Cells that call it: 6.", first
+        assert wrong.formulas == {} and wrong.script == "x = 5"
+        assert now() == before
+
+        with patch.object(convert, "_shown", lambda cell: ERROR):
+            plan = plan_conversion(doc)
+        assert now() == before
+        apply(doc, plan)
+        changed = [f.replace("ORG.EXTENSION.WRITERAGENT.PYTHONFUNCTION.", "") for f in now()]
+        assert [f.lower() for f in changed] == [f.lower() for f in (*_CHANGED.values(), *before[len(_CHANGED) :])]
+        assert sheet.getCellRangeByName("C1").getFormula().upper() == "{=FEE(A1:A2)}"
+        assert get_calc_init_script(doc).startswith("x = 5\n\n\n# --- VBA functions, converted by WriterAgent ---\nimport writeragent.scripting.vba as vba\n")
+        doc.getUndoManager().undo()
+        assert now() == before
+    finally:
+        # Later tests get the same pooled document.
+        doc.BasicLibraries.removeLibrary("VBAProject")
+        set_calc_init_script(doc, "")
+        doc.Sheets.removeByName("My dates")
+
+
+@native_test
+def test_load_basic_code_option_uno(ctx):
+    assert _loads_basic_code(ctx) is True

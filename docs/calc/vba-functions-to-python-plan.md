@@ -1,6 +1,6 @@
 # VBA functions to Python for `=PY()`: plan
 
-**Status: being built, one PR at a time ([section 10](#10-pull-requests)).** Built so far (`plugin/calc/vba_import/`): reading the modules, finding the calling cells, the reasons a function stays VBA, and the translation of a function into Python. No cell is changed yet and there is no menu item. The pitch is in [collabora-feature-menu.md § 11](../scripting/collabora-feature-menu.md#11-vba-functions--python-not-implemented).
+**Status: being built, one PR at a time ([section 10](#10-pull-requests)).** Built so far (`plugin/calc/vba_import/`): reading the modules, finding the calling cells, the reasons a function stays VBA, the translation of a function into Python, and the menu item that changes the cells after comparing their answers. The pitch is in [collabora-feature-menu.md § 11](../scripting/collabora-feature-menu.md#11-vba-functions--python-not-implemented).
 
 Many Excel workbooks carry functions written in VBA and called from cells like built-in ones. This project translates the ones that take values and return a value into readable Python, and makes the cells call that Python through `=PY()`. Functions it cannot translate stay as they are, and the user is told why.
 
@@ -59,6 +59,7 @@ The feature menu's 56% and 84% came from the word search and were upper bounds.
 | Compared with | Result |
 |---|---|
 | The answers Excel saved in the Enron `.xls` files, read with a separate library because LibreOffice drops them ([section 9](#9-how-answers-are-checked)) | 24,315 of 24,315 cells equal, in type and value; 12 functions, many cells in copies of one workbook |
+| The answers Excel saved in 61 public `.xlsm` files, converted in LibreOffice through the menu item's code | 72 of 72 cells equal, in 11 files |
 | LibreOffice Basic running the original on generated inputs, 322 functions finished | 273 equal on every input; 45 differ only in whether there is an error; 4 gave a different value at least once, each time where Basic does not do what Microsoft documents |
 | The worked examples in xlib's comments | 106 equal, 5 not: the comment gives a number where the function returns text (3), an old name of the library, and an error where the code gives none |
 | The same Python in both `=PY()` engines and outside them | 1,520 of 1,520 calls equal |
@@ -168,7 +169,7 @@ One rule: **a line the parser does not understand refuses the function that hold
 **Two things `=PY()` does to a cell before Python sees it** ([calc_addin_data.py](../../plugin/calc/calc_addin_data.py), `_unwrap_cell`):
 
 - Empty text becomes a blank. A cell with `=IF(A1="";"";…)` counts as 0 here, while Excel gives `#VALUE!` for `""` into a `Double`. `IsEmpty` on an argument is refused, because it cannot tell the two apart.
-- A logical cell becomes `1` or `0`. VBA sees `True` or `False`, which count as `-1` or `0`. `x = True` is refused when `x` has no type. PR 3 refuses the function when a calling cell passes a logical cell to an argument that is not `As Boolean`.
+- A logical cell becomes `1` or `0`. VBA sees `True` or `False`, which count as `-1` or `0`. `x = True` is refused when `x` has no type. A cell that passes a logical value to an argument that is not `As Boolean` stays VBA.
 
 **Known differences that are accepted:**
 
@@ -191,25 +192,31 @@ Only the call is replaced, inside the formula it stands in:
 
 Calc evaluates the arguments and the rest of the formula, so this works for any formula and **does not touch the formula converter**. A later converter change could fold such a call into a fully converted formula.
 
-- The functions go into the workbook's [initialization script](../enabling_numpy_in_libreoffice.md#initialization-scripts), in a block between two marker comments, one block per VBA module. Text outside the markers is the user's and is never changed. A name that is already defined there is refused, not replaced. All scripts of a document share a limit of 900,000 bytes, and a read-only document takes none; both are reported before any cell changes.
+- The functions go into the workbook's [initialization script](../enabling_numpy_in_libreoffice.md#initialization-scripts), in a block between two marker comments. Converting again replaces the block. Text outside the markers is the user's and is never changed. A name that is already defined there is refused, not replaced. All scripts of a document share a limit of 900,000 bytes, and a read-only document takes none; both are reported before any cell changes.
 - The whole new script is run once, in a session of its own, before it is stored. A script that fails is not saved, because it would break every `=PY()` cell in the workbook.
+- Everything is tried in a hidden copy first. With macros off, a cell that calls a VBA function shows Excel's answer only until something makes it recalculate, and undo does not bring that answer back. So a cell whose function stays VBA is never touched.
+- A cell stays as it is when it passes a logical value to an argument that is not `As Boolean` (VBA counts `True` as -1), a date to an argument that may be used as text, or nothing at all (`F(A1;;2)`).
 - A function named like a built-in one (`Max`) is never called by the cell. Excel uses its own, and so does Calc.
-- Array formulas (`{=MONTHNAMES()}`) and functions returning an array stay as they are.
+- Array formulas (`{=MONTHNAMES()}`), cells on a protected sheet and functions returning an array stay as they are.
+- A function that returns `True` or `False` gives 1 or 0 through `=PY()`. Calc calculates with them in the same way, but a cell without a number format shows 1.
 - The VBA modules are left in the workbook.
 - In Collabora Online this needs the initialization script to reach the Python service, which is not merged there yet.
 
 ## 8. What the user sees
 
-A menu item, **Convert VBA Functions to Python…**, and a report. One line per function:
+A menu item, **Convert VBA Functions to Python…** ([dialog.py](../../plugin/calc/vba_import/dialog.py)). It says what would happen to each function, and changes the workbook only after **Convert**:
 
-| Function | Result |
-|---|---|
-| `TaxBand` | Converted. 214 cells, all equal to the saved answers. |
-| `NextMonth` | Converted. 12 cells, not checked: no saved answers in this file. |
-| `GetRate` | Not converted. Line 8 reads another sheet (`Worksheets("Rates")`). 40 cells left as they are. |
-| `Bonus` | Not converted. D7 gave 120, the saved answer is 121. 9 cells left as they are. |
+> VBA functions that can be converted: 2 of 4. Cells that would change: 226. Macros are off, so a cell that keeps calling a VBA function shows an error as soon as it recalculates.
+>
+> TaxBand can be converted. Cells that give the answer Excel saved: 214.
+>
+> NextMonth can be converted. Cells without an answer to compare with: 12.
+>
+> GetRate stays VBA. Line 8 uses cells or sheets that are not arguments (Worksheets). Cells that call it: 40.
+>
+> Bonus stays VBA. Sheet1.D7 gave 120.0 instead of 121.0. Cells that call it: 9.
 
-A reason always names the line and the word that caused it. A function that calls a refused one says which. One undo step takes back the cells. The script block stays, because it is a document property that undo does not reach; unused functions do no harm, and converting again replaces the block.
+A reason names the line and the word that caused it. One undo step takes back the cells. The script block stays, because it is a document property that undo does not reach; unused functions do no harm.
 
 It ships in WriterAgent first. LibrePy and the compute bundle get the helper module at once, so that converted workbooks run there, and the menu item only if it is wanted.
 
@@ -219,10 +226,9 @@ It ships in WriterAgent first. LibrePy and the compute bundle get the helper mod
 
 1. **Excel's saved answers.** A workbook stores the last result of every cell, so the user's own file can be checked at the moment of conversion, with no macro run.
    - **`.xlsm`:** read from the file itself (a zip of XML, standard library only), as long as the workbook has not been changed since it was opened. LibreOffice's own copy is not enough: with macros off it kept 689 of 950 such answers in ordinary cells and lost the rest, among them filled-down formulas (`t="shared"` in the file) and cells that depend on an array formula or on `TODAY()`.
-   - **`.xlsb`, `.ods`:** the answers LibreOffice kept. A cell showing an error there is "not checked".
-   - **`.xls`:** LibreOffice drops them all on loading. Cells there are "not checked".
-   - They count as Excel's only when Excel wrote the file (`docProps/app.xml`) and macros are off. Otherwise a recalculated cell may hold LibreOffice Basic's answer, and the report says "same as LibreOffice Basic".
-   - **Equal** means the same kind (number, text, error, empty) and, for numbers, within 1e-9 of the value, or 1e-6 for functions using `Single`. One cell that differs means the function is not converted.
+   - They count as Excel's only when Excel wrote the file (`docProps/app.xml`).
+   - **Any other file, or a workbook that was changed since:** the answer the cell shows now. With macros on that is LibreOffice Basic's. A cell that shows an error has no answer to compare with; in an `.xls` file with macros off that is all of them, because LibreOffice drops them on loading.
+   - **Equal** means the same kind (number, text, error) and, for numbers, within 1e-9 of the value. One cell that differs means the function stays VBA, and so do the functions that call it.
 2. **LibreOffice Basic** running the original on generated inputs (`Option VBASupport 1`, LibreOffice 25.2 or newer). For the test suite, not for users' files. Of 199 small probes in 26.8.3, about **40 did not do what Microsoft documents**. It gives 4 for `-2 ^ 2`, never overflows an `Integer`, shares an array on `b = a`, compares `"10" < 9` as text, accepts a negative length in `Mid`, and reads `nn` in `Format` as a weekday. A list of these is kept beside the test, each with the documented answer and its source, so that a match with Basic is not taken as proof there.
 3. **Worked examples from xlib** (`=SubstrFind("One Two Three", "NE ", " THR") -> "#VALUE!"`), written by the author from Excel.
 
@@ -236,7 +242,7 @@ Stacked, each with its tests. Percentages are of the 541 public functions that q
 |---|---|---|---|
 | 1 | **Read and report** (built). `plugin/calc/vba_import/`: get the modules (`survey.py`), parse (`parser.py`, `nodes.py`), list each function with the cells that call it and what stops it from being converted (`scope.py`). | Reads 99% of the functions in the samples | below 95% |
 | 2 | **Translate** (built: `translate.py`, `kinds.py`, `flow.py`, `plugin/scripting/vba.py`). Types, the door, arithmetic, comparison, `If`, `Select Case`, loops, one-dimensional arrays, common text, number and date functions, `vba.py`. No menu yet. | 60% translated; the table in section 6 as tests; Basic and xlib agree | a quiet difference turns up that is neither a rule nor on the list of accepted ones, and cannot be made one |
-| 3 | **Cells.** Replace calls, store the script, compare with saved answers, menu item, report. First version for users. | First test: saved answers are read from an `.xlsm`, filled-down formulas included. Then a real `=PY()` cell through the initialization script, and a wrong translation planted in the test is caught | saved answers cannot be read reliably |
+| 3 | **Cells** (built: `convert.py`, `saved_answers.py`, `dialog.py`). Replace calls, store the script, compare with saved answers, menu item, report. First version for users. | First test: saved answers are read from an `.xlsm`, filled-down formulas included. Then a real `=PY()` cell through the initialization script, and a wrong translation planted in the test is caught | saved answers cannot be read reliably |
 | 4 | **Range arguments** read for their values, also `As Object`. Reading past the end of the range is an error, because VBA would read the next cells. | Enron: 25 of 109 functions, 173,000 of 268,000 cells | |
 | 5 | **More language:** `ParamArray`, arrays in a `Variant`, two dimensions, the `Mid` statement, `IsMissing`, omitted arguments. | At most 80% | it adds less than 10 points |
 | 6 | **`Option Compare Text`, `On Error GoTo`, `CVErr`** | At most 91% | |
@@ -288,6 +294,6 @@ For choosing API additions. "Only this" counts functions that would be convertib
   - `For i = 1 To 2.6` with `i As Long` runs three times if the end is rounded to the counter's type, as the translation does, and twice if not.
   - An untyped argument holding text and compared with a number: Microsoft's page says `"Blue" = 0` is an error. xlib depends on it being false, and its examples show that. When an argument is compared with both text and numbers, the plan follows xlib for text that is not a number and gives an error for numeric text. When it is only used as a number, text is an error at the door.
   - Numbers below 0.0001 turned into text are an error until the second line is known.
-- **Speed.** Each converted call is one `=PY()` evaluation. The busiest Enron workbooks have over 10,000 such cells. PR 3 measures a sheet of that size on the new engine.
+- **Speed.** Each converted call is one `=PY()` evaluation, and takes about 7 milliseconds: 1,200 cells took 9 seconds to compare and 9 to convert. The busiest Enron workbooks have over 10,000 such cells, so about a minute for each.
 
 **Sources.** Microsoft: [comparison operators](https://learn.microsoft.com/en-us/openspecs/microsoft_general_purpose_programming_languages/ms-vbal/f8acd631-55c1-4199-bc1e-022aaab6d9c8) in the VBA language specification and [operator precedence](https://learn.microsoft.com/en-us/office/vba/Language/Reference/User-Interface-Help/operator-precedence). Measured on 2026-12-21 with LibreOffice 26.8.3 and `master` at a51f611.

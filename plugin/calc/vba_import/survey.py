@@ -15,17 +15,20 @@ from plugin.calc.formula_dialect import API_LANGUAGE, GROUP_FUNCTIONS
 from plugin.calc.python.formula_locator_cache import iter_range_formula_texts
 from plugin.calc.vba_import.nodes import Module, Procedure, key
 from plugin.calc.vba_import.parser import parse_module
-from plugin.calc.vba_import.scope import Blocker, Project, blockers
+from plugin.calc.vba_import.scope import Blocker, Project
+from plugin.calc.vba_import.translate import TranslatedFunction, translate
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
 # LibreOffice puts these lines before the text of every imported module, with macros on or off
 # (oox/source/ole/vbamodule.cxx, VbaModule::createModule). Line numbers count without them, as in
 # Excel's editor.
 _IMPORTED_HEADER = "Rem Attribute VBA_ModuleType=VBAModule\nOption VBASupport 1\n"
-# A function name before its bracket; text and quoted sheet names are matched first, and skipped.
-_CALL_RE = re.compile(r"\"(?:[^\"]|\"\")*\"|'(?:[^']|'')*'|(?<![\w.])(?P<name>[^\W\d]\w*)\(")
+# The parts of a formula that say where a call and its arguments end. Text, quoted sheet names and
+# {1;2|3} are matched first, because they can hold brackets and semicolons of their own. {=F()} is an
+# array formula.
+_FORMULA_RE = re.compile(r"\"(?:[^\"]|\"\")*\"|'(?:[^']|'')*'|\{(?!=)(?:\"(?:[^\"]|\"\")*\"|[^\"{}])*\}|(?P<open>(?<![\w.])(?P<name>[^\W\d]\w*)?\()|[;)]")
 
 
 @dataclass(frozen=True)
@@ -40,7 +43,7 @@ class CallingCell:
 class SurveyedFunction:
     procedure: Procedure
     module: Module
-    blockers: list[Blocker]  # empty: the function takes values and returns one
+    python: TranslatedFunction | Blocker  # or what stops it
     cells: list[CallingCell]
 
 
@@ -49,6 +52,8 @@ def read_modules(doc: Any) -> list[Module]:
     modules = []
     libraries = doc.BasicLibraries
     for library_name in libraries.getElementNames():
+        if not libraries.isLibraryLoaded(library_name):  # in an .ods file
+            libraries.loadLibrary(library_name)
         library = libraries.getByName(library_name)
         for module_name in library.getElementNames():
             text = library.getByName(module_name)
@@ -59,7 +64,28 @@ def read_modules(doc: Any) -> list[Module]:
 
 def called_names(formula: str) -> set[str]:
     """``key`` of every function name in *formula*."""
-    return {key(match["name"]) for match in _CALL_RE.finditer(formula) if match["name"]}
+    return {key(match["name"]) for match in _FORMULA_RE.finditer(formula) if match["name"]}
+
+
+def replace_calls(formula: str, replace: Callable[[str, list[str]], str | None]) -> str:
+    """*formula* with ``replace(name, arguments)`` for each call, the inner ones first; None keeps a call."""
+    open_calls: list[tuple[str, list[str]]] = [("", [""])]
+    position = 0
+    for match in _FORMULA_RE.finditer(formula):
+        _name, arguments = open_calls[-1]
+        arguments[-1] += formula[position : match.start()]
+        position = match.end()
+        if match["open"]:
+            open_calls.append((match["name"] or "", [""]))
+        elif match[0] == ";":
+            arguments.append("")
+        elif match[0] == ")":
+            name, arguments = open_calls.pop()
+            new = replace(name, [] if arguments == [""] else arguments) if name else None
+            open_calls[-1][1][-1] += f"{name}({';'.join(arguments)})" if new is None else new
+        else:
+            arguments[-1] += match[0]
+    return open_calls[0][1][-1] + formula[position:]
 
 
 def _formula_cells(doc: Any) -> Iterator[CallingCell]:
@@ -84,5 +110,5 @@ def survey(doc: Any) -> list[SurveyedFunction]:
     for cell in _formula_cells(doc):
         for name in callable_names & called_names(cell.formula):
             cells[name].append(cell)
-    found = blockers(project)
-    return [SurveyedFunction(procedure, module, found[name], cells[name]) for name, (procedure, module) in project.functions.items()]
+    answers = translate(project)
+    return [SurveyedFunction(procedure, module, answers[name], cells[name]) for name, (procedure, module) in project.functions.items()]

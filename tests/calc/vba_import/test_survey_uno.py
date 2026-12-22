@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from plugin.calc.vba_import.scope import Blocker, Reason
 from plugin.calc.vba_import.survey import survey
+from plugin.calc.vba_import.translate import TranslatedFunction
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
 
@@ -39,6 +40,6 @@ def test_survey_uno(ctx, doc):
     assert [(c.sheet, c.column, c.row) for c in found["Tax"].cells] == [(name, 1, 0), (name, 1, 1), (name, 1, 4)]
     assert [(c.column, c.row, c.formula.upper()) for c in found["Stamp"].cells] == [(1, 4, "=STAMP()+TAX(1)")]
     assert found["Max"].cells == []
-    assert found["Tax"].blockers == []
+    assert isinstance(found["Tax"].python, TranslatedFunction)
     # Line 5 in the editor: the two lines LibreOffice adds do not count.
-    assert found["Stamp"].blockers == [Blocker(5, Reason.CHANGES, "Now")]
+    assert found["Stamp"].python == Blocker(5, Reason.CHANGES, "Now")

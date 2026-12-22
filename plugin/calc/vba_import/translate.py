@@ -85,6 +85,8 @@ class TranslatedFunction:
     code: str
     constants: tuple[str, ...]  # the lines that define the module constants it uses
     calls: tuple[str, ...]  # key()s of the functions it calls
+    arguments: tuple[Kind, ...]  # how it uses each one
+    required: int  # how many of them a cell must give
 
 
 # Names a generated one must not take: Python's own, those of the generated code, and those =PY() defines.
@@ -1001,7 +1003,9 @@ class _Function:
             lines.append("return " + self.held_answer())
         name = python_name(procedure.name)
         code = "\n".join([f"def {name}({', '.join(self.signature())}):", *("    " + line for line in lines)])
-        return TranslatedFunction(name, code + "\n", tuple(self.constants.values()), tuple(self.calls))
+        kinds = tuple(self.kinds[key(parameter.name)] or Kind.ANY for parameter in procedure.params)
+        required = sum(not parameter.optional for parameter in procedure.params)
+        return TranslatedFunction(name, code + "\n", tuple(self.constants.values()), tuple(self.calls), kinds, required)
 
     def door(self, name: str) -> str:
         """The line that converts an argument when the function starts."""

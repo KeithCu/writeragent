@@ -9,6 +9,7 @@
  <library:element library:name="LatexInputDialog"/>
  <library:element library:name="SearchDialog"/>
  <library:element library:name="SpreadsheetImportDialog"/>
+ <library:element library:name="VbaReportDialog"/>
  <library:element library:name="PythonScriptDialog"/>
  <library:element library:name="PythonCellEditorDialog"/>
  <library:element library:name="PythonSidebarDialog"/>

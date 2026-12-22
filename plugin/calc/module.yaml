@@ -6,6 +6,8 @@ config_inline: doc
 actions:
   convert_spreadsheet_to_python:
     title: "Convert Sheet to Python..."
+  convert_vba_functions:
+    title: "Convert VBA Functions to Python..."
 
 config:
   max_rows_display:

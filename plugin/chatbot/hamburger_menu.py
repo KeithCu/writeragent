@@ -82,6 +82,7 @@ def show_hamburger_menu(ctx: Any, frame: Any, button_ctrl: Any) -> None:
         if is_calc_doc:
             pos = add_item(popup, "scripting.edit_python_cell", pos, menu_icon_filename("python_cell", ctx=ctx))
             pos = add_item(popup, "calc.convert_spreadsheet_to_python", pos)
+            pos = add_item(popup, "calc.convert_vba_functions", pos)
 
         pos = add_item(popup, "embeddings.search_dialog", pos, STOCK_ICON_SEARCH)
 

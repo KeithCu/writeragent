@@ -287,6 +287,12 @@ def register_core_handlers() -> None:
 
     register_action_handler("calc", "convert_spreadsheet_to_python", _convert_spreadsheet)
 
+    def _convert_vba_functions(frame: Any = None) -> None:
+        from plugin.calc.vba_import.dialog import show_vba_dialog
+        open_dialog_safely(show_vba_dialog, "Failed to open Convert VBA Functions to Python dialog")
+
+    register_action_handler("calc", "convert_vba_functions", _convert_vba_functions)
+
     def _open_search_dialog(frame: Any = None) -> None:
         from plugin.embeddings.search_ui import show_search_dialog
         show_search_dialog(get_ctx())
