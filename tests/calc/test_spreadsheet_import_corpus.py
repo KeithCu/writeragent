@@ -57,7 +57,7 @@ def test_budget_expected_conversions(vectorize):
     model = _load_fixture()
     output, _report = build_converted_output_model(model, vectorize=vectorize)
     for addr, want in expected.items():
-        got = output.cells[addr].formula
+        got = output.get(addr, model.cells[addr].formula)
         assert got == want, f"{addr}: {got!r} != {want!r}"
         if got and got.startswith("=PY("):
             assert "float(" not in got

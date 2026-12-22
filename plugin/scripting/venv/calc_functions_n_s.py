@@ -86,6 +86,7 @@ from .calc_functions_util import (
     with_search_mode,
     yearfrac,
 )
+from .coerce import EmptyCell, HiddenEmptyCell
 
 
 __all__ = [
@@ -416,16 +417,17 @@ def numbers(*args: Any) -> np.ndarray:
     one number) produce NaN (``#NUM!``) instead of Calc's ``#DIV/0!``, and an error token inside
     a range raises ``TypeError`` (``#VALUE!``) in ``np.*``.
     """
-    if len(args) == 1:
+    if len(args) == 1 and not isinstance(args[0], EmptyCell):
         # Speed on large numeric ranges: skip per-cell Python loop when CalcRange/ndarray is already float-dtype.
         arr = np.asarray(args[0])
         if np.issubdtype(arr.dtype, np.floating):
             return arr[~np.isnan(arr)]
     # A logical cell arrives as its number, so a bool inside a reference is not a cell's logical
     # and is skipped like text. A direct or computed TRUE still counts as 1.
+    # VLOOKUP gives a value, so an empty cell it found counts as 0; INDEX gives a reference, and it is skipped.
     cleaned = [
         [v for v in np.asarray(a.values, dtype=object).ravel() if not isinstance(v, (bool, np.bool_))]
-        if isinstance(a, CalcRange) else a
+        if isinstance(a, CalcRange) else float(a) if isinstance(a, HiddenEmptyCell) else cell_value(a)
         for a in args
     ]
     return extract_numeric_array(*cleaned, ignore_bool=False, propagate_nan=False)

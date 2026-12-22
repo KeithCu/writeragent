@@ -6,6 +6,9 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
 from plugin.calc.spreadsheet_import.import_dialog import result_message
 
 
@@ -43,3 +46,22 @@ def test_result_message_is_translated(monkeypatch):
     assert m_msg.startswith("«")
     assert "SUMMARY-7" in m_msg
     assert "B2" in m_msg
+
+
+def test_read_only_document_is_not_converted(monkeypatch):
+    # LibreOffice cannot copy a sheet of a read-only document (an Excel file saved as "read-only recommended").
+    import plugin.calc.spreadsheet_import.import_dialog as dlg_mod
+
+    doc = MagicMock()
+    doc.isReadonly.return_value = True
+    shown = MagicMock()
+    load = MagicMock()
+    monkeypatch.setattr(dlg_mod, "get_desktop", lambda _ctx: SimpleNamespace(getCurrentComponent=lambda: doc))
+    monkeypatch.setattr(dlg_mod, "is_calc", lambda _doc: True)
+    monkeypatch.setattr(dlg_mod, "msgbox", shown)
+    monkeypatch.setattr(dlg_mod, "load_writeragent_dialog", load)
+
+    dlg_mod.show_import_dialog(object())
+
+    assert "read-only" in shown.call_args.args[2]
+    load.assert_not_called()

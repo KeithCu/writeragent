@@ -57,19 +57,19 @@ Aligned with [../enabling_numpy_in_libreoffice.md](../enabling_numpy_in_libreoff
 
 - Embeddings — `plugin/embeddings/`, `WORKER_POOL_EMBEDDINGS`, `embeddings_*` / `embedding` / `langdetect` trusted domains
 - DuckDB — `plugin/scripting/venv/duckdb_sql.py`, picker origin `sql`, `domain=sql`
-- Spreadsheet import — `plugin/calc/spreadsheet_import/` (proposed), `calc.convert_spreadsheet_to_python`
+- Spreadsheet import — `plugin/calc/spreadsheet_import/`, `calc.convert_spreadsheet_to_python`
 - Calc-parity `xl` helpers — **not in LibrePy today**; see [Calc-parity `xl` helpers (deferred)](#calc-parity-xl-helpers-deferred-from-librepy) below.
 - Unbundled prototype / CLI helpers — `plugin/calc/viz_auto_plot.py`, `plugin/calc/forecast_auto_plot.py` (only importers are unbundled prototype tools), `plugin/calc/error_detector.py` (only importers are unbundled `errors.py`, `formulas.py`, `spreadsheet_import/`), and `plugin/calc/excel_py_convert/cli.py` + `__main__.py` (CLI converter is WriterAgent-only).
 - Drawing sample scripts — `plugin/scripting/samples/` (`[Samples]` picker section in `plugin/scripting/sample_scripts.py`; requires `wa.shape` / `writeragent_api`, Writer/Draw/Impress only).
 
 #### Calc-parity `xl` helpers (deferred from LibrePy) {#calc-parity-xl-helpers-deferred-from-librepy}
 
-WriterAgent ships [`plugin/scripting/calc_functions.py`](../../plugin/scripting/calc_functions.py) and [`plugin/scripting/venv/calc_functions_*.py`](../../plugin/scripting/venv/) — **257** Calc/Excel formula parity helpers auto-imported as **`calc`** in the venv (e.g. `calc.sumif(...)`, `calc.xlookup(...)`). They were built so the **prototype** spreadsheet import could emit compact Python instead of pasting inline `def` blocks per workbook ([../calc/spreadsheet-to-python-import.md](../calc/spreadsheet-to-python-import.md), low priority). This is **not** the same as Microsoft Python in Excel’s `xl()` range bridge ([comparison](../calc/spreadsheet-to-python-import.md#microsoft-xl-vs-writeragent-calc)).
+WriterAgent ships [`plugin/scripting/calc_functions.py`](../../plugin/scripting/calc_functions.py) and [`plugin/scripting/venv/calc_functions_*.py`](../../plugin/scripting/venv/) — **371** Calc/Excel formula parity helpers auto-imported as **`calc`** in the venv (e.g. `calc.sumif(...)`, `calc.xlookup(...)`). They were built so the spreadsheet import could emit compact Python instead of pasting inline `def` blocks per workbook ([../calc/spreadsheet-to-python-import.md](../calc/spreadsheet-to-python-import.md)). This is **not** the same as Microsoft Python in Excel’s `xl()` range bridge ([comparison](../calc/spreadsheet-to-python-import.md#microsoft-xl-and-writeragent-calc)).
 
-**LibrePy (core OXT) excludes them for now** (~134 KB source; filtered in [`scripts/librepy_bundle_paths.py`](../../scripts/librepy_bundle_paths.py) via `LIBREPY_CALC_FUNCTIONS_EXCLUDES`). Rationale:
+**LibrePy (core OXT) excludes them for now** (about 350 KB of source; filtered in [`scripts/librepy_bundle_paths.py`](../../scripts/librepy_bundle_paths.py) via `LIBREPY_CALC_FUNCTIONS_EXCLUDES`). Rationale:
 
 - **Minimal core first** — Layers 0–6 should prove `=PY()`, Run Python Script, domain helpers, Monaco, Vision, and TeX before adding spreadsheet-conversion surface area.
-- **Spreadsheet import is WriterAgent-only** — menu, translator, and chat tool are not in the core bundle; nothing in LibrePy menus calls `calc.*` today.
+- **Spreadsheet import is WriterAgent-only** — the menu command and translator are not in the core bundle; nothing in LibrePy menus calls `calc.*` today.
 - **Coverage not fully exercised in core QA** — parity tests live in WriterAgent (`tests/scripting/test_calc_functions.py`); bundling without a core conversion workflow would ship dead weight for most installs.
 
 **What LibrePy still ships:** [`calc_functions_common.py`](../../plugin/scripting/calc_functions_common.py) — row and column caps for the tables the venv helper domains (analysis, forecast, optimize, duckdb_sql) return.
@@ -1186,7 +1186,7 @@ Models are **not** bundled in the OXT; user venv installs them.
 - `[eng L few]` Option B overlay: strip the duplicate `=PY()` add-in, Python menus and bundled `plugin/scripting/` from the WriterAgent OXT so it relies on LibrePy for the Python stack. (§ Still open (option B overlay — not this quality pass))
 - `[eng S few]` Add an `org.extension.librepy` extension dependency to WriterAgent's `description.xml` once the strip lands. (§ 7. Implementation order (lowest risk))
 - `[eng M few]` Verify LibrePy and WriterAgent installed together: one `=PY()` add-in, chat Python tools using the core worker, and a deploy flow that no longer removes the other OXT. (§ 7. Implementation order (lowest risk))
-- `[feature S few]` Re-include the 257 Calc-parity `calc.*` helpers in LibrePy by removing `LIBREPY_CALC_FUNCTIONS_EXCLUDES` once spreadsheet conversion moves into core and parity is validated. (§ Calc-parity `xl` helpers (deferred from LibrePy))
+- `[feature S few]` Re-include the 371 Calc-parity `calc.*` helpers in LibrePy by removing `LIBREPY_CALC_FUNCTIONS_EXCLUDES` once spreadsheet conversion moves into core and parity is validated. (§ Calc-parity `xl` helpers (deferred from LibrePy))
 - `[feature M few]` Page-positioned OCR for Draw and Impress in the Vision helpers. (§ Appendix G — Vision/OCR)
 - `[eng S few]` Wrap `run_writer_mutation_with_optional_review` in an undo group so a `ToolExecutionError` raised mid-write does not leave a partial edit (`[3750]`).
 - `[eng S few]` Sandbox & attach-library follow-ups: make a helper redefined in a cell visible to a named library in the same cell instead of only from the next cell (`[4639]`), reset shared modules in attach tests (`[4648]`), and fix the generated `__getitem__` docstring taking the delete tool's text (`[4660]`).

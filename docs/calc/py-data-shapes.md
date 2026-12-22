@@ -245,14 +245,9 @@ What Python sees after UNO unwrap / pack ([`calc_addin_data.py`](../../plugin/ca
 | Number | `int` or `float` |
 | Logical constant (`TRUE`/`FALSE` in sheet) | Usually **`1.0`/`0.0`** from the add-in bridge (VALUE cells) |
 | UNO boolean (rare on range args) | `bool` |
-| Text | `str` (including literal `"True"` until string-logical coercion) |
+| Text | `str`, also when it reads `TRUE` or `=TRUE()` |
 
-**Logical string coercion (shipped):** text that looks like a logical or formula after import/paste (`"TRUE"`, `"=TRUE()"`, `"True"`) is coerced to Python `bool` in `_unwrap_cell` before packing. Typed Calc logicals that arrive as `1.0`/`0.0` are left numeric.
-
-| What the user sees | Typical Python value |
-| --- | --- |
-| Logical typed in Calc | `1.0` / `0.0` |
-| Formula / plain / Python-style text logicals | `True` / `False` (after coercion) |
+**Text stays text:** a cell that holds the text `TRUE` arrives as the string `"TRUE"`. A logical value arrives as `1.0` or `0.0`.
 
 **Egress:** Python `True` / `False` map to `1.0` / `0.0` (UNO double) in `to_calc_compatible` and `coerce_spill_value`. Calc's Add-In bridge unpacks doubles and strings; returning doubles preserves truthiness across Calc formulas (e.g. `IF(...)`, filters, matrix operations).
 

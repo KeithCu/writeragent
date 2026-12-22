@@ -57,12 +57,12 @@ def test_emit_round_trip_semantics():
 
 def test_emit_unparseable_formula_handled_gracefully():
     cells = {
-        "A1": CellRecord(address="A1", type="formula", value=0, formula="=INVALID(++", number_format=None),
+        "A1": CellRecord(address="A1", type="formula", value=0, formula="=INVALID(++"),
     }
     model = SheetModel(sheet_name="Sheet1", used_range="A1", cells=cells)
     output, report = build_converted_output_model(model, vectorize=True)
 
-    assert output.cells["A1"].formula == "=INVALID(++"
+    assert output == {}
     assert "A1" in report.pass_through
     assert any(todo.address == "A1" for todo in report.skipped)
 
@@ -70,14 +70,13 @@ def test_emit_unparseable_formula_handled_gracefully():
 def test_emit_deep_formula_does_not_abort_sheet():
     deep = "=" + "1+" * 3000 + "1"
     cells = {
-        "A1": CellRecord(address="A1", type="formula", value=0, formula=deep, number_format=None),
-        "B1": CellRecord(address="B1", type="constant", value=3, formula=None, number_format=None),
+        "A1": CellRecord(address="A1", type="formula", value=0, formula=deep),
+        "B1": CellRecord(address="B1", type="constant", value=3, formula=None),
     }
     model = SheetModel(sheet_name="Sheet1", used_range="A1:B1", cells=cells)
     output, report = build_converted_output_model(model, vectorize=False)
 
-    assert output.cells["A1"].formula == deep
-    assert output.cells["B1"].value == 3
+    assert output == {}
     assert any(todo.address == "A1" and todo.reason == "EMIT_ERROR" for todo in report.skipped)
 
 
@@ -89,32 +88,29 @@ def test_emit_one_bad_cell_does_not_abort_sheet(monkeypatch):
 
     monkeypatch.setattr(emit_mod, "emit_py_formula", _boom)
     cells = {
-        "A1": CellRecord(address="A1", type="formula", value=0, formula="=ABS(1)*2", number_format=None),
-        "B1": CellRecord(address="B1", type="formula", value=0, formula="=ROUNDUP(1;0)", number_format=None),
-        "C1": CellRecord(address="C1", type="constant", value=7, formula=None, number_format=None),
+        "A1": CellRecord(address="A1", type="formula", value=0, formula="=ABS(1)*2"),
+        "B1": CellRecord(address="B1", type="formula", value=0, formula="=ROUNDUP(1;0)"),
+        "C1": CellRecord(address="C1", type="constant", value=7, formula=None),
     }
     model = SheetModel(sheet_name="Sheet1", used_range="A1:C1", cells=cells)
     output, report = build_converted_output_model(model, vectorize=False)
 
-    assert output.cells["C1"].value == 7
-    assert output.cells["A1"].formula == "=ABS(1)*2"
-    assert output.cells["B1"].formula == "=ROUNDUP(1;0)"
+    assert output == {}
     assert sorted(t.address for t in report.skipped if t.reason == "EMIT_ERROR") == ["A1", "B1"]
     assert report.converted == []
 
 
 def test_emit_function_free_formula_passes_through_without_reason():
     cells = {
-        "A1": CellRecord(address="A1", type="constant", value=4, formula=None, number_format=None),
-        "B1": CellRecord(address="B1", type="formula", value=8, formula="=A1*2", number_format=None),
-        "C1": CellRecord(address="C1", type="formula", value=0, formula="=1+#N/A", number_format=None),
-        "D1": CellRecord(address="D1", type="formula", value=0, formula="=1+#N/A+ABS(1)", number_format=None),
+        "A1": CellRecord(address="A1", type="constant", value=4, formula=None),
+        "B1": CellRecord(address="B1", type="formula", value=8, formula="=A1*2"),
+        "C1": CellRecord(address="C1", type="formula", value=0, formula="=1+#N/A"),
+        "D1": CellRecord(address="D1", type="formula", value=0, formula="=1+#N/A+ABS(1)"),
     }
     model = SheetModel(sheet_name="Sheet1", used_range="A1:D1", cells=cells)
     output, report = build_converted_output_model(model, vectorize=False)
 
-    assert output.cells["B1"].formula == "=A1*2"
-    assert output.cells["C1"].formula == "=1+#N/A"
+    assert output == {}
     assert report.pass_through == ["B1", "C1", "D1"]
     assert [(t.address, t.reason) for t in report.skipped] == [("D1", "PARSE_ERROR")]
 
@@ -122,37 +118,37 @@ def test_emit_function_free_formula_passes_through_without_reason():
 def test_emit_long_function_free_chain_is_not_reported():
     chain = "=" + "1+" * 600 + "1"
     cells = {
-        "A1": CellRecord(address="A1", type="formula", value=601, formula=chain, number_format=None),
+        "A1": CellRecord(address="A1", type="formula", value=601, formula=chain),
     }
     model = SheetModel(sheet_name="Sheet1", used_range="A1", cells=cells)
     output, report = build_converted_output_model(model, vectorize=False)
 
-    assert output.cells["A1"].formula == chain
+    assert output == {}
     assert report.pass_through == ["A1"]
     assert report.skipped == []
 
 
 def test_emit_vector_pass_keeps_text_format_per_cell():
     cells = {
-        "A1": CellRecord(address="A1", type="constant", value=1, formula=None, number_format=None),
-        "A2": CellRecord(address="A2", type="constant", value=2, formula=None, number_format=None),
-        "A3": CellRecord(address="A3", type="constant", value=3, formula=None, number_format=None),
-        "B1": CellRecord(address="B1", type="formula", value="1.0", formula='=TEXT(A1;"0.0")', number_format=None),
-        "B2": CellRecord(address="B2", type="formula", value="2.0", formula='=TEXT(A2;"0.0")', number_format=None),
-        "B3": CellRecord(address="B3", type="formula", value="3.0", formula='=TEXT(A3;"0.0")', number_format=None),
-        "C1": CellRecord(address="C1", type="formula", value=2, formula="=ABS(A1)*2", number_format=None),
-        "C2": CellRecord(address="C2", type="formula", value=4, formula="=ABS(A2)*2", number_format=None),
-        "C3": CellRecord(address="C3", type="formula", value=6, formula="=ABS(A3)*2", number_format=None),
+        "A1": CellRecord(address="A1", type="constant", value=1, formula=None),
+        "A2": CellRecord(address="A2", type="constant", value=2, formula=None),
+        "A3": CellRecord(address="A3", type="constant", value=3, formula=None),
+        "B1": CellRecord(address="B1", type="formula", value="1.0", formula='=TEXT(A1;"0.0")'),
+        "B2": CellRecord(address="B2", type="formula", value="2.0", formula='=TEXT(A2;"0.0")'),
+        "B3": CellRecord(address="B3", type="formula", value="3.0", formula='=TEXT(A3;"0.0")'),
+        "C1": CellRecord(address="C1", type="formula", value=2, formula="=ABS(A1)*2"),
+        "C2": CellRecord(address="C2", type="formula", value=4, formula="=ABS(A2)*2"),
+        "C3": CellRecord(address="C3", type="formula", value=6, formula="=ABS(A3)*2"),
     }
     model = SheetModel(sheet_name="Sheet1", used_range="A1:C3", cells=cells)
     output, report = build_converted_output_model(model, vectorize=True)
 
-    assert output.cells["B1"].formula == '=PY("calc.fmt(data, \'0.0\')";A1)'
-    assert output.cells["B2"].formula == '=PY("calc.fmt(data, \'0.0\')";A2)'
-    assert output.cells["B3"].formula == '=PY("calc.fmt(data, \'0.0\')";A3)'
-    assert output.cells["C1"].formula == '=PY("(np.abs(calc.num(np.asarray(data[0]).ravel(), 1)) * 2)[int(data[1])]";A1:A3;0)'
-    assert output.cells["C2"].formula == '=PY("(np.abs(calc.num(np.asarray(data[0]).ravel(), 1)) * 2)[int(data[1])]";A1:A3;1)'
-    assert output.cells["C3"].formula == '=PY("(np.abs(calc.num(np.asarray(data[0]).ravel(), 1)) * 2)[int(data[1])]";A1:A3;2)'
+    assert output["B1"] == '=PY("calc.fmt(data, \'0.0\')";A1)'
+    assert output["B2"] == '=PY("calc.fmt(data, \'0.0\')";A2)'
+    assert output["B3"] == '=PY("calc.fmt(data, \'0.0\')";A3)'
+    assert output["C1"] == '=PY("(np.abs(calc.num(np.asarray(data[0]).ravel(), 1)) * 2)[int(data[1])]";A1:A3;0)'
+    assert output["C2"] == '=PY("(np.abs(calc.num(np.asarray(data[0]).ravel(), 1)) * 2)[int(data[1])]";A1:A3;1)'
+    assert output["C3"] == '=PY("(np.abs(calc.num(np.asarray(data[0]).ravel(), 1)) * 2)[int(data[1])]";A1:A3;2)'
     assert report.skipped == []
 
 
@@ -162,19 +158,19 @@ def test_emit_vector_pass_values_match_each_row():
     import plugin.scripting.calc_functions as calc
 
     cells = {
-        "A1": CellRecord(address="A1", type="constant", value=-1, formula=None, number_format=None),
-        "A2": CellRecord(address="A2", type="constant", value=2, formula=None, number_format=None),
-        "A3": CellRecord(address="A3", type="constant", value=-3, formula=None, number_format=None),
-        "B1": CellRecord(address="B1", type="formula", value=1, formula="=ABS(A1)*2-1", number_format=None),
-        "B2": CellRecord(address="B2", type="formula", value=3, formula="=ABS(A2)*2-1", number_format=None),
-        "B3": CellRecord(address="B3", type="formula", value=5, formula="=ABS(A3)*2-1", number_format=None),
+        "A1": CellRecord(address="A1", type="constant", value=-1, formula=None),
+        "A2": CellRecord(address="A2", type="constant", value=2, formula=None),
+        "A3": CellRecord(address="A3", type="constant", value=-3, formula=None),
+        "B1": CellRecord(address="B1", type="formula", value=1, formula="=ABS(A1)*2-1"),
+        "B2": CellRecord(address="B2", type="formula", value=3, formula="=ABS(A2)*2-1"),
+        "B3": CellRecord(address="B3", type="formula", value=5, formula="=ABS(A3)*2-1"),
     }
     model = SheetModel(sheet_name="Sheet1", used_range="A1:B3", cells=cells)
     output, _unused_report = build_converted_output_model(model, vectorize=True)
 
     col_data = np.asarray([[-1], [2], [-3]])
     for idx, addr in enumerate(("B1", "B2", "B3")):
-        parsed = PyFormula.parse(output.cells[addr].formula or "")
+        parsed = PyFormula.parse(output[addr])
         assert parsed is not None
         assert parsed.data_args() == ["A1:A3", str(idx)]
         ns: dict[str, object] = {"data": [col_data, idx], "np": np, "calc": calc}
@@ -184,38 +180,38 @@ def test_emit_vector_pass_values_match_each_row():
 
 def test_emit_vector_pass_keeps_unsafe_columns_per_cell():
     cells = {
-        "A1": CellRecord(address="A1", type="constant", value=1, formula=None, number_format=None),
-        "A2": CellRecord(address="A2", type="constant", value=2, formula=None, number_format=None),
-        "B1": CellRecord(address="B1", type="constant", value=10, formula=None, number_format=None),
-        "B2": CellRecord(address="B2", type="constant", value=20, formula=None, number_format=None),
-        "H1": CellRecord(address="H1", type="constant", value="txt1", formula=None, number_format=None),
-        "H2": CellRecord(address="H2", type="constant", value="txt2", formula=None, number_format=None),
-        "D1": CellRecord(address="D1", type="formula", value=11, formula="=ABS(A1)+ABS(B1)", number_format=None),
-        "D2": CellRecord(address="D2", type="formula", value=22, formula="=ABS(A2)+ABS(B2)", number_format=None),
-        "E1": CellRecord(address="E1", type="formula", value="txt", formula="=LEFT(H1;3)", number_format=None),
-        "E2": CellRecord(address="E2", type="formula", value="txt", formula="=LEFT(H2;3)", number_format=None),
-        "F1": CellRecord(address="F1", type="formula", value="1A1", formula='=ABS(A1)&"A1"', number_format=None),
-        "F2": CellRecord(address="F2", type="formula", value="2A2", formula='=ABS(A2)&"A2"', number_format=None),
+        "A1": CellRecord(address="A1", type="constant", value=1, formula=None),
+        "A2": CellRecord(address="A2", type="constant", value=2, formula=None),
+        "B1": CellRecord(address="B1", type="constant", value=10, formula=None),
+        "B2": CellRecord(address="B2", type="constant", value=20, formula=None),
+        "H1": CellRecord(address="H1", type="constant", value="txt1", formula=None),
+        "H2": CellRecord(address="H2", type="constant", value="txt2", formula=None),
+        "D1": CellRecord(address="D1", type="formula", value=11, formula="=ABS(A1)+ABS(B1)"),
+        "D2": CellRecord(address="D2", type="formula", value=22, formula="=ABS(A2)+ABS(B2)"),
+        "E1": CellRecord(address="E1", type="formula", value="txt", formula="=LEFT(H1;3)"),
+        "E2": CellRecord(address="E2", type="formula", value="txt", formula="=LEFT(H2;3)"),
+        "F1": CellRecord(address="F1", type="formula", value="1A1", formula='=ABS(A1)&"A1"'),
+        "F2": CellRecord(address="F2", type="formula", value="2A2", formula='=ABS(A2)&"A2"'),
     }
     model = SheetModel(sheet_name="Sheet1", used_range="A1:H2", cells=cells)
     vec_out, _unused_r1 = build_converted_output_model(model, vectorize=True)
     cell_out, _unused_r2 = build_converted_output_model(model, vectorize=False)
 
     for addr in ("D1", "D2", "E1", "E2", "F1", "F2"):
-        assert vec_out.cells[addr].formula == cell_out.cells[addr].formula
-    assert "'A2'" in (vec_out.cells["F2"].formula or "")
+        assert vec_out[addr] == cell_out[addr]
+    assert "'A2'" in (vec_out["F2"])
 
 
 def test_emit_vector_pass_survives_sheet_and_digit_names():
     cells = {
-        "A1": CellRecord(address="A1", type="constant", value=45000, formula=None, number_format=None),
-        "A2": CellRecord(address="A2", type="constant", value=45001, formula=None, number_format=None),
-        "B1": CellRecord(address="B1", type="constant", value=45030, formula=None, number_format=None),
-        "B2": CellRecord(address="B2", type="constant", value=45031, formula=None, number_format=None),
-        "C1": CellRecord(address="C1", type="formula", value=1, formula="=ABS(Sheet2.A1)", number_format=None),
-        "C2": CellRecord(address="C2", type="formula", value=2, formula="=ABS(Sheet2.A2)", number_format=None),
-        "D1": CellRecord(address="D1", type="formula", value=30, formula="=DAYS360(A1;B1)", number_format=None),
-        "D2": CellRecord(address="D2", type="formula", value=30, formula="=DAYS360(A2;B2)", number_format=None),
+        "A1": CellRecord(address="A1", type="constant", value=45000, formula=None),
+        "A2": CellRecord(address="A2", type="constant", value=45001, formula=None),
+        "B1": CellRecord(address="B1", type="constant", value=45030, formula=None),
+        "B2": CellRecord(address="B2", type="constant", value=45031, formula=None),
+        "C1": CellRecord(address="C1", type="formula", value=1, formula="=ABS(Sheet2.A1)"),
+        "C2": CellRecord(address="C2", type="formula", value=2, formula="=ABS(Sheet2.A2)"),
+        "D1": CellRecord(address="D1", type="formula", value=30, formula="=DAYS360(A1;B1)"),
+        "D2": CellRecord(address="D2", type="formula", value=30, formula="=DAYS360(A2;B2)"),
     }
     model = SheetModel(sheet_name="Sheet1", used_range="A1:D2", cells=cells)
     _unused_out, report = build_converted_output_model(model, vectorize=True)
@@ -226,9 +222,9 @@ def test_emit_vector_pass_survives_sheet_and_digit_names():
 
 def test_emit_passes_the_document_search_settings_to_each_cell():
     cells = {
-        "A1": CellRecord(address="A1", type="constant", value="D.", formula=None, number_format=None),
-        "B1": CellRecord(address="B1", type="formula", value=1.0, formula='=COUNTIF(C1:C2;A1)', number_format=None),
+        "A1": CellRecord(address="A1", type="constant", value="D.", formula=None),
+        "B1": CellRecord(address="B1", type="formula", value=1.0, formula='=COUNTIF(C1:C2;A1)'),
     }
     model = SheetModel(sheet_name="Sheet1", used_range="A1:C2", cells=cells, search_mode="r")
     output, _unused_report = build_converted_output_model(model, vectorize=False)
-    assert (output.cells["B1"].formula or "").startswith('=PY("calc.searching(\'r\', lambda: calc.countif(')
+    assert (output["B1"]).startswith('=PY("calc.searching(\'r\', lambda: calc.countif(')

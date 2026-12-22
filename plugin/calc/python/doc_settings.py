@@ -9,7 +9,7 @@ The ``calc.*`` helpers run with no office, so each ``=PY()`` call sends the bloc
 The block is read through UNO once per document, normally from the open event, and kept on the
 document's ``WorkbookState``, so a recalculation makes no UNO calls for it. Settings are assumed
 not to change while the document is open; Reset Python Session drops the block so the next
-call reads it again. See docs/framework/calc-document-settings.md.
+call reads it again. See docs/calc/spreadsheet-to-python-import.md.
 """
 
 from __future__ import annotations
