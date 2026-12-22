@@ -830,6 +830,8 @@ def test_trim():
 
 
 def test_value():
+    assert calc.value("TRUE") == 1.0
+    assert calc.value("false ") == 0.0
     assert calc.value("1,234") == 1234.0
     assert calc.value("1,234.50") == 1234.5
     assert calc.value("$1,234.50") == 1234.5

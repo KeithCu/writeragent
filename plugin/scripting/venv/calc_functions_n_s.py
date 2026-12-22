@@ -71,6 +71,7 @@ from .calc_functions_util import (
     npf_period_payment,
     npf_result,
     parse_number_text,
+    text_to_serial,
     parse_weekend,
     propagate_errors,
     py_str,
@@ -107,6 +108,7 @@ __all__ = [
     "nper",
     "npv",
     "num",
+    "number",
     "numbers",
     "numbervalue",
     "oct2bin",
@@ -196,8 +198,9 @@ def n(val: Any) -> float:
 def num(val: Any, ref: int = 0) -> Any:
     """A one-value argument of a numeric function, converted the way Calc's GetDouble does.
 
-    TRUE and FALSE are 1 and 0, a blank is 0, text that is a number ("1", " -2.5", "50%") is
-    that number, the text TRUE or FALSE (any case) is 1 or 0, and other text is #VALUE! (ScInterpreter::ConvertStringToValue with the default
+    TRUE and FALSE are 1 and 0, a blank is 0, text that is a number or a date ("1", " -2.5", "50%",
+    "2001-01-02") is that number, the text TRUE or FALSE (any case) is 1 or 0, and other text is
+    #VALUE! (ScInterpreter::ConvertStringToValue with the default
     "Generate #VALUE! error" setting). An error value is passed on. A range or an array (the
     function then works cell by cell, as inside SUMPRODUCT) is converted cell by cell and keeps
     its shape; a range of numbers is returned unchanged.
@@ -233,9 +236,23 @@ def num(val: Any, ref: int = 0) -> Any:
         if logical is not None:
             # Calc's number scanner reads the text TRUE and FALSE: ROUND("TRUE";0) is 1.
             return logical
-        parsed = parse_number_text(val.strip(), for_value=True) if val.strip() else None
+        # The date patterns are slow, and a column of names or "n/a" would try them all in every cell.
+        parsed = text_to_serial(val) if any(ch.isdigit() for ch in val) else None
         return VALUE_NAN if parsed is None else parsed
     return val
+
+
+def number(val: Any) -> Any:
+    """The number that arithmetic reads from a cell or text holding "5", "50%", "2001-01-02" or "TRUE".
+
+    Python's own operators would join or repeat the text: "5" * 2 is "55". Text that is no number
+    raises #VALUE!, so a comparison around the arithmetic cannot treat the error as an ordinary
+    value: IFERROR(IF("foo"+1<=1;0;1);"bad") is "bad".
+    """
+    n = num(val, 1)
+    if isinstance(n, float) and math.isnan(n):
+        raise CalcErrorValue(n)
+    return n
 
 
 @propagate_errors

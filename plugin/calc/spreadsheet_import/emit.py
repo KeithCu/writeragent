@@ -34,9 +34,11 @@ def emit_py_formula(code: str, data_ranges: list[str], *, sheet_bounds: dict[str
     return PyFormula.compose(readable_code(code, MAX_CODE_CHARS), clipped)
 
 
-def _translate_or_none(addr: str, formula: str, search_mode: str = "", names: dict[str, str] | None = None) -> TranslationResult | None:
+def _translate_or_none(addr: str, formula: str, model: SheetModel, text_cells: set[str]) -> TranslationResult | None:
     try:
-        return translate_formula(formula, cell_addr=addr, functions_only=True, search_mode=search_mode, names=names)
+        return translate_formula(
+            formula, cell_addr=addr, functions_only=True, search_mode=model.search_mode, names=model.names, text_cells=text_cells
+        )
     except Exception:
         # parse/_emit recurse the AST; RecursionError escapes translate_formula
         # (it catches only ValueError/TypeError/IndexError/TranslationError).
@@ -50,8 +52,9 @@ def build_converted_output_model(model: SheetModel, *, vectorize: bool, sheet_bo
     report = ConversionReport()
     circular = {addr for group in model.circular_groups for addr in group}
 
+    text_cells = {addr for addr, rec in model.cells.items() if rec.type != "error" and isinstance(rec.value, str) and rec.value}
     translations = {
-        addr: _translate_or_none(addr, rec.formula, model.search_mode, model.names)
+        addr: _translate_or_none(addr, rec.formula, model, text_cells)
         for addr, rec in sorted(model.cells.items())
         if rec.type in ("formula", "error") and rec.formula and addr not in circular
     }

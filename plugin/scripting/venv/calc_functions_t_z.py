@@ -22,6 +22,7 @@ import numpy as np
 from plugin.scripting.calc_range import CalcRange
 
 from .calc_functions_util import (
+    _LOGICAL_TEXT,
     calc_vdb,
     map_number_args,
     date_part,
@@ -587,6 +588,8 @@ def _value_scalar(text: Any) -> float:
     s = py_str(text).strip()
     if not s:
         return ILLEGAL_ARGUMENT_NAN
+    if s.upper() in _LOGICAL_TEXT:
+        return _LOGICAL_TEXT[s.upper()]
 
     # Accept "$", "€", "£", "¥" as a leading sign only, and both "-$5" and "$-5" (the venv has no
     # document locale, so EUR/GBP/JPY prefixes are accepted on purpose). Known gaps: trailing currency
