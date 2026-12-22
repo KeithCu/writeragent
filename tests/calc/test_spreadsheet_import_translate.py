@@ -1901,6 +1901,33 @@ def test_quoted_errors_are_text_and_logicals_are_numbers(formula, expected):
 
 
 @pytest.mark.parametrize(
+    ("spaced", "plain"),
+    [
+        pytest.param("=SUM( A1:A3 )", "=SUM(A1:A3)", id="inside_parentheses"),
+        pytest.param("=A1 + B1", "=A1+B1", id="around_operator"),
+        pytest.param("=(A1 )*2", "=(A1)*2", id="before_close"),
+        pytest.param("=SUMPRODUCT($K$4:$K$9 * $J$4:$J$9;$L$4:$L$9=L4)", "=SUMPRODUCT($K$4:$K$9*$J$4:$J$9;$L$4:$L$9=L4)", id="range_product"),
+        pytest.param("=IPMT(0.06/52; 30; 4*52; 8000; 0 ;1)", "=IPMT(0.06/52;30;4*52;8000;0;1)", id="before_separator"),
+        pytest.param('=COUNTIFS(AF2:AF7; "<" & AF6;AG2:AG7;"<" & AG4)', '=COUNTIFS(AF2:AF7;"<"&AF6;AG2:AG7;"<"&AG4)', id="around_concat"),
+        pytest.param('=TEXT(4.34 ;"0.0")', '=TEXT(4.34;"0.0")', id="number_then_separator"),
+        pytest.param('=SWITCH( I2; 1; "Amy"; "x" )', '=SWITCH(I2;1;"Amy";"x")', id="function_padding"),
+    ],
+)
+def test_spaces_in_a_formula_are_ignored(spaced, plain):
+    # The tokenizer peeked past a space with next(), which moved on and lost tokens.
+    res = translate_formula(spaced, "Z1")
+    assert res.ok, res.reason
+    assert res == translate_formula(plain, "Z1")
+
+
+def test_space_between_two_ranges_stays_native():
+    # A space between two references is an intersection, which is not translated.
+    res = translate_formula("=SUM(A1:A3 B2:B5)", "Z1")
+    assert not res.ok
+    assert res.reason == "PARSE_ERROR"
+
+
+@pytest.mark.parametrize(
     ("formula", "expected"),
     [
         # A quoted error is text, also when an IF branch gives it to ISNA or TYPE.
