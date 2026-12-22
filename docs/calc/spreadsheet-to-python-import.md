@@ -313,7 +313,7 @@ Uses existing Monaco dual-save pattern ([../scripting/monaco-editor-dev-plan.md]
 
 ### `calc` Calc-parity helpers (spreadsheet import)
 
-Complex Calc functions that need shared semantics (SUMIF, XLOOKUP, FILTER, SUBTOTAL, date helpers, etc.) emit **`calc.*` calls** — not pasted `def` blocks. The venv sandbox auto-imports [`plugin.scripting.calc_functions`](../../plugin/scripting/calc_functions.py) as **`calc`** (same mechanism as `np` / `pd`). The alias used to be `xl`; it was renamed so Microsoft’s Excel data-bridge `xl()` can own that name (binding-only over `=PY` data args — [`excel_xl.py`](../../plugin/scripting/excel_xl.py)).
+Complex Calc functions that need shared semantics (SUMIF, XLOOKUP, FILTER, date helpers, etc.) emit **`calc.*` calls** — not pasted `def` blocks. The venv sandbox auto-imports [`plugin.scripting.calc_functions`](../../plugin/scripting/calc_functions.py) as **`calc`** (same mechanism as `np` / `pd`). The alias used to be `xl`; it was renamed so Microsoft’s Excel data-bridge `xl()` can own that name (binding-only over `=PY` data args — [`excel_xl.py`](../../plugin/scripting/excel_xl.py)).
 
 ```calc
 =PY("calc.sumif(data[0], \">10\", data[1])"; A1:A5; B1:B5)
@@ -778,7 +778,7 @@ Use `list_functions` (chat tool) against a live Calc session for the authoritati
 | `ACOSH` | Shipped |
 | `ACOT` | Shipped |
 | `ACOTH` | Shipped |
-| `AGGREGATE` | Shipped |
+| `AGGREGATE` | Shipped for options 4 and 6; the others skip hidden rows or nested totals and stay native |
 | `ASIN` | Shipped |
 | `ASINH` | Shipped |
 | `ATAN` | Shipped |
@@ -830,7 +830,7 @@ Use `list_functions` (chat tool) against a live Calc session for the authoritati
 | `SINH` | Shipped |
 | `SQRT` | Shipped |
 | `SQRTPI` | Shipped |
-| `SUBTOTAL` | Shipped |
+| `SUBTOTAL` | Native: skips filtered rows and nested subtotals, which `=PY()` cannot see |
 | `SUM` | Shipped |
 | `SUMIF` | Shipped |
 | `SUMIFS` | Shipped |

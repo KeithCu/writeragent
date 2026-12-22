@@ -209,7 +209,8 @@ _TWO_DIGIT_YEAR_START = 1930
 def date(year: Any, month: Any, day: Any) -> float:
     # ScGetDate / GetDateSerial (interpr2.cxx): a negative year is Err:502, a year below 100
     # takes the two-digit year rule, and months and days past their range roll over into the
-    # next month or year (DATE(2000;14;1) is 2001-02-01, DATE(1900;1;32) is 1900-02-01).
+    # next month or year (DATE(2000;14;1) is 2001-02-01, DATE(1900;1;32) is 1900-02-01). A day
+    # before the Gregorian calendar began is #VALUE!: DATE(A1-1900;12;1) with 2001 in A1 is year 101.
     y, m, d = whole_number(year), whole_number(month), whole_number(day)
     if y < 0:
         return ILLEGAL_ARGUMENT_NAN
@@ -219,9 +220,10 @@ def date(year: Any, month: Any, day: Any) -> float:
     y += (m - 1) // 12
     m = (m - 1) % 12 + 1
     try:
-        return date_to_serial(dt.date(y, m, 1) + dt.timedelta(days=d - 1))
+        day_date = dt.date(y, m, 1) + dt.timedelta(days=d - 1)
     except (ValueError, OverflowError):
         return ILLEGAL_ARGUMENT_NAN
+    return date_to_serial(day_date) if day_date >= dt.date(1582, 10, 15) else VALUE_NAN
 
 
 @propagate_errors
