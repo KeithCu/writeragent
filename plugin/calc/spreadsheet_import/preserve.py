@@ -31,29 +31,22 @@ def copy_sheet(sheets: Any, source: Any, name: str) -> Any:
     """
     sheets.copyByName(source.getName(), name, sheets.getCount())
     target = sheets.getByName(name)
-    # Only the block that holds the formulas: a value in a far corner of the sheet must not make this huge.
-    blocks = source.queryContentCells(CELL_FLAG_FORMULA).getRangeAddresses()
-    if not blocks:
-        return target
-    left, top = min(b.StartColumn for b in blocks), min(b.StartRow for b in blocks)
-    right, bottom = max(b.EndColumn for b in blocks), max(b.EndRow for b in blocks)
-
-    def formulas(sheet: Any) -> Any:
-        return sheet.getCellRangeByPosition(left, top, right, bottom).getFormulaArray()
-
-    for row, (wanted, copied) in enumerate(zip(formulas(source), formulas(target)), top):
-        for col, (formula, copy) in enumerate(zip(wanted, copied), left):
-            if formula == copy:
-                continue
-            cell = target.getCellByPosition(col, row)
-            if formula.startswith("{="):
-                if cell.getFormula() == formula:
-                    continue  # set with an earlier cell of the same array
-                cursor = target.createCursorByRange(cell)
-                cursor.collapseToCurrentArray()
-                cursor.setArrayFormula(formula[1:-1])
-            else:
-                cell.setFormula(formula)
+    for block in source.queryContentCells(CELL_FLAG_FORMULA).getRangeAddresses():
+        area = (block.StartColumn, block.StartRow, block.EndColumn, block.EndRow)
+        wanted, copied = (sheet.getCellRangeByPosition(*area).getFormulaArray() for sheet in (source, target))
+        for row, (wanted_row, copied_row) in enumerate(zip(wanted, copied), block.StartRow):
+            for col, (formula, copy) in enumerate(zip(wanted_row, copied_row), block.StartColumn):
+                if formula == copy:
+                    continue
+                cell = target.getCellByPosition(col, row)
+                if formula.startswith("{="):
+                    if cell.getFormula() == formula:
+                        continue  # set with an earlier cell of the same array
+                    cursor = target.createCursorByRange(cell)
+                    cursor.collapseToCurrentArray()
+                    cursor.setArrayFormula(formula[1:-1])
+                else:
+                    cell.setFormula(formula)
     return target
 
 

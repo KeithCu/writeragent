@@ -51,7 +51,7 @@ Long lists are cut. When verify put formulas back, those cells are in the list t
 
 Only cells that convert are written. Formats, colors, widths, names, charts and pivot tables stay as they were. A spreadsheet that is open read-only has to be switched to Edit Mode first, because Calc does not copy its sheets.
 
-The copy also holds the `=PY()` cells the sheet already had. If such a cell spills its result into the cells next to it, there are now two with the same code, and neither updates its spill until one of the sheets is deleted. Copying a sheet by hand does the same.
+The copy also holds the `=PY()` cells the sheet already had. If such a cell spills its result into the cells next to it, there are now two with the same code, and neither updates its spill until you delete the copy. To keep the copy instead, delete the original and clear the old spilled cells on the copy. Copying a sheet by hand does the same.
 
 ## What converts and what stays
 
@@ -158,10 +158,10 @@ It is a plain dict. Every key may be missing, and then the helpers use Calc's de
 
 | Keys | From | Used by |
 | --- | --- | --- |
-| `null_date` | the document's `NullDate` | all date helpers |
+| `null_date`, as `[year, month, day]` | the document's `NullDate` | all date helpers |
 | `search` (`w`, `r` or `p`, then `x` for part of a cell), `ignore_case` | the document's Calculate options | criteria and lookups; `=` and `<>` on text |
 | `calc_as_shown` | the same | nothing yet |
-| `locale`, separators, `am`, `pm`, `general`, `true_word`, `false_word`, quarters, months, days, `week_start`, `week_min_days`, `calendar`, `format_currency`, `format_currency_code` | the office's locale setting, through `LocaleData` | `TEXT()` |
+| `locale`, `decimal_sep`, `group_sep` and the other separators, `am`, `pm`, `general`, `true_word`, `false_word`, quarters, months, days, `week_start`, `week_min_days`, `calendar`, `format_currency`, `format_currency_code` | the office's locale setting, through `LocaleData` | `TEXT()` |
 | `date_order`, `currency` | the same | nothing yet: meant for `DATEVALUE` and `VALUE` |
 
 With no block, text compares without case, as in Excel. A new Calc document is case sensitive, and the block says so.

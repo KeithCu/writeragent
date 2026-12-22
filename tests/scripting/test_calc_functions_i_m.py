@@ -954,3 +954,5 @@ def test_average_of_an_empty_cell_a_lookup_found():
     cells = CalcRange([[1, None], [2, 5]])
     assert calc.numbers(calc.index(cells, 1, 2)).tolist() == []
     assert calc.numbers(calc.vlookup(1, cells, 2, 0)).tolist() == [0.0]
+    assert [calc.count(calc.index(cells, 1, 2)), calc.count(calc.vlookup(1, cells, 2, 0))] == [0, 1]
+    assert [calc.counta(calc.index(cells, 1, 2)), calc.counta(calc.vlookup(1, cells, 2, 0))] == [0, 1]
