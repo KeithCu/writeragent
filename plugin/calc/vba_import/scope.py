@@ -325,7 +325,7 @@ class _Scope:
             if not (keys[0] in self.ranges and _RANGE_READS.issuperset(keys[1:])):
                 self.add(Reason.OBJECT, word)
         elif keys[0] in _FUNCTION_MODULES and len(names) == 2:
-            if keys[1] in self.project.functions:  # VBA.Abs, where the workbook has an Abs of its own
+            if key(split_type_suffix(names[1])[0]) in self.project.functions:  # VBA.Abs, where the workbook has an Abs of its own
                 self.add(Reason.NOT_YET, word)
             self.check_name(names[1])
         elif keys[0] == "worksheetfunction" or keys[:2] == ["application", "worksheetfunction"]:
