@@ -30,6 +30,7 @@ TEXT_NS = "{urn:oasis:names:tc:opendocument:xmlns:text:1.0}"
 XML_NS = "{http://www.w3.org/XML/1998/namespace}"
 _ODF_PARAGRAPH_TAGS = (f"{TEXT_NS}p", f"{TEXT_NS}h")
 W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+_DOCX_REMOVED_TAGS = (f"{W_NS}del", f"{W_NS}moveFrom")
 
 _LANGDETECT_SAMPLE_MAX = 8000
 
@@ -489,6 +490,20 @@ def load_docx_style_locale_map(styles_root: Element | None, doc_default: str | N
     return style_map
 
 
+def _docx_current_paragraphs(el: Element) -> Iterator[Element]:
+    """Yield the paragraphs that are still in the document.
+
+    Text inside a deleted text box is not marked as deleted itself; only the
+    ``w:del`` around the box says so.
+    """
+    for child in el:
+        if child.tag in _DOCX_REMOVED_TAGS:
+            continue
+        if child.tag == f"{W_NS}p":
+            yield child
+        yield from _docx_current_paragraphs(child)
+
+
 def _docx_current_runs(el: Element) -> Iterator[Element]:
     """Yield the ``w:r`` runs of one ``w:p`` that belong to the document's current text.
 
@@ -501,7 +516,7 @@ def _docx_current_runs(el: Element) -> Iterator[Element]:
     for child in el:
         if child.tag == f"{W_NS}r":
             yield child
-        elif child.tag not in (f"{W_NS}del", f"{W_NS}moveFrom"):
+        elif child.tag not in _DOCX_REMOVED_TAGS:
             yield from _docx_current_runs(child)
 
 
@@ -512,7 +527,7 @@ def _docx_paragraph_runs_from_document(
     doc_default: str | None,
 ) -> list[tuple[str, list[LocaleTextRun]]]:
     paragraphs: list[tuple[str, list[LocaleTextRun]]] = []
-    for p_el in document_root.iter(f"{W_NS}p"):
+    for p_el in _docx_current_paragraphs(document_root):
         p_pr = p_el.find(f"{W_NS}pPr")
         para_style_id: str | None = None
         if p_pr is not None:

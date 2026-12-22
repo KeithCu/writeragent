@@ -247,6 +247,14 @@ def test_extract_docx_paragraph_runs_mixed_locales(tmp_path: Path) -> None:
             ["Body.", "Text box."],
             id="text-box-is-its-own-paragraph",
         ),
+        pytest.param(
+            """<w:r><w:t>Body.</w:t></w:r>
+            <w:del w:id="1" w:author="A"><w:r><w:pict><w:txbxContent>
+            <w:p><w:r><w:t>Deleted text box.</w:t></w:r></w:p>
+            </w:txbxContent></w:pict></w:r></w:del>""",
+            ["Body."],
+            id="deleted-text-box",
+        ),
     ],
 )
 def test_extract_docx_paragraph_runs_reads_current_text(tmp_path: Path, paragraph_xml: str, expected: list[str]) -> None:
