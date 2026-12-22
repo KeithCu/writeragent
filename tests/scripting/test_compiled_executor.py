@@ -192,6 +192,10 @@ def test_same_value_as_cpython_on_both_engines(either: LocalPythonExecutor, code
         ("x = [1]\nx += [2]", [1, 2]),
         ("if True:\n    7\n    None", 7),
         ("for i in range(3):\n    i * 2", 4),
+        ("x = {'a': 1}\nx['a'] *= 3", 3),
+        ("x = [1, 2, 3]\nx[:2] += [4]", [1, 2, 4]),
+        ("x = [0]\nfor i in range(3): x[0] += i", 3),
+        ("class P: n = 1\np = P()\np.n += 2", 3),
         ("for i in range(3):\n    if i == 1: i * 10", 10),
         ("while False: 1", None),
         ("import math", None),
@@ -377,6 +381,10 @@ def test_numpy_file_functions_find_open(tmp_path: Any) -> None:
     executor.send_variables({"path": str(tmp_path / "a.bin")})
     code = "import numpy as np\nnp.array([1, 2], dtype='u1').tofile(path)\nnp.fromfile(path, dtype='u1').tolist()"
     assert executor(code).output == [1, 2]
+    for array in ("np.rec.array([(1,)], dtype=[('a', 'u1')])", "np.char.array(['a'])", "np.arange(2).view(Mine)"):
+        executor(f"import numpy as np\nclass Mine(np.ndarray): pass\n{array}.tofile(path)")
+        assert (tmp_path / "a.bin").stat().st_size
+    assert executor("np.ndarray.tofile(np.arange(5, dtype='u1'), path)\nnp.fromfile(path, dtype='u1').tolist()").output == [0, 1, 2, 3, 4]
 
 
 # ---------------------------------------------------------------------------
@@ -460,6 +468,18 @@ def test_time_limit_holds_for_a_cell_that_loads_a_library(monkeypatch: pytest.Mo
         executor("import time\nwhile True:\n    try:\n        load()\n        time.sleep(0.05)\n    finally:\n        continue")
     assert lpe.abandoned_timeout is False
     assert executor("1 + 1").output == 2
+
+
+def test_timeouts_do_not_chain_while_a_script_unwinds() -> None:
+    """CPython walks the chain on every raise, so a long one takes longer than the script's own time."""
+    with pytest.raises(ExecutionTimeoutError) as exc_info:
+        _executor(timeout_seconds=1)("def f(n):\n    try:\n        while n == 0: pass\n        f(n - 1)\n    finally:\n        f(0)\nf(50)")
+    chain: list[BaseException] = []
+    link: BaseException | None = exc_info.value
+    while link is not None:
+        chain.append(link)
+        link = link.__context__
+    assert len(chain) <= 2
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="No SIGALRM")
@@ -548,6 +568,17 @@ def test_traceback_has_the_scripts_lines_and_no_host_path() -> None:
     ]
 
 
+def test_name_hint_does_not_suggest_the_missing_name() -> None:
+    executor = _executor()
+    assert isinstance(executor, CompiledPythonExecutor)
+    library: dict[str, Any] = {"__name__": "library"}
+    executor.evaluate("def price(): return rate + 1", library, "<library>")
+    executor.state["price"] = library["price"]
+    with pytest.raises(InterpreterError, match="name 'rate' is not defined") as exc_info:
+        executor("rate = 2\nprice()")
+    assert "'rate'," not in str(exc_info.value) and "['rate'" not in str(exc_info.value)
+
+
 @pytest.mark.parametrize(
     "code, statement",
     [
@@ -620,6 +651,23 @@ def test_verdicts_of_one_run_are_bounded(monkeypatch: pytest.MonkeyPatch) -> Non
                     "for i in range(200):\n    t += make(i).me()\n    count()\nt").output == sum(range(200))
     assert 0 < max(noted) <= 50
     assert not compiled_executor._RUN._verdicts
+
+
+def test_replacements_hold_while_old_verdicts_are_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The alarm can stop the script in the middle of it, and the guards serve later cells."""
+    monkeypatch.setattr(compiled_executor, "_MAX_VERDICTS", 50)
+    executor = _executor()
+    seen: list[Any] = []
+    kept: list[Any] = []
+
+    def watch(value: Any) -> None:
+        guards = next(reversed(compiled_executor._guard_sets.values()))
+        kept.append(weakref.ref(value, lambda _ref: seen.append(guards.table["check"](str.format))))
+
+    executor.send_tools({"watch": watch})
+    executor("import functools\nwatch(functools.partial(abs, 0))\nmany = [functools.partial(abs, i) for i in range(100)]")
+    assert len(seen) == 1
+    assert seen[0] is not str.format
 
 
 def test_no_script_code_runs_when_verdicts_are_dropped() -> None:

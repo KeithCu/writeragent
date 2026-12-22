@@ -3,9 +3,9 @@
 Back to [NumPy in LibreOffice](../enabling_numpy_in_libreoffice.md).
 
 **Status, December 2026.** Steps 1 to 3 are done: the engine is
-[`compiled_executor.py`](../../plugin/scripting/venv/compiled_executor.py), and Settings → Python →
-Compile Python (`scripting.python_compiled`) turns it on. The current engine stays the default until
-Keith says otherwise.
+[`compiled_executor.py`](../../plugin/scripting/venv/compiled_executor.py), and
+`scripting.python_compiled` in `writeragent.json` turns it on. The setting is internal, so it is not
+in the Settings dialog. The current engine stays the default in this step.
 
 ## The idea
 
@@ -99,8 +99,8 @@ decides that before the default changes; until then the new engine has no counte
 
 ## Differences from today's engine
 
-These follow from running real Python. In each case the new result is CPython's, and a script that
-wants to change a cell's name from a function says so with `global`, as everywhere else in Python.
+These follow from running real Python. Apart from the refused names, the new result is CPython's, and
+a script that wants to change a cell's name from a function says so with `global`, as everywhere else in Python.
 
 | Script | Today | Compiled |
 |---|---|---|
@@ -108,6 +108,9 @@ wants to change a cell's name from a function says so with `global`, as everywhe
 | Lambdas made in a comprehension and called later | each keeps its own loop value | all see the last value |
 | A comprehension in a class body reads a class variable | works | `NameError` |
 | `for` and `if` in a class body, `super()` when the first parameter is not `self` | refused | works |
+| `self.__x` in a class | the name stays as written | `_Class__x`, so two classes keep theirs apart |
+| `super = 1`, a class or an `except ... as` name that takes the name of a builtin tool (`class len`) | works | refused, as `len = 1` is on both |
+| Unpacking an object that has only `__getitem__` | refused | works |
 | Function docstrings, class and function `repr`, wording of argument errors | the engine's own | CPython's |
 
 The first is Keith's decision: today's result is silently wrong. The second can change a value

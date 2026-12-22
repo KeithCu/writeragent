@@ -177,7 +177,6 @@ Top-level keys from the config dataclass (Settings dialog, chat, images).
 | `python_max_data_cells` | `int` | `250000` | `1000`–`2000000` | Maximum cells in =PYTHON() data or Run Python Script data/data_range. Larger values use more RAM and time; UNO range read still dominates. |
 | `python_session_mode` | `string` | `"isolated"` |  | Isolated: each =PYTHON() cell gets a fresh namespace. Shared: one namespace per workbook (variables carry between cells). Options: isolated (Isolated (default)), shared (Shared kernel) |
 | `python_geometric_recalc_order` | `bool` | `false` |  | Ensures PY cells evaluate in sheet order. Most useful with Shared kernel. |
-| `python_compiled` | `boolean` | `false` |  | When checked, Python scripts and =PY() cells are compiled before they run. Loops and function calls run many times faster, with the same sandbox and time limit. Functions follow standard Python scoping, so a function that changes a variable of the cell must declare it with global. |
 | `python_auto_spill` | `bool` | `true` |  | Automatically spill multi-cell array/DataFrame results from =PYTHON() into adjacent cells. |
 | `xl_static_rewrite` | `bool` | `false` |  | On Edit Python in Cell save, lift static xl("A1:…") onto =PY data args and rewrite to data / data[i] / .to_pandas(). |
 | `python_allow_network` | `boolean` | `false` |  | When checked, Python may open network connections (socket, requests, http, urllib, ssl, and the other network imports). When unchecked, those imports are blocked. |
@@ -186,6 +185,7 @@ Top-level keys from the config dataclass (Settings dialog, chat, images).
 | `python_extra_modules` | `string` | `""` |  | Comma-separated extra modules Python may import (each name also allows name.*). Overrides the sandbox blocklist, including the file, network, and process lists (os, socket, subprocess). |
 | `python_editor` | `string` | `"codemirror"` |  | Editor window for Edit Python in Cell, Run Python Script, the init script and LaTeX. Options: codemirror (CodeMirror), monaco (Monaco) |
 | `force_internal_script_editor` | `bool` | `false` |  | Internal |
+| `python_compiled` | `bool` | `false` |  | Internal |
 | `native_run_script_modeless` | `bool` | `true` |  | Internal |
 
 ## Vision / OCR (`vision`)

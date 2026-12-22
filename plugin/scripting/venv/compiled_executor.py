@@ -247,6 +247,9 @@ class _Rewriter(ast.NodeTransformer):
             statement.value = self._call("last", statement.value, at=statement.value)
         elif isinstance(statement, ast.AugAssign) and isinstance(statement.target, ast.Name):
             shown = ast.Name(statement.target.id, ast.Load(), **_at(statement))
+        elif isinstance(statement, ast.AugAssign) and isinstance(statement.target, (ast.Subscript, ast.Attribute)):
+            guard = "keep_item" if isinstance(statement.target, ast.Subscript) else "keep_attribute"
+            statement.target.value = self._call(guard, statement.target.value, at=statement.target)
         elif isinstance(statement, (ast.FunctionDef, ast.ClassDef)):
             shown = ast.Name(statement.name, ast.Load(), **_at(statement))
         elif isinstance(statement, (ast.If, ast.For)):
@@ -537,7 +540,10 @@ def _needs_normal_builtins(func: Any) -> bool:
     name = getattr(func, "__name__", "")
     if name == "fromfile":
         return getattr(func, "__module__", "") == "numpy"
-    return name == "tofile" and type(func) is _BuiltinMethod and type(func.__self__).__module__ == "numpy"
+    numpy: Any = sys.modules.get("numpy")
+    if name != "tofile" or numpy is None:
+        return False
+    return func is numpy.ndarray.tofile or (type(func) is _BuiltinMethod and isinstance(func.__self__, numpy.ndarray))
 
 
 def _is_module_level(value: Any) -> bool:
@@ -545,6 +551,43 @@ def _is_module_level(value: Any) -> bool:
     module = sys.modules.get(getattr(value, "__module__", None) or "")
     name = getattr(value, "__name__", None)
     return isinstance(name, str) and module is not None and vars(module).get(name) is value
+
+
+@final
+class _KeptItem:
+    """The owner in ``owner[key] += value`` at the end of a cell. The value it stores is the cell's."""
+
+    __slots__ = ("_keep", "_owner")
+
+    def __init__(self, owner: Any, keep: Callable[[Any], Any]) -> None:
+        self._owner = owner
+        self._keep = keep
+
+    def __getitem__(self, key: Any) -> Any:
+        return self._owner[key]
+
+    def __setitem__(self, key: Any, value: Any) -> None:
+        self._owner[key] = value
+        self._keep(value)
+
+
+@final
+class _KeptAttribute:
+    """The owner in ``owner.name += value`` at the end of a cell. The value it stores is the cell's."""
+
+    __slots__ = ("_kept",)
+    _kept: tuple[Any, Callable[[Any], Any]]  # pyright: ignore[reportUninitializedInstanceVariable]  (__init__ goes past __setattr__)
+
+    def __init__(self, owner: Any, keep: Callable[[Any], Any]) -> None:
+        object.__setattr__(self, "_kept", (owner, keep))
+
+    def __getattribute__(self, name: str) -> Any:
+        return getattr(object.__getattribute__(self, "_kept")[0], name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        owner, keep = object.__getattribute__(self, "_kept")
+        setattr(owner, name, value)
+        keep(value)
 
 
 @final
@@ -735,11 +778,13 @@ class _Guards:
 
         def remember(verdicts: dict[int, tuple[Any, Any]], value: Any, result: Any) -> None:
             if len(verdicts) >= _MAX_VERDICTS:
-                verdicts.clear()
-                verdicts.update(replacements)
-            verdicts[id(value)] = (value, result)
+                # The alarm can stop this loop anywhere, so the replacements stay in place throughout.
+                for known in list(verdicts):
+                    if known not in replacements:
+                        verdicts.pop(known, None)
             if not _is_module_level(value):
                 _RUN.note_verdict(functools.partial(verdicts.pop, id(value), None))
+            verdicts[id(value)] = (value, result)
 
         def hashes_normally(kind: type) -> bool:
             # A set of types runs the ``__hash__`` and ``__eq__`` of their metaclass, which can be the script's.
@@ -770,7 +815,7 @@ class _Guards:
                 return verdict[1]
             if kind is lpe._DelegatingSafeModule:
                 # ``evaluate_import`` returns the walker's ``operator`` and ``string``; take this engine's.
-                return entered[id(lpe._REAL_MODULES[id(value)])][1]
+                return replacements[id(lpe._REAL_MODULES[id(value)])][1]
             if isinstance(value, (types.FrameType, types.CodeType)):
                 _refuse(f"Forbidden access to {kind.__name__} object")
             lpe.check_safer_result(value, imports)
@@ -786,9 +831,9 @@ class _Guards:
                 if len(safe_types) >= _MAX_VERDICTS:
                     safe_types.clear()
                     safe_types.update(_SAFE_TYPES)
-                safe_types.add(kind)
                 if not _is_module_level(kind):
                     _RUN.note_verdict(functools.partial(safe_types.discard, kind))
+                safe_types.add(kind)
             return value
 
         def adapt(func: Any) -> Any:
@@ -856,9 +901,9 @@ class _Guards:
                             known.clear()
                             known.update(_PLAIN_METHODS)
                     owner_kind = type(owner)
-                    methods.add((owner_kind, name))
                     if not _is_module_level(owner_kind):
                         _RUN.note_verdict(functools.partial(methods.discard, (owner_kind, name)))
+                    methods.add((owner_kind, name))
             elif kind is method_type:
                 if result is func:
                     inner: Any = getattr(func, "__func__")  # noqa: B009 - the checkers take func for a plain function here
@@ -1083,10 +1128,20 @@ class _Guards:
                 _RUN.value = value
             return value
 
+        def keep_item(owner: Any) -> Any:
+            return _KeptItem(owner, last)
+
+        def keep_attribute(owner: Any) -> Any:
+            return _KeptAttribute(writable(owner), last)
+
         def undefined(name: str) -> NoReturn:
             raise NameError(f"name '{name}' is not defined", name=name)
 
         def stop() -> NoReturn:
+            handled = sys.exc_info()[1]
+            if isinstance(handled, ExecutionTimeoutError):
+                # A ``finally`` runs. A new error here would chain to this one, and CPython walks the whole chain on every raise.
+                raise handled
             raise ExecutionTimeoutError(_RUN.limit_message)
 
         return {
@@ -1104,6 +1159,8 @@ class _Guards:
             "import_from": import_from,
             "import_star": import_star,
             "items": items,
+            "keep_attribute": keep_attribute,
+            "keep_item": keep_item,
             "last": last,
             "managed": managed,
             "method": method,
@@ -1251,7 +1308,7 @@ def _name_error_text(exc: NameError, source: str, line: int, state: dict[Any, An
     ):
         text = f"Forbidden function evaluation: '{name}' is not among the explicitly allowed tools or defined/imported in the preceding code"
     elif name != "dir":
-        text += lpe._close_match_hint(name, [other for other in state if other != "__builtins__"], label="variables")
+        text += lpe._close_match_hint(name, [other for other in state if other not in ("__builtins__", name)], label="variables")
     return f"{text}. {lpe._DIR_HELP_HINT}" if name == "dir" else text
 
 
