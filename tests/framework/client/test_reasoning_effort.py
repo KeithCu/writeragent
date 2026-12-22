@@ -90,22 +90,27 @@ def test_other_host_top_level() -> None:
         assert data.get("reasoning_effort") == "xhigh"
         assert "reasoning" not in data
 
-    # Base (custom) and Together pass xhigh through; a 400 retry steps it down
-    for shim_cls, model, provider in [(BaseProviderShim, "test-model", "custom"), (TogetherShim, "meta-llama/Llama-3-70b", "together")]:
+    # Base (custom) passes xhigh through; a 400 retry steps it down
+    shim_custom = BaseProviderShim(DummyClient(config={"is_openrouter": False, "reasoning_effort": "xhigh"}, provider="custom"))
+    _method, _path, body_c, _headers = shim_custom.build_chat_request(
+        [{"role": "user", "content": "hi"}], 100, None, None, False, "test-model", None
+    )
+    data_c = json.loads(body_c)
+    assert data_c.get("reasoning_effort") == "xhigh"
+    assert "reasoning" not in data_c
+
+    # Google and Together clamp xhigh to high
+    for shim_cls, model, provider in [
+        (GoogleShim, "gemini-4-argon", "google"),
+        (TogetherShim, "meta-llama/Llama-3-70b", "together"),
+    ]:
         shim = shim_cls(DummyClient(config={"is_openrouter": False, "reasoning_effort": "xhigh"}, provider=provider))
-        _method, _path, body, _headers = shim.build_chat_request(
+        _method, _path, body_clamped, _headers = shim.build_chat_request(
             [{"role": "user", "content": "hi"}], 100, None, None, False, model, None
         )
-        data = json.loads(body)
-        assert data.get("reasoning_effort") == "xhigh"
-        assert "reasoning" not in data
-
-    # Google clamps to high
-    shim_google = GoogleShim(DummyClient(config={"is_openrouter": False, "reasoning_effort": "xhigh"}, provider="google"))
-    _method, _path, body_g, _headers = shim_google.build_chat_request(
-        [{"role": "user", "content": "hi"}], 100, None, None, False, "gemini-4-argon", None
-    )
-    assert json.loads(body_g).get("reasoning_effort") == "high"
+        data_clamped = json.loads(body_clamped)
+        assert data_clamped.get("reasoning_effort") == "high"
+        assert "reasoning" not in data_clamped
 
 
 def test_openai_reasoning_model_keeps_effort_and_max_completion_tokens() -> None:
@@ -238,6 +243,7 @@ def test_effort_payload_nearest_lower_word() -> None:
     assert effort_payload("google", "max") == {"reasoning_effort": "high"}
     assert effort_payload("xai", "max") == {"reasoning_effort": "xhigh"}
     assert effort_payload("mistral", "xhigh") == {"reasoning_effort": "high"}
+    assert effort_payload("together", "xhigh") == {"reasoning_effort": "high"}
 
 
 def test_g38f_and_argon_on_gemini() -> None:
@@ -305,6 +311,7 @@ def test_retry_steps_down_then_up_then_drops() -> None:
     assert _efforts("openai", {"model": "o3", "reasoning_effort": "high"}) == ["medium", "low", "xhigh", "max", None]
     assert _efforts("anthropic", {"output_config": {"effort": "max"}}) == ["xhigh", "high", "medium", "low", None]
     assert _efforts("google", {"reasoning_effort": "low"}) == ["medium", "high", None]
+    assert _efforts("together", {"reasoning_effort": "max"}) == ["high", "medium", "low", None]
 
 
 def test_retry_never_turns_mistral_thinking_off() -> None:

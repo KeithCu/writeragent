@@ -51,9 +51,13 @@ LOWEST_SENTINEL = "minimal"
 # and effort_retry_bodies walks to the next value. When a model rejects the effort
 # parameter entirely, that parameter is dropped immediately without walking the ladder.
 # Unlisted providers (custom, LM Studio, DeepSeek, Groq, Ollama, ...) get our levels unchanged.
+# DeepSeek's chat reasoning_effort maps requested medium/xhigh to high server-side,
+# so leaving it on OUR_EFFORTS preserves its medium -> high mapping rather than stepping medium down to low:
+# https://api-docs.deepseek.com/guides/thinking_mode/
 # https://platform.claude.com/docs/en/build-with-claude/effort
 # https://ai.google.dev/gemini-api/docs/openai (Gemini 4 Argon / 3.8 Flash reject minimal)
-# https://docs.mistral.ai/studio/conversations/reasoning ("none" turns thinking off)
+# https://docs.mistral.ai/inference/conversations/reasoning ("none" turns thinking off; lists values documented on Mistral models, not unused API-wide enum values)
+# https://docs.together.ai/docs/inference/chat/reasoning (low/medium/high; GLM-5.3 also accepts max)
 _PROVIDER_EFFORTS: dict[str, tuple[str, ...]] = {
     "openrouter": ("minimal", "low", "medium", "high", "xhigh", "max"),
     "openai": ("minimal", "low", "medium", "high", "xhigh", "max"),
@@ -61,10 +65,11 @@ _PROVIDER_EFFORTS: dict[str, tuple[str, ...]] = {
     "google": ("low", "medium", "high"),
     "xai": ("low", "medium", "high", "xhigh"),
     "mistral": ("none", "low", "medium", "high", "max"),
+    "together": ("low", "medium", "high", "max"),
 }
 # Providers whose docs omit "none" for reasoning effort:
 # https://platform.claude.com/docs/en/build-with-claude/effort
-# https://docs.together.ai/reference/chat-completions-1
+# https://docs.together.ai/reference/chat-completions
 # Other providers receive "none" unchanged, and a model that rejects it gets the 400 ladder.
 _NO_EFFORT_NONE: frozenset[str] = frozenset({"anthropic", "together"})
 # Values that turn thinking off. A named level never steps down to one.
