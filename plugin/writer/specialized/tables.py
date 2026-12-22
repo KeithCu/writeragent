@@ -715,7 +715,7 @@ class TableSetCell(ToolWriterTableBase):
                         if (obj_lock := range_replace_lock(ctx.doc, hosts, check_sections=False)) is not None:
                             raise ToolExecutionError(obj_lock.message, code=obj_lock.code)
                     format_guard(hosts)
-                    session.record_mutation(lambda: set_host_paragraphs(cell, new))
+                    session.record_mutation(lambda: set_host_paragraphs(cell, normalized_new))
                     return write_report.FORMATTING_KEPT, recording
                 spans = redline_spans(ctx.doc) if recording else []
                 span = cell.createTextCursor()
@@ -748,7 +748,7 @@ class TableSetCell(ToolWriterTableBase):
                         cell_label="Cell %s of table '%s'" % (cell_name, name),
                     )
                     _before_write([cell])
-                    session.record_mutation(lambda: cell.setString(new))
+                    session.record_mutation(lambda: cell.setString(normalized_new))
                     return write_report.FORMATTING_RESET, recording
                 if paras and (len(paras) > 1 or "\n" in normalized_new):
                     outcome = _set_plain_cell_paragraphs(
