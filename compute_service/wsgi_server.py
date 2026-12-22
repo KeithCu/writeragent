@@ -67,6 +67,23 @@ def request_conn(environ: dict[str, Any]) -> RequestConn:
     return rc
 
 
+def parse_content_length(raw_len: Any) -> int | None:
+    """Parse a Content-Length value containing ASCII digits only.
+
+    ``int()`` also accepts signs, surrounding whitespace, underscores, and
+    non-ASCII digits, so this server could frame a body differently from a
+    proxy in front of it. Returns ``None`` past Python's integer-string limit
+    (4300 digits by default) instead of letting ``ValueError`` escape.
+    """
+    if not isinstance(raw_len, str) or not (raw_len.isascii() and raw_len.isdigit()):
+        return None
+    try:
+        # int() raises ValueError past Python's integer-string limit (4300 digits).
+        return int(raw_len)
+    except ValueError:
+        return None
+
+
 def listener_thread_count(threads: int) -> int:
     """Listener threads for *threads* worker processes: ``max(8, n + 4)``."""
     return max(8, threads + 4)
@@ -237,8 +254,8 @@ class DeadlineRequestHandler(WSGIRequestHandler):
     def handle_expect_100(self) -> bool:
         """Answer an oversized ``Expect: 100-continue`` body with 413, not 100 Continue."""
         limit = cast("WSGIDualStackServer", self.server).max_body_bytes
-        raw_len = self.headers.get("Content-Length", "")
-        if limit is None or not (raw_len.isascii() and raw_len.isdigit()) or int(raw_len) <= limit:
+        length = parse_content_length(self.headers.get("Content-Length"))
+        if limit is None or length is None or length <= limit:
             return super().handle_expect_100()
         body = b'{"status": "error", "code": "PAYLOAD_TOO_LARGE", "error": "Request body too large"}'
         self.send_response(413, "Payload Too Large")
@@ -258,6 +275,11 @@ class DeadlineRequestHandler(WSGIRequestHandler):
 
     def get_environ(self) -> dict[str, Any]:
         environ = super().get_environ()
+        # Python's http.client.parse_headers strips only leading OWS; RFC 9110
+        # section 5.5 requires stripping trailing spaces and tabs too.
+        raw_len = environ.get("CONTENT_LENGTH")
+        if isinstance(raw_len, str):
+            environ["CONTENT_LENGTH"] = raw_len.strip(" \t")
         # Keyed by the socket object: an ``id()`` key is reused after close, so a later accept would inherit the stamp.
         environ[WSGI_REQUEST_CONN] = RequestConn(
             connection=self.connection,

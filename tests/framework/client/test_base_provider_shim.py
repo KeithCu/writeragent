@@ -58,17 +58,21 @@ def test_parse_sync_response_null_usage():
 
 
 def test_coerce_image_data_url_keeps_any_data_url():
-    # Any existing data: URL is returned unchanged without adding another prefix.
+    # Any existing data: or http(s): URL is returned unchanged without adding another prefix.
     assert coerce_image_data_url("data:application/octet-stream;base64,aaa") == "data:application/octet-stream;base64,aaa"
     assert coerce_image_data_url("data:image/jpeg;base64,abc") == "data:image/jpeg;base64,abc"
+    assert coerce_image_data_url("https://example.com/a.png") == "https://example.com/a.png"
+    assert coerce_image_data_url("HTTP://example.com/a.png") == "HTTP://example.com/a.png"
+    assert coerce_image_data_url("HTTPS://example.com/a.png") == "HTTPS://example.com/a.png"
     # Raw selection bytes are PNG exports, so the label stays image/png.
     assert coerce_image_data_url(source_image="aaa") == "data:image/png;base64,aaa"
 
 
 def test_coerce_raw_b64_rejects_http_url():
-    # HTTP(S) URLs are rejected because Ollama images[] and Gemini inlineData require raw base64.
-    with pytest.raises(ValueError, match="http"):
-        coerce_raw_b64("https://example.com/a.png")
+    # HTTP(S) URLs (any scheme case) are rejected because Ollama images[] and Gemini inlineData require raw base64.
+    for url in ("https://example.com/a.png", "HTTP://example.com/a.png", "HTTPS://example.com/a.png"):
+        with pytest.raises(ValueError, match="http"):
+            coerce_raw_b64(url)
     assert coerce_raw_b64("data:image/png;base64,aaa") == "aaa"
     assert coerce_raw_b64(source_image="aaa") == "aaa"
     # A data URL with no comma stays the whole string.
@@ -169,6 +173,7 @@ def test_parse_image_responses_returns_url_when_no_b64():
     payload = {
         "data": [
             {"url": "https://cdn.example/a.png"},
+            {"url": "HTTPS://cdn.example/upper.png"},
             {"b64_json": "abc", "url": "https://cdn.example/b.png"},
             {"url": ""},
             {"url": 5},
@@ -178,7 +183,11 @@ def test_parse_image_responses_returns_url_when_no_b64():
             {"url": 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg"/>'},
         ]
     }
-    assert shim.parse_image_responses(payload) == ["https://cdn.example/a.png", "abc"]
+    assert shim.parse_image_responses(payload) == [
+        "https://cdn.example/a.png",
+        "HTTPS://cdn.example/upper.png",
+        "abc",
+    ]
 
 
 def test_stream_options_include_usage_only_on_streams_to_listed_hosts():

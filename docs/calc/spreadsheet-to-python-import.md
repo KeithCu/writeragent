@@ -313,13 +313,14 @@ Uses existing Monaco dual-save pattern ([../scripting/monaco-editor-dev-plan.md]
 
 ### `calc` Calc-parity helpers (spreadsheet import)
 
-Complex Calc functions that need shared semantics (SUMIF, XLOOKUP, FILTER, SUBTOTAL, date helpers, etc.) emit **`calc.*` calls** — not pasted `def` blocks. The venv sandbox auto-imports [`plugin.scripting.calc_functions`](../../plugin/scripting/calc_functions.py) as **`calc`** (same mechanism as `np` / `pd`). The alias used to be `xl`; it was renamed so Microsoft’s Excel data-bridge `xl()` can own that name (binding-only over `=PY` data args — [`excel_xl.py`](../../plugin/scripting/excel_xl.py)).
+Complex Calc functions that need shared semantics (SUMIF, XLOOKUP, FILTER, date helpers, etc.) emit **`calc.*` calls** — not pasted `def` blocks. The venv sandbox auto-imports [`plugin.scripting.calc_functions`](../../plugin/scripting/calc_functions.py) as **`calc`** (same mechanism as `np` / `pd`). The alias used to be `xl`; it was renamed so Microsoft’s Excel data-bridge `xl()` can own that name (binding-only over `=PY` data args — [`excel_xl.py`](../../plugin/scripting/excel_xl.py)).
 
 ```calc
 =PY("calc.sumif(data[0], \">10\", data[1])"; A1:A5; B1:B5)
 =PY("calc.xlookup(\"apple\", data[0], data[1], \"Not Found\")"; A1:A3; B1:B3)
 ```
 
+- **Excel tables:** in a formula inside the table, a reference to its own row, `Sales[[#This Row];[Price]]`, is written as the cell it means (`C5`) by [`table_refs.py`](../../plugin/calc/spreadsheet_import/table_refs.py) before parsing. A formula beside the table stays native, because the cell would not follow it when rows are inserted or sorted. Other items, such as `[[#Headers];[Price]]`, stay native; `Sales[Price]` is passed to `=PY()` as it is.
 - **Translator:** [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py) maps Calc builtins to `calc.foo(...)` or inline `np`/`math` expressions.
 - **Runtime:** [`AUTO_IMPORTS`](../../plugin/framework/constants.py) + [`inject_auto_imports`](../../plugin/scripting/venv/venv_sandbox.py) bind `calc` when the formula references it.
 - **Tests:** behavioral parity in [`test_calc_functions.py`](../../tests/scripting/test_calc_functions.py); emitter shape in [`test_spreadsheet_import_translate.py`](../../tests/calc/test_spreadsheet_import_translate.py). `test_calc_helper_name_and_arity_contracts` calls every table row with 0–10 arguments and checks each `calc.NAME(` it writes against `HELPER_NAMES`, and the helper's signature when the call passes the arguments straight through.
@@ -778,7 +779,7 @@ Use `list_functions` (chat tool) against a live Calc session for the authoritati
 | `ACOSH` | Shipped |
 | `ACOT` | Shipped |
 | `ACOTH` | Shipped |
-| `AGGREGATE` | Shipped |
+| `AGGREGATE` | Shipped for options 4 and 6; the others skip hidden rows or nested totals and stay native |
 | `ASIN` | Shipped |
 | `ASINH` | Shipped |
 | `ATAN` | Shipped |
@@ -830,7 +831,7 @@ Use `list_functions` (chat tool) against a live Calc session for the authoritati
 | `SINH` | Shipped |
 | `SQRT` | Shipped |
 | `SQRTPI` | Shipped |
-| `SUBTOTAL` | Shipped |
+| `SUBTOTAL` | Native: skips filtered rows and nested subtotals, which `=PY()` cannot see |
 | `SUM` | Shipped |
 | `SUMIF` | Shipped |
 | `SUMIFS` | Shipped |

@@ -962,3 +962,21 @@ def test_d_functions_skip_an_empty_criteria_row():
     assert calc.dcount(db, "Weight", crit) == 2.0
     # With no condition in any row, every record matches.
     assert calc.dsum(db, "Weight", [["Age"], [None]]) == 137.0
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        # LibreOffice 26.8: a day before 1582-10-15 is #VALUE!.
+        pytest.param((101, 12, 1), "#VALUE!", id="year_101"),
+        pytest.param((1582, 10, 14), "#VALUE!", id="last_invalid"),
+        pytest.param((1582, 10, 15), -115858.0, id="first_valid"),
+        pytest.param((1582, 9, 50), -115853.0, id="rolls_over_into_validity"),
+    ],
+)
+def test_date_before_the_gregorian_calendar(args, expected):
+    result = calc.date(*args)
+    if expected == "#VALUE!":
+        assert nan_error_code(result) == 519
+    else:
+        assert result == expected

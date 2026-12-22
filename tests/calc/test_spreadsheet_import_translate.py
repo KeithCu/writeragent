@@ -227,11 +227,6 @@ def test_translate_maxifs_minifs():
 def test_translate_tier_abc_functions():
 
     # Tier A
-    res = translate_formula("=SUBTOTAL(9; A1:A5)", "A1")
-    assert res.ok
-    assert "calc.subtotal(" in res.code
-    assert exec_result(res, [1.0, 2.0, 3.0, 4.0, 5.0]) == 15.0
-
     # One empty cell reaches =PY() as 0, so these stay native on a single cell; A1:A1 sends a blank as None.
     res = translate_formula("=ISBLANK(A1:A1)", "A1")
     assert res.ok
@@ -941,7 +936,7 @@ def test_calc_helper_name_and_arity_contracts():
             if code == f"calc.{helper}({', '.join(args)})":
                 inspect.signature(getattr(vcf, helper)).bind(*args)
 
-    assert {"py_str", "iferror", "ifna", "subtotal", "fmt", "poisson", "na", "aggregate"} <= checked
+    assert {"py_str", "iferror", "ifna", "fmt", "poisson", "na", "aggregate"} <= checked
 
 
 def _free_names(code: str) -> set[str]:
@@ -2248,6 +2243,28 @@ def test_arithmetic_on_a_number_cell_stays_plain():
 )
 def test_left_out_argument_is_zero(formula, expected):
     assert exec_result(translate_formula(formula, "Z1"), [[[5], [3], [8]]]) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(
+    ("formula", "ok"),
+    [
+        # SUBTOTAL leaves out filtered rows and other SUBTOTAL cells in its range: with 1, =SUBTOTAL(9;A1:A1)
+        # and 5 in A1:A3, =SUBTOTAL(9;A1:A3) is 6 and =SUM(A1:A3) is 7.
+        pytest.param("=SUBTOTAL(9;A1:A5)", False, id="subtotal"),
+        pytest.param("=AGGREGATE(9;0;A1:A3)", False, id="aggregate_skips_subtotals"),
+        pytest.param("=AGGREGATE(9;5;A1:A3)", False, id="aggregate_skips_hidden_rows"),
+        pytest.param("=AGGREGATE(9;4;A1:A3)", True, id="aggregate_skips_nothing"),
+        pytest.param("=AGGREGATE(9;6;A1:A3)", True, id="aggregate_skips_errors"),
+    ],
+)
+def test_totals_that_depend_on_the_sheet_stay_native(formula, ok):
+    assert translate_formula(formula, "Z1").ok is ok
+
+
+def test_sheet_name_keeps_its_outer_spaces():
+    # enron-32: the sheet is named 'TCO Stg  ', and 'TCO Stg' is #NAME?.
+    res = translate_formula("=SUM($'TCO Stg  '.C8:E8)", "F8")
+    assert res.ok and res.data_ranges == ["'TCO Stg  '.C8:E8"]
 
 
 def test_left_out_text_argument_stays_native():

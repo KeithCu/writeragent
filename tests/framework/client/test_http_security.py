@@ -280,8 +280,13 @@ def test_public_target_without_scheme(raw: str, expected: str):
     ("current_url", "location"),
     [
         ("https://example.com/start", "http://127.0.0.1:8080/secret"),
+        ("https://example.com/start", "http://127.1:8080/secret"),
+        ("https://example.com/start", "http://2130706433/secret"),
+        ("https://example.com/start", "http://0x7f000001/secret"),
+        ("https://example.com/start", "http://0177.0.0.1/secret"),
         ("https://example.com/start", "http://localhost/secret"),
         ("https://example.com/start", "http://169.254.169.254/latest/meta-data/"),
+        ("https://example.com/start", "http://169.254.43518/latest/meta-data/"),
         ("https://example.com/start", "http://[::1]:8080/secret"),
         ("https://example.com/start", "http://10.0.0.1/internal"),
     ],
@@ -295,6 +300,8 @@ def test_apply_redirect_blocks_public_to_local(current_url: str, location: str):
     [
         ("http://localhost:11434/v1/chat", "http://127.0.0.1:11434/v1/chat", "http://127.0.0.1:11434"),
         ("https://example.com/a", "https://cdn.example.com/b", "https://cdn.example.com"),
+        ("https://example.com/a", "https://8.8.8.8/b", "https://8.8.8.8"),
+        ("https://example.com/a", "https://134744072/b", "https://134744072"),
     ],
 )
 def test_apply_redirect_allows_local_to_local_and_public_to_public(

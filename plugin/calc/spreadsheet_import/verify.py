@@ -30,7 +30,8 @@ def _values_equal(expected: Any, actual: Any) -> tuple[bool, str]:
         act_f = float(actual)
         if math.isnan(exp_f) and math.isnan(act_f):
             return True, ""
-        if abs(exp_f - act_f) <= 1e-9:
+        # Calc's own additions differ from Python's in the last digits of a large number.
+        if math.isclose(exp_f, act_f, rel_tol=1e-13, abs_tol=1e-9):
             return True, ""
         return False, f"float {exp_f} vs {act_f}"
     except (TypeError, ValueError):

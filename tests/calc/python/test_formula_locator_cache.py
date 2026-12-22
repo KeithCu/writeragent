@@ -169,6 +169,29 @@ def test_locate_duplicate_py_formulas_is_ambiguous(positions, url):
     assert locate_formula_cell_in_doc(doc, code) is None
 
 
+def test_locate_reads_only_the_top_of_a_filled_down_column(monkeypatch: pytest.MonkeyPatch):
+    """Each cell of the column looks for itself, so reading the whole column each time is quadratic."""
+    sheet = CalcSheetStub("Sheet1")
+    doc = CalcDocStub(sheets=[sheet], url="file:///long.ods")
+    for row in range(400):
+        sheet.getCellByPosition(1, row).setFormula(f'=PY("data*2";A{row + 1})')
+    sheet.getCellByPosition(1, 300).setFormula('=PY("data*3";A301)')
+
+    checked = []
+    real = is_matching_py_formula
+
+    def counting(formula, *args, **kwargs):
+        checked.append(formula)
+        return real(formula, *args, **kwargs)
+
+    monkeypatch.setattr("plugin.calc.python.formula_locator_cache.is_matching_py_formula", counting)
+    assert locate_formula_cell_in_doc(doc, "data*2") is None
+    assert len(checked) == 2
+    # A formula that stands only once is still found below the first rows.
+    located = locate_formula_cell_in_doc(doc, "data*3")
+    assert located is not None and located[2] == (300, 1)
+
+
 def test_locate_array_formula_returns_single_top_left_origin():
     """A multi-cell array formula spanning A1:B2 returns one origin at top-left (0, 0)."""
     code = "result = [[1, 2], [3, 4]]"
