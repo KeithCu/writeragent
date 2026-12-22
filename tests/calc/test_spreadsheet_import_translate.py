@@ -1957,6 +1957,7 @@ def test_range_criterion_off_the_formula_line_stays_native():
         pytest.param("=INDEX(A1:C3;2)", "B4", "calc.index(data[0], 2, on_column=data[1])", ["A1:C3", "B1:B3"], id="row_only_of_2d_range"),
         pytest.param("=INDEX(Data.B14:C15;0;2)", "E15", "calc.index(data[0], 0, 2, on_row=data[1])", ["Data.B14:C15", "Data.B15:C15"], id="literal_zero"),
         pytest.param("=INDEX(A1:C3;E1;F1)", "D4", "calc.index(data[0], data[1], data[2])", ["A1:C3", "E1", "F1"], id="off_the_range"),
+        pytest.param("=INDEX(J20:S20;1;E1)", "T20", "calc.index(data[0], 1, data[1])", ["J20:S20", "E1"], id="beside_a_one_row_range"),
         pytest.param("=INDEX(A1:C3;2;3)", "D3", "calc.index(data, 2, 3)", ["A1:C3"], id="fixed_positions"),
         pytest.param("=SUM(INDEX(A1:C3;0;2))", "D3", "calc.sum_(calc.index(data, 0, 2))", ["A1:C3"], id="whole_column_summed"),
     ],

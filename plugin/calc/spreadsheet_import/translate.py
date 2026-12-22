@@ -907,7 +907,8 @@ def _index_line_cells(args: list[Any], state: _CodegenState) -> str:
     column, which Calc reads when a row or column argument is 0 or left out.
 
     Empty when every position is a number other than 0, when the source is not a range written in the
-    formula or a named range, or when it has no cell on the formula's row or column.
+    formula or a named range, or when it has no cell on the formula's row or column. A range of one
+    row has no whole column to intersect, and one of one column no whole row.
     """
     box = _source_box(args[0], state)
     if box is None:
@@ -919,9 +920,9 @@ def _index_line_cells(args: list[Any], state: _CodegenState) -> str:
         return ""
     col, row = parse_address(state.cell_addr.replace("$", ""))
     code = ""
-    if sr <= row <= er:
+    if sr != er and sr <= row <= er:
         code += f", on_row={state.ref_expr(f'{prefix}{format_address(sc, row)}:{format_address(ec, row)}')}"
-    if sc <= col <= ec:
+    if sc != ec and sc <= col <= ec:
         code += f", on_column={state.ref_expr(f'{prefix}{format_address(col, sr)}:{format_address(col, er)}')}"
     return code
 
