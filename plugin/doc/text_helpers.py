@@ -35,7 +35,6 @@ import uno
 
 from plugin.framework import doc_type as _doc_type
 from plugin.framework.errors import (
-    DocumentDisposedError,
     ToolExecutionError,
     UnoObjectError,
     best_effort,
@@ -1863,10 +1862,9 @@ def get_selection_text(model: Any) -> str | None:
                         parts.append(uno_call(shape.getString, "Get shape string"))
                 if parts:
                     return "\n".join(parts)
-    except DocumentDisposedError:
-        # uno_call maps disposal to DocumentDisposedError; do not swallow it.
-        raise
     except Exception as exc:
+        if is_disposal(exc):
+            raise
         log.debug("get_selection_text failed (%s)", type(exc).__name__)
     return None
 

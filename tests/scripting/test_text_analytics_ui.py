@@ -341,6 +341,33 @@ def test_compute_disposed_document_sets_closed_message(monkeypatch):
     assert called_background is False
 
 
+def test_compute_raw_disposed_document_sets_closed_message(monkeypatch):
+    dlg_obj, fake_dlg = _make_dialog()
+    monkeypatch.setattr("plugin.scripting.text_analytics_ui.get_active_document", lambda ctx: object())
+    monkeypatch.setattr("plugin.scripting.text_analytics_ui.is_writer", lambda doc: True)
+
+    def fake_resolve(*args, **kwargs):
+        raise DisposedException("document closed")
+
+    monkeypatch.setattr(
+        "plugin.scripting.text_analytics_ui.resolve_text_analytics_document_inputs",
+        fake_resolve,
+    )
+
+    called_background = False
+
+    def fake_run_in_background(*args, **kwargs):
+        nonlocal called_background
+        called_background = True
+
+    monkeypatch.setattr("plugin.scripting.text_analytics_ui.run_in_background", fake_run_in_background)
+
+    dlg_obj._compute("readability", "selection")
+    assert fake_dlg.controls["ResultsEdit"].getModel().Text == "The document was closed."
+    assert dlg_obj._last_result is None
+    assert called_background is False
+
+
 
 def test_busy_click_does_not_clear_or_reschedule(monkeypatch):
     dlg_obj, fake_dlg = _make_dialog()

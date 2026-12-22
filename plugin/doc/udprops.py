@@ -98,9 +98,8 @@ def get_document_property(model: Any, name: str, default: Any = None) -> Any:
         return read_document_property(model, name, default)
     except UnoObjectError:
         log.exception("get_document_property failed")
-    except DocumentDisposedError:
-        raise
-    except Exception:
+    except Exception as exc:
+        reraise_if_disposed(exc)
         log.exception("Unexpected error in get_document_property")
     return default
 
