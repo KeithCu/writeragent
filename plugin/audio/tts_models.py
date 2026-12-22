@@ -12,7 +12,6 @@ import logging
 import os
 import queue
 import shutil
-import socket
 import tempfile
 import threading
 import time
@@ -101,7 +100,7 @@ def _read_response(
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "WriterAgent/1.0"})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            items.put(getattr(resp, "headers", None))
+            items.put(resp.headers)
             while wanted.get():
                 chunk = resp.read(_CHUNK_SIZE)
                 items.put(chunk)
@@ -422,16 +421,13 @@ def _download_to_inner(
                 continue
             log.warning("Download failed for %s -> %s: %s", url, dest, exc)
             return DownloadOutcome.FAILED
-        except (urllib.error.URLError, TimeoutError, socket.timeout) as exc:
+        except (urllib.error.URLError, TimeoutError) as exc:
             _unlink_temp(tmp_path)
             if attempt < 2:
                 log.info("Network error downloading %s (%s); retrying", url, exc)
                 continue
             log.warning("Download failed for %s -> %s: %s", url, dest, exc)
             return DownloadOutcome.FAILED
-        except InterruptedError:
-            _unlink_temp(tmp_path)
-            return DownloadOutcome.CANCELLED
         except Exception as exc:
             _unlink_temp(tmp_path)
             log.warning("Download failed for %s -> %s: %s", url, dest, exc)
