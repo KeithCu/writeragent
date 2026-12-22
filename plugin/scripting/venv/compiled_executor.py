@@ -644,7 +644,8 @@ class _Run:
         """
         self._deadline = deadline
         if self._watchdog is None or not self._watchdog.is_alive():
-            self._watchdog = threading.Thread(target=self._watch, name="py-time-limit", daemon=True)
+            # Scripts run outside the LibreOffice process, so there is no UNO object this thread could touch.
+            self._watchdog = threading.Thread(target=self._watch, name="py-time-limit", daemon=True)  # nosemgrep: raw-uno-thread-ban
             self._watchdog.start()
         elif self._next_look is None or self._next_look > deadline:
             self._changed.notify()
