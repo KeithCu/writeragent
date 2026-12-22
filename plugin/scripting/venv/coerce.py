@@ -110,9 +110,23 @@ def is_missing_value(value: Any) -> bool:
     return False
 
 
+class EmptyCell(float):
+    """An empty cell that INDEX or XLOOKUP found: 0 as a number, "" as text, and shown as 0 (ScEmptyCellToken)."""
+
+    __slots__: tuple[str, ...] = ()
+    shown: float | str = 0.0
+
+
+class HiddenEmptyCell(EmptyCell):
+    """An empty cell that VLOOKUP, HLOOKUP or LOOKUP found: the same, but the formula's cell looks empty."""
+
+    __slots__: tuple[str, ...] = ()
+    shown: float | str = ""
+
+
 def is_blank_value(value: Any) -> bool:
-    """True for None or a stripped empty string. Errors and NaN are not blank."""
-    if value is None:
+    """True for None, an empty cell a lookup found, or a stripped empty string. Errors and NaN are not blank."""
+    if value is None or isinstance(value, EmptyCell):
         return True
     return isinstance(value, str) and value.strip() == ""
 

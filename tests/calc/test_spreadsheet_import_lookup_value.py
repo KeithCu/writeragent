@@ -29,7 +29,7 @@ def test_a_range_lookup_value_reads_the_cell_on_the_formula_row():
 def test_a_named_column_lookup_value_reads_the_cell_on_the_formula_row():
     res = translate_formula("=VLOOKUP(column1;table;2;0)", "AH3", names=NAMES)
     assert res.ok
-    assert res.data_ranges == ["TABLE", "Sheet1.AE3:AE3"]
+    assert res.data_ranges == ["TABLE", "Sheet1.$AE3:$AE3"]
 
 
 def test_a_single_cell_name_and_an_unknown_name_are_left_as_names():

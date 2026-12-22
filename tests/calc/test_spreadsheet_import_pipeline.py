@@ -58,26 +58,8 @@ def test_run_sheet_conversion_unique_target_sheet():
     assert res["status"] == "ok"
     assert sheets.hasByName("PythonImport")
     assert sheets.getByName("PythonImport") is existing_py_import
-    assert sheets.hasByName("PythonImport 2")
-
-
-def test_preserve_formats_flag(monkeypatch):
-    mock_enrich = MagicMock()
-    monkeypatch.setattr(
-        "plugin.calc.spreadsheet_import.pipeline.enrich_number_formats",
-        mock_enrich,
-    )
-
-    doc = CalcDocStub(data=[[10.0]], selection="A1")
-    source_sheet = doc.getSheets().getByIndex(0)
-
-    # preserve_formats=False
-    run_sheet_conversion(doc, source_sheet, scope="selection", verify=False, preserve_formats=False)
-    mock_enrich.assert_not_called()
-
-    # preserve_formats=True
-    run_sheet_conversion(doc, source_sheet, scope="selection", verify=False, preserve_formats=True)
-    mock_enrich.assert_called_once()
+    # The new sheet starts as a copy of the source.
+    assert sheets.getByName("PythonImport 2").getCellByPosition(0, 0).getValue() == 10.0
 
 
 def test_selection_range_address():

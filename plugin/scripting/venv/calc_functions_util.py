@@ -66,7 +66,7 @@ import numpy as np
 
 from plugin.scripting.calc_range import CalcRange
 
-from .coerce import is_blank_value, is_error_token, is_missing_value
+from .coerce import EmptyCell, is_blank_value, is_error_token, is_missing_value
 from .doc_settings import doc_settings, reset_doc_settings, set_doc_settings
 
 
@@ -128,7 +128,8 @@ def error_nan(token: str) -> float:
 
 
 class CalcErrorValue(Exception):
-    """A Calc error raised where Python needs a plain value (calc.logical inside IF, NOT or arithmetic).
+    """A Calc error raised where Python needs a plain value (calc.logical inside IF, NOT or arithmetic,
+    or calc.py_str inside &, CONCATENATE and text functions).
 
     The message is the error's token (#DIV/0!, #N/A, Err:504). The =PY() worker reads it back
     (worker_exception_error_code, plugin/calc/python/addin_values.py), so the cell shows the
@@ -208,8 +209,26 @@ def calc_function(fn: Callable[..., Any]) -> Callable[..., Any]:
 
 
 def cell_value(val: Any) -> Any:
+    """The cell of a one-cell CalcRange, None for an empty cell a lookup found; any other value unchanged."""
+    return None if isinstance(val, EmptyCell) else _unwrapped(val)
+
+
+def _unwrapped(val: Any) -> Any:
     """The cell of a one-cell CalcRange; any other value unchanged."""
     return val.values[0][0] if isinstance(val, CalcRange) and val.shape == (1, 1) else val
+
+
+def is_empty_in(cell: Any, source: Any) -> bool:
+    """True when a ``cell`` of ``source`` is empty: None, or a plain NaN in a range of several cells.
+
+    In a one-cell range or a computed array, such as SQRT(A1:A2), a plain NaN is an error.
+    """
+    return cell is None or (isinstance(source, CalcRange) and source.shape != (1, 1) and is_range_blank(cell))
+
+
+def found_cell(cell: Any, source: Any, empty: type[EmptyCell] = EmptyCell) -> Any:
+    """The cell a lookup found in the range or array ``source``: ``empty()`` for an empty one."""
+    return empty() if is_empty_in(cell, source) else cell
 
 
 def as_2d(arr: Any, dtype: Any = object) -> np.ndarray:
@@ -289,9 +308,17 @@ def params_error(*params: Any) -> float | str | None:
 
 def py_str(val: Any) -> str:
     """Text of a value as Calc writes it: "" for a blank cell, TRUE or FALSE for a logical cell,
-    and a number in Calc's General format (see number_text). Inline =PY() code calls it to
+    and a number in Calc's General format (see number_text). A Calc error raises CalcErrorValue
+    so the formula shows the error instead of joining it as text. Inline =PY() code calls it to
     avoid the str( token."""
+    from_cell = isinstance(val, CalcRange)
     val = cell_value(val)
+    # On stock Calc a real error cell stops =PY() before Python runs (docs/calc/py-data-shapes.md),
+    # so a string from a cell is text even when it spells "#N/A". Online's Gerrit 21286 sends a real
+    # error cell in A1:A1 as the same string, so there it joins as text; coded NaNs and computed
+    # error tokens (such as calc.index's "#REF!") still raise.
+    if is_calc_error(val) and not (from_cell and isinstance(val, str)):
+        raise CalcErrorValue(val)
     if val is None:
         return ""
     if isinstance(val, (bool, np.bool_)):
@@ -314,9 +341,9 @@ def pad_value(pad_with: Any) -> Any:
 def cell_text(val: Any) -> str:
     """Text of a cell read as a string argument, as py_str writes it: 111.0 is "111".
 
-    NaN and infinity are not integers, so they keep their str() text. A multi-cell range or array
-    raises TypeError (mapped to #VALUE! by the =PY() worker) because a visible error beats a
-    silently wrong count or slice on "CalcRange(...)".
+    Infinity is not an integer, so it keeps its str() text; Calc errors raise CalcErrorValue
+    through py_str. A multi-cell range or array raises TypeError (mapped to #VALUE! by the =PY()
+    worker) because a visible error beats a silently wrong count or slice on "CalcRange(...)".
     """
     val = cell_value(val)
     if isinstance(val, (CalcRange, np.ndarray, list)):
@@ -447,8 +474,8 @@ def propagate_errors(fn: Callable[..., Any]) -> Callable[..., Any]:
     """
     @wraps(fn)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
-        args = tuple(cell_value(a) for a in args)
-        kwargs = {k: cell_value(v) for k, v in kwargs.items()}
+        args = tuple(_unwrapped(a) for a in args)
+        kwargs = {k: _unwrapped(v) for k, v in kwargs.items()}
         err = params_error(*args, *kwargs.values())
         if err is not None:
             return err
@@ -1282,7 +1309,7 @@ def first_error(cells: Iterable[Any]) -> float | str | None:
 
 def is_range_blank(val: Any) -> bool:
     """True for None or a plain NaN (error code 0), which is how numeric-range blanks arrive."""
-    if val is None:
+    if val is None or isinstance(val, EmptyCell):
         return True
     return isinstance(val, (float, np.floating)) and math.isnan(float(val)) and nan_error_code(float(val)) == 0
 
@@ -1341,7 +1368,8 @@ def clean_paired_arrays(data1: Any, data2: Any) -> tuple[np.ndarray, np.ndarray]
     c1: list[float] = []
     c2: list[float] = []
     for x, y in zip(d1, d2):
-        if isinstance(x, (bool, np.bool_)) or isinstance(y, (bool, np.bool_)):
+        # Calc leaves out a pair with any text cell, also one that holds a number as text.
+        if isinstance(x, (bool, np.bool_, str)) or isinstance(y, (bool, np.bool_, str)):
             continue
         xf = _to_float_or_none(x)
         yf = _to_float_or_none(y)
@@ -1362,8 +1390,8 @@ def _paired_cell(val: Any) -> float | str | None:
     return None
 
 
-def pearson_covar(data1: Any, data2: Any, *, correlation: bool) -> float | str:
-    """Correlation (PEARSON/CORREL) or population covariance (COVAR) of paired numeric cells.
+def pearson_covar(data1: Any, data2: Any, *, correlation: bool, sample: bool = False) -> float | str:
+    """Correlation (PEARSON/CORREL) or covariance (COVAR / COVARIANCE.S) of paired numeric cells.
 
     Matches ScInterpreter::CalculatePearsonCovar (sc/source/core/tool/interpr3.cxx):
     scalar or one-cell error arguments propagate first (second argument first, matching
@@ -1371,9 +1399,10 @@ def pearson_covar(data1: Any, data2: Any, *, correlation: bool) -> float | str:
     (Err:502 on mismatch). Column-major scanning skips any pair where either cell is blank
     or non-error text (including numeric text); an error paired with a blank or text cell
     is skipped, while an error paired with a numeric or error cell propagates (second
-    argument first on the same cell, matching Calc's popped pMat1/pMat2). Zero numeric
-    pairs return #VALUE!; for correlation, zero variance (including one pair) returns
-    #DIV/0!, whereas population covariance returns 0.0.
+    argument first on the same cell, matching Calc's popped pMat1/pMat2). Fewer than 1
+    numeric pair (or fewer than 2 when *sample* is True) returns #VALUE!; for correlation,
+    zero variance (including one pair) returns #DIV/0!, whereas population covariance
+    returns 0.0.
     """
     scalar_err = first_error(v for arg in (data2, data1) if not is_range_like(v := cell_value(arg)))
     if scalar_err is not None:
@@ -1404,7 +1433,7 @@ def pearson_covar(data1: Any, data2: Any, *, correlation: bool) -> float | str:
             ys.append(v2)
 
     n = len(xs)
-    if n == 0:
+    if n < (2 if sample else 1):
         return VALUE_NAN
 
     # Compensated summation (matching Calc's KahanSum) avoids tiny nonzero variance
@@ -1414,7 +1443,7 @@ def pearson_covar(data1: Any, data2: Any, *, correlation: bool) -> float | str:
         my = math.fsum(ys) / n
         sxy = math.fsum((x - mx) * (y - my) for x, y in zip(xs, ys))
         if not correlation:
-            return finite_or_nan(sxy / n)
+            return finite_or_nan(sxy / (n - 1 if sample else n))
         sxx = math.fsum((x - mx) * (x - mx) for x in xs)
         syy = math.fsum((y - my) * (y - my) for y in ys)
     except (OverflowError, ValueError):
@@ -2366,6 +2395,7 @@ def compare_cells(a: Any, b: Any) -> int | Any:
     text, and equal to another blank; booleans are numbers; any number is less than any text;
     text compares without case unless the document is case sensitive; numbers that are approximately equal (rtl_math_approxEqual) are equal.
     """
+    a, b = cell_value(a), cell_value(b)
     for v in (a, b):
         if is_calc_error(v) and not isinstance(v, CalcText):
             return v.strip() if isinstance(v, str) else float(v)

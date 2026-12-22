@@ -38,6 +38,9 @@ class FormulaOrigin:
         sheet, cell, (row, col) = located
         return cls(sheet, cell, uno_read(sheet.getName, ""), row, col)
 
+# Rows read at a time while looking for the calling cell.
+_LOCATE_ROWS = 50
+
 # One memo per add-in execution (bind_formula_locate_memo); a None value means no unique origin.
 _LOCATE_MEMO: contextvars.ContextVar[_LocateMemo | None] = contextvars.ContextVar("_LOCATE_MEMO", default=None)
 
@@ -154,25 +157,39 @@ def _array_block_origin(sheet: Any, col: int, row: int) -> tuple[int, int] | Non
     return uno_read(_probe, None)
 
 
-def collect_matching_formula_origins(sheet: Any, code_str: str, doc: Any | None = None) -> list[tuple[Any, int, int]]:
-    """All matching formula origins on *sheet* (one per queryContentCells range).
+def iter_matching_formula_origins(sheet: Any, code_str: str, doc: Any | None = None) -> Iterator[tuple[Any, int, int]]:
+    """The matching formula origins on *sheet* as (cell, row, column), one per queryContentCells range or more.
 
-    Callers that need a unique origin check ``len == 1``: duplicate ``=PY("same")``
-    cells are indistinguishable (XAddIn has no calling cell), so first-match would
-    spill into the wrong formula. Matrix/array formulas are one origin (top-left).
+    Duplicate ``=PY("same")`` cells are indistinguishable (XAddIn has no calling cell), so a caller that
+    needs a unique origin stops at the second one: first-match would spill into the wrong formula.
+    Formulas are read a block of rows at a time, so in a filled-down column that stop comes early.
+    Matrix/array formulas are one origin (top-left).
     """
-    found: list[tuple[Any, int, int]] = []
     formula_cells = sheet.queryContentCells(CELL_FLAG_FORMULA)
     for i in range(formula_cells.getCount()):
-        cell_range = formula_cells.getByIndex(i)
-        hits: list[tuple[int, int]] = []
-        for r, c, formula_str in iter_range_formula_texts(sheet, cell_range):
-            if is_matching_py_formula(formula_str, code_str, sheet=sheet, doc=doc):
-                hits.append((r, c))
-        if len(hits) > 1:
-            hits = list(dict.fromkeys(_array_block_origin(sheet, c, r) or (r, c) for r, c in hits))
-        found.extend((sheet.getCellByPosition(c, r), r, c) for r, c in hits)
-    return found
+        addr = formula_cells.getByIndex(i).getRangeAddress()
+        first: tuple[int, int] | None = None
+        found: set[tuple[int, int]] = set()
+        for start in range(addr.StartRow, addr.EndRow + 1, _LOCATE_ROWS):
+            rows = sheet.getCellRangeByPosition(addr.StartColumn, start, addr.EndColumn, min(start + _LOCATE_ROWS - 1, addr.EndRow))
+            for r, c, formula_str in iter_range_formula_texts(sheet, rows):
+                if not is_matching_py_formula(formula_str, code_str, sheet=sheet, doc=doc):
+                    continue
+                if first is None:
+                    first = (r, c)
+                    continue
+                for hit in ((r, c),) if found else (first, (r, c)):
+                    origin = _array_block_origin(sheet, hit[1], hit[0]) or hit
+                    if origin not in found:
+                        found.add(origin)
+                        yield sheet.getCellByPosition(origin[1], origin[0]), *origin
+        if first is not None and not found:
+            yield sheet.getCellByPosition(first[1], first[0]), *first
+
+
+def collect_matching_formula_origins(sheet: Any, code_str: str, doc: Any | None = None) -> list[tuple[Any, int, int]]:
+    """All matching formula origins on *sheet*; see ``iter_matching_formula_origins``."""
+    return list(iter_matching_formula_origins(sheet, code_str, doc))
 
 
 def locate_formula_cell_in_doc(doc: Any, code_str: str) -> _Location | None:
@@ -186,16 +203,10 @@ def locate_formula_cell_in_doc(doc: Any, code_str: str) -> _Location | None:
     if memo is not None and key in memo:
         return memo[key]
 
-    collected: list[_Location] = []
     sheets = doc.getSheets()
-    for i in range(sheets.getCount()):
-        sheet = sheets.getByIndex(i)
-        for cell, r, c in collect_matching_formula_origins(sheet, code_str, doc=doc):
-            collected.append((sheet, cell, (r, c)))
-        if len(collected) > 1:
-            break
-
-    res = collected[0] if len(collected) == 1 else None
+    origins = ((sheet, cell, (r, c)) for sheet in map(sheets.getByIndex, range(sheets.getCount())) for cell, r, c in iter_matching_formula_origins(sheet, code_str, doc))
+    first, second = next(origins, None), next(origins, None)
+    res = first if second is None else None
     if memo is not None:
         memo[key] = res
     return res

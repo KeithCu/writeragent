@@ -99,7 +99,7 @@ def ingest_from_arrays(
             address = format_address(abs_col, abs_row)
             ask = (lambda c=abs_col, r=abs_row: is_formula_at(c, r)) if is_formula_at is not None else None
             cell_type, value, formula = classify_cell(raw_val, raw_formula, ask)
-            cells[address] = CellRecord(address=address, type=cell_type, value=value, formula=formula, number_format=None)
+            cells[address] = CellRecord(address=address, type=cell_type, value=value, formula=formula)
 
     for cell in cells.values():
         if cell.formula:

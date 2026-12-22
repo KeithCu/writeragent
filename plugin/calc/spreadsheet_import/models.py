@@ -45,7 +45,6 @@ class CellRecord:
     type: CellType
     value: Any
     formula: str | None
-    number_format: int | None  # UNO NumberFormat key; None in bulk ingest path
     precedents: list[str] = field(default_factory=list)
 
 
@@ -63,16 +62,6 @@ class SheetModel:
     names: dict[str, str] = field(default_factory=dict)
     # The document's tables by upper-case name (see table_refs.resolve_this_row).
     tables: dict[str, TableArea] = field(default_factory=dict)
-
-
-@dataclass
-class OutputCell:
-    """One cell in a preserve-phase output grid."""
-
-    address: str
-    value: Any
-    formula: str | None
-    number_format: int | None
 
 
 @dataclass
@@ -135,15 +124,6 @@ class VerifyMismatch:
     expected: Any
     actual: Any
     message: str
-
-
-@dataclass
-class OutputSheetModel:
-    """Output grid after preserve pass (constants + normalized PY + pass-through formulas)."""
-
-    sheet_name: str
-    used_range: str
-    cells: dict[str, OutputCell]
 
 
 @dataclass(frozen=True, slots=True)

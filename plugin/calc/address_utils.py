@@ -307,12 +307,12 @@ def format_range_address(addr: Any, *, collapse_single: bool = False) -> str:
     )
 
 
-def _canonical(ref: str, *, casefold_sheet: bool = False) -> str:
+def _canonical(ref: str, *, casefold_sheet: bool = False, keep_absolute: bool = False) -> str:
     s = ref.strip()
     if not s:
         return ""
     sheet, cell = split_sheet_prefix(s)
-    cell_part = cell.replace("$", "").upper()
+    cell_part = (cell if keep_absolute else cell.replace("$", "")).upper()
     if sheet is None:
         return cell_part
     sep = "!" if "!" in s else "."
@@ -323,6 +323,16 @@ def _canonical(ref: str, *, casefold_sheet: bool = False) -> str:
     if s.lstrip("$").startswith("'") and not sheet_part.startswith("'"):
         sheet_part = f"'{sheet_part}'"
     return f"{sheet_part}{sep}{cell_part}"
+
+
+def canonical_absolute(ref: str) -> str:
+    """Like :func:`canonical`, but the ``$`` of the column and row stay, so a copied formula still points right.
+
+    >>> canonical_absolute("$Sheet1.$a$1:b2")
+    'Sheet1.$A$1:B2'
+    """
+    # crosshair: off
+    return _canonical(ref, keep_absolute=True)
 
 
 def canonical(ref: str) -> str:

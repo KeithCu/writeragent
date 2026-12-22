@@ -26,7 +26,7 @@ Addons.xcu cannot gate on a user-defined document property, so there is no nativ
 |------------|------------|--------------|---------------|
 | **Jupyter Notebook (`.ipynb`)** | **Writer** | Flowing text document, in-flow code `TextField`s, ▶ push buttons, `notebook:…` shared venv kernel | **This document** |
 | **Formula Python (`=PY()`)** | **Calc** | In-cell spreadsheet formula execution, native Calc dependency DAG | [`../enabling_numpy_in_libreoffice.md`](../enabling_numpy_in_libreoffice.md) |
-| **Convert Sheet to Python** | **Calc** | Prototype / low priority — translates Calc formulas into `=PY()` | [`../calc/spreadsheet-to-python-import.md`](../calc/spreadsheet-to-python-import.md) |
+| **Convert Sheet to Python** | **Calc** | Translates Calc formulas into `=PY()` | [`../calc/spreadsheet-to-python-import.md`](../calc/spreadsheet-to-python-import.md) |
 
 > [!NOTE]
 > **Why Writer for `.ipynb` notebooks?**

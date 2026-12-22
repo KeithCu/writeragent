@@ -4,7 +4,7 @@ WriterAgent can run scientific Python — **NumPy**, **pandas**, **scipy**, and 
 
 **Glossary:** `=PY()` and `=PYTHON()` are the same Calc add-in (`XPythonFunction`). **User-facing examples in this file use `=PY()`.** The registered alias `PYTHON` works the same (some ODS fixtures use `=PYTHON()` because XLSX import lowercases custom add-in names).
 
-These Python / NumPy features also now ship in **LibrePy.oxt**. The WriterAgent extension covers the same Python surfaces plus a prototype Calc to =PY() spreadsheet conversion, chat and related tools — install **one** OXT at a time (see [extension packaging](scripting/librepy-split.md)).
+These Python / NumPy features also now ship in **LibrePy.oxt**. The WriterAgent extension covers the same Python surfaces plus Calc to =PY() spreadsheet conversion, chat and related tools — install **one** OXT at a time (see [extension packaging](scripting/librepy-split.md)).
 
 ## Table of contents
 
@@ -38,7 +38,7 @@ These Python / NumPy features also now ship in **LibrePy.oxt**. The WriterAgent 
 | [Collabora Online / jail-safe](scripting/numpy-jailsafe.md) | Thin C++ Add-In + compute service |
 | [Collabora engine spill](calc/collabora-engine-spill-plan.md) | Single-cell `=PY()` spill in Core Calc |
 | [Collabora engine plot egress](calc/collabora-engine-plot-plan.md) | Single & multiple plot/image egress in Collabora Online Calc |
-| [Calc spreadsheet → Python import](calc/spreadsheet-to-python-import.md) | Prototype / low priority — convert formulas to `=PY()` |
+| [Calc spreadsheet → Python import](calc/spreadsheet-to-python-import.md) | Convert a sheet's formulas to `=PY()`: use, rules, `calc.*` helpers, results |
 | [Jupyter notebook import](writer/jupyter-notebook-import.md) | Writer `.ipynb` import + ▶ run (shared `notebook:…` kernel; not Calc `=PY()`) |
 
 ---
@@ -293,6 +293,7 @@ By default, every flag is off. Users can selectively enable capabilities under *
 ##### Known residuals
 
 - **Library-level file I/O**: File I/O through pandas (`read_csv`, `to_csv`), numpy (`load`, `save`), matplotlib (`plt.savefig` to a path), PIL (`Image.open`, `Image.save`), and DuckDB file I/O stay library-level. Stdlib path helpers such as `configparser.read`, `netrc`, `dbm`, `mailbox`, and `wave` are not gated either.
+- **Code given as text**: The modules that run Python text (`timeit`, `doctest`, `code`, `profile`, …) are blocked. Text that SymPy, statsmodels and patsy run as Python may use the same builtins and attribute names as a script. Other libraries have such functions too, and those are not gated.
 - **Library-level network**: The network flag gates listed network modules (`socket`, `requests`, `urllib`, `http`, `ssl`, etc.). Allowed third-party libraries that embed compiled network clients can perform network I/O.
 - Subprocess isolation remains the primary security boundary.
 
@@ -847,7 +848,6 @@ Complex returns (DataFrame, dict, class) should show a compact cell label (e.g. 
 | **Formula-bar Jedi** | [Monaco 2D](scripting/monaco-editor-dev-plan.md#phase-2d--jedi-autocompletion-child-only-performance-sensitive) |
 | **Named ranges / structured tables / `headers` in `data`** | [`calc_addin_data.py`](../plugin/calc/calc_addin_data.py) |
 | **Label preservation** | First row/column as pandas Index when requested |
-| **Spreadsheet → Python import** | Prototype / low priority — [calc/spreadsheet-to-python-import.md](calc/spreadsheet-to-python-import.md) |
 | **Worker idle shutdown / per-formula `timeout_sec`** | Global timeout is Settings → Python; per-cell timeout and idle worker teardown are not shipped |
 | **Python edit dialog tiers 1–3** | [§6 deferred UX](#optional-python-edit-dialog-deferred-ux) |
 | **Range alignment for multi-range NumPy** | Mismatched shapes before `np.corrcoef` — [data shapes deferred](calc/py-data-shapes.md#deferred-upgrades) |
@@ -909,4 +909,4 @@ Remaining work lives in the child doc (or [§7 backlog](#calc-ux-backlog)). Do *
 - `[eng M few]` Remaining serialization performance work (the Cython `vec_pack` download and accelerator loading are shipped via `run_vec_pack_download` in [`plugin/scripting/native_binaries.py`](../plugin/scripting/native_binaries.py) and `load_cython_accelerator` in [`plugin/scripting/payload_codec.py`](../plugin/scripting/payload_codec.py); profiling inside LibreOffice, opaque `split_grid` pass-through, `float32` envelope, and worker payload caching remain open in [numpy-serialization.md](scripting/numpy-serialization.md)). (§ Other deferred pointers)
 - `[feature L few]` Remaining domain helpers for geospatial and audio. (§ 9. Implementation status)
 - `[feature L few]` Collabora Online jail-safe `=PY()` plot and Monaco support. (§ 9. Implementation status)
-- `[idea M few]` Low-priority ideas: a Mito-style GUI-to-pandas action recorder, A2UI-style dynamic sidebar controls from sheet context, spreadsheet-to-Python import, and `sheet.range("A1:B2").values = matrix` sugar once the tool RPC is stable. (§ Calc UX backlog > Unphased items)
+- `[idea M few]` Low-priority ideas: a Mito-style GUI-to-pandas action recorder, A2UI-style dynamic sidebar controls from sheet context, and `sheet.range("A1:B2").values = matrix` sugar once the tool RPC is stable. (§ Calc UX backlog > Unphased items)

@@ -1163,8 +1163,9 @@ def couppcd(settlement: Any, maturity: Any, frequency: Any, basis: Any = 0) -> f
     return _coupon(settlement, maturity, frequency, basis, 0)
 
 
-def covar(data1: Any, data2: Any) -> float | str:
-    return pearson_covar(data1, data2, correlation=False)
+def covar(data1: Any, data2: Any, sample: bool = False) -> float | str:
+    """COVAR, or COVARIANCE.S with *sample* (ScCovarianceP / ScCovarianceS, interpr3.cxx)."""
+    return pearson_covar(data1, data2, correlation=False, sample=sample)
 
 
 @propagate_errors

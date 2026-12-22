@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from plugin.calc.spreadsheet_import.emit import build_converted_output_model
 from plugin.calc.spreadsheet_import.ingest import ingest_from_arrays
-from plugin.calc.spreadsheet_import.models import ConversionReport, OutputSheetModel, SheetModel
+from plugin.calc.spreadsheet_import.models import ConversionReport, SheetModel
 from plugin.calc.spreadsheet_import.verify import _values_equal, verify_converted_cells
 
 
@@ -29,7 +29,7 @@ def test_values_equal_string():
     assert ok
 
 
-def _build_sample() -> tuple[SheetModel, OutputSheetModel, ConversionReport]:
+def _build_sample() -> tuple[SheetModel, dict[str, str], ConversionReport]:
     data = [
         ["", 1000.0, 0.1, 1100.0],
         ["", "", 1000.0, 1100.0],
@@ -69,7 +69,7 @@ def test_verify_converted_cells_wrong_actual_fails():
 def test_verify_rejects_non_py_formula():
     model, output, report = _build_sample()
     addr = report.converted[0]
-    output.cells[addr].formula = "=PYRAMID(1)"
+    output[addr] = "=PYRAMID(1)"
     actual_values = {a: model.cells[a].value for a in report.converted}
     result = verify_converted_cells(model, output, report, actual_values=actual_values)
     assert len(result) == 1
@@ -80,7 +80,7 @@ def test_verify_rejects_non_py_formula():
 def test_verify_accepts_stored_python_formula():
     model, output, report = _build_sample()
     addr = report.converted[0]
-    output.cells[addr].formula = '=PYTHON("result = 1")'
+    output[addr] = '=PYTHON("result = 1")'
     actual_values = {a: model.cells[a].value for a in report.converted}
     result = verify_converted_cells(model, output, report, actual_values=actual_values)
     assert addr not in [m.address for m in result]
@@ -107,7 +107,7 @@ def test_verify_rejects_non_py_formula_after_first_cell():
     model, output, report = _build_sample()
     addr = report.converted[-1]
     assert addr != report.converted[0]
-    output.cells[addr].formula = "=SUM(1)"
+    output[addr] = "=SUM(1)"
     actual_values = {a: model.cells[a].value for a in report.converted}
     result = verify_converted_cells(model, output, report, actual_values=actual_values)
     assert [(m.address, m.message) for m in result] == [(addr, "missing PY formula")]
