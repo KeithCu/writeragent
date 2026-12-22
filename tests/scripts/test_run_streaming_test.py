@@ -253,7 +253,7 @@ def test_resolve_api_key_local_and_missing() -> None:
 
 def test_resolve_model_precedence() -> None:
     deepseek = _preset("deepseek")
-    xai = _preset("xai")
+    xai = _preset("xai")  # needs a provider with no text default in DEFAULT_MODELS
 
     def boom() -> list[str]:
         raise AssertionError("live fetch")

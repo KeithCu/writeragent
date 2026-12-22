@@ -1510,8 +1510,9 @@ def has_native_vision(model_id: Any, endpoint: Any, *, api_key_override: str | N
     # that dropped VISION for OpenRouter still resolve via PROVIDER_VISION["google"].
     if provider and provider in PROVIDER_VISION:
         return PROVIDER_VISION[provider]
-    # Live-vision providers drop VISION from DEFAULT_MODELS, so a catalog row
-    # without VISION on those providers means "not in catalog for vision", not False.
+    # On a provider with a live vision API, a catalog row without VISION means
+    # unknown, not False: the live list is the authority and the row may simply
+    # be unmarked.
     has_live_api = bool(provider in _VISION_FROM_V1_MODELS or provider == "ollama" or _vision_list_url(provider, raw_ep))
     if not has_live_api and caps != ModelCapability.NONE:
         return False

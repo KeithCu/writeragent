@@ -29,8 +29,8 @@ Do **not** harvest `max_context_length` (LM Studio trained max ≠ loaded window
 | **Anthropic** | `GET /v1/models` → `max_input_tokens` | Cached `max_input_tokens` after catalog fetch, else catalog (`1000000` for curated Claude rows) | Field name differs; now harvested | Shipped |
 | **Google Gemini** | Native `models.get` → `inputTokenLimit` (+ separate `outputTokenLimit`); WA uses OpenAI-compat base | Cached OpenAI-compat length if present, else catalog `1048576` | Native `inputTokenLimit` unused | **Do not** invent native Gemini client |
 | **DeepSeek / Mistral / Z.ai** | Provider model docs / their `/v1/models` (varies) | Cached length when the row publishes one, else catalog | Non-default ids → `None` if the endpoint omits a length field | Shipped same cache path |
-| **Custom OpenAI-compat** (incl. mock) | Whatever the server puts on `/v1/models` (mock advertises `context_length: 32768`) | Cached length when present, else any-id catalog (`writeragent-mock` → 32768) | Servers that omit both keys stay `None` | Shipped |
-| **LM Studio** | Native REST: `max_context_length` (trained) + loaded `context_length`; OpenAI `/v1/models` often has neither | Same OpenAI-compat cache; **not** Ollama `/api/show` | Inert unless the OpenAI row has `context_length` / `context_window`. Do not harvest `max_context_length` | Same cache path |
+| **Custom OpenAI-compat** (incl. mock) | Whatever the server puts on `/v1/models` (mock advertises `context_length: 32768`) | Cached length when present, else any-id catalog (`writeragent-mock` → 32768) | Servers that omit all three fields stay `None` | Shipped |
+| **LM Studio** | Native REST: `max_context_length` (trained) + loaded `context_length`; OpenAI `/v1/models` often has neither | Same OpenAI-compat cache; **not** Ollama `/api/show` | Inert unless the OpenAI row has `context_length` / `context_window` / `max_input_tokens`. Do not harvest `max_context_length` | Same cache path |
 | **llama.cpp** (llama-server) | Shared `n_ctx` (prompt + completion); often not on OpenAI `/v1/models` | Cached length if exposed, else `None`. Overflow **detection** strings unchanged | Unknown → inert compact; process-death path already avoids compact-and-retry | **Do not** subtract `chat_max_tokens` |
 
 ### Catalog snapshot (`DEFAULT_MODELS` chat-relevant rows)
@@ -63,7 +63,7 @@ Audio/image-only rows omit `context_length` (expected). Offline sync helper: `sc
 3. **Offline catalog sync** remains the hygiene path for default-dropdown rows (e.g. Together MiniMax catalog 1_000_000 vs docs 524288 until Settings fetch or a catalog edit).
 4. **`openrouter/free` / unknown id:** catalog **200000** for the free router (OpenRouter FAQ); unlisted ids stay `None`. The routed hop may be smaller — overflow retry still applies.
 5. **Tests** on resolver + fetcher cache. Compaction policy (tiers, `GEN_RESERVE`, overflow retry) untouched.
-6. LM Studio / custom use the same cache path. llama.cpp stays `None` unless `/v1/models` publishes `context_length` / `context_window`.
+6. LM Studio / custom use the same cache path. llama.cpp stays `None` unless `/v1/models` publishes `context_length` / `context_window` / `max_input_tokens`.
 
 ## Non-goals
 
@@ -95,4 +95,5 @@ Audio/image-only rows omit `context_length` (expected). Offline sync helper: `sc
 - Ollama `/api/show`: https://docs.ollama.com/api-reference/show-model-details · https://github.com/ollama/ollama/blob/main/docs/api.md  
 - Together models `context_length`: https://docs.together.ai/reference/models · context windows: https://docs.together.ai/learn/context-windows  
 - Groq list models / `context_window`: https://console.groq.com/docs/api-reference · https://console.groq.com/docs/models  
+- Anthropic list models / `max_input_tokens`: https://platform.claude.com/docs/en/api/models/list  
 - Google Gemini `inputTokenLimit`: https://ai.google.dev/api/models · https://ai.google.dev/gemini-api/docs/tokens  
