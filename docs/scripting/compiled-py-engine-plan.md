@@ -2,8 +2,9 @@
 
 Back to [NumPy in LibreOffice](../enabling_numpy_in_libreoffice.md).
 
-**Status: plan, December 2026.** No engine code is in the repo yet. The current engine stays
-the default until Keith says otherwise.
+**Status, December 2026.** Step 1 is done: the engine is
+[`compiled_executor.py`](../../plugin/scripting/venv/compiled_executor.py), and only its tests use it.
+The current engine stays the default until Keith says otherwise.
 
 ## The idea
 
@@ -28,8 +29,8 @@ policy is the same code as today. Only the place it is called from changes.
   few NumPy calls.
 
 Not goals: an airtight sandbox (the container and the scrubbed worker environment stay the real
-boundary, see [numpy-jailsafe.md](numpy-jailsafe.md)), new syntax (decorators, `yield`, `global`,
-`nonlocal`, `:=`, `match` stay refused), or any change to marshalling or UI.
+boundary, see [numpy-jailsafe.md](numpy-jailsafe.md)), new syntax beyond `global` and `nonlocal`
+(decorators, `yield`, `:=`, `match` stay refused), or any change to marshalling or UI.
 
 ## Where a value enters
 
@@ -45,8 +46,9 @@ boundary, see [numpy-jailsafe.md](numpy-jailsafe.md)), new syntax (decorators, `
 | `for` and comprehension items | each item checked, and each unpacked part |
 | Unpacking | each part checked, to any depth |
 | Function and lambda parameters | checked on entry, `*args` and `**kwargs` included, so a value passed in by C code is covered |
-| `with ... as` | value checked |
+| `with ... as` | value checked; `__exit__` cannot suppress the timeout or a host stop |
 | `except` | a handler never catches the timeout or a host stop |
+| `global`, `nonlocal` | allowed, but not for a tool's name or `__builtins__` |
 | Import | goes through today's `evaluate_import` |
 | `str.format`, `format_map`, `string.Formatter` | a formatter that reads fields through the attribute guard |
 | `getattr`, `operator.attrgetter`, `operator.methodcaller` | each step goes through the attribute guard |
@@ -57,8 +59,9 @@ Three rules apply at every one of these:
 - **Frame and code objects never enter a script**, by type and not only by attribute name. In
   compiled code a frame is the user's own frame, so a frame object would lead to the engine's internals.
 - **A syntax node the rewriter does not know is refused**, so a new Python version fails closed.
-- **Library code that looks at its caller's frame** must not find more than it finds today. Where
-  a library evaluates text against that frame, the engine calls it from a frame of its own.
+- **Library code that looks at its caller's frame** now finds the script's frame. pandas gets an
+  explicit, empty set of caller names for `eval` and `query`, and NumPy's C file functions, which take
+  `open` from the caller's builtins, are called from a frame of the engine.
 
 Not checked: the results of operators such as `a + b`. Today's engine checks them because it
 checks every node. Both operands have been checked, and the result is checked as soon as the
@@ -67,11 +70,11 @@ script reads something from it or calls it.
 ### Where the guards live
 
 The guards are placed in the compiled code's constants, not in a namespace. The rewriter emits a
-placeholder constant for each guard, and the engine swaps in the real function with
-`code.replace(co_consts=...)`. There is no name to look up, so a global, a class body or an
-import cannot shadow a guard, and code constants cannot be assigned. It is also the fastest place
-to load from: one checked call plus one deadline check costs about 40 ns per loop step on Python
-3.11, 3.12 and 3.13.
+placeholder string for each guard, with a random part so that no string of a script can match it, and
+the engine swaps in the real function with `code.replace(co_consts=...)`. There is no name to look
+up, so a global, a class body or an import cannot shadow a guard, and code constants cannot be
+assigned. It is also the fastest place to load from: one checked call plus one deadline check costs
+about 40 ns per loop step on Python 3.11, 3.12 and 3.13.
 
 ## The time limit
 
@@ -91,45 +94,47 @@ not change the alarm. A C call that never returns is still the host's to kill, a
 
 The walker also stops at ten million operations. The deadline check covers a runaway loop, which
 is what that counter is for, so the proposal is to drop the counter in the new engine. Keith
-decides that when the engine is wired in.
+decides that when the engine becomes selectable.
 
 ## Differences from today's engine
 
-These follow from running real Python. In each case the new result is CPython's.
+These follow from running real Python. In each case the new result is CPython's, and a script that
+wants to change a cell's name from a function says so with `global`, as everywhere else in Python.
 
 | Script | Today | Compiled |
 |---|---|---|
-| A function assigns a name it also reads as a global (`def f(): c += 1`) | works on a copy | `UnboundLocalError` |
+| A function assigns a name it also reads as a global (`def f(): c += 1`) | changes a copy, so `c` stays as it was | an error that suggests `global c` |
 | Lambdas made in a comprehension and called later | each keeps its own loop value | all see the last value |
 | A comprehension in a class body reads a class variable | works | `NameError` |
 | `for` and `if` in a class body, `super()` when the first parameter is not `self` | refused | works |
 | Function docstrings, class and function `repr`, wording of argument errors | the engine's own | CPython's |
 
-The first one can stop a script that runs today, and the second can change a value without an
-error. Both have to be settled with Keith before the default changes. The side-by-side run in
-step 4 shows how often they occur in real cells.
+The first is Keith's decision: today's result is silently wrong. The second can change a value
+without an error, so the side-by-side run in step 3 counts how often it occurs in real cells before
+the default changes.
 
 ## Speed
 
-Prototype with every guard and the deadline checks, best of several runs on a 4-core cloud
-machine, Python 3.13:
+Every guard and the deadline checks, best of five runs on a shared 4-core cloud machine, Python 3.13:
 
 | Script | CPython | Today | Compiled | Against today |
 |---|---:|---:|---:|---:|
-| Sum in a loop, 100,000 steps | 13 ms | 238 ms | 12-24 ms | 10-20x |
-| Recursive `f(18)` | 0.4 ms | 136 ms | 2-3 ms | 40-70x |
-| List comprehension, 100,000 | 6 ms | 341 ms | 6-10 ms | 34-54x |
-| Monte Carlo pi, 50,000 | 14 ms | 1,433 ms | 29-36 ms | 40-49x |
-| `math.sqrt` and `math.sin`, 50,000 | 10 ms | 1,547 ms | 36 ms | 43x |
-| Method of a user class, 20,000 | 3 ms | 655 ms | 24-36 ms | 18-27x |
-| Whole-array NumPy, 1,000,000 | 8 ms | 9 ms | 7 ms | same |
+| Sum in a loop, 100,000 steps | 11 ms | 278 ms | 12 ms | 23x |
+| Recursive `f(18)` | 0.2 ms | 113 ms | 2.6 ms | 44x |
+| List comprehension, 100,000 | 4 ms | 383 ms | 6 ms | 68x |
+| Monte Carlo pi, 50,000 | 8 ms | 1,467 ms | 30 ms | 49x |
+| `math.sqrt` and `math.sin`, 50,000 | 8 ms | 1,556 ms | 46 ms | 34x |
+| `list.append` and `dict.get`, 50,000 | 6 ms | 1,137 ms | 33 ms | 34x |
+| Method of a user class, 20,000 | 2 ms | 760 ms | 24 ms | 31x |
+| Unpacking rows, 20,000 | 6 ms | 349 ms | 29 ms | 12x |
+| Whole-array NumPy, 1,000,000 | 6 ms | 8 ms | 5 ms | same |
 
 Call-heavy loops are fast because a verdict is remembered for what it depends on: the owner's type
 and the method name for a built-in method, the function itself otherwise. The same policy checks
 run once per distinct callable instead of once per call.
 
-The cost is the first run of a cell the worker has not seen, about 0.4 ms today and 1.1 ms in the
-prototype for a six-line cell. Later runs use a cache with the same size limit as
+The cost is the first run of a cell the worker has not seen, about 0.3 ms today and 0.4 ms compiled
+for a six-line cell. Compiled cells are kept in a cache with the same size limit as
 [`sandbox_cache.py`](../../plugin/scripting/sandbox_cache.py).
 
 ## Where it lives
@@ -145,16 +150,15 @@ tests can select it.
 
 Each step is one PR, stacked on the one before. The old engine is the default throughout.
 
-1. **The engine, whole, selected only by tests.** Every guard in the table, both timeout paths,
-   prints and the cell's value, with tests that run on both engines: the refusals, the timeout
-   cases and ordinary scripts. An engine with half its guards is never on master.
-2. **Error messages and tracebacks.** The text a user sees, with the user's own line numbers and
-   no host path.
-3. **Selectable, off by default.** Sessions, init scripts, named libraries and the compute worker
+1. **The engine, whole, selected only by tests (done).** Every guard in the table, both timeout
+   paths, prints, the cell's value, and error text and tracebacks with the user's own lines. The
+   refusals and ordinary scripts are tested on both engines. An engine with half its guards is never
+   on master.
+2. **Selectable, off by default.** Sessions, init scripts, named libraries and the compute worker
    run on the engine a setting names. The sandbox test files run on both.
-4. **Side by side.** The library docstring examples (today's engine agrees with CPython on 99.0%
+3. **Side by side.** The library docstring examples (today's engine agrees with CPython on 99.0%
    of 14,461) and real cells, on both engines, with every difference explained or fixed.
-5. **The default.** Only on Keith's word, with the old engine still selectable.
+4. **The default.** Only on Keith's word, with the old engine still selectable.
 
 **When to stop.** The idea is dropped, and the module deleted, if after step 1 a timeout case
 cannot be made to stop, a refusal that holds today cannot be kept, or keeping them costs so much
