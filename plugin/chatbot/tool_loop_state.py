@@ -6,9 +6,11 @@
 """Pure state machine and effect definitions for the tool-calling loop.
 
 ``next_state`` contains only pure state transitions and effect descriptions:
-no UNO calls, no I/O, no UI formatting, and no JSON parsing. ``as_dict`` is
-a helper for callers. UI formatting and side effects are performed by the
-action interpreter in plugin.chatbot.tool_loop_actions.
+no UNO calls, no I/O, no UI formatting, and no JSON parsing. ``as_dict`` and
+``format_running_tool_line`` are helpers for callers (the latter lives here to
+avoid a cycle between ``tool_loop_actions`` and ``memory``). Other UI
+formatting and side effects are performed by the action interpreter in
+plugin.chatbot.tool_loop_actions.
 """
 
 from __future__ import annotations
