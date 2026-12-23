@@ -243,17 +243,18 @@ def _fill_clone(
             warn(f"rejected {prop} on shape {shape_index}")
         elif res == "copied" and prop == "FillStyle":
             fill_kind = fill_style_kind(read_prop(src_shape, "FillStyle"))
-            if fill_kind in ("none", "solid"):
-                continue
-            fill_spec = FILL_STYLE_PROPS.get(fill_kind)
-            if fill_spec is None:
-                warn(f"fill {fill_kind} not copied on shape {shape_index}")
-            else:
-                main_prop, extra_prop = fill_spec
-                if copy_prop(clone, src_shape, main_prop) != "copied":
+            # Solid needs nothing here because FillColor is already in SHAPE_CLONE_PROPS;
+            # _clone_master_background has no such list and uses the "solid" row.
+            if fill_kind not in ("none", "solid"):
+                fill_spec = FILL_STYLE_PROPS.get(fill_kind)
+                if fill_spec is None:
                     warn(f"fill {fill_kind} not copied on shape {shape_index}")
-                elif extra_prop is not None:
-                    copy_prop(clone, src_shape, extra_prop)
+                else:
+                    main_prop, extra_prop = fill_spec
+                    if copy_prop(clone, src_shape, main_prop) != "copied":
+                        warn(f"fill {fill_kind} not copied on shape {shape_index}")
+                    elif extra_prop is not None:
+                        copy_prop(clone, src_shape, extra_prop)
 
     graphic_shapes = 0
     graphic_reimports = 0

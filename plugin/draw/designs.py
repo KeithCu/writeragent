@@ -662,7 +662,8 @@ def _cleanup_previous_same_named_masters(dest_doc: Any, new_master: Any, design_
 def apply_design_to_current_doc(uno_ctx: Any, dest_doc: Any, design: dict[str, str]) -> dict[str, Any]:
     """Import a shipped ``.otp`` master into *dest_doc* and assign it to all slides."""
     try:
-        # Every Impress model implements XStorable; calling isReadonly also detects a closed document.
+        # Every Impress model implements XStorable. On a closed document SfxBaseModel::isReadonly
+        # (sfx2/source/doc/sfxbasemodel.cxx:1620) raises DisposedException, which the is_disposal branch below re-raises.
         is_ro = dest_doc.isReadonly() is True
     except Exception as ro_exc:
         if is_disposal(ro_exc):
