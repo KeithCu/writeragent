@@ -2706,7 +2706,7 @@ def press_query_key(key_code: int, modifiers: int = 0, *, listener: Any = None) 
         raise RuntimeError("no live SendButtonListener")
     from plugin.chatbot.panel import QueryKeyListener
 
-    event = type("KeyEvent", (), {"KeyCode": int(key_code), "Modifiers": int(modifiers), "Consume": False})()
+    event = type("KeyEvent", (), {"KeyCode": int(key_code), "Modifiers": int(modifiers)})()
     QueryKeyListener(sl).on_key_pressed(event)
 
 
