@@ -987,7 +987,7 @@ class _CommentProxy:
     """Proxy for comment tools."""
 
     def add(self, content: str, *, search: str | None = None, case_sensitive: bool | None = None, occurrence: int = 0, author: str = 'WriterAgent', parent_name: str | None = None) -> _Item:
-        """Add a comment/annotation. For a new root comment, pass search (and optional occurrence) so the comment SPANS the matched passage. To reply without resolving, pass parent_name (the 'name' from a prior comment_add success, or delegate domain='comments' for an existing comment's 'name'); search is not required. Replies nest under that immediate parent (including other replies) and do not mark it resolved — delegate domain='comments' for reply-and-resolve. Use author to sign the comment.
+        """Add a comment/annotation. For a new root comment, pass search (and optional occurrence) so the comment SPANS the matched passage. To reply without resolving, pass parent_name (the 'name' from a prior comment_add success, or an existing comment's 'name' as listed by the comments domain); search is not required. Replies nest under that immediate parent (including other replies) and do not mark it resolved — delegate domain='comments' for reply-and-resolve. Use author to sign the comment.
 
         Args:
             content (required): The comment text.
@@ -995,7 +995,7 @@ class _CommentProxy:
             case_sensitive (optional): For search: Omit to match exact case first and ignore case only when nothing matches; true or false forces that mode.
             occurrence (optional): 0-based match to comment on when search repeats. Ignored when parent_name is set.
             author (optional): Comment author.
-            parent_name (optional): Reply to this comment. Pass the 'name' from a prior comment_add success, or delegate domain='comments' for an existing comment's 'name'. Immediate parent — not coerced to the thread root. When set, search/occurrence are skipped.
+            parent_name (optional): Reply to this comment. Pass the 'name' from a prior comment_add success, or an existing comment's 'name' as listed by the comments domain. Immediate parent — not coerced to the thread root. When set, search/occurrence are skipped.
         """
         return _result(call_host_tool("comment_add", content=content, search=search, case_sensitive=case_sensitive, occurrence=occurrence, author=author, parent_name=parent_name))
 
@@ -1560,7 +1560,7 @@ class _ImageProxy:
         return _result(call_host_tool("image_get_info", name=name, sheet_index=sheet_index))
 
     def insert(self, path: str, *, locator: str | None = None, paragraph: int | None = None, page: int | None = None, x_mm: float | None = None, y_mm: float | None = None, width_mm: float | None = None, height_mm: float | None = None, target: str = 'body', style: str = 'Standard', auto_height: bool = True) -> _Item:
-        """Insert an image from local path or URL into the document. URLs are auto-downloaded first. Omitted dimensions preserve aspect ratio with the longer edge sized to 80 mm; specifying one dimension scales the other proportionally; specifying both sets both. For Writer letterheads, pass target='header' or 'footer' (optionally style) to insert into the page header/footer with auto-height so the logo does not overlap the body. A different-first-page letterhead logo needs first_is_shared=false on the page style (set it via the page domain first) so HeaderTextFirst is its own text object, then target='header_first' (or footer_first) — otherwise the image lands in the shared header and repeats on every page. On Draw/Impress, optional page and x_mm/y_mm place the image; omitted x/y centers it. On Calc, page selects the sheet; the image is anchored to the top-left cell of the selection (A1 of another sheet) and moves with that cell; x_mm and y_mm are ignored. Sizes and positions are millimetres (not 1/100 mm).
+        """Insert an image from local path or URL into the document. URLs are auto-downloaded first. Omitted dimensions preserve aspect ratio with the longer edge sized to 80 mm; specifying one dimension scales the other proportionally; specifying both sets both. For Writer letterheads, pass target='header' or 'footer' (optionally style) to insert into the page header/footer with auto-height so the logo does not overlap the body. A different-first-page letterhead logo needs the header (or footer) on and first_is_shared=false set together via the page domain first so HeaderTextFirst is its own text object, then target='header_first' (or footer_first) — otherwise the insert is refused. On Draw/Impress, optional page and x_mm/y_mm place the image; omitted x/y centers it. On Calc, page selects the sheet; the image is anchored to the top-left cell of the selection (A1 of another sheet) and moves with that cell; x_mm and y_mm are ignored. Sizes and positions are millimetres (not 1/100 mm).
 
         Args:
             path (required): Local file path or URL of the image to insert.
@@ -1571,7 +1571,7 @@ class _ImageProxy:
             y_mm (optional): Draw/Impress: Y position in millimetres (default: centered). Ignored on Calc.
             width_mm (optional): Width in millimetres (must be positive; omitted derives from aspect ratio).
             height_mm (optional): Height in millimetres (must be positive; omitted derives from aspect ratio).
-            target (optional): Writer insertion target. header/footer write the shared page-style region. header_first/footer_first write the first-page letterhead (set first_is_shared=false first, or the first page still shares HeaderText). One of: body, header, footer, header_first, footer_first.
+            target (optional): Writer insertion target. header/footer write the shared page-style region. header_first/footer_first write the first-page letterhead (set the header or footer on and first_is_shared=false together via the page domain first, or the insert is refused). One of: body, header, footer, header_first, footer_first.
             style (optional): Page style for header/footer target.
             auto_height (optional): When target is a header/footer region, grow the region with the image so a taller logo does not overlap the body. Set false to keep a fixed header/footer height.
         """

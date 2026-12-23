@@ -82,9 +82,13 @@ def get_research_completion_instruction(doc_type: str | None = None) -> str:
 
 
 # Sheets create: specialized hop makes empty tabs; the sheets domain includes
-# write_range so it can populate them, and this instruction also prompts the
-# outer agent to populate if the hop stopped after creating empty tab(s).
-SHEETS_CREATED_NOT_POPULATED_INSTRUCTION = "If sheets were created, they are not populated (tab exists; no cells copied). Do write_range onto the new tab(s) with source to copy a block, or with values."
+# write_range so it can populate them, and this instruction prompts the outer
+# agent to fill any tab the hop left empty.
+SHEETS_CREATED_NOT_POPULATED_INSTRUCTION = (
+    "Created sheets start empty (tab exists; no cells copied). For each new tab "
+    "that has not been filled yet, do write_range onto it with source to copy a "
+    "block, or with values."
+)
 
 
 # The one statement that tool indexes are internal. It sits in TOOL_USAGE_PATTERNS, which is the
@@ -509,7 +513,7 @@ WRITER_IMAGES_RULES = f"""IMAGES:
 - Image tools live in the 'images' domain: image_generate, image_insert, image_delete, image_replace, image_list, image_get_info (includes crop_mm, width_px/height_px, and hyperlink_url), image_download, image_crop_and_highlight.
   Extract text and structure (layout, tables) from images with image_extract_structure in the 'vision' domain; inserts a high-quality representation into the document.
 - {IMAGE_EDIT_TASK_RULE}
-- Writer letterhead logos: image_insert(target='header'|'footer'). A different first page needs page_set_style_properties(first_is_shared=false) then target='header_first' (or footer_first) — otherwise the logo lands in the shared header and repeats on every page.
+- Writer letterhead logos: image_insert(target='header'|'footer'). A different first page needs page_set_style_properties(header_is_on=true, first_is_shared=false) (or footer_is_on=true) set together first, then target='header_first' (or footer_first) — otherwise the insert is refused.
 - image_set_properties resizes (width_mm/height_mm), repositions (hori_orient/vert_orient — friendly values like left/center/right/top/bottom work), and crops (crop_top_mm / crop_bottom_mm / crop_left_mm / crop_right_mm — mm trimmed per edge).
 - To paste an excerpt of a picture and mark a passage on it (yellow highlight, red box, underline), use image_crop_and_highlight with boxes in the picture's own pixels (or units='percent'), then check it with image_get. Do not cut it with crop_*_mm or draw loose shapes over it: those are placed in page millimetres and drift.
 - To actually SEE an image (vision-capable models), call image_get — by graphic name, selection=true, or page=N (0-based: the user's page 2 is page=1) to render that whole page.

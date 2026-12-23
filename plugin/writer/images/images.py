@@ -1282,10 +1282,10 @@ class ImageInsert(ToolWriterImageBase):
         "specifying one dimension scales the other proportionally; specifying both sets both. "
         "For Writer letterheads, pass target='header' or 'footer' (optionally style) to insert "
         "into the page header/footer with auto-height so the logo does not overlap the body. "
-        "A different-first-page letterhead logo needs first_is_shared=false on the page style "
-        "(set it via the page domain first) so HeaderTextFirst is its own text object, then "
-        "target='header_first' (or footer_first) — otherwise the image lands in the shared "
-        "header and repeats on every page. "
+        "A different-first-page letterhead logo needs the header (or footer) on and "
+        "first_is_shared=false set together via the page domain first so HeaderTextFirst "
+        "is its own text object, then target='header_first' (or footer_first) — otherwise "
+        "the insert is refused. "
         "On Draw/Impress, optional page and x_mm/y_mm place the image; omitted x/y centers it. "
         "On Calc, page selects the sheet; the image is anchored to the top-left cell of the selection (A1 of another sheet) and moves with that cell; x_mm and y_mm are ignored. "
         "Sizes and positions are millimetres (not 1/100 mm)."
@@ -1306,7 +1306,8 @@ class ImageInsert(ToolWriterImageBase):
                 (
                     "Writer insertion target. header/footer write the shared "
                     "page-style region. header_first/footer_first write the first-page letterhead "
-                    "(set first_is_shared=false first, or the first page still shares HeaderText)."
+                    "(set the header or footer on and first_is_shared=false together via the "
+                    "page domain first, or the insert is refused)."
                 ),
                 default="body",
             ),

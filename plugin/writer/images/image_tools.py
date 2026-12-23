@@ -352,16 +352,24 @@ def insert_image_into_header_footer(
     from plugin.writer.page import (
         REGION_PROPS,
         header_footer_layout,
+        mirrored_region_message,
         resolve_page_style,
         set_header_footer_auto_height,
+        write_lands_in_shared,
     )
 
     if region not in REGION_PROPS:
         raise ValueError("region must be one of: %s" % ", ".join(REGION_PROPS))
 
+    # Check before WriterCompoundUndo and before any page-style write: every
+    # page-style write empties the undo stack, and raising avoids counting a
+    # skipped result as a landed edit.
+    style = resolve_page_style(model, style_name)
+    if write_lands_in_shared(style, region):
+        raise ToolExecutionError(mirrored_region_message(region), code="INVALID_PARAM")
+
     # Enable region + auto-height + embed are separate UNO steps; group them.
     with WriterCompoundUndo(model, _("WriterAgent: Insert image in header/footer")):
-        style = resolve_page_style(model, style_name)
         before = header_footer_layout(style, region)
         is_on_prop, text_prop = REGION_PROPS[region]
         # Every page-style write empties the undo stack (set_header_footer_auto_height), so the

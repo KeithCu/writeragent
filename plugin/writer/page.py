@@ -118,18 +118,25 @@ def _page_color_to_uno(val: Any) -> int:
     return color
 
 
-def _mirrored_region_skip(style_name: str, region: str) -> dict[str, Any]:
+def mirrored_region_message(region: str) -> str:
+    """Skip/refusal message when writing a first/left region would land in the shared one."""
     shared = _region_kind(region)
+    is_on = f"{shared}_is_on"
+    flag = "first_is_shared" if region.endswith("_first") else f"{shared}_is_shared"
+    return (
+        f"{region} mirrors the shared {shared}. Edit region='{shared}', "
+        f"or call page_set_style_properties({is_on}=true, {flag}=false) together "
+        f"before writing a distinct {region}."
+    )
+
+
+def _mirrored_region_skip(style_name: str, region: str) -> dict[str, Any]:
     return {
         "status": "skipped",
         "style": style_name,
         "region": region,
         "mirrored": True,
-        "message": (
-            f"{region} mirrors the shared {shared}. Edit region='{shared}', "
-            f"or turn sharing off (first_is_shared / header_is_shared / footer_is_shared) "
-            f"before writing a distinct first or left region."
-        ),
+        "message": mirrored_region_message(region),
     }
 
 
@@ -255,6 +262,18 @@ def region_mirrors_shared(style: Any, region: str) -> bool:
     else:
         return False
     return _region_is_on(style, flag)
+
+
+def write_lands_in_shared(style: Any, region: str) -> bool:
+    """True when writing a first/left variant would land in the shared region.
+
+    Enabling a header or footer turns sharing on (``FirstIsShared=True``), even if
+    it was set to False beforehand, so a write while the region is off ends up in
+    the shared text object just as when ``region_mirrors_shared`` is already True.
+    """
+    if region in ("header", "footer"):
+        return False
+    return not _region_is_on(style, REGION_PROPS[region][0]) or region_mirrors_shared(style, region)
 
 
 def _disable_blocked_by_content(doc: Any, style: Any, kwargs: dict[str, Any]) -> str | None:
@@ -1051,8 +1070,9 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
             return resolved
         style = resolved
 
-        # Mirrors cannot be set independently without turning sharing off first.
-        if region_mirrors_shared(style, region):
+        # Refuse before touching the page style: enabling turns sharing on, so an off
+        # or mirrored first/left region would land in the shared header or footer.
+        if write_lands_in_shared(style, region):
             return _mirrored_region_skip(style_name, region)
 
         is_on_prop, text_prop = REGION_PROPS[region]
