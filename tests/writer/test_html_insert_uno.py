@@ -895,9 +895,10 @@ def _extract_frame_wrapper_uno(content: str, name: str) -> str:
     start = content.index("<!--Next 'div' is a draw:frame. -->")
     while f'id="{name}"' not in content[start:start + 300]:
         start = content.index("<!--Next 'div' is a draw:frame. -->", start + 5)
-    match = ip._TEXTBOX_OPEN_RE.search(content, max(0, start - 2))
+    match = ip._TEXTBOX_OPEN_RE.search(content, start)
     assert match is not None
     end = ip._matching_tag_end(content, match.group(1).lower(), match.end(), 2)
+    assert end is not None
     return content[match.start():end]
 
 
@@ -1193,7 +1194,10 @@ def test_selection_prepared_inline_content_keeps_protected_lead_uno(ctx: Any) ->
             res = ApplyDocumentContent().execute(tool_ctx, target="selection", content=content)
             assert res["status"] == "ok", f"{label}: {res}"
             assert doc.getTextSections().getByName("LockedLead").getAnchor().getString() == "A", label
-            assert body_texts(text)[0] == "A", label
+            texts = body_texts(text)
+            assert texts[0] == "A", label
             if with_image:
-                assert body_texts(text) == ["A", "Gamma"]
+                assert texts == ["A", "Gamma"]
                 assert doc.getGraphicObjects().hasByName("Pic")
+            else:
+                assert texts == ["A", "x  y"], texts

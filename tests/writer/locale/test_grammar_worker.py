@@ -1439,7 +1439,7 @@ def test_complete_sentence_new_checker_during_llm_is_not_cached() -> None:
     from plugin.writer.locale.grammar_proofread_cache import cache_get_sentence
     from plugin.writer.locale.grammar_work_queue import grammar_inflight_key
 
-    text = "The queued sentence stays cached."
+    text = "The old checker reply is dropped."
     key = grammar_inflight_key("d-supersede", "en-US", text, True)
     first = _item(
         text,
