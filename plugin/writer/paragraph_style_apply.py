@@ -24,7 +24,7 @@ and warnings that apply_style and style_format_text share.
 from __future__ import annotations
 
 import logging
-from typing import Any, Callable, Iterable, Iterator, Literal, NamedTuple, TypedDict
+from typing import Any, Callable, Iterable, Iterator, Literal, NamedTuple, Sequence, TypedDict
 
 from plugin.doc.text_helpers import (
     CLEARABLE_PARA_PROPERTIES,
@@ -239,14 +239,27 @@ def _comparable_char_value(name: str, value: Any) -> Any:
     return value
 
 
+def _direct_char_names(ranges: Iterable[Any], names: Sequence[str]) -> frozenset[str]:
+    """The *names* set directly on any of *ranges*."""
+    return frozenset(
+        name
+        for rng in ranges
+        for name, state in zip(names, rng.getPropertyStates(tuple(names)))
+        if state.value == "DIRECT_VALUE"
+    )
+
+
 def _capture_direct_char_overrides(
     doc: Any,
     cursor: Any,
     style_cache: dict[Any, Any],
+    *,
+    keep_restated: bool = False,
 ) -> tuple[list[tuple[Any, dict[str, Any]]], int, list[str]]:
     """Capture direct character formatting overrides within *cursor*.
 
     The walk follows one rule: read it; on failure count one and skip; disposal re-raises.
+    With *keep_restated*, a direct value that equals the paragraph style's own is captured too.
 
     Cached across calls via *style_cache*, which holds three key shapes:
       - style name -> style UNO object or _READ_FAILED
@@ -293,6 +306,13 @@ def _capture_direct_char_overrides(
             if not char_names:
                 continue
 
+            restated: frozenset[str] = frozenset()
+            if keep_restated:
+                # A property the whole paragraph shares is direct on the paragraph and default on its portions.
+                direct = read(_direct_char_names, (portion, para), char_names)
+                if direct is not _READ_FAILED:
+                    restated = direct
+
             props: dict[str, Any] = {}
             for prop_name in char_names:
                 val = read(portion.getPropertyValue, prop_name)
@@ -309,7 +329,7 @@ def _capture_direct_char_overrides(
                 if style_val is _READ_FAILED:
                     continue
                 comparable_val = read(_comparable_char_value, prop_name, val)
-                if comparable_val is _READ_FAILED or comparable_val == style_val:
+                if comparable_val is _READ_FAILED or (comparable_val == style_val and prop_name not in restated):
                     continue
                 props[prop_name] = val
 
@@ -524,6 +544,7 @@ def apply_paragraph_style_preserving_direct_char(
     style_cache: dict[Any, Any] | None = None,
     *,
     author: str | None = None,
+    keep_restated: bool = False,
 ) -> ParagraphStyleApplyReport:
     """Set *cursor*'s ParaStyleName to *style_name*, deciding what happens to direct formatting.
 
@@ -533,9 +554,11 @@ def apply_paragraph_style_preserving_direct_char(
     (LibreOffice 26.2). It *does* drop the paragraph's direct Para* (margins, alignment, first-line
     indent) — so re-applying Standard does not keep a hand-set quote indent. Clearing a Char*
     override is never a side effect to rely on; see reset_properties_to_default.
-    ``getPropertyState`` is unreliable at the text-portion level (except for hint-level
-    overrides on hyperlinks, see ``read_link_look`` in ``hyperlink_fixup``), so overrides
-    are detected by VALUE (Char* differs from the paragraph's current style default).
+    Overrides are detected by VALUE (Char* differs from the paragraph's current style default).
+    A direct override whose value equals that default is left out, so the new style's value shows,
+    unless *keep_restated* is set. The HTML import sets it: there each direct value is one the
+    content asked for, such as ``font-size:12pt`` in a title, on a paragraph that is ``Text body``
+    of 12 pt for a moment.
 
     Recording is off during the write. With *author* set, each changed paragraph gets a
     ``ParagraphFormat`` redline via ``SwUnoCursorHelper::makeRedline`` whose Reject restores
@@ -555,16 +578,15 @@ def apply_paragraph_style_preserving_direct_char(
     some captured overrides could not be re-applied; the style still applied.
 
     Returns a report dict so callers can tell the agent what actually happened.
-
-    KNOWN LIMITATION: a direct override whose value equals the old style default is not
-    captured; applying a style with a different default can change that property visibly.
     """
     restore_failures = 0
     if style_cache is None:
         style_cache = {}
 
     capture_cursor = expand_to_full_paragraphs(cursor)
-    overrides, capture_failures, walk_notes = _capture_direct_char_overrides(doc, capture_cursor, style_cache)
+    overrides, capture_failures, walk_notes = _capture_direct_char_overrides(
+        doc, capture_cursor, style_cache, keep_restated=keep_restated
+    )
     found = _summarize_char_overrides(overrides)
     states, revert_incomplete = paragraph_revert_states(capture_cursor, style_name) if author is not None else ([], False)
     report: ParagraphStyleApplyReport = {

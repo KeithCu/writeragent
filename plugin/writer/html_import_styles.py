@@ -1379,7 +1379,7 @@ def _restyle_run(
     span.gotoRange(last, True)
     span.gotoEndOfParagraph(True)
     if count == 1:
-        apply(model, span, style_name, style_cache=style_cache)
+        apply(model, span, style_name, style_cache=style_cache, keep_restated=True)
         return
     pieces: list[tuple[Any, Any]] = []
     head: Any = None
@@ -1401,13 +1401,13 @@ def _restyle_run(
         for p_head, p_tail in pieces:
             piece_cur = text_obj.createTextCursorByRange(p_head.getStart())
             piece_cur.gotoRange(p_tail.getEnd(), True)
-            apply(model, piece_cur, style_name, style_cache=style_cache)
+            apply(model, piece_cur, style_name, style_cache=style_cache, keep_restated=True)
         return
     w = text_obj.createTextCursorByRange(first)
     for _step in range(count):
         cur = text_obj.createTextCursorByRange(w.getStart())
         cur.gotoEndOfParagraph(True)
-        apply(model, cur, style_name, style_cache=style_cache)
+        apply(model, cur, style_name, style_cache=style_cache, keep_restated=True)
         w.gotoNextParagraph(False)
 
 

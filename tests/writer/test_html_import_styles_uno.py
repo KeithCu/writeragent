@@ -291,3 +291,41 @@ def test_list_block_without_unnumbered_counts_unnumbered_entry_uno(
         ("Dnew", True, "2.", 0),
     ]
     assert body_paragraphs(text)[3].getPropertyValue("ListId") == "listSecond"
+
+
+@native_test
+@with_native_doc("writer")
+def test_explicit_formatting_survives_a_style_that_differs_uno(ctx: Any, doc: Any) -> None:
+    """A run's own size, weight and color stay when they equal the document default but not the block's style.
+
+    ``get_content`` writes them out for a Word title of 12 pt normal text, and Heading 1 is larger and bold.
+    """
+    default = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Standard")
+    size = default.getPropertyValue("CharHeight")
+    heading = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Heading 1")
+    heading.setPropertyValue("CharColor", 0x2E74B5)
+    look = f"font-size:{size}pt; font-weight:normal; color:#000000"
+    text = doc.getText()
+    for spans, plain in ((f'<span style="{look}">whole title</span>', None), (f'<span style="{look}">part</span> title', "title")):
+        for target in ("search", "full_document"):
+            text.setString("Old title")
+            whole = text.createTextCursor()
+            whole.gotoEnd(True)
+            whole.setAllPropertiesToDefault()
+            args = {"target": target, "content": f'<p data-lo-style="Heading1">{spans}</p>'}
+            if target == "search":
+                args["old_content"] = "Old title"
+            res = ApplyDocumentContent().execute(native_writer_tool_context(doc, ctx), **args)
+            assert res.get("status") == "ok", (target, res)
+            para = body_paragraphs(text)[0]
+            assert para.getPropertyValue("ParaStyleName") == "Heading 1"
+            runs = {
+                run.getString().strip(): (
+                    run.getPropertyValue("CharHeight"), run.getPropertyValue("CharWeight"), run.getPropertyValue("CharColor")
+                )
+                for run in iter_elements(para.createEnumeration())
+            }
+            styled = "whole title" if plain is None else "part"
+            assert runs[styled] == (size, 100.0, 0), (target, runs)
+            if plain is not None:
+                assert runs[plain] == (heading.getPropertyValue("CharHeight"), BOLD, 0x2E74B5), (target, runs)
