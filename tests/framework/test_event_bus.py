@@ -377,11 +377,11 @@ def test_subscribe_weak_method_wrapper_falls_back_to_strong_ref():
 
 
 def test_weakref_cleanup_while_lock_held_does_not_deadlock():
-    """GC of a cyclic weak subscriber must not hang on the bus lock.
+    """GC of a cyclic weak subscriber while the bus lock is held must not hang,
+    and the dead entry is pruned by the next emit.
 
-    No weakref callback or ``_cleanup`` handler exists today; this guards
-    against adding one back, since GC running while a non-reentrant bus lock
-    is held would re-enter the lock and deadlock.
+    The bus has no weakref callback (see ``EventBus.__init__``); the lock is an
+    ``RLock``, so this test alone would not catch one being added back.
     """
     import threading
 
