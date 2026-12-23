@@ -27,6 +27,8 @@ _WORD_TOOL_NAMES = frozenset({"search"})
 
 # Legitimate mentions where naming an unreachable tool is accurate and non-misleading
 # (analogies, negative contrasts, hedged clauses, cross-app docs, or round-trip contracts).
+# Instructive mentions ("call X") do not belong here; reword them or add the tool to
+# the domain's required_core_tools.
 # Must stay empty of the five cases fixed by WA-API-DESCRIPTION-FIXES.
 _ALLOWED: dict[tuple[str, str], str] = {
     ("apply_style", "style_format_text"): "Contrast explaining clear_direct vs style_format_text reset.",

@@ -1098,7 +1098,7 @@ class ImageCropAndHighlight(ToolWriterImageBase):
         "the same frame: the picture as it is now. The result is baked into the picture: the cut-away "
         "part is removed from the file and marks cannot drift. Afterwards the picture IS the region "
         "(new width_px/height_px). The frame keeps its width (or width_mm) and its height follows the "
-        "new shape. Report the updated dimensions so the caller can inspect the picture if needed."
+        "new shape. Give the image name and new size in your summary so the caller can view the result."
     )
     parameters: dict[str, Any] | None = {
         "type": "object",

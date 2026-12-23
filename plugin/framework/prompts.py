@@ -255,7 +255,9 @@ def python_specialized_sub_agent_hint(agent_label: str) -> str:
     """Smol sub-agent instructions suffix for delegate_to_subagent (domain=\"python\").
 
     The outer python agent does venv / symbolic work itself and has no specialized
-    domain tools. Those go through ``python_delegate_domains`` (``domains`` + ``task``).
+    domain tools except ``image_insert`` (pulled in via ``required_core_tools`` so the
+    plot recipe in ``plugin/scripting/import_policy.py`` can be followed). Other
+    specialized domain tools go through ``python_delegate_domains`` (``domains`` + ``task``).
     The inner agent places many shapes with one ``python_run_script`` for-loop
     over ``writeragent`` (``wa.shape.upsert``). Page size is not injected here.
     When the task includes shapes, the inner agent gets ``format_shapes_canvas_context``.

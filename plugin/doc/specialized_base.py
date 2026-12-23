@@ -135,8 +135,9 @@ class _DelegationCapture:
 
     The first inner tool result that carries an ``instruction`` (such as
     ``sheet_create`` or web research) is captured so specialized finish can
-    forward it to the outer agent. When an accepted inner peer send runs, the
-    outer agent must go Ready rather than continuing with tools.
+    forward it to the outer agent (omitted for ``sheets`` when a ``write_range``
+    call in the same hop returned ``status == "ok"``). When an accepted inner
+    peer send runs, the outer agent must go Ready rather than continuing with tools.
     """
 
     calls: list[InnerToolCall] = field(default_factory=list)
@@ -590,8 +591,14 @@ class DelegateToSubagent(ToolBase):
             payload.update(summary)
 
         # The outer agent never sees inner tool results, so forward the first
-        # `instruction` (empty new sheet, web research).
-        if cap.instruction:
+        # `instruction` (empty new sheet, web research). Skip it for a sheets
+        # hop where write_range already succeeded; a failed write_range still
+        # forwards it so the outer agent can populate.
+        populated = domain == "sheets" and any(
+            c.name == "write_range" and isinstance(c.result, dict) and c.result.get("status") == "ok"
+            for c in cap.calls
+        )
+        if cap.instruction and not populated:
             payload["instruction"] = cap.instruction
 
         # Peer-work receiving turn: nested specialize (or research without an

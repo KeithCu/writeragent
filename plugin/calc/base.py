@@ -106,7 +106,11 @@ class ToolCalcConditionalBase(ToolCalcSpecialBase):
 
 
 class ToolCalcSheetBase(ToolCalcSpecialBase):
-    """Base for sheet operations and sheet filtering (AutoFilter)."""
+    """Base for sheet operations and sheet filtering (AutoFilter).
+
+    Includes ``write_range`` because ``sheet_create`` tells the hop to populate
+    the new tab with ``write_range``.
+    """
 
     specialized_domain: ClassVar[str | None] = "sheets"
     specialized_domain_description: ClassVar[str | None] = (
@@ -178,7 +182,12 @@ class ToolCalcPythonSqlBase(ToolCalcSpecialBase):
 
 
 class ToolCalcPythonBase(ToolCalcSpecialBase):
-    """External venv Python (numpy/pandas stack); marker for delegation prompts."""
+    """External venv Python (numpy/pandas stack); marker for delegation prompts.
+
+    Includes ``image_insert`` because the Writer/Draw/Impress plot recipe returns
+    ``image_path`` and tells the agent to call ``image_insert``; on Calc the plot
+    is inserted automatically and the hint tells the agent not to call it.
+    """
 
     specialized_domain: ClassVar[str | None] = "python"
     specialized_domain_description: ClassVar[str | None] = "Run Python in the user-configured venv (subprocess). Assign output to variable `result` for JSON return."
