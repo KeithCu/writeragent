@@ -1089,7 +1089,6 @@ def test_cell_content_crlf_empty_paragraphs_is_empty():
 def test_nesting_for_reads_parent_text_when_anchor_text_is_none():
     body = FakeBodyText()
     target = FakeTable(1, 1, cells={"A1": "ok"}, name="T", anchor_text=body)
-    target.getAnchor = lambda: SimpleNamespace(getText=lambda: None)
 
     class ExplodingTable:
         def getCellNames(self):

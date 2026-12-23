@@ -17,6 +17,7 @@ from com.sun.star.awt import Size
 from com.sun.star.table import BorderLine2
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH
 
+from plugin.doc.text_helpers import iter_elements
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import logo_32_path, native_writer_tool_context, with_native_doc
@@ -461,14 +462,14 @@ def test_write_search_whole_paragraph_applies_data_lo_para_uno(ctx, doc):
     """Whole-paragraph search replace applies data-lo-para properties to the inserted paragraph."""
     _setup_three_paragraphs(doc)
 
-    content = '<p data-lo-para="margin-left:2cm; text-align:center; background-color:#ffe4c4; font-size:12pt">New para</p>'
+    content = '<p data-lo-para="margin-left:2cm; text-align:center; background-color:#ffe4c4; font-size:17pt">New para</p>'
     res = ApplyDocumentContent().execute(
         native_writer_tool_context(doc, ctx), target="search", old_content="Replace me", content=content
     )
     assert res.get("status") == "ok", res
-    assert res.get("warnings") == [
-        {"code": "PARA_PROPERTY_UNSUPPORTED", "message": "data-lo-para property 'font-size' was not applied"}
-    ]
+    assert "warnings" not in res, res
+    run = next(iter_elements(_para_by_text(doc, "New para").createEnumeration()))
+    assert run.getPropertyValue("CharHeight") == 17.0
 
     assert [t for _, t in _para_pairs(doc)] == ["Keep before", "New para", "Keep after"]
 
@@ -518,14 +519,14 @@ def test_write_selection_whole_paragraph_applies_data_lo_para_uno(ctx, doc):
     """Whole-paragraph selection replace applies data-lo-para properties to the inserted paragraph."""
     _setup_three_paragraphs(doc, select_middle=True)
 
-    content = '<p data-lo-para="margin-left:2cm; text-align:center; background-color:#ffe4c4; font-size:12pt">New para</p>'
+    content = '<p data-lo-para="margin-left:2cm; text-align:center; background-color:#ffe4c4; font-size:17pt">New para</p>'
     res = ApplyDocumentContent().execute(
         native_writer_tool_context(doc, ctx), target="selection", content=content
     )
     assert res.get("status") == "ok", res
-    assert res.get("warnings") == [
-        {"code": "PARA_PROPERTY_UNSUPPORTED", "message": "data-lo-para property 'font-size' was not applied"}
-    ]
+    assert "warnings" not in res, res
+    run = next(iter_elements(_para_by_text(doc, "New para").createEnumeration()))
+    assert run.getPropertyValue("CharHeight") == 17.0
 
     assert [t for _, t in _para_pairs(doc)] == ["Keep before", "New para", "Keep after"]
 

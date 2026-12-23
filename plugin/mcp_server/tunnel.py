@@ -990,6 +990,7 @@ def classify_tunnel_status(
         return ("reconnecting", tunnel.last_error)
     if tunnel and tunnel.is_running:
         return ("starting", None)
+    # Read once: this runs without _lock, so a worker thread can clear last_error between two reads.
     err = tunnel.last_error if tunnel else None
     if err:
         return ("failed", err)
@@ -1055,6 +1056,7 @@ def test_tunnel_connectivity(provider: str = DEFAULT_PROVIDER, port: int = DEFAU
     except Exception as exc:
         return False, _("Failed to execute {0} binary ({1}): {2}").format(pname, binary, exc), None
 
+    # Tunnels forward to plain HTTP on localhost, so mcp.host/use_ssl are deliberately ignored.
     local_running = _health_probe_ok(f"http://localhost:{port}/health", 1.5)
 
     # Named cycle: __init__.py imports tunnel at module top level.

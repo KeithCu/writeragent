@@ -391,12 +391,12 @@ def test_apply_block_lo_styles_returns_failures():
         text,
         MagicMock(),
         [
-            html_import_styles.BlockRecord(para="margin-left:2cm; font-size:12pt"),
+            html_import_styles.BlockRecord(para="margin-left:2cm; letter-spacing:1pt"),
             html_import_styles.BlockRecord(para="text-align:right"),
         ],
     )
-    # font-size dropped by parser, margin-left failed at runtime, text-align unreached
-    assert failed == ["font-size", "margin-left", "text-align"]
+    # letter-spacing dropped by parser, margin-left failed at runtime, text-align unreached
+    assert failed == ["letter-spacing", "margin-left", "text-align"]
     para_el.setPropertyValue.assert_called()
 
 
@@ -476,8 +476,8 @@ def test_parse_data_lo_para_bad_line_height_is_dropped(value):
     assert dropped == ["line-height"]
 
 
-def test_every_read_para_name_has_a_writer_or_is_listed_read_only():
-    """Every CSS name the read side emits in data-lo-para is either written or listed.
+def test_every_read_para_name_has_a_writer_or_is_imported_inline():
+    """Every CSS name the read side emits in data-lo-para has a writer or is imported as inline CSS.
 
     A property added to the read table without a writer would otherwise only show up as
     one more warning; this makes it a test failure that forces a decision.
@@ -486,9 +486,9 @@ def test_every_read_para_name_has_a_writer_or_is_listed_read_only():
 
     read_names = xhtml_style_postprocess.READ_PARA_NAMES
     writers = set(html_import_styles._para_writers())
-    read_only = html_import_styles._READ_ONLY_PARA_NAMES
-    assert not writers & read_only
-    assert read_names - writers - read_only == set()
+    inline = xhtml_style_postprocess.PARA_TEXT_NAMES
+    assert not writers & inline
+    assert read_names - writers - inline == set()
     assert writers <= read_names, "a writer for a name reads never emit cannot round-trip"
 
 
@@ -629,8 +629,8 @@ def test_declared_para_names_flattens_lists_in_order_and_skips_none():
 
     assert declared_para_names(
         ["margin-left:1cm; text-align:center", None, ""],
-        ["color:#ff0000"],
-    ) == ["margin-left", "text-align", "color"]
+        ["background-color:#ff0000; color:#ff0000"],
+    ) == ["margin-left", "text-align", "background-color"]
     assert declared_para_names([]) == []
 
 
@@ -1556,3 +1556,27 @@ def test_block_slot_insert_offsets():
         "Beta",
         "Gamm",
     ]
+
+
+def test_fill_host_styles_names_only_plain_blocks() -> None:
+    """A block that names no style takes the replaced paragraph's; one with its own tag or style does not."""
+    html = '<p>a</p><h2>b</h2><p data-lo-style="Caption">c</p><ul><li>d</li></ul><blockquote><p>e</p></blockquote><p>f</p>'
+    records = html_import_styles.extract_block_lo_styles(html, track_lists=True).records
+    body = html_import_styles.HostStyle("Standard", in_list=False)
+    in_list = html_import_styles.HostStyle("List Paragraph", in_list=True)
+    fill = html_import_styles.fill_host_styles
+    assert [r.style for r in fill(records, [body])] == ["Standard", None, "Caption", None, None, "Standard"]
+    assert [r.style for r in fill(records, [None, body, body, in_list, body, body])] == [
+        None, None, "Caption", "List Paragraph", None, "Standard",
+    ]
+
+
+def test_text_directly_in_a_div_takes_its_own_slot():
+    """StarWriter makes a paragraph of it, so the blocks after it stay in step."""
+    from plugin.writer.html_import_styles import block_slot_insert_offsets, extract_block_lo_styles
+
+    html = '<div>Intro <b>now</b><p data-lo-style="Quotations">Said</p>After</div><div><p data-lo-style="Caption">Last</p></div>'
+    records = extract_block_lo_styles(html).records
+    assert [record.style for record in records] == [None, "Quotations", None, "Caption"]
+    offsets, _saw_table = block_slot_insert_offsets(html)
+    assert [html[at : at + 5] for at in offsets if at is not None] == ["Intro", "Said<", "After", "Last<"]

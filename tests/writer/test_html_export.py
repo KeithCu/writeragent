@@ -92,7 +92,6 @@ def _run_range_export(
     text.createTextCursorByRange.return_value.createEnumeration.side_effect = lambda: FakeUnoEnum(elems)
     source = MagicMock()
     source.getText.return_value = text
-    source.getStyleFamilies.return_value.getByName.return_value = styles
 
     model = MagicMock()
     model.getStyleFamilies.return_value.getByName.return_value = styles

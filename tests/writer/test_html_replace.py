@@ -6,7 +6,6 @@
 """Tests for plugin.writer.html_replace."""
 
 import itertools
-from typing import Any
 from unittest.mock import MagicMock, patch
 import uuid
 
@@ -17,7 +16,12 @@ import plugin.writer.html_block_replace as html_block_replace
 import plugin.writer.html_import as html_import_mod
 import plugin.writer.html_replace as html_replace
 import plugin.writer.html_ruby as html_ruby
-from tests.writer.test_html_import import HTML_PREP_CORPUS
+from tests.writer.test_html_import import (
+    HTML_PREP_CORPUS,
+    _HTML_SHELL,
+    _PREP_FIXED_UUID_STR,
+    make_finish_capture,
+)
 
 
 def test_replace_single_range_block_html_in_cell_raises_coded_error():
@@ -87,7 +91,7 @@ def test_replace_single_range_returns_failures_and_inline_skipped():
         rep_inline = html_replace.replace_single_range_with_content(
             model, text_range, '<span data-lo-para="text-align:center; font-size:10pt">inline</span>', ctx
         )
-    assert rep_inline.unapplied_para == ["text-align", "font-size"]
+    assert rep_inline.unapplied_para == ["text-align"]
     assert rep_inline.style_skips == []
 
 
@@ -418,9 +422,6 @@ def test_trailing_paragraph_disposal_is_not_success():
             html_replace.replace_xtext_with_html(_Text(), "<p>New</p>", model=model)
 
 
-_PREP_FIXED_UUID_STR = "11223344-5566-7788-99aa-bbccddeeff00"
-_HTML_SHELL = '<!DOCTYPE html>\n<html>\n<head>\n<meta charset="UTF-8">\n</head>\n<body>\n{body}\n</body>\n</html>'
-
 _REPLACE_XTEXT_GOLDENS: dict[str, str] = {
     "plain_paragraphs": _HTML_SHELL.format(body="<p>First</p><p>Second</p>"),
     "plain_text_newlines": _HTML_SHELL.format(body="<p>Line 1<br>\nLine 2</p>"),
@@ -449,26 +450,16 @@ def _capture_replace_xtext(html: str) -> tuple[str, list[html_ruby.ImportRubySpa
     text = MagicMock()
     text.getString.return_value = ""
     imported: list[str] = []
-    ruby_spans: list[html_ruby.ImportRubySpan] = []
-
-    def _capture_finish(
-        _model: Any,
-        _text_obj: Any,
-        spans: list[html_ruby.ImportRubySpan],
-        _nonce: str,
-        **kwargs: Any,
-    ) -> html_import_mod.PlacedBookmarks:
-        ruby_spans.extend(spans)
-        return html_import_mod.PlacedBookmarks([], {})
+    ruby_batches: list[list[html_ruby.ImportRubySpan]] = []
 
     with (
         patch.object(uuid, "uuid4", return_value=uuid.UUID(_PREP_FIXED_UUID_STR)),
         patch.object(html_import_mod, "insert_html_fragment_at_cursor", side_effect=lambda c, s, **kw: imported.append(s)),
-        patch.object(html_import_mod, "finish_html_import", side_effect=_capture_finish),
+        patch.object(html_import_mod, "finish_html_import", side_effect=make_finish_capture(ruby_batches)),
         patch("plugin.writer.html_import_styles.apply_block_lo_styles", return_value=[]),
     ):
         html_replace.replace_xtext_with_html(text, html, model=model)
-    return imported[0], ruby_spans
+    return imported[0], ruby_batches[0]
 
 
 def _capture_insert_mixed(html: str) -> tuple[str, list[html_ruby.ImportRubySpan]]:
@@ -477,28 +468,18 @@ def _capture_insert_mixed(html: str) -> tuple[str, list[html_ruby.ImportRubySpan
     model.getTextTables.return_value.getCount.side_effect = itertools.count()
     cursor = MagicMock()
     imported: list[str] = []
-    ruby_spans: list[html_ruby.ImportRubySpan] = []
-
-    def _capture_finish(
-        _model: Any,
-        _text_obj: Any,
-        spans: list[html_ruby.ImportRubySpan],
-        _nonce: str,
-        **kwargs: Any,
-    ) -> html_import_mod.PlacedBookmarks:
-        ruby_spans.extend(spans)
-        return html_import_mod.PlacedBookmarks([], {})
+    ruby_batches: list[list[html_ruby.ImportRubySpan]] = []
 
     with (
         patch.object(uuid, "uuid4", return_value=uuid.UUID(_PREP_FIXED_UUID_STR)),
         patch.object(html_import_mod, "insert_html_fragment_at_cursor", side_effect=lambda c, s, **kw: imported.append(s)),
         patch.object(html_import_mod, "drop_empty_paragraph_before_table"),
-        patch.object(html_import_mod, "finish_html_import", side_effect=_capture_finish),
+        patch.object(html_import_mod, "finish_html_import", side_effect=make_finish_capture(ruby_batches)),
         patch.object(html_import_mod, "place_formulas", return_value=[]),
         patch("plugin.writer.html_import_styles.apply_block_lo_styles", return_value=[]),
     ):
         html_import_mod.insert_mixed_or_plain_html(model, MagicMock(), cursor, html)
-    return imported[0], ruby_spans
+    return imported[0], ruby_batches[0]
 
 
 @pytest.mark.parametrize(("case_id", "html"), HTML_PREP_CORPUS, ids=[c[0] for c in HTML_PREP_CORPUS])

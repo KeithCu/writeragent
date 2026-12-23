@@ -54,7 +54,7 @@ def test_form_edit_by_name_and_checkbox_state(ctx, doc):
 
     page = bridge.get_active_page()
     deco = create_shape(
-        doc, page, "com.sun.star.drawing.RectangleShape", Point(200, 200), Size(800, 800)
+        doc, page, "com.sun.star.drawing.RectangleShape", Point(200, 200), Size(800, 800), writer=False
     )
     deco.Name = "decoration"
 

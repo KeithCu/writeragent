@@ -141,7 +141,7 @@ def test_lo_style_for_replaced_range_multiblock_partial():
 
 
 @pytest.mark.parametrize("recording", [False, True])
-def test_replace_whole_paragraphs_works_without_styles_module(recording):
+def test_replace_whole_paragraphs_works_without_style_helper_modules(recording):
     import sys
     from plugin.writer import html_block_replace, html_import, record_changes
 
@@ -164,7 +164,7 @@ def test_replace_whole_paragraphs_works_without_styles_module(recording):
         patch.object(html_import, "import_and_drop_leftover", return_value=MagicMock()) as imp,
     ):
         html_block_replace._replace_whole_paragraphs(
-            model, MagicMock(), rng, "<p>new</p>", apply_styles=True, hosts=(None,)
+            model, MagicMock(), rng, "<p>new</p>", hosts=(None,)
         )
 
     imp.assert_called_once()

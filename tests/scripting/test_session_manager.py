@@ -287,13 +287,10 @@ def _run_calc_reset_with_init(
             "plugin.scripting.venv_worker.run_code_in_user_venv",
             return_value=run_code_result or {"status": "ok"},
         ) as mock_run_code,
+        patch("plugin.scripting.session_manager.get_document_directory", return_value=doc_dir),
         patch("plugin.scripting.session_manager._msgbox") as msgbox,
     ):
-        if doc_dir is not None:
-            with patch("plugin.scripting.session_manager.get_document_directory", return_value=doc_dir):
-                session_manager._reset_calc_python_sessions(ctx, doc)
-        else:
-            session_manager._reset_calc_python_sessions(ctx, doc)
+        session_manager._reset_calc_python_sessions(ctx, doc)
     return mock_run_code, msgbox
 
 

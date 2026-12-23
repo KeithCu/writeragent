@@ -707,11 +707,10 @@ class ChatPanelElement(unohelper.Base, XUIElement):
             # Keep sidebar Voice checkbox in sync with Settings → Speech (audio.tts_enabled).
             # Settings apply emits config:changed; without this, chk_voice stays at wire-time state.
             chk_voice = get_optional_control(root, "chk_voice")
-            if chk_voice is not None and hasattr(chk_voice, "setState"):
+            if chk_voice is not None:
                 with suppress_disposed("refresh chk_voice from audio.tts_enabled", logger=log):
                     want = 1 if get_config("audio.tts_enabled") else 0
-                    cur = int(chk_voice.getState()) if hasattr(chk_voice, "getState") else None
-                    if cur != want:
+                    if int(chk_voice.getState()) != want:
                         chk_voice.setState(want)
 
             # Backend indicator: show backend name when external agent backend is enabled
@@ -1285,8 +1284,7 @@ class ChatPanelElement(unohelper.Base, XUIElement):
             chk_ctrl = controls["chk_voice"]
 
             is_voice = get_config("audio.tts_enabled")
-            if hasattr(chk_ctrl, "setState"):
-                chk_ctrl.setState(1 if is_voice else 0)
+            chk_ctrl.setState(1 if is_voice else 0)
             chk_m = chk_ctrl.getModel()
             if chk_m:
                 tip = _("Speak responses aloud (TTS)")
@@ -1294,7 +1292,6 @@ class ChatPanelElement(unohelper.Base, XUIElement):
                 # Stock play graphic renders reliably across OSes (avoiding macOS
                 # CoreText/Skia color-emoji fallback artifacts) and follows the
                 # active icon theme and HiDPI scale.
-                chk_m.Label = ""
                 chk_m.ImageURL = menu_icon_asset_url(ext_url, STOCK_ICON_PLAY)
                 # VCL checkboxes take their accessible name only from their text
                 # (Window::getDefaultAccessibleName in vcl/source/window/accessibility.cxx),
@@ -1307,8 +1304,7 @@ class ChatPanelElement(unohelper.Base, XUIElement):
                 save({"audio.tts_enabled": val})
                 log.info("Voice checkbox toggled: tts_enabled=%s", val)
 
-            if hasattr(chk_ctrl, "addItemListener"):
-                chk_ctrl.addItemListener(_SelectorItemSyncListener(self, _sync_voice))
+            chk_ctrl.addItemListener(_SelectorItemSyncListener(self, _sync_voice))
 
         self._apply_sidebar_mode(initial_mode, model, send_listener, clear_listener)
         self._wire_chat_mode_listener(

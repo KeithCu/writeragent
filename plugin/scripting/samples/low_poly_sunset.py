@@ -381,7 +381,7 @@ def main(resolution: float = RESOLUTION) -> dict[str, object]:
     return {
         "resolution": resolution,
         "batch": BATCH_CREATE,
-        "pieces_created": len(scene.refs),
+        "pieces_created": len(scene.refs) if grouped else 0,
         "triangles_per_layer": scene.triangles_per_layer,
         "errors": scene.errors,
         "group_result": group_result,

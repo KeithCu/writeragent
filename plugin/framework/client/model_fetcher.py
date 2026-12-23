@@ -76,7 +76,7 @@ from plugin.framework.config_schema import as_bool
 log = logging.getLogger(__name__)
 
 # Catalog / show probes are short and unrelated to LLM generate time.
-# Written at each sync_request call site (timeout is required, no default).
+# Default timeout for fetch_catalog_json; query_ollama_show also passes it to sync_request.
 _MODEL_FETCH_TIMEOUT = 10
 # OpenRouter's full /v1/models catalog is about 1 MB; 16 MiB caps a runaway body on every model-list GET.
 CATALOG_MAX_BYTES = 16 * 1024 * 1024
@@ -86,8 +86,9 @@ CATALOG_MAX_BYTES = 16 * 1024 * 1024
 # Settings and Test Connection fetch directly and always retry.
 CATALOG_RETRY_S = 30.0
 
-# Endpoint presets: local first, then FOSS-friendly / open-model providers, proprietary last. Base URLs only;
-# get_api_version_suffix adds /v1, /api (OpenWebUI), or /api/paas/v4 (Z.ai).
+# Endpoint presets: local first, then FOSS-friendly / open-model providers, proprietary last.
+# Several rows include /v1 or longer paths; normalize_endpoint_url strips a trailing /v1 (and
+# provider suffixes), and get_api_version_suffix adds /v1, /api (OpenWebUI), or /api/paas/v4 (Z.ai).
 ENDPOINT_PRESETS = [
     ("Local (Ollama)", "http://localhost:11434"),
     ("Local (LM Studio)", "http://localhost:1234"),

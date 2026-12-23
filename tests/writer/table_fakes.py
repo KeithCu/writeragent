@@ -88,7 +88,9 @@ class FakeTable:
     def getAnchor(self):
         if self._anchor_text is None:
             raise RuntimeError("no anchor")
-        return SimpleNamespace(getText=lambda: self._anchor_text)
+        # LibreOffice's SwXTextTable anchor reports getText() == None; table_grid.table_parent_text
+        # reads the top-left cell's ParentText instead.
+        return SimpleNamespace(getText=lambda: None)
 
     def getRows(self):
         return self._rows

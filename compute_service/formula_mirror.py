@@ -560,6 +560,7 @@ class GeometricSessionManager:
                     if req.after < session.trimmed_before_seq or req.after >= session.next_seq:
                         return (_results_reply(req.req_id, "out_of_order", pass_id=_session_pass_id(session), running=running, results=[]), [])
                     # Drop entries the client has already acknowledged so polled results do not accumulate in RAM.
+                    # Assumes one poller per session_id; a second would get out_of_order and force a refill.
                     while session.results and session.results[0][0]["seq"] <= req.after:
                         dropped, _raw, dropped_bytes = session.results.popleft()
                         session.results_bytes -= dropped_bytes

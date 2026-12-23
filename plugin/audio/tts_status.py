@@ -2,7 +2,11 @@
 # Copyright (c) 2026 KeithCu (modifications and relicensing)
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""TTS status and progress notification helpers."""
+"""TTS status and progress notification helpers.
+
+Kept as a leaf module so kokoro_g2p and the venv worker avoid importing
+tts_models or voice_catalog.
+"""
 
 from __future__ import annotations
 

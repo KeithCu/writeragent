@@ -511,7 +511,9 @@ def blank_flag(flag: Any) -> bool:
 
 def isblank(val: Any) -> bool:
     # ScIsEmpty (interpr1.cxx) is true only for CELLTYPE_NONE, not ="", so a one-cell range holding ""
-    # is not blank. A bare scalar goes through is_blank_value, which also counts "" as blank.
+    # is not blank here. Desktop ingress (calc_addin_data._unwrap_cell) already turns "" into None,
+    # so only a CalcRange constructed with "" directly is told apart. A bare scalar goes through
+    # is_blank_value, which also counts "" as blank.
     if isinstance(val, CalcRange):
         return val.shape == (1, 1) and val.values[0][0] is None
     return is_blank_value(val)

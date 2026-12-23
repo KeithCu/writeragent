@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from plugin.calc.calc_addin_data import calc_addin_args_from_split, pack_calc_data_for_wire
 from plugin.calc.vba_import.kinds import Kind
 from plugin.calc.vba_import.parser import parse_module
 from plugin.calc.vba_import.scope import Blocker, Project, Reason
@@ -464,3 +465,38 @@ def test_where_a_date_in_a_range_matters(body, expected):
     others = "\nFunction H(y): H = y & \"!\": End Function\nFunction G(s): G = \"Due \" & s(1): End Function"
     answer = _translate(f"Function F(r As Range)\n{body}\nEnd Function{others}")["f"]
     assert isinstance(answer, TranslatedFunction) and answer.arguments == (expected,)
+
+
+_SUM = "For Each c In r: F = F + c.Value: Next"
+_BLANKS = "For Each c In r: If IsEmpty(c) Then F = F + 1\nNext"
+
+
+def _run_on_range(body: str, cells: list[list[Any]]) -> dict[str, Any]:
+    """The outcome of ``=PY("f(data)"; range)``, with the cells packed as Calc's add-in packs them."""
+    source = f"Function F(r As Range)\n{body}\nEnd Function"
+    data = pack_calc_data_for_wire(calc_addin_args_from_split([tuple(map(tuple, cells))]))
+    return sandbox_run("f(data)", data=data, init_script=_script(source), init_session_id="init:vba", init_script_hash=str(hash(source)))
+
+
+@pytest.mark.parametrize("rows", [99, 100, 250])
+@pytest.mark.parametrize(("body", "expected"), [(_SUM, lambda rows: rows - 2), (_BLANKS, lambda rows: 2)])
+def test_blank_cells_in_a_range_of_any_size(body, expected, rows):
+    """From 100 cells on, a range of numbers travels as one block of floats, and a blank in it is a NaN."""
+    outcome = _run_on_range(body, [[None], *[[1.0]] * (rows - 2), [None]])
+    assert outcome["status"] == "ok", outcome
+    assert outcome["result"] == expected(rows)
+
+
+def test_a_large_range_of_several_columns_and_a_blank_one():
+    block = [[0.5] * 10 for _ in range(10)]
+    block[4][7] = None
+    assert _run_on_range(_SUM, block)["result"] == 49.5
+    assert _run_on_range(_BLANKS, [[None]] * 120)["result"] == 120
+    # Reading one cell: r(1) is blank, r(2) is not.
+    assert _run_on_range("If IsEmpty(r(1)) Then F = r(2).Value", [[None], *[[7.0]] * 119])["result"] == 7
+
+
+@pytest.mark.parametrize("rows", [5, 150])
+def test_an_error_cell_in_a_range_is_still_an_error(rows):
+    """Where Calc lets Python run at all, an error cell in a range arrives as its text."""
+    assert _run_on_range(_SUM, [*[[1.0]] * (rows - 1), ["#DIV/0!"]])["status"] == "error"

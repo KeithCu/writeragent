@@ -65,6 +65,7 @@ from .calc_functions_util import (
     shaped_grid,
     stack_grids,
     trend_fit,
+    variance,
     whole_number,
     yearfrac,
 )
@@ -349,7 +350,7 @@ def _dagg(
     database: Any,
     field: Any,
     criteria: Any,
-    reduce: Callable[[list[Any]], Any],
+    reduce: Callable[[np.ndarray], Any],
     *,
     min_n: int = 0,
     empty: float = float("nan"),
@@ -371,7 +372,7 @@ def _dagg(
         return err
     # ScDBQueryParamBase skips strings (queryparam.cxx), keeps bools as 1/0, and treats NaN as missing.
     # DCOUNTA and DGET do not use this path, so text still counts there.
-    vals = extract_numeric_array(matched, ignore_bool=False, propagate_nan=False).tolist()
+    vals = extract_numeric_array(matched, ignore_bool=False, propagate_nan=False)
     if len(vals) < min_n:
         return empty
     return float(reduce(vals))
@@ -630,11 +631,11 @@ def dproduct(db: Any, field: Any, criteria: Any) -> float | str:
 
 
 def dstdev(db: Any, field: Any, criteria: Any) -> float | str:
-    return _dagg(db, field, criteria, lambda vals: np.std(vals, ddof=1), min_n=2)
+    return _dagg(db, field, criteria, lambda vals: variance(vals, 1, root=True), min_n=2)
 
 
 def dstdevp(db: Any, field: Any, criteria: Any) -> float | str:
-    return _dagg(db, field, criteria, lambda vals: np.std(vals, ddof=0), min_n=1)
+    return _dagg(db, field, criteria, lambda vals: variance(vals, 0, root=True), min_n=1)
 
 
 def dsum(db: Any, field: Any, criteria: Any) -> float | str:
@@ -683,11 +684,11 @@ def duration(settlement: Any, maturity: Any, coupon: Any, yld: Any, frequency: A
 
 
 def dvar(db: Any, field: Any, criteria: Any) -> float | str:
-    return _dagg(db, field, criteria, lambda vals: np.var(vals, ddof=1), min_n=2)
+    return _dagg(db, field, criteria, lambda vals: variance(vals, 1), min_n=2)
 
 
 def dvarp(db: Any, field: Any, criteria: Any) -> float | str:
-    return _dagg(db, field, criteria, lambda vals: np.var(vals, ddof=0), min_n=1)
+    return _dagg(db, field, criteria, lambda vals: variance(vals, 0), min_n=1)
 
 
 def _month_shift_serial(start_date: Any, months: Any, *, end_of_month: bool) -> float:

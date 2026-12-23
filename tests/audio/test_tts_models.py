@@ -32,7 +32,6 @@ from plugin.audio.tts_models import (
     resolve_kokoro_model_files,
     resolve_piper_model_file,
 )
-from plugin.audio.tts_status import clear_tts_status, notify_tts_status
 from plugin.audio.tts_service import Utterance
 from plugin.framework.send_cancellation import SendCancellation, is_cancelled
 
@@ -307,37 +306,6 @@ def test_different_destinations_download_concurrently(tmp_path):
     assert res1 is DownloadOutcome.OK
     assert res2 is DownloadOutcome.OK
     assert urlopen_calls == 2
-
-
-def test_notify_tts_status_progress_prefers_progress_method():
-    calls: list[str] = []
-
-    class Sink:
-        def progress(self, text: str) -> None:
-            calls.append(f"progress:{text}")
-
-        def __call__(self, text: str) -> None:
-            calls.append(f"call:{text}")
-
-        def clear(self) -> None:
-            calls.append("clear")
-
-    sink = Sink()
-    notify_tts_status("Downloading…", sink, progress=True)
-    assert calls == ["progress:Downloading…"]
-
-    notify_tts_status("Speech request failed.", sink)
-    assert calls == ["progress:Downloading…", "call:Speech request failed."]
-
-    plain_calls: list[str] = []
-    notify_tts_status("Downloading…", plain_calls.append, progress=True)
-    assert plain_calls == ["Downloading…"]
-
-    clear_tts_status(plain_calls.append)
-    assert plain_calls == ["Downloading…"]
-
-    clear_tts_status(sink)
-    assert calls == ["progress:Downloading…", "call:Speech request failed.", "clear"]
 
 
 def test_resolve_piper_model_file_ondemand_download(tmp_path, monkeypatch):

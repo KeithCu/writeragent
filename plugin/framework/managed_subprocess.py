@@ -672,7 +672,8 @@ def kill_process_tree(proc: subprocess.Popen[Any]) -> None:
         else:
             os.killpg(pgid, signal.SIGKILL)
     except OSError:
-        # PermissionError (restricted containers, foreign group ownership) or a group that is already gone: kill the direct child.
+        # PermissionError (restricted containers, foreign group ownership, or macOS EPERM
+        # for a zombie-only group) or a group that is already gone: kill the direct child.
         _kill_direct(proc)
 
 

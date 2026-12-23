@@ -49,7 +49,7 @@ from plugin.contrib.cdp import browser_cdp_tool
 from plugin.contrib.smolagents.agents import ToolCallingAgent
 from plugin.contrib.smolagents.tools import Tool
 from plugin.chatbot import web_research_firefox
-from plugin.chatbot.tool_loop_state import as_dict
+from plugin.chatbot.tool_loop_state import as_dict, format_running_tool_line
 from plugin.chatbot.web_pages import (
     BROWSER_VISIT_ERROR_PREFIX,
     FALLBACK_CONTEXT_TOKENS,
@@ -592,7 +592,7 @@ def _run_web_agent(
             # read while still masking userinfo and credential query parameters; other tools'
             # arguments get full URL path/query masking.
             safe_args = format_tool_args_for_thinking(step.arguments, full_urls=step.name == "visit_webpage")
-            params.append_thinking_callback(f"Running tool: {step.name} with {safe_args}\n")
+            params.append_thinking_callback(format_running_tool_line(step.name, safe_args))
         if step.name == "web_search":
             def echo(q: str) -> None:
                 if params.chat_append_callback:

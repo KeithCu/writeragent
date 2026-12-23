@@ -24,6 +24,7 @@ from plugin.chatbot.tool_loop_state import (
     UIEffectKind,
     UpdateActivityStateEffect,
     UpdateDocumentContextEffect,
+    format_running_tool_line,
     next_state,
     object_dict_or_empty,
     pending_tool_call_fields,
@@ -828,6 +829,13 @@ def test_format_tool_running_ui():
     assert status == "Running: memory_upsert"
     assert "Memory update" in line
     assert line.endswith("\n")
+
+
+def test_format_running_tool_line_translates(monkeypatch):
+    monkeypatch.setattr("plugin.chatbot.tool_loop_state._", lambda s: f"T:{s}")
+
+    assert format_running_tool_line("read_range") == "T:[Running tool: read_range...]\n"
+    assert format_running_tool_line("fetch_url", "{'url': 'x'}") == "T:Running tool: fetch_url with {'url': 'x'}\n"
 
 
 def test_format_tool_result_chat_text_error_does_not_mutate_details():

@@ -2476,7 +2476,7 @@ def test_dual_stack_closes_tcpserver_throwaway_socket(monkeypatch) -> None:
         server.server_close()
 
 
-def test_run_server_bind_oserror_is_clean(monkeypatch, capsys) -> None:
+def test_run_server_bind_oserror_is_clean(monkeypatch, capsys, caplog) -> None:
     """A failed listen prints the address and returns 1, without a traceback."""
     from compute_service.server import main, run_server
 
@@ -2503,13 +2503,16 @@ def test_run_server_bind_oserror_is_clean(monkeypatch, capsys) -> None:
     err = capsys.readouterr().err
     assert "127.0.0.1:1" in err
     assert "Traceback" not in err
+    assert not any(r.exc_info for r in caplog.records)
     formula_shutdown.assert_called_once_with(permanent=True)
     vision_shutdown.assert_called_once_with(permanent=True)
 
+    caplog.clear()
     monkeypatch.setattr("compute_service.server.load_settings", lambda **_kwargs: settings)
     assert main([]) == 1
     err = capsys.readouterr().err
     assert "Traceback" not in err
+    assert not any(r.exc_info for r in caplog.records)
     assert "127.0.0.1:1" in err
     assert formula_shutdown.call_count == 2
     assert vision_shutdown.call_count == 2

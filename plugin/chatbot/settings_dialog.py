@@ -196,8 +196,9 @@ def endpoint_for_slot_write(
 ) -> str | None:
     """Normalized endpoint to store *typed_value* under, or None for no write.
 
-    A value that still equals the slot stored for the endpoint on disk
-    belongs to that endpoint. Return None and leave both slots alone.
+    A value that still equals the slot stored for the endpoint the field
+    value was loaded for belongs to that endpoint. Return None and leave
+    both slots alone.
     Comparing only against the slot already stored for the URL being saved
     writes the previous host's value under the new host: typing a URL leaves
     that value in the field until the debounced refresh runs.

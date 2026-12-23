@@ -1760,8 +1760,8 @@ def test_table_set_cell_value_and_formula_crlf_single_linebreak_uno(ctx, doc):
     res_fml = TableSetCell().execute_safe(tool_ctx, name="ValueCrlfTable", cell="A3", text="L3\r\nL4")
     assert res_fml["status"] == "ok", res_fml
     assert a3.getFormula() == ""
-    assert a1.getString().replace("\r\n", "\n").replace("\r", "\n") == "L1\nL2", repr(a1.getString())
-    assert a3.getString().replace("\r\n", "\n").replace("\r", "\n") == "L3\nL4", repr(a3.getString())
+    assert normalize_linebreaks(a1.getString()) == "L1\nL2", repr(a1.getString())
+    assert normalize_linebreaks(a3.getString()) == "L3\nL4", repr(a3.getString())
 
 
 @native_test

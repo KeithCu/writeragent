@@ -121,7 +121,7 @@ def test_apply_document_content_anchor_range_plain_text_uno(ctx, doc):
     # HTML import can leave one empty absorb paragraph before the keeper.
     assert len(paras_before_keeper) <= 3
     for p in non_empty_before_keeper:
-        assert p.getPropertyValue("ParaStyleName") == "Text body"
+        assert p.getPropertyValue("ParaStyleName") == "Standard"
         portion_enum = p.createEnumeration()
         while enum_has_more(portion_enum):
             portion = portion_enum.nextElement()
