@@ -82,21 +82,43 @@ def normalize_replaced_nbsp(old_text: str, new_text: str, *, prev_char: str = ""
         return new_text
     if "\xa0" not in old_text:
         return normalize_nbsp_text(new_text, prev_char=prev_char)
-    out: list[str] = []
-    matcher = difflib.SequenceMatcher(None, old_text, new_text, autojunk=False)
+    limit = min(len(old_text), len(new_text))
+    prefix_len = 0
+    while prefix_len < limit and old_text[prefix_len] == new_text[prefix_len]:
+        prefix_len += 1
+    if prefix_len == len(new_text):
+        return new_text
+    old_end = len(old_text)
+    new_end = len(new_text)
+    while old_end > prefix_len and new_end > prefix_len and old_text[old_end - 1] == new_text[new_end - 1]:
+        old_end -= 1
+        new_end -= 1
+    mid_old = old_text[prefix_len:old_end]
+    mid_new = new_text[prefix_len:new_end]
+    if "\xa0" not in mid_new:
+        return new_text
+    if prefix_len == 0:
+        mid_prev = prev_char
+    else:
+        last = new_text[prefix_len - 1]
+        mid_prev = "" if last == "\n" else last
+    out: list[str] = [new_text[:prefix_len]] if prefix_len else []
+    matcher = difflib.SequenceMatcher(None, mid_old, mid_new, autojunk=False)
     for tag, _i1, _i2, j1, j2 in matcher.get_opcodes():
-        seg = new_text[j1:j2]
+        seg = mid_new[j1:j2]
         if not seg:
             continue
         if tag == "equal" or "\xa0" not in seg:
             out.append(seg)
             continue
         if j1 == 0:
-            seg_prev = prev_char
+            seg_prev = mid_prev
         else:
-            last = out[-1][-1] if out else new_text[j1 - 1]
+            last = out[-1][-1] if out else mid_new[j1 - 1]
             seg_prev = "" if last == "\n" else last
         out.append(normalize_nbsp_text(seg, prev_char=seg_prev))
+    if new_end < len(new_text):
+        out.append(new_text[new_end:])
     return "".join(out)
 
 

@@ -415,6 +415,35 @@ def test_form_create_field_failure_reports_whole_batch_undone(monkeypatch):
     assert "whole batch was undone" in res["message"]
 
 
+@pytest.mark.parametrize(
+    ("action", "expected_clause", "unexpected_clause"),
+    [
+        (
+            "form_generate",
+            "call form_generate again or build the fields with form_create.",
+            "send the full list again",
+        ),
+        (
+            "form_create",
+            "fix the failed entries and send the full list again.",
+            "call form_generate again",
+        ),
+    ],
+)
+def test_field_failure_result_retry_clause_by_action(action, expected_clause, unexpected_clause):
+    from plugin.writer.specialized.forms import _field_failure_result
+
+    res = _field_failure_result(
+        [{"status": "ok"}, {"status": "error", "message": "boom"}],
+        action=action,
+        names=["ok1", "bad"],
+    )
+
+    assert res is not None
+    assert expected_clause in res["message"]
+    assert unexpected_clause not in res["message"]
+
+
 class _FakeDrawPage:
     def __init__(self) -> None:
         self.shapes: list[object] = []

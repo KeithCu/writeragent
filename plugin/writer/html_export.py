@@ -365,8 +365,7 @@ def _append_starwriter_fallback_warning(
     warning = (
         "This content came from the legacy HTML export: it has no style tokens and must not "
         "be written back; use it to read, and edit with target='search' and plain text or "
-        "with content taken from smaller scope='range' reads (which carry styles but not "
-        "list numbering)."
+        "with content taken from smaller scope='range' reads."
     )
     if deletions:
         warning += (
