@@ -136,7 +136,7 @@ def _note_user_frame(
         frames.append((frame, node))
 
 
-# str.splitlines also breaks on form feed and Unicode separators, which CPython does not count as line ends.
+# WriterAgent local patch (2026-12): str.splitlines also breaks on form feed and Unicode separators, which CPython does not count as line ends. Imported by plugin/scripting/sandbox_cache.py and compiled_executor.py.
 PHYSICAL_LINE_END_RE = re.compile(r"\r\n|\r|\n")
 
 
