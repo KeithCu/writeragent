@@ -617,3 +617,38 @@ def test_text_or_empty_does_not_widen_other_argument_kinds():
     assert isinstance(flags, TranslatedFunction) and flags.arguments == (Kind.NUMBER_RANGE,)
     digits_times = _translate(f"Function F(s As String, x)\n{_DIGITS}F = t * x\nEnd Function")["f"]
     assert isinstance(digits_times, TranslatedFunction) and digits_times.arguments == (Kind.TEXT, Kind.NUMBER)
+
+
+_DIGITS_FN = f"Function Digits(s As String)\n{_DIGITS}Digits = t\nEnd Function\n"
+_MAYBE_THREE = "Function K(n As Long)\nIf n > 0 Then K = 3\nEnd Function\n"
+
+
+@pytest.mark.parametrize(
+    ("source", "call", "expected"),
+    [
+        (_DIGITS_FN + "Function G(s As String): G = CLng(Digits(s)): End Function", "[g('a65'), g('abc')]", [65, 0]),
+        (_DIGITS_FN + "Function G(s As String): G = Digits(s) Mod 5: End Function", "[g('a65'), g('a67'), g('abc')]", [0, 2, 0]),
+        (_DIGITS_FN + "Function G(s As String, n As Long): G = Digits(s) ^ n: End Function", "[g('a65', 1), g('abc', 0)]", [65, 1]),
+        (_DIGITS_FN + "Function G(s As String): G = CBool(Digits(s)): End Function", "[g('a65'), g('abc')]", [True, False]),
+        (_DIGITS_FN + "Function G(s As String)\nIf Digits(s) Then G = 1 Else G = 2\nEnd Function", "[g('a65'), g('abc')]", [1, 2]),
+        (_DIGITS_FN + "Function H(s As String) As Long: H = Digits(s): End Function", "[h('a12'), h('abc')]", [12, 0]),
+        ("Function K(): If False Then K = 3\nEnd Function\nFunction G(): G = K * 2: End Function", "g()", 0),
+        (_DIGITS_FN + "Function G(s As String): G = Digits(s) + 1: End Function", "[g('a12'), g('abc')]", [13, 1]),
+        (_SUM_UP + "Function F(n As Long): F = Application.Max(Total(n), 5): End Function", "[f(4), f(0)]", [10, 5]),
+    ],
+)
+def test_calculating_with_a_possibly_empty_callee(source, call, expected):
+    assert _run(source, call) == expected
+
+
+@pytest.mark.parametrize(
+    ("body", "word"),
+    [
+        (_MAYBE_THREE + "Function F(n As Long, s As String): F = K(n) + s: End Function", "K, which can end without an answer"),
+        (_MAYBE_THREE + "Function F(n As Long): F = K(n) + \"5\": End Function", "K, which can end without an answer"),
+        (_MAYBE_THREE + "Function F(n As Long): F = Application.Max(K(n), -5): End Function", "K, which can end without an answer"),
+    ],
+)
+def test_non_numeric_plus_and_max_with_possibly_empty_callee_stay_refused(body, word):
+    answer = _translate(body)["f"]
+    assert isinstance(answer, Blocker) and answer.word == word, answer
