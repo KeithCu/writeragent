@@ -10,13 +10,13 @@ import json
 import logging
 from typing import TYPE_CHECKING, Any
 
-from plugin.calc.address_utils import format_address
+from plugin.calc.address_utils import canonical, format_address, split_sheet_prefix
 from plugin.calc.calc_utils import CELL_FLAG_FORMULA
 from plugin.calc.excel_py_convert.convert import cell_meta_key, dag_report_to_meta_payload
 from plugin.calc.excel_py_convert.models import DagCellMeta, DagFormulaItem, find_sheet_ci
-from plugin.calc.excel_py_convert.script_bank import CODE_SHEET_PREFIX, resolve_bank_cell_reference
+from plugin.calc.excel_py_convert.script_bank import CODE_SHEET_PREFIX
 from plugin.calc.excel_py_convert.to_excel import convert_dag_cells_to_excel
-from plugin.calc.python.formula_edit import CALC_PYTHON_FN, PyFormula, escape_code_for_formula
+from plugin.calc.python.formula_edit import CALC_PYTHON_FN, escape_code_for_formula, py_formula_or_none
 from plugin.doc.udprops import get_document_property, set_document_property
 from plugin.framework.errors import uno_read
 from plugin.framework.json_utils import safe_json_loads
@@ -69,12 +69,13 @@ def _iter_sheet_formulas(sheet: Any, formula_cells: Any):
 def convert_uno_doc_to_excel(doc: Any) -> ConversionReport:
     """Snapshot DAG ``=PY`` cells from an open Calc doc (UNO) → Excel conversion report.
 
-    Resolves ``py_code_*`` bank cell strings in memory so long scripts export correctly.
-    When ``ExcelPyDagMeta`` udprop is present (set on auto-open), uses stored
-    ``return_type`` / ``data_args``.
+    Resolves single-cell code references (``py_code_*`` bank cells and other code cells) in memory
+    so scripts export correctly. When ``ExcelPyDagMeta`` udprop is present (set on auto-open), uses
+    stored ``return_type`` / ``data_args``.
     """
     meta_map = load_dag_meta_from_doc(doc)
     items: list[DagFormulaItem] = []
+    unresolved_issues: list[str] = []
 
     named_sheets: list[tuple[str, Any]] = []
     doc_sheets = doc.getSheets()
@@ -108,12 +109,16 @@ def convert_uno_doc_to_excel(doc: Any) -> ConversionReport:
             total_scanned += 1
             if not formula:
                 continue
-            parsed = PyFormula.parse(formula)
+            parsed = py_formula_or_none(formula)
             if parsed is None:
                 continue
             a1 = format_address(col, row)
-            resolved = resolve_bank_cell_reference(parsed.code, _uno_lookup)
-            if resolved is not None and resolved.strip():
+            if parsed.code_is_ref:
+                ref_sheet, ref_cell = split_sheet_prefix(parsed.code)
+                resolved = _uno_lookup(ref_sheet or sheet_name, canonical(ref_cell))
+                if resolved is None:
+                    unresolved_issues.append(f"{sheet_name}!{a1}: code reference {parsed.code!r} is missing or empty")
+                    continue
                 formula_out = f'={CALC_PYTHON_FN}("{escape_code_for_formula(resolved)}"{parsed.data_suffix}'
             else:
                 formula_out = formula
@@ -123,6 +128,7 @@ def convert_uno_doc_to_excel(doc: Any) -> ConversionReport:
             break
 
     report = convert_dag_cells_to_excel(items)
+    report.issues.extend(unresolved_issues)
     if scan_limit_reached:
         report.issues.append(f"scan limit reached ({FORMULA_SCAN_CAP} formula cells); export aborted")
     doc_url = uno_read(doc.getURL, "")

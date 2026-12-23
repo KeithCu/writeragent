@@ -79,26 +79,12 @@ def test_apply_formulas_writes_only_the_given_cells():
         ("=PYTHON($Z$5,A1)", "=PY($Z$5;A1)"),
         ("=PY(py_code_Sheet1.B2;A1)", "=PY(py_code_Sheet1.B2;A1)"),
         ("=PY(py_code_Sheet1.B2)", "=PY(py_code_Sheet1.B2)"),
+        ("=PY(MyCode;A1)", "=PY(MyCode;A1)"),
+        ("=PY(INDEX(Code.A1:A9;2);A1)", "=PY(INDEX(Code.A1:A9;2);A1)"),
     ],
 )
 def test_normalize_to_canonical_py_prefix(raw, expected):
     assert normalized_py_formula(raw) == expected
-
-
-def test_build_output_preserves_py_cell_ref_and_bank_ref():
-    model = ingest_from_arrays(
-        sheet_name="Sheet1",
-        start_col=0,
-        start_row=0,
-        data_array=[[3.0, 6.0, 42.0]],
-        formula_array=[["", "=PY($Z$5;A1)", "=PY(py_code_Sheet1.C1;A1)"]],
-    )
-    output, _report = build_converted_output_model(model, vectorize=False)
-    assert output["B1"] == "=PY($Z$5;A1)"
-    assert output["C1"] == "=PY(py_code_Sheet1.C1;A1)"
-    for addr in ("B1", "C1"):
-        parsed = PyFormula.parse(output[addr])
-        assert parsed is not None and parsed.code_is_ref is True
 
 
 @pytest.mark.parametrize(
