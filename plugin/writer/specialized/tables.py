@@ -662,14 +662,16 @@ class TableSetCell(ToolWriterTableBase):
             }
             if nested:
                 result["nested_tables"] = nested
-            if result["old_text"] == normalize_linebreaks(new):
+            # DocInsertStringSplitCR (sw/source/core/unocore/unocrsrhelper.cxx) splits on '\r' and
+            # passes '\n' through to InsertString, so CRLF would write two breaks; write normalized_new, not new.
+            normalized_new = normalize_linebreaks(new)
+            if result["old_text"] == normalized_new:
                 return result
             if (lock := edit_lock(ctx.doc, cell, cells=(cell_name,), table=table, replacing=True)) is not None:
                 return lock.error()
             pos = writer_cell_position(cell_name)
             if pos is not None and row_pending_deletion(ctx.doc, table, pos[1]):
                 return self._tool_error(_STRUCK_ROW_REFUSAL % (cell_name, name), code="MATCH_CROSSES_DELETION")
-            normalized_new = normalize_linebreaks(new)
             paras: list[Any] = []
             if not nested and not is_value_or_formula_cell(cell):
                 paras = cell_paragraphs(cell)

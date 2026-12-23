@@ -19,6 +19,7 @@ from unittest.mock import patch
 
 import uno
 
+from plugin.doc.text_helpers import writable_char_names
 from plugin.framework.uno_context import create_property_value, enum_has_more
 from plugin.testing_runner import native_test
 from plugin.writer import review_authors
@@ -30,6 +31,7 @@ from tests.writer.doc_builders import (
     body_paragraphs,
     body_texts,
     find_first,
+    insert_named_table,
     list_redline_types,
     list_redlines,
     recording_as,
@@ -645,6 +647,14 @@ def test_apply_style_single_target_is_one_undo_step_uno(ctx, doc):
     undo.undo()
     para = text.createEnumeration().nextElement()
     assert para.getPropertyValue("ParaStyleName") == "Standard"
+    p_enum = para.createEnumeration()
+    assert enum_has_more(p_enum)
+    portion = p_enum.nextElement()
+    names = writable_char_names(portion)
+    assert names
+    # Live check that the batched Char* read used by _capture_direct_char_overrides
+    # succeeds instead of silently falling back to slow per-property reads.
+    assert len(portion.getPropertyValues(names)) == len(names)
     portions = dict(_portion_fonts(text))
     assert portions["one "]["CharWeight"] == 150.0
     assert portions["two "]["CharWeight"] == 100.0
@@ -842,7 +852,6 @@ def test_apply_char_style_crossing_deletion_recording_vs_off_uno(ctx, doc):
 
     # Multi-paragraph needle across a deletion is also refused while recording.
     text.setString("First OLD\rSecond")
-    from tests.writer.doc_builders import strike_substring
     strike_substring(doc, text, "OLD")
     doc.setPropertyValue("RecordChanges", True)
     try:
@@ -1303,7 +1312,6 @@ def test_style_format_text_flags_link_retarget_and_foreign_insertion_uno(ctx, do
 def test_selection_format_refuses_recorded_format_over_deletion_uno(ctx, doc):
     from plugin.framework.config import get_config, save
     from plugin.writer import review_authors
-    from tests.writer.doc_builders import list_redlines
 
     prev_mode = get_config("doc.agent_edit_review_mode")
     prev_author = review_authors.begin(ctx)
@@ -1535,8 +1543,6 @@ def test_all_matches_style_tools_report_skipped_crossing_matches_uno(ctx, doc):
 @with_native_doc("writer", reuse=False)
 def test_style_tools_refuse_protected_content_uno(ctx, doc):
     """apply_style and style_format_text refuse protected sections/cells and skip them on all_matches."""
-    from tests.writer.doc_builders import insert_named_table
-
     reset_body(doc, ctx, "Seller one.", "Seller two.", "After.")
     ps = body_paragraphs(doc.getText())
     sec = doc.createInstance("com.sun.star.text.TextSection")

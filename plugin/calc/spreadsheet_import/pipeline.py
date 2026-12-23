@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 
 from dataclasses import asdict
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from plugin.calc.address_utils import parse_address
 from plugin.calc.bridge import used_range_address
@@ -21,6 +21,10 @@ from plugin.calc.spreadsheet_import.preserve import apply_formulas_to_sheet, cop
 from plugin.calc.spreadsheet_import.table_refs import TableArea
 from plugin.calc.spreadsheet_import.verify import verify_converted_cells
 from plugin.framework.errors import best_effort
+from plugin.scripting.session_manager import python_session_mode
+
+if TYPE_CHECKING:
+    from plugin.calc.spreadsheet_import.input_names import LabelReader
 
 
 def fetch_actual_values(sheet: Any, addresses: list[str]) -> dict[str, Any]:
@@ -99,6 +103,16 @@ def document_tables(doc: Any) -> dict[str, TableArea]:
     return tables
 
 
+def _label_reader(doc: Any) -> LabelReader:
+    """Reads a sheet from A1 to a given corner in one bulk read, for the names of inputs; None for a sheet that cannot be read."""
+    sheets = doc.getSheets()
+
+    def read(sheet_name: str, end_col: int, end_row: int) -> Any:
+        return best_effort(lambda: sheets.getByName(sheet_name).getCellRangeByPosition(0, 0, end_col, end_row).getDataArray(), "read labels", None)
+
+    return read
+
+
 def run_sheet_conversion(
     doc: Any,
     source_sheet: Any,
@@ -129,7 +143,10 @@ def run_sheet_conversion(
 
     best_effort(_collect_bounds, "collect workbook sheet bounds")
 
-    formulas, report = build_converted_output_model(model, vectorize=vectorize, sheet_bounds=sheet_bounds)
+    # In shared kernel mode a name a cell sets stays for the whole workbook and could replace one of the
+    # user's initialization script, so the inputs keep data[i] there.
+    read_labels = None if python_session_mode() == "shared" else _label_reader(doc)
+    formulas, report = build_converted_output_model(model, vectorize=vectorize, sheet_bounds=sheet_bounds, read_labels=read_labels)
 
     target_sheet = source_sheet
     if output_mode == "new_sheet":

@@ -122,7 +122,7 @@ def test_writing_plan_leave_drops_unused_plan_completed():
         writing_plan_finished="yes",
         plan_completed=1,
     )
-    assert leave["status"] == require_sidebar_mode(CHAT_MODE_BRAINSTORMING).leave_status
+    assert leave["status"] == require_sidebar_mode(CHAT_MODE_WRITING_PLAN).leave_status
     assert leave["result"] == "<p>All sections</p>"
     assert "plan_completed" not in leave
 

@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import threading
 from unittest.mock import MagicMock, patch
 
@@ -262,6 +263,24 @@ def _run_specialized_with(registry, mode="web_research", query="What is X?", pan
             with patch("plugin.framework.async_stream.run_stream_drain_loop", side_effect=_collecting_drain()):
                 panel._run_specialized(query, model, mode=mode)  # type: ignore
     return panel
+
+
+@contextmanager
+def _patch_web_research(panel, registry, *, config: bool = False, kinds: list | None = None, run_worker=None):
+    """Patch tool registry, config, and either the drain loop or worker runner for web research."""
+    with (
+        patch("plugin.app.get_tools", return_value=registry),
+        patch("plugin.chatbot.send_handlers.get_config", return_value=config),
+    ):
+        if run_worker is not None:
+            with patch.object(panel, "_run_unified_worker_drain_loop", side_effect=run_worker):
+                yield
+        else:
+            with (
+                patch("plugin.framework.async_stream.run_in_background", side_effect=lambda f, **kw: f()),
+                patch("plugin.framework.async_stream.run_stream_drain_loop", side_effect=_collecting_drain(kinds)),
+            ):
+                yield
 
 
 def test_run_web_research_stores_raw_answer_and_rerenders():
@@ -1058,14 +1077,8 @@ def test_specialized_tool_errors_persist_assistant_row():
         mock_registry.execute.return_value = {"status": "error", "message": "nope"}
         mock_registry.services = MagicMock()
 
-        def fake_run_bg(func, **kwargs):
-            func()
-
-        with patch("plugin.app.get_tools", return_value=mock_registry):
-            with patch("plugin.chatbot.send_handlers.get_config", return_value=False):
-                with patch("plugin.framework.async_stream.run_in_background", side_effect=fake_run_bg):
-                    with patch("plugin.framework.async_stream.run_stream_drain_loop", side_effect=_collecting_drain([])):
-                        panel._execute_web_research_effect("query", MagicMock(), mode=mode)
+        with _patch_web_research(panel, mock_registry):
+            panel._execute_web_research_effect("query", MagicMock(), mode=mode)
 
         content = panel.session.add_assistant_message.call_args.kwargs["content"]
         assert content == needle
@@ -1177,14 +1190,8 @@ def test_web_worker_drops_output_after_abort():
     mock_registry.services = MagicMock()
     kinds: list = []
 
-    def fake_run_bg(func, **kwargs):
-        func()
-
-    with patch("plugin.app.get_tools", return_value=mock_registry):
-        with patch("plugin.chatbot.send_handlers.get_config", return_value=False):
-            with patch("plugin.framework.async_stream.run_in_background", side_effect=fake_run_bg):
-                with patch("plugin.framework.async_stream.run_stream_drain_loop", side_effect=_collecting_drain(kinds)):
-                    panel._execute_web_research_effect("query", MagicMock())
+    with _patch_web_research(panel, mock_registry, kinds=kinds):
+        panel._execute_web_research_effect("query", MagicMock())
 
     assert StreamQueueKind.CHUNK not in kinds
     assert StreamQueueKind.THINKING not in kinds
@@ -1284,11 +1291,9 @@ def test_run_search_keeps_spawn_scope_after_next_send():
     def run_worker(_q, worker_fn, *_args, **_kwargs):
         captured["fn"] = worker_fn
 
-    with patch("plugin.app.get_tools", return_value=mock_registry):
-        with patch("plugin.chatbot.send_handlers.get_config", return_value=False):
-            with patch.object(panel, "_run_unified_worker_drain_loop", side_effect=run_worker):
-                panel._execute_web_research_effect("query", MagicMock())
-                new = _swap_scope_and_run(panel, old, captured["fn"])
+    with _patch_web_research(panel, mock_registry, run_worker=run_worker):
+        panel._execute_web_research_effect("query", MagicMock())
+        new = _swap_scope_and_run(panel, old, captured["fn"])
 
     assert seen["scope"] is old
     assert seen["scope"].is_cancelled() is True
@@ -1658,14 +1663,8 @@ def test_tool_error_clearing_mode_flag_runs_session_finished_callback():
     mock_registry.execute.return_value = {"status": "error", "message": "fail", "spec_saved": True}
     mock_registry.services = MagicMock()
 
-    def fake_run_bg(func, **kwargs):
-        func()
-
-    with patch("plugin.app.get_tools", return_value=mock_registry):
-        with patch("plugin.chatbot.send_handlers.get_config", return_value=False):
-            with patch("plugin.framework.async_stream.run_in_background", side_effect=fake_run_bg):
-                with patch("plugin.framework.async_stream.run_stream_drain_loop", side_effect=_collecting_drain([])):
-                    panel._execute_web_research_effect("query", MagicMock(), mode=CHAT_MODE_BRAINSTORMING)
+    with _patch_web_research(panel, mock_registry):
+        panel._execute_web_research_effect("query", MagicMock(), mode=CHAT_MODE_BRAINSTORMING)
 
     assert panel._active_mode == ""
     panel.apply_sidebar_mode.assert_called_once_with(CHAT_MODE_CHAT)
@@ -1807,14 +1806,8 @@ def test_specialized_runner_decoder_modes(mode, outcome):
 
     mock_registry.services = MagicMock()
 
-    def fake_run_bg(func, **kwargs):
-        func()
-
-    with patch("plugin.app.get_tools", return_value=mock_registry):
-        with patch("plugin.chatbot.send_handlers.get_config", return_value=False):
-            with patch("plugin.framework.async_stream.run_in_background", side_effect=fake_run_bg):
-                with patch("plugin.framework.async_stream.run_stream_drain_loop", side_effect=_collecting_drain([])):
-                    panel._execute_web_research_effect("query", MagicMock(), mode=mode)
+    with _patch_web_research(panel, mock_registry):
+        panel._execute_web_research_effect("query", MagicMock(), mode=mode)
 
     content = panel.session.add_assistant_message.call_args.kwargs["content"]
     if outcome == "ok":
@@ -1848,14 +1841,8 @@ def test_specialized_runner_empty_mode_defaults_to_web_research():
     mock_registry.execute.return_value = {"status": "ok", "result": "good answer"}
     mock_registry.services = MagicMock()
 
-    def fake_run_bg(func, **kwargs):
-        func()
-
-    with patch("plugin.app.get_tools", return_value=mock_registry):
-        with patch("plugin.chatbot.send_handlers.get_config", return_value=False):
-            with patch("plugin.framework.async_stream.run_in_background", side_effect=fake_run_bg):
-                with patch("plugin.framework.async_stream.run_stream_drain_loop", side_effect=_collecting_drain([])):
-                    panel._execute_web_research_effect("query", MagicMock(), mode="")
+    with _patch_web_research(panel, mock_registry):
+        panel._execute_web_research_effect("query", MagicMock(), mode="")
 
     mock_registry.execute.assert_called_once()
     assert mock_registry.execute.call_args[0][0] == "web_research"
@@ -2055,11 +2042,7 @@ def test_web_mode_passes_no_approval_when_prompt_off():
     def run_worker(_q, worker_fn, *_args, **_kwargs):
         worker_fn()
 
-    with (
-        patch("plugin.app.get_tools", return_value=mock_registry),
-        patch("plugin.chatbot.send_handlers.get_config", return_value=False),
-        patch.object(panel, "_run_unified_worker_drain_loop", side_effect=run_worker),
-    ):
+    with _patch_web_research(panel, mock_registry, run_worker=run_worker):
         panel._execute_web_research_effect("query", MagicMock())
     assert seen["approval_callback"] is None
 
@@ -2090,11 +2073,7 @@ def test_web_mode_approval_on_aborted_turn_does_not_wait():
     def run_worker(_q, worker_fn, *_args, **_kwargs):
         worker_fn()
 
-    with (
-        patch("plugin.app.get_tools", return_value=mock_registry),
-        patch("plugin.chatbot.send_handlers.get_config", return_value=True),
-        patch.object(panel, "_run_unified_worker_drain_loop", side_effect=run_worker),
-    ):
+    with _patch_web_research(panel, mock_registry, config=True, run_worker=run_worker):
         panel._execute_web_research_effect("query", MagicMock())
 
     assert alive == [False]
@@ -2107,14 +2086,8 @@ def test_finished_mode_null_result_uses_finish_message():
     mock_registry.execute.return_value = {"status": "finished", "result": None, "spec_saved": False}
     mock_registry.services = MagicMock()
 
-    def fake_run_bg(func, **kwargs):
-        func()
-
-    with patch("plugin.app.get_tools", return_value=mock_registry):
-        with patch("plugin.chatbot.send_handlers.get_config", return_value=False):
-            with patch("plugin.framework.async_stream.run_in_background", side_effect=fake_run_bg):
-                with patch("plugin.framework.async_stream.run_stream_drain_loop", side_effect=_collecting_drain([])):
-                    panel._execute_web_research_effect("query", MagicMock(), mode=CHAT_MODE_BRAINSTORMING)
+    with _patch_web_research(panel, mock_registry):
+        panel._execute_web_research_effect("query", MagicMock(), mode=CHAT_MODE_BRAINSTORMING)
 
     content = panel.session.add_assistant_message.call_args.kwargs["content"]
     assert "Brainstorming complete." in content
@@ -2146,11 +2119,7 @@ def test_web_research_history_uses_turn_session_after_session_swap():
     def run_worker(_q, worker_fn, *_args, **_kwargs):
         worker_fn()
 
-    with (
-        patch("plugin.app.get_tools", return_value=mock_registry),
-        patch("plugin.chatbot.send_handlers.get_config", return_value=False),
-        patch.object(panel, "_run_unified_worker_drain_loop", side_effect=run_worker),
-    ):
+    with _patch_web_research(panel, mock_registry, run_worker=run_worker):
         panel._run_specialized("current query", MagicMock(), mode="")
 
     assert "from turn session" in seen["history_text"]

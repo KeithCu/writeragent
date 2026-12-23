@@ -1,4 +1,5 @@
 import gc
+import threading
 from plugin.framework.event_bus import EventBus, get_event_bus
 
 def test_subscribe_emit():
@@ -377,14 +378,12 @@ def test_subscribe_weak_method_wrapper_falls_back_to_strong_ref():
 
 
 def test_weakref_cleanup_while_lock_held_does_not_deadlock():
-    """GC of a cyclic weak subscriber must not hang on the bus lock.
+    """GC of a cyclic weak subscriber while the bus lock is held must not hang,
+    and the dead entry is pruned by the next emit.
 
-    If ``emit`` or ``subscribe`` allocates while holding a non-reentrant lock,
-    GC of a cyclic weak subscriber runs ``_cleanup`` and tries to take the same
-    lock again on this thread, which deadlocks.
+    The bus has no weakref callback (see ``EventBus.__init__``); the lock is an
+    ``RLock``, so this test alone would not catch one being added back.
     """
-    import threading
-
     bus = EventBus()
 
     class Cyclic:

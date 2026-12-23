@@ -21,10 +21,9 @@ Uses standard Python gettext to localize strings dynamically.
 Concurrency: gettext catalogs are loaded once on the LibreOffice UI
 thread in ``init_i18n`` (reads the office locale from UNO config). After
 that, ``_()`` is a read of the loaded catalog — no lock. A background
-``_()`` before that init does not install a catalog: ``get_lo_locale``
-off the main thread returns English rather than calling
-``uno.getComponentContext()`` (a second, wrong UNO context breaks
-dialogs).
+``_()`` before that init does not install a catalog because ``init_i18n``
+returns early off the main thread so a later UI-thread init can load the
+office locale.
 """
 
 from __future__ import annotations

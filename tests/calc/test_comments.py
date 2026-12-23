@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from plugin.calc.comments import ListCellComments, _annotation_text
+from plugin.tests.testing_utils import mark_calc
 
 
 def test_annotation_text_uses_get_string_when_present():
@@ -50,8 +51,7 @@ def test_annotation_text_falls_back_to_annotation_shape():
 def _list_one_comment(date_value):
     """Run cell_comment_list against one mocked annotation."""
     ctx = MagicMock()
-    doc = MagicMock()
-    doc.supportsService.side_effect = lambda s: s == "com.sun.star.sheet.SpreadsheetDocument"
+    doc = mark_calc(MagicMock())
     ctx.doc = doc
 
     sheet = MagicMock()
@@ -108,8 +108,7 @@ def test_cell_comment_list_keeps_formatted_date_string():
 
 
 def _doc_with_active_sheet(sheet: MagicMock) -> MagicMock:
-    doc = MagicMock()
-    doc.supportsService.side_effect = lambda s: s == "com.sun.star.sheet.SpreadsheetDocument"
+    doc = mark_calc(MagicMock())
     doc.NamedRanges.hasByName.return_value = False
     sheet.NamedRanges.hasByName.return_value = False
     sheets = doc.getSheets.return_value
@@ -203,8 +202,7 @@ def test_cell_comment_add_validation_and_resolution():
     from plugin.calc.comments import AddCellComment, DeleteCellComment
 
     ctx = MagicMock()
-    doc = MagicMock()
-    doc.supportsService.side_effect = lambda s: s == "com.sun.star.sheet.SpreadsheetDocument"
+    doc = mark_calc(MagicMock())
     ctx.doc = doc
 
     sheet1 = MagicMock()
@@ -270,8 +268,7 @@ def test_cell_comment_add_validation_and_resolution():
 
 def test_cell_comment_list_sorted_by_row_col():
     ctx = MagicMock()
-    doc = MagicMock()
-    doc.supportsService.side_effect = lambda s: s == "com.sun.star.sheet.SpreadsheetDocument"
+    doc = mark_calc(MagicMock())
     ctx.doc = doc
 
     sheet = MagicMock()

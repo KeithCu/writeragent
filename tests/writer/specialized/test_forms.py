@@ -134,6 +134,16 @@ def test_insert_text_appends_plain_label_on_text_cell(monkeypatch):
     cell.setString.assert_called_once_with("HiName ")
 
 
+def _undo_mgr(doc, title="WriterAgent: Form Create"):
+    mgr = MagicMock()
+    mgr.isLocked.return_value = False
+    # Empty before the outer group opens, then that title while it is the newest step,
+    # so the failed batch is the one undo() is asked to remove.
+    mgr.getAllUndoActionTitles.side_effect = lambda: (title,) if mgr.enterUndoContext.called else ()
+    doc.getUndoManager.return_value = mgr
+    return mgr
+
+
 def _mock_form_ctx(doc=None):
     if doc is None:
         doc = MagicMock()
@@ -329,13 +339,7 @@ def test_commit_form_batch_rollback_failed_returns_owner_payload(monkeypatch):
     from plugin.writer.specialized import forms
 
     doc = MagicMock()
-    mgr = MagicMock()
-    mgr.isLocked.return_value = False
-    title = "WriterAgent: Form Create"
-    # Empty before the outer group opens, then that title while it is the newest step,
-    # so the failed batch is the one undo() is asked to remove.
-    mgr.getAllUndoActionTitles.side_effect = lambda: (title,) if mgr.enterUndoContext.called else ()
-    doc.getUndoManager.return_value = mgr
+    mgr = _undo_mgr(doc)
     mgr.undo.side_effect = RuntimeError("undo failed")
 
     def mutate():
@@ -368,11 +372,7 @@ def test_form_create_raised_insert_is_rolled_back_and_reported(monkeypatch):
     monkeypatch.setattr(FormCreate, "_insert_space", boom)
 
     doc = MagicMock()
-    mgr = MagicMock()
-    mgr.isLocked.return_value = False
-    title = "WriterAgent: Form Create"
-    mgr.getAllUndoActionTitles.side_effect = lambda: (title,) if mgr.enterUndoContext.called else ()
-    doc.getUndoManager.return_value = mgr
+    mgr = _undo_mgr(doc)
 
     res = tool.execute(SimpleNamespace(doc=doc, ctx=MagicMock()), fields=[{"control": "text", "name": "ok1"}])
 
@@ -399,11 +399,7 @@ def test_form_create_field_failure_reports_whole_batch_undone(monkeypatch):
     monkeypatch.setattr(FormCreate, "_insert_space", lambda self, ctx: None)
 
     doc = MagicMock()
-    mgr = MagicMock()
-    mgr.isLocked.return_value = False
-    title = "WriterAgent: Form Create"
-    mgr.getAllUndoActionTitles.side_effect = lambda: (title,) if mgr.enterUndoContext.called else ()
-    doc.getUndoManager.return_value = mgr
+    mgr = _undo_mgr(doc)
 
     res = tool.execute(
         SimpleNamespace(doc=doc, ctx=MagicMock()),
@@ -413,6 +409,35 @@ def test_form_create_field_failure_reports_whole_batch_undone(monkeypatch):
     assert res["status"] == "error"
     mgr.undo.assert_called_once()
     assert "whole batch was undone" in res["message"]
+
+
+@pytest.mark.parametrize(
+    ("action", "expected_clause", "unexpected_clause"),
+    [
+        (
+            "form_generate",
+            "call form_generate again or build the fields with form_create.",
+            "send the full list again",
+        ),
+        (
+            "form_create",
+            "fix the failed entries and send the full list again.",
+            "call form_generate again",
+        ),
+    ],
+)
+def test_field_failure_result_retry_clause_by_action(action, expected_clause, unexpected_clause):
+    from plugin.writer.specialized.forms import _field_failure_result
+
+    res = _field_failure_result(
+        [{"status": "ok"}, {"status": "error", "message": "boom"}],
+        action=action,
+        names=["ok1", "bad"],
+    )
+
+    assert res is not None
+    assert expected_clause in res["message"]
+    assert unexpected_clause not in res["message"]
 
 
 class _FakeDrawPage:
@@ -435,11 +460,7 @@ class _FakeDrawPage:
 def _make_draw_batch_setup():
     doc = MagicMock()
     doc.supportsService = lambda s: s == DRAW_DOCUMENT_SERVICE
-    mgr = MagicMock()
-    mgr.isLocked.return_value = False
-    title = "WriterAgent: Form Create"
-    mgr.getAllUndoActionTitles.side_effect = lambda: (title,) if mgr.enterUndoContext.called else ()
-    doc.getUndoManager.return_value = mgr
+    mgr = _undo_mgr(doc)
     doc.createInstance.side_effect = lambda _svc: MagicMock()
     page = _FakeDrawPage()
     return doc, mgr, page
@@ -533,13 +554,14 @@ def test_form_generate_passes_stop_checker_and_handles_user_stopped(monkeypatch)
         assert kwargs.get("status_callback") is status_callback
 
 
-def test_form_generate_empty_reply_is_an_error(monkeypatch):
+@pytest.mark.parametrize("reply", ["", " \n"])
+def test_form_generate_empty_reply_is_an_error(monkeypatch, reply):
     tool = FormGenerate()
     monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: False)
     monkeypatch.setattr("plugin.framework.queue_executor.main.run", lambda fn, *args, **kwargs: fn(*args, **kwargs))
 
     mock_client = MagicMock()
-    mock_client.chat_completion_sync.return_value = ""
+    mock_client.chat_completion_sync.return_value = reply
 
     ctx = _mock_form_ctx()
     ctx.send_cancellation = None
@@ -762,7 +784,7 @@ def test_draw_form_generate_interleaved_text_shares_cursor(monkeypatch):
     bridge = MagicMock()
     bridge.get_active_page.return_value = dp
 
-    def fake_create_shape(doc, page, service, pos, sz, custom_shape_type=None, *, writer=False):
+    def fake_create_shape(doc, page, service, pos, sz, custom_shape_type=None, *, writer):
         sh = MagicMock()
         text_shapes.append((sh, pos.Y, sz.Height))
         return sh
@@ -1017,7 +1039,8 @@ def test_form_generate_keeps_coded_import_error(code, detail):
     assert detail in res["message"]
 
 
-def test_form_edit_control_state_accepts_string_yes():
+@pytest.mark.parametrize(("state", "expected"), [("yes", 1), (True, 1), ("no", 0)])
+def test_form_edit_control_state_accepts_string_and_bool(state, expected):
     from plugin.framework.tool import prepare_tool_call
 
     doc = MagicMock()
@@ -1028,17 +1051,17 @@ def test_form_edit_control_state_accepts_string_yes():
     shape.Name = "target_ctrl"
     model = MagicMock(spec=["Name", "Label", "State"])
     model.Name = "target_ctrl"
-    model.State = 0
+    model.State = 1 - expected
     shape.Control = model
     dp.getCount.return_value = 1
     dp.getByIndex.return_value = shape
 
     tool = FormEditControl()
     ctx = SimpleNamespace(doc=doc, doc_type="writer", caller=None)
-    prep = prepare_tool_call(tool, ctx, "form_edit_control", {"name": "target_ctrl", "state": "yes"})
+    prep = prepare_tool_call(tool, ctx, "form_edit_control", {"name": "target_ctrl", "state": state})
     assert prep.error is None, prep.error
 
     with patch("plugin.writer.specialized.forms._resolve_form_page", return_value=dp):
         res = tool.execute(ctx, **prep.kwargs)
     assert res["status"] == "ok"
-    assert model.State == 1
+    assert model.State == expected

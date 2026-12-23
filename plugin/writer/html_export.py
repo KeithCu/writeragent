@@ -365,8 +365,7 @@ def _append_starwriter_fallback_warning(
     warning = (
         "This content came from the legacy HTML export: it has no style tokens and must not "
         "be written back; use it to read, and edit with target='search' and plain text or "
-        "with content taken from smaller scope='range' reads (which carry styles but not "
-        "list numbering)."
+        "with content taken from smaller scope='range' reads."
     )
     if deletions:
         warning += (
@@ -404,8 +403,13 @@ class _AutostyleMaps:
     text_line_through: set[str] = field(default_factory=set)
     text_no_line_through: set[str] = field(default_factory=set)
     para_line_through: set[str] = field(default_factory=set)
+    text_case: dict[str, str] = field(default_factory=dict)
+    para_case: dict[str, str] = field(default_factory=dict)
+    automatic_color: set[str] = field(default_factory=set)
+    colored_paras: set[str] = field(default_factory=set)
     has_ruby: bool | None = None
     has_tabs: bool | None = None
+    space_runs: xhtml_post.SpaceRuns | None = None
 
 
 def _collection_names(getter: Callable[[], Any]) -> tuple[str, ...]:
@@ -422,6 +426,7 @@ def _autostyle_maps(
     numbering_styles: tuple[str, ...] | None = None,
     ambiguous_para_css: dict[str, set[str]] | None = None,
     need_sections: bool = False,
+    need_space_runs: bool = False,
 ) -> _AutostyleMaps:
     """Return an ``_AutostyleMaps`` from *doc*'s flat-ODF sidecar.
 
@@ -440,7 +445,8 @@ def _autostyle_maps(
     collide in the document, to disambiguate them in document order.
     ``has_ruby`` is True when the sidecar contains ``<text:ruby`` (None on failure so the caller
     walks portions); ``has_tabs`` is True when ``<text:tab`` is present (False lets the read
-    side keep 8 leading spaces at paragraph start as spaces).
+    side keep 8 leading spaces at paragraph start as spaces); ``space_runs`` tells a tab from
+    8 spaces elsewhere, and is filled only with *need_space_runs*.
 
     All fields come from one export. Returns an empty ``_AutostyleMaps()`` on any failure.
 
@@ -450,6 +456,8 @@ def _autostyle_maps(
         sidecar = _read_filter_text(doc, FLAT_ODF_FILTER, ext=FODT_EXTENSION) if fodt is None else fodt
         parents, overrides = xhtml_post.parse_fodt_autostyles(sidecar)
         text_lt, text_no_lt = xhtml_post.parse_fodt_text_line_through_sets(sidecar)
+        text_case, para_case = xhtml_post.parse_fodt_text_case(sidecar)
+        automatic_color, colored_paras = xhtml_post.parse_fodt_automatic_color(sidecar)
         return _AutostyleMaps(
             parents=parents,
             overrides=overrides,
@@ -466,8 +474,13 @@ def _autostyle_maps(
             text_line_through=text_lt,
             text_no_line_through=text_no_lt,
             para_line_through=xhtml_post.parse_fodt_para_line_through(sidecar),
+            text_case=text_case,
+            para_case=para_case,
+            automatic_color=automatic_color,
+            colored_paras=colored_paras,
             has_ruby="<text:ruby" in sidecar,
             has_tabs="<text:tab" in sidecar,
+            space_runs=xhtml_post.parse_fodt_space_runs(sidecar) if need_space_runs else None,
         )
 
     return best_effort(read_maps, "_autostyle_maps: flat-ODF export failed", _AutostyleMaps())
@@ -981,6 +994,7 @@ def _copy_window_to_scratch(
 
     tables: list[Any] = []
     open_bookmarks: dict[str, Any] = {}
+    scratch_batch = range_copy.ScratchFieldBatch()
     need_break = False
     prev_in_list = False
     prev_copied_para = False
@@ -1031,7 +1045,17 @@ def _copy_window_to_scratch(
             # Range reads with include_images=False emit placeholders named after the clone;
             # keeping the source name (when unused in temp_doc) prevents a later write-back
             # (image_placeholders) from restoring a different picture of that name.
-            range_copy.copy_table(model, table, temp_doc, temp_text, temp_cursor, deletions, math_records, mark_struck=True)
+            range_copy.copy_table(
+                model,
+                table,
+                temp_doc,
+                temp_text,
+                temp_cursor,
+                deletions,
+                math_records,
+                mark_struck=True,
+                scratch_batch=scratch_batch,
+            )
             for para, table_state in iter_table_paragraphs(table):
                 copied_ruby.extend(
                     html_ruby.ruby_spans_in_window(para, 0, len(para.getString()), table_state)
@@ -1116,7 +1140,16 @@ def _copy_window_to_scratch(
                     base_range=base_range,
                 )
             range_copy.clone_window_objects(
-                model, el, portions, temp_doc, temp_text, trim_start, trim_end, deletions, base_range=base_range
+                model,
+                el,
+                portions,
+                temp_doc,
+                temp_text,
+                trim_start,
+                trim_end,
+                deletions,
+                base_range=base_range,
+                scratch_batch=scratch_batch,
             )
         else:
             _copy_formula_runs(
@@ -1134,7 +1167,10 @@ def _copy_window_to_scratch(
         )
         added_any = True
 
-    return (copied_ruby, math_records, copied_list_meta, copied_headings) if added_any else None
+    if not added_any:
+        return None
+    scratch_batch.finish(temp_doc)
+    return (copied_ruby, math_records, copied_list_meta, copied_headings)
 
 
 def named_list_styles(model: Any, *, num_fam: Any = None) -> frozenset[str]:
@@ -1512,6 +1548,7 @@ def _export_semantic(
         xhtml_post.ambiguous_css_style_odf_names(paragraph_styles) if paragraph_styles else {}
     )
     section_collision = bool(section_names) and xhtml_post.has_xhtml_id_collision(section_names)
+    may_have_tabs = ("\xa0 " * 4) in xhtml
     # Named list styles, list-restart markers, range bookmark ends, and strikethrough text styles
     # live only in the flat-ODF sidecar (odf2xhtml strips style:list-style-name,
     # text:continue-numbering, text:bookmark-end, and style:text-line-through-style).
@@ -1530,11 +1567,12 @@ def _export_semantic(
             numbering_styles=numbering_styles or None,
             ambiguous_para_css=ambiguous_para_css or None,
             need_sections=section_collision,
+            need_space_runs=may_have_tabs,
         )
     else:
         maps = _AutostyleMaps()
     has_tabs = maps.has_tabs
-    if has_tabs is None and ("\xa0 " * 4) in xhtml:
+    if has_tabs is None and may_have_tabs:
         has_tabs = _doc_has_tab(doc)
     if list_paragraphs is None and live_doc is not None and has_lists:
         list_paragraphs = _list_paragraph_ids(live_doc)
@@ -1554,6 +1592,7 @@ def _export_semantic(
             maps.list_styles,
             list_restarts=maps.list_restarts,
             has_tabs=has_tabs,
+            space_runs=maps.space_runs,
             list_paragraphs=list_paragraphs,
             bookmark_ranges=maps.bookmark_ranges,
             paragraph_styles=paragraph_styles or None,
@@ -1564,6 +1603,10 @@ def _export_semantic(
             text_line_through=maps.text_line_through or None,
             text_no_line_through=maps.text_no_line_through or None,
             para_line_through=maps.para_line_through or None,
+            text_case=maps.text_case,
+            para_case=maps.para_case,
+            automatic_color=maps.automatic_color,
+            colored_paras=maps.colored_paras,
             para_char_bg_kinds=char_bg_kinds or None,
             outline_numbered_styles=maps.outline_numbered_styles or None,
         ),

@@ -308,9 +308,6 @@ class TestEndpointImageProvider:
 
     def test_save_url_content_type_and_magic_validation(self, tmp_path, monkeypatch):
         """_save_url rejects HTML and non-image bytes, and validates image magic."""
-        import glob
-        import tempfile
-
         # Tip: own temp dir, so other workers' wa-img-* files never show up in the diff.
         monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
 
@@ -470,9 +467,6 @@ class TestEndpointImageProvider:
         assert err == "provider rejected the request"
 
     def test_partial_multi_image_failure_cleans_up(self, tmp_path, monkeypatch):
-        import glob
-        import tempfile
-
         monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
         self.mock_client.config.get.return_value = False  # not OpenRouter
         good = base64.b64encode(b"\x89PNG\r\n\x1a\ngood-image").decode()
@@ -894,7 +888,6 @@ def test_write_temp_image_and_suffix():
 
 
 def test_write_temp_image_unlinks_on_write_failure(monkeypatch, tmp_path):
-    import tempfile
     from plugin.writer.images.image_utils import write_temp_image
 
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
@@ -926,8 +919,6 @@ def test_temp_cleanup_on_failure():
 
 
 def test_save_b64_rejects_oversized(monkeypatch, tmp_path):
-    import glob
-    import tempfile
     from plugin.writer.images.image_utils import EndpointImageProvider
 
     provider = EndpointImageProvider({"model": "test"}, None)

@@ -10,6 +10,7 @@ from plugin.framework.client.base_provider_shim import (
     effort_payload,
     effort_value,
 )
+from plugin.framework.config_schema import WriterAgentConfig
 
 
 def test_parse_sync_response_null_usage():
@@ -286,8 +287,6 @@ def test_requested_effort_level_turns_numbers_into_text(caplog: pytest.LogCaptur
 
 
 def test_parallel_tool_calls_falls_back_to_schema_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    from plugin.framework.config_schema import WriterAgentConfig
-
     class ConfiglessClient(_DummyClient):
         config: dict = {}
 

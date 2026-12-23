@@ -350,7 +350,7 @@ class Recording:
                 except subprocess.TimeoutExpired:
                     if proc.poll() is None:
                         continue
-                    # The child has exited, so its write end is closed: read the lines it queued in the pipe (each read returns at once) before reporting an exit with no ok or error line.
+                    # The child has exited, so its write end is closed: read the lines it queued in the pipe (each read returns at once) before reporting an exit with no ok or error line. The 0.5 s bound (_RECORDING_EOF_WAIT_SEC) covers anything else still holding the write end.
                     while not handoff.is_settled() and not handoff.monitor_stop_requested():
                         try:
                             payload = read_json_line(proc.stdout, timeout_sec=_RECORDING_EOF_WAIT_SEC)

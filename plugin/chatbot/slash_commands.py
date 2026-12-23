@@ -712,8 +712,6 @@ def _compact_result_status(result: CompactResult) -> tuple[str, SendOutcome]:
     reason = result.reason
     if reason == "nothing_to_compact":
         return _("Nothing to compact."), "ready"
-    if reason == "below_threshold":
-        return _("Nothing to compact yet (history is still small)."), "ready"
     if reason == "no_window":
         return _("Compaction is not available for this model."), "error"
     return _("Compaction failed."), "error"

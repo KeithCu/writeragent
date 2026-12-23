@@ -80,6 +80,7 @@ from plugin.framework.errors import best_effort, uno_read
 from plugin.framework.html_stripper import HTML_TAG_RE, strip_html_tags, text_has_real_html_tag
 from plugin.framework.i18n import _
 from plugin.framework.scratch_writer import close_scratch_document, new_blank_writer
+from plugin.framework.text_tokens import utf16_units
 from plugin.framework.uno_context import enum_has_more
 from plugin.framework.vcl_pumping import focus_preserved, process_events_to_idle
 
@@ -296,10 +297,6 @@ def _apply_table_tab_stops(cursor: Any, positions_twips: tuple[int, ...]) -> Non
         cursor.ParaTabStops = tuple(stops)
 
     best_effort(_apply, "_apply_table_tab_stops")
-
-
-def _utf16_units(text: str) -> int:
-    return len(text.encode("utf-16-le")) // 2
 
 
 def _role_from_portion_text(text: str) -> str | None:
@@ -622,7 +619,7 @@ def _copy_formatted_from_hidden_doc_to_control(
                 nonlocal control_len
                 insert_string_at_rich_cursor(model, dest_cursor, text, color, bold=bold, underline=underline)
                 if control_len is not None:
-                    control_len += _utf16_units(text)
+                    control_len += utf16_units(text)
 
             src_text = src_doc.getText()
             para_enum = src_text.createEnumeration()
@@ -703,7 +700,7 @@ def _copy_formatted_from_hidden_doc_to_control(
                         looks_like_cell_link = portion_looks_like_cell_link(portion, txt)
                         maybe_link = bool(href or is_pending or looks_like_cell_link)
                         before_len = control_len
-                        txt_units = _utf16_units(txt)
+                        txt_units = utf16_units(txt)
                         link_start = dest_cursor.getStart() if maybe_link else None
                         _put(txt, portion_color)
                         element_inserted = True

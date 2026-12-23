@@ -20,6 +20,8 @@ from plugin.writer.xhtml_style_postprocess import (
     parse_fodt_list_styles,
     parse_fodt_outline_numbered_styles,
     parse_fodt_para_line_through,
+    parse_fodt_space_runs,
+    parse_fodt_text_case,
     parse_fodt_text_line_through_sets,
     parse_style_block,
     xhtml_has_text_autostyle,
@@ -2548,3 +2550,102 @@ def test_html_passthrough_parser_preserves_bare_entity_text():
         chunked.feed(chunk)
     chunked.close()
     assert chunked.result() == "line1\nAT&T\tInc."
+
+
+def test_parse_fodt_text_case_reads_own_and_inherited_values():
+    def style(name: str, family: str, attrs: str, parent: str = "") -> str:
+        parent_attr = f' style:parent-style-name="{parent}"' if parent else ""
+        return f'<style:style style:name="{name}" style:family="{family}"{parent_attr}><style:text-properties {attrs}/></style:style>'
+
+    small = 'fo:font-variant="small-caps" fo:text-transform="none"'
+    upper = 'fo:font-variant="normal" fo:text-transform="uppercase"'
+    off = 'fo:font-variant="normal" fo:text-transform="none"'
+    fodt = (
+        "<office:styles>"
+        + style("Small_20_Term", "text", small)
+        + style("Loud", "paragraph", upper)
+        + "</office:styles><office:automatic-styles>"
+        + style("T1", "text", 'fo:color="#ff0000"', "Small_20_Term")
+        + style("T2", "text", upper)
+        + style("T3", "text", off)
+        + style("T4", "text", 'fo:color="#ff0000"')
+        + style("P1", "paragraph", small)
+        + style("P2", "paragraph", 'fo:color="#ff0000"', "Loud")
+        + "</office:automatic-styles>"
+    )
+    spans, paras = parse_fodt_text_case(fodt)
+    assert spans == {
+        "Small_20_Term": "font-variant:small-caps",
+        "T1": "font-variant:small-caps",
+        "T2": "text-transform:uppercase",
+        # A run that switches its paragraph style's capitals off.
+        "T3": "text-transform:none",
+    }
+    # P2 takes its capitals from the style that data-lo-style names.
+    assert paras == {"P1": "font-variant:small-caps"}
+    assert parse_fodt_text_case(fodt.replace("fo:font-variant", "x").replace("fo:text-transform", "y")) == ({}, {})
+
+
+def test_space_runs_tell_tabs_from_long_spaces():
+    """The XHTML export writes a tab and 8 spaces alike; the text in front, from the flat ODF, tells which it was."""
+    fodt = (
+        "<office:text>"
+        "<text:p>Signed <text:span><text:tab/></text:span>Date</text:p>"
+        '<text:p>R&amp;D  <text:span><text:s text:c="2"/><text:tab/><text:tab/></text:span>Lead</text:p>'
+        '<text:p>Amount <text:s text:c="8"/>due</text:p>'
+        '<text:p>Seller <text:span><text:tab/></text:span> <text:s text:c="8"/>Buyer</text:p>'
+        '<text:h><text:s text:c="8"/>Indented</text:h>'
+        "<text:list><text:list-item><text:p>Item <text:tab/>note</text:p></text:list-item></text:list>"
+        "<text:p>One<text:note><text:note-body><text:p>Aside <text:tab/></text:p></text:note-body></text:note> <text:tab/></text:p>"
+        "</office:text>"
+    )
+    runs = parse_fodt_space_runs(fodt)
+    assert runs.tabs == {"Signed", "R&D", "R&D\t", "Item", "One", "Seller"}
+    assert runs.spaces == {"Amount", "", "Seller\t"}
+
+    tab8 = "\xa0 " * 4
+    raw = (
+        f"<html><body><p>Signed <span class=\"text-T1\">{tab8}</span>Date</p>"
+        f"<p>R&amp;D <span class=\"text-T1\">\xa0 {tab8}{tab8}</span>Lead</p>"
+        f"<p>Amount {tab8}due</p>"
+        f'<p>Seller <span class="text-T1">{tab8}</span> {tab8}Buyer</p>'
+        f"<h1>{tab8}Indented</h1>"
+        f'<ul><li><p><span style="display:block;float:left;min-width:0.635cm">1.</span>Item {tab8}note'
+        '<span class="odfLiEnd"/>\xa0</p></li></ul></body></html>'
+    )
+    out = xhtml_to_semantic_html(raw, space_runs=runs)
+    assert "<p>Signed <span>\t</span>Date</p>" in out
+    assert "<span>\xa0 \t\t</span>Lead</p>" in out
+    assert f"<p>Amount {tab8}due</p>" in out
+    assert f"<p>Seller <span>\t</span> {tab8}Buyer</p>" in out
+    assert f"<h1>{tab8}Indented</h1>" in out
+    assert "Item \tnote" in out
+
+
+def test_blank_paragraph_without_the_export_filler_gets_one():
+    """A blank paragraph that starts a page has a ``text:soft-page-break`` child, so the export writes ``<p/>``."""
+    out = xhtml_to_semantic_html('<html><body><p>One</p><p class="paragraph-P1"/><p><a id="Mark"/></p><p>Two</p></body></html>')
+    assert out.count("\xa0</p>") == 2, out
+    assert '<a id="Mark"/>\xa0</p>' in out
+    assert "<p>One</p>" in out
+    assert "<p>Two</p>" in out
+
+
+def test_table_cell_paragraph_shows_the_text_formatting_set_on_it():
+    """The cell has no data-lo-para, and the font goes by its family name, not by the name of its font face."""
+    fodt = (
+        '<office:font-face-decls><style:font-face style:name="Arial1" svg:font-family="Arial" style:font-pitch="variable"/>'
+        '</office:font-face-decls><office:automatic-styles><style:style style:name="P1" style:family="paragraph"'
+        ' style:parent-style-name="Standard"><style:paragraph-properties fo:text-align="center"/><style:text-properties'
+        ' fo:color="#ffffff" style:font-name="Arial1" fo:font-weight="bold"/></style:style></office:automatic-styles>'
+    )
+    parents, overrides = parse_fodt_autostyles(fodt)
+    raw = (
+        '<html><body><p class="paragraph-P1">Body</p><table><tr><td><p class="paragraph-P1">Order</p>'
+        '<ul><li><p class="P1" style="margin-left:1cm;">Item</p></li></ul></td></tr></table></body></html>'
+    )
+    out = xhtml_to_semantic_html(raw, parents, overrides, paragraph_styles=["Standard"])
+    css = "font-family:Arial; font-weight:bold; color:#ffffff"
+    assert f'data-lo-para="text-align:center; {css}">Body</p>' in out
+    assert f'<p style="{css}">Order</p>' in out
+    assert f'style="margin-left:1cm; {css}">Item</p>' in out

@@ -26,9 +26,10 @@ from plugin.scripting.sandbox import build_sandbox_policy
 from plugin.scripting.venv.venv_sandbox import CellNamespace
 
 from plugin.calc.spreadsheet_import.preprocess import normalize_lo_formula_for_parse
+from plugin.calc.spreadsheet_import.pretty import readable_code
 from plugin.calc.spreadsheet_import.translate import FUNCTION_EMITTERS, TranslationError, translate_formula
 from tests.calc.import_data import BLANK, cell_data, with_blank_flags
-from plugin.scripting.venv.calc_functions_util import nan_error_code
+from plugin.scripting.venv.calc_functions_util import CalcErrorValue, nan_error_code
 from plugin.scripting.venv.doc_settings import DocSettings, reset_doc_settings, set_doc_settings
 import pytest
 
@@ -769,7 +770,7 @@ def test_translate_row_column():
     # Absolute reference with $
     res = translate_formula("=ROW($A$5)", "A1")
     assert res.ok
-    assert res.code == "np.float64(5)"
+    assert res.code == "5"
 
     # Cross-sheet range reference with sheet prefix
     res = translate_formula("=ROW(Sheet2.A1:A3)", "A1")
@@ -783,7 +784,7 @@ def test_translate_row_column():
     # COLUMN with absolute reference
     res = translate_formula("=COLUMN($C$5)", "A1")
     assert res.ok
-    assert res.code == "np.float64(3)"
+    assert res.code == "3"
 
     # COLUMN with cross-sheet range
     res = translate_formula("=COLUMN(Sheet2.B1:D3)", "A1")
@@ -793,11 +794,11 @@ def test_translate_row_column():
     # Argless ROW/COLUMN with provided cell_addr
     res = translate_formula("=ROW()", cell_addr="B10")
     assert res.ok
-    assert res.code == "np.float64(10)"
+    assert res.code == "10"
 
     res = translate_formula("=COLUMN()", cell_addr="B10")
     assert res.ok
-    assert res.code == "np.float64(2)"
+    assert res.code == "2"
 
     # Argless ROW/COLUMN with unparseable cell_addr fails as unsupported
     res = translate_formula("=ROW()", "ZZ")
@@ -854,27 +855,26 @@ def test_translate_scientific_notation():
 
 def test_translate_postfix_percent():
     # Bug 6: Postfix % must bind with Excel precedence (tighter than ^ and * /)
-    # -50% -> ((-50) * 0.01)
+    # -50% -> ((-50) / 100)
     res = translate_formula("=-50%", "A1")
     assert res.ok
-    assert res.code == "((-50) * 0.01)"
+    assert res.code == "((-50) / 100)"
     locs = {"np": np, "calc": calc}
     exec(f"result = {res.code}", locs)
     assert locs["result"] == -0.5
 
-    # 2^50% -> 2^(50%) = 2^0.5 = sqrt(2) ~ 1.41421356
-    # Not (2^50)*0.01 = 1.125e13
+    # 2^50% folds 50% to 0.5, giving 2 ** 0.5 = sqrt(2) (not (2^50)/100).
     res = translate_formula("=2^50%", "A1")
     assert res.ok
-    assert res.code == "(2 ** (50 * 0.01))"
+    assert res.code == "(2 ** 0.5)"
     locs = {"np": np, "calc": calc}
     exec(f"result = {res.code}", locs)
     assert abs(locs["result"] - math.sqrt(2)) < 1e-6
 
-    # 2*50% -> 2 * (50 * 0.01) = 1.0
+    # 2*50% folds 50% to 0.5, giving 2 * 0.5 = 1.0.
     res = translate_formula("=2*50%", "A1")
     assert res.ok
-    assert res.code == "(2 * (50 * 0.01))"
+    assert res.code == "(2 * 0.5)"
     locs = {"np": np, "calc": calc}
     exec(f"result = {res.code}", locs)
     assert locs["result"] == 1.0
@@ -882,7 +882,7 @@ def test_translate_postfix_percent():
     # Cell reference with percent: A1%
     res = translate_formula("=A1%", "A1")
     assert res.ok
-    assert res.code == "(data * 0.01)"
+    assert res.code == "(data / 100)"
     locs = {"data": 25.0, "np": np, "calc": calc}
     exec(f"result = {res.code}", locs)
     assert locs["result"] == 0.25
@@ -890,7 +890,7 @@ def test_translate_postfix_percent():
     # Compound expression with percent: (A1+B1)%
     res = translate_formula("=(A1+B1)%", "A1")
     assert res.ok
-    assert res.code == "((data[0] + data[1]) * 0.01)"
+    assert res.code == "((data[0] + data[1]) / 100)"
     locs = {"data": [20.0, 30.0], "np": np, "calc": calc}
     exec(f"result = {res.code}", locs)
     assert locs["result"] == 0.5
@@ -1048,6 +1048,8 @@ def test_emitted_formulas_use_only_sandbox_names():
         ("=--(A1>0)", "C1", ""),
         ("=A1=B1", "C1", ""),
         ("=A1<>B1", "C1", ""),
+        ("=SUM((A1:A3<>1)*(A1:A3<2)*(A1:A3<=3)*(A1:A3>4)*(A1:A3>=5))", "C1", ""),
+        ('=IF(A1="";1;0)', "C1", ""),
         ('=A1:A3="#N/A"', "C1", ""),
         ("=(1>0)&A1", "C1", ""),
         ("=IF(ISBLANK(A1);1;0)", "C1", ""),
@@ -1269,6 +1271,192 @@ def test_translate_lookup_ifs_switch_miss_is_na():
     assert _eval('=IFNA(IFS(FALSE;1);"x")', None) == "x"
     assert _eval('=IFNA(SWITCH(A1;1;10);"x")', 3) == "x"
     assert calc.isna(_eval("=VLOOKUP(9;A1:B2;2;0)", table)) is True
+
+
+@pytest.mark.parametrize(
+    ("formula", "cell", "expected"),
+    [
+        # LibreOffice 26.2. Text matches without case, as in =A1="yes".
+        ('=SWITCH(A1;"yes";1;2)', "YES", 1),
+        ('=SWITCH(A1;"X";1;"y";2;3)', "x", 1),
+        ('=SWITCH(LEFT(A1;1);"y";1;0)', "YES", 1),
+        ('=SWITCH(A1;"no";1;2)', "YES", 2),
+        # An empty cell is "" and not 0, even when no case is "".
+        ('=SWITCH(A1;"";"blank";0;"zero";"other")', None, "blank"),
+        ('=SWITCH(A1;0;"zero";"";"blank")', None, "blank"),
+        ('=SWITCH(A1;0;"zero";1;"one";"other")', None, "other"),
+        ('=SWITCH(A1;"x";1;0;"zero";"other")', None, "other"),
+        # The value decides: next to a number, text is read as a number or date; next to text, numbers become text.
+        ('=SWITCH(A1;"5";"t";5;"n";"other")', 5.0, "t"),
+        ('=SWITCH(A1;5;"n";"5";"t";"other")', "5", "n"),
+        ('=SWITCH(A1;1;"one";"other")', "1", "one"),
+        ('=SWITCH(LEFT(A1;1);1;"one";2;"two";"other")', "1abc", "one"),
+        ('=SWITCH(A1;UPPER("yes");"y";"other")', "yes", "y"),
+        ('=SWITCH(A1;"2024-01-15";"launch";"other")', 45306.0, "launch"),
+        # Quoted error-spelled text is text, not an error.
+        ('=SWITCH(A1;"#N/A";"missing";"ok")', "hello", "ok"),
+        ('=SWITCH(A1;"#N/A";"missing";"ok")', "#N/A", "missing"),
+        ('=LEN(SWITCH(A1;"#N/A";"abcd";"ok"))', "#N/A", 4.0),
+        # TRUE() is the number 1 in Calc, so its text is "1", not "TRUE".
+        ('=SWITCH(A1;"x";1;TRUE();2;3)', "TRUE", 3),
+        # Numeric SWITCH behavior (empty cell does not match 0, numbers match normally).
+        ("=SWITCH(A1;1;10;2;20;0)", 1.0, 10),
+        ("=SWITCH(A1;1;10;2;20;0)", 2.0, 20),
+        ("=SWITCH(A1;1;10;2;20;0)", None, 0),
+    ],
+)
+def test_switch_compares_like_calc(formula, cell, expected):
+    res = translate_formula(formula, "C1")
+    assert res.ok and res.code is not None
+    # An empty cell arrives as 0, or as None where the formula passes the one-cell range A1:A1.
+    data = CalcRange([[cell]]) if res.data_ranges == ["A1:A1"] else 0.0 if cell is None else cell
+    ns: dict[str, object] = {"data": data, "np": np, "calc": calc}
+    exec(f"result = {res.code}", ns)
+    assert ns["result"] == expected
+
+
+def test_switch_multi_arg_errors_and_ranges():
+    def _eval(formula: str, data: object) -> object:
+        res = translate_formula(formula, "C1")
+        assert res.ok and res.code is not None
+        ns: dict[str, object] = {"data": data, "np": np, "calc": calc}
+        exec(f"result = {res.code}", ns)
+        return ns["result"]
+
+    table = CalcRange([[1.0, 10.0], [2.0, None], [3.0, 30.0]])
+    col = CalcRange([[10.0], [None], [30.0]])
+    words = CalcRange([["x"], ["b"], ["c"]])
+
+    # Cell-to-cell case-insensitive text, approxEqual floats, and blank cell case as 0.
+    assert _eval('=SWITCH(A1;B1;"y";"other")', [CalcRange([["yes"]]), CalcRange([["YES"]])]) == "y"
+    assert _eval('=SWITCH(A1+B1;0.3;"y";"other")', [0.1, 0.2]) == "y"
+    assert _eval('=SWITCH(A1;B1;"blank-case";"other")', [CalcRange([[0.0]]), CalcRange([[None]])]) == "blank-case"
+    assert _eval('=SWITCH(A1;B1;"blank-case";"other")', [CalcRange([[5.0]]), CalcRange([[None]])]) == "other"
+
+    # VLOOKUP empty is the value 0; INDEX empty is "".
+    assert _eval('=SWITCH(VLOOKUP(2;A1:B3;2;0);0;"zero";"x";1;"other")', table) == "zero"
+    assert _eval('=SWITCH(INDEX(B1:B3;2);0;"zero";"";"blank";"other")', col) == "blank"
+    assert _eval('=SWITCH(INDEX(B1:B3;2);"";"blank";0;"zero";"other")', col) == "blank"
+    with pytest.raises(ValueError):
+        _eval('=SWITCH(VLOOKUP(2;A1:B3;2;0);"";"blank";0;"zero";"other")', table)
+
+    # Non-matching error case is skipped for non-empty text, but surfaces for empty text or empty cell.
+    assert _eval('=SWITCH(A1;"x";1;INDEX(D1:D2;9);2;3)', [CalcRange([["hello"]]), CalcRange([[1.0], [2.0]])]) == 3
+    with pytest.raises(CalcErrorValue):
+        _eval('=SWITCH(A1;"x";1;INDEX(D1:D2;9);2;3)', [CalcRange([[""]]), CalcRange([[1.0], [2.0]])])
+    with pytest.raises(CalcErrorValue):
+        _eval('=SWITCH(A1;"x";1;INDEX(D1:D2;9);2;3)', [CalcRange([[None]]), CalcRange([[1.0], [2.0]])])
+
+    # Switched error propagates (instead of returning default), so IFERROR catches it.
+    keys = CalcRange([[1.0], [2.0], [3.0]])
+    vals = CalcRange([["a"], ["b"], ["c"]])
+    with pytest.raises(CalcErrorValue):
+        _eval('=SWITCH(VLOOKUP(9;A1:B3;2;0);"x";1;"none")', table)
+    with pytest.raises(CalcErrorValue):
+        _eval('=SWITCH(VLOOKUP(9;A1:B3;2;0);10;1;"none")', table)
+    with pytest.raises(CalcErrorValue):
+        _eval('=SWITCH(VLOOKUP(2;A1:B3;5;0);"x";1;"none")', table)
+    with pytest.raises(CalcErrorValue):
+        _eval('=SWITCH(XLOOKUP(9;A1:A3;B1:B3);"x";1;"none")', [keys, vals])
+    with pytest.raises(CalcErrorValue):
+        _eval('=SWITCH(LOOKUP(0;A1:A3;B1:B3);"x";1;"none")', [keys, vals])
+    with pytest.raises(CalcErrorValue):
+        _eval('=SWITCH(INDEX(A1:A3;9);"x";1;"none")', words)
+    assert _eval('=IFERROR(SWITCH(VLOOKUP(9;A1:B3;2;0);"x";1;"none");"caught")', table) == "caught"
+    # Quoted error text from a nested IF stays text when switched on.
+    assert _eval('=SWITCH(IF(A1>0;"#N/A";"x");"#N/A";1;2)', 5.0) == 1
+
+    # Number 0 against non-numeric text case raises (#VALUE! in Calc), while nonzero skips it.
+    with pytest.raises(ValueError):
+        _eval('=SWITCH(A1;"yes";1;"no";2;3)', CalcRange([[0.0]]))
+    with pytest.raises(ValueError):
+        _eval('=SWITCH(A1;"";"blank";0;"zero";"other")', CalcRange([[0.0]]))
+    assert _eval('=SWITCH(A1;"yes";1;"no";2;3)', CalcRange([[5.0]])) == 3
+
+    # Multi-cell range as switched value or case raises rather than silently falling through.
+    with pytest.raises(TypeError):
+        _eval('=SWITCH(A1:A3;"x";1;3)', words)
+    with pytest.raises(TypeError):
+        _eval('=SUMPRODUCT(SWITCH(A1:A3;"x";1;3))', words)
+    with pytest.raises(TypeError):
+        _eval('=SWITCH(A1;B1:B3;"y";"x";1;"other")', [CalcRange([["b"]]), CalcRange([["b"], ["q"], ["c"]])])
+
+    # Named single cell as switched value or case stays native (an empty named cell would arrive as 0).
+    named_val = translate_formula('=SWITCH(STATUS;"open";1;"closed";2;0)', "C1", names={"STATUS": "$Sheet1.$A$1"})
+    assert named_val.ok is False and named_val.reason == "UNSUPPORTED_FUNCTION"
+    named_case = translate_formula('=SWITCH(A1;RATE;"same";"other")', "C1", names={"RATE": "$Sheet1.$B$1"})
+    assert named_case.ok is False and named_case.reason == "UNSUPPORTED_FUNCTION"
+
+
+def test_switch_lazy_cases_error_text_and_compare_token(monkeypatch):
+    def _eval(formula: str, data: object = None) -> object:
+        res = translate_formula(formula, "C1")
+        assert res.ok and res.code is not None
+        ns: dict[str, object] = {"data": data, "np": np, "calc": calc}
+        exec(f"result = {res.code}", ns)
+        return ns["result"]
+
+    # Failing computed case is skipped unless switched value is 0 or "".
+    assert _eval('=SWITCH(2;1;"a";1/0;"b";"c")') == "c"
+    with pytest.raises(ZeroDivisionError):
+        _eval('=SWITCH(0;1;"a";1/0;"b";"c")')
+    with pytest.raises(ZeroDivisionError):
+        _eval('=SWITCH("";1;"a";1/0;"b";"c")')
+
+    # Out-of-bounds INDEX comparison in a logical-valued case is skipped when value != 0,
+    # and keeps #REF! (not #VALUE!) when FALSE(), 0, "", or arithmetic surfaces the error.
+    two_cells = CalcRange([[1.0], [2.0]])
+    assert _eval('=SWITCH(1;INDEX(A1:A2;9)="x";10;20)', two_cells) == 20
+    for ref_formula in (
+        '=SWITCH(FALSE();INDEX(A1:A2;9)="x";10;20)',
+        '=SWITCH(0;INDEX(A1:A2;9)="x";10;20)',
+        '=SWITCH("";INDEX(A1:A2;9)="x";10;20)',
+        '=(INDEX(A1:A2;9)="x")+1',
+    ):
+        with pytest.raises(CalcErrorValue) as ref_exc:
+            _eval(ref_formula, two_cells)
+        assert ref_exc.value.token == "#REF!"
+
+    # Switched value evaluates once across all cases.
+    calls = 0
+
+    def _fixed_randint(_low: object, _high: object) -> int:
+        nonlocal calls
+        calls += 1
+        return 3
+
+    monkeypatch.setattr(np.random, "randint", _fixed_randint)
+    assert _eval('=SWITCH(RANDBETWEEN(1;3);1;"a";2;"b";3;"c")') == "c"
+    assert calls == 1
+
+    # Error-spelled cell text found by INDEX or VLOOKUP stays text in SWITCH and comparisons.
+    na_col = CalcRange([["#N/A"], ["ok"]])
+    na_table = CalcRange([[1.0, "#N/A"], [2.0, "ok"]])
+    assert _eval('=SWITCH(INDEX(A1:A2;1);"#N/A";1;0)', na_col) == 1
+    assert _eval('=SWITCH(VLOOKUP(1;A1:B2;2;0);"#N/A";1;0)', na_table) == 1
+    assert _eval('=INDEX(A1:A2;1)="#N/A"', na_col) is True
+
+    # ScSwitch_MS requires at least three arguments.
+    two_arg = translate_formula("=SWITCH(A1;1)", "C1")
+    assert two_arg.ok is False and two_arg.reason == "UNSUPPORTED_ARITY"
+
+
+def test_switch_logical_switched_value():
+    def _eval(formula: str, data: object) -> object:
+        res = translate_formula(formula, "C1")
+        assert res.ok and res.code is not None
+        ns: dict[str, object] = {"data": data, "np": np, "calc": calc}
+        exec(f"result = {res.code}", ns)
+        return ns["result"]
+
+    assert _eval('=SWITCH(TRUE();A1>3;"big";"small")', 5.0) == "big"
+    assert _eval('=SWITCH(TRUE();A1>3;"big";"small")', 2.0) == "small"
+    assert _eval('=SWITCH(A1>3;"TRUE";"yes";"FALSE";"no";"other")', 5.0) == "yes"
+    assert _eval('=SWITCH(A1>3;"TRUE";"yes";"FALSE";"no";"other")', 2.0) == "no"
+    # Error string from a comparison case in SWITCH(TRUE(); ...) is skipped, not multiplied as a text arg.
+    keys = CalcRange([[1.0], [2.0], [3.0]])
+    vals = CalcRange([["a"], ["b"], ["c"]])
+    assert _eval('=SWITCH(TRUE();XLOOKUP(9;A1:A3;B1:B3)="x";1;A1>0;2;3)', [keys, vals, 5.0]) == 2
 
 
 def test_translate_omitted_args_and_lookup_helpers():
@@ -1592,7 +1780,7 @@ def test_translate_numbers_agg_rejects_string_literal():
         ),
         pytest.param(
             "=IF(A1:.A10>1;1;0)",
-            "(1 if calc.compare(np.asarray(calc.trimrange(data, 2, 2), dtype='object'), '>', 1) else 0)",
+            "(1 if calc.gt(np.asarray(calc.trimrange(data, 2, 2), dtype='object'), 1) else 0)",
             ["A1:A10"],
             True,
             id="if_cond",
@@ -2105,15 +2293,24 @@ def test_translate_error_test_of_a_computed_value_converts():
 
 
 def test_translate_refuses_code_longer_than_a_calc_string():
-    # Calc shows Err:513 for a string over 1,023 characters (checked in LibreOffice 26.8), so a
-    # formula whose generated code is longer keeps its native form.
-    from plugin.calc.spreadsheet_import.translate import MAX_CODE_CHARS
+    # Calc shows Err:513 for a string over 1,022 UTF-16 units (MAXSTRLEN 1,024 minus the two
+    # quotes; sc/inc/compiler.hxx, ssGetString in sc/source/core/tool/compiler.cxx), so a formula
+    # whose generated code is longer keeps its native form.
+    empty = translate_formula('=IF(LEN(A2)>0;"";B2)', "Z1")
+    assert empty.ok and empty.code is not None
+    base = len(empty.code)
 
-    long_text = "a" * (MAX_CODE_CHARS - 10)
-    res = translate_formula(f'=LEN("{long_text}")', "B1")
+    assert translate_formula(f'=IF(LEN(A2)>0;"{"a" * (1022 - base)}";B2)', "Z1").ok
+    over = translate_formula(f'=IF(LEN(A2)>0;"{"a" * (1023 - base)}";B2)', "Z1")
+    assert not over.ok
+    assert over.reason == "CODE_TOO_LONG"
+
+
+def test_translate_refuses_code_over_utf16_limit():
+    emoji = "\U0001F600" * 300
+    res = translate_formula(f'=IF(A2>0;"{emoji}";"{emoji}")', "Z1")
     assert not res.ok
     assert res.reason == "CODE_TOO_LONG"
-    assert translate_formula('=LEN("abc")', "B1").ok
 
 
 def test_an_argument_of_only_spaces_is_empty():
@@ -2399,3 +2596,82 @@ def test_left_out_text_argument_stays_native():
     assert not translate_formula("=LEFT(;1)", "Z1").ok
     assert not translate_formula("=RIGHT(;1)", "Z1").ok
     assert exec_result(translate_formula('=LEFT("abc";)', "Z1"), []) == ""
+
+
+@pytest.mark.parametrize(
+    ("formula", "expected"),
+    [
+        # B: named comparison helpers and is_empty
+        pytest.param('=IF(A1="Yes";1;0)', "1 if calc.eq(data, 'Yes') else 0", id="eq"),
+        pytest.param('=IF(A1<>"Yes";1;0)', "1 if calc.ne(data, 'Yes') else 0", id="ne"),
+        pytest.param('=IF(A1<"m";1;0)', "1 if calc.lt(data, 'm') else 0", id="lt"),
+        pytest.param('=IF(A1<="m";1;0)', "1 if calc.le(data, 'm') else 0", id="le"),
+        pytest.param('=IF(A1>"m";1;0)', "1 if calc.gt(data, 'm') else 0", id="gt"),
+        pytest.param('=IF(A1>="m";1;0)', "1 if calc.ge(data, 'm') else 0", id="ge"),
+        pytest.param('=IF(A1="";0;B1)', "0 if calc.is_empty(data[0]) else data[1]", id="is_empty_rhs"),
+        pytest.param('=IF(""=A1;0;B1)', "0 if calc.is_empty(data[0]) else data[1]", id="is_empty_lhs"),
+        pytest.param('=IF(A1<>"";B1;0)', "data[1] if not calc.is_empty(data[0]) else 0", id="not_is_empty"),
+        pytest.param('=IF(A1:A3="";1;0)', "1 if calc.eq(data, '') else 0", id="range_against_empty_keeps_eq"),
+        # C: one calc.join for & runs and CONCATENATE
+        pytest.param('=LEFT(A1;3)&"-"&B1', "calc.join(calc.left(data[0], 3), '-', data[1])", id="join_run"),
+        pytest.param('=A1&(B1&" ")&C1', "calc.join(data[0], data[1], ' ', data[2])", id="join_nested_brackets"),
+        pytest.param('=CONCATENATE(A1;"-";B1)', "calc.join(data[0], '-', data[1])", id="concatenate_uses_join"),
+        # E: plain AND/OR use Python's and/or; anything else keeps calc.and_/or_
+        pytest.param('=IF(AND(A1>0;B1<5;C1<>"");1;0)', "1 if data[0] > 0 and data[1] < 5 and not calc.is_empty(data[2]) else 0", id="plain_and"),
+        pytest.param("=IF(OR(A1=0;B1>=10%);1;0)", "1 if data[0] == 0 or data[1] >= 0.1 else 0", id="plain_or_with_percent"),
+        pytest.param("=IF(AND(B1<>0;A1/B1>2);1;0)", "1 if calc.logical(calc.and_(data[0] != 0, data[1] / data[0] > 2)) else 0", id="computed_and_stays_helper"),
+        pytest.param("=IF(AND(A1:A3>0);1;0)", "1 if calc.logical(calc.and_(calc.gt(data, 0))) else 0", id="range_and_stays_helper"),
+        pytest.param('=IF(AND(A1="Yes";B1>0);1;0)', "1 if calc.logical(calc.and_(calc.eq(data[0], 'Yes'), data[1] > 0)) else 0", id="text_test_and_stays_helper"),
+        pytest.param('=IF(AND(LEFT(A1;1)="";B1>0);1;0)', "1 if calc.logical(calc.and_(calc.eq(calc.left(data[0], 1), ''), data[1] > 0)) else 0", id="computed_against_empty_and_stays_helper"),
+        pytest.param('=IF(AND(A1>="";B1>0);1;0)', "1 if calc.logical(calc.and_(calc.ge(data[0], ''), data[1] > 0)) else 0", id="ordered_against_empty_and_stays_helper"),
+        # F: IF(ISERROR(x);y;x) becomes calc.iferror; ISNA stays
+        pytest.param('=IF(ISERROR(A1/B1);"";A1/B1)', "calc.iferror(lambda: data[0] / data[1], '')", id="if_iserror_to_iferror"),
+        pytest.param("=IF(ISERROR(A1/B1);C1/D1;A1/B1)", "calc.iferror(lambda: data[0] / data[1], lambda: data[2] / data[3])", id="if_iserror_lazy_alt"),
+        pytest.param("=IF(ISERROR(A1/B1);0;A1/C1)", "0 if calc.iserror_raised(lambda: calc.iserror(data[0] / data[1]), 'iserror') else data[0] / data[2]", id="if_iserror_of_another_value_stays"),
+        pytest.param("=IF(ISNA(A1/B1);0;A1/B1)", "0 if calc.iserror_raised(lambda: calc.isna(data[0] / data[1]), 'isna') else data[0] / data[1]", id="if_isna_stays"),
+        # G: percent literals and known row/column counts fold to plain numbers
+        pytest.param("=A1*15%+ROWS(A1:A4)+COLUMNS(A1:C1)", "data * 0.15 + 4 + 3", id="percent_and_dim_counts"),
+        pytest.param("=ROW()+COLUMN()+ROW($B$5)+COLUMN($C$2)", "7 + 4 + 5 + 3", id="row_and_column_numbers"),
+    ],
+)
+def test_converted_code_is_short_to_read(formula, expected):
+    res = translate_formula(formula, "D7")
+    assert res.ok and res.code is not None
+    assert readable_code(res.code) == expected
+
+
+@pytest.mark.parametrize(
+    ("formula", "cells", "expected"),
+    [
+        # Calc's answers, read from LibreOffice 26.8.
+        pytest.param("=IF(A1<57%;1;0)", {"A1": 0.57}, 0, id="percent_divides_by_100"),
+        pytest.param("=IF(A1=(50+7)%;1;0)", {"A1": 0.57}, 1, id="expr_percent_divides_by_100"),
+        pytest.param('=IF(A1="";0;5)', {"A1": "#N/A"}, 5, id="text_that_spells_an_error_is_not_empty"),
+        pytest.param("=A1&B1&C1", {"A1": "#N/A", "B1": BLANK, "C1": "x"}, "#N/Ax", id="joined_text_may_spell_an_error"),
+        pytest.param("=IF(AND(A1>0;B1<5);1;0)", {"A1": -1.0, "B1": "abc"}, 0, id="and_stops_at_the_first_false_test"),
+        pytest.param("=SQRT(ROWS(A1:A2)^64)", {}, 4294967296, id="sqrt_rows_power_64"),
+        pytest.param("=SQRT(200%^64)", {}, 4294967296, id="sqrt_percent_power_64"),
+        pytest.param("=SQRT(2^64)", {}, 4294967296, id="sqrt_int_power_64"),
+        pytest.param("=SQRT(A1^4)", {"A1": 100000}, 1e10, id="sqrt_cell_power_4"),
+        pytest.param("=INT(A1*100)", {"A1": 0.57}, 57, id="int_matches_calc_rounding"),
+        pytest.param("=TRUNC(A1*100)", {"A1": 0.57}, 57, id="trunc_matches_calc_rounding"),
+        pytest.param("=TRUNC(-A1*100)", {"A1": 0.57}, -57, id="trunc_negative_matches_calc_rounding"),
+        pytest.param("=INT(A1)", {"A1": -1.5}, -2, id="int_negative_floors"),
+        pytest.param("=INT(A1%*100)", {"A1": 57}, 57, id="int_of_cell_percent_times_100"),
+        pytest.param('=IFNA(NA()&(1/A1);"caught")', {"A1": 0}, "caught", id="join_leftmost_na_wins"),
+    ],
+)
+def test_shorter_code_gives_calcs_answer(formula, cells, expected):
+    res = translate_formula(formula, "D7")
+    assert res.ok and res.code is not None
+    locs = {"data": cell_data(res, cells), "np": np, "calc": calc, "math": math, "dt": dt}
+    exec(f"result = {res.code}", locs)
+    assert locs["result"] == expected
+
+
+def test_join_leftmost_div0_is_not_caught_by_ifna():
+    res = translate_formula('=IFNA((1/A1)&NA();"caught")', "D7")
+    assert res.ok and res.code is not None
+    locs = {"data": cell_data(res, {"A1": 0}), "np": np, "calc": calc, "math": math, "dt": dt}
+    with pytest.raises(ZeroDivisionError):
+        exec(f"result = {res.code}", locs)

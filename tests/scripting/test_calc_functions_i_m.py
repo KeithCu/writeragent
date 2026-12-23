@@ -24,7 +24,7 @@ import pytest
 import plugin.scripting.calc_functions as calc
 from plugin.contrib.smolagents.local_python_executor import InterpreterError, LocalPythonExecutor
 from plugin.scripting.calc_range import CalcRange
-from plugin.scripting.venv.calc_functions_util import DIV0_NAN, NA_NAN, VALUE_NAN, nan_error_code
+from plugin.scripting.venv.calc_functions_util import CalcErrorValue, DIV0_NAN, NA_NAN, VALUE_NAN, nan_error_code
 from plugin.scripting.venv.to_wire import to_wire
 
 _NAN = object()
@@ -956,3 +956,77 @@ def test_average_of_an_empty_cell_a_lookup_found():
     assert calc.numbers(calc.vlookup(1, cells, 2, 0)).tolist() == [0.0]
     assert [calc.count(calc.index(cells, 1, 2)), calc.count(calc.vlookup(1, cells, 2, 0))] == [0, 1]
     assert [calc.counta(calc.index(cells, 1, 2)), calc.counta(calc.vlookup(1, cells, 2, 0))] == [0, 1]
+
+
+def _empty_from_a_lookup() -> dict[str, object]:
+    """The empty cell B2 as each lookup gives it: =INDEX(B1:B3;2) and =VLOOKUP(2;A1:B3;2;0)."""
+    table = CalcRange([[1.0, 10.0], [2.0, None], [3.0, 30.0]])
+    return {"index": calc.index(CalcRange([[10.0], [None], [30.0]]), 2), "vlookup": calc.vlookup(2, table, 2, False)}
+
+
+@pytest.mark.parametrize("found", ["index", "vlookup"])
+def test_the_empty_cell_a_lookup_found_is_zero_as_a_number_argument(found):
+    # LibreOffice 26.2, with 0 for the empty cell in each.
+    empty = _empty_from_a_lookup()[found]
+    assert calc.pmt(0.01, 12, 1000, empty) == pytest.approx(-88.8487886783417)
+    assert calc.pmt(empty, 12, 1000) == pytest.approx(-83.3333333333333)
+    assert calc.nper(0.01, -100, 1000, empty) == pytest.approx(10.5886444594232)
+    assert calc.npv(empty, 100, 100) == 200
+
+
+@pytest.mark.parametrize("found", ["index", "vlookup"])
+def test_the_empty_cell_a_lookup_found_is_zero_as_a_criterion(found):
+    # LibreOffice 26.2: COUNTIF(C1:C5;INDEX(...)) counts the 0 and not the empty cells.
+    empty = _empty_from_a_lookup()[found]
+    cells, amounts = CalcRange([[None], [0.0], [None], [7.0], [None]]), CalcRange([[1.0], [2.0], [3.0], [4.0], [5.0]])
+    assert calc.countif(cells, empty) == 1
+    assert calc.countifs(cells, empty) == 1
+    assert calc.sumif(cells, empty, amounts) == 2
+    assert calc.averageif(cells, empty, amounts) == 2
+
+
+def test_the_empty_cell_that_vlookup_found_is_the_value_zero():
+    # LibreOffice 26.2: VLOOKUP gives a value, so MATCH finds a 0, NPV has a period for it and ISEVEN is TRUE.
+    # XMATCH uses GetRawStackType and does not match 0. INDEX gives a reference, which finds nothing and is skipped by NPV.
+    empty = _empty_from_a_lookup()
+    cells = CalcRange([[5.0, 50.0], [0.0, 60.0]])
+    keys = CalcRange([[5.0], [0.0]])
+    assert calc.match(empty["vlookup"], keys, 0) == 2
+    assert calc.isna(calc.xmatch(empty["vlookup"], keys, 0))
+    assert calc.vlookup(empty["vlookup"], cells, 2, 0) == 60
+    assert calc.lookup(empty["vlookup"], CalcRange([[0.0], [5.0]]), CalcRange([[60.0], [50.0]])) == 60
+    assert calc.npv(0.1, empty["vlookup"], 100) == pytest.approx(82.6446280991735)
+    assert calc.iseven(empty["vlookup"]) is True
+    assert calc.isna(calc.match(empty["index"], keys, 0))
+    assert calc.isna(calc.xmatch(empty["index"], keys, 0))
+    assert calc.isna(calc.lookup(empty["index"], CalcRange([[0.0], [5.0]]), CalcRange([[60.0], [50.0]])))
+    assert calc.npv(0.1, empty["index"], 100) == pytest.approx(90.9090909090909)
+
+
+@pytest.mark.parametrize(
+    ("cell", "expected"),
+    [
+        pytest.param(CalcRange([[None]]), True, id="blank_cell"),
+        pytest.param(CalcRange([[""]]), True, id="empty_string_cell"),
+        pytest.param(None, True, id="none_scalar"),
+        pytest.param("", True, id="empty_string_scalar"),
+        pytest.param(0, False, id="zero"),
+        pytest.param(CalcRange([["#N/A"]]), False, id="error_spelled_cell_text"),
+    ],
+)
+def test_is_empty_is_a_cell_compared_with_empty_text(cell, expected):
+    assert calc.is_empty(cell) is expected
+
+
+def test_join_writes_each_part_as_calc_does():
+    assert calc.join() == ""
+    assert calc.join("a", CalcRange([[None]]), "b") == "ab"
+    assert calc.join(1.0, "-", True) == "1-TRUE"
+    assert calc.join(CalcRange([["#N/A"]]), CalcRange([[None]]), "x") == "#N/Ax"
+    assert calc.join(calc.literal_text("#N/A"), "x") == "#N/Ax"
+    with pytest.raises(CalcErrorValue):
+        calc.join("#N/A", "x")
+    with pytest.raises(CalcErrorValue):
+        calc.join("#N/A", lambda: 1 / 0)
+    with pytest.raises(CalcErrorValue):
+        calc.join(DIV0_NAN, "x")

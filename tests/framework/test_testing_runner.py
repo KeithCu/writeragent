@@ -564,7 +564,6 @@ def test_uno_module_import_error_fails_the_run(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr("plugin.app.bootstrap", lambda ctx=None: None)
     monkeypatch.setattr("plugin.framework.uno_context.get_desktop", lambda ctx=None: None)
 
-    saved = (config_mod.get_config, config_mod.save, config_mod.get_config_dict)
     leaked = (
         "plugin.tests.test_r48_import_fail_uno",
         "plugin.tests.test_r48_syntax_uno",
@@ -574,7 +573,6 @@ def test_uno_module_import_error_fails_the_run(monkeypatch, tmp_path) -> None:
         ctx = types.SimpleNamespace(getServiceManager=lambda: object())
         summary = json.loads(tr.run_all_tests(ctx))
     finally:
-        config_mod.get_config, config_mod.save, config_mod.get_config_dict = saved
         for key in leaked:
             sys.modules.pop(key, None)
 
@@ -815,12 +813,10 @@ def test_shard_option_limits_discovery_to_its_files(monkeypatch, tmp_path) -> No
     monkeypatch.setattr("plugin.app.bootstrap", lambda ctx=None: None)
     monkeypatch.setattr("plugin.framework.uno_context.get_desktop", lambda ctx=None: None)
 
-    saved = (config_mod.get_config, config_mod.save, config_mod.get_config_dict)
     try:
         ctx = types.SimpleNamespace(getServiceManager=lambda: object())
         summary = json.loads(tr.run_all_tests(ctx))
     finally:
-        config_mod.get_config, config_mod.save, config_mod.get_config_dict = saved
         sys.modules.pop("plugin.tests.calc.test_shard_one_uno", None)
         sys.modules.pop("plugin.tests.writer.test_zz_shard_three_uno", None)
 
@@ -858,7 +854,6 @@ def test_run_all_tests_skips_wa_probe_dirs_unless_explicitly_filtered(
         f"plugin.tests.{tr.PROBE_DIR_PREFIX}222.test_probe_two_uno",
         "plugin.tests.writer.test_normal_uno",
     )
-    saved = (config_mod.get_config, config_mod.save, config_mod.get_config_dict)
     try:
         monkeypatch.setattr(tr.current_office().options, "filters", [])
         unfiltered = json.loads(tr.run_all_tests(ctx))
@@ -870,7 +865,6 @@ def test_run_all_tests_skips_wa_probe_dirs_unless_explicitly_filtered(
             f"{tr.PROBE_DIR_PREFIX}111.test_probe_one_uno"
         }
     finally:
-        config_mod.get_config, config_mod.save, config_mod.get_config_dict = saved
         for name in mod_names:
             sys.modules.pop(name, None)
 
@@ -1115,11 +1109,9 @@ def _run_two_uno_suites(
     monkeypatch.setattr(tr, "_rebootstrap_ctx", lambda _ctx: None)
     monkeypatch.setattr(tr, "_open_keeper", lambda _ctx: None)
 
-    saved = (config_mod.get_config, config_mod.save, config_mod.get_config_dict)
     try:
         return json.loads(tr.run_all_tests(ctx))
     finally:
-        config_mod.get_config, config_mod.save, config_mod.get_config_dict = saved
         office.reset_death_signals(clear_proc=True)
         office.consume_recycle_request()
         sys.modules.pop("plugin.tests.test_a_uno", None)

@@ -11,6 +11,7 @@ from collections.abc import Callable
 from plugin.calc.python.cell_discovery import is_py_formula_text
 from plugin.calc.python.collabora_formula import maybe_rewrite_collabora_py_formulas, rewrite_collabora_addin_prefix
 from plugin.calc.python.formula_edit import PyFormula
+from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
 from plugin.framework.errors import DocumentDisposedError
 import pytest
 from plugin.tests.testing_utils import DisposedException
@@ -74,7 +75,7 @@ def test_canonicalize_and_parse_collabora_getpy():
 def test_maybe_rewrite_skips_non_calc():
     class _Writer:
         def supportsService(self, name: str) -> bool:
-            return name != "com.sun.star.sheet.SpreadsheetDocument"
+            return name != CALC_DOCUMENT_SERVICE
 
     assert maybe_rewrite_collabora_py_formulas(_Writer()) == 0
 
@@ -112,7 +113,7 @@ class _FakeCalcDoc:
         self._unlock_exc = unlock_exc
 
     def supportsService(self, name: str) -> bool:
-        return name == "com.sun.star.sheet.SpreadsheetDocument"
+        return name == CALC_DOCUMENT_SERVICE
 
     def isModified(self) -> bool:
         if self._is_modified_exc is not None:

@@ -54,8 +54,8 @@ def read_document_property(model: Any, name: str, default: Any = None) -> Any:
     """Read a custom document property from the model, raising on UNO failures.
 
     Returns *default* only when there is no model, when the document has no
-    ``UserDefinedProperties`` bag (for example a non-ODF model where
-    ``set_document_property`` also cannot write), or when the property is confirmed absent.
+    ``UserDefinedProperties`` bag (where ``set_document_property`` also cannot
+    write), or when the property is confirmed absent.
     """
     props = _user_defined_properties(model)
     if props is None:

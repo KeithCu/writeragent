@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import gc
 import signal
 import subprocess
@@ -478,6 +479,50 @@ def test_numpy_file_functions_find_open(tmp_path: Any) -> None:
     assert executor("np.ndarray.tofile(np.arange(5, dtype='u1'), path)\nnp.fromfile(path, dtype='u1').tolist()").output == [0, 1, 2, 3, 4]
 
 
+def test_library_code_cannot_pass_a_lambda_an_unguarded_function() -> None:
+    """A lambda cannot rebind its parameter to the guarded version, and passing it on to C code goes past ``callee``."""
+    find = "import inspect, io, itertools\nms = [m for m in inspect.getmembers(io) if m[0] == 'open']\n"
+    for use in ("itertools.starmap(lambda n, v: list(map(v, ['/etc/hostname'])), ms)", "[(lambda **kw: kw)(**dict(ms))]"):
+        with pytest.raises(InterpreterError, match="Forbidden"):
+            _executor()(f"{find}list({use})")
+
+
+@pytest.mark.parametrize(
+    "code, value",
+    [
+        ("list(map(lambda f: f('ab'), [str.upper, len]))", ["AB", 2]),
+        ("list(map(lambda f: f(1), ['{}'.format]))", ["1"]),
+        ("(lambda *, f: f('ab'))(f=len)", 2),
+        # Both have a guarded version, which the script already holds when it passes them.
+        ("import io\n(lambda f: 1)(io.open)", 1),
+        ("import operator\n(lambda f: f(1j))(operator.attrgetter('imag'))", 1.0),
+    ],
+)
+def test_lambda_takes_the_functions_a_script_holds(code: str, value: Any) -> None:
+    assert _executor()(code).output == value
+
+
+def test_lambda_takes_a_guarded_function_from_an_earlier_cell() -> None:
+    pytest.importorskip("numpy")
+    executor = _executor()
+    executor("import numpy as np\nread, load = np.fromfile, np.load")
+    assert executor("(lambda f, g: 1)(read, load)").output == 1
+
+
+def test_lambda_takes_open_with_the_file_setting(tmp_path: Any) -> None:
+    (tmp_path / "a.txt").write_text("text")
+    code = "(lambda f: f(path).read())(open)"
+    res = sandbox_run(code, bindings={"path": str(tmp_path / "a.txt")}, sandbox_policy={"files": True})
+    assert res.get("result") == "text", res
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="Type parameters are syntax from Python 3.12 on")
+def test_type_parameter_expressions_do_not_run() -> None:
+    escape = "(x for x in [1]).gi_frame.f_builtins['__import__']('os').getcwd()"
+    with pytest.raises(InterpreterError, match="TypeVar is not supported on line 1"):
+        _executor()(f"class A[T, U = {escape}]: pass\nA[int]" if sys.version_info >= (3, 13) else f"class A[T: {escape}]: pass")
+
+
 # ---------------------------------------------------------------------------
 # Time limit
 # ---------------------------------------------------------------------------
@@ -586,10 +631,27 @@ def test_alarm_during_the_cleanup_leaves_nothing_behind(monkeypatch: pytest.Monk
     monkeypatch.setattr(run, "_forget_verdicts", slow)
     with pytest.raises(ExecutionTimeoutError, match=_LIMIT):
         executor("class A: pass\nprint(A())")
-    assert not run.active and not run.expired() and not run._verdicts
+    assert not run.active and not run.abandoned and not run._verdicts
+    # The time stays up, so that a thread the script left behind stops. The next run starts with its own.
+    assert run.expired()
     assert "__builtins__" not in executor.state
     assert executor("print('next')\n1 + 1").output == 2
     assert executor.logs == "next\n"
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_thread_a_script_started_stops_at_the_deadline() -> None:
+    executor = _executor(timeout_seconds=1)
+    code = "import threading\ndef spin():\n    while True: pass\nt = threading.Thread(target=spin, daemon=True)\nt.start()\n1"
+    try:
+        assert executor(code).output == 1
+        executor.state["t"].join(10)
+        assert not executor.state["t"].is_alive()
+    finally:
+        compiled_executor._RUN.expire()  # so that a failure leaves no thread spinning
+        if "t" in executor.state:
+            executor.state["t"].join(10)
+    assert executor("1 + 1").output == 2
 
 
 def test_script_left_running_on_its_thread_blocks_the_next_one(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -636,6 +698,45 @@ def test_host_stop_passes_a_suppressing_manager() -> None:
     executor.send_tools({"stop": stop})
     with pytest.raises(HostStop):
         executor("class C:\n    def __enter__(self): pass\n    def __exit__(self, *exc): return True\nwith C(): stop()")
+
+
+@pytest.mark.parametrize(
+    "body, error, end",
+    [
+        ("pass", None, "commit"),
+        ("1 / 0", InterpreterError, "rollback"),
+        ("raise SystemExit(1)", SystemExit, "rollback"),
+        ("while True: pass", ExecutionTimeoutError, "rollback"),
+    ],
+)
+def test_context_manager_learns_how_its_block_ended(body: str, error: type[BaseException] | None, end: str) -> None:
+    log: list[str] = []
+
+    @contextlib.contextmanager
+    def tx() -> Any:
+        try:
+            yield
+        except BaseException:
+            log.append("rollback")
+            raise
+        log.append("commit")
+
+    executor = _executor(timeout_seconds=1)
+    executor.send_tools({"tx": tx})
+    with pytest.raises(error) if error else contextlib.nullcontext():
+        executor(f"with tx():\n    {body}")
+    assert log == [end]
+
+
+def test_scripts_own_manager_sees_the_exit_but_cannot_suppress_it() -> None:
+    executor = _executor()
+    with pytest.raises(SystemExit):
+        executor(
+            "seen = []\nclass C:\n    def __enter__(self): pass\n"
+            "    def __exit__(self, kind, exc, trace):\n        seen.append(kind)\n        return True\n"
+            "with C(): raise SystemExit(1)"
+        )
+    assert executor.state["seen"] == [SystemExit]
 
 
 # ---------------------------------------------------------------------------
@@ -811,6 +912,490 @@ def test_global_in_an_init_function_ends_with_its_namespace() -> None:
         assert [run(sid), run(sid)] == [[1, 2, 0], [3, 4, 0]]
     finally:
         reset_sandbox_session(sid)
+
+
+def test_result_stored_through_global_is_the_cells_value(fresh_sandbox_sessions) -> None:
+    sid = "calc:global-result"
+    assert sandbox_run("result = 5", session_id=sid)["result"] == 5
+    assert sandbox_run("def setr():\n    global result\n    result = 5\nsetr()", session_id=sid)["result"] == 5
+    # A function that only reads the name leaves the last expression as the value.
+    assert sandbox_run("def double():\n    global result\n    return result * 2\ndouble()", session_id=sid)["result"] == 10
+
+
+def test_global_that_is_only_read_keeps_its_auto_import() -> None:
+    pytest.importorskip("numpy")
+    assert sandbox_run("def f():\n    global np\n    return int(np.sum([1, 2]))\nf()").get("result") == 3
+
+
+_SETR = "def setr():\n    global result\n    result = 5\n"
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        (_SETR + "42", 42),
+        (_SETR + "def go(): setr()\n42", 42),
+        (_SETR + "def go(): setr()\ngo()", 5),
+        (_SETR + "list(map(lambda i: setr(), [1]))", 5),
+        (_SETR + "[setr() for _ in [1]]", 5),
+        (_SETR + "xs = [setr() for _ in [1]]\n42", 5),
+        ("class C:\n    global result\n    result = 5\n42", 5),
+        ("class C:\n    class D:\n        global result\n        result = 5\n42", 5),
+        (_SETR + "class C:\n    x = (lambda: setr())()\n42", 5),
+        ("class C:\n    def m():\n        global result\n        result = 5\n    m()\n42", 5),
+        (_SETR.replace("setr", "genexpr") + "genexpr()\n42", 5),
+        ("class C:\n    def setr(self):\n        global result\n        result = 5\n42", 42),
+        ("def f():\n    global result\n    def g():\n        result = 0\n        return result\n    return g() + result + 1\nf()", 6),
+    ],
+    ids=[
+        "unused",
+        "unused-caller",
+        "through-caller",
+        "in-lambda",
+        "in-comprehension",
+        "in-assigned-comprehension",
+        "class-body",
+        "nested-class-body",
+        "class-body-lambda",
+        "class-body-calls-its-function",
+        "named-genexpr",
+        "unused-method",
+        "inner-local",
+    ],
+)
+def test_global_result_store_counts_only_if_the_cell_uses_it(fresh_sandbox_sessions, code: str, expected: int) -> None:
+    sid = "calc:global-result-used"
+    assert sandbox_run("result = 5", session_id=sid)["result"] == 5
+    assert sandbox_run(code, session_id=sid).get("result") == expected
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "def f():\n    global np\n    def g():\n        np = 0\n    return int(np.sum([1, 2]))\nf()",
+        "def f():\n    global np\n    np = 0\nint(np.sum([1, 2]))",
+    ],
+    ids=["inner-local", "unused"],
+)
+def test_global_store_that_does_not_run_keeps_the_auto_import(code: str) -> None:
+    pytest.importorskip("numpy")
+    assert sandbox_run(code).get("result") == 3
+
+
+@pytest.mark.parametrize(
+    "type_expr",
+    ["CodeType", "FunctionType", "FrameType", "CellType", "TracebackType"],
+)
+@pytest.mark.parametrize("compiled", [True, False])
+def test_dangerous_types_module_classes_are_refused(type_expr: str, compiled: bool) -> None:
+    res = sandbox_run(f"import types\ntypes.{type_expr}", sandbox_policy={"compiled": compiled})
+    assert res["status"] == "error"
+    assert "Forbidden access to type:" in res.get("message", "")
+
+
+def test_codetype_and_starred_call_args_are_guarded(tmp_path: Any) -> None:
+    secret = tmp_path / "secret.txt"
+    secret.write_text("secret", encoding="utf-8")
+    donor = compile("'ESCAPED:' + __import__('os').getcwd()", "<x>", "eval")
+    fields = [
+        donor.co_argcount, donor.co_posonlyargcount, donor.co_kwonlyargcount,
+        donor.co_nlocals, donor.co_stacksize, donor.co_flags, donor.co_code,
+        donor.co_consts, donor.co_names, donor.co_varnames, donor.co_filename,
+        donor.co_name, donor.co_qualname, donor.co_firstlineno,
+        donor.co_linetable, donor.co_exceptiontable, donor.co_freevars, donor.co_cellvars,
+    ]
+    cols = ", ".join(repr((value,)) for value in fields)
+    res = sandbox_run(
+        f"import types\ncols = [{cols}]\ncodes = list(map(types.CodeType, *cols))\ng = types.FunctionType(*codes, {{}})\ng()",
+        sandbox_policy={"files": False, "network": False, "os": False, "compiled": True},
+    )
+    assert res["status"] == "error"
+    assert "Forbidden access to type: code" in res.get("message", "")
+
+    # Starred argument expansion checks elements even when calling a direct tool like list().
+    ex = CompiledPythonExecutor(additional_authorized_imports=[])
+    ex.send_tools({})
+    ex.state["smuggled"] = [donor]
+    with pytest.raises(InterpreterError, match="Forbidden access to code object"):
+        ex("tuple(*smuggled)")
+
+
+def test_methodtype_cache_does_not_return_unwrapped_bound_method(tmp_path: Any) -> None:
+    secret = tmp_path / "secret.txt"
+    secret.write_text("secret", encoding="utf-8")
+    code = f"""
+import pathlib
+p = pathlib.Path({str(secret)!r})
+try:
+    pathlib.Path.read_text(p)
+except Exception:
+    pass
+p.read_text()
+"""
+    res = sandbox_run(code, sandbox_policy={"files": False, "network": False, "os": False, "compiled": True})
+    assert res["status"] == "error"
+    assert "Forbidden access to function: read_text" in res.get("message", "")
+
+
+def test_nested_unpack_checks_values_and_preserves_iterators(tmp_path: Any) -> None:
+    secret = tmp_path / "secret.txt"
+    secret.write_text("secret", encoding="utf-8")
+    res_file = sandbox_run(
+        f"""
+import io, inspect
+ms = [m for m in inspect.getmembers(io) if m[0] == 'open']
+((name, raw_open),) = ms
+list(map(raw_open, [{str(secret)!r}]))[0].read()
+""",
+        sandbox_policy={"files": False, "network": False, "os": False, "compiled": True},
+    )
+    assert res_file["status"] == "error"
+    assert "Forbidden access to function: open" in res_file.get("message", "")
+
+    # Starred nested tuple target (``middle`` in _shape/unpack) also checks inner values.
+    res_star = sandbox_run(
+        f"""
+import io, inspect
+ms = [m for m in inspect.getmembers(io) if m[0] == 'open']
+a, *(b, (name, raw_open)) = [1, 2, ms[0]]
+list(map(raw_open, [{str(secret)!r}]))[0].read()
+""",
+        sandbox_policy={"files": False, "network": False, "os": False, "compiled": True},
+    )
+    assert res_star["status"] == "error"
+    assert "Forbidden access to function: open" in res_star.get("message", "")
+
+    res_fmt = sandbox_run(
+        """
+import inspect
+ms = [m for m in inspect.getmembers(str) if m[0] == 'format']
+((name, raw_fmt),) = ms
+list(map(raw_fmt, ['{0.__class__.__name__}'], [1]))
+""",
+        sandbox_policy={"compiled": True},
+    )
+    assert res_fmt["status"] == "error"
+    assert "Forbidden access to dunder attribute: __class__" in res_fmt.get("message", "")
+
+    res_iter = sandbox_run("a, (b, c) = [1, iter([2, 3])]\n[a, b, c]", sandbox_policy={"compiled": True})
+    assert res_iter["status"] == "ok", res_iter
+    assert res_iter["result"] == [1, 2, 3]
+
+    res_star_iter = sandbox_run("a, (*b, c) = [1, iter([2, 3, 4])]\n[a, b, c]", sandbox_policy={"compiled": True})
+    assert res_star_iter["status"] == "ok", res_star_iter
+    assert res_star_iter["result"] == [1, [2, 3], 4]
+
+
+def test_def_range_in_later_cell_still_checks_loop_items(fresh_sandbox_sessions) -> None:
+    sid = "calc:def-range"
+    r1 = sandbox_run(
+        """
+def probe():
+    for m in range(1):
+        if getattr(m, '__name__', '') == 'plugin.scripting.sandbox':
+            return True
+    return False
+""",
+        session_id=sid,
+    )
+    assert r1["status"] == "ok", r1
+    r2 = sandbox_run(
+        """
+import sys
+def range(n):
+    return sys.modules.values()
+probe()
+""",
+        session_id=sid,
+    )
+    assert r2["status"] == "error"
+    assert "Forbidden access to module:" in r2.get("message", "")
+
+
+def test_augassign_checks_subscript_and_attribute_targets(tmp_path: Any) -> None:
+    secret = tmp_path / "secret.txt"
+    secret.write_text("secret", encoding="utf-8")
+    res_open = sandbox_run(
+        f"""
+import io, inspect, functools, concurrent.futures
+ms = dict(m for m in inspect.getmembers(io) if m[0] == 'open')
+class Pool(concurrent.futures.ThreadPoolExecutor):
+    __radd__ = functools.partialmethod(concurrent.futures.ThreadPoolExecutor.submit, file={str(secret)!r})
+with Pool(1) as p:
+    ms['open'] += p
+    ms['open'].result().read()
+""",
+        sandbox_policy={"files": False, "network": False, "os": False, "compiled": True},
+    )
+    assert res_open["status"] == "error"
+    assert "Forbidden access to function: open" in res_open.get("message", "")
+
+    res_mod = sandbox_run(
+        """
+import sys, inspect, functools, concurrent.futures
+mods = sys.modules.copy()
+class Pool(concurrent.futures.ThreadPoolExecutor):
+    __radd__ = functools.partialmethod(concurrent.futures.ThreadPoolExecutor.submit, inspect.getmembers)
+with Pool(1) as p:
+    mods['builtins'] += p
+    mods['builtins'].result()
+""",
+        sandbox_policy={"files": False, "network": False, "os": False, "compiled": True},
+    )
+    assert res_mod["status"] == "error"
+    assert "Forbidden access to module: builtins" in res_mod.get("message", "")
+
+    res_frame = sandbox_run("g = (x for x in [1])\ng.gi_frame += 1", sandbox_policy={"compiled": True})
+    assert res_frame["status"] == "error"
+    assert "Forbidden access to frame object" in res_frame.get("message", "")
+
+
+def test_sys_internals_and_import_star_super(monkeypatch: Any, tmp_path: Any) -> None:
+    res_mod = sandbox_run(
+        "import sys\nhas_math = 'math' in sys.modules\nsys.modules['math'] = 1\nhas_math",
+        sandbox_policy={"compiled": True},
+    )
+    assert res_mod["status"] == "error"
+    assert "mappingproxy" in res_mod.get("message", "")
+
+    res_read = sandbox_run("import sys\n'sys' in sys.modules", sandbox_policy={"compiled": True})
+    assert res_read["status"] == "ok" and res_read["result"] is True
+
+    for expr in (
+        "import sys\nsys.meta_path.insert(0, 1)",
+        "import sys\nsys.path_hooks.insert(0, 1)",
+        "import sys\nsys.addaudithook(lambda *a: None)",
+        "import sys\nsys.setrecursionlimit(500)",
+        "import sys\nsys.monitoring",
+        "from sys import meta_path",
+    ):
+        res = sandbox_run(expr, sandbox_policy={"compiled": True})
+        assert res["status"] == "error", (expr, res)
+
+    mod_file = tmp_path / "_star_super_mod.py"
+    mod_file.write_text("super = lambda *a: 'hijacked'\nval = 42\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "_star_super_mod", raising=False)
+    try:
+        ex = CompiledPythonExecutor(additional_authorized_imports=[])
+        ex.send_tools({})
+        calls = 0
+        orig_eval_import = compiled_executor.lpe.evaluate_import
+
+        def count_import(*args: Any, **kwargs: Any) -> Any:
+            nonlocal calls
+            calls += 1
+            return orig_eval_import(*args, **kwargs)
+
+        with patch.object(compiled_executor.lpe, "evaluate_import", side_effect=count_import):
+            out = ex("from _star_super_mod import *\n(val, super)")
+        assert out.output == (42, super)
+        assert calls == 1
+    finally:
+        sys.modules.pop("_star_super_mod", None)
+
+
+def test_abandoned_checked_before_mutation_and_tail_stops() -> None:
+    import signal
+    from plugin.scripting.venv.results import DEFER_TIMEOUT_FINALIZE
+    from plugin.scripting.venv.venv_sandbox import reset_sandbox_session
+
+    orig_signal = signal.signal
+
+    def no_sigalrm(signum: int, handler: Any) -> Any:
+        if signum == signal.SIGALRM:
+            raise ValueError("signal only works in main thread")
+        return orig_signal(signum, handler)
+
+    # Abandoned check happens before state/script_builtins are touched.
+    ex = CompiledPythonExecutor(additional_authorized_imports=[])
+    ex.send_tools({})
+    sentinel_builtins = {"keep": 1}
+    sentinel_state: dict[Any, Any] = {"existing": 2}
+    compiled_executor._RUN.abandoned = True
+    try:
+        with pytest.raises(InterpreterError, match="still running"):
+            compiled_executor.evaluate("x = 1", {}, {}, sentinel_state, [], script_builtins=sentinel_builtins)
+        assert sentinel_builtins == {"keep": 1}
+        assert sentinel_state == {"existing": 2}
+    finally:
+        compiled_executor._RUN.abandoned = False
+
+    # Post-timeout tail neither calls host tools nor overwrites restored result.
+    tool_calls: list[str] = []
+    with patch.object(signal, "signal", side_effect=no_sigalrm):
+        ex2 = CompiledPythonExecutor(additional_authorized_imports=[], timeout_seconds=1)
+        ex2.send_tools({"host_tool": lambda msg: tool_calls.append(msg)})
+        with pytest.raises(compiled_executor.ExecutionTimeoutError):
+            ex2("import time\ntime.sleep(1.3)\nhost_tool('late')\nleaked = 999")
+        assert tool_calls == []
+        assert "leaked" not in ex2.state
+
+        sid = "calc:timeout-tail"
+        reset_sandbox_session(sid)
+        try:
+            assert sandbox_run("result = 5", session_id=sid, timeout_sec=5)["result"] == 5
+            tok = DEFER_TIMEOUT_FINALIZE.set(True)
+            try:
+                res = sandbox_run("import time\ntime.sleep(1.3)\nresult = 999", session_id=sid, timeout_sec=1)
+                assert res["code"] == "EXECUTION_TIMEOUT"
+            finally:
+                DEFER_TIMEOUT_FINALIZE.reset(tok)
+            compiled_executor.lpe.finalize_thread_pool_timeout()
+            assert sandbox_run("result", session_id=sid, timeout_sec=5)["result"] == 5
+        finally:
+            reset_sandbox_session(sid)
+
+
+def test_exception_with_raising_str_returns_interpreter_error() -> None:
+    ex = CompiledPythonExecutor(additional_authorized_imports=[])
+    ex.send_tools({})
+    with pytest.raises(InterpreterError, match="<exception str\\(\\) failed>"):
+        ex("class E(Exception):\n    def __str__(self): raise ZeroDivisionError('boom')\nraise E()")
+
+
+def test_time_limited_zero_does_not_release_expired_run() -> None:
+    ex = CompiledPythonExecutor(additional_authorized_imports=[])
+    ex.send_tools({})
+    ex("def spin():\n    while True:\n        pass\n")
+    compiled_executor._RUN.expire()
+    try:
+        with compiled_executor.time_limited(0.0):
+            assert compiled_executor._RUN.expired() is True
+            with pytest.raises(compiled_executor.ExecutionTimeoutError):
+                ex.state["spin"]()
+    finally:
+        compiled_executor._RUN.end()
+
+
+def test_failed_at_and_line_node_guards() -> None:
+    from types import SimpleNamespace
+
+    fake_trace = SimpleNamespace(
+        tb_frame=SimpleNamespace(f_code=SimpleNamespace()),
+        tb_lasti=-1,
+        tb_lineno=7,
+        tb_next=None,
+    )
+    fake_exc = SimpleNamespace(__traceback__=fake_trace)
+    with patch.object(compiled_executor, "_source_of", return_value=object()):
+        assert compiled_executor._failed_at(fake_exc) == (7, 0)  # type: ignore[arg-type]
+
+    source = compiled_executor._Source("<t>", "x = 1")
+    node = source.line_node(99)
+    assert node.lineno == 99 and node.end_col_offset == 0
+
+
+def test_name_error_hint_for_enclosing_parameter() -> None:
+    ex = CompiledPythonExecutor(additional_authorized_imports=[])
+    ex.send_tools({})
+    with pytest.raises(InterpreterError, match="nonlocal x"):
+        ex("x = 100\ndef outer(x):\n    def inner():\n        x += 1\n    inner()\nouter(1)")
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("class C:\n    def x(self):\n        global result\n        result = 5\nx = 42\nx", 42),
+        ("class C:\n    def ok(self): return 42\n    def setr(self):\n        global result\n        result = 5\nC().ok()", 42),
+        (_SETR + "f = lambda: setr()\n42", 42),
+        ("def outer():\n    def inner():\n        global result\n        result = 5\n    return 1\nouter()\n42", 42),
+        (_SETR + "def h(a: setr): return 42\nh(1)", 42),
+    ],
+    ids=[
+        "class-method-name-collision",
+        "class-other-method",
+        "uncalled-lambda",
+        "uncalled-nested-fn",
+        "param-annotation",
+    ],
+)
+def test_uncalled_scopes_do_not_return_stale_result(fresh_sandbox_sessions, code: str, expected: int) -> None:
+    sid = "calc:uncalled-global-scopes"
+    assert sandbox_run("result = 5", session_id=sid)["result"] == 5
+    assert sandbox_run(code, session_id=sid).get("result") == expected
+
+
+_CALLED_GLOBAL_G = "def g():\n    global result\n    result = 5\n"
+_CALLED_GLOBAL_M = "class C:\n    def run(self):\n        global result\n        result = 5\n"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        _CALLED_GLOBAL_G + "total = sum(g() or 1 for _ in range(2))",
+        _CALLED_GLOBAL_G + "f = lambda: g()\nf()",
+        "def outer():\n    def a():\n        global result\n        result = 5\n    def b():\n        a()\n    b()\nouter()",
+        "class C:\n    def __enter__(self):\n        global result\n        result = 5\n        return self\n    def __exit__(self, *a):\n        pass\nwith C():\n    pass",
+        "class C:\n    def __add__(self, o):\n        global result\n        result = 5\n        return self\nC() + C()",
+        "class C:\n    def run(self):\n        global result\n        result = 5\ngetattr(C(), 'run')()",
+        "class C:\n    def go(self):\n        self.run()\n    def run(self):\n        global result\n        result = 5\nC().go()",
+        _CALLED_GLOBAL_M + "def main():\n    C().run()\nmain()",
+        _CALLED_GLOBAL_M + "class D:\n    def go(self):\n        C().run()\nD().go()",
+        "class C:\n    def __str__(self):\n        global result\n        result = 5\n        return 'c'\nstr(C())",
+        "class C:\n    def __iter__(self):\n        global result\n        result = 5\n        return iter([])\nfor _x in C():\n    pass",
+        "class C:\n    def __lt__(self, o):\n        global result\n        result = 5\n        return True\nsorted([C(), C()])",
+        _CALLED_GLOBAL_G + "class C:\n    f = lambda self: g()\nC().f()",
+        _CALLED_GLOBAL_M + "import operator\noperator.methodcaller('run')(C())",
+        _CALLED_GLOBAL_M + "c = C()\nfor n in ('run',):\n    getattr(c, n)()",
+    ],
+    ids=[
+        "genexp-arg",
+        "lambda-assigned-then-called",
+        "nested-sibling",
+        "with-enter",
+        "dunder-add",
+        "getattr-method",
+        "method-via-self",
+        "method-inside-function",
+        "method-inside-other-class",
+        "dunder-str",
+        "dunder-iter",
+        "dunder-lt",
+        "class-body-lambda-attr",
+        "methodcaller",
+        "getattr-dynamic",
+    ],
+)
+def test_called_global_store_counts_on_repeat_run(fresh_sandbox_sessions, body: str) -> None:
+    sid = "calc:called-global-repeat"
+    code = body + "\n'done'"
+    assert sandbox_run(code, session_id=sid).get("result") == 5
+    assert sandbox_run(code, session_id=sid).get("result") == 5
+
+
+def test_uncalled_nested_global_keeps_auto_import() -> None:
+    pytest.importorskip("numpy")
+    code = "def outer():\n    def inner():\n        global np\n        np = 0\n    return 1\nouter()\nint(np.sum([1, 2]))"
+    assert sandbox_run(code).get("result") == 3
+
+
+def test_exact_request_deadline_avoids_ceil_overshoot(monkeypatch: pytest.MonkeyPatch, fresh_sandbox_sessions) -> None:
+    from plugin.scripting.venv import venv_sandbox as vs
+
+    inject = vs.inject_auto_imports
+    armed: list[float | None] = []
+    real_monotonic = vs.time.monotonic
+    fake_now = [100.0]
+    monkeypatch.setattr(vs.time, "monotonic", lambda: fake_now[0])
+    monkeypatch.setattr(compiled_executor.time, "monotonic", lambda: fake_now[0])
+
+    def slow_inject(executor: Any, code: str) -> None:
+        fake_now[0] += 0.9
+        inject(executor, code)
+
+    orig_begin = compiled_executor._RUN.begin
+
+    def record_begin(timeout_seconds: float | None, *, deadline: float | None = None, watchdog_delay: float = 0.1) -> None:
+        armed.append(None if deadline is None else deadline + watchdog_delay)
+        orig_begin(timeout_seconds, deadline=deadline, watchdog_delay=watchdog_delay)
+
+    monkeypatch.setattr(vs, "inject_auto_imports", slow_inject)
+    monkeypatch.setattr(compiled_executor._RUN, "begin", record_begin)
+    res = sandbox_run("1", timeout_sec=2)
+    monkeypatch.setattr(vs.time, "monotonic", real_monotonic)
+    assert res["status"] == "ok", res
+    assert armed[0] == 102.0
 
 
 def test_default_policy_compiles_cell_init_script_and_library() -> None:

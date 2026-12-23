@@ -310,6 +310,12 @@ class reloaded_as:
         self._path: str | None = None
         self._reloaded: Any = None
 
+    @property
+    def path(self) -> str:
+        """Temp file path written by ``storeToURL`` while inside the ``with`` block."""
+        assert self._path is not None
+        return self._path
+
     def __enter__(self) -> Any:
         fd, path = tempfile.mkstemp(suffix=self._suffix)
         os.close(fd)

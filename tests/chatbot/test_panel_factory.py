@@ -1112,13 +1112,15 @@ def test_settings_and_search_icons_match_menubar_hamburger_and_header() -> None:
 
 
 def test_wire_buttons_sets_stock_play_icon_on_voice_checkbox() -> None:
-    """chk_voice uses the stock play graphic, an empty label, and a peer accessible name."""
+    """chk_voice uses the stock play graphic, keeps its XDL empty label, and sets a peer accessible name."""
+    from pathlib import Path
     from unittest.mock import MagicMock, patch
+    import xml.etree.ElementTree as ET
 
     from plugin.framework.menu_icon_dpi import STOCK_ICON_PLAY
 
     chk_voice = MagicMock()
-    chk_model = MagicMock()
+    chk_model = MagicMock(Label="from-xdl")
     chk_voice.getModel.return_value = chk_model
     el, controls, _send, _stop = _wire_buttons_setup(
         chat_mode_selector=MagicMock(),
@@ -1131,10 +1133,16 @@ def test_wire_buttons_sets_stock_play_icon_on_voice_checkbox() -> None:
     ):
         el._wire_buttons(controls, MagicMock(), "chat", None)
 
-    assert chk_model.Label == ""
+    assert chk_model.Label == "from-xdl"
     assert chk_model.ImageURL == STOCK_ICON_PLAY
     assert chk_model.HelpText == "Speak responses aloud (TTS)"
     chk_voice.getPeer.return_value.setProperty.assert_any_call("AccessibleName", "Speak responses aloud (TTS)")
+
+    xdl_path = Path(__file__).resolve().parents[2] / "extension" / "Dialogs" / "ChatPanelDialog.xdl"
+    dlg_ns = "{http://openoffice.org/2000/dialog}"
+    chk_elem = ET.parse(xdl_path).getroot().find(f".//{dlg_ns}checkbox[@{dlg_ns}id='chk_voice']")
+    assert chk_elem is not None
+    assert chk_elem.attrib.get(f"{dlg_ns}value") == ""
 
 
 def test_setup_sessions_save_as_existing_target_preserves_destination_chat(tmp_path):

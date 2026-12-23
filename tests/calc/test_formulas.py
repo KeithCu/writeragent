@@ -9,6 +9,7 @@ import pytest
 from plugin.calc.calc_utils import FORMULA, VALUE
 from plugin.calc.error_detector import ERROR_TYPES
 from plugin.calc.formulas import EvaluateFormula, formula_evaluation_error_message
+from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
 from plugin.framework.tool import ToolContext, prepare_tool_call
 from plugin.tests.testing_utils import DisposedException
 
@@ -178,7 +179,7 @@ class _EvalDoc:
         self.set_modified_calls: list[bool] = []
 
     def supportsService(self, service: str) -> bool:
-        return service == "com.sun.star.sheet.SpreadsheetDocument"
+        return service == CALC_DOCUMENT_SERVICE
 
     def getSheets(self) -> _EvalSheets:
         return self.sheets

@@ -17,6 +17,7 @@ from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import native_writer_tool_context, with_native_doc
 from plugin.writer import html_export
 from plugin.writer.apply_document_content import ApplyDocumentContent
+from plugin.writer.get_document_content import GetDocumentContent
 from tests.writer.doc_builders import (
     accept_all_changes,
     body_paragraphs,
@@ -227,6 +228,8 @@ def test_list_block_without_unnumbered_counts_unnumbered_entry_uno(
     # (g) Misaligned live list feed (footnote with a list item): reading and editing leading
     # and continuation unnumbered entries from their own HTML keeps data-lo-list-unnumbered="true"
     # and does not renumber either entry or shift following items.
+    # The pytest test_misaligned_list_fallback_keeps_unnumbered_markers_on_named_lists in
+    # test_xhtml_style_postprocess.py is the real pin that the misaligned fallback ran.
     paras = seed(("Lead unnum", "One", "unnumbered", "Two"), unnumbered=(0, 2))
     fn = doc.createInstance("com.sun.star.text.Footnote")
     text.insertTextContent(paras[1].getEnd(), fn, False)
@@ -291,3 +294,161 @@ def test_list_block_without_unnumbered_counts_unnumbered_entry_uno(
         ("Dnew", True, "2.", 0),
     ]
     assert body_paragraphs(text)[3].getPropertyValue("ListId") == "listSecond"
+
+
+@native_test
+@with_native_doc("writer")
+def test_explicit_formatting_survives_a_style_that_differs_uno(ctx: Any, doc: Any) -> None:
+    """A run's own size, weight and color stay when they equal the document default but not the block's style.
+
+    ``get_content`` writes them out for a Word title of 12 pt normal text, and Heading 1 is larger and bold.
+    """
+    default = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Standard")
+    size = default.getPropertyValue("CharHeight")
+    heading = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Heading 1")
+    heading.setPropertyValue("CharColor", 0x2E74B5)
+    look = f"font-size:{size}pt; font-weight:normal; color:#000000"
+    text = doc.getText()
+    for spans, plain in ((f'<span style="{look}">whole title</span>', None), (f'<span style="{look}">part</span> title', "title")):
+        for target in ("search", "full_document"):
+            text.setString("Old title")
+            whole = text.createTextCursor()
+            whole.gotoEnd(True)
+            whole.setAllPropertiesToDefault()
+            args = {"target": target, "content": f'<p data-lo-style="Heading1">{spans}</p>'}
+            if target == "search":
+                args["old_content"] = "Old title"
+            res = ApplyDocumentContent().execute(native_writer_tool_context(doc, ctx), **args)
+            assert res.get("status") == "ok", (target, res)
+            para = body_paragraphs(text)[0]
+            assert para.getPropertyValue("ParaStyleName") == "Heading 1"
+            runs = {
+                run.getString().strip(): (
+                    run.getPropertyValue("CharHeight"), run.getPropertyValue("CharWeight"), run.getPropertyValue("CharColor")
+                )
+                for run in iter_elements(para.createEnumeration())
+            }
+            styled = "whole title" if plain is None else "part"
+            assert runs[styled] == (size, 100.0, 0), (target, runs)
+            if plain is not None:
+                assert runs[plain] == (heading.getPropertyValue("CharHeight"), BOLD, 0x2E74B5), (target, runs)
+
+
+@native_test
+@with_native_doc("writer")
+def test_new_block_does_not_take_the_direct_size_of_its_neighbor_uno(ctx: Any, doc: Any) -> None:
+    """12 pt set on the text beside it is not the new heading's own size, though it equals the import's default."""
+    size = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Text body").getPropertyValue("CharHeight")
+    heading = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Heading 1").getPropertyValue("CharHeight")
+    assert size != heading
+    text = doc.getText()
+    for args, at in (
+        ({"target": "end"}, 1),
+        ({"target": "beginning"}, 0),
+        ({"target": "search", "old_content": "Neighbor", "position": "after"}, 1),
+    ):
+        text.setString("Neighbor")
+        whole = text.createTextCursor()
+        whole.gotoEnd(True)
+        whole.setAllPropertiesToDefault()
+        whole.setPropertyValue("CharHeight", size)
+        res = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx), content='<p data-lo-style="Heading1">New</p>', **args
+        )
+        assert res.get("status") == "ok", (args, res)
+        para = body_paragraphs(text)[at]
+        assert (para.getString(), para.getPropertyValue("ParaStyleName")) == ("New", "Heading 1"), args
+        assert para.getPropertyValue("CharHeight") == heading, (args, para.getPropertyValue("CharHeight"))
+
+    res = ApplyDocumentContent().execute(
+        native_writer_tool_context(doc, ctx),
+        target="search",
+        old_content="Neighbor",
+        content=f'<p data-lo-style="Heading1"><span style="font-size:{size}pt">Asked</span></p>',
+    )
+    assert res.get("status") == "ok", res
+    run = next(iter_elements(body_paragraphs(text)[0].createEnumeration()))
+    assert (run.getString(), run.getPropertyValue("CharHeight")) == ("Asked", size)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_set_formatting_survives_where_the_default_style_has_its_own_uno(ctx: Any, doc: Any) -> None:
+    """Undoing what the import copies from Standard leaves the formatting the content sets on its words."""
+    styles = doc.getStyleFamilies().getByName("ParagraphStyles")
+    styles.getByName("Standard").setPropertyValue("CharHeight", 9.0)
+    styles.getByName("Text body").setPropertyValue("CharHeight", 11.0)
+    text = doc.getText()
+    text.setString("Old text\rNext")
+    content = '<p data-lo-style="Standard"><span style="font-size:14pt">Large</span> plain <span style="font-size:11pt">body size</span></p>'
+    for args in ({"target": "search", "old_content": "Old text"}, {"target": "full_document"}):
+        res = ApplyDocumentContent().execute(native_writer_tool_context(doc, ctx), content=content, **args)
+        assert res.get("status") == "ok", (args, res)
+        runs = [
+            (run.getString().strip(), run.getPropertyValue("CharHeight"))
+            for run in iter_elements(body_paragraphs(text)[0].createEnumeration())
+        ]
+        assert runs == [("Large", 14.0), ("plain", 9.0), ("body size", 11.0)], args
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_quotation_mark_that_starts_a_run_takes_its_formatting_uno(ctx: Any, doc: Any) -> None:
+    """The opening quote of a bold term is bold and has the term's font and size. So does a space in front of it."""
+    text = doc.getText()
+    look = "font-family:'Liberation Mono'; font-size:9pt; font-weight:bold"
+    for content, runs in (
+        (f'<p>the <span style="{look}">\u201cCompany\u201d</span> or</p>', [("the ", 12.0), ("\u201cCompany\u201d", 9.0), (" or", 12.0)]),
+        (f'<p style="{look}">\u201cCompany\u201d</p>', [("\u201cCompany\u201d", 9.0)]),
+        (f'<p>a<span style="{look}"> \u2013 b</span></p>', [("a", 12.0), (" \u2013 b", 9.0)]),
+        (f'<p>a<span style="{look}"> b</span></p>', [("a", 12.0), (" b", 9.0)]),
+    ):
+        text.setString("Old")
+        text.createTextCursorByRange(text).setAllPropertiesToDefault()
+        res = ApplyDocumentContent().execute(native_writer_tool_context(doc, ctx), target="full_document", content=content)
+        assert res["status"] == "ok", res
+        found = list(iter_elements(body_paragraphs(text)[0].createEnumeration()))
+        assert [(run.getString(), run.getPropertyValue("CharHeight")) for run in found] == runs, content
+        assert [run.getPropertyValue("CharWeight") == BOLD for run in found] == [size == 9.0 for _run, size in runs], content
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_text_formatting_of_a_whole_paragraph_survives_read_then_write_uno(ctx: Any, doc: Any) -> None:
+    """Bold, size, font and color set on a paragraph come back, in the body and in a table cell, and a span keeps its own."""
+    text = doc.getText()
+    text.setString("Notice to all staff\rNext")
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(1, 1)
+    text.insertTextContent(text.getEnd(), table, False)
+    cell = table.getCellByName("A1")
+    cell.setString("Order number")
+    formatting = {"CharWeight": 150.0, "CharHeight": 15.0, "CharColor": 0x336699, "CharFontName": "Liberation Mono"}
+    for para in (body_paragraphs(text)[0], next(iter_elements(cell.createEnumeration()))):
+        for name, value in formatting.items():
+            para.setPropertyValue(name, value)
+    staff = text.createTextCursorByRange(body_paragraphs(text)[0].getEnd())
+    staff.goLeft(len("staff"), True)
+    staff.setPropertyValue("CharWeight", 100.0)
+    staff.setPropertyValue("CharHeight", 9.0)
+
+    def look(para: Any) -> list[tuple[Any, ...]]:
+        return [
+            (run.getString(), *(run.getPropertyValue(name) for name in formatting))
+            for run in iter_elements(para.createEnumeration())
+        ]
+
+    before = look(body_paragraphs(text)[0])
+    assert len(before) == 2
+    tctx = native_writer_tool_context(doc, ctx)
+    read = GetDocumentContent().execute(tctx, scope="full")["content"]
+    for args in (
+        {"target": "full_document", "content": read},
+        {"target": "search", "old_content": "Notice to all staff", "content": read[: read.index("</p>") + 4]},
+        {"target": "search", "old_content": "Order number", "content": read[read.rindex("<p", 0, read.index("Order")) : read.index("Order")] + "Order number</p>"},
+    ):
+        res = ApplyDocumentContent().execute(tctx, **args)
+        assert res["status"] == "ok" and "warnings" not in res, (args, res)
+        assert look(body_paragraphs(text)[0]) == before, (args, read)
+        cell = doc.getTextTables().getByIndex(0).getCellByName("A1")
+        assert look(next(iter_elements(cell.createEnumeration()))) == [("Order number", *formatting.values())], (args, read)

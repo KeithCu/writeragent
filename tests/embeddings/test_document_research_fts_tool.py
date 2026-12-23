@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from plugin.doc.document_research import DOC_READ_STOPPED_MSG
 from plugin.embeddings.document_research_fts_tool import SearchNearbyFiles
 from plugin.framework.constants import EMBEDDINGS_SCHEMA_VERSION
 from plugin.framework.send_cancellation import SendCancellation
@@ -272,8 +273,6 @@ def test_search_nearby_files_cancels_before_second_subset_url():
         hybrid_side_effect=_hybrid,
         file_subset="pair",
     )
-    from plugin.doc.document_research import DOC_READ_STOPPED_MSG
-
     assert result["status"] == "error"
     assert result["code"] == "USER_STOPPED"
     assert result["message"] == DOC_READ_STOPPED_MSG
@@ -281,8 +280,6 @@ def test_search_nearby_files_cancels_before_second_subset_url():
 
 
 def test_search_nearby_files_stopped_before_start_is_user_stopped():
-    from plugin.doc.document_research import DOC_READ_STOPPED_MSG
-
     scope = SendCancellation()
     scope.cancel()
     ctx = _ctx()

@@ -56,7 +56,7 @@ def test_a_table_formula_converts():
     model = SheetModel("Januar", "A1:D9", cells, tables=TABLES)
     output, report = build_converted_output_model(model, vectorize=False)
     assert report.converted == ["D9"]
-    assert output["D9"] == """=PY("1 if calc.compare(data, '=', 'Yes') else 0";C9)"""
+    assert output["D9"] == """=PY("1 if calc.eq(data, 'Yes') else 0";C9)"""
 
 
 @pytest.mark.parametrize("formula", ["=SUM(T[[#Headers];[x]])", "=SUM($E$8:T[[#This Row];[x]])"])

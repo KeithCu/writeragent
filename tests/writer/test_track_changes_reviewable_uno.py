@@ -21,6 +21,7 @@ from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import (
     native_writer_tool_context,
+    png_bytes,
     with_native_doc,
 )
 from plugin.writer.streamed_edit import (
@@ -2278,21 +2279,6 @@ def test_apply_char_style_records_in_review_mode_on_non_recording_doc_uno(ctx, d
         save({_FLAG: prev})
 
 
-def _create_test_png(width: int = 8, height: int = 8) -> bytes:
-    import struct
-    import zlib
-
-    raw = b"".join(b"\x00" + b"\x33\x66\x99" * width for _ in range(height))
-    compressed = zlib.compress(raw)
-
-    def _chunk(tag: bytes, data: bytes) -> bytes:
-        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
-        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
-
-    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
-    return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", compressed) + _chunk(b"IEND", b"")
-
-
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_para_format_reject_restores_wide_direct_properties_uno(ctx, doc):
@@ -2399,7 +2385,7 @@ def test_para_format_reject_restores_bitmap_fill_uno(ctx, doc):
     with tempfile.TemporaryDirectory() as tmpdir:
         png_path = os.path.join(tmpdir, "fill.png")
         with open(png_path, "wb") as f:
-            f.write(_create_test_png())
+            f.write(png_bytes(8, 8, (0x33, 0x66, 0x99)))
         gp = ctx.getServiceManager().createInstanceWithContext("com.sun.star.graphic.GraphicProvider", ctx)
         pv = PropertyValue()
         pv.Name = "URL"

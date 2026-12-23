@@ -1,7 +1,26 @@
+from contextlib import nullcontext
 from typing import Any, Sequence
 from unittest.mock import MagicMock, patch
 
 import pytest
+
+from plugin.writer import host_para_props, record_changes
+
+
+def _run_restore(paras, hosts, content, *, stamped, first_host_kept):
+    # conftest's uno mock swallows uno.invoke, so forward calls straight to the fake paragraph.
+    with (
+        patch.object(record_changes, "record_changes", side_effect=lambda *_a, **_kw: nullcontext()),
+        patch.object(host_para_props.uno, "invoke", side_effect=lambda obj, method, args: getattr(obj, method)(*args)),
+    ):
+        host_para_props.restore_host_para_props(
+            MagicMock(),
+            paras,
+            hosts,
+            content,
+            stamped=stamped,
+            first_host_kept=first_host_kept,
+        )
 
 
 def test_raise_if_direct_breaks_lost_verifies_restored_and_rolls_back_missing():
@@ -80,9 +99,7 @@ def test_raise_if_direct_breaks_lost_verifies_restored_and_rolls_back_missing():
 
 
 def test_restore_host_para_props_maps_paragraphs_one_to_one():
-    from contextlib import nullcontext
     from types import SimpleNamespace
-    from plugin.writer import host_para_props, record_changes
 
     class _FakePara:
         def __init__(self, style: str, direct: dict[str, Any] | None = None):
@@ -114,20 +131,6 @@ def test_restore_host_para_props_maps_paragraphs_one_to_one():
             for name, value in zip(names, values):
                 self.direct[name] = value
                 self.written[name] = value
-
-    def _run_restore(paras, hosts, content, *, stamped, first_host_kept):
-        with (
-            patch.object(record_changes, "record_changes", side_effect=lambda *_a, **_kw: nullcontext()),
-            patch.object(host_para_props.uno, "invoke", side_effect=lambda obj, method, args: getattr(obj, method)(*args)),
-        ):
-            host_para_props.restore_host_para_props(
-                MagicMock(),
-                paras,
-                hosts,
-                content,
-                stamped=stamped,
-                first_host_kept=first_host_kept,
-            )
 
     hosts = (
         host_para_props.HostPara("Text body", {"ParaWidows": 3, "ParaLeftMargin": 400}),
@@ -202,9 +205,7 @@ def test_restore_host_para_props_maps_paragraphs_one_to_one():
 
 
 def test_restore_host_para_props_clears_stamped_values():
-    from contextlib import nullcontext
     from types import SimpleNamespace
-    from plugin.writer import host_para_props, record_changes
 
     class _Info:
         def __init__(self, names: set[str]) -> None:
@@ -252,23 +253,10 @@ def test_restore_host_para_props_clears_stamped_values():
             for n in names:
                 self.reset.append(n)
                 self.direct.pop(n, None)
+            # These margin properties share Writer's RES_UL_SPACE item, so resetting one clears its siblings too.
             if set(names) & {"ParaTopMargin", "ParaBottomMargin", "ParaContextMargin"}:
                 for sib in ("ParaTopMargin", "ParaBottomMargin", "ParaContextMargin"):
                     self.direct.pop(sib, None)
-
-    def _run_restore(paras, hosts, content, *, stamped, first_host_kept):
-        with (
-            patch.object(record_changes, "record_changes", side_effect=lambda *_a, **_kw: nullcontext()),
-            patch.object(host_para_props.uno, "invoke", side_effect=lambda obj, method, args: getattr(obj, method)(*args)),
-        ):
-            host_para_props.restore_host_para_props(
-                MagicMock(),
-                paras,
-                hosts,
-                content,
-                stamped=stamped,
-                first_host_kept=first_host_kept,
-            )
 
     # 1. Mapped paragraph with empty host clears stamped props while keeping explicit data-lo-para sibling.
     p0 = _FakePara("Text body", {"ParaWidows": 4, "ParaTopMargin": 500})

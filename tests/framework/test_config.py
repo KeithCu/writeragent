@@ -11,6 +11,7 @@ from plugin.framework.config import (
     CONFIG_BACKUP_SUFFIX,
     CONFIG_SCHEMA_COMMENT,
     _resolve_config_path_from_ctx,
+    _strip_config_comment_header,
     atomic_write_text,
     configured_venv_path,
     get_api_key_for_endpoint,
@@ -170,6 +171,17 @@ class TestConfigSyncFileIO:
         with open(self.config_path, 'r', encoding='utf-8') as f:
             text = f.read()
         data = parse_config_json_text(text)
+        assert isinstance(data, dict), text[:300]
+        return data
+
+    def _load_written_strict(self):
+        with open(self.config_path, "r", encoding="utf-8") as f:
+            text = f.read()
+
+        def _reject_constant(name: str):
+            raise AssertionError(f"Unexpected non-finite constant in saved JSON: {name}")
+
+        data = json.loads(_strip_config_comment_header(text), parse_constant=_reject_constant)
         assert isinstance(data, dict), text[:300]
         return data
 
@@ -1262,21 +1274,13 @@ class TestConfigSyncFileIO:
         assert self._load_written() == {"text_model": "keep"}
 
     def test_stored_non_finite_values_do_not_block_save(self):
-        from plugin.framework.config import _strip_config_comment_header
-
         with open(self.config_path, "w", encoding="utf-8") as f:
             f.write('{"text_model": "keep", "openrouter_chat_extra": {"top_k": NaN}, "custom_inf": -Infinity}')
         reset_config_for_tests()
 
         save({"text_model": "new"})
 
-        with open(self.config_path, "r", encoding="utf-8") as f:
-            text = f.read()
-
-        def _reject_constant(name: str):
-            raise AssertionError(f"Unexpected non-finite constant in saved JSON: {name}")
-
-        data = json.loads(_strip_config_comment_header(text), parse_constant=_reject_constant)
+        data = self._load_written_strict()
         assert data["text_model"] == "new"
         assert data["openrouter_chat_extra"] == {"top_k": None}
         assert data["custom_inf"] is None
@@ -1288,9 +1292,9 @@ class TestConfigSyncFileIO:
 
         save({"text_model": "new"})
 
-        with open(self.config_path, "r", encoding="utf-8") as f:
-            text = f.read()
-        assert "NaN" not in text
+        data = self._load_written_strict()
+        assert data["text_model"] == "new"
+        assert data["custom_nan"] is None
 
 
 class TestConfigValidateTypeCasting:

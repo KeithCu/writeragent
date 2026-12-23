@@ -15,7 +15,7 @@ from plugin.framework.uno_context import create_property_value
 from plugin.framework.config import get_config, save
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
-from tests.writer.doc_builders import find_first, recording_as, reset_body, set_body_text
+from tests.writer.doc_builders import find_first, recording_as, reloaded_as, reloaded_as_docx, reset_body, set_body_text
 from plugin.writer.specialized.comments import (
     AddComment,
     CommentCheckStop,
@@ -106,12 +106,6 @@ def _load_hidden(ctx, path):
     )
 
 
-def _store_and_reload(ctx, doc, path, filter_name):
-    """Save *doc* to *path* with *filter_name* and return the freshly loaded hidden copy."""
-    doc.storeToURL(uno.systemPathToFileUrl(path), (create_property_value("FilterName", filter_name),))
-    return _load_hidden(ctx, path)
-
-
 def _comments_by_author(tool_ctx):
     listed = CommentList().execute(tool_ctx, start_index=0, max_comments=50)
     assert listed.get("status") == "ok", listed
@@ -134,21 +128,18 @@ def test_comment_edit_and_reply_keep_word_thread_in_docx_uno(ctx):
             assert edited_reply.get("status") == "ok", edited_reply
             edited_parent = CommentEdit().execute(tool_ctx, name=names["Alice"], content="Edited parent")
             assert edited_parent.get("status") == "ok", edited_parent
-            out = os.path.join(tmpdir, "out.docx")
-            reloaded = _store_and_reload(ctx, doc, out, "MS Word 2007 XML")
+            saved = reloaded_as_docx(ctx, doc)
+            with saved as reloaded:
+                with zipfile.ZipFile(saved.path) as z:
+                    assert "word/commentsExtended.xml" in z.namelist()
+                by_author = _comments_by_author(TestingFactory.create_context(doc=reloaded, ctx=ctx, env="native"))
+                parent_name = by_author["Alice"]["name"]
+                for author in ("Bob1", "Bob2", "AI"):
+                    assert by_author[author]["parent_name"] == parent_name, (author, by_author)
+                assert by_author["Alice"]["content"] == "Edited parent"
+                assert by_author["Bob1"]["content"] == "Edited reply"
         finally:
             TestingFactory.close_doc(doc)
-        try:
-            with zipfile.ZipFile(out) as z:
-                assert "word/commentsExtended.xml" in z.namelist()
-            by_author = _comments_by_author(TestingFactory.create_context(doc=reloaded, ctx=ctx, env="native"))
-            parent_name = by_author["Alice"]["name"]
-            for author in ("Bob1", "Bob2", "AI"):
-                assert by_author[author]["parent_name"] == parent_name, (author, by_author)
-            assert by_author["Alice"]["content"] == "Edited parent"
-            assert by_author["Bob1"]["content"] == "Edited reply"
-        finally:
-            TestingFactory.close_doc(reloaded)
 
 
 @native_test
@@ -161,21 +152,14 @@ def test_comment_edit_keeps_odt_thread_in_docx_uno(ctx, doc):
     assert parent.get("status") == "ok", parent
     reply = AddComment().execute(tool_ctx, content="Reply", parent_name=parent["name"], author="Bob")
     assert reply.get("status") == "ok", reply
-    with tempfile.TemporaryDirectory() as tmpdir:
-        odt = _store_and_reload(ctx, doc, os.path.join(tmpdir, "thread.odt"), "writer8")
-        try:
-            odt_ctx = TestingFactory.create_context(doc=odt, ctx=ctx, env="native")
-            alice = _comments_by_author(odt_ctx)["Alice"]["name"]
-            edited = CommentEdit().execute(odt_ctx, name=alice, content="Edited parent")
-            assert edited.get("status") == "ok", edited
-            reloaded = _store_and_reload(ctx, odt, os.path.join(tmpdir, "thread.docx"), "MS Word 2007 XML")
-        finally:
-            TestingFactory.close_doc(odt)
-        try:
+    with reloaded_as(ctx, doc, ".odt", "writer8") as odt:
+        odt_ctx = TestingFactory.create_context(doc=odt, ctx=ctx, env="native")
+        alice = _comments_by_author(odt_ctx)["Alice"]["name"]
+        edited = CommentEdit().execute(odt_ctx, name=alice, content="Edited parent")
+        assert edited.get("status") == "ok", edited
+        with reloaded_as_docx(ctx, odt) as reloaded:
             by_author = _comments_by_author(TestingFactory.create_context(doc=reloaded, ctx=ctx, env="native"))
             assert by_author["Bob"]["parent_name"] == by_author["Alice"]["name"], by_author
-        finally:
-            TestingFactory.close_doc(reloaded)
 
 
 @native_test
@@ -423,10 +407,6 @@ def test_comment_list_assigns_unique_names_and_empty_name_refuses_uno(ctx, doc):
 @with_native_doc("writer")
 def test_comment_multiline_survives_docx_roundtrip_uno(ctx, doc):
     """Two-line comments written via TextRange paragraphs keep two paragraphs across .docx save."""
-    import os
-    import tempfile
-    import uno
-    from plugin.framework.uno_context import create_property_value
 
     set_body_text(doc, "Alpha clause and Beta clause.")
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
@@ -446,52 +426,35 @@ def test_comment_multiline_survives_docx_roundtrip_uno(ctx, doc):
     )
     assert second.get("status") == "ok", second
 
-    with tempfile.TemporaryDirectory() as tmpdir:
-        first_path = os.path.join(tmpdir, "initial.docx")
-        first_url = uno.systemPathToFileUrl(first_path)
-        doc.storeToURL(first_url, (create_property_value("FilterName", "MS Word 2007 XML"),))
-        desktop = ctx.ServiceManager.createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
-        loaded = desktop.loadComponentFromURL(
-            first_url, "_blank", 0, (create_property_value("Hidden", True),)
+    with reloaded_as_docx(ctx, doc) as loaded:
+        loaded_ctx = TestingFactory.create_context(doc=loaded, ctx=ctx, env="native")
+        listed = CommentList().execute(loaded_ctx, start_index=0, max_comments=10)
+        assert listed.get("status") == "ok", listed
+        loaded_by_author = {
+            c["author"]: c["name"] for c in listed["comments"]
+        }
+        assert {
+            f.getPropertyValue("Author"): f.getPropertyValue("Content")
+            for f in iter_annotations(loaded)
+        } == {"Alice": "Line one\nLine two", "Bob": "Reply one\nReply two", "Carol": "Single line"}
+        parent_name = loaded_by_author["Alice"]
+        reply_name = loaded_by_author["Bob"]
+        second_name = loaded_by_author["Carol"]
+
+        edited_parent = CommentEdit().execute(
+            loaded_ctx, name=parent_name, content="Parent one\nParent two"
         )
-        try:
-            loaded_ctx = TestingFactory.create_context(doc=loaded, ctx=ctx, env="native")
-            listed = CommentList().execute(loaded_ctx, start_index=0, max_comments=10)
-            assert listed.get("status") == "ok", listed
-            loaded_by_author = {
-                c["author"]: c["name"] for c in listed["comments"]
-            }
-            assert {
-                f.getPropertyValue("Author"): f.getPropertyValue("Content")
-                for f in iter_annotations(loaded)
-            } == {"Alice": "Line one\nLine two", "Bob": "Reply one\nReply two", "Carol": "Single line"}
-            parent_name = loaded_by_author["Alice"]
-            reply_name = loaded_by_author["Bob"]
-            second_name = loaded_by_author["Carol"]
-
-            edited_parent = CommentEdit().execute(
-                loaded_ctx, name=parent_name, content="Parent one\nParent two"
-            )
-            assert edited_parent.get("status") == "ok", edited_parent
-            edited_reply = CommentEdit().execute(
-                loaded_ctx, name=reply_name, content="Reply edited one\nReply edited two"
-            )
-            assert edited_reply.get("status") == "ok", edited_reply
-            edited = CommentEdit().execute(
-                loaded_ctx, name=second_name, content="Edited one\nEdited two"
-            )
-            assert edited.get("status") == "ok", edited
-
-            second_path = os.path.join(tmpdir, "edited.docx")
-            second_url = uno.systemPathToFileUrl(second_path)
-            loaded.storeToURL(second_url, (create_property_value("FilterName", "MS Word 2007 XML"),))
-        finally:
-            TestingFactory.close_doc(loaded)
-
-        reloaded = desktop.loadComponentFromURL(
-            second_url, "_blank", 0, (create_property_value("Hidden", True),)
+        assert edited_parent.get("status") == "ok", edited_parent
+        edited_reply = CommentEdit().execute(
+            loaded_ctx, name=reply_name, content="Reply edited one\nReply edited two"
         )
-        try:
+        assert edited_reply.get("status") == "ok", edited_reply
+        edited = CommentEdit().execute(
+            loaded_ctx, name=second_name, content="Edited one\nEdited two"
+        )
+        assert edited.get("status") == "ok", edited
+
+        with reloaded_as_docx(ctx, loaded) as reloaded:
             by_author = {
                 field.getPropertyValue("Author"): field
                 for field in iter_annotations(reloaded)
@@ -503,8 +466,6 @@ def test_comment_multiline_survives_docx_roundtrip_uno(ctx, doc):
             }
             # .docx export links replies only by ID (DocxAttributeOutput::WritePostitFields);
             # a reply to a comment with no ID-linked sibling reloads unthreaded.
-        finally:
-            TestingFactory.close_doc(reloaded)
 
 
 @native_test
@@ -559,27 +520,12 @@ def test_comment_workflow_update_is_single_undo_step_uno(ctx, doc):
 @with_native_doc("writer")
 def test_comment_workflow_create_multiline_survives_docx_roundtrip_uno(ctx, doc):
     """Workflow dashboard created via TextRange paragraphs keeps line breaks across .docx save."""
-    import os
-    import tempfile
-    import uno
-    from plugin.framework.uno_context import create_property_value
-
     set_body_text(doc, "Workflow body.")
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
 
     created = CommentWorkflowSet().execute(tool_ctx, content="status: pause\nstep: 1")
     assert created.get("status") == "ok", created
 
-    with tempfile.TemporaryDirectory() as tmpdir:
-        docx_path = os.path.join(tmpdir, "workflow.docx")
-        docx_url = uno.systemPathToFileUrl(docx_path)
-        doc.storeToURL(docx_url, (create_property_value("FilterName", "MS Word 2007 XML"),))
-        desktop = ctx.ServiceManager.createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
-        reloaded = desktop.loadComponentFromURL(
-            docx_url, "_blank", 0, (create_property_value("Hidden", True),)
-        )
-        try:
-            reloaded_ctx = TestingFactory.create_context(doc=reloaded, ctx=ctx, env="native")
-            assert CommentCheckStop().execute(reloaded_ctx)["should_stop"] is True
-        finally:
-            TestingFactory.close_doc(reloaded)
+    with reloaded_as_docx(ctx, doc) as reloaded:
+        reloaded_ctx = TestingFactory.create_context(doc=reloaded, ctx=ctx, env="native")
+        assert CommentCheckStop().execute(reloaded_ctx)["should_stop"] is True

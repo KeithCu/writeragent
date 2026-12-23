@@ -11,6 +11,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from plugin.calc.python.formula_edit import PyFormula
 from plugin.calc.spreadsheet_import.pipeline import (
     _unique_sheet_name,
     fetch_actual_values,
@@ -78,11 +79,10 @@ def test_selection_range_address():
         selection_range_address(non_cell)
 
 
-def test_run_sheet_conversion_restores_formula_on_verification_failure(monkeypatch):
-    # A1=10.0, B1="=ABS(A1)" (cached 999.0 -> fails), C1="=ABS(A1)" (cached 10.0 -> passes).
+def _verify_sheet_and_doc(monkeypatch, c1_formula: str):
     sheet1 = CalcSheetStub("Sheet1", data=[[10.0, 999.0, 10.0]])
     sheet1.getCellByPosition(1, 0).setFormula("=ABS(A1)")
-    sheet1.getCellByPosition(2, 0).setFormula("=ABS(A1)")
+    sheet1.getCellByPosition(2, 0).setFormula(c1_formula)
     orig_range = sheet1.getCellRangeByPosition(0, 0, 2, 0)
     monkeypatch.setattr(
         sheet1,
@@ -95,6 +95,12 @@ def test_run_sheet_conversion_restores_formula_on_verification_failure(monkeypat
     )
     doc = CalcDocStub(sheets=[sheet1], active_sheet="Sheet1", selection="A1:C1")
     doc.calculateAll = MagicMock()
+    return sheet1, doc
+
+
+def test_run_sheet_conversion_restores_formula_on_verification_failure(monkeypatch):
+    # A1=10.0, B1="=ABS(A1)" (cached 999.0 -> fails), C1="=ABS(A1)" (cached 10.0 -> passes).
+    sheet1, doc = _verify_sheet_and_doc(monkeypatch, "=ABS(A1)")
     monkeypatch.setattr(
         "plugin.calc.spreadsheet_import.pipeline.fetch_actual_values",
         lambda _sheet, addrs: {a: 10.0 for a in addrs},
@@ -119,21 +125,7 @@ def test_run_sheet_conversion_restores_formula_on_verification_failure(monkeypat
 def test_run_sheet_conversion_re_verifies_after_restore(monkeypatch):
     # Pass 1: B1 mismatches and is restored; C1 passes on pass 1 (10.0) but mismatches on pass 2 (20.0)
     # after B1's restore triggers recalculation, so C1 is also restored.
-    sheet1 = CalcSheetStub("Sheet1", data=[[10.0, 999.0, 10.0]])
-    sheet1.getCellByPosition(1, 0).setFormula("=ABS(A1)")
-    sheet1.getCellByPosition(2, 0).setFormula("=ABS(B1)")
-    orig_range = sheet1.getCellRangeByPosition(0, 0, 2, 0)
-    monkeypatch.setattr(
-        sheet1,
-        "getCellRangeByPosition",
-        lambda *_args: SimpleNamespace(
-            getDataArray=lambda: ((10.0, 999.0, 10.0),),
-            getFormulaArray=orig_range.getFormulaArray,
-            getRangeAddress=orig_range.getRangeAddress,
-        ),
-    )
-    doc = CalcDocStub(sheets=[sheet1], active_sheet="Sheet1", selection="A1:C1")
-    doc.calculateAll = MagicMock()
+    sheet1, doc = _verify_sheet_and_doc(monkeypatch, "=ABS(B1)")
     pass_num = 0
 
     def _fetch(_sheet, addrs):
@@ -154,3 +146,49 @@ def test_run_sheet_conversion_re_verifies_after_restore(monkeypatch):
     assert res["report"]["converted"] == []
     assert res["report"]["conversion_rate"] == 0.0
     assert doc.calculateAll.call_count == 3
+
+
+def _labeled_sheet_and_doc(monkeypatch, *, selection: str = "A1:C2"):
+    grid = (("Price", "Qty", ""), (2.5, 4.0, 10.0))
+    sheet1 = CalcSheetStub("Sheet1", data=[list(row) for row in grid])
+    sheet1.getCellByPosition(2, 1).setFormula("=ROUND(A2*B2;2)")
+    orig_range_fn = sheet1.getCellRangeByPosition
+
+    def _range(c1: int, r1: int, c2: int, r2: int):
+        orig = orig_range_fn(c1, r1, c2, r2)
+        sub = tuple(tuple(grid[r][c] for c in range(c1, c2 + 1)) for r in range(r1, r2 + 1))
+        return SimpleNamespace(
+            getDataArray=lambda: sub,
+            getFormulaArray=orig.getFormulaArray,
+            getRangeAddress=orig.getRangeAddress,
+        )
+
+    monkeypatch.setattr(sheet1, "getCellRangeByPosition", _range)
+    doc = CalcDocStub(sheets=[sheet1], active_sheet="Sheet1", selection=selection)
+    return sheet1, doc
+
+
+def test_run_sheet_conversion_shared_mode_omits_input_names(monkeypatch):
+    monkeypatch.setattr("plugin.calc.spreadsheet_import.pipeline.python_session_mode", lambda: "shared")
+    sheet1, doc = _labeled_sheet_and_doc(monkeypatch)
+
+    res = run_sheet_conversion(doc, sheet1, scope="sheet", output_mode="new_sheet", vectorize=False, verify=False)
+
+    assert res["status"] == "ok"
+    target = doc.getSheets().getByName("PythonImport")
+    parsed = PyFormula.parse(target.getCellByPosition(2, 1).getFormula())
+    assert parsed is not None
+    assert parsed.code == "calc.round_(data[0] * data[1], 2)"
+
+
+def test_run_sheet_conversion_isolated_selection_reads_headers_outside_selection(monkeypatch):
+    monkeypatch.setattr("plugin.calc.spreadsheet_import.pipeline.python_session_mode", lambda: "isolated")
+    sheet1, doc = _labeled_sheet_and_doc(monkeypatch, selection="C2:C2")
+
+    res = run_sheet_conversion(doc, sheet1, scope="selection", output_mode="new_sheet", vectorize=False, verify=False)
+
+    assert res["status"] == "ok"
+    target = doc.getSheets().getByName("PythonImport")
+    parsed = PyFormula.parse(target.getCellByPosition(2, 1).getFormula())
+    assert parsed is not None
+    assert parsed.code == "price, qty = data\ncalc.round_(price * qty, 2)"

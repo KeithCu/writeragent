@@ -10,7 +10,7 @@ import pytest
 from plugin.draw.bridge import DrawBridge, get_draw_context_for_chat, shape_has_text, shape_text
 from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE
 from plugin.framework.errors import DocumentDisposedError, UnoObjectError
-from plugin.tests.testing_utils import DisposedException
+from plugin.tests.testing_utils import DisposedException, mark_calc
 
 
 def _text_shape(text="Hello", x=10, y=20, w=100, h=50, shape_type="com.sun.star.drawing.TextShape"):
@@ -1083,9 +1083,8 @@ def test_get_active_page_calc_branch_reraises_disposed():
     pages.getCount.return_value = 1
     pages.getByIndex.return_value = page
 
-    doc = MagicMock()
+    doc = mark_calc(MagicMock())
     doc.getDrawPages.return_value = pages
-    doc.supportsService.side_effect = lambda s: s == "com.sun.star.sheet.SpreadsheetDocument"
     doc.getCurrentController.side_effect = DisposedException("closed")
 
     bridge = DrawBridge(doc)
@@ -1101,9 +1100,8 @@ def test_get_active_page_calc_branch_other_errors_still_fall_through():
     pages.getCount.return_value = 1
     pages.getByIndex.return_value = page
 
-    doc = MagicMock()
+    doc = mark_calc(MagicMock())
     doc.getDrawPages.return_value = pages
-    doc.supportsService.side_effect = lambda s: s == "com.sun.star.sheet.SpreadsheetDocument"
     doc.getCurrentController.side_effect = [RuntimeError("no controller"), None]
 
     bridge = DrawBridge(doc)

@@ -92,10 +92,7 @@ class _MockUndoManager:
 
 
 class _NoAnnotationPage:
-    """Page object with neither the service nor XAnnotationAccess methods."""
-
-    def supportsService(self, name: str) -> bool:
-        return False
+    """Page object without the XAnnotationAccess methods."""
 
 
 class _FakePage:
@@ -257,7 +254,7 @@ def test_validation_rejects_bad_params(tool, kwargs, code):
     assert res["code"] == code
 
 
-def test_missing_annotation_access_service():
+def test_page_without_annotation_methods():
     page = _NoAnnotationPage()
     ctx = _FakeContext(_FakeDoc([page]))
     with _bridge(page=page, resolve=(page, 3)):

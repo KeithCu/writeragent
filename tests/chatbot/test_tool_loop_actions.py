@@ -2221,9 +2221,11 @@ def test_tool_loop_actions_translate_status_and_document_errors(monkeypatch):
     from plugin.framework.constants import DELEGATE_SUBAGENT_TOOL
 
     monkeypatch.setattr("plugin.chatbot.tool_loop_actions._", lambda s: f"T:{s}")
+    monkeypatch.setattr("plugin.chatbot.tool_loop_state._", lambda s: f"T:{s}")
 
-    status, _line = format_tool_running_ui("read_range", {})
+    status, line = format_tool_running_ui("read_range", {})
     assert status == "T:Running: read_range"
+    assert line == "T:[Running tool: read_range...]\n"
     del_status, _del_line = format_tool_running_ui(DELEGATE_SUBAGENT_TOOL, {"domain": "writer"})
     assert del_status == "T:Running: delegate (writer)"
 
@@ -2272,6 +2274,21 @@ def test_research_group_cap():
         assert research_group_cap("http://127.0.0.1:8080/v1") == 1
         assert research_group_cap("http://localhost:11434") == 1
         assert research_group_cap("http://192.168.1.5:1234/v1") == 1
+        # A server at home that is reached by its name: a name without a dot, or one of the endings for local networks.
+        for name in (
+            "ollama:11434",
+            "nas:1234/v1",
+            "gpu.lan:1234",
+            "gpu.lan.:1234",
+            "x.home:8000",
+            "gpu.home.arpa:8080",
+            "box.internal:8000",
+            "box.localdomain:8000",
+        ):
+            assert research_group_cap(f"http://{name}") == 1, name
+        for name in ("lan.example.com", "openrouter.ai", "internal.example.org"):
+            assert research_group_cap(f"https://{name}/v1") == 3, name
+        assert research_group_cap("http://[2606:4700::1111]:8000/v1") == 3
 
 
 def test_spawn_tool_worker_thinking_callback_follows_stream_thinking():

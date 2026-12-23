@@ -4,6 +4,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Unit tests for shared pytest stubs in testing_utils."""
 
+from pathlib import Path
 from unittest.mock import MagicMock
 import weakref
 
@@ -1316,12 +1317,7 @@ def test_close_draw_family_doc_pauses_automatic_gc_during_close(monkeypatch, raw
     from unittest.mock import MagicMock
 
     import plugin.tests.testing_utils as tu
-
-    class _FakeUnoDisposed(Exception):
-        def __setattr__(self, name, value):
-            if name == "__traceback__":
-                raise RuntimeError("Couldn't convert <traceback object> to a UNO type")
-            super().__setattr__(name, value)
+    from tests.uno_fakes import PyUnoSimulatedException
 
     was_enabled = gc.isenabled()
     gc.enable()
@@ -1336,7 +1332,7 @@ def test_close_draw_family_doc_pauses_automatic_gc_during_close(monkeypatch, raw
 
         def _close(_save):
             close_gc_states.append(gc.isenabled())
-            raise _FakeUnoDisposed("Binary URP bridge disposed during call")
+            raise PyUnoSimulatedException("Binary URP bridge disposed during call")
 
         doc = MagicMock()
         doc.supportsService.side_effect = lambda svc: svc.endswith("DrawingDocument")
@@ -1349,7 +1345,7 @@ def test_close_draw_family_doc_pauses_automatic_gc_during_close(monkeypatch, raw
         assert close_gc_states == [False]
         assert gc.isenabled() is True
         assert len(logged) == 1
-        assert isinstance(logged[0], _FakeUnoDisposed)
+        assert isinstance(logged[0], PyUnoSimulatedException)
     finally:
         if was_enabled:
             gc.enable()
@@ -1642,3 +1638,44 @@ def test_clear_undo_releases_tracked_undo_actions():
     finally:
         if doc.addCloseListener.call_args is not None:
             doc.addCloseListener.call_args.args[0].notifyClosing(doc)
+
+
+@pytest.mark.parametrize(
+    ("stat_text", "exc", "expected"),
+    [
+        ("1234 (my (worker) proc) S 1 2 3", None, True),
+        ("1234 (my (worker) proc) Z 1 2 3", None, False),
+        ("", FileNotFoundError("gone"), False),
+        ("", ProcessLookupError("gone"), False),
+        ("", PermissionError("denied"), True),
+    ],
+)
+def test_pid_is_running_handles_linux_proc_stat(monkeypatch, stat_text, exc, expected):
+    import plugin.tests.testing_utils as tu
+
+    monkeypatch.setattr(tu.sys, "platform", "linux")
+    monkeypatch.setattr(tu, "pid_is_alive", lambda _pid: True)
+
+    def _read_text(self, encoding="utf-8"):
+        if exc is not None:
+            raise exc
+        return stat_text
+
+    monkeypatch.setattr(Path, "read_text", _read_text)
+    assert tu.pid_is_running(1234) is expected
+
+
+def test_pid_is_running_returns_false_when_not_alive(monkeypatch):
+    import plugin.tests.testing_utils as tu
+
+    monkeypatch.setattr(tu, "pid_is_alive", lambda _pid: False)
+    assert tu.pid_is_running(1234) is False
+
+
+def test_pid_is_running_skips_proc_on_non_linux(monkeypatch):
+    import plugin.tests.testing_utils as tu
+
+    monkeypatch.setattr(tu.sys, "platform", "darwin")
+    monkeypatch.setattr(tu, "pid_is_alive", lambda _pid: True)
+    monkeypatch.setattr(Path, "read_text", lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("should not read /proc")))
+    assert tu.pid_is_running(1234) is True

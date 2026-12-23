@@ -30,6 +30,7 @@ from plugin.contrib.smolagents.tools import Tool as SmolTool
 from plugin.contrib.smolagents.utils import AgentToolExecutionError
 from plugin.chatbot import smol_examples
 from plugin.chatbot.sticky_reply import StickyReplyToUserTool, interpret_sticky_final_answer
+from plugin.chatbot.tool_loop_state import format_running_tool_line
 from plugin.chatbot.web_research_chat import clip_sub_agent_history, document_open_step_chat_text
 import plugin.framework.config as config
 from plugin.framework.errors import (
@@ -361,7 +362,7 @@ class SmolAgentExecutor:
                         # Default ToolCall handling
                         if self.ctx.append_thinking_callback:
                             safe_args = format_tool_args_for_thinking(step.arguments)
-                            self.ctx.append_thinking_callback(f"Running tool: {step.name} with {safe_args}\n")
+                            self.ctx.append_thinking_callback(format_running_tool_line(step.name, safe_args))
                         if self.ctx.status_callback:
                             self.ctx.status_callback(f"Tool: {step.name}...")
 
@@ -580,7 +581,7 @@ def document_open_tool_handler(ctx: ToolContext) -> Callable[[ToolCall], None]:
             )
         if append_thinking_callback:
             safe_args = format_tool_args_for_thinking(step.arguments)
-            append_thinking_callback(f"Running tool: {step.name} with {safe_args}\n")
+            append_thinking_callback(format_running_tool_line(step.name, safe_args))
         if status_callback:
             status_callback(f"{step.name}...")
 

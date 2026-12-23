@@ -1974,7 +1974,7 @@ def test_tunnel_manager_is_running_snapshots_process():
     assert mgr.is_running is True
 
 
-def test_test_tunnel_connectivity_snapshots_public_url_and_probes_tunnel_origin(monkeypatch):
+def test_test_tunnel_connectivity_snapshots_public_url_and_probes_tunnel_origin():
     from plugin.mcp_server.tunnel import test_tunnel_connectivity
 
     mock_res = MagicMock()
@@ -2003,12 +2003,6 @@ def test_test_tunnel_connectivity_snapshots_public_url_and_probes_tunnel_origin(
         def public_url(self) -> str | None:
             return self._urls.pop(0)
 
-    monkeypatch.setattr(
-        "plugin.mcp_server.tunnel.get_config",
-        lambda k, d=None: {"mcp.host": "127.0.0.1", "mcp.use_ssl": True}.get(k, d),
-        raising=False,
-    )
-
     with (
         patch.dict("os.environ", {}, clear=True),
         patch("subprocess.run", return_value=mock_res),
@@ -2027,7 +2021,7 @@ def test_test_tunnel_connectivity_snapshots_public_url_and_probes_tunnel_origin(
 
 def test_tunnel_status_line_prefers_starting_over_stale_last_error() -> None:
     """A running retry-start reports starting rather than a stale last_error."""
-    tunnel = MagicMock(is_reconnecting=False, is_running=True, last_error="connection dropped; reconnecting...")
+    tunnel = MagicMock(spec_set=TunnelManager, is_reconnecting=False, is_running=True, last_error="connection dropped; reconnecting...")
     assert classify_tunnel_status(tunnel, None) == ("starting", None)
     line = tunnel_status_line("Cloudflare", tunnel, None, True)
     assert line == "Public tunnel via Cloudflare starting…"
@@ -2044,7 +2038,7 @@ def test_tunnel_status_line_prefers_starting_over_stale_last_error() -> None:
     ],
 )
 def test_tunnel_status_line_all_states(tunnel_attrs, public_url, tunnel_enabled, expected_state, expected_substr) -> None:
-    tunnel = MagicMock(**tunnel_attrs) if tunnel_attrs else None
+    tunnel = MagicMock(spec_set=TunnelManager, **tunnel_attrs) if tunnel_attrs else None
     if expected_state is not None:
         assert classify_tunnel_status(tunnel, public_url)[0] == expected_state
     line = tunnel_status_line("Cloudflare", tunnel, public_url, tunnel_enabled)
@@ -2056,6 +2050,6 @@ def test_tunnel_status_line_all_states(tunnel_attrs, public_url, tunnel_enabled,
 
 def test_classify_tunnel_status_reads_last_error_once() -> None:
     """A last_error cleared mid-call must not produce ("failed", None)."""
-    tunnel = MagicMock(is_reconnecting=False, is_running=False)
+    tunnel = MagicMock(spec_set=TunnelManager, is_reconnecting=False, is_running=False)
     type(tunnel).last_error = PropertyMock(side_effect=["boom", None])
     assert classify_tunnel_status(tunnel, None) == ("failed", "boom")

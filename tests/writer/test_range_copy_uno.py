@@ -730,7 +730,7 @@ def test_range_read_keeps_sequence_field_number_and_cell_xref_uno(ctx: Any, doc:
     seq_href = f'href="#refExhibit{seq_val}"'
     assert seq_href in full["content"], full["content"]
 
-    # Range starting at paragraph 3 (excluding sequence fields 1 and 2) through the table.
+    # Range starting at paragraph 3 (excluding sequence fields 1 and 2) through document end, including the closing sequence-ref paragraph.
     first_two_len = len("See Exhibit 1 end.") + 1 + len("See Exhibit 2 end.") + 1
     rng = GetDocumentContent().execute(
         tool_ctx, scope="range", start=first_two_len, end=full["document_length"]
@@ -820,3 +820,49 @@ def test_range_read_preserves_unnumbered_entry_in_numbered_builtin_style_uno(ctx
 
     writes = assert_roundtrip(ctx, doc, "list")
     assert writes >= 1
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_range_read_restores_mismatched_scratch_field_presentation_uno(ctx: Any, doc: Any) -> None:
+    """Range read restores a non-live scratch field whose presentation differs from the source doc."""
+    from plugin.tests.testing_utils import TestingFactory
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    text = doc.getText()
+    cur = text.createTextCursor()
+    master = doc.createInstance("com.sun.star.text.fieldmaster.User")
+    master.setPropertyValue("Name", "Flag")
+    master.setPropertyValue("IsExpression", True)
+    master.setPropertyValue("Value", 1.0)
+
+    user_fld = doc.createInstance("com.sun.star.text.textfield.User")
+    user_fld.attachTextFieldMaster(master)
+    text.insertString(cur, "State: ", False)
+    text.insertTextContent(cur, user_fld, False)
+    text.insertString(cur, " -> ", False)
+
+    cond = doc.createInstance("com.sun.star.text.textfield.ConditionalText")
+    cond.setPropertyValue("Condition", "Flag == 1")
+    cond.setPropertyValue("TrueContent", "BRANCH_TRUE")
+    cond.setPropertyValue("FalseContent", "BRANCH_FALSE")
+    text.insertTextContent(cur, cond, False)
+    text.insertString(cur, " end.", False)
+    doc.getTextFields().refresh()
+
+    assert cond.getPresentation(False) == "BRANCH_TRUE", cond.getPresentation(False)
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    rng_true = GetDocumentContent().execute(tool_ctx, scope="range", start=0, end=len(text.getString()))
+    assert rng_true.get("status") == "ok", rng_true
+    assert "BRANCH_TRUE" in rng_true["content"], rng_true["content"]
+    assert "BRANCH_FALSE" not in rng_true["content"], rng_true["content"]
+
+    master.setPropertyValue("Value", 0.0)
+    doc.getTextFields().refresh()
+    assert cond.getPresentation(False) == "BRANCH_FALSE", cond.getPresentation(False)
+
+    rng_false = GetDocumentContent().execute(tool_ctx, scope="range", start=0, end=len(text.getString()))
+    assert rng_false.get("status") == "ok", rng_false
+    assert "BRANCH_FALSE" in rng_false["content"], rng_false["content"]
+    assert "BRANCH_TRUE" not in rng_false["content"], rng_false["content"]

@@ -18,7 +18,7 @@ import uno
 from plugin.doc.compound_undo import undo_titles
 from plugin.doc.text_helpers import iter_elements
 from plugin.framework import i18n
-from plugin.framework.uno_context import enum_has_more
+from plugin.framework.uno_context import enum_has_more, supports_service
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import (
     TestingFactory,
@@ -370,6 +370,20 @@ def test_set_header_first_does_not_write_shared_header_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+def test_set_header_first_while_header_off_skips_without_enabling_uno(ctx, doc):
+    style, _name = _style(doc)
+    style.setPropertyValue("HeaderIsOn", False)
+    style.setPropertyValue("FooterIsOn", False)
+    style.setPropertyValue("FirstIsShared", False)
+
+    res = _set(doc, ctx, "header_first", "<p>Different first page text</p>")
+    assert res["status"] == "skipped"
+    assert res.get("mirrored") is True
+    assert style.getPropertyValue("HeaderIsOn") is False
+
+
+@native_test
+@with_native_doc("writer")
 def test_replace_emoji_in_header_uno(ctx, doc):
     from plugin.writer.page import PageReplaceHeaderFooterText
 
@@ -537,12 +551,7 @@ def test_header_data_lo_style_and_para_round_trip_uno(ctx, doc):
 
     res2 = _set(doc, ctx, "header", read)
     assert res2["status"] == "ok", res2
-    # Only read-only names may warn: on some machines the import sets a direct font that
-    # the read then reports (fonts are not written back, see _READ_ONLY_PARA_NAMES).
-    from plugin.writer.html_import_styles import _READ_ONLY_PARA_NAMES
-
-    warned = {(w["message"] if isinstance(w, dict) else w).split("'")[1] for w in res2.get("warnings", [])}
-    assert warned <= _READ_ONLY_PARA_NAMES, (res2, read)
+    assert "warnings" not in res2, (res2, read)
     para = _first_paragraph(_region_text(doc, "header"))
     assert para.getString() == "Letterhead"
     assert para.getPropertyValue("ParaStyleName") == "Header"
@@ -552,13 +561,16 @@ def test_header_data_lo_style_and_para_round_trip_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_header_unapplied_data_lo_para_is_reported_uno(ctx, doc):
-    """A paragraph-level font cannot be applied (it would flatten spans), so it warns."""
-    res = _set(doc, ctx, "footer", '<p data-lo-para="font-weight:bold">Footer</p>')
+    """A property with no paragraph counterpart warns, and the weight beside it is applied."""
+    res = _set(doc, ctx, "footer", '<p data-lo-para="font-weight:bold; letter-spacing:1pt">Footer</p>')
     assert res["status"] == "ok", res
     assert res.get("warnings") == [
-        {"code": "PARA_PROPERTY_UNSUPPORTED", "message": "data-lo-para property 'font-weight' was not applied"}
+        {"code": "PARA_PROPERTY_UNSUPPORTED", "message": "data-lo-para property 'letter-spacing' was not applied"}
     ], res
-    assert _region_text(doc, "footer").getString().strip() == "Footer"
+    footer = _region_text(doc, "footer")
+    assert footer.getString().strip() == "Footer"
+    run = next(iter_elements(_first_paragraph(footer).createEnumeration()))
+    assert run.getPropertyValue("CharWeight") == 150.0
 
 
 @native_test
@@ -811,8 +823,6 @@ def _header_structure(header):
 @native_test
 @with_native_doc("writer")
 def test_header_table_shapes_cleared_and_trailing_para_style_uno(ctx, doc):
-    from plugin.doc.text_helpers import iter_elements
-
     style, _name = _style(doc)
     style.setPropertyValue("HeaderIsOn", True)
     header = style.getPropertyValue("HeaderText")
@@ -1334,8 +1344,6 @@ def test_header_table_cell_deleted_break_stays_deleted_uno(ctx, doc):
         res = _set(doc, ctx, "header", got["content"])
         assert res["status"] == "ok", res
         accept_all_changes(doc, ctx)
-        from plugin.framework.uno_context import supports_service
-
         live_tbl = next(el for el in iter_elements(header.createEnumeration()) if supports_service(el, "com.sun.star.text.TextTable"))
         paras = [el.getString() for el in iter_elements(live_tbl.getCellByName("A1").createEnumeration())]
         assert paras == ["FirstSecond"], paras
@@ -1600,8 +1608,6 @@ def test_header_struck_logo_blocks_disable_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_header_recorded_trailing_table_without_tail_clears_uno(ctx, doc):
-    from plugin.doc.text_helpers import iter_elements
-
     style, _name = _style(doc)
     style.setPropertyValue("HeaderIsOn", True)
     header = style.getPropertyValue("HeaderText")
@@ -1813,7 +1819,6 @@ def test_header_field_round_trip_keeps_spacing_uno(ctx):
 def test_header_read_joins_paragraphs_like_accept_uno(ctx):
     import re
     import uno
-    from plugin.doc.text_helpers import iter_elements
 
     def _block_tags_and_texts(html):
         return [

@@ -34,8 +34,10 @@ from .calc_functions_util import (
     CalcText,
     MAX_GENERATED_CELLS,
     VALUE_NAN,
+    aggregate_value,
     as_2d,
     as_nonzero,
+    cell_float,
     cell_text,
     cell_value,
     clean_paired_arrays,
@@ -53,6 +55,7 @@ from .calc_functions_util import (
     is_calc_error,
     is_number,
     is_empty_in,
+    lazy_value,
     least_squares,
     match_criteria,
     multi_criteria_mask,
@@ -60,6 +63,7 @@ from .calc_functions_util import (
     npf_period_payment,
     npf_result,
     propagate_errors,
+    py_str,
     regression_inputs,
     regression_result,
     serial_to_date,
@@ -70,6 +74,7 @@ from .calc_functions_util import (
 )
 from .calc_functions_d_h import duration
 from .calc_functions_n_s import slope
+from .calc_functions_t_z import xmatch
 from .coerce import HiddenEmptyCell, is_blank_value
 
 
@@ -109,6 +114,7 @@ __all__ = [
     "intrate",
     "ipmt",
     "irr",
+    "is_empty",
     "isblank",
     "iserr",
     "iserror",
@@ -123,6 +129,7 @@ __all__ = [
     "ispmt",
     "istext",
     "jis",
+    "join",
     "kurt",
     "large",
     "lcm",
@@ -135,6 +142,7 @@ __all__ = [
     "lognormdist",
     "lookup",
     "mask",
+    "match",
     "matches",
     "max_or_zero",
     "maxa",
@@ -158,12 +166,6 @@ __all__ = [
 ]
 
 
-def _fallback(alt: Any) -> Any:
-    """The fallback of IFERROR or IFNA. A computed fallback arrives as a function, so it runs only
-    when it is used, as in Calc: IFERROR(5;1/0) is 5."""
-    return alt() if callable(alt) and not isinstance(alt, CalcRange) else alt
-
-
 def iferror(f: Callable[[], Any], alt: Any) -> Any:
     # NaN and Calc error tokens (#VALUE!, #REF!, …). A float-only check misses the tokens.
     # Re-raise InterpreterError before the broad catch so sandbox refusals are not hidden.
@@ -175,7 +177,7 @@ def iferror(f: Callable[[], Any], alt: Any) -> Any:
         raise
     except Exception:
         failed = True
-    return _fallback(alt) if failed else val
+    return lazy_value(alt) if failed else val
 
 
 def ifna(f: Callable[[], Any], alt: Any) -> Any:
@@ -195,7 +197,7 @@ def ifna(f: Callable[[], Any], alt: Any) -> Any:
         failed = True
     except (ValueError, TypeError, OverflowError):
         failed = True
-    return _fallback(alt) if failed else val
+    return lazy_value(alt) if failed else val
 
 
 def _parse_complex(val: Any) -> tuple[complex, str]:
@@ -509,9 +511,25 @@ def blank_flag(flag: Any) -> bool:
     return bool(value) and not isinstance(value, str)
 
 
+def is_empty(cell: Any) -> bool:
+    """True for an empty cell and for the text "", which A1="" in Calc takes alike (see compare_cells; pass the cell as A2:A2)."""
+    value = cell_value(cell)
+    return value is None or value == ""
+
+
+def join(*parts: Any) -> str:
+    """Calc's & over all the parts: each is written as py_str writes it, so an empty cell adds nothing.
+
+    A computed part may arrive as a function, so the leftmost error is the result.
+    """
+    return "".join(py_str(lazy_value(part)) for part in parts)
+
+
 def isblank(val: Any) -> bool:
     # ScIsEmpty (interpr1.cxx) is true only for CELLTYPE_NONE, not ="", so a one-cell range holding ""
-    # is not blank. A bare scalar goes through is_blank_value, which also counts "" as blank.
+    # is not blank here. Desktop ingress (calc_addin_data._unwrap_cell) already turns "" into None,
+    # so only a CalcRange constructed with "" directly is told apart. A bare scalar goes through
+    # is_blank_value, which also counts "" as blank.
     if isinstance(val, CalcRange):
         return val.shape == (1, 1) and val.values[0][0] is None
     return is_blank_value(val)
@@ -552,7 +570,7 @@ def _parity(val: Any) -> int | None:
     """
     try:
         # int(nan) raises ValueError, which the handler below already turns into not-even / not-odd
-        return int(float(cell_value(val)))
+        return int(cell_float(val))
     except (ValueError, TypeError, OverflowError):
         return None
 
@@ -848,7 +866,7 @@ def lookup(lookup_val: Any, *args: Any) -> Any:
     # not become the text "None". A miss is #N/A, not Python None.
     if not args:
         return "#N/A"
-    lookup_val = cell_value(lookup_val)
+    lookup_val = cell_value(aggregate_value(lookup_val))
     err = first_error([lookup_val])
     if err is not None:
         return err
@@ -870,6 +888,12 @@ def lookup(lookup_val: Any, *args: Any) -> Any:
     if best_idx is None or best_idx >= len(result):
         return "#N/A"
     return found_cell(result[best_idx], args[-1], HiddenEmptyCell)
+
+
+def match(lookup_val: Any, lookup_arr: Any, match_mode: int | float = 0) -> float | str:
+    """Calc MATCH (ScMatch, interpr1.cxx): like xmatch, except an empty VLOOKUP/HLOOKUP/LOOKUP
+    result is the value 0 (GetStackType reports ScEmptyCellToken as svDouble)."""
+    return xmatch(aggregate_value(lookup_val), lookup_arr, match_mode)
 
 
 def _a_extreme(args: tuple[Any, ...], reduce: Callable[[np.ndarray], Any]) -> float:

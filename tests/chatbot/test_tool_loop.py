@@ -688,7 +688,7 @@ def _run_captured_llm_worker(spawn):
     item = q.get(timeout=1)
     assert item[0] == StreamQueueKind.STOPPED
     assert q.empty()
-    batched._timer.stop()
+    batched.discard()
 
 
 def test_llm_worker_keeps_spawn_scope_after_next_send():
@@ -766,7 +766,7 @@ def test_retry_status_restored_on_first_chunk():
     ):
         ToolCallingMixin.spawn_llm_worker(panel, batched, client, 100, [], 0)
         started[0]()
-    batched._timer.stop()
+    batched.discard()
 
     items = _drain_items(q)
     assert [item[0] for item in items] == [
@@ -806,7 +806,7 @@ def test_retry_status_restored_on_first_chunk_final_stream():
     ):
         ToolCallingMixin.spawn_final_stream(panel, batched, client, 100)
         started[0]()
-    batched._timer.stop()
+    batched.discard()
 
     items = _drain_items(q)
     assert [item[0] for item in items] == [
@@ -838,7 +838,7 @@ def test_spawn_final_stream_passes_active_tools_and_tool_choice_none():
     ):
         ToolCallingMixin.spawn_final_stream(panel, batched, client, 100, tools=tools)
         started[0]()
-    batched._timer.stop()
+    batched.discard()
 
     client.stream_chat_response.assert_called_once()
     assert client.stream_chat_response.call_args.kwargs["tools"] == tools
@@ -870,7 +870,7 @@ def test_chunk_callbacks_post_resume_status_after_retry():
     content_cb("hi")
     content_cb("there")
     batched.flush()
-    batched._timer.stop()
+    batched.discard()
     emitted = []
     while not raw_q.empty():
         emitted.append(raw_q.get_nowait())
@@ -945,7 +945,7 @@ def test_tool_loop_lane_status_callback_queues_status() -> None:
                 strip_round_0_image=False,
             )
     finally:
-        batched._timer.stop()
+        batched.discard()
 
     assert captured["resume_status"] == "Thinking..."
     assert callable(captured["status_callback"])

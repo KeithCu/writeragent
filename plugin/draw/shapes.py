@@ -521,7 +521,7 @@ def _is_valid_size(size: Any, shape_type: str | None = None) -> bool:
     return _is_point_shape(shape_type) or (width > 0 and height > 0)
 
 
-def create_shape(doc: Any, page: Any, shape_type: str, position: Any, size: Any, custom_shape_type: str | None = None, *, writer: bool = False) -> Any:
+def create_shape(doc: Any, page: Any, shape_type: str, position: Any, size: Any, custom_shape_type: str | None = None, *, writer: bool) -> Any:
     """Safely create shape with error handling.
 
     Shapes are created via the document's factory (``doc.createInstance``);
@@ -978,8 +978,8 @@ class UpsertShape(_AnyDocumentShapeTool):
     description: str = (
         "Create or edit a shape on a page. Returns a dict with `name` (the assigned or existing shape Name; "
         "empty when editing an unnamed shape), `index`, `page`, and `bbox` when readable. "
-        "When filling a paper-form blank, edit by shape Name from shape_get_tree — draw-page index shifts when "
-        "other shapes sit between fields. Call page_get_info for paper size, margins, and printable area. "
+        "When filling a paper-form blank on Draw/Impress, edit by shape Name from the shape tree — draw-page index shifts when "
+        "other shapes sit between fields. On Writer/Draw/Impress, check page info for paper size, margins, and printable area. "
         "Polygon example: action='create', shape_type='polygon', "
         "points=[[0, 0], [5000, 0], [2500, 4000]], origin='page', fill_color='#FF6600', line_style='none'."
     )
@@ -2169,6 +2169,7 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
             # Invalidate once after unlock so Writer paints the whole batch in one pass.
             _try_writer_invalidate_and_pump(ctx.doc)
 
+        # Read each object's own ZOrder; a Name->slot map (_top_level_slots) can point at the wrong shape after renames.
         for entry, shape_obj in tracked_entries:
             live_obj = _live_shape(page, shape_obj, entry["name"])
             entry["index"] = int(live_obj.getPropertyValue("ZOrder"))

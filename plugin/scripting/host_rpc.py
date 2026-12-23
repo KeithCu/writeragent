@@ -256,7 +256,8 @@ def _format_script_api_catalog_cached(domains_tuple: tuple[str, ...]) -> str:
 def _live_shape_help_header(script_session_id: str | None) -> str:
     """Return live page size, margins, and printable area for ``wa.help()``, or ``''`` when unreadable or unmarshalable."""
     if in_sync_host_dispatch() and not main.is_current():
-        # Main thread is waiting on this sync dispatch, so main.call would deadlock.
+        # QueueExecutor.call refuses off-main calls inside a sync host dispatch
+        # (logs at ERROR and raises RuntimeError) because the main thread is waiting on it.
         return ""
 
     def _read() -> str:
@@ -427,9 +428,9 @@ def execute_tool(
         )
     if tool_name in _NAMED_SCRIPT_TOOLS:
         # Inside a synchronous host dispatch off the main thread, the main thread
-        # is waiting on this one, so main.call would deadlock (thread_guard.sync_host_dispatch).
-        # =PY() recalc never reaches here: its allowlist is empty and refused above.
-        # User scripts are a config dict. Document scripts need UNO.
+        # is waiting on this one, so QueueExecutor.call refuses (logs at ERROR and
+        # raises RuntimeError). =PY() recalc never reaches here: its allowlist is
+        # empty and refused above. User scripts are a config dict; document scripts need UNO.
         if in_sync_host_dispatch() and not main.is_current():
             return _dispatch_named_script(tool_name, payload, allow_document=False)
 

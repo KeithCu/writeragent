@@ -30,7 +30,7 @@ from plugin.tests.testing_utils import (
     writer_services_tool_context,
 )
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
-from tests.writer.doc_builders import accept_all_changes, reject_all_changes
+from tests.writer.doc_builders import accept_all_changes, list_redlines, reject_all_changes
 
 from plugin.writer.images.image_tools import (
     _file_url_for_path,
@@ -1510,7 +1510,6 @@ def test_set_header_refuses_unrecorded_rewrite_over_pending_changes_uno(ctx, doc
 @with_native_doc("writer", reuse=False)
 def test_set_header_in_record_mode_is_tracked_and_rejects_uno(ctx, doc):
     from plugin.framework.config import get_config, save
-    from tests.writer.doc_builders import list_redlines
 
     prev = get_config("doc.agent_edit_review_mode")
     save({"doc.agent_edit_review_mode": "record"})
@@ -1675,10 +1674,7 @@ def test_replace_header_footer_single_match_refuses_while_undo_locked_uno(ctx, d
     assert undo_titles(doc) == titles_before
 
 
-@native_test
-@with_native_doc("writer", reuse=False)
-def test_set_footer_warns_about_fields_it_cannot_recreate_uno(ctx, doc):
-    """page_set_header_footer_text emits FIELD_NOT_RESTORED for live fields outside HEADER_FIELD_SPECS."""
+def _footer_with_description_and_page_field(doc, *, include_user_field=False):
     doc.getDocumentProperties().Description = "Matter 1234"
     style, _ = _style(doc)
     style.setPropertyValue("FooterIsOn", True)
@@ -1686,34 +1682,46 @@ def test_set_footer_warns_about_fields_it_cannot_recreate_uno(ctx, doc):
     footer.setString("Ref ")
     cur = footer.createTextCursor()
     cur.gotoEnd(False)
-    master = doc.createInstance("com.sun.star.text.fieldmaster.User")
-    master.setPropertyValue("Name", "Client")
-    master.setPropertyValue("Content", "Acme")
-    uf = doc.createInstance("com.sun.star.text.textfield.User")
-    uf.attachTextFieldMaster(master)
-    footer.insertTextContent(cur, uf, False)
+    if include_user_field:
+        master = doc.createInstance("com.sun.star.text.fieldmaster.User")
+        master.setPropertyValue("Name", "Client")
+        master.setPropertyValue("Content", "Acme")
+        uf = doc.createInstance("com.sun.star.text.textfield.User")
+        uf.attachTextFieldMaster(master)
+        footer.insertTextContent(cur, uf, False)
     footer.insertTextContent(cur, doc.createInstance("com.sun.star.text.textfield.docinfo.Description"), False)
     footer.insertString(cur, " p ", False)
     pn = doc.createInstance("com.sun.star.text.textfield.PageNumber")
     pn.setPropertyValue("SubType", uno.Enum("com.sun.star.text.PageNumberType", "CURRENT"))
     footer.insertTextContent(cur, pn, False)
     doc.getTextFields().refresh()
-    text_before = footer.getString()
+    return footer
 
+
+def _read_footer_without_description_span(doc, ctx):
     tctx = writer_services_tool_context(doc, ctx)
     read_res = PageGetHeaderFooterText().execute(
         tctx, style="Standard", region="footer", include_images=False
     )
     assert read_res.get("status") == "ok", read_res
-
-    # Replacement content that drops the unrestorable <span title="description"> span
-    # triggers the FIELD_NOT_RESTORED warning (keeping the span is refused). The User
-    # field (Acme) has no span in the read, so it is reported whatever the content does.
-    dropped_span_html = re.sub(
+    return re.sub(
         r'<span\b[^>]*\btitle="description"[^>]*>(.*?)</span>',
         r"\1",
         read_res["content"],
     )
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_set_footer_warns_about_fields_it_cannot_recreate_uno(ctx, doc):
+    """page_set_header_footer_text emits FIELD_NOT_RESTORED for live fields outside HEADER_FIELD_SPECS."""
+    footer = _footer_with_description_and_page_field(doc, include_user_field=True)
+    text_before = footer.getString()
+
+    # Replacement content that drops the unrestorable <span title="description"> span
+    # triggers the FIELD_NOT_RESTORED warning (keeping the span is refused). The User
+    # field (Acme) has no span in the read, so it is reported whatever the content does.
+    dropped_span_html = _read_footer_without_description_span(doc, ctx)
     set_res = _set_text(doc, ctx, "footer", dropped_span_html)
     assert set_res.get("status") == "ok", set_res
     warnings = [w for w in (set_res.get("warnings") or []) if w.get("code") == "FIELD_NOT_RESTORED"]
@@ -1737,31 +1745,8 @@ def test_set_footer_warns_about_fields_it_cannot_recreate_uno(ctx, doc):
 @with_native_doc("writer", reuse=False)
 def test_set_footer_keeps_field_not_restored_when_shape_walk_fails_uno(ctx, doc):
     """page_set_header_footer_text keeps FIELD_NOT_RESTORED even if the draw-page shape walk would fail."""
-    doc.getDocumentProperties().Description = "Matter 1234"
-    style, _ = _style(doc)
-    style.setPropertyValue("FooterIsOn", True)
-    footer = style.getPropertyValue("FooterText")
-    footer.setString("Ref ")
-    cur = footer.createTextCursor()
-    cur.gotoEnd(False)
-    footer.insertTextContent(cur, doc.createInstance("com.sun.star.text.textfield.docinfo.Description"), False)
-    footer.insertString(cur, " p ", False)
-    pn = doc.createInstance("com.sun.star.text.textfield.PageNumber")
-    pn.setPropertyValue("SubType", uno.Enum("com.sun.star.text.PageNumberType", "CURRENT"))
-    footer.insertTextContent(cur, pn, False)
-    doc.getTextFields().refresh()
-
-    tctx = writer_services_tool_context(doc, ctx)
-    read_res = PageGetHeaderFooterText().execute(
-        tctx, style="Standard", region="footer", include_images=False
-    )
-    assert read_res.get("status") == "ok", read_res
-
-    dropped_span_html = re.sub(
-        r'<span\b[^>]*\btitle="description"[^>]*>(.*?)</span>',
-        r"\1",
-        read_res["content"],
-    )
+    _footer_with_description_and_page_field(doc)
+    dropped_span_html = _read_footer_without_description_span(doc, ctx)
     with unittest.mock.patch("plugin.writer.page._region_shapes", side_effect=RuntimeError("shape read failed")):
         set_res = _set_text(doc, ctx, "footer", dropped_span_html)
     assert set_res.get("status") == "ok", set_res

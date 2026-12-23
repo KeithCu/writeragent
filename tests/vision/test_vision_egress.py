@@ -13,6 +13,7 @@ import pytest
 from plugin.doc.visual_helpers import GraphicEntry
 from plugin.framework.errors import DocumentDisposedError, ToolExecutionError
 from plugin.vision.vision_egress import (
+    _should_step_over_as_char_graphic,
     insert_vision_result,
     is_vision_result,
     source_image_note,
@@ -486,6 +487,20 @@ def test_prepare_vision_writer_insert_does_not_step_over_following_text():
     # Only the post-paragraph-break goRight.
     assert cursor.goRight.call_args_list == [call(1, False)]
     text.insertControlCharacter.assert_called_once_with(cursor, 0, False)
+
+
+def test_should_step_over_as_char_graphic_reraises_disposed_and_hides_other_errors():
+    graphic = _as_char_graphic(MagicMock())
+    cursor = MagicMock()
+    probe = _probe_range(on_graphic=True)
+    cursor.getText.return_value.createTextCursorByRange.return_value = probe
+
+    with patch("plugin.vision.vision_egress._range_holds_as_char_graphic", side_effect=DocumentDisposedError("gone")):
+        with pytest.raises(DocumentDisposedError):
+            _should_step_over_as_char_graphic(cursor, graphic)
+
+    with patch("plugin.vision.vision_egress._range_holds_as_char_graphic", side_effect=RuntimeError("boom")):
+        assert _should_step_over_as_char_graphic(cursor, graphic) is False
 
 
 @patch("plugin.writer.recorded_edit.review_recording_enabled", return_value=False)

@@ -17,6 +17,7 @@ import pytest
 from plugin.app import get_tools
 from plugin.framework.doc_type import DocumentType
 from plugin.framework.errors import name_miss_details
+from plugin.tests.testing_utils import mark_calc
 from tests.harness.strip_bundle import skip_if_release_build
 
 from plugin.calc.charts import (
@@ -214,16 +215,9 @@ def _empty_uno_struct(*_args, **_kwargs):
     return SimpleNamespace()
 
 
-def _calc_doc() -> MagicMock:
-    """A Calc model stand-in: ``supportsService`` answers True only for SpreadsheetDocument."""
-    doc = MagicMock()
-    doc.supportsService.side_effect = lambda s: s == "com.sun.star.sheet.SpreadsheetDocument"
-    return doc
-
-
 def _calc_chart_create_parts():
     ctx = MagicMock()
-    ctx.doc = _calc_doc()
+    ctx.doc = mark_calc(MagicMock())
     sheet = MagicMock()
     sheet.getName.return_value = "Sheet1"
     charts = MagicMock()
@@ -402,7 +396,7 @@ def test_edit_legend_failure_does_not_remove_existing_chart():
     from plugin.calc.charts import _drop_failed_chart_insert
 
     ctx = MagicMock()
-    ctx.doc = _calc_doc()
+    ctx.doc = mark_calc(MagicMock())
     with (
         patch.object(SheetCharts, "find", return_value=ChartRef(MagicMock(), MagicMock(), "calc_sheet")),
         patch("plugin.calc.charts._chart_document_from_host", return_value=MagicMock()),
@@ -568,7 +562,7 @@ def test_upsert_edit_disposal_is_not_chart_edit_error():
     chart_obj = MagicMock()
     chart_doc = MagicMock()
     chart_doc.setDiagram.side_effect = DisposedException("gone")
-    ctx: Any = SimpleNamespace(doc=_calc_doc())
+    ctx: Any = SimpleNamespace(doc=mark_calc(MagicMock()))
     with (
         patch.object(SheetCharts, "find", return_value=ChartRef(chart_obj, MagicMock(), "calc_sheet")),
         patch("plugin.calc.charts._chart_document_from_host", return_value=chart_doc),
@@ -828,8 +822,7 @@ def test_styling_logging_counts_not_payloads(caplog):
 
 
 def test_calc_edit_updates_data_range_and_headers():
-    doc = MagicMock()
-    doc.supportsService.side_effect = lambda s: s == "com.sun.star.sheet.SpreadsheetDocument"
+    doc = mark_calc(MagicMock())
     sheet = MagicMock()
     sheet.getName.return_value = "Sheet1"
 
@@ -865,8 +858,7 @@ def test_calc_edit_updates_data_range_and_headers():
 
 
 def test_calc_edit_range_error_does_not_call_set_diagram():
-    doc = MagicMock()
-    doc.supportsService.side_effect = lambda s: s == "com.sun.star.sheet.SpreadsheetDocument"
+    doc = mark_calc(MagicMock())
     sheet = MagicMock()
     sheet.getName.return_value = "Sheet1"
 
@@ -897,8 +889,7 @@ def test_calc_edit_range_error_does_not_call_set_diagram():
 
 
 def test_calc_edit_missing_sheet_in_data_range_is_uno_object_error():
-    doc = MagicMock()
-    doc.supportsService.side_effect = lambda s: s == "com.sun.star.sheet.SpreadsheetDocument"
+    doc = mark_calc(MagicMock())
     sheet = MagicMock()
     sheet.getName.return_value = "Sheet1"
 
@@ -1003,8 +994,7 @@ def test_calc_create_valid_position_sets_rect_and_creates():
 
 
 def test_calc_edit_position_warns_and_does_not_move():
-    doc = MagicMock()
-    doc.supportsService.side_effect = lambda s: s == "com.sun.star.sheet.SpreadsheetDocument"
+    doc = mark_calc(MagicMock())
     sheet = MagicMock()
     chart_obj = MagicMock()
     chart_doc = MagicMock()
@@ -1035,8 +1025,7 @@ def test_unsupported_dim3d_yields_warning():
 
 
 def test_chart_upsert_name_hit_edits_without_create():
-    doc = MagicMock()
-    doc.supportsService.side_effect = lambda s: s == "com.sun.star.sheet.SpreadsheetDocument"
+    doc = mark_calc(MagicMock())
     sheet = MagicMock()
     chart_obj = MagicMock()
     chart_doc = MagicMock()
@@ -1056,7 +1045,6 @@ def test_chart_upsert_name_hit_edits_without_create():
 
 def test_chart_upsert_name_miss_calc_create_uses_requested_name():
     _tool_unused, ctx, charts, chart_doc, bridge = _calc_chart_create_parts()
-    ctx.doc.supportsService.side_effect = lambda s: s == "com.sun.star.sheet.SpreadsheetDocument"
     with (
         patch("plugin.calc.charts.CalcBridge", return_value=bridge),
         patch("plugin.calc.charts._chart_document_from_host", return_value=chart_doc),
@@ -1084,7 +1072,6 @@ def test_chart_upsert_name_miss_without_create_fields_not_found():
 
 def test_chart_upsert_create_sets_created_flag():
     _tool_unused, ctx, charts, chart_doc, bridge = _calc_chart_create_parts()
-    ctx.doc.supportsService.side_effect = lambda s: s == "com.sun.star.sheet.SpreadsheetDocument"
     with (
         patch("plugin.calc.charts.CalcBridge", return_value=bridge),
         patch("plugin.calc.charts._chart_document_from_host", return_value=chart_doc),
@@ -1330,8 +1317,7 @@ def _two_sheet_calc_doc_for_cross_sheet_charts():
     sheets.hasByName.side_effect = lambda n: n in ("Sheet1", "Data")
     sheets.getByName.side_effect = lambda n: sheet1 if n == "Sheet1" else data_sheet
 
-    doc = MagicMock()
-    doc.supportsService.side_effect = lambda s: s == "com.sun.star.sheet.SpreadsheetDocument"
+    doc = mark_calc(MagicMock())
     doc.getSheets.return_value = sheets
     doc.getCurrentController.return_value.getActiveSheet.return_value = sheet1
     return doc, sheet1, data_sheet, charts, chart_obj, chart_doc, addr

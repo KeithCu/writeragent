@@ -28,23 +28,14 @@ from plugin.ppt_master.pptx_build import (
     ensure_project_pptx,
     find_project_pptx,
 )
-from plugin.tests.testing_utils import pid_is_alive
+from plugin.tests.testing_utils import pid_is_alive, pid_is_running
 
 
 def _wait_grandchild_gone(gpid: int, timeout: float = 5.0) -> bool:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if not pid_is_alive(gpid):
+        if not pid_is_running(gpid):
             return True
-        if sys.platform.startswith("linux"):
-            try:
-                state = Path(f"/proc/{gpid}/stat").read_text().split()[2]
-            except (FileNotFoundError, ProcessLookupError):
-                return True
-            except OSError:
-                state = ""
-            if state == "Z":
-                return True
         time.sleep(0.05)
     return False
 

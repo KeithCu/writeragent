@@ -1235,7 +1235,7 @@ def test_sentence_pipeline_consumer_error_unblocks_producer(tmp_path, max_clips)
         time.sleep(0.15)
         raise RuntimeError("player exploded")
 
-    track_bg, producer_threads = _tts_prefetch_interceptor()
+    track_bg, producer_handles = _tts_prefetch_interceptor()
 
     utt = tts._begin_utterance()
 
@@ -1253,11 +1253,11 @@ def test_sentence_pipeline_consumer_error_unblocks_producer(tmp_path, max_clips)
                     None,
                     utt,
                 )
-        assert producer_threads
-        thread, done = producer_threads[0]
+        assert producer_handles
+        handle, done = producer_handles[0]
         assert done.wait(2)
-        thread.join(1)
-        assert not thread.is_alive()
+        handle.join(1)
+        assert not handle.is_alive()
         assert list(tmp_path.glob("*.wav")) == []
         assert tts._current is None or tts._current.ready is None
     finally:
@@ -1908,9 +1908,9 @@ def test_speak_text_async_on_complete_fires_when_worker_raises():
     real_bg = tts.run_in_background
 
     def _tracking_bg(fn, *args, **kwargs):
-        t = real_bg(fn, *args, **kwargs)
-        handles.append(t)
-        return t
+        handle = real_bg(fn, *args, **kwargs)
+        handles.append(handle)
+        return handle
 
     try:
         with patch("plugin.framework.config.get_config", side_effect=_cfg), \
@@ -2054,9 +2054,9 @@ def test_speak_text_async_endpoint_invalid_url_no_model_falls_back_to_system_spe
     real_bg = tts.run_in_background
 
     def _tracking_bg(fn, *args, **kwargs):
-        t = real_bg(fn, *args, **kwargs)
-        handles.append(t)
-        return t
+        handle = real_bg(fn, *args, **kwargs)
+        handles.append(handle)
+        return handle
 
     try:
         with patch("plugin.audio.tts_service._speak_system") as system, \

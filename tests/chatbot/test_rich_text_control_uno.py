@@ -150,7 +150,8 @@ def test_rich_text_control_cell_link_emoji_offset(ctx):
     assert ctx is not None
 
     from plugin.calc.navigation import cell_link_registry
-    from plugin.chatbot.rich_text_paste import _utf16_units, append_formatted_row
+    from plugin.chatbot.rich_text_paste import append_formatted_row
+    from plugin.framework.text_tokens import utf16_units
 
     dlg, control = _create_test_dialog_with_rich_control(ctx)
     try:
@@ -160,7 +161,7 @@ def test_rich_text_control_cell_link_emoji_offset(ctx):
         assert len(spans) == 1
         start, end, addr = spans[0]
         assert addr == "Sheet1.A1"
-        assert end - start == _utf16_units("Sheet1.A1")
+        assert end - start == utf16_units("Sheet1.A1")
         model = control.getModel()
         full_len = len((model.Text or "").encode("utf-16-le")) // 2
         assert end <= full_len

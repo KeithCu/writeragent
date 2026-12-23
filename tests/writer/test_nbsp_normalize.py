@@ -68,9 +68,42 @@ def test_normalize_nbsp_text(text, prev_char, expected):
             "\xa0\xa0By: Bob  end",
         ),
         ("old", "new \xa0spaces and\xa0nbsp", ".", "new  spaces and\xa0nbsp"),
+        ("The  2\xa0", "The \xa0\xa0", "", "The  \xa0"),
     ],
 )
 def test_normalize_replaced_nbsp_preserves_existing_doc_nbsp(old_text, new_text, prev_char, expected):
     from plugin.writer.nbsp_normalize import normalize_replaced_nbsp
 
     assert normalize_replaced_nbsp(old_text, new_text, prev_char=prev_char) == expected
+
+
+# Guards the quadratic full-text SequenceMatcher(autojunk=False) stall on long paragraphs.
+@pytest.mark.parametrize(
+    ("prefix", "mid_old", "mid_new", "suffix", "expected_mid"),
+    [
+        ("a" * 500 + "\xa0x", "foo", "\xa0bar", "b" * 500, "\xa0bar"),
+        ("a" * 500 + "\xa0 ", "foo", "\xa0bar", "b" * 500, " bar"),
+        ("a" * 500 + "\xa0\n", "foo", "\xa0bar", "b" * 500, " bar"),
+        ("a" * 500 + "\xa0", "foo", " \xa0bar", "b" * 500, "  bar"),
+    ],
+)
+def test_normalize_replaced_nbsp_strips_common_prefix_and_suffix(
+    monkeypatch, prefix, mid_old, mid_new, suffix, expected_mid,
+):
+    import difflib
+
+    from plugin.writer.nbsp_normalize import normalize_replaced_nbsp
+
+    seen: list[tuple[int, int, bool]] = []
+    real_matcher = difflib.SequenceMatcher
+
+    def _spy(isjunk, a, b, autojunk=True):
+        seen.append((len(a), len(b), autojunk))
+        return real_matcher(isjunk, a, b, autojunk=autojunk)
+
+    monkeypatch.setattr(difflib, "SequenceMatcher", _spy)
+
+    out = normalize_replaced_nbsp(prefix + mid_old + suffix, prefix + mid_new + suffix)
+
+    assert seen == [(len(mid_old), len(mid_new), False)]
+    assert out == prefix + expected_mid + suffix

@@ -539,12 +539,11 @@ def test_show_text_input_dialog_disposes_when_prepare_raises():
     dlg.dispose.assert_called_once()
 
 
-def test_copy_to_clipboard_log_does_not_include_payload(caplog, monkeypatch):
+def test_copy_to_clipboard_log_does_not_include_payload(caplog):
     skip_if_release_build("log.info stripped in release bundle")
     import logging
     from plugin.chatbot.dialogs import copy_to_clipboard
 
-    monkeypatch.setattr("plugin.chatbot.dialogs.DataFlavor", MagicMock)
     with caplog.at_level(logging.INFO, logger="plugin.chatbot.dialogs"):
         assert copy_to_clipboard(MagicMock(), "SECRET_PAYLOAD") is True
     assert caplog.records

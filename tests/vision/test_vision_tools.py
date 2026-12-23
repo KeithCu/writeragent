@@ -12,6 +12,7 @@ import pytest
 
 from plugin.framework.service import ServiceRegistry
 from plugin.framework.tool import ToolRegistry
+from plugin.tests.testing_utils import mark_calc
 from plugin.vision.vision_availability import (
     filter_unavailable_delegate_domains,
     filter_vision_specialized_tools,
@@ -28,9 +29,7 @@ def writer_doc():
 
 @pytest.fixture
 def calc_doc():
-    doc = MagicMock()
-    doc.supportsService.side_effect = lambda svc: svc == "com.sun.star.sheet.SpreadsheetDocument"
-    return doc
+    return mark_calc(MagicMock())
 
 
 @pytest.fixture

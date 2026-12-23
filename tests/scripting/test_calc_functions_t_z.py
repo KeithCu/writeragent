@@ -1090,3 +1090,19 @@ def test_vlookup_column_given_as_the_text_true():
     # poi-lookup-test-cases VL-oddArgs B18: the column index cell holds the text TRUE, which Calc reads as 1.
     table = [[47.0, "a"], [48.0, "b"]]
     assert calc.vlookup(47.0, table, "TRUE", False) == 47.0
+
+
+def test_match_and_xmatch_do_not_match_number_against_text_cell():
+    zero_col = CalcRange([["0"], [0.0]])
+    assert calc.match(0, zero_col, 0) == 2.0
+    assert calc.xmatch(0, zero_col, 0) == 2.0
+    assert calc.xlookup(0, zero_col, CalcRange([["text"], ["num"]])) == "num"
+
+    miss = calc.match(5, CalcRange([["5"]]), 0)
+    assert isinstance(miss, float) and math.isnan(miss) and nan_error_code(miss) == 0x7FFF
+
+    # Calc MATCH type 1 (exact or next smaller) is match_mode -1 in the helpers.
+    assert calc.match(4, CalcRange([[1.0], ["3"], [5.0]]), -1) == 1.0
+    assert calc.xmatch(2, CalcRange([["3"], [5.0]]), 1) == 2.0
+    # Text "5" still matches numeric cell 5.
+    assert calc.match("5", CalcRange([[5.0]]), 0) == 1.0

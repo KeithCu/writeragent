@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from plugin.framework.errors import ToolExecutionError
 from tests.testing_utils import DisposedException, FakeUndoManager, FakeUnoEnum
 
 
@@ -160,8 +161,6 @@ class FakeParentTable(FakeTable):
 
 
 def _ctx(tables):
-    from plugin.tests.testing_utils import FakeUndoManager
-
     undo_mgr = FakeUndoManager()
     doc = SimpleNamespace(
         getTextTables=lambda: FakeTables(tables),
@@ -885,7 +884,6 @@ def test_table_insert_draw_non_numeric_rows_columns():
     """Bug 2: TableInsert schema rejects non-integer rows/columns, and Draw table dims < 1 are rejected."""
     from unittest.mock import MagicMock
     from plugin.draw.tables import insert_draw_table
-    from plugin.framework.errors import ToolExecutionError
 
     doc = MagicMock()
     doc.supportsService.side_effect = lambda s: s in ("com.sun.star.drawing.DrawingDocument", "com.sun.star.presentation.PresentationDocument")
@@ -1089,7 +1087,6 @@ def test_cell_content_crlf_empty_paragraphs_is_empty():
 def test_nesting_for_reads_parent_text_when_anchor_text_is_none():
     body = FakeBodyText()
     target = FakeTable(1, 1, cells={"A1": "ok"}, name="T", anchor_text=body)
-    target.getAnchor = lambda: SimpleNamespace(getText=lambda: None)
 
     class ExplodingTable:
         def getCellNames(self):

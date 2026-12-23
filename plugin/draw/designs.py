@@ -52,7 +52,7 @@ from plugin.draw.bridge import page_size
 from plugin.draw.design_look import derive_otp_look
 from plugin.draw.masters import find_master, iter_masters
 from plugin.draw.otp_zip import extract_member, norm_zip_name, read_member
-from plugin.draw.shape_clone import clone_shape, copy_prop, fill_style_kind, read_prop
+from plugin.draw.shape_clone import FILL_STYLE_PROPS, clone_shape, copy_prop, fill_style_kind, read_prop
 from plugin.framework.tool import ToolBase, ToolContext
 from plugin.framework.errors import available_miss_details, best_effort, is_disposal
 from plugin.framework.scratch_writer import close_scratch_document, load_scratch_document
@@ -326,13 +326,6 @@ def _clear_master_shapes(master: Any) -> int:
     return removed
 
 
-_MASTER_BG_FILL_PROPS: dict[str, tuple[str, str | None]] = {
-    "solid": ("FillColor", None),
-    "gradient": ("FillGradient", "FillTransparenceGradient"),
-    "hatch": ("FillHatch", None),
-}
-
-
 def _clone_master_background(dest_master: Any, src_master: Any, warnings: list[str]) -> None:
     """Reconstruct page background without assigning source Background object."""
     src_bg = read_prop(src_master, "Background")
@@ -347,7 +340,7 @@ def _clone_master_background(dest_master: Any, src_master: Any, warnings: list[s
         warnings.append(f"fill {kind} not copied on master")
         return
 
-    fill_spec = _MASTER_BG_FILL_PROPS.get(kind)
+    fill_spec = FILL_STYLE_PROPS.get(kind)
     if fill_spec is None:
         warnings.append(f"fill {kind} not copied on master")
         return
@@ -669,7 +662,9 @@ def _cleanup_previous_same_named_masters(dest_doc: Any, new_master: Any, design_
 def apply_design_to_current_doc(uno_ctx: Any, dest_doc: Any, design: dict[str, str]) -> dict[str, Any]:
     """Import a shipped ``.otp`` master into *dest_doc* and assign it to all slides."""
     try:
-        is_ro = bool(callable(getattr(dest_doc, "isReadonly", None)) and dest_doc.isReadonly() is True)
+        # Every Impress model implements XStorable. On a closed document SfxBaseModel::isReadonly
+        # (sfx2/source/doc/sfxbasemodel.cxx:1620) raises DisposedException, which the is_disposal branch below re-raises.
+        is_ro = dest_doc.isReadonly() is True
     except Exception as ro_exc:
         if is_disposal(ro_exc):
             raise

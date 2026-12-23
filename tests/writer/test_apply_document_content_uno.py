@@ -4,6 +4,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Native UNO integration tests for view-selection preservation in apply_document_content."""
 
+import base64
+
 import uno
 from com.sun.star.style.BreakType import PAGE_BEFORE
 
@@ -13,6 +15,7 @@ from plugin.tests.testing_utils import (
     logo_32_path,
     native_writer_tool_context,
     pinned_writer_tool_context,
+    png_bytes,
     with_native_doc,
 )
 from plugin.writer import review_authors, write_report
@@ -23,19 +26,26 @@ from tests.writer.doc_builders import (
     body_paragraphs,
     body_texts,
     find_first,
+    insert_named_table,
     list_redline_types,
     list_redlines,
     recording_as,
     reject_all_changes,
     reset_body,
     review_mode,
+    seed_styled_body,
     seed_three_paras,
+    strike_substring,
     tagged_runs,
 )
 from tests.writer.roundtrip import roundtrip
 from com.sun.star.awt import Size
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PAGE, AT_PARAGRAPH
+
+
+_TINY_PNG = png_bytes(1, 1)
+_TINY_PNG_B64 = base64.b64encode(_TINY_PNG).decode("ascii")
 
 
 def _clear_body(doc):
@@ -612,16 +622,13 @@ def test_full_document_leading_table_rolls_back_on_import_failure_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_full_document_leading_table_with_image_placeholder_uno(ctx, doc):
-    import base64
     import os
     import tempfile
     from plugin.framework.config import get_config, save
     from plugin.framework.uno_context import execute_dispatch
     from plugin.writer.html_export import document_to_content
 
-    png = base64.b64decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
-    )
+    png = _TINY_PNG
     tctx = native_writer_tool_context(doc, ctx)
     controller = doc.getCurrentController()
     flag = "doc.agent_edit_review_mode"
@@ -740,7 +747,6 @@ def test_full_document_leading_table_with_image_placeholder_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_selection_spans_table_hidden_section_table_verify_and_titled_pic_uno(ctx, doc):
-    import base64
     import os
     import tempfile
     from unittest.mock import patch
@@ -891,9 +897,7 @@ def test_selection_spans_table_hidden_section_table_verify_and_titled_pic_uno(ct
 
     # 5. Titled picture round-trips through full_document without duplicating title text.
     _clear_body(doc)
-    png = base64.b64decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
-    )
+    png = _TINY_PNG
     fd, img_path = tempfile.mkstemp(suffix=".png")
     os.close(fd)
     with open(img_path, "wb") as f:
@@ -1190,16 +1194,13 @@ def test_before_after_markup_decodes_html5_entities_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_linked_picture_round_trip_uno(ctx, doc):
-    import base64
     import os
     import re
     import tempfile
     from plugin.writer.html_export import document_to_content
 
     tctx = native_writer_tool_context(doc, ctx)
-    png = base64.b64decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
-    )
+    png = _TINY_PNG
     fd, img_path = tempfile.mkstemp(suffix=".png")
     os.close(fd)
     with open(img_path, "wb") as f:
@@ -1836,14 +1837,11 @@ def test_full_document_recorded_table_only_leading_section_uno(ctx, doc):
 @with_native_doc("writer")
 @roundtrip
 def test_outline_picture_link_round_trips_full_document_uno(ctx, doc):
-    import base64
     import os
     import tempfile
     from plugin.writer.html_export import document_to_content
 
-    png = base64.b64decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
-    )
+    png = _TINY_PNG
     fd, img_path = tempfile.mkstemp(suffix=".png")
     os.close(fd)
     with open(img_path, "wb") as f:
@@ -1875,13 +1873,10 @@ def test_outline_picture_link_round_trips_full_document_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_linked_picture_inside_text_link_keeps_trailing_link_uno(ctx, doc):
-    import base64
     import os
     import tempfile
 
-    png = base64.b64decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
-    )
+    png = _TINY_PNG
     fd, img_path = tempfile.mkstemp(suffix=".png")
     os.close(fd)
     with open(img_path, "wb") as f:
@@ -1919,14 +1914,11 @@ def test_linked_picture_inside_text_link_keeps_trailing_link_uno(ctx, doc):
 @with_native_doc("writer")
 @roundtrip
 def test_recorded_full_document_at_paragraph_surviving_picture_link_uno(ctx, doc):
-    import base64
     import os
     import tempfile
     from plugin.writer.html_export import document_to_content
 
-    png = base64.b64decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
-    )
+    png = _TINY_PNG
     fd, img_path = tempfile.mkstemp(suffix=".png")
     os.close(fd)
     with open(img_path, "wb") as f:
@@ -2129,7 +2121,6 @@ def test_full_document_refuses_shown_conditional_section_uno(ctx):
 def test_apply_content_refuses_crossing_deletion_and_handles_all_matches_uno(ctx):
     from plugin.doc.text_helpers import visible_range_text
     from plugin.tests.testing_utils import TestingFactory
-    from tests.writer.doc_builders import list_redlines, reject_all_changes, strike_substring
 
     tool = ApplyDocumentContent()
 
@@ -2240,7 +2231,6 @@ def test_apply_content_anchor_across_deletion_unless_recorded_uno(ctx):
     from plugin.framework.config import get_config, save
     from plugin.tests.testing_utils import TestingFactory
     from plugin.writer.apply_document_content import ApplyDocumentContent
-    from tests.writer.doc_builders import list_redlines, reject_all_changes, strike_substring
 
     tool = ApplyDocumentContent()
 
@@ -2293,13 +2283,10 @@ def test_apply_content_anchor_across_deletion_unless_recorded_uno(ctx):
 
 
 def _write_tiny_png():
-    import base64
     import os
     import tempfile
 
-    png = base64.b64decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
-    )
+    png = _TINY_PNG
     fd, path = tempfile.mkstemp(suffix=".png")
     os.close(fd)
     with open(path, "wb") as f:
@@ -2582,7 +2569,6 @@ def test_user_recording_with_review_off_reports_tracked_uno(ctx):
     from plugin.framework.config import get_config, save
     from plugin.tests.testing_utils import TestingFactory
     from plugin.writer import review_authors
-    from tests.writer.doc_builders import list_redlines, reject_all_changes
 
     def _type_author_counts(doc):
         return Counter((r["type"], r["RedlineAuthor"]) for r in list_redlines(doc))
@@ -2638,7 +2624,6 @@ def test_recorded_whole_block_replace_does_not_claim_formatting_preserved_uno(ct
     """A recorded whole-paragraph plain replace over bold and plain runs gives the new text one run's look; say so."""
     from plugin.framework.config import get_config, save
     from plugin.framework.uno_context import enum_has_more
-    from tests.writer.doc_builders import accept_all_changes
 
     text = doc.getText()
     text.setString("The Supplier shall deliver the Goods within thirty days.")
@@ -2677,8 +2662,6 @@ def test_recorded_whole_block_replace_does_not_claim_formatting_preserved_uno(ct
 @roundtrip
 def test_apply_content_recorded_surgical_keeps_other_author_change_uno(ctx, doc):
     """apply_content with RecordChanges on and another author's change in the block edits surgically and keeps Alice's redlines."""
-    from tests.writer.doc_builders import accept_all_changes, list_redlines, recording_as, reject_all_changes, review_mode
-
     def seed():
         doc.getText().setString("Alpha beta gamma delta epsilon.")
         with recording_as(doc, ctx, "Alice"):
@@ -2796,7 +2779,6 @@ def test_apply_content_untracked_whole_paragraph_keeps_links_uno(ctx, doc):
 def test_search_edit_skips_table_of_contents_entries_uno(ctx, doc):
     """Renaming a heading by old_content edits the heading, not its TOC entry, which comes first."""
     from plugin.writer.specialized.indexes import IndexesCreate, IndexesListTocEntries
-    from tests.writer.doc_builders import reset_body
 
     reset_body(doc, ctx, "Definitions", "Body text.")
     heading = body_paragraphs(doc.getText())[0]
@@ -2819,6 +2801,117 @@ def test_search_edit_skips_table_of_contents_entries_uno(ctx, doc):
 
 
 @native_test
+@with_native_doc("writer", reuse=False)
+def test_search_edit_of_index_text_leaves_similar_body_text_uno(ctx, doc):
+    """Text that exists only in an index is a miss; the edit does not move to body text of another case."""
+    from plugin.writer.specialized.indexes import IndexesCreate
+    from tests.writer.doc_builders import reset_body
+
+    sentence = "See the table of contents first."
+    reset_body(doc, ctx, "Definitions", sentence)
+    heading, body = body_paragraphs(doc.getText())
+    heading.setPropertyValue("ParaStyleName", "Heading 1")
+    tctx = native_writer_tool_context(doc, ctx)
+    assert IndexesCreate().execute(tctx, kind="toc", target="beginning", create_from_outline=True)["status"] == "ok"
+    title = body_paragraphs(doc.getText())[0].getString()
+    assert title == "Table of Contents"
+
+    for extra in ({}, {"all_matches": True}):
+        res = ApplyDocumentContent().execute(tctx, target="search", old_content=title, content="Overview", **extra)
+        assert res.get("status") == "error" or res.get("replaced_count") == 0, res
+        assert "table of contents / index" in res["message"], res
+        assert body.getString() == sentence, res
+
+
+@native_test
+def test_search_edit_with_block_old_content_takes_the_whole_paragraph_uno(ctx):
+    """``old_content`` copied as ``<p>...</p>`` names a paragraph, not the start of an earlier, longer one."""
+    longer = "E-mail: name@example.com"
+    for old, kwargs, expected in (
+        ("<p>E-mail:</p>", {}, [longer, "Phone:", "E-mail:"]),
+        ("<p>E-mail:</p>", {"position": "after"}, [longer, "\tE-mail:", "Phone:", "E-mail:"]),
+        # An occurrence, or plain text, still counts every match.
+        ("<p>E-mail:</p>", {"occurrence": 0}, ["Phone: name@example.com", "\tE-mail:", "E-mail:"]),
+        ("E-mail:", {}, ["Phone: name@example.com", "\tE-mail:", "E-mail:"]),
+        # With no whole paragraph to take, the first match is edited as before.
+        ("<p>name</p>", {}, ["E-mail: Phone:@example.com", "\tE-mail:", "E-mail:"]),
+    ):
+        with TestingFactory.native_doc(ctx, reuse=False) as doc:
+            text = doc.getText()
+            text.setString("\r".join((longer, "\tE-mail:", "E-mail:")))
+            res = ApplyDocumentContent().execute(
+                native_writer_tool_context(doc, ctx), target="search", old_content=old, content="<p>Phone:</p>", **kwargs
+            )
+            assert res["status"] == "ok", (old, kwargs, res)
+            assert body_texts(text) == expected, (old, kwargs, body_texts(text))
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_search_edit_with_block_old_content_looks_past_struck_text_uno(ctx, doc):
+    """The read leaves struck text out, so a paragraph that shows only the copied words is the one meant."""
+    longer = "E-mail: name@example.com"
+    text = doc.getText()
+    text.setString("\r".join((longer, "E-mail: old", "End")))
+    struck = text.createTextCursorByRange(body_paragraphs(text)[1].getEnd())
+    struck.goLeft(len(" old"), True)
+    doc.setPropertyValue("RecordChanges", True)
+    struck.setString("")
+    doc.setPropertyValue("RecordChanges", False)
+    args = {"target": "search", "old_content": "<p>E-mail:</p>", "content": "Phone:"}
+    tctx = native_writer_tool_context(doc, ctx)
+    preview = ApplyDocumentContent().execute(tctx, dry_run=True, **args)
+    assert preview["selected_occurrence"] == 1, preview
+    res = ApplyDocumentContent().execute(tctx, **args)
+    assert res["status"] == "ok", res
+    assert body_texts(text)[0] == longer, body_texts(text)
+    assert body_texts(text)[1].startswith("Phone:"), body_texts(text)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_search_edit_with_block_old_content_stays_on_a_bookmarked_paragraph_uno(ctx, doc):
+    """A bookmark in front of the words does not send the edit to the same words in the footer."""
+    text = doc.getText()
+    text.setString("\tConfidential\rBody")
+    bookmark = doc.createInstance("com.sun.star.text.Bookmark")
+    bookmark.setName("Mark")
+    text.insertTextContent(text.getStart(), bookmark, False)
+    style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    style.setPropertyValue("FooterIsOn", True)
+    footer = style.getPropertyValue("FooterText")
+    footer.setString("Confidential")
+    res = ApplyDocumentContent().execute(
+        native_writer_tool_context(doc, ctx),
+        target="search",
+        old_content="<p>Confidential</p>",
+        content='<p><a id="Mark"></a>Private</p>',
+    )
+    assert res["status"] == "ok", res
+    assert footer.getString() == "Confidential"
+    assert body_texts(text) == ["Private", "Body"], body_texts(text)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_search_edit_with_block_keeps_a_bookmark_in_the_edge_space_uno(ctx, doc):
+    """A bookmark after the words, in white space the edit could take along, stays in the document."""
+    text = doc.getText()
+    text.setString("Hello  \rBody")
+    at = text.createTextCursorByRange(text.getStart())
+    at.goRight(len("Hello "), False)
+    bookmark = doc.createInstance("com.sun.star.text.Bookmark")
+    bookmark.setName("Mark")
+    text.insertTextContent(at, bookmark, False)
+    res = ApplyDocumentContent().execute(
+        native_writer_tool_context(doc, ctx), target="search", old_content="<p>Hello</p>", content="<p>Bye</p>"
+    )
+    assert res["status"] == "ok", res
+    assert "Bye" in body_texts(text)[0], body_texts(text)
+    assert doc.getBookmarks().hasByName("Mark"), body_texts(text)
+
+
+@native_test
 def test_search_edit_refuses_protected_and_linked_sections_uno(ctx):
     """A match inside a protected or file-linked section is refused and the text stays."""
     import os
@@ -2835,7 +2928,6 @@ def test_search_edit_refuses_protected_and_linked_sections_uno(ctx):
 def _check_section_refusals(ctx, source_url):
     from plugin.framework.uno_context import create_property_value
     from plugin.tests.testing_utils import TestingFactory
-    from tests.writer.doc_builders import reset_body
 
     with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as source:
         source.getText().setString("Linked source text.")
@@ -3177,7 +3269,6 @@ def test_accepted_one_of_two_same_signature_paragraph_style_changes_is_flagged_u
 def test_apply_content_regex_refuses_crossing_deletion_unless_recorded_uno(ctx, doc):
     from plugin.framework.config import get_config, save
     from plugin.writer import review_authors
-    from tests.writer.doc_builders import list_redlines, reject_all_changes, strike_substring
 
     prev_mode = get_config("doc.agent_edit_review_mode")
     prev_author = review_authors.begin(ctx)
@@ -3233,7 +3324,6 @@ def test_apply_content_regex_refuses_crossing_deletion_unless_recorded_uno(ctx, 
 def test_apply_content_selection_refuses_crossing_deletion_unless_recorded_uno(ctx, doc):
     from plugin.framework.config import get_config, save
     from plugin.writer import review_authors
-    from tests.writer.doc_builders import list_redlines, reject_all_changes, strike_substring
 
     prev_mode = get_config("doc.agent_edit_review_mode")
     prev_author = review_authors.begin(ctx)
@@ -3885,7 +3975,6 @@ def test_full_document_refuses_leading_table_holding_pending_row_uno(ctx, doc):
 def test_full_document_refuses_leading_table_with_nested_pending_row_uno(ctx, doc):
     from plugin.doc.text_helpers import iter_elements
     from plugin.framework.uno_context import execute_dispatch, supports_service
-    from tests.writer.doc_builders import insert_named_table
 
     tctx = native_writer_tool_context(doc, ctx)
     tool = ApplyDocumentContent()
@@ -5022,15 +5111,12 @@ def test_plain_replace_bookmark_boundaries_and_goback_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_full_document_refuses_uncarried_at_paragraph_image_and_allows_carried_uno(ctx, doc):
-    import base64
     import os
     import tempfile
     from plugin.framework.config import get_config, save
     from plugin.writer.html_export import document_to_content
 
-    png = base64.b64decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
-    )
+    png = _TINY_PNG
     tctx = native_writer_tool_context(doc, ctx)
     flag = "doc.agent_edit_review_mode"
     prev = get_config(flag)
@@ -5079,7 +5165,6 @@ def test_full_document_refuses_uncarried_at_paragraph_image_and_allows_carried_u
 def test_full_document_and_multiblock_gate_refuses_breaks_sections_and_formatted_tables_uno(ctx, doc):
     """R4: full_document (and multi-block search) refuses direct breaks, formatted sections, and formatted tables."""
     from plugin.writer.get_document_content import GetDocumentContent
-    from tests.writer.doc_builders import body_paragraphs, insert_named_table, seed_styled_body
 
     tctx = native_writer_tool_context(doc, ctx)
     tool = ApplyDocumentContent()
@@ -5252,8 +5337,6 @@ def test_full_document_and_multiblock_gate_refuses_breaks_sections_and_formatted
 @with_native_doc("writer", reuse=False)
 def test_full_document_leading_tables_and_first_break_uno(ctx, doc):
     """full_document refuses formatted leading tables (body or section) and keeps a first-paragraph break."""
-    from tests.writer.doc_builders import body_paragraphs, insert_named_table, seed_styled_body
-
     tctx = native_writer_tool_context(doc, ctx)
     tool = ApplyDocumentContent()
     text = doc.getText()
@@ -5301,8 +5384,6 @@ def test_full_document_leading_tables_and_first_break_uno(ctx, doc):
 @with_native_doc("writer", reuse=False)
 def test_untracked_page_break_relax_and_rollback_uno(ctx, doc):
     """Untracked writes restore direct breaks on paragraph 2+ or roll back cleanly inside the undo group."""
-    from tests.writer.doc_builders import body_paragraphs, insert_named_table, seed_styled_body
-
     tctx = native_writer_tool_context(doc, ctx)
     tool = ApplyDocumentContent()
     text = doc.getText()
@@ -5762,7 +5843,6 @@ def test_full_document_numbering_lost_warns_when_labels_change_uno(ctx, doc):
     """HEADINGS-03: NUMBERING_LOST warns when an unnumbered heading gains a number on full_document."""
     from plugin.writer.get_document_content import GetDocumentContent
     from tests.writer.chapter_numbering_fixtures import enable_chapter_numbering
-    from tests.writer.doc_builders import body_paragraphs, seed_styled_body
 
     seed_styled_body(
         doc,
@@ -5851,9 +5931,7 @@ def test_value_cell_reset_all_matches_rich_refusal_and_formatting_claim_uno(ctx,
     # (b) Picture in replacement refuses with RICH_CONTENT_NOT_SUPPORTED and rolls back.
     tbl = _make_table_doc()
     tbl.getCellByName("A1").setValue(500)
-    png_b64 = (
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
-    )
+    png_b64 = _TINY_PNG_B64
     res_img = tool.execute(
         tctx,
         target="search",
@@ -5956,7 +6034,6 @@ def test_value_cell_refuses_untracked_replace_over_pending_changes_uno(ctx, doc)
 @with_native_doc("writer", reuse=False)
 def test_value_cell_keeps_paragraph_anchored_graphic_on_plain_replace_uno(ctx, doc):
     """Plain search replace in a value cell keeps an AT_PARAGRAPH graphic anchored in the cell."""
-    import base64
     import os
     import tempfile
     from plugin.framework.uno_context import uno_same
@@ -5969,9 +6046,7 @@ def test_value_cell_keeps_paragraph_anchored_graphic_on_plain_replace_uno(ctx, d
     cell = tbl.getCellByName("A1")
     cell.setValue(500)
 
-    png = base64.b64decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
-    )
+    png = _TINY_PNG
     fd, img_path = tempfile.mkstemp(suffix=".png")
     os.close(fd)
     with open(img_path, "wb") as f:

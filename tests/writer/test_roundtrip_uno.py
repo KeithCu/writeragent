@@ -82,16 +82,18 @@ from tests.writer.roundtrip import (
     RoundTripOp,
     RoundtripMismatchError,
     _apply_text_edits,
+    _check_diff,
     _check_recorded_outcomes,
-    _differences,
     _slots_in_accept_baseline,
     _without_leftover_empty_paragraphs,
     assert_roundtrip,
     block_span_for,
     content_str,
+    differences,
     outcome_state,
     roundtrip,
     snapshot,
+    visible,
 )
 
 # Keep newly inserted PageStyle instances referenced so URP release does not race SwXStyle::~SwXStyle.
@@ -1974,6 +1976,53 @@ def test_roundtrip_include_direct_detects_restatement_uno(ctx: Any, doc: Any) ->
     assert snapshot(doc, include_direct=True) != after_para_direct
 
 
+@native_test
+@with_native_doc("writer")
+def test_roundtrip_visible_ignores_what_a_reader_cannot_see_uno(ctx: Any, doc: Any) -> None:
+    """``visible`` drops changes the page does not show and keeps the ones it does."""
+    paras = _seed(doc, [("Standard", "plain words"), ("Standard", "\u6f22\u5b57"), ("Standard", "tail")])
+
+    def seen(change: Callable[[], None]) -> bool:
+        wide, shown = snapshot(doc), visible(snapshot(doc))
+        change()
+        assert snapshot(doc) != wide, "the change must reach the wide snapshot"
+        return visible(snapshot(doc)) != shown
+
+    # Bold for Chinese text on English words, bold on the space between two words, and a style of the same look.
+    assert not seen(lambda: _format(doc, paras[0], 0, 5, "CharWeightAsian", 150.0))
+    assert not seen(lambda: _format(doc, paras[0], 5, 1, "CharWeight", 150.0))
+    assert not seen(lambda: paras[2].setPropertyValue("ParaKeepTogether", True))
+    assert not seen(lambda: doc.getText().insertString(paras[2].getEnd(), "\xa0 ", False))
+    assert seen(lambda: _format(doc, paras[1], 0, 2, "CharWeightAsian", 150.0))
+    assert seen(lambda: _format(doc, paras[0], 0, 5, "CharWeight", 150.0))
+    assert seen(lambda: paras[2].setPropertyValue("ParaBottomMargin", 247))
+    # An underline as black as its text is the underline without a color; a red one is not.
+    _format(doc, paras[0], 0, 5, "CharUnderline", 1)
+    _format(doc, paras[0], 0, 5, "CharUnderlineColor", 0)
+    assert not seen(lambda: _format(doc, paras[0], 0, 5, "CharUnderlineHasColor", True))
+    assert seen(lambda: _format(doc, paras[0], 0, 5, "CharUnderlineColor", 0xFF0000))
+    # At the end of a paragraph, a line break shows an empty line and an underlined tab a line to sign on.
+    assert seen(lambda: doc.getText().insertControlCharacter(paras[2].getEnd(), LINE_BREAK, False))
+    paras[2].setString("tail\t")
+    assert seen(lambda: _format(doc, body_paragraphs(doc.getText())[2], 4, 1, "CharUnderline", 1))
+
+
+@native_test
+def test_roundtrip_mismatch_lists_visible_changes_uno(ctx: Any) -> None:
+    """A failed comparison of two documents says which of its changes a reader would see."""
+    for name, shown in (("CharWeightAsian", False), ("CharWeight", True)):
+        with TestingFactory.native_doc(ctx, doc_type="writer") as doc:
+            paras = _seed(doc, [("Standard", "plain words")])
+            before = snapshot(doc)
+            _format(doc, paras[0], 0, 11, name, 150.0)
+            try:
+                _check_diff("search", "a paragraph", before, snapshot(doc))
+            except RoundtripMismatchError as exc:
+                assert exc.visible is not None and bool(exc.visible) == shown, (name, exc.visible)
+            else:
+                raise AssertionError(f"{name} did not reach the snapshot")
+
+
 def _raise_on_write(path: Path) -> None:
     raise RuntimeError(f"cannot write {path.name}")
 
@@ -2190,7 +2239,7 @@ def test_roundtrip_full_keeps_paragraph_anchored_frame_uno(ctx: Any) -> None:
         )
         assert wrote.get("status") == "ok", wrote
         after = snapshot(doc, include_direct=False, wide=True)
-        diffs = [d for d in _differences(before, after) if not d.startswith("body[0].ParaBottomMargin:")]
+        diffs = [d for d in differences(before, after) if not d.startswith("body[0].ParaBottomMargin:")]
         assert diffs == [], diffs
 
 

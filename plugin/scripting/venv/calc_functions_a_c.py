@@ -56,6 +56,7 @@ from .calc_functions_util import (
     is_calc_error,
     is_range_blank,
     is_coded_error,
+    lazy_value,
     logical_bits,
     match_criteria,
     multi_criteria_mask,
@@ -127,6 +128,12 @@ __all__ = [
     "concat",
     "combina",
     "compare",
+    "eq",
+    "ge",
+    "gt",
+    "le",
+    "lt",
+    "ne",
     "complex",
     "confidence",
     "confidence_norm",
@@ -493,7 +500,7 @@ def _compare_operand(val: Any) -> Any:
             return range_cells(val)[0][0]
         return np.array(range_cells(val), dtype=object)
     if isinstance(val, (list, tuple, np.ndarray)):
-        # sequence/filter/sort/vstack return plain lists; the import translator emits calc.compare on them.
+        # sequence/filter/sort/vstack return plain lists, and converted code compares them through calc.eq and the other comparison helpers.
         arr = np.asarray(val, dtype=object)
         return arr.item() if arr.size == 1 else arr
     return val
@@ -519,6 +526,36 @@ def compare(left: Any, op: str, right: Any) -> Any:
     if all(isinstance(v, (bool, np.bool_)) for v in out.ravel()):
         return out.astype(bool)
     return out
+
+
+def eq(left: Any, right: Any) -> Any:
+    """Calc's left = right, as compare does it."""
+    return compare(left, "=", right)
+
+
+def ne(left: Any, right: Any) -> Any:
+    """Calc's left <> right, as compare does it."""
+    return compare(left, "<>", right)
+
+
+def lt(left: Any, right: Any) -> Any:
+    """Calc's left < right, as compare does it."""
+    return compare(left, "<", right)
+
+
+def le(left: Any, right: Any) -> Any:
+    """Calc's left <= right, as compare does it."""
+    return compare(left, "<=", right)
+
+
+def gt(left: Any, right: Any) -> Any:
+    """Calc's left > right, as compare does it."""
+    return compare(left, ">", right)
+
+
+def ge(left: Any, right: Any) -> Any:
+    """Calc's left >= right, as compare does it."""
+    return compare(left, ">=", right)
 
 
 def arith_cells(val: Any) -> Any:
@@ -927,7 +964,7 @@ def choose(index: Any, *args: Any) -> Any:
     if 1 <= idx <= len(args):
         picked = args[idx - 1]
         # A computed option arrives as a function, so only the picked one runs, as in Calc.
-        return picked() if callable(picked) and not isinstance(picked, CalcRange) else picked
+        return lazy_value(picked)
     return float("nan")
 
 

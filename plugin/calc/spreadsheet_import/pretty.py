@@ -6,14 +6,22 @@
 
 The translator writes one expression with parentheses around every operation. Here the
 redundant parentheses go, and an expression longer than one line is broken: each IF branch
-of a chain on its own line, each term of a long sum on its own line, and the arguments of a
-long call one per line. The result is the same Python: it parses to the same tree.
+of a chain on its own line, each test of a long and/or on its own line, each term of a long
+sum on its own line, and the arguments of a long call one per line. When the inputs have
+names, a first line unpacks ``data`` into them and the expression uses those names. The
+result is the same Python: it parses to the same tree.
 """
 
 from __future__ import annotations
 
 import ast
 from functools import cache
+from typing import TYPE_CHECKING
+
+from plugin.framework.text_tokens import utf16_units
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 LINE_WIDTH = 100
 _INDENT = "    "
@@ -55,9 +63,19 @@ def _precedence(node: ast.expr) -> int:
     return _ATOM
 
 
+def _bool_word(node: ast.BoolOp) -> str:
+    return "or" if isinstance(node.op, ast.Or) else "and"
+
+
 def _inline(node: ast.expr, minimum: int) -> str:
     """The node on one line, in parentheses when its precedence is below *minimum*."""
     text = ast.unparse(node)
+    for test in ast.walk(node):
+        if isinstance(test, ast.BoolOp):
+            # ast.unparse raises the precedence with every operand of an and/or (visit_BoolOp in
+            # CPython's Lib/ast.py), so it writes a and b and (c < 3): write the operands here.
+            tests = f" {_bool_word(test)} ".join(_inline(value, _precedence(test) + 1) for value in test.values)
+            text = text.replace(ast.unparse(test), tests)
     return f"({text})" if _precedence(node) < minimum else text
 
 
@@ -152,20 +170,17 @@ def _render(node: ast.expr, indent: str, minimum: int, column: int | None = None
         first = _render(operands[0], inner, left_min)
         rest = [_line([(f"{_BINOP_TEXT[type(op)]} ", operand, right_min)], inner, len(inner)) for op, operand in zip(ops, operands[1:])]
         return "(\n" + "".join(f"{inner}{line}\n" for line in [first, *rest]) + f"{indent})"
-    if isinstance(node, (ast.Compare, ast.BoolOp)):
-        # The operands may break; the comparison or and/or stays between them.
-        if isinstance(node, ast.Compare):
-            level = _CMP
-            pieces = [("", node.left, level + 1)]
-            pieces += [(f" {_CMP_TEXT[type(op)]} ", right, level + 1) for op, right in zip(node.ops, node.comparators)]
-        else:
-            level = _precedence(node)
-            word = "or" if isinstance(node.op, ast.Or) else "and"
-            pieces = [("", node.values[0], level + 1)]
-            pieces += [(f" {word} ", value, level + 1) for value in node.values[1:]]
-        wrap = level < minimum
-        pieces[0] = ("(" if wrap else "", pieces[0][1], pieces[0][2])
-        return _line(pieces, indent, col) + (")" if wrap else "")
+    if isinstance(node, ast.BoolOp):
+        # One test per line, each after the first led by its and/or.
+        level = _precedence(node)
+        first = _render(node.values[0], inner, level + 1)
+        rest = [_line([(f"{_bool_word(node)} ", value, level + 1)], inner, len(inner)) for value in node.values[1:]]
+        return "(\n" + "".join(f"{inner}{line}\n" for line in [first, *rest]) + f"{indent})"
+    if isinstance(node, ast.Compare):
+        # The operands may break; the comparison stays between them.
+        pieces = [("(" if _CMP < minimum else "", node.left, _CMP + 1)]
+        pieces += [(f" {_CMP_TEXT[type(op)]} ", right, _CMP + 1) for op, right in zip(node.ops, node.comparators)]
+        return _line(pieces, indent, col) + (")" if _CMP < minimum else "")
     if isinstance(node, ast.Call) and (node.args or node.keywords):
         func = _inline(node.func, _ATOM)
         values = [(None, arg) for arg in node.args] + [(kw.arg, kw.value) for kw in node.keywords]
@@ -185,13 +200,13 @@ def _render(node: ast.expr, indent: str, minimum: int, column: int | None = None
 def readable_code(code: str, max_chars: int | None = None) -> str:
     """*code* without redundant parentheses, broken over lines when one line is too long.
 
-    When the broken layout is longer than *max_chars*, the code stays on one line. Code that
-    does not parse as one expression is returned as it is.
+    When the broken layout is longer than *max_chars* (in UTF-16 units), the code stays on
+    one line. Code that does not parse as one expression is returned as it is.
     """
     try:
         tree = ast.parse(code, mode="eval")
         for text in (_render(tree.body, "", _LAMBDA), ast.unparse(tree.body)):
-            if max_chars is not None and len(text) > max_chars:
+            if max_chars is not None and utf16_units(text) > max_chars:
                 continue
             if ast.dump(ast.parse(text, mode="eval")) == ast.dump(tree):
                 return text
@@ -200,3 +215,43 @@ def readable_code(code: str, max_chars: int | None = None) -> str:
     finally:
         _render.cache_clear()
     return code
+
+
+class _Named(ast.NodeTransformer):
+    """Writes data[i] as the name of input i."""
+
+    def __init__(self, names: Sequence[str | None]) -> None:
+        self.names: Sequence[str | None] = names
+
+    def visit_Subscript(self, node: ast.Subscript) -> ast.AST:
+        index = node.slice.value if isinstance(node.slice, ast.Constant) else None
+        if isinstance(node.value, ast.Name) and node.value.id == "data" and type(index) is int and 0 <= index < len(self.names):
+            name = self.names[index]
+            if name:
+                return ast.copy_location(ast.Name(name, ast.Load()), node)
+        return self.generic_visit(node)
+
+
+def named_code(code: str, names: Sequence[str | None], max_chars: int) -> str | None:
+    """*code* laid out to read, with its inputs named on a first line: price, qty = data.
+
+    None when no input has a name, when a name is one the code already uses, or when the
+    result is longer than *max_chars* (in UTF-16 units); the caller then keeps data[i].
+    """
+    named = [(i, name) for i, name in enumerate(names) if name]
+    if not named:
+        return None
+    try:
+        tree = ast.parse(code, mode="eval")
+        used = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)} | {node.arg for node in ast.walk(tree) if isinstance(node, ast.arg)}
+        if used.intersection(name for _i, name in named):
+            return None
+        body = ast.unparse(_Named(names).visit(tree).body)
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    values = "data" if len(named) == len(names) else ", ".join(f"data[{i}]" for i, _name in named)
+    first = f"{', '.join(name for _i, name in named)} = {values}"
+    if len(first) > LINE_WIDTH:
+        first = "(\n" + "".join(f"{_INDENT}{name},\n" for _i, name in named) + f") = {values}"
+    text = f"{first}\n{readable_code(body, max_chars - len(first) - 1)}"
+    return text if utf16_units(text) <= max_chars else None

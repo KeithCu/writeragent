@@ -24,7 +24,7 @@ from plugin.writer.inline_review import (
     scan_redline_view,
 )
 from plugin.writer.review_scan import agent_change_presence
-from tests.writer.doc_builders import accept_all_changes, find_first, list_redlines, reset_body
+from tests.writer.doc_builders import accept_all_changes, find_first, list_redlines, reset_body, strike_substring
 
 _PARA_BREAK = uno.getConstantByName("com.sun.star.text.ControlCharacter.PARAGRAPH_BREAK")
 
@@ -764,8 +764,6 @@ def test_resolve_all_rejects_ocr_insert_that_deleted_its_image_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_token_shaped_user_comment_is_not_an_agent_change_uno(ctx, doc):
-    from tests.writer.doc_builders import list_redlines, strike_substring
-
     doc.setPropertyValue("RecordChanges", False)
     doc.getText().setString("First one two three.")
     strike_substring(doc, doc.getText(), "two", ctx=ctx, author="Alice")

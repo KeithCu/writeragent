@@ -17,7 +17,7 @@ from com.sun.star.beans import PropertyValue
 
 from plugin.calc.python.image_egress import _cell_address_key, _shape_anchor_matches_cell
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import TestingFactory, with_native_doc
+from plugin.tests.testing_utils import TestingFactory, png_bytes, with_native_doc
 from tests.draw.draw_tool_helpers import settled_shapes
 
 
@@ -44,30 +44,20 @@ def test_calc_page_anchored_shape_anchor_read_uno(ctx, doc):
         draw_page.remove(shape)
 
 
-def _png_bytes(width: int, height: int) -> bytes:
-    """A valid solid-red RGB PNG of the given pixel size."""
-    import struct
-    import zlib
-
-    def chunk(kind: bytes, body: bytes) -> bytes:
-        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
-
-    rows = b"".join(b"\x00" + b"\xff\x00\x00" * width for _row in range(height))
-    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
-
-
 @contextmanager
 def _autocalc_off(doc: Any) -> Iterator[None]:
     """Disable Calc AutoCalc for the block and restore its prior state on exit.
 
-    AutoCalc (and .uno:EnterString, which passes bInteraction=true) interprets
-    =PY(...) inside soffice; that unmocked non-image result posts
-    clear_image_results_on_sheet and removes the plot or image note a test
-    checks. UNO setFormula passes bInteraction=false and skips evaluation while
-    AutoCalc is off (ScDocFunc::SetFormulaCell in
-    sc/source/ui/docshell/docfunc.cxx), while still recording the cell's undo
-    step.
+    Use ``setFormula`` inside the block, not ``.uno:EnterString``:
+    ``.uno:EnterString`` passes ``bInteraction=true`` and evaluates ``=PY(...)``
+    even while AutoCalc is off, whereas ``setFormula`` passes
+    ``bInteraction=false`` and skips evaluation
+    (``ScDocFunc::SetFormulaCell`` in ``sc/source/ui/docshell/docfunc.cxx``)
+    while still recording the cell's undo step. An unmocked evaluation posts
+    ``clear_image_results_on_sheet`` and removes the plot or image note a test
+    checks. Clear ``=PY()`` formulas inside the block before exiting, or
+    soffice evaluates them once AutoCalc is back on (the ``with`` sits outside
+    ``try``/``finally`` for that reason).
     """
     was_enabled = bool(doc.isAutomaticCalculationEnabled())
     doc.enableAutomaticCalculation(False)
@@ -95,7 +85,7 @@ def test_reanchored_plot_slots_chain_reuse_and_sweep_uno(ctx, doc):
     # With no formula code, the selected cell is the plot owner.
     controller.select(cell)
     payloads = [
-        {"__wa_payload__": "image", "format": "png", "data": _png_bytes(20 + i, 10)} for i in range(3)
+        {"__wa_payload__": "image", "format": "png", "data": png_bytes(20 + i, 10)} for i in range(3)
     ]
 
     def run(count: int) -> list:
@@ -133,7 +123,7 @@ def test_plot_follows_formula_after_row_and_column_insert_uno(ctx, doc):
     controller = doc.getCurrentController()
     controller.setActiveSheet(sheet)
     payloads = [
-        {"__wa_payload__": "image", "format": "png", "data": _png_bytes(20 + i, 10)} for i in range(2)
+        {"__wa_payload__": "image", "format": "png", "data": png_bytes(20 + i, 10)} for i in range(2)
     ]
 
     inserted_row = False
@@ -187,8 +177,8 @@ def test_dragged_plot_is_refreshed_in_place_uno(ctx, doc):
     b3 = sheet.getCellByPosition(1, 2)
     controller.select(b3)
 
-    p1 = {"__wa_payload__": "image", "format": "png", "data": _png_bytes(20, 10)}
-    p2 = {"__wa_payload__": "image", "format": "png", "data": _png_bytes(30, 15)}
+    p1 = {"__wa_payload__": "image", "format": "png", "data": png_bytes(20, 10)}
+    p2 = {"__wa_payload__": "image", "format": "png", "data": png_bytes(30, 15)}
 
     try:
         _insert_image_result_on_sheet_impl(p1, doc=doc, image_index=0, image_count=1)
@@ -228,8 +218,8 @@ def test_pasted_plot_copy_survives_recalc_uno(ctx, doc):
     b3 = sheet.getCellByPosition(1, 2)
     controller.select(b3)
 
-    p1 = {"__wa_payload__": "image", "format": "png", "data": _png_bytes(20, 10)}
-    p2 = {"__wa_payload__": "image", "format": "png", "data": _png_bytes(24, 12)}
+    p1 = {"__wa_payload__": "image", "format": "png", "data": png_bytes(20, 10)}
+    p2 = {"__wa_payload__": "image", "format": "png", "data": png_bytes(24, 12)}
 
     try:
         _insert_image_result_on_sheet_impl(p1, doc=doc, image_index=0, image_count=1)
@@ -274,7 +264,7 @@ def test_py_plot_joins_formula_undo_step_uno(ctx, doc):
     formula = f'=PY("{code}")'
 
     payloads = [
-        {"__wa_payload__": "image", "format": "png", "data": _png_bytes(20 + i, 10)} for i in range(3)
+        {"__wa_payload__": "image", "format": "png", "data": png_bytes(20 + i, 10)} for i in range(3)
     ]
 
     def place(count: int) -> None:
@@ -363,7 +353,7 @@ def test_undone_formula_on_deleted_sheet_preserves_neighbour_plot_uno(ctx, doc):
 
     code = "result = 4108"
     formula = f'=PY("{code}")'
-    payload = {"__wa_payload__": "image", "format": "png", "data": _png_bytes(20, 10)}
+    payload = {"__wa_payload__": "image", "format": "png", "data": png_bytes(20, 10)}
 
     with _autocalc_off(doc):
         try:
@@ -428,8 +418,8 @@ def test_tool_plot_insert_is_one_undo_step_uno(ctx, doc):
 
     c4 = sheet.getCellByPosition(2, 3)
     controller.select(c4)
-    p0 = {"__wa_payload__": "image", "format": "png", "data": _png_bytes(20, 10)}
-    p1 = {"__wa_payload__": "image", "format": "png", "data": _png_bytes(24, 12)}
+    p0 = {"__wa_payload__": "image", "format": "png", "data": png_bytes(20, 10)}
+    p1 = {"__wa_payload__": "image", "format": "png", "data": png_bytes(24, 12)}
 
     def shape_facts(shape) -> tuple:
         pos = shape.getPosition()
@@ -549,7 +539,7 @@ def test_new_plot_stands_beside_its_cell_uno(ctx, doc):
     controller = doc.getCurrentController()
     controller.setActiveSheet(sheet)
     orig_layout = int(sheet.getPropertyValue("TableLayout"))
-    payload = {"__wa_payload__": "image", "format": "png", "data": _png_bytes(20, 10)}
+    payload = {"__wa_payload__": "image", "format": "png", "data": png_bytes(20, 10)}
 
     try:
         for rtl in (False, True):
@@ -599,7 +589,7 @@ def test_beside_plot_follows_cut_paste_and_xlsx_uno(ctx, doc):
 
     code = "result = 'cut_paste_xlsx_probe'"
     formula = f'=PY("{code}")'
-    payload = {"__wa_payload__": "image", "format": "png", "data": _png_bytes(20, 10)}
+    payload = {"__wa_payload__": "image", "format": "png", "data": png_bytes(20, 10)}
     b3 = sheet.getCellByPosition(1, 2)
     f9 = sheet.getCellByPosition(5, 8)
 
@@ -662,8 +652,8 @@ def test_clear_image_results_on_sheet_removes_slots_without_undo_uno(ctx, doc):
     um = doc.getUndoManager()
     code = "result = [f1, f2]"
     payloads = [
-        {"__wa_payload__": "image", "format": "png", "data": _png_bytes(20, 10)},
-        {"__wa_payload__": "image", "format": "png", "data": _png_bytes(24, 12)},
+        {"__wa_payload__": "image", "format": "png", "data": png_bytes(20, 10)},
+        {"__wa_payload__": "image", "format": "png", "data": png_bytes(24, 12)},
     ]
     b3 = sheet.getCellByPosition(1, 2)
     try:
@@ -703,7 +693,7 @@ def test_plot_slots_survive_xlsx_reload_uno(ctx, doc):
     um = doc.getUndoManager()
     code = "result = [f1, f2, f3]"
     payloads = [
-        {"__wa_payload__": "image", "format": "png", "data": _png_bytes(20 + i, 10 + i)}
+        {"__wa_payload__": "image", "format": "png", "data": png_bytes(20 + i, 10 + i)}
         for i in range(3)
     ]
     b3 = sheet.getCellByPosition(1, 2)
@@ -774,8 +764,8 @@ def test_rtl_side_by_side_plots_survive_xlsx_reload_uno(ctx, doc):
     # An error result stays dirty, recalcs, and that non-image result removes formula plots.
     code_b = "result = 1"
     code_c = "result = 2"
-    payloads_b = [{"__wa_payload__": "image", "format": "png", "data": _png_bytes(20 + i, 10 + i)} for i in range(2)]
-    payloads_c = [{"__wa_payload__": "image", "format": "png", "data": _png_bytes(30 + i, 12 + i)} for i in range(2)]
+    payloads_b = [{"__wa_payload__": "image", "format": "png", "data": png_bytes(20 + i, 10 + i)} for i in range(2)]
+    payloads_c = [{"__wa_payload__": "image", "format": "png", "data": png_bytes(30 + i, 12 + i)} for i in range(2)]
 
     desktop = ctx.ServiceManager.createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
     hidden_prop = PropertyValue()

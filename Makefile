@@ -116,7 +116,7 @@ NICE ?=
 
 # Directory of *this* Makefile, not $(CURDIR), so invoking `make -f <repo>/Makefile`
 # from another directory resolves repo paths and recursive $(MAKE) calls
-# correctly (`make release` now runs pytest and UNO tests via scripts/release_verify.py).
+# correctly.
 PROJECT_ROOT := $(abspath $(dir $(firstword $(MAKEFILE_LIST))))
 # Prefer project .venv so "make test" uses venv even when shell isn't activated
 ifneq ($(wildcard $(PROJECT_ROOT)/.venv/bin/python),)

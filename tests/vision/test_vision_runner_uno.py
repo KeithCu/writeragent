@@ -38,7 +38,7 @@ def test_writer_nearby_locale_empty_anchor_and_cjk_uno(ctx: Any, doc: Any) -> No
     cur.gotoEndOfParagraph(False)
     text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
 
-    graphic = insert_image_at_locator(ctx, doc, logo_32_path(), width_mm=10, height_mm=10)
+    graphic = insert_image_at_locator(ctx, doc, logo_32_path(), width_mm=10, height_mm=10, text_cursor=cur)
     cur.gotoEnd(False)
     text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
 

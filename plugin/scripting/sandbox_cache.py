@@ -58,6 +58,12 @@ _deal_sandbox_code_ok = _deal_sandbox_code_ok_pytest
 _DEFAULT_MAX_ENTRIES = 256
 _MAX_CACHED_SOURCE_CHARS = 65536
 
+# The syntax nodes that are neither a statement nor an expression and hold nothing an engine would miss.
+_HELPER_NODES = (
+    ast.mod, ast.expr_context, ast.boolop, ast.operator, ast.unaryop, ast.cmpop, ast.comprehension,
+    ast.excepthandler, ast.arguments, ast.arg, ast.keyword, ast.alias, ast.withitem,
+)
+
 
 @deal.pre(lambda module, authorized_imports, extra_syntax=frozenset(): _deal_sandbox_imports_ok(authorized_imports))
 @deal.post(lambda result: result is None or (isinstance(result, tuple) and len(result) == 2 and isinstance(result[0], str)))
@@ -77,10 +83,17 @@ def validate_sandbox_ast(
     for node in ast.walk(module):
         if isinstance(node, (ast.stmt, ast.expr)):
             node_type = type(node)
-            # ExceptHandler is handled inside evaluate_try rather than in evaluate_ast.
-            if node_type not in _HANDLERS and node_type is not ast.ExceptHandler and node_type not in extra_syntax:
+            if node_type not in _HANDLERS and node_type not in extra_syntax:
                 lineno = node.lineno
                 return f"{node.__class__.__name__} is not supported on line {lineno}.", lineno
+        elif not isinstance(node, _HELPER_NODES):
+            # Type parameters (``class A[T, U = expr]``) hold expressions that neither engine rewrites or
+            # checks, and CPython runs them. Refusing every other class also covers what a later Python adds.
+            # The nodes without a line number (``match_case``) come after their refused statement.
+            # A helper node added by a later Python version may carry no line number.
+            helper_lineno: int | None = getattr(node, "lineno", None)
+            where = f" on line {helper_lineno}" if helper_lineno is not None else ""
+            return f"{type(node).__name__} is not supported{where}.", helper_lineno
         if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.decorator_list:
             lineno = node.decorator_list[0].lineno
             return f"Decorators are not supported in the sandbox on line {lineno}.", lineno

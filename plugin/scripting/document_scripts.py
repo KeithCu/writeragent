@@ -909,6 +909,8 @@ def handle_editor_script_message(
         return True
 
 
+# The wa.scripts / wa.doc host side lives here rather than in named_scripts
+# because named_scripts ships to the venv/compute bundle and must not load udprops.
 def host_list_named_python_scripts(*, user_scripts: dict[str, str], document_scripts: dict[str, str]) -> dict[str, list[str]]:
     return {
         SCRIPT_ORIGIN_USER: sorted(user_scripts.keys()),
