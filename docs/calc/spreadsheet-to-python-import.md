@@ -8,7 +8,7 @@ Close neighbours with their own documents:
 
 - [What shape the data has inside `=PY()`](py-data-shapes.md)
 - [Microsoft's Python in Excel, `xl()` and the converter for those files](../scripting/ms-py-compatibility.md)
-- [A workbook's own VBA functions](vba-functions-to-python-plan.md) (a plan)
+- [A workbook's own VBA functions](vba-functions-to-python-plan.md), which **Convert VBA Functions to Python…** turns into Python
 
 **Status (December 2026):** works and is in the WriterAgent extension. LibrePy and the Collabora compute bundle do not have it. On 188 public workbooks, 98.2% of the 61,168 converted cells match Calc, and the others get their Calc formula back. See [Results](#results) and [What is still worth doing](#what-is-still-worth-doing).
 
@@ -242,7 +242,7 @@ A converted cell takes 6 to 16 ms to recalculate, so a sheet with 7,000 of them 
 
 ### Leave alone
 
-Links to other files, `#REF!`, `SUBTOTAL`, `IFERROR` of a plain reference, `OFFSET`, `INDIRECT`, `GETPIVOTDATA`, and an AI model that guesses at the remaining formulas. Calc does these correctly now, and a Python version would be slower or could be wrong later. VBA functions have [their own plan](vba-functions-to-python-plan.md).
+Links to other files, `#REF!`, `SUBTOTAL`, `IFERROR` of a plain reference, `OFFSET`, `INDIRECT`, `GETPIVOTDATA`, and an AI model that guesses at the remaining formulas. Calc does these correctly now, and a Python version would be slower or could be wrong later. A workbook's own VBA functions have [their own converter](vba-functions-to-python-plan.md).
 
 ### Easier to read: pick from this list
 

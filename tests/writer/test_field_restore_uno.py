@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import tempfile
+from pathlib import Path
 from typing import Any
 
 import uno
@@ -16,6 +18,7 @@ from plugin.tests.testing_utils import native_writer_tool_context, pinned_writer
 from plugin.writer import field_restore
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.get_document_content import GetDocumentContent
+from tests.writer import corpus_fixture
 from tests.writer.doc_builders import (
     accept_all_changes,
     add_range_bookmark,
@@ -27,6 +30,7 @@ from tests.writer.doc_builders import (
     seed_styled_body,
 )
 from tests.writer.roundtrip import block_span_for
+from tests.writer.test_corpus_uno import _opened
 
 
 def _insert_user_field(
@@ -630,3 +634,25 @@ def test_range_fields_skips_field_struck_before_range_start_uno(ctx: Any, doc: A
     found = doc.findFirst(sd)
     assert found is not None
     assert field_restore.range_fields(doc, found) is None
+
+
+@native_test
+def test_html_write_beside_a_wrapped_word_table_uno(ctx: Any) -> None:
+    """A Word table with text wrapping loads as a frame that holds only the table; HTML edits work around and in it."""
+    grid = corpus_fixture.table(corpus_fixture.row(corpus_fixture.cell(corpus_fixture.run("Cell words"))))
+    wrap = '<w:tblpPr w:vertAnchor="text" w:horzAnchor="margin" w:tblpY="200"/>'
+    wrapped = grid.replace("<w:tblPr>", "<w:tblPr>" + wrap)
+    assert wrapped != grid
+    lines = [corpus_fixture.para(corpus_fixture.run(words)) for words in ("Body words", "Last line")]
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        path = Path(folder) / "wrapped.docx"
+        corpus_fixture.write_docx(path, lines[0] + wrapped + lines[1])
+        with _opened(ctx, path) as doc:
+            assert doc.getTextFrames().getCount() == 1
+            for old, new in (("Body words", "New body"), ("Cell words", "New cell")):
+                res = ApplyDocumentContent().execute(
+                    native_writer_tool_context(doc, ctx), target="search", old_content=old, content=f"<p>{new}</p>"
+                )
+                assert res["status"] == "ok", (old, res)
+            assert [p.getString() for p in body_paragraphs(doc.getText())] == ["New body", "Last line"]
+            assert doc.getTextTables().getByIndex(0).getCellByName("A1").getString() == "New cell"

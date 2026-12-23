@@ -12,6 +12,8 @@ from typing import Any, NamedTuple
 import uno
 from com.sun.star.awt import Point, Size
 from com.sun.star.awt.FontSlant import ITALIC
+from com.sun.star.awt.FontUnderline import SINGLE
+from com.sun.star.style.CaseMap import SMALLCAPS, UPPERCASE
 from com.sun.star.beans import PropertyValue
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
@@ -19,7 +21,7 @@ from com.sun.star.text.WritingMode2 import LR_TB, RL_TB
 from com.sun.star.util import DateTime
 
 from plugin.app import get_tools
-from plugin.doc.text_helpers import redline_endpoints
+from plugin.doc.text_helpers import iter_elements, redline_endpoints
 from plugin.framework.scratch_writer import close_scratch_document
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
@@ -3868,3 +3870,155 @@ def test_selection_after_deleted_break_starts_at_host_uno(ctx, doc):
     inside_paras = [para for para in _paragraph_texts(inside_html) if "continues" in para]
     assert inside_paras == ["continues here."], inside_html
     assert "Host" not in inside_html
+
+
+@native_test
+@with_native_doc("writer")
+def test_small_caps_and_letter_case_survive_read_then_write_uno(ctx: Any, doc: Any) -> None:
+    """Small caps and all caps, on part of a paragraph or all of it, are in the read and come back on the write."""
+    text = doc.getText()
+    text.setString("One two three\rWhole line")
+    first, second = body_paragraphs(text)
+    looks = (("two", first, SMALLCAPS), ("three", first, UPPERCASE), ("Whole line", second, SMALLCAPS))
+    for words, para, case in looks:
+        cursor = text.createTextCursorByRange(para.getStart())
+        cursor.goRight(para.getString().index(words), False)
+        cursor.goRight(len(words), True)
+        cursor.setPropertyValue("CharCaseMap", case)
+
+    def cases() -> list[tuple[str, int]]:
+        return [
+            (run.getString().strip(), run.getPropertyValue("CharCaseMap"))
+            for para in body_paragraphs(text)
+            for run in iter_elements(para.createEnumeration())
+            if run.getString().strip()
+        ]
+
+    before = cases()
+    assert before == [("One", 0), ("two", SMALLCAPS), ("three", UPPERCASE), ("Whole line", SMALLCAPS)]
+    read = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")["content"]
+    wrote = TestingFactory.execute_tool(
+        doc, ctx, "apply_content", {"target": "full_document", "content": read}, doc_type="writer"
+    )
+    assert wrote["status"] == "ok", wrote
+    assert cases() == before, read
+
+
+@native_test
+@with_native_doc("writer")
+def test_tabs_after_spaces_and_underlined_tabs_survive_read_then_write_uno(ctx: Any, doc: Any) -> None:
+    """A signature line keeps its underlined tabs, and a tab after a space stays a tab."""
+    text = doc.getText()
+    text.setString("Signed:\t\t\t\rDate: \tPlace")
+    signed, date = body_paragraphs(text)
+    line = text.createTextCursorByRange(signed.getEnd())
+    line.goLeft(2, True)
+    line.setPropertyValue("CharUnderline", SINGLE)
+    tab = text.createTextCursorByRange(date.getStart())
+    tab.goRight(len("Date:"), False)
+    tab.goRight(2, True)
+    tab.setPropertyValue("CharPosture", ITALIC)
+
+    def look() -> list[tuple[str, str]]:
+        return [
+            (
+                para.getString(),
+                "".join(
+                    run.getString() for run in iter_elements(para.createEnumeration()) if run.getPropertyValue("CharUnderline")
+                ),
+            )
+            for para in body_paragraphs(text)
+        ]
+
+    before = look()
+    assert before == [("Signed:\t\t\t", "\t\t"), ("Date: \tPlace", "")]
+    read = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")["content"]
+    wrote = TestingFactory.execute_tool(
+        doc, ctx, "apply_content", {"target": "full_document", "content": read}, doc_type="writer"
+    )
+    assert wrote["status"] == "ok", wrote
+    assert look() == before, (look(), read)
+
+
+@native_test
+@with_native_doc("writer")
+def test_superscript_and_subscript_survive_read_then_write_uno(ctx: Any, doc: Any) -> None:
+    """The th of 10th stays raised and the 2 of H2O stays lowered."""
+    text = doc.getText()
+    text.setString("On the 10th, H2O")
+    for start, length, raise_by in ((len("On the 10"), 2, 14000), (len("On the 10th, H"), 1, -14000)):
+        run = text.createTextCursorByRange(text.getStart())
+        run.goRight(start, False)
+        run.goRight(length, True)
+        run.setPropertyValue("CharEscapement", raise_by)
+        run.setPropertyValue("CharEscapementHeight", 58)
+    th = text.createTextCursorByRange(text.getStart())
+    th.goRight(len("On the 10"), False)
+    th.goRight(1, True)
+    bookmark = doc.createInstance("com.sun.star.text.Bookmark")
+    bookmark.setName("Mark")
+    text.insertTextContent(th, bookmark, True)
+
+    def look() -> list[tuple[str, int, int]]:
+        return [
+            (run.getString(), (up := run.getPropertyValue("CharEscapement")) and up // abs(up), run.getPropertyValue("CharEscapementHeight"))
+            for run in iter_elements(body_paragraphs(text)[0].createEnumeration())
+            if run.getString()
+        ]
+
+    before = look()
+    assert before == [("On the 10", 0, 100), ("t", 1, 58), ("h", 1, 58), (", H", 0, 100), ("2", -1, 58), ("O", 0, 100)]
+    read = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")["content"]
+    wrote = TestingFactory.execute_tool(
+        doc, ctx, "apply_content", {"target": "full_document", "content": read}, doc_type="writer"
+    )
+    assert wrote["status"] == "ok", wrote
+    assert look() == before, read
+
+
+@native_test
+@with_native_doc("writer")
+def test_blank_paragraph_with_a_bookmark_survives_read_then_write_uno(ctx: Any, doc: Any) -> None:
+    """The XHTML export leaves a blank paragraph that holds a bookmark without its filler; the read adds it."""
+    text = doc.getText()
+    text.setString("One\r\rThree")
+    bookmark = doc.createInstance("com.sun.star.text.Bookmark")
+    bookmark.setName("Mark")
+    text.insertTextContent(body_paragraphs(text)[1].getStart(), bookmark, False)
+    read = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")["content"]
+    wrote = TestingFactory.execute_tool(
+        doc, ctx, "apply_content", {"target": "full_document", "content": read}, doc_type="writer"
+    )
+    assert wrote["status"] == "ok", wrote
+    paras = body_paragraphs(text)
+    assert [para.getString() for para in paras] == ["One", "", "Three"], read
+    anchor = doc.getBookmarks().getByName("Mark").getAnchor()
+    assert text.compareRegionStarts(anchor, paras[1].getStart()) == 0, read
+
+
+@native_test
+@with_native_doc("writer")
+def test_blank_list_item_and_tab_only_paragraph_survive_read_then_write_uno(ctx: Any, doc: Any) -> None:
+    """A blank list item stays blank and keeps its bookmark, and the style after a tab alone on a line stays."""
+    text = doc.getText()
+    text.setString("One\r\rThree\r\t\rHead\rEnd")
+    paras = body_paragraphs(text)
+    for para in paras[:3]:
+        para.setPropertyValue("NumberingStyleName", "List 1")
+    paras[4].setPropertyValue("ParaStyleName", "Heading 1")
+    bookmark = doc.createInstance("com.sun.star.text.Bookmark")
+    bookmark.setName("Mark")
+    text.insertTextContent(paras[1].getStart(), bookmark, False)
+
+    def look() -> list[tuple[str, str]]:
+        return [(para.getString(), para.getPropertyValue("ParaStyleName")) for para in body_paragraphs(text)]
+
+    before = look()
+    assert before[1][0] == "" and before[4] == ("Head", "Heading 1")
+    read = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")["content"]
+    wrote = TestingFactory.execute_tool(
+        doc, ctx, "apply_content", {"target": "full_document", "content": read}, doc_type="writer"
+    )
+    assert wrote["status"] == "ok", wrote
+    assert look() == before, read
+    assert doc.getBookmarks().hasByName("Mark"), read

@@ -124,7 +124,7 @@ The last column is the one that matters most, because nothing shows that it went
 
 **Who benefits.** Writer users who edit Word documents.
 
-**Main risk.** Breaking Writer for them. Before any fix, the check needs to separate changes a reader can see from ones they cannot.
+**Main risk.** Breaking Writer for them. The check now separates changes a reader can see from ones they cannot, so a fix can be aimed at the first kind.
 
 ---
 
@@ -370,35 +370,12 @@ assert cell.Value == 12800.0
 
 ### E. Word files
 
-A throwaway `@native_test` for `plugin.testing_runner`, with `DOCX_DIR` set to a folder of `.docx` files:
-
-```python
-import os, shutil, tempfile
-from pathlib import Path
-from plugin.testing_runner import native_test
-from tests.writer.roundtrip import assert_roundtrip
-from tests.writer.test_corpus_uno import _opened
-
-@native_test(timeout=1500)
-def test_word_files_uno(ctx):
-    for source in sorted(Path(os.environ["DOCX_DIR"]).glob("*.docx")):
-        for op, record in (("full", False), ("search", False), ("header", False), ("search", True)):
-            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
-                copy, guard = Path(folder) / "in.docx", []
-                shutil.copyfile(source, copy)
-                try:
-                    with _opened(ctx, copy) as doc:
-                        writes = assert_roundtrip(ctx, doc, op, guard_out=guard, record=record)
-                    result = "same" if writes else f"not written {guard}"
-                except Exception as e:
-                    result = f"{type(e).__name__}: {str(e)[:300]}"
-            print(source.name, op, "recorded" if record else "", result, flush=True)
-```
+[`tests/writer/test_word_files_uno.py`](../../tests/writer/test_word_files_uno.py) runs the check over a folder of `.docx` files and tells visible changes from hidden ones ([how to run it](../writer/real-document-corpus.md#real-files-saved-by-word)). The first measurement used an earlier script that did not tell them apart.
 
 ## Open
 
 - `[idea L few]` Compile `=PY()` scripts with sandbox checks instead of walking the syntax tree, with the current engine as the fallback; loops run 12 to 124 times faster in a rough prototype. (§ 1. Faster `=PY()` engine)
 - `[idea L few]` Translate the VBA functions a workbook calls from cells into Python, checked against LibreOffice Basic; count such workbooks first. (§ 2. VBA functions to Python)
 - `[idea M few]` Port `ImpSvNumberInputScan` so `VALUE`, `DATEVALUE` and text-to-number conversion read typed text in the office's locale. (§ 3. Typed numbers and dates)
-- `[idea L many]` Run the read-then-write check over public Word-saved `.docx` files, after teaching it to tell visible changes from invisible ones. (§ 4. Real Word files in Writer)
+- `[fidelity L many]` Fix the visible damage the read-then-write check finds in Word-saved `.docx` files. (§ 4. Real Word files in Writer)
 - `[fidelity S many]` Index text inside tracked insertions, hyperlinks and fields, and headers, footers, notes and comments, of `.docx` files for folder search. (§ Looked at and ruled out)

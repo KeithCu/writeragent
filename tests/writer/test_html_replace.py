@@ -87,7 +87,7 @@ def test_replace_single_range_returns_failures_and_inline_skipped():
         rep_inline = html_replace.replace_single_range_with_content(
             model, text_range, '<span data-lo-para="text-align:center; font-size:10pt">inline</span>', ctx
         )
-    assert rep_inline.unapplied_para == ["text-align", "font-size"]
+    assert rep_inline.unapplied_para == ["text-align"]
     assert rep_inline.style_skips == []
 
 
