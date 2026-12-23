@@ -742,7 +742,8 @@ def _visible_look(look: tuple[Any, ...], text: str) -> tuple[tuple[str, Any], ..
     if background != -1:
         seen["background"] = background
     if prop["CharEscapement"]:
-        seen["CharEscapement"] = (prop["CharEscapement"], prop["CharEscapementHeight"])
+        # Word files have the automatic height, which looks the same as the fixed one <sup> gives.
+        seen["CharEscapement"] = (prop["CharEscapement"] > 0, prop["CharEscapementHeight"])
     for name in ("CharCaseMap", "CharKerning", "CharHidden", "CharEmphasis"):
         if prop[name]:
             seen[name] = prop[name]

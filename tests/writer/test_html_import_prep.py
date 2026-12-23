@@ -451,3 +451,32 @@ def test_parse_html_fragment_list(text: str, expected: list[object] | None) -> N
     from plugin.writer.html_import_prep import parse_html_fragment_list
 
     assert parse_html_fragment_list(text) == expected
+
+
+def test_tag_superscripts_wraps_only_raised_and_lowered_spans():
+    from plugin.writer.html_import_prep import tag_superscripts
+
+    raw = (
+        '<p>10<span style="vertical-align:super; font-size:58%">t<span style="color:red">h</span></span> R&D &amp;<br/>'
+        '<span style="font-size:8pt; vertical-align: sub">2</span><span class="x"/><span>plain</span></p>'
+    )
+    assert tag_superscripts(raw, "n1") == (
+        '<p>10<sup><span style="vertical-align:super; font-size:58%">t<span style="color:red">h</span></span>[[WA-ESC:n1:58:2]]</sup> R&D &amp;<br/>'
+        '<sub><span style="font-size:8pt; vertical-align: sub">2</span></sub><span class="x"/><span>plain</span></p>',
+        True,
+    )
+    baseline = '<p><span style="vertical-align:baseline">x</span></p>'
+    assert tag_superscripts(baseline, "n1") == (baseline, False)
+
+
+def test_tag_superscripts_names_a_size_only_for_text_it_can_count():
+    from plugin.writer.html_import_prep import tag_superscripts
+
+    for content in ("b<br/>c", " 1", "1 ", " ", "a  b", "[[WA-TAB:n1]]"):
+        out, marked = tag_superscripts(f'<p>a<span style="vertical-align:super; font-size:58%">{content}</span></p>', "n1")
+        assert not marked and out.count("<sup>") == out.count("</sup>") == 1, out
+    for size in ("0%", "150%", "8pt"):
+        assert not tag_superscripts(f'<p><span style="vertical-align:super; font-size:{size}">1</span></p>', "n1")[1], size
+    assert "[[WA-ESC:n1:58:1]]</sup>" in tag_superscripts('<P><SPAN STYLE="VERTICAL-ALIGN: SUPER; FONT-SIZE: 58%">x</SPAN></P>', "n1")[0]
+    unclosed = tag_superscripts('<p><span style="vertical-align:super">x</p><p>next</p>', "n1")[0]
+    assert unclosed.endswith("x</sup></p><p>next</p>"), unclosed
