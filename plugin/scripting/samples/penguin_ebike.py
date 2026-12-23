@@ -175,6 +175,7 @@ if wa.shape.count(match=GROUP_NAME)["count"]:
     wa.shape.delete_many(match=GROUP_NAME)
 
 indices = []
+grouped = False
 try:
     for _label, shape_type, x, y, w, h, style in SHAPES:
         created = wa.shape.upsert(
@@ -189,13 +190,13 @@ try:
         )
         indices.append(int(created["index"]))
     wa.shape.group(indices=indices, name=GROUP_NAME)
-except Exception:
-    # Remove any ungrouped pieces created before the error so reruns do not stack orphans.
-    if indices:
+    grouped = True
+finally:
+    # Remove any ungrouped pieces left behind on error or Stop so reruns do not stack orphans.
+    if indices and not grouped:
         try:
             wa.shape.delete_many(indices=indices)
         except Exception as cleanup_exc:
             print(f"Cleanup failed: {cleanup_exc}")
-    raise
 
 print(f"{GROUP_NAME} drawn with {len(indices)} shapes")

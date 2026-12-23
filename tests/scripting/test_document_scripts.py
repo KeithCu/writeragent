@@ -1750,6 +1750,7 @@ def test_sample_scripts_clean_up_orphans_on_failure():
     assert res["status"] == "ok", res
     assert created_sunset
     assert deleted_sunset == [created_sunset]
+    assert json.loads(res["stdout"])["pieces_created"] == 0
 
     # Penguin: if a mid-loop create raises, prior shapes are deleted before re-raising.
     created_penguin: list[int] = []
@@ -1777,6 +1778,34 @@ def test_sample_scripts_clean_up_orphans_on_failure():
     assert res["status"] == "error"
     assert created_penguin == [1, 2, 3, 4, 5]
     assert deleted_penguin == [[1, 2, 3, 4, 5]]
+
+    # Penguin: a user Stop (UserStopped is a BaseException) also deletes prior shapes.
+    stopped_created: list[int] = []
+    stopped_deleted: list[list[int]] = []
+
+    def _penguin_stop_mid_loop(tool: str, **kw: Any) -> dict[str, Any]:
+        if tool == "shape_count":
+            return {"status": "ok", "count": 0}
+        if tool == "shape_upsert":
+            if len(stopped_created) == 3:
+                return {"status": "error", "code": "USER_STOPPED", "message": "stopped"}
+            idx = len(stopped_created) + 1
+            stopped_created.append(idx)
+            return {"status": "ok", "index": idx, "name": f"p{idx}"}
+        if tool == "shape_delete_many":
+            stopped_deleted.append(list(kw.get("indices") or ()))
+            return {"status": "ok", "deleted": len(kw.get("indices") or ())}
+        return {"status": "ok"}
+
+    writeragent_api.call_host_tool = _penguin_stop_mid_loop
+    try:
+        res = run_sandboxed_code(SandboxRequest(code=templates["Penguin E-Bike"], timeout_sec=30))
+    finally:
+        writeragent_api.call_host_tool = orig
+    assert res["status"] == "error"
+    assert res.get("code") == "USER_STOPPED", res
+    assert stopped_created == [1, 2, 3]
+    assert stopped_deleted == [[1, 2, 3]]
 
 
 def test_low_poly_sunset_cleans_up_on_create_error():
@@ -1819,7 +1848,9 @@ def test_low_poly_sunset_cleans_up_on_create_error():
     assert res["status"] == "ok", res
     assert group_calls == []
     assert deleted == [created]
-    assert json.loads(res["stdout"])["errors"]
+    sunset_summary = json.loads(res["stdout"])
+    assert sunset_summary["errors"]
+    assert sunset_summary["pieces_created"] == 0
 
 
 def test_low_poly_sunset_draws_all_layers_and_groups():

@@ -373,7 +373,8 @@ def _extract_sentiment(text: str | list[str], params: dict[str, Any] | None = No
     Returns overall score/label + per-section results when a list of sections is passed
     (reusing the same section extraction as topics for "by section" analysis on Writer docs).
 
-    Config override via text_analytics_sentiment_model (JSON setting) for future flexibility.
+    Reads only ``params["model"]``; ``dispatch_text_analytics`` fills it from ``context["model"]``
+    when the host forwards ``text_analytics_sentiment_model``.
     Only the transformers engine is implemented.
     """
     params = params or {}
