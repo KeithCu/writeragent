@@ -62,8 +62,13 @@ The copy also holds the `=PY()` cells the sheet already had. If such a cell spil
 | `=SUMIF(A2:A9;"East";B2:B9)` | `=PY("calc.sumif(data[0], 'East', data[1])";A2:A9;B2:B9)` |
 | `=IFERROR(B2/C2;0)` | `=PY("calc.iferror(lambda: data[0] / data[1], 0)";B2;C2)` |
 | `=TEXT(B2;"0.00")` | `=PY("calc.fmt(data, '0.00')";B2)` |
+| `=IF(A2="Yes";1;0)` | `=PY("1 if calc.eq(data, 'Yes') else 0";A2)` |
+| `=IF(A2="";0;B2)` | `=PY("0 if calc.is_empty(data[0]) else data[1]";A2:A2;B2)` |
+| `=LEFT(A2;3)&"-"&B2` | `=PY("calc.join(calc.left(data[0], 3), '-', data[1])";A2:A2;B2:B2)` |
+| `=IF(AND(B2>0;C2<5);1;0)` | `=PY("1 if data[0] > 0 and data[1] < 5 else 0";B2;C2)` |
+| `=IF(ISERROR(B2/C2);"";B2/C2)` | `=PY("calc.iferror(lambda: data[0] / data[1], '')";B2;C2)` |
 
-A long formula is laid out over several lines, one `IF` branch to a line:
+A long formula is laid out over several lines, one `IF` branch or one test of a long `and`/`or` to a line:
 
 ```calc
 =IF(B2>1000;"High tier customer";IF(B2>500;"Middle tier customer";IF(B2>100;"Low tier customer";"No tier")))
@@ -78,7 +83,7 @@ A long formula is laid out over several lines, one `IF` branch to a line:
 )
 ```
 
-Every range the formula reads is an argument of `=PY()`, so Calc still knows what depends on what and recalculates in the right order. A reference keeps its `$` signs, so a converted cell can be copied down like the original. There are two exceptions. `ROW`, `COLUMN`, `ROWS` and `COLUMNS` are written as a number, and a column that shares one piece of code reads one range for all its rows. A whole column or row is cut to the used cells: `F:F` becomes `F$1:F$55`, and data added below row 55 later is not read. The code never looks a cell up by itself. This is the difference from Excel's `xl("A1:B10")`, where the reference is inside the code.
+Every range the formula reads is an argument of `=PY()`, so Calc still knows what depends on what and recalculates in the right order. A reference keeps its `$` signs, so a converted cell can be copied down like the original. There are two exceptions. `ROW`, `COLUMN`, `ROWS` and `COLUMNS` are written as a number (a filled-down column using such a number can share its code like one with the number typed in), and a column that shares one piece of code reads one range for all its rows. A whole column or row is cut to the used cells: `F:F` becomes `F$1:F$55`, and data added below row 55 later is not read. The code never looks a cell up by itself. This is the difference from Excel's `xl("A1:B10")`, where the reference is inside the code.
 
 Constants, text and existing `=PY()` cells are kept. A formula with no function call, such as `=A1*2` or `=B3`, stays a Calc formula on purpose: Python would add nothing.
 
@@ -118,11 +123,12 @@ The report gives each cell that stayed native a reason: `UNSUPPORTED_FUNCTION`, 
 
 ## How values are kept the same as in Calc
 
-- **Empty cells.** One empty cell arrives as `0`; an empty cell in a range arrives as `None`, or as NaN in a numeric range of 100 cells or more. So a formula that compares a cell with `""`, joins it with `&`, looks it up, or switches on it (`SWITCH` cell and case cells, except when the switched value is logical) passes it as the one-cell range `A2:A2`, which arrives empty; an error in a cell passed as `A2:A2` shows `Err:504` instead of its own error. `ISBLANK` of a cell inside a larger formula is passed as Calc's own `ISBLANK(A2)`. An empty cell that `INDEX`, `XLOOKUP`, `VLOOKUP`, `HLOOKUP` or `LOOKUP` finds is 0 in arithmetic and `""` as text; alone, the first two show 0 and the others an empty cell, as in Calc. In `MATCH`, an empty cell found by `VLOOKUP`, `HLOOKUP` or `LOOKUP` counts as 0 and one from `INDEX` or `XLOOKUP` stays empty. The same holds for the switched value of `SWITCH`. An empty case counts as 0 when the switched value is a number and as `""` when it is text.
-- **Comparing.** `calc.compare` follows Calc: an empty cell equals both `0` and `""`, text compares without case (unless the document says otherwise), and any number is less than any text. `SWITCH` uses `calc.switch`, where the switched value decides whether cases compare as text (always case-insensitive) or as numbers, and a case that fails is skipped unless the switched value is 0 or empty.
-- **Arithmetic with text and ranges.** A cell that holds text is read as a number, as Calc does (`calc.num`). A range in arithmetic goes through `calc.arith_cells`: empty is 0, text is `#VALUE!`, an error stays that error.
-- **Logic.** `calc.and_` and `calc.or_` skip text and empty cells in ranges. TRUE counts as 1 in arithmetic.
-- **Errors.** A calculation that fails gives Calc's error for it, and `calc.iferror`, `calc.ifna` and `calc.iserror` catch those inside the formula.
+- **Empty cells.** One empty cell arrives as `0`; an empty cell in a range arrives as `None`, or as NaN in a numeric range of 100 cells or more. So a formula that compares a cell with `""` (written `calc.is_empty(data)`), joins it with `&`, looks it up, or switches on it (`SWITCH` cell and case cells, except when the switched value is logical) passes it as the one-cell range `A2:A2`, which arrives empty; an error in a cell passed as `A2:A2` shows `Err:504` instead of its own error. `ISBLANK` of a cell inside a larger formula is passed as Calc's own `ISBLANK(A2)`. An empty cell that `INDEX`, `XLOOKUP`, `VLOOKUP`, `HLOOKUP` or `LOOKUP` finds is 0 in arithmetic and `""` as text; alone, the first two show 0 and the others an empty cell, as in Calc. In `MATCH`, an empty cell found by `VLOOKUP`, `HLOOKUP` or `LOOKUP` counts as 0 and one from `INDEX` or `XLOOKUP` stays empty. The same holds for the switched value of `SWITCH`. An empty case counts as 0 when the switched value is a number and as `""` when it is text.
+- **Comparing.** `calc.eq`, `calc.ne`, `calc.lt`, `calc.le`, `calc.gt` and `calc.ge` are `calc.compare` under the name of the sign, following Calc: an empty cell equals both `0` and `""`, text compares without case (unless the document says otherwise), and any number is less than any text. `SWITCH` uses `calc.switch`, where the switched value decides whether cases compare as text (always case-insensitive) or as numbers, and a case that fails is skipped unless the switched value is 0 or empty.
+- **Joined text.** `&` and `CONCATENATE` are written as one `calc.join(…)`, which writes each part as Calc does and drops empty cells. For `&`, the leftmost error wins, so a computed part after another computed one is passed as a function.
+- **Arithmetic with text and ranges.** A cell that holds text is read as a number, as Calc does (`calc.num`). A range in arithmetic goes through `calc.arith_cells`: empty is 0, text is `#VALUE!`, an error stays that error. A percent of anything is divided by 100, as Calc divides, and the exponent of `^` is written as a decimal number.
+- **Logic.** `AND`/`OR` of plain tests are Python's `and`/`or`; anything else keeps `calc.and_`/`calc.or_`, because Python would stop before a later test's error, and those helpers skip text and empty cells in ranges. TRUE counts as 1 in arithmetic.
+- **Errors.** A calculation that fails gives Calc's error for it, and `calc.iferror`, `calc.ifna` and `calc.iserror` catch those inside the formula. `IF(ISERROR(x);y;x)` is written `calc.iferror(lambda: x, y)`.
 - **One value from a range.** Where a function takes one value and gets a column, Calc reads the cell on the formula's own row. The one-value functions and lookups do the same, for named columns too.
 - **Left-out arguments.** `SUM(A1:A3;)` reads the missing one as 0, in the functions where Calc does.
 - **Search settings.** Wildcards, regular expressions and whole-cell matching follow the document. A setting other than Calc's default is written into the formula as `calc.searching(…)`.
@@ -130,7 +136,7 @@ The report gives each cell that stayed native a reason: `UNSUPPORTED_FUNCTION`, 
 
 ## The `calc.*` helpers
 
-Where plain Python would give a different answer from Calc, the code calls a helper: `calc.sumif`, `calc.xlookup`, `calc.networkdays`. There are 373, in `plugin/scripting/venv/calc_functions_*.py`, and any `=PY()` cell or script in WriterAgent can use them. `calc` is there without an import, like `np` and `pd`.
+Where plain Python would give a different answer from Calc, the code calls a helper: `calc.sumif`, `calc.xlookup`, `calc.networkdays`. There are 381, in `plugin/scripting/venv/calc_functions_*.py`, and any `=PY()` cell or script in WriterAgent can use them. `calc` is there without an import, like `np` and `pd`.
 
 Some have no Calc function of their own and are useful in hand-written code:
 
@@ -139,6 +145,8 @@ Some have no Calc function of their own and are useful in hand-written code:
 | `calc.numbers(r)` | The numbers of a range without blanks and text, ready for `np.mean` and the like |
 | `calc.matches(value, ">10")`, `calc.mask(range, "ab*")` | Calc's criteria text as a test or a True/False array |
 | `calc.todate(serial)`, `calc.toserial(date)` | Calc's date numbers to Python dates and back |
+| `calc.is_empty(cell)` | True for an empty cell or `""` (pass the cell as `A2:A2`) |
+| `calc.join(a, b, …)` | Join parts as text the way Calc's `&` does, with empty cells adding nothing (pass the cell as `A2:A2`) |
 
 LibrePy leaves the helpers out for now ([why](../scripting/librepy-split.md#calc-parity-xl-helpers-deferred-from-librepy)), and so does the Collabora compute bundle, so converted sheets need WriterAgent.
 
@@ -251,18 +259,18 @@ The layout and extra parentheses are done. These would come next, best first. Sh
 | | Now | Could be | Cells | Work |
 | :--- | :--- | :--- | ---: | :--- |
 | A | `calc.round_(data[0] * data[1], 2)` | `price, qty = data` on the first line, then `calc.round_(price * qty, 2)`, with names from the column headers and `data[0]` kept where there is no clear header | 45% | Medium |
-| B | `calc.compare(data[0], '=', 'Yes')` | `calc.eq(data[0], 'Yes')`, and `calc.is_empty(data[0])` for a test against `""` | 20% | Small |
-| C | `calc.py_str(calc.py_str(calc.left(data[0], 3)) + calc.py_str('-')) + calc.py_str(data[1])` | `calc.concat(calc.left(data[0], 3), '-', data[1])` | 7% | Small |
+| B | `calc.compare(data[0], '=', 'Yes')` | `calc.eq(data[0], 'Yes')`, and `calc.is_empty(data[0])` for a test against `""` | 20% | Done |
+| C | `calc.py_str(calc.py_str(calc.left(data[0], 3)) + calc.py_str('-')) + calc.py_str(data[1])` | `calc.join(calc.left(data[0], 3), '-', data[1])` (`calc.concat` flattens ranges and returns errors as values, which `&` does not) | 7% | Done |
 | D | `np.mean(calc.numbers(data))`, `calc.max_or_zero(calc.numbers(data))` | `calc.average(data)`, `calc.max(data)` | 7% | Small, but it reverses the earlier choice to have no helpers for plain totals |
-| E | `calc.logical(calc.and_(data[0] > 0, data[1] < 5))` | `data[0] > 0 and data[1] < 5` when each part is a plain test | 2% | Small |
-| F | `0 if calc.iserror_raised(lambda: calc.iserror(x), 'iserror') else x` | `calc.iferror(lambda: x, 0)` | 1% | Small |
-| G | `50 * 0.01`, `np.float64(2)` | `0.5`, `2` | 1% | Small |
+| E | `calc.logical(calc.and_(data[0] > 0, data[1] < 5))` | `data[0] > 0 and data[1] < 5` when each part is a plain test | 2% | Done |
+| F | `0 if calc.iserror_raised(lambda: calc.iserror(x), 'iserror') else x` | `calc.iferror(lambda: x, 0)` | 1% | Done |
+| G | `50 * 0.01`, `np.float64(2)` | `0.5`, `2` | 1% | Done |
 
-A changes the most cells and helps the most. B, C, E, F and G together are about one pull request. The one-cell range `A2:A2` (20% of cells) looks odd but has to stay, since it is how an empty cell arrives as empty.
+Only A and D remain open; A changes the most cells and helps the most. The one-cell range `A2:A2` (20% of cells) looks odd but has to stay, since it is how an empty cell arrives as empty.
 
 ## Notes for whoever changes it
 
-- **New helpers** go in the `calc_functions_*.py` file for their first letter and in its `__all__`. The files are split by letter on purpose. A change to a Calc rule needs a failing cell or a user's report ([`plugin/scripting/AGENTS.md`](../../plugin/scripting/AGENTS.md)).
+- **New helpers** go in the `calc_functions_*.py` file for their first letter and in its `__all__`. The files are split by letter on purpose. A helper that is another spelling of an existing one sits beside it (`eq` … `ge` beside `compare` in `calc_functions_a_c.py`, since the letter files cannot import from it). A change to a Calc rule needs a failing cell or a user's report ([`plugin/scripting/AGENTS.md`](../../plugin/scripting/AGENTS.md)).
 - **Names** are lower case with underscores for dots (`networkdays_intl`). A Python keyword gets a trailing underscore (`and_`, `or_`). Inside the helper modules, a helper that shares a built-in's name hides it, so call `builtins.filter` or `builtins.complex` there.
 - **Rules for blanks, text and errors** are shared in `calc_functions_util.py`. Use them, and name the `interpr*.cxx` function a rule comes from.
 - **SciPy and numpy-financial** load on first use (`scipy_stats()`, `npf_result`), so `calc` works without them.
@@ -299,7 +307,7 @@ Not worth a helper at all:
 
 ## Open
 
-- `[feature M few]` Easier code: names instead of `data[0]`, shorter comparisons and joins. (§ Easier to read)
+- `[feature M few]` Easier code: names instead of `data[0]` (A) and helpers for plain totals (D). (§ Easier to read)
 - `[feature M few]` Array formulas that fill one cell. (§ Worth it only if someone asks)
 - `[feature S few]` An "all sheets" scope in the dialog.
 - `[fidelity S few]` `VALUE`, `NUMBERVALUE` and `DATEVALUE` read text by the document's locale; the settings block already carries what they need.

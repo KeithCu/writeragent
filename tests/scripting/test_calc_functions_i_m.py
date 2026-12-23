@@ -24,7 +24,7 @@ import pytest
 import plugin.scripting.calc_functions as calc
 from plugin.contrib.smolagents.local_python_executor import InterpreterError, LocalPythonExecutor
 from plugin.scripting.calc_range import CalcRange
-from plugin.scripting.venv.calc_functions_util import DIV0_NAN, NA_NAN, VALUE_NAN, nan_error_code
+from plugin.scripting.venv.calc_functions_util import CalcErrorValue, DIV0_NAN, NA_NAN, VALUE_NAN, nan_error_code
 from plugin.scripting.venv.to_wire import to_wire
 
 _NAN = object()
@@ -1001,3 +1001,32 @@ def test_the_empty_cell_that_vlookup_found_is_the_value_zero():
     assert calc.isna(calc.xmatch(empty["index"], keys, 0))
     assert calc.isna(calc.lookup(empty["index"], CalcRange([[0.0], [5.0]]), CalcRange([[60.0], [50.0]])))
     assert calc.npv(0.1, empty["index"], 100) == pytest.approx(90.9090909090909)
+
+
+@pytest.mark.parametrize(
+    ("cell", "expected"),
+    [
+        pytest.param(CalcRange([[None]]), True, id="blank_cell"),
+        pytest.param(CalcRange([[""]]), True, id="empty_string_cell"),
+        pytest.param(None, True, id="none_scalar"),
+        pytest.param("", True, id="empty_string_scalar"),
+        pytest.param(0, False, id="zero"),
+        pytest.param(CalcRange([["#N/A"]]), False, id="error_spelled_cell_text"),
+    ],
+)
+def test_is_empty_is_a_cell_compared_with_empty_text(cell, expected):
+    assert calc.is_empty(cell) is expected
+
+
+def test_join_writes_each_part_as_calc_does():
+    assert calc.join() == ""
+    assert calc.join("a", CalcRange([[None]]), "b") == "ab"
+    assert calc.join(1.0, "-", True) == "1-TRUE"
+    assert calc.join(CalcRange([["#N/A"]]), CalcRange([[None]]), "x") == "#N/Ax"
+    assert calc.join(calc.literal_text("#N/A"), "x") == "#N/Ax"
+    with pytest.raises(CalcErrorValue):
+        calc.join("#N/A", "x")
+    with pytest.raises(CalcErrorValue):
+        calc.join("#N/A", lambda: 1 / 0)
+    with pytest.raises(CalcErrorValue):
+        calc.join(DIV0_NAN, "x")

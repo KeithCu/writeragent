@@ -6,11 +6,13 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 
 from plugin.calc.spreadsheet_import.models import CellRecord, SheetModel, TranslationResult
 from plugin.calc.spreadsheet_import.translate import translate_formula
 from plugin.calc.spreadsheet_import.vectorize import detect_vectorized_columns, is_elementwise_code
+from plugin.scripting.calc_range import CalcRange
 
 
 def _translate_model(model: SheetModel) -> dict[str, TranslationResult | None]:
@@ -112,7 +114,8 @@ def test_detect_skips_same_column_recurrence():
         ('=ABS(A1)&"x"', False),
         ("=LEN(A1)", False),
         ("=MAX(A1:A3)", False),
-        ("=ROW(A1)+1", False),
+        ("=ROW(A1)+1", True),
+        ("=ROUND(A1*A1;2)", False),
     ],
 )
 def test_is_elementwise_code(formula: str, expected: bool):
@@ -131,3 +134,48 @@ def test_vectorized_column_keeps_the_dollar_sign():
     model = SheetModel(sheet_name="S", used_range="A1:B2", cells=cells)
     translations = {addr: translate_formula(cells[addr].formula or "", addr) for addr in ("B1", "B2")}
     assert [run.column for run in detect_vectorized_columns(model, translations)] == ["$A1:$A2"]
+
+
+def test_a_known_row_count_is_shared_like_a_written_number():
+    cells = {
+        "A1": CellRecord(address="A1", type="constant", value=1, formula=None),
+        "A2": CellRecord(address="A2", type="constant", value=2, formula=None),
+        "B1": CellRecord(address="B1", type="formula", value=0.5, formula="=A1/ROWS($A$1:$A$2)"),
+        "B2": CellRecord(address="B2", type="formula", value=1, formula="=A2/ROWS($A$1:$A$2)"),
+    }
+    model = SheetModel(sheet_name="S", used_range="A1:B2", cells=cells)
+    translations = {addr: translate_formula(cells[addr].formula or "", addr) for addr in ("B1", "B2")}
+    assert [(run.column, run.code) for run in detect_vectorized_columns(model, translations)] == [("A1:A2", "((np.asarray(data[0]).ravel() / 2))[int(data[1])]")]
+
+
+@pytest.mark.parametrize(
+    ("formulas", "values", "expected"),
+    [
+        pytest.param(
+            ("=A1^(-ROWS($C$1:$C$2))", "=A2^(-ROWS($C$1:$C$2))"),
+            [2.0, 4.0],
+            [0.25, 0.0625],
+            id="negative_exponent_on_int64_column",
+        ),
+        pytest.param(
+            ("=A1^4", "=A2^4"),
+            [100000.0, 200000.0],
+            [1e20, 1.6e21],
+            id="large_power_on_int64_column",
+        ),
+    ],
+)
+def test_vectorized_power_uses_float_exponent(formulas, values, expected):
+    cells = {
+        "A1": CellRecord(address="A1", type="constant", value=values[0], formula=None),
+        "A2": CellRecord(address="A2", type="constant", value=values[1], formula=None),
+        "B1": CellRecord(address="B1", type="formula", value=expected[0], formula=formulas[0]),
+        "B2": CellRecord(address="B2", type="formula", value=expected[1], formula=formulas[1]),
+    }
+    model = SheetModel(sheet_name="S", used_range="A1:B2", cells=cells)
+    translations = {addr: translate_formula(cells[addr].formula or "", addr) for addr in ("B1", "B2")}
+    runs = detect_vectorized_columns(model, translations)
+    assert len(runs) == 1
+    col_data = CalcRange([[v] for v in values])
+    got = [eval(runs[0].code, {"data": [col_data, i], "np": np}) for i in range(len(values))]
+    assert got == expected

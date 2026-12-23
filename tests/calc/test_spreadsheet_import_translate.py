@@ -26,6 +26,7 @@ from plugin.scripting.sandbox import build_sandbox_policy
 from plugin.scripting.venv.venv_sandbox import CellNamespace
 
 from plugin.calc.spreadsheet_import.preprocess import normalize_lo_formula_for_parse
+from plugin.calc.spreadsheet_import.pretty import readable_code
 from plugin.calc.spreadsheet_import.translate import FUNCTION_EMITTERS, TranslationError, translate_formula
 from tests.calc.import_data import BLANK, cell_data, with_blank_flags
 from plugin.scripting.venv.calc_functions_util import CalcErrorValue, nan_error_code
@@ -769,7 +770,7 @@ def test_translate_row_column():
     # Absolute reference with $
     res = translate_formula("=ROW($A$5)", "A1")
     assert res.ok
-    assert res.code == "np.float64(5)"
+    assert res.code == "5"
 
     # Cross-sheet range reference with sheet prefix
     res = translate_formula("=ROW(Sheet2.A1:A3)", "A1")
@@ -783,7 +784,7 @@ def test_translate_row_column():
     # COLUMN with absolute reference
     res = translate_formula("=COLUMN($C$5)", "A1")
     assert res.ok
-    assert res.code == "np.float64(3)"
+    assert res.code == "3"
 
     # COLUMN with cross-sheet range
     res = translate_formula("=COLUMN(Sheet2.B1:D3)", "A1")
@@ -793,11 +794,11 @@ def test_translate_row_column():
     # Argless ROW/COLUMN with provided cell_addr
     res = translate_formula("=ROW()", cell_addr="B10")
     assert res.ok
-    assert res.code == "np.float64(10)"
+    assert res.code == "10"
 
     res = translate_formula("=COLUMN()", cell_addr="B10")
     assert res.ok
-    assert res.code == "np.float64(2)"
+    assert res.code == "2"
 
     # Argless ROW/COLUMN with unparseable cell_addr fails as unsupported
     res = translate_formula("=ROW()", "ZZ")
@@ -854,27 +855,26 @@ def test_translate_scientific_notation():
 
 def test_translate_postfix_percent():
     # Bug 6: Postfix % must bind with Excel precedence (tighter than ^ and * /)
-    # -50% -> ((-50) * 0.01)
+    # -50% -> ((-50) / 100)
     res = translate_formula("=-50%", "A1")
     assert res.ok
-    assert res.code == "((-50) * 0.01)"
+    assert res.code == "((-50) / 100)"
     locs = {"np": np, "calc": calc}
     exec(f"result = {res.code}", locs)
     assert locs["result"] == -0.5
 
-    # 2^50% -> 2^(50%) = 2^0.5 = sqrt(2) ~ 1.41421356
-    # Not (2^50)*0.01 = 1.125e13
+    # 2^50% folds 50% to 0.5, giving 2 ** 0.5 = sqrt(2) (not (2^50)/100).
     res = translate_formula("=2^50%", "A1")
     assert res.ok
-    assert res.code == "(2 ** (50 * 0.01))"
+    assert res.code == "(2 ** 0.5)"
     locs = {"np": np, "calc": calc}
     exec(f"result = {res.code}", locs)
     assert abs(locs["result"] - math.sqrt(2)) < 1e-6
 
-    # 2*50% -> 2 * (50 * 0.01) = 1.0
+    # 2*50% folds 50% to 0.5, giving 2 * 0.5 = 1.0.
     res = translate_formula("=2*50%", "A1")
     assert res.ok
-    assert res.code == "(2 * (50 * 0.01))"
+    assert res.code == "(2 * 0.5)"
     locs = {"np": np, "calc": calc}
     exec(f"result = {res.code}", locs)
     assert locs["result"] == 1.0
@@ -882,7 +882,7 @@ def test_translate_postfix_percent():
     # Cell reference with percent: A1%
     res = translate_formula("=A1%", "A1")
     assert res.ok
-    assert res.code == "(data * 0.01)"
+    assert res.code == "(data / 100)"
     locs = {"data": 25.0, "np": np, "calc": calc}
     exec(f"result = {res.code}", locs)
     assert locs["result"] == 0.25
@@ -890,7 +890,7 @@ def test_translate_postfix_percent():
     # Compound expression with percent: (A1+B1)%
     res = translate_formula("=(A1+B1)%", "A1")
     assert res.ok
-    assert res.code == "((data[0] + data[1]) * 0.01)"
+    assert res.code == "((data[0] + data[1]) / 100)"
     locs = {"data": [20.0, 30.0], "np": np, "calc": calc}
     exec(f"result = {res.code}", locs)
     assert locs["result"] == 0.5
@@ -1048,6 +1048,8 @@ def test_emitted_formulas_use_only_sandbox_names():
         ("=--(A1>0)", "C1", ""),
         ("=A1=B1", "C1", ""),
         ("=A1<>B1", "C1", ""),
+        ("=SUM((A1:A3<>1)*(A1:A3<2)*(A1:A3<=3)*(A1:A3>4)*(A1:A3>=5))", "C1", ""),
+        ('=IF(A1="";1;0)', "C1", ""),
         ('=A1:A3="#N/A"', "C1", ""),
         ("=(1>0)&A1", "C1", ""),
         ("=IF(ISBLANK(A1);1;0)", "C1", ""),
@@ -1778,7 +1780,7 @@ def test_translate_numbers_agg_rejects_string_literal():
         ),
         pytest.param(
             "=IF(A1:.A10>1;1;0)",
-            "(1 if calc.compare(np.asarray(calc.trimrange(data, 2, 2), dtype='object'), '>', 1) else 0)",
+            "(1 if calc.gt(np.asarray(calc.trimrange(data, 2, 2), dtype='object'), 1) else 0)",
             ["A1:A10"],
             True,
             id="if_cond",
@@ -2585,3 +2587,82 @@ def test_left_out_text_argument_stays_native():
     assert not translate_formula("=LEFT(;1)", "Z1").ok
     assert not translate_formula("=RIGHT(;1)", "Z1").ok
     assert exec_result(translate_formula('=LEFT("abc";)', "Z1"), []) == ""
+
+
+@pytest.mark.parametrize(
+    ("formula", "expected"),
+    [
+        # B: named comparison helpers and is_empty
+        pytest.param('=IF(A1="Yes";1;0)', "1 if calc.eq(data, 'Yes') else 0", id="eq"),
+        pytest.param('=IF(A1<>"Yes";1;0)', "1 if calc.ne(data, 'Yes') else 0", id="ne"),
+        pytest.param('=IF(A1<"m";1;0)', "1 if calc.lt(data, 'm') else 0", id="lt"),
+        pytest.param('=IF(A1<="m";1;0)', "1 if calc.le(data, 'm') else 0", id="le"),
+        pytest.param('=IF(A1>"m";1;0)', "1 if calc.gt(data, 'm') else 0", id="gt"),
+        pytest.param('=IF(A1>="m";1;0)', "1 if calc.ge(data, 'm') else 0", id="ge"),
+        pytest.param('=IF(A1="";0;B1)', "0 if calc.is_empty(data[0]) else data[1]", id="is_empty_rhs"),
+        pytest.param('=IF(""=A1;0;B1)', "0 if calc.is_empty(data[0]) else data[1]", id="is_empty_lhs"),
+        pytest.param('=IF(A1<>"";B1;0)', "data[1] if not calc.is_empty(data[0]) else 0", id="not_is_empty"),
+        pytest.param('=IF(A1:A3="";1;0)', "1 if calc.eq(data, '') else 0", id="range_against_empty_keeps_eq"),
+        # C: one calc.join for & runs and CONCATENATE
+        pytest.param('=LEFT(A1;3)&"-"&B1', "calc.join(calc.left(data[0], 3), '-', data[1])", id="join_run"),
+        pytest.param('=A1&(B1&" ")&C1', "calc.join(data[0], data[1], ' ', data[2])", id="join_nested_brackets"),
+        pytest.param('=CONCATENATE(A1;"-";B1)', "calc.join(data[0], '-', data[1])", id="concatenate_uses_join"),
+        # E: plain AND/OR use Python's and/or; anything else keeps calc.and_/or_
+        pytest.param('=IF(AND(A1>0;B1<5;C1<>"");1;0)', "1 if data[0] > 0 and data[1] < 5 and not calc.is_empty(data[2]) else 0", id="plain_and"),
+        pytest.param("=IF(OR(A1=0;B1>=10%);1;0)", "1 if data[0] == 0 or data[1] >= 0.1 else 0", id="plain_or_with_percent"),
+        pytest.param("=IF(AND(B1<>0;A1/B1>2);1;0)", "1 if calc.logical(calc.and_(data[0] != 0, data[1] / data[0] > 2)) else 0", id="computed_and_stays_helper"),
+        pytest.param("=IF(AND(A1:A3>0);1;0)", "1 if calc.logical(calc.and_(calc.gt(data, 0))) else 0", id="range_and_stays_helper"),
+        pytest.param('=IF(AND(A1="Yes";B1>0);1;0)', "1 if calc.logical(calc.and_(calc.eq(data[0], 'Yes'), data[1] > 0)) else 0", id="text_test_and_stays_helper"),
+        pytest.param('=IF(AND(LEFT(A1;1)="";B1>0);1;0)', "1 if calc.logical(calc.and_(calc.eq(calc.left(data[0], 1), ''), data[1] > 0)) else 0", id="computed_against_empty_and_stays_helper"),
+        pytest.param('=IF(AND(A1>="";B1>0);1;0)', "1 if calc.logical(calc.and_(calc.ge(data[0], ''), data[1] > 0)) else 0", id="ordered_against_empty_and_stays_helper"),
+        # F: IF(ISERROR(x);y;x) becomes calc.iferror; ISNA stays
+        pytest.param('=IF(ISERROR(A1/B1);"";A1/B1)', "calc.iferror(lambda: data[0] / data[1], '')", id="if_iserror_to_iferror"),
+        pytest.param("=IF(ISERROR(A1/B1);C1/D1;A1/B1)", "calc.iferror(lambda: data[0] / data[1], lambda: data[2] / data[3])", id="if_iserror_lazy_alt"),
+        pytest.param("=IF(ISERROR(A1/B1);0;A1/C1)", "0 if calc.iserror_raised(lambda: calc.iserror(data[0] / data[1]), 'iserror') else data[0] / data[2]", id="if_iserror_of_another_value_stays"),
+        pytest.param("=IF(ISNA(A1/B1);0;A1/B1)", "0 if calc.iserror_raised(lambda: calc.isna(data[0] / data[1]), 'isna') else data[0] / data[1]", id="if_isna_stays"),
+        # G: percent literals and known row/column counts fold to plain numbers
+        pytest.param("=A1*15%+ROWS(A1:A4)+COLUMNS(A1:C1)", "data * 0.15 + 4 + 3", id="percent_and_dim_counts"),
+        pytest.param("=ROW()+COLUMN()+ROW($B$5)+COLUMN($C$2)", "7 + 4 + 5 + 3", id="row_and_column_numbers"),
+    ],
+)
+def test_converted_code_is_short_to_read(formula, expected):
+    res = translate_formula(formula, "D7")
+    assert res.ok and res.code is not None
+    assert readable_code(res.code) == expected
+
+
+@pytest.mark.parametrize(
+    ("formula", "cells", "expected"),
+    [
+        # Calc's answers, read from LibreOffice 26.8.
+        pytest.param("=IF(A1<57%;1;0)", {"A1": 0.57}, 0, id="percent_divides_by_100"),
+        pytest.param("=IF(A1=(50+7)%;1;0)", {"A1": 0.57}, 1, id="expr_percent_divides_by_100"),
+        pytest.param('=IF(A1="";0;5)', {"A1": "#N/A"}, 5, id="text_that_spells_an_error_is_not_empty"),
+        pytest.param("=A1&B1&C1", {"A1": "#N/A", "B1": BLANK, "C1": "x"}, "#N/Ax", id="joined_text_may_spell_an_error"),
+        pytest.param("=IF(AND(A1>0;B1<5);1;0)", {"A1": -1.0, "B1": "abc"}, 0, id="and_stops_at_the_first_false_test"),
+        pytest.param("=SQRT(ROWS(A1:A2)^64)", {}, 4294967296, id="sqrt_rows_power_64"),
+        pytest.param("=SQRT(200%^64)", {}, 4294967296, id="sqrt_percent_power_64"),
+        pytest.param("=SQRT(2^64)", {}, 4294967296, id="sqrt_int_power_64"),
+        pytest.param("=SQRT(A1^4)", {"A1": 100000}, 1e10, id="sqrt_cell_power_4"),
+        pytest.param("=INT(A1*100)", {"A1": 0.57}, 57, id="int_matches_calc_rounding"),
+        pytest.param("=TRUNC(A1*100)", {"A1": 0.57}, 57, id="trunc_matches_calc_rounding"),
+        pytest.param("=TRUNC(-A1*100)", {"A1": 0.57}, -57, id="trunc_negative_matches_calc_rounding"),
+        pytest.param("=INT(A1)", {"A1": -1.5}, -2, id="int_negative_floors"),
+        pytest.param("=INT(A1%*100)", {"A1": 57}, 57, id="int_of_cell_percent_times_100"),
+        pytest.param('=IFNA(NA()&(1/A1);"caught")', {"A1": 0}, "caught", id="join_leftmost_na_wins"),
+    ],
+)
+def test_shorter_code_gives_calcs_answer(formula, cells, expected):
+    res = translate_formula(formula, "D7")
+    assert res.ok and res.code is not None
+    locs = {"data": cell_data(res, cells), "np": np, "calc": calc, "math": math, "dt": dt}
+    exec(f"result = {res.code}", locs)
+    assert locs["result"] == expected
+
+
+def test_join_leftmost_div0_is_not_caught_by_ifna():
+    res = translate_formula('=IFNA((1/A1)&NA();"caught")', "D7")
+    assert res.ok and res.code is not None
+    locs = {"data": cell_data(res, {"A1": 0}), "np": np, "calc": calc, "math": math, "dt": dt}
+    with pytest.raises(ZeroDivisionError):
+        exec(f"result = {res.code}", locs)

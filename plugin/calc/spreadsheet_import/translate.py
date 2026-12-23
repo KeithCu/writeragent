@@ -143,12 +143,15 @@ def _emit_operand(node: OperandNode) -> str:
     if node.tsubtype == "logical" or upper in ("TRUE", "FALSE"):
         return "True" if upper == "TRUE" else "False"
     try:
-        val = float(text)
-        if val.is_integer():
-            return str(int(val)) if abs(val) < 1e15 else str(val)
-        return str(val)
+        return _number_code(text)
     except ValueError:
         return repr(text)
+
+
+def _number_code(text: str) -> str:
+    """Python source for the number *text*; a whole number has no ".0"."""
+    val = float(text)
+    return str(int(val)) if val.is_integer() and abs(val) < 1e15 else str(val)
 
 
 def _emit_expr(node: Any, state: _CodegenState) -> str:
@@ -388,12 +391,15 @@ def _emit_operator(node: OperatorNode, state: _CodegenState) -> str:
             return rhs
         raise TranslationError("PARSE_ERROR", "unsupported prefix op")
     if node.ttype == "operator-postfix":
-        # Emit (expr * 0.01), parenthesized. Postfix % binds tighter than
-        # ^ and * / (check -50% and 2^50%). The parser builds a postfix
-        # operator node; rejecting that node drops a legal formula.
+        # Postfix % binds tighter than ^ and * / (check -50% and 2^50%). A number literal
+        # folds to its value; other operands emit (expr / 100), parenthesized, matching Calc
+        # (ScInterpreter::ScPercentSign, interpr1.cxx): 57 / 100 is 0.57, and 57 * 0.01 is not.
+        # The parser builds a postfix operator node; rejecting that node drops a legal formula.
         if node.tvalue == "%":
+            if isinstance(node.left, OperandNode) and node.left.tsubtype == "number":
+                return _number_code(repr(float(str(node.left.tvalue)) / 100))
             expr = _emit_number_operand(node.left, state)
-            return f"({expr} * 0.01)"
+            return f"({expr} / 100)"
         raise TranslationError("PARSE_ERROR", f"unsupported postfix op {node.tvalue}")
     if node.ttype != "operator-infix":
         raise TranslationError("PARSE_ERROR", "unsupported operator type")
@@ -401,6 +407,8 @@ def _emit_operator(node: OperatorNode, state: _CodegenState) -> str:
     if op not in _ARITHMETIC_OPS | _COMPARISON_OPS | {"&"}:
         # A range operator such as the intersection (a space or !) stays in Calc.
         raise TranslationError("PARSE_ERROR", f"unsupported operator {op!r}")
+    if op == "&":
+        return _emit_join(_join_operands(node), state)
     blank_sides: tuple[bool, bool] = (False, False)
     if op in _COMPARISON_OPS and (
         (_may_be_single_cell(node.left) and _is_empty_text(node.right))
@@ -409,20 +417,9 @@ def _emit_operator(node: OperatorNode, state: _CodegenState) -> str:
         if _ref_kind(node.left) == "name" or _ref_kind(node.right) == "name":
             raise _blank_test_error('a comparison with ""')
         blank_sides = (_ref_kind(node.left) == "cell", _ref_kind(node.right) == "cell")
-    if op == "&":
-        if _ref_kind(node.left) == "name" or _ref_kind(node.right) == "name":
-            raise _blank_test_error("&")
-        blank_sides = (_ref_kind(node.left) == "cell", _ref_kind(node.right) == "cell")
     if op in _ARITHMETIC_OPS:
         left = _emit_number_operand(node.left, state)
         right = _emit_number_operand(node.right, state)
-    elif op == "&":
-        state.func_stack.append("&")
-        try:
-            left = _blank_cell(node.left, state) if blank_sides[0] else _emit_expr(node.left, state)
-            right = _blank_cell(node.right, state) if blank_sides[1] else _emit_expr(node.right, state)
-        finally:
-            state.func_stack.pop()
     else:
         left = _blank_cell(node.left, state) if blank_sides[0] else _emit_expr(node.left, state)
         right = _blank_cell(node.right, state) if blank_sides[1] else _emit_expr(node.right, state)
@@ -430,29 +427,79 @@ def _emit_operator(node: OperatorNode, state: _CodegenState) -> str:
         if _may_be_range(node.left) or _may_be_range(node.right):
             # IEEE pow turns a #VALUE! cell into 1 for x^0 and 1^x.
             return f"calc.power_cells({left}, {right})"
+        # Calc's power works on doubles (ScPow, interpr5.cxx); Python ints and int64 arrays
+        # either overflow or are refused by NumPy functions.
+        try:
+            right = str(float(ast.literal_eval(right)))
+        except ValueError:
+            right = f"({right} * 1.0)"
         return f"({left} ** {right})"
     if op in _COMPARISON_OPS and (
         _may_be_range(node.left) or _may_be_range(node.right) or _is_text_literal(node.left) or _is_text_literal(node.right)
         # calc.num gives a type test its error as NaN, and NaN < 2 is a plain False.
         or (state.func_stack and state.func_stack[-1] in _TYPE_TESTS and "calc.num(" in left + right)
     ):
+        if any(blank_sides) and op in ("=", "<>"):
+            # One cell against "": an empty cell and a ="" cell both arrive as None in A1:A1.
+            cell = left if blank_sides[0] else right
+            return f"calc.is_empty({cell})" if op == "=" else f"(not calc.is_empty({cell}))"
         left, right = _wrap_error_spelled_text(left, node.left), _wrap_error_spelled_text(right, node.right)
         # Calc compares a blank as 0 or "" and text without case; NumPy sees None or NaN.
-        return f"calc.compare({left}, {op!r}, {right})"
+        return f"calc.{_COMPARE_HELPERS[op]}({left}, {right})"
     if op == "=":
         return f"({left} == {right})"
     if op == "<>":
         return f"({left} != {right})"
-    if op == "&":
-        # py_str raises for a string that spells an error, so quoted text is marked as literal_text.
-        left, right = _wrap_error_spelled_text(left, node.left), _wrap_error_spelled_text(right, node.right)
-        # A logical value joined as text is 1 or 0 in Calc: (1>0)&"x" is "1x".
-        if _yields_logical(node.left):
-            left = f"({left} * 1.0)"
-        if _yields_logical(node.right):
-            right = f"({right} * 1.0)"
-        return f"(calc.py_str({left}) + calc.py_str({right}))"
     return f"({left} {op} {right})"
+
+
+# calc.compare under the name of each sign.
+_COMPARE_HELPERS = {"=": "eq", "<>": "ne", "<": "lt", "<=": "le", ">": "gt", ">=": "ge"}
+
+
+def _join_operands(node: Any) -> list[Any]:
+    """The operands of a run of &, left to right: A1&(B1&" ")&C1 has four."""
+    if isinstance(node, OperatorNode) and node.ttype == "operator-infix" and node.tvalue == "&":
+        return _join_operands(node.left) + _join_operands(node.right)
+    return [node]
+
+
+def _emit_join(nodes: list[Any], state: _CodegenState) -> str:
+    """One calc.join call for a run of &."""
+    if any(_ref_kind(n) == "name" for n in nodes):
+        raise _blank_test_error("&")
+    parts: list[str] = []
+    state.func_stack.append("&")
+    try:
+        for n in nodes:
+            # calc.join raises for a string that spells an error, so quoted text is marked as literal_text.
+            part = _wrap_error_spelled_text(_blank_cell(n, state) if _ref_kind(n) == "cell" else _emit_expr(n, state), n)
+            # A logical value joined as text is 1 or 0 in Calc: (1>0)&"x" is "1x".
+            parts.append(f"({part} * 1.0)" if _yields_logical(n) else part)
+    finally:
+        state.func_stack.pop()
+    parts = _lazy_after_first_computed(parts, nodes)
+    return f"calc.join({', '.join(parts)})"
+
+
+def _is_plain_test(node: Any) -> bool:
+    """A comparison for which Calc gives TRUE or FALSE and never an error: each side one cell or a
+    number, or one cell against "" with = or <> (an error in a referenced cell stops =PY() before
+    Python runs). Python's and/or stop at the first test that decides, which only suits tests like
+    these: AND(B1<>0;A1/B1>2) shows the error of its second test in Calc."""
+    if not (isinstance(node, OperatorNode) and node.ttype == "operator-infix" and node.tvalue in _COMPARISON_OPS):
+        return False
+    sides = (node.left, node.right)
+    if any(_is_empty_text(side) for side in sides):
+        return node.tvalue in ("=", "<>") and any(_ref_kind(side) == "cell" for side in sides)
+    return all(_ref_kind(side) == "cell" or _is_number_literal(side) for side in sides)
+
+
+def _is_number_literal(node: Any) -> bool:
+    """15 or 15%."""
+    if isinstance(node, OperatorNode) and node.ttype == "operator-postfix":
+        node = node.left
+    return isinstance(node, OperandNode) and node.tsubtype == "number"
 
 
 _TRIM_COLON_RE = re.compile(r"(\.?):(\.?)")
@@ -503,7 +550,7 @@ def _emit_dim_count(axis: int, node: FunctionNode, state: _CodegenState) -> str:
         try:
             # A whole column or row is cut to the used cells later, so its size is counted here.
             (sc, sr), (ec, er) = axis_range_bounds(split_sheet_prefix(arg.address)[1]) or _range_bounds(arg.address)
-            return f"np.float64({abs(er - sr) + 1})" if axis == 0 else f"np.float64({abs(ec - sc) + 1})"
+            return str(abs(er - sr) + 1 if axis == 0 else abs(ec - sc) + 1)
         except ValueError:
             pass
     expr = _emit_expr(arg, state)
@@ -515,7 +562,7 @@ def _emit_row_col(axis: int, node: FunctionNode, state: _CodegenState) -> str:
         # An address parse_address cannot read fails as unsupported rather than emit a guessed row/column.
         try:
             col_idx, row_idx = parse_address(state.cell_addr.replace("$", ""))
-            return f"np.float64({row_idx + 1})" if axis == 0 else f"np.float64({col_idx + 1})"
+            return str(row_idx + 1 if axis == 0 else col_idx + 1)
         except ValueError as exc:
             raise TranslationError("UNSUPPORTED_FUNCTION", f"Cannot parse cell address {state.cell_addr}") from exc
 
@@ -532,7 +579,7 @@ def _emit_row_col(axis: int, node: FunctionNode, state: _CodegenState) -> str:
 
     start, end = (sr, er) if axis == 0 else (sc, ec)
     if start == end:
-        return f"np.float64({start + 1})"
+        return str(start + 1)
     # A column of row numbers or a row of column numbers, shaped like the range, so
     # (A1:A3>0)*ROW(A1:A3) pairs each cell with its own row.
     helper = "row_numbers" if axis == 0 else "column_numbers"
@@ -847,8 +894,14 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
         # Calc evaluates only the argument it returns: IFERROR(5;1/0) is 5 and CHOOSE(1;2;1/0) is 2.
         # A computed argument is passed as a function so Python skips it too.
         for i in range(len(arg_nodes))[_LAZY_ARGS[name]]:
-            if isinstance(arg_nodes[i], (FunctionNode, OperatorNode)):
-                args[i] = f"lambda: {args[i]}"
+            args[i] = _lazy_arg(args[i], arg_nodes[i])
+    if name in ("AND", "OR") and arg_nodes and all(_is_plain_test(arg) for arg in arg_nodes):
+        # Calc gives TRUE or FALSE for each test and never an error, so a skipped test could not change Calc's answer.
+        word = f" {name.lower()} "
+        return f"({word.join(args)})"
+    if name == "IF" and len(args) == 3 and args[0] == f"calc.iserror_raised(lambda: calc.iserror({args[2]}), 'iserror')":
+        # IF(ISERROR(x);y;x) is IFERROR(x;y), which computes x once.
+        return FUNCTION_EMITTERS["IFERROR"]([args[2], _lazy_arg(args[1], arg_nodes[1])])
     code = emitted(args)
     if name == "INDEX" and _index_gives_sumx_reference(node, state):
         # INDEX returns a plain list, so a reference it gives loses its cell types: pass it as a range.
@@ -867,6 +920,22 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
         # The helper returns its error as a value; inside IF, NOT or arithmetic a token would read as true.
         return f"calc.logical({code})"
     return code
+
+
+def _lazy_arg(code: str, node: Any) -> str:
+    """A computed argument as a function, so Python evaluates it only when Calc would."""
+    return f"lambda: {code}" if isinstance(node, (FunctionNode, OperatorNode)) else code
+
+
+def _lazy_after_first_computed(parts: list[str], nodes: list[Any]) -> list[str]:
+    """Defer every computed part after the first one so the leftmost error wins."""
+    seen = False
+    out: list[str] = []
+    for part, node in zip(parts, nodes):
+        out.append(_lazy_arg(part, node) if seen else part)
+        if isinstance(node, (FunctionNode, OperatorNode)):
+            seen = True
+    return out
 
 
 def _text_arg_positions(name: str, node: FunctionNode) -> list[int]:
@@ -1171,9 +1240,9 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "ABS": _exact("ABS", 1, "np.abs({0})"),
     "SQRT": _exact("SQRT", 1, "np.sqrt({0})"),
     "SIGN": _exact("SIGN", 1, "np.sign({0})"),
-    "INT": _exact("INT", 1, "np.floor({0})"),
-    # TRUNC(x;digits) is ROUNDDOWN (ScTrunc rounds toward zero on the 15-digit value).
-    "TRUNC": _arity("TRUNC", 1, 2, lambda a: f"np.trunc({a[0]})" if len(a) == 1 else f"calc.rounddown({a[0]}, {a[1]})"),
+    "INT": _calc("floor", 1, 1),
+    # TRUNC is ROUNDDOWN (ScRoundDown, interpr2.cxx, rounds toward zero on the 15-digit value).
+    "TRUNC": _calc("rounddown", 1, 2),
     "EXP": _exact("EXP", 1, "np.exp({0})"),
     "LN": _exact("LN", 1, "np.log({0})"),
     "LOG10": _exact("LOG10", 1, "np.log10({0})"),
@@ -1199,7 +1268,7 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "AND": _calc("and_", 1, None),
     "OR": _calc("or_", 1, None),
     # Text
-    "CONCATENATE": lambda a: f'"".join(calc.py_str(x) for x in [{", ".join(a)}])',
+    "CONCATENATE": _calc("join", 0),
     "CONCAT": _calc("concat", 1),
     "LEFT": _calc("left", 1, 2),
     "RIGHT": _calc("right", 1, 2),
