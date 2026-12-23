@@ -1611,8 +1611,6 @@ def _relabel_kept_notes(
                 pos = b + (start - a)
                 splices.append((pos, pos + len(old_label), cur_label))
                 break
-    if not splices:
-        return new_text
     updated = new_text
     for pos_start, pos_end, cur_label in sorted(splices, reverse=True):
         updated = updated[:pos_start] + cur_label + updated[pos_end:]
@@ -1736,7 +1734,7 @@ def _replace_untracked(
     deleted_notes.extend(_note_labels(doomed))
     for portion in doomed:
         text.createTextCursorByRange(portion).setString("")
-    next_text = _relabel_kept_notes(old_text, new_text, kept_notes) if kept_notes else new_text
+    next_text = _relabel_kept_notes(old_text, new_text, kept_notes)
     _replace_untracked(text, target_range, _normalize(target_range.getString()), next_text, remapped=remapped)
 
 

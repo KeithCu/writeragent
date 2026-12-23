@@ -434,7 +434,6 @@ def _insert_at_selection(
     # paragraph on import (SwHTMLParser::CallParser in
     # sw/source/filter/html/swhtml.cxx).
     if not is_block:
-        styled, note = html_block_replace.lo_style_for_replaced_range(content, rng)
         if recording:
             extend_bms = recorded_range_bookmarks(model, rng)
             struck_bms = struck_bookmark_names(bookmarks_in_range(rng), extend_bms)
@@ -473,8 +472,6 @@ def _insert_at_selection(
             extend_recorded_bookmarks(
                 model, cursor.getText(), extend_bms, start_anchor, cursor, markers=report.bookmark_markers
             )
-        if note:
-            report.style_skips.append(note)
         return report
 
     # Whole-paragraph block selections go through _replace_whole_paragraphs.
