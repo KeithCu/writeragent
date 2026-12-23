@@ -79,15 +79,17 @@ def _direct_list_tag(cursor: Any) -> str | None:
 
 
 def _host_styles(rng: Any) -> list[html_import_styles.HostStyle | None]:
-    """Style of each paragraph *rng* covers, for new blocks that name none; None for a heading or a table.
+    """Style of each paragraph *rng* covers, for new blocks that name none; None for a heading.
 
     ``get_content`` gives a heading an ``<h1>``-``<h6>`` tag, so a ``<p>`` in its place asks for body text.
+    Tables are left out, as they are from the new content's blocks.
     """
     return [
         html_import_styles.HostStyle(el.getPropertyValue("ParaStyleName"), bool(el.getPropertyValue("ListId")))
-        if supports_service(el, "com.sun.star.text.Paragraph") and el.getPropertyValue("OutlineLevel") == 0
+        if el.getPropertyValue("OutlineLevel") == 0
         else None
         for el in iter_elements(enumerable_range(rng).createEnumeration())
+        if supports_service(el, "com.sun.star.text.Paragraph")
     ]
 
 
