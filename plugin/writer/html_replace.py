@@ -414,6 +414,7 @@ def replace_single_range_with_content(
                 marked_tabs=prepped.marked_tabs,
                 marked_astral=prepped.marked_astral,
                 marked_escapement=prepped.marked_escapement,
+                marked_fields=prepped.marked_fields,
                 bookmark_ranges=prepped.bookmarks.ranges,
                 normalize_nbsp="\xa0" in prepped.html,
             )
@@ -708,6 +709,7 @@ def replace_xtext_with_html(
             marked_tabs=prepped.marked_tabs,
             marked_astral=prepped.marked_astral,
             marked_escapement=prepped.marked_escapement,
+            marked_fields=prepped.marked_fields,
             bookmark_ranges=prepped.bookmarks.ranges,
             normalize_nbsp="\xa0" in prepared,
         )
