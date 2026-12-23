@@ -1646,6 +1646,7 @@ def prep_import_html(
         else html_import_styles.expand_prose_escapes(prepared)
     )
     prepared, held_breaks = html_import_prep.hold_line_breaks(prepared, nonce)
+    prepared, held_starts = html_import_prep.hold_run_starts(prepared, nonce)
     prepared, marked_tabs = html_import_prep.mark_inline_tabs(prepared, nonce)
     # Replace <ruby> with a placeholder + base so StarWriter does not concatenate the reading;
     # paint RubyText after import.
@@ -1664,7 +1665,7 @@ def prep_import_html(
         ruby_spans=ruby_spans,
         formulas=formulas,
         nonce=nonce,
-        marked_empty=marked_empty or held_breaks,
+        marked_empty=marked_empty or held_breaks or held_starts,
         marked_tabs=marked_tabs,
         marked_astral=marked_astral,
         marked_escapement=marked_escapement,
