@@ -163,17 +163,27 @@ class _Workbook:
         """An array formula ``{=F()}``, or a cell on a protected sheet."""
         return cell.formula.startswith("{") or self.doc.Sheets.getByName(cell.sheet).isProtected()
 
+    def range_name(self, sheet: str, argument: str) -> Any | None:
+        """The named range of *sheet* or of the workbook that *argument* names, or None."""
+        cleaned = argument.strip()
+        for names in (self.doc.Sheets.getByName(sheet).NamedRanges, self.doc.NamedRanges):
+            if names.hasByName(cleaned):
+                return names.getByName(cleaned)
+        return None
+
     def cells_of(self, sheet: str, argument: str) -> Any | None:
         """The cells that *argument* names: ``A1``, ``Rates.$A$1:$B$9`` or a range name."""
         match = _CELL_RE.fullmatch(argument)
         if match is not None:
             named = match["sheet"] or (match["quoted"] or "").replace("''", "'")
             return self.doc.Sheets.getByName(named or sheet).getCellRangeByName(match["cell"] + (match["end"] or ""))
-        for names in (self.doc.Sheets.getByName(sheet).NamedRanges, self.doc.NamedRanges):
-            if names.hasByName(argument.strip()):
-                name = names.getByName(argument.strip())
-                return name.getReferredCells() if _FIXED_RE.fullmatch(name.getContent()) else None
-        return None
+        name = self.range_name(sheet, argument)
+        return name.getReferredCells() if name is not None and _FIXED_RE.fullmatch(name.getContent()) else None
+
+    def is_unsettled(self, sheet: str, argument: str) -> bool:
+        """Whether *argument* is a name of cells that `cells_of` does not give, so what they hold is not known."""
+        name = self.range_name(sheet, argument)
+        return name is not None and name.getReferredCells() is not None and self.cells_of(sheet, argument) is None
 
     def size(self, sheet: str, argument: str) -> int:
         cells = self.cells_of(sheet, argument)
@@ -237,7 +247,7 @@ class _Workbook:
                 stays = True
                 return None
             for argument, kind in zip(arguments, function.arguments, strict=False):
-                stays |= not argument.strip()
+                stays |= not argument.strip() or self.is_unsettled(cell.sheet, argument)
                 stays |= kind is not Kind.FLAG and self.is_logical(cell.sheet, argument)
                 stays |= kind in (Kind.TEXT, Kind.ANY, Kind.RANGE) and self.has_format(cell.sheet, argument, _DATE_FORMAT)
                 if kind in (Kind.RANGE, Kind.NUMBER_RANGE):

@@ -125,7 +125,7 @@ class CaseIs(Expr):
 
 @dataclass(frozen=True)
 class ObjectExpr(Expr):
-    """``New X``, ``TypeOf x Is Y``, ``AddressOf f`` and ``a!b``: read, but never converted."""
+    """``New X``, ``TypeOf x Is Y``, ``AddressOf f``, ``a!b``, or a refused module constant: read, but never converted."""
 
     word: str
     operand: Expr

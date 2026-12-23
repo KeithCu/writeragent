@@ -75,6 +75,9 @@ class _NoFormats(_Workbook):
         assert argument != "A:A"  # looking at every cell of what is too large takes long
         return False
 
+    def range_name(self, sheet: str, argument: str) -> Any:
+        return SimpleNamespace(getReferredCells=lambda: object()) if argument.strip() in {"RATE", "PRICES", "MOVING"} else None
+
     def cells_of(self, sheet: str, argument: str) -> Any:
         size = {"A1": 0, "$S.A$1": 0, "RATE": 0, "A1:A9": 8, "PRICES": 5, "A:A": 1048575, "A1:A249999": 249998, "A1:A250000": 249999}.get(argument)
         address = SimpleNamespace(StartRow=0, EndRow=size, StartColumn=0, EndColumn=0)
@@ -115,6 +118,8 @@ class _NoFormats(_Workbook):
         ("=OVER(A1:A250000;3)", None),  # one cell too many with the 3
         ("=FEE(A1:A9)", None),
         ("=FEE(PRICES)", None),
+        ("=FEE(MOVING)", None),
+        ("=NOTE(MOVING)", None),
         ("=FEE($S.B:B)", None),
         ("=TODAY2()", None),
         ("=FEE(B2)+TODAY2()", None),

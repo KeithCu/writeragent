@@ -181,3 +181,32 @@ def test_dates_from_another_day_uno(ctx, doc):
 @native_test
 def test_load_basic_code_option_uno(ctx):
     assert _loads_basic_code(ctx) is True
+
+
+@native_test
+@with_native_doc("calc")
+def test_unsettled_named_ranges_uno(ctx, doc):
+    sheet = doc.Sheets.getByIndex(0).getName()
+    doc.Sheets.insertNewByName("Other", 1)
+    cases = {
+        "RelSheet": (f"{sheet}.$A$1", True),
+        "RelRow": (f"${sheet}.$A1", True),
+        "RelSheetRange": (f"{sheet}.$A$1:$A$9", True),
+        "WholeColumn": (f"${sheet}.$A:$A", True),
+        "FixedCell": (f"${sheet}.$A$1", False),
+        "PlainNumber": ("0.2", False),
+        "FormulaName": (f"${sheet}.$A$1*2", False),
+    }
+    try:
+        for name, (content, _expected) in cases.items():
+            doc.NamedRanges.addNewByName(name, content, CellAddress(), 0)
+        workbook = convert._Workbook(doc, {})
+        got = {name: workbook.is_unsettled("Other", name) for name in cases}
+        expected = {name: flag for name, (_content, flag) in cases.items()}
+        assert got == expected, got
+    finally:
+        for name in cases:
+            if doc.NamedRanges.hasByName(name):
+                doc.NamedRanges.removeByName(name)
+        if doc.Sheets.hasByName("Other"):
+            doc.Sheets.removeByName("Other")

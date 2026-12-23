@@ -832,3 +832,21 @@ def test_a_very_long_expression_outside_the_statements_stops_only_what_uses_it(s
 
 def test_an_expression_with_a_hundred_operators_is_still_translated():
     assert _run(f"Function F(s As String)\nF = {' & '.join(['s'] * 101)}\nEnd Function", "len(f('ab'))") == 202
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        f"Private Const C = {_LONG}",
+        f"Private Enum E\nB = {_LONG}\nC\nEnd Enum",
+        "#If Win64 Then\nPrivate Const C = 1\n#Else\nPrivate Const C = 2\n#End If",
+        "#If Win64 Then\nPrivate Enum E\nB\nC\nEnd Enum\n#End If",
+        "Private Enum E\n#If Win64 Then\nB\n#End If\nC\nEnd Enum",
+    ],
+    ids=["deep constant", "deep enum", "conditional constant", "conditional enum", "enum with directive"],
+)
+def test_a_refused_constant_still_hides_another_modules_constant(declaration):
+    first = f"{declaration}\n{_GOOD}Function F(x): F = x + C: End Function\nFunction H(x): H = F(x): End Function\n"
+    answers = _translate(first, "Public Const C = 9\n")
+    assert isinstance(answers["g"], TranslatedFunction)
+    assert isinstance(answers["f"], Blocker) and isinstance(answers["h"], Blocker)

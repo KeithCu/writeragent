@@ -10,8 +10,9 @@ module, and is never skipped. Grammar: [MS-VBAL], the VBA language specification
 
 from __future__ import annotations
 
+from dataclasses import replace
 import re
-from typing import NamedTuple, TYPE_CHECKING, TypeVar, final
+from typing import NamedTuple, TYPE_CHECKING, TypeVar, cast, final
 
 from plugin.calc.vba_import.nodes import (
     Assign,
@@ -57,6 +58,7 @@ from plugin.calc.vba_import.nodes import (
     children,
     key,
 )
+from plugin.framework.i18n import _
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -615,7 +617,21 @@ def _check_depth(line: int, *nodes: Node | None) -> None:
         level = [(child, child.line if isinstance(child, (Stmt, Branch, Case)) else at) for node, at in level for child in children(node)]
         if not level:
             return
-    raise VbaSyntaxError(level[0][1], "a very long expression")
+    raise VbaSyntaxError(level[0][1], _("a very long expression"))
+
+
+def _constant_value(value: Expr, is_conditional: bool) -> Expr:
+    """*value*, or a node that refuses every function that uses the constant.
+
+    The name has to stay known: without it, a constant of another module with that name would be used.
+    """
+    if is_conditional:
+        return ObjectExpr("#If", Omitted())
+    try:
+        _check_depth(0, value)
+    except VbaSyntaxError as error:
+        return ObjectExpr(error.problem.word, Omitted())
+    return value
 
 
 def _read_procedure(header: re.Match[str], lines: list[tuple[int, str]]) -> Procedure:
@@ -647,7 +663,7 @@ def _read_procedure(header: re.Match[str], lines: list[tuple[int, str]]) -> Proc
 def _read_module_line(module: Module, parser: _Parser, is_conditional: bool) -> None:
     """A line outside the procedures: options, constants, variables, DLL functions.
 
-    *is_conditional*: it stands inside ``#If``, where a constant may not be the one that is used.
+    *is_conditional*: it stands inside ``#If``; constants there keep their names with a refused value so they still hide another module's constant.
     """
     if parser.accept("option"):
         module.compare_text = module.compare_text or parser.accept("compare", "text")
@@ -668,21 +684,23 @@ def _read_module_line(module: Module, parser: _Parser, is_conditional: bool) -> 
         parser.pos += 1  # Function or Sub
         module.dll_functions.add(key(split_type_suffix(parser.take_name())[0]))
     elif parser.accept("const"):
-        if is_conditional:
-            return
-        constants = {key(constant.name): constant for constant in parser.comma_list(parser.constant)}
-        _check_depth(0, *(constant.value for constant in constants.values()))
+        constants = {
+            key(constant.name): replace(constant, value=_constant_value(cast("Expr", constant.value), is_conditional))
+            for constant in parser.comma_list(parser.constant)
+        }
         module.constants.update(constants)
         module.private |= set() if is_public else constants.keys()
     elif is_declaration:
         module.variables.update(key(variable.name) for variable in parser.comma_list(parser.variable))
 
 
-def _read_enum(module: Module, lines: list[str], is_private: bool) -> None:
-    """The members of an Enum are constants that count up from 0 or from the last given value. Which side of an #If counts is not known."""
-    if any(_DIRECTIVE_RE.match(text) for text in lines):
-        return
-    start: Expr = Number("0")  # the last value that is written out
+def _read_enum(module: Module, lines: list[str], is_private: bool, is_conditional: bool) -> None:
+    """The members of an Enum are constants that count up from 0 or from the last given value.
+
+    Inside ``#If``, or when the Enum contains ``#If``, members keep their names with a refused value so they still hide another module's constant.
+    """
+    is_conditional |= any(_DIRECTIVE_RE.match(text) for text in lines)
+    start = _constant_value(Number("0"), is_conditional)  # the last value that is written out
     steps = -1  # members since then
     for text in lines:
         parser = _Parser(list(_tokens(text, 0)))
@@ -691,8 +709,7 @@ def _read_enum(module: Module, lines: list[str], is_private: bool) -> None:
         name = parser.take().text
         steps += 1
         if parser.accept("="):
-            start, steps = parser.expression(), 0
-            _check_depth(0, start)
+            start, steps = _constant_value(parser.expression(), is_conditional), 0
         if isinstance(start, Number) and start.text.isdigit():
             value: Expr = Number(str(int(start.text) + steps))
         else:
@@ -737,8 +754,8 @@ def parse_module(name: str, text: str) -> Module:
         try:
             if block is None:
                 _read_module_line(module, _Parser(list(_tokens(line, number))), depth > 0)
-            elif block["kind"].lower() == "enum" and depth == 0:
-                _read_enum(module, members, block["private"] is not None)
+            elif block["kind"].lower() == "enum":
+                _read_enum(module, members, block["private"] is not None, depth > 0)
         except VbaSyntaxError:
             continue
     return module
