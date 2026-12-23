@@ -710,9 +710,9 @@ class _Function:
             return self.user_call(name, call.args, counts=True)
         return self.code(node)
 
-    def number(self, node: Expr) -> Code:
+    def number(self, node: Expr, *, counts: bool = True) -> Code:
         """*node* as something to calculate with."""
-        code = self.counted(node)
+        code = self.counted(node) if counts else self.code(node)
         if self.kind(node) in NUMBERS:
             return code
         if self.kind(node) is Kind.ARRAY:
@@ -774,7 +774,7 @@ class _Function:
         if kind is Kind.ARRAY and self.kind(node) is not Kind.ARRAY:
             raise Refused(_word(node))
         if kind is Kind.DATE and self.kind(node) not in NUMBERS:
-            return Code(f"vba.date({self.code(node).text})")
+            return Code(f"vba.date({self.counted(node).text})")
         return self.number(node) if kind in NUMBERS else self.code(node)
 
     def binary_code(self, node: Binary) -> Code:
@@ -787,12 +787,12 @@ class _Function:
                 return Code(f"{self.code(left).at(_ADD)} + {self.code(right).at(_MULTIPLY)}", _ADD)
             if not kinds & NUMBERS:
                 return Code(f"vba.add({self.code(left).text}, {self.code(right).text})")
-            for side, other in ((left, right), (right, left)):
-                if self.kind(other) not in NUMBERS:
-                    self.code(side)  # Empty + "5" is "5" and 0 + "5" is 5, so this refuses an answer that may be Empty
         if op in ("+", "-", "*", "/"):
-            # Singles are rounded once, at the end.
-            first, second = (self.binary_code(s) if isinstance(s, Binary) and self.kind(s) is Kind.SINGLE and self.kind(node) is Kind.SINGLE else self.number(s) for s in (left, right))
+            # Singles are rounded once, at the end. Empty + "5" is "5" and 0 + "5" is 5, so an answer that may be Empty counts as 0 only beside a number.
+            first, second = (
+                self.binary_code(s) if isinstance(s, Binary) and self.kind(s) is Kind.SINGLE and self.kind(node) is Kind.SINGLE else self.number(s, counts=op != "+" or self.kind(other) in NUMBERS)
+                for s, other in ((left, right), (right, left))
+            )
             if op in ("+", "-"):
                 return Code(f"{first.at(_ADD)} {op} {second.at(_MULTIPLY)}", _ADD)
             return Code(f"{first.at(_MULTIPLY)} {op} {second.at(_NEGATE)}", _MULTIPLY)
@@ -990,7 +990,8 @@ class _Function:
         wanted, helper = DECLARED[declared]
         literal = _whole_literal(node)
         if wanted is Kind.ANY or (wanted is kind and kind in (Kind.WHOLE, Kind.FLAG, Kind.SINGLE)):
-            return self.code(node) if wanted is Kind.ANY else self.counted(node)
+            # The 0 that a called function gives for Empty is not False, in a cell or as text.
+            return self.code(node) if wanted in (Kind.ANY, Kind.FLAG) else self.counted(node)
         if wanted is Kind.TEXT:
             return self.text(node)
         if wanted is Kind.FLAG and kind in NUMBERS:
@@ -1168,9 +1169,9 @@ class _Function:
             raise Refused("For with a start that may have decimals")
         start = self.converted(self.declared[counter], statement.start).text if is_whole else self.code(statement.start).text
         if self.kind(statement.end) is Kind.WHOLE:
-            end = self.code(statement.end).at(_ADD)
+            end = self.counted(statement.end).at(_ADD)
         elif is_whole:
-            end = f"vba.{self.declared[counter]}({self.code(statement.end).text})"
+            end = f"vba.{self.declared[counter]}({self.counted(statement.end).text})"
         else:
             end = f"math.{'floor' if step > 0 else 'ceil'}({self.number(statement.end).text})"
         limits = [start, _plus(end, 1 if step > 0 else -1), *([] if step == 1 else [str(step)])]
