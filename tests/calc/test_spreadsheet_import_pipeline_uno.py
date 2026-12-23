@@ -385,3 +385,34 @@ def test_paired_statistics_skip_text_and_empty_cells(ctx, doc):
         skip_if_py_worker_unavailable(doc, sheet)
     assert not result["failed_verifications"], result["failed_verifications"]
     assert "sample=True" in doc.getSheets().getByName("PythonImport").getCellRangeByName("C2").getFormula()
+
+
+@native_test
+@with_native_doc("calc")
+def test_convert_input_names_isolated_mode(ctx, doc):
+    from plugin.calc.python.formula_edit import PyFormula
+    from plugin.framework.config import save
+
+    save({"scripting.python_session_mode": "isolated"})
+    try:
+        sheet = doc.getCurrentController().getActiveSheet()
+        sheet.getCellRangeByName("A1:B4").setDataArray(
+            (("Price", "Qty"), (2.5, 4.0), (3.25, 3.0), (1.5, 6.0))
+        )
+        for row in range(2, 5):
+            sheet.getCellRangeByName(f"C{row}").setFormula(f"=ROUND(A{row}*B{row};2)")
+        doc.calculateAll()
+
+        res = _run_conversion(doc, ctx, scope="sheet", output_mode="new_sheet", vectorize=False, verify=True)
+        if res["failed_verifications"]:
+            skip_if_py_worker_unavailable(doc, sheet)
+            assert res["failed_verifications"] == [], res["failed_verifications"]
+
+        target = doc.getSheets().getByName("PythonImport")
+        for row in range(2, 5):
+            parsed = PyFormula.parse(target.getCellRangeByName(f"C{row}").getFormula())
+            assert parsed is not None
+            assert parsed.code == "price, qty = data\ncalc.round_(price * qty, 2)"
+            assert target.getCellRangeByName(f"C{row}").getValue() == sheet.getCellRangeByName(f"C{row}").getValue()
+    finally:
+        save({"scripting.python_session_mode": "isolated"})

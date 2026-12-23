@@ -7,11 +7,16 @@
 from __future__ import annotations
 
 import re
+from typing import Any
 
+import pytest
+
+from plugin.calc.address_utils import parse_address
 from plugin.calc.python.formula_edit import PyFormula
 from plugin.calc.spreadsheet_import.emit import build_converted_output_model, emit_py_formula
+from plugin.calc.spreadsheet_import.ingest import ingest_from_arrays
 from plugin.calc.spreadsheet_import.models import CellRecord, SheetModel
-from plugin.calc.spreadsheet_import.translate import translate_formula
+from plugin.calc.spreadsheet_import.translate import MAX_CODE_CHARS, translate_formula
 
 _LEXER_COLLISIONS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("float", re.compile(r"\bfloat\s*\(")),
@@ -228,3 +233,273 @@ def test_emit_passes_the_document_search_settings_to_each_cell():
     model = SheetModel(sheet_name="Sheet1", used_range="A1:C2", cells=cells, search_mode="r")
     output, _unused_report = build_converted_output_model(model, vectorize=False)
     assert (output["B1"]).startswith('=PY("calc.searching(\'r\', lambda: calc.countif(')
+
+
+def _sheet_model_and_reader(
+    sheet_name: str,
+    values: dict[str, Any],
+    formulas: dict[str, str],
+    *,
+    other_sheets: dict[str, dict[str, Any]] | None = None,
+    names: dict[str, str] | None = None,
+):
+    coords = [parse_address(addr) for addr in (*values, *formulas)]
+    max_col = max(col for col, _row in coords)
+    max_row = max(row for _col, row in coords)
+    data_rows: list[list[Any]] = [["" for _ in range(max_col + 1)] for _ in range(max_row + 1)]
+    formula_rows: list[list[str]] = [["" for _ in range(max_col + 1)] for _ in range(max_row + 1)]
+    for addr, val in values.items():
+        col, row = parse_address(addr)
+        data_rows[row][col] = val
+    for addr, text in formulas.items():
+        col, row = parse_address(addr)
+        if data_rows[row][col] == "":
+            data_rows[row][col] = 0.0
+        formula_rows[row][col] = text
+    model = ingest_from_arrays(
+        sheet_name=sheet_name,
+        start_col=0,
+        start_row=0,
+        data_array=data_rows,
+        formula_array=formula_rows,
+    )
+    if names:
+        model.names = dict(names)
+
+    grids: dict[str, list[list[Any]]] = {sheet_name.upper(): data_rows}
+    for other_name, other_vals in (other_sheets or {}).items():
+        o_coords = [parse_address(addr) for addr in other_vals]
+        o_col = max(col for col, _row in o_coords)
+        o_row = max(row for _col, row in o_coords)
+        o_grid: list[list[Any]] = [["" for _ in range(o_col + 1)] for _ in range(o_row + 1)]
+        for addr, val in other_vals.items():
+            col, row = parse_address(addr)
+            o_grid[row][col] = val
+        grids[other_name.upper()] = o_grid
+
+    def read_labels(name: str, end_col: int, end_row: int):
+        grid = grids.get(name.upper())
+        if grid is None:
+            return None
+        return tuple(
+            tuple(grid[r][c] if r < len(grid) and c < len(grid[r]) else "" for c in range(end_col + 1))
+            for r in range(end_row + 1)
+        )
+
+    return model, read_labels
+
+
+def _twelve_example_cases():
+    return [
+        # 1
+        (
+            "C21",
+            {"A16": "Index", "A18": "Comm", "A19": "Surcharges", "A20": "Fuel", **{f"C{r}": float(r) for r in range(16, 21)}},
+            {"C21": "=ROUND(+C16/(1-C20)+(C18+C19);4)-C16"},
+            {},
+            {},
+            "index, fuel, comm, surcharges = data\ncalc.round_(index / (1 - fuel) + (comm + surcharges), 4) - index",
+        ),
+        # 2
+        (
+            "H7",
+            {
+                "A7": "Revenue",
+                "A19": "Revenue growth",
+                **{f"{col}6": f"FY{20 + i}" for i, col in enumerate("BCDEFGHI")},
+                "G7": 100.0,
+                "H19": 0.05,
+                "I19": 0.06,
+            },
+            {"H7": "=ROUND(G7*(1+H19);2)", "I7": "=ROUND(H7*(1+I19);2)"},
+            {},
+            {},
+            "revenue, revenue_growth = data\ncalc.round_(revenue * (1 + revenue_growth), 2)",
+        ),
+        # 3
+        (
+            "H5",
+            {
+                "C20": "Department",
+                "D20": "City",
+                "F20": "Bonus",
+                **{f"C{r}": "Sales" for r in range(21, 36)},
+                **{f"D{r}": "London" for r in range(21, 36)},
+                **{f"F{r}": float(r) for r in range(21, 36)},
+            },
+            {"H5": '=SUMIFS(F21:F35;C21:C35;"Sales";D21:D35;"London")'},
+            {},
+            {},
+            "bonus, department, city = data\ncalc.sumifs(bonus, department, 'Sales', city, 'London')",
+        ),
+        # 4
+        (
+            "E10",
+            {"C1": "Start date", "D1": "End date", **{f"C{r}": float(45000 + r) for r in range(2, 11)}, **{f"D{r}": float(45010 + r) for r in range(2, 11)}},
+            {f"E{r}": f'=IF(C{r}="";"";D{r}-C{r})' for r in range(2, 11)},
+            {},
+            {},
+            "start_date, start_date_cell, end_date = data\n'' if calc.is_empty(start_date_cell) else end_date - start_date",
+        ),
+        # 5
+        (
+            "E12",
+            {"B6": "Beta input type", "B7": "Beta input", "B10": "Debt / equity (D/E)", "B11": "Tax rate", "E6": "Unlevered", "E7": 1.1, "E10": 0.4, "E11": 0.25},
+            {"E12": '=IF(E6="Unlevered";E7*(1+(1-E11)*E10);E7)'},
+            {},
+            {},
+            "beta_input_type, beta_input, tax_rate, debt_equity = data\n"
+            "(\n"
+            "    beta_input * (1 + (1 - tax_rate) * debt_equity) if calc.eq(beta_input_type, 'Unlevered')\n"
+            "    else beta_input\n"
+            ")",
+        ),
+        # 6
+        (
+            "K4",
+            {
+                "G3": "Maximum percentage",
+                "H3": "Company philosophy test",
+                "I3": "Financial skills test",
+                "J3": "Pass/Fail",
+                **{f"{col}{r}": 0.6 for col in "GHIJ" for r in range(4, 13)},
+            },
+            {f"K{r}": f'=IF(OR(G{r}<0.5;H{r}<0.5;I{r}<0.5;J{r}=0);"Yes";"No")' for r in range(4, 13)},
+            {},
+            {},
+            "maximum_percentage, company_philosophy_test, financial_skills_test, pass_fail = data\n"
+            "(\n"
+            "    'Yes' if (\n"
+            "        maximum_percentage < 0.5\n"
+            "        or company_philosophy_test < 0.5\n"
+            "        or financial_skills_test < 0.5\n"
+            "        or pass_fail == 0\n"
+            "    )\n"
+            "    else 'No'\n"
+            ")",
+        ),
+        # 7
+        (
+            "G6",
+            {"F3": "SARON", **{f"F{r}": 0.01 * r for r in range(4, 8)}},
+            {f"G{r}": f'=MAX(SARON_FLOOR;IF(F{r}="";0;F{r}))' for r in range(4, 8)},
+            {},
+            {"SARON_FLOOR": "$Sheet1.$A$1"},
+            "saron_floor, saron, saron_cell = data\ncalc.max_or_zero(calc.numbers(saron_floor, 0 if calc.is_empty(saron_cell) else saron))",
+        ),
+        # 8
+        (
+            "B70",
+            {"A1": "Employee Code", **{f"A{r}": float(r) for r in range(2, 73)}},
+            {f"B{r}": f"=IF(A{r}=A{r - 1};1;0)" for r in range(70, 73)},
+            {},
+            {},
+            "employee_code, employee_code_above = data\n1 if employee_code == employee_code_above else 0",
+        ),
+        # 9
+        (
+            "F3",
+            {"E1": "Package", "E2": 1.0, "E3": 1.0, "E4": 2.0},
+            {"F3": '=IF(E3=E2;"Same";"New")', "F4": '=IF(E4=E3;"Same";"New")'},
+            {},
+            {},
+            "package, package_above = data\n'Same' if package == package_above else 'New'",
+        ),
+        # 10
+        (
+            "D3",
+            {
+                "B2": "Beginn",
+                "C2": "Ende",
+                "A44": "Pausenzeit 6-9 Stunden",
+                "A45": "Pausenzeit 9-10 Stunden",
+                "E44": 0.5 / 24,
+                "E45": 0.75 / 24,
+                **{f"B{r}": 8.0 / 24 for r in range(3, 9)},
+                **{f"C{r}": 17.0 / 24 for r in range(3, 9)},
+            },
+            {f"D{r}": f"=IF(C{r}-B{r}>9/24;C{r}-B{r}-$E$45;IF(C{r}-B{r}>6/24;C{r}-B{r}-$E$44;C{r}-B{r}))" for r in range(3, 9)},
+            {},
+            {},
+            "ende, beginn, pausenzeit_9_10_stunden, pausenzeit_6_9_stunden = data\n"
+            "(\n"
+            "    ende - beginn - pausenzeit_9_10_stunden if ende - beginn > 9 / 24\n"
+            "    else ende - beginn - pausenzeit_6_9_stunden if ende - beginn > 6 / 24\n"
+            "    else ende - beginn\n"
+            ")",
+        ),
+        # 11
+        (
+            "C5",
+            {"C5": 0.0},
+            {"C5": "=ROUND('Historical FS'.C41/SUM('Historical FS'.C55:C56);4)"},
+            {"Historical FS": {"A41": "Net Profit", "C40": "FY24", "C41": 100.0, "C55": 400.0, "C56": 500.0}},
+            {},
+            "net_profit = data[0]\ncalc.round_(net_profit / calc.sum_(data[1]), 4)",
+        ),
+        # 12
+        (
+            "H40",
+            {"H1": "kWh", **{f"H{r}": float(r) for r in range(2, 38)}, "G40": 10.0},
+            {"H40": "=ROUND(SUM(H1:H37)/G40;2)"},
+            {},
+            {},
+            "kwh = data[0]\ncalc.round_(calc.sum_(kwh) / data[1], 2)",
+        ),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("target_cell", "values", "formulas", "other_sheets", "names", "expected_code"),
+    _twelve_example_cases(),
+    ids=[f"example_{i}" for i in range(1, 13)],
+)
+def test_emit_twelve_named_examples(target_cell, values, formulas, other_sheets, names, expected_code):
+    model, read_labels = _sheet_model_and_reader("Sheet1", values, formulas, other_sheets=other_sheets, names=names)
+    named_out, _r1 = build_converted_output_model(model, vectorize=False, read_labels=read_labels)
+    plain_out, _r2 = build_converted_output_model(model, vectorize=False)
+
+    parsed_named = PyFormula.parse(named_out[target_cell])
+    parsed_plain = PyFormula.parse(plain_out[target_cell])
+    assert parsed_named is not None and parsed_plain is not None
+    assert parsed_named.code == expected_code
+    assert "\n" not in parsed_plain.code.splitlines()[0] or " = data" not in parsed_plain.code
+    assert parsed_named.data_args() == parsed_plain.data_args()
+
+
+def test_emit_without_read_labels_keeps_data_indexing():
+    model, _read_labels = _sheet_model_and_reader(
+        "Sheet1",
+        {"A1": "Price", "B1": "Qty", "A2": 2.5, "B2": 4.0},
+        {"C2": "=ROUND(A2*B2;2)"},
+    )
+    output, _report = build_converted_output_model(model, vectorize=False)
+    assert output["C2"] == '=PY("calc.round_(data[0] * data[1], 2)";A2;B2)'
+
+
+def test_emit_vectorized_column_unchanged_with_read_labels():
+    model, read_labels = _sheet_model_and_reader(
+        "Sheet1",
+        {"A1": "Price", "A2": -1.0, "A3": 2.0, "A4": -3.0},
+        {"B2": "=ABS(A2)*2", "B3": "=ABS(A3)*2", "B4": "=ABS(A4)*2"},
+    )
+    with_names, _r1 = build_converted_output_model(model, vectorize=True, read_labels=read_labels)
+    without_names, _r2 = build_converted_output_model(model, vectorize=True)
+    assert with_names == without_names
+
+
+def test_emit_falls_back_when_named_code_exceeds_max_code_chars():
+    # Plain code fits within MAX_CODE_CHARS, but adding long names pushes it over.
+    headers = {f"{chr(65 + i)}1": f"Long Header Name Number {i}" for i in range(18)}
+    nums = {f"{chr(65 + i)}2": float(i + 1) for i in range(18)}
+    terms = "+".join(f"ROUND({chr(65 + i)}2*1.123456789;4)" for i in range(18))
+    formula = f"={terms}"
+    model, read_labels = _sheet_model_and_reader("Sheet1", {**headers, **nums}, {"Z2": formula})
+    plain_out, plain_report = build_converted_output_model(model, vectorize=False)
+    named_out, named_report = build_converted_output_model(model, vectorize=False, read_labels=read_labels)
+
+    parsed_plain = PyFormula.parse(plain_out["Z2"])
+    assert parsed_plain is not None and len(parsed_plain.code) <= MAX_CODE_CHARS
+    assert "Z2" in plain_report.converted
+    assert "Z2" in named_report.converted
+    assert named_out["Z2"] == plain_out["Z2"]

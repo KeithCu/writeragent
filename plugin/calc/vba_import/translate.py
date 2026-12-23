@@ -12,15 +12,14 @@ docs/calc/vba-functions-to-python-plan.md, sections 5 and 6.
 
 from __future__ import annotations
 
-import builtins
 import calendar
 from dataclasses import dataclass
 from itertools import groupby
 import json
-import keyword
 import re
 from typing import TYPE_CHECKING, NamedTuple, final
 
+from plugin.calc.spreadsheet_import.input_names import free_name
 from plugin.calc.vba_import.flow import Return, assigned_name, changed_names, loop_problems, names_in, read_before_set, read_expressions, variable_key, with_returns
 from plugin.calc.vba_import.kinds import BUILTINS, CONSTANTS, CONVERSIONS, DECLARED, EMPTY_VALUE, NUMBERS, TYPED_RESULTS, Kind
 from plugin.calc.vba_import.nodes import (
@@ -95,11 +94,6 @@ class TranslatedFunction:
     required: int  # how many of them a cell must give
 
 
-# Names a generated one must not take: Python's own, those of the generated code, and those =PY() defines.
-_TAKEN = frozenset(dir(builtins)) | frozenset(
-    """calc collections csv data dt invalidate_session_tables itertools json math np pd plt query_folder_df random ranges re result
-    run_sql scoped_dir session_duckdb sp st statistics vba xl""".split()
-)
 _COMPARISONS = {"=": "==", "<>": "!=", "<": "<", ">": ">", "<=": "<=", ">=": ">="}
 _KEEP_KIND = ("abs", "fix", "int")  # a date stays a date, and a Single a Single
 _WRITTEN_OTHERWISE = frozenset({Kind.DATE, Kind.SINGLE})  # as text these are not what their number is as text
@@ -110,7 +104,7 @@ def python_name(name: str) -> str:
     """``TaxBand`` is ``tax_band``."""
     words = name if name.isupper() else re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", name)
     words = re.sub("__+", "_", words).lower()
-    return words + "_" if keyword.iskeyword(words) or words in _TAKEN else words
+    return free_name(words)
 
 
 def _whole_literal(expression: Expr | None) -> int | None:

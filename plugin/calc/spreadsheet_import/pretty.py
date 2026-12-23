@@ -7,14 +7,19 @@
 The translator writes one expression with parentheses around every operation. Here the
 redundant parentheses go, and an expression longer than one line is broken: each IF branch
 of a chain on its own line, each test of a long and/or on its own line, each term of a long
-sum on its own line, and the arguments of a long call one per line. The result is the same
-Python: it parses to the same tree.
+sum on its own line, and the arguments of a long call one per line. When the inputs have
+names, a first line unpacks ``data`` into them and the expression uses those names. The
+result is the same Python: it parses to the same tree.
 """
 
 from __future__ import annotations
 
 import ast
 from functools import cache
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 LINE_WIDTH = 100
 _INDENT = "    "
@@ -208,3 +213,43 @@ def readable_code(code: str, max_chars: int | None = None) -> str:
     finally:
         _render.cache_clear()
     return code
+
+
+class _Named(ast.NodeTransformer):
+    """Writes data[i] as the name of input i."""
+
+    def __init__(self, names: Sequence[str | None]) -> None:
+        self.names: Sequence[str | None] = names
+
+    def visit_Subscript(self, node: ast.Subscript) -> ast.AST:
+        index = node.slice.value if isinstance(node.slice, ast.Constant) else None
+        if isinstance(node.value, ast.Name) and node.value.id == "data" and type(index) is int and 0 <= index < len(self.names):
+            name = self.names[index]
+            if name:
+                return ast.copy_location(ast.Name(name, ast.Load()), node)
+        return self.generic_visit(node)
+
+
+def named_code(code: str, names: Sequence[str | None], max_chars: int) -> str | None:
+    """*code* laid out to read, with its inputs named on a first line: price, qty = data.
+
+    None when no input has a name, when a name is one the code already uses, or when the
+    result is longer than *max_chars*; the caller then keeps data[i].
+    """
+    named = [(i, name) for i, name in enumerate(names) if name]
+    if not named:
+        return None
+    try:
+        tree = ast.parse(code, mode="eval")
+        used = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)} | {node.arg for node in ast.walk(tree) if isinstance(node, ast.arg)}
+        if used.intersection(name for _i, name in named):
+            return None
+        body = ast.unparse(_Named(names).visit(tree).body)
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    values = "data" if len(named) == len(names) else ", ".join(f"data[{i}]" for i, _name in named)
+    first = f"{', '.join(name for _i, name in named)} = {values}"
+    if len(first) > LINE_WIDTH:
+        first = "(\n" + "".join(f"{_INDENT}{name},\n" for _i, name in named) + f") = {values}"
+    text = f"{first}\n{readable_code(body, max_chars - len(first) - 1)}"
+    return text if len(text) <= max_chars else None

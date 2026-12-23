@@ -7,8 +7,10 @@
 from __future__ import annotations
 
 import logging
+from typing import TYPE_CHECKING
 
 from plugin.calc.python.formula_edit import PyFormula
+from plugin.calc.spreadsheet_import.input_names import sheet_input_names
 from plugin.calc.spreadsheet_import.models import (
     ConversionReport,
     ReportCode,
@@ -16,20 +18,32 @@ from plugin.calc.spreadsheet_import.models import (
     TodoCell,
     TranslationResult,
 )
-from plugin.calc.spreadsheet_import.pretty import readable_code
+from plugin.calc.spreadsheet_import.pretty import named_code, readable_code
 from plugin.calc.spreadsheet_import.preserve import normalized_py_formula
 from plugin.calc.spreadsheet_import.range_clip import clip_workbook_data_ranges
 from plugin.calc.spreadsheet_import.table_refs import resolve_this_row
 from plugin.calc.spreadsheet_import.translate import MAX_CODE_CHARS, translate_formula
 from plugin.calc.spreadsheet_import.vectorize import detect_vectorized_columns
 
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from plugin.calc.spreadsheet_import.input_names import LabelReader
+
 log = logging.getLogger(__name__)
 
 
-def emit_py_formula(code: str, data_ranges: list[str], *, sheet_bounds: dict[str, tuple[int, int]] | None = None, current_sheet: str | None = None) -> str:
-    """Build canonical ``=PY("…"; ranges…)``, its code laid out to read (see pretty.readable_code)."""
+def emit_py_formula(
+    code: str,
+    data_ranges: list[str],
+    *,
+    names: Sequence[str | None] = (),
+    sheet_bounds: dict[str, tuple[int, int]] | None = None,
+    current_sheet: str | None = None,
+) -> str:
+    """Build canonical ``=PY("…"; ranges…)``, laid out to read and with *names* on the first line when they fit."""
     clipped = clip_workbook_data_ranges(data_ranges, sheet_bounds=sheet_bounds, current_sheet=current_sheet)
-    return PyFormula.compose(readable_code(code, MAX_CODE_CHARS), clipped)
+    return PyFormula.compose(named_code(code, names, MAX_CODE_CHARS) or readable_code(code, MAX_CODE_CHARS), clipped)
 
 
 def _translate_or_none(addr: str, formula: str, model: SheetModel, text_cells: set[str]) -> TranslationResult | None:
@@ -46,7 +60,13 @@ def _translate_or_none(addr: str, formula: str, model: SheetModel, text_cells: s
         return None
 
 
-def build_converted_output_model(model: SheetModel, *, vectorize: bool, sheet_bounds: dict[str, tuple[int, int]] | None = None) -> tuple[dict[str, str], ConversionReport]:
+def build_converted_output_model(
+    model: SheetModel,
+    *,
+    vectorize: bool,
+    sheet_bounds: dict[str, tuple[int, int]] | None = None,
+    read_labels: LabelReader | None = None,
+) -> tuple[dict[str, str], ConversionReport]:
     """The new formula of each cell that changes (translated, or an existing ``=PY()`` normalized), and the report."""
     report = ConversionReport()
     circular = {addr for group in model.circular_groups for addr in group}
@@ -70,6 +90,16 @@ def build_converted_output_model(model: SheetModel, *, vectorize: bool, sheet_bo
             continue
         formulas.update(group_formulas)
         report.converted.extend(group_formulas)
+
+    # Names come after the shared columns, so which columns share one piece of code does not depend on them.
+    names: dict[str, list[str | None]] = {}
+    if read_labels is not None:
+        inputs = {
+            addr: (t.code, t.data_ranges)
+            for addr, t in translations.items()
+            if addr not in formulas and t is not None and t.ok and t.code and t.data_ranges and len(t.data_ranges) > 1
+        }
+        names = sheet_input_names(inputs, model.sheet_name, read_labels, sheet_bounds)
 
     def _pass_through(addr: str, reason: ReportCode | None, function: str = "") -> None:
         report.pass_through.append(addr)
@@ -105,7 +135,7 @@ def build_converted_output_model(model: SheetModel, *, vectorize: bool, sheet_bo
                 # A formula with no function call (=A1*2, =B3) stays native Calc; it is not a skip.
                 _pass_through(addr, None)
             elif translation.ok and translation.code and translation.data_ranges is not None:
-                formulas[addr] = emit_py_formula(translation.code, translation.data_ranges, sheet_bounds=sheet_bounds, current_sheet=model.sheet_name)
+                formulas[addr] = emit_py_formula(translation.code, translation.data_ranges, names=names.get(addr, ()), sheet_bounds=sheet_bounds, current_sheet=model.sheet_name)
                 report.converted.append(addr)
             else:
                 _pass_through(addr, translation.reason or "UNSUPPORTED_FUNCTION", translation.function)
