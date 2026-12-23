@@ -548,7 +548,7 @@ def parse_fodt_para_line_through(fodt: str) -> set[str]:
 
 
 def add_css(css: str, decl: str) -> str:
-    return f"{css}; {decl}" if css else decl
+    return f"{css.rstrip('; ')}; {decl}" if css else decl
 
 
 def _case_css(text_props: str) -> str:
