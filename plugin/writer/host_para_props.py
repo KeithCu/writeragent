@@ -150,6 +150,15 @@ _SHARED_ITEM_GROUPS = (
 )
 
 
+# An indent measured in characters, as East Asian Word files have, reads as None under its plain name,
+# which cannot be written back. The unit name carries the number with its unit.
+_UNIT_PROPERTIES = {
+    "ParaLeftMargin": "ParaLeftMarginUnit",
+    "ParaRightMargin": "ParaRightMarginUnit",
+    "ParaFirstLineIndent": "ParaFirstLineIndentUnit",
+}
+
+
 def supported_para_names(para: Any, names: Sequence[str]) -> tuple[str, ...]:
     """The *names* that *para* has; some hyphenation and typography names exist only on newer LibreOffice."""
     info = para.getPropertySetInfo()
@@ -231,6 +240,10 @@ def direct_para_values(para: Any, names: Sequence[str]) -> dict[str, Any]:
     # under ParaBackColor; a style-inherited fill is not captured.
     if "ParaBackColor" in kept and para.getPropertyValue("FillStyle").value == "SOLID":
         kept["ParaBackColor"] = para.getPropertyValue("FillColor")
+    for name, unit_name in _UNIT_PROPERTIES.items():
+        if name in kept and kept[name] is None:
+            del kept[name]
+            kept[unit_name] = para.getPropertyValue(unit_name)
     return kept
 
 
@@ -337,6 +350,7 @@ def restore_host_para_props(
             # by the host's ParaAdjust.
             if "ParaAdjust" in stamped and is_display_formula_paragraph(para):
                 explicit_uno.add("ParaAdjust")
+            explicit_uno |= {_UNIT_PROPERTIES[name] for name in explicit_uno & _UNIT_PROPERTIES.keys()}
             check_names = tuple(dict.fromkeys((*target_props, *stamped)))
             current = direct_para_values(para, check_names)
             to_reset = [
