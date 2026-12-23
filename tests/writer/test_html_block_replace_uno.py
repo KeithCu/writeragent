@@ -17,7 +17,7 @@ from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH  # type: ignore
 from plugin.doc.text_helpers import iter_annotations, iter_elements, iter_portions
 from plugin.framework.uno_context import execute_dispatch
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import TestingFactory, logo_32_path, native_writer_tool_context
+from plugin.tests.testing_utils import TestingFactory, logo_32_path, native_writer_tool_context, with_native_doc
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from tests.writer import corpus_fixture
 from tests.writer.doc_builders import (
@@ -574,3 +574,32 @@ def test_indent_measured_in_characters_survives_a_block_write_uno(ctx: Any) -> N
             new = body_paragraphs(doc.getText())[0]
             assert new.getString() == "New words"
             assert new.getPropertyValue("ParaFirstLineIndentUnit") == indent
+
+
+@native_test
+@with_native_doc("writer")
+def test_rewriting_several_list_items_keeps_the_layout_of_the_first_uno(ctx: Any, doc: Any) -> None:
+    """The first of several rewritten list items keeps its spacing, as the others do."""
+    text = doc.getText()
+    reset_body(doc, ctx, "Before", "Read the draft", "Send the notes", "After")
+    for para in body_paragraphs(text)[1:3]:
+        para.setPropertyValue("ParaStyleName", "Text body")
+        para.setPropertyValue("NumberingStyleName", "List 1")
+        para.setPropertyValue("ParaBottomMargin", 0)
+        para.setPropertyValue("ParaTopMargin", 300)
+
+    def look() -> list[tuple[Any, ...]]:
+        names = ("ParaStyleName", "ParaTopMargin", "ParaBottomMargin", "ListLabelString")
+        return [(para.getString(), *(para.getPropertyValue(name) for name in names)) for para in body_paragraphs(text)]
+
+    before = look()
+    tctx = native_writer_tool_context(doc, ctx)
+    for content in (
+        "<ul><li>Read the draft</li><li>Send the notes</li></ul>",
+        "<ul><li><p>Read the draft</p></li><li><p>Send the notes</p></li></ul>",
+    ):
+        res = ApplyDocumentContent().execute(
+            tctx, target="search", old_content="Read the draft\nSend the notes", content=content
+        )
+        assert res["status"] == "ok", res
+        assert look() == before, content

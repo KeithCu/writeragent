@@ -465,10 +465,11 @@ def _replace_whole_paragraphs(
     doomed = rng
     recording = record_changes.is_recording_changes(model)
     host_style = cursor.getPropertyValue("ParaStyleName")
-    keep_layout = html_import_styles.first_block_keeps_layout(
-        content, host_style, _direct_list_tag(cursor)
-    )
     host_styles = _host_styles(rng)
+    list_items = len(host_styles) if host_styles and all(h is not None and h.in_list for h in host_styles) else 1
+    keep_layout = html_import_styles.first_block_keeps_layout(
+        content, host_style, _direct_list_tag(cursor), list_items
+    )
     kept_char = language_at_start(rng)
     if keep_layout:
         kept_char |= _direct_uniform_font(text_obj.createTextCursorByRange(rng))
