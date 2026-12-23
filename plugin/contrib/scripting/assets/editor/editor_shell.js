@@ -225,7 +225,7 @@
       input.value = text || "";
     }
 
-    setRunButtonRunning(false);
+    setRunButtonRunning(!!msg.run_in_flight);
     setSavePendingLoad(false);
     lastSaveSnapshot = null;
     lastRunSnapshot = null;

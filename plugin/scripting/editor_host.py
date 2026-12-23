@@ -1228,6 +1228,8 @@ def _register_load_session(
     _PERSISTENT_EDITOR.set_run_script_document(run_script_doc if mode == "run_script" else None)
 
     stamped = stamp_session(ipc_message, session_id=state.session_id, mode=mode, target=target)
+    # Only a reused session keeps stop_run and receives the in-flight run's completion frame.
+    stamped["run_in_flight"] = state.stop_run is not None
     return state, stamped
 
 

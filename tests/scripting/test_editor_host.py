@@ -598,6 +598,50 @@ def test_same_target_reuses_session_id():
     pe.focused_id = None
 
 
+def test_register_load_session_sets_run_in_flight_from_stop_run():
+    pe = launch_mod._PERSISTENT_EDITOR
+    pe.sessions.clear()
+    pe.focused_id = None
+    on_save = MagicMock(return_value={"type": "saved", "ok": True})
+    try:
+        state, stamped = launch_mod._register_load_session(
+            {"type": "load", "mode": "run_script", "script_name": "Alpha", "doc_url": "file:///a.ods", "code": "1"},
+            on_save,
+            lambda: None,
+        )
+        assert stamped["run_in_flight"] is False
+
+        state.stop_run = lambda: None
+        reused, stamped_running = launch_mod._register_load_session(
+            {"type": "load", "mode": "run_script", "script_name": "Alpha", "doc_url": "file:///a.ods", "code": "2"},
+            on_save,
+            lambda: None,
+        )
+        assert reused is state
+        assert stamped_running["run_in_flight"] is True
+
+        state.stop_run = None
+        reused_idle, stamped_idle = launch_mod._register_load_session(
+            {"type": "load", "mode": "run_script", "script_name": "Alpha", "doc_url": "file:///a.ods", "code": "3"},
+            on_save,
+            lambda: None,
+        )
+        assert reused_idle is state
+        assert stamped_idle["run_in_flight"] is False
+
+        state.stop_run = lambda: None
+        other, stamped_other = launch_mod._register_load_session(
+            {"type": "load", "mode": "run_script", "script_name": "Beta", "doc_url": "file:///a.ods", "code": "4"},
+            on_save,
+            lambda: None,
+        )
+        assert other is not state
+        assert stamped_other["run_in_flight"] is False
+    finally:
+        pe.sessions.clear()
+        pe.focused_id = None
+
+
 def test_same_target_reuse_clears_pending_save_then_load():
     pe = launch_mod._PERSISTENT_EDITOR
     pe.sessions.clear()
