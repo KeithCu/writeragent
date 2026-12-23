@@ -1074,34 +1074,43 @@ def extract_block_lo_styles(html: str, *, track_lists: bool = False) -> Extracte
     return ExtractedBlockStyles(ex.result(), kept, ex.skipped_para + dropped)
 
 
-def first_block_keeps_layout(
+class FirstBlockLayout(NamedTuple):
+    """Whether a whole-paragraph replacement keeps the first paragraph's layout and rejoins its list."""
+
+    keep_layout: bool
+    rejoin_list: bool
+    extracted: ExtractedBlockStyles
+
+
+def first_block_layout(
     content: str, style: str, list_tag: str | None, list_items: int
-) -> bool:
-    """True when *content*'s first block is new text for a paragraph already in paragraph style *style*.
+) -> FirstBlockLayout:
+    """Decide whether *content*'s first block keeps a paragraph's layout and rejoins a same-kind list.
 
     Inspects the first block tag found by ``BLOCK_MARKUP_RE.search`` (so a wrapper
     like ``<div><p>...</p></div>`` or prose before a heading is classed by that first
-    tag). Returns True for text or ``<p>`` without ``data-lo-style``, a list of the
-    same kind with 1 or *list_items* items when it is the only list in *content*, or a
-    block naming *style* itself (its ``data-lo-style`` token, or ``<h2>`` for
-    ``Heading 2``). Any other first block (another style, a list, a table) brings its
-    own layout.
+    tag). ``keep_layout`` is True for text or ``<p>`` without ``data-lo-style``, a list
+    of the same kind with 1 or *list_items* items when it is the only list in *content*,
+    or a block naming *style* itself (its ``data-lo-style`` token, or ``<h2>`` for
+    ``Heading 2``) unless *content* starts with a same-kind list followed by another list
+    (which resets layout so Track Changes does not carry the first list's ``ListId`` onto
+    the later list). ``rejoin_list`` is True when ``keep_layout`` is True and the first
+    block is that same-kind only list.
     """
     match = BLOCK_MARKUP_RE.search(content)
     tag = match.group()[1:].lower() if match else "p"
-    records = extract_block_lo_styles(content, track_lists=True).records
-    if (
-        tag == list_tag
-        and len(_LIST_ITEM_RE.findall(content)) in (1, list_items)
-        and all(r.list_no <= 1 for r in records)
-    ):
+    extracted = extract_block_lo_styles(content, track_lists=True)
+    records = extracted.records
+    starts_same_list = list_tag is not None and tag == list_tag
+    if starts_same_list and not all(r.list_no <= 1 for r in records):
+        return FirstBlockLayout(False, False, extracted)
+    if starts_same_list and len(_LIST_ITEM_RE.findall(content)) in (1, list_items):
         tag = "p"
     token = records[0].style if records else None
     if token is None and re.fullmatch("h[1-6]", tag):
         token = f"Heading{tag[1]}"
-    if token is None:
-        return tag == "p"
-    return token in (style, xhtml_post.compact_lo_style_name(style))
+    keep_layout = tag == "p" if token is None else token in (style, xhtml_post.compact_lo_style_name(style))
+    return FirstBlockLayout(keep_layout, keep_layout and starts_same_list, extracted)
 
 
 def resolve_paragraph_style_token(

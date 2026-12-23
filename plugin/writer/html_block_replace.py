@@ -81,7 +81,7 @@ def _direct_list_tag(cursor: Any) -> str | None:
 def _rejoin_first_list(
     model: Any,
     elems: Sequence[Any],
-    content: str,
+    records: Sequence[html_import_styles.BlockRecord],
     explicit_auto_rules: Collection[str],
 ) -> None:
     """Put later items of a kept-layout list back onto the first item's list rule and ``ListId``.
@@ -98,9 +98,19 @@ def _rejoin_first_list(
     list_id, num_style = elems[0].getPropertyValues(("ListId", "NumberingStyleName"))
     if not list_id or not num_style:
         return
-    if not supports_service(elems[1], "com.sun.star.text.Paragraph"):
-        return
-    auto_rule = elems[1].getPropertyValue("NumberingStyleName")
+    # records[idx] aligns with elems[idx] while every preceding element is a paragraph
+    # (records omit tables and drop empty blocks the same way StarWriter import does).
+    auto_rule = ""
+    start_idx = 0
+    for idx, el in enumerate(elems[1:], start=1):
+        if not supports_service(el, "com.sun.star.text.Paragraph"):
+            return
+        asked_id = records[idx].list_id if idx < len(records) else None
+        if asked_id and asked_id != list_id:
+            continue
+        auto_rule = el.getPropertyValue("NumberingStyleName")
+        start_idx = idx
+        break
     if (
         not auto_rule
         or auto_rule == num_style
@@ -108,18 +118,16 @@ def _rejoin_first_list(
         or auto_rule in html_export.named_list_styles(model)
     ):
         return
-    records = html_import_styles.extract_block_lo_styles(content).records
     names = ("ListId", "NumberingStyleName")
     with record_changes.record_changes(model, False):
-        for idx, el in enumerate(elems[1:], start=1):
-            if (
-                not supports_service(el, "com.sun.star.text.Paragraph")
-                or el.getPropertyValue("NumberingStyleName") != auto_rule
-            ):
+        for idx, el in enumerate(elems[start_idx:], start=start_idx):
+            if not supports_service(el, "com.sun.star.text.Paragraph"):
                 break
             asked_id = records[idx].list_id if idx < len(records) else None
             if asked_id and asked_id != list_id:
                 continue
+            if el.getPropertyValue("NumberingStyleName") != auto_rule:
+                break
             imported = el.getPropertyValues(names)
             numbered = bool(el.getPropertyValue("ListLabelString"))
             el.setPropertyValues(names, (list_id, num_style))
@@ -501,10 +509,11 @@ def _replace_whole_paragraphs(
     (``sw/source/core/txtnode/ndtxt.cxx``) forcing ``SetCountedInList(true)`` and
     resetting restart flags on the tail. ``keep_layout`` preserves layout and
     uniform font when the first imported block is plain ``<p>``/text, a block
-    naming the host's style, or a same-kind list that is the only list in the
-    content and has 1 or as many items as the replaced old list paragraphs (in
-    which case later items of that list also take the first item's ``ListId``
-    and ``NumberingStyleName`` unless they ask for another list or would change
+    naming the host's style (unless it starts a same-kind list followed by
+    another list), or a same-kind list that is the only list in the content and
+    has 1 or as many items as the replaced old list paragraphs (in which case
+    later items of that list also take the first item's ``ListId`` and
+    ``NumberingStyleName`` unless they ask for another list or would change
     between bullet and number), while other headings, lists, tables, and
     differently styled blocks reset layout. When
     the first paragraph keeps its layout, it gets its saved direct
@@ -514,7 +523,6 @@ def _replace_whole_paragraphs(
     untracked because that break is our own new insertion.
     """
     text_obj = rng.getText()
-    auto_list_rules = html_import_styles.collect_auto_list_rules(model, text_obj, content)
     cursor = text_obj.createTextCursorByRange(rng.getStart())
     doomed = rng
     recording = record_changes.is_recording_changes(model)
@@ -524,15 +532,10 @@ def _replace_whole_paragraphs(
     # A mixed range (or a heading, which _host_styles maps to None) counts as one item
     # so only a single-item same-kind list keeps the first paragraph's layout.
     list_items = len(host_styles) if host_styles and all(h is not None and h.in_list for h in host_styles) else 1
-    keep_layout = html_import_styles.first_block_keeps_layout(
-        content, host_style, list_tag, list_items
-    )
-    first_tag = html_import_styles.BLOCK_MARKUP_RE.search(content)
-    same_kind_list = bool(
-        keep_layout
-        and list_tag is not None
-        and first_tag is not None
-        and first_tag.group()[1:].lower() == list_tag
+    layout = html_import_styles.first_block_layout(content, host_style, list_tag, list_items)
+    keep_layout = layout.keep_layout
+    auto_list_rules = html_import_styles.collect_auto_list_rules(
+        model, text_obj, content, extracted=layout.extracted
     )
     kept_char = language_at_start(rng)
     if keep_layout:
@@ -675,10 +678,10 @@ def _replace_whole_paragraphs(
             stamped=whole_stamped,
             first_host_kept=True,
         )
-    if same_kind_list:
+    if layout.rejoin_list:
         if new_elems is None:
             new_elems = elements_in_span(text_obj, anchor, cursor, skip=skip)
-        _rejoin_first_list(model, new_elems, content, auto_list_rules.values())
+        _rejoin_first_list(model, new_elems, layout.extracted.records, auto_list_rules.values())
     if kept_fields is not None and report.added_content:
         field_restore.restore_flattened_fields(
             model,

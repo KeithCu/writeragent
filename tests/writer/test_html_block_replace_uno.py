@@ -612,25 +612,27 @@ def test_rewriting_several_list_items_keeps_the_layout_of_the_first_uno(ctx: Any
             assert look() == before, (recording, content)
 
 
+_LIST_SNAPSHOT_PROPS = (
+    "ParaStyleName",
+    "ParaTopMargin",
+    "ParaBottomMargin",
+    "ListLabelString",
+    "NumberingStyleName",
+    "ListId",
+    "NumberingLevel",
+)
+
+
+def _list_para_snapshot(doc: Any) -> list[tuple[Any, ...]]:
+    return [
+        (para.getString(), *(para.getPropertyValue(name) for name in _LIST_SNAPSHOT_PROPS))
+        for para in body_paragraphs(doc.getText())
+    ]
+
+
 @native_test
-def test_rewriting_word_lists_keeps_rule_list_id_and_merging_items_uno(ctx: Any) -> None:
-    """Rewriting roman, nested, and N-to-1 lists keeps the original numbering rule, ListId, and spacing."""
-    names = (
-        "ParaStyleName",
-        "ParaTopMargin",
-        "ParaBottomMargin",
-        "ListLabelString",
-        "NumberingStyleName",
-        "ListId",
-        "NumberingLevel",
-    )
-
-    def look(doc: Any) -> list[tuple[Any, ...]]:
-        return [
-            (para.getString(), *(para.getPropertyValue(name) for name in names))
-            for para in body_paragraphs(doc.getText())
-        ]
-
+def test_rewriting_word_lists_keeps_rule_and_list_id_uno(ctx: Any) -> None:
+    """Rewriting roman and nested Word-origin lists keeps the original numbering rule, ListId, and spacing."""
     word_cases = (
         (
             "roman",
@@ -655,7 +657,7 @@ def test_rewriting_word_lists_keeps_rule_list_id_and_merging_items_uno(ctx: Any)
         for recording in (False, True):
             for label, old_content, content, sl, new_texts in word_cases:
                 with TestingFactory.native_doc(ctx, doc_type=url, reuse=False) as doc:
-                    before = look(doc)
+                    before = _list_para_snapshot(doc)
                     expected = list(before)
                     expected[sl] = [(text_str, *row[1:]) for text_str, row in zip(new_texts, before[sl])]
                     with review_mode("off"):
@@ -669,9 +671,12 @@ def test_rewriting_word_lists_keeps_rule_list_id_and_merging_items_uno(ctx: Any)
                     assert res["status"] == "ok", (label, recording, res)
                     if recording:
                         accept_all_changes(doc, ctx)
-                    assert look(doc) == expected, (label, recording)
+                    assert _list_para_snapshot(doc) == expected, (label, recording)
 
-    # Merging N list items into 1 keeps the original list, numbering, and spacing.
+
+@native_test
+def test_merging_list_items_keeps_rule_list_id_and_spacing_uno(ctx: Any) -> None:
+    """Merging N list items into 1 keeps the original list, numbering, and spacing."""
     for recording in (False, True):
         with TestingFactory.native_doc(ctx, reuse=False) as doc:
             text = doc.getText()
@@ -681,7 +686,7 @@ def test_rewriting_word_lists_keeps_rule_list_id_and_merging_items_uno(ctx: Any)
                 para.setPropertyValue("NumberingStyleName", "Numbering 123")
                 para.setPropertyValue("ParaBottomMargin", 0)
                 para.setPropertyValue("ParaTopMargin", 300)
-            before = look(doc)
+            before = _list_para_snapshot(doc)
             expected = [
                 before[0],
                 before[1],
@@ -700,7 +705,7 @@ def test_rewriting_word_lists_keeps_rule_list_id_and_merging_items_uno(ctx: Any)
             assert res["status"] == "ok", (recording, res)
             if recording:
                 accept_all_changes(doc, ctx)
-            assert look(doc) == expected, recording
+            assert _list_para_snapshot(doc) == expected, recording
 
 
 @native_test
@@ -709,39 +714,67 @@ def test_rewriting_lists_keeps_separate_lists_explicit_list_id_and_nested_kind_u
     cases = (
         (
             "ol_then_ul",
+            None,
             ("One", "Two"),
             "<ol><li>A</li></ol><ul><li>B</li></ul>",
             ("1.", ""),
             None,
+            (),
         ),
         (
             "two_ols",
+            None,
             ("One", "Two"),
             "<ol><li>A</li></ol><ol><li>B</li></ol>",
             ("1.", "1."),
             None,
+            (),
+        ),
+        (
+            "two_ols_styled",
+            "Text body",
+            ("One", "Two"),
+            '<ol><li data-lo-style="Text body">A</li></ol><ol><li data-lo-style="Text body">B</li></ol>',
+            ("1.", "1."),
+            None,
+            (),
+        ),
+        (
+            "three_items_styled",
+            "Text body",
+            ("One", "Two"),
+            '<ol><li data-lo-style="Text body">A</li><li data-lo-style="Text body">B</li><li data-lo-style="Text body">C</li></ol>',
+            ("1.", "2.", "3."),
+            None,
+            (0, 1, 2),
         ),
         (
             "fresh_list_id",
+            None,
             ("One", "Two"),
             '<ol><li>A</li><li data-lo-list-id="freshAuto">B</li></ol>',
             ("1.", "1."),
             (1, "freshAuto"),
+            (0,),
         ),
         (
             "nested_ul_in_ol",
+            None,
             ("One", "Two", "Three"),
             "<ol><li>A<ul><li>B</li></ul></li><li>C</li></ol>",
             ("1.", "", "2."),
             None,
+            (0, 2),
         ),
     )
     for recording in (False, True):
-        for label, old_items, content, expected_labels, expected_list_id in cases:
+        for label, para_style, old_items, content, expected_labels, expected_list_id, host_rule_idxs in cases:
             with TestingFactory.native_doc(ctx, reuse=False) as doc:
                 text = doc.getText()
                 reset_body(doc, ctx, "Before", *old_items, "After")
                 for para in body_paragraphs(text)[1 : 1 + len(old_items)]:
+                    if para_style is not None:
+                        para.setPropertyValue("ParaStyleName", para_style)
                     para.setPropertyValue("NumberingStyleName", "Numbering 123")
                 with review_mode("off"):
                     doc.setPropertyValue("RecordChanges", recording)
@@ -760,3 +793,63 @@ def test_rewriting_lists_keeps_separate_lists_explicit_list_id_and_nested_kind_u
                 if expected_list_id is not None:
                     item_idx, list_id = expected_list_id
                     assert new_paras[item_idx].getPropertyValue("ListId") == list_id, (label, recording)
+                for idx in host_rule_idxs:
+                    assert new_paras[idx].getPropertyValue("NumberingStyleName") == "Numbering 123", (
+                        label,
+                        recording,
+                        idx,
+                    )
+
+        # An item naming an existing automatic list stays in that list without breaking rejoin for items after it.
+        known_id_cases = (
+            (
+                "known_auto_id_mid",
+                ("One", "Two", "Three", "Four"),
+                '<ol><li>A</li><li>B</li><li data-lo-list-id="{lid}">C</li><li>D</li></ol>',
+                ("1.", "2.", "1.", "3."),
+                2,
+                (0, 1, 3),
+            ),
+            (
+                "known_auto_id_second",
+                ("One", "Two", "Three"),
+                '<ol><li>A</li><li data-lo-list-id="{lid}">B</li><li>C</li></ol>',
+                ("1.", "1.", "2."),
+                1,
+                (0, 2),
+            ),
+        )
+        for label, old_items, template, expected_labels, asked_idx, host_rule_idxs in known_id_cases:
+            with TestingFactory.native_doc(ctx, reuse=False) as doc:
+                text = doc.getText()
+                reset_body(doc, ctx, "Before", *old_items, "After")
+                for para in body_paragraphs(text)[1 : 1 + len(old_items)]:
+                    para.setPropertyValue("NumberingStyleName", "Numbering 123")
+                with review_mode("off"):
+                    seed_res = ApplyDocumentContent().execute(
+                        native_writer_tool_context(doc, ctx),
+                        target="end",
+                        content="<ol><li>X</li><li>Y</li></ol>",
+                    )
+                    assert seed_res["status"] == "ok", (label, recording, seed_res)
+                    known_id = body_paragraphs(text)[-2].getPropertyValue("ListId")
+                    doc.setPropertyValue("RecordChanges", recording)
+                    res = ApplyDocumentContent().execute(
+                        native_writer_tool_context(doc, ctx),
+                        target="search",
+                        old_content="\n".join(old_items),
+                        content=template.format(lid=known_id),
+                    )
+                assert res["status"] == "ok", (label, recording, res)
+                if recording:
+                    accept_all_changes(doc, ctx)
+                new_paras = body_paragraphs(text)[1 : 1 + len(expected_labels)]
+                labels = tuple(para.getPropertyValue("ListLabelString") for para in new_paras)
+                assert labels == expected_labels, (label, recording, labels)
+                assert new_paras[asked_idx].getPropertyValue("ListId") == known_id, (label, recording)
+                for idx in host_rule_idxs:
+                    assert new_paras[idx].getPropertyValue("NumberingStyleName") == "Numbering 123", (
+                        label,
+                        recording,
+                        idx,
+                    )
