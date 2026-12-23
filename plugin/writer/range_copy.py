@@ -645,10 +645,15 @@ def _apply_getref_link(cursor: Any, field: Any) -> None:
 
 @dataclass
 class ScratchFieldBatch:
-    """Deferred refresh and presentation checks for fields copied into a scratch document."""
+    """Deferred refresh and presentation checks for fields copied into a scratch document.
+
+    Pass one batch to every copy into the same scratch document and call ``finish`` once
+    after the last copy, so the document is refreshed once per read.
+    """
 
     pending_checks: list[tuple[Any, Any, Any]] = field(default_factory=list)
-    refresh: bool = False
+    # Entries in pending_checks always trigger refresh; this flag covers live DocInfo fields.
+    needs_refresh: bool = False
 
     def finish(self, dest_doc: Any) -> int:
         """Refresh scratch fields once and replace any non-live clone whose text changed.
@@ -656,7 +661,7 @@ class ScratchFieldBatch:
         Returns the number of fields replaced/removed because their scratch presentation
         differed from the source field's presentation.
         """
-        if not self.refresh and not self.pending_checks:
+        if not self.needs_refresh and not self.pending_checks:
             return 0
         best_effort(lambda: dest_doc.getTextFields().refresh(), "ScratchFieldBatch.finish: refresh failed")
         replaced = 0
@@ -901,9 +906,8 @@ def copy_field_into(
             raise ValueError("copy_field_into requires scratch_batch when copying into a scratch document")
         if svc not in _live_scratch_field_services():
             scratch_batch.pending_checks.append((dest_text, new_field, src_field))
-            scratch_batch.refresh = True
-        elif svc.startswith("com.sun.star.text.textfield.docinfo.") or svc in _FIELD_MASTER_BY_SERVICE:
-            scratch_batch.refresh = True
+        elif svc.startswith("com.sun.star.text.textfield.docinfo."):
+            scratch_batch.needs_refresh = True
     if created_out is not None:
         created_out.append(new_field)
     return True
