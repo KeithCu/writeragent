@@ -391,12 +391,12 @@ def test_apply_block_lo_styles_returns_failures():
         text,
         MagicMock(),
         [
-            html_import_styles.BlockRecord(para="margin-left:2cm; font-size:12pt"),
+            html_import_styles.BlockRecord(para="margin-left:2cm; letter-spacing:1pt"),
             html_import_styles.BlockRecord(para="text-align:right"),
         ],
     )
-    # font-size dropped by parser, margin-left failed at runtime, text-align unreached
-    assert failed == ["font-size", "margin-left", "text-align"]
+    # letter-spacing dropped by parser, margin-left failed at runtime, text-align unreached
+    assert failed == ["letter-spacing", "margin-left", "text-align"]
     para_el.setPropertyValue.assert_called()
 
 
@@ -476,8 +476,8 @@ def test_parse_data_lo_para_bad_line_height_is_dropped(value):
     assert dropped == ["line-height"]
 
 
-def test_every_read_para_name_has_a_writer_or_is_listed_read_only():
-    """Every CSS name the read side emits in data-lo-para is either written or listed.
+def test_every_read_para_name_has_a_writer_or_is_imported_inline():
+    """Every CSS name the read side emits in data-lo-para has a writer or is imported as inline CSS.
 
     A property added to the read table without a writer would otherwise only show up as
     one more warning; this makes it a test failure that forces a decision.
@@ -486,9 +486,9 @@ def test_every_read_para_name_has_a_writer_or_is_listed_read_only():
 
     read_names = xhtml_style_postprocess.READ_PARA_NAMES
     writers = set(html_import_styles._para_writers())
-    read_only = html_import_styles._READ_ONLY_PARA_NAMES
-    assert not writers & read_only
-    assert read_names - writers - read_only == set()
+    inline = xhtml_style_postprocess.PARA_TEXT_NAMES
+    assert not writers & inline
+    assert read_names - writers - inline == set()
     assert writers <= read_names, "a writer for a name reads never emit cannot round-trip"
 
 
@@ -629,8 +629,8 @@ def test_declared_para_names_flattens_lists_in_order_and_skips_none():
 
     assert declared_para_names(
         ["margin-left:1cm; text-align:center", None, ""],
-        ["color:#ff0000"],
-    ) == ["margin-left", "text-align", "color"]
+        ["background-color:#ff0000; color:#ff0000"],
+    ) == ["margin-left", "text-align", "background-color"]
     assert declared_para_names([]) == []
 
 

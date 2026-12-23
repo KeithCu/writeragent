@@ -321,17 +321,17 @@ def test_end_invalid_tex_reports_math_import_failed_warning_uno(ctx, doc):
 @with_native_doc("writer")
 @roundtrip
 def test_full_document_reports_unapplied_data_lo_para_uno(ctx, doc):
-    """font-size is not a paragraph property LibreOffice applies, so full_document warns that it was skipped."""
+    """letter-spacing is not a property the write applies, so full_document warns that it was skipped."""
     set_body_text(doc, "Old body")
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
     res = ApplyDocumentContent().execute(
-        tool_ctx, target="full_document", content='<p data-lo-para="font-size:12pt">Hello</p>'
+        tool_ctx, target="full_document", content='<p data-lo-para="letter-spacing:1pt">Hello</p>'
     )
     assert res.get("status") == "ok", res
     assert res.get("paragraph_count") == 1, res
     assert res.get("headings") == [], res
     assert res.get("warnings") == [
-        {"code": "PARA_PROPERTY_UNSUPPORTED", "message": "data-lo-para property 'font-size' was not applied"}
+        {"code": "PARA_PROPERTY_UNSUPPORTED", "message": "data-lo-para property 'letter-spacing' was not applied"}
     ], res
     assert normalize_linebreaks(doc.getText().getString()).strip() == "Hello"
 

@@ -18,10 +18,10 @@
 #     (alignment, margins, indent, line-height), background-color, char-background, and
 #     highlight (CharHighlight, when no run in the paragraph carries its own background)
 #     round-trip on full_document, beginning, end, position='before'/'after' block inserts, and
-#     whole-paragraph selection and search replacements with Track Changes on or off;
-#     paragraph-level font properties and color are read-only and arrive in warnings
-#     (html_import_styles._READ_ONLY_PARA_NAMES says why). Table cells and partial
-#     replacements do not apply data-lo-para. Read reports geometry, paragraph
+#     whole-paragraph selection and search replacements with Track Changes on or off.
+#     Paragraph-level font properties and color (PARA_TEXT_NAMES) are imported as inline CSS on
+#     the block. Table cells have those as style="", and take no other data-lo-para; partial
+#     replacements do not apply the rest of it either. Read reports geometry, paragraph
 #     font, and fo:color in data-lo-para from the flat-ODF sidecar (see
 #     parse_fodt_autostyles): the XHTML CSS is flattened and cannot tell an override
 #     from an inherited value.
@@ -318,10 +318,9 @@ def xhtml_has_user_bookmark(xhtml: str) -> bool:
 #
 # On write, html_import_styles._para_writers() maps each name here onto a paragraph property after
 # the style is set (full_document, beginning, end, position='before'/'after' block inserts, and
-# whole-paragraph selection/search writes), except the font names and color in
-# html_import_styles._READ_ONLY_PARA_NAMES, which arrive in warnings. A unit test fails when a name
-# added here is in neither. Table cells and partial replacements do not apply
-# data-lo-para.
+# whole-paragraph selection/search writes), except PARA_TEXT_NAMES, which the import applies as
+# inline CSS. A unit test fails when a name added here is in neither. Table cells and partial
+# replacements do not apply the rest of data-lo-para.
 # Range, selection and header reads copy paragraphs into a scratch document first, so
 # range_copy._COPIED_PARA_PROPERTIES or range_copy._PARA_LEVEL_CHAR_PROPERTIES must hold every UNO property a writer sets; test_every_para_writer_property_is_copied_by_range_reads pins that.
 # Range and selection reads also paint paragraph-level font, colour, and background properties
@@ -351,6 +350,9 @@ _FODT_TEXT_OVERRIDE_ATTRS = (
     ("fo:color", "color"),
 )
 _FODT_OVERRIDE_ATTRS = _FODT_PARA_OVERRIDE_ATTRS + _FODT_TEXT_OVERRIDE_ATTRS
+# The text formatting of a whole paragraph. Writes import it as inline CSS on the block, where a
+# span inside keeps its own value.
+PARA_TEXT_NAMES = frozenset({"font-family", "font-size", "font-weight", "font-style", "color"})
 READ_PARA_NAMES: frozenset[str] = frozenset(css for _odf, css in _FODT_OVERRIDE_ATTRS) | frozenset({"highlight"})
 _CHAR_BG_DECL_RE = re.compile(r"\bchar-background:([^;]+)")
 
@@ -369,6 +371,7 @@ def _fodt_style_re(family: str) -> re.Pattern[str]:
 
 _FODT_PARA_STYLE_RE = _fodt_style_re("paragraph")
 _FODT_TEXT_STYLE_RE = _fodt_style_re("text")
+_FODT_FONT_FACE_RE = re.compile(r'<style:font-face\b[^>]*\bstyle:name="([^"]*)"[^>]*\bsvg:font-family="([^"]*)"', re.IGNORECASE)
 _FODT_PARA_PROPS_RE = re.compile(r"<style:paragraph-properties\b[^>]*>", re.IGNORECASE)
 _FODT_TEXT_PROPS_RE = re.compile(r"<style:text-properties\b[^>]*>", re.IGNORECASE)
 _FODT_LINE_THROUGH_RE = re.compile(r'\bstyle:text-line-through-style="([^"]*)"', re.IGNORECASE)
@@ -410,7 +413,12 @@ class ListParagraphMeta(NamedTuple):
     restart: int | None = None  # Explicit restart start-value when FODT omits text:start-value.
 
 
-def _fodt_override_css(style_block: str, text_align: dict[str, str]) -> str:
+def para_text_css(para_css: str) -> str:
+    """The declarations of *para_css* (a ``data-lo-para`` value) that format the paragraph's text."""
+    return "; ".join(d.strip() for d in para_css.split(";") if d.partition(":")[0].strip().lower() in PARA_TEXT_NAMES)
+
+
+def _fodt_override_css(style_block: str, text_align: dict[str, str], font_families: dict[str, str]) -> str:
     """CSS-ish ``prop: value`` list for one flat-ODF automatic paragraph style's own attributes."""
     # crosshair: off
     para_block = " ".join(_FODT_PARA_PROPS_RE.findall(style_block))
@@ -434,6 +442,8 @@ def _fodt_override_css(style_block: str, text_align: dict[str, str]) -> str:
                 continue
             if css_name == "text-align":
                 value = text_align.get(value, value)
+            if odf_attr == "style:font-name":
+                value = font_families.get(value, value)
             parts.append("%s:%s" % (css_name, value))
             seen.add(css_name)
     return "; ".join(parts)
@@ -537,7 +547,7 @@ def parse_fodt_para_line_through(fodt: str) -> set[str]:
     return _parse_fodt_line_through_sets(fodt, family="paragraph", include_named=True)[0]
 
 
-def _add_css(css: str, decl: str) -> str:
+def add_css(css: str, decl: str) -> str:
     return f"{css}; {decl}" if css else decl
 
 
@@ -634,6 +644,8 @@ def parse_fodt_autostyles(fodt: str) -> tuple[dict[str, str], dict[str, str]]:
     gen = _GENERATOR_VERSION_RE.search(text)
     is_26_2_plus = gen is not None and (int(gen.group(1)), int(gen.group(2))) >= (26, 2)
     text_align = {} if is_26_2_plus else _PRE_26_2_TEXT_ALIGN
+    # style:font-name names a <style:font-face>, which is "Arial1" for a second face of Arial.
+    font_families = {_html.unescape(face): _html.unescape(family) for face, family in _FODT_FONT_FACE_RE.findall(text)}
     for block in _FODT_AUTO_STYLES_RE.findall(text):
         for m in _FODT_PARA_STYLE_RE.finditer(block):
             head = m.group(1) + m.group(2)
@@ -644,7 +656,7 @@ def parse_fodt_autostyles(fodt: str) -> tuple[dict[str, str], dict[str, str]]:
             parent = re.search(r'style:parent-style-name="([^"]*)"', head)
             if parent:
                 parents[style_name] = _html.unescape(parent.group(1))
-            css = _fodt_override_css(head + (m.group(3) or ""), text_align)
+            css = _fodt_override_css(head + (m.group(3) or ""), text_align, font_families)
             if css:
                 overrides[style_name] = css
     return parents, overrides
@@ -1739,7 +1751,8 @@ class _SemanticTransformer(HtmlPassthroughParser):
         token = None
         ambig_odf_name = None
         para_css = ""
-        raw_suffix = _block_style_suffix(cls_list, in_list=in_list)
+        # A list paragraph in a cell has a bare class too, but no place in the body's list walk.
+        raw_suffix = _block_style_suffix(cls_list, in_list=in_list or self._block_stack[-1].in_list)
         suffix = raw_suffix if self._table_depth == 0 else None
         if suffix is not None:
             token, ambig_odf_name = self._paragraph_token(suffix)
@@ -1849,9 +1862,13 @@ class _SemanticTransformer(HtmlPassthroughParser):
             if not self._is_named_style(raw_suffix):
                 # Emit as inline style rather than data-lo-para for automatic styles so StarWriter
                 # import re-applies it on write-back; named styles already carry it via data-lo-style.
-                raw = _edit_style_attr(raw, _merge_line_through_css)
+                raw = edit_style_attr(raw, _merge_line_through_css)
+        if self._table_depth and raw_suffix is not None and not self._is_named_style(raw_suffix):
+            # Cells carry no data-lo-para.
+            if cell_css := para_text_css(self._autostyle_overrides.get(raw_suffix, "")):
+                raw = edit_style_attr(raw, lambda css: add_css(css, cell_css))
         if raw_suffix is not None and (case := self._para_case.get(raw_suffix)):
-            raw = _edit_style_attr(raw, lambda css: _add_css(css, case))
+            raw = edit_style_attr(raw, lambda css: add_css(css, case))
         if token:
             raw = inject_attr(raw, ' data-lo-style="%s"' % _html.escape(token, quote=True))
         if para_css:
@@ -1933,7 +1950,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
             elif in_struck_block and suffix in self._text_no_line_through:
                 decl = _merge_no_line_through_css(decl)
             if case := self._text_case.get(suffix):
-                decl = _add_css(decl, case)
+                decl = add_css(decl, case)
             if decl:
                 css_parts.append(decl)
         remaining = [c for c in names if not c.startswith("text-")]
@@ -2305,7 +2322,7 @@ def _block_style_suffix(cls_list: list[str], *, in_list: bool) -> str | None:
     return None
 
 
-def _edit_style_attr(start_tag: str, edit: Callable[[str], str]) -> str:
+def edit_style_attr(start_tag: str, edit: Callable[[str], str]) -> str:
     """Replace the CSS of *start_tag*'s style attribute with ``edit(css)``, adding the attribute when absent."""
     m = re.search(r'\s+style=(["\'])(.*?)\1', start_tag, re.IGNORECASE)
     if m is not None:

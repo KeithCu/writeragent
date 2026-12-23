@@ -47,8 +47,17 @@ if TYPE_CHECKING:
 log = logging.getLogger("writeragent.writer")
 
 
+_DATA_LO_PARA_RE = re.compile(r"""\sdata-lo-para=(["'])(.*?)\1""")
+
+
 def _strip_data_lo_attrs(start_tag: str) -> str:
-    """Remove any data-lo-style, data-lo-para, or data-lo-list* attribute."""
+    """Remove any data-lo-style, data-lo-para, or data-lo-list* attribute.
+
+    The text formatting a data-lo-para names moves to the tag's inline CSS for the import.
+    """
+    para = _DATA_LO_PARA_RE.search(start_tag)
+    if para and (css := xhtml_post.para_text_css(html_mod.unescape(para[2]))):
+        start_tag = xhtml_post.edit_style_attr(start_tag, lambda own: xhtml_post.add_css(css, own) if own else css)
     return re.sub(
         r'\s+data-lo-(?:(?:style|para|list(?:-restart|-id|-level)?)=(?:"[^"]*"|\'[^\']*\')'
         r'|list-unnumbered(?:=(?:"[^"]*"|\'[^\']*\'))?)',
@@ -58,14 +67,17 @@ def _strip_data_lo_attrs(start_tag: str) -> str:
 
 
 def _declaration_names(css: str) -> list[str]:
-    """Collect CSS property names declared in a data-lo-para string in declaration order."""
+    """Collect CSS property names declared in a data-lo-para string in declaration order.
+
+    PARA_TEXT_NAMES are left out: the import applies them wherever the block goes.
+    """
     names: list[str] = []
     for part in css.split(";"):
         part = part.strip()
         if not part or ":" not in part:
             continue
         prop = part.split(":", 1)[0].strip().lower()
-        if prop:
+        if prop and prop not in xhtml_post.PARA_TEXT_NAMES:
             names.append(prop)
     return names
 
@@ -129,19 +141,6 @@ def _line_height_fields(val: str) -> dict[str, Any] | None:
     return None
 
 
-# CSS names that reads emit in data-lo-para (xhtml_post.READ_PARA_NAMES) but writes
-# cannot apply, so they always come back in warnings. Setting character properties on
-# SwXParagraph calls InsertItemSet -> RstTextAttr (DocumentContentOperationsManager.cxx:1771-1789),
-# removing matching same-which run hints so a bold or coloured span inside the paragraph merges
-# into one portion and loses its own value (checked live with CharWeight on a paragraph holding
-# a bold run). Font and foreground colour stay read-only here; highlight (CharHighlight) and
-# char-background (CharBackColor) are applied in _apply_para_props only when no imported run in
-# the paragraph carries its own CharBackColor or CharHighlight, and otherwise arrive in warnings.
-# test_every_read_para_name_has_a_writer_or_is_listed_read_only keeps this set and the
-# writers table covering every name the read side emits.
-_READ_ONLY_PARA_NAMES = frozenset({"font-family", "font-size", "font-weight", "font-style", "color"})
-
-
 def _para_writers() -> dict[str, Callable[[str], tuple[str, Any] | None]]:
     """CSS name → converter from the raw CSS value to ``(uno_prop, uno_value)``, or None.
 
@@ -191,9 +190,9 @@ def _para_writers() -> dict[str, Callable[[str], tuple[str, Any] | None]]:
         "line-height": line_height,
         # _apply_para_props turns ParaBackColor into the FillColor/FillStyle pair.
         "background-color": _color_writer("ParaBackColor"),
-        # Exempt from _READ_ONLY_PARA_NAMES: _apply_para_props applies these only when no imported
-        # run in the paragraph carries its own background/highlight, otherwise reporting them in
-        # warnings so inner spans are not flattened (see _READ_ONLY_PARA_NAMES).
+        # _apply_para_props applies these only when no imported run in the paragraph carries its own
+        # background/highlight, otherwise reporting them in warnings: a character property set on a
+        # paragraph replaces the one its runs have (SwTextNode::RstTextAttr).
         "char-background": _color_writer("CharBackColor"),
         "highlight": _color_writer("CharHighlight"),
     }
@@ -203,7 +202,8 @@ def parse_data_lo_para(css: str) -> tuple[dict[str, tuple[str, Any]], list[str]]
     """Parse a data-lo-para CSS fragment into UNO property mappings and unapplied names.
 
     Returns ``(mapped, dropped)``. ``mapped`` is {css_prop: (uno_prop_name, uno_value)} for
-    every declaration _para_writers() can convert. ``dropped`` lists, in declaration order,
+    every declaration _para_writers() can convert. PARA_TEXT_NAMES are in neither, because the
+    import has applied them. ``dropped`` lists, in declaration order,
     the names with no writer or with a value the writer could not convert. When a name is
     declared twice, the first declaration wins.
     """
@@ -215,7 +215,7 @@ def parse_data_lo_para(css: str) -> tuple[dict[str, tuple[str, Any]], list[str]]
     for part in css.split(";"):
         prop, sep, val = part.partition(":")
         prop = prop.strip().lower()
-        if not sep or not prop or prop in seen:
+        if not sep or not prop or prop in seen or prop in xhtml_post.PARA_TEXT_NAMES:
             continue
         seen.add(prop)
         writer = writers.get(prop)
