@@ -3977,6 +3977,49 @@ def test_superscript_and_subscript_survive_read_then_write_uno(ctx: Any, doc: An
 
 
 @native_test
+@with_native_doc("writer", reuse=False)
+def test_automatic_color_in_a_colored_heading_and_link_survives_read_then_write_uno(ctx: Any, doc: Any) -> None:
+    """Text set back to the automatic color stays black where the style around it has a color."""
+    styles = doc.getStyleFamilies()
+    styles.getByName("ParagraphStyles").getByName("Heading 1").setPropertyValue("CharColor", 0x2E74B5)
+    link_color = styles.getByName("CharacterStyles").getByName("Internet link").getPropertyValue("CharColor")
+    text = doc.getText()
+    text.setString("Blue black\rSee the site here\rPlain words\rStrong words")
+    heading, linked, plain, strong = body_paragraphs(text)
+    heading.setPropertyValue("ParaStyleName", "Heading 1")
+
+    def run(para: Any, start: int, length: int) -> Any:
+        cursor = text.createTextCursorByRange(para.getStart())
+        cursor.goRight(start, False)
+        cursor.goRight(length, True)
+        return cursor
+
+    run(linked, 4, 8).setPropertyValue("HyperLinkURL", "https://example.com/")
+    run(strong, 0, 12).setPropertyValue("CharStyleName", "Strong Emphasis")
+    for part in (run(heading, 5, 5), run(linked, 8, 4), run(plain, 6, 5), run(strong, 7, 5)):
+        part.setPropertyValue("CharColor", -1)
+
+    def look() -> list[tuple[str, int]]:
+        return [
+            (char, max(part.getPropertyValue("CharColor"), 0))
+            for para in body_paragraphs(text)
+            for part in iter_elements(para.createEnumeration())
+            for char in part.getString()
+        ]
+
+    before = look()
+    assert [color for _char, color in before[:10]] == [0x2E74B5] * 5 + [0] * 5
+    assert [color for _char, color in before[14:22]] == [link_color] * 4 + [0] * 4
+    read = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")["content"]
+    assert "color" not in read[read.index("Plain") :], read
+    wrote = TestingFactory.execute_tool(
+        doc, ctx, "apply_content", {"target": "full_document", "content": read}, doc_type="writer"
+    )
+    assert wrote["status"] == "ok", wrote
+    assert look() == before, read
+
+
+@native_test
 @with_native_doc("writer")
 def test_blank_paragraph_with_a_bookmark_survives_read_then_write_uno(ctx: Any, doc: Any) -> None:
     """The XHTML export leaves a blank paragraph that holds a bookmark without its filler; the read adds it."""

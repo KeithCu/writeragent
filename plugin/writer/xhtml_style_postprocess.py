@@ -43,7 +43,7 @@ from plugin.framework.deal_shim import deal
 from plugin.framework.html_stripper import HTML_TAG_RE
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+    from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 
 # Block tags that carry a paragraph style (read) and that produce exactly one paragraph on
 # import (write, where each consumes one positional data-lo-style slot). <div> is excluded:
@@ -598,6 +598,38 @@ def parse_fodt_text_case(fodt: str) -> tuple[dict[str, str], dict[str, str]]:
     return spans, paras
 
 
+_TEXT_COLOR_RE = re.compile(r"(?:^|;)\s*color\s*:")
+
+
+def parse_fodt_automatic_color(fodt: str) -> tuple[set[str], set[str]]:
+    """Return ``(automatic text styles that set the automatic color, paragraph styles with another color)``.
+
+    ``odf2xhtml`` has no rule for ``style:use-window-font-color``, so text that is black again in a
+    colored heading or link would read, and be written back, in the color around it.
+    """
+    # crosshair: off
+    text = fodt if type(fodt) is str else ""
+    if 'style:use-window-font-color="true"' not in text:
+        return set(), set()
+    automatic = {
+        name for is_auto, name, _parent, props in _fodt_text_props(text, "text")
+        if is_auto and 'style:use-window-font-color="true"' in props
+    }
+    own: dict[str, bool] = {}
+    parents: dict[str, str] = {}
+    names: list[str] = []
+    for _is_auto, name, parent, props in _fodt_text_props(text, "paragraph"):
+        names.append(name)
+        if parent is not None:
+            parents[name] = parent
+        if 'style:use-window-font-color="true"' in props:
+            own[name] = False
+        elif color := re.search(r'\bfo:color="([^"]*)"', props):
+            own[name] = color[1] != "#000000"
+    colored = {name for name in names if _own_or_inherited(name, own, parents)}
+    return automatic, colored | {name.translate(_STYLE_CLASS_TRANS) for name in colored}
+
+
 def _merge_no_line_through_css(css: str) -> str:
     """Emit ``text-decoration:none`` to cancel a struck parent block, keeping any other decoration after it."""
     # crosshair: off
@@ -1131,6 +1163,7 @@ class _OpenBlock:
     is_block: bool = True
     in_list: bool = False
     struck: bool = False
+    colored: bool = False
     deleted: bool = False
     lost_child: bool = False
     has_tab_handling: bool = False
@@ -1509,6 +1542,10 @@ class _SemanticTransformer(HtmlPassthroughParser):
     _para_line_through: frozenset[str]
     _text_case: Mapping[str, str]
     _para_case: Mapping[str, str]
+    _automatic_color: Collection[str]
+    _colored_spans: list[int]  # len(_open) at each open span whose style has a text color
+    _in_link: bool
+    _colored_paras: Collection[str]
     _autostyle_parents: dict[str, str]
     _autostyle_overrides: dict[str, str]
     _list_styles: dict[str, str]
@@ -1575,6 +1612,8 @@ class _SemanticTransformer(HtmlPassthroughParser):
         para_line_through: Iterable[str] | None = None,
         text_case: Mapping[str, str] | None = None,
         para_case: Mapping[str, str] | None = None,
+        automatic_color: Collection[str] = frozenset(),
+        colored_paras: Collection[str] = frozenset(),
         para_char_bg_kinds: Sequence[tuple[bool, str]] | None = None,
         outline_numbered_styles: Iterable[str] | None = None,
     ) -> None:
@@ -1586,6 +1625,10 @@ class _SemanticTransformer(HtmlPassthroughParser):
         self._para_line_through = frozenset(para_line_through or ())
         self._text_case = text_case or {}
         self._para_case = para_case or {}
+        self._automatic_color = automatic_color
+        self._colored_spans = []
+        self._in_link = False
+        self._colored_paras = colored_paras
         self._para_char_bg_kinds = list(para_char_bg_kinds) if para_char_bg_kinds else []
         self._para_char_bg_index = 0
         self._autostyle_parents = autostyle_parents or {}
@@ -1867,6 +1910,8 @@ class _SemanticTransformer(HtmlPassthroughParser):
             # Cells carry no data-lo-para.
             if cell_css := para_text_css(self._autostyle_overrides.get(raw_suffix, "")):
                 raw = edit_style_attr(raw, lambda css: add_css(css, cell_css))
+        if raw_suffix is not None and raw_suffix in self._colored_paras:
+            self._block_stack[-1].colored = True
         if raw_suffix is not None and (case := self._para_case.get(raw_suffix)):
             raw = edit_style_attr(raw, lambda css: add_css(css, case))
         if token:
@@ -1951,8 +1996,16 @@ class _SemanticTransformer(HtmlPassthroughParser):
                 decl = _merge_no_line_through_css(decl)
             if case := self._text_case.get(suffix):
                 decl = add_css(decl, case)
+            if suffix in self._automatic_color and (
+                self._in_link or self._colored_spans or any(b.colored for b in self._block_stack)
+            ):
+                # Black is what automatic shows on a light background. Only written out where the
+                # text would otherwise take the color of its link, character style or paragraph.
+                decl = add_css(decl, "color:#000000")
             if decl:
                 css_parts.append(decl)
+        if _TEXT_COLOR_RE.search("; ".join(css_parts)):
+            self._colored_spans.append(len(self._open))
         remaining = [c for c in names if not c.startswith("text-")]
         raw = re.sub(r'\s+class=(["\']).*?\1', "", raw)
         ins = ""
@@ -2190,6 +2243,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
             self._inline_depth += 1
             tag_html = self._rewrite_span(raw, attrs)
         elif t == "a":
+            self._in_link = bool(_attr_value(attrs, "href"))
             tag_html = self._rewrite_anchor(raw, attrs)
         else:
             if t == "br" and self._in_plain_p(outside_tab_span=False):
@@ -2233,6 +2287,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
         self._after_br = False
         t = tag.lower()
         if t == "a":
+            self._in_link = False
             if self._pending_anchor is not None:
                 idx, frag, real_name = self._pending_anchor
                 self._pending_anchor = None
@@ -2252,6 +2307,8 @@ class _SemanticTransformer(HtmlPassthroughParser):
         exit_box = False
         if t in ("div", "span") and self._open:
             closed = self._open.pop()
+            if self._colored_spans and self._colored_spans[-1] > len(self._open):
+                self._colored_spans.pop()
             if closed == "label":
                 # The list label is no text of the paragraph, so it is not in space_runs either.
                 self._tail = ""
@@ -2529,6 +2586,8 @@ def xhtml_to_semantic_html(
     para_line_through: Iterable[str] | None = None,
     text_case: Mapping[str, str] | None = None,
     para_case: Mapping[str, str] | None = None,
+    automatic_color: Collection[str] = frozenset(),
+    colored_paras: Collection[str] = frozenset(),
     para_char_bg_kinds: Sequence[tuple[bool, str]] | None = None,
     outline_numbered_styles: Iterable[str] | None = None,
 ) -> str:
@@ -2603,6 +2662,8 @@ def xhtml_to_semantic_html(
             para_line_through=para_line_through,
             text_case=text_case,
             para_case=para_case,
+            automatic_color=automatic_color,
+            colored_paras=colored_paras,
             para_char_bg_kinds=para_char_bg_kinds,
             outline_numbered_styles=outline_set,
         )
