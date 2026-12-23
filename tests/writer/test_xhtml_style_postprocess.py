@@ -2613,3 +2613,12 @@ def test_space_runs_tell_tabs_from_long_spaces():
     assert "<span>\xa0 \t\t</span>Lead</p>" in out
     assert f"<p>Amount {tab8}due</p>" in out
     assert f"<h1>{tab8}Indented</h1>" in out
+
+
+def test_blank_paragraph_without_the_export_filler_gets_one():
+    """A blank paragraph that starts a page has a ``text:soft-page-break`` child, so the export writes ``<p/>``."""
+    out = xhtml_to_semantic_html('<html><body><p>One</p><p class="paragraph-P1"/><p><a id="Mark"/></p><p>Two</p></body></html>')
+    assert out.count("\xa0</p>") == 2, out
+    assert '<a id="Mark"/>\xa0</p>' in out
+    assert "<p>One</p>" in out
+    assert "<p>Two</p>" in out

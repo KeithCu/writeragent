@@ -2466,6 +2466,20 @@ def _restore_exported_tabs(
     return _EXPORT_SPACE_PAIRS_RE.sub(_sub, text)
 
 
+_SELF_CLOSED_P_RE = re.compile(r"<(p|h[1-6])\b([^>]*?)\s*/>", re.IGNORECASE)
+_BLANK_P_RE = re.compile(r"(<(p|h[1-6])\b[^>]*>(?:<(?:a|span)\b[^>]*/>)*)(</\2>)", re.IGNORECASE)
+
+
+def _fill_blank_paragraphs(body: str) -> str:
+    """Give each blank paragraph that holds only a page break or bookmark the ``&nbsp;`` other blank ones have.
+
+    ``create-paragraph`` (``xhtml/body.xsl``) writes the filler only when the ODF paragraph has no child
+    element at all. Without it the HTML import makes no paragraph.
+    """
+    # crosshair: off
+    return _BLANK_P_RE.sub("\\1\xa0\\3", _SELF_CLOSED_P_RE.sub(r"<\1\2></\1>", body))
+
+
 def xhtml_to_semantic_html(
     full_xhtml: str,
     autostyle_parents: dict[str, str] | None = None,
@@ -2520,9 +2534,11 @@ def xhtml_to_semantic_html(
     # crosshair: off
     raw_map, norm_map = parse_style_block(full_xhtml)
     m = _BODY_RE.search(full_xhtml or "")
-    body = _drop_field_breaks(
-        _space_after_inline_frame(
-            _drop_image_title_text(m.group(1).strip() if m else (full_xhtml or ""))
+    body = _fill_blank_paragraphs(
+        _drop_field_breaks(
+            _space_after_inline_frame(
+                _drop_image_title_text(m.group(1).strip() if m else (full_xhtml or ""))
+            )
         )
     )
     style_tuple = tuple(paragraph_styles) if paragraph_styles is not None else None

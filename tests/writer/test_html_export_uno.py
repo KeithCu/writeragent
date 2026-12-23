@@ -3938,3 +3938,23 @@ def test_tabs_after_spaces_and_underlined_tabs_survive_read_then_write_uno(ctx: 
     )
     assert wrote["status"] == "ok", wrote
     assert look() == before, (look(), read)
+
+
+@native_test
+@with_native_doc("writer")
+def test_blank_paragraph_with_a_bookmark_survives_read_then_write_uno(ctx: Any, doc: Any) -> None:
+    """The XHTML export leaves a blank paragraph that holds a bookmark without its filler; the read adds it."""
+    text = doc.getText()
+    text.setString("One\r\rThree")
+    bookmark = doc.createInstance("com.sun.star.text.Bookmark")
+    bookmark.setName("Mark")
+    text.insertTextContent(body_paragraphs(text)[1].getStart(), bookmark, False)
+    read = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")["content"]
+    wrote = TestingFactory.execute_tool(
+        doc, ctx, "apply_content", {"target": "full_document", "content": read}, doc_type="writer"
+    )
+    assert wrote["status"] == "ok", wrote
+    paras = body_paragraphs(text)
+    assert [para.getString() for para in paras] == ["One", "", "Three"], read
+    anchor = doc.getBookmarks().getByName("Mark").getAnchor()
+    assert text.compareRegionStarts(anchor, paras[1].getStart()) == 0, read
