@@ -8,7 +8,7 @@ without clipboard transferables or XHTML filter roundtrips.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Iterator, Literal, NamedTuple, cast
 
 import uno
@@ -643,37 +643,39 @@ def _apply_getref_link(cursor: Any, field: Any) -> None:
         )
 
 
-def _finish_scratch_fields(
-    dest_doc: Any,
-    pending_checks: list[tuple[Any, Any, Any]],
-    *,
-    refresh: bool,
-) -> int:
-    """Refresh scratch fields once and replace any non-live clone whose text changed.
+@dataclass
+class ScratchFieldBatch:
+    """Deferred refresh and presentation checks for fields copied into a scratch document."""
 
-    Returns the number of fields replaced/removed because their scratch presentation
-    differed from the source field's presentation.
-    """
-    if not refresh and not pending_checks:
-        return 0
-    best_effort(lambda: dest_doc.getTextFields().refresh(), "_finish_scratch_fields: refresh failed")
-    replaced = 0
-    for field_text, new_field, src_field in pending_checks:
-        src_pres = uno_read(lambda: src_field.getPresentation(False), "")
-        new_pres = uno_read(lambda: new_field.getPresentation(False), "")
-        if new_pres != src_pres:
-            if src_pres:
-                best_effort(
-                    lambda: field_text.insertString(new_field.getAnchor(), src_pres, True),
-                    "_finish_scratch_fields: restore presentation failed",
-                )
-            else:
-                best_effort(
-                    lambda: field_text.removeTextContent(new_field),
-                    "_finish_scratch_fields: remove mismatched field failed",
-                )
-            replaced += 1
-    return replaced
+    pending_checks: list[tuple[Any, Any, Any]] = field(default_factory=list)
+    refresh: bool = False
+
+    def finish(self, dest_doc: Any) -> int:
+        """Refresh scratch fields once and replace any non-live clone whose text changed.
+
+        Returns the number of fields replaced/removed because their scratch presentation
+        differed from the source field's presentation.
+        """
+        if not self.refresh and not self.pending_checks:
+            return 0
+        best_effort(lambda: dest_doc.getTextFields().refresh(), "ScratchFieldBatch.finish: refresh failed")
+        replaced = 0
+        for field_text, new_field, src_field in self.pending_checks:
+            src_pres = uno_read(lambda: src_field.getPresentation(False), "")
+            new_pres = uno_read(lambda: new_field.getPresentation(False), "")
+            if new_pres != src_pres:
+                if src_pres:
+                    best_effort(
+                        lambda: field_text.insertString(new_field.getAnchor(), src_pres, True),
+                        "ScratchFieldBatch.finish: restore presentation failed",
+                    )
+                else:
+                    best_effort(
+                        lambda: field_text.removeTextContent(new_field),
+                        "ScratchFieldBatch.finish: remove mismatched field failed",
+                    )
+                replaced += 1
+        return replaced
 
 
 def _sync_doc_properties(src_doc: Any, dest_doc: Any) -> None:
@@ -790,8 +792,7 @@ def copy_field_into(
     *,
     src_doc: Any = None,
     absorb: bool = False,
-    pending_checks: list[tuple[Any, Any, Any]] | None = None,
-    refresh_flag: list[bool] | None = None,
+    scratch_batch: ScratchFieldBatch | None = None,
     created_out: list[Any] | None = None,
 ) -> bool:
     """Recreate *src_field* in *dest_doc* (used for scratch reads, cells, and page-style clones).
@@ -800,9 +801,9 @@ def copy_field_into(
     cross-references cannot resolve targets in the source document and would render
     an error; this helper returns False so callers emit the live presentation text
     instead. Standard/custom ``DocumentProperties`` and User field masters are synced
-    into scratch documents so DocInfo and User fields keep their values. When
-    *pending_checks* is given, scratch verification and refresh are batched for the
-    caller to run once via ``_finish_scratch_fields``.
+    into scratch documents so DocInfo and User fields keep their values. Scratch
+    copies require *scratch_batch* so verification and refresh run once via
+    ``ScratchFieldBatch.finish``.
     """
     svc = uno_read(lambda: textfield_service_name(src_field), FAILED)
     if svc is FAILED or not svc:
@@ -896,24 +897,13 @@ def copy_field_into(
             )
 
     if is_scratch:
-        needs_doc_refresh = (
-            svc.startswith("com.sun.star.text.textfield.docinfo.")
-            or svc in _FIELD_MASTER_BY_SERVICE
-            or svc not in _live_scratch_field_services()
-        )
+        if scratch_batch is None:
+            raise ValueError("copy_field_into requires scratch_batch when copying into a scratch document")
         if svc not in _live_scratch_field_services():
-            if pending_checks is not None:
-                pending_checks.append((dest_text, new_field, src_field))
-                if refresh_flag is not None:
-                    refresh_flag[0] = True
-            else:
-                if _finish_scratch_fields(dest_doc, [(dest_text, new_field, src_field)], refresh=True):
-                    return False
-        elif needs_doc_refresh:
-            if refresh_flag is not None:
-                refresh_flag[0] = True
-            else:
-                best_effort(lambda: dest_doc.getTextFields().refresh(), "copy_field_into: refresh failed")
+            scratch_batch.pending_checks.append((dest_text, new_field, src_field))
+            scratch_batch.refresh = True
+        elif svc.startswith("com.sun.star.text.textfield.docinfo.") or svc in _FIELD_MASTER_BY_SERVICE:
+            scratch_batch.refresh = True
     if created_out is not None:
         created_out.append(new_field)
     return True
@@ -1018,6 +1008,7 @@ def clone_window_objects(
     deletions: TrackedDeletions,
     *,
     base_range: Any = None,
+    scratch_batch: ScratchFieldBatch,
 ) -> None:
     """Clone graphics, footnotes/endnotes, and fields in *para* fully inside ``[trim_start, trim_end]``.
 
@@ -1047,8 +1038,6 @@ def clone_window_objects(
         cur.gotoStartOfParagraph(False)
         return cur
 
-    pending_checks: list[tuple[Any, Any, Any]] = []
-    refresh_flag = [False]
     for lo, hi, kind, portion, chunk in reversed(items):
         cursor = _base_cursor()
         if lo > trim_start:
@@ -1076,11 +1065,8 @@ def clone_window_objects(
                     field,
                     src_doc=src_doc,
                     absorb=hi > lo,
-                    pending_checks=pending_checks,
-                    refresh_flag=refresh_flag,
+                    scratch_batch=scratch_batch,
                 )
-
-    _finish_scratch_fields(dest_doc, pending_checks, refresh=refresh_flag[0])
 
     if trim_start == 0:
         clone_graphics(para, dest_doc, dest_text, _base_cursor(), deletions)
@@ -1268,8 +1254,7 @@ def _copy_visible_portions(
     deletions: TrackedDeletions,
     src_doc: Any = None,
     link_getref: bool = True,
-    pending_checks: list[tuple[Any, Any, Any]] | None = None,
-    refresh_flag: list[bool] | None = None,
+    scratch_batch: ScratchFieldBatch | None = None,
     allow_display: bool = True,
 ) -> list[tuple[Any, str]]:
     """Copy visible portions of *para* at *cursor*.
@@ -1299,8 +1284,7 @@ def _copy_visible_portions(
                 cursor,
                 field,
                 src_doc=src_doc,
-                pending_checks=pending_checks,
-                refresh_flag=refresh_flag,
+                scratch_batch=scratch_batch,
             ):
                 copied.append((portion, OBJECT_REPLACEMENT))
             else:
@@ -1358,8 +1342,7 @@ def _copy_cell_xtext(
     *,
     mark_struck: bool = False,
     link_getref: bool = True,
-    pending_checks: list[tuple[Any, Any, Any]] | None = None,
-    refresh_flag: list[bool] | None = None,
+    scratch_batch: ScratchFieldBatch | None = None,
 ) -> None:
     """Copy one table cell: text, fields, and graphics.
 
@@ -1409,8 +1392,7 @@ def _copy_cell_xtext(
                 math_records,
                 mark_struck=mark_struck,
                 link_getref=link_getref,
-                pending_checks=pending_checks,
-                refresh_flag=refresh_flag,
+                scratch_batch=scratch_batch,
             )
             continue
         # Scratch export only (see docstring): page-style clones write into live documents.
@@ -1434,8 +1416,7 @@ def _copy_cell_xtext(
             deletions=deletions,
             src_doc=src_doc,
             link_getref=link_getref,
-            pending_checks=pending_checks,
-            refresh_flag=refresh_flag,
+            scratch_batch=scratch_batch,
             allow_display=not merged,
         )
         state.end_paragraph(merged)
@@ -1659,8 +1640,7 @@ def copy_table(
     *,
     mark_struck: bool = False,
     link_getref: bool = True,
-    pending_checks: list[tuple[Any, Any, Any]] | None = None,
-    refresh_flag: list[bool] | None = None,
+    scratch_batch: ScratchFieldBatch | None = None,
 ) -> None:
     """Recreate *src_table* before *dest_cursor* in *dest_text*.
 
@@ -1674,10 +1654,6 @@ def copy_table(
     ``getCellNames()``, so merged headers and irregular rows keep their
     ``colspan``/``rowspan`` layout in scratch reads and page-style clones.
     """
-    owns_batch = pending_checks is None and src_doc is not None and dest_doc is not src_doc
-    if owns_batch:
-        pending_checks = []
-        refresh_flag = [False]
     dest_rows, dest_cols, names = _writer_table_copy_layout(src_table)
     merge_plan = _table_merge_plan(src_table, dest_rows, names)
     if merge_plan is not None:
@@ -1709,8 +1685,7 @@ def copy_table(
                 math_records=math_records,
                 mark_struck=mark_struck,
                 link_getref=link_getref,
-                pending_checks=pending_checks,
-                refresh_flag=refresh_flag,
+                scratch_batch=scratch_batch,
             )
     else:
         # No name list: walk by position, bounded by the first row's column count.
@@ -1731,11 +1706,8 @@ def copy_table(
                     math_records=math_records,
                     mark_struck=mark_struck,
                     link_getref=link_getref,
-                    pending_checks=pending_checks,
-                    refresh_flag=refresh_flag,
+                    scratch_batch=scratch_batch,
                 )
-    if owns_batch and pending_checks is not None and refresh_flag is not None:
-        _finish_scratch_fields(dest_doc, pending_checks, refresh=refresh_flag[0])
 
 
 def begin_next_paragraph(dest_text: Any, cursor: Any) -> None:
@@ -1831,8 +1803,7 @@ def copy_xtext_into_doc(
     dest_cursor = dest_text.createTextCursor()
     dest_cursor.gotoStart(False)
     deletions = TrackedDeletions(src_doc)
-    pending_checks: list[tuple[Any, Any, Any]] = []
-    refresh_flag = [False]
+    scratch_batch = ScratchFieldBatch()
     fresh = True
     for block in _accepted_blocks(src_doc, src_text, deletions):
         if not fresh:
@@ -1851,8 +1822,7 @@ def copy_xtext_into_doc(
                 deletions,
                 math_records,
                 link_getref=False,
-                pending_checks=pending_checks,
-                refresh_flag=refresh_flag,
+                scratch_batch=scratch_batch,
             )
             continue
         style = None
@@ -1878,8 +1848,7 @@ def copy_xtext_into_doc(
                 # Header/footer reads keep GetReference as plain text so write-back does
                 # not turn it into a hyperlink or trigger the post-anchor NBSP artefact.
                 link_getref=False,
-                pending_checks=pending_checks,
-                refresh_flag=refresh_flag,
+                scratch_batch=scratch_batch,
                 allow_display=idx == 0,
             )
             if idx > 0 and math_records is not None and has_visible_non_math_text(part_copied):
@@ -1890,7 +1859,7 @@ def copy_xtext_into_doc(
         dest_cursor.gotoEnd(False)
         for para, _state in block.parts:
             clone_graphics(para, dest_doc, dest_text, dest_cursor, deletions)
-    _finish_scratch_fields(dest_doc, pending_checks, refresh=refresh_flag[0])
+    scratch_batch.finish(dest_doc)
 
 
 def copy_flow_into_xtext(doc: Any, src_text: Any, dest_text: Any) -> int:
