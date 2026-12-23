@@ -25,6 +25,7 @@ from plugin.writer.styles import (
     close_style_names,
 )
 from plugin.tests.testing_utils import DisposedException, TestingFactory, WriterDocStub
+from tests.uno_fakes import FakeLineSpacing
 
 
 @pytest.fixture(autouse=True)
@@ -538,19 +539,11 @@ def test_style_update_char_posture_range():
     style.setPropertyValue.assert_not_called()
 
 
-class _FakeLineSpacing:
-    """Stands in for com.sun.star.style.LineSpacing (fixed field set)."""
-
-    def __init__(self):
-        self.Mode = 0
-        self.Height = 100
-
-
 def test_style_get_info_char_posture_and_line_spacing():
     from types import SimpleNamespace
     style = MagicMock()
     enum_slant = SimpleNamespace(value="ITALIC", __module__="uno")
-    spacing_struct = _FakeLineSpacing()
+    spacing_struct = FakeLineSpacing()
     spacing_struct.Mode = 0
     spacing_struct.Height = 150
 

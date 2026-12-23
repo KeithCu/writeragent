@@ -7,7 +7,7 @@ import pytest
 
 from plugin.calc.analyzer import SheetAnalyzer, _header_text, get_calc_context_for_chat
 from plugin.framework.errors import DocumentDisposedError
-from plugin.tests.testing_utils import DisposedException
+from plugin.tests.testing_utils import DisposedException, mark_calc
 
 
 def test_get_sheet_summary_used_range_letters():
@@ -94,8 +94,7 @@ def test_get_calc_context_for_chat_omits_leading_underscore_sheets():
 @pytest.mark.parametrize("raw_disposed", [False, True], ids=["document-disposed-error", "raw-disposed-exception"])
 def test_get_calc_context_for_chat_disposed(raw_disposed):
     exc = DisposedException("stale") if raw_disposed else DocumentDisposedError("stale")
-    model = MagicMock()
-    model.supportsService.side_effect = lambda s: s == "com.sun.star.sheet.SpreadsheetDocument"
+    model = mark_calc(MagicMock())
     model.getCurrentController.return_value.getActiveSheet.return_value.getName.return_value = "Sheet1"
     with patch("plugin.calc.analyzer.SheetAnalyzer.get_sheet_summary", side_effect=exc):
         with pytest.raises(DocumentDisposedError):

@@ -21,19 +21,12 @@ from unittest.mock import patch
 import pytest
 
 from plugin.writer import style_values
+from tests.uno_fakes import FakeLineSpacing
 
 # --- UNO struct values in update_style's property_updates -------------------
 # Regression: ParaLineSpacing={'Mode':0,'Height':100} reached PyUNO as a plain
 # dict and failed with "'dict' object has no attribute 'getTypes'", taking the
 # whole style update down with it.
-
-class _FakeLineSpacing:
-    """Stands in for com.sun.star.style.LineSpacing (fixed field set)."""
-
-    def __init__(self):
-        self.Mode = 0
-        self.Height = 100
-
 
 @contextmanager
 def _fake_uno_struct_factory():
@@ -46,7 +39,7 @@ def _fake_uno_struct_factory():
     uno_mod = style_values.uno
     had = "createUnoStruct" in uno_mod.__dict__
     previous = uno_mod.__dict__.get("createUnoStruct")
-    uno_mod.createUnoStruct = lambda _name: _FakeLineSpacing()
+    uno_mod.createUnoStruct = lambda _name: FakeLineSpacing()
     try:
         yield
     finally:

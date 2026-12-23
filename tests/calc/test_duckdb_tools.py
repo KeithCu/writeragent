@@ -23,6 +23,7 @@ from plugin.calc.duckdb_tools import (
     resolve_table_source_a1,
 )
 from plugin.calc.ods_cache import ODS_CACHE_DIRNAME, cache_entry, write_sidecar_meta, source_stat
+from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
 from plugin.framework.errors import CalcError, DocumentDisposedError, ToolExecutionError, UnoObjectError
 from plugin.framework.tool import prepare_tool_call
 import pytest
@@ -155,7 +156,7 @@ def _fake_database_range(addr, *, sheet_idx: int = 0):
 def _fake_model(sheets=None, named_ranges=None, database_ranges=None):
     sheets = sheets or _fake_sheets()
     return SimpleNamespace(
-        supportsService=lambda s: s == "com.sun.star.sheet.SpreadsheetDocument",
+        supportsService=lambda s: s == CALC_DOCUMENT_SERVICE,
         getSheets=lambda: sheets,
         getCurrentController=lambda: None,
         NamedRanges=named_ranges if named_ranges is not None else _named_container(),

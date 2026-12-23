@@ -18,6 +18,7 @@ from collections.abc import Callable
 import contextlib
 import gc
 import os
+from pathlib import Path
 import struct
 import sys
 import threading
@@ -44,6 +45,7 @@ _register_testing_utils_aliases()
 
 from . import doc_stubs as _doc_stubs  # noqa: E402
 from plugin.framework.blocking_wait import automatic_gc_suspended  # noqa: E402
+from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE  # noqa: E402
 from plugin.framework.send_cancellation import SendCancellation  # noqa: E402
 
 # Explicit re-exports: ruff F401 drops unused "from .doc_stubs import X".
@@ -2173,16 +2175,28 @@ def cancelled_scope() -> SendCancellation:
     return scope
 
 
+def mark_calc(doc: Any) -> Any:
+    """Configure a mock document so ``supportsService`` matches only Calc."""
+    doc.supportsService.side_effect = lambda s: s == CALC_DOCUMENT_SERVICE
+    return doc
+
+
+def png_bytes(width: int, height: int, rgb: tuple[int, int, int] = (255, 0, 0)) -> bytes:
+    """A valid solid RGB PNG of the given pixel size."""
+
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        crc = zlib.crc32(kind + body) & 0xFFFFFFFF
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", crc)
+
+    pixel = bytes(rgb)
+    rows = b"".join(b"\x00" + pixel * width for _row in range(height))
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+
+
 def unique_png_bytes(r: int, g: int, b: int) -> bytes:
     """Minimal 1x1 RGB PNG of one colour, so each embedded graphic exports distinct bytes."""
-
-    def chunk(tag: bytes, data: bytes) -> bytes:
-        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
-        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
-
-    ihdr = chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
-    idat = chunk(b"IDAT", zlib.compress(bytes([0, r, g, b])))
-    return b"\x89PNG\r\n\x1a\n" + ihdr + idat + chunk(b"IEND", b"")
+    return png_bytes(1, 1, (r, g, b))
 
 
 def pid_is_alive(pid: int | None) -> bool:
@@ -2211,6 +2225,28 @@ def pid_is_alive(pid: int | None) -> bool:
         os.kill(pid, 0)
     except OSError:
         return False
+    return True
+
+
+def pid_is_running(pid: int | None) -> bool:
+    """True if *pid* names a live, non-zombie process.
+
+    Calls :func:`pid_is_alive` and, on Linux, treats a ``Z`` (zombie) state in
+    ``/proc/<pid>/stat`` as stopped. A vanished ``/proc`` entry means the process
+    was reaped between the two checks.
+    """
+    if not pid_is_alive(pid):
+        return False
+    if sys.platform.startswith("linux"):
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+        except (FileNotFoundError, ProcessLookupError):
+            return False
+        except OSError:
+            return True
+        after_comm = stat.rsplit(")", 1)[-1].split()
+        if after_comm and after_comm[0] == "Z":
+            return False
     return True
 
 

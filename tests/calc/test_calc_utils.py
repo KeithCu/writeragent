@@ -24,7 +24,7 @@ from plugin.calc.calc_utils import (
     standard_temporal_format_keys,
 )
 from plugin.framework.errors import DocumentDisposedError
-from plugin.tests.testing_utils import CalcDocStub, DisposedException
+from plugin.tests.testing_utils import CalcDocStub, DisposedException, mark_calc
 
 
 class TestGetCellGeometry:
@@ -95,8 +95,7 @@ class TestSheetAndCellResolution:
 
     def test_resolve_sheet_and_cell_valid(self):
         mock_sheet = MagicMock()
-        doc = MagicMock()
-        doc.supportsService.side_effect = lambda s: s == "com.sun.star.sheet.SpreadsheetDocument"
+        doc = mark_calc(MagicMock())
         controller = MagicMock()
         controller.getActiveSheet.return_value = mock_sheet
         doc.getCurrentController.return_value = controller
@@ -123,8 +122,7 @@ class TestSheetAndCellResolution:
         assert resolve_sheet_and_cell(None, "A1") is None
 
     def test_resolve_sheet_and_cell_disposal_propagates(self):
-        doc = MagicMock()
-        doc.supportsService.side_effect = lambda s: s == "com.sun.star.sheet.SpreadsheetDocument"
+        doc = mark_calc(MagicMock())
         doc.getCurrentController.side_effect = DisposedException("disposed")
         doc.getSheets.side_effect = DisposedException("disposed")
 

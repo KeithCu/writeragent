@@ -8,27 +8,12 @@ from __future__ import annotations
 
 from typing import Any
 
-import struct
-import zlib
-
 from plugin.framework.config import get_config, save
 from plugin.scripting.viz import insert_image_payload_for_doc, insert_viz_result_into_doc
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import logo_32_path, with_native_doc
+from plugin.tests.testing_utils import logo_32_path, png_bytes, with_native_doc
 from tests.draw.draw_tool_helpers import settled_shapes
 from tests.writer.doc_builders import list_redlines, reject_all_changes
-
-
-def _png_bytes(width: int, height: int, rgb: tuple[int, int, int]) -> bytes:
-    """A valid solid RGB PNG of the given pixel size."""
-
-    def chunk(kind: bytes, body: bytes) -> bytes:
-        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
-
-    pixel = bytes(rgb)
-    rows = b"".join(b"\x00" + pixel * width for _row in range(height))
-    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
 
 
 @native_test
@@ -61,8 +46,8 @@ def test_calc_viz_each_figure_gets_its_own_slot_uno(ctx: Any, doc: Any) -> None:
     controller = doc.getCurrentController()
     controller.setActiveSheet(sheet)
     controller.select(sheet.getCellByPosition(0, 0))
-    png_a = {"__wa_payload__": "image", "format": "png", "data": _png_bytes(12, 8, (255, 0, 0))}
-    png_b = {"__wa_payload__": "image", "format": "png", "data": _png_bytes(12, 8, (0, 0, 255))}
+    png_a = {"__wa_payload__": "image", "format": "png", "data": png_bytes(12, 8, (255, 0, 0))}
+    png_b = {"__wa_payload__": "image", "format": "png", "data": png_bytes(12, 8, (0, 0, 255))}
     try:
         inserted = insert_viz_result_into_doc(ctx, doc, {"status": "ok", "images": [png_a, png_b]})
         plots = [

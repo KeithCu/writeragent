@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
 import threading
@@ -20,6 +19,7 @@ import pytest
 from plugin.audio import stt_service
 from plugin.framework.errors import ConfigError
 from plugin.framework.managed_subprocess import _instances, shutdown_all
+from plugin.tests.testing_utils import pid_is_running
 
 _REPO = Path(__file__).resolve().parents[2]
 
@@ -427,19 +427,7 @@ def test_child_script_missing_package_is_json() -> None:
 
 def _wait_grandchild_gone(gpid: int, deadline: float) -> bool:
     while time.monotonic() < deadline:
-        try:
-            os.kill(gpid, 0)
-        except ProcessLookupError:
-            return True
-        # The process can be reaped between kill(0) and this read (is_file()+read_text raced in CI
-        # with FileNotFoundError); a vanished /proc entry means it is gone.
-        try:
-            state = Path(f"/proc/{gpid}/stat").read_text().split()[2]
-        except (FileNotFoundError, ProcessLookupError):
-            return True
-        except OSError:
-            state = ""
-        if state == "Z":
+        if not pid_is_running(gpid):
             return True
         time.sleep(0.05)
     return False

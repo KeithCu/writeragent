@@ -16,6 +16,7 @@ import pytest
 
 from plugin.writer import html_import_styles, write_report
 from plugin.tests.testing_utils import DisposedException, FakeUnoEnum
+from tests.uno_fakes import FakeLineSpacing
 
 
 def test_written_heading_texts_extraction() -> None:
@@ -436,14 +437,6 @@ def test_parse_data_lo_para_vertical_margins_and_indent():
     assert dropped == []
 
 
-class _FakeLineSpacing:
-    """Stands in for com.sun.star.style.LineSpacing (pytest has no real UNO structs)."""
-
-    def __init__(self) -> None:
-        self.Mode = 0
-        self.Height = 0
-
-
 @pytest.mark.parametrize(
     ("css", "mode", "height"),
     [
@@ -459,7 +452,7 @@ def test_parse_data_lo_para_line_height(monkeypatch, css, mode, height):
 
     # setitem on __dict__ (not setattr) so undo removes the attribute instead of leaving a
     # materialised MagicMock child; other tests check that createUnoStruct is absent.
-    monkeypatch.setitem(style_values.uno.__dict__, "createUnoStruct", lambda _name: _FakeLineSpacing())
+    monkeypatch.setitem(style_values.uno.__dict__, "createUnoStruct", lambda _name: FakeLineSpacing())
     props, dropped = parse_data_lo_para(css)
     assert dropped == []
     uno_prop, spacing = props["line-height"]
