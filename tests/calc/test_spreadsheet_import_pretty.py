@@ -127,6 +127,59 @@ def test_if_block_too_long_is_none():
     assert readable_code(_code(_DCF), 500) is None
 
 
+def _then_nested_if(depth: int) -> str:
+    expr = "9"
+    for i in range(depth, 0, -1):
+        expr = f"IF(A1>{i};{expr};{i})"
+    return "=" + expr
+
+
+def _balanced_if_tree(depth: int) -> str:
+    def build(level: int, leaf: int) -> tuple[str, int]:
+        if level == 0:
+            return str(leaf), leaf + 1
+        left, leaf = build(level - 1, leaf)
+        right, leaf = build(level - 1, leaf)
+        return f"IF(A1>{level};{left};{right})", leaf
+
+    expr, _leaf = build(depth, 0)
+    return "=" + expr
+
+
+def test_deep_nested_if_falls_back_to_flat_branches():
+    code_10 = _code(_then_nested_if(10))
+    text_10 = readable_code(code_10, MAX_CODE_CHARS)
+    assert text_10 is not None and utf16_units(text_10) <= MAX_CODE_CHARS
+    lines_10 = text_10.splitlines()
+    assert lines_10[0] == "if data > 1:"
+    assert lines_10[1] == "    if data > 2:"
+    assert ast.dump(_expression(ast.parse(text_10).body)) == ast.dump(ast.parse(code_10, mode="eval").body)
+
+    code_12 = _code(_then_nested_if(12))
+    text_12 = readable_code(code_12, MAX_CODE_CHARS)
+    assert text_12 is not None and utf16_units(text_12) <= MAX_CODE_CHARS
+    lines_12 = text_12.splitlines()
+    assert lines_12[0] == "if data > 1:"
+    assert lines_12[1] != "    if data > 2:"
+    assert ast.dump(_expression(ast.parse(text_12).body)) == ast.dump(ast.parse(code_12, mode="eval").body)
+
+    code_30 = _code(_then_nested_if(30))
+    text_30 = readable_code(code_30, MAX_CODE_CHARS)
+    assert text_30 is not None and utf16_units(text_30) <= MAX_CODE_CHARS
+    lines_30 = text_30.splitlines()
+    assert len(lines_30) == 4
+    assert lines_30[0] == "if data > 1:"
+    assert lines_30[2] == "else:"
+    assert lines_30[3] == "    1"
+    assert ast.dump(_expression(ast.parse(text_30).body)) == ast.dump(ast.parse(code_30, mode="eval").body)
+
+    code_bal = _code(_balanced_if_tree(5))
+    text_bal = readable_code(code_bal, MAX_CODE_CHARS)
+    assert text_bal is not None and utf16_units(text_bal) <= MAX_CODE_CHARS
+    assert text_bal.splitlines()[0] == "if data > 5:"
+    assert ast.dump(_expression(ast.parse(text_bal).body)) == ast.dump(ast.parse(code_bal, mode="eval").body)
+
+
 def test_readable_code_counts_utf16_units():
     emoji = "\U0001F600" * 487
     code = _code(f'=IF(A2>0;"{emoji}";B2)')

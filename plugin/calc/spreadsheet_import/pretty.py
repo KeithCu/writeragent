@@ -6,11 +6,11 @@
 
 The translator writes one expression with parentheses around every operation. Here the
 redundant parentheses go, an IF that gives the cell's value becomes an if/elif/else block
-(down to any IF directly in one of its branches), and an IF inside a larger expression stays
-``x if test else y``, one branch per line when long. Long and/or chains, sums, and calls also
-break one part per line. When the inputs have names, a first line unpacks ``data`` into them
-and the code uses those names. The result is the same Python: the block parses back to the
-same expression.
+(and an IF directly in one of its branches is a nested block when it fits, else
+``x if test else y``), and an IF inside a larger expression stays ``x if test else y``, one
+branch per line when long. Long and/or chains, sums, and calls also break one part per line.
+When the inputs have names, a first line unpacks ``data`` into them and the code uses those
+names. The result is the same Python: the block parses back to the same expression.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING
 from plugin.framework.text_tokens import utf16_units
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
 
 LINE_WIDTH = 100
 _INDENT = "    "
@@ -198,26 +198,32 @@ def _render(node: ast.expr, indent: str, minimum: int, column: int | None = None
     return flat
 
 
-def _block(node: ast.expr, indent: str, broken: bool) -> list[str]:
-    """The lines of *node* as statements at *indent*.
+def _block(node: ast.IfExp, indent: str, broken: bool, *, nested: bool = True) -> list[str]:
+    """The lines of *node* as an if/elif/else block at *indent*.
 
-    An IF is an if/elif/else block and so is an IF that is one of its branches; any other
-    expression is one statement, broken over lines when *broken* and it is too long.
+    With *nested* true, an IF directly in one of its branches is also a nested block; with
+    *nested* false, each branch stays one expression. Expressions break over lines when
+    *broken* and they are too long.
     """
 
-    def text(part: ast.expr, column: int) -> str:
-        return _render(part, indent, _LAMBDA, column) if broken else _inline(part, _LAMBDA)
+    def text(part: ast.expr, at: str, column: int) -> str:
+        return _render(part, at, _LAMBDA, column) if broken else _inline(part, _LAMBDA)
 
-    if not isinstance(node, ast.IfExp):
-        return [indent + text(node, len(indent))]
+    def branch(part: ast.expr) -> list[str]:
+        inner = indent + _INDENT
+        if nested and isinstance(part, ast.IfExp):
+            return _block(part, inner, broken, nested=True)
+        return [inner + text(part, inner, len(inner))]
+
     lines: list[str] = []
     word = "if"
-    while isinstance(node, ast.IfExp):
+    cur: ast.expr = node
+    while isinstance(cur, ast.IfExp):
         # The column counts the colon too, so the line with it still fits.
-        lines.append(f"{indent}{word} {text(node.test, len(indent) + len(word) + 2)}:")
-        lines += _block(node.body, indent + _INDENT, broken)
-        word, node = "elif", node.orelse
-    return [*lines, f"{indent}else:", *_block(node, indent + _INDENT, broken)]
+        lines.append(f"{indent}{word} {text(cur.test, indent, len(indent) + len(word) + 2)}:")
+        lines += branch(cur.body)
+        word, cur = "elif", cur.orelse
+    return [*lines, f"{indent}else:", *branch(cur)]
 
 
 def _value(body: list[ast.stmt]) -> ast.expr:
@@ -233,24 +239,28 @@ def _value(body: list[ast.stmt]) -> ast.expr:
 def readable_code(code: str, max_chars: int | None = None, *, statements: bool = True) -> str | None:
     """*code* without redundant parentheses, broken over lines when one line is too long.
 
-    An IF that gives the cell its value is written as an if/elif/else block; with *statements*
-    false it stays one expression. When the broken layout is longer than *max_chars* (in UTF-16
-    units), each expression stays on one line. None when the if block is still too long. Code
-    that does not parse as one expression is returned as it is.
+    An IF that gives the cell its value is written as an if/elif/else block (with nested
+    blocks for branch IFs when they fit, else one expression per branch); with *statements*
+    false it stays one expression. When a broken layout is longer than *max_chars* (in UTF-16
+    units), each expression stays on one line. None when even the compact flat-branch if block
+    is too long. Code that does not parse as one expression is returned as it is.
     """
     try:
         tree = ast.parse(code, mode="eval").body
-        block = statements and isinstance(tree, ast.IfExp)
-        if block:
-            texts = ["\n".join(_block(tree, "", broken)) for broken in (True, False)]
+        if statements and isinstance(tree, ast.IfExp):
+            texts: Iterable[str] = (
+                "\n".join(_block(tree, "", broken, nested=nested))
+                for nested in (True, False)
+                for broken in (True, False)
+            )
         else:
-            texts = [_render(tree, "", _LAMBDA), ast.unparse(tree)]
+            texts = (_render(tree, "", _LAMBDA), ast.unparse(tree))
         for text in texts:
             if max_chars is not None and utf16_units(text) > max_chars:
                 continue
             if ast.dump(_value(ast.parse(text).body)) == ast.dump(tree):
                 return text
-        if block:
+        if statements and isinstance(tree, ast.IfExp):
             return None
     except (SyntaxError, ValueError, RecursionError):
         pass

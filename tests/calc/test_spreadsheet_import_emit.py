@@ -552,3 +552,48 @@ def test_emit_if_block_over_the_limit_stays_native():
     assert block_report.converted == ["Z1"]
     parsed_block = PyFormula.parse(block_out["Z1"])
     assert parsed_block is not None and len(parsed_block.code.splitlines()) == 4
+
+
+def _then_nested_if(depth: int) -> str:
+    expr = "9"
+    for i in range(depth, 0, -1):
+        expr = f"IF(A1>{i};{expr};{i})"
+    return "=" + expr
+
+
+def _balanced_if_tree(depth: int) -> str:
+    def build(level: int, leaf: int) -> tuple[str, int]:
+        if level == 0:
+            return str(leaf), leaf + 1
+        left, leaf = build(level - 1, leaf)
+        right, leaf = build(level - 1, leaf)
+        return f"IF(A1>{level};{left};{right})", leaf
+
+    expr, _leaf = build(depth, 0)
+    return "=" + expr
+
+
+def test_emit_deep_nested_if_converts_with_top_level_block():
+    def _convert(formula: str) -> list[str]:
+        cells = {
+            "A1": CellRecord(address="A1", type="constant", value=1.0, formula=None),
+            "Z1": CellRecord(address="Z1", type="formula", value=1.0, formula=formula),
+        }
+        model = SheetModel(sheet_name="Sheet1", used_range="A1:Z1", cells=cells)
+        output, report = build_converted_output_model(model, vectorize=False)
+        assert report.converted == ["Z1"]
+        assert report.skipped == []
+        parsed = PyFormula.parse(output["Z1"])
+        assert parsed is not None
+        return parsed.code.splitlines()
+
+    lines_10 = _convert(_then_nested_if(10))
+    assert lines_10[0] == "if data > 1:"
+    assert lines_10[1] == "    if data > 2:"
+
+    lines_12 = _convert(_then_nested_if(12))
+    assert lines_12[0] == "if data > 1:"
+    assert lines_12[1] != "    if data > 2:"
+
+    lines_bal = _convert(_balanced_if_tree(5))
+    assert lines_bal[0] == "if data > 5:"

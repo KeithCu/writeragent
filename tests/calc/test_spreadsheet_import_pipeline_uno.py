@@ -393,9 +393,6 @@ def test_paired_statistics_skip_text_and_empty_cells(ctx, doc):
 @native_test
 @with_native_doc("calc")
 def test_convert_input_names_isolated_mode(ctx, doc):
-    from plugin.calc.python.formula_edit import PyFormula
-    from plugin.framework.config import save
-
     save({"scripting.python_session_mode": "isolated"})
     try:
         sheet = doc.getCurrentController().getActiveSheet()

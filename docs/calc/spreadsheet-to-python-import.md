@@ -65,7 +65,7 @@ The copy also holds the `=PY()` cells the sheet already had. If such a cell spil
 | `=LEFT(A2;3)&"-"&B2` | `=PY("calc.join(calc.left(data[0], 3), '-', data[1])";A2:A2;B2:B2)` |
 | `=IF(ISERROR(B2/C2);"";B2/C2)` | `=PY("calc.iferror(lambda: data[0] / data[1], '')";B2;C2)` |
 
-An `IF` or `IFS` that gives the cell its value (including an `IF` directly in one of its branches) is written as a standard `if`/`elif`/`else` block. For example, `=IF(A2="";0;B2)` becomes:
+An `IF` or `IFS` that gives the cell its value is written as a standard `if`/`elif`/`else` block; an `IF` directly in one of its branches is also a nested block when it fits, and falls back to `x if test else y` when deeply nested code would pass the 1,022-character limit. For example, `=IF(A2="";0;B2)` becomes:
 
 ```python
 if calc.is_empty(data[0]):
@@ -122,7 +122,7 @@ These keep their Calc formula. In the first group that is a choice, because a Py
 | `INDIRECT`, `OFFSET`, `CELL`, `INFO`, `SHEET`, `ISFORMULA`, `GETPIVOTDATA`, `MULTIPLE.OPERATIONS`, `STYLE`, `HYPERLINK`, `DDE`, `WEBSERVICE` | They need the document or the network |
 | References to another file, `#REF!` in the formula, a range operator such as intersection | Left as they are |
 | A formula beside an Excel table that reads the table's row, and items such as `[[#Headers];[Price]]` | The cell would not follow the table when rows move. Inside the table, `Sales[[#This Row];[Price]]` becomes the cell it means |
-| Code longer than 1,022 characters (for an `IF`, the if block is what has to fit) | LibreOffice's limit for one piece of text in a formula |
+| Code longer than 1,022 characters (for an `IF`, the top-level if block is what has to fit) | LibreOffice's limit for one piece of text in a formula |
 | Circular references, `=PROMPT()` | Left as they are |
 | Functions with no translation yet | See [the helper backlog](#functions-with-no-translation) |
 
