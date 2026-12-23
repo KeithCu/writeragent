@@ -99,6 +99,7 @@ _REQUIRED_RUNTIME = (
     "plugin/calc/python/addin_librepy.py",
     "plugin/calc/python/workbook_lifecycle.py",
     "plugin/scripting/venv_worker.py",
+    "plugin/contrib/smolagents/LICENSE",
     "XPythonFunction.rdb",
     "Jobs.xcu",
     "ProtocolHandler.xcu",

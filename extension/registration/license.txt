@@ -13,6 +13,8 @@ The code not released with a GPL v3 license is released under the following term
 License: Creative Commons Attribution-ShareAlike 3.0 Unported License
 License: The Document Foundation https://creativecommons.org/licenses/by-sa/3.0/
 
+Vendored code under plugin/contrib/smolagents/ is derived from Hugging Face smolagents (https://github.com/huggingface/smolagents), Copyright 2024 The HuggingFace Inc. team, licensed under the Apache License, Version 2.0 (see plugin/contrib/smolagents/LICENSE).
+
 -------------------------------------------------------------------------------
 GNU GENERAL PUBLIC LICENSE
 Version 3, 29 June 2007

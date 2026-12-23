@@ -43,6 +43,7 @@ COMPUTE_PLUGIN_FILES = (
     "plugin/__init__.py",
     "plugin/version.py",
     "plugin/contrib/__init__.py",
+    "plugin/contrib/smolagents/LICENSE",
     "plugin/contrib/smolagents/__init__.py",
     "plugin/contrib/smolagents/local_python_executor.py",
     "plugin/contrib/smolagents/utils.py",

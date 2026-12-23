@@ -200,6 +200,7 @@ LIBREPY_PLUGIN_FILES: tuple[str, ...] = (
     "plugin/framework/client/request_controls.py",
     "plugin/framework/client/provider_detection.py",
     "plugin/contrib/__init__.py",
+    "plugin/contrib/smolagents/LICENSE",
     "plugin/contrib/smolagents/__init__.py",
     "plugin/contrib/smolagents/local_python_executor.py",
     "plugin/contrib/smolagents/utils.py",
