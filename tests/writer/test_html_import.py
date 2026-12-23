@@ -1,7 +1,7 @@
 
 from contextlib import contextmanager
 import itertools
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 from unittest.mock import MagicMock, patch
 import uuid
 
@@ -1462,6 +1462,27 @@ HTML_PREP_CORPUS: list[tuple[str, str]] = [
 
 _HTML_SHELL = '<!DOCTYPE html>\n<html>\n<head>\n<meta charset="UTF-8">\n</head>\n<body>\n{body}\n</body>\n</html>'
 
+
+def make_finish_capture(
+    ruby_out: list[list[html_ruby.ImportRubySpan]],
+    marked_out: list[tuple[bool, bool, bool]] | None = None,
+) -> Callable[..., html_import.PlacedBookmarks]:
+    def _capture(
+        _model: Any,
+        _text_obj: Any,
+        ruby_spans: list[html_ruby.ImportRubySpan],
+        _nonce: str,
+        **kwargs: Any,
+    ) -> html_import.PlacedBookmarks:
+        ruby_out.append(list(ruby_spans))
+        if marked_out is not None:
+            marked_out.append(
+                (bool(kwargs["marked_empty"]), bool(kwargs["marked_tabs"]), bool(kwargs["marked_astral"]))
+            )
+        return html_import.PlacedBookmarks([], {})
+
+    return _capture
+
 _INSERT_PREP_GOLDENS: dict[str, dict[str, object]] = {
     "plain_paragraphs": {
         "imported": _HTML_SHELL.format(body="<p>First</p><p>Second</p>"),
@@ -1568,19 +1589,6 @@ def test_insert_mixed_or_plain_html_prepared_html_unchanged(case_id: str, html: 
     formula_calls: list[list[object]] = []
     style_records: list[tuple[object, object, object]] = []
 
-    def _capture_finish(
-        _model: Any,
-        _text_obj: Any,
-        ruby_spans: list[html_ruby.ImportRubySpan],
-        _nonce: str,
-        **kwargs: Any,
-    ) -> html_import.PlacedBookmarks:
-        finish_ruby.append(list(ruby_spans))
-        finish_marked.append(
-            (bool(kwargs["marked_empty"]), bool(kwargs["marked_tabs"]), bool(kwargs["marked_astral"]))
-        )
-        return html_import.PlacedBookmarks([], {})
-
     def _capture_formulas(*args: Any, **kwargs: Any) -> list[Any]:
         formula_calls.append(list(args[3]))
         return []
@@ -1595,7 +1603,7 @@ def test_insert_mixed_or_plain_html_prepared_html_unchanged(case_id: str, html: 
         patch.object(uuid, "uuid4", return_value=uuid.UUID(_PREP_FIXED_UUID_STR)),
         patch.object(html_import, "insert_html_fragment_at_cursor", side_effect=lambda c, s, **kw: imported.append(s)),
         patch.object(html_import, "drop_empty_paragraph_before_table"),
-        patch.object(html_import, "finish_html_import", side_effect=_capture_finish),
+        patch.object(html_import, "finish_html_import", side_effect=make_finish_capture(finish_ruby, finish_marked)),
         patch.object(html_import, "place_formulas", side_effect=_capture_formulas),
         patch.object(html_import_styles, "apply_block_lo_styles", side_effect=_capture_styles),
     ):
