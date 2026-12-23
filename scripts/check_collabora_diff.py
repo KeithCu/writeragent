@@ -805,6 +805,94 @@ def _is_license_or_vim_header(text: str) -> bool:
     )
 
 
+
+TYPECLASS_STRING_CMP_RE = re.compile(
+    r"getValueTypeClass\s*\(\s*\)\s*(?:==|!=)\s*"
+    r"(?:(?:cpo|css|com::sun::star)::)?uno::TypeClass_STRING\b"
+    r"|"
+    r"\b(?:(?:cpo|css|com::sun::star)::)?uno::TypeClass_STRING\s*(?:==|!=)\s*"
+    r"[^;{}]*?getValueTypeClass\s*\("
+)
+ANY_EXTRACT_RE = re.compile(r">>=")
+LAMBDA_START_RE = re.compile(r"\[\s*[&=\w,\s]*\]\s*(?:\([^)]*\))?\s*(?:mutable\s*)?\{")
+
+
+def _code_only(line: str, in_block: bool) -> tuple[str, bool]:
+    parts = _split_line_parts(line, in_block)
+    return parts.code_no_strings, parts.next_in_block
+
+
+def check_redundant_typeclass_string(hunks: list[DiffHunk]) -> list[Finding]:
+    """Flag a TypeClass_STRING comparison that only guards >>= into OUString.
+
+    >>= into OUString already returns false for a non-string, so the type-class
+    check is redundant (Kohei, 25965). TypeClass_DOUBLE is not flagged: >>= into
+    double also accepts other numeric types. switch/case dispatch is not a guard.
+    """
+    findings: list[Finding] = []
+    for hunk in hunks:
+        if not is_cpp_file(hunk.path):
+            continue
+        lines = list(hunk.lines)
+        in_block = False
+        codes: list[str] = []
+        for added in lines:
+            code, in_block = _code_only(added.text, in_block)
+            codes.append(code)
+        i = 0
+        while i < len(lines):
+            code = codes[i]
+            if not TYPECLASS_STRING_CMP_RE.search(code) or re.search(r"\bcase\b", code):
+                i += 1
+                continue
+            window = [code]
+            depth = code.count("{") - code.count("}")
+            connected = bool(re.search(r"&&|\|\|", code)) or bool(LAMBDA_START_RE.search(code)) or code.rstrip().endswith(("&&", "||"))
+            saw_extract = bool(ANY_EXTRACT_RE.search(code))
+            j = i + 1
+            while (
+                not saw_extract
+                and connected
+                and j < len(lines)
+                and lines[j].line_no == lines[j - 1].line_no + 1
+                and j - i < 6
+            ):
+                nxt = codes[j]
+                window.append(nxt)
+                if ANY_EXTRACT_RE.search(nxt):
+                    saw_extract = True
+                    break
+                depth += nxt.count("{") - nxt.count("}")
+                # A semicolon ends the statement only outside a lambda body.
+                if ";" in nxt and depth <= 0 and not LAMBDA_START_RE.search(code):
+                    break
+                j += 1
+            if saw_extract and (connected or ANY_EXTRACT_RE.search(code)):
+                # Same-line extract counts even without && only when both are in one condition.
+                if ANY_EXTRACT_RE.search(code) and not re.search(r"&&|\|\|", code) and not LAMBDA_START_RE.search(code):
+                    pass
+                else:
+                    findings.append(
+                        Finding(
+                            path=hunk.path,
+                            line=lines[i].line_no,
+                            rule_id="redundant-typeclass-string-check",
+                            message="drop the TypeClass_STRING check before >>= into OUString; >>= already returns false for a non-string",
+                        )
+                    )
+            elif saw_extract and ANY_EXTRACT_RE.search(code) and re.search(r"&&|\|\|", code):
+                findings.append(
+                    Finding(
+                        path=hunk.path,
+                        line=lines[i].line_no,
+                        rule_id="redundant-typeclass-string-check",
+                        message="drop the TypeClass_STRING check before >>= into OUString; >>= already returns false for a non-string",
+                    )
+                )
+            i += 1
+    return findings
+
+
 def check_added_lines(hunks: list[DiffHunk]) -> list[Finding]:
     """Run all C++/test diff rules against added lines in *hunks*."""
     findings: list[Finding] = []
@@ -1628,6 +1716,7 @@ def main(argv: list[str] | None = None) -> int:
                 hunks = parse_unified_diff(diff_text)
                 hunks.extend(_load_untracked_hunks(repo))
             findings.extend(check_added_lines(hunks))
+            findings.extend(check_redundant_typeclass_string(hunks))
             if args.diff_file is None:
                 end_rev = _range_end_rev(args.commit_range) if args.commit_range is not None else None
                 findings.extend(check_unused_static_helpers(hunks, repo, rev=end_rev))
