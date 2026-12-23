@@ -238,7 +238,7 @@
       editor.setMarkers(msg.markers || []);
       suppressDirty = false;
       markDirty(false);
-      setStatus(t("ready", "Ready"), "");
+      setStatus(runInFlight ? pendingStatusText : t("ready", "Ready"), "");
       maybeHintJediMissing();
     } else {
       pendingMarkers = msg.markers || [];

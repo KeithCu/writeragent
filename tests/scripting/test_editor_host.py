@@ -598,7 +598,16 @@ def test_same_target_reuses_session_id():
     pe.focused_id = None
 
 
-def test_register_load_session_sets_run_in_flight_from_stop_run():
+@pytest.mark.parametrize(
+    ("running", "script_name"),
+    [
+        (False, "Alpha"),
+        (True, "Alpha"),
+        (False, "Beta"),
+        (True, "Beta"),
+    ],
+)
+def test_register_load_session_sets_run_in_flight_from_stop_run(running: bool, script_name: str):
     pe = launch_mod._PERSISTENT_EDITOR
     pe.sessions.clear()
     pe.focused_id = None
@@ -611,35 +620,56 @@ def test_register_load_session_sets_run_in_flight_from_stop_run():
         )
         assert stamped["run_in_flight"] is False
 
-        state.stop_run = lambda: None
-        reused, stamped_running = launch_mod._register_load_session(
-            {"type": "load", "mode": "run_script", "script_name": "Alpha", "doc_url": "file:///a.ods", "code": "2"},
+        if running:
+            state.stop_run = lambda: None
+        next_state, stamped_next = launch_mod._register_load_session(
+            {"type": "load", "mode": "run_script", "script_name": script_name, "doc_url": "file:///a.ods", "code": "2"},
             on_save,
             lambda: None,
         )
-        assert reused is state
-        assert stamped_running["run_in_flight"] is True
-
-        state.stop_run = None
-        reused_idle, stamped_idle = launch_mod._register_load_session(
-            {"type": "load", "mode": "run_script", "script_name": "Alpha", "doc_url": "file:///a.ods", "code": "3"},
-            on_save,
-            lambda: None,
-        )
-        assert reused_idle is state
-        assert stamped_idle["run_in_flight"] is False
-
-        state.stop_run = lambda: None
-        other, stamped_other = launch_mod._register_load_session(
-            {"type": "load", "mode": "run_script", "script_name": "Beta", "doc_url": "file:///a.ods", "code": "4"},
-            on_save,
-            lambda: None,
-        )
-        assert other is not state
-        assert stamped_other["run_in_flight"] is False
+        expected_reuse = running or script_name == "Alpha"
+        assert (next_state is state) is expected_reuse
+        assert next_state.target["script_name"] == script_name
+        assert stamped_next["run_in_flight"] is running
     finally:
         pe.sessions.clear()
         pe.focused_id = None
+
+
+def test_load_after_save_keeps_running_session_and_marks_run_in_flight(monkeypatch):
+    _reset_persistent_editor()
+    pe = launch_mod._PERSISTENT_EDITOR
+    pe.executor = MagicMock()
+    pe.executor.call.side_effect = lambda fn, *args, **kwargs: fn()
+    sent: list[dict] = []
+    monkeypatch.setattr(pe, "send", lambda message, *, session=None: sent.append(dict(message)))
+    monkeypatch.setattr(launch_mod, "get_user_scripts", lambda: {"Alpha": "a = 2"})
+    monkeypatch.setattr(launch_mod, "build_xdl_script_picker_state", lambda _doc, _scripts: {})
+    monkeypatch.setattr(launch_mod, "resolve_run_script_selection", lambda _doc, _state: ("Alpha", "a = 2"))
+    stop_cb = MagicMock()
+    try:
+        state, _ = launch_mod._register_load_session(
+            {"type": "load", "mode": "run_script", "script_name": "Alpha", "doc_url": "file:///a.ods", "code": "a = 1"},
+            lambda *_a: {"type": "saved", "ok": True},
+            lambda: None,
+        )
+        state.dirty = True
+        state.stop_run = stop_cb
+        assert launch_mod.queue_save_then_load(
+            {"type": "load", "mode": "run_script", "script_name": "Alpha", "doc_url": "file:///a.ods", "code": "a = 1"},
+            lambda *_a: {"type": "saved", "ok": True},
+            lambda: None,
+        ) is True
+
+        pe._dispatch_incoming({"type": "save", "action": "save", "session_id": state.session_id, "code": "a = 2"})
+        load_frames = [m for m in sent if m.get("type") == "load"]
+        assert len(load_frames) == 1
+        assert load_frames[0]["session_id"] == state.session_id
+        assert load_frames[0]["run_in_flight"] is True
+        assert pe.focused() is state
+        assert state.stop_run is stop_cb
+    finally:
+        _reset_persistent_editor()
 
 
 def test_same_target_reuse_clears_pending_save_then_load():

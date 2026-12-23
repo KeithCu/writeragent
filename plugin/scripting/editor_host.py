@@ -760,7 +760,11 @@ class PersistentEditor:
                 doc, build_xdl_script_picker_state(doc, get_user_scripts())
             )
             load = {**load, "code": code, "selected_script_name": name, "script_name": name}
-        self.end_session(state.session_id, call_closed=True)
+        if state.stop_run is None:
+            self.end_session(state.session_id, call_closed=True)
+        else:
+            # The requested save just stored this buffer, so the load may replace it.
+            state.dirty = False
         _activate_load(load, on_save, on_closed)
 
     def _on_picker(self, msg: dict[str, Any]) -> None:
@@ -837,7 +841,7 @@ class PersistentEditor:
         token = object()
         with self._save_lock:
             # Preserve an in-flight Run's token so a refused, errored, or failed-marshal
-            # same-session second Run can restore it; a post-load Run uses a new session id.
+            # same-session second Run can restore it.
             prev_token = self._save_tokens.get(token_key)
             self._save_tokens[token_key] = token
 
@@ -1184,6 +1188,14 @@ def _register_load_session(
 
     existing = _PERSISTENT_EDITOR.find_by_target(mode, target)
     focused = _PERSISTENT_EDITOR.focused()
+    if (
+        existing is None
+        and focused is not None
+        and focused.stop_run is not None
+        and focused.mode == mode == "run_script"
+        and focused.target.get("doc_url") == target.get("doc_url")
+    ):
+        existing = focused
     blocked = existing if existing is not None and _dirty_blocks_replace(existing) else None
     if blocked is None and existing is None and focused is not None and _dirty_blocks_replace(focused):
         blocked = focused
@@ -1228,7 +1240,8 @@ def _register_load_session(
     _PERSISTENT_EDITOR.set_run_script_document(run_script_doc if mode == "run_script" else None)
 
     stamped = stamp_session(ipc_message, session_id=state.session_id, mode=mode, target=target)
-    # Only a reused session keeps stop_run and receives the in-flight run's completion frame.
+    # Read this session's own stop_run rather than the per-document _monaco_run_in_flight set,
+    # because only this session's stop_run cancels the run and only its session_id receives the completion frame.
     stamped["run_in_flight"] = state.stop_run is not None
     return state, stamped
 

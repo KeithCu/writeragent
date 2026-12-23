@@ -1132,14 +1132,14 @@ def test_editor_shell_load_keeps_stop_when_run_in_flight() -> None:
     out = _run_shell_scenario(
         """
         await deliver({type: "load", mode: "run_script", code: "x = 1", session_id: "s1", run_in_flight: true});
-        sent.push({labelAfterLoad: el("btn-run").textContent});
+        sent.push({labelAfterLoad: el("btn-run").textContent, statusAfterLoad: el("status").value});
         el("btn-run").click();
         await deliver({type: "saved", action: "run", session_id: "s1"});
         sent.push({labelAfterRun: el("btn-run").textContent});
         """
     )
     assert out["sent"] == [
-        {"labelAfterLoad": "Stop"},
+        {"labelAfterLoad": "Stop", "statusAfterLoad": "Status: Running…"},
         "stop_run",
         {"labelAfterRun": "Run"},
     ]
