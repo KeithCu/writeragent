@@ -20,7 +20,7 @@ import pytest
 from plugin.framework.ipc import read_pickle_frame, write_pickle_frame
 from plugin.scripting.payload_codec import find_image_payloads, host_unpack_data, is_image_payload
 from plugin.scripting.sandbox import build_sandbox_policy
-from plugin.scripting.venv import venv_sandbox as vs
+from plugin.scripting.venv import compiled_executor, venv_sandbox as vs
 from plugin.scripting.venv.venv_sandbox import (
     reset_sandbox_session,
     serialize_result,
@@ -57,6 +57,8 @@ def _reset_abandoned_timeout() -> Any:
     [
         ("raise SystemExit(3)", "SystemExit"),
         ("raise KeyboardInterrupt", "KeyboardInterrupt"),
+        ("raise GeneratorExit()", "GeneratorExit"),
+        ("import sys\nsys.exit()", "SystemExit"),
     ],
 )
 def test_user_base_exception_does_not_drop_the_shared_session(code: str, label: str):
@@ -74,6 +76,8 @@ def test_user_base_exception_does_not_drop_the_shared_session(code: str, label: 
         blown = sandbox_run(code, session_id=sid, timeout_sec=8)
         assert blown["status"] == "error", blown
         assert label in blown.get("traceback", "")
+        # sys.exit() has no text of its own.
+        assert blown["message"].startswith(f"{label}: ")
         assert blown.get("code") != "USER_STOPPED"
         again = sandbox_run("result = result + 1", session_id=sid, timeout_sec=8)
         assert again["status"] == "ok", again
@@ -1583,6 +1587,104 @@ def test_run_sandboxed_code_arms_the_cell_from_the_request_budget(fresh_sandbox_
     exe = fresh_sandbox_sessions.executor(sid)
     assert exe is not None
     assert exe.timeout_seconds <= 2
+
+
+def test_time_of_the_auto_imports_counts_against_the_limit(monkeypatch: pytest.MonkeyPatch, fresh_sandbox_sessions) -> None:
+    import time as time_mod
+
+    inject = vs.inject_auto_imports
+
+    def slow_inject(executor: Any, code: str) -> None:
+        time_mod.sleep(1.1)
+        inject(executor, code)
+
+    monkeypatch.setattr(vs, "inject_auto_imports", slow_inject)
+    sid = "calc:budget-after-bind"
+    res = sandbox_run("result = 1", session_id=sid, timeout_sec=4, init_script="A = 1", init_session_id=sid + ":init")
+    assert res["status"] == "ok", res
+    assert fresh_sandbox_sessions.executor(sid + ":init").timeout_seconds <= 3
+    assert fresh_sandbox_sessions.executor(sid).timeout_seconds <= 2
+
+
+def test_timeout_message_names_the_limit_of_the_request(fresh_sandbox_sessions) -> None:
+    """The cell is armed with what the init script left over, one second here."""
+    sid = "calc:timeout-message"
+    init = "import time\ntime.sleep(1.1)"
+    res = sandbox_run("while True: pass", session_id=sid, timeout_sec=2, init_script=init, init_session_id=sid + ":init")
+    assert res["code"] == "EXECUTION_TIMEOUT"
+    assert res["message"].endswith("time of 2 seconds")
+    assert res["user_traceback"].rstrip().endswith("time of 2 seconds")
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "class L(list):\n    def __iter__(self):\n        while True: pass\nresult = L([1])",
+        "class D(dict):\n    def items(self):\n        while True: pass\nresult = D(a=1)",
+        "class E(BaseException):\n    def __str__(self):\n        while True: pass\nraise E()",
+    ],
+    ids=["iter", "items", "str"],
+)
+def test_script_code_run_for_the_reply_has_the_time_limit(code: str) -> None:
+    res = sandbox_run(f"print('kept')\n{code}", timeout_sec=1)
+    assert res.get("code") == "EXECUTION_TIMEOUT", res
+    assert res["message"].endswith("time of 1 seconds")
+    assert res["stdout"] == "kept\n"
+
+
+def test_endless_deepcopy_of_an_init_value_times_out(fresh_sandbox_sessions) -> None:
+    init = "class C:\n    def __deepcopy__(self, memo):\n        while True: pass\nc = C()"
+    res = sandbox_run("1", timeout_sec=1, init_script=init, init_session_id="calc:deepcopy-loop:init")
+    assert res.get("code") == "EXECUTION_TIMEOUT", res
+    assert res["message"].endswith("time of 1 seconds")
+
+
+def test_deepcopy_of_an_init_value_works_after_an_earlier_deadline(fresh_sandbox_sessions) -> None:
+    init = "class C:\n    def __init__(self, n): self.n = n\n    def __deepcopy__(self, memo): return C(self.n + 1)\nc = C(1)"
+
+    def run() -> dict[str, Any]:
+        return sandbox_run("c.n", init_script=init, init_session_id="calc:deepcopy-idle:init")
+
+    assert run().get("result") == 2
+    compiled_executor._RUN.expire()  # what the watchdog does when the deadline of an ended run passes
+    assert run().get("result") == 2
+
+
+@pytest.mark.parametrize(
+    "refused",
+    ["x = = 1", "import subprocess", "def deco(f): return f\n@deco\ndef g(): pass"],
+    ids=["syntax", "import", "decorator"],
+)
+def test_refused_cell_does_not_report_the_previous_cells_prints(refused: str, fresh_sandbox_sessions) -> None:
+    sid = "calc:stale-stdout"
+    first = sandbox_run("print('output of cell A')", session_id=sid)
+    assert first["stdout"] == "output of cell A\n"
+    res = sandbox_run(refused, session_id=sid)
+    assert res["status"] == "error"
+    assert res["stdout"] == ""
+
+
+@pytest.mark.parametrize("failing", ["1 / 0", "result = object()"], ids=["runtime", "no-wire-form"])
+def test_failed_cell_reports_its_own_prints(failing: str, fresh_sandbox_sessions) -> None:
+    sid = "calc:own-stdout"
+    sandbox_run("print('A')", session_id=sid)
+    res = sandbox_run(f"print('B')\n{failing}", session_id=sid)
+    assert res["status"] == "error"
+    assert res["stdout"] == "B\n"
+
+
+def test_deeply_nested_code_is_an_error_reply() -> None:
+    res = sandbox_run("result = " + "+".join(["1"] * 3000))
+    assert res["status"] == "error"
+
+
+def test_generator_exit_in_an_init_script_drops_its_names(fresh_sandbox_sessions) -> None:
+    sid = "calc:init-generator-exit"
+    failed = sandbox_run("1", session_id=sid, init_script="LEFTOVER = 1\nraise GeneratorExit()", init_session_id=sid + ":init")
+    assert failed["status"] == "error"
+    res = sandbox_run("LEFTOVER", session_id=sid, init_script="OTHER = 2", init_session_id=sid + ":init")
+    assert res["status"] == "error", res
+    assert "LEFTOVER" in res["message"]
 
 
 def test_run_sandboxed_code_timeout_carries_execution_timeout_code(fresh_sandbox_sessions) -> None:
