@@ -1051,7 +1051,7 @@ def test_deferred_run_sends_result_later_and_keeps_pending_load():
     delivered["deliver"]({"type": "saved", "ok": True, "status_ok_text": "done"})
     assert sent[0]["type"] == "saved"
     assert sent[0]["status_ok_text"] == "done"
-    assert state.dirty is False
+    assert state.dirty is True
     assert state.pending_load is not None
     assert "sid" in editor.sessions
 
@@ -1440,8 +1440,8 @@ def test_deferred_run_tokens_are_keyed_by_session():
         ("sid-a", "done-a"),
         ("sid-b", "done-b"),
     ]
-    assert state_a.dirty is False
-    assert state_b.dirty is False
+    assert state_a.dirty is True
+    assert state_b.dirty is True
 
 
 def test_refused_second_run_keeps_in_flight_token():
@@ -1479,7 +1479,7 @@ def test_refused_second_run_keeps_in_flight_token():
     assert sent[1]["type"] == "saved"
     assert sent[1]["action"] == "run"
     assert sent[1]["status_ok_text"] == "done"
-    assert state.dirty is False
+    assert state.dirty is True
 
 
 def test_non_persisted_run_reply_keeps_dirty():
@@ -1564,7 +1564,60 @@ def test_marshal_failure_on_second_run_restores_in_flight_token():
     assert sent[1]["type"] == "saved"
     assert sent[1]["action"] == "run"
     assert sent[1]["status_ok_text"] == "done"
-    assert state.dirty is False
+    assert state.dirty is True
+
+
+def test_run_reply_keeps_dirty_after_same_session_load(monkeypatch: pytest.MonkeyPatch):
+    """A Run reply must leave the host dirty flag alone after loading another script in the same session."""
+    _reset_persistent_editor()
+    pe = launch_mod._PERSISTENT_EDITOR
+    executor = MagicMock()
+    executor.call.side_effect = lambda fn, *args, **kwargs: fn()
+    monkeypatch.setattr(pe, "executor", executor)
+    sent: list[dict] = []
+    monkeypatch.setattr(pe, "send", lambda message, *, session=None: sent.append(dict(message)))
+    delivered: dict[str, Any] = {}
+
+    def on_save(*_args: object, **_kwargs: object):
+        def _start(deliver):
+            delivered["deliver"] = deliver
+
+        return launch_mod.DeferredEditorResult(_start, stop=lambda: None)
+
+    doc = object()
+    try:
+        state, _ = launch_mod._register_load_session(
+            {
+                "type": "load",
+                "mode": "run_script",
+                "script_name": "Alpha",
+                "run_script_doc": doc,
+                "code": "1",
+            },
+            on_save,
+            lambda: None,
+        )
+        pe._dispatch_incoming({"type": "save", "session_id": state.session_id, "code": "1", "action": "run"})
+        next_state, _ = launch_mod._register_load_session(
+            {
+                "type": "load",
+                "mode": "run_script",
+                "script_name": "Beta",
+                "run_script_doc": doc,
+                "code": "2",
+            },
+            on_save,
+            lambda: None,
+        )
+        assert next_state is state
+        pe._dispatch_incoming({"type": "dirty", "session_id": state.session_id, "dirty": True})
+        assert state.dirty is True
+
+        delivered["deliver"]({"type": "saved", "ok": True})
+        assert sent == [{"type": "saved", "ok": True, "action": "run"}]
+        assert state.dirty is True
+    finally:
+        _reset_persistent_editor()
 
 
 def test_save_during_run_does_not_supersede_run_result_and_tags_action():

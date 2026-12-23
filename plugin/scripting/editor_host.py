@@ -848,8 +848,9 @@ class PersistentEditor:
         def _send_save(payload: dict[str, Any], *, restore_token: object = None) -> None:
             with self._save_lock:
                 # A deferred Run delivers on a later UI turn. A newer save of
-                # the same (session_id, action) replaces this token, so a late result must not clear dirty;
-                # after a Save during a Run, the shell keeps its own dirty state, so the Run reply cannot mark a changed buffer clean.
+                # the same (session_id, action) replaces this token so a stale result is dropped.
+                # The shell compares the buffer with what the Run sent and reports dirty or clean,
+                # so the host leaves the dirty flag alone on a Run reply.
                 if self._save_superseded(token_key, token):
                     return
                 if restore_token is not None:
@@ -857,7 +858,7 @@ class PersistentEditor:
                 else:
                     self._save_tokens.pop(token_key, None)
                 saved = bool(payload.get("type") == "saved" or payload.get("ok"))
-                if saved and payload.get("persisted", True):
+                if saved and action != "run":
                     captured.dirty = False
             # self.send() runs outside _save_lock so a write timeout can terminate the child without
             # deadlocking the pipe reader, which also needs _save_lock in _on_save.

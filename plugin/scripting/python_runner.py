@@ -639,7 +639,7 @@ def _monaco_editor_run_payload(
     """Map a native-run outcome to the Monaco saved or error frame.
 
     When *persisted* is False (unnamed script or read-only template), omit nothing from execution
-    status but tag ``persisted: False`` so the host and shell keep the buffer dirty; other
+    status but tag ``persisted: False`` so the shell keeps the buffer dirty; other
     ``on_save`` callers omit the key and default to persisted.
     """
     if not outcome.get("ok"):

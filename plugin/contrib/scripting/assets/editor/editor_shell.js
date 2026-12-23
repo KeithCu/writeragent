@@ -41,6 +41,7 @@
   var requestedSave = false;
   var savePendingLoad = false;
   var runInFlight = false;
+  var pollInFlight = false;
 
   function t(key, fallback) {
     var value = ui[key];
@@ -165,7 +166,7 @@
       return;
     }
     window.pywebview.api.is_jedi_available().then(function (ok) {
-      if (!ok) {
+      if (!ok && !runInFlight) {
         setStatus(t("jedi_missing", "Install jedi in the Python venv for completions."), "");
       }
     }).catch(function () {});
@@ -305,7 +306,13 @@
   }
 
   function pollMessages() {
+    // Allow only one poll at a time: replies can arrive out of order, and an older load
+    // applied after a run's reply would show Stop with nothing to stop.
+    if (pollInFlight) {
+      return;
+    }
     if (window.pywebview && window.pywebview.api && window.pywebview.api.poll_messages) {
+      pollInFlight = true;
       window.pywebview.api.poll_messages().then(function (messages) {
         if (messages && messages.length) {
           for (var i = 0; i < messages.length; i++) {
@@ -367,7 +374,7 @@
                     dataInput.value = msg.data_binding;
                   }
                 }
-                // The host clears its own flag on each persisted save; send one call because
+                // The host clears its flag on a Save reply, not on a Run reply; send one call because
                 // pywebview dispatches each API call on a separate thread and does not order them.
                 if (stillDirty) {
                   if (persisted) {
@@ -401,7 +408,9 @@
             }
           }
         }
-      }).catch(function () {});
+      }).catch(function () {}).then(function () {
+        pollInFlight = false;
+      });
     }
   }
 
