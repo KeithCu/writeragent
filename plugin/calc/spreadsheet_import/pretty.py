@@ -6,8 +6,9 @@
 
 The translator writes one expression with parentheses around every operation. Here the
 redundant parentheses go, and an expression longer than one line is broken: each IF branch
-of a chain on its own line, each term of a long sum on its own line, and the arguments of a
-long call one per line. The result is the same Python: it parses to the same tree.
+of a chain on its own line, each test of a long and/or on its own line, each term of a long
+sum on its own line, and the arguments of a long call one per line. The result is the same
+Python: it parses to the same tree.
 """
 
 from __future__ import annotations
@@ -55,9 +56,19 @@ def _precedence(node: ast.expr) -> int:
     return _ATOM
 
 
+def _bool_word(node: ast.BoolOp) -> str:
+    return "or" if isinstance(node.op, ast.Or) else "and"
+
+
 def _inline(node: ast.expr, minimum: int) -> str:
     """The node on one line, in parentheses when its precedence is below *minimum*."""
     text = ast.unparse(node)
+    for test in ast.walk(node):
+        if isinstance(test, ast.BoolOp):
+            # ast.unparse raises the precedence with every operand of an and/or (visit_BoolOp in
+            # CPython's Lib/ast.py), so it writes a and b and (c < 3): write the operands here.
+            tests = f" {_bool_word(test)} ".join(_inline(value, _precedence(test) + 1) for value in test.values)
+            text = text.replace(ast.unparse(test), tests)
     return f"({text})" if _precedence(node) < minimum else text
 
 
@@ -152,20 +163,17 @@ def _render(node: ast.expr, indent: str, minimum: int, column: int | None = None
         first = _render(operands[0], inner, left_min)
         rest = [_line([(f"{_BINOP_TEXT[type(op)]} ", operand, right_min)], inner, len(inner)) for op, operand in zip(ops, operands[1:])]
         return "(\n" + "".join(f"{inner}{line}\n" for line in [first, *rest]) + f"{indent})"
-    if isinstance(node, (ast.Compare, ast.BoolOp)):
-        # The operands may break; the comparison or and/or stays between them.
-        if isinstance(node, ast.Compare):
-            level = _CMP
-            pieces = [("", node.left, level + 1)]
-            pieces += [(f" {_CMP_TEXT[type(op)]} ", right, level + 1) for op, right in zip(node.ops, node.comparators)]
-        else:
-            level = _precedence(node)
-            word = "or" if isinstance(node.op, ast.Or) else "and"
-            pieces = [("", node.values[0], level + 1)]
-            pieces += [(f" {word} ", value, level + 1) for value in node.values[1:]]
-        wrap = level < minimum
-        pieces[0] = ("(" if wrap else "", pieces[0][1], pieces[0][2])
-        return _line(pieces, indent, col) + (")" if wrap else "")
+    if isinstance(node, ast.BoolOp):
+        # One test per line, each after the first led by its and/or.
+        level = _precedence(node)
+        first = _render(node.values[0], inner, level + 1)
+        rest = [_line([(f"{_bool_word(node)} ", value, level + 1)], inner, len(inner)) for value in node.values[1:]]
+        return "(\n" + "".join(f"{inner}{line}\n" for line in [first, *rest]) + f"{indent})"
+    if isinstance(node, ast.Compare):
+        # The operands may break; the comparison stays between them.
+        pieces = [("(" if _CMP < minimum else "", node.left, _CMP + 1)]
+        pieces += [(f" {_CMP_TEXT[type(op)]} ", right, _CMP + 1) for op, right in zip(node.ops, node.comparators)]
+        return _line(pieces, indent, col) + (")" if _CMP < minimum else "")
     if isinstance(node, ast.Call) and (node.args or node.keywords):
         func = _inline(node.func, _ATOM)
         values = [(None, arg) for arg in node.args] + [(kw.arg, kw.value) for kw in node.keywords]

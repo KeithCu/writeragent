@@ -40,9 +40,9 @@ def test_redundant_parentheses_go():
 def test_if_chain_has_one_branch_per_line():
     assert readable_code(_code(_IFS)) == (
         "(\n"
-        "    'Fruit' if calc.compare(data, '=', 'Apple')\n"
-        "    else 'Veg' if calc.compare(data, '=', 'Potato')\n"
-        "    else 'Meat' if calc.compare(data, '=', 'Steak')\n"
+        "    'Fruit' if calc.eq(data, 'Apple')\n"
+        "    else 'Veg' if calc.eq(data, 'Potato')\n"
+        "    else 'Meat' if calc.eq(data, 'Steak')\n"
         "    else 'Misc' if 1\n"
         "    else calc.na()\n"
         ")"
@@ -82,3 +82,41 @@ def test_deep_nesting_is_laid_out_quickly():
     started = time.perf_counter()
     assert "\n" in readable_code(code)
     assert time.perf_counter() - started < 5
+
+
+def test_a_long_and_or_has_one_test_per_line():
+    and_formula = '=IF(AND(A1>0;B1<5;C1>=100;D1<>"";E1>0;F1<5;G1<10);1;0)'
+    assert readable_code(_code(and_formula)) == (
+        "(\n"
+        "    1 if (\n"
+        "        data[0] > 0\n"
+        "        and data[1] < 5\n"
+        "        and data[2] >= 100\n"
+        "        and not calc.is_empty(data[3])\n"
+        "        and data[4] > 0\n"
+        "        and data[5] < 5\n"
+        "        and data[6] < 10\n"
+        "    )\n"
+        "    else 0\n"
+        ")"
+    )
+    or_formula = '=OR(A1>0;B1<5;C1>=100;D1="";E1>0;F1<5;G1<10;H1<>0)'
+    assert readable_code(_code(or_formula)) == (
+        "(\n"
+        "    data[0] > 0\n"
+        "    or data[1] < 5\n"
+        "    or data[2] >= 100\n"
+        "    or calc.is_empty(data[3])\n"
+        "    or data[4] > 0\n"
+        "    or data[5] < 5\n"
+        "    or data[6] < 10\n"
+        "    or data[7] != 0\n"
+        ")"
+    )
+
+
+def test_and_or_on_one_line_has_no_extra_parentheses():
+    # ast.unparse alone writes "and (data[2] >= 100)" and "and (not calc.is_empty(data[1]))".
+    assert readable_code("(1 if ((data[0] > 0) and (data[1] < 5) and (data[2] >= 100)) else 0)") == "1 if data[0] > 0 and data[1] < 5 and data[2] >= 100 else 0"
+    assert readable_code("(1 if ((data[0] > 0) and (not calc.is_empty(data[1]))) else 0)") == "1 if data[0] > 0 and not calc.is_empty(data[1]) else 0"
+    assert readable_code("(a or (b and c and (d < 3)) or e)") == "a or b and c and d < 3 or e"

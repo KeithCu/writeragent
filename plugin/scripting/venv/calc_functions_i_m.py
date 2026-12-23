@@ -63,6 +63,7 @@ from .calc_functions_util import (
     npf_period_payment,
     npf_result,
     propagate_errors,
+    py_str,
     regression_inputs,
     regression_result,
     serial_to_date,
@@ -113,6 +114,7 @@ __all__ = [
     "intrate",
     "ipmt",
     "irr",
+    "is_empty",
     "isblank",
     "iserr",
     "iserror",
@@ -127,6 +129,7 @@ __all__ = [
     "ispmt",
     "istext",
     "jis",
+    "join",
     "kurt",
     "large",
     "lcm",
@@ -506,6 +509,17 @@ def blank_flag(flag: Any) -> bool:
         while isinstance(value, (list, tuple)) and value:
             value = value[0]
     return bool(value) and not isinstance(value, str)
+
+
+def is_empty(cell: Any) -> bool:
+    """True for an empty cell and for the text "", which A1="" in Calc takes alike (see compare_cells)."""
+    value = cell_value(cell)
+    return value is None or value == ""
+
+
+def join(*parts: Any) -> str:
+    """Calc's & over all the parts: each is written as py_str writes it, so an empty cell adds nothing."""
+    return "".join(py_str(part) for part in parts)
 
 
 def isblank(val: Any) -> bool:

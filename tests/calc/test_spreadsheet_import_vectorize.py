@@ -112,7 +112,7 @@ def test_detect_skips_same_column_recurrence():
         ('=ABS(A1)&"x"', False),
         ("=LEN(A1)", False),
         ("=MAX(A1:A3)", False),
-        ("=ROW(A1)+1", False),
+        ("=ROW(A1)+1", True),
     ],
 )
 def test_is_elementwise_code(formula: str, expected: bool):
@@ -131,3 +131,15 @@ def test_vectorized_column_keeps_the_dollar_sign():
     model = SheetModel(sheet_name="S", used_range="A1:B2", cells=cells)
     translations = {addr: translate_formula(cells[addr].formula or "", addr) for addr in ("B1", "B2")}
     assert [run.column for run in detect_vectorized_columns(model, translations)] == ["$A1:$A2"]
+
+
+def test_a_known_row_count_is_shared_like_a_written_number():
+    cells = {
+        "A1": CellRecord(address="A1", type="constant", value=1, formula=None),
+        "A2": CellRecord(address="A2", type="constant", value=2, formula=None),
+        "B1": CellRecord(address="B1", type="formula", value=0.5, formula="=A1/ROWS($A$1:$A$2)"),
+        "B2": CellRecord(address="B2", type="formula", value=1, formula="=A2/ROWS($A$1:$A$2)"),
+    }
+    model = SheetModel(sheet_name="S", used_range="A1:B2", cells=cells)
+    translations = {addr: translate_formula(cells[addr].formula or "", addr) for addr in ("B1", "B2")}
+    assert [(run.column, run.code) for run in detect_vectorized_columns(model, translations)] == [("A1:A2", "((np.asarray(data[0]).ravel() / 2))[int(data[1])]")]
