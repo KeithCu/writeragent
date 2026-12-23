@@ -86,7 +86,7 @@ PYTHON_COMPUTE_API_KEY_FILE=/path/to/key ./compute_service/start-docker.sh
 
 **`"id"` is not `session_id`.** The two fields identify different things:
 
-- `"id"` is an optional correlation ID for one request, sent in the JSON body (or in the multipart `meta` part) of any `POST` endpoint. The service writes it to its log and echoes it in the reply so the caller can match replies to requests. It never selects a session.
+- `"id"` is an optional correlation ID for one request, sent in the JSON body on `/v1/execute` and the JSON-only `/v1/session/*` routes (reset, sync, results), or in the multipart `meta` part on `/v1/execute` and `/v1/vision`. The service writes it to its log and echoes it in the reply so the caller can match replies to requests. It never selects a session.
 - `?session_id=` is a URL query parameter that identifies the workbook session, so every request for one workbook carries the same value. It is optional on `/v1/execute` (omitted means isolated), required on the `/v1/session/*` endpoints, and not used by `/v1/vision`.
 
 ### 1. Health Endpoint (`GET /health`)
