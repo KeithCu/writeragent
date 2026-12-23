@@ -1205,9 +1205,19 @@ def _set_style_keeping_direct(model: Any, cursor: Any, style: str) -> None:
     untracked so caller-preserved formatting survives the temporary style switch.
     """
     para = next(iter_elements(cursor.createEnumeration()))
-    chars = tuple(n for n in writable_char_names(para) or () if n not in _SKIP_DIRECT_CHAR_PROPS)
-    kept = direct_para_values(para, (*chars, *supported_para_names(para, ABSORB_PARA_PROPERTIES)))
+    chars = tuple(
+        n
+        for n in writable_char_names(para) or ()
+        if n not in _SKIP_DIRECT_CHAR_PROPS or n == "CharInteropGrabBag"
+    )
+    para_names = supported_para_names(para, (*ABSORB_PARA_PROPERTIES, "ParaInteropGrabBag"))
+    kept = direct_para_values(para, (*chars, *para_names))
     background = kept.pop("ParaBackColor", None)
+    # SvxBoxItem::QueryValue (editeng/source/items/frmitems.cxx) returns None for
+    # Char*BorderComplexColor on sides that have no border line, and writing None back raises
+    # IllegalArgumentException. Drop None entries here because the matching Char*Border property
+    # already carries the borderless side.
+    kept = {n: v for n, v in kept.items() if v is not None}
     with record_changes.record_changes(model, False):
         cursor.setPropertyValue("ParaStyleName", style)
         set_para_props(cursor, kept)
@@ -1259,7 +1269,7 @@ def _root_style_stamp(model: Any, cursor: Any) -> dict[str, Any]:
     return dict(zip(hit, root.getPropertyValues(hit))) if hit else {}
 
 
-def _drop_unstyled_target(model: Any, text_obj: Any, start: Any, end: Any, style: str) -> None:
+def _restore_unstyled_target(model: Any, text_obj: Any, start: Any, end: Any, style: str) -> None:
     """Restore *style* on any paragraph in [*start*, *end*] still parked in ``_ROOT_PARA_STYLE``."""
     # Chain lazily: _paragraph_starts reuses one mutable cursor across yields.
     for cur in itertools.chain(
@@ -1344,10 +1354,10 @@ def insert_mixed_or_plain_html(
         insert_html_fragment_at_cursor(cursor, single, wrap=False, advance=not need_post_walk)
     except BaseException:
         if unstyled is not None:
-            _drop_unstyled_target(model, text_obj, cursor, cursor, unstyled[0])
+            _restore_unstyled_target(model, text_obj, cursor, cursor, unstyled[0])
         raise
     if unstyled is not None:
-        _drop_unstyled_target(
+        _restore_unstyled_target(
             model,
             text_obj,
             insert_start_from_anchor(text_obj, start_anchor, cursor),

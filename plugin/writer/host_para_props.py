@@ -165,6 +165,13 @@ def supported_para_names(para: Any, names: Sequence[str]) -> tuple[str, ...]:
     return tuple(n for n in names if info.hasPropertyByName(n))
 
 
+_TYPED_SEQUENCE_PROPS = {
+    "ParaTabStops": "[]com.sun.star.style.TabStop",
+    "CharInteropGrabBag": "[]com.sun.star.beans.PropertyValue",
+    "ParaInteropGrabBag": "[]com.sun.star.beans.PropertyValue",
+}
+
+
 def set_para_props(target: Any, props: Mapping[str, Any]) -> None:
     """Write *props* onto *target* in one ``setPropertyValues`` call.
 
@@ -173,14 +180,16 @@ def set_para_props(target: Any, props: Mapping[str, Any]) -> None:
     ``PageNumberOffset`` behaves like two writes in that order. A rejected value raises
     and none of the batch is set.
 
-    ``ParaTabStops`` is passed as a typed ``[]TabStop`` because
-    ``SvxTabStopItem::PutValue`` (``editeng/source/items/paraitem.cxx``) rejects a
-    ``[]any``. ``uno.invoke`` keeps the nested ``uno.Any`` typed before LibreOffice 26.8.
+    Sequence-typed properties in ``_TYPED_SEQUENCE_PROPS`` (``ParaTabStops`` as ``[]TabStop``
+    for ``SvxTabStopItem::PutValue`` in ``editeng/source/items/paraitem.cxx``, and
+    ``CharInteropGrabBag`` / ``ParaInteropGrabBag`` as ``[]PropertyValue``) are wrapped with
+    ``uno_any`` because Writer rejects an untyped ``[]any``. ``uno.invoke`` keeps the nested
+    ``uno.Any`` typed before LibreOffice 26.8.
     """
     if not props:
         return
     values = tuple(
-        uno_any("[]com.sun.star.style.TabStop", v) if n == "ParaTabStops" else v
+        uno_any(_TYPED_SEQUENCE_PROPS[n], v) if n in _TYPED_SEQUENCE_PROPS else v
         for n, v in props.items()
     )
     uno.invoke(target, "setPropertyValues", cast("Any", (tuple(props), values)))
