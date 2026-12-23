@@ -117,6 +117,8 @@ def convert_uno_doc_to_excel(doc: Any) -> ConversionReport:
                 ref_sheet, ref_cell = split_sheet_prefix(parsed.code)
                 resolved = _uno_lookup(ref_sheet or sheet_name, canonical(ref_cell))
                 if resolved is None:
+                    # Report unresolved references and omit the cell; exporting the formula as is
+                    # would write the cell address into the Excel package as the Python script.
                     unresolved_issues.append(f"{sheet_name}!{a1}: code reference {parsed.code!r} is missing or empty")
                     continue
                 formula_out = f'={CALC_PYTHON_FN}("{escape_code_for_formula(resolved)}"{parsed.data_suffix}'

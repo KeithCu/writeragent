@@ -167,6 +167,11 @@ def _parse_unquoted_code_arg(inner_body: str) -> str | None:
                 return None
             i = parsed[1]
             continue
+        if ch == "'":
+            end = _skip_quoted(s, i, "'")
+            if end is not None:
+                i = end
+                continue
         if ch == "(":
             depth += 1
         elif ch == ")":

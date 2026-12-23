@@ -74,8 +74,8 @@ def resolve_bank_cell_reference(
 ) -> str | None:
     """If *code* references a script bank cell (py_code_Sheet.A1), resolve via *lookup_fn(sheet, a1)*.
 
-    Shares bank reference pattern matching and A1 address normalization between
-    offline OOXML extraction and live UNO Calc snapshotting.
+    Used by the offline OOXML reader (``parse_dag_formulas``) to match bank references and
+    normalize their A1 addresses.
     """
     m = BANK_REF_RE.match(code.strip())
     if not m:
