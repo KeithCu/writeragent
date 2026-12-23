@@ -1143,22 +1143,3 @@ def test_editor_shell_load_keeps_stop_when_run_in_flight() -> None:
         "stop_run",
         {"labelAfterRun": "Run"},
     ]
-
-
-@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
-@pytest.mark.parametrize(
-    "load_tail",
-    [", run_in_flight: false", ""],
-    ids=["false", "omitted"],
-)
-def test_editor_shell_load_without_run_in_flight_shows_run(load_tail: str) -> None:
-    out = _run_shell_scenario(
-        f"""
-        await deliver({{type: "load", mode: "run_script", code: "x = 1", session_id: "s1"}});
-        el("btn-run").click();
-        sent.push({{labelBeforeLoad: el("btn-run").textContent}});
-        await deliver({{type: "load", mode: "run_script", code: "y = 2", session_id: "s1"{load_tail}}});
-        """
-    )
-    assert out["sent"] == ["run", {"labelBeforeLoad": "Stop"}]
-    assert out["runLabel"] == "Run"

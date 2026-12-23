@@ -331,9 +331,9 @@
                 }
               } else if (msg.type === "saved") {
                 if (msg.load_follows) {
-                  // load replaces the buffer next. The host has already ended this session, and pywebview does
-                  // not order calls, so a notify_dirty with this session id could reach the child after load and
-                  // stamp later messages with the ended id.
+                  // load replaces the buffer next. The host has ended this session or is about to reload it,
+                  // and pywebview does not order calls, so a notify_dirty sent now could reach the child after
+                  // load and be applied to the new buffer.
                   continue;
                 }
                 // Only the run's own reply (or an untagged frame while a run is in flight) ends the run;

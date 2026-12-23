@@ -51,7 +51,7 @@ from plugin.framework.managed_subprocess import ManagedSubprocess, kill_process_
 from plugin.framework.queue_executor import MainThread, main
 from plugin.framework.subprocess_env import scrub_subprocess_env
 from plugin.framework.thread_guard import background, main_thread_only
-from plugin.framework.uno_context import product_display_name
+from plugin.framework.uno_context import product_display_name, uno_same
 from plugin.framework.vcl_pumping import wait_while_pumping
 from plugin.framework.worker_pool import StderrTail, quiet_close, run_in_background, start_stderr_drain
 from plugin.scripting.config_limits import VENV_IPC_WRITE_TIMEOUT_SEC, python_exec_timeout
@@ -1180,7 +1180,12 @@ def _register_load_session(
     on_save: EditorSaveCallback,
     on_closed: Callable[[], None],
 ) -> tuple[EditorSessionState, dict[str, Any]]:
-    """Bind *ipc_message* to a session (reuse same target; replace focused if different)."""
+    """Bind *ipc_message* to a session (reuse same target; replace focused if different).
+
+    For ``run_script``, a different document never reuses the focused session even when
+    both are untitled and share a script name, while the same document keeps its running
+    session for any script name.
+    """
     mode = str(ipc_message.get("mode") or "calc_cell")
     target = target_from_load(ipc_message)
     ipc_message["mode"] = mode
@@ -1188,14 +1193,15 @@ def _register_load_session(
 
     existing = _PERSISTENT_EDITOR.find_by_target(mode, target)
     focused = _PERSISTENT_EDITOR.focused()
-    if (
-        existing is None
-        and focused is not None
-        and focused.stop_run is not None
-        and focused.mode == mode == "run_script"
-        and focused.target.get("doc_url") == target.get("doc_url")
-    ):
-        existing = focused
+    if mode == "run_script" and focused is not None and focused.mode == mode:
+        # A Run Script session belongs to one document. Another document never shares it, even when
+        # both are untitled and have the same script name, so its editor never shows Stop for a run it
+        # does not own. The same document keeps its running session for any script name, because
+        # only that session's stop_run and session id can stop the run and receive its reply.
+        if not uno_same(_PERSISTENT_EDITOR.run_script_doc, ipc_message.get("run_script_doc")):
+            existing = None
+        elif existing is None and focused.stop_run is not None:
+            existing = focused
     blocked = existing if existing is not None and _dirty_blocks_replace(existing) else None
     if blocked is None and existing is None and focused is not None and _dirty_blocks_replace(focused):
         blocked = focused

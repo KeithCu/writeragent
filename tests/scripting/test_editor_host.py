@@ -599,69 +599,133 @@ def test_same_target_reuses_session_id():
 
 
 @pytest.mark.parametrize(
-    ("running", "script_name"),
+    ("running", "script_name", "url1", "url2", "same_doc", "expect_reuse"),
     [
-        (False, "Alpha"),
-        (True, "Alpha"),
-        (False, "Beta"),
-        (True, "Beta"),
+        (False, "Alpha", "file:///a.ods", "file:///a.ods", True, True),
+        (True, "Alpha", "file:///a.ods", "file:///a.ods", True, True),
+        (False, "Beta", "file:///a.ods", "file:///a.ods", True, False),
+        (True, "Beta", "file:///a.ods", "file:///a.ods", True, True),
+        (True, "Alpha", "", "", False, False),
+        (True, "Beta", "", "", False, False),
+        (True, "Alpha", "", "file:///a.odt", True, True),
+    ],
+    ids=[
+        "same-doc-same-script-idle",
+        "same-doc-same-script-running",
+        "same-doc-other-script-idle",
+        "same-doc-other-script-running",
+        "untitled-other-doc-same-script",
+        "untitled-other-doc-other-script",
+        "same-doc-saved-midrun",
     ],
 )
-def test_register_load_session_sets_run_in_flight_from_stop_run(running: bool, script_name: str):
+def test_register_load_session_sets_run_in_flight_from_stop_run(
+    running: bool,
+    script_name: str,
+    url1: str,
+    url2: str,
+    same_doc: bool,
+    expect_reuse: bool,
+):
     pe = launch_mod._PERSISTENT_EDITOR
     pe.sessions.clear()
     pe.focused_id = None
+    pe.set_run_script_document(None)
     on_save = MagicMock(return_value={"type": "saved", "ok": True})
+    doc1 = object()
+    doc2 = doc1 if same_doc else object()
+    load1: dict[str, Any] = {
+        "type": "load",
+        "mode": "run_script",
+        "script_name": "Alpha",
+        "run_script_doc": doc1,
+        "code": "1",
+    }
+    if url1:
+        load1["doc_url"] = url1
+    load2: dict[str, Any] = {
+        "type": "load",
+        "mode": "run_script",
+        "script_name": script_name,
+        "run_script_doc": doc2,
+        "code": "2",
+    }
+    if url2:
+        load2["doc_url"] = url2
     try:
-        state, stamped = launch_mod._register_load_session(
-            {"type": "load", "mode": "run_script", "script_name": "Alpha", "doc_url": "file:///a.ods", "code": "1"},
-            on_save,
-            lambda: None,
-        )
+        state, stamped = launch_mod._register_load_session(load1, on_save, lambda: None)
         assert stamped["run_in_flight"] is False
 
         if running:
             state.stop_run = lambda: None
-        next_state, stamped_next = launch_mod._register_load_session(
-            {"type": "load", "mode": "run_script", "script_name": script_name, "doc_url": "file:///a.ods", "code": "2"},
-            on_save,
-            lambda: None,
-        )
-        expected_reuse = running or script_name == "Alpha"
-        assert (next_state is state) is expected_reuse
+        next_state, stamped_next = launch_mod._register_load_session(load2, on_save, lambda: None)
+        assert (next_state is state) is expect_reuse
         assert next_state.target["script_name"] == script_name
-        assert stamped_next["run_in_flight"] is running
+        assert stamped_next["run_in_flight"] is (running and expect_reuse)
     finally:
         pe.sessions.clear()
         pe.focused_id = None
+        pe.set_run_script_document(None)
 
 
 def test_load_after_save_keeps_running_session_and_marks_run_in_flight(monkeypatch):
     _reset_persistent_editor()
     pe = launch_mod._PERSISTENT_EDITOR
+    pe._proc = MagicMock(poll=lambda: None)
     pe.executor = MagicMock()
     pe.executor.call.side_effect = lambda fn, *args, **kwargs: fn()
     sent: list[dict] = []
     monkeypatch.setattr(pe, "send", lambda message, *, session=None: sent.append(dict(message)))
+    monkeypatch.setattr(
+        launch_mod,
+        "handle_editor_script_message",
+        lambda kind, msg, **kw: kw["send"]({
+            "type": "scripts_list",
+            "sections": [],
+            "status_ok_text": "Script saved.",
+        }),
+    )
     monkeypatch.setattr(launch_mod, "get_user_scripts", lambda: {"Alpha": "a = 2"})
     monkeypatch.setattr(launch_mod, "build_xdl_script_picker_state", lambda _doc, _scripts: {})
     monkeypatch.setattr(launch_mod, "resolve_run_script_selection", lambda _doc, _state: ("Alpha", "a = 2"))
+    doc = object()
     stop_cb = MagicMock()
     try:
         state, _ = launch_mod._register_load_session(
-            {"type": "load", "mode": "run_script", "script_name": "Alpha", "doc_url": "file:///a.ods", "code": "a = 1"},
+            {
+                "type": "load",
+                "mode": "run_script",
+                "script_name": "Alpha",
+                "doc_url": "file:///a.ods",
+                "run_script_doc": doc,
+                "code": "a = 1",
+            },
             lambda *_a: {"type": "saved", "ok": True},
             lambda: None,
         )
         state.dirty = True
         state.stop_run = stop_cb
         assert launch_mod.queue_save_then_load(
-            {"type": "load", "mode": "run_script", "script_name": "Alpha", "doc_url": "file:///a.ods", "code": "a = 1"},
+            {
+                "type": "load",
+                "mode": "run_script",
+                "script_name": "Alpha",
+                "doc_url": "file:///a.ods",
+                "run_script_doc": doc,
+                "code": "a = 1",
+            },
             lambda *_a: {"type": "saved", "ok": True},
             lambda: None,
         ) is True
 
-        pe._dispatch_incoming({"type": "save", "action": "save", "session_id": state.session_id, "code": "a = 2"})
+        pe._dispatch_incoming({
+            "type": "save_script",
+            "name": "Alpha",
+            "code": "a = 2",
+            "origin": "user",
+            "requested": True,
+            "session_id": state.session_id,
+        })
         load_frames = [m for m in sent if m.get("type") == "load"]
         assert len(load_frames) == 1
         assert load_frames[0]["session_id"] == state.session_id

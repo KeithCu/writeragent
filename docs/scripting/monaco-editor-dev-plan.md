@@ -62,7 +62,7 @@ Every message **except** `ready` includes:
 
 | Field | Set by | Meaning |
 |--------|--------|---------|
-| `session_id` | Host on `load` (uuid hex); child **echoes** afterward | Routing key. Not reused after `closed`. Same `mode`+`target` on relaunch **reuses** the id. |
+| `session_id` | Host on `load` (uuid hex); child **echoes** afterward | Routing key. Not reused after `closed`. Same `mode`+`target` on relaunch **reuses** the id (for `run_script`, scoped to the same document; see below). |
 | `mode` | Host | `calc_cell` \| `run_script` \| `init_script` \| `latex` |
 | `target` | Host; child echoes | JSON-safe identity only (no UNO objects): `cell_address`, `script_name`, `script_origin`, `doc_url`, `resource`. Empty keys omitted. |
 
@@ -70,7 +70,7 @@ Callers put identity on `load` (cell A1, script name, init `resource`, LaTeX obj
 
 **Flow:** `launch_monaco_editor` mints or reuses a session, registers `on_save` / `on_closed` in `PersistentEditor.sessions[session_id]`, sends stamped `load`. Reusing the same target clears `pending_load`, `pending_on_save`, and `pending_on_closed`, so a `queue_save_then_load` still in flight cannot fire on a later unrelated save. Child remembers the last `load`’s envelope and stamps `_write_parent`. JS stores `session_id` and ignores `saved`/`error` for a different id. Host `_dispatch_incoming` looks up the id; unknown ids are ignored (not applied to the focused editor). Picker messages with an unknown `session_id` return before `handle_editor_script_message`. A save whose `executor.execute` raises also clears `pending_load`, `pending_on_save`, and `pending_on_closed` and the save token. A failure inside the save callback does not clear them. A requested `save_script` (`requested: true`) that is refused or raises drops the queued load; when it succeeds, any queued `run_script` load re-reads the script before `end_session` and `_activate_load`.
 
-**One child process, N host sessions.** UI queues in the child are keyed by `session_id`. **Simple UI (current):** one focused view — opening a *different* target `end_session`s the previous one and sends `load`. Any dirty buffer (calc cell, Run Python Script, init script, or LaTeX) confirms first. Yes sends `request_save` on the old id, then loads the new buffer. Choosing No discards the edits. Cancel keeps the current editor. That replace-on-switch policy is UI, not the protocol. Extra windows later keep unfocused sessions in the map (see [Multiple editor views](#multiple-editor-views-windows-vs-tabs)).
+**One child process, N host sessions.** UI queues in the child are keyed by `session_id`. **Simple UI (current):** one focused view — opening a *different* target `end_session`s the previous one and sends `load`. A Run Script `load` for the same document during a run keeps the running session and changes its target; a Run Script `load` for another document never shares a session. Any dirty buffer (calc cell, Run Python Script, init script, or LaTeX) confirms first. Yes sends `request_save` on the old id, then loads the new buffer. Choosing No discards the edits. Cancel keeps the current editor. That replace-on-switch policy is UI, not the protocol. Extra windows later keep unfocused sessions in the map (see [Multiple editor views](#multiple-editor-views-windows-vs-tabs)).
 
 ---
 
