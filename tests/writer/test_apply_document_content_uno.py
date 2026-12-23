@@ -23,13 +23,16 @@ from tests.writer.doc_builders import (
     body_paragraphs,
     body_texts,
     find_first,
+    insert_named_table,
     list_redline_types,
     list_redlines,
     recording_as,
     reject_all_changes,
     reset_body,
     review_mode,
+    seed_styled_body,
     seed_three_paras,
+    strike_substring,
     tagged_runs,
 )
 from tests.writer.roundtrip import roundtrip
@@ -2129,7 +2132,6 @@ def test_full_document_refuses_shown_conditional_section_uno(ctx):
 def test_apply_content_refuses_crossing_deletion_and_handles_all_matches_uno(ctx):
     from plugin.doc.text_helpers import visible_range_text
     from plugin.tests.testing_utils import TestingFactory
-    from tests.writer.doc_builders import list_redlines, reject_all_changes, strike_substring
 
     tool = ApplyDocumentContent()
 
@@ -2240,7 +2242,6 @@ def test_apply_content_anchor_across_deletion_unless_recorded_uno(ctx):
     from plugin.framework.config import get_config, save
     from plugin.tests.testing_utils import TestingFactory
     from plugin.writer.apply_document_content import ApplyDocumentContent
-    from tests.writer.doc_builders import list_redlines, reject_all_changes, strike_substring
 
     tool = ApplyDocumentContent()
 
@@ -2582,7 +2583,6 @@ def test_user_recording_with_review_off_reports_tracked_uno(ctx):
     from plugin.framework.config import get_config, save
     from plugin.tests.testing_utils import TestingFactory
     from plugin.writer import review_authors
-    from tests.writer.doc_builders import list_redlines, reject_all_changes
 
     def _type_author_counts(doc):
         return Counter((r["type"], r["RedlineAuthor"]) for r in list_redlines(doc))
@@ -2638,7 +2638,6 @@ def test_recorded_whole_block_replace_does_not_claim_formatting_preserved_uno(ct
     """A recorded whole-paragraph plain replace over bold and plain runs gives the new text one run's look; say so."""
     from plugin.framework.config import get_config, save
     from plugin.framework.uno_context import enum_has_more
-    from tests.writer.doc_builders import accept_all_changes
 
     text = doc.getText()
     text.setString("The Supplier shall deliver the Goods within thirty days.")
@@ -2677,8 +2676,6 @@ def test_recorded_whole_block_replace_does_not_claim_formatting_preserved_uno(ct
 @roundtrip
 def test_apply_content_recorded_surgical_keeps_other_author_change_uno(ctx, doc):
     """apply_content with RecordChanges on and another author's change in the block edits surgically and keeps Alice's redlines."""
-    from tests.writer.doc_builders import accept_all_changes, list_redlines, recording_as, reject_all_changes, review_mode
-
     def seed():
         doc.getText().setString("Alpha beta gamma delta epsilon.")
         with recording_as(doc, ctx, "Alice"):
@@ -2796,7 +2793,6 @@ def test_apply_content_untracked_whole_paragraph_keeps_links_uno(ctx, doc):
 def test_search_edit_skips_table_of_contents_entries_uno(ctx, doc):
     """Renaming a heading by old_content edits the heading, not its TOC entry, which comes first."""
     from plugin.writer.specialized.indexes import IndexesCreate, IndexesListTocEntries
-    from tests.writer.doc_builders import reset_body
 
     reset_body(doc, ctx, "Definitions", "Body text.")
     heading = body_paragraphs(doc.getText())[0]
@@ -2946,7 +2942,6 @@ def test_search_edit_refuses_protected_and_linked_sections_uno(ctx):
 def _check_section_refusals(ctx, source_url):
     from plugin.framework.uno_context import create_property_value
     from plugin.tests.testing_utils import TestingFactory
-    from tests.writer.doc_builders import reset_body
 
     with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as source:
         source.getText().setString("Linked source text.")
@@ -3288,7 +3283,6 @@ def test_accepted_one_of_two_same_signature_paragraph_style_changes_is_flagged_u
 def test_apply_content_regex_refuses_crossing_deletion_unless_recorded_uno(ctx, doc):
     from plugin.framework.config import get_config, save
     from plugin.writer import review_authors
-    from tests.writer.doc_builders import list_redlines, reject_all_changes, strike_substring
 
     prev_mode = get_config("doc.agent_edit_review_mode")
     prev_author = review_authors.begin(ctx)
@@ -3344,7 +3338,6 @@ def test_apply_content_regex_refuses_crossing_deletion_unless_recorded_uno(ctx, 
 def test_apply_content_selection_refuses_crossing_deletion_unless_recorded_uno(ctx, doc):
     from plugin.framework.config import get_config, save
     from plugin.writer import review_authors
-    from tests.writer.doc_builders import list_redlines, reject_all_changes, strike_substring
 
     prev_mode = get_config("doc.agent_edit_review_mode")
     prev_author = review_authors.begin(ctx)
@@ -3996,7 +3989,6 @@ def test_full_document_refuses_leading_table_holding_pending_row_uno(ctx, doc):
 def test_full_document_refuses_leading_table_with_nested_pending_row_uno(ctx, doc):
     from plugin.doc.text_helpers import iter_elements
     from plugin.framework.uno_context import execute_dispatch, supports_service
-    from tests.writer.doc_builders import insert_named_table
 
     tctx = native_writer_tool_context(doc, ctx)
     tool = ApplyDocumentContent()
@@ -5190,7 +5182,6 @@ def test_full_document_refuses_uncarried_at_paragraph_image_and_allows_carried_u
 def test_full_document_and_multiblock_gate_refuses_breaks_sections_and_formatted_tables_uno(ctx, doc):
     """R4: full_document (and multi-block search) refuses direct breaks, formatted sections, and formatted tables."""
     from plugin.writer.get_document_content import GetDocumentContent
-    from tests.writer.doc_builders import body_paragraphs, insert_named_table, seed_styled_body
 
     tctx = native_writer_tool_context(doc, ctx)
     tool = ApplyDocumentContent()
@@ -5363,8 +5354,6 @@ def test_full_document_and_multiblock_gate_refuses_breaks_sections_and_formatted
 @with_native_doc("writer", reuse=False)
 def test_full_document_leading_tables_and_first_break_uno(ctx, doc):
     """full_document refuses formatted leading tables (body or section) and keeps a first-paragraph break."""
-    from tests.writer.doc_builders import body_paragraphs, insert_named_table, seed_styled_body
-
     tctx = native_writer_tool_context(doc, ctx)
     tool = ApplyDocumentContent()
     text = doc.getText()
@@ -5412,8 +5401,6 @@ def test_full_document_leading_tables_and_first_break_uno(ctx, doc):
 @with_native_doc("writer", reuse=False)
 def test_untracked_page_break_relax_and_rollback_uno(ctx, doc):
     """Untracked writes restore direct breaks on paragraph 2+ or roll back cleanly inside the undo group."""
-    from tests.writer.doc_builders import body_paragraphs, insert_named_table, seed_styled_body
-
     tctx = native_writer_tool_context(doc, ctx)
     tool = ApplyDocumentContent()
     text = doc.getText()
@@ -5873,7 +5860,6 @@ def test_full_document_numbering_lost_warns_when_labels_change_uno(ctx, doc):
     """HEADINGS-03: NUMBERING_LOST warns when an unnumbered heading gains a number on full_document."""
     from plugin.writer.get_document_content import GetDocumentContent
     from tests.writer.chapter_numbering_fixtures import enable_chapter_numbering
-    from tests.writer.doc_builders import body_paragraphs, seed_styled_body
 
     seed_styled_body(
         doc,

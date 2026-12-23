@@ -1,6 +1,7 @@
 
 import ast
 import inspect
+import sys
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -1055,9 +1056,6 @@ def test_append_warnings():
 
 
 def test_calc_tool_success_results_use_make_tool_ok():
-    import ast
-    from pathlib import Path
-
     repo_root = Path(__file__).resolve().parents[2]
     calc_root = repo_root / "plugin" / "calc"
     exempt_files = {
@@ -1109,8 +1107,6 @@ def test_calc_tool_success_results_use_make_tool_ok():
 
 def _uno_exception_arities() -> dict[tuple[str, str], int]:
     """Derive { (uno_module, class_name): member_count } from conftest's UNO exception stubs."""
-    import sys
-
     arities: dict[tuple[str, str], int] = {}
     for mod_name, mod in list(sys.modules.items()):
         if not mod_name.startswith("com.sun.star.") or mod is None:
@@ -1123,8 +1119,6 @@ def _uno_exception_arities() -> dict[tuple[str, str], int]:
 
 
 def _sys_modules_uno_exc(node: object, arities: dict[tuple[str, str], int]) -> int | None:
-    import ast
-
     if not isinstance(node, ast.Attribute) or not isinstance(node.value, ast.Subscript):
         return None
     sub = node.value
@@ -1145,8 +1139,6 @@ def _find_partial_uno_exception_calls(
     mod_uno_excs: dict[str, dict[str, int]],
 ) -> list[str]:
     """Return 'filename:lineno: ...' for UNO exception calls with partial positional args."""
-    import ast
-
     uno_mod_prefixes = {m for m, _ in arities}
 
     class _Visitor(ast.NodeVisitor):
@@ -1300,9 +1292,6 @@ def _find_partial_uno_exception_calls(
 
 def test_no_partial_uno_exception_calls():
     """UNO exception stubs take 0 or all positional args; partial calls hide behind broad excepts."""
-    import ast
-    from pathlib import Path
-
     arities = _uno_exception_arities()
     assert ("com.sun.star.uno", "RuntimeException") in arities
     repo_root = Path(__file__).resolve().parents[2]

@@ -18,7 +18,7 @@ import uno
 from plugin.doc.compound_undo import undo_titles
 from plugin.doc.text_helpers import iter_elements
 from plugin.framework import i18n
-from plugin.framework.uno_context import enum_has_more
+from plugin.framework.uno_context import enum_has_more, supports_service
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import (
     TestingFactory,
@@ -809,8 +809,6 @@ def _header_structure(header):
 @native_test
 @with_native_doc("writer")
 def test_header_table_shapes_cleared_and_trailing_para_style_uno(ctx, doc):
-    from plugin.doc.text_helpers import iter_elements
-
     style, _name = _style(doc)
     style.setPropertyValue("HeaderIsOn", True)
     header = style.getPropertyValue("HeaderText")
@@ -1332,8 +1330,6 @@ def test_header_table_cell_deleted_break_stays_deleted_uno(ctx, doc):
         res = _set(doc, ctx, "header", got["content"])
         assert res["status"] == "ok", res
         accept_all_changes(doc, ctx)
-        from plugin.framework.uno_context import supports_service
-
         live_tbl = next(el for el in iter_elements(header.createEnumeration()) if supports_service(el, "com.sun.star.text.TextTable"))
         paras = [el.getString() for el in iter_elements(live_tbl.getCellByName("A1").createEnumeration())]
         assert paras == ["FirstSecond"], paras
@@ -1598,8 +1594,6 @@ def test_header_struck_logo_blocks_disable_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_header_recorded_trailing_table_without_tail_clears_uno(ctx, doc):
-    from plugin.doc.text_helpers import iter_elements
-
     style, _name = _style(doc)
     style.setPropertyValue("HeaderIsOn", True)
     header = style.getPropertyValue("HeaderText")
@@ -1811,7 +1805,6 @@ def test_header_field_round_trip_keeps_spacing_uno(ctx):
 def test_header_read_joins_paragraphs_like_accept_uno(ctx):
     import re
     import uno
-    from plugin.doc.text_helpers import iter_elements
 
     def _block_tags_and_texts(html):
         return [

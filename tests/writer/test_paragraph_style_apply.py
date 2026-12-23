@@ -23,15 +23,13 @@ from plugin.tests.testing_utils import DisposedException
 from plugin.writer import paragraph_style_apply
 
 def test_summarize_char_overrides_is_json_safe_and_first_portion_wins():
-    from plugin.writer import paragraph_style_apply as fmt
-
     posture = type("FontSlant", (), {"__module__": "uno", "value": "ITALIC"})()
 
     overrides = [
         (object(), {"CharFontName": "Times New Roman", "CharHeight": 12.0, "CharLocale": object(), "CharPosture": posture}),
         (object(), {"CharFontName": "Courier"}),
     ]
-    summary = fmt._summarize_char_overrides(overrides)
+    summary = paragraph_style_apply._summarize_char_overrides(overrides)
 
     assert summary == {"CharFontName": "Times New Roman", "CharHeight": 12.0, "CharPosture": 2}
     assert "CharLocale" not in summary  # UNO struct -> not serialisable, left out
@@ -39,8 +37,6 @@ def test_summarize_char_overrides_is_json_safe_and_first_portion_wins():
 
 def test_summarize_char_overrides_reports_asian_complex():
     """style_props clears Asian/Complex font slots; the report must say so (honest, not silent)."""
-    from plugin.writer import paragraph_style_apply as fmt
-
     overrides = [(object(), {
         "CharFontName": "Times New Roman",
         "CharFontNameAsian": "SimSun",
@@ -49,7 +45,7 @@ def test_summarize_char_overrides_reports_asian_complex():
         "CharHeightAsian": 10.5,
         "CharHeightComplex": 11.0,
     })]
-    summary = fmt._summarize_char_overrides(overrides)
+    summary = paragraph_style_apply._summarize_char_overrides(overrides)
 
     assert summary["CharFontNameAsian"] == "SimSun"
     assert summary["CharFontNameComplex"] == "Tahoma"
@@ -58,8 +54,6 @@ def test_summarize_char_overrides_reports_asian_complex():
 
 
 def _make_style_doc(style_default=100):
-    from unittest.mock import MagicMock
-
     doc = MagicMock()
     para_styles = MagicMock()
     doc.getStyleFamilies.return_value.getByName.return_value = para_styles
@@ -70,8 +64,6 @@ def _make_style_doc(style_default=100):
 
 
 def _make_prop_info(*names):
-    from unittest.mock import MagicMock
-
     props = []
     for name in names:
         prop = MagicMock()
@@ -90,8 +82,6 @@ def _batch_reads(portion):
 
 
 def _make_para(portions, style_name="Standard"):
-    from unittest.mock import MagicMock
-
     para = MagicMock()
     para.supportsService.side_effect = lambda s: s == "com.sun.star.text.Paragraph"
     para.getPropertyValue.side_effect = lambda name: style_name if name == "ParaStyleName" else None
@@ -103,8 +93,6 @@ def _make_para(portions, style_name="Standard"):
 
 
 def _make_style_cursor(paras):
-    from unittest.mock import MagicMock
-
     cursor = MagicMock()
     doc_enum = MagicMock()
     doc_enum.hasMoreElements.side_effect = [True] * len(paras) + [False]
@@ -115,9 +103,6 @@ def _make_style_cursor(paras):
 
 
 def test_apply_paragraph_style_preserving_direct_char_caches_style_and_props():
-    from unittest.mock import MagicMock
-    from plugin.writer import paragraph_style_apply as fmt
-
     doc, para_styles, style = _make_style_doc(style_default="DefaultVal")
     prop_set_info = _make_prop_info("CharWeight")
 
@@ -139,14 +124,14 @@ def test_apply_paragraph_style_preserving_direct_char_caches_style_and_props():
     para2 = _make_para([portion3])
 
     style_cache = {}
-    fmt.apply_paragraph_style_preserving_direct_char(doc, _make_style_cursor([para1]), "Heading 1", style_cache=style_cache)
+    paragraph_style_apply.apply_paragraph_style_preserving_direct_char(doc, _make_style_cursor([para1]), "Heading 1", style_cache=style_cache)
 
     portion1.getPropertySetInfo.assert_called_once()
     portion2.getPropertySetInfo.assert_not_called()
     assert style.getPropertyValue.call_count == 1  # once for CharWeight
     assert para_styles.getByName.call_count == 1
 
-    fmt.apply_paragraph_style_preserving_direct_char(doc, _make_style_cursor([para2]), "Heading 1", style_cache=style_cache)
+    paragraph_style_apply.apply_paragraph_style_preserving_direct_char(doc, _make_style_cursor([para2]), "Heading 1", style_cache=style_cache)
 
     # para_styles.getByName should NOT be called again for "Standard"
     assert para_styles.getByName.call_count == 1
@@ -154,10 +139,7 @@ def test_apply_paragraph_style_preserving_direct_char_caches_style_and_props():
 
 
 def test_apply_paragraph_style_capture_failure_and_disposal():
-    from unittest.mock import MagicMock
-    import pytest
     from plugin.framework.errors import DocumentDisposedError
-    from plugin.writer import paragraph_style_apply as fmt
 
     doc, _para_styles, _style = _make_style_doc()
     info = _make_prop_info("CharWeight", "CharHeight")
@@ -176,7 +158,7 @@ def test_apply_paragraph_style_capture_failure_and_disposal():
     _batch_reads(portion)
     portion.getPropertySetInfo.return_value = info
 
-    rep = fmt.apply_paragraph_style_preserving_direct_char(
+    rep = paragraph_style_apply.apply_paragraph_style_preserving_direct_char(
         doc, _make_style_cursor([_make_para([portion])]), "Heading 1", clear_direct="none"
     )
     assert rep.get("capture_incomplete") is True
@@ -190,13 +172,10 @@ def test_apply_paragraph_style_capture_failure_and_disposal():
     portion_disp.getPropertySetInfo.return_value = info
 
     with pytest.raises(DocumentDisposedError):
-        fmt.apply_paragraph_style_preserving_direct_char(doc, _make_style_cursor([_make_para([portion_disp])]), "Heading 1")
+        paragraph_style_apply.apply_paragraph_style_preserving_direct_char(doc, _make_style_cursor([_make_para([portion_disp])]), "Heading 1")
 
 
 def test_apply_paragraph_style_restore_failure_is_not_capture_incomplete():
-    from unittest.mock import MagicMock
-    from plugin.writer import paragraph_style_apply as fmt
-
     doc, _para_styles, _style = _make_style_doc()
     info = _make_prop_info("CharWeight")
 
@@ -209,7 +188,7 @@ def test_apply_paragraph_style_restore_failure_is_not_capture_incomplete():
     restore_cursor.setPropertyValue.side_effect = RuntimeError("read-only")
     portion.getText.return_value.createTextCursorByRange.return_value = restore_cursor
 
-    rep = fmt.apply_paragraph_style_preserving_direct_char(
+    rep = paragraph_style_apply.apply_paragraph_style_preserving_direct_char(
         doc, _make_style_cursor([_make_para([portion])]), "Heading 1", clear_direct="none"
     )
     assert rep.get("capture_incomplete") is not True
@@ -219,9 +198,6 @@ def test_apply_paragraph_style_restore_failure_is_not_capture_incomplete():
 
 
 def test_apply_paragraph_style_negative_caches_failed_property_set_info():
-    from unittest.mock import MagicMock
-    from plugin.writer import paragraph_style_apply as fmt
-
     doc, _para_styles, _style = _make_style_doc()
 
     portion = MagicMock()
@@ -230,10 +206,10 @@ def test_apply_paragraph_style_negative_caches_failed_property_set_info():
     portion.getPropertySetInfo.return_value = None
 
     style_cache = {}
-    rep1 = fmt.apply_paragraph_style_preserving_direct_char(
+    rep1 = paragraph_style_apply.apply_paragraph_style_preserving_direct_char(
         doc, _make_style_cursor([_make_para([portion])]), "Heading 1", style_cache=style_cache
     )
-    rep2 = fmt.apply_paragraph_style_preserving_direct_char(
+    rep2 = paragraph_style_apply.apply_paragraph_style_preserving_direct_char(
         doc, _make_style_cursor([_make_para([portion])]), "Heading 1", style_cache=style_cache
     )
 
@@ -245,9 +221,6 @@ def test_apply_paragraph_style_negative_caches_failed_property_set_info():
 
 
 def test_capture_direct_char_overrides_counts_one_failure_and_continues():
-    from unittest.mock import MagicMock
-    from plugin.writer import paragraph_style_apply as fmt
-
     doc, _para_styles, _style = _make_style_doc()
 
     # Para 1: getPropertyValue("ParaStyleName") raises RuntimeError
@@ -264,7 +237,7 @@ def test_capture_direct_char_overrides_counts_one_failure_and_continues():
 
     para2 = _make_para([portion])
 
-    overrides, failures, notes = fmt._capture_direct_char_overrides(doc, _make_style_cursor([para1, para2]), {})
+    overrides, failures, notes = paragraph_style_apply._capture_direct_char_overrides(doc, _make_style_cursor([para1, para2]), {})
     assert len(overrides) == 1
     assert failures == 1
     assert notes == []
@@ -272,9 +245,6 @@ def test_capture_direct_char_overrides_counts_one_failure_and_continues():
 
 
 def test_capture_direct_char_overrides_descends_into_table_cells():
-    from unittest.mock import MagicMock
-    from plugin.writer import paragraph_style_apply as fmt
-
     doc, _para_styles, _style = _make_style_doc()
     info = _make_prop_info("CharWeight")
     portion = MagicMock()
@@ -296,7 +266,7 @@ def test_capture_direct_char_overrides_descends_into_table_cells():
         (_ for _ in ()).throw(RuntimeError("bad cell")) if name == "A1" else cell_ok
     )
 
-    overrides, failures, notes = fmt._capture_direct_char_overrides(doc, _make_style_cursor([table]), {})
+    overrides, failures, notes = paragraph_style_apply._capture_direct_char_overrides(doc, _make_style_cursor([table]), {})
     assert len(overrides) == 1
     assert failures == 1
     assert notes == []
@@ -459,8 +429,6 @@ def test_capture_direct_char_overrides_reads_singly_when_the_batch_fails(batch: 
 
 
 def test_paragraph_revert_states_incomplete_walk_and_enum_error():
-    from plugin.writer import paragraph_style_apply as fmt
-
     table = MagicMock()
     table.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextTable"
     table.getCellNames.side_effect = RuntimeError("table cell read failed")
@@ -472,7 +440,7 @@ def test_paragraph_revert_states_incomplete_walk_and_enum_error():
     cursor.createEnumeration.side_effect = [MagicMock(hasMoreElements=MagicMock(return_value=False)), doc_enum]
 
     doc, _para_styles, _style = _make_style_doc()
-    rep = fmt.apply_paragraph_style_preserving_direct_char(
+    rep = paragraph_style_apply.apply_paragraph_style_preserving_direct_char(
         doc, cursor, "Heading 1", clear_direct="none", author="Alice Smith"
     )
     assert rep["tracked"] is False
@@ -482,7 +450,7 @@ def test_paragraph_revert_states_incomplete_walk_and_enum_error():
     bad_cursor = MagicMock()
     bad_cursor.createEnumeration.side_effect = RuntimeError("enum failed")
     with pytest.raises(RuntimeError, match="enum failed"):
-        fmt.paragraph_revert_states(bad_cursor, "Heading 1")
+        paragraph_style_apply.paragraph_revert_states(bad_cursor, "Heading 1")
 
 
 def _fake_portion(kind: str, *, text: str = "", is_start: bool = True, ident: str = "1") -> MagicMock:
@@ -686,8 +654,6 @@ def test_paragraph_revert_states_skips_void_values_and_names_unrestorable():
 
 
 def test_flag_stacked_format_redlines_skips_walk_without_paragraph_format():
-    from plugin.writer import paragraph_style_apply as fmt
-
     rl = MagicMock()
     rl.getPropertyValue.side_effect = lambda name: "Format" if name == "RedlineType" else None
     enum = MagicMock()
@@ -701,21 +667,20 @@ def test_flag_stacked_format_redlines_skips_walk_without_paragraph_format():
 
     cursor = MagicMock()
     res: dict[str, object] = {"status": "ok"}
-    fmt.flag_stacked_format_redlines(res, doc, [cursor])
+    paragraph_style_apply.flag_stacked_format_redlines(res, doc, [cursor])
 
     cursor.getText.assert_not_called()
     assert res == {"status": "ok"}
 
 
 def test_flag_stacked_format_redlines_holds_redlines_until_scan_ends():
-    from plugin.writer import paragraph_style_apply as fmt
     from tests.writer.doc_builders import streaming_redlines_probe
 
     redlines, released, seen_released_during_scan = streaming_redlines_probe()
     doc = MagicMock()
     doc.getRedlines.return_value = redlines
     res: dict[str, object] = {"status": "ok"}
-    fmt.flag_stacked_format_redlines(res, doc, [MagicMock()])
+    paragraph_style_apply.flag_stacked_format_redlines(res, doc, [MagicMock()])
 
     assert seen_released_during_scan == [False]
     assert released == [True]

@@ -11,6 +11,13 @@ import time
 
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
+from tests.writer.doc_builders import (
+    body_texts,
+    list_redlines,
+    recording_as,
+    reject_all_changes,
+    reset_body,
+)
 
 
 def _align_second() -> None:
@@ -31,7 +38,6 @@ def test_edit_in_same_second_as_untagged_table_insert_is_fully_tagged_uno(ctx, d
     from plugin.framework.config import get_config, save
     from plugin.writer.apply_document_content import ApplyDocumentContent
     from plugin.writer.review_scan import is_agent_token
-    from tests.writer.doc_builders import list_redlines, reject_all_changes
 
     prev = get_config("doc.agent_edit_review_mode")
     tctx = TestingFactory.create_context(
@@ -84,7 +90,6 @@ def test_all_matches_after_stacked_delete_tags_later_matches_uno(ctx, doc):
     from plugin.writer import review_authors
     from plugin.writer.apply_document_content import ApplyDocumentContent
     from plugin.writer.inline_review import _resolve_all_agent_changes
-    from tests.writer.doc_builders import body_texts, reject_all_changes
 
     _para_break = uno.getConstantByName("com.sun.star.text.ControlCharacter.PARAGRAPH_BREAK")
     prev = get_config("doc.agent_edit_review_mode")
@@ -141,7 +146,6 @@ def test_new_redlines_since_keeps_same_second_untagged_agent_insert_uno(ctx, doc
     """A new untagged WriterAgent Insert dated the same second as an old one is this edit's, not a split piece."""
     from plugin.writer.review_authors import INSERT_AUTHOR
     from plugin.writer.review_scan import new_redlines_since, snapshot_redline_ids
-    from tests.writer.doc_builders import list_redlines, recording_as, reset_body
 
     for _attempt in range(3):
         reset_body(doc, ctx, "Head.", "Tail.")

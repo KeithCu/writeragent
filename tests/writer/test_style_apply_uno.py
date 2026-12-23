@@ -30,6 +30,7 @@ from tests.writer.doc_builders import (
     body_paragraphs,
     body_texts,
     find_first,
+    insert_named_table,
     list_redline_types,
     list_redlines,
     recording_as,
@@ -842,7 +843,6 @@ def test_apply_char_style_crossing_deletion_recording_vs_off_uno(ctx, doc):
 
     # Multi-paragraph needle across a deletion is also refused while recording.
     text.setString("First OLD\rSecond")
-    from tests.writer.doc_builders import strike_substring
     strike_substring(doc, text, "OLD")
     doc.setPropertyValue("RecordChanges", True)
     try:
@@ -1303,7 +1303,6 @@ def test_style_format_text_flags_link_retarget_and_foreign_insertion_uno(ctx, do
 def test_selection_format_refuses_recorded_format_over_deletion_uno(ctx, doc):
     from plugin.framework.config import get_config, save
     from plugin.writer import review_authors
-    from tests.writer.doc_builders import list_redlines
 
     prev_mode = get_config("doc.agent_edit_review_mode")
     prev_author = review_authors.begin(ctx)
@@ -1535,8 +1534,6 @@ def test_all_matches_style_tools_report_skipped_crossing_matches_uno(ctx, doc):
 @with_native_doc("writer", reuse=False)
 def test_style_tools_refuse_protected_content_uno(ctx, doc):
     """apply_style and style_format_text refuse protected sections/cells and skip them on all_matches."""
-    from tests.writer.doc_builders import insert_named_table
-
     reset_body(doc, ctx, "Seller one.", "Seller two.", "After.")
     ps = body_paragraphs(doc.getText())
     sec = doc.createInstance("com.sun.star.text.TextSection")

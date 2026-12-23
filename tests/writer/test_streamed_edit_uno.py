@@ -21,7 +21,10 @@ from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
 from plugin.writer.editselection import do_edit_selection
-from plugin.writer.streamed_edit import WriterStreamedRewriteSession
+from plugin.writer.streamed_edit import (
+    WriterStreamedAppendSession,
+    WriterStreamedRewriteSession,
+)
 from tests.writer.doc_builders import (
     accept_all_changes,
     find_first,
@@ -38,7 +41,6 @@ from tests.writer.roundtrip import snapshot
 def test_stream_chunk_and_finish_after_close_do_not_crash_uno(ctx, doc):
     from plugin.framework.errors import DocumentDisposedError, document_is_disposed
     from plugin.tests.testing_utils import TestingFactory
-    from plugin.writer.streamed_edit import WriterStreamedRewriteSession
 
     closable = TestingFactory.create_native_doc(ctx, doc_type="writer", hidden=True)
     try:
@@ -188,8 +190,6 @@ def _build_multi_para(doc, ctx):
 @native_test
 @with_native_doc("writer")
 def test_streamed_rewrite_multi_paragraph_reject_restores_uno(ctx, doc):
-    from plugin.writer.streamed_edit import WriterStreamedRewriteSession
-
     for track_reviewable, rec in ((True, False), (False, True)):
         rng = _build_multi_para(doc, ctx)
         orig_shape = _shape(doc)
@@ -222,8 +222,6 @@ def test_streamed_rewrite_multi_paragraph_reject_restores_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_streamed_rewrite_objects_reject_restores_uno(ctx, doc):
-    from plugin.writer.streamed_edit import WriterStreamedRewriteSession
-
     reset_body(doc, ctx, "Before link text bold after.")
     text = doc.getText()
     cur = text.createTextCursor()
@@ -294,8 +292,6 @@ def test_streamed_rewrite_objects_reject_restores_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_streamed_append_never_writes_selection_uno(ctx, doc):
-    from plugin.writer.streamed_edit import WriterStreamedAppendSession
-
     for track_reviewable, rec in ((True, False), (False, True), (False, False)):
         rng = _build_multi_para(doc, ctx)
         orig_shape = _shape(doc)
@@ -321,8 +317,6 @@ def test_streamed_sessions_refuse_table_and_any_redline_uno(ctx, doc):
     from plugin.writer.streamed_edit import (
         TableInSelection,
         TrackedChangesInSelection,
-        WriterStreamedAppendSession,
-        WriterStreamedRewriteSession,
     )
 
     reset_body(doc, ctx, "Before table", "After table")
@@ -376,8 +370,6 @@ def test_streamed_sessions_refuse_table_and_any_redline_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_streamed_rewrite_preserve_breaks_untracked_uno(ctx, doc):
-    from plugin.writer.streamed_edit import WriterStreamedRewriteSession
-
     reset_body(doc, ctx, "Old one.", "Old two.")
     text = doc.getText()
     sel = text.createTextCursor()
@@ -397,8 +389,6 @@ def test_streamed_rewrite_preserve_breaks_untracked_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_streamed_rewrite_preserve_breaks_mid_document_uno(ctx, doc):
-    from plugin.writer.streamed_edit import WriterStreamedRewriteSession
-
     reset_body(doc, ctx, "Intro para.", "Target one.", "Target two.", "Outro para.")
     start_hit = find_first(doc, "Target one.")
     end_hit = find_first(doc, "Target two.")
@@ -430,8 +420,6 @@ def test_streamed_rewrite_preserve_breaks_mid_document_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_streamed_rewrite_preserve_breaks_mid_document_recorded_uno(ctx, doc):
-    from plugin.writer.streamed_edit import WriterStreamedRewriteSession
-
     text = doc.getText()
 
     def _run_rewrite(track_reviewable: bool, rec: bool) -> None:
@@ -500,8 +488,6 @@ def test_streamed_rewrite_preserve_breaks_mid_document_recorded_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_streamed_rewrite_scaffold_only_output_leaves_document_uno(ctx, doc):
-    from plugin.writer.streamed_edit import WriterStreamedRewriteSession
-
     for track_reviewable in (False, True):
         reset_body(doc, ctx, "Untouched text.")
         text = doc.getText()
@@ -545,7 +531,6 @@ def test_streamed_rewrite_finish_with_no_chunks_undoes_preview_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_streamed_rewrite_user_typing_midstream_is_recorded_uno(ctx, doc):
-    from plugin.writer.streamed_edit import WriterStreamedRewriteSession
     from plugin.writer.review_scan import is_agent_token
 
     reset_body(doc, ctx, "Target line.", "Outro para.")
@@ -591,8 +576,6 @@ def test_streamed_rewrite_user_typing_midstream_is_recorded_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_streamed_rewrite_abort_clears_redo_uno(ctx, doc):
-    from plugin.writer.streamed_edit import WriterStreamedRewriteSession
-
     reset_body(doc, ctx, "Original text.")
     text = doc.getText()
     sel = text.createTextCursor()

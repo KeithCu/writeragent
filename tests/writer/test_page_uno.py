@@ -30,7 +30,7 @@ from plugin.tests.testing_utils import (
     writer_services_tool_context,
 )
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
-from tests.writer.doc_builders import accept_all_changes, reject_all_changes
+from tests.writer.doc_builders import accept_all_changes, list_redlines, reject_all_changes
 
 from plugin.writer.images.image_tools import (
     _file_url_for_path,
@@ -1510,7 +1510,6 @@ def test_set_header_refuses_unrecorded_rewrite_over_pending_changes_uno(ctx, doc
 @with_native_doc("writer", reuse=False)
 def test_set_header_in_record_mode_is_tracked_and_rejects_uno(ctx, doc):
     from plugin.framework.config import get_config, save
-    from tests.writer.doc_builders import list_redlines
 
     prev = get_config("doc.agent_edit_review_mode")
     save({"doc.agent_edit_review_mode": "record"})

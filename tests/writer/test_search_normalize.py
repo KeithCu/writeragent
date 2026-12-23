@@ -3,6 +3,8 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Literal-search folding, normalization and LibreOffice regex escaping."""
+import re
+
 import pytest
 
 from plugin.writer.search_normalize import (
@@ -46,8 +48,6 @@ def test_escape_for_lo_regex_expands_ascii_space_runs():
 
 @pytest.mark.parametrize("needle", ["one\ntwo", "one \n two"])
 def test_escape_for_lo_regex_line_break_ignores_adjacent_spaces(needle):
-    import re
-
     pattern = escape_for_lo_regex(needle, fold=False)
     for hay in ("one \n two", "one\ntwo", "one\u00a0\n\ttwo"):
         assert re.fullmatch(pattern, hay), hay
@@ -56,8 +56,6 @@ def test_escape_for_lo_regex_line_break_ignores_adjacent_spaces(needle):
 
 @pytest.mark.parametrize("needle", ["one\n\ntwo", "one \n \n two"])
 def test_escape_for_lo_regex_consecutive_line_breaks(needle):
-    import re
-
     pattern = escape_for_lo_regex(needle, fold=False)
     for hay in ("one \n \n two", "one\n\ntwo", "one \n\t\ntwo"):
         assert re.fullmatch(pattern, hay), hay
