@@ -56,6 +56,7 @@ from .calc_functions_util import (
     is_calc_error,
     is_range_blank,
     is_coded_error,
+    lazy_value,
     logical_bits,
     match_criteria,
     multi_criteria_mask,
@@ -927,7 +928,7 @@ def choose(index: Any, *args: Any) -> Any:
     if 1 <= idx <= len(args):
         picked = args[idx - 1]
         # A computed option arrives as a function, so only the picked one runs, as in Calc.
-        return picked() if callable(picked) and not isinstance(picked, CalcRange) else picked
+        return lazy_value(picked)
     return float("nan")
 
 

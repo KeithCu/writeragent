@@ -546,16 +546,6 @@ def _fold_if(pairs: list[str], default: str, cond_of: Callable[[str], str]) -> s
     return res
 
 
-def _emit_switch(args: list[str]) -> str:
-    expr = args[0]
-    pairs = args[1:]
-    if len(pairs) % 2 == 1:
-        default, cases = pairs[-1], pairs[:-1]
-    else:
-        default, cases = "calc.na()", pairs
-    return _fold_if(cases, default, lambda val: f"calc.is_case({expr}, {val})")
-
-
 def _emit_ifs(args: list[str]) -> str:
     if len(args) % 2 != 0:
         raise TranslationError("UNSUPPORTED_ARITY", "IFS arity")
@@ -899,9 +889,9 @@ def _text_arg_positions(name: str, node: FunctionNode) -> list[int]:
 
 # Functions that return a reference: SUM skips the text of the cell they point at.
 _REFERENCE_FUNCTIONS = frozenset({"INDEX", "OFFSET", "INDIRECT", "XLOOKUP"})
-# Arguments that Calc evaluates only when it returns them: the fallback of IFERROR and IFNA, and
-# the options of CHOOSE. IF, IFS and SWITCH become Python conditionals, which are lazy already.
-_LAZY_ARGS: dict[str, slice] = {"IFERROR": slice(1, 2), "IFNA": slice(1, 2), "CHOOSE": slice(1, None)}
+# Arguments that Calc evaluates only when needed: the fallback of IFERROR and IFNA, the options of
+# CHOOSE, and the cases and results of SWITCH. IF and IFS become Python conditionals, which are lazy already.
+_LAZY_ARGS: dict[str, slice] = {"IFERROR": slice(1, 2), "IFNA": slice(1, 2), "CHOOSE": slice(1, None), "SWITCH": slice(1, None)}
 # Functions that return one of their arguments, by position.
 _BRANCH_ARGS: dict[str, slice] = {
     "IF": slice(1, 3), "IFERROR": slice(0, 2), "IFNA": slice(0, 2), "CHOOSE": slice(1, None),
@@ -1205,7 +1195,7 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     # Omitted IF else-branch is FALSE in Excel and Calc; arity must allow two-arg IF(cond; val).
     "IF": _arity("IF", 2, 3, lambda a: f"({a[1]} if {a[0]} else False)" if len(a) == 2 else f"({a[1]} if {a[0]} else {a[2]})"),
     "IFS": _arity("IFS", 2, None, _emit_ifs),
-    "SWITCH": _arity("SWITCH", 2, None, _emit_switch),
+    "SWITCH": _calc("switch", 3),
     "AND": _calc("and_", 1, None),
     "OR": _calc("or_", 1, None),
     # Text

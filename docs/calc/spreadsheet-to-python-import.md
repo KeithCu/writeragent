@@ -90,7 +90,7 @@ These keep their Calc formula. In the first group that is a choice, because a Py
 
 | Formula | Why |
 | --- | --- |
-| `ISTEXT` or `ISLOGICAL` of one cell, `=ISBLANK(A1)` alone, a named single cell tested for blank or passed to `SWITCH`, more than three `ISBLANK` tests of single cells in one formula | One empty cell reaches `=PY()` as `0` |
+| `ISTEXT` or `ISLOGICAL` of one cell, `=ISBLANK(A1)` alone, a named single cell tested for blank or passed to `SWITCH` (except when the switched value is logical, as in `SWITCH(TRUE();RATE;…)`), more than three `ISBLANK` tests of single cells in one formula | One empty cell reaches `=PY()` as `0` |
 | `IFERROR(A1;…)`, `IFNA(A1;…)`, `ISERROR(A1)`, `ISERR(A1)`, `ISNA(A1)` | An error in `A1` stops `=PY()` before the code runs. `IFERROR(A1/B1;0)` converts, and catches the errors its own calculation makes |
 | `SUBTOTAL`, and `AGGREGATE` with options other than 4 and 6 | They skip filtered rows and other subtotals, which `=PY()` cannot see |
 | Text written straight into `SUM`, `PRODUCT`, `MAXA` and similar; `COUNT` of a calculated range | Calc's rules there differ from those for cells |
@@ -118,8 +118,8 @@ The report gives each cell that stayed native a reason: `UNSUPPORTED_FUNCTION`, 
 
 ## How values are kept the same as in Calc
 
-- **Empty cells.** One empty cell arrives as `0`; an empty cell in a range arrives as `None`, or as NaN in a numeric range of 100 cells or more. So a formula that compares a cell with `""`, joins it with `&`, looks it up, or switches on it (`SWITCH` cell and case cells) passes it as the one-cell range `A2:A2`, which arrives empty. `ISBLANK` of a cell inside a larger formula is passed as Calc's own `ISBLANK(A2)`. An empty cell that `INDEX`, `XLOOKUP`, `VLOOKUP`, `HLOOKUP` or `LOOKUP` finds is 0 in arithmetic and `""` as text; alone, the first two show 0 and the others an empty cell, as in Calc. In `MATCH` and `SWITCH`, an empty cell that `VLOOKUP`, `HLOOKUP` or `LOOKUP` found counts as 0 while one from `INDEX` or `XLOOKUP` stays empty.
-- **Comparing.** `calc.compare` follows Calc: an empty cell equals both `0` and `""`, text compares without case (unless the document says otherwise), and any number is less than any text. `SWITCH` uses `calc.is_case`, where the switched value decides whether cases compare as text (always case-insensitive) or as numbers.
+- **Empty cells.** One empty cell arrives as `0`; an empty cell in a range arrives as `None`, or as NaN in a numeric range of 100 cells or more. So a formula that compares a cell with `""`, joins it with `&`, looks it up, or switches on it (`SWITCH` cell and case cells, except when the switched value is logical) passes it as the one-cell range `A2:A2`, which arrives empty; an error in a cell passed as `A2:A2` shows `Err:504` instead of its own error. `ISBLANK` of a cell inside a larger formula is passed as Calc's own `ISBLANK(A2)`. An empty cell that `INDEX`, `XLOOKUP`, `VLOOKUP`, `HLOOKUP` or `LOOKUP` finds is 0 in arithmetic and `""` as text; alone, the first two show 0 and the others an empty cell, as in Calc. In `MATCH`, an empty cell found by `VLOOKUP`, `HLOOKUP` or `LOOKUP` counts as 0 and one from `INDEX` or `XLOOKUP` stays empty. The same holds for the switched value of `SWITCH`. An empty case counts as 0 when the switched value is a number and as `""` when it is text.
+- **Comparing.** `calc.compare` follows Calc: an empty cell equals both `0` and `""`, text compares without case (unless the document says otherwise), and any number is less than any text. `SWITCH` uses `calc.switch`, where the switched value decides whether cases compare as text (always case-insensitive) or as numbers, and a case that fails is skipped unless the switched value is 0 or empty.
 - **Arithmetic with text and ranges.** A cell that holds text is read as a number, as Calc does (`calc.num`). A range in arithmetic goes through `calc.arith_cells`: empty is 0, text is `#VALUE!`, an error stays that error.
 - **Logic.** `calc.and_` and `calc.or_` skip text and empty cells in ranges. TRUE counts as 1 in arithmetic.
 - **Errors.** A calculation that fails gives Calc's error for it, and `calc.iferror`, `calc.ifna` and `calc.iserror` catch those inside the formula.
@@ -130,7 +130,7 @@ The report gives each cell that stayed native a reason: `UNSUPPORTED_FUNCTION`, 
 
 ## The `calc.*` helpers
 
-Where plain Python would give a different answer from Calc, the code calls a helper: `calc.sumif`, `calc.xlookup`, `calc.networkdays`. There are 371, in `plugin/scripting/venv/calc_functions_*.py`, and any `=PY()` cell or script in WriterAgent can use them. `calc` is there without an import, like `np` and `pd`.
+Where plain Python would give a different answer from Calc, the code calls a helper: `calc.sumif`, `calc.xlookup`, `calc.networkdays`. There are 373, in `plugin/scripting/venv/calc_functions_*.py`, and any `=PY()` cell or script in WriterAgent can use them. `calc` is there without an import, like `np` and `pd`.
 
 Some have no Calc function of their own and are useful in hand-written code:
 

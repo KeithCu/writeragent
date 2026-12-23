@@ -894,7 +894,8 @@ def _find_match_index(
     # dtype=object keeps numbers as numbers. Text matches case-insensitively.
     # A text match_mode or search_mode is left to the worker exception path, which returns #VALUE!.
     l_flat = np.asarray(lookup_arr, dtype=object).ravel()
-    indices = list(range(len(l_flat)))
+    # A number never matches a text cell, while the text "5" does match the number 5.
+    indices = [i for i in range(len(l_flat)) if isinstance(lookup_val, str) or not isinstance(l_flat[i], str)]
     if search_mode == -1:
         indices.reverse()
     mm = match_mode

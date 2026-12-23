@@ -1386,6 +1386,53 @@ def test_switch_multi_arg_errors_and_ranges():
     assert named_case.ok is False and named_case.reason == "UNSUPPORTED_FUNCTION"
 
 
+def test_switch_lazy_cases_error_text_and_compare_token(monkeypatch):
+    def _eval(formula: str, data: object = None) -> object:
+        res = translate_formula(formula, "C1")
+        assert res.ok and res.code is not None
+        ns: dict[str, object] = {"data": data, "np": np, "calc": calc}
+        exec(f"result = {res.code}", ns)
+        return ns["result"]
+
+    # Failing computed case is skipped unless switched value is 0 or "".
+    assert _eval('=SWITCH(2;1;"a";1/0;"b";"c")') == "c"
+    with pytest.raises(ZeroDivisionError):
+        _eval('=SWITCH(0;1;"a";1/0;"b";"c")')
+    with pytest.raises(ZeroDivisionError):
+        _eval('=SWITCH("";1;"a";1/0;"b";"c")')
+
+    # Out-of-bounds INDEX comparison in a logical-valued case is skipped when value != 0,
+    # and keeps #REF! (not #VALUE!) when FALSE() matches the 0.0 fallback.
+    two_cells = CalcRange([[1.0], [2.0]])
+    assert _eval('=SWITCH(1;INDEX(A1:A2;9)="x";10;20)', two_cells) == 20
+    with pytest.raises(CalcErrorValue) as ref_exc:
+        _eval('=SWITCH(FALSE();INDEX(A1:A2;9)="x";10;20)', two_cells)
+    assert ref_exc.value.token == "#REF!"
+
+    # Switched value evaluates once across all cases.
+    calls = 0
+
+    def _fixed_randint(_low: object, _high: object) -> int:
+        nonlocal calls
+        calls += 1
+        return 3
+
+    monkeypatch.setattr(np.random, "randint", _fixed_randint)
+    assert _eval('=SWITCH(RANDBETWEEN(1;3);1;"a";2;"b";3;"c")') == "c"
+    assert calls == 1
+
+    # Error-spelled cell text found by INDEX or VLOOKUP stays text in SWITCH and comparisons.
+    na_col = CalcRange([["#N/A"], ["ok"]])
+    na_table = CalcRange([[1.0, "#N/A"], [2.0, "ok"]])
+    assert _eval('=SWITCH(INDEX(A1:A2;1);"#N/A";1;0)', na_col) == 1
+    assert _eval('=SWITCH(VLOOKUP(1;A1:B2;2;0);"#N/A";1;0)', na_table) == 1
+    assert _eval('=INDEX(A1:A2;1)="#N/A"', na_col) is True
+
+    # ScSwitch_MS requires at least three arguments.
+    two_arg = translate_formula("=SWITCH(A1;1)", "C1")
+    assert two_arg.ok is False and two_arg.reason == "UNSUPPORTED_ARITY"
+
+
 def test_switch_logical_switched_value():
     def _eval(formula: str, data: object) -> object:
         res = translate_formula(formula, "C1")

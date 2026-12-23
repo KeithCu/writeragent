@@ -238,9 +238,23 @@ def is_empty_in(cell: Any, source: Any) -> bool:
     return cell is None or (isinstance(source, CalcRange) and source.shape != (1, 1) and is_range_blank(cell))
 
 
+def lazy_value(val: Any) -> Any:
+    """Call a deferred argument (passed as a function so Calc's short-circuiting holds), or return any other value unchanged."""
+    return val() if callable(val) and not isinstance(val, CalcRange) else val
+
+
 def found_cell(cell: Any, source: Any, empty: type[EmptyCell] = EmptyCell) -> Any:
-    """The cell a lookup found in the range or array ``source``: ``empty()`` for an empty one."""
-    return empty() if is_empty_in(cell, source) else cell
+    """The cell a lookup found in the range or array ``source``: ``empty()`` for an empty one.
+
+    A string in a ``CalcRange`` that spells a Calc error is returned as ``CalcText``: on stock Calc
+    a real error cell in a range stops ``=PY()`` before Python runs (``docs/calc/py-data-shapes.md``),
+    so a string there is always text.
+    """
+    if is_empty_in(cell, source):
+        return empty()
+    if isinstance(source, CalcRange) and isinstance(cell, str) and is_error_token(cell):
+        return CalcText(cell)
+    return cell
 
 
 def as_2d(arr: Any, dtype: Any = object) -> np.ndarray:
@@ -2413,7 +2427,7 @@ def compare_cells(a: Any, b: Any) -> int | Any:
     a, b = cell_value(a), cell_value(b)
     for v in (a, b):
         if is_calc_error(v) and not isinstance(v, CalcText):
-            return v.strip() if isinstance(v, str) else float(v)
+            return CalcErrorToken(v.strip()) if isinstance(v, str) else float(v)
     if isinstance(a, (bool, np.bool_)):
         a = float(a)
     if isinstance(b, (bool, np.bool_)):

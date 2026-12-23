@@ -24,6 +24,7 @@ import numpy as np
 import pytest
 
 import plugin.scripting.calc_functions as calc
+from plugin.contrib.smolagents.local_python_executor import InterpreterError
 from plugin.scripting.calc_range import CalcRange
 from plugin.scripting.venv.calc_functions_util import DIV0_NAN, NA_NAN, VALUE_NAN, nan_error_code
 
@@ -1222,3 +1223,11 @@ def test_sumproduct_of_one_cell_ranges_and_single_values():
     assert calc.sumproduct(one, 3, CalcRange([[2]])) == 30.0
     # A wider range beside a single value is still a size mismatch.
     assert math.isnan(calc.sumproduct(CalcRange([[1], [2], [3]]), 2))
+
+
+def test_switch_propagates_interpreter_error():
+    def _refused() -> object:
+        raise InterpreterError("sandbox blocked")
+
+    with pytest.raises(InterpreterError, match="sandbox blocked"):
+        calc.switch(2, _refused, "a", "default")

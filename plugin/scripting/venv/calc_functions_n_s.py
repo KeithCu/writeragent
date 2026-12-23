@@ -62,9 +62,11 @@ from .calc_functions_util import (
     cell_value,
     first_error,
     is_calc_error,
+    is_case,
     is_coded_error,
     is_number,
     is_range_blank,
+    lazy_value,
     logical_bits,
     map_number_args,
     map_scalar_args,
@@ -179,6 +181,7 @@ __all__ = [
     "sum_scalar",
     "sumproduct",
     "sumsq",
+    "switch",
     "syd",
 ]
 
@@ -1815,3 +1818,23 @@ def rounddown(number: Any, digits: Any = OMITTED) -> float | str | np.ndarray:
 def row_numbers(first: int, last: int) -> np.ndarray:
     """ROW of a range: the row numbers first..last as one column, like the range itself."""
     return np.arange(first, last + 1, dtype=float).reshape(-1, 1)
+
+
+def switch(value: Any, *args: Any) -> Any:
+    """Calc SWITCH (ScSwitch_MS, sc/source/core/tool/interpr8.cxx): the result of the first case that
+    matches ``value``, else the default, else #N/A. Computed cases and results arrive as functions, so
+    only the ones Calc needs run. A case that fails is skipped, except when ``value`` is 0 or empty:
+    there Calc's fallback 0.0 or "" matches and the error is the result."""
+    for i in range(0, len(args) - 1, 2):
+        try:
+            case = lazy_value(args[i])
+        except InterpreterError:
+            raise  # a sandbox refusal is not a formula error
+        except Exception:
+            # An empty case matches exactly the values 0 and "".
+            if is_case(value, None):
+                raise
+            continue
+        if is_case(value, case):
+            return lazy_value(args[i + 1])
+    return lazy_value(args[-1]) if len(args) % 2 else NA_NAN

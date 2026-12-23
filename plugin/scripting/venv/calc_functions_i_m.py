@@ -53,9 +53,9 @@ from .calc_functions_util import (
     found_cell,
     from_complex,
     is_calc_error,
-    is_case,
     is_number,
     is_empty_in,
+    lazy_value,
     least_squares,
     match_criteria,
     multi_criteria_mask,
@@ -114,7 +114,6 @@ __all__ = [
     "ipmt",
     "irr",
     "isblank",
-    "is_case",
     "iserr",
     "iserror",
     "iserror_raised",
@@ -164,12 +163,6 @@ __all__ = [
 ]
 
 
-def _fallback(alt: Any) -> Any:
-    """The fallback of IFERROR or IFNA. A computed fallback arrives as a function, so it runs only
-    when it is used, as in Calc: IFERROR(5;1/0) is 5."""
-    return alt() if callable(alt) and not isinstance(alt, CalcRange) else alt
-
-
 def iferror(f: Callable[[], Any], alt: Any) -> Any:
     # NaN and Calc error tokens (#VALUE!, #REF!, …). A float-only check misses the tokens.
     # Re-raise InterpreterError before the broad catch so sandbox refusals are not hidden.
@@ -181,7 +174,7 @@ def iferror(f: Callable[[], Any], alt: Any) -> Any:
         raise
     except Exception:
         failed = True
-    return _fallback(alt) if failed else val
+    return lazy_value(alt) if failed else val
 
 
 def ifna(f: Callable[[], Any], alt: Any) -> Any:
@@ -201,7 +194,7 @@ def ifna(f: Callable[[], Any], alt: Any) -> Any:
         failed = True
     except (ValueError, TypeError, OverflowError):
         failed = True
-    return _fallback(alt) if failed else val
+    return lazy_value(alt) if failed else val
 
 
 def _parse_complex(val: Any) -> tuple[complex, str]:
