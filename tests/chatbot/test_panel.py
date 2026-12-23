@@ -1118,7 +1118,7 @@ class TestSlashOverlayListeners:
         send_model.Label = "Send"
         send_listener.send_control.getModel.return_value = send_model
         listener = QueryKeyListener(send_listener)
-        event = type("KeyEvent", (), {"KeyCode": 1280, "Modifiers": 0, "Consume": False})()
+        event = type("KeyEvent", (), {"KeyCode": 1280, "Modifiers": 0})()
         with patch("plugin.chatbot.slash_popup.ENABLE_SLASH", False), \
              patch("plugin.framework.config.get_config", return_value=True):
             listener.on_key_pressed(event)
@@ -2113,7 +2113,7 @@ class TestPanelR3Fixes:
         send_model.Enabled = True
         send_listener.send_control.getModel.return_value = send_model
         listener = QueryKeyListener(send_listener)
-        event = type("KeyEvent", (), {"KeyCode": 1280, "Modifiers": 0, "Consume": False})()
+        event = type("KeyEvent", (), {"KeyCode": 1280, "Modifiers": 0})()
 
         with patch("plugin.framework.config.get_config", return_value=True):
             for action in (ButtonAction.RECORD, ButtonAction.STOP_REC, ButtonAction.ACCEPT, ButtonAction.CHANGE, ButtonAction.REJECT):
