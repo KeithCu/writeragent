@@ -11,14 +11,19 @@ from typing import Any
 import pytest
 
 from plugin.calc.address_utils import format_address
-from plugin.calc.suspicious_cells import suspicious_cells
+from plugin.calc.suspicious_cells import SuspiciousCell, suspicious_cells
+
+
+def _raw(rows: list[list[Any]], first_row: int = 0, first_column: int = 0) -> list[SuspiciousCell]:
+    """Run suspicious_cells on rows shaped like getFormulaArray and getDataArray. A formula's value is 1."""
+    formulas = [[c if isinstance(c, str) else str(c) for c in row] for row in rows]
+    values = [[1.0 if isinstance(c, str) and c.startswith(("=", "{=")) else c if isinstance(c, str) else float(c) for c in row] for row in rows]
+    return suspicious_cells(formulas, values, first_row, first_column)
 
 
 def look(rows: list[list[Any]], first_row: int = 0, first_column: int = 0) -> list[tuple[str, str, str]]:
-    """Cells as typed, in the shapes of getFormulaArray and getDataArray. A formula's value is 1."""
-    formulas = [[c if isinstance(c, str) else str(c) for c in row] for row in rows]
-    values = [[1.0 if isinstance(c, str) and c.startswith(("=", "{=")) else c if isinstance(c, str) else float(c) for c in row] for row in rows]
-    return [(format_address(s.column, s.row), s.kind, s.confidence) for s in suspicious_cells(formulas, values, first_row, first_column)]
+    """Cells as typed, mapped to (A1 address, kind, confidence)."""
+    return [(format_address(s.column, s.row), s.kind, s.confidence) for s in _raw(rows, first_row, first_column)]
 
 
 def products(n: int, **change: Any) -> list[list[Any]]:
@@ -39,12 +44,17 @@ def products(n: int, **change: Any) -> list[list[Any]]:
         # Two and three side by side: Odd Cell alone finds none of them
         (products(12, C5=17, C6=18), [("C5", "typed", "likely"), ("C6", "typed", "likely")]),
         (products(12, C5=17, C6=18, C7=19), [("C5", "typed", "likely"), ("C6", "typed", "likely"), ("C7", "typed", "likely")]),
+        # Gap requires at least four matching formulas around it
+        ([["x", 2, "=B1*7"], ["x", 2, 17], ["x", 2, 18], ["x", 2, "=B4*7"], ["x", 2, "=B5*7"]], []),
+        ([["x", 2, "=B1*7"], ["x", 2, "=B2*7"], ["x", 2, 17], ["x", 2, 18], ["x", 2, "=B5*7"], ["x", 2, "=B6*7"]], [("C3", "typed", "likely"), ("C4", "typed", "likely")]),
         # Four are a block of their own
         (products(14, C5=1, C6=2, C7=3, C8=4), []),
-        # The last cell, after five formulas or more
+        # The last cell, after exactly five formulas or more, with edge or empty after it
+        (products(6, C6=17), [("C6", "typed", "likely")]),
         (products(9, C9=17), [("C9", "typed", "likely")]),
         (products(5, C5=17), []),
         (products(9, C8=17, C9=18), []),
+        (products(9, C9=17) + [["", "", "note"]], []),
         # An array formula reads {=...} and is not a typed number
         (products(9, C9="{=SUM(B1:B8*7)}"), []),
         # A number that is text is not reported
@@ -62,9 +72,14 @@ def test_along_a_row() -> None:
 
 
 def test_a_number_the_formulas_read_is_an_input() -> None:
-    # Each formula reads the cell below: the last one is where the chain starts
-    rows = [[f"=A{i + 2}+1"] for i in range(8)] + [[100]]
-    assert look(rows) == []
+    # End rule: each formula reads the cell below, so the last one starts the chain
+    assert look([[f"=A{i + 2}+1"] for i in range(8)] + [[100]]) == []
+    # Gap rule: one or two typed cells read by surrounding formulas
+    assert look([[f"=B{i + 1}*$A$5"] for i in range(4)] + [[0.2]] + [[f"=B{i + 1}*$A$5"] for i in range(5, 9)]) == []
+    assert look([[f"=B{i + 1}*$A$5"] for i in range(4)] + [[0.2], [0.3]] + [[f"=B{i + 1}*$A$5"] for i in range(6, 10)]) == []
+    # Gap read only by the formula before it, and gap read only by the formula after it
+    assert look([[f"=A{i + 2}+1"] for i in range(4)] + [[10], [20]] + [[f"=A{i + 2}+1"] for i in range(6, 10)]) == []
+    assert look([[1]] + [[f"=A{i}+1"] for i in range(1, 5)] + [[10], [20]] + [[f"=A{i}+1"] for i in range(7, 11)]) == []
 
 
 def test_a_number_inside_a_neighbor_range_is_an_input() -> None:
@@ -73,18 +88,39 @@ def test_a_number_inside_a_neighbor_range_is_an_input() -> None:
     assert look(rows) == []
 
 
-def test_a_row_of_inputs_is_not_a_mistake() -> None:
-    # Two input rows between rows of formulas, in every column
+def test_other_sheet_reference_is_not_an_input_here() -> None:
+    # Same A1 coordinates on another sheet do not make this sheet's A9 an input
+    assert look([[f"=Sheet2.A{i + 2}+1"] for i in range(8)] + [[100]]) == [("A9", "typed", "likely")]
+    assert look([[f"=SUM(Sheet2.$A$1:A{i + 2})"] for i in range(8)] + [[100]]) == [("A9", "typed", "likely")]
+
+
+def test_input_bands_are_not_mistakes() -> None:
     def formulas(r: int) -> list[str]:
         return [f"={format_address(c, r + 20)}*7" for c in range(6)]
 
-    rows: list[list[Any]] = [formulas(r) for r in range(3)] + [[1, 2, 3, 4, 5, 6], [6, 5, 4, 3, 2, 1]] + [formulas(r) for r in range(5, 8)]
-    assert look(rows) == []
+    # One or two input rows between rows of formulas, in every column
+    assert look([formulas(r) for r in range(3)] + [[1, 2, 3, 4, 5, 6]] + [formulas(r) for r in range(4, 7)]) == []
+    assert look([formulas(r) for r in range(3)] + [[1, 2, 3, 4, 5, 6], [6, 5, 4, 3, 2, 1]] + [formulas(r) for r in range(5, 8)]) == []
+    # One input column between columns of formulas, across all rows
+    col_band: list[list[Any]] = [[f"={format_address(c + 10, r)}*7" for c in range(3)] + [5 + r] + [f"={format_address(c + 10, r)}*7" for c in range(4, 7)] for r in range(6)]
+    assert look(col_band) == []
+    # Typed last column beside formula columns, and typed bottom row under formula columns
+    assert look([[f"={format_address(c, r + 20)}*7" for c in range(6)] + [100 + r] for r in range(8)]) == []
+    assert look([[f"={format_address(c + 10, r)}*7" for c in range(6)] for r in range(6)] + [[1, 2, 3, 4, 5, 6]]) == []
+    # Single typed end cell next to a column whose formulas continue is still reported
+    assert look([[2, f"=A{i + 1}*7", f"=B{i + 1}*2"] for i in range(8)] + [[2, 17, "=B9*2"]]) == [("B9", "typed", "likely")]
 
 
 def test_part_of_a_sheet() -> None:
-    rows = [[f"=B{i + 11}*7"] for i in range(8)] + [[17]]
-    assert look(rows, first_row=10, first_column=2) == [("C19", "typed", "likely")]
+    assert look([[f"=B{i + 11}*7"] for i in range(8)] + [[17]], first_row=10, first_column=2) == [("C19", "typed", "likely")]
+    assert look([[1], [2], [3], [4], ["=SUM(C11:C13)"]], first_row=10, first_column=2) == [("C15", "range", "likely")]
+    diff_rows: list[list[Any]] = [[2, f"=B{i + 11}*7"] if i != 4 else [2, "=B15+7"] for i in range(12)]
+    assert look(diff_rows, first_row=10, first_column=1) == [("C15", "different", "maybe")]
+
+
+def test_reasons_are_non_empty() -> None:
+    assert all(s.reason for s in _raw(products(12, C5=17, C6=18)))
+    assert all(s.reason for s in _raw(products(9, C9=17)))
 
 
 def test_empty() -> None:
