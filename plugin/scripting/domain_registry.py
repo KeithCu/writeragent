@@ -130,7 +130,7 @@ class DomainWiring:
         formatted_time = format_elapsed_time(elapsed_since(t0))
         if self.format_ok_kind == "vision":
             # Run Python Script reports to the user, so the recorded flag is not used.
-            outcome = cast("tuple[VisionInsertOutcome, bool]", insert_outcome)[0] if insert_outcome is not None else None
+            outcome = cast("tuple[VisionInsertOutcome, bool]", insert_outcome)[0]
             if outcome == "empty":
                 status_ok = _("Vision '{helper}' completed. No text detected. (took {time})").format(
                     helper=helper, time=formatted_time

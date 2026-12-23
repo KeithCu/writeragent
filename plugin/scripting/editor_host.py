@@ -843,9 +843,11 @@ class PersistentEditor:
 
         def _send_save(payload: dict[str, Any], *, restore_token: object = None) -> None:
             with self._save_lock:
-                # A deferred Run delivers on a later UI turn. A newer save of
-                # the same (session_id, action) replaces this token, so a late result must not clear dirty;
-                # after a Save during a Run, the shell keeps its own dirty state, so the Run reply cannot mark a changed buffer clean.
+                # A deferred Run delivers on a later UI turn. A newer save of the
+                # same (session_id, action) replaces this token, so a late result
+                # must not clear dirty. After a Save during a Run (a different action),
+                # this host does clear dirty on the Run reply; that is safe because
+                # the shell re-sends markDirty(true) when stillDirty is set.
                 if self._save_superseded(token_key, token):
                     return
                 if restore_token is not None:
