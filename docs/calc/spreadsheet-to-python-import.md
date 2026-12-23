@@ -62,11 +62,19 @@ The copy also holds the `=PY()` cells the sheet already had. If such a cell spil
 | `=SUMIF(A2:A9;"East";B2:B9)` | `=PY("calc.sumif(data[0], 'East', data[1])";A2:A9;B2:B9)` |
 | `=IFERROR(B2/C2;0)` | `=PY("calc.iferror(lambda: data[0] / data[1], 0)";B2;C2)` |
 | `=TEXT(B2;"0.00")` | `=PY("calc.fmt(data, '0.00')";B2)` |
-| `=IF(A2="Yes";1;0)` | `=PY("1 if calc.eq(data, 'Yes') else 0";A2)` |
-| `=IF(A2="";0;B2)` | `=PY("0 if calc.is_empty(data[0]) else data[1]";A2:A2;B2)` |
 | `=LEFT(A2;3)&"-"&B2` | `=PY("calc.join(calc.left(data[0], 3), '-', data[1])";A2:A2;B2:B2)` |
-| `=IF(AND(B2>0;C2<5);1;0)` | `=PY("1 if data[0] > 0 and data[1] < 5 else 0";B2;C2)` |
 | `=IF(ISERROR(B2/C2);"";B2/C2)` | `=PY("calc.iferror(lambda: data[0] / data[1], '')";B2;C2)` |
+
+An `IF` or `IFS` that gives the cell its value (including an `IF` directly in one of its branches) is written as a standard `if`/`elif`/`else` block. For example, `=IF(A2="";0;B2)` becomes:
+
+```python
+if calc.is_empty(data[0]):
+    0
+else:
+    data[1]
+```
+
+`IFS` ends in `else:` with `calc.na()`, and a two-argument `IF` ends in `else:` with `False`.
 
 When a formula has two or more inputs with labels on the sheet, a first line unpacks `data` into those names (here `=ROUND(+C16/(1-C20)+(C18+C19);4)-C16`):
 
@@ -75,21 +83,23 @@ index, fuel, comm, surcharges = data
 calc.round_(index / (1 - fuel) + (comm + surcharges), 4) - index
 ```
 
-Names appear in isolated kernel mode when at least half of the formula's inputs have a clear label and the named code still fits within Calc's 1,022-character limit. Formulas with one input, shared-column formulas, and sheets converted in shared kernel mode keep `data` / `data[i]`.
+Names appear in isolated kernel mode when at least half of the formula's inputs have a clear label and the named code still fits within Calc's 1,022-character limit. When the formula is an `IF`/`IFS`, the `if` block follows the unpacking line; the block is written in shared kernel mode too, since it binds no name. Formulas with one input, shared-column formulas, and sheets converted in shared kernel mode keep `data` / `data[i]`.
 
-A long formula is laid out over several lines, one `IF` branch or one test of a long `and`/`or` to a line:
+An `IF` inside a larger expression stays `x if test else y`, and long tests or sums break one per line. A chained `IF` at the top level becomes `if`/`elif`/`else`:
 
 ```calc
 =IF(B2>1000;"High tier customer";IF(B2>500;"Middle tier customer";IF(B2>100;"Low tier customer";"No tier")))
 ```
 
 ```python
-(
-    'High tier customer' if data > 1000
-    else 'Middle tier customer' if data > 500
-    else 'Low tier customer' if data > 100
-    else 'No tier'
-)
+if data > 1000:
+    'High tier customer'
+elif data > 500:
+    'Middle tier customer'
+elif data > 100:
+    'Low tier customer'
+else:
+    'No tier'
 ```
 
 Every range the formula reads is an argument of `=PY()`, so Calc still knows what depends on what and recalculates in the right order. A reference keeps its `$` signs, so a converted cell can be copied down like the original. There are two exceptions. `ROW`, `COLUMN`, `ROWS` and `COLUMNS` are written as a number (a filled-down column using such a number can share its code like one with the number typed in), and a column that shares one piece of code reads one range for all its rows. A whole column or row is cut to the used cells: `F:F` becomes `F$1:F$55`, and data added below row 55 later is not read. The code never looks a cell up by itself. This is the difference from Excel's `xl("A1:B10")`, where the reference is inside the code.
@@ -112,7 +122,7 @@ These keep their Calc formula. In the first group that is a choice, because a Py
 | `INDIRECT`, `OFFSET`, `CELL`, `INFO`, `SHEET`, `ISFORMULA`, `GETPIVOTDATA`, `MULTIPLE.OPERATIONS`, `STYLE`, `HYPERLINK`, `DDE`, `WEBSERVICE` | They need the document or the network |
 | References to another file, `#REF!` in the formula, a range operator such as intersection | Left as they are |
 | A formula beside an Excel table that reads the table's row, and items such as `[[#Headers];[Price]]` | The cell would not follow the table when rows move. Inside the table, `Sales[[#This Row];[Price]]` becomes the cell it means |
-| Code longer than 1,022 characters | LibreOffice's limit for one piece of text in a formula |
+| Code longer than 1,022 characters (for an `IF`, the if block is what has to fit) | LibreOffice's limit for one piece of text in a formula |
 | Circular references, `=PROMPT()` | Left as they are |
 | Functions with no translation yet | See [the helper backlog](#functions-with-no-translation) |
 
@@ -124,7 +134,7 @@ The code is in [`plugin/calc/spreadsheet_import/`](../../plugin/calc/spreadsheet
 2. **Translate** (`table_refs.py`, `preprocess.py`, `translate.py`): table references become cells, the formula is parsed, and the tree becomes one Python expression plus the ranges it reads. Formulas arrive in Calc's API grammar, so functions are looked up by those names (`ZGZ` is `RRI`, and `DURATION` is `PDURATION`).
 3. **Share columns** (`vectorize.py`): a filled-down column that applies the same element-by-element math to one numeric cell per row passes the whole column.
 4. **Name the inputs** (`input_names.py`): for non-vectorized formulas with two or more inputs, each named range or table column uses its own name, a cell or one-column/one-row range takes the header above it or the label at its left, and a multi-column, multi-row block takes `table` (or the other sheet's name). Every cell of a filled run shares the names of its first cell: inputs that move down take headers above, and inputs that move right take labels at the left. Each referenced sheet is read once from `A1` to its furthest named-able input (clipped to the used area) and skipped above 1,000,000 cells; shared kernel mode skips naming altogether so cell assignments cannot pollute workbook globals. This gate checks the mode at conversion time only, so a workbook converted with names should not later be run in shared kernel mode. A formula keeps `data[i]` when fewer than half of its inputs get a name, when a chosen name is already used in the code, or when the named code would pass 1,022 characters.
-5. **Write** (`emit.py`, `pretty.py`, `range_clip.py`, `preserve.py`): the code is laid out (with the unpacking first line when inputs are named), whole-column references are cut to the used area, the sheet is copied unless it is converted in place, and the new formulas are written.
+5. **Write** (`emit.py`, `pretty.py`, `range_clip.py`, `preserve.py`): the code is laid out (with the unpacking first line when inputs are named, and top-level `IF`/`IFS` as an `if`/`elif`/`else` block; `run_sheet_conversion(statements=False)` keeps one expression), whole-column references are cut to the used area, the sheet is copied unless it is converted in place, and the new formulas are written.
 6. **Verify** (`verify.py`): Calc recalculates everything. A converted cell must match within 1e-13 of its size, or 1e-9; text must be equal. A cell that does not match gets its Calc formula back, and the rest is checked again, until nothing changes.
 
 Verify has two blind spots. It sees today's inputs only, which is why the first group above stays native. And it does not tell one error value from another. Formulas that change by themselves (`NOW`, `RAND`) rarely match, so they normally stay native. Excel's trim references (`A1:.A10`) convert, but Calc shows `#NAME?` for them, so verify always puts them back; turn verify off to keep them.
@@ -275,6 +285,7 @@ The layout and extra parentheses are done. These would come next, best first. Sh
 | E | `calc.logical(calc.and_(data[0] > 0, data[1] < 5))` | `data[0] > 0 and data[1] < 5` when each part is a plain test | 2% | Done |
 | F | `0 if calc.iserror_raised(lambda: calc.iserror(x), 'iserror') else x` | `calc.iferror(lambda: x, 0)` | 1% | Done |
 | G | `50 * 0.01`, `np.float64(2)` | `0.5`, `2` | 1% | Done |
+| H | `1 if data > 0 else 0` | `if data > 0:` / `    1` / `else:` / `    0` for a top-level `IF`/`IFS` | — | Done |
 
 Only D remains open. The one-cell range `A2:A2` (20% of cells) looks odd but has to stay, since it is how an empty cell arrives as empty.
 

@@ -2637,7 +2637,7 @@ def test_left_out_text_argument_stays_native():
 def test_converted_code_is_short_to_read(formula, expected):
     res = translate_formula(formula, "D7")
     assert res.ok and res.code is not None
-    assert readable_code(res.code) == expected
+    assert readable_code(res.code, statements=False) == expected
 
 
 @pytest.mark.parametrize(
