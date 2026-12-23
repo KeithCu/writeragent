@@ -94,7 +94,7 @@ def _is_tail_text(txt: Any) -> bool:
 
 
 def is_snapshot_block(block: Any) -> bool:
-    """Return True when *block* is a text content block starting with SNAPSHOT_HEADER."""
+    """Return True when *block* is a text content block starting with SNAPSHOT_HEADER after leading whitespace."""
     if isinstance(block, dict) and block.get("type") == "text":
         return _is_tail_text(block.get("text"))
     return False

@@ -1068,7 +1068,7 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
         except ToolExecutionError as e:
             return self._tool_error(
                 f"Error writing to {region} text on page style '{style_name}': {e}",
-                code=e.code or "FIELD_NOT_RESTORED",
+                code=e.code,
             )
 
         try:

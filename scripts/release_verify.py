@@ -57,8 +57,8 @@ def _make_uno_env(
 ) -> dict[str, str]:
     # Same env as make test-uno (venv vars dropped, macOS UNO vars added), plus the tree to test.
     env = lo_paths.build_child_env(lo_python)
-    inherited_pythonpath = env.get("PYTHONPATH", "")
-    env["PYTHONPATH"] = f"{base_dir}{os.pathsep}{inherited_pythonpath}" if inherited_pythonpath else str(base_dir)
+    lo_pythonpath = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = f"{base_dir}{os.pathsep}{lo_pythonpath}" if lo_pythonpath else str(base_dir)
     if home is not None:
         env["HOME"] = str(home)
         env["XDG_CONFIG_HOME"] = str(home / ".config")

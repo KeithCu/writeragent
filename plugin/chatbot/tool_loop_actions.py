@@ -40,6 +40,7 @@ from plugin.chatbot.tool_loop_state import (
     UIEffectKind,
     UpdateActivityStateEffect,
     UpdateDocumentContextEffect,
+    format_running_tool_line,
 )
 from plugin.chatbot.web_research_chat import web_research_cache_chat_text
 from plugin.framework.stream_batch import StreamQueueKind
@@ -215,7 +216,7 @@ def format_tool_running_ui(func_name: str, func_args: Mapping[str, Any]) -> tupl
         return _("Running: delegate (%s)") % domain_from_delegate_args(func_args), format_delegate_running_chat_line(func_args)
     if func_name == "memory_upsert":
         return _("Running: %s") % func_name, format_upsert_memory_chat_line(func_args)
-    return _("Running: %s") % func_name, f"[Running tool: {func_name}...]\n"
+    return _("Running: %s") % func_name, format_running_tool_line(func_name)
 
 
 def format_tool_result_chat_text(func_name: str, func_args: Mapping[str, Any], result_data: Mapping[str, Any]) -> str:

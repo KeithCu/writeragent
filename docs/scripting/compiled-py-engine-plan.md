@@ -47,8 +47,8 @@ boundary, see [numpy-jailsafe.md](numpy-jailsafe.md)), new syntax beyond `global
 | Subscript read | value checked |
 | `for` and comprehension items | each item checked, and each unpacked part |
 | Unpacking | each part checked, to any depth |
-| Function and lambda parameters | checked on entry, `*args` and `**kwargs` included, so a value passed in by C code is covered |
-| `with ... as` | value checked; `__exit__` cannot suppress the timeout or a host stop |
+| Function and lambda parameters | checked on entry, `*args` and `**kwargs` included, so a value passed in by C code is covered. A lambda cannot rebind a parameter, so it refuses a value that a `def` would replace with a guarded version |
+| `with ... as` | value checked; `__exit__` is told about the timeout, a host stop or an exit, and cannot suppress it |
 | `except` | a handler never catches the timeout or a host stop |
 | `global`, `nonlocal` | allowed, but not for a tool's name or `__builtins__` |
 | Import | goes through today's `evaluate_import` |
@@ -60,7 +60,8 @@ Three rules apply at every one of these:
 
 - **Frame and code objects never enter a script**, by type and not only by attribute name. In
   compiled code a frame is the user's own frame, so a frame object would lead to the engine's internals.
-- **A syntax node the rewriter does not know is refused**, so a new Python version fails closed.
+- **A syntax node the rewriter does not know is refused**, so a new Python version fails closed. That
+  includes nodes that are neither statement nor expression, such as type parameters (`def f[T](x)`).
 - **Library code that looks at its caller's frame** now finds the script's frame. pandas gets an
   explicit, empty set of caller names for `eval` and `query`, and NumPy's C file functions, which take
   `open` from the caller's builtins, are called from a frame of the engine.
@@ -93,6 +94,13 @@ The engine therefore uses both:
 Where there is no `SIGALRM` (Windows, or a run off the main thread) the existing thread fallback
 sets the same deadline flag, and a Python loop on that thread stops at its next step. A script may
 not change the alarm. A C call that never returns is still the host's to kill, as today.
+
+The deadline stays armed when the script ends, so a thread it started stops at the same time. The
+next cell sets a new deadline for the whole process, so if one starts before that time, the thread can
+run until the new deadline. The worker also runs script code outside the script: `__deepcopy__` of an
+init script's values, and `__iter__`, `items` or `__str__` while it builds the reply. It does that
+inside `time_limited`, with what is left of the request's time. No alarm is set there, so only the
+deadline check stops such code.
 
 The walker also stops at ten million operations. That counter is for a runaway loop, which the
 deadline check covers, so the new engine has none.

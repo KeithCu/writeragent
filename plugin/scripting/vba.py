@@ -493,6 +493,15 @@ class Range:
         self.columns = len(cells[0])
         self.count = self.rows * self.columns
 
+    def _cell(self, x: Any) -> Any:
+        if isinstance(x, float) and x != x:
+            # In a range of more than one cell, a plain NaN (low 32 bits 0) is a blank from a packed float block;
+            # a NaN carrying a Calc error code still raises. Matches nan_error_code in calc_functions_util.py.
+            if self.count > 1 and not struct.unpack("Q", struct.pack("d", x))[0] & 0xFFFFFFFF:
+                return None
+            raise ValueError("an argument holds an error")
+        return value(x)
+
     def cell(self, *place: Any) -> Any:
         """``cell(row, column)``, or ``cell(5)``, which counts along the first row, then along the next one."""
         first, *column = (number(x) - 1 for x in place)
@@ -501,7 +510,7 @@ class Range:
         down, across = (first, *column) if column else divmod(first, self.columns)
         if not (0 <= down < self.rows and 0 <= across < self.columns):
             raise IndexError("the function reads a cell outside the range it was given")
-        return value(self._cells[down][across])
+        return self._cell(self._cells[down][across])
 
     @property
     def value(self) -> Any:
@@ -510,7 +519,7 @@ class Range:
         return self.cell(1)
 
     def __iter__(self) -> Iterator[Any]:
-        return (value(x) for row in self._cells for x in row)
+        return (self._cell(x) for row in self._cells for x in row)
 
 
 def cells(x: Any) -> Range:

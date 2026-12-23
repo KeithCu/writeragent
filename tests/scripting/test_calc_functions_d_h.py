@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import datetime as dt
 import math
+import warnings
 from typing import Any
 
 import pytest
@@ -980,3 +981,14 @@ def test_date_before_the_gregorian_calendar(args, expected):
         assert nan_error_code(result) == 519
     else:
         assert result == expected
+
+
+@pytest.mark.parametrize("fn", [calc.dstdev, calc.dstdevp, calc.dvar, calc.dvarp])
+def test_d_variance_functions_suppress_overflow_warning(fn):
+    db = [["V"], [1e308], [-1e308]]
+    crit = [["V"], [None]]
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        result = fn(db, "V", crit)
+    assert math.isinf(result)
+    assert caught == []

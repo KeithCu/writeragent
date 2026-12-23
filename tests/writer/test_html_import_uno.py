@@ -547,21 +547,7 @@ def test_apply_data_lo_para_direct_formatting_and_round_trip_uno(ctx: Any, doc: 
 
     res2 = ApplyDocumentContent().execute(tool_ctx, target="full_document", content=content)
     assert res2.get("status") == "ok", res2
-    # Copying the document back may only warn about the read-only names. The read can report a
-    # paragraph-level font where the import set one directly (CI's fonts give the <h1> a
-    # font-family, local runs do not); every writable name must apply without a warning.
-    from plugin.writer.html_import_styles import _READ_ONLY_PARA_NAMES
-
-    # Match the property name explicitly so a changed warning format fails with a clear
-    # assertion instead of IndexError from split("'")[1].
-    warn_prop = re.compile(r"data-lo-para property '([^']+)' was not applied")
-    warned = set()
-    for w in res2.get("warnings", []):
-        msg = w["message"] if isinstance(w, dict) else w
-        m = warn_prop.fullmatch(msg)
-        assert m is not None, f"unexpected warning format: {w!r}"
-        warned.add(m.group(1))
-    assert warned <= _READ_ONLY_PARA_NAMES, (res2, content)
+    assert "warnings" not in res2, (res2, content)
 
     enum2 = doc.getText().createEnumeration()
     r1 = enum2.nextElement()

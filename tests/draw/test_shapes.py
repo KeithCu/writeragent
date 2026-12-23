@@ -319,7 +319,7 @@ def test_shape_upsert_line_allows_zero_width_or_height():
         doc = MagicMock()
         doc.createInstance.return_value = shape
         page = MagicMock()
-        return create_shape(doc, page, shape_type, _Pos(), _Size(width, height)), shape, page
+        return create_shape(doc, page, shape_type, _Pos(), _Size(width, height), writer=False), shape, page
 
     created, shape, page = _make("LineShape", 4000, 0)
     assert created is shape
@@ -366,7 +366,7 @@ def test_create_shape_creation_returned_none():
     size.Width = 300
     size.Height = 400
     with pytest.raises(DrawError) as exc_info:
-        create_shape(doc, MagicMock(), "RectangleShape", pos, size)
+        create_shape(doc, MagicMock(), "RectangleShape", pos, size, writer=False)
     assert exc_info.value.code == "DRAW_SHAPE_CREATION_FAILED"
 
 
@@ -381,7 +381,7 @@ def test_create_shape_error_details_are_json_serializable():
     pos = SimpleNamespace(X=12, Y=34)
     size = SimpleNamespace(Width=56, Height=78)
     with pytest.raises(DrawError) as exc_info:
-        create_shape(doc, MagicMock(), "RectangleShape", pos, size)
+        create_shape(doc, MagicMock(), "RectangleShape", pos, size, writer=False)
     payload = format_error_payload(exc_info.value)
     assert payload["details"]["position"] == (12, 34)
     assert payload["details"]["size"] == (56, 78)
@@ -1292,13 +1292,13 @@ def test_shape_connect_group_align_distribute_by_name():
     group_shape.getCount.return_value = 2
     page.group.return_value = group_shape
 
-    def _safe_create(*_args, **_kwargs):
+    def _create_shape(*_args, **_kwargs):
         page_shapes.append(conn_shape)
         return conn_shape
 
     with patch("plugin.draw.shapes.DrawBridge") as bridge_cls, patch(
         "plugin.draw.shapes.create_shape",
-        side_effect=_safe_create,
+        side_effect=_create_shape,
     ), patch("plugin.draw.shapes._apply_shape_properties", return_value=[]), patch(
         "plugin.draw.shapes.uno_same", side_effect=lambda a, b: a is b
     ):

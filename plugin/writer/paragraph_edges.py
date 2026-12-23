@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from plugin.doc.text_helpers import iter_elements
+from plugin.doc.text_helpers import TrackedDeletions, iter_elements
 from plugin.framework.errors import uno_read
 from plugin.writer import search_normalize
 
@@ -31,8 +31,25 @@ def paragraph_boundary_cursor(text_obj: Any, found: Any, position: str) -> tuple
     return cursor, moved
 
 
+def fills_paragraphs(found: Any, deletions: TrackedDeletions) -> bool:
+    """True when the paragraphs *found* starts and ends in show no other text than *found*, white space aside."""
+    span = found.getText().createTextCursorByRange(found.getStart())
+    span.gotoStartOfParagraph(False)
+    span.gotoRange(found.getEnd(), True)
+    span.gotoEndOfParagraph(True)
+    return deletions.text_of(span).strip() == deletions.text_of(found).strip()
+
+
+def _starts_paragraph(rng: Any) -> bool:
+    return rng.getText().createTextCursorByRange(rng.getStart()).isStartOfParagraph()
+
+
 def _is_plain_edge_range(rng: Any, *, spaces: bool) -> bool:
-    """True when *rng* holds only manual line breaks, plus horizontal whitespace when *spaces*, and no non-text objects or redlines."""
+    """True when *rng* holds only manual line breaks, plus horizontal whitespace when *spaces*, and no non-text objects or redlines.
+
+    A bookmark is fine only at the paragraph start: it marks the paragraph, which the read shows.
+    One further in would be deleted with the white space around it.
+    """
     edge = rng.getString()
     rest = edge.replace("\n", "")
     if not edge or (rest and not (spaces and search_normalize.is_horizontal_space(rest))):
@@ -40,6 +57,8 @@ def _is_plain_edge_range(rng: Any, *, spaces: bool) -> bool:
     for para in iter_elements(rng.createEnumeration()):
         for portion in iter_elements(para.createEnumeration()):
             kind = uno_read(lambda: portion.getPropertyValue("TextPortionType"), None)
+            if kind == "Bookmark" and _starts_paragraph(portion):
+                continue
             if kind not in ("Text", "SoftPageBreak"):
                 return False
     return True

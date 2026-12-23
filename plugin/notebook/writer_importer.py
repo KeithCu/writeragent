@@ -541,9 +541,7 @@ def _trim_trailing_empty_paragraph(doc: Any) -> None:
         if (para_rng.getString() or "").strip() != "":
             return
 
-        style = uno_read(lambda: str(cursor.getPropertyValue("ParaStyleName") or ""), None)
-        if style is None:
-            style = str(getattr(cursor, "ParaStyleName", "") or "")
+        style = uno_read(lambda: str(cursor.getPropertyValue("ParaStyleName") or ""), "")
         if "Heading" in style:
             return
         if _para_range_has_frame(para_rng):
@@ -802,6 +800,8 @@ def _iter_markdown_blocks(source: str) -> list[tuple[str, Any]]:
             continue
 
         fence_match = _FENCE_OPEN_RE.match(line)
+        # CommonMark forbids backticks in a backtick fence's info string, so
+        # lines like ```code``` are inline code rather than fence openers.
         if fence_match and not (fence_match.group(1).startswith("`") and "`" in fence_match.group(2)):
             flush_all()
             opener = fence_match.group(1)

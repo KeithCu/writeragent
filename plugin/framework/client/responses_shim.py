@@ -415,7 +415,9 @@ def parse_responses_chunk(
         arg_delta = chunk.get("delta")
         arg_str = arg_delta if isinstance(arg_delta, str) else (arg_delta.get("arguments", "") if isinstance(arg_delta, dict) else "")
         delta = tool_call_delta(output_index, arguments=arg_str, indexes=tool_indexes)
-        if delta and isinstance(output_index, int):
+        if delta:
+            # tool_call_delta returns None unless output_index is an int; narrow for type checkers.
+            assert isinstance(output_index, int)
             args_deltas.add(output_index)
         return "", None, None, delta or {}
 

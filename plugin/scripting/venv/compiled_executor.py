@@ -40,6 +40,7 @@ import time
 import types
 import uuid
 import warnings
+import weakref
 from collections import OrderedDict
 from typing import TYPE_CHECKING, Any, NoReturn, final
 
@@ -611,7 +612,7 @@ class _Managed:
             return self._manager.__exit__(kind, exc, trace)
         # The error that ends the script is on its way and matters more than one from here.
         with contextlib.suppress(Exception):
-            self._manager.__exit__(None, None, None)
+            self._manager.__exit__(kind, exc, trace)
         return False
 
 
@@ -640,30 +641,29 @@ class _Run:
         self._next_look: float | None = None
         self._watchdog: threading.Thread | None = None
 
-    def begin(self, timeout_seconds: int | None) -> None:
+    def begin(self, timeout_seconds: float | None) -> None:
         """Start a run on this thread. ``end`` has to follow, however the run goes."""
         self.thread_ident = threading.get_ident()
         self.limit_message = f"Code execution exceeded the maximum execution time of {timeout_seconds} seconds"
         with self._changed:
-            self._reset()
+            self._deadline = None
+            if self.expired():
+                self._time_up.release()
             if timeout_seconds is not None:
                 self._watch_until(time.monotonic() + timeout_seconds + _WATCHDOG_DELAY_SEC)
         self.active = True
 
     def end(self) -> None:
-        """Forget the run. A second call finishes the work when an alarm cut the first one short."""
+        """Forget the run. A second call finishes the work when an alarm cut the first one short.
+
+        The deadline stays armed until ``begin`` sets the next one, so a thread the script started stops at it too.
+        """
         self._forget_verdicts()
-        # From here on ``_repeat_alarm`` lets the alarm pass: the script has ended, and the lock has to be released.
+        # From here on ``_repeat_alarm`` lets the alarm pass: the script has ended, and what follows has to finish.
         self.active = False
         with self._changed:
-            self._reset()
-
-    def _reset(self) -> None:
-        self._deadline = None
-        self.abandoned = False
-        self.value, self.state = None, {}
-        if self.expired():
-            self._time_up.release()
+            self.abandoned = False
+            self.value, self.state = None, {}
 
     def expire(self) -> None:
         self._time_up.acquire(blocking=False)
@@ -719,6 +719,22 @@ class _Run:
 _RUN = _Run()
 
 
+@contextlib.contextmanager
+def time_limited(seconds: float) -> Iterator[None]:
+    """Stop script code that the worker calls outside a run after *seconds*, with ``ExecutionTimeoutError``.
+
+    The deadline of the last run stays armed. Without a new one, a function of the script would fail here once that has passed.
+    """
+    if _RUN.active:
+        yield
+        return
+    _RUN.begin(seconds)
+    try:
+        yield
+    finally:
+        _RUN.end()
+
+
 @final
 class _Guards:
     """The guard functions for one policy, with the verdicts they remember.
@@ -733,6 +749,8 @@ class _Guards:
         self._static_tools = static_tools
         self.codes: OrderedDict[Any, types.CodeType] = OrderedDict()
         self._unchecked_tools: dict[int, Callable[..., Any]] = {}
+        # id -> a wrapper made here. It is what the script holds already, and wrapping it again would give another object.
+        self._adapted: weakref.WeakValueDictionary[int, Any] = weakref.WeakValueDictionary()
         self.table = self._make_guards()
         self.tool_names = frozenset(static_tools)
         self.direct = frozenset(name for name in _DIRECT_TOOLS if static_tools.get(name) is lpe.BASE_PYTHON_TOOLS[name]) | {"super"}
@@ -759,6 +777,7 @@ class _Guards:
             return check(callee(tool)(*args, **kwargs))
 
         self._unchecked_tools[id(checked)] = tool
+        self._adapted[id(checked)] = checked
         return checked
 
     def _make_guards(self) -> dict[str, Any]:
@@ -773,6 +792,7 @@ class _Guards:
         # id -> (object, what the script gets for it). Holding the object keeps the id from being reused.
         entered: dict[int, tuple[Any, Any]] = {}
         called: dict[int, tuple[Any, Any]] = {}
+        adapted = self._adapted
         unchecked_tools = self._unchecked_tools
         function_type, method_type, builtin_method = types.FunctionType, types.MethodType, _BuiltinMethod
 
@@ -838,6 +858,14 @@ class _Guards:
 
         def adapt(func: Any) -> Any:
             """*func*, or what the script gets instead of it. The policy has already allowed *func*."""
+            if adapted.get(id(func)) is func:
+                return func
+            result = safe_version(func)
+            if result is not func:
+                adapted[id(result)] = result
+            return result
+
+        def safe_version(func: Any) -> Any:
             owner = getattr(func, "__self__", None)
             name = getattr(func, "__name__", "")
             if name in _FORMAT_NAMES and isinstance(owner, str):
@@ -1024,12 +1052,12 @@ class _Guards:
             return dict(zip(mapping, check_all(list(mapping.values()))))
 
         def enter(*params: Any, **named: Any) -> None:
-            """Prologue of a lambda. A lambda cannot rebind a parameter, but it calls it through ``callee``."""
+            """Prologue of a lambda. A lambda cannot rebind a parameter, so a value that needs a safe version is refused."""
             if _RUN.expired():
                 stop()
-            check_all(params)
-            if named:
-                check_values(named)
+            values = tuple(named.values())
+            if check_all(params) is not params or (values and check_all(values) is not values):
+                _refuse("Forbidden lambda argument: library code passed an unchecked function or module. Use def instead of lambda")
 
         def unpack(value: Any, shape: tuple[Any, ...]) -> Any:
             starred = shape[0] is Ellipsis

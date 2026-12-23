@@ -303,8 +303,8 @@ def _pil_image_to_payload(img: Any) -> dict[str, Any]:
 
 # split_grid's float lane calls float(), which parses b"1.5" as 1.5, while a
 # short list keeps the bytes and Calc shows them as text
-# (addin_values.to_calc_compatible). It also stringifies set, frozenset and
-# complex cells. A list holding any of those stays a plain list at any size.
+# (addin_values.to_calc_compatible). It also stringifies dict, set, frozenset
+# and complex cells. A list holding any of those stays a plain list at any size.
 def _tree_blocks_grid_pack(tree: Any) -> bool:
     if isinstance(tree, (dict, bytes, bytearray, set, frozenset, complex)):
         return True

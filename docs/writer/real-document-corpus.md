@@ -74,6 +74,22 @@ Normalisations:
 
 Each operation (and `record_*` variant) has one `@native_test` (`test_roundtrip_{full,search,edit3,range,plain,paragraph,list,span,header,footer}_uno` and `test_roundtrip_record_*_uno`) that runs all applicable fixtures and reports all failures together. Known master gaps live in `XFAILS` keyed by `(fixture, op)` to a single finding id or plain-words reason; for `record_*` ops, `XFAILS` covers `Accept All` (and failures before verification), `REJECT_XFAILS` covers `Reject All` after an ODT reload, `SESSION_REJECT_XFAILS` is derived from `REJECT_XFAILS` minus ODT-only marks for `Reject All` in the same session after the ODT save, and `UNSAVED_REJECT_XFAILS` covers `Reject All` on a never-saved fresh copy. Accept All on those whole-paragraph ops allows one leftover empty body paragraph per write-back, directly after the written block in the Accept All baseline (or at the end of the body), so every remaining `record_*` row names one open failure. Each row also names a substring of its failure message, and a failure without it reports WRONG-XFAIL. Expected failures print `XFAIL`, while an unexpected pass (`XPASS`) or a mark sitting on an `n/a` op in any table fails so fix PRs remove resolved rows promptly.
 
+### Visible and hidden changes
+
+A strict comparison also reports changes no reader can see, such as the font size for Arabic text on an English sentence. `visible(snapshot(doc))` keeps only what shows on the page: text, list labels, spacing, alignment, colors, borders, pictures, link targets, comments, notes and field results. It leaves out style names, outline levels, list ids, proofing languages, bookmarks, object names, keep-together and widow rules, and the copies of a character property for scripts the text does not use. Bold or slanted blanks, blanks at the end of a paragraph, and a no-break space in place of a space do not count either. The suite stays strict. When it fails, `RoundtripMismatchError.visible` lists the changes a reader would see.
+
+## Real files saved by Word
+
+[`tests/writer/test_word_files_uno.py`](../../tests/writer/test_word_files_uno.py) runs the same read-then-write over a folder of your own `.docx` files:
+
+```bash
+WRITERAGENT_WORD_FILES=~/word-files make test-uno-full FILTER=tests/writer/test_word_files_uno.py
+```
+
+For each file it writes back the whole document, then one paragraph of each kind (style, list, alignment, table cell or body). Each write prints one line: `same`, `hidden` (something changed, but nothing a reader can see), `refused` with the tool's code, `FAILED` with an error the tool did not plan for, or `VISIBLE` with the change. The test fails on the last two. Without the variable it is skipped.
+
+Keep the files out of the repository unless their license allows it. Public sources of everyday documents saved by Word: [goheather/contract-templates](https://github.com/goheather/contract-templates) (contracts and government forms, with a license for each file), [open-agreements](https://github.com/open-agreements/open-agreements) (Common Paper and Bonterms contracts) and [ditap-curriculum-update](https://github.com/usds/ditap-curriculum-update) (US government training papers).
+
 ## Headed LibreOffice pass on a real contract (brief only, not queued)
 
 Not run as of Nov 28, 2026. Needs a headed LibreOffice with the current WriterAgent master installed, driven over MCP. First written for the Nov 24 audit; steps updated on Nov 28 for master `9bd6a6b49` and for the state the office works in.

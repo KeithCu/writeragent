@@ -770,16 +770,8 @@ def test_paragraph_has_frame_reads_portion_not_paragraph():
 
 
 def test_paragraph_has_foreign_frame_ignores_output_images():
-    """Only frames titled OUTPUT_IMAGE_TITLE are cell outputs; controls and markdown images are foreign."""
-    def _cursor_with_frame_titles(titles: list[str]) -> MagicMock:
-        portions = []
-        for title in titles:
-            obj = MagicMock()
-            obj.getPropertyValue.return_value = title
-            frame = MagicMock()
-            frame.getPropertyValue.return_value = "Frame"
-            frame.createContentEnumeration.return_value = _enum_of([obj])
-            portions.append(frame)
+    """Only frames titled OUTPUT_IMAGE_TITLE are cell outputs; controls, markdown images, and empty enumerations are foreign."""
+    def _cursor_with_frame_portions(portions: list[MagicMock]) -> MagicMock:
         paragraph = MagicMock()
         paragraph.createEnumeration.return_value = _enum_of(portions)
         para_rng = MagicMock()
@@ -790,10 +782,26 @@ def test_paragraph_has_foreign_frame_ignores_output_images():
         cursor.getText.return_value = text
         return cursor
 
+    def _cursor_with_frame_titles(titles: list[str]) -> MagicMock:
+        portions = []
+        for title in titles:
+            obj = MagicMock()
+            obj.getPropertyValue.return_value = title
+            frame = MagicMock()
+            frame.getPropertyValue.return_value = "Frame"
+            frame.createContentEnumeration.return_value = _enum_of([obj])
+            portions.append(frame)
+        return _cursor_with_frame_portions(portions)
+
+    empty_frame = MagicMock()
+    empty_frame.getPropertyValue.return_value = "Frame"
+    empty_frame.createContentEnumeration.return_value = _enum_of([])
+
     assert _paragraph_has_foreign_frame(_cursor_with_frame_titles([OUTPUT_IMAGE_TITLE])) is False
     assert _paragraph_has_foreign_frame(_cursor_with_frame_titles([""])) is True
     assert _paragraph_has_foreign_frame(_cursor_with_frame_titles(["Notebook output"])) is True
     assert _paragraph_has_foreign_frame(_cursor_with_frame_titles([OUTPUT_IMAGE_TITLE, "Notebook output"])) is True
+    assert _paragraph_has_foreign_frame(_cursor_with_frame_portions([empty_frame])) is True
 
 
 def test_update_in_prompt_does_not_rewrite_first_gutter_when_shape_missing():

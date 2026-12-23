@@ -797,6 +797,9 @@ def test_search_slides_rejects_bad_regex_and_empty_pattern():
 
 def test_schema_defaults_match_omitted_behavior():
     from plugin.draw.pages import AddSlide, DuplicateSlide, SearchSlides
+    from plugin.framework.tool import prepare_tool_call
+
+    prep_ctx = SimpleNamespace(doc_type="impress", caller=None)
 
     add_tool = AddSlide()
     assert add_tool.parameters is not None
@@ -823,17 +826,23 @@ def test_schema_defaults_match_omitted_behavior():
     dup_tool = DuplicateSlide()
     assert dup_tool.parameters is not None
     dup_props = dup_tool.parameters["properties"]
+    omitted_dup_prep = prepare_tool_call(dup_tool, prep_ctx, "slide_duplicate", {"page": 0})
+    assert omitted_dup_prep.error is None
     with patch("plugin.draw.pages.DrawBridge") as bridge_cls:
         bridge = bridge_cls.return_value
         bridge.get_active_page_index.return_value = 0
         ctx = MagicMock()
         ctx.doc = MagicMock()
+        omitted_dup = dup_tool.execute(ctx, **omitted_dup_prep.kwargs)
         explicit_dup = dup_tool.execute(ctx, page=0, activate=dup_props["activate"]["default"])
+    assert omitted_dup == explicit_dup
     assert explicit_dup["active_page_index"] == 1
 
     search_tool = SearchSlides()
     assert search_tool.parameters is not None
     search_props = search_tool.parameters["properties"]
+    omitted_search_prep = prepare_tool_call(search_tool, prep_ctx, "slide_search", {"pattern": "hit"})
+    assert omitted_search_prep.error is None
     units = [(0, "S", "hit")] * 25
     with patch("plugin.draw.pages.iter_shape_text_units", return_value=units), patch(
         "plugin.draw.pages.DrawBridge"
@@ -844,6 +853,7 @@ def test_schema_defaults_match_omitted_behavior():
         bridge_cls.return_value.get_pages.return_value = pages
         ctx = MagicMock()
         ctx.doc = MagicMock()
+        omitted_search = search_tool.execute(ctx, **omitted_search_prep.kwargs)
         explicit_search = search_tool.execute(
             ctx,
             pattern="hit",
@@ -851,6 +861,7 @@ def test_schema_defaults_match_omitted_behavior():
             case_sensitive=search_props["case_sensitive"]["default"],
             max_results=search_props["max_results"]["default"],
         )
+    assert omitted_search == explicit_search
     assert explicit_search["returned"] == search_props["max_results"]["default"]
 
 

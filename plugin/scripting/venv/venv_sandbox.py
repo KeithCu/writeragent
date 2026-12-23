@@ -25,6 +25,7 @@ import logging
 import math
 import os
 import re
+import symtable
 import sys
 import threading
 import time
@@ -34,7 +35,7 @@ from contextvars import ContextVar, copy_context
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Iterable, Iterator
     from plugin.scripting.venv.sandbox_request import SandboxRequest
 
 from plugin.contrib.smolagents.local_python_executor import (
@@ -69,7 +70,7 @@ from plugin.scripting.named_scripts import (
 )
 from plugin.scripting.venv.to_wire import UnsupportedResultTypeError, plot_image_payload, to_wire
 from plugin.scripting.venv import optional_import
-from plugin.scripting.venv.compiled_executor import CompiledPythonExecutor
+from plugin.scripting.venv.compiled_executor import CompiledPythonExecutor, time_limited
 from plugin.scripting.venv.doc_settings import DocSettings, reset_doc_settings, set_doc_settings
 from plugin.framework.ipc import UserStopped
 from plugin.framework.constants import auto_imports
@@ -537,12 +538,66 @@ def apply_auto_imports(code: str) -> tuple[str, int]:
     return "\n".join(prepended_lines) + "\n" + code, len(prepended_lines)
 
 
+def _names_used_outside_functions(tree: ast.AST) -> set[str]:
+    """Names that *tree* reads outside the body of a ``def``.
+
+    This reads the AST because ``symtable`` on Python 3.12+ can miss a call inside a comprehension.
+    """
+    used: set[str] = set()
+    pending = [tree]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.FunctionDef):
+            # The defaults run with the ``def``. The sandbox refuses decorators and ``async def``.
+            pending.append(node.args)
+            continue
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            used.add(node.id)
+        pending += ast.iter_child_nodes(node)
+    return used
+
+
+def _called_global_stores(code: str, tree: ast.AST) -> set[str]:
+    """Names that class bodies of *code*, and the functions and classes the cell uses, declare ``global`` and store.
+
+    A function the cell never uses does not count: its store would make an old ``result`` the value of the cell.
+    *tree* is the parsed *code*.
+    """
+    def scopes(table: symtable.SymbolTable) -> Iterator[symtable.SymbolTable]:
+        """The scopes directly in *table*, and those in its class bodies, which run with their ``class`` statement."""
+        for child in table.get_children():
+            yield child
+            if isinstance(child, symtable.Class):
+                yield from scopes(child)
+
+    def symbols(table: symtable.SymbolTable) -> Iterator[symtable.Symbol]:
+        yield from table.get_symbols()
+        for child in table.get_children():
+            yield from symbols(child)
+
+    def global_stores(found: Iterable[symtable.Symbol]) -> set[str]:
+        return {symbol.get_name() for symbol in found if symbol.is_declared_global() and symbol.is_assigned()}
+
+    used = _names_used_outside_functions(tree)
+    waiting = list(scopes(symtable.symtable(code, "<cell>", "exec")))
+    stored: set[str] = set()
+    for table in waiting:
+        if isinstance(table, symtable.Class):
+            stored |= global_stores(table.get_symbols())
+    while called := [table for table in waiting if table.get_name() in used]:
+        waiting = [table for table in waiting if table not in called]
+        for table in called:
+            found = list(symbols(table))
+            used.update(symbol.get_name() for symbol in found if symbol.is_referenced())
+            stored |= global_stores(found)
+    return stored
+
+
 def _scan_user_code(code_str: str) -> tuple[set[str], set[str]] | None:
-    """Module-scope bound names and imported module strings from one parse."""
-    try:
-        tree = ast.parse(code_str)
-    except SyntaxError:
-        return None
+    """Module-scope bound names and imported module strings from one parse.
+
+    ``None`` when the code does not parse, or is nested too deeply to scan; the engine then reports the error.
+    """
     bound: set[str] = set()
     imported: set[str] = set()
 
@@ -550,7 +605,8 @@ def _scan_user_code(code_str: str) -> tuple[set[str], set[str]] | None:
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 bound.add(child.name)
-                continue  # bodies run in their own namespace
+                # Bodies run in their own namespace. ``_called_global_stores`` finds what they store through ``global``.
+                continue
             if isinstance(child, ast.Lambda):
                 continue
             if isinstance(child, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
@@ -578,7 +634,13 @@ def _scan_user_code(code_str: str) -> tuple[set[str], set[str]] | None:
                 continue
             visit(child)
 
-    visit(tree)
+    try:
+        tree = ast.parse(code_str)
+        visit(tree)
+        if "global" in code_str:
+            bound |= _called_global_stores(code_str, tree)
+    except (SyntaxError, RecursionError):
+        return None
     return bound, imported
 
 
@@ -787,14 +849,19 @@ def reset_sandbox_session(session_id: str) -> dict[str, Any]:
     return SESSIONS.reset(session_id)
 
 
+def _timeout_message(timeout_sec: int) -> str:
+    return f"Code execution exceeded the maximum execution time of {timeout_sec} seconds"
+
+
+def _time_left(deadline: float) -> float:
+    return max(deadline - time.monotonic(), 0.0)
+
+
 def _arm_alarm(executor: LocalPythonExecutor, deadline: float, timeout_sec: int) -> dict[str, Any] | None:
     """Sole writer of executor.timeout_seconds before each init and cell run; returns the budget-spent error when the deadline has passed."""
     left = deadline - time.monotonic()
     if left <= 0:
-        return error_result(
-            "EXECUTION_TIMEOUT",
-            f"Code execution exceeded the maximum execution time of {timeout_sec} seconds",
-        )
+        return error_result("EXECUTION_TIMEOUT", _timeout_message(timeout_sec))
     executor.timeout_seconds = math.ceil(max(left, _EXECUTOR_ALARM_MIN_SEC))
     return None
 
@@ -817,12 +884,15 @@ def _ensure_init_executed(
     init_executor, _unused = SESSIONS.get_or_create(init_session_id, policy=policy)
     # Init shares the request deadline with the cell. A full budget for each
     # could outlast the host's single read, and the host would then kill this
-    # worker and every other workbook's session on it.
+    # worker and every other workbook's session on it. The first import of a
+    # library can take seconds, so the time left is read after it.
+    inject_auto_imports(init_executor, script)
     spent = _arm_alarm(init_executor, deadline, timeout_sec)
     if spent is not None:
         return spent
-    inject_auto_imports(init_executor, script)
-    result = _run_on_executor(init_executor, script, result_optional=True, filename=_INIT_SCRIPT_FILE)
+    result = _run_on_executor(
+        init_executor, script, timeout_sec=timeout_sec, deadline=deadline, result_optional=True, filename=_INIT_SCRIPT_FILE
+    )
     if result.get("status") != "ok":
         SESSIONS.abort_init(init_session_id)
         return result
@@ -1197,12 +1267,32 @@ def _run_on_executor(
     executor: LocalPythonExecutor,
     code: str,
     *,
+    timeout_sec: int,
+    deadline: float,
     force: ForceBinary = "auto",
     result_optional: bool = False,
     filename: str = USER_CODE_FILE,
     one_figure: bool = False,
     image_formats: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
+    """Run *code* and build the reply. *deadline* is when the request's *timeout_sec* are over."""
+
+    def timed_out(exc: ExecutionTimeoutError) -> dict[str, Any]:
+        # The engine names the seconds it was armed with, which is the rest of the request's limit.
+        message = _timeout_message(timeout_sec)
+        return _fail_cell(
+            executor,
+            prior_result,
+            message,
+            code="EXECUTION_TIMEOUT",
+            stdout=print_outputs_from_state(executor.state),
+            user_traceback=exc.user_traceback.replace(str(exc), message),
+        )
+
+    # The engine replaces the prints only when the script starts. One that is refused before
+    # that must not report the prints of the previous cell.
+    state: dict[Any, Any] = executor.state
+    state.pop(lpe._PRINT_OUTPUTS_KEY, None)
     # Keep ``result`` in the namespace. Egress uses it when this cell stored
     # the name. Popping it after every cell would make ``result * 2`` in a
     # later cell a NameError, and a leftover binding would also be the egress
@@ -1229,13 +1319,15 @@ def _run_on_executor(
             result = code_output.output
 
         try:
-            serialized, extra_stdout = _serialize_cell_result(
-                result,
-                force=force,
-                log_failure=not result_optional,
-                one_figure=one_figure,
-                image_formats=image_formats,
-            )
+            # A value of a script's own class runs its methods here.
+            with time_limited(_time_left(deadline)):
+                serialized, extra_stdout = _serialize_cell_result(
+                    result,
+                    force=force,
+                    log_failure=not result_optional,
+                    one_figure=one_figure,
+                    image_formats=image_formats,
+                )
         except Exception:
             if not result_optional:
                 raise
@@ -1271,14 +1363,7 @@ def _run_on_executor(
         # EXECUTION_TIMEOUT (budget spent), not the host's VENV_TIMEOUT
         # (child killed); Calc shows the same timeout guidance for both.
         lpe.finalize_thread_pool_timeout()
-        return _fail_cell(
-            executor,
-            prior_result,
-            str(e),
-            code="EXECUTION_TIMEOUT",
-            stdout=print_outputs_from_state(executor.state),
-            user_traceback=e.user_traceback,
-        )
+        return timed_out(e)
     except InterpreterError as e:
         raw_message = str(e)
         user_tb = e.user_traceback
@@ -1297,36 +1382,34 @@ def _run_on_executor(
             stdout=print_outputs_from_state(executor.state),
             user_traceback=user_tb,
         )
-    except Exception as e:
-        # A pickle-boundary failure is raised after the executor returns, so
-        # the cell's prints are already in _print_outputs; pass them as
-        # stdout or they are lost.
+    except BaseException as e:
+        # An Exception here is a pickle-boundary failure, raised after the executor
+        # returns. The others are SystemExit, KeyboardInterrupt, GeneratorExit and a
+        # script's own BaseException subclass, which the executor does not catch.
+        # They must not leave run_sandboxed_code: after EXEC_STARTED a process
+        # death is not replayed, and every shared session on that worker is
+        # dropped. compute_service calls run_sandboxed_code directly, so this
+        # catch is required even with the harness backstop. A GeneratorExit is
+        # always the script's own raise: closing a generator raises it inside
+        # the generator, and close() consumes it.
+        # The cell's prints are already in _print_outputs; pass them as stdout
+        # or they are lost.
+        try:
+            # The exception can be of a script's class, with a __str__ of its own.
+            with time_limited(_time_left(deadline)):
+                # sys.exit() has no text, so an exit is named.
+                message = str(e) if isinstance(e, Exception) else f"{type(e).__name__}: {e}"
+        except ExecutionTimeoutError as late:
+            return timed_out(late)
+        except BaseException:
+            # A __str__ that fails must not keep the cell from being cleaned up.
+            message = type(e).__name__
         return _fail_cell(
             executor,
             prior_result,
-            str(e),
+            message,
             stdout=print_outputs_from_state(executor.state),
             include_traceback=True,
-        )
-    except BaseException as e:
-        # SystemExit and KeyboardInterrupt are BaseException. The vendored
-        # executor only catches Exception, so they would leave
-        # run_sandboxed_code. After EXEC_STARTED a process death is not
-        # replayed, and every shared session on that worker is dropped.
-        # compute_service calls run_sandboxed_code directly, so this catch
-        # is required even with the harness backstop. Return an error dict
-        # and keep the executor. Re-raise GeneratorExit after the restore
-        # so generator cleanup is unchanged.
-        _restore_prior_result(executor, prior_result)
-        _close_open_figures()
-        if isinstance(e, GeneratorExit):
-            raise
-        # SystemExit and KeyboardInterrupt skip the executor's except Exception,
-        # which is what copies prints, but the text is already in _print_outputs.
-        return error_result(
-            message=str(e),
-            stdout=print_outputs_from_state(executor.state),
-            with_traceback=True,
         )
 
 
@@ -1447,17 +1530,29 @@ def run_sandboxed_code(
             executor = ns.executor
             created = False
             if init_sid:
-                ns.seed(init_sid, copy_values=True)
+                try:
+                    # Copying a value of an init script's class can run its __deepcopy__.
+                    with time_limited(_time_left(deadline)):
+                        ns.seed(init_sid, copy_values=True)
+                except ExecutionTimeoutError:
+                    return error_result("EXECUTION_TIMEOUT", _timeout_message(req.timeout_sec))
 
+        # The bind can import a library for the first time, which takes seconds, so the time left is read after it.
+        ns.bind(code=req.code, data=req.data, bindings=req.bindings)
         spent = _arm_alarm(executor, deadline, req.timeout_sec)
         if spent is not None:
             if req.session_id:
                 spent["namespace_created"] = created
             return spent
 
-        ns.bind(code=req.code, data=req.data, bindings=req.bindings)
         raw = _run_on_executor(
-            executor, req.code, force=force, one_figure=req.one_figure, image_formats=req.image_formats
+            executor,
+            req.code,
+            timeout_sec=req.timeout_sec,
+            deadline=deadline,
+            force=force,
+            one_figure=req.one_figure,
+            image_formats=req.image_formats,
         )
         if req.session_id:
             raw["namespace_created"] = created

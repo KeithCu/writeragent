@@ -730,7 +730,7 @@ def test_range_read_keeps_sequence_field_number_and_cell_xref_uno(ctx: Any, doc:
     seq_href = f'href="#refExhibit{seq_val}"'
     assert seq_href in full["content"], full["content"]
 
-    # Range starting at paragraph 3 (excluding sequence fields 1 and 2) through the table.
+    # Range starting at paragraph 3 (excluding sequence fields 1 and 2) through document end, including the closing sequence-ref paragraph.
     first_two_len = len("See Exhibit 1 end.") + 1 + len("See Exhibit 2 end.") + 1
     rng = GetDocumentContent().execute(
         tool_ctx, scope="range", start=first_two_len, end=full["document_length"]

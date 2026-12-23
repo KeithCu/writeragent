@@ -457,13 +457,15 @@ def page_shape_names(page: Any) -> list[str]:
 def ensure_shape_name(page: Any, shape: Any, *, names: Iterable[str] | None = None) -> str:
     """Return *shape*'s Name, assigning ``Shape<n>`` if it is empty.
 
-    Writer's ``SwXDrawPage::add`` (``sw/source/core/unocore/unodraw.cxx:SwXDrawPage::add``)
+    Writer's ``SwFmDrawPage::add`` (``sw/source/core/unocore/unodraw.cxx:630``)
     already assigns a unique Name, whereas Draw, Impress, and Calc leave Name
     empty and prompts tell the model to address shapes by Name.
     Uses one more than the highest existing ``Shape<n>`` number on the page so
     deleting a shape never hands its old name to a newly created shape.
-    When *names* is given, it is the caller's current page-name set and replaces
-    the page walk.
+    When *names* is given, it is the caller's page-name cache and replaces
+    the page walk. A superset is fine, and a batch cache keeps the names its
+    earlier items freed on purpose: extra ``Shape<n>`` entries only raise the
+    next number, so a later create in the same batch does not reuse them.
     """
     current = str(shape.Name or "").strip()
     if current:

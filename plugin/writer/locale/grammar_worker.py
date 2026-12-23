@@ -61,7 +61,7 @@ _grammar_worker_tls = threading.local()
 
 
 def _client_module(name: str) -> Any:
-    # llm_client / model_fetcher are not shipped in LibreHarper (empty client package); resolve at call time.
+    # LibreHarper's plugin.framework.client omits llm_client and model_fetcher; resolve them at call time.
     return importlib.import_module(name)
 
 

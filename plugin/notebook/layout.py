@@ -39,8 +39,9 @@ PARAGRAPH_BREAK: int = _UNO_PARAGRAPH_BREAK
 APPEND_PARAGRAPH: int = _UNO_APPEND_PARAGRAPH
 
 # Title on cell-output images. Not translated because clear_cell_output compares
-# it across UI locales and deletes paragraphs holding only such images; markdown
-# images use another title so they are never cleared.
+# it across UI locales and deletes paragraphs holding only such images; older
+# outputs titled "Notebook output" are left on purpose because matching that
+# title would also delete markdown images.
 OUTPUT_IMAGE_TITLE: str = "Notebook cell output"
 IMAGE_OMITTED_TEXT: str = "[image output omitted]"
 

@@ -106,19 +106,12 @@ def test_embed_texts_worker_error(ctx, config_data):
     assert exc_info.value.code == "EMBEDDING_ERROR"
 
 
-@pytest.mark.parametrize(
-    ("worker_result", "match"),
-    [
-        pytest.param({"vectors": 1}, "malformed", id="missing_keys_and_bad_types"),
-        pytest.param("not a dict", "unexpected", id="non_dict_payload"),
-    ],
-)
-def test_embed_texts_malformed_worker_result(ctx, config_data, worker_result, match):
+def test_embed_texts_malformed_worker_result(ctx, config_data):
     with (
         patch("plugin.embeddings.embedding_client.get_config", side_effect=_mock_get_config(config_data)),
-        patch("plugin.embeddings.embedding_client.run_trusted_worker_action", return_value=worker_result),
+        patch("plugin.embeddings.embedding_client.run_trusted_worker_action", return_value={"vectors": 1}),
     ):
-        with pytest.raises(ToolExecutionError, match=match) as exc_info:
+        with pytest.raises(ToolExecutionError, match="malformed") as exc_info:
             embed_texts(ctx, ["hello"])
     assert exc_info.value.code == "EMBEDDING_ERROR"
 

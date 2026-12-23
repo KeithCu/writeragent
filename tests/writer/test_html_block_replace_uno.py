@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import tempfile
+from pathlib import Path
 from typing import Any
 
 import uno
@@ -17,6 +19,7 @@ from plugin.framework.uno_context import execute_dispatch
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, logo_32_path, native_writer_tool_context
 from plugin.writer.apply_document_content import ApplyDocumentContent
+from tests.writer import corpus_fixture
 from tests.writer.doc_builders import (
     accept_all_changes,
     add_comment,
@@ -27,6 +30,7 @@ from tests.writer.doc_builders import (
     comment_paragraph,
     find_first,
     insert_form_field,
+    insert_named_table,
     list_redline_types,
     reject_all_changes,
     reloaded_as,
@@ -34,6 +38,7 @@ from tests.writer.doc_builders import (
     review_mode,
     seed_styled_body,
 )
+from tests.writer.test_corpus_uno import _opened
 
 _HOST_TEXT = "HOST commented target phrase and tail."
 _EXPECTED_COMMENTS = [("Alice", "Point note", ""), ("Bob", "Range note", "target phrase")]
@@ -489,3 +494,83 @@ def test_recorded_rewrite_after_own_insertion_keeps_range_bookmark_uno(ctx: Any)
                     _resolve_bookmarked_rewrite(ctx, reloaded, label)
             else:
                 _resolve_bookmarked_rewrite(ctx, doc, label)
+
+
+@native_test
+def test_unstyled_blocks_keep_the_old_paragraph_style_uno(ctx: Any) -> None:
+    """A ``<p>`` that names no style keeps the replaced paragraph's style; ``get_content`` names none in a cell."""
+    old = "Old words here"
+    cases = (
+        ("cell", "Caption", "<p>New one.</p>", ["Caption"]),
+        ("cell", "Standard", "<p>New <b>one</b>.</p><p>New two.</p>", ["Standard", "Standard"]),
+        ("cell", "Standard", "<p>New one.</p><h2>New two</h2>", ["Standard", "Heading 2"]),
+        ("body", "Caption", "<p>New one.</p>", ["Caption"]),
+        ("body", "Caption", "<div>New <b>one</b>.</div><p>New two.</p>", ["Caption", "Caption"]),
+        ("body", "Caption", '<div>New one.<p data-lo-style="Quotations">New two.</p>New three.</div>', ["Caption", "Quotations", "Caption"]),
+        ("body", "Caption", '<p>New one.</p><p data-lo-style="Quotations">New two.</p>', ["Caption", "Quotations"]),
+        # A heading is read as <h2>, so <p> in its place asks for body text.
+        ("body", "Heading 2", "<p>New one.</p>", ["Text body"]),
+        # A bullet on a paragraph that had none keeps the import's list look.
+        ("body", "Caption", "<ul><li>New one.</li><li>New two.</li></ul>", ["Text body", "Text body"]),
+    )
+    for recording in (False, True):
+        for place, style, content, styles in cases:
+            label = (place, style, content, recording)
+            with TestingFactory.native_doc(ctx, reuse=False) as doc:
+                if place == "cell":
+                    text = insert_named_table(doc, "T", 1, 2, {"A1": old, "B1": "Other"}).getCellByName("A1")
+                    body_paragraphs(text)[0].setPropertyValue("ParaStyleName", style)
+                else:
+                    text = doc.getText()
+                    seed_styled_body(doc, [("Standard", "Before"), (style, old), ("Standard", "After")])
+                with review_mode("off"):
+                    doc.setPropertyValue("RecordChanges", recording)
+                    res = TestingFactory.execute_tool(
+                        doc, ctx, "apply_content", {"target": "search", "old_content": old, "content": content}, doc_type="writer"
+                    )
+                    assert res.get("status") == "ok", (label, res)
+                    if recording:
+                        accept_all_changes(doc, ctx)
+                new = [shape for shape in body_shape(text) if shape[1].startswith("New")]
+                assert [name for name, _text in new] == styles, (label, new)
+
+
+@native_test
+def test_unstyled_blocks_pair_with_old_paragraphs_around_a_table_uno(ctx: Any) -> None:
+    """Each ``<p>`` over a selection takes the style of the old paragraph at its place; a table takes no place."""
+    with TestingFactory.native_doc(ctx, reuse=False) as doc:
+        text = doc.getText()
+        seed_styled_body(doc, [("Caption", "One"), ("Standard", "Two"), ("Quotations", "Three"), ("Standard", "After")])
+        table = doc.createInstance("com.sun.star.text.TextTable")
+        table.initialize(1, 1)
+        text.insertTextContent(body_paragraphs(text)[1].getStart(), table, False)
+        old = body_paragraphs(text)
+        selection = text.createTextCursorByRange(old[0].getStart())
+        selection.gotoRange(old[2].getEnd(), True)
+        doc.getCurrentController().select(selection)
+        with review_mode("off"):
+            res = TestingFactory.execute_tool(
+                doc, ctx, "apply_content", {"target": "selection", "content": "<p>1</p><p>2</p><p>3</p>"}, doc_type="writer"
+            )
+        assert res.get("status") == "ok", res
+        assert body_shape(text) == [("Caption", "1"), ("Standard", "2"), ("Quotations", "3"), ("Standard", "After")]
+
+
+@native_test
+def test_indent_measured_in_characters_survives_a_block_write_uno(ctx: Any) -> None:
+    """Chinese and Japanese Word files indent the first line by two characters, which reads as no plain length."""
+    body = corpus_fixture.para(corpus_fixture.run("Old words"), props='<w:ind w:firstLineChars="200" w:firstLine="480"/>')
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        path = Path(folder) / "indent.docx"
+        corpus_fixture.write_docx(path, body)
+        with _opened(ctx, path) as doc:
+            old = body_paragraphs(doc.getText())[0]
+            assert old.getPropertyValue("ParaFirstLineIndent") is None
+            indent = old.getPropertyValue("ParaFirstLineIndentUnit")
+            res = TestingFactory.execute_tool(
+                doc, ctx, "apply_content", {"target": "search", "old_content": "Old words", "content": "<p>New words</p>"}, doc_type="writer"
+            )
+            assert res.get("status") == "ok", res
+            new = body_paragraphs(doc.getText())[0]
+            assert new.getString() == "New words"
+            assert new.getPropertyValue("ParaFirstLineIndentUnit") == indent

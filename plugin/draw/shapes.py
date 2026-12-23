@@ -521,7 +521,7 @@ def _is_valid_size(size: Any, shape_type: str | None = None) -> bool:
     return _is_point_shape(shape_type) or (width > 0 and height > 0)
 
 
-def create_shape(doc: Any, page: Any, shape_type: str, position: Any, size: Any, custom_shape_type: str | None = None, *, writer: bool = False) -> Any:
+def create_shape(doc: Any, page: Any, shape_type: str, position: Any, size: Any, custom_shape_type: str | None = None, *, writer: bool) -> Any:
     """Safely create shape with error handling.
 
     Shapes are created via the document's factory (``doc.createInstance``);
@@ -2169,6 +2169,7 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
             # Invalidate once after unlock so Writer paints the whole batch in one pass.
             _try_writer_invalidate_and_pump(ctx.doc)
 
+        # Read each object's own ZOrder; a Name->slot map (_top_level_slots) can point at the wrong shape after renames.
         for entry, shape_obj in tracked_entries:
             live_obj = _live_shape(page, shape_obj, entry["name"])
             entry["index"] = int(live_obj.getPropertyValue("ZOrder"))

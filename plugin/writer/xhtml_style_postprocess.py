@@ -18,10 +18,10 @@
 #     (alignment, margins, indent, line-height), background-color, char-background, and
 #     highlight (CharHighlight, when no run in the paragraph carries its own background)
 #     round-trip on full_document, beginning, end, position='before'/'after' block inserts, and
-#     whole-paragraph selection and search replacements with Track Changes on or off;
-#     paragraph-level font properties and color are read-only and arrive in warnings
-#     (html_import_styles._READ_ONLY_PARA_NAMES says why). Table cells and partial
-#     replacements do not apply data-lo-para. Read reports geometry, paragraph
+#     whole-paragraph selection and search replacements with Track Changes on or off.
+#     Paragraph-level font properties and color (PARA_TEXT_NAMES) are imported as inline CSS on
+#     the block. Table cells have those as style="", and take no other data-lo-para; partial
+#     replacements do not apply the rest of it either. Read reports geometry, paragraph
 #     font, and fo:color in data-lo-para from the flat-ODF sidecar (see
 #     parse_fodt_autostyles): the XHTML CSS is flattened and cannot tell an override
 #     from an inherited value.
@@ -37,13 +37,13 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
-from typing import TYPE_CHECKING, NamedTuple, final
+from typing import TYPE_CHECKING, NamedTuple, TypeVar, final
 
 from plugin.framework.deal_shim import deal
 from plugin.framework.html_stripper import HTML_TAG_RE
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 
 # Block tags that carry a paragraph style (read) and that produce exactly one paragraph on
 # import (write, where each consumes one positional data-lo-style slot). <div> is excluded:
@@ -318,10 +318,9 @@ def xhtml_has_user_bookmark(xhtml: str) -> bool:
 #
 # On write, html_import_styles._para_writers() maps each name here onto a paragraph property after
 # the style is set (full_document, beginning, end, position='before'/'after' block inserts, and
-# whole-paragraph selection/search writes), except the font names and color in
-# html_import_styles._READ_ONLY_PARA_NAMES, which arrive in warnings. A unit test fails when a name
-# added here is in neither. Table cells and partial replacements do not apply
-# data-lo-para.
+# whole-paragraph selection/search writes), except PARA_TEXT_NAMES, which the import applies as
+# inline CSS. A unit test fails when a name added here is in neither. Table cells and partial
+# replacements do not apply the rest of data-lo-para.
 # Range, selection and header reads copy paragraphs into a scratch document first, so
 # range_copy._COPIED_PARA_PROPERTIES or range_copy._PARA_LEVEL_CHAR_PROPERTIES must hold every UNO property a writer sets; test_every_para_writer_property_is_copied_by_range_reads pins that.
 # Range and selection reads also paint paragraph-level font, colour, and background properties
@@ -351,6 +350,9 @@ _FODT_TEXT_OVERRIDE_ATTRS = (
     ("fo:color", "color"),
 )
 _FODT_OVERRIDE_ATTRS = _FODT_PARA_OVERRIDE_ATTRS + _FODT_TEXT_OVERRIDE_ATTRS
+# The text formatting of a whole paragraph. Writes import it as inline CSS on the block, where a
+# span inside keeps its own value.
+PARA_TEXT_NAMES = frozenset({"font-family", "font-size", "font-weight", "font-style", "color"})
 READ_PARA_NAMES: frozenset[str] = frozenset(css for _odf, css in _FODT_OVERRIDE_ATTRS) | frozenset({"highlight"})
 _CHAR_BG_DECL_RE = re.compile(r"\bchar-background:([^;]+)")
 
@@ -369,9 +371,11 @@ def _fodt_style_re(family: str) -> re.Pattern[str]:
 
 _FODT_PARA_STYLE_RE = _fodt_style_re("paragraph")
 _FODT_TEXT_STYLE_RE = _fodt_style_re("text")
+_FODT_FONT_FACE_RE = re.compile(r'<style:font-face\b[^>]*\bstyle:name="([^"]*)"[^>]*\bsvg:font-family="([^"]*)"', re.IGNORECASE)
 _FODT_PARA_PROPS_RE = re.compile(r"<style:paragraph-properties\b[^>]*>", re.IGNORECASE)
 _FODT_TEXT_PROPS_RE = re.compile(r"<style:text-properties\b[^>]*>", re.IGNORECASE)
 _FODT_LINE_THROUGH_RE = re.compile(r'\bstyle:text-line-through-style="([^"]*)"', re.IGNORECASE)
+_FODT_CASE_RE = re.compile(r'\bfo:(font-variant|text-transform)="([^"]*)"', re.IGNORECASE)
 _TEXT_DECORATION_DECL_RE = re.compile(r"(^|;\s*)(text-decoration\s*:\s*)([^;]+)", re.IGNORECASE)
 _FODT_NAMED_STYLES_RE = re.compile(
     r"<office:styles\b[^>]*>(.*?)</office:styles>",
@@ -409,7 +413,12 @@ class ListParagraphMeta(NamedTuple):
     restart: int | None = None  # Explicit restart start-value when FODT omits text:start-value.
 
 
-def _fodt_override_css(style_block: str, text_align: dict[str, str]) -> str:
+def para_text_css(para_css: str) -> str:
+    """The declarations of *para_css* (a ``data-lo-para`` value) that format the paragraph's text."""
+    return "; ".join(d.strip() for d in para_css.split(";") if d.partition(":")[0].strip().lower() in PARA_TEXT_NAMES)
+
+
+def _fodt_override_css(style_block: str, text_align: dict[str, str], font_families: dict[str, str]) -> str:
     """CSS-ish ``prop: value`` list for one flat-ODF automatic paragraph style's own attributes."""
     # crosshair: off
     para_block = " ".join(_FODT_PARA_PROPS_RE.findall(style_block))
@@ -433,25 +442,47 @@ def _fodt_override_css(style_block: str, text_align: dict[str, str]) -> str:
                 continue
             if css_name == "text-align":
                 value = text_align.get(value, value)
+            if odf_attr == "style:font-name":
+                value = font_families.get(value, value)
             parts.append("%s:%s" % (css_name, value))
             seen.add(css_name)
     return "; ".join(parts)
 
 
-def _has_line_through(
-    name: str,
-    own_lt: dict[str, bool],
-    parents: dict[str, str],
-) -> bool | None:
+_V = TypeVar("_V")
+
+
+def _own_or_inherited(name: str, own: dict[str, _V], parents: dict[str, str]) -> _V | None:
+    """Value *name* sets in *own*, or the nearest parent's, or None."""
     seen: set[str] = set()
     cur: str | None = name
     while cur and cur not in seen:
         seen.add(cur)
-        own = own_lt.get(cur)
-        if own is not None:
-            return own
+        value = own.get(cur)
+        if value is not None:
+            return value
         cur = parents.get(cur)
     return None
+
+
+def _fodt_text_props(text: str, family: str) -> Iterator[tuple[bool, str, str | None, str]]:
+    """Yield ``(is_automatic, name, parent name, text-properties tag)`` per *family* style of a flat ODF document."""
+    style_re = _FODT_TEXT_STYLE_RE if family == "text" else _FODT_PARA_STYLE_RE
+    for is_auto, section_re in ((False, _FODT_NAMED_STYLES_RE), (True, _FODT_AUTO_STYLES_RE)):
+        for block in section_re.findall(text):
+            for m in style_re.finditer(block):
+                head = m.group(1) + m.group(2)
+                name_m = re.search(r'style:name="([^"]*)"', head)
+                if not name_m:
+                    continue
+                parent_m = re.search(r'style:parent-style-name="([^"]*)"', head)
+                props_m = _FODT_TEXT_PROPS_RE.search(m.group(3) or "")
+                yield (
+                    is_auto,
+                    _html.unescape(name_m.group(1)),
+                    _html.unescape(parent_m.group(1)) if parent_m else None,
+                    props_m.group(0) if props_m else "",
+                )
 
 
 def _parse_fodt_line_through_sets(
@@ -465,41 +496,25 @@ def _parse_fodt_line_through_sets(
     text = fodt if type(fodt) is str else ""
     if "style:text-line-through-style" not in text:
         return set(), set()
-    style_re = _FODT_TEXT_STYLE_RE if family == "text" else _FODT_PARA_STYLE_RE
     own_lt: dict[str, bool] = {}
     parents: dict[str, str] = {}
     candidates: list[str] = []
-    sections: list[tuple[bool, str]] = [
-        (False, block) for block in _FODT_NAMED_STYLES_RE.findall(text)
-    ] + [
-        (True, block) for block in _FODT_AUTO_STYLES_RE.findall(text)
-    ]
-    for is_auto, block in sections:
-        for m in style_re.finditer(block):
-            head = m.group(1) + m.group(2)
-            name_m = re.search(r'style:name="([^"]*)"', head)
-            if not name_m:
-                continue
-            style_name = _html.unescape(name_m.group(1))
-            parent_m = re.search(r'style:parent-style-name="([^"]*)"', head)
-            if parent_m:
-                parents[style_name] = _html.unescape(parent_m.group(1))
-            body = m.group(3) or ""
-            for text_props in _FODT_TEXT_PROPS_RE.findall(body):
-                lt_m = _FODT_LINE_THROUGH_RE.search(text_props)
-                if lt_m:
-                    val = _html.unescape(lt_m.group(1)).strip().lower()
-                    if val:
-                        own_lt[style_name] = val != "none"
-                    break
-            if is_auto or include_named:
-                candidates.append(style_name)
+    for is_auto, style_name, parent, text_props in _fodt_text_props(text, family):
+        if parent is not None:
+            parents[style_name] = parent
+        lt_m = _FODT_LINE_THROUGH_RE.search(text_props)
+        if lt_m:
+            val = _html.unescape(lt_m.group(1)).strip().lower()
+            if val:
+                own_lt[style_name] = val != "none"
+        if is_auto or include_named:
+            candidates.append(style_name)
     struck: set[str] = set()
     unstruck: set[str] = set()
     for style_name in candidates:
         # Three states: struck (True), explicitly unstruck via own or inherited value (False),
         # or unspecified (None), which keeps inheriting the paragraph's strike.
-        resolved = _has_line_through(style_name, own_lt, parents)
+        resolved = _own_or_inherited(style_name, own_lt, parents)
         if resolved:
             struck.add(style_name)
             if include_named:
@@ -530,6 +545,89 @@ def parse_fodt_para_line_through(fodt: str) -> set[str]:
     """
     # crosshair: off
     return _parse_fodt_line_through_sets(fodt, family="paragraph", include_named=True)[0]
+
+
+def add_css(css: str, decl: str) -> str:
+    return f"{css.rstrip('; ')}; {decl}" if css else decl
+
+
+def _case_css(text_props: str) -> str:
+    """CSS for the small caps or letter case a text-properties tag sets, or "" when it sets none.
+
+    ``CharCaseMap`` is written as ``fo:font-variant`` for small caps and ``fo:text-transform`` for the
+    other cases (xmloff/source/text/txtprmap.cxx), and each says ``normal`` or ``none`` for no change.
+    """
+    values = {name: _html.unescape(value) for name, value in _FODT_CASE_RE.findall(text_props)}
+    if values.get("font-variant") == "small-caps":
+        return "font-variant:small-caps"
+    transform = values.get("text-transform", "none")
+    if transform != "none":
+        return f"text-transform:{transform}"
+    return "text-transform:none" if values else ""
+
+
+def parse_fodt_text_case(fodt: str) -> tuple[dict[str, str], dict[str, str]]:
+    """Return the small-caps or letter-case CSS of ``(text styles, automatic paragraph styles)``.
+
+    ``odf2xhtml`` has no rule for either ODF attribute (``style_mapping_css.xsl``), so the export's
+    stylesheet never carries them. Named paragraph styles are left out: ``data-lo-style`` brings theirs back.
+    """
+    # crosshair: off
+    text = fodt if type(fodt) is str else ""
+    if _FODT_CASE_RE.search(text) is None:
+        return {}, {}
+    own: dict[str, str] = {}
+    parents: dict[str, str] = {}
+    names: list[str] = []
+    for _is_auto, name, parent, text_props in _fodt_text_props(text, "text"):
+        if parent is not None:
+            parents[name] = parent
+        if css := _case_css(text_props):
+            own[name] = css
+        names.append(name)
+    spans: dict[str, str] = {}
+    for name in names:
+        inherited = _own_or_inherited(name, own, parents)
+        if inherited is not None:
+            spans[name] = spans[name.translate(_STYLE_CLASS_TRANS)] = inherited
+    paras = {
+        name: css
+        for is_auto, name, _parent, text_props in _fodt_text_props(text, "paragraph")
+        if is_auto and (css := _case_css(text_props))
+    }
+    return spans, paras
+
+
+_TEXT_COLOR_RE = re.compile(r"(?:^|;)\s*color\s*:")
+
+
+def parse_fodt_automatic_color(fodt: str) -> tuple[set[str], set[str]]:
+    """Return ``(automatic text styles that set the automatic color, paragraph styles with another color)``.
+
+    ``odf2xhtml`` has no rule for ``style:use-window-font-color``, so text that is black again in a
+    colored heading or link would read, and be written back, in the color around it.
+    """
+    # crosshair: off
+    text = fodt if type(fodt) is str else ""
+    if 'style:use-window-font-color="true"' not in text:
+        return set(), set()
+    automatic = {
+        name for is_auto, name, _parent, props in _fodt_text_props(text, "text")
+        if is_auto and 'style:use-window-font-color="true"' in props
+    }
+    own: dict[str, bool] = {}
+    parents: dict[str, str] = {}
+    names: list[str] = []
+    for _is_auto, name, parent, props in _fodt_text_props(text, "paragraph"):
+        names.append(name)
+        if parent is not None:
+            parents[name] = parent
+        if 'style:use-window-font-color="true"' in props:
+            own[name] = False
+        elif color := re.search(r'\bfo:color="([^"]*)"', props):
+            own[name] = color[1] != "#000000"
+    colored = {name for name in names if _own_or_inherited(name, own, parents)}
+    return automatic, colored | {name.translate(_STYLE_CLASS_TRANS) for name in colored}
 
 
 def _merge_no_line_through_css(css: str) -> str:
@@ -578,6 +676,8 @@ def parse_fodt_autostyles(fodt: str) -> tuple[dict[str, str], dict[str, str]]:
     gen = _GENERATOR_VERSION_RE.search(text)
     is_26_2_plus = gen is not None and (int(gen.group(1)), int(gen.group(2))) >= (26, 2)
     text_align = {} if is_26_2_plus else _PRE_26_2_TEXT_ALIGN
+    # style:font-name names a <style:font-face>, which is "Arial1" for a second face of Arial.
+    font_families = {_html.unescape(face): _html.unescape(family) for face, family in _FODT_FONT_FACE_RE.findall(text)}
     for block in _FODT_AUTO_STYLES_RE.findall(text):
         for m in _FODT_PARA_STYLE_RE.finditer(block):
             head = m.group(1) + m.group(2)
@@ -588,7 +688,7 @@ def parse_fodt_autostyles(fodt: str) -> tuple[dict[str, str], dict[str, str]]:
             parent = re.search(r'style:parent-style-name="([^"]*)"', head)
             if parent:
                 parents[style_name] = _html.unescape(parent.group(1))
-            css = _fodt_override_css(head + (m.group(3) or ""), text_align)
+            css = _fodt_override_css(head + (m.group(3) or ""), text_align, font_families)
             if css:
                 overrides[style_name] = css
     return parents, overrides
@@ -1063,6 +1163,7 @@ class _OpenBlock:
     is_block: bool = True
     in_list: bool = False
     struck: bool = False
+    colored: bool = False
     deleted: bool = False
     lost_child: bool = False
     has_tab_handling: bool = False
@@ -1439,6 +1540,12 @@ class _SemanticTransformer(HtmlPassthroughParser):
     _text_line_through: frozenset[str]
     _text_no_line_through: frozenset[str]
     _para_line_through: frozenset[str]
+    _text_case: Mapping[str, str]
+    _para_case: Mapping[str, str]
+    _automatic_color: Collection[str]
+    _colored_spans: list[int]  # len(_open) at each open span whose style has a text color
+    _in_link: bool
+    _colored_paras: Collection[str]
     _autostyle_parents: dict[str, str]
     _autostyle_overrides: dict[str, str]
     _list_styles: dict[str, str]
@@ -1454,6 +1561,8 @@ class _SemanticTransformer(HtmlPassthroughParser):
     _list_para_index: int
     _list_ids_ok: bool
     _prev_char: str
+    _tail: str
+    _space_runs: SpaceRuns
     _odf_to_name: dict[str, str]
     _css_to_names: dict[str, list[str]]
     _colliding_compacts: set[str]
@@ -1489,6 +1598,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
         autostyle_list_styles: dict[str, str] | None = None,
         list_restarts: dict[int, int] | None = None,
         has_tabs: bool | None = None,
+        space_runs: SpaceRuns | None = None,
         list_paragraphs: list[ListParagraphMeta] | None = None,
         infer_list_unnumbered: bool = False,
         bookmark_ranges: dict[str, BookmarkRangeSpec] | None = None,
@@ -1500,6 +1610,10 @@ class _SemanticTransformer(HtmlPassthroughParser):
         text_line_through: Iterable[str] | None = None,
         text_no_line_through: Iterable[str] | None = None,
         para_line_through: Iterable[str] | None = None,
+        text_case: Mapping[str, str] | None = None,
+        para_case: Mapping[str, str] | None = None,
+        automatic_color: Collection[str] = frozenset(),
+        colored_paras: Collection[str] = frozenset(),
         para_char_bg_kinds: Sequence[tuple[bool, str]] | None = None,
         outline_numbered_styles: Iterable[str] | None = None,
     ) -> None:
@@ -1509,6 +1623,12 @@ class _SemanticTransformer(HtmlPassthroughParser):
         self._text_line_through = frozenset(text_line_through or ())
         self._text_no_line_through = frozenset(text_no_line_through or ())
         self._para_line_through = frozenset(para_line_through or ())
+        self._text_case = text_case or {}
+        self._para_case = para_case or {}
+        self._automatic_color = automatic_color
+        self._colored_spans = []
+        self._in_link = False
+        self._colored_paras = colored_paras
         self._para_char_bg_kinds = list(para_char_bg_kinds) if para_char_bg_kinds else []
         self._para_char_bg_index = 0
         self._autostyle_parents = autostyle_parents or {}
@@ -1526,6 +1646,9 @@ class _SemanticTransformer(HtmlPassthroughParser):
         self._list_para_index = 0
         self._list_ids_ok = True
         self._prev_char = ""
+        # The end of the paragraph's text so far, as SpaceRuns keys it.
+        self._tail = ""
+        self._space_runs = space_runs or SpaceRuns(frozenset(), frozenset())
         self._open = []
         self._box_next = False
         self._block_stack = []
@@ -1671,7 +1794,8 @@ class _SemanticTransformer(HtmlPassthroughParser):
         token = None
         ambig_odf_name = None
         para_css = ""
-        raw_suffix = _block_style_suffix(cls_list, in_list=in_list)
+        # A list paragraph in a cell has a bare class too, but no place in the body's list walk.
+        raw_suffix = _block_style_suffix(cls_list, in_list=in_list or self._block_stack[-1].in_list)
         suffix = raw_suffix if self._table_depth == 0 else None
         if suffix is not None:
             token, ambig_odf_name = self._paragraph_token(suffix)
@@ -1781,7 +1905,15 @@ class _SemanticTransformer(HtmlPassthroughParser):
             if not self._is_named_style(raw_suffix):
                 # Emit as inline style rather than data-lo-para for automatic styles so StarWriter
                 # import re-applies it on write-back; named styles already carry it via data-lo-style.
-                raw = _inject_line_through_style(raw)
+                raw = edit_style_attr(raw, _merge_line_through_css)
+        if self._table_depth and raw_suffix is not None and not self._is_named_style(raw_suffix):
+            # Cells carry no data-lo-para.
+            if cell_css := para_text_css(self._autostyle_overrides.get(raw_suffix, "")):
+                raw = edit_style_attr(raw, lambda css: add_css(css, cell_css))
+        if raw_suffix is not None and raw_suffix in self._colored_paras:
+            self._block_stack[-1].colored = True
+        if raw_suffix is not None and (case := self._para_case.get(raw_suffix)):
+            raw = edit_style_attr(raw, lambda css: add_css(css, case))
         if token:
             raw = inject_attr(raw, ' data-lo-style="%s"' % _html.escape(token, quote=True))
         if para_css:
@@ -1862,8 +1994,18 @@ class _SemanticTransformer(HtmlPassthroughParser):
                 decl = _merge_line_through_css(decl)
             elif in_struck_block and suffix in self._text_no_line_through:
                 decl = _merge_no_line_through_css(decl)
+            if case := self._text_case.get(suffix):
+                decl = add_css(decl, case)
+            if suffix in self._automatic_color and (
+                self._in_link or self._colored_spans or any(b.colored for b in self._block_stack)
+            ):
+                # Black is what automatic shows on a light background. Only written out where the
+                # text would otherwise take the color of its link, character style or paragraph.
+                decl = add_css(decl, "color:#000000")
             if decl:
                 css_parts.append(decl)
+        if _TEXT_COLOR_RE.search("; ".join(css_parts)):
+            self._colored_spans.append(len(self._open))
         remaining = [c for c in names if not c.startswith("text-")]
         raw = re.sub(r'\s+class=(["\']).*?\1', "", raw)
         ins = ""
@@ -1908,6 +2050,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
         self._block_stack[-1].has_tab_handling = True
         self._bookmarks.emit_text("\t", self._out)
         self._prev_char = "\t"
+        self._tail = _text_tail(self._tail + "\t")
         if span_open:
             self._tab_span_depth += 1
         else:
@@ -1985,9 +2128,12 @@ class _SemanticTransformer(HtmlPassthroughParser):
                 data,
                 prev_char=self._prev_char,
                 skip_para_start=self._in_plain_p(outside_tab_span=False),
+                tail=self._tail,
+                space_runs=self._space_runs,
             )
         if data:
             self._prev_char = data[-1]
+            self._tail = _text_tail(self._tail + data)
             if self._math_depth == 0:
                 data = escape_literal_backslashes(data)
         if record_br_nl:
@@ -2006,6 +2152,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
                 return
             self._flush_pending_bare_span()
         self._prev_char = "\xa0" if name == "nbsp" else "x"
+        self._tail = _text_tail(self._tail + _html.unescape(f"&{name};"))
         super().handle_entityref(name)
         self._bookmarks.char_ref(is_nbsp=(name == "nbsp"), out=self._out)
 
@@ -2022,6 +2169,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
                 return
             self._flush_pending_bare_span()
         self._prev_char = "\xa0" if is_nbsp else "x"
+        self._tail = _text_tail(self._tail + _html.unescape(f"&#{name};"))
         super().handle_charref(name)
         self._bookmarks.char_ref(is_nbsp=is_nbsp, out=self._out)
 
@@ -2049,10 +2197,11 @@ class _SemanticTransformer(HtmlPassthroughParser):
                 return
         if t in ("div", "span"):
             enter_box = self._box_next
-            self._open.append("box" if self._box_next else "")
+            is_label = t == "span" and _LIST_LABEL_STYLE_RE.search(_attr_value(attrs, "style"))
+            self._open.append("box" if self._box_next else "label" if is_label else "")
             self._box_next = False
         if t in _RESET_NBSP_TAGS:
-            self._prev_char = ""
+            self._prev_char = self._tail = ""
         in_list_parent = bool(self._block_stack) and self._block_stack[-1].tag == "li"
         # A list paragraph is a direct child of <li> outside tables; odf2xhtml emits it as
         # <p> or, when it holds a frame (e.g. an image), as a bare-class <div>. Frame
@@ -2094,6 +2243,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
             self._inline_depth += 1
             tag_html = self._rewrite_span(raw, attrs)
         elif t == "a":
+            self._in_link = bool(_attr_value(attrs, "href"))
             tag_html = self._rewrite_anchor(raw, attrs)
         else:
             if t == "br" and self._in_plain_p(outside_tab_span=False):
@@ -2137,6 +2287,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
         self._after_br = False
         t = tag.lower()
         if t == "a":
+            self._in_link = False
             if self._pending_anchor is not None:
                 idx, frag, real_name = self._pending_anchor
                 self._pending_anchor = None
@@ -2152,10 +2303,15 @@ class _SemanticTransformer(HtmlPassthroughParser):
         if t == "math" and self._math_depth > 0:
             self._math_depth -= 1
         if t in BLOCK_TAGS or t in ("div", "table", "tr", "td", "th", "ul", "ol"):
-            self._prev_char = ""
+            self._prev_char = self._tail = ""
         exit_box = False
         if t in ("div", "span") and self._open:
             closed = self._open.pop()
+            if self._colored_spans and self._colored_spans[-1] > len(self._open):
+                self._colored_spans.pop()
+            if closed == "label":
+                # The list label is no text of the paragraph, so it is not in space_runs either.
+                self._tail = ""
             if closed == "tab":
                 self._tab_span_depth = max(0, self._tab_span_depth - 1)
                 self._skip_tab_newline = True
@@ -2223,12 +2379,12 @@ def _block_style_suffix(cls_list: list[str], *, in_list: bool) -> str | None:
     return None
 
 
-def _inject_line_through_style(start_tag: str) -> str:
+def edit_style_attr(start_tag: str, edit: Callable[[str], str]) -> str:
+    """Replace the CSS of *start_tag*'s style attribute with ``edit(css)``, adding the attribute when absent."""
     m = re.search(r'\s+style=(["\'])(.*?)\1', start_tag, re.IGNORECASE)
     if m is not None:
-        merged = _merge_line_through_css(_html.unescape(m.group(2)))
-        return _replace_attr_value(start_tag, "style", _html.escape(merged, quote=True))
-    return inject_attr(start_tag, ' style="text-decoration:line-through"')
+        return _replace_attr_value(start_tag, "style", _html.escape(edit(_html.unescape(m.group(2))), quote=True))
+    return inject_attr(start_tag, ' style="%s"' % _html.escape(edit(""), quote=True))
 
 
 def _strip_class_names(start_tag: str, *, strip_all: bool = False) -> str:
@@ -2307,24 +2463,106 @@ def _drop_image_title_text(body: str) -> str:
 # with identical bytes: direct non-list <p> text skips paragraph start (direct tabs there use
 # tabHandling spans), and has_tabs=False skips this pass altogether; in headings, lists, and
 # spans, mapping 8*k leading spaces to '\t' when the document also holds a tab remains an accepted cost.
-_EXPORT_TAB_RE = re.compile(r"(?<![ \xa0])((?:\xa0 ){4})+(?!\xa0)")
+# SpaceRuns settles most cases first, from the text in front of the run.
+
+
+_EXPORT_SPACE_PAIRS_RE = re.compile(r"(?:\xa0 ){4,}")
+
+
+def _text_tail(text: str) -> str:
+    """The last characters of *text* without spaces, enough to tell places in a document apart."""
+    return "".join(ch for ch in text[-200:] if ch == "\t" or not ch.isspace())[-8:]
+
+
+class SpaceRuns(NamedTuple):
+    """Text tails in front of the document's tabs, and in front of its runs of 8 or more spaces."""
+
+    tabs: frozenset[str]
+    spaces: frozenset[str]
+
+
+_FODT_NOTE_RE = re.compile(r"<(text:note|office:annotation)\b[^>]*>.*?</\1>", re.DOTALL)
+_FODT_TEXT_TOKEN_RE = re.compile(r"<(/?[\w:.-]+)([^>]*)>|([^<]+)")
+_FODT_SPACE_COUNT_RE = re.compile(r'\btext:c="(\d+)"')
+
+
+def parse_fodt_space_runs(fodt: str) -> SpaceRuns:
+    """Collect the text in front of each tab and each long run of spaces, which the XHTML export writes alike."""
+    # crosshair: off
+    body = fodt[max(fodt.find("<office:text"), 0) :]
+    tabs: set[str] = set()
+    spaces: set[str] = set()
+    tail = ""
+    for m in _FODT_TEXT_TOKEN_RE.finditer(_FODT_NOTE_RE.sub("", body)):
+        tag, attrs, text = m.groups()
+        if text is not None:
+            text = _html.unescape(text)
+            for run in _EXPORT_SPACE_PAIRS_RE.finditer(text):
+                spaces.add(_text_tail(tail + text[: run.start()]))
+            tail = _text_tail(tail + text)
+        elif tag in ("text:p", "text:h", "text:line-break"):
+            tail = ""
+        elif tag == "text:tab":
+            tabs.add(tail)
+            tail = _text_tail(tail + "\t")
+        elif tag == "text:s":
+            count = _FODT_SPACE_COUNT_RE.search(attrs)
+            if count is not None and int(count.group(1)) >= 8:
+                spaces.add(tail)
+    return SpaceRuns(frozenset(tabs), frozenset(spaces))
 
 
 def _restore_exported_tabs(
-    text: str, *, prev_char: str = "", skip_para_start: bool = False
+    text: str,
+    *,
+    prev_char: str = "",
+    skip_para_start: bool = False,
+    tail: str = "",
+    space_runs: SpaceRuns = SpaceRuns(frozenset(), frozenset()),
 ) -> str:
     # crosshair: off
     if "\xa0 " not in text:
         return text
 
-    def _sub(m: re.Match[str]) -> str:
-        if m.start() == 0 and (
-            prev_char in (" ", "\xa0") or (skip_para_start and prev_char == "")
+    def restored(m: re.Match[str], before: str) -> str:
+        run = m.group(0)
+        is_tab, is_spaces = before in space_runs.tabs, before in space_runs.spaces
+        if is_tab and not is_spaces:
+            # Spaces in front of a tab continue its pattern of pairs.
+            pairs = len(run) // 2
+            return "\xa0 " * (pairs % 4) + "\t" * (pairs // 4)
+        prev = text[m.start() - 1] if m.start() else prev_char
+        if (
+            (is_spaces and not is_tab)
+            or prev in (" ", "\xa0")
+            or (skip_para_start and prev == "")
+            or text[m.end() : m.end() + 1] == "\xa0"
+            or len(run) % 8
         ):
-            return m.group(0)
-        return "\t" * (len(m.group(0)) // 8)
+            return run
+        return "\t" * (len(run) // 8)
 
-    return _EXPORT_TAB_RE.sub(_sub, text)
+    out = ""
+    end = 0
+    for m in _EXPORT_SPACE_PAIRS_RE.finditer(text):
+        out += text[end : m.start()]
+        out += restored(m, _text_tail(tail + out))
+        end = m.end()
+    return out + text[end:]
+
+
+_SELF_CLOSED_P_RE = re.compile(r"<(p|h[1-6])\b([^>]*?)\s*/>", re.IGNORECASE)
+_BLANK_P_RE = re.compile(r"(<(p|h[1-6])\b[^>]*>(?:<(?:a|span)\b[^>]*/>)*)(</\2>)", re.IGNORECASE)
+
+
+def _fill_blank_paragraphs(body: str) -> str:
+    """Give each blank paragraph that holds only a page break or bookmark the ``&nbsp;`` other blank ones have.
+
+    ``create-paragraph`` (``xhtml/body.xsl``) writes the filler only when the ODF paragraph has no child
+    element at all. Without it the HTML import makes no paragraph.
+    """
+    # crosshair: off
+    return _BLANK_P_RE.sub("\\1\xa0\\3", _SELF_CLOSED_P_RE.sub(r"<\1\2></\1>", body))
 
 
 def xhtml_to_semantic_html(
@@ -2335,6 +2573,7 @@ def xhtml_to_semantic_html(
     *,
     list_restarts: dict[int, int] | None = None,
     has_tabs: bool | None = None,
+    space_runs: SpaceRuns | None = None,
     list_paragraphs: list[ListParagraphMeta] | None = None,
     bookmark_ranges: dict[str, BookmarkRangeSpec] | None = None,
     paragraph_styles: Iterable[str] | None = None,
@@ -2345,6 +2584,10 @@ def xhtml_to_semantic_html(
     text_line_through: Iterable[str] | None = None,
     text_no_line_through: Iterable[str] | None = None,
     para_line_through: Iterable[str] | None = None,
+    text_case: Mapping[str, str] | None = None,
+    para_case: Mapping[str, str] | None = None,
+    automatic_color: Collection[str] = frozenset(),
+    colored_paras: Collection[str] = frozenset(),
     para_char_bg_kinds: Sequence[tuple[bool, str]] | None = None,
     outline_numbered_styles: Iterable[str] | None = None,
 ) -> str:
@@ -2378,9 +2621,11 @@ def xhtml_to_semantic_html(
     # crosshair: off
     raw_map, norm_map = parse_style_block(full_xhtml)
     m = _BODY_RE.search(full_xhtml or "")
-    body = _drop_field_breaks(
-        _space_after_inline_frame(
-            _drop_image_title_text(m.group(1).strip() if m else (full_xhtml or ""))
+    body = _fill_blank_paragraphs(
+        _drop_field_breaks(
+            _space_after_inline_frame(
+                _drop_image_title_text(m.group(1).strip() if m else (full_xhtml or ""))
+            )
         )
     )
     style_tuple = tuple(paragraph_styles) if paragraph_styles is not None else None
@@ -2403,6 +2648,7 @@ def xhtml_to_semantic_html(
             autostyle_list_styles,
             list_restarts=list_restarts,
             has_tabs=has_tabs,
+            space_runs=space_runs,
             list_paragraphs=paragraphs,
             infer_list_unnumbered=infer_list_unnumbered,
             bookmark_ranges=bookmark_ranges,
@@ -2414,6 +2660,10 @@ def xhtml_to_semantic_html(
             text_line_through=text_line_through,
             text_no_line_through=text_no_line_through,
             para_line_through=para_line_through,
+            text_case=text_case,
+            para_case=para_case,
+            automatic_color=automatic_color,
+            colored_paras=colored_paras,
             para_char_bg_kinds=para_char_bg_kinds,
             outline_numbered_styles=outline_set,
         )

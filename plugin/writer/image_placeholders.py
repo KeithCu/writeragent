@@ -690,8 +690,9 @@ def _frame_inner_unchanged(
     """True when a text frame or text shape's written inner HTML matches its live content.
 
     Checks plain text against UNO first; when *get_exported_inner* returns the fresh document
-    export of the same frame, also compares the formatting/style tag skeleton so formatting-only
-    edits (such as bolding text or changing data-lo-style / lists inside a frame) are not discarded.
+    export of the same frame, also compares the formatting/style tag skeleton along with ordered
+    text runs and ``img`` ``src`` values so formatting-only edits (such as moved bold or changing
+    ``data-lo-style`` / lists) and swapped pictures are not discarded.
     """
     xtext = None
     if kind == "shape" and uno_read(lambda: obj.getPropertyValue("TextBox"), False) is True:
