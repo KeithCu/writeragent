@@ -1667,10 +1667,11 @@ def npf_result(kind: str, *args: Any) -> float:
     return finite_or_nan(result)
 
 
-def _annuity_number(val: Any) -> float:
-    """An annuity argument as GetDouble reads it: the text TRUE or FALSE is 1 or 0 and numeric or
-    date text such as "0.01", "1,000" or "2024-01-15" is its number (PMT("0.01";"12";"200";"-300";"TRUE")
-    works in Calc). Other text raises ValueError, shown as #VALUE!."""
+def _double_argument(val: Any) -> float:
+    """A numeric argument as GetDouble reads it, used by PMT, PV, FV, NPER and ``is_case``: the
+    text TRUE or FALSE is 1 or 0 and numeric or date text such as "0.01", "1,000" or "2024-01-15"
+    is its number (PMT("0.01";"12";"200";"-300";"TRUE") works in Calc). Other text raises
+    ValueError, shown as #VALUE!."""
     unwrapped = cell_value(val)
     if isinstance(unwrapped, str):
         text = unwrapped.strip()
@@ -1701,10 +1702,10 @@ def _calc_pmt(rate: float, nper: float, pv: float, fv: float, in_advance: bool) 
 def npf_annuity(kind: str, a: Any, b: Any, c: Any, d: Any, type_val: Any) -> float:
     """FV, NPER, PMT or PV, with any nonzero type as beginning-of-period (GetBool, like Calc)."""
     # float() of an oversized int raises OverflowError, which the worker returns as #NUM! (Excel: #VALUE!).
-    a_f = _annuity_number(a)
-    b_f = _annuity_number(b)
-    c_f = _annuity_number(c)
-    d_f = _annuity_number(d)
+    a_f = _double_argument(a)
+    b_f = _double_argument(b)
+    c_f = _double_argument(c)
+    d_f = _double_argument(d)
     t = calc_bool_flag(type_val)
     if t is None:
         return float("nan")
@@ -2450,7 +2451,7 @@ def is_case(value: Any, case: Any) -> bool:
     against 0 or "" where Calc's fallback 0.0/"" matches and surfaces the error.
     """
     val = cell_value(aggregate_value(value))
-    if _is_computed_error(val):
+    if is_calc_error(val) and not (isinstance(value, CalcRange) and isinstance(val, str)):
         raise CalcErrorValue(val)
     case_val = cell_value(case)
     if is_range_like(val) or is_range_like(case_val):
@@ -2472,7 +2473,7 @@ def is_case(value: Any, case: Any) -> bool:
             raise CalcErrorValue(case_val)
         return False
     try:
-        right_num = _annuity_number(case)
+        right_num = _double_argument(case)
     except (ValueError, OverflowError):
         if left_num == 0.0:
             raise

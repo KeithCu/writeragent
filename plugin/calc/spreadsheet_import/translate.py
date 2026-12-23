@@ -546,15 +546,14 @@ def _fold_if(pairs: list[str], default: str, cond_of: Callable[[str], str]) -> s
     return res
 
 
-def _emit_switch(args: list[str], *, plain: bool = False) -> str:
+def _emit_switch(args: list[str]) -> str:
     expr = args[0]
     pairs = args[1:]
     if len(pairs) % 2 == 1:
         default, cases = pairs[-1], pairs[:-1]
     else:
         default, cases = "calc.na()", pairs
-    cond = (lambda val: f"{expr} == {val}") if plain else (lambda val: f"calc.is_case({expr}, {val})")
-    return _fold_if(cases, default, cond)
+    return _fold_if(cases, default, lambda val: f"calc.is_case({expr}, {val})")
 
 
 def _emit_ifs(args: list[str]) -> str:
@@ -770,7 +769,7 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
         raise TranslationError("UNSUPPORTED_FUNCTION", f"{name} of an IF that mixes a reference and a computed value stays native")
     for i in text_positions:
         arg = arg_nodes[i]
-        if name in _JOIN_FUNCTIONS and _ref_kind(arg) == "name":
+        if (name in _JOIN_FUNCTIONS or name == "SWITCH") and _ref_kind(arg) == "name":
             raise _blank_test_error(name)
         if name == "CONCATENATE" and _ref_kind(arg) == "range":
             raise TranslationError("UNSUPPORTED_FUNCTION", "CONCATENATE of a range stays native")
@@ -860,12 +859,7 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
         for i in range(len(arg_nodes))[_LAZY_ARGS[name]]:
             if isinstance(arg_nodes[i], (FunctionNode, OperatorNode)):
                 args[i] = f"lambda: {args[i]}"
-    if name == "SWITCH" and first is not None and _yields_logical(first):
-        if len(args) < 2:
-            raise TranslationError("UNSUPPORTED_ARITY", f"SWITCH expects >=2 args, got {len(args)}")
-        code = _emit_switch(args, plain=True)
-    else:
-        code = emitted(args)
+    code = emitted(args)
     if name == "INDEX" and _index_gives_sumx_reference(node, state):
         # INDEX returns a plain list, so a reference it gives loses its cell types: pass it as a range.
         code = f"calc.ref_cells({code})"
@@ -890,8 +884,10 @@ def _text_arg_positions(name: str, node: FunctionNode) -> list[int]:
         arg_nodes = list(node.args or [])
         if not arg_nodes or _yields_logical(arg_nodes[0]):
             return []
-        # Switched value (0) and every case position: cells arrive as A1:A1, quoted error text
-        # becomes literal_text, and logical cases like TRUE() become 1.0/0.0 as in Calc.
+        # Switched value (0) and every case position: cells are passed as A1:A1 so an empty cell is
+        # not read as 0 (on stock Calc an error in that cell then shows Err:504 instead of its own
+        # error, see docs/calc/py-data-shapes.md), quoted error text becomes literal_text, and
+        # logical cases like TRUE() become 1.0/0.0 as in Calc.
         case_end = 1 + 2 * ((len(arg_nodes) - 1) // 2)
         return [0, *range(1, case_end, 2)]
     if name not in _TEXT_ARGS:
@@ -942,7 +938,7 @@ def _sum_arg_kind(node: Any) -> str:
 _CONDITION_ARGS = {"IF": slice(0, 1), "NOT": slice(0, 1), "IFS": slice(0, None, 2)}
 
 
-_LITERAL_TEXT_CONTEXT = frozenset({"SUM", "PRODUCT", "VDB", "TYPE", "&"}) | _RAISED_ERROR_TESTS | frozenset(_TEXT_ARGS)
+_LITERAL_TEXT_CONTEXT = frozenset({"SUM", "PRODUCT", "VDB", "TYPE", "SWITCH", "&"}) | _RAISED_ERROR_TESTS | frozenset(_TEXT_ARGS)
 
 
 def _needs_literal_text(state: _CodegenState) -> bool:

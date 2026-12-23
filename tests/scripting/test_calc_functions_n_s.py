@@ -1198,6 +1198,7 @@ def test_searching_unsupported_unicode_property_raises(pattern):
         # A tiny rate stays accurate.
         (lambda: calc.pmt(1e-16, 10, 1000, 0, 0), -100.00000000000004),
         (lambda: calc.pmt(4.567e-15, 10, 1000, 0, 0), -100.0000000000025),
+        (lambda: calc.pmt(0.01, "5/3/2011", 1000), -10.0),
     ],
 )
 def test_annuity_functions_match_calc(call, expected):

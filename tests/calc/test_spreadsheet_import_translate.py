@@ -1346,13 +1346,23 @@ def test_switch_multi_arg_errors_and_ranges():
         _eval('=SWITCH(A1;"x";1;INDEX(D1:D2;9);2;3)', [CalcRange([[None]]), CalcRange([[1.0], [2.0]])])
 
     # Switched error propagates (instead of returning default), so IFERROR catches it.
+    keys = CalcRange([[1.0], [2.0], [3.0]])
+    vals = CalcRange([["a"], ["b"], ["c"]])
     with pytest.raises(CalcErrorValue):
         _eval('=SWITCH(VLOOKUP(9;A1:B3;2;0);"x";1;"none")', table)
     with pytest.raises(CalcErrorValue):
         _eval('=SWITCH(VLOOKUP(9;A1:B3;2;0);10;1;"none")', table)
     with pytest.raises(CalcErrorValue):
+        _eval('=SWITCH(VLOOKUP(2;A1:B3;5;0);"x";1;"none")', table)
+    with pytest.raises(CalcErrorValue):
+        _eval('=SWITCH(XLOOKUP(9;A1:A3;B1:B3);"x";1;"none")', [keys, vals])
+    with pytest.raises(CalcErrorValue):
+        _eval('=SWITCH(LOOKUP(0;A1:A3;B1:B3);"x";1;"none")', [keys, vals])
+    with pytest.raises(CalcErrorValue):
         _eval('=SWITCH(INDEX(A1:A3;9);"x";1;"none")', words)
     assert _eval('=IFERROR(SWITCH(VLOOKUP(9;A1:B3;2;0);"x";1;"none");"caught")', table) == "caught"
+    # Quoted error text from a nested IF stays text when switched on.
+    assert _eval('=SWITCH(IF(A1>0;"#N/A";"x");"#N/A";1;2)', 5.0) == 1
 
     # Number 0 against non-numeric text case raises (#VALUE! in Calc), while nonzero skips it.
     with pytest.raises(ValueError):
@@ -1369,9 +1379,29 @@ def test_switch_multi_arg_errors_and_ranges():
     with pytest.raises(TypeError):
         _eval('=SWITCH(A1;B1:B3;"y";"x";1;"other")', [CalcRange([["b"]]), CalcRange([["b"], ["q"], ["c"]])])
 
+    # Named single cell as switched value or case stays native (an empty named cell would arrive as 0).
+    named_val = translate_formula('=SWITCH(STATUS;"open";1;"closed";2;0)', "C1", names={"STATUS": "$Sheet1.$A$1"})
+    assert named_val.ok is False and named_val.reason == "UNSUPPORTED_FUNCTION"
+    named_case = translate_formula('=SWITCH(A1;RATE;"same";"other")', "C1", names={"RATE": "$Sheet1.$B$1"})
+    assert named_case.ok is False and named_case.reason == "UNSUPPORTED_FUNCTION"
 
-def test_switch_logical_stays_plain():
-    assert translate_formula('=SWITCH(TRUE();A1>3;"big";"small")', "C1").code == "('big' if True == (data > 3) else 'small')"
+
+def test_switch_logical_switched_value():
+    def _eval(formula: str, data: object) -> object:
+        res = translate_formula(formula, "C1")
+        assert res.ok and res.code is not None
+        ns: dict[str, object] = {"data": data, "np": np, "calc": calc}
+        exec(f"result = {res.code}", ns)
+        return ns["result"]
+
+    assert _eval('=SWITCH(TRUE();A1>3;"big";"small")', 5.0) == "big"
+    assert _eval('=SWITCH(TRUE();A1>3;"big";"small")', 2.0) == "small"
+    assert _eval('=SWITCH(A1>3;"TRUE";"yes";"FALSE";"no";"other")', 5.0) == "yes"
+    assert _eval('=SWITCH(A1>3;"TRUE";"yes";"FALSE";"no";"other")', 2.0) == "no"
+    # Error string from a comparison case in SWITCH(TRUE(); ...) is skipped, not multiplied as a text arg.
+    keys = CalcRange([[1.0], [2.0], [3.0]])
+    vals = CalcRange([["a"], ["b"], ["c"]])
+    assert _eval('=SWITCH(TRUE();XLOOKUP(9;A1:A3;B1:B3)="x";1;A1>0;2;3)', [keys, vals, 5.0]) == 2
 
 
 def test_translate_omitted_args_and_lookup_helpers():
