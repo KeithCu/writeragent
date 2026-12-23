@@ -391,6 +391,27 @@ def test_set_formatting_survives_where_the_default_style_has_its_own_uno(ctx: An
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_quotation_mark_that_starts_a_run_takes_its_formatting_uno(ctx: Any, doc: Any) -> None:
+    """The opening quote of a bold term is bold and has the term's font and size. So does a space in front of it."""
+    text = doc.getText()
+    look = "font-family:'Liberation Mono'; font-size:9pt; font-weight:bold"
+    for content, runs in (
+        (f'<p>the <span style="{look}">\u201cCompany\u201d</span> or</p>', [("the ", 12.0), ("\u201cCompany\u201d", 9.0), (" or", 12.0)]),
+        (f'<p style="{look}">\u201cCompany\u201d</p>', [("\u201cCompany\u201d", 9.0)]),
+        (f'<p>a<span style="{look}"> \u2013 b</span></p>', [("a", 12.0), (" \u2013 b", 9.0)]),
+        (f'<p>a<span style="{look}"> b</span></p>', [("a", 12.0), (" b", 9.0)]),
+    ):
+        text.setString("Old")
+        text.createTextCursorByRange(text).setAllPropertiesToDefault()
+        res = ApplyDocumentContent().execute(native_writer_tool_context(doc, ctx), target="full_document", content=content)
+        assert res["status"] == "ok", res
+        found = list(iter_elements(body_paragraphs(text)[0].createEnumeration()))
+        assert [(run.getString(), run.getPropertyValue("CharHeight")) for run in found] == runs, content
+        assert [run.getPropertyValue("CharWeight") == BOLD for run in found] == [size == 9.0 for _run, size in runs], content
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_text_formatting_of_a_whole_paragraph_survives_read_then_write_uno(ctx: Any, doc: Any) -> None:
     """Bold, size, font and color set on a paragraph come back, in the body and in a table cell, and a span keeps its own."""
     text = doc.getText()

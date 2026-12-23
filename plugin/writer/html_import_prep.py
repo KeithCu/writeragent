@@ -348,6 +348,44 @@ def hold_line_breaks(html: str, nonce: str) -> tuple[str, bool]:
     return held, count > 0
 
 
+# SwHTMLParser::EndAttr (sw/source/filter/html/swhtml.cxx) sets font, size, weight and posture only
+# on text of the script they are for. A space, quotation mark or dash belongs to none and counts
+# as part of the text before it, so one that starts a formatted run gets none of them.
+_RUN_START_RE = re.compile(
+    r"<(?:(?:b|strong|i|em)\b[^>]*|(?:span|p|h[1-6]|li|font)\b[^>]*\bstyle=[^>]*)(?<!/)>"
+    r"(?:(?P<space> +)|(?=[\xa0\u2010-\u2027\u2030-\u205e]))(?P<weak>[\xa0\u2010-\u2027\u2030-\u205e])?",
+    re.IGNORECASE,
+)
+_EMPTY_ANCHOR_END_RE = re.compile(r"<a\b[^<>]*(?:/>|></a>)(?:<(?:span|b|strong|i|em|u|s|font|sub|sup)\b[^<>]*>)*\Z", re.IGNORECASE)
+_INLINE_TAGS_END_RE = re.compile(r"(?:</?(?:span|b|strong|i|em|u|s|a|font|sub|sup)\b[^<>]*>)*\Z", re.IGNORECASE)
+
+
+def hold_run_starts(html: str, nonce: str) -> tuple[str, bool]:
+    """Put the empty-paragraph token in front of a space, quotation mark or dash that starts a formatted run; return ``(html, any_held)``.
+
+    Not behind a bookmark, which deleting the token would delete. And not in front of a space that the
+    import drops because it starts a paragraph or follows another space: the token would keep it.
+    """
+    token = empty_paragraph_token(nonce)
+
+    def hold(m: re.Match[str]) -> str:
+        before = html[max(0, m.start() - 1000) : m.start()]
+        if _EMPTY_ANCHOR_END_RE.search(before):
+            return m[0]
+        at = m.end("weak") - 1 if m["weak"] else m.end()
+        if m["space"]:
+            tags = _INLINE_TAGS_END_RE.search(before)
+            text_before = before[: tags.start()] if tags else before
+            if text_before and text_before[-1] not in " \t\r\n>":
+                at = m.start("space")
+            elif not m["weak"]:
+                return m[0]
+        return html[m.start() : at] + token + html[at : m.end()]
+
+    held = _RUN_START_RE.sub(hold, html)
+    return held, held != html
+
+
 # HTMLParser::ScanText (svtools/source/svhtml/parhtml.cxx:463,751) passes sal_uInt32 code
 # points to linguistic::IsControlChar(sal_Unicode) (include/svl/lngmisc.hxx:40), truncating
 # to 16 bits and dropping astral characters whose low 16 bits are < 0x20 (such as U+2000B).
