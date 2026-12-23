@@ -2127,7 +2127,8 @@ class _SemanticTransformer(HtmlPassthroughParser):
                 return
         if t in ("div", "span"):
             enter_box = self._box_next
-            self._open.append("box" if self._box_next else "")
+            is_label = t == "span" and _LIST_LABEL_STYLE_RE.search(_attr_value(attrs, "style"))
+            self._open.append("box" if self._box_next else "label" if is_label else "")
             self._box_next = False
         if t in _RESET_NBSP_TAGS:
             self._prev_char = self._tail = ""
@@ -2234,6 +2235,9 @@ class _SemanticTransformer(HtmlPassthroughParser):
         exit_box = False
         if t in ("div", "span") and self._open:
             closed = self._open.pop()
+            if closed == "label":
+                # The list label is no text of the paragraph, so it is not in space_runs either.
+                self._tail = ""
             if closed == "tab":
                 self._tab_span_depth = max(0, self._tab_span_depth - 1)
                 self._skip_tab_newline = True
