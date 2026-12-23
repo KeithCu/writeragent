@@ -462,7 +462,7 @@ class TestHttpBlobForward:
         depth = 1200
         body = b'{"id":' + (b"[" * depth) + b"1" + (b"]" * depth) + b',"ops":[]}'
         app = create_wsgi_app(ComputeSettings(), execute_fn=lambda **_kw: {"status": "ok", "result": 1, "stdout": ""})
-        status, _out = _wsgi_post(app, body, path="/v1/cells/sync", query="session_id=s1", content_type="application/json")
+        status, _out = _wsgi_post(app, body, path="/v1/session/sync", query="session_id=s1", content_type="application/json")
         assert status.startswith("400")
 
     def test_multipart_source_reaches_execute_as_text(self) -> None:

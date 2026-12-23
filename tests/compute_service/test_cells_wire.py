@@ -2,7 +2,7 @@
 # Copyright (c) 2026 KeithCu
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Wire types, parsers, settings, error codes, and result splicing for /v1/cells/*."""
+"""Wire types, parsers, settings, error codes, and result splicing for /v1/session/sync and /v1/session/results."""
 
 from __future__ import annotations
 
@@ -40,9 +40,9 @@ def _jbytes(obj: Any) -> bytes:
 # Happy path: design-doc example sync and results bodies
 
 def test_parse_doc_pass1_and_pass2_examples() -> None:
-    # Pass 1 step 2: refill sync 1 with five cells and three set ops, plus results poll 1
+    # Pass 1 step 2: full snapshot with five cells and three set ops, plus results poll 1
     sync1_body = (
-        b'{"id":"cs-1","sync_id":1,'
+        b'{"id":"cs-1",'
         b'"cells":[[0,0,0],[0,2,0],[0,2,2],[0,4,2],[1,0,0]],'
         b'"ops":['
         b'{"op":"set","cell":[0,0,0],"code":"x = data * 2; x","data":5,"waits_on":[],"seen":0},'
@@ -53,7 +53,7 @@ def test_parse_doc_pass1_and_pass2_examples() -> None:
     req1 = parse_cells_sync(sync1_body, "application/json")
     assert req1 == CellsSyncRequest(
         req_id="cs-1",
-        sync_id=1,
+        partial=False,
         cells=((0, 0, 0), (0, 2, 0), (0, 2, 2), (0, 4, 2), (1, 0, 0)),
         ops=(
             SetCell(cell=(0, 0, 0), code="x = data * 2; x", data_json=b"5", timeout_ms=None, waits_on=(), seen=0),
@@ -70,14 +70,14 @@ def test_parse_doc_pass1_and_pass2_examples() -> None:
 
     # Pass 1 step 3: off-screen Sheet2.A1 body arrives
     sync2_body = (
-        b'{"id":"cs-2","sync_id":2,"cells":null,'
+        b'{"id":"cs-2","partial":true,"cells":null,'
         b'"ops":[{"op":"set","cell":[1,0,0],"code":"x + y","waits_on":[],"seen":0}],'
         b'"init_script":null,"run":false,"reset":false}'
     )
     req2 = parse_cells_sync(sync2_body, "application/json")
     assert req2 == CellsSyncRequest(
         req_id="cs-2",
-        sync_id=2,
+        partial=True,
         cells=None,
         ops=(SetCell(cell=(1, 0, 0), code="x + y", data_json=None, timeout_ms=None, waits_on=(), seen=0),),
         init_script=None,
@@ -87,14 +87,14 @@ def test_parse_doc_pass1_and_pass2_examples() -> None:
 
     # Pass 1 step 4: C5 arrives with waits_on A1 and seen 1
     sync3_body = (
-        b'{"id":"cs-3","sync_id":3,"cells":null,'
+        b'{"id":"cs-3","partial":true,"cells":null,'
         b'"ops":[{"op":"set","cell":[0,4,2],"code":"data + 1","data":10,"waits_on":[[0,0,0]],"seen":1}],'
         b'"init_script":null,"run":false,"reset":false}'
     )
     req3 = parse_cells_sync(sync3_body, "application/json")
     assert req3 == CellsSyncRequest(
         req_id="cs-3",
-        sync_id=3,
+        partial=True,
         cells=None,
         ops=(SetCell(cell=(0, 4, 2), code="data + 1", data_json=b"10", timeout_ms=None, waits_on=((0, 0, 0),), seen=1),),
         init_script=None,
@@ -102,23 +102,23 @@ def test_parse_doc_pass1_and_pass2_examples() -> None:
         reset=False,
     )
 
-    # Pass 2: edit B1 -> A1 sync 4, then C5 sync 5 with fresh data and seen 6
+    # Pass 2: edit B1 -> A1 delta, then C5 delta with fresh data and seen 6
     sync4_body = (
-        b'{"id":"cs-4","sync_id":4,"cells":null,'
+        b'{"id":"cs-4","partial":true,"cells":null,'
         b'"ops":[{"op":"set","cell":[0,0,0],"code":"x = data * 2; x","data":6,"waits_on":[],"seen":5}],'
         b'"init_script":null,"run":false,"reset":false}'
     )
     req4 = parse_cells_sync(sync4_body, None)
-    assert req4.sync_id == 4
+    assert req4.partial is True
     assert req4.ops == (SetCell(cell=(0, 0, 0), code="x = data * 2; x", data_json=b"6", timeout_ms=None, waits_on=(), seen=5),)
 
     sync5_body = (
-        b'{"id":"cs-5","sync_id":5,"cells":null,'
+        b'{"id":"cs-5","partial":true,"cells":null,'
         b'"ops":[{"op":"set","cell":[0,4,2],"code":"data + 1","data":12,"waits_on":[[0,0,0]],"seen":6}],'
         b'"init_script":null,"run":false,"reset":false}'
     )
     req5 = parse_cells_sync(sync5_body, "application/json")
-    assert req5.sync_id == 5
+    assert req5.partial is True
     assert req5.ops == (SetCell(cell=(0, 4, 2), code="data + 1", data_json=b"12", timeout_ms=None, waits_on=((0, 0, 0),), seen=6),)
 
 
@@ -126,7 +126,7 @@ def test_parse_mixed_ops_and_chained_moves() -> None:
     body = _jbytes(
         {
             "id": "cs-9",
-            "sync_id": 9,
+            "partial": True,
             "cells": None,
             "ops": [
                 {"op": "set", "cell": [0, 4, 2], "code": "data + 1", "data": 19, "timeout_ms": 30000, "waits_on": [[0, 0, 0]], "seen": 14},
@@ -143,7 +143,7 @@ def test_parse_mixed_ops_and_chained_moves() -> None:
     req = parse_cells_sync(body, "application/json; charset=utf-8")
     assert req == CellsSyncRequest(
         req_id="cs-9",
-        sync_id=9,
+        partial=True,
         cells=None,
         ops=(
             SetCell(cell=(0, 4, 2), code="data + 1", data_json=b"19", timeout_ms=30000, waits_on=((0, 0, 0),), seen=14),
@@ -163,11 +163,12 @@ def test_parse_mixed_ops_and_chained_moves() -> None:
 # Happy path: defaults, data encoding, and unclamped timeout_ms
 
 def test_parse_defaults() -> None:
-    req = parse_cells_sync(b'{"sync_id": 1}', None)
-    assert req == CellsSyncRequest(req_id=None, sync_id=1, cells=None, ops=(), init_script=None, run=False, reset=False)
+    req = parse_cells_sync(b"{}", None)
+    assert req == CellsSyncRequest(req_id=None, partial=False, cells=None, ops=(), init_script=None, run=False, reset=False)
+    assert parse_cells_sync(b'{"partial": false}', None) == req
 
     req_nulls = parse_cells_sync(
-        _jbytes({"sync_id": 2, "cells": None, "init_script": None, "ops": [{"op": "set", "cell": [0, 0, 0], "code": "1", "timeout_ms": None}]}),
+        _jbytes({"partial": True, "cells": None, "init_script": None, "ops": [{"op": "set", "cell": [0, 0, 0], "code": "1", "timeout_ms": None}]}),
         None,
     )
     assert req_nulls.cells is None
@@ -189,14 +190,14 @@ def test_parse_data_compact_utf8_and_null() -> None:
         ([[1, "α"], [3.5, None]], '[[1,"α"],[3.5,null]]'.encode("utf-8")),
     ]
     for data_val, expected in cases:
-        body = _jbytes({"sync_id": 1, "ops": [{"op": "set", "cell": [0, 0, 0], "code": "data", "data": data_val}]})
+        body = _jbytes({"ops": [{"op": "set", "cell": [0, 0, 0], "code": "data", "data": data_val}]})
         req = parse_cells_sync(body, "application/json")
         op = req.ops[0]
         assert isinstance(op, SetCell)
         assert op.data_json == expected
 
     # Lone surrogate in set-op data falls back to \uXXXX escapes instead of failing the sync.
-    surrogate_body = b'{"sync_id":1,"ops":[{"op":"set","cell":[0,0,0],"code":"data","data":"\\ud800"}]}'
+    surrogate_body = b'{"ops":[{"op":"set","cell":[0,0,0],"code":"data","data":"\\ud800"}]}'
     surrogate_req = parse_cells_sync(surrogate_body, "application/json")
     surrogate_op = surrogate_req.ops[0]
     assert isinstance(surrogate_op, SetCell)
@@ -204,7 +205,7 @@ def test_parse_data_compact_utf8_and_null() -> None:
     assert json.loads(surrogate_op.data_json) == "\ud800"
 
     # timeout_ms is stored verbatim without clamping in the parser.
-    huge_timeout = parse_cells_sync(_jbytes({"sync_id": 1, "ops": [{"op": "set", "cell": [0, 0, 0], "code": "1", "timeout_ms": 9_999_999}]}), None)
+    huge_timeout = parse_cells_sync(_jbytes({"ops": [{"op": "set", "cell": [0, 0, 0], "code": "1", "timeout_ms": 9_999_999}]}), None)
     op = huge_timeout.ops[0]
     assert isinstance(op, SetCell)
     assert op.timeout_ms == 9_999_999
@@ -427,28 +428,26 @@ def test_invalid_mirror_settings_from_json_rejected(tmp_path: Path, field_name: 
 @pytest.mark.parametrize(
     ("body", "content_type"),
     [
-        (b'{"sync_id": 1}', "multipart/form-data; boundary=abc"),
+        (b"{}", "multipart/form-data; boundary=abc"),
         (b"[1, 2, 3]", "application/json"),
-        (b'{"sync_id":', "application/json"),
+        (b'{"partial":', "application/json"),
         (b"\xff\xfe", "application/json"),
-        (b'{"sync_id": NaN}', "application/json"),
-        (b'{"sync_id": 1, "id": Infinity}', "application/json"),
-        (b'{"sync_id": 1, "id": 1e9999}', "application/json"),
-        (b'{"sync_id": 1, "ops": [{"op": "set", "cell": [0,0,0], "code": "1", "data": 1e9999}]}', "application/json"),
-        (b"{}", "application/json"),
-        (b'{"sync_id": 0}', "application/json"),
-        (b'{"sync_id": -1}', "application/json"),
-        (b'{"sync_id": true}', "application/json"),
-        (b'{"sync_id": 1.0}', "application/json"),
-        (b'{"sync_id": "1"}', "application/json"),
-        (b'{"sync_id": null}', "application/json"),
-        (b'{"sync_id": 1, "init_script": 123}', "application/json"),
-        (b'{"sync_id": 1, "run": "true"}', "application/json"),
-        (b'{"sync_id": 1, "run": 1}', "application/json"),
-        (b'{"sync_id": 1, "reset": 0}', "application/json"),
-        (b'{"sync_id": 1, "ops": null}', "application/json"),
-        (b'{"sync_id": 1, "cells": "A1"}', "application/json"),
-        (b'{"sync_id": 1, "x": ' + _DEEP + b"}", "application/json"),
+        (b'{"partial": NaN}', "application/json"),
+        (b'{"id": Infinity}', "application/json"),
+        (b'{"id": 1e9999}', "application/json"),
+        (b'{"ops": [{"op": "set", "cell": [0,0,0], "code": "1", "data": 1e9999}]}', "application/json"),
+        (b'{"partial": 0}', "application/json"),
+        (b'{"partial": 1}', "application/json"),
+        (b'{"partial": 1.0}', "application/json"),
+        (b'{"partial": "true"}', "application/json"),
+        (b'{"partial": null}', "application/json"),
+        (b'{"init_script": 123}', "application/json"),
+        (b'{"run": "true"}', "application/json"),
+        (b'{"run": 1}', "application/json"),
+        (b'{"reset": 0}', "application/json"),
+        (b'{"ops": null}', "application/json"),
+        (b'{"cells": "A1"}', "application/json"),
+        (b'{"x": ' + _DEEP + b"}", "application/json"),
     ],
 )
 def test_sync_bad_body_and_top_level_fields(body: bytes, content_type: str) -> None:
@@ -481,7 +480,7 @@ def test_results_bad_body_and_fields(body: bytes, content_type: str) -> None:
 
 
 def test_set_data_redump_recursion_is_bad_request_body(monkeypatch: pytest.MonkeyPatch) -> None:
-    body = _jbytes({"sync_id": 1, "ops": [{"op": "set", "cell": [0, 0, 0], "code": "1", "data": [[1]]}]})
+    body = _jbytes({"ops": [{"op": "set", "cell": [0, 0, 0], "code": "1", "data": [[1]]}]})
 
     def _too_deep(*_args: Any, **_kwargs: Any) -> str:
         raise RecursionError("maximum recursion depth exceeded")
@@ -495,7 +494,7 @@ def test_set_data_redump_recursion_is_bad_request_body(monkeypatch: pytest.Monke
 @pytest.mark.parametrize("bad_id", [True, [1], {"a": 1}, 1.5])
 def test_bad_req_id_rejected(bad_id: Any) -> None:
     with pytest.raises(ExecuteRequestError) as exc_sync:
-        parse_cells_sync(_jbytes({"id": bad_id, "sync_id": 1}), "application/json")
+        parse_cells_sync(_jbytes({"id": bad_id}), "application/json")
     assert exc_sync.value.code == ec.INVALID_REQUEST
 
     with pytest.raises(ExecuteRequestError) as exc_res:
@@ -523,26 +522,26 @@ def test_bad_req_id_rejected(bad_id: Any) -> None:
 )
 def test_bad_cell_positions_rejected(bad_pos: Any) -> None:
     with pytest.raises(ExecuteRequestError) as exc_cells:
-        parse_cells_sync(_jbytes({"sync_id": 1, "cells": [bad_pos]}), "application/json")
+        parse_cells_sync(_jbytes({"cells": [bad_pos]}), "application/json")
     assert exc_cells.value.code == ec.BAD_REQUEST_BODY
 
     with pytest.raises(ExecuteRequestError) as exc_op:
-        parse_cells_sync(_jbytes({"sync_id": 1, "ops": [{"op": "set", "cell": bad_pos, "code": "1"}]}), "application/json")
+        parse_cells_sync(_jbytes({"ops": [{"op": "set", "cell": bad_pos, "code": "1"}]}), "application/json")
     assert exc_op.value.code == ec.BAD_REQUEST_BODY
 
     with pytest.raises(ExecuteRequestError) as exc_move:
-        parse_cells_sync(_jbytes({"sync_id": 1, "ops": [{"op": "move", "from": [0, 0, 0], "to": bad_pos}]}), "application/json")
+        parse_cells_sync(_jbytes({"ops": [{"op": "move", "from": [0, 0, 0], "to": bad_pos}]}), "application/json")
     assert exc_move.value.code == ec.BAD_REQUEST_BODY
 
 
 @pytest.mark.parametrize(
     "payload",
     [
-        {"sync_id": 1, "cells": [[0, 1, 0], [0, 0, 0]]},
-        {"sync_id": 1, "cells": [[1, 0, 0], [0, 9, 9]]},
-        {"sync_id": 1, "cells": [[0, 0, 0], [0, 0, 0]]},
-        {"sync_id": 1, "ops": [{"op": "set", "cell": [0, 2, 0], "code": "1", "waits_on": [[0, 1, 0], [0, 0, 0]]}]},
-        {"sync_id": 1, "ops": [{"op": "set", "cell": [0, 2, 0], "code": "1", "waits_on": [[0, 0, 0], [0, 0, 0]]}]},
+        {"cells": [[0, 1, 0], [0, 0, 0]]},
+        {"cells": [[1, 0, 0], [0, 9, 9]]},
+        {"cells": [[0, 0, 0], [0, 0, 0]]},
+        {"ops": [{"op": "set", "cell": [0, 2, 0], "code": "1", "waits_on": [[0, 1, 0], [0, 0, 0]]}]},
+        {"ops": [{"op": "set", "cell": [0, 2, 0], "code": "1", "waits_on": [[0, 0, 0], [0, 0, 0]]}]},
     ],
 )
 def test_unsorted_or_duplicate_positions_rejected(payload: dict[str, Any]) -> None:
@@ -584,7 +583,7 @@ def test_unsorted_or_duplicate_positions_rejected(payload: dict[str, Any]) -> No
 )
 def test_bad_cell_ops_rejected(ops: list[Any]) -> None:
     with pytest.raises(ExecuteRequestError) as exc_info:
-        parse_cells_sync(_jbytes({"sync_id": 1, "ops": ops}), "application/json")
+        parse_cells_sync(_jbytes({"ops": ops}), "application/json")
     assert exc_info.value.code == ec.BAD_CELL_OP
 
 

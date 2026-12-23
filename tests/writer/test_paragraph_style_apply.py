@@ -83,6 +83,12 @@ def _make_prop_info(*names):
     return info
 
 
+def _batch_reads(portion):
+    """Answer getPropertyValues from the portion's getPropertyValue side effect, as LibreOffice does."""
+    read_one = portion.getPropertyValue.side_effect
+    portion.getPropertyValues.side_effect = lambda names: tuple(read_one(name) for name in names)
+
+
 def _make_para(portions, style_name="Standard"):
     from unittest.mock import MagicMock
 
@@ -117,16 +123,19 @@ def test_apply_paragraph_style_preserving_direct_char_caches_style_and_props():
 
     portion1 = MagicMock()
     portion1.getPropertyValue.side_effect = lambda name: "Text" if name == "TextPortionType" else "CustomVal"
+    _batch_reads(portion1)
     portion1.getPropertySetInfo.return_value = prop_set_info
 
     portion2 = MagicMock()
     portion2.getPropertyValue.side_effect = lambda name: "Text" if name == "TextPortionType" else "CustomVal2"
+    _batch_reads(portion2)
     portion2.getPropertySetInfo.return_value = MagicMock()
 
     para1 = _make_para([portion1, portion2])
 
     portion3 = MagicMock()
     portion3.getPropertyValue.side_effect = lambda name: "Text" if name == "TextPortionType" else "CustomVal3"
+    _batch_reads(portion3)
     para2 = _make_para([portion3])
 
     style_cache = {}
@@ -164,6 +173,7 @@ def test_apply_paragraph_style_capture_failure_and_disposal():
 
     portion = MagicMock()
     portion.getPropertyValue.side_effect = get_prop_side_effect
+    _batch_reads(portion)
     portion.getPropertySetInfo.return_value = info
 
     rep = fmt.apply_paragraph_style_preserving_direct_char(
@@ -176,6 +186,7 @@ def test_apply_paragraph_style_capture_failure_and_disposal():
     # Disposal exception propagates as DocumentDisposedError
     portion_disp = MagicMock()
     portion_disp.getPropertyValue.side_effect = lambda name: "Text" if name == "TextPortionType" else (_ for _ in ()).throw(DisposedException("object disposed"))
+    _batch_reads(portion_disp)
     portion_disp.getPropertySetInfo.return_value = info
 
     with pytest.raises(DocumentDisposedError):
@@ -191,6 +202,7 @@ def test_apply_paragraph_style_restore_failure_is_not_capture_incomplete():
 
     portion = MagicMock()
     portion.getPropertyValue.side_effect = lambda name: "Text" if name == "TextPortionType" else (150 if name == "CharWeight" else None)
+    _batch_reads(portion)
     portion.getPropertySetInfo.return_value = info
 
     restore_cursor = MagicMock()
@@ -214,6 +226,7 @@ def test_apply_paragraph_style_negative_caches_failed_property_set_info():
 
     portion = MagicMock()
     portion.getPropertyValue.side_effect = lambda name: "Text" if name == "TextPortionType" else 150
+    _batch_reads(portion)
     portion.getPropertySetInfo.return_value = None
 
     style_cache = {}
@@ -246,6 +259,7 @@ def test_capture_direct_char_overrides_counts_one_failure_and_continues():
     info = _make_prop_info("CharWeight")
     portion = MagicMock()
     portion.getPropertyValue.side_effect = lambda name: "Text" if name == "TextPortionType" else (150 if name == "CharWeight" else None)
+    _batch_reads(portion)
     portion.getPropertySetInfo.return_value = info
 
     para2 = _make_para([portion])
@@ -265,6 +279,7 @@ def test_capture_direct_char_overrides_descends_into_table_cells():
     info = _make_prop_info("CharWeight")
     portion = MagicMock()
     portion.getPropertyValue.side_effect = lambda name: "Text" if name == "TextPortionType" else (150 if name == "CharWeight" else None)
+    _batch_reads(portion)
     portion.getPropertySetInfo.return_value = info
     cell_para = _make_para([portion])
 
@@ -296,6 +311,7 @@ def test_capture_direct_char_overrides_skips_run_only_names_without_failure():
     portion.getPropertyValue.side_effect = lambda name: (
         "Text" if name == "TextPortionType" else 150.0 if name == "CharWeight" else "Emphasis"
     )
+    _batch_reads(portion)
     info = SimpleNamespace(
         getProperties=lambda: [
             SimpleNamespace(Name="CharWeight", Attributes=0),
@@ -375,6 +391,7 @@ def test_capture_direct_char_overrides_compares_complex_colors_by_value():
         else _complex_color() if name.endswith("ComplexColor")
         else (100.0 if name == "CharWeight" else -1)
     )
+    _batch_reads(plain)
     plain.getPropertySetInfo.return_value = info
 
     bold = MagicMock()
@@ -385,6 +402,7 @@ def test_capture_direct_char_overrides_compares_complex_colors_by_value():
         else _complex_color() if name.endswith("ComplexColor")
         else (150.0 if name == "CharWeight" else -1)
     )
+    _batch_reads(bold)
     bold.getPropertySetInfo.return_value = info
 
     overrides, failures, notes = paragraph_style_apply._capture_direct_char_overrides(
@@ -396,6 +414,48 @@ def test_capture_direct_char_overrides_compares_complex_colors_by_value():
     assert set(overrides[0][1]) == {"CharWeight", "CharBackgroundComplexColor"}
     assert overrides[0][1]["CharWeight"] == 150.0
     assert overrides[0][1]["CharBackgroundComplexColor"] is themed_bg
+
+
+def _make_bold_portion():
+    portion = MagicMock()
+    values = {"TextPortionType": "Text", "CharWeight": 150, "CharHeight": 100, "CharColor": 7}
+    portion.getPropertyValue.side_effect = values.__getitem__
+    portion.getPropertySetInfo.return_value = _make_prop_info("CharWeight", "CharHeight", "CharColor")
+    _batch_reads(portion)
+    return portion
+
+
+def test_capture_direct_char_overrides_reads_each_portion_in_one_batch():
+    doc, _para_styles, _style = _make_style_doc()
+    portions = [_make_bold_portion(), _make_bold_portion()]
+
+    overrides, failures, notes = paragraph_style_apply._capture_direct_char_overrides(
+        doc, _make_style_cursor([_make_para(portions)]), {}
+    )
+
+    assert [props for _pc, props in overrides] == [{"CharWeight": 150, "CharColor": 7}] * 2
+    assert (failures, notes) == (0, [])
+    for portion in portions:
+        portion.getPropertyValues.assert_called_once_with(("CharWeight", "CharHeight", "CharColor"))
+        portion.getPropertyValue.assert_called_once_with("TextPortionType")
+
+
+@pytest.mark.parametrize("batch", ["absent", "raises"])
+def test_capture_direct_char_overrides_reads_singly_when_the_batch_fails(batch: str):
+    doc, _para_styles, _style = _make_style_doc()
+    portion = _make_bold_portion()
+    if batch == "absent":
+        del portion.getPropertyValues
+    else:
+        portion.getPropertyValues.side_effect = RuntimeError("batch failed")
+
+    overrides, failures, notes = paragraph_style_apply._capture_direct_char_overrides(
+        doc, _make_style_cursor([_make_para([portion])]), {}
+    )
+
+    assert [props for _pc, props in overrides] == [{"CharWeight": 150, "CharColor": 7}]
+    # The failed batch itself is not a lost read.
+    assert (failures, notes) == (0, [])
 
 
 def test_paragraph_revert_states_incomplete_walk_and_enum_error():
