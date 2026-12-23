@@ -95,7 +95,7 @@ def admission_permits(settings: ComputeSettings) -> int:
 
 
 def results_poll_permits(settings: ComputeSettings) -> int:
-    """Dedicated concurrency permits for long-polling ``/v1/cells/results``."""
+    """Dedicated concurrency permits for long-polling ``/v1/session/results``."""
     return max(32, settings.workers * 16)
 
 
