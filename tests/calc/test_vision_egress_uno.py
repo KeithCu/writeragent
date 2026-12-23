@@ -172,7 +172,11 @@ def test_calc_unnamed_image_deletes_discovered_shape_after_selection_change_uno(
 @native_test
 @with_native_doc("calc", reuse=False)
 def test_calc_ocr_insert_matches_typed_cell_values_uno(ctx, doc):
-    """Calc OCR insert stores =-leading formulas, leading-zero numbers, decimals, ints, and text like setFormula."""
+    """Calc OCR insert stores =-leading formulas, leading-zero numbers, decimals, ints, and text like setFormula.
+
+    Calc OCR deliberately stores what typing would (00123 becomes 123); there is
+    no keep-as-text case.
+    """
     sheet = doc.getSheets().getByIndex(0)
     samples = ("=1+1", "00123", "1.50", "12", "abc")
 

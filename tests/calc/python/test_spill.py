@@ -2214,7 +2214,7 @@ def test_load_spill_registry_missing_property_marks_loaded() -> None:
         WorkbookState.forget_key(st.key)
 
 
-def test_multiple_spills_in_one_debounce_drain_save_registry_once(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_multiple_spill_writes_save_registry_once(monkeypatch: pytest.MonkeyPatch) -> None:
     """Multiple deferred spills in one cycle defer persistence until the registry debounce flushes."""
     from plugin.calc.python.formula_locator_cache import FormulaOrigin
 
