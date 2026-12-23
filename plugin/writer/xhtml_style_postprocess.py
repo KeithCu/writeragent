@@ -1980,6 +1980,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
         self._block_stack[-1].has_tab_handling = True
         self._bookmarks.emit_text("\t", self._out)
         self._prev_char = "\t"
+        self._tail = _text_tail(self._tail + "\t")
         if span_open:
             self._tab_span_depth += 1
         else:
@@ -2391,8 +2392,8 @@ _EXPORT_SPACE_PAIRS_RE = re.compile(r"(?:\xa0 ){4,}")
 
 
 def _text_tail(text: str) -> str:
-    """The last characters of *text* without white space, enough to tell places in a document apart."""
-    return "".join(text.split())[-8:]
+    """The last characters of *text* without spaces, enough to tell places in a document apart."""
+    return "".join(ch for ch in text[-200:] if ch == "\t" or not ch.isspace())[-8:]
 
 
 class SpaceRuns(NamedTuple):
@@ -2425,6 +2426,7 @@ def parse_fodt_space_runs(fodt: str) -> SpaceRuns:
             tail = ""
         elif tag == "text:tab":
             tabs.add(tail)
+            tail = _text_tail(tail + "\t")
         elif tag == "text:s":
             count = _FODT_SPACE_COUNT_RE.search(attrs)
             if count is not None and int(count.group(1)) >= 8:
@@ -2444,9 +2446,8 @@ def _restore_exported_tabs(
     if "\xa0 " not in text:
         return text
 
-    def _sub(m: re.Match[str]) -> str:
+    def restored(m: re.Match[str], before: str) -> str:
         run = m.group(0)
-        before = _text_tail(tail + text[: m.start()])
         is_tab, is_spaces = before in space_runs.tabs, before in space_runs.spaces
         if is_tab and not is_spaces:
             # Spaces in front of a tab continue its pattern of pairs.
@@ -2463,7 +2464,13 @@ def _restore_exported_tabs(
             return run
         return "\t" * (len(run) // 8)
 
-    return _EXPORT_SPACE_PAIRS_RE.sub(_sub, text)
+    out = ""
+    end = 0
+    for m in _EXPORT_SPACE_PAIRS_RE.finditer(text):
+        out += text[end : m.start()]
+        out += restored(m, _text_tail(tail + out))
+        end = m.end()
+    return out + text[end:]
 
 
 _SELF_CLOSED_P_RE = re.compile(r"<(p|h[1-6])\b([^>]*?)\s*/>", re.IGNORECASE)

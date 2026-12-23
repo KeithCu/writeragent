@@ -2593,25 +2593,28 @@ def test_space_runs_tell_tabs_from_long_spaces():
         "<text:p>Signed <text:span><text:tab/></text:span>Date</text:p>"
         '<text:p>R&amp;D  <text:span><text:s text:c="2"/><text:tab/><text:tab/></text:span>Lead</text:p>'
         '<text:p>Amount <text:s text:c="8"/>due</text:p>'
+        '<text:p>Seller <text:span><text:tab/></text:span> <text:s text:c="8"/>Buyer</text:p>'
         '<text:h><text:s text:c="8"/>Indented</text:h>'
         "<text:p>One<text:note><text:note-body><text:p>Aside <text:tab/></text:p></text:note-body></text:note> <text:tab/></text:p>"
         "</office:text>"
     )
     runs = parse_fodt_space_runs(fodt)
-    assert runs.tabs == {"Signed", "R&D", "One"}
-    assert runs.spaces == {"Amount", ""}
+    assert runs.tabs == {"Signed", "R&D", "R&D\t", "One", "Seller"}
+    assert runs.spaces == {"Amount", "", "Seller\t"}
 
     tab8 = "\xa0 " * 4
     raw = (
         f"<html><body><p>Signed <span class=\"text-T1\">{tab8}</span>Date</p>"
         f"<p>R&amp;D <span class=\"text-T1\">\xa0 {tab8}{tab8}</span>Lead</p>"
         f"<p>Amount {tab8}due</p>"
+        f'<p>Seller <span class="text-T1">{tab8}</span> {tab8}Buyer</p>'
         f"<h1>{tab8}Indented</h1></body></html>"
     )
     out = xhtml_to_semantic_html(raw, space_runs=runs)
     assert "<p>Signed <span>\t</span>Date</p>" in out
     assert "<span>\xa0 \t\t</span>Lead</p>" in out
     assert f"<p>Amount {tab8}due</p>" in out
+    assert f"<p>Seller <span>\t</span> {tab8}Buyer</p>" in out
     assert f"<h1>{tab8}Indented</h1>" in out
 
 
