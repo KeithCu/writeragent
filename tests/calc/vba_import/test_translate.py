@@ -500,3 +500,215 @@ def test_a_large_range_of_several_columns_and_a_blank_one():
 def test_an_error_cell_in_a_range_is_still_an_error(rows):
     """Where Calc lets Python run at all, an error cell in a range arrives as its text."""
     assert _run_on_range(_SUM, [*[[1.0]] * (rows - 1), ["#DIV/0!"]])["status"] == "error"
+
+
+@pytest.mark.parametrize(
+    ("source", "call", "expected"),
+    [
+        # A function that only asks whether its argument is blank says nothing about what the argument is.
+        ("Function Markup(price)\nIf IsBlank(price) Then\nMarkup = \"n/a\"\nElse\nMarkup = price * 1.5\nEnd If\nEnd Function\nFunction IsBlank(v): IsBlank = (v = \"\"): End Function", "[markup(None), markup(2), markup('2')]", ["n/a", 3, 3]),
+        ("Function F(x)\nSelect Case x\nCase \"\": F = \"blank\"\nCase 0: F = \"zero\"\nCase Else: F = x * 2\nEnd Select\nEnd Function", "[f(None), f(0), f(4)]", ["blank", "zero", 8]),
+        ("Function Rate(code)\nSelect Case code\nCase \"A\": Rate = 0.1\nCase \"B\": Rate = 0.2\nCase 1: Rate = 0.3\nCase Else: Rate = code * 0.01\nEnd Select\nEnd Function", "[rate('A'), rate('B'), rate(1), rate(50)]", [0.1, 0.2, 0.3, 0.5]),
+        # A parameter that the loop uses as its variable holds the parts, which are text.
+        ("Function F(s As String, part)\nFor Each part In Split(s, \",\")\nF = F & part * 2 & \";\"\nNext\nEnd Function", "f('3,4', 0)", "6;8;"),
+        ("Function F(s As String, part)\nFor Each part In Split(s, \",\")\nF = F + part * 2\nNext\nEnd Function", "f('3,4', 0)", 14),
+    ],
+)
+def test_an_argument_is_not_made_a_number_too_early(source, call, expected):
+    assert _run(source, call) == expected
+
+
+def test_an_argument_that_is_only_calculated_with_still_becomes_a_number_once():
+    assert "    x = vba.number(x)\n" in _script("Function F(x)\nSelect Case x\nCase 1: F = 10\nCase 2, 3: F = 20\nCase Else: F = x * 2\nEnd Select\nEnd Function")
+    assert "    price = vba.number(price)\n" in _script("Function Net(price): Net = Fee(price) + price * 2: End Function\nFunction Fee(p): Fee = p * 0.1: End Function")
+
+
+_DIGITS = "For i = 1 To Len(s)\nc = Mid(s, i, 1)\nIf c Like \"#\" Then t = t & c\nNext\n"
+_SUM_UP = "Function Total(n As Long)\nFor i = 1 To n: t = t + i: Next\nTotal = t\nEnd Function\n"
+
+
+@pytest.mark.parametrize(
+    ("source", "call", "expected"),
+    [
+        # The digits in a text, as a number: 0 when there are none.
+        (f"Function F(s As String) As Double\n{_DIGITS}F = t\nEnd Function", "[f('a1b2'), f('abc')]", [12, 0]),
+        (f"Function F(s As String)\n{_DIGITS}F = t * 2\nEnd Function", "[f('a1b2'), f('abc')]", [24, 0]),
+        # Empty shows as 0 in the cell, also when it comes from a variable.
+        ("Function F(x)\nDim m\nIf x > 1 Then m = \"big\"\nF = m\nEnd Function", "[f(0), f(2)]", [0, "big"]),
+        # A copy of an Empty variable is Empty.
+        ("Function F(x)\nDim m\nIf x > 1 Then m = 5\ny = m\nF = \"n\" & y\nEnd Function", "[f(0), f(2)]", ["n", "n5"]),
+    ],
+)
+def test_a_variable_that_is_never_set_stays_empty(source, call, expected):
+    assert _run(source, call) == expected
+
+
+def test_an_answer_that_may_be_empty_is_not_written_as_text():
+    """VBA gives "Total: " for n = 0, and the Python function has already made it 0. Calculating with it is fine."""
+    answer = _translate(_SUM_UP + "Function F(n As Long): F = \"Total: \" & Total(n): End Function")["f"]
+    assert isinstance(answer, Blocker) and answer.word == "Total, which can end without an answer"
+    assert _run(_SUM_UP + "Function F(n As Long): F = Total(n) * 2: End Function", "[f(2), f(0)]") == [6, 0]
+
+
+def test_code_that_does_not_need_empty_stays_plain():
+    assert "    t = 0\n" in _script(_SUM_UP)
+    assert "    t = \"\"\n" in _script(f"Function F(s As String)\n{_DIGITS}F = \"<\" & t & \">\"\nEnd Function")
+
+
+@pytest.mark.parametrize(
+    ("source", "call", "expected"),
+    [
+        ("Function F(s As String)\nv = Split(s, \",\")\nFor i = 0 To UBound(v): v(i) = Val(v(i)): Next\nm = v(0)\nFor i = 1 To UBound(v)\nIf v(i) > m Then m = v(i)\nNext\nF = m\nEnd Function", "f('9,10')", "9"),
+        ("Function F(s As String)\nDim v\nv = Split(s, \",\")\nv(0) = Val(v(0)) + 1\nF = v(0) + v(1)\nEnd Function", "f('1,2')", "22"),
+        ("Function F(s As String)\nv = Split(s, \",\")\nw = v\nw(0) = 7\nF = w(0) + w(1)\nEnd Function", "f('1,2')", "72"),
+        # An array that Array gives, or that can come from both, holds any value.
+        ("Function F(n)\nv = Array(1, 2)\nv(0) = n * 1\nF = v(0) + v(1)\nEnd Function", "f(7)", 9),
+        ("Function F(s As String, n)\nv = Array(1, 2)\nIf n > 1 Then v = Split(s, \",\")\nv(0) = 7\nF = v(0) & v(1)\nEnd Function", "[f('1,2', 1), f('1,3', 2)]", ["72", "73"]),
+    ],
+)
+def test_the_elements_that_split_gives_stay_text(source, call, expected):
+    """``Split`` gives an array of String, so ``v(0) = 5`` stores "5"."""
+    assert _run(source, call) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "call", "expected"),
+    [
+        # Comparing a text-or-Empty variable with a typed number converts it to a number, also via Select Case or a copy.
+        (f"Function F(s As String)\n{_DIGITS}If t = \"\" Then\nF = \"none\"\nElseIf t > 5 Then\nF = \"big\"\nElse\nF = \"small\"\nEnd If\nEnd Function", "[f('a12'), f('a1'), f('abc')]", ["big", "small", "none"]),
+        (f"Function F(s As String)\n{_DIGITS}Select Case t\nCase 12: F = \"twelve\"\nCase Else: F = \"other\"\nEnd Select\nEnd Function", "[f('a12'), f('a1'), f('abc')]", ["twelve", "other", "other"]),
+        (f"Function F(s As String, lim As Double)\n{_DIGITS}If t > lim Then F = \"big\" Else F = \"small\"\nEnd Function", "[f('a12', 5), f('a1', 5), f('abc', 5)]", ["big", "small", "small"]),
+        (f"Function F(s As String)\n{_DIGITS}y = t\nIf y > 5 Then F = \"big\" Else F = \"small\"\nEnd Function", "[f('a12'), f('a1'), f('abc')]", ["big", "small", "small"]),
+        # Text bounds on a text-or-Empty Select Case subject still work.
+        (f"Function F(s As String)\n{_DIGITS}Select Case t\nCase \"1\" To \"3\": F = \"low\"\nCase Else: F = t\nEnd Select\nEnd Function", "[f('a2'), f('a7'), f('abc')]", ["low", "7", 0]),
+        # Numeric range bounds on an ANY argument (after an IsBlank guard) still work.
+        ("Function Grade(score)\nIf IsBlank(score) Then\nGrade = \"\"\nElse\nSelect Case score\nCase 0 To 59: Grade = \"F\"\nCase 60 To 100: Grade = \"P\"\nEnd Select\nEnd If\nEnd Function\nFunction IsBlank(v): IsBlank = (v = \"\"): End Function", "[grade(None), grade(30), grade(70)]", ["", "F", "P"]),
+        # Calculating with a function that can end without an answer is still translated.
+        (f"Function Digits(s As String)\n{_DIGITS}Digits = t\nEnd Function\nFunction G(s As String): G = Digits(s) * 2: End Function", "[g('a12'), g('abc')]", [24, 0]),
+        ("Function IsBlank(v): IsBlank = (v = \"\"): End Function\nFunction Pos(v)\nIf IsBlank(v) Then\nPos = 0\nElseIf v < 0 Then\nPos = v * -1\nElse\nPos = v\nEnd If\nEnd Function\nFunction G(v As Double): G = Pos(v) + 1: End Function", "[g(3), g(-3)]", [4, 4]),
+    ],
+)
+def test_text_or_empty_comparisons_ranges_and_numeric_calls(source, call, expected):
+    assert _run(source, call) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "target", "word"),
+    [
+        # A text-or-Empty callee cannot be tested for blank in a caller once its answer became 0.
+        (f"Function Digits(s As String)\n{_DIGITS}Digits = t\nEnd Function\nFunction G(s As String)\nIf Digits(s) = \"\" Then G = \"none\" Else G = \"some\"\nEnd Function", "g", "Digits, which can end without an answer"),
+        # A zero-for-empty answer cannot be passed to a parameter that uses it as text or Variant.
+        (_SUM_UP + "Function Show(x): Show = \"n\" & x: End Function\nFunction F(n As Long): F = Show(Total(n)): End Function", "f", "Total, which can end without an answer"),
+        # Dates and Singles stay refused as text even when unset Empty widens the variable.
+        ("Function F(x)\nDim m\nIf x > 1 Then m = DateSerial(2024, 1, 1)\ny = m\nF = \"n\" & y\nEnd Function", "f", "y as text"),
+        ("Function F(x)\nDim m\nIf x > 1 Then m = CSng(0.1)\ny = m\nF = \"n\" & y\nEnd Function", "f", "y as text"),
+        ("Function F(x)\nDim m\nIf x > 1 Then m = DateSerial(2024, 1, 1)\nF = \"n\" & m\nEnd Function", "f", "m as text"),
+        # Comparing a text-or-Empty variable with a Date stays refused.
+        (f"Function F(s As String)\n{_DIGITS}If t > DateSerial(2024, 1, 1) Then F = 1\nEnd Function", "f", ">"),
+        # Select Case on a possibly-Empty callee with a text case stays refused.
+        (_SUM_UP + 'Function F(n As Long)\nSelect Case Total(n)\nCase "": F = "none"\nCase Else: F = "some"\nEnd Select\nEnd Function', "f", "Total, which can end without an answer"),
+        (_SUM_UP + 'Function F(n As Long)\nSelect Case IIf(n > 5, 1, Total(n))\nCase "0": F = "none"\nCase Else: F = "some"\nEnd Select\nEnd Function', "f", "Total, which can end without an answer"),
+    ],
+)
+def test_empty_edge_cases_stay_refused(source, target, word):
+    answer = _translate(source)[target]
+    assert isinstance(answer, Blocker) and answer.word == word, answer
+
+
+def test_text_or_empty_does_not_widen_other_argument_kinds():
+    flags = _translate("Function Flags(r As Range)\nFor Each c In r\nIf c > 5 Then t = t & \"x\" Else t = t & \"-\"\nNext\nFlags = t\nEnd Function")["flags"]
+    assert isinstance(flags, TranslatedFunction) and flags.arguments == (Kind.NUMBER_RANGE,)
+    digits_times = _translate(f"Function F(s As String, x)\n{_DIGITS}F = t * x\nEnd Function")["f"]
+    assert isinstance(digits_times, TranslatedFunction) and digits_times.arguments == (Kind.TEXT, Kind.NUMBER)
+
+
+_DIGITS_FN = f"Function Digits(s As String)\n{_DIGITS}Digits = t\nEnd Function\n"
+_MAYBE_THREE = "Function K(n As Long)\nIf n > 0 Then K = 3\nEnd Function\n"
+
+
+@pytest.mark.parametrize(
+    ("source", "call", "expected"),
+    [
+        (_DIGITS_FN + "Function G(s As String): G = CLng(Digits(s)): End Function", "[g('a65'), g('abc')]", [65, 0]),
+        (_DIGITS_FN + "Function G(s As String): G = Digits(s) Mod 5: End Function", "[g('a65'), g('a67'), g('abc')]", [0, 2, 0]),
+        (_DIGITS_FN + "Function G(s As String, n As Long): G = Digits(s) ^ n: End Function", "[g('a65', 1), g('abc', 0)]", [65, 1]),
+        (_DIGITS_FN + "Function G(s As String): G = CBool(Digits(s)): End Function", "[g('a65'), g('abc')]", [True, False]),
+        (_DIGITS_FN + "Function G(s As String)\nIf Digits(s) Then G = 1 Else G = 2\nEnd Function", "[g('a65'), g('abc')]", [1, 2]),
+        (_DIGITS_FN + "Function H(s As String) As Long: H = Digits(s): End Function", "[h('a12'), h('abc')]", [12, 0]),
+        ("Function K(): If False Then K = 3\nEnd Function\nFunction G(): G = K * 2: End Function", "g()", 0),
+        (_DIGITS_FN + "Function G(s As String): G = Digits(s) + 1: End Function", "[g('a12'), g('abc')]", [13, 1]),
+        (_SUM_UP + "Function F(n As Long): F = Application.Max(Total(n), 5): End Function", "[f(4), f(0)]", [10, 5]),
+        (_SUM_UP + 'Function F(n As Long)\nSelect Case Total(n)\nCase 0: F = "none"\nCase Else: F = "some"\nEnd Select\nEnd Function', "[f(0), f(2)]", ["none", "some"]),
+        (_SUM_UP + "Function F(n As Long)\nFor i = Total(n) To 3\nF = F & i\nNext\nEnd Function", "f(0)", "0123"),
+        (_SUM_UP + "Function F(n As Long, b As Boolean): F = Total(n) + b: End Function", "[f(0, True), f(2, False)]", [-1, 3]),
+    ],
+)
+def test_calculating_with_a_possibly_empty_callee(source, call, expected):
+    assert _run(source, call) == expected
+
+
+@pytest.mark.parametrize(
+    ("body", "word"),
+    [
+        (_MAYBE_THREE + "Function F(n As Long, s As String): F = K(n) + s: End Function", "K, which can end without an answer"),
+        (_MAYBE_THREE + "Function F(n As Long): F = K(n) + \"5\": End Function", "K, which can end without an answer"),
+        (_MAYBE_THREE + "Function F(n As Long): F = Application.Max(K(n), -5): End Function", "K, which can end without an answer"),
+        (_SUM_UP + 'Function F(n As Long): F = Total(n) + "5": End Function', "Total, which can end without an answer"),
+        (_SUM_UP + 'Function F(n As Long): F = "5" + Total(n): End Function', "Total, which can end without an answer"),
+        (_SUM_UP + 'Function F(n As Long)\nx = Total(n)\nF = x + "5"\nEnd Function', "Total, which can end without an answer"),
+        (_SUM_UP + "Function F(n As Long, r As Range): F = Total(n) + r(1): End Function", "Total, which can end without an answer"),
+        (_SUM_UP + 'Function F(n As Long, b As Boolean): F = IIf(b, "a", Total(n)) + "5": End Function', "Total, which can end without an answer"),
+    ],
+)
+def test_non_numeric_plus_and_max_with_possibly_empty_callee_stay_refused(body, word):
+    answer = _translate(body)["f"]
+    assert isinstance(answer, Blocker) and answer.word == word, answer
+
+
+_MAYBE_TRUE = "Function Found(n As Long)\nIf n > 0 Then Found = True\nEnd Function\n"
+_DATE_DIGITS_FN = "Function DateDigits(s As String)\nFor i = 1 To Len(s)\nc = Mid(s, i, 1)\nIf c Like \"#\" Or c = \"-\" Then t = t & c\nNext\nDateDigits = t\nEnd Function\n"
+
+
+@pytest.mark.parametrize(
+    ("source", "call", "expected"),
+    [
+        (_DIGITS_FN + "Function F(s As String)\nDim i As Long\nFor i = 1 To Digits(s)\nF = F + i\nNext\nEnd Function", "[f('a3'), f('a')]", [6, 0]),
+        (_DATE_DIGITS_FN + "Function F(s As String): F = Year(DateDigits(s)): End Function", "[f('d 2024-12-31'), f('none')]", [2024, 1899]),
+    ],
+)
+def test_typed_for_end_and_date_arg_with_possibly_empty_callee(source, call, expected):
+    assert _run(source, call) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "target"),
+    [
+        (_MAYBE_TRUE + "Function G(n As Long) As Boolean: G = Found(n): End Function", "g"),
+        (_MAYBE_TRUE + "Function F(n As Long): F = \"ok: \" & CBool(Found(n)): End Function", "f"),
+    ],
+)
+def test_boolean_possibly_empty_callee_stays_refused(source, target):
+    answer = _translate(source)[target]
+    assert isinstance(answer, Blocker) and answer.word == "Found, which can end without an answer", answer
+
+
+def test_long_sum_of_cells_with_leading_number_translates_linearly():
+    terms = " + ".join(f"r({i})" for i in range(1, 41))
+    answer = _translate(f"Function F(r As Range, base As Double)\nF = base + {terms}\nEnd Function")["f"]
+    assert isinstance(answer, TranslatedFunction)
+
+
+_IS_BLANK = 'Function IsBlank(v): IsBlank = (v = ""): End Function\n'
+
+
+@pytest.mark.parametrize(
+    ("source", "call", "expected"),
+    [
+        (_IS_BLANK + 'Function F(x, lim As Single)\nIf IsBlank(x) Then\nF = "blank"\nElseIf x = lim Then\nF = "same"\nElse\nF = "other"\nEnd If\nEnd Function', "[f(None, 0.1), f(0.1, 0.1), f(0.2, 0.1)]", ["blank", "same", "other"]),
+        (_IS_BLANK + 'Function F(x, lim As Single)\nIf IsBlank(x) Then\nF = "blank"\nElseIf lim > x Then\nF = "below"\nElse\nF = "not below"\nEnd If\nEnd Function', "[f(0.1, 0.1), f(0, 0.1)]", ["not below", "below"]),
+        ('Function F(s As String, lim As Single)\nFor i = 1 To Len(s)\nc = Mid(s, i, 1)\nIf c Like "#" Or c = "." Then t = t & c\nNext\nIf t = lim Then F = "same" Else F = "other"\nEnd Function', "[f('a0.1', 0.1), f('a', 0.1), f('a', 0)]", ["same", "other", "same"]),
+        ('Function F(s As String, lim As Single)\nIf s = lim Then F = "same" Else F = "other"\nEnd Function', "[f('0.1', 0.1), f('0.2', 0.1)]", ["same", "other"]),
+    ],
+)
+def test_comparing_unknown_or_text_with_single_rounds_to_single(source, call, expected):
+    assert _run(source, call) == expected
