@@ -615,6 +615,10 @@ def apply_paragraph_style_preserving_direct_char(
         skip = STYLE_GOVERNED_CHAR_PROPERTIES if clear_direct == "style_props" else ()
         if clear_direct != "all":
             for pc, props in overrides:
+                # Apply in capture order. SfxItemPropertyMap::getProperties (svl/source/items/itemprop.cxx) lists
+                # names sorted, so each Char*Border is written before its Char*BorderComplexColor.
+                # SvxBoxItem::PutValue (editeng/source/items/frmitems.cxx) builds a new border line when
+                # Char*Border is written, which drops a theme colour already set on the old line.
                 for name, val in props.items():
                     if name in skip:
                         continue

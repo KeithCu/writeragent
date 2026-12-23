@@ -352,6 +352,8 @@ class DocumentPropertiesGet(ToolBase):
     """Read built-in and user-defined document metadata."""
 
     # ToolBase, not ToolWriterFieldBase: document properties exist in Calc and Draw too.
+    # specialized_cross_cutting is required because ToolBase leaves is_app_specialized_tool
+    # False; without it, _is_specialized_domain_tool drops this tool from domain="fields".
 
     name: str | None = "document_get_properties"
     description: str = (
@@ -384,6 +386,8 @@ class DocumentPropertiesGet(ToolBase):
 
 class DocumentPropertiesSet(ToolBase):
     """Update built-in and user-defined document metadata."""
+
+    # Inherits ToolBase with specialized_cross_cutting for the same reason as DocumentPropertiesGet.
 
     name: str | None = "document_set_properties"
     description: str = (

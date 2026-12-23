@@ -95,9 +95,8 @@ def edit_lock(
 def raise_if_protected_cells(model: Any) -> None:
     """Refuse full_document when any body table has a protected cell.
 
-    Uses the top-left cell's ``ParentText`` (``table.getAnchor().getText()`` is
-    always None) so ``in_header_footer`` skips header/footer tables, including
-    nested ones, while still checking body tables.
+    Uses ``table_parent_text`` so ``in_header_footer`` skips header/footer tables,
+    including nested ones, while still checking body tables.
     """
     tables = model.getTextTables()
     if not tables.hasElements():

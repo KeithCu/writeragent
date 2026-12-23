@@ -1205,7 +1205,8 @@ def insert_mixed_or_plain_html(
 
     data-lo-style, data-lo-list*, and data-lo-para paragraph styling is applied via UNO after
     import when *apply_styles* is True (``full_document``, ``beginning``/``end`` after absorb
-    prep, before/after block inserts, and whole-paragraph ``selection``/``search`` replacements).
+    prep, caret and before/after block inserts, and whole-paragraph ``selection``/``search``
+    replacements).
     Partial matches pass False (or mask partial edge slots via *skip_first_style* /
     *skip_last_style*) so pre-existing neighbor text is not restyled. We still strip attributes
     for a clean StarWriter import either way. When *exit_list* is True, inserted paragraphs whose

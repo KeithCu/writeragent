@@ -96,18 +96,23 @@ def writer_nesting(
 
 
 def table_parent_text(table: Any) -> Any:
-    """Containing XText via the top-left cell's ``ParentText`` (``getAnchor().getText()`` is always None)."""
+    """Containing XText via the top-left cell's ``ParentText``.
+
+    ``getAnchor().getText()`` is None for a text table: the table ``SwXTextRange`` constructor
+    calls ``SetPositions``, whose ``InvalidateImpl`` clears ``m_pTableOrSectionFormat``, so
+    ``SwXTextRange::getText`` (``sw/source/core/unocore/unoobj2.cxx``) skips
+    ``sw::CreateParentXText`` and returns an empty reference.
+    """
     return uno_read(lambda: table.getCellByPosition(0, 0).getPropertyValue("ParentText"), None)
 
 
 def _table_parent(table: Any) -> dict[str, Any] | None:
     """Nesting from the top-left cell's ``ParentText``: ``not_nested()`` unless hosted in another cell.
 
-    ``getAnchor().getText()`` is None for every text table. ``ParentText`` of the top-left
-    cell is the containing XText: the body, a frame, a header or footer, or the host
-    ``SwXCell`` (``SwXCell::getPropertyValue``, ``FN_UNO_PARENT_TEXT`` in ``unotbl.cxx`` ->
-    ``sw::CreateParentXText`` in ``unoobj2.cxx``). None means the table is nested or
-    unreadable, and the caller does the cell walk to name the host.
+    ``ParentText`` of the top-left cell is the containing XText: the body, a frame, a header
+    or footer, or the host ``SwXCell`` (``SwXCell::getPropertyValue``, ``FN_UNO_PARENT_TEXT``
+    in ``unotbl.cxx`` -> ``sw::CreateParentXText`` in ``unoobj2.cxx``). None means the table
+    is nested or unreadable, and the caller does the cell walk to name the host.
     """
     parent = table_parent_text(table)
     if parent is None:

@@ -344,6 +344,7 @@ class EditParams:
     content: str
     plain: str
     use_preserve: bool
+    # Value of html_import.content_needs_html_import (includes guarded single-dollar TeX math), not content_has_markup.
     has_markup: bool
     has_table: bool
     target: str

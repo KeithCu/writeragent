@@ -1204,7 +1204,11 @@ def _paragraph_styled_note_words(para: Any) -> list[tuple[Any, str]]:
 
 
 def _styled_note_word_portions(note: Any) -> list[tuple[Any, str]]:
-    """Non-whitespace text portions in *note*'s first paragraph carrying a note-number style."""
+    """Non-whitespace text portions in *note*'s first paragraph carrying a note-number style.
+
+    Inspects only paragraph 1 because Word's styled leading space (the space after the note
+    number) sits there, so only paragraph 1 receives newly extended note-number styling.
+    """
     para = next(iter_elements(note.createEnumeration()), None)
     if para is None or not supports_service(para, "com.sun.star.text.Paragraph"):
         return []
@@ -1212,7 +1216,12 @@ def _styled_note_word_portions(note: Any) -> list[tuple[Any, str]]:
 
 
 def has_styled_note_words(note: Any) -> bool:
-    """True when any paragraph of *note* already has non-whitespace text in a note-number style."""
+    """True when any paragraph of *note* already has non-whitespace text in a note-number style.
+
+    Scans the whole note rather than only paragraph 1 because an edit can merge a later
+    paragraph's styled word into paragraph 1, where ``clear_note_number_style_on_words`` would
+    then strip its style.
+    """
     return any(
         _paragraph_styled_note_words(el)
         for el in iter_elements(note.createEnumeration())
