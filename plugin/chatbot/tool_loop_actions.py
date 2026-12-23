@@ -140,13 +140,28 @@ def web_research_needs_approval(turn: TurnController | None) -> bool:
     return bool(get_config("chatbot.prompt_for_web_research")) or (turn is not None and turn.external_mcp_result_seen)
 
 
+# Suffixes for local-network hostnames that is_local_host intentionally excludes
+# (it also gates redirects and TLS handling).
+_LOCAL_NETWORK_SUFFIXES: tuple[str, ...] = (
+    ".lan",
+    ".home",
+    ".home.arpa",
+    ".internal",
+    ".localdomain",
+)
+
+
 def research_group_cap(endpoint: str) -> int:
     """Most web researches one tool group runs at once.
 
     A local server gets 1: a request queued behind another research's reply can pass
     request_timeout, and the turn waits for the whole group anyway.
     """
-    if is_local_host(get_url_hostname(endpoint)):
+    host = get_url_hostname(endpoint).strip().lower().rstrip(".")
+    # Exclude IPv6 literals (contain ":") so a global IPv6 address is not treated as a bare hostname.
+    if is_local_host(host) or (
+        host and (("." not in host and ":" not in host) or host.endswith(_LOCAL_NETWORK_SUFFIXES))
+    ):
         return 1
     return int(get_config("chatbot.deep_research_concurrency"))
 

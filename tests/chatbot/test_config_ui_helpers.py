@@ -276,6 +276,28 @@ class TestPopulateComboboxWithLruFetchOptions:
         assert items == ['(Enter API Key to load models)']
         ctrl.setText.assert_called_with('(Enter API Key to load models)')
 
+    def test_a_model_in_the_endpoints_own_catalog_is_listed_and_kept(self):
+        # NVIDIA serves openai/gpt-oss-20b, which the provider table knows only from Groq and Together.
+        for keep_blank in (False, True):
+            ctrl = MagicMock()
+            ctrl.getItemCount.return_value = 0
+            shown = populate_combobox_with_lru(
+                ctrl, 'openai/gpt-oss-20b', 'model_lru', 'https://integrate.api.nvidia.com',
+                remote_models=['z/z', 'openai/gpt-oss-20b'], api_key_override='k', keep_blank=keep_blank,
+            )
+            assert 'openai/gpt-oss-20b' in list(ctrl.addItems.call_args[0][0])
+            assert shown == 'openai/gpt-oss-20b'
+
+    def test_the_grammar_model_saved_for_this_endpoint_is_kept_before_its_catalog_arrives(self):
+        # Settings opens with no catalog yet. The grammar model is saved per endpoint, so it belongs here.
+        ctrl = MagicMock()
+        ctrl.getItemCount.return_value = 0
+        shown = populate_combobox_with_lru(
+            ctrl, 'openai/gpt-oss-20b', 'model_lru', 'https://integrate.api.nvidia.com',
+            api_key_override='k', keep_blank=True,
+        )
+        assert shown == 'openai/gpt-oss-20b'
+
     def test_ollama_model_filtered_on_openrouter(self):
         ctrl = MagicMock()
         ctrl.getItemCount.return_value = 0

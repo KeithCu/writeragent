@@ -95,22 +95,37 @@ _OPEN_CATALOG_PROVIDERS: frozenset[str] = frozenset({"ollama", "lmstudio", "hugg
 _GOOGLE_ID_PREFIXES: tuple[str, ...] = ("models/", "gemini-", "imagen-")
 
 
-def _is_incompatible_model_for_provider(model_id: str, provider: str | None) -> bool:
+def _is_incompatible_model_for_provider(
+    model_id: str,
+    provider: str | None,
+    *,
+    allow_other_provider: bool = False,
+) -> bool:
     """True when model_id should not appear on this provider's combobox."""
     if not model_id or not provider:
         return False
     if provider not in _OPEN_CATALOG_PROVIDERS:
         if provider != "google" and model_id.startswith(_GOOGLE_ID_PREFIXES):
             return True
-        if _is_model_id_associated_with_other_provider(model_id, provider):
+        if not allow_other_provider and _is_model_id_associated_with_other_provider(model_id, provider):
             return True
     if provider_requires_slug_model_id(provider) and "/" not in model_id:
         return True
     return False
 
 
-def _filter_models_for_provider(models: list[str], provider: str | None) -> list[str]:
-    return [mid for mid in models if not _is_incompatible_model_for_provider(mid, provider)]
+def _filter_models_for_provider(
+    models: list[str],
+    provider: str | None,
+    endpoint_models: set[str] | frozenset[str] = frozenset(),
+) -> list[str]:
+    return [
+        mid
+        for mid in models
+        if not _is_incompatible_model_for_provider(
+            mid, provider, allow_other_provider=mid in endpoint_models
+        )
+    ]
 
 
 # These getters are bound at import time, so patching get_text_model/get_image_model/
@@ -229,6 +244,14 @@ def populate_combobox_with_lru(
     has_key = override_has_key(api_key_override, endpoint)
     auth_blocked = bool(provider and provider_requires_api_key(provider) and not has_key and remote_models is None)
 
+    curr_val_str = sanitize_model_combobox_value(current_val)
+    # Ids returned by this endpoint's catalog, or saved per endpoint (keep_blank
+    # callers), belong here even if DEFAULT_MODELS lists them only under another
+    # provider. Slug-format rules still apply.
+    endpoint_models: set[str] = set(remote_models or ())
+    if keep_blank and curr_val_str:
+        endpoint_models.add(canonical_model_id(curr_val_str, endpoint))
+
     to_show: list[str] = []
     # get_config LRU values are JSON-shaped; normalize to str ids for the filter.
     lru_clean = drop_typed_partials(
@@ -236,7 +259,7 @@ def populate_combobox_with_lru(
     )
     lru_head = ""
     if not auth_blocked:
-        to_show = _filter_models_for_provider(lru_clean, provider)
+        to_show = _filter_models_for_provider(lru_clean, provider, endpoint_models)
         lru_head = to_show[0] if to_show else ""
 
         fetched_models: list[str] | None = None
@@ -264,7 +287,7 @@ def populate_combobox_with_lru(
                 filtered = list(fetched_models)
             else:
                 filtered = filter_fetched_models(fetched_models, req_cap)
-            for mid in _filter_models_for_provider(filtered, provider):
+            for mid in _filter_models_for_provider(filtered, provider, endpoint_models):
                 if modality_list:
                     _prefer_openrouter_api_id(to_show, mid)
                 elif mid not in to_show:
@@ -277,7 +300,6 @@ def populate_combobox_with_lru(
             to_show.remove("openrouter/free")
             to_show.insert(0, "openrouter/free")
 
-    curr_val_str = sanitize_model_combobox_value(current_val)
     stay_blank = keep_blank and not curr_val_str and not auth_blocked
     if not auth_blocked and not curr_val_str and not keep_blank and req_cap in _REQ_CAP_DEFAULTS:
         if req_cap == "text":
@@ -293,7 +315,9 @@ def populate_combobox_with_lru(
             curr_val_str = sanitize_model_combobox_value(str(fetcher() or ""))
 
     curr_val_str = canonical_model_id(curr_val_str, endpoint)
-    is_incompatible = _is_incompatible_model_for_provider(curr_val_str, provider)
+    is_incompatible = _is_incompatible_model_for_provider(
+        curr_val_str, provider, allow_other_provider=curr_val_str in endpoint_models
+    )
     if auth_blocked:
         curr_val_str = ""
         is_incompatible = True
@@ -310,7 +334,11 @@ def populate_combobox_with_lru(
         elif curr_val_str not in to_show:
             to_show.insert(0, curr_val_str)
 
-    to_show = [m for m in _filter_models_for_provider(to_show, provider) if not is_model_combobox_placeholder(m)]
+    to_show = [
+        m
+        for m in _filter_models_for_provider(to_show, provider, endpoint_models)
+        if not is_model_combobox_placeholder(m)
+    ]
 
     # If the list is empty (no catalog and no defaults), add a helpful placeholder
     if not to_show:
