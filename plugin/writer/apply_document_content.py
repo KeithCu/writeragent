@@ -358,6 +358,7 @@ class EditParams:
     old_text: str | None = None
     override: str | None = None
     anchor: AnchorSpec | None = None
+    old_is_block: bool = False
 
     @property
     def grows_block_over_edge_space(self) -> bool:
@@ -410,6 +411,21 @@ def _reset_value_cell(
     )
     if use_preserve:
         report.note_formatting(write_report.FORMATTING_RESET)
+
+
+def _edited_match_index(params: EditParams, ranges: list[Any]) -> int:
+    """Index in *ranges* of the one match a call without ``all_matches`` edits.
+
+    An ``old_content`` copied as an HTML block names a paragraph, so it takes the first match that
+    fills one: ``<p>E-mail:</p>`` is not the start of ``E-mail: name@example.com``.
+    """
+    if params.occurrence is not None:
+        return params.occurrence
+    if params.old_is_block:
+        for index, found in enumerate(ranges):
+            if html_import.range_covers_whole_paragraphs(grow_to_paragraph_over_edge_space(found, spaces=True)):
+                return index
+    return 0
 
 
 def _all_matches_block_count(params: EditParams, *, unrecorded_replace: bool) -> int | None:
@@ -1236,7 +1252,6 @@ class ApplyDocumentContent(ToolBase):
         # empty replacements delete the match without painting a put-back URL.
         rewrites_outline = params.position == "replace" and params.content.strip() != ""
         occurrence = params.occurrence
-        edit_idx = 0 if occurrence is None else occurrence
 
         try:
             ranges, mode = search_find.find_replaceable_ranges(
@@ -1246,6 +1261,7 @@ class ApplyDocumentContent(ToolBase):
             reraise_if_disposed(e)
             log.exception("apply_content dry_run search failed")
             return self._tool_error("dry_run search failed: %s" % e, code="SEARCH_FAILED")
+        edit_idx = _edited_match_index(params, ranges)
         labeler = match_location.LocationLabeler(ctx.doc)
         deletions = TrackedDeletions(ctx.doc)
         recorded = edit_is_recorded(ctx.doc)
@@ -1692,6 +1708,7 @@ class ApplyDocumentContent(ToolBase):
             old_text=old_text,
             override=override,
             anchor=anchor,
+            old_is_block=target == "search" and not regex and html_import_styles.content_has_block_markup(old_raw),
         )
 
     def _dispatch_edit(
@@ -1935,7 +1952,7 @@ class ApplyDocumentContent(ToolBase):
             res.update(mode.result_fields())
             return res
 
-        many = params.all_matches or params.occurrence is not None
+        many = params.all_matches or params.occurrence is not None or params.old_is_block
         ranges, mode = search_find.find_replaceable_ranges(
             doc,
             params.pattern,
@@ -1952,7 +1969,7 @@ class ApplyDocumentContent(ToolBase):
         # by regex (a regex runs over raw text, so a pattern such as ``.*`` can take in struck text);
         # inserting beside a match leaves it untouched.
         deletions = TrackedDeletions(doc) if params.position == "replace" and not recorded else None
-        first = params.occurrence or 0
+        first = _edited_match_index(params, ranges)
         picked = ranges if params.all_matches else ranges[first : first + 1]
         # A match that crosses a deletion, overlaps another author's pending insertion (when
         # unrecorded), sits in protected or linked content, or, while recording, holds a footnote
