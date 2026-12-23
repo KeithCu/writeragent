@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import struct
+
 import pytest
 
 from plugin.scripting import vba
@@ -167,7 +169,7 @@ def test_answers(answer, expected):
         lambda: _RANGE.cell(1.5),
         lambda: _RANGE.cell(1, None),
         lambda: _RANGE.value,
-        lambda: list(vba.cells(CalcRange([[1], [NAN]]))),
+        lambda: list(vba.cells(CalcRange([[NAN]]))),
         lambda: vba.weekday(45351, 0),
         lambda: vba.dateadd("d", 1.5, 45351),
         lambda: vba.array(1, 3, 0)[0],
@@ -193,6 +195,17 @@ def test_an_error_where_vba_gives_one_or_its_answer_is_not_known(call):
 def test_a_one_cell_range_is_its_value():
     assert vba.number(CalcRange([[2.0]])) == 2
     assert vba.text(CalcRange([[None]])) == ""
+
+
+def test_a_plain_nan_in_a_multi_cell_range_is_blank_but_a_coded_error_nan_raises():
+    r = vba.cells(CalcRange([[1], [NAN]]))
+    assert list(r) == [1, None]
+    assert r.cell(2) is None
+    coded_div0 = struct.unpack("d", struct.pack("Q", 0x7FF8000000000000 | 532))[0]
+    with pytest.raises(ValueError, match="error"):
+        list(vba.cells(CalcRange([[1], [coded_div0]])))
+    with pytest.raises(ValueError, match="error"):
+        vba.cells(CalcRange([[1], [coded_div0]])).cell(2)
 
 
 def test_arrays_keep_their_bounds():
