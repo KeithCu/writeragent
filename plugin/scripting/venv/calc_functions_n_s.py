@@ -43,6 +43,7 @@ from .calc_functions_util import (
     build_holiday_set,
     calc_bool_flag,
     calc_function,
+    cell_float,
     cell_text,
     clean_paired_arrays,
     a_function,
@@ -61,9 +62,11 @@ from .calc_functions_util import (
     cell_value,
     first_error,
     is_calc_error,
+    is_case,
     is_coded_error,
     is_number,
     is_range_blank,
+    lazy_value,
     logical_bits,
     map_number_args,
     map_scalar_args,
@@ -178,6 +181,7 @@ __all__ = [
     "sum_scalar",
     "sumproduct",
     "sumsq",
+    "switch",
     "syd",
 ]
 
@@ -392,8 +396,13 @@ def npv(rate: Any, *args: Any) -> float | str:
         err = next((e for e in (argument_error(arg) for arg in args) if e is not None), None)
     if err is not None:
         return err
-    cells = [v for arg in args for v in np.asarray(arg.values if isinstance(arg, CalcRange) else arg, dtype=object).ravel() if not is_range_blank(v)]
-    r = float(cell_value(rate))
+    cells = [
+        v
+        for arg in args
+        for v in np.asarray(arg.values if isinstance(arg, CalcRange) else aggregate_value(arg), dtype=object).ravel()
+        if not is_range_blank(v)
+    ]
+    r = cell_float(rate)
     res = 0.0
     period = 0
     try:
@@ -1809,3 +1818,24 @@ def rounddown(number: Any, digits: Any = OMITTED) -> float | str | np.ndarray:
 def row_numbers(first: int, last: int) -> np.ndarray:
     """ROW of a range: the row numbers first..last as one column, like the range itself."""
     return np.arange(first, last + 1, dtype=float).reshape(-1, 1)
+
+
+def switch(value: Any, *args: Any) -> Any:
+    """Calc SWITCH (ScSwitch_MS, sc/source/core/tool/interpr8.cxx): the result of the first case that
+    matches ``value``, else the default, else #N/A. Computed cases and results arrive as functions, so
+    only the ones Calc needs run. A case that fails is skipped, except when ``value`` is 0 or empty:
+    there Calc's fallback 0.0 or "" matches and the error is the result. The importer enforces Calc's
+    minimum of three arguments."""
+    for i in range(0, len(args) - 1, 2):
+        try:
+            case = lazy_value(args[i])
+        except InterpreterError:
+            raise  # a sandbox refusal is not a formula error
+        except Exception:
+            # An empty case matches exactly the values 0 and "".
+            if is_case(value, None):
+                raise
+            continue
+        if is_case(value, case):
+            return lazy_value(args[i + 1])
+    return lazy_value(args[-1]) if len(args) % 2 else NA_NAN

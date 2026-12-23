@@ -60,7 +60,7 @@ import re
 import unicodedata
 import sys
 import struct
-from typing import Any, Callable, Iterable, Sequence
+from typing import Any, Callable, Iterable, NoReturn, Sequence
 
 import numpy as np
 
@@ -213,9 +213,15 @@ def cell_value(val: Any) -> Any:
     return None if isinstance(val, EmptyCell) else _unwrapped(val)
 
 
+def cell_float(val: Any) -> float:
+    """``val`` as a float, with an empty cell a lookup found as 0.0; other blanks raise TypeError."""
+    return 0.0 if isinstance(val, EmptyCell) else float(cell_value(val))
+
+
 def aggregate_value(val: Any) -> Any:
-    """``val`` as SUM, AVERAGE or AND counts it when a lookup found an empty cell: INDEX and XLOOKUP give a
-    reference, which is skipped (None), VLOOKUP, HLOOKUP and LOOKUP a value, which is 0."""
+    """``val`` as SUM, AVERAGE, AND, NPV, MATCH, VLOOKUP, HLOOKUP, LOOKUP and SWITCH read an empty
+    cell a lookup found: INDEX and XLOOKUP give a reference (None), while VLOOKUP, HLOOKUP and
+    LOOKUP give a value (0.0)."""
     return val if not isinstance(val, EmptyCell) else 0.0 if isinstance(val, HiddenEmptyCell) else None
 
 
@@ -232,9 +238,23 @@ def is_empty_in(cell: Any, source: Any) -> bool:
     return cell is None or (isinstance(source, CalcRange) and source.shape != (1, 1) and is_range_blank(cell))
 
 
+def lazy_value(val: Any) -> Any:
+    """Call a deferred argument (passed as a function so Calc's short-circuiting holds), or return any other value unchanged."""
+    return val() if callable(val) and not isinstance(val, CalcRange) else val
+
+
 def found_cell(cell: Any, source: Any, empty: type[EmptyCell] = EmptyCell) -> Any:
-    """The cell a lookup found in the range or array ``source``: ``empty()`` for an empty one."""
-    return empty() if is_empty_in(cell, source) else cell
+    """The cell a lookup found in the range or array ``source``: ``empty()`` for an empty one.
+
+    A string in a ``CalcRange`` that spells a Calc error is returned as ``CalcText``: on stock Calc
+    a real error cell in a range stops ``=PY()`` before Python runs (``docs/calc/py-data-shapes.md``),
+    so a string there is always text.
+    """
+    if is_empty_in(cell, source):
+        return empty()
+    if isinstance(source, CalcRange) and isinstance(cell, str) and is_error_token(cell):
+        return CalcText(cell)
+    return cell
 
 
 def as_2d(arr: Any, dtype: Any = object) -> np.ndarray:
@@ -1661,21 +1681,22 @@ def npf_result(kind: str, *args: Any) -> float:
     return finite_or_nan(result)
 
 
-def _annuity_number(val: Any) -> float:
-    """An annuity argument as GetDouble reads it: the text TRUE or FALSE is 1 or 0 and numeric
-    text such as "0.01" or "1,000" is its number (PMT("0.01";"12";"200";"-300";"TRUE") works in
-    Calc). Other text raises ValueError, shown as #VALUE!."""
-    val = cell_value(val)
-    if isinstance(val, str):
-        text = val.strip()
+def _double_argument(val: Any) -> float:
+    """A numeric argument as GetDouble reads it, used by PMT, PV, FV, NPER and ``is_case``: the
+    text TRUE or FALSE is 1 or 0 and numeric or date text such as "0.01", "1,000" or "2024-01-15"
+    is its number (PMT("0.01";"12";"200";"-300";"TRUE") works in Calc). Other text raises
+    ValueError, shown as #VALUE!."""
+    unwrapped = cell_value(val)
+    if isinstance(unwrapped, str):
+        text = unwrapped.strip()
         logical = _LOGICAL_TEXT.get(text.upper())
         if logical is not None:
             return logical
-        parsed = parse_number_text(text, for_value=True) if text else None
+        parsed = text_to_serial(text)
         if parsed is None:
-            raise ValueError(f"not a number: {val!r}")
+            raise ValueError(f"not a number: {unwrapped!r}")
         return parsed
-    return float(val)
+    return cell_float(val)
 
 
 def _calc_pmt(rate: float, nper: float, pv: float, fv: float, in_advance: bool) -> float:
@@ -1695,10 +1716,10 @@ def _calc_pmt(rate: float, nper: float, pv: float, fv: float, in_advance: bool) 
 def npf_annuity(kind: str, a: Any, b: Any, c: Any, d: Any, type_val: Any) -> float:
     """FV, NPER, PMT or PV, with any nonzero type as beginning-of-period (GetBool, like Calc)."""
     # float() of an oversized int raises OverflowError, which the worker returns as #NUM! (Excel: #VALUE!).
-    a_f = _annuity_number(a)
-    b_f = _annuity_number(b)
-    c_f = _annuity_number(c)
-    d_f = _annuity_number(d)
+    a_f = _double_argument(a)
+    b_f = _double_argument(b)
+    c_f = _double_argument(c)
+    d_f = _double_argument(d)
     t = calc_bool_flag(type_val)
     if t is None:
         return float("nan")
@@ -2181,7 +2202,9 @@ def sorted_lookup(lookup_val: Any, keys: Sequence[Any], *, by_row: bool = True) 
 
 def _parse_criterion(crit: Any) -> Callable[[Any], bool]:
     """Parse an Excel/Calc condition (e.g. '>5', '<=10', '<>apple', '*item*', '=') into a matcher callable."""
-    crit = cell_value(crit)
+    # ScCountIf (interpr1.cxx) falls to default (fVal = 0.0) for an empty referenced cell as well as
+    # ScEmptyCellToken, so both INDEX and VLOOKUP empty results match 0 rather than blank cells.
+    crit = 0.0 if isinstance(crit, EmptyCell) else cell_value(crit)
     if is_blank_input(crit):
         return is_blank_input
 
@@ -2382,16 +2405,67 @@ def range_cells(val: CalcRange) -> list[list[Any]]:
 
 
 class CalcText(str):
-    """A quoted text literal from the formula. Text spelled like an error ("#N/A") is still text."""
+    """Text that must stay text even when spelled like a Calc error ("#N/A"): either a quoted
+    formula literal or error-spelled cell text returned from a ``CalcRange`` by ``found_cell``."""
 
     __slots__: tuple[str, ...] = ()
 
 
 class CalcErrorToken(str):
     """An error a helper produced, such as calc.index's "#REF!" when it is out of bounds, as opposed to
-    a cell's text that happens to spell an error. It reads as the error everywhere a plain token does."""
+    a cell's text that happens to spell an error. It reads as the error everywhere a plain token does,
+    and arithmetic on it raises ``CalcErrorValue(self)`` so expressions like ``(calc.compare(...) * 1.0)``
+    or ``(INDEX(A1:A2;9)="x")+1`` keep the original error instead of turning into ``#VALUE!``."""
 
     __slots__: tuple[str, ...] = ()
+
+    def __add__(self, _other: Any) -> NoReturn:
+        raise CalcErrorValue(self)
+
+    def __radd__(self, _other: Any) -> NoReturn:
+        raise CalcErrorValue(self)
+
+    def __sub__(self, _other: Any) -> NoReturn:
+        raise CalcErrorValue(self)
+
+    def __rsub__(self, _other: Any) -> NoReturn:
+        raise CalcErrorValue(self)
+
+    def __mul__(self, _other: Any) -> NoReturn:
+        raise CalcErrorValue(self)
+
+    def __rmul__(self, _other: Any) -> NoReturn:
+        raise CalcErrorValue(self)
+
+    def __truediv__(self, _other: Any) -> NoReturn:
+        raise CalcErrorValue(self)
+
+    def __rtruediv__(self, _other: Any) -> NoReturn:
+        raise CalcErrorValue(self)
+
+    def __floordiv__(self, _other: Any) -> NoReturn:
+        raise CalcErrorValue(self)
+
+    def __rfloordiv__(self, _other: Any) -> NoReturn:
+        raise CalcErrorValue(self)
+
+    def __mod__(self, _other: Any) -> NoReturn:
+        raise CalcErrorValue(self)
+
+    def __rmod__(self, _other: Any) -> NoReturn:
+        raise CalcErrorValue(self)
+
+    def __pow__(self, _other: Any) -> NoReturn:
+        raise CalcErrorValue(self)
+
+    def __rpow__(self, _other: Any) -> NoReturn:
+        raise CalcErrorValue(self)
+
+    def __neg__(self) -> NoReturn:
+        raise CalcErrorValue(self)
+
+    def __pos__(self) -> NoReturn:
+        raise CalcErrorValue(self)
 
 
 def compare_cells(a: Any, b: Any) -> int | Any:
@@ -2404,7 +2478,7 @@ def compare_cells(a: Any, b: Any) -> int | Any:
     a, b = cell_value(a), cell_value(b)
     for v in (a, b):
         if is_calc_error(v) and not isinstance(v, CalcText):
-            return v.strip() if isinstance(v, str) else float(v)
+            return CalcErrorToken(v.strip()) if isinstance(v, str) else float(v)
     if isinstance(a, (bool, np.bool_)):
         a = float(a)
     if isinstance(b, (bool, np.bool_)):
@@ -2425,6 +2499,51 @@ def compare_cells(a: Any, b: Any) -> int | Any:
     if _approx_equal(x, y):
         return 0
     return -1 if x < y else 1
+
+
+def _is_computed_error(val: Any) -> bool:
+    """True for a NaN or CalcErrorToken; plain strings (cell text such as "#N/A") are not errors here."""
+    return isinstance(val, CalcErrorToken) or (isinstance(val, (float, np.floating)) and math.isnan(float(val)))
+
+
+def is_case(value: Any, case: Any) -> bool:
+    """One SWITCH comparison (ScSwitch_MS, sc/source/core/tool/interpr8.cxx).
+
+    ``value`` decides the type: text or an empty cell compares case-insensitively as text
+    (even when the document is case sensitive), converting ``case`` to text; a number (including
+    an empty cell from VLOOKUP/HLOOKUP/LOOKUP) compares with ``_approx_equal``, reading a text
+    ``case`` as a number or date. A non-matching error or non-numeric text case is skipped, except
+    against 0 or "" where Calc's fallback 0.0/"" matches and surfaces the error.
+    """
+    val = cell_value(aggregate_value(value))
+    if is_calc_error(val) and not (isinstance(value, CalcRange) and isinstance(val, str)):
+        raise CalcErrorValue(val)
+    case_val = cell_value(case)
+    if is_range_like(val) or is_range_like(case_val):
+        raise TypeError("expected scalar values in SWITCH, not a multi-cell range or array")
+    if val is None or isinstance(val, str):
+        left_text = "" if val is None else val
+        try:
+            right_text = py_str(case)
+        except CalcErrorValue:
+            if left_text == "":
+                raise
+            return False
+        return left_text.casefold() == right_text.casefold()
+    left_num = float(val)
+    if case_val is None:
+        return _approx_equal(left_num, 0.0)
+    if _is_computed_error(case_val):
+        if left_num == 0.0:
+            raise CalcErrorValue(case_val)
+        return False
+    try:
+        right_num = _double_argument(case)
+    except (ValueError, OverflowError):
+        if left_num == 0.0:
+            raise
+        return False
+    return _approx_equal(left_num, right_num)
 
 
 def is_range_like(arg: Any) -> bool:
