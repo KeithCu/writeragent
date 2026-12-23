@@ -1998,13 +1998,13 @@ def test_roundtrip_visible_ignores_what_a_reader_cannot_see_uno(ctx: Any, doc: A
     assert seen(lambda: paras[2].setPropertyValue("ParaBottomMargin", 247))
     # An underline as black as its text is the underline without a color; a red one is not.
     _format(doc, paras[0], 0, 5, "CharUnderline", 1)
-    _format(doc, paras[0], 0, 5, "CharUnderlineHasColor", True)
-    assert not seen(lambda: _format(doc, paras[0], 0, 5, "CharUnderlineColor", 0))
+    _format(doc, paras[0], 0, 5, "CharUnderlineColor", 0)
+    assert not seen(lambda: _format(doc, paras[0], 0, 5, "CharUnderlineHasColor", True))
     assert seen(lambda: _format(doc, paras[0], 0, 5, "CharUnderlineColor", 0xFF0000))
     # At the end of a paragraph, a line break shows an empty line and an underlined tab a line to sign on.
     assert seen(lambda: doc.getText().insertControlCharacter(paras[2].getEnd(), LINE_BREAK, False))
     paras[2].setString("tail\t")
-    assert seen(lambda: _format(doc, paras[2], 4, 1, "CharUnderline", 1))
+    assert seen(lambda: _format(doc, body_paragraphs(doc.getText())[2], 4, 1, "CharUnderline", 1))
 
 
 @native_test
