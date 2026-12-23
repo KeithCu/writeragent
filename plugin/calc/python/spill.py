@@ -154,6 +154,11 @@ def _rect_values(sheet: Any, row: int, col: int, rows: int, cols: int) -> tuple[
     )
 
 
+def _cell_ok(new: Any, old: Any) -> bool:
+    """True when a cell is emptied or still equals its snapshot value."""
+    return new == "" or new == old
+
+
 def _rect_unchanged(sheet: Any, row: int, col: int, record: SpillRecord) -> bool:
     """True when every non-empty neighbour still holds the remembered value."""
     if record.values is None:
@@ -165,7 +170,7 @@ def _rect_unchanged(sheet: Any, row: int, col: int, record: SpillRecord) -> bool
     # clears the rest; a paste or Delete Cells that replaced the origin changes neighbours in the
     # same event (ScRangeToSequence::FillMixedArray returns "" for an empty cell).
     return all(
-        new_val == "" or new_val == old_val
+        _cell_ok(new_val, old_val)
         for cur_sub, old_sub in zip(current, record.values, strict=True)
         for cur_row, old_row in zip(cur_sub, old_sub, strict=True)
         for new_val, old_val in zip(cur_row, old_row, strict=True)
@@ -198,17 +203,13 @@ def _surviving_axis(
     """
     rows = len(old_grid)
 
-    def _cell_ok(r_cur: int, c_cur: int, r_old: int, c_old: int) -> bool:
-        new_val = cur_grid[r_cur][c_cur]
-        return new_val == "" or new_val == old_grid[r_old][c_old]
-
-    if use_cols > 1 and any(not _cell_ok(0, c, 0, c) for c in range(1, use_cols)):
+    if use_cols > 1 and any(not _cell_ok(cur_grid[0][c], old_grid[0][c]) for c in range(1, use_cols)):
         return (0, False)
 
     # A matching prefix is safe to own because its cells equal the snapshot.
     prefix = 1
     for r in range(1, rows):
-        if all(_cell_ok(r, c, r, c) for c in range(use_cols)):
+        if all(_cell_ok(cur_grid[r][c], old_grid[r][c]) for c in range(use_cols)):
             prefix = r + 1
         else:
             break
@@ -216,7 +217,7 @@ def _surviving_axis(
     surv = rows - del_count
     # Only a removal at the prefix end needs testing: any earlier valid removal implies this one.
     if surv >= 1 and prefix <= surv:
-        if all(_cell_ok(r, c, r + del_count, c) for r in range(prefix, surv) for c in range(use_cols)):
+        if all(_cell_ok(cur_grid[r][c], old_grid[r + del_count][c]) for r in range(prefix, surv) for c in range(use_cols)):
             return (surv, True)
     if surv >= 1 and prefix >= surv:
         return (prefix, True)
@@ -245,7 +246,7 @@ def _surviving_shape(
     rows, cols = record.rows, record.cols
 
     if all(
-        cur_grid[r][c] == "" or cur_grid[r][c] == old_grid[r][c]
+        _cell_ok(cur_grid[r][c], old_grid[r][c])
         for r in range(rows)
         for c in range(cols)
         if (r, c) != (0, 0)
@@ -275,7 +276,7 @@ def _surviving_shape(
     if sr == 0:
         sr = 1
     sc_both, _unused = _surviving_axis(old_t, cur_t, del_cols, sr)
-    return (sr, max(1, sc_both))
+    return (sr, sc_both)
 
 
 def _owned_rect(

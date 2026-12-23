@@ -279,6 +279,7 @@ def test_manage_changes_survives_unclearable_paste_writer_uno(ctx):
     from plugin.tests.testing_utils import TestingFactory
 
     with (
+        # LibreOffice refuses the AcceptTrackedChanges dispatch on a hidden document, which the SUCCESS assert below needs.
         TestingFactory.native_doc(ctx, "writer", hidden=False, reuse=False) as writer_doc,
         TestingFactory.native_doc(ctx, "calc") as calc_doc,
     ):
