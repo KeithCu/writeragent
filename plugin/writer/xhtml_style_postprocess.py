@@ -616,10 +616,13 @@ def parse_fodt_text_fonts(fodt: str) -> dict[str, str]:
         if parent is not None:
             parents[name] = parent
         if "style:font-name=" in props:
+            # Named styles carry style:font-name beside fo:font-family
+            # (XMLTextExportPropertySetMapper::ContextFontFilter, xmloff/source/text/txtexppr.cxx:278-305);
+            # odf2xhtml already writes that font, and the empty value stops a child from adding it again.
             own[name] = ""
         elif family := _FODT_FONT_FAMILY_RE.search(props):
             if value := _html.unescape(family.group(1)).strip():
-                own[name] = "font-family:" + value
+                own[name] = "font-family:" + _html.escape(value, quote=False).replace('"', "&quot;")
         names.append(name)
     fonts: dict[str, str] = {}
     for name in names:
@@ -2082,6 +2085,15 @@ class _SemanticTransformer(HtmlPassthroughParser):
         self._open[-1] = ""
         self._inline_depth += 1
 
+    def _reset_line_state(self) -> None:
+        """Clear the tab/space lookbehind at a new block or line break.
+
+        ``<br/>`` arrives in ``handle_startendtag``, and ``parse_fodt_space_runs``
+        starts afresh at ``text:p``, ``text:h``, and ``text:line-break`` too.
+        """
+        self._prev_char = self._tail = ""
+        self._trailing_spaces = 0
+
     def _emit_tab(self, *, span_open: bool) -> None:
         """Emit a restored tab from a ``tabHandling`` span and update block/parser state."""
         self._block_stack[-1].has_tab_handling = True
@@ -2173,8 +2185,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
         if data:
             self._prev_char = data[-1]
             self._tail = _text_tail(self._tail + data)
-            shown = data.rstrip(" \xa0")
-            self._trailing_spaces = len(data) - len(shown) + (0 if shown else self._trailing_spaces)
+            self._trailing_spaces = _trailing_space_count(data, self._trailing_spaces)
             if self._math_depth == 0:
                 data = escape_literal_backslashes(data)
         if record_br_nl:
@@ -2244,8 +2255,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
             self._open.append("box" if self._box_next else "label" if is_label else "")
             self._box_next = False
         if t in _RESET_NBSP_TAGS:
-            self._prev_char = self._tail = ""
-            self._trailing_spaces = 0
+            self._reset_line_state()
         in_list_parent = bool(self._block_stack) and self._block_stack[-1].tag == "li"
         # A list paragraph is a direct child of <li> outside tables; odf2xhtml emits it as
         # <p> or, when it holds a frame (e.g. an image), as a bare-class <div>. Frame
@@ -2319,8 +2329,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
             if self._open:
                 self._open[-1] = "after_box"
         if t in _RESET_NBSP_TAGS:
-            self._prev_char = self._tail = ""
-            self._trailing_spaces = 0
+            self._reset_line_state()
         tag_index = len(self._out)
         if t == "br" and self._in_plain_p(outside_tab_span=False):
             self._after_br = True
@@ -2350,8 +2359,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
         if t == "math" and self._math_depth > 0:
             self._math_depth -= 1
         if t in BLOCK_TAGS or t in ("div", "table", "tr", "td", "th", "ul", "ol"):
-            self._prev_char = self._tail = ""
-            self._trailing_spaces = 0
+            self._reset_line_state()
         exit_box = False
         if t in ("div", "span") and self._open:
             closed = self._open.pop()
@@ -2523,12 +2531,19 @@ def _text_tail(text: str) -> str:
     return "".join(ch for ch in text[-200:] if ch == "\t" or not ch.isspace())[-8:]
 
 
+def _trailing_space_count(text: str, prior: int = 0) -> int:
+    """Spaces and NBSPs at the end of *text*, carrying *prior* forward when *text* has no other character."""
+    shown = text.rstrip(" \xa0")
+    return len(text) - len(shown) + (0 if shown else prior)
+
+
 class SpaceRuns(NamedTuple):
     """Text tails in front of the document's tabs, and in front of its runs of 8 or more spaces."""
 
     tabs: frozenset[str]
     spaces: frozenset[str]
-    # (tail, leading_spaces, tab_count) for 8 or more spaces immediately followed by tab_count tabs.
+    # (tail, leading_spaces, tab_count) for 8+ spaces immediately followed by tab_count tabs;
+    # recording tab_count keeps a longer run of real spaces (e.g. 16 more spaces) from matching as extra tabs.
     spaces_then_tab: frozenset[tuple[str, int, int]] = frozenset()
 
 
@@ -2557,8 +2572,7 @@ def parse_fodt_space_runs(fodt: str) -> SpaceRuns:
             for run in _EXPORT_SPACE_PAIRS_RE.finditer(text):
                 spaces.add(_text_tail(tail + text[: run.start()]))
             tail = _text_tail(tail + text)
-            shown = text.rstrip(" \xa0")
-            trailing = len(text) - len(shown) + (0 if shown else trailing)
+            trailing = _trailing_space_count(text, trailing)
         elif tag in ("text:p", "text:h", "text:line-break"):
             tail = ""
             trailing = 0
@@ -2596,9 +2610,12 @@ def _restore_exported_tabs(
 
     def restored(m: re.Match[str], before: str) -> str:
         run = m.group(0)
-        if space_runs.spaces_then_tab:
-            shown = out.rstrip(" \xa0")
-            spaces = len(out) - len(shown) + (0 if shown else leading_spaces) + len(run)
+        prev = text[m.start() - 1] if m.start() else prev_char
+        at_para_start = skip_para_start and prev == ""
+        if space_runs.spaces_then_tab and not at_para_start:
+            # Mid-text, a real run of N+8*k spaces sharing the same 8-char tail as N spaces + k tabs
+            # has identical XHTML bytes and remains an accepted cost.
+            spaces = _trailing_space_count(out, leading_spaces) + len(run)
             for count in range(8, len(run) + 1, 8):
                 if (before, spaces - count, count // 8) in space_runs.spaces_then_tab:
                     return run[: len(run) - count] + "\t" * (count // 8)
@@ -2607,11 +2624,10 @@ def _restore_exported_tabs(
             # Spaces in front of a tab continue its pattern of pairs.
             pairs = len(run) // 2
             return "\xa0 " * (pairs % 4) + "\t" * (pairs // 4)
-        prev = text[m.start() - 1] if m.start() else prev_char
         if (
             (is_spaces and not is_tab)
             or prev in (" ", "\xa0")
-            or (skip_para_start and prev == "")
+            or at_para_start
             or text[m.end() : m.end() + 1] == "\xa0"
             or len(run) % 8
         ):
