@@ -1200,5 +1200,4 @@ def test_selection_prepared_inline_content_keeps_protected_lead_uno(ctx: Any) ->
                 assert texts == ["A", "Gamma"]
                 assert doc.getGraphicObjects().hasByName("Pic")
             else:
-                assert len(texts) == 2, texts
-                assert texts[1].startswith("x ") and texts[1].endswith(" y"), texts
+                assert texts == ["A", "x  y"], texts

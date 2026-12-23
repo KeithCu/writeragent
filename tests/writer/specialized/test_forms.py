@@ -1019,7 +1019,7 @@ def test_form_generate_keeps_coded_import_error(code, detail):
 
 
 @pytest.mark.parametrize(("state", "expected"), [("yes", 1), (True, 1), ("no", 0)])
-def test_form_edit_control_state_accepts_string_yes(state, expected):
+def test_form_edit_control_state_accepts_string_and_bool(state, expected):
     from plugin.framework.tool import prepare_tool_call
 
     doc = MagicMock()
@@ -1030,7 +1030,7 @@ def test_form_edit_control_state_accepts_string_yes(state, expected):
     shape.Name = "target_ctrl"
     model = MagicMock(spec=["Name", "Label", "State"])
     model.Name = "target_ctrl"
-    model.State = 0
+    model.State = 1 - expected
     shape.Control = model
     dp.getCount.return_value = 1
     dp.getByIndex.return_value = shape
