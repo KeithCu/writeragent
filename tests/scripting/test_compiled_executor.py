@@ -649,6 +649,8 @@ def test_thread_a_script_started_stops_at_the_deadline() -> None:
         assert not executor.state["t"].is_alive()
     finally:
         compiled_executor._RUN.expire()  # so that a failure leaves no thread spinning
+        if "t" in executor.state:
+            executor.state["t"].join(10)
     assert executor("1 + 1").output == 2
 
 
@@ -923,6 +925,41 @@ def test_result_stored_through_global_is_the_cells_value(fresh_sandbox_sessions)
 def test_global_that_is_only_read_keeps_its_auto_import() -> None:
     pytest.importorskip("numpy")
     assert sandbox_run("def f():\n    global np\n    return int(np.sum([1, 2]))\nf()").get("result") == 3
+
+
+_SETR = "def setr():\n    global result\n    result = 5\n"
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        (_SETR + "42", 42),
+        (_SETR + "def go(): setr()\n42", 42),
+        (_SETR + "def go(): setr()\ngo()", 5),
+        (_SETR + "list(map(lambda i: setr(), [1]))", 5),
+        ("class C:\n    global result\n    result = 5\n42", 5),
+        ("class C:\n    def setr(self):\n        global result\n        result = 5\n42", 42),
+        ("def f():\n    global result\n    def g():\n        result = 0\n        return result\n    return g() + result + 1\nf()", 6),
+    ],
+    ids=["unused", "unused-caller", "through-caller", "in-lambda", "class-body", "unused-method", "inner-local"],
+)
+def test_global_result_store_counts_only_if_the_cell_uses_it(fresh_sandbox_sessions, code: str, expected: int) -> None:
+    sid = "calc:global-result-used"
+    assert sandbox_run("result = 5", session_id=sid)["result"] == 5
+    assert sandbox_run(code, session_id=sid).get("result") == expected
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "def f():\n    global np\n    def g():\n        np = 0\n    return int(np.sum([1, 2]))\nf()",
+        "def f():\n    global np\n    np = 0\nint(np.sum([1, 2]))",
+    ],
+    ids=["inner-local", "unused"],
+)
+def test_global_store_that_does_not_run_keeps_the_auto_import(code: str) -> None:
+    pytest.importorskip("numpy")
+    assert sandbox_run(code).get("result") == 3
 
 
 def test_default_policy_compiles_cell_init_script_and_library() -> None:

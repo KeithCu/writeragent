@@ -21,10 +21,12 @@ import copy
 from collections import OrderedDict
 from dataclasses import dataclass
 import hashlib
+import itertools
 import logging
 import math
 import os
 import re
+import symtable
 import sys
 import threading
 import time
@@ -537,6 +539,37 @@ def apply_auto_imports(code: str) -> tuple[str, int]:
     return "\n".join(prepended_lines) + "\n" + code, len(prepended_lines)
 
 
+# The names ``symtable`` gives to scopes that have no ``def``.
+_INLINE_SCOPES = frozenset({"lambda", "listcomp", "setcomp", "dictcomp", "genexpr"})
+
+
+def _called_global_stores(code: str) -> set[str]:
+    """Names that class bodies of *code*, and the functions and classes the cell uses, declare ``global`` and store.
+
+    A function the cell never uses does not count: its store would make an old ``result`` the value of the cell.
+    """
+    def symbols(table: symtable.SymbolTable) -> Iterator[symtable.Symbol]:
+        yield from table.get_symbols()
+        for child in table.get_children():
+            yield from symbols(child)
+
+    module = symtable.symtable(code, "<cell>", "exec")
+    inline = [table for table in module.get_children() if table.get_name() in _INLINE_SCOPES]
+    waiting = [table for table in module.get_children() if table not in inline]
+    # A class body runs with its ``class`` statement; the methods run only if the class is used.
+    class_bodies = [symbol for table in waiting if isinstance(table, symtable.Class) for symbol in table.get_symbols()]
+    used = {symbol.get_name() for symbol in itertools.chain(module.get_symbols(), class_bodies, *map(symbols, inline)) if symbol.is_referenced()}
+    stored = {symbol.get_name() for symbol in class_bodies if symbol.is_declared_global() and symbol.is_assigned()}
+    while called := [table for table in waiting if table.get_name() in used]:
+        waiting = [table for table in waiting if table not in called]
+        for symbol in itertools.chain.from_iterable(map(symbols, called)):
+            if symbol.is_referenced():
+                used.add(symbol.get_name())
+            if symbol.is_declared_global() and symbol.is_assigned():
+                stored.add(symbol.get_name())
+    return stored
+
+
 def _scan_user_code(code_str: str) -> tuple[set[str], set[str]] | None:
     """Module-scope bound names and imported module strings from one parse.
 
@@ -549,11 +582,7 @@ def _scan_user_code(code_str: str) -> tuple[set[str], set[str]] | None:
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 bound.add(child.name)
-                # Bodies run in their own namespace, except for a name they declare global and store.
-                # One they only read stays unbound: it can still need its auto import.
-                inner = list(ast.walk(child))
-                shared = {name for node in inner if isinstance(node, ast.Global) for name in node.names}
-                bound.update(node.id for node in inner if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.id in shared)
+                # Bodies run in their own namespace. ``_called_global_stores`` finds what they store through ``global``.
                 continue
             if isinstance(child, ast.Lambda):
                 continue
@@ -584,6 +613,8 @@ def _scan_user_code(code_str: str) -> tuple[set[str], set[str]] | None:
 
     try:
         visit(ast.parse(code_str))
+        if "global" in code_str:
+            bound |= _called_global_stores(code_str)
     except (SyntaxError, RecursionError):
         return None
     return bound, imported
@@ -1346,6 +1377,9 @@ def _run_on_executor(
                 message = str(e) if isinstance(e, Exception) else f"{type(e).__name__}: {e}"
         except ExecutionTimeoutError as late:
             return timed_out(late)
+        except BaseException:
+            # A __str__ that fails must not keep the cell from being cleaned up.
+            message = type(e).__name__
         return _fail_cell(
             executor,
             prior_result,

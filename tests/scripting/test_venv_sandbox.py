@@ -86,6 +86,17 @@ def test_user_base_exception_does_not_drop_the_shared_session(code: str, label: 
         reset_sandbox_session(sid)
 
 
+@pytest.mark.parametrize("failure", ["ValueError('x')", "SystemExit(3)"])
+def test_exception_whose_text_fails_still_restores_result(failure: str, fresh_sandbox_sessions) -> None:
+    sid = "calc:exception-text-fails"
+    assert sandbox_run("result = 5", session_id=sid)["result"] == 5
+    code = f"class E(BaseException):\n    def __str__(self): raise {failure}\nresult = 99\nraise E()"
+    failed = sandbox_run(code, session_id=sid)
+    assert failed["status"] == "error"
+    assert failed["message"] == "E"
+    assert sandbox_run("result", session_id=sid)["result"] == 5
+
+
 def test_zero_dim_temporal_ndarray_matches_scalar():
     """0-d datetime64/timedelta64 must keep the dtype, not arr.item()'s raw int."""
     np = pytest.importorskip("numpy")
@@ -1678,9 +1689,14 @@ def test_deeply_nested_code_is_an_error_reply() -> None:
     assert res["status"] == "error"
 
 
-def test_generator_exit_in_an_init_script_drops_its_names(fresh_sandbox_sessions) -> None:
+@pytest.mark.parametrize(
+    "failing",
+    ["raise GeneratorExit()", "class E(BaseException):\n    def __str__(self): raise ValueError('x')\nraise E()"],
+    ids=["generator-exit", "failing-text"],
+)
+def test_generator_exit_in_an_init_script_drops_its_names(failing: str, fresh_sandbox_sessions) -> None:
     sid = "calc:init-generator-exit"
-    failed = sandbox_run("1", session_id=sid, init_script="LEFTOVER = 1\nraise GeneratorExit()", init_session_id=sid + ":init")
+    failed = sandbox_run("1", session_id=sid, init_script=f"LEFTOVER = 1\n{failing}", init_session_id=sid + ":init")
     assert failed["status"] == "error"
     res = sandbox_run("LEFTOVER", session_id=sid, init_script="OTHER = 2", init_session_id=sid + ":init")
     assert res["status"] == "error", res

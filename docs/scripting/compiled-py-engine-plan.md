@@ -95,8 +95,9 @@ Where there is no `SIGALRM` (Windows, or a run off the main thread) the existing
 sets the same deadline flag, and a Python loop on that thread stops at its next step. A script may
 not change the alarm. A C call that never returns is still the host's to kill, as today.
 
-The deadline stays armed when the script ends, so a thread it started stops at the same time. The worker
-also runs script code outside the script: `__deepcopy__` of an init script's values, and `__iter__`,
+The deadline stays armed when the script ends, so a thread it started stops at the same time. The
+next cell sets a new deadline for the whole process, so if one starts before that time, the thread can
+run until the new deadline. The worker also runs script code outside the script: `__deepcopy__` of an init script's values, and `__iter__`,
 `items` or `__str__` while it builds the reply. It does that inside `time_limited`, with what is left of
 the request's time. No alarm is set there, so only the deadline check stops such code.
 
