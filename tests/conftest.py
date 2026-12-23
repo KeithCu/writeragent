@@ -173,7 +173,8 @@ def _writeragent_bootstrap_isolation(request):
     # Bootstrap subscribes module handlers (menu:update, config:changed) on the
     # process-wide bus. Without the restore, each bootstrapping test adds another
     # copy, and one later save() fans out into hundreds of queued menu-icon posts
-    # that block main.post().
+    # that block main.post(). Import-time and install-once subscriptions
+    # (editor_host, install_geometric_recalc) are dropped too and do not come back.
     bus = get_event_bus()
     with bus._lock:
         prev_subscribers = {event: list(entries) for event, entries in bus._subscribers.items()}

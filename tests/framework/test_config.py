@@ -1282,6 +1282,8 @@ class TestConfigSyncFileIO:
         assert data["custom_inf"] is None
 
     def test_repair_path_non_finite_values_load_as_null(self):
+        from plugin.framework.config import _strip_config_comment_header
+
         with open(self.config_path, "w", encoding="utf-8") as f:
             f.write('{"text_model": "a\tb", "custom_nan": NaN}')
         reset_config_for_tests()
@@ -1290,7 +1292,13 @@ class TestConfigSyncFileIO:
 
         with open(self.config_path, "r", encoding="utf-8") as f:
             text = f.read()
-        assert "NaN" not in text
+
+        def _reject_constant(name: str):
+            raise AssertionError(f"Unexpected non-finite constant in saved JSON: {name}")
+
+        data = json.loads(_strip_config_comment_header(text), parse_constant=_reject_constant)
+        assert data["text_model"] == "new"
+        assert data["custom_nan"] is None
 
 
 class TestConfigValidateTypeCasting:

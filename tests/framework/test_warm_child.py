@@ -1620,6 +1620,7 @@ def test_spawner_skips_queued_requests_after_shutdown_all(supervisor: Supervisor
 
     def _slow_start() -> None:
         started_first.set()
+        # No timeout: otherwise first could finish and let the spawner reach 'second' before shutdown_all().
         release_first.wait()
 
     first.start.side_effect = _slow_start
