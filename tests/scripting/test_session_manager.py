@@ -258,69 +258,13 @@ def test_document_for_script_session_wraps_model() -> None:
     assert found is wrapped
 
 
-def test_reset_reports_init_reseed_failure() -> None:
-    ctx = MagicMock()
-    doc = MagicMock()
-    doc.getURL.return_value = "file:///wb.ods"
-    with (
-        patch("plugin.scripting.session_manager.get_document_property", return_value=None),
-        patch("plugin.scripting.venv_worker.reset_python_session", return_value={"status": "ok"}),
-        patch("plugin.scripting.document_scripts.build_python_eval_init_kwargs", return_value={"init_script": "FACTOR = 1", "init_session_id": "calc:file:///wb.ods:init", "init_script_hash": "h"}),
-        patch("plugin.scripting.document_scripts.get_calc_init_script", return_value="FACTOR = 1"),
-        patch("plugin.scripting.session_manager.python_session_mode", return_value="shared"),
-        patch("plugin.scripting.venv_worker.run_code_in_user_venv", return_value={"status": "error", "message": "init boom"}),
-        patch("plugin.scripting.session_manager._msgbox") as msgbox,
-    ):
-        from plugin.scripting.session_manager import _reset_calc_python_sessions
-
-        _reset_calc_python_sessions(ctx, doc)
-    msgbox.assert_called_once()
-    assert "init boom" in msgbox.call_args[0][1]
-
-
-def test_reset_replays_init_with_document_folder() -> None:
-    """Reset Python Session replays the init script with the document folder."""
-    ctx = MagicMock()
-    doc = MagicMock()
-    doc.getURL.return_value = "file:///wb.ods"
-    with (
-        patch("plugin.scripting.session_manager.get_document_property", return_value=None),
-        patch("plugin.scripting.venv_worker.reset_python_session", return_value={"status": "ok"}),
-        patch("plugin.scripting.document_scripts.build_python_eval_init_kwargs", return_value={"init_script": "FACTOR = 1", "init_session_id": "calc:file:///wb.ods:init", "init_script_hash": "h"}),
-        patch("plugin.scripting.document_scripts.get_calc_init_script", return_value="FACTOR = 1"),
-        patch("plugin.scripting.session_manager.python_session_mode", return_value="shared"),
-        patch("plugin.scripting.session_manager.get_document_directory", return_value="/docs/wb"),
-        patch("plugin.scripting.venv_worker.run_code_in_user_venv", return_value={"status": "ok"}) as mock_run_code,
-        patch("plugin.scripting.session_manager._msgbox"),
-    ):
-        from plugin.scripting.session_manager import _reset_calc_python_sessions
-
-        _reset_calc_python_sessions(ctx, doc)
-    assert mock_run_code.call_args.kwargs["bindings"] == {"scoped_dir": "/docs/wb"}
-
-
-def test_reset_calc_reports_init_session_failure() -> None:
-    ctx = MagicMock()
-    doc = MagicMock()
-    doc.getURL.return_value = "file:///wb.ods"
-    with (
-        patch("plugin.scripting.session_manager.get_document_property", return_value=None),
-        patch("plugin.scripting.venv_worker.reset_python_session", side_effect=[{"status": "ok"}, {"status": "error", "message": "init session busy"}]),
-        patch("plugin.scripting.document_scripts.build_python_eval_init_kwargs", return_value={"init_script": "FACTOR = 1", "init_session_id": "calc:file:///wb.ods:init", "init_script_hash": "h"}),
-        patch("plugin.scripting.document_scripts.get_calc_init_script", return_value="FACTOR = 1"),
-        patch("plugin.scripting.session_manager.python_session_mode", return_value="shared"),
-        patch("plugin.scripting.venv_worker.run_code_in_user_venv") as mock_run_code,
-        patch("plugin.scripting.session_manager._msgbox") as msgbox,
-    ):
-        from plugin.scripting.session_manager import _reset_calc_python_sessions
-
-        _reset_calc_python_sessions(ctx, doc)
-    msgbox.assert_called_once()
-    assert "init session busy" in msgbox.call_args[0][1]
-    mock_run_code.assert_not_called()
-
-
-def test_reset_calc_reseeds_init_with_tool_rpc_disabled() -> None:
+def _run_calc_reset_with_init(
+    *,
+    reset_side_effect: list[dict[str, Any]] | None = None,
+    run_code_result: dict[str, Any] | None = None,
+    doc_dir: str | None = None,
+) -> tuple[MagicMock, MagicMock]:
+    """Run ``_reset_calc_python_sessions`` for a Calc workbook with an init script."""
     ctx = MagicMock()
     doc = MagicMock()
     doc.getURL.return_value = "file:///wb.ods"
@@ -331,16 +275,50 @@ def test_reset_calc_reseeds_init_with_tool_rpc_disabled() -> None:
     }
     with (
         patch("plugin.scripting.session_manager.get_document_property", return_value=None),
-        patch("plugin.scripting.venv_worker.reset_python_session", return_value={"status": "ok"}),
+        patch(
+            "plugin.scripting.venv_worker.reset_python_session",
+            return_value={"status": "ok"},
+            side_effect=reset_side_effect,
+        ),
         patch("plugin.scripting.document_scripts.build_python_eval_init_kwargs", return_value=init_kwargs),
         patch("plugin.scripting.document_scripts.get_calc_init_script", return_value="FACTOR = 1"),
         patch("plugin.scripting.session_manager.python_session_mode", return_value="shared"),
-        patch("plugin.scripting.venv_worker.run_code_in_user_venv", return_value={"status": "ok"}) as mock_run_code,
-        patch("plugin.scripting.session_manager._msgbox"),
+        patch(
+            "plugin.scripting.venv_worker.run_code_in_user_venv",
+            return_value=run_code_result or {"status": "ok"},
+        ) as mock_run_code,
+        patch("plugin.scripting.session_manager.get_document_directory", return_value=doc_dir),
+        patch("plugin.scripting.session_manager._msgbox") as msgbox,
     ):
-        from plugin.scripting.session_manager import _reset_calc_python_sessions
+        session_manager._reset_calc_python_sessions(ctx, doc)
+    return mock_run_code, msgbox
 
-        _reset_calc_python_sessions(ctx, doc)
+
+def test_reset_reports_init_reseed_failure() -> None:
+    _mock_run_code, msgbox = _run_calc_reset_with_init(
+        run_code_result={"status": "error", "message": "init boom"}
+    )
+    msgbox.assert_called_once()
+    assert "init boom" in msgbox.call_args[0][1]
+
+
+def test_reset_replays_init_with_document_folder() -> None:
+    """Reset Python Session replays the init script with the document folder."""
+    mock_run_code, _msgbox = _run_calc_reset_with_init(doc_dir="/docs/wb")
+    assert mock_run_code.call_args.kwargs["bindings"] == {"scoped_dir": "/docs/wb"}
+
+
+def test_reset_calc_reports_init_session_failure() -> None:
+    mock_run_code, msgbox = _run_calc_reset_with_init(
+        reset_side_effect=[{"status": "ok"}, {"status": "error", "message": "init session busy"}]
+    )
+    msgbox.assert_called_once()
+    assert "init session busy" in msgbox.call_args[0][1]
+    mock_run_code.assert_not_called()
+
+
+def test_reset_calc_reseeds_init_with_tool_rpc_disabled() -> None:
+    mock_run_code, _msgbox = _run_calc_reset_with_init()
     mock_run_code.assert_called_once()
     assert mock_run_code.call_args.kwargs["python_tool_domain"] == ""
     assert mock_run_code.call_args.kwargs["init_script"] == "FACTOR = 1"

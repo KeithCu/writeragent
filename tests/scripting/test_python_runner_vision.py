@@ -78,8 +78,7 @@ def test_execute_and_insert_vision_venv_path(
         "plugin.scripting.python_runner.is_calc", return_value=not is_writer_doc
     ), patch("plugin.scripting.python_runner.supports_vision_manual", return_value=True):
         def _fake_orchestrator(*_a, on_discovered=None, **_kw):
-            if on_discovered is not None:
-                on_discovered([(individual_result.get("image_name", ""), None)])
+            on_discovered([(individual_result.get("image_name", ""), None)])
             return {
                 "status": "ok",
                 "images_processed": 1,
@@ -114,8 +113,7 @@ def test_execute_and_insert_vision_forwards_image_name(mock_orchestrator):
         "plugin.vision.vision_egress.insert_vision_result"
     ):
         def _fake_orchestrator(*_a, on_discovered=None, **_kw):
-            if on_discovered is not None:
-                on_discovered([("Photo1", None)])
+            on_discovered([("Photo1", None)])
             return {
                 "status": "ok",
                 "images_processed": 1,
@@ -191,8 +189,7 @@ def test_execute_and_insert_vision_venv_path_without_prompts_module(mock_orchest
             "plugin.scripting.python_runner.is_calc", return_value=False
         ), patch("plugin.scripting.python_runner.supports_vision_manual", return_value=True):
             def _fake_orchestrator(*_a, on_discovered=None, **_kw):
-                if on_discovered is not None:
-                    on_discovered([("", None)])
+                on_discovered([("", None)])
                 return {
                     "status": "ok",
                     "images_processed": 1,
@@ -254,8 +251,7 @@ def test_execute_and_insert_vision_single_image_in_text_range_uses_host_loop(moc
     doc = MagicMock()
     mock_pairs.return_value = [("OnlyImg", MagicMock())]
     def _fake_orchestrator(*_a, on_discovered=None, **_kw):
-        if on_discovered is not None:
-            on_discovered([("OnlyImg", None)])
+        on_discovered([("OnlyImg", None)])
         return {
             "status": "ok",
             "helper": "extract_text",
@@ -299,8 +295,7 @@ def test_execute_and_insert_vision_partial_failure_inserts_completed_results():
     code = get_vision_script_templates()["extract_text"]
 
     def _fake_partial(*_a, on_discovered=None, **_kw):
-        if on_discovered is not None:
-            on_discovered([("Img1", None)])
+        on_discovered([("Img1", None)])
         return partial_error
 
     partial_error = {
@@ -364,8 +359,7 @@ def test_execute_and_insert_vision_inserts_each_individual_result():
     doc = MagicMock()
     code = get_vision_script_templates()["extract_structure"]
     def _fake_payload(*_a, on_discovered=None, **_kw):
-        if on_discovered is not None:
-            on_discovered([("A", None), ("B", None)])
+        on_discovered([("A", None), ("B", None)])
         return mock_payload
 
     mock_payload = {
