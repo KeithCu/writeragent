@@ -855,15 +855,15 @@ def test_translate_scientific_notation():
 
 def test_translate_postfix_percent():
     # Bug 6: Postfix % must bind with Excel precedence (tighter than ^ and * /)
-    # -50% -> ((-50) * 0.01)
+    # -50% -> ((-50) / 100)
     res = translate_formula("=-50%", "A1")
     assert res.ok
-    assert res.code == "((-50) * 0.01)"
+    assert res.code == "((-50) / 100)"
     locs = {"np": np, "calc": calc}
     exec(f"result = {res.code}", locs)
     assert locs["result"] == -0.5
 
-    # 2^50% folds 50% to 0.5, giving 2 ** 0.5 = sqrt(2) (not (2^50)*0.01).
+    # 2^50% folds 50% to 0.5, giving 2 ** 0.5 = sqrt(2) (not (2^50)/100).
     res = translate_formula("=2^50%", "A1")
     assert res.ok
     assert res.code == "(2 ** 0.5)"
@@ -882,7 +882,7 @@ def test_translate_postfix_percent():
     # Cell reference with percent: A1%
     res = translate_formula("=A1%", "A1")
     assert res.ok
-    assert res.code == "(data * 0.01)"
+    assert res.code == "(data / 100)"
     locs = {"data": 25.0, "np": np, "calc": calc}
     exec(f"result = {res.code}", locs)
     assert locs["result"] == 0.25
@@ -890,7 +890,7 @@ def test_translate_postfix_percent():
     # Compound expression with percent: (A1+B1)%
     res = translate_formula("=(A1+B1)%", "A1")
     assert res.ok
-    assert res.code == "((data[0] + data[1]) * 0.01)"
+    assert res.code == "((data[0] + data[1]) / 100)"
     locs = {"data": [20.0, 30.0], "np": np, "calc": calc}
     exec(f"result = {res.code}", locs)
     assert locs["result"] == 0.5
@@ -2636,9 +2636,22 @@ def test_converted_code_is_short_to_read(formula, expected):
     [
         # Calc's answers, read from LibreOffice 26.8.
         pytest.param("=IF(A1<57%;1;0)", {"A1": 0.57}, 0, id="percent_divides_by_100"),
+        pytest.param("=IF(A1=(50+7)%;1;0)", {"A1": 0.57}, 1, id="expr_percent_divides_by_100"),
         pytest.param('=IF(A1="";0;5)', {"A1": "#N/A"}, 5, id="text_that_spells_an_error_is_not_empty"),
         pytest.param("=A1&B1&C1", {"A1": "#N/A", "B1": BLANK, "C1": "x"}, "#N/Ax", id="joined_text_may_spell_an_error"),
         pytest.param("=IF(AND(A1>0;B1<5);1;0)", {"A1": -1.0, "B1": "abc"}, 0, id="and_stops_at_the_first_false_test"),
+        pytest.param("=SQRT(ROWS(A1:A2)^64)", {}, 4294967296, id="sqrt_rows_power_64"),
+        pytest.param("=SQRT(200%^64)", {}, 4294967296, id="sqrt_percent_power_64"),
+        pytest.param("=SQRT(2^64)", {}, 4294967296, id="sqrt_int_power_64"),
+        pytest.param("=SQRT(A1^4)", {"A1": 100000}, 1e10, id="sqrt_cell_power_4"),
+        pytest.param("=INT(A1*100)", {"A1": 0.57}, 57, id="int_matches_calc_rounding"),
+        pytest.param("=TRUNC(A1*100)", {"A1": 0.57}, 57, id="trunc_matches_calc_rounding"),
+        pytest.param("=TRUNC(-A1*100)", {"A1": 0.57}, -57, id="trunc_negative_matches_calc_rounding"),
+        pytest.param("=INT(A1)", {"A1": -1.5}, -2, id="int_negative_floors"),
+        pytest.param("=INT(A1%*100)", {"A1": 57}, 57, id="int_of_cell_percent_times_100"),
+        pytest.param('=IFNA(NA()&(1/A1);"caught")', {"A1": 0}, "caught", id="join_leftmost_na_wins"),
+        # Top-level CONCATENATE(NA();1/A1) is #N/A in Calc (ScConcat loops past errors under IFNA).
+        pytest.param('=IFNA(CONCATENATE(NA();1/A1);"caught")', {"A1": 0}, "caught", id="concatenate_leftmost_na_wins"),
     ],
 )
 def test_shorter_code_gives_calcs_answer(formula, cells, expected):
@@ -2647,3 +2660,11 @@ def test_shorter_code_gives_calcs_answer(formula, cells, expected):
     locs = {"data": cell_data(res, cells), "np": np, "calc": calc, "math": math, "dt": dt}
     exec(f"result = {res.code}", locs)
     assert locs["result"] == expected
+
+
+def test_join_leftmost_div0_is_not_caught_by_ifna():
+    res = translate_formula('=IFNA((1/A1)&NA();"caught")', "D7")
+    assert res.ok and res.code is not None
+    locs = {"data": cell_data(res, {"A1": 0}), "np": np, "calc": calc, "math": math, "dt": dt}
+    with pytest.raises(ZeroDivisionError):
+        exec(f"result = {res.code}", locs)

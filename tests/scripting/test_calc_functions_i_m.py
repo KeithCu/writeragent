@@ -1027,4 +1027,6 @@ def test_join_writes_each_part_as_calc_does():
     with pytest.raises(CalcErrorValue):
         calc.join("#N/A", "x")
     with pytest.raises(CalcErrorValue):
+        calc.join("#N/A", lambda: 1 / 0)
+    with pytest.raises(CalcErrorValue):
         calc.join(DIV0_NAN, "x")

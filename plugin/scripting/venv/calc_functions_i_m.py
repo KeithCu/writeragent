@@ -518,8 +518,11 @@ def is_empty(cell: Any) -> bool:
 
 
 def join(*parts: Any) -> str:
-    """Calc's & over all the parts: each is written as py_str writes it, so an empty cell adds nothing."""
-    return "".join(py_str(part) for part in parts)
+    """Calc's & over all the parts: each is written as py_str writes it, so an empty cell adds nothing.
+
+    A computed part may arrive as a function, so the leftmost error is the result.
+    """
+    return "".join(py_str(lazy_value(part)) for part in parts)
 
 
 def isblank(val: Any) -> bool:

@@ -24,9 +24,7 @@ _ELEMENTWISE_NP = frozenset({
     "abs",
     "sqrt",
     "sign",
-    "floor",
     "ceil",
-    "trunc",
     "exp",
     "log",
     "log10",
@@ -71,6 +69,10 @@ _ELEMENTWISE_OPS = (
 _ELEMENTWISE_CALC = frozenset({"round_", "roundup", "rounddown", "ceiling", "floor"})
 
 
+def _uses_data(node: ast.AST) -> bool:
+    return any(isinstance(n, ast.Name) and n.id == "data" for n in ast.walk(node))
+
+
 def is_elementwise_code(code: str) -> bool:
     """True when ``code`` evaluates element-wise on a 1D column ``data``.
 
@@ -84,7 +86,12 @@ def is_elementwise_code(code: str) -> bool:
         return False
 
     for node in ast.walk(tree):
-        if isinstance(node, (ast.Expression, ast.BinOp, ast.UnaryOp, ast.Load) + _ELEMENTWISE_OPS):
+        if isinstance(node, ast.BinOp):
+            # A shared whole-number column is int64, so data * data overflows silently.
+            if isinstance(node.op, ast.Mult) and _uses_data(node.left) and _uses_data(node.right):
+                return False
+            continue
+        if isinstance(node, (ast.Expression, ast.UnaryOp, ast.Load) + _ELEMENTWISE_OPS):
             continue
         if isinstance(node, ast.Compare):
             if len(node.ops) != 1 or not isinstance(node.ops[0], _ELEMENTWISE_OPS):

@@ -392,14 +392,13 @@ def _emit_operator(node: OperatorNode, state: _CodegenState) -> str:
         raise TranslationError("PARSE_ERROR", "unsupported prefix op")
     if node.ttype == "operator-postfix":
         # Postfix % binds tighter than ^ and * / (check -50% and 2^50%). A number literal
-        # folds to its value; other operands emit (expr * 0.01), parenthesized. The parser
-        # builds a postfix operator node; rejecting that node drops a legal formula.
+        # folds to its value; other operands emit (expr / 100), parenthesized, matching Calc
+        # (ScInterpreter::ScPercentSign, interpr1.cxx): 57 / 100 is 0.57, and 57 * 0.01 is not.
         if node.tvalue == "%":
             if isinstance(node.left, OperandNode) and node.left.tsubtype == "number":
-                # Calc divides by 100 (ScInterpreter::ScPercentSign, interpr1.cxx): 57% is 0.57, and 57 * 0.01 is not.
                 return _number_code(repr(float(str(node.left.tvalue)) / 100))
             expr = _emit_number_operand(node.left, state)
-            return f"({expr} * 0.01)"
+            return f"({expr} / 100)"
         raise TranslationError("PARSE_ERROR", f"unsupported postfix op {node.tvalue}")
     if node.ttype != "operator-infix":
         raise TranslationError("PARSE_ERROR", "unsupported operator type")
@@ -427,6 +426,12 @@ def _emit_operator(node: OperatorNode, state: _CodegenState) -> str:
         if _may_be_range(node.left) or _may_be_range(node.right):
             # IEEE pow turns a #VALUE! cell into 1 for x^0 and 1^x.
             return f"calc.power_cells({left}, {right})"
+        # Calc's power works on doubles (ScPow, interpr5.cxx); Python ints and int64 arrays
+        # either overflow or are refused by NumPy functions.
+        try:
+            right = str(float(ast.literal_eval(right)))
+        except ValueError:
+            right = f"({right} * 1.0)"
         return f"({left} ** {right})"
     if op in _COMPARISON_OPS and (
         _may_be_range(node.left) or _may_be_range(node.right) or _is_text_literal(node.left) or _is_text_literal(node.right)
@@ -472,6 +477,7 @@ def _emit_join(nodes: list[Any], state: _CodegenState) -> str:
             parts.append(f"({part} * 1.0)" if _yields_logical(n) else part)
     finally:
         state.func_stack.pop()
+    parts = _lazy_after_first_computed(parts, nodes)
     return f"calc.join({', '.join(parts)})"
 
 
@@ -888,6 +894,8 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
         # A computed argument is passed as a function so Python skips it too.
         for i in range(len(arg_nodes))[_LAZY_ARGS[name]]:
             args[i] = _lazy_arg(args[i], arg_nodes[i])
+    if name == "CONCATENATE":
+        args = _lazy_after_first_computed(args, arg_nodes)
     if name in ("AND", "OR") and arg_nodes and all(_is_plain_test(arg) for arg in arg_nodes):
         # Calc gives TRUE or FALSE for each test and never an error, so a skipped test could not change Calc's answer.
         word = f" {name.lower()} "
@@ -918,6 +926,17 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
 def _lazy_arg(code: str, node: Any) -> str:
     """A computed argument as a function, so Python evaluates it only when Calc would."""
     return f"lambda: {code}" if isinstance(node, (FunctionNode, OperatorNode)) else code
+
+
+def _lazy_after_first_computed(parts: list[str], nodes: list[Any]) -> list[str]:
+    """Defer every computed part after the first one so the leftmost error wins."""
+    seen = False
+    out: list[str] = []
+    for part, node in zip(parts, nodes):
+        out.append(_lazy_arg(part, node) if seen else part)
+        if isinstance(node, (FunctionNode, OperatorNode)):
+            seen = True
+    return out
 
 
 def _text_arg_positions(name: str, node: FunctionNode) -> list[int]:
@@ -1222,9 +1241,9 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "ABS": _exact("ABS", 1, "np.abs({0})"),
     "SQRT": _exact("SQRT", 1, "np.sqrt({0})"),
     "SIGN": _exact("SIGN", 1, "np.sign({0})"),
-    "INT": _exact("INT", 1, "np.floor({0})"),
-    # TRUNC(x;digits) is ROUNDDOWN (ScTrunc rounds toward zero on the 15-digit value).
-    "TRUNC": _arity("TRUNC", 1, 2, lambda a: f"np.trunc({a[0]})" if len(a) == 1 else f"calc.rounddown({a[0]}, {a[1]})"),
+    "INT": _calc("floor", 1, 1),
+    # TRUNC is ROUNDDOWN (ScTrunc rounds toward zero on the 15-digit value).
+    "TRUNC": _calc("rounddown", 1, 2),
     "EXP": _exact("EXP", 1, "np.exp({0})"),
     "LN": _exact("LN", 1, "np.log({0})"),
     "LOG10": _exact("LOG10", 1, "np.log10({0})"),
