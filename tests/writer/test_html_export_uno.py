@@ -3952,15 +3952,22 @@ def test_superscript_and_subscript_survive_read_then_write_uno(ctx: Any, doc: An
         run.goRight(length, True)
         run.setPropertyValue("CharEscapement", raise_by)
         run.setPropertyValue("CharEscapementHeight", 58)
+    th = text.createTextCursorByRange(text.getStart())
+    th.goRight(len("On the 10"), False)
+    th.goRight(1, True)
+    bookmark = doc.createInstance("com.sun.star.text.Bookmark")
+    bookmark.setName("Mark")
+    text.insertTextContent(th, bookmark, True)
 
     def look() -> list[tuple[str, int, int]]:
         return [
             (run.getString(), (up := run.getPropertyValue("CharEscapement")) and up // abs(up), run.getPropertyValue("CharEscapementHeight"))
             for run in iter_elements(body_paragraphs(text)[0].createEnumeration())
+            if run.getString()
         ]
 
     before = look()
-    assert before == [("On the 10", 0, 100), ("th", 1, 58), (", H", 0, 100), ("2", -1, 58), ("O", 0, 100)]
+    assert before == [("On the 10", 0, 100), ("t", 1, 58), ("h", 1, 58), (", H", 0, 100), ("2", -1, 58), ("O", 0, 100)]
     read = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")["content"]
     wrote = TestingFactory.execute_tool(
         doc, ctx, "apply_content", {"target": "full_document", "content": read}, doc_type="writer"

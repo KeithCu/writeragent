@@ -254,7 +254,12 @@ def mark_inline_tabs(html: str, nonce: str) -> tuple[str, bool]:
 
 
 _VERTICAL_ALIGN_RE = re.compile(r"(?:^|;)\s*vertical-align\s*:\s*(super|sub)\b", re.IGNORECASE)
-_FONT_PERCENT_RE = re.compile(r"(?:^|;)\s*font-size\s*:\s*(\d{1,3})%")
+_FONT_PERCENT_RE = re.compile(r"(?:^|;)\s*font-size\s*:\s*([1-9]\d?|100)%", re.IGNORECASE)
+# Content whose length the import can change: a tag that is not plain formatting, another token,
+# white space at an edge, or white space it collapses.
+_UNCOUNTABLE_RE = re.compile(
+    r"<(?!/?(?:span|a|b|i|u|s|em|strong|font)\b)|\[\[WA-|[\t\r\n]|\s\s|\A(?:<[^>]*>)*\s|\s(?:<[^>]*>)*\Z", re.IGNORECASE
+)
 ESCAPEMENT_TOKEN_RE = re.compile(r"\[\[WA-ESC:([a-zA-Z0-9]+):(\d+):(\d+)\]\]")
 
 
@@ -287,15 +292,20 @@ class _EscapementTagger(xhtml_post.HtmlPassthroughParser):
         self._out.append(self.get_starttag_text() or ("<%s/>" % tag))
 
     def handle_endtag(self, tag: str) -> None:
+        if tag in xhtml_post.BLOCK_TAGS:
+            # A span left open ends with its block.
+            self._out.extend(f"</{name}>" for name, _percent, _start in reversed(self._spans) if name)
+            self._spans.clear()
         self._out.append("</%s>" % tag)
         if tag != "span" or not self._spans:
             return
         name, percent, start = self._spans.pop()
         if not name:
             return
-        text = html_mod.unescape(re.sub(r"<[^>]*>", "", "".join(self._out[start:-1])))
-        # Text that the import changes, such as a line break or another token, keeps the size of <sup>.
-        if percent and text and not re.search(r"\s\s|[\t\r\n]|\[\[WA-", text):
+        content = "".join(self._out[start:-1])
+        text = html_mod.unescape(re.sub(r"<[^>]*>", "", content))
+        # Other content keeps the size of <sup>.
+        if percent and text and not _UNCOUNTABLE_RE.search(html_mod.unescape(content).replace("\xa0", "_")):
             self._out.append(f"{self._prefix}{percent}:{len(text)}]]")
             self.marked = True
         self._out.append(f"</{name}>")
@@ -311,7 +321,7 @@ def tag_superscripts(html: str, nonce: str) -> tuple[str, bool]:
     StarWriter CSS parser has no rule for (``aCSS1PropFnTab``, ``sw/source/filter/html/svxcss1.cxx``).
     ``<sup>`` makes the text 80% high, so a token after it carries the size and the length of the text.
     """
-    if "vertical-align" not in html:
+    if "vertical-align" not in html.lower():
         return html, False
     tagger = _EscapementTagger(escapement_token_prefix(nonce))
     tagger.feed(html)

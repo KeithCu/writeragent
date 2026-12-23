@@ -480,11 +480,11 @@ def _restore_escapement(text_obj: Any, nonce: str, *, model: Any) -> None:
     for cursor, m in field_restore.find_tokens(text_obj, prefix, html_import_prep.ESCAPEMENT_TOKEN_RE, model=model):
         cursor.setString("")
         go_left(cursor, int(m[3]), True)
-        if cursor.getPropertyState("CharEscapement").value == "AMBIGUOUS_VALUE":
+        height = cursor.getPropertyValue("CharEscapement")
+        if not height or cursor.getPropertyState("CharEscapement").value == "AMBIGUOUS_VALUE":
             log.warning("_restore_escapement: the raised text did not match its token")
             continue
-        raised = cursor.getPropertyValue("CharEscapement") > 0
-        cursor.setPropertyValue("CharEscapement", _AUTO_ESCAPEMENT if raised else -_AUTO_ESCAPEMENT)
+        cursor.setPropertyValue("CharEscapement", _AUTO_ESCAPEMENT if height > 0 else -_AUTO_ESCAPEMENT)
         cursor.setPropertyValue("CharEscapementHeight", int(m[2]))
 
 
@@ -542,13 +542,14 @@ def finish_html_import(
         _clear_empty_paragraph_marks(text_obj, nonce, model=model)
     if marked_tabs:
         _restore_tab_marks(text_obj, nonce, model=model)
-    if marked_escapement:
-        _restore_escapement(text_obj, nonce, model=model)
     placed_bms = (
         place_bookmarks(model, text_obj, bookmark_ranges, nonce)
         if bookmark_ranges
         else PlacedBookmarks([], {})
     )
+    if marked_escapement:
+        # After the bookmarks, whose tokens can stand between the raised text and its own.
+        _restore_escapement(text_obj, nonce, model=model)
     if normalize_nbsp:
         normalize_imported_nbsp(model, text_obj, end=end, after_anchor=after_anchor)
     _raise_if_import_tokens_left(text_obj, nonce, model=model)
