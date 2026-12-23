@@ -68,6 +68,15 @@ The copy also holds the `=PY()` cells the sheet already had. If such a cell spil
 | `=IF(AND(B2>0;C2<5);1;0)` | `=PY("1 if data[0] > 0 and data[1] < 5 else 0";B2;C2)` |
 | `=IF(ISERROR(B2/C2);"";B2/C2)` | `=PY("calc.iferror(lambda: data[0] / data[1], '')";B2;C2)` |
 
+When a formula has two or more inputs with labels on the sheet, a first line unpacks `data` into those names (here `=ROUND(+C16/(1-C20)+(C18+C19);4)-C16`):
+
+```python
+index, fuel, comm, surcharges = data
+calc.round_(index / (1 - fuel) + (comm + surcharges), 4) - index
+```
+
+Names appear in isolated kernel mode when at least half of the formula's inputs have a clear label and the named code still fits within Calc's 1,022-character limit. Formulas with one input, shared-column formulas, and sheets converted in shared kernel mode keep `data` / `data[i]`.
+
 A long formula is laid out over several lines, one `IF` branch or one test of a long `and`/`or` to a line:
 
 ```calc
@@ -103,7 +112,7 @@ These keep their Calc formula. In the first group that is a choice, because a Py
 | `INDIRECT`, `OFFSET`, `CELL`, `INFO`, `SHEET`, `ISFORMULA`, `GETPIVOTDATA`, `MULTIPLE.OPERATIONS`, `STYLE`, `HYPERLINK`, `DDE`, `WEBSERVICE` | They need the document or the network |
 | References to another file, `#REF!` in the formula, a range operator such as intersection | Left as they are |
 | A formula beside an Excel table that reads the table's row, and items such as `[[#Headers];[Price]]` | The cell would not follow the table when rows move. Inside the table, `Sales[[#This Row];[Price]]` becomes the cell it means |
-| Code longer than 1,023 characters | LibreOffice's limit for one piece of text in a formula |
+| Code longer than 1,022 characters | LibreOffice's limit for one piece of text in a formula |
 | Circular references, `=PROMPT()` | Left as they are |
 | Functions with no translation yet | See [the helper backlog](#functions-with-no-translation) |
 
@@ -114,8 +123,9 @@ The code is in [`plugin/calc/spreadsheet_import/`](../../plugin/calc/spreadsheet
 1. **Read** (`ingest.py`, `graph.py`): values and formulas of the used area in two bulk reads. Each cell gets a type, and circular references are found. The search settings, named ranges and tables of the document are read too.
 2. **Translate** (`table_refs.py`, `preprocess.py`, `translate.py`): table references become cells, the formula is parsed, and the tree becomes one Python expression plus the ranges it reads. Formulas arrive in Calc's API grammar, so functions are looked up by those names (`ZGZ` is `RRI`, and `DURATION` is `PDURATION`).
 3. **Share columns** (`vectorize.py`): a filled-down column that applies the same element-by-element math to one numeric cell per row passes the whole column.
-4. **Write** (`emit.py`, `pretty.py`, `range_clip.py`, `preserve.py`): the code is laid out, whole-column references are cut to the used area, the sheet is copied unless it is converted in place, and the new formulas are written.
-5. **Verify** (`verify.py`): Calc recalculates everything. A converted cell must match within 1e-13 of its size, or 1e-9; text must be equal. A cell that does not match gets its Calc formula back, and the rest is checked again, until nothing changes.
+4. **Name the inputs** (`input_names.py`): for non-vectorized formulas with two or more inputs, each named range or table column uses its own name, a cell or one-column/one-row range takes the header above it or the label at its left, and a multi-column, multi-row block takes `table` (or the other sheet's name). Every cell of a filled run shares the names of its first cell: inputs that move down take headers above, and inputs that move right take labels at the left. Each referenced sheet is read once from `A1` to its furthest named-able input (clipped to the used area) and skipped above 1,000,000 cells; shared kernel mode skips naming altogether so cell assignments cannot pollute workbook globals. This gate checks the mode at conversion time only, so a workbook converted with names should not later be run in shared kernel mode. A formula keeps `data[i]` when fewer than half of its inputs get a name, when a chosen name is already used in the code, or when the named code would pass 1,022 characters.
+5. **Write** (`emit.py`, `pretty.py`, `range_clip.py`, `preserve.py`): the code is laid out (with the unpacking first line when inputs are named), whole-column references are cut to the used area, the sheet is copied unless it is converted in place, and the new formulas are written.
+6. **Verify** (`verify.py`): Calc recalculates everything. A converted cell must match within 1e-13 of its size, or 1e-9; text must be equal. A cell that does not match gets its Calc formula back, and the rest is checked again, until nothing changes.
 
 Verify has two blind spots. It sees today's inputs only, which is why the first group above stays native. And it does not tell one error value from another. Formulas that change by themselves (`NOW`, `RAND`) rarely match, so they normally stay native. Excel's trim references (`A1:.A10`) convert, but Calc shows `#NAME?` for them, so verify always puts them back; turn verify off to keep them.
 
@@ -215,7 +225,7 @@ Measured on December 21, 2026 in LibreOffice 26.8 on master plus pull requests 4
 | `OFFSET` | 189 | 4 |
 | Table references that do not follow the row | 116 | 4 |
 | `GETPIVOTDATA` | 113 | 3 |
-| Code over 1,023 characters | 98 | 3 |
+| Code over 1,022 characters | 98 | 3 |
 | Functions we could still add (`FORECAST.ETS.*`, `ROMAN`, `QUARTILE.EXC`, `CHISQ.TEST`) | 78 | 6 |
 | Everything else | about 320 | |
 
@@ -258,7 +268,7 @@ The layout and extra parentheses are done. These would come next, best first. Sh
 
 | | Now | Could be | Cells | Work |
 | :--- | :--- | :--- | ---: | :--- |
-| A | `calc.round_(data[0] * data[1], 2)` | `price, qty = data` on the first line, then `calc.round_(price * qty, 2)`, with names from the column headers and `data[0]` kept where there is no clear header | 45% | Medium |
+| A | `calc.round_(data[0] * data[1], 2)` | `price, qty = data` on the first line, then `calc.round_(price * qty, 2)`, with names from the column headers and `data[0]` kept where there is no clear header | 45% | Done |
 | B | `calc.compare(data[0], '=', 'Yes')` | `calc.eq(data[0], 'Yes')`, and `calc.is_empty(data[0])` for a test against `""` | 20% | Done |
 | C | `calc.py_str(calc.py_str(calc.left(data[0], 3)) + calc.py_str('-')) + calc.py_str(data[1])` | `calc.join(calc.left(data[0], 3), '-', data[1])` (`calc.concat` flattens ranges and returns errors as values, which `&` does not) | 7% | Done |
 | D | `np.mean(calc.numbers(data))`, `calc.max_or_zero(calc.numbers(data))` | `calc.average(data)`, `calc.max(data)` | 7% | Small, but it reverses the earlier choice to have no helpers for plain totals |
@@ -266,7 +276,7 @@ The layout and extra parentheses are done. These would come next, best first. Sh
 | F | `0 if calc.iserror_raised(lambda: calc.iserror(x), 'iserror') else x` | `calc.iferror(lambda: x, 0)` | 1% | Done |
 | G | `50 * 0.01`, `np.float64(2)` | `0.5`, `2` | 1% | Done |
 
-Only A and D remain open; A changes the most cells and helps the most. The one-cell range `A2:A2` (20% of cells) looks odd but has to stay, since it is how an empty cell arrives as empty.
+Only D remains open. The one-cell range `A2:A2` (20% of cells) looks odd but has to stay, since it is how an empty cell arrives as empty.
 
 ## Notes for whoever changes it
 
@@ -277,6 +287,7 @@ Only A and D remain open; A changes the most cells and helps the most. The one-c
 - **An emitter for a missing helper** converts and then fails in the cell. `test_calc_helper_name_and_arity_contracts` calls every emitter and checks each helper it names.
 - **A renamed function needs no helper.** `_EXCEL_2010_NAMES` sends `STDEV.S` and similar names to the older function's emitter.
 - **Ten Analysis add-in functions** (`_NATIVE_DOUBLE_ADDINS`, such as `ISEVEN_ADD` and `GCD_EXCEL2003`) stay native because they differ from the Calc function with the same short name.
+- **Taken names:** `free_name` in [`input_names.py`](../../plugin/calc/spreadsheet_import/input_names.py) owns the list of Python and `=PY()` names that generated identifiers must avoid (by appending `_`), shared by both the Calc formula converter and the VBA converter.
 
 Tests:
 
@@ -307,7 +318,7 @@ Not worth a helper at all:
 
 ## Open
 
-- `[feature M few]` Easier code: names instead of `data[0]` (A) and helpers for plain totals (D). (§ Easier to read)
+- `[feature M few]` Easier code: helpers for plain totals (D). (§ Easier to read)
 - `[feature M few]` Array formulas that fill one cell. (§ Worth it only if someone asks)
 - `[feature S few]` An "all sheets" scope in the dialog.
 - `[fidelity S few]` `VALUE`, `NUMBERVALUE` and `DATEVALUE` read text by the document's locale; the settings block already carries what they need.
