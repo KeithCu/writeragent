@@ -174,23 +174,32 @@ def _run_sample_in_sandbox(code: str) -> dict:
     return res
 
 
-def _run_sample_twice_in_sandbox(ctx, doc, doc_type: str, code: str, group_name: str) -> list[dict]:
+def _run_sample_twice_in_sandbox(
+    ctx,
+    doc,
+    doc_type: str,
+    code: str,
+    group_name: str,
+    *,
+    create_keep_me: bool = True,
+) -> list[dict]:
     """Run a sample script twice through the Run Python Script sandbox and verify group uniqueness."""
     register_alias_importer()
     orig_call = api.call_host_tool
     api.call_host_tool = lambda tool, **kw: TestingFactory.execute_tool(doc, ctx, tool, kw, doc_type=doc_type)
     try:
-        api.shape.upsert(
-            "create",
-            shape_type="rectangle",
-            name="KeepMe",
-            origin="page",
-            x=1000,
-            y=1000,
-            width=1500,
-            height=1000,
-            fill_color="#00AA00",
-        )
+        if create_keep_me:
+            api.shape.upsert(
+                "create",
+                shape_type="rectangle",
+                name="KeepMe",
+                origin="page",
+                x=1000,
+                y=1000,
+                width=1500,
+                height=1000,
+                fill_color="#00AA00",
+            )
         runs: list[dict] = []
         for _run_idx in range(2):
             res = _run_sample_in_sandbox(code)
@@ -219,23 +228,15 @@ def test_sample_sunset_draw_uno(ctx, doc):
 
     # Extra case: batch upsert_many path replaces the same group cleanly.
     batch_code = sunset_code.replace("BATCH_CREATE = False", "BATCH_CREATE = True", 1)
-    register_alias_importer()
-    orig_call = api.call_host_tool
-    api.call_host_tool = lambda tool, **kw: TestingFactory.execute_tool(doc, ctx, tool, kw, doc_type="draw")
-    try:
-        res = _run_sample_in_sandbox(batch_code)
-        assert res["status"] == "ok", res
-        assert res.get("result") is None, res
-        summary = json.loads(res["stdout"])
+    batch_runs = _run_sample_twice_in_sandbox(
+        ctx, doc, "draw", batch_code, "LowPolySunset", create_keep_me=False
+    )
+    for run in batch_runs:
+        summary = json.loads(run["stdout"])
         assert summary["batch"] is True, summary
         assert summary["errors"] == [], summary
         assert summary["group_err"] is None, summary
         assert summary["pieces_created"] == 188, summary
-        top_names = [s["name"] for s in api.shape.get_summary()["shapes"] if isinstance(s["index"], int)]
-        assert top_names.count("KeepMe") == 1, top_names
-        assert top_names.count("LowPolySunset") == 1, top_names
-    finally:
-        api.call_host_tool = orig_call
 
 
 def _skip_unless_roundtrip_full() -> None:

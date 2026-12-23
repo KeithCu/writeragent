@@ -376,8 +376,9 @@ def test_constrained_figure_without_pyplot_stays_within_pixel_area():
     from matplotlib.figure import Figure
     from plugin.scripting.venv.to_wire import plot_image_payload
 
-    # Constrained layout has not run until the figure is drawn. The 30 in
-    # box then saves at 150 dpi as 4517 px on a side, over the area cap.
+    # Constrained layout has not run until the figure is drawn; without that
+    # draw, the 30 in box would save at 150 dpi as 4517 px on a side, over the
+    # area cap.
     fig = Figure(figsize=(30, 30), layout="constrained")
     ax = fig.subplots()
     ax.set_title("T" * 40, fontsize=80)
