@@ -577,8 +577,9 @@ def parse_fodt_text_case(fodt: str) -> tuple[dict[str, str], dict[str, str]]:
         names.append(name)
     spans: dict[str, str] = {}
     for name in names:
-        if css := _own_or_inherited(name, own, parents):
-            spans[name] = spans[name.translate(_STYLE_CLASS_TRANS)] = css
+        inherited = _own_or_inherited(name, own, parents)
+        if inherited is not None:
+            spans[name] = spans[name.translate(_STYLE_CLASS_TRANS)] = inherited
     paras = {
         name: css
         for is_auto, name, _parent, text_props in _fodt_text_props(text, "paragraph")
