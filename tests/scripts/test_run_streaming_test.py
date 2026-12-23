@@ -606,13 +606,13 @@ def _openai_sse(text: str) -> _BytesResponse:
     return _sse_response([{"choices": [{"delta": {"content": text}, "finish_reason": "stop"}]}])
 
 
-def _openai_tool_sse(name: str, call_id: str, arguments: str) -> _BytesResponse:
-    return _sse_response([{
-        "choices": [{
-            "delta": {"tool_calls": [{"index": 0, "id": call_id, "type": "function", "function": {"name": name, "arguments": arguments}}]},
-            "finish_reason": "tool_calls",
-        }],
-    }])
+def _openai_tool_sse(name: str, call_id: str, arguments: str, content: str = "") -> _BytesResponse:
+    delta: dict[str, object] = {
+        "tool_calls": [{"index": 0, "id": call_id, "type": "function", "function": {"name": name, "arguments": arguments}}],
+    }
+    if content:
+        delta["content"] = content
+    return _sse_response([{"choices": [{"delta": delta, "finish_reason": "tool_calls"}]}])
 
 
 def _anthropic_sse(*events: dict[str, object]) -> _BytesResponse:
@@ -785,6 +785,21 @@ def test_multi_round_tool_loop_requires_status_and_final_answer() -> None:
         lambda *_a, **_k: next(turns),
     )
     assert outcome.status == "FAIL"
+
+
+def test_multi_round_tool_loop_fails_when_final_turn_is_tool_call() -> None:
+    turns = iter([
+        _openai_tool_sse("get_order_id", f"c{idx}", "{\"customer\":\"Ada\"}", content="shipped ORD-4821")
+        for idx in range(4)
+    ])
+    outcome = _run_probed_case(
+        _preset("deepseek"),
+        "deepseek-chat",
+        "multi_round_tool_loop",
+        lambda *_a, **_k: next(turns),
+    )
+    assert outcome.status == "FAIL"
+    assert outcome.reason.startswith("4 tool rounds;")
 
 
 def test_tool_error_recovery_requires_fallback_figure() -> None:

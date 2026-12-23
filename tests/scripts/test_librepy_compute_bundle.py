@@ -359,13 +359,11 @@ def test_compute_bundle_imports_all_plugin_files_and_gettext_without_queue_execu
     test_code = f"""
 import gettext
 import importlib
+import importlib.util
 
-try:
-    importlib.import_module("plugin.framework.queue_executor")
-except ModuleNotFoundError:
-    pass
-else:
-    raise AssertionError("plugin.framework.queue_executor must not ship in compute bundle")
+assert importlib.util.find_spec("plugin.framework.queue_executor") is None, (
+    "plugin.framework.queue_executor must not ship in compute bundle"
+)
 
 for mod in {modules_literal}:
     importlib.import_module(mod)
