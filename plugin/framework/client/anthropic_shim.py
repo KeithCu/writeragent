@@ -358,7 +358,7 @@ class AnthropicShim(BaseProviderShim):
         level = self.requested_effort_level(chat_extra)
         # Default (no effort chosen) means adaptive thinking at the model's default effort,
         # which is the rule for Claude direct and via OpenRouter; explicit levels (low..max)
-        # pair thinking with output_config.effort. minimal (grammar) and none mean the caller
+        # pair thinking with output_config.effort. minimal (grammar and language detection) and none mean the caller
         # wants thinking minimised, so no thinking field is sent. Legacy models reject adaptive.
         thinking = (level == "" or level in OUR_EFFORTS) and not model.startswith(_NO_ADAPTIVE_THINKING)
         system_msg, converted = _convert_messages(messages)

@@ -35,7 +35,7 @@ Keith's premise: even when calls run serially, letting the model return several 
 
 - Streaming chunks are merged by `accumulate_delta` (`plugin/framework/stream_delta.py:40-114`). Entries with an `index` merge by index (OpenAI, Anthropic, Responses); entries without one (Google's OpenAI-compatible endpoint streams each call whole) merge by `id` or are appended (`stream_delta.py:81-96`, test `tests/framework/test_stream_delta.py:92`).
 - `coalesce_split_tool_calls` (`stream_delta.py:130-176`) folds a nameless "phantom" call (an OpenRouter/gpt-oss stream split) into the previous call. Real parallel calls always carry a name, so this does not merge them.
-- Anthropic: `content_block_start` / `input_json_delta` per block index become tool-call deltas (`anthropic_shim.py:378-399`); sync responses go through `_tool_calls_from_content_blocks` (`anthropic_shim.py:268-292`).
+- Anthropic: `content_block_start` / `input_json_delta` per block index become tool-call deltas (`parse_response_chunk` in `anthropic_shim.py`); sync responses go through `_tool_calls_from_content_blocks` (`anthropic_shim.py`).
 - Responses API: `function_call` output items map by `output_index` (`plugin/framework/client/responses_shim.py:401-406`); a reused call id across turns gets a `_dupN` wire id (`responses_shim.py:100-109`).
 
 ### 2.2 The state machine
@@ -66,7 +66,7 @@ So a batch is a queue drained one call at a time. Exactly one tool worker exists
 
 - Stop latches the state machine; `NEXT_TOOL` while stopped exits without spawning (`tool_loop_state.py:424-427`). `turn.close_stopped` adds a cancelled `tool` row for every call that has no result (`_append_cancelled_tool_rows`, `tool_loop_actions.py:643-685`), so a half-run batch still produces valid history. After abort `turn.put` is a no-op, so a late `TOOL_DONE` is dropped.
 - A disposed document ends the loop; any other exception becomes an error payload for that call (`tool_loop_actions.py:750-762`).
-- Anthropic requires every `tool_result` of one turn in a single user message before any trailing snapshot text blocks; `_append_tool_result` merges consecutive tool rows ahead of trailing snapshots (`anthropic_shim.py:151-168`, tests `tests/framework/test_client_llm.py:1425`, `tests/framework/client/test_anthropic_shim.py`).
+- Anthropic requires every `tool_result` of one turn in a single user message before any trailing snapshot text blocks; `_append_tool_result` merges consecutive tool rows ahead of trailing snapshots (`anthropic_shim.py`, tests `tests/framework/test_client_llm.py:1425`, `tests/framework/client/test_anthropic_shim.py`).
 
 ### 2.6 The wire flag
 
@@ -170,7 +170,7 @@ Follow `AGENTS.md`: each test must fail if its production line is reverted.
 - `tests/chatbot/test_tool_loop.py` (classification): `web_research` delegation is concurrent-safe; it is not when `prompt_for_web_research` is on, when `external_mcp_result_seen` is set, or when the batch has an `mcp` delegation; `document_research` and `image_generate` are never concurrent-safe.
 - `tests/framework/test_client_llm.py` / `tests/framework/client/test_openai_shim.py` / `test_responses_shim.py`: the wire follows the config key in both states (replaces the test at `test_client_llm.py:1881-1890`, which pins the old behaviour). Anthropic adds `disable_parallel_tool_use` only when the key is false.
 - UNO (`tests/chatbot/test_mock_llm_sidebar_uno.py`): a mock scenario returning two `web_research` delegations in one completion; assert both results land, the turn finishes, and history has two tool rows with the right ids. Pair it with a slow fake research so the test shows the two overlap through recorded start/end order, not wall-clock time.
-- Eval: after this PR is on `master`, run `make eval-ab SUITE=writer` and then `SUITE=calc` to measure rounds per task and edit correctness and confirm the default. Side A (`origin/master`) has `parallel_tool_calls` on; for side B, add `"parallel_tool_calls": False` temporarily to the dict returned by `_build_api_config` in `scripts/prompt_optimization/llm_chat_eval.py` so both sides use the same prompt and differ only in the flag (`eval_ab.py` hashes uncommitted `scripts/` changes into side B's result key). Drop that temporary line once the run is done without committing it.
+- Eval: run `make eval-ab SUITE=writer` and then `SUITE=calc` to measure rounds per task and edit correctness and confirm the default. Side A (`origin/master`) has `parallel_tool_calls` on; for side B, add `"parallel_tool_calls": False` temporarily to the dict returned by `_build_api_config` in `scripts/prompt_optimization/llm_chat_eval.py` so both sides use the same prompt and differ only in the flag (`eval_ab.py` hashes uncommitted `scripts/` changes into side B's result key). Don't commit the temporary line; remove it after the run.
 
 ## 6. Plan
 
