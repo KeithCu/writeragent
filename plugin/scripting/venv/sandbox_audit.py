@@ -1,0 +1,309 @@
+# WriterAgent - AI Writing Assistant for LibreOffice
+# Copyright (c) 2026 KeithCu (modifications and relicensing)
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+"""Process-wide ``sys.addaudithook`` backstop for the Python sandbox.
+
+The per-callable gates in ``local_python_executor`` only see the callable the script holds, so
+standard-library wrappers that call ``open``, ``subprocess.Popen``, ``socket`` or ``ctypes``
+internally reach the OS unless an audit hook watches the underlying events.
+
+Asker rule: for a mapped event, walk outward from the event skipping transparent frames
+(standard-library files and pseudo-files such as ``<frozen importlib._bootstrap>``). The first
+other frame decides: a script code object (``compiled_executor.is_script_code``) or either engine
+module means the script asked; site-packages or host ``plugin.*`` code means that caller asked and
+the event is allowed. If the whole stack is transparent, the owning thread decides (a thread born
+during a run or started by the script vs. a host thread that pre-dated the window).
+
+Not covered by this hook:
+- subinterpreters (audit hooks are per interpreter and no creation event fires on 3.13/3.14);
+- direct file opens after a script rewrites the policy ``ContextVar``;
+- third-party or host code between the script and the primitive (e.g. ``pd.read_csv(url)``);
+- C extensions that raise no audit event (e.g. duckdb, ``_gdbm``, ``_dbm``);
+- directory listing (``os.listdir``, ``os.scandir``);
+- deferred callables the host runs later (``atexit.register``, ``weakref.finalize``);
+- script code the host calls on the main thread outside a run;
+- on Python 3.11 (no thread-start audit event): a leftover script thread starting another thread
+  after the run returns, or a raw ``_thread.start_new_thread`` that outlives the run.
+"""
+
+from __future__ import annotations
+
+import mimetypes
+import os
+import sys
+import threading
+import types
+import weakref
+from typing import TYPE_CHECKING, Any, NamedTuple
+
+from plugin.contrib.smolagents import local_python_executor as lpe
+from plugin.scripting.venv import compiled_executor
+
+if TYPE_CHECKING:
+    from plugin.scripting.sandbox import SandboxPolicy
+
+_FILES, _PROCESS, _NETWORK, _CTYPES, _THREAD, _AUDIT = range(6)
+_EVENT_KIND: dict[str, int] = {
+    **dict.fromkeys(
+        (
+            "open",
+            "os.remove",
+            "os.rmdir",
+            "os.rename",
+            "os.mkdir",
+            "os.link",
+            "os.symlink",
+            "os.truncate",
+            "os.chmod",
+            "os.chown",
+            "os.utime",
+            "sqlite3.connect",
+        ),
+        _FILES,
+    ),
+    **dict.fromkeys(
+        (
+            "subprocess.Popen",
+            "os.system",
+            "os.exec",
+            "os.posix_spawn",
+            "os.spawn",
+            "os.fork",
+            "os.forkpty",
+            "os.startfile",
+            "os.startfile/2",
+            "pty.spawn",
+            "_winapi.CreateProcess",
+            "webbrowser.open",
+        ),
+        _PROCESS,
+    ),
+    **dict.fromkeys(
+        (
+            "socket.connect",
+            "socket.bind",
+            "socket.sendto",
+            "socket.sendmsg",
+            "socket.getaddrinfo",
+            "socket.gethostbyname",
+            "socket.gethostbyaddr",
+            "socket.getnameinfo",
+        ),
+        _NETWORK,
+    ),
+    **dict.fromkeys(("ctypes.dlopen", "ctypes.dlsym", "ctypes.dlsym/handle"), _CTYPES),
+    **dict.fromkeys(("_thread.start_new_thread", "_thread.start_joinable_thread"), _THREAD),
+    "sys.addaudithook": _AUDIT,
+}
+# Same wording as _blocked_import_hint in venv_sandbox.py, which is not wrapped in _() either.
+_REASON = {
+    _FILES: "file access is blocked unless 'Allow file access' is on in Settings",
+    _PROCESS: "running programs is blocked unless 'Allow OS access' is on in Settings",
+    _NETWORK: "networking is blocked unless 'Allow network access' is on in Settings",
+    _CTYPES: "ctypes is blocked in the sandbox",
+    _THREAD: "threads not started by threading.Thread are blocked in the sandbox",
+    _AUDIT: "audit hooks are blocked in the sandbox",
+}
+_WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+
+
+class Capabilities(NamedTuple):
+    files: bool
+    process: bool
+    network: bool
+    extra_roots: frozenset[str]
+
+
+class _Window(NamedTuple):
+    caps: Capabilities
+    host_threads: dict[int, threading.Thread]  # alive when the window opened; holding them keeps ids unique
+
+
+_STDLIB_DIR = os.path.join(os.path.dirname(os.__file__), "")
+_SITE_ROOTS = tuple(os.path.join(p, "") for p in sys.path if "site-packages" in p or "dist-packages" in p)
+_LIBRARY_ROOTS = (_STDLIB_DIR, *_SITE_ROOTS)
+_ENGINE_FILES = frozenset({lpe.evaluate_python_code.__code__.co_filename, compiled_executor.evaluate.__code__.co_filename})
+_IMPORT_FILE = "<frozen importlib._bootstrap>"
+# platform.libc_ver and platform.freedesktop_os_release read fixed OS files (Lib/platform.py).
+_PLATFORM_FILE = _STDLIB_DIR + "platform.py"
+# socket._fallback_socketpair binds and connects on loopback to build a pair, and asyncio event loops need one (Lib/socket.py).
+_SOCKET_FILE = _STDLIB_DIR + "socket.py"
+_SOCKETPAIR_NAMES = frozenset({"socketpair", "_fallback_socketpair"})
+# mimetypes.init reads mimetypes.knownfiles on first use (Lib/mimetypes.py).
+_MIME_FILES = frozenset(mimetypes.knownfiles)
+# threading.Thread.start hands the bound Thread._bootstrap to _thread, so it is the outermost
+# frame of every threading.Thread and its first local is the Thread (Lib/threading.py, Thread.start).
+# Read from __dict__ because _bootstrap is omitted from typeshed.
+_BOOTSTRAP = threading.Thread.__dict__["_bootstrap"]
+_BOOTSTRAP_CODE = _BOOTSTRAP.__code__
+
+_LOCK = threading.Lock()
+_RUNS: dict[object, Capabilities] = {}
+_WINDOW: _Window | None = None
+_SCRIPT_THREADS: dict[int, tuple[weakref.ref[threading.Thread], Capabilities]] = {}
+_INSTALLED = False
+_TRANSPARENT: dict[str, bool] = {}
+
+
+def _is_transparent(filename: str) -> bool:
+    known = _TRANSPARENT.get(filename)
+    if known is None:
+        known = _TRANSPARENT[filename] = filename.startswith("<") or (
+            filename.startswith(_STDLIB_DIR) and not filename.startswith(_SITE_ROOTS)
+        )
+    return known
+
+
+def _thread_caps(bottom: types.FrameType, window: _Window | None) -> Capabilities | None:
+    """The capabilities of the current thread when the script owns it, else None. *bottom* is its outermost frame."""
+    if bottom.f_code is _BOOTSTRAP_CODE:
+        thread = bottom.f_locals["self"]
+        entry = _SCRIPT_THREADS.get(id(thread))
+        if entry is not None and entry[0]() is thread:
+            return entry[1]
+        if window is not None and id(thread) not in window.host_threads:
+            return window.caps
+    elif window is not None and threading.get_ident() != threading.main_thread().ident:
+        return window.caps
+    return None
+
+
+def _remember(thread: threading.Thread, caps: Capabilities) -> None:
+    key = id(thread)
+    # The weakref callback takes no lock because GC can run it on a thread that already holds _LOCK.
+    _SCRIPT_THREADS[key] = (weakref.ref(thread, lambda _ref: _SCRIPT_THREADS.pop(key, None)), caps)
+
+
+def _hook(event: str, args: tuple[Any, ...], _kind: Any = _EVENT_KIND.get) -> None:
+    kind = _kind(event)
+    if kind is None:
+        return
+    window = _WINDOW
+    if window is None and not _SCRIPT_THREADS:
+        return
+    caps = window.caps if window is not None else None
+    frame = sys._getframe().f_back
+    wrappers = 0
+    importing = socketpair = platform_read = False
+    while frame is not None:
+        code = frame.f_code
+        filename = code.co_filename
+        if filename in _ENGINE_FILES or compiled_executor.is_script_code(code):
+            if caps is None:
+                while frame.f_back is not None:
+                    frame = frame.f_back
+                caps = _thread_caps(frame, None)
+            break
+        if not _is_transparent(filename):
+            return
+        if caps is not None and caps.extra_roots:
+            module = frame.f_globals.get("__name__")
+            if type(module) is str and module.partition(".")[0] in caps.extra_roots:
+                return
+        if filename == _IMPORT_FILE:
+            importing = True
+        elif filename == _PLATFORM_FILE:
+            platform_read = True
+        elif filename == _SOCKET_FILE and code.co_name in _SOCKETPAIR_NAMES:
+            socketpair = True
+        wrappers += 1
+        if frame.f_back is None:
+            caps = _thread_caps(frame, window)
+            break
+        frame = frame.f_back
+    if frame is None or caps is None:
+        return
+    if kind == _FILES:
+        # wrappers == 0: a direct call from the script is decided by the gates. NumPy's C file
+        # functions open through the calling frame (compiled_executor._from_this_frame), so the
+        # hook cannot tell them from io.open.
+        # importing: importing an allowed module reads .py and .pyc files.
+        # int first arg: subprocess.Popen.__init__ wraps its pipe descriptors with io.open(fd) (Lib/subprocess.py).
+        if caps.files or wrappers == 0 or importing or type(args[0]) is int:
+            return
+        if event == "open" and not args[2] & _WRITE_FLAGS:
+            path = args[0]
+            if platform_read or (
+                type(path) is str
+                and (path in _MIME_FILES or (os.path.isabs(path) and os.path.normpath(path).startswith(_LIBRARY_ROOTS)))
+            ):
+                return
+    elif kind == _PROCESS:
+        if caps.process:
+            return
+    elif kind == _NETWORK:
+        if caps.network or socketpair:
+            return
+    elif kind == _CTYPES:
+        if not caps.extra_roots.isdisjoint(("ctypes", "_ctypes")):
+            return
+    elif kind == _THREAD:
+        starter = args[0]
+        if type(starter) is types.MethodType and starter.__func__ is _BOOTSTRAP and isinstance(starter.__self__, threading.Thread):
+            _remember(starter.__self__, caps)
+            return
+        if "_thread" in caps.extra_roots:
+            return
+    elif "sys" in caps.extra_roots:
+        return
+    # PermissionError is an OSError, so stdlib callers such as linecache.updatecache (Lib/linecache.py)
+    # swallow it and tracebacks lose source text instead of failing.
+    raise PermissionError(f"Sandbox: {_REASON[kind]} ({event})")
+
+
+def _capabilities(policy: SandboxPolicy) -> Capabilities:
+    roots = frozenset(name.split(".", 1)[0] for name in policy.extra)
+    return Capabilities(
+        files=policy.files,
+        process=policy.os or not roots.isdisjoint(("os", "posix", "nt", "subprocess", "multiprocessing", "pty")),
+        network=policy.network or not roots.isdisjoint(("socket", "_socket", "asyncio")),
+        extra_roots=roots,
+    )
+
+
+def _strictest() -> Capabilities:
+    runs = list(_RUNS.values())
+    return Capabilities(
+        files=all(c.files for c in runs),
+        process=all(c.process for c in runs),
+        network=all(c.network for c in runs),
+        extra_roots=frozenset.intersection(*(c.extra_roots for c in runs)),
+    )
+
+
+def activate(policy: SandboxPolicy) -> object:
+    """Open an audit window for *policy* (installing the hook lazily once) and return a token for ``deactivate``."""
+    global _INSTALLED, _WINDOW
+    token = object()
+    with _LOCK:
+        if not _INSTALLED:
+            sys.addaudithook(_hook)
+            _INSTALLED = True
+        _RUNS[token] = _capabilities(policy)
+        host = (
+            _WINDOW.host_threads
+            if _WINDOW is not None
+            else {id(t): t for t in threading.enumerate() if id(t) not in _SCRIPT_THREADS}
+        )
+        _WINDOW = _Window(_strictest(), host)
+    return token
+
+
+def deactivate(token: object) -> None:
+    """Close the audit window opened by ``activate`` for *token* and remember threads born during the run."""
+    global _WINDOW
+    with _LOCK:
+        window = _WINDOW
+        assert window is not None  # narrows the type; activate() opened it for this token
+        del _RUNS[token]
+        if _RUNS:
+            _WINDOW = _Window(_strictest(), window.host_threads)
+            return
+        for thread in threading.enumerate():
+            if id(thread) not in window.host_threads and id(thread) not in _SCRIPT_THREADS:
+                _remember(thread, window.caps)
+        _WINDOW = None

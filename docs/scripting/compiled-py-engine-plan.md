@@ -54,7 +54,7 @@ boundary, see [numpy-jailsafe.md](numpy-jailsafe.md)), new syntax beyond `global
 | `global`, `nonlocal` | allowed, but not for a tool's name or `__builtins__` |
 | Import | goes through today's `evaluate_import`; `import *` skips `__builtins__` and `super` |
 | `sys` internals | `sys.modules` is handed back as a read-only `MappingProxyType`; `sys.meta_path`, `sys.path_hooks`, `sys.addaudithook`, `sys.setrecursionlimit` and `sys.monitoring` are refused |
-| Shared policy gates | `types.CodeType`, `FunctionType`, `FrameType`, `CellType`, `TracebackType` refused by identity; `webbrowser` refused without the OS flag; `asyncio` network entry points refused without the network flag; `tokenize.open` and `ConfigParser.read` gated by the files policy |
+| Shared policy gates | `types.CodeType`, `FunctionType`, `FrameType`, `CellType`, `TracebackType` refused by identity; `webbrowser` refused without the OS flag; `asyncio` network entry points refused without the network flag; `tokenize.open`, `ConfigParser.read`, `io.open_code` and `dbm` opens gated by the files policy |
 | `str.format`, `format_map`, `string.Formatter` | a formatter that reads fields through the attribute guard |
 | `getattr`, `operator.attrgetter`, `operator.methodcaller` | each step goes through the attribute guard |
 | Built-in tools | wrapped with the result check, as today, so they stay checked when C code calls them |
@@ -81,6 +81,32 @@ the engine swaps in the real function with `code.replace(co_consts=...)`. There 
 up, so a global, a class body or an import cannot shadow a guard, and code constants cannot be
 assigned. It is also the fastest place to load from: one checked call plus one deadline check costs
 about 40 ns per loop step on Python 3.11, 3.12 and 3.13.
+
+### The audit hook
+
+[`sandbox_audit.py`](../../plugin/scripting/venv/sandbox_audit.py) installs one process-global
+`sys.addaudithook` lazily on the first sandbox run and keeps an audit window open for the whole of
+`run_sandboxed_code`. It backs up the per-callable gates when standard-library wrappers reach files,
+process creation, sockets/name lookups, `ctypes`, raw `_thread` starts (3.12+) or `sys.addaudithook`,
+raising `PermissionError` so callers like `linecache.updatecache` degrade quietly.
+
+- **Asker rule.** For a mapped event, the hook walks outward skipping standard-library and pseudo
+  frames (`<frozen ...>`). The first other frame decides: a script code object (`is_script_code`) or
+  either engine module means the script asked; site-packages or host `plugin.*` code means that
+  caller asked and the event is allowed. If the whole stack is transparent, the owning thread decides
+  (threads born during a run or started by the script stay restricted even after the run returns).
+- **Direct-call rule.** When no standard-library frame sits between the script and a file event, the
+  hook defers to the per-callable gates because NumPy's C file functions open through the calling
+  frame (`_from_this_frame`) and look identical to `io.open`.
+- **Not covered.** Subinterpreters (`_interpreters` / `concurrent.interpreters`), direct file opens
+  after a script rewrites the policy `ContextVar`, third-party or host code between the script and
+  the primitive (such as `pd.read_csv(url)` or `quant.fetch_historical_data`), C extensions that
+  raise no event (such as duckdb, `_gdbm`, `_dbm`), directory listing (`os.listdir`, `os.scandir`),
+  deferred callables the host runs later (`atexit`, `weakref.finalize`), script code called on the
+  main thread outside a run, and on Python 3.11 (no thread-start event) a leftover script thread
+  starting another thread after the run or a raw `_thread.start_new_thread` outliving the run.
+- **Cost.** A Python-level audit hook costs about 0.11 µs per event, and `is_script_function` reads
+  `func.__code__` (an `object.__getattr__` event) once per script function call.
 
 ## The time limit
 
@@ -167,6 +193,10 @@ run once per distinct callable instead of once per call.
 The cost is the first run of a cell the worker has not seen, about 0.3 ms today and 0.4 ms compiled
 for a six-line cell. Compiled cells are kept in a cache with the same size limit as
 [`sandbox_cache.py`](../../plugin/scripting/sandbox_cache.py).
+
+With the audit hook installed (Python 3.13, best of five): 300,000 compiled script function calls
+take 95 ms vs. 60 ms without it, 300,000 compiled method calls 136 ms vs. 99 ms, a 20,000-step
+NumPy loop 18.5 ms vs. 16.4 ms, and 30,000 walker calls 224 ms vs. 207 ms.
 
 ## Where it lives
 

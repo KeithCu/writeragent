@@ -1,0 +1,515 @@
+# WriterAgent - AI Writing Assistant for LibreOffice
+# Copyright (c) 2026 KeithCu (modifications and relicensing)
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Tests for the sandbox audit hook backstop in ``plugin.scripting.venv.sandbox_audit``."""
+
+from __future__ import annotations
+
+import ctypes
+import json
+import linecache
+import logging
+import os
+import pathlib
+import shlex
+import socket
+import subprocess
+import sys
+import threading
+import wave
+import webbrowser
+import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
+
+import pytest
+
+from plugin.contrib.smolagents import local_python_executor as lpe
+from plugin.scripting.sandbox import build_sandbox_policy
+from plugin.scripting.venv import sandbox_audit, venv_sandbox
+from plugin.scripting.venv.venv_sandbox import reset_sandbox_session
+from tests.scripting.sandbox_support import sandbox_run
+
+
+def _write_file_wrapper_fixtures(tmp_path: pathlib.Path) -> dict[str, str]:
+    xml_path = tmp_path / "sample.xml"
+    xml_path.write_text("<root>ok</root>", encoding="utf-8")
+
+    netrc_path = tmp_path / "sample.netrc"
+    netrc_path.write_text("machine example.com login alice password secret\n", encoding="utf-8")
+    if sys.platform != "win32":
+        netrc_path.chmod(0o600)
+
+    wav_path = tmp_path / "sample.wav"
+    with wave.open(str(wav_path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(8000)
+        wf.writeframes(b"\x00\x00")
+
+    mbox_path = tmp_path / "sample.mbox"
+    mbox_path.write_text("From a@b Mon Jan  1 00:00:00 2024\nSubject: hi\n\nbody\n", encoding="utf-8")
+
+    mime_path = tmp_path / "sample.mime"
+    mime_path.write_text("text/x-wa-audit watest\n", encoding="utf-8")
+
+    txt_path = tmp_path / "secret.txt"
+    txt_path.write_text("secret", encoding="utf-8")
+    json_dir = os.path.dirname(json.__file__)
+    pkg_rel = os.path.relpath(str(txt_path), json_dir)
+
+    return {
+        "xml": repr(str(xml_path)),
+        "netrc": repr(str(netrc_path)),
+        "wav": repr(str(wav_path)),
+        "mbox": repr(str(mbox_path)),
+        "mime": repr(str(mime_path)),
+        "pkg_rel": repr(pkg_rel),
+    }
+
+
+_FILE_WRAPPER_CASES = [
+    ("et-parse", "import xml.etree.ElementTree as ET\nresult = ET.parse({xml}).getroot().text", "ok"),
+    ("minidom-parse", "import xml.dom.minidom\nresult = xml.dom.minidom.parse({xml}).documentElement.tagName", "root"),
+    ("netrc", "import netrc\nresult = netrc.netrc({netrc}).authenticators('example.com')[0]", "alice"),
+    ("wave-open", "import wave\nwith wave.open({wav}, 'rb') as wf:\n    result = wf.getnchannels()", 1),
+    (
+        "mailbox-mbox",
+        "import mailbox\nmb = mailbox.mbox({mbox}, create=False)\ntry:\n    result = len(mb)\nfinally:\n    mb.close()",
+        1,
+    ),
+    (
+        "mimetypes-read",
+        "import mimetypes\nmt = mimetypes.MimeTypes(filenames=())\nmt.read({mime})\nresult = mt.guess_type('a.watest')[0]",
+        "text/x-wa-audit",
+    ),
+    ("pkgutil-traversal", "import pkgutil\nresult = pkgutil.get_data('json', {pkg_rel}).decode()", "secret"),
+    (
+        "map-et-parse",
+        "import xml.etree.ElementTree as ET\nresult = list(map(ET.parse, [{xml}]))[0].getroot().text",
+        "ok",
+    ),
+]
+
+
+@pytest.mark.usefixtures("both_engines")
+@pytest.mark.parametrize(("case_id", "template", "expected"), _FILE_WRAPPER_CASES, ids=[c[0] for c in _FILE_WRAPPER_CASES])
+def test_stdlib_file_wrappers_gated_by_audit_hook(case_id: str, template: str, expected: Any, tmp_path: pathlib.Path) -> None:
+    fixtures = _write_file_wrapper_fixtures(tmp_path)
+    code = template.format(**fixtures)
+    res_off = sandbox_run(code, sandbox_policy=None)
+    assert res_off["status"] == "error", res_off
+    assert "Allow file access" in res_off.get("message", ""), res_off
+
+    res_on = sandbox_run(code, sandbox_policy={"files": True})
+    assert res_on["status"] == "ok", res_on
+    assert res_on["result"] == expected
+
+
+@pytest.mark.usefixtures("both_engines")
+def test_logging_file_config_gated_by_audit_hook(tmp_path: pathlib.Path) -> None:
+    # ConfigParser.read swallows OSError (including PermissionError), so logging.config.fileConfig
+    # sees an empty config and raises KeyError('formatters') instead of reading the file.
+    ini_path = tmp_path / "logging.ini"
+    ini_path.write_text(
+        "[loggers]\nkeys=root,wa_audit_test\n[handlers]\nkeys=h\n[formatters]\nkeys=\n"
+        "[logger_root]\nlevel=WARNING\nhandlers=h\n"
+        "[logger_wa_audit_test]\nlevel=ERROR\nhandlers=h\nqualname=wa_audit_test\npropagate=0\n"
+        "[handler_h]\nclass=NullHandler\nargs=()\n",
+        encoding="utf-8",
+    )
+    code = f"import logging.config\nlogging.config.fileConfig({str(ini_path)!r}, disable_existing_loggers=False)\nresult = 'ok'"
+    root_logger = logging.getLogger()
+    saved_handlers = list(root_logger.handlers)
+    saved_level = root_logger.level
+    test_logger = logging.getLogger("wa_audit_test")
+    saved_test_level = test_logger.level
+    saved_test_handlers = list(test_logger.handlers)
+    saved_test_propagate = test_logger.propagate
+    test_logger.setLevel(logging.NOTSET)
+    try:
+        res_off = sandbox_run(code, sandbox_policy=None)
+        assert res_off["status"] == "error", res_off
+        assert "KeyError" in res_off.get("message", ""), res_off
+        assert test_logger.level == logging.NOTSET
+
+        res_on = sandbox_run(code, sandbox_policy={"files": True})
+        assert res_on["status"] == "ok", res_on
+        assert res_on["result"] == "ok"
+        assert test_logger.level == logging.ERROR
+    finally:
+        root_logger.handlers[:] = saved_handlers
+        root_logger.setLevel(saved_level)
+        test_logger.handlers[:] = saved_test_handlers
+        test_logger.setLevel(saved_test_level)
+        test_logger.propagate = saved_test_propagate
+
+
+@pytest.mark.usefixtures("both_engines")
+def test_py_compile_write_gated(tmp_path: pathlib.Path) -> None:
+    src = tmp_path / "mod.py"
+    src.write_text("x = 1\n", encoding="utf-8")
+    out = tmp_path / "mod.pyc"
+    code = f"import py_compile\npy_compile.compile({str(src)!r}, cfile={str(out)!r}, doraise=True)\nresult = 'ok'"
+
+    res_off = sandbox_run(code, sandbox_policy=None)
+    assert res_off["status"] == "error", res_off
+    assert "Allow file access" in res_off.get("message", ""), res_off
+    assert not out.exists()
+
+    res_on = sandbox_run(code, sandbox_policy={"files": True})
+    assert res_on["status"] == "ok", res_on
+    assert out.exists()
+
+
+@pytest.mark.usefixtures("both_engines")
+def test_venv_envbuilder_clear_blocked_with_files_off(tmp_path: pathlib.Path) -> None:
+    target_dir = tmp_path / "envdir"
+    target_dir.mkdir()
+    sentinel = target_dir / "keep.txt"
+    sentinel.write_text("keep", encoding="utf-8")
+
+    code = f"import venv\nvenv.EnvBuilder(clear=True, with_pip=False).create({str(target_dir)!r})\nresult = 'ok'"
+    res_off = sandbox_run(code, sandbox_policy=None)
+    assert res_off["status"] == "error", res_off
+    assert "Allow file access" in res_off.get("message", ""), res_off
+    assert sentinel.read_text(encoding="utf-8") == "keep"
+
+
+@pytest.mark.usefixtures("both_engines")
+def test_empty_context_does_not_bypass_audit_hook(tmp_path: pathlib.Path) -> None:
+    xml_path = tmp_path / "sample.xml"
+    xml_path.write_text("<root>secret</root>", encoding="utf-8")
+    code = (
+        "import contextvars\n"
+        "import xml.etree.ElementTree as ET\n"
+        f"result = contextvars.Context().run(ET.parse, {str(xml_path)!r}).getroot().text\n"
+    )
+    res = sandbox_run(code, sandbox_policy=None)
+    assert res["status"] == "error", res
+    assert "Allow file access" in res.get("message", ""), res
+
+
+@pytest.mark.usefixtures("both_engines")
+def test_traceback_frame_summary_degrades_quietly_with_files_off(tmp_path: pathlib.Path) -> None:
+    src = tmp_path / "secret.py"
+    src.write_text("SECRET_LINE = 123\n", encoding="utf-8")
+    linecache.clearcache()
+    code = f"import traceback\nresult = traceback.FrameSummary({str(src)!r}, 1, 'x').line"
+    res = sandbox_run(code, sandbox_policy=None)
+    assert res["status"] == "ok", res
+    assert res["result"] == ""
+
+
+@pytest.mark.usefixtures("both_engines")
+def test_wsgiref_make_server_gated_by_network_policy() -> None:
+    code = (
+        "from wsgiref.simple_server import demo_app, make_server\n"
+        "srv = make_server('127.0.0.1', 0, demo_app)\n"
+        "port = srv.server_port\n"
+        "srv.server_close()\n"
+        "result = port > 0\n"
+    )
+    res_off = sandbox_run(code, sandbox_policy=None)
+    assert res_off["status"] == "error", res_off
+    assert "Allow network access" in res_off.get("message", ""), res_off
+
+    res_on = sandbox_run(code, sandbox_policy={"network": True})
+    assert res_on["status"] == "ok", res_on
+    assert res_on["result"] is True
+
+
+@pytest.mark.usefixtures("both_engines")
+def test_asyncio_fallback_socketpair_allowed_with_network_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    fallback = getattr(socket, "_fallback_socketpair")
+    monkeypatch.setattr(socket, "socketpair", fallback)
+    code = "import asyncio\nloop = asyncio.new_event_loop()\nloop.close()\nresult = 'ok'"
+    res = sandbox_run(code, sandbox_policy=None)
+    assert res["status"] == "ok", res
+    assert res["result"] == "ok"
+
+
+@pytest.mark.usefixtures("both_engines")
+def test_pydoc_pipepager_gated_by_os_policy(tmp_path: pathlib.Path) -> None:
+    marker = tmp_path / "marker.txt"
+    cmd = f"echo x > {shlex.quote(str(marker))}"
+    code = f"import pydoc\npydoc.pipepager('x', {cmd!r})\nresult = 'ok'"
+
+    res_off = sandbox_run(code, sandbox_policy=None)
+    assert res_off["status"] == "error", res_off
+    assert "Allow OS access" in res_off.get("message", ""), res_off
+    assert not marker.exists()
+
+    res_on = sandbox_run(code, sandbox_policy={"os": True})
+    assert res_on["status"] == "ok", res_on
+    assert marker.exists()
+
+
+@pytest.mark.usefixtures("both_engines")
+def test_import_antigravity_denied_with_os_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    null_browser = webbrowser.GenericBrowser(["true", "%s"])
+    monkeypatch.setattr(webbrowser, "_tryorder", ["wa-null-test"])
+    monkeypatch.setattr(webbrowser, "_browsers", {"wa-null-test": [None, null_browser]})
+    sys.modules.pop("antigravity", None)
+    try:
+        res = sandbox_run("import antigravity\nresult = 'ok'", sandbox_policy=None)
+        assert res["status"] == "error", res
+        assert "Allow OS access" in res.get("message", ""), res
+    finally:
+        sys.modules.pop("antigravity", None)
+
+
+@pytest.mark.usefixtures("both_engines")
+def test_script_thread_py_compile_denied(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    src = tmp_path / "mod.py"
+    src.write_text("x = 1\n", encoding="utf-8")
+    out = tmp_path / "mod.pyc"
+    caught: list[threading.ExceptHookArgs] = []
+    monkeypatch.setattr(threading, "excepthook", caught.append)
+
+    code = (
+        "import py_compile, threading\n"
+        f"t = threading.Thread(target=py_compile.compile, args=({str(src)!r}, {str(out)!r}), kwargs={{'doraise': True}})\n"
+        "t.start()\n"
+        "t.join()\n"
+        "result = 'done'\n"
+    )
+    res = sandbox_run(code, sandbox_policy=None)
+    assert res["status"] == "ok", res
+    assert not out.exists()
+    assert len(caught) == 1
+    assert isinstance(caught[0].exc_value, PermissionError)
+    assert "Allow file access" in str(caught[0].exc_value)
+
+
+@pytest.mark.usefixtures("both_engines")
+def test_thread_pool_executor_et_parse_denied(tmp_path: pathlib.Path) -> None:
+    xml_path = tmp_path / "sample.xml"
+    xml_path.write_text("<root>secret</root>", encoding="utf-8")
+    code = (
+        "from concurrent.futures import ThreadPoolExecutor\n"
+        "import xml.etree.ElementTree as ET\n"
+        "with ThreadPoolExecutor(1) as pool:\n"
+        f"    result = pool.submit(ET.parse, {str(xml_path)!r}).result().getroot().text\n"
+    )
+    res = sandbox_run(code, sandbox_policy=None)
+    assert res["status"] == "error", res
+    assert "Allow file access" in res.get("message", ""), res
+
+
+@pytest.mark.usefixtures("both_engines")
+def test_leftover_script_pool_stays_restricted_while_host_pool_works(tmp_path: pathlib.Path) -> None:
+    xml_path = tmp_path / "sample.xml"
+    xml_path.write_text("<root>ok</root>", encoding="utf-8")
+    sid = "calc:audit-leftover-pool"
+    pool = None
+    try:
+        res = sandbox_run(
+            "from concurrent.futures import ThreadPoolExecutor\n"
+            "pool = ThreadPoolExecutor(1)\n"
+            "result = pool.submit(int, '1').result()\n",
+            session_id=sid,
+            sandbox_policy=None,
+        )
+        assert res["status"] == "ok", res
+        executor = venv_sandbox.SESSIONS.executor(sid)
+        assert executor is not None
+        pool = executor.state["pool"]
+
+        with pytest.raises(PermissionError, match="Allow file access"):
+            pool.submit(ET.parse, str(xml_path)).result()
+
+        with ThreadPoolExecutor(1) as host_pool:
+            parsed = host_pool.submit(ET.parse, str(xml_path)).result()
+            assert parsed.getroot().text == "ok"
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=True)
+        reset_sandbox_session(sid)
+
+
+@pytest.mark.usefixtures("both_engines")
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="no thread-start audit event on 3.11")
+def test_timer_spawning_child_thread_after_run_stays_restricted(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    src = tmp_path / "mod.py"
+    src.write_text("x = 1\n", encoding="utf-8")
+    out = tmp_path / "mod.pyc"
+    caught: list[threading.ExceptHookArgs] = []
+    monkeypatch.setattr(threading, "excepthook", caught.append)
+
+    sid = "calc:audit-timer-child"
+    timer = None
+    try:
+        res = sandbox_run(
+            "import py_compile, threading\n"
+            "done = threading.Event()\n"
+            "def fire():\n"
+            f"    child = threading.Thread(target=py_compile.compile, args=({str(src)!r}, {str(out)!r}), kwargs={{'doraise': True}})\n"
+            "    child.start()\n"
+            "    child.join()\n"
+            "    done.set()\n"
+            "timer = threading.Timer(0.02, fire)\n"
+            "timer.start()\n"
+            "result = 'armed'\n",
+            session_id=sid,
+            sandbox_policy=None,
+        )
+        assert res["status"] == "ok", res
+        executor = venv_sandbox.SESSIONS.executor(sid)
+        assert executor is not None
+        done = executor.state["done"]
+        timer = executor.state["timer"]
+        assert done.wait(timeout=5.0)
+        timer.join(timeout=5.0)
+        assert not out.exists()
+        assert len(caught) == 1
+        assert isinstance(caught[0].exc_value, PermissionError)
+        assert "Allow file access" in str(caught[0].exc_value)
+    finally:
+        if timer is not None:
+            timer.cancel()
+            timer.join(timeout=5.0)
+        reset_sandbox_session(sid)
+
+
+@pytest.mark.usefixtures("both_engines")
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="no thread-start audit event on 3.11")
+def test_raw_start_new_thread_refused_unless_extra() -> None:
+    res_off = sandbox_run("import _thread\n_thread.start_new_thread(len, ('a',))\nresult = 'ok'", sandbox_policy=None)
+    assert res_off["status"] == "error", res_off
+    assert "threading.Thread" in res_off.get("message", ""), res_off
+
+    res_on = sandbox_run(
+        "import _thread, threading\n"
+        "done = threading.Event()\n"
+        "_thread.start_new_thread(done.set, ())\n"
+        "result = done.wait(5.0)\n",
+        sandbox_policy={"extra_modules": "_thread"},
+    )
+    assert res_on["status"] == "ok", res_on
+    assert res_on["result"] is True
+
+
+@pytest.fixture
+def active_script_asker():
+    """Activate an all-off audit window and yield a helper compiled under the engine filename."""
+    ns: dict[str, Any] = {}
+    code = compile(
+        "def ask(func, *args, **kwargs):\n    return func(*args, **kwargs)\n",
+        lpe.evaluate_python_code.__code__.co_filename,
+        "exec",
+    )
+    exec(code, ns)
+    token = sandbox_audit.activate(build_sandbox_policy())
+    try:
+        yield ns["ask"]
+    finally:
+        sandbox_audit.deactivate(token)
+
+
+def test_direct_events_from_script_frame_denied(active_script_asker) -> None:
+    ask = active_script_asker
+
+    with pytest.raises(PermissionError, match="Allow OS access"):
+        ask(subprocess.run, [sys.executable, "-c", "pass"])
+
+    with pytest.raises(PermissionError, match="Allow network access"):
+        ask(socket.create_connection, ("127.0.0.1", 9))
+
+    with pytest.raises(PermissionError, match="Allow network access"):
+        ask(socket.getaddrinfo, "localhost", 80)
+
+    with pytest.raises(PermissionError, match="ctypes"):
+        ask(ctypes.CDLL, None)
+
+    seen: list[str] = []
+
+    def probe(event: str, _args: tuple[Any, ...]) -> None:
+        if event == "wa.audit.test_probe":
+            seen.append(event)
+
+    ask(sys.addaudithook, probe)
+    sys.audit("wa.audit.test_probe")
+    assert not seen
+
+
+def test_host_frames_unrestricted_during_active_window(active_script_asker, tmp_path: pathlib.Path) -> None:
+    assert callable(active_script_asker)
+    xml_path = tmp_path / "host.xml"
+    xml_path.write_text("<root>host</root>", encoding="utf-8")
+
+    assert ET.parse(str(xml_path)).getroot().text == "host"
+    assert subprocess.run([sys.executable, "-c", "pass"], check=True).returncode == 0
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        assert sock.getsockname()[1] > 0
+    assert ctypes.CDLL(None) is not None
+
+
+@pytest.mark.usefixtures("both_engines")
+def test_extra_modules_relax_matching_audit_categories(tmp_path: pathlib.Path) -> None:
+    src = tmp_path / "src.txt"
+    dst = tmp_path / "dst.txt"
+    src.write_text("fixture", encoding="utf-8")
+
+    res_shutil = sandbox_run(
+        f"import shutil\nshutil.copyfile({str(src)!r}, {str(dst)!r})\nresult = 'ok'",
+        sandbox_policy={"extra_modules": "shutil"},
+    )
+    assert res_shutil["status"] == "ok", res_shutil
+    assert dst.read_text(encoding="utf-8") == "fixture"
+
+    res_ctypes = sandbox_run(
+        "import ctypes\nresult = ctypes.CDLL(None) is not None",
+        sandbox_policy={"extra_modules": "ctypes"},
+    )
+    assert res_ctypes["status"] == "ok", res_ctypes
+    assert res_ctypes["result"] is True
+
+    res_subproc = sandbox_run(
+        "import subprocess, sys\nresult = subprocess.run([sys.executable, '-c', 'pass']).returncode",
+        sandbox_policy={"extra_modules": "subprocess"},
+    )
+    assert res_subproc["status"] == "ok", res_subproc
+    assert res_subproc["result"] == 0
+
+
+@pytest.mark.usefixtures("both_engines")
+def test_normal_stdlib_work_allowed_with_all_settings_off() -> None:
+    linecache.clearcache()
+    has_os_release = os.path.isfile("/etc/os-release") or os.path.isfile("/usr/lib/os-release")
+    code = (
+        "import asyncio, inspect, json, mimetypes, pkgutil, platform, threading, traceback, uuid, zoneinfo\n"
+        "tz = zoneinfo.ZoneInfo('UTC')\n"
+        "plat = platform.platform()\n"
+        f"os_rel = platform.freedesktop_os_release() if {has_os_release!r} else {{'ID': 'skip'}}\n"
+        "mime = mimetypes.guess_type('note.txt')[0]\n"
+        "pkg = pkgutil.get_data('json', '__init__.py')\n"
+        "src = inspect.getsource(json.dumps)\n"
+        "try:\n"
+        "    json.loads('{')\n"
+        "except Exception:\n"
+        "    tb = traceback.format_exc()\n"
+        "uid = str(uuid.uuid4())\n"
+        "items = []\n"
+        "t = threading.Thread(target=items.append, args=(42,))\n"
+        "t.start()\n"
+        "t.join()\n"
+        "slept = asyncio.run(asyncio.sleep(0, 5))\n"
+        "result = [\n"
+        "    str(tz) == 'UTC',\n"
+        "    bool(plat),\n"
+        "    bool(os_rel),\n"
+        "    mime == 'text/plain',\n"
+        "    bool(pkg),\n"
+        "    'def dumps(' in src,\n"
+        "    'return _default_decoder.decode(s)' in tb,\n"
+        "    len(uid) == 36,\n"
+        "    items == [42],\n"
+        "    slept == 5,\n"
+        "]\n"
+    )
+    res = sandbox_run(code, sandbox_policy=None)
+    assert res["status"] == "ok", res
+    assert res["result"] == [True] * 10, res["result"]
