@@ -527,3 +527,24 @@ def test_unstyled_blocks_keep_the_old_paragraph_style_uno(ctx: Any) -> None:
                         accept_all_changes(doc, ctx)
                 new = [shape for shape in body_shape(text) if shape[1].startswith("New")]
                 assert [name for name, _text in new] == styles, (label, new)
+
+
+@native_test
+def test_unstyled_blocks_pair_with_old_paragraphs_around_a_table_uno(ctx: Any) -> None:
+    """Each ``<p>`` over a selection takes the style of the old paragraph at its place; a table takes no place."""
+    with TestingFactory.native_doc(ctx, reuse=False) as doc:
+        text = doc.getText()
+        seed_styled_body(doc, [("Caption", "One"), ("Standard", "Two"), ("Quotations", "Three"), ("Standard", "After")])
+        table = doc.createInstance("com.sun.star.text.TextTable")
+        table.initialize(1, 1)
+        text.insertTextContent(body_paragraphs(text)[1].getStart(), table, False)
+        old = body_paragraphs(text)
+        selection = text.createTextCursorByRange(old[0].getStart())
+        selection.gotoRange(old[2].getEnd(), True)
+        doc.getCurrentController().select(selection)
+        with review_mode("off"):
+            res = TestingFactory.execute_tool(
+                doc, ctx, "apply_content", {"target": "selection", "content": "<p>1</p><p>2</p><p>3</p>"}, doc_type="writer"
+            )
+        assert res.get("status") == "ok", res
+        assert body_shape(text) == [("Caption", "1"), ("Standard", "2"), ("Quotations", "3"), ("Standard", "After")]
