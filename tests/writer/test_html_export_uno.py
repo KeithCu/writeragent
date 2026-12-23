@@ -123,10 +123,7 @@ def test_copy_xtext_keeps_nested_text_table_uno(ctx: Any, doc: Any) -> None:
         assert "EXPORT_CAPTION" in (parent_cells["cells"].get("B2") or "")
     finally:
         if temp_doc is not None:
-            try:
-                close_scratch_document(temp_doc)
-            except Exception:
-                pass
+            close_scratch_document(temp_doc)
 
 
 @native_test
@@ -163,10 +160,7 @@ def test_copy_table_keeps_merged_banner_d2_uno(ctx: Any, doc: Any) -> None:
         assert cells["cells"].get("D2") == "Telèfon responsable", cells
     finally:
         if temp_doc is not None:
-            try:
-                close_scratch_document(temp_doc)
-            except Exception:
-                pass
+            close_scratch_document(temp_doc)
 
 
 def _outline_paragraph(text, chunk, url):
@@ -3007,12 +3001,7 @@ def test_read_heading_numbers_match_live_labels_uno(ctx: Any, doc: Any) -> None:
     enable_chapter_numbering(doc, suffix="")
 
     # Preconditions: live labels exercise unnumbered skip + restart that odf2xhtml miscounts.
-    live_by_text: dict[str, str] = {}
-    enum = text.createEnumeration()
-    while enum_has_more(enum):
-        el = enum.nextElement()
-        if el.supportsService("com.sun.star.text.Paragraph"):
-            live_by_text[str(el.getString() or "")] = str(el.getPropertyValue("ListLabelString") or "")
+    live_by_text = _live_labels_by_text(doc)
     assert live_by_text["Subsection One"] == "1.1.1", live_by_text
     assert live_by_text["Chapter Two"] == "7", live_by_text
 

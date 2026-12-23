@@ -443,11 +443,11 @@ def test_restore_ignores_a_marker_without_link_properties():
             {},
             ["Old annex", "Project scope"],
         ),
-        # Shifted series leaves Q1 results unpaired when edit budget is 1
+        # Shifted series leaves Q1 results unpaired (every pair's old or new title is held by another heading)
         (
             [(1, "Q1 results"), (1, "Q2 results"), (1, "Q3 results")],
             [(1, "Q2 results"), (1, "Q3 results"), (1, "Q4 results")],
-            1,
+            3,
             {},
             ["Q1 results"],
         ),
