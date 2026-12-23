@@ -1694,8 +1694,8 @@ def test_deeply_nested_code_is_an_error_reply() -> None:
     ["raise GeneratorExit()", "class E(BaseException):\n    def __str__(self): raise ValueError('x')\nraise E()"],
     ids=["generator-exit", "failing-text"],
 )
-def test_generator_exit_in_an_init_script_drops_its_names(failing: str, fresh_sandbox_sessions) -> None:
-    sid = "calc:init-generator-exit"
+def test_base_exception_in_an_init_script_drops_its_names(failing: str, fresh_sandbox_sessions) -> None:
+    sid = "calc:init-base-exception"
     failed = sandbox_run("1", session_id=sid, init_script=f"LEFTOVER = 1\n{failing}", init_session_id=sid + ":init")
     assert failed["status"] == "error"
     res = sandbox_run("LEFTOVER", session_id=sid, init_script="OTHER = 2", init_session_id=sid + ":init")

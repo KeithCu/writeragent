@@ -21,7 +21,6 @@ import copy
 from collections import OrderedDict
 from dataclasses import dataclass
 import hashlib
-import itertools
 import logging
 import math
 import os
@@ -36,7 +35,7 @@ from contextvars import ContextVar, copy_context
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Iterable, Iterator
     from plugin.scripting.venv.sandbox_request import SandboxRequest
 
 from plugin.contrib.smolagents.local_python_executor import (
@@ -539,34 +538,58 @@ def apply_auto_imports(code: str) -> tuple[str, int]:
     return "\n".join(prepended_lines) + "\n" + code, len(prepended_lines)
 
 
-# The names ``symtable`` gives to scopes that have no ``def``.
-_INLINE_SCOPES = frozenset({"lambda", "listcomp", "setcomp", "dictcomp", "genexpr"})
+def _names_used_outside_functions(tree: ast.AST) -> set[str]:
+    """Names that *tree* reads outside the body of a ``def``.
+
+    This reads the AST because ``symtable`` on Python 3.12+ can miss a call inside a comprehension.
+    """
+    used: set[str] = set()
+    pending = [tree]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.FunctionDef):
+            # The defaults run with the ``def``. The sandbox refuses decorators and ``async def``.
+            pending.append(node.args)
+            continue
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            used.add(node.id)
+        pending += ast.iter_child_nodes(node)
+    return used
 
 
-def _called_global_stores(code: str) -> set[str]:
+def _called_global_stores(code: str, tree: ast.AST) -> set[str]:
     """Names that class bodies of *code*, and the functions and classes the cell uses, declare ``global`` and store.
 
     A function the cell never uses does not count: its store would make an old ``result`` the value of the cell.
+    *tree* is the parsed *code*.
     """
+    def scopes(table: symtable.SymbolTable) -> Iterator[symtable.SymbolTable]:
+        """The scopes directly in *table*, and those in its class bodies, which run with their ``class`` statement."""
+        for child in table.get_children():
+            yield child
+            if isinstance(child, symtable.Class):
+                yield from scopes(child)
+
     def symbols(table: symtable.SymbolTable) -> Iterator[symtable.Symbol]:
         yield from table.get_symbols()
         for child in table.get_children():
             yield from symbols(child)
 
-    module = symtable.symtable(code, "<cell>", "exec")
-    inline = [table for table in module.get_children() if table.get_name() in _INLINE_SCOPES]
-    waiting = [table for table in module.get_children() if table not in inline]
-    # A class body runs with its ``class`` statement; the methods run only if the class is used.
-    class_bodies = [symbol for table in waiting if isinstance(table, symtable.Class) for symbol in table.get_symbols()]
-    used = {symbol.get_name() for symbol in itertools.chain(module.get_symbols(), class_bodies, *map(symbols, inline)) if symbol.is_referenced()}
-    stored = {symbol.get_name() for symbol in class_bodies if symbol.is_declared_global() and symbol.is_assigned()}
+    def global_stores(found: Iterable[symtable.Symbol]) -> set[str]:
+        return {symbol.get_name() for symbol in found if symbol.is_declared_global() and symbol.is_assigned()}
+
+    used = _names_used_outside_functions(tree)
+    waiting = list(scopes(symtable.symtable(code, "<cell>", "exec")))
+    stored: set[str] = set()
+    for table in waiting:
+        if isinstance(table, symtable.Class):
+            stored |= global_stores(table.get_symbols())
     while called := [table for table in waiting if table.get_name() in used]:
         waiting = [table for table in waiting if table not in called]
-        for symbol in itertools.chain.from_iterable(map(symbols, called)):
-            if symbol.is_referenced():
-                used.add(symbol.get_name())
-            if symbol.is_declared_global() and symbol.is_assigned():
-                stored.add(symbol.get_name())
+        for table in called:
+            found = list(symbols(table))
+            used.update(symbol.get_name() for symbol in found if symbol.is_referenced())
+            stored |= global_stores(found)
     return stored
 
 
@@ -612,9 +635,10 @@ def _scan_user_code(code_str: str) -> tuple[set[str], set[str]] | None:
             visit(child)
 
     try:
-        visit(ast.parse(code_str))
+        tree = ast.parse(code_str)
+        visit(tree)
         if "global" in code_str:
-            bound |= _called_global_stores(code_str)
+            bound |= _called_global_stores(code_str, tree)
     except (SyntaxError, RecursionError):
         return None
     return bound, imported
