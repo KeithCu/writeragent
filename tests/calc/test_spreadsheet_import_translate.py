@@ -1271,6 +1271,37 @@ def test_translate_lookup_ifs_switch_miss_is_na():
     assert calc.isna(_eval("=VLOOKUP(9;A1:B2;2;0)", table)) is True
 
 
+@pytest.mark.parametrize(
+    ("formula", "cell", "expected"),
+    [
+        # LibreOffice 26.2. Text matches without case, as in =A1="yes".
+        ('=SWITCH(A1;"yes";1;2)', "YES", 1),
+        ('=SWITCH(A1;"X";1;"y";2;3)', "x", 1),
+        ('=SWITCH(LEFT(A1;1);"y";1;0)', "YES", 1),
+        ('=SWITCH(A1;"no";1;2)', "YES", 2),
+        # An empty cell is "" and not 0.
+        ('=SWITCH(A1;"";"blank";0;"zero";"other")', None, "blank"),
+        ('=SWITCH(A1;0;"zero";"";"blank")', None, "blank"),
+        # The value decides: next to a number, the text "5" is 5, and next to a text, 5 is "5".
+        ('=SWITCH(A1;"5";"t";5;"n";"other")', 5.0, "t"),
+        ('=SWITCH(A1;5;"n";"5";"t";"other")', "5", "n"),
+    ],
+)
+def test_switch_compares_like_calc(formula, cell, expected):
+    res = translate_formula(formula, "C1")
+    assert res.ok and res.code is not None
+    # An empty cell arrives as 0, or as None where the formula passes the one-cell range A1:A1.
+    data = CalcRange([[cell]]) if res.data_ranges == ["A1:A1"] else 0.0 if cell is None else cell
+    ns: dict[str, object] = {"data": data, "np": np, "calc": calc}
+    exec(f"result = {res.code}", ns)
+    assert ns["result"] == expected
+
+
+def test_switch_with_only_numbers_stays_plain():
+    assert translate_formula("=SWITCH(A1;1;10;2;20;0)", "C1").code == "(10 if data == 1 else (20 if data == 2 else 0))"
+    assert translate_formula('=SWITCH(TRUE();A1>3;"big";"small")', "C1").code == "('big' if True == (data > 3) else 'small')"
+
+
 def test_translate_omitted_args_and_lookup_helpers():
     # An IF without its branch gives an empty value: the cell shows 0, but a test of it for "" is true.
     for formula in ("=LINEST(A1:A3;;0)", "=IF(A1;;3)", "=IF(A1>5;A1*2;)", "=IFERROR(A1*2;)"):

@@ -553,7 +553,11 @@ def _emit_switch(args: list[str]) -> str:
         default, cases = pairs[-1], pairs[:-1]
     else:
         default, cases = "calc.na()", pairs
-    return _fold_if(cases, default, lambda val: f"{expr} == {val}")
+    # A text literal case needs Calc's SWITCH comparison (case-insensitive text, and value-driven
+    # coercion between "5" and 5); numeric/logical cases keep plain == so generated code stays short.
+    use_helper = any(v[:1] in ("'", '"') or v.startswith("calc.literal_text(") for v in cases[::2])
+    cond = (lambda val: f"calc.is_case({expr}, {val})") if use_helper else (lambda val: f"{expr} == {val}")
+    return _fold_if(cases, default, cond)
 
 
 def _emit_ifs(args: list[str]) -> str:
@@ -880,6 +884,12 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
 
 
 def _text_arg_positions(name: str, node: FunctionNode) -> list[int]:
+    if name == "SWITCH":
+        # When a case is "", pass the switched cell as A1:A1 so an empty cell arrives as None, not 0.
+        cases = list(node.args or [])[1:]
+        if len(cases) % 2 == 1:
+            cases = cases[:-1]
+        return [0] if any(_is_empty_text(c) for c in cases[::2]) else []
     if name not in _TEXT_ARGS:
         return []
     count = len(node.args or [])

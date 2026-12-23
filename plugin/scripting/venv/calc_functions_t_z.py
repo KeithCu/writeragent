@@ -34,6 +34,7 @@ from .calc_functions_util import (
     VALUE_NAN,
     approx_floor,
     approx_value,
+    aggregate_value,
     argument_error,
     as_2d,
     as_nonzero,
@@ -969,7 +970,7 @@ def table_lookup(lookup_val: Any, table: Any, col_index: Any, is_sorted: Any, *,
     arr = as_2d(table) if by_row else as_2d(table).T
     if not 0 <= col < arr.shape[1]:
         return "Err:502"
-    val = cell_value(lookup_val)
+    val = cell_value(aggregate_value(lookup_val))
     err = first_error([val])
     if err is not None:
         return err
@@ -1019,7 +1020,7 @@ def xmatch(lookup_val: Any, lookup_arr: Any, match_mode: int | float = 0, search
     if modes is None:
         return ILLEGAL_PARAMETER_NAN
     mm, sm = modes
-    lookup_val = cell_value(lookup_val)
+    lookup_val = cell_value(aggregate_value(lookup_val))
     err = first_error([lookup_val])
     if err is not None:
         return err

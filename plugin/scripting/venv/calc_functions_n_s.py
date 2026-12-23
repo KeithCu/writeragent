@@ -43,6 +43,7 @@ from .calc_functions_util import (
     build_holiday_set,
     calc_bool_flag,
     calc_function,
+    cell_float,
     cell_text,
     clean_paired_arrays,
     a_function,
@@ -392,8 +393,13 @@ def npv(rate: Any, *args: Any) -> float | str:
         err = next((e for e in (argument_error(arg) for arg in args) if e is not None), None)
     if err is not None:
         return err
-    cells = [v for arg in args for v in np.asarray(arg.values if isinstance(arg, CalcRange) else arg, dtype=object).ravel() if not is_range_blank(v)]
-    r = float(cell_value(rate))
+    cells = [
+        v
+        for arg in args
+        for v in np.asarray(arg.values if isinstance(arg, CalcRange) else aggregate_value(arg), dtype=object).ravel()
+        if not is_range_blank(v)
+    ]
+    r = cell_float(rate)
     res = 0.0
     period = 0
     try:

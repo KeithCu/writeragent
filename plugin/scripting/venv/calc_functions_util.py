@@ -213,6 +213,11 @@ def cell_value(val: Any) -> Any:
     return None if isinstance(val, EmptyCell) else _unwrapped(val)
 
 
+def cell_float(val: Any) -> float:
+    """``val`` as a float, with an empty cell a lookup found as 0.0; other blanks raise TypeError."""
+    return 0.0 if isinstance(val, EmptyCell) else float(cell_value(val))
+
+
 def aggregate_value(val: Any) -> Any:
     """``val`` as SUM, AVERAGE or AND counts it when a lookup found an empty cell: INDEX and XLOOKUP give a
     reference, which is skipped (None), VLOOKUP, HLOOKUP and LOOKUP a value, which is 0."""
@@ -1665,17 +1670,17 @@ def _annuity_number(val: Any) -> float:
     """An annuity argument as GetDouble reads it: the text TRUE or FALSE is 1 or 0 and numeric
     text such as "0.01" or "1,000" is its number (PMT("0.01";"12";"200";"-300";"TRUE") works in
     Calc). Other text raises ValueError, shown as #VALUE!."""
-    val = cell_value(val)
-    if isinstance(val, str):
-        text = val.strip()
+    unwrapped = cell_value(val)
+    if isinstance(unwrapped, str):
+        text = unwrapped.strip()
         logical = _LOGICAL_TEXT.get(text.upper())
         if logical is not None:
             return logical
         parsed = parse_number_text(text, for_value=True) if text else None
         if parsed is None:
-            raise ValueError(f"not a number: {val!r}")
+            raise ValueError(f"not a number: {unwrapped!r}")
         return parsed
-    return float(val)
+    return cell_float(val)
 
 
 def _calc_pmt(rate: float, nper: float, pv: float, fv: float, in_advance: bool) -> float:
@@ -2181,7 +2186,7 @@ def sorted_lookup(lookup_val: Any, keys: Sequence[Any], *, by_row: bool = True) 
 
 def _parse_criterion(crit: Any) -> Callable[[Any], bool]:
     """Parse an Excel/Calc condition (e.g. '>5', '<=10', '<>apple', '*item*', '=') into a matcher callable."""
-    crit = cell_value(crit)
+    crit = 0.0 if isinstance(crit, EmptyCell) else cell_value(crit)
     if is_blank_input(crit):
         return is_blank_input
 
@@ -2425,6 +2430,22 @@ def compare_cells(a: Any, b: Any) -> int | Any:
     if _approx_equal(x, y):
         return 0
     return -1 if x < y else 1
+
+
+def is_case(value: Any, case: Any) -> bool:
+    """One SWITCH comparison (ScSwitch_MS, sc/source/core/tool/interpr8.cxx).
+
+    ``value`` decides the type: text or an empty cell compares case-insensitively as text
+    (even when the document is case sensitive), converting ``case`` to text; a number compares
+    with ``_approx_equal``, reading a text ``case`` as a number.
+    """
+    val = cell_value(value)
+    if val is None or isinstance(val, str):
+        return ("" if val is None else val).casefold() == py_str(case).casefold()
+    try:
+        return _approx_equal(float(val), _annuity_number(case))
+    except (ValueError, TypeError, OverflowError):
+        return False
 
 
 def is_range_like(arg: Any) -> bool:

@@ -34,8 +34,10 @@ from .calc_functions_util import (
     CalcText,
     MAX_GENERATED_CELLS,
     VALUE_NAN,
+    aggregate_value,
     as_2d,
     as_nonzero,
+    cell_float,
     cell_text,
     cell_value,
     clean_paired_arrays,
@@ -51,6 +53,7 @@ from .calc_functions_util import (
     found_cell,
     from_complex,
     is_calc_error,
+    is_case,
     is_number,
     is_empty_in,
     least_squares,
@@ -110,6 +113,7 @@ __all__ = [
     "ipmt",
     "irr",
     "isblank",
+    "is_case",
     "iserr",
     "iserror",
     "iserror_raised",
@@ -552,7 +556,7 @@ def _parity(val: Any) -> int | None:
     """
     try:
         # int(nan) raises ValueError, which the handler below already turns into not-even / not-odd
-        return int(float(cell_value(val)))
+        return int(cell_float(val))
     except (ValueError, TypeError, OverflowError):
         return None
 
@@ -848,7 +852,7 @@ def lookup(lookup_val: Any, *args: Any) -> Any:
     # not become the text "None". A miss is #N/A, not Python None.
     if not args:
         return "#N/A"
-    lookup_val = cell_value(lookup_val)
+    lookup_val = cell_value(aggregate_value(lookup_val))
     err = first_error([lookup_val])
     if err is not None:
         return err
