@@ -775,7 +775,9 @@ _DANGEROUS_SYS_FUNCTIONS = frozenset({
 })
 # Calling these constructs a code, function or cell object, and C code such as map can call them unguarded.
 _DANGEROUS_TYPE_OBJECTS = (CodeType, FunctionType, FrameType, CellType, TracebackType)
-_PROCESS_CALLABLE_NAMES = frozenset({"create_subprocess_exec", "create_subprocess_shell", "ProcessPoolExecutor"})
+_PROCESS_CALLABLE_NAMES = frozenset({
+    "create_subprocess_exec", "create_subprocess_shell", "subprocess_exec", "subprocess_shell", "ProcessPoolExecutor",
+})
 # asyncio entry points that open a socket through asyncio's own globals.
 _NETWORK_CALLABLE_NAMES = frozenset({
     "open_connection",

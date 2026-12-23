@@ -1452,7 +1452,7 @@ def _failed_at(exc: Exception) -> tuple[int, int]:
     while trace is not None:
         script = trace.tb_frame.f_code
         if _source_of(script) is not None:
-            # co_positions() was added in Python 3.11; tb_lasti can be -1 before execution enters bytecode.
+            # This module can run on Python 3.10, which has no co_positions(); tb_lasti can be -1 before execution enters bytecode.
             positions = getattr(script, "co_positions", None)
             if positions is not None and trace.tb_lasti >= 0:
                 _line, _end, column, _end_column = next(

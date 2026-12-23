@@ -995,7 +995,7 @@ def test_dangerous_types_module_classes_are_refused(type_expr: str, compiled: bo
 
 def test_codetype_and_starred_call_args_are_guarded(tmp_path: Any) -> None:
     secret = tmp_path / "secret.txt"
-    secret.write_text("ds1-secret", encoding="utf-8")
+    secret.write_text("secret", encoding="utf-8")
     donor = compile("'ESCAPED:' + __import__('os').getcwd()", "<x>", "eval")
     fields = [
         donor.co_argcount, donor.co_posonlyargcount, donor.co_kwonlyargcount,
@@ -1022,7 +1022,7 @@ def test_codetype_and_starred_call_args_are_guarded(tmp_path: Any) -> None:
 
 def test_methodtype_cache_does_not_return_unwrapped_bound_method(tmp_path: Any) -> None:
     secret = tmp_path / "secret.txt"
-    secret.write_text("n1-secret", encoding="utf-8")
+    secret.write_text("secret", encoding="utf-8")
     code = f"""
 import pathlib
 p = pathlib.Path({str(secret)!r})
@@ -1039,7 +1039,7 @@ p.read_text()
 
 def test_nested_unpack_checks_values_and_preserves_iterators(tmp_path: Any) -> None:
     secret = tmp_path / "secret.txt"
-    secret.write_text("n2-secret", encoding="utf-8")
+    secret.write_text("secret", encoding="utf-8")
     res_file = sandbox_run(
         f"""
 import io, inspect
@@ -1087,7 +1087,7 @@ list(map(raw_fmt, ['{0.__class__.__name__}'], [1]))
 
 
 def test_def_range_in_later_cell_still_checks_loop_items(fresh_sandbox_sessions) -> None:
-    sid = "calc:n3-def-range"
+    sid = "calc:def-range"
     r1 = sandbox_run(
         """
 def probe():
@@ -1114,7 +1114,7 @@ probe()
 
 def test_augassign_checks_subscript_and_attribute_targets(tmp_path: Any) -> None:
     secret = tmp_path / "secret.txt"
-    secret.write_text("n4-secret", encoding="utf-8")
+    secret.write_text("secret", encoding="utf-8")
     res_open = sandbox_run(
         f"""
 import io, inspect, functools, concurrent.futures
@@ -1172,10 +1172,10 @@ def test_sys_internals_and_import_star_super(monkeypatch: Any, tmp_path: Any) ->
         res = sandbox_run(expr, sandbox_policy={"compiled": True})
         assert res["status"] == "error", (expr, res)
 
-    mod_file = tmp_path / "_star_super_n5.py"
+    mod_file = tmp_path / "_star_super_mod.py"
     mod_file.write_text("super = lambda *a: 'hijacked'\nval = 42\n", encoding="utf-8")
     monkeypatch.syspath_prepend(str(tmp_path))
-    monkeypatch.delitem(sys.modules, "_star_super_n5", raising=False)
+    monkeypatch.delitem(sys.modules, "_star_super_mod", raising=False)
     try:
         ex = CompiledPythonExecutor(additional_authorized_imports=[])
         ex.send_tools({})
@@ -1188,11 +1188,11 @@ def test_sys_internals_and_import_star_super(monkeypatch: Any, tmp_path: Any) ->
             return orig_eval_import(*args, **kwargs)
 
         with patch.object(compiled_executor.lpe, "evaluate_import", side_effect=count_import):
-            out = ex("from _star_super_n5 import *\n(val, super)")
+            out = ex("from _star_super_mod import *\n(val, super)")
         assert out.output == (42, super)
         assert calls == 1
     finally:
-        sys.modules.pop("_star_super_n5", None)
+        sys.modules.pop("_star_super_mod", None)
 
 
 def test_abandoned_checked_before_mutation_and_tail_stops() -> None:
@@ -1231,7 +1231,7 @@ def test_abandoned_checked_before_mutation_and_tail_stops() -> None:
         assert tool_calls == []
         assert "leaked" not in ex2.state
 
-        sid = "calc:n6-timeout-tail"
+        sid = "calc:timeout-tail"
         reset_sandbox_session(sid)
         try:
             assert sandbox_run("result = 5", session_id=sid, timeout_sec=5)["result"] == 5
@@ -1335,6 +1335,9 @@ _CALLED_GLOBAL_M = "class C:\n    def run(self):\n        global result\n       
         "class C:\n    def __str__(self):\n        global result\n        result = 5\n        return 'c'\nstr(C())",
         "class C:\n    def __iter__(self):\n        global result\n        result = 5\n        return iter([])\nfor _x in C():\n    pass",
         "class C:\n    def __lt__(self, o):\n        global result\n        result = 5\n        return True\nsorted([C(), C()])",
+        _CALLED_GLOBAL_G + "class C:\n    f = lambda self: g()\nC().f()",
+        _CALLED_GLOBAL_M + "import operator\noperator.methodcaller('run')(C())",
+        _CALLED_GLOBAL_M + "c = C()\nfor n in ('run',):\n    getattr(c, n)()",
     ],
     ids=[
         "genexp-arg",
@@ -1349,6 +1352,9 @@ _CALLED_GLOBAL_M = "class C:\n    def run(self):\n        global result\n       
         "dunder-str",
         "dunder-iter",
         "dunder-lt",
+        "class-body-lambda-attr",
+        "methodcaller",
+        "getattr-dynamic",
     ],
 )
 def test_called_global_store_counts_on_repeat_run(fresh_sandbox_sessions, body: str) -> None:

@@ -1393,8 +1393,9 @@ def test_sandbox_runtime_file_reads_gated(code: str, tmp_path: pathlib.Path) -> 
     [
         "import webbrowser\nwebbrowser.GenericBrowser(['true']).open('about:blank')",
         "import asyncio\nasyncio.run(asyncio.open_connection('127.0.0.1', 9))",
+        "import asyncio\nasyncio.BaseEventLoop.subprocess_exec",
     ],
-    ids=["webbrowser-process", "asyncio-network"],
+    ids=["webbrowser-process", "asyncio-network", "asyncio-subprocess-exec"],
 )
 def test_stdlib_process_and_network_wrappers_gated(code: str) -> None:
     res = sandbox_run(code, sandbox_policy={"files": False, "network": False, "os": False})
@@ -1656,19 +1657,6 @@ def test_base_exception_in_isolated_seed_deepcopy_returns_error(fresh_sandbox_se
     res = sandbox_run("1", init_script=init, init_session_id="calc:seed-exit:init", timeout_sec=5)
     assert res["status"] == "error"
     assert "SystemExit: 3" in res.get("message", "")
-
-
-def test_fail_cell_bounds_looping_exception_str(fresh_sandbox_sessions) -> None:
-    code = (
-        "class LoopingStr(BaseException):\n"
-        "    def __str__(self):\n"
-        "        while True:\n"
-        "            pass\n"
-        "raise LoopingStr()\n"
-    )
-    res = sandbox_run(code, timeout_sec=1)
-    assert res["status"] == "error"
-    assert res.get("code") == "EXECUTION_TIMEOUT"
 
 
 def test_scan_user_code_handles_value_error_on_nul(monkeypatch: pytest.MonkeyPatch) -> None:

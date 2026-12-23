@@ -597,16 +597,9 @@ def _collect_ast_uses(roots: Iterable[ast.AST]) -> tuple[set[str], set[str], lis
             if node.value is not None:
                 pending.append(node.value)
             continue
-        if isinstance(node, ast.Call):
-            if (
-                isinstance(node.func, ast.Name)
-                and node.func.id == "getattr"
-                and len(node.args) >= 2
-                and isinstance(node.args[1], ast.Constant)
-                and isinstance(node.args[1].value, str)
-            ):
-                attrs.add(node.args[1].value)
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.isidentifier():
+            attrs.add(node.value)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
             used.add(node.id)
         elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
             attrs.add(node.attr)
@@ -699,7 +692,7 @@ def _called_global_stores(code: str, tree: ast.Module) -> set[str]:
                 progressed = True
         for entry in list(waiting_lambdas):
             lambda_name, fn = entry
-            if lambda_name in used:
+            if lambda_name in used or lambda_name in used_attrs:
                 waiting_lambdas.remove(entry)
                 absorb_uses([fn.body])
                 progressed = True
