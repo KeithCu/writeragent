@@ -701,3 +701,62 @@ def test_rewriting_word_lists_keeps_rule_list_id_and_merging_items_uno(ctx: Any)
             if recording:
                 accept_all_changes(doc, ctx)
             assert look(doc) == expected, recording
+
+
+@native_test
+def test_rewriting_lists_keeps_separate_lists_explicit_list_id_and_nested_kind_uno(ctx: Any) -> None:
+    """Rewriting a list does not merge separate lists, override data-lo-list-id, or renumber nested bullets."""
+    cases = (
+        (
+            "ol_then_ul",
+            ("One", "Two"),
+            "<ol><li>A</li></ol><ul><li>B</li></ul>",
+            ("1.", ""),
+            None,
+        ),
+        (
+            "two_ols",
+            ("One", "Two"),
+            "<ol><li>A</li></ol><ol><li>B</li></ol>",
+            ("1.", "1."),
+            None,
+        ),
+        (
+            "fresh_list_id",
+            ("One", "Two"),
+            '<ol><li>A</li><li data-lo-list-id="freshAuto">B</li></ol>',
+            ("1.", "1."),
+            (1, "freshAuto"),
+        ),
+        (
+            "nested_ul_in_ol",
+            ("One", "Two", "Three"),
+            "<ol><li>A<ul><li>B</li></ul></li><li>C</li></ol>",
+            ("1.", "", "2."),
+            None,
+        ),
+    )
+    for recording in (False, True):
+        for label, old_items, content, expected_labels, expected_list_id in cases:
+            with TestingFactory.native_doc(ctx, reuse=False) as doc:
+                text = doc.getText()
+                reset_body(doc, ctx, "Before", *old_items, "After")
+                for para in body_paragraphs(text)[1 : 1 + len(old_items)]:
+                    para.setPropertyValue("NumberingStyleName", "Numbering 123")
+                with review_mode("off"):
+                    doc.setPropertyValue("RecordChanges", recording)
+                    res = ApplyDocumentContent().execute(
+                        native_writer_tool_context(doc, ctx),
+                        target="search",
+                        old_content="\n".join(old_items),
+                        content=content,
+                    )
+                assert res["status"] == "ok", (label, recording, res)
+                if recording:
+                    accept_all_changes(doc, ctx)
+                new_paras = body_paragraphs(text)[1:-1]
+                labels = tuple(para.getPropertyValue("ListLabelString") for para in new_paras)
+                assert labels == expected_labels, (label, recording, labels)
+                if expected_list_id is not None:
+                    item_idx, list_id = expected_list_id
+                    assert new_paras[item_idx].getPropertyValue("ListId") == list_id, (label, recording)

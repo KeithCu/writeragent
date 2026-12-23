@@ -81,14 +81,17 @@ def _direct_list_tag(cursor: Any) -> str | None:
 def _rejoin_first_list(
     model: Any,
     elems: Sequence[Any],
-    explicit_auto_rules: Collection[str] = (),
+    content: str,
+    explicit_auto_rules: Collection[str],
 ) -> None:
     """Put later items of a kept-layout list back onto the first item's list rule and ``ListId``.
 
     ``SwHTMLParser::NewNumberBulletListItem`` (``sw/source/filter/html/htmlnumreader.cxx``)
     gives every item after the first a fresh automatic numbering rule shared by the whole
-    list (including nested levels), while a later list gets a different rule. Setting
-    ``ListId`` and ``NumberingStyleName`` together keeps the imported ``NumberingLevel``.
+    list (including nested levels). Setting ``ListId`` and ``NumberingStyleName`` together
+    keeps the imported ``NumberingLevel``. An item whose ``data-lo-list-id`` names another
+    list stays in that list, and an item keeps its imported rule when the first item's rule
+    would turn its bullet into a number or its number into a bullet.
     """
     if len(elems) < 2 or not supports_service(elems[0], "com.sun.star.text.Paragraph"):
         return
@@ -105,14 +108,23 @@ def _rejoin_first_list(
         or auto_rule in html_export.named_list_styles(model)
     ):
         return
+    records = html_import_styles.extract_block_lo_styles(content).records
+    names = ("ListId", "NumberingStyleName")
     with record_changes.record_changes(model, False):
-        for el in elems[1:]:
+        for idx, el in enumerate(elems[1:], start=1):
             if (
                 not supports_service(el, "com.sun.star.text.Paragraph")
                 or el.getPropertyValue("NumberingStyleName") != auto_rule
             ):
                 break
-            el.setPropertyValues(("ListId", "NumberingStyleName"), (list_id, num_style))
+            asked_id = records[idx].list_id if idx < len(records) else None
+            if asked_id and asked_id != list_id:
+                continue
+            imported = el.getPropertyValues(names)
+            numbered = bool(el.getPropertyValue("ListLabelString"))
+            el.setPropertyValues(names, (list_id, num_style))
+            if bool(el.getPropertyValue("ListLabelString")) != numbered:
+                el.setPropertyValues(names, imported)
 
 
 def _host_styles(rng: Any) -> list[html_import_styles.HostStyle | None]:
@@ -489,10 +501,12 @@ def _replace_whole_paragraphs(
     (``sw/source/core/txtnode/ndtxt.cxx``) forcing ``SetCountedInList(true)`` and
     resetting restart flags on the tail. ``keep_layout`` preserves layout and
     uniform font when the first imported block is plain ``<p>``/text, a block
-    naming the host's style, or a same-kind list with 1 or as many items as the
-    replaced old list paragraphs (in which case later items of that list also
-    take the first item's ``ListId`` and ``NumberingStyleName``), while other
-    headings, lists, tables, and differently styled blocks reset layout. When
+    naming the host's style, or a same-kind list that is the only list in the
+    content and has 1 or as many items as the replaced old list paragraphs (in
+    which case later items of that list also take the first item's ``ListId``
+    and ``NumberingStyleName`` unless they ask for another list or would change
+    between bullet and number), while other headings, lists, tables, and
+    differently styled blocks reset layout. When
     the first paragraph keeps its layout, it gets its saved direct
     paragraph properties back, and each later paragraph gets back the properties
     of the old paragraph at the same position under the rules of
@@ -664,7 +678,7 @@ def _replace_whole_paragraphs(
     if same_kind_list:
         if new_elems is None:
             new_elems = elements_in_span(text_obj, anchor, cursor, skip=skip)
-        _rejoin_first_list(model, new_elems, auto_list_rules.values())
+        _rejoin_first_list(model, new_elems, content, auto_list_rules.values())
     if kept_fields is not None and report.added_content:
         field_restore.restore_flattened_fields(
             model,

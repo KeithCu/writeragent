@@ -1580,3 +1580,13 @@ def test_text_directly_in_a_div_takes_its_own_slot():
     assert [record.style for record in records] == [None, "Quotations", None, "Caption"]
     offsets, _saw_table = block_slot_insert_offsets(html)
     assert [html[at : at + 5] for at in offsets if at is not None] == ["Intro", "Said<", "After", "Last<"]
+
+
+def test_first_block_keeps_layout_requires_single_list() -> None:
+    """Multiple top-level lists reset layout; one list (including nested items) keeps it."""
+    keeps = html_import_styles.first_block_keeps_layout
+    assert keeps("<ol><li>A</li><li>B</li></ol>", "Standard", "ol", 2) is True
+    assert keeps("<ol><li><p>A</p></li><li><p>B</p></li></ol>", "Standard", "ol", 2) is True
+    assert keeps("<ol><li>A<ul><li>B</li></ul></li><li>C</li></ol>", "Standard", "ol", 3) is True
+    assert keeps("<ol><li>A</li></ol><ol><li>B</li></ol>", "Standard", "ol", 2) is False
+    assert keeps("<ol><li>A</li></ol><ul><li>B</li></ul>", "Standard", "ol", 2) is False

@@ -244,6 +244,8 @@ class BlockRecord:
     list_level: int | None = None
     list_unnumbered: bool = False
     in_list: bool = False
+    # 1-based position of the outermost <ol>/<ul> holding this block; 0 outside a list.
+    list_no: int = 0
     filled: bool = False
     # A tag that names no paragraph style of its own, as <h1> or <pre> does.
     plain: bool = False
@@ -280,6 +282,7 @@ class BlockRecord:
             self.list_unnumbered = True
         if other.in_list:
             self.in_list = True
+            self.list_no = other.list_no
         self.plain = self.plain and other.plain
 
 
@@ -322,6 +325,7 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
         self.records: list[BlockRecord] = []
         self.skipped_para: list[str] = []
         self._list_depth: int = 0
+        self._list_count: int = 0
         # Open block-level elements: _OpenBlock(tag, shared?), or _OpenBlock(tag, None) for a transparent <div>.
         self._open: list[_OpenBlock] = []
         self._box_next: bool = False
@@ -430,6 +434,7 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
             list_level=self._list_level_of(attrs),
             list_unnumbered=self._list_unnumbered_of(attrs),
             in_list=in_list,
+            list_no=self._list_count if in_list else 0,
             plain=tag in ("p", "li", "div", _TEXT_SLOT),
         )
         parent = self._open[-1] if self._open else None
@@ -519,6 +524,8 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
             self._out.append(_strip_data_lo_attrs(raw))
             return
         if self._table_depth == 0 and t in ("ol", "ul"):
+            if self._list_depth == 0:
+                self._list_count += 1
             self._list_depth += 1
         if self._table_depth == 0 and t == "hr":
             self._emit_hr(attrs, raw)
@@ -1075,15 +1082,20 @@ def first_block_keeps_layout(
     Inspects the first block tag found by ``BLOCK_MARKUP_RE.search`` (so a wrapper
     like ``<div><p>...</p></div>`` or prose before a heading is classed by that first
     tag). Returns True for text or ``<p>`` without ``data-lo-style``, a list of the
-    same kind with 1 or *list_items* items, or a block naming *style* itself (its
-    ``data-lo-style`` token, or ``<h2>`` for ``Heading 2``). Any other first block
-    (another style, a list, a table) brings its own layout.
+    same kind with 1 or *list_items* items when it is the only list in *content*, or a
+    block naming *style* itself (its ``data-lo-style`` token, or ``<h2>`` for
+    ``Heading 2``). Any other first block (another style, a list, a table) brings its
+    own layout.
     """
     match = BLOCK_MARKUP_RE.search(content)
     tag = match.group()[1:].lower() if match else "p"
-    if tag == list_tag and len(_LIST_ITEM_RE.findall(content)) in (1, list_items):
+    records = extract_block_lo_styles(content, track_lists=True).records
+    if (
+        tag == list_tag
+        and len(_LIST_ITEM_RE.findall(content)) in (1, list_items)
+        and all(r.list_no <= 1 for r in records)
+    ):
         tag = "p"
-    records = extract_block_lo_styles(content).records
     token = records[0].style if records else None
     if token is None and re.fullmatch("h[1-6]", tag):
         token = f"Heading{tag[1]}"
