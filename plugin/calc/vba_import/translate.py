@@ -185,8 +185,8 @@ class _Function:
         self.positive: set[str] = set()  # loop counters that are 1 or more, inside their loop
         self.local_constants: dict[str, Variable] = {}
         self.writes_numbers = False  # as text, here or in a function that it calls
-        functions = translator.project.functions
-        self.called = {python_name(functions[name][0].name) for s in statements(procedure.body) for name in names_in(*read_expressions(s)) if name in functions}
+        project = translator.project
+        self.called = {python_name(project.functions[name][0].name) for s in statements(procedure.body) for name in names_in(*read_expressions(s)) if project.sees(name, module)}
         self.collect_names()
         returning = with_returns(procedure.body, self.me)
         self.keeps_result = returning is None  # a variable holds the answer
@@ -364,7 +364,7 @@ class _Function:
             return self.held[name]
         if isinstance(node, Call) and name == "iif" and len(node.args) == 3:
             return self.possible(node.args[1]) | self.possible(node.args[2])
-        callee = self.translator.prepared(name) if name in self.translator.project.functions and name not in self.names else None
+        callee = self.translator.prepared(name) if self.translator.project.sees(name, self.module) and name not in self.names else None
         if callee is not None and callee.me in callee.held:
             return callee.held[callee.me]
         kind = self.kind(node)
@@ -381,7 +381,7 @@ class _Function:
             return True
         if isinstance(node, Name):
             (name,) = names_in(node)
-            return self.is_untyped(name) if name in self.names else name in self.translator.project.functions and self.is_variant(Call(node, ()))
+            return self.is_untyped(name) if name in self.names else self.translator.project.sees(name, self.module) and self.is_variant(Call(node, ()))
         if isinstance(node, Unary):
             return self.is_variant(node.operand)
         if isinstance(node, Binary):
@@ -391,7 +391,7 @@ class _Function:
         called = function_name(node.target)
         if called in self.names and called != self.me:
             return self.is_untyped(called)
-        if called in self.translator.project.functions:
+        if self.translator.project.sees(called, self.module):
             return self.translator.project.functions[called][0].type in (None, "variant")
         if called is None:  # Split(s)(0) is a String
             return not (isinstance(node.target, Call) and function_name(node.target.target) == "split")
@@ -481,7 +481,7 @@ class _Function:
             return Kind.FLAG
         if self.kinds.get(name) is Kind.ARRAY:
             return Kind.NUMBER
-        if name in self.translator.project.functions:
+        if self.translator.project.sees(name, self.module):
             callee = self.translator.prepared(name)
             if callee is None or index >= len(callee.procedure.params):
                 return Kind.FLAG
@@ -585,7 +585,7 @@ class _Function:
             return self.element_kind(node.target) if isinstance(node.target, Call) else Kind.ANY
         if self.kinds.get(name) is Kind.ARRAY:
             return self.elements.get(name)
-        if name in self.translator.project.functions:
+        if self.translator.project.sees(name, self.module):
             callee = self.translator.prepared(name)
             if callee is None:  # it is being worked out now: the function calls itself
                 return DECLARED[self.procedure.type].kind if name == self.me and self.procedure.type else Kind.ANY if name != self.me else None
@@ -692,7 +692,7 @@ class _Function:
                 if self.constants.setdefault(needed, its_line) != its_line:
                     raise Refused(f"two constants {needed}")
             return Code(python_name(constant.name).upper())
-        if name in self.translator.project.functions:
+        if self.translator.project.sees(name, self.module):
             return self.call_code(Call(node, ()))
         raise Refused(node.name)
 
@@ -709,7 +709,7 @@ class _Function:
         if (
             isinstance(call, Call)
             and name is not None
-            and name in self.translator.project.functions
+            and self.translator.project.sees(name, self.module)
             and (name not in self.names or (name == self.me and call is node and self.kinds.get(name) is not Kind.ARRAY))
         ):
             return self.user_call(name, call.args, counts=True)
@@ -739,7 +739,7 @@ class _Function:
             visited.add(name)
             return next((found for s in statements(self.procedure.body) if isinstance(s, Assign) and assigned_name(s) == name and (found := self.empty_callee(s.value, visited))), None)
         name = function_name(node.target) if isinstance(node, Call) else variable_key(node)
-        if (name not in self.names or name == self.me) and name in self.translator.project.functions:
+        if (name not in self.names or name == self.me) and self.translator.project.sees(name, self.module):
             callee = self.translator.prepared(name)
             return callee.procedure.name if callee is not None and callee.zero_for_empty else None
         return None
@@ -877,7 +877,7 @@ class _Function:
             return Code(self.element(name, args))
         if name in self.names and name != self.me:
             raise Refused(f"{self.spelled[name]}()")
-        if name in self.translator.project.functions:
+        if self.translator.project.sees(name, self.module):
             return self.user_call(name, args)
         if name in CONVERSIONS and len(args) == 1:
             return self.converted(CONVERSIONS[name], args[0])

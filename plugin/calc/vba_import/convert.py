@@ -53,8 +53,10 @@ _BLOCK_RE = re.compile(rf"\n*{_START}\n.*?{_END}\n?", re.DOTALL)
 _CELL_RE = re.compile(r"\s*(?:\$?(?:'(?P<quoted>(?:[^']|'')+)'|(?P<sheet>\w+))\.)?(?P<cell>\$?[A-Z]{1,3}\$?[0-9]+)(?P<end>:\$?[A-Z]{1,3}\$?[0-9]+)?\s*")
 # Functions that give a range, also to a function that wants one.
 _GIVES_RANGE_RE = re.compile(r"\s*(?:CHOOSE|INDEX|INDIRECT|OFFSET)\s*", re.IGNORECASE)
-# What a range name stands for, when that does not depend on the cell that uses the name.
-_FIXED_RE = re.compile(r"\$?(?:'(?:[^']|'')+'|\w+)\.\$[A-Z]{1,3}\$[0-9]+(?::\$[A-Z]{1,3}\$[0-9]+)?")
+# What a range name stands for, when that does not depend on the cell that uses the name. Without $ before
+# the sheet, the name follows the sheet of that cell, and getReferredCells answers for the name's own
+# position (ScNamedRangeObj::getReferredCells, sc/source/ui/unoobj/nameuno.cxx).
+_FIXED_RE = re.compile(r"\$(?:'(?:[^']|'')+'|\w+)\.\$[A-Z]{1,3}\$[0-9]+(?::\$[A-Z]{1,3}\$[0-9]+)?")
 # An argument that is a logical value. =PY() gets 1 or 0 for it, and VBA counts True as -1.
 _LOGICAL_RE = re.compile(r"\s*(?:TRUE|FALSE|NOT|AND|OR|XOR|EXACT|IS(?:BLANK|ERR|ERROR|EVEN|FORMULA|LOGICAL|NA|NONTEXT|NUMBER|ODD|REF|TEXT))\s*|.*[<>=].*", re.DOTALL | re.IGNORECASE)
 _DATE_FORMAT, _LOGICAL_FORMAT = 6, 1024  # com.sun.star.util.NumberFormat: DATE and TIME, to VBA both are dates

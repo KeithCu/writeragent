@@ -15,7 +15,7 @@ import zipfile
 import pytest
 
 from plugin.calc.vba_import import dialog
-from plugin.calc.vba_import.convert import NotConverted, Outcome, Plan, _defined_names, _new_script, _with_callers, _without_block, _Workbook
+from plugin.calc.vba_import.convert import NotConverted, Outcome, Plan, _FIXED_RE, _defined_names, _new_script, _with_callers, _without_block, _Workbook
 from plugin.calc.vba_import.dialog import report
 from plugin.calc.vba_import.kinds import Kind
 from plugin.calc.vba_import.parser import parse_module
@@ -266,3 +266,17 @@ def test_the_dialog_says_when_nothing_was_changed_because_undo_is_off():
     ):
         dialog.show_vba_dialog(ctx, frame)
     msgbox.assert_called_once_with(ctx, "Convert VBA Functions to Python", undo_unavailable_user_message())
+
+
+@pytest.mark.parametrize(
+    ("content", "is_fixed"),
+    [
+        ("$Sheet1.$A$1", True),
+        ("$'My rates'.$A$1:$B$9", True),
+        ("Sheet1.$A$1", False),  # without $ the sheet is relative: used on Sheet2, this name is Sheet2.A1
+        ("'My rates'.$A$1:$B$9", False),
+        ("$Sheet1.$A1", False),
+    ],
+)
+def test_a_name_with_a_relative_sheet_stands_for_other_cells(content, is_fixed):
+    assert (_FIXED_RE.fullmatch(content) is not None) is is_fixed

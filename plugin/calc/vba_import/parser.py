@@ -38,6 +38,7 @@ from plugin.calc.vba_import.nodes import (
     Module,
     Name,
     NamedArg,
+    Node,
     Number,
     ObjectExpr,
     Omitted,
@@ -53,6 +54,7 @@ from plugin.calc.vba_import.nodes import (
     Unary,
     Variable,
     With,
+    children,
     key,
 )
 
@@ -109,10 +111,13 @@ _NOT_LABELS = frozenset("beep do end loop next return stop wend else".split())
 # "Attribute Tax.VB_Description = …" is in exported modules; the VBA editor does not show it.
 _ATTRIBUTE_RE = re.compile(r"\s*Attribute\s+[\w.]*VB_", re.IGNORECASE)
 _CONTINUED_RE = re.compile(r"(?:^|[ \t])_[ \t]*$")
-_HEADER_RE = re.compile(r"\s*(?:(?:public|private|friend|global)\s+)?(?P<static>static\s+)?(?P<kind>sub|function|property\s+(?:get|let|set))\s+(?=(?P<name>[^\W\d]\w*))", re.IGNORECASE)
+_HEADER_RE = re.compile(r"\s*(?:(?:public|(?P<private>private)|friend|global)\s+)?(?P<static>static\s+)?(?P<kind>sub|function|property\s+(?:get|let|set))\s+(?=(?P<name>[^\W\d]\w*))", re.IGNORECASE)
 # "End Function", also behind a colon that is not in a text or a comment.
 _END_RE = re.compile(r"""(?P<before>(?:(?!\s*rem\b)(?:[^'":]|"[^"]*")*:)*)\s*end\s+(?:sub|function|property)\s*(?:'.*)?$""", re.IGNORECASE)
 _DIRECTIVE_RE = re.compile(r"\s*#\s*(?P<word>if|elseif|else|end|const)\b", re.IGNORECASE)
+# The code that reads the tree calls itself for each level of it, up to five calls for one level,
+# and Python stops at 1000 calls inside each other. What nests deeper than this is refused.
+_DEEPEST = 150
 
 
 def _tokens(text: str, line: int) -> Iterator[Token]:
@@ -579,7 +584,7 @@ class _Parser:
         test = LoopTest("while", self.expression())
         body = self.block(("wend",))
         self.expect("wend")
-        return Do(line, test, None, body)
+        return Do(line, test, None, body, is_while=True)
 
 
 _READERS: dict[str, Callable[[_Parser, int], Stmt]] = {
@@ -602,11 +607,21 @@ _READERS: dict[str, Callable[[_Parser, int], Stmt]] = {
 }
 
 
+def _check_depth(line: int, *nodes: Node | None) -> None:
+    """Refuse *nodes* that nest deeper than `_DEEPEST` levels. It is a loop, because it has to work on a tree that is too deep to call oneself through."""
+    level = [node for node in nodes if node is not None]
+    for _level in range(_DEEPEST):
+        level = [child for node in level for child in children(node)]
+        if not level:
+            return
+    raise VbaSyntaxError(line, "a very long expression")
+
+
 def _read_procedure(header: re.Match[str], lines: list[tuple[int, str]]) -> Procedure:
     """The procedure on *lines*, from its header to the line before ``End Function``."""
     first, text = lines[0]
     signature = text[header.end() :]
-    procedure = Procedure(header["kind"].split()[0].lower(), header["name"], first, is_static=bool(header["static"]))
+    procedure = Procedure(header["kind"].split()[0].lower(), header["name"], first, is_static=bool(header["static"]), is_private=bool(header["private"]))
     try:
         tokens: list[Token] = []
         for number, text in [(first, signature), *lines[1:]]:
@@ -618,7 +633,11 @@ def _read_procedure(header: re.Match[str], lines: list[tuple[int, str]]) -> Proc
         parser.signature(procedure)
         if not parser.at_statement_end():
             raise parser.fail()
-        procedure.body = parser.block()
+        _check_depth(first, *(parameter.default for parameter in procedure.params))
+        body = parser.block()
+        for statement in body:
+            _check_depth(statement.line, statement)
+        procedure.body = body
     except VbaSyntaxError as error:
         procedure.problem = error.problem
     return procedure
@@ -651,6 +670,7 @@ def _read_module_line(module: Module, parser: _Parser, is_conditional: bool) -> 
         if is_conditional:
             return
         constants = {key(constant.name): constant for constant in parser.comma_list(parser.constant)}
+        _check_depth(0, *(constant.value for constant in constants.values()))
         module.constants.update(constants)
         module.private |= set() if is_public else constants.keys()
     elif is_declaration:
@@ -661,16 +681,21 @@ def _read_enum(module: Module, lines: list[str], is_private: bool) -> None:
     """The members of an Enum are constants that count up from 0 or from the last given value. Which side of an #If counts is not known."""
     if any(_DIRECTIVE_RE.match(text) for text in lines):
         return
-    value: Expr | None = None
+    start: Expr = Number("0")  # the last value that is written out
+    steps = -1  # members since then
     for text in lines:
         parser = _Parser(list(_tokens(text, 0)))
         if parser.peek().kind != "name":
             continue
         name = parser.take().text
+        steps += 1
         if parser.accept("="):
-            value = parser.expression()
+            start, steps = parser.expression(), 0
+            _check_depth(0, start)
+        if isinstance(start, Number) and start.text.isdigit():
+            value: Expr = Number(str(int(start.text) + steps))
         else:
-            value = Number("0") if value is None else Binary("+", value, Number("1"))
+            value = Binary("+", start, Number(str(steps))) if steps else start
         module.constants[key(name)] = Variable(name, "long", value=value)
         module.private |= {key(name)} if is_private else set()
 

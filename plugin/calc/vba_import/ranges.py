@@ -53,10 +53,10 @@ def range_parameters(project: Project) -> dict[str, set[str]]:
     changed = True
     while changed:
         changed = False
-        for name, (procedure, _module) in project.functions.items():
+        for name, (procedure, module) in project.functions.items():
             for node in walk(*procedure.body):
                 callee = function_name(node.target) if isinstance(node, Call) else None
-                if not isinstance(node, Call) or callee is None or callee not in ranges:
+                if not isinstance(node, Call) or callee is None or not project.sees(callee, module):
                     continue
                 for argument, parameter in zip(node.args, project.functions[callee][0].params, strict=False):
                     if (passed := variable_key(argument)) in may_be[name] - ranges[name] and key(parameter.name) in ranges[callee]:

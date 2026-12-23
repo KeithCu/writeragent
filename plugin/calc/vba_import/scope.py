@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+from typing import TypeGuard, final
 
 from plugin.calc.vba_import.kinds import BUILTINS
 from plugin.calc.vba_import.nodes import (
@@ -42,7 +43,6 @@ from plugin.calc.vba_import.nodes import (
 )
 from plugin.calc.vba_import.parser import split_type_suffix
 from plugin.framework.i18n import _
-from typing import final
 
 
 class Reason(Enum):
@@ -188,6 +188,17 @@ class Project:
         """The Const or Enum member *name* that code in *module* sees, with its module; its own one hides the others."""
         return next(((m.constants[name], m) for m in (module, *self.modules) if name in m.constants and (m is module or name not in m.private)), None)
 
+    def sees(self, name: str | None, module: Module) -> TypeGuard[str]:
+        """Whether *name* is a function of the workbook that code in *module* can call.
+
+        Only its own module sees a Private function. A name that two functions have is seen everywhere,
+        because which of them a module means is not worked out: its callers are refused with it.
+        """
+        if name not in self.functions:
+            return False
+        procedure, owner = self.functions[name]
+        return owner is module or not procedure.is_private or any(key(other.name) == name for other in self.repeated)
+
 
 @final
 class _Scope:
@@ -212,7 +223,7 @@ class _Scope:
                 self.types.update((key(variable.name), variable.type) for variable in statement.variables)
             elif isinstance(statement, (Assign, For, ForEach)):
                 target = statement.target if isinstance(statement, Assign) else statement.counter if isinstance(statement, For) else statement.variable
-                if isinstance(target, Name):
+                if isinstance(target, Name) and not target.name.startswith("["):  # [A1] = 1 writes to a cell
                     name = key(split_type_suffix(target.name)[0])
                     if name not in self.project.variables:
                         self.types.setdefault(name, None)
@@ -307,7 +318,7 @@ class _Scope:
             return
         if name in project.variables:
             self.add(Reason.STATE, source_name)
-        elif name in project.functions:
+        elif project.sees(name, self.module):
             self.calls.setdefault(name, self.line)
         elif name in project.others:
             self.add(Reason.CALLS, source_name)
@@ -332,7 +343,7 @@ class _Scope:
             if not (keys[0] in self.ranges and _RANGE_READS.issuperset(keys[1:])):
                 self.add(Reason.OBJECT, word)
         elif keys[0] in _FUNCTION_MODULES and len(names) == 2:
-            if key(split_type_suffix(names[1])[0]) in self.project.functions:  # VBA.Abs, where the workbook has an Abs of its own
+            if self.project.sees(key(split_type_suffix(names[1])[0]), self.module):  # VBA.Abs, where the workbook has an Abs of its own
                 self.add(Reason.NOT_YET, word)
             self.check_name(names[1])
         elif function_name(node) in BUILTINS:  # Application.Max

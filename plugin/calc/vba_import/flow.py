@@ -238,7 +238,7 @@ def loop_problems(body: Block, function: str) -> Iterator[tuple[int, str]]:
         for statement in block:
             if isinstance(statement, Exit) and statement.word in ("for", "do") and statement.word != innermost:
                 yield statement.line, f"Exit {statement.word.title()} from an inner loop"
-            loop = "for" if isinstance(statement, (For, ForEach)) else "do" if isinstance(statement, Do) else innermost
+            loop = "for" if isinstance(statement, (For, ForEach)) else ("while" if statement.is_while else "do") if isinstance(statement, Do) else innermost
             for inner in blocks_in(statement):
                 yield from exits(inner, loop)
 

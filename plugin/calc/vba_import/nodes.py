@@ -228,6 +228,9 @@ class Do(Stmt):
     before: LoopTest | None
     after: LoopTest | None
     body: Block
+    # While … Wend. Exit Do inside it leaves the Do around it: SbiParser::While opens no block
+    # (basic/source/comp/loops.cxx), so SbiParser::Exit (basic/source/comp/parser.cxx) finds the Do.
+    is_while: bool = False
 
 
 @dataclass(frozen=True)
@@ -289,6 +292,7 @@ class Procedure:
     name: str
     line: int
     is_static: bool = False
+    is_private: bool = False  # only code in its own module can call it
     params: tuple[Parameter, ...] = ()
     type: str | None = None
     returns_array: bool = False
