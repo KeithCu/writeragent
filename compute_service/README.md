@@ -20,7 +20,7 @@ python compute_service/server.py --host 127.0.0.1 --port 8000
 - `POST /v1/execute[?session_id={id}]` — `application/json` (peel one object) **or** `multipart/form-data` (`meta` + raw `code` + optional `init_script` + optional `data`). Same execute fields; same egress. Peel is the transitional wire; multipart is the preferred wire.
   Optional `calc_settings` (a JSON object: top-level key on the JSON body, or a `meta` key on multipart) is the document's settings block ([what it holds](../docs/calc/spreadsheet-to-python-import.md#the-document-settings-block)); without it the `calc.*` helpers use Calc's defaults. Merged Collabora does not send it yet.
   (`init_script` runs **once** per worker. Later cells are seeded from that namespace. Shared uses one key, `{session_id}:init`, so a changed script replaces the snapshot. Isolated keys on a hash of the script, so a changed script is a new key; old isolated snapshots stay until a per-worker LRU of 32 or the `max_tasks` recycle drops them. A shared request without a non-empty `init_script` drops a previous `{session_id}:init` and the shared namespace it seeded, so removing `PythonInitScript` recalculates against a clean namespace.)
-- `POST /v1/session/reset?session_id={id}` — optional `{ "id?" }` → `{ "id?", "status": "ok" }`. Query-only `session_id` (same L7 sticky reason as execute). Idempotent: unknown / already-gone is still `ok`. Merged Collabora does not call it yet, see [What Collabora sends](#what-collabora-sends).
+- `POST /v1/session/reset?session_id={id}` — optional `{ "id?" }` → `{ "id?", "status": "ok" }`. Query-only `session_id`. Idempotent: unknown / already-gone is still `ok`. Merged Collabora does not call it yet, see [What Collabora sends](#what-collabora-sends).
 - `POST /v1/session/sync?session_id={id}` and `POST /v1/session/results?session_id={id}` — geometric session: per-workbook cell mirror and long-polled sequential row-major pass runner (JSON only; query-only `session_id`).
 - Docker (hardened run flags): `./compute_service/start-docker.sh` — see **Production / Collabora Online** below.
 
@@ -183,7 +183,7 @@ Both formats work **now**. Dispatch is strictly `Content-Type`.
 | `application/json` (or missing) | One JSON object `{id?, code, data?, mode?, timeout_ms?, init_script?}` | Peel small keys; **forward the raw `data` value bytes** (no `json.loads` of the grid) | What merged Collabora sends; transitional. The walker/peel exists so we do not deserialize the nested grid. |
 | `multipart/form-data` (or other `multipart/*`) | Parts: `meta` (`application/json`: `id?`, `mode?`, `timeout_ms?`), `code` (raw UTF-8), optional `init_script` (raw UTF-8), optional `data` (raw JSON bytes) | Boundary-scan. `json.loads` **meta only** (64 KiB cap). Byte-cap and UTF-8-decode `code` and `init_script`. **Forward `data` bytes untouched** | **Preferred kit↔compute shape.** Control JSON, source, and the grid are separate MIME parts. |
 
-`session_id` stays on the URL (`?session_id=...`) for L7 affinity and selects shared vs isolated — not in the request body (`meta` or the peel object). Reserved namespaces (ending with `:init` or starting with `isolated:`) are rejected with `400 Bad Request`. `mode` in the body is legacy noise and is not validated.
+`session_id` stays on the URL (`?session_id=...`) and selects shared vs isolated — not in the request body (`meta` or the peel object). Reserved namespaces (ending with `:init` or starting with `isolated:`) are rejected with `400 Bad Request`. `mode` in the body is legacy noise and is not validated.
 
 **Why multipart:** cleaner framing (tiny control JSON vs source vs the grid blob). No custom JSON walker, and no JSON unescape of formula source on the HTTP host. Same “forward bytes, don’t re-serialize” win for the grid. That is the long-term wire we want between kit and this service.
 
@@ -212,7 +212,6 @@ Drops the shared sandbox and init companion for one workbook kernel. Reuses `For
 
 Intended caller is coolwsd: Reset Python Session and document close ([not merged yet](#what-collabora-sends)).
 
-- **Sticky routing:** `session_id` is **URL query only** (`POST /v1/session/reset?session_id={id}`), same L7 reason as `/v1/execute` — the request must hit the host that owns the kernel. Reject if `session_id` is only in the JSON body (or present in the body at all), or uses reserved prefixes/suffixes (`:init`, `isolated:`).
 - **Request body** (optional; empty body is fine):
   ```json
   { "id": "corr-1" }
@@ -298,15 +297,15 @@ Neither is `400` `MISSING_IMAGE_SOURCE` (not sent to the worker). Both is `400` 
 
 ### 5. Geometric Session (`POST /v1/session/sync` & `POST /v1/session/results`)
 
-Maintains a per-workbook mirror of `=PY()` cells in [`formula_mirror.py`](formula_mirror.py) and evaluates them sequentially in strict row-major order `(sheet, row, col)` on one dedicated runner thread per active session. Both routes require a non-reserved `?session_id={id}` URL query parameter (same L7 sticky routing as `/v1/execute`) and accept `application/json` only (multipart bodies return `400 BAD_REQUEST_BODY`).
+Maintains a per-workbook mirror of `=PY()` cells in [`formula_mirror.py`](formula_mirror.py) and evaluates them sequentially in strict row-major order `(sheet, row, col)` on one dedicated runner thread per active session. Both routes require a non-reserved `?session_id={id}` URL query parameter and accept `application/json` only (multipart bodies return `400 BAD_REQUEST_BODY`).
 
-Each `?session_id=` identifies one workbook session, which may or may not have synced `=PY()` cells attached. A workbook session with a cell mirror is a geometric session: its cells recalculate in row-major sheet order, and the mirror is held in memory by the replica that received the sync. A workbook that only calls `/v1/execute` has no mirror, so `/v1/session/results` answers `"unknown_session"` until a `/v1/session/sync` with `sync_id: 1` creates one. The URL already names the workbook, so entries in `cells`, `ops`, and `results` identify a cell by `[sheet, row, col]` alone.
+Each `?session_id=` identifies one workbook session, which may or may not have synced `=PY()` cells attached. A workbook session with a cell mirror is a geometric session: its cells recalculate in row-major sheet order, and the mirror is held in memory by the replica that received the sync. A workbook that only calls `/v1/execute` has no mirror, so `/v1/session/results` answers `"unknown_session"` until a full-snapshot `/v1/session/sync` (`partial` false or omitted) creates one. The URL already names the workbook, so entries in `cells`, `ops`, and `results` identify a cell by `[sheet, row, col]` alone.
 
 - **`POST /v1/session/sync?session_id={id}`** — applies cell-list updates (`cells`), cell ops (`set`, `delete`, simultaneous `move`), `init_script`, `run`, and `reset` without blocking on cell execution or session reset:
   ```json
   {
     "id": "corr-1",
-    "sync_id": 1,
+    "partial": false,
     "cells": [[0, 0, 0], [0, 2, 0], [0, 4, 2]],
     "ops": [
       {"op": "set", "cell": [0, 0, 0], "code": "x = data * 2; x", "data": 5, "waits_on": [], "seen": 0},
@@ -322,14 +321,14 @@ Each `?session_id=` identifies one workbook session, which may or may not have s
   {
     "id": "corr-1",
     "status": "ok",
-    "sync_id": 1,
     "pass_id": 1,
     "started": true,
     "missing": [[0, 4, 2]]
   }
   ```
-  - `status` is `"ok"`, `"unknown_session"` (`sync_id > 1` for an unknown or idle-expired session), or `"out_of_order"` (`sync_id != last + 1`, or a `delete`/`move` that misses the mirror or targets an occupied unmoved cell). Non-`"ok"` leaves the mirror unchanged and signals the client to refill with `sync_id: 1`.
-  - Refill (`sync_id: 1`) on a live session replaces the mirror, clears the result buffer and resets trim tracking, and continues `seq` monotonically.
+  - `status` is `"ok"`, `"unknown_session"` (`partial: true` for an unknown or idle-expired session), or `"out_of_order"` (a `delete`/`move` that misses the mirror or targets an occupied unmoved cell). Non-`"ok"` leaves the mirror unchanged and signals the client to resend a full snapshot with `partial` false or omitted.
+  - `partial` is an optional boolean, default `false`. `false` is a full snapshot (refill) that creates the mirror or replaces the live one; `true` is an incremental delta on a live session.
+  - A refill on a live session replaces the mirror, clears the result buffer and resets trim tracking, and continues `seq` monotonically.
   - Exceeding `max_mirror_cells` or `max_mirror_bytes` returns `413 MIRROR_TOO_LARGE` without mutating the mirror.
 
 - **`POST /v1/session/results?session_id={id}`** — long-polls up to `results_poll_sec` for cell results with `seq > after`, splicing each `"ok"` result's raw JSON value bytes directly via `dumps_cells_results`:
@@ -353,7 +352,7 @@ Each `?session_id=` identifies one workbook session, which may or may not have s
   - The result ring drops acknowledged entries (`seq <= after`), trims the oldest entries above `max(20000, 2 * max_mirror_cells)` entries (40 000 by default), and trims above `max_mirror_bytes` total result bytes (256 MiB by default).
   - Per-cell `status` is `"ok"` (with `"result"` and optional `"images"`), `"error"` (with `"error"`, including runtime errors and infrastructure faults such as `WORKER_CRASHED`), `"timeout"` (sandbox or host `EXECUTION_TIMEOUT`, with `"error"`), or `"skipped"` (no code arrived within `cell_wait_sec`).
   - When a mid-pass result carries `session_reset` after an earlier cell in the same pass left a live worker namespace (a worker reply with `result_json`, not a host-kill error), the runner reruns the pass once from its first cell (re-arming `reset_to_init` when `reset_namespace_per_pass` is enabled) so later cells regain bindings from earlier cells without leftover names from the resetting cell.
-  - When a session is idle-evicted while its runner is still inside a pool call, any reconnected `sync_id: 1` session for the same `session_id` waits for the evicted runner to exit before calling the pool.
+  - When a session is idle-evicted while its runner is still inside a pool call, any session recreated by a full snapshot for the same `session_id` waits for the evicted runner to exit before calling the pool.
   - A pass that cannot go on ends with an `"error"` result for every cell it has not answered, carrying the same error text: a failed `reset_session`, an unexpected runner error or pool call that raised (`INTERNAL_ERROR`), or a cell that no worker ran (`WORKER_POOL_BUSY`, `QUEUE_TIMEOUT`, `PAYLOAD_TOO_LARGE`, `WORKER_SPAWN_FAILED`, `WORKER_PIPE_BROKEN`, `SERVICE_SHUTDOWN`). Later cells do not run without the names an unrun cell defines, and the client sees no cell left busy. The next pass starts from the first cell again.
   - Long polls use a dedicated permit semaphore (`results_poll_permits = max(32, workers * 16)`) and dedicated listener headroom so waiting polls never starve `/v1/session/sync`, `/v1/execute`, `/v1/session/reset`, `/v1/vision`, or `/health`.
 
