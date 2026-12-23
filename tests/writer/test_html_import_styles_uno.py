@@ -7,17 +7,23 @@
 from __future__ import annotations
 
 import re
+import tempfile
+from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
+import uno
 from com.sun.star.awt.FontWeight import BOLD
 
 from plugin.doc.text_helpers import iter_elements
 from plugin.framework.config import get_config, save
+from plugin.framework.errors import ToolExecutionError
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import native_writer_tool_context, with_native_doc
-from plugin.writer import html_export
+from plugin.tests.testing_utils import TestingFactory, native_writer_tool_context, with_native_doc
+from plugin.writer import html_export, html_import
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.get_document_content import GetDocumentContent
+from tests.writer.corpus_fixture import para as docx_para, run as docx_run, write_docx
 from tests.writer.doc_builders import (
     accept_all_changes,
     body_paragraphs,
@@ -452,3 +458,217 @@ def test_text_formatting_of_a_whole_paragraph_survives_read_then_write_uno(ctx: 
         assert look(body_paragraphs(text)[0]) == before, (args, read)
         cell = doc.getTextTables().getByIndex(0).getCellByName("A1")
         assert look(next(iter_elements(cell.createEnumeration()))) == [("Order number", *formatting.values())], (args, read)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_normal_words_in_a_bold_heading_stay_normal_uno(ctx: Any, doc: Any) -> None:
+    """Normal-weight spans in a bold heading stay normal weight on search and full_document writes."""
+    for style, weight in (("Standard", 100.0), ("Heading 4", BOLD)):
+        doc.getStyleFamilies().getByName("ParagraphStyles").getByName(style).setPropertyValue("CharWeight", weight)
+    tctx = native_writer_tool_context(doc, ctx)
+    text = doc.getText()
+    text.setString("Before\rFees not refundable\rAfter")
+    body_paragraphs(text)[1].setPropertyValue("ParaStyleName", "Heading 4")
+    words = text.createTextCursorByRange(body_paragraphs(text)[1].getEnd())
+    words.goLeft(len("not refundable"), True)
+    words.setPropertyValue("CharWeight", 100.0)
+
+    def look() -> list[tuple[str, str, list[tuple[str, float]]]]:
+        return [
+            (
+                para.getString(),
+                para.getPropertyValue("ParaStyleName"),
+                [(run.getString(), run.getPropertyValue("CharWeight")) for run in iter_elements(para.createEnumeration())],
+            )
+            for para in body_paragraphs(text)
+        ]
+
+    before = look()
+    assert before[1][2] == [("Fees ", BOLD), ("not refundable", 100.0)]
+    styles = doc.getStyleFamilies().getByName("ParagraphStyles").getElementNames()
+    read = GetDocumentContent().execute(tctx, scope="full")["content"]
+    heading = read[read.index("<h4") : read.index("</h4>") + len("</h4>")]
+    for args in (
+        {"target": "search", "old_content": "Fees not refundable", "content": heading},
+        {"target": "full_document", "content": read},
+    ):
+        res = ApplyDocumentContent().execute(tctx, **args)
+        assert res["status"] == "ok" and "warnings" not in res, (args, res)
+        assert look() == before, args
+    assert doc.getStyleFamilies().getByName("ParagraphStyles").getElementNames() == styles
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_underline_of_a_clause_title_stays_off_the_clause_below_uno(ctx: Any, doc: Any) -> None:
+    """Underline and case map from a self-following clause title style do not stamp onto the clause below."""
+    title_style = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Quotations")
+    title_style.setPropertyValue("CharUnderline", 1)
+    title_style.setPropertyValue("CharCaseMap", 1)
+    text = doc.getText()
+    text.setString("Before\rBackground\rThe parties agree\rAfter")
+    body_paragraphs(text)[1].setPropertyValue("ParaStyleName", "Quotations")
+    tctx = native_writer_tool_context(doc, ctx)
+
+    def look() -> list[tuple[Any, ...]]:
+        return [
+            (
+                para.getPropertyValue("ParaStyleName"),
+                run.getString(),
+                run.getPropertyValue("CharUnderline"),
+                run.getPropertyValue("CharCaseMap"),
+            )
+            for para in body_paragraphs(text)
+            for run in iter_elements(para.createEnumeration())
+        ]
+
+    before = look()
+    assert before[1:3] == [("Quotations", "Background", 1, 1), ("Standard", "The parties agree", 0, 0)]
+    for content in (
+        '<p data-lo-style="Quotations">Background</p><p data-lo-style="Standard">The parties agree</p>',
+        "<p>Background</p><p>The parties agree</p>",
+    ):
+        res = ApplyDocumentContent().execute(
+            tctx, target="search", old_content="Background\nThe parties agree", content=content
+        )
+        assert res["status"] == "ok", res
+        assert look() == before, content
+
+
+@native_test
+def test_word_default_spacing_not_stamped_on_heading_uno(ctx: Any) -> None:
+    """Word paragraph defaults on the root style do not stamp onto headings while run weights stay intact."""
+    styles_xml = (
+        '<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="22"/><w:lang w:val="en-US"/></w:rPr></w:rPrDefault>'
+        '<w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="259" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>'
+        '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/>'
+        '<w:rPr><w:b w:val="0"/><w:rFonts w:ascii="Liberation Sans" w:hAnsi="Liberation Sans"/></w:rPr></w:style>'
+        '<w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/>'
+        '<w:pPr><w:keepNext/><w:spacing w:before="240" w:after="60"/><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:b/></w:rPr></w:style>'
+    )
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        path = Path(folder) / "spacing.docx"
+        write_docx(
+            path,
+            docx_para(docx_run("Before"))
+            + docx_para(docx_run("Scope of work"), "Heading2")
+            + docx_para(docx_run("Body text"))
+            + docx_para(docx_run("Second head"), "Heading2")
+            + docx_para(docx_run("After")),
+            styles=styles_xml,
+            numbering="",
+        )
+        with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(path)), reuse=False) as doc:
+            tctx = native_writer_tool_context(doc, ctx)
+            res = ApplyDocumentContent().execute(
+                tctx,
+                target="search",
+                old_content="Second head",
+                content='<h2 data-lo-style="Heading2">Second <span style="font-weight:normal">head</span></h2>',
+            )
+            assert res["status"] == "ok", res
+            heading = body_paragraphs(doc.getText())[3]
+            assert heading.getPropertyValue("ParaStyleName") == "Heading 2"
+            assert (
+                heading.getPropertyValue("ParaTopMargin"),
+                heading.getPropertyValue("ParaBottomMargin"),
+            ) == (423, 106)
+            assert heading.getPropertyState("ParaTopMargin").value != "DIRECT_VALUE"
+            assert heading.getPropertyState("ParaBottomMargin").value != "DIRECT_VALUE"
+            runs = [
+                (run.getString(), run.getPropertyValue("CharWeight"))
+                for run in iter_elements(heading.createEnumeration())
+            ]
+            assert runs == [("Second ", BOLD), ("head", 100.0)], runs
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_failed_import_restores_target_style_uno(ctx: Any, doc: Any) -> None:
+    """A failed HTML import restores the parked empty target paragraph back to its host style."""
+    styles = doc.getStyleFamilies().getByName("ParagraphStyles")
+    for style, weight in (("Standard", 100.0), ("Heading 4", BOLD)):
+        styles.getByName(style).setPropertyValue("CharWeight", weight)
+    text = doc.getText()
+    text.setString("Before\r\rAfter")
+    body_paragraphs(text)[1].setPropertyValue("ParaStyleName", "Heading 4")
+    names_before = styles.getElementNames()
+    target_cur = text.createTextCursorByRange(body_paragraphs(text)[1].getStart())
+    seen_style: list[str] = []
+
+    def _boom(cursor: Any, *_args: Any, **_kwargs: Any) -> None:
+        seen_style.append(cursor.getPropertyValue("ParaStyleName"))
+        raise ToolExecutionError("import failed", code="HTML_IMPORT_FAILED")
+
+    raised = False
+    with patch.object(html_import, "insert_html_fragment_at_cursor", side_effect=_boom):
+        try:
+            html_import.insert_mixed_or_plain_html(
+                doc, ctx, target_cur, '<h4 data-lo-style="Heading4">Fees</h4>'
+            )
+        except ToolExecutionError:
+            raised = True
+
+    assert raised
+    assert seen_style == ["Paragraph style"]
+    paras = body_paragraphs(text)
+    assert paras[1].getPropertyValue("ParaStyleName") == "Heading 4"
+    assert all(p.getPropertyValue("ParaStyleName") != "Paragraph style" for p in paras)
+    assert styles.getElementNames() == names_before
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_unstyled_target_undo_redo_uno(ctx: Any, doc: Any) -> None:
+    """Undo/Redo of a write through the parked root style is one step and restores style and run weights."""
+    styles = doc.getStyleFamilies().getByName("ParagraphStyles")
+    for style, weight in (("Standard", 100.0), ("Heading 4", BOLD)):
+        styles.getByName(style).setPropertyValue("CharWeight", weight)
+    tctx = native_writer_tool_context(doc, ctx)
+    text = doc.getText()
+    text.setString("Before\rFees not refundable\rAfter")
+    body_paragraphs(text)[1].setPropertyValue("ParaStyleName", "Heading 4")
+    words = text.createTextCursorByRange(body_paragraphs(text)[1].getEnd())
+    words.goLeft(len("not refundable"), True)
+    words.setPropertyValue("CharWeight", 100.0)
+
+    def look() -> list[tuple[str, str, list[tuple[str, float]]]]:
+        return [
+            (
+                para.getString(),
+                para.getPropertyValue("ParaStyleName"),
+                [(run.getString(), run.getPropertyValue("CharWeight")) for run in iter_elements(para.createEnumeration())],
+            )
+            for para in body_paragraphs(text)
+        ]
+
+    before = look()
+    names_before = styles.getElementNames()
+    undo_mgr = doc.getUndoManager()
+    undo_before = len(undo_mgr.getAllUndoActionTitles())
+
+    res = ApplyDocumentContent().execute(
+        tctx,
+        target="search",
+        old_content="Fees not refundable",
+        content='<h4 data-lo-style="Heading4">Fees <span style="font-weight:normal">non-refundable</span></h4>',
+    )
+    assert res["status"] == "ok", res
+    assert len(undo_mgr.getAllUndoActionTitles()) == undo_before + 1
+    expected_after = [
+        ("Before", "Standard", [("Before", 100.0)]),
+        ("Fees non-refundable", "Heading 4", [("Fees ", BOLD), ("non-refundable", 100.0)]),
+        ("After", "Standard", [("After", 100.0)]),
+    ]
+    assert look() == expected_after
+
+    undo_mgr.undo()
+    assert look() == before
+    assert all(p.getPropertyValue("ParaStyleName") != "Paragraph style" for p in body_paragraphs(text))
+    assert styles.getElementNames() == names_before
+
+    undo_mgr.redo()
+    assert look() == expected_after
+    assert all(p.getPropertyValue("ParaStyleName") != "Paragraph style" for p in body_paragraphs(text))
+    assert styles.getElementNames() == names_before
