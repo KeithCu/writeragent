@@ -42,5 +42,5 @@ def test_run_ppt_master_venv_agent_redacts_thinking_tool_arguments() -> None:
     assert "sk-ppt-secret" not in joined
     assert "ppt-key-1" not in joined
     assert "ppt-tok-2" not in joined
-    assert "Running tool: fetch_asset " in thinking_lines[0]
-    assert "Running tool: fetch_raw https://example.com/raw" in thinking_lines[1]
+    assert "Running tool: fetch_asset with " in thinking_lines[0]
+    assert "Running tool: fetch_raw with https://example.com/raw" in thinking_lines[1]

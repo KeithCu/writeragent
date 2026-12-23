@@ -2221,9 +2221,11 @@ def test_tool_loop_actions_translate_status_and_document_errors(monkeypatch):
     from plugin.framework.constants import DELEGATE_SUBAGENT_TOOL
 
     monkeypatch.setattr("plugin.chatbot.tool_loop_actions._", lambda s: f"T:{s}")
+    monkeypatch.setattr("plugin.chatbot.tool_loop_state._", lambda s: f"T:{s}")
 
-    status, _line = format_tool_running_ui("read_range", {})
+    status, line = format_tool_running_ui("read_range", {})
     assert status == "T:Running: read_range"
+    assert line == "T:[Running tool: read_range...]\n"
     del_status, _del_line = format_tool_running_ui(DELEGATE_SUBAGENT_TOOL, {"domain": "writer"})
     assert del_status == "T:Running: delegate (writer)"
 
