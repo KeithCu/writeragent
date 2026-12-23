@@ -69,3 +69,47 @@ def test_detect_and_explain_errors(ctx, doc):
     assert "#REF!" in errors[0].get("suggestion", ""), f"Suggestion does not mention #REF!: {errors[0].get('suggestion')}"
     # FormulaDepChain / formula_query enrichment (optional on older LO builds)
     assert "dependency_chain" in errors[0] or "precedents" in errors[0]
+
+
+@native_test
+@with_native_doc("calc")
+def test_detect_errors_reports_suspicious_cells(ctx, doc):
+    sheet = doc.getCurrentController().getActiveSheet()
+    sheet_name = sheet.getName()
+    for row_idx in range(12):
+        sheet.getCellByPosition(1, row_idx).setValue(row_idx + 1)
+        sheet.getCellByPosition(2, row_idx).setFormula(f"=B{row_idx + 1}*2")
+    sheet.getCellByPosition(2, 4).setValue(17)
+    sheet.getCellByPosition(2, 8).setFormula("=1/0")
+    doc.calculateAll()
+
+    # Whole sheet: reports typed C5 in suspicious and #DIV/0! C9 only in errors.
+    res = execute_calc_tool(doc, ctx, "detect_errors", {})
+    assert res.get("status") == "ok", f"detect_errors failed: {res}"
+    data = res["result"]
+    assert [e["address"] for e in data["errors"]] == [f"{sheet_name}.C9"]
+    assert data["suspicious_count"] == 1
+    assert data["suspicious_truncated"] is False
+    assert "suspicious_note" not in data
+    assert len(data["suspicious"]) == 1
+    hit = data["suspicious"][0]
+    assert hit["address"] == f"{sheet_name}.C5"
+    assert hit["formula"] == "17"
+    assert hit["kind"] == "typed"
+    assert hit["confidence"] == "likely"
+    assert hit["reason"]
+
+    # Range narrower than the formula run still detects C5 using sheet neighbours.
+    narrow = execute_calc_tool(doc, ctx, "detect_errors", {"range": "C5"})
+    assert narrow.get("status") == "ok", f"narrow detect_errors failed: {narrow}"
+    assert narrow["result"]["errors"] == []
+    assert [s["address"] for s in narrow["result"]["suspicious"]] == [f"{sheet_name}.C5"]
+    assert narrow["result"]["suspicious_count"] == 1
+
+    # Clean range has neither formula errors nor suspicious cells.
+    clean = execute_calc_tool(doc, ctx, "detect_errors", {"range": "B1:B12"})
+    assert clean.get("status") == "ok", f"clean detect_errors failed: {clean}"
+    assert clean["result"]["errors"] == []
+    assert clean["result"]["suspicious"] == []
+    assert clean["result"]["suspicious_count"] == 0
+    assert clean["result"]["suspicious_truncated"] is False
