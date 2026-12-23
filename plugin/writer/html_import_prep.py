@@ -156,9 +156,13 @@ def strip_export_list_labels(html: str) -> str:
 # template write-paragraph) writes a single &#160; into an empty paragraph,
 # heading, or bare list item. StarWriter makes no paragraph for an empty block,
 # so a token holds its place during import and html_import clears it afterwards.
+# In a list item the label and the odfLiEnd span stand around it.
+# A bookmark can stand before the filler; the token goes in front of it, because deleting text
+# deletes a bookmark at its start.
 _EMPTY_PARA_FILLER_RE = re.compile(
-    r"(<(p|h[1-6]|li)\b[^>]*>)\xa0(</\2>)",
-    re.IGNORECASE,
+    r"(<(p|h[1-6]|li)\b[^>]*>(?:" + xhtml_post.EXPORT_LIST_LABEL_RE.pattern + r")?)"
+    r"(?P<marks>(?:<(?:a|span)\b[^>]*(?:/>|></(?:a|span)>))*)\xa0(?P<end></\2>)",
+    re.IGNORECASE | re.DOTALL,
 )
 
 
@@ -172,14 +176,14 @@ def mark_empty_paragraphs(html: str, nonce: str) -> tuple[str, bool]:
     if "\xa0" not in html:
         return html, False
     token = empty_paragraph_token(nonce)
-    marked, count = _EMPTY_PARA_FILLER_RE.subn(lambda m: m.group(1) + token + m.group(3), html)
+    marked, count = _EMPTY_PARA_FILLER_RE.subn(lambda m: m[1] + token + m["marks"] + m["end"], html)
     return marked, count > 0
 
 
 # StarWriter's HTML parser collapses literal U+0009 tabs in normal text to ASCII spaces.
 # Inline tab runs not adjacent to line breaks (which are HTML source indentation) are
 # held by a placeholder token during import and restored as real '\t' afterwards.
-_INLINE_TAB_RE = re.compile(r"(?<![\r\n\t])\t+(?![\r\n\t])")
+INLINE_TAB_RE = re.compile(r"(?<![\r\n\t])\t+(?![\r\n\t])")
 _TAB_SKIP_TAGS = frozenset({"pre", "script", "style"})
 _TAB_NON_TEXT_CONTAINERS = frozenset({
     "table", "thead", "tbody", "tfoot", "tr", "colgroup",
@@ -231,7 +235,7 @@ class _InlineTabMarker(xhtml_post.HtmlPassthroughParser):
             and not in_non_text
             and not (top_or_body and not data.strip())
         ):
-            replaced, count = _INLINE_TAB_RE.subn(lambda m: self._token * len(m.group(0)), data)
+            replaced, count = INLINE_TAB_RE.subn(lambda m: self._token * len(m.group(0)), data)
             if count:
                 self.marked = True
                 self._out.append(replaced)

@@ -35,6 +35,7 @@ from plugin.framework.html_stripper import escape_prose_angle_brackets
 from plugin.framework.uno_context import supports_service
 
 from . import html_export, html_ruby, xhtml_style_postprocess as xhtml_post
+from .html_import_prep import INLINE_TAB_RE
 from .math.html_math_segment import math_placeholders, segment_html_with_mixed_math
 from .range_copy import is_list_rule
 from .record_changes import record_changes
@@ -464,6 +465,9 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
             if self._open and self._innermost_slot() is None and not self._in_nested_container():
                 # Text directly in a transparent <div> makes a paragraph of its own.
                 self._open[-1].slot_index = self._slot(_TEXT_SLOT, [], in_list=self._list_depth > 0)
+            self._mark_filled()
+        elif INLINE_TAB_RE.search(data):
+            # mark_inline_tabs holds these with a token, so the import makes a paragraph for them.
             self._mark_filled()
 
     def handle_entityref(self, name: str) -> None:
