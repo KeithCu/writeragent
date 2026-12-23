@@ -175,7 +175,8 @@ def _should_step_over_as_char_graphic(cursor: Any, graphic: Any) -> bool:
         if not probe.goRight(1, True):
             return False
         return _range_holds_as_char_graphic(probe, graphic)
-    except Exception:
+    except Exception as ex:
+        reraise_if_disposed(ex)
         return False
 
 
