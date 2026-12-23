@@ -27,7 +27,10 @@ if TYPE_CHECKING:
 
 LINE_WIDTH = 100
 # One tab per indent level: one character of the 1,022 a =PY("...") string may hold, where four
-# spaces took four. Calc keeps a tab in a string literal and in saved .ods and .xlsx files.
+# spaces took four. Calc keeps a tab in a string literal (ScCompiler::NextSymbol, case ssGetString,
+# sc/source/core/tool/compiler.cxx) and in saved .ods and .xlsx files; a formula-bar edit turns
+# each tab into one space (lcl_RemoveTabs, sc/source/ui/app/inputhdl.cxx), which is still valid
+# Python because the indentation is tabs only.
 _INDENT = "\t"
 # The columns a tab takes in the Edit Python editors (the default tab size of CodeMirror and
 # Monaco), so a line is measured as it is shown there.

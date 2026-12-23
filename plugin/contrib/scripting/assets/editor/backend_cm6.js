@@ -32,10 +32,12 @@
   var currentLang = "python";
 
   // Python rejects a block that mixes tabs and spaces, so Enter and Tab must add what the
-  // loaded code already uses: a tab when a line starts with one (converted =PY() code),
-  // else four spaces.
+  // loaded code already uses: a tab when more lines start with a tab than with a space
+  // (converted =PY() code), else four spaces.
   function indentUnitFor(CM, text) {
-    return CM.indentUnit.of(/^\t/m.test(text || "") ? "\t" : "    ");
+    var tabs = (text || "").match(/^\t/gm) || [];
+    var spaces = (text || "").match(/^ /gm) || [];
+    return CM.indentUnit.of(tabs.length > spaces.length ? "\t" : "    ");
   }
 
   function getLanguageExtension(CM, lang) {

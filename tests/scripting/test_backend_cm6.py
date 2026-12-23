@@ -100,6 +100,12 @@ vm.runInContext(backendSrc, ctx);
         pytest.param(["if data > 0:\n    x = 1"], "enter", "\n    ", id="enter_in_space_code"),
         pytest.param(["if data > 0:\n    x = 1\n"], "tab", "    ", id="tab_in_space_code"),
         pytest.param(
+            ['s = """\n\tq"""\nif data > 0:\n    x = 1'],
+            "enter",
+            "\n    ",
+            id="one_tab_led_line_in_space_code_keeps_spaces",
+        ),
+        pytest.param(
             ["if data > 0:\n\tx = 1", "if data > 0:\n    x = 1"],
             "enter",
             "\n    ",

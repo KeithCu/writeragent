@@ -74,7 +74,7 @@ else:
 	data[1]
 ```
 
-Each indent level is one tab rather than four spaces, so indentation uses one character against Calc's 1,022-character formula-string limit. The **Edit Python in Cell** editors display tabs 4 columns wide and continue with tabs on Enter and Tab. Editing a converted cell directly in Calc's formula bar turns each tab into a single space on Enter; the code still runs with the same result, but use **Edit Python in Cell** to add new indented lines cleanly.
+Each indent level is one tab rather than four spaces, so indentation uses one character against Calc's 1,022-character formula-string limit. The CodeMirror and Monaco **Edit Python in Cell** editors display tabs 4 columns wide and continue with tabs on Enter and Tab. The built-in fallback dialog cannot type a tab (Tab moves to the next control): to add a line inside an indented block there, paste a tab copied from another line, because a space-indented line inside a tab-indented block is a Python `IndentationError`. Editing a converted cell directly in Calc's formula bar turns each tab into a single space on Enter; the code still runs with the same result, but use **Edit Python in Cell** to add new indented lines cleanly.
 
 `IFS` ends in `else:` with `calc.na()`, and a two-argument `IF` ends in `else:` with `False`.
 
