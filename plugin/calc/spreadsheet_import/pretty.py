@@ -10,7 +10,8 @@ redundant parentheses go, an IF that gives the cell's value becomes an if/elif/e
 ``x if test else y``), and an IF inside a larger expression stays ``x if test else y``, one
 branch per line when long. Long and/or chains, sums, and calls also break one part per line.
 When the inputs have names, a first line unpacks ``data`` into them and the code uses those
-names. The result is the same Python: the block parses back to the same expression.
+names. Each indent level is one tab. The result is the same Python: the block parses back to
+the same expression.
 """
 
 from __future__ import annotations
@@ -25,7 +26,12 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
 LINE_WIDTH = 100
-_INDENT = "    "
+# One tab per indent level: one character of the 1,022 a =PY("...") string may hold, where four
+# spaces took four. Calc keeps a tab in a string literal and in saved .ods and .xlsx files.
+_INDENT = "\t"
+# The columns a tab takes in the Edit Python editors (the default tab size of CodeMirror and
+# Monaco), so a line is measured as it is shown there.
+_TAB_WIDTH = 4
 
 # Python's own precedence, lowest first (ast._Precedence in the standard library).
 _LAMBDA, _IFEXP, _OR, _AND, _NOT, _CMP, _BOR, _BXOR, _BAND, _SHIFT, _ARITH, _TERM, _FACTOR, _POWER, _ATOM = range(15)
@@ -94,15 +100,21 @@ def _chain(node: ast.BinOp) -> tuple[list[ast.expr], list[ast.operator]]:
     return operands[::-1], ops[::-1]
 
 
+def _width(line: str) -> int:
+    """The columns *line* takes on screen. Only its indentation holds tabs: ast.unparse writes
+    a tab inside a string as \\t."""
+    return len(line.expandtabs(_TAB_WIDTH))
+
+
 def _fits(text: str, column: int) -> bool:
     """Every line of *text* fits: the first one starts at *column*, the others carry their own indentation."""
     first, *rest = text.split("\n")
-    return column + len(first) <= LINE_WIDTH and all(len(line) <= LINE_WIDTH for line in rest)
+    return column + len(first) <= LINE_WIDTH and all(_width(line) <= LINE_WIDTH for line in rest)
 
 
 def _after(text: str, column: int) -> int:
     """The column where the next text goes once *text* is written at *column*."""
-    return column + len(text) if "\n" not in text else len(text.rsplit("\n", 1)[1])
+    return column + len(text) if "\n" not in text else _width(text.rsplit("\n", 1)[1])
 
 
 def _line(pieces: list[tuple[str, ast.expr, int]], indent: str, column: int) -> str:
@@ -141,7 +153,7 @@ def _hug(pieces: list[tuple[str, ast.expr, int]], indent: str, column: int, clos
 def _render(node: ast.expr, indent: str, minimum: int, column: int | None = None) -> str:
     """The node starting at *column* (the end of *indent* by default); a line after the first
     carries its own indentation, *indent* or deeper."""
-    col = len(indent) if column is None else column
+    col = _width(indent) if column is None else column
     flat = _inline(node, minimum)
     if _fits(flat, col):
         return flat
@@ -152,9 +164,9 @@ def _render(node: ast.expr, indent: str, minimum: int, column: int | None = None
         branch: ast.expr = node
         while isinstance(branch, ast.IfExp):
             lead = "else " if lines else ""
-            lines.append(_line([(lead, branch.body, _IFEXP + 1), (" if ", branch.test, _IFEXP + 1)], inner, len(inner)))
+            lines.append(_line([(lead, branch.body, _IFEXP + 1), (" if ", branch.test, _IFEXP + 1)], inner, _width(inner)))
             branch = branch.orelse
-        lines.append(_line([("else ", branch, _IFEXP)], inner, len(inner)))
+        lines.append(_line([("else ", branch, _IFEXP)], inner, _width(inner)))
         return "(\n" + "".join(f"{inner}{line}\n" for line in lines) + f"{indent})"
     if isinstance(node, ast.BinOp):
         operands, ops = _chain(node)
@@ -169,13 +181,13 @@ def _render(node: ast.expr, indent: str, minimum: int, column: int | None = None
         if hugged is not None:
             return hugged
         first = _render(operands[0], inner, left_min)
-        rest = [_line([(f"{_BINOP_TEXT[type(op)]} ", operand, right_min)], inner, len(inner)) for op, operand in zip(ops, operands[1:])]
+        rest = [_line([(f"{_BINOP_TEXT[type(op)]} ", operand, right_min)], inner, _width(inner)) for op, operand in zip(ops, operands[1:])]
         return "(\n" + "".join(f"{inner}{line}\n" for line in [first, *rest]) + f"{indent})"
     if isinstance(node, ast.BoolOp):
         # One test per line, each after the first led by its and/or.
         level = _precedence(node)
         first = _render(node.values[0], inner, level + 1)
-        rest = [_line([(f"{_bool_word(node)} ", value, level + 1)], inner, len(inner)) for value in node.values[1:]]
+        rest = [_line([(f"{_bool_word(node)} ", value, level + 1)], inner, _width(inner)) for value in node.values[1:]]
         return "(\n" + "".join(f"{inner}{line}\n" for line in [first, *rest]) + f"{indent})"
     if isinstance(node, ast.Compare):
         # The operands may break; the comparison stays between them.
@@ -213,14 +225,14 @@ def _block(node: ast.IfExp, indent: str, broken: bool, *, nested: bool = True) -
         inner = indent + _INDENT
         if nested and isinstance(part, ast.IfExp):
             return _block(part, inner, broken, nested=True)
-        return [inner + text(part, inner, len(inner))]
+        return [inner + text(part, inner, _width(inner))]
 
     lines: list[str] = []
     word = "if"
     cur: ast.expr = node
     while isinstance(cur, ast.IfExp):
         # The column counts the colon too, so the line with it still fits.
-        lines.append(f"{indent}{word} {text(cur.test, indent, len(indent) + len(word) + 2)}:")
+        lines.append(f"{indent}{word} {text(cur.test, indent, _width(indent) + len(word) + 2)}:")
         lines += branch(cur.body)
         word, cur = "elif", cur.orelse
     return [*lines, f"{indent}else:", *branch(cur)]

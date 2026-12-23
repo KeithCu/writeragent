@@ -239,6 +239,9 @@
     setValue: function (text) {
       if (editor) {
         editor.setValue(text);
+        // Monaco guesses tabs or spaces only when a model is created, and this model is created
+        // empty. Guess again from the loaded code so Enter and Tab add what its lines already use.
+        editor.getModel().detectIndentation(true, 4);
       }
     },
     setLanguage: function (lang) {
