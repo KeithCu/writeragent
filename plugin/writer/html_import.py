@@ -1105,6 +1105,15 @@ def cursor_in_list(cursor: Any) -> bool:
     return is_list_rule(uno_read(lambda: cursor.getPropertyValue("NumberingStyleName"), ""))
 
 
+def _direct_char_names_at(cursor: Any) -> frozenset[str]:
+    """Character properties set directly at *cursor*: on the text there or on its paragraph."""
+    direct: set[str] = set()
+    for rng in (cursor, *iter_elements(cursor.createEnumeration())):
+        names = tuple(writable_char_names(rng) or ())
+        direct.update(name for name, state in zip(names, rng.getPropertyStates(names)) if state.value == "DIRECT_VALUE")
+    return frozenset(direct)
+
+
 def insert_mixed_or_plain_html(
     model: Any,
     ctx: Any,
@@ -1156,6 +1165,7 @@ def insert_mixed_or_plain_html(
     styled = bool(apply_styles and eff.has_block_attrs())
     text_obj = cursor.getText()
     stamp_source, stamped = capture_absorb_style_stamp(model, cursor)
+    inherited_names = _direct_char_names_at(cursor) if styled else frozenset()
     need_post_walk = bool(styled or exit_list or stamped)
     if styled and auto_list_rules is None:
         auto_list_rules = html_import_styles.collect_auto_list_rules(
@@ -1231,6 +1241,7 @@ def insert_mixed_or_plain_html(
             auto_list_rules=auto_list_rules if styled else None,
             exit_list=exit_list,
             misses_out=style_misses,
+            inherited_names=inherited_names,
         )
     if not styled:
         # This target does not apply paragraph formatting, so every declaration is unapplied.

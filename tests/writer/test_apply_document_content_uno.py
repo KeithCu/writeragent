@@ -2866,6 +2866,28 @@ def test_search_edit_with_block_old_content_takes_the_whole_paragraph_uno(ctx):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_search_edit_with_block_old_content_looks_past_struck_text_uno(ctx, doc):
+    """The read leaves struck text out, so a paragraph that shows only the copied words is the one meant."""
+    longer = "E-mail: name@example.com"
+    text = doc.getText()
+    text.setString("\r".join((longer, "E-mail: old", "End")))
+    struck = text.createTextCursorByRange(body_paragraphs(text)[1].getEnd())
+    struck.goLeft(len(" old"), True)
+    doc.setPropertyValue("RecordChanges", True)
+    struck.setString("")
+    doc.setPropertyValue("RecordChanges", False)
+    args = {"target": "search", "old_content": "<p>E-mail:</p>", "content": "Phone:"}
+    tctx = native_writer_tool_context(doc, ctx)
+    preview = ApplyDocumentContent().execute(tctx, dry_run=True, **args)
+    assert preview["selected_occurrence"] == 1, preview
+    res = ApplyDocumentContent().execute(tctx, **args)
+    assert res["status"] == "ok", res
+    assert body_texts(text)[0] == longer, body_texts(text)
+    assert body_texts(text)[1].startswith("Phone:"), body_texts(text)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_search_edit_with_block_old_content_stays_on_a_bookmarked_paragraph_uno(ctx, doc):
     """A bookmark in front of the words does not send the edit to the same words in the footer."""
     text = doc.getText()
