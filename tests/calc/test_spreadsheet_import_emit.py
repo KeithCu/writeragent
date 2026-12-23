@@ -463,7 +463,7 @@ def test_emit_twelve_named_examples(target_cell, values, formulas, other_sheets,
     parsed_plain = PyFormula.parse(plain_out[target_cell])
     assert parsed_named is not None and parsed_plain is not None
     assert parsed_named.code == expected_code
-    assert "\n" not in parsed_plain.code.splitlines()[0] or " = data" not in parsed_plain.code
+    assert " = data" not in parsed_plain.code.splitlines()[0]
     assert parsed_named.data_args() == parsed_plain.data_args()
 
 

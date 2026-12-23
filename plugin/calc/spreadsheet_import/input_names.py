@@ -23,7 +23,7 @@ from plugin.calc.address_utils import column_to_index, parse_address, split_shee
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
-    # The cells of one sheet from A1 on, as getDataArray gives them: text, a number, "" for an empty cell, None for an error.
+    # The cells of one sheet from A1 on, as getDataArray gives them: text, a float for any number, "" for an empty cell, None for an error.
     Grid = Sequence[Sequence[Any]]
     # Reads the cells of the named sheet from A1 to the given last column and row; None when it cannot.
     LabelReader = Callable[[str, int, int], Grid | None]
@@ -35,10 +35,12 @@ _TAKEN = frozenset(dir(builtins)) | frozenset(
 )
 # A larger rectangle is not read for labels, and the inputs on that sheet keep data[i].
 MAX_LABEL_CELLS = 1_000_000
+# Labels longer than 8 words are notes, not names; kept names cap at 5 words / 32 chars; stop scanning headers past 3 blank rows.
 _MAX_WORDS, _MAX_CHARS, _MAX_LABEL_WORDS, _MAX_EMPTY_ABOVE = 5, 32, 8, 3
 _BRACKETS_RE = re.compile(r"\([^()]*\)|\[[^\[\]]*\]")
 _SIGNS = {"%": " pct ", "&": " and ", "#": " no "}
 _WORD_RE = re.compile(r"[^\W_]+")
+# Trailing glue words dropped when a long label is truncated so a name does not end on "of" or "for".
 _END_WORDS = frozenset("a an and as at by for from in of on or per the to vs with".split())
 # A period (FY24, Q1, Jan, Monday, Year 3) heads a column of every row, so it names none of them.
 _PERIOD_RE = re.compile(
@@ -61,6 +63,7 @@ def label_name(label: str) -> str | None:
     for sign, word in _SIGNS.items():
         text = text.replace(sign, word)
     words = _WORD_RE.findall(text.lower())
+    # Reject empty labels, multi-word notes, leading digits, "n/a", and calendar periods.
     if not words or len(words) > _MAX_LABEL_WORDS or words[0][0].isdigit() or words == ["n", "a"] or _PERIOD_RE.fullmatch(" ".join(words)):
         return None
     kept = words[:_MAX_WORDS]
@@ -119,23 +122,53 @@ def _is_text(value: Any) -> bool:
     return isinstance(value, str) and value.strip() != ""
 
 
-def _header(grid: Grid, ref: _Ref) -> str | None:
+class _ColumnHeaders(NamedTuple):
+    """Precomputed header lookup for one column: each row's nearest header above, plus tail state for rows past the grid."""
+
+    rows: list[str | None]
+    tail_text: str | None
+    tail_empty: int
+
+
+def _column_headers(grid: Grid, col: int) -> _ColumnHeaders:
+    """One pass down *col*: for each row, the top text of the nearest stack above within _MAX_EMPTY_ABOVE empty cells."""
+    rows: list[str | None] = []
+    top_text: str | None = None
+    in_text = False
+    empty = 0
+    for grid_row in grid:
+        value = grid_row[col] if col < len(grid_row) else ""
+        if _is_text(value):
+            if not in_text:
+                top_text = value
+                in_text = True
+            empty = 0
+            rows.append(top_text)
+        else:
+            in_text = False
+            if value == "":
+                empty += 1
+            rows.append(top_text if empty <= _MAX_EMPTY_ABOVE else None)
+    return _ColumnHeaders(rows, top_text, empty)
+
+
+def _header(grid: Grid, ref: _Ref, cache: dict[tuple[str, int], _ColumnHeaders]) -> str | None:
     """The nearest text above, past numbers and up to three empty cells; of texts one over the other, the top one.
 
-    A range that starts on its own header (a text with a number under it) has that header.
+    A range that starts on its own header (a text with a float under it) has that header.
     """
     row = ref.row - 1
     if ref.end_row > ref.row and _is_text(_at(grid, ref.col, ref.row)) and isinstance(_at(grid, ref.col, ref.row + 1), float):
         row = ref.row
-    empty = 0
-    while row >= 0 and not _is_text(_at(grid, ref.col, row)):
-        empty += _at(grid, ref.col, row) == ""
-        if empty > _MAX_EMPTY_ABOVE:
-            return None
-        row -= 1
-    while row > 0 and _is_text(_at(grid, ref.col, row - 1)):
-        row -= 1
-    return _at(grid, ref.col, row) if row >= 0 else None
+    if row < 0:
+        return None
+    key = (ref.sheet.upper(), ref.col)
+    if key not in cache:
+        cache[key] = _column_headers(grid, ref.col)
+    col_headers = cache[key]
+    if row < len(col_headers.rows):
+        return col_headers.rows[row]
+    return col_headers.tail_text if col_headers.tail_empty + (row - len(col_headers.rows) + 1) <= _MAX_EMPTY_ABOVE else None
 
 
 def _left_label(grid: Grid, ref: _Ref) -> str | None:
@@ -148,7 +181,15 @@ def _left_label(grid: Grid, ref: _Ref) -> str | None:
     return _at(grid, col, ref.row) if col >= 0 else None
 
 
-def _ref_name(ref: _Ref, grid: Grid | None, own_sheet: str, formula_row: int, filled_right: bool, filled_down: bool) -> str | None:
+def _ref_name(
+    ref: _Ref,
+    grid: Grid | None,
+    own_sheet: str,
+    formula_row: int,
+    filled_right: bool,
+    filled_down: bool,
+    header_cache: dict[tuple[str, int], _ColumnHeaders],
+) -> str | None:
     tall, wide = ref.end_row > ref.row, ref.end_col > ref.col
     on_own_sheet = ref.sheet.upper() == own_sheet.upper()
     if tall and wide:
@@ -159,13 +200,13 @@ def _ref_name(ref: _Ref, grid: Grid | None, own_sheet: str, formula_row: int, fi
     # The name has to fit every cell of the filled run: an input that moves down with it has another row
     # in each cell, so only the header above fits, and one that moves right has only the label at its left.
     if tall or moves_down:
-        finders = [_header]
+        order: tuple[bool, ...] = (True,)
     elif wide or moves_right:
-        finders = [_left_label]
+        order = (False,)
     else:
-        finders = [_header, _left_label] if on_own_sheet and ref.row == formula_row else [_left_label, _header]
-    for find in finders:
-        label = find(grid, ref)
+        order = (True, False) if on_own_sheet and ref.row == formula_row else (False, True)
+    for use_header in order:
+        label = _header(grid, ref, header_cache) if use_header else _left_label(grid, ref)
         name = label_name(label) if label is not None else None
         if name is not None:
             return name
@@ -184,11 +225,19 @@ def _endings(first: _Ref, second: _Ref) -> tuple[str, str] | None:
     return {(0, 1): ("_above", ""), (0, -1): ("", "_above"), (1, 0): ("_left", ""), (-1, 0): ("", "_left")}.get(step)
 
 
-def _input_names(refs: Sequence[_Ref | str], grids: Mapping[str, Grid | None], own_sheet: str, formula_row: int, filled_right: bool, filled_down: bool) -> list[str | None]:
+def _input_names(
+    refs: Sequence[_Ref | str],
+    grids: Mapping[str, Grid | None],
+    own_sheet: str,
+    formula_row: int,
+    filled_right: bool,
+    filled_down: bool,
+    header_cache: dict[tuple[str, int], _ColumnHeaders],
+) -> list[str | None]:
     names: list[str | None] = []
     for ref in refs:
         if not isinstance(ref, str):
-            names.append(_ref_name(ref, grids.get(ref.sheet.upper()), own_sheet, formula_row, filled_right, filled_down))
+            names.append(_ref_name(ref, grids.get(ref.sheet.upper()), own_sheet, formula_row, filled_right, filled_down, header_cache))
         elif (column := _TABLE_COLUMN_RE.fullmatch(ref)) is not None:
             names.append(label_name(column[1]))
         else:
@@ -215,13 +264,14 @@ def sheet_input_names(
     cells = {parse_address(addr): addr for addr in formulas}
     refs = {cell: [_parse_ref(text, own_sheet) or text for text in formulas[addr][1]] for cell, addr in cells.items()}
     keys = {cell: _relative_key(formulas[addr][0], refs[cell], *cell) for cell, addr in cells.items()}
-    # Labels are above or at the left of an input, so each sheet is read from A1 to its furthest input. A block needs no label.
+    # Labels are above or at the left of an input (plus one row below a tall range's start to detect an inline
+    # header), so each sheet is read from A1 to its furthest input. A block needs no label.
     reach: dict[str, tuple[str, int, int]] = {}
     for found in refs.values():
         for ref in found:
             if not isinstance(ref, str) and not (ref.end_row > ref.row and ref.end_col > ref.col):
                 _name, col, row = reach.get(ref.sheet.upper(), ("", 0, 0))
-                reach[ref.sheet.upper()] = (ref.sheet, max(col, ref.col), max(row, ref.row))
+                reach[ref.sheet.upper()] = (ref.sheet, max(col, ref.col), max(row, ref.row + (ref.end_row > ref.row)))
     grids: dict[str, Grid | None] = {}
     for key, (sheet, col, row) in reach.items():
         end_col, end_row = (sheet_bounds or {}).get(key, (col, row))
@@ -238,11 +288,12 @@ def sheet_input_names(
         col, row = cell
         return first[cell] != cell or keys.get((col + 1, row)) == keys[cell], top[cell] != cell or keys.get((col, row + 1)) == keys[cell]
 
+    header_cache: dict[tuple[str, int], _ColumnHeaders] = {}
     by_head: dict[tuple[int, int], list[str | None]] = {}
     names: dict[str, list[str | None]] = {}
     for cell in keys:
         head = top[cell] if filled(cell)[1] else first[cell]
         if head not in by_head:
-            by_head[head] = _input_names(refs[head], grids, own_sheet, head[1], *filled(head))
+            by_head[head] = _input_names(refs[head], grids, own_sheet, head[1], *filled(head), header_cache)
         names[cells[cell]] = by_head[head]
     return names

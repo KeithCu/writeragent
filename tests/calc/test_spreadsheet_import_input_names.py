@@ -297,3 +297,44 @@ def test_above_max_label_cells_skips_reader():
     )
     assert calls == []
     assert names["C2"] == [None, None]
+
+
+def test_ranges_starting_on_row_one_header_read_second_row():
+    calls: list[tuple[str, int, int]] = []
+    reader = _reader({"Sheet1": {"A1": "Price", "B1": "Qty", "A2": 1.0, "B2": 2.0, "A3": 3.0, "B3": 4.0}}, calls)
+    names = sheet_input_names(
+        {"D2": ("calc.sumproduct(data[0], data[1])", ["A1:A3", "B1:B3"])},
+        "Sheet1",
+        reader,
+    )
+    assert calls == [("Sheet1", 1, 1)]
+    assert names["D2"] == ["price", "qty"]
+
+
+def test_growing_ranges_keep_header_cell_looks_linear():
+    rows = 2_000
+
+    def _run(text_col: bool, make_refs):
+        looks = [0]
+
+        class _CountingRow(tuple):
+            def __getitem__(self, idx):
+                looks[0] += 1
+                return tuple.__getitem__(self, idx)
+
+        raw = [("Customer", "Amount", "Out")] + [
+            (f"cust{r % 500}" if text_col else float(r), float(r), 0.0)
+            for r in range(2, rows + 2)
+        ]
+        grid = tuple(_CountingRow(row) for row in raw)
+        formulas = {f"C{r}": ("calc.sum_(data[0]) / data[1]", make_refs(r)) for r in range(2, rows + 2)}
+        result = sheet_input_names(formulas, "Sheet1", lambda _s, _c, end_r: grid[: end_r + 1])
+        return result, looks[0]
+
+    num_names, num_looks = _run(False, lambda r: [f"$B$2:B{r}", f"A{r}"])
+    assert num_names["C2001"] == ["amount", "customer"]
+    assert num_looks < rows * 50, f"expected linear cell looks, got {num_looks}"
+
+    txt_names, txt_looks = _run(True, lambda r: [f"$A$2:A{r}", f"A{r}"])
+    assert txt_names["C2001"] == [None, None]
+    assert txt_looks < rows * 50, f"expected linear cell looks, got {txt_looks}"
