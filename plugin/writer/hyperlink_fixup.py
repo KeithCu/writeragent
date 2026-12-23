@@ -63,15 +63,14 @@ only the inserted runs, untracked, and adds ``hyperlink_note`` to the report whe
 a live run still carries the link. Recorded plain replaces carry their own link
 when the whole match shares one URL, and partly linked matches are not painted.
 
-When an edit renames headings (``heading_renames``), ``retarget_outline_links``
-finds every ``#old|outline`` portion in the document (including numbered and
-percent-encoded outline URLs) and updates it to ``#new|outline`` — directly when
-not recording or inside a tracked insert, and via tracked Delete + Insert when
-recording changes. ``heading_renames`` pairs by position only, when heading count
-and levels are unchanged and no more titles differ than places replaced. Returned
-stale URLs carry a reason: field runs that cannot be retyped (``field``), or a
-title mapped to ``None`` whose successor is not certain (``no_heading``, left
-unchanged).
+``heading_renames`` pairs by position only, when heading count and levels are
+unchanged and no more titles differ than places replaced. When an edit renames
+headings, ``retarget_outline_links`` finds every ``#old|outline`` portion in the
+document (including numbered and percent-encoded outline URLs) and updates it to
+``#new|outline`` — directly when not recording or inside a tracked insert, and
+via tracked Delete + Insert when recording changes. Returned stale URLs carry a
+reason: field runs that cannot be retyped (``field``), or a title mapped to
+``None`` whose successor is not certain (``no_heading``, left unchanged).
 """
 
 from __future__ import annotations

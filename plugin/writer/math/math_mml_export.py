@@ -256,6 +256,8 @@ def is_display_formula_paragraph(para: Any) -> bool:
     """True when *para* is a centered formula-only paragraph.
 
     Matches what display-block import creates and what the read side reports as ``$$...$$``.
+    Keep this rule in step with ``_math_hits_in_paragraph``, which repeats it for the read side
+    while this helper serves restore.
     """
     if not is_display_math_paragraph(para):
         return False

@@ -591,6 +591,10 @@ def apply_paragraph_style_preserving_direct_char(
         skip = STYLE_GOVERNED_CHAR_PROPERTIES if clear_direct == "style_props" else ()
         if clear_direct != "all":
             for pc, props in overrides:
+                # Apply in capture order: SfxItemPropertyMap::getProperties (svl/source/items/itemprop.cxx,
+                # sorted o3tl::sorted_vector in include/svl/itemprop.hxx) lists each *ComplexColor after
+                # its plain colour partner, and setting the plain colour afterwards silently drops the
+                # theme link.
                 for name, val in props.items():
                     if name in skip:
                         continue
