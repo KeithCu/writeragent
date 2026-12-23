@@ -20,6 +20,7 @@ from plugin.writer.xhtml_style_postprocess import (
     parse_fodt_list_styles,
     parse_fodt_outline_numbered_styles,
     parse_fodt_para_line_through,
+    parse_fodt_text_case,
     parse_fodt_text_line_through_sets,
     parse_style_block,
     xhtml_has_text_autostyle,
@@ -2548,3 +2549,37 @@ def test_html_passthrough_parser_preserves_bare_entity_text():
         chunked.feed(chunk)
     chunked.close()
     assert chunked.result() == "line1\nAT&T\tInc."
+
+
+def test_parse_fodt_text_case_reads_own_and_inherited_values():
+    def style(name: str, family: str, attrs: str, parent: str = "") -> str:
+        parent_attr = f' style:parent-style-name="{parent}"' if parent else ""
+        return f'<style:style style:name="{name}" style:family="{family}"{parent_attr}><style:text-properties {attrs}/></style:style>'
+
+    small = 'fo:font-variant="small-caps" fo:text-transform="none"'
+    upper = 'fo:font-variant="normal" fo:text-transform="uppercase"'
+    off = 'fo:font-variant="normal" fo:text-transform="none"'
+    fodt = (
+        "<office:styles>"
+        + style("Small_20_Term", "text", small)
+        + style("Loud", "paragraph", upper)
+        + "</office:styles><office:automatic-styles>"
+        + style("T1", "text", 'fo:color="#ff0000"', "Small_20_Term")
+        + style("T2", "text", upper)
+        + style("T3", "text", off)
+        + style("T4", "text", 'fo:color="#ff0000"')
+        + style("P1", "paragraph", small)
+        + style("P2", "paragraph", 'fo:color="#ff0000"', "Loud")
+        + "</office:automatic-styles>"
+    )
+    spans, paras = parse_fodt_text_case(fodt)
+    assert spans == {
+        "Small_20_Term": "font-variant:small-caps",
+        "T1": "font-variant:small-caps",
+        "T2": "text-transform:uppercase",
+        # A run that switches its paragraph style's capitals off.
+        "T3": "text-transform:none",
+    }
+    # P2 takes its capitals from the style that data-lo-style names.
+    assert paras == {"P1": "font-variant:small-caps"}
+    assert parse_fodt_text_case(fodt.replace("fo:font-variant", "x").replace("fo:text-transform", "y")) == ({}, {})
