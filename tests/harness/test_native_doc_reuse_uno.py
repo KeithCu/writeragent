@@ -128,8 +128,8 @@ def test_writer_reuse_next_test_sees_original_builtin_heading_style(ctx, doc):
 @with_native_doc("writer")
 def test_writer_pool_reset_builds_no_fixed_pitch_font_styles(ctx, doc):
     # Reading every built-in style builds Preformatted Text, which brings a fixed-pitch
-    # Liberation Mono into the document; a paragraph font set by name then exports as
-    # Liberation Mono1 in a full read.
+    # Liberation Mono into the document; a paragraph font set by name then goes to a second
+    # font face, Liberation Mono1, in the flat ODF export.
     from plugin.writer import html_export
 
     text = doc.getText()
@@ -138,9 +138,9 @@ def test_writer_pool_reset_builds_no_fixed_pitch_font_styles(ctx, doc):
     cursor.gotoStart(False)
     cursor.gotoEndOfParagraph(True)
     cursor.setPropertyValue("CharFontName", "Liberation Mono")
-    content = html_export.document_to_content(doc, ctx, scope="full")
-    assert "font-family:Liberation Mono" in content, content
-    assert "Liberation Mono1" not in content, content
+    fodt = html_export._read_filter_text(doc, html_export.FLAT_ODF_FILTER, ext=html_export.FODT_EXTENSION)
+    assert 'style:font-name="Liberation Mono"' in fodt, fodt
+    assert "Liberation Mono1" not in fodt, fodt
 
 
 @native_test
