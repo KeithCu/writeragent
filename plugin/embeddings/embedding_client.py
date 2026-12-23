@@ -42,8 +42,6 @@ def embedding_session_id(model: str) -> str:
 
 
 def _parse_worker_result(payload: dict[str, Any], *, model: str) -> EmbeddingBatch:
-    if not isinstance(payload, dict):
-        raise ToolExecutionError("Embedding worker returned an unexpected result.", code="EMBEDDING_ERROR", details={"result_type": type(payload).__name__})
     dim = payload.get("dim")
     vectors = payload.get("vectors")
     indices = payload.get("indices")
