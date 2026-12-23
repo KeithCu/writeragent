@@ -366,3 +366,23 @@ def test_new_block_does_not_take_the_direct_size_of_its_neighbor_uno(ctx: Any, d
     assert res.get("status") == "ok", res
     run = next(iter_elements(body_paragraphs(text)[0].createEnumeration()))
     assert (run.getString(), run.getPropertyValue("CharHeight")) == ("Asked", size)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_set_formatting_survives_where_the_default_style_has_its_own_uno(ctx: Any, doc: Any) -> None:
+    """Undoing what the import copies from Standard leaves the formatting the content sets on its words."""
+    styles = doc.getStyleFamilies().getByName("ParagraphStyles")
+    styles.getByName("Standard").setPropertyValue("CharHeight", 9.0)
+    styles.getByName("Text body").setPropertyValue("CharHeight", 11.0)
+    text = doc.getText()
+    text.setString("Old text\rNext")
+    content = '<p data-lo-style="Standard"><span style="font-size:14pt">Large</span> plain <span style="font-size:11pt">body size</span></p>'
+    for args in ({"target": "search", "old_content": "Old text"}, {"target": "full_document"}):
+        res = ApplyDocumentContent().execute(native_writer_tool_context(doc, ctx), content=content, **args)
+        assert res.get("status") == "ok", (args, res)
+        runs = [
+            (run.getString().strip(), run.getPropertyValue("CharHeight"))
+            for run in iter_elements(body_paragraphs(text)[0].createEnumeration())
+        ]
+        assert runs == [("Large", 14.0), ("plain", 9.0), ("body size", 11.0)], args

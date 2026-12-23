@@ -836,6 +836,22 @@ def clear_html_paragraph_space(model: Any, text_obj: Any, start: Any, end: Any |
                 _clear_one_html_paragraph_space(fam, element_names, para)
 
 
+def _run_char_props(para: Any, names: Sequence[str]) -> list[tuple[Any, dict[str, Any]]]:
+    """A cursor over each run of *para* that sets some of *names* itself, with those values.
+
+    Resetting a character property on a paragraph also takes it off the runs in it
+    (``SwTextNode::RstTextAttr``). A value on the paragraph alone reads as default on its runs.
+    """
+    names = tuple(names)
+    found: list[tuple[Any, dict[str, Any]]] = []
+    for run in iter_elements(para.createEnumeration()) if names else ():
+        own = tuple(n for n, st in zip(names, run.getPropertyStates(names)) if st.value == "DIRECT_VALUE")
+        if own and run.getString():
+            cursor = para.getText().createTextCursorByRange(run)
+            found.append((cursor, dict(zip(own, run.getPropertyValues(own)))))
+    return found
+
+
 def clear_stamped_style_attrs(
     model: Any,
     text_obj: Any,
@@ -899,6 +915,7 @@ def clear_stamped_style_attrs(
                                 if cur_val == val
                             ]
                             if to_reset:
+                                own_runs = _run_char_props(para, [n for n in to_reset if n.startswith("Char")])
                                 reset_para_props_preserving_siblings(
                                     para,
                                     to_reset,
@@ -906,6 +923,8 @@ def clear_stamped_style_attrs(
                                         p_style is not None and val != p_style.getPropertyValue(sib)
                                     ),
                                 )
+                                for run, props in own_runs:
+                                    set_para_props(run, props)
 
 
 def _sample_direct_char_props(rng: Any, *, para: Any | None = None) -> dict[str, Any]:

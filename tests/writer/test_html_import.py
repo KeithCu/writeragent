@@ -1182,6 +1182,9 @@ def test_capture_and_clear_stamped_style_attrs_clears_only_differing_style_stamp
         def getPropertyStates(self, props: Sequence[str]) -> tuple[_State, ...]:
             return tuple(self.getPropertyState(p) for p in props)
 
+        def createEnumeration(self) -> Any:
+            return MagicMock(hasMoreElements=lambda: False)
+
         def setPropertiesToDefault(self, names: tuple[str, ...]) -> None:
             reset_props.extend(names)
 
