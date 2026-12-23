@@ -2865,6 +2865,30 @@ def test_search_edit_with_block_old_content_takes_the_whole_paragraph_uno(ctx):
 
 
 @native_test
+@with_native_doc("writer", reuse=False)
+def test_search_edit_with_block_old_content_stays_on_a_bookmarked_paragraph_uno(ctx, doc):
+    """A bookmark in front of the words does not send the edit to the same words in the footer."""
+    text = doc.getText()
+    text.setString("\tConfidential\rBody")
+    bookmark = doc.createInstance("com.sun.star.text.Bookmark")
+    bookmark.setName("Mark")
+    text.insertTextContent(text.getStart(), bookmark, False)
+    style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    style.setPropertyValue("FooterIsOn", True)
+    footer = style.getPropertyValue("FooterText")
+    footer.setString("Confidential")
+    res = ApplyDocumentContent().execute(
+        native_writer_tool_context(doc, ctx),
+        target="search",
+        old_content="<p>Confidential</p>",
+        content='<p><a id="Mark"></a>Private</p>',
+    )
+    assert res["status"] == "ok", res
+    assert footer.getString() == "Confidential"
+    assert "Private" in body_texts(text)[0], body_texts(text)
+
+
+@native_test
 def test_search_edit_refuses_protected_and_linked_sections_uno(ctx):
     """A match inside a protected or file-linked section is refused and the text stays."""
     import os

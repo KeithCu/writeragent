@@ -56,7 +56,7 @@ from plugin.writer.table_redlines import (
 )
 from plugin.writer.table_protection import edit_lock, raise_if_protected_cells
 from plugin.writer.emptied_tables import table_and_name, table_deletion_result, writer_tables_emptied_by_matches
-from plugin.writer.paragraph_edges import grow_to_paragraph_over_edge_space, paragraph_boundary_cursor
+from plugin.writer.paragraph_edges import fills_paragraphs, grow_to_paragraph_over_edge_space, paragraph_boundary_cursor
 from plugin.writer.specialized_base import INSERT_TARGETS, enum_param
 from plugin.framework.errors import (
     Diagnostic,
@@ -423,7 +423,7 @@ def _edited_match_index(params: EditParams, ranges: list[Any]) -> int:
         return params.occurrence
     if params.old_is_block:
         for index, found in enumerate(ranges):
-            if html_import.range_covers_whole_paragraphs(grow_to_paragraph_over_edge_space(found, spaces=True)):
+            if fills_paragraphs(found):
                 return index
     return 0
 
