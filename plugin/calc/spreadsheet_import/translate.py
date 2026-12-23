@@ -24,6 +24,7 @@ from plugin.calc.address_utils import (
     parse_range_string,
     split_sheet_prefix,
 )
+from plugin.framework.text_tokens import utf16_units
 from plugin.scripting.venv.number_format import EN_US, UnsupportedFormat, format_value
 
 
@@ -50,9 +51,10 @@ def _range_key(ref: str) -> str:
 _CELL_PART_RE = re.compile(r"^(.*[.!])?(\$?[A-Za-z]{1,3}\$?\d+)$")
 
 
-# Calc's longest string in a formula is 1,023 characters (MAXSTRLEN, sc/inc/compiler.hxx): a
-# =PY() whose code is longer shows Err:513, so such a formula keeps its native form.
-MAX_CODE_CHARS = 1023
+# Calc allows 1,022 UTF-16 units of text in a formula string: the 1,024-unit MAXSTRLEN buffer
+# (sc/inc/compiler.hxx; ssGetString in sc/source/core/tool/compiler.cxx) includes the two quotes.
+# A =PY() with longer code shows Err:513, so such a formula stays native.
+MAX_CODE_CHARS = 1022
 
 
 class _CodegenState:
@@ -1808,6 +1810,6 @@ def translate_formula(
 
     if search_mode and _SEARCH_SETTING_CALL_RE.search(body):
         body = f"calc.searching({search_mode!r}, lambda: {body})"
-    if len(body) > MAX_CODE_CHARS:
+    if utf16_units(body) > MAX_CODE_CHARS:
         return TranslationResult(ok=False, reason="CODE_TOO_LONG", has_function=has_function)
     return TranslationResult(ok=True, code=body, data_ranges=state.data_ranges, has_function=has_function)

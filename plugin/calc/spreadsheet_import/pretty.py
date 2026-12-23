@@ -18,6 +18,8 @@ import ast
 from functools import cache
 from typing import TYPE_CHECKING
 
+from plugin.framework.text_tokens import utf16_units
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
@@ -198,13 +200,13 @@ def _render(node: ast.expr, indent: str, minimum: int, column: int | None = None
 def readable_code(code: str, max_chars: int | None = None) -> str:
     """*code* without redundant parentheses, broken over lines when one line is too long.
 
-    When the broken layout is longer than *max_chars*, the code stays on one line. Code that
-    does not parse as one expression is returned as it is.
+    When the broken layout is longer than *max_chars* (in UTF-16 units), the code stays on
+    one line. Code that does not parse as one expression is returned as it is.
     """
     try:
         tree = ast.parse(code, mode="eval")
         for text in (_render(tree.body, "", _LAMBDA), ast.unparse(tree.body)):
-            if max_chars is not None and len(text) > max_chars:
+            if max_chars is not None and utf16_units(text) > max_chars:
                 continue
             if ast.dump(ast.parse(text, mode="eval")) == ast.dump(tree):
                 return text
@@ -234,7 +236,7 @@ def named_code(code: str, names: Sequence[str | None], max_chars: int) -> str | 
     """*code* laid out to read, with its inputs named on a first line: price, qty = data.
 
     None when no input has a name, when a name is one the code already uses, or when the
-    result is longer than *max_chars*; the caller then keeps data[i].
+    result is longer than *max_chars* (in UTF-16 units); the caller then keeps data[i].
     """
     named = [(i, name) for i, name in enumerate(names) if name]
     if not named:
@@ -252,4 +254,4 @@ def named_code(code: str, names: Sequence[str | None], max_chars: int) -> str | 
     if len(first) > LINE_WIDTH:
         first = "(\n" + "".join(f"{_INDENT}{name},\n" for _i, name in named) + f") = {values}"
     text = f"{first}\n{readable_code(body, max_chars - len(first) - 1)}"
-    return text if len(text) <= max_chars else None
+    return text if utf16_units(text) <= max_chars else None

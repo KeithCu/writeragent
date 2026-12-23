@@ -12,7 +12,8 @@ import time
 import pytest
 
 from plugin.calc.spreadsheet_import.pretty import LINE_WIDTH, named_code, readable_code
-from plugin.calc.spreadsheet_import.translate import translate_formula
+from plugin.calc.spreadsheet_import.translate import MAX_CODE_CHARS, translate_formula
+from plugin.framework.text_tokens import utf16_units
 
 # Converted from real workbooks in the converter test set.
 _IFS = "=IFS(L2=\"Apple\";\"Fruit\";L2=\"Potato\";\"Veg\";L2=\"Steak\";\"Meat\";1;\"Misc\")"  # lo-logical-ifs.fods A8
@@ -70,6 +71,13 @@ def test_code_too_long_to_break_stays_on_one_line():
     code = _code(_DCF)
     text = readable_code(code, max_chars=len(code) - 1)
     assert "\n" not in text and len(text) < len(code)
+
+
+def test_readable_code_counts_utf16_units():
+    emoji = "\U0001F600" * 487
+    code = _code(f'=IF(A2>0;"{emoji}";B2)')
+    limit = utf16_units(code)
+    assert utf16_units(readable_code(code, limit)) <= limit
 
 
 def test_code_that_is_not_one_expression_is_kept():
@@ -146,6 +154,12 @@ def test_named_code_brackets_first_line_over_line_width():
 
 def test_named_code_returns_none_when_too_long():
     assert named_code("calc.round_((data[0] * data[1]), 2)", ["price", "qty"], 25) is None
+
+
+def test_named_code_counts_utf16_units():
+    emoji = "\U0001F600" * 480
+    code = _code(f'=IF(A2>0;"{emoji}";B2)')
+    assert named_code(code, ["first_long_input", "second_long_input"], MAX_CODE_CHARS) is None
 
 
 def test_named_code_returns_none_when_name_is_already_used():

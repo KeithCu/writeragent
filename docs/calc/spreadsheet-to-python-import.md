@@ -75,7 +75,7 @@ index, fuel, comm, surcharges = data
 calc.round_(index / (1 - fuel) + (comm + surcharges), 4) - index
 ```
 
-Names appear in isolated kernel mode when at least half of the formula's inputs have a clear label and the named code still fits within Calc's 1,023-character limit. Formulas with one input, shared-column formulas, and sheets converted in shared kernel mode keep `data` / `data[i]`.
+Names appear in isolated kernel mode when at least half of the formula's inputs have a clear label and the named code still fits within Calc's 1,022-character limit. Formulas with one input, shared-column formulas, and sheets converted in shared kernel mode keep `data` / `data[i]`.
 
 A long formula is laid out over several lines, one `IF` branch or one test of a long `and`/`or` to a line:
 
@@ -112,7 +112,7 @@ These keep their Calc formula. In the first group that is a choice, because a Py
 | `INDIRECT`, `OFFSET`, `CELL`, `INFO`, `SHEET`, `ISFORMULA`, `GETPIVOTDATA`, `MULTIPLE.OPERATIONS`, `STYLE`, `HYPERLINK`, `DDE`, `WEBSERVICE` | They need the document or the network |
 | References to another file, `#REF!` in the formula, a range operator such as intersection | Left as they are |
 | A formula beside an Excel table that reads the table's row, and items such as `[[#Headers];[Price]]` | The cell would not follow the table when rows move. Inside the table, `Sales[[#This Row];[Price]]` becomes the cell it means |
-| Code longer than 1,023 characters | LibreOffice's limit for one piece of text in a formula |
+| Code longer than 1,022 characters | LibreOffice's limit for one piece of text in a formula |
 | Circular references, `=PROMPT()` | Left as they are |
 | Functions with no translation yet | See [the helper backlog](#functions-with-no-translation) |
 
@@ -123,7 +123,7 @@ The code is in [`plugin/calc/spreadsheet_import/`](../../plugin/calc/spreadsheet
 1. **Read** (`ingest.py`, `graph.py`): values and formulas of the used area in two bulk reads. Each cell gets a type, and circular references are found. The search settings, named ranges and tables of the document are read too.
 2. **Translate** (`table_refs.py`, `preprocess.py`, `translate.py`): table references become cells, the formula is parsed, and the tree becomes one Python expression plus the ranges it reads. Formulas arrive in Calc's API grammar, so functions are looked up by those names (`ZGZ` is `RRI`, and `DURATION` is `PDURATION`).
 3. **Share columns** (`vectorize.py`): a filled-down column that applies the same element-by-element math to one numeric cell per row passes the whole column.
-4. **Name the inputs** (`input_names.py`): for non-vectorized formulas with two or more inputs, each named range or table column uses its own name, a cell or one-column/one-row range takes the header above it or the label at its left, and a multi-column, multi-row block takes `table` (or the other sheet's name). Every cell of a filled run shares the names of its first cell: inputs that move down take headers above, and inputs that move right take labels at the left. Each referenced sheet is read once from `A1` to its furthest named-able input (clipped to the used area) and skipped above 1,000,000 cells; shared kernel mode skips naming altogether so cell assignments cannot pollute workbook globals. This gate checks the mode at conversion time only, so a workbook converted with names should not later be run in shared kernel mode. A formula keeps `data[i]` when fewer than half of its inputs get a name, when a chosen name is already used in the code, or when the named code would pass 1,023 characters.
+4. **Name the inputs** (`input_names.py`): for non-vectorized formulas with two or more inputs, each named range or table column uses its own name, a cell or one-column/one-row range takes the header above it or the label at its left, and a multi-column, multi-row block takes `table` (or the other sheet's name). Every cell of a filled run shares the names of its first cell: inputs that move down take headers above, and inputs that move right take labels at the left. Each referenced sheet is read once from `A1` to its furthest named-able input (clipped to the used area) and skipped above 1,000,000 cells; shared kernel mode skips naming altogether so cell assignments cannot pollute workbook globals. This gate checks the mode at conversion time only, so a workbook converted with names should not later be run in shared kernel mode. A formula keeps `data[i]` when fewer than half of its inputs get a name, when a chosen name is already used in the code, or when the named code would pass 1,022 characters.
 5. **Write** (`emit.py`, `pretty.py`, `range_clip.py`, `preserve.py`): the code is laid out (with the unpacking first line when inputs are named), whole-column references are cut to the used area, the sheet is copied unless it is converted in place, and the new formulas are written.
 6. **Verify** (`verify.py`): Calc recalculates everything. A converted cell must match within 1e-13 of its size, or 1e-9; text must be equal. A cell that does not match gets its Calc formula back, and the rest is checked again, until nothing changes.
 
@@ -225,7 +225,7 @@ Measured on December 21, 2026 in LibreOffice 26.8 on master plus pull requests 4
 | `OFFSET` | 189 | 4 |
 | Table references that do not follow the row | 116 | 4 |
 | `GETPIVOTDATA` | 113 | 3 |
-| Code over 1,023 characters | 98 | 3 |
+| Code over 1,022 characters | 98 | 3 |
 | Functions we could still add (`FORECAST.ETS.*`, `ROMAN`, `QUARTILE.EXC`, `CHISQ.TEST`) | 78 | 6 |
 | Everything else | about 320 | |
 
