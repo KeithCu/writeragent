@@ -281,6 +281,10 @@ class BlockRecord:
         self.plain = self.plain and other.plain
 
 
+# Slot tag of the paragraph that text directly in a transparent <div> makes.
+_TEXT_SLOT = "#text"
+
+
 @final
 class _OpenBlock:
     """An open block element on the parser stack."""
@@ -424,7 +428,7 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
             list_level=self._list_level_of(attrs),
             list_unnumbered=self._list_unnumbered_of(attrs),
             in_list=in_list,
-            plain=tag in ("p", "li", "div"),
+            plain=tag in ("p", "li", "div", _TEXT_SLOT),
         )
         parent = self._open[-1] if self._open else None
         if (
@@ -456,6 +460,9 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
     def handle_data(self, data: str) -> None:
         super().handle_data(data)
         if data.strip(" \t\r\n\f"):
+            if self._open and self._innermost_slot() is None and not self._in_nested_container():
+                # Text directly in a transparent <div> makes a paragraph of its own.
+                self._open[-1].slot_index = self._slot(_TEXT_SLOT, [], in_list=self._list_depth > 0)
             self._mark_filled()
 
     def handle_entityref(self, name: str) -> None:
@@ -524,6 +531,9 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
             self._out.append(_strip_data_lo_attrs(raw))
             return
         self._close_para_level()
+        if self._open and self._open[-1].shared is None:
+            # Text after this block starts another paragraph of the transparent <div>.
+            self._open[-1].slot_index = None
         slot_idx = self._slot(t, attrs, in_list=(t == "li" or self._list_depth > 0))
         self._open.append(_OpenBlock(t, False, slot_idx))
         self._out.append(_strip_data_lo_attrs(raw))
@@ -610,10 +620,11 @@ class _BlockSlotOffsetFinder(_BlockLoStyleExtractor):
 
     def _insert_offset(self, tag: str) -> int | None:
         raw = self.get_starttag_text() or ""
-        if tag == "hr" or raw.rstrip().endswith("/>"):
+        if tag == "hr" or (tag != _TEXT_SLOT and raw.rstrip().endswith("/>")):
             return None
         lineno, col = self.getpos()
-        return self._line_starts[lineno - 1] + col + len(raw)
+        here = self._line_starts[lineno - 1] + col
+        return here if tag == _TEXT_SLOT else here + len(raw)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag.lower() == "table":
