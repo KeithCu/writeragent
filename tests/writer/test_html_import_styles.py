@@ -1556,3 +1556,27 @@ def test_block_slot_insert_offsets():
         "Beta",
         "Gamm",
     ]
+
+
+def test_fill_host_styles_names_only_plain_blocks() -> None:
+    """A block that names no style takes the replaced paragraph's; one with its own tag or style does not."""
+    html = '<p>a</p><h2>b</h2><p data-lo-style="Caption">c</p><ul><li>d</li></ul><blockquote><p>e</p></blockquote><p>f</p>'
+    records = html_import_styles.extract_block_lo_styles(html, track_lists=True).records
+    body = html_import_styles.HostStyle("Standard", in_list=False)
+    in_list = html_import_styles.HostStyle("List Paragraph", in_list=True)
+    fill = html_import_styles.fill_host_styles
+    assert [r.style for r in fill(records, [body])] == ["Standard", None, "Caption", None, None, "Standard"]
+    assert [r.style for r in fill(records, [None, body, body, in_list, body, body])] == [
+        None, None, "Caption", "List Paragraph", None, "Standard",
+    ]
+
+
+def test_text_directly_in_a_div_takes_its_own_slot():
+    """StarWriter makes a paragraph of it, so the blocks after it stay in step."""
+    from plugin.writer.html_import_styles import block_slot_insert_offsets, extract_block_lo_styles
+
+    html = '<div>Intro <b>now</b><p data-lo-style="Quotations">Said</p>After</div><div><p data-lo-style="Caption">Last</p></div>'
+    records = extract_block_lo_styles(html).records
+    assert [record.style for record in records] == [None, "Quotations", None, "Caption"]
+    offsets, _saw_table = block_slot_insert_offsets(html)
+    assert [html[at : at + 5] for at in offsets if at is not None] == ["Intro", "Said<", "After", "Last<"]

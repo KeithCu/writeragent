@@ -1119,6 +1119,7 @@ def insert_mixed_or_plain_html(
     skip_first_style: bool = False,
     skip_last_style: bool = False,
     old_table_names: Sequence[str] = (),
+    host_styles: Sequence[html_import_styles.HostStyle | None] = (),
 ) -> write_report.WriteReport:
     """HTML import (optional MathML + TeX layer).
 
@@ -1129,13 +1130,15 @@ def insert_mixed_or_plain_html(
     *skip_last_style*) so pre-existing neighbor text is not restyled. We still strip attributes
     for a clean StarWriter import either way. When *exit_list* is True, inserted paragraphs whose
     source block is not inside a list clear numbering inherited from a preceding list item.
+    *host_styles* names the styles of the paragraphs being replaced: a block that names no style
+    takes the one at its position, where ``SwHTMLParser`` would make it Text body.
     Returns the WriteReport for this import.
     """
     prepped = prep_import_html(
         unescaped_content,
         model,
         blocks=True,
-        track_lists=exit_list,
+        track_lists=exit_list or bool(host_styles),
         replaced_bookmarks=replaced_bookmarks,
         struck_bookmarks=struck_bookmarks,
     )
@@ -1144,6 +1147,8 @@ def insert_mixed_or_plain_html(
     skipped_paras = extracted.skipped_para
     masked = extracted.edge_indices(skip_first=skip_first_style, skip_last=skip_last_style)
     eff = extracted.masked(masked)
+    if host_styles:
+        eff = eff._replace(records=html_import_styles.fill_host_styles(eff.records, host_styles))
     has_table = "<table" in clean.lower()
     tables_before = table_count(model) if has_table else None
     tables_obj = model.getTextTables() if has_table and old_table_names else None
@@ -1665,6 +1670,7 @@ def import_and_drop_leftover(
     auto_list_rules: dict[str, str] | None = None,
     exit_list: bool = False,
     old_table_names: Sequence[str] = (),
+    host_styles: Sequence[html_import_styles.HostStyle | None] = (),
 ) -> write_report.WriteReport:
     """Import *content* into an emptied range and drop the leftover empty paragraph.
 
@@ -1685,6 +1691,7 @@ def import_and_drop_leftover(
         auto_list_rules=auto_list_rules,
         exit_list=exit_list,
         old_table_names=old_table_names,
+        host_styles=host_styles,
     )
     # The import added nothing (<p></p>): the emptied paragraph is what the content asked for.
     if report.added_content:
