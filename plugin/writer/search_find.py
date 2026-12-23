@@ -945,10 +945,17 @@ def find_replaceable_ranges(
 
     An index entry such as a TOC row repeats its heading, and the next index update
     rebuilds it, so an edit there is lost and renaming a heading would land in the TOC.
+    Text that exists only in an index is a miss: a looser pass would take body text that
+    merely resembles it.
     """
     keep = _outside_indexes if match_location.document_has_indexes(doc) else None
     if regex:
         resolved_cs = resolve_case_sensitive(cs)
         hits = find_ranges_regex_case(doc, pattern, True, resolved_cs, all_matches=limit > 1, keep=keep)
         return hits, MatchMode(resolved_cs, False)
-    return find_literal_ranges(doc, pattern, case_sensitive=cs, limit=limit, keep=keep)
+    hits, mode = find_literal_ranges(doc, pattern, case_sensitive=cs, limit=limit, keep=keep)
+    if hits and keep is not None:
+        closest = find_literal_ranges(doc, pattern, case_sensitive=cs, limit=1)[1]
+        if closest != mode:
+            return [], closest
+    return hits, mode

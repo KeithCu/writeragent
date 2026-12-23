@@ -2819,6 +2819,98 @@ def test_search_edit_skips_table_of_contents_entries_uno(ctx, doc):
 
 
 @native_test
+@with_native_doc("writer", reuse=False)
+def test_search_edit_of_index_text_leaves_similar_body_text_uno(ctx, doc):
+    """Text that exists only in an index is a miss; the edit does not move to body text of another case."""
+    from plugin.writer.specialized.indexes import IndexesCreate
+    from tests.writer.doc_builders import reset_body
+
+    sentence = "See the table of contents first."
+    reset_body(doc, ctx, "Definitions", sentence)
+    heading, body = body_paragraphs(doc.getText())
+    heading.setPropertyValue("ParaStyleName", "Heading 1")
+    tctx = native_writer_tool_context(doc, ctx)
+    assert IndexesCreate().execute(tctx, kind="toc", target="beginning", create_from_outline=True)["status"] == "ok"
+    title = body_paragraphs(doc.getText())[0].getString()
+    assert title == "Table of Contents"
+
+    for extra in ({}, {"all_matches": True}):
+        res = ApplyDocumentContent().execute(tctx, target="search", old_content=title, content="Overview", **extra)
+        assert res.get("status") == "error" or res.get("replaced_count") == 0, res
+        assert "table of contents / index" in res["message"], res
+        assert body.getString() == sentence, res
+
+
+@native_test
+def test_search_edit_with_block_old_content_takes_the_whole_paragraph_uno(ctx):
+    """``old_content`` copied as ``<p>...</p>`` names a paragraph, not the start of an earlier, longer one."""
+    longer = "E-mail: name@example.com"
+    for old, kwargs, expected in (
+        ("<p>E-mail:</p>", {}, [longer, "Phone:", "E-mail:"]),
+        ("<p>E-mail:</p>", {"position": "after"}, [longer, "\tE-mail:", "Phone:", "E-mail:"]),
+        # An occurrence, or plain text, still counts every match.
+        ("<p>E-mail:</p>", {"occurrence": 0}, ["Phone: name@example.com", "\tE-mail:", "E-mail:"]),
+        ("E-mail:", {}, ["Phone: name@example.com", "\tE-mail:", "E-mail:"]),
+        # With no whole paragraph to take, the first match is edited as before.
+        ("<p>name</p>", {}, ["E-mail: Phone:@example.com", "\tE-mail:", "E-mail:"]),
+    ):
+        with TestingFactory.native_doc(ctx, reuse=False) as doc:
+            text = doc.getText()
+            text.setString("\r".join((longer, "\tE-mail:", "E-mail:")))
+            res = ApplyDocumentContent().execute(
+                native_writer_tool_context(doc, ctx), target="search", old_content=old, content="<p>Phone:</p>", **kwargs
+            )
+            assert res["status"] == "ok", (old, kwargs, res)
+            assert body_texts(text) == expected, (old, kwargs, body_texts(text))
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_search_edit_with_block_old_content_looks_past_struck_text_uno(ctx, doc):
+    """The read leaves struck text out, so a paragraph that shows only the copied words is the one meant."""
+    longer = "E-mail: name@example.com"
+    text = doc.getText()
+    text.setString("\r".join((longer, "E-mail: old", "End")))
+    struck = text.createTextCursorByRange(body_paragraphs(text)[1].getEnd())
+    struck.goLeft(len(" old"), True)
+    doc.setPropertyValue("RecordChanges", True)
+    struck.setString("")
+    doc.setPropertyValue("RecordChanges", False)
+    args = {"target": "search", "old_content": "<p>E-mail:</p>", "content": "Phone:"}
+    tctx = native_writer_tool_context(doc, ctx)
+    preview = ApplyDocumentContent().execute(tctx, dry_run=True, **args)
+    assert preview["selected_occurrence"] == 1, preview
+    res = ApplyDocumentContent().execute(tctx, **args)
+    assert res["status"] == "ok", res
+    assert body_texts(text)[0] == longer, body_texts(text)
+    assert body_texts(text)[1].startswith("Phone:"), body_texts(text)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_search_edit_with_block_old_content_stays_on_a_bookmarked_paragraph_uno(ctx, doc):
+    """A bookmark in front of the words does not send the edit to the same words in the footer."""
+    text = doc.getText()
+    text.setString("\tConfidential\rBody")
+    bookmark = doc.createInstance("com.sun.star.text.Bookmark")
+    bookmark.setName("Mark")
+    text.insertTextContent(text.getStart(), bookmark, False)
+    style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    style.setPropertyValue("FooterIsOn", True)
+    footer = style.getPropertyValue("FooterText")
+    footer.setString("Confidential")
+    res = ApplyDocumentContent().execute(
+        native_writer_tool_context(doc, ctx),
+        target="search",
+        old_content="<p>Confidential</p>",
+        content='<p><a id="Mark"></a>Private</p>',
+    )
+    assert res["status"] == "ok", res
+    assert footer.getString() == "Confidential"
+    assert "Private" in body_texts(text)[0], body_texts(text)
+
+
+@native_test
 def test_search_edit_refuses_protected_and_linked_sections_uno(ctx):
     """A match inside a protected or file-linked section is refused and the text stays."""
     import os
