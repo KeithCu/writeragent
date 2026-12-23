@@ -417,10 +417,25 @@ def _parse_field_token_props(props_str: str | None) -> dict[str, str]:
     return props
 
 
+def _holds_only_tables(xtext: Any) -> bool:
+    """True for the text of a frame with no paragraph of its own, which is how a Word table with text wrapping loads.
+
+    Its ``getString`` and ``createTextCursor`` raise "no text available" (``SwXTextFrame::createTextCursor``,
+    sw/source/core/unocore/unoframe.cxx), while its enumeration gives the table.
+    """
+    found = False
+    for el in iter_elements(uno_read(lambda: xtext.createEnumeration(), None)):
+        if not supports_service(el, "com.sun.star.text.TextTable"):
+            return False
+        found = True
+    return found
+
+
 def _iter_field_texts(xtext: Any, depth: int = 0, *, model: Any = None, skip: Any = None):
     """Yield xtext and recurse into text tables and (at depth 0, when *model* is given) text frames.
 
-    Frame walks never revisit the root text.
+    Frame walks never revisit the root text. A frame that holds only tables yields their cells
+    and not itself.
     """
     yield xtext
     if depth >= MAX_NESTED_TEXT_DEPTH:
@@ -451,7 +466,10 @@ def _iter_field_texts(xtext: Any, depth: int = 0, *, model: Any = None, skip: An
                 frame = uno_read(lambda: frames.getByName(frame_name), None)
                 inner_text = uno_read(lambda: frame.getText(), None) if frame is not None else None
                 if inner_text is not None and uno_read(lambda: uno_same(inner_text, xtext), False) is not True:
-                    yield from _iter_field_texts(inner_text, depth + 1, skip=xtext)
+                    texts = _iter_field_texts(inner_text, depth + 1, skip=xtext)
+                    if _holds_only_tables(inner_text):
+                        next(texts)
+                    yield from texts
 
 
 def first_remaining_token(text_obj: Any, pattern: re.Pattern[str], *, model: Any) -> Any:
