@@ -376,6 +376,7 @@ _FODT_PARA_PROPS_RE = re.compile(r"<style:paragraph-properties\b[^>]*>", re.IGNO
 _FODT_TEXT_PROPS_RE = re.compile(r"<style:text-properties\b[^>]*>", re.IGNORECASE)
 _FODT_LINE_THROUGH_RE = re.compile(r'\bstyle:text-line-through-style="([^"]*)"', re.IGNORECASE)
 _FODT_CASE_RE = re.compile(r'\bfo:(font-variant|text-transform)="([^"]*)"', re.IGNORECASE)
+_FODT_FONT_FAMILY_RE = re.compile(r'\bfo:font-family="([^"]*)"', re.IGNORECASE)
 _TEXT_DECORATION_DECL_RE = re.compile(r"(^|;\s*)(text-decoration\s*:\s*)([^;]+)", re.IGNORECASE)
 _FODT_NAMED_STYLES_RE = re.compile(
     r"<office:styles\b[^>]*>(.*?)</office:styles>",
@@ -596,6 +597,35 @@ def parse_fodt_text_case(fodt: str) -> tuple[dict[str, str], dict[str, str]]:
         if is_auto and (css := _case_css(text_props))
     }
     return spans, paras
+
+
+def parse_fodt_text_fonts(fodt: str) -> dict[str, str]:
+    """Return ``font-family`` CSS for text styles that name their font with ``fo:font-family``.
+
+    LibreOffice writes ``fo:font-family`` without ``style:font-name`` for a font absent from
+    the document's font list; ``odf2xhtml`` (``style_mapping_css.xsl:241``) matches only
+    ``@style:font-name``, so the export drops the font.
+    """
+    # crosshair: off
+    if "fo:font-family=" not in fodt:
+        return {}
+    own: dict[str, str] = {}
+    parents: dict[str, str] = {}
+    names: list[str] = []
+    for _is_auto, name, parent, props in _fodt_text_props(fodt, "text"):
+        if parent is not None:
+            parents[name] = parent
+        if "style:font-name=" in props:
+            own[name] = ""
+        elif family := _FODT_FONT_FAMILY_RE.search(props):
+            if value := _html.unescape(family.group(1)).strip():
+                own[name] = "font-family:" + value
+        names.append(name)
+    fonts: dict[str, str] = {}
+    for name in names:
+        if inherited := _own_or_inherited(name, own, parents):
+            fonts[name] = fonts[name.translate(_STYLE_CLASS_TRANS)] = inherited
+    return fonts
 
 
 _TEXT_COLOR_RE = re.compile(r"(?:^|;)\s*color\s*:")
@@ -1542,6 +1572,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
     _para_line_through: frozenset[str]
     _text_case: Mapping[str, str]
     _para_case: Mapping[str, str]
+    _text_fonts: Mapping[str, str]
     _automatic_color: Collection[str]
     _colored_spans: list[int]  # len(_open) at each open span whose style has a text color
     _in_link: bool
@@ -1562,6 +1593,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
     _list_ids_ok: bool
     _prev_char: str
     _tail: str
+    _trailing_spaces: int
     _space_runs: SpaceRuns
     _odf_to_name: dict[str, str]
     _css_to_names: dict[str, list[str]]
@@ -1612,6 +1644,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
         para_line_through: Iterable[str] | None = None,
         text_case: Mapping[str, str] | None = None,
         para_case: Mapping[str, str] | None = None,
+        text_fonts: Mapping[str, str] | None = None,
         automatic_color: Collection[str] = frozenset(),
         colored_paras: Collection[str] = frozenset(),
         para_char_bg_kinds: Sequence[tuple[bool, str]] | None = None,
@@ -1625,6 +1658,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
         self._para_line_through = frozenset(para_line_through or ())
         self._text_case = text_case or {}
         self._para_case = para_case or {}
+        self._text_fonts = text_fonts or {}
         self._automatic_color = automatic_color
         self._colored_spans = []
         self._in_link = False
@@ -1648,6 +1682,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
         self._prev_char = ""
         # The end of the paragraph's text so far, as SpaceRuns keys it.
         self._tail = ""
+        self._trailing_spaces = 0
         self._space_runs = space_runs or SpaceRuns(frozenset(), frozenset())
         self._open = []
         self._box_next = False
@@ -1996,6 +2031,8 @@ class _SemanticTransformer(HtmlPassthroughParser):
                 decl = _merge_no_line_through_css(decl)
             if case := self._text_case.get(suffix):
                 decl = add_css(decl, case)
+            if font := self._text_fonts.get(suffix):
+                decl = add_css(decl, font)
             if suffix in self._automatic_color and (
                 self._in_link or self._colored_spans or any(b.colored for b in self._block_stack)
             ):
@@ -2051,6 +2088,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
         self._bookmarks.emit_text("\t", self._out)
         self._prev_char = "\t"
         self._tail = _text_tail(self._tail + "\t")
+        self._trailing_spaces = 0
         if span_open:
             self._tab_span_depth += 1
         else:
@@ -2129,11 +2167,14 @@ class _SemanticTransformer(HtmlPassthroughParser):
                 prev_char=self._prev_char,
                 skip_para_start=self._in_plain_p(outside_tab_span=False),
                 tail=self._tail,
+                leading_spaces=self._trailing_spaces,
                 space_runs=self._space_runs,
             )
         if data:
             self._prev_char = data[-1]
             self._tail = _text_tail(self._tail + data)
+            shown = data.rstrip(" \xa0")
+            self._trailing_spaces = len(data) - len(shown) + (0 if shown else self._trailing_spaces)
             if self._math_depth == 0:
                 data = escape_literal_backslashes(data)
         if record_br_nl:
@@ -2153,6 +2194,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
             self._flush_pending_bare_span()
         self._prev_char = "\xa0" if name == "nbsp" else "x"
         self._tail = _text_tail(self._tail + _html.unescape(f"&{name};"))
+        self._trailing_spaces = self._trailing_spaces + 1 if name == "nbsp" else 0
         super().handle_entityref(name)
         self._bookmarks.char_ref(is_nbsp=(name == "nbsp"), out=self._out)
 
@@ -2170,6 +2212,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
             self._flush_pending_bare_span()
         self._prev_char = "\xa0" if is_nbsp else "x"
         self._tail = _text_tail(self._tail + _html.unescape(f"&#{name};"))
+        self._trailing_spaces = self._trailing_spaces + 1 if is_nbsp else 0
         super().handle_charref(name)
         self._bookmarks.char_ref(is_nbsp=is_nbsp, out=self._out)
 
@@ -2202,6 +2245,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
             self._box_next = False
         if t in _RESET_NBSP_TAGS:
             self._prev_char = self._tail = ""
+            self._trailing_spaces = 0
         in_list_parent = bool(self._block_stack) and self._block_stack[-1].tag == "li"
         # A list paragraph is a direct child of <li> outside tables; odf2xhtml emits it as
         # <p> or, when it holds a frame (e.g. an image), as a bare-class <div>. Frame
@@ -2274,6 +2318,9 @@ class _SemanticTransformer(HtmlPassthroughParser):
             self._box_next = False
             if self._open:
                 self._open[-1] = "after_box"
+        if t in _RESET_NBSP_TAGS:
+            self._prev_char = self._tail = ""
+            self._trailing_spaces = 0
         tag_index = len(self._out)
         if t == "br" and self._in_plain_p(outside_tab_span=False):
             self._after_br = True
@@ -2304,6 +2351,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
             self._math_depth -= 1
         if t in BLOCK_TAGS or t in ("div", "table", "tr", "td", "th", "ul", "ol"):
             self._prev_char = self._tail = ""
+            self._trailing_spaces = 0
         exit_box = False
         if t in ("div", "span") and self._open:
             closed = self._open.pop()
@@ -2312,6 +2360,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
             if closed == "label":
                 # The list label is no text of the paragraph, so it is not in space_runs either.
                 self._tail = ""
+                self._trailing_spaces = 0
             if closed == "tab":
                 self._tab_span_depth = max(0, self._tab_span_depth - 1)
                 self._skip_tab_newline = True
@@ -2479,6 +2528,8 @@ class SpaceRuns(NamedTuple):
 
     tabs: frozenset[str]
     spaces: frozenset[str]
+    # (tail, leading_spaces, tab_count) for 8 or more spaces immediately followed by tab_count tabs.
+    spaces_then_tab: frozenset[tuple[str, int, int]] = frozenset()
 
 
 _FODT_NOTE_RE = re.compile(r"<(text:note|office:annotation)\b[^>]*>.*?</\1>", re.DOTALL)
@@ -2492,24 +2543,42 @@ def parse_fodt_space_runs(fodt: str) -> SpaceRuns:
     body = fodt[max(fodt.find("<office:text"), 0) :]
     tabs: set[str] = set()
     spaces: set[str] = set()
+    spaces_then_tab: set[tuple[str, int, int]] = set()
     tail = ""
+    trailing = 0  # Spaces since the last non-space character.
+    pending_tabs: tuple[str, int, int] | None = None
     for m in _FODT_TEXT_TOKEN_RE.finditer(_FODT_NOTE_RE.sub("", body)):
         tag, attrs, text = m.groups()
+        if pending_tabs is not None and tag not in ("text:tab", "/text:tab"):
+            spaces_then_tab.add(pending_tabs)
+            pending_tabs = None
         if text is not None:
             text = _html.unescape(text)
             for run in _EXPORT_SPACE_PAIRS_RE.finditer(text):
                 spaces.add(_text_tail(tail + text[: run.start()]))
             tail = _text_tail(tail + text)
+            shown = text.rstrip(" \xa0")
+            trailing = len(text) - len(shown) + (0 if shown else trailing)
         elif tag in ("text:p", "text:h", "text:line-break"):
             tail = ""
+            trailing = 0
         elif tag == "text:tab":
             tabs.add(tail)
+            if pending_tabs is not None:
+                pending_tabs = (pending_tabs[0], pending_tabs[1], pending_tabs[2] + 1)
+            elif trailing >= 8:
+                pending_tabs = (tail, trailing, 1)
+            trailing = 0
             tail = _text_tail(tail + "\t")
         elif tag == "text:s":
             count = _FODT_SPACE_COUNT_RE.search(attrs)
-            if count is not None and int(count.group(1)) >= 8:
+            n = int(count.group(1)) if count is not None else 1
+            trailing += n
+            if n >= 8:
                 spaces.add(tail)
-    return SpaceRuns(frozenset(tabs), frozenset(spaces))
+    if pending_tabs is not None:
+        spaces_then_tab.add(pending_tabs)
+    return SpaceRuns(frozenset(tabs), frozenset(spaces), frozenset(spaces_then_tab))
 
 
 def _restore_exported_tabs(
@@ -2518,6 +2587,7 @@ def _restore_exported_tabs(
     prev_char: str = "",
     skip_para_start: bool = False,
     tail: str = "",
+    leading_spaces: int = 0,
     space_runs: SpaceRuns = SpaceRuns(frozenset(), frozenset()),
 ) -> str:
     # crosshair: off
@@ -2526,6 +2596,12 @@ def _restore_exported_tabs(
 
     def restored(m: re.Match[str], before: str) -> str:
         run = m.group(0)
+        if space_runs.spaces_then_tab:
+            shown = out.rstrip(" \xa0")
+            spaces = len(out) - len(shown) + (0 if shown else leading_spaces) + len(run)
+            for count in range(8, len(run) + 1, 8):
+                if (before, spaces - count, count // 8) in space_runs.spaces_then_tab:
+                    return run[: len(run) - count] + "\t" * (count // 8)
         is_tab, is_spaces = before in space_runs.tabs, before in space_runs.spaces
         if is_tab and not is_spaces:
             # Spaces in front of a tab continue its pattern of pairs.
@@ -2586,6 +2662,7 @@ def xhtml_to_semantic_html(
     para_line_through: Iterable[str] | None = None,
     text_case: Mapping[str, str] | None = None,
     para_case: Mapping[str, str] | None = None,
+    text_fonts: Mapping[str, str] | None = None,
     automatic_color: Collection[str] = frozenset(),
     colored_paras: Collection[str] = frozenset(),
     para_char_bg_kinds: Sequence[tuple[bool, str]] | None = None,
@@ -2662,6 +2739,7 @@ def xhtml_to_semantic_html(
             para_line_through=para_line_through,
             text_case=text_case,
             para_case=para_case,
+            text_fonts=text_fonts,
             automatic_color=automatic_color,
             colored_paras=colored_paras,
             para_char_bg_kinds=para_char_bg_kinds,
@@ -2981,6 +3059,8 @@ def heading_id_pattern(heading: str) -> str:
 # templates create-heading-anchor and create-heading-anchor2) emits
 # <hN><a id="a_<num>_<title>"><span [class="heading_numbering"]>num</span></a>Title</hN>
 # (or <span/> when unnumbered) as the first child of each outline heading.
+# html_export.shorten_outline_anchor_ids replaces long a__ heading ids with this form, dropping the label.
+_SHORT_OUTLINE_ID_RE = re.compile(r"a__[0-9a-f]{8}")
 EXPORT_HEADING_ANCHOR_RE = re.compile(
     r'(?P<open><h(?P<level>[1-6])\b[^>]*>)\s*<a id="(?P<id>a_[^"]*)">\s*'
     r'(?P<span><span\b[^>]*?)(?:/>|>(?P<label>[^<]*)</span>)(?P<close>\s*</a>)'
@@ -3022,6 +3102,8 @@ def export_list_label_text(raw_label: str | None) -> str:
 def export_heading_title_start(label: str, anchor_id: str) -> int | None:
     """Return the index in *anchor_id* after ``a_<label>_``, or ``None`` if *label* does not match."""
     # crosshair: off — dynamic regex match over unbounded input
+    if _SHORT_OUTLINE_ID_RE.fullmatch(anchor_id):
+        return len("a__")
     normalized = " ".join(label.split())
     m = re.match("a_" + heading_id_pattern(normalized) + "_", anchor_id)
     if m is None and label != normalized:

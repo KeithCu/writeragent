@@ -405,6 +405,7 @@ class _AutostyleMaps:
     para_line_through: set[str] = field(default_factory=set)
     text_case: dict[str, str] = field(default_factory=dict)
     para_case: dict[str, str] = field(default_factory=dict)
+    text_fonts: dict[str, str] = field(default_factory=dict)
     automatic_color: set[str] = field(default_factory=set)
     colored_paras: set[str] = field(default_factory=set)
     has_ruby: bool | None = None
@@ -476,6 +477,7 @@ def _autostyle_maps(
             para_line_through=xhtml_post.parse_fodt_para_line_through(sidecar),
             text_case=text_case,
             para_case=para_case,
+            text_fonts=xhtml_post.parse_fodt_text_fonts(sidecar),
             automatic_color=automatic_color,
             colored_paras=colored_paras,
             has_ruby="<text:ruby" in sidecar,
@@ -1582,6 +1584,7 @@ def _export_semantic(
             para_line_through=maps.para_line_through or None,
             text_case=maps.text_case,
             para_case=maps.para_case,
+            text_fonts=maps.text_fonts,
             automatic_color=maps.automatic_color,
             colored_paras=maps.colored_paras,
             para_char_bg_kinds=char_bg_kinds or None,

@@ -23,6 +23,8 @@ def test_strip_export_heading_numbers():
          '<h1>Plain Heading</h1>'),
         ('<h1><a id="a__0123abcd"><span/></a>Long Heading</h1>',
          '<h1>Long Heading</h1>'),
+        ('<h3><a id="a__0123abcd"><span class="heading_numbering">(b)</span></a>Long Heading</h3>',
+         '<h3>Long Heading</h3>'),
         ('<h1><a id="a_Article_I__Title"><span class="heading_numbering">Article I.</span></a>Title</h1>',
          '<h1>Title</h1>'),
         ('<h2><a id="a_1_1_Section"><span>1.1</span></a>Section</h2>',
@@ -497,3 +499,7 @@ def test_hold_run_starts_marks_only_formatted_runs_that_start_with_a_space_or_pu
         assert hold_run_starts(dropped_space, "n1") == (dropped_space, False)
     for behind_bookmark in ('<p>x<a id="m"/><b>\u201cB</b></p>', '<p>x<a id="m"></a><i><b>\u201cB</b></i></p>'):
         assert hold_run_starts(behind_bookmark, "n1") == (behind_bookmark, False)
+    assert hold_run_starts('<p><span style="font-family:Segoe UI Symbol">\u2610</span> Yes</p>', "n1") == (
+        f'<p><span style="font-family:Segoe UI Symbol">{tok}\u2610</span> Yes</p>',
+        True,
+    )
