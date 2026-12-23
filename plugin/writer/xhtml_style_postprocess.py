@@ -37,13 +37,13 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
-from typing import TYPE_CHECKING, NamedTuple, final
+from typing import TYPE_CHECKING, NamedTuple, TypeVar, final
 
 from plugin.framework.deal_shim import deal
 from plugin.framework.html_stripper import HTML_TAG_RE
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 
 # Block tags that carry a paragraph style (read) and that produce exactly one paragraph on
 # import (write, where each consumes one positional data-lo-style slot). <div> is excluded:
@@ -372,6 +372,7 @@ _FODT_TEXT_STYLE_RE = _fodt_style_re("text")
 _FODT_PARA_PROPS_RE = re.compile(r"<style:paragraph-properties\b[^>]*>", re.IGNORECASE)
 _FODT_TEXT_PROPS_RE = re.compile(r"<style:text-properties\b[^>]*>", re.IGNORECASE)
 _FODT_LINE_THROUGH_RE = re.compile(r'\bstyle:text-line-through-style="([^"]*)"', re.IGNORECASE)
+_FODT_CASE_RE = re.compile(r'\bfo:(font-variant|text-transform)="([^"]*)"', re.IGNORECASE)
 _TEXT_DECORATION_DECL_RE = re.compile(r"(^|;\s*)(text-decoration\s*:\s*)([^;]+)", re.IGNORECASE)
 _FODT_NAMED_STYLES_RE = re.compile(
     r"<office:styles\b[^>]*>(.*?)</office:styles>",
@@ -438,20 +439,40 @@ def _fodt_override_css(style_block: str, text_align: dict[str, str]) -> str:
     return "; ".join(parts)
 
 
-def _has_line_through(
-    name: str,
-    own_lt: dict[str, bool],
-    parents: dict[str, str],
-) -> bool | None:
+_V = TypeVar("_V")
+
+
+def _own_or_inherited(name: str, own: dict[str, _V], parents: dict[str, str]) -> _V | None:
+    """Value *name* sets in *own*, or the nearest parent's, or None."""
     seen: set[str] = set()
     cur: str | None = name
     while cur and cur not in seen:
         seen.add(cur)
-        own = own_lt.get(cur)
-        if own is not None:
-            return own
+        value = own.get(cur)
+        if value is not None:
+            return value
         cur = parents.get(cur)
     return None
+
+
+def _fodt_text_props(text: str, family: str) -> Iterator[tuple[bool, str, str | None, str]]:
+    """Yield ``(is_automatic, name, parent name, text-properties tag)`` per *family* style of a flat ODF document."""
+    style_re = _FODT_TEXT_STYLE_RE if family == "text" else _FODT_PARA_STYLE_RE
+    for is_auto, section_re in ((False, _FODT_NAMED_STYLES_RE), (True, _FODT_AUTO_STYLES_RE)):
+        for block in section_re.findall(text):
+            for m in style_re.finditer(block):
+                head = m.group(1) + m.group(2)
+                name_m = re.search(r'style:name="([^"]*)"', head)
+                if not name_m:
+                    continue
+                parent_m = re.search(r'style:parent-style-name="([^"]*)"', head)
+                props_m = _FODT_TEXT_PROPS_RE.search(m.group(3) or "")
+                yield (
+                    is_auto,
+                    _html.unescape(name_m.group(1)),
+                    _html.unescape(parent_m.group(1)) if parent_m else None,
+                    props_m.group(0) if props_m else "",
+                )
 
 
 def _parse_fodt_line_through_sets(
@@ -465,41 +486,25 @@ def _parse_fodt_line_through_sets(
     text = fodt if type(fodt) is str else ""
     if "style:text-line-through-style" not in text:
         return set(), set()
-    style_re = _FODT_TEXT_STYLE_RE if family == "text" else _FODT_PARA_STYLE_RE
     own_lt: dict[str, bool] = {}
     parents: dict[str, str] = {}
     candidates: list[str] = []
-    sections: list[tuple[bool, str]] = [
-        (False, block) for block in _FODT_NAMED_STYLES_RE.findall(text)
-    ] + [
-        (True, block) for block in _FODT_AUTO_STYLES_RE.findall(text)
-    ]
-    for is_auto, block in sections:
-        for m in style_re.finditer(block):
-            head = m.group(1) + m.group(2)
-            name_m = re.search(r'style:name="([^"]*)"', head)
-            if not name_m:
-                continue
-            style_name = _html.unescape(name_m.group(1))
-            parent_m = re.search(r'style:parent-style-name="([^"]*)"', head)
-            if parent_m:
-                parents[style_name] = _html.unescape(parent_m.group(1))
-            body = m.group(3) or ""
-            for text_props in _FODT_TEXT_PROPS_RE.findall(body):
-                lt_m = _FODT_LINE_THROUGH_RE.search(text_props)
-                if lt_m:
-                    val = _html.unescape(lt_m.group(1)).strip().lower()
-                    if val:
-                        own_lt[style_name] = val != "none"
-                    break
-            if is_auto or include_named:
-                candidates.append(style_name)
+    for is_auto, style_name, parent, text_props in _fodt_text_props(text, family):
+        if parent is not None:
+            parents[style_name] = parent
+        lt_m = _FODT_LINE_THROUGH_RE.search(text_props)
+        if lt_m:
+            val = _html.unescape(lt_m.group(1)).strip().lower()
+            if val:
+                own_lt[style_name] = val != "none"
+        if is_auto or include_named:
+            candidates.append(style_name)
     struck: set[str] = set()
     unstruck: set[str] = set()
     for style_name in candidates:
         # Three states: struck (True), explicitly unstruck via own or inherited value (False),
         # or unspecified (None), which keeps inheriting the paragraph's strike.
-        resolved = _has_line_through(style_name, own_lt, parents)
+        resolved = _own_or_inherited(style_name, own_lt, parents)
         if resolved:
             struck.add(style_name)
             if include_named:
@@ -530,6 +535,56 @@ def parse_fodt_para_line_through(fodt: str) -> set[str]:
     """
     # crosshair: off
     return _parse_fodt_line_through_sets(fodt, family="paragraph", include_named=True)[0]
+
+
+def _add_css(css: str, decl: str) -> str:
+    return f"{css}; {decl}" if css else decl
+
+
+def _case_css(text_props: str) -> str:
+    """CSS for the small caps or letter case a text-properties tag sets, or "" when it sets none.
+
+    ``CharCaseMap`` is written as ``fo:font-variant`` for small caps and ``fo:text-transform`` for the
+    other cases (xmloff/source/text/txtprmap.cxx), and each says ``normal`` or ``none`` for no change.
+    """
+    values = {name: _html.unescape(value) for name, value in _FODT_CASE_RE.findall(text_props)}
+    if values.get("font-variant") == "small-caps":
+        return "font-variant:small-caps"
+    transform = values.get("text-transform", "none")
+    if transform != "none":
+        return f"text-transform:{transform}"
+    return "text-transform:none" if values else ""
+
+
+def parse_fodt_text_case(fodt: str) -> tuple[dict[str, str], dict[str, str]]:
+    """Return the small-caps or letter-case CSS of ``(text styles, automatic paragraph styles)``.
+
+    ``odf2xhtml`` has no rule for either ODF attribute (``style_mapping_css.xsl``), so the export's
+    stylesheet never carries them. Named paragraph styles are left out: ``data-lo-style`` brings theirs back.
+    """
+    # crosshair: off
+    text = fodt if type(fodt) is str else ""
+    if _FODT_CASE_RE.search(text) is None:
+        return {}, {}
+    own: dict[str, str] = {}
+    parents: dict[str, str] = {}
+    names: list[str] = []
+    for _is_auto, name, parent, text_props in _fodt_text_props(text, "text"):
+        if parent is not None:
+            parents[name] = parent
+        if css := _case_css(text_props):
+            own[name] = css
+        names.append(name)
+    spans: dict[str, str] = {}
+    for name in names:
+        if css := _own_or_inherited(name, own, parents):
+            spans[name] = spans[name.translate(_STYLE_CLASS_TRANS)] = css
+    paras = {
+        name: css
+        for is_auto, name, _parent, text_props in _fodt_text_props(text, "paragraph")
+        if is_auto and (css := _case_css(text_props))
+    }
+    return spans, paras
 
 
 def _merge_no_line_through_css(css: str) -> str:
@@ -1439,6 +1494,8 @@ class _SemanticTransformer(HtmlPassthroughParser):
     _text_line_through: frozenset[str]
     _text_no_line_through: frozenset[str]
     _para_line_through: frozenset[str]
+    _text_case: Mapping[str, str]
+    _para_case: Mapping[str, str]
     _autostyle_parents: dict[str, str]
     _autostyle_overrides: dict[str, str]
     _list_styles: dict[str, str]
@@ -1500,6 +1557,8 @@ class _SemanticTransformer(HtmlPassthroughParser):
         text_line_through: Iterable[str] | None = None,
         text_no_line_through: Iterable[str] | None = None,
         para_line_through: Iterable[str] | None = None,
+        text_case: Mapping[str, str] | None = None,
+        para_case: Mapping[str, str] | None = None,
         para_char_bg_kinds: Sequence[tuple[bool, str]] | None = None,
         outline_numbered_styles: Iterable[str] | None = None,
     ) -> None:
@@ -1509,6 +1568,8 @@ class _SemanticTransformer(HtmlPassthroughParser):
         self._text_line_through = frozenset(text_line_through or ())
         self._text_no_line_through = frozenset(text_no_line_through or ())
         self._para_line_through = frozenset(para_line_through or ())
+        self._text_case = text_case or {}
+        self._para_case = para_case or {}
         self._para_char_bg_kinds = list(para_char_bg_kinds) if para_char_bg_kinds else []
         self._para_char_bg_index = 0
         self._autostyle_parents = autostyle_parents or {}
@@ -1781,7 +1842,9 @@ class _SemanticTransformer(HtmlPassthroughParser):
             if not self._is_named_style(raw_suffix):
                 # Emit as inline style rather than data-lo-para for automatic styles so StarWriter
                 # import re-applies it on write-back; named styles already carry it via data-lo-style.
-                raw = _inject_line_through_style(raw)
+                raw = _edit_style_attr(raw, _merge_line_through_css)
+        if raw_suffix is not None and (case := self._para_case.get(raw_suffix)):
+            raw = _edit_style_attr(raw, lambda css: _add_css(css, case))
         if token:
             raw = inject_attr(raw, ' data-lo-style="%s"' % _html.escape(token, quote=True))
         if para_css:
@@ -1862,6 +1925,8 @@ class _SemanticTransformer(HtmlPassthroughParser):
                 decl = _merge_line_through_css(decl)
             elif in_struck_block and suffix in self._text_no_line_through:
                 decl = _merge_no_line_through_css(decl)
+            if case := self._text_case.get(suffix):
+                decl = _add_css(decl, case)
             if decl:
                 css_parts.append(decl)
         remaining = [c for c in names if not c.startswith("text-")]
@@ -2223,12 +2288,12 @@ def _block_style_suffix(cls_list: list[str], *, in_list: bool) -> str | None:
     return None
 
 
-def _inject_line_through_style(start_tag: str) -> str:
+def _edit_style_attr(start_tag: str, edit: Callable[[str], str]) -> str:
+    """Replace the CSS of *start_tag*'s style attribute with ``edit(css)``, adding the attribute when absent."""
     m = re.search(r'\s+style=(["\'])(.*?)\1', start_tag, re.IGNORECASE)
     if m is not None:
-        merged = _merge_line_through_css(_html.unescape(m.group(2)))
-        return _replace_attr_value(start_tag, "style", _html.escape(merged, quote=True))
-    return inject_attr(start_tag, ' style="text-decoration:line-through"')
+        return _replace_attr_value(start_tag, "style", _html.escape(edit(_html.unescape(m.group(2))), quote=True))
+    return inject_attr(start_tag, ' style="%s"' % _html.escape(edit(""), quote=True))
 
 
 def _strip_class_names(start_tag: str, *, strip_all: bool = False) -> str:
@@ -2345,6 +2410,8 @@ def xhtml_to_semantic_html(
     text_line_through: Iterable[str] | None = None,
     text_no_line_through: Iterable[str] | None = None,
     para_line_through: Iterable[str] | None = None,
+    text_case: Mapping[str, str] | None = None,
+    para_case: Mapping[str, str] | None = None,
     para_char_bg_kinds: Sequence[tuple[bool, str]] | None = None,
     outline_numbered_styles: Iterable[str] | None = None,
 ) -> str:
@@ -2414,6 +2481,8 @@ def xhtml_to_semantic_html(
             text_line_through=text_line_through,
             text_no_line_through=text_no_line_through,
             para_line_through=para_line_through,
+            text_case=text_case,
+            para_case=para_case,
             para_char_bg_kinds=para_char_bg_kinds,
             outline_numbered_styles=outline_set,
         )

@@ -404,6 +404,8 @@ class _AutostyleMaps:
     text_line_through: set[str] = field(default_factory=set)
     text_no_line_through: set[str] = field(default_factory=set)
     para_line_through: set[str] = field(default_factory=set)
+    text_case: dict[str, str] = field(default_factory=dict)
+    para_case: dict[str, str] = field(default_factory=dict)
     has_ruby: bool | None = None
     has_tabs: bool | None = None
 
@@ -450,6 +452,7 @@ def _autostyle_maps(
         sidecar = _read_filter_text(doc, FLAT_ODF_FILTER, ext=FODT_EXTENSION) if fodt is None else fodt
         parents, overrides = xhtml_post.parse_fodt_autostyles(sidecar)
         text_lt, text_no_lt = xhtml_post.parse_fodt_text_line_through_sets(sidecar)
+        text_case, para_case = xhtml_post.parse_fodt_text_case(sidecar)
         return _AutostyleMaps(
             parents=parents,
             overrides=overrides,
@@ -466,6 +469,8 @@ def _autostyle_maps(
             text_line_through=text_lt,
             text_no_line_through=text_no_lt,
             para_line_through=xhtml_post.parse_fodt_para_line_through(sidecar),
+            text_case=text_case,
+            para_case=para_case,
             has_ruby="<text:ruby" in sidecar,
             has_tabs="<text:tab" in sidecar,
         )
@@ -1564,6 +1569,8 @@ def _export_semantic(
             text_line_through=maps.text_line_through or None,
             text_no_line_through=maps.text_no_line_through or None,
             para_line_through=maps.para_line_through or None,
+            text_case=maps.text_case,
+            para_case=maps.para_case,
             para_char_bg_kinds=char_bg_kinds or None,
             outline_numbered_styles=maps.outline_numbered_styles or None,
         ),

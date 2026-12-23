@@ -12,6 +12,7 @@ from typing import Any, NamedTuple
 import uno
 from com.sun.star.awt import Point, Size
 from com.sun.star.awt.FontSlant import ITALIC
+from com.sun.star.style.CaseMap import SMALLCAPS, UPPERCASE
 from com.sun.star.beans import PropertyValue
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
@@ -19,7 +20,7 @@ from com.sun.star.text.WritingMode2 import LR_TB, RL_TB
 from com.sun.star.util import DateTime
 
 from plugin.app import get_tools
-from plugin.doc.text_helpers import redline_endpoints
+from plugin.doc.text_helpers import iter_elements, redline_endpoints
 from plugin.framework.scratch_writer import close_scratch_document
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
@@ -3868,3 +3869,35 @@ def test_selection_after_deleted_break_starts_at_host_uno(ctx, doc):
     inside_paras = [para for para in _paragraph_texts(inside_html) if "continues" in para]
     assert inside_paras == ["continues here."], inside_html
     assert "Host" not in inside_html
+
+
+@native_test
+@with_native_doc("writer")
+def test_small_caps_and_letter_case_survive_read_then_write_uno(ctx: Any, doc: Any) -> None:
+    """Small caps and all caps, on part of a paragraph or all of it, are in the read and come back on the write."""
+    text = doc.getText()
+    text.setString("One two three\rWhole line")
+    first, second = body_paragraphs(text)
+    looks = (("two", first, SMALLCAPS), ("three", first, UPPERCASE), ("Whole line", second, SMALLCAPS))
+    for words, para, case in looks:
+        cursor = text.createTextCursorByRange(para.getStart())
+        cursor.goRight(para.getString().index(words), False)
+        cursor.goRight(len(words), True)
+        cursor.setPropertyValue("CharCaseMap", case)
+
+    def cases() -> list[tuple[str, int]]:
+        return [
+            (run.getString().strip(), run.getPropertyValue("CharCaseMap"))
+            for para in body_paragraphs(text)
+            for run in iter_elements(para.createEnumeration())
+            if run.getString().strip()
+        ]
+
+    before = cases()
+    assert before == [("One", 0), ("two", SMALLCAPS), ("three", UPPERCASE), ("Whole line", SMALLCAPS)]
+    read = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")["content"]
+    wrote = TestingFactory.execute_tool(
+        doc, ctx, "apply_content", {"target": "full_document", "content": read}, doc_type="writer"
+    )
+    assert wrote["status"] == "ok", wrote
+    assert cases() == before, read
