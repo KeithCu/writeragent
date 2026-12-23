@@ -224,7 +224,7 @@ Shared behavior for **LLM** and **langdetect** modes: in-memory language LRU (`g
     - **Complete**: `{doc_id}|{locale}|{hash(sent_text)}`. Ensures uniqueness across paragraphs and stability if the sentence is not being edited.
     - **Incomplete**: `{doc_id}|{locale}|INCOMPLETE_WRITER_AGENT_INTERNAL_STRING`. Ensures all partial drafts for the active typing spot supersede each other, preventing typing floods.
 - **Stale guard**: `GrammarWorkQueue` performs a **pre-execute stale check** against `_latest_seq` and skips any survivor older than the latest known sequence for that key. After each LLM response returns, **`cache_put_sentence` is skipped** if a newer enqueue superseded this item during the HTTP call (`inflight_superseded`). That supersede applies to incomplete drafts and to locale retargets (`note_inflight_generation`). A repeated enqueue of an unchanged complete sentence keeps the generation only under the same checker identity, so the in-flight result is cached. A model or provider switch supersedes the older item.
-- **Queue diagnostics**: DEBUG `grammar_obs` events: `queue_enqueue` (`sentences_queued`), `queue_drain_batch`, and `batch_stats` with `sentences_stale_skipped` / `survivor_count` (queue) or `sentences_llm_requested` / `llm_request_duration_ms` (worker). Out-of-order `enqueue_seq` logs at ERROR.
+- **Queue diagnostics**: DEBUG `grammar_obs` events: `queue_enqueue` (`sentences_queued`), `queue_duplicate_complete`, `queue_drain_batch`, and `batch_stats` with `sentences_stale_skipped` / `survivor_count` (queue) or `sentences_llm_requested` / `llm_request_duration_ms` (worker). Out-of-order `enqueue_seq` on incomplete drafts logs at ERROR (`GrammarWorkQueue.enqueue`).
 
 #### Sentence gating and pinned text
 
