@@ -744,6 +744,11 @@ class _Function:
             return callee.procedure.name if callee is not None and callee.zero_for_empty else None
         return None
 
+    def refuse_empty(self, node: Expr) -> None:
+        """Refuse *node* when it carries a callee whose 0 stands for VBA's Empty."""
+        if (empty := self.empty_callee(node)) is not None:
+            raise Refused(f"{empty}, which can end without an answer")
+
     def text(self, node: Expr) -> Code:
         kind = self.kind(node)
         code = self.code(node)
@@ -752,8 +757,7 @@ class _Function:
         # A date is written in the form of the user's region, and a Single with 7 digits.
         if kind in (Kind.DATE, Kind.ARRAY) or (kind is not Kind.SINGLE and self.possible(node) & _WRITTEN_OTHERWISE):
             raise Refused(f"{_word(node)} as text")
-        if (empty := self.empty_callee(node)) is not None:
-            raise Refused(f"{empty}, which can end without an answer")
+        self.refuse_empty(node)
         if _whole_literal(node) is not None:
             return Code(f'"{code.text}"')
         self.writes_numbers |= not self.is_text_or_empty(node)
@@ -790,13 +794,14 @@ class _Function:
             kinds = {self.kind(left), self.kind(right)}
             if kinds == {Kind.TEXT}:
                 return Code(f"{self.code(left).at(_ADD)} + {self.code(right).at(_MULTIPLY)}", _ADD)
+            # Empty + "5" is "5" and 0 + "5" is 5, so a zero-for-empty callee cannot stand beside text or an untyped value.
             for side, other in ((left, right), (right, left)):
-                if self.kind(other) not in NUMBERS and (empty := self.empty_callee(side)) is not None:
-                    raise Refused(f"{empty}, which can end without an answer")
+                if self.kind(other) in (Kind.TEXT, Kind.ANY):
+                    self.refuse_empty(side)
             if not kinds & NUMBERS:
                 return Code(f"vba.add({self.code(left).text}, {self.code(right).text})")
         if op in ("+", "-", "*", "/"):
-            # Singles are rounded once, at the end. Empty + "5" is "5" and 0 + "5" is 5, so an answer that may be Empty counts as 0 only beside a number.
+            # Singles are rounded once, at the end; a can_be_empty callee counts as 0 with + only beside a number.
             first, second = (
                 self.binary_code(s) if isinstance(s, Binary) and self.kind(s) is Kind.SINGLE and self.kind(node) is Kind.SINGLE else self.number(s, counts=op != "+" or self.kind(other) in NUMBERS)
                 for s, other in ((left, right), (right, left))
@@ -966,8 +971,8 @@ class _Function:
             # The text of a date or a Single is not that of its number, and the function called does not know which one it gets.
             if parameter.type in (None, "variant", "string") and self.possible(argument) & _WRITTEN_OTHERWISE:
                 raise Refused(f"{_word(argument)} for {callee.name}")
-            if prepared is not None and prepared.kinds[key(parameter.name)] in (Kind.TEXT, Kind.ANY) and (empty := self.empty_callee(argument)) is not None:
-                raise Refused(f"{empty}, which can end without an answer")
+            if prepared is not None and prepared.kinds[key(parameter.name)] in (Kind.TEXT, Kind.ANY):
+                self.refuse_empty(argument)
             if parameter.type in (None, "variant", "string", *RANGE_TYPES):
                 self.writes_numbers |= self.kind(argument) is Kind.NUMBER or (bool(self.ranges) and self.kind(argument) is Kind.ANY)
         if prepared is not None and prepared.can_be_empty and not counts:
@@ -1114,8 +1119,9 @@ class _Function:
         case_name = _CASE
         is_kept = not is_true and not isinstance(subject, Name)
         if is_kept:
-            if (empty := self.empty_callee(subject)) is not None and any(self.kind(value) is Kind.TEXT for value in _case_values(statement)):
-                raise Refused(f"{empty}, which can end without an answer")
+            # The generated case variable hides the callee from empty_callee, so a later text comparison would not refuse it.
+            if any(self.kind(value) is Kind.TEXT for value in _case_values(statement)):
+                self.refuse_empty(subject)
             while case_name in self.names:  # a Select inside another one
                 case_name += "_"
             python = "case"
