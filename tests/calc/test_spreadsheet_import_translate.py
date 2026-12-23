@@ -2612,9 +2612,13 @@ def test_left_out_text_argument_stays_native():
         pytest.param("=IF(OR(A1=0;B1>=10%);1;0)", "1 if data[0] == 0 or data[1] >= 0.1 else 0", id="plain_or_with_percent"),
         pytest.param("=IF(AND(B1<>0;A1/B1>2);1;0)", "1 if calc.logical(calc.and_(data[0] != 0, data[1] / data[0] > 2)) else 0", id="computed_and_stays_helper"),
         pytest.param("=IF(AND(A1:A3>0);1;0)", "1 if calc.logical(calc.and_(calc.gt(data, 0))) else 0", id="range_and_stays_helper"),
+        pytest.param('=IF(AND(A1="Yes";B1>0);1;0)', "1 if calc.logical(calc.and_(calc.eq(data[0], 'Yes'), data[1] > 0)) else 0", id="text_test_and_stays_helper"),
+        pytest.param('=IF(AND(LEFT(A1;1)="";B1>0);1;0)', "1 if calc.logical(calc.and_(calc.eq(calc.left(data[0], 1), ''), data[1] > 0)) else 0", id="computed_against_empty_and_stays_helper"),
+        pytest.param('=IF(AND(A1>="";B1>0);1;0)', "1 if calc.logical(calc.and_(calc.ge(data[0], ''), data[1] > 0)) else 0", id="ordered_against_empty_and_stays_helper"),
         # F: IF(ISERROR(x);y;x) becomes calc.iferror; ISNA stays
         pytest.param('=IF(ISERROR(A1/B1);"";A1/B1)', "calc.iferror(lambda: data[0] / data[1], '')", id="if_iserror_to_iferror"),
         pytest.param("=IF(ISERROR(A1/B1);C1/D1;A1/B1)", "calc.iferror(lambda: data[0] / data[1], lambda: data[2] / data[3])", id="if_iserror_lazy_alt"),
+        pytest.param("=IF(ISERROR(A1/B1);0;A1/C1)", "0 if calc.iserror_raised(lambda: calc.iserror(data[0] / data[1]), 'iserror') else data[0] / data[2]", id="if_iserror_of_another_value_stays"),
         pytest.param("=IF(ISNA(A1/B1);0;A1/B1)", "0 if calc.iserror_raised(lambda: calc.isna(data[0] / data[1]), 'isna') else data[0] / data[1]", id="if_isna_stays"),
         # G: percent literals and known row/column counts fold to plain numbers
         pytest.param("=A1*15%+ROWS(A1:A4)+COLUMNS(A1:C1)", "data * 0.15 + 4 + 3", id="percent_and_dim_counts"),

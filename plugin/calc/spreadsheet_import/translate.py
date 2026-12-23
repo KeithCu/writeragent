@@ -391,8 +391,9 @@ def _emit_operator(node: OperatorNode, state: _CodegenState) -> str:
             return rhs
         raise TranslationError("PARSE_ERROR", "unsupported prefix op")
     if node.ttype == "operator-postfix":
-        # Postfix % binds tighter than ^ and * / (check -50% and 2^50%).
-        # A number literal folds to its value; other operands emit (expr * 0.01), parenthesized.
+        # Postfix % binds tighter than ^ and * / (check -50% and 2^50%). A number literal
+        # folds to its value; other operands emit (expr * 0.01), parenthesized. The parser
+        # builds a postfix operator node; rejecting that node drops a legal formula.
         if node.tvalue == "%":
             if isinstance(node.left, OperandNode) and node.left.tsubtype == "number":
                 # Calc divides by 100 (ScInterpreter::ScPercentSign, interpr1.cxx): 57% is 0.57, and 57 * 0.01 is not.
@@ -475,9 +476,10 @@ def _emit_join(nodes: list[Any], state: _CodegenState) -> str:
 
 
 def _is_plain_test(node: Any) -> bool:
-    """A comparison that gives True or False and cannot fail: each side one cell or a number, or
-    one cell against "" with = or <>. Python's and, or stop at the first test that decides, which
-    only suits tests like these: AND(B1<>0;A1/B1>2) shows the error of its second test in Calc."""
+    """A comparison for which Calc gives TRUE or FALSE and never an error: each side one cell or a
+    number, or one cell against "" with = or <> (an error in a referenced cell stops =PY() before
+    Python runs). Python's and/or stop at the first test that decides, which only suits tests like
+    these: AND(B1<>0;A1/B1>2) shows the error of its second test in Calc."""
     if not (isinstance(node, OperatorNode) and node.ttype == "operator-infix" and node.tvalue in _COMPARISON_OPS):
         return False
     sides = (node.left, node.right)
@@ -887,12 +889,12 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
         for i in range(len(arg_nodes))[_LAZY_ARGS[name]]:
             args[i] = _lazy_arg(args[i], arg_nodes[i])
     if name in ("AND", "OR") and arg_nodes and all(_is_plain_test(arg) for arg in arg_nodes):
-        # Every test gives True or False and cannot fail, so Python's own and, or give Calc's answer.
+        # Calc gives TRUE or FALSE for each test and never an error, so a skipped test could not change Calc's answer.
         word = f" {name.lower()} "
         return f"({word.join(args)})"
     if name == "IF" and len(args) == 3 and args[0] == f"calc.iserror_raised(lambda: calc.iserror({args[2]}), 'iserror')":
         # IF(ISERROR(x);y;x) is IFERROR(x;y), which computes x once.
-        return f"calc.iferror(lambda: {args[2]}, {_lazy_arg(args[1], arg_nodes[1])})"
+        return FUNCTION_EMITTERS["IFERROR"]([args[2], _lazy_arg(args[1], arg_nodes[1])])
     code = emitted(args)
     if name == "INDEX" and _index_gives_sumx_reference(node, state):
         # INDEX returns a plain list, so a reference it gives loses its cell types: pass it as a range.

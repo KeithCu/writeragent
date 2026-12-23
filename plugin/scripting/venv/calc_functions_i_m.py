@@ -512,7 +512,7 @@ def blank_flag(flag: Any) -> bool:
 
 
 def is_empty(cell: Any) -> bool:
-    """True for an empty cell and for the text "", which A1="" in Calc takes alike (see compare_cells)."""
+    """True for an empty cell and for the text "", which A1="" in Calc takes alike (see compare_cells; pass the cell as A2:A2)."""
     value = cell_value(cell)
     return value is None or value == ""
 

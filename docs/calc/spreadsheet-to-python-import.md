@@ -145,8 +145,8 @@ Some have no Calc function of their own and are useful in hand-written code:
 | `calc.numbers(r)` | The numbers of a range without blanks and text, ready for `np.mean` and the like |
 | `calc.matches(value, ">10")`, `calc.mask(range, "ab*")` | Calc's criteria text as a test or a True/False array |
 | `calc.todate(serial)`, `calc.toserial(date)` | Calc's date numbers to Python dates and back |
-| `calc.is_empty(cell)` | True for an empty cell or `""` |
-| `calc.join(a, b, …)` | Join parts as text the way Calc's `&` does, with empty cells adding nothing |
+| `calc.is_empty(cell)` | True for an empty cell or `""` (pass the cell as `A2:A2`) |
+| `calc.join(a, b, …)` | Join parts as text the way Calc's `&` does, with empty cells adding nothing (pass the cell as `A2:A2`) |
 
 LibrePy leaves the helpers out for now ([why](../scripting/librepy-split.md#calc-parity-xl-helpers-deferred-from-librepy)), and so does the Collabora compute bundle, so converted sheets need WriterAgent.
 
