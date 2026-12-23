@@ -1186,7 +1186,14 @@ def test_append_after_list_clears_inherited_numbering_uno(ctx, doc):
             assert ch_snap["NumberingStyleName"] == "Outline", (kwargs, ch_snap)
             assert ch_snap["NumberingIsNumber"] is True, (kwargs, ch_snap)
             assert ch_snap["ListLabelString"] == "Chapter 2", (kwargs, ch_snap)
-            # ParagraphAdjust.CENTER == 3; survives the Outline reset + data-lo-para pass.
+            # ParagraphAdjust.CENTER == 3, applied by data-lo-para after the Outline reset. An
+            # align="center" on the <h1> cannot be used here: SwHTMLParser::Continue joins the
+            # first imported block onto the numbered start paragraph
+            # (sw/source/filter/html/swhtml.cxx:765-805), and SwTextNode::CutImpl
+            # (sw/source/core/txtnode/ndtxt.cxx:2628-2696) copies only character attributes to a
+            # paragraph that holds direct items of its own, so the heading's direct ParaAdjust is
+            # gone before the reset runs. The reset's save/restore is pinned by
+            # test_apply_block_lo_styles_exit_list_outline_reset_preserves_direct_para_props.
             assert ch_snap["ParaAdjust"] == 3, (kwargs, ch_snap)
     finally:
         h1_style.setPropertyValue("NumberingStyleName", orig_h1_num)

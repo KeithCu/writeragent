@@ -160,12 +160,6 @@ def _page(*shapes: object) -> MagicMock:
     return page
 
 
-def _doc_type(kind: str) -> DocumentType:
-    return {"draw": DocumentType.DRAW, "writer": DocumentType.WRITER, "calc": DocumentType.CALC}.get(
-        kind, DocumentType.UNKNOWN
-    )
-
-
 def test_normalize_clsid_value_byte_sequence_value_attr():
     raw = _ByteSequenceValue(CHART_CLSID.encode("ascii"))
     assert _normalize_clsid_value(raw) == CHART_CLSID
@@ -218,20 +212,20 @@ def _writer_doc(page):
 
 
 @pytest.mark.parametrize(
-    ("host_kind", "doc_builder", "shape_error", "extra_shapes"),
+    ("doc_type", "doc_builder", "shape_error", "extra_shapes"),
     [
-        pytest.param("draw", _draw_doc, DisposedException("gone"), [_OleShape("ignored", name_error=DisposedException("name gone"))], id="draw-disposed"),
-        pytest.param("draw", _draw_doc, ValueError("bad shape"), [], id="draw-bad-shape-type"),
-        pytest.param("writer", _writer_doc, ValueError("bad shape"), [], id="writer-bad-shape-type"),
-        pytest.param("writer", _writer_doc, DisposedException("gone"), [], id="writer-disposed"),
+        pytest.param(DocumentType.DRAW, _draw_doc, DisposedException("gone"), [_OleShape("ignored", name_error=DisposedException("name gone"))], id="draw-disposed"),
+        pytest.param(DocumentType.DRAW, _draw_doc, ValueError("bad shape"), [], id="draw-bad-shape-type"),
+        pytest.param(DocumentType.WRITER, _writer_doc, ValueError("bad shape"), [], id="writer-bad-shape-type"),
+        pytest.param(DocumentType.WRITER, _writer_doc, DisposedException("gone"), [], id="writer-disposed"),
     ],
 )
-def test_resolve_chart_skips_broken_shapes(host_kind, doc_builder, shape_error, extra_shapes):
+def test_resolve_chart_skips_broken_shapes(doc_type, doc_builder, shape_error, extra_shapes):
     bad = MagicMock()
     bad.getShapeType.side_effect = shape_error
     late = _OleShape("Chart_1")
     doc = doc_builder(_page(bad, *extra_shapes, late))
-    with patch("plugin.calc.charts.get_document_type", return_value=_doc_type(host_kind)):
+    with patch("plugin.calc.charts.get_document_type", return_value=doc_type):
         ref = chart_host(doc).find("Chart_1")
         assert ref is not None
         assert ref.host is late

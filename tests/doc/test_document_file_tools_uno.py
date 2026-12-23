@@ -425,7 +425,7 @@ def test_document_export_single_sheet_csv_keeps_filter_options_uno(ctx):
     tmp_dir = tempfile.mkdtemp(prefix="wa_csv_semi_")
     src_csv = os.path.join(tmp_dir, "semi.csv")
     out_csv = os.path.join(tmp_dir, "out.csv")
-    desktop = ctx.ServiceManager.createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+    desktop = get_desktop(ctx)
     csv_doc = None
     try:
         with open(src_csv, "w", encoding="utf-8") as f:

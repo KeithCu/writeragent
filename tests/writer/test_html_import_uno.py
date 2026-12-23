@@ -5522,6 +5522,12 @@ def test_partial_selection_write_keeps_fully_covered_edge_props_uno(ctx: Any, do
     updated = read_res["content"].replace("details", "updated")
     res = ApplyDocumentContent().execute(tctx, target="selection", content=updated)
     assert res.get("status") == "ok", res
+    assert body_texts(text) == [
+        "Alpha clause.",
+        "Bravo clause with updated.",
+        "Charlie clause.",
+        "Delta clause.",
+    ]
     assert _direct_props_snapshot(body_paragraphs(text)[1]) == expected_bravo
 
     expected_bravo = _seed_direct_props_body(doc)
@@ -5533,6 +5539,12 @@ def test_partial_selection_write_keeps_fully_covered_edge_props_uno(ctx: Any, do
         res = ApplyDocumentContent().execute(tctx, target="selection", content=updated)
         assert res.get("status") == "ok", res
     accept_all_changes(doc, ctx)
+    assert body_texts(text) == [
+        "Alpha clause.",
+        "Bravo clause with updated.",
+        "Charlie clause.",
+        "Delta clause.",
+    ]
     assert _direct_props_snapshot(body_paragraphs(text)[1]) == expected_bravo
 
     # (b) First edge fully covered, untracked, end paragraph with a conflicting value.

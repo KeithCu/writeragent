@@ -48,13 +48,16 @@ def test_calc_page_anchored_shape_anchor_read_uno(ctx, doc):
 def _autocalc_off(doc: Any) -> Iterator[None]:
     """Disable Calc AutoCalc for the block and restore its prior state on exit.
 
-    AutoCalc (and .uno:EnterString, which passes bInteraction=true) interprets
-    =PY(...) inside soffice; that unmocked non-image result posts
-    clear_image_results_on_sheet and removes the plot or image note a test
-    checks. UNO setFormula passes bInteraction=false and skips evaluation while
-    AutoCalc is off (ScDocFunc::SetFormulaCell in
-    sc/source/ui/docshell/docfunc.cxx), while still recording the cell's undo
-    step.
+    Use ``setFormula`` inside the block, not ``.uno:EnterString``:
+    ``.uno:EnterString`` passes ``bInteraction=true`` and evaluates ``=PY(...)``
+    even while AutoCalc is off, whereas ``setFormula`` passes
+    ``bInteraction=false`` and skips evaluation
+    (``ScDocFunc::SetFormulaCell`` in ``sc/source/ui/docshell/docfunc.cxx``)
+    while still recording the cell's undo step. An unmocked evaluation posts
+    ``clear_image_results_on_sheet`` and removes the plot or image note a test
+    checks. Clear ``=PY()`` formulas inside the block before exiting, or
+    soffice evaluates them once AutoCalc is back on (the ``with`` sits outside
+    ``try``/``finally`` for that reason).
     """
     was_enabled = bool(doc.isAutomaticCalculationEnabled())
     doc.enableAutomaticCalculation(False)

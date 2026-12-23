@@ -96,7 +96,7 @@ LibreOffice already does it. When it opens an `.xlsm`, `.xlsb` or `.xls`, every 
 
 Hand-written: a line joiner, a tokenizer, an expression parser with VBA's operator order, and a statement parser. LibreOffice's own Basic parser is not reachable from Python.
 
-One rule: **a line the parser does not understand refuses the function that holds it, never the module, and is never skipped.** A function that contains conditional compilation (`#If VBA7`) is refused too.
+One rule: **a line the parser does not understand refuses the function that holds it, never the module, and is never skipped.** A function that contains conditional compilation (`#If VBA7`) is refused too. A statement or default value that nests more than 150 levels (about 150 `&` in one expression) counts as a line that is not understood, because the code that reads the tree calls itself for each level. A module constant or Enum member that nests past that limit, or that depends on `#If`, refuses the functions that use it and still hides a constant of that name in another module.
 
 ## 5. Generated Python
 
@@ -157,6 +157,7 @@ What a cell holds is not known, so each use converts it: `total + vba.number(r.c
 | A blank equals both `0` and `""` | equals neither | the door, or `vba.compare` |
 | A variable without a type that was never set is 0 in a sum and `""` as text | an error | it starts as `0` when it is only calculated with, else as `None` |
 | `Left(s, 2) = n`: two values without a type compare by what they hold, and any text is above any number. A `String` makes the other side text | `False`, or an error for `<` | `vba.compare`, which gives an error for text that looks like a number; `vba.text` beside a `String` |
+| A `Single` compared with a `Double`, a text or an untyped value rounds the other side to a `Single` | compare all 15 digits | `vba.single` around the other side |
 | `Mid(s, 0)`, `Left(s, -1)` are errors | take from the other end of the string | a slice only when the start is known to be 1 or more, else `vba.mid`, `vba.left`, `vba.right` |
 | `a(-1)` is an error | the last element | `vba.Array`: a list with a lower bound and checked index |
 | `b = a` copies an array | both names share it | `.copy()` |
@@ -179,6 +180,8 @@ What a cell holds is not known, so each use converts it: `total + vba.number(r.c
 | `Hex(-1)` is `FFFF` for an Integer, `FFFFFFFF` for a Long | `-1` | refuse; later `vba.hex` with the declared size |
 | `Option Compare Text` makes `=` and `InStr` ignore case | case matters | refuse until PR 6 |
 | `Dim a(1 To n)` | lists start at 0 | the lower bound of `vba.Array` |
+| `Exit Do` inside `While … Wend` leaves the `Do` around it | `break` leaves the `While` | refuse |
+| A `Private Function` exists only in its module | one script holds all functions | other modules get VBA's own function of that name, or an unknown name; a name that two functions have is refused for every caller |
 
 **Dates** stay serial numbers, as in the rest of the import. `Year(d)`, `DateAdd` and `Format` are helpers on serials. A date cell reaches `=PY()` as a plain number, so `IsDate(x)`, `TypeName(x)` and `VarType(x)` on an argument without a type are refused.
 
@@ -217,7 +220,7 @@ Calc evaluates the arguments and the rest of the formula, so this works for any 
 - A cell stays as it is when it passes a logical value to an argument that is not `As Boolean` (VBA counts `True` as -1), a date to an argument that may be used as text, or nothing at all (`F(A1;;2)`). So does a cell that also calls a function that stays VBA.
 - Dates and logical values are recognised by the format of the cell that is passed and by the outermost function or comparison in the formula. A date from an expression (`F(A2+1)`) and a logical value from `IF()` are not; only a cell with an answer to compare with shows the difference.
 - A blank cell arrives in `=PY()` as 0, but as a blank in a range. For an argument that may be used as text, where the two differ, and for a range argument, the cell passes `A1:A1`.
-- A range is checked cell by cell for logical values, and for dates where the function may use a cell as text. A name counts as the cells it stands for; a relative name (`$D1`) stands for other cells in each formula, so a range argument with one stays VBA. When the argument is a function that gives a range (`OFFSET`, `INDEX`, `INDIRECT`, `CHOOSE`), the cells are known only by comparing answers.
+- A range is checked cell by cell for logical values, and for dates where the function may use a cell as text. A name counts as the cells it stands for; a relative name (`$D1`, or `Sheet1.$A$1` without `$` before the sheet, which is the same cell of whichever sheet uses it) or a name for whole columns (`$Sheet1.$A:$A`) does not give fixed cells, so any argument with one stays VBA. When the argument is a function that gives a range (`OFFSET`, `INDEX`, `INDIRECT`, `CHOOSE`), the cells are known only by comparing answers.
 - A cell that passes more than `=PY()` takes at once (250,000 cells by default), or whole columns, stays as it is. A range that holds an error cell makes the whole call an error, also when the function would not have read that cell.
 - An error proves nothing: a cell that gave an error before and gives one now is counted on its own in the report.
 - A function named like a built-in one (`Max`) is never called by the cell. Excel uses its own, and so does Calc.

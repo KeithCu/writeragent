@@ -75,6 +75,9 @@ class _NoFormats(_Workbook):
         assert argument != "A:A"  # looking at every cell of what is too large takes long
         return False
 
+    def range_name(self, sheet: str, argument: str) -> Any:
+        return SimpleNamespace(getReferredCells=lambda: object()) if argument.strip() in {"RATE", "PRICES", "MOVING"} else None
+
     def cells_of(self, sheet: str, argument: str) -> Any:
         size = {"A1": 0, "$S.A$1": 0, "RATE": 0, "A1:A9": 8, "PRICES": 5, "A:A": 1048575, "A1:A249999": 249998, "A1:A250000": 249999}.get(argument)
         address = SimpleNamespace(StartRow=0, EndRow=size, StartColumn=0, EndColumn=0)
@@ -115,6 +118,8 @@ class _NoFormats(_Workbook):
         ("=OVER(A1:A250000;3)", None),  # one cell too many with the 3
         ("=FEE(A1:A9)", None),
         ("=FEE(PRICES)", None),
+        ("=FEE(MOVING)", None),
+        ("=NOTE(MOVING)", None),
         ("=FEE($S.B:B)", None),
         ("=TODAY2()", None),
         ("=FEE(B2)+TODAY2()", None),
@@ -266,3 +271,21 @@ def test_the_dialog_says_when_nothing_was_changed_because_undo_is_off():
     ):
         dialog.show_vba_dialog(ctx, frame)
     msgbox.assert_called_once_with(ctx, "Convert VBA Functions to Python", undo_unavailable_user_message())
+
+
+@pytest.mark.parametrize(
+    ("content", "is_fixed"),
+    [
+        ("$Sheet1.$A$1", True),
+        ("$'My rates'.$A$1:$B$9", True),
+        ("Sheet1.$A$1", False),  # without $ the sheet is relative: used on Sheet2, this name is Sheet2.A1
+        ("'My rates'.$A$1:$B$9", False),
+        ("$Sheet1.$A1", False),
+    ],
+)
+def test_a_name_with_a_relative_sheet_stands_for_other_cells(content, is_fixed):
+    name = MagicMock(**{"getContent.return_value": content})
+    names = MagicMock(**{"hasByName.return_value": True, "getByName.return_value": name})
+    workbook = _Workbook.__new__(_Workbook)
+    workbook.doc = SimpleNamespace(Sheets=MagicMock(**{"getByName.return_value": SimpleNamespace(NamedRanges=names)}), NamedRanges=names)
+    assert (workbook.cells_of("Sheet2", "Rates") is not None) is is_fixed

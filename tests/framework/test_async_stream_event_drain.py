@@ -788,7 +788,7 @@ def test_enqueue_rolls_back_slice_when_poke_raises():
 
 
 def test_idle_rearm_addcallback_failure_fails_drain_on_main_thread(monkeypatch: pytest.MonkeyPatch) -> None:
-    from plugin.framework import async_stream, send_cancellation
+    from plugin.framework import async_stream
     from plugin.framework.async_drain_guard import get_drain_owner, reset_sentry_state
     from plugin.framework.queue_executor import SCOPE_UNSET
 
@@ -852,11 +852,7 @@ def test_idle_rearm_addcallback_failure_fails_drain_on_main_thread(monkeypatch: 
         cb.notify()
 
         service.fail = True
-        token = send_cancellation._current_send_cancellation.set(SendCancellation())
-        try:
-            rearm._on_idle_fire()
-        finally:
-            send_cancellation._current_send_cancellation.reset(token)
+        rearm._on_idle_fire()
 
         assert not drain.closed
         assert get_drain_owner() == "stream"

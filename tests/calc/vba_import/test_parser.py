@@ -45,6 +45,7 @@ from plugin.calc.vba_import.nodes import (
     Unary,
     Variable,
     With,
+    walk,
 )
 from plugin.calc.vba_import.parser import parse_module
 
@@ -116,7 +117,7 @@ def test_expression(source, expected):
         ("For Each x In a\nNext", ForEach(2, X, A, ())),
         ("Do While a\nLoop", Do(2, LoopTest("while", A), None, ())),
         ("Do\nLoop Until a", Do(2, None, LoopTest("until", A), ())),
-        ("While a\nWend", Do(2, LoopTest("while", A), None, ())),
+        ("While a\nWend", Do(2, LoopTest("while", A), None, (), is_while=True)),
         ("With a\n.Value = 1\nEnd With", With(2, A, (Assign(3, Member(None, "Value"), ONE),))),
         ("Dim x As Long, c$, a(1 To 3)", Declare(2, "dim", (Variable("x", "long"), Variable("c", "string"), Variable("a", None, (Span(ONE, THREE),))))),
         ("Const x = 1", Declare(2, "const", (Variable("x", None, value=ONE),))),
@@ -166,6 +167,12 @@ def test_a_line_that_is_not_understood_refuses_only_its_function():
     assert mac.problem is not None and (mac.problem.line, mac.problem.word) == (7, "#If Mac Then")
 
 
+def test_a_very_long_expression_reports_its_own_line():
+    module = parse_module("Module1", "Function F(x)\nDim i\nFor i = 1 To 3\nx = x + 1\nx = " + " + ".join(["1"] * 400) + "\nNext\nF = x\nEnd Function\n")
+    (f,) = module.procedures
+    assert f.problem is not None and (f.problem.line, f.problem.word) == (5, "a very long expression")
+
+
 @pytest.mark.parametrize("line", ["' note: End Function", "Rem note: End Function", "x = 1: Rem note: End Function", 'x = ": End Function"'])
 def test_the_end_is_not_in_a_comment_or_a_text(line):
     module = parse_module("Module1", f"Function F()\n{line}\nF = 1: End Function ' done\nFunction G(): End Function\n")
@@ -173,10 +180,14 @@ def test_the_end_is_not_in_a_comment_or_a_text(line):
     assert module.procedures[0].body[-1] == Assign(3, Name("F"), ONE)
 
 
-def test_module_lines_that_cannot_be_relied_on_are_left_out():
-    """Which side of #If counts is not known, nor is an Enum member behind one that is not understood."""
+def test_conditional_and_unreadable_module_constants():
+    """Constants inside #If keep their names with a refused value; unreadable Enum members and what follows are left out."""
     module = parse_module("Module1", "Enum Size\n  Small\n  Big = 1 +* 2\n  Huge\nEnd Enum\n#If Mac Then\nConst Sep = 1\nDim total\n#Else\n#If Win64 Then\n#End If\nConst Sep = 2\nEnum Fee\n  Low = 1\nEnd Enum\n#End If\nEnum Mode\n#If Mac Then\n  First\n#Else\n  First = 2\n#End If\n  Second\nEnd Enum\n#Const Test = 1\nConst Last = 3\n")
-    assert module.constants.keys() == {"small", "last"} and module.variables == {"total"}
+    assert module.constants.keys() == {"small", "last", "sep", "low", "first", "second"} and module.variables == {"total"}
+    assert module.constants["small"].value == Number("0") and module.constants["last"].value == THREE
+    for name in ("sep", "low", "first", "second"):
+        value = module.constants[name].value
+        assert value is not None and any(isinstance(node, ObjectExpr) for node in walk(value))
 
 
 def test_module_level():
@@ -194,7 +205,7 @@ def test_module_level():
             "name": Variable("Name", None, value=Text("x")),
             "small": Variable("Small", "long", value=Number("0")),
             "big": Variable("Big", "long", value=THREE),
-            "huge": Variable("Huge", "long", value=Binary("+", THREE, ONE)),
+            "huge": Variable("Huge", "long", value=Number("4")),
         },
         variables={"total", "seen"},
         dll_functions={"tick"},
