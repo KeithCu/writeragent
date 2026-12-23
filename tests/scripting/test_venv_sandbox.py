@@ -1396,7 +1396,7 @@ def test_sandbox_runtime_file_reads_gated(code: str, tmp_path: pathlib.Path) -> 
     ],
     ids=["webbrowser-process", "asyncio-network"],
 )
-def test_ds2_stdlib_process_and_network_wrappers_gated(code: str) -> None:
+def test_stdlib_process_and_network_wrappers_gated(code: str) -> None:
     res = sandbox_run(code, sandbox_policy={"files": False, "network": False, "os": False})
     assert res["status"] == "error"
     assert "Forbidden access to function" in res.get("message", "")
@@ -1643,34 +1643,39 @@ def test_timeout_message_names_the_limit_of_the_request(fresh_sandbox_sessions) 
     assert res["user_traceback"].rstrip().endswith("time of 2 seconds")
 
 
-def test_ds4_base_exception_in_isolated_seed_deepcopy_returns_error(fresh_sandbox_sessions) -> None:
+def test_function_type_refusal_includes_hint() -> None:
+    res = sandbox_run("def f(): pass\nresult = type(f).__name__")
+    assert res["status"] == "error"
+    assert "Forbidden access to type: function" in res.get("message", "")
+    assert "callable(x)" in res.get("message", "")
+    assert "inspect.isfunction(x)" in res.get("message", "")
+
+
+def test_base_exception_in_isolated_seed_deepcopy_returns_error(fresh_sandbox_sessions) -> None:
     init = "class C:\n    def __deepcopy__(self, memo):\n        raise SystemExit(3)\nc = C()\n"
-    res = sandbox_run("1", init_script=init, init_session_id="calc:ds4-seed-exit:init", timeout_sec=5)
+    res = sandbox_run("1", init_script=init, init_session_id="calc:seed-exit:init", timeout_sec=5)
     assert res["status"] == "error"
     assert "SystemExit: 3" in res.get("message", "")
 
 
-def test_ds6_fail_cell_cleanup_and_traceback_run_under_time_limited(monkeypatch: pytest.MonkeyPatch, fresh_sandbox_sessions) -> None:
-    from contextlib import contextmanager
-
-    seen: list[float] = []
-
-    @contextmanager
-    def record_time_limited(seconds: float):
-        seen.append(seconds)
-        yield
-
-    monkeypatch.setattr(vs, "time_limited", record_time_limited)
-    exe = vs._new_executor(vs.build_sandbox_policy())
-    out = vs._fail_cell(exe, vs._RESULT_MISSING, "boom", include_traceback=True, deadline=vs.time.monotonic() + 2.0)
-    assert out["status"] == "error"
-    assert len(seen) == 2
+def test_fail_cell_bounds_looping_exception_str(fresh_sandbox_sessions) -> None:
+    code = (
+        "class LoopingStr(BaseException):\n"
+        "    def __str__(self):\n"
+        "        while True:\n"
+        "            pass\n"
+        "raise LoopingStr()\n"
+    )
+    res = sandbox_run(code, timeout_sec=1)
+    assert res["status"] == "error"
+    assert res.get("code") == "EXECUTION_TIMEOUT"
 
 
-def test_ds7_scan_user_code_handles_value_error_on_nul(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_scan_user_code_handles_value_error_on_nul(monkeypatch: pytest.MonkeyPatch) -> None:
     import ast as ast_mod
 
     def raise_value_error(_code: str) -> ast_mod.Module:
+        # On Python 3.11 and earlier, ast.parse raises ValueError for NUL bytes.
         raise ValueError("source code string cannot contain null bytes")
 
     monkeypatch.setattr(ast_mod, "parse", raise_value_error)

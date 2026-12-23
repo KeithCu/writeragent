@@ -93,6 +93,7 @@ _WRITABLE_SYS_LISTS = frozenset({"meta_path", "path_hooks"})
 # After the time limit the alarm repeats, so a script that discards one alarm inside a blocking call meets the next.
 _ALARM_REPEAT_SEC = 0.2
 # The watchdog comes after the alarm, whose traceback shows where the script was.
+# With an exact request deadline or in time_limited the delay is 0 so the limit is not overshot.
 _WATCHDOG_DELAY_SEC = 0.1
 
 _MAX_VERDICTS = 4096
@@ -683,10 +684,6 @@ class _Run:
         self.limit_message = f"Code execution exceeded the maximum execution time of {timeout_seconds} seconds"
         with self._changed:
             self._deadline = None
-            if timeout_seconds is not None and timeout_seconds <= 0 and deadline is None:
-                self.expire()
-                self.active = True
-                return
             if deadline is None and timeout_seconds is not None:
                 deadline = time.monotonic() + timeout_seconds
             if deadline is not None and deadline <= time.monotonic():
@@ -1020,9 +1017,13 @@ class _Guards:
                 fixed_methods.add((kind, name))
             return result
 
-        def attribute(owner: Any, name: str) -> Any:
-            if owner is sys and name in _WRITABLE_SYS_LISTS:
+        def reject_sys_list(name: Any) -> None:
+            if name in _WRITABLE_SYS_LISTS:
                 _refuse(f"Forbidden access to sys.{name}")
+
+        def attribute(owner: Any, name: str) -> Any:
+            if owner is sys:
+                reject_sys_list(name)
             value = getattr(owner, name)
             return value if type(value) in safe_types else check_new(value)
 
@@ -1030,8 +1031,8 @@ class _Guards:
             """``getattr`` for a name that is only known at run time."""
             if isinstance(name, str) and lpe.is_forbidden_dunder_attribute(name):
                 _refuse(f"Forbidden access to dunder attribute: {name}")
-            if owner is sys and name in _WRITABLE_SYS_LISTS:
-                _refuse(f"Forbidden access to sys.{name}")
+            if owner is sys:
+                reject_sys_list(name)
             return check(getattr(owner, name, *default))
 
         def attrgetter(*names: Any) -> Any:
@@ -1213,8 +1214,8 @@ class _Guards:
             return check(run_import(ast.Import([ast.alias(name, asname)]))[target])
 
         def import_from(module: str, name: str, target: str) -> Any:
-            if module == "sys" and name in _WRITABLE_SYS_LISTS:
-                _refuse(f"Forbidden access to sys.{name}")
+            if module == "sys":
+                reject_sys_list(name)
             value = run_import(ast.ImportFrom(module, [ast.alias(name, target)], 0))[target]
             if module in ("operator", "string"):
                 # Read the name from this engine's version of the module.
@@ -1232,8 +1233,8 @@ class _Guards:
             for name, value in names.items():
                 if name in ("__builtins__", "super"):
                     continue
-                if module == "sys" and name in _WRITABLE_SYS_LISTS:
-                    _refuse(f"Forbidden access to sys.{name}")
+                if module == "sys":
+                    reject_sys_list(name)
                 _RUN.state[name] = check(value)
 
         def last(value: Any) -> Any:
@@ -1451,6 +1452,7 @@ def _failed_at(exc: Exception) -> tuple[int, int]:
     while trace is not None:
         script = trace.tb_frame.f_code
         if _source_of(script) is not None:
+            # co_positions() was added in Python 3.11; tb_lasti can be -1 before execution enters bytecode.
             positions = getattr(script, "co_positions", None)
             if positions is not None and trace.tb_lasti >= 0:
                 _line, _end, column, _end_column = next(

@@ -769,11 +769,14 @@ _DANGEROUS_CALLABLE_MODULES = (
     | {"os", "socket", "_socket", "shutil", "tempfile", "sqlite3"}
 )
 _DANGEROUS_BUILTIN_FUNCTIONS = frozenset({"compile", "eval", "exec", "globals", "locals", "__import__"})
+# addaudithook and setrecursionlimit change the whole worker, which other workbooks share.
 _DANGEROUS_SYS_FUNCTIONS = frozenset({
     "_getframe", "_current_frames", "settrace", "setprofile", "addaudithook", "setrecursionlimit",
 })
+# Calling these constructs a code, function or cell object, and C code such as map can call them unguarded.
 _DANGEROUS_TYPE_OBJECTS = (CodeType, FunctionType, FrameType, CellType, TracebackType)
 _PROCESS_CALLABLE_NAMES = frozenset({"create_subprocess_exec", "create_subprocess_shell", "ProcessPoolExecutor"})
+# asyncio entry points that open a socket through asyncio's own globals.
 _NETWORK_CALLABLE_NAMES = frozenset({
     "open_connection",
     "start_server",
@@ -939,6 +942,7 @@ def _check_dangerous_value(val: Any, authorized_imports: list[str] | None = None
                 or ("pty" in extras_roots)
             )
             if not os_allowed:
+                # webbrowser spawns a browser process through its own subprocess import.
                 if fn_name in _PROCESS_CALLABLE_NAMES or mod.startswith("concurrent.futures.process") or root == "webbrowser":
                     raise InterpreterError(f"Forbidden access to function: {fn_name}")
             network_allowed = ("socket" in relaxed_roots) or ("socket" in extras_roots) or ("asyncio" in extras_roots)

@@ -83,7 +83,6 @@ def validate_sandbox_ast(
     for node in ast.walk(module):
         if isinstance(node, (ast.stmt, ast.expr)):
             node_type = type(node)
-            # ExceptHandler is handled inside evaluate_try rather than in evaluate_ast.
             if node_type not in _HANDLERS and node_type not in extra_syntax:
                 lineno = node.lineno
                 return f"{node.__class__.__name__} is not supported on line {lineno}.", lineno
@@ -91,6 +90,7 @@ def validate_sandbox_ast(
             # Type parameters (``class A[T, U = expr]``) hold expressions that neither engine rewrites or
             # checks, and CPython runs them. Refusing every other class also covers what a later Python adds.
             # The nodes without a line number (``match_case``) come after their refused statement.
+            # A helper node added by a later Python version may carry no line number.
             lineno = getattr(node, "lineno", None)
             where = f" on line {lineno}" if lineno is not None else ""
             return f"{type(node).__name__} is not supported{where}.", lineno

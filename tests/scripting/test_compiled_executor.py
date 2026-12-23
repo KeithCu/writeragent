@@ -993,7 +993,7 @@ def test_dangerous_types_module_classes_are_refused(type_expr: str, compiled: bo
     assert "Forbidden access to type:" in res.get("message", "")
 
 
-def test_ds1_codetype_and_starred_call_args_are_guarded(tmp_path: Any) -> None:
+def test_codetype_and_starred_call_args_are_guarded(tmp_path: Any) -> None:
     secret = tmp_path / "secret.txt"
     secret.write_text("ds1-secret", encoding="utf-8")
     donor = compile("'ESCAPED:' + __import__('os').getcwd()", "<x>", "eval")
@@ -1020,7 +1020,7 @@ def test_ds1_codetype_and_starred_call_args_are_guarded(tmp_path: Any) -> None:
         ex("tuple(*smuggled)")
 
 
-def test_n1_methodtype_cache_does_not_return_unwrapped_bound_method(tmp_path: Any) -> None:
+def test_methodtype_cache_does_not_return_unwrapped_bound_method(tmp_path: Any) -> None:
     secret = tmp_path / "secret.txt"
     secret.write_text("n1-secret", encoding="utf-8")
     code = f"""
@@ -1037,7 +1037,7 @@ p.read_text()
     assert "Forbidden access to function: read_text" in res.get("message", "")
 
 
-def test_n2_nested_unpack_checks_values_and_preserves_iterators(tmp_path: Any) -> None:
+def test_nested_unpack_checks_values_and_preserves_iterators(tmp_path: Any) -> None:
     secret = tmp_path / "secret.txt"
     secret.write_text("n2-secret", encoding="utf-8")
     res_file = sandbox_run(
@@ -1086,7 +1086,7 @@ list(map(raw_fmt, ['{0.__class__.__name__}'], [1]))
     assert res_star_iter["result"] == [1, [2, 3], 4]
 
 
-def test_n3_def_range_in_later_cell_still_checks_loop_items(fresh_sandbox_sessions) -> None:
+def test_def_range_in_later_cell_still_checks_loop_items(fresh_sandbox_sessions) -> None:
     sid = "calc:n3-def-range"
     r1 = sandbox_run(
         """
@@ -1112,7 +1112,7 @@ probe()
     assert "Forbidden access to module:" in r2.get("message", "")
 
 
-def test_n4_augassign_checks_subscript_and_attribute_targets(tmp_path: Any) -> None:
+def test_augassign_checks_subscript_and_attribute_targets(tmp_path: Any) -> None:
     secret = tmp_path / "secret.txt"
     secret.write_text("n4-secret", encoding="utf-8")
     res_open = sandbox_run(
@@ -1150,7 +1150,7 @@ with Pool(1) as p:
     assert "Forbidden access to frame object" in res_frame.get("message", "")
 
 
-def test_n5_sys_internals_and_import_star_super(monkeypatch: Any, tmp_path: Any) -> None:
+def test_sys_internals_and_import_star_super(monkeypatch: Any, tmp_path: Any) -> None:
     res_mod = sandbox_run(
         "import sys\nhas_math = 'math' in sys.modules\nsys.modules['math'] = 1\nhas_math",
         sandbox_policy={"compiled": True},
@@ -1195,7 +1195,7 @@ def test_n5_sys_internals_and_import_star_super(monkeypatch: Any, tmp_path: Any)
         sys.modules.pop("_star_super_n5", None)
 
 
-def test_n6_abandoned_checked_before_mutation_and_tail_stops() -> None:
+def test_abandoned_checked_before_mutation_and_tail_stops() -> None:
     import signal
     from plugin.scripting.venv.results import DEFER_TIMEOUT_FINALIZE
     from plugin.scripting.venv.venv_sandbox import reset_sandbox_session
@@ -1247,14 +1247,14 @@ def test_n6_abandoned_checked_before_mutation_and_tail_stops() -> None:
             reset_sandbox_session(sid)
 
 
-def test_n7_exception_with_raising_str_returns_interpreter_error() -> None:
+def test_exception_with_raising_str_returns_interpreter_error() -> None:
     ex = CompiledPythonExecutor(additional_authorized_imports=[])
     ex.send_tools({})
     with pytest.raises(InterpreterError, match="<exception str\\(\\) failed>"):
         ex("class E(Exception):\n    def __str__(self): raise ZeroDivisionError('boom')\nraise E()")
 
 
-def test_n9_time_limited_zero_does_not_release_expired_run() -> None:
+def test_time_limited_zero_does_not_release_expired_run() -> None:
     ex = CompiledPythonExecutor(additional_authorized_imports=[])
     ex.send_tools({})
     ex("def spin():\n    while True:\n        pass\n")
@@ -1268,7 +1268,7 @@ def test_n9_time_limited_zero_does_not_release_expired_run() -> None:
         compiled_executor._RUN.end()
 
 
-def test_n10_failed_at_and_n12_line_node_guards() -> None:
+def test_failed_at_and_line_node_guards() -> None:
     from types import SimpleNamespace
 
     fake_trace = SimpleNamespace(
@@ -1286,7 +1286,7 @@ def test_n10_failed_at_and_n12_line_node_guards() -> None:
     assert node.lineno == 99 and node.end_col_offset == 0
 
 
-def test_n11_name_error_hint_for_enclosing_parameter() -> None:
+def test_name_error_hint_for_enclosing_parameter() -> None:
     ex = CompiledPythonExecutor(additional_authorized_imports=[])
     ex.send_tools({})
     with pytest.raises(InterpreterError, match="nonlocal x"):
@@ -1310,19 +1310,61 @@ def test_n11_name_error_hint_for_enclosing_parameter() -> None:
         "param-annotation",
     ],
 )
-def test_ds3_n8_uncalled_scopes_do_not_return_stale_result(fresh_sandbox_sessions, code: str, expected: int) -> None:
-    sid = "calc:ds3-n8-global-scopes"
+def test_uncalled_scopes_do_not_return_stale_result(fresh_sandbox_sessions, code: str, expected: int) -> None:
+    sid = "calc:uncalled-global-scopes"
     assert sandbox_run("result = 5", session_id=sid)["result"] == 5
     assert sandbox_run(code, session_id=sid).get("result") == expected
 
 
-def test_ds3_n8_uncalled_nested_global_keeps_auto_import() -> None:
+_CALLED_GLOBAL_G = "def g():\n    global result\n    result = 5\n"
+_CALLED_GLOBAL_M = "class C:\n    def run(self):\n        global result\n        result = 5\n"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        _CALLED_GLOBAL_G + "total = sum(g() or 1 for _ in range(2))",
+        _CALLED_GLOBAL_G + "f = lambda: g()\nf()",
+        "def outer():\n    def a():\n        global result\n        result = 5\n    def b():\n        a()\n    b()\nouter()",
+        "class C:\n    def __enter__(self):\n        global result\n        result = 5\n        return self\n    def __exit__(self, *a):\n        pass\nwith C():\n    pass",
+        "class C:\n    def __add__(self, o):\n        global result\n        result = 5\n        return self\nC() + C()",
+        "class C:\n    def run(self):\n        global result\n        result = 5\ngetattr(C(), 'run')()",
+        "class C:\n    def go(self):\n        self.run()\n    def run(self):\n        global result\n        result = 5\nC().go()",
+        _CALLED_GLOBAL_M + "def main():\n    C().run()\nmain()",
+        _CALLED_GLOBAL_M + "class D:\n    def go(self):\n        C().run()\nD().go()",
+        "class C:\n    def __str__(self):\n        global result\n        result = 5\n        return 'c'\nstr(C())",
+        "class C:\n    def __iter__(self):\n        global result\n        result = 5\n        return iter([])\nfor _x in C():\n    pass",
+        "class C:\n    def __lt__(self, o):\n        global result\n        result = 5\n        return True\nsorted([C(), C()])",
+    ],
+    ids=[
+        "genexp-arg",
+        "lambda-assigned-then-called",
+        "nested-sibling",
+        "with-enter",
+        "dunder-add",
+        "getattr-method",
+        "method-via-self",
+        "method-inside-function",
+        "method-inside-other-class",
+        "dunder-str",
+        "dunder-iter",
+        "dunder-lt",
+    ],
+)
+def test_called_global_store_counts_on_repeat_run(fresh_sandbox_sessions, body: str) -> None:
+    sid = "calc:called-global-repeat"
+    code = body + "\n'done'"
+    assert sandbox_run(code, session_id=sid).get("result") == 5
+    assert sandbox_run(code, session_id=sid).get("result") == 5
+
+
+def test_uncalled_nested_global_keeps_auto_import() -> None:
     pytest.importorskip("numpy")
     code = "def outer():\n    def inner():\n        global np\n        np = 0\n    return 1\nouter()\nint(np.sum([1, 2]))"
     assert sandbox_run(code).get("result") == 3
 
 
-def test_ds5_exact_request_deadline_avoids_ceil_overshoot(monkeypatch: pytest.MonkeyPatch, fresh_sandbox_sessions) -> None:
+def test_exact_request_deadline_avoids_ceil_overshoot(monkeypatch: pytest.MonkeyPatch, fresh_sandbox_sessions) -> None:
     from plugin.scripting.venv import venv_sandbox as vs
 
     inject = vs.inject_auto_imports
