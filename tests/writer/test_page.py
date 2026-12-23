@@ -16,11 +16,13 @@ from plugin.writer.page import (
     _disable_blocked_by_content,
     _region_graphics_report,
     _region_holds_content,
+    mirrored_region_message,
     region_mirrors_shared,
     _region_shapes,
     _scan_region_content,
     copy_page_style,
     set_header_footer_auto_height,
+    write_lands_in_shared,
 )
 
 
@@ -413,6 +415,33 @@ def test_region_mirrors_shared_is_true_only_for_bool_true():
     assert region_mirrors_shared(style, "header_first") is False
     style.getPropertyValue.return_value = MagicMock()
     assert region_mirrors_shared(style, "header_first") is False
+
+
+def test_write_lands_in_shared_and_message_cover_first_and_left():
+    def style_with(**props):
+        style = MagicMock()
+        style.getPropertyValue.side_effect = props.__getitem__
+        return style
+
+    off_unshared = style_with(HeaderIsOn=False, FooterIsOn=False, FirstIsShared=False, HeaderIsShared=False)
+    on_shared = style_with(HeaderIsOn=True, FooterIsOn=True, FirstIsShared=True, HeaderIsShared=True)
+    on_unshared = style_with(HeaderIsOn=True, FooterIsOn=True, FirstIsShared=False, HeaderIsShared=False)
+
+    assert write_lands_in_shared(off_unshared, "header") is False
+    assert write_lands_in_shared(off_unshared, "footer_first") is True
+    assert write_lands_in_shared(off_unshared, "header_left") is True
+    assert write_lands_in_shared(on_shared, "footer_first") is True
+    assert write_lands_in_shared(on_shared, "header_left") is True
+    assert write_lands_in_shared(on_unshared, "footer_first") is False
+    assert write_lands_in_shared(on_unshared, "header_left") is False
+
+    msg_first = mirrored_region_message("footer_first")
+    assert "region='footer'" in msg_first
+    assert "footer_is_on=true" in msg_first and "first_is_shared=false" in msg_first
+    msg_left = mirrored_region_message("header_left")
+    assert "region='header'" in msg_left
+    assert "header_is_on=true" in msg_left and "header_is_shared=false" in msg_left
+    assert "footer_is_shared=false" in mirrored_region_message("footer_left")
 
 
 def test_disable_ignores_stale_first_page_mirror_when_shared():

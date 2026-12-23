@@ -124,9 +124,9 @@ def mirrored_region_message(region: str) -> str:
     is_on = f"{shared}_is_on"
     flag = "first_is_shared" if region.endswith("_first") else f"{shared}_is_shared"
     return (
-        f"{region} mirrors the shared {shared}. Edit region='{shared}', "
-        f"or call page_set_style_properties({is_on}=true, {flag}=false) together "
-        f"before writing a distinct {region}."
+        f"{region} is off or mirrors the shared {shared}, so the write would land in the shared one. "
+        f"Edit region='{shared}', or call page_set_style_properties (page domain) with "
+        f"{is_on}=true and {flag}=false together before writing a distinct {region}."
     )
 
 
@@ -267,9 +267,12 @@ def region_mirrors_shared(style: Any, region: str) -> bool:
 def write_lands_in_shared(style: Any, region: str) -> bool:
     """True when writing a first/left variant would land in the shared region.
 
-    Enabling a header or footer turns sharing on (``FirstIsShared=True``), even if
-    it was set to False beforehand, so a write while the region is off ends up in
-    the shared text object just as when ``region_mirrors_shared`` is already True.
+    Switching a header or footer on resets both ``SID_ATTR_PAGE_SHARED``
+    (``HeaderIsShared`` / ``FooterIsShared``) and ``SID_ATTR_PAGE_SHARED_FIRST``
+    (``FirstIsShared``) to true in ``SwXPageStyle::SetPropertyValues_Impl``
+    (``sw/source/core/unocore/unostyle.cxx:3071-3072``), even if cleared beforehand,
+    so a write while the region is off ends up in the shared text object just as
+    when ``region_mirrors_shared`` is already True.
     """
     if region in ("header", "footer"):
         return False
@@ -1021,12 +1024,14 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
         "Replace this page-style header or footer with HTML so logos, tables, and "
         "page-number fields survive — the same StarWriter import as apply_content, "
         "pointed at the region's XText. Call page_get_header_footer_text first and edit "
-        "that HTML. Enables the region if it is off. Pass auto_height=true so a taller "
+        "that HTML. Enables a shared header/footer if it is off. Pass auto_height=true so a taller "
         "letterhead grows instead of overlapping the body. data-lo-style and data-lo-para "
         "from the read are applied as in a full_document write; properties that were not "
         "applied come back in warnings. Plain text is wrapped as a "
-        "paragraph and still goes through import. A _first or _left region that only mirrors "
-        "the shared header or footer is skipped; edit header/footer or turn sharing off. "
+        "paragraph and still goes through import. A _first or _left region that is off or "
+        "mirrors the shared header or footer is skipped; edit header/footer, or call "
+        "page_set_style_properties with header_is_on=true (or footer_is_on=true) and its "
+        "sharing flag false (first_is_shared, header_is_shared, or footer_is_shared) together. "
         "To change one substring and leave fields and floating graphics alone, use "
         "page_replace_header_footer_text."
     )

@@ -343,8 +343,10 @@ def insert_image_into_header_footer(
     ``region`` is a ``REGION_PROPS`` key (``header``, ``footer``,
     ``header_first``, ``footer_first``, and the left variants). A
     different-first-page letterhead logo belongs in ``header_first`` /
-    ``footer_first`` after ``FirstIsShared=False`` — those are separate
-    ``XText`` objects; writing the shared ``header`` never reaches them.
+    ``footer_first`` after the header or footer is on and ``FirstIsShared=False``
+    are set together — those are separate ``XText`` objects; writing the shared
+    ``header`` never reaches them. Raises ``ToolExecutionError`` with code
+    ``INVALID_PARAM`` when a ``_first`` or ``_left`` region is off or shared.
     """
     # page.py is not in the LibrePy bundle (scripts/librepy_bundle_paths.py)
     # but this module is; a top-level import would break LibrePy. Only the
