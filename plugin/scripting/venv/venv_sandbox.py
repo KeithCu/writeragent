@@ -35,7 +35,7 @@ from contextvars import ContextVar, copy_context
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator
+    from collections.abc import Callable, Iterator
     from plugin.scripting.venv.sandbox_request import SandboxRequest
 
 from plugin.contrib.smolagents.local_python_executor import (
@@ -538,58 +538,138 @@ def apply_auto_imports(code: str) -> tuple[str, int]:
     return "\n".join(prepended_lines) + "\n" + code, len(prepended_lines)
 
 
-def _names_used_outside_functions(tree: ast.AST) -> set[str]:
-    """Names that *tree* reads outside the body of a ``def``.
+_IMPLICIT_CLASS_METHODS = frozenset({"__init__", "__new__", "__call__"})
+_ANONYMOUS_COMP_SCOPES = frozenset({"genexpr", "listcomp", "setcomp", "dictcomp"})
+
+
+def _is_anonymous_scope(table: symtable.SymbolTable) -> bool:
+    name = table.get_name()
+    if name == "lambda":
+        return True
+    return name in _ANONYMOUS_COMP_SCOPES and isinstance(table, symtable.Function) and ".0" in table.get_parameters()
+
+
+def _names_used_outside_functions(tree: ast.AST) -> tuple[set[str], set[str]]:
+    """``(names, attrs)`` that *tree* reads outside uncalled functions, lambdas, generators and annotations.
 
     This reads the AST because ``symtable`` on Python 3.12+ can miss a call inside a comprehension.
     """
     used: set[str] = set()
-    pending = [tree]
+    attrs: set[str] = set()
+    pending: list[tuple[ast.AST, bool]] = [(tree, False)]
     while pending:
-        node = pending.pop()
+        node, in_call = pending.pop()
         if isinstance(node, ast.FunctionDef):
-            # The defaults run with the ``def``. The sandbox refuses decorators and ``async def``.
-            pending.append(node.args)
+            # Only defaults execute when the def runs; annotations are skipped.
+            pending.extend((default, False) for default in node.args.defaults)
+            pending.extend((default, False) for default in node.args.kw_defaults if default is not None)
+            continue
+        if isinstance(node, ast.Lambda):
+            pending.extend((default, False) for default in node.args.defaults)
+            pending.extend((default, False) for default in node.args.kw_defaults if default is not None)
+            # Walk a lambda body only when it is immediately called or passed to a call (e.g. map).
+            if in_call:
+                pending.append((node.body, False))
+            continue
+        if isinstance(node, ast.AnnAssign):
+            if node.value is not None:
+                pending.append((node.value, False))
+            continue
+        if isinstance(node, ast.GeneratorExp):
+            pending.append((node.generators[0].iter, False))
+            continue
+        if isinstance(node, ast.Call):
+            pending.append((node.func, True))
+            pending.extend((arg, True) for arg in node.args)
+            pending.extend((kw.value, True) for kw in node.keywords)
             continue
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
             used.add(node.id)
-        pending += ast.iter_child_nodes(node)
-    return used
+        elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
+            attrs.add(node.attr)
+        pending.extend((child, False) for child in ast.iter_child_nodes(node))
+    return used, attrs
 
 
 def _called_global_stores(code: str, tree: ast.AST) -> set[str]:
     """Names that class bodies of *code*, and the functions and classes the cell uses, declare ``global`` and store.
 
-    A function the cell never uses does not count: its store would make an old ``result`` the value of the cell.
-    *tree* is the parsed *code*.
+    A function or method the cell never uses does not count: its store would make an old ``result`` the value of
+    the cell or hide an auto-import. *tree* is the parsed *code*.
     """
-    def scopes(table: symtable.SymbolTable) -> Iterator[symtable.SymbolTable]:
-        """The scopes directly in *table*, and those in its class bodies, which run with their ``class`` statement."""
-        for child in table.get_children():
-            yield child
-            if isinstance(child, symtable.Class):
-                yield from scopes(child)
+    def direct_globals(table: symtable.SymbolTable) -> set[str]:
+        return {symbol.get_name() for symbol in table.get_symbols() if symbol.is_declared_global() and symbol.is_assigned()}
 
-    def symbols(table: symtable.SymbolTable) -> Iterator[symtable.Symbol]:
-        yield from table.get_symbols()
-        for child in table.get_children():
-            yield from symbols(child)
+    def direct_refs(table: symtable.SymbolTable) -> set[str]:
+        return {symbol.get_name() for symbol in table.get_symbols() if symbol.is_referenced()}
 
-    def global_stores(found: Iterable[symtable.Symbol]) -> set[str]:
-        return {symbol.get_name() for symbol in found if symbol.is_declared_global() and symbol.is_assigned()}
-
-    used = _names_used_outside_functions(tree)
-    waiting = list(scopes(symtable.symtable(code, "<cell>", "exec")))
+    used, used_attrs = _names_used_outside_functions(tree)
+    root = symtable.symtable(code, "<cell>", "exec")
     stored: set[str] = set()
-    for table in waiting:
-        if isinstance(table, symtable.Class):
-            stored |= global_stores(table.get_symbols())
-    while called := [table for table in waiting if table.get_name() in used]:
-        waiting = [table for table in waiting if table not in called]
-        for table in called:
-            found = list(symbols(table))
-            used.update(symbol.get_name() for symbol in found if symbol.is_referenced())
-            stored |= global_stores(found)
+    # Named functions visible in running scopes, keyed by their own scope object id.
+    waiting_funcs: dict[int, symtable.SymbolTable] = {}
+    # Methods of classes whose bodies ran: (class_name, class_own_refs, method_table).
+    waiting_methods: list[tuple[str, set[str], symtable.SymbolTable]] = []
+    # Anonymous scopes (comprehensions / lambdas) directly inside a called function.
+    pending_running: list[symtable.SymbolTable] = []
+
+    def enter_class(cls: symtable.Class) -> set[str]:
+        stored.update(direct_globals(cls))
+        own_refs = direct_refs(cls)
+        for child in cls.get_children():
+            if isinstance(child, symtable.Class):
+                own_refs |= enter_class(child)
+            elif _is_anonymous_scope(child):
+                pending_running.append(child)
+            else:
+                waiting_methods.append((cls.get_name(), own_refs, child))
+        return own_refs
+
+    for child in root.get_children():
+        if isinstance(child, symtable.Class):
+            enter_class(child)
+        elif not _is_anonymous_scope(child):
+            waiting_funcs[id(child)] = child
+
+    def enter_scope(table: symtable.SymbolTable) -> None:
+        stored.update(direct_globals(table))
+        refs = direct_refs(table)
+        used.update(refs)
+        for child in table.get_children():
+            if isinstance(child, symtable.Class):
+                refs |= enter_class(child)
+                used.update(refs)
+            elif _is_anonymous_scope(child):
+                pending_running.append(child)
+            elif child.get_name() in refs:
+                pending_running.append(child)
+            else:
+                waiting_funcs[id(child)] = child
+
+    # Track which named functions wait on a specific parent scope's refs vs module-level refs.
+    while True:
+        while pending_running:
+            enter_scope(pending_running.pop())
+        progressed = False
+        for key in list(waiting_funcs):
+            table = waiting_funcs[key]
+            if table.get_name() in used:
+                # Only enter a nested function when it is referenced in its enclosing scope or is module-level.
+                if table in root.get_children():
+                    del waiting_funcs[key]
+                    pending_running.append(table)
+                    progressed = True
+        for entry in list(waiting_methods):
+            cls_name, own_refs, method = entry
+            method_name = method.get_name()
+            if method_name in own_refs or (
+                cls_name in used and (method_name in used_attrs or method_name in _IMPLICIT_CLASS_METHODS)
+            ):
+                waiting_methods.remove(entry)
+                pending_running.append(method)
+                progressed = True
+        if not progressed:
+            break
     return stored
 
 
@@ -639,7 +719,7 @@ def _scan_user_code(code_str: str) -> tuple[set[str], set[str]] | None:
         visit(tree)
         if "global" in code_str:
             bound |= _called_global_stores(code_str, tree)
-    except (SyntaxError, RecursionError):
+    except (SyntaxError, RecursionError, ValueError):
         return None
     return bound, imported
 
@@ -863,7 +943,24 @@ def _arm_alarm(executor: LocalPythonExecutor, deadline: float, timeout_sec: int)
     if left <= 0:
         return error_result("EXECUTION_TIMEOUT", _timeout_message(timeout_sec))
     executor.timeout_seconds = math.ceil(max(left, _EXECUTOR_ALARM_MIN_SEC))
+    if isinstance(executor, CompiledPythonExecutor):
+        executor.deadline = deadline
     return None
+
+
+def _format_base_exception(exc: BaseException, deadline: float, timeout_sec: int) -> tuple[str | None, str]:
+    """Format an escaped exception safely, bounding script ``__str__`` to the remaining request time."""
+    if isinstance(exc, ExecutionTimeoutError):
+        return "EXECUTION_TIMEOUT", _timeout_message(timeout_sec)
+    try:
+        with time_limited(_time_left(deadline)):
+            # sys.exit() has no text, so an exit is named.
+            return None, str(exc) if isinstance(exc, Exception) else f"{type(exc).__name__}: {exc}"
+    except ExecutionTimeoutError:
+        return "EXECUTION_TIMEOUT", _timeout_message(timeout_sec)
+    except BaseException:
+        # A __str__ that fails must not keep the cell from being cleaned up.
+        return None, type(exc).__name__
 
 
 def _ensure_init_executed(
@@ -1236,6 +1333,7 @@ def _fail_cell(
     stdout: str = "",
     include_traceback: bool = False,
     user_traceback: str = "",
+    deadline: float | None = None,
 ) -> dict[str, Any]:
     """Restore the pre-cell ``result``, close figures, and return an error dict.
 
@@ -1244,10 +1342,25 @@ def _fail_cell(
     diagnostics only.
     """
     _restore_prior_result(executor, prior_result)
-    _close_open_figures()
-    out = error_result(
-        code, message, stdout=stdout, with_traceback=include_traceback
-    )
+    if deadline is not None:
+        try:
+            with time_limited(_time_left(deadline)):
+                _close_open_figures()
+        except BaseException:
+            log.debug("venv_sandbox _close_open_figures failed during cell cleanup", exc_info=True)
+        if include_traceback:
+            try:
+                with time_limited(_time_left(deadline)):
+                    out = error_result(code, message, stdout=stdout, with_traceback=True)
+            except BaseException:
+                out = error_result(code, message, stdout=stdout, with_traceback=False)
+        else:
+            out = error_result(code, message, stdout=stdout, with_traceback=False)
+    else:
+        _close_open_figures()
+        out = error_result(
+            code, message, stdout=stdout, with_traceback=include_traceback
+        )
     if user_traceback:
         out["user_traceback"] = user_traceback
     return out
@@ -1287,6 +1400,7 @@ def _run_on_executor(
             code="EXECUTION_TIMEOUT",
             stdout=print_outputs_from_state(executor.state),
             user_traceback=exc.user_traceback.replace(str(exc), message),
+            deadline=deadline,
         )
 
     # The engine replaces the prints only when the script starts. One that is refused before
@@ -1307,6 +1421,8 @@ def _run_on_executor(
         try:
             code_output = executor(code, filename=filename)
         finally:
+            if isinstance(executor, CompiledPythonExecutor):
+                executor.deadline = None
             # Reset with the token from bind. A leftover ContextVar is the
             # previous cell's executor on this thread.
             reset_named_scripts_executor(token)
@@ -1341,7 +1457,11 @@ def _run_on_executor(
                 exc_info=True,
             )
             # Unpickleable init results still close pyplot figures here so implicit capture on the next cell does not return a leftover plot.
-            _close_open_figures()
+            try:
+                with time_limited(_time_left(deadline)):
+                    _close_open_figures()
+            except BaseException:
+                log.debug("venv_sandbox _close_open_figures failed for init result", exc_info=True)
             serialized, extra_stdout = None, ""
 
         if is_split_grid(serialized):
@@ -1356,7 +1476,7 @@ def _run_on_executor(
         # UserStopped is BaseException, so evaluate_try does not swallow it.
         # Wrapping host USER_STOPPED in RuntimeError lets the script keep
         # issuing wa.* calls after Stop.
-        return _fail_cell(executor, prior_result, str(e) or "Stopped by user.", code="USER_STOPPED")
+        return _fail_cell(executor, prior_result, str(e) or "Stopped by user.", code="USER_STOPPED", deadline=deadline)
     except ExecutionTimeoutError as e:
         # ExecutionTimeoutError is BaseException; this arm must stay above
         # except BaseException. The child is still alive, so the code is
@@ -1381,6 +1501,7 @@ def _run_on_executor(
             hinted_message,
             stdout=print_outputs_from_state(executor.state),
             user_traceback=user_tb,
+            deadline=deadline,
         )
     except BaseException as e:
         # An Exception here is a pickle-boundary failure, raised after the executor
@@ -1394,22 +1515,23 @@ def _run_on_executor(
         # the generator, and close() consumes it.
         # The cell's prints are already in _print_outputs; pass them as stdout
         # or they are lost.
-        try:
-            # The exception can be of a script's class, with a __str__ of its own.
-            with time_limited(_time_left(deadline)):
-                # sys.exit() has no text, so an exit is named.
-                message = str(e) if isinstance(e, Exception) else f"{type(e).__name__}: {e}"
-        except ExecutionTimeoutError as late:
-            return timed_out(late)
-        except BaseException:
-            # A __str__ that fails must not keep the cell from being cleaned up.
-            message = type(e).__name__
+        err_code, message = _format_base_exception(e, deadline, timeout_sec)
+        if err_code == "EXECUTION_TIMEOUT":
+            return _fail_cell(
+                executor,
+                prior_result,
+                message,
+                code="EXECUTION_TIMEOUT",
+                stdout=print_outputs_from_state(executor.state),
+                deadline=deadline,
+            )
         return _fail_cell(
             executor,
             prior_result,
             message,
             stdout=print_outputs_from_state(executor.state),
             include_traceback=True,
+            deadline=deadline,
         )
 
 
@@ -1534,8 +1656,9 @@ def run_sandboxed_code(
                     # Copying a value of an init script's class can run its __deepcopy__.
                     with time_limited(_time_left(deadline)):
                         ns.seed(init_sid, copy_values=True)
-                except ExecutionTimeoutError:
-                    return error_result("EXECUTION_TIMEOUT", _timeout_message(req.timeout_sec))
+                except BaseException as exc:
+                    err_code, message = _format_base_exception(exc, deadline, req.timeout_sec)
+                    return error_result(err_code, message)
 
         # The bind can import a library for the first time, which takes seconds, so the time left is read after it.
         ns.bind(code=req.code, data=req.data, bindings=req.bindings)

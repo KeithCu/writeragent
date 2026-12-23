@@ -46,7 +46,7 @@ from dataclasses import dataclass
 from functools import wraps
 from importlib import import_module
 from itertools import groupby
-from types import BuiltinFunctionType, CodeType, FrameType, FunctionType, MappingProxyType, MethodType, ModuleType
+from types import BuiltinFunctionType, CellType, CodeType, FrameType, FunctionType, MappingProxyType, MethodType, ModuleType, TracebackType
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -769,8 +769,30 @@ _DANGEROUS_CALLABLE_MODULES = (
     | {"os", "socket", "_socket", "shutil", "tempfile", "sqlite3"}
 )
 _DANGEROUS_BUILTIN_FUNCTIONS = frozenset({"compile", "eval", "exec", "globals", "locals", "__import__"})
-_DANGEROUS_SYS_FUNCTIONS = frozenset({"_getframe", "_current_frames", "settrace", "setprofile"})
+_DANGEROUS_SYS_FUNCTIONS = frozenset({
+    "_getframe", "_current_frames", "settrace", "setprofile", "addaudithook", "setrecursionlimit",
+})
+_DANGEROUS_TYPE_OBJECTS = (CodeType, FunctionType, FrameType, CellType, TracebackType)
 _PROCESS_CALLABLE_NAMES = frozenset({"create_subprocess_exec", "create_subprocess_shell", "ProcessPoolExecutor"})
+_NETWORK_CALLABLE_NAMES = frozenset({
+    "open_connection",
+    "start_server",
+    "open_unix_connection",
+    "start_unix_server",
+    "create_connection",
+    "create_server",
+    "create_datagram_endpoint",
+    "create_unix_connection",
+    "create_unix_server",
+    "sock_connect",
+    "sock_accept",
+    "sock_recv",
+    "sock_sendall",
+    "sock_sendto",
+    "sock_recvfrom",
+    "getaddrinfo",
+    "getnameinfo",
+})
 # os.path.* metadata probes (no file content); allowed without the files sandbox flag.
 _PATH_METADATA_MODULE_ROOTS = frozenset({"genericpath", "ntpath", "posixpath"})
 _PATH_METADATA_FUNCTION_NAMES = frozenset(
@@ -873,9 +895,13 @@ def _check_dangerous_value(val: Any, authorized_imports: list[str] | None = None
         os_allowed = ("os" in relaxed_roots) or ("os" in extras_roots)
         if val.__name__ == "os" and not isinstance(val, _FileOsProxy) and not os_allowed:
             raise InterpreterError(f"Forbidden access to module: {val.__name__}")
+        if val.__name__ == "sys.monitoring" and "sys" not in extras_roots:
+            raise InterpreterError(f"Forbidden access to module: {val.__name__}")
         if not _is_module_authorized(val.__name__, authorized_imports):
             raise InterpreterError(f"Forbidden access to module: {val.__name__}")
     elif callable(val):
+        if any(val is cls for cls in _DANGEROUS_TYPE_OBJECTS):
+            raise InterpreterError(f"Forbidden access to type: {val.__name__}")
         mod = getattr(val, "__module__", None)
         fn_name = getattr(val, "__name__", "")
         if mod:
@@ -913,7 +939,11 @@ def _check_dangerous_value(val: Any, authorized_imports: list[str] | None = None
                 or ("pty" in extras_roots)
             )
             if not os_allowed:
-                if fn_name in _PROCESS_CALLABLE_NAMES or mod.startswith("concurrent.futures.process"):
+                if fn_name in _PROCESS_CALLABLE_NAMES or mod.startswith("concurrent.futures.process") or root == "webbrowser":
+                    raise InterpreterError(f"Forbidden access to function: {fn_name}")
+            network_allowed = ("socket" in relaxed_roots) or ("socket" in extras_roots) or ("asyncio" in extras_roots)
+            if not network_allowed:
+                if mod.startswith("asyncio.") and fn_name in _NETWORK_CALLABLE_NAMES:
                     raise InterpreterError(f"Forbidden access to function: {fn_name}")
 
 
@@ -1816,6 +1846,12 @@ def _file_io_kind(func: Any) -> str | None:
 
     if (module == "tarfile" or module.startswith("tarfile.")) and name in _TARFILE_CALL_NAMES:
         return "path-or-buffer"
+
+    if module == "tokenize" and name == "open":
+        return "open"
+
+    if module == "configparser" and name == "read":
+        return "read"
 
     return None
 
