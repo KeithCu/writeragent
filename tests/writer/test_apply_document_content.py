@@ -3,6 +3,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 """ApplyDocumentContent tool coverage (plugin/writer/apply_document_content.py). No LibreOffice."""
+from contextlib import ExitStack
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -1097,8 +1098,6 @@ def test_all_matches_disposed_undo_manager_reraises():
     ],
 )
 def test_table_insert_fails_when_the_doc_already_has_a_table(target, extra_kwargs, patches):
-    from contextlib import ExitStack
-
     ctx = _edit_ctx()
     ctx.doc.getTextTables.return_value.getCount.side_effect = [1, 1]
     with ExitStack() as stack:
@@ -1118,70 +1117,61 @@ def test_table_insert_fails_when_the_doc_already_has_a_table(target, extra_kwarg
         assert res["message"] == "Table insert produced no table in document."
 
 
-def test_table_insert_failed_inside_outline_undo_keeps_code():
+def _run_inside_outline_undo(
+    content: str,
+    replace_kwargs: dict[str, Any],
+    *,
+    restore_error: ToolExecutionError | None = None,
+) -> dict[str, Any]:
     ctx = _edit_ctx()
-    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([MagicMock()], MatchMode(True, False))), \
-         patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
-         patch("plugin.writer.apply_document_content.writer_tables_emptied_by_matches", return_value=[]), \
-         patch("plugin.writer.html_replace.replace_single_range_with_content",
-               return_value=write_report.WriteReport(tables_added=0)), \
-         patch("plugin.writer.apply_document_content.capture_outline_hyperlinks") as cap_links:
+    with ExitStack() as stack:
+        stack.enter_context(patch("plugin.writer.search_find.find_literal_ranges", return_value=([MagicMock()], MatchMode(True, False))))
+        stack.enter_context(patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None))
+        stack.enter_context(patch("plugin.writer.apply_document_content.writer_tables_emptied_by_matches", return_value=[]))
+        stack.enter_context(patch("plugin.writer.html_replace.replace_single_range_with_content", **replace_kwargs))
+        if restore_error is not None:
+            stack.enter_context(patch("plugin.writer.apply_document_content.restore_links", side_effect=restore_error))
+        cap_links = stack.enter_context(patch("plugin.writer.apply_document_content.capture_outline_hyperlinks"))
         cap_links.return_value.links = [MagicMock()]
         cap_links.return_value.preserve_url = None
-        res = ApplyDocumentContent().execute(
-            ctx, content="<table><tr><td>X</td></tr></table>", target="search", old_content="old")
+        return ApplyDocumentContent().execute(ctx, content=content, target="search", old_content="old")
+
+
+def test_table_insert_failed_inside_outline_undo_keeps_code():
+    res = _run_inside_outline_undo(
+        "<table><tr><td>X</td></tr></table>",
+        {"return_value": write_report.WriteReport(tables_added=0)},
+    )
     assert res["status"] == "error"
     assert res["code"] == "TABLE_INSERT_FAILED"
 
 
 @pytest.mark.parametrize("err_code", ["HTML_IMPORT_FAILED", "FIELD_NOT_RESTORED"])
 def test_html_import_failed_inside_outline_undo_keeps_code(err_code: str):
-    ctx = _edit_ctx()
-    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([MagicMock()], MatchMode(True, False))), \
-         patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
-         patch("plugin.writer.apply_document_content.writer_tables_emptied_by_matches", return_value=[]), \
-         patch("plugin.writer.html_replace.replace_single_range_with_content",
-               side_effect=ToolExecutionError("import failed", code=err_code)), \
-         patch("plugin.writer.apply_document_content.capture_outline_hyperlinks") as cap_links:
-        cap_links.return_value.links = [MagicMock()]
-        cap_links.return_value.preserve_url = None
-        res = ApplyDocumentContent().execute(
-            ctx, content="<b>x</b>", target="search", old_content="old")
+    res = _run_inside_outline_undo(
+        "<b>x</b>",
+        {"side_effect": ToolExecutionError("import failed", code=err_code)},
+    )
     assert res["status"] == "error"
     assert res["code"] == err_code
 
 
 def test_non_hyperlink_tool_error_inside_outline_undo_keeps_code():
-    ctx = _edit_ctx()
-    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([MagicMock()], MatchMode(True, False))), \
-         patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
-         patch("plugin.writer.apply_document_content.writer_tables_emptied_by_matches", return_value=[]), \
-         patch("plugin.writer.html_replace.replace_single_range_with_content",
-               side_effect=ToolExecutionError("pending change in cell", code="MATCH_IN_PENDING_INSERTION")), \
-         patch("plugin.writer.apply_document_content.capture_outline_hyperlinks") as cap_links:
-        cap_links.return_value.links = [MagicMock()]
-        cap_links.return_value.preserve_url = None
-        res = ApplyDocumentContent().execute(
-            ctx, content="<b>x</b>", target="search", old_content="old")
+    res = _run_inside_outline_undo(
+        "<b>x</b>",
+        {"side_effect": ToolExecutionError("pending change in cell", code="MATCH_IN_PENDING_INSERTION")},
+    )
     assert res["status"] == "error"
     assert res["code"] == "MATCH_IN_PENDING_INSERTION"
     assert res["message"] == "pending change in cell"
 
 
 def test_hyperlink_update_failed_inside_outline_undo_wraps_with_rollback_message():
-    ctx = _edit_ctx()
-    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([MagicMock()], MatchMode(True, False))), \
-         patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
-         patch("plugin.writer.apply_document_content.writer_tables_emptied_by_matches", return_value=[]), \
-         patch("plugin.writer.html_replace.replace_single_range_with_content",
-               return_value=write_report.WriteReport()), \
-         patch("plugin.writer.apply_document_content.restore_links",
-               side_effect=ToolExecutionError("target missing", code="HYPERLINK_UPDATE_FAILED")), \
-         patch("plugin.writer.apply_document_content.capture_outline_hyperlinks") as cap_links:
-        cap_links.return_value.links = [MagicMock()]
-        cap_links.return_value.preserve_url = None
-        res = ApplyDocumentContent().execute(
-            ctx, content="<b>x</b>", target="search", old_content="old")
+    res = _run_inside_outline_undo(
+        "<b>x</b>",
+        {"return_value": write_report.WriteReport()},
+        restore_error=ToolExecutionError("target missing", code="HYPERLINK_UPDATE_FAILED"),
+    )
     assert res["status"] == "error"
     assert res["code"] == "HYPERLINK_UPDATE_FAILED"
     assert "was rolled back" in res["message"]

@@ -134,6 +134,16 @@ def test_insert_text_appends_plain_label_on_text_cell(monkeypatch):
     cell.setString.assert_called_once_with("HiName ")
 
 
+def _undo_mgr(doc, title="WriterAgent: Form Create"):
+    mgr = MagicMock()
+    mgr.isLocked.return_value = False
+    # Empty before the outer group opens, then that title while it is the newest step,
+    # so the failed batch is the one undo() is asked to remove.
+    mgr.getAllUndoActionTitles.side_effect = lambda: (title,) if mgr.enterUndoContext.called else ()
+    doc.getUndoManager.return_value = mgr
+    return mgr
+
+
 def _mock_form_ctx(doc=None):
     if doc is None:
         doc = MagicMock()
@@ -329,13 +339,7 @@ def test_commit_form_batch_rollback_failed_returns_owner_payload(monkeypatch):
     from plugin.writer.specialized import forms
 
     doc = MagicMock()
-    mgr = MagicMock()
-    mgr.isLocked.return_value = False
-    title = "WriterAgent: Form Create"
-    # Empty before the outer group opens, then that title while it is the newest step,
-    # so the failed batch is the one undo() is asked to remove.
-    mgr.getAllUndoActionTitles.side_effect = lambda: (title,) if mgr.enterUndoContext.called else ()
-    doc.getUndoManager.return_value = mgr
+    mgr = _undo_mgr(doc)
     mgr.undo.side_effect = RuntimeError("undo failed")
 
     def mutate():
@@ -368,11 +372,7 @@ def test_form_create_raised_insert_is_rolled_back_and_reported(monkeypatch):
     monkeypatch.setattr(FormCreate, "_insert_space", boom)
 
     doc = MagicMock()
-    mgr = MagicMock()
-    mgr.isLocked.return_value = False
-    title = "WriterAgent: Form Create"
-    mgr.getAllUndoActionTitles.side_effect = lambda: (title,) if mgr.enterUndoContext.called else ()
-    doc.getUndoManager.return_value = mgr
+    mgr = _undo_mgr(doc)
 
     res = tool.execute(SimpleNamespace(doc=doc, ctx=MagicMock()), fields=[{"control": "text", "name": "ok1"}])
 
@@ -399,11 +399,7 @@ def test_form_create_field_failure_reports_whole_batch_undone(monkeypatch):
     monkeypatch.setattr(FormCreate, "_insert_space", lambda self, ctx: None)
 
     doc = MagicMock()
-    mgr = MagicMock()
-    mgr.isLocked.return_value = False
-    title = "WriterAgent: Form Create"
-    mgr.getAllUndoActionTitles.side_effect = lambda: (title,) if mgr.enterUndoContext.called else ()
-    doc.getUndoManager.return_value = mgr
+    mgr = _undo_mgr(doc)
 
     res = tool.execute(
         SimpleNamespace(doc=doc, ctx=MagicMock()),
@@ -435,11 +431,7 @@ class _FakeDrawPage:
 def _make_draw_batch_setup():
     doc = MagicMock()
     doc.supportsService = lambda s: s == DRAW_DOCUMENT_SERVICE
-    mgr = MagicMock()
-    mgr.isLocked.return_value = False
-    title = "WriterAgent: Form Create"
-    mgr.getAllUndoActionTitles.side_effect = lambda: (title,) if mgr.enterUndoContext.called else ()
-    doc.getUndoManager.return_value = mgr
+    mgr = _undo_mgr(doc)
     doc.createInstance.side_effect = lambda _svc: MagicMock()
     page = _FakeDrawPage()
     return doc, mgr, page
