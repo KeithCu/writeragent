@@ -2,7 +2,7 @@
 # Copyright (c) 2026 KeithCu
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""End-to-end and deterministic tests for CellMirror and /v1/session/sync and /v1/session/results HTTP routes."""
+"""End-to-end and deterministic tests for GeometricSessionManager and /v1/session/sync and /v1/session/results HTTP routes."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ import pytest
 from compute_service import error_codes as ec
 from compute_service import formula_mirror
 from compute_service.config import ComputeSettings
-from compute_service.formula_mirror import CellMirror, FormulaPoolLike
+from compute_service.formula_mirror import FormulaPoolLike, GeometricSessionManager
 from compute_service.formula_pool import FormulaProcessPool
 from compute_service.json_forward import dumps_response
 from compute_service.server import create_wsgi_app
@@ -110,8 +110,8 @@ def _make_mirror(
     *,
     max_results: int | None = None,
     max_result_bytes: int | None = None,
-) -> CellMirror:
-    return CellMirror(lambda: pool, settings, max_results=max_results, max_result_bytes=max_result_bytes)
+) -> GeometricSessionManager:
+    return GeometricSessionManager(lambda: pool, settings, max_results=max_results, max_result_bytes=max_result_bytes)
 
 
 def _wait_until(predicate: Callable[[], bool], *, timeout: float = 3.0) -> None:
@@ -124,7 +124,7 @@ def _wait_until(predicate: Callable[[], bool], *, timeout: float = 3.0) -> None:
 
 
 def _runner_thread_alive(session_id: str) -> bool:
-    name = f"CellMirror-{session_id}"
+    name = f"GeometricSessionManager-{session_id}"
     return any(t.name == name and t.is_alive() for t in threading.enumerate())
 
 
@@ -831,7 +831,7 @@ def test_pool_resolver_follows_replaced_pool() -> None:
     pool2 = _FakePool(exec_fn=lambda **_kw: _ok_env("from-pool-2"))
     active: list[_FakePool] = [pool1]
     settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=0.5)
-    mirror = CellMirror(lambda: active[0], settings)
+    mirror = GeometricSessionManager(lambda: active[0], settings)
     app = create_wsgi_app(settings, mirror=mirror)
     sid = "pool-swap"
     try:
