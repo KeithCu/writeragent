@@ -149,6 +149,12 @@ def _plus(text: str, step: int) -> str:
     return f"{text} {'+' if step > 0 else '-'} {abs(step)}" if step else text
 
 
+def _case_values(select: Select) -> list[Expr]:
+    """Every value that the cases of *select* compare its subject with."""
+    tests = [test for case in select.cases for test in case.tests or ()]
+    return [part for test in tests for part in ((test.low, test.high) if isinstance(test, Span) else (test.value,) if isinstance(test, CaseIs) else (test,))]
+
+
 @final
 class _Function:
     """One function: first what is known about its names, then its Python."""
@@ -451,8 +457,7 @@ class _Function:
                 for bound in (node.start, node.end, node.step):
                     use(bound, Kind.NUMBER)
             elif isinstance(node, Select):
-                tests = [test for case in node.cases for test in case.tests or ()]
-                values = [part for test in tests for part in ((test.low, test.high) if isinstance(test, Span) else (test.value,) if isinstance(test, CaseIs) else (test,))]
+                values = _case_values(node)
                 if isinstance(node.subject, Name) and names_in(node.subject) == [name]:
                     compared = {self.compared_kind(part) for part in values}
                     use(node.subject, _merged(compared) if compared == {Kind.TEXT} or compared <= NUMBERS | {Kind.ANY, None} else Kind.FLAG)
@@ -785,6 +790,9 @@ class _Function:
             kinds = {self.kind(left), self.kind(right)}
             if kinds == {Kind.TEXT}:
                 return Code(f"{self.code(left).at(_ADD)} + {self.code(right).at(_MULTIPLY)}", _ADD)
+            for side, other in ((left, right), (right, left)):
+                if self.kind(other) not in NUMBERS and (empty := self.empty_callee(side)) is not None:
+                    raise Refused(f"{empty}, which can end without an answer")
             if not kinds & NUMBERS:
                 return Code(f"vba.add({self.code(left).text}, {self.code(right).text})")
         if op in ("+", "-", "*", "/"):
@@ -839,6 +847,10 @@ class _Function:
             return Code(f"{self.code(left).at(_ADD)} {python} {self.code(right).at(_ADD)}", _COMPARE)
         if any(self.is_text_or_empty(a) and self.kind(b) is Kind.DATE for a, b in ((left, right), (right, left))):
             raise Refused(op)
+        # MS-VBAL Relational Operators: a typed Single with a String, Empty, or Variant rounds the other side to Single.
+        if any(self.kind(a) is Kind.SINGLE and not self.is_variant(a) and self.kind(b) in (Kind.ANY, Kind.TEXT) for a, b in ((left, right), (right, left))):
+            sides = [self.code(s).at(_ADD) if self.kind(s) is Kind.SINGLE else f"vba.single({self.code(s).text})" for s in (left, right)]
+            return Code(f"{sides[0]} {python} {sides[1]}", _COMPARE)
         if any(self.is_text_or_empty(a) and self.kind(b) in NUMBERS and not self.is_variant(b) for a, b in ((left, right), (right, left))):
             return Code(f"{self.number(left).at(_ADD)} {python} {self.number(right).at(_ADD)}", _COMPARE)
         both_variant = self.is_variant(left) and self.is_variant(right)
@@ -1102,6 +1114,8 @@ class _Function:
         case_name = _CASE
         is_kept = not is_true and not isinstance(subject, Name)
         if is_kept:
+            if (empty := self.empty_callee(subject)) is not None and any(self.kind(value) is Kind.TEXT for value in _case_values(statement)):
+                raise Refused(f"{empty}, which can end without an answer")
             while case_name in self.names:  # a Select inside another one
                 case_name += "_"
             python = "case"

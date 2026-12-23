@@ -605,6 +605,9 @@ def test_text_or_empty_comparisons_ranges_and_numeric_calls(source, call, expect
         ("Function F(x)\nDim m\nIf x > 1 Then m = DateSerial(2024, 1, 1)\nF = \"n\" & m\nEnd Function", "f", "m as text"),
         # Comparing a text-or-Empty variable with a Date stays refused.
         (f"Function F(s As String)\n{_DIGITS}If t > DateSerial(2024, 1, 1) Then F = 1\nEnd Function", "f", ">"),
+        # Select Case on a possibly-Empty callee with a text case stays refused.
+        (_SUM_UP + 'Function F(n As Long)\nSelect Case Total(n)\nCase "": F = "none"\nCase Else: F = "some"\nEnd Select\nEnd Function', "f", "Total, which can end without an answer"),
+        (_SUM_UP + 'Function F(n As Long)\nSelect Case IIf(n > 5, 1, Total(n))\nCase "0": F = "none"\nCase Else: F = "some"\nEnd Select\nEnd Function', "f", "Total, which can end without an answer"),
     ],
 )
 def test_empty_edge_cases_stay_refused(source, target, word):
@@ -635,6 +638,8 @@ _MAYBE_THREE = "Function K(n As Long)\nIf n > 0 Then K = 3\nEnd Function\n"
         ("Function K(): If False Then K = 3\nEnd Function\nFunction G(): G = K * 2: End Function", "g()", 0),
         (_DIGITS_FN + "Function G(s As String): G = Digits(s) + 1: End Function", "[g('a12'), g('abc')]", [13, 1]),
         (_SUM_UP + "Function F(n As Long): F = Application.Max(Total(n), 5): End Function", "[f(4), f(0)]", [10, 5]),
+        (_SUM_UP + 'Function F(n As Long)\nSelect Case Total(n)\nCase 0: F = "none"\nCase Else: F = "some"\nEnd Select\nEnd Function', "[f(0), f(2)]", ["none", "some"]),
+        (_SUM_UP + "Function F(n As Long)\nFor i = Total(n) To 3\nF = F & i\nNext\nEnd Function", "f(0)", "0123"),
     ],
 )
 def test_calculating_with_a_possibly_empty_callee(source, call, expected):
@@ -647,6 +652,11 @@ def test_calculating_with_a_possibly_empty_callee(source, call, expected):
         (_MAYBE_THREE + "Function F(n As Long, s As String): F = K(n) + s: End Function", "K, which can end without an answer"),
         (_MAYBE_THREE + "Function F(n As Long): F = K(n) + \"5\": End Function", "K, which can end without an answer"),
         (_MAYBE_THREE + "Function F(n As Long): F = Application.Max(K(n), -5): End Function", "K, which can end without an answer"),
+        (_SUM_UP + 'Function F(n As Long): F = Total(n) + "5": End Function', "Total, which can end without an answer"),
+        (_SUM_UP + 'Function F(n As Long): F = "5" + Total(n): End Function', "Total, which can end without an answer"),
+        (_SUM_UP + 'Function F(n As Long)\nx = Total(n)\nF = x + "5"\nEnd Function', "Total, which can end without an answer"),
+        (_SUM_UP + "Function F(n As Long, r As Range): F = Total(n) + r(1): End Function", "Total, which can end without an answer"),
+        (_SUM_UP + 'Function F(n As Long, b As Boolean): F = IIf(b, "a", Total(n)) + "5": End Function', "Total, which can end without an answer"),
     ],
 )
 def test_non_numeric_plus_and_max_with_possibly_empty_callee_stay_refused(body, word):
@@ -685,3 +695,19 @@ def test_long_sum_of_cells_with_leading_number_translates_linearly():
     terms = " + ".join(f"r({i})" for i in range(1, 41))
     answer = _translate(f"Function F(r As Range, base As Double)\nF = base + {terms}\nEnd Function")["f"]
     assert isinstance(answer, TranslatedFunction)
+
+
+_IS_BLANK = 'Function IsBlank(v): IsBlank = (v = ""): End Function\n'
+
+
+@pytest.mark.parametrize(
+    ("source", "call", "expected"),
+    [
+        (_IS_BLANK + 'Function F(x, lim As Single)\nIf IsBlank(x) Then\nF = "blank"\nElseIf x = lim Then\nF = "same"\nElse\nF = "other"\nEnd If\nEnd Function', "[f(None, 0.1), f(0.1, 0.1), f(0.2, 0.1)]", ["blank", "same", "other"]),
+        (_IS_BLANK + 'Function F(x, lim As Single)\nIf IsBlank(x) Then\nF = "blank"\nElseIf lim > x Then\nF = "below"\nElse\nF = "not below"\nEnd If\nEnd Function', "[f(0.1, 0.1), f(0, 0.1)]", ["not below", "below"]),
+        ('Function F(s As String, lim As Single)\nFor i = 1 To Len(s)\nc = Mid(s, i, 1)\nIf c Like "#" Or c = "." Then t = t & c\nNext\nIf t = lim Then F = "same" Else F = "other"\nEnd Function', "[f('a0.1', 0.1), f('a', 0.1), f('a', 0)]", ["same", "other", "same"]),
+        ('Function F(s As String, lim As Single)\nIf s = lim Then F = "same" Else F = "other"\nEnd Function', "[f('0.1', 0.1), f('0.2', 0.1)]", ["same", "other"]),
+    ],
+)
+def test_comparing_unknown_or_text_with_single_rounds_to_single(source, call, expected):
+    assert _run(source, call) == expected

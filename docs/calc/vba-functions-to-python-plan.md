@@ -157,6 +157,7 @@ What a cell holds is not known, so each use converts it: `total + vba.number(r.c
 | A blank equals both `0` and `""` | equals neither | the door, or `vba.compare` |
 | A variable without a type that was never set is 0 in a sum and `""` as text | an error | it starts as `0` when it is only calculated with, else as `None` |
 | `Left(s, 2) = n`: two values without a type compare by what they hold, and any text is above any number. A `String` makes the other side text | `False`, or an error for `<` | `vba.compare`, which gives an error for text that looks like a number; `vba.text` beside a `String` |
+| A `Single` compared with a `Double`, a text or an untyped value rounds the other side to a `Single` | compare all 15 digits | `vba.single` around the other side |
 | `Mid(s, 0)`, `Left(s, -1)` are errors | take from the other end of the string | a slice only when the start is known to be 1 or more, else `vba.mid`, `vba.left`, `vba.right` |
 | `a(-1)` is an error | the last element | `vba.Array`: a list with a lower bound and checked index |
 | `b = a` copies an array | both names share it | `.copy()` |
