@@ -598,6 +598,144 @@ def test_same_target_reuses_session_id():
     pe.focused_id = None
 
 
+@pytest.mark.parametrize(
+    ("running", "script_name", "url1", "url2", "same_doc", "expect_reuse"),
+    [
+        (False, "Alpha", "file:///a.ods", "file:///a.ods", True, True),
+        (True, "Alpha", "file:///a.ods", "file:///a.ods", True, True),
+        (False, "Beta", "file:///a.ods", "file:///a.ods", True, False),
+        (True, "Beta", "file:///a.ods", "file:///a.ods", True, True),
+        (True, "Alpha", "", "", False, False),
+        (True, "Beta", "", "", False, False),
+        (True, "Alpha", "", "file:///a.odt", True, True),
+    ],
+    ids=[
+        "same-doc-same-script-idle",
+        "same-doc-same-script-running",
+        "same-doc-other-script-idle",
+        "same-doc-other-script-running",
+        "untitled-other-doc-same-script",
+        "untitled-other-doc-other-script",
+        "same-doc-saved-midrun",
+    ],
+)
+def test_register_load_session_sets_run_in_flight_from_stop_run(
+    running: bool,
+    script_name: str,
+    url1: str,
+    url2: str,
+    same_doc: bool,
+    expect_reuse: bool,
+):
+    pe = launch_mod._PERSISTENT_EDITOR
+    pe.sessions.clear()
+    pe.focused_id = None
+    pe.set_run_script_document(None)
+    on_save = MagicMock(return_value={"type": "saved", "ok": True})
+    doc1 = object()
+    doc2 = doc1 if same_doc else object()
+    load1: dict[str, Any] = {
+        "type": "load",
+        "mode": "run_script",
+        "script_name": "Alpha",
+        "run_script_doc": doc1,
+        "code": "1",
+    }
+    if url1:
+        load1["doc_url"] = url1
+    load2: dict[str, Any] = {
+        "type": "load",
+        "mode": "run_script",
+        "script_name": script_name,
+        "run_script_doc": doc2,
+        "code": "2",
+    }
+    if url2:
+        load2["doc_url"] = url2
+    try:
+        state, stamped = launch_mod._register_load_session(load1, on_save, lambda: None)
+        assert stamped["run_in_flight"] is False
+
+        if running:
+            state.stop_run = lambda: None
+        next_state, stamped_next = launch_mod._register_load_session(load2, on_save, lambda: None)
+        assert (next_state is state) is expect_reuse
+        assert next_state.target["script_name"] == script_name
+        assert stamped_next["run_in_flight"] is (running and expect_reuse)
+    finally:
+        pe.sessions.clear()
+        pe.focused_id = None
+        pe.set_run_script_document(None)
+
+
+def test_load_after_save_keeps_running_session_and_marks_run_in_flight(monkeypatch):
+    _reset_persistent_editor()
+    pe = launch_mod._PERSISTENT_EDITOR
+    pe._proc = MagicMock(poll=lambda: None)
+    pe.executor = MagicMock()
+    pe.executor.call.side_effect = lambda fn, *args, **kwargs: fn()
+    sent: list[dict] = []
+    monkeypatch.setattr(pe, "send", lambda message, *, session=None: sent.append(dict(message)))
+    monkeypatch.setattr(
+        launch_mod,
+        "handle_editor_script_message",
+        lambda kind, msg, **kw: kw["send"]({
+            "type": "scripts_list",
+            "sections": [],
+            "status_ok_text": "Script saved.",
+        }),
+    )
+    monkeypatch.setattr(launch_mod, "get_user_scripts", lambda: {"Alpha": "a = 2"})
+    monkeypatch.setattr(launch_mod, "build_xdl_script_picker_state", lambda _doc, _scripts: {})
+    monkeypatch.setattr(launch_mod, "resolve_run_script_selection", lambda _doc, _state: ("Alpha", "a = 2"))
+    doc = object()
+    stop_cb = MagicMock()
+    try:
+        state, _ = launch_mod._register_load_session(
+            {
+                "type": "load",
+                "mode": "run_script",
+                "script_name": "Alpha",
+                "doc_url": "file:///a.ods",
+                "run_script_doc": doc,
+                "code": "a = 1",
+            },
+            lambda *_a: {"type": "saved", "ok": True},
+            lambda: None,
+        )
+        state.dirty = True
+        state.stop_run = stop_cb
+        assert launch_mod.queue_save_then_load(
+            {
+                "type": "load",
+                "mode": "run_script",
+                "script_name": "Alpha",
+                "doc_url": "file:///a.ods",
+                "run_script_doc": doc,
+                "code": "a = 1",
+            },
+            lambda *_a: {"type": "saved", "ok": True},
+            lambda: None,
+        ) is True
+
+        pe._dispatch_incoming({
+            "type": "save_script",
+            "name": "Alpha",
+            "code": "a = 2",
+            "origin": "user",
+            "requested": True,
+            "session_id": state.session_id,
+        })
+        load_frames = [m for m in sent if m.get("type") == "load"]
+        assert len(load_frames) == 1
+        assert load_frames[0]["session_id"] == state.session_id
+        assert load_frames[0]["run_in_flight"] is True
+        assert pe.focused() is state
+        assert state.stop_run is stop_cb
+    finally:
+        _reset_persistent_editor()
+
+
 def test_same_target_reuse_clears_pending_save_then_load():
     pe = launch_mod._PERSISTENT_EDITOR
     pe.sessions.clear()
@@ -913,7 +1051,7 @@ def test_deferred_run_sends_result_later_and_keeps_pending_load():
     delivered["deliver"]({"type": "saved", "ok": True, "status_ok_text": "done"})
     assert sent[0]["type"] == "saved"
     assert sent[0]["status_ok_text"] == "done"
-    assert state.dirty is False
+    assert state.dirty is True
     assert state.pending_load is not None
     assert "sid" in editor.sessions
 
@@ -1302,8 +1440,8 @@ def test_deferred_run_tokens_are_keyed_by_session():
         ("sid-a", "done-a"),
         ("sid-b", "done-b"),
     ]
-    assert state_a.dirty is False
-    assert state_b.dirty is False
+    assert state_a.dirty is True
+    assert state_b.dirty is True
 
 
 def test_refused_second_run_keeps_in_flight_token():
@@ -1341,7 +1479,7 @@ def test_refused_second_run_keeps_in_flight_token():
     assert sent[1]["type"] == "saved"
     assert sent[1]["action"] == "run"
     assert sent[1]["status_ok_text"] == "done"
-    assert state.dirty is False
+    assert state.dirty is True
 
 
 def test_non_persisted_run_reply_keeps_dirty():
@@ -1426,7 +1564,60 @@ def test_marshal_failure_on_second_run_restores_in_flight_token():
     assert sent[1]["type"] == "saved"
     assert sent[1]["action"] == "run"
     assert sent[1]["status_ok_text"] == "done"
-    assert state.dirty is False
+    assert state.dirty is True
+
+
+def test_run_reply_keeps_dirty_after_same_session_load(monkeypatch: pytest.MonkeyPatch):
+    """A Run reply must leave the host dirty flag alone after loading another script in the same session."""
+    _reset_persistent_editor()
+    pe = launch_mod._PERSISTENT_EDITOR
+    executor = MagicMock()
+    executor.call.side_effect = lambda fn, *args, **kwargs: fn()
+    monkeypatch.setattr(pe, "executor", executor)
+    sent: list[dict] = []
+    monkeypatch.setattr(pe, "send", lambda message, *, session=None: sent.append(dict(message)))
+    delivered: dict[str, Any] = {}
+
+    def on_save(*_args: object, **_kwargs: object):
+        def _start(deliver):
+            delivered["deliver"] = deliver
+
+        return launch_mod.DeferredEditorResult(_start, stop=lambda: None)
+
+    doc = object()
+    try:
+        state, _ = launch_mod._register_load_session(
+            {
+                "type": "load",
+                "mode": "run_script",
+                "script_name": "Alpha",
+                "run_script_doc": doc,
+                "code": "1",
+            },
+            on_save,
+            lambda: None,
+        )
+        pe._dispatch_incoming({"type": "save", "session_id": state.session_id, "code": "1", "action": "run"})
+        next_state, _ = launch_mod._register_load_session(
+            {
+                "type": "load",
+                "mode": "run_script",
+                "script_name": "Beta",
+                "run_script_doc": doc,
+                "code": "2",
+            },
+            on_save,
+            lambda: None,
+        )
+        assert next_state is state
+        pe._dispatch_incoming({"type": "dirty", "session_id": state.session_id, "dirty": True})
+        assert state.dirty is True
+
+        delivered["deliver"]({"type": "saved", "ok": True})
+        assert sent == [{"type": "saved", "ok": True, "action": "run"}]
+        assert state.dirty is True
+    finally:
+        _reset_persistent_editor()
 
 
 def test_save_during_run_does_not_supersede_run_result_and_tags_action():

@@ -403,8 +403,8 @@
     } else if (msg.type === "unsaved_choice") {
       onUnsavedChoice(msg);
     } else if (msg.type === "error") {
-      // A save that times out answers with error, not scripts_list.
-      if (runPendingAfterSave) {
+      // A save that times out answers with error, not scripts_list; a Run's error does not answer the save.
+      if (runPendingAfterSave && msg.action !== "run") {
         pendingUnsavedAction = null;
         runPendingAfterSave = false;
       }

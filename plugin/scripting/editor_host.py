@@ -51,7 +51,7 @@ from plugin.framework.managed_subprocess import ManagedSubprocess, kill_process_
 from plugin.framework.queue_executor import MainThread, main
 from plugin.framework.subprocess_env import scrub_subprocess_env
 from plugin.framework.thread_guard import background, main_thread_only
-from plugin.framework.uno_context import product_display_name
+from plugin.framework.uno_context import product_display_name, uno_same
 from plugin.framework.vcl_pumping import wait_while_pumping
 from plugin.framework.worker_pool import StderrTail, quiet_close, run_in_background, start_stderr_drain
 from plugin.scripting.config_limits import VENV_IPC_WRITE_TIMEOUT_SEC, python_exec_timeout
@@ -760,7 +760,11 @@ class PersistentEditor:
                 doc, build_xdl_script_picker_state(doc, get_user_scripts())
             )
             load = {**load, "code": code, "selected_script_name": name, "script_name": name}
-        self.end_session(state.session_id, call_closed=True)
+        if state.stop_run is None:
+            self.end_session(state.session_id, call_closed=True)
+        else:
+            # The requested save just stored this buffer, so the load may replace it.
+            state.dirty = False
         _activate_load(load, on_save, on_closed)
 
     def _on_picker(self, msg: dict[str, Any]) -> None:
@@ -837,17 +841,16 @@ class PersistentEditor:
         token = object()
         with self._save_lock:
             # Preserve an in-flight Run's token so a refused, errored, or failed-marshal
-            # same-session second Run can restore it; a post-load Run uses a new session id.
+            # same-session second Run can restore it.
             prev_token = self._save_tokens.get(token_key)
             self._save_tokens[token_key] = token
 
         def _send_save(payload: dict[str, Any], *, restore_token: object = None) -> None:
             with self._save_lock:
-                # A deferred Run delivers on a later UI turn. A newer save of the
-                # same (session_id, action) replaces this token, so a late result
-                # must not clear dirty. After a Save during a Run (a different action),
-                # this host does clear dirty on the Run reply; that is safe because
-                # the shell re-sends markDirty(true) when stillDirty is set.
+                # A deferred Run delivers on a later UI turn. A newer save of
+                # the same (session_id, action) replaces this token so a stale result is dropped.
+                # The shell compares the buffer with what the Run sent and reports dirty or clean,
+                # so the host leaves the dirty flag alone on a Run reply.
                 if self._save_superseded(token_key, token):
                     return
                 if restore_token is not None:
@@ -855,7 +858,7 @@ class PersistentEditor:
                 else:
                     self._save_tokens.pop(token_key, None)
                 saved = bool(payload.get("type") == "saved" or payload.get("ok"))
-                if saved and payload.get("persisted", True):
+                if saved and action != "run":
                     captured.dirty = False
             # self.send() runs outside _save_lock so a write timeout can terminate the child without
             # deadlocking the pipe reader, which also needs _save_lock in _on_save.
@@ -1178,7 +1181,12 @@ def _register_load_session(
     on_save: EditorSaveCallback,
     on_closed: Callable[[], None],
 ) -> tuple[EditorSessionState, dict[str, Any]]:
-    """Bind *ipc_message* to a session (reuse same target; replace focused if different)."""
+    """Bind *ipc_message* to a session (reuse same target; replace focused if different).
+
+    For ``run_script``, a different document never reuses the focused session even when
+    both are untitled and share a script name, while the same document keeps its running
+    session for any script name.
+    """
     mode = str(ipc_message.get("mode") or "calc_cell")
     target = target_from_load(ipc_message)
     ipc_message["mode"] = mode
@@ -1186,6 +1194,15 @@ def _register_load_session(
 
     existing = _PERSISTENT_EDITOR.find_by_target(mode, target)
     focused = _PERSISTENT_EDITOR.focused()
+    if mode == "run_script" and focused is not None and focused.mode == mode:
+        # A Run Script session belongs to one document. Another document never shares it, even when
+        # both are untitled and have the same script name, so its editor never shows Stop for a run it
+        # does not own. The same document keeps its running session for any script name, because
+        # only that session's stop_run and session id can stop the run and receive its reply.
+        if not uno_same(_PERSISTENT_EDITOR.run_script_doc, ipc_message.get("run_script_doc")):
+            existing = None
+        elif existing is None and focused.stop_run is not None:
+            existing = focused
     blocked = existing if existing is not None and _dirty_blocks_replace(existing) else None
     if blocked is None and existing is None and focused is not None and _dirty_blocks_replace(focused):
         blocked = focused
@@ -1230,6 +1247,9 @@ def _register_load_session(
     _PERSISTENT_EDITOR.set_run_script_document(run_script_doc if mode == "run_script" else None)
 
     stamped = stamp_session(ipc_message, session_id=state.session_id, mode=mode, target=target)
+    # Read this session's own stop_run rather than the per-document _monaco_run_in_flight set,
+    # because only this session's stop_run cancels the run and only its session_id receives the completion frame.
+    stamped["run_in_flight"] = state.stop_run is not None
     return state, stamped
 
 

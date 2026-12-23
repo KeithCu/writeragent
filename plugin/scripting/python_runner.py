@@ -640,8 +640,8 @@ def _monaco_editor_run_payload(
 
     When *persisted* is False (unnamed script, read-only template, or missing sample — see
     ``run_skips_script_save``), omit nothing from execution status but tag ``persisted: False``
-    so the host and shell keep the buffer dirty; other ``on_save`` callers omit the key and
-    default to persisted.
+    so the shell keeps the buffer dirty; other ``on_save`` callers omit the key and default to
+    persisted.
     """
     if not outcome.get("ok"):
         message = outcome.get("message") or _("Unknown error")
