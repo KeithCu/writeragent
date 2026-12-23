@@ -17,9 +17,9 @@ if TYPE_CHECKING:
 
 
 def normalized_py_formula(formula: str) -> str:
-    """An existing ``=PY()``/``=PYTHON()`` as canonical ``=PY("…"; ranges…)``; one that does not parse keeps its text."""
+    """An existing ``=PY()``/``=PYTHON()`` as canonical ``=PY(…; ranges…)``; keeps cell-reference code args unquoted."""
     parsed = PyFormula.parse(formula)
-    return formula if parsed is None else PyFormula.compose(parsed.code, parsed.data_args())
+    return formula if parsed is None else PyFormula.compose(parsed.code, parsed.data_args(), code_is_ref=parsed.code_is_ref)
 
 
 def copy_sheet(sheets: Any, source: Any, name: str) -> Any:

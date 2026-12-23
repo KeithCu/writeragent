@@ -544,13 +544,13 @@ def test_convert_uno_doc_to_excel_large_range_chunked_exports_later_window():
     mock_ranges.getByIndex.return_value = mock_range
 
     def _get_range_by_pos(start_col: int, start_row: int, end_col: int, end_row: int):
-        sub = MagicMock()
+        sub = MagicMock(spec=["getFormulaArray"])
         num_rows = end_row - start_row + 1
         if start_row >= 100_000:
             formulas = tuple(tuple(['=PY("x = 42")'] if r == 0 else ["=1"]) for r in range(num_rows))
         else:
             formulas = tuple(tuple(["=1"]) for _ in range(num_rows))
-        sub.getFormulas.return_value = formulas
+        sub.getFormulaArray.return_value = formulas
         return sub
 
     with (

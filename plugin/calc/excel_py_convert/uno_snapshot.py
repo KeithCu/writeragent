@@ -50,14 +50,14 @@ def load_dag_meta_from_doc(doc: Any) -> dict[str, Any]:
 
 
 def _iter_sheet_formulas(sheet: Any, formula_cells: Any):
-    """Yield (row, col, formula). One getFormulas() chunk per FORMULA_SCAN_CHUNK_ROWS."""
+    """Yield (row, col, formula). One getFormulaArray() chunk per FORMULA_SCAN_CHUNK_ROWS."""
     for i in range(int(formula_cells.getCount())):
         addr = formula_cells.getByIndex(i).getRangeAddress()
         start_row, end_row = int(addr.StartRow), int(addr.EndRow)
         start_col, end_col = int(addr.StartColumn), int(addr.EndColumn)
         for r_start in range(start_row, end_row + 1, FORMULA_SCAN_CHUNK_ROWS):
             r_end = min(r_start + FORMULA_SCAN_CHUNK_ROWS - 1, end_row)
-            matrix = sheet.getCellRangeByPosition(start_col, r_start, end_col, r_end).getFormulas()
+            matrix = sheet.getCellRangeByPosition(start_col, r_start, end_col, r_end).getFormulaArray()
             if not matrix:
                 continue
             for r_idx, row_formulas in enumerate(matrix):
