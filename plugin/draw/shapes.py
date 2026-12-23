@@ -978,8 +978,8 @@ class UpsertShape(_AnyDocumentShapeTool):
     description: str = (
         "Create or edit a shape on a page. Returns a dict with `name` (the assigned or existing shape Name; "
         "empty when editing an unnamed shape), `index`, `page`, and `bbox` when readable. "
-        "When filling a paper-form blank, edit by shape Name from shape_get_tree — draw-page index shifts when "
-        "other shapes sit between fields. Call page_get_info for paper size, margins, and printable area. "
+        "When filling a paper-form blank on Draw/Impress, edit by shape Name from the shape tree — draw-page index shifts when "
+        "other shapes sit between fields. On Writer/Draw/Impress, check page info for paper size, margins, and printable area. "
         "Polygon example: action='create', shape_type='polygon', "
         "points=[[0, 0], [5000, 0], [2500, 4000]], origin='page', fill_color='#FF6600', line_style='none'."
     )

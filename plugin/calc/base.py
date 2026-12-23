@@ -112,6 +112,9 @@ class ToolCalcSheetBase(ToolCalcSpecialBase):
     specialized_domain_description: ClassVar[str | None] = (
         "Create, list, switch, copy, move, hide, protect, rename, and delete sheets; apply/clear AutoFilter operations."
     )
+    required_core_tools: ClassVar[frozenset[str] | None] = frozenset(
+        {"get_sheet_summary", "read_range", "write_range"}
+    )
 
 
 class ToolCalcPivotBase(ToolCalcSpecialBase):
@@ -179,4 +182,4 @@ class ToolCalcPythonBase(ToolCalcSpecialBase):
 
     specialized_domain: ClassVar[str | None] = "python"
     specialized_domain_description: ClassVar[str | None] = "Run Python in the user-configured venv (subprocess). Assign output to variable `result` for JSON return."
-    required_core_tools: ClassVar[frozenset[str] | None] = frozenset()
+    required_core_tools: ClassVar[frozenset[str] | None] = frozenset(["image_insert"])

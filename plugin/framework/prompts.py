@@ -81,8 +81,9 @@ def get_research_completion_instruction(doc_type: str | None = None) -> str:
     return RESEARCH_COMPLETION_INSTRUCTION_WRITER
 
 
-# Sheets create: specialized hop makes empty tabs; populate is the outer's job
-# (sheets required_core_tools are reads only — not write_range).
+# Sheets create: specialized hop makes empty tabs; the sheets domain includes
+# write_range so it can populate them, and this instruction also prompts the
+# outer agent to populate if the hop stopped after creating empty tab(s).
 SHEETS_CREATED_NOT_POPULATED_INSTRUCTION = "If sheets were created, they are not populated (tab exists; no cells copied). Do write_range onto the new tab(s) with source to copy a block, or with values."
 
 

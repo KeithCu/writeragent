@@ -606,7 +606,7 @@ class ImageList(ToolWriterImageBase):
     description: str = (
         "List all images/graphic objects in the document with name, dimensions, title, and description."
         " On Writer, an entry includes page (0-based: the user's page 2 is page=1) when its page is known."
-        " shape_index is the object's draw-page index on Writer (what shape_delete takes);"
+        " shape_index is the object's draw-page index on Writer (for deleting it via the shapes domain);"
         " Writer also lists pictures that are draw shapes (rotated or effect pictures from Word files)."
     )
     parameters: dict[str, Any] | None = {"type": "object", "properties": {}, "required": []}
@@ -1098,7 +1098,7 @@ class ImageCropAndHighlight(ToolWriterImageBase):
         "the same frame: the picture as it is now. The result is baked into the picture: the cut-away "
         "part is removed from the file and marks cannot drift. Afterwards the picture IS the region "
         "(new width_px/height_px). The frame keeps its width (or width_mm) and its height follows the "
-        "new shape. Check the result with image_get."
+        "new shape. Report the updated dimensions so the caller can inspect the picture if needed."
     )
     parameters: dict[str, Any] | None = {
         "type": "object",
@@ -1283,7 +1283,7 @@ class ImageInsert(ToolWriterImageBase):
         "For Writer letterheads, pass target='header' or 'footer' (optionally style) to insert "
         "into the page header/footer with auto-height so the logo does not overlap the body. "
         "A different-first-page letterhead logo needs first_is_shared=false on the page style "
-        "(page_set_style_properties) so HeaderTextFirst is its own text object, then "
+        "(set it via the page domain first) so HeaderTextFirst is its own text object, then "
         "target='header_first' (or footer_first) — otherwise the image lands in the shared "
         "header and repeats on every page. "
         "On Draw/Impress, optional page and x_mm/y_mm place the image; omitted x/y centers it. "
