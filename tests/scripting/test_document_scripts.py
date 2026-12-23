@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from plugin.contrib.smolagents.local_python_executor import ExecutionTimeoutError
 from plugin.tests.testing_utils import DisposedException
 
 from plugin.scripting.document_scripts import (
@@ -1779,33 +1780,38 @@ def test_sample_scripts_clean_up_orphans_on_failure():
     assert created_penguin == [1, 2, 3, 4, 5]
     assert deleted_penguin == [[1, 2, 3, 4, 5]]
 
-    # Penguin: a user Stop (UserStopped is a BaseException) also deletes prior shapes.
-    stopped_created: list[int] = []
-    stopped_deleted: list[list[int]] = []
 
-    def _penguin_stop_mid_loop(tool: str, **kw: Any) -> dict[str, Any]:
+def test_penguin_cleans_up_on_timeout():
+    register_alias_importer()
+    templates = get_sample_script_templates()
+
+    created: list[int] = []
+    deleted: list[list[int]] = []
+
+    def _penguin_timeout_mid_loop(tool: str, **kw: Any) -> dict[str, Any]:
         if tool == "shape_count":
             return {"status": "ok", "count": 0}
         if tool == "shape_upsert":
-            if len(stopped_created) == 3:
-                return {"status": "error", "code": "USER_STOPPED", "message": "stopped"}
-            idx = len(stopped_created) + 1
-            stopped_created.append(idx)
+            if len(created) == 3:
+                raise ExecutionTimeoutError("Code execution exceeded the maximum execution time of 30 seconds")
+            idx = len(created) + 1
+            created.append(idx)
             return {"status": "ok", "index": idx, "name": f"p{idx}"}
         if tool == "shape_delete_many":
-            stopped_deleted.append(list(kw.get("indices") or ()))
+            deleted.append(list(kw.get("indices") or ()))
             return {"status": "ok", "deleted": len(kw.get("indices") or ())}
         return {"status": "ok"}
 
-    writeragent_api.call_host_tool = _penguin_stop_mid_loop
+    orig = writeragent_api.call_host_tool
+    writeragent_api.call_host_tool = _penguin_timeout_mid_loop
     try:
         res = run_sandboxed_code(SandboxRequest(code=templates["Penguin E-Bike"], timeout_sec=30))
     finally:
         writeragent_api.call_host_tool = orig
     assert res["status"] == "error"
-    assert res.get("code") == "USER_STOPPED", res
-    assert stopped_created == [1, 2, 3]
-    assert stopped_deleted == [[1, 2, 3]]
+    assert res.get("code") == "EXECUTION_TIMEOUT", res
+    assert created == [1, 2, 3]
+    assert deleted == [[1, 2, 3]]
 
 
 def test_low_poly_sunset_cleans_up_on_create_error():

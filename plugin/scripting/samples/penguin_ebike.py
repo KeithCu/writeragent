@@ -192,7 +192,9 @@ try:
     wa.shape.group(indices=indices, name=GROUP_NAME)
     grouped = True
 finally:
-    # Remove any ungrouped pieces left behind on error or Stop so reruns do not stack orphans.
+    # Remove any ungrouped pieces left behind on an error or a script timeout so reruns do not
+    # stack orphans. After Stop the host refuses every further tool call, this delete included,
+    # so the pieces can stay on the page.
     if indices and not grouped:
         try:
             wa.shape.delete_many(indices=indices)
