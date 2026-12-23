@@ -640,6 +640,7 @@ _MAYBE_THREE = "Function K(n As Long)\nIf n > 0 Then K = 3\nEnd Function\n"
         (_SUM_UP + "Function F(n As Long): F = Application.Max(Total(n), 5): End Function", "[f(4), f(0)]", [10, 5]),
         (_SUM_UP + 'Function F(n As Long)\nSelect Case Total(n)\nCase 0: F = "none"\nCase Else: F = "some"\nEnd Select\nEnd Function', "[f(0), f(2)]", ["none", "some"]),
         (_SUM_UP + "Function F(n As Long)\nFor i = Total(n) To 3\nF = F & i\nNext\nEnd Function", "f(0)", "0123"),
+        (_SUM_UP + "Function F(n As Long, b As Boolean): F = Total(n) + b: End Function", "[f(0, True), f(2, False)]", [-1, 3]),
     ],
 )
 def test_calculating_with_a_possibly_empty_callee(source, call, expected):
