@@ -57,11 +57,10 @@ def load_scratch_document(
 ) -> Any:
     """Load *url* hidden as a WriterAgent scratch document and register its RuntimeUID.
 
-    Used for both blank scratch Writers and user files opened hidden and
-    read-only for document research. A Writer document gets a page-preview
-    view by default; pass ``normal_view=True`` only for a Writer that needs
-    a normal view's controller and is never closed. Returns what
-    ``loadComponentFromURL`` returned (``None`` included).
+    Used for every hidden document WriterAgent opens for itself. A Writer
+    document gets a page-preview view by default; pass ``normal_view=True``
+    only for a Writer that needs a normal view's controller and is never
+    closed. Returns what ``loadComponentFromURL`` returned (``None`` included).
     """
     global _scratch_loads, _after_loads
     with _scratch_lock:

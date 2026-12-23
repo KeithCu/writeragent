@@ -157,9 +157,7 @@ def parse_int_robust(val: Any) -> int:
         return val
     if isinstance(val, float):
         # int(inf) raises OverflowError; map non-finite to ValueError for @deal.raises.
-        if not math.isfinite(val):
-            raise ValueError(f"Cannot parse non-finite float as int: {val!r}")
-        return int(val)
+        return int(_float_or_value_error(val))
     if val is None:
         raise ValueError("Cannot parse None as int")
 
@@ -180,20 +178,14 @@ def parse_int_robust(val: Any) -> int:
     if normalized is not None:
         try:
             if "." in normalized:
-                f = float(normalized)
-                if not math.isfinite(f):
-                    raise ValueError(f"Cannot parse non-finite float as int: {val!r}")
-                return int(f)
+                return int(_float_or_value_error(normalized))
             return int(normalized)
         except (ValueError, TypeError, OverflowError):
             pass
 
     # Try float parsing and conversion
     try:
-        f = float(s)
-        if not math.isfinite(f):
-            raise ValueError(f"Cannot parse non-finite float as int: {val!r}")
-        return int(f)
+        return int(_float_or_value_error(s))
     except (ValueError, TypeError, OverflowError) as e:
         raise ValueError(f"Could not robustly parse integer from {val!r}") from e
 

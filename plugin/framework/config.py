@@ -619,10 +619,11 @@ def _emit_pending(
 ) -> None:
     """Build and emit one config:changed.
 
-    ``save()`` runs this on the UI thread after the write lock is released;
-    under ``Policy.test_inline`` without AsyncCallback (or the eval harness on
-    its designated thread) ``post()`` runs it inline on the caller, so ``ctx``
-    is taken only when ``main.is_current()``.
+    The write helpers (``save()``, ``update_config_mapping()``, and
+    ``migrate_secrets_to_keystore()``) post this to the UI thread after every
+    write lock is released; under ``Policy.test_inline`` without AsyncCallback
+    (or the eval harness on its designated thread) ``post()`` runs it inline on
+    the caller, so ``ctx`` is taken only when ``main.is_current()``.
     """
     ctx = get_ctx() if main.is_current() else None
     keys = tuple(k for k, _new, _old in effective)
@@ -755,7 +756,7 @@ def _deliver_config_changed(effective: list[tuple[str, Any, Any]], *, event_key:
     # Subscribers (sidebar, grammar status, MCP routes, Calc geometric recalc, script
     # editor) touch UNO and UI state, so config:changed is delivered only on the UI
     # thread and this is the one place it is marshalled. On the UI thread subscribers run
-    # before save() returns; any other thread posts the emit and returns at once.
+    # before the caller returns; any other thread posts the emit and returns at once.
     # bound_scope=None: a config change is not part of a Send, so stopping the Send that
     # saved it must not drop it.
     try:
