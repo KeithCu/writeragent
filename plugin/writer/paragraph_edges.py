@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from plugin.doc.text_helpers import iter_elements
+from plugin.doc.text_helpers import TrackedDeletions, iter_elements
 from plugin.framework.errors import uno_read
 from plugin.writer import search_normalize
 
@@ -31,13 +31,13 @@ def paragraph_boundary_cursor(text_obj: Any, found: Any, position: str) -> tuple
     return cursor, moved
 
 
-def fills_paragraphs(found: Any) -> bool:
-    """True when the paragraphs *found* starts and ends in hold no other text than *found*, white space aside."""
+def fills_paragraphs(found: Any, deletions: TrackedDeletions) -> bool:
+    """True when the paragraphs *found* starts and ends in show no other text than *found*, white space aside."""
     span = found.getText().createTextCursorByRange(found.getStart())
     span.gotoStartOfParagraph(False)
     span.gotoRange(found.getEnd(), True)
     span.gotoEndOfParagraph(True)
-    return span.getString().strip() == found.getString().strip()
+    return deletions.text_of(span).strip() == deletions.text_of(found).strip()
 
 
 def _is_plain_edge_range(rng: Any, *, spaces: bool) -> bool:
