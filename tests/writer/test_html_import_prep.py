@@ -451,3 +451,19 @@ def test_parse_html_fragment_list(text: str, expected: list[object] | None) -> N
     from plugin.writer.html_import_prep import parse_html_fragment_list
 
     assert parse_html_fragment_list(text) == expected
+
+
+def test_tag_superscripts_wraps_only_raised_and_lowered_spans():
+    from plugin.writer.html_import_prep import tag_superscripts
+
+    raw = (
+        '<p>10<span style="vertical-align:super; font-size:58%">t<span style="color:red">h</span></span> R&D &amp;<br/>'
+        '<span style="font-size:8pt; vertical-align: sub">2</span><span class="x"/><span>plain</span></p>'
+    )
+    assert tag_superscripts(raw, "n1") == (
+        '<p>10<sup><span style="vertical-align:super; font-size:58%">t<span style="color:red">h</span></span>[[WA-ESC:n1:58:2]]</sup> R&D &amp;<br/>'
+        '<sub><span style="font-size:8pt; vertical-align: sub">2</span></sub><span class="x"/><span>plain</span></p>',
+        True,
+    )
+    baseline = '<p><span style="vertical-align:baseline">x</span></p>'
+    assert tag_superscripts(baseline, "n1") == (baseline, False)

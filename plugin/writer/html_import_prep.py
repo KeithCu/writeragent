@@ -253,6 +253,72 @@ def mark_inline_tabs(html: str, nonce: str) -> tuple[str, bool]:
     return marker.result(), marker.marked
 
 
+_VERTICAL_ALIGN_RE = re.compile(r"(?:^|;)\s*vertical-align\s*:\s*(super|sub)\b", re.IGNORECASE)
+_FONT_PERCENT_RE = re.compile(r"(?:^|;)\s*font-size\s*:\s*(\d{1,3})%")
+ESCAPEMENT_TOKEN_RE = re.compile(r"\[\[WA-ESC:([a-zA-Z0-9]+):(\d+):(\d+)\]\]")
+
+
+def escapement_token_prefix(nonce: str) -> str:
+    """Return the per-import prefix of the tokens that follow raised or lowered text."""
+    return f"[[WA-ESC:{nonce}:"
+
+
+@final
+class _EscapementTagger(xhtml_post.HtmlPassthroughParser):
+    def __init__(self, prefix: str) -> None:
+        super().__init__()
+        self._prefix = prefix
+        self._spans: list[tuple[str, str, int]] = []  # sup, sub or "", the size in percent, index of the content
+        self.marked = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        raw = self.get_starttag_text() or ("<%s>" % tag)
+        if tag == "span":
+            css = dict(attrs).get("style") or ""
+            align = _VERTICAL_ALIGN_RE.search(css)
+            percent = _FONT_PERCENT_RE.search(css)
+            name = "" if align is None else "sup" if align[1].lower() == "super" else "sub"
+            if name:
+                self._out.append(f"<{name}>")
+            self._spans.append((name, percent[1] if percent else "", len(self._out) + 1))
+        self._out.append(raw)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._out.append(self.get_starttag_text() or ("<%s/>" % tag))
+
+    def handle_endtag(self, tag: str) -> None:
+        self._out.append("</%s>" % tag)
+        if tag != "span" or not self._spans:
+            return
+        name, percent, start = self._spans.pop()
+        if not name:
+            return
+        text = html_mod.unescape(re.sub(r"<[^>]*>", "", "".join(self._out[start:-1])))
+        # Text that the import changes, such as a line break or another token, keeps the size of <sup>.
+        if percent and text and not re.search(r"\s\s|[\t\r\n]|\[\[WA-", text):
+            self._out.append(f"{self._prefix}{percent}:{len(text)}]]")
+            self.marked = True
+        self._out.append(f"</{name}>")
+
+    def handle_decl(self, decl: str) -> None:
+        self._out.append("<!%s>" % decl)
+
+
+def tag_superscripts(html: str, nonce: str) -> tuple[str, bool]:
+    """Wrap each span that CSS raises or lowers in ``<sup>`` or ``<sub>``; return ``(html, any_marked)``.
+
+    The XHTML export writes superscripts as ``vertical-align:super; font-size:58%``, which the
+    StarWriter CSS parser has no rule for (``aCSS1PropFnTab``, ``sw/source/filter/html/svxcss1.cxx``).
+    ``<sup>`` makes the text 80% high, so a token after it carries the size and the length of the text.
+    """
+    if "vertical-align" not in html:
+        return html, False
+    tagger = _EscapementTagger(escapement_token_prefix(nonce))
+    tagger.feed(html)
+    tagger.close()
+    return tagger.result(), tagger.marked
+
+
 # SwHTMLParser loses two shapes of manual line break on import. AppendTextNode
 # (sw/source/filter/html/swhtml.cxx) calls StripTrailingLF (sw/source/filter/html/htmltab.cxx),
 # which erases up to two line breaks that end a paragraph, heading, list item or table cell, so
