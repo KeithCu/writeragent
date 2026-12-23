@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import tempfile
+from pathlib import Path
 from typing import Any
 
 import uno
@@ -17,6 +19,7 @@ from plugin.framework.uno_context import execute_dispatch
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, logo_32_path, native_writer_tool_context
 from plugin.writer.apply_document_content import ApplyDocumentContent
+from tests.writer import corpus_fixture
 from tests.writer.doc_builders import (
     accept_all_changes,
     add_comment,
@@ -35,6 +38,7 @@ from tests.writer.doc_builders import (
     review_mode,
     seed_styled_body,
 )
+from tests.writer.test_corpus_uno import _opened
 
 _HOST_TEXT = "HOST commented target phrase and tail."
 _EXPECTED_COMMENTS = [("Alice", "Point note", ""), ("Bob", "Range note", "target phrase")]
@@ -550,3 +554,23 @@ def test_unstyled_blocks_pair_with_old_paragraphs_around_a_table_uno(ctx: Any) -
             )
         assert res.get("status") == "ok", res
         assert body_shape(text) == [("Caption", "1"), ("Standard", "2"), ("Quotations", "3"), ("Standard", "After")]
+
+
+@native_test
+def test_indent_measured_in_characters_survives_a_block_write_uno(ctx: Any) -> None:
+    """Chinese and Japanese Word files indent the first line by two characters, which reads as no plain length."""
+    body = corpus_fixture.para(corpus_fixture.run("Old words"), props='<w:ind w:firstLineChars="200" w:firstLine="480"/>')
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        path = Path(folder) / "indent.docx"
+        corpus_fixture.write_docx(path, body)
+        with _opened(ctx, path) as doc:
+            old = body_paragraphs(doc.getText())[0]
+            assert old.getPropertyValue("ParaFirstLineIndent") is None
+            indent = old.getPropertyValue("ParaFirstLineIndentUnit")
+            res = TestingFactory.execute_tool(
+                doc, ctx, "apply_content", {"target": "search", "old_content": "Old words", "content": "<p>New words</p>"}, doc_type="writer"
+            )
+            assert res.get("status") == "ok", res
+            new = body_paragraphs(doc.getText())[0]
+            assert new.getString() == "New words"
+            assert new.getPropertyValue("ParaFirstLineIndentUnit") == indent
