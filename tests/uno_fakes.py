@@ -28,3 +28,15 @@ class PyUnoSimulatedException(Exception):
     """
 
     __setattr__ = _uno_struct__setattr__  # type: ignore[assignment]
+
+
+class FakeLineSpacing:
+    """Stands in for ``com.sun.star.style.LineSpacing`` when pytest has no real UNO structs.
+
+    Both fields start at 0, matching the real IDL struct defaults
+    (``offapi/com/sun/star/style/LineSpacing.idl``).
+    """
+
+    def __init__(self) -> None:
+        self.Mode = 0
+        self.Height = 0

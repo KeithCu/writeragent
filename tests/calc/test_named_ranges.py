@@ -23,7 +23,7 @@ import pytest
 from com.sun.star.uno import RuntimeException
 
 from plugin.framework.errors import UnoObjectError
-from plugin.tests.testing_utils import FakeUndoManager
+from plugin.tests.testing_utils import FakeUndoManager, mark_calc
 from plugin.calc.named_ranges import (
     _defined_name_error,
     _extract_range_info,
@@ -53,8 +53,7 @@ def _doc_with_sheet_names(*names: str) -> MagicMock:
     sheets.hasByName.side_effect = lambda n: n in by_name
     sheets.getByName.side_effect = lambda n: by_name[n]
     sheets.getElementNames.return_value = names
-    doc = MagicMock()
-    doc.supportsService.side_effect = lambda s: s == "com.sun.star.sheet.SpreadsheetDocument"
+    doc = mark_calc(MagicMock())
     doc.getSheets.return_value = sheets
     return doc
 
@@ -209,8 +208,7 @@ def test_extract_range_info():
 
 def test_named_range_tools_error_handling():
     """Verify that all named range tools return _tool_error on failures."""
-    doc = MagicMock()
-    doc.supportsService.side_effect = lambda s: s == "com.sun.star.sheet.SpreadsheetDocument"
+    doc = mark_calc(MagicMock())
     named_ranges = MagicMock()
     doc.NamedRanges = named_ranges
     named_ranges.hasByName.return_value = False
@@ -290,8 +288,7 @@ def test_named_range_tools_error_handling():
 def test_named_range_create_from_titles_maps_border():
     from com.sun.star.sheet.Border import LEFT, TOP
 
-    doc = MagicMock()
-    doc.supportsService.side_effect = lambda s: s == "com.sun.star.sheet.SpreadsheetDocument"
+    doc = mark_calc(MagicMock())
     named_ranges = MagicMock()
     doc.NamedRanges = named_ranges
     sheet_mock = MagicMock()
@@ -357,8 +354,7 @@ def _sheet(name: str, items: dict[str, MagicMock]) -> MagicMock:
 
 
 def _workbook(active_name: str, sheets: list[MagicMock], global_items: dict[str, MagicMock]) -> MagicMock:
-    doc = MagicMock()
-    doc.supportsService.side_effect = lambda s: s == "com.sun.star.sheet.SpreadsheetDocument"
+    doc = mark_calc(MagicMock())
     doc.NamedRanges = _named_container(global_items)
     by_name = {sheet.getName(): sheet for sheet in sheets}
     sheets_obj = MagicMock()

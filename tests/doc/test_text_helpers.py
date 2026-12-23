@@ -21,7 +21,7 @@ from plugin.doc.text_helpers import (
     textfield_service_name,
 )
 from plugin.framework.errors import DocumentDisposedError
-from plugin.tests.testing_utils import DisposedException, FakeUnoEnum
+from plugin.tests.testing_utils import DisposedException, FakeUnoEnum, mark_calc
 
 
 class _LabelPara:
@@ -2389,8 +2389,7 @@ def test_get_selection_text_raw_disposed_propagates():
         def __getattr__(self, name):
             raise DisposedException("selection gone")
 
-    calc_model = MagicMock()
-    calc_model.supportsService.side_effect = lambda svc: svc == "com.sun.star.sheet.SpreadsheetDocument"
+    calc_model = mark_calc(MagicMock())
     calc_controller = MagicMock()
     calc_controller.getSelection.return_value = _DisposedSelection()
     calc_model.getCurrentController.return_value = calc_controller

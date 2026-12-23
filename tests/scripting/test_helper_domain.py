@@ -18,7 +18,7 @@ from plugin.scripting.helper_domain import (
     supports_calc_or_writer_manual,
 )
 import pytest
-from plugin.tests.testing_utils import DisposedException
+from plugin.tests.testing_utils import DisposedException, mark_calc
 
 
 def test_build_run_import_template_has_header_and_import():
@@ -347,8 +347,7 @@ def test_supports_calc_or_writer_manual():
     doc_writer.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextDocument"
     assert supports_calc_or_writer_manual(doc_writer) is True
 
-    doc_calc = MagicMock()
-    doc_calc.supportsService.side_effect = lambda s: s == "com.sun.star.sheet.SpreadsheetDocument"
+    doc_calc = mark_calc(MagicMock())
     assert supports_calc_or_writer_manual(doc_calc) is True
 
     doc_other = MagicMock()
@@ -472,8 +471,7 @@ def test_run_domain_symbolic_uses_passed_doc_type(doc_type: str | None, should_s
     from plugin.framework.errors import ToolExecutionError
     from plugin.scripting.helper_domain import run_domain
 
-    doc = MagicMock()
-    doc.supportsService.side_effect = lambda name: name == "com.sun.star.sheet.SpreadsheetDocument"
+    doc = mark_calc(MagicMock())
     kwargs: dict[str, object] = {"helper": "symbolic_simplify", "params": {"expression": "x + x"}}
     if doc_type is not None:
         kwargs["doc_type"] = doc_type

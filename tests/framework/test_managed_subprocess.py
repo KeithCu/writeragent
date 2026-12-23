@@ -23,7 +23,7 @@ from plugin.framework.managed_subprocess import (
     optimize_popen_pipes,
     shutdown_all,
 )
-from plugin.tests.testing_utils import pid_is_alive
+from plugin.tests.testing_utils import pid_is_alive, pid_is_running
 
 
 @pytest.fixture(autouse=True)
@@ -1572,27 +1572,6 @@ def test_managed_subprocess_run_capture_output_rejects_stdout_and_stderr(monkeyp
         ms.ManagedSubprocess.run(["x"], capture_output=True, stderr=subprocess.PIPE)
 
 
-def _pid_is_alive(pid: int) -> bool:
-    from pathlib import Path
-
-    stat_path = Path(f"/proc/{pid}/stat")
-    if stat_path.is_file():
-        try:
-            stat = stat_path.read_text()
-            close_paren = stat.rfind(")")
-            if close_paren >= 0 and close_paren + 2 < len(stat) and stat[close_paren + 2] == "Z":
-                return False
-        except OSError:
-            pass
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
 def test_managed_subprocess_run_kill_tree_timeout_calls_kill_process_tree(monkeypatch):
     import plugin.framework.managed_subprocess as ms
 
@@ -1649,11 +1628,11 @@ def test_managed_subprocess_run_kill_tree_timeout_reaps_grandchild(tmp_path):
         gpid = int(out.strip().splitlines()[0])
         assert pidfile.read_text().strip() == str(gpid)
         deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline and _pid_is_alive(gpid):
+        while time.monotonic() < deadline and pid_is_running(gpid):
             time.sleep(0.05)
-        assert not _pid_is_alive(gpid), f"grandchild {gpid} survived convert-style timeout"
+        assert not pid_is_running(gpid), f"grandchild {gpid} survived convert-style timeout"
     finally:
-        if gpid is not None and _pid_is_alive(gpid):
+        if gpid is not None and pid_is_running(gpid):
             try:
                 os.kill(gpid, signal.SIGKILL)
             except OSError:

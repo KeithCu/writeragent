@@ -4,6 +4,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Native UNO integration tests for view-selection preservation in apply_document_content."""
 
+import base64
+
 import uno
 from com.sun.star.style.BreakType import PAGE_BEFORE
 
@@ -13,6 +15,7 @@ from plugin.tests.testing_utils import (
     logo_32_path,
     native_writer_tool_context,
     pinned_writer_tool_context,
+    png_bytes,
     with_native_doc,
 )
 from plugin.writer import review_authors, write_report
@@ -39,6 +42,10 @@ from tests.writer.roundtrip import roundtrip
 from com.sun.star.awt import Size
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PAGE, AT_PARAGRAPH
+
+
+_TINY_PNG = png_bytes(1, 1)
+_TINY_PNG_B64 = base64.b64encode(_TINY_PNG).decode("ascii")
 
 
 def _clear_body(doc):
@@ -615,16 +622,13 @@ def test_full_document_leading_table_rolls_back_on_import_failure_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_full_document_leading_table_with_image_placeholder_uno(ctx, doc):
-    import base64
     import os
     import tempfile
     from plugin.framework.config import get_config, save
     from plugin.framework.uno_context import execute_dispatch
     from plugin.writer.html_export import document_to_content
 
-    png = base64.b64decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
-    )
+    png = _TINY_PNG
     tctx = native_writer_tool_context(doc, ctx)
     controller = doc.getCurrentController()
     flag = "doc.agent_edit_review_mode"
@@ -743,7 +747,6 @@ def test_full_document_leading_table_with_image_placeholder_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_selection_spans_table_hidden_section_table_verify_and_titled_pic_uno(ctx, doc):
-    import base64
     import os
     import tempfile
     from unittest.mock import patch
@@ -894,9 +897,7 @@ def test_selection_spans_table_hidden_section_table_verify_and_titled_pic_uno(ct
 
     # 5. Titled picture round-trips through full_document without duplicating title text.
     _clear_body(doc)
-    png = base64.b64decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
-    )
+    png = _TINY_PNG
     fd, img_path = tempfile.mkstemp(suffix=".png")
     os.close(fd)
     with open(img_path, "wb") as f:
@@ -1193,16 +1194,13 @@ def test_before_after_markup_decodes_html5_entities_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_linked_picture_round_trip_uno(ctx, doc):
-    import base64
     import os
     import re
     import tempfile
     from plugin.writer.html_export import document_to_content
 
     tctx = native_writer_tool_context(doc, ctx)
-    png = base64.b64decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
-    )
+    png = _TINY_PNG
     fd, img_path = tempfile.mkstemp(suffix=".png")
     os.close(fd)
     with open(img_path, "wb") as f:
@@ -1839,14 +1837,11 @@ def test_full_document_recorded_table_only_leading_section_uno(ctx, doc):
 @with_native_doc("writer")
 @roundtrip
 def test_outline_picture_link_round_trips_full_document_uno(ctx, doc):
-    import base64
     import os
     import tempfile
     from plugin.writer.html_export import document_to_content
 
-    png = base64.b64decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
-    )
+    png = _TINY_PNG
     fd, img_path = tempfile.mkstemp(suffix=".png")
     os.close(fd)
     with open(img_path, "wb") as f:
@@ -1878,13 +1873,10 @@ def test_outline_picture_link_round_trips_full_document_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_linked_picture_inside_text_link_keeps_trailing_link_uno(ctx, doc):
-    import base64
     import os
     import tempfile
 
-    png = base64.b64decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
-    )
+    png = _TINY_PNG
     fd, img_path = tempfile.mkstemp(suffix=".png")
     os.close(fd)
     with open(img_path, "wb") as f:
@@ -1922,14 +1914,11 @@ def test_linked_picture_inside_text_link_keeps_trailing_link_uno(ctx, doc):
 @with_native_doc("writer")
 @roundtrip
 def test_recorded_full_document_at_paragraph_surviving_picture_link_uno(ctx, doc):
-    import base64
     import os
     import tempfile
     from plugin.writer.html_export import document_to_content
 
-    png = base64.b64decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
-    )
+    png = _TINY_PNG
     fd, img_path = tempfile.mkstemp(suffix=".png")
     os.close(fd)
     with open(img_path, "wb") as f:
@@ -2294,13 +2283,10 @@ def test_apply_content_anchor_across_deletion_unless_recorded_uno(ctx):
 
 
 def _write_tiny_png():
-    import base64
     import os
     import tempfile
 
-    png = base64.b64decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
-    )
+    png = _TINY_PNG
     fd, path = tempfile.mkstemp(suffix=".png")
     os.close(fd)
     with open(path, "wb") as f:
@@ -5125,15 +5111,12 @@ def test_plain_replace_bookmark_boundaries_and_goback_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_full_document_refuses_uncarried_at_paragraph_image_and_allows_carried_uno(ctx, doc):
-    import base64
     import os
     import tempfile
     from plugin.framework.config import get_config, save
     from plugin.writer.html_export import document_to_content
 
-    png = base64.b64decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
-    )
+    png = _TINY_PNG
     tctx = native_writer_tool_context(doc, ctx)
     flag = "doc.agent_edit_review_mode"
     prev = get_config(flag)
@@ -5948,9 +5931,7 @@ def test_value_cell_reset_all_matches_rich_refusal_and_formatting_claim_uno(ctx,
     # (b) Picture in replacement refuses with RICH_CONTENT_NOT_SUPPORTED and rolls back.
     tbl = _make_table_doc()
     tbl.getCellByName("A1").setValue(500)
-    png_b64 = (
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
-    )
+    png_b64 = _TINY_PNG_B64
     res_img = tool.execute(
         tctx,
         target="search",
@@ -6053,7 +6034,6 @@ def test_value_cell_refuses_untracked_replace_over_pending_changes_uno(ctx, doc)
 @with_native_doc("writer", reuse=False)
 def test_value_cell_keeps_paragraph_anchored_graphic_on_plain_replace_uno(ctx, doc):
     """Plain search replace in a value cell keeps an AT_PARAGRAPH graphic anchored in the cell."""
-    import base64
     import os
     import tempfile
     from plugin.framework.uno_context import uno_same
@@ -6066,9 +6046,7 @@ def test_value_cell_keeps_paragraph_anchored_graphic_on_plain_replace_uno(ctx, d
     cell = tbl.getCellByName("A1")
     cell.setValue(500)
 
-    png = base64.b64decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
-    )
+    png = _TINY_PNG
     fd, img_path = tempfile.mkstemp(suffix=".png")
     os.close(fd)
     with open(img_path, "wb") as f:

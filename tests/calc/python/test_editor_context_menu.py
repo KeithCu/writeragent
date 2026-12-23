@@ -17,8 +17,9 @@ from plugin.calc.python.editor_context_menu import (
     _looks_like_cell_context_menu,
 )
 from plugin.framework.constants import EXTENSION_ID_LIBREPY, EXTENSION_ID_WRITERAGENT
+from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
 from plugin.framework.uno_context import set_package_extension_id
-from plugin.tests.testing_utils import DisposedException
+from plugin.tests.testing_utils import DisposedException, mark_calc
 
 
 @pytest.mark.parametrize(
@@ -155,7 +156,7 @@ def test_register_controller_dedups_uno_identity():
             self.disposed = disposed
 
         def supportsService(self, service: str) -> bool:
-            return service == "com.sun.star.sheet.SpreadsheetDocument"
+            return service == CALC_DOCUMENT_SERVICE
 
     class StubController:
         def __init__(self, ident: str) -> None:
@@ -361,9 +362,8 @@ def test_install_defers_view_registration_past_scratch_load(monkeypatch: pytest.
     listener = mod._doc_listener
     assert listener is not None
 
-    scratch_model = MagicMock()
+    scratch_model = mark_calc(MagicMock())
     scratch_model.getRuntimeUID.return_value = "scratch-calc-1"
-    scratch_model.supportsService.side_effect = lambda s: s == "com.sun.star.sheet.SpreadsheetDocument"
     scratch_ctrl = MagicMock()
     scratch_ctrl.getModel.return_value = scratch_model
     interception = MagicMock()
@@ -386,9 +386,8 @@ def test_install_defers_view_registration_past_scratch_load(monkeypatch: pytest.
         interception.registerContextMenuInterceptor.assert_not_called()
 
         # Positive control: an ordinary Calc view outside a scratch load is registered once.
-        user_model = MagicMock()
+        user_model = mark_calc(MagicMock())
         user_model.getRuntimeUID.return_value = "user-calc-1"
-        user_model.supportsService.side_effect = lambda s: s == "com.sun.star.sheet.SpreadsheetDocument"
         user_ctrl = MagicMock()
         user_ctrl.getModel.return_value = user_model
         user_interception = MagicMock()

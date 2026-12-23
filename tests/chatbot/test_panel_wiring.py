@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from plugin.chatbot.panel_wiring import _install_frame_session_listeners, wire_chatpanel_controls
+from plugin.tests.testing_utils import mark_calc
 
 
 def test_install_thread_violation_propagates() -> None:
@@ -284,15 +285,13 @@ def test_rich_widget_gets_sheet_names_only_for_calc() -> None:
 
     from plugin.chatbot.panel_wiring import setup_rich_control_ready
 
-    calc_doc = MagicMock()
-    calc_doc.supportsService.side_effect = lambda svc: svc == "com.sun.star.sheet.SpreadsheetDocument"
+    calc_doc = mark_calc(MagicMock())
     calc_doc.getSheets.return_value.getElementNames.return_value = ("Sheet1", "My Sheet")
 
     panel = MagicMock()
     panel.send_listener.get_document_model.return_value = calc_doc
 
-    calc_model = MagicMock()
-    calc_model.supportsService.side_effect = lambda svc: svc == "com.sun.star.sheet.SpreadsheetDocument"
+    calc_model = mark_calc(MagicMock())
 
     writer_model = MagicMock()
     writer_model.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.TextDocument"
