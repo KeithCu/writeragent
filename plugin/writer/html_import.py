@@ -1143,13 +1143,26 @@ def cursor_in_list(cursor: Any) -> bool:
     return is_list_rule(uno_read(lambda: cursor.getPropertyValue("NumberingStyleName"), ""))
 
 
-def _direct_char_names_at(cursor: Any) -> frozenset[str]:
-    """Character properties set directly at *cursor*: on the text there or on its paragraph."""
+_CSS_CHAR_PROPERTIES = {
+    "font-size": "CharHeight",
+    "font-family": "CharFontName",
+    "font-weight": "CharWeight",
+    "font-style": "CharPosture",
+    "color": "CharColor",
+}
+
+
+def _inherited_char_names(cursor: Any, html: str) -> frozenset[str]:
+    """Character properties an import of *html* copies from *cursor*, where text or paragraph sets them directly.
+
+    A property that *html* sets somewhere is left out: once imported, its value looks the same as a copied one.
+    """
     direct: set[str] = set()
     for rng in (cursor, *iter_elements(cursor.createEnumeration())):
         names = tuple(writable_char_names(rng) or ())
         direct.update(name for name, state in zip(names, rng.getPropertyStates(names)) if state.value == "DIRECT_VALUE")
-    return frozenset(direct)
+    asked = tuple(prop for css, prop in _CSS_CHAR_PROPERTIES.items() if f"{css}:" in html)
+    return frozenset(name for name in direct if not name.startswith(asked))
 
 
 def insert_mixed_or_plain_html(
@@ -1203,7 +1216,7 @@ def insert_mixed_or_plain_html(
     styled = bool(apply_styles and eff.has_block_attrs())
     text_obj = cursor.getText()
     stamp_source, stamped = capture_absorb_style_stamp(model, cursor)
-    inherited_names = _direct_char_names_at(cursor) if styled else frozenset()
+    inherited_names = _inherited_char_names(cursor, clean) if styled else frozenset()
     need_post_walk = bool(styled or exit_list or stamped)
     if styled and auto_list_rules is None:
         auto_list_rules = html_import_styles.collect_auto_list_rules(
