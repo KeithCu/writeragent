@@ -719,7 +719,7 @@ def _pair_replace_block(old_slice: list[str], new_slice: list[str]) -> list[tupl
     a neighbouring heading or paragraph is dropped or inserted inside the same replace block.
     """
     m, n = len(old_slice), len(new_slice)
-    # Fall back to positional pairing above m*n > 100 to bound the quadratic similarity-ratio DP.
+    # When m*n > 100, pair by position: the DP below makes up to one ratio call per (old, new) pair.
     if m == n or m * n > 100:
         return [(idx, idx) for idx in range(min(m, n))]
     swapped = n > m
@@ -1027,11 +1027,11 @@ def _field_gap_texts(
     strings when *new_text* keeps every field's shown text in place: an insertion right before a
     field's shown text lands in the gap before it, and one right after lands in the gap after it.
     When a changed span hits a field (such as a word moved across it) without writing
-    non-whitespace text over a non-ballot field's slot, ``_anchored_gap_texts`` first tries to
-    anchor every field in order; if that succeeds, the per-gap changed spans are checked against
-    *bookmarks* and the split pieces are returned. Non-ballot slots are gated because new words
-    written over a drop-down or other non-ballot field slot mean its entry changed, and anchoring
-    would keep the stale field value. Otherwise, returns ``None`` when a field is
+    non-whitespace text over a non-ballot field's slot (new words over a drop-down's slot mean
+    its entry changed, and anchoring would keep the stale value), ``_anchored_gap_texts`` first
+    tries to anchor every field in order; if that succeeds, the per-gap changed spans are checked
+    against *bookmarks* and the split pieces are returned. Otherwise, returns ``None`` when a
+    field is
     left out, its shown text changed, text is written at a zero-width field, or anchoring is
     ambiguous. Raises ``ToolExecutionError`` (``OBJECT_IN_REPLACE_RANGE``) when a ballot box is
     written over a checkbox's glyph, because LibreOffice records no tracked change for checkbox

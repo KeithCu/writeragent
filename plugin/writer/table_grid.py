@@ -98,9 +98,10 @@ def writer_nesting(
 def table_parent_text(table: Any) -> Any:
     """Containing XText via the top-left cell's ``ParentText``.
 
-    Uses ``ParentText`` instead of ``getAnchor().getText()`` because LibreOffice 26.2 returns
-    None from ``getAnchor().getText()`` for text tables (probed on 26.2; older LibreOffice
-    versions return the parent).
+    ``getAnchor().getText()`` is None for a text table: the table ``SwXTextRange`` constructor
+    calls ``SetPositions``, whose ``InvalidateImpl`` clears ``m_pTableOrSectionFormat``, so
+    ``SwXTextRange::getText`` (``sw/source/core/unocore/unoobj2.cxx``) skips
+    ``sw::CreateParentXText`` and returns an empty reference.
     """
     return uno_read(lambda: table.getCellByPosition(0, 0).getPropertyValue("ParentText"), None)
 
