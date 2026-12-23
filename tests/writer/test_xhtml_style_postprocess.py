@@ -2629,3 +2629,23 @@ def test_blank_paragraph_without_the_export_filler_gets_one():
     assert '<a id="Mark"/>\xa0</p>' in out
     assert "<p>One</p>" in out
     assert "<p>Two</p>" in out
+
+
+def test_table_cell_paragraph_shows_the_text_formatting_set_on_it():
+    """The cell has no data-lo-para, and the font goes by its family name, not by the name of its font face."""
+    fodt = (
+        '<office:font-face-decls><style:font-face style:name="Arial1" svg:font-family="Arial" style:font-pitch="variable"/>'
+        '</office:font-face-decls><office:automatic-styles><style:style style:name="P1" style:family="paragraph"'
+        ' style:parent-style-name="Standard"><style:paragraph-properties fo:text-align="center"/><style:text-properties'
+        ' fo:color="#ffffff" style:font-name="Arial1" fo:font-weight="bold"/></style:style></office:automatic-styles>'
+    )
+    parents, overrides = parse_fodt_autostyles(fodt)
+    raw = (
+        '<html><body><p class="paragraph-P1">Body</p><table><tr><td><p class="paragraph-P1">Order</p>'
+        '<ul><li><p class="P1" style="margin-left:1cm;">Item</p></li></ul></td></tr></table></body></html>'
+    )
+    out = xhtml_to_semantic_html(raw, parents, overrides, paragraph_styles=["Standard"])
+    css = "font-family:Arial; font-weight:bold; color:#ffffff"
+    assert f'data-lo-para="text-align:center; {css}">Body</p>' in out
+    assert f'<p style="{css}">Order</p>' in out
+    assert f'style="margin-left:1cm; {css}">Item</p>' in out
