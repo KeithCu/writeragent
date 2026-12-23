@@ -663,7 +663,7 @@ def _read_procedure(header: re.Match[str], lines: list[tuple[int, str]]) -> Proc
 def _read_module_line(module: Module, parser: _Parser, is_conditional: bool) -> None:
     """A line outside the procedures: options, constants, variables, DLL functions.
 
-    *is_conditional*: it stands inside ``#If``; constants there keep their names with a refused value so they still hide another module's constant.
+    *is_conditional*: it stands inside ``#If``, where which side counts is not known, so constants there keep their names with a refused value to still hide another module's constant.
     """
     if parser.accept("option"):
         module.compare_text = module.compare_text or parser.accept("compare", "text")
@@ -697,7 +697,7 @@ def _read_module_line(module: Module, parser: _Parser, is_conditional: bool) -> 
 def _read_enum(module: Module, lines: list[str], is_private: bool, is_conditional: bool) -> None:
     """The members of an Enum are constants that count up from 0 or from the last given value.
 
-    Inside ``#If``, or when the Enum contains ``#If``, members keep their names with a refused value so they still hide another module's constant.
+    Which side of an ``#If`` counts is not known, so inside ``#If`` or when the Enum contains ``#If``, members keep their names with a refused value to still hide another module's constant.
     """
     is_conditional |= any(_DIRECTIVE_RE.match(text) for text in lines)
     start = _constant_value(Number("0"), is_conditional)  # the last value that is written out
