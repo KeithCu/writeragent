@@ -131,7 +131,7 @@ Grammar checking is a native `XProofreader` service (`WriterAgentAiGrammarProofr
 
 #### Calc Intelligence
 
-Beyond `=PY()` (below), Calc supports pivot-table analysis, logical-error detection, and specialized toolsets (conditional formatting, sheet filters, charts). The **spreadsheet → Python converter** rewrites classic formulas as `=PY("…"; …)` with a library of **371 `calc.*` helpers** that follow Calc's rules. By default it compares every converted cell with Calc's current value and keeps the Calc formula where they differ ([details](calc/spreadsheet-to-python-import.md)).
+Beyond `=PY()` (below), Calc supports pivot-table analysis, logical-error detection, and specialized toolsets (conditional formatting, sheet filters, charts). The **spreadsheet → Python converter** rewrites classic formulas as `=PY("…"; …)` with a library of **373 `calc.*` helpers** that follow Calc's rules. By default it compares every converted cell with Calc's current value and keeps the Calc formula where they differ ([details](calc/spreadsheet-to-python-import.md)).
 
 #### Multimodal Mastery
 

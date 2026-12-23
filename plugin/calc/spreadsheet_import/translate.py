@@ -546,16 +546,6 @@ def _fold_if(pairs: list[str], default: str, cond_of: Callable[[str], str]) -> s
     return res
 
 
-def _emit_switch(args: list[str]) -> str:
-    expr = args[0]
-    pairs = args[1:]
-    if len(pairs) % 2 == 1:
-        default, cases = pairs[-1], pairs[:-1]
-    else:
-        default, cases = "calc.na()", pairs
-    return _fold_if(cases, default, lambda val: f"{expr} == {val}")
-
-
 def _emit_ifs(args: list[str]) -> str:
     if len(args) % 2 != 0:
         raise TranslationError("UNSUPPORTED_ARITY", "IFS arity")
@@ -769,7 +759,7 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
         raise TranslationError("UNSUPPORTED_FUNCTION", f"{name} of an IF that mixes a reference and a computed value stays native")
     for i in text_positions:
         arg = arg_nodes[i]
-        if name in _JOIN_FUNCTIONS and _ref_kind(arg) == "name":
+        if (name in _JOIN_FUNCTIONS or name == "SWITCH") and _ref_kind(arg) == "name":
             raise _blank_test_error(name)
         if name == "CONCATENATE" and _ref_kind(arg) == "range":
             raise TranslationError("UNSUPPORTED_FUNCTION", "CONCATENATE of a range stays native")
@@ -830,7 +820,7 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     if name in _BRANCH_ARGS and _needs_literal_text(state):
         # A branch's quoted "#N/A" is text, so SUM(IF(A1>0;"#N/A";0)) is #VALUE! and LEN(IF(A1>0;"#N/A";"ok")) is 4.
         for i in range(len(arg_nodes))[_BRANCH_ARGS[name]]:
-            if _is_error_spelled_text(arg_nodes[i]):
+            if i not in text_positions and _is_error_spelled_text(arg_nodes[i]):
                 args[i] = f"calc.literal_text({args[i]})"
     if name in _SUM_LIKE:
         args = [_sum_argument(code, arg, len(arg_nodes) > 1) for code, arg in zip(args, arg_nodes)]
@@ -880,6 +870,16 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
 
 
 def _text_arg_positions(name: str, node: FunctionNode) -> list[int]:
+    if name == "SWITCH":
+        arg_nodes = list(node.args or [])
+        if not arg_nodes or _yields_logical(arg_nodes[0]):
+            return []
+        # Switched value (0) and every case position: cells are passed as A1:A1 so an empty cell is
+        # not read as 0 (on stock Calc an error in that cell then shows Err:504 instead of its own
+        # error, see docs/calc/py-data-shapes.md), quoted error text becomes literal_text, and
+        # logical cases like TRUE() become 1.0/0.0 as in Calc.
+        case_end = 1 + 2 * ((len(arg_nodes) - 1) // 2)
+        return [0, *range(1, case_end, 2)]
     if name not in _TEXT_ARGS:
         return []
     count = len(node.args or [])
@@ -889,9 +889,9 @@ def _text_arg_positions(name: str, node: FunctionNode) -> list[int]:
 
 # Functions that return a reference: SUM skips the text of the cell they point at.
 _REFERENCE_FUNCTIONS = frozenset({"INDEX", "OFFSET", "INDIRECT", "XLOOKUP"})
-# Arguments that Calc evaluates only when it returns them: the fallback of IFERROR and IFNA, and
-# the options of CHOOSE. IF, IFS and SWITCH become Python conditionals, which are lazy already.
-_LAZY_ARGS: dict[str, slice] = {"IFERROR": slice(1, 2), "IFNA": slice(1, 2), "CHOOSE": slice(1, None)}
+# Arguments that Calc evaluates only when needed: the fallback of IFERROR and IFNA, the options of
+# CHOOSE, and the cases and results of SWITCH. IF and IFS become Python conditionals, which are lazy already.
+_LAZY_ARGS: dict[str, slice] = {"IFERROR": slice(1, 2), "IFNA": slice(1, 2), "CHOOSE": slice(1, None), "SWITCH": slice(1, None)}
 # Functions that return one of their arguments, by position.
 _BRANCH_ARGS: dict[str, slice] = {
     "IF": slice(1, 3), "IFERROR": slice(0, 2), "IFNA": slice(0, 2), "CHOOSE": slice(1, None),
@@ -928,7 +928,7 @@ def _sum_arg_kind(node: Any) -> str:
 _CONDITION_ARGS = {"IF": slice(0, 1), "NOT": slice(0, 1), "IFS": slice(0, None, 2)}
 
 
-_LITERAL_TEXT_CONTEXT = frozenset({"SUM", "PRODUCT", "VDB", "TYPE", "&"}) | _RAISED_ERROR_TESTS | frozenset(_TEXT_ARGS)
+_LITERAL_TEXT_CONTEXT = frozenset({"SUM", "PRODUCT", "VDB", "TYPE", "SWITCH", "&"}) | _RAISED_ERROR_TESTS | frozenset(_TEXT_ARGS)
 
 
 def _needs_literal_text(state: _CodegenState) -> bool:
@@ -1058,7 +1058,7 @@ def _emit_match(args: list[str]) -> str:
     mode = "-1" if len(args) == 2 else _MATCH_MODES.get(args[2])
     if mode is None:
         raise TranslationError("UNSUPPORTED_FUNCTION", "MATCH type must be a literal 1, 0 or -1")
-    return f"calc.xmatch({args[0]}, {args[1]}, {mode})"
+    return f"calc.match({args[0]}, {args[1]}, {mode})"
 
 
 def _arity(name: str, lo: int, hi: int | None, build: Callable[[list[str]], str]) -> Callable[[list[str]], str]:
@@ -1195,7 +1195,7 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     # Omitted IF else-branch is FALSE in Excel and Calc; arity must allow two-arg IF(cond; val).
     "IF": _arity("IF", 2, 3, lambda a: f"({a[1]} if {a[0]} else False)" if len(a) == 2 else f"({a[1]} if {a[0]} else {a[2]})"),
     "IFS": _arity("IFS", 2, None, _emit_ifs),
-    "SWITCH": _arity("SWITCH", 2, None, _emit_switch),
+    "SWITCH": _calc("switch", 3),
     "AND": _calc("and_", 1, None),
     "OR": _calc("or_", 1, None),
     # Text

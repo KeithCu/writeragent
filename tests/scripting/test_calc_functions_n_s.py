@@ -24,6 +24,7 @@ import numpy as np
 import pytest
 
 import plugin.scripting.calc_functions as calc
+from plugin.contrib.smolagents.local_python_executor import InterpreterError
 from plugin.scripting.calc_range import CalcRange
 from plugin.scripting.venv.calc_functions_util import DIV0_NAN, NA_NAN, VALUE_NAN, nan_error_code
 
@@ -1198,6 +1199,7 @@ def test_searching_unsupported_unicode_property_raises(pattern):
         # A tiny rate stays accurate.
         (lambda: calc.pmt(1e-16, 10, 1000, 0, 0), -100.00000000000004),
         (lambda: calc.pmt(4.567e-15, 10, 1000, 0, 0), -100.0000000000025),
+        (lambda: calc.pmt(0.01, "5/3/2011", 1000), -10.0),
     ],
 )
 def test_annuity_functions_match_calc(call, expected):
@@ -1221,3 +1223,11 @@ def test_sumproduct_of_one_cell_ranges_and_single_values():
     assert calc.sumproduct(one, 3, CalcRange([[2]])) == 30.0
     # A wider range beside a single value is still a size mismatch.
     assert math.isnan(calc.sumproduct(CalcRange([[1], [2], [3]]), 2))
+
+
+def test_switch_propagates_interpreter_error():
+    def _refused() -> object:
+        raise InterpreterError("sandbox blocked")
+
+    with pytest.raises(InterpreterError, match="sandbox blocked"):
+        calc.switch(2, _refused, "a", "default")
