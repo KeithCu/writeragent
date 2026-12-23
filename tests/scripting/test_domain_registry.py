@@ -121,6 +121,7 @@ def test_vision_html_block_count_ignores_tag_prefixes():
     out = wiring.format_ok(
         result={"helper": "extract_structure", "html": html, "metrics": {"table_count": 1}},
         t0=0.0,
+        insert_outcome=("inserted", False),
     )
     assert "4 blocks" in out["status_ok_text"]
     assert "1 tables" in out["status_ok_text"]
