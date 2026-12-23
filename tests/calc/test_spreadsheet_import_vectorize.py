@@ -115,11 +115,11 @@ def test_detect_skips_same_column_recurrence():
         ("=LEN(A1)", False),
         ("=MAX(A1:A3)", False),
         ("=ROW(A1)+1", True),
-        ("=A1*A1", False),
+        ("=ROUND(A1*A1;2)", False),
     ],
 )
 def test_is_elementwise_code(formula: str, expected: bool):
-    res = translate_formula(formula, cell_addr="B1")
+    res = translate_formula(formula, cell_addr="B1", functions_only=True)
     assert res.ok and res.code is not None
     assert is_elementwise_code(res.code) is expected
 

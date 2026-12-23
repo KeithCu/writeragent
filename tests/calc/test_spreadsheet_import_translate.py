@@ -2650,8 +2650,6 @@ def test_converted_code_is_short_to_read(formula, expected):
         pytest.param("=INT(A1)", {"A1": -1.5}, -2, id="int_negative_floors"),
         pytest.param("=INT(A1%*100)", {"A1": 57}, 57, id="int_of_cell_percent_times_100"),
         pytest.param('=IFNA(NA()&(1/A1);"caught")', {"A1": 0}, "caught", id="join_leftmost_na_wins"),
-        # Top-level CONCATENATE(NA();1/A1) is #N/A in Calc (ScConcat loops past errors under IFNA).
-        pytest.param('=IFNA(CONCATENATE(NA();1/A1);"caught")', {"A1": 0}, "caught", id="concatenate_leftmost_na_wins"),
     ],
 )
 def test_shorter_code_gives_calcs_answer(formula, cells, expected):

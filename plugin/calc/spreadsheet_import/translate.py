@@ -394,6 +394,7 @@ def _emit_operator(node: OperatorNode, state: _CodegenState) -> str:
         # Postfix % binds tighter than ^ and * / (check -50% and 2^50%). A number literal
         # folds to its value; other operands emit (expr / 100), parenthesized, matching Calc
         # (ScInterpreter::ScPercentSign, interpr1.cxx): 57 / 100 is 0.57, and 57 * 0.01 is not.
+        # The parser builds a postfix operator node; rejecting that node drops a legal formula.
         if node.tvalue == "%":
             if isinstance(node.left, OperandNode) and node.left.tsubtype == "number":
                 return _number_code(repr(float(str(node.left.tvalue)) / 100))
@@ -894,8 +895,6 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
         # A computed argument is passed as a function so Python skips it too.
         for i in range(len(arg_nodes))[_LAZY_ARGS[name]]:
             args[i] = _lazy_arg(args[i], arg_nodes[i])
-    if name == "CONCATENATE":
-        args = _lazy_after_first_computed(args, arg_nodes)
     if name in ("AND", "OR") and arg_nodes and all(_is_plain_test(arg) for arg in arg_nodes):
         # Calc gives TRUE or FALSE for each test and never an error, so a skipped test could not change Calc's answer.
         word = f" {name.lower()} "
@@ -1242,7 +1241,7 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "SQRT": _exact("SQRT", 1, "np.sqrt({0})"),
     "SIGN": _exact("SIGN", 1, "np.sign({0})"),
     "INT": _calc("floor", 1, 1),
-    # TRUNC is ROUNDDOWN (ScTrunc rounds toward zero on the 15-digit value).
+    # TRUNC is ROUNDDOWN (ScRoundDown, interpr2.cxx, rounds toward zero on the 15-digit value).
     "TRUNC": _calc("rounddown", 1, 2),
     "EXP": _exact("EXP", 1, "np.exp({0})"),
     "LN": _exact("LN", 1, "np.log({0})"),
