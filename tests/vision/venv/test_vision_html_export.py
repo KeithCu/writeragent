@@ -368,6 +368,10 @@ def test_public_fragment_and_table_helpers():
     assert "</table>" in truncated[0]
     assert "201 total" in truncated[0].split("</table>", 1)[1]
 
+    truncated_no_total = tables_to_html([{"columns": ["A"], "rows": [["1"]], "truncated": True}])
+    assert len(truncated_no_total) == 1
+    assert truncated_no_total[0].split("</table>", 1)[1] == "<p>(truncated)</p>"
+
     untruncated = tables_to_html([{"columns": ["A"], "rows": [["1"]], "truncated": False, "total_rows": 201}])
     assert len(untruncated) == 1
     assert "<p>" not in untruncated[0]

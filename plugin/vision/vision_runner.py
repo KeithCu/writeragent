@@ -133,7 +133,9 @@ def _locale_prop_for_text(text: str) -> str:
     CTL paragraph still carries the default Western CharLocale alongside its real script locale.
     Uses a local Unicode-range scan rather than ``com.sun.star.i18n.BreakIterator.getScriptType``
     to avoid creating a UNO service and making per-character bridge calls on the main thread;
-    the ranges follow LibreOffice's ``i18nutil/source/utility/scriptclass.cxx`` ``scriptList``.
+    the ranges follow LibreOffice's ``i18nutil/source/utility/scriptclass.cxx`` ``scriptList``,
+    with blocks absent from ``scriptList`` (Ethiopic Supplement, Samaritan, Mandaic) matching
+    ``i18nutil/source/utility/unicode.cxx`` ``unicode::getScriptClassFromUScriptCode``.
     """
     western = asian = complex_cnt = 0
     for ch in text:
