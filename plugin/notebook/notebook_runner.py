@@ -285,6 +285,8 @@ def _paragraph_has_foreign_frame(cursor: Any) -> bool:
             obj = contents.nextElement()
             if str(obj.getPropertyValue("Title") or "") != OUTPUT_IMAGE_TITLE:
                 return True
+        # An empty enumeration means we cannot identify the Frame's object, so
+        # count it as foreign and never delete the paragraph.
         if not seen:
             return True
     return False
@@ -344,7 +346,11 @@ def _code_field_paragraph_end(doc: Any, cell: NotebookCodeCell) -> Any | None:
 
 
 def _is_foreign_frame_paragraph(doc: Any, cell: NotebookCodeCell, cursor: Any) -> bool:
-    """True when *cursor* is in another cell's ▶/code-field row, or a markdown image."""
+    """True when *cursor* holds any Frame not titled ``OUTPUT_IMAGE_TITLE`` outside *cell*'s row.
+
+    Covers another cell's ▶/code field, markdown images, older outputs titled
+    ``"Notebook output"``, text frames, OLE objects, and unreadable Frames.
+    """
     if not _paragraph_has_foreign_frame(cursor):
         return False
     end = _code_field_paragraph_end(doc, cell)
