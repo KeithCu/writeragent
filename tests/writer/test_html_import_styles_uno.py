@@ -17,6 +17,7 @@ from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import native_writer_tool_context, with_native_doc
 from plugin.writer import html_export
 from plugin.writer.apply_document_content import ApplyDocumentContent
+from plugin.writer.get_document_content import GetDocumentContent
 from tests.writer.doc_builders import (
     accept_all_changes,
     body_paragraphs,
@@ -386,3 +387,45 @@ def test_set_formatting_survives_where_the_default_style_has_its_own_uno(ctx: An
             for run in iter_elements(body_paragraphs(text)[0].createEnumeration())
         ]
         assert runs == [("Large", 14.0), ("plain", 9.0), ("body size", 11.0)], args
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_text_formatting_of_a_whole_paragraph_survives_read_then_write_uno(ctx: Any, doc: Any) -> None:
+    """Bold, size, font and color set on a paragraph come back, in the body and in a table cell, and a span keeps its own."""
+    text = doc.getText()
+    text.setString("Notice to all staff\rNext")
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(1, 1)
+    text.insertTextContent(text.getEnd(), table, False)
+    cell = table.getCellByName("A1")
+    cell.setString("Order number")
+    formatting = {"CharWeight": 150.0, "CharHeight": 15.0, "CharColor": 0x336699, "CharFontName": "Liberation Mono"}
+    for para in (body_paragraphs(text)[0], next(iter_elements(cell.createEnumeration()))):
+        for name, value in formatting.items():
+            para.setPropertyValue(name, value)
+    staff = text.createTextCursorByRange(body_paragraphs(text)[0].getEnd())
+    staff.goLeft(len("staff"), True)
+    staff.setPropertyValue("CharWeight", 100.0)
+    staff.setPropertyValue("CharHeight", 9.0)
+
+    def look(para: Any) -> list[tuple[Any, ...]]:
+        return [
+            (run.getString(), *(run.getPropertyValue(name) for name in formatting))
+            for run in iter_elements(para.createEnumeration())
+        ]
+
+    before = look(body_paragraphs(text)[0])
+    assert len(before) == 2
+    tctx = native_writer_tool_context(doc, ctx)
+    read = GetDocumentContent().execute(tctx, scope="full")["content"]
+    for args in (
+        {"target": "full_document", "content": read},
+        {"target": "search", "old_content": "Notice to all staff", "content": read[: read.index("</p>") + 4]},
+        {"target": "search", "old_content": "Order number", "content": read[read.rindex("<p", 0, read.index("Order")) : read.index("Order")] + "Order number</p>"},
+    ):
+        res = ApplyDocumentContent().execute(tctx, **args)
+        assert res["status"] == "ok" and "warnings" not in res, (args, res)
+        assert look(body_paragraphs(text)[0]) == before, (args, read)
+        cell = doc.getTextTables().getByIndex(0).getCellByName("A1")
+        assert look(next(iter_elements(cell.createEnumeration()))) == [("Order number", *formatting.values())], (args, read)

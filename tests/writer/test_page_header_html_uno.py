@@ -537,12 +537,7 @@ def test_header_data_lo_style_and_para_round_trip_uno(ctx, doc):
 
     res2 = _set(doc, ctx, "header", read)
     assert res2["status"] == "ok", res2
-    # Only read-only names may warn: on some machines the import sets a direct font that
-    # the read then reports (fonts are not written back, see _READ_ONLY_PARA_NAMES).
-    from plugin.writer.html_import_styles import _READ_ONLY_PARA_NAMES
-
-    warned = {(w["message"] if isinstance(w, dict) else w).split("'")[1] for w in res2.get("warnings", [])}
-    assert warned <= _READ_ONLY_PARA_NAMES, (res2, read)
+    assert "warnings" not in res2, (res2, read)
     para = _first_paragraph(_region_text(doc, "header"))
     assert para.getString() == "Letterhead"
     assert para.getPropertyValue("ParaStyleName") == "Header"
@@ -552,13 +547,16 @@ def test_header_data_lo_style_and_para_round_trip_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_header_unapplied_data_lo_para_is_reported_uno(ctx, doc):
-    """A paragraph-level font cannot be applied (it would flatten spans), so it warns."""
-    res = _set(doc, ctx, "footer", '<p data-lo-para="font-weight:bold">Footer</p>')
+    """A property with no paragraph counterpart warns, and the weight beside it is applied."""
+    res = _set(doc, ctx, "footer", '<p data-lo-para="font-weight:bold; letter-spacing:1pt">Footer</p>')
     assert res["status"] == "ok", res
     assert res.get("warnings") == [
-        {"code": "PARA_PROPERTY_UNSUPPORTED", "message": "data-lo-para property 'font-weight' was not applied"}
+        {"code": "PARA_PROPERTY_UNSUPPORTED", "message": "data-lo-para property 'letter-spacing' was not applied"}
     ], res
-    assert _region_text(doc, "footer").getString().strip() == "Footer"
+    footer = _region_text(doc, "footer")
+    assert footer.getString().strip() == "Footer"
+    run = next(iter_elements(_first_paragraph(footer).createEnumeration()))
+    assert run.getPropertyValue("CharWeight") == 150.0
 
 
 @native_test
