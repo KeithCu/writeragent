@@ -408,6 +408,7 @@ class _AutostyleMaps:
     para_case: dict[str, str] = field(default_factory=dict)
     has_ruby: bool | None = None
     has_tabs: bool | None = None
+    space_runs: xhtml_post.SpaceRuns | None = None
 
 
 def _collection_names(getter: Callable[[], Any]) -> tuple[str, ...]:
@@ -424,6 +425,7 @@ def _autostyle_maps(
     numbering_styles: tuple[str, ...] | None = None,
     ambiguous_para_css: dict[str, set[str]] | None = None,
     need_sections: bool = False,
+    need_space_runs: bool = False,
 ) -> _AutostyleMaps:
     """Return an ``_AutostyleMaps`` from *doc*'s flat-ODF sidecar.
 
@@ -442,7 +444,8 @@ def _autostyle_maps(
     collide in the document, to disambiguate them in document order.
     ``has_ruby`` is True when the sidecar contains ``<text:ruby`` (None on failure so the caller
     walks portions); ``has_tabs`` is True when ``<text:tab`` is present (False lets the read
-    side keep 8 leading spaces at paragraph start as spaces).
+    side keep 8 leading spaces at paragraph start as spaces); ``space_runs`` tells a tab from
+    8 spaces elsewhere, and is filled only with *need_space_runs*.
 
     All fields come from one export. Returns an empty ``_AutostyleMaps()`` on any failure.
 
@@ -473,6 +476,7 @@ def _autostyle_maps(
             para_case=para_case,
             has_ruby="<text:ruby" in sidecar,
             has_tabs="<text:tab" in sidecar,
+            space_runs=xhtml_post.parse_fodt_space_runs(sidecar) if need_space_runs else None,
         )
 
     return best_effort(read_maps, "_autostyle_maps: flat-ODF export failed", _AutostyleMaps())
@@ -1517,6 +1521,7 @@ def _export_semantic(
         xhtml_post.ambiguous_css_style_odf_names(paragraph_styles) if paragraph_styles else {}
     )
     section_collision = bool(section_names) and xhtml_post.has_xhtml_id_collision(section_names)
+    may_have_tabs = ("\xa0 " * 4) in xhtml
     # Named list styles, list-restart markers, range bookmark ends, and strikethrough text styles
     # live only in the flat-ODF sidecar (odf2xhtml strips style:list-style-name,
     # text:continue-numbering, text:bookmark-end, and style:text-line-through-style).
@@ -1535,11 +1540,12 @@ def _export_semantic(
             numbering_styles=numbering_styles or None,
             ambiguous_para_css=ambiguous_para_css or None,
             need_sections=section_collision,
+            need_space_runs=may_have_tabs,
         )
     else:
         maps = _AutostyleMaps()
     has_tabs = maps.has_tabs
-    if has_tabs is None and ("\xa0 " * 4) in xhtml:
+    if has_tabs is None and may_have_tabs:
         has_tabs = _doc_has_tab(doc)
     if list_paragraphs is None and live_doc is not None and has_lists:
         list_paragraphs = _list_paragraph_ids(live_doc)
@@ -1559,6 +1565,7 @@ def _export_semantic(
             maps.list_styles,
             list_restarts=maps.list_restarts,
             has_tabs=has_tabs,
+            space_runs=maps.space_runs,
             list_paragraphs=list_paragraphs,
             bookmark_ranges=maps.bookmark_ranges,
             paragraph_styles=paragraph_styles or None,

@@ -12,6 +12,7 @@ from typing import Any, NamedTuple
 import uno
 from com.sun.star.awt import Point, Size
 from com.sun.star.awt.FontSlant import ITALIC
+from com.sun.star.awt.FontUnderline import SINGLE
 from com.sun.star.style.CaseMap import SMALLCAPS, UPPERCASE
 from com.sun.star.beans import PropertyValue
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
@@ -3901,3 +3902,39 @@ def test_small_caps_and_letter_case_survive_read_then_write_uno(ctx: Any, doc: A
     )
     assert wrote["status"] == "ok", wrote
     assert cases() == before, read
+
+
+@native_test
+@with_native_doc("writer")
+def test_tabs_after_spaces_and_underlined_tabs_survive_read_then_write_uno(ctx: Any, doc: Any) -> None:
+    """A signature line keeps its underlined tabs, and a tab after a space stays a tab."""
+    text = doc.getText()
+    text.setString("Signed:\t\t\t\rDate: \tPlace")
+    signed, date = body_paragraphs(text)
+    line = text.createTextCursorByRange(signed.getEnd())
+    line.goLeft(2, True)
+    line.setPropertyValue("CharUnderline", SINGLE)
+    tab = text.createTextCursorByRange(date.getStart())
+    tab.goRight(len("Date:"), False)
+    tab.goRight(2, True)
+    tab.setPropertyValue("CharPosture", ITALIC)
+
+    def look() -> list[tuple[str, str]]:
+        return [
+            (
+                para.getString(),
+                "".join(
+                    run.getString() for run in iter_elements(para.createEnumeration()) if run.getPropertyValue("CharUnderline")
+                ),
+            )
+            for para in body_paragraphs(text)
+        ]
+
+    before = look()
+    assert before == [("Signed:\t\t\t", "\t\t"), ("Date: \tPlace", "")]
+    read = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")["content"]
+    wrote = TestingFactory.execute_tool(
+        doc, ctx, "apply_content", {"target": "full_document", "content": read}, doc_type="writer"
+    )
+    assert wrote["status"] == "ok", wrote
+    assert look() == before, (look(), read)

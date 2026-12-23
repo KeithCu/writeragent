@@ -442,11 +442,30 @@ def _clear_empty_paragraph_marks(text_obj: Any, nonce: str, *, model: Any) -> No
         cursor.setString("")
 
 
+def _replace_token(cursor: Any, value: str) -> None:
+    """Put *value* in place of the token *cursor* spans, with the token's own formatting.
+
+    ``setString`` deletes the token first and then inserts, so at the start of a formatted run the
+    new text would take the formatting of the character before it.
+    """
+    text = cursor.getText()
+    rest = len(cursor.getString()) - 1
+    inside = text.createTextCursorByRange(cursor.getStart())
+    inside.goRight(1, False)
+    text.insertString(inside, value, False)
+    head = text.createTextCursorByRange(cursor.getStart())
+    head.goRight(1, True)
+    head.setString("")
+    tail = text.createTextCursorByRange(cursor.getEnd())
+    tail.goLeft(rest, True)
+    tail.setString("")
+
+
 def _restore_tab_marks(text_obj: Any, nonce: str, *, model: Any) -> None:
     """Restore ``[[WA-TAB:<nonce>]]`` tokens back to literal tab characters."""
     token = html_import_prep.tab_token(nonce)
     for cursor, _m in field_restore.find_tokens(text_obj, token, re.compile(re.escape(token)), model=model):
-        cursor.setString("\t")
+        _replace_token(cursor, "\t")
 
 
 def _restore_astral_marks(text_obj: Any, nonce: str, *, model: Any) -> None:
@@ -454,7 +473,7 @@ def _restore_astral_marks(text_obj: Any, nonce: str, *, model: Any) -> None:
     prefix = html_import_prep.astral_token_prefix(nonce)
     hits = field_restore.find_tokens(text_obj, prefix, html_import_prep.ASTRAL_TOKEN_RE, model=model)
     for cursor, m in hits:
-        cursor.setString(chr(int(m.group(2), 16)))
+        _replace_token(cursor, chr(int(m.group(2), 16)))
 
 
 def _raise_if_import_tokens_left(text_obj: Any, nonce: str, *, model: Any) -> None:

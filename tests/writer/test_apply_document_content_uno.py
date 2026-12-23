@@ -2907,7 +2907,26 @@ def test_search_edit_with_block_old_content_stays_on_a_bookmarked_paragraph_uno(
     )
     assert res["status"] == "ok", res
     assert footer.getString() == "Confidential"
-    assert "Private" in body_texts(text)[0], body_texts(text)
+    assert body_texts(text) == ["Private", "Body"], body_texts(text)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_search_edit_with_block_keeps_a_bookmark_in_the_edge_space_uno(ctx, doc):
+    """A bookmark after the words, in white space the edit could take along, stays in the document."""
+    text = doc.getText()
+    text.setString("Hello  \rBody")
+    at = text.createTextCursorByRange(text.getStart())
+    at.goRight(len("Hello "), False)
+    bookmark = doc.createInstance("com.sun.star.text.Bookmark")
+    bookmark.setName("Mark")
+    text.insertTextContent(at, bookmark, False)
+    res = ApplyDocumentContent().execute(
+        native_writer_tool_context(doc, ctx), target="search", old_content="<p>Hello</p>", content="<p>Bye</p>"
+    )
+    assert res["status"] == "ok", res
+    assert "Bye" in body_texts(text)[0], body_texts(text)
+    assert doc.getBookmarks().hasByName("Mark"), body_texts(text)
 
 
 @native_test
