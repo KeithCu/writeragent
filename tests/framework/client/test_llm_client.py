@@ -901,6 +901,7 @@ def test_chat_completions_moves_tool_image_to_user_message() -> None:
     content = tool["content"]
     parts = content if isinstance(content, list) else []
     assert not any(isinstance(part, dict) and part.get("type") == "image_url" for part in parts)
+    assert _PNG not in json.dumps(tool["content"])
 
 
 def test_stream_usage_only_chunk_feeds_finish_log_cache_read(caplog):
