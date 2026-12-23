@@ -652,3 +652,36 @@ def test_calculating_with_a_possibly_empty_callee(source, call, expected):
 def test_non_numeric_plus_and_max_with_possibly_empty_callee_stay_refused(body, word):
     answer = _translate(body)["f"]
     assert isinstance(answer, Blocker) and answer.word == word, answer
+
+
+_MAYBE_TRUE = "Function Found(n As Long)\nIf n > 0 Then Found = True\nEnd Function\n"
+_DATE_DIGITS_FN = "Function DateDigits(s As String)\nFor i = 1 To Len(s)\nc = Mid(s, i, 1)\nIf c Like \"#\" Or c = \"-\" Then t = t & c\nNext\nDateDigits = t\nEnd Function\n"
+
+
+@pytest.mark.parametrize(
+    ("source", "call", "expected"),
+    [
+        (_DIGITS_FN + "Function F(s As String)\nDim i As Long\nFor i = 1 To Digits(s)\nF = F + i\nNext\nEnd Function", "[f('a3'), f('a')]", [6, 0]),
+        (_DATE_DIGITS_FN + "Function F(s As String): F = Year(DateDigits(s)): End Function", "[f('d 2024-12-31'), f('none')]", [2024, 1899]),
+    ],
+)
+def test_typed_for_end_and_date_arg_with_possibly_empty_callee(source, call, expected):
+    assert _run(source, call) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "target"),
+    [
+        (_MAYBE_TRUE + "Function G(n As Long) As Boolean: G = Found(n): End Function", "g"),
+        (_MAYBE_TRUE + "Function F(n As Long): F = \"ok: \" & CBool(Found(n)): End Function", "f"),
+    ],
+)
+def test_boolean_possibly_empty_callee_stays_refused(source, target):
+    answer = _translate(source)[target]
+    assert isinstance(answer, Blocker) and answer.word == "Found, which can end without an answer", answer
+
+
+def test_long_sum_of_cells_with_leading_number_translates_linearly():
+    terms = " + ".join(f"r({i})" for i in range(1, 41))
+    answer = _translate(f"Function F(r As Range, base As Double)\nF = base + {terms}\nEnd Function")["f"]
+    assert isinstance(answer, TranslatedFunction)
