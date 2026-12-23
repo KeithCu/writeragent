@@ -605,8 +605,15 @@ def snapshot(doc: Any, *, include_direct: bool = False, wide: bool = True) -> di
 
     page = doc.getDrawPage()
     shapes_list: list[tuple[str, Any, str]] = []
+    frame_names: set[str] = set()
     for idx in range(page.getCount()):
         shp = page.getByIndex(idx)
+        name = shp.getName()
+        # A picture in a header can be listed once per page.
+        if shp.getShapeType() == "FrameShape":
+            if name in frame_names:
+                continue
+            frame_names.add(name)
         shp_type = shp.getShapeType()
         shp_text = shp.getString() if shp.supportsService("com.sun.star.drawing.Text") else ""
         shapes_list.append((shp_type, _get(shp, "AnchorType"), shp_text))
