@@ -40,18 +40,21 @@ boundary, see [numpy-jailsafe.md](numpy-jailsafe.md)), new syntax beyond `global
 
 | Entry | What the rewrite does |
 |---|---|
-| Call | checks the callee before the call and the result after it |
+| Call | checks the callee before the call and the result after it; `*args` elements are checked before expansion |
 | Method call `x.name(...)` | one combined guard for the read and the callee |
 | Attribute read | forbidden names refused when the script is compiled, the value checked at run time |
 | Attribute write or delete | refused on a module or a type |
 | Subscript read | value checked |
+| Augmented assignment `owner[key] += v`, `owner.name += v` | target wrapped in a checking proxy so the loaded value is checked before the operator runs |
 | `for` and comprehension items | each item checked, and each unpacked part |
 | Unpacking | each part checked, to any depth |
 | Function and lambda parameters | checked on entry, `*args` and `**kwargs` included, so a value passed in by C code is covered. A lambda cannot rebind a parameter, so it refuses a value that a `def` would replace with a guarded version |
 | `with ... as` | value checked; `__exit__` is told about the timeout, a host stop or an exit, and cannot suppress it |
 | `except` | a handler never catches the timeout or a host stop |
 | `global`, `nonlocal` | allowed, but not for a tool's name or `__builtins__` |
-| Import | goes through today's `evaluate_import` |
+| Import | goes through today's `evaluate_import`; `import *` skips `__builtins__` and `super` |
+| `sys` internals | `sys.modules` is handed back as a read-only `MappingProxyType`; `sys.meta_path`, `sys.path_hooks`, `sys.addaudithook`, `sys.setrecursionlimit` and `sys.monitoring` are refused |
+| Shared policy gates | `types.CodeType`, `FunctionType`, `FrameType`, `CellType`, `TracebackType` refused by identity; `webbrowser` refused without the OS flag; `asyncio` network entry points refused without the network flag; `tokenize.open` and `ConfigParser.read` gated by the files policy |
 | `str.format`, `format_map`, `string.Formatter` | a formatter that reads fields through the attribute guard |
 | `getattr`, `operator.attrgetter`, `operator.methodcaller` | each step goes through the attribute guard |
 | Built-in tools | wrapped with the result check, as today, so they stay checked when C code calls them |
@@ -88,19 +91,22 @@ exception, and a script can do that to every alarm in turn.
 The engine therefore uses both:
 
 - **The alarm** (`SIGALRM`, repeating), which interrupts a blocking call.
-- **A deadline check** at the top of every loop body, function body and comprehension step. Once
+- **A deadline check** at the top of every loop body, function body and comprehension step, between top-level statements, and on wrapped tool calls. Once
   time is up, each check raises again, so discarding one exception only reaches the next check.
 
 Where there is no `SIGALRM` (Windows, or a run off the main thread) the existing thread fallback
 sets the same deadline flag, and a Python loop on that thread stops at its next step. A script may
 not change the alarm. A C call that never returns is still the host's to kill, as today.
 
-The deadline stays armed when the script ends, so a thread it started stops at the same time. The
+The engine is handed the request's exact float deadline rather than only the rounded integer passed
+to `lpe.timeout`, so the watchdog (delay 0) and `setitimer` fire at the request limit instead of
+overshooting by up to a second. The deadline stays armed when the script ends, so a thread it started stops at the same time. The
 next cell sets a new deadline for the whole process, so if one starts before that time, the thread can
 run until the new deadline. The worker also runs script code outside the script: `__deepcopy__` of an
-init script's values, and `__iter__`, `items` or `__str__` while it builds the reply. It does that
-inside `time_limited`, with what is left of the request's time. No alarm is set there, so only the
-deadline check stops such code.
+init script's values, figure closing and `traceback.format_exc()` in `_fail_cell`, and `__iter__`,
+`items` or `__str__` while it builds the reply. It does that inside `time_limited`, with what is left
+of the request's time (delay 0, so an already-expired run stays expired). No alarm is set there, so
+only the deadline check stops such code.
 
 The walker also stops at ten million operations. That counter is for a runaway loop, which the
 deadline check covers, so the new engine has none.

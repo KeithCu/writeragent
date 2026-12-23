@@ -16,7 +16,7 @@ import threading
 import functools
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -83,16 +83,17 @@ def validate_sandbox_ast(
     for node in ast.walk(module):
         if isinstance(node, (ast.stmt, ast.expr)):
             node_type = type(node)
-            # ExceptHandler is handled inside evaluate_try rather than in evaluate_ast.
-            if node_type not in _HANDLERS and node_type is not ast.ExceptHandler and node_type not in extra_syntax:
+            if node_type not in _HANDLERS and node_type not in extra_syntax:
                 lineno = node.lineno
                 return f"{node.__class__.__name__} is not supported on line {lineno}.", lineno
         elif not isinstance(node, _HELPER_NODES):
             # Type parameters (``class A[T, U = expr]``) hold expressions that neither engine rewrites or
             # checks, and CPython runs them. Refusing every other class also covers what a later Python adds.
             # The nodes without a line number (``match_case``) come after their refused statement.
-            lineno = cast("ast.expr", node).lineno
-            return f"{type(node).__name__} is not supported on line {lineno}.", lineno
+            # A helper node added by a later Python version may carry no line number.
+            helper_lineno: int | None = getattr(node, "lineno", None)
+            where = f" on line {helper_lineno}" if helper_lineno is not None else ""
+            return f"{type(node).__name__} is not supported{where}.", helper_lineno
         if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.decorator_list:
             lineno = node.decorator_list[0].lineno
             return f"Decorators are not supported in the sandbox on line {lineno}.", lineno

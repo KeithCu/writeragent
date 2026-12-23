@@ -474,3 +474,12 @@ def test_rejection_lineno_preserves_header_across_non_lf_separators() -> None:
     for sep in ("\f", "\x85", "\u2028"):
         assert rejection_lineno(f"Forbidden{sep}name on line 4.\ncode") == 4
     assert rejection_lineno("") is None
+
+
+def test_unknown_helper_node_without_lineno_fails_closed() -> None:
+    class FutureHelper(ast.AST):
+        _fields = ()
+
+    mod = ast.Module(body=[ast.Expr(value=cast("ast.expr", FutureHelper()), lineno=1, col_offset=0)], type_ignores=[])
+    err = validate_sandbox_ast(mod, list(BASE_BUILTIN_MODULES))
+    assert err == ("FutureHelper is not supported.", None)

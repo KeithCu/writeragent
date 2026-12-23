@@ -994,6 +994,7 @@ def _copy_window_to_scratch(
 
     tables: list[Any] = []
     open_bookmarks: dict[str, Any] = {}
+    scratch_batch = range_copy.ScratchFieldBatch()
     need_break = False
     prev_in_list = False
     prev_copied_para = False
@@ -1044,7 +1045,17 @@ def _copy_window_to_scratch(
             # Range reads with include_images=False emit placeholders named after the clone;
             # keeping the source name (when unused in temp_doc) prevents a later write-back
             # (image_placeholders) from restoring a different picture of that name.
-            range_copy.copy_table(model, table, temp_doc, temp_text, temp_cursor, deletions, math_records, mark_struck=True)
+            range_copy.copy_table(
+                model,
+                table,
+                temp_doc,
+                temp_text,
+                temp_cursor,
+                deletions,
+                math_records,
+                mark_struck=True,
+                scratch_batch=scratch_batch,
+            )
             for para, table_state in iter_table_paragraphs(table):
                 copied_ruby.extend(
                     html_ruby.ruby_spans_in_window(para, 0, len(para.getString()), table_state)
@@ -1129,7 +1140,16 @@ def _copy_window_to_scratch(
                     base_range=base_range,
                 )
             range_copy.clone_window_objects(
-                model, el, portions, temp_doc, temp_text, trim_start, trim_end, deletions, base_range=base_range
+                model,
+                el,
+                portions,
+                temp_doc,
+                temp_text,
+                trim_start,
+                trim_end,
+                deletions,
+                base_range=base_range,
+                scratch_batch=scratch_batch,
             )
         else:
             _copy_formula_runs(
@@ -1147,7 +1167,10 @@ def _copy_window_to_scratch(
         )
         added_any = True
 
-    return (copied_ruby, math_records, copied_list_meta, copied_headings) if added_any else None
+    if not added_any:
+        return None
+    scratch_batch.finish(temp_doc)
+    return (copied_ruby, math_records, copied_list_meta, copied_headings)
 
 
 def named_list_styles(model: Any, *, num_fam: Any = None) -> frozenset[str]:

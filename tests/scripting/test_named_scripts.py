@@ -459,15 +459,11 @@ def test_attach_uses_writeragent_api_module_helper(monkeypatch):
     monkeypatch.delitem(sys.modules, "writeragent", raising=False)
     exe = _new_executor(build_sandbox_policy())
     sentinel = object()
-    writeragent_api.scripts = sentinel  # type: ignore[attr-defined]
-    try:
-        with patch("plugin.scripting.host_tool_call.writeragent_api_module", return_value=None):
-            attach_named_script_libraries(exe)
-        assert isinstance(ns.scripts, ScriptLibrary)
-        assert writeragent_api.scripts is sentinel  # type: ignore[attr-defined]
-    finally:
-        if getattr(writeragent_api, "scripts", None) is sentinel:
-            delattr(writeragent_api, "scripts")
+    monkeypatch.setattr(writeragent_api, "scripts", sentinel, raising=False)
+    with patch("plugin.scripting.host_tool_call.writeragent_api_module", return_value=None):
+        attach_named_script_libraries(exe)
+    assert isinstance(ns.scripts, ScriptLibrary)
+    assert writeragent_api.scripts is sentinel  # type: ignore[attr-defined]
 
 
 def test_sandbox_import_writeragent_without_api_has_doc():

@@ -1363,6 +1363,8 @@ _FILE_READS = [
     "import tarfile\ntry:\n    tarfile.open({src})\nexcept tarfile.ReadError:\n    pass\nresult = 'fixture'",
     "import logging\nh = logging.FileHandler({src})\nh.close()\nresult = 'fixture'",
     "import logging\nlogging.basicConfig(filename={src})\nresult = 'fixture'",
+    "import tokenize\nwith tokenize.open({src}) as fh:\n    result = fh.read().strip()",
+    "import configparser\nc = configparser.ConfigParser()\ntry:\n    c.read({src})\nexcept configparser.MissingSectionHeaderError:\n    pass\nresult = 'fixture'",
 ]
 
 
@@ -1384,6 +1386,21 @@ def test_sandbox_runtime_file_reads_gated(code: str, tmp_path: pathlib.Path) -> 
     res_files = sandbox_run(code.format(**names), sandbox_policy={"files": True})
     assert res_files["status"] == "ok", res_files
     assert res_files["result"] == "fixture"
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "import webbrowser\nwebbrowser.GenericBrowser(['true']).open('about:blank')",
+        "import asyncio\nasyncio.run(asyncio.open_connection('127.0.0.1', 9))",
+        "import asyncio\nasyncio.BaseEventLoop.subprocess_exec",
+    ],
+    ids=["webbrowser-process", "asyncio-network", "asyncio-subprocess-exec"],
+)
+def test_stdlib_process_and_network_wrappers_gated(code: str) -> None:
+    res = sandbox_run(code, sandbox_policy={"files": False, "network": False, "os": False})
+    assert res["status"] == "error"
+    assert "Forbidden access to function" in res.get("message", "")
 
 
 def test_sandbox_runtime_file_reads_allowed_with_os_policy(tmp_path: pathlib.Path) -> None:
@@ -1625,6 +1642,32 @@ def test_timeout_message_names_the_limit_of_the_request(fresh_sandbox_sessions) 
     assert res["code"] == "EXECUTION_TIMEOUT"
     assert res["message"].endswith("time of 2 seconds")
     assert res["user_traceback"].rstrip().endswith("time of 2 seconds")
+
+
+def test_function_type_refusal_includes_hint() -> None:
+    res = sandbox_run("def f(): pass\nresult = type(f).__name__")
+    assert res["status"] == "error"
+    assert "Forbidden access to type: function" in res.get("message", "")
+    assert "callable(x)" in res.get("message", "")
+    assert "inspect.isfunction(x)" in res.get("message", "")
+
+
+def test_base_exception_in_isolated_seed_deepcopy_returns_error(fresh_sandbox_sessions) -> None:
+    init = "class C:\n    def __deepcopy__(self, memo):\n        raise SystemExit(3)\nc = C()\n"
+    res = sandbox_run("1", init_script=init, init_session_id="calc:seed-exit:init", timeout_sec=5)
+    assert res["status"] == "error"
+    assert "SystemExit: 3" in res.get("message", "")
+
+
+def test_scan_user_code_handles_value_error_on_nul(monkeypatch: pytest.MonkeyPatch) -> None:
+    import ast as ast_mod
+
+    def raise_value_error(_code: str) -> ast_mod.Module:
+        # On Python 3.11 and earlier, ast.parse raises ValueError for NUL bytes.
+        raise ValueError("source code string cannot contain null bytes")
+
+    monkeypatch.setattr(ast_mod, "parse", raise_value_error)
+    assert vs._scan_user_code("a\x00b") is None
 
 
 @pytest.mark.parametrize(
