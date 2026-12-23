@@ -1402,12 +1402,18 @@ def test_switch_lazy_cases_error_text_and_compare_token(monkeypatch):
         _eval('=SWITCH("";1;"a";1/0;"b";"c")')
 
     # Out-of-bounds INDEX comparison in a logical-valued case is skipped when value != 0,
-    # and keeps #REF! (not #VALUE!) when FALSE() matches the 0.0 fallback.
+    # and keeps #REF! (not #VALUE!) when FALSE(), 0, "", or arithmetic surfaces the error.
     two_cells = CalcRange([[1.0], [2.0]])
     assert _eval('=SWITCH(1;INDEX(A1:A2;9)="x";10;20)', two_cells) == 20
-    with pytest.raises(CalcErrorValue) as ref_exc:
-        _eval('=SWITCH(FALSE();INDEX(A1:A2;9)="x";10;20)', two_cells)
-    assert ref_exc.value.token == "#REF!"
+    for ref_formula in (
+        '=SWITCH(FALSE();INDEX(A1:A2;9)="x";10;20)',
+        '=SWITCH(0;INDEX(A1:A2;9)="x";10;20)',
+        '=SWITCH("";INDEX(A1:A2;9)="x";10;20)',
+        '=(INDEX(A1:A2;9)="x")+1',
+    ):
+        with pytest.raises(CalcErrorValue) as ref_exc:
+            _eval(ref_formula, two_cells)
+        assert ref_exc.value.token == "#REF!"
 
     # Switched value evaluates once across all cases.
     calls = 0

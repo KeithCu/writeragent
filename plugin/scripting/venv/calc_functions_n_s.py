@@ -1824,7 +1824,8 @@ def switch(value: Any, *args: Any) -> Any:
     """Calc SWITCH (ScSwitch_MS, sc/source/core/tool/interpr8.cxx): the result of the first case that
     matches ``value``, else the default, else #N/A. Computed cases and results arrive as functions, so
     only the ones Calc needs run. A case that fails is skipped, except when ``value`` is 0 or empty:
-    there Calc's fallback 0.0 or "" matches and the error is the result."""
+    there Calc's fallback 0.0 or "" matches and the error is the result. The importer enforces Calc's
+    minimum of three arguments."""
     for i in range(0, len(args) - 1, 2):
         try:
             case = lazy_value(args[i])

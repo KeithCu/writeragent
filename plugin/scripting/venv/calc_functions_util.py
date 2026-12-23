@@ -60,7 +60,7 @@ import re
 import unicodedata
 import sys
 import struct
-from typing import Any, Callable, Iterable, Sequence
+from typing import Any, Callable, Iterable, NoReturn, Sequence
 
 import numpy as np
 
@@ -2405,16 +2405,67 @@ def range_cells(val: CalcRange) -> list[list[Any]]:
 
 
 class CalcText(str):
-    """A quoted text literal from the formula. Text spelled like an error ("#N/A") is still text."""
+    """Text that must stay text even when spelled like a Calc error ("#N/A"): either a quoted
+    formula literal or error-spelled cell text returned from a ``CalcRange`` by ``found_cell``."""
 
     __slots__: tuple[str, ...] = ()
 
 
 class CalcErrorToken(str):
     """An error a helper produced, such as calc.index's "#REF!" when it is out of bounds, as opposed to
-    a cell's text that happens to spell an error. It reads as the error everywhere a plain token does."""
+    a cell's text that happens to spell an error. It reads as the error everywhere a plain token does,
+    and arithmetic on it raises ``CalcErrorValue(self)`` so expressions like ``(calc.compare(...) * 1.0)``
+    or ``(INDEX(A1:A2;9)="x")+1`` keep the original error instead of turning into ``#VALUE!``."""
 
     __slots__: tuple[str, ...] = ()
+
+    def __add__(self, _other: Any) -> NoReturn:
+        raise CalcErrorValue(self)
+
+    def __radd__(self, _other: Any) -> NoReturn:
+        raise CalcErrorValue(self)
+
+    def __sub__(self, _other: Any) -> NoReturn:
+        raise CalcErrorValue(self)
+
+    def __rsub__(self, _other: Any) -> NoReturn:
+        raise CalcErrorValue(self)
+
+    def __mul__(self, _other: Any) -> NoReturn:
+        raise CalcErrorValue(self)
+
+    def __rmul__(self, _other: Any) -> NoReturn:
+        raise CalcErrorValue(self)
+
+    def __truediv__(self, _other: Any) -> NoReturn:
+        raise CalcErrorValue(self)
+
+    def __rtruediv__(self, _other: Any) -> NoReturn:
+        raise CalcErrorValue(self)
+
+    def __floordiv__(self, _other: Any) -> NoReturn:
+        raise CalcErrorValue(self)
+
+    def __rfloordiv__(self, _other: Any) -> NoReturn:
+        raise CalcErrorValue(self)
+
+    def __mod__(self, _other: Any) -> NoReturn:
+        raise CalcErrorValue(self)
+
+    def __rmod__(self, _other: Any) -> NoReturn:
+        raise CalcErrorValue(self)
+
+    def __pow__(self, _other: Any) -> NoReturn:
+        raise CalcErrorValue(self)
+
+    def __rpow__(self, _other: Any) -> NoReturn:
+        raise CalcErrorValue(self)
+
+    def __neg__(self) -> NoReturn:
+        raise CalcErrorValue(self)
+
+    def __pos__(self) -> NoReturn:
+        raise CalcErrorValue(self)
 
 
 def compare_cells(a: Any, b: Any) -> int | Any:
