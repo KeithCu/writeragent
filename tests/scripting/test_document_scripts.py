@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from plugin.contrib.smolagents.local_python_executor import ExecutionTimeoutError
 from plugin.tests.testing_utils import DisposedException
 
 from plugin.scripting.document_scripts import (
@@ -1750,6 +1751,7 @@ def test_sample_scripts_clean_up_orphans_on_failure():
     assert res["status"] == "ok", res
     assert created_sunset
     assert deleted_sunset == [created_sunset]
+    assert json.loads(res["stdout"])["pieces_created"] == 0
 
     # Penguin: if a mid-loop create raises, prior shapes are deleted before re-raising.
     created_penguin: list[int] = []
@@ -1777,6 +1779,39 @@ def test_sample_scripts_clean_up_orphans_on_failure():
     assert res["status"] == "error"
     assert created_penguin == [1, 2, 3, 4, 5]
     assert deleted_penguin == [[1, 2, 3, 4, 5]]
+
+
+def test_penguin_cleans_up_on_timeout():
+    register_alias_importer()
+    templates = get_sample_script_templates()
+
+    created: list[int] = []
+    deleted: list[list[int]] = []
+
+    def _penguin_timeout_mid_loop(tool: str, **kw: Any) -> dict[str, Any]:
+        if tool == "shape_count":
+            return {"status": "ok", "count": 0}
+        if tool == "shape_upsert":
+            if len(created) == 3:
+                raise ExecutionTimeoutError("Code execution exceeded the maximum execution time of 30 seconds")
+            idx = len(created) + 1
+            created.append(idx)
+            return {"status": "ok", "index": idx, "name": f"p{idx}"}
+        if tool == "shape_delete_many":
+            deleted.append(list(kw.get("indices") or ()))
+            return {"status": "ok", "deleted": len(kw.get("indices") or ())}
+        return {"status": "ok"}
+
+    orig = writeragent_api.call_host_tool
+    writeragent_api.call_host_tool = _penguin_timeout_mid_loop
+    try:
+        res = run_sandboxed_code(SandboxRequest(code=templates["Penguin E-Bike"], timeout_sec=30))
+    finally:
+        writeragent_api.call_host_tool = orig
+    assert res["status"] == "error"
+    assert res.get("code") == "EXECUTION_TIMEOUT", res
+    assert created == [1, 2, 3]
+    assert deleted == [[1, 2, 3]]
 
 
 def test_low_poly_sunset_cleans_up_on_create_error():
@@ -1819,7 +1854,9 @@ def test_low_poly_sunset_cleans_up_on_create_error():
     assert res["status"] == "ok", res
     assert group_calls == []
     assert deleted == [created]
-    assert json.loads(res["stdout"])["errors"]
+    sunset_summary = json.loads(res["stdout"])
+    assert sunset_summary["errors"]
+    assert sunset_summary["pieces_created"] == 0
 
 
 def test_low_poly_sunset_draws_all_layers_and_groups():

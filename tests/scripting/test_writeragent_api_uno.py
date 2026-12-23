@@ -174,7 +174,14 @@ def _run_sample_in_sandbox(code: str) -> dict:
     return res
 
 
-def _run_sample_twice_in_sandbox(ctx, doc, doc_type: str, code: str, group_name: str) -> list[dict]:
+def _run_sample_twice_in_sandbox(
+    ctx,
+    doc,
+    doc_type: str,
+    code: str,
+    group_name: str,
+    expected_result: str | None = None,
+) -> list[dict]:
     """Run a sample script twice through the Run Python Script sandbox and verify group uniqueness."""
     register_alias_importer()
     orig_call = api.call_host_tool
@@ -195,7 +202,7 @@ def _run_sample_twice_in_sandbox(ctx, doc, doc_type: str, code: str, group_name:
         for _run_idx in range(2):
             res = _run_sample_in_sandbox(code)
             assert res["status"] == "ok", res
-            assert res.get("result") is None, res
+            assert res.get("result") == expected_result, res
             runs.append(res)
             top_names = [s["name"] for s in api.shape.get_summary()["shapes"] if isinstance(s["index"], int)]
             assert top_names.count("KeepMe") == 1, top_names
@@ -209,7 +216,7 @@ def _run_sample_twice_in_sandbox(ctx, doc, doc_type: str, code: str, group_name:
 @with_native_doc("draw", reuse=False)
 def test_sample_sunset_draw_uno(ctx, doc):
     sunset_code = get_sample_script_templates()["LowPolySunset"]
-    runs = _run_sample_twice_in_sandbox(ctx, doc, "draw", sunset_code, "LowPolySunset")
+    runs = _run_sample_twice_in_sandbox(ctx, doc, "draw", sunset_code, "LowPolySunset", "188 triangles")
     for run in runs:
         summary = json.loads(run["stdout"])
         assert summary["batch"] is False, summary
@@ -225,7 +232,7 @@ def test_sample_sunset_draw_uno(ctx, doc):
     try:
         res = _run_sample_in_sandbox(batch_code)
         assert res["status"] == "ok", res
-        assert res.get("result") is None, res
+        assert res.get("result") == "188 triangles", res
         summary = json.loads(res["stdout"])
         assert summary["batch"] is True, summary
         assert summary["errors"] == [], summary
@@ -234,6 +241,45 @@ def test_sample_sunset_draw_uno(ctx, doc):
         top_names = [s["name"] for s in api.shape.get_summary()["shapes"] if isinstance(s["index"], int)]
         assert top_names.count("KeepMe") == 1, top_names
         assert top_names.count("LowPolySunset") == 1, top_names
+    finally:
+        api.call_host_tool = orig_call
+
+
+@native_test(timeout=90)
+@with_native_doc("draw", reuse=False)
+def test_sample_sunset_rollback_draw_uno(ctx, doc):
+    sunset_code = get_sample_script_templates()["LowPolySunset"]
+    batch_code = sunset_code.replace("BATCH_CREATE = False", "BATCH_CREATE = True", 1)
+    register_alias_importer()
+    orig_call = api.call_host_tool
+
+    def _fail_group(tool, **kw):
+        if tool == "shape_group":
+            return {"status": "error", "code": "GROUP_FAIL", "message": "cannot group"}
+        return TestingFactory.execute_tool(doc, ctx, tool, kw, doc_type="draw")
+
+    api.call_host_tool = _fail_group
+    try:
+        api.shape.upsert(
+            "create",
+            shape_type="rectangle",
+            name="KeepMe",
+            origin="page",
+            x=1000,
+            y=1000,
+            width=1500,
+            height=1000,
+            fill_color="#00AA00",
+        )
+        res = _run_sample_in_sandbox(batch_code)
+        assert res["status"] == "ok", res
+        assert res.get("result") == "0 triangles", res
+        summary = json.loads(res["stdout"])
+        assert summary["group_err"], summary
+        assert summary["pieces_created"] == 0, summary
+        assert summary["top_count"] == 1, summary
+        top_names = [s["name"] for s in api.shape.get_summary()["shapes"] if isinstance(s["index"], int)]
+        assert top_names == ["KeepMe"], top_names
     finally:
         api.call_host_tool = orig_call
 
@@ -255,7 +301,7 @@ def test_sample_penguin_draw_uno(ctx, doc):
 @with_native_doc("writer", reuse=False)
 def test_sample_sunset_writer_uno(ctx, doc):
     sunset_code = get_sample_script_templates()["LowPolySunset"]
-    runs = _run_sample_twice_in_sandbox(ctx, doc, "writer", sunset_code, "LowPolySunset")
+    runs = _run_sample_twice_in_sandbox(ctx, doc, "writer", sunset_code, "LowPolySunset", "188 triangles")
     for run in runs:
         summary = json.loads(run["stdout"])
         assert summary["batch"] is False, summary
@@ -276,7 +322,7 @@ def test_sample_penguin_writer_uno(ctx, doc):
 @with_native_doc("calc", reuse=False)
 def test_sample_sunset_calc_uno(ctx, doc):
     sunset_code = get_sample_script_templates()["LowPolySunset"]
-    runs = _run_sample_twice_in_sandbox(ctx, doc, "calc", sunset_code, "LowPolySunset")
+    runs = _run_sample_twice_in_sandbox(ctx, doc, "calc", sunset_code, "LowPolySunset", "188 triangles")
     for run in runs:
         summary = json.loads(run["stdout"])
         assert summary["batch"] is False, summary
