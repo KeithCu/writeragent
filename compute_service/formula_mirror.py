@@ -1,14 +1,14 @@
-# WriterAgent - Python Compute Service Geometric Recalc Cell Mirror
+# WriterAgent - Python Compute Service Geometric Session Manager
 # Copyright (c) 2026 KeithCu
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Per-session cell mirror and sequential row-major pass runner for geometric recalc.
+"""Geometric session manager: per-session cell mirrors and sequential row-major pass runners for geometric recalc.
 
 Each active workbook session owns a mirrored cell table, a bounded result ring,
 and one dedicated runner thread that executes cells in row-major order directly
 on ``FormulaProcessPool``.
 
-Lock order is strictly ``CellMirror._lock`` -> ``_Session.cond`` and is never
+Lock order is strictly ``GeometricSessionManager._lock`` -> ``_Session.cond`` and is never
 reversed. Neither lock is held across ``pool.execute``, ``pool.reset_session``,
 or thread ``join``.
 """
@@ -60,7 +60,7 @@ _UNRUN_CODES = ec.UNRUN_RESULT_CODES | frozenset({ec.WORKER_POOL_BUSY, ec.SERVIC
 
 
 class FormulaPoolLike(Protocol):
-    """Minimal pool surface needed by :class:`CellMirror`."""
+    """Minimal pool surface needed by :class:`GeometricSessionManager`."""
 
     def execute(
         self,
@@ -83,7 +83,7 @@ class MirrorTooLargeError(Exception):
 
 
 class MirrorShutdownError(Exception):
-    """Raised when a mirror operation arrives after ``CellMirror.shutdown``."""
+    """Raised when a mirror operation arrives after ``GeometricSessionManager.shutdown``."""
 
 
 @dataclass(frozen=True)
@@ -130,7 +130,6 @@ class _Session:
 
     session_id: str
     cells: dict[CellPos, MirrorCell]
-    sync_id: int
     init_script: str | None
     next_seq: int
     next_pass_id: int
@@ -256,7 +255,7 @@ def _stage_mirror(
 ) -> tuple[bool, dict[CellPos, MirrorCell], bool, dict[CellPos, CellPos], bool, dict[CellPos, MirrorCell]]:
     """Stage ``req.cells`` and ``req.ops`` onto a copy without mutating *base_cells*."""
     pos_changed = False
-    if req.sync_id == 1:
+    if not req.partial:
         staged: dict[CellPos, MirrorCell] = {pos: MirrorCell() for pos in req.cells} if req.cells is not None else {}
     else:
         staged = {pos: replace(cell) for pos, cell in base_cells.items()}
@@ -321,8 +320,8 @@ def _stage_mirror(
     return (True, staged, pos_changed, move_map, order_changed, pre_set_state)
 
 
-def _sync_reply(req_id: str | int | None, status: SyncStatus, *, sync_id: int, pass_id: int | None, started: bool, missing: list[list[int]]) -> CellsSyncReply:
-    reply: CellsSyncReply = {"status": status, "sync_id": sync_id, "pass_id": pass_id, "started": started, "missing": missing}
+def _sync_reply(req_id: str | int | None, status: SyncStatus, *, pass_id: int | None, started: bool, missing: list[list[int]]) -> CellsSyncReply:
+    reply: CellsSyncReply = {"status": status, "pass_id": pass_id, "started": started, "missing": missing}
     if req_id is not None:
         reply["id"] = req_id
     return reply
@@ -335,8 +334,8 @@ def _results_reply(req_id: str | int | None, status: SyncStatus, *, pass_id: int
     return reply
 
 
-class CellMirror:
-    """In-memory per-session cell mirror and sequential pass runner."""
+class GeometricSessionManager:
+    """Owns the in-memory geometric sessions, each with its mirrored cells and sequential pass runner."""
 
     def __init__(
         self,
@@ -357,7 +356,7 @@ class CellMirror:
         self._shutdown: bool = False
         self._reaper_stop: threading.Event = threading.Event()
         self._reaper_interval: float = max(0.02, min(settings.mirror_idle_sec / 6.0, 60.0))
-        self._reaper: BackgroundHandle = run_in_background(self._reaper_loop, name="CellMirror-idle-reaper", dedicated=True)
+        self._reaper: BackgroundHandle = run_in_background(self._reaper_loop, name="GeometricSessionManager-idle-reaper", dedicated=True)
 
     def session_status(self, session_id: str) -> SessionStatus | None:
         """Return runner/poll status for a live session, or ``None`` if absent."""
@@ -406,7 +405,7 @@ class CellMirror:
             try:
                 self._evict_idle_sessions()
             except Exception as exc:
-                log.exception("CellMirror idle reaper tick failed: %s", exc)
+                log.exception("GeometricSessionManager idle reaper tick failed: %s", exc)
 
     def _evict_idle_sessions(self) -> None:
         now = time.monotonic()
@@ -420,7 +419,7 @@ class CellMirror:
 
     def _ensure_runner_unlocked(self, session: _Session) -> None:
         if not session.stopped and (session.runner is None or not session.runner.is_alive()):
-            session.runner = run_in_background(self._run_session, session, name=f"CellMirror-{session.session_id}", dedicated=True)
+            session.runner = run_in_background(self._run_session, session, name=f"GeometricSessionManager-{session.session_id}", dedicated=True)
 
     def _start_pass_unlocked(self, session: _Session, staged: dict[CellPos, MirrorCell]) -> bool:
         """Cancel any active pass and start a new one (or schedule standalone reset on an empty mirror)."""
@@ -448,15 +447,14 @@ class CellMirror:
         while True:
             session = self._lookup_live_session(session_id)
             if session is None:
-                if req.sync_id != 1:
-                    return _sync_reply(req.req_id, "unknown_session", sync_id=0, pass_id=None, started=False, missing=[])
+                if req.partial:
+                    return _sync_reply(req.req_id, "unknown_session", pass_id=None, started=False, missing=[])
                 ok, staged, _added, _moves, _ord_chg, _pre = _stage_mirror({}, req, max_cells=self._settings.max_mirror_cells, max_bytes=self._settings.max_mirror_bytes)
                 if not ok:
-                    return _sync_reply(req.req_id, "out_of_order", sync_id=0, pass_id=None, started=False, missing=[])
+                    return _sync_reply(req.req_id, "out_of_order", pass_id=None, started=False, missing=[])
                 new_session = _Session(
                     session_id=session_id,
                     cells=staged,
-                    sync_id=1,
                     init_script=_normalize_init_script(req.init_script),
                     next_seq=1,
                     next_pass_id=1,
@@ -484,7 +482,7 @@ class CellMirror:
                             self._ensure_runner_unlocked(new_session)
                             new_session.cond.notify_all()
                         self._sessions[session_id] = new_session
-                        return _sync_reply(req.req_id, "ok", sync_id=1, pass_id=_session_pass_id(new_session), started=started, missing=_missing_cells(staged))
+                        return _sync_reply(req.req_id, "ok", pass_id=_session_pass_id(new_session), started=started, missing=_missing_cells(staged))
 
             with session.cond:
                 if session.stopped:
@@ -492,13 +490,11 @@ class CellMirror:
                         raise MirrorShutdownError("Compute service is shutting down.")
                     continue
                 session.last_poll = time.monotonic()
-                if req.sync_id != 1 and req.sync_id != session.sync_id + 1:
-                    return _sync_reply(req.req_id, "out_of_order", sync_id=session.sync_id, pass_id=_session_pass_id(session), started=False, missing=_missing_cells(session.cells))
                 ok, staged, pos_changed, move_map, order_changed, pre_set_state = _stage_mirror(
                     session.cells, req, max_cells=self._settings.max_mirror_cells, max_bytes=self._settings.max_mirror_bytes
                 )
                 if not ok:
-                    return _sync_reply(req.req_id, "out_of_order", sync_id=session.sync_id, pass_id=_session_pass_id(session), started=False, missing=_missing_cells(session.cells))
+                    return _sync_reply(req.req_id, "out_of_order", pass_id=_session_pass_id(session), started=False, missing=_missing_cells(session.cells))
 
                 new_init = _normalize_init_script(req.init_script)
                 init_changed = new_init != session.init_script
@@ -522,7 +518,7 @@ class CellMirror:
                             rekeyed.append((entry, raw, nbytes))
                     session.results = rekeyed
 
-                must_start = req.run or req.reset or init_changed or req.sync_id == 1 or pos_changed or order_changed
+                must_start = req.run or req.reset or init_changed or not req.partial or pos_changed or order_changed
                 if not must_start:
                     ref_pass = session.current or session.last_pass
                     for pos, old_cell in pre_set_state.items():
@@ -536,9 +532,8 @@ class CellMirror:
                             break
 
                 session.cells = staged
-                session.sync_id = req.sync_id
                 session.init_script = new_init
-                if req.sync_id == 1:
+                if not req.partial:
                     session.results.clear()
                     session.results_bytes = 0
                     session.trimmed_before_seq = 0
@@ -548,7 +543,7 @@ class CellMirror:
                 if session.current is not None or session.standalone_reset:
                     self._ensure_runner_unlocked(session)
                 session.cond.notify_all()
-                return _sync_reply(req.req_id, "ok", sync_id=session.sync_id, pass_id=_session_pass_id(session), started=started, missing=_missing_cells(session.cells))
+                return _sync_reply(req.req_id, "ok", pass_id=_session_pass_id(session), started=started, missing=_missing_cells(session.cells))
 
     def results(self, session_id: str, req: CellsResultsRequest, *, deadline: Deadline) -> tuple[CellsResultsReply, list[bytes]]:
         """Long-poll for results with ``seq > req.after`` up to ``results_poll_sec`` or *deadline*."""
