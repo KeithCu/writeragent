@@ -407,7 +407,7 @@ Run locally: `pytest tests/writer/test_xhtml_style_postprocess.py` and UNO tests
 - `[fidelity M many]` Table cell paragraph styles through a table-aware style index or cell-level tokens, since `data-lo-style` is stripped inside tables today. (§ v1 limitations (shipped))
 - `[fidelity S few]` Per-document disambiguation when two UNO paragraph style names compact to the same token. (§ v1 limitations (shipped))
 - **Reads, fields, and fallback paths (post-1.0):**
-  - Body reads carry no numbering attribute for page-count fields [2558]; range reads carry no list structure [2696]; the space after a header logo returns as a no-break space [2729].
+  - Body reads carry no numbering attribute for page-count fields [2558]; the space after a header logo returns as a no-break space [2729].
   - Text in `draw:custom-shape` / `draw:g` never appears in full reads (`FU-WRITE-MARKUP-3`); header, footer, and range reads skip `simplify_drawings`, so bare shapes or OLE may still leak there (`FU-WRITE-MARKUP-3`).
   - Body and range reads carry `data-*` field attributes [3098, 3196], but a field in a frame or footnote skips injection for the whole read [3938], and range/selection reads drop a DateTime `NumberFormat` (`range_copy._copy_field_into` / `copy_field_into`) [3197, 3937]. Other XSL field titles (`creation-date`, `keywords`, `sender-*`, etc.) round-trip as static text; extend `HEADER_FIELD_SPECS` when a real document needs them [3197].
   - A real leading U+00A0 cannot be told apart from a `text:s` artifact in the XHTML (a read-side marker before the XSLT would be the only lossless fix) [3301]; emit a sidecar-confirmed U+00A0 as `&#160;` (WHITESPACE-07) [3519]; join list items with a blank line when no item has block markup (WHITESPACE-09) [3563].

@@ -339,9 +339,10 @@ def _field_failure_result(
     """Return an error payload when any form field failed, else None.
 
     Every app undoes the whole batch on a field error, so the message tells the
-    caller that none of the fields are in the document and how to retry (call
-    ``form_generate`` again or use ``form_create``, or resend the full list).
-    The payload still repeats each field result.
+    caller that none of the fields are in the document and how to retry.
+    ``form_generate`` callers send only a description, so they are told to call
+    it again or use ``form_create``; ``form_create`` callers are told to resend
+    the full list. The payload still repeats each field result.
     """
     bits: list[str] = []
     for res, name in zip(results, names):

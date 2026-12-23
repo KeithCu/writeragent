@@ -68,6 +68,7 @@ def test_normalize_nbsp_text(text, prev_char, expected):
             "\xa0\xa0By: Bob  end",
         ),
         ("old", "new \xa0spaces and\xa0nbsp", ".", "new  spaces and\xa0nbsp"),
+        ("The  2\xa0", "The \xa0\xa0", "", "The  \xa0"),
     ],
 )
 def test_normalize_replaced_nbsp_preserves_existing_doc_nbsp(old_text, new_text, prev_char, expected):
@@ -76,6 +77,7 @@ def test_normalize_replaced_nbsp_preserves_existing_doc_nbsp(old_text, new_text,
     assert normalize_replaced_nbsp(old_text, new_text, prev_char=prev_char) == expected
 
 
+# Guards the quadratic full-text SequenceMatcher(autojunk=False) stall on long paragraphs.
 @pytest.mark.parametrize(
     ("prefix", "mid_old", "mid_new", "suffix", "expected_mid"),
     [

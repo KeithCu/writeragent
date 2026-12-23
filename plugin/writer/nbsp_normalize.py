@@ -82,12 +82,14 @@ def normalize_replaced_nbsp(old_text: str, new_text: str, *, prev_char: str = ""
         return new_text
     if "\xa0" not in old_text:
         return normalize_nbsp_text(new_text, prev_char=prev_char)
+    # SequenceMatcher(autojunk=False) is quadratic (about 10 s for one edit in a 24k-char
+    # paragraph), so diff only the changed middle. A replace is almost always one local edit,
+    # so the common prefix and suffix are taken as unchanged document text, and an NBSP there
+    # is the document's own even when an equal NBSP sits in the edited middle.
     limit = min(len(old_text), len(new_text))
     prefix_len = 0
     while prefix_len < limit and old_text[prefix_len] == new_text[prefix_len]:
         prefix_len += 1
-    if prefix_len == len(new_text):
-        return new_text
     old_end = len(old_text)
     new_end = len(new_text)
     while old_end > prefix_len and new_end > prefix_len and old_text[old_end - 1] == new_text[new_end - 1]:
