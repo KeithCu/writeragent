@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 import difflib
+import functools
 import html as html_mod
 import logging
 import re
@@ -1431,6 +1432,7 @@ def apply_block_lo_styles(
     auto_list_rules: dict[str, str] | None = None,
     exit_list: bool = False,
     misses_out: list[StyleTokenMiss] | None = None,
+    inherited_names: frozenset[str] = frozenset(),
 ) -> list[str]:
     """Apply each block's data-lo-style, data-lo-list*, and data-lo-para to the inserted paragraphs.
 
@@ -1452,8 +1454,9 @@ def apply_block_lo_styles(
     numbering remain intact.
     Para* properties are applied after the paragraph style so style application does not
     overwrite them. Consecutive slots that need the same style change, and carry no list
-    attributes, are restyled with one call per run, split at tables. Returns CSS property
-    names that could not be applied.
+    attributes, are restyled with one call per run, split at tables. *inherited_names* are the
+    character properties set directly on the paragraph the import started in, which it copies to
+    the new ones. Returns CSS property names that could not be applied.
     """
     # LibrePy ships this module without paragraph_style_apply.py (scripts/librepy_bundle_paths.py),
     # so the import fails there and no paragraph formatting is applied; every declaration is then
@@ -1550,7 +1553,7 @@ def apply_block_lo_styles(
                         restyled_until = idx + count
                         _restyle_run(
                             model, text_obj, first, last, count, resolved, style_cache,
-                            apply_paragraph_style_preserving_direct_char,
+                            functools.partial(apply_paragraph_style_preserving_direct_char, inherited_names=inherited_names),
                         )
                     except Exception as exc:
                         reraise_if_disposed(exc)
