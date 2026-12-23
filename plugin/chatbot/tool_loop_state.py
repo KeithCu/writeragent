@@ -32,6 +32,18 @@ OUTCOME_STATUS_TEXT: dict[SendOutcome, str] = {
 }
 
 
+def format_running_tool_line(name: object, args: str | None = None) -> str:
+    """Translated chat or thinking line when a tool starts running.
+
+    Lives here so memory, tool_loop_actions, and the side-agent modules share
+    it without an import cycle (tool_loop_actions imports memory).
+    """
+    # crosshair: off
+    if args is None:
+        return _("[Running tool: %s...]") % (name,) + "\n"
+    return _("Running tool: %(name)s with %(args)s") % {"name": name, "args": args} + "\n"
+
+
 def object_dict_or_empty(value: object) -> dict[str, Any]:
     """Return *value* when it is a dict; otherwise ``{}`` (post-JSON coerce)."""
     # crosshair: off

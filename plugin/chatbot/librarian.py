@@ -15,6 +15,7 @@ from plugin.framework.prompts import get_chat_response_format_instructions
 from plugin.chatbot.chat_sidebar_mode import CHAT_MODE_LIBRARIAN, require_sidebar_mode
 from plugin.chatbot.sub_agent_tools import SubAgentSessionToolBase
 from plugin.chatbot.memory import format_upsert_memory_chat_line, format_user_memory_prompt_block, MemoryTool
+from plugin.chatbot.tool_loop_state import format_running_tool_line
 
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
@@ -173,7 +174,7 @@ TOOLS FOR COMPLETION:
             chat_append_callback(format_upsert_memory_chat_line(arguments))
         elif append_thinking_callback:
             safe_args = format_tool_args_for_thinking(arguments)
-            append_thinking_callback(f"Running tool: {name} with {safe_args}\n")
+            append_thinking_callback(format_running_tool_line(name, safe_args))
         if status_callback:
             status_callback(f"{name}...")
 
