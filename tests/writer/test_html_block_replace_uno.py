@@ -579,27 +579,125 @@ def test_indent_measured_in_characters_survives_a_block_write_uno(ctx: Any) -> N
 @native_test
 @with_native_doc("writer")
 def test_rewriting_several_list_items_keeps_the_layout_of_the_first_uno(ctx: Any, doc: Any) -> None:
-    """The first of several rewritten list items keeps its spacing, as the others do."""
+    """Rewriting several list items keeps the first item's spacing and keeps all items in the same list."""
     text = doc.getText()
-    reset_body(doc, ctx, "Before", "Read the draft", "Send the notes", "After")
-    for para in body_paragraphs(text)[1:3]:
-        para.setPropertyValue("ParaStyleName", "Text body")
-        para.setPropertyValue("NumberingStyleName", "List 1")
-        para.setPropertyValue("ParaBottomMargin", 0)
-        para.setPropertyValue("ParaTopMargin", 300)
+    names = ("ParaStyleName", "ParaTopMargin", "ParaBottomMargin", "ListLabelString", "NumberingStyleName", "ListId")
 
     def look() -> list[tuple[Any, ...]]:
-        names = ("ParaStyleName", "ParaTopMargin", "ParaBottomMargin", "ListLabelString")
         return [(para.getString(), *(para.getPropertyValue(name) for name in names)) for para in body_paragraphs(text)]
 
-    before = look()
-    tctx = native_writer_tool_context(doc, ctx)
-    for content in (
-        "<ul><li>Read the draft</li><li>Send the notes</li></ul>",
-        "<ul><li><p>Read the draft</p></li><li><p>Send the notes</p></li></ul>",
-    ):
-        res = ApplyDocumentContent().execute(
-            tctx, target="search", old_content="Read the draft\nSend the notes", content=content
-        )
-        assert res["status"] == "ok", res
-        assert look() == before, content
+    for recording in (False, True):
+        for content in (
+            "<ul><li>Read the draft</li><li>Send the notes</li></ul>",
+            "<ul><li><p>Read the draft</p></li><li><p>Send the notes</p></li></ul>",
+        ):
+            reset_body(doc, ctx, "Before", "Read the draft", "Send the notes", "After")
+            for para in body_paragraphs(text)[1:3]:
+                para.setPropertyValue("ParaStyleName", "Text body")
+                para.setPropertyValue("NumberingStyleName", "List 1")
+                para.setPropertyValue("ParaBottomMargin", 0)
+                para.setPropertyValue("ParaTopMargin", 300)
+            before = look()
+            with review_mode("off"):
+                doc.setPropertyValue("RecordChanges", recording)
+                res = ApplyDocumentContent().execute(
+                    native_writer_tool_context(doc, ctx),
+                    target="search",
+                    old_content="Read the draft\nSend the notes",
+                    content=content,
+                )
+            assert res["status"] == "ok", (recording, content, res)
+            if recording:
+                accept_all_changes(doc, ctx)
+            assert look() == before, (recording, content)
+
+
+@native_test
+def test_rewriting_word_lists_keeps_rule_list_id_and_merging_items_uno(ctx: Any) -> None:
+    """Rewriting roman, nested, and N-to-1 lists keeps the original numbering rule, ListId, and spacing."""
+    names = (
+        "ParaStyleName",
+        "ParaTopMargin",
+        "ParaBottomMargin",
+        "ListLabelString",
+        "NumberingStyleName",
+        "ListId",
+        "NumberingLevel",
+    )
+
+    def look(doc: Any) -> list[tuple[Any, ...]]:
+        return [
+            (para.getString(), *(para.getPropertyValue(name) for name in names))
+            for para in body_paragraphs(doc.getText())
+        ]
+
+    word_cases = (
+        (
+            "roman",
+            "Roman one\nRoman two",
+            "<ol><li>Roman 1</li><li>Roman 2</li></ol>",
+            slice(4, 6),
+            ("Roman 1", "Roman 2"),
+        ),
+        (
+            "nested",
+            "First\nSub a\nSecond",
+            "<ol><li>First new<ol><li>Sub new</li></ol></li><li>Second new</li></ol>",
+            slice(1, 4),
+            ("First new", "Sub new", "Second new"),
+        ),
+    )
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        path = Path(folder) / "word_lists.docx"
+        corpus_fixture.write_word_lists(path)
+        url = uno.systemPathToFileUrl(str(path))
+        for recording in (False, True):
+            for label, old_content, content, sl, new_texts in word_cases:
+                with TestingFactory.native_doc(ctx, doc_type=url, reuse=False) as doc:
+                    before = look(doc)
+                    expected = list(before)
+                    expected[sl] = [(text_str, *row[1:]) for text_str, row in zip(new_texts, before[sl])]
+                    with review_mode("off"):
+                        doc.setPropertyValue("RecordChanges", recording)
+                        res = ApplyDocumentContent().execute(
+                            native_writer_tool_context(doc, ctx),
+                            target="search",
+                            old_content=old_content,
+                            content=content,
+                        )
+                    assert res["status"] == "ok", (label, recording, res)
+                    if recording:
+                        accept_all_changes(doc, ctx)
+                    assert look(doc) == expected, (label, recording)
+
+    # Merging N list items into 1 keeps the original list, numbering, and spacing.
+    for recording in (False, True):
+        with TestingFactory.native_doc(ctx, reuse=False) as doc:
+            text = doc.getText()
+            reset_body(doc, ctx, "Before", "Alpha one", "Bravo two", "Charlie three", "Delta four", "After")
+            for para in body_paragraphs(text)[1:5]:
+                para.setPropertyValue("ParaStyleName", "Text body")
+                para.setPropertyValue("NumberingStyleName", "Numbering 123")
+                para.setPropertyValue("ParaBottomMargin", 0)
+                para.setPropertyValue("ParaTopMargin", 300)
+            before = look(doc)
+            expected = [
+                before[0],
+                before[1],
+                ("Bravo and Charlie", *before[2][1:]),
+                ("Delta four", *before[3][1:]),
+                before[5],
+            ]
+            with review_mode("off"):
+                doc.setPropertyValue("RecordChanges", recording)
+                res = ApplyDocumentContent().execute(
+                    native_writer_tool_context(doc, ctx),
+                    target="search",
+                    old_content="Bravo two\nCharlie three",
+                    content="<ol><li>Bravo and Charlie</li></ol>",
+                )
+            assert res["status"] == "ok", (recording, res)
+            if recording:
+                accept_all_changes(doc, ctx)
+            assert look(doc) == expected, recording

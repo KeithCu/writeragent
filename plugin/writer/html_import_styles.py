@@ -1067,19 +1067,21 @@ def extract_block_lo_styles(html: str, *, track_lists: bool = False) -> Extracte
     return ExtractedBlockStyles(ex.result(), kept, ex.skipped_para + dropped)
 
 
-def first_block_keeps_layout(content: str, style: str, list_tag: str | None, list_items: int = 1) -> bool:
+def first_block_keeps_layout(
+    content: str, style: str, list_tag: str | None, list_items: int
+) -> bool:
     """True when *content*'s first block is new text for a paragraph already in paragraph style *style*.
 
     Inspects the first block tag found by ``BLOCK_MARKUP_RE.search`` (so a wrapper
     like ``<div><p>...</p></div>`` or prose before a heading is classed by that first
     tag). Returns True for text or ``<p>`` without ``data-lo-style``, a list of the
-    same kind with *list_items* items, or a block naming *style* itself (its
+    same kind with 1 or *list_items* items, or a block naming *style* itself (its
     ``data-lo-style`` token, or ``<h2>`` for ``Heading 2``). Any other first block
     (another style, a list, a table) brings its own layout.
     """
     match = BLOCK_MARKUP_RE.search(content)
     tag = match.group()[1:].lower() if match else "p"
-    if tag == list_tag and len(_LIST_ITEM_RE.findall(content)) == list_items:
+    if tag == list_tag and len(_LIST_ITEM_RE.findall(content)) in (1, list_items):
         tag = "p"
     records = extract_block_lo_styles(content).records
     token = records[0].style if records else None

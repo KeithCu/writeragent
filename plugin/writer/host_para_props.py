@@ -302,15 +302,13 @@ def restore_host_para_props(
     A paragraph whose style differs from the old paragraph's does not regain the old
     paragraph's properties, though stamped attributes it did not ask for are still cleared.
     A name set by that block's ``data-lo-para`` wins. A centered formula-only paragraph
-    keeps its ``ParaAdjust``, like a ``data-lo-para`` name. A name the new paragraph already holds
-    directly is kept when its value differs from both *stamped* and the paragraph style's own
-    value (resetting one property of a shared ``SfxPoolItem`` leaves its siblings direct at the
-    style's value); *stamped* holds the import target's direct ``ABSORB_PARA_PROPERTIES``
-    attributes, which reach every imported paragraph via ``SwHTMLParser::SetTextCollAttrs``
-    (``sw/source/filter/html/swhtml.cxx:4835-4856``) stamping and ``SwTextNode::MakeNewTextNode``
-    (``sw/source/core/txtnode/ndtxt.cxx:3117-3163``, ``:3243``) copying, so only a value different
-    from *stamped* and the style came from the content, while a stamped value absent from the
-    mapped host is reset to default.
+    keeps its ``ParaAdjust``, like a ``data-lo-para`` name. A direct value already on the new
+    paragraph is kept when it differs from the old paragraph's value, from *stamped*, and from
+    the paragraph style's value. *stamped* holds the import target's direct
+    ``ABSORB_PARA_PROPERTIES`` attributes, which reach every imported paragraph via
+    ``SwHTMLParser::SetTextCollAttrs`` (``sw/source/filter/html/swhtml.cxx:4835-4856``) stamping
+    and ``SwTextNode::MakeNewTextNode`` (``sw/source/core/txtnode/ndtxt.cxx:3117-3163``,
+    ``:3243``) copying; a stamped value absent from the mapped host is reset to default.
 
     States are read once per paragraph because shared ``SfxPoolItem`` groups (such as
     ``RES_UL_SPACE`` and ``RES_BOX``) couple several UNO names; resetting a stamped name

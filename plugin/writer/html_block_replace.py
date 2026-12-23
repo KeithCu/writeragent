@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Any, NamedTuple, Sequence
+from typing import Any, Collection, NamedTuple, Sequence
 
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
@@ -39,7 +39,7 @@ from plugin.doc.text_helpers import (
 )
 from plugin.framework.errors import reraise_if_disposed, uno_read
 from plugin.framework.uno_context import supports_service
-from . import field_restore, host_para_props, html_import, html_import_styles, record_changes, write_report
+from . import field_restore, host_para_props, html_export, html_import, html_import_styles, record_changes, write_report
 from .bookmark_restore import (
     RecordedRangeBookmark,
     bookmarks_in_range,
@@ -76,6 +76,43 @@ def _direct_list_tag(cursor: Any) -> str | None:
     ):
         return None
     return "ol" if para.getPropertyValue("ListLabelString") else "ul"
+
+
+def _rejoin_first_list(
+    model: Any,
+    elems: Sequence[Any],
+    explicit_auto_rules: Collection[str] = (),
+) -> None:
+    """Put later items of a kept-layout list back onto the first item's list rule and ``ListId``.
+
+    ``SwHTMLParser::NewNumberBulletListItem`` (``sw/source/filter/html/htmlnumreader.cxx``)
+    gives every item after the first a fresh automatic numbering rule shared by the whole
+    list (including nested levels), while a later list gets a different rule. Setting
+    ``ListId`` and ``NumberingStyleName`` together keeps the imported ``NumberingLevel``.
+    """
+    if len(elems) < 2 or not supports_service(elems[0], "com.sun.star.text.Paragraph"):
+        return
+    list_id, num_style = elems[0].getPropertyValues(("ListId", "NumberingStyleName"))
+    if not list_id or not num_style:
+        return
+    if not supports_service(elems[1], "com.sun.star.text.Paragraph"):
+        return
+    auto_rule = elems[1].getPropertyValue("NumberingStyleName")
+    if (
+        not auto_rule
+        or auto_rule == num_style
+        or auto_rule in explicit_auto_rules
+        or auto_rule in html_export.named_list_styles(model)
+    ):
+        return
+    with record_changes.record_changes(model, False):
+        for el in elems[1:]:
+            if (
+                not supports_service(el, "com.sun.star.text.Paragraph")
+                or el.getPropertyValue("NumberingStyleName") != auto_rule
+            ):
+                break
+            el.setPropertyValues(("ListId", "NumberingStyleName"), (list_id, num_style))
 
 
 def _host_styles(rng: Any) -> list[html_import_styles.HostStyle | None]:
@@ -451,9 +488,12 @@ def _replace_whole_paragraphs(
     ``keep_layout`` is True), countering ``SwTextNode::MakeNewTextNode``
     (``sw/source/core/txtnode/ndtxt.cxx``) forcing ``SetCountedInList(true)`` and
     resetting restart flags on the tail. ``keep_layout`` preserves layout and
-    uniform font when the first imported block is plain ``<p>``/text for the
-    same paragraph, while headings, lists, and differently styled blocks reset
-    layout. When the first paragraph keeps its layout, it gets its saved direct
+    uniform font when the first imported block is plain ``<p>``/text, a block
+    naming the host's style, or a same-kind list with 1 or as many items as the
+    replaced old list paragraphs (in which case later items of that list also
+    take the first item's ``ListId`` and ``NumberingStyleName``), while other
+    headings, lists, tables, and differently styled blocks reset layout. When
+    the first paragraph keeps its layout, it gets its saved direct
     paragraph properties back, and each later paragraph gets back the properties
     of the old paragraph at the same position under the rules of
     ``restore_host_para_props``. The leftover synthetic paragraph is dropped
@@ -466,9 +506,19 @@ def _replace_whole_paragraphs(
     recording = record_changes.is_recording_changes(model)
     host_style = cursor.getPropertyValue("ParaStyleName")
     host_styles = _host_styles(rng)
+    list_tag = _direct_list_tag(cursor)
+    # A mixed range (or a heading, which _host_styles maps to None) counts as one item
+    # so only a single-item same-kind list keeps the first paragraph's layout.
     list_items = len(host_styles) if host_styles and all(h is not None and h.in_list for h in host_styles) else 1
     keep_layout = html_import_styles.first_block_keeps_layout(
-        content, host_style, _direct_list_tag(cursor), list_items
+        content, host_style, list_tag, list_items
+    )
+    first_tag = html_import_styles.BLOCK_MARKUP_RE.search(content)
+    same_kind_list = bool(
+        keep_layout
+        and list_tag is not None
+        and first_tag is not None
+        and first_tag.group()[1:].lower() == list_tag
     )
     kept_char = language_at_start(rng)
     if keep_layout:
@@ -611,6 +661,10 @@ def _replace_whole_paragraphs(
             stamped=whole_stamped,
             first_host_kept=True,
         )
+    if same_kind_list:
+        if new_elems is None:
+            new_elems = elements_in_span(text_obj, anchor, cursor, skip=skip)
+        _rejoin_first_list(model, new_elems, auto_list_rules.values())
     if kept_fields is not None and report.added_content:
         field_restore.restore_flattened_fields(
             model,
