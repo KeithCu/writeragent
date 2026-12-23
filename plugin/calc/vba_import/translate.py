@@ -174,6 +174,7 @@ class _Function:
         self.sources: dict[str, list[Expr]] = {}  # what each variable is set to
         self.items: dict[str, list[Expr]] = {}  # what the elements of each array are set to
         self.strict: set[str] = set()  # numbers for which text is refused
+        self.split_arrays: set[str] = set()  # untyped variables that only hold a String array from Split
         self.positive: set[str] = set()  # loop counters that are 1 or more, inside their loop
         self.local_constants: dict[str, Variable] = {}
         self.writes_numbers = False  # as text, here or in a function that it calls
@@ -190,6 +191,9 @@ class _Function:
         # Whether a caller in VBA could see Empty where a cell, and the Python, has 0.
         no_answer = self.me in self.unset or any(isinstance(s, Return) and s.value is None for s in statements(self.body))
         self.can_be_empty = self.is_untyped(self.me) and (no_answer or Kind.ANY in self.held.get(self.me, ()))
+        copied_unset = any(self.is_untyped(name) and self.me in self.copies(name) for name in self.unset if name in self.names)
+        copied_empty = any(self.empty_callee(s.value) is not None for s in statements(self.procedure.body) if isinstance(s, Assign) and assigned_name(s) == self.me)
+        self.zero_for_empty = self.is_untyped(self.me) and (copied_unset or copied_empty)
 
     # --- Names and kinds ---
 
@@ -257,6 +261,7 @@ class _Function:
     def find_kinds(self) -> None:
         """Find out what the variables without a type hold, from what they are set to."""
         unknown = [name for name in self.sources if self.kinds.get(name) is Kind.ANY and name not in self.params]
+        self.split_arrays = self.find_split_arrays(unknown)
         self.settle(unknown)
         self.kinds.update({name: self.parameter_kind(name) for name in self.params if self.kinds[name] is Kind.ANY})
         self.settle(unknown)
@@ -265,11 +270,49 @@ class _Function:
         if empty:
             self.settle([name for name in unknown if name not in empty], dict.fromkeys(empty, Kind.ANY))
 
+    def find_split_arrays(self, unknown: list[str]) -> set[str]:
+        """Untyped variables that only ever hold a String array from ``Split``."""
+        candidates = {name for name in unknown if name != self.me}
+        found: set[str] = set()
+
+        def is_split(node: Expr) -> bool:
+            if isinstance(node, Call) and function_name(node.target) == "split":
+                return True
+            if isinstance(node, Call) and function_name(node.target) == "iif" and len(node.args) == 3:
+                return is_split(node.args[1]) and is_split(node.args[2])
+            return variable_key(node) in found
+
+        changed = True
+        while changed:
+            changed = False
+            for name in candidates - found:
+                if all(is_split(source) for source in self.sources[name]):
+                    found.add(name)
+                    changed = True
+        return found
+
+    def copies(self, start: str) -> set[str]:
+        """*start* and every untyped variable that gets its value directly from it."""
+        found = {start}
+        changed = True
+        while changed:
+            changed = False
+            for statement in statements(self.procedure.body):
+                if isinstance(statement, Assign) and (target := assigned_name(statement)) is not None:
+                    if target not in found and self.is_untyped(target) and variable_key(statement.value) in found:
+                        found.add(target)
+                        changed = True
+        return found
+
     def shows_empty(self, name: str) -> bool:
         kind = self.kinds[name]
-        if name == self.me and kind in (Kind.TEXT, Kind.FLAG):
+        reached = self.copies(name)
+        uses = {use for copy in reached for use in self.uses(copy)}
+        if self.me in reached and kind in (Kind.TEXT, Kind.FLAG):
             return True  # a cell shows 0 for Empty
-        return kind in (*NUMBERS, Kind.FLAG) and not set(self.uses(name)) <= {"number", "either"}
+        if kind is Kind.TEXT:
+            return not uses <= {"text"}
+        return kind in (*NUMBERS, Kind.FLAG) and not uses <= {"number", "either"}
 
     def settle(self, unknown: list[str], fixed: dict[str, Kind | None] | None = None) -> None:
         """Work out what the *unknown* names hold. What is found is only added to, so that this ends."""
@@ -287,8 +330,11 @@ class _Function:
                     self.kinds[name] = _merged({*held})
                     changed = True
                 if self.kinds[name] is Kind.ARRAY:
-                    items = [self.element_kind(source) for source in self.sources[name]] + [self.kind(item) for item in self.items.get(name, ())]
-                    element = _merged({*items, self.elements.get(name)})
+                    if name in self.split_arrays:
+                        element: Kind | None = Kind.TEXT
+                    else:
+                        items = [self.element_kind(source) for source in self.sources[name]] + [self.kind(item) for item in self.items.get(name, ())]
+                        element = _merged({*items, self.elements.get(name)})
                     changed = changed or element is not self.elements.get(name)
                     if element is not None:
                         self.elements[name] = element
@@ -346,7 +392,7 @@ class _Function:
         kinds = set(uses)
         if len(uses) < sum(names_in(*read_expressions(s)).count(name) for s in statements(self.procedure.body)):
             return Kind.ANY  # stands somewhere that uses() does not know
-        if any(isinstance(s, Assign) and assigned_name(s) == name for s in statements(self.procedure.body)):
+        if name in self.sources:
             kinds |= {"number" if self.kind(source) in NUMBERS else "text" if self.kind(source) is Kind.TEXT else "other" for source in self.sources[name]}
         if "number" in kinds and kinds <= {"number", "either"}:
             if "either" in kinds:
@@ -399,7 +445,8 @@ class _Function:
                 tests = [test for case in node.cases for test in case.tests or ()]
                 values = [part for test in tests for part in ((test.low, test.high) if isinstance(test, Span) else (test.value,) if isinstance(test, CaseIs) else (test,))]
                 if isinstance(node.subject, Name) and names_in(node.subject) == [name]:
-                    use(node.subject, _merged({self.compared_kind(part) for part in values}))
+                    compared = {self.compared_kind(part) for part in values}
+                    use(node.subject, _merged(compared) if compared == {Kind.TEXT} or compared <= NUMBERS | {Kind.ANY, None} else Kind.FLAG)
                 for value in values:
                     use(value, self.compared_kind(node.subject))
         return found
@@ -425,7 +472,8 @@ class _Function:
             if callee is None or index >= len(callee.procedure.params):
                 return Kind.FLAG
             parameter = key(callee.procedure.params[index].name)
-            return callee.kinds[parameter] if parameter not in callee.strict else Kind.FLAG
+            kind = callee.kinds[parameter]
+            return Kind.FLAG if parameter in callee.strict or kind is Kind.ANY else kind
         builtin = BUILTINS.get(name)
         if name == "instr" and builtin is not None and len(call.args) == 2:
             index += 1
@@ -653,6 +701,22 @@ class _Function:
         code = self.code(node)
         return code if self.kind(node) is Kind.WHOLE else Code(f"vba.long({code.text})")
 
+    def empty_callee(self, node: Expr, seen: set[str] | None = None) -> str | None:
+        """The VBA name of a called function whose answer may be 0 where VBA has Empty."""
+        if isinstance(node, Call) and function_name(node.target) == "iif" and len(node.args) == 3:
+            return self.empty_callee(node.args[1], seen) or self.empty_callee(node.args[2], seen)
+        if isinstance(node, Name) and (name := variable_key(node)) is not None and name in self.names:
+            visited = seen if seen is not None else set()
+            if name in visited or not self.is_untyped(name):
+                return None
+            visited.add(name)
+            return next((found for s in statements(self.procedure.body) if isinstance(s, Assign) and assigned_name(s) == name and (found := self.empty_callee(s.value, visited))), None)
+        name = function_name(node.target) if isinstance(node, Call) else variable_key(node)
+        if (name not in self.names or name == self.me) and name in self.translator.project.functions:
+            callee = self.translator.prepared(name)
+            return callee.procedure.name if callee is not None and callee.zero_for_empty else None
+        return None
+
     def text(self, node: Expr) -> Code:
         kind = self.kind(node)
         code = self.code(node)
@@ -661,6 +725,8 @@ class _Function:
         # A date is written in the form of the user's region, and a Single with 7 digits.
         if kind in (Kind.DATE, Kind.ARRAY) or (kind is not Kind.SINGLE and self.possible(node) & _WRITTEN_OTHERWISE):
             raise Refused(f"{_word(node)} as text")
+        if (empty := self.empty_callee(node)) is not None:
+            raise Refused(f"{empty}, which can end without an answer")
         if _whole_literal(node) is not None:
             return Code(f'"{code.text}"')
         self.writes_numbers = True
@@ -922,7 +988,8 @@ class _Function:
             raise Refused(f"{_word(target)} is changed" if isinstance(target, Cell) else "Mid statement" if array in ("mid", "midb") else target.name if isinstance(target, Member) else f"{array}()")
         if self.elements[array] is Kind.ANY:
             self.check_elements((statement.value,))
-        return f"{self.element(array, target.args)} = {self.converted(self.declared[array], statement.value).text}"
+        declared = "string" if array in self.split_arrays else self.declared[array]
+        return f"{self.element(array, target.args)} = {self.converted(declared, statement.value).text}"
 
     def lines(self, block: Block) -> list[str]:
         lines: list[str] = []

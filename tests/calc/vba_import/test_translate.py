@@ -500,3 +500,72 @@ def test_a_large_range_of_several_columns_and_a_blank_one():
 def test_an_error_cell_in_a_range_is_still_an_error(rows):
     """Where Calc lets Python run at all, an error cell in a range arrives as its text."""
     assert _run_on_range(_SUM, [*[[1.0]] * (rows - 1), ["#DIV/0!"]])["status"] == "error"
+
+
+@pytest.mark.parametrize(
+    ("source", "call", "expected"),
+    [
+        # A function that only asks whether its argument is blank says nothing about what the argument is.
+        ("Function Markup(price)\nIf IsBlank(price) Then\nMarkup = \"n/a\"\nElse\nMarkup = price * 1.5\nEnd If\nEnd Function\nFunction IsBlank(v): IsBlank = (v = \"\"): End Function", "[markup(None), markup(2), markup('2')]", ["n/a", 3, 3]),
+        ("Function F(x)\nSelect Case x\nCase \"\": F = \"blank\"\nCase 0: F = \"zero\"\nCase Else: F = x * 2\nEnd Select\nEnd Function", "[f(None), f(0), f(4)]", ["blank", "zero", 8]),
+        ("Function Rate(code)\nSelect Case code\nCase \"A\": Rate = 0.1\nCase \"B\": Rate = 0.2\nCase 1: Rate = 0.3\nCase Else: Rate = code * 0.01\nEnd Select\nEnd Function", "[rate('A'), rate('B'), rate(1), rate(50)]", [0.1, 0.2, 0.3, 0.5]),
+        # A parameter that the loop uses as its variable holds the parts, which are text.
+        ("Function F(s As String, part)\nFor Each part In Split(s, \",\")\nF = F & part * 2 & \";\"\nNext\nEnd Function", "f('3,4', 0)", "6;8;"),
+        ("Function F(s As String, part)\nFor Each part In Split(s, \",\")\nF = F + part * 2\nNext\nEnd Function", "f('3,4', 0)", 14),
+    ],
+)
+def test_an_argument_is_not_made_a_number_too_early(source, call, expected):
+    assert _run(source, call) == expected
+
+
+def test_an_argument_that_is_only_calculated_with_still_becomes_a_number_once():
+    assert "    x = vba.number(x)\n" in _script("Function F(x)\nSelect Case x\nCase 1: F = 10\nCase 2, 3: F = 20\nCase Else: F = x * 2\nEnd Select\nEnd Function")
+    assert "    price = vba.number(price)\n" in _script("Function Net(price): Net = Fee(price) + price * 2: End Function\nFunction Fee(p): Fee = p * 0.1: End Function")
+
+
+_DIGITS = "For i = 1 To Len(s)\nc = Mid(s, i, 1)\nIf c Like \"#\" Then t = t & c\nNext\n"
+_SUM_UP = "Function Total(n As Long)\nFor i = 1 To n: t = t + i: Next\nTotal = t\nEnd Function\n"
+
+
+@pytest.mark.parametrize(
+    ("source", "call", "expected"),
+    [
+        # The digits in a text, as a number: 0 when there are none.
+        (f"Function F(s As String) As Double\n{_DIGITS}F = t\nEnd Function", "[f('a1b2'), f('abc')]", [12, 0]),
+        (f"Function F(s As String)\n{_DIGITS}F = t * 2\nEnd Function", "[f('a1b2'), f('abc')]", [24, 0]),
+        # Empty shows as 0 in the cell, also when it comes from a variable.
+        ("Function F(x)\nDim m\nIf x > 1 Then m = \"big\"\nF = m\nEnd Function", "[f(0), f(2)]", [0, "big"]),
+        # A copy of an Empty variable is Empty.
+        ("Function F(x)\nDim m\nIf x > 1 Then m = 5\ny = m\nF = \"n\" & y\nEnd Function", "[f(0), f(2)]", ["n", "n5"]),
+    ],
+)
+def test_a_variable_that_is_never_set_stays_empty(source, call, expected):
+    assert _run(source, call) == expected
+
+
+def test_an_answer_that_may_be_empty_is_not_written_as_text():
+    """VBA gives "Total: " for n = 0, and the Python function has already made it 0. Calculating with it is fine."""
+    answer = _translate(_SUM_UP + "Function F(n As Long): F = \"Total: \" & Total(n): End Function")["f"]
+    assert isinstance(answer, Blocker) and answer.word == "Total, which can end without an answer"
+    assert _run(_SUM_UP + "Function F(n As Long): F = Total(n) * 2: End Function", "[f(2), f(0)]") == [6, 0]
+
+
+def test_code_that_does_not_need_empty_stays_plain():
+    assert "    t = 0\n" in _script(_SUM_UP)
+    assert "    t = \"\"\n" in _script(f"Function F(s As String)\n{_DIGITS}F = \"<\" & t & \">\"\nEnd Function")
+
+
+@pytest.mark.parametrize(
+    ("source", "call", "expected"),
+    [
+        ("Function F(s As String)\nv = Split(s, \",\")\nFor i = 0 To UBound(v): v(i) = Val(v(i)): Next\nm = v(0)\nFor i = 1 To UBound(v)\nIf v(i) > m Then m = v(i)\nNext\nF = m\nEnd Function", "f('9,10')", "9"),
+        ("Function F(s As String)\nDim v\nv = Split(s, \",\")\nv(0) = Val(v(0)) + 1\nF = v(0) + v(1)\nEnd Function", "f('1,2')", "22"),
+        ("Function F(s As String)\nv = Split(s, \",\")\nw = v\nw(0) = 7\nF = w(0) + w(1)\nEnd Function", "f('1,2')", "72"),
+        # An array that Array gives, or that can come from both, holds any value.
+        ("Function F(n)\nv = Array(1, 2)\nv(0) = n * 1\nF = v(0) + v(1)\nEnd Function", "f(7)", 9),
+        ("Function F(s As String, n)\nv = Array(1, 2)\nIf n > 1 Then v = Split(s, \",\")\nv(0) = 7\nF = v(0) & v(1)\nEnd Function", "[f('1,2', 1), f('1,3', 2)]", ["72", "73"]),
+    ],
+)
+def test_the_elements_that_split_gives_stay_text(source, call, expected):
+    """``Split`` gives an array of String, so ``v(0) = 5`` stores "5"."""
+    assert _run(source, call) == expected
