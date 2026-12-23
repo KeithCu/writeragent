@@ -35,6 +35,7 @@ from plugin.doc.peer_message import (
 )
 from plugin.framework.async_drain_guard import drain_owner_scope, reset_sentry_state
 from plugin.framework.tool import ToolContext, ToolRegistry
+from plugin.tests.testing_utils import mark_calc
 
 
 class _Listener:
@@ -348,9 +349,8 @@ def test_addressing_ambiguous_name():
 def test_addressing_unique_name():
     self_doc = MagicMock()
     self_doc.getRuntimeUID.return_value = "self"
-    peer = MagicMock()
+    peer = mark_calc(MagicMock())
     peer.getRuntimeUID.return_value = "peer-uid"
-    peer.supportsService.side_effect = lambda s: s == "com.sun.star.sheet.SpreadsheetDocument"
     peers = [{"name": "Budget.ods", "uid": "peer-uid", "url": "", "type": "calc"}]
 
     def _resolve(_ctx, target):
@@ -1142,10 +1142,9 @@ def test_resolve_ambiguous_name_not_overridden_by_self_title():
 
 
 def test_resolve_unique_peer_name_wins_over_caller_title():
-    peer_model = MagicMock()
+    peer_model = mark_calc(MagicMock())
     peer_model.getRuntimeUID.return_value = "peer-uid"
     peer_model.RuntimeUID = "peer-uid"
-    peer_model.supportsService.side_effect = lambda s: s == "com.sun.star.sheet.SpreadsheetDocument"
 
     self_doc = MagicMock()
     self_doc.getURL.return_value = "file:///tmp/Budget.ods"

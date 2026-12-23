@@ -2243,6 +2243,7 @@ def pid_is_running(pid: int | None) -> bool:
         except (FileNotFoundError, ProcessLookupError):
             return False
         except OSError:
+            # Any other read error is not proof of exit; pid_is_alive has already found the pid.
             return True
         after_comm = stat.rsplit(")", 1)[-1].split()
         if after_comm and after_comm[0] == "Z":

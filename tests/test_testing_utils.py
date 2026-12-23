@@ -4,6 +4,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Unit tests for shared pytest stubs in testing_utils."""
 
+from pathlib import Path
 from unittest.mock import MagicMock
 import weakref
 
@@ -1650,8 +1651,6 @@ def test_clear_undo_releases_tracked_undo_actions():
     ],
 )
 def test_pid_is_running_handles_linux_proc_stat(monkeypatch, stat_text, exc, expected):
-    from pathlib import Path
-
     import plugin.tests.testing_utils as tu
 
     monkeypatch.setattr(tu.sys, "platform", "linux")
@@ -1671,3 +1670,12 @@ def test_pid_is_running_returns_false_when_not_alive(monkeypatch):
 
     monkeypatch.setattr(tu, "pid_is_alive", lambda _pid: False)
     assert tu.pid_is_running(1234) is False
+
+
+def test_pid_is_running_skips_proc_on_non_linux(monkeypatch):
+    import plugin.tests.testing_utils as tu
+
+    monkeypatch.setattr(tu.sys, "platform", "darwin")
+    monkeypatch.setattr(tu, "pid_is_alive", lambda _pid: True)
+    monkeypatch.setattr(Path, "read_text", lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("should not read /proc")))
+    assert tu.pid_is_running(1234) is True

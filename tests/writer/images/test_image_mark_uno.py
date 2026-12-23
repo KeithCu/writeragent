@@ -9,26 +9,12 @@ from __future__ import annotations
 import os
 import struct
 import tempfile
-import zlib
 from typing import Any
 
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import with_native_doc
+from plugin.tests.testing_utils import png_bytes, with_native_doc
 from plugin.writer.images import image_mark
 from plugin.writer.images.image_tools import insert_image_at_locator
-
-
-def _create_white_png(width: int = 40, height: int = 40) -> bytes:
-    """Build an in-memory uncompressed 24-bit RGB PNG."""
-    raw_scanlines = b"".join(b"\x00" + b"\xff\xff\xff" * width for _ in range(height))
-    compressed = zlib.compress(raw_scanlines)
-
-    def _chunk(tag: bytes, data: bytes) -> bytes:
-        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
-        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
-
-    ihdr_data = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
-    return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr_data) + _chunk(b"IDAT", compressed) + _chunk(b"IEND", b"")
 
 
 def _read_bmp_pixel(bmp_path: str, x: int, y: int) -> tuple[int, int, int, int, int]:
@@ -59,9 +45,9 @@ def _read_bmp_pixel(bmp_path: str, x: int, y: int) -> tuple[int, int, int, int, 
 @native_test
 @with_native_doc("writer")
 def test_image_mark_bake_crop_and_highlight(ctx: Any, doc: Any) -> None:
-    png_bytes = _create_white_png(40, 40)
+    png = png_bytes(40, 40, (255, 255, 255))
     with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
-        tf.write(png_bytes)
+        tf.write(png)
         tmp_png = tf.name
 
     tmp_bmp = ""

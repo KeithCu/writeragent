@@ -14,7 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from plugin.tests.testing_utils import DisposedException
+from plugin.tests.testing_utils import DisposedException, mark_calc
 
 from plugin.scripting.document_scripts import (
     DOCUMENT_SCRIPTS_UDPROP,
@@ -492,8 +492,7 @@ def test_build_xdl_script_picker_state():
 def test_resolve_run_script_name_config_key():
     from plugin.scripting.document_scripts import resolve_run_script_name_config_key
 
-    calc_doc = MagicMock()
-    calc_doc.supportsService.side_effect = lambda s: s == "com.sun.star.sheet.SpreadsheetDocument"
+    calc_doc = mark_calc(MagicMock())
     assert resolve_run_script_name_config_key(calc_doc) == "last_python_script_name_calc"
 
     writer_doc = MagicMock()
