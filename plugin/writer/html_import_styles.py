@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 import difflib
+import functools
 import html as html_mod
 import logging
 import re
@@ -34,6 +35,7 @@ from plugin.framework.html_stripper import escape_prose_angle_brackets
 from plugin.framework.uno_context import supports_service
 
 from . import html_export, html_ruby, xhtml_style_postprocess as xhtml_post
+from .html_import_prep import INLINE_TAB_RE
 from .math.html_math_segment import math_placeholders, segment_html_with_mixed_math
 from .range_copy import is_list_rule
 from .record_changes import record_changes
@@ -463,6 +465,9 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
             if self._open and self._innermost_slot() is None and not self._in_nested_container():
                 # Text directly in a transparent <div> makes a paragraph of its own.
                 self._open[-1].slot_index = self._slot(_TEXT_SLOT, [], in_list=self._list_depth > 0)
+            self._mark_filled()
+        elif INLINE_TAB_RE.search(data):
+            # mark_inline_tabs holds these with a token, so the import makes a paragraph for them.
             self._mark_filled()
 
     def handle_entityref(self, name: str) -> None:
@@ -1390,7 +1395,7 @@ def _restyle_run(
     span.gotoRange(last, True)
     span.gotoEndOfParagraph(True)
     if count == 1:
-        apply(model, span, style_name, style_cache=style_cache, keep_restated=True)
+        apply(model, span, style_name, style_cache=style_cache)
         return
     pieces: list[tuple[Any, Any]] = []
     head: Any = None
@@ -1412,13 +1417,13 @@ def _restyle_run(
         for p_head, p_tail in pieces:
             piece_cur = text_obj.createTextCursorByRange(p_head.getStart())
             piece_cur.gotoRange(p_tail.getEnd(), True)
-            apply(model, piece_cur, style_name, style_cache=style_cache, keep_restated=True)
+            apply(model, piece_cur, style_name, style_cache=style_cache)
         return
     w = text_obj.createTextCursorByRange(first)
     for _step in range(count):
         cur = text_obj.createTextCursorByRange(w.getStart())
         cur.gotoEndOfParagraph(True)
-        apply(model, cur, style_name, style_cache=style_cache, keep_restated=True)
+        apply(model, cur, style_name, style_cache=style_cache)
         w.gotoNextParagraph(False)
 
 
@@ -1431,6 +1436,7 @@ def apply_block_lo_styles(
     auto_list_rules: dict[str, str] | None = None,
     exit_list: bool = False,
     misses_out: list[StyleTokenMiss] | None = None,
+    inherited_names: frozenset[str] = frozenset(),
 ) -> list[str]:
     """Apply each block's data-lo-style, data-lo-list*, and data-lo-para to the inserted paragraphs.
 
@@ -1452,8 +1458,9 @@ def apply_block_lo_styles(
     numbering remain intact.
     Para* properties are applied after the paragraph style so style application does not
     overwrite them. Consecutive slots that need the same style change, and carry no list
-    attributes, are restyled with one call per run, split at tables. Returns CSS property
-    names that could not be applied.
+    attributes, are restyled with one call per run, split at tables. *inherited_names* are the
+    character properties set directly on the paragraph the import started in, which it copies to
+    the new ones. Returns CSS property names that could not be applied.
     """
     # LibrePy ships this module without paragraph_style_apply.py (scripts/librepy_bundle_paths.py),
     # so the import fails there and no paragraph formatting is applied; every declaration is then
@@ -1550,7 +1557,7 @@ def apply_block_lo_styles(
                         restyled_until = idx + count
                         _restyle_run(
                             model, text_obj, first, last, count, resolved, style_cache,
-                            apply_paragraph_style_preserving_direct_char,
+                            functools.partial(apply_paragraph_style_preserving_direct_char, inherited_names=inherited_names),
                         )
                     except Exception as exc:
                         reraise_if_disposed(exc)

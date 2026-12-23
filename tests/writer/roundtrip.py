@@ -697,9 +697,11 @@ _VISIBLE_PARA = (
     "BreakType",
     "PageNumberOffset",
 )
-# An empty paragraph shows none of these.
+# An empty paragraph shows none of these, unless it is a list item with a label.
 _VISIBLE_TEXT_PARA = ("ParaAdjust", "ParaLeftMargin", "ParaRightMargin", "ParaFirstLineIndent", "WritingMode")
 _VISIBLE_TABLE = ("rows", "cols", "cell_names", "Width", "HoriOrient", "RepeatHeadline", "HeaderRowCount", "TableColumnSeparators", "BreakType", "PageDescName")
+# Character looks that show on a blank, such as the underlined tab of a signature line.
+_MARKS_BLANKS = {"CharUnderline", "CharStrikeout", "background"}
 # Portions that mark a place in the text without showing anything.
 _UNSEEN_PORTIONS = frozenset({"Bookmark", "ReferenceMark", "DocumentIndexMark", "InContentMetadata", "ContentControl", "Redline"})
 
@@ -726,7 +728,9 @@ def _visible_look(look: tuple[Any, ...], text: str) -> tuple[tuple[str, Any], ..
             seen[name] = prop[name]
             seen["CharWordMode"] = prop["CharWordMode"]
     if prop["CharUnderline"] and prop["CharUnderlineHasColor"]:
-        seen["CharUnderlineColor"] = prop["CharUnderlineColor"]
+        # An underline without a color of its own has the text's, and black text can be automatic.
+        if max(prop["CharUnderlineColor"], 0) != max(prop["CharColor"], 0):
+            seen["CharUnderlineColor"] = prop["CharUnderlineColor"]
     background = prop["CharHighlight"] if prop["CharHighlight"] not in (None, -1) else prop["CharBackColor"]
     if background != -1:
         seen["background"] = background
@@ -752,12 +756,13 @@ def _visible_elements(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
             ]
             out.append(table)
             continue
-        names = _VISIBLE_PARA + (_VISIBLE_TEXT_PARA if item["text"].strip() else ())
+        names = _VISIBLE_PARA + (_VISIBLE_TEXT_PARA if item["text"].strip() or item["ListLabelString"] else ())
         if "\t" in item["text"] or item["ListLabelString"]:
             names += ("ParaTabStops",)
         para = {name: item[name] for name in names}
-        # A no-break space looks like a space, and blanks at the end of a paragraph show nothing.
-        para["text"] = item["text"].replace("\xa0", " ").rstrip()
+        # A no-break space looks like a space, and blanks at the end of a paragraph show nothing. A line
+        # break there shows an empty line.
+        para["text"] = item["text"].replace("\xa0", " ").rstrip(" \t")
         runs: list[tuple[Any, ...]] = []
         for run in item["runs"]:
             if run[0] == "text":
@@ -774,7 +779,7 @@ def _visible_elements(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 runs.append((run[0], run[1], *run[3:]))
             elif run[0] not in _UNSEEN_PORTIONS:
                 runs.append(run)
-        while runs and runs[-1][0] == "text" and not runs[-1][2].strip():
+        while runs and runs[-1][0] == "text" and not runs[-1][2].strip(" \t") and not _MARKS_BLANKS & dict(runs[-1][1]).keys():
             runs.pop()
         para["runs"] = runs
         para["anchored"] = [(obj[0], *obj[2:]) for obj in item["anchored"]]
