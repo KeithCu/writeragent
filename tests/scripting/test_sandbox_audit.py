@@ -20,6 +20,7 @@ import threading
 import wave
 import webbrowser
 import xml.etree.ElementTree as ET
+import zoneinfo
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -249,6 +250,7 @@ def test_pydoc_pipepager_gated_by_os_policy(tmp_path: pathlib.Path) -> None:
 @pytest.mark.usefixtures("both_engines")
 def test_import_antigravity_denied_with_os_off(monkeypatch: pytest.MonkeyPatch) -> None:
     null_browser = webbrowser.GenericBrowser(["true", "%s"])
+    # webbrowser.register cannot be undone, and with _tryorder unset it first runs register_standard_browsers() (Lib/webbrowser.py, register), which starts xdg-settings.
     monkeypatch.setattr(webbrowser, "_tryorder", ["wa-null-test"])
     monkeypatch.setattr(webbrowser, "_browsers", {"wa-null-test": [None, null_browser]})
     sys.modules.pop("antigravity", None)
@@ -434,11 +436,16 @@ def test_direct_events_from_script_frame_denied(active_script_asker) -> None:
     assert not seen
 
 
+def _host_parse_xml_text(path: str) -> str | None:
+    """Non-library, non-script helper frame that sits between a script frame and a stdlib wrapper."""
+    return ET.parse(path).getroot().text
+
+
 def test_host_frames_unrestricted_during_active_window(active_script_asker, tmp_path: pathlib.Path) -> None:
-    assert callable(active_script_asker)
     xml_path = tmp_path / "host.xml"
     xml_path.write_text("<root>host</root>", encoding="utf-8")
 
+    assert active_script_asker(_host_parse_xml_text, str(xml_path)) == "host"
     assert ET.parse(str(xml_path)).getroot().text == "host"
     assert subprocess.run([sys.executable, "-c", "pass"], check=True).returncode == 0
     with socket.socket() as sock:
@@ -513,3 +520,30 @@ def test_normal_stdlib_work_allowed_with_all_settings_off() -> None:
     res = sandbox_run(code, sandbox_policy=None)
     assert res["status"] == "ok", res
     assert res["result"] == [True] * 10, res["result"]
+
+
+@pytest.mark.usefixtures("both_engines")
+def test_pandas_timezone_allowed_with_files_off() -> None:
+    pytest.importorskip("pandas")
+    code = (
+        "import pandas as pd\n"
+        "ts = pd.Timestamp('2026-01-01', tz='Europe/Paris')\n"
+        "loc = pd.Timestamp('2026-06-01').tz_localize('Europe/Paris')\n"
+        "result = [str(ts), str(loc)]\n"
+    )
+    res = sandbox_run(code, sandbox_policy=None)
+    assert res["status"] == "ok", res
+    assert res["result"] == ["2026-01-01 00:00:00+01:00", "2026-06-01 00:00:00+02:00"]
+
+
+@pytest.mark.usefixtures("both_engines")
+def test_zoneinfo_available_timezones_without_tzdata_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
+    if not any(os.path.isdir(p) for p in zoneinfo.TZPATH):
+        pytest.skip("no system TZPATH directory on this host")
+    monkeypatch.setitem(sys.modules, "tzdata", None)
+    res = sandbox_run(
+        "import zoneinfo\nresult = 'Europe/Paris' in zoneinfo.available_timezones()",
+        sandbox_policy=None,
+    )
+    assert res["status"] == "ok", res
+    assert res["result"] is True

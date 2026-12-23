@@ -28,6 +28,12 @@ Not covered by this hook:
 - script code the host calls on the main thread outside a run;
 - on Python 3.11 (no thread-start audit event): a leftover script thread starting another thread
   after the run returns, or a raw ``_thread.start_new_thread`` that outlives the run.
+
+Known false-refusal limits (opposite direction from the gaps above):
+- Cython or C extension code has no Python frame of its own, so standard-library Python it calls
+  directly is blamed on the calling script frame;
+- a finalizer (``weakref.finalize``) or ``__del__`` of a host or library object that the garbage
+  collector runs during a script is treated as the script's.
 """
 
 from __future__ import annotations
@@ -38,6 +44,7 @@ import sys
 import threading
 import types
 import weakref
+import zoneinfo
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from plugin.contrib.smolagents import local_python_executor as lpe
@@ -125,7 +132,12 @@ class _Window(NamedTuple):
 
 _STDLIB_DIR = os.path.join(os.path.dirname(os.__file__), "")
 _SITE_ROOTS = tuple(os.path.join(p, "") for p in sys.path if "site-packages" in p or "dist-packages" in p)
-_LIBRARY_ROOTS = (_STDLIB_DIR, *_SITE_ROOTS)
+# Read-only opens under these roots stay allowed with files off: stdlib and site-packages (for
+# inspect.getsource and tracebacks), plus the initial zoneinfo.TZPATH. pandas' Cython builds the
+# pure-Python ZoneInfo (Lib/zoneinfo/_zoneinfo.py, ZoneInfo._new_instance) and available_timezones
+# probes each file (Lib/zoneinfo/_tzpath.py, valid_key); Cython has no frame of its own, so these
+# opens reach the script frame. Snapshotted at import so zoneinfo.reset_tzpath cannot widen the list.
+_READABLE_ROOTS = (_STDLIB_DIR, *_SITE_ROOTS, *(os.path.join(p, "") for p in zoneinfo.TZPATH))
 _ENGINE_FILES = frozenset({lpe.evaluate_python_code.__code__.co_filename, compiled_executor.evaluate.__code__.co_filename})
 _IMPORT_FILE = "<frozen importlib._bootstrap>"
 # platform.libc_ver and platform.freedesktop_os_release read fixed OS files (Lib/platform.py).
@@ -167,6 +179,7 @@ def _thread_caps(bottom: types.FrameType, window: _Window | None) -> Capabilitie
             return entry[1]
         if window is not None and id(thread) not in window.host_threads:
             return window.caps
+    # Any non-main thread that is not a threading.Thread (e.g. raw _thread or C-created) acting inside a window counts as the script's.
     elif window is not None and threading.get_ident() != threading.main_thread().ident:
         return window.caps
     return None
@@ -179,6 +192,7 @@ def _remember(thread: threading.Thread, caps: Capabilities) -> None:
 
 
 def _hook(event: str, args: tuple[Any, ...], _kind: Any = _EVENT_KIND.get) -> None:
+    """Enforce sandbox capabilities on mapped audit events according to the asker rule."""
     kind = _kind(event)
     if kind is None:
         return
@@ -194,6 +208,7 @@ def _hook(event: str, args: tuple[Any, ...], _kind: Any = _EVENT_KIND.get) -> No
         filename = code.co_filename
         if filename in _ENGINE_FILES or compiled_executor.is_script_code(code):
             if caps is None:
+                # Window closed: only script-owned threads stay restricted, so the main thread and host threads are allowed.
                 while frame.f_back is not None:
                     frame = frame.f_back
                 caps = _thread_caps(frame, None)
@@ -201,6 +216,7 @@ def _hook(event: str, args: tuple[Any, ...], _kind: Any = _EVENT_KIND.get) -> No
         if not _is_transparent(filename):
             return
         if caps is not None and caps.extra_roots:
+            # While a window is open, a stdlib module listed in "Extra modules" is trusted to do its own internal work.
             module = frame.f_globals.get("__name__")
             if type(module) is str and module.partition(".")[0] in caps.extra_roots:
                 return
@@ -229,7 +245,7 @@ def _hook(event: str, args: tuple[Any, ...], _kind: Any = _EVENT_KIND.get) -> No
             path = args[0]
             if platform_read or (
                 type(path) is str
-                and (path in _MIME_FILES or (os.path.isabs(path) and os.path.normpath(path).startswith(_LIBRARY_ROOTS)))
+                and (path in _MIME_FILES or (os.path.isabs(path) and os.path.normpath(path).startswith(_READABLE_ROOTS)))
             ):
                 return
     elif kind == _PROCESS:
@@ -284,6 +300,7 @@ def activate(policy: SandboxPolicy) -> object:
             sys.addaudithook(_hook)
             _INSTALLED = True
         _RUNS[token] = _capabilities(policy)
+        # Reuse the first host snapshot on nested runs so threads started by the outer script are not reclassified as host.
         host = (
             _WINDOW.host_threads
             if _WINDOW is not None
@@ -303,6 +320,7 @@ def deactivate(token: object) -> None:
         if _RUNS:
             _WINDOW = _Window(_strictest(), window.host_threads)
             return
+        # Record surviving threads born during the run so leftover script threads stay restricted after the window closes.
         for thread in threading.enumerate():
             if id(thread) not in window.host_threads and id(thread) not in _SCRIPT_THREADS:
                 _remember(thread, window.caps)

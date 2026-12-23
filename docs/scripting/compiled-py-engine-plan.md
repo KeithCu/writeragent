@@ -105,6 +105,12 @@ raising `PermissionError` so callers like `linecache.updatecache` degrade quietl
   deferred callables the host runs later (`atexit`, `weakref.finalize`), script code called on the
   main thread outside a run, and on Python 3.11 (no thread-start event) a leftover script thread
   starting another thread after the run or a raw `_thread.start_new_thread` outliving the run.
+- **False-refusal limits.** Cython or C extension code has no Python frame of its own, so
+  standard-library Python it calls directly is blamed on the calling script frame (read-only opens
+  under the initial `zoneinfo.TZPATH` are allowed to keep pandas time zones and
+  `zoneinfo.available_timezones()` working). A finalizer (`weakref.finalize`) or `__del__` of a
+  host or library object that the garbage collector runs during a script is also treated as the
+  script's.
 - **Cost.** A Python-level audit hook costs about 0.11 µs per event, and `is_script_function` reads
   `func.__code__` (an `object.__getattr__` event) once per script function call.
 
