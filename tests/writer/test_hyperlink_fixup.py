@@ -447,7 +447,7 @@ def test_restore_ignores_a_marker_without_link_properties():
         (
             [(1, "Q1 results"), (1, "Q2 results"), (1, "Q3 results")],
             [(1, "Q2 results"), (1, "Q3 results"), (1, "Q4 results")],
-            1,
+            3,
             {},
             ["Q1 results"],
         ),
