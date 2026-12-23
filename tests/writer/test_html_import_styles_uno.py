@@ -329,3 +329,30 @@ def test_explicit_formatting_survives_a_style_that_differs_uno(ctx: Any, doc: An
             assert runs[styled] == (size, 100.0, 0), (target, runs)
             if plain is not None:
                 assert runs[plain] == (heading.getPropertyValue("CharHeight"), BOLD, 0x2E74B5), (target, runs)
+
+
+@native_test
+@with_native_doc("writer")
+def test_new_block_does_not_take_the_direct_size_of_its_neighbor_uno(ctx: Any, doc: Any) -> None:
+    """12 pt set on the text beside it is not the new heading's own size, though it equals the import's default."""
+    size = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Text body").getPropertyValue("CharHeight")
+    heading = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Heading 1").getPropertyValue("CharHeight")
+    assert size != heading
+    text = doc.getText()
+    for args, at in (
+        ({"target": "end"}, 1),
+        ({"target": "beginning"}, 0),
+        ({"target": "search", "old_content": "Neighbor", "position": "after"}, 1),
+    ):
+        text.setString("Neighbor")
+        whole = text.createTextCursor()
+        whole.gotoEnd(True)
+        whole.setAllPropertiesToDefault()
+        whole.setPropertyValue("CharHeight", size)
+        res = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx), content='<p data-lo-style="Heading1">New</p>', **args
+        )
+        assert res.get("status") == "ok", (args, res)
+        para = body_paragraphs(text)[at]
+        assert (para.getString(), para.getPropertyValue("ParaStyleName")) == ("New", "Heading 1"), args
+        assert para.getPropertyValue("CharHeight") == heading, (args, para.getPropertyValue("CharHeight"))
