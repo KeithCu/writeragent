@@ -91,9 +91,9 @@ def validate_sandbox_ast(
             # checks, and CPython runs them. Refusing every other class also covers what a later Python adds.
             # The nodes without a line number (``match_case``) come after their refused statement.
             # A helper node added by a later Python version may carry no line number.
-            lineno = getattr(node, "lineno", None)
-            where = f" on line {lineno}" if lineno is not None else ""
-            return f"{type(node).__name__} is not supported{where}.", lineno
+            helper_lineno: int | None = getattr(node, "lineno", None)
+            where = f" on line {helper_lineno}" if helper_lineno is not None else ""
+            return f"{type(node).__name__} is not supported{where}.", helper_lineno
         if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.decorator_list:
             lineno = node.decorator_list[0].lineno
             return f"Decorators are not supported in the sandbox on line {lineno}.", lineno

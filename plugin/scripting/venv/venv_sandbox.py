@@ -679,21 +679,21 @@ def _called_global_stores(code: str, tree: ast.Module) -> set[str]:
                 waiting_funcs.remove(table)
                 pending_running.append(table)
                 progressed = True
-        for entry in list(waiting_methods):
-            cls_name, own_refs, own_attrs, method = entry
+        for method_entry in list(waiting_methods):
+            cls_name, own_refs, own_attrs, method = method_entry
             method_name = method.get_name()
             if (
                 method_name in own_refs
                 or method_name in own_attrs
                 or (cls_name in used and (method_name in used_attrs or _is_dunder(method_name)))
             ):
-                waiting_methods.remove(entry)
+                waiting_methods.remove(method_entry)
                 pending_running.append(method)
                 progressed = True
-        for entry in list(waiting_lambdas):
-            lambda_name, fn = entry
+        for lambda_entry in list(waiting_lambdas):
+            lambda_name, fn = lambda_entry
             if lambda_name in used or lambda_name in used_attrs:
-                waiting_lambdas.remove(entry)
+                waiting_lambdas.remove(lambda_entry)
                 absorb_uses([fn.body])
                 progressed = True
         if not progressed:
