@@ -73,6 +73,12 @@ SHAPE_CLONE_PROPS: tuple[str, ...] = (
 
 _FILL_STYLE_NAMES = {0: "none", 1: "solid", 2: "gradient", 3: "hatch", 4: "bitmap"}
 
+FILL_STYLE_PROPS: dict[str, tuple[str, str | None]] = {
+    "solid": ("FillColor", None),
+    "gradient": ("FillGradient", "FillTransparenceGradient"),
+    "hatch": ("FillHatch", None),
+}
+
 
 def fill_style_kind(val: Any) -> str:
     """Resolve FillStyle enum or int to standard kind name."""
@@ -237,16 +243,17 @@ def _fill_clone(
             warn(f"rejected {prop} on shape {shape_index}")
         elif res == "copied" and prop == "FillStyle":
             fill_kind = fill_style_kind(read_prop(src_shape, "FillStyle"))
-            if fill_kind == "gradient":
-                if copy_prop(clone, src_shape, "FillGradient") != "copied":
-                    warn(f"fill gradient not copied on shape {shape_index}")
-                else:
-                    copy_prop(clone, src_shape, "FillTransparenceGradient")
-            elif fill_kind == "hatch":
-                if copy_prop(clone, src_shape, "FillHatch") != "copied":
-                    warn(f"fill hatch not copied on shape {shape_index}")
-            elif fill_kind not in ("none", "solid"):
+            if fill_kind in ("none", "solid"):
+                continue
+            fill_spec = FILL_STYLE_PROPS.get(fill_kind)
+            if fill_spec is None:
                 warn(f"fill {fill_kind} not copied on shape {shape_index}")
+            else:
+                main_prop, extra_prop = fill_spec
+                if copy_prop(clone, src_shape, main_prop) != "copied":
+                    warn(f"fill {fill_kind} not copied on shape {shape_index}")
+                elif extra_prop is not None:
+                    copy_prop(clone, src_shape, extra_prop)
 
     graphic_shapes = 0
     graphic_reimports = 0
