@@ -10,8 +10,9 @@ module, and is never skipped. Grammar: [MS-VBAL], the VBA language specification
 
 from __future__ import annotations
 
+from dataclasses import replace
 import re
-from typing import NamedTuple, TYPE_CHECKING, TypeVar, final
+from typing import NamedTuple, TYPE_CHECKING, TypeVar, cast, final
 
 from plugin.calc.vba_import.nodes import (
     Assign,
@@ -38,6 +39,7 @@ from plugin.calc.vba_import.nodes import (
     Module,
     Name,
     NamedArg,
+    Node,
     Number,
     ObjectExpr,
     Omitted,
@@ -53,8 +55,10 @@ from plugin.calc.vba_import.nodes import (
     Unary,
     Variable,
     With,
+    children,
     key,
 )
+from plugin.framework.i18n import _
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -109,10 +113,14 @@ _NOT_LABELS = frozenset("beep do end loop next return stop wend else".split())
 # "Attribute Tax.VB_Description = …" is in exported modules; the VBA editor does not show it.
 _ATTRIBUTE_RE = re.compile(r"\s*Attribute\s+[\w.]*VB_", re.IGNORECASE)
 _CONTINUED_RE = re.compile(r"(?:^|[ \t])_[ \t]*$")
-_HEADER_RE = re.compile(r"\s*(?:(?:public|private|friend|global)\s+)?(?P<static>static\s+)?(?P<kind>sub|function|property\s+(?:get|let|set))\s+(?=(?P<name>[^\W\d]\w*))", re.IGNORECASE)
+_HEADER_RE = re.compile(r"\s*(?:(?:public|(?P<private>private)|friend|global)\s+)?(?P<static>static\s+)?(?P<kind>sub|function|property\s+(?:get|let|set))\s+(?=(?P<name>[^\W\d]\w*))", re.IGNORECASE)
 # "End Function", also behind a colon that is not in a text or a comment.
 _END_RE = re.compile(r"""(?P<before>(?:(?!\s*rem\b)(?:[^'":]|"[^"]*")*:)*)\s*end\s+(?:sub|function|property)\s*(?:'.*)?$""", re.IGNORECASE)
 _DIRECTIVE_RE = re.compile(r"\s*#\s*(?P<word>if|elseif|else|end|const)\b", re.IGNORECASE)
+# The code that reads the tree calls itself for each level of it, and Python stops at 1000 calls inside
+# each other. Operators and blocks cost three to five calls for one level; calls inside calls cost six or
+# seven, in the parser too, which reads the text before this check, so this bound does not hold them.
+_DEEPEST = 150
 
 
 def _tokens(text: str, line: int) -> Iterator[Token]:
@@ -579,7 +587,7 @@ class _Parser:
         test = LoopTest("while", self.expression())
         body = self.block(("wend",))
         self.expect("wend")
-        return Do(line, test, None, body)
+        return Do(line, test, None, body, is_while=True)
 
 
 _READERS: dict[str, Callable[[_Parser, int], Stmt]] = {
@@ -602,11 +610,35 @@ _READERS: dict[str, Callable[[_Parser, int], Stmt]] = {
 }
 
 
+def _check_depth(line: int, *nodes: Node | None) -> None:
+    """Refuse *nodes* that nest deeper than `_DEEPEST` levels. It is a loop, because it has to work on a tree that is too deep to call oneself through."""
+    level = [(node, line) for node in nodes if node is not None]
+    for _level in range(_DEEPEST):
+        level = [(child, child.line if isinstance(child, (Stmt, Branch, Case)) else at) for node, at in level for child in children(node)]
+        if not level:
+            return
+    raise VbaSyntaxError(level[0][1], _("a very long expression"))
+
+
+def _constant_value(value: Expr, is_conditional: bool) -> Expr:
+    """*value*, or a node that refuses every function that uses the constant.
+
+    The name has to stay known: without it, a constant of another module with that name would be used.
+    """
+    if is_conditional:
+        return ObjectExpr("#If", Omitted())
+    try:
+        _check_depth(0, value)
+    except VbaSyntaxError as error:
+        return ObjectExpr(error.problem.word, Omitted())
+    return value
+
+
 def _read_procedure(header: re.Match[str], lines: list[tuple[int, str]]) -> Procedure:
     """The procedure on *lines*, from its header to the line before ``End Function``."""
     first, text = lines[0]
     signature = text[header.end() :]
-    procedure = Procedure(header["kind"].split()[0].lower(), header["name"], first, is_static=bool(header["static"]))
+    procedure = Procedure(header["kind"].split()[0].lower(), header["name"], first, is_static=bool(header["static"]), is_private=bool(header["private"]))
     try:
         tokens: list[Token] = []
         for number, text in [(first, signature), *lines[1:]]:
@@ -618,7 +650,11 @@ def _read_procedure(header: re.Match[str], lines: list[tuple[int, str]]) -> Proc
         parser.signature(procedure)
         if not parser.at_statement_end():
             raise parser.fail()
-        procedure.body = parser.block()
+        _check_depth(first, *(parameter.default for parameter in procedure.params))
+        body = parser.block()
+        for statement in body:
+            _check_depth(statement.line, statement)
+        procedure.body = body
     except VbaSyntaxError as error:
         procedure.problem = error.problem
     return procedure
@@ -627,7 +663,7 @@ def _read_procedure(header: re.Match[str], lines: list[tuple[int, str]]) -> Proc
 def _read_module_line(module: Module, parser: _Parser, is_conditional: bool) -> None:
     """A line outside the procedures: options, constants, variables, DLL functions.
 
-    *is_conditional*: it stands inside ``#If``, where a constant may not be the one that is used.
+    *is_conditional*: it stands inside ``#If``, where which side counts is not known, so constants there keep their names with a refused value to still hide another module's constant.
     """
     if parser.accept("option"):
         module.compare_text = module.compare_text or parser.accept("compare", "text")
@@ -648,29 +684,36 @@ def _read_module_line(module: Module, parser: _Parser, is_conditional: bool) -> 
         parser.pos += 1  # Function or Sub
         module.dll_functions.add(key(split_type_suffix(parser.take_name())[0]))
     elif parser.accept("const"):
-        if is_conditional:
-            return
-        constants = {key(constant.name): constant for constant in parser.comma_list(parser.constant)}
+        constants = {
+            key(constant.name): replace(constant, value=_constant_value(cast("Expr", constant.value), is_conditional))
+            for constant in parser.comma_list(parser.constant)
+        }
         module.constants.update(constants)
         module.private |= set() if is_public else constants.keys()
     elif is_declaration:
         module.variables.update(key(variable.name) for variable in parser.comma_list(parser.variable))
 
 
-def _read_enum(module: Module, lines: list[str], is_private: bool) -> None:
-    """The members of an Enum are constants that count up from 0 or from the last given value. Which side of an #If counts is not known."""
-    if any(_DIRECTIVE_RE.match(text) for text in lines):
-        return
-    value: Expr | None = None
+def _read_enum(module: Module, lines: list[str], is_private: bool, is_conditional: bool) -> None:
+    """The members of an Enum are constants that count up from 0 or from the last given value.
+
+    Which side of an ``#If`` counts is not known, so inside ``#If`` or when the Enum contains ``#If``, members keep their names with a refused value to still hide another module's constant.
+    """
+    is_conditional |= any(_DIRECTIVE_RE.match(text) for text in lines)
+    start = _constant_value(Number("0"), is_conditional)  # the last value that is written out
+    steps = -1  # members since then
     for text in lines:
         parser = _Parser(list(_tokens(text, 0)))
         if parser.peek().kind != "name":
             continue
         name = parser.take().text
+        steps += 1
         if parser.accept("="):
-            value = parser.expression()
+            start, steps = _constant_value(parser.expression(), is_conditional), 0
+        if isinstance(start, Number) and start.text.isdigit():
+            value: Expr = Number(str(int(start.text) + steps))
         else:
-            value = Number("0") if value is None else Binary("+", value, Number("1"))
+            value = Binary("+", start, Number(str(steps))) if steps else start
         module.constants[key(name)] = Variable(name, "long", value=value)
         module.private |= {key(name)} if is_private else set()
 
@@ -711,8 +754,8 @@ def parse_module(name: str, text: str) -> Module:
         try:
             if block is None:
                 _read_module_line(module, _Parser(list(_tokens(line, number))), depth > 0)
-            elif block["kind"].lower() == "enum" and depth == 0:
-                _read_enum(module, members, block["private"] is not None)
+            elif block["kind"].lower() == "enum":
+                _read_enum(module, members, block["private"] is not None, depth > 0)
         except VbaSyntaxError:
             continue
     return module

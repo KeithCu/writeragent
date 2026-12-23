@@ -24,9 +24,9 @@ def _translate(*modules: str) -> dict[str, TranslatedFunction | Blocker]:
     return translate(Project([parse_module(f"Module{i}", text) for i, text in enumerate(modules)]))
 
 
-def _script(source: str) -> str:
+def _script(*modules: str) -> str:
     functions = []
-    for answer in _translate(source).values():
+    for answer in _translate(*modules).values():
         assert isinstance(answer, TranslatedFunction), answer
         functions.append(answer)
     return script(functions)
@@ -39,9 +39,9 @@ def _writeragent_imports(alias_import_state):
     register_alias_importer()
 
 
-def _run(source: str, call: str) -> Any:
+def _run(source: str, call: str, *other_modules: str) -> Any:
     """The answer of a =PY() cell with the functions in the workbook's initialization script."""
-    outcome = sandbox_run(call, init_script=_script(source), init_session_id="init:vba", init_script_hash=str(hash(source)))
+    outcome = sandbox_run(call, init_script=_script(source, *other_modules), init_session_id="init:vba", init_script_hash=str(hash((source, other_modules))))
     assert outcome["status"] == "ok", outcome
     return outcome["result"]
 
@@ -269,6 +269,8 @@ def test_answers_in_the_sandbox(body, call, expected):
         ("Function F(n As Long)\nDim i\nFor i = 1 To n: i = i + 1: Next\nEnd Function", "i changes inside its loop"),
         ("Function F(n As Long)\nDim i\nFor i = 0 To 1 Step 0.1: F = F + i: Next\nEnd Function", "Step"),
         ("Function F(n As Long)\nDo While n > 0\nFor i = 1 To 3: Exit Do: Next\nLoop\nEnd Function", "Exit Do from an inner loop"),
+        # Exit Do does not leave While … Wend but the Do around it.
+        ("Function F(n As Long)\nDo While n < 3\nn = n + 1\nWhile n < 9\nIf n = 2 Then Exit Do\nn = n + 1\nWend\nLoop\nF = n\nEnd Function", "Exit Do from an inner loop"),
         ("Function F(n As Long)\nDim a(1, 2)\nF = a(0, 0)\nEnd Function", "a(…, …)"),
         ("Function F(n As Long): F = Array(n, 2): End Function", "Array"),
         ("Function F(n As Long): F = &HFFFF: End Function", "&HFFFF"),
@@ -712,3 +714,139 @@ _IS_BLANK = 'Function IsBlank(v): IsBlank = (v = ""): End Function\n'
 )
 def test_comparing_unknown_or_text_with_single_rounds_to_single(source, call, expected):
     assert _run(source, call) == expected
+
+
+def test_a_private_function_is_not_seen_by_other_modules():
+    """Round and Trim are VBA's own ones, except in the module with a Private function of that name."""
+    one = "Private Function Round(x, n): Round = x * n: End Function\nPrivate Function Trim(x): Trim = 5: End Function\nFunction G(x): G = Round(x, 2) + Trim(x): End Function"
+    answers = _translate(one, "Function F(x): F = Round(x): End Function\nFunction H(s): H = Trim(s): End Function")
+    f, g, h = answers["f"], answers["g"], answers["h"]
+    assert isinstance(f, TranslatedFunction) and "return round(x)" in f.code and f.calls == ()
+    assert isinstance(h, TranslatedFunction) and '.strip(" ")' in h.code and h.calls == ()
+    assert isinstance(g, TranslatedFunction) and set(g.calls) == {"round", "trim"}
+
+
+def test_a_private_function_of_another_module_is_an_unknown_name():
+    answers = _translate("Private Function Net(x): Net = x * 2: End Function", "Function F(x): F = Net(x): End Function", "Function Net2(x): Net2 = x: End Function")
+    assert isinstance(answers["f"], Blocker) and answers["f"].word == "Net"
+    # A public one is seen everywhere.
+    assert isinstance(_translate("Function Net(x): Net = x * 2: End Function", "Function F(x): F = Net(x): End Function")["f"], TranslatedFunction)
+
+
+_GOOD = "Function G(x): G = x + 1: End Function\n"
+
+
+@pytest.mark.parametrize("operator", ["&", "+"])
+def test_a_very_long_expression_stops_only_its_function(operator):
+    answers = _translate(f"{_GOOD}Function F(x)\nF = {f' {operator} '.join(['x'] * 1000)}\nEnd Function\nFunction H(x): H = F(x): End Function")
+    assert isinstance(answers["g"], TranslatedFunction)
+    assert isinstance(answers["f"], Blocker) and isinstance(answers["h"], Blocker)
+
+
+def test_a_long_enum():
+    members = "\n".join(f"M{i}" for i in range(1200))
+    assert _run(f"Enum E\n{members}\nEnd Enum\n{_GOOD}Function F(x): F = x + M1199: End Function", "[f(1), g(1)]") == [1200, 2]
+
+
+def test_the_members_of_an_enum_are_plain_numbers():
+    source = "Private Const Start = 5\nEnum Step\nNone_\nFirst\nSecond\nTenth = 10\nEleventh\nFrom_ = Start\nNext_\nEnd Enum\nFunction F(x): F = x + Second + Eleventh + Next_: End Function"
+    answer = _translate(source)["f"]
+    assert isinstance(answer, TranslatedFunction)
+    assert "SECOND = 2" in answer.constants and "ELEVENTH = 11" in answer.constants
+    assert _run(source, "f(1)") == 20
+
+
+def test_exit_do_beside_a_while_loop():
+    source = "Function F(n As Long)\nDo\nWhile n < 5\nn = n + 1\nWend\nIf n > 4 Then Exit Do\nLoop\nF = n\nEnd Function"
+    assert _run(source, "[f(1), f(7)]") == [5, 7]
+
+
+# Functions with the names of VBA's own ones, which only their own module sees.
+_PRIVATE = """Private Function Trim(x): Trim = 5: End Function
+Private Function Round(x, n): Round = x * n: End Function
+Private Function Len(r): Len = r(1) + r.Rows.Count: End Function
+Private Function Val(s): Val = s: End Function
+Private Function Fix(x)
+Dim v
+If x > 0 Then v = x
+Fix = v
+End Function
+"""
+
+
+@pytest.mark.parametrize(
+    ("source", "call", "expected"),
+    [
+        ('Function F(s)\nv = Trim(s)\nF = v & "x"\nEnd Function', "f(' a ')", "ax"),
+        ("Function F(s): F = Trim(s): End Function", "f(5)", "5"),
+        ("Function F(s)\nv = Trim(s)\nF = v + 1\nEnd Function", "f(' 2 ')", 3),
+        ('Function F(s): F = Trim(s) & "x": End Function', "f(' a ')", "ax"),
+        ("Function F(x): F = Round(x) + 1: End Function", "f(2.5)", 3),
+        ('Function F(x): F = Fix(x) & "": End Function', "f(-2.5)", "-2"),
+        ("Function F(s As String, t)\nIf Val(s) = t Then F = 1 Else F = 2\nEnd Function", "[f('5', '5'), f('5', 6)]", [1, 2]),
+        ("Function F(s): F = VBA.Trim(s): End Function", "f(' a ')", "a"),
+        ("Function F(v): F = Len(v): End Function", "f('abc')", 3),
+    ],
+)
+def test_a_private_function_does_not_change_vbas_own_one_for_other_modules(source, call, expected):
+    assert _run(source, call, _PRIVATE) == expected
+
+
+@pytest.mark.parametrize(
+    "modules",
+    [
+        # VBA calls the Public one of the second module, which is refused because Python has one name for both.
+        ("Private Function Trim(x): Trim = 5: End Function", "Function Trim(x): Trim = 6: End Function", "Function F(s): F = Trim(s): End Function"),
+        # VBA calls the one of its own module.
+        ("Private Function Trim(x): Trim = 5: End Function", "Private Function Trim(x): Trim = 6: End Function\nFunction F(s): F = Trim(s): End Function"),
+    ],
+)
+def test_a_name_that_two_functions_have_is_refused_for_every_caller(modules):
+    answers = _translate(*modules)
+    assert isinstance(answers["trim"], Blocker) and answers["trim"].reason is Reason.TWICE
+    assert isinstance(answers["f"], Blocker) and answers["f"].reason is Reason.CALLS
+
+
+def test_a_caller_of_vbas_own_function_takes_what_that_one_takes():
+    """The cells that call F are checked for what Trim does with text, and not for what the Private one does."""
+    answer = _translate(_PRIVATE, "Function F(s): F = Trim(s): End Function")["f"]
+    assert isinstance(answer, TranslatedFunction) and answer.arguments == (Kind.TEXT,)
+
+
+_LONG = " + ".join(["1"] * 1000)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        f"Const C = {_LONG}\nFunction F(x): F = x + C: End Function",
+        f"Enum E\nA = {_LONG}\nB\nEnd Enum\nFunction F(x): F = x + B: End Function",
+        f"Function F(x, Optional y = {_LONG}): F = x + y: End Function",
+    ],
+    ids=["constant", "enum member", "default"],
+)
+def test_a_very_long_expression_outside_the_statements_stops_only_what_uses_it(source):
+    answers = _translate(_GOOD + source)
+    assert isinstance(answers["g"], TranslatedFunction) and isinstance(answers["f"], Blocker)
+
+
+def test_an_expression_with_a_hundred_operators_is_still_translated():
+    assert _run(f"Function F(s As String)\nF = {' & '.join(['s'] * 101)}\nEnd Function", "len(f('ab'))") == 202
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        f"Private Const C = {_LONG}",
+        f"Private Enum E\nB = {_LONG}\nC\nEnd Enum",
+        "#If Win64 Then\nPrivate Const C = 1\n#Else\nPrivate Const C = 2\n#End If",
+        "#If Win64 Then\nPrivate Enum E\nB\nC\nEnd Enum\n#End If",
+        "Private Enum E\n#If Win64 Then\nB\n#End If\nC\nEnd Enum",
+    ],
+    ids=["deep constant", "deep enum", "conditional constant", "conditional enum", "enum with directive"],
+)
+def test_a_refused_constant_still_hides_another_modules_constant(declaration):
+    first = f"{declaration}\n{_GOOD}Function F(x): F = x + C: End Function\nFunction H(x): H = F(x): End Function\n"
+    answers = _translate(first, "Public Const C = 9\n")
+    assert isinstance(answers["g"], TranslatedFunction)
+    assert isinstance(answers["f"], Blocker) and isinstance(answers["h"], Blocker)
