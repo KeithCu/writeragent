@@ -118,7 +118,6 @@ def test_insert_content_at_position_two_ranges_clears_non_collapsed_range():
 
 
 def test_open_absorb_paragraph_at_end_inserts_break_when_end_para_has_text():
-
     cursor = MagicMock()
     text = MagicMock()
     # Simulate non-empty absorb paragraph
@@ -134,7 +133,6 @@ def test_open_absorb_paragraph_at_end_inserts_break_when_end_para_has_text():
 
 
 def test_open_absorb_paragraph_at_end_inserts_break_for_image_only_paragraph():
-
     cursor = MagicMock()
     text = MagicMock()
     para = MagicMock()
@@ -156,7 +154,6 @@ def test_open_absorb_paragraph_at_end_inserts_break_for_image_only_paragraph():
 
 
 def test_open_absorb_paragraph_at_end_skips_break_when_end_para_empty():
-
     cursor = MagicMock()
     text = MagicMock()
     para = MagicMock()
@@ -172,7 +169,6 @@ def test_open_absorb_paragraph_at_end_skips_break_when_end_para_empty():
 
 
 def test_open_absorb_paragraph_at_end_opens_break_for_spaces_or_recording():
-
     cursor = MagicMock()
     text = MagicMock()
     para = MagicMock()
@@ -250,7 +246,6 @@ def test_insert_content_at_position_clear_failure_is_not_moved_to_end():
 
 
 def test_open_absorb_paragraph_at_end_raises_when_break_fails():
-
     cursor = MagicMock()
     text = MagicMock()
     para = MagicMock()

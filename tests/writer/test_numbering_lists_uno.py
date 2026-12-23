@@ -24,6 +24,7 @@ Live lock (StarWriter HTML import on a default Writer doc):
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import os
 import re
@@ -761,8 +762,6 @@ def test_unknown_list_id_starts_its_own_list_uno(ctx, doc):
 @roundtrip
 def test_list_item_with_inline_image_preserves_other_list_ids_uno(ctx, doc):
     """An inline image in one list item exports as a <div> that must still count toward list IDs."""
-    import base64
-
     png = base64.b64decode(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
     )

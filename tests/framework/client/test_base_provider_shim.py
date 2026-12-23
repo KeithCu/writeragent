@@ -10,8 +10,6 @@ from plugin.framework.client.base_provider_shim import (
     effort_payload,
     effort_value,
 )
-
-
 from plugin.framework.config_schema import WriterAgentConfig
 
 
