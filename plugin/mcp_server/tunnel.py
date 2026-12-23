@@ -990,7 +990,7 @@ def classify_tunnel_status(
         return ("reconnecting", tunnel.last_error)
     if tunnel and tunnel.is_running:
         return ("starting", None)
-    # Read once: worker threads replace _state unlocked, so a second read can see None.
+    # Read once: this runs without _lock, so a worker thread can clear last_error between two reads.
     err = tunnel.last_error if tunnel else None
     if err:
         return ("failed", err)
