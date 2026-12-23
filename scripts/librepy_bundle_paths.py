@@ -274,7 +274,7 @@ def _is_excluded(rel: str, excludes: tuple[str, ...]) -> bool:
     for pat in excludes:
         pat = _norm(pat)
         if pat.endswith("/"):
-            if rel.startswith(pat) or ("/" + pat) in rel:
+            if rel.startswith(pat):
                 return True
         elif rel == pat or rel.endswith("/" + pat):
             return True

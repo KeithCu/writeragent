@@ -1487,8 +1487,8 @@ def run_tool_error_recovery(
         return _finish(case, "FAIL", f"model never received the tool error; finish_reason={finish}; {excerpt(content, secrets)}", {})
     # 4.2 is only in the Summary/Appendix payload, so a reply that echoes the error does not pass.
     if "4.2" in content:
-        return _finish(case, "PASS", "tool error was accepted and the reply finished", {"finish_reason": finish})
-    return _finish(case, "FAIL", f"reply did not mention the missing section or the fallback: {excerpt(content, secrets)}", {"finish_reason": finish})
+        return _finish(case, "PASS", "fallback figure reported", {"finish_reason": finish})
+    return _finish(case, "FAIL", f"reply did not include 4.2: {excerpt(content, secrets)}", {"finish_reason": finish})
 
 
 def run_max_tokens_truncation(
