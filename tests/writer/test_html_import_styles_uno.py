@@ -356,3 +356,13 @@ def test_new_block_does_not_take_the_direct_size_of_its_neighbor_uno(ctx: Any, d
         para = body_paragraphs(text)[at]
         assert (para.getString(), para.getPropertyValue("ParaStyleName")) == ("New", "Heading 1"), args
         assert para.getPropertyValue("CharHeight") == heading, (args, para.getPropertyValue("CharHeight"))
+
+    res = ApplyDocumentContent().execute(
+        native_writer_tool_context(doc, ctx),
+        target="search",
+        old_content="Neighbor",
+        content=f'<p data-lo-style="Heading1"><span style="font-size:{size}pt">Asked</span></p>',
+    )
+    assert res.get("status") == "ok", res
+    run = next(iter_elements(body_paragraphs(text)[0].createEnumeration()))
+    assert (run.getString(), run.getPropertyValue("CharHeight")) == ("Asked", size)
