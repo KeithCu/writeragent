@@ -569,3 +569,51 @@ def test_code_that_does_not_need_empty_stays_plain():
 def test_the_elements_that_split_gives_stay_text(source, call, expected):
     """``Split`` gives an array of String, so ``v(0) = 5`` stores "5"."""
     assert _run(source, call) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "call", "expected"),
+    [
+        # Comparing a text-or-Empty variable with a typed number converts it to a number, also via Select Case or a copy.
+        (f"Function F(s As String)\n{_DIGITS}If t = \"\" Then\nF = \"none\"\nElseIf t > 5 Then\nF = \"big\"\nElse\nF = \"small\"\nEnd If\nEnd Function", "[f('a12'), f('a1'), f('abc')]", ["big", "small", "none"]),
+        (f"Function F(s As String)\n{_DIGITS}Select Case t\nCase 12: F = \"twelve\"\nCase Else: F = \"other\"\nEnd Select\nEnd Function", "[f('a12'), f('a1'), f('abc')]", ["twelve", "other", "other"]),
+        (f"Function F(s As String, lim As Double)\n{_DIGITS}If t > lim Then F = \"big\" Else F = \"small\"\nEnd Function", "[f('a12', 5), f('a1', 5), f('abc', 5)]", ["big", "small", "small"]),
+        (f"Function F(s As String)\n{_DIGITS}y = t\nIf y > 5 Then F = \"big\" Else F = \"small\"\nEnd Function", "[f('a12'), f('a1'), f('abc')]", ["big", "small", "small"]),
+        # Text bounds on a text-or-Empty Select Case subject still work.
+        (f"Function F(s As String)\n{_DIGITS}Select Case t\nCase \"1\" To \"3\": F = \"low\"\nCase Else: F = t\nEnd Select\nEnd Function", "[f('a2'), f('a7'), f('abc')]", ["low", "7", 0]),
+        # Numeric range bounds on an ANY argument (after an IsBlank guard) still work.
+        ("Function Grade(score)\nIf IsBlank(score) Then\nGrade = \"\"\nElse\nSelect Case score\nCase 0 To 59: Grade = \"F\"\nCase 60 To 100: Grade = \"P\"\nEnd Select\nEnd If\nEnd Function\nFunction IsBlank(v): IsBlank = (v = \"\"): End Function", "[grade(None), grade(30), grade(70)]", ["", "F", "P"]),
+        # Calculating with a function that can end without an answer is still translated.
+        (f"Function Digits(s As String)\n{_DIGITS}Digits = t\nEnd Function\nFunction G(s As String): G = Digits(s) * 2: End Function", "[g('a12'), g('abc')]", [24, 0]),
+        ("Function IsBlank(v): IsBlank = (v = \"\"): End Function\nFunction Pos(v)\nIf IsBlank(v) Then\nPos = 0\nElseIf v < 0 Then\nPos = v * -1\nElse\nPos = v\nEnd If\nEnd Function\nFunction G(v As Double): G = Pos(v) + 1: End Function", "[g(3), g(-3)]", [4, 4]),
+    ],
+)
+def test_text_or_empty_comparisons_ranges_and_numeric_calls(source, call, expected):
+    assert _run(source, call) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "target", "word"),
+    [
+        # A text-or-Empty callee cannot be tested for blank in a caller once its answer became 0.
+        (f"Function Digits(s As String)\n{_DIGITS}Digits = t\nEnd Function\nFunction G(s As String)\nIf Digits(s) = \"\" Then G = \"none\" Else G = \"some\"\nEnd Function", "g", "Digits, which can end without an answer"),
+        # A zero-for-empty answer cannot be passed to a parameter that uses it as text or Variant.
+        (_SUM_UP + "Function Show(x): Show = \"n\" & x: End Function\nFunction F(n As Long): F = Show(Total(n)): End Function", "f", "Total, which can end without an answer"),
+        # Dates and Singles stay refused as text even when unset Empty widens the variable.
+        ("Function F(x)\nDim m\nIf x > 1 Then m = DateSerial(2024, 1, 1)\ny = m\nF = \"n\" & y\nEnd Function", "f", "y as text"),
+        ("Function F(x)\nDim m\nIf x > 1 Then m = CSng(0.1)\ny = m\nF = \"n\" & y\nEnd Function", "f", "y as text"),
+        ("Function F(x)\nDim m\nIf x > 1 Then m = DateSerial(2024, 1, 1)\nF = \"n\" & m\nEnd Function", "f", "m as text"),
+        # Comparing a text-or-Empty variable with a Date stays refused.
+        (f"Function F(s As String)\n{_DIGITS}If t > DateSerial(2024, 1, 1) Then F = 1\nEnd Function", "f", ">"),
+    ],
+)
+def test_empty_edge_cases_stay_refused(source, target, word):
+    answer = _translate(source)[target]
+    assert isinstance(answer, Blocker) and answer.word == word, answer
+
+
+def test_text_or_empty_does_not_widen_other_argument_kinds():
+    flags = _translate("Function Flags(r As Range)\nFor Each c In r\nIf c > 5 Then t = t & \"x\" Else t = t & \"-\"\nNext\nFlags = t\nEnd Function")["flags"]
+    assert isinstance(flags, TranslatedFunction) and flags.arguments == (Kind.NUMBER_RANGE,)
+    digits_times = _translate(f"Function F(s As String, x)\n{_DIGITS}F = t * x\nEnd Function")["f"]
+    assert isinstance(digits_times, TranslatedFunction) and digits_times.arguments == (Kind.TEXT, Kind.NUMBER)
