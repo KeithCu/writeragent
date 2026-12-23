@@ -252,6 +252,7 @@ def test_restore_host_para_props_clears_stamped_values():
             for n in names:
                 self.reset.append(n)
                 self.direct.pop(n, None)
+            # These margin properties share Writer's RES_UL_SPACE item, so resetting one clears its siblings too.
             if set(names) & {"ParaTopMargin", "ParaBottomMargin", "ParaContextMargin"}:
                 for sib in ("ParaTopMargin", "ParaBottomMargin", "ParaContextMargin"):
                     self.direct.pop(sib, None)
