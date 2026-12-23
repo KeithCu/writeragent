@@ -166,6 +166,12 @@ def test_a_line_that_is_not_understood_refuses_only_its_function():
     assert mac.problem is not None and (mac.problem.line, mac.problem.word) == (7, "#If Mac Then")
 
 
+def test_a_very_long_expression_reports_its_own_line():
+    module = parse_module("Module1", "Function F(x)\nDim i\nFor i = 1 To 3\nx = x + 1\nx = " + " + ".join(["1"] * 400) + "\nNext\nF = x\nEnd Function\n")
+    (f,) = module.procedures
+    assert f.problem is not None and (f.problem.line, f.problem.word) == (5, "a very long expression")
+
+
 @pytest.mark.parametrize("line", ["' note: End Function", "Rem note: End Function", "x = 1: Rem note: End Function", 'x = ": End Function"'])
 def test_the_end_is_not_in_a_comment_or_a_text(line):
     module = parse_module("Module1", f"Function F()\n{line}\nF = 1: End Function ' done\nFunction G(): End Function\n")

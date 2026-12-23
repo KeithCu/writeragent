@@ -115,8 +115,9 @@ _HEADER_RE = re.compile(r"\s*(?:(?:public|(?P<private>private)|friend|global)\s+
 # "End Function", also behind a colon that is not in a text or a comment.
 _END_RE = re.compile(r"""(?P<before>(?:(?!\s*rem\b)(?:[^'":]|"[^"]*")*:)*)\s*end\s+(?:sub|function|property)\s*(?:'.*)?$""", re.IGNORECASE)
 _DIRECTIVE_RE = re.compile(r"\s*#\s*(?P<word>if|elseif|else|end|const)\b", re.IGNORECASE)
-# The code that reads the tree calls itself for each level of it, up to five calls for one level,
-# and Python stops at 1000 calls inside each other. What nests deeper than this is refused.
+# The code that reads the tree calls itself for each level of it, and Python stops at 1000 calls inside
+# each other. Operators and blocks cost three to five calls for one level; calls inside calls cost six or
+# seven, in the parser too, which reads the text before this check, so this bound does not hold them.
 _DEEPEST = 150
 
 
@@ -609,12 +610,12 @@ _READERS: dict[str, Callable[[_Parser, int], Stmt]] = {
 
 def _check_depth(line: int, *nodes: Node | None) -> None:
     """Refuse *nodes* that nest deeper than `_DEEPEST` levels. It is a loop, because it has to work on a tree that is too deep to call oneself through."""
-    level = [node for node in nodes if node is not None]
+    level = [(node, line) for node in nodes if node is not None]
     for _level in range(_DEEPEST):
-        level = [child for node in level for child in children(node)]
+        level = [(child, child.line if isinstance(child, (Stmt, Branch, Case)) else at) for node, at in level for child in children(node)]
         if not level:
             return
-    raise VbaSyntaxError(line, "a very long expression")
+    raise VbaSyntaxError(level[0][1], "a very long expression")
 
 
 def _read_procedure(header: re.Match[str], lines: list[tuple[int, str]]) -> Procedure:
