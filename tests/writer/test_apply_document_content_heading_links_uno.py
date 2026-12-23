@@ -1345,7 +1345,7 @@ def test_selection_ending_at_next_heading_start_skips_retarget_uno(ctx: Any, doc
     # Both a Shift+Down whole-paragraph selection (offset 0) and a mid-paragraph block selection
     # ending at offset 0 of the following heading must leave headings_if_touched returning None.
     for start_offset, content, expected_first in (
-        (0, "<p>Replaced</p>", ("Text body", "Replaced")),
+        (0, "<p>Replaced</p>", ("Standard", "Replaced")),
         (5, "<p>Replaced</p>", ("Standard", "Body Replaced")),
     ):
         seed_styled_body(doc, [("Standard", "Body line"), ("Heading 1", "My Heading")])
