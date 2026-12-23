@@ -65,6 +65,7 @@ from plugin.framework.uno_context import create_property_value, supports_service
 from . import field_restore, html_import_prep, html_import_styles, html_ruby, image_placeholders, record_changes, write_report
 from .edit_locks import (
     CROSSREF_BOOKMARK_PREFIXES,
+    TD_PARA_STYLE,
     direct_page_break,
     portion_only_at_char_frames,
     range_elements,
@@ -558,11 +559,6 @@ def range_table_names(text_range: Any, *, model: Any = None) -> list[str]:
     return names
 
 
-# SwHTMLParser::InsertTableContents (sw/source/filter/html/htmltab.cxx) creates every <td>
-# paragraph in this pool style (SwPoolFormatId::COLL_TABLE); a <th> paragraph gets Table Heading.
-_TD_PARA_STYLE = "Table Contents"
-
-
 def imported_table_pairs(
     text_obj: Any, old_names: Sequence[str], existing_names: frozenset[str]
 ) -> list[tuple[str, str]]:
@@ -607,7 +603,7 @@ def restore_struck_cell_styles(
                     continue
                 for para, old_para in zip(new_paras, old_paras):
                     style = old_para.getPropertyValue("ParaStyleName")
-                    if style != _TD_PARA_STYLE and para.getPropertyValue("ParaStyleName") == _TD_PARA_STYLE:
+                    if style != TD_PARA_STYLE and para.getPropertyValue("ParaStyleName") == TD_PARA_STYLE:
                         _set_para_style_preserving_direct_char(model, para, style)
 
 

@@ -236,8 +236,6 @@ def carried_field_counts(html: str) -> Counter[str]:
 
 def raise_if_unrestorable_field_spans(html: str) -> None:
     """Raise FIELD_NOT_RESTORED when *html* carries an exported field span outside HEADER_FIELD_SPECS."""
-    if not html or not _FIELD_SPAN_OPEN_RE.search(html):
-        return
     unrestorable_titles = [
         title
         for _start, _end, title, _attrs, restorable in _iter_rewritable_field_spans(html)

@@ -267,6 +267,9 @@ _HORI_FULL = 6  # text::HoriOrientation::FULL (TextTable.initialize default)
 _PARA_ADJUST_LEFT = 0
 _PARA_ADJUST_START = 5  # SvxAdjust::ParaStart (include/editeng/svxenum.hxx:79)
 _IMPORT_DEFAULT_BORDER = 18  # 0.18 mm (~0.5 pt) thin line set by TextTable.initialize
+# SwHTMLParser::InsertTableContents (sw/source/filter/html/htmltab.cxx) creates every <td>
+# paragraph in this pool style (SwPoolFormatId::COLL_TABLE); a <th> paragraph gets Table Heading.
+TD_PARA_STYLE = "Table Contents"
 
 
 def direct_break_label(kind_tag: str, val: str) -> str:
@@ -333,7 +336,7 @@ def _cell_has_formatting(tbl: Any, cell_name: str) -> bool:
         if supports_service(para, "com.sun.star.text.TextTable"):
             return True
         pstyle = _uno_prop(para, "ParaStyleName", "")
-        if isinstance(pstyle, str) and pstyle and pstyle not in ("Table Contents", "Standard"):
+        if isinstance(pstyle, str) and pstyle and pstyle not in (TD_PARA_STYLE, "Standard"):
             return True
         padj = _uno_prop(para, "ParaAdjust", _PARA_ADJUST_LEFT)
         if isinstance(padj, int) and padj not in (_PARA_ADJUST_LEFT, _PARA_ADJUST_START):
