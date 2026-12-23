@@ -175,6 +175,7 @@ class _Function:
         self.items: dict[str, list[Expr]] = {}  # what the elements of each array are set to
         self.strict: set[str] = set()  # numbers for which text is refused
         self.split_arrays: set[str] = set()  # untyped variables that only hold a String array from Split
+        self.before_empty: dict[str, set[Kind]] = {}  # what each variable held before Empty was added
         self.positive: set[str] = set()  # loop counters that are 1 or more, inside their loop
         self.local_constants: dict[str, Variable] = {}
         self.writes_numbers = False  # as text, here or in a function that it calls
@@ -189,8 +190,10 @@ class _Function:
         self.unset = read_before_set(self.body, known, self.me, self.keeps_result)  # read on some path before they are set
         self.find_kinds()
         # Whether a caller in VBA could see Empty where a cell, and the Python, has 0.
+        # For can_be_empty, every use in a caller except calculating is refused.
         no_answer = self.me in self.unset or any(isinstance(s, Return) and s.value is None for s in statements(self.body))
         self.can_be_empty = self.is_untyped(self.me) and (no_answer or Kind.ANY in self.held.get(self.me, ()))
+        # For zero_for_empty, the answer's kind is known, so only writing it as text or passing it as text/Variant is refused.
         copied_unset = any(self.is_untyped(name) and self.me in self.copies(name) for name in self.unset if name in self.names)
         copied_empty = any(self.empty_callee(s.value) is not None for s in statements(self.procedure.body) if isinstance(s, Assign) and assigned_name(s) == self.me)
         self.zero_for_empty = self.is_untyped(self.me) and (copied_unset or copied_empty)
@@ -268,10 +271,11 @@ class _Function:
         # Before it is set, a variable without a type is Empty. That counts and tests like 0, but is "" as text.
         empty = [name for name in unknown if name in self.unset and self.shows_empty(name)]
         if empty:
+            self.before_empty = self.held
             self.settle([name for name in unknown if name not in empty], dict.fromkeys(empty, Kind.ANY))
 
     def find_split_arrays(self, unknown: list[str]) -> set[str]:
-        """Untyped variables that only ever hold a String array from ``Split``."""
+        """Untyped variables that only ever hold a String array from ``Split``: VBA stores ``v(0) = 5`` as ``"5"``."""
         candidates = {name for name in unknown if name != self.me}
         found: set[str] = set()
 
@@ -304,6 +308,11 @@ class _Function:
                         changed = True
         return found
 
+    def is_text_or_empty(self, node: Expr) -> bool:
+        """Whether *node* is an untyped variable that only ever holds text or Empty."""
+        name = variable_key(node)
+        return name is not None and self.before_empty.get(name) == {Kind.TEXT}
+
     def shows_empty(self, name: str) -> bool:
         kind = self.kinds[name]
         reached = self.copies(name)
@@ -311,13 +320,13 @@ class _Function:
         if self.me in reached and kind in (Kind.TEXT, Kind.FLAG):
             return True  # a cell shows 0 for Empty
         if kind is Kind.TEXT:
-            return not uses <= {"text"}
+            return not uses <= {"text"}  # vba.number("") is an error, whereas Empty counts as 0
         return kind in (*NUMBERS, Kind.FLAG) and not uses <= {"number", "either"}
 
     def settle(self, unknown: list[str], fixed: dict[str, Kind | None] | None = None) -> None:
         """Work out what the *unknown* names hold. What is found is only added to, so that this ends."""
         self.kinds.update(dict.fromkeys(unknown) | (fixed or {}))
-        self.held = {name: set() for name in unknown}
+        self.held = {name: set() for name in unknown} | {name: self.before_empty[name] | {Kind.ANY} for name in fixed or ()}
         for name in unknown:
             self.elements.pop(name, None)
         changed = True
@@ -690,7 +699,16 @@ class _Function:
 
     def number(self, node: Expr) -> Code:
         """*node* as something to calculate with."""
-        code = self.code(node)
+        if (
+            isinstance(node, Call)
+            and (name := function_name(node.target)) is not None
+            and name in self.translator.project.functions
+            and self.kinds.get(name) is not Kind.ARRAY
+            and (name not in self.names or name == self.me)
+        ):
+            code = self.user_call(name, node.args, counts=True)
+        else:
+            code = self.code(node)
         if self.kind(node) in NUMBERS:
             return code
         if self.kind(node) is Kind.ARRAY:
@@ -729,7 +747,7 @@ class _Function:
             raise Refused(f"{empty}, which can end without an answer")
         if _whole_literal(node) is not None:
             return Code(f'"{code.text}"')
-        self.writes_numbers = True
+        self.writes_numbers |= not self.is_text_or_empty(node)
         if kind is Kind.WHOLE:
             return Code(f"str({code.text})")
         return Code(f"vba.text({code.text}, 7)" if kind is Kind.SINGLE else f"vba.text({code.text})")
@@ -812,6 +830,10 @@ class _Function:
             raise Refused(f"{_word(left)} {op} {_word(right)}")
         if kinds == {Kind.TEXT} or kinds == {Kind.FLAG} and op in ("=", "<>"):
             return Code(f"{self.code(left).at(_ADD)} {python} {self.code(right).at(_ADD)}", _COMPARE)
+        if any(self.is_text_or_empty(a) and self.kind(b) is Kind.DATE for a, b in ((left, right), (right, left))):
+            raise Refused(op)
+        if any(self.is_text_or_empty(a) and self.kind(b) in NUMBERS and not self.is_variant(b) for a, b in ((left, right), (right, left))):
+            return Code(f"{self.number(left).at(_ADD)} {python} {self.number(right).at(_ADD)}", _COMPARE)
         both_variant = self.is_variant(left) and self.is_variant(right)
         typed_text = Kind.TEXT in kinds and not self.is_variant(left if left_kind is Kind.TEXT else right)
         if typed_text and self.is_variant(right if left_kind is Kind.TEXT else left):  # a String makes the other side text
@@ -909,11 +931,12 @@ class _Function:
             return Code(f"{self.text(args[0]).at(_ATOM)}[{counter} - 1:{end}]")
         return None
 
-    def user_call(self, name: str, args: tuple[Expr, ...]) -> Code:
+    def user_call(self, name: str, args: tuple[Expr, ...], *, counts: bool = False) -> Code:
         callee = self.translator.project.functions[name][0]
         if len(args) > len(callee.params):
             raise Refused(callee.name + "()")
         changed = changed_names(callee.body)
+        prepared = self if name == self.me else self.translator.prepared(name)
         for argument, parameter in zip(args, callee.params, strict=False):
             # An element of an array is one too.
             variable = argument.target if isinstance(argument, Call) else argument.range if isinstance(argument, Cell) and argument.is_range else argument
@@ -923,10 +946,11 @@ class _Function:
             # The text of a date or a Single is not that of its number, and the function called does not know which one it gets.
             if parameter.type in (None, "variant", "string") and self.possible(argument) & _WRITTEN_OTHERWISE:
                 raise Refused(f"{_word(argument)} for {callee.name}")
+            if prepared is not None and prepared.kinds[key(parameter.name)] in (Kind.TEXT, Kind.ANY) and (empty := self.empty_callee(argument)) is not None:
+                raise Refused(f"{empty}, which can end without an answer")
             if parameter.type in (None, "variant", "string", *RANGE_TYPES):
                 self.writes_numbers |= self.kind(argument) is Kind.NUMBER or (bool(self.ranges) and self.kind(argument) is Kind.ANY)
-        prepared = self if name == self.me else self.translator.prepared(name)
-        if prepared is not None and prepared.can_be_empty:
+        if prepared is not None and prepared.can_be_empty and not counts:
             raise Refused(f"{callee.name}, which can end without an answer")
         self.calls[name] = None
         takes_range = [key(parameter.name) in self.translator.ranges[name] for parameter in callee.params]
@@ -1115,6 +1139,11 @@ class _Function:
         if not isinstance(test, Span):
             return self.comparison("=", subject, test)
         kinds = {self.kind(test.low), self.kind(test.high), self.kind(subject)}
+        if self.kind(subject) is Kind.ANY and {self.kind(test.low), self.kind(test.high)} <= NUMBERS - {Kind.SINGLE, Kind.DATE} and not self.is_variant(test.low) and not self.is_variant(test.high):
+            low, high = self.comparison(">=", subject, test.low), self.comparison("<=", subject, test.high)
+            return Code(f"{low.at(_AND)} and {high.at(_AND)}", _AND)
+        if self.is_text_or_empty(subject) and {self.kind(test.low), self.kind(test.high)} == {Kind.TEXT}:
+            return Code(f"{self.code(test.low).at(_ADD)} <= {self.text(subject).at(_ADD)} <= {self.code(test.high).at(_ADD)}", _COMPARE)
         if not (kinds <= NUMBERS - {Kind.SINGLE} or kinds == {Kind.TEXT}):
             raise Refused("Case … To")
         return Code(f"{self.code(test.low).at(_ADD)} <= {self.code(subject).at(_ADD)} <= {self.code(test.high).at(_ADD)}", _COMPARE)
