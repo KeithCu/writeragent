@@ -339,8 +339,10 @@ def _field_failure_result(
     """Return an error payload when any form field failed, else None.
 
     Every app undoes the whole batch on a field error, so the message tells the
-    caller that none of the fields are in the document and to resend the full
-    list. The payload still repeats each field result.
+    caller that none of the fields are in the document and how to retry.
+    ``form_generate`` callers send only a description, so they are told to call
+    it again or use ``form_create``; ``form_create`` callers are told to resend
+    the full list. The payload still repeats each field result.
     """
     bits: list[str] = []
     for res, name in zip(results, names):
@@ -353,9 +355,13 @@ def _field_failure_result(
     shown = "; ".join(bits[:5])
     if len(bits) > 5:
         shown += "; ..."
+    if action == "form_generate":
+        retry = "call form_generate again or build the fields with form_create."
+    else:
+        retry = "fix the failed entries and send the full list again."
     kept = (
         "The whole batch was undone, so none of these fields (including those marked ok) are in "
-        "the document; fix the failed entries and send the full list again."
+        f"the document; {retry}"
     )
     return make_tool_error(
         f"{action}: {len(bits)} of {len(results)} fields failed. {shown}. {kept}",

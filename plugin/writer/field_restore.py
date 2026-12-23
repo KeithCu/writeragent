@@ -286,15 +286,17 @@ def _parse_uno_locale(tag: str) -> Any:
     clean = tag.strip()
     parts = clean.split("-")
     loc: Any = uno.createUnoStruct("com.sun.star.lang.Locale")
-    # LibreOffice stores BCP-47 tags with a script subtag or >2 subtags as Language="qlt", Variant=tag.
-    if len(parts) > 2 or (len(parts) == 2 and len(parts[1]) == 4):
-        loc.Language = "qlt"
-        loc.Country = ""
-        loc.Variant = clean
+    # Plain language or language-REGION (REGION = two ASCII letters) is stored as Language/Country;
+    # any other tag (es-419, zh-Hant, three or more subtags) is stored as Language="qlt", Variant=tag,
+    # matching LanguageTagImpl::convertBcp47ToLocale (i18nlangtag/source/languagetag/languagetag.cxx).
+    if len(parts) == 1 or (len(parts) == 2 and len(parts[1]) == 2 and parts[1].isascii() and parts[1].isalpha()):
+        loc.Language = parts[0]
+        loc.Country = parts[1] if len(parts) == 2 else ""
+        loc.Variant = ""
         return loc
-    loc.Language = parts[0] if parts else ""
-    loc.Country = parts[1] if len(parts) > 1 else ""
-    loc.Variant = ""
+    loc.Language = "qlt"
+    loc.Country = ""
+    loc.Variant = clean
     return loc
 
 

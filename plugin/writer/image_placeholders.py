@@ -605,7 +605,7 @@ def _exported_frame_inners(model: Any, ctx: Any) -> dict[str, str]:
         exported = document_to_content(model, ctx, scope="full", include_images=False)
     except Exception as exc:
         reraise_if_disposed(exc)
-        log.debug("image_placeholders: could not export frame skeletons: %s", exc)
+        log.exception("image_placeholders: could not export frame skeletons")
         return {}
     by_id: dict[str, str] = {}
     dup_ids: set[str] = set()
