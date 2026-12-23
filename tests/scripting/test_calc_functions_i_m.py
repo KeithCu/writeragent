@@ -987,15 +987,17 @@ def test_the_empty_cell_a_lookup_found_is_zero_as_a_criterion(found):
 
 def test_the_empty_cell_that_vlookup_found_is_the_value_zero():
     # LibreOffice 26.2: VLOOKUP gives a value, so MATCH finds a 0, NPV has a period for it and ISEVEN is TRUE.
-    # INDEX gives a reference to the empty cell, which finds nothing and is skipped by NPV.
+    # XMATCH uses GetRawStackType and does not match 0. INDEX gives a reference, which finds nothing and is skipped by NPV.
     empty = _empty_from_a_lookup()
     cells = CalcRange([[5.0, 50.0], [0.0, 60.0]])
     keys = CalcRange([[5.0], [0.0]])
-    assert calc.xmatch(empty["vlookup"], keys, 0) == 2
+    assert calc.match(empty["vlookup"], keys, 0) == 2
+    assert calc.isna(calc.xmatch(empty["vlookup"], keys, 0))
     assert calc.vlookup(empty["vlookup"], cells, 2, 0) == 60
     assert calc.lookup(empty["vlookup"], CalcRange([[0.0], [5.0]]), CalcRange([[60.0], [50.0]])) == 60
     assert calc.npv(0.1, empty["vlookup"], 100) == pytest.approx(82.6446280991735)
     assert calc.iseven(empty["vlookup"]) is True
+    assert calc.isna(calc.match(empty["index"], keys, 0))
     assert calc.isna(calc.xmatch(empty["index"], keys, 0))
     assert calc.isna(calc.lookup(empty["index"], CalcRange([[0.0], [5.0]]), CalcRange([[60.0], [50.0]])))
     assert calc.npv(0.1, empty["index"], 100) == pytest.approx(90.9090909090909)

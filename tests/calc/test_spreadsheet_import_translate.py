@@ -28,7 +28,7 @@ from plugin.scripting.venv.venv_sandbox import CellNamespace
 from plugin.calc.spreadsheet_import.preprocess import normalize_lo_formula_for_parse
 from plugin.calc.spreadsheet_import.translate import FUNCTION_EMITTERS, TranslationError, translate_formula
 from tests.calc.import_data import BLANK, cell_data, with_blank_flags
-from plugin.scripting.venv.calc_functions_util import nan_error_code
+from plugin.scripting.venv.calc_functions_util import CalcErrorValue, nan_error_code
 from plugin.scripting.venv.doc_settings import DocSettings, reset_doc_settings, set_doc_settings
 import pytest
 
@@ -1279,12 +1279,28 @@ def test_translate_lookup_ifs_switch_miss_is_na():
         ('=SWITCH(A1;"X";1;"y";2;3)', "x", 1),
         ('=SWITCH(LEFT(A1;1);"y";1;0)', "YES", 1),
         ('=SWITCH(A1;"no";1;2)', "YES", 2),
-        # An empty cell is "" and not 0.
+        # An empty cell is "" and not 0, even when no case is "".
         ('=SWITCH(A1;"";"blank";0;"zero";"other")', None, "blank"),
         ('=SWITCH(A1;0;"zero";"";"blank")', None, "blank"),
-        # The value decides: next to a number, the text "5" is 5, and next to a text, 5 is "5".
+        ('=SWITCH(A1;0;"zero";1;"one";"other")', None, "other"),
+        ('=SWITCH(A1;"x";1;0;"zero";"other")', None, "other"),
+        # The value decides: next to a number, text is read as a number or date; next to text, numbers become text.
         ('=SWITCH(A1;"5";"t";5;"n";"other")', 5.0, "t"),
         ('=SWITCH(A1;5;"n";"5";"t";"other")', "5", "n"),
+        ('=SWITCH(A1;1;"one";"other")', "1", "one"),
+        ('=SWITCH(LEFT(A1;1);1;"one";2;"two";"other")', "1abc", "one"),
+        ('=SWITCH(A1;UPPER("yes");"y";"other")', "yes", "y"),
+        ('=SWITCH(A1;"2024-01-15";"launch";"other")', 45306.0, "launch"),
+        # Quoted error-spelled text is text, not an error.
+        ('=SWITCH(A1;"#N/A";"missing";"ok")', "hello", "ok"),
+        ('=SWITCH(A1;"#N/A";"missing";"ok")', "#N/A", "missing"),
+        ('=LEN(SWITCH(A1;"#N/A";"abcd";"ok"))', "#N/A", 4.0),
+        # TRUE() is the number 1 in Calc, so its text is "1", not "TRUE".
+        ('=SWITCH(A1;"x";1;TRUE();2;3)', "TRUE", 3),
+        # Numeric SWITCH behavior (empty cell does not match 0, numbers match normally).
+        ("=SWITCH(A1;1;10;2;20;0)", 1.0, 10),
+        ("=SWITCH(A1;1;10;2;20;0)", 2.0, 20),
+        ("=SWITCH(A1;1;10;2;20;0)", None, 0),
     ],
 )
 def test_switch_compares_like_calc(formula, cell, expected):
@@ -1297,8 +1313,64 @@ def test_switch_compares_like_calc(formula, cell, expected):
     assert ns["result"] == expected
 
 
-def test_switch_with_only_numbers_stays_plain():
-    assert translate_formula("=SWITCH(A1;1;10;2;20;0)", "C1").code == "(10 if data == 1 else (20 if data == 2 else 0))"
+def test_switch_multi_arg_errors_and_ranges():
+    def _eval(formula: str, data: object) -> object:
+        res = translate_formula(formula, "C1")
+        assert res.ok and res.code is not None
+        ns: dict[str, object] = {"data": data, "np": np, "calc": calc}
+        exec(f"result = {res.code}", ns)
+        return ns["result"]
+
+    table = CalcRange([[1.0, 10.0], [2.0, None], [3.0, 30.0]])
+    col = CalcRange([[10.0], [None], [30.0]])
+    words = CalcRange([["x"], ["b"], ["c"]])
+
+    # Cell-to-cell case-insensitive text, approxEqual floats, and blank cell case as 0.
+    assert _eval('=SWITCH(A1;B1;"y";"other")', [CalcRange([["yes"]]), CalcRange([["YES"]])]) == "y"
+    assert _eval('=SWITCH(A1+B1;0.3;"y";"other")', [0.1, 0.2]) == "y"
+    assert _eval('=SWITCH(A1;B1;"blank-case";"other")', [CalcRange([[0.0]]), CalcRange([[None]])]) == "blank-case"
+    assert _eval('=SWITCH(A1;B1;"blank-case";"other")', [CalcRange([[5.0]]), CalcRange([[None]])]) == "other"
+
+    # VLOOKUP empty is the value 0; INDEX empty is "".
+    assert _eval('=SWITCH(VLOOKUP(2;A1:B3;2;0);0;"zero";"x";1;"other")', table) == "zero"
+    assert _eval('=SWITCH(INDEX(B1:B3;2);0;"zero";"";"blank";"other")', col) == "blank"
+    assert _eval('=SWITCH(INDEX(B1:B3;2);"";"blank";0;"zero";"other")', col) == "blank"
+    with pytest.raises(ValueError):
+        _eval('=SWITCH(VLOOKUP(2;A1:B3;2;0);"";"blank";0;"zero";"other")', table)
+
+    # Non-matching error case is skipped for non-empty text, but surfaces for empty text or empty cell.
+    assert _eval('=SWITCH(A1;"x";1;INDEX(D1:D2;9);2;3)', [CalcRange([["hello"]]), CalcRange([[1.0], [2.0]])]) == 3
+    with pytest.raises(CalcErrorValue):
+        _eval('=SWITCH(A1;"x";1;INDEX(D1:D2;9);2;3)', [CalcRange([[""]]), CalcRange([[1.0], [2.0]])])
+    with pytest.raises(CalcErrorValue):
+        _eval('=SWITCH(A1;"x";1;INDEX(D1:D2;9);2;3)', [CalcRange([[None]]), CalcRange([[1.0], [2.0]])])
+
+    # Switched error propagates (instead of returning default), so IFERROR catches it.
+    with pytest.raises(CalcErrorValue):
+        _eval('=SWITCH(VLOOKUP(9;A1:B3;2;0);"x";1;"none")', table)
+    with pytest.raises(CalcErrorValue):
+        _eval('=SWITCH(VLOOKUP(9;A1:B3;2;0);10;1;"none")', table)
+    with pytest.raises(CalcErrorValue):
+        _eval('=SWITCH(INDEX(A1:A3;9);"x";1;"none")', words)
+    assert _eval('=IFERROR(SWITCH(VLOOKUP(9;A1:B3;2;0);"x";1;"none");"caught")', table) == "caught"
+
+    # Number 0 against non-numeric text case raises (#VALUE! in Calc), while nonzero skips it.
+    with pytest.raises(ValueError):
+        _eval('=SWITCH(A1;"yes";1;"no";2;3)', CalcRange([[0.0]]))
+    with pytest.raises(ValueError):
+        _eval('=SWITCH(A1;"";"blank";0;"zero";"other")', CalcRange([[0.0]]))
+    assert _eval('=SWITCH(A1;"yes";1;"no";2;3)', CalcRange([[5.0]])) == 3
+
+    # Multi-cell range as switched value or case raises rather than silently falling through.
+    with pytest.raises(TypeError):
+        _eval('=SWITCH(A1:A3;"x";1;3)', words)
+    with pytest.raises(TypeError):
+        _eval('=SUMPRODUCT(SWITCH(A1:A3;"x";1;3))', words)
+    with pytest.raises(TypeError):
+        _eval('=SWITCH(A1;B1:B3;"y";"x";1;"other")', [CalcRange([["b"]]), CalcRange([["b"], ["q"], ["c"]])])
+
+
+def test_switch_logical_stays_plain():
     assert translate_formula('=SWITCH(TRUE();A1>3;"big";"small")', "C1").code == "('big' if True == (data > 3) else 'small')"
 
 

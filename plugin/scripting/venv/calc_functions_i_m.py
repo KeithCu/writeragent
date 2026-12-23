@@ -73,6 +73,7 @@ from .calc_functions_util import (
 )
 from .calc_functions_d_h import duration
 from .calc_functions_n_s import slope
+from .calc_functions_t_z import xmatch
 from .coerce import HiddenEmptyCell, is_blank_value
 
 
@@ -139,6 +140,7 @@ __all__ = [
     "lognormdist",
     "lookup",
     "mask",
+    "match",
     "matches",
     "max_or_zero",
     "maxa",
@@ -874,6 +876,12 @@ def lookup(lookup_val: Any, *args: Any) -> Any:
     if best_idx is None or best_idx >= len(result):
         return "#N/A"
     return found_cell(result[best_idx], args[-1], HiddenEmptyCell)
+
+
+def match(lookup_val: Any, lookup_arr: Any, match_mode: int | float = 0) -> float | str:
+    """Calc MATCH (ScMatch, interpr1.cxx): like xmatch, except an empty VLOOKUP/HLOOKUP/LOOKUP
+    result is the value 0 (GetStackType reports ScEmptyCellToken as svDouble)."""
+    return xmatch(aggregate_value(lookup_val), lookup_arr, match_mode)
 
 
 def _a_extreme(args: tuple[Any, ...], reduce: Callable[[np.ndarray], Any]) -> float:

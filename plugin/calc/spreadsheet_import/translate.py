@@ -546,17 +546,14 @@ def _fold_if(pairs: list[str], default: str, cond_of: Callable[[str], str]) -> s
     return res
 
 
-def _emit_switch(args: list[str]) -> str:
+def _emit_switch(args: list[str], *, plain: bool = False) -> str:
     expr = args[0]
     pairs = args[1:]
     if len(pairs) % 2 == 1:
         default, cases = pairs[-1], pairs[:-1]
     else:
         default, cases = "calc.na()", pairs
-    # A text literal case needs Calc's SWITCH comparison (case-insensitive text, and value-driven
-    # coercion between "5" and 5); numeric/logical cases keep plain == so generated code stays short.
-    use_helper = any(v[:1] in ("'", '"') or v.startswith("calc.literal_text(") for v in cases[::2])
-    cond = (lambda val: f"calc.is_case({expr}, {val})") if use_helper else (lambda val: f"{expr} == {val}")
+    cond = (lambda val: f"{expr} == {val}") if plain else (lambda val: f"calc.is_case({expr}, {val})")
     return _fold_if(cases, default, cond)
 
 
@@ -834,7 +831,7 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
     if name in _BRANCH_ARGS and _needs_literal_text(state):
         # A branch's quoted "#N/A" is text, so SUM(IF(A1>0;"#N/A";0)) is #VALUE! and LEN(IF(A1>0;"#N/A";"ok")) is 4.
         for i in range(len(arg_nodes))[_BRANCH_ARGS[name]]:
-            if _is_error_spelled_text(arg_nodes[i]):
+            if i not in text_positions and _is_error_spelled_text(arg_nodes[i]):
                 args[i] = f"calc.literal_text({args[i]})"
     if name in _SUM_LIKE:
         args = [_sum_argument(code, arg, len(arg_nodes) > 1) for code, arg in zip(args, arg_nodes)]
@@ -863,7 +860,12 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
         for i in range(len(arg_nodes))[_LAZY_ARGS[name]]:
             if isinstance(arg_nodes[i], (FunctionNode, OperatorNode)):
                 args[i] = f"lambda: {args[i]}"
-    code = emitted(args)
+    if name == "SWITCH" and first is not None and _yields_logical(first):
+        if len(args) < 2:
+            raise TranslationError("UNSUPPORTED_ARITY", f"SWITCH expects >=2 args, got {len(args)}")
+        code = _emit_switch(args, plain=True)
+    else:
+        code = emitted(args)
     if name == "INDEX" and _index_gives_sumx_reference(node, state):
         # INDEX returns a plain list, so a reference it gives loses its cell types: pass it as a range.
         code = f"calc.ref_cells({code})"
@@ -885,11 +887,13 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
 
 def _text_arg_positions(name: str, node: FunctionNode) -> list[int]:
     if name == "SWITCH":
-        # When a case is "", pass the switched cell as A1:A1 so an empty cell arrives as None, not 0.
-        cases = list(node.args or [])[1:]
-        if len(cases) % 2 == 1:
-            cases = cases[:-1]
-        return [0] if any(_is_empty_text(c) for c in cases[::2]) else []
+        arg_nodes = list(node.args or [])
+        if not arg_nodes or _yields_logical(arg_nodes[0]):
+            return []
+        # Switched value (0) and every case position: cells arrive as A1:A1, quoted error text
+        # becomes literal_text, and logical cases like TRUE() become 1.0/0.0 as in Calc.
+        case_end = 1 + 2 * ((len(arg_nodes) - 1) // 2)
+        return [0, *range(1, case_end, 2)]
     if name not in _TEXT_ARGS:
         return []
     count = len(node.args or [])
@@ -1068,7 +1072,7 @@ def _emit_match(args: list[str]) -> str:
     mode = "-1" if len(args) == 2 else _MATCH_MODES.get(args[2])
     if mode is None:
         raise TranslationError("UNSUPPORTED_FUNCTION", "MATCH type must be a literal 1, 0 or -1")
-    return f"calc.xmatch({args[0]}, {args[1]}, {mode})"
+    return f"calc.match({args[0]}, {args[1]}, {mode})"
 
 
 def _arity(name: str, lo: int, hi: int | None, build: Callable[[list[str]], str]) -> Callable[[list[str]], str]:

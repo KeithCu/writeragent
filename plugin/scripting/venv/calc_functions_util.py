@@ -219,8 +219,9 @@ def cell_float(val: Any) -> float:
 
 
 def aggregate_value(val: Any) -> Any:
-    """``val`` as SUM, AVERAGE or AND counts it when a lookup found an empty cell: INDEX and XLOOKUP give a
-    reference, which is skipped (None), VLOOKUP, HLOOKUP and LOOKUP a value, which is 0."""
+    """``val`` as SUM, AVERAGE, AND, NPV, MATCH, VLOOKUP, HLOOKUP, LOOKUP and SWITCH read an empty
+    cell a lookup found: INDEX and XLOOKUP give a reference (None), while VLOOKUP, HLOOKUP and
+    LOOKUP give a value (0.0)."""
     return val if not isinstance(val, EmptyCell) else 0.0 if isinstance(val, HiddenEmptyCell) else None
 
 
@@ -1667,16 +1668,16 @@ def npf_result(kind: str, *args: Any) -> float:
 
 
 def _annuity_number(val: Any) -> float:
-    """An annuity argument as GetDouble reads it: the text TRUE or FALSE is 1 or 0 and numeric
-    text such as "0.01" or "1,000" is its number (PMT("0.01";"12";"200";"-300";"TRUE") works in
-    Calc). Other text raises ValueError, shown as #VALUE!."""
+    """An annuity argument as GetDouble reads it: the text TRUE or FALSE is 1 or 0 and numeric or
+    date text such as "0.01", "1,000" or "2024-01-15" is its number (PMT("0.01";"12";"200";"-300";"TRUE")
+    works in Calc). Other text raises ValueError, shown as #VALUE!."""
     unwrapped = cell_value(val)
     if isinstance(unwrapped, str):
         text = unwrapped.strip()
         logical = _LOGICAL_TEXT.get(text.upper())
         if logical is not None:
             return logical
-        parsed = parse_number_text(text, for_value=True) if text else None
+        parsed = text_to_serial(text)
         if parsed is None:
             raise ValueError(f"not a number: {unwrapped!r}")
         return parsed
@@ -2186,6 +2187,8 @@ def sorted_lookup(lookup_val: Any, keys: Sequence[Any], *, by_row: bool = True) 
 
 def _parse_criterion(crit: Any) -> Callable[[Any], bool]:
     """Parse an Excel/Calc condition (e.g. '>5', '<=10', '<>apple', '*item*', '=') into a matcher callable."""
+    # ScCountIf (interpr1.cxx) falls to default (fVal = 0.0) for an empty referenced cell as well as
+    # ScEmptyCellToken, so both INDEX and VLOOKUP empty results match 0 rather than blank cells.
     crit = 0.0 if isinstance(crit, EmptyCell) else cell_value(crit)
     if is_blank_input(crit):
         return is_blank_input
@@ -2432,20 +2435,49 @@ def compare_cells(a: Any, b: Any) -> int | Any:
     return -1 if x < y else 1
 
 
+def _is_computed_error(val: Any) -> bool:
+    """True for a NaN or CalcErrorToken; plain strings (cell text such as "#N/A") are not errors here."""
+    return isinstance(val, CalcErrorToken) or (isinstance(val, (float, np.floating)) and math.isnan(float(val)))
+
+
 def is_case(value: Any, case: Any) -> bool:
     """One SWITCH comparison (ScSwitch_MS, sc/source/core/tool/interpr8.cxx).
 
     ``value`` decides the type: text or an empty cell compares case-insensitively as text
-    (even when the document is case sensitive), converting ``case`` to text; a number compares
-    with ``_approx_equal``, reading a text ``case`` as a number.
+    (even when the document is case sensitive), converting ``case`` to text; a number (including
+    an empty cell from VLOOKUP/HLOOKUP/LOOKUP) compares with ``_approx_equal``, reading a text
+    ``case`` as a number or date. A non-matching error or non-numeric text case is skipped, except
+    against 0 or "" where Calc's fallback 0.0/"" matches and surfaces the error.
     """
-    val = cell_value(value)
+    val = cell_value(aggregate_value(value))
+    if _is_computed_error(val):
+        raise CalcErrorValue(val)
+    case_val = cell_value(case)
+    if is_range_like(val) or is_range_like(case_val):
+        raise TypeError("expected scalar values in SWITCH, not a multi-cell range or array")
     if val is None or isinstance(val, str):
-        return ("" if val is None else val).casefold() == py_str(case).casefold()
-    try:
-        return _approx_equal(float(val), _annuity_number(case))
-    except (ValueError, TypeError, OverflowError):
+        left_text = "" if val is None else val
+        try:
+            right_text = py_str(case)
+        except CalcErrorValue:
+            if left_text == "":
+                raise
+            return False
+        return left_text.casefold() == right_text.casefold()
+    left_num = float(val)
+    if case_val is None:
+        return _approx_equal(left_num, 0.0)
+    if _is_computed_error(case_val):
+        if left_num == 0.0:
+            raise CalcErrorValue(case_val)
         return False
+    try:
+        right_num = _annuity_number(case)
+    except (ValueError, OverflowError):
+        if left_num == 0.0:
+            raise
+        return False
+    return _approx_equal(left_num, right_num)
 
 
 def is_range_like(arg: Any) -> bool:

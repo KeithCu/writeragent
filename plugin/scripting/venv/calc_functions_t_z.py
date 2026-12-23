@@ -32,9 +32,9 @@ from .calc_functions_util import (
     NA_NAN,
     OMITTED,
     VALUE_NAN,
+    aggregate_value,
     approx_floor,
     approx_value,
-    aggregate_value,
     argument_error,
     as_2d,
     as_nonzero,
@@ -1020,7 +1020,7 @@ def xmatch(lookup_val: Any, lookup_arr: Any, match_mode: int | float = 0, search
     if modes is None:
         return ILLEGAL_PARAMETER_NAN
     mm, sm = modes
-    lookup_val = cell_value(aggregate_value(lookup_val))
+    lookup_val = cell_value(lookup_val)
     err = first_error([lookup_val])
     if err is not None:
         return err
