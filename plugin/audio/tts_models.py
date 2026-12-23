@@ -584,9 +584,7 @@ def _download_piper_pair(
 
 
 def _piper_pair_ready(onnx: str, json_path: str) -> bool:
-    return _file_meets_min(onnx, PIPER_ONNX_MIN_BYTES) and _file_meets_min(
-        json_path, PIPER_JSON_MIN_BYTES
-    )
+    return _piper_missing_bytes(onnx, json_path) == 0
 
 
 def _piper_missing_bytes(onnx: str, json_path: str) -> int:
