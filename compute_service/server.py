@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
-    from compute_service.formula_mirror import CellMirror
+    from compute_service.formula_mirror import GeometricSessionManager
 
 # Ensure repo root is on sys.path to resolve plugin.* / compute_service imports
 _PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -703,7 +703,7 @@ def _admit_cells(
     start_response: Any,
     route: _Route,
 ) -> tuple[_Admission | None, list[bytes] | None]:
-    """Read and parse a JSON body for ``/v1/cells/sync`` or ``/v1/cells/results``."""
+    """Read and parse a JSON body for ``/v1/session/sync`` or ``/v1/session/results``."""
     raw_body, err_resp = _read_request_body(environ, settings, start_response)
     if err_resp is not None:
         return None, err_resp
@@ -960,7 +960,7 @@ def _handle_cells_sync(
     settings: ComputeSettings,
     admission: _Admission,
     *,
-    get_mirror: Callable[[], CellMirror],
+    get_mirror: Callable[[], GeometricSessionManager],
 ) -> list[bytes]:
     req = admission.parsed
     assert isinstance(req, CellsSyncRequest)
@@ -994,7 +994,7 @@ def _handle_cells_results(
     settings: ComputeSettings,
     admission: _Admission,
     *,
-    get_mirror: Callable[[], CellMirror],
+    get_mirror: Callable[[], GeometricSessionManager],
 ) -> list[bytes]:
     del settings
     req = admission.parsed
@@ -1022,18 +1022,18 @@ def create_wsgi_app(
     reset_fn: ResetFn | None = None,
     semaphore: threading.Semaphore | None = None,
     poll_semaphore: threading.Semaphore | None = None,
-    mirror: CellMirror | None = None,
+    mirror: GeometricSessionManager | None = None,
 ) -> Callable[[dict[str, Any], Any], list[bytes]]:
     """Build a WSGI app bound to *settings* (and optional test hooks).
 
-    The pools and cell mirror are imported on first use so the HTTP, config and
+    The pools and geometric session manager are imported on first use so the HTTP, config and
     auth layer does not load the process-pool stack (``process_worker``,
     ``warm_child``, ``managed_subprocess``). Each execute and reset resolves
     the current pool.
 
-    Execute (isolated or sticky), session reset, vision, and ``/v1/cells/sync``
+    Execute (isolated or sticky), session reset, vision, and ``/v1/session/sync``
     share one semaphore of ``admission_permits`` (listeners minus two, so
-    ``GET /health`` always has a listener). Long-polling ``/v1/cells/results``
+    ``GET /health`` always has a listener). Long-polling ``/v1/session/results``
     uses its own ``poll_semaphore`` (default ``results_poll_permits``) so
     waiting polls never starve syncs or executes. Execute and vision wait until
     the clamped ``timeout_ms`` (the pool default when it is omitted); session
@@ -1045,7 +1045,7 @@ def create_wsgi_app(
     permits = semaphore if semaphore is not None else threading.Semaphore(admission_permits(settings))
     poll_permits = poll_semaphore if poll_semaphore is not None else threading.Semaphore(results_poll_permits(settings))
     mirror_lock = threading.Lock()
-    resolved_mirror: CellMirror | None = mirror
+    resolved_mirror: GeometricSessionManager | None = mirror
 
     def _current_formula_pool() -> Any:
         # Resolve the pool on each call. shutdown_formula_pool() can replace
@@ -1062,13 +1062,13 @@ def create_wsgi_app(
             return reset_fn
         return _current_formula_pool().reset_session
 
-    def _get_mirror() -> CellMirror:
+    def _get_mirror() -> GeometricSessionManager:
         nonlocal resolved_mirror
         if resolved_mirror is not None:
             return resolved_mirror
         with mirror_lock:
             if resolved_mirror is None:
-                resolved_mirror = _formula_mirror().CellMirror(_current_formula_pool, settings)
+                resolved_mirror = _formula_mirror().GeometricSessionManager(_current_formula_pool, settings)
             return resolved_mirror
 
     routes: dict[str, _Route] = {
@@ -1096,13 +1096,13 @@ def create_wsgi_app(
             busy_code=ec.VISION_POOL_BUSY,
             busy_message="All vision workers are currently busy.",
         ),
-        "/v1/cells/sync": _Route(
+        "/v1/session/sync": _Route(
             _admit_cells,
             partial(_handle_cells_sync, get_mirror=_get_mirror),
             default_timeout_sec=settings.default_timeout_sec,
             parse=parse_cells_sync,
         ),
-        "/v1/cells/results": _Route(
+        "/v1/session/results": _Route(
             _admit_cells,
             partial(_handle_cells_results, get_mirror=_get_mirror),
             default_timeout_sec=settings.results_poll_sec,
@@ -1160,7 +1160,7 @@ def run_server(settings: ComputeSettings) -> None:
             print(f"Failed to bind {settings.host}:{settings.port}: {exc}", file=sys.stderr)
             raise
         server.max_body_bytes = settings.max_body_bytes
-        mirror = _formula_mirror().CellMirror(lambda: _formula_pool().get_formula_pool(settings), settings)
+        mirror = _formula_mirror().GeometricSessionManager(lambda: _formula_pool().get_formula_pool(settings), settings)
         server.set_app(create_wsgi_app(settings, mirror=mirror))
 
         shutdown_signals_received = 0
