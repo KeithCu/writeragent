@@ -501,6 +501,8 @@ def test_unstyled_blocks_keep_the_old_paragraph_style_uno(ctx: Any) -> None:
         ("cell", "Standard", "<p>New <b>one</b>.</p><p>New two.</p>", ["Standard", "Standard"]),
         ("cell", "Standard", "<p>New one.</p><h2>New two</h2>", ["Standard", "Heading 2"]),
         ("body", "Caption", "<p>New one.</p>", ["Caption"]),
+        ("body", "Caption", "<div>New <b>one</b>.</div><p>New two.</p>", ["Caption", "Caption"]),
+        ("body", "Caption", '<div>New one.<p data-lo-style="Quotations">New two.</p>New three.</div>', ["Caption", "Quotations", "Caption"]),
         ("body", "Caption", '<p>New one.</p><p data-lo-style="Quotations">New two.</p>', ["Caption", "Quotations"]),
         # A heading is read as <h2>, so <p> in its place asks for body text.
         ("body", "Heading 2", "<p>New one.</p>", ["Text body"]),

@@ -1569,3 +1569,14 @@ def test_fill_host_styles_names_only_plain_blocks() -> None:
     assert [r.style for r in fill(records, [None, body, body, in_list, body, body])] == [
         None, None, "Caption", "List Paragraph", None, "Standard",
     ]
+
+
+def test_text_directly_in_a_div_takes_its_own_slot():
+    """StarWriter makes a paragraph of it, so the blocks after it stay in step."""
+    from plugin.writer.html_import_styles import block_slot_insert_offsets, extract_block_lo_styles
+
+    html = '<div>Intro <b>now</b><p data-lo-style="Quotations">Said</p>After</div><div><p data-lo-style="Caption">Last</p></div>'
+    records = extract_block_lo_styles(html).records
+    assert [record.style for record in records] == [None, "Quotations", None, "Caption"]
+    offsets, _saw_table = block_slot_insert_offsets(html)
+    assert [html[at : at + 5] for at in offsets if at is not None] == ["Intro", "Said<", "After", "Last<"]
