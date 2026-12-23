@@ -23,8 +23,6 @@ from tests.writer.streamed_fakes import (
 
 
 def test_empty_append_finish_closes_undo():
-    from plugin.writer.streamed_edit import WriterStreamedAppendSession
-
     undo = MagicMock()
     doc = MagicMock()
     with (
@@ -141,7 +139,6 @@ def test_streamed_plain_mode_retargets_even_after_write_error():
 @pytest.mark.parametrize("preserve_paragraph_breaks", [False, True])
 def test_streamed_rewrite_rejects_lone_surrogate_chunk(preserve_paragraph_breaks: bool) -> None:
     from plugin.framework.errors import WriterAgentException
-    from plugin.writer.streamed_edit import WriterStreamedRewriteSession
 
     doc = MagicMock()
     doc.getPropertyValue.return_value = False
@@ -171,7 +168,6 @@ def test_streamed_rewrite_rejects_lone_surrogate_chunk(preserve_paragraph_breaks
 
 def test_streamed_append_rejects_lone_surrogate_chunk() -> None:
     from plugin.framework.errors import WriterAgentException
-    from plugin.writer.streamed_edit import WriterStreamedAppendSession
 
     doc = MagicMock()
     doc.getPropertyValue.return_value = False

@@ -1,4 +1,5 @@
 import gc
+import threading
 from plugin.framework.event_bus import EventBus, get_event_bus
 
 def test_subscribe_emit():
@@ -383,8 +384,6 @@ def test_weakref_cleanup_while_lock_held_does_not_deadlock():
     GC of a cyclic weak subscriber runs ``_cleanup`` and tries to take the same
     lock again on this thread, which deadlocks.
     """
-    import threading
-
     bus = EventBus()
 
     class Cyclic:

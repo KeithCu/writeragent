@@ -46,7 +46,6 @@ class MockCtx:
 @native_test
 @with_native_doc("writer")
 def test_create_form_control_checkbox(ctx, doc):
-    from plugin.app import get_tools
     registry = get_tools()
     tool = registry.get("form_create_control")
     assert tool is not None, "create_form_control tool not found"
@@ -73,7 +72,6 @@ def test_create_form_control_checkbox(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_create_form_fat_api(ctx, doc):
-    from plugin.app import get_tools
     registry = get_tools()
     tool = registry.get("form_create")
     assert tool is not None, "create_form tool not found"
@@ -105,7 +103,6 @@ def test_create_form_fat_api(ctx, doc):
 @with_native_doc("writer")
 def test_generate_form_processing_logic(ctx, doc):
     # We test the parser and processor directly to avoid flaky LLM calls in CI
-    from plugin.writer.specialized.forms import FormGenerate
     tool = FormGenerate()
 
     mock_ctx = MockCtx(doc)
@@ -133,7 +130,6 @@ def test_generate_form_processing_logic(ctx, doc):
 @with_native_doc("writer")
 def test_insert_text_with_view_cursor(ctx, doc):
     """Verify that _insert_text correctly handles the ViewCursor by converting it."""
-    from plugin.writer.specialized.forms import FormGenerate
     tool = FormGenerate()
 
     mock_ctx = MockCtx(doc)
@@ -149,7 +145,6 @@ def test_insert_text_with_view_cursor(ctx, doc):
 @with_native_doc("writer")
 def test_list_form_controls(ctx, doc):
     _clear_doc(doc)
-    from plugin.app import get_tools
     registry = get_tools()
 
     # 1. Create a few controls
@@ -178,7 +173,6 @@ def test_list_form_controls(ctx, doc):
 @with_native_doc("writer")
 def test_edit_form_control(ctx, doc):
     _clear_doc(doc)
-    from plugin.app import get_tools
     registry = get_tools()
     mock_ctx = MockCtx(doc)
 
@@ -221,7 +215,6 @@ def test_edit_form_control(ctx, doc):
 @with_native_doc("writer")
 def test_delete_form_control(ctx, doc):
     _clear_doc(doc)
-    from plugin.app import get_tools
     registry = get_tools()
     mock_ctx = MockCtx(doc)
 
@@ -249,7 +242,6 @@ def test_delete_form_control(ctx, doc):
 @with_native_doc("writer")
 def test_forms_radios_addressing(ctx, doc):
     _clear_doc(doc)
-    from plugin.app import get_tools
     registry = get_tools()
     mock_ctx = MockCtx(doc)
 
@@ -294,7 +286,6 @@ def test_forms_radios_addressing(ctx, doc):
 @with_native_doc("writer")
 def test_forms_button(ctx, doc):
     _clear_doc(doc)
-    from plugin.app import get_tools
     registry = get_tools()
     mock_ctx = MockCtx(doc)
     create_tool = registry.get("form_create_control")
@@ -308,7 +299,6 @@ def test_forms_button(ctx, doc):
 @with_native_doc("writer")
 def test_forms_date(ctx, doc):
     _clear_doc(doc)
-    from plugin.app import get_tools
     registry = get_tools()
     mock_ctx = MockCtx(doc)
     create_tool = registry.get("form_create_control")
@@ -336,7 +326,6 @@ def test_forms_date(ctx, doc):
 @with_native_doc("writer")
 def test_forms_radio_group_rename(ctx, doc):
     _clear_doc(doc)
-    from plugin.app import get_tools
 
     registry = get_tools()
     mock_ctx = MockCtx(doc)
@@ -364,7 +353,6 @@ def test_forms_radio_group_rename(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_form_create_recorded_accept_reject_and_record_mode_uno(ctx, doc):
-    from plugin.app import get_tools
     from plugin.framework.config import get_config, save
     from plugin.writer.inline_review import agent_tokens, scan_redline_view
 
@@ -470,8 +458,6 @@ def test_form_create_uses_pinned_caret_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_form_generate_uses_pinned_caret_uno(ctx, doc):
-    from plugin.writer.specialized.forms import FormGenerate
-
     _clear_doc(doc)
     text = doc.getText()
     cur = text.createTextCursor()
@@ -537,7 +523,6 @@ def test_form_create_in_table_cell_uno(ctx, doc):
 @with_native_doc("writer")
 def test_form_generate_recorded_over_selection_keeps_text_uno(ctx, doc):
     from plugin.tests.testing_utils import native_writer_tool_context
-    from plugin.writer.specialized.forms import FormGenerate
 
     _clear_doc(doc)
     text = doc.getText()
@@ -575,7 +560,6 @@ def test_form_generate_recorded_over_selection_keeps_text_uno(ctx, doc):
 @with_native_doc("writer", reuse=False)
 def test_create_form_control_is_one_undo_step_while_user_records_uno(ctx, doc):
     """With review Off and the user recording, the control insert adds one undo step, and one Undo removes it."""
-    from plugin.app import get_tools
     from plugin.framework.config import get_config, save
 
     doc.getText().setString("Field: ")

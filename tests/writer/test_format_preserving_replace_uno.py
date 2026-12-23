@@ -51,8 +51,6 @@ from tests.writer.roundtrip import roundtrip
 @roundtrip
 def test_replace_preserving_format_edges_fields_links_and_other_author_uno(ctx: Any, doc: Any) -> None:
     """replace_preserving_format keeps adjacent fields, bold/links, and other-author redlines at run edges."""
-    from plugin.writer.format_preserving_replace import replace_preserving_format
-
     def _read_lo_author() -> tuple[str, str]:
         cp = ctx.ServiceManager.createInstanceWithContext("com.sun.star.configuration.ConfigurationProvider", ctx)
         prop = uno.createUnoStruct("com.sun.star.beans.PropertyValue")
@@ -200,7 +198,6 @@ def test_replace_preserving_format_edges_fields_links_and_other_author_uno(ctx: 
 def test_plain_replace_names_content_control_past_comment_uno(ctx: Any, doc: Any) -> None:
     """When portion text diverges from range text, the error names ContentControl rather than an earlier comment."""
     from plugin.framework.errors import ToolExecutionError
-    from plugin.writer.format_preserving_replace import replace_preserving_format
 
     doc.setPropertyValue("RecordChanges", False)
     text = doc.getText()
@@ -391,7 +388,6 @@ def test_plain_replace_multi_paragraph_preserves_breaks_styles_and_objects_uno(c
     # Address block with soft break (Shift+Enter) followed by merged body paragraphs succeeds;
     # changing line count inside the soft-break paragraph refuses with AMBIGUOUS_LINE_BREAK.
     from plugin.framework.errors import ToolExecutionError
-    from plugin.writer.format_preserving_replace import replace_preserving_format
 
     doc.setPropertyValue("RecordChanges", False)
     text = _seed_address_block(doc)
@@ -588,8 +584,6 @@ def test_plain_replace_range_bookmark_keeps_extent_and_word_contract_uno(ctx: An
     assert bold_texts == ["Supplier"], bold_texts
 
     # 1c. Direct replace_preserving_format over an interior bookmark end keeps punctuation outside.
-    from plugin.writer.format_preserving_replace import replace_preserving_format
-
     doc.setPropertyValue("RecordChanges", False)
     text = doc.getText()
     text.setString(base_sent)
@@ -773,7 +767,6 @@ def test_plain_replace_range_bookmark_keeps_extent_and_word_contract_uno(ctx: An
 def test_plain_replace_point_bookmark_emptied_run_and_clipped_range_uno(ctx: Any, doc: Any) -> None:
     """Point bookmark at an emptied run refuses; clipped range bookmark shrinks instead of refusing."""
     from plugin.framework.errors import ToolExecutionError
-    from plugin.writer.format_preserving_replace import replace_preserving_format
 
     def _span(start: int, length: int) -> Any:
         text = doc.getText()
@@ -837,8 +830,6 @@ def test_plain_replace_point_bookmark_emptied_run_and_clipped_range_uno(ctx: Any
 @with_native_doc("writer", reuse=False)
 def test_insertion_next_to_point_bookmark_keeps_it_uno(ctx: Any, doc: Any) -> None:
     """Insertions next to or at a point bookmark use bare insertString so the mark survives in place."""
-    from plugin.writer.format_preserving_replace import replace_preserving_format
-
     def _place_bm(offset: int) -> None:
         clear_bookmarks(doc)
         bm_cur = text.createTextCursor()
@@ -1028,7 +1019,6 @@ def test_recorded_multi_paragraph_replace_keeps_paragraphs_uno(ctx: Any, doc: An
     """A recorded plain replace across paragraphs stays separate paragraphs after Accept All."""
     from plugin.framework.errors import ToolExecutionError
     from plugin.writer.apply_document_content import ApplyDocumentContent
-    from plugin.writer.format_preserving_replace import replace_preserving_format
 
     def _whole_span() -> Any:
         text = doc.getText()
@@ -1115,7 +1105,6 @@ def test_recorded_multi_paragraph_replace_keeps_paragraphs_uno(ctx: Any, doc: An
 def test_recorded_multi_paragraph_replace_keeps_each_paragraph_style_uno(ctx: Any, doc: Any) -> None:
     """Recorded multi-paragraph plain replace keeps each paragraph's style and inner bookmarks."""
     from plugin.writer.apply_document_content import ApplyDocumentContent
-    from plugin.writer.format_preserving_replace import replace_preserving_format
 
     orig = [
         ("Heading 1", "Title one"),

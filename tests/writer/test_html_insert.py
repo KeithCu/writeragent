@@ -80,8 +80,6 @@ def test_insert_inline_at_cursor_reports_unapplied_para():
 
 
 def test_insert_content_at_position_two_ranges_clears_non_collapsed_range():
-    from unittest.mock import MagicMock, patch
-
     from plugin.writer.html_insert import insert_content_at_position
 
     rng0 = MagicMock()
@@ -120,8 +118,6 @@ def test_insert_content_at_position_two_ranges_clears_non_collapsed_range():
 
 
 def test_open_absorb_paragraph_at_end_inserts_break_when_end_para_has_text():
-    from unittest.mock import MagicMock
-
 
     cursor = MagicMock()
     text = MagicMock()
@@ -138,8 +134,6 @@ def test_open_absorb_paragraph_at_end_inserts_break_when_end_para_has_text():
 
 
 def test_open_absorb_paragraph_at_end_inserts_break_for_image_only_paragraph():
-    from unittest.mock import MagicMock
-
 
     cursor = MagicMock()
     text = MagicMock()
@@ -162,8 +156,6 @@ def test_open_absorb_paragraph_at_end_inserts_break_for_image_only_paragraph():
 
 
 def test_open_absorb_paragraph_at_end_skips_break_when_end_para_empty():
-    from unittest.mock import MagicMock
-
 
     cursor = MagicMock()
     text = MagicMock()
@@ -180,8 +172,6 @@ def test_open_absorb_paragraph_at_end_skips_break_when_end_para_empty():
 
 
 def test_open_absorb_paragraph_at_end_opens_break_for_spaces_or_recording():
-    from unittest.mock import MagicMock
-
 
     cursor = MagicMock()
     text = MagicMock()
@@ -203,8 +193,6 @@ def test_open_absorb_paragraph_at_end_opens_break_for_spaces_or_recording():
 
 
 def test_insert_content_at_position_nested_table_is_not_appended_at_end():
-    from unittest.mock import MagicMock, patch
-
     from plugin.framework.errors import ToolExecutionError
     from plugin.writer.html_insert import insert_content_at_position
 
@@ -234,8 +222,6 @@ def test_insert_content_at_position_nested_table_is_not_appended_at_end():
 
 
 def test_insert_content_at_position_clear_failure_is_not_moved_to_end():
-    from unittest.mock import MagicMock, patch
-
     from plugin.writer.html_insert import insert_content_at_position
 
     text_rng = MagicMock()
@@ -264,8 +250,6 @@ def test_insert_content_at_position_clear_failure_is_not_moved_to_end():
 
 
 def test_open_absorb_paragraph_at_end_raises_when_break_fails():
-    from unittest.mock import MagicMock
-
 
     cursor = MagicMock()
     text = MagicMock()

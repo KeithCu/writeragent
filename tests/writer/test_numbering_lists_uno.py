@@ -465,8 +465,6 @@ def _create_custom_numbering_style(doc, name, numbering_type, list_format, char_
 @with_native_doc("writer")
 def test_read_then_write_custom_list_styles_and_bullets_uno(ctx, doc):
     """Read-then-write preserves Word-origin (a), (i), §1 numbering formats, restarts, and bullet style."""
-    from tests.writer.doc_builders import accept_all_changes
-
     _create_custom_numbering_style(doc, "WWNum1", 1, "(%1%)", char_style="ListLabel 1")
     _create_custom_numbering_style(doc, "WWNum2", 3, "(%1%)")
     _create_custom_numbering_style(doc, "WWNum3", 4, "§%1%")
@@ -636,8 +634,6 @@ def _seed_separate_lists_fixture(doc):
 @roundtrip
 def test_subrange_rewrite_keeps_items_in_their_own_list_uno(ctx, doc):
     """Lifting items 2-4 from a full read and rewriting via search keeps ListId, style, and no NBSP."""
-    from tests.writer.doc_builders import accept_all_changes
-
     tool_ctx = native_writer_tool_context(doc, ctx)
     for record in (False, True):
         _alpha_id, beta_id, x_id = _seed_separate_lists_fixture(doc)
@@ -766,8 +762,6 @@ def test_unknown_list_id_starts_its_own_list_uno(ctx, doc):
 def test_list_item_with_inline_image_preserves_other_list_ids_uno(ctx, doc):
     """An inline image in one list item exports as a <div> that must still count toward list IDs."""
     import base64
-    import os
-    import tempfile
 
     png = base64.b64decode(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
@@ -856,8 +850,6 @@ def _create_hierarchical_named_style(doc, name: str) -> None:
 @roundtrip
 def test_inner_list_subrange_rewrite_preserves_numbering_level_uno(ctx, doc):
     """LISTS-01: Lifting an inner <ol> of sub-items and rewriting it preserves NumberingLevel and labels."""
-    from tests.writer.doc_builders import accept_all_changes
-
     _create_hierarchical_named_style(doc, "ClausesR6")
     tool_ctx = native_writer_tool_context(doc, ctx)
     items = (
@@ -1245,8 +1237,6 @@ def test_leading_unnumbered_list_header_roundtrip_uno(ctx, doc):
 @roundtrip
 def test_recorded_whole_para_list_item_replace_keeps_list_id_uno(ctx, doc):
     """Recorded whole-paragraph replacement of a list item keeps its ListId (not the rule default)."""
-    from tests.writer.doc_builders import accept_all_changes, reject_all_changes
-
     tool_ctx = native_writer_tool_context(doc, ctx)
     alpha_id, beta_id, _x_id = _seed_separate_lists_fixture(doc)
     assert beta_id != alpha_id

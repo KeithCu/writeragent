@@ -6,6 +6,15 @@
 
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
+from tests.writer.doc_builders import (
+    body_paragraphs,
+    find_first,
+    insert_named_table,
+    list_redlines,
+    recording_as,
+    reject_all_changes,
+    reset_body,
+)
 
 
 @native_test
@@ -157,7 +166,6 @@ def test_model_cannot_resolve_agent_changes_after_docx_reload_uno(ctx, doc):
     from plugin.framework.uno_context import create_property_value
     from plugin.writer.apply_document_content import ApplyDocumentContent
     from plugin.writer.tracking import ManageTrackedChanges
-    from tests.writer.doc_builders import reject_all_changes
 
     prev = _reset_and_record(doc)
     try:
@@ -204,7 +212,6 @@ def test_model_cannot_resolve_style_redlines_uno(ctx, doc):
     from plugin.framework.config import save
     from plugin.writer.style_apply import ApplyStyle, StyleFormatText
     from plugin.writer.tracking import ManageTrackedChanges
-    from tests.writer.doc_builders import body_paragraphs, reject_all_changes
 
     _para_break = uno.getConstantByName("com.sun.star.text.ControlCharacter.PARAGRAPH_BREAK")
     prev = _reset_and_record(doc)
@@ -303,8 +310,6 @@ def test_model_cannot_resolve_delete_stacked_on_user_insert_uno(ctx, doc):
 
 def _user_replace_and_delete(doc, ctx):
     """A user's replace (quick -> fast) and deletion ("Second "), recorded without agent tokens."""
-    from tests.writer.doc_builders import find_first, reset_body
-
     reset_body(doc, ctx, "The quick brown fox.", "Second para.")
     doc.setPropertyValue("RecordChanges", True)
     quick = find_first(doc, "quick")
@@ -350,7 +355,6 @@ def test_manage_by_index_with_deletions_hidden_uno(ctx, doc):
 def test_recording_and_markup_toggles_warn_when_changes_pending_uno(ctx, doc):
     from plugin.app import get_services
     from plugin.writer.tracking import TrackChangesShow, TrackChangesStart, TrackChangesStop
-    from tests.writer.doc_builders import reset_body
 
     tctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native", doc_type="writer", services=get_services())
     try:
@@ -409,7 +413,6 @@ def test_single_resolve_of_one_cell_of_a_tracked_row_refused_uno(ctx, doc):
     """tracking_manage by index refuses one cell of another author's row deletion and leaves the row."""
     from plugin.framework.uno_context import execute_dispatch
     from plugin.writer.tracking import ManageTrackedChanges
-    from tests.writer.doc_builders import insert_named_table, list_redlines, recording_as
 
     table = insert_named_table(doc, "T1", 3, 3, {n: n.lower() for n in ("A1", "B1", "C1", "A2", "B2", "C2", "A3", "B3", "C3")})
     controller = doc.getCurrentController()
@@ -432,7 +435,6 @@ def test_single_resolve_of_one_cell_of_a_tracked_row_refused_uno(ctx, doc):
 def test_accept_one_of_two_touching_changes_by_other_authors_uno(ctx, doc):
     """Two insertions that touch end to start are not an overlap: accepting index 0 resolves only that one."""
     from plugin.writer.tracking import ManageTrackedChanges
-    from tests.writer.doc_builders import list_redlines, recording_as, reset_body
 
     reset_body(doc, ctx, "Start end.")
     text = doc.getText()

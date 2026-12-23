@@ -2,6 +2,7 @@ from typing import Any
 
 import uno
 
+from plugin.doc.text_helpers import normalize_linebreaks, visible_range_text
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import native_writer_tool_context, with_native_doc
 from plugin.writer.apply_document_content import ApplyDocumentContent
@@ -432,7 +433,6 @@ def test_apply_content_multi_paragraph_inside_one_cell_matches_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_chain_range_ignores_struck_text_uno(ctx, doc):
-    from plugin.doc.text_helpers import normalize_linebreaks, visible_range_text
     from plugin.writer.search_find import find_first_range
 
     text = doc.getText()
@@ -447,7 +447,7 @@ def test_chain_range_ignores_struck_text_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_chain_replace_keeps_text_after_struck_run_uno(ctx, doc):
-    from plugin.doc.text_helpers import normalize_linebreaks, read_visible_body
+    from plugin.doc.text_helpers import read_visible_body
     from plugin.tests.testing_utils import native_writer_tool_context
     from plugin.writer.apply_document_content import ApplyDocumentContent
 
@@ -494,7 +494,6 @@ def test_chain_replace_keeps_text_after_struck_run_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_chain_range_with_field_uno(ctx, doc):
-    from plugin.doc.text_helpers import normalize_linebreaks
     from plugin.writer.search_find import find_first_range
 
     text = doc.getText()
@@ -520,7 +519,6 @@ def test_chain_range_with_field_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_chain_range_in_table_cell_ignores_struck_text_uno(ctx, doc):
-    from plugin.doc.text_helpers import normalize_linebreaks, visible_range_text
     from plugin.writer.search_find import find_first_range
 
     tbl = doc.createInstance("com.sun.star.text.TextTable")
@@ -663,7 +661,6 @@ def test_struck_hit_is_skipped_by_descriptor_hits_text_ranges_and_search_uno(ctx
 @native_test
 @with_native_doc("writer")
 def test_search_skips_hit_struck_by_two_deletions_uno(ctx, doc):
-    from plugin.doc.text_helpers import visible_range_text
     from plugin.tests.testing_utils import native_writer_tool_context
     from plugin.writer.search_find import find_all_ranges
     from plugin.writer.selection import SetSelection
@@ -783,8 +780,6 @@ def test_find_text_ranges_metadata_and_input_field_limit_uno(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_search_crossing_deletion_containers_and_order_uno(ctx, doc):
-    import uno
-
     text = doc.getText()
     text.setString("Word here\r😀 Word OLD1 here")
 
@@ -854,7 +849,6 @@ def test_search_crossing_adjacent_deletions_and_open_para_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_search_crossing_skips_fields_and_finds_chained_and_anchor_uno(ctx, doc):
-    from plugin.doc.text_helpers import visible_range_text
     from plugin.writer.search_find import (
         find_all_ranges,
         find_anchor_span,
@@ -1150,7 +1144,6 @@ def test_search_miss_names_footnote_or_field_inside_match_uno(ctx, doc):
 @with_native_doc("writer", reuse=False)
 def test_search_and_replace_across_deleted_paragraph_break_uno(ctx, doc):
     """Literal search finds text merged across a deleted break; replace refuses untracked and edits recorded."""
-    from plugin.doc.text_helpers import normalize_linebreaks
     from plugin.writer.get_document_content import GetDocumentContent
 
     text = doc.getText()
