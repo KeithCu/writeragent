@@ -153,7 +153,7 @@ CellPos = tuple[int, int, int]  # (sheet, row, col), 0-based; sorts row-major
 
 @dataclass(frozen=True)
 class SetCell:
-    """``{"op": "set", ...}`` operation in a ``/v1/cells/sync`` request."""
+    """``{"op": "set", ...}`` operation in a ``/v1/session/sync`` request."""
 
     cell: CellPos
     code: str
@@ -170,14 +170,14 @@ class SetCell:
 
 @dataclass(frozen=True)
 class DeleteCell:
-    """``{"op": "delete", "cell": [...]}`` operation in a ``/v1/cells/sync`` request."""
+    """``{"op": "delete", "cell": [...]}`` operation in a ``/v1/session/sync`` request."""
 
     cell: CellPos
 
 
 @dataclass(frozen=True)
 class MoveCell:
-    """``{"op": "move", "from": [...], "to": [...]}`` operation in a ``/v1/cells/sync`` request."""
+    """``{"op": "move", "from": [...], "to": [...]}`` operation in a ``/v1/session/sync`` request."""
 
     src: CellPos
     dst: CellPos
@@ -188,10 +188,10 @@ CellOp = SetCell | DeleteCell | MoveCell
 
 @dataclass(frozen=True)
 class CellsSyncRequest:
-    """Parsed JSON body for ``POST /v1/cells/sync``."""
+    """Parsed JSON body for ``POST /v1/session/sync``."""
 
     req_id: str | int | None
-    sync_id: int  # 1 = refill; then +1 each time
+    partial: bool  # True = delta on the live mirror; False = full snapshot that creates or replaces it
     cells: tuple[CellPos, ...] | None  # every =PY() cell, after a refill scan
     ops: tuple[CellOp, ...]  # in order; all moves applied as one rekey
     init_script: str | None  # always the current one
@@ -201,22 +201,21 @@ class CellsSyncRequest:
 
 @dataclass(frozen=True)
 class CellsResultsRequest:
-    """Parsed JSON body for ``POST /v1/cells/results``."""
+    """Parsed JSON body for ``POST /v1/session/results``."""
 
     req_id: str | int | None
     after: int  # last seq seen; 0 at first
 
 
-# Shared by sync and results replies. On sync, "out_of_order" means sync_id != last + 1
-# or a delete/move missed the mirror; on results, it means "after" predates the trimmed
-# results buffer. Either non-"ok" status tells the add-in to refill.
+# Shared by sync and results replies. On sync, "out_of_order" means a delete/move missed
+# the mirror or a move targets an occupied unmoved cell; on results, it means "after"
+# predates the trimmed results buffer. Either non-"ok" status tells the add-in to refill.
 SyncStatus = Literal["ok", "unknown_session", "out_of_order"]
 
 
 class CellsSyncReply(TypedDict):
     id: NotRequired[str | int]
     status: SyncStatus  # not "ok": nothing applied; the add-in refills
-    sync_id: int  # last sync applied
     pass_id: int | None  # pass running or last run; None before the first
     started: bool  # this sync started pass_id
     missing: list[list[int]]  # cells in the mirror with no code yet
@@ -272,7 +271,7 @@ def _dumps_dict_with_raw_field(mapping: Mapping[str, Any], key: str, raw_value: 
 
 
 def dumps_cells_results(reply: CellsResultsReply, raw: list[bytes]) -> bytes:
-    """Encode a ``/v1/cells/results`` reply, splicing each non-empty ``raw[i]`` into ``results[i]["result"]``.
+    """Encode a ``/v1/session/results`` reply, splicing each non-empty ``raw[i]`` into ``results[i]["result"]``.
 
     Each non-empty ``raw[i]`` must be the JSON-encoded **result value only**
     (for example ``b"18"`` or ``b"[[1,2],[3,4]]"``), not the full
@@ -893,17 +892,18 @@ def _parse_cell_op(raw: Any, move_srcs: set[CellPos], move_dsts: set[CellPos]) -
 
 
 def parse_cells_sync(body: bytes, content_type: str | None) -> CellsSyncRequest:
-    """Parse and validate a JSON body for ``POST /v1/cells/sync``.
+    """Parse and validate a JSON body for ``POST /v1/session/sync``.
 
     ``null`` is accepted as absent/``None`` for ``cells``, ``init_script``,
     ``data``, and ``timeout_ms``, and refused for ``ops``, ``waits_on``,
-    ``seen``, ``run``, and ``reset``.
+    ``seen``, ``partial``, ``run``, and ``reset``.
     """
     obj = _load_cells_json_object(body, content_type)
     req_id = _parse_cells_req_id(obj)
-    if "sync_id" not in obj:
-        raise ExecuteRequestError("Missing required 'sync_id'", code=ec.BAD_REQUEST_BODY)
-    sync_id = _require_json_int(obj["sync_id"], field="sync_id", minimum=1)
+
+    partial = obj.get("partial", False)
+    if not isinstance(partial, bool):
+        raise ExecuteRequestError("partial must be a boolean", code=ec.BAD_REQUEST_BODY)
 
     raw_cells = obj.get("cells")
     cells = None if raw_cells is None else _parse_sorted_positions(raw_cells, field="cells")
@@ -932,7 +932,7 @@ def parse_cells_sync(body: bytes, content_type: str | None) -> CellsSyncRequest:
 
     return CellsSyncRequest(
         req_id=req_id,
-        sync_id=sync_id,
+        partial=partial,
         cells=cells,
         ops=tuple(ops),
         init_script=raw_init,
@@ -942,7 +942,7 @@ def parse_cells_sync(body: bytes, content_type: str | None) -> CellsSyncRequest:
 
 
 def parse_cells_results(body: bytes, content_type: str | None) -> CellsResultsRequest:
-    """Parse and validate a JSON body for ``POST /v1/cells/results``."""
+    """Parse and validate a JSON body for ``POST /v1/session/results``."""
     obj = _load_cells_json_object(body, content_type)
     req_id = _parse_cells_req_id(obj)
     if "after" not in obj:
