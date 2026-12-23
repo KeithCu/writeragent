@@ -254,12 +254,13 @@ def _capture_direct_char_overrides(
     cursor: Any,
     style_cache: dict[Any, Any],
     *,
-    keep_restated: bool = False,
+    inherited_names: frozenset[str] | None = None,
 ) -> tuple[list[tuple[Any, dict[str, Any]]], int, list[str]]:
     """Capture direct character formatting overrides within *cursor*.
 
     The walk follows one rule: read it; on failure count one and skip; disposal re-raises.
-    With *keep_restated*, a direct value that equals the paragraph style's own is captured too.
+    With *inherited_names*, a direct value that equals the paragraph style's own is captured too,
+    unless its name is one of them.
 
     Cached across calls via *style_cache*, which holds three key shapes:
       - style name -> style UNO object or _READ_FAILED
@@ -307,11 +308,11 @@ def _capture_direct_char_overrides(
                 continue
 
             restated: frozenset[str] = frozenset()
-            if keep_restated:
+            if inherited_names is not None:
                 # A property the whole paragraph shares is direct on the paragraph and default on its portions.
                 direct = read(_direct_char_names, (portion, para), char_names)
                 if direct is not _READ_FAILED:
-                    restated = direct
+                    restated = direct - inherited_names
 
             props: dict[str, Any] = {}
             for prop_name in char_names:
@@ -544,7 +545,7 @@ def apply_paragraph_style_preserving_direct_char(
     style_cache: dict[Any, Any] | None = None,
     *,
     author: str | None = None,
-    keep_restated: bool = False,
+    inherited_names: frozenset[str] | None = None,
 ) -> ParagraphStyleApplyReport:
     """Set *cursor*'s ParaStyleName to *style_name*, deciding what happens to direct formatting.
 
@@ -556,9 +557,10 @@ def apply_paragraph_style_preserving_direct_char(
     override is never a side effect to rely on; see reset_properties_to_default.
     Overrides are detected by VALUE (Char* differs from the paragraph's current style default).
     A direct override whose value equals that default is left out, so the new style's value shows,
-    unless *keep_restated* is set. The HTML import sets it: there each direct value is one the
+    unless *inherited_names* is given. The HTML import gives it: there a direct value is one the
     content asked for, such as ``font-size:12pt`` in a title, on a paragraph that is ``Text body``
-    of 12 pt for a moment.
+    of 12 pt for a moment. The names are those the import may have copied from the paragraph beside
+    the new one, which are left out as before.
 
     Recording is off during the write. With *author* set, each changed paragraph gets a
     ``ParagraphFormat`` redline via ``SwUnoCursorHelper::makeRedline`` whose Reject restores
@@ -585,7 +587,7 @@ def apply_paragraph_style_preserving_direct_char(
 
     capture_cursor = expand_to_full_paragraphs(cursor)
     overrides, capture_failures, walk_notes = _capture_direct_char_overrides(
-        doc, capture_cursor, style_cache, keep_restated=keep_restated
+        doc, capture_cursor, style_cache, inherited_names=inherited_names
     )
     found = _summarize_char_overrides(overrides)
     states, revert_incomplete = paragraph_revert_states(capture_cursor, style_name) if author is not None else ([], False)
