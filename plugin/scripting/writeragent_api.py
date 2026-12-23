@@ -987,7 +987,7 @@ class _CommentProxy:
     """Proxy for comment tools."""
 
     def add(self, content: str, *, search: str | None = None, case_sensitive: bool | None = None, occurrence: int = 0, author: str = 'WriterAgent', parent_name: str | None = None) -> _Item:
-        """Add a comment/annotation. For a new root comment, pass search (and optional occurrence) so the comment SPANS the matched passage. To reply without resolving, pass parent_name (the 'name' from a prior comment_add success, or from comment_list); search is not required. Replies nest under that immediate parent (including other replies) and do not mark it resolved — delegate domain='comments' for reply-and-resolve. Use author to sign the comment.
+        """Add a comment/annotation. For a new root comment, pass search (and optional occurrence) so the comment SPANS the matched passage. To reply without resolving, pass parent_name (the 'name' from a prior comment_add success, or an existing comment's 'name' as listed by the comments domain); search is not required. Replies nest under that immediate parent (including other replies) and do not mark it resolved — delegate domain='comments' for reply-and-resolve. Use author to sign the comment.
 
         Args:
             content (required): The comment text.
@@ -995,7 +995,7 @@ class _CommentProxy:
             case_sensitive (optional): For search: Omit to match exact case first and ignore case only when nothing matches; true or false forces that mode.
             occurrence (optional): 0-based match to comment on when search repeats. Ignored when parent_name is set.
             author (optional): Comment author.
-            parent_name (optional): Reply to this comment. Pass the 'name' from a prior comment_add success, or the 'name' field from comment_list. Immediate parent — not coerced to the thread root. When set, search/occurrence are skipped.
+            parent_name (optional): Reply to this comment. Pass the 'name' from a prior comment_add success, or an existing comment's 'name' as listed by the comments domain. Immediate parent — not coerced to the thread root. When set, search/occurrence are skipped.
         """
         return _result(call_host_tool("comment_add", content=content, search=search, case_sensitive=case_sensitive, occurrence=occurrence, author=author, parent_name=parent_name))
 
@@ -1479,7 +1479,7 @@ class _ImageProxy:
     """Proxy for image tools."""
 
     def crop_and_highlight(self, name: str, *, crop_box: builtins.list[float] | None = None, highlights: builtins.list[dict[str, Any]] | None = None, units: str = 'px', width_mm: float | None = None, sheet_index: int | None = None) -> _Item:
-        """Cut an image down to a region and/or mark passages on it (highlighter, red box, underline) with boxes in the picture's OWN pixels: [x, y, width, height] from its top-left corner, inside width_px x height_px from image_get_info. If you only see a scaled copy, pass units='percent' (0-100 of the picture's width/height). crop_box and every highlight box use the same frame: the picture as it is now. The result is baked into the picture: the cut-away part is removed from the file and marks cannot drift. Afterwards the picture IS the region (new width_px/height_px). The frame keeps its width (or width_mm) and its height follows the new shape. Check the result with image_get.
+        """Cut an image down to a region and/or mark passages on it (highlighter, red box, underline) with boxes in the picture's OWN pixels: [x, y, width, height] from its top-left corner, inside width_px x height_px from image_get_info. If you only see a scaled copy, pass units='percent' (0-100 of the picture's width/height). crop_box and every highlight box use the same frame: the picture as it is now. The result is baked into the picture: the cut-away part is removed from the file and marks cannot drift. Afterwards the picture IS the region (new width_px/height_px). The frame keeps its width (or width_mm) and its height follows the new shape. Give the image name and new size in your summary so the caller can view the result.
 
         Args:
             name (required): Name of the image (from image_list).
@@ -1560,7 +1560,7 @@ class _ImageProxy:
         return _result(call_host_tool("image_get_info", name=name, sheet_index=sheet_index))
 
     def insert(self, path: str, *, locator: str | None = None, paragraph: int | None = None, page: int | None = None, x_mm: float | None = None, y_mm: float | None = None, width_mm: float | None = None, height_mm: float | None = None, target: str = 'body', style: str = 'Standard', auto_height: bool = True) -> _Item:
-        """Insert an image from local path or URL into the document. URLs are auto-downloaded first. Omitted dimensions preserve aspect ratio with the longer edge sized to 80 mm; specifying one dimension scales the other proportionally; specifying both sets both. For Writer letterheads, pass target='header' or 'footer' (optionally style) to insert into the page header/footer with auto-height so the logo does not overlap the body. A different-first-page letterhead logo needs first_is_shared=false on the page style (page_set_style_properties) so HeaderTextFirst is its own text object, then target='header_first' (or footer_first) — otherwise the image lands in the shared header and repeats on every page. On Draw/Impress, optional page and x_mm/y_mm place the image; omitted x/y centers it. On Calc, page selects the sheet; the image is anchored to the top-left cell of the selection (A1 of another sheet) and moves with that cell; x_mm and y_mm are ignored. Sizes and positions are millimetres (not 1/100 mm).
+        """Insert an image from local path or URL into the document. URLs are auto-downloaded first. Omitted dimensions preserve aspect ratio with the longer edge sized to 80 mm; specifying one dimension scales the other proportionally; specifying both sets both. For Writer letterheads, pass target='header' or 'footer' (optionally style) to insert into the page header/footer with auto-height so the logo does not overlap the body. A different-first-page letterhead logo needs the header (or footer) on and first_is_shared=false set together via the page domain first so HeaderTextFirst is its own text object, then target='header_first' (or footer_first) — otherwise the insert is refused. On Draw/Impress, optional page and x_mm/y_mm place the image; omitted x/y centers it. On Calc, page selects the sheet; the image is anchored to the top-left cell of the selection (A1 of another sheet) and moves with that cell; x_mm and y_mm are ignored. Sizes and positions are millimetres (not 1/100 mm).
 
         Args:
             path (required): Local file path or URL of the image to insert.
@@ -1571,14 +1571,14 @@ class _ImageProxy:
             y_mm (optional): Draw/Impress: Y position in millimetres (default: centered). Ignored on Calc.
             width_mm (optional): Width in millimetres (must be positive; omitted derives from aspect ratio).
             height_mm (optional): Height in millimetres (must be positive; omitted derives from aspect ratio).
-            target (optional): Writer insertion target. header/footer write the shared page-style region. header_first/footer_first write the first-page letterhead (set first_is_shared=false first, or the first page still shares HeaderText). One of: body, header, footer, header_first, footer_first.
+            target (optional): Writer insertion target. header/footer write the shared page-style region. header_first/footer_first write the first-page letterhead (set the header or footer on and first_is_shared=false together via the page domain first, or the insert is refused). One of: body, header, footer, header_first, footer_first.
             style (optional): Page style for header/footer target.
             auto_height (optional): When target is a header/footer region, grow the region with the image so a taller logo does not overlap the body. Set false to keep a fixed header/footer height.
         """
         return _result(call_host_tool("image_insert", path=path, locator=locator, paragraph=paragraph, page=page, x_mm=x_mm, y_mm=y_mm, width_mm=width_mm, height_mm=height_mm, target=target, style=style, auto_height=auto_height))
 
     def list(self) -> _Item:
-        """List all images/graphic objects in the document with name, dimensions, title, and description. On Writer, an entry includes page (0-based: the user's page 2 is page=1) when its page is known. shape_index is the object's draw-page index on Writer (what shape_delete takes); Writer also lists pictures that are draw shapes (rotated or effect pictures from Word files)."""
+        """List all images/graphic objects in the document with name, dimensions, title, and description. On Writer, an entry includes page (0-based: the user's page 2 is page=1) when its page is known. shape_index is the object's draw-page index on Writer (for deleting it via the shapes domain); Writer also lists pictures that are draw shapes (rotated or effect pictures from Word files)."""
         return _result(call_host_tool("image_list"))
 
     def list_nearby_files(self, *, filter: str | None = None) -> _Item:
@@ -2052,7 +2052,7 @@ class _PageProxy:
         return _result(call_host_tool("page_set_columns", style=style, column_count=column_count, spacing_mm=spacing_mm))
 
     def set_header_footer_text(self, region: str, content: str, *, style: str = 'Standard', auto_height: bool | None = None) -> _Item:
-        """Replace this page-style header or footer with HTML so logos, tables, and page-number fields survive — the same StarWriter import as apply_content, pointed at the region's XText. Call page_get_header_footer_text first and edit that HTML. Enables the region if it is off. Pass auto_height=true so a taller letterhead grows instead of overlapping the body. data-lo-style and data-lo-para from the read are applied as in a full_document write; properties that were not applied come back in warnings. Plain text is wrapped as a paragraph and still goes through import. A _first or _left region that only mirrors the shared header or footer is skipped; edit header/footer or turn sharing off. To change one substring and leave fields and floating graphics alone, use page_replace_header_footer_text.
+        """Replace this page-style header or footer with HTML so logos, tables, and page-number fields survive — the same StarWriter import as apply_content, pointed at the region's XText. Call page_get_header_footer_text first and edit that HTML. Enables a shared header/footer if it is off. Pass auto_height=true so a taller letterhead grows instead of overlapping the body. data-lo-style and data-lo-para from the read are applied as in a full_document write; properties that were not applied come back in warnings. Plain text is wrapped as a paragraph and still goes through import. A _first or _left region that is off or mirrors the shared header or footer is skipped; edit header/footer, or call page_set_style_properties with header_is_on=true (or footer_is_on=true) and its sharing flag false (first_is_shared, header_is_shared, or footer_is_shared) together. To change one substring and leave fields and floating graphics alone, use page_replace_header_footer_text.
 
         Args:
             region (required): Which region to set. 'header'/'footer' are the shared ones; '_first' targets a 'different first page' letterhead and '_left' the left-hand pages. One of: header, footer, header_first, footer_first, header_left, footer_left.
@@ -2498,7 +2498,7 @@ class _ShapeProxy:
         return _result(call_host_tool("shape_ungroup", index=index, name=name, page=page))
 
     def upsert(self, action: str, *, index: int | str | None = None, name: str | None = None, page: int | None = None, shape_type: str | None = None, x: int | None = None, y: int | None = None, width: int | None = None, height: int | None = None, points: list[list[float]] | None = None, closed: bool | None = None, origin: str | None = None, z: str | int | None = None, flip_h: bool | None = None, flip_v: bool | None = None, text: str | None = None, fill_color: str | int | None = None, fill_style: str | None = None, gradient: list[str | int] | None = None, gradient_angle: float | None = None, transparency: int | None = None, line_color: str | int | None = None, line_width: int | None = None, line_style: str | None = None, line_transparency: int | None = None, line_start: str | None = None, line_end: str | None = None, text_color: str | int | None = None, font_size: float | None = None, font_name: str | None = None, bold: bool | None = None, italic: bool | None = None, h_align: str | None = None, v_align: str | None = None, wrap_text: bool | None = None, corner_radius: int | None = None, rotation_angle: float | None = None, rotation_origin: str | list[float] | None = None) -> _Item:
-        """Create or edit a shape on a page. Returns a dict with `name` (the assigned or existing shape Name; empty when editing an unnamed shape), `index`, `page`, and `bbox` when readable. When filling a paper-form blank, edit by shape Name from shape_get_tree — draw-page index shifts when other shapes sit between fields. Call page_get_info for paper size, margins, and printable area. Polygon example: action='create', shape_type='polygon', points=[[0, 0], [5000, 0], [2500, 4000]], origin='page', fill_color='#FF6600', line_style='none'.
+        """Create or edit a shape on a page. Returns a dict with `name` (the assigned or existing shape Name; empty when editing an unnamed shape), `index`, `page`, and `bbox` when readable. When filling a paper-form blank on Draw/Impress, edit by shape Name from the shape tree — draw-page index shifts when other shapes sit between fields. On Writer/Draw/Impress, check page info for paper size, margins, and printable area. Polygon example: action='create', shape_type='polygon', points=[[0, 0], [5000, 0], [2500, 4000]], origin='page', fill_color='#FF6600', line_style='none'.
 
         Args:
             action (required): Action to perform: 'create' a new shape, or 'edit' an existing one. One of: create, edit.

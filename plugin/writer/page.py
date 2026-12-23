@@ -118,18 +118,25 @@ def _page_color_to_uno(val: Any) -> int:
     return color
 
 
-def _mirrored_region_skip(style_name: str, region: str) -> dict[str, Any]:
+def mirrored_region_message(region: str) -> str:
+    """Skip/refusal message when writing a first/left region would land in the shared one."""
     shared = _region_kind(region)
+    is_on = f"{shared}_is_on"
+    flag = "first_is_shared" if region.endswith("_first") else f"{shared}_is_shared"
+    return (
+        f"{region} is off or mirrors the shared {shared}, so the write would land in the shared one. "
+        f"Edit region='{shared}', or call page_set_style_properties (page domain) with "
+        f"{is_on}=true and {flag}=false together before writing a distinct {region}."
+    )
+
+
+def _mirrored_region_skip(style_name: str, region: str) -> dict[str, Any]:
     return {
         "status": "skipped",
         "style": style_name,
         "region": region,
         "mirrored": True,
-        "message": (
-            f"{region} mirrors the shared {shared}. Edit region='{shared}', "
-            f"or turn sharing off (first_is_shared / header_is_shared / footer_is_shared) "
-            f"before writing a distinct first or left region."
-        ),
+        "message": mirrored_region_message(region),
     }
 
 
@@ -255,6 +262,21 @@ def region_mirrors_shared(style: Any, region: str) -> bool:
     else:
         return False
     return _region_is_on(style, flag)
+
+
+def write_lands_in_shared(style: Any, region: str) -> bool:
+    """True when writing a first/left variant would land in the shared region.
+
+    Switching a header or footer on resets both ``SID_ATTR_PAGE_SHARED``
+    (``HeaderIsShared`` / ``FooterIsShared``) and ``SID_ATTR_PAGE_SHARED_FIRST``
+    (``FirstIsShared``) to true in ``SwXPageStyle::SetPropertyValues_Impl``
+    (``sw/source/core/unocore/unostyle.cxx:3071-3072``), even if cleared beforehand,
+    so a write while the region is off ends up in the shared text object just as
+    when ``region_mirrors_shared`` is already True.
+    """
+    if region in ("header", "footer"):
+        return False
+    return not _region_is_on(style, REGION_PROPS[region][0]) or region_mirrors_shared(style, region)
 
 
 def _disable_blocked_by_content(doc: Any, style: Any, kwargs: dict[str, Any]) -> str | None:
@@ -1002,12 +1024,14 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
         "Replace this page-style header or footer with HTML so logos, tables, and "
         "page-number fields survive — the same StarWriter import as apply_content, "
         "pointed at the region's XText. Call page_get_header_footer_text first and edit "
-        "that HTML. Enables the region if it is off. Pass auto_height=true so a taller "
+        "that HTML. Enables a shared header/footer if it is off. Pass auto_height=true so a taller "
         "letterhead grows instead of overlapping the body. data-lo-style and data-lo-para "
         "from the read are applied as in a full_document write; properties that were not "
         "applied come back in warnings. Plain text is wrapped as a "
-        "paragraph and still goes through import. A _first or _left region that only mirrors "
-        "the shared header or footer is skipped; edit header/footer or turn sharing off. "
+        "paragraph and still goes through import. A _first or _left region that is off or "
+        "mirrors the shared header or footer is skipped; edit header/footer, or call "
+        "page_set_style_properties with header_is_on=true (or footer_is_on=true) and its "
+        "sharing flag false (first_is_shared, header_is_shared, or footer_is_shared) together. "
         "To change one substring and leave fields and floating graphics alone, use "
         "page_replace_header_footer_text."
     )
@@ -1051,8 +1075,9 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
             return resolved
         style = resolved
 
-        # Mirrors cannot be set independently without turning sharing off first.
-        if region_mirrors_shared(style, region):
+        # Refuse before touching the page style: enabling turns sharing on, so an off
+        # or mirrored first/left region would land in the shared header or footer.
+        if write_lands_in_shared(style, region):
             return _mirrored_region_skip(style_name, region)
 
         is_on_prop, text_prop = REGION_PROPS[region]

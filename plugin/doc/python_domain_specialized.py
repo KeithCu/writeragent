@@ -9,7 +9,9 @@
 
 Mirrors document research (``research_delegate_read`` → ``run_inner_read_agent``).
 The outer python agent (``domain="python"``) does venv / symbolic work itself and
-does not receive specialized domain tools. When it needs them it calls
+does not receive specialized domain tools except ``image_insert`` (pulled in via
+``required_core_tools`` so the plot recipe in ``plugin/scripting/import_policy.py``
+can be followed). When it needs other specialized domains it calls
 ``python_delegate_domains`` with ``domains`` + ``task``.
 
 The inner agent gets ``python_run_script`` with ``python_tool_domain`` set

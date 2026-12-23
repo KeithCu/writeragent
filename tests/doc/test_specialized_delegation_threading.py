@@ -541,6 +541,55 @@ def test_calc_sheets_delegate_forwards_create_instruction_to_outer(
 
 @patch("plugin.framework.queue_executor.main.call")
 @patch("plugin.calc.analyzer.get_calc_context_for_chat")
+def test_calc_sheets_delegate_forwards_instruction_after_partial_write(
+    mock_get_calc_context,
+    mock_execute_on_main,
+    smol_agent_mocks,
+):
+    """A successful write_range on one of two created tabs still forwards the instruction."""
+    from plugin.calc.cells import WriteCellRange
+    from plugin.calc.sheets import CreateSheet
+    from plugin.framework.prompts import SHEETS_CREATED_NOT_POPULATED_INSTRUCTION
+
+    mock_get_calc_context.return_value = "Sheets: Sheet1\nActive Sheet: Sheet1"
+    mock_execute_on_main.side_effect = lambda fn, *args, **kwargs: fn(*args, **kwargs)
+
+    registry, ctx = _mk_ctx(CreateSheet(), WriteCellRange(), DelegateToSubagent(), doc_type="calc")
+    sheets = MagicMock()
+    sheets.hasByName.return_value = False
+    sheets.getCount.return_value = 1
+    ctx.doc.getSheets.return_value = sheets
+
+    def fake_run_inner(inner_ctx, smol_tools, **kwargs):
+        del inner_ctx, kwargs
+        create = next(t for t in smol_tools if t.name == "sheet_create")
+        create(sheet="Q1")
+        create(sheet="Q2")
+        write = next(t for t in smol_tools if t.name == "write_range")
+        with patch.object(
+            WriteCellRange,
+            "execute",
+            return_value={"status": "ok", "message": "Wrote 12 cells to 'Q1'.A1:C4"},
+        ):
+            write(range="'Q1'.A1", source="Sheet1.A1:C4")
+        return {
+            "status": "ok",
+            "finished": True,
+            "answer": "Created Q1 and Q2, filled Q1",
+            "message": "Specialized task complete.",
+        }
+
+    with patch("plugin.doc.specialized_base.run_inner_tool_agent", side_effect=fake_run_inner):
+        result = registry.get("delegate_to_subagent").execute_safe(
+            ctx, domain="sheets", task="Create Q1 and Q2 and copy Sheet1.A1:C4 onto Q1"
+        )
+
+    assert result["status"] == "ok"
+    assert result["instruction"] == SHEETS_CREATED_NOT_POPULATED_INSTRUCTION
+
+
+@patch("plugin.framework.queue_executor.main.call")
+@patch("plugin.calc.analyzer.get_calc_context_for_chat")
 def test_calc_sheets_delegate_error_create_omits_instruction(
     mock_get_calc_context,
     mock_execute_on_main,

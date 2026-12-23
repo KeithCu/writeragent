@@ -27,6 +27,8 @@ _WORD_TOOL_NAMES = frozenset({"search"})
 
 # Legitimate mentions where naming an unreachable tool is accurate and non-misleading
 # (analogies, negative contrasts, hedged clauses, cross-app docs, or round-trip contracts).
+# Instructive mentions ("call X") do not belong here; reword them or add the tool to
+# the domain's required_core_tools.
 # Must stay empty of the five cases fixed by WA-API-DESCRIPTION-FIXES.
 _ALLOWED: dict[tuple[str, str], str] = {
     ("apply_style", "style_format_text"): "Contrast explaining clear_direct vs style_format_text reset.",
@@ -51,20 +53,6 @@ _ALLOWED: dict[tuple[str, str], str] = {
     ("sort_range", "write_range"): "Negative contrast ('not rewrite the block with write_range').",
     ("style_create", "apply_content"): "Explains conditional style behavior on rewrite.",
     ("style_get_info", "page_get_style_properties"): "Analogy describing shared payload shape.",
-}
-
-# Known instructive cross-domain mentions tracked as follow-up debt (do not treat
-# as approved patterns). Follow-up: reword or add to required_core_tools.
-# Must stay empty of the five cases fixed by WA-API-DESCRIPTION-FIXES.
-_KNOWN_UNREACHABLE: dict[tuple[str, str], str] = {
-    ("comment_add", "comment_list"): "Follow-up: main list lacks comment_list (separate from comment_resolve fix).",
-    ("image_crop_and_highlight", "image_get"): "Follow-up: images domain instructs calling image_get.",
-    ("image_insert", "page_set_style_properties"): "Follow-up: images domain instructs calling page_set_style_properties.",
-    ("image_list", "shape_delete"): "Follow-up: images domain references shape_delete for shape_index.",
-    ("python_run_script", "image_insert"): "Follow-up: python domain plot recipe instructs calling image_insert.",
-    ("shape_upsert", "page_get_info"): "Follow-up: Calc shapes domain lacks page_get_info.",
-    ("shape_upsert", "shape_get_tree"): "Follow-up: Writer/Calc shapes domain lacks shape_get_tree.",
-    ("sheet_create", "write_range"): "Follow-up: sheets domain instructs calling write_range after create.",
 }
 
 # Matches a delegation clause like:
@@ -161,7 +149,7 @@ def _find_unreachable_mentions(registry: ToolRegistry) -> list[str]:
                                 continue
                             if named == tool.name or named in available:
                                 continue
-                            if (tool.name, named) in _ALLOWED or (tool.name, named) in _KNOWN_UNREACHABLE:
+                            if (tool.name, named) in _ALLOWED:
                                 continue
                             key = (toolset_label, tool.name, field, named)
                             if key not in seen:

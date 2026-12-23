@@ -606,7 +606,7 @@ class ImageList(ToolWriterImageBase):
     description: str = (
         "List all images/graphic objects in the document with name, dimensions, title, and description."
         " On Writer, an entry includes page (0-based: the user's page 2 is page=1) when its page is known."
-        " shape_index is the object's draw-page index on Writer (what shape_delete takes);"
+        " shape_index is the object's draw-page index on Writer (for deleting it via the shapes domain);"
         " Writer also lists pictures that are draw shapes (rotated or effect pictures from Word files)."
     )
     parameters: dict[str, Any] | None = {"type": "object", "properties": {}, "required": []}
@@ -1098,7 +1098,7 @@ class ImageCropAndHighlight(ToolWriterImageBase):
         "the same frame: the picture as it is now. The result is baked into the picture: the cut-away "
         "part is removed from the file and marks cannot drift. Afterwards the picture IS the region "
         "(new width_px/height_px). The frame keeps its width (or width_mm) and its height follows the "
-        "new shape. Check the result with image_get."
+        "new shape. Give the image name and new size in your summary so the caller can view the result."
     )
     parameters: dict[str, Any] | None = {
         "type": "object",
@@ -1282,10 +1282,10 @@ class ImageInsert(ToolWriterImageBase):
         "specifying one dimension scales the other proportionally; specifying both sets both. "
         "For Writer letterheads, pass target='header' or 'footer' (optionally style) to insert "
         "into the page header/footer with auto-height so the logo does not overlap the body. "
-        "A different-first-page letterhead logo needs first_is_shared=false on the page style "
-        "(page_set_style_properties) so HeaderTextFirst is its own text object, then "
-        "target='header_first' (or footer_first) — otherwise the image lands in the shared "
-        "header and repeats on every page. "
+        "A different-first-page letterhead logo needs the header (or footer) on and "
+        "first_is_shared=false set together via the page domain first so HeaderTextFirst "
+        "is its own text object, then target='header_first' (or footer_first) — otherwise "
+        "the insert is refused. "
         "On Draw/Impress, optional page and x_mm/y_mm place the image; omitted x/y centers it. "
         "On Calc, page selects the sheet; the image is anchored to the top-left cell of the selection (A1 of another sheet) and moves with that cell; x_mm and y_mm are ignored. "
         "Sizes and positions are millimetres (not 1/100 mm)."
@@ -1306,7 +1306,8 @@ class ImageInsert(ToolWriterImageBase):
                 (
                     "Writer insertion target. header/footer write the shared "
                     "page-style region. header_first/footer_first write the first-page letterhead "
-                    "(set first_is_shared=false first, or the first page still shares HeaderText)."
+                    "(set the header or footer on and first_is_shared=false together via the "
+                    "page domain first, or the insert is refused)."
                 ),
                 default="body",
             ),

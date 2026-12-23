@@ -15,6 +15,7 @@ from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import linked_logo_for_test, logo_32_path, TestingFactory, with_native_doc
 from plugin.doc.visual_helpers import GENERATED_IMAGE_MAX_DISPLAY_MM, px_to_units
+from plugin.framework.errors import ToolExecutionError
 from plugin.writer.images.image_tools import (
     _should_link_image_path,
     insert_image,
@@ -84,6 +85,47 @@ def test_insert_image_footer_first_not_shared_footer(ctx, doc):
     _assert_graphic_in_first_not_shared(
         doc, style, "FooterTextFirst", "FooterText", placed["graphic"],
     )
+
+
+@native_test
+@with_native_doc("writer")
+def test_insert_image_header_first_refused_when_shared(ctx, doc):
+    """HeaderIsOn=True, FirstIsShared=True: refuse header_first instead of writing HeaderText."""
+    logo = logo_32_path()
+    style = _standard_style(doc)
+    style.setPropertyValue("HeaderIsOn", True)
+    style.setPropertyValue("FooterIsOn", False)
+    style.setPropertyValue("FirstIsShared", True)
+    try:
+        insert_image_into_header_footer(
+            doc, logo, "header_first", width_mm=20, height_mm=20, ctx=ctx,
+        )
+    except ToolExecutionError as err:
+        assert err.code == "INVALID_PARAM"
+    else:
+        raise AssertionError("expected ToolExecutionError for shared header_first")
+    shared_scan = _scan_region_content(doc, style.getPropertyValue("HeaderText"))
+    assert not shared_scan["images"], "graphic leaked into shared HeaderText: %r" % (shared_scan,)
+
+
+@native_test
+@with_native_doc("writer")
+def test_insert_image_header_first_refused_when_header_off(ctx, doc):
+    """HeaderIsOn=False: enabling turns FirstIsShared on, so refuse without toggling HeaderIsOn."""
+    logo = logo_32_path()
+    style = _standard_style(doc)
+    style.setPropertyValue("HeaderIsOn", False)
+    style.setPropertyValue("FooterIsOn", False)
+    style.setPropertyValue("FirstIsShared", False)
+    try:
+        insert_image_into_header_footer(
+            doc, logo, "header_first", width_mm=20, height_mm=20, ctx=ctx,
+        )
+    except ToolExecutionError as err:
+        assert err.code == "INVALID_PARAM"
+    else:
+        raise AssertionError("expected ToolExecutionError when header is off")
+    assert style.getPropertyValue("HeaderIsOn") is False
 
 
 @native_test

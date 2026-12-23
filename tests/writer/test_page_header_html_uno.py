@@ -370,6 +370,20 @@ def test_set_header_first_does_not_write_shared_header_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+def test_set_header_first_while_header_off_skips_without_enabling_uno(ctx, doc):
+    style, _name = _style(doc)
+    style.setPropertyValue("HeaderIsOn", False)
+    style.setPropertyValue("FooterIsOn", False)
+    style.setPropertyValue("FirstIsShared", False)
+
+    res = _set(doc, ctx, "header_first", "<p>Different first page text</p>")
+    assert res["status"] == "skipped"
+    assert res.get("mirrored") is True
+    assert style.getPropertyValue("HeaderIsOn") is False
+
+
+@native_test
+@with_native_doc("writer")
 def test_replace_emoji_in_header_uno(ctx, doc):
     from plugin.writer.page import PageReplaceHeaderFooterText
 
