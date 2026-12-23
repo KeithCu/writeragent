@@ -1512,6 +1512,8 @@ class _SemanticTransformer(HtmlPassthroughParser):
     _list_para_index: int
     _list_ids_ok: bool
     _prev_char: str
+    _tail: str
+    _space_runs: SpaceRuns
     _odf_to_name: dict[str, str]
     _css_to_names: dict[str, list[str]]
     _colliding_compacts: set[str]
@@ -1547,6 +1549,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
         autostyle_list_styles: dict[str, str] | None = None,
         list_restarts: dict[int, int] | None = None,
         has_tabs: bool | None = None,
+        space_runs: SpaceRuns | None = None,
         list_paragraphs: list[ListParagraphMeta] | None = None,
         infer_list_unnumbered: bool = False,
         bookmark_ranges: dict[str, BookmarkRangeSpec] | None = None,
@@ -1588,6 +1591,9 @@ class _SemanticTransformer(HtmlPassthroughParser):
         self._list_para_index = 0
         self._list_ids_ok = True
         self._prev_char = ""
+        # The end of the paragraph's text so far, as SpaceRuns keys it.
+        self._tail = ""
+        self._space_runs = space_runs or SpaceRuns(frozenset(), frozenset())
         self._open = []
         self._box_next = False
         self._block_stack = []
@@ -2051,9 +2057,12 @@ class _SemanticTransformer(HtmlPassthroughParser):
                 data,
                 prev_char=self._prev_char,
                 skip_para_start=self._in_plain_p(outside_tab_span=False),
+                tail=self._tail,
+                space_runs=self._space_runs,
             )
         if data:
             self._prev_char = data[-1]
+            self._tail = _text_tail(self._tail + data)
             if self._math_depth == 0:
                 data = escape_literal_backslashes(data)
         if record_br_nl:
@@ -2072,6 +2081,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
                 return
             self._flush_pending_bare_span()
         self._prev_char = "\xa0" if name == "nbsp" else "x"
+        self._tail = _text_tail(self._tail + _html.unescape(f"&{name};"))
         super().handle_entityref(name)
         self._bookmarks.char_ref(is_nbsp=(name == "nbsp"), out=self._out)
 
@@ -2088,6 +2098,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
                 return
             self._flush_pending_bare_span()
         self._prev_char = "\xa0" if is_nbsp else "x"
+        self._tail = _text_tail(self._tail + _html.unescape(f"&#{name};"))
         super().handle_charref(name)
         self._bookmarks.char_ref(is_nbsp=is_nbsp, out=self._out)
 
@@ -2118,7 +2129,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
             self._open.append("box" if self._box_next else "")
             self._box_next = False
         if t in _RESET_NBSP_TAGS:
-            self._prev_char = ""
+            self._prev_char = self._tail = ""
         in_list_parent = bool(self._block_stack) and self._block_stack[-1].tag == "li"
         # A list paragraph is a direct child of <li> outside tables; odf2xhtml emits it as
         # <p> or, when it holds a frame (e.g. an image), as a bare-class <div>. Frame
@@ -2218,7 +2229,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
         if t == "math" and self._math_depth > 0:
             self._math_depth -= 1
         if t in BLOCK_TAGS or t in ("div", "table", "tr", "td", "th", "ul", "ol"):
-            self._prev_char = ""
+            self._prev_char = self._tail = ""
         exit_box = False
         if t in ("div", "span") and self._open:
             closed = self._open.pop()
@@ -2373,24 +2384,86 @@ def _drop_image_title_text(body: str) -> str:
 # with identical bytes: direct non-list <p> text skips paragraph start (direct tabs there use
 # tabHandling spans), and has_tabs=False skips this pass altogether; in headings, lists, and
 # spans, mapping 8*k leading spaces to '\t' when the document also holds a tab remains an accepted cost.
-_EXPORT_TAB_RE = re.compile(r"(?<![ \xa0])((?:\xa0 ){4})+(?!\xa0)")
+# SpaceRuns settles most cases first, from the text in front of the run.
+
+
+_EXPORT_SPACE_PAIRS_RE = re.compile(r"(?:\xa0 ){4,}")
+
+
+def _text_tail(text: str) -> str:
+    """The last characters of *text* without white space, enough to tell places in a document apart."""
+    return "".join(text.split())[-8:]
+
+
+class SpaceRuns(NamedTuple):
+    """Text tails in front of the document's tabs, and in front of its runs of 8 or more spaces."""
+
+    tabs: frozenset[str]
+    spaces: frozenset[str]
+
+
+_FODT_NOTE_RE = re.compile(r"<(text:note|office:annotation)\b[^>]*>.*?</\1>", re.DOTALL)
+_FODT_TEXT_TOKEN_RE = re.compile(r"<(/?[\w:.-]+)([^>]*)>|([^<]+)")
+_FODT_SPACE_COUNT_RE = re.compile(r'\btext:c="(\d+)"')
+
+
+def parse_fodt_space_runs(fodt: str) -> SpaceRuns:
+    """Collect the text in front of each tab and each long run of spaces, which the XHTML export writes alike."""
+    # crosshair: off
+    body = fodt[max(fodt.find("<office:text"), 0) :]
+    tabs: set[str] = set()
+    spaces: set[str] = set()
+    tail = ""
+    for m in _FODT_TEXT_TOKEN_RE.finditer(_FODT_NOTE_RE.sub("", body)):
+        tag, attrs, text = m.groups()
+        if text is not None:
+            text = _html.unescape(text)
+            for run in _EXPORT_SPACE_PAIRS_RE.finditer(text):
+                spaces.add(_text_tail(tail + text[: run.start()]))
+            tail = _text_tail(tail + text)
+        elif tag in ("text:p", "text:h", "text:line-break"):
+            tail = ""
+        elif tag == "text:tab":
+            tabs.add(tail)
+        elif tag == "text:s":
+            count = _FODT_SPACE_COUNT_RE.search(attrs)
+            if count is not None and int(count.group(1)) >= 8:
+                spaces.add(tail)
+    return SpaceRuns(frozenset(tabs), frozenset(spaces))
 
 
 def _restore_exported_tabs(
-    text: str, *, prev_char: str = "", skip_para_start: bool = False
+    text: str,
+    *,
+    prev_char: str = "",
+    skip_para_start: bool = False,
+    tail: str = "",
+    space_runs: SpaceRuns = SpaceRuns(frozenset(), frozenset()),
 ) -> str:
     # crosshair: off
     if "\xa0 " not in text:
         return text
 
     def _sub(m: re.Match[str]) -> str:
-        if m.start() == 0 and (
-            prev_char in (" ", "\xa0") or (skip_para_start and prev_char == "")
+        run = m.group(0)
+        before = _text_tail(tail + text[: m.start()])
+        is_tab, is_spaces = before in space_runs.tabs, before in space_runs.spaces
+        if is_tab and not is_spaces:
+            # Spaces in front of a tab continue its pattern of pairs.
+            pairs = len(run) // 2
+            return "\xa0 " * (pairs % 4) + "\t" * (pairs // 4)
+        prev = text[m.start() - 1] if m.start() else prev_char
+        if (
+            (is_spaces and not is_tab)
+            or prev in (" ", "\xa0")
+            or (skip_para_start and prev == "")
+            or text[m.end() : m.end() + 1] == "\xa0"
+            or len(run) % 8
         ):
-            return m.group(0)
-        return "\t" * (len(m.group(0)) // 8)
+            return run
+        return "\t" * (len(run) // 8)
 
-    return _EXPORT_TAB_RE.sub(_sub, text)
+    return _EXPORT_SPACE_PAIRS_RE.sub(_sub, text)
 
 
 def xhtml_to_semantic_html(
@@ -2401,6 +2474,7 @@ def xhtml_to_semantic_html(
     *,
     list_restarts: dict[int, int] | None = None,
     has_tabs: bool | None = None,
+    space_runs: SpaceRuns | None = None,
     list_paragraphs: list[ListParagraphMeta] | None = None,
     bookmark_ranges: dict[str, BookmarkRangeSpec] | None = None,
     paragraph_styles: Iterable[str] | None = None,
@@ -2471,6 +2545,7 @@ def xhtml_to_semantic_html(
             autostyle_list_styles,
             list_restarts=list_restarts,
             has_tabs=has_tabs,
+            space_runs=space_runs,
             list_paragraphs=paragraphs,
             infer_list_unnumbered=infer_list_unnumbered,
             bookmark_ranges=bookmark_ranges,

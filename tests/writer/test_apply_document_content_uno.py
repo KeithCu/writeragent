@@ -2885,7 +2885,7 @@ def test_search_edit_with_block_old_content_stays_on_a_bookmarked_paragraph_uno(
     )
     assert res["status"] == "ok", res
     assert footer.getString() == "Confidential"
-    assert "Private" in body_texts(text)[0], body_texts(text)
+    assert body_texts(text) == ["Private", "Body"], body_texts(text)
 
 
 @native_test

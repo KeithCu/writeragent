@@ -49,7 +49,7 @@ def _is_plain_edge_range(rng: Any, *, spaces: bool) -> bool:
     for para in iter_elements(rng.createEnumeration()):
         for portion in iter_elements(para.createEnumeration()):
             kind = uno_read(lambda: portion.getPropertyValue("TextPortionType"), None)
-            if kind not in ("Text", "SoftPageBreak"):
+            if kind not in ("Text", "SoftPageBreak", "Bookmark"):
                 return False
     return True
 
