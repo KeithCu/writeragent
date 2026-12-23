@@ -1,0 +1,136 @@
+# WriterAgent - AI Writing Assistant for LibreOffice
+# Copyright (c) 2026 KeithCu
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Cells in a sheet that work but look wrong. Pure Python, no UNO."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any, NamedTuple
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+from plugin.contrib.oddcell import oddcell_rules as rules
+
+MIN_END_RUN = 5  # matching formulas required right before a typed last cell
+MAX_GAP = 3  # maximum contiguous typed numbers inside a formula run
+MIN_AROUND = 4  # combined matching formulas required on both sides of a gap
+
+_CellKind = tuple[str, str | None]
+
+
+class SuspiciousCell(NamedTuple):
+    """A sheet cell that computes without error but breaks its local pattern."""
+
+    row: int
+    column: int
+    kind: str  # "typed", "range", or "different"
+    confidence: str  # "likely" or "maybe"
+    reason: str
+
+
+def suspicious_cells(formulas: Sequence[Sequence[str]], values: Sequence[Sequence[Any]], first_row: int = 0, first_column: int = 0) -> list[SuspiciousCell]:
+    """Find suspicious cells in a block shaped like ``getFormulaArray`` and ``getDataArray``.
+
+    *first_row* and *first_column* are 0-based sheet offsets for the block origin.
+    Returns findings sorted by ``(row, column, kind, confidence, reason)``.
+    """
+    # Calc's getFormulaArray() wraps array formulas as "{=...}"; unwrap them so
+    # Odd Cell and typed_runs classify them as formulas rather than typed numbers.
+    unwrapped = [[f[1:-1] if f.startswith("{=") and f.endswith("}") else f for f in row] for row in formulas]
+    found: dict[tuple[int, int], SuspiciousCell] = {}
+    for finding in rules.check(unwrapped, values, first_row, first_column):
+        if finding.kind != "text":
+            confidence = "maybe" if finding.kind == "different" else "likely"
+            found[finding.row, finding.column] = SuspiciousCell(finding.row, finding.column, finding.kind, confidence, f"{finding.title}. {finding.detail}")
+    for (row, col), where in typed_runs(unwrapped, values, first_row, first_column).items():
+        reason = "A number between formulas." if where == "gap" else "A number at the end of a run of formulas."
+        found.setdefault((row, col), SuspiciousCell(row, col, "typed", "likely", reason))
+    return sorted(found.values())
+
+
+def _count(line: Sequence[_CellKind], index: int, step: int, own: str | None) -> int:
+    """Count consecutive formula cells matching *own* starting at *index* in direction *step*."""
+    n = 0
+    while 0 <= index < len(line) and line[index] == ("formula", own):
+        n += 1
+        index += step
+    return n
+
+
+def _reads(formula: str, cells: Sequence[tuple[int, int]]) -> bool:
+    """Return True when *formula*'s references cover any cell in *cells* (making it an input)."""
+    boxes: list[tuple[int, int, int, int]] = []
+    matches = [m for m in rules.REFERENCE.finditer(formula) if m.group(4)]
+    pts: list[tuple[int, int, int, int]] = [(int(m.group(6)) - 1, rules.column_number(m.group(4)), m.start(), m.end()) for m in matches]
+    idx = 0
+    while idx < len(pts):
+        r, c, _start, end = pts[idx]
+        if idx + 1 < len(pts) and formula[end : pts[idx + 1][2]] == ":":
+            r2, c2 = pts[idx + 1][0], pts[idx + 1][1]
+            idx += 1
+        else:
+            r2, c2 = r, c
+        boxes.append((min(r, r2), min(c, c2), max(r, r2), max(c, c2)))
+        idx += 1
+    return any(top <= r <= bottom and left <= c <= right for top, left, bottom, right in boxes for r, c in cells)
+
+
+def typed_runs(formulas: Sequence[Sequence[str]], values: Sequence[Sequence[Any]], first_row: int = 0, first_column: int = 0) -> dict[tuple[int, int], str]:
+    """Find multi-cell typed gaps and typed end cells in formula runs.
+
+    Returns ``{(row, column): "gap" | "end"}`` in 0-based sheet coordinates.
+    """
+    height = len(values)
+    width = len(values[0]) if height else 0
+
+    def at(r: int, c: int) -> _CellKind:
+        f, v = formulas[r][c], values[r][c]
+        if rules.is_formula(f):
+            return "formula", rules.relative(f, r + first_row, c + first_column)
+        if rules.is_number(v):
+            return "number", None
+        return ("text" if v not in ("", None) else "empty"), None
+
+    cells = [[at(r, c) for c in range(width)] for r in range(height)]
+    found: dict[tuple[int, int], str] = {}
+    for down in (True, False):
+        outer, inner = (width, height) if down else (height, width)
+        for a in range(outer):
+            line = [cells[b][a] if down else cells[a][b] for b in range(inner)]
+            b = 0
+            while b < inner:
+                if line[b][0] != "number" or b == 0 or line[b - 1][0] != "formula":
+                    b += 1
+                    continue
+                e = b
+                while e < inner and line[e][0] == "number":
+                    e += 1
+                own = line[b - 1][1]
+                before = _count(line, b - 1, -1, own)
+                spots = [(i, a) if down else (a, i) for i in range(b, e)]
+                here = [(r + first_row, c + first_column) for r, c in spots]
+                left = (b - 1, a) if down else (a, b - 1)
+                if e < inner and line[e] == ("formula", own) and 2 <= e - b <= MAX_GAP:
+                    after = _count(line, e, 1, own)
+                    right = (e, a) if down else (a, e)
+                    if before + after >= MIN_AROUND and not _reads(formulas[left[0]][left[1]], here) and not _reads(formulas[right[0]][right[1]], here) and not _input_band(cells, [left, *spots, right], down):
+                        found.update((h, "gap") for h in here)
+                elif e - b == 1 and before >= MIN_END_RUN and (e == inner or line[e][0] == "empty"):
+                    if not _reads(formulas[left[0]][left[1]], here):
+                        found.setdefault(here[0], "end")
+                b = e
+    return found
+
+
+def _input_band(cells: Sequence[Sequence[_CellKind]], line: Sequence[tuple[int, int]], down: bool) -> bool:
+    """Return True when an adjacent parallel strip has numbers between formulas (a row or column of inputs)."""
+    height = len(cells)
+    width = len(cells[0]) if height else 0
+    for side in (-1, 1):
+        near = [(r, c + side) if down else (r + side, c) for r, c in line]
+        kinds = [cells[r][c][0] if 0 <= r < height and 0 <= c < width else "empty" for r, c in near]
+        if kinds[0] == kinds[-1] == "formula" and set(kinds[1:-1]) == {"number"}:
+            return True
+    return False
