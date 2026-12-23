@@ -140,7 +140,7 @@ def test_formula_showing_an_error_is_not_reported() -> None:
 
 @pytest.mark.parametrize(
     ("sheet_name", "qualifier"),
-    [("Sheet1", "Sheet1."), ("Sheet1", "$Sheet1."), ("O'Brien", "$'O''Brien'."), ("Q1", "'Q1'."), ("Übersicht", "Übersicht.")],
+    [("Sheet1", "Sheet1."), ("Sheet1", "$Sheet1."), ("My Sheet", "'My Sheet'."), ("a.b", "'a.b'."), ("O'Brien", "$'O''Brien'."), ("Q1", "'Q1'."), ("Übersicht", "Übersicht.")],
 )
 def test_own_sheet_reference_is_an_input(sheet_name: str, qualifier: str) -> None:
     formulas = [[f"={qualifier}A{i}+1"] for i in range(2, 10)] + [["100"]]
@@ -150,9 +150,20 @@ def test_own_sheet_reference_is_an_input(sheet_name: str, qualifier: str) -> Non
     assert [(s.row, s.kind) for s in suspicious_cells(formulas, values, "Other")] == [(8, "typed")]
 
 
-def test_own_sheet_qualifier_is_not_a_different_formula() -> None:
-    assert look(products(12, C5="=Sheet1.B5*7")) == []
-    assert look(products(12, C5="=Sheet2.B5*7")) == [("C5", "different", "maybe")]
+@pytest.mark.parametrize(
+    ("base", "same_sheet", "other_sheet"),
+    [
+        ("=B{row}*7", "=Sheet1.B{row}*7", "=Sheet2.B{row}*7"),
+        ("=SUM(B:B)", "=SUM(Sheet1.B:B)", "=SUM(Sheet2.B:B)"),
+        ("=SUM(1:1)", "=SUM(Sheet1.1:1)", "=SUM(Sheet2.1:1)"),
+    ],
+)
+def test_own_sheet_qualifier_is_not_a_different_formula(base: str, same_sheet: str, other_sheet: str) -> None:
+    rows: list[list[Any]] = [["x", 2, base.format(row=i + 1)] for i in range(12)]
+    rows[4][2] = same_sheet.format(row=5)
+    assert look(rows) == []
+    rows[4][2] = other_sheet.format(row=5)
+    assert look(rows) == [("C5", "different", "maybe")]
 
 
 def test_same_sheet_name_in_a_text_or_another_file_is_kept() -> None:
@@ -160,3 +171,8 @@ def test_same_sheet_name_in_a_text_or_another_file_is_kept() -> None:
     assert look([[f"={external}A{i + 2}+1"] for i in range(8)] + [[100]]) == [("A9", "typed", "likely")]
     assert look(products(12, C5='="Sheet1.B5"')) == [("C5", "different", "maybe")]
     assert '"Sheet1.B5"' in _raw(products(12, C5='="Sheet1.B5"'))[0].reason
+    # A dotted function name whose prefix matches the sheet name stays intact
+    t_rows = [[f"=B{i}*7"] for i in range(1, 10)]
+    t_rows[4] = ["=T.TEST(A1:A5,B1:B5,2,1)"]
+    findings = suspicious_cells(t_rows, [[1.0] for _idx in t_rows], "T")
+    assert len(findings) == 1 and "T.TEST(" in findings[0].reason

@@ -23,8 +23,9 @@ MIN_AROUND = 4  # combined matching formulas on both sides; matches oddcell_rule
 
 # Group 1 is text to skip: a string literal, or a quoted file name in an external
 # reference ('file:///x.ods'#$Sheet1.A1). Otherwise the match is a sheet qualifier
-# before a cell address; one that follows "#" names a sheet of that other file.
-_QUALIFIER = re.compile(r"""("(?:[^"]|"")*"|'(?:[^']|'')*'(?![.']))|(?<![#$\w.])\$?(?:'(?:[^']|'')+'|[^\W\d]\w*)\.(?=\$?[A-Za-z]{1,3}\$?[0-9])""")
+# before a cell, whole-column, or whole-row reference; one after "#" names a sheet
+# of that other file.
+_QUALIFIER = re.compile(r"""("(?:[^"]|"")*"|'(?:[^']|'')*'(?![.']))|(?<![#$\w.])\$?(?:'(?:[^']|'')+'|[^\W\d]\w*)\.(?=\$?(?:[A-Za-z]{1,3}(?:\$?[0-9]|:)|[0-9]+:))""")
 
 _CellKind = tuple[str, str | None]
 
@@ -50,14 +51,16 @@ def suspicious_cells(formulas: Sequence[Sequence[str]], values: Sequence[Sequenc
     # ScFormulaCell::GetFormula (sc/source/core/data/formulacell.cxx) and keeps
     # explicit qualifiers for the current sheet. Unwrap array formulas so Odd Cell
     # and _typed_runs classify them as formulas rather than typed numbers, and drop
-    # own-sheet qualifiers so =Sheet1.A2 on Sheet1 reads like =A2 for both rule sets.
+    # own-sheet qualifiers so =Sheet1.A2 on Sheet1 reads like =A2 for both rule sets
+    # (reason text quotes this normalized formula).
     unwrapped = [[_unqualify(f[1:-1] if f.startswith("{=") and f.endswith("}") else f, sheet_name) for f in row] for row in formulas]
     runs = _typed_runs(unwrapped, values, first_row, first_column)
     found: dict[tuple[int, int], SuspiciousCell] = {}
     for finding in rules.check(unwrapped, values, first_row, first_column):
         # Skip erroring formulas: getDataArray() gives void/None for them via
         # ScRangeToSequence::FillMixedArray (sc/source/core/tool/rangeseq.cxx),
-        # and detect_errors owns cells showing an error.
+        # and detect_errors owns cells showing an error. We also pass no errors=
+        # to check(), so Odd Cell's "error" kind never appears.
         if values[finding.row - first_row][finding.column - first_column] is None:
             continue
         # Drop "text" (numbers stored as text): it was noisy on real workbooks, with
