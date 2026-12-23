@@ -46,6 +46,7 @@ def test_plugin_stage_is_deterministic(tmp_path: Path):
 
     assert _rel_files(first) == _rel_files(second)
     assert "plugin/calc/python/workbook_lifecycle.py" in _rel_files(first)
+    assert "plugin/contrib/smolagents/LICENSE" in _rel_files(first)
     assert "plugin/main.py" not in _rel_files(first)
 
 

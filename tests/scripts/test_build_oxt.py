@@ -7,11 +7,16 @@
 from __future__ import annotations
 
 import os
+import shutil
+import zipfile
 
 from scripts.build_oxt import (
+    ALWAYS_INCLUDE_EXTENSION,
     DEBUG_MENU_NODE_MARKER,
     GENERATED_INCLUDES,
     assemble_bundle,
+    collect_files,
+    get_always_include_plugin,
     main,
     preflight_writeragent,
     remap_path,
@@ -348,6 +353,59 @@ def test_verify_bundle_manifest_requires_audio_catalog(tmp_path):
     audio_data.mkdir(parents=True)
     (audio_data / "voice_catalog.json").write_text("{}", encoding="utf-8")
     verify_bundle_manifest(str(tmp_path))
+
+
+def test_verify_bundle_manifest_requires_smolagents_license(tmp_path):
+    meta_inf = tmp_path / "META-INF"
+    meta_inf.mkdir(parents=True)
+    (meta_inf / "manifest.xml").write_text(
+        '<manifest:manifest xmlns:manifest="http://openoffice.org/2001/manifest"/>',
+        encoding="utf-8",
+    )
+    plugin_dir = tmp_path / "plugin"
+    plugin_dir.mkdir(parents=True)
+    (plugin_dir / "_manifest.py").write_text("", encoding="utf-8")
+    (tmp_path / "Addons.xcu").write_text("", encoding="utf-8")
+    smol_dir = plugin_dir / "contrib" / "smolagents"
+    smol_dir.mkdir(parents=True)
+
+    with pytest.raises(RuntimeError, match="smolagents license"):
+        verify_bundle_manifest(str(tmp_path))
+
+    (smol_dir / "LICENSE").write_text("Apache License\n", encoding="utf-8")
+    verify_bundle_manifest(str(tmp_path))
+
+
+def test_smolagents_apache_license_present_and_bundled_in_oxt(tmp_path):
+    """Apache-2.0 text and attribution must exist in the repo and ship in the built OXT."""
+    repo_license = os.path.join(PROJECT_ROOT, "plugin", "contrib", "smolagents", "LICENSE")
+    assert os.path.isfile(repo_license)
+    with open(repo_license, encoding="utf-8") as fh:
+        apache_text = fh.read()
+    assert "Apache License" in apache_text
+    assert "Version 2.0, January 2004" in apache_text
+    assert "END OF TERMS AND CONDITIONS" in apache_text
+
+    includes = list(ALWAYS_INCLUDE_EXTENSION) + get_always_include_plugin(PROJECT_ROOT)
+    files = collect_files(PROJECT_ROOT, includes, with_tests=False)
+    archive_map = {arcname: src_rel for src_rel, arcname in resolve_archive_sources(PROJECT_ROOT, files, remap_path)}
+
+    assert "plugin/contrib/smolagents/LICENSE" in archive_map
+    assert "registration/license.txt" in archive_map
+
+    bundle = tmp_path / "bundle"
+    for arcname in ("plugin/contrib/smolagents/LICENSE", "registration/license.txt"):
+        dst = bundle / arcname
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(os.path.join(PROJECT_ROOT, archive_map[arcname]), dst)
+
+    oxt_path = tmp_path / "WriterAgent.oxt"
+    write_oxt_zip(str(bundle), str(oxt_path))
+    with zipfile.ZipFile(oxt_path) as zf:
+        assert zf.read("plugin/contrib/smolagents/LICENSE").decode("utf-8") == apache_text
+        reg_license = zf.read("registration/license.txt").decode("utf-8")
+        assert "smolagents" in reg_license
+        assert "Apache License, Version 2.0" in reg_license
 
 
 def _writeragent_plugin_paths_from_includes(base_dir: str, includes: list[str]) -> set[str]:
