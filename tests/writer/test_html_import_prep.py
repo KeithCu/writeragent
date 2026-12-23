@@ -38,6 +38,7 @@ def test_strip_export_heading_numbers():
         '<h1><a id="intro">Intro</a></h1>',
         '<p><a id="a_1__X"><span>1.</span></a>text</p>',
         '<h1>lead <a id="a_1__X"><span>1.</span></a>text</h1>',
+        '<h3><a id="a__0123abcd"><span>Budget</span></a></h3>',
     ]
     for raw in kept_cases:
         assert strip_export_heading_numbers(raw) == raw

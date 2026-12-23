@@ -3118,7 +3118,8 @@ def export_list_label_text(raw_label: str | None) -> str:
 def export_heading_title_start(label: str, anchor_id: str) -> int | None:
     """Return the index in *anchor_id* after ``a_<label>_``, or ``None`` if *label* does not match."""
     # crosshair: off — dynamic regex match over unbounded input
-    if _SHORT_OUTLINE_ID_RE.fullmatch(anchor_id):
+    # A shortened id began "a__", so its label was empty or began with a character the id writes as "_".
+    if _SHORT_OUTLINE_ID_RE.fullmatch(anchor_id) and not re.match("[A-Za-z0-9]", label):
         return len("a__")
     normalized = " ".join(label.split())
     m = re.match("a_" + heading_id_pattern(normalized) + "_", anchor_id)
