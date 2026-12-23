@@ -28,7 +28,7 @@ from plugin.scripting.venv.venv_sandbox import CellNamespace
 from plugin.calc.spreadsheet_import.preprocess import normalize_lo_formula_for_parse
 from plugin.calc.spreadsheet_import.translate import FUNCTION_EMITTERS, TranslationError, translate_formula
 from tests.calc.import_data import BLANK, cell_data, with_blank_flags
-from plugin.scripting.venv.calc_functions_util import nan_error_code
+from plugin.scripting.venv.calc_functions_util import CalcErrorValue, nan_error_code
 from plugin.scripting.venv.doc_settings import DocSettings, reset_doc_settings, set_doc_settings
 import pytest
 
@@ -1269,6 +1269,192 @@ def test_translate_lookup_ifs_switch_miss_is_na():
     assert _eval('=IFNA(IFS(FALSE;1);"x")', None) == "x"
     assert _eval('=IFNA(SWITCH(A1;1;10);"x")', 3) == "x"
     assert calc.isna(_eval("=VLOOKUP(9;A1:B2;2;0)", table)) is True
+
+
+@pytest.mark.parametrize(
+    ("formula", "cell", "expected"),
+    [
+        # LibreOffice 26.2. Text matches without case, as in =A1="yes".
+        ('=SWITCH(A1;"yes";1;2)', "YES", 1),
+        ('=SWITCH(A1;"X";1;"y";2;3)', "x", 1),
+        ('=SWITCH(LEFT(A1;1);"y";1;0)', "YES", 1),
+        ('=SWITCH(A1;"no";1;2)', "YES", 2),
+        # An empty cell is "" and not 0, even when no case is "".
+        ('=SWITCH(A1;"";"blank";0;"zero";"other")', None, "blank"),
+        ('=SWITCH(A1;0;"zero";"";"blank")', None, "blank"),
+        ('=SWITCH(A1;0;"zero";1;"one";"other")', None, "other"),
+        ('=SWITCH(A1;"x";1;0;"zero";"other")', None, "other"),
+        # The value decides: next to a number, text is read as a number or date; next to text, numbers become text.
+        ('=SWITCH(A1;"5";"t";5;"n";"other")', 5.0, "t"),
+        ('=SWITCH(A1;5;"n";"5";"t";"other")', "5", "n"),
+        ('=SWITCH(A1;1;"one";"other")', "1", "one"),
+        ('=SWITCH(LEFT(A1;1);1;"one";2;"two";"other")', "1abc", "one"),
+        ('=SWITCH(A1;UPPER("yes");"y";"other")', "yes", "y"),
+        ('=SWITCH(A1;"2024-01-15";"launch";"other")', 45306.0, "launch"),
+        # Quoted error-spelled text is text, not an error.
+        ('=SWITCH(A1;"#N/A";"missing";"ok")', "hello", "ok"),
+        ('=SWITCH(A1;"#N/A";"missing";"ok")', "#N/A", "missing"),
+        ('=LEN(SWITCH(A1;"#N/A";"abcd";"ok"))', "#N/A", 4.0),
+        # TRUE() is the number 1 in Calc, so its text is "1", not "TRUE".
+        ('=SWITCH(A1;"x";1;TRUE();2;3)', "TRUE", 3),
+        # Numeric SWITCH behavior (empty cell does not match 0, numbers match normally).
+        ("=SWITCH(A1;1;10;2;20;0)", 1.0, 10),
+        ("=SWITCH(A1;1;10;2;20;0)", 2.0, 20),
+        ("=SWITCH(A1;1;10;2;20;0)", None, 0),
+    ],
+)
+def test_switch_compares_like_calc(formula, cell, expected):
+    res = translate_formula(formula, "C1")
+    assert res.ok and res.code is not None
+    # An empty cell arrives as 0, or as None where the formula passes the one-cell range A1:A1.
+    data = CalcRange([[cell]]) if res.data_ranges == ["A1:A1"] else 0.0 if cell is None else cell
+    ns: dict[str, object] = {"data": data, "np": np, "calc": calc}
+    exec(f"result = {res.code}", ns)
+    assert ns["result"] == expected
+
+
+def test_switch_multi_arg_errors_and_ranges():
+    def _eval(formula: str, data: object) -> object:
+        res = translate_formula(formula, "C1")
+        assert res.ok and res.code is not None
+        ns: dict[str, object] = {"data": data, "np": np, "calc": calc}
+        exec(f"result = {res.code}", ns)
+        return ns["result"]
+
+    table = CalcRange([[1.0, 10.0], [2.0, None], [3.0, 30.0]])
+    col = CalcRange([[10.0], [None], [30.0]])
+    words = CalcRange([["x"], ["b"], ["c"]])
+
+    # Cell-to-cell case-insensitive text, approxEqual floats, and blank cell case as 0.
+    assert _eval('=SWITCH(A1;B1;"y";"other")', [CalcRange([["yes"]]), CalcRange([["YES"]])]) == "y"
+    assert _eval('=SWITCH(A1+B1;0.3;"y";"other")', [0.1, 0.2]) == "y"
+    assert _eval('=SWITCH(A1;B1;"blank-case";"other")', [CalcRange([[0.0]]), CalcRange([[None]])]) == "blank-case"
+    assert _eval('=SWITCH(A1;B1;"blank-case";"other")', [CalcRange([[5.0]]), CalcRange([[None]])]) == "other"
+
+    # VLOOKUP empty is the value 0; INDEX empty is "".
+    assert _eval('=SWITCH(VLOOKUP(2;A1:B3;2;0);0;"zero";"x";1;"other")', table) == "zero"
+    assert _eval('=SWITCH(INDEX(B1:B3;2);0;"zero";"";"blank";"other")', col) == "blank"
+    assert _eval('=SWITCH(INDEX(B1:B3;2);"";"blank";0;"zero";"other")', col) == "blank"
+    with pytest.raises(ValueError):
+        _eval('=SWITCH(VLOOKUP(2;A1:B3;2;0);"";"blank";0;"zero";"other")', table)
+
+    # Non-matching error case is skipped for non-empty text, but surfaces for empty text or empty cell.
+    assert _eval('=SWITCH(A1;"x";1;INDEX(D1:D2;9);2;3)', [CalcRange([["hello"]]), CalcRange([[1.0], [2.0]])]) == 3
+    with pytest.raises(CalcErrorValue):
+        _eval('=SWITCH(A1;"x";1;INDEX(D1:D2;9);2;3)', [CalcRange([[""]]), CalcRange([[1.0], [2.0]])])
+    with pytest.raises(CalcErrorValue):
+        _eval('=SWITCH(A1;"x";1;INDEX(D1:D2;9);2;3)', [CalcRange([[None]]), CalcRange([[1.0], [2.0]])])
+
+    # Switched error propagates (instead of returning default), so IFERROR catches it.
+    keys = CalcRange([[1.0], [2.0], [3.0]])
+    vals = CalcRange([["a"], ["b"], ["c"]])
+    with pytest.raises(CalcErrorValue):
+        _eval('=SWITCH(VLOOKUP(9;A1:B3;2;0);"x";1;"none")', table)
+    with pytest.raises(CalcErrorValue):
+        _eval('=SWITCH(VLOOKUP(9;A1:B3;2;0);10;1;"none")', table)
+    with pytest.raises(CalcErrorValue):
+        _eval('=SWITCH(VLOOKUP(2;A1:B3;5;0);"x";1;"none")', table)
+    with pytest.raises(CalcErrorValue):
+        _eval('=SWITCH(XLOOKUP(9;A1:A3;B1:B3);"x";1;"none")', [keys, vals])
+    with pytest.raises(CalcErrorValue):
+        _eval('=SWITCH(LOOKUP(0;A1:A3;B1:B3);"x";1;"none")', [keys, vals])
+    with pytest.raises(CalcErrorValue):
+        _eval('=SWITCH(INDEX(A1:A3;9);"x";1;"none")', words)
+    assert _eval('=IFERROR(SWITCH(VLOOKUP(9;A1:B3;2;0);"x";1;"none");"caught")', table) == "caught"
+    # Quoted error text from a nested IF stays text when switched on.
+    assert _eval('=SWITCH(IF(A1>0;"#N/A";"x");"#N/A";1;2)', 5.0) == 1
+
+    # Number 0 against non-numeric text case raises (#VALUE! in Calc), while nonzero skips it.
+    with pytest.raises(ValueError):
+        _eval('=SWITCH(A1;"yes";1;"no";2;3)', CalcRange([[0.0]]))
+    with pytest.raises(ValueError):
+        _eval('=SWITCH(A1;"";"blank";0;"zero";"other")', CalcRange([[0.0]]))
+    assert _eval('=SWITCH(A1;"yes";1;"no";2;3)', CalcRange([[5.0]])) == 3
+
+    # Multi-cell range as switched value or case raises rather than silently falling through.
+    with pytest.raises(TypeError):
+        _eval('=SWITCH(A1:A3;"x";1;3)', words)
+    with pytest.raises(TypeError):
+        _eval('=SUMPRODUCT(SWITCH(A1:A3;"x";1;3))', words)
+    with pytest.raises(TypeError):
+        _eval('=SWITCH(A1;B1:B3;"y";"x";1;"other")', [CalcRange([["b"]]), CalcRange([["b"], ["q"], ["c"]])])
+
+    # Named single cell as switched value or case stays native (an empty named cell would arrive as 0).
+    named_val = translate_formula('=SWITCH(STATUS;"open";1;"closed";2;0)', "C1", names={"STATUS": "$Sheet1.$A$1"})
+    assert named_val.ok is False and named_val.reason == "UNSUPPORTED_FUNCTION"
+    named_case = translate_formula('=SWITCH(A1;RATE;"same";"other")', "C1", names={"RATE": "$Sheet1.$B$1"})
+    assert named_case.ok is False and named_case.reason == "UNSUPPORTED_FUNCTION"
+
+
+def test_switch_lazy_cases_error_text_and_compare_token(monkeypatch):
+    def _eval(formula: str, data: object = None) -> object:
+        res = translate_formula(formula, "C1")
+        assert res.ok and res.code is not None
+        ns: dict[str, object] = {"data": data, "np": np, "calc": calc}
+        exec(f"result = {res.code}", ns)
+        return ns["result"]
+
+    # Failing computed case is skipped unless switched value is 0 or "".
+    assert _eval('=SWITCH(2;1;"a";1/0;"b";"c")') == "c"
+    with pytest.raises(ZeroDivisionError):
+        _eval('=SWITCH(0;1;"a";1/0;"b";"c")')
+    with pytest.raises(ZeroDivisionError):
+        _eval('=SWITCH("";1;"a";1/0;"b";"c")')
+
+    # Out-of-bounds INDEX comparison in a logical-valued case is skipped when value != 0,
+    # and keeps #REF! (not #VALUE!) when FALSE(), 0, "", or arithmetic surfaces the error.
+    two_cells = CalcRange([[1.0], [2.0]])
+    assert _eval('=SWITCH(1;INDEX(A1:A2;9)="x";10;20)', two_cells) == 20
+    for ref_formula in (
+        '=SWITCH(FALSE();INDEX(A1:A2;9)="x";10;20)',
+        '=SWITCH(0;INDEX(A1:A2;9)="x";10;20)',
+        '=SWITCH("";INDEX(A1:A2;9)="x";10;20)',
+        '=(INDEX(A1:A2;9)="x")+1',
+    ):
+        with pytest.raises(CalcErrorValue) as ref_exc:
+            _eval(ref_formula, two_cells)
+        assert ref_exc.value.token == "#REF!"
+
+    # Switched value evaluates once across all cases.
+    calls = 0
+
+    def _fixed_randint(_low: object, _high: object) -> int:
+        nonlocal calls
+        calls += 1
+        return 3
+
+    monkeypatch.setattr(np.random, "randint", _fixed_randint)
+    assert _eval('=SWITCH(RANDBETWEEN(1;3);1;"a";2;"b";3;"c")') == "c"
+    assert calls == 1
+
+    # Error-spelled cell text found by INDEX or VLOOKUP stays text in SWITCH and comparisons.
+    na_col = CalcRange([["#N/A"], ["ok"]])
+    na_table = CalcRange([[1.0, "#N/A"], [2.0, "ok"]])
+    assert _eval('=SWITCH(INDEX(A1:A2;1);"#N/A";1;0)', na_col) == 1
+    assert _eval('=SWITCH(VLOOKUP(1;A1:B2;2;0);"#N/A";1;0)', na_table) == 1
+    assert _eval('=INDEX(A1:A2;1)="#N/A"', na_col) is True
+
+    # ScSwitch_MS requires at least three arguments.
+    two_arg = translate_formula("=SWITCH(A1;1)", "C1")
+    assert two_arg.ok is False and two_arg.reason == "UNSUPPORTED_ARITY"
+
+
+def test_switch_logical_switched_value():
+    def _eval(formula: str, data: object) -> object:
+        res = translate_formula(formula, "C1")
+        assert res.ok and res.code is not None
+        ns: dict[str, object] = {"data": data, "np": np, "calc": calc}
+        exec(f"result = {res.code}", ns)
+        return ns["result"]
+
+    assert _eval('=SWITCH(TRUE();A1>3;"big";"small")', 5.0) == "big"
+    assert _eval('=SWITCH(TRUE();A1>3;"big";"small")', 2.0) == "small"
+    assert _eval('=SWITCH(A1>3;"TRUE";"yes";"FALSE";"no";"other")', 5.0) == "yes"
+    assert _eval('=SWITCH(A1>3;"TRUE";"yes";"FALSE";"no";"other")', 2.0) == "no"
+    # Error string from a comparison case in SWITCH(TRUE(); ...) is skipped, not multiplied as a text arg.
+    keys = CalcRange([[1.0], [2.0], [3.0]])
+    vals = CalcRange([["a"], ["b"], ["c"]])
+    assert _eval('=SWITCH(TRUE();XLOOKUP(9;A1:A3;B1:B3)="x";1;A1>0;2;3)', [keys, vals, 5.0]) == 2
 
 
 def test_translate_omitted_args_and_lookup_helpers():

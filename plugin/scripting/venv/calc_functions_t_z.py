@@ -32,6 +32,7 @@ from .calc_functions_util import (
     NA_NAN,
     OMITTED,
     VALUE_NAN,
+    aggregate_value,
     approx_floor,
     approx_value,
     argument_error,
@@ -893,7 +894,8 @@ def _find_match_index(
     # dtype=object keeps numbers as numbers. Text matches case-insensitively.
     # A text match_mode or search_mode is left to the worker exception path, which returns #VALUE!.
     l_flat = np.asarray(lookup_arr, dtype=object).ravel()
-    indices = list(range(len(l_flat)))
+    # A number never matches a text cell, while the text "5" does match the number 5.
+    indices = [i for i in range(len(l_flat)) if isinstance(lookup_val, str) or not isinstance(l_flat[i], str)]
     if search_mode == -1:
         indices.reverse()
     mm = match_mode
@@ -969,7 +971,7 @@ def table_lookup(lookup_val: Any, table: Any, col_index: Any, is_sorted: Any, *,
     arr = as_2d(table) if by_row else as_2d(table).T
     if not 0 <= col < arr.shape[1]:
         return "Err:502"
-    val = cell_value(lookup_val)
+    val = cell_value(aggregate_value(lookup_val))
     err = first_error([val])
     if err is not None:
         return err
