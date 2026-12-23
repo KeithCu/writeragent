@@ -697,18 +697,22 @@ class _Function:
             raise Refused(f"{constant.name} As {str(constant.type).title()}")
         return f"{python_name(constant.name).upper()} = {self.converted(constant.type, constant.value).text}"
 
+    def counted(self, node: Expr) -> Code:
+        """The code of *node* where it is made a number: Empty and the 0 that a called function gives for it are the same there."""
+        call = Call(node, ()) if isinstance(node, Name) and names_in(node)[0] not in CONSTANTS and self.constant(names_in(node)[0]) is None else node
+        name = function_name(call.target) if isinstance(call, Call) else None
+        if (
+            isinstance(call, Call)
+            and name is not None
+            and name in self.translator.project.functions
+            and (name not in self.names or (name == self.me and call is node and self.kinds.get(name) is not Kind.ARRAY))
+        ):
+            return self.user_call(name, call.args, counts=True)
+        return self.code(node)
+
     def number(self, node: Expr) -> Code:
         """*node* as something to calculate with."""
-        if (
-            isinstance(node, Call)
-            and (name := function_name(node.target)) is not None
-            and name in self.translator.project.functions
-            and self.kinds.get(name) is not Kind.ARRAY
-            and (name not in self.names or name == self.me)
-        ):
-            code = self.user_call(name, node.args, counts=True)
-        else:
-            code = self.code(node)
+        code = self.counted(node)
         if self.kind(node) in NUMBERS:
             return code
         if self.kind(node) is Kind.ARRAY:
@@ -716,7 +720,7 @@ class _Function:
         return Code(f"vba.number({code.text})")
 
     def whole(self, node: Expr) -> Code:
-        code = self.code(node)
+        code = self.counted(node)
         return code if self.kind(node) is Kind.WHOLE else Code(f"vba.long({code.text})")
 
     def empty_callee(self, node: Expr, seen: set[str] | None = None) -> str | None:
@@ -758,8 +762,8 @@ class _Function:
         if kind is Kind.FLAG:
             return self.code(node)
         if kind in NUMBERS:
-            return Code(self.code(node).at(_ADD) + " != 0", _COMPARE)
-        return Code(f"vba.boolean({self.code(node).text})")
+            return Code(self.counted(node).at(_ADD) + " != 0", _COMPARE)
+        return Code(f"vba.boolean({self.counted(node).text})")
 
     def as_kind(self, node: Expr, kind: Kind) -> Code:
         """*node* as an argument of the given kind."""
@@ -783,6 +787,9 @@ class _Function:
                 return Code(f"{self.code(left).at(_ADD)} + {self.code(right).at(_MULTIPLY)}", _ADD)
             if not kinds & NUMBERS:
                 return Code(f"vba.add({self.code(left).text}, {self.code(right).text})")
+            for side, other in ((left, right), (right, left)):
+                if self.kind(other) not in NUMBERS:
+                    self.code(side)  # Empty + "5" is "5" and 0 + "5" is 5, so this refuses an answer that may be Empty
         if op in ("+", "-", "*", "/"):
             # Singles are rounded once, at the end.
             first, second = (self.binary_code(s) if isinstance(s, Binary) and self.kind(s) is Kind.SINGLE and self.kind(node) is Kind.SINGLE else self.number(s) for s in (left, right))
@@ -792,11 +799,11 @@ class _Function:
         if op in ("\\", "mod"):
             if names_in(left)[:1] and isinstance(left, Name) and names_in(left)[0] in self.positive and (_whole_literal(right) or 0) > 0:
                 return Code(f"{self.code(left).text} {'%' if op == 'mod' else '//'} {self.code(right).text}", _MULTIPLY)
-            return Code(f"vba.{'mod' if op == 'mod' else 'idiv'}({self.code(left).text}, {self.code(right).text})")
+            return Code(f"vba.{'mod' if op == 'mod' else 'idiv'}({self.counted(left).text}, {self.counted(right).text})")
         if op == "^":
             if _whole_literal(right) is not None or (_whole_literal(left) or 0) > 0:
                 return Code(f"{self.number(left).at(_ATOM)} ** {self.number(right).at(_NEGATE)}", _POWER)
-            return Code(f"vba.power({self.code(left).text}, {self.code(right).text})")
+            return Code(f"vba.power({self.counted(left).text}, {self.counted(right).text})")
         if op == "like":
             return Code(f"vba.like({self.text(left).text}, {self.text(right).text})")
         if op in _COMPARISONS:
@@ -898,7 +905,8 @@ class _Function:
             return short
         if name == "replace" and len(args) == 3 and isinstance(args[1], Text) and args[1].value:
             return Code(f"{self.text(args[0]).at(_ATOM)}.replace({self.text(args[1]).text}, {self.text(args[2]).text})")
-        codes = [self.as_kind(argument, kind) for argument, kind in zip(args, builtin.args, strict=False)]
+        # Excel's Max does not count a blank, so 0 is not the same as Empty there.
+        codes = [self.code(argument) if name == "application.max" else self.as_kind(argument, kind) for argument, kind in zip(args, builtin.args, strict=False)]
         first = codes[0].at(_ATOM) if builtin.python.startswith("{0}") else codes[0].text
         parts = {"{0}": first, "{all}": ", ".join(code.text for code in codes)}
         return Code(re.sub(r"\{(?:0|all)\}", lambda part: parts[part.group()], builtin.python))
@@ -982,14 +990,14 @@ class _Function:
         wanted, helper = DECLARED[declared]
         literal = _whole_literal(node)
         if wanted is Kind.ANY or (wanted is kind and kind in (Kind.WHOLE, Kind.FLAG, Kind.SINGLE)):
-            return self.code(node)
+            return self.code(node) if wanted is Kind.ANY else self.counted(node)
         if wanted is Kind.TEXT:
             return self.text(node)
         if wanted is Kind.FLAG and kind in NUMBERS:
             return self.condition(node)
         if wanted is Kind.NUMBER or (wanted is Kind.DATE and kind in NUMBERS) or (wanted is Kind.SINGLE and literal is not None and abs(literal) <= 2**24):
             return self.number(node)
-        return Code(f"vba.{helper}({self.code(node).text})")
+        return Code(f"vba.{helper}({self.counted(node).text})")
 
     def assignment(self, statement: Assign) -> str:
         if statement.is_set:
