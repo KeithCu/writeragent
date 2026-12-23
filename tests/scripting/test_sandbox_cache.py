@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import ast
+import sys
 from collections import OrderedDict
 from typing import cast
 from unittest.mock import patch
@@ -131,6 +132,19 @@ def test_validate_sandbox_ast_rejects_global() -> None:
     assert yield_entry.error is not None
     assert "Yield is not supported on line 3." in yield_entry.error
     assert "yield x" in yield_entry.error
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="Type parameters are syntax from Python 3.12 on")
+@pytest.mark.parametrize(
+    ("code", "kind"),
+    [
+        ("def f[T](x: T) -> T:\n    return x", "TypeVar"),
+        ("class A[**P]: pass", "ParamSpec"),
+        ("class A[*Ts]: pass", "TypeVarTuple"),
+    ],
+)
+def test_type_parameters_are_refused(code: str, kind: str) -> None:
+    assert validate_sandbox_ast(ast.parse(code), list(BASE_BUILTIN_MODULES)) == (f"{kind} is not supported on line 1.", 1)
 
 
 def test_extra_syntax_is_part_of_the_cached_answer() -> None:

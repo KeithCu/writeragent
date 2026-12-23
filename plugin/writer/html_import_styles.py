@@ -11,8 +11,9 @@ import, and resolves/applies paragraph styles via UNO after import.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import difflib
+import functools
 import html as html_mod
 import logging
 import re
@@ -34,6 +35,7 @@ from plugin.framework.html_stripper import escape_prose_angle_brackets
 from plugin.framework.uno_context import supports_service
 
 from . import html_export, html_ruby, xhtml_style_postprocess as xhtml_post
+from .html_import_prep import INLINE_TAB_RE
 from .math.html_math_segment import math_placeholders, segment_html_with_mixed_math
 from .range_copy import is_list_rule
 from .record_changes import record_changes
@@ -45,8 +47,17 @@ if TYPE_CHECKING:
 log = logging.getLogger("writeragent.writer")
 
 
+_DATA_LO_PARA_RE = re.compile(r"""\sdata-lo-para=(["'])(.*?)\1""")
+
+
 def _strip_data_lo_attrs(start_tag: str) -> str:
-    """Remove any data-lo-style, data-lo-para, or data-lo-list* attribute."""
+    """Remove any data-lo-style, data-lo-para, or data-lo-list* attribute.
+
+    The text formatting a data-lo-para names moves to the tag's inline CSS for the import.
+    """
+    para = _DATA_LO_PARA_RE.search(start_tag)
+    if para and (css := xhtml_post.para_text_css(html_mod.unescape(para[2]))):
+        start_tag = xhtml_post.edit_style_attr(start_tag, lambda own: xhtml_post.add_css(css, own) if own else css)
     return re.sub(
         r'\s+data-lo-(?:(?:style|para|list(?:-restart|-id|-level)?)=(?:"[^"]*"|\'[^\']*\')'
         r'|list-unnumbered(?:=(?:"[^"]*"|\'[^\']*\'))?)',
@@ -56,14 +67,17 @@ def _strip_data_lo_attrs(start_tag: str) -> str:
 
 
 def _declaration_names(css: str) -> list[str]:
-    """Collect CSS property names declared in a data-lo-para string in declaration order."""
+    """Collect CSS property names declared in a data-lo-para string in declaration order.
+
+    PARA_TEXT_NAMES are left out: the import applies them wherever the block goes.
+    """
     names: list[str] = []
     for part in css.split(";"):
         part = part.strip()
         if not part or ":" not in part:
             continue
         prop = part.split(":", 1)[0].strip().lower()
-        if prop:
+        if prop and prop not in xhtml_post.PARA_TEXT_NAMES:
             names.append(prop)
     return names
 
@@ -127,19 +141,6 @@ def _line_height_fields(val: str) -> dict[str, Any] | None:
     return None
 
 
-# CSS names that reads emit in data-lo-para (xhtml_post.READ_PARA_NAMES) but writes
-# cannot apply, so they always come back in warnings. Setting character properties on
-# SwXParagraph calls InsertItemSet -> RstTextAttr (DocumentContentOperationsManager.cxx:1771-1789),
-# removing matching same-which run hints so a bold or coloured span inside the paragraph merges
-# into one portion and loses its own value (checked live with CharWeight on a paragraph holding
-# a bold run). Font and foreground colour stay read-only here; highlight (CharHighlight) and
-# char-background (CharBackColor) are applied in _apply_para_props only when no imported run in
-# the paragraph carries its own CharBackColor or CharHighlight, and otherwise arrive in warnings.
-# test_every_read_para_name_has_a_writer_or_is_listed_read_only keeps this set and the
-# writers table covering every name the read side emits.
-_READ_ONLY_PARA_NAMES = frozenset({"font-family", "font-size", "font-weight", "font-style", "color"})
-
-
 def _para_writers() -> dict[str, Callable[[str], tuple[str, Any] | None]]:
     """CSS name → converter from the raw CSS value to ``(uno_prop, uno_value)``, or None.
 
@@ -189,9 +190,9 @@ def _para_writers() -> dict[str, Callable[[str], tuple[str, Any] | None]]:
         "line-height": line_height,
         # _apply_para_props turns ParaBackColor into the FillColor/FillStyle pair.
         "background-color": _color_writer("ParaBackColor"),
-        # Exempt from _READ_ONLY_PARA_NAMES: _apply_para_props applies these only when no imported
-        # run in the paragraph carries its own background/highlight, otherwise reporting them in
-        # warnings so inner spans are not flattened (see _READ_ONLY_PARA_NAMES).
+        # _apply_para_props applies these only when no imported run in the paragraph carries its own
+        # background/highlight, otherwise reporting them in warnings: a character property set on a
+        # paragraph replaces the one its runs have (SwTextNode::RstTextAttr).
         "char-background": _color_writer("CharBackColor"),
         "highlight": _color_writer("CharHighlight"),
     }
@@ -201,7 +202,8 @@ def parse_data_lo_para(css: str) -> tuple[dict[str, tuple[str, Any]], list[str]]
     """Parse a data-lo-para CSS fragment into UNO property mappings and unapplied names.
 
     Returns ``(mapped, dropped)``. ``mapped`` is {css_prop: (uno_prop_name, uno_value)} for
-    every declaration _para_writers() can convert. ``dropped`` lists, in declaration order,
+    every declaration _para_writers() can convert. PARA_TEXT_NAMES are in neither, because the
+    import has applied them. ``dropped`` lists, in declaration order,
     the names with no writer or with a value the writer could not convert. When a name is
     declared twice, the first declaration wins.
     """
@@ -213,7 +215,7 @@ def parse_data_lo_para(css: str) -> tuple[dict[str, tuple[str, Any]], list[str]]
     for part in css.split(";"):
         prop, sep, val = part.partition(":")
         prop = prop.strip().lower()
-        if not sep or not prop or prop in seen:
+        if not sep or not prop or prop in seen or prop in xhtml_post.PARA_TEXT_NAMES:
             continue
         seen.add(prop)
         writer = writers.get(prop)
@@ -243,6 +245,8 @@ class BlockRecord:
     list_unnumbered: bool = False
     in_list: bool = False
     filled: bool = False
+    # A tag that names no paragraph style of its own, as <h1> or <pre> does.
+    plain: bool = False
 
     def has_list_attrs(self) -> bool:
         """True when this block carries any ``data-lo-list*`` attribute."""
@@ -276,6 +280,11 @@ class BlockRecord:
             self.list_unnumbered = True
         if other.in_list:
             self.in_list = True
+        self.plain = self.plain and other.plain
+
+
+# Slot tag of the paragraph that text directly in a transparent <div> makes.
+_TEXT_SLOT = "#text"
 
 
 @final
@@ -421,6 +430,7 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
             list_level=self._list_level_of(attrs),
             list_unnumbered=self._list_unnumbered_of(attrs),
             in_list=in_list,
+            plain=tag in ("p", "li", "div", _TEXT_SLOT),
         )
         parent = self._open[-1] if self._open else None
         if (
@@ -452,6 +462,12 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
     def handle_data(self, data: str) -> None:
         super().handle_data(data)
         if data.strip(" \t\r\n\f"):
+            if self._open and self._innermost_slot() is None and not self._in_nested_container():
+                # Text directly in a transparent <div> makes a paragraph of its own.
+                self._open[-1].slot_index = self._slot(_TEXT_SLOT, [], in_list=self._list_depth > 0)
+            self._mark_filled()
+        elif INLINE_TAB_RE.search(data):
+            # mark_inline_tabs holds these with a token, so the import makes a paragraph for them.
             self._mark_filled()
 
     def handle_entityref(self, name: str) -> None:
@@ -520,6 +536,9 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
             self._out.append(_strip_data_lo_attrs(raw))
             return
         self._close_para_level()
+        if self._open and self._open[-1].shared is None:
+            # Text after this block starts another paragraph of the transparent <div>.
+            self._open[-1].slot_index = None
         slot_idx = self._slot(t, attrs, in_list=(t == "li" or self._list_depth > 0))
         self._open.append(_OpenBlock(t, False, slot_idx))
         self._out.append(_strip_data_lo_attrs(raw))
@@ -606,10 +625,11 @@ class _BlockSlotOffsetFinder(_BlockLoStyleExtractor):
 
     def _insert_offset(self, tag: str) -> int | None:
         raw = self.get_starttag_text() or ""
-        if tag == "hr" or raw.rstrip().endswith("/>"):
+        if tag == "hr" or (tag != _TEXT_SLOT and raw.rstrip().endswith("/>")):
             return None
         lineno, col = self.getpos()
-        return self._line_starts[lineno - 1] + col + len(raw)
+        here = self._line_starts[lineno - 1] + col
+        return here if tag == _TEXT_SLOT else here + len(raw)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag.lower() == "table":
@@ -998,6 +1018,28 @@ class ExtractedBlockStyles(NamedTuple):
                 for i, r in enumerate(self.records)
             ]
         )
+
+
+class HostStyle(NamedTuple):
+    """Paragraph style of a replaced paragraph, for the new blocks that name none."""
+
+    name: str
+    in_list: bool
+
+
+def fill_host_styles(records: Sequence[BlockRecord], hosts: Sequence[HostStyle | None]) -> list[BlockRecord]:
+    """Give each plain block without ``data-lo-style`` the style of the old paragraph at its position.
+
+    Blocks past the last old paragraph take that one's style. A list item takes only the style of
+    an old list paragraph.
+    """
+    filled: list[BlockRecord] = []
+    for idx, rec in enumerate(records):
+        host = hosts[min(idx, len(hosts) - 1)]
+        if host is not None and rec.plain and rec.style is None and (host.in_list or not rec.in_list):
+            rec = replace(rec, style=host.name)
+        filled.append(rec)
+    return filled
 
 
 def extract_block_lo_styles(html: str, *, track_lists: bool = False) -> ExtractedBlockStyles:
@@ -1394,6 +1436,7 @@ def apply_block_lo_styles(
     auto_list_rules: dict[str, str] | None = None,
     exit_list: bool = False,
     misses_out: list[StyleTokenMiss] | None = None,
+    inherited_names: frozenset[str] = frozenset(),
 ) -> list[str]:
     """Apply each block's data-lo-style, data-lo-list*, and data-lo-para to the inserted paragraphs.
 
@@ -1415,8 +1458,9 @@ def apply_block_lo_styles(
     numbering remain intact.
     Para* properties are applied after the paragraph style so style application does not
     overwrite them. Consecutive slots that need the same style change, and carry no list
-    attributes, are restyled with one call per run, split at tables. Returns CSS property
-    names that could not be applied.
+    attributes, are restyled with one call per run, split at tables. *inherited_names* are the
+    character properties set directly on the paragraph the import started in, which it copies to
+    the new ones. Returns CSS property names that could not be applied.
     """
     # LibrePy ships this module without paragraph_style_apply.py (scripts/librepy_bundle_paths.py),
     # so the import fails there and no paragraph formatting is applied; every declaration is then
@@ -1513,7 +1557,7 @@ def apply_block_lo_styles(
                         restyled_until = idx + count
                         _restyle_run(
                             model, text_obj, first, last, count, resolved, style_cache,
-                            apply_paragraph_style_preserving_direct_char,
+                            functools.partial(apply_paragraph_style_preserving_direct_char, inherited_names=inherited_names),
                         )
                     except Exception as exc:
                         reraise_if_disposed(exc)

@@ -177,6 +177,7 @@ def insert_inline_at_cursor(
             marked_empty=prepped.marked_empty,
             marked_tabs=prepped.marked_tabs,
             marked_astral=prepped.marked_astral,
+            marked_escapement=prepped.marked_escapement,
             bookmark_ranges=prepped.bookmarks.ranges,
             normalize_nbsp="\xa0" in prepped.html,
         )

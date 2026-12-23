@@ -6,7 +6,7 @@ import os
 import threading
 from typing import TYPE_CHECKING, Any, Mapping, cast
 
-from plugin.chatbot.tool_loop_state import as_dict
+from plugin.chatbot.tool_loop_state import as_dict, format_running_tool_line
 from plugin.framework.config import atomic_write_text, user_config_dir
 from plugin.framework.constants import CHAT_DOCUMENT_CONTEXT_MAX_CHARS
 from plugin.framework.deal_shim import deal
@@ -192,7 +192,7 @@ def format_upsert_memory_chat_line(arguments: object) -> str:
     mapping = cast("Mapping[str, Any]", arguments)
     key = mapping.get("key")
     if not isinstance(key, str):
-        return "[Running tool: memory_upsert...]\n"
+        return format_running_tool_line("memory_upsert")
     raw = mapping.get("content", "")
     val = "" if raw is None else str(raw)
     one_line = val.replace("\n", " ").replace("\r", " ")

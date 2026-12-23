@@ -47,6 +47,7 @@ from plugin.doc.text_helpers import (
     cell_paragraphs,
     clear_direct_numbering,
     enumerable_range,
+    go_left,
     go_right,
     insert_start_anchor,
     insert_start_from_anchor,
@@ -442,11 +443,49 @@ def _clear_empty_paragraph_marks(text_obj: Any, nonce: str, *, model: Any) -> No
         cursor.setString("")
 
 
+def _replace_token(cursor: Any, value: str) -> None:
+    """Put *value* in place of the token *cursor* spans, with the token's own formatting.
+
+    ``setString`` deletes the token first and then inserts, so at the start of a formatted run the
+    new text would take the formatting of the character before it.
+    """
+    text = cursor.getText()
+    rest = len(cursor.getString()) - 1
+    inside = text.createTextCursorByRange(cursor.getStart())
+    inside.goRight(1, False)
+    text.insertString(inside, value, False)
+    head = text.createTextCursorByRange(cursor.getStart())
+    head.goRight(1, True)
+    head.setString("")
+    tail = text.createTextCursorByRange(cursor.getEnd())
+    tail.goLeft(rest, True)
+    tail.setString("")
+
+
 def _restore_tab_marks(text_obj: Any, nonce: str, *, model: Any) -> None:
     """Restore ``[[WA-TAB:<nonce>]]`` tokens back to literal tab characters."""
     token = html_import_prep.tab_token(nonce)
     for cursor, _m in field_restore.find_tokens(text_obj, token, re.compile(re.escape(token)), model=model):
-        cursor.setString("\t")
+        _replace_token(cursor, "\t")
+
+
+# ``CharEscapement`` of a superscript at LibreOffice's automatic height, which Word files have too;
+# the negative value is a subscript (DFLT_ESC_AUTO_SUPER, include/editeng/escapementitem.hxx).
+_AUTO_ESCAPEMENT = 14000
+
+
+def _restore_escapement(text_obj: Any, nonce: str, *, model: Any) -> None:
+    """Give raised and lowered text the size its ``[[WA-ESC:<nonce>:<percent>:<length>]]`` token names, and delete the token."""
+    prefix = html_import_prep.escapement_token_prefix(nonce)
+    for cursor, m in field_restore.find_tokens(text_obj, prefix, html_import_prep.ESCAPEMENT_TOKEN_RE, model=model):
+        cursor.setString("")
+        go_left(cursor, int(m[3]), True)
+        height = cursor.getPropertyValue("CharEscapement")
+        if not height or cursor.getPropertyState("CharEscapement").value == "AMBIGUOUS_VALUE":
+            log.warning("_restore_escapement: the raised text did not match its token")
+            continue
+        cursor.setPropertyValue("CharEscapement", _AUTO_ESCAPEMENT if height > 0 else -_AUTO_ESCAPEMENT)
+        cursor.setPropertyValue("CharEscapementHeight", int(m[2]))
 
 
 def _restore_astral_marks(text_obj: Any, nonce: str, *, model: Any) -> None:
@@ -454,7 +493,7 @@ def _restore_astral_marks(text_obj: Any, nonce: str, *, model: Any) -> None:
     prefix = html_import_prep.astral_token_prefix(nonce)
     hits = field_restore.find_tokens(text_obj, prefix, html_import_prep.ASTRAL_TOKEN_RE, model=model)
     for cursor, m in hits:
-        cursor.setString(chr(int(m.group(2), 16)))
+        _replace_token(cursor, chr(int(m.group(2), 16)))
 
 
 def _raise_if_import_tokens_left(text_obj: Any, nonce: str, *, model: Any) -> None:
@@ -486,6 +525,7 @@ def finish_html_import(
     marked_empty: bool = False,
     marked_tabs: bool = False,
     marked_astral: bool = False,
+    marked_escapement: bool = False,
     bookmark_ranges: Sequence[html_import_prep.BookmarkRangeTarget] = (),
     normalize_nbsp: bool = True,
 ) -> PlacedBookmarks:
@@ -507,6 +547,9 @@ def finish_html_import(
         if bookmark_ranges
         else PlacedBookmarks([], {})
     )
+    if marked_escapement:
+        # After the bookmarks, whose tokens can stand between the raised text and its own.
+        _restore_escapement(text_obj, nonce, model=model)
     if normalize_nbsp:
         normalize_imported_nbsp(model, text_obj, end=end, after_anchor=after_anchor)
     _raise_if_import_tokens_left(text_obj, nonce, model=model)
@@ -817,6 +860,22 @@ def clear_html_paragraph_space(model: Any, text_obj: Any, start: Any, end: Any |
                 _clear_one_html_paragraph_space(fam, element_names, para)
 
 
+def _run_char_props(para: Any, names: Sequence[str]) -> list[tuple[Any, dict[str, Any]]]:
+    """A cursor over each run of *para* that sets some of *names* itself, with those values.
+
+    Resetting a character property on a paragraph also takes it off the runs in it
+    (``SwTextNode::RstTextAttr``). A value on the paragraph alone reads as default on its runs.
+    """
+    names = tuple(names)
+    found: list[tuple[Any, dict[str, Any]]] = []
+    for run in iter_elements(para.createEnumeration()) if names else ():
+        own = tuple(n for n, st in zip(names, run.getPropertyStates(names)) if st.value == "DIRECT_VALUE")
+        if own and run.getString():
+            cursor = para.getText().createTextCursorByRange(run)
+            found.append((cursor, dict(zip(own, run.getPropertyValues(own)))))
+    return found
+
+
 def clear_stamped_style_attrs(
     model: Any,
     text_obj: Any,
@@ -880,6 +939,7 @@ def clear_stamped_style_attrs(
                                 if cur_val == val
                             ]
                             if to_reset:
+                                own_runs = _run_char_props(para, [n for n in to_reset if n.startswith("Char")])
                                 reset_para_props_preserving_siblings(
                                     para,
                                     to_reset,
@@ -887,6 +947,8 @@ def clear_stamped_style_attrs(
                                         p_style is not None and val != p_style.getPropertyValue(sib)
                                     ),
                                 )
+                                for run, props in own_runs:
+                                    set_para_props(run, props)
 
 
 def _sample_direct_char_props(rng: Any, *, para: Any | None = None) -> dict[str, Any]:
@@ -1105,6 +1167,28 @@ def cursor_in_list(cursor: Any) -> bool:
     return is_list_rule(uno_read(lambda: cursor.getPropertyValue("NumberingStyleName"), ""))
 
 
+_CSS_CHAR_PROPERTIES = {
+    "font-size": "CharHeight",
+    "font-family": "CharFontName",
+    "font-weight": "CharWeight",
+    "font-style": "CharPosture",
+    "color": "CharColor",
+}
+
+
+def _inherited_char_names(cursor: Any, html: str) -> frozenset[str]:
+    """Character properties an import of *html* copies from *cursor*, where text or paragraph sets them directly.
+
+    A property that *html* sets somewhere is left out: once imported, its value looks the same as a copied one.
+    """
+    direct: set[str] = set()
+    for rng in (cursor, *iter_elements(cursor.createEnumeration())):
+        names = tuple(writable_char_names(rng) or ())
+        direct.update(name for name, state in zip(names, rng.getPropertyStates(names)) if state.value == "DIRECT_VALUE")
+    asked = tuple(prop for css, prop in _CSS_CHAR_PROPERTIES.items() if f"{css}:" in html)
+    return frozenset(name for name in direct if not name.startswith(asked))
+
+
 def insert_mixed_or_plain_html(
     model: Any,
     ctx: Any,
@@ -1119,6 +1203,7 @@ def insert_mixed_or_plain_html(
     skip_first_style: bool = False,
     skip_last_style: bool = False,
     old_table_names: Sequence[str] = (),
+    host_styles: Sequence[html_import_styles.HostStyle | None] = (),
 ) -> write_report.WriteReport:
     """HTML import (optional MathML + TeX layer).
 
@@ -1129,13 +1214,15 @@ def insert_mixed_or_plain_html(
     *skip_last_style*) so pre-existing neighbor text is not restyled. We still strip attributes
     for a clean StarWriter import either way. When *exit_list* is True, inserted paragraphs whose
     source block is not inside a list clear numbering inherited from a preceding list item.
+    *host_styles* names the styles of the paragraphs being replaced: a block that names no style
+    takes the one at its position, where ``SwHTMLParser`` would make it Text body.
     Returns the WriteReport for this import.
     """
     prepped = prep_import_html(
         unescaped_content,
         model,
         blocks=True,
-        track_lists=exit_list,
+        track_lists=exit_list or bool(host_styles),
         replaced_bookmarks=replaced_bookmarks,
         struck_bookmarks=struck_bookmarks,
     )
@@ -1144,6 +1231,8 @@ def insert_mixed_or_plain_html(
     skipped_paras = extracted.skipped_para
     masked = extracted.edge_indices(skip_first=skip_first_style, skip_last=skip_last_style)
     eff = extracted.masked(masked)
+    if host_styles:
+        eff = eff._replace(records=html_import_styles.fill_host_styles(eff.records, host_styles))
     has_table = "<table" in clean.lower()
     tables_before = table_count(model) if has_table else None
     tables_obj = model.getTextTables() if has_table and old_table_names else None
@@ -1151,6 +1240,7 @@ def insert_mixed_or_plain_html(
     styled = bool(apply_styles and eff.has_block_attrs())
     text_obj = cursor.getText()
     stamp_source, stamped = capture_absorb_style_stamp(model, cursor)
+    inherited_names = _inherited_char_names(cursor, clean) if styled else frozenset()
     need_post_walk = bool(styled or exit_list or stamped)
     if styled and auto_list_rules is None:
         auto_list_rules = html_import_styles.collect_auto_list_rules(
@@ -1226,6 +1316,7 @@ def insert_mixed_or_plain_html(
             auto_list_rules=auto_list_rules if styled else None,
             exit_list=exit_list,
             misses_out=style_misses,
+            inherited_names=inherited_names,
         )
     if not styled:
         # This target does not apply paragraph formatting, so every declaration is unapplied.
@@ -1253,6 +1344,7 @@ def insert_mixed_or_plain_html(
         marked_empty=prepped.marked_empty,
         marked_tabs=prepped.marked_tabs,
         marked_astral=prepped.marked_astral,
+        marked_escapement=prepped.marked_escapement,
         bookmark_ranges=prepped.bookmarks.ranges,
         normalize_nbsp=bool(added_content and "\xa0" in clean),
     )
@@ -1499,6 +1591,7 @@ class PreparedImportHtml(NamedTuple):
     marked_empty: bool
     marked_tabs: bool
     marked_astral: bool
+    marked_escapement: bool
     bookmarks: html_import_prep.PreparedBookmarks
 
 
@@ -1530,6 +1623,7 @@ def prep_import_html(
     """
     nonce = uuid.uuid4().hex[:8]
     prepared = field_restore.rewrite_exported_field_spans(html, nonce=nonce)
+    prepared, marked_escapement = html_import_prep.tag_superscripts(prepared, nonce)
     formulas: list[MathSegment] = []
     if math:
         prepared, formulas = math_placeholders(prepared, nonce)
@@ -1552,6 +1646,7 @@ def prep_import_html(
         else html_import_styles.expand_prose_escapes(prepared)
     )
     prepared, held_breaks = html_import_prep.hold_line_breaks(prepared, nonce)
+    prepared, held_starts = html_import_prep.hold_run_starts(prepared, nonce)
     prepared, marked_tabs = html_import_prep.mark_inline_tabs(prepared, nonce)
     # Replace <ruby> with a placeholder + base so StarWriter does not concatenate the reading;
     # paint RubyText after import.
@@ -1570,9 +1665,10 @@ def prep_import_html(
         ruby_spans=ruby_spans,
         formulas=formulas,
         nonce=nonce,
-        marked_empty=marked_empty or held_breaks,
+        marked_empty=marked_empty or held_breaks or held_starts,
         marked_tabs=marked_tabs,
         marked_astral=marked_astral,
+        marked_escapement=marked_escapement,
         bookmarks=prepared_bm,
     )
 
@@ -1665,6 +1761,7 @@ def import_and_drop_leftover(
     auto_list_rules: dict[str, str] | None = None,
     exit_list: bool = False,
     old_table_names: Sequence[str] = (),
+    host_styles: Sequence[html_import_styles.HostStyle | None] = (),
 ) -> write_report.WriteReport:
     """Import *content* into an emptied range and drop the leftover empty paragraph.
 
@@ -1685,6 +1782,7 @@ def import_and_drop_leftover(
         auto_list_rules=auto_list_rules,
         exit_list=exit_list,
         old_table_names=old_table_names,
+        host_styles=host_styles,
     )
     # The import added nothing (<p></p>): the emptied paragraph is what the content asked for.
     if report.added_content:
