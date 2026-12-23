@@ -157,7 +157,7 @@ def research_group_cap(endpoint: str) -> int:
     A local server gets 1: a request queued behind another research's reply can pass
     request_timeout, and the turn waits for the whole group anyway.
     """
-    host = get_url_hostname(endpoint).strip().lower().rstrip(".")
+    host = get_url_hostname(endpoint).rstrip(".")
     # Exclude IPv6 literals (contain ":") so a global IPv6 address is not treated as a bare hostname.
     if is_local_host(host) or (
         host and (("." not in host and ":" not in host) or host.endswith(_LOCAL_NETWORK_SUFFIXES))

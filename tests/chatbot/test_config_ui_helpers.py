@@ -288,6 +288,25 @@ class TestPopulateComboboxWithLruFetchOptions:
             assert 'openai/gpt-oss-20b' in list(ctrl.addItems.call_args[0][0])
             assert shown == 'openai/gpt-oss-20b'
 
+        # The catalog's other models are listed too, not only the current one.
+        ctrl = MagicMock()
+        ctrl.getItemCount.return_value = 0
+        populate_combobox_with_lru(
+            ctrl, 'z/z', 'model_lru', 'https://integrate.api.nvidia.com',
+            remote_models=['z/z', 'openai/gpt-oss-20b'], api_key_override='k',
+        )
+        assert 'openai/gpt-oss-20b' in list(ctrl.addItems.call_args[0][0])
+
+        # With no current model, the endpoint's last-used model is chosen when its catalog has it.
+        ctrl = MagicMock()
+        ctrl.getItemCount.return_value = 0
+        with patch('plugin.chatbot.config_ui_helpers.get_config', return_value=['openai/gpt-oss-20b']):
+            shown = populate_combobox_with_lru(
+                ctrl, '', 'model_lru', 'https://integrate.api.nvidia.com',
+                remote_models=['z/z', 'openai/gpt-oss-20b'], api_key_override='k',
+            )
+        assert shown == 'openai/gpt-oss-20b'
+
     def test_the_grammar_model_saved_for_this_endpoint_is_kept_before_its_catalog_arrives(self):
         # Settings opens with no catalog yet. The grammar model is saved per endpoint, so it belongs here.
         ctrl = MagicMock()

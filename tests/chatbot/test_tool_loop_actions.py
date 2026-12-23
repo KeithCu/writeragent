@@ -2273,10 +2273,20 @@ def test_research_group_cap():
         assert research_group_cap("http://localhost:11434") == 1
         assert research_group_cap("http://192.168.1.5:1234/v1") == 1
         # A server at home that is reached by its name: a name without a dot, or one of the endings for local networks.
-        for name in ("ollama:11434", "nas:1234/v1", "gpu.lan:1234", "gpu.home.arpa:8080", "box.internal:8000", "box.localdomain:8000"):
+        for name in (
+            "ollama:11434",
+            "nas:1234/v1",
+            "gpu.lan:1234",
+            "gpu.lan.:1234",
+            "x.home:8000",
+            "gpu.home.arpa:8080",
+            "box.internal:8000",
+            "box.localdomain:8000",
+        ):
             assert research_group_cap(f"http://{name}") == 1, name
         for name in ("lan.example.com", "openrouter.ai", "internal.example.org"):
             assert research_group_cap(f"https://{name}/v1") == 3, name
+        assert research_group_cap("http://[2606:4700::1111]:8000/v1") == 3
 
 
 def test_spawn_tool_worker_thinking_callback_follows_stream_thinking():

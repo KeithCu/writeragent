@@ -247,7 +247,7 @@ def populate_combobox_with_lru(
     curr_val_str = sanitize_model_combobox_value(current_val)
     # Ids returned by this endpoint's catalog, or saved per endpoint (keep_blank
     # callers), belong here even if DEFAULT_MODELS lists them only under another
-    # provider. Slug-format rules still apply.
+    # provider. The slug-format and Google-prefix rules still apply.
     endpoint_models: set[str] = set(remote_models or ())
     if keep_blank and curr_val_str:
         endpoint_models.add(canonical_model_id(curr_val_str, endpoint))
