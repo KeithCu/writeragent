@@ -19,6 +19,7 @@ from unittest.mock import patch
 
 import uno
 
+from plugin.doc.text_helpers import writable_char_names
 from plugin.framework.uno_context import create_property_value, enum_has_more
 from plugin.testing_runner import native_test
 from plugin.writer import review_authors
@@ -645,6 +646,14 @@ def test_apply_style_single_target_is_one_undo_step_uno(ctx, doc):
     undo.undo()
     para = text.createEnumeration().nextElement()
     assert para.getPropertyValue("ParaStyleName") == "Standard"
+    p_enum = para.createEnumeration()
+    assert enum_has_more(p_enum)
+    portion = p_enum.nextElement()
+    names = writable_char_names(portion)
+    assert names
+    # Live check that the batched Char* read used by _capture_direct_char_overrides
+    # succeeds instead of silently falling back to slow per-property reads.
+    assert len(portion.getPropertyValues(names)) == len(names)
     portions = dict(_portion_fonts(text))
     assert portions["one "]["CharWeight"] == 150.0
     assert portions["two "]["CharWeight"] == 100.0

@@ -533,13 +533,14 @@ def test_form_generate_passes_stop_checker_and_handles_user_stopped(monkeypatch)
         assert kwargs.get("status_callback") is status_callback
 
 
-def test_form_generate_empty_reply_is_an_error(monkeypatch):
+@pytest.mark.parametrize("reply", ["", " \n"])
+def test_form_generate_empty_reply_is_an_error(monkeypatch, reply):
     tool = FormGenerate()
     monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: False)
     monkeypatch.setattr("plugin.framework.queue_executor.main.run", lambda fn, *args, **kwargs: fn(*args, **kwargs))
 
     mock_client = MagicMock()
-    mock_client.chat_completion_sync.return_value = ""
+    mock_client.chat_completion_sync.return_value = reply
 
     ctx = _mock_form_ctx()
     ctx.send_cancellation = None
@@ -1017,7 +1018,8 @@ def test_form_generate_keeps_coded_import_error(code, detail):
     assert detail in res["message"]
 
 
-def test_form_edit_control_state_accepts_string_yes():
+@pytest.mark.parametrize(("state", "expected"), [("yes", 1), (True, 1), ("no", 0)])
+def test_form_edit_control_state_accepts_string_yes(state, expected):
     from plugin.framework.tool import prepare_tool_call
 
     doc = MagicMock()
@@ -1035,10 +1037,10 @@ def test_form_edit_control_state_accepts_string_yes():
 
     tool = FormEditControl()
     ctx = SimpleNamespace(doc=doc, doc_type="writer", caller=None)
-    prep = prepare_tool_call(tool, ctx, "form_edit_control", {"name": "target_ctrl", "state": "yes"})
+    prep = prepare_tool_call(tool, ctx, "form_edit_control", {"name": "target_ctrl", "state": state})
     assert prep.error is None, prep.error
 
     with patch("plugin.writer.specialized.forms._resolve_form_page", return_value=dp):
         res = tool.execute(ctx, **prep.kwargs)
     assert res["status"] == "ok"
-    assert model.State == 1
+    assert model.State == expected

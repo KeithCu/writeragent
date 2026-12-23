@@ -124,6 +124,8 @@ def test_whole_paragraph_needle_ignores_formula_tex_uno(ctx: Any, doc: Any) -> N
 
     hit = find_first_range(doc, "Area $x^{2}$ here.")
     assert hit is not None
+    para_text = normalize_linebreaks(body_elements(doc.getText())[0].getString())
+    assert normalize_linebreaks(hit.getString()) == para_text
 
 
 @native_test

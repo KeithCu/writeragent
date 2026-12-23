@@ -3125,6 +3125,28 @@ def test_search_partial_multiblock_joins_tail_and_styles_inner_blocks_uno(ctx: A
         ("Quotations", "TAIL two"),
     ]
 
+    # Numbered host: inner plain <p> exits the list instead of inheriting numbering.
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    cur.setPropertyValue("ParaStyleName", "Text body")
+    cur.setPropertyValue("NumberingStyleName", "Numbering 123")
+    text.insertString(cur, "Lead one", False)
+    text.insertControlCharacter(cur, 0, False)
+    cur.setPropertyValue("ParaStyleName", "Text body")
+    cur.setPropertyValue("NumberingStyleName", "Numbering 123")
+    text.insertString(cur, "Tail two", False)
+    res_num = ApplyDocumentContent().execute(
+        native_writer_tool_context(doc, ctx),
+        target="search",
+        old_content="one\nTail",
+        content="<p>ONE</p><p>INNER</p><p>TAIL</p>",
+    )
+    assert res_num.get("status") == "ok", res_num
+    paras_num = body_paragraphs(doc.getText())
+    assert [p.getString() for p in paras_num] == ["Lead ONE", "INNER", "TAIL two"]
+    assert numbering_style_name(paras_num[1].getPropertyValue("NumberingStyleName")) == ""
+
 
 @native_test
 @with_native_doc("writer")
@@ -5536,6 +5558,12 @@ def test_partial_selection_write_keeps_fully_covered_edge_props_uno(ctx: Any, do
     updated = read_res["content"].replace("details", "updated")
     res = ApplyDocumentContent().execute(tctx, target="selection", content=updated)
     assert res.get("status") == "ok", res
+    assert body_texts(text) == [
+        "Alpha clause.",
+        "Bravo clause with updated.",
+        "Charlie clause.",
+        "Delta clause.",
+    ]
     assert _direct_props_snapshot(body_paragraphs(text)[1]) == expected_bravo
 
     expected_bravo = _seed_direct_props_body(doc)
@@ -5547,6 +5575,12 @@ def test_partial_selection_write_keeps_fully_covered_edge_props_uno(ctx: Any, do
         res = ApplyDocumentContent().execute(tctx, target="selection", content=updated)
         assert res.get("status") == "ok", res
     accept_all_changes(doc, ctx)
+    assert body_texts(text) == [
+        "Alpha clause.",
+        "Bravo clause with updated.",
+        "Charlie clause.",
+        "Delta clause.",
+    ]
     assert _direct_props_snapshot(body_paragraphs(text)[1]) == expected_bravo
 
     # (b) First edge fully covered, untracked, end paragraph with a conflicting value.

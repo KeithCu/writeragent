@@ -823,6 +823,29 @@ def test_image_insert_url_unscoped_after_download():
     assert "bound_scope" in calls[-1]
 
 
+def test_image_insert_dead_pinned_cursor_falls_back_to_none():
+    ctx = TestingFactory.create_context(doc_type="writer")
+    ctx.services.document = MagicMock()
+    graphic = MagicMock()
+    graphic.getName.return_value = "Pic"
+    stale_cursor = MagicMock()
+
+    with (
+        patch("plugin.writer.images.images._download_image_to_cache", return_value="/tmp/test.png"),
+        patch("os.path.isfile", return_value=True),
+        patch("plugin.writer.images.images._pinned_writer_cursor", return_value=stale_cursor),
+        patch("plugin.writer.images.images.cursor_for_writer_view", side_effect=RuntimeError("dead cursor")) as probe,
+        patch("plugin.writer.images.images.insert_image_at_locator", return_value=graphic) as mock_insert,
+        patch("plugin.framework.queue_executor.main.is_current", return_value=False),
+        patch("plugin.framework.queue_executor.main.call", side_effect=lambda fn, *args, **kwargs: fn(*args)),
+    ):
+        res = ImageInsert().execute(ctx, path="https://example.com/logo.png", target="body", style="Standard", auto_height=True)
+
+    assert res["status"] == "ok"
+    probe.assert_called_once_with(stale_cursor)
+    assert mock_insert.call_args.kwargs["text_cursor"] is None
+
+
 def test_image_replace_url_existence_scoped_apply_unscoped():
     from plugin.framework.send_cancellation import SendCancelled
 

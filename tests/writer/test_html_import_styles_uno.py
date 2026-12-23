@@ -227,6 +227,8 @@ def test_list_block_without_unnumbered_counts_unnumbered_entry_uno(
     # (g) Misaligned live list feed (footnote with a list item): reading and editing leading
     # and continuation unnumbered entries from their own HTML keeps data-lo-list-unnumbered="true"
     # and does not renumber either entry or shift following items.
+    # The pytest test_misaligned_list_fallback_keeps_unnumbered_markers_on_named_lists in
+    # test_xhtml_style_postprocess.py is the real pin that the misaligned fallback ran.
     paras = seed(("Lead unnum", "One", "unnumbered", "Two"), unnumbered=(0, 2))
     fn = doc.createInstance("com.sun.star.text.Footnote")
     text.insertTextContent(paras[1].getEnd(), fn, False)

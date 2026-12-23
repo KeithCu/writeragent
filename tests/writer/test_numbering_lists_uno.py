@@ -1195,7 +1195,9 @@ def test_append_after_list_clears_inherited_numbering_uno(ctx, doc):
             assert ch_snap["NumberingStyleName"] == "Outline", (kwargs, ch_snap)
             assert ch_snap["NumberingIsNumber"] is True, (kwargs, ch_snap)
             assert ch_snap["ListLabelString"] == "Chapter 2", (kwargs, ch_snap)
-            # ParagraphAdjust.CENTER == 3; survives the Outline reset + data-lo-para pass.
+            # ParagraphAdjust.CENTER == 3. SwHTMLParser drops align/style margins/alignment on
+            # <h1> when importing into a numbered paragraph, so the Outline reset save/restore
+            # itself is pinned by test_apply_block_lo_styles_exit_list_outline_reset_preserves_direct_para_props.
             assert ch_snap["ParaAdjust"] == 3, (kwargs, ch_snap)
     finally:
         h1_style.setPropertyValue("NumberingStyleName", orig_h1_num)
