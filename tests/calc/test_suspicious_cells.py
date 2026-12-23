@@ -18,7 +18,7 @@ def _raw(rows: list[list[Any]], first_row: int = 0, first_column: int = 0) -> li
     """Run suspicious_cells on rows shaped like getFormulaArray and getDataArray. A formula's value is 1."""
     formulas = [[c if isinstance(c, str) else str(c) for c in row] for row in rows]
     values = [[1.0 if isinstance(c, str) and c.startswith(("=", "{=")) else c if isinstance(c, str) else float(c) for c in row] for row in rows]
-    return suspicious_cells(formulas, values, first_row, first_column)
+    return suspicious_cells(formulas, values, "Sheet1", first_row, first_column)
 
 
 def look(rows: list[list[Any]], first_row: int = 0, first_column: int = 0) -> list[tuple[str, str, str]]:
@@ -126,3 +126,37 @@ def test_reasons_are_non_empty() -> None:
 def test_empty() -> None:
     assert look([]) == []
     assert look([[""]]) == []
+
+
+def test_formula_showing_an_error_is_not_reported() -> None:
+    # getDataArray gives None for a formula whose result is an error
+    formulas = [[f"=B{i}*7"] for i in range(1, 10)]
+    formulas[4] = ["=1/0"]
+    values: list[list[Any]] = [[1.0] for _idx in formulas]
+    assert [(s.row, s.kind) for s in suspicious_cells(formulas, values, "Sheet1", 10, 2)] == [(14, "different")]
+    values[4] = [None]
+    assert suspicious_cells(formulas, values, "Sheet1", 10, 2) == []
+
+
+@pytest.mark.parametrize(
+    ("sheet_name", "qualifier"),
+    [("Sheet1", "Sheet1."), ("Sheet1", "$Sheet1."), ("O'Brien", "$'O''Brien'."), ("Q1", "'Q1'."), ("Übersicht", "Übersicht.")],
+)
+def test_own_sheet_reference_is_an_input(sheet_name: str, qualifier: str) -> None:
+    formulas = [[f"={qualifier}A{i}+1"] for i in range(2, 10)] + [["100"]]
+    values = [[1.0]] * 8 + [[100.0]]
+    assert suspicious_cells(formulas, values, sheet_name) == []
+    # The same text on another sheet does not read this sheet's A9
+    assert [(s.row, s.kind) for s in suspicious_cells(formulas, values, "Other")] == [(8, "typed")]
+
+
+def test_own_sheet_qualifier_is_not_a_different_formula() -> None:
+    assert look(products(12, C5="=Sheet1.B5*7")) == []
+    assert look(products(12, C5="=Sheet2.B5*7")) == [("C5", "different", "maybe")]
+
+
+def test_same_sheet_name_in_a_text_or_another_file_is_kept() -> None:
+    external = "'file:///tmp/x.ods'#$Sheet1."
+    assert look([[f"={external}A{i + 2}+1"] for i in range(8)] + [[100]]) == [("A9", "typed", "likely")]
+    assert look(products(12, C5='="Sheet1.B5"')) == [("C5", "different", "maybe")]
+    assert '"Sheet1.B5"' in _raw(products(12, C5='="Sheet1.B5"'))[0].reason
