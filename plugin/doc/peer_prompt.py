@@ -20,7 +20,7 @@ PEER_OUTER_IDLE_AFTER_SEND = "Stop calling tools and finish this turn. Why: the 
 # Outer main chat only — no peer_send_work / peer_send_result on this loop.
 # {delegate} is the Writer/Calc/Draw specialized gateway. Shown when a v1 peer is open.
 PEER_OUTER_DELEGATE_HINT = (
-    'Do {delegate}(domain="document_research") for sibling Writer/Calc/Draw work. '
+    'Do {delegate}(domain="document_research") for sibling Writer/Calc/Draw/Impress work. '
     "Why: the inner agent chooses a silent read vs asking the peer sidebar; this loop must not invent the other app's tools.\n"
     "After that inner result means a peer message was sent/accepted, or the answer says waiting for a peer reply: "
     f"{PEER_OUTER_IDLE_AFTER_SEND} "

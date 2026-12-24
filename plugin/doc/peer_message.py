@@ -36,6 +36,8 @@ from plugin.framework.doc_type import (
     doc_type_label_for_enum,
     get_document_type,
 )
+from plugin.framework.errors import best_effort
+
 # Module import, not a name import: tests patch plugin.doc.document_research.get_open_documents
 # at the owner, and that one patch must also cover list_v1_peers here (same reason as
 # specialized_base.py's module imports).
@@ -567,6 +569,58 @@ def filter_peer_message_schemas(
     return out
 
 
+def _peer_sidebar_deck(provider: Any) -> Any:
+    """The WriterAgentDeck of *provider*, or None when it is not registered yet."""
+    if provider is None or not hasattr(provider, "getDecks"):
+        return None
+    decks = provider.getDecks()
+    if decks is not None and hasattr(decks, "hasByName") and decks.hasByName("WriterAgentDeck"):
+        return decks.getByName("WriterAgentDeck")
+    return None
+
+
+def _activate_peer_sidebar_deck(provider: Any) -> None:
+    deck = _peer_sidebar_deck(provider)
+    if deck is not None:
+        best_effort(lambda: deck.activate(True), "peer sidebar deck.activate failed")
+
+
+def _try_open_peer_sidebar(uno_ctx: Any, model: Any, uid: str) -> Any:
+    """Best-effort: open WriterAgentDeck on *model*'s frame so a live ChatPanel registers.
+
+    Runs on the main VCL thread (inside sync tool execute()). Respects tdf#67627
+    OpenThenToggleDeck: only dispatches .uno:SidebarDeck.WriterAgentDeck when the
+    sidebar is not already visible; otherwise uses showDecks(True) + deck.activate(True).
+    Returns the live panel registered for *uid* afterwards, or None.
+    """
+    try:
+        controller = model.getCurrentController() if model is not None else None
+        if controller is None:
+            return None
+        frame = controller.getFrame()
+        if frame is None:
+            return None
+        provider = controller.getSidebar() if hasattr(controller, "getSidebar") else None
+        already_visible = bool(provider.isVisible()) if (provider is not None and hasattr(provider, "isVisible")) else False
+
+        if already_visible and provider is not None:
+            # OpenThenToggleDeck: dispatching the deck again would close the sidebar.
+            best_effort(lambda: provider.showDecks(True), "peer sidebar showDecks failed")
+            _activate_peer_sidebar_deck(provider)
+        else:
+            smgr = uno_ctx.getServiceManager()
+            helper = smgr.createInstanceWithContext("com.sun.star.frame.DispatchHelper", uno_ctx)
+            helper.executeDispatch(frame, ".uno:SidebarDeck.WriterAgentDeck", "", 0, ())
+            if provider is not None:
+                if hasattr(provider, "setVisible"):
+                    best_effort(lambda: provider.setVisible(True), "peer sidebar setVisible failed")
+                best_effort(lambda: provider.showDecks(True), "peer sidebar showDecks failed")
+                _activate_peer_sidebar_deck(provider)
+        return get_live_panel(uid)
+    except Exception:
+        log.debug("_try_open_peer_sidebar failed for uid=%s", uid, exc_info=True)
+        return None
+
 def _peer_in_chat_mode(listener: PeerListener) -> bool:
     """True when the target sidebar is in Chat mode (not Librarian, Image, or a sub-agent)."""
     try:
@@ -644,6 +698,8 @@ class _SendPeerBase(ToolBase):
                 code="PEER_NOT_FOUND",
             )
         panel = get_live_panel(uid)
+        if panel is None:
+            panel = _try_open_peer_sidebar(ctx.ctx, model, uid)
         listener: PeerListener | None = panel.send_listener if panel is not None else None
         if listener is None:
             return self._tool_error(

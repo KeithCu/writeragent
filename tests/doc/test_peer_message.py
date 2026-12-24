@@ -1222,3 +1222,201 @@ def test_resolve_peer_target_reraises_peer_uid():
         with patch("plugin.doc.peer_message.get_runtime_uid", side_effect=_uid):
             with pytest.raises(RuntimeError, match="UNO thread violation"):
                 resolve_peer_target(object(), self_doc, "peer-uid")
+
+
+# --- auto-open the peer sidebar when no live panel exists yet -------------------
+
+_DECK_CMD = ".uno:SidebarDeck.WriterAgentDeck"
+
+
+class _FakeDeck:
+    def __init__(self):
+        self.activated = []
+
+    def activate(self, flag):
+        self.activated.append(flag)
+
+
+class _FakeDecks:
+    def __init__(self, deck):
+        self._deck = deck
+
+    def hasByName(self, name):
+        return name == "WriterAgentDeck" and self._deck is not None
+
+    def getByName(self, name):
+        return self._deck
+
+
+class _FakeProvider:
+    """XSidebarProvider stand-in that records visibility/deck calls."""
+
+    def __init__(self, visible, deck):
+        self.visible = visible
+        self.deck = deck
+        self.calls = []
+
+    def isVisible(self):
+        return self.visible
+
+    def setVisible(self, flag):
+        self.calls.append(("setVisible", flag))
+        self.visible = flag
+
+    def showDecks(self, flag):
+        self.calls.append(("showDecks", flag))
+
+    def getDecks(self):
+        return _FakeDecks(self.deck)
+
+
+class _FakeController:
+    def __init__(self, frame, provider):
+        self._frame = frame
+        self._provider = provider
+
+    def getFrame(self):
+        return self._frame
+
+    def getSidebar(self):
+        return self._provider
+
+
+class _FakeModel:
+    def __init__(self, controller):
+        self._controller = controller
+
+    def getCurrentController(self):
+        return self._controller
+
+
+class _FakeHelper:
+    """DispatchHelper stand-in; opening the deck registers the live panel."""
+
+    def __init__(self, dispatched, on_dispatch=None):
+        self._dispatched = dispatched
+        self._on_dispatch = on_dispatch
+
+    def executeDispatch(self, frame, command, target, flags, args):
+        self._dispatched.append((frame, command))
+        if self._on_dispatch is not None:
+            self._on_dispatch()
+
+
+def _fake_uno_ctx(helper):
+    smgr = MagicMock()
+    smgr.createInstanceWithContext.return_value = helper
+    ctx = MagicMock()
+    ctx.getServiceManager.return_value = smgr
+    return ctx
+
+
+def test_try_open_peer_sidebar_hidden_dispatches_deck():
+    deck = _FakeDeck()
+    provider = _FakeProvider(visible=False, deck=deck)
+    frame = object()
+    model = _FakeModel(_FakeController(frame, provider))
+    dispatched = []
+    panel = object()
+    live = {"panel": None}
+
+    def _register():
+        live["panel"] = panel
+
+    ctx = _fake_uno_ctx(_FakeHelper(dispatched, _register))
+    with patch("plugin.doc.peer_message.get_live_panel", side_effect=lambda uid: live["panel"]):
+        got = pm._try_open_peer_sidebar(ctx, model, "peer-uid")
+    assert got is panel
+    assert dispatched == [(frame, _DECK_CMD)]
+    assert ("setVisible", True) in provider.calls
+    assert ("showDecks", True) in provider.calls
+    assert deck.activated == [True]
+
+
+def test_try_open_peer_sidebar_visible_skips_toggle_dispatch():
+    """tdf#67627: re-dispatching the visible deck would close the sidebar."""
+    deck = _FakeDeck()
+    provider = _FakeProvider(visible=True, deck=deck)
+    model = _FakeModel(_FakeController(object(), provider))
+    dispatched = []
+    panel = object()
+    ctx = _fake_uno_ctx(_FakeHelper(dispatched))
+    with patch("plugin.doc.peer_message.get_live_panel", return_value=panel):
+        got = pm._try_open_peer_sidebar(ctx, model, "peer-uid")
+    assert got is panel
+    assert dispatched == []
+    assert ("setVisible", True) not in provider.calls
+    assert provider.calls == [("showDecks", True)]
+    assert deck.activated == [True]
+
+
+def test_try_open_peer_sidebar_hidden_without_registered_deck():
+    """Deck not created yet: dispatch still runs and the lookup returns whatever registered."""
+    provider = _FakeProvider(visible=False, deck=None)
+    frame = object()
+    model = _FakeModel(_FakeController(frame, provider))
+    dispatched = []
+    ctx = _fake_uno_ctx(_FakeHelper(dispatched))
+    with patch("plugin.doc.peer_message.get_live_panel", return_value=None):
+        assert pm._try_open_peer_sidebar(ctx, model, "peer-uid") is None
+    assert dispatched == [(frame, _DECK_CMD)]
+
+
+@pytest.mark.parametrize("model", [None, _FakeModel(None), _FakeModel(_FakeController(None, None))])
+def test_try_open_peer_sidebar_missing_controller_or_frame(model):
+    dispatched = []
+    ctx = _fake_uno_ctx(_FakeHelper(dispatched))
+    assert pm._try_open_peer_sidebar(ctx, model, "peer-uid") is None
+    assert dispatched == []
+
+
+def test_try_open_peer_sidebar_swallows_exceptions():
+    model = MagicMock()
+    model.getCurrentController.side_effect = RuntimeError("disposed")
+    assert pm._try_open_peer_sidebar(object(), model, "peer-uid") is None
+
+    provider = _FakeProvider(visible=False, deck=_FakeDeck())
+    model = _FakeModel(_FakeController(object(), provider))
+    helper = _FakeHelper([])
+    helper.executeDispatch = MagicMock(side_effect=RuntimeError("no dispatch"))
+    with patch("plugin.doc.peer_message.get_live_panel", return_value=None):
+        assert pm._try_open_peer_sidebar(_fake_uno_ctx(helper), model, "peer-uid") is None
+
+
+def test_execute_opens_closed_peer_sidebar_and_delivers():
+    tool = SendPeerWork()
+    ctx = _ctx()
+    listener = _Listener()
+    panel = MagicMock(send_listener=listener)
+    opened = []
+
+    def _open(uno_ctx, model, uid):
+        opened.append(uid)
+        return panel
+
+    with _patch_peer_target(None), patch("plugin.doc.peer_message._try_open_peer_sidebar", side_effect=_open), drain_owner_scope("stream"):
+        result = tool.execute(ctx, document_url="peer-uid", message="Do the thing")
+    assert opened == ["peer-uid"]
+    assert result["status"] == "ok"
+    assert result["accepted"] is True
+    assert listener.injected
+
+
+def test_execute_does_not_open_sidebar_when_panel_live():
+    tool = SendPeerWork()
+    ctx = _ctx()
+    panel = MagicMock(send_listener=_Listener())
+    with _patch_peer_target(panel), patch("plugin.doc.peer_message._try_open_peer_sidebar") as opener, drain_owner_scope("stream"):
+        result = tool.execute(ctx, document_url="peer-uid", message="Do the thing")
+    opener.assert_not_called()
+    assert result["status"] == "ok"
+
+
+def test_execute_open_failure_keeps_sidebar_not_open_error():
+    tool = SendPeerWork()
+    ctx = _ctx()
+    with _patch_peer_target(None), patch("plugin.doc.peer_message._try_open_peer_sidebar", return_value=None) as opener:
+        result = tool.execute(ctx, document_url="peer-uid", message="hi")
+    opener.assert_called_once()
+    assert result["status"] == "error"
+    assert result["code"] == "PEER_SIDEBAR_NOT_OPEN"
