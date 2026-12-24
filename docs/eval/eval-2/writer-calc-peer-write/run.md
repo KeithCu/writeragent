@@ -37,9 +37,11 @@ Harness debug, not a multi-model benchmark.
    trail + store lists beside them. Confirm in the debug log:
    `Tool-calling loop START (max 150 rounds)` and
    `_do_send: config loaded: max_tokens=32768`.
-2. **Open the Calc sidebar once** (WriterAgent deck on the budget
-   workbook) so the workbook is a live peer. Then use the **Writer**
-   sidebar for the user prompt.
+2. Use the **Writer** sidebar for the user prompt. The Calc sidebar can
+   stay closed; the first peer send opens it. On a profile where
+   WriterAgent has never run, open it first and switch it to Chat, because
+   it starts in Librarian mode and the send would return
+   `PEER_NOT_CHAT_MODE`.
 3. Set the chat model to `openai/gpt-oss-120b:nitro`.
 4. Paste the full contents of `prompt.writeragent.txt` as the user
    message. Do not paste `prompt.gdpval.txt`.

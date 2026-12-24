@@ -1038,7 +1038,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"Staged clean trial dir {memo.parent} ({staged})")
                 print(
                     "Pre-open: Draw form then Writer memo. "
-                    "Open the Draw sidebar once before START. "
+                    "The first peer send opens the Draw sidebar. "
                     "Gold PDF is not the write target."
                 )
                 # Form first, memo last so Writer is the focused chat doc.
@@ -1049,7 +1049,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"Staged clean trial dir {email.parent} ({staged})")
                 print(
                     "Pre-open: Calc budget then Writer email. "
-                    "Open the Calc sidebar once before START. "
+                    "The first peer send opens the Calc sidebar. "
                     "Gold xlsx is not the write target."
                 )
                 # Workbook first, email last so Writer is the focused chat doc.

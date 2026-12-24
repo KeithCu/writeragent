@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 from contextlib import contextmanager
+from unittest.mock import patch
 
 from plugin.doc.live_panels import register_live_panel, unregister_live_panel
 import plugin.doc.peer_message as pm
@@ -70,12 +71,12 @@ def _hidden_prop():
     return uno.createUnoStruct("com.sun.star.beans.PropertyValue", Name="Hidden", Value=True)
 
 
-def _load(ctx, factory_url):
+def _load(ctx, factory_url, props=None):
     # Log factory URL so a faulthandler dump shows whether a hang is on load or
     # on teardown after a prior Impress close (swriter vs simpress).
     _progress("peer_message_uno: load start %s" % factory_url)
     desktop = get_desktop(ctx)
-    doc = desktop.loadComponentFromURL(factory_url, "_blank", 0, (_hidden_prop(),))
+    doc = desktop.loadComponentFromURL(factory_url, "_blank", 0, (_hidden_prop(),) if props is None else props)
     _progress("peer_message_uno: load done %s" % factory_url)
     return doc
 
@@ -246,6 +247,44 @@ def test_peer_missing_deck_is_clear_error(ctx):
         finally:
             _close(other)
             _close(writer)
+
+
+def _writeragent_deck_active(doc) -> bool:
+    decks = doc.getCurrentController().getSidebar().getDecks()
+    return decks.hasByName("WriterAgentDeck") and decks.getByName("WriterAgentDeck").isActive()
+
+
+@native_test
+def test_peer_send_opens_visible_sidebar_and_leaves_it_open(ctx):
+    """A send to a visible peer whose sidebar is closed opens WriterAgentDeck and is accepted.
+
+    The real ChatPanel registers inside soffice, not in this URP process, so a
+    stand-in panel becomes live once LibreOffice reports the deck as showing.
+    """
+    with _fresh_peer_queue():
+        reset_sentry_state()
+        writer = None
+        other = None
+        listener = _Listener()
+        panel = type("P", (), {"send_listener": listener})()
+        try:
+            writer = _load(ctx, "private:factory/swriter", ())
+            other = _load(ctx, "private:factory/swriter", ())
+            other.getCurrentController().getSidebar().setVisible(False)
+            assert not _writeragent_deck_active(other)
+            with (
+                patch.object(pm, "get_live_panel", lambda _uid: panel if _writeragent_deck_active(other) else None),
+                drain_owner_scope("stream"),
+            ):
+                result = SendPeerWork().execute(_tool_ctx(ctx, writer), document_url=get_runtime_uid(other), message="Compute Q4")
+            assert result["status"] == "ok", result
+            assert listener.injected
+            assert _writeragent_deck_active(other)
+        finally:
+            drop_listener_queue(listener)
+            _close(other)
+            _close(writer)
+            reset_sentry_state()
 
 
 def _assert_inject_defers_and_kicks(ctx, writer, target_uid: str, message: str) -> None:

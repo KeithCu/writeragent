@@ -30,13 +30,12 @@ Harness `--launch` opens **both** docs before START (no spawn-new):
 2. `Change Control Form.odg` (editable Draw stand-in)
 3. Folder refs (not opened): `Anti foam COA_MR.pdf`, `Material Spec_MR.odt`
 
-Still **manual** for a headed Scrolly trial: open the **Draw sidebar once**
-so the form is a live peer; paste `prompt.writeragent.txt` in the Writer
-sidebar. Watch the UNO message box and `writeragent_debug.log`.
-
-TODO (harness, later — not this fixture): auto-open the Draw WriterAgent
-deck / register the peer without a human click. Do not invent a second
-panel-factory here.
+Still **manual** for a headed Scrolly trial: paste
+`prompt.writeragent.txt` in the Writer sidebar. The Draw sidebar can stay
+closed; the first peer send opens it. On a profile where WriterAgent has
+never run, the Draw sidebar opens in Librarian mode and the send returns
+`PEER_NOT_CHAT_MODE`, so switch it to Chat first. Watch the UNO message box
+and `writeragent_debug.log`.
 
 ## Oracle softness (headed false-FAIL lessons)
 
@@ -74,7 +73,3 @@ do **not** change `prompt.writeragent.txt`):
 
 Harness pass/fail for this variant is [`rubric.eval2.md`](rubric.eval2.md),
 not a letter-shift of `rubric_pretty.txt`.
-
-## Open
-
-- `[eng S few]` Harness: open the Draw sidebar deck and register the form as a live peer without a human click before a headed trial. (§ Pre-open recipe (v1 cheat))

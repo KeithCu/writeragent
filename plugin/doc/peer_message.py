@@ -36,19 +36,19 @@ from plugin.framework.doc_type import (
     doc_type_label_for_enum,
     get_document_type,
 )
-from plugin.framework.errors import best_effort
+from plugin.framework.errors import best_effort, is_disposal
 
 # Module import, not a name import: tests patch plugin.doc.document_research.get_open_documents
 # at the owner, and that one patch must also cover list_v1_peers here (same reason as
 # specialized_base.py's module imports).
 from plugin.doc import document_research
-from plugin.doc.live_panels import get_live_panel
+from plugin.doc.live_panels import get_live_panel, open_writeragent_deck
 from plugin.doc.text_helpers import get_document_path
 from plugin.framework.async_drain_guard import add_drain_idle_callback, get_drain_owner
 from plugin.framework.queue_executor import Policy, main
 from plugin.framework.thread_guard import assert_main_thread
 from plugin.framework.tool import ToolBase, ToolContext
-from plugin.framework.uno_context import get_runtime_uid, resolve_document_by_url, uno_same
+from plugin.framework.uno_context import get_runtime_uid, get_toolkit, resolve_document_by_url, uno_same
 
 log = logging.getLogger("writeragent.doc.peer_message")
 
@@ -569,57 +569,52 @@ def filter_peer_message_schemas(
     return out
 
 
-def _peer_sidebar_deck(provider: Any) -> Any:
-    """The WriterAgentDeck of *provider*, or None when it is not registered yet."""
-    if provider is None or not hasattr(provider, "getDecks"):
-        return None
-    decks = provider.getDecks()
-    if decks is not None and hasattr(decks, "hasByName") and decks.hasByName("WriterAgentDeck"):
-        return decks.getByName("WriterAgentDeck")
-    return None
+def _refocus_window(toolkit: Any, window: Any) -> None:
+    """Give the focus back to *window* if another LibreOffice window now has it."""
+    current = toolkit.getActiveTopWindow()
+    # None means another application has the focus; leave it there.
+    if current is not None and not uno_same(current, window):
+        window.setFocus()
 
 
-def _activate_peer_sidebar_deck(provider: Any) -> None:
-    deck = _peer_sidebar_deck(provider)
-    if deck is not None:
-        best_effort(lambda: deck.activate(True), "peer sidebar deck.activate failed")
+def _post_refocus(toolkit: Any, window: Any) -> None:
+    """Queue ``_refocus_window`` behind the focus change that opening a deck starts.
+
+    VCL delivers that change in two queued steps: the frame's focus event, then
+    ``ImplAsyncFocusHdl`` posted from it (vcl/source/window/winproc.cxx
+    ``ImplHandleGetFocus``). ``MainThread`` runs one post per VCL event, so the
+    second of two nested posts runs after both. ``bound_scope=None`` keeps Stop
+    from dropping them.
+    """
+
+    def _refocus() -> None:
+        best_effort(lambda: _refocus_window(toolkit, window), "refocus after opening the peer sidebar failed")
+
+    main.post(lambda: main.post(_refocus, bound_scope=None), bound_scope=None)
 
 
 def _try_open_peer_sidebar(uno_ctx: Any, model: Any, uid: str) -> Any:
-    """Best-effort: open WriterAgentDeck on *model*'s frame so a live ChatPanel registers.
+    """Open WriterAgentDeck on *model*'s window and return the live panel it registers, or None.
 
-    Runs on the main VCL thread (inside sync tool execute()). Respects tdf#67627
-    OpenThenToggleDeck: only dispatches .uno:SidebarDeck.WriterAgentDeck when the
-    sidebar is not already visible; otherwise uses showDecks(True) + deck.activate(True).
-    Returns the live panel registered for *uid* afterwards, or None.
+    Runs on the main thread. LibreOffice focuses the panel it opens, which can
+    activate the peer window, so the window the user was in gets the focus back.
     """
     try:
-        controller = model.getCurrentController() if model is not None else None
+        controller = model.getCurrentController()
         if controller is None:
             return None
-        frame = controller.getFrame()
-        if frame is None:
-            return None
-        provider = controller.getSidebar() if hasattr(controller, "getSidebar") else None
-        already_visible = bool(provider.isVisible()) if (provider is not None and hasattr(provider, "isVisible")) else False
-
-        if already_visible and provider is not None:
-            # OpenThenToggleDeck: dispatching the deck again would close the sidebar.
-            best_effort(lambda: provider.showDecks(True), "peer sidebar showDecks failed")
-            _activate_peer_sidebar_deck(provider)
-        else:
-            smgr = uno_ctx.getServiceManager()
-            helper = smgr.createInstanceWithContext("com.sun.star.frame.DispatchHelper", uno_ctx)
-            helper.executeDispatch(frame, ".uno:SidebarDeck.WriterAgentDeck", "", 0, ())
-            if provider is not None:
-                if hasattr(provider, "setVisible"):
-                    best_effort(lambda: provider.setVisible(True), "peer sidebar setVisible failed")
-                best_effort(lambda: provider.showDecks(True), "peer sidebar showDecks failed")
-                _activate_peer_sidebar_deck(provider)
+        toolkit = get_toolkit(uno_ctx)
+        active = toolkit.getActiveTopWindow()
+        open_writeragent_deck(uno_ctx, controller)
+        if active is not None:
+            _post_refocus(toolkit, active)
         return get_live_panel(uid)
-    except Exception:
-        log.debug("_try_open_peer_sidebar failed for uid=%s", uid, exc_info=True)
+    except Exception as exc:
+        if is_disposal(exc):
+            raise
+        log.exception("_try_open_peer_sidebar failed for uid=%s", uid)
         return None
+
 
 def _peer_in_chat_mode(listener: PeerListener) -> bool:
     """True when the target sidebar is in Chat mode (not Librarian, Image, or a sub-agent)."""

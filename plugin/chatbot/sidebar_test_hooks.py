@@ -40,6 +40,7 @@ from plugin.chatbot.panel import (
 )
 from plugin.chatbot.rich_text_control import debug_env_active
 from plugin.chatbot.send_state import SendEvent, SendEventKind
+from plugin.doc.live_panels import open_writeragent_deck
 from plugin.doc.text_helpers import held_redlines, redline_endpoints
 from plugin.framework.constants import EXTENSION_ID_WRITERAGENT
 from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
@@ -2086,46 +2087,24 @@ def _writeragent_panel_named(doc: Any) -> tuple[bool, bool]:
 def show_writeragent_chat_deck(ctx: Any, doc: Any) -> None:
     """Make the WriterAgent sidebar deck visible on *doc* (debug tests).
 
-    ``.uno:SidebarDeck.WriterAgentDeck`` is LibreOffice OpenThenToggleDeck
-    (tdf#67627): if WriterAgent is already the visible deck, a second summon
-    *hides* the sidebar. Skip that dispatch when ``XSidebarProvider.isVisible()``
-    is already true; use ``showDecks`` / ``XDeck.activate`` instead. When the
-    sidebar is off, dispatch once to open it. Do not dispatch ``.uno:Sidebar`` —
-    that also toggles. ``--norestore`` skips crash-recovery so this path is what
-    reopens the deck for mock-sidebar tests.
+    Does nothing when WriterAgentDeck is already showing, so a poll does not
+    take the focus again. Otherwise ``open_writeragent_deck`` opens the sidebar
+    or switches it to that deck; see its docstring for which call toggles. Do
+    not dispatch ``.uno:Sidebar``, which toggles. ``--norestore`` skips
+    crash-recovery so this path is what reopens the deck for mock-sidebar tests.
     """
     _require_debug()
     if doc is None:
         return
-    frame = _doc_frame(doc)
-    if frame is None:
+    controller = doc.getCurrentController()
+    if controller is None:
         return
-    provider = sidebar_provider(doc.getCurrentController())
-    already_visible = False
-    if provider is not None and hasattr(provider, "isVisible"):
-        already_visible = bool(provider.isVisible())
-
-    # OpenThenToggleDeck: same-deck second time closes the sidebar — skip when on.
-    if already_visible and provider is not None:
-        best_effort(lambda: provider.showDecks(True), "showDecks failed")
+    provider = sidebar_provider(controller)
+    if provider is not None and provider.isVisible():
         deck = _writeragent_deck(provider)
-        if deck is not None:
-            if hasattr(deck, "isActive") and deck.isActive():
-                return
-            best_effort(lambda: deck.activate(True), "show_writeragent_chat_deck activate while visible failed")
-        return
-
-    smgr = ctx.getServiceManager()
-    helper = smgr.createInstanceWithContext("com.sun.star.frame.DispatchHelper", ctx)
-    best_effort(lambda: helper.executeDispatch(frame, ".uno:SidebarDeck.WriterAgentDeck", "", 0, ()), "show_writeragent_chat_deck dispatch WriterAgentDeck failed")
-    if provider is None:
-        return
-    if hasattr(provider, "setVisible"):
-        provider.setVisible(True)
-    best_effort(lambda: provider.showDecks(True), "showDecks failed")
-    deck = _writeragent_deck(provider)
-    if deck is not None:
-        best_effort(lambda: deck.activate(True), "activate WriterAgentDeck failed")
+        if deck is not None and deck.isActive():
+            return
+    best_effort(lambda: open_writeragent_deck(ctx, controller), "show_writeragent_chat_deck dispatch failed")
 
 
 def wait_for_chat_dialog_controls(
@@ -2163,7 +2142,7 @@ def wait_for_chat_dialog_controls(
         return cached
     # isActive / hasByName do not construct SfxUnoPanel. Two named polls in a
     # row, with an idle between them, then one constructing lookup. A re-show
-    # uses dispatch, showDecks, or activate, not XPanels.getByName/getByIndex.
+    # only dispatches the deck command; it never calls XPanels.getByName/getByIndex.
     now = time.monotonic()
     deadline = now + max(0.0, timeout)
     last_show = now
