@@ -1929,6 +1929,11 @@ def test_changed_rects_coalesces_runs() -> None:
     ]
     assert sorted(_changed_rects(split_changed, split_bridge)) == [(0, 0, 0, 0), (2, 2, 0, 0)]
 
+    # Column A all changed while neighbour column B alternates unchanged number / unchanged text -> 1 rect for A.
+    col_a_changed = [[True, False] for _idx in range(100)]
+    col_b_mixed = [[False, r % 2 == 1] for r in range(100)]
+    assert _changed_rects(col_a_changed, col_b_mixed) == [(0, 99, 0, 0)]
+
 
 def test_commit_write_skips_comparison_above_python_data_cell_limit() -> None:
     addr = SimpleNamespace(StartColumn=0, EndColumn=4, StartRow=0, EndRow=0, Sheet=0)
@@ -2016,3 +2021,72 @@ def test_commit_bridges_alternating_unchanged_numbers_into_one_setdataarray() ->
     assert written[0] == (100,)
     assert written[1] == (1.0,)
     assert written[98] == (198,)
+
+
+def test_commit_bridges_kept_blanks_between_changed_numbers_into_one_setdataarray() -> None:
+    from plugin.calc.manipulator import _kept_write
+
+    sheet = MagicMock()
+    sheet.isProtected.return_value = False
+    full_range = MagicMock()
+    sub_range = MagicMock()
+    full_range.queryContentCells.return_value.getRangeAddresses.return_value = ()
+    # Even rows hold numbers (changed); odd rows are blank and kept blank (not in changed_cells).
+    full_range.getFormulaArray.return_value = tuple((str(r),) if r % 2 == 0 else ("",) for r in range(100))
+
+    def _get_range(c1: int, r1: int, c2: int, r2: int) -> MagicMock:
+        if (c1, r1, c2, r2) == (0, 0, 0, 99):
+            return full_range
+        assert (c1, r1, c2, r2) == (0, 0, 0, 98)
+        return sub_range
+
+    sheet.getCellRangeByPosition.side_effect = _get_range
+    manip = CellManipulator(MagicMock())
+    values = [r + 100 if r % 2 == 0 else None for r in range(100)]
+    kept = [
+        None if r % 2 == 0 else _kept_write({"type": "empty", "value": None, "formula": None})
+        for r in range(100)
+    ]
+    metas = manip.plan_writes(values, None, 0, kept=kept)
+    manip.commit(sheet, (0, 0), (0, 99), metas, MagicMock())
+
+    sub_range.setDataArray.assert_called_once()
+    written = sub_range.setDataArray.call_args.args[0]
+    assert len(written) == 99
+    assert written[0] == (100,)
+    assert written[1] == ("",)
+    assert written[98] == (198,)
+
+
+def test_commit_clears_multiple_arrays_with_one_clearcontents_call() -> None:
+    from plugin.calc.calc_utils import CELL_CONTENT_FLAGS
+
+    sheet = MagicMock()
+    sheet.isProtected.return_value = False
+    sheet.getRangeAddress.return_value = SimpleNamespace(Sheet=0)
+    full_range = MagicMock()
+    full_range.queryContentCells.return_value.getRangeAddresses.return_value = ()
+    # Two separate array columns (B1:B2 and D1:D2) inside A1:D2.
+    full_range.getFormulaArray.return_value = (
+        ("1", "{=A1*2}", "10", "{=C1*2}"),
+        ("2", "{=A2*2}", "20", "{=C2*2}"),
+    )
+    sheet.getCellRangeByPosition.return_value = full_range
+    sheet.getCellByPosition.return_value.getFormula.return_value = ""
+
+    container = MagicMock()
+    doc = MagicMock()
+    doc.createInstance.return_value = container
+    bridge = MagicMock(doc=doc)
+    manip = CellManipulator(bridge)
+    metas = manip.plan_writes([1, 2, 10, 20, 2, 4, 20, 40], None, 0)
+
+    with patch("uno.createUnoStruct", side_effect=lambda _name, **fields: SimpleNamespace(**fields)):
+        manip.commit(sheet, (0, 0), (3, 1), metas, MagicMock())
+
+    doc.createInstance.assert_called_once_with("com.sun.star.sheet.SheetCellRanges")
+    container.clearContents.assert_called_once_with(CELL_CONTENT_FLAGS)
+    addrs, merge = container.addRangeAddresses.call_args.args
+    assert merge is False
+    boxes = sorted((a.StartColumn, a.StartRow, a.EndColumn, a.EndRow) for a in addrs)
+    assert boxes == [(1, 0, 1, 1), (3, 0, 3, 1)]

@@ -747,6 +747,32 @@ def test_write_range_commented_array_partial_refused_and_whole_replaced_uno(ctx,
     whole = _execute_calc_tool(doc, ctx, "write_range", {"range": ["E1:E3"], "values": [[20], [40], [60]]})
     assert whole["status"] == "ok", whole
     assert sheet.getCellRangeByName("E1:E3").getDataArray() == ((20.0,), (40.0,), (60.0,))
+    assert sheet.getAnnotations().getCount() == 2, "comment on replaced array cell was lost"
+
+
+@native_test
+@with_native_doc("calc")
+def test_write_range_whole_and_cut_array_refuses_and_keeps_sheet_unchanged_uno(ctx, doc):
+    """A block covering one whole array and cutting another refuses, names the cut array, and leaves both intact."""
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1:A4").setDataArray(((1.0,), (2.0,), (3.0,), (4.0,)))
+    sheet.getCellRangeByName("B1:B3").setArrayFormula("=A1:A3*2")
+    sheet.getCellRangeByName("D1:D4").setArrayFormula("=A1:A4*3")
+
+    before_formulas = sheet.getCellRangeByName("A1:D4").getFormulaArray()
+    before_data = sheet.getCellRangeByName("A1:D4").getDataArray()
+
+    result = _execute_calc_tool(
+        doc,
+        ctx,
+        "write_range",
+        {"range": ["A1:D3"], "values": [[7, 2, "", 3], [2, 4, "", 6], [3, 6, "", 9]]},
+    )
+    assert result["status"] == "error", result
+    assert "D1:D4" in result["message"], result
+    assert "is part of array" in result["message"], result
+    assert sheet.getCellRangeByName("A1:D4").getFormulaArray() == before_formulas
+    assert sheet.getCellRangeByName("A1:D4").getDataArray() == before_data
 
 
 @native_test

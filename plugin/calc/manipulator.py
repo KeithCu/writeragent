@@ -668,9 +668,9 @@ def _cell_unchanged(sent: Any, current: dict[str, Any]) -> bool:
 def _kept_write(current: dict[str, Any]) -> _CellWrite:
     """Placeholder write entry for an unchanged cell.
 
-    Preserves ``"empty"`` so S25 empty-cell bridging in ``apply_temporal_formats`` still spans
-    kept blanks, and ``"value"`` with its read float so coalesced ``setDataArray`` rectangles can
-    bridge scattered matches in numeric columns without extra UNO round trips.
+    Preserves ``"empty"`` (for S25 empty-cell bridging in ``apply_temporal_formats`` and
+    blank-bridged ``setDataArray`` rectangles) and ``"value"`` with its read float (for
+    number-bridged ``setDataArray`` rectangles).
     """
     cell_type = current.get("type")
     if cell_type == "empty":
@@ -696,61 +696,38 @@ def _changed_rects(
 ) -> list[tuple[int, int, int, int]]:
     """Coalesce True cells in *changed_mask* into maximal (r0, r1, c0, c1) rectangles (inclusive, relative).
 
-    When *bridge_mask* is given, rectangles may bridge across True cells in *bridge_mask*
-    (unchanged comment-free plain numbers), and each rectangle is then tightened to the bounding
-    box of *changed_mask* cells inside it so bridge-only areas are not written.
+    Runs are built per column, bridging across True cells in *bridge_mask* (unchanged comment-free
+    plain numbers and blanks) and ending at the last changed row of each run, then neighbouring
+    columns sharing the same ``(r0, r1)`` span are merged into one rectangle.
     """
-    passable = (
-        changed_mask
-        if bridge_mask is None
-        else [[c or b for c, b in zip(c_row, b_row)] for c_row, b_row in zip(changed_mask, bridge_mask)]
-    )
-    pending: dict[tuple[int, int], int] = {}
-    raw_rects: list[tuple[int, int, int, int]] = []
-    for r, row in enumerate(passable):
-        spans: set[tuple[int, int]] = set()
-        c = 0
-        n = len(row)
-        while c < n:
-            if not row[c]:
-                c += 1
-                continue
-            c1 = c
-            while c1 + 1 < n and row[c1 + 1]:
-                c1 += 1
-            spans.add((c, c1))
-            c = c1 + 1
-        for span in list(pending):
-            if span not in spans:
-                r0 = pending.pop(span)
-                raw_rects.append((r0, r - 1, span[0], span[1]))
-        for span in spans:
-            if span not in pending:
-                pending[span] = r
-    last = len(passable) - 1
-    for span, r0 in pending.items():
-        raw_rects.append((r0, last, span[0], span[1]))
-    if bridge_mask is None:
-        return raw_rects
-    tight: list[tuple[int, int, int, int]] = []
-    for r0, r1, c0, c1 in raw_rects:
-        min_r, max_r = r1 + 1, -1
-        min_c, max_c = c1 + 1, -1
-        for r in range(r0, r1 + 1):
-            row_changed = changed_mask[r]
-            for c in range(c0, c1 + 1):
-                if row_changed[c]:
-                    if r < min_r:
-                        min_r = r
-                    if r > max_r:
-                        max_r = r
-                    if c < min_c:
-                        min_c = c
-                    if c > max_c:
-                        max_c = c
-        if max_r >= min_r:
-            tight.append((min_r, max_r, min_c, max_c))
-    return tight
+    if not changed_mask or not changed_mask[0]:
+        return []
+    num_rows = len(changed_mask)
+    num_cols = len(changed_mask[0])
+    spans: dict[tuple[int, int], list[int]] = {}
+    for c in range(num_cols):
+        start: int | None = None
+        last = -1
+        for r in range(num_rows + 1):
+            if r < num_rows and changed_mask[r][c]:
+                if start is None:
+                    start = r
+                last = r
+            elif r == num_rows or bridge_mask is None or not bridge_mask[r][c]:
+                if start is not None:
+                    spans.setdefault((start, last), []).append(c)
+                    start = None
+    rects: list[tuple[int, int, int, int]] = []
+    for (r0, r1), cols in spans.items():
+        c0 = c1 = cols[0]
+        for c in cols[1:]:
+            if c == c1 + 1:
+                c1 = c
+            else:
+                rects.append((r0, r1, c0, c1))
+                c0 = c1 = c
+        rects.append((r0, r1, c0, c1))
+    return rects
 
 
 def _write_single_cell(sheet: Any, col: int, row: int, val: Any, kind: str, *, data_text: bool) -> None:
@@ -1621,6 +1598,53 @@ class CellManipulator:
             for v, keep in zip(values, kept)
         ]
 
+    def _clear_existing_arrays(
+        self,
+        sheet: Any,
+        start: tuple[int, int],
+        end: tuple[int, int],
+        formula_array: Any,
+        changed_cells: Sequence[tuple[int, int, int, int]],
+    ) -> None:
+        """Clear any existing array formulas covered by *changed_cells* in one batched call.
+
+        ``ScDocFunc::DeleteContents`` (``sc/source/ui/docshell/docfunc.cxx:592``) validates the
+        whole ``SheetCellRanges`` selection first: if any array is only partly covered, or a cell
+        is locked on a protected sheet, it clears nothing and raises nothing. Checking one cell
+        afterwards lets us refuse partial arrays via ``_raise_if_intersects_array`` and leave
+        protected-sheet refusals to the write step, while keeping comments on cleared arrays.
+        """
+        first_array: tuple[int, int] | None = None
+        num_rows = end[1] - start[1] + 1
+        num_cols = end[0] - start[0] + 1
+        array_mask: list[list[bool]] | None = None
+        for r_idx, c_idx, col, row in changed_cells:
+            raw_f = formula_array[r_idx][c_idx]
+            if isinstance(raw_f, str) and raw_f.startswith("{="):
+                if array_mask is None:
+                    array_mask = [[False] * num_cols for _idx in range(num_rows)]
+                    first_array = (col, row)
+                array_mask[r_idx][c_idx] = True
+        if array_mask is None or first_array is None:
+            return
+        sheet_index = sheet.getRangeAddress().Sheet
+        addrs = tuple(
+            uno.createUnoStruct(
+                "com.sun.star.table.CellRangeAddress",
+                Sheet=sheet_index,
+                StartColumn=start[0] + c0,
+                EndColumn=start[0] + c1,
+                StartRow=start[1] + r0,
+                EndRow=start[1] + r1,
+            )
+            for r0, r1, c0, c1 in _changed_rects(array_mask)
+        )
+        ranges = self.bridge.doc.createInstance("com.sun.star.sheet.SheetCellRanges")
+        ranges.addRangeAddresses(addrs, False)
+        ranges.clearContents(CELL_CONTENT_FLAGS)
+        if sheet.getCellByPosition(*first_array).getFormula():
+            self._raise_if_intersects_array(sheet, start[0], start[1], end[0], end[1], allow_contained=True)
+
     def commit(
         self,
         sheet: Any,
@@ -1634,11 +1658,11 @@ class CellManipulator:
         """Commit changed data, formulas, and text writes to the sheet and restore number format snapshots.
 
         Unchanged cells (``kind == "keep"``) are skipped so comments, links, rich text, and
-        sub-display precision stay intact; comment-free unchanged plain numbers may still be
-        written back inside a coalesced ``setDataArray`` rectangle to avoid scattered UNO calls.
-        The format snapshot is one native format-group read of the box, taken only when the write
-        has changed text or temporal cells; the restore is one NumberFormat write per distinct
-        prior key.
+        sub-display precision stay intact; comment-free unchanged plain numbers and blanks may
+        still be bridged inside a coalesced ``setDataArray`` rectangle to avoid scattered UNO
+        calls (``lcl_PutDataArray`` writes nothing for ``""``, ``cellsuno.cxx:1119``). The format
+        snapshot is one native format-group read of the box, taken only when the write has changed
+        text or temporal cells; the restore is one NumberFormat write per distinct prior key.
         """
         data_array: list[list[Any]] = []
         formula_cells: list[tuple[int, int, str]] = []  # (col, row, formula)
@@ -1662,7 +1686,8 @@ class CellManipulator:
                 col = start[0] + c_idx
                 cell_write = cell_metas[r_idx * num_cols + c_idx]
                 if cell_write.kind == "keep":
-                    # Carry plain numeric values so a coalesced rectangle can bridge over them without changing them.
+                    # Carry plain numeric values (and "" for kept blanks) so a coalesced rectangle
+                    # can bridge over them without changing their content.
                     data_row.append(cell_write.data if cell_write.input_category == "value" else "")
                     continue
                 changed_cells.append((r_idx, c_idx, col, row))
@@ -1696,34 +1721,7 @@ class CellManipulator:
         cell_range = sheet.getCellRangeByPosition(start[0], start[1], end[0], end[1])
         # One getFormulaArray read locates both existing array formulas ({=...) and blank cells ("").
         formula_array = cell_range.getFormulaArray()
-
-        # Check intersecting array blocks before any cell changes: partial overlaps are refused
-        # because per-cell setValue/setString bypasses IsBlockEditable (docfunc.cxx:910), while
-        # blocks fully inside the range are cleared first so split rectangles cannot cut them.
-        array_blocks: list[Any] = []
-        for r_idx, c_idx, col, row in changed_cells:
-            raw_f = formula_array[r_idx][c_idx]
-            if not (isinstance(raw_f, str) and raw_f.startswith("{=")):
-                continue
-            if any(b.StartColumn <= col <= b.EndColumn and b.StartRow <= row <= b.EndRow for b in array_blocks):
-                continue
-            block = self._array_block(sheet, col, row)
-            if block is None:
-                continue
-            if (
-                block.StartColumn < start[0]
-                or block.EndColumn > end[0]
-                or block.StartRow < start[1]
-                or block.EndRow > end[1]
-            ):
-                cell_name = format_address(col, row)
-                arr_name = format_range(block.StartColumn, block.StartRow, block.EndColumn, block.EndRow)
-                raise CalcError(f"{cell_name} is part of array {arr_name}; edit or clear the whole array.")
-            array_blocks.append(block)
-        for block in array_blocks:
-            _clear_array_range(
-                sheet.getCellRangeByPosition(block.StartColumn, block.StartRow, block.EndColumn, block.EndRow)
-            )
+        self._clear_existing_arrays(sheet, start, end, formula_array, changed_cells)
 
         # setDataArray undo does not clear previously-empty cells.
         # Above 2000 changed cells, speed wins over that undo quirk.
@@ -1754,7 +1752,7 @@ class CellManipulator:
                 bridge_mask = [
                     [
                         cell_metas[r_idx * num_cols + c_idx].kind == "keep"
-                        and cell_metas[r_idx * num_cols + c_idx].input_category == "value"
+                        and cell_metas[r_idx * num_cols + c_idx].input_category in ("value", "empty")
                         and (start[0] + c_idx, start[1] + r_idx) not in annotated
                         for c_idx in range(num_cols)
                     ]
