@@ -75,7 +75,7 @@ def register_common_handlers() -> None:
     def _convert_spreadsheet(frame: Any | None = None) -> None:
         from plugin.calc.spreadsheet_import.import_dialog import show_import_dialog
 
-        open_dialog_safely(show_import_dialog, "Failed to open Convert Sheet to Python dialog")
+        open_dialog_safely(show_import_dialog, "Failed to open Convert Sheet to Python dialog", frame)
 
     register_action_handler("calc", "convert_spreadsheet_to_python", _convert_spreadsheet)
 

@@ -65,12 +65,53 @@ def test_read_only_document_is_not_converted(monkeypatch):
     monkeypatch.setattr(dlg_mod, "get_desktop", lambda _ctx: SimpleNamespace(getCurrentComponent=lambda: doc))
     monkeypatch.setattr(dlg_mod, "is_calc", lambda _doc: True)
     monkeypatch.setattr(dlg_mod, "msgbox", shown)
-    monkeypatch.setattr(dlg_mod, "load_writeragent_dialog", load)
+    monkeypatch.setattr(dlg_mod, "load_writeragent_dialog_detail", load)
 
     dlg_mod.show_import_dialog(object())
 
     assert "read-only" in shown.call_args.args[2]
     load.assert_not_called()
+
+
+def test_dialog_converts_the_document_of_the_passed_frame(monkeypatch):
+    # From the sidebar menu, the desktop's current component can be another document than the frame's.
+    import plugin.calc.spreadsheet_import.import_dialog as dlg_mod
+
+    active_doc, frame_doc, sheet, dlg = MagicMock(), MagicMock(), MagicMock(), MagicMock()
+    frame_doc.isReadonly.return_value = False
+    active_doc.isReadonly.return_value = False
+    frame = SimpleNamespace(getController=lambda: SimpleNamespace(getModel=lambda: frame_doc))
+    convert = MagicMock(return_value={"summary": "SUMMARY-7", "failed_verifications": [], "report": _NOTHING_LEFT})
+    monkeypatch.setattr(dlg_mod, "get_desktop", lambda _ctx: SimpleNamespace(getCurrentComponent=lambda: active_doc))
+    monkeypatch.setattr(dlg_mod, "get_document_from_frame", lambda f: f.getController().getModel())
+    monkeypatch.setattr(dlg_mod, "is_calc", lambda _doc: True)
+    monkeypatch.setattr(dlg_mod, "CalcBridge", lambda _doc: SimpleNamespace(get_active_sheet=lambda: sheet))
+    monkeypatch.setattr(dlg_mod, "msgbox", MagicMock())
+    monkeypatch.setattr(dlg_mod, "load_writeragent_dialog_detail", lambda _name, _ctx: (dlg, None))
+    monkeypatch.setattr(dlg_mod, "run_dialog_with_listeners", lambda _dlg, ok, _cancel: ok.actionPerformed(None))
+    monkeypatch.setattr(dlg_mod, "run_sheet_conversion", convert)
+
+    dlg_mod.show_import_dialog(object(), frame)
+
+    assert convert.call_args.args == (frame_doc, sheet)
+
+
+def test_a_dialog_that_does_not_load_shows_why(monkeypatch):
+    import plugin.calc.spreadsheet_import.import_dialog as dlg_mod
+
+    doc, shown = MagicMock(), MagicMock()
+    doc.isReadonly.return_value = False
+    monkeypatch.setattr(dlg_mod, "get_document_from_frame", lambda _frame: doc)
+    monkeypatch.setattr(dlg_mod, "is_calc", lambda _doc: True)
+    monkeypatch.setattr(dlg_mod, "CalcBridge", MagicMock())
+    monkeypatch.setattr(dlg_mod, "msgbox", shown)
+    # The loader itself runs; only the UNO call that creates the dialog fails.
+    monkeypatch.setattr("plugin.chatbot.dialogs._create_xdl_dialog", lambda *_args: (None, "XDL-FAILURE-7"))
+
+    dlg_mod.show_import_dialog(MagicMock(), object())
+
+    shown.assert_called_once()
+    assert "XDL-FAILURE-7" in shown.call_args.args[2]
 
 
 def test_result_message_lists_the_cells_that_stayed_and_why():

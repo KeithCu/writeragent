@@ -28,7 +28,7 @@ Close neighbours with their own documents:
 
 ## Using it
 
-Open the workbook in Calc and choose **WriterAgent → Convert Sheet to Python…** or **LibrePy → Convert Sheet to Python…** (also in the chat panel or Python sidebar menu). It is a menu command, not a chat tool.
+Open the workbook in Calc and choose **WriterAgent → Convert Sheet to Python…** or **LibrePy → Convert Sheet to Python…** (also in the chat panel or Python sidebar menu). It converts the workbook of the window whose menu was used. It is a menu command, not a chat tool.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
