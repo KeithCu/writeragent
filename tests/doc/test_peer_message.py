@@ -1231,16 +1231,23 @@ _DECK_CMD = ".uno:SidebarDeck.WriterAgentDeck"
 
 
 class _FakeSidebarOffice:
-    """Two windows and a DispatchHelper; dispatching the deck registers the panel and moves the focus."""
+    """Two windows and one FIFO standing in for VCL's event list.
 
-    def __init__(self, *, active="caller", registers=True):
+    Dispatching the deck registers the panel and queues the focus change.
+    With ``focus_event_queued`` the frame's focus event is itself queued and
+    then queues ``ImplAsyncFocusHdl`` (headless); without it only
+    ``ImplAsyncFocusHdl`` is queued (Windows and macOS).
+    """
+
+    def __init__(self, *, active="caller", registers=True, focus_event_queued=True):
         self.caller = MagicMock(name="caller_window")
         self.peer = MagicMock(name="peer_window")
         self.active = getattr(self, active) if active else None
         self.frame = object()
         self.panel = None
         self.dispatched = []
-        self.posted = []
+        self.events = []
+        self._focus_event_queued = focus_event_queued
         self._registers = registers
         self.model = MagicMock()
         self.controller = self.model.getCurrentController.return_value
@@ -1251,6 +1258,8 @@ class _FakeSidebarOffice:
     def _service(self, name, _ctx):
         if name == "com.sun.star.awt.Toolkit":
             return MagicMock(getActiveTopWindow=lambda: self.active)
+        if name == "com.sun.star.awt.AsyncCallback":
+            return MagicMock(addCallback=lambda callback, _data: self.events.append(callback))
         assert name == "com.sun.star.frame.DispatchHelper"
         return MagicMock(executeDispatch=self._dispatch)
 
@@ -1258,37 +1267,40 @@ class _FakeSidebarOffice:
         self.dispatched.append((frame, command, args))
         if self._registers:
             self.panel = object()
+        if self._focus_event_queued:
+            self.events.append(lambda: self.events.append(self._async_focus))
+        else:
+            self.events.append(self._async_focus)
+
+    def _async_focus(self):
+        if self.active is self.caller:
+            self.active = self.peer
 
     def open(self):
-        fake_main = MagicMock(post=lambda fn, **_kw: self.posted.append(fn))
         with (
             patch("plugin.doc.peer_message.get_live_panel", side_effect=lambda _uid: self.panel),
-            patch("plugin.doc.peer_message.main", fake_main),
+            patch("plugin.doc.peer_message.make_xcallback", side_effect=lambda fn: fn),
             patch("plugin.doc.peer_message.uno_same", side_effect=lambda a, b: a is b),
         ):
             got = pm._try_open_peer_sidebar(self.ctx, self.model, "peer-uid")
-            # The focus follows two queued VCL events, so the peer has it only after the first post ran.
-            if self.posted:
-                self.posted.pop(0)()
-                self.active = self.peer if self.active is self.caller else self.active
-                self.posted.pop(0)()
+            while self.events:
+                self.events.pop(0)()
         return got
 
 
-@pytest.mark.parametrize("visible", [True, False])
-def test_try_open_peer_sidebar_dispatches_deck_once(visible):
-    """One plain dispatch, whether the sidebar is hidden or shows another deck; XDeck.activate would close it."""
+def test_try_open_peer_sidebar_dispatches_deck_once():
+    """One plain dispatch and no XSidebarProvider calls; XDeck.activate would close the deck again."""
     office = _FakeSidebarOffice()
     provider = office.controller.getSidebar.return_value
-    provider.isVisible.return_value = visible
     got = office.open()
     assert got is not None and got is office.panel
     assert office.dispatched == [(office.frame, _DECK_CMD, ())]
     assert provider.mock_calls == []
 
 
-def test_try_open_peer_sidebar_returns_focus_to_caller_window():
-    office = _FakeSidebarOffice()
+@pytest.mark.parametrize("focus_event_queued", [True, False])
+def test_try_open_peer_sidebar_returns_focus_to_caller_window(focus_event_queued):
+    office = _FakeSidebarOffice(focus_event_queued=focus_event_queued)
     office.open()
     office.caller.setFocus.assert_called_once_with()
 

@@ -45,7 +45,7 @@ from plugin.doc import document_research
 from plugin.doc.live_panels import get_live_panel, open_writeragent_deck
 from plugin.doc.text_helpers import get_document_path
 from plugin.framework.async_drain_guard import add_drain_idle_callback, get_drain_owner
-from plugin.framework.queue_executor import Policy, main
+from plugin.framework.queue_executor import Policy, main, make_xcallback
 from plugin.framework.thread_guard import assert_main_thread
 from plugin.framework.tool import ToolBase, ToolContext
 from plugin.framework.uno_context import get_runtime_uid, get_toolkit, resolve_document_by_url, uno_same
@@ -577,20 +577,23 @@ def _refocus_window(toolkit: Any, window: Any) -> None:
         window.setFocus()
 
 
-def _post_refocus(toolkit: Any, window: Any) -> None:
+def _post_refocus(uno_ctx: Any, toolkit: Any, window: Any) -> None:
     """Queue ``_refocus_window`` behind the focus change that opening a deck starts.
 
-    VCL delivers that change in two queued steps: the frame's focus event, then
-    ``ImplAsyncFocusHdl`` posted from it (vcl/source/window/winproc.cxx
-    ``ImplHandleGetFocus``). ``MainThread`` runs one post per VCL event, so the
-    second of two nested posts runs after both. ``bound_scope=None`` keeps Stop
-    from dropping them.
+    VCL can deliver that change in two queued steps: the frame's focus event,
+    then ``ImplAsyncFocusHdl`` posted from it (vcl/source/window/winproc.cxx
+    ``ImplHandleGetFocus``). Each ``AsyncCallback.addCallback`` is exactly one
+    VCL event, so a callback added from inside another runs after both steps.
+    ``main.post`` would not give that order: a peer send runs inside
+    ``MainThread.process_queue``, which asks for another VCL event when it ends,
+    so the second post could run in the first one's place.
     """
+    async_callback = uno_ctx.ServiceManager.createInstanceWithContext("com.sun.star.awt.AsyncCallback", uno_ctx)
 
     def _refocus() -> None:
         best_effort(lambda: _refocus_window(toolkit, window), "refocus after opening the peer sidebar failed")
 
-    main.post(lambda: main.post(_refocus, bound_scope=None), bound_scope=None)
+    async_callback.addCallback(make_xcallback(lambda: async_callback.addCallback(make_xcallback(_refocus), None)), None)
 
 
 def _try_open_peer_sidebar(uno_ctx: Any, model: Any, uid: str) -> Any:
@@ -607,7 +610,7 @@ def _try_open_peer_sidebar(uno_ctx: Any, model: Any, uid: str) -> Any:
         active = toolkit.getActiveTopWindow()
         open_writeragent_deck(uno_ctx, controller)
         if active is not None:
-            _post_refocus(toolkit, active)
+            _post_refocus(uno_ctx, toolkit, active)
         return get_live_panel(uid)
     except Exception as exc:
         if is_disposal(exc):
