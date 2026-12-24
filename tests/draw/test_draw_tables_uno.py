@@ -129,6 +129,33 @@ def test_draw_table_grows_to_20x10(ctx: Any, doc: Any) -> None:
 
 
 @native_test
+@with_native_doc("impress")
+def test_impress_table_insert_shares_size_evenly(ctx: Any, doc: Any) -> None:
+    res = json.loads(
+        exec_tool_json(
+            doc,
+            ctx,
+            "table_insert",
+            {"rows": 6, "columns": 5, "x": 1400, "y": 4000, "width": 25200, "height": 8500},
+            doc_type="impress",
+        )
+    )
+    assert res.get("status") == "ok", res
+    table = settled_shape(doc.getDrawPages().getByIndex(0), res["index"])
+    columns = table.Model.getColumns()
+    rows = table.Model.getRows()
+    widths = [columns.getByIndex(i).Width for i in range(columns.getCount())]
+    heights = [rows.getByIndex(i).Height for i in range(rows.getCount())]
+
+    # LibreOffice gives the integer-division remainder to the last column or row.
+    assert len(widths) == 5 and max(widths) - min(widths) < 5, widths
+    assert len(heights) == 6 and max(heights) - min(heights) < 6, heights
+    assert sum(widths) == 25200, widths
+    assert sum(heights) == 8500, heights
+    assert table.getSize().Width == 25200, table.getSize()
+
+
+@native_test
 @with_native_doc("draw")
 def test_draw_table_structure_row_column_and_delete(ctx: Any, doc: Any) -> None:
     res = json.loads(

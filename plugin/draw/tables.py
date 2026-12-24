@@ -303,10 +303,11 @@ def insert_draw_table(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
             shape_name = ensure_shape_name(page, shape)
             table = _table_model(shape)
             if table is not None:
-                # Grow to the requested grid before sizing. A new TableShape is 1x1, and setSize
-                # shares the size among the rows and columns that exist when it is called; any
-                # added afterwards get Width/Height 0, so the first column would keep nearly all
-                # the space and the rest would collapse and run off the slide.
+                # Grow to the requested grid before sizing. setSize scales the rows and columns
+                # that exist when it is called, in proportion to their current sizes (LibreOffice
+                # svx/source/table/tablelayouter.cxx, TableLayouter::distribute), so a freshly
+                # grown grid is split evenly. If the new 1x1 table were sized first, that one
+                # column would keep nearly all the width and the added ones would collapse.
                 stage = "size table"
                 _ensure_table_dims(table, rows, columns)
                 stage = "create table"

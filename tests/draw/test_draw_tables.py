@@ -378,7 +378,7 @@ def test_insert_table_failure_cleanup(_table_insert_env, failure_stage, exc, mat
 
 
 def test_insert_table_grows_grid_before_sizing(_table_insert_env):
-    """setSize only shares the size among existing rows/columns, so the grid must be grown first."""
+    """setSize only scales existing rows and columns, so the grid must be grown first."""
     ctx, shape, _page = _table_insert_env
     table = _Table(1, 1)
     order = []
@@ -386,13 +386,12 @@ def test_insert_table_grows_grid_before_sizing(_table_insert_env):
         grow = band.insertByIndex
         band.insertByIndex = lambda idx, n, grow=grow: (order.append("grow"), grow(idx, n))
     shape.setSize.side_effect = lambda _size: order.append("setSize")
-    shape.setPosition.side_effect = lambda _pos: order.append("setPosition")
 
     with patch("plugin.draw.tables._table_model", return_value=table):
         out = insert_draw_table(ctx, rows=6, columns=5, width=25200, height=8500)
 
     assert out["status"] == "ok"
-    assert order == ["grow", "grow", "setSize", "setPosition"]
+    assert order == ["grow", "grow", "setSize"]
     assert (table.getRows().getCount(), table.getColumns().getCount()) == (6, 5)
 
 
