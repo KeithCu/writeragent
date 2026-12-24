@@ -16,13 +16,13 @@ from plugin.calc.spreadsheet_import.pipeline import run_sheet_conversion
 from plugin.chatbot.dialogs import (
     DismissDialogListener,
     get_checkbox_state,
-    load_writeragent_dialog,
+    load_writeragent_dialog_detail,
     msgbox,
     run_dialog_with_listeners,
 )
 from plugin.framework.doc_type import is_calc
 from plugin.framework.i18n import _
-from plugin.framework.uno_context import get_desktop
+from plugin.framework.uno_context import get_desktop, get_document_from_frame
 from plugin.framework.uno_listeners import BaseActionListener
 
 if TYPE_CHECKING:
@@ -107,11 +107,13 @@ def result_message(outcome: dict[str, Any]) -> tuple[str, str]:
     return _("Success"), _("Conversion completed successfully!\n\n{0}").format(summary)
 
 
-def show_import_dialog(ctx: Any) -> None:
-    """Show the "Convert Sheet to Python" options dialog and run the conversion on OK."""
+def show_import_dialog(ctx: Any, frame: Any = None) -> None:
+    """Show the "Convert Sheet to Python" options dialog and run the conversion on OK.
+
+    *frame*: the window whose menu was used; None for the active one.
+    """
     try:
-        desktop = get_desktop(ctx)
-        doc = desktop.getCurrentComponent()
+        doc = get_desktop(ctx).getCurrentComponent() if frame is None else get_document_from_frame(frame)
         if not is_calc(doc):
             msgbox(ctx, _("Error"), _("Active document is not a spreadsheet."))
             return
@@ -122,8 +124,10 @@ def show_import_dialog(ctx: Any) -> None:
 
         source_sheet = CalcBridge(doc).get_active_sheet()
 
-        dlg = load_writeragent_dialog("SpreadsheetImportDialog", ctx)
+        dlg: Any  # the nested listener does not see the None check below
+        dlg, load_detail = load_writeragent_dialog_detail("SpreadsheetImportDialog", ctx)
         if dlg is None:
+            msgbox(ctx, _("Error"), _("Failed to open import dialog: {0}").format(load_detail), box_type=3)
             return
 
         _outcome: dict[str, Any] | None = None

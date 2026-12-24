@@ -265,12 +265,26 @@ def test_the_dialog_says_when_nothing_was_changed_because_undo_is_off():
         patch.object(dialog, "get_document_from_frame"),
         patch.object(dialog, "is_calc", return_value=True),
         patch.object(dialog, "plan_conversion", return_value=plan),
-        patch.object(dialog, "load_writeragent_dialog"),
+        patch.object(dialog, "load_writeragent_dialog_detail", return_value=(MagicMock(), None)),
         patch.object(dialog, "run_dialog_with_listeners", side_effect=lambda _dialog, ok, _cancel: ok.on_action_performed(None)),
         patch.object(dialog, "apply", side_effect=undo_unavailable_error("this conversion")),
     ):
         dialog.show_vba_dialog(ctx, frame)
     msgbox.assert_called_once_with(ctx, "Convert VBA Functions to Python", undo_unavailable_user_message())
+
+
+def test_a_report_dialog_that_does_not_load_shows_why():
+    plan = Plan([Outcome(_surveyed()["fee"])], {}, "", {})
+    with (
+        patch.object(dialog, "msgbox") as msgbox,
+        patch.object(dialog, "get_document_from_frame"),
+        patch.object(dialog, "is_calc", return_value=True),
+        patch.object(dialog, "plan_conversion", return_value=plan),
+        patch.object(dialog, "load_writeragent_dialog_detail", return_value=(None, "XDL-FAILURE-7")),
+    ):
+        dialog.show_vba_dialog(MagicMock(), MagicMock())
+    msgbox.assert_called_once()
+    assert "XDL-FAILURE-7" in msgbox.call_args.args[2]
 
 
 @pytest.mark.parametrize(

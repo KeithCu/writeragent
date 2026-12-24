@@ -63,6 +63,7 @@ def test_register_common_handlers_registers_calc_converters() -> None:
         assert m_open.call_args_list[0].args == (
             show_import_dialog,
             "Failed to open Convert Sheet to Python dialog",
+            frame,
         )
         assert m_open.call_args_list[1].args == (
             show_vba_dialog,
