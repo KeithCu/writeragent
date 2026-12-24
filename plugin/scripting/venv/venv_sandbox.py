@@ -302,7 +302,8 @@ class SandboxRun:
     stored here (``calc:…:init`` would otherwise leak a catalog across isolated cells).
     ``scoped_dir`` comes from the host ``bindings`` argument, never from ``executor.state``,
     so a cell assignment to ``scoped_dir`` cannot retarget the DuckDB jail.
-    ``active`` distinguishes sandboxed executes (including isolated ones) from host callers.
+    ``active`` distinguishes sandboxed executes (including isolated ones) from host callers:
+    DuckDB ignores a cell's own folder and a foreign session id while ``active`` is true.
     """
 
     active: bool = True
@@ -310,6 +311,8 @@ class SandboxRun:
     scoped_dir: str | None = None
 
 
+# A script's thread or an empty Context must stay under the run's jail, so keyless callers get the
+# run's record instead of host rights. Passing outside= relies on one run being active per process.
 current_sandbox_run, _applied_run = context_store("sandbox_run", SandboxRun(), outside=SandboxRun(active=False))
 
 

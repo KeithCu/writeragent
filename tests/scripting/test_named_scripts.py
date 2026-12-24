@@ -317,7 +317,7 @@ def test_doc_hello_function_call():
     assert res.get("result") == "Hello, Keith"
 
 
-def test_script_library_uses_bound_executor_not_contextvar():
+def test_script_library_falls_back_to_its_own_executor():
     """The timeout pool copies context; self._executor is fallback when no execute is bound."""
     from plugin.scripting.named_scripts import ScriptLibrary
     from plugin.scripting.venv.venv_sandbox import _new_executor
@@ -392,7 +392,7 @@ def test_bind_keeps_each_executor_library():
     assert getattr(exe_b, "_named_script_cache", None) in (None, {})
 
 
-def test_library_lookup_prefers_contextvar_executor():
+def test_library_lookup_prefers_active_executor():
     from plugin.scripting.named_scripts import ScriptLibrary, _applied_executor
     from plugin.scripting.venv.venv_sandbox import _new_executor
 
@@ -674,7 +674,7 @@ def test_script_library_dir_and_contains():
     assert list_calls == 1
 
 
-def test_bind_and_reset_named_scripts_executor():
+def test_named_scripts_for_binds_only_inside_block():
     """named_scripts_for binds the executor and alias attributes only inside its block."""
     from types import SimpleNamespace
 

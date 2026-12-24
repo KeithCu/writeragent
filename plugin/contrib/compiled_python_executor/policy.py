@@ -393,7 +393,8 @@ def context_store(
     attribute leads to them. An unknown or ended key means *closed*; an unhashable key
     raises ``TypeError``. No key (a script's thread, an empty ``Context``) means *closed*,
     unless *outside* is given. Then it means the newest value in force, or *outside* when
-    there is none.
+    there is none. Passing *outside* assumes at most one run is active at a time in this
+    process.
     """
     values: dict[object, _T] = {}
     holder: ContextVar[object] = ContextVar(name, default=None)
@@ -418,6 +419,8 @@ def context_store(
     return current, applied
 
 
+# active_policy() is the policy of the script that is running and the strict one outside a run;
+# applied(policy) puts policy in force for the gates called inside the block.
 active_policy: Callable[[], SandboxPolicy | Policy]
 applied: Callable[[SandboxPolicy | Policy], contextlib.AbstractContextManager[None]]
 active_policy, applied = context_store("active_grant", cast("SandboxPolicy | Policy", SandboxPolicy()))

@@ -144,6 +144,7 @@ class Capabilities(NamedTuple):
 class _Window(NamedTuple):
     caps: Capabilities
     host_threads: dict[int, threading.Thread]  # alive when the window opened; holding them keeps ids unique
+    host_thread_hooks: tuple[Any, Any]  # (threading.gettrace(), threading.getprofile()) when the window opened
 
 
 _STDLIB_DIR = os.path.join(os.path.dirname(os.__file__), "")
@@ -176,9 +177,11 @@ _READABLE_FILES = frozenset(
 )
 # threading.Thread.start hands the bound Thread._bootstrap to _thread, so it is the outermost
 # frame of every threading.Thread and its first local is the Thread (Lib/threading.py, Thread.start).
-# Read from __dict__ because _bootstrap is omitted from typeshed.
+# Thread._bootstrap_inner applies threading.gettrace() / getprofile() to each new thread
+# (Lib/threading.py, Thread._bootstrap_inner). Read from __dict__ because both are omitted from typeshed.
 _BOOTSTRAP = threading.Thread.__dict__["_bootstrap"]
 _BOOTSTRAP_CODE = _BOOTSTRAP.__code__
+_BOOTSTRAP_INNER_CODE = threading.Thread.__dict__["_bootstrap_inner"].__code__
 
 _LOCK = threading.Lock()
 _RUNS: dict[object, Capabilities] = {}
@@ -220,24 +223,24 @@ def _remember(thread: threading.Thread, caps: Capabilities) -> None:
     _SCRIPT_THREADS[key] = (weakref.ref(thread, lambda _ref: _SCRIPT_THREADS.pop(key, None)), caps)
 
 
-def _run_caps() -> tuple[types.FrameType | None, Capabilities | None, Capabilities | None]:
-    """Return ``(caller, caps, owner)`` when the calling frame is acting for a sandboxed run."""
+def _run_caps() -> tuple[types.FrameType | None, Capabilities | None, Capabilities | None, _Window | None]:
+    """Return ``(caller, caps, owner, window)`` when the calling frame is acting for a sandboxed run."""
     window = _WINDOW
     if window is None and not _SCRIPT_THREADS:
-        return None, None, None
+        return None, None, None, None
     asker = sys._getframe(1)
     bottom = asker
     while bottom.f_back is not None:
         bottom = bottom.f_back
     # A thread the script owns keeps the grants of the run that started it, whatever window is open now.
     owner = _thread_caps(bottom, window)
-    return asker.f_back, owner or (window.caps if window is not None else None), owner
+    return asker.f_back, owner or (window.caps if window is not None else None), owner, window
 
 
 def _guarded_create(mod_name: str, real_create: Any) -> Any:
     @functools.wraps(real_create)
     def create(*args: Any, **kwargs: Any) -> Any:
-        _frame, caps, _owner = _run_caps()
+        _frame, caps, _owner, _window = _run_caps()
         if caps is not None and mod_name not in caps.extra_roots:
             raise PermissionError("Sandbox: subinterpreters are blocked in the sandbox")
         return real_create(*args, **kwargs)
@@ -268,10 +271,11 @@ def _hook(event: str, args: tuple[Any, ...], _kind: Any = _EVENT_KIND.get) -> No
     kind = _kind(event)
     if kind is None:
         return
-    frame, caps, owner = _run_caps()
+    frame, caps, owner, window = _run_caps()
     if caps is None:
         # Window closed: only script-owned threads stay restricted, so the main thread and host threads are allowed.
         return
+    top = frame
     wrappers = 0
     importing = socketpair = False
     while frame is not None:
@@ -325,7 +329,20 @@ def _hook(event: str, args: tuple[Any, ...], _kind: Any = _EVENT_KIND.get) -> No
             return
         if "_thread" in caps.extra_roots:
             return
-    elif "sys" in caps.extra_roots:
+    elif (
+        "sys" in caps.extra_roots
+        or (
+            # Thread._bootstrap_inner applies the process-wide threading trace/profile hooks to
+            # every new thread (Lib/threading.py, Thread._bootstrap_inner). Allow it only while
+            # both hooks are still the host's snapshot from when the window opened.
+            event in ("sys.settrace", "sys.setprofile")
+            and top is not None
+            and top.f_code is _BOOTSTRAP_INNER_CODE
+            and window is not None
+            and threading.gettrace() is window.host_thread_hooks[0]
+            and threading.getprofile() is window.host_thread_hooks[1]
+        )
+    ):
         return
     # PermissionError is an OSError, so stdlib callers such as linecache.updatecache (Lib/linecache.py)
     # swallow it and tracebacks lose source text instead of failing.
@@ -362,13 +379,15 @@ def activate(policy: SandboxPolicy) -> object:
             _guard_subinterpreters()
             _INSTALLED = True
         _RUNS[token] = _capabilities(policy)
-        # Reuse the first host snapshot on nested runs so threads started by the outer script are not reclassified as host.
-        host = (
-            _WINDOW.host_threads
-            if _WINDOW is not None
-            else {id(t): t for t in threading.enumerate() if id(t) not in _SCRIPT_THREADS}
-        )
-        _WINDOW = _Window(_strictest(), host)
+        # Reuse the first host snapshot on nested runs so threads started by the outer script are not
+        # reclassified as host and hooks installed by the script are not mistaken for the host's.
+        if _WINDOW is not None:
+            host = _WINDOW.host_threads
+            host_hooks = _WINDOW.host_thread_hooks
+        else:
+            host = {id(t): t for t in threading.enumerate() if id(t) not in _SCRIPT_THREADS}
+            host_hooks = (threading.gettrace(), threading.getprofile())
+        _WINDOW = _Window(_strictest(), host, host_hooks)
     return token
 
 
@@ -380,7 +399,7 @@ def deactivate(token: object) -> None:
         assert window is not None  # narrows the type; activate() opened it for this token
         del _RUNS[token]
         if _RUNS:
-            _WINDOW = _Window(_strictest(), window.host_threads)
+            _WINDOW = _Window(_strictest(), window.host_threads, window.host_thread_hooks)
             return
         # Record surviving threads born during the run so leftover script threads stay restricted after the window closes.
         for thread in threading.enumerate():

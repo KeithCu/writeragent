@@ -29,7 +29,7 @@ from plugin.contrib.compiled_python_executor import _gates
 from plugin.contrib.compiled_python_executor.policy import build_sandbox_policy
 from plugin.scripting.venv import sandbox_audit, venv_sandbox
 from plugin.scripting.venv.venv_sandbox import reset_sandbox_session
-from tests.scripting.sandbox_support import sandbox_run
+from tests.scripting.sandbox_support import refuse_sigalrm, sandbox_run
 
 # Windows LoadLibrary needs a name; elsewhere None is the running process.
 _CDLL_NAME = "kernel32" if sys.platform == "win32" else None
@@ -525,6 +525,86 @@ def test_direct_events_from_script_frame_denied(active_script_asker) -> None:
     for event in ("sys.remote_exec", "sys.settrace", "sys.setprofile"):
         with pytest.raises(PermissionError, match="tracing and remote execution"):
             ask(sys.audit, event)
+
+
+def test_settrace_via_c_call_chain_denied() -> None:
+    res = sandbox_run(
+        "import sys, inspect\n"
+        "result = list(map(list, map(map, map(inspect.getattr_static, map(sys.modules.get, ['sys']), ['settrace']), [[None]])))"
+    )
+    assert res["status"] == "error", res
+    assert "sys.settrace" in res["message"]
+
+
+@pytest.mark.parametrize(
+    ("get_thread_hook", "set_thread_hook", "get_sys_hook", "set_sys_hook"),
+    [
+        (threading.gettrace, threading.settrace, sys.gettrace, sys.settrace),
+        (threading.getprofile, threading.setprofile, sys.getprofile, sys.setprofile),
+    ],
+    ids=["settrace", "setprofile"],
+)
+def test_host_threading_hook_allowed_in_script_and_fallback_threads(
+    get_thread_hook: Any,
+    set_thread_hook: Any,
+    get_sys_hook: Any,
+    set_sys_hook: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    thread_code = (
+        "import threading\n"
+        "box = []\n"
+        "t = threading.Thread(target=lambda: box.append(1))\n"
+        "t.start()\n"
+        "t.join()\n"
+        "result = box\n"
+    )
+    old_thread_hook = get_thread_hook()
+    old_sys_hook = get_sys_hook()
+    set_thread_hook(lambda *_args: None)
+    try:
+        res = sandbox_run(thread_code)
+        assert res["status"] == "ok", res
+        assert res["result"] == [1]
+
+        refuse_sigalrm(monkeypatch)
+        fallback = sandbox_run("result = 1 + 1", timeout_sec=3)
+        assert fallback["status"] == "ok", fallback
+        assert fallback["result"] == 2
+    finally:
+        set_thread_hook(old_thread_hook)
+        set_sys_hook(old_sys_hook)
+
+
+def test_script_installed_threading_settrace_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    old_thread_trace = threading.gettrace()
+    old_sys_trace = sys.gettrace()
+    caught: list[sys.UnraisableHookArgs] = []
+    # _sys.settrace(_trace_hook) runs before Thread._bootstrap_inner's excepthook try block
+    # (Lib/threading.py, Thread._bootstrap_inner), so CPython reports the refusal via sys.unraisablehook.
+    monkeypatch.setattr(sys, "unraisablehook", caught.append)
+    code = (
+        "import threading\n"
+        "box = []\n"
+        "threading.settrace(lambda *a: None)\n"
+        "try:\n"
+        "    t = threading.Thread(target=lambda: box.append(1))\n"
+        "    t.start()\n"
+        "    t.join()\n"
+        "finally:\n"
+        "    threading.settrace(None)\n"
+        "result = box\n"
+    )
+    try:
+        res = sandbox_run(code)
+    finally:
+        threading.settrace(old_thread_trace)
+        sys.settrace(old_sys_trace)
+    assert res["status"] == "ok", res
+    assert res["result"] == []
+    assert len(caught) == 1
+    assert isinstance(caught[0].exc_value, PermissionError)
+    assert "sys.settrace" in str(caught[0].exc_value)
 
 
 def _host_parse_xml_text(path: str) -> str | None:
