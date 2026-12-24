@@ -623,7 +623,7 @@ class CalcDocStub:
     """Stateful SpreadsheetDocument stub for pure pytest (no live LibreOffice).
 
     Defaults: one sheet ``Sheet1``, selection A1, ``url='test://calc'``.
-    Seed a 2D grid with ``data=``; override selection / command values via kwargs.
+    Seed a 2D grid with ``data=``; override selection via kwargs.
     """
 
     def __init__(
@@ -631,7 +631,6 @@ class CalcDocStub:
         data=None,
         sheets=None,
         url="test://calc",
-        command_values=None,
         selection=None,
         active_sheet=None,
         props=None,
@@ -655,7 +654,6 @@ class CalcDocStub:
         self.CurrentController = self._controller
         self.NamedRanges = _CalcNamedRangesStub()
         self.url = url
-        self._command_values = command_values
         self._close_calls = []
         self._created = {}
         self._props = dict(props or {})
@@ -701,9 +699,6 @@ class CalcDocStub:
     @property
     def calculate_all_count(self):
         return self._calculate_all_calls
-
-    def getCommandValues(self, _command=None):
-        return self._command_values
 
     def getPropertyValue(self, name):
         if name not in self._props:

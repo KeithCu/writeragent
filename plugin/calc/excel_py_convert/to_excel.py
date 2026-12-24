@@ -314,6 +314,17 @@ def convert_dag_formula_to_excel(formula: str, *, sheet: str = "Sheet1", cell: s
     parts = PyFormula.parse(formula)
     if parts is None:
         return ConvertedCell(sheet=sheet, cell=cell, direction="excel", original_code=formula, converted_code="", issues=["not a =PY/=PYTHON formula"], converted=False)
+    if not parts.code_was_quoted:
+        # The argument is a Calc reference or expression; exporting its text would run that text as Python.
+        return ConvertedCell(
+            sheet=sheet,
+            cell=cell,
+            direction="excel",
+            original_code=parts.code,
+            converted_code="",
+            issues=[f"code argument {parts.code!r} is not a quoted script and cannot be exported"],
+            converted=False,
+        )
 
     if meta is None:
         meta = DagCellMeta()
