@@ -649,6 +649,23 @@ def test_vision_general_page_has_all_five_settings() -> None:
     assert by_id["quality"].get(f"{{{_DLG_NS}}}left") == by_id["ocr_backend"].get(f"{{{_DLG_NS}}}left")
 
 
+def test_vision_paired_rows() -> None:
+    """Quality shares a row with the confidence threshold, and the delete checkbox with the timeout."""
+    from manifest_xdl import generate_standalone_config_dialog
+    from plugin._manifest import MODULES
+
+    vision = next(module for module in MODULES if module["name"] == "vision")
+    root = ET.fromstring(generate_standalone_config_dialog(vision))
+    by_id = {ctrl_id: el for el in root.iter() if (ctrl_id := el.get(f"{{{_DLG_NS}}}id"))}
+
+    def geom(ctrl_id: str, attr: str) -> int:
+        return int(by_id[ctrl_id].attrib[f"{{{_DLG_NS}}}{attr}"])
+
+    for left, right in (("quality", "text_score"), ("delete_image_after_insert", "document_timeout")):
+        assert geom(left, "top") == geom(right, "top")
+        assert geom(left, "left") + geom(left, "width") <= geom(f"label_{right}", "left") < geom(right, "left")
+
+
 def test_max_web_research_steps_sits_beside_max_tool_rounds(tmp_path: Path) -> None:
     """Max Web Research Steps shares the first Sidebar Settings row to the right of Max Tool Rounds."""
     xdl_path, _ = _generate_settings_xdl(tmp_path)

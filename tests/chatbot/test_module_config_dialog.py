@@ -115,6 +115,18 @@ def test_tab_buttons_follow_element_order_and_skip_other_controls():
     assert _tab_buttons_in_order(dlg) == [buttons["btn_tab_general"], buttons["btn_tab_ocr"]]
 
 
+def test_setup_tabs_keeps_buttons_when_several_pages():
+    buttons = {"btn_tab_general": MagicMock(), "btn_tab_ocr": MagicMock()}
+    dialog = ModuleConfigDialog(MagicMock(), "demo")
+    dialog._dlg = MagicMock()
+    dialog._dlg.getModel.return_value.ElementNames = tuple(buttons)
+    dialog._dlg.getControl.side_effect = lambda name: buttons[name]
+    dialog._setup_tabs()
+    for btn in buttons.values():
+        btn.addActionListener.assert_called_once()
+    dialog._dlg.getModel.return_value.removeByName.assert_not_called()
+
+
 def test_apply_stays_open_when_save_fails():
     dialog = ModuleConfigDialog(MagicMock(), "demo")
     dialog._dlg = MagicMock()
