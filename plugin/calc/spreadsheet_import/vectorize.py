@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 from plugin.calc.address_utils import index_to_column, parse_address, split_sheet_prefix
 from plugin.calc.spreadsheet_import.models import SheetModel, TranslationResult, VectorRun
+from plugin.calc.spreadsheet_import.translate import code_compiles
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -164,6 +165,9 @@ def detect_vectorized_columns(
             # string constants, so this only touches the name `data`.
             vec_code = re.sub(r"(?<!np\.asarray\()\bdata\b", "np.asarray(data[0]).ravel()", code)
             vec_code = f"({vec_code})[int(data[1])]"
+            # The shared form nests deeper than the per-cell code; past Python's bracket limit each cell keeps its own.
+            if not code_compiles(vec_code):
+                return
             letter = f"{dollar}{index_to_column(ref_col)}"
             col_range = f"{letter}{first_ref_row + 1}:{letter}{first_ref_row + len(current_cells)}"
             runs.append(VectorRun(cells=list(current_cells), code=vec_code, column=col_range))

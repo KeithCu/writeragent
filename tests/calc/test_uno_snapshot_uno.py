@@ -16,15 +16,15 @@ from plugin.tests.testing_utils import with_native_doc
 def test_convert_uno_doc_to_excel_reads_live_calc_formulas(ctx, doc):
     sheets = doc.getSheets()
     sheet = sheets.getByIndex(0)
-    sheets.insertNewByName("py_code_Sheet1", sheets.getCount())
-    bank = sheets.getByName("py_code_Sheet1")
-    bank.getCellRangeByName("B2").setString("long_script_body = 42")
+    sheets.insertNewByName("Code", sheets.getCount())
+    code_sheet = sheets.getByName("Code")
+    code_sheet.getCellRangeByName("B2").setString("long_script_body = 42")
 
     sheet.getCellRangeByName("A1").setValue(5.0)
     sheet.getCellRangeByName("Z5").setString("same_sheet_script = data * 2")
     sheet.getCellRangeByName("A2").setFormula('=PY("x = 1")')
-    sheet.getCellRangeByName("B2").setFormula("=PY(py_code_Sheet1.B2)")
-    sheet.getCellRangeByName("B3").setFormula("=PY($py_code_Sheet1.B2)")
+    sheet.getCellRangeByName("B2").setFormula("=PY(Code.B2)")
+    sheet.getCellRangeByName("B3").setFormula("=PY($Code.B2)")
     sheet.getCellRangeByName("C2").setFormula("=PY($Z$5;A1)")
 
     report = convert_uno_doc_to_excel(doc)

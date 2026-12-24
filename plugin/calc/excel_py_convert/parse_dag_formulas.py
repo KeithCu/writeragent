@@ -7,12 +7,10 @@ import zipfile
 from pathlib import Path
 from xml.etree import ElementTree as ET  # nosemgrep: use-defused-xml  # local .xlsx ZIP parts
 
-from plugin.calc.excel_py_convert.models import DagFormulaItem, find_sheet_ci
+from plugin.calc.excel_py_convert.models import DagFormulaItem
 from plugin.calc.excel_py_convert.ooxml_util import (
-    cell_string_value,
     find_all,
     find_child,
-    shared_strings,
     workbook_sheets,
 )
 from plugin.calc.excel_py_convert.parse_excel_ooxml import (
@@ -20,12 +18,7 @@ from plugin.calc.excel_py_convert.parse_excel_ooxml import (
     expand_shared,
     shift_xlws_py_dep,
 )
-from plugin.calc.excel_py_convert.script_bank import CODE_SHEET_PREFIX, resolve_bank_cell_reference
-from plugin.calc.python.formula_edit import (
-    CALC_PYTHON_FN,
-    PyFormula,
-    escape_code_for_formula,
-)
+from plugin.calc.python.formula_edit import PyFormula
 
 
 def _shift_py_formula_args(body: str, rows: int, cols: int) -> str | None:
@@ -42,77 +35,37 @@ def _shift_py_formula_args(body: str, rows: int, cols: int) -> str | None:
     return parts.render(parts.code, data_args=shifted_args)
 
 
-def _sheet_cell_map(ws_root: ET.Element, shared: list[str]) -> dict[str, tuple[str, str]]:
-    """Map A1 → (formula_or_empty, string_value)."""
+def _sheet_formulas(ws_root: ET.Element) -> dict[str, str]:
+    """Map A1 → formula text with a leading ``=``, shared formulas expanded; cells without a formula are left out."""
     masters = shared_formula_map(ws_root)
-    out: dict[str, tuple[str, str]] = {}
+    out: dict[str, str] = {}
     for c in find_all(ws_root, "c"):
         a1 = (c.attrib.get("r") or "").replace("$", "").upper()
-        if not a1:
-            continue
         f = find_child(c, "f")
-        t_attr = (f.attrib.get("t") or "") if f is not None else ""
-        si = (f.attrib.get("si") or "") if f is not None else ""
+        if not a1 or f is None:
+            continue
         # ElementTree already decodes entities; a second unescape corrupts Python with a literal &lt;.
-        formula = "".join(f.itertext()).strip() if f is not None else ""
-
-        if t_attr == "shared" and not formula and si in masters:
+        formula = "".join(f.itertext()).strip()
+        si = f.attrib.get("si") or ""
+        if (f.attrib.get("t") or "") == "shared" and not formula and si in masters:
             formula = expand_shared(masters[si], a1, shift_other=_shift_py_formula_args) or ""
-
-        if formula and not formula.startswith("="):
-            formula = "=" + formula
-        out[a1] = (formula, cell_string_value(c, shared))
+        if formula:
+            out[a1] = formula if formula.startswith("=") else "=" + formula
     return out
 
 
 def iter_dag_py_formulas_xlsx(path: str | Path) -> list[DagFormulaItem]:
-    """Return ``DagFormulaItem(sheet_title, cell, formula)`` for PY/PYTHON cells in an ``.xlsx``.
-
-    Resolves ``=PY(py_code_Sheet.A1; …)`` bank refs to inline ``=PY("…"; …)`` so
-    reverse export banks real Python into ``pythonScripts.xml``.
-    """
-    path = Path(path)
+    """Return ``DagFormulaItem(sheet_title, cell, formula)`` for PY/PYTHON cells in an ``.xlsx``."""
     out: list[DagFormulaItem] = []
-    with zipfile.ZipFile(path, "r") as zf:
-        sheets = workbook_sheets(zf)
-        shared = shared_strings(zf)
-        sheet_cells: dict[str, dict[str, tuple[str, str]]] = {}
-        for sh in sheets:
+    with zipfile.ZipFile(Path(path), "r") as zf:
+        for sh in workbook_sheets(zf):
             if not sh.part_name:
                 continue
             try:
                 ws_root = ET.fromstring(zf.read(sh.part_name))
             except KeyError:
                 continue
-            sheet_cells[sh.title] = _sheet_cell_map(ws_root, shared)
-
-        def _lookup(sheet: str, a1: str) -> str | None:
-            cell_map = find_sheet_ci(sheet_cells, sheet)
-            if not cell_map:
-                return None
-            _formula, value = cell_map.get(a1, ("", ""))
-            stripped = value.strip()
-            return stripped or None
-
-        for sh in sheets:
-            # Skip Calc script-bank sheets as formula hosts (they hold source text only).
-            if sh.title.lower().startswith(CODE_SHEET_PREFIX):
-                continue
-            cell_map = sheet_cells.get(sh.title) or {}
-            for a1, (formula, _value) in cell_map.items():
-                if not formula:
-                    continue
-                parts = PyFormula.parse(formula)
-                if parts is None:
-                    continue
-                # A quoted code string that looks like a bank ref is literal Python, not a reference.
-                resolved = (
-                    resolve_bank_cell_reference(parts.code, _lookup)
-                    if parts.code_is_ref
-                    else None
-                )
-                if resolved is not None:
-                    # Quote-escape only (" -> "").
-                    formula = f'={CALC_PYTHON_FN}("{escape_code_for_formula(resolved)}"{parts.data_suffix}'
-                out.append(DagFormulaItem(sh.title, a1, formula))
+            for a1, formula in _sheet_formulas(ws_root).items():
+                if PyFormula.parse(formula) is not None:
+                    out.append(DagFormulaItem(sh.title, a1, formula))
     return out

@@ -59,7 +59,6 @@ def _areas(addresses: Iterable[str]) -> list[str]:
 def _reason_text(reason: ReportCode, function: str) -> str:
     texts: dict[ReportCode, str] = {
         "PARSE_ERROR": _("a link to another file, #REF! or something else that cannot be read"),
-        "CODE_TOO_LONG": _("the Python code would be too long"),
         "PROMPT": _("an AI prompt"),
         "ARRAY_FORMULA": _("an array formula"),
         "CIRCULAR_REF": _("a circular reference"),

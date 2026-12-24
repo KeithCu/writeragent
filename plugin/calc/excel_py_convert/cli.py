@@ -37,13 +37,17 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         report = convert_path(args.path, direction=args.direction, out_report=args.report, best_effort=args.best_effort, from_report=args.from_report)
+        incomplete = not report.ok and not args.best_effort
         if args.write_xlsx:
             if args.path.suffix.lower() != ".xlsx":
                 print("--write-xlsx requires an .xlsx source (package shell)", file=sys.stderr)
                 return 2
-            write = write_dag_formulas_xlsx if args.direction == "dag" else write_excel_python_xlsx
-            write(args.path, report, args.write_xlsx)
-            print(f"wrote {args.write_xlsx}", file=sys.stderr)
+            if incomplete:
+                print(f"error: conversion incomplete; {args.write_xlsx} not written (--best-effort writes it anyway)", file=sys.stderr)
+            else:
+                write = write_dag_formulas_xlsx if args.direction == "dag" else write_excel_python_xlsx
+                write(args.path, report, args.write_xlsx)
+                print(f"wrote {args.write_xlsx}", file=sys.stderr)
     except (OSError, zipfile.BadZipFile, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -53,7 +57,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(json.dumps(report.to_dict(), indent=2))
 
-    if not report.ok and not args.best_effort:
+    if incomplete:
         return 1
     return 0
 

@@ -6,12 +6,11 @@
 
 The translator writes one expression with parentheses around every operation. Here the
 redundant parentheses go, an IF that gives the cell's value becomes an if/elif/else block
-(and an IF directly in one of its branches is a nested block when it fits, else
-``x if test else y``), and an IF inside a larger expression stays ``x if test else y``, one
-branch per line when long. Long and/or chains, sums, and calls also break one part per line.
-When the inputs have names, a first line unpacks ``data`` into them and the code uses those
-names. Each indent level is one tab. The result is the same Python: the block parses back to
-the same expression.
+(and an IF directly in one of its branches is also a nested block), and an IF inside a
+larger expression stays ``x if test else y``, one branch per line when long. Long and/or
+chains, sums, and calls also break one part per line. When the inputs have names, a first
+line unpacks ``data`` into them and the code uses those names. Each indent level is one
+tab. The result is the same Python: the block parses back to the same expression.
 """
 
 from __future__ import annotations
@@ -20,17 +19,16 @@ import ast
 from functools import cache
 from typing import TYPE_CHECKING
 
-from plugin.framework.text_tokens import utf16_units
-
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Sequence
 
 LINE_WIDTH = 100
-# One tab per indent level: one character of the 1,022 a =PY("...") string may hold, where four
-# spaces took four. Calc keeps a tab in a string literal (ScCompiler::NextSymbol, case ssGetString,
-# sc/source/core/tool/compiler.cxx) and in saved .ods and .xlsx files; a formula-bar edit turns
-# each tab into one space (lcl_RemoveTabs, sc/source/ui/app/inputhdl.cxx), which is still valid
-# Python because the indentation is tabs only.
+# One tab per indent level: a tab is one UTF-16 unit of formula text where four spaces are
+# four, so nested code makes a shorter formula with fewer joined literals. Calc keeps a tab
+# in a string literal (ScCompiler::NextSymbol, case ssGetString, sc/source/core/tool/compiler.cxx)
+# and in saved .ods and .xlsx files; a formula-bar edit turns each tab into one space
+# (lcl_RemoveTabs, sc/source/ui/app/inputhdl.cxx), which is still valid Python because the
+# indentation is tabs only.
 _INDENT = "\t"
 # The columns a tab takes in the Edit Python editors (the default tab size of CodeMirror and
 # Monaco), so a line is measured as it is shown there.
@@ -77,6 +75,7 @@ def _bool_word(node: ast.BoolOp) -> str:
     return "or" if isinstance(node.op, ast.Or) else "and"
 
 
+@cache  # _render and _hug both measure the same subtree at every level of nesting.
 def _inline(node: ast.expr, minimum: int) -> str:
     """The node on one line, in parentheses when its precedence is below *minimum*."""
     text = ast.unparse(node)
@@ -213,29 +212,25 @@ def _render(node: ast.expr, indent: str, minimum: int, column: int | None = None
     return flat
 
 
-def _block(node: ast.IfExp, indent: str, broken: bool, *, nested: bool = True) -> list[str]:
+def _block(node: ast.IfExp, indent: str) -> list[str]:
     """The lines of *node* as an if/elif/else block at *indent*.
 
-    With *nested* true, an IF directly in one of its branches is also a nested block; with
-    *nested* false, each branch stays one expression. Expressions break over lines when
-    *broken* and they are too long.
+    An IF directly in a branch is also a nested block; other expressions break
+    over lines when they are too long.
     """
-
-    def text(part: ast.expr, at: str, column: int) -> str:
-        return _render(part, at, _LAMBDA, column) if broken else _inline(part, _LAMBDA)
 
     def branch(part: ast.expr) -> list[str]:
         inner = indent + _INDENT
-        if nested and isinstance(part, ast.IfExp):
-            return _block(part, inner, broken, nested=True)
-        return [inner + text(part, inner, _width(inner))]
+        if isinstance(part, ast.IfExp):
+            return _block(part, inner)
+        return [inner + _render(part, inner, _LAMBDA, _width(inner))]
 
     lines: list[str] = []
     word = "if"
     cur: ast.expr = node
     while isinstance(cur, ast.IfExp):
         # The column counts the colon too, so the line with it still fits.
-        lines.append(f"{indent}{word} {text(cur.test, indent, _width(indent) + len(word) + 2)}:")
+        lines.append(f"{indent}{word} {_render(cur.test, indent, _LAMBDA, _width(indent) + len(word) + 2)}:")
         lines += branch(cur.body)
         word, cur = "elif", cur.orelse
     return [*lines, f"{indent}else:", *branch(cur)]
@@ -251,37 +246,28 @@ def _value(body: list[ast.stmt]) -> ast.expr:
     return statement.value
 
 
-def readable_code(code: str, max_chars: int | None = None, *, statements: bool = True) -> str | None:
+def readable_code(code: str, *, statements: bool = True) -> str:
     """*code* without redundant parentheses, broken over lines when one line is too long.
 
-    An IF that gives the cell its value is written as an if/elif/else block (with nested
-    blocks for branch IFs when they fit, else one expression per branch); with *statements*
-    false it stays one expression. When a broken layout is longer than *max_chars* (in UTF-16
-    units), each expression stays on one line. None when even the compact flat-branch if block
-    is too long. Code that does not parse as one expression is returned as it is.
+    An IF that gives the cell its value is written as an if/elif/else block (an IF directly
+    in a branch is a nested block); with *statements* false it stays one expression. Code
+    that is not one expression, or an IF nested past Python's 100 indentation levels, is
+    returned as it is.
     """
     try:
         tree = ast.parse(code, mode="eval").body
         if statements and isinstance(tree, ast.IfExp):
-            texts: Iterable[str] = (
-                "\n".join(_block(tree, "", broken, nested=nested))
-                for nested in (True, False)
-                for broken in (True, False)
-            )
+            text = "\n".join(_block(tree, ""))
         else:
-            texts = (_render(tree, "", _LAMBDA), ast.unparse(tree))
-        for text in texts:
-            if max_chars is not None and utf16_units(text) > max_chars:
-                continue
-            if ast.dump(_value(ast.parse(text).body)) == ast.dump(tree):
-                return text
-        if statements and isinstance(tree, ast.IfExp):
-            return None
+            text = _render(tree, "", _LAMBDA)
+        if ast.dump(_value(ast.parse(text).body)) == ast.dump(tree):
+            return text
+        return ast.unparse(tree)
     except (SyntaxError, ValueError, RecursionError):
-        pass
+        return code
     finally:
+        _inline.cache_clear()
         _render.cache_clear()
-    return code
 
 
 class _Named(ast.NodeTransformer):
@@ -299,11 +285,10 @@ class _Named(ast.NodeTransformer):
         return self.generic_visit(node)
 
 
-def named_code(code: str, names: Sequence[str | None], max_chars: int, *, statements: bool = True) -> str | None:
+def named_code(code: str, names: Sequence[str | None], *, statements: bool = True) -> str | None:
     """*code* laid out to read, with its inputs named on a first line: price, qty = data.
 
-    None when no input has a name, when a name is one the code already uses, or when the
-    result (or the if block after the names) is longer than *max_chars* (in UTF-16 units);
+    None only when no input has a name or a name is one the code already uses;
     the caller then keeps data[i].
     """
     named = [(i, name) for i, name in enumerate(names) if name]
@@ -321,8 +306,4 @@ def named_code(code: str, names: Sequence[str | None], max_chars: int, *, statem
     first = f"{', '.join(name for _i, name in named)} = {values}"
     if len(first) > LINE_WIDTH:
         first = "(\n" + "".join(f"{_INDENT}{name},\n" for _i, name in named) + f") = {values}"
-    layout = readable_code(body, max_chars - len(first) - 1, statements=statements)
-    if layout is None:
-        return None
-    text = f"{first}\n{layout}"
-    return text if utf16_units(text) <= max_chars else None
+    return f"{first}\n{readable_code(body, statements=statements)}"

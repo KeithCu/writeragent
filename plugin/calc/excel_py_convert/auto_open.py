@@ -155,7 +155,7 @@ def maybe_convert_excel_py_document(doc: Any) -> bool:
             best_effort(lambda: doc.setModified(modified_before), "excel_py auto-open: restore modified flag")
             if any(c.issues for c in report.cells):
                 log.info("excel_py auto-open: %s", _issue_summary(report))
-            log.info("excel_py auto-open: applied DAG =PY in place for %s (py_code_* sheets)", path)
+            log.info("excel_py auto-open: applied DAG =PY in place for %s", path)
             return True
         except Exception:
             log.warning("excel_py auto-open: conversion failed for %s", path, exc_info=True)

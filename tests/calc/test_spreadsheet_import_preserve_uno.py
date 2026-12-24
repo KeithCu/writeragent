@@ -49,17 +49,17 @@ def test_preserve_live_py_formulas_round_trip(ctx, doc):
 
 @native_test
 @with_native_doc("calc")
-def test_preserve_live_py_cell_ref_and_bank_ref(ctx, doc):
+def test_preserve_live_py_cell_ref_and_cross_sheet_ref(ctx, doc):
     sheets = doc.getSheets()
     sheet = sheets.getByIndex(0)
-    sheets.insertNewByName("py_code_Sheet1", sheets.getCount())
-    bank = sheets.getByName("py_code_Sheet1")
-    bank.getCellRangeByName("C1").setString("data * 3")
+    sheets.insertNewByName("Code", sheets.getCount())
+    code_sheet = sheets.getByName("Code")
+    code_sheet.getCellRangeByName("C1").setString("data * 3")
 
     sheet.getCellRangeByName("A1").setValue(2.0)
     sheet.getCellRangeByName("Z5").setString("data * 3")
     sheet.getCellRangeByName("B1").setFormula("=PY($Z$5;A1)")
-    sheet.getCellRangeByName("C1").setFormula("=PY(py_code_Sheet1.C1;A1)")
+    sheet.getCellRangeByName("C1").setFormula("=PY(Code.C1;A1)")
 
     source_model = ingest_sheet(sheet)
     formulas, _report = build_converted_output_model(source_model, vectorize=False)
@@ -67,7 +67,7 @@ def test_preserve_live_py_cell_ref_and_bank_ref(ctx, doc):
     target = sheets.getByName("PythonImport")
     apply_formulas_to_sheet(target, formulas)
 
-    for addr, expected_ref in (("B1", "$Z$5"), ("C1", "py_code_Sheet1.C1")):
+    for addr, expected_ref in (("B1", "$Z$5"), ("C1", "Code.C1")):
         parsed = PyFormula.parse(target.getCellRangeByName(addr).getFormula())
         assert parsed is not None, addr
         assert parsed.code_is_ref is True, (addr, parsed)

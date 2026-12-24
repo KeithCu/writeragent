@@ -23,6 +23,7 @@ because they need UNO and the command-line converter loads this module without L
 
 from __future__ import annotations
 
+import ast
 import json
 import logging
 from pathlib import Path
@@ -31,14 +32,78 @@ from typing import Any
 from plugin.calc.excel_py_convert.models import ConversionReport, DagCellMeta, DagFormulaItem
 from plugin.calc.excel_py_convert.parse_dag_formulas import iter_dag_py_formulas_xlsx
 from plugin.calc.excel_py_convert.parse_excel_ooxml import load_excel_model
-from plugin.calc.excel_py_convert.script_bank import add_safety_warnings
 from plugin.calc.excel_py_convert.to_dag import convert_model_to_dag
 from plugin.calc.excel_py_convert.to_excel import (
     convert_dag_cells_to_excel,
     convert_dag_report_to_excel,
 )
+from plugin.calc.python.xl_static_rewrite import P_TOKEN_RE
 
 log = logging.getLogger(__name__)
+
+
+def collect_safety_warnings(code: str) -> list[str]:
+    """Advisory checks: non-binding ``xl()``, imports blocked by the sandbox.
+
+    ``xl("%Pn%")`` is the converted Excel shape (sandbox injects binding-only ``xl``).
+    Warn only on A1 / dynamic / non-string forms that are not DAG-safe.
+    """
+    warnings: list[str] = []
+
+    try:
+        tree = ast.parse(code)
+    except SyntaxError as exc:
+        warnings.append(f"syntax error: {exc.msg}")
+        return warnings
+    except (ValueError, TypeError, MemoryError, RecursionError) as exc:
+        warnings.append(f"source is not parseable: {exc}")
+        return warnings
+
+    # Cross-app, and it loads the smolagents executor; only scripts being converted need it.
+    from plugin.scripting.sandbox_policy import build_sandbox_policy, policy_blocked_imports
+    from plugin.scripting.sandbox_imports import import_authorized
+
+    blocked = policy_blocked_imports(build_sandbox_policy())
+
+    def is_blocked(name: str) -> bool:
+        return not import_authorized(name, (), blocked)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name and is_blocked(alias.name):
+                    warnings.append(f"import is blocked by the Python sandbox: {alias.name}")
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            if is_blocked(node.module):
+                warnings.append(f"import is blocked by the Python sandbox: {node.module}")
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "xl":
+            # xl("%Pn%") is the intentional sandbox bridge (pattern owned by xl_static_rewrite.P_TOKEN_RE); warn on live reads/dynamic forms.
+            ref = node.args[0] if node.args else None
+            if not (
+                isinstance(ref, ast.Constant)
+                and isinstance(ref.value, str)
+                and P_TOKEN_RE.match(ref.value.strip())
+            ):
+                warnings.append('non-binding xl() call (sandbox xl only resolves "%Pn%" formula bindings; no live sheet reads)')
+    return list(dict.fromkeys(warnings))
+
+
+def add_safety_warnings(report: ConversionReport) -> None:
+    """Append per-cell sandbox advisories to ``cell.issues`` in *report*.
+
+    Advisory only; shows in the JSON report and does not affect ``ConversionReport.ok``.
+    """
+    by_code: dict[str, list[str]] = {}
+    for cell in report.cells:
+        if not cell.converted or not cell.converted_code:
+            continue
+        code = cell.converted_code
+        ws = by_code.get(code)
+        if ws is None:
+            ws = collect_safety_warnings(code)
+            by_code[code] = ws
+        cell.issues.extend(ws)
+
 
 def convert_to_dag(path: str | Path, *, best_effort: bool = False) -> ConversionReport:
     """Excel XLSX or JSON fixture → DAG-style conversion report.
@@ -55,7 +120,7 @@ def convert_to_excel(path: str | Path) -> ConversionReport:
     """Workbook with DAG ``=PY`` formulas → Excel report (``xl(%Pn%)`` + script indices).
 
     Pair with ``write_excel_python_xlsx`` to emit native ``pythonScripts.xml`` /
-    ``_xlfn._xlws.PY``. Resolves ``py_code_*`` bank refs when reading ``.xlsx``.
+    ``_xlfn._xlws.PY``.
 
     For fidelity (return_type / data_args), prefer ``convert_dag_report_to_excel`` on
     an in-memory DAG report, or pass cell meta via udprop ``ExcelPyDagMeta``.

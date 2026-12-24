@@ -1978,3 +1978,16 @@ def test_flag_on_saved_from_worker_reconciles_on_ui_thread(tmp_path, monkeypatch
         _reset_geo()
         MainThread.install(old_policy)
         reset_config_for_tests()
+
+
+def test_rebuild_formula_with_data_args_keeps_joined_long_code():
+    long_code = "x = '" + "a" * 1500 + "'"
+    formula = PyFormula.compose(long_code, ["$B$1"])
+    assert '"&"' in formula
+    rebuilt = rebuild_formula_with_data_args(formula, ["$B$1", "A1"])
+    assert rebuilt is not None
+    assert '"&"' in rebuilt
+    parsed = PyFormula.parse(rebuilt)
+    assert parsed is not None
+    assert parsed.code == long_code
+    assert parsed.data_args() == ["$B$1", "A1"]

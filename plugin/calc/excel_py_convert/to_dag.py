@@ -56,7 +56,7 @@ from plugin.calc.excel_py_convert.models import (
     HeaderMode,
 )
 from plugin.calc.excel_py_convert.resolve_refs import ResolvedDep, resolve_dep
-from plugin.calc.excel_py_convert.script_bank import formula_for_converted_cell
+from plugin.calc.python.formula_edit import PyFormula
 from plugin.calc.python.xl_static_rewrite import P_TOKEN_RE, iter_xl_calls
 from plugin.framework.ast_stmt_edit import ast_source_offset, line_starts_exact
 from plugin.framework.deal_shim import (
@@ -494,12 +494,7 @@ def convert_cell_to_dag(model: ExcelWorkbookModel, cell: ExcelPyCell, *, has_pri
         snapshot_deps=snapshot_notes,
     )
     if not failed:
-        try:
-            out.dag_formula = formula_for_converted_cell(out, separator=";")
-        except ValueError as exc:
-            out.converted = False
-            out.converted_code = original
-            out.issues.append(str(exc))
+        out.dag_formula = PyFormula.compose(out.converted_code, out.data_args)
     out.issues = list(dict.fromkeys(out.issues))
     return out
 
