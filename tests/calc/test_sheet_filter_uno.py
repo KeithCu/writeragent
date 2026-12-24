@@ -136,7 +136,7 @@ def test_filter_operator2_table_matches_live_uno(ctx):
 
 
 @native_test
-@with_native_doc("calc")
+@with_native_doc("calc", reuse=False)
 def test_copying_a_filtered_range_says_how_many_rows_were_copied_uno(ctx, doc):
     sheet = doc.getSheets().getByIndex(0)
     sheet.getCellRangeByName("A1:B5").setDataArray((("n", "k"), (1.0, "a"), (2.0, "b"), (3.0, "a"), (4.0, "b")))
@@ -153,7 +153,7 @@ def test_copying_a_filtered_range_says_how_many_rows_were_copied_uno(ctx, doc):
 
 
 @native_test
-@with_native_doc("calc")
+@with_native_doc("calc", reuse=False)
 def test_copying_a_filtered_range_to_multiple_ranges_reports_filtered_rows_uno(ctx, doc):
     sheet = doc.getSheets().getByIndex(0)
     sheet.getCellRangeByName("A1:B5").setDataArray((("n", "k"), (1.0, "a"), (2.0, "b"), (3.0, "a"), (4.0, "b")))

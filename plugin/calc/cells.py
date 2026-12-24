@@ -462,7 +462,7 @@ class WriteCellRange(ToolBase):
                 ),
             },
             "array": {"type": "boolean", "description": ("Optional. true forces an array formula even for LET/XLOOKUP; false forces a scalar formula (setFormula / fill-down).")},
-            "source": {"type": "string", "description": ("Optional source block to copy (A1 or Sheet.A1). When set, dest range is the paste top-left (or a matching range whose start is used); copied size is the source extent minus rows hidden by a filter; call sheet_clear_filter first to copy them. Do not pass values.")},
+            "source": {"type": "string", "description": ("Optional source block to copy (A1 or Sheet.A1). When set, dest range is the paste top-left (or a matching range whose start is used); copied size is the source extent minus rows hidden by a filter; to copy them, clear the filter first via delegate_to_subagent domain='sheets' (sheet_clear_filter). Do not pass values.")},
         },
         "required": ["range"],
     }
