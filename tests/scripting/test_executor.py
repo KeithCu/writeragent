@@ -1927,6 +1927,37 @@ def test_nested_run_on_the_same_executor_is_refused(interrupt: Literal["none", "
     assert follow.stdout == "again\n"
 
 
+def test_second_host_thread_is_refused_while_run_prepares_its_tools() -> None:
+    """The busy check and the reservation are one step, so no second caller gets in between."""
+    entered = threading.Event()
+    release = threading.Event()
+
+    class SlowTools(dict[str, Any]):
+        def keys(self) -> Any:
+            if not entered.is_set():
+                entered.set()
+                release.wait(5.0)
+            return super().keys()
+
+        def __iter__(self) -> Any:
+            return iter(self.keys())
+
+    ex = Executor()
+    ex.functions = SlowTools()
+    results: list[Any] = []
+    first = threading.Thread(target=lambda: results.append(ex.run("print('first')\n1")))
+    first.start()
+    try:
+        assert entered.wait(5.0)
+        with pytest.raises(InterpreterError, match="already running"):
+            ex.run("print('second')\n2")
+    finally:
+        release.set()
+        first.join(timeout=5.0)
+    assert not first.is_alive()
+    assert [(r.value, r.stdout) for r in results] == [(1, "first\n")]
+
+
 @pytest.mark.parametrize(
     "code",
     [

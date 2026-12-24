@@ -1891,7 +1891,7 @@ class Executor:
     state: dict[Any, Any]
     stdout: str
     _script_builtins: dict[str, Any]
-    _running: bool
+    _run_lock: threading.Lock
 
     def __init__(
         self,
@@ -1914,7 +1914,7 @@ class Executor:
         self.state = {"__name__": "__main__"}
         self.stdout = ""
         self._script_builtins = {}
-        self._running = False
+        self._run_lock = threading.Lock()
 
     def run(
         self,
@@ -1925,17 +1925,16 @@ class Executor:
         deadline: float | None = None,
     ) -> Result:
         """Run *code* in ``self.state`` under ``self.policy`` and return its value and printed text."""
-        if self._running:
+        if not self._run_lock.acquire(blocking=False):
             raise InterpreterError(
                 "This executor is already running a script. Run the inner script on a second Executor that shares its runner."
             )
-        static_tools: dict[str, Any] = {
-            **_gates.BASE_PYTHON_TOOLS,
-            **({"open": open} if self.policy.files else {}),
-            **self.functions,
-        }
         try:
-            self._running = True
+            static_tools: dict[str, Any] = {
+                **_gates.BASE_PYTHON_TOOLS,
+                **({"open": open} if self.policy.files else {}),
+                **self.functions,
+            }
             if variables:
                 self.state.update(variables)
             with applied(self.policy):
@@ -1958,9 +1957,9 @@ class Executor:
             error.user_traceback = exc.user_traceback
             raise error from None
         finally:
-            self._running = False
-            self.stdout = str(self.state.pop(_gates._PRINT_OUTPUTS_KEY, ""))
-        return Result(value, self.stdout)
+            stdout = self.stdout = str(self.state.pop(_gates._PRINT_OUTPUTS_KEY, ""))
+            self._run_lock.release()
+        return Result(value, stdout)
 
 
 # A script holding one of these could change its own policy, authorized imports, or limits.

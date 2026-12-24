@@ -139,6 +139,7 @@ class Capabilities(NamedTuple):
     process: bool
     network: bool
     extra_roots: frozenset[str]
+    run: object  # identifies the outermost run; nested runs share it
 
 
 class _Window(NamedTuple):
@@ -235,6 +236,12 @@ def _run_caps() -> tuple[types.FrameType | None, Capabilities | None, Capabiliti
     # A thread the script owns keeps the grants of the run that started it, whatever window is open now.
     owner = _thread_caps(bottom, window)
     return asker.f_back, owner or (window.caps if window is not None else None), owner, window
+
+
+def on_ended_run_thread() -> bool:
+    """True on a thread that belongs to a script whose run has ended, also while a later run is active."""
+    _frame, _caps, owner, window = _run_caps()
+    return owner is not None and (window is None or owner.run is not window.caps.run)
 
 
 def _guarded_create(mod_name: str, real_create: Any) -> Any:
@@ -356,6 +363,7 @@ def _capabilities(policy: SandboxPolicy) -> Capabilities:
         process=policy.os or not roots.isdisjoint(("os", "posix", "nt", "subprocess", "multiprocessing", "pty")),
         network=policy.network or not roots.isdisjoint(("socket", "_socket", "asyncio")),
         extra_roots=roots,
+        run=object(),
     )
 
 
@@ -366,6 +374,7 @@ def _strictest() -> Capabilities:
         process=all(c.process for c in runs),
         network=all(c.network for c in runs),
         extra_roots=frozenset.intersection(*(c.extra_roots for c in runs)),
+        run=runs[0].run,
     )
 
 

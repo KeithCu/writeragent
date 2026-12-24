@@ -313,7 +313,13 @@ class SandboxRun:
 
 # A script's thread or an empty Context must stay under the run's jail, so keyless callers get the
 # run's record instead of host rights. Passing outside= relies on one run being active per process.
-current_sandbox_run, _applied_run = context_store("sandbox_run", SandboxRun(), outside=SandboxRun(active=False))
+_keyed_run, _applied_run = context_store("sandbox_run", SandboxRun(), outside=SandboxRun(active=False))
+
+
+def current_sandbox_run() -> SandboxRun:
+    """The run this code acts for. A script's thread that outlives its run gets no session and no folder,
+    because the newest run in the store can be another workbook's."""
+    return SandboxRun() if sandbox_audit.on_ended_run_thread() else _keyed_run()
 
 
 _DUCKDB_HELPER_NAMES = ("session_duckdb", "invalidate_session_tables", "run_sql", "query_folder_df")
