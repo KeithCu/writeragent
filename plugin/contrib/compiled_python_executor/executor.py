@@ -114,9 +114,10 @@ _BuiltinMethod = types.BuiltinMethodType
 class _Source:
     """The script a code object came from. It is the last constant of every code object this module makes."""
 
-    def __init__(self, label: str, code: str) -> None:
+    def __init__(self, label: str, code: str, policy: SandboxPolicy | Policy | None = None) -> None:
         self.label = label
         self.code = code
+        self.policy = policy
         self._lines = _gates.PHYSICAL_LINE_END_RE.split(code)
         self._nodes: dict[int, ast.Pass] = {}
 
@@ -140,6 +141,12 @@ def _source_of(code: types.CodeType) -> _Source | None:
 def is_script_code(code: types.CodeType) -> bool:
     """Whether *code* was compiled from a script by this engine."""
     return _source_of(code) is not None
+
+
+def script_policy(code: types.CodeType) -> SandboxPolicy | Policy | None:
+    """The policy *code* was compiled under, or ``None`` when *code* is not a script's code object."""
+    source = _source_of(code)
+    return None if source is None else source.policy
 
 
 @final
@@ -1492,7 +1499,7 @@ def _compile(code: str, label: str, module: ast.Module, guards: _Guards, state: 
         # A placeholder is a string constant in call position, which CPython warns about.
         warnings.simplefilter("ignore", SyntaxWarning)
         plain = compile(tree, label, "exec", dont_inherit=True)
-    compiled = _bind(plain, guards.table, _Source(label, code))
+    compiled = _bind(plain, guards.table, _Source(label, code, active_policy()))
     if len(code) <= _MAX_CACHED_SOURCE_CHARS:
         guards.codes[key] = compiled
         if len(guards.codes) > _MAX_CODES:
@@ -1864,6 +1871,10 @@ class CompiledPythonExecutor:
             yield
 
 
+# Opens the audit window of a run. ``audit.install`` sets it, so without the hook a run opens none.
+audit_window: Callable[[Policy], contextlib.AbstractContextManager[None]] | None = None
+
+
 @dataclasses.dataclass(frozen=True)
 class Result:
     """What a run gave: the value of its last statement and what it printed."""
@@ -1882,6 +1893,7 @@ class Executor:
     - ``"thread"``: runs each call on a worker thread and stops waiting at the limit (*timeout* or *deadline*); a blocked C call may keep running until ``runner.drain()``.
 
     *deadline* on ``run`` is a ``time.monotonic()`` timestamp that replaces *timeout* for that run.
+    *require_audit* refuses construction with ``RuntimeError`` unless ``audit.install()`` has been called.
     A nested or concurrent call to ``run`` on the same executor is refused; run the inner script on
     a second ``Executor`` that shares ``runner``.
     """
@@ -1906,9 +1918,12 @@ class Executor:
         interrupt: Interrupt = "none",
         runner: Runner | None = None,
         max_stdout: int = _gates.DEFAULT_MAX_LEN_OUTPUT,
+        require_audit: bool = False,
     ) -> None:
         if interrupt not in _INTERRUPTS:
             raise ValueError(f"Unknown interrupt mode: {interrupt!r}. Expected 'none', 'signal', or 'thread'.")
+        if require_audit and audit_window is None:
+            raise RuntimeError("require_audit=True needs the audit hook: call audit.install() first.")
         self.policy = Policy() if policy is None else policy
         self.functions = dict(functions) if functions is not None else {}
         self.timeout = timeout
@@ -1941,7 +1956,8 @@ class Executor:
             }
             if variables:
                 self.state.update(variables)
-            with applied(self.policy):
+            opened = contextlib.nullcontext() if audit_window is None else audit_window(self.policy)
+            with opened, applied(self.policy):
                 value = evaluate(
                     code,
                     static_tools=static_tools,

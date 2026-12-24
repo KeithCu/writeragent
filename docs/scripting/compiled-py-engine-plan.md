@@ -86,25 +86,30 @@ about 40 ns per loop step on Python 3.11, 3.12 and 3.13.
 
 ### The audit hook
 
-[`sandbox_audit.py`](../../plugin/scripting/venv/sandbox_audit.py) installs one process-global
-`sys.addaudithook` lazily on the first sandbox run and keeps an audit window open for the whole of
-`run_sandboxed_code`. It backs up the per-callable gates when standard-library wrappers reach files,
-process creation, sockets/name lookups, `ctypes`, raw `_thread` starts (3.12+), `sys.addaudithook`,
-`sys.remote_exec`, `sys.settrace` or `sys.setprofile`,
-raising `PermissionError` so callers like `linecache.updatecache` degrade quietly. Because
-subinterpreters raise no creation audit event on 3.13/3.14 and audit hooks are per interpreter,
-`activate` also wraps `_interpreters.create` / `_xxsubinterpreters.create` (refusing calls during a
-sandboxed run unless that module is in Extra modules, without a frame walk so libraries creating an
-interpreter for a script are also refused) and blocks `_testcapi`, `_testinternalcapi` and
-`_testlimitedcapi` in `sys.modules` (in addition to `DANGEROUS_MODULES`).
+[`audit.py`](../../plugin/contrib/compiled_python_executor/audit.py) installs one process-global
+`sys.addaudithook` when the application calls `audit.install()` (safe to call more than once; inert
+outside open runs and script-owned threads). Once installed, `Executor.run` opens an audit window
+automatically, and WriterAgent's `run_sandboxed_code` calls `audit.install()` with its Settings
+wording and opens `audit.window(policy)` for the whole request. It backs up the per-callable gates
+when standard-library wrappers reach files, process creation, sockets/name lookups, `ctypes`, raw
+`_thread` starts (3.12+), `sys.addaudithook`, `sys.remote_exec`, `sys.settrace` or
+`sys.setprofile`, raising `PermissionError` so callers like `linecache.updatecache` degrade
+quietly. Because subinterpreters raise no creation audit event on 3.13/3.14 and audit hooks are per
+interpreter, `install` also wraps `_interpreters.create` / `_xxsubinterpreters.create` (refusing
+calls during a sandboxed run unless the policy opens that module, without a frame walk so libraries
+creating an interpreter for a script are also refused) and blocks `_testcapi`, `_testinternalcapi`
+and `_testlimitedcapi` in `sys.modules` (in addition to `DANGEROUS_MODULES`).
 
 - **Asker rule.** For a mapped event, the hook walks outward skipping standard-library and pseudo
-  frames (`<frozen ...>`). The first other frame decides: a script code object (`is_script_code`) or
-  either engine module means the script asked; site-packages or host `plugin.*` code means that
-  caller asked and the event is allowed. If the whole stack is transparent, the owning thread decides
-  (threads born during a run or started by the script stay restricted even after the run returns). A
-  thread the script owns is always judged by the grants of the run that started it, even while a
-  later run with other grants is active.
+  frames (`<frozen ...>`). The first other frame decides: a script code object (`script_policy`)
+  judges the event by the policy that script was compiled under; either engine module means the
+  current run asked; site-packages or host code means that caller asked and the event is allowed.
+  If the whole stack is transparent, the owning thread decides (threads started by the script stay
+  restricted even after the run returns; on 3.12+ thread-start audit events record who started each
+  thread so unrelated host threads started during a run stay unrestricted). On Python 3.12+, when
+  the thread decides, a thread the script owns is judged by the policy of the run that started it,
+  even while another run with a different policy is active; a script frame on the stack still
+  decides first, by its own policy.
 - **Direct-call rule.** When no standard-library frame sits between the script and a file event, the
   hook defers to the per-callable gates because NumPy's C file functions open through the calling
   frame (`_from_this_frame`) and look identical to `io.open`.
@@ -116,16 +121,23 @@ interpreter for a script are also refused) and blocks `_testcapi`, `_testinterna
   extensions that raise no event (such as duckdb, `_gdbm`, `_dbm`); directory listing
   (`os.listdir`, `os.scandir`); deferred callables the host runs later (`atexit`,
   `weakref.finalize`); script code called on the main thread outside a run; a raw `_thread` thread
-  that outlives its run (on Python 3.12+ starting one needs `_thread` in Extra modules; because
+  that outlives its run (on Python 3.12+ starting one needs `_thread` opened; because
   only `threading.Thread` objects are tracked, it is unrestricted while no run is active and gets
-  the active run's grants otherwise); and, on Python 3.11 (no thread-start event), a leftover script
-  thread starting another thread after the run.
+  the active run's policy otherwise); on Python 3.11 (no thread-start event), a leftover script
+  thread starting another thread after the run, or a leftover thread from a strict run that
+  finishes while a wider run is still open (it is recorded when the last window closes and takes
+  that wider policy); and frozen applications whose standard-library file names are relative rather
+  than under `_STDLIB_DIR`.
 - **False-refusal limits.** Cython or C extension code has no Python frame of its own, so
   standard-library Python it calls directly is blamed on the calling script frame (read-only opens
   under the initial `zoneinfo.TZPATH` are allowed to keep pandas time zones and
   `zoneinfo.available_timezones()` working). A finalizer (`weakref.finalize`) or `__del__` of a
   host or library object that the garbage collector runs during a script is also treated as the
-  script's.
+  script's. Host functions defined in `<stdin>` or `<string>` code have pseudo-filenames starting
+  with `<` and count as the script's. A thread that host code starts while serving a script's tool
+  call counts as the script's, also after the run, so start shared pools before the first run or
+  submit host functions to them. On Python 3.11 (no thread-start event), a host thread started
+  during a run counts as the script's.
 - **Cost.** A Python-level audit hook costs about 0.11 µs per event, and `is_script_function` reads
   `func.__code__` (an `object.__getattr__` event) once per script function call.
 
@@ -234,13 +246,14 @@ WriterAgent's import rule, module aliases and disposal check.
 `plugin/contrib/compiled_python_executor/__init__.py` lazily exports the standalone public API so
 that importing `.policy` alone still loads only `policy` and `_modules`:
 
-- **`Executor`**, **`Result`**, **`Runner`** (`executor.py`): `Executor(policy=..., functions=..., timeout=..., interrupt="none", runner=..., max_stdout=...)` runs scripts via `run(code, *, variables=..., filename=..., deadline=...) -> Result(value, stdout)`. `state` persists across runs; `stdout` holds captured prints even after a failure or timeout. `timeout=None` with no `deadline` means no time limit; `deadline` is a `time.monotonic()` timestamp that replaces `timeout` for that run. A nested or concurrent call to `run` on the same executor is refused with `InterpreterError`; run the inner script on a second `Executor` that shares `runner`.
+- **`Executor`**, **`Result`**, **`Runner`** (`executor.py`): `Executor(policy=..., functions=..., timeout=..., interrupt="none", runner=..., max_stdout=..., require_audit=False)` runs scripts via `run(code, *, variables=..., filename=..., deadline=...) -> Result(value, stdout)`. `state` persists across runs; `stdout` holds captured prints even after a failure or timeout. `timeout=None` with no `deadline` means no time limit; `deadline` is a `time.monotonic()` timestamp that replaces `timeout` for that run. Passing `require_audit=True` raises `RuntimeError` at construction unless `audit.install()` has been called. A nested or concurrent call to `run` on the same executor is refused with `InterpreterError`; run the inner script on a second `Executor` that shares `runner`.
 - **`Policy`**, **`Allow`**, **`Block`** (`policy.py`): `Policy(imports=Allow(), files=False, network=False, process=False)` replaces the host's import rule with its own `ImportRule` (which must be hashable and stable across calls).
   - `Allow(*names)` allows only `BASE_BUILTIN_MODULES` and *names* using smolagents wildcard rules (`"numpy.*"` opens submodules, `"numpy"` alone does not, `"numpy.random"` also covers its parent `"numpy"`, `"*"` opens all modules).
   - `Block(*names, extra=())` allows everything except the default blocklist plus *names*, with *extra* winning over both.
   - `files=True` opens the file gate, gives scripts `open`, and allows `shutil`, `tempfile`, and `sqlite3` (`pathlib`, `io`, and `glob` still need an `Allow` entry). `network=True` and `process=True` allow the modules for those capabilities and relax their call gates (including C-extension twins like `_socket`).
+- **`audit`** (`from compiled_python_executor import audit`): `audit.install(reasons=None)` installs the process-wide audit hook and subinterpreter guards once at startup and wires `audit.window(policy)` into `Executor.run` (it raises if an existing audit hook refuses new hooks); `audit.window(policy)` is a context manager for callers running `CompiledPythonExecutor` directly. With the hook installed, standalone `Policy` runs also refuse standard-library wrappers reaching files, programs, or the network with the matching switch off (including `Allow("asyncio")` opening connections with `network=False`, `Allow("tempfile")` / `Allow("shutil")` / `os.makedirs` under `Allow("os")` with `files=False`, and raw `_thread` starts, `sys.settrace`, `sys.setprofile`, and `sys.addaudithook` reached through library code). Naming the capability's own module in `Allow` opens it with the switch still off: `Allow("socket", "logging.handlers")` lets `SocketHandler.makeSocket()` connect with `network=False`, and `Allow("subprocess")` lets wrappers run programs with `process=False`.
 - **`CodeError`**, **`CodeTimeout`** (`_gates.py`): `CodeError` is the base `Exception` for script failures (`InterpreterError` subclasses `CodeError` and `ValueError`; `CodeTimeout` subclasses `CodeError` and carries `user_traceback`).
-- **`CompiledPythonExecutor`** (`smolagents.py`): the package's exported smolagents `CodeAgent` adapter. It wraps `Executor` with `Policy(imports=Allow(*additional_authorized_imports))`, intercepts `final_answer` as a terminal `CodeOutput(..., is_final_answer=True)`, exposes `state["_print_outputs"]` even after errors/timeouts, and preserves attributes on callable tool objects. WriterAgent's own blocklist class of the same name remains in `executor.py`.
+- **`CompiledPythonExecutor`** (`smolagents.py`): the package's exported smolagents `CodeAgent` adapter. It wraps `Executor` with `Policy(imports=Allow(*additional_authorized_imports))` (and accepts keyword-only `require_audit=False`), intercepts `final_answer` as a terminal `CodeOutput(..., is_final_answer=True)`, exposes `state["_print_outputs"]` even after errors/timeouts, and preserves attributes on callable tool objects. WriterAgent's own blocklist class of the same name remains in `executor.py`.
 
 ### Interrupt modes
 
