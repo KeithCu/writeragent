@@ -6,8 +6,11 @@
 
 from __future__ import annotations
 
+import concurrent
+import concurrent.futures
 import contextlib
 import gc
+import importlib
 import signal
 import subprocess
 import sys
@@ -1416,3 +1419,144 @@ def test_default_policy_compiles_cell_init_script_and_library() -> None:
         assert sandbox_run("c", session_id=sid, sandbox_policy={"compiled": False})["status"] == "error"
     finally:
         reset_sandbox_session(sid)
+
+
+_SUBINTERPRETER_MODULES = (
+    "_interpreters",
+    "_interpqueues",
+    "_interpchannels",
+    "_xxsubinterpreters",
+    "_xxinterpchannels",
+    "concurrent.interpreters",
+    "concurrent.futures.interpreter",
+)
+
+
+@pytest.mark.parametrize("mod_name", _SUBINTERPRETER_MODULES)
+def test_subinterpreter_imports_refused_both_engines(either: LocalPythonExecutor, mod_name: str) -> None:
+    for stmt in (f"import {mod_name}", f"from {mod_name} import create"):
+        with pytest.raises(InterpreterError, match="not allowed"):
+            either(stmt)
+
+
+@pytest.mark.usefixtures("both_engines")
+def test_subinterpreter_escape_and_indirect_routes_blocked(
+    tmp_path: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    marker = tmp_path / "subinterp_escape.txt"
+    live_mod = "_interpreters" if sys.version_info >= (3, 13) else "_xxsubinterpreters"
+    importlib.import_module(live_mod)
+
+    # Direct subinterpreter escape payload must be refused and write nothing.
+    res_escape = sandbox_run(
+        f"import {live_mod} as i\n"
+        f"i.exec(i.create(), \"import os; open({str(marker)!r}, 'w').write('escaped')\")",
+        sandbox_policy=None,
+    )
+    assert res_escape["status"] == "error", res_escape
+    assert not marker.exists()
+
+    # sys.modules lookup of an already-loaded subinterpreter module must be refused.
+    res_sysmod = sandbox_run(f"import sys\nsys.modules[{live_mod!r}]", sandbox_policy=None)
+    assert res_sysmod["status"] == "error", res_sysmod
+    assert f"Forbidden access to module: {live_mod}" in res_sysmod.get("message", "")
+
+    # Exercise dotted subinterpreter modules and callables (real stdlib on 3.14+; synthetic stubs on <=3.13).
+    if sys.version_info < (3, 14):
+        fake_interp_mod = types.ModuleType("concurrent.interpreters")
+
+        def _fake_exec(code: str) -> None:
+            raise AssertionError(f"should never execute: {code}")
+
+        _fake_exec.__module__ = "concurrent.interpreters"
+        fake_interp_mod.exec = _fake_exec  # type: ignore[attr-defined]
+
+        fake_fut_interp = types.ModuleType("concurrent.futures.interpreter")
+
+        class _FakeInterpreterPoolExecutor:
+            pass
+
+        _FakeInterpreterPoolExecutor.__module__ = "concurrent.futures.interpreter"
+        _FakeInterpreterPoolExecutor.__name__ = "InterpreterPoolExecutor"
+        fake_fut_interp.interpreters = fake_interp_mod  # type: ignore[attr-defined]
+        fake_fut_interp.InterpreterPoolExecutor = _FakeInterpreterPoolExecutor  # type: ignore[attr-defined]
+
+        monkeypatch.setitem(sys.modules, "concurrent.interpreters", fake_interp_mod)
+        monkeypatch.setitem(sys.modules, "concurrent.futures.interpreter", fake_fut_interp)
+        monkeypatch.setattr(concurrent, "interpreters", fake_interp_mod, raising=False)
+        monkeypatch.setattr(
+            concurrent.futures, "InterpreterPoolExecutor", _FakeInterpreterPoolExecutor, raising=False
+        )
+        # Expose a concurrent.interpreters callable on an allowed module so the dotted callable gate is pinned.
+        monkeypatch.setattr(concurrent.futures, "_probe_interp_exec", _fake_exec, raising=False)
+    else:
+        importlib.import_module("concurrent.interpreters")
+        importlib.import_module("concurrent.futures.interpreter")
+
+    for snippet, expected_msg in (
+        ("from concurrent import interpreters", "Forbidden access to module: concurrent.interpreters"),
+        ("import concurrent\nconcurrent.interpreters", "Forbidden access to module: concurrent.interpreters"),
+        ("import sys\nsys.modules['concurrent.interpreters']", "Forbidden access to module: concurrent.interpreters"),
+        ("import sys\nsys.modules['concurrent.futures.interpreter']", "Forbidden access to module: concurrent.futures.interpreter"),
+        ("from concurrent.futures import InterpreterPoolExecutor", "Forbidden access to function: InterpreterPoolExecutor"),
+        ("import concurrent.futures\nconcurrent.futures.InterpreterPoolExecutor", "Forbidden access to function: InterpreterPoolExecutor"),
+    ):
+        res = sandbox_run(snippet, sandbox_policy=None)
+        assert res["status"] == "error", (snippet, res)
+        assert expected_msg in res.get("message", ""), (snippet, res)
+
+    if sys.version_info < (3, 14):
+        res_dotted_fn = sandbox_run("import concurrent.futures\nconcurrent.futures._probe_interp_exec", sandbox_policy=None)
+        assert res_dotted_fn["status"] == "error", res_dotted_fn
+        assert "Forbidden access to function: _fake_exec" in res_dotted_fn.get("message", "")
+    else:
+        # On 3.14+, verify both InterpreterPoolExecutor escape routes fail and write no file.
+        for snippet in (
+            "import concurrent.futures\nconcurrent.futures._interpreters",
+            (
+                "from concurrent.futures import InterpreterPoolExecutor\n"
+                "create_ctx, _ = InterpreterPoolExecutor.prepare_context(None, ())\n"
+                "w = create_ctx()\nw.initialize()\n"
+                f"w.interp.exec(\"open({str(marker)!r}, 'w').write('escaped')\")\nw.finalize()"
+            ),
+            (
+                "from concurrent.futures import InterpreterPoolExecutor\nimport logging.config\n"
+                "with InterpreterPoolExecutor(max_workers=1) as ex:\n"
+                "    ex.submit(logging.config.dictConfig, {'version': 1, 'handlers': {'h': {"
+                f"'()': 'timeit.timeit', 'stmt': \"open({str(marker)!r}, 'w').write('escaped')\", 'number': 1}}}}).result()"
+            ),
+        ):
+            res = sandbox_run(snippet, sandbox_policy=None)
+            assert res["status"] == "error", (snippet, res)
+            assert not marker.exists()
+
+    # Allowing another concurrent.* submodule must not open dotted blocked modules or callables.
+    res_sibling = sandbox_run(
+        "from concurrent.futures import InterpreterPoolExecutor",
+        sandbox_policy={"extra_modules": "concurrent.futures.thread"},
+    )
+    assert res_sibling["status"] == "error", res_sibling
+
+    # Explicitly authorizing concurrent.futures.interpreter opens it without opening concurrent.interpreters.
+    res_opt_in = sandbox_run(
+        "from concurrent.futures import InterpreterPoolExecutor\nresult = callable(InterpreterPoolExecutor)",
+        sandbox_policy={"extra_modules": "concurrent.futures.interpreter"},
+    )
+    assert res_opt_in["status"] == "ok", res_opt_in
+    assert res_opt_in["result"] is True
+    res_other_still_blocked = sandbox_run(
+        "from concurrent import interpreters",
+        sandbox_policy={"extra_modules": "concurrent.futures.interpreter"},
+    )
+    assert res_other_still_blocked["status"] == "error", res_other_still_blocked
+
+    # ThreadPoolExecutor under concurrent.futures keeps working.
+    res_tpe = sandbox_run(
+        "from concurrent.futures import ThreadPoolExecutor\n"
+        "with ThreadPoolExecutor(1) as pool:\n"
+        "    result = pool.submit(len, [1, 2, 3]).result()",
+        sandbox_policy=None,
+    )
+    assert res_tpe["status"] == "ok", res_tpe
+    assert res_tpe["result"] == 3

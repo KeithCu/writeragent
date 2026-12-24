@@ -21,7 +21,7 @@ script owns is always judged by the grants of the run that started it, even whil
 other grants is active.
 
 Not covered by this hook:
-- subinterpreters (audit hooks are per interpreter and no creation event fires on 3.13/3.14);
+- subinterpreters (audit hooks are per interpreter and no creation event fires on 3.13/3.14; their modules are blocked in ``DANGEROUS_MODULES``);
 - direct file opens after a script rewrites the policy ``ContextVar``;
 - third-party or host code between the script and the primitive (e.g. ``pd.read_csv(url)``);
 - C extensions that raise no audit event (e.g. duckdb, ``_gdbm``, ``_dbm``);

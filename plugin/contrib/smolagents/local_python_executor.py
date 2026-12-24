@@ -735,6 +735,14 @@ DANGEROUS_MODULES = [
     "pty",
     "multiprocessing",
     "_multiprocessing",
+    # WriterAgent local patch (2026-12): subinterpreters bypass the rewriter and per-interpreter audit hooks
+    "_interpreters",
+    "_interpqueues",
+    "_interpchannels",
+    "_xxsubinterpreters",
+    "_xxinterpchannels",
+    "concurrent.interpreters",
+    "concurrent.futures.interpreter",
     # Dynamic import / builtins side doors
     "builtins",
     "importlib",
@@ -767,8 +775,11 @@ DANGEROUS_MODULES = [
 ]
 
 _DANGEROUS_CALLABLE_MODULES = (
-    frozenset(m for m in DANGEROUS_MODULES if m not in ("builtins", "plugin", "writeragent.framework"))
+    frozenset(m for m in DANGEROUS_MODULES if m not in ("builtins", "plugin", "writeragent.framework") and "." not in m)
     | {"os", "socket", "_socket", "shutil", "tempfile", "sqlite3"}
+)
+_DANGEROUS_CALLABLE_DOTTED = tuple(
+    m for m in DANGEROUS_MODULES if m not in ("builtins", "plugin", "writeragent.framework") and "." in m
 )
 _DANGEROUS_BUILTIN_FUNCTIONS = frozenset({"compile", "eval", "exec", "globals", "locals", "__import__"})
 # addaudithook and setrecursionlimit change the whole worker, which other workbooks share.
@@ -930,6 +941,9 @@ def _check_dangerous_value(val: Any, authorized_imports: list[str] | None = None
             if root in _DANGEROUS_CALLABLE_MODULES:
                 # os file functions are posix callables, hence the id set.
                 if root not in relaxed_roots and id(val) not in allowed_file_ids and root not in extras_roots:
+                    raise InterpreterError(f"Forbidden access to function: {fn_name}")
+            elif any(mod == entry or mod.startswith(entry + ".") for entry in _DANGEROUS_CALLABLE_DOTTED):
+                if not _is_module_authorized(mod, authorized_imports):
                     raise InterpreterError(f"Forbidden access to function: {fn_name}")
             if root == "builtins" and fn_name in _DANGEROUS_BUILTIN_FUNCTIONS:
                 if "builtins" not in extras_roots:
