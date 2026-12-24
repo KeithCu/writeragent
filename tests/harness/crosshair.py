@@ -28,7 +28,7 @@ def find_crosshair() -> str | None:
 
 
 def assert_crosshair_clean(target: str, *, timeout: int = 300) -> None:
-    """Run ``crosshair check`` on *target* and fail on counterexamples or exit 2."""
+    """Run ``crosshair check`` on *target* and fail on counterexamples or any non-zero exit."""
     crosshair_path = find_crosshair()
     if not crosshair_path:
         pytest.skip("CrossHair concolic execution engine is not installed.")
@@ -42,5 +42,6 @@ def assert_crosshair_clean(target: str, *, timeout: int = 300) -> None:
     print(f"CrossHair output ({target}):\n{combined}")
     errors = [line for line in combined.splitlines() if CROSSHAIR_ERROR_RE.search(line)]
     assert not errors, "CrossHair counterexamples found:\n" + "\n".join(errors)
-    if result.returncode == 2:
-        pytest.fail(f"CrossHair internal error (exit 2):\n{combined}")
+    # A crash while loading the target exits 1 with a traceback and no ": error:" line.
+    if result.returncode != 0:
+        pytest.fail(f"CrossHair did not finish (exit {result.returncode}):\n{combined}")
