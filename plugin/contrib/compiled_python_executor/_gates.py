@@ -1325,24 +1325,27 @@ def timeout(timeout_seconds: Any, on_thread: Callable[[Callable[[], Any], int], 
                     signal.alarm(0)
                     raise
             except (ValueError, AttributeError):
-                # SIGALRM cannot be installed (e.g. not the main thread, or on Windows).
-                return on_thread(functools.partial(func, *args, **kwargs), timeout_seconds)
+                # SIGALRM cannot be installed (e.g. not the main thread, or on Windows). The fallback runs after this
+                # block: a timeout raised inside it would carry this error as its ``__context__``.
+                pass
+            else:
+                try:
+                    return func(*args, **kwargs)
+                finally:
+                    # WriterAgent local patch (2026-11): cancel the alarm before restoring the old handler. Otherwise an
+                    # alarm expiring between the two runs under the old handler, and SIG_DFL there kills the process.
+                    signal.alarm(0)
+                    elapsed = time.monotonic() - start_time
+                    signal.signal(signal.SIGALRM, old_handler)
+                    if previous_alarm > 0:
+                        # Tip: re-arm the outer alarm with its remaining time under the previous handler; never drop it.
+                        remaining = previous_alarm - elapsed
+                        if remaining > 0:
+                            signal.setitimer(signal.ITIMER_REAL, remaining)
+                        else:
+                            signal.setitimer(signal.ITIMER_REAL, 1e-6)
 
-            try:
-                return func(*args, **kwargs)
-            finally:
-                # WriterAgent local patch (2026-11): cancel the alarm before restoring the old handler. Otherwise an
-                # alarm expiring between the two runs under the old handler, and SIG_DFL there kills the process.
-                signal.alarm(0)
-                elapsed = time.monotonic() - start_time
-                signal.signal(signal.SIGALRM, old_handler)
-                if previous_alarm > 0:
-                    # Tip: re-arm the outer alarm with its remaining time under the previous handler; never drop it.
-                    remaining = previous_alarm - elapsed
-                    if remaining > 0:
-                        signal.setitimer(signal.ITIMER_REAL, remaining)
-                    else:
-                        signal.setitimer(signal.ITIMER_REAL, 1e-6)
+            return on_thread(functools.partial(func, *args, **kwargs), timeout_seconds)
 
         return wrapper
 
