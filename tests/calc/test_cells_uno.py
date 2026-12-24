@@ -14,7 +14,7 @@ import zipfile
 
 from plugin.framework.uno_context import create_property_value, get_desktop
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import execute_calc_tool as _execute_calc_tool, with_native_doc
+from plugin.tests.testing_utils import TestingFactory, execute_calc_tool as _execute_calc_tool, with_native_doc
 from com.sun.star.awt import FontWeight
 from com.sun.star.table import CellAddress
 from com.sun.star.table.CellContentType import TEXT
@@ -1282,7 +1282,7 @@ def test_readonly_workbook_mutations_are_refused_uno(ctx, doc):
                 assert "Edit Document" in result["message"], (name, args, result)
                 assert ro_sheet.getCellRangeByName("A1:B2").getDataArray() == before, (name, args)
         finally:
-            ro_doc.close(True)
+            TestingFactory.close_doc(ro_doc)
 
 
 @native_test
@@ -1479,4 +1479,4 @@ def test_structure_honours_sheet_protection_permissions_uno(ctx):
             assert sheet.getCellByPosition(0, 6).getValue() == 42.0
             assert sheet.getCellByPosition(5, 0).getFormula() == "=A7"
         finally:
-            xlsx_doc.close(True)
+            TestingFactory.close_doc(xlsx_doc)
