@@ -6,14 +6,20 @@
 
 from __future__ import annotations
 
+import os
+import tempfile
+
+import uno
 from com.sun.star.lang import Locale
 from com.sun.star.table import CellAddress
 
 from plugin.calc.python.formula_edit import PyFormula
 from plugin.framework.config import save
+from plugin.framework.uno_context import create_property_value, get_desktop
 from plugin.scripting.session_manager import python_session_mode
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import skip_if_py_worker_unavailable, with_native_doc
+from tests.testing_utils import TestingFactory
 
 
 def _run_conversion(doc, _ctx, **kwargs):
@@ -454,11 +460,11 @@ def test_top_level_if_is_a_block_with_calcs_values(ctx, doc):
         assert parsed.code == (
             "sales, bonus = data\n"
             "if sales > 100000:\n"
-            "    sales * 0.15 + bonus * 0.05\n"
+            "\tsales * 0.15 + bonus * 0.05\n"
             "elif sales > 50000:\n"
-            "    sales * 0.1 + bonus * 0.03\n"
+            "\tsales * 0.1 + bonus * 0.03\n"
             "else:\n"
-            "    sales * 0.05"
+            "\tsales * 0.05"
         )
         for col in "FGHI":
             for row in range(2, 5):
@@ -493,5 +499,69 @@ def test_top_level_if_is_a_block_with_calcs_values(ctx, doc):
             expected_f2.getValue(),
             expected_f2.getError(),
         )
+    finally:
+        save({"scripting.python_session_mode": prior_mode})
+
+
+@native_test
+@with_native_doc("calc")
+def test_tab_indented_if_block_survives_ods_and_xlsx_reload(ctx, doc):
+    prior_mode = python_session_mode()
+    save({"scripting.python_session_mode": "isolated"})
+    try:
+        sheet = doc.getCurrentController().getActiveSheet()
+        sheet.getCellRangeByName("A1:B4").setDataArray(
+            (
+                ("Sales", "Bonus"),
+                (120000.0, 20.0),
+                (70000.0, 10.0),
+                (10.0, -30.0),
+            )
+        )
+        for row in range(2, 5):
+            sheet.getCellRangeByName(f"F{row}").setFormula(
+                f"=IF(A{row}>50000;IF(B{row}>15;A{row}*0.1;A{row}*0.15);ABS(B{row}))"
+            )
+        doc.calculateAll()
+
+        res = _run_conversion(doc, ctx, scope="sheet", output_mode="new_sheet", vectorize=False, verify=True)
+        if res["failed_verifications"]:
+            skip_if_py_worker_unavailable(doc, sheet)
+            assert res["failed_verifications"] == [], res["failed_verifications"]
+
+        target = doc.getSheets().getByName("PythonImport")
+        parsed_f2 = PyFormula.parse(target.getCellRangeByName("F2").getFormula())
+        assert parsed_f2 is not None
+        assert "\n\t\t" in parsed_f2.code, parsed_f2.code
+
+        def _snapshot(ws):
+            return {
+                f"F{r}": (
+                    ws.getCellRangeByName(f"F{r}").getFormula(),
+                    ws.getCellRangeByName(f"F{r}").getString(),
+                    ws.getCellRangeByName(f"F{r}").getValue(),
+                    ws.getCellRangeByName(f"F{r}").getError(),
+                )
+                for r in range(2, 5)
+            }
+
+        live = _snapshot(target)
+        desktop = get_desktop(ctx)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for ext, filter_name in (("ods", "calc8"), ("xlsx", "Calc MS Excel 2007 XML")):
+                url = uno.systemPathToFileUrl(os.path.join(tmpdir, f"tabs.{ext}"))
+                doc.storeToURL(url, (create_property_value("FilterName", filter_name),))
+                reloaded = desktop.loadComponentFromURL(
+                    url,
+                    "_blank",
+                    0,
+                    (create_property_value("Hidden", True),),
+                )
+                try:
+                    reloaded.calculateAll()
+                    reloaded_target = reloaded.getSheets().getByName("PythonImport")
+                    assert _snapshot(reloaded_target) == live, ext
+                finally:
+                    TestingFactory.close_doc(reloaded)
     finally:
         save({"scripting.python_session_mode": prior_mode})
