@@ -274,7 +274,8 @@ class CellInspector:
         """Read an already-resolved Calc cell range object with the same semantics as ``read_range``.
 
         Callers are responsible for bounding the range size (``read_range`` enforces
-        ``configured_python_max_data_cells``; ``commit_write`` enforces ``MAX_WRITE_CELLS``).
+        ``configured_python_max_data_cells``; ``plan_write`` enforces ``MAX_WRITE_CELLS``
+        before ``commit_write`` reads).
         """
         addr = cell_range.getRangeAddress()
         if addr.StartColumn == addr.EndColumn and addr.StartRow == addr.EndRow:
