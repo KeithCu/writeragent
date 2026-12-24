@@ -2119,8 +2119,7 @@ def test_builtin_setattr_is_refused_in_c_code(code: str) -> None:
         (
             "import functools\n"
             "fd = functools.singledispatch(lambda x: x)\n"
-            "class G:\n"
-            "    x: \"__import__('os')\"\n"
+            "G = type('G', (), {'__annotations__': {'x': \"__import__('os')\"}})\n"
             "fd.register(G())\n"
         ),
         (
@@ -2176,8 +2175,7 @@ def test_builtin_setattr_is_refused_in_c_code(code: str) -> None:
             "import functools\n"
             "class K:\n"
             "    dispatcher = functools.singledispatch(lambda x: x)\n"
-            "class G:\n"
-            "    x: \"__import__('os')\"\n"
+            "G = type('G', (), {'__annotations__': {'x': \"__import__('os')\"}})\n"
             "functools.singledispatchmethod.register(K, G())\n"
         ),
         (
@@ -2256,6 +2254,42 @@ def test_builtin_setattr_is_refused_in_c_code(code: str) -> None:
             "        return 'a=0): 1/0\\ndef _(self'\n"
             "dataclasses.make_dataclass('D', [S('a')])\n"
         ),
+        (
+            "import typing, weakref\n"
+            "C = type('C', (), {'__annotations__': {'x': '1/0 or int'}})\n"
+            "typing.get_type_hints(weakref.proxy(C))\n"
+        ),
+        (
+            "import types, typing\n"
+            "C = type('C', (), {'__annotations__': {'x': '1/0 or int'}})\n"
+            "typing.get_type_hints(types.GenericAlias(C, (int,)))\n"
+        ),
+        (
+            "import types, typing\n"
+            "typing.get_type_hints(types.SimpleNamespace(__annotate__=lambda fmt: {'x': '1/0 or int'}))\n"
+        ),
+        (
+            "import dataclasses\n"
+            "dataclasses.make_dataclass('D', ['x'], namespace={'__annotations__': {'x == 0 or 1/0 or self.x': int}}, init=False, repr=False)\n"
+        ),
+        (
+            "import typing\n"
+            "class Ann:\n"
+            "    def __get__(self, obj, owner=None):\n"
+            "        return {}\n"
+            "    def items(self):\n"
+            "        return [('x', '1/0 or int')]\n"
+            "C = type('C', (), {'__annotations__': Ann()})\n"
+            "typing.get_type_hints(C)\n"
+        ),
+        (
+            "import dataclasses\n"
+            "class Ann(dict):\n"
+            "    def __get__(self, obj, owner=None):\n"
+            "        return {}\n"
+            "C = type('C', (), {'a': 0, '__annotations__': Ann({'a or 1/0 or self.a': int})})\n"
+            "dataclasses.dataclass(C, init=False, repr=False)\n"
+        ),
     ],
     ids=[
         "get_type_hints",
@@ -2280,6 +2314,12 @@ def test_builtin_setattr_is_refused_in_c_code(code: str) -> None:
         "dataclass-metaclass-annotations-descriptor",
         "dataclass-field-subclass-name-descriptor",
         "make_dataclass-str-subclass",
+        "get_type_hints-weakref-proxy",
+        "get_type_hints-generic-alias",
+        "get_type_hints-simplenamespace-annotate",
+        "make_dataclass-namespace-annotations",
+        "get_type_hints-class-annotations-descriptor",
+        "dataclass-class-annotations-dict-descriptor",
     ],
 )
 def test_library_does_not_run_annotation_text(code: str) -> None:
@@ -2310,7 +2350,7 @@ def test_annotations_and_dataclasses_work() -> None:
     ex = Executor(policy=Policy(imports=Block()))
     code = (
         "from __future__ import annotations\n"
-        "import dataclasses, functools, inspect, math, typing\n"
+        "import abc, dataclasses, functools, inspect, math, statistics, typing\n"
         "class Point:\n"
         "    x: int\n"
         "    y: list[int] | None = None\n"
@@ -2321,20 +2361,61 @@ def test_annotations_and_dataclasses_work() -> None:
         "pows = list(map(pow, [2, 3], [3, 2]))\n"
         "is_map = isinstance(map(int, [1]), map)\n"
         "D = dataclasses.make_dataclass('D', {'x': int}.items())\n"
+        "D2 = dataclasses.make_dataclass('D2', ['x'], namespace={'__annotations__': {'y': int}})\n"
+        "class Meta(type):\n"
+        "    registry: dict = {}\n"
+        "class MetaPoint(metaclass=Meta):\n"
+        "    x: int = 1\n"
+        "MetaPoint = dataclasses.dataclass(MetaPoint)\n"
+        "abc_meta_hints = typing.get_type_hints(abc.ABCMeta)\n"
+        "class AbcPoint(abc.ABC):\n"
+        "    x: int = 1\n"
+        "AbcPoint = dataclasses.dataclass(AbcPoint)\n"
         "class Quoted:\n"
         "    mode: \"list[Literal['index', 'columns']]\"\n"
         "class WithLiteral:\n"
         "    tag: typing.Literal['a-b', 'index']\n"
         "lit_hints = typing.get_type_hints(WithLiteral)\n"
-        "c_hints = (typing.get_type_hints(math.sqrt), typing.get_type_hints(len), typing.get_type_hints(str.join))\n"
+        "c_hints = (\n"
+        "    typing.get_type_hints(math.sqrt),\n"
+        "    typing.get_type_hints(len),\n"
+        "    typing.get_type_hints(str.join),\n"
+        "    typing.get_type_hints(functools.lru_cache(statistics.mean)),\n"
+        ")\n"
         "f = functools.singledispatch(lambda x: 'd')\n"
         "f.register(Quoted, lambda x: 'q')\n"
         "f.register(int | str, lambda x: 'u')\n"
-        "(p.x, p.y, hints['x'] is int, 'x' in sig, pows, is_map, D(5).x, f(Quoted()), f(1), lit_hints['tag'] == typing.Literal['a-b', 'index'], c_hints, D.__module__)\n"
+        "(\n"
+        "    p.x,\n"
+        "    p.y,\n"
+        "    hints['x'] is int,\n"
+        "    'x' in sig,\n"
+        "    pows,\n"
+        "    is_map,\n"
+        "    D(5).x,\n"
+        "    [f.name for f in dataclasses.fields(D2)],\n"
+        "    MetaPoint(3).x,\n"
+        "    abc_meta_hints,\n"
+        "    AbcPoint(4).x,\n"
+        "    f(Quoted()),\n"
+        "    f(1),\n"
+        "    lit_hints['tag'] == typing.Literal['a-b', 'index'],\n"
+        "    c_hints,\n"
+        "    D.__module__,\n"
+        ")\n"
     )
     value = ex.run(code).value
     expected_mod = "__main__" if sys.version_info >= (3, 12) else value[-1]
-    assert value == (3, [1, 2], True, True, [8, 9], True, 5, "q", "u", True, ({}, {}, {}), expected_mod)
+    expected_d2_fields = ["y"] if sys.version_info >= (3, 14) else ["x"]
+    assert value == (3, [1, 2], True, True, [8, 9], True, 5, expected_d2_fields, 3, {}, 4, "q", "u", True, ({}, {}, {}, {}), expected_mod)
+    if sys.version_info < (3, 14):
+        assert ex.run("typing.get_type_hints(Point(1))['x'] is int").value is True
+
+
+def test_get_type_hints_accepts_numpy_functions() -> None:
+    pytest.importorskip("numpy")
+    ex = Executor(policy=Policy(imports=Block()))
+    assert ex.run("import numpy as np, typing\ntyping.get_type_hints(np.mean)").value == {}
 
 
 def test_singledispatch_register_does_not_leak_session() -> None:

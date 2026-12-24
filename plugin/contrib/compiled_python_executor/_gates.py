@@ -502,8 +502,12 @@ _C_CALLABLE_TYPES = (
     _types.MethodWrapperType,
     _types.ClassMethodDescriptorType,
 )
-# Metaclass attributes that could feed the gate one answer and the library another; ABCMeta/EnumMeta/ProtocolMeta override none of these.
+# Metaclass attributes that could feed the gate one answer and the library another; a plain
+# ``__annotations__`` dict on the metaclass itself and C ``__getattribute__`` wrapper descriptors
+# (e.g. pybind11 types) are harmless and skipped.
 _META_PROTECTED = ("__mro__", "__annotations__", "__annotate__", "__dict__", "__getattribute__", "__dataclass_fields__")
+# Attribute hooks on a non-class target's MRO (outside ``object``) that could answer the gate and library differently.
+_INSTANCE_ATTR_HOOKS = ("__getattr__", "__getattribute__", "__class__")
 _TYPE_MRO_GET = type.__dict__["__mro__"].__get__
 _TYPE_DICT_GET = type.__dict__["__dict__"].__get__
 _TYPE_ANNOTATIONS_DESC = type.__dict__["__annotations__"]
@@ -560,8 +564,14 @@ def _check_metaclass_safe(cls: type) -> None:
             continue
         ns = _TYPE_DICT_GET(base)
         for attr in _META_PROTECTED:
-            if attr in ns:
-                raise InterpreterError(f"Forbidden metaclass override of {attr}")
+            if attr not in ns:
+                continue
+            val = ns[attr]
+            if attr == "__annotations__" and type(val) is dict:
+                continue
+            if attr == "__getattribute__" and type(val) is _types.WrapperDescriptorType:
+                continue
+            raise InterpreterError(f"Forbidden metaclass override of {attr}")
 
 
 def _set_trusted_annotate(owner: Any, saved: Any) -> None:
@@ -578,13 +588,18 @@ def _read_trusted_annotations(owner: Any, restores: list[tuple[Any, Any]]) -> di
     is_cls = _is_real_class(owner)
     if is_cls:
         _check_metaclass_safe(owner)
+        stored = _TYPE_DICT_GET(owner).get("__annotations__", _GETATTR_SENTINEL)
+        if stored is not _GETATTR_SENTINEL and type(stored) not in (dict, _types.GetSetDescriptorType):
+            raise InterpreterError(f"Forbidden __annotations__ type: {type(stored).__name__}")
     try:
         if is_cls:
             raw = _TYPE_ANNOTATIONS_DESC.__get__(owner)
         elif type(owner) is ModuleType:
             raw = _MODULE_ANNOTATIONS_DESC.__get__(owner)
-        else:
+        elif type(owner) is FunctionType:
             raw = owner.__annotations__
+        else:
+            raw = inspect.getattr_static(owner, "__annotations__", None)
     except AttributeError:
         return {}
     except NameError:
@@ -691,6 +706,10 @@ def _prepare_make_dataclass_args(
     if ns_arg is not None:
         if type(ns_arg) is not dict or "__dataclass_fields__" in ns_arg or "__annotate__" in ns_arg:
             raise InterpreterError("Forbidden namespace for make_dataclass")
+        if "__annotations__" in ns_arg:
+            ns_ann = ns_arg["__annotations__"]
+            if type(ns_ann) is not dict or any(type(name) is not str or not name.isidentifier() for name in ns_ann):
+                raise InterpreterError("Forbidden namespace for make_dataclass")
         for attr_val in ns_arg.values():
             if _is_field_subclass(attr_val):
                 raise InterpreterError(f"Forbidden dataclass Field subclass: {type(attr_val).__name__}")
@@ -715,11 +734,26 @@ def _hints_targets(func: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> 
         return []
     while type(target) is MethodType:
         target = target.__func__
+    if _is_real_class(target) or type(target) in _HINTS_INSTANCE_TYPES:
+        return [target]
     if type(target) in _C_CALLABLE_TYPES:
         return []
-    if not (_is_real_class(target) or type(target) in _HINTS_INSTANCE_TYPES):
+    for base in _TYPE_MRO_GET(type(target)):
+        if base is object:
+            continue
+        ns = _TYPE_DICT_GET(base)
+        for attr in _INSTANCE_ATTR_HOOKS:
+            if attr in ns:
+                raise InterpreterError(f"Forbidden target for {func.__qualname__}: {type(target).__name__}")
+    static_ann = inspect.getattr_static(target, "__annotations__", _GETATTR_SENTINEL)
+    if static_ann is not _GETATTR_SENTINEL:
+        if type(static_ann) is dict:
+            return [target]
+        raise InterpreterError(f"Forbidden __annotations__ type: {type(static_ann).__name__}")
+    static_annotate = inspect.getattr_static(target, "__annotate__", _GETATTR_SENTINEL)
+    if static_annotate is not _GETATTR_SENTINEL and static_annotate is not None:
         raise InterpreterError(f"Forbidden target for {func.__qualname__}: {type(target).__name__}")
-    return [target]
+    return []
 
 
 def _call_text_runner(func: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
