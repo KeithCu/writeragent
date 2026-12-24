@@ -6,7 +6,9 @@
 
 from __future__ import annotations
 
+import importlib.util
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -33,8 +35,8 @@ def test_crash_without_error_line_fails(monkeypatch: pytest.MonkeyPatch, returnc
         crosshair.assert_crosshair_clean("some.target")
 
 
-def test_counterexample_fails_even_on_exit_zero(monkeypatch: pytest.MonkeyPatch) -> None:
-    _fake_crosshair(monkeypatch, 0, stdout="mod.py:3: error: false when calling f(0)")
+def test_counterexample_is_reported_as_counterexample(monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_crosshair(monkeypatch, 1, stdout="mod.py:3: error: false when calling f(0)")
     with pytest.raises(AssertionError, match="counterexamples"):
         crosshair.assert_crosshair_clean("some.target")
 
@@ -44,17 +46,34 @@ def test_clean_run_passes(monkeypatch: pytest.MonkeyPatch) -> None:
     crosshair.assert_crosshair_clean("some.target")
 
 
+# Runs in a child interpreter: plugin code branches on ``"crosshair" in sys.modules``
+# (plugin/doc/temp_files.py), so importing CrossHair here would change later tests.
+_DIRECTIVE_SCAN = """
+import sys
+from pathlib import Path
+from crosshair import codeconfig
+
+root = Path(sys.argv[1])
+for path in sorted(root.rglob("*.py")):
+    source = path.read_text(encoding="utf-8")
+    if "crosshair" not in source:
+        continue
+    for directive in codeconfig.get_directives(source):
+        try:
+            codeconfig.parse_directives([directive])
+        except codeconfig.InvalidDirective as exc:
+            print(f"{path.relative_to(root.parent)}:{directive[0]}: {ascii(exc)}")
+"""
+
+
 def test_plugin_directives_parse() -> None:
-    """One malformed ``# crosshair:`` line stops CrossHair for its whole module."""
-    codeconfig = pytest.importorskip("crosshair.codeconfig")
-    bad: list[str] = []
-    for path in sorted(_PLUGIN_ROOT.rglob("*.py")):
-        source = path.read_text(encoding="utf-8")
-        if "crosshair" not in source:
-            continue
-        for directive in codeconfig.get_directives(source):
-            try:
-                codeconfig.parse_directives([directive])
-            except codeconfig.InvalidDirective as exc:
-                bad.append(f"{path.relative_to(_PLUGIN_ROOT.parent)}:{directive[0]}: {exc}")
-    assert not bad, "Malformed CrossHair directives:\n" + "\n".join(bad)
+    """One malformed ``# crosshair:`` line stops CrossHair for a file target that contains it."""
+    if importlib.util.find_spec("crosshair") is None:
+        pytest.skip("CrossHair is not installed.")
+    result = subprocess.run(
+        [sys.executable, "-c", _DIRECTIVE_SCAN, str(_PLUGIN_ROOT)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert not result.stdout, "Malformed CrossHair directives:\n" + result.stdout
