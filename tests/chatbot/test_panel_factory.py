@@ -645,6 +645,36 @@ def test_cold_catalog_repaints_after_background_fetch_and_keeps_typed_text():
         assert combo_state["items"] == ["only-before"]
 
 
+def test_opening_the_sidebar_before_the_catalog_arrives_keeps_the_saved_chat_model():
+    """The first fill must not store a recent-list fallback; a model the user picks is stored."""
+    from unittest.mock import MagicMock, patch
+
+    # NVIDIA serves this id, but DEFAULT_MODELS lists it only under other providers.
+    saved = "openai/gpt-oss-20b"
+    endpoint = "https://integrate.api.nvidia.com"
+    el = _thin_panel_element()
+    selector = MagicMock()
+    selector.getItemCount.return_value = 0
+    selector.getText.return_value = ""
+
+    with patch("plugin.chatbot.panel_factory.memo_text_models_or_fetch", return_value=None), \
+         patch("plugin.chatbot.config_ui_helpers.get_config", return_value=["z/recent"]), \
+         patch("plugin.chatbot.config_ui_helpers.has_api_key_for_endpoint", return_value=True), \
+         patch("plugin.chatbot.config_ui_helpers.get_text_model", return_value=saved), \
+         patch("plugin.chatbot.config_ui_helpers.get_current_endpoint", return_value=endpoint), \
+         patch("plugin.chatbot.config_ui_helpers.save") as mock_save, \
+         patch("plugin.chatbot.panel_factory.get_text_model", return_value=saved), \
+         patch("plugin.chatbot.panel_factory.set_text_model") as mock_set_text_model, \
+         patch("plugin.chatbot.panel_factory.get_current_endpoint", return_value=endpoint):
+        el._wire_model_selectors({"model_selector": selector})
+        mock_set_text_model.assert_not_called()
+        selector.setText.assert_called_with(saved)
+
+        selector.getText.return_value = "z/recent"
+        selector.addItemListener.call_args.args[0].itemStateChanged(MagicMock())
+        assert mock_save.call_args.args[0]["text_model"] == "z/recent"
+
+
 def test_cold_image_catalog_repaints_after_background_fetch_and_keeps_typed_text():
     """Cold background fetch repaints the image combo while preserving typed text and handling empty catalogs."""
     from unittest.mock import MagicMock, patch
