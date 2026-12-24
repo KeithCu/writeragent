@@ -18,7 +18,7 @@ import dataclasses
 import functools
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextvars import ContextVar
-from typing import ClassVar, Protocol
+from typing import ClassVar, Protocol, TypeVar, cast
 
 from ._modules import BASE_BUILTIN_MODULES, DANGEROUS_MODULES
 
@@ -267,7 +267,8 @@ def policy_relaxed_roots(policy: SandboxPolicy) -> frozenset[str]:
 
 
 # The top-level modules whose functions a script may call only when its policy opens them.
-GATED_ROOTS: frozenset[str] = frozenset(m for m in DANGEROUS_MODULES if m != "builtins" and "." not in m) | {
+# A script's own classes carry __module__ == "__main__", so __main__ is excluded here alongside builtins.
+GATED_ROOTS: frozenset[str] = frozenset(m for m in DANGEROUS_MODULES if m not in ("builtins", "__main__") and "." not in m) | {
     "os", "socket", "_socket", "shutil", "tempfile", "sqlite3",
 }
 
@@ -379,39 +380,50 @@ class Policy:
         return roots | {f"_{root}" for root in roots}
 
 
-def _policy_store() -> tuple[
-    Callable[[], SandboxPolicy | Policy],
-    Callable[[SandboxPolicy | Policy], contextlib.AbstractContextManager[None]],
-]:
-    strict = SandboxPolicy()
-    # A script can list the context variables and set them (``contextvars.copy_context``), so the variable holds only a
-    # key. The policies are in this function, where no module attribute leads to them, and a key that ``applied`` did
-    # not make means the strict policy. A value that cannot be hashed makes every gate raise TypeError, which gives no
-    # access either.
-    grants: dict[object, SandboxPolicy | Policy] = {}
-    # A thread that a script starts begins with an empty context and has no key.
-    active_grant: ContextVar[object] = ContextVar("active_grant", default=None)
+_T = TypeVar("_T")
 
-    def active_policy() -> SandboxPolicy | Policy:
-        """The policy of the script that is running, and the strict one outside a run."""
-        return grants.get(active_grant.get(), strict)
+
+def context_store(
+    name: str, closed: _T, outside: _T | None = None
+) -> tuple[Callable[[], _T], Callable[[_T], contextlib.AbstractContextManager[None]]]:
+    """Closure-backed per-context store whose ContextVar holds only an opaque key.
+
+    The variable holds only a key, because scripts can list and set context variables
+    (``contextvars.copy_context``). The stored values live in this closure where no module
+    attribute leads to them. An unknown or ended key means *closed*; an unhashable key
+    raises ``TypeError``. No key (a script's thread, an empty ``Context``) means *closed*,
+    unless *outside* is given. Then it means the newest value in force, or *outside* when
+    there is none. Passing *outside* assumes at most one run is active at a time in this
+    process.
+    """
+    values: dict[object, _T] = {}
+    holder: ContextVar[object] = ContextVar(name, default=None)
+
+    def current() -> _T:
+        key = holder.get()
+        if key is None and outside is not None:
+            return (outside, *values.values())[-1]
+        return values.get(key, closed)
 
     @contextlib.contextmanager
-    def applied(policy: SandboxPolicy | Policy) -> Generator[None]:
-        """Put *policy* in force for the gates called inside the block."""
-        grant = object()
-        grants[grant] = policy
-        token = active_grant.set(grant)
+    def applied(value: _T) -> Generator[None]:
+        key = object()
+        values[key] = value
+        token = holder.set(key)
         try:
             yield
         finally:
-            active_grant.reset(token)
-            del grants[grant]
+            holder.reset(token)
+            del values[key]
 
-    return active_policy, applied
+    return current, applied
 
 
-active_policy, applied = _policy_store()
+# active_policy() is the policy of the script that is running and the strict one outside a run;
+# applied(policy) puts policy in force for the gates called inside the block.
+active_policy: Callable[[], SandboxPolicy | Policy]
+applied: Callable[[SandboxPolicy | Policy], contextlib.AbstractContextManager[None]]
+active_policy, applied = context_store("active_grant", cast("SandboxPolicy | Policy", SandboxPolicy()))
 
 
 def default_import_authorized(

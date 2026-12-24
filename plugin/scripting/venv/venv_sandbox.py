@@ -29,7 +29,6 @@ import sys
 import threading
 import time
 import types
-from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -58,10 +57,7 @@ from plugin.scripting.payload_codec import (
 )
 from plugin.scripting.calc_range import materialize_inputs
 from plugin.scripting.excel_xl import make_xl
-from plugin.scripting.named_scripts import (
-    bind_named_scripts_executor,
-    reset_named_scripts_executor,
-)
+from plugin.scripting.named_scripts import named_scripts_for
 from plugin.scripting.venv.to_wire import UnsupportedResultTypeError, plot_image_payload, to_wire
 from plugin.scripting.venv import optional_import, sandbox_audit
 from plugin.contrib.compiled_python_executor.executor import CompiledPythonExecutor
@@ -78,6 +74,7 @@ from plugin.contrib.compiled_python_executor.policy import (
     PROCESS_MODULES,
     SandboxPolicy,
     build_sandbox_policy,
+    context_store,
 )
 
 log = logging.getLogger(__name__)
@@ -296,40 +293,35 @@ class SessionStore:
 SESSIONS = SessionStore()
 
 
-# Cell / RPS session for the current execute. Isolated runs leave this None so
-# DuckDB and similar caches stay per-request. Init-only ids are not stored here
-# (``calc:…:init`` would otherwise leak a catalog across Isolated cells).
-_CURRENT_SANDBOX_SESSION: ContextVar[str | None] = ContextVar(
-    "sandbox_session_id", default=None
-)
-_CURRENT_SANDBOX_SCOPED_DIR: ContextVar[str | None] = ContextVar(
-    "sandbox_scoped_dir", default=None
-)
+@dataclass(frozen=True)
+class SandboxRun:
+    """Host-bound execution record for the current sandboxed execute.
 
-
-def current_sandbox_scoped_dir() -> str | None:
-    """Host document folder for this sandboxed execute, or ``None``.
-
-    Set from the ``bindings`` argument, not from ``executor.state``.
-    A cell assignment to ``scoped_dir`` must not retarget the DuckDB jail.
+    ``session_id`` is the cell / RPS session for this execute; isolated runs leave it
+    ``None`` so DuckDB and similar caches stay per-request, and init-only ids are not
+    stored here (``calc:…:init`` would otherwise leak a catalog across isolated cells).
+    ``scoped_dir`` comes from the host ``bindings`` argument, never from ``executor.state``,
+    so a cell assignment to ``scoped_dir`` cannot retarget the DuckDB jail.
+    ``active`` distinguishes sandboxed executes (including isolated ones) from host callers:
+    DuckDB ignores a cell's own folder and a foreign session id while ``active`` is true.
     """
-    return _CURRENT_SANDBOX_SCOPED_DIR.get()
+
+    active: bool = True
+    session_id: str | None = None
+    scoped_dir: str | None = None
 
 
-# Distinct from the session id: isolated executes set the id to None, and host
-# callers never enter run_sandboxed_code. DuckDB uses this to refuse a cell
-# that names another workbook's catalog.
-_SANDBOX_EXECUTE: ContextVar[bool] = ContextVar("sandbox_execute", default=False)
+# A script's thread or an empty Context must stay under the run's jail, so keyless callers of
+# _keyed_run get the active run's record instead of host rights (see current_sandbox_run for a
+# thread that outlives its run). Passing outside= relies on one run being active per process.
+_keyed_run, _applied_run = context_store("sandbox_run", SandboxRun(), outside=SandboxRun(active=False))
 
 
-def current_sandbox_session_id() -> str | None:
-    """Workbook session id for this sandboxed execute, or ``None`` (isolated)."""
-    return _CURRENT_SANDBOX_SESSION.get()
-
-
-def sandbox_execute_active() -> bool:
-    """True while ``run_sandboxed_code`` is on this thread (including isolated)."""
-    return _SANDBOX_EXECUTE.get()
+def current_sandbox_run() -> SandboxRun:
+    """The run this code acts for. A script's thread that outlives its run gets no session and no folder,
+    because the newest run in the store can be another workbook's. This also applies to a thread or pool
+    kept from an earlier cell of the same workbook."""
+    return SandboxRun() if sandbox_audit.on_ended_run_thread() else _keyed_run()
 
 
 _DUCKDB_HELPER_NAMES = ("session_duckdb", "invalidate_session_tables", "run_sql", "query_folder_df")
@@ -364,7 +356,7 @@ def _inject_session_duckdb(executor: CompiledPythonExecutor) -> None:
     """Bind ``session_duckdb`` / ``run_sql`` / ``invalidate_session_tables`` / ``query_folder_df`` when DuckDB helpers ship.
 
     LibrePy and the compute bundle ship this file without ``venv/duckdb_sql.py``, hence the
-    ``None`` arm. The folder comes from ``current_sandbox_scoped_dir()`` inside ``duckdb_sql._execute``.
+    ``None`` arm. The folder comes from ``current_sandbox_run().scoped_dir`` inside ``duckdb_sql``.
     """
     mod = _duckdb_sql_module()
     if mod is None:
@@ -1392,15 +1384,12 @@ def _run_on_executor(
     # On failure, restore the pre-cell value.
     prior_result = executor.state.get("result", _RESULT_MISSING)
     try:
-        token = bind_named_scripts_executor(executor)
-        try:
-            executor.deadline = deadline
-            code_output = executor(code, filename=filename)
-        finally:
-            executor.deadline = None
-            # Reset with the token from bind. A leftover ContextVar is the
-            # previous cell's executor on this thread.
-            reset_named_scripts_executor(token)
+        with named_scripts_for(executor):
+            try:
+                executor.deadline = deadline
+                code_output = executor(code, filename=filename)
+            finally:
+                executor.deadline = None
         _sync_custom_tools(executor)
 
         current = executor.state.get("result", _RESULT_MISSING)
@@ -1556,16 +1545,18 @@ def run_sandboxed_code(
     else:
         os.environ["MPLBACKEND"] = "Agg"
 
-    # Only the cell / RPS session_id is persistable. Isolated cells still have
-    # init_session_id (calc:…:init); binding that would share DuckDB across cells.
-    active_token = _SANDBOX_EXECUTE.set(True)
-    token = _CURRENT_SANDBOX_SESSION.set(req.session_id)
-    # session_duckdb().execute, query_folder_sql and query_folder_df take their
-    # folder from this variable, not from the cell. It is set before
-    # _ensure_init_executed and _run_on_executor, so the timeout fallback's
-    # copy_context() already carries it.
-    host_folder = _host_scoped_dir(req.bindings)
-    dir_token = _CURRENT_SANDBOX_SCOPED_DIR.set(host_folder)
+    # Bind before init and execution so both init scripts and the timeout fallback's copy_context() carry the run record.
+    with _applied_run(SandboxRun(session_id=req.session_id, scoped_dir=_host_scoped_dir(req.bindings))):
+        return _run_request(req, policy, force=force, deadline=deadline)
+
+
+def _run_request(
+    req: SandboxRequest,
+    policy: SandboxPolicy,
+    *,
+    force: ForceBinary,
+    deadline: float,
+) -> dict[str, Any]:
     # The calc.* helpers read the calling document's settings from this variable. Set here, before
     # the init script and the timeout fallback's copy_context(), so both see the same settings.
     settings = DocSettings.from_wire(req.calc_settings)
@@ -1645,6 +1636,3 @@ def run_sandboxed_code(
     finally:
         sandbox_audit.deactivate(audit_token)
         reset_doc_settings(settings_token)
-        _CURRENT_SANDBOX_SCOPED_DIR.reset(dir_token)
-        _CURRENT_SANDBOX_SESSION.reset(token)
-        _SANDBOX_EXECUTE.reset(active_token)
