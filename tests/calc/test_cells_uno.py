@@ -382,7 +382,7 @@ def test_write_and_read_unpadded_iso_date(ctx, doc):
     row = _range_payload(read_res)[0]
     assert row[0]["value"] == "2026-08-08"
     assert row[0]["type"] == "date"
-    assert row[1]["value"] == "2026-8-8"
+    assert row[1]["value"] == "'2026-8-8"
     assert row[1]["type"] == "text"
 
 
@@ -625,6 +625,30 @@ def test_write_empty_cell_does_not_bridge_disagreeing_format_runs(ctx, doc):
     assert right_key == right_prior, "right compatible date format must be preserved"
     # Empty stays General: disagreeing neighbors (apply vs preserve) do not bridge.
     assert mid_key == 0, f"empty cell format bridged unexpectedly: {mid_key}"
+
+
+@native_test
+@with_native_doc("calc")
+def test_write_kept_blank_bridges_matching_date_format_runs(ctx, doc):
+    """S25: apply | kept blank | apply still bridges the date format across the already-blank cell."""
+    active_sheet = doc.getCurrentController().getActiveSheet()
+    left = active_sheet.getCellByPosition(0, 35)  # A36
+    mid = active_sheet.getCellByPosition(1, 35)  # B36
+    right = active_sheet.getCellByPosition(2, 35)  # C36
+    for cell in (left, mid, right):
+        cell.setPropertyValue("NumberFormat", 0)
+
+    res = _execute_calc_tool(
+        doc, ctx,
+        "write_range",
+        {"range": ["A36:C36"], "values": [["2026-01-01", None, "2026-01-03"]]},
+    )
+    assert res.get("status") == "ok", res
+    left_key = int(left.getPropertyValue("NumberFormat"))
+    mid_key = int(mid.getPropertyValue("NumberFormat"))
+    right_key = int(right.getPropertyValue("NumberFormat"))
+    assert left_key != 0 and left_key == right_key
+    assert mid_key == left_key, f"kept blank cell did not bridge S25 date format: {mid_key} != {left_key}"
 
 
 @native_test

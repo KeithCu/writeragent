@@ -25,6 +25,8 @@ from plugin.calc.datetime_wire import (
     iso8601_from_serial,
     iso_duration_from_serial,
     is_elapsed_format_string,
+    match_iso_duration,
+    match_iso_temporal,
 )
 from plugin.calc.calc_utils import (
     CELL_FLAG_DATETIME,
@@ -41,8 +43,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-FormatSpan: TypeAlias = tuple[int, int, str, str | None]
-TemporalRows: TypeAlias = dict[int, list[FormatSpan]]
+TemporalRows: TypeAlias = dict[int, dict[int, tuple[str, str | None]]]
 
 
 def _formula_cells(cell_range: Any, formula_array: Any) -> set[tuple[int, int]]:
@@ -136,9 +137,9 @@ class CellInspector:
             info.update(fields)
 
     def _range_format_rows(self, cell_range: Any, formula_array: Any) -> tuple[TemporalRows, object | None]:
-        """Return date/time column spans by row, or an empty map for the common fast path.
+        """Return date/time format info by row and column, or an empty map for the common fast path.
 
-        Each span is ``(start_col, end_col, category, format_code)``.
+        Maps ``row -> {col: (category, format_code)}``.
         """
         # Cheap native preflight: constant date/time values. Skip the Python formula walk
         # when these exist — getUniqueCellFormatRanges still covers date-formatted formulas.
@@ -183,20 +184,14 @@ class CellInspector:
                 log.debug("Skipping unreadable cell format group %d", group_idx, exc_info=True)
                 continue
             for address in addresses:
+                col_formats = dict.fromkeys(range(address.StartColumn, address.EndColumn + 1), (category, format_code))
                 for row in range(address.StartRow, address.EndRow + 1):
-                    rows.setdefault(row, []).append((address.StartColumn, address.EndColumn, category, format_code))
+                    rows.setdefault(row, {}).update(col_formats)
 
         if not rows:
             return {}, None
         null_date = doc.getNumberFormatSettings().getPropertyValue("NullDate")
         return rows, null_date
-
-    @staticmethod
-    def _temporal_span(format_rows: TemporalRows, row: int, col: int) -> tuple[str, str | None] | None:
-        for start_col, end_col, category, format_code in format_rows.get(row, ()):
-            if start_col <= col <= end_col:
-                return category, format_code
-        return None
 
     @staticmethod
     def _single_cell(cell: Any, address: str) -> tuple[Any, str]:
@@ -261,16 +256,31 @@ class CellInspector:
             stays the raw serial.
         """
         cell_range = self.bridge.resolve_range_or_address(range_name)
-
         addr = cell_range.getRangeAddress()
-        if addr.StartColumn == addr.EndColumn and addr.StartRow == addr.EndRow:
-            cell, bare_address = self._single_cell(cell_range, range_name)
-            return [[self._read_resolved_cell(cell, bare_address, range_name, include_format_info=include_format_info)]]
         # Refuse an over-cap range before fetching data/formula arrays.
         n = (addr.EndRow - addr.StartRow + 1) * (addr.EndColumn - addr.StartColumn + 1)
         limit = configured_python_max_data_cells()
         if n > limit:
             raise CalcError(f"Data range has {n} cells; maximum is {limit}.")
+        return self.read_cell_range(cell_range, include_format_info=include_format_info, label=range_name)
+
+    def read_cell_range(
+        self,
+        cell_range: Any,
+        *,
+        include_format_info: bool = False,
+        label: str = "",
+    ) -> list[list[dict[str, Any]]]:
+        """Read an already-resolved Calc cell range object with the same semantics as ``read_range``.
+
+        Callers are responsible for bounding the range size (``read_range`` enforces
+        ``configured_python_max_data_cells``; ``plan_write`` enforces ``MAX_WRITE_CELLS``
+        before ``commit_write`` reads).
+        """
+        addr = cell_range.getRangeAddress()
+        if addr.StartColumn == addr.EndColumn and addr.StartRow == addr.EndRow:
+            cell, bare_address = self._single_cell(cell_range, label)
+            return [[self._read_resolved_cell(cell, bare_address, label, include_format_info=include_format_info)]]
 
         data_array = cell_range.getDataArray()
         formula_array = cell_range.getFormulaArray()
@@ -284,12 +294,13 @@ class CellInspector:
                 if is_disposal(e):
                     raise
                 # Some Calc builds do not expose format-range queries; read_range then returns the raw values without date/time enrichment.
-                log.exception("Date/time format enrichment failed for range %s; returning raw values", range_name)
+                log.exception("Date/time format enrichment failed for range %s; returning raw values", label)
 
         col_letters = [index_to_column(c) for c in range(addr.StartColumn, addr.EndColumn + 1)]
         result = []
         for row_idx, row in enumerate(range(addr.StartRow, addr.EndRow + 1)):
             row_data = []
+            row_formats = format_rows.get(row)
             for col_idx, col in enumerate(range(addr.StartColumn, addr.EndColumn + 1)):
                 value, cell_type, formula = classify_array_cell(
                     data_array[row_idx][col_idx],
@@ -300,10 +311,10 @@ class CellInspector:
                 cell_address = f"{col_letters[col_idx]}{row + 1}"
 
                 cell_info = {"address": cell_address, "value": value, "formula": formula, "type": cell_type}
-                if null_date is not None and isinstance(value, (int, float)):
-                    span = self._temporal_span(format_rows, row, col)
-                    if span is not None:
-                        category, format_code = span
+                if null_date is not None and row_formats is not None and isinstance(value, (int, float)):
+                    meta = row_formats.get(col)
+                    if meta is not None:
+                        category, format_code = meta
                         fields = self._temporal_fields(value, category, format_code, null_date)
                         if fields:
                             cell_info.update(fields)
@@ -313,7 +324,31 @@ class CellInspector:
         return result
 
 
-_WIRE_TEMPORAL_TYPES = frozenset({"date", "time", "datetime", "duration"})
+WIRE_TEMPORAL_TYPES = frozenset({"date", "time", "datetime", "duration"})
+
+
+def text_needs_write_apostrophe(text: str) -> bool:
+    """True when ``write_range`` would parse *text* as a formula, date/time, duration, or force-text marker."""
+    return (
+        text.startswith(("=", "'"))
+        or match_iso_temporal(text) is not None
+        or match_iso_duration(text)
+    )
+
+
+def _wire_cell_value(cell: dict[str, Any]) -> Any:
+    """Cell value for tool output, prefixing ``'`` on text cells ``write_range`` would otherwise reparse."""
+    value = cell["value"]
+    if cell.get("type") == "text" and isinstance(value, str) and text_needs_write_apostrophe(value):
+        return "'" + value
+    return value
+
+
+def grid_to_cells(grid: list[list[dict[str, Any]]]) -> list[list[dict[str, Any]]]:
+    """Return *grid* for ``format=cells`` with apostrophe-escaped text values where ``write_range`` needs one."""
+    if not any(_wire_cell_value(cell) is not cell["value"] for row in grid for cell in row):
+        return grid
+    return [[{**cell, "value": _wire_cell_value(cell)} for cell in row] for row in grid]
 
 
 def grid_to_rows(
@@ -336,12 +371,12 @@ def grid_to_rows(
     for row in grid:
         row_values: list[Any] = []
         for cell in row:
-            row_values.append(cell["value"])
+            row_values.append(_wire_cell_value(cell))
             formula = cell.get("formula")
             if isinstance(formula, str) and formula.startswith("="):
                 formulas[cell["address"]] = formula
             cell_type = cell.get("type")
-            if cell_type in _WIRE_TEMPORAL_TYPES:
+            if cell_type in WIRE_TEMPORAL_TYPES:
                 types[cell["address"]] = cell_type
         rows.append(row_values)
     payload: dict[str, Any] = {"origin": origin, "rows": rows}
