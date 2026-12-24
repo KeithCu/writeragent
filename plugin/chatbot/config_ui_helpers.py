@@ -245,21 +245,21 @@ def populate_combobox_with_lru(
     auth_blocked = bool(provider and provider_requires_api_key(provider) and not has_key and remote_models is None)
 
     curr_val_str = sanitize_model_combobox_value(current_val)
-    # Ids returned by this endpoint's catalog, or saved per endpoint (keep_blank
-    # callers), belong here even if DEFAULT_MODELS lists them only under another
-    # provider. Until the catalog arrives, the current chat model counts as well:
-    # nothing shows yet that the endpoint lacks it, and callers save the shown id,
-    # so a substitute would overwrite the user's choice. The slug-format and
-    # Google-prefix rules still apply.
-    endpoint_models: set[str] = set(remote_models or ())
-    if curr_val_str and (keep_blank or (req_cap == "text" and remote_models is None)):
-        endpoint_models.add(canonical_model_id(curr_val_str, endpoint))
-
-    to_show: list[str] = []
     # get_config LRU values are JSON-shaped; normalize to str ids for the filter.
     lru_clean = drop_typed_partials(
         list(dict.fromkeys(canonical_model_id(str(m), endpoint) for m in lru if not is_model_combobox_placeholder(str(m))))
     )
+    # Ids that belong to this endpoint even if DEFAULT_MODELS lists them only under
+    # another provider: its catalog, or its own recent list until the catalog
+    # arrives. The current model counts too when it is saved per endpoint
+    # (keep_blank callers) or while there is no catalog: nothing shows yet that the
+    # endpoint lacks it, and callers save the shown id, so a substitute would
+    # overwrite the user's choice. The slug-format and Google-prefix rules still apply.
+    endpoint_models: set[str] = set(lru_clean if remote_models is None else remote_models)
+    if curr_val_str and (keep_blank or remote_models is None):
+        endpoint_models.add(canonical_model_id(curr_val_str, endpoint))
+
+    to_show: list[str] = []
     lru_head = ""
     if not auth_blocked:
         to_show = _filter_models_for_provider(lru_clean, provider, endpoint_models)

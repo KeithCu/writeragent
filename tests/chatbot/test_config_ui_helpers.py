@@ -317,18 +317,38 @@ class TestPopulateComboboxWithLruFetchOptions:
         )
         assert shown == 'openai/gpt-oss-20b'
 
-    def test_the_saved_chat_model_is_replaced_only_once_the_catalog_lacks_it(self):
-        # Settings and the sidebar fill the chat combo before the catalog arrives and save the shown id.
-        self.config_data['model_lru@https://integrate.api.nvidia.com'] = ['z/z']
-        for remote_models, expected in ((None, 'openai/gpt-oss-20b'), (['z/z'], 'z/z')):
+    @pytest.mark.parametrize('lru_key, saved', [
+        ('model_lru', 'openai/gpt-oss-20b'),
+        ('image_model_lru', 'black-forest-labs/FLUX.2-dev'),
+        ('audio_model_lru', 'openai/whisper-large-v3'),
+        ('tts_model_lru', 'cartesia/sonic-3'),
+    ])
+    def test_the_saved_model_is_replaced_only_once_the_catalog_lacks_it(self, lru_key, saved):
+        # Settings and the sidebar fill the combos before the catalog arrives and save the shown id.
+        self.config_data[f'{lru_key}@https://integrate.api.nvidia.com'] = ['z/z']
+        for remote_models, expected in ((None, saved), (['z/z'], 'z/z')):
             ctrl = MagicMock()
             ctrl.getItemCount.return_value = 0
             with patch('plugin.chatbot.config_ui_helpers.get_provider_defaults', return_value={}):
                 shown = populate_combobox_with_lru(
-                    ctrl, 'openai/gpt-oss-20b', 'model_lru', 'https://integrate.api.nvidia.com',
+                    ctrl, saved, lru_key, 'https://integrate.api.nvidia.com',
                     remote_models=remote_models, api_key_override='k',
                 )
             assert shown == expected
+
+    def test_the_endpoints_recent_models_are_dropped_only_once_the_catalog_lacks_them(self):
+        # Switching Settings back to an endpoint passes no current model, so its recent list decides.
+        recent = ['openai/gpt-oss-20b', 'z/z']
+        self.config_data['model_lru@https://integrate.api.nvidia.com'] = recent
+        for remote_models, expected in ((None, recent), (['z/z'], ['z/z'])):
+            ctrl = MagicMock()
+            ctrl.getItemCount.return_value = 0
+            shown = populate_combobox_with_lru(
+                ctrl, '', 'model_lru', 'https://integrate.api.nvidia.com',
+                remote_models=remote_models, api_key_override='k',
+            )
+            assert list(ctrl.addItems.call_args[0][0]) == expected
+            assert shown == expected[0]
 
     def test_ollama_model_filtered_on_openrouter(self):
         ctrl = MagicMock()
