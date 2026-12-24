@@ -52,7 +52,7 @@ boundary, see [numpy-jailsafe.md](numpy-jailsafe.md)), new syntax beyond `global
 | `except` | a handler never catches the timeout or a host stop |
 | `global`, `nonlocal` | allowed, but not for a tool's name or `__builtins__` |
 | Import | goes through today's `evaluate_import`; `import *` skips `__builtins__` and `super` |
-| `sys` internals | `sys.modules` is handed back as a read-only `MappingProxyType`; `sys.meta_path`, `sys.path_hooks`, `sys.addaudithook`, `sys.setrecursionlimit` and `sys.monitoring` are refused |
+| `sys` internals | `sys.modules` is handed back as a read-only `MappingProxyType`; `sys.meta_path`, `sys.path_hooks`, `sys.addaudithook`, `sys.setrecursionlimit`, `sys.remote_exec` (Python 3.14) and `sys.monitoring` are refused |
 | Shared policy gates | `types.CodeType`, `FunctionType`, `FrameType`, `CellType`, `TracebackType` refused by identity; `webbrowser` refused without the OS flag; `asyncio` network entry points refused without the network flag; `tokenize.open`, `ConfigParser.read`, `io.open_code` and `dbm` opens gated by the files policy |
 | `str.format`, `format_map`, `string.Formatter` | a formatter that reads fields through the attribute guard |
 | `getattr`, `operator.attrgetter`, `operator.methodcaller` | each step goes through the attribute guard |
