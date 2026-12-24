@@ -38,7 +38,7 @@ from plugin.calc.address_utils import format_range, index_to_column, parse_addre
 from plugin.calc.bridge import CalcBridge, is_agent_visible_sheet
 from plugin.calc.base import CALC_RANGE_LIST_NOTE, ToolCalcRangeBase
 from plugin.calc.calc_utils import range_args
-from plugin.calc.inspector import CellInspector, grid_to_rows
+from plugin.calc.inspector import CellInspector, grid_to_cells, grid_to_rows
 from plugin.calc.manipulator import WRITE_REPORT_KEYS, CellManipulator, SortKey, parse_then_by
 from plugin.doc.compound_undo import RollbackFailedError, UndoContextLeakError, UndoStepOrRollback
 from plugin.framework.color import parse_color_to_uno_int
@@ -302,6 +302,8 @@ class ReadCellRange(ToolBase):
         "`PTnHnMnS` durations, formula errors as display strings) plus sparse `formulas` and "
         "`types` maps only where needed. Use `format=cells` for one object per cell "
         "(address, value, formula, type, format_category, format_code). "
+        "Text cells that write_range would parse as a formula, ISO date/time/duration, "
+        "or leading apostrophe are returned with a leading apostrophe. "
         "`result` has one entry per requested range, in order, even for one range: `{status, range, result: [payload]}`, where payload is the `rows` object or the `cells` grid; an oversized range's entry adds `truncated`, `message`, `hint`, `preview_range`, `row_count`, `column_count`, `cell_count` and optional `column_distincts`."
     )
     parameters: dict[str, Any] | None = {
@@ -359,7 +361,7 @@ class ReadCellRange(ToolBase):
         range_name: str,
     ) -> list[Any]:
         if wire_format == "cells":
-            return [grid]
+            return [grid_to_cells(grid)]
         return [grid_to_rows(grid, range_name=range_name)]
 
     def _read_one(self, bridge: CalcBridge, inspector: Any, range_name: str, wire_format: str) -> dict[str, Any]:
@@ -413,6 +415,8 @@ class WriteCellRange(ToolBase):
         "use PTnHnMnS (e.g. PT30H, PT1H30M); these become duration serials with elapsed formatting. "
         "Do not include a timezone offset or Z, and do not use locale forms like 08/05/2026; those "
         "are stored as text. Prefix with an apostrophe ('2026-08-08) to force text. "
+        "Cells whose value already matches what read_range shows (including apostrophe-prefixed text) "
+        "are left untouched, keeping comments, links, and rich formatting. "
         'Reductions that spill a small result: write =PY("result = …"; data range) into one empty cell '
         "outside the data range, even where its cells are blank (e.g. F1 for A1:D200, or a new sheet). "
         "That cell spills the 2D result "

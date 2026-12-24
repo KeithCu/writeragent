@@ -25,6 +25,8 @@ from plugin.calc.datetime_wire import (
     iso8601_from_serial,
     iso_duration_from_serial,
     is_elapsed_format_string,
+    match_iso_duration,
+    match_iso_temporal,
 )
 from plugin.calc.calc_utils import (
     CELL_FLAG_DATETIME,
@@ -261,11 +263,20 @@ class CellInspector:
             stays the raw serial.
         """
         cell_range = self.bridge.resolve_range_or_address(range_name)
+        return self.read_cell_range(cell_range, include_format_info=include_format_info, label=range_name)
 
+    def read_cell_range(
+        self,
+        cell_range: Any,
+        *,
+        include_format_info: bool = False,
+        label: str = "",
+    ) -> list[list[dict[str, Any]]]:
+        """Read an already-resolved Calc cell range object with the same semantics as ``read_range``."""
         addr = cell_range.getRangeAddress()
         if addr.StartColumn == addr.EndColumn and addr.StartRow == addr.EndRow:
-            cell, bare_address = self._single_cell(cell_range, range_name)
-            return [[self._read_resolved_cell(cell, bare_address, range_name, include_format_info=include_format_info)]]
+            cell, bare_address = self._single_cell(cell_range, label)
+            return [[self._read_resolved_cell(cell, bare_address, label, include_format_info=include_format_info)]]
         # Refuse an over-cap range before fetching data/formula arrays.
         n = (addr.EndRow - addr.StartRow + 1) * (addr.EndColumn - addr.StartColumn + 1)
         limit = configured_python_max_data_cells()
@@ -284,7 +295,7 @@ class CellInspector:
                 if is_disposal(e):
                     raise
                 # Some Calc builds do not expose format-range queries; read_range then returns the raw values without date/time enrichment.
-                log.exception("Date/time format enrichment failed for range %s; returning raw values", range_name)
+                log.exception("Date/time format enrichment failed for range %s; returning raw values", label)
 
         col_letters = [index_to_column(c) for c in range(addr.StartColumn, addr.EndColumn + 1)]
         result = []
@@ -313,7 +324,31 @@ class CellInspector:
         return result
 
 
-_WIRE_TEMPORAL_TYPES = frozenset({"date", "time", "datetime", "duration"})
+WIRE_TEMPORAL_TYPES = frozenset({"date", "time", "datetime", "duration"})
+
+
+def text_needs_write_apostrophe(text: str) -> bool:
+    """True when ``write_range`` would parse *text* as a formula, date/time, duration, or force-text marker."""
+    return (
+        text.startswith(("=", "'"))
+        or match_iso_temporal(text) is not None
+        or match_iso_duration(text)
+    )
+
+
+def _wire_cell_value(cell: dict[str, Any]) -> Any:
+    """Cell value for tool output, prefixing ``'`` on text cells ``write_range`` would otherwise reparse."""
+    value = cell["value"]
+    if cell.get("type") == "text" and isinstance(value, str) and text_needs_write_apostrophe(value):
+        return "'" + value
+    return value
+
+
+def grid_to_cells(grid: list[list[dict[str, Any]]]) -> list[list[dict[str, Any]]]:
+    """Return *grid* for ``format=cells`` with apostrophe-escaped text values where ``write_range`` needs one."""
+    if not any(_wire_cell_value(cell) is not cell["value"] for row in grid for cell in row):
+        return grid
+    return [[{**cell, "value": _wire_cell_value(cell)} for cell in row] for row in grid]
 
 
 def grid_to_rows(
@@ -336,12 +371,12 @@ def grid_to_rows(
     for row in grid:
         row_values: list[Any] = []
         for cell in row:
-            row_values.append(cell["value"])
+            row_values.append(_wire_cell_value(cell))
             formula = cell.get("formula")
             if isinstance(formula, str) and formula.startswith("="):
                 formulas[cell["address"]] = formula
             cell_type = cell.get("type")
-            if cell_type in _WIRE_TEMPORAL_TYPES:
+            if cell_type in WIRE_TEMPORAL_TYPES:
                 types[cell["address"]] = cell_type
         rows.append(row_values)
     payload: dict[str, Any] = {"origin": origin, "rows": rows}

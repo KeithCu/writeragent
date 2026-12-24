@@ -377,7 +377,7 @@ def test_write_and_read_unpadded_iso_date(ctx, doc):
     row = _range_payload(read_res)[0]
     assert row[0]["value"] == "2026-08-08"
     assert row[0]["type"] == "date"
-    assert row[1]["value"] == "2026-8-8"
+    assert row[1]["value"] == "'2026-8-8"
     assert row[1]["type"] == "text"
 
 

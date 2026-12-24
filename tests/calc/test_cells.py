@@ -918,6 +918,9 @@ def test_write_formula_range_s30_format_pass_warning():
     sheet = MagicMock()
     cell_range.getSpreadsheet.return_value = sheet
     sheet.getCellRangeByPosition.return_value = cell_range
+    existing_cell = cell_range.getCellByPosition.return_value
+    existing_cell.getDataArray.return_value = ((0.0,),)
+    existing_cell.getFormulaArray.return_value = (("0",),)
     cell_range.getUniqueCellFormatRanges.return_value = _format_groups({0: (_cell_addr(0, 0),)})  # General
 
     formats = MagicMock()
@@ -960,6 +963,8 @@ def test_write_formula_range_s30_warning_counts_apply_only():
     sheet = MagicMock()
     cell_range.getSpreadsheet.return_value = sheet
     sheet.getCellRangeByPosition.return_value = cell_range
+    cell_range.getDataArray.return_value = ((0.0, 0.0),)
+    cell_range.getFormulaArray.return_value = (("0", "0"),)
 
     # A1 is General, B1 already has a date key: the box is read as two format groups.
     cell_range.getUniqueCellFormatRanges.return_value = _format_groups({0: (_cell_addr(0, 0),), 37: (_cell_addr(1, 0),)})

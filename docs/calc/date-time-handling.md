@@ -22,7 +22,7 @@ For LLM tools (`read_range` with format enrichment; the same strings are the wri
 }
 ```
 
-- `rows[r][c]` is the enriched cell value (ISO 8601, `PTnHnMnS`, numbers, text, `null` for empty, formula errors as display strings).
+- `rows[r][c]` is the enriched cell value (ISO 8601, `PTnHnMnS`, numbers, text, `null` for empty, formula errors as display strings). Text cells that `write_range` would otherwise parse as a formula (`=…`), ISO date/time/duration, or force-text marker (`'…`) carry a leading apostrophe (`'…`) in both `format=rows` and `format=cells`.
 - `types` is present only for `date`, `time`, `datetime`, and `duration` (sparse map by bare address).
 - `formulas` is present only when a cell has a formula starting with `=`.
 
@@ -44,7 +44,7 @@ Use **`format=cells`** when you need one object per cell (the inspector grid):
 
 > **Status:** v1 is **shipped**, including duration wire (`PT30H`). MCP clock context (with Calc offset-omit hint and tool piggyback — [§4.1](#41-connection-time-clock-context)), read enrichment (elapsed → `duration` / `PT…`, plus `format_code`), mixed-formula commit, ISO + PT write ingestion (gate → detect/convert or duration convert → S29 restore → M1 preserve / P1 inherit / detect), coercion report, MCP `values` array widen, and locale-converted `set_style(number_format=...)` are in code. See [§2](#2-lifecycle-architecture) and [§5.7](#57-what-to-do-next).
 
-> **Write design (locked):** After a strict ISO gate, convert date/time with `XNumberFormatter.detectNumberFormat` / `convertStringToNumber`; convert `PT…` durations with day-serial arithmetic. Commit the serial, and unless the destination already has a **category-compatible** temporal format to preserve (S14–S16), **apply** an inherited column template key when found (P1), else the detected (or elapsed) format key. Do not hand-roll date epoch arithmetic or ASCII date format codes; do not rely on `setFormula` alone (it leaves General and breaks read enrichment).
+> **Write design (locked):** Before committing (for chat/MCP writes up to `python_max_data_cells`, skipping `data_text=True` egress), `commit_write` reads the destination block with `CellInspector.read_cell_range(..., include_format_info=True)` and leaves cells whose incoming value matches what `read_range` shows untouched (preserving rich text, links, comments, text numbers, and sub-display date/time precision). Changed cells are written in coalesced rectangles via `setDataArray`, except commented cells (`CellFlags.ANNOTATION`) and small blank-touching writes, which write cell-by-cell (`setValue`/`setString`/`setFormula`) because `lcl_PutDataArray` clears notes via `InsertDeleteFlags::CONTENTS` (`sc/source/ui/unoobj/cellsuno.cxx:1077`) and `setDataArray` undo leaves previously-empty cells populated. After a strict ISO gate, convert date/time with `XNumberFormatter.detectNumberFormat` / `convertStringToNumber`; convert `PT…` durations with day-serial arithmetic. Commit the serial, and unless the destination already has a **category-compatible** temporal format to preserve (S14–S16), **apply** an inherited column template key when found (P1), else the detected (or elapsed) format key. Do not hand-roll date epoch arithmetic or ASCII date format codes; do not rely on `setFormula` alone (it leaves General and breaks read enrichment).
 
 > **Every LibreOffice behavior claim in this document was measured**, not assumed. See [§8 Measured behavior](#8-measured-behavior-libreoffice-26252). Re-run the probes before trusting any claim here on a new LibreOffice major version.
 
@@ -192,7 +192,7 @@ The previously "unresolved" alternative — accept offset-bearing input on write
 
 **Shipped description text** (paid for on every request; part of the contract):
 
-> Prefer plain values/ISO dates for static cells; use an `=` formula only when the cell must stay live (e.g. `TODAY()`, computed duration). Dates and times: use ISO 8601 only — `YYYY-MM-DD`, `HH:MM[:SS]`, or `YYYY-MM-DDTHH:MM[:SS]`. These become real Calc date/time values. Elapsed/stopwatch values: use `PTnHnMnS` (e.g. `PT30H`, `PT1H30M`); these become duration serials with elapsed formatting. Do not include a timezone offset or `Z`, and do not use locale forms like `08/05/2026`; those are stored as text. Prefix with an apostrophe (`'2026-08-08`) to force text.
+> Prefer plain values/ISO dates for static cells; use an `=` formula only when the cell must stay live (e.g. `TODAY()`, computed duration). Dates and times: use ISO 8601 only — `YYYY-MM-DD`, `HH:MM[:SS]`, or `YYYY-MM-DDTHH:MM[:SS]`. These become real Calc date/time values. Elapsed/stopwatch values: use `PTnHnMnS` (e.g. `PT30H`, `PT1H30M`); these become duration serials with elapsed formatting. Do not include a timezone offset or `Z`, and do not use locale forms like `08/05/2026`; those are stored as text. Prefix with an apostrophe (`'2026-08-08`) to force text. Cells whose value already matches what `read_range` shows (including apostrophe-prefixed text) are left untouched, keeping comments, links, and rich formatting.
 
 Do not broaden write parsing to locale display forms. §8 shows `08/05/2026` resolves to **2026-08-05** under `en-US` but **2026-05-08** under `fr-FR`.
 
