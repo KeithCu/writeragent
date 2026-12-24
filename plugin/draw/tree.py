@@ -120,7 +120,9 @@ def control_snapshot(model: Any) -> dict[str, Any]:
         try:
             raw = getattr(model, attr)
             if key == "date":
-                if raw is not None:
+                # LibreOffice stores an all-zero Date for invalid input
+                # (UnoDateFieldControl::textChanged, toolkit/source/controls/unocontrols.cxx).
+                if raw is not None and raw.Year:
                     info[key] = f"{raw.Year:04d}-{raw.Month:02d}-{raw.Day:02d}"
                 continue
             info[key] = int(raw) if key == "state" else list(raw) if key in ("items", "selected") else raw

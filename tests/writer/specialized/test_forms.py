@@ -1139,12 +1139,13 @@ def test_form_edit_control_bad_listbox_value_lists_items(text):
     assert model.Name == "ctrl"
 
 
-def test_listbox_selection_refuses_bool():
-    from plugin.writer.specialized.forms import _listbox_selection
-
-    _selection, err = _listbox_selection(["Low", "Medium"], True)
-    assert err is not None
-    assert "['Low', 'Medium']" in err["message"]
+def test_form_edit_control_listbox_selection_past_end_of_items():
+    """LibreOffice can hold a selected index beyond the item list; other edits must still succeed."""
+    model = _listbox(items=("Yes", "No"), selected=(2,))
+    res = _run_on_control(FormEditControl(), model, name="ctrl", new_name="renamed")
+    assert res["status"] == "ok", res
+    assert model.Name == "renamed"
+    assert res["selected_labels"] == []
 
 
 @pytest.mark.parametrize("text", ["2027-01-15", "15.01.2027"])
@@ -1177,10 +1178,12 @@ def test_form_list_controls_reports_stored_date_not_view_text():
     assert control["date"] == "2026-08-05"
     assert "text" not in control
 
-    model.Date = None
-    control = _run_on_control(FormListControls(), model)["controls"][0]
-    assert "date" not in control
-    assert "text" not in control
+    # Unset, and the all-zero Date LibreOffice stores for invalid input.
+    for empty in (None, SimpleNamespace(Year=0, Month=0, Day=0)):
+        model.Date = empty
+        control = _run_on_control(FormListControls(), model)["controls"][0]
+        assert "date" not in control
+        assert "text" not in control
 
 
 @pytest.mark.parametrize(("text", "stored"), [("Acme", "Acme"), (42, "42")])

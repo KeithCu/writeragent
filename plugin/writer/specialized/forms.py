@@ -189,8 +189,6 @@ def _listbox_selection(items: list[str], raw: Any) -> tuple[tuple[int, ...], dic
     whitespace) before it is read as a 0-based index, so a label such as "2"
     stays selectable. A blank string that is not an item clears the selection.
     """
-    if isinstance(raw, bool):
-        return (), make_tool_error(f"Could not interpret {raw!r} as a list box item (items: {items}).")
     if isinstance(raw, str):
         if raw in items:
             return (items.index(raw),), None
@@ -1036,8 +1034,8 @@ class FormEditControl(ToolWriterFormBase):
             if coerced_items is not None:
                 model.StringItemList = tuple(coerced_items)
             if is_listbox and "text" in kwargs:
-                # Last: setting StringItemList resets SelectedItems
-                # (UnoControlListBoxModel::setFastPropertyValue_NoBroadcast, toolkit/source/controls/unocontrols.cxx).
+                # Last: setting StringItemList clears SelectedItems and then re-applies DefaultSelection
+                # (OListBoxModel::setFastPropertyValue_NoBroadcast, forms/source/component/ListBox.cxx).
                 model.SelectedItems = new_selection
 
             if any(k in kwargs for k in ("x", "y")):
@@ -1061,7 +1059,9 @@ class FormEditControl(ToolWriterFormBase):
         snap = control_snapshot(model)
         values: dict[str, Any] = {k: snap[k] for k in ("text", "date", "state", "selected") if k in snap}
         if is_listbox:
-            values["selected_labels"] = [snap["items"][i] for i in snap["selected"]]
+            # LibreOffice re-applies DefaultSelection without a range check when the items change,
+            # so a selected index can lie past the end of a shorter list.
+            values["selected_labels"] = [snap["items"][i] for i in snap["selected"] if i < len(snap["items"])]
         ctrl_name = _preferred_control_name(shape)
         out: dict[str, Any] = {
             "status": "ok",
