@@ -309,6 +309,8 @@ def test_uno_read_probes_raise_on_disposal_and_default_otherwise():
         (r"<h1>Line\nTwo</h1>", 1, [{"level": 1, "text": "Line Two"}]),
         # Each line of a <pre> makes its own paragraph slot.
         ("<pre>l1\nl2</pre><p>c</p>", 3, []),
+        ("<pre><code>l1\nl2\n</code></pre><p>c</p>", 3, []),
+        (r"<pre>l1\nl2</pre><p>c</p>", 3, []),
     ],
 )
 def test_summarize_written_blocks_fixtures(html: str, expected_count: int, expected_headings: list[dict[str, Any]]) -> None:

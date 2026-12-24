@@ -1462,7 +1462,7 @@ def test_content_is_block_math_cases(content, expected):
 
 def test_block_slot_insert_offsets():
     """block_slot_insert_offsets shares _BlockLoStyleExtractor's slot walk and skips tables and text-box divs."""
-    from plugin.writer.html_import_styles import block_slot_insert_offsets
+    block_slot_insert_offsets = html_import_styles.block_slot_insert_offsets
 
     # Table before a framed paragraph must not consume a paragraph slot.
     table_html = "<p>Intro</p>\n<table><tr><td><p>Cell</p></td></tr></table>\n<p>Framed</p><p>Tail</p>"
@@ -1506,12 +1506,19 @@ def test_block_slot_insert_offsets():
     ]
 
     # Extra lines in a <pre> take None offsets so the following block stays aligned.
-    pre_html = "<pre>l1\nl2</pre><p>c</p>"
-    pre_offsets, pre_table = block_slot_insert_offsets(pre_html)
-    assert pre_table is False
-    assert len(pre_offsets) == 3
-    assert pre_offsets[1] is None
-    assert pre_offsets[2] is not None and pre_html[pre_offsets[2] : pre_offsets[2] + 1] == "c"
+    for pre_html in (
+        "<pre>l1\nl2</pre><p>c</p>",
+        "<pre><code>l1\nl2\n</code></pre><p>c</p>",
+        r"<pre>l1\nl2</pre><p>c</p>",
+    ):
+        pre_offsets, pre_table = block_slot_insert_offsets(pre_html)
+        assert pre_table is False, pre_html
+        assert len(pre_offsets) == 3, (pre_html, pre_offsets)
+        assert pre_offsets[1] is None, (pre_html, pre_offsets)
+        assert pre_offsets[2] is not None and pre_html[pre_offsets[2] : pre_offsets[2] + 1] == "c", (
+            pre_html,
+            pre_offsets,
+        )
 
 
 def test_fill_host_styles_names_only_plain_blocks() -> None:
@@ -1568,7 +1575,7 @@ def test_first_block_layout_requires_single_list() -> None:
 
 def test_extract_block_lo_styles_records_block_alignment() -> None:
     """Own block alignment follows LibreOffice's rules and yields to data-lo-para and bare text."""
-    from plugin.writer.html_import_styles import extract_block_lo_styles
+    extract = html_import_styles.extract_block_lo_styles
 
     # align= beats CSS text-align; <li>, <hr>, and hyphenated unknown CSS values record nothing.
     html = (
@@ -1578,13 +1585,13 @@ def test_extract_block_lo_styles_records_block_alignment() -> None:
         '<p style="text-align:left; text-align:justify">Two</p>'
         '<p style="text-align:justify-all">Three</p>'
     )
-    recs = extract_block_lo_styles(html).records
+    recs = extract(html).records
     assert [r.align for r in recs] == ["right", None, None, "justify", None]
     assert [r.has_attrs() for r in recs] == [True, False, False, True, False]
 
     # Child <p align="center"> merges into parent blockquote's slot while keeping parent's data-lo-para margin.
     quoted = '<blockquote data-lo-para="margin-left:1cm"><p align="center">Q</p></blockquote>'
-    q_recs = extract_block_lo_styles(quoted).records
+    q_recs = extract(quoted).records
     assert len(q_recs) == 1
     assert q_recs[0].align == "center"
     assert q_recs[0].para == "margin-left:1cm"
@@ -1592,51 +1599,57 @@ def test_extract_block_lo_styles_records_block_alignment() -> None:
 
     # A text-align in data-lo-para stays first in para_css(), so parse_data_lo_para keeps it.
     explicit = '<p data-lo-para="text-align:right" align="center">E</p>'
-    e_rec = extract_block_lo_styles(explicit).records[0]
+    e_rec = extract(explicit).records[0]
     assert e_rec.align == "center"
     assert e_rec.para_css() == "text-align:right; text-align:center"
 
     # Bare text before a block creates a paragraph with no slot, so later blocks record no alignment.
     loose = 'Intro<h1 align="center">T</h1>'
-    assert [r.align for r in extract_block_lo_styles(loose).records] == [None]
+    assert [r.align for r in extract(loose).records] == [None]
 
     # Each line of a <pre> gets its own slot so the following block's alignment stays aligned.
-    assert [r.align for r in extract_block_lo_styles('<pre>l1\nl2</pre><p align="center">c</p>').records] == [
-        None,
-        None,
-        "center",
-    ]
-    assert [r.align for r in extract_block_lo_styles('<pre>\nx\n</pre><p align="center">c</p>').records] == [
-        None,
-        "center",
-    ]
-    assert [r.align for r in extract_block_lo_styles('<pre>\r\nx\r\n</pre><p align="center">c</p>').records] == [
-        None,
-        "center",
-    ]
-    assert [r.align for r in extract_block_lo_styles('<pre>l1\r\nl2</pre><p align="center">c</p>').records] == [
-        None,
-        None,
-        "center",
-    ]
-    assert [r.align for r in extract_block_lo_styles('<pre>l1<br><br>l2</pre><p align="center">c</p>').records] == [
-        None,
-        None,
-        None,
-        "center",
-    ]
-    assert [r.align for r in extract_block_lo_styles('<pre>l1\n<br>l2</pre><p align="center">c</p>').records] == [
-        None,
-        None,
-        "center",
-    ]
+    pre_cases: tuple[tuple[str, list[str | None]], ...] = (
+        ('<pre>l1\nl2</pre><p align="center">c</p>', [None, None, "center"]),
+        ('<pre>\nx\n</pre><p align="center">c</p>', [None, "center"]),
+        ('<pre>\r\nx\r\n</pre><p align="center">c</p>', [None, "center"]),
+        ('<pre>l1\r\nl2</pre><p align="center">c</p>', [None, None, "center"]),
+        ('<pre>l1<br><br>l2</pre><p align="center">c</p>', [None, None, None, "center"]),
+        ('<pre>l1\n<br>l2</pre><p align="center">c</p>', [None, None, "center"]),
+        ('<pre><code>l1\nl2\n</code></pre><p align="center">c</p>', [None, None, "center"]),
+        ('<pre><code>\nl1\nl2\n</code></pre><p align="center">c</p>', [None, None, None, "center"]),
+        ('<pre>\n<code>l1\nl2\n</code>\n</pre><p align="center">c</p>', [None, None, None, "center"]),
+        ('<pre><br>l1</pre><p align="center">c</p>', [None, "center"]),
+        ('<pre><br><br>l1</pre><p align="center">c</p>', [None, None, "center"]),
+        ('<pre><br> l1</pre><p align="center">c</p>', [None, "center"]),
+        ('<pre>l1\n<br><br>l2</pre><p align="center">c</p>', [None, None, None, "center"]),
+        ('<pre>l1\n<br></pre><p align="center">c</p>', [None, None, "center"]),
+        ('<pre>l1<br></pre><p align="center">c</p>', [None, None, "center"]),
+        ('<pre><span\nclass="k">l1</span>\nl2</pre><p align="center">c</p>', [None, None, "center"]),
+        ('<pre><!-- a\nb -->l1\nl2</pre><p align="center">c</p>', [None, None, "center"]),
+        ('<pre><!-- a -->\nl1</pre><p align="center">c</p>', [None, None, "center"]),
+        ('<pre>   </pre><p align="center">c</p>', [None, "center"]),
+        ('<pre>l1\n   </pre><p align="center">c</p>', [None, None, "center"]),
+        ('<pre></pre><p align="center">c</p>', ["center"]),
+        ('<pre>\n</pre><p align="center">c</p>', ["center"]),
+        ('<pre>\n\n</pre><p align="center">c</p>', [None, "center"]),
+        ('<pre>l1\nl2<p align="center">c</p>', [None, None, "center"]),
+        ('<ul><li><pre>l1\nl2</li><li><p align="center">c</p></li></ul>', [None, None, "center"]),
+        (r'<pre>l1\nl2</pre><p align="center">c</p>', [None, None, "center"]),
+        (r'<pre>l1&#92;nl2</pre><p align="center">c</p>', [None, "center"]),
+    )
+    for sample, expected_align in pre_cases:
+        assert [r.align for r in extract(sample).records] == expected_align, sample
+
+    # Unclosed <pre> at EOF still records its continuation line.
+    eof_recs = extract('<pre data-lo-style="PreformattedText">l1\nl2').records
+    assert [r.style for r in eof_recs] == ["PreformattedText", "PreformattedText"]
 
 
 def test_extract_block_lo_styles_pre_in_list_keeps_list_attrs_on_first_line() -> None:
     """Continuation lines of a <pre> inside an <li> keep in_list without duplicating list_* attributes."""
-    from plugin.writer.html_import_styles import extract_block_lo_styles
-
-    recs = extract_block_lo_styles('<ol><li data-lo-list-level="0"><pre>l1\nl2</pre></li></ol>').records
+    recs = html_import_styles.extract_block_lo_styles(
+        '<ol><li data-lo-list-level="0"><pre>l1\nl2</pre></li></ol>'
+    ).records
     assert len(recs) == 2
     assert [r.in_list for r in recs] == [True, True]
     assert [r.list_level for r in recs] == [0, None]

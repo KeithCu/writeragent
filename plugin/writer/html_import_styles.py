@@ -299,8 +299,10 @@ class BlockRecord:
 _TEXT_SLOT = "#text"
 # Slot tag of each paragraph after the first that the lines of a <pre> make.
 _PRE_LINE_SLOT = "#pre-line"
-# A <br> right after a newline makes no further paragraph (SwHTMLParser::NextToken, LINEBREAK, swhtml.cxx).
-_PRE_BREAK_RE = re.compile(r"\n(?:<br\b[^>]*>)?|<br\b", re.IGNORECASE)
+# Line breaks inside <pre>: CR/LF (HTMLParser::GetNextToken, parhtml.cxx) and, before
+# expand_escapes runs (convert_charrefs=False), literal \n sequences that prep_import_html expands.
+_PRE_NL_RE = re.compile(r"\r\n|\r|\n")
+_PRE_NL_WITH_ESCAPE_RE = re.compile(r"\r\n|\r|\n|\\n")
 
 
 @final
@@ -347,17 +349,94 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
         self._open: list[_OpenBlock] = []
         self._box_next: bool = False
         self._box_div_depth: int = 0
-        # Index in self._out where the open <pre>'s body begins.
-        self._pre_start: int = 0
+        # Open <pre> state mirroring HTMLParser::FilterPRE (parhtml.cxx) and SwHTMLParser::NextToken
+        # (swhtml.cxx): base slot index, bPre_IgnoreNewPara, whether the current line has content,
+        # and whether a break left a pending empty paragraph that closes without adding a slot.
+        self._pre_slot: int | None = None
+        self._pre_ignore_first: bool = False
+        self._pre_line_has_content: bool = False
+        self._pre_pending_break: bool = False
         # Content outside any block makes a paragraph that has no slot.
         self.loose_content: bool = False
 
     def _in_nested_container(self) -> bool:
         return self._table_depth > 0 or self._box_div_depth > 0
 
+    def _in_pre(self) -> bool:
+        return self._pre_slot is not None and not self._in_nested_container()
+
+    def _append_pre_slot(self) -> None:
+        assert self._pre_slot is not None
+        base = self.records[self._pre_slot]
+        # Copy only paragraph-level metadata; copying list_* would number every line of a <pre> inside <li>.
+        self.records.append(
+            BlockRecord(
+                style=base.style,
+                para=base.para,
+                align=base.align,
+                in_list=base.in_list,
+                list_no=base.list_no,
+                filled=True,
+            )
+        )
+        self._on_slot_created(len(self.records) - 1, _PRE_LINE_SLOT, None)
+
+    def _pre_add_content(self) -> None:
+        self._pre_ignore_first = False
+        if self._pre_pending_break:
+            self._append_pre_slot()
+            self._pre_pending_break = False
+        else:
+            self.records[-1].filled = True
+        self._pre_line_has_content = True
+
+    def _pre_break(self, *, is_br: bool) -> None:
+        # FilterPRE (parhtml.cxx:1646-1651, :1812) ignores a leading NEWPARA/LINEBREAK right after <pre>;
+        # SwHTMLParser::NextToken (swhtml.cxx:1510-1519) ignores LINEBREAK on an empty paragraph.
+        if self._pre_ignore_first:
+            self._pre_ignore_first = False
+            return
+        if is_br and not self._pre_line_has_content:
+            return
+        if self._pre_pending_break:
+            self._append_pre_slot()
+        else:
+            self.records[-1].filled = True
+        self._pre_pending_break = True
+        self._pre_line_has_content = False
+
+    def _pre_handle_br(self, raw: str) -> None:
+        self._pre_break(is_br=True)
+        # hold_line_breaks (html_import_prep.py) puts a filler token after a <br> followed by
+        # '<', ' ', or end-of-input, which fills the current <pre> line.
+        after = self.rawdata[self._raw_pos + len(raw) : self._raw_pos + len(raw) + 1]
+        if after in ("", "<", " "):
+            self._pre_add_content()
+
+    def _note_start_tag(self, t: str, raw: str) -> None:
+        if self._in_pre():
+            if t == "br":
+                self._pre_handle_br(raw)
+            elif t in _CONTENT_TAGS:
+                self._pre_add_content()
+            elif t != "table" and t not in xhtml_post.BLOCK_TAGS:
+                self._pre_ignore_first = False
+        elif t in _CONTENT_TAGS:
+            self._mark_filled()
+
+    def _pop_block(self, item: _OpenBlock) -> None:
+        if item.tag == "pre":
+            self._pre_slot = None
+            self._pre_ignore_first = False
+            self._pre_line_has_content = False
+            self._pre_pending_break = False
+        self._on_block_popped(item)
+
     def handle_comment(self, data: str) -> None:
         if data.strip() == "Next 'div' was a 'draw:text-box'.":
             self._box_next = True
+        if self._in_pre():
+            self._pre_ignore_first = False
         super().handle_comment(data)
 
     @staticmethod
@@ -502,6 +581,14 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
 
     def handle_data(self, data: str) -> None:
         super().handle_data(data)
+        if self._in_pre():
+            pattern = _PRE_NL_RE if self.convert_charrefs else _PRE_NL_WITH_ESCAPE_RE
+            for idx, part in enumerate(pattern.split(data)):
+                if idx > 0:
+                    self._pre_break(is_br=False)
+                if part:
+                    self._pre_add_content()
+            return
         if data.strip(" \t\r\n\f"):
             if self._open and self._innermost_slot() is None and not self._in_nested_container():
                 # Text directly in a transparent <div> makes a paragraph of its own.
@@ -513,16 +600,21 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
 
     def handle_entityref(self, name: str) -> None:
         super().handle_entityref(name)
-        self._mark_filled()
+        if self._in_pre():
+            self._pre_add_content()
+        else:
+            self._mark_filled()
 
     def handle_charref(self, name: str) -> None:
         super().handle_charref(name)
-        self._mark_filled()
+        if self._in_pre():
+            self._pre_add_content()
+        else:
+            self._mark_filled()
 
     def _close_para_level(self) -> None:
         while self._open and self._open[-1].tag in self._PARA_LEVEL:
-            popped = self._open.pop()
-            self._on_block_popped(popped)
+            self._pop_block(self._open.pop())
 
     def _emit_hr(self, attrs: list[tuple[str, str | None]], raw: str) -> None:
         self._close_para_level()
@@ -550,8 +642,7 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
                 self._box_div_depth = 1
                 self._out.append(_strip_data_lo_attrs(raw))
                 return
-        if t in _CONTENT_TAGS:
-            self._mark_filled()
+        self._note_start_tag(t, raw)
         if t == "table":
             self._table_depth += 1
             para = self._para_of(attrs)
@@ -586,7 +677,10 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
         self._open.append(_OpenBlock(t, False, slot_idx))
         self._out.append(_strip_data_lo_attrs(raw))
         if t == "pre":
-            self._pre_start = len(self._out)
+            self._pre_slot = slot_idx
+            self._pre_ignore_first = True
+            self._pre_line_has_content = False
+            self._pre_pending_break = False
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         raw = self.get_starttag_text() or ("<%s/>" % tag)
@@ -603,8 +697,7 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
             if t == "div":
                 self._out.append(_strip_data_lo_attrs(raw))
                 return
-        if t in _CONTENT_TAGS:
-            self._mark_filled()
+        self._note_start_tag(t, raw)
         if self._table_depth == 0 and t == "hr":
             self._emit_hr(attrs, raw)
         elif self._table_depth == 0 and self._is_block(t, attrs):
@@ -635,39 +728,18 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
             # Pop up to and including the matching open element (tolerates an omitted </p>).
             for idx in range(len(self._open) - 1, -1, -1):
                 if self._open[idx].tag == t:
-                    if t == "pre" and (slot_idx := self._open[idx].slot_index) is not None:
-                        base = self.records[slot_idx]
-                        # Normalize CRLF/CR (HTMLParser::GetNextToken, parhtml.cxx) and drop one outer newline
-                        # on each end, neither of which creates a paragraph in StarWriter import.
-                        body = (
-                            "".join(self._out[self._pre_start:])
-                            .replace("\r\n", "\n")
-                            .replace("\r", "\n")
-                            .removeprefix("\n")
-                            .removesuffix("\n")
-                        )
-                        for _match in _PRE_BREAK_RE.finditer(body):
-                            self.records.append(
-                                BlockRecord(
-                                    style=base.style,
-                                    para=base.para,
-                                    align=base.align,
-                                    in_list=base.in_list,
-                                    list_no=base.list_no,
-                                    filled=True,
-                                )
-                            )
-                            self._on_slot_created(len(self.records) - 1, _PRE_LINE_SLOT, None)
                     for item in reversed(self._open[idx:]):
-                        self._on_block_popped(item)
+                        self._pop_block(item)
                     del self._open[idx:]
                     break
+        elif self._in_pre():
+            self._pre_ignore_first = False
         self._out.append("</%s>" % tag)
 
     def close(self) -> None:
         super().close()
         for item in reversed(self._open):
-            self._on_block_popped(item)
+            self._pop_block(item)
         self._open.clear()
 
 

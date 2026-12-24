@@ -902,6 +902,38 @@ def test_block_own_alignment_survives_formatted_target_without_shifting_later_sl
             {"l2": 1, "c": 3},
         ),
         (
+            "pre_fenced_code_search_no_shift",
+            _seed_standard,
+            {
+                "target": "search",
+                "old_content": "Old",
+                "content": '<pre><code>l1\nl2\n</code></pre><p align="center">c</p>',
+            },
+            {"l2": None, "c": 3},
+        ),
+        (
+            "pre_spaces_only_no_shift",
+            _seed_standard,
+            {"target": "full_document", "content": '<pre>   </pre><p align="center">c</p>'},
+            {"   ": None, "c": 3},
+        ),
+        (
+            "pre_escaped_nl_search_no_shift",
+            _seed_standard,
+            {
+                "target": "search",
+                "old_content": "Old",
+                "content": r'<pre>l1\nl2</pre><p align="center">c</p>',
+            },
+            {"l2": None, "c": 3},
+        ),
+        (
+            "pre_escaped_nl_full_document_restores_host_align",
+            _seed_pre_right_and_standard,
+            {"target": "full_document", "content": r'<pre>l1\nl2</pre><p align="center">c</p>'},
+            {"l2": 1, "c": 3},
+        ),
+        (
             "bare_text_no_shift",
             _seed_standard,
             {"target": "full_document", "content": 'Intro<h1 align="center">T</h1>'},
