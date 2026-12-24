@@ -27,8 +27,18 @@
   var languageCompartment = null;
   var themeCompartment = null;
   var readOnlyCompartment = null;
+  var indentCompartment = null;
   var changeCallbacks = [];
   var currentLang = "python";
+
+  // Python rejects a block that mixes tabs and spaces, so Enter and Tab must add what the
+  // loaded code already uses: a tab when more lines start with a tab than with a space
+  // (converted =PY() code), else four spaces.
+  function indentUnitFor(CM, text) {
+    var tabs = (text || "").match(/^\t/gm) || [];
+    var spaces = (text || "").match(/^ /gm) || [];
+    return CM.indentUnit.of(tabs.length > spaces.length ? "\t" : "    ");
+  }
 
   function getLanguageExtension(CM, lang) {
     if (lang === "latex") {
@@ -108,6 +118,7 @@
         languageCompartment = new CM.Compartment();
         themeCompartment = new CM.Compartment();
         readOnlyCompartment = new CM.Compartment();
+        indentCompartment = new CM.Compartment();
 
         function completionSource(context) {
           if (currentLang === "latex" || !opts.getCompletions) {
@@ -157,7 +168,7 @@
         var extensions = [
           CM.basicSetup,
           CM.keymap.of([CM.indentWithTab]),
-          CM.indentUnit.of("    "),
+          indentCompartment.of(indentUnitFor(CM, opts.value)),
           languageCompartment.of(getLanguageExtension(CM, opts.language)),
           themeCompartment.of([]),
           readOnlyCompartment.of([]),
@@ -193,9 +204,11 @@
       return view ? view.state.doc.toString() : "";
     },
     setValue: function (text) {
-      if (view) {
+      var CM = window.CM6 || (typeof CM6 !== "undefined" ? CM6 : null);
+      if (view && CM) {
         view.dispatch({
-          changes: { from: 0, to: view.state.doc.length, insert: text || "" }
+          changes: { from: 0, to: view.state.doc.length, insert: text || "" },
+          effects: indentCompartment.reconfigure(indentUnitFor(CM, text))
         });
       }
     },

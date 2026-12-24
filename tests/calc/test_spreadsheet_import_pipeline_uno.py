@@ -6,11 +6,20 @@
 
 from __future__ import annotations
 
+import os
+import tempfile
+
+import uno
 from com.sun.star.lang import Locale
 from com.sun.star.table import CellAddress
 
+from plugin.calc.python.formula_edit import PyFormula
+from plugin.framework.config import save
+from plugin.framework.uno_context import create_property_value, get_desktop
+from plugin.scripting.session_manager import python_session_mode
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import skip_if_py_worker_unavailable, with_native_doc
+from tests.testing_utils import TestingFactory
 
 
 def _run_conversion(doc, _ctx, **kwargs):
@@ -390,9 +399,6 @@ def test_paired_statistics_skip_text_and_empty_cells(ctx, doc):
 @native_test
 @with_native_doc("calc")
 def test_convert_input_names_isolated_mode(ctx, doc):
-    from plugin.calc.python.formula_edit import PyFormula
-    from plugin.framework.config import save
-
     save({"scripting.python_session_mode": "isolated"})
     try:
         sheet = doc.getCurrentController().getActiveSheet()
@@ -416,3 +422,146 @@ def test_convert_input_names_isolated_mode(ctx, doc):
             assert target.getCellRangeByName(f"C{row}").getValue() == sheet.getCellRangeByName(f"C{row}").getValue()
     finally:
         save({"scripting.python_session_mode": "isolated"})
+
+
+@native_test
+@with_native_doc("calc")
+def test_top_level_if_is_a_block_with_calcs_values(ctx, doc):
+    prior_mode = python_session_mode()
+    save({"scripting.python_session_mode": "isolated"})
+    try:
+        sheet = doc.getCurrentController().getActiveSheet()
+        sheet.getCellRangeByName("A1:D4").setDataArray(
+            (
+                ("Sales", "Bonus", "Fruit", "Spare"),
+                (120000.0, 10.0, "Apple", ""),
+                (70000.0, 20.0, "Steak", ""),
+                (10.0, 30.0, "Rock", ""),
+            )
+        )
+        for row in range(2, 5):
+            sheet.getCellRangeByName(f"F{row}").setFormula(
+                f"=IF(A{row}>100000;A{row}*0.15+B{row}*0.05;IF(A{row}>50000;A{row}*0.1+B{row}*0.03;A{row}*0.05))"
+            )
+            sheet.getCellRangeByName(f"G{row}").setFormula(f'=IFS(C{row}="Apple";"Fruit";C{row}="Steak";"Meat")')
+            sheet.getCellRangeByName(f"H{row}").setFormula(f"=IF(A{row}>50000;ABS(B{row}))")
+            sheet.getCellRangeByName(f"I{row}").setFormula(f"=IF(A{row}>50000;D{row};ABS(B{row}))")
+        doc.calculateAll()
+
+        res = _run_conversion(doc, ctx, scope="sheet", output_mode="new_sheet", vectorize=False, verify=True)
+        if res["failed_verifications"]:
+            skip_if_py_worker_unavailable(doc, sheet)
+            assert res["failed_verifications"] == [], res["failed_verifications"]
+
+        assert len(res["report"]["converted"]) == 12, res["report"]
+        target = doc.getSheets().getByName("PythonImport")
+        parsed = PyFormula.parse(target.getCellRangeByName("F2").getFormula())
+        assert parsed is not None
+        assert parsed.code == (
+            "sales, bonus = data\n"
+            "if sales > 100000:\n"
+            "\tsales * 0.15 + bonus * 0.05\n"
+            "elif sales > 50000:\n"
+            "\tsales * 0.1 + bonus * 0.03\n"
+            "else:\n"
+            "\tsales * 0.05"
+        )
+        for col in "FGHI":
+            for row in range(2, 5):
+                addr = f"{col}{row}"
+                expected_cell = sheet.getCellRangeByName(addr)
+                actual_cell = target.getCellRangeByName(addr)
+                assert (actual_cell.getString(), actual_cell.getValue(), actual_cell.getError()) == (
+                    expected_cell.getString(),
+                    expected_cell.getValue(),
+                    expected_cell.getError(),
+                ), addr
+
+        res_expr = _run_conversion(
+            doc,
+            ctx,
+            scope="sheet",
+            output_mode="new_sheet",
+            vectorize=False,
+            verify=True,
+            statements=False,
+        )
+        assert res_expr["failed_verifications"] == [], res_expr["failed_verifications"]
+        target_expr = doc.getSheets().getByName("PythonImport 2")
+        parsed_expr = PyFormula.parse(target_expr.getCellRangeByName("F2").getFormula())
+        assert parsed_expr is not None
+        assert "if sales > 100000:" not in parsed_expr.code
+        assert "sales * 0.15 + bonus * 0.05 if sales > 100000" in parsed_expr.code
+        expected_f2 = sheet.getCellRangeByName("F2")
+        actual_f2 = target_expr.getCellRangeByName("F2")
+        assert (actual_f2.getString(), actual_f2.getValue(), actual_f2.getError()) == (
+            expected_f2.getString(),
+            expected_f2.getValue(),
+            expected_f2.getError(),
+        )
+    finally:
+        save({"scripting.python_session_mode": prior_mode})
+
+
+@native_test
+@with_native_doc("calc")
+def test_tab_indented_if_block_survives_ods_and_xlsx_reload(ctx, doc):
+    prior_mode = python_session_mode()
+    save({"scripting.python_session_mode": "isolated"})
+    try:
+        sheet = doc.getCurrentController().getActiveSheet()
+        sheet.getCellRangeByName("A1:B4").setDataArray(
+            (
+                ("Sales", "Bonus"),
+                (120000.0, 20.0),
+                (70000.0, 10.0),
+                (10.0, -30.0),
+            )
+        )
+        for row in range(2, 5):
+            sheet.getCellRangeByName(f"F{row}").setFormula(
+                f"=IF(A{row}>50000;IF(B{row}>15;A{row}*0.1;A{row}*0.15);ABS(B{row}))"
+            )
+        doc.calculateAll()
+
+        res = _run_conversion(doc, ctx, scope="sheet", output_mode="new_sheet", vectorize=False, verify=True)
+        if res["failed_verifications"]:
+            skip_if_py_worker_unavailable(doc, sheet)
+            assert res["failed_verifications"] == [], res["failed_verifications"]
+
+        target = doc.getSheets().getByName("PythonImport")
+        parsed_f2 = PyFormula.parse(target.getCellRangeByName("F2").getFormula())
+        assert parsed_f2 is not None
+        assert "\n\t\t" in parsed_f2.code, parsed_f2.code
+
+        def _snapshot(ws):
+            return {
+                f"F{r}": (
+                    ws.getCellRangeByName(f"F{r}").getFormula(),
+                    ws.getCellRangeByName(f"F{r}").getString(),
+                    ws.getCellRangeByName(f"F{r}").getValue(),
+                    ws.getCellRangeByName(f"F{r}").getError(),
+                )
+                for r in range(2, 5)
+            }
+
+        live = _snapshot(target)
+        desktop = get_desktop(ctx)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for ext, filter_name in (("ods", "calc8"), ("xlsx", "Calc MS Excel 2007 XML")):
+                url = uno.systemPathToFileUrl(os.path.join(tmpdir, f"tabs.{ext}"))
+                doc.storeToURL(url, (create_property_value("FilterName", filter_name),))
+                reloaded = desktop.loadComponentFromURL(
+                    url,
+                    "_blank",
+                    0,
+                    (create_property_value("Hidden", True),),
+                )
+                try:
+                    reloaded.calculateAll()
+                    reloaded_target = reloaded.getSheets().getByName("PythonImport")
+                    assert _snapshot(reloaded_target) == live, ext
+                finally:
+                    TestingFactory.close_doc(reloaded)
+    finally:
+        save({"scripting.python_session_mode": prior_mode})

@@ -165,6 +165,13 @@ def supported_para_names(para: Any, names: Sequence[str]) -> tuple[str, ...]:
     return tuple(n for n in names if info.hasPropertyByName(n))
 
 
+_TYPED_SEQUENCE_PROPS = {
+    "ParaTabStops": "[]com.sun.star.style.TabStop",
+    "CharInteropGrabBag": "[]com.sun.star.beans.PropertyValue",
+    "ParaInteropGrabBag": "[]com.sun.star.beans.PropertyValue",
+}
+
+
 def set_para_props(target: Any, props: Mapping[str, Any]) -> None:
     """Write *props* onto *target* in one ``setPropertyValues`` call.
 
@@ -173,14 +180,16 @@ def set_para_props(target: Any, props: Mapping[str, Any]) -> None:
     ``PageNumberOffset`` behaves like two writes in that order. A rejected value raises
     and none of the batch is set.
 
-    ``ParaTabStops`` is passed as a typed ``[]TabStop`` because
-    ``SvxTabStopItem::PutValue`` (``editeng/source/items/paraitem.cxx``) rejects a
-    ``[]any``. ``uno.invoke`` keeps the nested ``uno.Any`` typed before LibreOffice 26.8.
+    Sequence-typed properties in ``_TYPED_SEQUENCE_PROPS`` (``ParaTabStops`` as ``[]TabStop``
+    for ``SvxTabStopItem::PutValue`` in ``editeng/source/items/paraitem.cxx``, and
+    ``CharInteropGrabBag`` / ``ParaInteropGrabBag`` as ``[]PropertyValue``) are wrapped with
+    ``uno_any`` because Writer rejects an untyped ``[]any``. ``uno.invoke`` keeps the nested
+    ``uno.Any`` typed before LibreOffice 26.8.
     """
     if not props:
         return
     values = tuple(
-        uno_any("[]com.sun.star.style.TabStop", v) if n == "ParaTabStops" else v
+        uno_any(_TYPED_SEQUENCE_PROPS[n], v) if n in _TYPED_SEQUENCE_PROPS else v
         for n, v in props.items()
     )
     uno.invoke(target, "setPropertyValues", cast("Any", (tuple(props), values)))
@@ -302,13 +311,13 @@ def restore_host_para_props(
     A paragraph whose style differs from the old paragraph's does not regain the old
     paragraph's properties, though stamped attributes it did not ask for are still cleared.
     A name set by that block's ``data-lo-para`` wins. A centered formula-only paragraph
-    keeps its ``ParaAdjust``, like a ``data-lo-para`` name. A name the new paragraph already holds
-    directly is kept when its value differs from *stamped*; *stamped* holds the import
-    target's direct ``ABSORB_PARA_PROPERTIES`` attributes, which reach every imported
-    paragraph via ``SwHTMLParser::SetTextCollAttrs`` (``sw/source/filter/html/swhtml.cxx:4835-4856``)
-    stamping and ``SwTextNode::MakeNewTextNode`` (``sw/source/core/txtnode/ndtxt.cxx:3117-3163``,
-    ``:3243``) copying, so only a value different from *stamped* came from the content, while
-    a stamped value absent from the mapped host is reset to default.
+    keeps its ``ParaAdjust``, like a ``data-lo-para`` name. A direct value already on the new
+    paragraph is kept when it differs from the old paragraph's value, from *stamped*, and from
+    the paragraph style's value. *stamped* holds the import target's direct
+    ``ABSORB_PARA_PROPERTIES`` attributes, which reach every imported paragraph via
+    ``SwHTMLParser::SetTextCollAttrs`` (``sw/source/filter/html/swhtml.cxx:4835-4856``) stamping
+    and ``SwTextNode::MakeNewTextNode`` (``sw/source/core/txtnode/ndtxt.cxx:3117-3163``,
+    ``:3243``) copying; a stamped value absent from the mapped host is reset to default.
 
     States are read once per paragraph because shared ``SfxPoolItem`` groups (such as
     ``RES_UL_SPACE`` and ``RES_BOX``) couple several UNO names; resetting a stamped name
@@ -335,7 +344,8 @@ def restore_host_para_props(
             para_idx += 1
             if host is None:
                 continue
-            same_style = para.getPropertyValue("ParaStyleName") == host.style
+            para_style = para.getPropertyValue("ParaStyleName")
+            same_style = para_style == host.style
             target_props = host.props if same_style else {}
             if not target_props and not stamped:
                 continue
@@ -374,18 +384,31 @@ def restore_host_para_props(
                 p for g in _SHARED_ITEM_GROUPS if g & (explicit_uno | reset_set) for p in g
             }
             writes: dict[str, Any] = {}
+            style_values: dict[str, Any] | None = None
             for name, value in target_props.items():
                 if name in explicit_uno:
                     continue
-                if name not in shared_with_touched and name in current and (
-                    current[name] == value or current[name] != stamped.get(name)
-                ):
-                    continue
+                if name not in shared_with_touched and name in current:
+                    if current[name] == value:
+                        continue
+                    if current[name] != stamped.get(name):
+                        if style_values is None:
+                            # Clearing one property of a shared item makes its siblings direct with their style's value.
+                            style_values = _style_values(model, para_style, tuple(current))
+                        if current[name] != style_values.get(name):
+                            continue
                 if name == "ParaBackColor":
                     set_paragraph_background(para, value)
                 else:
                     writes[name] = value
             set_para_props(para, writes)
+
+
+def _style_values(model: Any, style_name: str, names: tuple[str, ...]) -> dict[str, Any]:
+    """The values paragraph style *style_name* gives for *names*."""
+    style = model.getStyleFamilies().getByName("ParagraphStyles").getByName(style_name)
+    known = supported_para_names(style, names)
+    return dict(zip(known, style.getPropertyValues(known))) if known else {}
 
 
 def _direct_para_breaks(props: Mapping[str, Any]) -> list[tuple[str, str, int | None]]:

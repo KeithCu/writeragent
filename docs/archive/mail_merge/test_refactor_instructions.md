@@ -18,7 +18,7 @@ Consolidate test infrastructure by replacing manual mock setups, redundant `Mock
 ### `create_doc` notes
 
 - **Writer:** `content=` list of `ElementStub` paragraphs; `items=` style-family map for `getStyleFamilies()`.
-- **Calc:** prefer `data=` 2D grid; also `selection=`, `props=`, `command_values=`.
+- **Calc:** prefer `data=` 2D grid; also `selection=`, `props=`.
 - Native creation is **not** via `create_doc(env="native")` — use `create_native_doc(ctx, ...)` or `@with_native_doc`.
 
 ### `create_context` notes

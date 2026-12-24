@@ -26,6 +26,12 @@
   var pendingCode = "";
   var lastSaveSnapshot = null;
   var lastRunSnapshot = null;
+  // Track the text that was run so applyReplyMarkers skips a finished run's markers if a load
+  // during the run replaced the buffer with another script. Kept separate from lastRunSnapshot
+  // because Save during a run (and applyLoadMessage) clears lastRunSnapshot, which would drop
+  // markers for the same script.
+  var runCode = null;
+  var runBufferReplaced = false;
   var pendingMarkers = [];
   var ui = {};
   var defaultStatusOkText = "Saved.";
@@ -232,6 +238,7 @@
     lastRunSnapshot = null;
     var code = msg.code || "";
     pendingCode = code || "";
+    runBufferReplaced = runInFlight && pendingCode !== runCode;
     if (editor) {
       suppressDirty = true;
       editor.setValue(pendingCode);
@@ -386,9 +393,7 @@
                 }
                 var okText = msg.status_ok_text || defaultStatusOkText;
                 setStatus(okText, "ok");
-                if (editor && Array.isArray(msg.markers)) {
-                  editor.setMarkers(msg.markers);
-                }
+                applyReplyMarkers(msg);
               } else if (msg.type === "error") {
                 // Only the run's own reply (or an untagged frame) ends the run; a Save reply during a run keeps Stop.
                 if (!msg.action || msg.action === "run") {
@@ -399,9 +404,7 @@
                   setSavePendingLoad(false);
                 }
                 setStatus(formatErrorMessage(msg), "error");
-                if (editor && Array.isArray(msg.markers)) {
-                  editor.setMarkers(msg.markers);
-                }
+                applyReplyMarkers(msg);
               } else if (msg.type === "theme") {
                 applyTheme(msg);
               }
@@ -412,6 +415,16 @@
         pollInFlight = false;
       });
     }
+  }
+
+  function applyReplyMarkers(msg) {
+    if (!editor || !Array.isArray(msg.markers)) {
+      return;
+    }
+    if (runBufferReplaced && msg.action === "run") {
+      return;
+    }
+    editor.setMarkers(msg.markers);
   }
 
   function getEditorCode() {
@@ -470,6 +483,8 @@
       // A Run stores the buffer it sends, so an earlier Save's reply must not mark the buffer clean by matching the Save's text.
       lastSaveSnapshot = null;
       lastRunSnapshot = captureSnapshot(code);
+      runCode = code;
+      runBufferReplaced = false;
       window.pywebview.api.notify_run(code, sessionId, currentMode, sessionTarget);
       setRunButtonRunning(true);
       setStatus(t("running", "Running…"), "");

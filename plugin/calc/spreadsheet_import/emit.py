@@ -22,7 +22,7 @@ from plugin.calc.spreadsheet_import.pretty import named_code, readable_code
 from plugin.calc.spreadsheet_import.preserve import normalized_py_formula
 from plugin.calc.spreadsheet_import.range_clip import clip_workbook_data_ranges
 from plugin.calc.spreadsheet_import.table_refs import resolve_this_row
-from plugin.calc.spreadsheet_import.translate import MAX_CODE_CHARS, translate_formula
+from plugin.calc.spreadsheet_import.translate import MAX_CODE_CHARS, TranslationError, translate_formula
 from plugin.calc.spreadsheet_import.vectorize import detect_vectorized_columns
 
 if TYPE_CHECKING:
@@ -38,12 +38,20 @@ def emit_py_formula(
     data_ranges: list[str],
     *,
     names: Sequence[str | None] = (),
+    statements: bool = True,
     sheet_bounds: dict[str, tuple[int, int]] | None = None,
     current_sheet: str | None = None,
 ) -> str:
-    """Build canonical ``=PY("…"; ranges…)``, laid out to read and with *names* on the first line when they fit."""
+    """Build canonical ``=PY("…"; ranges…)``, laid out to read and with *names* on the first line when they fit.
+
+    An IF that gives the cell its value is written as an if block unless *statements* is false.
+    Raises ``TranslationError("CODE_TOO_LONG", ...)`` when the if block does not fit Calc's string limit.
+    """
     clipped = clip_workbook_data_ranges(data_ranges, sheet_bounds=sheet_bounds, current_sheet=current_sheet)
-    return PyFormula.compose(named_code(code, names, MAX_CODE_CHARS) or readable_code(code, MAX_CODE_CHARS), clipped)
+    text = named_code(code, names, MAX_CODE_CHARS, statements=statements) or readable_code(code, MAX_CODE_CHARS, statements=statements)
+    if text is None:
+        raise TranslationError("CODE_TOO_LONG", "the if block is longer than a Calc string allows")
+    return PyFormula.compose(text, clipped)
 
 
 def _translate_or_none(addr: str, formula: str, model: SheetModel, text_cells: set[str]) -> TranslationResult | None:
@@ -66,6 +74,7 @@ def build_converted_output_model(
     vectorize: bool,
     sheet_bounds: dict[str, tuple[int, int]] | None = None,
     read_labels: LabelReader | None = None,
+    statements: bool = True,
 ) -> tuple[dict[str, str], ConversionReport]:
     """The new formula of each cell that changes (translated, or an existing ``=PY()`` normalized), and the report."""
     report = ConversionReport()
@@ -135,10 +144,20 @@ def build_converted_output_model(
                 # A formula with no function call (=A1*2, =B3) stays native Calc; it is not a skip.
                 _pass_through(addr, None)
             elif translation.ok and translation.code and translation.data_ranges is not None:
-                formulas[addr] = emit_py_formula(translation.code, translation.data_ranges, names=names.get(addr, ()), sheet_bounds=sheet_bounds, current_sheet=model.sheet_name)
+                formulas[addr] = emit_py_formula(
+                    translation.code,
+                    translation.data_ranges,
+                    names=names.get(addr, ()),
+                    statements=statements,
+                    sheet_bounds=sheet_bounds,
+                    current_sheet=model.sheet_name,
+                )
                 report.converted.append(addr)
             else:
                 _pass_through(addr, translation.reason or "UNSUPPORTED_FUNCTION", translation.function)
+        except TranslationError as exc:
+            # An if block over Calc's string limit stays native, reported like code the translator found too long.
+            _pass_through(addr, exc.reason)
         except Exception:
             # Per-cell emit failure (e.g. range_clip / PyFormula) must not abort the sheet.
             log.exception("build_converted_output_model: cell %s failed", addr)
