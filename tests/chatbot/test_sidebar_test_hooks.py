@@ -1105,9 +1105,6 @@ def _deck_switch_doc(
         def isActive(self) -> bool:
             return True
 
-        def activate(self, _on: bool) -> None:
-            events.append("activate")
-
         def getPanels(self) -> _Panels:
             return _Panels()
 
@@ -1127,12 +1124,6 @@ def _deck_switch_doc(
         def isVisible(self) -> bool:
             return visible
 
-        def showDecks(self, _on: bool) -> None:
-            events.append("showDecks")
-
-        def setVisible(self, _on: bool) -> None:
-            events.append("setVisible")
-
         def getDecks(self) -> _Decks:
             return _Decks()
 
@@ -1146,7 +1137,6 @@ def _reshow_deck_doc(
     *,
     deck_present: Callable[[], bool],
     deck_active: Callable[[], bool],
-    on_show: Callable[[], None] | None = None,
 ) -> Any:
     """Sidebar whose deck appears and becomes active when the caller says so."""
 
@@ -1167,9 +1157,6 @@ def _reshow_deck_doc(
         def isActive(self) -> bool:
             return deck_active()
 
-        def activate(self, _on: bool) -> None:
-            events.append("activate")
-
         def getPanels(self) -> _Panels:
             events.append("getPanels")
             return _Panels()
@@ -1188,11 +1175,6 @@ def _reshow_deck_doc(
         def isVisible(self) -> bool:
             return True
 
-        def showDecks(self, _on: bool) -> None:
-            events.append("showDecks")
-            if on_show is not None:
-                on_show()
-
         def getDecks(self) -> _Decks:
             return _Decks()
 
@@ -1201,10 +1183,12 @@ def _reshow_deck_doc(
     return SimpleNamespace(RuntimeUID="late-deck", getCurrentController=lambda: controller)
 
 
-def _dispatch_ctx(events: list[str]) -> Any:
+def _dispatch_ctx(events: list[str], on_show: Callable[[], None] | None = None) -> Any:
     class _Helper:
         def executeDispatch(self, *_args: Any) -> None:
             events.append("dispatch")
+            if on_show is not None:
+                on_show()
 
     class _Smgr:
         def createInstanceWithContext(self, _name: str, _ctx: Any) -> _Helper:
@@ -1243,11 +1227,11 @@ def _pin_deck_switch_clock(monkeypatch: Any, events: list[str], sleeps: list[flo
 @pytest.mark.parametrize("visible", [True, False])
 @pytest.mark.parametrize("by_name", [True, False])
 def test_deck_switch_idles_before_one_panel_lookup(monkeypatch: Any, visible: bool, by_name: bool) -> None:
-    # LO 26.2: getByName/getByIndex right after showDecks/activate crashes soffice.
+    # LO 26.2: getByName/getByIndex right after a deck switch crashes soffice.
     events: list[str] = []
     sleeps: list[float] = []
     doc = _deck_switch_doc(events, visible=visible, by_name=by_name)
-    ctx = object() if visible else _dispatch_ctx(events)
+    ctx = _dispatch_ctx(events)
     _pin_deck_switch_clock(monkeypatch, events, sleeps)
     monkeypatch.delenv("WRITERAGENT_UNO_USER_PROFILE", raising=False)
 
@@ -1255,17 +1239,16 @@ def test_deck_switch_idles_before_one_panel_lookup(monkeypatch: Any, visible: bo
 
     assert got is None
     assert sleeps == []
-    # The deck is already active, so a panel-name flicker must not show it again.
-    assert events.count("showDecks") == 1
+    # A deck that is already showing is not dispatched, and a panel-name flicker must not show it again.
+    assert events.count("dispatch") == (0 if visible else 1)
     if by_name:
-        assert events.index("showDecks") < events.index("idle") < events.index("getByName")
+        assert events.index("idle") < events.index("getByName")
         assert events.count("getByName") == 1
         assert events.count("getByIndex") == 0
     else:
         # hasByName stays false, so the constructing fallback is never reached.
         assert "getByName" not in events
         assert "getByIndex" not in events
-        assert events.index("showDecks") < events.index("idle")
         assert events.count("idle") > 1
 
 
@@ -1281,8 +1264,7 @@ def test_user_profile_deck_switch_sleeps_before_one_panel_lookup(monkeypatch: An
     assert got is None
     assert "idle" not in events
     assert sleeps == [0.05, 0.25]
-    assert events.count("showDecks") == 1
-    assert events.index("showDecks") < events.index("sleep") < events.index("getByName")
+    assert events.index("sleep") < events.index("getByName")
     assert events.count("getByName") == 1
     assert events.count("getByIndex") == 0
 
@@ -1302,7 +1284,6 @@ def test_wait_for_chat_dialog_controls_returns_live_cache_without_lookup(monkeyp
     assert got is cached
     assert "getByName" not in events
     assert "getByIndex" not in events
-    assert "showDecks" in events
     assert "idle" not in events
 
 
@@ -1322,7 +1303,7 @@ def test_wait_looks_up_panel_once_after_hasByName_is_stable(monkeypatch: Any) ->
     _pin_deck_switch_clock(monkeypatch, events, sleeps)
     monkeypatch.delenv("WRITERAGENT_UNO_USER_PROFILE", raising=False)
 
-    got = sidebar_test_hooks.wait_for_chat_dialog_controls(object(), timeout=20.0, doc=doc)
+    got = sidebar_test_hooks.wait_for_chat_dialog_controls(_dispatch_ctx(events), timeout=20.0, doc=doc)
 
     assert got is None
     lookup = events.index("getByName")
@@ -1333,7 +1314,7 @@ def test_wait_looks_up_panel_once_after_hasByName_is_stable(monkeypatch: Any) ->
     assert "idle" in events[yes_before[0] + 1 : yes_before[1]]
     assert events.count("getByName") == 1
     assert "getByIndex" not in events
-    assert events.count("showDecks") == 1
+    assert "dispatch" not in events
     assert sleeps == []
 
 
@@ -1363,13 +1344,13 @@ def test_wait_returns_none_at_deadline_without_panel_lookup(monkeypatch: Any) ->
     _pin_deck_switch_clock(monkeypatch, events, sleeps)
     monkeypatch.delenv("WRITERAGENT_UNO_USER_PROFILE", raising=False)
 
-    got = sidebar_test_hooks.wait_for_chat_dialog_controls(object(), timeout=20.0, doc=doc)
+    got = sidebar_test_hooks.wait_for_chat_dialog_controls(_dispatch_ctx(events), timeout=20.0, doc=doc)
 
     assert got is None
     assert "getByName" not in events
     assert "getByIndex" not in events
     assert events.count("idle") > 1
-    assert events.count("showDecks") == 1
+    assert "dispatch" not in events
     assert sleeps == []
 
 
@@ -1391,18 +1372,17 @@ def test_wait_reshows_until_deck_is_ready_then_looks_up_once(monkeypatch: Any, r
         events,
         deck_present=_shown_twice if reason == "missing" else lambda: True,
         deck_active=(lambda: True) if reason == "missing" else _shown_twice,
-        on_show=_note_show,
     )
     _pin_deck_switch_clock(monkeypatch, events, sleeps)
     monkeypatch.delenv("WRITERAGENT_UNO_USER_PROFILE", raising=False)
 
-    got = sidebar_test_hooks.wait_for_chat_dialog_controls(object(), timeout=20.0, doc=doc)
+    got = sidebar_test_hooks.wait_for_chat_dialog_controls(_dispatch_ctx(events, _note_show), timeout=20.0, doc=doc)
 
     assert got is None
-    assert events.count("showDecks") > 1
+    assert events.count("dispatch") > 1
     assert events.count("getByName") == 1
     assert "getByIndex" not in events
-    second_show = events.index("showDecks", events.index("showDecks") + 1)
+    second_show = events.index("dispatch", events.index("dispatch") + 1)
     assert second_show < events.index("getPanels")
     assert second_show < events.index("getByName")
 
@@ -1424,7 +1404,6 @@ def test_user_profile_reshow_of_missing_deck_waits_at_least_0_4s(monkeypatch: An
         events,
         deck_present=lambda: False,
         deck_active=lambda: False,
-        on_show=lambda: show_at.append(clock["t"]),
     )
     monkeypatch.setattr(sidebar_test_hooks, "_require_debug", lambda: None)
     monkeypatch.setattr(sidebar_test_hooks, "_URP_CONTROLS_CACHE", {})
@@ -1432,7 +1411,9 @@ def test_user_profile_reshow_of_missing_deck_waits_at_least_0_4s(monkeypatch: An
     monkeypatch.setattr(sidebar_test_hooks.time, "sleep", _sleep)
     monkeypatch.setenv("WRITERAGENT_UNO_USER_PROFILE", "1")
 
-    got = sidebar_test_hooks.wait_for_chat_dialog_controls(object(), timeout=2.0, doc=doc)
+    got = sidebar_test_hooks.wait_for_chat_dialog_controls(
+        _dispatch_ctx(events, lambda: show_at.append(clock["t"])), timeout=2.0, doc=doc
+    )
 
     assert got is None
     assert "getByName" not in events

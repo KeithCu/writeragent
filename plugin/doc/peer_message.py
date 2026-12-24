@@ -36,17 +36,19 @@ from plugin.framework.doc_type import (
     doc_type_label_for_enum,
     get_document_type,
 )
+from plugin.framework.errors import best_effort, is_disposal
+
 # Module import, not a name import: tests patch plugin.doc.document_research.get_open_documents
 # at the owner, and that one patch must also cover list_v1_peers here (same reason as
 # specialized_base.py's module imports).
 from plugin.doc import document_research
-from plugin.doc.live_panels import get_live_panel
+from plugin.doc.live_panels import get_live_panel, open_writeragent_deck
 from plugin.doc.text_helpers import get_document_path
 from plugin.framework.async_drain_guard import add_drain_idle_callback, get_drain_owner
-from plugin.framework.queue_executor import Policy, main
+from plugin.framework.queue_executor import Policy, main, make_xcallback
 from plugin.framework.thread_guard import assert_main_thread
 from plugin.framework.tool import ToolBase, ToolContext
-from plugin.framework.uno_context import get_runtime_uid, resolve_document_by_url, uno_same
+from plugin.framework.uno_context import get_runtime_uid, get_toolkit, resolve_document_by_url, uno_same
 
 log = logging.getLogger("writeragent.doc.peer_message")
 
@@ -567,6 +569,56 @@ def filter_peer_message_schemas(
     return out
 
 
+def _refocus_window(toolkit: Any, window: Any) -> None:
+    """Give the focus back to *window* if another LibreOffice window now has it."""
+    current = toolkit.getActiveTopWindow()
+    # None means another application has the focus; leave it there.
+    if current is not None and not uno_same(current, window):
+        window.setFocus()
+
+
+def _post_refocus(uno_ctx: Any, toolkit: Any, window: Any) -> None:
+    """Queue ``_refocus_window`` behind the focus change that opening a deck starts.
+
+    VCL can deliver that change in two queued steps: the frame's focus event,
+    then ``ImplAsyncFocusHdl`` posted from it (vcl/source/window/winproc.cxx
+    ``ImplHandleGetFocus``). Each ``AsyncCallback.addCallback`` is exactly one
+    VCL event, so a callback added from inside another runs after both steps.
+    ``main.post`` would not give that order: a peer send runs inside
+    ``MainThread.process_queue``, which asks for another VCL event when it ends,
+    so the second post could run in the first one's place.
+    """
+    async_callback = uno_ctx.ServiceManager.createInstanceWithContext("com.sun.star.awt.AsyncCallback", uno_ctx)
+
+    def _refocus() -> None:
+        best_effort(lambda: _refocus_window(toolkit, window), "refocus after opening the peer sidebar failed")
+
+    async_callback.addCallback(make_xcallback(lambda: async_callback.addCallback(make_xcallback(_refocus), None)), None)
+
+
+def _try_open_peer_sidebar(uno_ctx: Any, model: Any, uid: str) -> Any:
+    """Open WriterAgentDeck on *model*'s window and return the live panel it registers, or None.
+
+    Runs on the main thread. LibreOffice focuses the panel it opens, which can
+    activate the peer window, so the window the user was in gets the focus back.
+    """
+    try:
+        controller = model.getCurrentController()
+        if controller is None:
+            return None
+        toolkit = get_toolkit(uno_ctx)
+        active = toolkit.getActiveTopWindow()
+        open_writeragent_deck(uno_ctx, controller)
+        if active is not None:
+            _post_refocus(uno_ctx, toolkit, active)
+        return get_live_panel(uid)
+    except Exception as exc:
+        if is_disposal(exc):
+            raise
+        log.exception("_try_open_peer_sidebar failed for uid=%s", uid)
+        return None
+
+
 def _peer_in_chat_mode(listener: PeerListener) -> bool:
     """True when the target sidebar is in Chat mode (not Librarian, Image, or a sub-agent)."""
     try:
@@ -644,6 +696,8 @@ class _SendPeerBase(ToolBase):
                 code="PEER_NOT_FOUND",
             )
         panel = get_live_panel(uid)
+        if panel is None:
+            panel = _try_open_peer_sidebar(ctx.ctx, model, uid)
         listener: PeerListener | None = panel.send_listener if panel is not None else None
         if listener is None:
             return self._tool_error(

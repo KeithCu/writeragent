@@ -34,6 +34,7 @@ from plugin.doc.peer_message import (
     v1_peer_type_label,
 )
 from plugin.framework.async_drain_guard import drain_owner_scope, reset_sentry_state
+from plugin.framework.errors import DocumentDisposedError
 from plugin.framework.tool import ToolContext, ToolRegistry
 from plugin.tests.testing_utils import mark_calc
 
@@ -1222,3 +1223,158 @@ def test_resolve_peer_target_reraises_peer_uid():
         with patch("plugin.doc.peer_message.get_runtime_uid", side_effect=_uid):
             with pytest.raises(RuntimeError, match="UNO thread violation"):
                 resolve_peer_target(object(), self_doc, "peer-uid")
+
+
+# --- auto-open the peer sidebar when no live panel exists yet -------------------
+
+_DECK_CMD = ".uno:SidebarDeck.WriterAgentDeck"
+
+
+class _FakeSidebarOffice:
+    """Two windows and one FIFO standing in for VCL's event list.
+
+    Dispatching the deck registers the panel and queues the focus change.
+    With ``focus_event_queued`` the frame's focus event is itself queued and
+    then queues ``ImplAsyncFocusHdl`` (headless); without it only
+    ``ImplAsyncFocusHdl`` is queued (Windows and macOS).
+    """
+
+    def __init__(self, *, active="caller", registers=True, focus_event_queued=True):
+        self.caller = MagicMock(name="caller_window")
+        self.peer = MagicMock(name="peer_window")
+        self.active = getattr(self, active) if active else None
+        self.frame = object()
+        self.panel = None
+        self.dispatched = []
+        self.events = []
+        self._focus_event_queued = focus_event_queued
+        self._registers = registers
+        self.model = MagicMock()
+        self.controller = self.model.getCurrentController.return_value
+        self.controller.getFrame.return_value = self.frame
+        self.ctx = MagicMock()
+        self.ctx.ServiceManager.createInstanceWithContext.side_effect = self._service
+
+    def _service(self, name, _ctx):
+        if name == "com.sun.star.awt.Toolkit":
+            return MagicMock(getActiveTopWindow=lambda: self.active)
+        if name == "com.sun.star.awt.AsyncCallback":
+            return MagicMock(addCallback=lambda callback, _data: self.events.append(callback))
+        assert name == "com.sun.star.frame.DispatchHelper"
+        return MagicMock(executeDispatch=self._dispatch)
+
+    def _dispatch(self, frame, command, _target, _flags, args):
+        self.dispatched.append((frame, command, args))
+        if self._registers:
+            self.panel = object()
+        if self._focus_event_queued:
+            self.events.append(lambda: self.events.append(self._async_focus))
+        else:
+            self.events.append(self._async_focus)
+
+    def _async_focus(self):
+        if self.active is self.caller:
+            self.active = self.peer
+
+    def open(self):
+        with (
+            patch("plugin.doc.peer_message.get_live_panel", side_effect=lambda _uid: self.panel),
+            patch("plugin.doc.peer_message.make_xcallback", side_effect=lambda fn: fn),
+            patch("plugin.doc.peer_message.uno_same", side_effect=lambda a, b: a is b),
+        ):
+            got = pm._try_open_peer_sidebar(self.ctx, self.model, "peer-uid")
+            while self.events:
+                self.events.pop(0)()
+        return got
+
+
+def test_try_open_peer_sidebar_dispatches_deck_once():
+    """One plain dispatch and no XSidebarProvider calls; XDeck.activate would close the deck again."""
+    office = _FakeSidebarOffice()
+    provider = office.controller.getSidebar.return_value
+    got = office.open()
+    assert got is not None and got is office.panel
+    assert office.dispatched == [(office.frame, _DECK_CMD, ())]
+    assert provider.mock_calls == []
+
+
+@pytest.mark.parametrize("focus_event_queued", [True, False])
+def test_try_open_peer_sidebar_returns_focus_to_caller_window(focus_event_queued):
+    office = _FakeSidebarOffice(focus_event_queued=focus_event_queued)
+    office.open()
+    office.caller.setFocus.assert_called_once_with()
+
+
+@pytest.mark.parametrize("active", ["peer", None])
+def test_try_open_peer_sidebar_leaves_focus_when_caller_window_was_not_active(active):
+    office = _FakeSidebarOffice(active=active)
+    office.open()
+    office.caller.setFocus.assert_not_called()
+    office.peer.setFocus.assert_not_called()
+
+
+def test_try_open_peer_sidebar_no_panel_registered():
+    office = _FakeSidebarOffice(registers=False)
+    assert office.open() is None
+    assert len(office.dispatched) == 1
+
+
+def test_try_open_peer_sidebar_without_controller():
+    office = _FakeSidebarOffice()
+    office.model.getCurrentController.return_value = None
+    assert office.open() is None
+    assert office.dispatched == []
+
+
+def test_try_open_peer_sidebar_logs_unexpected_error(caplog):
+    office = _FakeSidebarOffice()
+    office._dispatch = MagicMock(side_effect=RuntimeError("no dispatch"))
+    with caplog.at_level("ERROR", logger=pm.log.name):
+        assert office.open() is None
+    assert [r.exc_info is not None for r in caplog.records if r.name == pm.log.name] == [True]
+
+
+def test_try_open_peer_sidebar_reraises_disposal():
+    office = _FakeSidebarOffice()
+    office.model.getCurrentController.side_effect = DocumentDisposedError("gone")
+    with pytest.raises(DocumentDisposedError):
+        office.open()
+
+
+def test_execute_opens_closed_peer_sidebar_and_delivers():
+    tool = SendPeerWork()
+    ctx = _ctx()
+    listener = _Listener()
+    panel = MagicMock(send_listener=listener)
+    opened = []
+
+    def _open(uno_ctx, model, uid):
+        opened.append(uid)
+        return panel
+
+    with _patch_peer_target(None), patch("plugin.doc.peer_message._try_open_peer_sidebar", side_effect=_open), drain_owner_scope("stream"):
+        result = tool.execute(ctx, document_url="peer-uid", message="Do the thing")
+    assert opened == ["peer-uid"]
+    assert result["status"] == "ok"
+    assert result["accepted"] is True
+    assert listener.injected
+
+
+def test_execute_does_not_open_sidebar_when_panel_live():
+    tool = SendPeerWork()
+    ctx = _ctx()
+    panel = MagicMock(send_listener=_Listener())
+    with _patch_peer_target(panel), patch("plugin.doc.peer_message._try_open_peer_sidebar") as opener, drain_owner_scope("stream"):
+        result = tool.execute(ctx, document_url="peer-uid", message="Do the thing")
+    opener.assert_not_called()
+    assert result["status"] == "ok"
+
+
+def test_execute_open_failure_keeps_sidebar_not_open_error():
+    tool = SendPeerWork()
+    ctx = _ctx()
+    with _patch_peer_target(None), patch("plugin.doc.peer_message._try_open_peer_sidebar", return_value=None) as opener:
+        result = tool.execute(ctx, document_url="peer-uid", message="hi")
+    opener.assert_called_once()
+    assert result["status"] == "error"
+    assert result["code"] == "PEER_SIDEBAR_NOT_OPEN"

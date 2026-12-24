@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import sys
+import threading
+import time
 from contextlib import contextmanager
+from unittest.mock import patch
 
 from plugin.doc.live_panels import register_live_panel, unregister_live_panel
 import plugin.doc.peer_message as pm
@@ -16,7 +19,7 @@ from plugin.doc.peer_message import (
 )
 from plugin.framework.async_drain_guard import drain_owner_scope, reset_sentry_state
 from plugin.framework.tool import ToolContext
-from plugin.framework.uno_context import get_desktop, get_runtime_uid
+from plugin.framework.uno_context import execute_dispatch, get_desktop, get_runtime_uid, get_toolkit, uno_same
 from plugin.testing_runner import _progress_verbose as _progress, native_test
 from plugin.tests.testing_utils import (
     TestingFactory,
@@ -70,12 +73,12 @@ def _hidden_prop():
     return uno.createUnoStruct("com.sun.star.beans.PropertyValue", Name="Hidden", Value=True)
 
 
-def _load(ctx, factory_url):
+def _load(ctx, factory_url, props=None):
     # Log factory URL so a faulthandler dump shows whether a hang is on load or
     # on teardown after a prior Impress close (swriter vs simpress).
     _progress("peer_message_uno: load start %s" % factory_url)
     desktop = get_desktop(ctx)
-    doc = desktop.loadComponentFromURL(factory_url, "_blank", 0, (_hidden_prop(),))
+    doc = desktop.loadComponentFromURL(factory_url, "_blank", 0, (_hidden_prop(),) if props is None else props)
     _progress("peer_message_uno: load done %s" % factory_url)
     return doc
 
@@ -246,6 +249,84 @@ def test_peer_missing_deck_is_clear_error(ctx):
         finally:
             _close(other)
             _close(writer)
+
+
+def _deck_active(doc, name: str) -> bool:
+    decks = doc.getCurrentController().getSidebar().getDecks()
+    return decks.hasByName(name) and decks.getByName(name).isActive()
+
+
+def _wait_until(predicate) -> bool:
+    deadline = time.monotonic() + 10.0
+    while not predicate():
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.05)
+    return True
+
+
+def _assert_send_opens_deck(ctx, prepare_peer_sidebar) -> None:
+    """Send to a visible peer without a live panel: the deck opens and stays, the caller keeps the focus.
+
+    The real ChatPanel registers inside soffice, not in this URP process, so a
+    stand-in panel becomes live once LibreOffice reports the deck as showing.
+    The focus is checked only on Linux, where headless LibreOffice tracks it
+    without a window manager; Windows and macOS use real windows, and the
+    system decides whether a background process may activate one.
+    """
+    check_focus = sys.platform == "linux"
+    with _fresh_peer_queue():
+        reset_sentry_state()
+        writer = None
+        other = None
+        listener = _Listener()
+        panel = type("P", (), {"send_listener": listener})()
+        refocused = threading.Event()
+        real_refocus = pm._refocus_window
+
+        def _refocus(toolkit, window):
+            real_refocus(toolkit, window)
+            refocused.set()
+
+        try:
+            other = _load(ctx, "private:factory/swriter", ())
+            prepare_peer_sidebar(other)
+            assert not _deck_active(other, "WriterAgentDeck")
+            writer = _load(ctx, "private:factory/swriter", ())
+            toolkit = get_toolkit(ctx)
+            caller_window = writer.getCurrentController().getFrame().getContainerWindow()
+            caller_window.setFocus()
+            assert not check_focus or _wait_until(lambda: uno_same(toolkit.getActiveTopWindow(), caller_window))
+            with (
+                patch.object(pm, "get_live_panel", lambda _uid: panel if _deck_active(other, "WriterAgentDeck") else None),
+                patch.object(pm, "_refocus_window", _refocus),
+                drain_owner_scope("stream"),
+            ):
+                result = SendPeerWork().execute(_tool_ctx(ctx, writer), document_url=get_runtime_uid(other), message="Compute Q4")
+                assert not check_focus or _wait_until(refocused.is_set)
+            assert result["status"] == "ok", result
+            assert listener.injected
+            assert not check_focus or _wait_until(lambda: uno_same(toolkit.getActiveTopWindow(), caller_window))
+            assert _deck_active(other, "WriterAgentDeck")
+        finally:
+            drop_listener_queue(listener)
+            _close(other)
+            _close(writer)
+            reset_sentry_state()
+
+
+@native_test
+def test_peer_send_opens_closed_sidebar_and_leaves_it_open(ctx):
+    _assert_send_opens_deck(ctx, lambda peer: peer.getCurrentController().getSidebar().setVisible(False))
+
+
+@native_test
+def test_peer_send_switches_sidebar_from_another_deck(ctx):
+    def _show_properties(peer):
+        execute_dispatch(ctx, peer.getCurrentController(), ".uno:SidebarDeck.PropertyDeck")
+        assert _deck_active(peer, "PropertyDeck")
+
+    _assert_send_opens_deck(ctx, _show_properties)
 
 
 def _assert_inject_defers_and_kicks(ctx, writer, target_uid: str, message: str) -> None:

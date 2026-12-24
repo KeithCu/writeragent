@@ -43,13 +43,12 @@ Harness `--launch` opens **both** docs before START (no spawn-new):
    `Holiday Floorstand Store List Original.ods`,
    `Holiday Matrix final count.ods`
 
-Still **manual** for a headed Scrolly trial: open the **Calc sidebar once**
-so the workbook is a live peer; paste `prompt.writeragent.txt` in the
-Writer sidebar. Watch the UNO message box and `writeragent_debug.log`.
-
-TODO (harness, later — not this fixture): auto-open the Calc WriterAgent
-deck / register the peer without a human click. Do not invent a second
-panel-factory here.
+Still **manual** for a headed Scrolly trial: paste
+`prompt.writeragent.txt` in the Writer sidebar. The Calc sidebar can stay
+closed; the first peer send opens it. On a profile where WriterAgent has
+never run, the Calc sidebar opens in Librarian mode and the send returns
+`PEER_NOT_CHAT_MODE`, so switch it to Chat first. Watch the UNO message box
+and `writeragent_debug.log`.
 
 ## Oracle softness (headed false-FAIL lessons)
 
@@ -81,7 +80,3 @@ budget/program, husk ban; do **not** change `prompt.writeragent.txt`):
 
 Harness pass/fail for this variant is [`rubric.eval2.md`](rubric.eval2.md),
 not a letter-shift of `rubric_pretty.txt`.
-
-## Open
-
-- `[eng S few]` Harness: open the Calc WriterAgent sidebar deck and register the workbook as a live peer without a human click before a headed trial. (§ Pre-open recipe (v1 cheat))

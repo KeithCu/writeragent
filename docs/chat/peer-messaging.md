@@ -103,7 +103,7 @@ This is user-send equivalence.
 | Schema filter | `ToolRegistry.get_schemas("openai", doc_type=…)` | Default excludes `specialized`, `specialized_control`, `mcp`. Precedent: `filter_unavailable_delegate_domains` in [`plugin/vision/vision_availability.py`](../../plugin/vision/vision_availability.py). |
 | Live panels | Production uid → weakref list in [`plugin/doc/live_panels.py`](../../plugin/doc/live_panels.py); debug `WeakSet` remains for tests | Register after `_wire_buttons`. Tool reads the map — [§4.3](#43-live-panel--busy--queue--deck). |
 
-Draw already registers a sidebar deck (`DrawingDocument` in `extension/registry/.../Sidebar.xcu`; Impress is also on that ContextList). A1 still needs that deck **constructed once** so a live panel exists.
+Draw already registers a sidebar deck (`DrawingDocument` in `extension/registry/.../Sidebar.xcu`; Impress is also on that ContextList). A1 needs that deck **constructed** so a live panel exists; a send constructs it when it is missing ([§4.3](#43-live-panel--busy--queue--deck)).
 
 ### 2.2 Open-doc addressing (already shipped)
 
@@ -168,7 +168,7 @@ No schema union. Each sidebar keeps its own tools because each send runs on **th
 
 Fresh peer-context smol loop: `ToolContext` rebound to the peer model, `get_tools` for that `doc_type`, block until `workflow_finished`. Same retarget pattern as `run_inner_read_agent` (Calc and Draw are the same factory). Useful if the peer deck was never built or as a later **sync wrapper** (`ask_*` that waits).
 
-**v1 must not silently fall back to A2.** If A2 is ever shipped, document it as an explicit escape hatch (setting or distinct behavior), not as a quiet substitute for “open the peer sidebar once.”
+**v1 must not silently fall back to A2.** If A2 is ever shipped, document it as an explicit escape hatch (setting or distinct behavior), not as a quiet substitute for the `PEER_SIDEBAR_NOT_OPEN` error.
 
 A2 is also the shape you get **by accident** if the peer drain starts on the caller stack ([§2.5](#25-threading-v1-constraint)). That is a bug, not a fallback.
 
@@ -221,7 +221,7 @@ Layout: `[Peer work from: Name | uid=… | url=…]` for `peer_send_work` (gatew
 
 1. Refuse MCP/script. Allow `caller=="chat"` or `active_domain=="document_research"`.
 2. Resolve **target** from required `document_url`. Fail if missing / none / ambiguous / unsupported ([§4.2](#42-tool-visibility), [§4.4](#44-addressing)). Do not default to a last sender.
-3. Look up the live panel by uid. Missing → error: open the peer sidebar once. No A2.
+3. Look up the live panel by uid. Missing → try once to open the peer’s WriterAgent deck, then look again. Still missing → `PEER_SIDEBAR_NOT_OPEN`. No A2.
 4. Stamp envelope kind from which tool was called (`work` vs `result`). No correlation id — concurrent peers use explicit `document_url`.
 5. Derive sender from `ctx.doc`. Prepend the envelope to `message`. Enqueue the turn first (`schedule_peer_turn`). Append only when the listener is idle and `add_user_message` returned (`already_appended` tracks that write so `_do_send_chat_with_tools` is not given a second append).
 6. Kick pending peer starts if the process drain is free and the listener is idle. If a start raises before the listener is busy, the turn stays queued and the tool is still accepted. Do **not** wait for it to finish. Do **not** start a drain on this stack.
@@ -262,7 +262,7 @@ Same idea as `filter_unavailable_delegate_domains`: filter at schema time, not o
 - Value: ChatPanelElement (has send_listener, frame, session) or a small handle with those. One uid can have several panels (two windows on one model). register_live_panel appends, get_live_panel returns the newest live panel, and releasing one window falls back to the older panel that is still open.
 - `disposing` is unreliable; rely on weak values.
 
-**Deck not built:** LibreOffice may not construct the Calc/Draw (or Writer) deck until the user opens it. Open doc ≠ live panel. **Error** (clear, user-facing): open the peer sidebar once. **No silent A2 fallback** in v1.
+**Deck not built:** LibreOffice may not construct the Calc/Draw (or Writer) deck until the user opens it. Open doc ≠ live panel. When no panel is registered, the send makes **one attempt** to open the deck (`_try_open_peer_sidebar` in [`peer_message.py`](../../plugin/doc/peer_message.py)): one `.uno:SidebarDeck.WriterAgentDeck` dispatch on the peer’s frame through `open_writeragent_deck` in [`live_panels.py`](../../plugin/doc/live_panels.py), whether the sidebar is hidden or shows another deck. That dispatch opens or switches and does not toggle on desktop (`Sidebar.cxx` `ShowDeck`); do not use `XDeck.activate(True)`, which closes a visible deck (`UnoDeck.cxx` `activate`). The deck stays open, so the user can see the peer working. If no panel registers, the send returns `PEER_SIDEBAR_NOT_OPEN` (clear, user-facing: open the peer sidebar once). **No silent A2 fallback** in v1.
 
 **Busy + queue (v1):** if that listener is in a send / drain (`is_busy()`), **enqueue** the wrapped turn. Same for a target that is idle but the **process** drain owner is still `"stream"` (caller has not exited) — schedule, do not start.
 
@@ -275,7 +275,7 @@ Queue policy:
 - Cap **8**; overflow → tool error (`PEER_QUEUE_FULL`). The cap is enforced by `enqueue_peer_turn` before inject, so a full queue does not leave an unqueued user turn. No silent drop.
 - Kick pending starts from drain-scope exit (depth == 0), not from `pump_ui_idle` while owned.
 
-**Focus:** do not `toFront` / steal `Desktop` current component unless the user asked to watch. Research’s “active window unchanged” rule applies. Extracted send must not `query.setFocus`.
+**Focus:** do not `toFront` / steal `Desktop` current component unless the user asked to watch. Research’s “active window unchanged” rule applies. Extracted send must not `query.setFocus`. Opening a missing deck is the one step where LibreOffice itself moves the focus: `ShowDeck` ends with `GrabFocusPanel()`. On gtk3 and kf6 the caller’s window keeps the focus. In headless mode the peer window becomes active, and on Windows and macOS the source activates it too (`ImplSalToTop`, `AquaSalFrame::ToTop`; not run). So the send remembers the active window and gives it the focus back once VCL has delivered the change (`_post_refocus`). The caret can land in that window’s document instead of Ask; `FrameSession.restore_focus` returns it to Ask on the next streamed chunk if the user had not left Ask.
 
 **Per-doc lock:** skipped in v1. MCP serializes mutating `tools/call` per uid; sidebar chat does not. Peers write their bound docs. Revisit if Writer↔Writer collisions show up.
 
@@ -359,7 +359,7 @@ The Draw sidebar fills the stand-in with Draw tools (`shape_get_tree` marks empt
 5. Calc document_research calls `peer_send_result(document_url=<Writer uid or url from the envelope>, message=<table + ranges>)``, then **must** `workflow_finished` immediately. Host wraps with Calc’s `ctx.doc` envelope and queues/injects onto **Writer**.
 6. Writer follow-up turn: `apply_content` on the Writer doc and **stop**. This envelope is a data/result reply, not a new ask — do **not** delegate an ack specialize.
 
-**GMP-style (Writer ↔ Draw), staged form.** Writer risk memo open; harness pre-opened the **editable Draw stand-in** (not the gold PDF as the write target). User opened the Draw sidebar once.
+**GMP-style (Writer ↔ Draw), staged form.** Writer risk memo open; harness pre-opened the **editable Draw stand-in** (not the gold PDF as the write target). The Draw sidebar can stay closed; the send opens it.
 
 1. Writer drafts the memo with Writer tools.
 2. Writer document_research `peer_send_work(document_url=<stand-in uid>, message="Fill the change-control fields from this discrepancy summary: … Reply with a short confirmation.")` → `{ok, accepted}` then `workflow_finished`. Writer Readys.
@@ -368,7 +368,7 @@ The Draw sidebar fills the stand-in with Draw tools (`shape_get_tree` marks empt
 
 Reverse (Draw asks Writer for a paragraph) is the same tool with a Writer uid.
 
-Harness pre-open + “open the peer sidebar once” is enough. Do not spawn the form from the Writer send.
+Harness pre-open of the document is enough; the send opens its sidebar. Do not spawn the form from the Writer send.
 
 ### 4.9 Implementation map
 
@@ -405,8 +405,8 @@ Concrete touch points so this is implementable without rediscovering the review.
 | **Ready before reply** | Decided: **Ready** after accepted. “Don’t Ready” deadlocks the queue. |
 | **Peer / caller busy** | Decided: queue-on-listener (v1). Cap 8. User Ask wins over queued inject. |
 | **Drain start** | Decided: after `get_drain_owner()` is `None`. Inject now, start later. |
-| **Deck not built** | Decided: error, open the peer sidebar once. No silent A2. |
-| **Focus steal** | Decided: no `toFront` / `setFocus`. |
+| **Deck not built** | Decided: one attempt to open the deck; `PEER_SIDEBAR_NOT_OPEN` only if no panel registers. No silent A2. |
+| **Focus steal** | Decided: no `toFront` / `setFocus` on the peer. Opening a missing deck gives the focus back to the window that had it. |
 | **Per-doc lock** | Decided skip v1. |
 | **Wrong-doc writes** | Defense is the **peer** sidebar’s `ToolContext.doc`. Caller never executes Calc/Draw writes. |
 | **Nested drain** | Caller `execute` must not start a drain. Same-owner `"stream"` will not save you. |
