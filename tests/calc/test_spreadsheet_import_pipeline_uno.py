@@ -14,6 +14,7 @@ from com.sun.star.lang import Locale
 from com.sun.star.table import CellAddress
 
 from plugin.calc.python.formula_edit import PyFormula
+from plugin.chatbot.dialogs import load_writeragent_dialog
 from plugin.framework.config import save
 from plugin.framework.uno_context import create_property_value, get_desktop
 from plugin.scripting.session_manager import python_session_mode
@@ -565,3 +566,24 @@ def test_tab_indented_if_block_survives_ods_and_xlsx_reload(ctx, doc):
                     TestingFactory.close_doc(reloaded)
     finally:
         save({"scripting.python_session_mode": prior_mode})
+
+
+@native_test
+def test_converter_dialogs_load_uno(ctx):
+    """Both converter XDL dialogs load via DialogProvider with their expected controls."""
+    for dlg_name, controls in (
+        ("SpreadsheetImportDialog", ("ScopeActive", "ScopeSelection", "ModeNew", "ModeReplace", "OptVerify", "OptVector", "BtnOK", "BtnCancel")),
+        ("VbaReportDialog", ("SummaryLbl", "ReportEdit", "BtnOK", "BtnCancel")),
+    ):
+        dlg = load_writeragent_dialog(dlg_name, ctx=ctx)
+        assert dlg is not None, f"Failed to load {dlg_name}"
+        try:
+            for ctrl_name in controls:
+                assert dlg.getControl(ctrl_name) is not None, f"{dlg_name} missing {ctrl_name}"
+            if dlg_name == "SpreadsheetImportDialog":
+                assert dlg.getControl("ScopeActive").getState() is True
+                assert dlg.getControl("ScopeSelection").getState() is False
+                assert dlg.getControl("ModeNew").getState() is True
+                assert dlg.getControl("ModeReplace").getState() is False
+        finally:
+            dlg.dispose()
