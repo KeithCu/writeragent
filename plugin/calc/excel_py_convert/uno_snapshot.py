@@ -16,7 +16,7 @@ from plugin.calc.excel_py_convert.convert import cell_meta_key, dag_report_to_me
 from plugin.calc.excel_py_convert.models import DagCellMeta, DagFormulaItem, find_sheet_ci
 from plugin.calc.excel_py_convert.script_bank import CODE_SHEET_PREFIX
 from plugin.calc.excel_py_convert.to_excel import convert_dag_cells_to_excel
-from plugin.calc.python.formula_edit import CALC_PYTHON_FN, escape_code_for_formula, py_formula_or_none
+from plugin.calc.python.formula_edit import CALC_PYTHON_FN, assemble_python_formula, py_formula_or_none
 from plugin.doc.udprops import get_document_property, set_document_property
 from plugin.framework.errors import uno_read
 from plugin.framework.json_utils import safe_json_loads
@@ -121,7 +121,7 @@ def convert_uno_doc_to_excel(doc: Any) -> ConversionReport:
                     # would write the cell address into the Excel package as the Python script.
                     unresolved_issues.append(f"{sheet_name}!{a1}: code reference {parsed.code!r} is missing or empty")
                     continue
-                formula_out = f'={CALC_PYTHON_FN}("{escape_code_for_formula(resolved)}"{parsed.data_suffix}'
+                formula_out = assemble_python_formula(f"={CALC_PYTHON_FN}(", resolved, parsed.data_suffix, quoted=True)
             else:
                 formula_out = formula
             stored = meta_map.get(cell_meta_key(sheet_name, a1))

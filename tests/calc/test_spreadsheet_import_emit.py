@@ -12,11 +12,12 @@ from typing import Any
 import pytest
 
 from plugin.calc.address_utils import parse_address
-from plugin.calc.python.formula_edit import PyFormula
+from plugin.calc.python.formula_edit import MAX_LITERAL_UNITS, PyFormula, quote_code_for_formula
 from plugin.calc.spreadsheet_import.emit import build_converted_output_model, emit_py_formula
 from plugin.calc.spreadsheet_import.ingest import ingest_from_arrays
 from plugin.calc.spreadsheet_import.models import CellRecord, SheetModel
-from plugin.calc.spreadsheet_import.translate import MAX_CODE_CHARS, translate_formula
+from plugin.calc.spreadsheet_import.translate import translate_formula
+from plugin.framework.text_tokens import utf16_units
 
 _LEXER_COLLISIONS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("float", re.compile(r"\bfloat\s*\(")),
@@ -501,21 +502,21 @@ def test_emit_vectorized_column_unchanged_with_read_labels():
     assert with_names == without_names
 
 
-def test_emit_falls_back_when_named_code_exceeds_max_code_chars():
-    # Plain code fits within MAX_CODE_CHARS, but adding long names pushes it over.
+def test_emit_keeps_names_when_the_code_is_long():
     headers = {f"{chr(65 + i)}1": f"Long Header Name Number {i}" for i in range(18)}
     nums = {f"{chr(65 + i)}2": float(i + 1) for i in range(18)}
     terms = "+".join(f"ROUND({chr(65 + i)}2*1.123456789;4)" for i in range(18))
     formula = f"={terms}"
     model, read_labels = _sheet_model_and_reader("Sheet1", {**headers, **nums}, {"Z2": formula})
-    plain_out, plain_report = build_converted_output_model(model, vectorize=False)
     named_out, named_report = build_converted_output_model(model, vectorize=False, read_labels=read_labels)
 
-    parsed_plain = PyFormula.parse(plain_out["Z2"])
-    assert parsed_plain is not None and len(parsed_plain.code) <= MAX_CODE_CHARS
-    assert "Z2" in plain_report.converted
     assert "Z2" in named_report.converted
-    assert named_out["Z2"] == plain_out["Z2"]
+    parsed_named = PyFormula.parse(named_out["Z2"])
+    assert parsed_named is not None
+    assert parsed_named.code.startswith("(\n\tlong_header_name_number_0,")
+    assert ") = data\n" in parsed_named.code
+    assert utf16_units(parsed_named.code) > MAX_LITERAL_UNITS
+    assert quote_code_for_formula(parsed_named.code) in named_out["Z2"]
 
 
 def test_emit_py_formula_writes_an_if_block():
@@ -523,8 +524,8 @@ def test_emit_py_formula_writes_an_if_block():
     assert emit_py_formula("(1 if (data > 0) else 0)", ["A1"], statements=False) == '=PY("1 if data > 0 else 0";A1)'
 
 
-def test_emit_if_block_over_the_limit_stays_native():
-    long_text = "x" * 985
+def test_emit_long_if_block_converts_inline():
+    long_text = "x" * 1050
     cells = {
         "A1": CellRecord(address="A1", type="constant", value=1.0, formula=None),
         "Z1": CellRecord(address="Z1", type="formula", value=long_text, formula=f'=IF(ISNUMBER(A1);"{long_text}";"y")'),
@@ -532,26 +533,13 @@ def test_emit_if_block_over_the_limit_stays_native():
     model = SheetModel(sheet_name="Sheet1", used_range="A1:Z1", cells=cells)
 
     output, report = build_converted_output_model(model, vectorize=False)
-    assert output == {}
-    assert report.converted == []
-    assert report.pass_through == ["Z1"]
-    assert [(t.address, t.reason) for t in report.skipped] == [("Z1", "CODE_TOO_LONG")]
-
-    expr_out, expr_report = build_converted_output_model(model, vectorize=False, statements=False)
-    assert expr_report.converted == ["Z1"]
-    parsed_expr = PyFormula.parse(expr_out["Z1"])
-    assert parsed_expr is not None and "\n" not in parsed_expr.code and len(parsed_expr.code) <= MAX_CODE_CHARS
-
-    shorter_text = "x" * 980
-    shorter_cells = {
-        "A1": CellRecord(address="A1", type="constant", value=1.0, formula=None),
-        "Z1": CellRecord(address="Z1", type="formula", value=shorter_text, formula=f'=IF(ISNUMBER(A1);"{shorter_text}";"y")'),
-    }
-    shorter_model = SheetModel(sheet_name="Sheet1", used_range="A1:Z1", cells=shorter_cells)
-    block_out, block_report = build_converted_output_model(shorter_model, vectorize=False)
-    assert block_report.converted == ["Z1"]
-    parsed_block = PyFormula.parse(block_out["Z1"])
-    assert parsed_block is not None and len(parsed_block.code.splitlines()) == 4
+    assert report.converted == ["Z1"]
+    assert report.skipped == []
+    parsed = PyFormula.parse(output["Z1"])
+    assert parsed is not None
+    assert len(parsed.code.splitlines()) == 4
+    assert '"&"' in output["Z1"]
+    assert quote_code_for_formula(parsed.code) in output["Z1"]
 
 
 def _then_nested_if(depth: int) -> str:
@@ -593,7 +581,25 @@ def test_emit_deep_nested_if_converts_with_top_level_block():
 
     lines_20 = _convert(_then_nested_if(20))
     assert lines_20[0] == "if data > 1:"
-    assert lines_20[1] != "\tif data > 2:"
+    assert lines_20[1] == "\tif data > 2:"
 
     lines_bal = _convert(_balanced_if_tree(5))
     assert lines_bal[0] == "if data > 5:"
+
+
+def test_emit_vector_pass_keeps_cells_apart_when_shared_code_nests_too_deep():
+    # The per-cell code is at Python's limit of 200 nested brackets, so the deeper shared form cannot compile.
+    cells = {}
+    for row in (1, 2):
+        cells[f"A{row}"] = CellRecord(address=f"A{row}", type="constant", value=float(row), formula=None)
+        cells[f"B{row}"] = CellRecord(address=f"B{row}", type="formula", value=199.0 * row, formula=f"=ABS(A{row})" + f"+A{row}" * 198)
+    model = SheetModel(sheet_name="Sheet1", used_range="A1:B2", cells=cells)
+
+    vec_out, report = build_converted_output_model(model, vectorize=True)
+    cell_out, _unused_report = build_converted_output_model(model, vectorize=False)
+
+    assert report.converted == ["B1", "B2"]
+    assert vec_out == cell_out
+    parsed = PyFormula.parse(vec_out["B1"])
+    assert parsed is not None
+    compile(parsed.code, "<cell>", "exec")

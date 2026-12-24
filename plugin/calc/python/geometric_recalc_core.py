@@ -29,7 +29,6 @@ from plugin.calc.address_utils import (
 from plugin.calc.python.formula_edit import (
     PyFormula,
     assemble_python_formula,
-    escape_code_for_formula,
     format_py_data_range,
     py_code_arg_is_cell_ref,
 )
@@ -130,7 +129,7 @@ def formula_data_args(formula: str) -> list[str] | None:
 def rebuild_formula_with_data_args(formula: str, data_args: list[str]) -> str | None:
     """Spliced formula. Existing user args stay verbatim (including ``$``).
 
-    Quoted code is quote-escaped only (``"`` → ``""``). Code-in-cell keeps
+    Quoted code is written back through ``assemble_python_formula``. Code-in-cell keeps
     the unquoted ref (``$A$1``).
     """
     parts = PyFormula.parse(formula)
@@ -153,9 +152,7 @@ def rebuild_formula_with_data_args(formula: str, data_args: list[str]) -> str | 
             else:
                 emitted.append(tok)
         suffix = f";{';'.join(emitted)})"
-    if parts.code_is_ref:
-        return assemble_python_formula(parts.prefix, parts.code, suffix, quoted=False)
-    return assemble_python_formula(parts.prefix, escape_code_for_formula(parts.code), suffix, quoted=True)
+    return assemble_python_formula(parts.prefix, parts.code, suffix, quoted=not parts.code_is_ref)
 
 
 def _last_cell_ref(args: list[str]) -> str | None:

@@ -28,6 +28,7 @@ from plugin.calc.formula_dialect import (
     strip_xlfn,
     to_api,
 )
+from plugin.calc.python.formula_edit import PyFormula, quote_code_for_formula
 
 _BAD_OP = 14
 _OPEN_OP = 25
@@ -268,3 +269,22 @@ def test_references_extracts_single_and_range_refs_on_sheet() -> None:
         CellRect(1, 3, 5, 10),
         CellRect(3, 7, 3, 7),
     ]
+
+
+def test_to_api_splits_long_py_code_before_parsing() -> None:
+    long_code = "result = sum([" + "1, " * 500 + "1])"
+    raw = f'=PY("{long_code}"; A1)'
+    api = _ScriptedParser(lambda _t: [_GOOD_OP])
+    xl = _ScriptedParser(lambda _t: [_BAD_OP])
+    xl_refs = _ScriptedParser(lambda _t: [_BAD_OP])
+    xl_ooo = _ScriptedParser(lambda _t: [_BAD_OP])
+    dialects = FormulaDialects(_FakeDoc([api, xl, xl_refs, xl_ooo]))
+
+    out = dialects.to_api(raw)
+    assert len(api.parse_calls) == 1
+    seen = api.parse_calls[0]
+    assert out == seen
+    assert '"&"' in seen
+    assert quote_code_for_formula(long_code) in seen
+    parsed = PyFormula.parse(seen)
+    assert parsed is not None and parsed.code == long_code

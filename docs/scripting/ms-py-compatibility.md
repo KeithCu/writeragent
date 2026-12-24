@@ -412,12 +412,12 @@ What actually fails today:
 | Symptom | Cause |
 |---------|--------|
 | `#NAME?` | **Unquoted** `float(` / unknown name treated as a spreadsheet function (`=PY(float(1))`, `=float(1)`) |
-| `Err:513` | Formula **symbol** longer than Calc’s `MAXSTRLEN` (**1024**) — bites multi-KB Excel-style Python in `=PY("…")` |
+| `Err:513` | Formula **symbol** longer than Calc’s `MAXSTRLEN` (**1024**) — hits a single literal over 1,022 UTF-16 units typed in the formula bar (WriterAgent writes joined literals `"…"&"…"` from the editor, converter, and AI writes) |
 | `Err:508` | Wrong arg separator (`,` vs `;`), **or** curly/smart quotes `“…”` used as delimiters (not `CharString` seps) |
 
-Microsoft-length Python in the formula string makes **`MAXSTRLEN` and curly quotes** more painful, not “float inside ASCII quotes.”
+Microsoft-length Python in a single formula literal makes **`MAXSTRLEN` and curly quotes** more painful, not “float inside ASCII quotes.”
 
-Emitted Calc formulas are quote-escaped only ([`escape_code_for_formula`](../../plugin/calc/python/formula_edit.py), `"` → `""`). There is no `float(`/`int(`/`str(` rewrite. Same quote-escape for Excel export. That is not a core lexer fix.
+Emitted Calc formulas are quote-escaped (`"` → `""`) and split into joined literals over 1,022 UTF-16 units ([`quote_code_for_formula`](../../plugin/calc/python/formula_edit.py)). There is no `float(`/`int(`/`str(` rewrite. Same quote-escape for Excel export. That is not a core lexer fix.
 
 **Upstream (deferred):** see [Future LibreOffice formula-string work](../enabling_numpy_in_libreoffice.md#future-libreoffice-formula-string-work) for the concrete Calc compiler plan (`MAXSTRLEN` / curly quotes / tests). Do **not** treat this as WriterAgent scope right now.
 

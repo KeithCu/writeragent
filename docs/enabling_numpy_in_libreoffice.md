@@ -648,7 +648,7 @@ ASCII `"…"` string literals are **opaque**. Identifiers like `float` and neste
 | Symptom | Typical cause | What users see |
 | -------- | ------------- | -------------- |
 | **#NAME?** | **Unquoted** name + `(` treated as unknown spreadsheet function | `=PY(float(1))` or `=float(1)` → `#NAME?`; `=PY("float(1)")` works |
-| **Err:513** | One formula **symbol** exceeds Calc `MAXSTRLEN` (**1024**) | Long inline Python in `=PY("…")` fails before the add-in |
+| **Err:513** | One formula **symbol** exceeds Calc `MAXSTRLEN` (**1024**) | A single string literal over 1,022 UTF-16 units typed in the formula bar fails before the add-in; WriterAgent avoids this by writing joined literals (`"…"&"…"`) from **Edit Python in Cell**, the spreadsheet converter, and AI writes |
 | **Err:508** | Wrong **argument separator** (`;` vs `,`), or **curly quotes** `“…”` used instead of ASCII `"` | XLSX/locale mismatch; pasted smart quotes |
 | **Err:510** | Cell text starts with `=` (e.g. section label `=== normal ===`) | Use plain labels like `[normal]`, not leading `=` |
 | **#NAME?** | XLSX import lowercases the add-in name; lookup failed on display-only name | Prefer `=PY(...)` (uppercase). The add-in also accepts `python` / `PYTHON`. |
@@ -668,13 +668,13 @@ Do not wrap returns in `float()` / `int()` / `str()` for Calc’s sake — [`to_
 | Pattern | When to use | Example |
 | ------- | ----------- | ------- |
 | **Bare NumPy / expression** | Default for short inline code | `=PY("np.sum(data)"; B1:B10)` |
-| **Code in a cell** | Multi-line / huge scripts (avoids `MAXSTRLEN`) | `A1` = script text (**Save without =PY()**); `=PY($A$1; B1:B10)` (or `Sheet2.A1` / `'My Sheet'.$B$2`). Opening the formula cell edits the code cell; **Data:** on the formula stays editable. |
+| **Code in a cell** | Sharing a script across cells, or plain-text editing without quote doubling | `A1` = script text (**Save without =PY()**); `=PY($A$1; B1:B10)` (or `Sheet2.A1` / `'My Sheet'.$B$2`). Opening the formula cell edits the code cell; **Data:** on the formula stays editable. (Long inline scripts no longer need a separate cell: WriterAgent splits them into joined literals automatically.) |
 | **ASCII quotes only** | Always when pasting / generating formulas | Normalize curly `“”` → `"` (WriterAgent does this on parse) |
 | **Comma vs semicolon** | Match file/locale | XLSX OOXML → commas; Calc UI often `;` |
 | **XLSX test sheets** | Manual serialization regression | See [`scripts/generate_serialization_spreadsheet.py`](../scripts/generate_serialization_spreadsheet.py) |
 | **Excel Python-in-Excel `.xlsx`** | Open in Calc with the Python/`=PY` extension | Auto-rewrites to DAG `=PY` on load; `=PY(...)` formulas **>1000 chars** parked on visible `py_code_<Sheet>` at the same A1, shorter stay inline ([`script_bank.py`](../plugin/calc/excel_py_convert/script_bank.py)) — see [ms-py §5.8](scripting/ms-py-compatibility.md#58-ooxml--xlfnpy-import) |
 
-The **Code in a cell** pattern: the chat prompt does not ask the model to emit this two-cell pattern: auto-imports and helpers usually fit in Calc's `MAXSTRLEN` (1024). Revisit `CALC_FORMULA_SYNTAX` if `Err:513` shows up for generated `=PY("…")`.
+The **Code in a cell** pattern: the chat prompt does not ask the model to emit this two-cell pattern; WriterAgent splits any AI-written `=PY("…")` over 1,022 UTF-16 units into joined literals (`"…"&"…"`) in `FormulaDialects.to_api`, so generated inline `=PY` avoids `Err:513`.
 
 **XLSX input cells must be numeric, not text:** if the sheet stores values as strings (e.g. `"1.0"` from `str()` in a generator), Calc passes them as text, `split_grid` lands them in the `strings` map, and `np.sum(data)` fails with a Unicode dtype `TypeError`. Regenerate [`serialization_tests.xlsx`](../tests/fixtures/serialization_tests.xlsx) after fixing the generator so ints/floats are written as native cell types.
 
@@ -682,8 +682,8 @@ The **Code in a cell** pattern: the chat prompt does not ask the model to emit t
 
 These are **not** implemented; kept so design discussions do not rediscover the same traps.
 
-1. **Cell-reference-first UX** — Shipped for the editor: opening `=PY($A$1; …)` edits A1’s text and saves back to A1 (formula stays a ref). A Settings/wizard default to *create* that pattern is still not implemented. Best mitigation for huge scripts until LO raises `MAXSTRLEN`.
-2. **LLM / `=PROMPT()` guardrails** — Deferred. Auto-imports and helpers usually fit in 1024 chars; do not lengthen `CALC_FORMULA_SYNTAX` unless generated `=PY("…")` hits `Err:513`. Monaco already follows cell-ref formulas.
+1. **Cell-reference-first UX** — Shipped for the editor: opening `=PY($A$1; …)` edits A1’s text and saves back to A1 (formula stays a ref). A Settings/wizard default to *create* that pattern is still not implemented. WriterAgent already avoids `MAXSTRLEN` for inline saves by emitting joined literals (`"…"&"…"`).
+2. **LLM / `=PROMPT()` guardrails** — Deferred. WriterAgent splits over-long AI-written `=PY("…")` formulas into joined literals in `FormulaDialects.to_api`, so generated inline `=PY` does not hit `Err:513`. Monaco already follows cell-ref formulas.
 3. **Native ODS fixtures** — Shipped: [`tests/fixtures/numpy_domains_demo.ods`](../tests/fixtures/numpy_domains_demo.ods). Use ODS for manual `=PY()` QA (preserves uppercase add-in name; semicolon args). Serialization fixtures use bare `np.sum` / `np.max` (no `float()` wrapper).
 
 ### Future LibreOffice formula-string work {#future-libreoffice-formula-string-work}
@@ -697,7 +697,7 @@ ASCII-quoted opacity is already correct. Remaining compiler gaps:
 3. **Core tests** (e.g. `sc/qa/unit/ucalc_formula.cxx`): `=LEN("float(1)")` / `=LEN("a(b(c))")` stay OK; long string (>1024) succeeds after (1); curly-quoted `LEN` succeeds after (2). Use `LEN`/`CONCATENATE` — no PY add-in required.
 4. **Optional Bugzilla** — Attach the three `LEN` reproducers after a patch lands or when filing.
 
-Until then: keep scripts in cells for large Python; WriterAgent normalizes curly quotes on formula parse and may sanitize `float(` when emitting Calc formulas defensively.
+Until then: WriterAgent writes joined literals (`"…"&"…"`) from **Edit Python in Cell**, the spreadsheet converter, and AI writes so only a long single literal typed in the formula bar hits `Err:513`; WriterAgent also normalizes curly quotes on formula parse.
 
 ### How it runs
 

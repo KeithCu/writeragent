@@ -47,6 +47,7 @@ from typing import TYPE_CHECKING, Any
 import uno
 
 from plugin.calc.array_formula import CellRect
+from plugin.calc.python.formula_edit import split_long_py_code
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -154,13 +155,18 @@ class FormulaDialects:
     def to_api(self, text: str, pos: Any = None) -> str:
         """Return *text* in Calc's API grammar if an Excel dialect parses cleanly.
 
-        Returns *text* unchanged if it already parses in Calc API grammar, does
-        not need a dialect check, or fails to parse cleanly in every fallback
+        Over-long ``=PY`` code comes back as joined literals. Returns *text*
+        otherwise unchanged if it already parses in Calc API grammar, does not
+        need a dialect check, or fails to parse cleanly in every fallback
         grammar (so Calc reports its normal cell error on write).
 
         *pos* (a ``CellAddress``) sets the reference scope used for
         sheet-local named ranges.
         """
+        # The parsers below reject a string literal over 1,022 UTF-16 units
+        # (Err:513, ScCompiler::NextSymbol, case ssGetString, sc/source/core/tool/compiler.cxx),
+        # which would leave an Excel-dialect =PY untranslated, so long code is split first.
+        text = split_long_py_code(text)
         if not needs_dialect_check(text):
             return text
         self._ensure_parsers()

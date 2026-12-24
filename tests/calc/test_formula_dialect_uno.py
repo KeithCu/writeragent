@@ -6,8 +6,14 @@
 
 from __future__ import annotations
 
+from plugin.calc.python.formula_edit import MAX_LITERAL_UNITS, PyFormula
+from plugin.framework.text_tokens import utf16_units
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import execute_calc_tool as _execute_calc_tool, with_native_doc
+from plugin.tests.testing_utils import (
+    execute_calc_tool as _execute_calc_tool,
+    skip_if_py_worker_unavailable,
+    with_native_doc,
+)
 
 
 @native_test
@@ -318,3 +324,32 @@ def test_excel_py_formula_string_roundtrip_uno(ctx, doc):
     formula = sheet.getCellByPosition(1, 0).getFormula()
     assert f'"{py_code}";' in formula and formula.endswith("A1:A3)"), formula
     assert formula.upper().startswith("=PY(") or "PYTHONFUNCTION.PY(" in formula.upper(), formula
+
+
+@native_test
+@with_native_doc("calc")
+def test_excel_py_long_code_is_split_then_translated_uno(ctx, doc):
+    sheet = doc.getCurrentController().getActiveSheet()
+    skip_if_py_worker_unavailable(doc, sheet, col=25)
+    sheet.getCellByPosition(0, 0).setValue(7)
+    code = "pad = '" + "x" * 1100 + "'\nresult = data * 6"
+    assert utf16_units(code) > MAX_LITERAL_UNITS
+
+    res = _execute_calc_tool(
+        doc,
+        ctx,
+        "write_range",
+        {"range": ["B1"], "values": f'=PY("{code}", A1)'},
+    )
+    doc.calculateAll()
+
+    assert res.get("status") == "ok", res
+    assert "error_cells" not in res, res
+    b1 = sheet.getCellByPosition(1, 0)
+    assert b1.getError() == 0, (b1.getError(), b1.getFormula())
+    assert b1.getValue() == 42.0, (b1.getValue(), b1.getString())
+    formula = b1.getFormula()
+    assert formula.endswith("; A1)"), formula
+    parsed = PyFormula.parse(formula)
+    assert parsed is not None, formula
+    assert parsed.code == code

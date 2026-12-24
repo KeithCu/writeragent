@@ -6,8 +6,15 @@
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 
+from plugin.calc.python.formula_edit import MAX_LITERAL_UNITS, PyFormula
+from plugin.calc.python.workbook_state import WorkbookState
+from plugin.framework.text_tokens import utf16_units
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import execute_calc_tool as _execute_calc_tool, with_native_doc
+from plugin.tests.testing_utils import (
+    execute_calc_tool as _execute_calc_tool,
+    skip_if_py_worker_unavailable,
+    with_native_doc,
+)
 from com.sun.star.table.CellContentType import EMPTY, VALUE
 from com.sun.star.table.CellHoriJustify import CENTER
 
@@ -581,3 +588,35 @@ def test_sort_range_coerces_nested_then_by_strings_uno(ctx, doc):
     res = tool.execute(tctx, **prep.kwargs)
     assert res.get("status") == "ok", res
     assert [sheet.getCellByPosition(0, r).getString() for r in range(4)] == ["Name", "C", "B", "A"]
+
+
+@native_test
+@with_native_doc("calc")
+def test_py_code_over_one_literal_is_split_on_write(ctx, doc):
+    try:
+        sheet = doc.getCurrentController().getActiveSheet()
+        skip_if_py_worker_unavailable(doc, sheet, col=25)
+        sheet.getCellByPosition(0, 0).setValue(7)
+        code = "pad = '" + "x" * 1100 + "'\nresult = data * 6"
+        assert utf16_units(code) > MAX_LITERAL_UNITS
+
+        res = _execute_calc_tool(
+            doc,
+            ctx,
+            "write_range",
+            {"range": ["B1"], "values": f'=PY("{code}"; A1)'},
+        )
+        doc.calculateAll()
+
+        assert res.get("status") == "ok", res
+        assert "Err:" not in res.get("message", ""), res
+        b1 = sheet.getCellByPosition(1, 0)
+        assert b1.getError() == 0, (b1.getError(), b1.getFormula())
+        assert b1.getValue() == 42.0, (b1.getValue(), b1.getString())
+        parsed = PyFormula.parse(b1.getFormula())
+        assert parsed is not None, b1.getFormula()
+        assert parsed.code == code
+    finally:
+        st = WorkbookState.known(doc)
+        if st is not None:
+            WorkbookState.forget_key(st.key)

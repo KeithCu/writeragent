@@ -24,7 +24,6 @@ from plugin.calc.address_utils import (
     parse_range_string,
     split_sheet_prefix,
 )
-from plugin.framework.text_tokens import utf16_units
 from plugin.scripting.venv.number_format import EN_US, UnsupportedFormat, format_value
 
 
@@ -49,12 +48,6 @@ def _range_key(ref: str) -> str:
 
 # A single-cell address: an optional sheet prefix and the cell itself.
 _CELL_PART_RE = re.compile(r"^(.*[.!])?(\$?[A-Za-z]{1,3}\$?\d+)$")
-
-
-# Calc allows 1,022 UTF-16 units of text in a formula string: the 1,024-unit MAXSTRLEN buffer
-# (sc/inc/compiler.hxx; ssGetString in sc/source/core/tool/compiler.cxx) includes the two quotes.
-# A =PY() with longer code shows Err:513, so such a formula stays native.
-MAX_CODE_CHARS = 1022
 
 
 class _CodegenState:
@@ -1740,6 +1733,18 @@ def _fill_left_out_arguments(ast: Any) -> None:
                     arg.token.tvalue, arg.token.tsubtype = "0", "number"
 
 
+def code_compiles(code: str) -> bool:
+    """Whether Python accepts the expression *code*.
+
+    Python refuses more than 200 nested brackets, and generated code has one pair per operation.
+    """
+    try:
+        compile(code, "<formula>", "eval")
+    except (SyntaxError, RecursionError, MemoryError):
+        return False
+    return True
+
+
 def translate_formula(
     formula: str,
     cell_addr: str,
@@ -1810,6 +1815,6 @@ def translate_formula(
 
     if search_mode and _SEARCH_SETTING_CALL_RE.search(body):
         body = f"calc.searching({search_mode!r}, lambda: {body})"
-    if utf16_units(body) > MAX_CODE_CHARS:
-        return TranslationResult(ok=False, reason="CODE_TOO_LONG", has_function=has_function)
+    if not code_compiles(body):
+        return TranslationResult(ok=False, reason="PARSE_ERROR", has_function=has_function)
     return TranslationResult(ok=True, code=body, data_ranges=state.data_ranges, has_function=has_function)

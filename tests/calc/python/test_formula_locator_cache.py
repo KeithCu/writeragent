@@ -11,6 +11,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from plugin.calc.calc_utils import CELL_FLAG_FORMULA
+from plugin.calc.python.formula_edit import PyFormula
 from plugin.calc.python.formula_locator_cache import (
     bind_formula_locate_memo,
     is_matching_py_formula,
@@ -58,6 +59,8 @@ def test_is_matching_py_formula_variants():
     assert not is_matching_py_formula('=PY("x"+1)', "x")
     assert not is_matching_py_formula('=GETPY("x")', "x")
     assert not is_matching_py_formula('=ORG.EXTENSION.OTHER.FOO.PY("x")', "x")
+    long_code = "result = '" + "a" * 1500 + "'"
+    assert is_matching_py_formula(PyFormula.compose(long_code, []), long_code)
 
 
 def test_locate_memo_reuses_result_inside_bind():

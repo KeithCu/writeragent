@@ -22,7 +22,7 @@ from plugin.calc.spreadsheet_import.pretty import named_code, readable_code
 from plugin.calc.spreadsheet_import.preserve import normalized_py_formula
 from plugin.calc.spreadsheet_import.range_clip import clip_workbook_data_ranges
 from plugin.calc.spreadsheet_import.table_refs import resolve_this_row
-from plugin.calc.spreadsheet_import.translate import MAX_CODE_CHARS, TranslationError, translate_formula
+from plugin.calc.spreadsheet_import.translate import translate_formula
 from plugin.calc.spreadsheet_import.vectorize import detect_vectorized_columns
 
 if TYPE_CHECKING:
@@ -42,15 +42,12 @@ def emit_py_formula(
     sheet_bounds: dict[str, tuple[int, int]] | None = None,
     current_sheet: str | None = None,
 ) -> str:
-    """Build canonical ``=PY("…"; ranges…)``, laid out to read and with *names* on the first line when they fit.
+    """Build canonical ``=PY("…"; ranges…)``, laid out to read and with *names* on the first line.
 
     An IF that gives the cell its value is written as an if block unless *statements* is false.
-    Raises ``TranslationError("CODE_TOO_LONG", ...)`` when the if block does not fit Calc's string limit.
     """
     clipped = clip_workbook_data_ranges(data_ranges, sheet_bounds=sheet_bounds, current_sheet=current_sheet)
-    text = named_code(code, names, MAX_CODE_CHARS, statements=statements) or readable_code(code, MAX_CODE_CHARS, statements=statements)
-    if text is None:
-        raise TranslationError("CODE_TOO_LONG", "the if block is longer than a Calc string allows")
+    text = named_code(code, names, statements=statements) or readable_code(code, statements=statements)
     return PyFormula.compose(text, clipped)
 
 
@@ -155,9 +152,6 @@ def build_converted_output_model(
                 report.converted.append(addr)
             else:
                 _pass_through(addr, translation.reason or "UNSUPPORTED_FUNCTION", translation.function)
-        except TranslationError as exc:
-            # An if block over Calc's string limit stays native, reported like code the translator found too long.
-            _pass_through(addr, exc.reason)
         except Exception:
             # Per-cell emit failure (e.g. range_clip / PyFormula) must not abort the sheet.
             log.exception("build_converted_output_model: cell %s failed", addr)

@@ -15,10 +15,11 @@ from com.sun.star.lang import Locale
 from com.sun.star.table import CellAddress
 
 from plugin.calc.python.cell_discovery import is_py_formula_text
-from plugin.calc.python.formula_edit import PyFormula
+from plugin.calc.python.formula_edit import MAX_LITERAL_UNITS, PyFormula
 from plugin.calc.spreadsheet_import import pipeline as import_pipeline
 from plugin.chatbot.dialogs import load_writeragent_dialog
 from plugin.framework.config import save
+from plugin.framework.text_tokens import utf16_units
 from plugin.framework.uno_context import create_property_value, get_desktop
 from plugin.scripting.session_manager import python_session_mode
 from plugin.testing_runner import native_test
@@ -567,6 +568,32 @@ def test_tab_indented_if_block_survives_ods_and_xlsx_reload(ctx, doc):
                     TestingFactory.close_doc(reloaded)
     finally:
         save({"scripting.python_session_mode": prior_mode})
+
+
+@native_test
+@with_native_doc("calc")
+def test_long_formula_converts_inline_and_verifies(ctx, doc):
+    sheet = doc.getCurrentController().getActiveSheet()
+    sheet.getCellRangeByName("A2:C2").setDataArray(((10.0, 3.0, 1.0),))
+    formula = "=" + "+".join(f"IF(A2>{n};B2*{n};C2)" for n in range(1, 25))
+    sheet.getCellRangeByName("D2").setFormula(formula)
+    doc.calculateAll()
+    expected = sheet.getCellRangeByName("D2").getValue()
+
+    res = _run_conversion(doc, ctx, scope="sheet", output_mode="new_sheet", vectorize=False, verify=True)
+    if res["failed_verifications"]:
+        skip_if_py_worker_unavailable(doc, sheet, col=25)
+        assert res["failed_verifications"] == [], res["failed_verifications"]
+
+    assert "D2" in res["report"]["converted"], res["report"]
+    target = doc.getSheets().getByName("PythonImport")
+    d2 = target.getCellRangeByName("D2")
+    parsed = PyFormula.parse(d2.getFormula())
+    assert parsed is not None, d2.getFormula()
+    assert "\n" in parsed.code
+    assert utf16_units(parsed.code) > MAX_LITERAL_UNITS
+    assert d2.getError() == 0
+    assert d2.getValue() == expected
 
 
 @native_test
