@@ -96,7 +96,7 @@ LibreOffice already does it. When it opens an `.xlsm`, `.xlsb` or `.xls`, every 
 
 Hand-written: a line joiner, a tokenizer, an expression parser with VBA's operator order, and a statement parser. LibreOffice's own Basic parser is not reachable from Python.
 
-One rule: **a line the parser does not understand refuses the function that holds it, never the module, and is never skipped.** A function that contains conditional compilation (`#If VBA7`) is refused too. A statement or default value that nests more than 150 levels (about 150 `&` in one expression) counts as a line that is not understood, because the code that reads the tree calls itself for each level. A module constant or Enum member that nests past that limit, or that depends on `#If`, refuses the functions that use it and still hides a constant of that name in another module.
+One rule: **a line the parser does not understand refuses the function that holds it, never the module, and is never skipped.** A function that contains conditional compilation (`#If VBA7`) is refused too. A statement or default value that nests more than 150 levels (about 150 `&` in one expression) counts as a line that is not understood, because the code that reads the tree calls itself for each level. A module constant or Enum member that nests past that limit, or that depends on `#If`, refuses the functions that use it and still hides a constant of that name in another module. A chain of functions or constants, each using the next, that is too long for Python to follow refuses the functions that depend on too much of it.
 
 ## 5. Generated Python
 
