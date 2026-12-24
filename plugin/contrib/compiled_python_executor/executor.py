@@ -662,7 +662,8 @@ class Runner:
     Executors that share a runner share its deadline and guards. A script can call functions that another
     executor made, and those stop at this script's deadline only if both executors have the same runner.
     An executor gets a runner of its own unless it is given one. ``evaluate`` refuses a second thread that
-    enters while a script is running; ``time_limited`` joins the running script's deadline.
+    enters while a script is running. That check is not a lock, so threads that start scripts independently
+    each need a runner of their own. ``time_limited`` joins the running script's deadline.
 
     A script on the fallback thread (``call_on_thread``) can outlive its time limit. With *drain_on_timeout*
     the engine waits for it before the caller gets the timeout; without it the caller calls ``drain`` later,
@@ -689,6 +690,8 @@ class Runner:
         self._guard_sets: OrderedDict[Any, _Guards] = OrderedDict()
         # A script that ran past its limit on the fallback thread: its future, the seconds to wait for it, its pool.
         self._pending: tuple[Future[Any], float, ThreadPoolExecutor] | None = None
+        # What ``drain`` calls once that script has ended.
+        self._when_drained: Callable[[], Any] | None = None
 
     def begin(
         self,
@@ -839,13 +842,20 @@ class Runner:
             if not timed_out:
                 pool.shutdown(wait=False, cancel_futures=True)
 
+    def when_drained(self, func: Callable[[], Any]) -> None:
+        """Have ``drain`` call *func* once the script left on the fallback thread has ended. Without such a script nothing happens."""
+        if self._pending is not None:
+            self._when_drained = func
+
     def drain(self) -> bool:
         """Wait for a script that ran past its limit on the fallback thread. True means that it is still running.
 
         Such a script cannot be stopped, so a worker process should exit. The wait is bounded, and there is
-        none when no script was left behind.
+        none when no script was left behind. When the script has ended, the function given to ``when_drained``
+        is called; it is dropped without a call when the script is still running.
         """
         pending, self._pending = self._pending, None
+        when_drained, self._when_drained = self._when_drained, None
         if pending is None:
             return False
         future, grace, pool = pending
@@ -856,6 +866,8 @@ class Runner:
             return True
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
+        if when_drained is not None:
+            when_drained()
         return False
 
 

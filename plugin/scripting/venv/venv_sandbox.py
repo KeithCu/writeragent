@@ -1366,6 +1366,8 @@ def _run_on_executor(
     def timed_out(exc: ExecutionTimeoutError) -> dict[str, Any]:
         # The engine names the seconds it was armed with, which is the rest of the request's limit.
         message = _timeout_message(timeout_sec)
+        # A script left on the fallback thread can still finish the assignment it was in after _fail_cell has restored ``result``.
+        executor.runner.when_drained(lambda: _restore_prior_result(executor, prior_result))
         return _fail_cell(
             executor,
             prior_result,
