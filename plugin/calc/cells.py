@@ -473,8 +473,9 @@ class WriteCellRange(ToolBase):
         "use PTnHnMnS (e.g. PT30H, PT1H30M); these become duration serials with elapsed formatting. "
         "Do not include a timezone offset or Z, and do not use locale forms like 08/05/2026; those "
         "are stored as text. Prefix with an apostrophe ('2026-08-08) to force text. "
-        "Cells whose value already matches what read_range shows (including apostrophe-prefixed text) "
+        "Cells that already hold what you send, written as read_range shows it (including apostrophe-prefixed text), "
         "are left untouched, keeping comments, links, and rich formatting. "
+        "For a formula cell send its formula from `formulas`; sending its shown value replaces the formula. "
         'Reductions that spill a small result: write =PY("result = …"; data range) into one empty cell '
         "outside the data range, even where its cells are blank (e.g. F1 for A1:D200, or a new sheet). "
         "That cell spills the 2D result "

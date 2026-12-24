@@ -43,8 +43,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-FormatSpan: TypeAlias = tuple[int, int, str, str | None]
-TemporalRows: TypeAlias = dict[int, list[FormatSpan]]
+TemporalRows: TypeAlias = dict[int, dict[int, tuple[str, str | None]]]
 
 
 def _formula_cells(cell_range: Any, formula_array: Any) -> set[tuple[int, int]]:
@@ -138,9 +137,9 @@ class CellInspector:
             info.update(fields)
 
     def _range_format_rows(self, cell_range: Any, formula_array: Any) -> tuple[TemporalRows, object | None]:
-        """Return date/time column spans by row, or an empty map for the common fast path.
+        """Return date/time format info by row and column, or an empty map for the common fast path.
 
-        Each span is ``(start_col, end_col, category, format_code)``.
+        Maps ``row -> {col: (category, format_code)}``.
         """
         # Cheap native preflight: constant date/time values. Skip the Python formula walk
         # when these exist — getUniqueCellFormatRanges still covers date-formatted formulas.
@@ -185,20 +184,14 @@ class CellInspector:
                 log.debug("Skipping unreadable cell format group %d", group_idx, exc_info=True)
                 continue
             for address in addresses:
+                col_formats = dict.fromkeys(range(address.StartColumn, address.EndColumn + 1), (category, format_code))
                 for row in range(address.StartRow, address.EndRow + 1):
-                    rows.setdefault(row, []).append((address.StartColumn, address.EndColumn, category, format_code))
+                    rows.setdefault(row, {}).update(col_formats)
 
         if not rows:
             return {}, None
         null_date = doc.getNumberFormatSettings().getPropertyValue("NullDate")
         return rows, null_date
-
-    @staticmethod
-    def _temporal_span(format_rows: TemporalRows, row: int, col: int) -> tuple[str, str | None] | None:
-        for start_col, end_col, category, format_code in format_rows.get(row, ()):
-            if start_col <= col <= end_col:
-                return category, format_code
-        return None
 
     @staticmethod
     def _single_cell(cell: Any, address: str) -> tuple[Any, str]:
@@ -263,6 +256,12 @@ class CellInspector:
             stays the raw serial.
         """
         cell_range = self.bridge.resolve_range_or_address(range_name)
+        addr = cell_range.getRangeAddress()
+        # Refuse an over-cap range before fetching data/formula arrays.
+        n = (addr.EndRow - addr.StartRow + 1) * (addr.EndColumn - addr.StartColumn + 1)
+        limit = configured_python_max_data_cells()
+        if n > limit:
+            raise CalcError(f"Data range has {n} cells; maximum is {limit}.")
         return self.read_cell_range(cell_range, include_format_info=include_format_info, label=range_name)
 
     def read_cell_range(
@@ -272,16 +271,15 @@ class CellInspector:
         include_format_info: bool = False,
         label: str = "",
     ) -> list[list[dict[str, Any]]]:
-        """Read an already-resolved Calc cell range object with the same semantics as ``read_range``."""
+        """Read an already-resolved Calc cell range object with the same semantics as ``read_range``.
+
+        Callers are responsible for bounding the range size (``read_range`` enforces
+        ``configured_python_max_data_cells``; ``commit_write`` enforces ``MAX_WRITE_CELLS``).
+        """
         addr = cell_range.getRangeAddress()
         if addr.StartColumn == addr.EndColumn and addr.StartRow == addr.EndRow:
             cell, bare_address = self._single_cell(cell_range, label)
             return [[self._read_resolved_cell(cell, bare_address, label, include_format_info=include_format_info)]]
-        # Refuse an over-cap range before fetching data/formula arrays.
-        n = (addr.EndRow - addr.StartRow + 1) * (addr.EndColumn - addr.StartColumn + 1)
-        limit = configured_python_max_data_cells()
-        if n > limit:
-            raise CalcError(f"Data range has {n} cells; maximum is {limit}.")
 
         data_array = cell_range.getDataArray()
         formula_array = cell_range.getFormulaArray()
@@ -301,6 +299,7 @@ class CellInspector:
         result = []
         for row_idx, row in enumerate(range(addr.StartRow, addr.EndRow + 1)):
             row_data = []
+            row_formats = format_rows.get(row)
             for col_idx, col in enumerate(range(addr.StartColumn, addr.EndColumn + 1)):
                 value, cell_type, formula = classify_array_cell(
                     data_array[row_idx][col_idx],
@@ -311,10 +310,10 @@ class CellInspector:
                 cell_address = f"{col_letters[col_idx]}{row + 1}"
 
                 cell_info = {"address": cell_address, "value": value, "formula": formula, "type": cell_type}
-                if null_date is not None and isinstance(value, (int, float)):
-                    span = self._temporal_span(format_rows, row, col)
-                    if span is not None:
-                        category, format_code = span
+                if null_date is not None and row_formats is not None and isinstance(value, (int, float)):
+                    meta = row_formats.get(col)
+                    if meta is not None:
+                        category, format_code = meta
                         fields = self._temporal_fields(value, category, format_code, null_date)
                         if fields:
                             cell_info.update(fields)

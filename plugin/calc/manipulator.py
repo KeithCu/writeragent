@@ -77,7 +77,6 @@ from plugin.framework.i18n import _
 from plugin.framework.json_utils import safe_json_loads
 from plugin.framework.thread_guard import unwrap_uno
 from plugin.framework.uno_context import get_ctx, uno_any
-from plugin.scripting.config_limits import configured_python_max_data_cells
 
 
 log = logging.getLogger("writeragent.calc")
@@ -2142,9 +2141,8 @@ class CellManipulator:
             std_key = formats.getStandardIndex(locale)
 
             num_cols = end[0] - start[0] + 1
-            num_rows = end[1] - start[1] + 1
             kept: list[_CellWrite | None] | None = None
-            if not data_text and num_rows * num_cols <= configured_python_max_data_cells():
+            if not data_text:
                 existing = CellInspector(self.bridge).read_cell_range(
                     sheet.getCellRangeByPosition(start[0], start[1], end[0], end[1]),
                     include_format_info=True,

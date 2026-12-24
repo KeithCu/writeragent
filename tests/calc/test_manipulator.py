@@ -1946,10 +1946,12 @@ def test_changed_rects_coalesces_runs() -> None:
     assert _changed_rects(col_a_changed, col_b_mixed) == [(0, 99, 0, 0)]
 
 
-def test_commit_write_skips_comparison_above_python_data_cell_limit() -> None:
+def test_commit_write_compares_cells_above_python_data_cell_limit() -> None:
     addr = SimpleNamespace(StartColumn=0, EndColumn=4, StartRow=0, EndRow=0, Sheet=0)
     cell_range = MagicMock()
     cell_range.getRangeAddress.return_value = addr
+    cell_range.getDataArray.return_value = (("00123",) * 5,)
+    cell_range.getFormulaArray.return_value = (("'00123",) * 5,)
     sheet = MagicMock()
     cell_range.getSpreadsheet.return_value = sheet
     sheet.getCellRangeByPosition.return_value = cell_range
@@ -1958,15 +1960,13 @@ def test_commit_write_skips_comparison_above_python_data_cell_limit() -> None:
     bridge.doc.getNumberFormats.return_value = MagicMock()
 
     with (
-        patch("plugin.calc.manipulator.configured_python_max_data_cells", return_value=2),
+        patch("plugin.calc.inspector.configured_python_max_data_cells", return_value=2),
         patch("plugin.calc.manipulator.resolve_document_locale", return_value=MagicMock()),
-        patch("plugin.calc.manipulator.CellInspector") as inspector_cls,
     ):
-        res = CellManipulator(bridge).write_formula_range("A1:E1", [1, 2, 3, 4, 5])
+        res = CellManipulator(bridge).write_formula_range("A1:E1", "00123")
 
-    assert "filled with 5 values" in res["message"]
-    inspector_cls.assert_not_called()
-    cell_range.setDataArray.assert_called_once()
+    assert "5 unchanged" in res["message"]
+    cell_range.setDataArray.assert_not_called()
 
 
 def test_commit_writes_only_changed_runs_and_keeps_annotated_cells_out_of_setdataarray() -> None:
