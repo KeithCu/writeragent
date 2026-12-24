@@ -41,7 +41,7 @@ from plugin.contrib.compiled_python_executor._gates import (
     USER_CODE_FILE,
     print_outputs_from_state,
 )
-from plugin.contrib.compiled_python_executor import _gates
+from plugin.contrib.compiled_python_executor import _gates, audit
 from plugin.scripting.session_key import (
     SessionKey,
     SessionKind,
@@ -59,7 +59,7 @@ from plugin.scripting.calc_range import materialize_inputs
 from plugin.scripting.excel_xl import make_xl
 from plugin.scripting.named_scripts import named_scripts_for
 from plugin.scripting.venv.to_wire import UnsupportedResultTypeError, plot_image_payload, to_wire
-from plugin.scripting.venv import optional_import, sandbox_audit
+from plugin.scripting.venv import optional_import
 from plugin.contrib.compiled_python_executor.executor import CompiledPythonExecutor
 from plugin.contrib.compiled_python_executor._validate import refused_import
 from plugin.scripting.venv.doc_settings import DocSettings, reset_doc_settings, set_doc_settings
@@ -321,7 +321,7 @@ def current_sandbox_run() -> SandboxRun:
     """The run this code acts for. A script's thread that outlives its run gets no session and no folder,
     because the newest run in the store can be another workbook's. This also applies to a thread or pool
     kept from an earlier cell of the same workbook."""
-    return SandboxRun() if sandbox_audit.on_ended_run_thread() else _keyed_run()
+    return SandboxRun() if audit.on_ended_run_thread() else _keyed_run()
 
 
 _DUCKDB_HELPER_NAMES = ("session_duckdb", "invalidate_session_tables", "run_sql", "query_folder_df")
@@ -1498,6 +1498,14 @@ def _restore_prior_result(executor: CompiledPythonExecutor, prior_result: Any) -
         executor.state["result"] = prior_result
 
 
+# Same wording as _blocked_import_hint, which is not wrapped in _() either.
+_AUDIT_REASONS = {
+    "files": "file access is blocked unless 'Allow file access' is on in Settings",
+    "process": "running programs is blocked unless 'Allow OS access' is on in Settings",
+    "network": "networking is blocked unless 'Allow network access' is on in Settings",
+}
+
+
 def run_sandboxed_code(
     req: SandboxRequest,
     *,
@@ -1545,8 +1553,9 @@ def run_sandboxed_code(
     else:
         os.environ["MPLBACKEND"] = "Agg"
 
+    audit.install(_AUDIT_REASONS)
     # Bind before init and execution so both init scripts and the timeout fallback's copy_context() carry the run record.
-    with _applied_run(SandboxRun(session_id=req.session_id, scoped_dir=_host_scoped_dir(req.bindings))):
+    with _applied_run(SandboxRun(session_id=req.session_id, scoped_dir=_host_scoped_dir(req.bindings))), audit.window(policy):
         return _run_request(req, policy, force=force, deadline=deadline)
 
 
@@ -1561,8 +1570,6 @@ def _run_request(
     # the init script and the timeout fallback's copy_context(), so both see the same settings.
     settings = DocSettings.from_wire(req.calc_settings)
     settings_token = set_doc_settings(settings)
-
-    audit_token = sandbox_audit.activate(policy)
 
     try:
         init_sid = req.init_session_id if isinstance(req.init_session_id, str) and req.init_session_id.strip() else None
@@ -1634,5 +1641,4 @@ def _run_request(
             raw["namespace_created"] = created
         return raw
     finally:
-        sandbox_audit.deactivate(audit_token)
         reset_doc_settings(settings_token)

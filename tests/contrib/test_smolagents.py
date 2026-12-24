@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from plugin.contrib.compiled_python_executor import CompiledPythonExecutor
+from plugin.contrib.compiled_python_executor import CompiledPythonExecutor, executor as executor_mod
 from plugin.contrib.smolagents.tools import Tool
 
 
@@ -164,3 +164,9 @@ def test_print_outputs_after_failure() -> None:
     assert kind == "error"
     assert logs == "before\n"
     assert executor.state["_print_outputs"] == "before\n"
+
+
+def test_require_audit_forwarded_to_executor(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(executor_mod, "audit_window", None)
+    with pytest.raises(RuntimeError, match="audit.install"):
+        CompiledPythonExecutor([], require_audit=True)
