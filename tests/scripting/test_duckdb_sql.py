@@ -834,6 +834,46 @@ def test_thread_that_outlives_its_run_gets_no_workbook(fresh_sandbox_sessions, t
     assert res["result"] == 42
 
 
+def test_pool_kept_across_same_workbook_cells_gets_private_connection(fresh_sandbox_sessions, tmp_path: Path):
+    """A thread pool kept from an earlier cell of the same workbook gets a private connection and no folder."""
+    from plugin.scripting.venv import venv_sandbox
+    from tests.scripting.sandbox_support import sandbox_run
+
+    _write_csv(tmp_path / "t.csv", "val\n7\n")
+    sid = "calc:same-book"
+    pool = None
+    try:
+        res = sandbox_run(
+            "from concurrent.futures import ThreadPoolExecutor\n"
+            "pool = ThreadPoolExecutor(max_workers=1)\n"
+            "session_duckdb().execute('CREATE TABLE kept AS SELECT 7 AS v')\n"
+            "result = pool.submit(lambda: session_duckdb().execute('SELECT v FROM kept').fetchall()[0][0]).result()\n",
+            session_id=sid,
+            bindings={"scoped_dir": str(tmp_path)},
+        )
+        assert res["status"] == "ok", res
+        assert res["result"] == 7
+        executor = venv_sandbox.SESSIONS.executor(sid)
+        assert executor is not None
+        pool = executor.state["pool"]
+
+        res = sandbox_run(
+            "from writeragent.scripting.duckdb_sql import query_folder_sql\n"
+            "def check():\n"
+            "    tables = session_duckdb().execute(\"SELECT count(*) FROM information_schema.tables WHERE table_name = 'kept'\").fetchall()[0][0]\n"
+            f"    folder = query_folder_sql({str(tmp_path)!r}, 'SELECT val FROM t', files=['t.csv'])['status']\n"
+            "    return [tables, folder]\n"
+            "result = pool.submit(check).result()\n",
+            session_id=sid,
+            bindings={"scoped_dir": str(tmp_path)},
+        )
+        assert res["status"] == "ok", res
+        assert res["result"] == [0, "error"]
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=True)
+
+
 def test_cell_confine_persist_folder_ignores_caller_folder(fresh_sandbox_sessions, tmp_path: Path):
     """A cell cannot point the shared catalog's allowlist at a folder it chose."""
     from tests.scripting.sandbox_support import sandbox_run

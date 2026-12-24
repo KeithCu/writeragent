@@ -311,14 +311,16 @@ class SandboxRun:
     scoped_dir: str | None = None
 
 
-# A script's thread or an empty Context must stay under the run's jail, so keyless callers get the
-# run's record instead of host rights. Passing outside= relies on one run being active per process.
+# A script's thread or an empty Context must stay under the run's jail, so keyless callers of
+# _keyed_run get the active run's record instead of host rights (see current_sandbox_run for a
+# thread that outlives its run). Passing outside= relies on one run being active per process.
 _keyed_run, _applied_run = context_store("sandbox_run", SandboxRun(), outside=SandboxRun(active=False))
 
 
 def current_sandbox_run() -> SandboxRun:
     """The run this code acts for. A script's thread that outlives its run gets no session and no folder,
-    because the newest run in the store can be another workbook's."""
+    because the newest run in the store can be another workbook's. This also applies to a thread or pool
+    kept from an earlier cell of the same workbook."""
     return SandboxRun() if sandbox_audit.on_ended_run_thread() else _keyed_run()
 
 

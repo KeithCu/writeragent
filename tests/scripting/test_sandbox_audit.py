@@ -416,6 +416,60 @@ def test_leftover_thread_keeps_its_own_grants(
         reset_sandbox_session(sid)
 
 
+def test_on_ended_run_thread_tracks_active_nested_and_ended_runs() -> None:
+    """Active and nested runs share one run identity; once that run ends, its threads are marked ended."""
+    sid = "calc:audit-ended-run-thread"
+    seen: dict[str, bool] = {}
+    pool: ThreadPoolExecutor | None = None
+
+    def probe_during_run(script_pool: ThreadPoolExecutor) -> None:
+        seen["main_active"] = sandbox_audit.on_ended_run_thread()
+        seen["thread_active"] = script_pool.submit(sandbox_audit.on_ended_run_thread).result()
+        nested = sandbox_audit.activate(build_sandbox_policy(files=True))
+        try:
+            seen["thread_nested"] = script_pool.submit(sandbox_audit.on_ended_run_thread).result()
+        finally:
+            sandbox_audit.deactivate(nested)
+        seen["thread_after_nested"] = script_pool.submit(sandbox_audit.on_ended_run_thread).result()
+
+    try:
+        res = sandbox_run(
+            "from concurrent.futures import ThreadPoolExecutor\n"
+            "pool = ThreadPoolExecutor(max_workers=1)\n"
+            "pool.submit(int, '1').result()\n"
+            "probe_during_run(pool)\n"
+            "result = 'ok'\n",
+            session_id=sid,
+            bindings={"probe_during_run": probe_during_run},
+            sandbox_policy=None,
+        )
+        assert res["status"] == "ok", res
+        executor = venv_sandbox.SESSIONS.executor(sid)
+        assert executor is not None
+        pool = executor.state["pool"]
+        assert pool is not None
+
+        assert seen == {
+            "main_active": False,
+            "thread_active": False,
+            "thread_nested": False,
+            "thread_after_nested": False,
+        }
+        assert sandbox_audit.on_ended_run_thread() is False
+        assert pool.submit(sandbox_audit.on_ended_run_thread).result() is True
+
+        later = sandbox_audit.activate(build_sandbox_policy())
+        try:
+            assert sandbox_audit.on_ended_run_thread() is False
+            assert pool.submit(sandbox_audit.on_ended_run_thread).result() is True
+        finally:
+            sandbox_audit.deactivate(later)
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=True)
+        reset_sandbox_session(sid)
+
+
 @pytest.mark.skipif(sys.version_info < (3, 12), reason="no thread-start audit event on 3.11")
 def test_timer_spawning_child_thread_after_run_stays_restricted(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
     src = tmp_path / "mod.py"

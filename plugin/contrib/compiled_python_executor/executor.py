@@ -1957,8 +1957,10 @@ class Executor:
             error.user_traceback = exc.user_traceback
             raise error from None
         finally:
-            stdout = self.stdout = str(self.state.pop(_gates._PRINT_OUTPUTS_KEY, ""))
-            self._run_lock.release()
+            try:
+                stdout = self.stdout = str(self.state.pop(_gates._PRINT_OUTPUTS_KEY, ""))
+            finally:
+                self._run_lock.release()
         return Result(value, stdout)
 
 
