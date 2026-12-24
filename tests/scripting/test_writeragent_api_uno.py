@@ -133,8 +133,6 @@ def test_writer_comments_pythonic_uno(ctx, doc):
 @native_test
 @with_native_doc("draw", reuse=False)
 def test_image_get_array_draw_page_uno(ctx, doc):
-    import unittest
-
     try:
         import numpy as np
         from PIL import Image  # noqa: F401
@@ -166,9 +164,9 @@ def test_image_get_array_draw_page_uno(ctx, doc):
 
 def _run_sample_in_sandbox(code: str) -> dict:
     """Run sample code in the sandbox; skip the test when the sandbox Python lacks numpy."""
-    import unittest
-
     res = run_sandboxed_code(SandboxRequest(code=code, timeout_sec=55))
+    # The sunset sample tests are intentionally local-only: CI's sandbox Python has
+    # no numpy, so they are skipped there.
     if res["status"] == "error" and "No module named 'numpy'" in str(res.get("message", "")):
         raise unittest.SkipTest("numpy unavailable in the sandbox Python")
     return res
