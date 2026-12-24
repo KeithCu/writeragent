@@ -675,6 +675,17 @@ def _cell_unchanged(sent: Any, current: dict[str, Any]) -> bool:
     return False
 
 
+def _braced_formula_error(value: str) -> CalcError:
+    """Refusal for ``{=...}`` text sent to a cell that does not already hold that array formula."""
+    unwrapped = value.strip()[1:-1]
+    return CalcError(
+        f"Cannot write {value!r} directly: array formulas cannot be entered with '{{=...}}' braces. "
+        f"Enter it in a separate write_range call over the array's range with values={unwrapped!r} "
+        "(a single formula string, not a list) and array=true, or prefix with ' to store literal text.",
+        code="INVALID_PARAM",
+    )
+
+
 def _kept_write(current: dict[str, Any]) -> _CellWrite:
     """Placeholder write entry for an unchanged cell.
 
@@ -1200,7 +1211,7 @@ class CellManipulator:
 
                     cell_name = format_address(c, r)
                     arr_name = format_range(ec0, er0, ec1, er1)
-                    raise CalcError(f"{cell_name} is part of array {arr_name}; edit or clear the whole array.")
+                    raise CalcError(f"{cell_name} is part of array {arr_name}; edit or clear the whole array.", code="INVALID_PARAM")
 
     def _apply_borders(self, obj: Any, mode: str, color: int) -> None:
         """Apply or clear borders on a cell or range using ``TableBorder2``."""
@@ -1500,13 +1511,7 @@ class CellManipulator:
             return _CellWrite(value, "", "forced_text", None, None)
 
         if not data_text and is_array_formula_text(value):
-            unwrapped = value.strip()[1:-1]
-            raise CalcError(
-                f"Cannot write {value!r} directly: array formulas cannot be entered with '{{=...}}' braces. "
-                f"Enter it in a separate write_range call over the array's range with values={unwrapped!r} "
-                "(a single formula string, not a list) and array=true, or prefix with ' to store literal text.",
-                code="INVALID_PARAM",
-            )
+            raise _braced_formula_error(value)
 
         if value.startswith("="):
             # Repair literal \n in model-written =PY() code before writing to Calc.
@@ -1702,6 +1707,48 @@ class CellManipulator:
             )
             for v, keep in zip(values, kept)
         ]
+
+    def _kept_writes(
+        self, sheet: Any, start: tuple[int, int], end: tuple[int, int], values: Sequence[Any], label: str
+    ) -> list[_CellWrite | None]:
+        """One entry per value: the placeholder write when the cell already holds it, else None."""
+        num_cols = end[0] - start[0] + 1
+        existing = CellInspector(self.bridge).read_cell_range(
+            sheet.getCellRangeByPosition(start[0], start[1], end[0], end[1]),
+            include_format_info=True,
+            label=label,
+        )
+        return [
+            _kept_write(cell_info) if _cell_unchanged(values[r_idx * num_cols + c_idx], cell_info) else None
+            for r_idx, row_cells in enumerate(existing)
+            for c_idx, cell_info in enumerate(row_cells)
+        ]
+
+    def _refuse_array_conflicts(
+        self, sheet: Any, start: tuple[int, int], end: tuple[int, int], values: Sequence[Any], label: str
+    ) -> None:
+        """Refuse non-matching ``{=...}`` text and edits of part of an array while nothing has changed yet.
+
+        ``commit`` repeats both checks because an earlier range of the same call may overlap this one.
+        """
+        formula_array = sheet.getCellRangeByPosition(start[0], start[1], end[0], end[1]).getFormulaArray()
+        in_array = [
+            isinstance(formula, str) and formula.startswith("{=") for row in formula_array for formula in row
+        ]
+        if not any(in_array) and not any(isinstance(v, str) and is_array_formula_text(v) for v in values):
+            return
+        num_cols = end[0] - start[0] + 1
+        changed: set[tuple[int, int]] = set()
+        for idx, keep in enumerate(self._kept_writes(sheet, start, end, values, label)):
+            if keep is not None:
+                continue
+            value = values[idx]
+            if isinstance(value, str) and is_array_formula_text(value):
+                raise _braced_formula_error(value)
+            if in_array[idx]:
+                changed.add((start[0] + idx % num_cols, start[1] + idx // num_cols))
+        if changed:
+            self._raise_if_intersects_array(sheet, start[0], start[1], end[0], end[1], changed=changed)
 
     def _clear_existing_arrays(
         self,
@@ -2151,6 +2198,7 @@ class CellManipulator:
 
             if formulas_on:
                 self._refuse_py_inside_own_data(sheet, start, end, values)
+                self._refuse_array_conflicts(sheet, start, end, values, range_str)
 
             return WritePlan(
                 "cells",
@@ -2198,19 +2246,9 @@ class CellManipulator:
             locale = resolve_document_locale(doc)
             std_key = formats.getStandardIndex(locale)
 
-            num_cols = end[0] - start[0] + 1
             kept: list[_CellWrite | None] | None = None
             if not data_text:
-                existing = CellInspector(self.bridge).read_cell_range(
-                    sheet.getCellRangeByPosition(start[0], start[1], end[0], end[1]),
-                    include_format_info=True,
-                    label=range_str,
-                )
-                kept = [
-                    _kept_write(cell_info) if _cell_unchanged(values[r_idx * num_cols + c_idx], cell_info) else None
-                    for r_idx, row_cells in enumerate(existing)
-                    for c_idx, cell_info in enumerate(row_cells)
-                ]
+                kept = self._kept_writes(sheet, start, end, values, range_str)
 
             changed_values = (
                 [v for v, keep in zip(values, kept) if keep is None]
