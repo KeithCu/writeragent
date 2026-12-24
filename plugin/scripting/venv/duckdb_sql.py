@@ -21,7 +21,10 @@ import logging
 import os
 import re
 import threading
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from plugin.scripting.venv.venv_sandbox import SandboxRun
 
 from plugin.scripting.calc_functions_common import (
     ANALYSIS_DATA_TABLE_ROWS as MAX_TABLE_ROWS,
@@ -172,16 +175,14 @@ def persistable_duckdb_session_id(session_id: str | None) -> str | None:
     return None
 
 
-def _sandbox_context() -> tuple[str | None, str | None, bool]:
+def _sandbox_run() -> SandboxRun:
     # Lazy (boundary): the LibreOffice process imports this module for its constants
     # (plugin/calc/duckdb_tools.py), and venv_sandbox would load the script engine and patch
-    # its thread pool there. Outside run_sandboxed_code the three getters return None, None, False.
-    from plugin.scripting.venv.venv_sandbox import (
-        current_sandbox_scoped_dir,
-        current_sandbox_session_id,
-        sandbox_execute_active,
-    )
-    return current_sandbox_session_id(), current_sandbox_scoped_dir(), sandbox_execute_active()
+    # its thread pool there. Outside run_sandboxed_code current_sandbox_run() returns
+    # SandboxRun(active=False).
+    from plugin.scripting.venv.venv_sandbox import current_sandbox_run
+
+    return current_sandbox_run()
 
 
 def _jail_folder(folder: str | None) -> str | None:
@@ -189,8 +190,8 @@ def _jail_folder(folder: str | None) -> str | None:
 
     A folder the cell passes is ignored, so a cell cannot read files from, or jail the workbook catalog to, a directory it chose. Host callers keep their folder.
     """
-    _sid, bound, cell_active = _sandbox_context()
-    return bound if cell_active else folder
+    run = _sandbox_run()
+    return run.scoped_dir if run.active else folder
 
 
 def resolve_duckdb_session_id(session_id: str | None = None) -> str | None:
@@ -200,14 +201,14 @@ def resolve_duckdb_session_id(session_id: str | None = None) -> str | None:
     that passes an explicit session id must not open another workbook's
     catalog.
     """
-    live_sid, _scoped, cell_active = _sandbox_context()
-    current = persistable_duckdb_session_id(live_sid)
+    run = _sandbox_run()
+    current = persistable_duckdb_session_id(run.session_id)
     if session_id is None:
         return current
     requested = persistable_duckdb_session_id(session_id)
     # A foreign session id, or one that would skip the workbook catalog, is
     # ignored inside run_sandboxed_code. The cell session is used.
-    if cell_active and requested != current:
+    if run.active and requested != current:
         return current
     return requested
 

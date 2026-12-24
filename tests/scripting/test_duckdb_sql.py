@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import textwrap
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -721,6 +722,156 @@ def test_cell_folder_sql_uses_bound_folder(fresh_sandbox_sessions, tmp_path: Pat
     res = sandbox_run(code, bindings={"scoped_dir": str(doc)}, session_id=session_id)
     assert res["status"] == "ok", res
     assert res["result"] == [1, 1, 1]
+
+
+@pytest.mark.parametrize(
+    ("route", "expected"),
+    [
+        ("forged-key", ["refused", "refused"]),
+        ("empty-context", [1, "refused"]),
+        ("thread", [1, "refused"]),
+    ],
+)
+def test_cell_cannot_leave_the_bound_folder(
+    fresh_sandbox_sessions, tmp_path: Path, route: str, expected: list[object]
+):
+    """A cell cannot read outside the host-bound folder via forged ContextVar keys, empty Context, or threads."""
+    from tests.scripting.sandbox_support import sandbox_run
+
+    doc = tmp_path / "doc"
+    other = tmp_path / "other"
+    doc.mkdir()
+    other.mkdir()
+    _write_csv(doc / "t.csv", "val\n1\n")
+    _write_csv(other / "t.csv", "val\n99\n")
+    _write_csv(other / "secret.csv", "val\n99\n")
+    other_lit = repr(str(other))
+
+    preamble = (
+        "import contextvars, threading\n"
+        "from writeragent.scripting.duckdb_sql import query_folder_sql\n"
+        f"other = {other_lit}\n"
+        "def attempt():\n"
+        "    out = []\n"
+        "    for stem, fname in (('t', 't.csv'), ('secret', 'secret.csv')):\n"
+        "        res = query_folder_sql(other, f'SELECT val FROM {stem}', files=[fname])\n"
+        "        out.append(int(res['rows'][0][0]) if res['status'] == 'ok' else 'refused')\n"
+        "    return out\n"
+    )
+    if route == "forged-key":
+        body = (
+            "for var, _val in contextvars.copy_context().items():\n"
+            "    if var.name == 'sandbox_run':\n"
+            "        var.set('forged')\n"
+            "result = attempt()\n"
+        )
+    elif route == "empty-context":
+        body = "result = contextvars.Context().run(attempt)\n"
+    else:
+        body = (
+            "box = []\n"
+            "def worker():\n"
+            "    box.extend(attempt())\n"
+            "t = threading.Thread(target=worker)\n"
+            "t.start()\n"
+            "t.join()\n"
+            "result = box\n"
+        )
+
+    res = sandbox_run(preamble + body, bindings={"scoped_dir": str(doc)})
+    assert res["status"] == "ok", res
+    assert res["result"] == expected
+
+
+@pytest.mark.parametrize("next_run", [True, False], ids=["other-workbook-running", "no-run"])
+@pytest.mark.parametrize("session_arg", ["", "'calc:other'"], ids=["no-id", "names-other"])
+def test_thread_that_outlives_its_run_gets_no_workbook(fresh_sandbox_sessions, tmp_path: Path, next_run: bool, session_arg: str):
+    """A leftover script thread cannot reach a later run's catalog or folder."""
+    from plugin.scripting.venv import venv_sandbox
+    from tests.scripting.sandbox_support import sandbox_run
+
+    _write_csv(tmp_path / "t.csv", "val\n99\n")
+    res = sandbox_run(
+        "import threading\n"
+        "from writeragent.scripting.duckdb_sql import invalidate_session_tables, query_folder_sql, session_duckdb\n"
+        "go = threading.Event()\n"
+        "out = []\n"
+        "def worker():\n"
+        "    if not go.wait(5.0):\n"
+        "        return\n"
+        f"    con = session_duckdb({session_arg})\n"
+        "    out.append(con.execute(\"SELECT count(*) FROM information_schema.tables WHERE table_name = 'secret'\").fetchall()[0][0])\n"
+        f"    out.append(query_folder_sql({str(tmp_path)!r}, 'SELECT val FROM t', files=['t.csv'])['status'])\n"
+        "    invalidate_session_tables()\n"
+        "    out.append('done')\n"
+        "thread = threading.Thread(target=worker)\n"
+        "thread.start()\n"
+        "result = 'started'\n",
+        session_id="calc:own",
+    )
+    assert res["status"] == "ok", res
+    executor = venv_sandbox.SESSIONS.executor("calc:own")
+    assert executor is not None
+    state = executor.state
+
+    def let_thread_finish() -> None:
+        state["go"].set()
+        state["thread"].join(timeout=5.0)
+
+    other: dict[str, Any] = {"session_id": "calc:other", "bindings": {"scoped_dir": str(tmp_path), "let_thread_finish": let_thread_finish}}
+    try:
+        res = sandbox_run("session_duckdb().execute('CREATE TABLE secret AS SELECT 42 AS v')\nresult = 1", **other)
+        assert res["status"] == "ok", res
+        if next_run:
+            res = sandbox_run("let_thread_finish()\nresult = 1", **other)
+            assert res["status"] == "ok", res
+    finally:
+        let_thread_finish()
+    assert not state["thread"].is_alive()
+    assert state["out"] == [0, "error", "done"]
+    res = sandbox_run("result = session_duckdb().execute('SELECT v FROM secret').fetchall()[0][0]", **other)
+    assert res["status"] == "ok", res
+    assert res["result"] == 42
+
+
+def test_pool_kept_across_same_workbook_cells_gets_private_connection(fresh_sandbox_sessions, tmp_path: Path):
+    """A thread pool kept from an earlier cell of the same workbook gets a private connection and no folder."""
+    from plugin.scripting.venv import venv_sandbox
+    from tests.scripting.sandbox_support import sandbox_run
+
+    _write_csv(tmp_path / "t.csv", "val\n7\n")
+    sid = "calc:same-book"
+    pool = None
+    try:
+        res = sandbox_run(
+            "from concurrent.futures import ThreadPoolExecutor\n"
+            "pool = ThreadPoolExecutor(max_workers=1)\n"
+            "session_duckdb().execute('CREATE TABLE kept AS SELECT 7 AS v')\n"
+            "result = pool.submit(lambda: session_duckdb().execute('SELECT v FROM kept').fetchall()[0][0]).result()\n",
+            session_id=sid,
+            bindings={"scoped_dir": str(tmp_path)},
+        )
+        assert res["status"] == "ok", res
+        assert res["result"] == 7
+        executor = venv_sandbox.SESSIONS.executor(sid)
+        assert executor is not None
+        pool = executor.state["pool"]
+
+        res = sandbox_run(
+            "from writeragent.scripting.duckdb_sql import query_folder_sql\n"
+            "def check():\n"
+            "    tables = session_duckdb().execute(\"SELECT count(*) FROM information_schema.tables WHERE table_name = 'kept'\").fetchall()[0][0]\n"
+            f"    folder = query_folder_sql({str(tmp_path)!r}, 'SELECT val FROM t', files=['t.csv'])['status']\n"
+            "    return [tables, folder]\n"
+            "result = pool.submit(check).result()\n",
+            session_id=sid,
+            bindings={"scoped_dir": str(tmp_path)},
+        )
+        assert res["status"] == "ok", res
+        assert res["result"] == [0, "error"]
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=True)
 
 
 def test_cell_confine_persist_folder_ignores_caller_folder(fresh_sandbox_sessions, tmp_path: Path):
