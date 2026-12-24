@@ -83,6 +83,7 @@ def show_vba_dialog(ctx: Any, frame: Any = None) -> None:
                 text += " " + _('LibreOffice did not read its VBA code, because "Load Basic code" is off in Tools > Options > Load/Save > VBA Properties.')
             msgbox(ctx, title, text)
             return
+        dialog: Any  # the nested listener does not see the None check below
         dialog, load_detail = load_writeragent_dialog_detail("VbaReportDialog", ctx)
         if dialog is None:
             msgbox(ctx, title, _("Failed to open the conversion report: {0}").format(load_detail), box_type=3)

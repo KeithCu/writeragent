@@ -124,6 +124,7 @@ def show_import_dialog(ctx: Any, frame: Any = None) -> None:
 
         source_sheet = CalcBridge(doc).get_active_sheet()
 
+        dlg: Any  # the nested listener does not see the None check below
         dlg, load_detail = load_writeragent_dialog_detail("SpreadsheetImportDialog", ctx)
         if dlg is None:
             msgbox(ctx, _("Error"), _("Failed to open import dialog: {0}").format(load_detail), box_type=3)
