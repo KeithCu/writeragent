@@ -41,7 +41,7 @@ from plugin.doc.text_helpers import (
     textfield_service_name,
 )
 from plugin.framework.errors import ToolExecutionError, best_effort, reraise_if_disposed, uno_read
-from plugin.framework.uno_context import supports_service, uno_same
+from plugin.framework.uno_context import parse_uno_locale, supports_service, uno_same
 from .html_export import HEADER_FIELD_SPECS, UNO_DATETIME_RE, header_field_title
 from .range_copy import copy_field_into, field_presentation, portion_field
 from .word_diff_split import common_word_affix, split_change, tokenize
@@ -281,30 +281,11 @@ def _parse_uno_datetime(dt_str: str) -> Any:
     return dt
 
 
-def _parse_uno_locale(tag: str) -> Any:
-    """Parse a BCP-47-style tag into a com.sun.star.lang.Locale struct."""
-    clean = tag.strip()
-    parts = clean.split("-")
-    loc: Any = uno.createUnoStruct("com.sun.star.lang.Locale")
-    # Plain language or language-REGION (REGION = two ASCII letters) is stored as Language/Country;
-    # any other tag (es-419, zh-Hant, three or more subtags) is stored as Language="qlt", Variant=tag,
-    # matching LanguageTagImpl::convertBcp47ToLocale (i18nlangtag/source/languagetag/languagetag.cxx).
-    if len(parts) == 1 or (len(parts) == 2 and len(parts[1]) == 2 and parts[1].isascii() and parts[1].isalpha()):
-        loc.Language = parts[0]
-        loc.Country = parts[1] if len(parts) == 2 else ""
-        loc.Variant = ""
-        return loc
-    loc.Language = "qlt"
-    loc.Country = ""
-    loc.Variant = clean
-    return loc
-
-
 def _resolve_number_format_key(model: Any, fmt_str: str, loc_tag: str = "") -> int | None:
     """Return the NumberFormats key for *fmt_str* in *model*, adding it if absent."""
     try:
         nf = model.getNumberFormats()
-        locale = _parse_uno_locale(loc_tag) if loc_tag else model.getPropertyValue("CharLocale")
+        locale = parse_uno_locale(loc_tag) if loc_tag else model.getPropertyValue("CharLocale")
         key = nf.queryKey(fmt_str, locale, False)
         if key == -1:
             key = nf.addNew(fmt_str, locale)
