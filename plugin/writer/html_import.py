@@ -44,6 +44,7 @@ from plugin.doc.compound_undo import AGENT_EDIT_UNDO_TITLE, ControllerLock, Undo
 from plugin.doc.temp_files import with_temp_buffer
 from plugin.doc.text_helpers import (
     FAILED,
+    PARA_FILL_PROPERTIES,
     TrackedDeletions,
     cell_paragraphs,
     clear_direct_numbering,
@@ -1212,17 +1213,19 @@ def _set_style_keeping_direct(model: Any, cursor: Any, style: str) -> None:
     )
     para_names = supported_para_names(para, (*ABSORB_PARA_PROPERTIES, "ParaInteropGrabBag"))
     kept = direct_para_values(para, (*chars, *para_names))
-    background = kept.pop("ParaBackColor", None)
+    # ParaBackColor reads a gradient, hatch, bitmap or transparent fill as one colour; the Fill* names keep it.
+    kept.pop("ParaBackColor", None)
+    fill = direct_para_values(para, supported_para_names(para, PARA_FILL_PROPERTIES))
     # SvxBoxItem::QueryValue (editeng/source/items/frmitems.cxx) returns None for
     # Char*BorderComplexColor on sides that have no border line, and writing None back raises
     # IllegalArgumentException. Drop None entries here because the matching Char*Border property
-    # already carries the borderless side.
+    # already carries the borderless side. FillComplexColor can likewise read as None.
     kept = {n: v for n, v in kept.items() if v is not None}
+    fill = {n: v for n, v in fill.items() if v is not None}
     with record_changes.record_changes(model, False):
         cursor.setPropertyValue("ParaStyleName", style)
         set_para_props(cursor, kept)
-        if background is not None:
-            set_paragraph_background(para, background)
+        set_para_props(para, fill)
 
 
 def _use_unstyled_target(model: Any, cursor: Any) -> tuple[str, str] | None:

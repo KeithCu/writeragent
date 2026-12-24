@@ -716,6 +716,16 @@ CLEARABLE_PARA_PROPERTIES = (
     "ParaFirstLineIndent", "ParaAdjust", "ParaBackColor", "ParaKeepTogether", "ParaSplit",
 )
 
+# Direct background of a paragraph; these names exist on SwXParagraph, not on a text cursor.
+# Never add FillBitmapMode: makeRedline crashes on its out-of-pool OWN_ATTR_FILLBMP_MODE id.
+# FillBitmapSizeX/Y do not read back what was set (metric item conversion), so they are left out.
+PARA_FILL_PROPERTIES = (
+    "FillStyle", "FillColor", "FillComplexColor", "FillBackground", "FillTransparence", "FillTransparenceGradient",
+    "FillGradient", "FillGradientStepCount", "FillHatch",
+    "FillBitmap", "FillBitmapLogicalSize", "FillBitmapOffsetX", "FillBitmapOffsetY",
+    "FillBitmapPositionOffsetX", "FillBitmapPositionOffsetY", "FillBitmapRectanglePoint", "FillBitmapStretch", "FillBitmapTile",
+)
+
 _LANGUAGE_PROPERTIES = ("CharLocale", "CharLocaleAsian", "CharLocaleComplex")
 
 

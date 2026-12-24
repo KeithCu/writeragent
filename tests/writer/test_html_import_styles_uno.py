@@ -767,3 +767,30 @@ def test_unstyled_target_undo_redo_uno(ctx: Any, doc: Any) -> None:
     assert _body_run_weights(text) == expected_after
     assert all(p.getPropertyValue("ParaStyleName") != "Paragraph style" for p in body_paragraphs(text))
     assert styles.getElementNames() == names_before
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_paragraph_background_survives_end_insert_uno(ctx: Any, doc: Any) -> None:
+    """A gradient or transparent background on an empty target paragraph survives the root-style park."""
+    _set_standard_and_heading4_weights(doc)
+    text = doc.getText()
+    gradient = uno.createUnoStruct("com.sun.star.awt.Gradient2")
+    gradient.StartColor, gradient.EndColor = 0xFF0000, 0x0000FF
+    for style, props in (
+        ("GRADIENT", {"FillGradient": gradient}),
+        ("SOLID", {"FillColor": 0x00FF00, "FillTransparence": 40}),
+    ):
+        text.setString("Before\r")
+        target = body_paragraphs(text)[1]
+        for name, value in props.items():
+            target.setPropertyValue(name, value)
+        target.setPropertyValue("FillStyle", uno.Enum("com.sun.star.drawing.FillStyle", style))
+        before = {name: target.getPropertyValue(name) for name in props}
+        res = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx), target="end", content="<p>One</p><p>Two</p>"
+        )
+        assert res["status"] == "ok", res
+        for para in body_paragraphs(text)[1:]:
+            assert para.getPropertyValue("FillStyle").value == style, para.getString()
+            assert {name: para.getPropertyValue(name) for name in props} == before, para.getString()
