@@ -93,6 +93,15 @@ def test_build_editor_formula_save_untouched_data_box_keeps_empty_argument():
     assert again.data_args() == ["", "A1"]
 
 
+@pytest.mark.parametrize("formula", ['=PY("d";A1;;B1)', '=PY("d";;A1;B1)'])
+def test_repeated_saves_with_untouched_data_box_keep_empty_argument(formula):
+    parts = PyFormula.parse(formula)
+    box = data_binding_display(parts)
+    for _idx in range(2):
+        assert build_editor_formula_save(parsed_parts=parts, new_code="d", data_binding_text=box) == formula
+        parts = parts_after_save(parts, {"type": "saved"}, box)
+
+
 def test_follow_save_untouched_data_box_leaves_formula_with_empty_argument():
     doc = CalcDocStub()
     sheet = doc.getSheets().getByIndex(0)

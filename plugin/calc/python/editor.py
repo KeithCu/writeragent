@@ -273,14 +273,15 @@ def parts_after_save(parsed_parts: PyFormula | None, outcome: dict[str, Any], da
     """Formula parts whose ranges are the Data text just saved; the next follow save compares with these.
 
     The Data text is kept as typed (with $). Reading the cell back would pick up shifted or appended refs.
-    The suffix keeps empty arguments so the next save still sees the Data text as untouched; it is only
-    read back through ``data_args()`` and ``format_data_binding_display``.
     """
     saved = outcome.get("data_binding", data_binding_text)
     if parsed_parts is None or outcome.get("type") != "saved" or saved is None:
         return parsed_parts
     args = data_args_from_binding_text(parsed_parts, saved)
-    return replace(parsed_parts, data_suffix=f";{', '.join(args)})" if args else ")")
+    if "" in args:
+        # Only Data text left alone keeps an empty argument, and parsed_parts already matches that text.
+        return parsed_parts
+    return replace(parsed_parts, data_suffix=f";{format_data_binding_text(args)})" if args else ")")
 
 
 def _launch_editor_with_code(ctx: Any, doc: Any, cell: Any, *, initial_code: str, parsed_parts: PyFormula | None, exe: str, code_cell: Any | None = None, code_ref: str | None = None) -> None:

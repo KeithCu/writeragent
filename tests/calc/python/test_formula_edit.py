@@ -471,6 +471,7 @@ def test_data_args_survive_a_rebuild_unchanged(suffix):
         ("P&L!A1", "'P&L'.A1"),
         ("R&D.A1", "'R&D'.A1"),
         ("My Sheet.Total", "'My Sheet'.Total"),
+        ("My Sheet.Umsätze", "'My Sheet'.Umsätze"),
     ],
 )
 def test_typed_sheet_name_is_still_quoted(typed, expected):

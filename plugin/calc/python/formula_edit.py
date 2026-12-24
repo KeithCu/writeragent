@@ -466,7 +466,9 @@ def _is_unquoted_sheet_ref(sheet: str, rest: str) -> bool:
     rest = rest.rstrip(")")
     corners = rest.split(":")
     is_range = len(corners) <= 2 and all(is_cell_token(corner) for corner in corners)
-    return is_range or split_axis(rest) is not None or _is_sheet_identifier(rest)
+    # quote_sheet_name returns a name unchanged when Calc reads it without quotes.
+    is_name = bool(rest) and quote_sheet_name(rest) == rest
+    return is_range or split_axis(rest) is not None or is_name
 
 
 def _format_qualified_range(range_addr: str, *, separator: str) -> str:
