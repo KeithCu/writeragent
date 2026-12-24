@@ -8,10 +8,12 @@ import json
 import zipfile
 from pathlib import Path
 
+import pytest
+
 from plugin.calc.excel_py_convert.cli import main
 
 
-def _dag_xlsx_bytes() -> bytes:
+def _dag_xlsx_bytes(extra_rows: str = "") -> bytes:
     buf = io.BytesIO()
     workbook = """<?xml version="1.0" encoding="UTF-8"?>
 <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -22,13 +24,14 @@ def _dag_xlsx_bytes() -> bytes:
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
 </Relationships>"""
-    sheet = """<?xml version="1.0" encoding="UTF-8"?>
+    sheet = f"""<?xml version="1.0" encoding="UTF-8"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <sheetData>
     <row r="1">
       <c r="A1"><f>PY(&quot;df = data.to_pandas()&quot;,B1:C2)</f></c>
       <c r="B1"><v>1</v></c>
     </row>
+    {extra_rows}
   </sheetData>
 </worksheet>"""
     with zipfile.ZipFile(buf, "w") as zf:
@@ -103,3 +106,20 @@ def test_cli_stdout_cleanliness(tmp_path: Path, capsys):
     assert "cells" in data
     assert "wrote" in captured.err
     assert "wrote" not in captured.out
+
+
+@pytest.mark.parametrize("direction", ("dag", "excel"))
+def test_cli_incomplete_write_xlsx_fail_closed(tmp_path: Path, capsys, direction: str):
+    src = tmp_path / "dag.xlsx"
+    src.write_bytes(_dag_xlsx_bytes('<row r="2"><c r="A2"><f>PY(Code!A1,B1:C2)</f></c></row>'))
+    out = tmp_path / "out.xlsx"
+    out.write_bytes(b"existing")
+    rc = main([str(src), "--to", direction, "--write-xlsx", str(out)])
+    assert rc == 1
+    assert out.read_bytes() == b"existing"
+    captured = capsys.readouterr()
+    assert "wrote" not in captured.err
+
+    rc = main([str(src), "--to", direction, "--write-xlsx", str(out), "--best-effort"])
+    assert rc == 0
+    assert zipfile.is_zipfile(out)
