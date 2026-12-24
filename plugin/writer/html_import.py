@@ -1284,6 +1284,40 @@ def _restore_unstyled_target(model: Any, text_obj: Any, start: Any, end: Any, st
             _set_style_keeping_direct(model, cur, style)
 
 
+def import_at_unstyled_target(
+    model: Any, text_obj: Any, cursor: Any, html: str, start_anchor: Any, *, post_walk: bool
+) -> tuple[str | None, dict[str, Any], Any | None]:
+    """Import *html* at *cursor* with an empty target parked in ``_ROOT_PARA_STYLE``, then restore its style.
+
+    Returns ``(stamp_source, stamped, imported_end)``: what ``clear_stamped_style_attrs`` still has to
+    clear, and a cursor after the import. With *post_walk* False and nothing stamped, *cursor* itself
+    moves past the import and *imported_end* is None.
+    """
+    unstyled = _use_unstyled_target(model, cursor)
+    stamp_source, stamped = (
+        capture_absorb_style_stamp(model, cursor)
+        if unstyled is None
+        else (None, _root_style_stamp(model, cursor))
+    )
+    # Parked at the insert point, this ends up after the imported content (see _parked_cursor).
+    imported_end = _parked_cursor(cursor) if post_walk or stamped else None
+    try:
+        insert_html_fragment_at_cursor(cursor, html, wrap=False, advance=imported_end is None)
+    except BaseException:
+        if unstyled is not None:
+            _restore_unstyled_target(model, text_obj, cursor, cursor, unstyled[0])
+        raise
+    if unstyled is not None:
+        _restore_unstyled_target(
+            model,
+            text_obj,
+            insert_start_from_anchor(text_obj, start_anchor, cursor),
+            imported_end or cursor,
+            unstyled[1],
+        )
+    return stamp_source, stamped, imported_end
+
+
 def insert_mixed_or_plain_html(
     model: Any,
     ctx: Any,
@@ -1336,38 +1370,16 @@ def insert_mixed_or_plain_html(
     styled = bool(apply_styles and eff.has_block_attrs())
     text_obj = cursor.getText()
     inherited_names = _inherited_char_names(cursor, clean) if styled else frozenset()
-    unstyled = _use_unstyled_target(model, cursor)
-    stamp_source, stamped = (
-        capture_absorb_style_stamp(model, cursor)
-        if unstyled is None
-        else (None, _root_style_stamp(model, cursor))
-    )
-    need_post_walk = bool(styled or exit_list or stamped)
     if styled and auto_list_rules is None:
         auto_list_rules = html_import_styles.collect_auto_list_rules(
             model, text_obj, prepped.block_html, extracted=extracted
         )
-    # Parked at the insert point, this ends up after the imported content (see _parked_cursor).
-    imported_end = _parked_cursor(cursor) if need_post_walk else None
     # Tip: the live cursor (and any cursor parked at the insert point) ends up after the imported
     # content, so anchor one character to the left and step back right after the import.
     start_anchor = insert_start_anchor(text_obj, cursor)
-
-    single = ensure_html_linebreaks(clean)
-    try:
-        insert_html_fragment_at_cursor(cursor, single, wrap=False, advance=not need_post_walk)
-    except BaseException:
-        if unstyled is not None:
-            _restore_unstyled_target(model, text_obj, cursor, cursor, unstyled[0])
-        raise
-    if unstyled is not None:
-        _restore_unstyled_target(
-            model,
-            text_obj,
-            insert_start_from_anchor(text_obj, start_anchor, cursor),
-            imported_end or cursor,
-            unstyled[1],
-        )
+    stamp_source, stamped, imported_end = import_at_unstyled_target(
+        model, text_obj, cursor, ensure_html_linebreaks(clean), start_anchor, post_walk=styled or exit_list
+    )
 
     tables_after = table_count(model) if tables_before is not None else None
     tables_added = (

@@ -724,12 +724,6 @@ def lo_style_for_replaced_range(
     strictly-inner whole blocks, and return ``"STYLE_IGNORED_PARTIAL_MATCH"`` when a masked edge
     block carried an attribute.
     """
-    if not content or (
-        "data-lo-style" not in content
-        and "data-lo-para" not in content
-        and "data-lo-list" not in content
-    ):
-        return False, None
     extracted = html_import_styles.extract_block_lo_styles(content)
     if not extracted.has_block_attrs():
         return False, None

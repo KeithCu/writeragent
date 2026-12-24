@@ -351,7 +351,7 @@ def hold_line_breaks(html: str, nonce: str) -> tuple[str, bool]:
 # SwHTMLParser::EndAttr (sw/source/filter/html/swhtml.cxx) sets font, size, weight and posture only
 # on text of the script they are for. A space, quotation mark, dash or symbol belongs to none and
 # counts as part of the text before it, so one that starts a formatted run gets none of them.
-_WEAK_RUN_START = r"[\xa0\u2010-\u2027\u2030-\u205e\u2190-\u2bff]"
+_WEAK_RUN_START = r"[\xa0\u2010-\u2027\u2030-\u205e\u2070-\u2bff]"
 _RUN_START_RE = re.compile(
     r"<(?:(?:b|strong|i|em)\b[^>]*|(?:span|p|h[1-6]|li|font)\b[^>]*\bstyle=[^>]*)(?<!/)>"
     rf"(?:(?P<space> +)|(?={_WEAK_RUN_START}))(?P<weak>{_WEAK_RUN_START})?",

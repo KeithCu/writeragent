@@ -238,6 +238,7 @@ class BlockRecord:
 
     style: str | None = None
     para: str | None = None
+    align: str | None = None
     list_style: str | None = None
     list_restart: int | None = None
     list_id: str | None = None
@@ -261,8 +262,14 @@ class BlockRecord:
         )
 
     def has_attrs(self) -> bool:
-        """True when this block carries any paragraph or list ``data-lo-*`` attribute."""
-        return bool(self.style or self.para) or self.has_list_attrs()
+        """True when this block carries any paragraph, list ``data-lo-*``, or own alignment attribute."""
+        return bool(self.style or self.para or self.align) or self.has_list_attrs()
+
+    def para_css(self) -> str | None:
+        """``para`` plus the block's own alignment. A ``text-align`` in ``para`` wins: the first declaration counts."""
+        if not self.align:
+            return self.para
+        return xhtml_post.add_css(self.para or "", f"text-align:{self.align}")
 
     def merge_from(self, other: BlockRecord) -> None:
         """Merge a child block's attributes into this shared parent slot (child wins when set)."""
@@ -270,6 +277,8 @@ class BlockRecord:
             self.style = other.style
         if other.para is not None:
             self.para = other.para
+        if other.align is not None:
+            self.align = other.align
         if other.list_style is not None:
             self.list_style = other.list_style
         if other.list_restart is not None:
@@ -310,6 +319,10 @@ _CONTENT_TAGS: frozenset[str] = frozenset({
 })
 
 
+_ALIGN_VALUES = frozenset({"left", "right", "center", "justify"})
+_TEXT_ALIGN_RE = re.compile(r"(?:^|;)\s*text-align\s*:\s*(left|right|center|justify|start|end)\b", re.IGNORECASE)
+
+
 class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
     """Collect data-lo-style and data-lo-para per TOP-LEVEL block (document order) and strip
     the attributes from the HTML, so the StarWriter import sees clean markup and we apply the
@@ -330,6 +343,8 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
         self._open: list[_OpenBlock] = []
         self._box_next: bool = False
         self._box_div_depth: int = 0
+        # Content outside any block makes a paragraph that has no slot.
+        self.loose_content: bool = False
 
     def _in_nested_container(self) -> bool:
         return self._table_depth > 0 or self._box_div_depth > 0
@@ -346,6 +361,16 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
     @staticmethod
     def _para_of(attrs: list[tuple[str, str | None]]) -> str | None:
         return dict(attrs).get("data-lo-para")
+
+    @staticmethod
+    def _align_of(tag: str, attrs: list[tuple[str, str | None]]) -> str | None:
+        """Alignment the block sets itself. ``align=`` wins over CSS, as in SwHTMLParser::NewPara and NewHeading (swhtml.cxx)."""
+        own = dict(attrs)
+        align = (own.get("align") or "").strip().lower()
+        if align in _ALIGN_VALUES and (tag in ("p", "div") or tag in _HEADING_TAGS):
+            return align
+        css = _TEXT_ALIGN_RE.findall(own.get("style") or "")
+        return css[-1].lower() if css and tag != "hr" else None
 
     @staticmethod
     def _list_of(attrs: list[tuple[str, str | None]]) -> str | None:
@@ -428,6 +453,7 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
         incoming = BlockRecord(
             style=self._style_of(attrs),
             para=self._para_of(attrs),
+            align=None if self.loose_content else self._align_of(tag, attrs),
             list_style=self._list_of(attrs),
             list_restart=self._list_restart_of(attrs),
             list_id=self._list_id_of(attrs),
@@ -460,8 +486,12 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
         return next((b.slot_index for b in reversed(self._open) if b.slot_index is not None), None)
 
     def _mark_filled(self) -> None:
+        if self._in_nested_container():
+            return
         slot = self._innermost_slot()
-        if slot is not None and not self._in_nested_container():
+        if slot is None:
+            self.loose_content = True
+        else:
             self.records[slot].filled = True
 
     def handle_data(self, data: str) -> None:
@@ -990,11 +1020,11 @@ class ExtractedBlockStyles(NamedTuple):
     skipped_para: list[str]
 
     def block_has_attrs(self, idx: int) -> bool:
-        """True when top-level block *idx* carries any paragraph or list ``data-lo-*`` attribute."""
+        """True when top-level block *idx* carries any paragraph, list ``data-lo-*``, or own alignment attribute."""
         return self.records[idx].has_attrs()
 
     def has_block_attrs(self) -> bool:
-        """True when any top-level block carries a paragraph or list ``data-lo-*`` attribute."""
+        """True when any top-level block carries a paragraph, list ``data-lo-*``, or own alignment attribute."""
         return any(r.has_attrs() for r in self.records)
 
     def edge_indices(self, *, skip_first: bool = False, skip_last: bool = False) -> frozenset[int]:
@@ -1050,17 +1080,18 @@ def fill_host_styles(records: Sequence[BlockRecord], hosts: Sequence[HostStyle |
 
 
 def extract_block_lo_styles(html: str, *, track_lists: bool = False) -> ExtractedBlockStyles:
-    """Return extracted per-top-level-block style and list attributes with data-lo-* stripped.
+    """Return extracted per-top-level-block style, alignment, and list attributes with data-lo-* stripped.
 
     Drops empty blocks before a non-empty one (StarWriter import makes no paragraph
     for them) and reports their ``data-lo-para`` in ``skipped_para``.
     Short-circuits when *track_lists* is False and none of ``data-lo-style``,
-    ``data-lo-para``, or ``data-lo-list*`` is present in the markup."""
+    ``data-lo-para``, ``data-lo-list*``, or ``align`` is present in the markup."""
     if not html or (
         not track_lists
         and "data-lo-style" not in html
         and "data-lo-para" not in html
         and "data-lo-list" not in html
+        and "align" not in html.lower()
     ):
         return ExtractedBlockStyles(html, [], [])
     ex = _BlockLoStyleExtractor()
@@ -1180,15 +1211,6 @@ def declared_para_names(*css_lists: Iterable[str | None]) -> list[str]:
     """
     return [name for css_list in css_lists for css in css_list if css for name in _declaration_names(css)]
 
-
-_EXIT_LIST_HEADING_PARA_PROPS = (
-    "ParaAdjust",
-    "ParaBottomMargin",
-    "ParaFirstLineIndent",
-    "ParaLeftMargin",
-    "ParaRightMargin",
-    "ParaTopMargin",
-)
 
 _LIST_POSITION_PROPS = (
     "NumberingStyleName",
@@ -1553,7 +1575,10 @@ def apply_block_lo_styles(
             has_slot = idx < slot_count
             rec = records[idx] if has_slot else _EMPTY_RECORD
             style = rec.style
-            para_css = rec.para
+            # The import keeps a block's own alignment except on the first block, which it joins onto the
+            # target paragraph (SwTextNode::CutImpl, ndtxt.cxx), and on a block restyled above. Elsewhere it
+            # is not written again, because a <pre> with several lines shifts later slots.
+            para_css = rec.para_css() if idx == 0 or style else rec.para
             list_style = rec.list_style
             list_restart = rec.list_restart
             list_id = rec.list_id
@@ -1675,8 +1700,7 @@ def apply_block_lo_styles(
                         # SwDoc::DelNumRules (sw/source/core/doc/docnum.cxx:1488-1494) sets
                         # SetCountedInList(false) on outline-level paragraph styles, and UNO
                         # ignores NumberingIsNumber=True (unoobj.cxx:509). Re-applying the style
-                        # via Standard resets RES_PARATR_LIST_ISCOUNTED so chapter numbering returns;
-                        # preserve direct alignment/margins (e.g. <h1 align="center">) across it.
+                        # via Standard resets RES_PARATR_LIST_ISCOUNTED so chapter numbering returns.
                         if (
                             uno_read(lambda: walk_cur.getPropertyValue("NumberingStyleName"), "") == "Outline"
                             and not uno_read(lambda: walk_cur.getPropertyValue("NumberingIsNumber"), True)
@@ -1685,24 +1709,12 @@ def apply_block_lo_styles(
                             if isinstance(prev_style, str) and prev_style and prev_style != "Standard":
                                 cur = text_obj.createTextCursorByRange(walk_cur.getStart())
                                 cur.gotoEndOfParagraph(True)
-                                para_obj = next(iter_elements(cur.createEnumeration()), None)
-                                saved_para = (
-                                    {
-                                        name: para_obj.getPropertyValue(name)
-                                        for name in _EXIT_LIST_HEADING_PARA_PROPS
-                                        if para_obj.getPropertyState(name).value == "DIRECT_VALUE"
-                                    }
-                                    if para_obj is not None
-                                    else {}
-                                )
                                 apply_paragraph_style_preserving_direct_char(
                                     model, cur, "Standard", style_cache=style_cache,
                                 )
                                 apply_paragraph_style_preserving_direct_char(
                                     model, cur, prev_style, style_cache=style_cache,
                                 )
-                                for prop_name, prop_val in saved_para.items():
-                                    cur.setPropertyValue(prop_name, prop_val)
                 except Exception as exc:
                     reraise_if_disposed(exc)
                     log.debug("exit_list: failed to clear inherited numbering", exc_info=True)
