@@ -111,11 +111,20 @@ def control_snapshot(model: Any) -> dict[str, Any]:
     label = _safe_attr(model, "Label")
     if label:
         info["label"] = label
-    for attr, key in (("Text", "text"), ("State", "state"), ("StringItemList", "items"), ("SelectedItems", "selected")):
+    # A DateField model has both Date (the stored value) and Text (view text), and setting
+    # one leaves the other unchanged, so a date field reports "date" instead of "text".
+    value_attr = ("Date", "date") if info["type"] == "date" else ("Text", "text")
+    for attr, key in (value_attr, ("State", "state"), ("StringItemList", "items"), ("SelectedItems", "selected")):
         if not hasattr(model, attr):
             continue
         try:
             raw = getattr(model, attr)
+            if key == "date":
+                # LibreOffice stores an all-zero Date for invalid input
+                # (UnoDateFieldControl::textChanged, toolkit/source/controls/unocontrols.cxx).
+                if raw is not None and raw.Year:
+                    info[key] = f"{raw.Year:04d}-{raw.Month:02d}-{raw.Day:02d}"
+                continue
             info[key] = int(raw) if key == "state" else list(raw) if key in ("items", "selected") else raw
         except Exception as exc:
             if is_disposal(exc):

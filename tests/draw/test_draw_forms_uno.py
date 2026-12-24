@@ -190,3 +190,52 @@ def test_form_generate_field_error_removes_labels(ctx, doc):
     page = doc.getDrawPages().getByIndex(0)
     assert page.getCount() == 0
     assert page.Forms.getCount() == 0
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_form_edit_selects_listbox_item(ctx, doc):
+    created = _exec_tool(doc, ctx, "form_create_control", {"control": "listbox", "name": "Risk", "items": ["Low", "Medium", "High"]})
+    assert created["status"] == "ok", created
+    model = doc.getDrawPages().getByIndex(0).getByIndex(0).Control
+
+    res = _exec_tool(doc, ctx, "form_edit_control", {"name": "Risk", "text": "medium"})
+    assert res["status"] == "ok", res
+    assert tuple(model.SelectedItems) == (1,)
+    assert res["selected_labels"] == ["Medium"], res
+
+    bad = _exec_tool(doc, ctx, "form_edit_control", {"name": "Risk", "text": "Severe"})
+    assert bad["status"] == "error", bad
+    assert tuple(model.SelectedItems) == (1,)
+
+    # The label resolves against the new items, and the item change does not reset the selection.
+    res = _exec_tool(doc, ctx, "form_edit_control", {"name": "Risk", "items": ["None", "Some", "Severe"], "text": "Severe"})
+    assert res["status"] == "ok", res
+    assert tuple(model.SelectedItems) == (2,)
+    assert res["selected_labels"] == ["Severe"], res
+
+    res = _exec_tool(doc, ctx, "form_edit_control", {"name": "Risk", "text": ""})
+    assert res["status"] == "ok", res
+    assert tuple(model.SelectedItems) == ()
+    assert res["selected_labels"] == [], res
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_form_edit_stores_and_clears_date(ctx, doc):
+    created = _exec_tool(doc, ctx, "form_create_control", {"control": "date", "name": "Effective"})
+    assert created["status"] == "ok", created
+    model = doc.getDrawPages().getByIndex(0).getByIndex(0).Control
+
+    res = _exec_tool(doc, ctx, "form_edit_control", {"name": "Effective", "text": "2027-01-15"})
+    assert res["status"] == "ok", res
+    assert (model.Date.Year, model.Date.Month, model.Date.Day) == (2027, 1, 15)
+    assert res["date"] == "2027-01-15", res
+    listed = _exec_tool(doc, ctx, "form_list_controls", {})
+    assert listed["controls"][0]["date"] == "2027-01-15", listed
+
+    # PyUNO raises CannotConvertException for model.Date = None, so clearing needs a real control to test.
+    res = _exec_tool(doc, ctx, "form_edit_control", {"name": "Effective", "text": ""})
+    assert res["status"] == "ok", res
+    assert model.Date is None
+    assert "date" not in res, res

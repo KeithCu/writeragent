@@ -1365,8 +1365,8 @@ class _FormProxy:
         """
         return _result(call_host_tool("form_delete_control", index=index, name=name, page=page))
 
-    def edit_control(self, *, index: int | None = None, name: str | None = None, new_name: str | None = None, group_name: str | None = None, label: str | None = None, text: str | None = None, state: int | str | bool | None = None, items: list[str] | str | None = None, x: int | None = None, y: int | None = None, width: int | None = None, height: int | None = None, page: int | None = None) -> _Item:
-        """Edit a live form widget by name (preferred) or draw-page index from form_list_controls. Set checkbox/radio State (0/1/2 or yes/no) and text-field Text. Writer/Calc/Draw/Impress. When index is omitted, name looks up the control; use new_name to rename. When index is passed, name still renames (older callers).
+    def edit_control(self, *, index: int | None = None, name: str | None = None, new_name: str | None = None, group_name: str | None = None, label: str | None = None, text: str | int | None = None, state: int | str | bool | None = None, items: list[str] | str | None = None, x: int | None = None, y: int | None = None, width: int | None = None, height: int | None = None, page: int | None = None) -> _Item:
+        """Edit a live form widget by name (preferred) or draw-page index from form_list_controls. Set checkbox/radio State (0/1/2 or yes/no) and text-field Text. For a date field, text is the date (YYYY-MM-DD or DD.MM.YYYY). For a list box, text is the label of the one item to select, or its 0-based index. Blank text clears either. Writer/Calc/Draw/Impress. When index is omitted, name looks up the control; use new_name to rename. When index is passed, name still renames (older callers).
 
         Args:
             index (optional): Draw-page shape index from form_list_controls (optional if name is set).
@@ -1374,7 +1374,7 @@ class _FormProxy:
             new_name (optional): Rename the control (use this when looking up by name).
             group_name (optional): Group name for radio buttons (mutually exclusive in the same group).
             label (optional): New label text.
-            text (optional): New text value (for text fields).
+            text (optional): New text value (for text fields); the date for a date field (YYYY-MM-DD or DD.MM.YYYY); the item label or 0-based index to select for a list box.
             state (optional): Checkbox/radio State: 0 unchecked, 1 checked, 2 indeterminate (yes/no/checked strings also accepted).
             items (optional): New item list (for comboboxes or list boxes).
             x (optional):
@@ -1394,7 +1394,7 @@ class _FormProxy:
         return _result(call_host_tool("form_generate", description=description))
 
     def list_controls(self, *, page: int | None = None) -> _Item:
-        """List live form widgets (ControlShapes) with name, type, current text/State, and draw-page index so you can edit or delete by name. Writer: document draw page. Calc: active sheet only. Draw/Impress: active page, or page= for a specific slide. Index is the draw-page shape index — it shifts when non-controls sit between widgets; prefer name.
+        """List live form widgets (ControlShapes) with name, type, current text/date/State, and draw-page index so you can edit or delete by name. Writer: document draw page. Calc: active sheet only. Draw/Impress: active page, or page= for a specific slide. Index is the draw-page shape index — it shifts when non-controls sit between widgets; prefer name.
 
         Args:
             page (optional): 0-based page/slide index (the user's page 2 is page=1). Draw/Impress only; the active page if omitted. Ignored in Writer/Calc.
