@@ -12,12 +12,16 @@ from pathlib import Path
 
 _CONTRIB = Path(__file__).resolve().parents[2] / "plugin" / "contrib"
 _PACKAGE = _CONTRIB / "compiled_python_executor"
+# Stdlib modules added in newer Python versions (e.g. Python 3.14's PEP 649 annotationlib),
+# imported under a sys.version_info guard.
+_NEWER_STDLIB = frozenset({"annotationlib"})
 
 
 def test_package_imports_only_itself_and_the_standard_library() -> None:
     """Every import is relative or names a standard-library module, in any scope of any file."""
     paths = sorted(_PACKAGE.glob("*.py"))
     assert paths
+    stdlib = sys.stdlib_module_names | _NEWER_STDLIB
     foreign: list[str] = []
     for path in paths:
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
@@ -27,7 +31,7 @@ def test_package_imports_only_itself_and_the_standard_library() -> None:
                 names = [alias.name for alias in node.names]
             else:
                 continue
-            foreign += [f"{path.name}:{node.lineno} {name}" for name in names if name.split(".")[0] not in sys.stdlib_module_names]
+            foreign += [f"{path.name}:{node.lineno} {name}" for name in names if name.split(".")[0] not in stdlib]
     assert foreign == []
 
 
