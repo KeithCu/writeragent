@@ -997,15 +997,16 @@ class _Guards:
                 adapted[id(result)] = result
             return result
 
-        def by_name(func: Callable[..., Any]) -> Callable[..., Any]:
+        def by_name(func: Callable[..., Any], parameter: str) -> Callable[..., Any]:
             """*func*, which finds an object by name, held to what the script may import and hold.
 
             The result is checked here because C code (``map``) can pass it on without the script seeing it.
+            ``mock.patch.dict`` is a class, and a script gets a function for it too.
             """
 
             @functools.wraps(func)
             def find(*args: Any, **kwargs: Any) -> Any:
-                _gates.check_named_module(func, args, kwargs, imports)
+                _gates.check_named_module(func, parameter, args, kwargs, imports)
                 return check(func(*args, **kwargs))
 
             # ``inspect.unwrap`` reads this and would give C code the unchecked function.
@@ -1019,8 +1020,9 @@ class _Guards:
                 return functools.partial(format_text, owner) if name == "format" else functools.partial(format_map_text, owner)
             if name in _ALARM_FUNCTIONS and getattr(func, "__module__", "") in ("signal", "_signal"):
                 _refuse(f"Forbidden access to function: {name}")
-            if _gates.is_by_name_function(func):
-                return by_name(func)
+            parameter = _gates.by_name_parameter(func)
+            if parameter is not None:
+                return by_name(func, parameter)
             return _from_this_frame(func) if _needs_normal_builtins(func) else _gates._maybe_wrap_callable(func)
 
         def callee(func: Any) -> Any:
@@ -1153,6 +1155,9 @@ class _Guards:
 
         def call(func: Any, /, *args: Any, **kwargs: Any) -> Any:
             return check(callee(func)(*args, **kwargs))
+
+        for tool in (attrgetter, methodcaller, call):
+            tool.__qualname__ = tool.__name__  # CPython's TypeError for wrong arguments shows it
 
         class Formatter(string.Formatter):
             def get_field(self, field_name: str, args: Any, kwargs: Any) -> Any:

@@ -57,7 +57,7 @@ boundary, see [numpy-jailsafe.md](numpy-jailsafe.md)), new syntax beyond `global
 | `str.format`, `format_map`, `string.Formatter` | a formatter that reads fields through the attribute guard |
 | `getattr`, `operator.attrgetter`, `operator.methodcaller` | each step goes through the attribute guard |
 | `operator.call` | checks the callee and the result, like a call in the script |
-| By-name functions (`pkgutil.resolve_name`, `pydoc.locate`, `unittest.mock.patch`, …; `_BY_NAME_FUNCTIONS` in `_gates.py`) | the module in the name must be one the script may import, and the result is checked even when only C code receives it |
+| By-name functions (`pkgutil.resolve_name`, `pydoc.locate`, `unittest.mock.patch`, …; `_BY_NAME_FUNCTIONS` in `_gates.py`) | the module in the name must be one the script may import, and the result is checked even when only C code receives it; a patcher of `unittest.mock` hands nothing over, so the object it would change is checked instead |
 | The active policy | `policy.py` keeps it in a closure and the context variable holds only a key; an unknown key means the strict policy, and a script may not hold the functions of `policy.py` |
 | Built-in tools | wrapped with the result check, as today, so they stay checked when C code calls them |
 

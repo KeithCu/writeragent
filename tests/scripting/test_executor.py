@@ -11,6 +11,7 @@ import concurrent.futures
 import contextlib
 import gc
 import importlib
+import pathlib
 import signal
 import subprocess
 import sys
@@ -1707,3 +1708,45 @@ def test_operator_call_and_by_name_functions_work_for_allowed_modules(code: str,
     res = sandbox_run(code, sandbox_policy=None)
     assert res["status"] == "ok", res
     assert res["result"] == expected
+
+
+def test_by_name_function_refuses_a_blocked_submodule_of_an_allowed_package(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Python 3.14 has this module; the file stands in for it on older versions.
+    (tmp_path / "interpreters.py").write_text("create = None\n", encoding="utf-8")
+    monkeypatch.setattr(concurrent, "__path__", [str(tmp_path), *concurrent.__path__])
+    monkeypatch.delitem(sys.modules, "concurrent.interpreters", raising=False)
+    res = sandbox_run(
+        "from unittest import mock\nwith mock.patch('concurrent.interpreters.create', 1):\n    result = 'patched'",
+        sandbox_policy=None,
+    )
+    assert res["status"] == "error", res
+    assert "Forbidden access to module: concurrent.interpreters" in res["message"]
+    assert "concurrent.interpreters" not in sys.modules
+
+
+@pytest.mark.parametrize(
+    "patcher",
+    [
+        "mock.patch('inspect.importlib.invalidate_caches')",
+        "mock.patch.multiple('inspect.importlib', invalidate_caches=None)",
+        "mock.patch.dict('inspect.importlib.__dict__', invalidate_caches=None)",
+    ],
+    ids=["patch", "multiple", "dict"],
+)
+def test_mock_patch_refuses_a_blocked_module_held_by_an_allowed_one(patcher: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    original = importlib.invalidate_caches
+    monkeypatch.setattr(importlib, "invalidate_caches", original)  # puts it back if a patch gets through
+    res = sandbox_run(f"from unittest import mock\nwith {patcher}:\n    result = 'patched'", sandbox_policy=None)
+    assert res["status"] == "error", res
+    assert "Forbidden access to module" in res["message"]
+    assert importlib.invalidate_caches is original
+
+
+def test_mock_patch_of_a_member_of_a_public_plugin_module_is_allowed() -> None:
+    res = sandbox_run(
+        "from unittest import mock\nwith mock.patch('plugin.scripting.units.ensure_rectangular_2d', 1):\n    result = 'patched'",
+        sandbox_policy=None,
+    )
+    assert res["status"] == "ok", res

@@ -265,7 +265,8 @@ def _policy_store() -> tuple[Callable[[], SandboxPolicy], Callable[[SandboxPolic
     strict = SandboxPolicy()
     # A script can list the context variables and set them (``contextvars.copy_context``), so the variable holds only a
     # key. The policies are in this function, where no module attribute leads to them, and a key that ``applied`` did
-    # not make means the strict policy.
+    # not make means the strict policy. A value that cannot be hashed makes every gate raise TypeError, which gives no
+    # access either.
     grants: dict[object, SandboxPolicy] = {}
     # A thread that a script starts begins with an empty context and has no key.
     active_grant: ContextVar[object] = ContextVar("active_grant", default=None)

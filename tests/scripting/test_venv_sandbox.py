@@ -2611,6 +2611,30 @@ def test_script_cannot_grant_itself_files_through_the_context_variables(tmp_path
 
 
 @pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ("None", "Forbidden access to function: open"),
+        ("1", "Forbidden access to function: open"),
+        ("lambda: None", "Forbidden access to function: open"),
+        ("[]", "unhashable type"),
+    ],
+)
+def test_forged_policy_key_gives_no_file_access(tmp_path: pathlib.Path, value: str, message: str) -> None:
+    secret = tmp_path / "secret.txt"
+    secret.write_text("secret", encoding="utf-8")
+    # The unpacking fails the script with another message if the variable is not there.
+    code = (
+        "import contextvars, io\n"
+        "[key] = [var for var in contextvars.copy_context() if var.name == 'active_grant']\n"
+        f"key.set({value})\n"
+        f"result = io.open({str(secret)!r}).read()"
+    )
+    res = sandbox_run(code, sandbox_policy=None)
+    assert res["status"] == "error", res
+    assert message in res["message"]
+
+
+@pytest.mark.parametrize(
     "patcher",
     [
         "mock.patch('{gates}._file_access_allowed', allow)",

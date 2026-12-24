@@ -23,10 +23,12 @@ import difflib
 import dis
 import importlib.abc
 import importlib.machinery
+import importlib.util
 import inspect
 import logging
 import operator
 import os
+import pkgutil
 import re
 import string as _stdlib_string
 import _string
@@ -960,23 +962,40 @@ _BY_NAME_FUNCTIONS = {
 }
 
 
-def is_by_name_function(func: Any) -> bool:
-    return (getattr(func, "__module__", None), getattr(func, "__qualname__", None)) in _BY_NAME_FUNCTIONS
+def by_name_parameter(func: Any) -> str | None:
+    """The parameter of *func* that names what it looks up, or None when *func* is no by-name function."""
+    return _BY_NAME_FUNCTIONS.get((getattr(func, "__module__", None), getattr(func, "__qualname__", None)))
 
 
-def check_named_module(func: Any, args: Sequence[Any], kwargs: dict[str, Any], authorized_imports: list[str] | None = None) -> None:
+def _is_submodule(name: str) -> bool:
+    """Whether the package in front of the last dot, which this imports, has a module *name*."""
+    try:
+        return importlib.util.find_spec(name) is not None
+    except ImportError:
+        return False  # what is in front of the dot is no package
+
+
+def check_named_module(func: Any, parameter: str, args: Sequence[Any], kwargs: dict[str, Any], authorized_imports: list[str] | None = None) -> None:
     """Refuse a call of a by-name function whose name leads into a module the script may not import."""
-    parameter = _BY_NAME_FUNCTIONS[func.__module__, func.__qualname__]
     name = inspect.signature(func).bind_partial(*args, **kwargs).arguments.get(parameter)
     if not isinstance(name, str):
         return
     path = str.partition(name, ":")[0]
-    # ``a.b.c`` can be a module or a member of ``a.b``: the longest part that is loaded or allowed decides.
+    # The allowed module is the longest allowed part of the name. The part after it may be a member of that module, but
+    # not a submodule, because a submodule that is not allowed itself is blocked.
+    member = ""
     while path and not _is_module_authorized(path, authorized_imports):
-        parent = path.rpartition(".")[0]
-        if path in sys.modules or not parent:
+        if path in sys.modules or "." not in path:
             raise InterpreterError(f"Forbidden access to module: {path}")
-        path = parent
+        member, path = path, path.rpartition(".")[0]
+    if member and _is_submodule(member):
+        raise InterpreterError(f"Forbidden access to module: {member}")
+    if func.__module__ == "unittest.mock":
+        # A patcher changes the object it finds and does not hand it over, so no later check sees a blocked module
+        # that an allowed one holds (``inspect.importlib``). ``patch`` changes the owner of the last part.
+        owner = name.rpartition(".")[0] if func.__name__ == "patch" else name
+        if owner:
+            check_safer_result(pkgutil.resolve_name(owner), authorized_imports)
 
 
 def _reject_pandas_expression_internals(func: Any) -> None:
