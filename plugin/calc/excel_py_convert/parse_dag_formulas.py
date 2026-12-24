@@ -24,7 +24,7 @@ from plugin.calc.excel_py_convert.script_bank import CODE_SHEET_PREFIX, resolve_
 from plugin.calc.python.formula_edit import (
     CALC_PYTHON_FN,
     PyFormula,
-    escape_code_for_formula,
+    assemble_python_formula,
 )
 
 
@@ -112,7 +112,6 @@ def iter_dag_py_formulas_xlsx(path: str | Path) -> list[DagFormulaItem]:
                     else None
                 )
                 if resolved is not None:
-                    # Quote-escape only (" -> "").
-                    formula = f'={CALC_PYTHON_FN}("{escape_code_for_formula(resolved)}"{parts.data_suffix}'
+                    formula = assemble_python_formula(f"={CALC_PYTHON_FN}(", resolved, parts.data_suffix, quoted=True)
                 out.append(DagFormulaItem(sh.title, a1, formula))
     return out

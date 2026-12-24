@@ -6,6 +6,7 @@
 
 Calc registers both English tokens (programmatic names ``py`` / ``python``). New formulas
 use the shorter ``PY``; existing ``PYTHON`` cells keep their prefix when edited in place.
+Code over 1,022 UTF-16 units is written and read as string literals joined by ``&``.
 Also repairs literal ``\\n`` escapes in model-written ``=PY()`` code at write time.
 """
 
@@ -94,6 +95,11 @@ _PY_CALLS: tuple[tuple[str, str], ...] = (
 _MAX_PY_ALIAS_LEN = max(len(alias) for alias, _unused in _PY_CALLS)
 # Curly/smart quotes Calc sometimes stores in localized formulas.
 _QUOTE_NORMALIZE = str.maketrans({"\u201c": '"', "\u201d": '"', "\u2018": "'", "\u2019": "'"})
+# Calc keeps a string literal and its two quotes in ScCompiler::cSymbol[MAXSTRLEN + 1]
+# (MAXSTRLEN 1024, sc/inc/compiler.hxx; ScCompiler::NextSymbol, case ssGetString,
+# sc/source/core/tool/compiler.cxx), and stores a doubled quote once. A literal with more
+# than 1,022 UTF-16 units of text shows Err:513, so longer code is written as "…"&"…".
+MAX_LITERAL_UNITS = 1022
 
 
 def match_py_alias(raw: str, *, require_equals: bool) -> tuple[int, str] | None:
@@ -150,6 +156,28 @@ def _parse_quoted_string(s: str, start: int) -> tuple[str, int] | None:
     return s[start + 1 : end - 1].replace('""', '"'), end
 
 
+def _parse_joined_strings(s: str, start: int) -> tuple[str, int] | None:
+    """Parse ``"…"`` or ``"…"&"…"`` at *start*: the joined text and the index after the last literal."""
+    parsed = _parse_quoted_string(s, start)
+    if parsed is None:
+        return None
+    text, end = parsed
+    while True:
+        i = end
+        while i < len(s) and s[i].isspace():
+            i += 1
+        if i >= len(s) or s[i] != "&":
+            return text, end
+        i += 1
+        while i < len(s) and s[i].isspace():
+            i += 1
+        parsed = _parse_quoted_string(s, i) if i < len(s) else None
+        if parsed is None:
+            return text, end
+        text += parsed[0]
+        end = parsed[1]
+
+
 @deal.pre(lambda inner_body: _DEAL_ASCII_STR(inner_body, DEAL_MAX_SOURCE))
 @deal.post(lambda result: result is None or (isinstance(result, str) and not result.startswith('"')))
 def _parse_unquoted_code_arg(inner_body: str) -> str | None:
@@ -200,10 +228,10 @@ def normalize_formula_string(formula: str) -> str:
     i = start
     while i < len(raw) and raw[i].isspace():
         i += 1
-    # Only the code argument's delimiters are rewritten; curly quotes inside the
+    # Keep the whole run of code literals verbatim; curly quotes inside the
     # Python source (print(“hi”)) must survive a load→save round trip.
     if i < len(raw) and raw[i] == '"':
-        parsed = _parse_quoted_string(raw, i)
+        parsed = _parse_joined_strings(raw, i)
         if parsed is not None:
             end = parsed[1]
             return raw[:i].translate(_QUOTE_NORMALIZE) + raw[i:end] + raw[end:].translate(_QUOTE_NORMALIZE)
@@ -251,10 +279,44 @@ def escape_code_for_formula(code: str) -> str:
     return (code or "").replace('"', '""')
 
 
+def _literal_pieces(code: str) -> list[str]:
+    # crosshair: off
+    """*code* cut into pieces of at most MAX_LITERAL_UNITS UTF-16 units, after a line break where one is in reach."""
+    # A character is at most two units, so short code is one piece without counting.
+    if len(code) <= MAX_LITERAL_UNITS // 2:
+        return [code]
+    pieces: list[str] = []
+    start = units = line_end = line_units = 0
+    for i, ch in enumerate(code):
+        width = 2 if ch > "\uffff" else 1
+        while units + width > MAX_LITERAL_UNITS:
+            if line_end > start:
+                cut, units = line_end, units - line_units
+            else:
+                cut, units = i, 0
+            pieces.append(code[start:cut])
+            start = cut
+        units += width
+        if ch == "\n":
+            line_end, line_units = i + 1, units
+    pieces.append(code[start:])
+    return pieces
+
+
+def quote_code_for_formula(code: str) -> str:
+    # crosshair: off
+    """Return *code* as one Calc string literal, or several joined by ``&`` when over MAX_LITERAL_UNITS."""
+    return "&".join(f'"{escape_code_for_formula(piece)}"' for piece in _literal_pieces(code))
+
+
 def assemble_python_formula(prefix: str, token: str, suffix: str, *, quoted: bool) -> str:
-    """Assemble a PY formula string from prefix, inner token (code/ref), and suffix."""
+    """Assemble a PY formula from *prefix*, *token*, and *suffix*.
+
+    With *quoted* true, *token* is raw Python code written as one or more joined
+    string literals; otherwise it is a cell reference or expression written as is.
+    """
     if quoted:
-        return f'{prefix}"{token}"{suffix}'
+        return f"{prefix}{quote_code_for_formula(token)}{suffix}"
     return f"{prefix}{token}{suffix}"
 
 
@@ -472,7 +534,7 @@ class PyFormula:
             code_is_ref = py_code_arg_is_cell_ref(code)
             code_was_quoted = False
         else:
-            code_parsed = _parse_quoted_string(inner_body, 0)
+            code_parsed = _parse_joined_strings(inner_body, 0)
             if code_parsed is None:
                 return None
             code, end = code_parsed
@@ -508,9 +570,8 @@ class PyFormula:
     )
     def render(self, code: str, *, data_args: list[str] | None = None, separator: str = ";") -> str:
         # crosshair: off
-        escaped = escape_code_for_formula(code)
         suffix = self.data_suffix if data_args is None else build_data_suffix(data_args, separator=separator)
-        return assemble_python_formula(self.prefix, escaped, suffix, quoted=True)
+        return assemble_python_formula(self.prefix, code, suffix, quoted=True)
 
     @staticmethod
     @deal.pre(
@@ -533,8 +594,7 @@ class PyFormula:
             fmt = _data_range_formatter(separator)
             ref = fmt(code.strip())
             return assemble_python_formula(pfx, ref, suffix, quoted=False)
-        escaped = escape_code_for_formula(code)
-        return assemble_python_formula(pfx, escaped, suffix, quoted=True)
+        return assemble_python_formula(pfx, code, suffix, quoted=True)
 
 
 def py_formula_or_none(formula: str) -> PyFormula | None:
@@ -544,6 +604,15 @@ def py_formula_or_none(formula: str) -> PyFormula | None:
     if "PY" not in formula.upper():
         return None
     return PyFormula.parse(formula)
+
+
+def split_long_py_code(formula: str) -> str:
+    # crosshair: off
+    """Model-written =PY text with its code as joined literals when it is over one literal; other text unchanged."""
+    parts = py_formula_or_none(formula)
+    if parts is None or not parts.code_was_quoted or len(_literal_pieces(parts.code)) == 1:
+        return formula
+    return parts.render(parts.code)
 
 
 def build_editor_formula_save(

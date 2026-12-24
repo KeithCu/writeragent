@@ -65,7 +65,7 @@ The copy also holds the `=PY()` cells the sheet already had. If such a cell spil
 | `=LEFT(A2;3)&"-"&B2` | `=PY("calc.join(calc.left(data[0], 3), '-', data[1])";A2:A2;B2:B2)` |
 | `=IF(ISERROR(B2/C2);"";B2/C2)` | `=PY("calc.iferror(lambda: data[0] / data[1], '')";B2;C2)` |
 
-An `IF` or `IFS` that gives the cell its value is written as a standard `if`/`elif`/`else` block; an `IF` directly in one of its branches is also a nested block when it fits, and falls back to `x if test else y` when deeply nested code would pass the 1,022-character limit. For example, `=IF(A2="";0;B2)` becomes:
+An `IF` or `IFS` that gives the cell its value is written as a standard `if`/`elif`/`else` block; an `IF` directly in one of its branches is also a nested block. For example, `=IF(A2="";0;B2)` becomes:
 
 ```python
 if calc.is_empty(data[0]):
@@ -74,7 +74,7 @@ else:
 	data[1]
 ```
 
-Each indent level is one tab rather than four spaces, so indentation uses one character against Calc's 1,022-character formula-string limit. The CodeMirror and Monaco **Edit Python in Cell** editors display tabs 4 columns wide and continue with tabs on Enter and Tab. The built-in fallback dialog cannot type a tab (Tab moves to the next control): to add a line inside an indented block there, paste a tab copied from another line, because a space-indented line inside a tab-indented block is a Python `IndentationError`. Editing a converted cell directly in Calc's formula bar turns each tab into a single space on Enter; the code still runs with the same result, but use **Edit Python in Cell** to add new indented lines cleanly.
+Each indent level is one tab rather than four spaces. The CodeMirror and Monaco **Edit Python in Cell** editors display tabs 4 columns wide and continue with tabs on Enter and Tab. The built-in fallback dialog cannot type a tab (Tab moves to the next control): to add a line inside an indented block there, paste a tab copied from another line, because a space-indented line inside a tab-indented block is a Python `IndentationError`. Editing a converted cell directly in Calc's formula bar turns each tab into a single space on Enter; the code still runs with the same result, but use **Edit Python in Cell** to add new indented lines cleanly.
 
 `IFS` ends in `else:` with `calc.na()`, and a two-argument `IF` ends in `else:` with `False`.
 
@@ -85,7 +85,7 @@ index, fuel, comm, surcharges = data
 calc.round_(index / (1 - fuel) + (comm + surcharges), 4) - index
 ```
 
-Names appear in isolated kernel mode when at least half of the formula's inputs have a clear label and the named code still fits within Calc's 1,022-character limit. When the formula is an `IF`/`IFS`, the `if` block follows the unpacking line; the block is written in shared kernel mode too, since it binds no name. Formulas with one input, shared-column formulas, and sheets converted in shared kernel mode keep `data` / `data[i]`.
+Names appear in isolated kernel mode when at least half of the formula's inputs have a clear label. When the formula is an `IF`/`IFS`, the `if` block follows the unpacking line; the block is written in shared kernel mode too, since it binds no name. Formulas with one input, shared-column formulas, and sheets converted in shared kernel mode keep `data` / `data[i]`.
 
 An `IF` inside a larger expression stays `x if test else y`, and long tests or sums break one per line. A chained `IF` at the top level becomes `if`/`elif`/`else`:
 
@@ -106,6 +106,8 @@ else:
 
 Every range the formula reads is an argument of `=PY()`, so Calc still knows what depends on what and recalculates in the right order. A reference keeps its `$` signs, so a converted cell can be copied down like the original. There are two exceptions. `ROW`, `COLUMN`, `ROWS` and `COLUMNS` are written as a number (a filled-down column using such a number can share its code like one with the number typed in), and a column that shares one piece of code reads one range for all its rows. A whole column or row is cut to the used cells: `F:F` becomes `F$1:F$55`, and data added below row 55 later is not read. The code never looks a cell up by itself. This is the difference from Excel's `xl("A1:B10")`, where the reference is inside the code.
 
+Code over 1,022 UTF-16 units is written as joined string literals (`"…"&"…"`), because Calc limits each string literal to 1,022 UTF-16 units. **Edit Python in Cell** shows the code as one script; Calc's formula bar shows the `&` joins.
+
 Constants, text and existing `=PY()` cells are kept. A formula with no function call, such as `=A1*2` or `=B3`, stays a Calc formula on purpose: Python would add nothing.
 
 About 420 functions convert: arithmetic, logic, lookups, dates, text, statistics, finance, database, complex numbers, base conversion and the newer array functions. The exact list is `FUNCTION_EMITTERS` and `_EXCEL_2010_NAMES` in [`translate.py`](../../plugin/calc/spreadsheet_import/translate.py).
@@ -124,7 +126,6 @@ These keep their Calc formula. In the first group that is a choice, because a Py
 | `INDIRECT`, `OFFSET`, `CELL`, `INFO`, `SHEET`, `ISFORMULA`, `GETPIVOTDATA`, `MULTIPLE.OPERATIONS`, `STYLE`, `HYPERLINK`, `DDE`, `WEBSERVICE` | They need the document or the network |
 | References to another file, `#REF!` in the formula, a range operator such as intersection | Left as they are |
 | A formula beside an Excel table that reads the table's row, and items such as `[[#Headers];[Price]]` | The cell would not follow the table when rows move. Inside the table, `Sales[[#This Row];[Price]]` becomes the cell it means |
-| Code longer than 1,022 characters (for an `IF`, the top-level if block is what has to fit) | LibreOffice's limit for one piece of text in a formula |
 | Circular references, `=PROMPT()` | Left as they are |
 | Functions with no translation yet | See [the helper backlog](#functions-with-no-translation) |
 
@@ -135,13 +136,13 @@ The code is in [`plugin/calc/spreadsheet_import/`](../../plugin/calc/spreadsheet
 1. **Read** (`ingest.py`, `graph.py`): values and formulas of the used area in two bulk reads. Each cell gets a type, and circular references are found. The search settings, named ranges and tables of the document are read too.
 2. **Translate** (`table_refs.py`, `preprocess.py`, `translate.py`): table references become cells, the formula is parsed, and the tree becomes one Python expression plus the ranges it reads. Formulas arrive in Calc's API grammar, so functions are looked up by those names (`ZGZ` is `RRI`, and `DURATION` is `PDURATION`).
 3. **Share columns** (`vectorize.py`): a filled-down column that applies the same element-by-element math to one numeric cell per row passes the whole column.
-4. **Name the inputs** (`input_names.py`): for non-vectorized formulas with two or more inputs, each named range or table column uses its own name, a cell or one-column/one-row range takes the header above it or the label at its left, and a multi-column, multi-row block takes `table` (or the other sheet's name). Every cell of a filled run shares the names of its first cell: inputs that move down take headers above, and inputs that move right take labels at the left. Each referenced sheet is read once from `A1` to its furthest named-able input (clipped to the used area) and skipped above 1,000,000 cells; shared kernel mode skips naming altogether so cell assignments cannot pollute workbook globals. This gate checks the mode at conversion time only, so a workbook converted with names should not later be run in shared kernel mode. A formula keeps `data[i]` when fewer than half of its inputs get a name, when a chosen name is already used in the code, or when the named code would pass 1,022 characters.
+4. **Name the inputs** (`input_names.py`): for non-vectorized formulas with two or more inputs, each named range or table column uses its own name, a cell or one-column/one-row range takes the header above it or the label at its left, and a multi-column, multi-row block takes `table` (or the other sheet's name). Every cell of a filled run shares the names of its first cell: inputs that move down take headers above, and inputs that move right take labels at the left. Each referenced sheet is read once from `A1` to its furthest named-able input (clipped to the used area) and skipped above 1,000,000 cells; shared kernel mode skips naming altogether so cell assignments cannot pollute workbook globals. This gate checks the mode at conversion time only, so a workbook converted with names should not later be run in shared kernel mode. A formula keeps `data[i]` when fewer than half of its inputs get a name or when a chosen name is already used in the code.
 5. **Write** (`emit.py`, `pretty.py`, `range_clip.py`, `preserve.py`): the code is laid out (with the unpacking first line when inputs are named, and top-level `IF`/`IFS` as an `if`/`elif`/`else` block; `run_sheet_conversion(statements=False)` keeps one expression), whole-column references are cut to the used area, the sheet is copied unless it is converted in place, and the new formulas are written.
 6. **Verify** (`verify.py`): Calc recalculates everything. A converted cell must match within 1e-13 of its size, or 1e-9; text must be equal. A cell that does not match gets its Calc formula back, and the rest is checked again, until nothing changes.
 
 Verify has two blind spots. It sees today's inputs only, which is why the first group above stays native. And it does not tell one error value from another. Formulas that change by themselves (`NOW`, `RAND`) rarely match, so they normally stay native. Excel's trim references (`A1:.A10`) convert, but Calc shows `#NAME?` for them, so verify always puts them back; turn verify off to keep them.
 
-The report gives each cell that stayed native a reason: `UNSUPPORTED_FUNCTION`, `UNSUPPORTED_ARITY`, `PARSE_ERROR`, `CODE_TOO_LONG`, `PROMPT`, `ARRAY_FORMULA`, `CIRCULAR_REF`, `EMIT_ERROR` or `VERIFY_MISMATCH`.
+The report gives each cell that stayed native a reason: `UNSUPPORTED_FUNCTION`, `UNSUPPORTED_ARITY`, `PARSE_ERROR`, `PROMPT`, `ARRAY_FORMULA`, `CIRCULAR_REF`, `EMIT_ERROR` or `VERIFY_MISMATCH`.
 
 ## How values are kept the same as in Calc
 
@@ -237,7 +238,7 @@ Measured on December 21, 2026 in LibreOffice 26.8 on master plus pull requests 4
 | `OFFSET` | 189 | 4 |
 | Table references that do not follow the row | 116 | 4 |
 | `GETPIVOTDATA` | 113 | 3 |
-| Code over 1,022 characters | 98 | 3 |
+| Code over 1,022 characters (these now convert as joined literals) | 98 | 3 |
 | Functions we could still add (`FORECAST.ETS.*`, `ROMAN`, `QUARTILE.EXC`, `CHISQ.TEST`) | 78 | 6 |
 | Everything else | about 320 | |
 

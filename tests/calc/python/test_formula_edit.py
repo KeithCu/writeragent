@@ -15,8 +15,9 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from plugin.calc.python.formula_edit import (
+    MAX_LITERAL_UNITS,
     PyFormula,
-    unquoted_paren_excess,
+    _literal_pieces,
     _parse_quoted_string,
     _parse_unquoted_code_arg,
     assemble_python_formula,
@@ -29,10 +30,14 @@ from plugin.calc.python.formula_edit import (
     normalize_formula_string,
     parse_data_binding_text,
     py_code_arg_is_cell_ref,
+    quote_code_for_formula,
     repair_py_code_newlines,
+    split_long_py_code,
+    unquoted_paren_excess,
 )
 from plugin.calc.spreadsheet_import.preprocess import normalize_lo_formula_for_parse
 from plugin.framework.deal_shim import DEAL_MAX_CELL_REF, DEAL_MAX_SHAPE_DIM, DEAL_MAX_SOURCE
+from plugin.framework.text_tokens import utf16_units
 from tests.harness.crosshair import CROSSHAIR_ERROR_RE, find_crosshair
 from tests.harness.strip_bundle import deal_pre_present, expect_pre_or_body, skip_if_release_build
 from tests.harness.vhs_budget import vhs_max_examples
@@ -208,6 +213,12 @@ def test_non_python_returns_none():
             "result = 1  # C:\\names\nresult = result + 1",
             id="trailing_comment_drive_path_before_line_break",
         ),
+        pytest.param(
+            f'=PY("x = \'{"a" * 600}\'\\ny = \'{"b" * 600}\'\\nresult = len(x) + len(y)")',
+            f'=PY("x = \'{"a" * 600}\'\n"&"y = \'{"b" * 600}\'\nresult = len(x) + len(y)")',
+            f"x = '{'a' * 600}'\ny = '{'b' * 600}'\nresult = len(x) + len(y)",
+            id="long_code_repaired_and_split",
+        ),
     ],
 )
 def test_repair_py_code_newlines(formula: str, expected_formula: str, expected_code: str | None) -> None:
@@ -219,6 +230,7 @@ def test_repair_py_code_newlines(formula: str, expected_formula: str, expected_c
         assert parts is not None
         assert parts.code == expected_code
         ast.parse(parts.code)
+        assert all(utf16_units(piece) <= MAX_LITERAL_UNITS for piece in _literal_pieces(parts.code))
 
 
 def test_py_code_arg_is_cell_ref():
@@ -511,7 +523,95 @@ def test_monaco_save_round_trip_preserves_user_code():
 
 def test_assemble_python_formula():
     assert assemble_python_formula("=PY(", "x = 1", ")", quoted=True) == '=PY("x = 1")'
+    assert assemble_python_formula("=PY(", 'a"b', ")", quoted=True) == '=PY("a""b")'
     assert assemble_python_formula("=PY(", "A1", ";B1)", quoted=False) == "=PY(A1;B1)"
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        pytest.param("a" * 1022, id="exact_1022"),
+        pytest.param("a" * 1023, id="just_over_1023"),
+        pytest.param('\tline = "hello"\n' * 325, id="multiline_quotes_tabs_5200"),
+        pytest.param("a" * 1021 + "\U0001F600" + "b" * 10, id="emoji_at_cut"),
+        pytest.param("a" * 1021 + '""' + "b" * 5, id="quotes_at_cut"),
+        pytest.param("\U0001F600" * 1500, id="emoji_1500"),
+    ],
+)
+def test_joined_literals_round_trip(code: str) -> None:
+    pieces = _literal_pieces(code)
+    assert "".join(pieces) == code
+    for piece in pieces:
+        assert utf16_units(piece) <= MAX_LITERAL_UNITS
+        piece.encode("utf-16-le")
+
+    formula = PyFormula.compose(code, ["A1"])
+    if utf16_units(code) == MAX_LITERAL_UNITS:
+        assert '"&"' not in formula
+    elif utf16_units(code) == MAX_LITERAL_UNITS + 1:
+        assert '"&"' in formula
+
+    parsed = PyFormula.parse(formula)
+    assert parsed is not None
+    assert parsed.code == code
+    assert parsed.data_args() == ["A1"]
+
+    rendered = parsed.render(code)
+    reparsed = PyFormula.parse(rendered)
+    assert reparsed is not None
+    assert reparsed.code == code
+    assert reparsed.data_args() == ["A1"]
+
+
+def test_long_code_is_cut_after_a_line_break() -> None:
+    pieces = _literal_pieces("x" * 600 + "\n" + "y" * 600)
+    assert len(pieces) == 2
+    assert pieces[0].endswith("\n")
+    assert pieces[0] == "x" * 600 + "\n"
+    assert pieces[1] == "y" * 600
+
+
+def test_parse_reads_joined_literals() -> None:
+    spaced = PyFormula.parse('=PY("a" & "b"; A1)')
+    assert spaced is not None
+    assert spaced.code == "ab"
+    assert spaced.data_args() == ["A1"]
+
+    multiline = PyFormula.parse('=PY("a"&\n"b")')
+    assert multiline is not None
+    assert multiline.code == "ab"
+
+    assert PyFormula.parse('=PY("a"&A1)') is None
+    assert PyFormula.parse('=PY("a"&"b"&A1;B1)') is None
+
+
+def test_normalize_keeps_curly_quotes_in_every_literal() -> None:
+    raw = '=PY("a"&"print(\u201chi\u201d)";A1)'
+    assert normalize_formula_string(raw) == raw
+    parsed = PyFormula.parse(raw)
+    assert parsed is not None
+    assert parsed.code == 'aprint(\u201chi\u201d)'
+
+
+def test_split_long_py_code() -> None:
+    long_code = "a" * 1500
+    raw = f'=PY("{long_code}"; A1)'
+    split = split_long_py_code(raw)
+    assert split != raw
+    assert '"&"' in split
+    assert quote_code_for_formula(long_code) in split
+    parsed = PyFormula.parse(split)
+    assert parsed is not None
+    assert parsed.code == long_code
+    assert parsed.data_suffix == "; A1)"
+
+    for unchanged in (
+        '=PY("x = 1"; A1)',
+        "=SUM(A1)",
+        "=PY($A$1;B1)",
+        "=PY(sp.prime(100))",
+    ):
+        assert split_long_py_code(unchanged) == unchanged
 
 
 def test_dollar_sign_preserved_in_data_args():

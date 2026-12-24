@@ -12,9 +12,8 @@ import time
 import pytest
 
 from plugin.calc.spreadsheet_import.pretty import LINE_WIDTH, named_code, readable_code
-from plugin.calc.spreadsheet_import.translate import MAX_CODE_CHARS, translate_formula
+from plugin.calc.spreadsheet_import.translate import translate_formula
 from plugin.contrib.smolagents.local_python_executor import LocalPythonExecutor
-from plugin.framework.text_tokens import utf16_units
 from plugin.scripting.venv.compiled_executor import CompiledPythonExecutor
 
 # Converted from real workbooks in the converter test set.
@@ -109,25 +108,6 @@ def test_layout_is_the_same_python(formula, statements):
     assert not any(line.startswith(" ") for line in text.splitlines())
 
 
-def test_code_too_long_to_break_keeps_each_branch_on_one_line():
-    code = _code(_DCF)
-    text = readable_code(code, max_chars=len(code) - 1)
-    assert text is not None
-    lines = text.splitlines()
-    assert len(lines) == 4
-    assert lines[0] == "if calc.eq(data[0], 1):"
-    assert lines[2] == "else:"
-    assert lines[3] == "\t0"
-    assert len(text) < len(code)
-
-    expr = readable_code(code, max_chars=len(code) - 1, statements=False)
-    assert expr is not None and "\n" not in expr and len(expr) < len(code)
-
-
-def test_if_block_too_long_is_none():
-    assert readable_code(_code(_DCF), 500) is None
-
-
 def _then_nested_if(depth: int) -> str:
     expr = "9"
     for i in range(depth, 0, -1):
@@ -147,49 +127,19 @@ def _balanced_if_tree(depth: int) -> str:
     return "=" + expr
 
 
-def test_deep_nested_if_falls_back_to_flat_branches():
-    code_10 = _code(_then_nested_if(10))
-    text_10 = readable_code(code_10, MAX_CODE_CHARS)
-    assert text_10 is not None and utf16_units(text_10) <= MAX_CODE_CHARS
-    lines_10 = text_10.splitlines()
-    assert lines_10[0] == "if data > 1:"
-    assert lines_10[1] == "\tif data > 2:"
-    assert ast.dump(_expression(ast.parse(text_10).body)) == ast.dump(ast.parse(code_10, mode="eval").body)
-
-    code_20 = _code(_then_nested_if(20))
-    text_20 = readable_code(code_20, MAX_CODE_CHARS)
-    assert text_20 is not None and utf16_units(text_20) <= MAX_CODE_CHARS
-    lines_20 = text_20.splitlines()
-    assert lines_20[0] == "if data > 1:"
-    assert lines_20[1] != "\tif data > 2:"
-    assert ast.dump(_expression(ast.parse(text_20).body)) == ast.dump(ast.parse(code_20, mode="eval").body)
-
-    code_30 = _code(_then_nested_if(30))
-    text_30 = readable_code(code_30, MAX_CODE_CHARS)
-    assert text_30 is not None and utf16_units(text_30) <= MAX_CODE_CHARS
-    lines_30 = text_30.splitlines()
-    assert len(lines_30) == 4
-    assert lines_30[0] == "if data > 1:"
-    assert lines_30[2] == "else:"
-    assert lines_30[3] == "\t1"
-    assert ast.dump(_expression(ast.parse(text_30).body)) == ast.dump(ast.parse(code_30, mode="eval").body)
+def test_deep_nested_if_is_nested_blocks():
+    for depth in (10, 20, 30):
+        code = _code(_then_nested_if(depth))
+        text = readable_code(code)
+        lines = text.splitlines()
+        assert lines[0] == "if data > 1:"
+        assert lines[1] == "\tif data > 2:"
+        assert ast.dump(_expression(ast.parse(text).body)) == ast.dump(ast.parse(code, mode="eval").body)
 
     code_bal = _code(_balanced_if_tree(5))
-    text_bal = readable_code(code_bal, MAX_CODE_CHARS)
-    assert text_bal is not None and utf16_units(text_bal) <= MAX_CODE_CHARS
+    text_bal = readable_code(code_bal)
     assert text_bal.splitlines()[0] == "if data > 5:"
     assert ast.dump(_expression(ast.parse(text_bal).body)) == ast.dump(ast.parse(code_bal, mode="eval").body)
-
-
-def test_readable_code_counts_utf16_units():
-    emoji = "\U0001F600" * 487
-    code = _code(f'=IF(A2>0;"{emoji}";B2)')
-    limit = utf16_units(code)
-    expr = readable_code(code, limit, statements=False)
-    assert expr is not None and utf16_units(expr) <= limit
-    block = readable_code(code)
-    assert block is not None and len(block) < limit
-    assert readable_code(code, limit - 1) is None
 
 
 def test_a_tab_counts_as_four_columns():
@@ -251,13 +201,13 @@ def test_and_or_on_one_line_has_no_extra_parentheses():
 
 
 def test_named_code_all_named():
-    assert named_code("calc.round_((data[0] * data[1]), 2)", ["price", "qty"], 1023) == (
+    assert named_code("calc.round_((data[0] * data[1]), 2)", ["price", "qty"]) == (
         "price, qty = data\ncalc.round_(price * qty, 2)"
     )
 
 
 def test_named_code_some_named():
-    assert named_code("((data[0] + data[1]) * data[2])", ["a", None, "c"], 1023) == (
+    assert named_code("((data[0] + data[1]) * data[2])", ["a", None, "c"]) == (
         "a, c = data[0], data[2]\n(a + data[1]) * c"
     )
 
@@ -265,45 +215,35 @@ def test_named_code_some_named():
 def test_named_code_brackets_first_line_over_line_width():
     long_names = [f"very_long_input_name_{i}" for i in range(6)]
     expr = " + ".join(f"data[{i}]" for i in range(6))
-    text = named_code(expr, long_names, 1023)
+    text = named_code(expr, long_names)
     assert text is not None
     expected_first = "(\n" + "".join(f"\t{name},\n" for name in long_names) + ") = data"
     assert text.startswith(expected_first + "\n")
     assert all(len(line.expandtabs(4)) <= LINE_WIDTH for line in text.splitlines())
 
 
-def test_named_code_returns_none_when_too_long():
-    assert named_code("calc.round_((data[0] * data[1]), 2)", ["price", "qty"], 25) is None
-
-
-def test_named_code_counts_utf16_units():
-    emoji = "\U0001F600" * 480
-    code = _code(f'=IF(A2>0;"{emoji}";B2)')
-    assert named_code(code, ["first_long_input", "second_long_input"], MAX_CODE_CHARS) is None
-
-
 def test_named_code_returns_none_when_name_is_already_used():
     # COUNTBLANK uses "for x in ..."; naming an input "x" would capture it.
-    assert named_code("sum(1 for x in np.asarray(data[0]).ravel() if x is None or x == '') + data[1]", ["x", "other"], 1023) is None
-    assert named_code("calc.round_((data[0] * data[1]), 2)", ["calc", "qty"], 1023) is None
+    assert named_code("sum(1 for x in np.asarray(data[0]).ravel() if x is None or x == '') + data[1]", ["x", "other"]) is None
+    assert named_code("calc.round_((data[0] * data[1]), 2)", ["calc", "qty"]) is None
 
 
 def test_named_code_keeps_data_index_inside_string_constant():
-    assert named_code("calc.join('data[0]', data[0], data[1])", ["first", "second"], 1023) == (
+    assert named_code("calc.join('data[0]', data[0], data[1])", ["first", "second"]) == (
         "first, second = data\ncalc.join('data[0]', first, second)"
     )
 
 
 def test_named_code_puts_the_if_block_after_the_names():
     code = "(((data[0] * 0.15) + (data[1] * 0.05)) if (data[0] > 100000) else (data[0] * 0.05))"
-    assert named_code(code, ["price", "qty"], 1023) == (
+    assert named_code(code, ["price", "qty"]) == (
         "price, qty = data\n"
         "if price > 100000:\n"
         "\tprice * 0.15 + qty * 0.05\n"
         "else:\n"
         "\tprice * 0.05"
     )
-    assert named_code(code, ["price", "qty"], 1023, statements=False) == (
+    assert named_code(code, ["price", "qty"], statements=False) == (
         "price, qty = data\n"
         "price * 0.15 + qty * 0.05 if price > 100000 else price * 0.05"
     )
@@ -346,7 +286,7 @@ _TWELVE_NAMED_CASES = [
 def test_named_code_roundtrips_to_same_ast(cell: str, formula: str, names: list[str | None]):
     res = translate_formula(formula, cell, names={"SARON_FLOOR": "$Sheet1.$A$1"})
     assert res.ok and res.code
-    text = named_code(res.code, names, 1023)
+    text = named_code(res.code, names)
     assert text is not None
     module = ast.parse(text, mode="exec")
     assert isinstance(module.body[0], ast.Assign)
@@ -368,7 +308,7 @@ def test_named_code_roundtrips_to_same_ast(cell: str, formula: str, names: list[
 )
 def test_if_block_gives_the_taken_branch_in_both_engines(engine, formula, names, data, expected):
     code = _code(formula)
-    block = named_code(code, names, MAX_CODE_CHARS) or readable_code(code, MAX_CODE_CHARS)
+    block = named_code(code, names) or readable_code(code)
     expr = readable_code(code, statements=False)
     assert block is not None and expr is not None
 

@@ -2292,25 +2292,11 @@ def test_translate_error_test_of_a_computed_value_converts():
     assert translate_formula("=IFERROR(A1*2;B1)", "Z1").ok
 
 
-def test_translate_refuses_code_longer_than_a_calc_string():
-    # Calc shows Err:513 for a string over 1,022 UTF-16 units (MAXSTRLEN 1,024 minus the two
-    # quotes; sc/inc/compiler.hxx, ssGetString in sc/source/core/tool/compiler.cxx), so a formula
-    # whose generated code is longer keeps its native form.
-    empty = translate_formula('=IF(LEN(A2)>0;"";B2)', "Z1")
-    assert empty.ok and empty.code is not None
-    base = len(empty.code)
-
-    assert translate_formula(f'=IF(LEN(A2)>0;"{"a" * (1022 - base)}";B2)', "Z1").ok
-    over = translate_formula(f'=IF(LEN(A2)>0;"{"a" * (1023 - base)}";B2)', "Z1")
-    assert not over.ok
-    assert over.reason == "CODE_TOO_LONG"
-
-
-def test_translate_refuses_code_over_utf16_limit():
-    emoji = "\U0001F600" * 300
-    res = translate_formula(f'=IF(A2>0;"{emoji}";"{emoji}")', "Z1")
-    assert not res.ok
-    assert res.reason == "CODE_TOO_LONG"
+def test_translate_long_code_converts():
+    long_text = "a" * 1200
+    res = translate_formula(f'=IF(LEN(A2)>0;"{long_text}";B2)', "Z1")
+    assert res.ok and res.code is not None
+    assert exec_result(res, ["hi", "fallback"]) == long_text
 
 
 def test_an_argument_of_only_spaces_is_empty():
