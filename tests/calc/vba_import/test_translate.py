@@ -227,6 +227,7 @@ def grade(points, marks):
         ("Function F(a As Double): F = G(a > 1): End Function\nFunction G(x): G = Application.IsNumber(x): End Function", "f(2)", False),
         ("Function F(s As String): F = Right(\"{0}{all}\", 2) & Right(s, 1): End Function", "f('{0}')", "l}}"),
         ("Function Max(x): Max = Application.Max(x * 2, 1): End Function", "[max_(3), max_(0)]", [6, 1]),
+        ("Const MinFee = 5\nFunction F(x): F = Application.Max(x * 0.1, MinFee): End Function", "[f(10), f(100)]", [5, 10]),
         ("Function F(r As Range) As Double: For Each c In r: If Application.IsNumber(c) Then F = Application.Max(F, c.Value * 1)\nNext: End Function", "f(vba.Range([[3, 'a'], [None, 9]]))", 9),
         # The first test that holds ends it, so the later ones are not calculated.
         ("Function F(x As Double): Select Case x\nCase 0, 1 / x: F = 1\nCase Else: F = 2\nEnd Select\nEnd Function", "[f(0), f(1), f(2)]", [1, 1, 2]),
@@ -700,6 +701,11 @@ def test_long_sum_of_cells_with_leading_number_translates_linearly():
     assert isinstance(answer, TranslatedFunction)
 
 
+def test_long_sum_of_singles_translates_linearly():
+    """Asking twice for the kind of each side would double the work with every term, and 60 terms would never end."""
+    assert _run(f"Function F(x As Single)\nF = {' + '.join(['x'] * 60)}\nEnd Function", "f(0.5)") == 30
+
+
 _IS_BLANK = 'Function IsBlank(v): IsBlank = (v = ""): End Function\n'
 
 
@@ -734,6 +740,24 @@ def test_a_private_function_of_another_module_is_an_unknown_name():
 
 
 _GOOD = "Function G(x): G = x + 1: End Function\n"
+
+
+def test_a_long_chain_of_constants_stops_only_the_functions_that_use_it():
+    chain = "Const C0 = 1\n" + "".join(f"Const C{i} = C{i - 1} + 1\n" for i in range(1, 200))
+    answers = _translate(f"{chain}{_GOOD}Function F(x): F = x + C199: End Function\nFunction H(x): H = F(x): End Function")
+    assert isinstance(answers["g"], TranslatedFunction)
+    assert answers["f"] == Blocker(202, Reason.NOT_YET, "F")
+    assert isinstance(answers["h"], Blocker)
+
+
+def test_a_long_chain_of_calls_stops_only_the_functions_far_from_its_end():
+    """The others still see that the function they call gives a number, also those that were reached before it got too deep."""
+    chain = "".join(f"Function F{i}(x): F{i} = F{i + 1}(x) + 1: End Function\n" for i in range(200))
+    answers = _translate(f"{_GOOD}{chain}Function F200(x) As Long: F200 = x: End Function")
+    assert isinstance(answers["g"], TranslatedFunction) and isinstance(answers["f0"], Blocker)
+    translated = {i: answer.code for i in range(200) if isinstance(answer := answers[f"f{i}"], TranslatedFunction)}
+    assert 199 in translated
+    assert all(f"return f{i + 1}(x) + 1" in code for i, code in translated.items())
 
 
 @pytest.mark.parametrize("operator", ["&", "+"])

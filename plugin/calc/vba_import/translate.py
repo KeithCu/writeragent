@@ -550,7 +550,7 @@ class _Function:
             return Kind.ANY
         if Kind.DATE in kinds:
             return Kind.DATE if node.op == "+" or (node.op == "-" and right is not Kind.DATE) else Kind.NUMBER
-        if Kind.SINGLE in kinds and all(self.kind(side) in (Kind.SINGLE, Kind.FLAG) or self.is_integer(side) for side in (node.left, node.right)):
+        if Kind.SINGLE in kinds and all(kind in (Kind.SINGLE, Kind.FLAG) or self.is_integer(side) for kind, side in ((left, node.left), (right, node.right))):
             return Kind.SINGLE
         return Kind.WHOLE if kinds == {Kind.WHOLE} and node.op != "/" else Kind.NUMBER
 
@@ -927,7 +927,7 @@ class _Function:
         name = variable_key(node)
         if name in self.params:
             return self.params[name].type in MAY_BE_RANGE
-        return isinstance(node, Cell) or name in self.cells or (name in self.unset and self.is_untyped(name))
+        return isinstance(node, Cell) or name in self.cells or (name in self.unset and name in self.names and self.is_untyped(name))  # unset also has constants and functions
 
     def slice(self, name: str, args: tuple[Expr, ...]) -> Code | None:
         """``Left`` and ``Mid`` as a slice, where the position is known to be 1 or more."""
@@ -1358,6 +1358,10 @@ def _translate_one(translator: Translator, name: str) -> TranslatedFunction | Bl
         return function.translate()
     except Refused as refused:
         return Blocker(function.line if function else procedure.line, Reason.NOT_YET, str(refused))
+    except RecursionError:  # each call or constant in a long chain is looked at from within the one that uses it
+        # The functions that were being looked at are not any more: a None would hide from their callers what they give.
+        translator.functions = {other: found for other, found in translator.functions.items() if found is not None}
+        return Blocker(function.line if function else procedure.line, Reason.NOT_YET, procedure.name)
 
 
 def script(functions: Sequence[TranslatedFunction]) -> str:
