@@ -1184,7 +1184,8 @@ def _register_load_session(
     """Bind *ipc_message* to a session (reuse same target; replace focused if different).
 
     Script and cell targets hold the document's ``doc_uid``, so two documents never share those
-    sessions. For ``run_script``, the same document keeps its running session for any script name.
+    sessions, and a Run Script editor never shows Stop for another document's run. For
+    ``run_script``, the same document keeps its running session for any script name.
     """
     mode = str(ipc_message.get("mode") or "calc_cell")
     target = target_from_load(ipc_message)
