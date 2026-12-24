@@ -27,7 +27,7 @@ from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
 from plugin.doc.compound_undo import next_agent_edit_undo_title
 from plugin.doc.paragraph_search import paragraph_entries
-from plugin.doc.text_helpers import TrackedDeletions, iter_annotations
+from plugin.doc.text_helpers import TrackedDeletions, iter_annotations, normalize_linebreaks
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.framework.tool import ToolBase
 from plugin.framework.errors import name_miss_details
@@ -755,7 +755,7 @@ def _set_annotation_paragraphs(annotation: Any, content: str) -> None:
     """
     text_range = annotation.getPropertyValue("TextRange")
     cursor = text_range.createTextCursor()
-    lines = content.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    lines = normalize_linebreaks(content).split("\n")
     for idx, line in enumerate(lines):
         if idx > 0:
             text_range.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)

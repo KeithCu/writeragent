@@ -820,6 +820,14 @@ def test_comment_edit_locked_undo_manager():
     field.setPropertyValue.assert_not_called()
 
 
+def test_set_annotation_paragraphs_writes_lfcr_as_one_break():
+    from plugin.writer.specialized.comments import _set_annotation_paragraphs
+
+    annotation = MagicMock()
+    _set_annotation_paragraphs(annotation, "a\n\rb")
+    annotation.getPropertyValue.return_value.insertControlCharacter.assert_called_once()
+
+
 def test_comment_list_start_index_type_stops_at_validator():
     from plugin.framework.tool import prepare_tool_call
 

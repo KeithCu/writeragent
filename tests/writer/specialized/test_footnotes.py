@@ -41,7 +41,7 @@ def test_footnotes_insert_with_insert_after_text():
     res = tool.execute(
         ctx,
         note="footnote",
-        text="This sentence is only a test.",
+        text="This sentence is\r\nonly a test.",
         insert_after="This is a test.",
         occurrence=0,
     )
@@ -57,7 +57,8 @@ def test_footnotes_insert_with_insert_after_text():
     t_cursor.collapseToEnd.assert_called_once()
     doc.getCurrentController.assert_not_called()
     insert_surface.insertTextContent.assert_called_once_with(t_cursor, note, False)
-    note.setString.assert_called_once_with("This sentence is only a test.")
+    # Writer would write a raw \r\n as two breaks: a new paragraph, then a line break.
+    note.setString.assert_called_once_with("This sentence is\nonly a test.")
 
 
 def test_footnotes_insert_after_wrapped_text_uses_the_chained_fallback():
