@@ -2170,16 +2170,19 @@ def test_array_formula_unchanged_and_braced_input_refusal() -> None:
     assert _cell_unchanged("{=A1:A3*2}", braced_text) is False
 
     manip = CellManipulator(MagicMock())
-    with pytest.raises(CalcError) as exc_info:
-        manip._classify_write_cell("{=A1:A3*2}", None, 0)
-    assert exc_info.value.code == "INVALID_PARAM"
-    assert "array=true" in str(exc_info.value)
+    for raw in ("{=A1:A3*2}", " {=A1:A3*2} ", "{=A1:A3*2}\n"):
+        with pytest.raises(CalcError) as exc_info:
+            manip._classify_write_cell(raw, None, 0)
+        assert exc_info.value.code == "INVALID_PARAM"
+        assert "array=true" in str(exc_info.value)
+        assert "'=A1:A3*2'" in str(exc_info.value)
 
     assert manip._classify_write_cell("{=A1:A3*2}", None, 0, data_text=True).kind == "text"
     forced = manip._classify_write_cell("'{=A1:A3*2}", None, 0)
     assert forced.kind == "forced_text"
     assert forced.data == "{=A1:A3*2}"
     assert _apostrophe_only_dropped("{=A1:A3*2}") is False
+    assert _apostrophe_only_dropped(" {=A1:A3*2} ") is False
     assert delimited_text_message("B1:B3", "{=FILTER(A1:A3; A1:A3>1)}", single_cell=False) is None
 
     bridge = MagicMock()
@@ -2187,30 +2190,45 @@ def test_array_formula_unchanged_and_braced_input_refusal() -> None:
     cell_range.getRangeAddress.return_value = SimpleNamespace(StartColumn=1, EndColumn=1, StartRow=0, EndRow=2, Sheet=0)
     bridge.resolve_range_or_address.return_value = cell_range
     with pytest.raises(CalcError) as arr_exc:
-        CellManipulator(bridge).plan_write("B1:B3", "{=A1:A3*2}", array=True)
+        CellManipulator(bridge).plan_write("B1:B3", " {=A1:A3*2} ", array=True)
     assert arr_exc.value.code == "INVALID_PARAM"
     assert "array=true" in str(arr_exc.value)
+    assert "'=A1:A3*2'" in str(arr_exc.value)
 
 
-def test_raise_if_intersects_array_checks_changed_subset_inside_enclosing_range() -> None:
+def test_clear_existing_arrays_probes_only_array_cells_once_per_array() -> None:
+    # One 2-cell array in A1:A2 plus 50 changed ordinary formulas in B1:B50 -> _array_block called once.
+    num_rows = 50
     sheet = MagicMock()
-    cursor = MagicMock()
-    cursor.getRangeAddress.return_value = SimpleNamespace(EndColumn=2, EndRow=3)
-    sheet.createCursor.return_value = cursor
-    formula_addr = SimpleNamespace(StartColumn=1, EndColumn=1, StartRow=0, EndRow=2)
-    sheet.getCellRangeByPosition.return_value.queryContentCells.return_value.getRangeAddresses.return_value = (
-        formula_addr,
+    sheet.getRangeAddress.return_value = SimpleNamespace(Sheet=0)
+    sheet.createCursor.return_value.getRangeAddress.return_value = SimpleNamespace(EndColumn=1, EndRow=num_rows - 1)
+    formula_addrs = (
+        SimpleNamespace(StartColumn=0, EndColumn=0, StartRow=0, EndRow=1),
+        SimpleNamespace(StartColumn=1, EndColumn=1, StartRow=0, EndRow=num_rows - 1),
     )
-    array_block = SimpleNamespace(StartColumn=1, EndColumn=1, StartRow=0, EndRow=2)
-    manip = CellManipulator(MagicMock())
+    sheet.getCellRangeByPosition.return_value.queryContentCells.return_value.getRangeAddresses.return_value = (
+        formula_addrs
+    )
 
-    with patch.object(manip, "_array_block", return_value=array_block):
-        # Only A1 and B1 changed while B2:B3 stay unchanged -> partial array edit refused.
-        with pytest.raises(CalcError, match="B1 is part of array B1:B3"):
-            manip._raise_if_intersects_array(
-                sheet, 0, 0, 1, 2, allow_contained=True, changed={(0, 0), (1, 0)}
-            )
-        # All three cells of B1:B3 changed -> allowed.
-        manip._raise_if_intersects_array(
-            sheet, 0, 0, 1, 2, allow_contained=True, changed={(1, 0), (1, 1), (1, 2)}
-        )
+    formula_array = tuple(
+        ("{=C1:C2*2}" if r < 2 else str(r), f"=C{r + 1}+1")
+        for r in range(num_rows)
+    )
+    changed_cells = [
+        (r, c, c, r)
+        for r in range(num_rows)
+        for c in range(2)
+    ]
+
+    doc = MagicMock()
+    bridge = MagicMock(doc=doc)
+    manip = CellManipulator(bridge)
+    array_block = SimpleNamespace(StartColumn=0, EndColumn=0, StartRow=0, EndRow=1)
+
+    with (
+        patch.object(manip, "_array_block", side_effect=lambda _s, c, r: array_block if c == 0 and r < 2 else None) as mock_block,
+        patch("uno.createUnoStruct", side_effect=lambda _name, **fields: SimpleNamespace(**fields)),
+    ):
+        manip._clear_existing_arrays(sheet, (0, 0), (1, num_rows - 1), formula_array, changed_cells)
+
+    assert mock_block.call_count == 1

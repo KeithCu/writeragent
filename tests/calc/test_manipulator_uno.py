@@ -857,7 +857,10 @@ def test_braced_array_formula_on_non_matching_cell_is_refused_uno(ctx, doc):
 
     for block, values in (
         ("C1", "{=A1:A3*2}"),
+        ("C1", " {=A1:A3*3} "),
+        ("C1", "{=A1:A3*3}\n"),
         ("C1:C3", "{=FILTER(A1:A3; A1:A3>1)}"),
+        ("C1:C3", " {=FILTER(A1:A3; A1:A3>1)}"),
         ("B1:B3", [["{=A1:A3*2}"], ["{=A1:A3*2}"], ["{=A1:A3*3}"]]),
     ):
         result = _execute_calc_tool(doc, ctx, "write_range", {"range": [block], "values": values})

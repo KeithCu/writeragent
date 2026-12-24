@@ -108,6 +108,7 @@ def test_grid_to_rows_lists_array_formulas_and_escapes_braced_text():
         ],
     ]
     assert text_needs_write_apostrophe("{=C1:C3*2}") is True
+    assert text_needs_write_apostrophe(" {=C1:C3*2} ") is True
     assert text_needs_write_apostrophe("{plain}") is False
 
     rows_payload = grid_to_rows(grid, range_name="A1:B1")

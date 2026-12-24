@@ -594,8 +594,9 @@ def _check_write_cap(n_cells: int) -> None:
 def _requests_array_formula(formula_or_values: Any, array: bool | None) -> TypeGuard[str]:
     if array is True and isinstance(formula_or_values, str) and not formula_or_values.startswith("="):
         if is_array_formula_text(formula_or_values):
+            unwrapped = formula_or_values.strip()[1:-1]
             raise CalcError(
-                f"array=true needs a formula starting with '=' without '{{...}}' braces (pass {formula_or_values[1:-1]!r}).",
+                f"array=true needs a formula starting with '=' without '{{...}}' braces (pass {unwrapped!r}).",
                 code="INVALID_PARAM",
             )
         raise CalcError("array=true needs a formula starting with '='.", code="INVALID_PARAM")
@@ -1143,8 +1144,8 @@ class CellManipulator:
         """Raise CalcError if the range intersects an array formula.
 
         When *allow_contained* is True, an array formula completely inside the range is allowed
-        (e.g. clearing or replacing a large block). When *changed* is also provided, only cells
-        in *changed* are probed and an array is allowed only if every cell of the array is in
+        (e.g. clearing or replacing a large block). When *changed* is given, only cells in
+        *changed* are probed and an array is allowed only when every cell of the array is in
         *changed* — keeping some cells unchanged while editing others still refuses.
         """
         cursor = sheet.createCursor()
@@ -1158,37 +1159,47 @@ class CellManipulator:
 
         # Only formula cells can belong to an array, so probe just those instead of every cell: a big clear stays cheap.
         formula_ranges = sheet.getCellRangeByPosition(start_col, start_row, c1, r1).queryContentCells(CELL_FLAG_FORMULA)
-        contained: list[Any] = []
+        covered: set[tuple[int, int]] = set()
         for fa in formula_ranges.getRangeAddresses():
             for r in range(fa.StartRow, fa.EndRow + 1):
                 for c in range(fa.StartColumn, fa.EndColumn + 1):
                     if changed is not None and (c, r) not in changed:
                         continue
-                    if any(b.StartColumn <= c <= b.EndColumn and b.StartRow <= r <= b.EndRow for b in contained):
+                    if (c, r) in covered:
                         continue
                     existing = self._array_block(sheet, c, r)
                     if not existing:
                         continue
-                    if (
-                        allow_contained
-                        and existing.StartColumn >= start_col
-                        and existing.EndColumn <= end_col
-                        and existing.StartRow >= start_row
-                        and existing.EndRow <= end_row
-                        and (
-                            changed is None
-                            or all(
-                                (ec, er) in changed
-                                for er in range(existing.StartRow, existing.EndRow + 1)
-                                for ec in range(existing.StartColumn, existing.EndColumn + 1)
-                            )
+                    ec0, er0, ec1, er1 = (
+                        existing.StartColumn,
+                        existing.StartRow,
+                        existing.EndColumn,
+                        existing.EndRow,
+                    )
+                    if changed is not None:
+                        allowed = all(
+                            (ec, er) in changed
+                            for er in range(er0, er1 + 1)
+                            for ec in range(ec0, ec1 + 1)
                         )
-                    ):
-                        contained.append(existing)
+                    else:
+                        allowed = (
+                            allow_contained
+                            and ec0 >= start_col
+                            and ec1 <= end_col
+                            and er0 >= start_row
+                            and er1 <= end_row
+                        )
+                    if allowed:
+                        covered.update(
+                            (ec, er)
+                            for er in range(er0, er1 + 1)
+                            for ec in range(ec0, ec1 + 1)
+                        )
                         continue
 
                     cell_name = format_address(c, r)
-                    arr_name = format_range(existing.StartColumn, existing.StartRow, existing.EndColumn, existing.EndRow)
+                    arr_name = format_range(ec0, er0, ec1, er1)
                     raise CalcError(f"{cell_name} is part of array {arr_name}; edit or clear the whole array.")
 
     def _apply_borders(self, obj: Any, mode: str, color: int) -> None:
@@ -1489,9 +1500,11 @@ class CellManipulator:
             return _CellWrite(value, "", "forced_text", None, None)
 
         if not data_text and is_array_formula_text(value):
+            unwrapped = value.strip()[1:-1]
             raise CalcError(
                 f"Cannot write {value!r} directly: array formulas cannot be entered with '{{=...}}' braces. "
-                f"Pass the formula without braces ({value[1:-1]!r}) with array=true, or prefix with ' to store literal text.",
+                f"Enter it in a separate write_range call over the array's range with values={unwrapped!r} "
+                "(a single formula string, not a list) and array=true, or prefix with ' to store literal text.",
                 code="INVALID_PARAM",
             )
 
@@ -1701,26 +1714,27 @@ class CellManipulator:
         """Validate and clear any existing array formulas covered by *changed_cells* in one batched call.
 
         Checks partial array overlaps before clearing because ``clearContents`` on an array's
-        origin cell alone wipes the entire array in LibreOffice 26.8, and on non-origin partial
+        origin cell alone wipes the entire array in LibreOffice 26.8, and on other partial
         selections ``ScDocFunc::DeleteContents`` (``sc/source/ui/docshell/docfunc.cxx:592``)
-        silently clears nothing. Clearing via ``SheetCellRanges`` with ``CELL_CONTENT_FLAGS``
-        then removes fully covered arrays while keeping their comments intact.
+        silently clears nothing. On a protected sheet with locked cells ``DeleteContents`` also
+        clears nothing, leaving protected-sheet refusals to the write step. Clearing via
+        ``SheetCellRanges`` with ``CELL_CONTENT_FLAGS`` removes fully covered arrays while
+        keeping their comments intact.
         """
         num_rows = end[1] - start[1] + 1
         num_cols = end[0] - start[0] + 1
         array_mask: list[list[bool]] | None = None
-        for r_idx, c_idx, _col, _row in changed_cells:
+        array_coords: set[tuple[int, int]] = set()
+        for r_idx, c_idx, col, row in changed_cells:
             raw_f = formula_array[r_idx][c_idx]
             if isinstance(raw_f, str) and raw_f.startswith("{="):
                 if array_mask is None:
                     array_mask = [[False] * num_cols for _idx in range(num_rows)]
                 array_mask[r_idx][c_idx] = True
+                array_coords.add((col, row))
         if array_mask is None:
             return
-        changed_coords = {(col, row) for _r, _c, col, row in changed_cells}
-        self._raise_if_intersects_array(
-            sheet, start[0], start[1], end[0], end[1], allow_contained=True, changed=changed_coords
-        )
+        self._raise_if_intersects_array(sheet, start[0], start[1], end[0], end[1], changed=array_coords)
         sheet_index = sheet.getRangeAddress().Sheet
         addrs = tuple(
             uno.createUnoStruct(

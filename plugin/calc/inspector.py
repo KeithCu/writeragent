@@ -332,8 +332,9 @@ WIRE_TEMPORAL_TYPES = frozenset({"date", "time", "datetime", "duration"})
 
 
 def is_array_formula_text(text: str) -> bool:
-    """True when *text* has Calc's ``{=...}`` array-formula display syntax."""
-    return text.startswith("{=") and text.endswith("}")
+    """True when *text* (ignoring outer whitespace) has Calc's ``{=...}`` array-formula display syntax."""
+    stripped = text.strip()
+    return stripped.startswith("{=") and stripped.endswith("}")
 
 
 def text_needs_write_apostrophe(text: str) -> bool:
