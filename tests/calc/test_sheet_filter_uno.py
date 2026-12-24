@@ -133,3 +133,115 @@ def test_filter_operator2_table_matches_live_uno(ctx):
 
     for code, name in enumerate(FILTER_OPERATOR2_LABELS):
         assert getattr(FilterOperator2, name) == code
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_copying_a_filtered_range_says_how_many_rows_were_copied_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1:B5").setDataArray((("n", "k"), (1.0, "a"), (2.0, "b"), (3.0, "a"), (4.0, "b")))
+    criteria = [{"field": 1, "operator": "EQUAL", "value": "a"}]
+    assert _execute_calc_tool(doc, ctx, "sheet_apply_filter", {"range": ["A1:B5"], "criteria": criteria})["status"] == "ok"
+
+    result = _execute_calc_tool(doc, ctx, "write_range", {"range": ["D1"], "source": "A1:B5"})
+
+    assert result["status"] == "ok", result
+    assert result["rows_copied"] == 3, result
+    assert result["rows_filtered_out"] == 2, result
+    assert "filter" in result["message"], result
+    assert [row[0] for row in sheet.getCellRangeByName("D1:D5").getDataArray()] == ["n", 1.0, 3.0, "", ""]
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_copying_a_filtered_range_to_multiple_ranges_reports_filtered_rows_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1:B5").setDataArray((("n", "k"), (1.0, "a"), (2.0, "b"), (3.0, "a"), (4.0, "b")))
+    criteria = [{"field": 1, "operator": "EQUAL", "value": "a"}]
+    assert _execute_calc_tool(doc, ctx, "sheet_apply_filter", {"range": ["A1:B5"], "criteria": criteria})["status"] == "ok"
+
+    result = _execute_calc_tool(doc, ctx, "write_range", {"range": ["D1", "G1"], "source": "A1:B5"})
+
+    assert result["status"] == "ok", result
+    assert result["rows_copied"] == 3, result
+    assert result["rows_filtered_out"] == 2, result
+    assert "filter" in result["message"], result
+    assert "sheet_clear_filter" in result["message"], result
+    assert "2 ranges" in result["message"], result
+    assert [row[0] for row in sheet.getCellRangeByName("D1:D5").getDataArray()] == ["n", 1.0, 3.0, "", ""]
+    assert [row[0] for row in sheet.getCellRangeByName("G1:G5").getDataArray()] == ["n", 1.0, 3.0, "", ""]
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_copying_manually_hidden_row_copies_all_rows_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1:B5").setDataArray((("n", "k"), (1.0, "a"), (2.0, "b"), (3.0, "a"), (4.0, "b")))
+    sheet.getRows().getByIndex(2).IsVisible = False
+
+    result = _execute_calc_tool(doc, ctx, "write_range", {"range": ["D1"], "source": "A1:B5"})
+
+    assert result["status"] == "ok", result
+    assert result["rows_copied"] == 5, result
+    assert "rows_filtered_out" not in result, result
+    assert [row[0] for row in sheet.getCellRangeByName("D1:D5").getDataArray()] == ["n", 1.0, 2.0, 3.0, 4.0]
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_copying_filtered_one_row_source_first_sheet_arrives_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1:B5").setDataArray((("n", "k"), (1.0, "a"), (2.0, "b"), (3.0, "a"), (4.0, "b")))
+    criteria = [{"field": 1, "operator": "EQUAL", "value": "a"}]
+    assert _execute_calc_tool(doc, ctx, "sheet_apply_filter", {"range": ["A1:B5"], "criteria": criteria})["status"] == "ok"
+    sheet.getCellRangeByName("D1:E1").setDataArray((("old", "old"),))
+
+    result = _execute_calc_tool(doc, ctx, "write_range", {"range": ["D1"], "source": "A3:B3"})
+
+    assert result["status"] == "ok", result
+    assert result["rows_copied"] == 1, result
+    assert "rows_filtered_out" not in result, result
+    assert "filter" not in result["message"], result
+    assert sheet.getCellRangeByName("D1:E1").getDataArray() == ((2.0, "b"),)
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_copying_filtered_one_row_source_second_sheet_does_not_arrive_uno(ctx, doc):
+    sheets = doc.getSheets()
+    sheets.insertNewByName("T", 1)
+    second = sheets.getByName("T")
+    second.getCellRangeByName("A1:B5").setDataArray((("n", "k"), (1.0, "a"), (2.0, "b"), (3.0, "a"), (4.0, "b")))
+    criteria = [{"field": 1, "operator": "EQUAL", "value": "a"}]
+    assert _execute_calc_tool(doc, ctx, "sheet_apply_filter", {"range": ["T.A1:B5"], "criteria": criteria})["status"] == "ok"
+    second.getCellRangeByName("D1:E2").setDataArray((("old0", "old0"), ("old1", "old1")))
+
+    result = _execute_calc_tool(doc, ctx, "write_range", {"range": ["T.D1"], "source": "T.A3:B3"})
+
+    assert result["status"] == "ok", result
+    assert result["rows_copied"] == 0, result
+    assert result["rows_filtered_out"] == 1, result
+    assert "filter" in result["message"], result
+    assert "first destination row was cleared" in result["message"], result
+    assert second.getCellRangeByName("D1:E2").getDataArray() == (("", ""), ("old1", "old1"))
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_copying_all_filtered_rows_reports_cleared_first_dest_row_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1:B5").setDataArray((("n", "k"), (1.0, "a"), (2.0, "b"), (3.0, "a"), (4.0, "b")))
+    criteria = [{"field": 1, "operator": "EQUAL", "value": "zzz"}]
+    assert _execute_calc_tool(doc, ctx, "sheet_apply_filter", {"range": ["A1:B5"], "criteria": criteria})["status"] == "ok"
+    sheet.getCellRangeByName("D1:D5").setDataArray(tuple((f"old{idx}",) for idx in range(5)))
+    sheet.getCellRangeByName("G1:G5").setDataArray(tuple((f"old{idx}",) for idx in range(5)))
+
+    result = _execute_calc_tool(doc, ctx, "write_range", {"range": ["D1", "G1"], "source": "A2:B5"})
+
+    assert result["status"] == "ok", result
+    assert result["rows_copied"] == 0, result
+    assert result["rows_filtered_out"] == 4, result
+    assert "whole filtered table" in result["message"], result
+    assert "first destination row was cleared" in result["message"], result
+    assert [row[0] for row in sheet.getCellRangeByName("D1:D5").getDataArray()] == ["", "old1", "old2", "old3", "old4"]
+    assert [row[0] for row in sheet.getCellRangeByName("G1:G5").getDataArray()] == ["", "old1", "old2", "old3", "old4"]
