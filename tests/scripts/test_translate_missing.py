@@ -673,6 +673,68 @@ def test_execute_exits_nonzero_when_msgfmt_fails(
     assert any("msgfmt failed" in rec.getMessage() for rec in caplog.records)
 
 
+def test_execute_saves_every_locale_when_msgfmt_is_missing(
+    fake_llm_client: type[_FakeLlmClient],
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fr_po = _setup_execute_cli(tmp_path, monkeypatch, ["Save"])
+    de_dir = tmp_path / "locales" / "de" / "LC_MESSAGES"
+    de_dir.mkdir(parents=True)
+    de_po = _write_po(de_dir / "writeragent.po", [("Save", "", [])])
+    # No --lang, so both locales are translated.
+    monkeypatch.setattr(
+        "sys.argv", ["translate_missing.py", "--execute", "--jobs", "1", "--skip-initial-status", "--delay", "0"]
+    )
+    fake_llm_client.response_factory = lambda client, call: {
+        "role": "assistant",
+        "content": json.dumps(["Translated"]),
+        "finish_reason": "stop",
+    }
+
+    def missing_msgfmt(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        raise FileNotFoundError(2, "No such file or directory", cmd[0])
+
+    monkeypatch.setattr(subprocess, "run", missing_msgfmt)
+
+    with pytest.raises(SystemExit) as exc_info:
+        tm.main()
+
+    assert exc_info.value.code == 1
+    for po_path in (de_po, fr_po):
+        assert polib.pofile(str(po_path)).find("Save").msgstr == "Translated"
+    assert "Summary: 0/2 batches rejected" in capsys.readouterr().out
+
+
+def test_apply_review_exits_nonzero_when_msgfmt_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    de_dir = tmp_path / "locales" / "de" / "LC_MESSAGES"
+    de_dir.mkdir(parents=True)
+    po_path = _write_po(de_dir / "writeragent.po", [("Save", "Alt", [])])
+    review_json = tmp_path / "review.json"
+    row = {"locale": "de", "msgid": "Save", "current_msgstr": "Alt", "action": "suggest", "suggested_msgstr": "Neu"}
+    review_json.write_text(json.dumps({"suggestions": [row]}), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        "sys.argv",
+        ["translate_missing.py", "--apply-review", "de", "--review-json", str(review_json), "--skip-initial-status"],
+    )
+
+    def failing_msgfmt(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", failing_msgfmt)
+
+    with pytest.raises(SystemExit) as exc_info:
+        tm.main()
+
+    assert exc_info.value.code == 1
+    assert polib.pofile(str(po_path)).find("Save").msgstr == "Neu"
+
+
 def test_execute_counts_worker_exception_as_rejected_batch(
     capsys: pytest.CaptureFixture[str],
     tmp_path: Path,

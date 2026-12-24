@@ -43,7 +43,7 @@ String extraction and catalog updates are driven by [`scripts/extract_strings.py
 
 **Note:** `make build` runs `preview-translations` (refresh POT + preview), not necessarily the full `extract-strings` + merge. Run **`make extract-strings`** when you add or change marked strings and need all locale files updated from the new template.
 
-**Release / AI assist:** `make release-build` uses `auto-translate` (`scripts/extract_strings.py --auto-translate`), which regenerates strings with `extract-strings`, previews, then (if `GEMINI_API_KEY` is set) runs `translate_missing.py --execute` to fill gaps. It exits nonzero, stopping the release build, if extraction or the `.po` merge fails (nothing is translated then), if a translation batch is rejected, or if `msgfmt` cannot compile an updated catalog. Manual runs: `make translate-missing` or `python scripts/translate_missing.py --execute`.
+**Release / AI assist:** `make release-build` uses `auto-translate` (`scripts/extract_strings.py --auto-translate`), which regenerates strings with `extract-strings`, previews, then (if `GEMINI_API_KEY` is set) runs `translate_missing.py --execute` to fill gaps. It exits nonzero, stopping the release build, if extraction or the `.po` merge fails (nothing is translated then), if a translation batch is rejected, or if `msgfmt` is missing or cannot compile an updated catalog (the `.po` edits stay saved). Manual runs: `make translate-missing` or `python scripts/translate_missing.py --execute`.
 
 ## AI-assisted gap filling (`scripts/translate_missing.py`)
 

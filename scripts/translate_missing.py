@@ -9,7 +9,7 @@ Leading/trailing whitespace is stripped before the API call and restored on the 
 
 ``--execute`` uses default model ``gemini-3.8-flash`` when ``--model`` is omitted,
 prints rejected batch/entry totals at the end, and exits nonzero if any batch is
-rejected (zero accepted translations) or ``msgfmt`` fails to compile an updated catalog.
+rejected (zero accepted translations).
 ``--review`` requires ``--model`` (use another model than gap-fill for useful critiques)
 and writes a JSON report (never modifies ``.po`` files): stdout lists every string including
 ``No Errors`` rows; the file's ``suggestions`` array lists only ``suggest`` / ``error`` rows.
@@ -17,6 +17,8 @@ and writes a JSON report (never modifies ``.po`` files): stdout lists every stri
 and applies remaining ``suggest`` rows to ``locales/<LOCALE>/LC_MESSAGES/writeragent.po``;
 by default skips rows whose ``current_msgstr`` no longer matches the PO (use
 ``--force-apply-review`` to apply anyway).
+``--execute`` and ``--apply-review`` compile each updated catalog with ``msgfmt``. If it is
+missing or fails, the ``.po`` edits stay saved and the script exits nonzero.
 """
 
 import argparse
@@ -902,6 +904,19 @@ def update_po_file(po_file: str, translations_dict: Dict[str, str]) -> bool:
     return updated
 
 
+def _compile_mo(po_path: str) -> bool:
+    """Compile *po_path* to the ``.mo`` beside it; log and return False if ``msgfmt`` is missing or fails."""
+    try:
+        proc = subprocess.run(["msgfmt", "-o", po_path.replace(".po", ".mo"), po_path])
+    except OSError as e:
+        log.error("msgfmt failed for %s: %s", po_path, e)
+        return False
+    if proc.returncode != 0:
+        log.error("msgfmt failed for %s (exit %s)", po_path, proc.returncode)
+        return False
+    return True
+
+
 def translate_batch_worker(texts: List[str], lang: str, model: str, api_key: Optional[str] = None) -> Dict[str, str]:
     """Worker for thread pool to translate a batch and return a map (original msgid -> msgstr)."""
     try:
@@ -1035,11 +1050,8 @@ def main():
         )
         for w in warns:
             print(w, flush=True)
-        if applied:
-            subprocess.run(
-                ["msgfmt", "-o", str(po_path).replace(".po", ".mo"), str(po_path)],
-                check=False,
-            )
+        if applied and not _compile_mo(str(po_path)):
+            raise SystemExit(1)
         return
 
     if args.review:
@@ -1198,9 +1210,7 @@ def main():
         if translations:
             if update_po_file(f_path, translations):
                 did_update = True
-            proc = subprocess.run(["msgfmt", "-o", f_path.replace(".po", ".mo"), f_path])
-            if proc.returncode != 0:
-                log.error("msgfmt failed for %s (exit %s)", f_path, proc.returncode)
+            if not _compile_mo(f_path):
                 msgfmt_failed = True
 
     if did_update:
