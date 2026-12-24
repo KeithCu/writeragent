@@ -7,11 +7,10 @@
 # (at your option) any later version.
 """Compiled ``=PY()`` engine: the sandbox policy as guards inside compiled code.
 
-``local_python_executor`` (``lpe`` below) evaluates a script node by node and checks every value on
-the way. This engine rewrites the syntax tree once, so that each place where a value enters the
+This engine rewrites a script's syntax tree once, so that each place where a value enters the
 script calls a guard, then compiles the tree and lets CPython run it. The guards call the policy
-functions of ``lpe``; this module holds no policy of its own beyond what compiled code adds
-(frames, code objects, the alarm).
+functions of ``local_python_executor`` (``lpe`` below); this module holds no policy of its own
+beyond what compiled code adds (frames, code objects, the alarm).
 
 The rule the rewrite follows: every value is checked where it enters the script, and after that a
 name only holds checked values. See docs/scripting/compiled-py-engine-plan.md.
@@ -46,12 +45,15 @@ from typing import TYPE_CHECKING, Any, NoReturn, final
 
 from plugin.contrib.smolagents import local_python_executor as lpe
 from plugin.contrib.smolagents.local_python_executor import ExecutionTimeoutError, InterpreterError
+from plugin.contrib.smolagents.utils import BASE_BUILTIN_MODULES, truncate_content
 from plugin.framework.errors import is_disposal
 from plugin.scripting.sandbox import active_blocked_imports, active_extra_imports
 from plugin.scripting.sandbox_cache import _MAX_CACHED_SOURCE_CHARS, get_hot_entry, rejection_lineno
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
+
+    from plugin.scripting.sandbox import SandboxPolicy
 
 # A script cannot know this text, so none of its own string constants is taken for a guard.
 _PLACEHOLDER = f"\0{uuid.uuid4().hex}:"
@@ -68,7 +70,8 @@ _DIRECT_TOOLS = frozenset({
 # builtins of compiled code, where a script would otherwise find them.
 _HIDDEN_NAMES = frozenset({"__builtins__", "__import__", "__build_class__", "__class__"})
 
-# Statements this engine runs and the walker refuses. A function that changes a cell's name has to say so here.
+# Statements a script may use beyond ``lpe.BASE_SYNTAX``. A function that changes a cell's name has to
+# say so with one of these.
 EXTRA_SYNTAX: frozenset[type[ast.stmt]] = frozenset({ast.Global, ast.Nonlocal})
 
 _SAFE_TYPES = frozenset({
@@ -189,7 +192,7 @@ def _bound_names(body: Iterable[ast.AST]) -> set[str]:
 class _Rewriter(ast.NodeTransformer):
     """Put a guard at every place where a value enters the script.
 
-    The input has passed ``validate_sandbox_ast``: node types outside ``lpe._HANDLERS`` and
+    The input has passed ``validate_sandbox_ast``: node types outside ``lpe.BASE_SYNTAX`` and
     ``EXTRA_SYNTAX``, decorators, blocked imports and forbidden dunder attributes are refused there.
     """
 
@@ -247,7 +250,7 @@ class _Rewriter(ast.NodeTransformer):
             raise _Refusal(node, f"Cannot assign to name '{name}': doing this would erase the existing tool!")
 
     def _keep_value(self, statement: ast.stmt, out: list[ast.stmt]) -> None:
-        """Record the value of a cell's last statement, by the walker's rules for each kind of statement.
+        """Record the value of a cell's last statement.
 
         A loop or an ``if`` has the value of the last inner statement whose value is not None.
         """
@@ -400,7 +403,7 @@ class _Rewriter(ast.NodeTransformer):
             # A class body keeps its annotations: NamedTuple and similar bases read them.
             self.generic_visit(node)
             return node
-        # The walker never evaluates an annotation outside a class body.
+        # An annotation outside a class body is not evaluated.
         if node.value is None:
             return ast.Pass(**_at(node))
         return self.visit_Assign(ast.Assign([node.target], node.value, **_at(node)))
@@ -411,7 +414,7 @@ class _Rewriter(ast.NodeTransformer):
         """``(parameter, guard)`` for each parameter; C code can pass a script's function anything."""
         for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg):
             if arg is not None:
-                arg.annotation = None  # not evaluated by the walker either
+                arg.annotation = None  # parameter annotations are not evaluated
                 self._refuse_binding(arg.arg, at)
         checks = [(arg.arg, "check") for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)]
         if args.vararg:
@@ -890,7 +893,8 @@ class _Guards:
             if verdict is not None and verdict[0] is value:
                 return verdict[1]
             if kind is lpe._DelegatingSafeModule:
-                # ``evaluate_import`` returns the walker's ``operator`` and ``string``; take this engine's.
+                # ``lpe.evaluate_import`` returns ``lpe``'s wrappers of ``operator`` and ``string``; hand out
+                # this engine's.
                 return replacements[id(lpe._REAL_MODULES[id(value)])][1]
             if isinstance(value, (types.FrameType, types.CodeType)):
                 _refuse(f"Forbidden access to {kind.__name__} object")
@@ -1093,7 +1097,7 @@ class _Guards:
             (string, safe_module(string, Formatter=Formatter)),
             (getattr, named_attribute),
             (lpe.nodunder_getattr, named_attribute),
-            # The walker's own versions check names, but not what is called.
+            # ``lpe``'s own versions check names, but not what is called.
             (lpe._safe_methodcaller, methodcaller),
             (lpe._SafeFormatter, Formatter),
         ]
@@ -1400,7 +1404,7 @@ def _user_traceback(exc: BaseException, code: str) -> str:
 
 
 def _rejection(message: str, code: str, filename: str) -> InterpreterError:
-    """The error for a script that is refused before it runs, laid out as ``lpe.evaluate_python_code`` does."""
+    """The error for a script that is refused before it runs, with the refused line as its traceback."""
     error = InterpreterError(message)
     line = rejection_lineno(message)
     if line is not None:
@@ -1513,7 +1517,7 @@ def evaluate(
     script_builtins: dict[str, Any] | None = None,
     deadline: float | None = None,
 ) -> Any:
-    """Compiled counterpart of ``lpe.evaluate_python_code``: run *code* in *state* and return its value.
+    """Run *code* in *state* and return its value.
 
     *script_builtins* is the namespace behind the script's globals. A caller that keeps it across
     runs lets functions of an earlier cell see the custom tools of this one.
@@ -1582,7 +1586,7 @@ def evaluate(
             raise error
         finally:
             print_stack.pop()
-            printed.value = lpe.truncate_content(str(printed), max_length=max_print_outputs_length)
+            printed.value = truncate_content(str(printed), max_length=max_print_outputs_length)
             # Functions keep the builtins they were made with. Nothing else may read this name from the state.
             state.pop("__builtins__", None)
             if in_a_cell:
@@ -1613,14 +1617,37 @@ def evaluate(
 
 
 @final
-class CompiledPythonExecutor(lpe.LocalPythonExecutor):
-    """``LocalPythonExecutor`` that runs its scripts compiled.
+class CompiledPythonExecutor:
+    """Runs scripts under the sandbox policy and keeps their names in ``state`` from one run to the next.
+
+    *additional_authorized_imports* names modules a script may import although the policy blocks them.
+    *additional_functions* are callables a script sees next to the base tools and cannot rebind.
+    *timeout_seconds* limits one run; None means no limit.
 
     The ``final_answer`` tool of smolagents' agents is not supported; ``=PY()`` scripts have none.
     """
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
+    def __init__(
+        self,
+        additional_authorized_imports: list[str],
+        max_print_outputs_length: int | None = None,
+        additional_functions: dict[str, Callable[..., Any]] | None = None,
+        timeout_seconds: int | None = lpe.MAX_EXECUTION_TIME_SECONDS,
+    ) -> None:
+        self.custom_tools: dict[str, Any] = {}
+        self.state: dict[Any, Any] = {"__name__": "__main__"}
+        self.logs: str = ""
+        self.max_print_outputs_length: int = (
+            lpe.DEFAULT_MAX_LEN_OUTPUT if max_print_outputs_length is None else max_print_outputs_length
+        )
+        self.additional_authorized_imports = additional_authorized_imports
+        # No check here that these modules are installed: one that is missing fails with
+        # ModuleNotFoundError at the script's own import line.
+        self.authorized_imports = list(set(BASE_BUILTIN_MODULES) | set(self.additional_authorized_imports))
+        self.additional_functions = additional_functions or {}
+        self.static_tools = {**lpe.BASE_PYTHON_TOOLS, **self.additional_functions}
+        self.timeout_seconds = timeout_seconds
+        self._sandbox_policy: SandboxPolicy | None = None
         self._script_builtins: dict[str, Any] = {}
         self.deadline: float | None = None
 
@@ -1628,6 +1655,12 @@ class CompiledPythonExecutor(lpe.LocalPythonExecutor):
         output = self.evaluate(code_action, self.state, filename)
         self.logs = lpe.print_outputs_from_state(self.state)
         return lpe.CodeOutput(output=output, logs=self.logs, is_final_answer=False)
+
+    def send_variables(self, variables: dict[str, Any]) -> None:
+        self.state.update(variables)
+
+    def send_tools(self, tools: dict[str, Any]) -> None:
+        self.static_tools = {**tools, **lpe.BASE_PYTHON_TOOLS, **self.additional_functions}
 
     def evaluate(self, code: str, state: dict[Any, Any], filename: str) -> Any:
         """Run *code* in *state* with this executor's tools, policy and limits."""

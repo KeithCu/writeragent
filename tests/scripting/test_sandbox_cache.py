@@ -14,7 +14,8 @@ from unittest.mock import patch
 
 import pytest
 
-from plugin.contrib.smolagents.local_python_executor import ALLOWED_DUNDER_ATTRIBUTES, BASE_BUILTIN_MODULES
+from plugin.contrib.smolagents.local_python_executor import ALLOWED_DUNDER_ATTRIBUTES
+from plugin.contrib.smolagents.utils import BASE_BUILTIN_MODULES
 from plugin.scripting import sandbox_cache as hot_cache
 from plugin.scripting.sandbox_cache import get_hot_entry, validate_sandbox_ast
 from tests.scripting.sandbox_support import sandbox_run
@@ -264,7 +265,6 @@ def test_null_byte_source_is_parse_error() -> None:
 
 def test_blocked_entries_fit_cache_key() -> None:
     from plugin.contrib.smolagents.local_python_executor import DANGEROUS_MODULES
-    from plugin.contrib.smolagents.utils import BASE_BUILTIN_MODULES as SMOL_BASE_BUILTIN_MODULES
     from plugin.framework.deal_shim import DEAL_MAX_TOKEN
     from plugin.scripting.sandbox import (
         FILE_BLOCKED_MODULES,
@@ -276,7 +276,7 @@ def test_blocked_entries_fit_cache_key() -> None:
         DANGEROUS_MODULES,
         NETWORK_BLOCKED_MODULES,
         FILE_BLOCKED_MODULES,
-        SMOL_BASE_BUILTIN_MODULES,
+        BASE_BUILTIN_MODULES,
         PUBLIC_PLUGIN_IMPORTS,
     ):
         for name in seq:
@@ -340,7 +340,7 @@ def test_sandbox_ast_validation_denylist_table() -> None:
 
 
 def test_all_ast_stmt_and_expr_subclasses_covered() -> None:
-    from plugin.contrib.smolagents.local_python_executor import _HANDLERS
+    from plugin.contrib.smolagents.local_python_executor import BASE_SYNTAX
 
     def get_subclasses(cls: type[ast.AST]) -> set[type[ast.AST]]:
         subclasses: set[type[ast.AST]] = set()
@@ -353,7 +353,7 @@ def test_all_ast_stmt_and_expr_subclasses_covered() -> None:
     imports = list(BASE_BUILTIN_MODULES)
 
     for node_cls in sorted(all_nodes, key=lambda c: c.__name__):
-        if node_cls in _HANDLERS or node_cls is ast.ExceptHandler or issubclass(node_cls, ast.Constant):
+        if node_cls in BASE_SYNTAX or node_cls is ast.ExceptHandler or issubclass(node_cls, ast.Constant):
             continue
         instance = node_cls.__new__(node_cls)
         instance.lineno = 1

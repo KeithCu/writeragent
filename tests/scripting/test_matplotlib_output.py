@@ -23,9 +23,6 @@ PNG_MAGIC = b"\x89PNG"
 # ---------------------------------------------------------------------------
 
 
-pytestmark = pytest.mark.usefixtures("both_engines")
-
-
 def test_figure_to_image_payload_svg_default():
     """Default format is SVG for crisp rendering in LibreOffice."""
     plt = pytest.importorskip("matplotlib.pyplot")

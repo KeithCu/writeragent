@@ -13,9 +13,6 @@ from plugin.scripting.named_scripts import (
 from plugin.scripting.sandbox import build_sandbox_policy
 
 
-pytestmark = pytest.mark.usefixtures("both_engines")
-
-
 def test_python_identifier_from_script_name():
     assert python_identifier_from_script_name("Hello World") == "Hello_World"
     assert python_identifier_from_script_name("  spaced  ") == "spaced"
@@ -92,7 +89,7 @@ def test_extract_library_source_rejects_calls_in_lambda_defaults():
 
 
 def test_extract_library_source_rejects_class_import_time_calls():
-    """evaluate_class_def runs bases, keywords, and class-body assignments."""
+    """Bases, keywords, and class-body assignments run while the library loads."""
     kept = extract_library_source(
         "class Box:\n"
         "    SCALE = 2\n"

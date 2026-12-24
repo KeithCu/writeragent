@@ -21,7 +21,7 @@ from plugin.scripting.venv.venv_sandbox import reset_sandbox_session
 from tests.scripting.sandbox_support import sandbox_run
 from tests.doc.udprops_fakes import DocWithUserDefinedProperties, UserDefinedProperties
 
-pytestmark = pytest.mark.usefixtures("both_engines", "fresh_sandbox_sessions")
+pytestmark = pytest.mark.usefixtures("fresh_sandbox_sessions")
 
 
 def test_get_set_calc_init_script_roundtrip():
@@ -454,7 +454,7 @@ def test_init_helper_chained_and_imports():
 def test_numpy_compiler_and_testing_prefixes_rejected():
     from plugin.contrib.smolagents.local_python_executor import (
         InterpreterError,
-        _reject_numpy_code_exec,
+        _maybe_wrap_callable,
     )
 
     def _fake(module: str, name: str):
@@ -472,10 +472,10 @@ def test_numpy_compiler_and_testing_prefixes_rejected():
         ("numpy.testing", "assert_equal"),
     ):
         with pytest.raises(InterpreterError, match="Forbidden call"):
-            _reject_numpy_code_exec(_fake(module, name), [], {})
+            _maybe_wrap_callable(_fake(module, name))()
 
-    _reject_numpy_code_exec(_fake("numpy.linalg", "norm"), [], {})
-    _reject_numpy_code_exec(_fake("numpy", "array"), [1], {})
+    assert _maybe_wrap_callable(_fake("numpy.linalg", "norm"))() is None
+    assert _maybe_wrap_callable(_fake("numpy", "array"))(1) is None
 
 
 def test_missing_init_hash_reruns_when_script_changes():

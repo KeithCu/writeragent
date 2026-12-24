@@ -4,9 +4,8 @@ Back to [NumPy in LibreOffice](../enabling_numpy_in_libreoffice.md).
 
 **Status, December 2026.** Done: the engine is
 [`compiled_executor.py`](../../plugin/scripting/venv/compiled_executor.py), and scripts, `=PY()` cells
-and the compute service run on it. Until the AST walker is removed, `"scripting.python_compiled": false`
-in `writeragent.json` goes back to it. That setting is internal, so it is not in the Settings dialog.
-In this document "today" is the time before the change, when the walker ran everything.
+and the compute service run on it. The AST walker it replaced is removed, and there is no setting to
+choose an engine. In this document "today" is the time before the change, when the walker ran everything.
 
 ## The idea
 
@@ -220,10 +219,10 @@ NumPy loop 18.5 ms vs. 16.4 ms, and 30,000 walker calls 224 ms vs. 207 ms.
 ## Where it lives
 
 `plugin/contrib` takes bug fixes only, so the engine is a new module,
-`plugin/scripting/venv/compiled_executor.py`. It has a subclass of `LocalPythonExecutor`, so
-sessions, init scripts, named libraries and the compute worker keep the object they use now, and
-it imports the policy functions from the vendored file. `COMPUTE_PLUGIN_FILES` in
-`scripts/build_compute_bundle.py` ships it to the compute service.
+`plugin/scripting/venv/compiled_executor.py`. Sessions, init scripts, named libraries and the compute
+worker all run scripts through its `CompiledPythonExecutor` class. It imports the policy functions and
+the runtime support (`timeout`, the print container, traceback text) from the vendored file.
+`COMPUTE_PLUGIN_FILES` in `scripts/build_compute_bundle.py` ships it to the compute service.
 
 ## Steps
 
@@ -231,20 +230,20 @@ Each step is one PR, stacked on the one before.
 
 1. **The engine, whole, selected only by tests (done).** Every guard in the table, both timeout
    paths, prints, the cell's value, and error text and tracebacks with the user's own lines. The
-   refusals and ordinary scripts are tested on both engines. An engine with half its guards is never
+   refusals and ordinary scripts were tested on both engines. An engine with half its guards is never
    on master.
-2. **Selectable (done).** Sessions, init scripts and named libraries run on the engine
-   that `SandboxPolicy.compiled` names, so a session gets a new executor when the setting changes. The
-   compute service has its own setting (`engine.compiled`). The sandbox test files run on both.
+2. **Selectable (done).** `SandboxPolicy.compiled` and the compute service's `engine.compiled` chose
+   the engine, and the sandbox test files ran on both. Step 5 removed the choice.
 3. **Side by side (done).** Library docstring examples and real cells on both engines, with every
    difference explained or fixed. See the results above.
-4. **The default (done).** The old engine is still selectable. The prompt text in `import_policy.py`
-   no longer lists `global` and `nonlocal` as blocked.
-5. **Remove the walker.** What goes: `scripting.python_compiled`, `SandboxPolicy.compiled` and the
-   branch in `venv_sandbox._new_executor`, `engine.compiled` in the compute service, the `both_engines`
-   fixture, and in `local_python_executor.py` the `evaluate_*` functions except `evaluate_import`,
-   `create_function`, `create_class`, `_HANDLERS` and `_Ops`, about 1,100 lines. The policy functions
-   there stay, because the compiled engine calls them.
+4. **The default (done).** The prompt text in `import_policy.py` no longer lists `global` and
+   `nonlocal` as blocked.
+5. **Remove the walker (done).** Gone are `scripting.python_compiled`, `SandboxPolicy.compiled`,
+   `engine.compiled` and `PYTHON_COMPUTE_COMPILED` in the compute service, the `both_engines` test
+   fixture, and about 1,740 lines of `local_python_executor.py`: `LocalPythonExecutor`,
+   `evaluate_python_code`, `evaluate_ast` and every other `evaluate_*` function except
+   `evaluate_import`. The policy functions there stay, because the compiled engine calls them, and
+   `BASE_SYNTAX` lists the node types a script may use.
 
 **When to stop.** The idea is dropped, and the module deleted, if after step 1 a timeout case
 cannot be made to stop, a refusal that holds today cannot be kept, or keeping them costs so much

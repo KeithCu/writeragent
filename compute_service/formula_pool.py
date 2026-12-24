@@ -85,7 +85,6 @@ class FormulaProcessPool(BaseProcessPool):
         # The worker process reads DEFAULT_SETTINGS, not this pool's config.
         # execute() puts the list on every payload so the child can render plots.
         self._image_formats: tuple[str, ...] = cfg.image_formats
-        self._compiled: bool = cfg.compiled
 
         # Session counts are derived from this map; there is no second index to keep in sync.
         self._sessions: dict[str, _Session] = {}
@@ -449,7 +448,6 @@ class FormulaProcessPool(BaseProcessPool):
             "session_id": session_id,
             "init_script": init_script,
             "image_formats": list(self._image_formats),
-            "compiled": self._compiled,
         }
         if data_json is not None:
             payload["data_json"] = bytes(data_json)

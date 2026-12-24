@@ -2,7 +2,7 @@
 # Copyright (c) 2026 KeithCu (modifications and relicensing)
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The compiled ``=PY()`` engine: same refusals and answers as the walker, CPython's scoping, and its own guards."""
+"""The compiled ``=PY()`` engine: the sandbox's refusals, CPython's answers and scoping, and its own guards."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from unittest.mock import patch
 import pytest
 
 from plugin.contrib.smolagents import local_python_executor as lpe
-from plugin.contrib.smolagents.local_python_executor import ExecutionTimeoutError, InterpreterError, LocalPythonExecutor
+from plugin.contrib.smolagents.local_python_executor import ExecutionTimeoutError, InterpreterError
 from plugin.scripting.venv import compiled_executor
 from plugin.scripting.venv.compiled_executor import CompiledPythonExecutor
 from tests.scripting.sandbox_support import refuse_sigalrm, sandbox_run
@@ -32,20 +32,14 @@ from tests.scripting.sandbox_support import refuse_sigalrm, sandbox_run
 _LIMIT = "exceeded the maximum execution time"
 
 
-def _executor(kind: type[LocalPythonExecutor] = CompiledPythonExecutor, **kwargs: Any) -> LocalPythonExecutor:
-    executor = kind(additional_authorized_imports=[], **kwargs)
+def _executor(**kwargs: Any) -> CompiledPythonExecutor:
+    executor = CompiledPythonExecutor(additional_authorized_imports=[], **kwargs)
     executor.send_tools({})
     return executor
 
 
-@pytest.fixture(params=[LocalPythonExecutor, CompiledPythonExecutor], ids=["walker", "compiled"])
-def either(request: pytest.FixtureRequest) -> LocalPythonExecutor:
-    """An executor of each engine: what a test asserts through this fixture holds for both."""
-    return _executor(request.param)
-
-
 # ---------------------------------------------------------------------------
-# The same policy on both engines
+# The sandbox policy and ordinary scripts
 # ---------------------------------------------------------------------------
 
 
@@ -115,7 +109,7 @@ def either(request: pytest.FixtureRequest) -> LocalPythonExecutor:
         "for print in [1]: pass",
         "[0 for sum in [1]]",
         "import math as max",
-        # syntax neither engine runs
+        # syntax the engine does not run
         "@staticmethod\ndef f(): pass",
         "def f():\n    yield 1",
         "(x := 1)",
@@ -123,9 +117,9 @@ def either(request: pytest.FixtureRequest) -> LocalPythonExecutor:
         "try:\n    pass\nexcept* ValueError:\n    pass",
     ],
 )
-def test_refused_by_both_engines(either: LocalPythonExecutor, code: str) -> None:
+def test_refused(code: str) -> None:
     with pytest.raises(InterpreterError):
-        either(code)
+        _executor()(code)
 
 
 @pytest.mark.parametrize(
@@ -137,11 +131,11 @@ def test_refused_by_both_engines(either: LocalPythonExecutor, code: str) -> None
         "import pandas as pd\npd.read_pickle('x')",
     ],
 )
-def test_library_loaders_refused_by_both_engines(either: LocalPythonExecutor, code: str) -> None:
+def test_library_loaders_refused(code: str) -> None:
     pytest.importorskip("numpy")
     pytest.importorskip("pandas")
     with pytest.raises(InterpreterError, match="not allowed|Forbidden"):
-        either(code)
+        _executor()(code)
 
 
 @pytest.mark.parametrize(
@@ -185,11 +179,11 @@ def test_library_loaders_refused_by_both_engines(either: LocalPythonExecutor, co
         "xs = [3, 1, 2]\nxs.sort(reverse=True)\nxs[1:] + [xs[-1]]",
     ],
 )
-def test_same_value_as_cpython_on_both_engines(either: LocalPythonExecutor, code: str) -> None:
+def test_same_value_as_cpython(code: str) -> None:
     *body, last = code.split("\n")
     namespace: dict[str, Any] = {"__name__": "__main__"}
     exec("\n".join(body), namespace)
-    assert either(code).output == eval(last, namespace)
+    assert _executor()(code).output == eval(last, namespace)
 
 
 @pytest.mark.parametrize(
@@ -210,17 +204,18 @@ def test_same_value_as_cpython_on_both_engines(either: LocalPythonExecutor, code
         ("", None),
     ],
 )
-def test_cell_value_is_the_last_statements_on_both_engines(either: LocalPythonExecutor, code: str, expected: Any) -> None:
-    assert either(code).output == expected
+def test_cell_value_is_the_last_statements(code: str, expected: Any) -> None:
+    assert _executor()(code).output == expected
 
 
-def test_session_state_and_prints_on_both_engines(either: LocalPythonExecutor) -> None:
-    either("n = 1\ndef twice(): return n * 2\nprint('first', end='!')")
-    assert either.logs == "first!"
+def test_session_state_and_prints() -> None:
+    executor = _executor()
+    executor("n = 1\ndef twice(): return n * 2\nprint('first', end='!')")
+    assert executor.logs == "first!"
     # A function of an earlier cell reads the name's value of today.
-    assert either("n = 10\ntwice()").output == 20
-    assert either.logs == ""
-    assert either("def twice(): return -1\ntwice()").output == -1
+    assert executor("n = 10\ntwice()").output == 20
+    assert executor.logs == ""
+    assert executor("def twice(): return -1\ntwice()").output == -1
 
 
 # ---------------------------------------------------------------------------
@@ -398,9 +393,9 @@ def test_pandas_eval_and_query_see_only_the_names_they_are_given() -> None:
         ("patsy", "import pandas\npatsy.dmatrix('id - 1', pandas.DataFrame({'id': [1.0, 2.0]})).tolist()", [[1.0], [2.0]]),
     ],
 )
-def test_formulas_given_as_text_work_on_both_engines(either: LocalPythonExecutor, module: str, code: str, expected: Any) -> None:
+def test_formulas_given_as_text_work(module: str, code: str, expected: Any) -> None:
     pytest.importorskip(module)
-    assert either(f"import {module}\n{code}").output == expected
+    assert _executor()(f"import {module}\n{code}").output == expected
 
 
 @pytest.mark.parametrize(
@@ -412,13 +407,12 @@ def test_formulas_given_as_text_work_on_both_engines(either: LocalPythonExecutor
         ("patsy", "patsy.dmatrix('open', {'x': [1.0]})"),
     ],
 )
-def test_text_that_breaks_the_scripts_rules_is_refused(either: LocalPythonExecutor, module: str, code: str) -> None:
+def test_text_that_breaks_the_scripts_rules_is_refused(module: str, code: str) -> None:
     pytest.importorskip(module)
     with pytest.raises(InterpreterError, match="Forbidden"):
-        either(f"import {module}\n{code}")
+        _executor()(f"import {module}\n{code}")
 
 
-@pytest.mark.parametrize("engine", ["CompiledPythonExecutor", "LocalPythonExecutor"])
 @pytest.mark.parametrize(
     "module, code",
     [
@@ -426,12 +420,12 @@ def test_text_that_breaks_the_scripts_rules_is_refused(either: LocalPythonExecut
         ("patsy", "from patsy import EvalEnvironment\nenv = EvalEnvironment([{}])\nenv.eval('open')"),
     ],
 )
-def test_a_new_process_checks_from_the_first_use(engine: str, module: str, code: str) -> None:
+def test_a_new_process_checks_from_the_first_use(module: str, code: str) -> None:
     pytest.importorskip(module)
     script = f"""
-from plugin.contrib.smolagents.local_python_executor import BASE_PYTHON_TOOLS, InterpreterError, LocalPythonExecutor
+from plugin.contrib.smolagents.local_python_executor import InterpreterError
 from plugin.scripting.venv.compiled_executor import CompiledPythonExecutor
-executor = {engine}(additional_authorized_imports=["*"])
+executor = CompiledPythonExecutor(additional_authorized_imports=["*"])
 executor.send_tools({{}})
 try:
     executor({code!r})
@@ -783,9 +777,9 @@ def test_name_hint_does_not_suggest_the_missing_name() -> None:
         ("a = 'é'; [1,\n1 / 0]", "[1,\n1 / 0]"),
     ],
 )
-def test_error_names_the_statement_that_failed_on_both_engines(either: LocalPythonExecutor, code: str, statement: str) -> None:
+def test_error_names_the_statement_that_failed(code: str, statement: str) -> None:
     with pytest.raises(InterpreterError) as exc_info:
-        either(code)
+        _executor()(code)
     assert f"'{statement}' due to" in str(exc_info.value)
 
 
@@ -893,12 +887,6 @@ def test_compiled_cells_are_reused_and_bounded(monkeypatch: pytest.MonkeyPatch) 
 # ---------------------------------------------------------------------------
 
 
-def test_setting_is_on_by_default() -> None:
-    from plugin.framework.config_schema import resolve_default
-
-    assert resolve_default("scripting.python_compiled") is True
-
-
 def test_global_in_an_init_function_ends_with_its_namespace() -> None:
     from plugin.scripting.venv.venv_sandbox import reset_sandbox_session
 
@@ -989,9 +977,8 @@ def test_global_store_that_does_not_run_keeps_the_auto_import(code: str) -> None
     "type_expr",
     ["CodeType", "FunctionType", "FrameType", "CellType", "TracebackType"],
 )
-@pytest.mark.parametrize("compiled", [True, False])
-def test_dangerous_types_module_classes_are_refused(type_expr: str, compiled: bool) -> None:
-    res = sandbox_run(f"import types\ntypes.{type_expr}", sandbox_policy={"compiled": compiled})
+def test_dangerous_types_module_classes_are_refused(type_expr: str) -> None:
+    res = sandbox_run(f"import types\ntypes.{type_expr}")
     assert res["status"] == "error"
     assert "Forbidden access to type:" in res.get("message", "")
 
@@ -1010,7 +997,7 @@ def test_codetype_and_starred_call_args_are_guarded(tmp_path: Any) -> None:
     cols = ", ".join(repr((value,)) for value in fields)
     res = sandbox_run(
         f"import types\ncols = [{cols}]\ncodes = list(map(types.CodeType, *cols))\ng = types.FunctionType(*codes, {{}})\ng()",
-        sandbox_policy={"files": False, "network": False, "os": False, "compiled": True},
+        sandbox_policy={"files": False, "network": False, "os": False},
     )
     assert res["status"] == "error"
     assert "Forbidden access to type: code" in res.get("message", "")
@@ -1035,7 +1022,7 @@ except Exception:
     pass
 p.read_text()
 """
-    res = sandbox_run(code, sandbox_policy={"files": False, "network": False, "os": False, "compiled": True})
+    res = sandbox_run(code, sandbox_policy={"files": False, "network": False, "os": False})
     assert res["status"] == "error"
     assert "Forbidden access to function: read_text" in res.get("message", "")
 
@@ -1050,7 +1037,7 @@ ms = [m for m in inspect.getmembers(io) if m[0] == 'open']
 ((name, raw_open),) = ms
 list(map(raw_open, [{str(secret)!r}]))[0].read()
 """,
-        sandbox_policy={"files": False, "network": False, "os": False, "compiled": True},
+        sandbox_policy={"files": False, "network": False, "os": False},
     )
     assert res_file["status"] == "error"
     assert "Forbidden access to function: open" in res_file.get("message", "")
@@ -1063,7 +1050,7 @@ ms = [m for m in inspect.getmembers(io) if m[0] == 'open']
 a, *(b, (name, raw_open)) = [1, 2, ms[0]]
 list(map(raw_open, [{str(secret)!r}]))[0].read()
 """,
-        sandbox_policy={"files": False, "network": False, "os": False, "compiled": True},
+        sandbox_policy={"files": False, "network": False, "os": False},
     )
     assert res_star["status"] == "error"
     assert "Forbidden access to function: open" in res_star.get("message", "")
@@ -1075,16 +1062,15 @@ ms = [m for m in inspect.getmembers(str) if m[0] == 'format']
 ((name, raw_fmt),) = ms
 list(map(raw_fmt, ['{0.__class__.__name__}'], [1]))
 """,
-        sandbox_policy={"compiled": True},
     )
     assert res_fmt["status"] == "error"
     assert "Forbidden access to dunder attribute: __class__" in res_fmt.get("message", "")
 
-    res_iter = sandbox_run("a, (b, c) = [1, iter([2, 3])]\n[a, b, c]", sandbox_policy={"compiled": True})
+    res_iter = sandbox_run("a, (b, c) = [1, iter([2, 3])]\n[a, b, c]")
     assert res_iter["status"] == "ok", res_iter
     assert res_iter["result"] == [1, 2, 3]
 
-    res_star_iter = sandbox_run("a, (*b, c) = [1, iter([2, 3, 4])]\n[a, b, c]", sandbox_policy={"compiled": True})
+    res_star_iter = sandbox_run("a, (*b, c) = [1, iter([2, 3, 4])]\n[a, b, c]")
     assert res_star_iter["status"] == "ok", res_star_iter
     assert res_star_iter["result"] == [1, [2, 3], 4]
 
@@ -1128,7 +1114,7 @@ with Pool(1) as p:
     ms['open'] += p
     ms['open'].result().read()
 """,
-        sandbox_policy={"files": False, "network": False, "os": False, "compiled": True},
+        sandbox_policy={"files": False, "network": False, "os": False},
     )
     assert res_open["status"] == "error"
     assert "Forbidden access to function: open" in res_open.get("message", "")
@@ -1143,12 +1129,12 @@ with Pool(1) as p:
     mods['builtins'] += p
     mods['builtins'].result()
 """,
-        sandbox_policy={"files": False, "network": False, "os": False, "compiled": True},
+        sandbox_policy={"files": False, "network": False, "os": False},
     )
     assert res_mod["status"] == "error"
     assert "Forbidden access to module: builtins" in res_mod.get("message", "")
 
-    res_frame = sandbox_run("g = (x for x in [1])\ng.gi_frame += 1", sandbox_policy={"compiled": True})
+    res_frame = sandbox_run("g = (x for x in [1])\ng.gi_frame += 1")
     assert res_frame["status"] == "error"
     assert "Forbidden access to frame object" in res_frame.get("message", "")
 
@@ -1156,12 +1142,11 @@ with Pool(1) as p:
 def test_sys_internals_and_import_star_super(monkeypatch: Any, tmp_path: Any) -> None:
     res_mod = sandbox_run(
         "import sys\nhas_math = 'math' in sys.modules\nsys.modules['math'] = 1\nhas_math",
-        sandbox_policy={"compiled": True},
     )
     assert res_mod["status"] == "error"
     assert "mappingproxy" in res_mod.get("message", "")
 
-    res_read = sandbox_run("import sys\n'sys' in sys.modules", sandbox_policy={"compiled": True})
+    res_read = sandbox_run("import sys\n'sys' in sys.modules")
     assert res_read["status"] == "ok" and res_read["result"] is True
 
     for expr in (
@@ -1172,7 +1157,7 @@ def test_sys_internals_and_import_star_super(monkeypatch: Any, tmp_path: Any) ->
         "import sys\nsys.monitoring",
         "from sys import meta_path",
     ):
-        res = sandbox_run(expr, sandbox_policy={"compiled": True})
+        res = sandbox_run(expr)
         assert res["status"] == "error", (expr, res)
 
     mod_file = tmp_path / "_star_super_mod.py"
@@ -1401,8 +1386,8 @@ def test_exact_request_deadline_avoids_ceil_overshoot(monkeypatch: pytest.Monkey
     assert armed[0] == 102.0
 
 
-def test_default_policy_compiles_cell_init_script_and_library() -> None:
-    """Only the compiled engine runs ``global``, so a value from each of the three shows that it ran them all."""
+def test_cell_init_script_and_library_run_compiled() -> None:
+    """Each of the three changes a name through ``global``, so the sum shows that all three ran."""
     from plugin.scripting.venv.venv_sandbox import reset_sandbox_session
     from tests.scripting.test_named_scripts import _helpers_rpc
 
@@ -1415,8 +1400,6 @@ def test_default_policy_compiles_cell_init_script_and_library() -> None:
             res = sandbox_run(cell, session_id=sid, init_script=init, init_session_id=f"{sid}:init")
         assert res.get("status") == "ok", res
         assert res.get("result") == 3
-        # The other engine starts with an executor of its own.
-        assert sandbox_run("c", session_id=sid, sandbox_policy={"compiled": False})["status"] == "error"
     finally:
         reset_sandbox_session(sid)
 
@@ -1437,10 +1420,10 @@ _SUBINTERPRETER_MODULES = (
 
 
 @pytest.mark.parametrize("mod_name", _SUBINTERPRETER_MODULES)
-def test_subinterpreter_imports_refused_both_engines(either: LocalPythonExecutor, mod_name: str) -> None:
+def test_subinterpreter_imports_refused(mod_name: str) -> None:
     for stmt in (f"import {mod_name}", f"from {mod_name} import create"):
         with pytest.raises(InterpreterError, match="not allowed"):
-            either(stmt)
+            _executor()(stmt)
 
 
 @pytest.fixture
@@ -1479,7 +1462,6 @@ def dotted_subinterp_modules(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(concurrent.futures, "_probe_interp_exec", _fake_exec, raising=False)
 
 
-@pytest.mark.usefixtures("both_engines")
 def test_subinterpreter_direct_escape_and_sys_modules_blocked(tmp_path: Any) -> None:
     marker = tmp_path / "subinterp_escape.txt"
     live_mod = "_interpreters" if sys.version_info >= (3, 13) else "_xxsubinterpreters"
@@ -1498,7 +1480,7 @@ def test_subinterpreter_direct_escape_and_sys_modules_blocked(tmp_path: Any) -> 
     assert f"Forbidden access to module: {live_mod}" in res_sysmod.get("message", "")
 
 
-@pytest.mark.usefixtures("both_engines", "dotted_subinterp_modules")
+@pytest.mark.usefixtures("dotted_subinterp_modules")
 @pytest.mark.parametrize(
     ("snippet", "expected_msg"),
     [
@@ -1533,7 +1515,7 @@ def test_subinterpreter_indirect_routes_blocked(snippet: str, expected_msg: str)
     assert expected_msg in res.get("message", ""), (snippet, res)
 
 
-@pytest.mark.usefixtures("both_engines", "dotted_subinterp_modules")
+@pytest.mark.usefixtures("dotted_subinterp_modules")
 def test_subinterpreter_dotted_callable_and_pool_escapes_blocked(tmp_path: Any) -> None:
     marker = tmp_path / "pool_escape.txt"
     if sys.version_info < (3, 14):
@@ -1565,7 +1547,7 @@ def test_subinterpreter_dotted_callable_and_pool_escapes_blocked(tmp_path: Any) 
         assert not marker.exists()
 
 
-@pytest.mark.usefixtures("both_engines", "dotted_subinterp_modules")
+@pytest.mark.usefixtures("dotted_subinterp_modules")
 def test_subinterpreter_dotted_extras_stay_scoped() -> None:
     res_sibling = sandbox_run(
         "from concurrent.futures import InterpreterPoolExecutor",
@@ -1587,7 +1569,6 @@ def test_subinterpreter_dotted_extras_stay_scoped() -> None:
     assert res_other_still_blocked["status"] == "error", res_other_still_blocked
 
 
-@pytest.mark.usefixtures("both_engines")
 def test_thread_pool_executor_still_works() -> None:
     res_tpe = sandbox_run(
         "from concurrent.futures import ThreadPoolExecutor\n"

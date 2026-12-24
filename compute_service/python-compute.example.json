@@ -24,8 +24,5 @@
   },
   "images": {
     "formats": ["png", "jpeg", "webp"]
-  },
-  "engine": {
-    "compiled": true
   }
 }

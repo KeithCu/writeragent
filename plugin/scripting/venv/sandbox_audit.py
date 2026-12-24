@@ -155,7 +155,7 @@ _SITE_ROOTS = tuple(os.path.join(p, "") for p in sys.path if "site-packages" in 
 # probes each file (Lib/zoneinfo/_tzpath.py, valid_key); Cython has no frame of its own, so these
 # opens reach the script frame. Snapshotted at import so zoneinfo.reset_tzpath cannot widen the list.
 _READABLE_ROOTS = (_STDLIB_DIR, *_SITE_ROOTS, *(os.path.join(p, "") for p in zoneinfo.TZPATH))
-_ENGINE_FILES = frozenset({lpe.evaluate_python_code.__code__.co_filename, compiled_executor.evaluate.__code__.co_filename})
+_ENGINE_FILES = frozenset({lpe.check_safer_result.__code__.co_filename, compiled_executor.evaluate.__code__.co_filename})
 _IMPORT_FILE = "<frozen importlib._bootstrap>"
 # socket._fallback_socketpair binds and connects on loopback to build a pair, and asyncio event loops need one (Lib/socket.py).
 _SOCKET_FILE = _STDLIB_DIR + "socket.py"
