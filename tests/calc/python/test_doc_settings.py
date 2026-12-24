@@ -146,7 +146,12 @@ def test_read_calc_settings_reads_options_and_locale_data():
 def test_format_locale_falls_back_to_the_system_locale():
     assert _tag(_format_locale(_ctx(None, _Configuration(setting="")))) == ("fr", "FR", "")
     assert _tag(_format_locale(_ctx(None, _Configuration(setting="", system="")))) == ("en", "US", "")
-    assert _tag(_format_locale(_ctx(None, _Configuration(setting="sr-Latn-RS")))) == ("qlt", "RS", "sr-Latn-RS")
+    assert _tag(_format_locale(_ctx(None, _Configuration(setting="sr-Latn-RS")))) == ("qlt", "", "sr-Latn-RS")
+
+
+@pytest.mark.parametrize("tag", ["es-419", "zh-Hant"])
+def test_format_locale_keeps_a_numeric_region_or_script_out_of_country(tag):
+    assert _tag(_format_locale(_ctx(None, _Configuration(setting=tag)))) == ("qlt", "", tag)
 
 
 def _tag(locale: Any) -> tuple[str, str, str]:
