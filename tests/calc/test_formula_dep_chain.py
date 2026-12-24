@@ -18,33 +18,17 @@ from plugin.calc.formula_dep_chain import (
 from plugin.tests.testing_utils import CalcDocStub, CalcSheetStub
 
 
-@pytest.mark.parametrize("nav_side_effect", [None, RuntimeError("disposed")])
-def test_fetch_formula_dep_chain_uses_command_values(nav_side_effect):
-    # A disposed doc, headless run, or missing controller can throw in
-    # navigate_to_cell. That must not skip getCommandValues.
-    doc = CalcDocStub(command_values='{"commandValues": {"root": {"address": "B2"}}}')
-
-    with patch("plugin.calc.formula_dep_chain.navigate_to_cell", side_effect=nav_side_effect) as nav:
-        chain = fetch_formula_dep_chain(doc, "B2")
-
-    nav.assert_called_once_with(doc, "B2")
-    assert chain is not None
-    assert chain.get("source") == "uno_formula_dep_chain"
-    assert chain.get("cell") == "B2"
-
-
-@pytest.mark.parametrize("nav_side_effect", [None, RuntimeError("headless")])
-def test_fetch_formula_dep_chain_falls_back_to_formula_query(nav_side_effect):
+def test_fetch_formula_dep_chain_uses_formula_query():
     doc = CalcDocStub()
-    fallback = {"source": "formula_query", "precedents": [{"address": "A1"}], "truncated": False}
+    expected = {"source": "formula_query", "precedents": [{"address": "A1"}], "truncated": False}
 
-    with patch("plugin.calc.formula_dep_chain.navigate_to_cell", side_effect=nav_side_effect), patch(
+    with patch(
         "plugin.calc.formula_dep_chain._precedents_via_formula_query",
-        return_value=fallback,
+        return_value=expected,
     ):
         chain = fetch_formula_dep_chain(doc, "A1")
 
-    assert chain == fallback
+    assert chain == {"source": "formula_query", "precedents": [{"address": "A1"}], "truncated": False, "cell": "A1"}
 
 
 @pytest.fixture
@@ -319,21 +303,11 @@ def test_cell_snapshot_quotes_sheet_name(sheet_name: str, expected_addr: str):
 
 
 def test_fetch_formula_dep_chain_preserves_sheet_name_case():
-    doc = CalcDocStub(sheets=[CalcSheetStub("mySheet")], command_values='{"commandValues": {"root": {}}}')
-    chain = fetch_formula_dep_chain(doc, "mySheet.B2")
-    assert chain is not None
-    assert chain["cell"] == "mySheet.B2"
-
-
-def test_fetch_formula_dep_chain_ignores_non_json_command_values():
-    doc = CalcDocStub(command_values="{'commandValues': {'root': {}}}")
-    fallback = {"source": "formula_query", "precedents": [], "truncated": False, "total_cells": 0}
+    doc = CalcDocStub(sheets=[CalcSheetStub("mySheet")])
     with patch(
         "plugin.calc.formula_dep_chain._precedents_via_formula_query",
-        return_value=fallback,
-    ) as mock_fallback:
-        chain = fetch_formula_dep_chain(doc, "A1")
-
+        return_value={"source": "formula_query", "precedents": [], "truncated": False, "total_cells": 0},
+    ):
+        chain = fetch_formula_dep_chain(doc, "mySheet.B2")
     assert chain is not None
-    assert chain["source"] == "formula_query"
-    mock_fallback.assert_called_once()
+    assert chain["cell"] == "mySheet.B2"

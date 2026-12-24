@@ -244,7 +244,7 @@ class ErrorDetector:
         try:
             dependency_chain = fetch_formula_dep_chain(self.bridge.doc, address)
         except Exception as e:
-            log.debug("FormulaDepChain unavailable for %s: %s", address, e)
+            log.debug("Formula dependency chain unavailable for %s: %s", address, e)
 
         result = {"address": display_address, "formula": formula, "error": error_info, "precedents": precedent_details, "suggestion": suggestion}
         if dependency_chain:

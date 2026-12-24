@@ -67,7 +67,7 @@ def test_detect_and_explain_errors(ctx, doc):
     err0 = errors[0].get("error", {}) if errors else {}
     assert err0.get("code") == "#REF!", f"Expected #REF!, got: {errors}"
     assert "#REF!" in errors[0].get("suggestion", ""), f"Suggestion does not mention #REF!: {errors[0].get('suggestion')}"
-    # FormulaDepChain / formula_query enrichment (optional on older LO builds)
+    # XFormulaQuery precedent enrichment
     assert "dependency_chain" in errors[0] or "precedents" in errors[0]
 
 
@@ -113,3 +113,31 @@ def test_detect_errors_reports_suspicious_cells(ctx, doc):
     assert clean["result"]["suspicious"] == []
     assert clean["result"]["suspicious_count"] == 0
     assert clean["result"]["suspicious_truncated"] is False
+
+
+@native_test
+@with_native_doc("calc")
+def test_detect_errors_bare_range_stays_on_active_sheet(ctx, doc):
+    controller = doc.getCurrentController()
+    sheet1 = controller.getActiveSheet()
+    sheet1_name = sheet1.getName()
+    for row_idx in range(8):
+        sheet1.getCellByPosition(0, row_idx).setValue(row_idx + 1)
+        sheet1.getCellByPosition(1, row_idx).setFormula(f"=A{row_idx + 1}*2")
+    sheet1.getCellByPosition(1, 3).setValue(17)
+    sheet1.getCellByPosition(1, 6).setFormula("=1/0")
+
+    sheets = doc.getSheets()
+    sheets.insertNewByName("Other", sheets.getCount())
+    other = sheets.getByName("Other")
+    other.getCellByPosition(0, 0).setFormula("=1/0")
+    doc.calculateAll()
+
+    for ranges in (["B1:B8", "Other.A1"], ["Other.A1", "B1:B8"]):
+        controller.setActiveSheet(sheet1)
+        res = execute_calc_tool(doc, ctx, "detect_errors", {"range": ranges})
+        assert res.get("status") == "ok", f"detect_errors failed for {ranges}: {res}"
+        data = res["result"]
+        assert {e["address"] for e in data["errors"]} == {f"{sheet1_name}.B7", "Other.A1"}
+        assert [s["address"] for s in data["suspicious"]] == [f"{sheet1_name}.B4"]
+        assert controller.getActiveSheet().getName() == sheet1_name
