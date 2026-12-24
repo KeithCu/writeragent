@@ -22,8 +22,9 @@ other frame decides: a script code object (``executor.script_policy``) judges th
 policy that script was compiled under; the engine modules ``executor`` or ``_gates`` mean the
 current run asked; site-packages or host code means that caller asked and the event is allowed.
 If the whole stack is transparent, the owning thread decides (a thread started by the script vs.
-a host thread). A thread the script owns is always judged by the policy of the run that started
-it, even after that run returns or while another run with a different policy is active.
+a host thread). On Python 3.12+, a thread the script owns is always judged by the policy of the
+run that started it, even after that run returns or while another run with a different policy is
+active.
 
 Subinterpreters raise no creation audit event on 3.13/3.14 and audit hooks are per interpreter, so
 ``install`` also wraps ``_interpreters.create`` / ``_xxsubinterpreters.create`` (refusing calls
@@ -46,7 +47,8 @@ Not covered by this hook:
   opened): it is unrestricted while no run is active and gets the active run's policy otherwise,
   because only ``threading.Thread`` objects are tracked;
 - on Python 3.11 (no thread-start audit event): a leftover script thread starting another thread
-  after the run returns;
+  after the run returns, and a leftover thread from a strict run that finishes while a wider run
+  is still open (it is recorded when the last window closes and takes that wider policy);
 - frozen applications whose standard-library file names are relative rather than under
   ``_STDLIB_DIR``.
 
@@ -57,6 +59,8 @@ Known false-refusal limits (opposite direction from the gaps above):
   collector runs during a script is treated as the script's;
 - host functions defined in ``<stdin>`` or ``<string>`` code have pseudo-filenames starting with
   ``<`` and are treated as transparent, so events they raise during a run count as the script's;
+- a thread that host code starts while serving a script's tool call counts as the script's, also
+  after the run, so start shared pools before the first run or submit host functions to them;
 - on Python 3.11 (no thread-start audit event): a host thread started during a run counts as the
   script's.
 """
@@ -327,8 +331,8 @@ def _hook(event: str, args: tuple[Any, ...], _kind: Any = _EVENT_KIND.get) -> No
     kind = _kind(event)
     if kind is None or not (_RUNS or _SCRIPT_THREADS):
         return
-    top = sys._getframe(1)
-    frame: types.FrameType | None = top
+    top = sys._getframe().f_back
+    frame = top
     policy: SandboxPolicy | Policy | None = None
     modules: list[Any] = []  # the standard-library modules between the script and the event
     engine = host = importing = socketpair = False
@@ -350,7 +354,7 @@ def _hook(event: str, args: tuple[Any, ...], _kind: Any = _EVENT_KIND.get) -> No
             elif filename == _SOCKET_FILE and code.co_name in _SOCKETPAIR_NAMES:
                 socketpair = True
         frame = frame.f_back
-    here, thread_owner = _run_here(), _thread_owner(top)
+    here, thread_owner = _run_here(), _thread_owner(sys._getframe())
     owner = here or thread_owner
     if policy is not None:
         # A script's function that the host calls outside every run is the host's own doing.
@@ -399,6 +403,7 @@ def _hook(event: str, args: tuple[Any, ...], _kind: Any = _EVENT_KIND.get) -> No
             # every new thread (Lib/threading.py, Thread._bootstrap_inner). Allow it only while
             # both hooks are still the host's snapshot from when the window opened.
             event in ("sys.settrace", "sys.setprofile")
+            and top is not None
             and top.f_code is _BOOTSTRAP_INNER_CODE
             and (win := _WINDOW) is not None
             and threading.gettrace() is win.thread_hooks[0]
@@ -439,6 +444,8 @@ def window(policy: SandboxPolicy | Policy) -> Generator[None]:
     key = object()
     outer = _run_here() or _thread_owner(sys._getframe())
     with _LOCK:
+        # Reuse the first host snapshot on nested runs so threads started by the outer script are not
+        # reclassified as host and hooks installed by the script are not mistaken for the host's.
         if _WINDOW is None:
             threads = {id(t): t for t in threading.enumerate() if id(t) not in _SCRIPT_THREADS}
             _WINDOW = _Window(threads, (threading.gettrace(), threading.getprofile()))

@@ -106,9 +106,9 @@ and `_testlimitedcapi` in `sys.modules` (in addition to `DANGEROUS_MODULES`).
   current run asked; site-packages or host code means that caller asked and the event is allowed.
   If the whole stack is transparent, the owning thread decides (threads started by the script stay
   restricted even after the run returns; on 3.12+ thread-start audit events record who started each
-  thread so unrelated host threads started during a run stay unrestricted). A thread the script owns
-  is always judged by the policy of the run that started it, even while another run with a different
-  policy is active.
+  thread so unrelated host threads started during a run stay unrestricted). On Python 3.12+, a
+  thread the script owns is always judged by the policy of the run that started it, even while
+  another run with a different policy is active.
 - **Direct-call rule.** When no standard-library frame sits between the script and a file event, the
   hook defers to the per-callable gates because NumPy's C file functions open through the calling
   frame (`_from_this_frame`) and look identical to `io.open`.
@@ -123,15 +123,19 @@ and `_testlimitedcapi` in `sys.modules` (in addition to `DANGEROUS_MODULES`).
   that outlives its run (on Python 3.12+ starting one needs `_thread` opened; because
   only `threading.Thread` objects are tracked, it is unrestricted while no run is active and gets
   the active run's policy otherwise); on Python 3.11 (no thread-start event), a leftover script
-  thread starting another thread after the run; and frozen applications whose standard-library file
-  names are relative rather than under `_STDLIB_DIR`.
+  thread starting another thread after the run, or a leftover thread from a strict run that
+  finishes while a wider run is still open (it is recorded when the last window closes and takes
+  that wider policy); and frozen applications whose standard-library file names are relative rather
+  than under `_STDLIB_DIR`.
 - **False-refusal limits.** Cython or C extension code has no Python frame of its own, so
   standard-library Python it calls directly is blamed on the calling script frame (read-only opens
   under the initial `zoneinfo.TZPATH` are allowed to keep pandas time zones and
   `zoneinfo.available_timezones()` working). A finalizer (`weakref.finalize`) or `__del__` of a
   host or library object that the garbage collector runs during a script is also treated as the
   script's. Host functions defined in `<stdin>` or `<string>` code have pseudo-filenames starting
-  with `<` and count as the script's. On Python 3.11 (no thread-start event), a host thread started
+  with `<` and count as the script's. A thread that host code starts while serving a script's tool
+  call counts as the script's, also after the run, so start shared pools before the first run or
+  submit host functions to them. On Python 3.11 (no thread-start event), a host thread started
   during a run counts as the script's.
 - **Cost.** A Python-level audit hook costs about 0.11 µs per event, and `is_script_function` reads
   `func.__code__` (an `object.__getattr__` event) once per script function call.

@@ -124,7 +124,6 @@ def test_package_refuses_to_import_itself(tmp_path: Path) -> None:
 
 _AUDIT_ROUTES_SCRIPT = """
 import socket
-import threading
 import wave
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -177,17 +176,6 @@ srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 srv.bind(("127.0.0.1", 0))
 srv.listen(1)
 port = srv.getsockname()[1]
-accepted = []
-
-def accept_one():
-    try:
-        conn, _addr = srv.accept()
-        accepted.append(conn)
-    except OSError:
-        pass
-
-acceptor = threading.Thread(target=accept_one)
-acceptor.start()
 try:
     sock_code = (
         "import logging.handlers\\n"
@@ -203,10 +191,6 @@ try:
     assert Executor(policy=Policy(imports=Allow("logging.handlers"), network=True)).run(sock_code).value is True
 finally:
     srv.close()
-    acceptor.join(timeout=5.0)
-    assert not acceptor.is_alive()
-    for conn in accepted:
-        conn.close()
 
 # Allow("asyncio") still runs asyncio.sleep with network=False.
 assert Executor(policy=Policy(imports=Allow("asyncio"))).run("import asyncio\\nasyncio.run(asyncio.sleep(0, 7))").value == 7
@@ -229,8 +213,11 @@ def test_audit_hook_closes_stdlib_wrapper_routes(tmp_path: Path) -> None:
 
 
 _AUDIT_PER_SCRIPT_SCRIPT = """
+import _thread
+import os
 import sys
 import threading
+import time
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -316,6 +303,22 @@ try:
     if sys.version_info >= (3, 12):
         assert host_pool is not None
         assert host_pool.submit(ET.parse, str(xml_path)).result().getroot().text == "ok"
+
+    # Frameless host C-entry thread succeeds with no run open while the script's leftover pool is alive.
+    raw_dir = Path.cwd() / "raw_host_mkdir"
+    unraisable = []
+    old_hook = sys.unraisablehook
+    sys.unraisablehook = unraisable.append
+    try:
+        _thread.start_new_thread(os.mkdir, (str(raw_dir),))
+        for _idx in range(500):
+            if raw_dir.is_dir() or unraisable:
+                break
+            time.sleep(0.01)
+    finally:
+        sys.unraisablehook = old_hook
+    assert not unraisable, [repr(u.exc_value) for u in unraisable]
+    assert raw_dir.is_dir()
 finally:
     script_pool.shutdown(wait=True)
     if host_pool is not None:
