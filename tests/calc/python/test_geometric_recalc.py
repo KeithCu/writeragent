@@ -202,6 +202,33 @@ def test_reverse_ref_removes_ours_field():
     assert "A2" not in records
 
 
+def test_expression_code_gets_no_predecessor():
+    result = _repair([_cell("A5", '=PY("x = 1")'), _cell("A6", "=PY(A1&B1;C1)")])
+    assert "A6" not in _patch_map(result)
+    _patches, records = result
+    assert "A6" not in records
+
+
+def test_expression_code_loses_recorded_predecessor():
+    result = _repair(
+        [_cell("A5", '=PY("x = 1")'), _cell("A6", "=PY(A1&B1;C1;A5)")],
+        {"A6": GeometricRecord(predecessor="A5")},
+    )
+    patch_a6 = _patch_map(result)["A6"]
+    assert patch_a6.action == "remove"
+    assert patch_a6.new_formula == "=PY(A1&B1;C1)"
+    _patches, records = result
+    assert "A6" not in records
+
+
+def test_expression_code_keeps_user_argument_when_record_does_not_match():
+    result = _repair(
+        [_cell("A5", '=PY("x = 1")'), _cell("A6", "=PY(A1&B1;C1)")],
+        {"A6": GeometricRecord(predecessor="A5")},
+    )
+    assert "A6" not in _patch_map(result)
+
+
 def test_pred_range_covering_successor_skips_attach():
     result = _repair(
         [
@@ -1978,6 +2005,10 @@ def test_flag_on_saved_from_worker_reconciles_on_ui_thread(tmp_path, monkeypatch
         _reset_geo()
         MainThread.install(old_policy)
         reset_config_for_tests()
+
+
+def test_rebuild_formula_with_data_args_keeps_code_expression_unquoted():
+    assert rebuild_formula_with_data_args("=PY(A1&B1;C1)", ["C1", "D1"]) == "=PY(A1&B1;C1;D1)"
 
 
 def test_rebuild_formula_with_data_args_keeps_joined_long_code():

@@ -129,8 +129,9 @@ def formula_data_args(formula: str) -> list[str] | None:
 def rebuild_formula_with_data_args(formula: str, data_args: list[str]) -> str | None:
     """Spliced formula. Existing user args stay verbatim (including ``$``).
 
-    Quoted code is written back through ``assemble_python_formula``. Code-in-cell keeps
-    the unquoted ref (``$A$1``).
+    Quoted code is written back through ``assemble_python_formula``. An unquoted first
+    argument (``$A$1`` or the expression ``A1&B1``) stays unquoted, because quoting it
+    would run its text as Python.
     """
     parts = PyFormula.parse(formula)
     if parts is None:
@@ -152,7 +153,7 @@ def rebuild_formula_with_data_args(formula: str, data_args: list[str]) -> str | 
             else:
                 emitted.append(tok)
         suffix = f";{';'.join(emitted)})"
-    return assemble_python_formula(parts.prefix, parts.code, suffix, quoted=not parts.code_is_ref)
+    return assemble_python_formula(parts.prefix, parts.code, suffix, quoted=parts.code_was_quoted)
 
 
 def _last_cell_ref(args: list[str]) -> str | None:
@@ -196,16 +197,26 @@ def _reaches(start: str, target: str, adj: Mapping[str, set[str]]) -> bool:
     return False
 
 
+def _code_is_expression(formula: str) -> bool:
+    """True when the code argument is a Calc expression (``A1&B1``), not quoted code or a cell ref."""
+    parts = PyFormula.parse(formula)
+    return parts is not None and not parts.code_was_quoted and not parts.code_is_ref
+
+
 def _plan_cell(
     *,
     desired: str | None,
     data_args: list[str],
     record: GeometricRecord | None,
-    cycle: bool,
+    blocked: bool,
 ) -> tuple[Literal["append", "replace", "remove", "noop", "skip"], list[str]]:
-    """Determine action and arguments for a cell, guarding against Err:522 cycles."""
-    if desired is not None and cycle:
-        # Predecessor already reaches successor → attaching ;desired onto cell is Err:522.
+    """Determine action and arguments for a cell.
+
+    *blocked* means *desired* must not be attached: it would close an Err:522 cycle, or the cell's
+    code is a Calc expression.
+    """
+    if desired is not None and blocked:
+        # Drop our own field if the cell has one; any other last argument belongs to the user.
         if record is not None and _last_matches(data_args, record.predecessor):
             return "remove", data_args[:-1]
         return "skip", data_args
@@ -382,16 +393,17 @@ def compute_sheet_repair(
         if data_args is None:
             continue
         desired = desired_by_key[key]
-        would_cycle = desired is not None and _reaches(desired, key, adj)
+        # Repair cannot know what an expression evaluates to, so the add-in could never strip the predecessor.
+        blocked = desired is not None and (_code_is_expression(cell.formula) or _reaches(desired, key, adj))
         action, new_args = _plan_cell(
             desired=desired,
             data_args=data_args,
             record=working.get(key),
-            cycle=would_cycle,
+            blocked=blocked,
         )
         if action == "skip":
             log.debug(
-                "geometric_recalc: skip attach %s onto %s (predecessor already refs successor; Err:522)",
+                "geometric_recalc: skip attach %s onto %s (predecessor already refs successor, Err:522; or code is an expression)",
                 desired,
                 key,
             )
