@@ -2666,7 +2666,7 @@ def test_mock_patch_cannot_replace_the_file_gate(tmp_path: pathlib.Path, patcher
         f"with {patcher.format(gates='plugin.contrib.compiled_python_executor._gates')}:\n"
         f"    result = io.open({str(secret)!r}).read()"
     )
-    res = sandbox_run(code, sandbox_policy=None)
+    res = sandbox_run(code, sandbox_policy={"extra_modules": "unittest"})
     assert res["status"] == "error", res
     assert "Forbidden access to module: plugin.contrib.compiled_python_executor" in res["message"]
 
@@ -2678,7 +2678,7 @@ def test_script_cannot_hold_the_policy_functions() -> None:
         "found = logging.config.BaseConfigurator({'a': 'ext://plugin.contrib.compiled_python_executor.policy.applied'})\n"
         "result = str(found.config['a'])"
     )
-    res = sandbox_run(code, sandbox_policy=None)
+    res = sandbox_run(code, sandbox_policy={"extra_modules": "logging.config"})
     assert res["status"] == "error", res
     assert "Forbidden access to function: applied" in res["message"]
 

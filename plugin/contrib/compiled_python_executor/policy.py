@@ -16,11 +16,12 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import functools
+import os.path
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from typing import ClassVar, Protocol, TypeVar, cast
 
-from ._modules import BASE_BUILTIN_MODULES, DANGEROUS_MODULES
+from ._modules import BASE_BUILTIN_MODULES, DANGEROUS_MODULES, UNGUARDABLE_MODULES
 
 _OWN_NAME = __name__.split(".")[-2]
 
@@ -104,6 +105,7 @@ FILE_BLOCKED_MODULES: tuple[str, ...] = (
     "shutil",
     "tempfile",
     "sqlite3",
+    "_sqlite3",
 )
 
 FILE_OS_READ_NAMES: tuple[str, ...] = (
@@ -267,9 +269,10 @@ def policy_relaxed_roots(policy: SandboxPolicy) -> frozenset[str]:
 
 
 # The top-level modules whose functions a script may call only when its policy opens them.
-# A script's own classes carry __module__ == "__main__", so __main__ is excluded here alongside builtins.
-GATED_ROOTS: frozenset[str] = frozenset(m for m in DANGEROUS_MODULES if m not in ("builtins", "__main__") and "." not in m) | {
-    "os", "socket", "_socket", "shutil", "tempfile", "sqlite3",
+# A script's own classes carry __module__ == "__main__", and a named library's classes carry
+# the library's name (which may be "test"), so those are excluded here alongside builtins.
+GATED_ROOTS: frozenset[str] = frozenset(m for m in DANGEROUS_MODULES if m not in ("builtins", "__main__", "test") and "." not in m) | {
+    "os", "socket", "_socket", "shutil", "tempfile", "sqlite3", "_sqlite3",
 }
 
 
@@ -289,14 +292,16 @@ class ImportRule(Protocol):
 
 
 def _covers(entry: str, name: str) -> bool:
-    """smolagents' rule: an entry covers itself and its parents, and what a ``*`` in it stands for."""
+    """smolagents' rule: an entry covers itself and its parents. A ``*`` stands for one part, and at the end for any depth.
+
+    An entry that begins with ``*`` covers no parents, because they would be all top-level modules.
+    """
     entry_parts, parts = entry.split("."), name.split(".")
-    for wanted, part in zip(entry_parts, parts):
-        if wanted == "*":
-            return True
-        if wanted != part:
-            return False
-    return len(entry_parts) >= len(parts)
+    if not all(wanted in ("*", part) for wanted, part in zip(entry_parts, parts)):
+        return False
+    if len(parts) > len(entry_parts):
+        return entry_parts[-1] == "*"
+    return len(parts) == len(entry_parts) or entry_parts[0] != "*"
 
 
 @dataclasses.dataclass(frozen=True, init=False)
@@ -309,7 +314,10 @@ class Allow:
         object.__setattr__(self, "names", frozenset(names))
 
     def allows(self, name: str) -> bool:
-        return any(_covers(entry, name) for entry in (*BASE_BUILTIN_MODULES, *self.names))
+        if any(_covers(entry, name) for entry in (*BASE_BUILTIN_MODULES, *self.names)):
+            return True
+        # Modules are checked by their real name (``posixpath`` / ``ntpath`` for ``os.path``).
+        return name == os.path.__name__ and self.allows("os")
 
     @functools.cached_property
     def roots(self) -> frozenset[str]:
@@ -350,7 +358,12 @@ class Policy:
     A switch that is on also opens the modules and calls it is about: ``files=True`` opens the file
     gate, gives scripts ``open``, and allows ``shutil``, ``tempfile`` and ``sqlite3`` (``pathlib``,
     ``io`` and ``glob`` still need an ``Allow`` entry); ``network=True`` allows networking modules
-    and sockets; ``process=True`` allows ``subprocess``, ``multiprocessing`` and ``pty``.
+    and sockets; ``process=True`` allows ``subprocess``, ``multiprocessing`` and ``pty``, and gives
+    scripts the real ``os`` module when the import rule allows ``os``.
+
+    An import rule never opens ``UNGUARDABLE_MODULES`` (native code and subinterpreters), and never
+    opens the functions of ``os`` or the file-blocked modules: ``os`` falls back to the filtered
+    proxy unless ``process=True``, and ``files=True`` is required for file-module functions.
     """
 
     imports: ImportRule = Allow()
@@ -370,14 +383,18 @@ class Policy:
         return self._switches.blocked
 
     def allows(self, name: str) -> bool:
+        if matches_prefix(name, UNGUARDABLE_MODULES):
+            return False
         return self.imports.allows(name) or matches_prefix(name, self._switches.extras)
 
     @functools.cached_property
     def relaxed_roots(self) -> frozenset[str]:
         rule_roots: frozenset[str] = getattr(self.imports, "roots", frozenset())
+        # An import rule lets a script import these; only ``files`` and ``process`` open their functions.
+        rule_roots -= {"os", "posix", "nt", *FILE_BLOCKED_MODULES}
         roots = self._switches.relaxed_roots | _named_roots(self._switches.extras) | rule_roots
-        # The functions of socket, ctypes and multiprocessing that are written in C name a module with an underscore.
-        return roots | {f"_{root}" for root in roots}
+        # The functions of socket and multiprocessing that are written in C name a module with an underscore.
+        return (roots | {f"_{root}" for root in roots}).difference(UNGUARDABLE_MODULES)
 
 
 _T = TypeVar("_T")

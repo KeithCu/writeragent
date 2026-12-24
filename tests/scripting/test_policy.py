@@ -11,11 +11,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from plugin.contrib.compiled_python_executor import Executor
+import pytest
+
+from plugin.contrib.compiled_python_executor import CodeError, Executor
+from plugin.contrib.compiled_python_executor._modules import UNGUARDABLE_MODULES
 from plugin.contrib.compiled_python_executor.policy import (
     FILE_BLOCKED_MODULES,
     NETWORK_BLOCKED_MODULES,
     Allow,
+    Block,
     Policy,
     SandboxPolicy,
     active_policy,
@@ -134,6 +138,8 @@ def test_allow_follows_upstream_rules() -> None:
         (Allow("a.*.c"), "a", True),
         (Allow("a.*.c"), "a.b.c", True),
         (Allow("a.*.c"), "x.b.c", False),
+        (Allow("*.path"), "subprocess", False),
+        (Allow("*.path"), "os.path", True),
         (Allow("*"), "subprocess", True),
     ]
     for rule, name, expected in cases:
@@ -165,3 +171,60 @@ def test_nested_applied_blocks_restore_the_outer_policy() -> None:
             assert active_policy() is inner
         assert active_policy() is outer
     assert active_policy() == SandboxPolicy()
+
+
+@pytest.mark.parametrize("name", UNGUARDABLE_MODULES)
+def test_no_import_rule_opens_native_code(name: str) -> None:
+    """No public Policy import rule or switch opens native-code or subinterpreter modules."""
+    for rule in (Allow("*"), Allow(name), Block(extra=[name])):
+        policy = Policy(imports=rule, files=True, network=True, process=True)
+        assert policy.allows(name) is False, (rule, name)
+        assert name not in policy.relaxed_roots, (rule, name)
+    with pytest.raises(CodeError, match="not allowed"):
+        Executor(policy=Policy(imports=Allow("*"), files=True, network=True, process=True)).run("import ctypes")
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        Allow("*"),
+        Allow("os", "tempfile", "shutil", "sqlite3", "_sqlite3"),
+        Block(extra=["os", "tempfile", "shutil", "sqlite3", "_sqlite3"]),
+    ],
+    ids=["allow-star", "allow-named", "block-extra"],
+)
+def test_import_rule_does_not_open_files(rule: Allow | Block) -> None:
+    """An import rule alone does not open file-module functions or the real os module."""
+    closed = Executor(policy=Policy(imports=rule))
+    for snippet in (
+        "import tempfile\ntempfile.gettempdir()",
+        "import shutil\nshutil.which('python')",
+        "import sqlite3\nsqlite3.connect(':memory:')",
+        "import os\nos.listdir('.')",
+        "import os\nos.system('true')",
+    ):
+        with pytest.raises(CodeError):
+            closed.run(snippet)
+
+    opened = Executor(policy=Policy(imports=rule, files=True))
+    assert isinstance(opened.run("import tempfile\ntempfile.gettempdir()").value, str)
+    assert opened.run("import shutil\ncallable(shutil.which)").value is True
+    assert opened.run("import sqlite3\ncon = sqlite3.connect(':memory:')\ncon.close()\nTrue").value is True
+    assert isinstance(opened.run("import os\nos.listdir('.')").value, list)
+    with pytest.raises(CodeError):
+        opened.run("import os\nos.system('true')")
+
+    with_proc = Executor(policy=Policy(imports=Allow("os"), process=True))
+    assert isinstance(with_proc.run("import os\nos.getpid()").value, int)
+
+
+def test_allow_os_path() -> None:
+    """Allow('os') allows os.path helpers via posixpath/ntpath while keeping 'import os.path' refused."""
+    only_os = Executor(policy=Policy(imports=Allow("os")))
+    assert only_os.run("import os\nos.path.basename(os.path.join('a', 'b'))").value == "b"
+    with pytest.raises(CodeError, match="not allowed"):
+        only_os.run("import os.path")
+
+    for rule in (Allow("os.path"), Allow("os.*")):
+        ex = Executor(policy=Policy(imports=rule))
+        assert ex.run("import os.path\nos.path.basename(os.path.join('a', 'b'))").value == "b"

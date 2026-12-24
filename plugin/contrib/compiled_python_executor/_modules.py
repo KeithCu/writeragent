@@ -37,25 +37,35 @@ BASE_BUILTIN_MODULES: tuple[str, ...] = (
     "unicodedata",
 )
 
-# Canonical always-blocked dangerous modules (host escape, process spawn, native code, dynamic import, serialization, raw OS, internals)
-DANGEROUS_MODULES: tuple[str, ...] = (
-    # Process / native code
-    "subprocess",
-    "_posixsubprocess",
+# Native code and fresh interpreters: nothing the guards or an audit hook check holds inside them,
+# so a public ``Policy`` never opens these, whatever its import rule says.
+UNGUARDABLE_MODULES: tuple[str, ...] = (
     "ctypes",
     "_ctypes",
     "cffi",
-    "pty",
-    "multiprocessing",
-    "_multiprocessing",
-    # WriterAgent local patch (2026-12): subinterpreters bypass the rewriter and per-interpreter audit hooks
+    "_cffi_backend",
     "_interpreters",
     "_interpqueues",
     "_interpchannels",
     "_xxsubinterpreters",
     "_xxinterpchannels",
+    "interpreters",
     "concurrent.interpreters",
     "concurrent.futures.interpreter",
+    "_testcapi",
+    "_testinternalcapi",
+    "_testlimitedcapi",
+)
+
+# Canonical always-blocked dangerous modules (host escape, process spawn, native code, dynamic import, serialization, raw OS, internals)
+DANGEROUS_MODULES: tuple[str, ...] = (
+    # Process / native code
+    "subprocess",
+    "_posixsubprocess",
+    "pty",
+    "multiprocessing",
+    "_multiprocessing",
+    *UNGUARDABLE_MODULES,
     # Dynamic import / builtins side doors
     "builtins",
     # The worker's start module; a script reads its own __name__ from its state.
@@ -64,9 +74,6 @@ DANGEROUS_MODULES: tuple[str, ...] = (
     "_frozen_importlib",
     "_frozen_importlib_external",
     "_imp",
-    "_testcapi",
-    "_testinternalcapi",
-    "_testlimitedcapi",
     "zipimport",
     "runpy",
     # WriterAgent local patch (2026-12): modules whose job is to run code given as text
@@ -79,6 +86,15 @@ DANGEROUS_MODULES: tuple[str, ...] = (
     "trace",
     "profile",
     "cProfile",
+    "optparse",
+    "rlcompleter",
+    "_pyrepl",
+    "site",
+    "test",
+    # Import and call what a text names
+    "logging.config",
+    "pydoc",
+    "unittest",
     # Code-running deserialization
     "pickle",
     "marshal",

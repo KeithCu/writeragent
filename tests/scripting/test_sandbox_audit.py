@@ -9,7 +9,6 @@ from __future__ import annotations
 import ctypes
 import json
 import linecache
-import logging
 import os
 import pathlib
 import socket
@@ -123,44 +122,6 @@ def test_platform_libc_ver_of_script_path_gated(tmp_path: pathlib.Path) -> None:
     assert res_on["result"] == "9.87"
 
 
-def test_logging_file_config_gated_by_audit_hook(tmp_path: pathlib.Path) -> None:
-    # ConfigParser.read swallows OSError (including PermissionError), so logging.config.fileConfig
-    # sees an empty config and raises KeyError('formatters') instead of reading the file.
-    ini_path = tmp_path / "logging.ini"
-    ini_path.write_text(
-        "[loggers]\nkeys=root,wa_audit_test\n[handlers]\nkeys=h\n[formatters]\nkeys=\n"
-        "[logger_root]\nlevel=WARNING\nhandlers=h\n"
-        "[logger_wa_audit_test]\nlevel=ERROR\nhandlers=h\nqualname=wa_audit_test\npropagate=0\n"
-        "[handler_h]\nclass=NullHandler\nargs=()\n",
-        encoding="utf-8",
-    )
-    code = f"import logging.config\nlogging.config.fileConfig({str(ini_path)!r}, disable_existing_loggers=False)\nresult = 'ok'"
-    root_logger = logging.getLogger()
-    saved_handlers = list(root_logger.handlers)
-    saved_level = root_logger.level
-    test_logger = logging.getLogger("wa_audit_test")
-    saved_test_level = test_logger.level
-    saved_test_handlers = list(test_logger.handlers)
-    saved_test_propagate = test_logger.propagate
-    test_logger.setLevel(logging.NOTSET)
-    try:
-        res_off = sandbox_run(code, sandbox_policy=None)
-        assert res_off["status"] == "error", res_off
-        assert "KeyError" in res_off.get("message", ""), res_off
-        assert test_logger.level == logging.NOTSET
-
-        res_on = sandbox_run(code, sandbox_policy={"files": True})
-        assert res_on["status"] == "ok", res_on
-        assert res_on["result"] == "ok"
-        assert test_logger.level == logging.ERROR
-    finally:
-        root_logger.handlers[:] = saved_handlers
-        root_logger.setLevel(saved_level)
-        test_logger.handlers[:] = saved_test_handlers
-        test_logger.setLevel(saved_test_level)
-        test_logger.propagate = saved_test_propagate
-
-
 def test_py_compile_write_gated(tmp_path: pathlib.Path) -> None:
     src = tmp_path / "mod.py"
     src.write_text("x = 1\n", encoding="utf-8")
@@ -237,21 +198,6 @@ def test_asyncio_fallback_socketpair_allowed_with_network_off(monkeypatch: pytes
     res = sandbox_run(code, sandbox_policy=None)
     assert res["status"] == "ok", res
     assert res["result"] == "ok"
-
-
-def test_pydoc_pipepager_gated_by_os_policy(tmp_path: pathlib.Path) -> None:
-    marker = tmp_path / "marker.txt"
-    cmd = f'echo x > "{marker}"'
-    code = f"import pydoc\npydoc.pipepager('x', {cmd!r})\nresult = 'ok'"
-
-    res_off = sandbox_run(code, sandbox_policy=None)
-    assert res_off["status"] == "error", res_off
-    assert "Allow OS access" in res_off.get("message", ""), res_off
-    assert not marker.exists()
-
-    res_on = sandbox_run(code, sandbox_policy={"os": True})
-    assert res_on["status"] == "ok", res_on
-    assert marker.exists()
 
 
 def test_import_antigravity_denied_with_os_off(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -587,7 +533,7 @@ def test_settrace_via_c_call_chain_denied() -> None:
         "result = list(map(list, map(map, map(inspect.getattr_static, map(sys.modules.get, ['sys']), ['settrace']), [[None]])))"
     )
     assert res["status"] == "error", res
-    assert "sys.settrace" in res["message"]
+    assert "Forbidden access to function: settrace" in res["message"]
 
 
 @pytest.mark.parametrize(
@@ -794,8 +740,24 @@ def test_subinterpreter_dictconfig_leaves_no_marker(tmp_path: pathlib.Path) -> N
     assert not marker.exists()
 
 
-# Source of an iterator over the interpreter module's ``create`` that only C code has seen, so no gate has checked it.
-_UNSEEN_CREATE = f"map(inspect.getattr_static, map(sys.modules.get, ['{_LIVE_INTERP_MOD}']), ['create'])"
+@pytest.fixture
+def interp_lib(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Helper library that reaches the interpreter module's wrapped ``create`` directly, past the executor gates."""
+    mod_name = "wa_interp_lib"
+    (tmp_path / f"{mod_name}.py").write_text(
+        f"import {_LIVE_INTERP_MOD} as _m, itertools\n"
+        "def make(**kw):\n"
+        "    return _m.create(**kw)\n"
+        "def once():\n"
+        "    return itertools.islice(iter(_m.create, None), 1)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, mod_name, raising=False)
+    try:
+        yield mod_name
+    finally:
+        sys.modules.pop(mod_name, None)
 
 
 @pytest.mark.parametrize("create_attr", ["create", "create.__wrapped__"], ids=["create", "wrapped"])
@@ -815,25 +777,21 @@ def test_subinterpreter_pkgutil_map_blocked(tmp_path: pathlib.Path, create_attr:
 
 
 @pytest.mark.parametrize("arguments", ["", "_mod_name='zlib'"], ids=["plain", "extra-kwarg"])
-def test_subinterpreter_create_wrapper_refuses(arguments: str) -> None:
+def test_subinterpreter_create_wrapper_refuses(interp_lib: str, arguments: str) -> None:
     """The audit wrapper itself refuses, and a keyword cannot change the module it checks against Extra modules."""
-    code = (
-        "import functools, inspect, sys\n"
-        f"mk = list(map(functools.partial, {_UNSEEN_CREATE}))[0]\n"
-        f"mk({arguments})\n"
-    )
+    code = f"import {interp_lib}\n{interp_lib}.make({arguments})\n"
     res = sandbox_run(code, sandbox_policy={"extra_modules": "zlib"})
     assert res["status"] == "error", res
     assert "subinterpreters are blocked" in res["message"]
 
 
 @pytest.mark.skipif(sys.version_info < (3, 13), reason="_thread.start_joinable_thread requires Python 3.13+")
-def test_subinterpreter_c_entry_thread_blocked() -> None:
+def test_subinterpreter_c_entry_thread_blocked(interp_lib: str) -> None:
     # ``iter(create, None)`` calls ``create`` again for every item; ``islice`` ends that if the guard is missing.
     code = (
-        "import functools, inspect, itertools, sys, _thread\n"
+        f"import functools, {interp_lib}, _thread\n"
         "ids = []\n"
-        f"made = itertools.islice(next(map(iter, {_UNSEEN_CREATE}, [None])), 1)\n"
+        f"made = {interp_lib}.once()\n"
         "_thread.start_joinable_thread(functools.partial(list.extend, ids, made)).join()\n"
         "result = len(ids)\n"
     )

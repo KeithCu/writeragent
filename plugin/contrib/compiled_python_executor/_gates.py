@@ -34,10 +34,11 @@ import string as _stdlib_string
 import _string
 import sys
 import threading
+import typing
 import functools
 import weakref
 from collections import ChainMap
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import wraps
 from importlib import import_module
@@ -461,6 +462,81 @@ def _with_limited_code_text(val: Any) -> Any:
     return _CHECKED_FUNCTIONS.get(id(val), val)
 
 
+# Standard-library functions that run text as Python with the normal builtins, and what the text is:
+# "always" for an internal helper, "eval_str" when that argument is true, "hints" for the annotations of
+# an argument, "fields" for its dataclass field names. Libraries keep the originals.
+_TEXT_RUNNERS = {
+    ("annotationlib", "ForwardRef.evaluate"): "always",
+    ("dataclasses", "_FuncBuilder"): "always",
+    ("dataclasses", "_create_fn"): "always",
+    ("typing", "ForwardRef._evaluate"): "always",
+    ("typing", "_eval_type"): "always",
+    ("typing", "evaluate_forward_ref"): "always",
+    ("annotationlib", "get_annotations"): "eval_str",
+    ("inspect", "Signature.from_callable"): "eval_str",
+    ("inspect", "get_annotations"): "eval_str",
+    ("inspect", "signature"): "eval_str",
+    ("functools", "singledispatch.<locals>.register"): "hints",
+    ("functools", "singledispatchmethod.register"): "hints",
+    ("typing", "get_type_hints"): "hints",
+    ("dataclasses", "dataclass"): "fields",
+    ("dataclasses", "dataclass.<locals>.wrap"): "fields",
+    ("dataclasses", "make_dataclass"): "fields",
+}
+# Names, dots, subscripts and unions: enough for a type, and nothing in it is a call or a nested text.
+_TYPE_TEXT_RE = re.compile(r"[\w\s.,|\[\]]*")
+
+
+def _text_runner_kind(func: Any) -> str | None:
+    return _TEXT_RUNNERS.get((getattr(func, "__module__", None), getattr(func, "__qualname__", None)))
+
+
+def _annotation_texts(annotation: Any) -> Iterator[str]:
+    if isinstance(annotation, str):
+        yield annotation
+    elif isinstance(annotation, typing.ForwardRef):
+        yield annotation.__forward_arg__
+    elif typing.get_origin(annotation) is not typing.Literal:
+        for part in getattr(annotation, "__args__", ()):
+            yield from _annotation_texts(part)
+
+
+def _reject_text_as_code(func: Any, args: Sequence[Any], kwargs: dict[str, Any]) -> None:
+    """Refuse a call of a ``_TEXT_RUNNERS`` function that would run more than the name of a type."""
+    kind = _text_runner_kind(func)
+    if kind is None:
+        return
+    if kind == "always" or (kind == "eval_str" and kwargs.get("eval_str")):
+        raise InterpreterError(f"Forbidden call to {func.__module__}.{func.__qualname__}: it runs text as code")
+    if kind == "eval_str":
+        return
+    if kind == "fields" and func.__qualname__ == "make_dataclass":
+        field_arg = args[1] if len(args) > 1 else kwargs.get("fields")
+        if field_arg is not None:
+            if not isinstance(field_arg, (list, tuple)):
+                raise InterpreterError("Forbidden make_dataclass fields: pass a list or tuple of plain string field names")
+            for item in field_arg:
+                name = item if isinstance(item, str) else (item[0] if isinstance(item, (list, tuple)) and item else item)
+                if type(name) is not str or not name.isidentifier():
+                    label = str.__str__(name) if isinstance(name, str) else type(name).__name__
+                    raise InterpreterError(f"Forbidden text in an annotation: {label!r}")
+    values = [*args, *kwargs.values()]
+    values += [base for value in values if isinstance(value, tuple) for base in value]  # the bases of make_dataclass
+    for value in values:
+        for owner in value.__mro__ if isinstance(value, type) else (value,):
+            annotations = getattr(owner, "__annotations__", None) or {}
+            if kind == "fields":
+                names = [*annotations, *(field.name for field in getattr(owner, "__dataclass_fields__", {}).values())]
+                # A subclass of str can format as something else than it says it is.
+                bad = [name for name in names if type(name) is not str or not name.isidentifier()]
+            else:
+                texts = [text for annotation in annotations.values() for text in _annotation_texts(annotation)]
+                bad = [text for text in texts if "__" in text or not _TYPE_TEXT_RE.fullmatch(text)]
+            if bad:
+                label = str.__str__(bad[0]) if isinstance(bad[0], str) else type(bad[0]).__name__
+                raise InterpreterError(f"Forbidden text in an annotation: {label!r}")
+
+
 def _is_pandas_expression_internal(func: Any) -> bool:
     """True for what is behind ``pandas.eval``: it can read frames of its caller."""
     module = getattr(func, "__module__", "") or ""
@@ -504,7 +580,7 @@ def _maybe_wrap_callable(val: Any) -> Any:
         needs_wrap = True
     elif _is_pandas_expression_internal(val):
         needs_wrap = True
-    elif _file_io_kind(val):
+    elif _file_io_kind(val) or _text_runner_kind(val):
         needs_wrap = True
 
     if not needs_wrap:
@@ -517,6 +593,7 @@ def _maybe_wrap_callable(val: Any) -> Any:
     @wraps(val)
     def _wrapped(*args: Any, **kwargs: Any) -> Any:
         _reject_sandboxed_file_io(val, args, kwargs)
+        _reject_text_as_code(val, args, kwargs)
         if name == "load_library" or any(module.startswith(p) for p in _NUMPY_CALL_DENIED):
             raise InterpreterError(f"Forbidden call to {module}.{name}")
         if module.startswith("pandas") and name in ("read_pickle", "to_pickle"):
@@ -526,7 +603,10 @@ def _maybe_wrap_callable(val: Any) -> Any:
             kwargs = _apply_pickle_policy(name, args, kwargs)
         return val(*args, **kwargs)
 
+    # ``inspect.unwrap`` reads this and would give C code or a script the unchecked function.
+    del _wrapped.__wrapped__
     _set_cached_wrapped_callable(val, _wrapped)
+    _set_cached_wrapped_callable(_wrapped, _wrapped)
     return _wrapped
 
 
@@ -691,7 +771,19 @@ BASE_PYTHON_TOOLS = {
 # _check_dangerous_value checks these through _is_module_authorized(mod) instead of
 # extras_roots so an extra like concurrent.futures.thread does not open them.
 _DANGEROUS_CALLABLE_DOTTED = tuple(m for m in DANGEROUS_MODULES if "." in m)
-_DANGEROUS_BUILTIN_FUNCTIONS = frozenset({"compile", "eval", "exec", "globals", "locals", "__import__"})
+_DANGEROUS_BUILTIN_FUNCTIONS = frozenset({
+    "breakpoint",
+    "compile",
+    "delattr",
+    "dir",
+    "eval",
+    "exec",
+    "globals",
+    "locals",
+    "setattr",
+    "vars",
+    "__import__",
+})
 # addaudithook and setrecursionlimit change the whole worker, which other workbooks share.
 # _settraceallthreads and _setprofileallthreads trace every thread in the worker, _dump_tracelets
 # writes a file, _clear_type_descriptors alters shared types, and remote_exec (Python 3.14) runs
@@ -761,7 +853,8 @@ def _is_path_metadata_callable(module_root: str, fn_name: str) -> bool:
 
 
 def _extras_roots(policy: SandboxPolicy | Policy, authorized_imports: Sequence[str] | None) -> set[str]:
-    return {entry.split(".", 1)[0] for entry in (*(authorized_imports or ()), *policy.extras)}
+    roots = {entry.split(".", 1)[0] for entry in (*(authorized_imports or ()), *policy.extras)}
+    return roots | {f"_{root}" for root in roots}
 
 
 def _check_dangerous_value(val: Any, authorized_imports: list[str] | None = None) -> None:
@@ -845,6 +938,8 @@ def check_safer_result(result: Any, authorized_imports: list[str] | None = None)
         return
     if result is operator.attrgetter or result is operator.methodcaller:
         raise InterpreterError(f"Forbidden access to operator dispatch type: {getattr(result, '__name__', '')}")
+    if result is sys.modules:
+        raise InterpreterError("Forbidden access to sys.modules")
     if isinstance(result, (importlib.machinery.ModuleSpec, importlib.abc.Loader)):
         raise InterpreterError(f"Forbidden access to module loader/spec: {type(result).__name__}")
     elif isinstance(result, dict) and isinstance(result.get("__spec__"), importlib.machinery.ModuleSpec):
