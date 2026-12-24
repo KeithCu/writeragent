@@ -59,8 +59,8 @@ def _format_blocked_syntax(*, compact: bool) -> str:
 def format_venv_import_policy_for_prompt(*, compact: bool = False) -> str:
     """Sandbox context prefix first, then import rules for LLM prompts."""
     aliases: list[str] = []
-    # List only AUTO_IMPORTS; the WriterAgent-only calc helper that auto_imports() adds
-    # stays importable in the sandbox but is not advertised in prompts.
+    # List only AUTO_IMPORTS; the calc helper that auto_imports() adds is bound in cells
+    # (skipped when absent, as in the compute bundle) and is not advertised in prompts.
     for module_name, import_stmt in AUTO_IMPORTS.items():
         marker = " as "
         if marker in import_stmt:

@@ -725,7 +725,7 @@ Makefile
 
 **Menu order:** LibreOffice addon menus sort by `oor:name`, not XML document order — use sequential names (`M01`, `M02`, …) including separators (`private:separator`). Both products group working commands above an admin block (Settings, OCR settings, Reset Python Session) with **Report bug…** last. LibrePy’s command/admin cluster tracks WriterAgent’s shared actions (no AI/MCP/Debug/Search). WriterAgent keeps two separators (after Extend/Edit, before admin); LibrePy keeps one (before admin). Jupyter notebooks open via **File → Open** (no menu item).
 
-- **`make manifest-core`**: include `scripting` + `vision` `module.yaml` only; exclude `embeddings`.
+- **`make manifest-core`**: generate from `LIBREPY_MANIFEST_MODULES` (`calc`, `core`, `notebook`, `scripting`, `vision`, `writer`); `scripting` and `vision` are the only modules with Settings/config controls, and `embeddings` is excluded.
 - **`make build-core`**: copy/filter files from [`scripts/librepy_bundle_paths.py`](../../scripts/librepy_bundle_paths.py); vendor copy uses `LIBREPY_VENDOR_PACKAGES` (`isodate`, `json_repair`, `latex2mathml`, `mathml_to_latex` only).
 - **`make deploy-core`**: `unopkg` remove WriterAgent, then add `org.extension.librepy`.
 

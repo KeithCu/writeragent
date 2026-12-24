@@ -127,7 +127,7 @@ What a cell holds is not known, so each use converts it: `total + vba.number(r.c
 
 **A helper only where the plain operator would be silently wrong.** `a * b`, `a > b` and `len(s)` stay as they are when both types are known. `vba.mod(a, b)` appears because Python's `%` gives another sign.
 
-**The helper module.** `plugin/scripting/vba.py`: standard library only, no UNO, imported in the generated code as `import writeragent.scripting.vba as vba`, with `plugin.scripting.vba` listed in `PUBLIC_PLUGIN_IMPORTS`. It has to be in both the LibrePy and the compute bundle. The `calc.*` helpers are in neither, so translated code must not depend on them. The one it can borrow later, for `Format`, is [`number_format.py`](../../plugin/scripting/venv/number_format.py), which ships in both.
+**The helper module.** `plugin/scripting/vba.py`: standard library only, no UNO, imported in the generated code as `import writeragent.scripting.vba as vba`, with `plugin.scripting.vba` listed in `PUBLIC_PLUGIN_IMPORTS`. It has to be in both the LibrePy and the compute bundle. The `calc.*` helpers ship in LibrePy but not in the Collabora compute bundle, so translated code must not depend on them. The one it can borrow later, for `Format`, is [`number_format.py`](../../plugin/scripting/venv/number_format.py), which ships in both.
 
 **Style.**
 
@@ -245,7 +245,7 @@ A menu item, **Convert VBA Functions to Python…** ([dialog.py](../../plugin/ca
 
 A reason names the line and the word that caused it. One undo step takes back the cells and the initialization script. A script that was edited since stays as it is.
 
-It ships in WriterAgent first. LibrePy and the compute bundle get the helper module at once, so that converted workbooks run there, and the menu item only if it is wanted.
+It ships in WriterAgent and LibrePy (both the helper module and the menu item). The Collabora compute bundle ships the helper module so converted workbooks run there.
 
 ## 9. How answers are checked
 

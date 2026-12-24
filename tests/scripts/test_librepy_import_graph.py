@@ -437,24 +437,13 @@ def test_librepy_staged_bundle_imports_without_writeragent(tmp_path: Path):
     """Verify that every shipped LibrePy module imports cleanly in an isolated tree."""
     staged = _stage_librepy_bundle(tmp_path)
 
-    # Isolate subprocess to staged tree without editable finder hooks
-    script = r"""
-import sys, types, os, importlib
-from pathlib import Path
+    # Start from the shared staged-tree isolation preamble, then drop site-packages
+    # to mirror LibreOffice's embedded Python (no third-party packages like numpy).
+    script = _STAGED_VENV_PREAMBLE + r"""
+import importlib
+import types
 
-staged = sys.argv[1]
-# Clear editable finder hooks and site-packages to ensure clean hermetic evaluation
-sys.meta_path = [
-    finder for finder in sys.meta_path
-    if "editable" not in finder.__class__.__name__.lower() and "writeragent" not in str(finder).lower()
-]
-sys.path_hooks = [
-    h for h in sys.path_hooks
-    if "editable" not in h.__class__.__name__.lower() and "writeragent" not in str(h).lower()
-]
-sys.path = [staged, os.path.join(staged, "plugin", "lib")] + [
-    p for p in sys.path if "writeragent" not in p and "site-packages" not in p
-]
+sys.path = [p for p in sys.path if "site-packages" not in p]
 
 # Set up UNO mocks in the isolated child process
 uno = types.ModuleType("uno")
@@ -520,7 +509,7 @@ for mod_name in list(sys.modules):
         ):
             _iface(mod_name, attr)
 
-paths = sys.argv[2:]
+paths = sys.argv[3:]
 errors = []
 for p in paths:
     if p.endswith(".py"):
@@ -540,10 +529,11 @@ if errors:
 """
     paths = collect_librepy_plugin_paths(str(_REPO_ROOT))
     assert _NUMPY_VENV_CALC_FUNCTIONS <= set(paths)
-    # These seven venv modules import numpy at top level and only run in the user's venv.
+    # This subprocess drops site-packages from sys.path (so numpy is unavailable), while
+    # the staged venv tests below keep site-packages and exercise these seven modules.
     paths_without_numpy = [p for p in paths if p not in _NUMPY_VENV_CALC_FUNCTIONS]
     proc = subprocess.run(
-        [sys.executable, "-c", script, str(staged), *paths_without_numpy],
+        [sys.executable, "-c", script, str(staged), str(_REPO_ROOT), *paths_without_numpy],
         cwd=str(staged),
         capture_output=True,
         text=True,

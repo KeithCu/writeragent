@@ -388,7 +388,6 @@ The current translator stops after the four worksheet functions. Still unbuilt:
 - **More worksheet functions:** the next names in public code are `Match`, `Min`, `Substitute`, `Transpose`, `Sum`, and `Average`, mostly on a whole range.
 - **Reading cells or sheets that were not passed in:** this unlocks the most remaining functions and is the hard one, because Calc would not know to recalculate when those cells change. Of the 62,000 Enron cells that stay VBA, 33,900 need it.
 - **Collabora Online:** converted workbooks still need the initialization script to reach the Python Compute Service.
-- **LibrePy menu:** the helper ships there so converted workbooks can run; the menu item is WriterAgent-only unless it is wanted later.
 - **Demand today:** in the 2000–2002 company files, 623 (3%) hold a VBA function and 260 (1.2%) call one from a cell. Files from Collabora customers would show how that looks now.
 - **A few answers only Excel can settle:** `Round(2.675, 2)`, some `IsNumeric` forms, and a cell number with decimals such as `r(2.5)`. Until then the translator refuses or gives an error.
 

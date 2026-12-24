@@ -48,7 +48,8 @@ LIBREPY_BUNDLE_DIR = "build/bundle-librepy"
 LIBREPY_EXTENSION_ID = "org.extension.librepy"
 LIBREPY_MANIFEST = "build/generated/_manifest_librepy.py"
 # calc, core, notebook, and writer are listed for menu titles only (SettingsDialog tabs
-# and config_dialog come from scripting and vision); none ship a ModuleBase in LibrePy.
+# and config_dialog come from scripting and vision); LibrePy never runs ModuleLoader,
+# so none of these is initialized as a module.
 LIBREPY_MANIFEST_MODULES: tuple[str, ...] = ("calc", "core", "notebook", "scripting", "vision", "writer")
 
 
