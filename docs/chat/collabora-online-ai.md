@@ -135,7 +135,7 @@ Collabora Online has implemented several robust, structured AI interactions. Sin
 ### 11. Formula Dependency Diagnosis (`.uno:FormulaDepChain`)
 
 *   **Collabora**: `Control.AIChatSidebar.ts` — `fetchFormulaDependencyChain`, `diagnoseFormulaError`, entry `helpfixformulaerror` / formula error menu.
-*   **WriterAgent**: Complement `detect_errors` with UNO dependency JSON → structured user message (appendix K).
+*   **WriterAgent**: `.uno:FormulaDepChain` command values JSON is LibreOfficeKit-only (not exposed on UNO documents), so [`plugin/calc/formula_dep_chain.py`](../../plugin/calc/formula_dep_chain.py) collects precedents via `XFormulaQuery` to complement `detect_errors`; the contextual UI entry → structured user message remains open (appendix K).
 *   **Priority**: P0.
 
 ### 12. Rich Impress Slide DSL (`EditTextObject`, extended `SlideCommands`)
@@ -329,15 +329,13 @@ def apply_approved_formulas(ctx, pairs: list[tuple[str, str]]) -> None:
         undo.close()
 ```
 
-### K. FormulaDepChain Dispatch — not yet in plugin
+### K. FormulaDepChain Diagnosis — UI entry not yet in plugin
+
+`.uno:FormulaDepChain` command values JSON is only available through LibreOfficeKit (`lok::Document::getCommandValues`, `include/vcl/ITiledRenderable.hxx`) and is not exposed on UNO documents, so [`plugin/calc/formula_dep_chain.py`](../../plugin/calc/formula_dep_chain.py) (`fetch_formula_dep_chain`) collects precedents via `XFormulaQuery` instead.
 
 ```python
-def fetch_formula_dep_chain(ctx) -> Any:
-    """Dispatch .uno:FormulaDepChain; return command values JSON for prompt building."""
-    frame = ctx.doc.getCurrentController().getFrame()
-    # Pattern: DispatchHelper or controller.queryDispatch + listener for result
-    # Collabora: browser commandvalues command=.uno:FormulaDepChain
-    ...
+# Collabora: browser commandvalues command=.uno:FormulaDepChain (LibreOfficeKit-only)
+# WriterAgent: plugin/calc/formula_dep_chain.py::fetch_formula_dep_chain (XFormulaQuery)
 
 def build_formula_diagnosis_prompt(dep_chain: dict, cell_address: str, formula: str) -> str:
     return (

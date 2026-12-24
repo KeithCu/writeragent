@@ -26,6 +26,10 @@
   var pendingCode = "";
   var lastSaveSnapshot = null;
   var lastRunSnapshot = null;
+  // Track the text that was run so applyReplyMarkers skips a finished run's markers if a load
+  // during the run replaced the buffer with another script. Kept separate from lastRunSnapshot
+  // because Save during a run (and applyLoadMessage) clears lastRunSnapshot, which would drop
+  // markers for the same script.
   var runCode = null;
   var runBufferReplaced = false;
   var pendingMarkers = [];

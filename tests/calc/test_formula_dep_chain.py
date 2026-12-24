@@ -20,15 +20,15 @@ from plugin.tests.testing_utils import CalcDocStub, CalcSheetStub
 
 def test_fetch_formula_dep_chain_uses_formula_query():
     doc = CalcDocStub()
-    expected = {"source": "formula_query", "precedents": [{"address": "A1"}], "truncated": False}
+    precedents = {"source": "formula_query", "precedents": [{"address": "A1"}], "truncated": False}
 
     with patch(
         "plugin.calc.formula_dep_chain._precedents_via_formula_query",
-        return_value=expected,
+        return_value=dict(precedents),
     ):
         chain = fetch_formula_dep_chain(doc, "A1")
 
-    assert chain == {"source": "formula_query", "precedents": [{"address": "A1"}], "truncated": False, "cell": "A1"}
+    assert chain == {**precedents, "cell": "A1"}
 
 
 @pytest.fixture
