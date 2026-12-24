@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -31,37 +32,39 @@ def _ctx_with_doc(doc: CalcDocStub):
 
 
 def test_is_matching_py_formula_variants():
-    assert is_matching_py_formula('=PY("plt.plot([1, 2])")', "plt.plot([1, 2])")
-    assert is_matching_py_formula('=PYTHON("x = ""hello""")', 'x = "hello"')
-    assert is_matching_py_formula('=PYTHON("x = ""hello""", A1:B10)', 'x = "hello"')
-    assert is_matching_py_formula(
+    doc = CalcDocStub()
+    matches = partial(is_matching_py_formula, sheet=doc.getSheets().getByIndex(0), doc=doc)
+    assert matches('=PY("plt.plot([1, 2])")', "plt.plot([1, 2])")
+    assert matches('=PYTHON("x = ""hello""")', 'x = "hello"')
+    assert matches('=PYTHON("x = ""hello""", A1:B10)', 'x = "hello"')
+    assert matches(
         '=ORG.EXTENSION.WRITERAGENT.PYTHONFUNCTION.PY("plt.figure(); plt.show()")',
         "plt.figure(); plt.show()",
     )
-    assert is_matching_py_formula(
+    assert matches(
         '=ORG.EXTENSION.WRITERAGENT.PYTHONFUNCTION.PY("import matplotlib.pyplot as plt\nplt.show()")',
         "import matplotlib.pyplot as plt\nplt.show()",
     )
-    assert is_matching_py_formula(
+    assert matches(
         '=ORG.COLLABORAOFFICE.SHEET.ADDIN.PYTHONCOMPUTEFUNCTIONS.GETPY("result = 1")',
         "result = 1",
     )
-    assert is_matching_py_formula('{=PY("result = 1")}', "result = 1")
-    assert not is_matching_py_formula('=SUM(A1:A10)', "plt.plot()")
-    assert not is_matching_py_formula('', "plt.plot()")
-    assert not is_matching_py_formula('=PY("plt.plot([1, 2])")', "")
+    assert matches('{=PY("result = 1")}', "result = 1")
+    assert not matches('=SUM(A1:A10)', "plt.plot()")
+    assert not matches('', "plt.plot()")
+    assert not matches('=PY("plt.plot([1, 2])")', "")
     # Shared 30-char prefix must not match a different script.
     code_a = "plt.figure(); plt.plot([1, 2, 3]); plt.title('Sales')"
     code_b = "plt.figure(); plt.plot([1, 2, 3]); plt.title('Costs')"
     assert code_a[:30] == code_b[:30]
-    assert not is_matching_py_formula(f'=PY("{code_a}")', code_b)
+    assert not matches(f'=PY("{code_a}")', code_b)
     # Tail after call, tail inside call, and heads not in _PY_CALLS do not match.
-    assert not is_matching_py_formula('=PY("x")+1', "x")
-    assert not is_matching_py_formula('=PY("x"+1)', "x")
-    assert not is_matching_py_formula('=GETPY("x")', "x")
-    assert not is_matching_py_formula('=ORG.EXTENSION.OTHER.FOO.PY("x")', "x")
+    assert not matches('=PY("x")+1', "x")
+    assert not matches('=PY("x"+1)', "x")
+    assert not matches('=GETPY("x")', "x")
+    assert not matches('=ORG.EXTENSION.OTHER.FOO.PY("x")', "x")
     long_code = "result = '" + "a" * 1500 + "'"
-    assert is_matching_py_formula(PyFormula.compose(long_code, []), long_code)
+    assert matches(PyFormula.compose(long_code, []), long_code)
 
 
 def test_locate_memo_reuses_result_inside_bind():
