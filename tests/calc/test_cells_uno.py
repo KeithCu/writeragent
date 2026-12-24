@@ -1300,7 +1300,7 @@ def test_protected_sheet_allowed_edits_and_hide_all_uno(ctx, doc):
     unlocked.IsHidden = False
     unlocked.IsFormulaHidden = False
     sheet.getCellRangeByName("A2:B4").setPropertyValue("CellProtection", unlocked)
-    sheet.getCellRangeByName("D1").setPropertyValue("CellProtection", unlocked)
+    sheet.getCellRangeByName("D1:D3").setPropertyValue("CellProtection", unlocked)
 
     hide_all = sheet.getCellRangeByName("C1").getPropertyValue("CellProtection")
     hide_all.IsLocked = False
@@ -1358,10 +1358,17 @@ def test_protected_sheet_allowed_edits_and_hide_all_uno(ctx, doc):
         assert formula_hidden_res["status"] == "ok", formula_hidden_res
         assert sheet.getCellByPosition(2, 1).getFormula() == ""
 
-        # 4. Array formula into an unlocked cell answers CELLS_PROTECTED when scratch cells are locked.
+        # 4. Array formula into a single unlocked cell answers CELLS_PROTECTED when scratch cells are locked,
+        #    while an explicit multi-cell unlocked range writes the array formula with a size-check warning.
         arr_res = _execute_calc_tool(doc, ctx, "write_range", {"range": ["D1"], "values": "=SORT(B2:B4)"})
         assert arr_res["status"] == "error" and arr_res["code"] == "CELLS_PROTECTED", arr_res
         assert "Sheet1" in arr_res["message"] and "sheet_protect" in arr_res["message"], arr_res
+
+        arr_explicit = _execute_calc_tool(doc, ctx, "write_range", {"range": ["D1:D3"], "values": "=SORT(B2:B4)"})
+        assert arr_explicit["status"] == "ok", arr_explicit
+        assert "rows" not in arr_explicit and "cols" not in arr_explicit, arr_explicit
+        assert arr_explicit.get("warning"), arr_explicit
+        assert sheet.getCellRangeByName("D1:D3").getDataArray() == ((1.0,), (2.0,), (3.0,))
 
         # 5. replace_cells with all_sheets replaces on unprotected sheets and warns about protected ones.
         rep_res = _execute_calc_tool(

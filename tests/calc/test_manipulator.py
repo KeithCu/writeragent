@@ -1459,6 +1459,7 @@ def test_delete_structure_confirm_without_undo_does_not_promise_ctrl_z():
     doc.getUndoManager.return_value.isLocked.return_value = True
     sheet = MagicMock()
     sheet.getName.return_value = "Sheet1"
+    sheet.getRows.return_value.getCount.return_value = 1048576
     sheets = doc.getSheets.return_value
     sheets.getCount.return_value = 1
     sheets.getByIndex.return_value = sheet
@@ -1491,6 +1492,7 @@ def test_delete_structure_failed_rollback_keeps_refs_details():
     doc.getUndoManager.return_value = fake_undo
     sheet = MagicMock()
     sheet.getName.return_value = "Sheet1"
+    sheet.getRows.return_value.getCount.return_value = 1048576
     sheets = doc.getSheets.return_value
     sheets.getCount.return_value = 1
     sheets.getByIndex.return_value = sheet
@@ -1846,6 +1848,7 @@ def test_structure_mutate_translates_protected_runtime_exception() -> None:
     sheet = MagicMock()
     sheet.getName.return_value = "Locked"
     sheet.isProtected.return_value = True
+    sheet.getRows.return_value.getCount.return_value = 1048576
     sheet.getRows.return_value.insertByIndex.side_effect = RuntimeException()
     manipulator = CellManipulator(MagicMock())
 
@@ -1870,3 +1873,23 @@ def test_structure_mutate_translates_protected_runtime_exception() -> None:
     with pytest.raises(_Disposed):
         manipulator.insert_structure("rows", 2, count=1, sheet=sheet)
     sheet.isProtected.assert_not_called()
+
+
+def test_structure_mutate_refuses_range_past_sheet_end_even_when_protected() -> None:
+    sheet = MagicMock()
+    sheet.getName.return_value = "Form"
+    sheet.isProtected.return_value = True
+    sheet.getRows.return_value.getCount.return_value = 1048576
+    manipulator = CellManipulator(MagicMock())
+
+    with pytest.raises(CalcError) as ins_exc:
+        manipulator.insert_structure("rows", 1048576, count=5, sheet=sheet)
+    assert ins_exc.value.code == "INVALID_PARAM"
+    assert "last row" in str(ins_exc.value)
+    sheet.getRows.return_value.insertByIndex.assert_not_called()
+
+    with pytest.raises(CalcError) as del_exc:
+        manipulator._structure_mutate("rows", 1048576, 5, insert=False, sheet=sheet)
+    assert del_exc.value.code == "INVALID_PARAM"
+    assert "last row" in str(del_exc.value)
+    sheet.getRows.return_value.removeByIndex.assert_not_called()
