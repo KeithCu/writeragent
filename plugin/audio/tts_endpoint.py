@@ -219,7 +219,7 @@ def _post_audio_speech(
 ) -> tuple[bytes | None, str, int, str]:
     """Execute the HTTP request, returning (audio_bytes, content_type, code, error_body)."""
     # Read budget only. Connect stays on the shared short timeout inside sync_request.
-    read_timeout = float(config.get_config("request_timeout"))
+    read_timeout = config.get_config("request_timeout")
 
     data = json.dumps(payload).encode("utf-8")
     try:

@@ -791,7 +791,7 @@ class TestHasNativeVision:
                 assert mock_sync.call_count == 1
                 url = mock_sync.call_args.args[0]
                 headers = mock_sync.call_args.kwargs["headers"]
-                assert url == "https://api.anthropic.com/v1/models"
+                assert url == "https://api.anthropic.com/v1/models?limit=1000"
                 assert headers.get("x-api-key") == "sk-ant-test"
                 assert "anthropic-version" in headers
 

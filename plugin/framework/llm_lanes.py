@@ -52,10 +52,9 @@ def llm_request_lane(timeout: float | None = None, status_callback: Callable[[st
     starting. The lock is not reentrant, so acquiring it from the callback
     deadlocks. Callers only enqueue a status item or log.
     """
-    if timeout is None:
-        timeout = float(config.get_config("request_timeout"))
+    wait_seconds: float = config.get_config("request_timeout") if timeout is None else timeout
 
-    deadline = time.monotonic() + timeout
+    deadline = time.monotonic() + wait_seconds
     notified_status = False
 
     while True:
@@ -64,8 +63,8 @@ def llm_request_lane(timeout: float | None = None, status_callback: Callable[[st
             raise BlockingWaitStopped("stopped")
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            log.warning("llm_request_lane timed out after %ss waiting for LLM lock", timeout)
-            raise TimeoutError("Timed out waiting for LLM request lane lock after %ss" % timeout)
+            log.warning("llm_request_lane timed out after %ss waiting for LLM lock", wait_seconds)
+            raise TimeoutError("Timed out waiting for LLM request lane lock after %ss" % wait_seconds)
         if _LLM_REQUEST_LOCK.acquire(timeout=min(_LLM_LANE_POLL_SEC, remaining)):
             break
         if not notified_status and status_callback is not None:

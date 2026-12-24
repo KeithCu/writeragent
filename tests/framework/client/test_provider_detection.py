@@ -30,6 +30,9 @@ def test_is_local_host():
 @pytest.mark.parametrize(
     ("host", "expected"),
     [
+        ("localhost.", True),
+        ("127.0.0.1.", True),
+        ("example.com.", False),
         ("127.1", True),
         ("2130706433", True),
         ("0x7f000001", True),

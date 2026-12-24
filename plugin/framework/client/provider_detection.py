@@ -103,8 +103,9 @@ def is_local_host(host: str) -> bool:
 
     Falls back to ``socket.inet_aton`` for legacy IPv4 spellings (``127.1``,
     ``2130706433``, ``0x7f000001``, octal) without performing DNS lookups.
+    One trailing dot (the DNS root, ``localhost.``) is ignored, as resolvers do.
     """
-    host = (host or "").strip().lower()
+    host = (host or "").strip().lower().removesuffix(".")
     if not host:
         return False
     if host in ("localhost", "ip6-localhost", "host.docker.internal"):

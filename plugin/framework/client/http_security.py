@@ -155,7 +155,8 @@ def apply_redirect(
     301/302/303 turn a non-GET/HEAD into GET and drop the body. 307/308 keep
     the method and body. Secret headers are dropped when the host changes.
     Only http and https targets are followed. Redirects from a non-local host
-    to a local, LAN, or link-local host are refused to prevent SSRF. A bad port
+    to a local, LAN, or link-local host are refused to prevent SSRF, and so is
+    any target whose host is not ASCII. A bad port
     or an unmatched bracket URL is ``NetworkError``.
     """
     loc = (location or "").strip()
@@ -176,6 +177,10 @@ def apply_redirect(
     if scheme not in ("http", "https"):
         return None
     if not parsed.hostname:
+        return None
+    # getaddrinfo folds Unicode spellings (``127.0.0.\u00b9``, ``l\u00bacalhost``) to
+    # loopback, but is_local_host reads the raw text and would call them public.
+    if not parsed.hostname.isascii():
         return None
     # Local import breaks the cycle with provider_detection (which imports log_target from here).
     from plugin.framework.client.provider_detection import is_local_host
