@@ -228,22 +228,31 @@ def _scan_markup(
         yield text[run_start:], None
 
 
-@deal.post(lambda result: isinstance(result, str))
-def escape_prose_angle_brackets(text: str) -> str:
-    """Escape prose angle brackets while preserving valid HTML tags."""
-    # crosshair: off
+def _rewrite_prose_angle_brackets(text: str, lt: str, gt: str) -> str:
     if not text or "<" not in text:
         return text
 
     out: list[str] = []
     for run, tag in _scan_markup(text):
         if tag is None:
-            out.append("&lt;" + run[1:] if run.startswith("<") else run)
+            out.append(lt + run[1:] if run.startswith("<") else run)
         elif tag.is_real:
             out.append(run)
         else:
-            out.append("&lt;" + run[1:-1] + "&gt;")
+            out.append(lt + run[1:-1] + gt)
     return "".join(out)
+
+
+@deal.post(lambda result: isinstance(result, str))
+def escape_prose_angle_brackets(text: str) -> str:
+    """Escape prose angle brackets while preserving valid HTML tags."""
+    # crosshair: off
+    return _rewrite_prose_angle_brackets(text, "&lt;", "&gt;")
+
+
+def mask_prose_angle_brackets(text: str) -> str:
+    """Replace prose angle brackets with ``_`` while keeping string length and real HTML tags unchanged."""
+    return _rewrite_prose_angle_brackets(text, "_", "_")
 
 
 class StreamingHTMLStripper:

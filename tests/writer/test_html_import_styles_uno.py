@@ -934,6 +934,16 @@ def test_block_own_alignment_survives_formatted_target_without_shifting_later_sl
             {"l2": 1, "c": 3},
         ),
         (
+            "pre_prose_lt_search_no_shift",
+            _seed_standard,
+            {
+                "target": "search",
+                "old_content": "Old",
+                "content": '<pre>for (int i=0; i<n; ++i)\n    sum += i;</pre><p align="center">c</p>',
+            },
+            {"    sum += i;": None, "c": 3},
+        ),
+        (
             "bare_text_no_shift",
             _seed_standard,
             {"target": "full_document", "content": 'Intro<h1 align="center">T</h1>'},
@@ -953,15 +963,14 @@ def test_block_own_alignment_survives_formatted_target_without_shifting_later_sl
             else:
                 assert got == want, (label, para_text, by_text)
 
-    # A multi-line <pre> must not shift data-lo-style onto its own continuation line.
-    _seed_standard()
-    style_res = tool.execute(
-        tctx,
-        target="search",
-        old_content="Old",
-        content='<pre>l1\nl2</pre><p data-lo-style="Heading1">c</p>',
-    )
-    assert style_res["status"] == "ok", style_res
-    styles_by_text = {p.getString(): p.getPropertyValue("ParaStyleName") for p in body_paragraphs(text)}
-    assert styles_by_text["l2"] == "Preformatted Text", styles_by_text
-    assert styles_by_text["c"] == "Heading 1", styles_by_text
+    # A multi-line <pre> (including unspaced < placeholders) must not shift data-lo-style onto its continuation line.
+    for pre_html, line2 in (
+        ('<pre>l1\nl2</pre><p data-lo-style="Heading1">c</p>', "l2"),
+        ('<pre>Usage:\n<file></pre><p data-lo-style="Heading1">c</p>', "<file>"),
+    ):
+        _seed_standard()
+        style_res = tool.execute(tctx, target="search", old_content="Old", content=pre_html)
+        assert style_res["status"] == "ok", (pre_html, style_res)
+        styles_by_text = {p.getString(): p.getPropertyValue("ParaStyleName") for p in body_paragraphs(text)}
+        assert styles_by_text[line2] == "Preformatted Text", (pre_html, styles_by_text)
+        assert styles_by_text["c"] == "Heading 1", (pre_html, styles_by_text)

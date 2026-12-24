@@ -1510,6 +1510,8 @@ def test_block_slot_insert_offsets():
         "<pre>l1\nl2</pre><p>c</p>",
         "<pre><code>l1\nl2\n</code></pre><p>c</p>",
         r"<pre>l1\nl2</pre><p>c</p>",
+        "<pre>for (int i=0; i<n; ++i)\n    sum += i;</pre><p>c</p>",
+        "<pre>Usage:\n<file></pre><p>c</p>",
     ):
         pre_offsets, pre_table = block_slot_insert_offsets(pre_html)
         assert pre_table is False, pre_html
@@ -1519,6 +1521,12 @@ def test_block_slot_insert_offsets():
             pre_html,
             pre_offsets,
         )
+
+    # Unspaced prose < inside <pre> must not swallow </pre> into a following transparent <div>.
+    pre_div_html = "<pre>if (x<y) return;</pre><div>a\nb\nc</div><p>d</p>"
+    pre_div_offsets, pre_div_table = block_slot_insert_offsets(pre_div_html)
+    assert pre_div_table is False
+    assert [pre_div_html[pos : pos + 1] if pos is not None else None for pos in pre_div_offsets] == ["i", "a", "d"]
 
 
 def test_fill_host_styles_names_only_plain_blocks() -> None:
@@ -1636,6 +1644,11 @@ def test_extract_block_lo_styles_records_block_alignment() -> None:
         ('<ul><li><pre>l1\nl2</li><li><p align="center">c</p></li></ul>', [None, None, "center"]),
         (r'<pre>l1\nl2</pre><p align="center">c</p>', [None, None, "center"]),
         (r'<pre>l1&#92;nl2</pre><p align="center">c</p>', [None, "center"]),
+        ('<pre>for (int i=0; i<n; ++i)\n    sum += i;</pre><p align="center">c</p>', [None, None, "center"]),
+        ('<pre>if (x<y)\n    return;</pre><p align="center">c</p>', [None, None, "center"]),
+        ('<pre>Map<String,\nInteger> m;</pre><p align="center">c</p>', [None, None, "center"]),
+        ('<pre>Usage:\n<file></pre><p align="center">c</p>', [None, None, "center"]),
+        ('<pre>if (x<y) return;</pre><div>a\nb\nc</div><p align="center">d</p>', [None, None, "center"]),
     )
     for sample, expected_align in pre_cases:
         assert [r.align for r in extract(sample).records] == expected_align, sample

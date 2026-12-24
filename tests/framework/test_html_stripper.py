@@ -22,6 +22,7 @@ from plugin.framework.deal_shim import DEAL_MAX_HTML_CHUNK
 from plugin.framework.html_stripper import (
     StreamingHTMLStripper,
     html_to_search_text,
+    mask_prose_angle_brackets,
     strip_html_tags,
     text_has_real_html_tag,
 )
@@ -353,6 +354,19 @@ def test_escape_prose_angle_brackets():
     assert escape_prose_angle_brackets("2 < 3") == "2 &lt; 3"
     assert escape_prose_angle_brackets("4 > 1") == "4 > 1"
     assert escape_prose_angle_brackets("") == ""
+
+
+def test_mask_prose_angle_brackets():
+    for sample, expected in (
+        ("<pre>for (int i=0; i<n; ++i)\n    sum += i;</pre>", "<pre>for (int i=0; i_n; ++i)\n    sum += i;</pre>"),
+        ("<pre>Usage:\n<file></pre><p>c</p>", "<pre>Usage:\n_file_</pre><p>c</p>"),
+        ("<pre>Map<String,\nInteger> m;</pre>", "<pre>Map_String,\nInteger_ m;</pre>"),
+        ("<b>x</b>", "<b>x</b>"),
+        ("", ""),
+    ):
+        masked = mask_prose_angle_brackets(sample)
+        assert masked == expected
+        assert len(masked) == len(sample)
 
 
 class TestTextHasRealHtmlTag:

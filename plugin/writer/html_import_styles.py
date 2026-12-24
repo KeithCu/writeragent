@@ -31,7 +31,7 @@ from plugin.framework.errors import (
     similar_names,
     uno_read,
 )
-from plugin.framework.html_stripper import escape_prose_angle_brackets
+from plugin.framework.html_stripper import escape_prose_angle_brackets, mask_prose_angle_brackets
 from plugin.framework.uno_context import supports_service
 
 from . import html_export, html_ruby, xhtml_style_postprocess as xhtml_post
@@ -790,8 +790,9 @@ def block_slot_insert_offsets(html: str) -> tuple[list[int | None], bool]:
     inside that block (and moved to its end by ``image_placeholders._move_at_paragraph_markers``).
     Self-closing, ``<hr>``, and continuation ``<pre>``-line slots hold ``None`` so later paragraph indices stay aligned.
     """
-    finder = _BlockSlotOffsetFinder(html)
-    finder.feed(html)
+    masked = mask_prose_angle_brackets(html)
+    finder = _BlockSlotOffsetFinder(masked)
+    finder.feed(masked)
     finder.close()
     return finder.offsets, finder.saw_table
 
@@ -1199,7 +1200,7 @@ def extract_block_lo_styles(html: str, *, track_lists: bool = False) -> Extracte
     ):
         return ExtractedBlockStyles(html, [], [])
     ex = _BlockLoStyleExtractor()
-    ex.feed(html)
+    ex.feed(escape_prose_angle_brackets(html))
     ex.close()
     # StarWriter import makes no paragraph for an empty block, so its slot would push every later
     # style one paragraph down. Trailing empty slots have nothing after them to push.
