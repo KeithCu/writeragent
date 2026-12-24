@@ -5,7 +5,7 @@
 # it under the terms of the GNU General Public License as published by
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
-"""Venv worker sandbox: path setup for vendored smolagents + LocalPythonExecutor.
+"""Venv worker sandbox: path setup for vendored smolagents + CompiledPythonExecutor.
 
 Used by worker_harness.py (venv child adds repo root to sys.path for ``plugin.*`` imports).
 Import policy is default-allow plus overrides against a short blocklist—no find_spec pre-checks.
@@ -41,7 +41,6 @@ if TYPE_CHECKING:
 from plugin.contrib.smolagents.local_python_executor import (
     ExecutionTimeoutError,
     InterpreterError,
-    LocalPythonExecutor,
     SANDBOX_POLICY_CONTEXT,
     USER_CODE_FILE,
     finalize_thread_pool_timeout,
@@ -93,7 +92,7 @@ log = logging.getLogger(__name__)
 
 install_alias_authorizer()
 
-# ``LocalPythonExecutor.timeout()`` needs an int ≥ 1.
+# ``lpe.timeout()`` needs an int ≥ 1.
 # ``child_runtime.Deadline.run_for()`` returns a float; ceil with a one-second floor matches alarm semantics.
 _EXECUTOR_ALARM_MIN_SEC = 1.0
 _MAX_ISOLATED_INIT_SNAPSHOTS = 32
@@ -102,7 +101,7 @@ _INIT_SCRIPT_FILE = "<init script>"
 
 @dataclass
 class SessionRecord:
-    executor: LocalPythonExecutor | None = None
+    executor: CompiledPythonExecutor | None = None
     init_script_hash: str | None = None
     # What the init script left in its state, by name. Its functions can rebind those names later.
     init_state: dict[str, Any] | None = None
@@ -149,7 +148,7 @@ class SessionStore:
             cell_rec.seeded_digest = None
             self._maybe_drop_record(cell_key)
 
-    def executor(self, session_id: str) -> LocalPythonExecutor | None:
+    def executor(self, session_id: str) -> CompiledPythonExecutor | None:
         with self._lock:
             rec = self._records.get(SessionKey.parse(session_id))
             return rec.executor if rec else None
@@ -224,7 +223,7 @@ class SessionStore:
         session_id: str,
         *,
         policy: SandboxPolicy,
-    ) -> tuple[LocalPythonExecutor, bool]:
+    ) -> tuple[CompiledPythonExecutor, bool]:
         with self._lock:
             key = SessionKey.parse(session_id)
             self._drop_if_policy_mismatch_unlocked(key, policy)
@@ -356,8 +355,8 @@ def _install_timeout_context_pool() -> None:
     sees the session ``run_sandboxed_code`` just set. The vendored file stays
     unchanged; it must keep using that module global.
 
-    That fallback thread cannot be killed. The _Ops deadline stops
-    pure-Python AST execution on timeout, but a blocked C call in the thread
+    That fallback thread cannot be killed. The engine's deadline check stops
+    pure-Python code on timeout, but a blocked C call in the thread
     still runs until it returns; host IPC kill remains the stop for a call that never returns.
     """
     class _ContextThreadPoolExecutor(ThreadPoolExecutor):
@@ -370,7 +369,7 @@ def _install_timeout_context_pool() -> None:
     # over a class object ("Cannot assign to a type").
     setattr(lpe, "ThreadPoolExecutor", _ContextThreadPoolExecutor)
 
-    # On the thread-pool fallback (Windows / non-main thread), evaluate_python_code
+    # On the thread-pool fallback (Windows / non-main thread), compiled_executor.evaluate
     # calls lpe.finalize_thread_pool_timeout() before re-raising ExecutionTimeoutError,
     # which blocks up to timeout_sec + 2s and would exceed the host's read grace.
     # When worker_harness defers finalization, let the frame write first and drain after.
@@ -413,7 +412,7 @@ def _host_scoped_dir(bindings: dict[str, Any] | None) -> str | None:
     return None
 
 
-def _inject_session_duckdb(executor: LocalPythonExecutor) -> None:
+def _inject_session_duckdb(executor: CompiledPythonExecutor) -> None:
     """Bind ``session_duckdb`` / ``run_sql`` / ``invalidate_session_tables`` / ``query_folder_df`` when DuckDB helpers ship.
 
     LibrePy and the compute bundle ship this file without ``venv/duckdb_sql.py``, hence the
@@ -442,9 +441,9 @@ _INIT_STATE_SKIP_KEYS = frozenset(_CELL_OWNED_NAMES)
 class CellNamespace:
     """Namespace builder for sandboxed execution: fresh, seed, bind."""
 
-    executor: LocalPythonExecutor
+    executor: CompiledPythonExecutor
 
-    def __init__(self, executor: LocalPythonExecutor) -> None:
+    def __init__(self, executor: CompiledPythonExecutor) -> None:
         self.executor = executor
 
     @classmethod
@@ -722,7 +721,7 @@ def _scan_user_code(code_str: str) -> tuple[set[str], set[str]] | None:
                     visit(comp.iter)
                 continue
             # ``result: int`` does not store when there is no value; do not
-            # walk the annotation either (evaluate_annassign skips it).
+            # walk the annotation either (the engine does not evaluate it).
             if isinstance(child, ast.AnnAssign) and child.value is None:
                 continue
             if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store):
@@ -762,7 +761,7 @@ def _module_binds_name(code: str, name: str) -> bool:
     return scanned is not None and name in scanned[0]
 
 
-def inject_auto_imports(executor: LocalPythonExecutor, code: str) -> None:
+def inject_auto_imports(executor: CompiledPythonExecutor, code: str) -> None:
     """Inject auto imports into executor state if not already bound or imported in code."""
     bindings: dict[str, Any] = {}
     for module_name, alias, _import_stmt in _missing_auto_imports(code):
@@ -848,12 +847,11 @@ def _capture_open_figures_payload() -> tuple[dict[str, Any] | None, str]:
 
 def _new_executor(
     policy: SandboxPolicy,
-) -> LocalPythonExecutor:
+) -> CompiledPythonExecutor:
     # open must be in static_tools; pass in additional_functions so send_tools keeps it.
     additional_functions = {"open": open} if policy.files else None
     # timeout_seconds uses the vendored default until _arm_alarm writes it before each run.
-    engine = CompiledPythonExecutor if policy.compiled else LocalPythonExecutor
-    executor = engine(
+    executor = CompiledPythonExecutor(
         additional_authorized_imports=policy_allowlist(policy),
         additional_functions=additional_functions,
     )
@@ -868,8 +866,7 @@ def _snapshot_init_bindings(init_session_id: str) -> dict[str, Any]:
     executor = SESSIONS.executor(init_session_id)
     if executor is None:
         return {}
-    # The '_' prefix test also keeps executor bookkeeping (__name__, _print_outputs,
-    # _operations_count) out of the next cell.
+    # The '_' prefix test also keeps __name__ out of the next cell.
     return {
         key: value
         for key, value in executor.state.items()
@@ -912,7 +909,7 @@ def _copy_isolated_seed_value(value: Any) -> Any:
 
 
 def _seed_executor_from_init(
-    executor: LocalPythonExecutor,
+    executor: CompiledPythonExecutor,
     init_session_id: str,
     *,
     copy_values: bool = False,
@@ -964,7 +961,7 @@ def _time_left(deadline: float) -> float:
     return max(deadline - time.monotonic(), 0.0)
 
 
-def _arm_alarm(executor: LocalPythonExecutor, deadline: float, timeout_sec: int) -> dict[str, Any] | None:
+def _arm_alarm(executor: CompiledPythonExecutor, deadline: float, timeout_sec: int) -> dict[str, Any] | None:
     """Sole writer of executor.timeout_seconds before each init and cell run; returns the budget-spent error when the deadline has passed."""
     left = deadline - time.monotonic()
     if left <= 0:
@@ -1023,12 +1020,12 @@ def _ensure_init_executed(
     return None
 
 
-def _inject_excel_xl(executor: LocalPythonExecutor, ranges: tuple[Any, ...] | None = None) -> None:
+def _inject_excel_xl(executor: CompiledPythonExecutor, ranges: tuple[Any, ...] | None = None) -> None:
     """Inject binding-only Excel ``xl()`` closed over *ranges* (may be empty)."""
     executor.send_variables({"xl": make_xl(ranges)})
 
 
-def _inject_data(executor: LocalPythonExecutor, data: Any | None) -> tuple[Any, ...]:
+def _inject_data(executor: CompiledPythonExecutor, data: Any | None) -> tuple[Any, ...]:
     """Inject ``ranges`` (always a list) and polymorphic ``data``.
 
     * One formula arg: ``data`` is that ``CalcRange``; ``ranges == [data]``.
@@ -1058,7 +1055,7 @@ def _inject_data(executor: LocalPythonExecutor, data: Any | None) -> tuple[Any, 
     return ranges
 
 
-def _inject_bindings(executor: LocalPythonExecutor, bindings: dict[str, Any] | None) -> None:
+def _inject_bindings(executor: CompiledPythonExecutor, bindings: dict[str, Any] | None) -> None:
     """Inject host-provided named values (e.g. selected image bytes) into the sandbox namespace."""
     if not bindings:
         return
@@ -1089,11 +1086,11 @@ def _ensure_mpl_agg() -> None:
             _MPL_AGG_FAILED = True
 
 
-def _sync_custom_tools(executor: LocalPythonExecutor) -> None:
+def _sync_custom_tools(executor: CompiledPythonExecutor) -> None:
     """Copy user callables from state into custom_tools for named-library eval.
 
-    ``evaluate_name`` and ``evaluate_call`` read ``executor.state`` before
-    ``custom_tools``, so the cell itself finds a ``def`` without this copy.
+    A script looks a name up in ``executor.state`` before ``custom_tools``, so
+    the cell itself finds a ``def`` without this copy.
     Named libraries evaluate with a fresh state and read ``custom_tools`` when
     called, so a later ``def`` replaces the earlier copy and a cached library
     calls the newest helper from the next cell on.
@@ -1354,7 +1351,7 @@ def _with_fix_hint(message: str) -> tuple[str, str]:
 
 
 def _fail_cell(
-    executor: LocalPythonExecutor,
+    executor: CompiledPythonExecutor,
     prior_result: Any,
     message: str,
     *,
@@ -1401,7 +1398,7 @@ def cell_rebound_result(code: str, prior: Any, current: Any) -> bool:
 
 
 def _run_on_executor(
-    executor: LocalPythonExecutor,
+    executor: CompiledPythonExecutor,
     code: str,
     *,
     timeout_sec: int,
@@ -1443,12 +1440,10 @@ def _run_on_executor(
     try:
         token = bind_named_scripts_executor(executor)
         try:
-            if isinstance(executor, CompiledPythonExecutor):
-                executor.deadline = deadline
+            executor.deadline = deadline
             code_output = executor(code, filename=filename)
         finally:
-            if isinstance(executor, CompiledPythonExecutor):
-                executor.deadline = None
+            executor.deadline = None
             # Reset with the token from bind. A leftover ContextVar is the
             # previous cell's executor on this thread.
             reset_named_scripts_executor(token)
@@ -1499,7 +1494,7 @@ def _run_on_executor(
             "stdout": stdout,
         }
     except UserStopped as e:
-        # UserStopped is BaseException, so evaluate_try does not swallow it.
+        # UserStopped is BaseException, so a script's ``except Exception`` does not swallow it.
         # Wrapping host USER_STOPPED in RuntimeError lets the script keep
         # issuing wa.* calls after Stop.
         return _fail_cell(executor, prior_result, str(e) or "Stopped by user.", code="USER_STOPPED", deadline=deadline)
@@ -1553,7 +1548,7 @@ def _run_on_executor(
         )
 
 
-def _restore_prior_result(executor: LocalPythonExecutor, prior_result: Any) -> None:
+def _restore_prior_result(executor: CompiledPythonExecutor, prior_result: Any) -> None:
     """Drop a failed cell's partial ``result``; keep the last successful assignment."""
     if prior_result is _RESULT_MISSING:
         executor.state.pop("result", None)
@@ -1566,7 +1561,7 @@ def run_sandboxed_code(
     *,
     force: ForceBinary = "auto",
 ) -> dict[str, Any]:
-    """Run ``req.code`` in CompiledPythonExecutor, or in LocalPythonExecutor when the policy asks for it.
+    """Run ``req.code`` in a ``CompiledPythonExecutor``.
 
     Without ``req.session_id``, each call uses a new namespace. With ``req.session_id``,
     reuse one executor per id (shared kernel / workbook session).
@@ -1596,7 +1591,6 @@ def run_sandboxed_code(
             files=bool(policy_dict.get("files", False)),
             os_=bool(policy_dict.get("os", False)),
             extra=parse_extra_modules(raw_extra),
-            compiled=bool(policy_dict.get("compiled", True)),
         )
     except ValueError as e:
         return error_result(message=str(e), stdout="")

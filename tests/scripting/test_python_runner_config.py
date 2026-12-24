@@ -50,5 +50,4 @@ def test_run_python_script_receives_sandbox_policy(
             "files": expected_files,
             "os": allow_os,
             "extra_modules": "extra_pkg",
-            "compiled": False,
         }

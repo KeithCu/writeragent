@@ -27,8 +27,6 @@ from plugin.scripting.venv.venv_sandbox import (
 )
 from tests.scripting.sandbox_support import refuse_sigalrm, sandbox_run
 
-pytestmark = pytest.mark.usefixtures("both_engines")
-
 
 @pytest.fixture(autouse=True)
 def _reset_abandoned_timeout() -> Any:

@@ -22,8 +22,8 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
 from plugin.contrib.smolagents.local_python_executor import (
+    BASE_SYNTAX,
     PHYSICAL_LINE_END_RE,
-    _HANDLERS,
     is_forbidden_dunder_attribute,
 )
 from plugin.framework.deal_shim import (
@@ -37,7 +37,7 @@ from plugin.scripting.sandbox_imports import import_authorized
 
 def _deal_sandbox_imports_ok_pytest(authorized_imports: object) -> bool:
     # Production passes the executor's authorized_imports, a list:
-    # BASE_BUILTIN_MODULES plus policy_allowlist extras (vendored local_python_executor).
+    # BASE_BUILTIN_MODULES plus policy_allowlist extras (CompiledPythonExecutor.__init__).
     if not isinstance(authorized_imports, (list, tuple)):
         return False
     return all(isinstance(x, str) and "\0" not in x and str_bounded(x, DEAL_MAX_TOKEN) for x in authorized_imports)
@@ -75,7 +75,7 @@ def validate_sandbox_ast(
 ) -> tuple[str, int | None] | None:
     """Return ``(error_message, lineno)`` if *module* violates sandbox policy, else ``None``.
 
-    *extra_syntax* is what the calling engine runs beyond the walker's ``_HANDLERS``.
+    *extra_syntax* is what the calling engine runs beyond ``BASE_SYNTAX``.
     """
     # AST walk on a symbolic module hangs deep check.
     # crosshair: off
@@ -84,12 +84,12 @@ def validate_sandbox_ast(
     for node in ast.walk(module):
         if isinstance(node, (ast.stmt, ast.expr)):
             node_type = type(node)
-            if node_type not in _HANDLERS and node_type not in extra_syntax:
+            if node_type not in BASE_SYNTAX and node_type not in extra_syntax:
                 lineno = node.lineno
                 return f"{node.__class__.__name__} is not supported on line {lineno}.", lineno
         elif not isinstance(node, _HELPER_NODES):
-            # Type parameters (``class A[T, U = expr]``) hold expressions that neither engine rewrites or
-            # checks, and CPython runs them. Refusing every other class also covers what a later Python adds.
+            # Type parameters (``class A[T, U = expr]``) hold expressions that the engine does not rewrite or
+            # check, and CPython runs them. Refusing every other class also covers what a later Python adds.
             # The nodes without a line number (``match_case``) come after their refused statement.
             # A helper node added by a later Python version may carry no line number.
             helper_lineno: int | None = getattr(node, "lineno", None)
@@ -141,7 +141,7 @@ _cache: OrderedDict[str, HotEntry] = OrderedDict()
 
 @functools.cache
 def _fingerprint(names: tuple[str, ...]) -> str:
-    # LocalPythonExecutor.authorized_imports is a set union, so order is not
+    # CompiledPythonExecutor.authorized_imports is a set union, so order is not
     # the policy. Sort and dedupe or the same allowlist misses the cache.
     # Names are joined with newline. A newline or NUL in a name would alias
     # two allowlists; test_blocked_entries_fit_cache_key locks that out.

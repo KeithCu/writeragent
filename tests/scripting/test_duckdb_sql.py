@@ -33,9 +33,6 @@ from plugin.scripting.venv.duckdb_sql import (
 )
 
 
-pytestmark = pytest.mark.usefixtures("both_engines")
-
-
 def _write_csv(path: Path, content: str) -> None:
     path.write_text(textwrap.dedent(content).strip() + "\n")
 

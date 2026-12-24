@@ -96,7 +96,6 @@ _FILE_WRAPPER_CASES = [
 ]
 
 
-@pytest.mark.usefixtures("both_engines")
 @pytest.mark.parametrize(("case_id", "template", "expected"), _FILE_WRAPPER_CASES, ids=[c[0] for c in _FILE_WRAPPER_CASES])
 def test_stdlib_file_wrappers_gated_by_audit_hook(case_id: str, template: str, expected: Any, tmp_path: pathlib.Path) -> None:
     fixtures = _write_file_wrapper_fixtures(tmp_path)
@@ -110,7 +109,6 @@ def test_stdlib_file_wrappers_gated_by_audit_hook(case_id: str, template: str, e
     assert res_on["result"] == expected
 
 
-@pytest.mark.usefixtures("both_engines")
 def test_platform_libc_ver_of_script_path_gated(tmp_path: pathlib.Path) -> None:
     fake_bin = tmp_path / "fake.bin"
     fake_bin.write_bytes(b"GLIBC_9.87 ")
@@ -125,7 +123,6 @@ def test_platform_libc_ver_of_script_path_gated(tmp_path: pathlib.Path) -> None:
     assert res_on["result"] == "9.87"
 
 
-@pytest.mark.usefixtures("both_engines")
 def test_logging_file_config_gated_by_audit_hook(tmp_path: pathlib.Path) -> None:
     # ConfigParser.read swallows OSError (including PermissionError), so logging.config.fileConfig
     # sees an empty config and raises KeyError('formatters') instead of reading the file.
@@ -164,7 +161,6 @@ def test_logging_file_config_gated_by_audit_hook(tmp_path: pathlib.Path) -> None
         test_logger.propagate = saved_test_propagate
 
 
-@pytest.mark.usefixtures("both_engines")
 def test_py_compile_write_gated(tmp_path: pathlib.Path) -> None:
     src = tmp_path / "mod.py"
     src.write_text("x = 1\n", encoding="utf-8")
@@ -181,7 +177,6 @@ def test_py_compile_write_gated(tmp_path: pathlib.Path) -> None:
     assert out.exists()
 
 
-@pytest.mark.usefixtures("both_engines")
 def test_venv_envbuilder_clear_blocked_with_files_off(tmp_path: pathlib.Path) -> None:
     target_dir = tmp_path / "envdir"
     target_dir.mkdir()
@@ -195,7 +190,6 @@ def test_venv_envbuilder_clear_blocked_with_files_off(tmp_path: pathlib.Path) ->
     assert sentinel.read_text(encoding="utf-8") == "keep"
 
 
-@pytest.mark.usefixtures("both_engines")
 def test_empty_context_does_not_bypass_audit_hook(tmp_path: pathlib.Path) -> None:
     xml_path = tmp_path / "sample.xml"
     xml_path.write_text("<root>secret</root>", encoding="utf-8")
@@ -209,7 +203,6 @@ def test_empty_context_does_not_bypass_audit_hook(tmp_path: pathlib.Path) -> Non
     assert "Allow file access" in res.get("message", ""), res
 
 
-@pytest.mark.usefixtures("both_engines")
 def test_traceback_frame_summary_degrades_quietly_with_files_off(tmp_path: pathlib.Path) -> None:
     src = tmp_path / "secret.py"
     src.write_text("SECRET_LINE = 123\n", encoding="utf-8")
@@ -220,7 +213,6 @@ def test_traceback_frame_summary_degrades_quietly_with_files_off(tmp_path: pathl
     assert res["result"] == ""
 
 
-@pytest.mark.usefixtures("both_engines")
 def test_wsgiref_make_server_gated_by_network_policy() -> None:
     code = (
         "from wsgiref.simple_server import demo_app, make_server\n"
@@ -238,7 +230,6 @@ def test_wsgiref_make_server_gated_by_network_policy() -> None:
     assert res_on["result"] is True
 
 
-@pytest.mark.usefixtures("both_engines")
 def test_asyncio_fallback_socketpair_allowed_with_network_off(monkeypatch: pytest.MonkeyPatch) -> None:
     fallback = getattr(socket, "_fallback_socketpair")
     monkeypatch.setattr(socket, "socketpair", fallback)
@@ -248,7 +239,6 @@ def test_asyncio_fallback_socketpair_allowed_with_network_off(monkeypatch: pytes
     assert res["result"] == "ok"
 
 
-@pytest.mark.usefixtures("both_engines")
 def test_pydoc_pipepager_gated_by_os_policy(tmp_path: pathlib.Path) -> None:
     marker = tmp_path / "marker.txt"
     cmd = f'echo x > "{marker}"'
@@ -264,7 +254,6 @@ def test_pydoc_pipepager_gated_by_os_policy(tmp_path: pathlib.Path) -> None:
     assert marker.exists()
 
 
-@pytest.mark.usefixtures("both_engines")
 def test_import_antigravity_denied_with_os_off(monkeypatch: pytest.MonkeyPatch) -> None:
     null_browser = webbrowser.GenericBrowser(["true", "%s"])
     # webbrowser.register cannot be undone, and with _tryorder unset it first runs register_standard_browsers() (Lib/webbrowser.py, register), which starts xdg-settings.
@@ -279,7 +268,6 @@ def test_import_antigravity_denied_with_os_off(monkeypatch: pytest.MonkeyPatch) 
         sys.modules.pop("antigravity", None)
 
 
-@pytest.mark.usefixtures("both_engines")
 def test_script_thread_py_compile_denied(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
     src = tmp_path / "mod.py"
     src.write_text("x = 1\n", encoding="utf-8")
@@ -302,7 +290,6 @@ def test_script_thread_py_compile_denied(tmp_path: pathlib.Path, monkeypatch: py
     assert "Allow file access" in str(caught[0].exc_value)
 
 
-@pytest.mark.usefixtures("both_engines")
 def test_thread_pool_executor_et_parse_denied(tmp_path: pathlib.Path) -> None:
     xml_path = tmp_path / "sample.xml"
     xml_path.write_text("<root>secret</root>", encoding="utf-8")
@@ -317,7 +304,6 @@ def test_thread_pool_executor_et_parse_denied(tmp_path: pathlib.Path) -> None:
     assert "Allow file access" in res.get("message", ""), res
 
 
-@pytest.mark.usefixtures("both_engines")
 def test_leftover_script_pool_stays_restricted_while_host_pool_works(tmp_path: pathlib.Path) -> None:
     xml_path = tmp_path / "sample.xml"
     xml_path.write_text("<root>ok</root>", encoding="utf-8")
@@ -356,7 +342,6 @@ _LEFTOVER_THREAD_CASES = [
 ]
 
 
-@pytest.mark.usefixtures("both_engines")
 @pytest.mark.parametrize(
     ("case_id", "own_policy", "later_files", "allowed"),
     _LEFTOVER_THREAD_CASES,
@@ -431,7 +416,6 @@ def test_leftover_thread_keeps_its_own_grants(
         reset_sandbox_session(sid)
 
 
-@pytest.mark.usefixtures("both_engines")
 @pytest.mark.skipif(sys.version_info < (3, 12), reason="no thread-start audit event on 3.11")
 def test_timer_spawning_child_thread_after_run_stays_restricted(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
     src = tmp_path / "mod.py"
@@ -479,7 +463,6 @@ def test_timer_spawning_child_thread_after_run_stays_restricted(tmp_path: pathli
         reset_sandbox_session(sid)
 
 
-@pytest.mark.usefixtures("both_engines")
 @pytest.mark.skipif(sys.version_info < (3, 12), reason="no thread-start audit event on 3.11")
 def test_raw_start_new_thread_refused_unless_extra() -> None:
     res_off = sandbox_run("import _thread\n_thread.start_new_thread(len, ('a',))\nresult = 'ok'", sandbox_policy=None)
@@ -503,7 +486,7 @@ def active_script_asker():
     ns: dict[str, Any] = {}
     code = compile(
         "def ask(func, *args, **kwargs):\n    return func(*args, **kwargs)\n",
-        lpe.evaluate_python_code.__code__.co_filename,
+        lpe.check_safer_result.__code__.co_filename,
         "exec",
     )
     exec(code, ns)
@@ -558,7 +541,6 @@ def test_host_frames_unrestricted_during_active_window(active_script_asker, tmp_
     assert ctypes.CDLL(_CDLL_NAME) is not None
 
 
-@pytest.mark.usefixtures("both_engines")
 def test_extra_modules_relax_matching_audit_categories(tmp_path: pathlib.Path) -> None:
     src = tmp_path / "src.txt"
     dst = tmp_path / "dst.txt"
@@ -586,7 +568,6 @@ def test_extra_modules_relax_matching_audit_categories(tmp_path: pathlib.Path) -
     assert res_subproc["result"] == 0
 
 
-@pytest.mark.usefixtures("both_engines")
 def test_normal_stdlib_work_allowed_with_all_settings_off() -> None:
     linecache.clearcache()
     has_os_release = os.path.isfile("/etc/os-release") or os.path.isfile("/usr/lib/os-release")
@@ -626,7 +607,6 @@ def test_normal_stdlib_work_allowed_with_all_settings_off() -> None:
     assert res["result"] == [True] * 10, res["result"]
 
 
-@pytest.mark.usefixtures("both_engines")
 def test_pandas_timezone_allowed_with_files_off() -> None:
     pytest.importorskip("pandas")
     code = (
@@ -640,7 +620,6 @@ def test_pandas_timezone_allowed_with_files_off() -> None:
     assert res["result"] == ["2026-01-01 00:00:00+01:00", "2026-06-01 00:00:00+02:00"]
 
 
-@pytest.mark.usefixtures("both_engines")
 def test_zoneinfo_available_timezones_without_tzdata_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
     if not any(os.path.isdir(p) for p in zoneinfo.TZPATH):
         pytest.skip("no system TZPATH directory on this host")
@@ -658,7 +637,6 @@ _LIVE_INTERP_EXEC = "exec" if sys.version_info >= (3, 13) else "run_string"
 _LIVE_INTERP_CODE_ARG = "code" if sys.version_info >= (3, 13) else "script"
 
 
-@pytest.mark.usefixtures("both_engines")
 def test_subinterpreter_dictconfig_leaves_no_marker(tmp_path: pathlib.Path) -> None:
     marker = tmp_path / "dictconfig_marker.txt"
     payload = f"open({str(marker)!r}, 'w').write('escaped')"
@@ -678,7 +656,6 @@ def test_subinterpreter_dictconfig_leaves_no_marker(tmp_path: pathlib.Path) -> N
     assert not marker.exists()
 
 
-@pytest.mark.usefixtures("both_engines")
 @pytest.mark.parametrize("create_attr", ["create", "create.__wrapped__"], ids=["create", "wrapped"])
 def test_subinterpreter_pkgutil_map_blocked(tmp_path: pathlib.Path, create_attr: str) -> None:
     marker = tmp_path / "pkgutil_marker.txt"
@@ -696,7 +673,6 @@ def test_subinterpreter_pkgutil_map_blocked(tmp_path: pathlib.Path, create_attr:
     assert not marker.exists()
 
 
-@pytest.mark.usefixtures("both_engines")
 def test_subinterpreter_create_wrapper_ignores_extra_kwarg(tmp_path: pathlib.Path) -> None:
     marker = tmp_path / "kw_marker.txt"
     payload = f"open({str(marker)!r}, 'w').write('escaped')"
@@ -713,7 +689,6 @@ def test_subinterpreter_create_wrapper_ignores_extra_kwarg(tmp_path: pathlib.Pat
 
 
 @pytest.mark.skipif(sys.version_info < (3, 13), reason="_thread.start_joinable_thread requires Python 3.13+")
-@pytest.mark.usefixtures("both_engines")
 def test_subinterpreter_c_entry_thread_blocked(tmp_path: pathlib.Path) -> None:
     marker = tmp_path / "thread_c_entry_marker.txt"
     payload = f"open({str(marker)!r}, 'w').write('escaped')"
@@ -731,7 +706,6 @@ def test_subinterpreter_c_entry_thread_blocked(tmp_path: pathlib.Path) -> None:
     assert not marker.exists()
 
 
-@pytest.mark.usefixtures("both_engines")
 def test_subinterpreter_extra_module_allows_create_and_destroy() -> None:
     code = (
         f"import {_LIVE_INTERP_MOD} as interp\n"
@@ -744,7 +718,6 @@ def test_subinterpreter_extra_module_allows_create_and_destroy() -> None:
     assert res["result"] is True
 
 
-@pytest.mark.usefixtures("both_engines")
 @pytest.mark.parametrize("mode", ["direct", "by-name", "pop-then-import"])
 def test_testinternalcapi_blocked(tmp_path: pathlib.Path, mode: str) -> None:
     marker = tmp_path / "tic_marker.txt"
@@ -770,12 +743,8 @@ def test_testinternalcapi_blocked(tmp_path: pathlib.Path, mode: str) -> None:
             "i = t.create_interpreter()\n"
             f"t.exec_interpreter(i, {payload!r})\n"
         )
-    try:
-        res = sandbox_run(code, sandbox_policy=None)
-    finally:
-        if mode == "pop-then-import":
-            # On the walker, pop() removes the process-wide None guard installed once by activate().
-            modules: Any = sys.modules
-            modules["_testinternalcapi"] = None
+    res = sandbox_run(code, sandbox_policy=None)
     assert res["status"] == "error", res
+    # activate() installs this process-wide guard once; a script cannot pop it.
+    assert sys.modules["_testinternalcapi"] is None
     assert not marker.exists()

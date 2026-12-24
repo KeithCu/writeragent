@@ -13,12 +13,12 @@ internally reach the OS unless an audit hook watches the underlying events.
 
 Asker rule: for a mapped event, walk outward from the event skipping transparent frames
 (standard-library files and pseudo-files such as ``<frozen importlib._bootstrap>``). The first
-other frame decides: a script code object (``compiled_executor.is_script_code``) or either engine
-module means the script asked; site-packages or host ``plugin.*`` code means that caller asked and
-the event is allowed. If the whole stack is transparent, the owning thread decides (a thread born
-during a run or started by the script vs. a host thread that pre-dated the window). A thread the
-script owns is always judged by the grants of the run that started it, even while a later run with
-other grants is active.
+other frame decides: a script code object (``compiled_executor.is_script_code``), the engine
+module or ``local_python_executor`` (its policy functions) means the script asked; site-packages
+or host ``plugin.*`` code means that caller asked and the event is allowed. If the whole stack is
+transparent, the owning thread decides (a thread born during a run or started by the script vs. a
+host thread that pre-dated the window). A thread the script owns is always judged by the grants of
+the run that started it, even while a later run with other grants is active.
 
 Subinterpreters raise no creation audit event on 3.13/3.14 and audit hooks are per interpreter, so
 ``activate`` also wraps ``_interpreters.create`` / ``_xxsubinterpreters.create`` (refusing calls
@@ -155,7 +155,10 @@ _SITE_ROOTS = tuple(os.path.join(p, "") for p in sys.path if "site-packages" in 
 # probes each file (Lib/zoneinfo/_tzpath.py, valid_key); Cython has no frame of its own, so these
 # opens reach the script frame. Snapshotted at import so zoneinfo.reset_tzpath cannot widen the list.
 _READABLE_ROOTS = (_STDLIB_DIR, *_SITE_ROOTS, *(os.path.join(p, "") for p in zoneinfo.TZPATH))
-_ENGINE_FILES = frozenset({lpe.evaluate_python_code.__code__.co_filename, compiled_executor.evaluate.__code__.co_filename})
+# The policy functions of local_python_executor (lpe) run on the script's behalf, between the script
+# frame and the event: evaluate_import, and the wrappers _maybe_wrap_callable puts around a library
+# call. Their frames count as the script asking; without lpe here they would pass as host code.
+_ENGINE_FILES = frozenset({lpe.check_safer_result.__code__.co_filename, compiled_executor.evaluate.__code__.co_filename})
 _IMPORT_FILE = "<frozen importlib._bootstrap>"
 # socket._fallback_socketpair binds and connects on loopback to build a pair, and asyncio event loops need one (Lib/socket.py).
 _SOCKET_FILE = _STDLIB_DIR + "socket.py"

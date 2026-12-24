@@ -6,7 +6,7 @@
 
 Library bodies are fetched over the existing ``tool_call`` pipe (not
 ``python_run_script``). Defs are eval'd into a private namespace on the
-current ``LocalPythonExecutor`` so later calls do not re-fetch the source.
+current ``CompiledPythonExecutor`` so later calls do not re-fetch the source.
 Across runs the cache lives on that executor — document-keyed shared kernel
 when session mode is shared.
 ``extract_library_source`` is the load-time contract for what a library may contain.
@@ -22,11 +22,14 @@ import re
 import sys
 from contextvars import ContextVar
 from types import SimpleNamespace
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from plugin.framework.constants import SCRIPT_ORIGIN_DOCUMENT, SCRIPT_ORIGIN_USER
 from plugin.scripting import host_tool_call, writeragent_namespace
 from plugin.scripting.host_tool_call import call_host_tool
+
+if TYPE_CHECKING:
+    from plugin.scripting.venv.compiled_executor import CompiledPythonExecutor
 
 log = logging.getLogger(__name__)
 
@@ -137,7 +140,7 @@ def _function_import_time_call_lines(node: ast.FunctionDef) -> list[int]:
 
 
 def _class_import_time_call_lines(node: ast.ClassDef) -> list[int]:
-    """Lines evaluate_class_def in plugin/contrib/smolagents/local_python_executor.py would execute or reject.
+    """Lines of a class statement that run, or are refused, while the library loads.
 
     Allowed statements in class bodies are FunctionDef without decorators or load-time effects,
     AnnAssign with Name/Attribute/Subscript target, Assign with Name/Attribute targets, Pass,
@@ -158,7 +161,7 @@ def _class_import_time_call_lines(node: ast.ClassDef) -> list[int]:
             if isinstance(stmt.target, (ast.Name, ast.Attribute, ast.Subscript)):
                 _flag_line(lines, stmt.value, effect=True)
                 _flag_line(lines, stmt.annotation, effect=True)
-                # Class-body assignment targets are scanned for load-time calls, matching what evaluate_class_def runs at import.
+                # Class-body assignment targets are scanned for load-time calls: they run while the library loads.
                 _flag_line(lines, stmt.target, effect=True)
             else:
                 _flag_line(lines, stmt)
@@ -177,7 +180,7 @@ def _class_import_time_call_lines(node: ast.ClassDef) -> list[int]:
             and isinstance(stmt.value, ast.Constant)
             and isinstance(stmt.value.value, str)
         ):
-            # A docstring: evaluate_class_def in plugin/contrib/smolagents/local_python_executor.py
+            # A docstring.
             continue
         else:
             _flag_line(lines, stmt)
@@ -207,8 +210,8 @@ def extract_library_source(code: str) -> str:
     dropped: list[int] = []
     omitted: list[int] = []
 
-    # Filtering matches LocalPythonExecutor import-time rules: name-only unpacks, no
-    # decorators/async at module scope, and load-time calls flagged in defaults and annotations.
+    # The load-time rules of a library: name-only unpacks, no decorators/async at module
+    # scope, and load-time calls flagged in defaults and annotations.
     for node in tree.body:
         if isinstance(node, ast.ClassDef):
             call_lines = _class_import_time_call_lines(node)
@@ -275,32 +278,13 @@ def _executor_slot(executor: Any, attr: str, factory: Callable[[], Any]) -> Any:
     return value
 
 
-def _eval_library(executor: Any, source: str, ident: str, filename: str) -> SimpleNamespace:
-    # Weight: the vendored executor loads ~70 modules; the host imports this module through document_scripts at start-up.
-    from plugin.contrib.smolagents.local_python_executor import evaluate_python_code
-    from plugin.scripting.venv.compiled_executor import CompiledPythonExecutor
-
+def _eval_library(executor: CompiledPythonExecutor, source: str, ident: str, filename: str) -> SimpleNamespace:
     extracted = extract_library_source(source)
     state: dict[str, Any] = {"__name__": ident}
-    if extracted.strip() and isinstance(executor, CompiledPythonExecutor):
+    if extracted.strip():
         executor.evaluate(extracted, state, filename)
-    elif extracted.strip():
-        # Library functions look helpers up in the executor's own dict when called, so a helper
-        # a later cell redefines is the one they call. The evaluator never writes custom_tools;
-        # library defs stay in the library state (evaluate_function_def).
-        evaluate_python_code(
-            extracted,
-            static_tools=executor.static_tools or {},
-            custom_tools=executor.custom_tools,
-            state=state,
-            authorized_imports=executor.authorized_imports,
-            max_print_outputs_length=executor.max_print_outputs_length,
-            timeout_seconds=executor.timeout_seconds,
-            filename=filename,
-        )
-    skip = {"__name__", "_print_outputs", "_operations_count"}
     ns = SimpleNamespace()
-    vars(ns).update({key: val for key, val in state.items() if isinstance(key, str) and key not in skip})
+    vars(ns).update({key: val for key, val in state.items() if isinstance(key, str) and key != "__name__"})
     return ns
 
 

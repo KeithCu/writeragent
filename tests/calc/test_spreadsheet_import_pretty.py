@@ -13,7 +13,6 @@ import pytest
 
 from plugin.calc.spreadsheet_import.pretty import LINE_WIDTH, named_code, readable_code
 from plugin.calc.spreadsheet_import.translate import translate_formula
-from plugin.contrib.smolagents.local_python_executor import LocalPythonExecutor
 from plugin.scripting.venv.compiled_executor import CompiledPythonExecutor
 
 # Converted from real workbooks in the converter test set.
@@ -315,7 +314,6 @@ def test_named_code_roundtrips_to_same_ast(cell: str, formula: str, names: list[
     assert ast.dump(restored) == ast.dump(ast.parse(res.code, mode="eval").body)
 
 
-@pytest.mark.parametrize("engine", [LocalPythonExecutor, CompiledPythonExecutor], ids=["walker", "compiled"])
 @pytest.mark.parametrize(
     ("formula", "names", "data", "expected"),
     [
@@ -326,17 +324,17 @@ def test_named_code_roundtrips_to_same_ast(cell: str, formula: str, names: list[
         pytest.param("=IF(A1>50000;D1;IF(A1>10;ABS(1)*A1;B1))", ["sales", "spare", "bonus"], [5, None, None], None, id="named_else_branch_none"),
     ],
 )
-def test_if_block_gives_the_taken_branch_in_both_engines(engine, formula, names, data, expected):
+def test_if_block_gives_the_taken_branch(formula, names, data, expected):
     code = _code(formula)
     block = named_code(code, names) or readable_code(code)
     expr = readable_code(code, statements=False)
     assert block is not None and expr is not None
 
-    block_exec = engine(additional_authorized_imports=[])
+    block_exec = CompiledPythonExecutor(additional_authorized_imports=[])
     block_exec.send_tools({})
     block_exec.state["data"] = data
 
-    expr_exec = engine(additional_authorized_imports=[])
+    expr_exec = CompiledPythonExecutor(additional_authorized_imports=[])
     expr_exec.send_tools({})
     expr_exec.state["data"] = data
 

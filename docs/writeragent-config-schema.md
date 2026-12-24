@@ -185,7 +185,6 @@ Top-level keys from the config dataclass (Settings dialog, chat, images).
 | `python_extra_modules` | `string` | `""` |  | Comma-separated extra modules Python may import (each name also allows name.*). Overrides the sandbox blocklist, including the file, network, and process lists (os, socket, subprocess). |
 | `python_editor` | `string` | `"codemirror"` |  | Editor window for Edit Python in Cell, Run Python Script, the init script and LaTeX. Options: codemirror (CodeMirror), monaco (Monaco) |
 | `force_internal_script_editor` | `bool` | `false` |  | Internal |
-| `python_compiled` | `bool` | `true` |  | Internal |
 | `native_run_script_modeless` | `bool` | `true` |  | Internal |
 
 ## Vision / OCR (`vision`)

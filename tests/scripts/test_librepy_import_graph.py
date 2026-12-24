@@ -547,7 +547,7 @@ def test_librepy_staged_calc_sumif(tmp_path: Path):
     staged = _stage_librepy_bundle(tmp_path)
     body = """
 from plugin.framework.uno_bootstrap import register_alias_importer
-from plugin.scripting.sandbox import install_alias_authorizer
+from plugin.scripting.sandbox_imports import install_alias_authorizer
 from plugin.scripting.venv.sandbox_request import SandboxRequest
 from plugin.scripting.venv.venv_sandbox import run_sandboxed_code
 
@@ -571,7 +571,7 @@ from plugin.calc.vba_import.parser import parse_module
 from plugin.calc.vba_import.scope import Project
 from plugin.calc.vba_import.translate import TranslatedFunction, translate
 from plugin.framework.uno_bootstrap import register_alias_importer
-from plugin.scripting.sandbox import install_alias_authorizer
+from plugin.scripting.sandbox_imports import install_alias_authorizer
 from plugin.scripting.venv.sandbox_request import SandboxRequest
 from plugin.scripting.venv.venv_sandbox import run_sandboxed_code
 
@@ -598,7 +598,7 @@ def test_librepy_staged_translate_formula_and_run(tmp_path: Path):
 from plugin.calc.spreadsheet_import.translate import translate_formula
 from plugin.framework.uno_bootstrap import register_alias_importer
 from plugin.scripting.payload_codec import pack_multi_data_envelope
-from plugin.scripting.sandbox import install_alias_authorizer
+from plugin.scripting.sandbox_imports import install_alias_authorizer
 from plugin.scripting.venv.sandbox_request import SandboxRequest
 from plugin.scripting.venv.venv_sandbox import run_sandboxed_code
 

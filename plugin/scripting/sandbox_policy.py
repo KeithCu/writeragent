@@ -202,7 +202,6 @@ class SandboxPolicy:
     files: bool = False
     os: bool = False
     extra: tuple[str, ...] = ()
-    compiled: bool = True  # the engine: venv/compiled_executor.py, or the AST walker
 
 
 def build_sandbox_policy(
@@ -210,14 +209,12 @@ def build_sandbox_policy(
     files: bool = False,
     os_: bool = False,
     extra: Sequence[str] = (),
-    compiled: bool = True,
 ) -> SandboxPolicy:
     return SandboxPolicy(
         network=bool(network),
         files=bool(files or os_),
         os=bool(os_),
         extra=tuple(extra),
-        compiled=bool(compiled),
     )
 
 

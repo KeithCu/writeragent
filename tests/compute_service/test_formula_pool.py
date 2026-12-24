@@ -163,16 +163,6 @@ class TestFormulaPoolSupervisor:
         assert seen["image_formats"] == ["jpeg", "png"]
         assert seen["calc_settings"] == {"search": "r"}
 
-    @pytest.mark.parametrize("compiled", [False, True])
-    def test_configured_engine_runs_the_cell(self, compiled: bool) -> None:
-        pool = FormulaProcessPool(settings=ComputeSettings(workers=1, idle_worker_ttl_sec=0, compiled=compiled))
-        try:
-            out = pool.execute("c = 0\ndef f():\n    global c\n    c = 7\nf()\nc", deadline=Deadline(20), req_id="engine")
-        finally:
-            pool.shutdown()
-        # Only the compiled engine runs ``global``.
-        assert out["status"] == ("ok" if compiled else "error"), out
-
     def test_pool_from_settings(self) -> None:
         cfg = ComputeSettings(workers=1, worker_max_tasks=42, default_timeout_sec=15)
         pool = FormulaProcessPool(settings=cfg)

@@ -30,15 +30,12 @@ import os
 import re
 import string as _stdlib_string
 import _string
-# WriterAgent local patch (2026-11): sys and FrameType for thread-pool timeout stack sampling.
 import sys
 import threading
 import functools
-import time
 import weakref
-from abc import ABC, abstractmethod
 from collections import ChainMap
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from contextvars import ContextVar
@@ -47,12 +44,7 @@ from functools import wraps
 from importlib import import_module
 from itertools import groupby
 from types import BuiltinFunctionType, CellType, CodeType, FrameType, FunctionType, MappingProxyType, MethodType, ModuleType, TracebackType
-from typing import TYPE_CHECKING, Any
-
-if TYPE_CHECKING:
-    from plugin.scripting.sandbox_policy import SandboxPolicy
-
-from .utils import BASE_BUILTIN_MODULES, truncate_content
+from typing import Any
 
 
 logger = logging.getLogger(__name__)
@@ -65,8 +57,8 @@ class InterpreterError(ValueError):
     """
 
     # WriterAgent local patch (2026-11): the user's frames of a runtime failure in
-    # CPython traceback layout, with "<sandbox>" as the only file name. Set by
-    # evaluate_python_code; empty when the code never ran (parse or policy errors).
+    # CPython traceback layout, with "<sandbox>" as the only file name. Set by the engine
+    # (plugin/scripting/venv/compiled_executor.py); empty when the code could not be parsed.
     user_traceback: str = ""
 
 
@@ -77,8 +69,6 @@ ERRORS = {
 }
 
 DEFAULT_MAX_LEN_OUTPUT = 50000
-MAX_OPERATIONS = 10000000
-MAX_WHILE_ITERATIONS = 1000000
 MAX_EXECUTION_TIME_SECONDS = 30
 ALLOWED_DUNDER_METHODS = frozenset({"__init__", "__str__", "__repr__"})
 # String or None. Not an object handle like __class__ or __globals__.
@@ -90,18 +80,11 @@ ALLOWED_DUNDER_ATTRIBUTES = frozenset({
     "__version__",
 })
 
-_OPS_KEY = object()
 _PRINT_OUTPUTS_KEY = object()
-_ACTIVE_EXCEPTIONS_KEY = object()
-_CLASS_CELL_KEY = object()
-_WRAPPED_TOOLS_KEY = object()
 
-# WriterAgent local patch (2026-11): user-code frames for InterpreterError.user_traceback.
-# _FRAME_KEY holds the running frame as (name, source, filename); each user-function
-# call stores a new tuple, so identity separates recursive calls.
-_FRAME_KEY = object()
-# Exception __dict__ key for [(frame, node)], innermost first. Written through __dict__
-# so an exception class that refuses setattr (a frozen dataclass) still records.
+# WriterAgent local patch (2026-11): exception __dict__ key for the user frames, innermost
+# first: a list of ((function name, source, filename), node). Written through __dict__ so
+# an exception class that refuses setattr (a frozen dataclass) still records.
 _USER_FRAMES_ATTR = "_writeragent_user_frames"
 USER_CODE_FILE = "<sandbox>"
 _EARLIER_CELL_FILE = "<earlier cell>"
@@ -110,30 +93,6 @@ _CAUSE_SEPARATOR = "\n\nThe above exception was the direct cause of the followin
 _CONTEXT_SEPARATOR = "\n\nDuring handling of the above exception, another exception occurred:\n\n"
 # dir is blocked on purpose; the model only sees this message, so name the supported way to list the wa API.
 _DIR_HELP_HINT = "Use wa.help() to list the API, or wa.help('namespace.method') for one signature."
-
-
-def _child_frame(parent: tuple[str, str, str] | None, name: str) -> tuple[str, str, str] | None:
-    return None if parent is None else (name, parent[1], parent[2])
-
-
-def _note_user_frame(
-    exc: BaseException,
-    frame: tuple[str, str, str] | None,
-    node: ast.stmt | ast.expr | ast.excepthandler,
-    *,
-    explicit_raise: bool = False,
-) -> None:
-    """Record the innermost node of *frame* that *exc* is passing through.
-
-    An explicit ``raise X`` appends even in the same frame, as CPython adds the
-    raise line; propagation and bare ``raise`` keep one entry per frame. *frame*
-    is None when evaluate_ast runs outside evaluate_python_code.
-    """
-    if frame is None:
-        return
-    frames = exc.__dict__.setdefault(_USER_FRAMES_ATTR, [])
-    if explicit_raise or not frames or frames[-1][0] is not frame:
-        frames.append((frame, node))
 
 
 # WriterAgent local patch (2026-12): imported by plugin/scripting/sandbox_cache.py
@@ -169,7 +128,7 @@ def _format_user_frames(
     try:
         message = str(exc)
     except _TRACED_ERRORS:
-        # A user-defined __str__ can raise or hit the expired _Ops deadline (ExecutionTimeoutError is a BaseException, not Exception); CPython prints this text (traceback.py, _safe_string).
+        # A user-defined __str__ can raise or hit the engine's expired deadline (ExecutionTimeoutError is a BaseException, not Exception); CPython prints this text (traceback.py, _safe_string).
         message = "<exception str() failed>"
     lines.append(f"{type(exc).__name__}: {message}" if message else type(exc).__name__)
     return "\n".join(lines)
@@ -182,15 +141,13 @@ def _format_user_traceback(exc: BaseException, code: str) -> str:
     Exceptions without user frames (raised and caught inside the executor or a
     library) are walked through but not printed, so no host path can appear. An
     empty frame list marks a cause the user named in ``raise … from``; it prints
-    as one line. The walk stops at a Return/Break/Continue signal, because
-    compiled Python has already left the handler there. *seen* ends a cycle made
-    with ``raise a from b``.
+    as one line. *seen* ends a cycle made with ``raise a from b``.
     """
     blocks: list[str] = []
     seen: set[int] = set()
     link: BaseException | None = exc
     separator = ""
-    while link is not None and not isinstance(link, InterpreterSignal) and id(link) not in seen:
+    while link is not None and id(link) not in seen:
         seen.add(id(link))
         frames = link.__dict__.get(_USER_FRAMES_ATTR)
         if frames or (blocks and frames is not None):
@@ -210,20 +167,6 @@ abandoned_timeout: bool = False
 _pending_timeout_future: Future[Any] | None = None
 _pending_timeout_grace_sec: float = 0.0
 _pending_timeout_executor: ThreadPoolExecutor | None = None
-
-
-class _Ops:
-    __slots__ = ("count", "deadline", "timeout_seconds")
-
-    def __init__(
-        self,
-        count: int = 0,
-        deadline: float | None = None,
-        timeout_seconds: int | None = None,
-    ):
-        self.count = count
-        self.deadline = deadline
-        self.timeout_seconds = timeout_seconds
 
 
 def print_outputs_from_state(state: dict[Any, Any] | None) -> str:
@@ -636,13 +579,6 @@ def _reject_shared_object_deletion(obj: Any) -> None:
         raise InterpreterError("Cannot delete attributes on a module or a type")
 
 
-def _guarded_delattr(obj: Any, name: str) -> None:
-    if is_forbidden_dunder_attribute(name):
-        raise InterpreterError(f"Forbidden access to dunder attribute: {name}")
-    _reject_shared_object_deletion(obj)
-    delattr(obj, name)
-
-
 def _safe_attrgetter(*attrs: Any, authorized_imports: list[str] | None = None) -> Any:
     # C operator.attrgetter walks past factory checks in one step; walk segments in Python and check each hop.
     if not attrs:
@@ -678,7 +614,6 @@ def _safe_methodcaller(name: Any, *args: Any, **kwargs: Any) -> Any:
         return func(*args, **kwargs)
 
     return _caller
-
 
 
 BASE_PYTHON_TOOLS = {
@@ -1013,103 +948,16 @@ def check_safer_result(result: Any, authorized_imports: list[str] | None = None)
     _check_dangerous_value(result, authorized_imports)
 
 
-def safer_eval(func: Callable):
-    """
-    Decorator to enhance the security of an evaluation function by checking its return value.
-
-    Args:
-        func (Callable): Evaluation function to be made safer.
-
-    Returns:
-        Callable: Safer evaluation function with return value check.
-    """
-
-    @wraps(func)
-    def _check_return(
-        expression,
-        state,
-        static_tools,
-        custom_tools,
-        authorized_imports=BASE_BUILTIN_MODULES,
-    ):
-        result = func(expression, state, static_tools, custom_tools, authorized_imports=authorized_imports)
-        check_safer_result(result, authorized_imports)
-        return result
-
-    return _check_return
-
-
-def safer_func(
-    func: Callable,
-    authorized_imports: list[str] = BASE_BUILTIN_MODULES,
-):
-    """
-    Decorator to enhance the security of a function call by checking its return value.
-
-    Args:
-        func (Callable): Function to be made safer.
-        authorized_imports (list[str]): List of authorized imports.
-
-    Returns:
-        Callable: Safer function with return value check.
-    """
-    # If the function is a type, return it directly without wrapping
-    if isinstance(func, type):
-        return func
-
-    @wraps(func)
-    def _check_return(*args, **kwargs):
-        result = func(*args, **kwargs)
-        check_safer_result(result, authorized_imports)
-        return result
-
-    return _check_return
-
-
-# Control-flow signals and timeout subclass BaseException so user `except Exception` cannot swallow them.
-class InterpreterSignal(BaseException):
-    """Base class for AST control flow signals (break, continue, return)."""
-
-    pass
-
-
-class BreakException(InterpreterSignal):
-    pass
-
-
-class ContinueException(InterpreterSignal):
-    pass
-
-
-class ReturnException(InterpreterSignal):
-    def __init__(self, value):
-        self.value = value
-
-
+# The timeout subclasses BaseException so a script's `except Exception` cannot swallow it.
 class ExecutionTimeoutError(BaseException):
     """Exception raised when code execution exceeds the maximum allowed time."""
 
-    # WriterAgent local patch (2026-11): user frames where time ran out; set by evaluate_python_code.
+    # WriterAgent local patch (2026-11): user frames where time ran out; set by the engine.
     user_traceback: str = ""
 
 
-# WriterAgent local patch (2026-11): errors that get user frames; control-flow signals (Return/Break/Continue) and host stops stay out.
+# WriterAgent local patch (2026-11): errors that get user frames; host stops stay out.
 _TRACED_ERRORS = (Exception, ExecutionTimeoutError)
-
-
-
-# WriterAgent local patch (2026-11): record running user AST statements on a thread-pool timeout.
-def _note_running_frames(exc: BaseException, thread_ident: int) -> None:
-    """Record on *exc* the user statements thread *thread_ident* is running, innermost first.
-
-    The thread may be blocked in C and unable to raise its own error. evaluate_ast
-    never rebinds its parameters, so f_locals is readable while it runs.
-    """
-    frame: FrameType | None = sys._current_frames().get(thread_ident)
-    while frame is not None:
-        if frame.f_code is evaluate_ast.__code__ and isinstance(frame.f_locals["expression"], ast.stmt):
-            _note_user_frame(exc, frame.f_locals["state"].get(_FRAME_KEY), frame.f_locals["expression"])
-        frame = frame.f_back
 
 
 def timeout(timeout_seconds: Any):
@@ -1135,9 +983,9 @@ def timeout(timeout_seconds: Any):
             start_time = time.monotonic()
 
             def sigalrm_handler(signum, frame):
-                # WriterAgent local patch (2026-11): the _Ops deadline in evaluate_ast can raise this timeout first.
-                # Raising again while that error unwinds would replace it partway up the stack and split its
-                # user_traceback frames between the two errors, so the alarm is dropped instead.
+                # WriterAgent local patch (2026-11): the engine's deadline check (compiled_executor.py) can raise
+                # this timeout first. Raising again while that error is being handled would replace it and lose
+                # its user_traceback, so the alarm is dropped instead.
                 if isinstance(sys.exc_info()[1], ExecutionTimeoutError):
                     return
                 raise ExecutionTimeoutError(
@@ -1160,18 +1008,10 @@ def timeout(timeout_seconds: Any):
             except (ValueError, AttributeError):
                 # Fallback to ThreadPoolExecutor when SIGALRM cannot be installed
                 # (e.g. not the main thread, or on Windows).
-                # The _Ops deadline stops pure-Python loops, but a blocked C call still
+                # The engine's deadline check stops pure-Python loops, but a blocked C call still
                 # runs until it returns; host IPC kill remains the stop for a hung worker.
                 executor = ThreadPoolExecutor(max_workers=1)
-                # WriterAgent local patch (2026-11): the ident lets a timeout read this thread's stack; 0 (worker not started) matches no thread.
-                worker_ident = 0
-
-                def run_on_worker():
-                    nonlocal worker_ident
-                    worker_ident = threading.get_ident()
-                    return func(*args, **kwargs)
-
-                future = executor.submit(run_on_worker)
+                future = executor.submit(func, *args, **kwargs)
                 timed_out = False
                 try:
                     return future.result(timeout=timeout_seconds)
@@ -1186,12 +1026,9 @@ def timeout(timeout_seconds: Any):
                     # which makes worker_harness os._exit and drops shared sessions.
                     _pending_timeout_grace_sec = float(timeout_seconds) + 2.0
                     _pending_timeout_executor = executor
-                    # WriterAgent local patch (2026-11): sample the worker's running AST frames before raising.
-                    error = ExecutionTimeoutError(
+                    raise ExecutionTimeoutError(
                         f"Code execution exceeded the maximum execution time of {timeout_seconds} seconds"
                     )
-                    _note_running_frames(error, worker_ident)
-                    raise error
                 finally:
                     if not timed_out:
                         executor.shutdown(wait=False, cancel_futures=True)
@@ -1238,546 +1075,6 @@ def _is_module_authorized(name: str, authorized_imports: list[str] | None = None
         else None
     )
     return alias is not None and check_import_authorized(alias, authorized_imports or [])
-
-
-def evaluate_attribute(
-    expression: ast.Attribute,
-    state: dict[str, Any],
-    static_tools: dict[str, Callable],
-    custom_tools: dict[str, Callable],
-    authorized_imports: list[str],
-) -> Any:
-    value = evaluate_ast(expression.value, state, static_tools, custom_tools, authorized_imports)
-    return safe_getattr(value, expression.attr)
-
-
-def evaluate_unaryop(
-    expression: ast.UnaryOp,
-    state: dict[str, Any],
-    static_tools: dict[str, Callable],
-    custom_tools: dict[str, Callable],
-    authorized_imports: list[str],
-) -> Any:
-    operand = evaluate_ast(expression.operand, state, static_tools, custom_tools, authorized_imports)
-    if isinstance(expression.op, ast.USub):
-        return -operand
-    elif isinstance(expression.op, ast.UAdd):
-        return operand
-    elif isinstance(expression.op, ast.Not):
-        return not operand
-    elif isinstance(expression.op, ast.Invert):
-        return ~operand
-    else:
-        raise InterpreterError(f"Unary operation {expression.op.__class__.__name__} is not supported.")
-
-
-_NO_KW_DEFAULT = object()
-
-
-def _build_signature(
-    ast_args: ast.arguments,
-    state: dict[str, Any],
-    static_tools: dict[str, Callable],
-    custom_tools: dict[str, Callable],
-    authorized_imports: list[str],
-) -> inspect.Signature:
-    # Evaluate positional and keyword defaults at definition time in the defining scope.
-    # Storing them on the signature prevents call-time re-evaluation and supports shared mutable defaults.
-    evaluated_defaults = [
-        evaluate_ast(d, state, static_tools, custom_tools, authorized_imports)
-        for d in ast_args.defaults
-    ]
-    pos_names = [a.arg for a in ast_args.posonlyargs] + [a.arg for a in ast_args.args]
-    defaults_map = dict(zip(pos_names[-len(evaluated_defaults):], evaluated_defaults))
-
-    evaluated_kw_defaults = [
-        evaluate_ast(d, state, static_tools, custom_tools, authorized_imports) if d is not None else _NO_KW_DEFAULT
-        for d in ast_args.kw_defaults
-    ]
-
-    params = []
-    for a in ast_args.posonlyargs:
-        default = defaults_map.get(a.arg, inspect.Parameter.empty)
-        params.append(inspect.Parameter(a.arg, inspect.Parameter.POSITIONAL_ONLY, default=default))
-    for a in ast_args.args:
-        default = defaults_map.get(a.arg, inspect.Parameter.empty)
-        params.append(inspect.Parameter(a.arg, inspect.Parameter.POSITIONAL_OR_KEYWORD, default=default))
-    if ast_args.vararg:
-        params.append(inspect.Parameter(ast_args.vararg.arg, inspect.Parameter.VAR_POSITIONAL))
-    for a, d in zip(ast_args.kwonlyargs, evaluated_kw_defaults):
-        default = inspect.Parameter.empty if d is _NO_KW_DEFAULT else d
-        params.append(inspect.Parameter(a.arg, inspect.Parameter.KEYWORD_ONLY, default=default))
-    if ast_args.kwarg:
-        params.append(inspect.Parameter(ast_args.kwarg.arg, inspect.Parameter.VAR_KEYWORD))
-
-    return inspect.Signature(params)
-
-
-def evaluate_lambda(
-    lambda_expression: ast.Lambda,
-    state: dict[str, Any],
-    static_tools: dict[str, Callable],
-    custom_tools: dict[str, Callable],
-    authorized_imports: list[str],
-) -> Callable:
-    sig = _build_signature(
-        lambda_expression.args, state, static_tools, custom_tools, authorized_imports
-    )
-    # WriterAgent local patch (2026-11): capture defining frame at creation (module state is shared across cells).
-    parent = state.get(_FRAME_KEY)
-
-    def lambda_func(*values: Any, **kwargs: Any) -> Any:
-        bound = sig.bind(*values, **kwargs)
-        bound.apply_defaults()
-        new_state = state.copy()
-        new_state.update(bound.arguments)
-        try:
-            return evaluate_ast(
-                lambda_expression.body,
-                new_state,
-                static_tools,
-                custom_tools,
-                authorized_imports,
-            )
-        except _TRACED_ERRORS as exc:
-            _note_user_frame(exc, _child_frame(parent, "<lambda>"), lambda_expression.body)
-            raise
-
-    lambda_func.__signature__ = sig
-    return lambda_func
-
-
-
-def evaluate_while(
-    while_loop: ast.While,
-    state: dict[str, Any],
-    static_tools: dict[str, Callable],
-    custom_tools: dict[str, Callable],
-    authorized_imports: list[str],
-) -> None:
-    iterations = 0
-    broke = False
-    while evaluate_ast(while_loop.test, state, static_tools, custom_tools, authorized_imports):
-        for node in while_loop.body:
-            try:
-                evaluate_ast(node, state, static_tools, custom_tools, authorized_imports)
-            except BreakException:
-                broke = True
-                break
-            except ContinueException:
-                break
-        if broke:
-            break
-        iterations += 1
-        if iterations > MAX_WHILE_ITERATIONS:
-            ops = state.get(_OPS_KEY)
-            if ops is None or ops.deadline is None:
-                raise InterpreterError(f"Maximum number of {MAX_WHILE_ITERATIONS} iterations in While loop exceeded")
-    if not broke and while_loop.orelse:
-        for node in while_loop.orelse:
-            evaluate_ast(node, state, static_tools, custom_tools, authorized_imports)
-    return None
-
-
-def create_function(
-    func_def: ast.FunctionDef,
-    state: dict[str, Any],
-    static_tools: dict[str, Callable],
-    custom_tools: dict[str, Callable],
-    authorized_imports: list[str],
-    class_cell: list[type | None] | None = None,
-) -> Callable:
-    if func_def.decorator_list:
-        raise InterpreterError("Decorators are not supported in the sandbox")
-
-    source_code = ast.unparse(func_def)
-    # WriterAgent local patch (2026-11): defining frame (source and filename) for user_traceback lines.
-    parent = state.get(_FRAME_KEY)
-    sig = _build_signature(func_def.args, state, static_tools, custom_tools, authorized_imports)
-
-    def new_func(*args: Any, **kwargs: Any) -> Any:
-        bound = sig.bind(*args, **kwargs)
-        bound.apply_defaults()
-        func_state = state.copy()
-        func_state.update(bound.arguments)
-        func_state[_FRAME_KEY] = _child_frame(parent, func_def.name)
-        if class_cell is not None:
-            func_state[_CLASS_CELL_KEY] = class_cell
-
-        # Update function state with self
-        if func_def.args.args and func_def.args.args[0].arg == "self":
-            if args:
-                func_state["self"] = args[0]
-
-        result = None
-        try:
-            for stmt in func_def.body:
-                result = evaluate_ast(stmt, func_state, static_tools, custom_tools, authorized_imports)
-        except ReturnException as e:
-            if func_def.name == "__init__" and e.value is not None:
-                raise TypeError(f"__init__() should return None, not '{type(e.value).__name__}'")
-            result = e.value
-
-        if func_def.name == "__init__":
-            return None
-
-        return result
-
-    # Store original AST, source code, and name
-    new_func.__ast__ = func_def
-    new_func.__source__ = source_code
-    new_func.__name__ = func_def.name
-    new_func.__signature__ = sig
-
-    return new_func
-
-
-def evaluate_function_def(
-    func_def: ast.FunctionDef,
-    state: dict[str, Any],
-    static_tools: dict[str, Callable],
-    custom_tools: dict[str, Callable],
-    authorized_imports: list[str],
-) -> Callable:
-    # Function definitions store the function only in state, not custom_tools.
-    # This prevents top-level or nested functions from leaking into shared tools.
-    fn = create_function(func_def, state, static_tools, custom_tools, authorized_imports)
-    state[func_def.name] = fn
-    return fn
-
-
-
-def evaluate_class_def(
-    class_def: ast.ClassDef,
-    state: dict[str, Any],
-    static_tools: dict[str, Callable],
-    custom_tools: dict[str, Callable],
-    authorized_imports: list[str],
-) -> type:
-    if class_def.decorator_list:
-        raise InterpreterError("Decorators are not supported in the sandbox")
-
-    class_name = class_def.name
-    bases = [evaluate_ast(base, state, static_tools, custom_tools, authorized_imports) for base in class_def.bases]
-
-    # Determine the metaclass to use
-    # If any base class has a custom metaclass, use it
-    # Evaluate keywords (e.g. metaclass=)
-    metaclass = None
-    for kw in class_def.keywords:
-        if kw.arg == "metaclass":
-            metaclass = evaluate_ast(kw.value, state, static_tools, custom_tools, authorized_imports)
-        else:
-            raise InterpreterError(f"Unsupported class keyword argument '{kw.arg}'")
-
-    if metaclass is None:
-        metaclass = type
-        for base in bases:
-            base_metaclass = type(base)
-            if base_metaclass is not type:
-                metaclass = base_metaclass
-                break
-
-    # Use __prepare__ if the metaclass provides it (e.g., Enum uses _EnumDict)
-    if hasattr(metaclass, "__prepare__"):
-        class_dict = metaclass.__prepare__(class_name, bases)
-    else:
-        class_dict = {}
-
-    class_cell: list[type | None] = [None]
-    eval_state = state.copy()
-    eval_state.update(class_dict)
-
-    for stmt in class_def.body:
-        if isinstance(stmt, ast.FunctionDef):
-            fn = create_function(
-                stmt, state, static_tools, custom_tools, authorized_imports, class_cell=class_cell
-            )
-            class_dict[stmt.name] = fn
-            eval_state[stmt.name] = fn
-        elif isinstance(stmt, ast.AnnAssign):
-            if stmt.value:
-                value = evaluate_ast(stmt.value, eval_state, static_tools, custom_tools, authorized_imports)
-            target = stmt.target
-            # Handle target types for annotation
-            if isinstance(target, ast.Name):
-                # Simple variable annotation like "x: int"
-                annotation = evaluate_ast(stmt.annotation, eval_state, static_tools, custom_tools, authorized_imports)
-                class_dict.setdefault("__annotations__", {})[target.id] = annotation
-                # Assign value if provided
-                if stmt.value:
-                    class_dict[target.id] = value
-                    eval_state[target.id] = value
-            elif isinstance(target, ast.Attribute):
-                # Attribute annotation like "obj.attr: int"
-                obj = evaluate_ast(target.value, eval_state, static_tools, custom_tools, authorized_imports)
-                # If there's a value assignment, set the attribute
-                if stmt.value:
-                    _guarded_setattr(obj, target.attr, value)
-            elif isinstance(target, ast.Subscript):
-                # Subscript annotation like "dict[key]: int"
-                container = evaluate_ast(target.value, eval_state, static_tools, custom_tools, authorized_imports)
-                index = evaluate_ast(target.slice, eval_state, static_tools, custom_tools, authorized_imports)
-                # If there's a value assignment, set the item
-                if stmt.value:
-                    container[index] = value
-            else:
-                raise InterpreterError(f"Unsupported AnnAssign target in class body: {type(target).__name__}")
-        elif isinstance(stmt, ast.Assign):
-            value = evaluate_ast(stmt.value, eval_state, static_tools, custom_tools, authorized_imports)
-            for target in stmt.targets:
-                if isinstance(target, ast.Name):
-                    class_dict[target.id] = value
-                    eval_state[target.id] = value
-                elif isinstance(target, ast.Attribute):
-                    obj = evaluate_ast(target.value, eval_state, static_tools, custom_tools, authorized_imports)
-                    _guarded_setattr(obj, target.attr, value)
-                elif isinstance(target, ast.Subscript):
-                    container = evaluate_ast(target.value, eval_state, static_tools, custom_tools, authorized_imports)
-                    index = evaluate_ast(target.slice, eval_state, static_tools, custom_tools, authorized_imports)
-                    container[index] = value
-                else:
-                    raise InterpreterError(f"Unsupported Assign target in class body: {type(target).__name__}")
-        elif isinstance(stmt, ast.Pass):
-            pass
-        elif (
-            isinstance(stmt, ast.Expr)
-            and stmt == class_def.body[0]
-            and isinstance(stmt.value, ast.Constant)
-            and isinstance(stmt.value.value, str)
-        ):
-            # Check if it is a docstring: first statement in class body which is a string literal expression
-            class_dict["__doc__"] = stmt.value.value
-        else:
-            raise InterpreterError(f"Unsupported statement in class body: {stmt.__class__.__name__}")
-
-    new_class = metaclass(class_name, tuple(bases), class_dict)
-    class_cell[0] = new_class
-    state[class_name] = new_class
-    return new_class
-
-
-def evaluate_annassign(
-    annassign: ast.AnnAssign,
-    state: dict[str, Any],
-    static_tools: dict[str, Callable],
-    custom_tools: dict[str, Callable],
-    authorized_imports: list[str],
-) -> Any:
-    # If there's a value to assign, evaluate it
-    if annassign.value:
-        value = evaluate_ast(annassign.value, state, static_tools, custom_tools, authorized_imports)
-        # Set the value for the target
-        set_value(annassign.target, value, state, static_tools, custom_tools, authorized_imports)
-        return value
-    # For declarations without values (x: int), just return None
-    return None
-
-
-AUGASSIGN_OPERATORS: dict[type[ast.operator], Callable[[Any, Any], Any]] = {
-    ast.Add: operator.iadd,
-    ast.Sub: operator.isub,
-    ast.Mult: operator.imul,
-    ast.Div: operator.itruediv,
-    ast.FloorDiv: operator.ifloordiv,
-    ast.Mod: operator.imod,
-    ast.Pow: operator.ipow,
-    ast.MatMult: operator.imatmul,
-    ast.LShift: operator.ilshift,
-    ast.RShift: operator.irshift,
-    ast.BitAnd: operator.iand,
-    ast.BitOr: operator.ior,
-    ast.BitXor: operator.ixor,
-}
-
-
-BINOP_OPERATORS: dict[type[ast.operator], Callable[[Any, Any], Any]] = {
-    ast.Add: operator.add,
-    ast.Sub: operator.sub,
-    ast.Mult: operator.mul,
-    ast.Div: operator.truediv,
-    ast.FloorDiv: operator.floordiv,
-    ast.Mod: operator.mod,
-    ast.Pow: operator.pow,
-    ast.MatMult: operator.matmul,
-    ast.LShift: operator.lshift,
-    ast.RShift: operator.rshift,
-    ast.BitAnd: operator.and_,
-    ast.BitOr: operator.or_,
-    ast.BitXor: operator.xor,
-}
-
-
-def evaluate_augassign(
-    expression: ast.AugAssign,
-    state: dict[str, Any],
-    static_tools: dict[str, Callable],
-    custom_tools: dict[str, Callable],
-    authorized_imports: list[str],
-) -> Any:
-    target = expression.target
-    obj = None
-    key = None
-
-    if isinstance(target, ast.Name):
-        current_value = evaluate_name(target, state, static_tools, custom_tools, authorized_imports)
-    elif isinstance(target, ast.Subscript):
-        obj = evaluate_ast(target.value, state, static_tools, custom_tools, authorized_imports)
-        key = evaluate_ast(target.slice, state, static_tools, custom_tools, authorized_imports)
-        current_value = obj[key]
-    elif isinstance(target, ast.Attribute):
-        obj = evaluate_ast(target.value, state, static_tools, custom_tools, authorized_imports)
-        current_value = nodunder_getattr(obj, target.attr)
-    else:
-        raise InterpreterError(f"Cannot assign to {type(target).__name__}")
-
-    value_to_add = evaluate_ast(expression.value, state, static_tools, custom_tools, authorized_imports)
-
-    op_func = AUGASSIGN_OPERATORS.get(type(expression.op))
-    if op_func is None:
-        raise InterpreterError(f"Operation {type(expression.op).__name__} is not supported.")
-    current_value = op_func(current_value, value_to_add)
-
-    # Update target in-place without re-evaluating target.value or target.slice
-    if isinstance(target, ast.Name):
-        if target.id in static_tools:
-            raise InterpreterError(f"Cannot assign to name '{target.id}': doing this would erase the existing tool!")
-        state[target.id] = current_value
-    elif isinstance(target, ast.Subscript):
-        obj[key] = current_value
-    elif isinstance(target, ast.Attribute):
-        _guarded_setattr(obj, target.attr, current_value)
-
-    return current_value
-
-
-def evaluate_boolop(
-    node: ast.BoolOp,
-    state: dict[str, Any],
-    static_tools: dict[str, Callable],
-    custom_tools: dict[str, Callable],
-    authorized_imports: list[str],
-) -> Any:
-    # WriterAgent local patch: 'and' stops at the first falsy operand, 'or' at the first truthy one;
-    # the last operand is returned untested, as in CPython.
-    is_short_circuit_value = (lambda x: not x) if isinstance(node.op, ast.And) else (lambda x: bool(x))
-    for value in node.values[:-1]:
-        result = evaluate_ast(value, state, static_tools, custom_tools, authorized_imports)
-        if is_short_circuit_value(result):
-            return result
-    return evaluate_ast(node.values[-1], state, static_tools, custom_tools, authorized_imports)
-
-
-def evaluate_binop(
-    binop: ast.BinOp,
-    state: dict[str, Any],
-    static_tools: dict[str, Callable],
-    custom_tools: dict[str, Callable],
-    authorized_imports: list[str],
-) -> Any:
-    # Recursively evaluate the left and right operands
-    left_val = evaluate_ast(binop.left, state, static_tools, custom_tools, authorized_imports)
-    right_val = evaluate_ast(binop.right, state, static_tools, custom_tools, authorized_imports)
-
-    op_func = BINOP_OPERATORS.get(type(binop.op))
-    if op_func is None:
-        raise InterpreterError(f"Binary operation {type(binop.op).__name__} is not supported.")
-    return op_func(left_val, right_val)
-
-
-def evaluate_assign(
-    assign: ast.Assign,
-    state: dict[str, Any],
-    static_tools: dict[str, Callable],
-    custom_tools: dict[str, Callable],
-    authorized_imports: list[str],
-) -> Any:
-    result = evaluate_ast(assign.value, state, static_tools, custom_tools, authorized_imports)
-    for target in assign.targets:
-        set_value(target, result, state, static_tools, custom_tools, authorized_imports)
-    return result
-
-
-def set_value(
-    target: ast.AST,
-    value: Any,
-    state: dict[str, Any],
-    static_tools: dict[str, Callable],
-    custom_tools: dict[str, Callable],
-    authorized_imports: list[str],
-) -> None:
-    if isinstance(target, ast.Name):
-        if target.id in static_tools:
-            raise InterpreterError(f"Cannot assign to name '{target.id}': doing this would erase the existing tool!")
-        state[target.id] = value
-    elif isinstance(target, (ast.Tuple, ast.List)):
-        if not hasattr(value, "__iter__"):
-            raise InterpreterError("Cannot unpack non-iterable value")
-        seq = list(value)
-        elts = target.elts
-        starred_indices = [i for i, elem in enumerate(elts) if isinstance(elem, ast.Starred)]
-        if len(starred_indices) > 1:
-            raise InterpreterError("multiple starred expressions in assignment")
-        elif len(starred_indices) == 1:
-            star_idx = starred_indices[0]
-            before = star_idx
-            after = len(elts) - 1 - star_idx
-            if len(seq) < before + after:
-                raise InterpreterError("Cannot unpack tuple of wrong size")
-            for i in range(before):
-                set_value(elts[i], seq[i], state, static_tools, custom_tools, authorized_imports)
-            mid_len = len(seq) - after
-            starred_val = seq[before:mid_len]
-            set_value(elts[star_idx].value, starred_val, state, static_tools, custom_tools, authorized_imports)
-            for i in range(after):
-                set_value(elts[star_idx + 1 + i], seq[mid_len + i], state, static_tools, custom_tools, authorized_imports)
-        else:
-            if len(elts) != len(seq):
-                raise InterpreterError("Cannot unpack tuple of wrong size")
-            for elem, item in zip(elts, seq):
-                set_value(elem, item, state, static_tools, custom_tools, authorized_imports)
-    elif isinstance(target, ast.Subscript):
-        obj = evaluate_ast(target.value, state, static_tools, custom_tools, authorized_imports)
-        key = evaluate_ast(target.slice, state, static_tools, custom_tools, authorized_imports)
-        obj[key] = value
-    elif isinstance(target, ast.Attribute):
-        obj = evaluate_ast(target.value, state, static_tools, custom_tools, authorized_imports)
-        _guarded_setattr(obj, target.attr, value)
-    else:
-        raise InterpreterError(f"Cannot assign to {type(target).__name__}")
-
-
-def _reject_numpy_code_exec(func: Any, args: list[Any], kwargs: dict[str, Any]) -> None:
-    """Block pickle and ctypes escapes on the live NumPy module.
-
-    NumPy is an allowed module, so ``_check_dangerous_value`` does not see
-    ``np.load`` or ``numpy.ctypeslib.load_library``. Those denies run before
-    ``func(*args, **kwargs)``. Numeric ``np.load`` / ``np.save`` run with
-    ``allow_pickle=False`` when omitted; explicit ``True`` is rejected.
-    """
-    module = getattr(func, "__module__", "") or ""
-    name = getattr(func, "__name__", "") or ""
-    if not module.startswith("numpy"):
-        return
-    # NumPy is returned raw so dir() will not import f2py and SIGILL; this call
-    # check is what blocks the compiler entry points.
-    if name == "load_library" or any(module.startswith(prefix) for prefix in _NUMPY_CALL_DENIED):
-        raise InterpreterError(f"Forbidden call to {module}.{name}")
-    if name in _NUMPY_PICKLE_RULES:
-        new_kw = _apply_pickle_policy(name, args, kwargs)
-        kwargs.update(new_kw)
-
-
-def _reject_pandas_pickle(func: Any, args: list[Any], kwargs: dict[str, Any]) -> None:
-    """Block pandas pickle the same way NumPy ``allow_pickle=True`` is blocked.
-
-    ``read_pickle`` unpickles outside the AST walker and can import ``os``.
-    """
-    del args, kwargs
-    module = getattr(func, "__module__", "") or ""
-    name = getattr(func, "__name__", "") or ""
-    if module.startswith("pandas") and name in ("read_pickle", "to_pickle"):
-        raise InterpreterError(f"Forbidden call to {module}.{name}")
 
 
 def _reject_pandas_expression_internals(func: Any) -> None:
@@ -1925,105 +1222,6 @@ def _reject_sandboxed_file_io(func: Any, args: Sequence[Any], kwargs: dict[str, 
     raise InterpreterError(f"Forbidden access to function: {name}")
 
 
-def evaluate_call(
-    call: ast.Call,
-    state: dict[str, Any],
-    static_tools: dict[str, Callable],
-    custom_tools: dict[str, Callable],
-    authorized_imports: list[str],
-) -> Any:
-    func, func_name = None, None
-
-    if isinstance(call.func, ast.Name):
-        func_name = call.func.id
-        if func_name in state:
-            func = state[func_name]
-        elif func_name in static_tools:
-            func = static_tools[func_name]
-        elif func_name in custom_tools:
-            func = custom_tools[func_name]
-        elif func_name in ERRORS:
-            func = ERRORS[func_name]
-        elif func_name == "super":
-            func = "super"
-        else:
-            msg = (
-                f"Forbidden function evaluation: '{call.func.id}' is not among the explicitly allowed tools or defined/imported in the preceding code"
-            )
-            if func_name == "dir":
-                msg = f"{msg}. {_DIR_HELP_HINT}"
-            raise InterpreterError(msg)
-    elif isinstance(call.func, ast.Attribute):
-        obj = evaluate_ast(call.func.value, state, static_tools, custom_tools, authorized_imports)
-        func_name = call.func.attr
-        try:
-            func = safe_getattr(obj, func_name)
-        except AttributeError:
-            raise InterpreterError(f"Object {obj} has no attribute {func_name}")
-    else:
-        func = evaluate_ast(call.func, state, static_tools, custom_tools, authorized_imports)
-        if not callable(func):
-            raise InterpreterError(f"This is not a correct function: {call.func}).")
-
-    args = []
-    for arg in call.args:
-        if isinstance(arg, ast.Starred):
-            args.extend(evaluate_ast(arg.value, state, static_tools, custom_tools, authorized_imports))
-        else:
-            args.append(evaluate_ast(arg, state, static_tools, custom_tools, authorized_imports))
-
-    kwargs = {}
-    for keyword in call.keywords:
-        if keyword.arg is None:
-            # **kwargs unpacking
-            starred_dict = evaluate_ast(keyword.value, state, static_tools, custom_tools, authorized_imports)
-            if not isinstance(starred_dict, dict):
-                raise InterpreterError(f"Cannot unpack non-dict value in **kwargs: {type(starred_dict).__name__}")
-            kwargs.update(starred_dict)
-        else:
-            # Normal keyword argument
-            kwargs[keyword.arg] = evaluate_ast(keyword.value, state, static_tools, custom_tools, authorized_imports)
-
-    if func == "super":
-        if not args:
-            cell = state.get(_CLASS_CELL_KEY)
-            if cell is not None and cell[0] is not None and "self" in state:
-                return super(cell[0], state["self"])
-            else:
-                raise InterpreterError("super() needs at least one argument")
-        cls = args[0]
-        if not isinstance(cls, type):
-            raise InterpreterError("super() argument 1 must be type")
-        if len(args) == 1:
-            return super(cls)
-        elif len(args) == 2:
-            instance = args[1]
-            return super(cls, instance)
-        else:
-            raise InterpreterError("super() takes at most 2 arguments")
-    else:  # Assume it's a callable object
-        if func is operator.attrgetter or func is operator.methodcaller:
-            raise InterpreterError(f"Forbidden access to operator dispatch type: {getattr(func, '__name__', '')}")
-        if inspect.isbuiltin(func) and (getattr(func, "__module__", None) == "builtins") and (func not in static_tools.values()):
-            raise InterpreterError(
-                f"Invoking a builtin function that has not been explicitly added as a tool is not allowed ({func_name})."
-            )
-        if (
-            hasattr(func, "__name__")
-            and func.__name__.startswith("__")
-            and func.__name__.endswith("__")
-            and (func.__name__ not in static_tools)
-            and (func.__name__ not in ALLOWED_DUNDER_METHODS)
-        ):
-            raise InterpreterError(f"Forbidden call to dunder function: {func.__name__}")
-        _reject_numpy_code_exec(func, args, kwargs)
-        _reject_pandas_pickle(func, args, kwargs)
-        _reject_pandas_expression_internals(func)
-        _reject_sandboxed_file_io(func, args, kwargs)
-        _check_dangerous_value(func, authorized_imports)
-        return func(*args, **kwargs)
-
-
 def _close_match_hint(needle: str, candidates: Any, *, label: str = "names") -> str:
     """Error-message hint only — never substitute or resolve via fuzzy match."""
     str_candidates = [c for c in candidates if isinstance(c, str)]
@@ -2031,398 +1229,6 @@ def _close_match_hint(needle: str, candidates: Any, *, label: str = "names") -> 
     if not close_matches:
         return ""
     return f". Maybe you meant one of these {label} instead: {close_matches}"
-
-
-def evaluate_subscript(
-    subscript: ast.Subscript,
-    state: dict[str, Any],
-    static_tools: dict[str, Callable],
-    custom_tools: dict[str, Callable],
-    authorized_imports: list[str],
-) -> Any:
-    # Evaluate container before index to match Python evaluation order.
-    # Previously, indexing caught KeyError/IndexError/TypeError and wrapped
-    # them in InterpreterError, preventing user try/except from catching them.
-    value = evaluate_ast(subscript.value, state, static_tools, custom_tools, authorized_imports)
-    index = evaluate_ast(subscript.slice, state, static_tools, custom_tools, authorized_imports)
-    return value[index]
-
-
-
-def evaluate_name(
-    name: ast.Name,
-    state: dict[str, Any],
-    static_tools: dict[str, Callable],
-    custom_tools: dict[str, Callable],
-    authorized_imports: list[str],
-) -> Any:
-    if name.id in state:
-        return state[name.id]
-    wrapped_tools = state.get(_WRAPPED_TOOLS_KEY)
-    if wrapped_tools is not None and name.id in wrapped_tools:
-        return wrapped_tools[name.id]
-    elif name.id in static_tools:
-        return safer_func(static_tools[name.id], authorized_imports=authorized_imports)
-    elif name.id in custom_tools:
-        return custom_tools[name.id]
-    elif name.id in ERRORS:
-        return ERRORS[name.id]
-    if name.id == "dir":
-        hint = f". {_DIR_HELP_HINT}"
-    else:
-        hint = _close_match_hint(name.id, list(state.keys()), label="variables")
-    # Missing names raise NameError so user `except NameError` works; uncaught names still become InterpreterError upstream.
-    raise NameError(f"name '{name.id}' is not defined{hint}")
-
-
-COMPARE_OPERATORS: dict[type[ast.cmpop], Callable[[Any, Any], bool]] = {
-    ast.Eq: operator.eq,
-    ast.NotEq: operator.ne,
-    ast.Lt: operator.lt,
-    ast.LtE: operator.le,
-    ast.Gt: operator.gt,
-    ast.GtE: operator.ge,
-    ast.Is: operator.is_,
-    ast.IsNot: operator.is_not,
-    ast.In: lambda left, right: left in right,
-    ast.NotIn: lambda left, right: left not in right,
-}
-
-
-def evaluate_condition(
-    condition: ast.Compare,
-    state: dict[str, Any],
-    static_tools: dict[str, Callable],
-    custom_tools: dict[str, Callable],
-    authorized_imports: list[str],
-) -> bool | object:
-    result: bool | object = True
-    left = evaluate_ast(condition.left, state, static_tools, custom_tools, authorized_imports)
-    last = len(condition.ops) - 1
-    for i, (op_node, comparator) in enumerate(zip(condition.ops, condition.comparators)):
-        op_type = type(op_node)
-        op_func = COMPARE_OPERATORS.get(op_type)
-        if op_func is None:
-            raise InterpreterError(f"Unsupported comparison operator: {op_type.__name__}")
-        right = evaluate_ast(comparator, state, static_tools, custom_tools, authorized_imports)
-        result = op_func(left, right)
-        # WriterAgent local patch: like CPython, only a link that has a successor is truth-tested,
-        # so a numpy comparison returns its element-wise array.
-        if i < last and not result:
-            return result
-        left = right
-    return result
-
-
-def evaluate_if(
-    if_statement: ast.If,
-    state: dict[str, Any],
-    static_tools: dict[str, Callable],
-    custom_tools: dict[str, Callable],
-    authorized_imports: list[str],
-) -> Any:
-    result = None
-    test_result = evaluate_ast(if_statement.test, state, static_tools, custom_tools, authorized_imports)
-    if test_result:
-        for line in if_statement.body:
-            line_result = evaluate_ast(line, state, static_tools, custom_tools, authorized_imports)
-            if line_result is not None:
-                result = line_result
-    else:
-        for line in if_statement.orelse:
-            line_result = evaluate_ast(line, state, static_tools, custom_tools, authorized_imports)
-            if line_result is not None:
-                result = line_result
-    return result
-
-
-def evaluate_for(
-    for_loop: ast.For,
-    state: dict[str, Any],
-    static_tools: dict[str, Callable],
-    custom_tools: dict[str, Callable],
-    authorized_imports: list[str],
-) -> Any:
-    result = None
-    iterator = evaluate_ast(for_loop.iter, state, static_tools, custom_tools, authorized_imports)
-    broke = False
-    for counter in iterator:
-        set_value(
-            for_loop.target,
-            counter,
-            state,
-            static_tools,
-            custom_tools,
-            authorized_imports,
-        )
-        for node in for_loop.body:
-            try:
-                line_result = evaluate_ast(node, state, static_tools, custom_tools, authorized_imports)
-                if line_result is not None:
-                    result = line_result
-            except BreakException:
-                broke = True
-                break
-            except ContinueException:
-                break
-        if broke:
-            break
-    if not broke and for_loop.orelse:
-        for node in for_loop.orelse:
-            line_result = evaluate_ast(node, state, static_tools, custom_tools, authorized_imports)
-            if line_result is not None:
-                result = line_result
-    return result
-
-
-def _evaluate_comprehensions(
-    comprehensions: list[ast.comprehension],
-    evaluate_element: Callable[[dict[str, Any]], Any],
-    state: dict[str, Any],
-    static_tools: dict[str, Callable],
-    custom_tools: dict[str, Callable],
-    authorized_imports: list[str],
-) -> Generator[Any, None, None]:
-    """
-    Recursively evaluate nested comprehensions and yields elements.
-
-    Args:
-        comprehensions (`list[ast.comprehension]`): Comprehensions to evaluate.
-        evaluate_element (`Callable`): Function that evaluates the final element when comprehensions are exhausted.
-        state (`dict[str, Any]`): Current evaluation state.
-        static_tools (`dict[str, Callable]`): Static tools.
-        custom_tools (`dict[str, Callable]`): Custom tools.
-        authorized_imports (`list[str]`): Authorized imports.
-
-    Yields:
-        `Any`: Individual elements produced by the comprehension
-    """
-    # Base case: no more comprehensions
-    if not comprehensions:
-        yield evaluate_element(state)
-        return
-    # Evaluate first comprehension
-    comprehension = comprehensions[0]
-    iter_value = evaluate_ast(comprehension.iter, state, static_tools, custom_tools, authorized_imports)
-    for value in iter_value:
-        new_state = state.copy()
-        set_value(comprehension.target, value, new_state, static_tools, custom_tools, authorized_imports)
-        # Check all filter conditions
-        if all(
-            evaluate_ast(if_clause, new_state, static_tools, custom_tools, authorized_imports)
-            for if_clause in comprehension.ifs
-        ):
-            # Recurse with remaining comprehensions
-            yield from _evaluate_comprehensions(
-                comprehensions[1:], evaluate_element, new_state, static_tools, custom_tools, authorized_imports
-            )
-
-
-def evaluate_listcomp(
-    listcomp: ast.ListComp,
-    state: dict[str, Any],
-    static_tools: dict[str, Callable],
-    custom_tools: dict[str, Callable],
-    authorized_imports: list[str],
-) -> list[Any]:
-    return list(
-        _evaluate_comprehensions(
-            listcomp.generators,
-            lambda comp_state: evaluate_ast(listcomp.elt, comp_state, static_tools, custom_tools, authorized_imports),
-            state,
-            static_tools,
-            custom_tools,
-            authorized_imports,
-        )
-    )
-
-
-def evaluate_setcomp(
-    setcomp: ast.SetComp,
-    state: dict[str, Any],
-    static_tools: dict[str, Callable],
-    custom_tools: dict[str, Callable],
-    authorized_imports: list[str],
-) -> set[Any]:
-    return set(
-        _evaluate_comprehensions(
-            setcomp.generators,
-            lambda comp_state: evaluate_ast(setcomp.elt, comp_state, static_tools, custom_tools, authorized_imports),
-            state,
-            static_tools,
-            custom_tools,
-            authorized_imports,
-        )
-    )
-
-
-def evaluate_dictcomp(
-    dictcomp: ast.DictComp,
-    state: dict[str, Any],
-    static_tools: dict[str, Callable],
-    custom_tools: dict[str, Callable],
-    authorized_imports: list[str],
-) -> dict[Any, Any]:
-    return dict(
-        _evaluate_comprehensions(
-            dictcomp.generators,
-            lambda comp_state: (
-                evaluate_ast(dictcomp.key, comp_state, static_tools, custom_tools, authorized_imports),
-                evaluate_ast(dictcomp.value, comp_state, static_tools, custom_tools, authorized_imports),
-            ),
-            state,
-            static_tools,
-            custom_tools,
-            authorized_imports,
-        )
-    )
-
-
-def evaluate_try(
-    try_node: ast.Try,
-    state: dict[str, Any],
-    static_tools: dict[str, Callable],
-    custom_tools: dict[str, Callable],
-    authorized_imports: list[str],
-) -> None:
-    try:
-        for stmt in try_node.body:
-            evaluate_ast(stmt, state, static_tools, custom_tools, authorized_imports)
-    except Exception as e:
-        matched = False
-        for handler in try_node.handlers:
-            # WriterAgent local patch (2026-11): an error in the except expression is on the except line, not the try line.
-            try:
-                matched = handler.type is None or isinstance(
-                    e,
-                    evaluate_ast(handler.type, state, static_tools, custom_tools, authorized_imports),
-                )
-            except _TRACED_ERRORS as type_error:
-                _note_user_frame(type_error, state.get(_FRAME_KEY), handler)
-                raise
-            if matched:
-                if handler.name:
-                    state[handler.name] = e
-                stack: list[Exception] = state.setdefault(_ACTIVE_EXCEPTIONS_KEY, [])
-                stack.append(e)
-                try:
-                    for stmt in handler.body:
-                        evaluate_ast(stmt, state, static_tools, custom_tools, authorized_imports)
-                finally:
-                    stack.pop()
-                    if handler.name:
-                        state.pop(handler.name, None)
-                break
-        if not matched:
-            raise e
-    else:
-        if try_node.orelse:
-            for stmt in try_node.orelse:
-                evaluate_ast(stmt, state, static_tools, custom_tools, authorized_imports)
-    finally:
-        if try_node.finalbody:
-            for stmt in try_node.finalbody:
-                evaluate_ast(stmt, state, static_tools, custom_tools, authorized_imports)
-
-
-def evaluate_raise(
-    raise_node: ast.Raise,
-    state: dict[str, Any],
-    static_tools: dict[str, Callable],
-    custom_tools: dict[str, Callable],
-    authorized_imports: list[str],
-) -> None:
-    if raise_node.exc is not None:
-        exc = evaluate_ast(raise_node.exc, state, static_tools, custom_tools, authorized_imports)
-    else:
-        stack = state.get(_ACTIVE_EXCEPTIONS_KEY, [])
-        if not stack:
-            raise InterpreterError("Re-raise is not supported without an active exception")
-        exc = stack[-1]
-
-    if raise_node.cause is not None:
-        cause = evaluate_ast(raise_node.cause, state, static_tools, custom_tools, authorized_imports)
-    if exc is not None:
-        # WriterAgent local patch (2026-11): explicit `raise X` records the raise line even in the same frame;
-        # a bare class (`raise ValueError`) is skipped, since its instance is made by `raise` and noted by evaluate_ast.
-        if raise_node.exc is not None and isinstance(exc, BaseException):
-            _note_user_frame(exc, state.get(_FRAME_KEY), raise_node, explicit_raise=True)
-        # WriterAgent local patch (2026-11): `raise X from None` (cause evaluates to None) must also set __suppress_context__.
-        if raise_node.cause is not None:
-            # WriterAgent local patch (2026-11): CPython calls a cause class here too. The empty list lets a cause that was never raised print its one line.
-            if isinstance(cause, type) and issubclass(cause, BaseException):
-                cause = cause()
-            if isinstance(cause, BaseException):
-                cause.__dict__.setdefault(_USER_FRAMES_ATTR, [])
-            raise exc from cause
-        raise exc
-    else:
-        raise InterpreterError("Re-raise is not supported without an active exception")
-
-
-def evaluate_assert(
-    assert_node: ast.Assert,
-    state: dict[str, Any],
-    static_tools: dict[str, Callable],
-    custom_tools: dict[str, Callable],
-    authorized_imports: list[str],
-) -> None:
-    test_result = evaluate_ast(assert_node.test, state, static_tools, custom_tools, authorized_imports)
-    if not test_result:
-        if assert_node.msg:
-            msg = evaluate_ast(assert_node.msg, state, static_tools, custom_tools, authorized_imports)
-            raise AssertionError(msg)
-        else:
-            # Include the failing condition in the assertion message
-            test_code = ast.unparse(assert_node.test)
-            raise AssertionError(f"Assertion failed: {test_code}")
-
-
-def evaluate_with(
-    with_node: ast.With,
-    state: dict[str, Any],
-    static_tools: dict[str, Callable],
-    custom_tools: dict[str, Callable],
-    authorized_imports: list[str],
-) -> None:
-    # WriterAgent local patch (2026-11): each item wraps the rest, as CPython compiles `with a, b:`. An __exit__
-    # error therefore reaches the outer managers and chains to the error being unwound.
-    def run_items(items: list[ast.withitem]) -> None:
-        if not items:
-            for stmt in with_node.body:
-                evaluate_ast(stmt, state, static_tools, custom_tools, authorized_imports)
-            return
-        item = items[0]
-        context = evaluate_ast(item.context_expr, state, static_tools, custom_tools, authorized_imports)
-        enter_result = context.__enter__()
-        try:
-            if item.optional_vars:
-                set_value(item.optional_vars, enter_result, state, static_tools, custom_tools, authorized_imports)
-            run_items(items[1:])
-        except (
-            InterpreterSignal,
-            FinalAnswerException,
-            ExecutionTimeoutError,
-            KeyboardInterrupt,
-            SystemExit,
-            GeneratorExit,
-        ):
-            # A suppressing or failing manager must not cancel control-flow signals, alarms, or exit interrupts.
-            try:
-                context.__exit__(None, None, None)
-            except Exception:
-                pass
-            raise
-        except Exception as e:
-            # An inner __exit__ error has only its own frames; add this with line, as CPython does.
-            _note_user_frame(e, state.get(_FRAME_KEY), with_node)
-            if not context.__exit__(type(e), e, e.__traceback__):
-                raise
-        else:
-            context.__exit__(None, None, None)
-
-    run_items(with_node.items)
-
 
 
 _REAL_MODULES: dict[int, ModuleType] = {}
@@ -2658,461 +1464,54 @@ def evaluate_import(
         return None
 
 
-def evaluate_generatorexp(
-    genexp: ast.GeneratorExp,
-    state: dict[str, Any],
-    static_tools: dict[str, Callable],
-    custom_tools: dict[str, Callable],
-    authorized_imports: list[str],
-) -> Generator[Any]:
-    # WriterAgent local patch (2026-11): record <genexpr> frame on error.
-    # List, set and dict comprehensions add no frame, as CPython 3.12+ inlines them (PEP 709).
-    parent = state.get(_FRAME_KEY)
-    # Nested ``for`` clauses must use _evaluate_comprehensions (same as list/set/dict comp).
-    # The old loop over genexp.generators at the same level broke inner targets like ``v``.
-    items = _evaluate_comprehensions(
-        genexp.generators,
-        lambda comp_state: evaluate_ast(genexp.elt, comp_state, static_tools, custom_tools, authorized_imports),
-        state,
-        static_tools,
-        custom_tools,
-        authorized_imports,
-    )
-
-    def framed() -> Generator[Any]:
-        try:
-            yield from items
-        except _TRACED_ERRORS as exc:
-            _note_user_frame(exc, _child_frame(parent, "<genexpr>"), genexp.elt)
-            raise
-
-    return framed()
-
-
-def evaluate_delete(
-    delete_node: ast.Delete,
-    state: dict[str, Any],
-    static_tools: dict[str, Callable],
-    custom_tools: dict[str, Callable],
-    authorized_imports: list[str],
-) -> None:
-    """
-    Evaluate a delete statement (del x, del x[y]).
-
-    Args:
-        delete_node: The AST Delete node to evaluate
-        state: The current state dictionary
-        static_tools: Dictionary of static tools
-        custom_tools: Dictionary of custom tools
-        authorized_imports: List of authorized imports
-    """
-    for target in delete_node.targets:
-        if isinstance(target, ast.Name):
-            # Handle simple variable deletion (del x)
-            if target.id in state:
-                del state[target.id]
-            else:
-                raise InterpreterError(f"Cannot delete name '{target.id}': name is not defined")
-        elif isinstance(target, ast.Subscript):
-            # Handle index/key deletion (del x[y]); propagate KeyError/IndexError/TypeError directly
-            obj = evaluate_ast(target.value, state, static_tools, custom_tools, authorized_imports)
-            index = evaluate_ast(target.slice, state, static_tools, custom_tools, authorized_imports)
-            del obj[index]
-        elif isinstance(target, ast.Attribute):
-            obj = evaluate_ast(target.value, state, static_tools, custom_tools, authorized_imports)
-            _guarded_delattr(obj, target.attr)
-        else:
-            raise InterpreterError(f"Deletion of {type(target).__name__} targets is not supported")
-
-
-def _eval_constant(expression, state, static_tools, custom_tools, authorized_imports):
-    return expression.value
-
-
-def _eval_tuple(expression, state, static_tools, custom_tools, authorized_imports):
-    result_tuple = []
-    common_params = (state, static_tools, custom_tools, authorized_imports)
-    for elt in expression.elts:
-        if isinstance(elt, ast.Starred):
-            result_tuple.extend(evaluate_ast(elt.value, *common_params))
-        else:
-            result_tuple.append(evaluate_ast(elt, *common_params))
-    return tuple(result_tuple)
-
-
-def _eval_starred(expression, state, static_tools, custom_tools, authorized_imports):
-    return evaluate_ast(expression.value, state, static_tools, custom_tools, authorized_imports)
-
-
-def _eval_break(expression, state, static_tools, custom_tools, authorized_imports):
-    raise BreakException()
-
-
-def _eval_continue(expression, state, static_tools, custom_tools, authorized_imports):
-    raise ContinueException()
-
-
-def _eval_dict(expression, state, static_tools, custom_tools, authorized_imports):
-    result_dict = {}
-    common_params = (state, static_tools, custom_tools, authorized_imports)
-    for k, v in zip(expression.keys, expression.values):
-        if k is None:
-            val = evaluate_ast(v, *common_params)
-            if not isinstance(val, dict):
-                raise InterpreterError(f"Cannot unpack non-dict value in dict literal: {type(val).__name__}")
-            result_dict.update(val)
-        else:
-            key = evaluate_ast(k, *common_params)
-            val = evaluate_ast(v, *common_params)
-            result_dict[key] = val
-    return result_dict
-
-
-def _eval_expr(expression, state, static_tools, custom_tools, authorized_imports):
-    return evaluate_ast(expression.value, state, static_tools, custom_tools, authorized_imports)
-
-
-def _eval_formatted_value(expression, state, static_tools, custom_tools, authorized_imports):
-    common_params = (state, static_tools, custom_tools, authorized_imports)
-    value = evaluate_ast(expression.value, *common_params)
-    if expression.conversion == 115:
-        value = str(value)
-    elif expression.conversion == 114:
-        value = repr(value)
-    elif expression.conversion == 97:
-        value = ascii(value)
-    format_spec = ""
-    if expression.format_spec:
-        format_spec = evaluate_ast(expression.format_spec, *common_params)
-    return format(value, format_spec)
-
-
-def _eval_joined_str(expression, state, static_tools, custom_tools, authorized_imports):
-    common_params = (state, static_tools, custom_tools, authorized_imports)
-    return "".join([str(evaluate_ast(v, *common_params)) for v in expression.values])
-
-
-def _eval_list(expression, state, static_tools, custom_tools, authorized_imports):
-    result_list = []
-    common_params = (state, static_tools, custom_tools, authorized_imports)
-    for elt in expression.elts:
-        if isinstance(elt, ast.Starred):
-            result_list.extend(evaluate_ast(elt.value, *common_params))
-        else:
-            result_list.append(evaluate_ast(elt, *common_params))
-    return result_list
-
-
-def _eval_if_exp(expression, state, static_tools, custom_tools, authorized_imports):
-    common_params = (state, static_tools, custom_tools, authorized_imports)
-    test_val = evaluate_ast(expression.test, *common_params)
-    if test_val:
-        return evaluate_ast(expression.body, *common_params)
-    else:
-        return evaluate_ast(expression.orelse, *common_params)
-
-
-def _eval_slice(expression, state, static_tools, custom_tools, authorized_imports):
-    common_params = (state, static_tools, custom_tools, authorized_imports)
-    return slice(
-        evaluate_ast(expression.lower, *common_params) if expression.lower is not None else None,
-        evaluate_ast(expression.upper, *common_params) if expression.upper is not None else None,
-        evaluate_ast(expression.step, *common_params) if expression.step is not None else None,
-    )
-
-
-def _eval_import(expression, state, static_tools, custom_tools, authorized_imports):
-    return evaluate_import(expression, state, authorized_imports, static_tools=static_tools)
-
-
-def _eval_set(expression, state, static_tools, custom_tools, authorized_imports):
-    result_set = set()
-    common_params = (state, static_tools, custom_tools, authorized_imports)
-    for elt in expression.elts:
-        if isinstance(elt, ast.Starred):
-            result_set.update(evaluate_ast(elt.value, *common_params))
-        else:
-            result_set.add(evaluate_ast(elt, *common_params))
-    return result_set
-
-
-def _eval_return(expression, state, static_tools, custom_tools, authorized_imports):
-    common_params = (state, static_tools, custom_tools, authorized_imports)
-    raise ReturnException(evaluate_ast(expression.value, *common_params) if expression.value else None)
-
-
-def _eval_pass(expression, state, static_tools, custom_tools, authorized_imports):
-    return None
-
-
-_HANDLERS: dict[type[ast.AST], Callable[..., Any]] = {
-    ast.Assign: evaluate_assign,
-    ast.AnnAssign: evaluate_annassign,
-    ast.AugAssign: evaluate_augassign,
-    ast.Call: evaluate_call,
-    ast.Constant: _eval_constant,
-    ast.Tuple: _eval_tuple,
-    ast.GeneratorExp: evaluate_generatorexp,
-    ast.ListComp: evaluate_listcomp,
-    ast.DictComp: evaluate_dictcomp,
-    ast.SetComp: evaluate_setcomp,
-    ast.UnaryOp: evaluate_unaryop,
-    ast.Starred: _eval_starred,
-    ast.BoolOp: evaluate_boolop,
-    ast.Break: _eval_break,
-    ast.Continue: _eval_continue,
-    ast.BinOp: evaluate_binop,
-    ast.Compare: evaluate_condition,
-    ast.Lambda: evaluate_lambda,
-    ast.FunctionDef: evaluate_function_def,
-    ast.Dict: _eval_dict,
-    ast.Expr: _eval_expr,
-    ast.For: evaluate_for,
-    ast.FormattedValue: _eval_formatted_value,
-    ast.If: evaluate_if,
-    ast.JoinedStr: _eval_joined_str,
-    ast.List: _eval_list,
-    ast.Name: evaluate_name,
-    ast.Subscript: evaluate_subscript,
-    ast.IfExp: _eval_if_exp,
-    ast.Attribute: evaluate_attribute,
-    ast.Slice: _eval_slice,
-    ast.While: evaluate_while,
-    ast.Import: _eval_import,
-    ast.ImportFrom: _eval_import,
-    ast.ClassDef: evaluate_class_def,
-    ast.Try: evaluate_try,
-    ast.Raise: evaluate_raise,
-    ast.Assert: evaluate_assert,
-    ast.With: evaluate_with,
-    ast.Set: _eval_set,
-    ast.Return: _eval_return,
-    ast.Pass: _eval_pass,
-    ast.Delete: evaluate_delete,
-}
-
-
-@safer_eval
-def evaluate_ast(
-    expression: ast.AST,
-    state: dict[str, Any],
-    static_tools: dict[str, Callable],
-    custom_tools: dict[str, Callable],
-    authorized_imports: list[str] = BASE_BUILTIN_MODULES,
-):
-    """
-    Evaluate an abstract syntax tree using the content of the variables stored in a state and only evaluating a given
-    set of functions.
-
-    This function will recurse through the nodes of the tree provided.
-
-    Args:
-        expression (`ast.AST`):
-            The code to evaluate, as an abstract syntax tree.
-        state (`Dict[str, Any]`):
-            A dictionary mapping variable names to values. The `state` is updated if need be when the evaluation
-            encounters assignments.
-        static_tools (`Dict[str, Callable]`):
-            Functions that may be called during the evaluation. Trying to change one of these static_tools will raise an error.
-        custom_tools (`Dict[str, Callable]`):
-            Functions that may be called during the evaluation. These custom_tools can be overwritten.
-        authorized_imports (`List[str]`):
-            The list of modules the code may import; default is the small safe set;
-            a bare "*" entry is ignored; package wildcards use the "name.*" form.
-    """
-    try:
-        ops = state.get(_OPS_KEY)
-        if ops is None:
-            ops = _Ops()
-            state[_OPS_KEY] = ops
-        if ops.count >= MAX_OPERATIONS:
-            raise InterpreterError(
-                f"Reached the max number of operations of {MAX_OPERATIONS}. Maybe there is an infinite loop somewhere in the code, or you're just asking too many calculations."
-            )
-        if (ops.count & 255) == 0 and ops.deadline is not None and time.monotonic() >= ops.deadline:
-            sec = ops.timeout_seconds
-            msg = (
-                f"Code execution exceeded the maximum execution time of {sec} seconds"
-                if sec is not None
-                else "Code execution exceeded the maximum execution time"
-            )
-            raise ExecutionTimeoutError(msg)
-        ops.count += 1
-        handler = _HANDLERS.get(type(expression))
-        if handler is None:
-            raise InterpreterError(f"{expression.__class__.__name__} is not supported.")
-        return handler(expression, state, static_tools, custom_tools, authorized_imports)
-    except _TRACED_ERRORS as exc:
-        # WriterAgent local patch (2026-11): record the statement for user_traceback,
-        # including a timeout or ops-limit raised as the statement is entered;
-        # Return/Break/Continue signals pass untouched.
-        if isinstance(expression, ast.stmt):
-            _note_user_frame(exc, state.get(_FRAME_KEY), expression)
-        raise
-
-
-class FinalAnswerException(BaseException):
-    """Exception raised when final_answer is called.
-
-    Inherits from BaseException instead of Exception to prevent being caught
-    by generic `except Exception` clauses in agent-generated code.
-    """
-
-    def __init__(self, value):
-        self.value = value
-
-
-def evaluate_python_code(
-    code: str,
-    static_tools: dict[str, Callable] | None = None,
-    custom_tools: dict[str, Callable] | None = None,
-    state: dict[str, Any] | None = None,
-    authorized_imports: list[str] = BASE_BUILTIN_MODULES,
-    max_print_outputs_length: int = DEFAULT_MAX_LEN_OUTPUT,
-    timeout_seconds: int | None = MAX_EXECUTION_TIME_SECONDS,
-    filename: str = USER_CODE_FILE,
-):
-    """
-    Evaluate a python expression using the content of the variables stored in a state and only evaluating a given set
-    of functions.
-
-    This function will recurse through the nodes of the tree provided.
-
-    Args:
-        code (`str`):
-            The code to evaluate.
-        static_tools (`Dict[str, Callable]`):
-            The functions that may be called during the evaluation. These can also be agents in a multiagent setting.
-            These tools cannot be overwritten in the code: any assignment to their name will raise an error.
-        custom_tools (`Dict[str, Callable]`):
-            The functions that may be called during the evaluation.
-            These tools can be overwritten in the code: any assignment to their name will overwrite them.
-        state (`Dict[str, Any]`):
-            A dictionary mapping variable names to values. The `state` should contain the initial inputs but will be
-            updated by this function to contain all variables as they are evaluated.
-            The print outputs are captured in state[_PRINT_OUTPUTS_KEY] (use print_outputs_from_state).
-        timeout_seconds (`int`, *optional*, defaults to `MAX_EXECUTION_TIME_SECONDS`):
-            Maximum time in seconds allowed for code execution. Set to `None` to disable timeout.
-        filename (`str`, *optional*, defaults to `USER_CODE_FILE`):
-            Label printed on ``File "..."`` lines in ``user_traceback`` for frames defined by *code*.
-    """
-    # WriterAgent (2026-05): hot cache for ast.parse + static sandbox policy on unchanged code.
-    # Fresh executor state every call; does not cache execution results (see sandbox_cache.py).
-    from plugin.scripting.sandbox_cache import get_hot_entry, rejection_lineno
-
-    hot = get_hot_entry(code, authorized_imports)
-    if hot.error is not None:
-        # WriterAgent local patch (2026-12): static rejections fail before evaluation and have no
-        # recorded frames, so build a synthetic Pass node spanning the rejected line (get_source_segment
-        # offsets are UTF-8 byte counts). Format the traceback with the header line only so the source
-        # line is not repeated after err, while keeping err's full two-line message for callers.
-        err = InterpreterError(hot.error)
-        lineno = rejection_lineno(hot.error)
-        if lineno is not None:
-            first_line, _sep, source_line = hot.error.partition("\n")
-            node = ast.Pass(
-                lineno=lineno,
-                end_lineno=lineno,
-                col_offset=0,
-                end_col_offset=len(source_line.encode("utf-8")),
-            )
-            err.user_traceback = _format_user_frames(
-                InterpreterError(first_line),
-                [(("<module>", code, filename), node)],
-                code,
-            )
-        raise err
-    if hot.module is None:
-        raise InterpreterError("Code parsing failed.")
-    expression = hot.module
-
-    if state is None:
-        state = {}
-    static_tools = static_tools.copy() if static_tools is not None else {}
-    custom_tools = custom_tools if custom_tools is not None else {}
-    state[_OPS_KEY] = _Ops()
-    print_container = PrintContainer(max_length=max_print_outputs_length)
-    state[_PRINT_OUTPUTS_KEY] = print_container
-    state[_ACTIVE_EXCEPTIONS_KEY] = []
-    # WriterAgent local patch (2026-11): top-level frame for user_traceback.
-    state[_FRAME_KEY] = ("<module>", code, filename)
-
-    static_tools["print"] = _sandboxed_print
-
-    if "final_answer" in static_tools:
-        previous_final_answer = static_tools["final_answer"]
-
-        def final_answer(*args, **kwargs):  # Allow arbitrary arguments to be passed
-            raise FinalAnswerException(previous_final_answer(*args, **kwargs))
-
-        static_tools["final_answer"] = final_answer
-
-    state[_WRAPPED_TOOLS_KEY] = {
-        k: safer_func(v, authorized_imports=authorized_imports)
-        for k, v in static_tools.items()
-    }
-
-    def _finalize_logs() -> None:
-        print_container.value = truncate_content(str(print_container), max_length=max_print_outputs_length)
-
-    # Define the actual execution logic
-    def _execute_code():
-        ops = state.get(_OPS_KEY)
-        if ops is not None:
-            ops.timeout_seconds = timeout_seconds
-            ops.deadline = (time.monotonic() + timeout_seconds) if timeout_seconds is not None else None
-        result = None
-        stack = _get_print_stack()
-        stack.append(print_container)
-        try:
-            try:
-                for node in expression.body:
-                    result = evaluate_ast(node, state, static_tools, custom_tools, authorized_imports)
-                is_final_answer = False
-                return result, is_final_answer
-            except FinalAnswerException as e:
-                is_final_answer = True
-                return e.value, is_final_answer
-            except InterpreterSignal as e:
-                if isinstance(e, ReturnException):
-                    sig_name = "return"
-                elif isinstance(e, BreakException):
-                    sig_name = "break"
-                elif isinstance(e, ContinueException):
-                    sig_name = "continue"
-                else:
-                    sig_name = type(e).__name__.replace("Exception", "").lower()
-                raise InterpreterError(f"'{sig_name}' outside function")
-            except Exception as e:
-                from plugin.framework.errors import is_disposal
-
-                # Document disposal must propagate, not become PYTHON_EXECUTION_ERROR.
-                if is_disposal(e):
-                    raise
-                # Uncaught NameError is labeled InterpreterError in the message so Calc maps #VALUE! not #NAME?.
-                exc_type_name = "InterpreterError" if isinstance(e, NameError) else type(e).__name__
-                error = InterpreterError(
-                    f"Code execution failed at line '{ast.get_source_segment(code, node)}' due to: {exc_type_name}: {e}"
-                )
-                # WriterAgent local patch (2026-11): attach user frames for wire/UI traceback.
-                error.user_traceback = _format_user_traceback(e, code)
-                raise error
-        finally:
-            _finalize_logs()
-            if stack and stack[-1] is print_container:
-                stack.pop()
-
-    # Apply timeout if specified
-    if timeout_seconds is not None:
-        _execute_code = timeout(timeout_seconds)(_execute_code)
-
-    try:
-        return _execute_code()
-    except ExecutionTimeoutError as e:
-        finalize_thread_pool_timeout()
-        # WriterAgent local patch (2026-11): attach user frames for wire/UI traceback.
-        e.user_traceback = _format_user_traceback(e, code)
-        raise
+# The statement and expression node types a script may use. validate_sandbox_ast in
+# plugin/scripting/sandbox_cache.py refuses every other one, so syntax that a later
+# Python version adds is refused until it is listed here.
+BASE_SYNTAX: frozenset[type[ast.AST]] = frozenset({
+    ast.Assign,
+    ast.AnnAssign,
+    ast.AugAssign,
+    ast.Call,
+    ast.Constant,
+    ast.Tuple,
+    ast.GeneratorExp,
+    ast.ListComp,
+    ast.DictComp,
+    ast.SetComp,
+    ast.UnaryOp,
+    ast.Starred,
+    ast.BoolOp,
+    ast.Break,
+    ast.Continue,
+    ast.BinOp,
+    ast.Compare,
+    ast.Lambda,
+    ast.FunctionDef,
+    ast.Dict,
+    ast.Expr,
+    ast.For,
+    ast.FormattedValue,
+    ast.If,
+    ast.JoinedStr,
+    ast.List,
+    ast.Name,
+    ast.Subscript,
+    ast.IfExp,
+    ast.Attribute,
+    ast.Slice,
+    ast.While,
+    ast.Import,
+    ast.ImportFrom,
+    ast.ClassDef,
+    ast.Try,
+    ast.Raise,
+    ast.Assert,
+    ast.With,
+    ast.Set,
+    ast.Return,
+    ast.Pass,
+    ast.Delete,
+})
 
 
 @dataclass
@@ -3120,87 +1519,3 @@ class CodeOutput:
     output: Any
     logs: str
     is_final_answer: bool
-
-
-class PythonExecutor(ABC):
-    @abstractmethod
-    def send_tools(self, tools: dict[str, Any]) -> None: ...
-
-    @abstractmethod
-    def send_variables(self, variables: dict[str, Any]) -> None: ...
-
-    @abstractmethod
-    def __call__(self, code_action: str) -> CodeOutput: ...
-
-
-class LocalPythonExecutor(PythonExecutor):
-    """
-    Executor of Python code in a local environment.
-
-    This executor evaluates Python code with restricted access to imports and built-in functions,
-    making it suitable for running untrusted code. It maintains state between executions,
-    allows for custom tools and functions to be made available to the code, and captures
-    print outputs separately from return values.
-
-    Args:
-        additional_authorized_imports (`list[str]`):
-            Additional authorized imports for the executor.
-        max_print_outputs_length (`int`, defaults to `DEFAULT_MAX_LEN_OUTPUT=50_000`):
-            Maximum length of the print outputs.
-        additional_functions (`dict[str, Callable]`, *optional*):
-            Additional Python functions to be added to the executor.
-        timeout_seconds (`int`, *optional*, defaults to `MAX_EXECUTION_TIME_SECONDS`):
-            Maximum time in seconds allowed for code execution. Set to `None` to disable timeout.
-    """
-
-    def __init__(
-        self,
-        additional_authorized_imports: list[str],
-        max_print_outputs_length: int | None = None,
-        additional_functions: dict[str, Callable] | None = None,
-        timeout_seconds: int | None = MAX_EXECUTION_TIME_SECONDS,
-    ):
-        self.custom_tools = {}
-        self.state = {"__name__": "__main__"}
-        self.logs: str = ""
-        self.max_print_outputs_length: int = (
-            DEFAULT_MAX_LEN_OUTPUT if max_print_outputs_length is None else max_print_outputs_length
-        )
-        self.additional_authorized_imports = additional_authorized_imports
-        self.authorized_imports = list(set(BASE_BUILTIN_MODULES) | set(self.additional_authorized_imports))
-        # WriterAgent vendored change (2026-05): upstream HuggingFace smolagents calls
-        # _check_authorized_imports_are_installed() here, which runs find_spec() on every
-        # authorized top-level module at executor construction ("Non-installed authorized
-        # modules: …"). We disabled that pre-flight probe. Import policy is default-allow plus
-        # extras that override a short blocklist: evaluate_import → check_import_authorized →
-        # import_module at the line that imports. If an authorized package is missing, the user
-        # gets a normal ModuleNotFoundError wrapped as InterpreterError when code actually imports it.
-        self.additional_functions = additional_functions or {}
-        self.static_tools = {**BASE_PYTHON_TOOLS.copy(), **self.additional_functions}
-        self.timeout_seconds = timeout_seconds
-        self._sandbox_policy: SandboxPolicy | None = None
-
-    def __call__(self, code_action: str, filename: str = USER_CODE_FILE) -> CodeOutput:
-        output, is_final_answer = evaluate_python_code(
-            code_action,
-            static_tools=self.static_tools,
-            custom_tools=self.custom_tools,
-            state=self.state,
-            authorized_imports=self.authorized_imports,
-            max_print_outputs_length=self.max_print_outputs_length,
-            timeout_seconds=self.timeout_seconds,
-            filename=filename,
-        )
-        logs = print_outputs_from_state(self.state)
-        self.logs = logs
-        return CodeOutput(output=output, logs=logs, is_final_answer=is_final_answer)
-
-    def send_variables(self, variables: dict[str, Any]):
-        self.state.update(variables)
-
-    def send_tools(self, tools: dict[str, Any]):
-        # Combine agent tools, base Python tools, and additional Python functions
-        self.static_tools = {**tools, **BASE_PYTHON_TOOLS.copy(), **self.additional_functions}
-
-
-__all__ = ["evaluate_python_code", "LocalPythonExecutor", "print_outputs_from_state"]
