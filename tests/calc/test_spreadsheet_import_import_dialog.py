@@ -83,7 +83,6 @@ def test_dialog_converts_the_document_of_the_passed_frame(monkeypatch):
     frame = SimpleNamespace(getController=lambda: SimpleNamespace(getModel=lambda: frame_doc))
     convert = MagicMock(return_value={"summary": "SUMMARY-7", "failed_verifications": [], "report": _NOTHING_LEFT})
     monkeypatch.setattr(dlg_mod, "get_desktop", lambda _ctx: SimpleNamespace(getCurrentComponent=lambda: active_doc))
-    monkeypatch.setattr(dlg_mod, "get_document_from_frame", lambda f: f.getController().getModel())
     monkeypatch.setattr(dlg_mod, "is_calc", lambda _doc: True)
     monkeypatch.setattr(dlg_mod, "CalcBridge", lambda _doc: SimpleNamespace(get_active_sheet=lambda: sheet))
     monkeypatch.setattr(dlg_mod, "msgbox", MagicMock())
@@ -105,8 +104,7 @@ def test_a_dialog_that_does_not_load_shows_why(monkeypatch):
     monkeypatch.setattr(dlg_mod, "is_calc", lambda _doc: True)
     monkeypatch.setattr(dlg_mod, "CalcBridge", MagicMock())
     monkeypatch.setattr(dlg_mod, "msgbox", shown)
-    # The loader itself runs; only the UNO call that creates the dialog fails.
-    monkeypatch.setattr("plugin.chatbot.dialogs._create_xdl_dialog", lambda *_args: (None, "XDL-FAILURE-7"))
+    monkeypatch.setattr(dlg_mod, "load_writeragent_dialog_detail", lambda _name, _ctx: (None, "XDL-FAILURE-7"))
 
     dlg_mod.show_import_dialog(MagicMock(), object())
 

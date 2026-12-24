@@ -280,8 +280,7 @@ def test_a_report_dialog_that_does_not_load_shows_why():
         patch.object(dialog, "get_document_from_frame"),
         patch.object(dialog, "is_calc", return_value=True),
         patch.object(dialog, "plan_conversion", return_value=plan),
-        # The loader itself runs; only the UNO call that creates the dialog fails.
-        patch("plugin.chatbot.dialogs._create_xdl_dialog", return_value=(None, "XDL-FAILURE-7")),
+        patch.object(dialog, "load_writeragent_dialog_detail", return_value=(None, "XDL-FAILURE-7")),
     ):
         dialog.show_vba_dialog(MagicMock(), MagicMock())
     msgbox.assert_called_once()
