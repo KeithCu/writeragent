@@ -337,7 +337,7 @@ def commission(sales):
 - **Ranges:** A function that only reads the range it was given starts with `r = vba.cells(r)`. Reading past the end of that range is an error, because VBA would read the neighbouring cells and `=PY()` does not have them.
 - **Four worksheet functions:** `Application.NormSDist(h)` becomes `statistics.NormalDist().cdf(h)`, `Ln` becomes `math.log`, `Max` of calculated numbers becomes `max`, and `IsNumber` becomes `type(x) in (int, float)`. `Max` of a whole range, or of an argument passed on as it is, stays VBA.
 
-The helper module ships in WriterAgent, LibrePy, and the compute bundle. The menu item ships in WriterAgent.
+The helper module ships in WriterAgent, LibrePy, and the compute bundle. The menu item ships in WriterAgent and LibrePy.
 
 ### Unconverted cells
 

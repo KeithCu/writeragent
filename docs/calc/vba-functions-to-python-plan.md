@@ -245,7 +245,7 @@ A menu item, **Convert VBA Functions to Python…** ([dialog.py](../../plugin/ca
 
 A reason names the line and the word that caused it. One undo step takes back the cells and the initialization script. A script that was edited since stays as it is.
 
-It ships in WriterAgent and LibrePy (both the helper module and the menu item). The Collabora compute bundle ships the helper module so converted workbooks run there.
+It ships in WriterAgent and LibrePy (both the helper module and the menu item). The Collabora compute bundle ships the helper module, but converted workbooks run there only once Collabora sends the initialization script ([section 7](#7-cells)).
 
 ## 9. How answers are checked
 

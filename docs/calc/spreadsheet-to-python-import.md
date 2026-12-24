@@ -51,6 +51,8 @@ Long lists are cut. When verify put formulas back, those cells are in the list t
 
 Only cells that convert are written. Formats, colors, widths, names, charts and pivot tables stay as they were. A spreadsheet that is open read-only has to be switched to Edit Mode first, because Calc does not copy its sheets.
 
+A conversion is one undo step, and one that fails partway is rolled back.
+
 The copy also holds the `=PY()` cells the sheet already had. If such a cell spills its result into the cells next to it, there are now two with the same code, and neither updates its spill until you delete the copy. To keep the copy instead, delete the original and clear the old spilled cells on the copy. Copying a sheet by hand does the same.
 
 ## What converts and what stays
