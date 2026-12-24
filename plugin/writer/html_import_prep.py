@@ -13,6 +13,7 @@ the import.
 from __future__ import annotations
 
 import html as html_mod
+import json
 import re
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, final
 
@@ -742,3 +743,22 @@ def parse_html_fragment_list(text: str) -> list[Any] | None:
     # Strict decides; the lenient load also repairs LaTeX escapes such as \times.
     parsed = safe_json_loads(stripped)
     return parsed if isinstance(parsed, list) else None
+
+
+def parse_plain_string_list(text: str) -> list[str] | None:
+    """The list in a ``content`` string that is a JSON array of plain strings, else None.
+
+    Only strict JSON counts, so bracketed prose such as '[TODO]' or "['a', 'b']" stays document text.
+    Items with '<' belong to parse_html_fragment_list.
+    """
+    stripped = text.strip()
+    if not stripped.startswith("["):
+        return None
+    try:
+        # JSON text that starts with '[' either parses to a list or raises.
+        parsed = json.loads(stripped)
+    except ValueError:
+        return None
+    if not parsed or any(not isinstance(x, str) or "<" in x for x in parsed):
+        return None
+    return parsed

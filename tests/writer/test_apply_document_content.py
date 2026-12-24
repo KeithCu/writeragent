@@ -1544,3 +1544,46 @@ def test_edit_selection_trims_boundary_breaks_and_checks_trimmed_headings(conten
     mock_trim.assert_called_once_with(rng, trim_boundary_breaks=expected_trim)
     assert mock_lock.call_args.args[1] is trimmed
     mock_headings.assert_called_once_with(ctx.doc, [trimmed])
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ('["$465,000"]', "$465,000"),
+        (["$465,000"], "$465,000"),
+        ("$465,000", "$465,000"),
+        ('["Line one", "Line two"]', "Line one\nLine two"),
+        ('["<p>a</p>", "<p>b</p>"]', "<p>a</p>\n<p>b</p>"),
+        ("[TODO] fix this", "[TODO] fix this"),
+        ("[1, 2]", "[1, 2]"),
+        ('Items: ["a", "b"]', 'Items: ["a", "b"]'),
+    ],
+)
+def test_apply_content_text_unwraps_serialized_plain_list(content: Any, expected: str) -> None:
+    assert ApplyDocumentContent._content_text(content) == (expected, None)
+
+
+def test_apply_content_text_keeps_plain_list_literal_when_asked() -> None:
+    content_text = ApplyDocumentContent._content_text
+    assert content_text('["a", "b"]', keep_plain_list_literal=True) == ('["a", "b"]', None)
+    assert content_text('["<p>a</p>"]', keep_plain_list_literal=True) == ("<p>a</p>", None)
+
+
+@pytest.mark.parametrize(
+    ("old_content", "content", "expected"),
+    [
+        ("$420,000", '["$465,000"]', "$465,000"),
+        ("[$420,000]", '["$465,000"]', '["$465,000"]'),
+        (' ["a"] ', '["a", "b"]', '["a", "b"]'),
+        ("[1] note", '["a"]', "a"),
+        ("see [1]", '["a"]', "a"),
+    ],
+)
+def test_search_replace_keeps_list_literal_only_for_bracketed_old_content(
+    old_content: str, content: str, expected: str
+) -> None:
+    params = ApplyDocumentContent()._parse_edit_params(
+        _edit_ctx(), {"content": content, "target": "search", "old_content": old_content}
+    )
+    assert not isinstance(params, dict), params
+    assert params.content == expected
