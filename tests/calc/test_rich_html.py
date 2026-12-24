@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from plugin.framework.errors import DocumentDisposedError, ToolExecutionError
-from plugin.tests.testing_utils import DisposedException, FakeUndoManager
+from plugin.tests.testing_utils import DisposedException, FakeUndoManager, mark_calc
 
 
 @pytest.fixture(autouse=True)
@@ -52,7 +52,15 @@ def _cell_and_docs():
     cell.getText.return_value = MagicMock()
 
     calc_ctrl = MagicMock()
-    calc_doc = MagicMock()
+    active_sheet = MagicMock()
+    active_sheet.isProtected.return_value = False
+    active_sheet.NamedRanges.hasByName.return_value = False
+    active_sheet.getCellByPosition.return_value = cell
+    cell.getSpreadsheet.return_value = active_sheet
+    calc_ctrl.getActiveSheet.return_value = active_sheet
+    calc_doc = mark_calc(MagicMock())
+    calc_doc.isReadonly.return_value = False
+    calc_doc.NamedRanges.hasByName.return_value = False
     calc_doc.getCurrentController.return_value = calc_ctrl
 
     temp_doc, writer_ctrl = _make_hidden_writer()
