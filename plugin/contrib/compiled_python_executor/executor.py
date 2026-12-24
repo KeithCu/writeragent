@@ -659,6 +659,12 @@ class _Managed:
         return False
 
 
+def _limit_message(timeout_seconds: float | None) -> str:
+    if timeout_seconds is None:
+        return "Code execution ran past its deadline"
+    return f"Code execution exceeded the maximum execution time of {timeout_seconds} seconds"
+
+
 @final
 class Runner:
     """Runs one script at a time and stops it at its deadline.
@@ -706,11 +712,7 @@ class Runner:
     ) -> None:
         """Start a run on this thread. ``end`` has to follow, however the run goes."""
         self.thread_ident = threading.get_ident()
-        self.limit_message = (
-            "Code execution ran past its deadline"
-            if timeout_seconds is None
-            else f"Code execution exceeded the maximum execution time of {timeout_seconds} seconds"
-        )
+        self.limit_message = _limit_message(timeout_seconds)
         with self._changed:
             self._deadline = None
             if deadline is None and timeout_seconds is not None:
@@ -828,7 +830,13 @@ class Runner:
         self._guard_sets.move_to_end(key)
         return guards
 
-    def call_on_thread(self, func: Callable[[], Any], timeout_seconds: float) -> Any:
+    def call_on_thread(
+        self,
+        func: Callable[[], Any],
+        timeout_seconds: float,
+        *,
+        message: str | None = None,
+    ) -> Any:
         """Call *func* on another thread and return its result, for when no alarm can be installed.
 
         The thread runs in a copy of the caller's context, so the policy and the embedding application's
@@ -844,8 +852,8 @@ class Runner:
             timed_out = True
             # The grace has to exceed the usual overrun of a script that does stop, such as a time.sleep slightly
             # over the limit. With exactly timeout_seconds it would race that script and report it as stuck.
-            self._pending = (future, float(timeout_seconds) + 2.0, pool)
-            raise ExecutionTimeoutError(f"Code execution exceeded the maximum execution time of {timeout_seconds} seconds")
+            self._pending = (future, max(float(timeout_seconds), 0.0) + 2.0, pool)
+            raise ExecutionTimeoutError(_limit_message(timeout_seconds) if message is None else message)
         finally:
             if not timed_out:
                 pool.shutdown(wait=False, cancel_futures=True)
@@ -962,7 +970,9 @@ class _Guards:
         def under_policy(func: Callable[..., Any], *args: Any) -> Any:
             """Call *func* under the ``Policy`` of these guards, also in a thread that the script started.
 
-            Such a thread has an empty context, where the default policy asks the host's rule.
+            Such a thread has an empty context, where the default policy asks the host's rule. File access
+            in a thread of the script stays refused even under ``files=True``, because the file gate reads
+            the thread's own policy.
             """
             if not isinstance(policy, Policy):
                 return func(*args)
@@ -1709,10 +1719,17 @@ def evaluate(
     if in_a_cell:
         return run()
     printing = len(_gates._get_print_stack())
-    if timeout_seconds is None or interrupt == "none":
-        limited: Callable[[], Any] = run
-    elif interrupt == "thread":
-        limited = functools.partial(runner.call_on_thread, run, timeout_seconds)
+    if interrupt == "thread" and (deadline is not None or timeout_seconds is not None):
+        wait = deadline - time.monotonic() if deadline is not None else timeout_seconds
+        assert wait is not None
+        limited: Callable[[], Any] = functools.partial(
+            runner.call_on_thread,
+            run,
+            wait,
+            message=_limit_message(timeout_seconds),
+        )
+    elif timeout_seconds is None or interrupt == "none":
+        limited = run
     else:
         limited = _gates.timeout(timeout_seconds, runner.call_on_thread)(run)
     try:
@@ -1824,12 +1841,15 @@ class Result:
 class Executor:
     """Runs Python scripts as compiled code under a ``Policy`` and keeps their names in ``state`` across runs.
 
+    *timeout* is the per-run limit in seconds; ``timeout=None`` with no *deadline* means no time limit.
     *interrupt* chooses how a time limit stops a script:
     - ``"none"`` (default): deadline flag checked at loop, function, statement and tool boundaries; leaves ``SIGALRM`` alone and works on any thread.
-    - ``"signal"``: arms ``SIGALRM`` on the main thread (falls back to a worker thread elsewhere); requires whole seconds >= 1.
-    - ``"thread"``: runs each call on a worker thread and stops waiting at the limit; a blocked C call may keep running until ``runner.drain()``.
+    - ``"signal"``: arms ``SIGALRM`` on the main thread (falls back to a worker thread elsewhere); requires a whole number of seconds >= 1, otherwise ``run`` raises a plain ``TypeError`` (not ``CodeError``). With ``"signal"``, a *deadline* is checked by the flag only and no alarm is armed for it.
+    - ``"thread"``: runs each call on a worker thread and stops waiting at the limit (*timeout* or *deadline*); a blocked C call may keep running until ``runner.drain()``.
 
     *deadline* on ``run`` is a ``time.monotonic()`` timestamp that replaces *timeout* for that run.
+    A function given to an executor must not call ``run`` on that executor; run the inner script on
+    a second ``Executor`` that shares ``runner``.
     """
 
     policy: Policy
@@ -1875,11 +1895,16 @@ class Executor:
         """Run *code* in ``self.state`` under ``self.policy`` and return its value and printed text."""
         if variables:
             self.state.update(variables)
+        static_tools: dict[str, Any] = {
+            **_gates.BASE_PYTHON_TOOLS,
+            **({"open": open} if self.policy.files else {}),
+            **self.functions,
+        }
         try:
             with applied(self.policy):
                 value = evaluate(
                     code,
-                    static_tools={**_gates.BASE_PYTHON_TOOLS, **self.functions},
+                    static_tools=static_tools,
                     custom_tools={},
                     state=self.state,
                     authorized_imports=[],

@@ -82,6 +82,7 @@ def test_empty_list_refuses(module: str) -> None:
 
 
 def test_numpy_alone_does_not_open_its_submodules() -> None:
+    pytest.importorskip("numpy")
     narrow = _make_executor(["numpy"])
     kind_sub, msg_sub, _logs = _step(narrow, "import numpy.random")
     assert kind_sub == "error"
@@ -121,6 +122,8 @@ def test_allowed(imports: list[str], code: str, expected: Any) -> None:
         (["*"], "import sys\nsys._getframe"),
         (["builtins"], "import builtins\nbuiltins.exec"),
         (["asyncio"], "import asyncio\nasyncio.create_subprocess_exec"),
+        (["subprocess.x"], "import subprocess\nsubprocess.run"),
+        (["multiprocessing.pool"], "import multiprocessing\nmultiprocessing.Process"),
         ([], "getattr(my_tool, '__tool__')"),
     ],
 )
@@ -129,6 +132,13 @@ def test_refused(imports: list[str], code: str) -> None:
     kind, message, _logs = _step(executor, code)
     assert kind == "error"
     assert "Forbidden" in message
+
+
+def test_dotted_os_path_keeps_os_proxy() -> None:
+    executor = _make_executor(["os.path"])
+    kind, message, _logs = _step(executor, "import os.path\nos.system('true')")
+    assert kind == "error"
+    assert "has no attribute 'system'" in message
 
 
 def test_float_timeout_on_another_thread() -> None:

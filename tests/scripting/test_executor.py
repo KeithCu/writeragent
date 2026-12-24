@@ -9,6 +9,7 @@ from __future__ import annotations
 import concurrent
 import concurrent.futures
 import contextlib
+import functools
 import gc
 import importlib
 import signal
@@ -1664,6 +1665,26 @@ def test_thread_mode_leaves_a_stuck_script_and_refuses_the_next() -> None:
     try:
         with pytest.raises(CodeTimeout):
             ex.run("block()")
+        with pytest.raises(CodeError, match="still running"):
+            ex.run("1 + 1")
+    finally:
+        release.set()
+        assert runner.drain() is False
+    assert ex.run("1 + 1").value == 2
+
+
+def test_thread_mode_deadline_leaves_a_stuck_script_and_refuses_the_next() -> None:
+    release = threading.Event()
+    runner = Runner(drain_on_timeout=False)
+    ex = Executor(
+        functions={"block": functools.partial(release.wait, 5)},
+        timeout=30,
+        interrupt="thread",
+        runner=runner,
+    )
+    try:
+        with pytest.raises(CodeTimeout, match="ran past its deadline"):
+            ex.run("block()", deadline=time.monotonic() + 0.1)
         with pytest.raises(CodeError, match="still running"):
             ex.run("1 + 1")
     finally:

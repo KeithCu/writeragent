@@ -312,7 +312,15 @@ class Allow:
 
     @functools.cached_property
     def roots(self) -> frozenset[str]:
-        return GATED_ROOTS if "*" in self.names else frozenset(_named_roots(self.names))
+        if "*" in self.names:
+            return GATED_ROOTS
+        # Only a top-level entry ("os") or whole-package wildcard ("os.*") opens that module's call gate.
+        whole = [
+            root
+            for name in self.names
+            if (root := name[:-2] if name.endswith(".*") else name) and "." not in root
+        ]
+        return frozenset(_named_roots(whole))
 
 
 @dataclasses.dataclass(frozen=True, init=False)
@@ -336,7 +344,13 @@ class Block:
 
 @dataclasses.dataclass(frozen=True)
 class Policy:
-    """What a public ``Executor`` lets a script do. A switch that is on also allows the modules it is about."""
+    """What a public ``Executor`` lets a script do.
+
+    A switch that is on also opens the modules and calls it is about: ``files=True`` opens the file
+    gate, gives scripts ``open``, and allows ``shutil``, ``tempfile`` and ``sqlite3`` (``pathlib``,
+    ``io`` and ``glob`` still need an ``Allow`` entry); ``network=True`` allows networking modules
+    and sockets; ``process=True`` allows ``subprocess``, ``multiprocessing`` and ``pty``.
+    """
 
     imports: ImportRule = Allow()
     files: bool = False
@@ -351,6 +365,7 @@ class Policy:
 
     @property
     def blocked(self) -> frozenset[str]:
+        # Present so readers of active_policy().blocked work for both SandboxPolicy and Policy; the rule decides imports.
         return self._switches.blocked
 
     def allows(self, name: str) -> bool:

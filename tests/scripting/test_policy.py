@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from plugin.contrib.compiled_python_executor import Executor
 from plugin.contrib.compiled_python_executor.policy import (
     FILE_BLOCKED_MODULES,
@@ -141,3 +143,14 @@ def test_switch_opens_its_modules_and_calls() -> None:
     """A Policy capability switch allows its modules and C-extension callables (like _socket)."""
     result = Executor(policy=Policy(network=True)).run("import socket\ncallable(socket.gethostname)")
     assert result.value is True
+
+
+def test_files_switch_opens_builtin_open(tmp_path: Path) -> None:
+    """Policy(files=True) gives scripts open and still lets a caller override it in functions."""
+    sample = tmp_path / "sample.txt"
+    sample.write_text("hello", encoding="utf-8")
+    result = Executor(policy=Policy(files=True)).run(f"open({str(sample)!r}, encoding='utf-8').read()")
+    assert result.value == "hello"
+
+    override = Executor(policy=Policy(files=True), functions={"open": lambda *_args, **_kw: "custom"}).run("open('x')")
+    assert override.value == "custom"
