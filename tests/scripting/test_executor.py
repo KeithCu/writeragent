@@ -1248,6 +1248,22 @@ def test_sys_internals_and_import_star_super(monkeypatch: Any, tmp_path: Any) ->
         sys.modules.pop("_star_super_mod", None)
 
 
+def test_sys_remote_exec_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    if not hasattr(sys, "remote_exec"):
+        # Before Python 3.14 a stand-in with the real function's name and module takes its place.
+        def remote_exec(*_args: Any) -> None:
+            pass
+
+        remote_exec.__module__ = "sys"
+        monkeypatch.setattr(sys, "remote_exec", remote_exec, raising=False)
+
+    # No arguments, so the real function could only raise TypeError if the gate let it through.
+    for code in ("import sys\nsys.remote_exec()", "from sys import remote_exec\nremote_exec()"):
+        res = sandbox_run(code)
+        assert res["status"] == "error", (code, res)
+        assert "Forbidden access to function: remote_exec" in res["message"]
+
+
 def test_abandoned_checked_before_mutation_and_tail_stops() -> None:
     import signal
     from plugin.scripting.venv.venv_sandbox import reset_sandbox_session

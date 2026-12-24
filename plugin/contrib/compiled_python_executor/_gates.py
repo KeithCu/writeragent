@@ -686,8 +686,10 @@ _DANGEROUS_CALLABLE_DOTTED = tuple(
 )
 _DANGEROUS_BUILTIN_FUNCTIONS = frozenset({"compile", "eval", "exec", "globals", "locals", "__import__"})
 # addaudithook and setrecursionlimit change the whole worker, which other workbooks share.
+# remote_exec (Python 3.14) runs a file, outside the sandbox, in any process given by pid, the worker included.
 _DANGEROUS_SYS_FUNCTIONS = frozenset({
     "_getframe", "_current_frames", "settrace", "setprofile", "addaudithook", "setrecursionlimit",
+    "remote_exec",
 })
 # Calling these constructs a code, function or cell object, and C code such as map can call them unguarded.
 _DANGEROUS_TYPE_OBJECTS = (CodeType, FunctionType, FrameType, CellType, TracebackType)
