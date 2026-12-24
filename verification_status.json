@@ -314,15 +314,6 @@
         ],
         "ci_integration": true
       },
-      "sandbox_cache.py": {
-        "status": "verified",
-        "priority": "high",
-        "tool": "deal+hypothesis",
-        "functions_contracted": [
-          "validate_sandbox_ast"
-        ],
-        "ci_integration": true
-      },
       "trusted_rpc.py": {
         "status": "verified",
         "priority": "high",

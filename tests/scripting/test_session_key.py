@@ -15,7 +15,7 @@ from plugin.scripting.session_key import (
     is_unsaved_document_key,
     new_unsaved_document_key,
 )
-from plugin.scripting.sandbox_policy import build_sandbox_policy
+from plugin.contrib.compiled_python_executor.policy import build_sandbox_policy
 from plugin.scripting.venv.duckdb_sql import persistable_duckdb_session_id
 from plugin.scripting.venv.venv_sandbox import SessionStore
 

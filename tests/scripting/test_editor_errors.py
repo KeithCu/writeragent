@@ -198,8 +198,8 @@ def test_editor_error_markers_syntax_past_end_of_code_returns_empty():
 
 
 def test_editor_error_markers_point_at_innermost_cell_frame():
-    from plugin.contrib.smolagents.local_python_executor import InterpreterError
-    from plugin.scripting.venv.compiled_executor import CompiledPythonExecutor
+    from plugin.contrib.compiled_python_executor._gates import InterpreterError
+    from plugin.contrib.compiled_python_executor.executor import CompiledPythonExecutor
 
     executor = CompiledPythonExecutor(additional_authorized_imports=[])
     code = "def f(x):\n    return x / 0\n\nresult = f(2)"
@@ -211,8 +211,8 @@ def test_editor_error_markers_point_at_innermost_cell_frame():
 
 
 def test_editor_error_markers_skip_earlier_cell_frames():
-    from plugin.contrib.smolagents.local_python_executor import InterpreterError
-    from plugin.scripting.venv.compiled_executor import CompiledPythonExecutor
+    from plugin.contrib.compiled_python_executor._gates import InterpreterError
+    from plugin.contrib.compiled_python_executor.executor import CompiledPythonExecutor
 
     executor = CompiledPythonExecutor(additional_authorized_imports=[])
     executor("def helper(v):\n    x = 0\n    return 1 / v\n")
@@ -225,8 +225,8 @@ def test_editor_error_markers_skip_earlier_cell_frames():
 
 
 def test_editor_error_markers_use_final_exception_of_chain():
-    from plugin.contrib.smolagents.local_python_executor import InterpreterError
-    from plugin.scripting.venv.compiled_executor import CompiledPythonExecutor
+    from plugin.contrib.compiled_python_executor._gates import InterpreterError
+    from plugin.contrib.compiled_python_executor.executor import CompiledPythonExecutor
 
     executor = CompiledPythonExecutor(additional_authorized_imports=[])
     code = "try:\n    1/0\nexcept ZeroDivisionError:\n    raise ValueError('b')"

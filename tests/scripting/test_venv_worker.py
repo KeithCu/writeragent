@@ -187,16 +187,16 @@ def _protect_worker_harness_os_exit(monkeypatch: pytest.MonkeyPatch) -> Any:
     import plugin.scripting.venv.worker_harness as harness
     monkeypatch.setattr(harness.os, '_exit', lambda code: pytest.fail(f'Unexpected os._exit({code}) in harness test'))
     try:
-        import plugin.contrib.smolagents.local_python_executor as lpe
-        lpe.discard_thread_pool_timeout()
+        from plugin.contrib.compiled_python_executor import _gates
+        _gates.discard_thread_pool_timeout()
     except ImportError:
         pass
     try:
         yield
     finally:
         try:
-            import plugin.contrib.smolagents.local_python_executor as lpe
-            lpe.discard_thread_pool_timeout()
+            from plugin.contrib.compiled_python_executor import _gates
+            _gates.discard_thread_pool_timeout()
         except ImportError:
             pass
 
@@ -225,7 +225,7 @@ def test_run_code_in_user_venv_passes_cancel():
 def test_sentence_transformers_import_not_deep_wrapped():
     """Heavy embedder packages must bypass get_safe_module scanning (hangs on dir()/getattr)."""
     st = pytest.importorskip('sentence_transformers')
-    from plugin.contrib.smolagents.local_python_executor import get_safe_module
+    from plugin.contrib.compiled_python_executor._gates import get_safe_module
     assert get_safe_module(st, []) is st
     r = sandbox_run('from sentence_transformers import SentenceTransformer\nresult = str(SentenceTransformer)', None)
     assert r['status'] == 'ok'
@@ -234,7 +234,7 @@ def test_sentence_transformers_import_not_deep_wrapped():
 def test_duckdb_import_not_deep_wrapped():
     """DuckDB (C-backed analytics lib) must bypass get_safe_module like other heavy packages."""
     duck = pytest.importorskip('duckdb')
-    from plugin.contrib.smolagents.local_python_executor import get_safe_module
+    from plugin.contrib.compiled_python_executor._gates import get_safe_module
     assert get_safe_module(duck, []) is duck
     r = sandbox_run("import duckdb\ncon = duckdb.connect()\nresult = con.execute('SELECT 42 AS x').df().to_dict()", None)
     assert r['status'] == 'ok'

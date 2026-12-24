@@ -20,7 +20,7 @@ from typing import Any, Callable, cast
 
 import numpy as np
 
-from plugin.contrib.smolagents.local_python_executor import InterpreterError
+from plugin.contrib.compiled_python_executor._gates import InterpreterError
 from plugin.scripting.calc_range import CalcRange
 
 from .calc_functions_util import (

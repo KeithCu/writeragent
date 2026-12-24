@@ -21,40 +21,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-from plugin.contrib.smolagents.local_python_executor import (
-    BASE_SYNTAX,
-    PHYSICAL_LINE_END_RE,
-    is_forbidden_dunder_attribute,
-)
-from plugin.framework.deal_shim import (
-    DEAL_MAX_TOKEN,
-    deal,
-    str_bounded,
-)
-from plugin.scripting.sandbox_policy import active_blocked_imports
-from plugin.scripting.sandbox_imports import import_authorized
-
-
-def _deal_sandbox_imports_ok_pytest(authorized_imports: object) -> bool:
-    # Production passes the executor's authorized_imports, a list:
-    # BASE_BUILTIN_MODULES plus policy_allowlist extras (CompiledPythonExecutor.__init__).
-    if not isinstance(authorized_imports, (list, tuple)):
-        return False
-    return all(isinstance(x, str) and "\0" not in x and str_bounded(x, DEAL_MAX_TOKEN) for x in authorized_imports)
-
-
-# CrossHair (scripts/crosshair_domains.py) replaces these two module attributes
-# with cheaper predicates; the _pytest functions are the production and pytest versions.
-_deal_sandbox_imports_ok = _deal_sandbox_imports_ok_pytest
-
-
-def _deal_sandbox_code_ok_pytest(code: object) -> bool:
-    # NUL and non-ASCII are allowed here (production =PY() source may be either);
-    # _build_entry reports NUL as a parse error. CrossHair swaps in a short ASCII domain.
-    return isinstance(code, str)
-
-
-_deal_sandbox_code_ok = _deal_sandbox_code_ok_pytest
+from ._gates import BASE_SYNTAX, PHYSICAL_LINE_END_RE, is_forbidden_dunder_attribute
+from .policy import active_blocked_imports, active_host
 
 _DEFAULT_MAX_ENTRIES = 256
 _MAX_CACHED_SOURCE_CHARS = 65536
@@ -66,8 +34,6 @@ _HELPER_NODES = (
 )
 
 
-@deal.pre(lambda module, authorized_imports, extra_syntax=frozenset(): _deal_sandbox_imports_ok(authorized_imports))
-@deal.post(lambda result: result is None or (isinstance(result, tuple) and len(result) == 2 and isinstance(result[0], str)))
 def validate_sandbox_ast(
     module: ast.Module,
     authorized_imports: Sequence[str],
@@ -77,9 +43,8 @@ def validate_sandbox_ast(
 
     *extra_syntax* is what the calling engine runs beyond ``BASE_SYNTAX``.
     """
-    # AST walk on a symbolic module hangs deep check.
-    # crosshair: off
     effective_blocked = tuple(active_blocked_imports())
+    import_authorized = active_host().import_authorized
 
     for node in ast.walk(module):
         if isinstance(node, (ast.stmt, ast.expr)):
@@ -102,7 +67,7 @@ def validate_sandbox_ast(
             for alias in node.names:
                 # import_authorized checks writeragent.X as plugin.X and refuses an alias whose
                 # plugin module is not listed, before AliasImporter can load a host-only module.
-                if not import_authorized(alias.name, authorized_imports, blocked_imports=effective_blocked):
+                if not import_authorized(alias.name, authorized_imports, effective_blocked):
                     # Keep the message short. Never leak the blocklist or extras.
                     lineno = node.lineno
                     return f"Import of {alias.name} is not allowed on line {lineno}.", lineno
@@ -112,7 +77,7 @@ def validate_sandbox_ast(
                 lineno = node.lineno
                 return f"Relative imports are not allowed on line {lineno}.", lineno
             module_name = node.module or ""
-            if not import_authorized(module_name, authorized_imports, blocked_imports=effective_blocked):
+            if not import_authorized(module_name, authorized_imports, effective_blocked):
                 # Keep the message short. Never leak the blocklist or extras.
                 lineno = node.lineno
                 return f"Import from {module_name} is not allowed on line {lineno}.", lineno
@@ -156,7 +121,6 @@ def _cache_key(
     authorized_imports: Sequence[str],
     extra_syntax: frozenset[type[ast.stmt]] = frozenset(),
 ) -> str:
-    # crosshair: off
     blocked = active_blocked_imports()
     material = (
         code
@@ -175,14 +139,12 @@ _LINE_NUMBER_RE = re.compile(r" on line (\d+)\.")
 
 def rejection_lineno(message: str) -> int | None:
     """Extract the 1-based line number from a static sandbox rejection header."""
-    # crosshair: off
     first_line = message.partition("\n")[0]
     match = _LINE_NUMBER_RE.search(first_line)
     return int(match.group(1)) if match else None
 
 
 def _format_line_context(header: str, source_line: str, offset: int | None = None) -> str:
-    # crosshair: off
     line_text = source_line.rstrip("\r\n")
     if offset is None:
         return f"{header}\n{line_text}" if line_text else header
@@ -191,7 +153,6 @@ def _format_line_context(header: str, source_line: str, offset: int | None = Non
 
 
 def _format_syntax_error(exc: SyntaxError) -> str:
-    # crosshair: off
     # offset is 1-based. Spacing by offset puts the caret one column to the
     # right of the token CPython underlines (ast.parse("def f(:") is offset 7,
     # the ':'). A null byte on 3.12+ is a SyntaxError with lineno/offset/text
@@ -237,14 +198,12 @@ def _build_entry(
         return HotEntry(module=None, error="Code parsing failed: expression is too deeply nested")
 
 
-@deal.pre(lambda code, authorized_imports, extra_syntax=frozenset(): _deal_sandbox_imports_ok(authorized_imports) and _deal_sandbox_code_ok(code))
 def get_hot_entry(
     code: str,
     authorized_imports: Sequence[str],
     extra_syntax: frozenset[type[ast.stmt]] = frozenset(),
 ) -> HotEntry:
     """Return cached or freshly built parse + static validation for *code*."""
-    # crosshair: off
     if len(code) > _MAX_CACHED_SOURCE_CHARS:
         return _build_entry(code, authorized_imports, extra_syntax)
     key = _cache_key(code, authorized_imports, extra_syntax)

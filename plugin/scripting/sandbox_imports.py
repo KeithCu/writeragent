@@ -11,13 +11,18 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from plugin.contrib.compiled_python_executor.policy import Host, active_blocked_imports, active_extra_imports, install_host, matches_prefix
+from plugin.framework.errors import is_disposal
 from plugin.framework.uno_bootstrap import set_alias_authorizer
-from plugin.scripting.sandbox_policy import active_blocked_imports, active_extra_imports, matches_prefix
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-# DANGEROUS_MODULES blocks `plugin`, so these are the only `plugin.*` modules a script
+# The executor package knows nothing of WriterAgent, so its DANGEROUS_MODULES has no entry for these.
+# import_authorized adds them to every blocklist it is given.
+_HOST_BLOCKED_MODULES: tuple[str, ...] = ("plugin", "writeragent.framework")
+
+# _HOST_BLOCKED_MODULES blocks `plugin`, so these are the only `plugin.*` modules a script
 # can import. Each entry also opens its `writeragent.X` spelling, and every other
 # `writeragent.X` alias is refused, so scripts cannot reach host modules such as
 # `plugin.framework.config`. `import writeragent` maps to `plugin.scripting.writeragent_api`.
@@ -55,6 +60,18 @@ def _alias_real_module(name: str) -> str | None:
     return None
 
 
+def _module_alias(name: str) -> str | None:
+    """The ``writeragent`` spelling of a plugin module, else ``None`` (the reverse of ``_alias_real_module``).
+
+    A module object a script holds carries its plugin name. It is allowed when either spelling is.
+    """
+    if name == "plugin.scripting.writeragent_api":
+        return "writeragent"
+    if name.startswith("plugin."):
+        return "writeragent" + name[len("plugin"):]
+    return None
+
+
 def import_authorized(
     name: str,
     authorized_imports: Sequence[str] | None = None,
@@ -82,7 +99,7 @@ def import_authorized(
     if real is not None:
         return False
     blocked = tuple(blocked_imports) if blocked_imports is not None else tuple(active_blocked_imports())
-    return not matches_prefix(name, blocked)
+    return not matches_prefix(name, blocked + _HOST_BLOCKED_MODULES)
 
 
 def alias_has_authorized_child(fullname: str) -> bool:
@@ -124,3 +141,8 @@ def parse_extra_modules(text: str) -> tuple[str, ...]:
 def install_alias_authorizer() -> None:
     """Register sandbox import checks for ``writeragent`` AliasImporter (explicit entry points only)."""
     set_alias_authorizer(import_authorized, alias_has_authorized_child)
+
+
+# The executor package asks these on every import statement, module value and uncaught exception.
+# Installed on import: every WriterAgent entry to the engine (venv_sandbox) imports this module first.
+install_host(Host(import_authorized=import_authorized, module_alias=_module_alias, passthrough=is_disposal))

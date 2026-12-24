@@ -26,7 +26,9 @@ All sizes are guesses from the size of the code, not from a plan.
 
 ## 1. Faster `=PY()` engine
 
-**What it is.** `=PY()`, Run Python Script and the compute service do not run a script with CPython directly. [`local_python_executor.py`](../../plugin/contrib/smolagents/local_python_executor.py) (2,978 lines) walks the script's syntax tree and evaluates each node in Python, which is how the sandbox checks every call and attribute. The project is a second engine that rewrites the tree to put those checks around calls, attribute reads and imports, then compiles it and lets CPython run it.
+**Done, December 2026.** The engine is [`plugin/contrib/compiled_python_executor`](../../plugin/contrib/compiled_python_executor/), and the walker described below is removed ([compiled-py-engine-plan.md](../scripting/compiled-py-engine-plan.md)). The rest of this section is the proposal as it was written.
+
+**What it is.** `=PY()`, Run Python Script and the compute service do not run a script with CPython directly. `local_python_executor.py` (2,978 lines, vendored from smolagents) walks the script's syntax tree and evaluates each node in Python, which is how the sandbox checks every call and attribute. The project is a second engine that rewrites the tree to put those checks around calls, attribute reads and imports, then compiles it and lets CPython run it.
 
 **Why it is isolated.** The behaviour sits behind one class, `LocalPythonExecutor`. The file last changed on 2026-12-03 ([#4301](https://github.com/KeithCu/writeragent/pull/4301)). Code in `plugin/contrib` takes bug fixes only ([AGENTS.md](../../AGENTS.md)), so the new engine would be its own module under `plugin/scripting/venv/`, with [`venv_sandbox.py`](../../plugin/scripting/venv/venv_sandbox.py) choosing between the two.
 
@@ -151,8 +153,8 @@ Everything ran on Linux with Python 3.13, NumPy 2.5.5, SciPy 1.18.1, pandas 3.1.
 
 ```python
 import ast, time, types
-from plugin.contrib.smolagents import local_python_executor as lpe
-from plugin.scripting.sandbox_policy import build_sandbox_policy
+from plugin.contrib.compiled_python_executor import _gates
+from plugin.contrib.compiled_python_executor.policy import build_sandbox_policy
 from plugin.scripting.venv.venv_sandbox import _new_executor
 
 POLICY = build_sandbox_policy(network=False, files=False, os_=False, extra=())
@@ -161,7 +163,7 @@ checked = {}
 
 def g_call(f):  # each function object is checked once
     if checked.get(id(f)) is not f:
-        lpe._check_dangerous_value(f, [])
+        _gates._check_dangerous_value(f, [])
         if type(f) in (types.FunctionType, type):
             checked[id(f)] = f
     return f
@@ -169,7 +171,7 @@ def g_call(f):  # each function object is checked once
 def g_attr(obj, name):
     value = getattr(obj, name)
     if type(value) not in PLAIN:
-        lpe._check_dangerous_value(value, [])
+        _gates._check_dangerous_value(value, [])
     return value
 
 class Guard(ast.NodeTransformer):
@@ -216,7 +218,7 @@ for name, code in SCRIPTS.items():
 import contextlib, doctest, importlib, inspect, io, re, signal, sys, time, types, warnings
 from collections import Counter
 import numpy as np, pandas as pd
-from plugin.scripting.sandbox_policy import (SANDBOX_BLOCKED_MODULES, SANDBOX_EXTRA_MODULES,
+from plugin.contrib.compiled_python_executor.policy import (SANDBOX_BLOCKED_MODULES, SANDBOX_EXTRA_MODULES,
     build_sandbox_policy, policy_allowlist, policy_blocked_imports)
 from plugin.scripting.venv.venv_sandbox import _new_executor
 

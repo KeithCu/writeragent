@@ -25,8 +25,8 @@ from typing import Any
 
 import pytest
 
-from plugin.contrib.smolagents import local_python_executor as lpe
-from plugin.scripting.sandbox_policy import build_sandbox_policy
+from plugin.contrib.compiled_python_executor import _gates
+from plugin.contrib.compiled_python_executor.policy import build_sandbox_policy
 from plugin.scripting.venv import sandbox_audit, venv_sandbox
 from plugin.scripting.venv.venv_sandbox import reset_sandbox_session
 from tests.scripting.sandbox_support import sandbox_run
@@ -486,7 +486,7 @@ def active_script_asker():
     ns: dict[str, Any] = {}
     code = compile(
         "def ask(func, *args, **kwargs):\n    return func(*args, **kwargs)\n",
-        lpe.check_safer_result.__code__.co_filename,
+        _gates.check_safer_result.__code__.co_filename,
         "exec",
     )
     exec(code, ns)

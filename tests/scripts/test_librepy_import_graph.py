@@ -144,9 +144,6 @@ def test_librepy_shipped_toplevel_plugin_imports_are_bundled():
         path = _REPO_ROOT / rel
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
         for mod in _imported_plugin_modules(path, tree):
-            if rel == "plugin/contrib/smolagents/__init__.py":
-                # build_librepy_oxt.py replaces this with a slim stub.
-                continue
             if not _is_shipped_plugin_module(mod, shipped):
                 missing.append(f"{rel} -> {mod} (not in LibrePy allowlist)")
     assert missing == []
@@ -156,8 +153,6 @@ def test_librepy_shipped_function_level_imports_are_safe():
     """Verify that any function-level import of unbundled modules in shipped files is safely guarded."""
     shipped = _get_shipped_paths()
     known_special_cases = {
-        # Vendored upstream smolagents helper (unused in LibrePy runtime; executor uses AST helpers)
-        "plugin/contrib/smolagents/utils.py",
         # WriterAgent-only API helper in config (get_api_config for LlmClient)
         "plugin/framework/config.py",
         # WriterAgent-only core handler registration (register_core_handlers is not called in LibrePy)
@@ -173,7 +168,7 @@ def test_librepy_shipped_function_level_imports_are_safe():
 
     unexpected: list[tuple[str, int, str]] = []
     for rel in sorted(shipped):
-        if not rel.endswith(".py") or rel == "plugin/contrib/smolagents/__init__.py":
+        if not rel.endswith(".py"):
             continue
         if rel in known_special_cases:
             continue

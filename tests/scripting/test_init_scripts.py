@@ -452,7 +452,7 @@ def test_init_helper_chained_and_imports():
 
 
 def test_numpy_compiler_and_testing_prefixes_rejected():
-    from plugin.contrib.smolagents.local_python_executor import (
+    from plugin.contrib.compiled_python_executor._gates import (
         InterpreterError,
         _maybe_wrap_callable,
     )

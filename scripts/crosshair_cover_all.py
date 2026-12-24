@@ -115,7 +115,6 @@ COVER_ALL_SCHEDULE_ORDER: tuple[str, ...] = (
     "plugin/audio/silence_detector.py",  # 203.4s
     "plugin/calc/sheet_filter_criteria.py",  # 158.4s
     "plugin/scripting/payload_codec.py",  # 158.0s
-    "plugin/scripting/sandbox_cache.py",  # 156.2s
     "plugin/writer/xhtml_style_postprocess.py",  # 145.1s
     "plugin/framework/client/response_normalizers.py",  # 136.5s
     "plugin/calc/address_utils.py",  # 126.9s

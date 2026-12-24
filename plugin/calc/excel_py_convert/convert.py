@@ -59,8 +59,8 @@ def collect_safety_warnings(code: str) -> list[str]:
         warnings.append(f"source is not parseable: {exc}")
         return warnings
 
-    # Cross-app, and it loads the smolagents executor; only scripts being converted need it.
-    from plugin.scripting.sandbox_policy import build_sandbox_policy, policy_blocked_imports
+    # Cross-app, and it loads the script engine's gate module; only scripts being converted need it.
+    from plugin.contrib.compiled_python_executor.policy import build_sandbox_policy, policy_blocked_imports
     from plugin.scripting.sandbox_imports import import_authorized
 
     blocked = policy_blocked_imports(build_sandbox_policy())

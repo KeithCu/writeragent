@@ -355,7 +355,8 @@ def test_verify_bundle_manifest_requires_audio_catalog(tmp_path):
     verify_bundle_manifest(str(tmp_path))
 
 
-def test_verify_bundle_manifest_requires_smolagents_license(tmp_path):
+@pytest.mark.parametrize("pkg", ["smolagents", "compiled_python_executor"])
+def test_verify_bundle_manifest_requires_smolagents_license(tmp_path, pkg):
     meta_inf = tmp_path / "META-INF"
     meta_inf.mkdir(parents=True)
     (meta_inf / "manifest.xml").write_text(
@@ -366,13 +367,13 @@ def test_verify_bundle_manifest_requires_smolagents_license(tmp_path):
     plugin_dir.mkdir(parents=True)
     (plugin_dir / "_manifest.py").write_text("", encoding="utf-8")
     (tmp_path / "Addons.xcu").write_text("", encoding="utf-8")
-    smol_dir = plugin_dir / "contrib" / "smolagents"
-    smol_dir.mkdir(parents=True)
+    pkg_dir = plugin_dir / "contrib" / pkg
+    pkg_dir.mkdir(parents=True)
 
-    with pytest.raises(RuntimeError, match="smolagents license"):
+    with pytest.raises(RuntimeError, match=f"{pkg} license"):
         verify_bundle_manifest(str(tmp_path))
 
-    (smol_dir / "LICENSE").write_text("Apache License\n", encoding="utf-8")
+    (pkg_dir / "LICENSE").write_text("Apache License\n", encoding="utf-8")
     verify_bundle_manifest(str(tmp_path))
 
 
@@ -390,11 +391,9 @@ def test_smolagents_apache_license_present_and_bundled_in_oxt(tmp_path):
     files = collect_files(PROJECT_ROOT, includes, with_tests=False)
     archive_map = {arcname: src_rel for src_rel, arcname in resolve_archive_sources(PROJECT_ROOT, files, remap_path)}
 
-    assert "plugin/contrib/smolagents/LICENSE" in archive_map
-    assert "registration/license.txt" in archive_map
-
+    licenses = ("plugin/contrib/smolagents/LICENSE", "plugin/contrib/compiled_python_executor/LICENSE")
     bundle = tmp_path / "bundle"
-    for arcname in ("plugin/contrib/smolagents/LICENSE", "registration/license.txt"):
+    for arcname in (*licenses, "registration/license.txt"):
         dst = bundle / arcname
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(os.path.join(PROJECT_ROOT, archive_map[arcname]), dst)
@@ -402,7 +401,8 @@ def test_smolagents_apache_license_present_and_bundled_in_oxt(tmp_path):
     oxt_path = tmp_path / "WriterAgent.oxt"
     write_oxt_zip(str(bundle), str(oxt_path))
     with zipfile.ZipFile(oxt_path) as zf:
-        assert zf.read("plugin/contrib/smolagents/LICENSE").decode("utf-8") == apache_text
+        for arcname in licenses:
+            assert zf.read(arcname).decode("utf-8") == apache_text
         reg_license = zf.read("registration/license.txt").decode("utf-8")
         assert "smolagents" in reg_license
         assert "Apache License, Version 2.0" in reg_license

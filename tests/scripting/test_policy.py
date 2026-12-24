@@ -5,13 +5,11 @@
 # it under the terms of the GNU General Public License as published by
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
-"""Tests for plugin.scripting.sandbox_policy (blocklists, SandboxPolicy and the lists derived from it)."""
+"""Tests for plugin.contrib.compiled_python_executor.policy (blocklists, SandboxPolicy and the lists derived from it)."""
 
 from __future__ import annotations
 
-from pathlib import Path
-
-from plugin.scripting.sandbox_policy import (
+from plugin.contrib.compiled_python_executor.policy import (
     FILE_BLOCKED_MODULES,
     NETWORK_BLOCKED_MODULES,
     build_sandbox_policy,
@@ -19,16 +17,6 @@ from plugin.scripting.sandbox_policy import (
     policy_blocked_imports,
     policy_relaxed_roots,
 )
-from scripts.plugin_import_graph import plugin_imports_any_scope
-
-_REPO = Path(__file__).resolve().parents[2]
-
-
-def test_sandbox_policy_imports_no_writeragent_host_module() -> None:
-    """The policy moves with the executor, so the vendored blocklist is its only plugin dependency."""
-    lpe = "plugin.contrib.smolagents.local_python_executor"
-    path = _REPO / "plugin" / "scripting" / "sandbox_policy.py"
-    assert plugin_imports_any_scope(path, _REPO) == {lpe, lpe + ".DANGEROUS_MODULES"}
 
 
 def test_sandbox_policy_network() -> None:

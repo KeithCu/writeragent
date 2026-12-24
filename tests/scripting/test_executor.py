@@ -23,10 +23,10 @@ from unittest.mock import patch
 
 import pytest
 
-from plugin.contrib.smolagents import local_python_executor as lpe
-from plugin.contrib.smolagents.local_python_executor import ExecutionTimeoutError, InterpreterError
-from plugin.scripting.venv import compiled_executor
-from plugin.scripting.venv.compiled_executor import CompiledPythonExecutor
+from plugin.contrib.compiled_python_executor import _gates
+from plugin.contrib.compiled_python_executor._gates import ExecutionTimeoutError, InterpreterError
+from plugin.contrib.compiled_python_executor import executor as engine
+from plugin.contrib.compiled_python_executor.executor import CompiledPythonExecutor
 from tests.scripting.sandbox_support import refuse_sigalrm, sandbox_run
 
 _LIMIT = "exceeded the maximum execution time"
@@ -342,7 +342,7 @@ def test_script_builtins_leave_no_trace_in_the_session() -> None:
 def test_helpers_that_reach_attributes_by_name_are_this_engines(module: str, name: str) -> None:
     executor = _executor()
     found = executor(f"import {module}\nfrom {module} import {name} as one\n[one, {module}.{name}, getattr({module}, '{name}')]").output
-    assert {helper.__module__ for helper in found} == {compiled_executor.__name__}
+    assert {helper.__module__ for helper in found} == {engine.__name__}
 
 
 def test_verdict_is_not_shared_by_name_between_objects() -> None:
@@ -373,7 +373,7 @@ def test_pandas_eval_and_query_see_only_the_names_they_are_given() -> None:
     executor("import pandas as pd\ndf = pd.DataFrame({'a': [1, 9]})\nx = 3")
     assert executor("df.query('a > 3')['a'].tolist()").output == [9]
     assert executor("df.query('a > @x', local_dict={'x': x})['a'].tolist()").output == [9]
-    for code in ("df.query('a > @x')", "df.eval('a + @lpe')", "pd.eval('x + 1')", "list(map(df.query, ['a > @x']))"):
+    for code in ("df.query('a > @x')", "df.eval('a + @_gates')", "pd.eval('x + 1')", "list(map(df.query, ['a > @x']))"):
         with pytest.raises(InterpreterError, match="is not defined"):
             executor(code)
 
@@ -423,8 +423,8 @@ def test_text_that_breaks_the_scripts_rules_is_refused(module: str, code: str) -
 def test_a_new_process_checks_from_the_first_use(module: str, code: str) -> None:
     pytest.importorskip(module)
     script = f"""
-from plugin.contrib.smolagents.local_python_executor import InterpreterError
-from plugin.scripting.venv.compiled_executor import CompiledPythonExecutor
+from plugin.contrib.compiled_python_executor._gates import InterpreterError
+from plugin.contrib.compiled_python_executor.executor import CompiledPythonExecutor
 executor = CompiledPythonExecutor(additional_authorized_imports=["*"])
 executor.send_tools({{}})
 try:
@@ -437,7 +437,7 @@ except InterpreterError as error:
 
 
 def _check(text: str, *namespaces: Any, mode: str = "eval") -> dict[str, Any]:
-    return lpe._check_code(compile(text, "<text>", mode), *namespaces)
+    return _gates._check_code(compile(text, "<text>", mode), *namespaces)
 
 
 @pytest.mark.parametrize("text", ["open(x)", "x.__class__", "__loader__", "f(getattr)", "[eval for x in y]", "[0 for open in x] + [open(1)]"])
@@ -551,7 +551,7 @@ def test_time_limit_stops_a_script_that_discards_it(monkeypatch: pytest.MonkeyPa
     with pytest.raises(ExecutionTimeoutError, match=_LIMIT):
         executor(code)
     # The script is gone, so the next cell has its own time.
-    assert lpe.abandoned_timeout is False
+    assert _gates.abandoned_timeout is False
     assert executor("1 + 1").output == 2
 
 
@@ -583,7 +583,7 @@ def test_time_limit_holds_in_a_function_with_other_guards(monkeypatch: pytest.Mo
     executor.authorized_imports = [*executor.authorized_imports, "wave"]
     with pytest.raises(ExecutionTimeoutError, match=_LIMIT):
         executor("spin()")
-    assert lpe.abandoned_timeout is False
+    assert _gates.abandoned_timeout is False
     assert executor("1 + 1").output == 2
 
 
@@ -599,7 +599,7 @@ def test_time_limit_holds_for_a_cell_that_loads_a_library(monkeypatch: pytest.Mo
     executor.send_tools({"load": lambda: executor.evaluate(library, {"__name__": "library"}, "<library>")})
     with pytest.raises(ExecutionTimeoutError, match=_LIMIT):
         executor("import time\nwhile True:\n    try:\n        load()\n        time.sleep(0.05)\n    finally:\n        continue")
-    assert lpe.abandoned_timeout is False
+    assert _gates.abandoned_timeout is False
     assert executor("1 + 1").output == 2
 
 
@@ -618,7 +618,7 @@ def test_timeouts_do_not_chain_while_a_script_unwinds() -> None:
 @pytest.mark.skipif(sys.platform == "win32", reason="No SIGALRM")
 def test_alarm_during_the_cleanup_leaves_nothing_behind(monkeypatch: pytest.MonkeyPatch) -> None:
     executor = _executor(timeout_seconds=1)
-    run = compiled_executor._RUN
+    run = engine._RUN
     forget = run._forget_verdicts
 
     def slow() -> None:
@@ -645,7 +645,7 @@ def test_thread_a_script_started_stops_at_the_deadline() -> None:
         executor.state["t"].join(10)
         assert not executor.state["t"].is_alive()
     finally:
-        compiled_executor._RUN.expire()  # so that a failure leaves no thread spinning
+        engine._RUN.expire()  # so that a failure leaves no thread spinning
         if "t" in executor.state:
             executor.state["t"].join(10)
     assert executor("1 + 1").output == 2
@@ -656,8 +656,8 @@ def test_script_left_running_on_its_thread_blocks_the_next_one(monkeypatch: pyte
     release = threading.Event()
     executor = _executor(timeout_seconds=1)
     executor.send_tools({"wait": release.wait})
-    monkeypatch.setattr(lpe, "abandoned_timeout", False)
-    monkeypatch.setattr(lpe, "finalize_thread_pool_timeout", lambda: None)
+    monkeypatch.setattr(_gates, "abandoned_timeout", False)
+    monkeypatch.setattr(_gates, "finalize_thread_pool_timeout", lambda: None)
     try:
         with pytest.raises(ExecutionTimeoutError, match=_LIMIT):
             executor("wait()")
@@ -665,11 +665,11 @@ def test_script_left_running_on_its_thread_blocks_the_next_one(monkeypatch: pyte
             executor("1 + 1")
     finally:
         release.set()
-        pending = lpe._pending_timeout_future
+        pending = _gates._pending_timeout_future
         assert pending is not None
         pending.exception(timeout=10)
         monkeypatch.undo()
-        lpe.finalize_thread_pool_timeout()
+        _gates.finalize_thread_pool_timeout()
     assert executor("1 + 1").output == 2
 
 
@@ -832,25 +832,25 @@ def test_session_is_released_when_its_executor_goes() -> None:
 
 
 def test_verdicts_of_one_run_are_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(compiled_executor, "_MAX_VERDICTS", 50)
+    monkeypatch.setattr(engine, "_MAX_VERDICTS", 50)
     executor = _executor()
     noted: list[int] = []
-    executor.send_tools({"count": lambda: noted.append(len(compiled_executor._RUN._verdicts))})
+    executor.send_tools({"count": lambda: noted.append(len(engine._RUN._verdicts))})
     assert executor("def make(i):\n    class A:\n        def me(self): return i\n    return A()\nt = 0\n"
                     "for i in range(200):\n    t += make(i).me()\n    count()\nt").output == sum(range(200))
     assert 0 < max(noted) <= 50
-    assert not compiled_executor._RUN._verdicts
+    assert not engine._RUN._verdicts
 
 
 def test_replacements_hold_while_old_verdicts_are_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
     """The alarm can stop the script in the middle of it, and the guards serve later cells."""
-    monkeypatch.setattr(compiled_executor, "_MAX_VERDICTS", 50)
+    monkeypatch.setattr(engine, "_MAX_VERDICTS", 50)
     executor = _executor()
     seen: list[Any] = []
     kept: list[Any] = []
 
     def watch(value: Any) -> None:
-        guards = next(reversed(compiled_executor._guard_sets.values()))
+        guards = next(reversed(engine._guard_sets.values()))
         kept.append(weakref.ref(value, lambda _ref: seen.append(guards.table["check"](str.format))))
 
     executor.send_tools({"watch": watch})
@@ -873,12 +873,12 @@ def test_no_script_code_runs_when_verdicts_are_dropped() -> None:
 
 
 def test_compiled_cells_are_reused_and_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(compiled_executor, "_guard_sets", compiled_executor.OrderedDict())
-    monkeypatch.setattr(compiled_executor, "_MAX_CODES", 2)
+    monkeypatch.setattr(engine, "_guard_sets", engine.OrderedDict())
+    monkeypatch.setattr(engine, "_MAX_CODES", 2)
     executor = _executor()
     for code in ("1", "2", "2", "3"):
         executor(code)
-    (guards,) = compiled_executor._guard_sets.values()
+    (guards,) = engine._guard_sets.values()
     assert [key[0] for key in guards.codes] == ["2", "3"]
 
 
@@ -1168,14 +1168,14 @@ def test_sys_internals_and_import_star_super(monkeypatch: Any, tmp_path: Any) ->
         ex = CompiledPythonExecutor(additional_authorized_imports=[])
         ex.send_tools({})
         calls = 0
-        orig_eval_import = compiled_executor.lpe.evaluate_import
+        orig_eval_import = _gates.evaluate_import
 
         def count_import(*args: Any, **kwargs: Any) -> Any:
             nonlocal calls
             calls += 1
             return orig_eval_import(*args, **kwargs)
 
-        with patch.object(compiled_executor.lpe, "evaluate_import", side_effect=count_import):
+        with patch.object(engine._gates, "evaluate_import", side_effect=count_import):
             out = ex("from _star_super_mod import *\n(val, super)")
         assert out.output == (42, super)
         assert calls == 1
@@ -1200,21 +1200,21 @@ def test_abandoned_checked_before_mutation_and_tail_stops() -> None:
     ex.send_tools({})
     sentinel_builtins = {"keep": 1}
     sentinel_state: dict[Any, Any] = {"existing": 2}
-    compiled_executor._RUN.abandoned = True
+    engine._RUN.abandoned = True
     try:
         with pytest.raises(InterpreterError, match="still running"):
-            compiled_executor.evaluate("x = 1", {}, {}, sentinel_state, [], script_builtins=sentinel_builtins)
+            engine.evaluate("x = 1", {}, {}, sentinel_state, [], script_builtins=sentinel_builtins)
         assert sentinel_builtins == {"keep": 1}
         assert sentinel_state == {"existing": 2}
     finally:
-        compiled_executor._RUN.abandoned = False
+        engine._RUN.abandoned = False
 
     # Post-timeout tail neither calls host tools nor overwrites restored result.
     tool_calls: list[str] = []
     with patch.object(signal, "signal", side_effect=no_sigalrm):
         ex2 = CompiledPythonExecutor(additional_authorized_imports=[], timeout_seconds=1)
         ex2.send_tools({"host_tool": lambda msg: tool_calls.append(msg)})
-        with pytest.raises(compiled_executor.ExecutionTimeoutError):
+        with pytest.raises(engine.ExecutionTimeoutError):
             ex2("import time\ntime.sleep(1.3)\nhost_tool('late')\nleaked = 999")
         assert tool_calls == []
         assert "leaked" not in ex2.state
@@ -1229,7 +1229,7 @@ def test_abandoned_checked_before_mutation_and_tail_stops() -> None:
                 assert res["code"] == "EXECUTION_TIMEOUT"
             finally:
                 DEFER_TIMEOUT_FINALIZE.reset(tok)
-            compiled_executor.lpe.finalize_thread_pool_timeout()
+            _gates.finalize_thread_pool_timeout()
             assert sandbox_run("result", session_id=sid, timeout_sec=5)["result"] == 5
         finally:
             reset_sandbox_session(sid)
@@ -1246,14 +1246,14 @@ def test_time_limited_zero_does_not_release_expired_run() -> None:
     ex = CompiledPythonExecutor(additional_authorized_imports=[])
     ex.send_tools({})
     ex("def spin():\n    while True:\n        pass\n")
-    compiled_executor._RUN.expire()
+    engine._RUN.expire()
     try:
-        with compiled_executor.time_limited(0.0):
-            assert compiled_executor._RUN.expired() is True
-            with pytest.raises(compiled_executor.ExecutionTimeoutError):
+        with engine.time_limited(0.0):
+            assert engine._RUN.expired() is True
+            with pytest.raises(engine.ExecutionTimeoutError):
                 ex.state["spin"]()
     finally:
-        compiled_executor._RUN.end()
+        engine._RUN.end()
 
 
 def test_failed_at_and_line_node_guards() -> None:
@@ -1266,10 +1266,10 @@ def test_failed_at_and_line_node_guards() -> None:
         tb_next=None,
     )
     fake_exc = SimpleNamespace(__traceback__=fake_trace)
-    with patch.object(compiled_executor, "_source_of", return_value=object()):
-        assert compiled_executor._failed_at(fake_exc) == (7, 0)  # type: ignore[arg-type]
+    with patch.object(engine, "_source_of", return_value=object()):
+        assert engine._failed_at(fake_exc) == (7, 0)  # type: ignore[arg-type]
 
-    source = compiled_executor._Source("<t>", "x = 1")
+    source = engine._Source("<t>", "x = 1")
     node = source.line_node(99)
     assert node.lineno == 99 and node.end_col_offset == 0
 
@@ -1366,20 +1366,20 @@ def test_exact_request_deadline_avoids_ceil_overshoot(monkeypatch: pytest.Monkey
     real_monotonic = vs.time.monotonic
     fake_now = [100.0]
     monkeypatch.setattr(vs.time, "monotonic", lambda: fake_now[0])
-    monkeypatch.setattr(compiled_executor.time, "monotonic", lambda: fake_now[0])
+    monkeypatch.setattr(engine.time, "monotonic", lambda: fake_now[0])
 
     def slow_inject(executor: Any, code: str) -> None:
         fake_now[0] += 0.9
         inject(executor, code)
 
-    orig_begin = compiled_executor._RUN.begin
+    orig_begin = engine._RUN.begin
 
     def record_begin(timeout_seconds: float | None, *, deadline: float | None = None, watchdog_delay: float = 0.1) -> None:
         armed.append(None if deadline is None else deadline + watchdog_delay)
         orig_begin(timeout_seconds, deadline=deadline, watchdog_delay=watchdog_delay)
 
     monkeypatch.setattr(vs, "inject_auto_imports", slow_inject)
-    monkeypatch.setattr(compiled_executor._RUN, "begin", record_begin)
+    monkeypatch.setattr(engine._RUN, "begin", record_begin)
     res = sandbox_run("1", timeout_sec=2)
     monkeypatch.setattr(vs.time, "monotonic", real_monotonic)
     assert res["status"] == "ok", res

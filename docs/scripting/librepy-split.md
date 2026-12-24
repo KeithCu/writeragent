@@ -135,7 +135,7 @@ flowchart TB
     WH[venv/worker_harness.py]
     TD[venv/trusted_dispatch.py]
     VS[venv/venv_sandbox.py]
-    LPE[local_python_executor]
+    CPE[compiled_python_executor]
     DOM[venv/analysis viz symbolic ...]
   end
   PY --> PF --> VW
@@ -143,7 +143,7 @@ flowchart TB
   PR --> TR --> VW
   VW --> CFG
   VW -.->|stdin/stdout Pickle5| WH
-  WH --> VS --> LPE
+  WH --> VS --> CPE
   WH --> TD --> DOM
 ```
 
@@ -241,8 +241,8 @@ A core OXT must **not** register `prompt_addin.py` / `prompt_function.py`. See [
 | [`plugin/framework/ipc.py`](../../plugin/framework/ipc.py) | Pickle5 frame read/write |
 | [`plugin/scripting/payload_codec.py`](../../plugin/scripting/payload_codec.py) | `split_grid` wire codec (host + child) |
 | [`plugin/scripting/sandbox.py`](../../plugin/scripting/sandbox.py) | `resolve_venv_python`, `configured_venv_python` (Settings venv path from `framework.config.configured_venv_path`), `wrap_command_for_sandbox` |
-| [`plugin/scripting/sandbox_policy.py`](../../plugin/scripting/sandbox_policy.py) | `policy_blocked_imports`, `SandboxPolicy`, network and file blocklists |
-| [`plugin/scripting/sandbox_imports.py`](../../plugin/scripting/sandbox_imports.py) | `PUBLIC_PLUGIN_IMPORTS` (public plugin modules), `import_authorized` |
+| [`plugin/contrib/compiled_python_executor/policy.py`](../../plugin/contrib/compiled_python_executor/policy.py) | `policy_blocked_imports`, `SandboxPolicy`, network and file blocklists |
+| [`plugin/scripting/sandbox_imports.py`](../../plugin/scripting/sandbox_imports.py) | `PUBLIC_PLUGIN_IMPORTS` (public plugin modules), `import_authorized`; installs WriterAgent's `Host` in the executor package |
 | [`plugin/scripting/config_limits.py`](../../plugin/scripting/config_limits.py) | Timeout defaults/min/max, warm/long-trusted budgets |
 | [`plugin/scripting/session_manager.py`](../../plugin/scripting/session_manager.py) | Shared-kernel workbook sessions, reset |
 | [`plugin/scripting/module.yaml`](../../plugin/scripting/module.yaml) | Config schema for Python settings |
@@ -257,19 +257,19 @@ A core OXT must **not** register `prompt_addin.py` / `prompt_function.py`. See [
 | [`plugin/scripting/venv/coerce.py`](../../plugin/scripting/venv/coerce.py) | Grid → DataFrame coercion |
 | [`plugin/scripting/venv/__init__.py`](../../plugin/scripting/venv/__init__.py) | Package |
 
-### Vendored AST sandbox (smolagents subset)
+### Script executor (`plugin/contrib/compiled_python_executor/`)
 
 | File | Role |
 |------|------|
-| [`plugin/contrib/smolagents/local_python_executor.py`](../../plugin/contrib/smolagents/local_python_executor.py) | Policy functions and runtime support for the compiled engine (`compiled_executor.py`); no `Tool` import. Local patches: `InterpreterError.user_traceback` and `ExecutionTimeoutError.user_traceback` (user frames for `=PY()` errors and timeouts, chained exceptions); the SIGALRM `timeout()` wrapper drops an alarm that lands while the engine's deadline timeout is being handled, and cancels its alarm before restoring the caller's handler |
-| [`plugin/contrib/smolagents/utils.py`](../../plugin/contrib/smolagents/utils.py) | `BASE_BUILTIN_MODULES`, helpers |
-| [`plugin/contrib/smolagents/__init__.py`](../../plugin/contrib/smolagents/__init__.py) | Package |
-| [`plugin/contrib/smolagents/LICENSE`](../../plugin/contrib/smolagents/LICENSE) | Upstream Apache-2.0 license text |
-
-WriterAgent-only (not in LibrePy): `tools.py`, `agent_types.py`, `tool_validation.py`, `_function_type_hints_utils.py`.
-
-**LibrePy bundle:** [`scripts/build_librepy_oxt.py`](../../scripts/build_librepy_oxt.py) replaces `smolagents/__init__.py` with a slim stub (no `agents` import) so the venv worker can load `local_python_executor` without shipping chat-only smolagents modules.
+| [`plugin/contrib/compiled_python_executor/executor.py`](../../plugin/contrib/compiled_python_executor/executor.py) | `CompiledPythonExecutor`, the compiled engine |
+| [`plugin/contrib/compiled_python_executor/_validate.py`](../../plugin/contrib/compiled_python_executor/_validate.py) | Static checks and the parse cache |
+| [`plugin/contrib/compiled_python_executor/_gates.py`](../../plugin/contrib/compiled_python_executor/_gates.py) | Policy functions and runtime support for the engine, derived from smolagents. Local patches: `InterpreterError.user_traceback` and `ExecutionTimeoutError.user_traceback` (user frames for `=PY()` errors and timeouts, chained exceptions); the SIGALRM `timeout()` wrapper drops an alarm that lands while the engine's deadline timeout is being handled, and cancels its alarm before restoring the caller's handler |
+| [`plugin/contrib/compiled_python_executor/_modules.py`](../../plugin/contrib/compiled_python_executor/_modules.py) | `BASE_BUILTIN_MODULES`, `DANGEROUS_MODULES` |
+| [`plugin/contrib/compiled_python_executor/__init__.py`](../../plugin/contrib/compiled_python_executor/__init__.py) | Package; imports nothing |
+| [`plugin/contrib/compiled_python_executor/LICENSE`](../../plugin/contrib/compiled_python_executor/LICENSE) | Apache-2.0 license text for `_gates.py` and `_modules.py` |
 | [`plugin/contrib/__init__.py`](../../plugin/contrib/__init__.py) | Package |
+
+LibrePy ships no file from `plugin/contrib/smolagents/`; the vendored agent code is WriterAgent-only.
 
 ### Package root
 
@@ -545,7 +545,7 @@ flowchart TB
 - WriterAgent `description.xml` dependency on `org.extension.librepy`.
 - Dual-install: one `=PY()` add-in, chat tools import the core worker.
 
-Allowlist source of truth: [`scripts/librepy_bundle_paths.py`](../../scripts/librepy_bundle_paths.py). [`tests/scripts/test_librepy_import_graph.py`](../../tests/scripts/test_librepy_import_graph.py) checks that top-level `plugin.*` imports of shipped modules resolve to allowlisted files, and that loading editor / function / sidebar / settings / python_runner does not import WriterAgent-only modules. The function-level check counts an unshipped import as guarded when the innermost enclosing `if TYPE_CHECKING` body or qualifying `try` body allows it: a `try` whose handlers name `ImportError`/`ModuleNotFoundError` always does, and one with only a broad handler (`Exception`, `BaseException`, bare) does only when the import sits in the `try`'s first statement (an import inside a compound first statement such as `if` or `with` also counts); the resolve-to-shipped check covers `plugin/writer/` and `plugin/notebook/`. Skip generated `plugin._manifest`, the build-replaced `contrib/smolagents/__init__.py` stub, and optional `ImportError` imports (Cython `vec_pack.pack`). Do **not** ship [`plugin/writer/__init__.py`](../../plugin/writer/__init__.py) (it registers chat tools); [`rich_html.py`](../../plugin/calc/rich_html.py) imports `plugin.writer.html_import` directly.
+Allowlist source of truth: [`scripts/librepy_bundle_paths.py`](../../scripts/librepy_bundle_paths.py). [`tests/scripts/test_librepy_import_graph.py`](../../tests/scripts/test_librepy_import_graph.py) checks that top-level `plugin.*` imports of shipped modules resolve to allowlisted files, and that loading editor / function / sidebar / settings / python_runner does not import WriterAgent-only modules. The function-level check counts an unshipped import as guarded when the innermost enclosing `if TYPE_CHECKING` body or qualifying `try` body allows it: a `try` whose handlers name `ImportError`/`ModuleNotFoundError` always does, and one with only a broad handler (`Exception`, `BaseException`, bare) does only when the import sits in the `try`'s first statement (an import inside a compound first statement such as `if` or `with` also counts); the resolve-to-shipped check covers `plugin/writer/` and `plugin/notebook/`. Skip generated `plugin._manifest` and optional `ImportError` imports (Cython `vec_pack.pack`). Do **not** ship [`plugin/writer/__init__.py`](../../plugin/writer/__init__.py) (it registers chat tools); [`rich_html.py`](../../plugin/calc/rich_html.py) imports `plugin.writer.html_import` directly.
 
 ---
 
@@ -798,7 +798,7 @@ Makefile
 | Component | License |
 |-----------|---------|
 | WriterAgent (KeithCu / John Balis modifications) | GPL-3.0+ |
-| Vendored `plugin/contrib/smolagents/` (Hugging Face) | Apache-2.0 — retain notices in core OXT |
+| `plugin/contrib/compiled_python_executor/_gates.py` and `_modules.py` (from Hugging Face smolagents) | Apache-2.0 — retain notices in core OXT |
 | Vendored `vendor/latex2mathml/` | Per upstream license in vendor tree |
 
 
@@ -816,13 +816,13 @@ Allowlist: [`scripts/librepy_bundle_paths.py`](../../scripts/librepy_bundle_path
 
 **Calc:** `python/addin_librepy.py` (not WriterAgent `addin.py`), `python/addin_values.py`, `python/spill.py`, `python/function.py`, `addin_common.py`, `calc_addin_data.py`, `calc/__init__.py`
 
-**Scripting host:** `venv_worker.py`, `ipc.py`, `payload_codec.py`, `sandbox.py`, `sandbox_policy.py`, `sandbox_imports.py`, `config_limits.py`, `session_manager.py`, `module.yaml`, `scripting/__init__.py`
+**Scripting host:** `venv_worker.py`, `ipc.py`, `payload_codec.py`, `sandbox.py`, `sandbox_imports.py`, `config_limits.py`, `session_manager.py`, `module.yaml`, `scripting/__init__.py`
 
 **Doc (Layer 0):** `doc_type.py`, `udprops.py`, `text_helpers.py`, `visual_helpers.py`, `compound_undo.py` — type guards, document properties, Writer text/path helpers, visual helpers, and compound undo without `document_helpers`
 
 **Venv child:** `venv/worker_harness.py`, `venv/venv_sandbox.py`, `venv/coerce.py`, `venv/__init__.py`
 
-**Contrib smolagents:** `LICENSE`, `local_python_executor.py`, `utils.py`, slim `smolagents/__init__.py`, `contrib/__init__.py`
+**Script executor:** `contrib/compiled_python_executor/` (`LICENSE`, `__init__.py`, `_gates.py`, `_modules.py`, `_validate.py`, `executor.py`, `policy.py`), `contrib/__init__.py`
 
 **Root:** `plugin/__init__.py`, `plugin/main_core.py`, `plugin/librepy/`
 

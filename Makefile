@@ -1056,7 +1056,7 @@ basedpyright: manifest basedpyright-run
 pyrefly: manifest pyrefly-run
 
 ty-run: ensure-uno
-	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py ty "$(PYTHON)" -m ty check --exclude plugin/contrib/ --exclude plugin/lib/
+	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py ty "$(PYTHON)" -m ty check --exclude plugin/lib/
 
 mypy-run: ensure-uno
 	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py mypy "$(PYTHON)" -m mypy

@@ -138,9 +138,9 @@ def run_worker_stdio_loop(handler: Callable[[dict[str, Any]], dict[str, Any]], *
 
     try:
         # optional vendored executor; the loop runs without it
-        import plugin.contrib.smolagents.local_python_executor as _lpe
+        import plugin.contrib.compiled_python_executor._gates as _gates
     except ImportError:
-        _lpe = None  # type: ignore[assignment]
+        _gates = None  # type: ignore[assignment]
 
     while True:
         try:
@@ -164,10 +164,10 @@ def run_worker_stdio_loop(handler: Callable[[dict[str, Any]], dict[str, Any]], *
             res = error_dict(ec.WORKER_EXECUTION_ERROR, f"Unhandled error: {exc}", req_id=req.get("id"))
 
         # After an abandoned timeout the frame carries "exiting" and os._exit(1) follows the write.
-        should_exit = _lpe is not None and _lpe.abandoned_timeout
+        should_exit = _gates is not None and _gates.abandoned_timeout
         if should_exit:
-            assert _lpe is not None
-            _lpe.abandoned_timeout = False
+            assert _gates is not None
+            _gates.abandoned_timeout = False
             res["exiting"] = True
 
         wrote = False

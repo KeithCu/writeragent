@@ -13,7 +13,7 @@ import pytest
 
 from plugin.calc.spreadsheet_import.pretty import LINE_WIDTH, named_code, readable_code
 from plugin.calc.spreadsheet_import.translate import translate_formula
-from plugin.scripting.venv.compiled_executor import CompiledPythonExecutor
+from plugin.contrib.compiled_python_executor.executor import CompiledPythonExecutor
 
 # Converted from real workbooks in the converter test set.
 _IFS = "=IFS(L2=\"Apple\";\"Fruit\";L2=\"Potato\";\"Veg\";L2=\"Steak\";\"Meat\";1;\"Misc\")"  # lo-logical-ifs.fods A8

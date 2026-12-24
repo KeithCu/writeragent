@@ -7,19 +7,17 @@
 # (at your option) any later version.
 """Script sandbox policy: prefix matching, module blocklists, os proxy name lists, SandboxPolicy and the lists derived from it.
 
-Its only plugin import is the vendored executor's DANGEROUS_MODULES; WriterAgent's own import rule is sandbox_imports.
+``Host`` is the part the embedding application decides: its import rule, the second name a module
+may be known by, and the exceptions that pass through the engine unchanged.
 """
 
 from __future__ import annotations
 
 import dataclasses
 from contextvars import ContextVar
-from typing import TYPE_CHECKING
+from collections.abc import Callable, Sequence
 
-from plugin.contrib.smolagents.local_python_executor import DANGEROUS_MODULES
-
-if TYPE_CHECKING:
-    from collections.abc import Sequence
+from ._modules import DANGEROUS_MODULES
 
 # Policy overview: docs/enabling_numpy_in_libreoffice.md (Import blocklist).
 # Stdlib and third-party packages need no entry; anything not on a blocklist below is
@@ -263,3 +261,53 @@ def policy_relaxed_roots(policy: SandboxPolicy) -> frozenset[str]:
         if root == "os":
             roots.update({"posix", "nt"})
     return frozenset(roots)
+
+
+def default_import_authorized(
+    name: str,
+    authorized_imports: Sequence[str] | None = None,
+    blocked_imports: Sequence[str] | None = None,
+) -> bool:
+    """Whether a script may import *name*: extras win, then the blocklist decides."""
+    if not name:
+        return False
+    extras = tuple(authorized_imports) if authorized_imports else tuple(active_extra_imports())
+    if matches_prefix(name, extras):
+        return True
+    blocked = tuple(blocked_imports) if blocked_imports is not None else tuple(active_blocked_imports())
+    return not matches_prefix(name, blocked)
+
+
+def _no_alias(name: str) -> str | None:
+    return None
+
+
+def _no_passthrough(exc: BaseException) -> bool:
+    return False
+
+
+@dataclasses.dataclass(frozen=True)
+class Host:
+    """What the embedding application decides. One per process, installed before the first script runs.
+
+    *import_authorized* answers whether a script may import a name, given the executor's extras and
+    a blocklist (None means the active one). *module_alias* gives the second name a module object may
+    be held under, or None. *passthrough* names the exceptions the engine re-raises as they are
+    instead of reporting them as a script failure.
+    """
+
+    import_authorized: Callable[[str, Sequence[str] | None, Sequence[str] | None], bool] = default_import_authorized
+    module_alias: Callable[[str], str | None] = _no_alias
+    passthrough: Callable[[BaseException], bool] = _no_passthrough
+
+
+_host = Host()
+
+
+def install_host(host: Host) -> None:
+    global _host
+    _host = host
+
+
+def active_host() -> Host:
+    return _host

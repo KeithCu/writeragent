@@ -38,7 +38,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
     from plugin.scripting.venv.sandbox_request import SandboxRequest
 
-from plugin.contrib.smolagents.local_python_executor import (
+from plugin.contrib.compiled_python_executor._gates import (
     ExecutionTimeoutError,
     InterpreterError,
     SANDBOX_POLICY_CONTEXT,
@@ -47,7 +47,7 @@ from plugin.contrib.smolagents.local_python_executor import (
     get_file_os_proxy,
     print_outputs_from_state,
 )
-from plugin.contrib.smolagents import local_python_executor as lpe
+from plugin.contrib.compiled_python_executor import _gates
 from plugin.scripting.session_key import (
     SessionKey,
     SessionKind,
@@ -69,13 +69,13 @@ from plugin.scripting.named_scripts import (
 )
 from plugin.scripting.venv.to_wire import UnsupportedResultTypeError, plot_image_payload, to_wire
 from plugin.scripting.venv import optional_import, sandbox_audit
-from plugin.scripting.venv.compiled_executor import CompiledPythonExecutor, time_limited
+from plugin.contrib.compiled_python_executor.executor import CompiledPythonExecutor, time_limited
 from plugin.scripting.venv.doc_settings import DocSettings, reset_doc_settings, set_doc_settings
 from plugin.framework.ipc import UserStopped
 from plugin.framework.constants import auto_imports
 from plugin.scripting.venv.results import DEFER_TIMEOUT_FINALIZE, error_result
 from plugin.scripting.sandbox_imports import install_alias_authorizer, parse_extra_modules
-from plugin.scripting.sandbox_policy import (
+from plugin.contrib.compiled_python_executor.policy import (
     FILE_BLOCKED_MODULES,
     NETWORK_BLOCKED_MODULES,
     PROCESS_MODULES,
@@ -92,7 +92,7 @@ log = logging.getLogger(__name__)
 
 install_alias_authorizer()
 
-# ``lpe.timeout()`` needs an int ≥ 1.
+# ``_gates.timeout()`` needs an int ≥ 1.
 # ``child_runtime.Deadline.run_for()`` returns a float; ceil with a one-second floor matches alarm semantics.
 _EXECUTOR_ALARM_MIN_SEC = 1.0
 _MAX_ISOLATED_INIT_SNAPSHOTS = 32
@@ -344,7 +344,7 @@ def sandbox_execute_active() -> bool:
 def _install_timeout_context_pool() -> None:
     """Copy sandbox ContextVars onto the SIGALRM fallback thread.
 
-    ``local_python_executor.timeout`` runs the cell on a ``ThreadPoolExecutor``
+    ``_gates.timeout`` runs the cell on a ``ThreadPoolExecutor``
     worker when SIGALRM cannot be installed (Windows, or not the main thread).
     That worker starts with an empty context, so the session id and the
     execute flag would be the defaults and ``session_duckdb(other_id)`` would
@@ -367,10 +367,10 @@ def _install_timeout_context_pool() -> None:
     # The vendored name is the stdlib class. This subclass is what timeout()
     # constructs on the SIGALRM fallback path. setattr: mypy rejects assigning
     # over a class object ("Cannot assign to a type").
-    setattr(lpe, "ThreadPoolExecutor", _ContextThreadPoolExecutor)
+    setattr(_gates, "ThreadPoolExecutor", _ContextThreadPoolExecutor)
 
-    # On the thread-pool fallback (Windows / non-main thread), compiled_executor.evaluate
-    # calls lpe.finalize_thread_pool_timeout() before re-raising ExecutionTimeoutError,
+    # On the thread-pool fallback (Windows / non-main thread), executor.evaluate
+    # calls _gates.finalize_thread_pool_timeout() before re-raising ExecutionTimeoutError,
     # which blocks up to timeout_sec + 2s and would exceed the host's read grace.
     # When worker_harness defers finalization, let the frame write first and drain after.
     def _finalize_if_not_deferred() -> None:
@@ -378,7 +378,7 @@ def _install_timeout_context_pool() -> None:
             return
         finalize_thread_pool_timeout()
 
-    setattr(lpe, "finalize_thread_pool_timeout", _finalize_if_not_deferred)
+    setattr(_gates, "finalize_thread_pool_timeout", _finalize_if_not_deferred)
 
 
 _install_timeout_context_pool()
@@ -1427,7 +1427,7 @@ def _run_on_executor(
     # The engine replaces the prints only when the script starts. One that is refused before
     # that must not report the prints of the previous cell.
     state: dict[Any, Any] = executor.state
-    state.pop(lpe._PRINT_OUTPUTS_KEY, None)
+    state.pop(_gates._PRINT_OUTPUTS_KEY, None)
     # Keep ``result`` in the namespace. Egress uses it when this cell stored
     # the name. Popping it after every cell would make ``result * 2`` in a
     # later cell a NameError, and a leftover binding would also be the egress
@@ -1503,7 +1503,7 @@ def _run_on_executor(
         # except BaseException. The child is still alive, so the code is
         # EXECUTION_TIMEOUT (budget spent), not the host's VENV_TIMEOUT
         # (child killed); Calc shows the same timeout guidance for both.
-        lpe.finalize_thread_pool_timeout()
+        _gates.finalize_thread_pool_timeout()
         return timed_out(e)
     except InterpreterError as e:
         raw_message = str(e)

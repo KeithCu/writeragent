@@ -15,7 +15,7 @@ import pytest
 
 import plugin.scripting.calc_functions as calc
 from plugin.scripting.calc_range import CalcRange
-from plugin.scripting.sandbox_policy import build_sandbox_policy
+from plugin.contrib.compiled_python_executor.policy import build_sandbox_policy
 from plugin.scripting.venv.calc_functions_util import DIV0_NAN, NA_NAN, nan_error_code
 
 
@@ -114,7 +114,7 @@ def test_always_injected_calc_does_not_resolve_bare_x():
 
     The injected alias is ``calc``, not ``xl``, so bare ``x`` must not fuzzy-resolve from auto-imports.
     """
-    from plugin.contrib.smolagents.local_python_executor import InterpreterError
+    from plugin.contrib.compiled_python_executor._gates import InterpreterError
     from plugin.scripting.venv.venv_sandbox import _new_executor, inject_auto_imports
 
     executor = _new_executor(build_sandbox_policy())

@@ -24,10 +24,7 @@ from scripts.build_compute_bundle import (  # noqa: E402
     assemble_compute_bundle,
     collect_compute_plugin_paths,
 )
-from scripts.librepy_bundle_paths import (  # noqa: E402
-    LIBREPY_SMOLAGENTS_INIT,
-    collect_librepy_plugin_paths,
-)
+from scripts.librepy_bundle_paths import collect_librepy_plugin_paths  # noqa: E402
 
 
 def _collect_plugin_import_modules(compute_service_dir: Path) -> set[str]:
@@ -145,10 +142,8 @@ def test_compute_plugin_paths_subset_of_librepy():
 def test_compute_bundle_assembly_and_execution(assembled_bundle: Path):
     dest = assembled_bundle
 
-    # Verify smolagents init is slimmed and Apache-2.0 license ships
-    smol_init = dest / "plugin" / "contrib" / "smolagents" / "__init__.py"
-    assert smol_init.read_text(encoding="utf-8") == LIBREPY_SMOLAGENTS_INIT
-    assert (dest / "plugin" / "contrib" / "smolagents" / "LICENSE").is_file()
+    # The executor package holds Apache-2.0 code, so its licence text ships; smolagents itself does not.
+    assert (dest / "plugin" / "contrib" / "compiled_python_executor" / "LICENSE").is_file()
 
     # Verify forbidden/desktop modules are absent
     forbidden = [
@@ -171,7 +166,7 @@ def test_compute_bundle_assembly_and_execution(assembled_bundle: Path):
         "plugin/vision/venv/vision_paddle.py",
         "plugin/vision/venv/vision_html_export.py",
         "plugin/contrib/vec_pack",
-        "plugin/contrib/smolagents/agents.py",
+        "plugin/contrib/smolagents",
     ]
     for rel in forbidden:
         p = dest / rel

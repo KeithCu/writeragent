@@ -17,7 +17,7 @@ from plugin.scripting.venv.venv_sandbox import run_sandboxed_code
 
 
 def refuse_sigalrm(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Force local_python_executor.timeout onto its ThreadPoolExecutor path."""
+    """Force _gates.timeout onto its ThreadPoolExecutor path."""
     real_signal = signal.signal
 
     def _signal(signum, handler):

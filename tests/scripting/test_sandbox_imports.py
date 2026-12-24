@@ -11,9 +11,10 @@ from __future__ import annotations
 
 import pytest
 
-from plugin.contrib.smolagents.utils import BASE_BUILTIN_MODULES
+from plugin.contrib.compiled_python_executor._modules import BASE_BUILTIN_MODULES
+from plugin.contrib.compiled_python_executor.executor import CompiledPythonExecutor
 from plugin.scripting.sandbox_imports import PUBLIC_PLUGIN_IMPORTS, import_authorized, parse_extra_modules
-from plugin.scripting.sandbox_policy import build_sandbox_policy, policy_allowlist
+from plugin.contrib.compiled_python_executor.policy import build_sandbox_policy, policy_allowlist
 
 
 def test_import_authorized_alias_uses_plugin_allowlist() -> None:
@@ -251,3 +252,18 @@ def test_import_authorized_follows_extra_modules() -> None:
     allowed = policy_allowlist(build_sandbox_policy(extra=extra))
     assert import_authorized("requests", allowed) is True
     assert import_authorized("requests.adapters", allowed) is True
+
+
+def test_disposal_raised_inside_a_script_call_passes_through_the_engine() -> None:
+    """A UNO disposal reaches the caller as itself, not as a script failure, so document tools can re-raise it."""
+    class DisposedException(Exception):
+        pass
+
+    def gone() -> None:
+        raise DisposedException("document closed")
+
+    executor = CompiledPythonExecutor([])
+    executor.send_tools({})
+    executor.send_variables({"gone": gone})
+    with pytest.raises(DisposedException):
+        executor("gone()")

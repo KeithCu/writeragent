@@ -13,14 +13,14 @@ from plugin.scripting.import_policy import (
     format_matplotlib_plot_hint,
     format_venv_import_policy_for_prompt,
 )
-from plugin.scripting.sandbox_policy import (
+from plugin.contrib.compiled_python_executor.policy import (
     build_sandbox_policy,
     policy_blocked_imports,
 )
 
 
 def test_network_blocked_unless_enabled():
-    from plugin.scripting.sandbox_policy import build_sandbox_policy, policy_allowlist, policy_blocked_imports
+    from plugin.contrib.compiled_python_executor.policy import build_sandbox_policy, policy_allowlist, policy_blocked_imports
     from plugin.scripting.sandbox_imports import import_authorized
 
     assert "requests" in tuple(sorted(policy_blocked_imports(build_sandbox_policy())))
@@ -106,7 +106,7 @@ def test_venv_policy_omits_internal_writeragent_modules() -> None:
 
 
 def test_extra_modules_override_every_blocked_entry() -> None:
-    from plugin.scripting.sandbox_policy import build_sandbox_policy, policy_blocked_imports
+    from plugin.contrib.compiled_python_executor.policy import build_sandbox_policy, policy_blocked_imports
     from plugin.scripting.sandbox_imports import import_authorized
 
     for e in policy_blocked_imports(build_sandbox_policy()):
@@ -127,9 +127,9 @@ def test_python_sub_agent_uses_compact_import_policy() -> None:
 
 def test_venv_policy_lists_blocked_syntax() -> None:
     import ast
-    from plugin.contrib.smolagents.local_python_executor import BASE_SYNTAX
+    from plugin.contrib.compiled_python_executor._gates import BASE_SYNTAX
     from plugin.scripting.import_policy import BLOCKED_SYNTAX_LABELS
-    from plugin.scripting.venv.compiled_executor import EXTRA_SYNTAX
+    from plugin.contrib.compiled_python_executor.executor import EXTRA_SYNTAX
 
     def _subclasses(cls: type[ast.AST]) -> set[type[ast.AST]]:
         subs: set[type[ast.AST]] = set()

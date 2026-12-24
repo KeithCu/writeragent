@@ -440,10 +440,12 @@ def verify_bundle_manifest(bundle_path: str, *, require_addons: bool = True) -> 
     if os.path.isdir(audio_dir) and not os.path.isfile(audio_catalog):
         raise RuntimeError(f"Bundle missing required audio catalog: {audio_catalog}")
 
-    smolagents_dir = os.path.join(bundle_path, "plugin", "contrib", "smolagents")
-    smolagents_license = os.path.join(smolagents_dir, "LICENSE")
-    if os.path.isdir(smolagents_dir) and not os.path.isfile(smolagents_license):
-        raise RuntimeError(f"Bundle missing required smolagents license: {smolagents_license}")
+    # Both folders hold Apache-2.0 code from Hugging Face smolagents, so each ships the licence text.
+    for apache_pkg in ("smolagents", "compiled_python_executor"):
+        apache_dir = os.path.join(bundle_path, "plugin", "contrib", apache_pkg)
+        apache_license = os.path.join(apache_dir, "LICENSE")
+        if os.path.isdir(apache_dir) and not os.path.isfile(apache_license):
+            raise RuntimeError(f"Bundle missing required {apache_pkg} license: {apache_license}")
 
     if require_addons:
         addons_xcu = os.path.join(bundle_path, "Addons.xcu")

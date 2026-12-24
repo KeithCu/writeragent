@@ -22,10 +22,10 @@ import pandas as pd
 import pytest
 
 import plugin.scripting.calc_functions as calc
-from plugin.contrib.smolagents.local_python_executor import InterpreterError
+from plugin.contrib.compiled_python_executor._gates import InterpreterError
 from plugin.scripting.calc_range import CalcRange
 from plugin.scripting.venv.calc_functions_util import CalcErrorValue, DIV0_NAN, NA_NAN, VALUE_NAN, nan_error_code
-from plugin.scripting.venv.compiled_executor import CompiledPythonExecutor
+from plugin.contrib.compiled_python_executor.executor import CompiledPythonExecutor
 from plugin.scripting.venv.to_wire import to_wire
 
 _NAN = object()

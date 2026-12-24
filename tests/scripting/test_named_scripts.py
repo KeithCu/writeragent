@@ -10,7 +10,7 @@ from plugin.scripting.named_scripts import (
     python_identifier_from_script_name,
     script_body_hash,
 )
-from plugin.scripting.sandbox_policy import build_sandbox_policy
+from plugin.contrib.compiled_python_executor.policy import build_sandbox_policy
 
 
 def test_python_identifier_from_script_name():
@@ -807,7 +807,7 @@ def test_extract_library_source_wraps_parse_failures():
 
 
 def test_eval_library_binds_unpack_and_class_docstring():
-    from plugin.contrib.smolagents.local_python_executor import InterpreterError
+    from plugin.contrib.compiled_python_executor._gates import InterpreterError
     from plugin.scripting.named_scripts import _eval_library
     from plugin.scripting.venv.venv_sandbox import _new_executor
 
@@ -840,7 +840,7 @@ def test_eval_library_binds_unpack_and_class_docstring():
 
 
 def test_eval_library_rejects_class_target_call():
-    from plugin.contrib.smolagents.local_python_executor import InterpreterError
+    from plugin.contrib.compiled_python_executor._gates import InterpreterError
     from plugin.scripting.named_scripts import _eval_library
     from plugin.scripting.venv.venv_sandbox import _new_executor
 

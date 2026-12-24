@@ -7,7 +7,7 @@
 #
 # External trees:
 #   plugin/lib/     — vendored isodate, json_repair, latex2mathml
-#   plugin/contrib/ — slim smolagents subset for the venv AST sandbox
+#   plugin/contrib/ — script executor for the venv sandbox
 #
 # Usage:
 #   bash scripts/librepy_sloccount.sh
@@ -170,7 +170,7 @@ printf "%-42s %8s %8s\n" "Category" "SLOC" "% total"
 printf "%-42s %8s %8s\n" "--------" "----" "-------"
 printf "%-42s %8s %7s%%\n" "First-party (excl. lib + contrib)" "$FIRST_TOTAL" "$(pct_of "$FIRST_TOTAL" "$FULL_TOTAL")"
 printf "%-42s %8s %7s%%\n" "  plugin/lib (vendored packages)" "$LIB_TOTAL" "$(pct_of "$LIB_TOTAL" "$FULL_TOTAL")"
-printf "%-42s %8s %7s%%\n" "  plugin/contrib (smolagents)" "$CONTRIB_TOTAL" "$(pct_of "$CONTRIB_TOTAL" "$FULL_TOTAL")"
+printf "%-42s %8s %7s%%\n" "  plugin/contrib (script executor)" "$CONTRIB_TOTAL" "$(pct_of "$CONTRIB_TOTAL" "$FULL_TOTAL")"
 printf "%-42s %8s %8s\n" "--------" "----" "-------"
 printf "%-42s %8s %7s%%\n" "Total plugin/ (all Python)" "$FULL_TOTAL" "100.0"
 
