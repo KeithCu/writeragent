@@ -387,6 +387,29 @@ def test_valid_response_writes_po_and_restores_whitespace_and_clears_fuzzy(
     assert e2.msgstr == "Ligne 1\nLigne 2"
 
 
+@pytest.mark.parametrize("in_po", [True, False], ids=["existing_entry", "new_entry"])
+def test_update_po_file_gives_msgstr_the_msgid_edges(tmp_path: Path, in_po: bool) -> None:
+    translations = {"Save": "\nNeu\n", "\nOpen\n": "Auf"}
+    entries: list[tuple[str, str, list[str]]] = [(msgid, "", []) for msgid in translations] if in_po else []
+    po_path = _write_po(tmp_path / "writeragent.po", entries)
+
+    assert tm.update_po_file(str(po_path), translations)
+
+    po = polib.pofile(str(po_path))
+    assert {e.msgid: e.msgstr for e in po} == {"Save": "Neu", "\nOpen\n": "\nAuf\n"}
+
+
+@pytest.mark.parametrize("suggestion", ["\nNeu", "Neu\n"], ids=["leading", "trailing"])
+def test_apply_review_drops_extra_edge_newline(tmp_path: Path, suggestion: str) -> None:
+    po_path = _write_po(tmp_path / "writeragent.po", [("Save", "Alt", [])])
+    row = {"msgid": "Save", "current_msgstr": "Alt", "action": "suggest", "suggested_msgstr": suggestion}
+
+    applied, _skipped, _warnings = tm.apply_review_rows_to_po(str(po_path), [row])
+
+    assert applied == 1
+    assert polib.pofile(str(po_path)).find("Save").msgstr == "Neu"
+
+
 def test_review_failed_batch_returns_error_rows_and_apply_leaves_po_unchanged(
     fake_llm_client: type[_FakeLlmClient],
     tmp_path: Path,
