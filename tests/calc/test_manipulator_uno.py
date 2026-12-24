@@ -925,17 +925,21 @@ def test_array_refusal_on_a_later_range_changes_nothing_uno(ctx, doc):
     undo_mgr = doc.getUndoManager()
     sheet.getCellRangeByName("B1:B3").setArrayFormula("=ROW(B1:B3)*2")
     sheet.getCellRangeByName("G2500:G2502").setArrayFormula("=ROW(A1:A3)")
+    sheet.getCellRangeByName("K1:K3").setDataArray(((1.0,), (2.0,), (3.0,)))
     sheet.getCellRangeByName("J1").setValue(5)
     undo_mgr.undo()
     redo = undo_mgr.getAllRedoActionTitles()
+    assert redo
     braced = [[i + 1, "{=ROW(B1:B3)*2}" if i < 3 else ""] for i in range(2500)]
     plain = [[i + 1] for i in range(2500)]
     for ranges, values, text in (
         (["A1:B2500", "D1:E2500"], braced, "array=true"),
         (["A1:A2500", "G1:G2500"], plain, "G2500:G2502"),
+        (["K1:K3", "G2500:G2501"], "", "G2500:G2502"),
     ):
         result = _execute_calc_tool(doc, ctx, "write_range", {"range": ranges, "values": values})
         assert result["status"] == "error" and result["code"] == "INVALID_PARAM", result
         assert text in result["message"], result
         assert all(row == ("",) for row in sheet.getCellRangeByName("A1:A2500").getDataArray()), ranges
+        assert sheet.getCellRangeByName("K1:K3").getDataArray() == ((1.0,), (2.0,), (3.0,)), ranges
         assert undo_mgr.getAllRedoActionTitles() == redo, ranges

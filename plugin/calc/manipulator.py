@@ -2068,14 +2068,18 @@ class CellManipulator:
     ) -> WritePlan:
         """Resolve ``range_str`` once and decide what ``values`` means there without changing a cell.
 
-        Raises ``CalcError`` for a shape or type that does not fit, so a caller writing several
-        ranges can refuse before the first is touched.
+        Raises ``CalcError`` for a shape or type that does not fit or an array conflict on the
+        target cells, so a caller writing several ranges can refuse before the first is touched.
         """
         with self._write_errors(range_str):
-            # Handle empty values as a clear_range operation; resolve first so an unknown
-            # range is refused during planning before any earlier range is cleared.
+            # Handle empty values as a clear_range operation; resolve and check array
+            # boundaries first so an unknown range or partial array clear is refused
+            # during planning before any earlier range changes.
             if values is None or values == "" or values == [] or values == "[]" or values == "{}":
-                self.bridge.resolve_range_or_address(range_str)
+                _cell_range, addr, sheet = self._resolve_range_sheet(range_str)
+                self._raise_if_intersects_array(
+                    sheet, addr.StartColumn, addr.StartRow, addr.EndColumn, addr.EndRow, allow_contained=True
+                )
                 return WritePlan("clear", range_str)
 
             cell_range = self.bridge.resolve_range_or_address(range_str)
