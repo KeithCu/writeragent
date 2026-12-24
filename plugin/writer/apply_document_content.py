@@ -1609,12 +1609,9 @@ class ApplyDocumentContent(ToolBase):
                 "or use position='replace'.",
                 code="INVALID_PARAM")
 
-        # When the replaced text is itself bracketed, as in '["a"]' or '[$420,000]', the brackets in a
-        # JSON-looking replacement are document text, not a list the model serialized.
-        old_s = str(old_content or "").strip()
-        content, content_err = self._content_text(
-            content, keep_plain_list_literal=old_s.startswith("[") and old_s.endswith("]")
-        )
+        # Brackets in a regex are pattern syntax ('[$][0-9]'), so they say nothing about the replaced text.
+        keep_literal = not kwargs.get("regex") and html_import_prep.is_bracketed_text(old_content)
+        content, content_err = self._content_text(content, keep_plain_list_literal=keep_literal)
         if content_err:
             return self._tool_error(content_err, code="INVALID_PARAM")
 

@@ -464,6 +464,7 @@ def test_parse_html_fragment_list(text: str, expected: list[object] | None) -> N
         ('["21.5%"]', ["21.5%"]),
         ('["a", "b"]', ["a", "b"]),
         ('  ["x"]  ', ["x"]),
+        ('["Line one\nstill one", "a\tb"]', ["Line one\nstill one", "a\tb"]),
         ("['a', 'b']", None),
         ("[TODO]", None),
         ("[see note]", None),

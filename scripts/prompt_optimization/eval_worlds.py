@@ -55,7 +55,7 @@ from plugin.draw.tree import (
     short_shape_type,
 )
 from plugin.framework.errors import available_miss_details, make_tool_error
-from plugin.writer.html_import_prep import parse_html_fragment_list
+from plugin.writer.html_import_prep import is_bracketed_text, parse_html_fragment_list, parse_plain_string_list
 
 _COMMENT_RE = re.compile(r"\[([^\]]+)\]")
 _HEADING_TAGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
@@ -174,10 +174,12 @@ def range_cell_count(rng: str) -> int:
     return max(0, (c1 - c0 + 1) * (r1 - r0 + 1))
 
 
-def normalize_apply_content(content: Any) -> str:
+def normalize_apply_content(content: Any, old_content: Any = None) -> str:
     """Mirror ApplyDocumentContent list/string normalization (apply_document_content.py)."""
     if isinstance(content, str):
         parsed = parse_html_fragment_list(content)
+        if parsed is None and not is_bracketed_text(old_content):
+            parsed = parse_plain_string_list(content)
         if parsed is not None:
             content = parsed
     if isinstance(content, list):
@@ -412,7 +414,7 @@ class WriterWorld:
             if occ_err:
                 return make_tool_error(occ_err, code="INVALID_PARAM")
 
-        content = normalize_apply_content(kwargs.get("content", ""))
+        content = normalize_apply_content(kwargs.get("content", ""), old_content)
         if target in ("beginning", "end", "selection") and not content.strip():
             return make_tool_error("content is empty; nothing was inserted.", code="INVALID_PARAM")
 

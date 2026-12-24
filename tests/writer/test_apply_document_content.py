@@ -1570,20 +1570,21 @@ def test_apply_content_text_keeps_plain_list_literal_when_asked() -> None:
 
 
 @pytest.mark.parametrize(
-    ("old_content", "content", "expected"),
+    ("old_content", "regex", "content", "expected"),
     [
-        ("$420,000", '["$465,000"]', "$465,000"),
-        ("[$420,000]", '["$465,000"]', '["$465,000"]'),
-        (' ["a"] ', '["a", "b"]', '["a", "b"]'),
-        ("[1] note", '["a"]', "a"),
-        ("see [1]", '["a"]', "a"),
+        ("$420,000", False, '["$465,000"]', "$465,000"),
+        ("[$420,000]", False, '["$465,000"]', '["$465,000"]'),
+        (' ["a"] ', False, '["a", "b"]', '["a", "b"]'),
+        ("[1] note", False, '["a"]', "a"),
+        ("see [1]", False, '["a"]', "a"),
+        ("[$][0-9,]+[0-9]", True, '["$465,000"]', "$465,000"),
     ],
 )
 def test_search_replace_keeps_list_literal_only_for_bracketed_old_content(
-    old_content: str, content: str, expected: str
+    old_content: str, regex: bool, content: str, expected: str
 ) -> None:
     params = ApplyDocumentContent()._parse_edit_params(
-        _edit_ctx(), {"content": content, "target": "search", "old_content": old_content}
+        _edit_ctx(), {"content": content, "target": "search", "old_content": old_content, "regex": regex}
     )
     assert not isinstance(params, dict), params
     assert params.content == expected
