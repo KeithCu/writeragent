@@ -16,10 +16,21 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import functools
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextvars import ContextVar
+from typing import ClassVar, Protocol
 
-from ._modules import DANGEROUS_MODULES
+from ._modules import BASE_BUILTIN_MODULES, DANGEROUS_MODULES
+
+_OWN_NAME = __name__.split(".")[-2]
+
+
+def is_own_module(name: str) -> bool:
+    """Whether *name* is this package or a module in it, under any parent package.
+
+    A script that held the package could change its rules or run a second, unguarded copy of it.
+    """
+    return _OWN_NAME in name.split(".")
 
 # Policy overview: docs/enabling_numpy_in_libreoffice.md (Import blocklist).
 # Stdlib and third-party packages need no entry; anything not on a blocklist below is
@@ -252,31 +263,141 @@ def policy_relaxed_roots(policy: SandboxPolicy) -> frozenset[str]:
     if policy.os:
         # relaxed_roots includes process modules when policy.os is set so the callable gate allows Process/Pool/pty, not only subprocess.
         roots.update({"os", "posix", "nt", *PROCESS_MODULES})
-    for name in policy.extra:
-        root = name.split(".", 1)[0]
-        roots.add(root)
-        # os functions are posix/nt callables.
-        if root == "os":
-            roots.update({"posix", "nt"})
-    return frozenset(roots)
+    return frozenset(roots | _named_roots(policy.extra))
 
 
-def _policy_store() -> tuple[Callable[[], SandboxPolicy], Callable[[SandboxPolicy], contextlib.AbstractContextManager[None]]]:
+# The top-level modules whose functions a script may call only when its policy opens them.
+GATED_ROOTS: frozenset[str] = frozenset(m for m in DANGEROUS_MODULES if m != "builtins" and "." not in m) | {
+    "os", "socket", "_socket", "shutil", "tempfile", "sqlite3",
+}
+
+
+def _named_roots(names: Iterable[str]) -> set[str]:
+    roots = {name.split(".", 1)[0] for name in names}
+    # os functions are posix/nt callables.
+    return roots | {"posix", "nt"} if "os" in roots else roots
+
+
+class ImportRule(Protocol):
+    """Decides which modules a script may import. Hashable, and the answer for a name never changes: verdicts are cached.
+
+    A rule may also have ``roots``, the top-level modules it names; the calls that need them are open to the script.
+    """
+
+    def allows(self, name: str) -> bool: ...
+
+
+def _covers(entry: str, name: str) -> bool:
+    """smolagents' rule: an entry covers itself and its parents, and what a ``*`` in it stands for."""
+    entry_parts, parts = entry.split("."), name.split(".")
+    for wanted, part in zip(entry_parts, parts):
+        if wanted == "*":
+            return True
+        if wanted != part:
+            return False
+    return len(entry_parts) >= len(parts)
+
+
+@dataclasses.dataclass(frozen=True, init=False)
+class Allow:
+    """Only the named modules and ``BASE_BUILTIN_MODULES``."""
+
+    names: frozenset[str]
+
+    def __init__(self, *names: str) -> None:
+        object.__setattr__(self, "names", frozenset(names))
+
+    def allows(self, name: str) -> bool:
+        return any(_covers(entry, name) for entry in (*BASE_BUILTIN_MODULES, *self.names))
+
+    @functools.cached_property
+    def roots(self) -> frozenset[str]:
+        if "*" in self.names:
+            return GATED_ROOTS
+        # Only a top-level entry ("os") or whole-package wildcard ("os.*") opens that module's call gate.
+        whole = [
+            root
+            for name in self.names
+            if (root := name[:-2] if name.endswith(".*") else name) and "." not in root
+        ]
+        return frozenset(_named_roots(whole))
+
+
+@dataclasses.dataclass(frozen=True, init=False)
+class Block:
+    """Every module but the default blocklist and the named ones. *extra* wins over both."""
+
+    blocked: frozenset[str]
+    extra: frozenset[str]
+
+    def __init__(self, *names: str, extra: Iterable[str] = ()) -> None:
+        object.__setattr__(self, "blocked", SandboxPolicy().blocked.union(names))
+        object.__setattr__(self, "extra", frozenset(extra))
+
+    def allows(self, name: str) -> bool:
+        return matches_prefix(name, self.extra) or not matches_prefix(name, self.blocked)
+
+    @functools.cached_property
+    def roots(self) -> frozenset[str]:
+        return frozenset(_named_roots(self.extra))
+
+
+@dataclasses.dataclass(frozen=True)
+class Policy:
+    """What a public ``Executor`` lets a script do.
+
+    A switch that is on also opens the modules and calls it is about: ``files=True`` opens the file
+    gate, gives scripts ``open``, and allows ``shutil``, ``tempfile`` and ``sqlite3`` (``pathlib``,
+    ``io`` and ``glob`` still need an ``Allow`` entry); ``network=True`` allows networking modules
+    and sockets; ``process=True`` allows ``subprocess``, ``multiprocessing`` and ``pty``.
+    """
+
+    imports: ImportRule = Allow()
+    files: bool = False
+    network: bool = False
+    process: bool = False
+    # Names listed here would open the dangerous functions of ``sys`` and ``builtins``, which no import rule does.
+    extras: ClassVar[frozenset[str]] = frozenset()
+
+    @functools.cached_property
+    def _switches(self) -> SandboxPolicy:
+        return SandboxPolicy(network=self.network, files=self.files, os=self.process)
+
+    @property
+    def blocked(self) -> frozenset[str]:
+        # Present so readers of active_policy().blocked work for both SandboxPolicy and Policy; the rule decides imports.
+        return self._switches.blocked
+
+    def allows(self, name: str) -> bool:
+        return self.imports.allows(name) or matches_prefix(name, self._switches.extras)
+
+    @functools.cached_property
+    def relaxed_roots(self) -> frozenset[str]:
+        rule_roots: frozenset[str] = getattr(self.imports, "roots", frozenset())
+        roots = self._switches.relaxed_roots | _named_roots(self._switches.extras) | rule_roots
+        # The functions of socket, ctypes and multiprocessing that are written in C name a module with an underscore.
+        return roots | {f"_{root}" for root in roots}
+
+
+def _policy_store() -> tuple[
+    Callable[[], SandboxPolicy | Policy],
+    Callable[[SandboxPolicy | Policy], contextlib.AbstractContextManager[None]],
+]:
     strict = SandboxPolicy()
     # A script can list the context variables and set them (``contextvars.copy_context``), so the variable holds only a
     # key. The policies are in this function, where no module attribute leads to them, and a key that ``applied`` did
     # not make means the strict policy. A value that cannot be hashed makes every gate raise TypeError, which gives no
     # access either.
-    grants: dict[object, SandboxPolicy] = {}
+    grants: dict[object, SandboxPolicy | Policy] = {}
     # A thread that a script starts begins with an empty context and has no key.
     active_grant: ContextVar[object] = ContextVar("active_grant", default=None)
 
-    def active_policy() -> SandboxPolicy:
+    def active_policy() -> SandboxPolicy | Policy:
         """The policy of the script that is running, and the strict one outside a run."""
         return grants.get(active_grant.get(), strict)
 
     @contextlib.contextmanager
-    def applied(policy: SandboxPolicy) -> Generator[None]:
+    def applied(policy: SandboxPolicy | Policy) -> Generator[None]:
         """Put *policy* in force for the gates called inside the block."""
         grant = object()
         grants[grant] = policy

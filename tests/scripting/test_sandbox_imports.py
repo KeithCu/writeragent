@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import pytest
 
+from plugin.contrib.compiled_python_executor import CodeError, Executor
+from plugin.contrib.compiled_python_executor._gates import InterpreterError
 from plugin.contrib.compiled_python_executor._modules import BASE_BUILTIN_MODULES
 from plugin.contrib.compiled_python_executor.executor import CompiledPythonExecutor
 from plugin.scripting.sandbox_imports import PUBLIC_PLUGIN_IMPORTS, import_authorized, parse_extra_modules
@@ -267,3 +269,23 @@ def test_disposal_raised_inside_a_script_call_passes_through_the_engine() -> Non
     executor.send_variables({"gone": gone})
     with pytest.raises(DisposedException):
         executor("gone()")
+
+
+def test_host_rule_does_not_answer_for_a_public_executor() -> None:
+    """A public Executor uses its own Policy import rule even after WriterAgent installs its Host."""
+    with pytest.raises(CodeError, match="Import of json is not allowed"):
+        Executor().run("import json")
+
+
+def test_extra_plugin_does_not_open_the_executor_package() -> None:
+    """Extra modules = plugin still refuses the executor package and keeps DANGEROUS_MODULES immutable."""
+    policy = build_sandbox_policy(extra=("plugin",))
+    executor = CompiledPythonExecutor(["plugin"], policy=policy)
+    executor.send_tools({})
+    with pytest.raises(InterpreterError, match="not allowed"):
+        executor("import plugin.contrib.compiled_python_executor._modules")
+    with pytest.raises(InterpreterError, match="not allowed"):
+        executor("from plugin.contrib.compiled_python_executor import policy")
+    with pytest.raises(InterpreterError, match="AttributeError"):
+        executor("from plugin.scripting.import_policy import DANGEROUS_MODULES\nDANGEROUS_MODULES.clear()")
+    assert executor("import plugin.scripting.units\nplugin.scripting.units.__name__").output == "plugin.scripting.units"

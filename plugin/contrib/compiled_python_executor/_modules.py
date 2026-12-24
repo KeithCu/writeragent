@@ -18,7 +18,7 @@
 
 from __future__ import annotations
 
-BASE_BUILTIN_MODULES = [
+BASE_BUILTIN_MODULES: tuple[str, ...] = (
     # WriterAgent: leading "from __future__ import" is valid user source
     # (helper_domain inserts bindings after it). "collections" does not
     # authorize "collections.abc"; the submodule is listed exactly.
@@ -35,10 +35,10 @@ BASE_BUILTIN_MODULES = [
     "statistics",
     "time",
     "unicodedata",
-]
+)
 
 # Canonical always-blocked dangerous modules (host escape, process spawn, native code, dynamic import, serialization, raw OS, internals)
-DANGEROUS_MODULES = [
+DANGEROUS_MODULES: tuple[str, ...] = (
     # Process / native code
     "subprocess",
     "_posixsubprocess",
@@ -86,4 +86,4 @@ DANGEROUS_MODULES = [
     # Raw OS modules (bypass the os proxy)
     "posix",
     "nt",
-]
+)
