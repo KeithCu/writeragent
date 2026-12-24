@@ -549,7 +549,7 @@ def is_only_image_payloads(
     if _depth > _MAX_IMAGE_DEPTH:
         return False
     if _is_multi_data_envelope(obj):
-        children = [obj["items"]]
+        children: list[Any] | tuple[Any, ...] = [obj["items"]]
     elif isinstance(obj, (list, tuple)):
         children = obj
     else:
