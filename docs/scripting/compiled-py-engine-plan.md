@@ -88,7 +88,12 @@ about 40 ns per loop step on Python 3.11, 3.12 and 3.13.
 `sys.addaudithook` lazily on the first sandbox run and keeps an audit window open for the whole of
 `run_sandboxed_code`. It backs up the per-callable gates when standard-library wrappers reach files,
 process creation, sockets/name lookups, `ctypes`, raw `_thread` starts (3.12+) or `sys.addaudithook`,
-raising `PermissionError` so callers like `linecache.updatecache` degrade quietly.
+raising `PermissionError` so callers like `linecache.updatecache` degrade quietly. Because
+subinterpreters raise no creation audit event on 3.13/3.14 and audit hooks are per interpreter,
+`activate` also wraps `_interpreters.create` / `_xxsubinterpreters.create` (refusing calls during a
+sandboxed run unless that module is in Extra modules, without a frame walk so libraries creating an
+interpreter for a script are also refused) and blocks `_testcapi`, `_testinternalcapi` and
+`_testlimitedcapi` in `sys.modules`.
 
 - **Asker rule.** For a mapped event, the hook walks outward skipping standard-library and pseudo
   frames (`<frozen ...>`). The first other frame decides: a script code object (`is_script_code`) or
@@ -100,7 +105,9 @@ raising `PermissionError` so callers like `linecache.updatecache` degrade quietl
 - **Direct-call rule.** When no standard-library frame sits between the script and a file event, the
   hook defers to the per-callable gates because NumPy's C file functions open through the calling
   frame (`_from_this_frame`) and look identical to `io.open`.
-- **Not covered.** Subinterpreters (`_interpreters` / `concurrent.interpreters`), direct file opens
+- **Not covered.** Subinterpreters created outside the wrapped `create` functions (e.g. a fresh
+  `_interpreters` built via `_imp.create_builtin` reached by name, or a third-party C extension
+  that calls the C API directly), direct file opens
   after a script rewrites the policy `ContextVar`, third-party or host code between the script and
   the primitive (such as `pd.read_csv(url)` or `quant.fetch_historical_data`), C extensions that
   raise no event (such as duckdb, `_gdbm`, `_dbm`), directory listing (`os.listdir`, `os.scandir`),

@@ -890,6 +890,7 @@ def test_import_authorized_default_allows_safe_stdlib() -> None:
         "importlib",
         "builtins",
         "ctypes",
+        "_imp",
         "_interpreters",
         "_interpqueues",
         "_interpchannels",

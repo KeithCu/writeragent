@@ -63,6 +63,7 @@ except ImportError:
         "importlib",
         "_frozen_importlib",
         "_frozen_importlib_external",
+        "_imp",
         "zipimport",
         "runpy",
         "timeit",

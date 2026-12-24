@@ -20,8 +20,16 @@ during a run or started by the script vs. a host thread that pre-dated the windo
 script owns is always judged by the grants of the run that started it, even while a later run with
 other grants is active.
 
+Subinterpreters raise no creation audit event on 3.13/3.14 and audit hooks are per interpreter, so
+``activate`` also wraps ``_interpreters.create`` / ``_xxsubinterpreters.create`` (refusing calls
+for any sandboxed run whose Extra modules do not name that module, without a frame walk so
+libraries creating an interpreter for a script are also refused) and blocks ``_testcapi``,
+``_testinternalcapi`` and ``_testlimitedcapi`` in ``sys.modules``.
+
 Not covered by this hook:
-- subinterpreters (audit hooks are per interpreter and no creation event fires on 3.13/3.14; their modules are blocked in ``DANGEROUS_MODULES``);
+- subinterpreters created outside the wrapped ``create`` functions (e.g. a fresh ``_interpreters``
+  built via ``_imp.create_builtin`` reached by name, or a third-party C extension that calls the C
+  API directly);
 - direct file opens after a script rewrites the policy ``ContextVar``;
 - third-party or host code between the script and the primitive (e.g. ``pd.read_csv(url)``);
 - C extensions that raise no audit event (e.g. duckdb, ``_gdbm``, ``_dbm``);
@@ -40,6 +48,8 @@ Known false-refusal limits (opposite direction from the gaps above):
 
 from __future__ import annotations
 
+import functools
+import importlib
 import mimetypes
 import os
 import sys
@@ -169,6 +179,8 @@ _WINDOW: _Window | None = None
 _SCRIPT_THREADS: dict[int, tuple[weakref.ref[threading.Thread], Capabilities]] = {}
 _INSTALLED = False
 _TRANSPARENT: dict[str, bool] = {}
+_SUBINTERPRETER_CREATORS = ("_interpreters", "_xxsubinterpreters")
+_TEST_CAPI_MODULES = ("_testcapi", "_testinternalcapi", "_testlimitedcapi")
 
 
 def _is_transparent(filename: str) -> bool:
@@ -201,23 +213,55 @@ def _remember(thread: threading.Thread, caps: Capabilities) -> None:
     _SCRIPT_THREADS[key] = (weakref.ref(thread, lambda _ref: _SCRIPT_THREADS.pop(key, None)), caps)
 
 
+def _run_caps() -> tuple[types.FrameType | None, Capabilities | None, Capabilities | None]:
+    """Return ``(caller, caps, owner)`` when the caller's caller is acting for a sandboxed run."""
+    window = _WINDOW
+    if window is None and not _SCRIPT_THREADS:
+        return None, None, None
+    caller = sys._getframe(1).f_back
+    if caller is None:
+        return None, None, None
+    bottom = caller
+    while bottom.f_back is not None:
+        bottom = bottom.f_back
+    # A thread the script owns keeps the grants of the run that started it, whatever window is open now.
+    owner = _thread_caps(bottom, window)
+    return caller, owner or (window.caps if window is not None else None), owner
+
+
+def _guard_subinterpreters() -> None:
+    """Block C-API test modules and wrap subinterpreter ``create`` because audit hooks are per interpreter."""
+    modules: Any = sys.modules
+    for name in _TEST_CAPI_MODULES:
+        modules[name] = None
+    for name in _SUBINTERPRETER_CREATORS:
+        try:
+            mod: Any = importlib.import_module(name)
+        except ImportError:
+            continue
+        real_create = mod.create
+
+        @functools.wraps(real_create)
+        def _guarded_create(
+            *args: Any,
+            _mod_name: str = name,
+            _real: Any = real_create,
+            **kwargs: Any,
+        ) -> Any:
+            _frame, caps, _owner = _run_caps()
+            if caps is not None and _mod_name not in caps.extra_roots:
+                raise PermissionError("Sandbox: subinterpreters are blocked in the sandbox")
+            return _real(*args, **kwargs)
+
+        mod.create = _guarded_create
+
+
 def _hook(event: str, args: tuple[Any, ...], _kind: Any = _EVENT_KIND.get) -> None:
     """Enforce sandbox capabilities on mapped audit events according to the asker rule."""
     kind = _kind(event)
     if kind is None:
         return
-    window = _WINDOW
-    if window is None and not _SCRIPT_THREADS:
-        return
-    bottom = sys._getframe().f_back
-    if bottom is None:
-        return
-    frame: types.FrameType | None = bottom
-    while bottom.f_back is not None:
-        bottom = bottom.f_back
-    # A thread the script owns keeps the grants of the run that started it, whatever window is open now.
-    owner = _thread_caps(bottom, window)
-    caps = owner or (window.caps if window is not None else None)
+    frame, caps, owner = _run_caps()
     if caps is None:
         # Window closed: only script-owned threads stay restricted, so the main thread and host threads are allowed.
         return
@@ -308,6 +352,7 @@ def activate(policy: SandboxPolicy) -> object:
     with _LOCK:
         if not _INSTALLED:
             sys.addaudithook(_hook)
+            _guard_subinterpreters()
             _INSTALLED = True
         _RUNS[token] = _capabilities(policy)
         # Reuse the first host snapshot on nested runs so threads started by the outer script are not reclassified as host.

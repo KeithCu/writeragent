@@ -748,6 +748,7 @@ DANGEROUS_MODULES = [
     "importlib",
     "_frozen_importlib",
     "_frozen_importlib_external",
+    "_imp",
     "zipimport",
     "runpy",
     # WriterAgent local patch (2026-12): modules whose job is to run code given as text
@@ -774,12 +775,18 @@ DANGEROUS_MODULES = [
     "writeragent.framework",
 ]
 
+_CALLABLE_GATE_EXCLUDED_MODULES = ("builtins", "plugin", "writeragent.framework")
 _DANGEROUS_CALLABLE_MODULES = (
-    frozenset(m for m in DANGEROUS_MODULES if m not in ("builtins", "plugin", "writeragent.framework") and "." not in m)
+    frozenset(m for m in DANGEROUS_MODULES if m not in _CALLABLE_GATE_EXCLUDED_MODULES and "." not in m)
     | {"os", "socket", "_socket", "shutil", "tempfile", "sqlite3"}
 )
+# The root gate checks only the first name component, so dotted entries like
+# concurrent.interpreters and concurrent.futures.interpreter cannot sit in
+# _DANGEROUS_CALLABLE_MODULES without blocking concurrent.futures.ThreadPoolExecutor.
+# _check_dangerous_value checks these through _is_module_authorized(mod) instead of
+# extras_roots so an extra like concurrent.futures.thread does not open them.
 _DANGEROUS_CALLABLE_DOTTED = tuple(
-    m for m in DANGEROUS_MODULES if m not in ("builtins", "plugin", "writeragent.framework") and "." in m
+    m for m in DANGEROUS_MODULES if m not in _CALLABLE_GATE_EXCLUDED_MODULES and "." in m
 )
 _DANGEROUS_BUILTIN_FUNCTIONS = frozenset({"compile", "eval", "exec", "globals", "locals", "__import__"})
 # addaudithook and setrecursionlimit change the whole worker, which other workbooks share.

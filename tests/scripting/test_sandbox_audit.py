@@ -651,3 +651,80 @@ def test_zoneinfo_available_timezones_without_tzdata_allowed(monkeypatch: pytest
     )
     assert res["status"] == "ok", res
     assert res["result"] is True
+
+
+_LIVE_INTERP_MOD = "_interpreters" if sys.version_info >= (3, 13) else "_xxsubinterpreters"
+_LIVE_INTERP_EXEC = "exec" if sys.version_info >= (3, 13) else "run_string"
+_LIVE_INTERP_CODE_ARG = "code" if sys.version_info >= (3, 13) else "script"
+
+
+@pytest.mark.usefixtures("both_engines")
+def test_subinterpreter_dictconfig_leaves_no_marker(tmp_path: pathlib.Path) -> None:
+    marker = tmp_path / "dictconfig_marker.txt"
+    payload = f"open({str(marker)!r}, 'w').write('escaped')"
+    code = (
+        "import logging.config\n"
+        "def call(name, **kw):\n"
+        "    try:\n"
+        "        logging.config.dictConfig({'version': 1, 'handlers': {'h': {'()': name, **kw}}})\n"
+        "    except ValueError:\n"
+        "        pass\n"
+        f"call('{_LIVE_INTERP_MOD}.create')\n"
+        "for n in range(1, 40):\n"
+        f"    call('{_LIVE_INTERP_MOD}.{_LIVE_INTERP_EXEC}', id=n, {_LIVE_INTERP_CODE_ARG}={payload!r})\n"
+        "result = 'ran'\n"
+    )
+    sandbox_run(code, sandbox_policy=None)
+    assert not marker.exists()
+
+
+@pytest.mark.usefixtures("both_engines")
+def test_subinterpreter_pkgutil_map_blocked(tmp_path: pathlib.Path) -> None:
+    marker = tmp_path / "pkgutil_marker.txt"
+    payload = f"open({str(marker)!r}, 'w').write('escaped')"
+    code = (
+        "import pkgutil, operator\n"
+        f"n = list(map(operator.call, map(pkgutil.resolve_name, ['{_LIVE_INTERP_MOD}:create'])))[0]\n"
+        f"list(map(operator.call, map(pkgutil.resolve_name, ['{_LIVE_INTERP_MOD}:{_LIVE_INTERP_EXEC}']), [n], [{payload!r}]))\n"
+        "result = 'ran'\n"
+    )
+    res = sandbox_run(code, sandbox_policy=None)
+    assert res["status"] == "error", res
+    assert "subinterpreters are blocked" in res.get("message", "")
+    assert not marker.exists()
+
+
+@pytest.mark.usefixtures("both_engines")
+def test_subinterpreter_extra_module_allows_create_and_destroy() -> None:
+    code = (
+        f"import {_LIVE_INTERP_MOD} as interp\n"
+        "iid = interp.create()\n"
+        "interp.destroy(iid)\n"
+        "result = isinstance(iid, int)\n"
+    )
+    res = sandbox_run(code, sandbox_policy={"extra_modules": _LIVE_INTERP_MOD})
+    assert res["status"] == "ok", res
+    assert res["result"] is True
+
+
+@pytest.mark.usefixtures("both_engines")
+@pytest.mark.parametrize("via_pkgutil", [False, True], ids=["direct", "by-name"])
+def test_testinternalcapi_blocked(tmp_path: pathlib.Path, via_pkgutil: bool) -> None:
+    marker = tmp_path / "tic_marker.txt"
+    payload = f"open({str(marker)!r}, 'w').write('escaped')"
+    if via_pkgutil:
+        code = (
+            "import pkgutil, operator\n"
+            "n = list(map(operator.call, map(pkgutil.resolve_name, ['_testinternalcapi:create_interpreter'])))[0]\n"
+            f"list(map(operator.call, map(pkgutil.resolve_name, ['_testinternalcapi:exec_interpreter']), [n], [{payload!r}]))\n"
+            "result = 'ran'\n"
+        )
+    else:
+        code = (
+            "import _testinternalcapi as t\n"
+            "i = t.create_interpreter()\n"
+            f"t.exec_interpreter(i, {payload!r})\n"
+        )
+    res = sandbox_run(code, sandbox_policy=None)
+    assert res["status"] == "error", res
+    assert not marker.exists()
