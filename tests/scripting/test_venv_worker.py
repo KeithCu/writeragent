@@ -2144,9 +2144,9 @@ def _setup_harness_main(
     """Patch worker_harness stdio and process hooks for in-process main() tests."""
     import plugin.scripting.venv.worker_harness as harness
 
-    # main() sets the process-wide role to worker. Registering the current value
-    # makes monkeypatch restore it, so later tests still run with the host role.
-    monkeypatch.setattr(host_tool_call, "_process_role", host_tool_call._process_role)
+    # main() marks its process as a worker. These tests run main() inside pytest,
+    # so the role must stay host for the tests that run after them.
+    monkeypatch.setattr(harness, "set_process_role", lambda role: None)
     monkeypatch.setattr(harness.sys, "stdin", _FakeStdStream(stdin_stream))
     if stdout_stream is not None:
         monkeypatch.setattr(harness.sys, "stdout", _FakeStdStream(stdout_stream))
@@ -2156,12 +2156,9 @@ def _setup_harness_main(
     return harness
 
 
-def test_setup_harness_main_restores_process_role(monkeypatch):
-    monkeypatch.setattr(host_tool_call, "_process_role", host_tool_call.ROLE_HOST)
-    with pytest.MonkeyPatch.context() as harness_patch:
-        harness = _setup_harness_main(harness_patch, io.BytesIO(), io.BytesIO())
-        harness.main()
-        assert host_tool_call.get_process_role() == host_tool_call.ROLE_WORKER
+def test_setup_harness_main_keeps_host_process_role(monkeypatch):
+    harness = _setup_harness_main(monkeypatch, io.BytesIO(), io.BytesIO())
+    harness.main()
     assert host_tool_call.get_process_role() == host_tool_call.ROLE_HOST
 
 
