@@ -45,7 +45,7 @@ from http.server import BaseHTTPRequestHandler
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from plugin.framework.errors import AgentParsingError, WriterAgentException, format_error_payload
-from plugin.framework.http_server import DualStackThreadPoolHTTPServer
+from plugin.framework.http_server import DualStackThreadPoolHTTPServer, parse_content_length
 from plugin.framework.json_utils import safe_json_loads
 from plugin.framework.log_redaction import bracket_ipv6_host
 from plugin.framework.thread_guard import background
@@ -132,6 +132,15 @@ def _is_chunked(headers: Any) -> bool:
     return isinstance(raw_te, str) and "chunked" in raw_te.lower()
 
 
+def _content_length(headers: Any) -> int | None:
+    """Declared body length, 0 when the header is missing, None when it is malformed.
+
+    http.client.parse_headers strips only leading whitespace from a value; RFC 9110
+    section 5.5 requires stripping trailing spaces and tabs too.
+    """
+    return parse_content_length(headers.get("Content-Length", "0").strip(" \t"))
+
+
 def drain_request_body(handler: Any) -> None:
     """Drain any pending request body so unread bytes do not cause a TCP RST on close.
 
@@ -139,10 +148,10 @@ def drain_request_body(handler: Any) -> None:
     receive buffer sends an immediate abortive TCP RST instead of a graceful
     FIN, raising ConnectionAbortedError (WinError 10053) on the client before it
     can read the refusal response. Zero-length non-chunked bodies return
-    immediately; all other bodies (known-length, chunked, oversized, negative,
-    or unparseable lengths) are discarded with ``read1`` in 64 KiB chunks, up
+    immediately; all other bodies (known-length, chunked, oversized, or
+    malformed lengths) are discarded with ``read1`` in 64 KiB chunks, up
     to ``min(content_length, MCP_HTTP_MAX_DRAIN_BYTES)`` (or
-    ``MCP_HTTP_MAX_DRAIN_BYTES`` when no positive length is given) and a
+    ``MCP_HTTP_MAX_DRAIN_BYTES`` when no valid length is given) and a
     ``_DRAIN_DEADLINE_SEC`` total deadline, so a slow or endless sender cannot
     hold the worker thread. A slow client whose body does not arrive within
     ``_DRAIN_DEADLINE_SEC`` may see a TCP RST, which is accepted to keep the
@@ -151,13 +160,10 @@ def drain_request_body(handler: Any) -> None:
     try:
         remaining = MCP_HTTP_MAX_DRAIN_BYTES
         if not _is_chunked(handler.headers):
-            try:
-                content_length = int(handler.headers.get("Content-Length", 0))
-            except (TypeError, ValueError):
-                content_length = None
+            content_length = _content_length(handler.headers)
             if content_length == 0:
                 return
-            if content_length is not None and content_length > 0:
+            if content_length is not None:
                 remaining = min(content_length, MCP_HTTP_MAX_DRAIN_BYTES)
         deadline = time.monotonic() + _DRAIN_DEADLINE_SEC
         while remaining > 0:
@@ -214,7 +220,7 @@ def read_json_body(handler: Any, extra_headers: Any = None) -> Any:
     """Parse a JSON object body, or return None after writing an error response.
 
     Early refusals that leave the request body unread (chunked Transfer-Encoding,
-    invalid or negative Content-Length, oversized Content-Length, or body read
+    malformed Content-Length, oversized Content-Length, or body read
     timeout) close the connection cleanly via :func:`write_http_json_and_close`.
     An empty body with no chunked coding is ``{}`` and does not touch ``rfile``.
 
@@ -241,15 +247,9 @@ def read_json_body(handler: Any, extra_headers: Any = None) -> Any:
             transfer_encoding=handler.headers.get("Transfer-Encoding"),
         )
 
-    raw_length = handler.headers.get("Content-Length", 0)
-    try:
-        content_length = int(raw_length)
-    except (TypeError, ValueError):
-        return _fail(400, "Invalid Content-Length in HTTP request", close=True, length=raw_length)
-    if content_length < 0:
-        # Never pass a negative length to rfile.read (which reads until EOF).
-        log.warning("Invalid negative Content-Length: %s", content_length)
-        return _fail(400, "Invalid negative Content-Length in HTTP request", close=True, length=content_length)
+    content_length = _content_length(handler.headers)
+    if content_length is None:
+        return _fail(400, "Invalid Content-Length in HTTP request", close=True, length=handler.headers.get("Content-Length"))
     if content_length == 0:
         return {}
     if content_length > MCP_HTTP_MAX_BODY_BYTES:

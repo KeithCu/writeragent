@@ -44,7 +44,7 @@ if TYPE_CHECKING:
 from plugin.framework.client.auth import resolve_auth_for_config
 from plugin.framework.client.model_fetcher import resolve_context_window
 from plugin.framework.constants import BIDI_BROWSER_TYPE, CDP_BROWSER_TYPES
-from plugin.framework.url_utils import get_url_domain
+from plugin.framework.url_utils import get_url_domain, is_http_url
 from plugin.contrib.cdp import browser_cdp_tool
 from plugin.contrib.smolagents.agents import ToolCallingAgent
 from plugin.contrib.smolagents.tools import Tool
@@ -424,8 +424,7 @@ class VisitWebpageBrowserTool(Tool):
         self.stop_checker = stop_checker
 
     def forward(self, url: str) -> str:
-        lower_url = str(url).strip().lower()
-        if not (lower_url.startswith("http://") or lower_url.startswith("https://")):
+        if not is_http_url(str(url).strip()):
             return f"{BROWSER_VISIT_ERROR_PREFIX} URL must use http or https scheme."
 
         # Each visit opens and closes its own tab, so two deep-research workers
