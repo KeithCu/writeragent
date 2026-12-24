@@ -137,7 +137,7 @@ def _action_ppt_master_turn(request: dict[str, Any]) -> dict[str, Any]:
 
 
 def _action_execute(request: dict[str, Any]) -> dict[str, Any]:
-    # Lazy (weight): venv_sandbox loads the smolagents executor; importing this harness as a library
+    # Lazy (weight): venv_sandbox loads the script engine; importing this harness as a library
     # or serving only trusted actions must not
     # (test_harness_library_import_does_not_claim_or_load_sandbox).
     from plugin.scripting.venv.venv_sandbox import run_sandboxed_code

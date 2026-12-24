@@ -38,6 +38,8 @@ from plugin.calc.excel_py_convert.to_excel import (
     convert_dag_report_to_excel,
 )
 from plugin.calc.python.xl_static_rewrite import P_TOKEN_RE
+from plugin.contrib.compiled_python_executor.policy import build_sandbox_policy, policy_blocked_imports
+from plugin.scripting.sandbox_imports import import_authorized
 
 log = logging.getLogger(__name__)
 
@@ -58,10 +60,6 @@ def collect_safety_warnings(code: str) -> list[str]:
     except (ValueError, TypeError, MemoryError, RecursionError) as exc:
         warnings.append(f"source is not parseable: {exc}")
         return warnings
-
-    # Cross-app, and it loads the script engine's gate module; only scripts being converted need it.
-    from plugin.contrib.compiled_python_executor.policy import build_sandbox_policy, policy_blocked_imports
-    from plugin.scripting.sandbox_imports import import_authorized
 
     blocked = policy_blocked_imports(build_sandbox_policy())
 

@@ -5,7 +5,7 @@
 # it under the terms of the GNU General Public License as published by
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
-"""Venv worker sandbox: path setup for vendored smolagents + CompiledPythonExecutor.
+"""Venv worker sandbox: runs user code on the script engine (``CompiledPythonExecutor``).
 
 Used by worker_harness.py (venv child adds repo root to sys.path for ``plugin.*`` imports).
 Import policy is default-allow plus overrides against a short blocklist—no find_spec pre-checks.
@@ -364,9 +364,9 @@ def _install_timeout_context_pool() -> None:
             ctx = copy_context()
             return super().submit(ctx.run, fn, *args, **kwargs)
 
-    # The vendored name is the stdlib class. This subclass is what timeout()
-    # constructs on the SIGALRM fallback path. setattr: mypy rejects assigning
-    # over a class object ("Cannot assign to a type").
+    # _gates.timeout() builds its SIGALRM fallback pool from _gates.ThreadPoolExecutor, which is
+    # the stdlib class until this subclass replaces it. setattr: mypy rejects assigning over a
+    # class object ("Cannot assign to a type").
     setattr(_gates, "ThreadPoolExecutor", _ContextThreadPoolExecutor)
 
     # On the thread-pool fallback (Windows / non-main thread), executor.evaluate

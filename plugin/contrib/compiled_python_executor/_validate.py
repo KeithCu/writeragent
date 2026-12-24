@@ -65,8 +65,8 @@ def validate_sandbox_ast(
             return f"Decorators are not supported in the sandbox on line {lineno}.", lineno
         if isinstance(node, ast.Import):
             for alias in node.names:
-                # import_authorized checks writeragent.X as plugin.X and refuses an alias whose
-                # plugin module is not listed, before AliasImporter can load a host-only module.
+                # The host's import rule decides here, before the import runs and can load the module.
+                # WriterAgent's rule (sandbox_imports.py) refuses a writeragent.X alias that is not listed.
                 if not import_authorized(alias.name, authorized_imports, effective_blocked):
                     # Keep the message short. Never leak the blocklist or extras.
                     lineno = node.lineno

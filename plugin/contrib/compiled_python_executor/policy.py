@@ -294,6 +294,9 @@ class Host:
     a blocklist (None means the active one). *module_alias* gives the second name a module object may
     be held under, or None. *passthrough* names the exceptions the engine re-raises as they are
     instead of reporting them as a script failure.
+
+    ``_validate`` caches its verdict per source and does not recompute it for a new host, which is why
+    the host is installed before the first script.
     """
 
     import_authorized: Callable[[str, Sequence[str] | None, Sequence[str] | None], bool] = default_import_authorized

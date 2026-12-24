@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from plugin.contrib.compiled_python_executor import _gates
+from plugin.contrib.compiled_python_executor import _gates, policy
 from plugin.contrib.compiled_python_executor._gates import InterpreterError
 from plugin.contrib.compiled_python_executor import executor as engine
 from plugin.contrib.compiled_python_executor.executor import CompiledPythonExecutor
@@ -3380,7 +3380,7 @@ def test_dir_stays_forbidden_and_suggests_wa_help() -> None:
 
 
 def test_value_gate_reads_extra_modules_from_the_policy_context() -> None:
-    """check_safer_result imports active_extra_imports under ``except ImportError: pass``, so a stale path would be silent."""
+    """Modules named in the active extras pass both the module arm and the callable arm of check_safer_result."""
     import os
 
     from plugin.contrib.compiled_python_executor.policy import SANDBOX_EXTRA_MODULES
@@ -3394,3 +3394,20 @@ def test_value_gate_reads_extra_modules_from_the_policy_context() -> None:
         _gates.check_safer_result(sys._getframe, [])  # callable arm
     finally:
         SANDBOX_EXTRA_MODULES.reset(token)
+
+
+def test_check_import_authorized_passes_the_host_rule_all_three_arguments() -> None:
+    """A host rule may require every parameter ``Host`` declares; None asks for the active blocklist."""
+    seen: list[tuple[Any, Any, Any]] = []
+
+    def rule(name: Any, authorized: Any, blocked: Any) -> bool:
+        seen.append((name, authorized, blocked))
+        return True
+
+    saved = policy.active_host()
+    policy.install_host(policy.Host(import_authorized=rule))
+    try:
+        assert _gates.check_import_authorized("math", ["math"]) is True
+    finally:
+        policy.install_host(saved)
+    assert seen == [("math", ["math"], None)]

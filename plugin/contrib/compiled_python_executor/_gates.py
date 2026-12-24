@@ -1016,7 +1016,7 @@ def timeout(timeout_seconds: Any):
 def check_import_authorized(import_to_check: str, authorized_imports: list[str]) -> bool:
     if not import_to_check:
         return False
-    return active_host().import_authorized(import_to_check, authorized_imports)
+    return active_host().import_authorized(import_to_check, authorized_imports, None)
 
 
 def _is_module_authorized(name: str, authorized_imports: list[str] | None = None) -> bool:

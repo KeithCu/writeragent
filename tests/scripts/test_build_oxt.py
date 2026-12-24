@@ -356,7 +356,7 @@ def test_verify_bundle_manifest_requires_audio_catalog(tmp_path):
 
 
 @pytest.mark.parametrize("pkg", ["smolagents", "compiled_python_executor"])
-def test_verify_bundle_manifest_requires_smolagents_license(tmp_path, pkg):
+def test_verify_bundle_manifest_requires_apache_license(tmp_path, pkg):
     meta_inf = tmp_path / "META-INF"
     meta_inf.mkdir(parents=True)
     (meta_inf / "manifest.xml").write_text(
