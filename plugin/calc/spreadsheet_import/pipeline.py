@@ -121,8 +121,12 @@ def run_sheet_conversion(
     output_mode: Literal["new_sheet", "in_place"] = "new_sheet",
     vectorize: bool = True,
     verify: bool = True,
+    statements: bool = True,
 ) -> dict[str, Any]:
-    """Convert *source_sheet* (or the selection) to =PY() formulas, on a copy of the sheet or in place; return {"status", "report", "summary", "failed_verifications"}."""
+    """Convert *source_sheet* (or the selection) to =PY() formulas, on a copy of the sheet or in place; return {"status", "report", "summary", "failed_verifications"}.
+
+    *statements* false keeps each cell's code one expression.
+    """
     range_addr = None
     if scope == "selection":
         range_addr = selection_range_address(doc.getCurrentController().getSelection())
@@ -146,7 +150,13 @@ def run_sheet_conversion(
     # In shared kernel mode a name a cell sets stays for the whole workbook and could replace one of the
     # user's initialization script, so the inputs keep data[i] there.
     read_labels = None if python_session_mode() == "shared" else _label_reader(doc)
-    formulas, report = build_converted_output_model(model, vectorize=vectorize, sheet_bounds=sheet_bounds, read_labels=read_labels)
+    formulas, report = build_converted_output_model(
+        model,
+        vectorize=vectorize,
+        sheet_bounds=sheet_bounds,
+        read_labels=read_labels,
+        statements=statements,
+    )
 
     target_sheet = source_sheet
     if output_mode == "new_sheet":

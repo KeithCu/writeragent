@@ -148,10 +148,10 @@ def test_run_sheet_conversion_re_verifies_after_restore(monkeypatch):
     assert doc.calculateAll.call_count == 3
 
 
-def _labeled_sheet_and_doc(monkeypatch, *, selection: str = "A1:C2"):
+def _labeled_sheet_and_doc(monkeypatch, *, selection: str = "A1:C2", formula: str = "=ROUND(A2*B2;2)"):
     grid = (("Price", "Qty", ""), (2.5, 4.0, 10.0))
     sheet1 = CalcSheetStub("Sheet1", data=[list(row) for row in grid])
-    sheet1.getCellByPosition(2, 1).setFormula("=ROUND(A2*B2;2)")
+    sheet1.getCellByPosition(2, 1).setFormula(formula)
     orig_range_fn = sheet1.getCellRangeByPosition
 
     def _range(c1: int, r1: int, c2: int, r2: int):
@@ -192,3 +192,43 @@ def test_run_sheet_conversion_isolated_selection_reads_headers_outside_selection
     parsed = PyFormula.parse(target.getCellByPosition(2, 1).getFormula())
     assert parsed is not None
     assert parsed.code == "price, qty = data\ncalc.round_(price * qty, 2)"
+
+
+def test_run_sheet_conversion_shared_mode_writes_if_block_without_names(monkeypatch):
+    monkeypatch.setattr("plugin.calc.spreadsheet_import.pipeline.python_session_mode", lambda: "shared")
+    sheet1, doc = _labeled_sheet_and_doc(monkeypatch, formula="=IF(A2>B2;ABS(A2);B2)")
+
+    res = run_sheet_conversion(doc, sheet1, scope="sheet", output_mode="new_sheet", vectorize=False, verify=False)
+
+    assert res["status"] == "ok"
+    target = doc.getSheets().getByName("PythonImport")
+    parsed = PyFormula.parse(target.getCellByPosition(2, 1).getFormula())
+    assert parsed is not None
+    assert parsed.code == (
+        "if data[0] > data[1]:\n"
+        "    np.abs(calc.num(data[0], 1))\n"
+        "else:\n"
+        "    data[1]"
+    )
+
+
+def test_run_sheet_conversion_statements_false_keeps_one_expression(monkeypatch):
+    monkeypatch.setattr("plugin.calc.spreadsheet_import.pipeline.python_session_mode", lambda: "shared")
+    sheet1, doc = _labeled_sheet_and_doc(monkeypatch, formula="=IF(A2>B2;ABS(A2);B2)")
+
+    res = run_sheet_conversion(
+        doc,
+        sheet1,
+        scope="sheet",
+        output_mode="new_sheet",
+        vectorize=False,
+        verify=False,
+        statements=False,
+    )
+
+    assert res["status"] == "ok"
+    target = doc.getSheets().getByName("PythonImport")
+    parsed = PyFormula.parse(target.getCellByPosition(2, 1).getFormula())
+    assert parsed is not None
+    assert "if data[0] > data[1]:" not in parsed.code
+    assert parsed.code == "np.abs(calc.num(data[0], 1)) if data[0] > data[1] else data[1]"

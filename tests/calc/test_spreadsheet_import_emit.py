@@ -339,7 +339,11 @@ def _twelve_example_cases():
             {f"E{r}": f'=IF(C{r}="";"";D{r}-C{r})' for r in range(2, 11)},
             {},
             {},
-            "start_date, start_date_cell, end_date = data\n'' if calc.is_empty(start_date_cell) else end_date - start_date",
+            "start_date, start_date_cell, end_date = data\n"
+            "if calc.is_empty(start_date_cell):\n"
+            "    ''\n"
+            "else:\n"
+            "    end_date - start_date",
         ),
         # 5
         (
@@ -349,10 +353,10 @@ def _twelve_example_cases():
             {},
             {},
             "beta_input_type, beta_input, tax_rate, debt_equity = data\n"
-            "(\n"
-            "    beta_input * (1 + (1 - tax_rate) * debt_equity) if calc.eq(beta_input_type, 'Unlevered')\n"
-            "    else beta_input\n"
-            ")",
+            "if calc.eq(beta_input_type, 'Unlevered'):\n"
+            "    beta_input * (1 + (1 - tax_rate) * debt_equity)\n"
+            "else:\n"
+            "    beta_input",
         ),
         # 6
         (
@@ -368,15 +372,15 @@ def _twelve_example_cases():
             {},
             {},
             "maximum_percentage, company_philosophy_test, financial_skills_test, pass_fail = data\n"
-            "(\n"
-            "    'Yes' if (\n"
-            "        maximum_percentage < 0.5\n"
-            "        or company_philosophy_test < 0.5\n"
-            "        or financial_skills_test < 0.5\n"
-            "        or pass_fail == 0\n"
-            "    )\n"
-            "    else 'No'\n"
-            ")",
+            "if (\n"
+            "    maximum_percentage < 0.5\n"
+            "    or company_philosophy_test < 0.5\n"
+            "    or financial_skills_test < 0.5\n"
+            "    or pass_fail == 0\n"
+            "):\n"
+            "    'Yes'\n"
+            "else:\n"
+            "    'No'",
         ),
         # 7
         (
@@ -394,7 +398,11 @@ def _twelve_example_cases():
             {f"B{r}": f"=IF(A{r}=A{r - 1};1;0)" for r in range(70, 73)},
             {},
             {},
-            "employee_code, employee_code_above = data\n1 if employee_code == employee_code_above else 0",
+            "employee_code, employee_code_above = data\n"
+            "if employee_code == employee_code_above:\n"
+            "    1\n"
+            "else:\n"
+            "    0",
         ),
         # 9
         (
@@ -403,7 +411,11 @@ def _twelve_example_cases():
             {"F3": '=IF(E3=E2;"Same";"New")', "F4": '=IF(E4=E3;"Same";"New")'},
             {},
             {},
-            "package, package_above = data\n'Same' if package == package_above else 'New'",
+            "package, package_above = data\n"
+            "if package == package_above:\n"
+            "    'Same'\n"
+            "else:\n"
+            "    'New'",
         ),
         # 10
         (
@@ -422,11 +434,12 @@ def _twelve_example_cases():
             {},
             {},
             "ende, beginn, pausenzeit_9_10_stunden, pausenzeit_6_9_stunden = data\n"
-            "(\n"
-            "    ende - beginn - pausenzeit_9_10_stunden if ende - beginn > 9 / 24\n"
-            "    else ende - beginn - pausenzeit_6_9_stunden if ende - beginn > 6 / 24\n"
-            "    else ende - beginn\n"
-            ")",
+            "if ende - beginn > 9 / 24:\n"
+            "    ende - beginn - pausenzeit_9_10_stunden\n"
+            "elif ende - beginn > 6 / 24:\n"
+            "    ende - beginn - pausenzeit_6_9_stunden\n"
+            "else:\n"
+            "    ende - beginn",
         ),
         # 11
         (
@@ -503,3 +516,84 @@ def test_emit_falls_back_when_named_code_exceeds_max_code_chars():
     assert "Z2" in plain_report.converted
     assert "Z2" in named_report.converted
     assert named_out["Z2"] == plain_out["Z2"]
+
+
+def test_emit_py_formula_writes_an_if_block():
+    assert emit_py_formula("(1 if (data > 0) else 0)", ["A1"]) == '=PY("if data > 0:\n    1\nelse:\n    0";A1)'
+    assert emit_py_formula("(1 if (data > 0) else 0)", ["A1"], statements=False) == '=PY("1 if data > 0 else 0";A1)'
+
+
+def test_emit_if_block_over_the_limit_stays_native():
+    long_text = "x" * 990
+    cells = {
+        "A1": CellRecord(address="A1", type="constant", value=1.0, formula=None),
+        "Z1": CellRecord(address="Z1", type="formula", value=long_text, formula=f'=IF(A1>0;"{long_text}";"y")'),
+    }
+    model = SheetModel(sheet_name="Sheet1", used_range="A1:Z1", cells=cells)
+
+    output, report = build_converted_output_model(model, vectorize=False)
+    assert output == {}
+    assert report.converted == []
+    assert report.pass_through == ["Z1"]
+    assert [(t.address, t.reason) for t in report.skipped] == [("Z1", "CODE_TOO_LONG")]
+
+    expr_out, expr_report = build_converted_output_model(model, vectorize=False, statements=False)
+    assert expr_report.converted == ["Z1"]
+    parsed_expr = PyFormula.parse(expr_out["Z1"])
+    assert parsed_expr is not None and "\n" not in parsed_expr.code and len(parsed_expr.code) <= MAX_CODE_CHARS
+
+    shorter_text = "x" * 980
+    shorter_cells = {
+        "A1": CellRecord(address="A1", type="constant", value=1.0, formula=None),
+        "Z1": CellRecord(address="Z1", type="formula", value=shorter_text, formula=f'=IF(A1>0;"{shorter_text}";"y")'),
+    }
+    shorter_model = SheetModel(sheet_name="Sheet1", used_range="A1:Z1", cells=shorter_cells)
+    block_out, block_report = build_converted_output_model(shorter_model, vectorize=False)
+    assert block_report.converted == ["Z1"]
+    parsed_block = PyFormula.parse(block_out["Z1"])
+    assert parsed_block is not None and len(parsed_block.code.splitlines()) == 4
+
+
+def _then_nested_if(depth: int) -> str:
+    expr = "9"
+    for i in range(depth, 0, -1):
+        expr = f"IF(A1>{i};{expr};{i})"
+    return "=" + expr
+
+
+def _balanced_if_tree(depth: int) -> str:
+    def build(level: int, leaf: int) -> tuple[str, int]:
+        if level == 0:
+            return str(leaf), leaf + 1
+        left, leaf = build(level - 1, leaf)
+        right, leaf = build(level - 1, leaf)
+        return f"IF(A1>{level};{left};{right})", leaf
+
+    expr, _leaf = build(depth, 0)
+    return "=" + expr
+
+
+def test_emit_deep_nested_if_converts_with_top_level_block():
+    def _convert(formula: str) -> list[str]:
+        cells = {
+            "A1": CellRecord(address="A1", type="constant", value=1.0, formula=None),
+            "Z1": CellRecord(address="Z1", type="formula", value=1.0, formula=formula),
+        }
+        model = SheetModel(sheet_name="Sheet1", used_range="A1:Z1", cells=cells)
+        output, report = build_converted_output_model(model, vectorize=False)
+        assert report.converted == ["Z1"]
+        assert report.skipped == []
+        parsed = PyFormula.parse(output["Z1"])
+        assert parsed is not None
+        return parsed.code.splitlines()
+
+    lines_10 = _convert(_then_nested_if(10))
+    assert lines_10[0] == "if data > 1:"
+    assert lines_10[1] == "    if data > 2:"
+
+    lines_12 = _convert(_then_nested_if(12))
+    assert lines_12[0] == "if data > 1:"
+    assert lines_12[1] != "    if data > 2:"
+
+    lines_bal = _convert(_balanced_if_tree(5))
+    assert lines_bal[0] == "if data > 5:"
