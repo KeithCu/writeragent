@@ -109,6 +109,12 @@ def test_fill_table_cells_writes_grid_and_counts():
     assert table.writes == [(0, 0, "a"), (1, 0, ""), (0, 1, "c"), (1, 1, "d")]
 
 
+def test_fill_table_cells_writes_crlf_like_lf():
+    table = _FakeTable(rows=1, cols=2)
+    fill_table_cells(table, [["L1\r\nL2", "L1\nL2"]])
+    assert table.writes == [(0, 0, "L1\nL2"), (1, 0, "L1\nL2")]
+
+
 def test_fill_table_cells_allows_partial_grid():
     table = _FakeTable(rows=2, cols=2)
     written = fill_table_cells(table, [["a"]])

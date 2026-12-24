@@ -17,6 +17,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from plugin.doc.text_helpers import normalize_linebreaks
+
 __all__ = [
     "set_cell_string",
     "check_grid",
@@ -29,6 +31,8 @@ __all__ = [
 
 def set_cell_string(cell: Any, text: str) -> None:
     """Set text on a Writer or Draw cell."""
+    # Writer turns \r and \n into a paragraph break each, so a raw \r\n would leave an empty paragraph.
+    text = normalize_linebreaks(text)
     # Writer and Draw cells differ in which setter they offer; a failed write raises.
     if hasattr(cell, "getText"):
         cell.getText().setString(text)

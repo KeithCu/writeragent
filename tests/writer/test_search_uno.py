@@ -279,7 +279,7 @@ def test_two_paragraph_needle_prefers_chain_uno(ctx, doc):
         content="Summary",
     )
     assert res.get("status") == "ok", res
-    body = doc.getText().getString().replace("\r\n", "\n").replace("\r", "\n")
+    body = normalize_linebreaks(doc.getText().getString())
     assert body.startswith("Intro: Revenue Growth was strong.")
     assert "Summary" in body
 

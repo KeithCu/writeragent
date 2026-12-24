@@ -9,6 +9,7 @@ import base64
 import uno
 from com.sun.star.style.BreakType import PAGE_BEFORE
 
+from plugin.doc.text_helpers import normalize_linebreaks
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import (
     TestingFactory,
@@ -99,7 +100,7 @@ def test_insert_after_selected_text_keeps_view_selection_uno(ctx, doc):
     )
     assert res.get("status") == "ok", res
     assert controller.getViewCursor().getString() == "Beta two."
-    assert "Beta two.\nNew para." in doc.getText().getString().replace("\r\n", "\n").replace("\r", "\n")
+    assert "Beta two.\nNew para." in normalize_linebreaks(doc.getText().getString())
 
     # Inline content after mid-paragraph selection.
     _reset_three_paras(doc)
@@ -211,7 +212,7 @@ def test_selection_target_uses_send_time_selection_when_caret_moves_uno(ctx, doc
     res = ApplyDocumentContent().execute(tctx, target="selection", content="REPLACED")
     assert res.get("status") == "ok", res
     assert "snapped_to_paragraph" not in res, res
-    body = doc.getText().getString().replace("\r\n", "\n").replace("\r", "\n")
+    body = normalize_linebreaks(doc.getText().getString())
     assert "Alpha one. REPLACED" in body
     assert "Beta two." not in body
     assert controller.getViewCursor().isCollapsed()
@@ -227,7 +228,7 @@ def test_selection_target_uses_send_time_selection_when_caret_moves_uno(ctx, doc
     res = ApplyDocumentContent().execute(unpinned_ctx, target="selection", content="MCP_")
     assert res.get("status") == "ok", res
     assert "snapped_to_paragraph" not in res, res
-    body = doc.getText().getString().replace("\r\n", "\n").replace("\r", "\n")
+    body = normalize_linebreaks(doc.getText().getString())
     assert body.startswith("MCP_Intro paragraph here.")
     assert "Beta two." in body
 
@@ -2227,7 +2228,7 @@ def test_apply_content_refuses_crossing_deletion_and_handles_all_matches_uno(ctx
 
 @native_test
 def test_apply_content_anchor_across_deletion_unless_recorded_uno(ctx):
-    from plugin.doc.text_helpers import normalize_linebreaks, visible_range_text
+    from plugin.doc.text_helpers import visible_range_text
     from plugin.framework.config import get_config, save
     from plugin.tests.testing_utils import TestingFactory
     from plugin.writer.apply_document_content import ApplyDocumentContent
