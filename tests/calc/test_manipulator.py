@@ -2075,6 +2075,7 @@ def test_commit_clears_multiple_arrays_with_one_clearcontents_call() -> None:
     sheet = MagicMock()
     sheet.isProtected.return_value = False
     sheet.getRangeAddress.return_value = SimpleNamespace(Sheet=0)
+    sheet.createCursor.return_value.getRangeAddress.return_value = SimpleNamespace(EndColumn=3, EndRow=1)
     full_range = MagicMock()
     full_range.queryContentCells.return_value.getRangeAddresses.return_value = ()
     # Two separate array columns (B1:B2 and D1:D2) inside A1:D2.
@@ -2154,3 +2155,62 @@ def test_structure_mutate_refuses_range_past_sheet_end_even_when_protected() -> 
     assert del_exc.value.code == "INVALID_PARAM"
     assert "last row" in str(del_exc.value)
     sheet.getRows.return_value.removeByIndex.assert_not_called()
+
+
+def test_array_formula_unchanged_and_braced_input_refusal() -> None:
+    from plugin.calc.manipulator import _apostrophe_only_dropped, _cell_unchanged
+
+    arr = {"type": "formula", "value": 2.0, "formula": "{=A1:A3*2}"}
+    assert _cell_unchanged("{=A1:A3*2}", arr) is True
+    assert _cell_unchanged("{=A1:A3*3}", arr) is False
+    assert _cell_unchanged(2.0, arr) is False
+
+    braced_text = {"type": "text", "value": "{=A1:A3*2}", "formula": None}
+    assert _cell_unchanged("'{=A1:A3*2}", braced_text) is True
+    assert _cell_unchanged("{=A1:A3*2}", braced_text) is False
+
+    manip = CellManipulator(MagicMock())
+    with pytest.raises(CalcError) as exc_info:
+        manip._classify_write_cell("{=A1:A3*2}", None, 0)
+    assert exc_info.value.code == "INVALID_PARAM"
+    assert "array=true" in str(exc_info.value)
+
+    assert manip._classify_write_cell("{=A1:A3*2}", None, 0, data_text=True).kind == "text"
+    forced = manip._classify_write_cell("'{=A1:A3*2}", None, 0)
+    assert forced.kind == "forced_text"
+    assert forced.data == "{=A1:A3*2}"
+    assert _apostrophe_only_dropped("{=A1:A3*2}") is False
+    assert delimited_text_message("B1:B3", "{=FILTER(A1:A3; A1:A3>1)}", single_cell=False) is None
+
+    bridge = MagicMock()
+    cell_range = MagicMock()
+    cell_range.getRangeAddress.return_value = SimpleNamespace(StartColumn=1, EndColumn=1, StartRow=0, EndRow=2, Sheet=0)
+    bridge.resolve_range_or_address.return_value = cell_range
+    with pytest.raises(CalcError) as arr_exc:
+        CellManipulator(bridge).plan_write("B1:B3", "{=A1:A3*2}", array=True)
+    assert arr_exc.value.code == "INVALID_PARAM"
+    assert "array=true" in str(arr_exc.value)
+
+
+def test_raise_if_intersects_array_checks_changed_subset_inside_enclosing_range() -> None:
+    sheet = MagicMock()
+    cursor = MagicMock()
+    cursor.getRangeAddress.return_value = SimpleNamespace(EndColumn=2, EndRow=3)
+    sheet.createCursor.return_value = cursor
+    formula_addr = SimpleNamespace(StartColumn=1, EndColumn=1, StartRow=0, EndRow=2)
+    sheet.getCellRangeByPosition.return_value.queryContentCells.return_value.getRangeAddresses.return_value = (
+        formula_addr,
+    )
+    array_block = SimpleNamespace(StartColumn=1, EndColumn=1, StartRow=0, EndRow=2)
+    manip = CellManipulator(MagicMock())
+
+    with patch.object(manip, "_array_block", return_value=array_block):
+        # Only A1 and B1 changed while B2:B3 stay unchanged -> partial array edit refused.
+        with pytest.raises(CalcError, match="B1 is part of array B1:B3"):
+            manip._raise_if_intersects_array(
+                sheet, 0, 0, 1, 2, allow_contained=True, changed={(0, 0), (1, 0)}
+            )
+        # All three cells of B1:B3 changed -> allowed.
+        manip._raise_if_intersects_array(
+            sheet, 0, 0, 1, 2, allow_contained=True, changed={(1, 0), (1, 1), (1, 2)}
+        )

@@ -816,3 +816,96 @@ def test_write_range_resending_failing_formula_still_reports_error_and_kept_coun
     assert result["status"] == "ok", result
     assert "2 unchanged" in result["message"], result
     assert result.get("error_cells") == [{"address": "Sheet1.B1", "error": "#DIV/0!", "formula": "=A1/0"}], result
+
+
+@native_test
+@with_native_doc("calc")
+def test_array_formula_survives_sending_the_block_back_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1:A3").setDataArray(((1.0,), (2.0,), (3.0,)))
+    sheet.getCellRangeByName("B1:B3").setArrayFormula("=A1:A3*2")
+    rows = _shown_rows(ctx, doc, "A1:B3")
+    assert [row[1] for row in rows] == ["{=A1:A3*2}"] * 3, rows
+
+    result = _execute_calc_tool(doc, ctx, "write_range", {"range": ["A1:B3"], "values": rows})
+
+    assert result["status"] == "ok", result
+    assert sheet.getCellRangeByName("B1:B3").getArrayFormula() == "{=A1:A3*2}"
+
+
+@native_test
+@with_native_doc("calc")
+def test_write_over_part_of_an_array_formula_is_refused_uno(ctx, doc):
+    """B1:C2 holds a blank, so the write goes cell by cell or in one array: neither may empty B3."""
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1:A3").setDataArray(((1.0,), (2.0,), (3.0,)))
+    sheet.getCellRangeByName("B1:B3").setArrayFormula("=A1:A3*2")
+    for block, values in (("A1:B2", [[7, 8], [9, 10]]), ("B1:C2", [[8, "x"], [10, None]])):
+        result = _execute_calc_tool(doc, ctx, "write_range", {"range": [block], "values": values})
+
+        assert result["status"] == "error" and "B1:B3" in result["message"], (block, result)
+        assert sheet.getCellRangeByName("A1:B3").getDataArray() == ((1.0, 2.0), (2.0, 4.0), (3.0, 6.0)), block
+
+
+@native_test
+@with_native_doc("calc")
+def test_braced_array_formula_on_non_matching_cell_is_refused_uno(ctx, doc):
+    """Writing {=...} to a cell that does not hold that array formula refuses with INVALID_PARAM."""
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1:A3").setDataArray(((1.0,), (2.0,), (3.0,)))
+    sheet.getCellRangeByName("B1:B3").setArrayFormula("=A1:A3*2")
+
+    for block, values in (
+        ("C1", "{=A1:A3*2}"),
+        ("C1:C3", "{=FILTER(A1:A3; A1:A3>1)}"),
+        ("B1:B3", [["{=A1:A3*2}"], ["{=A1:A3*2}"], ["{=A1:A3*3}"]]),
+    ):
+        result = _execute_calc_tool(doc, ctx, "write_range", {"range": [block], "values": values})
+        assert result["status"] == "error" and result["code"] == "INVALID_PARAM", (block, result)
+        assert "array=true" in result["message"], (block, result)
+
+    assert sheet.getCellRangeByName("C1").getType() == EMPTY
+    assert sheet.getCellRangeByName("B1:B3").getArrayFormula() == "{=A1:A3*2}"
+
+    # Leading apostrophe stores literal braced text and survives read_range -> write_range.
+    lit = _execute_calc_tool(doc, ctx, "write_range", {"range": ["D1"], "values": "'{=A1:A3*2}"})
+    assert lit["status"] == "ok", lit
+    assert "apostrophe_removed" not in lit, lit
+    assert sheet.getCellRangeByName("D1").getType() == TEXT
+    assert sheet.getCellRangeByName("D1").getString() == "{=A1:A3*2}"
+    shown = _shown_rows(ctx, doc, "D1")
+    assert shown == [["'{=A1:A3*2}"]], shown
+    back = _execute_calc_tool(doc, ctx, "write_range", {"range": ["D1"], "values": shown})
+    assert back["status"] == "ok", back
+    assert sheet.getCellRangeByName("D1").getType() == TEXT
+
+
+@native_test
+@with_native_doc("calc")
+def test_enclosing_write_editing_part_of_array_is_refused_uno(ctx, doc):
+    """Keeping some cells of an array unchanged inside an enclosing range with a blank still refuses partial edits."""
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A2:A3").setDataArray(((2.0,), (3.0,)))
+    sheet.getCellRangeByName("B1:B3").setArrayFormula("=A1:A3*2")
+
+    partial = _execute_calc_tool(
+        doc,
+        ctx,
+        "write_range",
+        {"range": ["A1:B3"], "values": [[1, 99], [2, "{=A1:A3*2}"], [3, "{=A1:A3*2}"]]},
+    )
+    assert partial["status"] == "error" and "B1:B3" in partial["message"], partial
+    assert sheet.getCellRangeByName("A1").getType() == EMPTY
+    assert sheet.getCellRangeByName("B1:B3").getArrayFormula() == "{=A1:A3*2}"
+    assert sheet.getCellRangeByName("B1:B3").getDataArray() == ((0.0,), (4.0,), (6.0,))
+
+    # Editing only A1 while keeping B1:B3 unchanged preserves the array formula and recalculates B1.
+    neighbor = _execute_calc_tool(
+        doc,
+        ctx,
+        "write_range",
+        {"range": ["A1:B3"], "values": [[10, "{=A1:A3*2}"], [2, "{=A1:A3*2}"], [3, "{=A1:A3*2}"]]},
+    )
+    assert neighbor["status"] == "ok", neighbor
+    assert sheet.getCellRangeByName("B1:B3").getArrayFormula() == "{=A1:A3*2}"
+    assert sheet.getCellRangeByName("B1:B3").getDataArray() == ((20.0,), (4.0,), (6.0,))

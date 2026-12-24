@@ -155,7 +155,11 @@ class CellInspector:
                 raise
             log.debug("queryContentCells(DATETIME) preflight failed", exc_info=True)
         if not date_addresses:
-            has_formula = any(isinstance(formula, str) and formula.startswith("=") for row in formula_array for formula in row)
+            has_formula = any(
+                isinstance(formula, str) and formula.startswith(("=", "{="))
+                for row in formula_array
+                for formula in row
+            )
             if not has_formula:
                 return {}, None
 
@@ -327,10 +331,16 @@ class CellInspector:
 WIRE_TEMPORAL_TYPES = frozenset({"date", "time", "datetime", "duration"})
 
 
+def is_array_formula_text(text: str) -> bool:
+    """True when *text* has Calc's ``{=...}`` array-formula display syntax."""
+    return text.startswith("{=") and text.endswith("}")
+
+
 def text_needs_write_apostrophe(text: str) -> bool:
-    """True when ``write_range`` would parse *text* as a formula, date/time, duration, or force-text marker."""
+    """True when ``write_range`` would parse or refuse *text* as a formula, date/time, duration, or force-text marker."""
     return (
         text.startswith(("=", "'"))
+        or is_array_formula_text(text)
         or match_iso_temporal(text) is not None
         or match_iso_duration(text)
     )
@@ -373,7 +383,7 @@ def grid_to_rows(
         for cell in row:
             row_values.append(_wire_cell_value(cell))
             formula = cell.get("formula")
-            if isinstance(formula, str) and formula.startswith("="):
+            if isinstance(formula, str) and formula.startswith(("=", "{=")):
                 formulas[cell["address"]] = formula
             cell_type = cell.get("type")
             if cell_type in WIRE_TEMPORAL_TYPES:
