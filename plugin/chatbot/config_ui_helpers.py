@@ -247,9 +247,12 @@ def populate_combobox_with_lru(
     curr_val_str = sanitize_model_combobox_value(current_val)
     # Ids returned by this endpoint's catalog, or saved per endpoint (keep_blank
     # callers), belong here even if DEFAULT_MODELS lists them only under another
-    # provider. The slug-format and Google-prefix rules still apply.
+    # provider. Until the catalog arrives, the current chat model counts as well:
+    # nothing shows yet that the endpoint lacks it, and callers save the shown id,
+    # so a substitute would overwrite the user's choice. The slug-format and
+    # Google-prefix rules still apply.
     endpoint_models: set[str] = set(remote_models or ())
-    if keep_blank and curr_val_str:
+    if curr_val_str and (keep_blank or (req_cap == "text" and remote_models is None)):
         endpoint_models.add(canonical_model_id(curr_val_str, endpoint))
 
     to_show: list[str] = []
