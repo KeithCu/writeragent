@@ -679,18 +679,55 @@ def test_subinterpreter_dictconfig_leaves_no_marker(tmp_path: pathlib.Path) -> N
 
 
 @pytest.mark.usefixtures("both_engines")
-def test_subinterpreter_pkgutil_map_blocked(tmp_path: pathlib.Path) -> None:
+@pytest.mark.parametrize("create_attr", ["create", "create.__wrapped__"], ids=["create", "wrapped"])
+def test_subinterpreter_pkgutil_map_blocked(tmp_path: pathlib.Path, create_attr: str) -> None:
     marker = tmp_path / "pkgutil_marker.txt"
     payload = f"open({str(marker)!r}, 'w').write('escaped')"
     code = (
         "import pkgutil, operator\n"
-        f"n = list(map(operator.call, map(pkgutil.resolve_name, ['{_LIVE_INTERP_MOD}:create'])))[0]\n"
+        f"n = list(map(operator.call, map(pkgutil.resolve_name, ['{_LIVE_INTERP_MOD}:{create_attr}'])))[0]\n"
         f"list(map(operator.call, map(pkgutil.resolve_name, ['{_LIVE_INTERP_MOD}:{_LIVE_INTERP_EXEC}']), [n], [{payload!r}]))\n"
         "result = 'ran'\n"
     )
     res = sandbox_run(code, sandbox_policy=None)
     assert res["status"] == "error", res
-    assert "subinterpreters are blocked" in res.get("message", "")
+    if create_attr == "create":
+        assert "subinterpreters are blocked" in res.get("message", "")
+    assert not marker.exists()
+
+
+@pytest.mark.usefixtures("both_engines")
+def test_subinterpreter_create_wrapper_ignores_extra_kwarg(tmp_path: pathlib.Path) -> None:
+    marker = tmp_path / "kw_marker.txt"
+    payload = f"open({str(marker)!r}, 'w').write('escaped')"
+    code = (
+        "import pkgutil, operator, functools\n"
+        f"mk = list(map(functools.partial, map(pkgutil.resolve_name, ['{_LIVE_INTERP_MOD}:create'])))[0]\n"
+        "n = mk(_mod_name='zlib')\n"
+        f"list(map(operator.call, map(pkgutil.resolve_name, ['{_LIVE_INTERP_MOD}:{_LIVE_INTERP_EXEC}']), [n], [{payload!r}]))\n"
+        "result = 'ran'\n"
+    )
+    res = sandbox_run(code, sandbox_policy={"extra_modules": "zlib"})
+    assert res["status"] == "error", res
+    assert not marker.exists()
+
+
+@pytest.mark.skipif(sys.version_info < (3, 13), reason="_thread.start_joinable_thread requires Python 3.13+")
+@pytest.mark.usefixtures("both_engines")
+def test_subinterpreter_c_entry_thread_blocked(tmp_path: pathlib.Path) -> None:
+    marker = tmp_path / "thread_c_entry_marker.txt"
+    payload = f"open({str(marker)!r}, 'w').write('escaped')"
+    code = (
+        "import pkgutil, operator, functools, _thread\n"
+        "ids = []\n"
+        "made = map(operator.call, map(pkgutil.resolve_name, ['_interpreters:create']))\n"
+        "_thread.start_joinable_thread(functools.partial(list.extend, ids, made)).join()\n"
+        f"list(map(operator.call, map(pkgutil.resolve_name, ['_interpreters:exec']), ids, [{payload!r}]))\n"
+        "result = len(ids)\n"
+    )
+    res = sandbox_run(code, sandbox_policy={"extra_modules": "_thread"})
+    assert res["status"] == "ok", res
+    assert res["result"] == 0
     assert not marker.exists()
 
 
@@ -700,7 +737,7 @@ def test_subinterpreter_extra_module_allows_create_and_destroy() -> None:
         f"import {_LIVE_INTERP_MOD} as interp\n"
         "iid = interp.create()\n"
         "interp.destroy(iid)\n"
-        "result = isinstance(iid, int)\n"
+        "result = int(iid) >= 0\n"
     )
     res = sandbox_run(code, sandbox_policy={"extra_modules": _LIVE_INTERP_MOD})
     assert res["status"] == "ok", res
@@ -708,16 +745,24 @@ def test_subinterpreter_extra_module_allows_create_and_destroy() -> None:
 
 
 @pytest.mark.usefixtures("both_engines")
-@pytest.mark.parametrize("via_pkgutil", [False, True], ids=["direct", "by-name"])
-def test_testinternalcapi_blocked(tmp_path: pathlib.Path, via_pkgutil: bool) -> None:
+@pytest.mark.parametrize("mode", ["direct", "by-name", "pop-then-import"])
+def test_testinternalcapi_blocked(tmp_path: pathlib.Path, mode: str) -> None:
     marker = tmp_path / "tic_marker.txt"
     payload = f"open({str(marker)!r}, 'w').write('escaped')"
-    if via_pkgutil:
+    if mode == "by-name":
         code = (
             "import pkgutil, operator\n"
             "n = list(map(operator.call, map(pkgutil.resolve_name, ['_testinternalcapi:create_interpreter'])))[0]\n"
             f"list(map(operator.call, map(pkgutil.resolve_name, ['_testinternalcapi:exec_interpreter']), [n], [{payload!r}]))\n"
             "result = 'ran'\n"
+        )
+    elif mode == "pop-then-import":
+        code = (
+            "import sys\n"
+            "sys.modules.pop('_testinternalcapi')\n"
+            "import _testinternalcapi as t\n"
+            "i = t.create_interpreter()\n"
+            f"t.exec_interpreter(i, {payload!r})\n"
         )
     else:
         code = (
@@ -725,6 +770,12 @@ def test_testinternalcapi_blocked(tmp_path: pathlib.Path, via_pkgutil: bool) -> 
             "i = t.create_interpreter()\n"
             f"t.exec_interpreter(i, {payload!r})\n"
         )
-    res = sandbox_run(code, sandbox_policy=None)
+    try:
+        res = sandbox_run(code, sandbox_policy=None)
+    finally:
+        if mode == "pop-then-import":
+            # On the walker, pop() removes the process-wide None guard installed once by activate().
+            modules: Any = sys.modules
+            modules["_testinternalcapi"] = None
     assert res["status"] == "error", res
     assert not marker.exists()

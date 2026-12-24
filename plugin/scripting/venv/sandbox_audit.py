@@ -24,12 +24,14 @@ Subinterpreters raise no creation audit event on 3.13/3.14 and audit hooks are p
 ``activate`` also wraps ``_interpreters.create`` / ``_xxsubinterpreters.create`` (refusing calls
 for any sandboxed run whose Extra modules do not name that module, without a frame walk so
 libraries creating an interpreter for a script are also refused) and blocks ``_testcapi``,
-``_testinternalcapi`` and ``_testlimitedcapi`` in ``sys.modules``.
+``_testinternalcapi`` and ``_testlimitedcapi`` in ``sys.modules`` (in addition to
+``DANGEROUS_MODULES``).
 
 Not covered by this hook:
-- subinterpreters created outside the wrapped ``create`` functions (e.g. a fresh ``_interpreters``
-  built via ``_imp.create_builtin`` reached by name, or a third-party C extension that calls the C
-  API directly);
+- subinterpreters created outside the wrapped ``create`` functions: a script that resolves names
+  itself can still undo these guards (for example by removing a ``sys.modules`` entry and
+  importing the module again, reading the real function out of the wrapper, or calling
+  ``_imp:create_builtin``), and a third-party C extension can call the C API directly;
 - direct file opens after a script rewrites the policy ``ContextVar``;
 - third-party or host code between the script and the primitive (e.g. ``pd.read_csv(url)``);
 - C extensions that raise no audit event (e.g. duckdb, ``_gdbm``, ``_dbm``);
@@ -214,23 +216,37 @@ def _remember(thread: threading.Thread, caps: Capabilities) -> None:
 
 
 def _run_caps() -> tuple[types.FrameType | None, Capabilities | None, Capabilities | None]:
-    """Return ``(caller, caps, owner)`` when the caller's caller is acting for a sandboxed run."""
+    """Return ``(caller, caps, owner)`` when the calling frame is acting for a sandboxed run."""
     window = _WINDOW
     if window is None and not _SCRIPT_THREADS:
         return None, None, None
-    caller = sys._getframe(1).f_back
-    if caller is None:
-        return None, None, None
-    bottom = caller
+    asker = sys._getframe(1)
+    bottom = asker
     while bottom.f_back is not None:
         bottom = bottom.f_back
     # A thread the script owns keeps the grants of the run that started it, whatever window is open now.
     owner = _thread_caps(bottom, window)
-    return caller, owner or (window.caps if window is not None else None), owner
+    return asker.f_back, owner or (window.caps if window is not None else None), owner
+
+
+def _guarded_create(mod_name: str, real_create: Any) -> Any:
+    @functools.wraps(real_create)
+    def create(*args: Any, **kwargs: Any) -> Any:
+        _frame, caps, _owner = _run_caps()
+        if caps is not None and mod_name not in caps.extra_roots:
+            raise PermissionError("Sandbox: subinterpreters are blocked in the sandbox")
+        return real_create(*args, **kwargs)
+
+    delattr(create, "__wrapped__")
+    return create
 
 
 def _guard_subinterpreters() -> None:
-    """Block C-API test modules and wrap subinterpreter ``create`` because audit hooks are per interpreter."""
+    """Block C-API test modules and wrap subinterpreter ``create`` because audit hooks are per interpreter.
+
+    These mutations to ``sys.modules`` and the interpreter modules last for the life of the worker
+    process, like the audit hook.
+    """
     modules: Any = sys.modules
     for name in _TEST_CAPI_MODULES:
         modules[name] = None
@@ -239,21 +255,7 @@ def _guard_subinterpreters() -> None:
             mod: Any = importlib.import_module(name)
         except ImportError:
             continue
-        real_create = mod.create
-
-        @functools.wraps(real_create)
-        def _guarded_create(
-            *args: Any,
-            _mod_name: str = name,
-            _real: Any = real_create,
-            **kwargs: Any,
-        ) -> Any:
-            _frame, caps, _owner = _run_caps()
-            if caps is not None and _mod_name not in caps.extra_roots:
-                raise PermissionError("Sandbox: subinterpreters are blocked in the sandbox")
-            return _real(*args, **kwargs)
-
-        mod.create = _guarded_create
+        mod.create = _guarded_create(name, mod.create)
 
 
 def _hook(event: str, args: tuple[Any, ...], _kind: Any = _EVENT_KIND.get) -> None:

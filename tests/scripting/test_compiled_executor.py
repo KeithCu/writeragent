@@ -1430,6 +1430,9 @@ _SUBINTERPRETER_MODULES = (
     "concurrent.interpreters",
     "concurrent.futures.interpreter",
     "_imp",
+    "_testcapi",
+    "_testinternalcapi",
+    "_testlimitedcapi",
 )
 
 

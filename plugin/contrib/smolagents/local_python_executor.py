@@ -749,6 +749,9 @@ DANGEROUS_MODULES = [
     "_frozen_importlib",
     "_frozen_importlib_external",
     "_imp",
+    "_testcapi",
+    "_testinternalcapi",
+    "_testlimitedcapi",
     "zipimport",
     "runpy",
     # WriterAgent local patch (2026-12): modules whose job is to run code given as text
