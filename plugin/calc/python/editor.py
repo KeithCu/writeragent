@@ -34,7 +34,6 @@ from plugin.calc.python.formula_edit import (
     data_args_from_binding_text,
     format_data_binding_display,
     format_data_binding_text,
-    parse_data_binding_text,
 )
 from plugin.calc.python.geometric_recalc import after_py_cell_save
 from plugin.calc.python.xl_static_rewrite import apply_xl_static_rewrite
@@ -188,9 +187,12 @@ def _maybe_apply_xl_static_rewrite(new_code: str, data_binding_text: str | None,
     if not enabled:
         return new_code, data_binding_text
     if data_binding_text is not None:
-        existing = parse_data_binding_text(data_binding_text)
+        existing = data_args_from_binding_text(parsed_parts, data_binding_text)
     else:
         existing = _existing_data_args(parsed_parts)
+    # The rewrite numbers data[n] without empty arguments, so a formula that has one keeps its xl() calls.
+    if "" in existing:
+        return new_code, data_binding_text
     result = apply_xl_static_rewrite(new_code, existing)
     if result.issues:
         detail = "; ".join(result.issues[:5])
@@ -271,6 +273,8 @@ def parts_after_save(parsed_parts: PyFormula | None, outcome: dict[str, Any], da
     """Formula parts whose ranges are the Data text just saved; the next follow save compares with these.
 
     The Data text is kept as typed (with $). Reading the cell back would pick up shifted or appended refs.
+    The suffix keeps empty arguments so the next save still sees the Data text as untouched; it is only
+    read back through ``data_args()`` and ``format_data_binding_display``.
     """
     saved = outcome.get("data_binding", data_binding_text)
     if parsed_parts is None or outcome.get("type") != "saved" or saved is None:

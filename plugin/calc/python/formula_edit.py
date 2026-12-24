@@ -28,7 +28,7 @@ from plugin.framework.deal_shim import (
     inverse_ensure,
     str_bounded,
 )
-from plugin.calc.address_utils import is_cell_token, parse_address, split_axis, split_sheet_prefix
+from plugin.calc.address_utils import is_cell_token, parse_address, quote_sheet_name, split_axis, split_sheet_prefix
 
 # Under pytest this is str_bounded (Unicode); under CrossHair it is ascii_bounded.
 _DEAL_ASCII_STR = str_bounded
@@ -245,7 +245,8 @@ def normalize_formula_string(formula: str) -> str:
 def _split_data_binding_tokens(raw: str) -> list[str]:
     """Split on ``,``/``;`` outside single-quoted sheet names and double-quoted strings.
 
-    Returns stripped tokens (empties included; the caller drops them).
+    Returns stripped tokens. An empty one is ``""``, which ``parse_data_binding_text`` drops and
+    ``PyFormula.data_args`` keeps.
     """
     tokens: list[str] = []
     start = 0
@@ -405,8 +406,52 @@ def _is_sheet_identifier(s: str) -> bool:
     return True
 
 
-# Calc operators (and the string quote) that cannot be typed in an unquoted sheet name.
-_EXPRESSION_CHARS = frozenset('+*/^&=<>~:"')
+# Operators no sheet name can hold (sc/source/core/data/document.cxx, ScDocument::ValidTabName).
+_NEVER_IN_SHEET_NAME = frozenset("*/:")
+# Operators a sheet name can hold, such as the & of P&L.
+_SHEET_NAME_OPERATORS = frozenset("+-&=<>^~")
+
+
+def _top_level_operators(text: str) -> list[int]:
+    """Positions of ``_SHEET_NAME_OPERATORS`` in *text* outside parentheses, 'quoted names' and "strings"."""
+    # crosshair: off
+    positions: list[int] = []
+    depth = 0
+    quote = ""
+    for i, ch in enumerate(text):
+        if quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        elif depth == 0 and ch in _SHEET_NAME_OPERATORS:
+            positions.append(i)
+    return positions
+
+
+def _reads_as_expression(sheet: str) -> bool:
+    """True when Calc reads the text before the ``.`` as an operand, an operator and a sheet name.
+
+    ``A1-Code`` and ``-'My Sheet'`` are expressions; ``P&L``, ``Q1-2026`` and ``2024-Budget`` are
+    sheet names typed without quotes. A cell-shaped left side with a name on the right
+    (``Q1-Budget``) fits both readings and is taken as an expression, as Calc takes it.
+    """
+    # crosshair: off
+    if not _NEVER_IN_SHEET_NAME.isdisjoint(sheet):
+        return True
+    operators = _top_level_operators(sheet)
+    if not operators:
+        return False
+    left = sheet[: operators[0]].strip()
+    if left and not is_cell_token(left) and not left.endswith((")", '"')):
+        return False
+    right = sheet[operators[-1] + 1 :].strip().removeprefix("$")
+    # quote_sheet_name returns a name unchanged when Calc reads it without quotes.
+    return right.startswith("'") or (bool(right) and quote_sheet_name(right) == right)
 
 
 def _is_unquoted_sheet_ref(sheet: str, rest: str) -> bool:
@@ -416,11 +461,7 @@ def _is_unquoted_sheet_ref(sheet: str, rest: str) -> bool:
     the call's ``)``.
     """
     # crosshair: off
-    if unquoted_paren_excess(sheet) or not _EXPRESSION_CHARS.isdisjoint(sheet):
-        return False
-    # A1-Code.B1 is a subtraction; Q1-2026.A1 and My-Sheet.A1 are sheet names typed without quotes.
-    left, dash, right = sheet.partition("-")
-    if dash and _is_sheet_identifier(right.strip()) and (not left or is_cell_token(left)):
+    if unquoted_paren_excess(sheet) or _reads_as_expression(sheet):
         return False
     rest = rest.rstrip(")")
     corners = rest.split(":")
@@ -446,7 +487,9 @@ def _format_qualified_range(range_addr: str, *, separator: str) -> str:
             sheet, rest = cand_sheet.strip("'\""), cand_rest
     if sheet is None or is_cell_token(sheet.replace("$", "")):
         return addr
-    if not quoted and not _is_unquoted_sheet_ref(sheet, rest):
+    # The sheet text as typed: *sheet* has lost a quote that belongs to "x"&'My Sheet'.
+    typed_sheet = addr[: len(addr) - len(rest)].rstrip()[:-1]
+    if not quoted and not _is_unquoted_sheet_ref(typed_sheet, rest):
         return addr
     needs_quotes = not _is_sheet_identifier(sheet) if separator == "." else (bool(sheet) and not _is_sheet_identifier(sheet))
     dollar = "$" if addr.startswith("$") else ""
