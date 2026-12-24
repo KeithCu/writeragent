@@ -1554,6 +1554,7 @@ def test_edit_selection_trims_boundary_breaks_and_checks_trimmed_headings(conten
         ("$465,000", "$465,000"),
         ('["Line one", "Line two"]', "Line one\nLine two"),
         ('["<p>a</p>", "<p>b</p>"]', "<p>a</p>\n<p>b</p>"),
+        (r'["\u003cp\u003ea\u003c/p\u003e"]', "<p>a</p>"),
         ("[TODO] fix this", "[TODO] fix this"),
         ("[1, 2]", "[1, 2]"),
         ('Items: ["a", "b"]', 'Items: ["a", "b"]'),
