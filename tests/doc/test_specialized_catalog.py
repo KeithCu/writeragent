@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
+import pytest
+
+from plugin.doc.peer_message import PEER_WORK_TOOL_NAME
 from plugin.doc.specialized_catalog import (
     FINISH_TOOL_NAME,
     NO_EDIT_TOOL_NOTE,
+    READ_DELEGATE_TOOL_NAME,
     InnerToolCall,
     apply_inner_outcome,
     normalize_inner_result,
@@ -24,7 +29,7 @@ def test_partition_tool_errors_same_tool_later_ok_is_recovered() -> None:
         InnerToolCall("tool_x", err_x, mutating=True),
         InnerToolCall("tool_x", ok_x, mutating=True),
     ]
-    unrecovered1, recovered1 = partition_tool_errors(calls1)
+    unrecovered1, recovered1 = partition_tool_errors(calls1, finished=True)
     assert unrecovered1 == []
     assert recovered1 == [calls1[0]]
 
@@ -33,7 +38,7 @@ def test_partition_tool_errors_same_tool_later_ok_is_recovered() -> None:
         InnerToolCall("tool_x", err_x, mutating=True),
         InnerToolCall("tool_y", ok_y, mutating=True),
     ]
-    unrecovered2, recovered2 = partition_tool_errors(calls2)
+    unrecovered2, recovered2 = partition_tool_errors(calls2, finished=True)
     assert unrecovered2 == [calls2[0]]
     assert recovered2 == []
 
@@ -42,7 +47,7 @@ def test_partition_tool_errors_same_tool_later_ok_is_recovered() -> None:
         InnerToolCall("tool_x", err_x, mutating=True),
         InnerToolCall("tool_x", err_x2, mutating=True),
     ]
-    unrecovered3, recovered3 = partition_tool_errors(calls3)
+    unrecovered3, recovered3 = partition_tool_errors(calls3, finished=True)
     assert unrecovered3 == [calls3[0], calls3[1]]
     assert recovered3 == []
 
@@ -55,9 +60,75 @@ def test_partition_tool_errors_changed_arguments_is_recovered() -> None:
         InnerToolCall("python_run_script", err, mutating=True),
         InnerToolCall("python_run_script", ok, mutating=True),
     ]
-    unrecovered, recovered = partition_tool_errors(calls)
+    unrecovered, recovered = partition_tool_errors(calls, finished=True)
     assert unrecovered == []
     assert recovered == [calls[0]]
+
+
+_PEER_ERR = {"status": "error", "message": "Open the peer sidebar", "code": "PEER_SIDEBAR_NOT_OPEN"}
+_READ_OK = {"status": "ok", "result": "Total: 42"}
+_FINISH = {"status": "ok", "finished": True, "answer": "Total: 42"}
+
+
+def test_apply_inner_outcome_peer_error_recovered_by_later_read() -> None:
+    calls = [
+        InnerToolCall(PEER_WORK_TOOL_NAME, _PEER_ERR, mutating=False),
+        InnerToolCall(READ_DELEGATE_TOOL_NAME, _READ_OK, mutating=False),
+        InnerToolCall(FINISH_TOOL_NAME, _FINISH, mutating=False),
+    ]
+    result = apply_inner_outcome(dict(_FINISH), _FINISH, calls, expect_edits=False)
+    assert result["status"] == "ok"
+    assert result["recovered_tool_errors"] == ["Open the peer sidebar"]
+    assert "tool_errors" not in result
+
+
+@pytest.mark.parametrize(
+    "calls",
+    [
+        pytest.param([(PEER_WORK_TOOL_NAME, _PEER_ERR)], id="no-read"),
+        pytest.param([(READ_DELEGATE_TOOL_NAME, _READ_OK), (PEER_WORK_TOOL_NAME, _PEER_ERR)], id="read-before-error"),
+        pytest.param(
+            [(PEER_WORK_TOOL_NAME, _PEER_ERR), (READ_DELEGATE_TOOL_NAME, {"status": "error", "message": "Open failed"})],
+            id="read-failed",
+        ),
+        pytest.param(
+            [(PEER_WORK_TOOL_NAME, _PEER_ERR), (READ_DELEGATE_TOOL_NAME, {"status": "incomplete", "message": "partial"})],
+            id="read-incomplete",
+        ),
+        pytest.param([(PEER_WORK_TOOL_NAME, _PEER_ERR), ("research_list_nearby_files", {"status": "ok"})], id="other-tool"),
+    ],
+)
+def test_apply_inner_outcome_peer_error_without_later_ok_read_is_error(calls: list[tuple[str, dict[str, Any]]]) -> None:
+    inner = [InnerToolCall(name, result, mutating=False) for name, result in [*calls, (FINISH_TOOL_NAME, _FINISH)]]
+    result = apply_inner_outcome(dict(_FINISH), _FINISH, inner, expect_edits=False)
+    assert result["status"] == "error"
+    assert result["tool_errors"][0] == {
+        "tool": PEER_WORK_TOOL_NAME,
+        "message": "Open the peer sidebar",
+        "code": "PEER_SIDEBAR_NOT_OPEN",
+    }
+
+
+def test_apply_inner_outcome_peer_error_with_unfinished_run_is_error() -> None:
+    # The finish call was rejected, so the run ended in plain text even though *calls* holds an ok finish.
+    calls = [
+        InnerToolCall(PEER_WORK_TOOL_NAME, _PEER_ERR, mutating=False),
+        InnerToolCall(READ_DELEGATE_TOOL_NAME, _READ_OK, mutating=False),
+        InnerToolCall(FINISH_TOOL_NAME, _FINISH, mutating=False),
+    ]
+    text = "Ran out of steps"
+    result = apply_inner_outcome({"status": "ok", "result": text}, text, calls, expect_edits=False)
+    assert result["status"] == "error"
+    assert result["code"] == "SPECIALIZED_TOOL_ERROR"
+
+
+def test_partition_tool_errors_read_does_not_recover_mutating_tool() -> None:
+    calls = [
+        InnerToolCall("write_range", {"status": "error", "message": "write failed"}, mutating=True),
+        InnerToolCall(READ_DELEGATE_TOOL_NAME, _READ_OK, mutating=False),
+        InnerToolCall(FINISH_TOOL_NAME, _FINISH, mutating=False),
+    ]
+    assert partition_tool_errors(calls, finished=True) == ([calls[0]], [])
 
 
 def test_expects_edits_checks_read_only_domains() -> None:

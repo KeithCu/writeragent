@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any, NamedTuple, Sequence
 
+from plugin.doc.peer_message import PEER_WORK_TOOL_NAME
 from plugin.framework.prompts import (
     CALC_HIDDEN_SPECIALIZED_DOMAINS,
     IMPRESS_DRAW_SIDEBAR_ONLY_DOMAINS,
@@ -228,6 +229,7 @@ class InnerToolCall(NamedTuple):
 
 
 FINISH_TOOL_NAME = "workflow_finished"
+READ_DELEGATE_TOOL_NAME = "research_delegate_read"
 NO_EDIT_TOOL_NOTE = "No document-editing tool ran during this delegation; the document is unchanged by it."
 READ_ONLY_DOMAINS: frozenset[str] = frozenset({"document_research", "mcp", "web_research"})
 # Creating shapes one at a time with shape_upsert is enough in the shapes subdomain loop;
@@ -270,11 +272,16 @@ def _is_error_result(result: Any) -> bool:
 
 def partition_tool_errors(
     calls: Sequence[InnerToolCall],
+    *,
+    finished: bool,
 ) -> tuple[list[InnerToolCall], list[InnerToolCall]]:
     """Partition tool error calls into unrecovered and recovered groups.
 
     An error call is considered recovered when a later call to the same tool name returned a
-    non-error dict, including retries with corrected arguments.
+    non-error dict, including retries with corrected arguments. A failed peer_send_work is
+    also recovered when a later research_delegate_read returned status "ok" and the run
+    *finished* (its workflow_finished was accepted): the agent read the file itself instead
+    of asking the peer sidebar. An "incomplete" read does not count.
     """
     unrecovered: list[InnerToolCall] = []
     recovered: list[InnerToolCall] = []
@@ -286,6 +293,15 @@ def partition_tool_errors(
             and isinstance(later.result, dict)
             and later.result.get("status") != "error"
             for later in calls[idx + 1 :]
+        ) or (
+            finished
+            and call.name == PEER_WORK_TOOL_NAME
+            and any(
+                later.name == READ_DELEGATE_TOOL_NAME
+                and isinstance(later.result, dict)
+                and later.result.get("status") == "ok"
+                for later in calls[idx + 1 :]
+            )
         )
         if is_recovered:
             recovered.append(call)
@@ -328,7 +344,10 @@ def apply_inner_outcome(
     error or incomplete, `edits` reports any edits that did land. A payload that is
     already an error gets only `edits` and the no-edit note.
     """
-    unrecovered, recovered = partition_tool_errors(calls)
+    # The accepted workflow_finished result is the run's final answer. A finish call in
+    # *calls* is not proof: a later failure in its turn rejects it and the run goes on.
+    finished = isinstance(final_ans, dict) and final_ans.get("finished") is True
+    unrecovered, recovered = partition_tool_errors(calls, finished=finished)
     if expect_edits:
         record_edits(payload, calls)
     # A user stop or crash keeps its own status, code and message.
@@ -345,9 +364,7 @@ def apply_inner_outcome(
         payload["tool_errors"] = [_tool_error_entry(c) for c in unrecovered]
         return payload
 
-    # The accepted workflow_finished result is the run's final answer. A finish call in
-    # *calls* is not proof: a later failure in its turn rejects it and the run goes on.
-    if not (isinstance(final_ans, dict) and final_ans.get("finished") is True):
+    if not finished:
         # A plain-text return without finish is not a silent ok; move it from result to message
         # so the main agent sees it once.
         if isinstance(final_ans, dict):
