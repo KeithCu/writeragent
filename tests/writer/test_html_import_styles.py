@@ -1562,16 +1562,17 @@ def test_extract_block_lo_styles_records_block_alignment() -> None:
     """Own block alignment follows LibreOffice's rules and yields to data-lo-para and bare text."""
     from plugin.writer.html_import_styles import extract_block_lo_styles
 
-    # align= beats CSS text-align; <li> and <hr> ignore align=.
+    # align= beats CSS text-align; <li>, <hr>, and hyphenated unknown CSS values record nothing.
     html = (
         '<p align="right" style="text-align:center">One</p>'
         '<ul><li align="center">Item</li></ul>'
         '<hr align="center"/>'
         '<p style="text-align:left; text-align:justify">Two</p>'
+        '<p style="text-align:justify-all">Three</p>'
     )
     recs = extract_block_lo_styles(html).records
-    assert [r.align for r in recs] == ["right", None, None, "justify"]
-    assert [r.has_attrs() for r in recs] == [True, False, False, True]
+    assert [r.align for r in recs] == ["right", None, None, "justify", None]
+    assert [r.has_attrs() for r in recs] == [True, False, False, True, False]
 
     # Child <p align="center"> merges into parent blockquote's slot while keeping parent's data-lo-para margin.
     quoted = '<blockquote data-lo-para="margin-left:1cm"><p align="center">Q</p></blockquote>'

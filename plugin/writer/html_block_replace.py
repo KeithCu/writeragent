@@ -731,7 +731,8 @@ def lo_style_for_replaced_range(
     if at_start and at_end:
         return True, None
     if html_import.within_one_paragraph(text_range):
-        return False, "STYLE_IGNORED_PARTIAL_MATCH"
+        has_lo = any(extracted.block_has_attrs(i) for i in range(len(extracted.records)))
+        return False, "STYLE_IGNORED_PARTIAL_MATCH" if has_lo else None
     masked = extracted.edge_indices(skip_first=not at_start, skip_last=not at_end)
     has_unmasked = extracted.masked(masked).has_block_attrs()
     has_masked = any(extracted.block_has_attrs(i) for i in masked)

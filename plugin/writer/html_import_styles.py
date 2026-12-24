@@ -320,7 +320,7 @@ _CONTENT_TAGS: frozenset[str] = frozenset({
 
 
 _ALIGN_VALUES = frozenset({"left", "right", "center", "justify"})
-_TEXT_ALIGN_RE = re.compile(r"(?:^|;)\s*text-align\s*:\s*(left|right|center|justify|start|end)\b", re.IGNORECASE)
+_TEXT_ALIGN_RE = re.compile(r"(?:^|;)\s*text-align\s*:\s*(left|right|center|justify|start|end)(?![-\w])", re.IGNORECASE)
 
 
 class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
@@ -1020,8 +1020,9 @@ class ExtractedBlockStyles(NamedTuple):
     skipped_para: list[str]
 
     def block_has_attrs(self, idx: int) -> bool:
-        """True when top-level block *idx* carries any paragraph, list ``data-lo-*``, or own alignment attribute."""
-        return self.records[idx].has_attrs()
+        """True when top-level block *idx* carries any paragraph or list ``data-lo-*`` attribute."""
+        rec = self.records[idx]
+        return bool(rec.style or rec.para) or rec.has_list_attrs()
 
     def has_block_attrs(self) -> bool:
         """True when any top-level block carries a paragraph, list ``data-lo-*``, or own alignment attribute."""

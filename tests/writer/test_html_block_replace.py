@@ -139,6 +139,16 @@ def test_lo_style_for_replaced_range_multiblock_partial():
         make_range(True, False, same_para=True),
     ) == (False, "STYLE_IGNORED_PARTIAL_MATCH")
 
+    # Partial edge carrying only align= never emits a data-lo-* skip warning.
+    assert lo_style_for_replaced_range(
+        '<p align="center">a</p><p data-lo-style="Heading2">b</p>',
+        make_range(False, True, same_para=False),
+    ) == (True, None)
+    assert lo_style_for_replaced_range(
+        '<p align="center">a</p>',
+        make_range(True, False, same_para=True),
+    ) == (False, None)
+
 
 @pytest.mark.parametrize("recording", [False, True])
 def test_replace_whole_paragraphs_works_without_style_helper_modules(recording):
