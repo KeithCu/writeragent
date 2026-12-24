@@ -173,7 +173,7 @@ No `viz.py` yet. Matplotlib figures from user/LLM code are captured in the venv 
 | Chat / LLM | [`venv.py`](../../plugin/calc/python/venv.py) | **Calc:** auto-insert on the tool document (`ctx.doc`), not the front window, plus `image_path`. **Writer/Draw:** `image_path` → `image_insert` |
 | Writer notebook | [`writer_importer.py`](../../plugin/notebook/writer_importer.py) | Shared inline image insertion (`insert_run_image`, `_insert_image_in_flow`); cell run orchestration in `notebook_runner.py` |
 | LLM prompts | [`import_policy.py`](../../plugin/scripting/import_policy.py) | App-specific `format_matplotlib_plot_hint()` (Calc / Writer / Draw); not in global import policy |
-| LLM sandbox | [`sandbox.py`](../../plugin/scripting/sandbox.py) | `matplotlib`, `seaborn` allowed (not on the sandbox blocklist) |
+| LLM sandbox | [`sandbox_policy.py`](../../plugin/scripting/sandbox_policy.py) | `matplotlib`, `seaborn` allowed (not on the sandbox blocklist) |
 | Settings Test | [`venv_worker.py`](../../plugin/scripting/venv_worker.py) | `matplotlib` under **Scientific Libraries**; **Visualization Libraries** group (`matplotlib`, `seaborn`) when Viz helpers are used |
 | Tests | [`test_matplotlib_output.py`](../../tests/scripting/test_matplotlib_output.py), [`test_python_function.py`](../../tests/calc/python/test_function.py), [`test_venv_python_image.py`](../../tests/calc/python/test_venv_image.py), [`test_python_runner_domains.py`](../../tests/scripting/test_python_runner_domains.py), [`test_viz.py`](../../tests/scripting/test_viz.py), [`test_plot_data.py`](../../tests/calc/test_plot_data.py) | Codec, sandbox e2e, multi-figure capture, Calc chat insert, RPS venv path, trusted helpers |
 

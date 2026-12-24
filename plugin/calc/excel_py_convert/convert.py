@@ -60,7 +60,8 @@ def collect_safety_warnings(code: str) -> list[str]:
         return warnings
 
     # Cross-app, and it loads the smolagents executor; only scripts being converted need it.
-    from plugin.scripting.sandbox import build_sandbox_policy, import_authorized, policy_blocked_imports
+    from plugin.scripting.sandbox_policy import build_sandbox_policy, policy_blocked_imports
+    from plugin.scripting.sandbox_imports import import_authorized
 
     blocked = policy_blocked_imports(build_sandbox_policy())
 

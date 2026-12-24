@@ -639,7 +639,7 @@ def alias_import_names() -> frozenset[str]:
     Python then sets the submodule as an attribute of the parent module, so a
     ``wa.vision`` namespace would turn into that submodule for the rest of the run.
     """
-    from plugin.scripting.sandbox import PUBLIC_PLUGIN_IMPORTS
+    from plugin.scripting.sandbox_imports import PUBLIC_PLUGIN_IMPORTS
 
     return frozenset(entry.split(".")[1] for entry in PUBLIC_PLUGIN_IMPORTS)
 

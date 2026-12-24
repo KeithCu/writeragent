@@ -2,7 +2,7 @@
 
 Back to [Enabling NumPy & Python in LibreOffice](../enabling_numpy_in_libreoffice.md).
 
-**WriterAgent → Convert Sheet to Python…** rewrites the formulas of an open Calc or Excel sheet as `=PY()` cells that give the same values. This is the one document about it: how to use it, how it works, what stays a Calc formula and why, the `calc.*` helpers it writes, how well it does on real workbooks, and what is left.
+**WriterAgent → Convert Sheet to Python…** (or **LibrePy → Convert Sheet to Python…**) rewrites the formulas of an open Calc or Excel sheet as `=PY()` cells that give the same values. This is the one document about it: how to use it, how it works, what stays a Calc formula and why, the `calc.*` helpers it writes, how well it does on real workbooks, and what is left.
 
 Close neighbours with their own documents:
 
@@ -10,7 +10,7 @@ Close neighbours with their own documents:
 - [Microsoft's Python in Excel, `xl()` and the converter for those files](../scripting/ms-py-compatibility.md)
 - [A workbook's own VBA functions](vba-functions-to-python-plan.md), which **Convert VBA Functions to Python…** turns into Python
 
-**Status (December 2026):** works and is in the WriterAgent extension. LibrePy and the Collabora compute bundle do not have it. On 188 public workbooks, 98.2% of the 61,168 converted cells match Calc, and the others get their Calc formula back. See [Results](#results) and [What is still worth doing](#what-is-still-worth-doing).
+**Status (December 2026):** works and is in WriterAgent and LibrePy. The Collabora compute bundle does not have it. On 188 public workbooks, 98.2% of the 61,168 converted cells match Calc, and the others get their Calc formula back. See [Results](#results) and [What is still worth doing](#what-is-still-worth-doing).
 
 ## Contents
 
@@ -28,7 +28,7 @@ Close neighbours with their own documents:
 
 ## Using it
 
-Open the workbook in Calc and choose **WriterAgent → Convert Sheet to Python…** (also in the chat panel's menu). It is a menu command, not a chat tool.
+Open the workbook in Calc and choose **WriterAgent → Convert Sheet to Python…** or **LibrePy → Convert Sheet to Python…** (also in the chat panel or Python sidebar menu). It is a menu command, not a chat tool.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -50,6 +50,8 @@ J15, AO21:AO107 (88): ISNA is not converted here
 Long lists are cut. When verify put formulas back, those cells are in the list too, and the first one's two values are shown.
 
 Only cells that convert are written. Formats, colors, widths, names, charts and pivot tables stay as they were. A spreadsheet that is open read-only has to be switched to Edit Mode first, because Calc does not copy its sheets.
+
+A conversion is one undo step, and one that fails partway is rolled back.
 
 The copy also holds the `=PY()` cells the sheet already had. If such a cell spills its result into the cells next to it, there are now two with the same code, and neither updates its spill until you delete the copy. To keep the copy instead, delete the original and clear the old spilled cells on the copy. Copying a sheet by hand does the same.
 
@@ -160,7 +162,7 @@ The report gives each cell that stayed native a reason: `UNSUPPORTED_FUNCTION`, 
 
 ## The `calc.*` helpers
 
-Where plain Python would give a different answer from Calc, the code calls a helper: `calc.sumif`, `calc.xlookup`, `calc.networkdays`. There are 381, in `plugin/scripting/venv/calc_functions_*.py`, and any `=PY()` cell or script in WriterAgent can use them. `calc` is there without an import, like `np` and `pd`.
+Where plain Python would give a different answer from Calc, the code calls a helper: `calc.sumif`, `calc.xlookup`, `calc.networkdays`. There are 381, in `plugin/scripting/venv/calc_functions_*.py`, and any `=PY()` cell or script in WriterAgent or LibrePy can use them. `calc` is there without an import, like `np` and `pd`.
 
 Some have no Calc function of their own and are useful in hand-written code:
 
@@ -172,7 +174,7 @@ Some have no Calc function of their own and are useful in hand-written code:
 | `calc.is_empty(cell)` | True for an empty cell or `""` (pass the cell as `A2:A2`) |
 | `calc.join(a, b, …)` | Join parts as text the way Calc's `&` does, with empty cells adding nothing (pass the cell as `A2:A2`) |
 
-LibrePy leaves the helpers out for now ([why](../scripting/librepy-split.md#calc-parity-xl-helpers-deferred-from-librepy)), and so does the Collabora compute bundle, so converted sheets need WriterAgent.
+LibrePy ships the helpers too ([details](../scripting/librepy-split.md#calc-parity-helpers-and-spreadsheet-converters)); the Collabora compute bundle leaves them out, so converted sheets need WriterAgent or LibrePy.
 
 ### Microsoft `xl()` and WriterAgent `calc.*`
 

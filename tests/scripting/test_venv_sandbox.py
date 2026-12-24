@@ -19,7 +19,7 @@ import pytest
 
 from plugin.framework.ipc import read_pickle_frame, write_pickle_frame
 from plugin.scripting.payload_codec import find_image_payloads, host_unpack_data, is_image_payload
-from plugin.scripting.sandbox import build_sandbox_policy
+from plugin.scripting.sandbox_policy import build_sandbox_policy
 from plugin.scripting.venv import compiled_executor, venv_sandbox as vs
 from plugin.scripting.venv.venv_sandbox import (
     reset_sandbox_session,
@@ -2513,7 +2513,7 @@ def test_multiline_runtime_error_keeps_full_message() -> None:
 
 
 def test_sync_custom_tools_replaces_redefined_helper_but_not_injected() -> None:
-    from plugin.scripting.sandbox import build_sandbox_policy
+    from plugin.scripting.sandbox_policy import build_sandbox_policy
     from plugin.scripting.venv.venv_sandbox import _new_executor, _sync_custom_tools
 
     executor = _new_executor(build_sandbox_policy())

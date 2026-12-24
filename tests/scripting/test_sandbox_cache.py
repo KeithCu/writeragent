@@ -44,7 +44,7 @@ def test_different_imports_fingerprint_separate_entries() -> None:
 
 
 def test_different_blocked_policies_separate_entries() -> None:
-    from plugin.scripting.sandbox import SANDBOX_BLOCKED_MODULES
+    from plugin.scripting.sandbox_policy import SANDBOX_BLOCKED_MODULES
 
     code = "result = 1"
     imports = ["math"]
@@ -266,11 +266,8 @@ def test_blocked_entries_fit_cache_key() -> None:
     from plugin.contrib.smolagents.local_python_executor import DANGEROUS_MODULES
     from plugin.contrib.smolagents.utils import BASE_BUILTIN_MODULES as SMOL_BASE_BUILTIN_MODULES
     from plugin.framework.deal_shim import DEAL_MAX_TOKEN
-    from plugin.scripting.sandbox import (
-        FILE_BLOCKED_MODULES,
-        NETWORK_BLOCKED_MODULES,
-        PUBLIC_PLUGIN_IMPORTS,
-    )
+    from plugin.scripting.sandbox_policy import FILE_BLOCKED_MODULES, NETWORK_BLOCKED_MODULES
+    from plugin.scripting.sandbox_imports import PUBLIC_PLUGIN_IMPORTS
 
     for seq in (
         DANGEROUS_MODULES,
@@ -415,7 +412,7 @@ def test_validate_sandbox_ast_allowed_attributes(attr: str) -> None:
 
 def test_import_failure_messages_short_and_hide_blocklist():
     """Import failure messages must not dump the whole blocklist or expose duckdb."""
-    from plugin.scripting.sandbox import SANDBOX_BLOCKED_MODULES
+    from plugin.scripting.sandbox_policy import SANDBOX_BLOCKED_MODULES
 
     allowed = ["math", "duckdb", "duckdb.*"]
 

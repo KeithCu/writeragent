@@ -47,7 +47,7 @@ from typing import TYPE_CHECKING, Any, NoReturn, final
 from plugin.contrib.smolagents import local_python_executor as lpe
 from plugin.contrib.smolagents.local_python_executor import ExecutionTimeoutError, InterpreterError
 from plugin.framework.errors import is_disposal
-from plugin.scripting.sandbox import active_blocked_imports, active_extra_imports
+from plugin.scripting.sandbox_policy import active_blocked_imports, active_extra_imports
 from plugin.scripting.sandbox_cache import _MAX_CACHED_SOURCE_CHARS, get_hot_entry, rejection_lineno
 
 if TYPE_CHECKING:
