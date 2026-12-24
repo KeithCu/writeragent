@@ -2548,6 +2548,7 @@ def test_set_style_integer_colors_and_negative_rejected():
 
 
 def test_mutate_ranges_failed_rollback_reports_rollback_failed():
+    from plugin.calc.bridge import CalcBridge
     from plugin.calc.cells import _mutate_ranges
     from plugin.doc.compound_undo import RollbackFailedError
     from plugin.framework.errors import UnoObjectError
@@ -2570,6 +2571,7 @@ def test_mutate_ranges_failed_rollback_reports_rollback_failed():
             undo_title="WriterAgent: Write ranges",
             apply_one=_apply,
             done_message="done",
+            bridge=CalcBridge(doc),
         )
     assert exc_info.value.code == "ROLLBACK_FAILED"
     assert "undo broke" in str(exc_info.value)
@@ -2579,6 +2581,7 @@ def test_mutate_ranges_failed_rollback_reports_rollback_failed():
 
 
 def test_mutate_ranges_leaked_undo_context_propagates():
+    from plugin.calc.bridge import CalcBridge
     from plugin.calc.cells import _mutate_ranges
     from plugin.doc.compound_undo import UndoContextLeakError
     from plugin.tests.testing_utils import FakeUndoManager
@@ -2601,6 +2604,7 @@ def test_mutate_ranges_leaked_undo_context_propagates():
             ["A1", "B1"],
             undo_title="WriterAgent: Write ranges",
             apply_one=_apply,
+            bridge=CalcBridge(doc),
         )
 
     assert applied == ["A1", "B1"]
@@ -2624,16 +2628,12 @@ def test_check_editable_refuses_readonly_and_protected_sheet():
     sheet.isProtected.return_value = True
     sheet.getName.return_value = "Summary"
 
-    with pytest.raises(CalcError) as sheet_exc:
-        check_editable(doc, sheet=sheet)
-    assert sheet_exc.value.code == "CELLS_PROTECTED"
-    assert "Summary" in str(sheet_exc.value)
-    assert "sheet_protect" in str(sheet_exc.value)
-
     unlocked_group = MagicMock()
-    unlocked_group.getPropertyValue.return_value = SimpleNamespace(IsLocked=False)
+    unlocked_group.getPropertyValue.return_value = SimpleNamespace(IsLocked=False, IsHidden=False, IsFormulaHidden=True)
     locked_group = MagicMock()
-    locked_group.getPropertyValue.return_value = SimpleNamespace(IsLocked=True)
+    locked_group.getPropertyValue.return_value = SimpleNamespace(IsLocked=True, IsHidden=False, IsFormulaHidden=False)
+    hidden_group = MagicMock()
+    hidden_group.getPropertyValue.return_value = SimpleNamespace(IsLocked=False, IsHidden=True, IsFormulaHidden=False)
 
     cell_range = MagicMock()
     cell_range.getSpreadsheet.return_value = sheet
@@ -2643,10 +2643,11 @@ def test_check_editable_refuses_readonly_and_protected_sheet():
     cell_range.getUniqueCellFormatRanges.return_value = groups
     check_editable(doc, cell_range=cell_range)
 
-    groups.getCount.return_value = 2
-    groups.getByIndex.side_effect = lambda idx: [unlocked_group, locked_group][idx]
-    with pytest.raises(CalcError) as range_exc:
-        check_editable(doc, cell_range=cell_range)
-    assert range_exc.value.code == "CELLS_PROTECTED"
-    assert "Summary" in str(range_exc.value)
-    assert "sheet_protect" in str(range_exc.value)
+    for bad_group in (locked_group, hidden_group):
+        groups.getCount.return_value = 2
+        groups.getByIndex.side_effect = lambda idx, g=bad_group: [unlocked_group, g][idx]
+        with pytest.raises(CalcError) as range_exc:
+            check_editable(doc, cell_range=cell_range)
+        assert range_exc.value.code == "CELLS_PROTECTED"
+        assert "Summary" in str(range_exc.value)
+        assert "sheet_protect" in str(range_exc.value)

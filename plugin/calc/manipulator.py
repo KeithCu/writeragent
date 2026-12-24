@@ -30,6 +30,7 @@ from com.sun.star.awt.FontSlant import ITALIC, NONE
 from com.sun.star.document import EmptyUndoStackException
 from com.sun.star.table import BorderLineStyle, TableSortField
 from com.sun.star.table.CellHoriJustify import BLOCK, CENTER, LEFT, RIGHT, STANDARD
+from com.sun.star.uno import RuntimeException
 from com.sun.star.util import MalformedNumberFormatException, NotNumericException
 
 if TYPE_CHECKING:
@@ -616,6 +617,21 @@ def _range_has_blank_cell(sheet: Any, start: tuple[int, int], end: tuple[int, in
             cell = sheet.getCellByPosition(c, r)
             if cell.getFormula() == "" and cell.getString() == "" and cell.getValue() == 0.0:
                 return True
+    return False
+
+
+def range_has_locked_cell(cell_range: Any) -> bool:
+    """True when any distinct format group in *cell_range* is protected by CellProtection.
+
+    Matches ``ScAttrArray::HasAttrib_Impl`` (``sc/source/core/data/attarray.cxx:1300``),
+    which tests ``GetProtection() || GetHideCell()`` (``IsLocked`` or ``IsHidden``)
+    and ignores ``IsFormulaHidden``.
+    """
+    groups = cell_range.getUniqueCellFormatRanges()
+    for idx in range(groups.getCount()):
+        prot = groups.getByIndex(idx).getPropertyValue("CellProtection")
+        if prot.IsLocked or prot.IsHidden:
+            return True
     return False
 
 
@@ -2001,6 +2017,14 @@ class CellManipulator:
         used = cursor.getRangeAddress()
         refs = self.dialects.references(formula, used.Sheet)
         col, row0 = self._array_probe_origin(used, target, refs)
+        if sheet.isProtected() and range_has_locked_cell(sheet.getCellRangeByPosition(col, row0, col, row0 + 1)):
+            name = sheet.getName()
+            raise CalcError(
+                f"Sheet '{name}' is protected and the array formula's size cannot be measured "
+                "while the scratch cells outside the used area are locked. "
+                "Ask the user before unprotecting it with sheet_protect.",
+                code="CELLS_PROTECTED",
+            )
         expr = formula[1:] if formula.startswith("=") else formula
         parts = py_formula_or_none(formula)
         prior = _latest_py_diagnostic(self.bridge.doc, parts)
@@ -2157,20 +2181,31 @@ class CellManipulator:
         name = str(target.getName())
         resolved_index = _structure_index(structure_type, start) if index is None else index
         if structure_type == "rows":
-            rows = target.getRows()
-            if insert:
-                rows.insertByIndex(resolved_index, count)
-            else:
-                rows.removeByIndex(resolved_index, count)
+            collection = target.getRows()
             kind, where = "row", start
         else:
             where = str(start).upper()
             kind = "column"
-            cols = target.getColumns()
+            collection = target.getColumns()
+        try:
             if insert:
-                cols.insertByIndex(resolved_index, count)
+                collection.insertByIndex(resolved_index, count)
             else:
-                cols.removeByIndex(resolved_index, count)
+                collection.removeByIndex(resolved_index, count)
+        except RuntimeException as exc:
+            if is_disposal(exc):
+                raise
+            # ScTableRowsObj/ScTableColumnsObj throw an empty RuntimeException when
+            # ScTable::IsEditActionAllowed (sc/source/core/data/table7.cxx:342) refuses
+            # a row or column edit on a protected sheet.
+            if target.isProtected():
+                raise CalcError(
+                    f"Sheet '{name}' is protected and does not allow "
+                    f"{'inserting' if insert else 'deleting'} {structure_type} here. "
+                    "Ask the user before unprotecting it with sheet_protect.",
+                    code="CELLS_PROTECTED",
+                ) from exc
+            raise
         verb = "inserted starting at" if insert else "deleted starting from"
         msg = f"{count} {kind}(s) {verb} {kind} {where} on sheet {name}."
         log.info("%s", msg)

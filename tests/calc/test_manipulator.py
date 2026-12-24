@@ -89,6 +89,9 @@ def test_measure_array_does_not_write_the_used_xfd_cells():
             return 3.0
 
     class _Sheet:
+        def isProtected(self) -> bool:
+            return False
+
         def createCursor(self) -> _Cursor:
             return _Cursor()
 
@@ -153,6 +156,9 @@ def _make_measure_probe_sheet(own_error: int, own_text: str = "5"):
             return f"Err:{err}" if err else own_text
 
     class _Sheet:
+        def isProtected(self) -> bool:
+            return False
+
         def createCursor(self) -> _Cursor:
             return _Cursor()
 
@@ -1660,6 +1666,9 @@ def test_array_error_quotes_fresh_py_diagnostic() -> None:
                 return "Err:519"
 
         class _Sheet:
+            def isProtected(self) -> bool:
+                return False
+
             def createCursor(self) -> _Cursor:
                 return _Cursor()
 
@@ -1829,3 +1838,35 @@ def test_write_errors_passes_through_writer_agent_exception(monkeypatch: pytest.
 
     assert caught.value is err
     probe.assert_not_called()
+
+
+def test_structure_mutate_translates_protected_runtime_exception() -> None:
+    from com.sun.star.uno import RuntimeException
+
+    sheet = MagicMock()
+    sheet.getName.return_value = "Locked"
+    sheet.isProtected.return_value = True
+    sheet.getRows.return_value.insertByIndex.side_effect = RuntimeException()
+    manipulator = CellManipulator(MagicMock())
+
+    with pytest.raises(CalcError) as exc_info:
+        manipulator.insert_structure("rows", 2, count=1, sheet=sheet)
+    assert exc_info.value.code == "CELLS_PROTECTED"
+    assert "Locked" in str(exc_info.value)
+    assert "sheet_protect" in str(exc_info.value)
+
+    # Unprotected sheet re-raises the original RuntimeException unchanged.
+    sheet.isProtected.return_value = False
+    with pytest.raises(RuntimeException):
+        manipulator.insert_structure("rows", 2, count=1, sheet=sheet)
+
+    # DisposedException propagates without probing isProtected.
+    class _Disposed(RuntimeException):
+        pass
+
+    _Disposed.__name__ = "DisposedException"
+    sheet.isProtected.reset_mock()
+    sheet.getRows.return_value.insertByIndex.side_effect = _Disposed()
+    with pytest.raises(_Disposed):
+        manipulator.insert_structure("rows", 2, count=1, sheet=sheet)
+    sheet.isProtected.assert_not_called()
