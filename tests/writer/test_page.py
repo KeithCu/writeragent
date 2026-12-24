@@ -766,6 +766,15 @@ def test_replace_header_footer_occurrence_and_all_matches():
     assert past["status"] == "error" and "past the end" in past["message"]
 
 
+def test_replace_header_footer_writes_crlf_as_one_line_break():
+    hay = "Annex"
+    doc, text_obj = _replace_doc([_text_portion(hay)], hay=hay)
+    seen = _cursors_for(text_obj, hay)
+    res = _replace(doc, content="L1\r\nL2")
+    assert res["status"] == "ok"
+    assert seen[0].written == "L1\nL2"
+
+
 def test_fold_case_sensitivity():
     from plugin.writer.page import _fold
 

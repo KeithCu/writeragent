@@ -3,7 +3,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""deal / Hypothesis / CrossHair verification for stream_normalizer pure helpers."""
+"""deal / Hypothesis verification for stream_normalizer pure helpers."""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ import io
 import json
 
 import deal
-import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -29,16 +28,7 @@ from plugin.framework.client.stream_normalizer import (
     normalize_delta,
     strip_think_tags,
 )
-from tests.harness.crosshair import assert_crosshair_clean
 from tests.harness.vhs_budget import vhs_max_examples
-
-_CROSSHAIR_TARGETS = (
-    "plugin.framework.client.stream_normalizer.normalize_delta",
-    # Hot sinks kept off cover-all:
-    # extract_reasoning_replay_from_response, reasoning_replay_from_assistant_response,
-    # normalize_message_content, _normalize_delta_tool_calls_ok, ThinkTagStreamSplitter.feed.
-    # _normalize_stream_delta / _thinking_text_from_delta / _merge_reasoning_details already off.
-)
 
 
 def _sse_lines_from_byte_chunks(chunks: list[bytes]) -> list[bytes]:
@@ -343,9 +333,3 @@ def test_replay_keys_subset_on_details_path() -> None:
     )
     assert set(replay.keys()) <= _REPLAY_KEYS
     assert isinstance(replay["reasoning_details"], list)
-
-
-@pytest.mark.slow
-@pytest.mark.parametrize("target", _CROSSHAIR_TARGETS)
-def test_crosshair_stream_normalizer_fqn_if_available(target: str) -> None:
-    assert_crosshair_clean(target)

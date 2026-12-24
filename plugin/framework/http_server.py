@@ -36,6 +36,7 @@ log = logging.getLogger("writeragent.framework.http_server")
 __all__ = [
     "DualStackThreadPoolHTTPServer",
     "is_port_in_use_error",
+    "parse_content_length",
 ]
 
 # errno.EADDRINUSE is 98 (Linux) / 48 (macOS); Windows uses winerror 10048 (WSAEADDRINUSE).
@@ -53,6 +54,23 @@ def is_port_in_use_error(exc: BaseException) -> bool:
             return True
     msg = str(exc).lower()
     return "address already in use" in msg or "only one usage of each socket address" in msg
+
+
+def parse_content_length(raw_len: Any) -> int | None:
+    """Parse a Content-Length value containing ASCII digits only.
+
+    ``int()`` also accepts signs, surrounding whitespace, underscores, and
+    non-ASCII digits, so a server could frame a body differently from a
+    proxy in front of it. Returns ``None`` past Python's integer-string limit
+    (4300 digits by default) instead of letting ``ValueError`` escape.
+    """
+    if not isinstance(raw_len, str) or not (raw_len.isascii() and raw_len.isdigit()):
+        return None
+    try:
+        # int() raises ValueError past Python's integer-string limit (4300 digits).
+        return int(raw_len)
+    except ValueError:
+        return None
 
 
 class _RequestWork(NamedTuple):

@@ -6,6 +6,7 @@
 
 import uno  # noqa: F401
 
+from plugin.doc.text_helpers import normalize_linebreaks
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import native_writer_tool_context, pinned_writer_tool_context, with_native_doc
 from plugin.writer.apply_document_content import ApplyDocumentContent
@@ -40,7 +41,7 @@ def test_set_selection_updates_pin_for_later_apply_content_uno(ctx, doc):
     res_apply = ApplyDocumentContent().execute(tctx, target="selection", content="FINAL")
     assert res_apply.get("status") == "ok", res_apply
 
-    body = text.getString().replace("\r\n", "\n").replace("\r", "\n")
+    body = normalize_linebreaks(text.getString())
     assert "Beta two." in body, repr(body)
     assert "FINAL" in body and "Outro" not in body, repr(body)
 

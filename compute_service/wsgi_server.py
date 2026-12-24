@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 from wsgiref.simple_server import ServerHandler, WSGIRequestHandler, WSGIServer
 
-from plugin.framework.http_server import DualStackThreadPoolHTTPServer
+from plugin.framework.http_server import DualStackThreadPoolHTTPServer, parse_content_length
 
 if TYPE_CHECKING:
     from compute_service.config import ComputeSettings
@@ -65,23 +65,6 @@ def request_conn(environ: dict[str, Any]) -> RequestConn:
         rc = RequestConn()
         environ[WSGI_REQUEST_CONN] = rc
     return rc
-
-
-def parse_content_length(raw_len: Any) -> int | None:
-    """Parse a Content-Length value containing ASCII digits only.
-
-    ``int()`` also accepts signs, surrounding whitespace, underscores, and
-    non-ASCII digits, so this server could frame a body differently from a
-    proxy in front of it. Returns ``None`` past Python's integer-string limit
-    (4300 digits by default) instead of letting ``ValueError`` escape.
-    """
-    if not isinstance(raw_len, str) or not (raw_len.isascii() and raw_len.isdigit()):
-        return None
-    try:
-        # int() raises ValueError past Python's integer-string limit (4300 digits).
-        return int(raw_len)
-    except ValueError:
-        return None
 
 
 def listener_thread_count(threads: int) -> int:

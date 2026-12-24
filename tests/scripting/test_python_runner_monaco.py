@@ -12,6 +12,7 @@ from plugin.scripting import python_runner as pr
 from plugin.scripting import python_runner_ui as ui
 from plugin.scripting.document_scripts import stale_document_message
 from plugin.scripting.editor_host import DeferredEditorResult
+from plugin.scripting.editor_ipc import target_from_load, target_identity_key
 import pytest
 
 
@@ -385,6 +386,20 @@ def test_run_python_monaco_reopen_refuses_second_run():
                         # Then the second closure's "run" returns a DeferredEditorResult again
                         res2 = on_save2("result = 5", False, None, "run")
                         assert isinstance(res2, DeferredEditorResult)
+
+
+def test_same_script_in_two_untitled_documents_gets_different_target_keys(monkeypatch):
+    monkeypatch.setattr(pr, "is_calc", lambda _doc: False)
+    keys = []
+    for uid in ("1", "2", "1"):
+        doc = MagicMock(RuntimeUID=uid, **{"getURL.return_value": ""})
+        with patch.object(pr, "launch_monaco_editor", return_value=True) as launch:
+            pr._run_python_monaco(
+                MagicMock(), doc, initial_code="result = 1", selected_script_name="Prime Numbers", exe="/venv/bin/python"
+            )
+        keys.append(target_identity_key("run_script", target_from_load(launch.call_args.kwargs["load_message"])))
+    assert keys[0] != keys[1]
+    assert keys[0] == keys[2]
 
 
 def test_run_python_monaco_other_document_can_run():

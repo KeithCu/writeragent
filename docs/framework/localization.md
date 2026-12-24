@@ -43,7 +43,7 @@ String extraction and catalog updates are driven by [`scripts/extract_strings.py
 
 **Note:** `make build` runs `preview-translations` (refresh POT + preview), not necessarily the full `extract-strings` + merge. Run **`make extract-strings`** when you add or change marked strings and need all locale files updated from the new template.
 
-**Release / AI assist:** `make release-build` uses `auto-translate` (`scripts/extract_strings.py --auto-translate`), which regenerates strings with `extract-strings`, previews, then (if `GEMINI_API_KEY` is set) runs `translate_missing.py --execute` to fill gaps. Manual runs: `make translate-missing` or `python scripts/translate_missing.py --execute`.
+**Release / AI assist:** `make release-build` uses `auto-translate` (`scripts/extract_strings.py --auto-translate`), which regenerates strings with `extract-strings`, previews, then (if `GEMINI_API_KEY` is set) runs `translate_missing.py --execute` to fill gaps. It exits nonzero, stopping the release build, if extraction or the `.po` merge fails (nothing is translated then), if a translation batch is rejected, or if `msgfmt` is missing or cannot compile an updated catalog (the `.po` edits stay saved). Manual runs: `make translate-missing` or `python scripts/translate_missing.py --execute`.
 
 ## AI-assisted gap filling (`scripts/translate_missing.py`)
 
@@ -53,7 +53,7 @@ Optional automation for translators:
 - **`--preview`** prints the **completion table** (POT totals, pending, done, percentage) and exits; used by `make preview-translations` / `make build`.
 - With **`--execute`**, prints that same table at start unless `--skip-initial-status`, then fills gaps via the API.
 - Sends strings to the direct Gemini OpenAI-compatible chat endpoint (`https://generativelanguage.googleapis.com/v1beta/openai`) through WriterAgent's [`LlmClient`](../../plugin/framework/client/llm_client.py) (default model `gemini-3.8-flash` with `"medium"` reasoning effort) in batches; uses `--api-key` or `GEMINI_API_KEY` when available.
-- Preserves leading/trailing whitespace on strings by peeling it before the API call and re-applying it to results.
+- Preserves leading/trailing whitespace on strings by peeling it before the API call and re-applying it to results; extra edge whitespace in a model reply or an applied review suggestion is dropped, because `msgfmt` rejects a newline on only one side.
 - `LlmClient` retries HTTP 429 and transient errors (with cross-thread per-host pacing). Responses are parsed with `json.loads(..., strict=False)`—allowing literal newlines in multiline UI strings (such as Calc Python editor errors that strict RFC JSON rejects as "invalid control character")—and intentionally without `safe_json_loads` repair fallbacks (LaTeX-escape rewriting, `literal_eval`, `json_repair`) so malformed replies cannot silently alter or fabricate catalog text. Batches and entries are checked for `finish_reason == "stop"`, exact array length, string elements, non-empty translations, and matching placeholders; invalid responses leave strings untranslated for the next run.
 
 ### AI-assisted translation review (`--review`)

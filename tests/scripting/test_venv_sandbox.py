@@ -145,6 +145,16 @@ def test_timeout_fallback_keeps_sandbox_session_context(monkeypatch: pytest.Monk
         reset_sandbox_session(sid)
 
 
+def test_timed_out_cell_that_ends_late_leaves_the_prior_result(monkeypatch: pytest.MonkeyPatch, fresh_sandbox_sessions) -> None:
+    """On the fallback thread, the assignment that was running at the time limit still completes; the next cell must not see it."""
+    refuse_sigalrm(monkeypatch)
+    sid = "calc:late-result"
+    assert sandbox_run("result = 7", session_id=sid)["result"] == 7
+    late = sandbox_run("import time\nresult = time.sleep(1.5)", session_id=sid, timeout_sec=1)
+    assert late["code"] == "EXECUTION_TIMEOUT"
+    assert sandbox_run("result", session_id=sid)["result"] == 7
+
+
 def test_run_sandboxed_code_injects_bindings():
     code = "result = image"
     out = sandbox_run(code, bindings={"image": b"png-bytes"})

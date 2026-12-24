@@ -397,7 +397,7 @@ def test_generic_handler_body_cap_timeout_and_negative_length():
     status, body = _response_json(negative)
     assert status == 400
     assert body.get("code") == "PARSE_ERROR"
-    assert "negative" in body.get("message", "")
+    assert "Invalid Content-Length" in body.get("message", "")
 
     at_cap = _bare_generic_handler({"Content-Length": str(MCP_HTTP_MAX_BODY_BYTES)}, b"{}")
     seen: list[int] = []
@@ -409,6 +409,25 @@ def test_generic_handler_body_cap_timeout_and_negative_length():
     at_cap.rfile.read = _read_cap
     assert read_json_body(at_cap) == {}
     assert seen == [MCP_HTTP_MAX_BODY_BYTES]
+
+
+@pytest.mark.parametrize("raw_len", ["+12", "1_0"])
+def test_read_json_body_rejects_non_digit_content_length(raw_len):
+    # int() reads "+12" as 12 and "1_0" as 10, so the drain would stop there and leave the rest unread.
+    body = b'{"a":  1234}' + b" " * 20
+    handler = _bare_generic_handler({"Content-Length": raw_len}, body)
+    assert read_json_body(handler) is None
+    status, payload = _response_json(handler)
+    assert status == 400
+    assert payload.get("code") == "PARSE_ERROR"
+    assert _has_connection_close(handler)
+    assert handler.rfile.read() == b""
+
+
+def test_read_json_body_accepts_trailing_whitespace_in_content_length():
+    # http.client.parse_headers keeps trailing spaces and tabs in header values.
+    handler = _bare_generic_handler({"Content-Length": "2 \t"}, b"{}")
+    assert read_json_body(handler) == {}
 
 
 def test_read_json_body_rejects_chunked_and_drains_bounded():

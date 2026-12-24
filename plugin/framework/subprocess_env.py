@@ -4,10 +4,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
-from typing import TYPE_CHECKING, Any
-
-if TYPE_CHECKING:
-    from collections.abc import Container
+from typing import Any
 
 from plugin.framework.deal_shim import (
     deal,
@@ -150,7 +147,7 @@ def _env_name_is_credential(name: str) -> bool:
 def scrub_subprocess_env(
     base: dict[str, str] | None,
     *,
-    keep: Container[str] | None = None,
+    keep: tuple[str, ...] | None = None,
 ) -> dict[str, str]:
     """Drop likely-secret vars and LO Python overrides from the environment passed to venv Python.
 

@@ -11,7 +11,7 @@ from typing import Any, Callable, cast
 import uno
 
 from plugin.framework.uno_listeners import BaseActionListener
-from plugin.framework.uno_context import get_active_document
+from plugin.framework.uno_context import get_active_document, get_runtime_uid
 from plugin.doc.compound_undo import undo_unavailable_user_text
 from plugin.framework.config import get_config, save
 from plugin.framework.errors import ToolExecutionError, best_effort, resolve_exception_message
@@ -233,6 +233,7 @@ def insert_latex_math_dialog(ctx: Any) -> None:
                 "show_plain_text": not bool(target_name),
                 "show_data_binding": False,
                 "resource": target_name or "insert",
+                "doc_uid": get_runtime_uid(doc),
             }
             launch_monaco_editor(
                 ctx,

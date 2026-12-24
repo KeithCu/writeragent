@@ -1183,9 +1183,9 @@ def _register_load_session(
 ) -> tuple[EditorSessionState, dict[str, Any]]:
     """Bind *ipc_message* to a session (reuse same target; replace focused if different).
 
-    For ``run_script``, a different document never reuses the focused session even when
-    both are untitled and share a script name, while the same document keeps its running
-    session for any script name.
+    Every target holds the document's ``doc_uid``, so two documents never share a session, and a
+    Run Script editor never shows Stop for another document's run. For ``run_script``, the same
+    document keeps its running session for any script name.
     """
     mode = str(ipc_message.get("mode") or "calc_cell")
     target = target_from_load(ipc_message)
@@ -1194,15 +1194,17 @@ def _register_load_session(
 
     existing = _PERSISTENT_EDITOR.find_by_target(mode, target)
     focused = _PERSISTENT_EDITOR.focused()
-    if mode == "run_script" and focused is not None and focused.mode == mode:
-        # A Run Script session belongs to one document. Another document never shares it, even when
-        # both are untitled and have the same script name, so its editor never shows Stop for a run it
-        # does not own. The same document keeps its running session for any script name, because
-        # only that session's stop_run and session id can stop the run and receive its reply.
-        if not uno_same(_PERSISTENT_EDITOR.run_script_doc, ipc_message.get("run_script_doc")):
-            existing = None
-        elif existing is None and focused.stop_run is not None:
-            existing = focused
+    if (
+        existing is None
+        and mode == "run_script"
+        and focused is not None
+        and focused.mode == mode
+        and focused.stop_run is not None
+        and uno_same(_PERSISTENT_EDITOR.run_script_doc, ipc_message.get("run_script_doc"))
+    ):
+        # The same document keeps its running session for any script name, because only that
+        # session's stop_run and session id can stop the run and receive its reply.
+        existing = focused
     blocked = existing if existing is not None and _dirty_blocks_replace(existing) else None
     if blocked is None and existing is None and focused is not None and _dirty_blocks_replace(focused):
         blocked = focused

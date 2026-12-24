@@ -96,7 +96,7 @@ LibreOffice already does it. When it opens an `.xlsm`, `.xlsb` or `.xls`, every 
 
 Hand-written: a line joiner, a tokenizer, an expression parser with VBA's operator order, and a statement parser. LibreOffice's own Basic parser is not reachable from Python.
 
-One rule: **a line the parser does not understand refuses the function that holds it, never the module, and is never skipped.** A function that contains conditional compilation (`#If VBA7`) is refused too. A statement or default value that nests more than 150 levels (about 150 `&` in one expression) counts as a line that is not understood, because the code that reads the tree calls itself for each level. A module constant or Enum member that nests past that limit, or that depends on `#If`, refuses the functions that use it and still hides a constant of that name in another module.
+One rule: **a line the parser does not understand refuses the function that holds it, never the module, and is never skipped.** A function that contains conditional compilation (`#If VBA7`) is refused too. A statement or default value that nests more than 150 levels (about 150 `&` in one expression) counts as a line that is not understood, because the code that reads the tree calls itself for each level. A module constant or Enum member that nests past that limit, or that depends on `#If`, refuses the functions that use it and still hides a constant of that name in another module. A chain of functions or constants, each using the next, that is too long for Python to follow refuses the functions that depend on too much of it.
 
 ## 5. Generated Python
 
@@ -123,7 +123,7 @@ One rule: **a line the parser does not understand refuses the function that hold
 
 What a cell holds is not known, so each use converts it: `total + vba.number(r.cell(i))`. An `As Range` argument that is only read as one value (`r` or `r.Value`) is an ordinary argument without a type. Reading outside the range is an error, because VBA would read the neighbouring cells and `=PY()` does not have them. Anything else on a range (`Offset`, `Address`, `Row`, a written cell) is refused.
 
-**The way out.** A path that ends in an untyped value can end in `Empty`, which Excel shows as 0 and `=PY()` as an empty cell. Only those functions return through `vba.result(x)`. The 0 is right for a cell and wrong for a VBA caller, where `"item" & F(1)` adds nothing, so a function that calls one of them is refused. A whole number too large for a cell is an error there and in the helpers, as in VBA; plain Python would return its digits as text.
+**The way out.** A path that ends in an untyped value can end in `Empty`, which Excel shows as 0 and `=PY()` as an empty cell. Only those functions return through `vba.result(x)`. The 0 is right for a cell and for a caller that calculates with it (`F(1) * 2`), because VBA counts `Empty` as 0 there, so that is converted. It is wrong as text, where `"item" & F(1)` adds nothing in VBA, so a function that uses the answer as text is refused. If `F` has a path that sets no answer at all, any use other than calculating (`F(1) = 0`, `v = F(1)`) is refused too. A whole number too large for a cell is an error there and in the helpers, as in VBA; plain Python would return its digits as text.
 
 **A helper only where the plain operator would be silently wrong.** `a * b`, `a > b` and `len(s)` stay as they are when both types are known. `vba.mod(a, b)` appears because Python's `%` gives another sign.
 

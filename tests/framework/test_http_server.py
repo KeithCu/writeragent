@@ -17,7 +17,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from plugin.framework.http_server import DualStackThreadPoolHTTPServer, _RequestThreads
+from plugin.framework.http_server import DualStackThreadPoolHTTPServer, _RequestThreads, parse_content_length
 from tests.harness.strip_bundle import skip_if_release_build
 
 
@@ -30,6 +30,32 @@ class _Handler:
 
 def _reuse(sock: socket.socket) -> int:
     return sock.getsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("0", 0),
+        ("00", 0),
+        ("12", 12),
+        ("1024", 1024),
+        ("+12", None),
+        ("-12", None),
+        (" 12 ", None),
+        (" 12", None),
+        ("12 ", None),
+        ("1_0", None),
+        ("", None),
+        (None, None),
+        ("²", None),
+        ("١٢", None),
+        ("abc", None),
+        ("9" * 5000, None),
+        (12, None),
+    ],
+)
+def test_parse_content_length_accepts_ascii_digits_only(raw: Any, expected: int | None) -> None:
+    assert parse_content_length(raw) == expected
 
 
 def test_reuseaddr_follows_allow_reuse_address() -> None:

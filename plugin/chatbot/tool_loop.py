@@ -460,9 +460,10 @@ class PanelDescriptor:
 class ToolCallingMixin:
     """Tool-loop control state lives only in ``sidebar_state.tool_loop`` (via ``_sm_state``).
 
-    Remaining ``_active_*`` fields on the host are the client, tool schemas, and
-    query text for :class:`ToolLoopEffectInterpreter`. The queue, stripper, and
-    document model live on the turn — not a second copy of round/pending/stop.
+    The only ``_active_*`` field on the host is ``_active_mode``, the sidebar mode.
+    What a send needs (``active_client``, ``active_max_tokens``, ``active_tools``,
+    ``active_execute_tool_fn``, ``active_query_text``) lives on its ``TurnController``,
+    with the queue, stripper, and document model.
     """
 
     _panel: Any = PanelDescriptor()

@@ -1334,33 +1334,6 @@ class TestRequestBodyLimits:
         assert parsed["status"] == "error"
         assert parsed.get("code") == "BAD_FRAMING"
 
-    @pytest.mark.parametrize(
-        ("raw", "expected"),
-        [
-            ("0", 0),
-            ("00", 0),
-            ("12", 12),
-            ("1024", 1024),
-            ("+12", None),
-            ("-12", None),
-            (" 12 ", None),
-            (" 12", None),
-            ("12 ", None),
-            ("1_0", None),
-            ("", None),
-            (None, None),
-            ("²", None),
-            ("١٢", None),
-            ("abc", None),
-            ("9" * 5000, None),
-            (12, None),
-        ],
-    )
-    def test_parse_content_length_accepts_ascii_digits_only(self, raw: Any, expected: int | None) -> None:
-        from compute_service.wsgi_server import parse_content_length
-
-        assert parse_content_length(raw) == expected
-
     @pytest.mark.parametrize("raw_len", ["+12", " 12 ", "1_0", "²", "-1", "0"])
     def test_execute_rejects_non_ascii_digit_content_length(self, raw_len: str) -> None:
         app = create_wsgi_app(ComputeSettings(), execute_fn=lambda **_kw: {"status": "ok", "result": 1, "stdout": ""})

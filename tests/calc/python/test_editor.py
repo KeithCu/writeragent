@@ -14,6 +14,7 @@ import pytest
 from plugin.calc.python import editor as ed
 from plugin.calc.python.editor import apply_cell_save, confirm_unsaved_cell_edit, format_cell_a1
 from plugin.calc.python.formula_edit import PyFormula
+from plugin.scripting.editor_ipc import target_from_load, target_identity_key
 from tests.doc_stubs import CalcDocStub
 
 
@@ -55,6 +56,20 @@ def test_monaco_cell_open_delegates_unsaved_guard_to_launch():
     assert load["mode"] == "calc_cell"
     assert load["cell_address"] == "A1"
     assert load["code"] == "x"
+
+
+def test_same_cell_in_two_untitled_documents_gets_different_target_keys():
+    cell = MagicMock()
+    cell.getCellAddress.return_value = SimpleNamespace(Column=0, Row=0)
+    keys = []
+    for uid in ("1", "2", "1"):
+        doc = MagicMock(RuntimeUID=uid)
+        doc.getURL.return_value = ""
+        with patch.object(ed, "launch_monaco_editor") as launch:
+            ed._launch_editor_with_code(MagicMock(), doc, cell, initial_code="x", parsed_parts=None, exe="/bin/python")
+        keys.append(target_identity_key("calc_cell", target_from_load(launch.call_args.kwargs["load_message"])))
+    assert keys[0] != keys[1]
+    assert keys[0] == keys[2]
 
 
 def test_format_cell_a1():
@@ -127,7 +142,7 @@ def test_open_unquoted_ref_loads_followed_cell_text():
     ), patch.object(
         ed, "_load_cell_editor_code", return_value=("$A$1", parts, "=PY($A$1; C1:C10)")
     ), patch.object(
-        ed, "_resolve_code_ref_cell", return_value=code_cell
+        ed, "resolve_code_ref_cell", return_value=code_cell
     ), patch.object(
         ed, "monaco_editor_available", return_value=("/venv/bin/python", True)
     ), patch.object(
@@ -160,7 +175,7 @@ def test_open_quoted_a1_does_not_follow_code_cell():
     ), patch.object(
         ed, "_load_cell_editor_code", return_value=("A1", parts, '=PY("A1")')
     ), patch.object(
-        ed, "_resolve_code_ref_cell"
+        ed, "resolve_code_ref_cell"
     ) as resolve, patch.object(
         ed, "monaco_editor_available", return_value=("/venv/bin/python", True)
     ), patch.object(
@@ -195,7 +210,7 @@ def _open_with_formula(formula, *, resolve_cell=None, initial_code=None):
     ), patch.object(
         ed, "_load_cell_editor_code", return_value=(code, parts, formula)
     ), patch.object(
-        ed, "_resolve_code_ref_cell", return_value=resolve_target
+        ed, "resolve_code_ref_cell", return_value=resolve_target
     ) as resolve, patch.object(
         ed, "monaco_editor_available", return_value=("/venv/bin/python", True)
     ), patch.object(
@@ -258,6 +273,32 @@ def test_open_sheet2_follows_code_cell(Sheet, value, value_2, initial_code, expe
     assert captured["load_message"]["data_binding"] == "C1:C2"
 
 
+def test_open_follows_ref_on_the_formula_cells_sheet_not_the_active_sheet():
+    def sheet_with_code(index, code):
+        code_cell = MagicMock()
+        code_cell.getCellAddress.return_value = SimpleNamespace(Column=0, Row=0, Sheet=index)
+        code_cell.getString.return_value = code
+        return MagicMock(**{"getCellByPosition.return_value": code_cell})
+
+    doc = MagicMock()
+    doc.getCurrentController.return_value.getActiveSheet.return_value = sheet_with_code(1, "active sheet")
+    cell = MagicMock()
+    cell.getCellAddress.return_value = SimpleNamespace(Column=1, Row=0, Sheet=0)
+    cell.getSpreadsheet.return_value = sheet_with_code(0, "own sheet")
+    formula = "=PY($A$1)"
+    with patch.object(
+        ed, "_get_active_calc_cell", return_value=(doc, cell)
+    ), patch.object(
+        ed, "_load_cell_editor_code", return_value=("$A$1", PyFormula.parse(formula), formula)
+    ), patch.object(
+        ed, "monaco_editor_available", return_value=("/venv/bin/python", True)
+    ), patch.object(
+        ed, "launch_monaco_editor", return_value=True
+    ) as launch, patch("plugin.calc.python.editor.install_calc_cell_context_menu"):
+        ed.open_python_cell_editor(MagicMock())
+    assert launch.call_args.kwargs["load_message"]["code"] == "own sheet"
+
+
 def test_open_missing_code_cell_shows_error():
     ctx = MagicMock()
     doc = MagicMock()
@@ -270,7 +311,7 @@ def test_open_missing_code_cell_shows_error():
     ), patch.object(
         ed, "_load_cell_editor_code", return_value=("Missing.A1", parts, formula)
     ), patch.object(
-        ed, "_resolve_code_ref_cell", return_value=None
+        ed, "resolve_code_ref_cell", side_effect=ValueError("no such sheet")
     ), patch.object(
         ed, "launch_monaco_editor"
     ) as launch, patch.object(

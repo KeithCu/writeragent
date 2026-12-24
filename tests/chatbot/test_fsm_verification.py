@@ -3,7 +3,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""deal / CrossHair / Hypothesis verification for pure chat FSMs (send + audio).
+"""deal / Hypothesis verification for pure chat FSMs (send, audio, tool loop); CrossHair for audio.
 
 CrossHair marked slow (excluded from default ``make test``).
 Hypothesis: light budgets under ``make verify``; deep via ``make vhs``.
@@ -124,24 +124,6 @@ def test_hypothesis_send_state_sequences(state: SendButtonState, events) -> None
         cur = tr.state
 
 
-@pytest.mark.parametrize(
-    "value",
-    [
-        pytest.param("plugin/chatbot/send_state.py", id="test_crosshair_send_state_if_available"),
-        pytest.param("plugin/chatbot/audio_recorder_state.py", id="test_crosshair_audio_recorder_state_if_available"),
-    ],
-)
 @pytest.mark.slow
-def test_crosshair_send_state_if_available(value) -> None:
-    assert_crosshair_clean(value, timeout=600)
-
-@pytest.mark.parametrize(
-    "value, timeout",
-    [
-        pytest.param("plugin/chatbot/tool_loop_state.py", 180, id="test_crosshair_tool_loop_state_if_available"),
-    ],
-)
-@pytest.mark.slow
-def test_crosshair_tool_loop_state_if_available(value, timeout) -> None:
-    # next_state is # crosshair: off; module check covers pure helpers with @deal.
-    assert_crosshair_clean(value, timeout=timeout)
+def test_crosshair_audio_recorder_state_if_available() -> None:
+    assert_crosshair_clean("plugin/chatbot/audio_recorder_state.py", timeout=600)

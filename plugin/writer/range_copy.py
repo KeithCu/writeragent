@@ -30,7 +30,7 @@ from plugin.doc.text_helpers import (
 from plugin.writer.math.math_mml_export import (
     OBJECT_REPLACEMENT,
     has_visible_non_math_text,
-    is_display_math_paragraph,
+    is_display_formula_paragraph,
     portion_math_embed,
     read_starmath,
 )
@@ -1268,12 +1268,7 @@ def _copy_visible_portions(
     each run as they go.
     """
     portions = list(visible_portions(para, abort_on_portion_error=True, state=state, deletions=deletions))
-    para_display = (
-        allow_display
-        and math_records is not None
-        and is_display_math_paragraph(para)
-        and not has_visible_non_math_text(portions)
-    )
+    para_display = allow_display and math_records is not None and is_display_formula_paragraph(para, portions)
     copied: list[tuple[Any, str]] = []
     for portion, chunk in portions:
         kind = portion.getPropertyValue("TextPortionType")

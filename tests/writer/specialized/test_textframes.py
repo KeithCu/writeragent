@@ -287,7 +287,7 @@ def test_frame_insert_default_size_and_undo_path():
         FrameInsert(),
         SimpleNamespace(doc_type="writer", caller="test"),
         "frame_insert",
-        {"target": "beginning", "text": "hello", "name": "MyFrame"},
+        {"target": "beginning", "text": "hello\r\nworld", "name": "MyFrame"},
     )
     assert prep.error is None
 
@@ -307,7 +307,7 @@ def test_frame_insert_default_size_and_undo_path():
     assert size_call[0][1].Height == 3000
     host_text.insertTextContent.assert_called_once()
     frame.setName.assert_called_once_with("MyFrame")
-    frame_text.insertString.assert_called_once_with(frame_cursor, "hello", False)
+    frame_text.insertString.assert_called_once_with(frame_cursor, "hello\nworld", False)
 
 
 def test_frame_tools_wrong_types_stop_at_validator():

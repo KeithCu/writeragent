@@ -73,27 +73,19 @@ def _code_strings_match(extracted: str | None, code_str: str) -> bool:
     return ext_norm == code_norm
 
 
-def _resolve_ref_cell(sheet: Any, doc: Any | None, code_ref: str) -> Any | None:
-    try:
-        sheet_prefix, bare = split_sheet_prefix(code_ref.strip())
-        bare = bare.replace("$", "").strip()
-        if not bare:
-            return None
-        col, row = parse_address(bare)
-        target_sheet = sheet
-        if sheet_prefix and sheet.getName() != sheet_prefix:
-            if doc is None:
-                return None
-            sheets = doc.getSheets()
-            target_sheet = uno_read(lambda: sheets.getByName(sheet_prefix), None)
-            if target_sheet is None:
-                return None
-        return target_sheet.getCellByPosition(col, row)
-    except Exception:
-        return None
+def resolve_code_ref_cell(doc: Any, default_sheet: Any, code_ref: str) -> Any:
+    """The cell an unquoted ``=PY($A$1)`` / ``=PY(Sheet2.A1)`` code argument names.
+
+    A ref without a sheet prefix is on *default_sheet*. A bad address or a missing sheet raises, and so
+    does a disposed document: each caller decides what a failure means for it.
+    """
+    sheet_name, address = split_sheet_prefix(code_ref)
+    col, row = parse_address(address)
+    sheet = doc.getSheets().getByName(sheet_name) if sheet_name else default_sheet
+    return sheet.getCellByPosition(col, row)
 
 
-def is_matching_py_formula(formula: str, code_str: str, *, sheet: Any | None = None, doc: Any | None = None) -> bool:
+def is_matching_py_formula(formula: str, code_str: str, *, sheet: Any, doc: Any) -> bool:
     """True if formula is a =PY() / =PYTHON() call whose code argument equals code_str."""
     if not formula or not code_str:
         return False
@@ -103,12 +95,7 @@ def is_matching_py_formula(formula: str, code_str: str, *, sheet: Any | None = N
     if parsed is None:
         return False
     if parsed.code_is_ref:
-        if sheet is not None and parsed.code:
-            ref_cell = _resolve_ref_cell(sheet, doc, parsed.code)
-            if ref_cell is not None:
-                cell_text = uno_read(ref_cell.getString, "")
-                return _code_strings_match(cell_text, code_str)
-        return False
+        return _code_strings_match(uno_read(lambda: resolve_code_ref_cell(doc, sheet, parsed.code).getString(), None), code_str)
     return _code_strings_match(parsed.code, code_str)
 
 
@@ -157,7 +144,7 @@ def _array_block_origin(sheet: Any, col: int, row: int) -> tuple[int, int] | Non
     return uno_read(_probe, None)
 
 
-def iter_matching_formula_origins(sheet: Any, code_str: str, doc: Any | None = None) -> Iterator[tuple[Any, int, int]]:
+def iter_matching_formula_origins(sheet: Any, code_str: str, doc: Any) -> Iterator[tuple[Any, int, int]]:
     """The matching formula origins on *sheet* as (cell, row, column), one per queryContentCells range or more.
 
     Duplicate ``=PY("same")`` cells are indistinguishable (XAddIn has no calling cell), so a caller that
@@ -187,7 +174,7 @@ def iter_matching_formula_origins(sheet: Any, code_str: str, doc: Any | None = N
             yield sheet.getCellByPosition(first[1], first[0]), *first
 
 
-def collect_matching_formula_origins(sheet: Any, code_str: str, doc: Any | None = None) -> list[tuple[Any, int, int]]:
+def collect_matching_formula_origins(sheet: Any, code_str: str, doc: Any) -> list[tuple[Any, int, int]]:
     """All matching formula origins on *sheet*; see ``iter_matching_formula_origins``."""
     return list(iter_matching_formula_origins(sheet, code_str, doc))
 

@@ -142,7 +142,11 @@ def merge_translations(root_path: Path = PROJECT_ROOT) -> int:
 def auto_translate(root_path: Path = PROJECT_ROOT) -> int:
     """Regenerate templates, run preview, and fill missing translations via AI if enabled."""
     print("Regenerating translation templates (.pot)...")
-    run_default_pipeline(root_path)
+    pipeline_ret = run_default_pipeline(root_path)
+    if pipeline_ret != 0:
+        # Stop here: the later steps would translate from a stale or partial catalog.
+        print(f"error: string extraction or .po merge failed (exit {pipeline_ret}); not translating.", file=sys.stderr)
+        return pipeline_ret
 
     preview_proc = subprocess.run(
         [sys.executable, str(SCRIPTS_DIR / "translate_missing.py"), "--preview"],

@@ -184,8 +184,8 @@ def format_delegate_running_chat_line(func_args: Mapping[str, Any]) -> str:
     raw_task = func_args.get("task")
     task_preview = "" if raw_task is None else _truncate_delegate_task(str(raw_task))
     if task_preview:
-        return f"[Running delegate ({domain}): {task_preview}]\n"
-    return f"[Running delegate ({domain})...]\n"
+        return _("[Running delegate (%(domain)s): %(task)s]") % {"domain": domain, "task": task_preview} + "\n"
+    return _("[Running delegate (%s)...]") % domain + "\n"
 
 
 def _result_note(result_data: Mapping[str, Any]) -> str:
@@ -197,7 +197,7 @@ def _result_note(result_data: Mapping[str, Any]) -> str:
     """
     # crosshair: off
     status = result_data.get("status")
-    return result_data.get("message") or ("Unknown error" if status == "error" else status or "done")
+    return result_data.get("message") or (_("Unknown error") if status == "error" else status or "done")
 
 
 def format_delegate_result_chat_line(func_args: Mapping[str, Any], result_data: Mapping[str, Any]) -> str:
@@ -212,16 +212,17 @@ def format_delegate_result_chat_line(func_args: Mapping[str, Any], result_data: 
         if task_preview:
             label = f"{domain}: {task_preview}"
     status = result_data.get("status")
-    verb = "failed" if status == "error" else "incomplete" if status == "incomplete" else None
-    if verb:
-        return f"[delegate ({label}) {verb}: {_result_note(result_data)}]\n"
+    if status == "error":
+        return _("[delegate (%(label)s) failed: %(note)s]") % {"label": label, "note": _result_note(result_data)} + "\n"
+    if status == "incomplete":
+        return _("[delegate (%(label)s) incomplete: %(note)s]") % {"label": label, "note": _result_note(result_data)} + "\n"
     cache_block = web_research_cache_chat_text(result_data) if domain == "web_research" else ""
     # Vision gateway shortcut (local OCR) surfaces a user-facing message; other
     # delegate domains carry long internal workflow text that must stay off chat.
     msg = result_data.get("message")
     if domain == "vision" and isinstance(msg, str) and msg.strip():
-        return cache_block + f"[delegate ({label}): {msg.strip()}]\n"
-    return cache_block + f"[delegate ({label}): done]\n"
+        return cache_block + _("[delegate (%(label)s): %(note)s]") % {"label": label, "note": msg.strip()} + "\n"
+    return cache_block + _("[delegate (%s): done]") % label + "\n"
 
 
 def format_tool_running_ui(func_name: str, func_args: Mapping[str, Any]) -> tuple[str, str]:

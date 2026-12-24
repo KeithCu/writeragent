@@ -21,8 +21,7 @@ from dataclasses import replace
 import logging
 from typing import Any, TypeGuard
 
-from plugin.calc.address_utils import format_address, qualify_a1, split_sheet_prefix
-from plugin.calc.bridge import CalcBridge
+from plugin.calc.address_utils import format_address
 from plugin.calc.calc_utils import FORMULA
 from plugin.calc.python.diagnostics import diagnostics_workbook_key, get_diagnostics_store
 from plugin.calc.python.editor_context_menu import install_calc_cell_context_menu
@@ -31,10 +30,11 @@ from plugin.calc.python.formula_edit import (
     PyFormula,
     build_data_suffix,
     build_editor_formula_save,
+    data_args_from_binding_text,
     format_data_binding_display,
     format_data_binding_text,
-    parse_data_binding_text,
 )
+from plugin.calc.python.formula_locator_cache import resolve_code_ref_cell
 from plugin.calc.python.geometric_recalc import after_py_cell_save
 from plugin.calc.python.xl_static_rewrite import apply_xl_static_rewrite
 from plugin.chatbot.dialogs import ask_save_discard_cancel, msgbox, msgbox_with_report
@@ -44,7 +44,7 @@ from plugin.framework.doc_type import is_calc
 from plugin.framework.errors import best_effort, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.thread_guard import guard_uno, main_thread_only
-from plugin.framework.uno_context import get_desktop, product_display_name
+from plugin.framework.uno_context import get_desktop, get_runtime_uid, product_display_name
 from plugin.scripting.document_scripts import document_scripts_identity
 from plugin.scripting.editor_host import launch_monaco_editor, monaco_editor_available
 from plugin.scripting.editor_errors import editor_error_markers, failure_message
@@ -85,20 +85,6 @@ def is_follow(code_ref: str | None, code_cell: Any, cell: Any) -> TypeGuard[str]
     lets callers pass ``code_ref`` on as ``str``.
     """
     return bool(code_ref) and code_cell is not None and not _same_calc_cell(code_cell, cell)
-
-
-def _resolve_code_ref_cell(doc: Any, code_ref: str) -> Any | None:
-    """Resolve ``$A$1`` / ``Sheet.A1`` to a cell, or None if the address is bad."""
-    try:
-        sheet, rest = split_sheet_prefix(code_ref.strip())
-        bare = rest.replace("$", "").strip()
-        if not bare:
-            return None
-        addr = qualify_a1(sheet, bare) if sheet else bare
-        return CalcBridge(doc).get_cell_by_address(addr)
-    except Exception:
-        log.debug("python_editor: could not resolve code ref %r", code_ref, exc_info=True)
-        return None
 
 
 def _load_cell_editor_code(cell: Any, formulas: list[str]) -> tuple[str, PyFormula | None, str | None]:
@@ -187,9 +173,12 @@ def _maybe_apply_xl_static_rewrite(new_code: str, data_binding_text: str | None,
     if not enabled:
         return new_code, data_binding_text
     if data_binding_text is not None:
-        existing = parse_data_binding_text(data_binding_text)
+        existing = data_args_from_binding_text(parsed_parts, data_binding_text)
     else:
         existing = _existing_data_args(parsed_parts)
+    # The rewrite numbers data[n] without empty arguments, so a formula that has one keeps its xl() calls.
+    if "" in existing:
+        return new_code, data_binding_text
     result = apply_xl_static_rewrite(new_code, existing)
     if result.issues:
         detail = "; ".join(result.issues[:5])
@@ -213,7 +202,7 @@ def _apply_followed_ref_save(formula_cell: Any, *, code_cell: Any, code_ref: str
     """Write Python to the referenced code cell; keep ``=PY($A$1; …)`` as a ref."""
     code_cell.setString(new_code)
     if data_binding_text is not None:
-        data_args = parse_data_binding_text(data_binding_text)
+        data_args = data_args_from_binding_text(parsed_parts, data_binding_text)
         old_args = _existing_data_args(parsed_parts)
         # Leave the formula cell alone when only the code changed: save always
         # sends Data, and rewriting =PY($A$1) when the ranges are unchanged gives Err:508.
@@ -274,7 +263,10 @@ def parts_after_save(parsed_parts: PyFormula | None, outcome: dict[str, Any], da
     saved = outcome.get("data_binding", data_binding_text)
     if parsed_parts is None or outcome.get("type") != "saved" or saved is None:
         return parsed_parts
-    args = parse_data_binding_text(saved)
+    args = data_args_from_binding_text(parsed_parts, saved)
+    if "" in args:
+        # Only Data text left alone keeps an empty argument, and parsed_parts already matches that text.
+        return parsed_parts
     return replace(parsed_parts, data_suffix=f";{format_data_binding_text(args)})" if args else ")")
 
 
@@ -315,6 +307,7 @@ def _launch_editor_with_code(ctx: Any, doc: Any, cell: Any, *, initial_code: str
         "data_binding": data_binding,
         "cell_address": label,
         "doc_url": doc_url,
+        "doc_uid": get_runtime_uid(doc),
         "resource": label,
     }
     entry = best_effort(lambda: get_diagnostics_store().latest_for_code(diagnostics_workbook_key(doc), initial_code), "diagnostics lookup for editor markers", None)
@@ -351,8 +344,10 @@ def _open_python_cell_editor_impl(ctx: Any) -> None:
     code_ref: str | None = None
     # Follow =PY($A$1) into A1 (plain code cell). Do not quote the ref on save.
     if parsed_parts is not None and parsed_parts.code_is_ref:
-        followed = _resolve_code_ref_cell(doc, parsed_parts.code)
-        if followed is None:
+        try:
+            followed = resolve_code_ref_cell(doc, cell.getSpreadsheet(), parsed_parts.code)
+        except Exception:
+            log.debug("python_editor: could not resolve code ref %r", parsed_parts.code, exc_info=True)
             msgbox(ctx, product_display_name(ctx), _("Could not open the code cell {0}.").format(parsed_parts.code))
             return
         if not _same_calc_cell(followed, cell):

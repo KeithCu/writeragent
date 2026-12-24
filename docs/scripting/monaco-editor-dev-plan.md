@@ -64,9 +64,9 @@ Every message **except** `ready` includes:
 |--------|--------|---------|
 | `session_id` | Host on `load` (uuid hex); child **echoes** afterward | Routing key. Not reused after `closed`. Same `mode`+`target` on relaunch **reuses** the id (for `run_script`, scoped to the same document; see below). |
 | `mode` | Host | `calc_cell` \| `run_script` \| `init_script` \| `latex` |
-| `target` | Host; child echoes | JSON-safe identity only (no UNO objects): `cell_address`, `script_name`, `script_origin`, `doc_url`, `resource`. Empty keys omitted. |
+| `target` | Host; child echoes | JSON-safe identity only (no UNO objects): `cell_address`, `script_name`, `script_origin`, `doc_url`, `doc_uid`, `resource`. Empty keys omitted. `doc_uid` is the document's RuntimeUID, which keeps two untitled documents (no `doc_url`) apart. |
 
-Callers put identity on `load` (cell A1, script name, init `resource`, LaTeX object name). `run_script_doc` is **popped** before pickle.
+Callers put identity on `load` (cell A1, script name, init `resource`, LaTeX object name), and every caller also sends `doc_uid`. `run_script_doc` is **popped** before pickle.
 
 **Flow:** `launch_monaco_editor` mints or reuses a session, registers `on_save` / `on_closed` in `PersistentEditor.sessions[session_id]`, sends stamped `load`. Reusing the same target clears `pending_load`, `pending_on_save`, and `pending_on_closed`, so a `queue_save_then_load` still in flight cannot fire on a later unrelated save. Child remembers the last `load`’s envelope and stamps `_write_parent`. JS stores `session_id` and ignores `saved`/`error` for a different id. Host `_dispatch_incoming` looks up the id; unknown ids are ignored (not applied to the focused editor). Picker messages with an unknown `session_id` return before `handle_editor_script_message`. A save whose `executor.execute` raises also clears `pending_load`, `pending_on_save`, and `pending_on_closed` and the save token. A failure inside the save callback does not clear them. A requested `save_script` (`requested: true`) that is refused or raises drops the queued load; when it succeeds, any queued `run_script` load re-reads the script before `end_session` and `_activate_load`.
 

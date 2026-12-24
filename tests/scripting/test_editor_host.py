@@ -639,6 +639,7 @@ def test_register_load_session_sets_run_in_flight_from_stop_run(
         "mode": "run_script",
         "script_name": "Alpha",
         "run_script_doc": doc1,
+        "doc_uid": "1",
         "code": "1",
     }
     if url1:
@@ -648,6 +649,7 @@ def test_register_load_session_sets_run_in_flight_from_stop_run(
         "mode": "run_script",
         "script_name": script_name,
         "run_script_doc": doc2,
+        "doc_uid": "1" if same_doc else "2",
         "code": "2",
     }
     if url2:

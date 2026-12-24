@@ -42,7 +42,8 @@ OPENROUTER_CHAT_EXTRA_BLOCKLIST: frozenset[str] = frozenset({"messages", "tools"
 _STREAM_USAGE_PROVIDERS: frozenset[str] = frozenset({"openai", "ollama", "huggingface", "xai", "deepseek"})
 
 OUR_EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
-# Grammar chat_extra only. Not a sidebar value. Means "lowest documented value".
+# Sent only in the grammar worker's chat_extra (proofreading and language
+# detection). Not a sidebar value. Means "lowest documented value".
 LOWEST_SENTINEL = "minimal"
 
 

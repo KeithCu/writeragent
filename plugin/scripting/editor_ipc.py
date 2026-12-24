@@ -87,8 +87,9 @@ CHILD_TO_PARENT_TYPES = frozenset({
     "delete_script",
 })
 
-# Identity keys on every session message (omit empties).
-_TARGET_KEYS = ("cell_address", "script_name", "script_origin", "doc_url", "resource")
+# Identity keys on every session message (omit empties). doc_uid is the document's RuntimeUID:
+# untitled documents have no doc_url, so only doc_uid tells two of them apart.
+_TARGET_KEYS = ("cell_address", "script_name", "script_origin", "doc_url", "doc_uid", "resource")
 
 # Top-level load names that fill a target key when the nested target omitted
 # it. First non-empty stripped str wins. selected_script_name is before
@@ -206,7 +207,7 @@ def target_identity_key(mode: str, target: Mapping[str, str] | None) -> tuple[st
     t = normalize_target(target)
     # Built from _TARGET_KEYS so every identity field is in the key; without
     # script_origin a user script and a document script of the same name would
-    # share a session.
+    # share a session, and without doc_uid two untitled documents would.
     return (mode, *(t.get(key, "") for key in _TARGET_KEYS))
 
 

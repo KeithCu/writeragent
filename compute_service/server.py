@@ -47,11 +47,11 @@ from compute_service.wsgi_server import (
     WSGIDualStackServer,
     admission_permits,
     listener_thread_count,
-    parse_content_length,
     request_conn,
     results_poll_permits,
 )
 from plugin.framework.child_runtime import Deadline
+from plugin.framework.http_server import parse_content_length
 from compute_service.json_forward import (
     CellsResultsRequest,
     CellsSyncRequest,

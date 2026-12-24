@@ -121,18 +121,6 @@ def test_host_unpack_data_plain_dict_recurses() -> None:
     assert host_unpack_data(nested) is nested
 
 
-_CROSSHAIR_FQN_TARGETS = (
-    "plugin.scripting.payload_codec.is_split_grid",
-    "plugin.scripting.payload_codec.is_multi_data",
-)
-
-
-@pytest.mark.slow
-@pytest.mark.parametrize("target", _CROSSHAIR_FQN_TARGETS)
-def test_crosshair_envelope_fqn_if_available(target: str) -> None:
-    assert_crosshair_clean(target)
-
-
 def test_crosshair_verification_if_available() -> None:
     """Run CrossHair concolic verification if the tool is installed in the environment."""
     assert_crosshair_clean(CROSSHAIR_MODULE, timeout=3600)

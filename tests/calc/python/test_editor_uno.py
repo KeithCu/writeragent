@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import unittest
 
+from com.sun.star.container import NoSuchElementException
+
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
 
@@ -16,8 +18,9 @@ from plugin.tests.testing_utils import with_native_doc
 @with_native_doc("calc")
 def test_follow_ref_save_writes_code_cell_keeps_absolute_ref(ctx, doc):
     """Live Calc must keep $A$1 after follow-ref save (format_py_data_range strips $)."""
-    from plugin.calc.python.editor import apply_cell_save, _resolve_code_ref_cell
+    from plugin.calc.python.editor import apply_cell_save
     from plugin.calc.python.formula_edit import PyFormula, py_code_arg_is_cell_ref
+    from plugin.calc.python.formula_locator_cache import resolve_code_ref_cell
 
     sheet = doc.getSheets().getByIndex(0)
     code_cell = sheet.getCellByPosition(0, 0)
@@ -32,7 +35,7 @@ def test_follow_ref_save_writes_code_cell_keeps_absolute_ref(ctx, doc):
     assert parts is not None, stored
     assert py_code_arg_is_cell_ref(parts.code), parts.code
 
-    resolved = _resolve_code_ref_cell(doc, parts.code)
+    resolved = resolve_code_ref_cell(doc, sheet, parts.code)
     assert resolved is not None
     addr = resolved.getCellAddress()
     assert int(addr.Column) == 0 and int(addr.Row) == 0
@@ -149,8 +152,8 @@ def _follow_save_live(doc, formula_cell, code_cell, new_code, data_binding_text)
 @with_native_doc("calc")
 def test_follow_sheet_qualified_refs(ctx, doc):
     """Sheet2.A1 vs Sheet1.A1 must not collapse; quoted sheet names resolve; missing sheets do not."""
-    from plugin.calc.python.editor import _resolve_code_ref_cell
     from plugin.calc.python.formula_edit import PyFormula, py_code_arg_is_cell_ref
+    from plugin.calc.python.formula_locator_cache import resolve_code_ref_cell
 
     sheets = doc.getSheets()
     if not sheets.hasByName("Sheet2"):
@@ -166,7 +169,7 @@ def test_follow_sheet_qualified_refs(ctx, doc):
     code_a1.setString("result = 7")
     formula_a1.setFormula("=PY(Sheet2.A1)")
     _unused_stored, parts, after = _follow_save_live(doc, formula_a1, code_a1, "result = 8", "")
-    resolved = _resolve_code_ref_cell(doc, parts.code)
+    resolved = resolve_code_ref_cell(doc, sheet1, parts.code)
     assert resolved is not None
     assert _addr_tuple(resolved) == _addr_tuple(code_a1)
     assert _addr_tuple(resolved) != _addr_tuple(formula_a1)
@@ -184,7 +187,7 @@ def test_follow_sheet_qualified_refs(ctx, doc):
     _unused_stored, quoted_parts, quoted_after = _follow_save_live(
         doc, formula_b1, code_b2, "result = 4", "D1:D1"
     )
-    resolved_b2 = _resolve_code_ref_cell(doc, quoted_parts.code)
+    resolved_b2 = resolve_code_ref_cell(doc, sheet1, quoted_parts.code)
     assert resolved_b2 is not None
     assert _addr_tuple(resolved_b2) == _addr_tuple(code_b2)
     assert code_b2.getString() == "result = 4"
@@ -192,7 +195,12 @@ def test_follow_sheet_qualified_refs(ctx, doc):
     assert "D1" in quoted_after
     assert quoted_after.count(")") == 1
 
-    assert _resolve_code_ref_cell(doc, "Missing.A1") is None
+    try:
+        resolve_code_ref_cell(doc, sheet1, "Missing.A1")
+    except NoSuchElementException:
+        pass
+    else:
+        raise AssertionError("a missing sheet must raise")
 
 
 @native_test

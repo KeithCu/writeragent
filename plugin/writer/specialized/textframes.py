@@ -26,7 +26,7 @@ from typing import Any
 from com.sun.star.awt import Size
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_FRAME, AT_PAGE, AT_PARAGRAPH
 
-from plugin.doc.text_helpers import TrackedDeletions, get_string_without_tracked_deletions
+from plugin.doc.text_helpers import TrackedDeletions, get_string_without_tracked_deletions, normalize_linebreaks
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.doc.visual_helpers import anchor_type_index, mm_to_unit
 from plugin.framework.errors import make_tool_error
@@ -316,7 +316,8 @@ class FrameInsert(ToolWriterTextFramesBase):
 
     def execute(self, ctx: Any, **kwargs: Any) -> dict[str, Any]:
         frame_name = kwargs.get("name")
-        text = kwargs.get("text") or ""
+        # Writer's insertString writes a raw \r\n as two breaks: a new paragraph, then a line break.
+        text = normalize_linebreaks(kwargs.get("text"))
         width_mm = kwargs["width_mm"]
         height_mm = kwargs["height_mm"]
         anchor_type = kwargs["anchor_type"]

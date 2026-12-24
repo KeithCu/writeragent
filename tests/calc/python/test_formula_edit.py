@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import ast
-import io
 
 import deal
 import pytest
@@ -38,8 +37,8 @@ from plugin.calc.python.formula_edit import (
 from plugin.calc.spreadsheet_import.preprocess import normalize_lo_formula_for_parse
 from plugin.framework.deal_shim import DEAL_MAX_CELL_REF, DEAL_MAX_SHAPE_DIM, DEAL_MAX_SOURCE
 from plugin.framework.text_tokens import utf16_units
-from tests.harness.crosshair import CROSSHAIR_ERROR_RE, find_crosshair
-from tests.harness.strip_bundle import deal_pre_present, expect_pre_or_body, skip_if_release_build
+from tests.harness.crosshair import assert_crosshair_clean
+from tests.harness.strip_bundle import deal_pre_present, expect_pre_or_body
 from tests.harness.vhs_budget import vhs_max_examples
 
 
@@ -425,6 +424,57 @@ def test_format_py_and_excel_data_range_real_sheets():
     assert build_data_suffix(["'My Sheet'.A1"]) == ";'My Sheet'.A1)"
     assert build_data_suffix(["Sheet!A1"], separator=",") == ",Sheet!A1)"
     assert build_data_suffix(["My Sheet.A1"], separator=",") == ",'My Sheet'!A1)"
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        ";1.5)",
+        ";INDEX(Code.A1:A9;2))",
+        ";SUM(1.5;Code.A1))",
+        ";A1&Code.B1)",
+        ";A1-Code.B1)",
+        ";Q1-Budget.A1)",
+        ";A1-$Code.B1)",
+        ";A1-'My Sheet'.B1)",
+        ";A1-$'My-Long Sheet'.B1)",
+        ";-'My Sheet'.A1)",
+        ";A1-B1-Code.C1)",
+        ";ABS(A1)-Code.B1)",
+        ";ABS(A1-B1)&Code.C1)",
+        ";\"a&b\"&Code.A1)",
+        ";\"x\"&'My Sheet'.A1)",
+        ";Code.A1:A9*2)",
+        ";;A1)",
+        ";A1;;B1)",
+        ";Sheet1.A1:B2)",
+        ";'My Sheet'.A1)",
+        ";$Sheet1.$A$1:$B$2;'P&L'.F:F)",
+    ],
+)
+def test_data_args_survive_a_rebuild_unchanged(suffix):
+    """Only a whole sheet-qualified range is re-quoted, and every argument keeps its position."""
+    formula = f'=PY("d"{suffix}'
+    parts = PyFormula.parse(formula)
+    assert parts is not None
+    assert PyFormula.compose(parts.code, parts.data_args()) == formula
+
+
+@pytest.mark.parametrize(
+    ("typed", "expected"),
+    [
+        ("Budget (2).A1:B2", "'Budget (2)'.A1:B2"),
+        ("My-Sheet.A:B", "'My-Sheet'.A:B"),
+        ("2024-Budget.A1", "'2024-Budget'.A1"),
+        ("P&L.A1:B2", "'P&L'.A1:B2"),
+        ("P&L!A1", "'P&L'.A1"),
+        ("R&D.A1", "'R&D'.A1"),
+        ("My Sheet.Total", "'My Sheet'.Total"),
+        ("My Sheet.Umsätze", "'My Sheet'.Umsätze"),
+    ],
+)
+def test_typed_sheet_name_is_still_quoted(typed, expected):
+    assert format_py_data_range(typed) == expected
 
 
 def test_rebuild_python_formula_with_data():
@@ -859,25 +909,4 @@ def test_format_data_binding_display_keeps_argument_parentheses(suffix: str, exp
 @pytest.mark.slow
 @pytest.mark.parametrize("target", _CROSSHAIR_TARGETS)
 def test_crosshair_formula_edit_fqn_if_available(target: str) -> None:
-    skip_if_release_build("scripts/ not in stripped release tree")
-    crosshair_path = find_crosshair()
-    if not crosshair_path:
-        pytest.skip("CrossHair concolic execution engine is not installed.")
-    from scripts.crosshair_stream import run_crosshair
-
-    buf = io.StringIO()
-    exit_code, _stats = run_crosshair(
-        "check",
-        ["-v", "--report_all", target],
-        mode="check",
-        raw=True,
-        quiet=False,
-        out=buf,
-        timeout_sec=300,
-    )
-    combined = buf.getvalue().strip()
-    print(f"CrossHair output ({target}):\n{combined}")
-    errors = [line for line in combined.splitlines() if CROSSHAIR_ERROR_RE.search(line)]
-    assert not errors, "CrossHair counterexamples found:\n" + "\n".join(errors)
-    if exit_code == 2:
-        pytest.fail(f"CrossHair internal error (exit 2):\n{combined}")
+    assert_crosshair_clean(target)

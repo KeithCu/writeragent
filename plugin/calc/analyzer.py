@@ -25,9 +25,8 @@ from typing import Any, Sequence
 
 from plugin.framework.constants import CHAT_DOCUMENT_CONTEXT_MAX_CHARS, truncate_chat_context
 from plugin.framework.errors import (
-    DocumentDisposedError,
     UnoObjectError,
-    is_disposal,
+    reraise_if_disposed,
     uno_read,
 )
 from plugin.framework.thread_guard import main_thread_only
@@ -228,20 +227,14 @@ def get_calc_context_for_chat(
                         ctx_str += "Selection Content (CSV-like):\n"
                         for row in cells:
                             ctx_str += ", ".join([str(c["value"]) if c["value"] is not None else "" for c in row]) + "\n"
-            except DocumentDisposedError:
-                raise
             except Exception as exc:
-                if is_disposal(exc):
-                    raise DocumentDisposedError("Calc document disposed during selection read", object_type="calc") from exc
+                reraise_if_disposed(exc, "Calc document disposed during selection read", object_type="calc")
                 log.debug("Failed to read Calc selection context: %s", exc)
         else:
             ctx_str += "Selection omitted: the selection belongs to the internal active tab, not the inspected sheet.\n"
 
         return truncate_chat_context(ctx_str, max_context)
-    except DocumentDisposedError:
-        raise
     except Exception as exc:
-        if is_disposal(exc):
-            raise DocumentDisposedError("Calc document disposed", object_type="calc") from exc
+        reraise_if_disposed(exc, "Calc document disposed", object_type="calc")
         log.exception("get_calc_context_for_chat error: %s", exc)
         return "[Unable to read Calc spreadsheet context. The document may be locked or initializing.]"

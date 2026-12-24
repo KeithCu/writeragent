@@ -137,7 +137,7 @@ Keep `next_state` pure and keep the queue. Generalize "one tool in flight" to "a
 ### 4.6 Limits and shared resources
 
 - **Cap.** Reuse `chatbot.deep_research_concurrency` (default 2, max 5, `module.yaml:160-168`) as the group cap rather than adding a key, and widen its helper text. Remaining calls simply form the next group.
-- **Local single-slot servers.** Sub-agent requests do not take `llm_request_lane`, so two concurrent researches against llama.cpp or Ollama queue at the server (and can hit the 120 s `request_timeout` while waiting behind a sibling's long reply). Implemented: `research_group_cap(get_current_endpoint())` at each `NEXT_TOOL` dispatch forces the chat group cap to 1 when the current configured endpoint is local (`is_local_host(get_url_hostname(endpoint))`).
+- **Local single-slot servers.** Sub-agent requests do not take `llm_request_lane`, so two concurrent researches against llama.cpp or Ollama queue at the server (and can hit the 120 s `request_timeout` while waiting behind a sibling's long reply). Implemented: `research_group_cap(get_current_endpoint())` at each `NEXT_TOOL` dispatch forces the chat group cap to 1 when the current configured endpoint is local: `is_local_host(...)` accepts its host, the host is a name without a dot, or it ends in a local-network suffix (`_LOCAL_NETWORK_SUFFIXES`: `.lan`, `.home`, `.home.arpa`, `.internal`, `.localdomain`).
 - **Browser.** Two runs share one local browser through `LocalBrowserRefCount`; this is the Deep Research path.
 - **Rate limits.** Remote providers may return 429 sooner with two sub-agents; the transport's retry budget already handles 429.
 

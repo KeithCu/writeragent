@@ -36,6 +36,7 @@ from plugin.doc.text_helpers import (
     iter_elements_limited,
     iter_portions,
     keep_style_alive,
+    normalize_linebreaks,
     record_walk_cap,
     visible_range_text,
     walk_cap_warning,
@@ -1427,7 +1428,8 @@ class PageReplaceHeaderFooterText(ToolWriterPageBase):
         style_name = kwargs["style"]
         region = kwargs["region"]
         old_content = kwargs["old_content"]
-        new_text = kwargs["content"]
+        # Writer's setString writes a raw \r\n as two breaks: a new paragraph, then a line break.
+        new_text = normalize_linebreaks(kwargs["content"])
         if old_content == "":
             return self._tool_error("old_content must be a non-empty string.")
         if _OPAQUE_CURSOR_STEP in old_content:
