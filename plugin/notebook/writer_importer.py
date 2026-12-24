@@ -43,7 +43,7 @@ from plugin.doc.compound_undo import ControllerLock
 from plugin.doc.text_helpers import clear_direct_numbering, iter_elements_limited, keep_style_alive
 from plugin.doc.visual_helpers import mm_to_units
 from plugin.framework.errors import best_effort, reraise_if_disposed, uno_read
-from plugin.framework.url_utils import normalize_file_url, path_from_file_url
+from plugin.framework.url_utils import is_http_url, normalize_file_url, path_from_file_url
 from plugin.notebook import notebook_controls
 from plugin.notebook.cell_registry import (
     NotebookDocState,
@@ -1347,8 +1347,7 @@ def _resolve_markdown_image(src: str, notebook_dir: str | None, *, budget: _Remo
     cleaned = _split_markdown_image_src(src)
     if not cleaned:
         return None
-    cleaned_lower = cleaned.lower()
-    if cleaned_lower.startswith(("http://", "https://")):
+    if is_http_url(cleaned):
         timeout = budget.allow()
         if timeout is None:
             return None
@@ -1356,7 +1355,7 @@ def _resolve_markdown_image(src: str, notebook_dir: str | None, *, budget: _Remo
         if raw is not None:
             return (raw, cleaned.split("?", 1)[0])
         return None
-    if cleaned_lower.startswith("file:"):
+    if cleaned.lower().startswith("file:"):
         candidates = [_file_url_to_local_path(cleaned)]
     else:
         unquoted = unquote(cleaned)
