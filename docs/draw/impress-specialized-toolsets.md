@@ -229,7 +229,7 @@ These are **two different problems**. The old “Forms ✅ Complete” row only 
 
 - Descriptions name Writer, Calc, **and Draw/Impress**.
 - `form_list_controls` / `form_edit_control` / `form_delete_control` address by **name** (index remains). Optional `page` on Draw/Impress.
-- List/edit expose checkbox/radio **State** (0/1/2). When `index` is omitted, `name` is the lookup; `new_name` renames. `index` + `name` still means rename (older callers).
+- List/edit expose checkbox/radio **State** (0/1/2). Edit `text` stores a date field's `Date` (reported as ISO `date`, also in `shape_get_tree`) and selects a list box item by label or 0-based index (reported as `selected` / `selected_labels`). When `index` is omitted, `name` is the lookup; `new_name` renames. `index` + `name` still means rename (older callers).
 - Shared registration stays `ToolWriterFormBase` ∪ `ToolDrawFormBase`. No Draw-only fork.
 - `form_create` and `form_generate` return `status: error` (per-field payloads in `details.results`) when any field fails. A finished batch stays `status: ok`. Draw/Impress `form_create` / `form_generate` stack by field `page` (active page if omitted); fields on one page share Y. Calc ignores `page`.
 - Calc label and spacer text is appended only to an empty or text cell. A formula or number in the active cell is not passed through `getString()` + `setString()`, which would replace it with literal text.

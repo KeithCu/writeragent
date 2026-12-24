@@ -1065,3 +1065,129 @@ def test_form_edit_control_state_accepts_string_and_bool(state, expected):
         res = tool.execute(ctx, **prep.kwargs)
     assert res["status"] == "ok"
     assert model.State == expected
+
+
+class _FakeControl:
+    """Form model stub that supports exactly one component service."""
+
+    def __init__(self, service, **props):
+        self._service = f"com.sun.star.form.component.{service}"
+        self.Name = "ctrl"
+        for key, value in props.items():
+            setattr(self, key, value)
+
+    def supportsService(self, service):
+        return service == self._service
+
+    def setPropertyValue(self, name, value):
+        setattr(self, name, value)
+
+
+def _run_on_control(tool, model, **args):
+    """Run *tool* on a page holding *model*, with arguments coerced and validated as in a real call."""
+    from plugin.framework.tool import prepare_tool_call
+
+    doc = MagicMock()
+    doc.getUndoManager.return_value.isLocked.return_value = False
+    shape = MagicMock()
+    shape.getShapeType.return_value = "com.sun.star.drawing.ControlShape"
+    shape.Name = "ctrl"
+    shape.Control = model
+    dp = MagicMock()
+    dp.getCount.return_value = 1
+    dp.getByIndex.return_value = shape
+    ctx = SimpleNamespace(doc=doc, doc_type="writer", caller=None)
+    prep = prepare_tool_call(tool, ctx, tool.name, args)
+    assert prep.error is None, prep.error
+    with patch("plugin.writer.specialized.forms._resolve_form_page", return_value=dp):
+        return tool.execute(ctx, **prep.kwargs)
+
+
+def _listbox(items=("Low", "Medium", "High"), selected=(0,)):
+    return _FakeControl("ListBox", StringItemList=items, SelectedItems=selected)
+
+
+@pytest.mark.parametrize(
+    ("items", "text", "selected"),
+    [
+        (("Low", "Medium", "High"), "Medium", (1,)),
+        (("Low", "Medium", "High"), " mEDIUM ", (1,)),
+        (("Low", "Medium", "High"), 2, (2,)),
+        (("Low", "Medium", "High"), "2", (2,)),
+        (("low", "Low"), "Low", (1,)),
+        (("3", "2", "1"), "2", (1,)),
+        (("Low", "Medium", "High"), "", ()),
+        (("Low", "", "High"), "", (1,)),
+    ],
+)
+def test_form_edit_control_selects_listbox_item(items, text, selected):
+    model = _listbox(items)
+    res = _run_on_control(FormEditControl(), model, name="ctrl", text=text)
+    assert res["status"] == "ok", res
+    assert model.SelectedItems == selected
+    assert res["selected"] == list(selected)
+    assert res["selected_labels"] == [items[i] for i in selected]
+
+
+@pytest.mark.parametrize("text", ["Severe", 3, "3", -1, "²"])
+def test_form_edit_control_bad_listbox_value_lists_items(text):
+    model = _listbox()
+    res = _run_on_control(FormEditControl(), model, name="ctrl", new_name="renamed", text=text)
+    assert res["status"] == "error"
+    assert "['Low', 'Medium', 'High']" in res["message"]
+    assert model.SelectedItems == (0,)
+    assert model.Name == "ctrl"
+
+
+def test_listbox_selection_refuses_bool():
+    from plugin.writer.specialized.forms import _listbox_selection
+
+    _selection, err = _listbox_selection(["Low", "Medium"], True)
+    assert err is not None
+    assert "['Low', 'Medium']" in err["message"]
+
+
+@pytest.mark.parametrize("text", ["2027-01-15", "15.01.2027"])
+def test_form_edit_control_stores_date(text):
+    model = _FakeControl("DateField", Date=None, Text="")
+    with patch("plugin.writer.specialized.forms.uno.createUnoStruct", lambda _name: SimpleNamespace()):
+        res = _run_on_control(FormEditControl(), model, name="ctrl", text=text)
+    assert res["status"] == "ok", res
+    assert (model.Date.Year, model.Date.Month, model.Date.Day) == (2027, 1, 15)
+    assert model.Text == ""
+    assert res["date"] == "2027-01-15"
+    assert "text" not in res
+
+
+@pytest.mark.parametrize("text", ["next Friday", "2027-02-30", 20270115])
+def test_form_edit_control_invalid_date_keeps_stored_date(text):
+    stored = SimpleNamespace(Year=2026, Month=8, Day=5)
+    model = _FakeControl("DateField", Date=stored, Text="")
+    res = _run_on_control(FormEditControl(), model, name="ctrl", new_name="renamed", text=text)
+    assert res["status"] == "error"
+    assert "as a date" in res["message"]
+    assert model.Date is stored
+    assert model.Text == ""
+    assert model.Name == "ctrl"
+
+
+def test_form_list_controls_reports_stored_date_not_view_text():
+    model = _FakeControl("DateField", Date=SimpleNamespace(Year=2026, Month=8, Day=5), Text="view text")
+    control = _run_on_control(FormListControls(), model)["controls"][0]
+    assert control["date"] == "2026-08-05"
+    assert "text" not in control
+
+    model.Date = None
+    control = _run_on_control(FormListControls(), model)["controls"][0]
+    assert "date" not in control
+    assert "text" not in control
+
+
+@pytest.mark.parametrize(("text", "stored"), [("Acme", "Acme"), (42, "42")])
+def test_form_edit_control_text_field_sets_text(text, stored):
+    """The text parameter also accepts integers for list boxes; a text field still stores a string."""
+    model = _FakeControl("TextField", Text="old")
+    res = _run_on_control(FormEditControl(), model, name="ctrl", text=text)
+    assert res["status"] == "ok", res
+    assert model.Text == stored
+    assert res["text"] == stored

@@ -174,6 +174,40 @@ def _parse_date_default_value(raw: str) -> tuple[int, int, int] | None:
     return None
 
 
+def _uno_date(year: int, month: int, day: int) -> Any:
+    d_struct = cast("Any", uno.createUnoStruct("com.sun.star.util.Date"))
+    d_struct.Year = year
+    d_struct.Month = month
+    d_struct.Day = day
+    return d_struct
+
+
+def _listbox_selection(items: list[str], raw: Any) -> tuple[tuple[int, ...], dict[str, Any] | None]:
+    """``SelectedItems`` value for *raw*, or an error payload that lists *items*.
+
+    A string matches an item label (exact, then ignoring case and outer
+    whitespace) before it is read as a 0-based index, so a label such as "2"
+    stays selectable. A blank string that is not an item clears the selection.
+    """
+    if isinstance(raw, bool):
+        return (), make_tool_error(f"Could not interpret {raw!r} as a list box item (items: {items}).")
+    if isinstance(raw, str):
+        if raw in items:
+            return (items.index(raw),), None
+        wanted = raw.strip().casefold()
+        folded = [item.strip().casefold() for item in items]
+        if wanted in folded:
+            return (folded.index(wanted),), None
+        if not wanted:
+            return (), None
+        if not wanted.isdecimal():
+            return (), make_tool_error(f"List box has no item {raw!r} (items: {items}).")
+    idx = int(raw)
+    if not 0 <= idx < len(items):
+        return (), make_tool_error(f"List box index {idx} is out of range (items: {items}).")
+    return (idx,), None
+
+
 def _items_or_error(kwargs: dict[str, Any]) -> tuple[list[str] | None, dict[str, Any] | None]:
     if "items" in kwargs and kwargs["items"] is not None:
         coerced_items = _coerce_items(kwargs["items"])
@@ -495,11 +529,7 @@ def _create_control(
         if control_type == "date" and date_val is not None:
             # DateField declares DefaultDate as util::Date (forms/source/component/Date.cxx
             # ODateModel::describeFixedProperties) and Date comes from UnoControlDateFieldModel.idl.
-            year, month, day = date_val
-            d_struct = cast("Any", uno.createUnoStruct("com.sun.star.util.Date"))
-            d_struct.Year = year
-            d_struct.Month = month
-            d_struct.Day = day
+            d_struct = _uno_date(*date_val)
             model.Date = d_struct
             model.DefaultDate = d_struct
 
@@ -847,7 +877,7 @@ class FormListControls(ToolWriterFormBase):
 
     name: str | None = "form_list_controls"
     description: str = (
-        "List live form widgets (ControlShapes) with name, type, current text/State, and draw-page index "
+        "List live form widgets (ControlShapes) with name, type, current text/date/State, and draw-page index "
         "so you can edit or delete by name. Writer: document draw page. Calc: active sheet only. "
         "Draw/Impress: active page, or page= for a specific slide. Index is the draw-page shape index — "
         "it shifts when non-controls sit between widgets; prefer name."
@@ -872,7 +902,7 @@ class FormListControls(ToolWriterFormBase):
                     info = {"index": i, "name": ctrl_name, "type": snap.get("type", "unknown")}
                     if model_name and ctrl_name != model_name:
                         info["group_name"] = model_name
-                    for k in ("label", "text", "state", "items", "selected"):
+                    for k in ("label", "text", "date", "state", "items", "selected"):
                         if k in snap:
                             info[k] = snap[k]
 
@@ -902,7 +932,9 @@ class FormEditControl(ToolWriterFormBase):
     name: str | None = "form_edit_control"
     description: str = (
         "Edit a live form widget by name (preferred) or draw-page index from form_list_controls. "
-        "Set checkbox/radio State (0/1/2 or yes/no) and text-field Text. Writer/Calc/Draw/Impress. "
+        "Set checkbox/radio State (0/1/2 or yes/no) and text-field Text. For a date field, text is the date "
+        "(YYYY-MM-DD or DD.MM.YYYY). For a list box, text is the label of the one item to select, or its "
+        "0-based index. Blank text clears either. Writer/Calc/Draw/Impress. "
         "When index is omitted, name looks up the control; use new_name to rename. "
         "When index is passed, name still renames (older callers)."
     )
@@ -914,7 +946,10 @@ class FormEditControl(ToolWriterFormBase):
             "new_name": {"type": "string", "description": "Rename the control (use this when looking up by name)."},
             "group_name": {"type": "string", "description": "Group name for radio buttons (mutually exclusive in the same group)."},
             "label": {"type": "string", "description": "New label text."},
-            "text": {"type": "string", "description": "New text value (for text fields)."},
+            "text": {
+                "type": ["string", "integer"],
+                "description": "New text value (for text fields); the date for a date field (YYYY-MM-DD or DD.MM.YYYY); the item label or 0-based index to select for a list box.",
+            },
             "state": {"type": ["integer", "string", "boolean"], "description": "Checkbox/radio State: 0 unchecked, 1 checked, 2 indeterminate (yes/no/checked strings also accepted)."},
             "items": _items_property("New item list (for comboboxes or list boxes)."),
             "x": {"type": "integer"},
@@ -933,11 +968,13 @@ class FormEditControl(ToolWriterFormBase):
 
         model = shape.Control
         ctrl_type = readable_control_type(model)
+        is_date = ctrl_type == "date"
+        is_listbox = ctrl_type == "listbox"
 
         # Refuse unsupported properties before mutating anything.
         if "label" in kwargs and not hasattr(model, "Label"):
             return self._tool_error(f"{ctrl_type} control has no label.")
-        if "text" in kwargs and not hasattr(model, "Text"):
+        if "text" in kwargs and not is_listbox and not hasattr(model, "Text"):
             return self._tool_error(f"{ctrl_type} control has no text.")
         if "items" in kwargs and not hasattr(model, "StringItemList"):
             return self._tool_error(f"{ctrl_type} control has no items.")
@@ -945,6 +982,21 @@ class FormEditControl(ToolWriterFormBase):
         coerced_items, items_err = _items_or_error(kwargs)
         if items_err:
             return items_err
+
+        new_date: Any = None
+        new_selection: tuple[int, ...] = ()
+        if "text" in kwargs:
+            text = kwargs["text"]
+            if is_date and str(text).strip():
+                date_parts = _parse_date_default_value(str(text))
+                if date_parts is None:
+                    return self._tool_error(f"Could not interpret {text!r} as a date; expected DD.MM.YYYY or YYYY-MM-DD.")
+                new_date = _uno_date(*date_parts)
+            elif is_listbox:
+                items = coerced_items if coerced_items is not None else list(model.StringItemList)
+                new_selection, selection_err = _listbox_selection(items, text)
+                if selection_err:
+                    return selection_err
 
         if "state" in kwargs:
             if not hasattr(model, "State"):
@@ -973,11 +1025,20 @@ class FormEditControl(ToolWriterFormBase):
             if "label" in kwargs:
                 model.Label = kwargs["label"]
             if "text" in kwargs:
-                model.Text = kwargs["text"]
+                if is_date:
+                    # PyUNO refuses None through attribute assignment (model.Date = None raises
+                    # CannotConvertException); setPropertyValue accepts it and clears the date.
+                    model.setPropertyValue("Date", new_date)
+                elif not is_listbox:
+                    model.Text = str(kwargs["text"])
             if coerced_state is not None:
                 model.State = coerced_state
             if coerced_items is not None:
                 model.StringItemList = tuple(coerced_items)
+            if is_listbox and "text" in kwargs:
+                # Last: setting StringItemList resets SelectedItems
+                # (UnoControlListBoxModel::setFastPropertyValue_NoBroadcast, toolkit/source/controls/unocontrols.cxx).
+                model.SelectedItems = new_selection
 
             if any(k in kwargs for k in ("x", "y")):
                 pos = shape.getPosition()
@@ -998,7 +1059,9 @@ class FormEditControl(ToolWriterFormBase):
             return batch_err
 
         snap = control_snapshot(model)
-        values: dict[str, Any] = {k: snap[k] for k in ("text", "state", "selected") if k in snap}
+        values: dict[str, Any] = {k: snap[k] for k in ("text", "date", "state", "selected") if k in snap}
+        if is_listbox:
+            values["selected_labels"] = [snap["items"][i] for i in snap["selected"]]
         ctrl_name = _preferred_control_name(shape)
         out: dict[str, Any] = {
             "status": "ok",
