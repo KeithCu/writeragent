@@ -624,6 +624,30 @@ def test_write_empty_cell_does_not_bridge_disagreeing_format_runs(ctx, doc):
 
 @native_test
 @with_native_doc("calc")
+def test_write_kept_blank_bridges_matching_date_format_runs(ctx, doc):
+    """S25: apply | kept blank | apply still bridges the date format across the already-blank cell."""
+    active_sheet = doc.getCurrentController().getActiveSheet()
+    left = active_sheet.getCellByPosition(0, 35)  # A36
+    mid = active_sheet.getCellByPosition(1, 35)  # B36
+    right = active_sheet.getCellByPosition(2, 35)  # C36
+    for cell in (left, mid, right):
+        cell.setPropertyValue("NumberFormat", 0)
+
+    res = _execute_calc_tool(
+        doc, ctx,
+        "write_range",
+        {"range": ["A36:C36"], "values": [["2026-01-01", None, "2026-01-03"]]},
+    )
+    assert res.get("status") == "ok", res
+    left_key = int(left.getPropertyValue("NumberFormat"))
+    mid_key = int(mid.getPropertyValue("NumberFormat"))
+    right_key = int(right.getPropertyValue("NumberFormat"))
+    assert left_key != 0 and left_key == right_key
+    assert mid_key == left_key, f"kept blank cell did not bridge S25 date format: {mid_key} != {left_key}"
+
+
+@native_test
+@with_native_doc("calc")
 def test_write_invalid_calendar_day_falls_back_to_text_with_s29_restore(ctx, doc):
     """Gate accepts 2026-02-30 shape; Calc NotNumericException → text + S29 restore."""
     active_sheet = doc.getCurrentController().getActiveSheet()

@@ -480,7 +480,7 @@ def test_data_text_write_uses_setstring_and_keeps_numbers():
     assert cells[(1, 0)].setString.call_args[0][0] == "'x"
     cells[(0, 0)].setFormula.assert_not_called()
     cells[(1, 0)].setFormula.assert_not_called()
-    cells[(2, 0)].setFormula.assert_not_called()
+    assert (2, 0) not in cells
     row_data = list(cell_range.setDataArray.call_args[0][0][0])
     assert row_data == ["", "", 42.0]
 
@@ -1889,6 +1889,16 @@ def test_cell_unchanged_rules() -> None:
     assert _cell_unchanged("''90s", apos_text) is True
     assert _cell_unchanged("'90s", apos_text) is False
 
+    # =PY cells retry on Calc error (None), #SPILL!, or failed-run text; succeeding =PY stays unchanged.
+    py_formula = '=PY("result = 1")'
+    assert _cell_unchanged(py_formula, {"type": "formula", "value": 1.0, "formula": py_formula}) is True
+    assert _cell_unchanged(py_formula, {"type": "formula", "value": None, "formula": py_formula}) is False
+    assert _cell_unchanged(py_formula, {"type": "formula", "value": "#SPILL!", "formula": py_formula}) is False
+    assert _cell_unchanged(
+        py_formula,
+        {"type": "formula", "value": "Error: Python venv not found. Open Settings → Python.", "formula": py_formula},
+    ) is False
+
 
 def test_changed_rects_coalesces_runs() -> None:
     from plugin.calc.manipulator import _changed_rects
@@ -1899,6 +1909,25 @@ def test_changed_rects_coalesces_runs() -> None:
         [True, False, False, False],
     ]
     assert sorted(_changed_rects(mask)) == [(0, 1, 1, 2), (2, 2, 0, 0)]
+
+    # 16,000 alternating changed/unchanged numeric rows coalesce into one rectangle when bridged.
+    alt_changed = [[r % 2 == 0] for r in range(16_000)]
+    alt_bridge = [[r % 2 == 1] for r in range(16_000)]
+    assert _changed_rects(alt_changed, alt_bridge) == [(0, 15_998, 0, 0)]
+
+    # Unchanged non-bridgeable cell (e.g. text or commented number) still splits rectangles,
+    # and a bridge-only column with no changed cells is dropped.
+    split_changed = [
+        [True, False, False],
+        [False, False, False],
+        [True, False, False],
+    ]
+    split_bridge = [
+        [False, False, True],
+        [False, False, True],
+        [False, False, True],
+    ]
+    assert sorted(_changed_rects(split_changed, split_bridge)) == [(0, 0, 0, 0), (2, 2, 0, 0)]
 
 
 def test_commit_write_skips_comparison_above_python_data_cell_limit() -> None:
@@ -1925,7 +1954,10 @@ def test_commit_write_skips_comparison_above_python_data_cell_limit() -> None:
 
 
 def test_commit_writes_only_changed_runs_and_keeps_annotated_cells_out_of_setdataarray() -> None:
+    from plugin.calc.manipulator import _CellWrite
+
     sheet = MagicMock()
+    sheet.isProtected.return_value = False
     full_range = MagicMock()
     sub_range = MagicMock()
     ann_addr = SimpleNamespace(StartColumn=0, EndColumn=0, StartRow=0, EndRow=0)
@@ -1942,11 +1974,45 @@ def test_commit_writes_only_changed_runs_and_keeps_annotated_cells_out_of_setdat
     sheet.getCellByPosition.side_effect = lambda c, r: cells.setdefault((c, r), MagicMock())
 
     manip = CellManipulator(MagicMock())
-    metas = manip.plan_writes([5, "six", "same"], None, 0, unchanged=[False, False, True])
-    manip.commit(sheet, (0, 0), (2, 0), metas, MagicMock(), existing_empty=set())
+    metas = manip.plan_writes([5, "six", "same"], None, 0, kept=[None, None, _CellWrite("", "", "keep", None, None)])
+    manip.commit(sheet, (0, 0), (2, 0), metas, MagicMock())
 
     # A1 has a comment -> setValue; B1 has no comment -> setDataArray on B1 only; C1 unchanged -> untouched.
     cells[(0, 0)].setValue.assert_called_once_with(5.0)
     full_range.setDataArray.assert_not_called()
     sub_range.setDataArray.assert_called_once_with((("six",),))
     assert (2, 0) not in cells
+
+
+def test_commit_bridges_alternating_unchanged_numbers_into_one_setdataarray() -> None:
+    from plugin.calc.manipulator import _kept_write
+
+    sheet = MagicMock()
+    sheet.isProtected.return_value = False
+    full_range = MagicMock()
+    sub_range = MagicMock()
+    full_range.queryContentCells.return_value.getRangeAddresses.return_value = ()
+    full_range.getFormulaArray.return_value = tuple((str(r),) for r in range(100))
+
+    def _get_range(c1: int, r1: int, c2: int, r2: int) -> MagicMock:
+        if (c1, r1, c2, r2) == (0, 0, 0, 99):
+            return full_range
+        assert (c1, r1, c2, r2) == (0, 0, 0, 98)
+        return sub_range
+
+    sheet.getCellRangeByPosition.side_effect = _get_range
+    manip = CellManipulator(MagicMock())
+    values = [r + 100 if r % 2 == 0 else r for r in range(100)]
+    kept = [
+        None if r % 2 == 0 else _kept_write({"type": "value", "value": float(r), "formula": None})
+        for r in range(100)
+    ]
+    metas = manip.plan_writes(values, None, 0, kept=kept)
+    manip.commit(sheet, (0, 0), (0, 99), metas, MagicMock())
+
+    sub_range.setDataArray.assert_called_once()
+    written = sub_range.setDataArray.call_args.args[0]
+    assert len(written) == 99
+    assert written[0] == (100,)
+    assert written[1] == (1.0,)
+    assert written[98] == (198,)

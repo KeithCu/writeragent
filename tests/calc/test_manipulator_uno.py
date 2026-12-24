@@ -719,3 +719,74 @@ def test_text_that_looks_like_a_formula_or_date_reads_with_an_apostrophe_uno(ctx
     assert _execute_calc_tool(doc, ctx, "write_range", {"range": ["A1:A2"], "values": [["=1+1"], ["2025-01-31"]]})["status"] == "ok"
     assert sheet.getCellRangeByName("A1").getValue() == 2.0
     assert sheet.getCellRangeByName("A2").getType() == VALUE
+
+
+@native_test
+@with_native_doc("calc")
+def test_write_range_commented_array_partial_refused_and_whole_replaced_uno(ctx, doc):
+    """A commented cell inside an array refuses partial writes and still allows replacing the whole array."""
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getAnnotations().insertNew(CellAddress(0, 1, 1), "note on B2")
+    sheet.getCellRangeByName("B1:B3").setArrayFormula("=ROW(B1:B3)*2")
+
+    partial = _execute_calc_tool(doc, ctx, "write_range", {"range": ["B2"], "values": [[99]]})
+    assert partial["status"] == "error", partial
+    assert "is part of array" in partial["message"], partial
+    assert sheet.getCellRangeByName("B1:B3").getFormulaArray() == (
+        ("{=ROW(B1:B3)*2}",),
+        ("{=ROW(B1:B3)*2}",),
+        ("{=ROW(B1:B3)*2}",),
+    )
+    assert sheet.getCellRangeByName("B1:B3").getDataArray() == ((2.0,), (4.0,), (6.0,))
+
+    # Whole array with a comment on its first cell is replaced cleanly.
+    sheet.getCellRangeByName("D1:D3").setDataArray(((1.0,), (2.0,), (3.0,)))
+    sheet.getAnnotations().insertNew(CellAddress(0, 4, 0), "note on E1")
+    sheet.getCellRangeByName("E1:E3").setArrayFormula("=D1:D3*2")
+
+    whole = _execute_calc_tool(doc, ctx, "write_range", {"range": ["E1:E3"], "values": [[20], [40], [60]]})
+    assert whole["status"] == "ok", whole
+    assert sheet.getCellRangeByName("E1:E3").getDataArray() == ((20.0,), (40.0,), (60.0,))
+
+
+@native_test
+@with_native_doc("calc")
+def test_write_range_replaces_whole_array_with_one_neighbour_changed_uno(ctx, doc):
+    """Covering an entire array alongside unchanged neighbours does not split the array across rectangles."""
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1:A3").setDataArray(((1.0,), (2.0,), (3.0,)))
+    sheet.getCellRangeByName("B1:B3").setArrayFormula("=A1:A3*2")
+
+    result = _execute_calc_tool(doc, ctx, "write_range", {"range": ["A1:B3"], "values": [[7, 2], [2, 4], [3, 6]]})
+    assert result["status"] == "ok", result
+    assert sheet.getCellRangeByName("A1:B3").getDataArray() == ((7.0, 2.0), (2.0, 4.0), (3.0, 6.0))
+
+
+@native_test
+@with_native_doc("calc")
+def test_write_range_refuses_locked_commented_cell_on_protected_sheet_uno(ctx, doc):
+    """A locked cell with a comment on a protected sheet is refused instead of bypassed via per-cell setValue."""
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1:C1").setDataArray(((1.0, 2.0, 3.0),))
+    sheet.getAnnotations().insertNew(CellAddress(0, 2, 0), "locked note")
+    sheet.protect("")
+    try:
+        result = _execute_calc_tool(doc, ctx, "write_range", {"range": ["A1:C1"], "values": [[1, 2, 8]]})
+        assert result["status"] == "error", result
+        assert sheet.getCellRangeByName("A1:C1").getDataArray() == ((1.0, 2.0, 3.0),)
+    finally:
+        sheet.unprotect("")
+
+
+@native_test
+@with_native_doc("calc")
+def test_write_range_resending_failing_formula_still_reports_error_and_kept_count_uno(ctx, doc):
+    """Re-sending an unchanged failing formula still reports error_cells and notes how many cells were unchanged."""
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1").setValue(1)
+    sheet.getCellRangeByName("B1").setFormula("=A1/0")
+
+    result = _execute_calc_tool(doc, ctx, "write_range", {"range": ["A1:B1"], "values": [[1, "=A1/0"]]})
+    assert result["status"] == "ok", result
+    assert "2 unchanged" in result["message"], result
+    assert result.get("error_cells") == [{"address": "Sheet1.B1", "error": "#DIV/0!", "formula": "=A1/0"}], result

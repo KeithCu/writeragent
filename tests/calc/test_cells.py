@@ -921,6 +921,7 @@ def test_write_formula_range_s30_format_pass_warning():
     existing_cell = cell_range.getCellByPosition.return_value
     existing_cell.getDataArray.return_value = ((0.0,),)
     existing_cell.getFormulaArray.return_value = (("0",),)
+    cell_range.getFormulaArray.return_value = (("0",),)
     cell_range.getUniqueCellFormatRanges.return_value = _format_groups({0: (_cell_addr(0, 0),)})  # General
 
     formats = MagicMock()

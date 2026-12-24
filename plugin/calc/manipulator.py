@@ -395,6 +395,9 @@ def _write_summary(
         n = counts[name]
         if n:
             parts.append(f"{n} {name}" + ("s" if n != 1 and name != "text" else ""))
+    kept = sum(1 for m in cell_metas if m.kind == "keep")
+    if kept:
+        parts.append(f"{kept} unchanged")
     detail = f" ({', '.join(parts)})" if parts else ""
     n_vals = len(cell_metas)
     values_word = "value" if n_vals == 1 else "values"
@@ -483,7 +486,10 @@ def _write_report(
     report: dict[str, Any] = {}
     warnings: list[Diagnostic] = []
 
-    if any(m.kind == "formula" for m in cell_metas):
+    if any(
+        m.kind == "formula" or (scan_text and isinstance(v, str) and v.startswith("="))
+        for v, m in zip(values, cell_metas)
+    ):
         errors, total = formula_error_cells(
             sheet,
             sheet.getCellRangeByPosition(start[0], start[1], end[0], end[1]),
@@ -613,7 +619,17 @@ def _cell_unchanged(sent: Any, current: dict[str, Any]) -> bool:
     """True when *sent* would leave *current* (an enriched inspector cell) with the same content."""
     current_formula = current.get("formula")
     if current_formula is not None:
-        return isinstance(sent, str) and sent.startswith("=") and repair_py_code_newlines(sent) == current_formula
+        if not (isinstance(sent, str) and sent.startswith("=") and repair_py_code_newlines(sent) == current_formula):
+            return False
+        if py_formula_or_none(current_formula) is not None:
+            current_value = current.get("value")
+            # Retry a =PY cell when it holds a Calc error (void -> None in FillMixedArray,
+            # sc/source/core/tool/rangeseq.cxx:269), #SPILL!, or failed-run text.
+            if current_value is None or (
+                isinstance(current_value, str) and (current_value == "#SPILL!" or is_failed_run_text(current_value))
+            ):
+                return False
+        return True
 
     cell_type = current.get("type")
     current_value = current.get("value")
@@ -649,6 +665,21 @@ def _cell_unchanged(sent: Any, current: dict[str, Any]) -> bool:
     return False
 
 
+def _kept_write(current: dict[str, Any]) -> _CellWrite:
+    """Placeholder write entry for an unchanged cell.
+
+    Preserves ``"empty"`` so S25 empty-cell bridging in ``apply_temporal_formats`` still spans
+    kept blanks, and ``"value"`` with its read float so coalesced ``setDataArray`` rectangles can
+    bridge scattered matches in numeric columns without extra UNO round trips.
+    """
+    cell_type = current.get("type")
+    if cell_type == "empty":
+        return _CellWrite("", "", "keep", "empty", None)
+    if cell_type == "value" and current.get("formula") is None:
+        return _CellWrite(current["value"], "", "keep", "value", None)
+    return _CellWrite("", "", "keep", None, None)
+
+
 def _annotated_cells(cell_range: Any) -> set[tuple[int, int]]:
     """Sheet coordinates of cells with comments in *cell_range*."""
     coords: set[tuple[int, int]] = set()
@@ -659,11 +690,24 @@ def _annotated_cells(cell_range: Any) -> set[tuple[int, int]]:
     return coords
 
 
-def _changed_rects(mask: list[list[bool]]) -> list[tuple[int, int, int, int]]:
-    """Coalesce True cells in a 2-D *mask* into maximal (r0, r1, c0, c1) rectangles (inclusive, relative)."""
+def _changed_rects(
+    changed_mask: list[list[bool]],
+    bridge_mask: list[list[bool]] | None = None,
+) -> list[tuple[int, int, int, int]]:
+    """Coalesce True cells in *changed_mask* into maximal (r0, r1, c0, c1) rectangles (inclusive, relative).
+
+    When *bridge_mask* is given, rectangles may bridge across True cells in *bridge_mask*
+    (unchanged comment-free plain numbers), and each rectangle is then tightened to the bounding
+    box of *changed_mask* cells inside it so bridge-only areas are not written.
+    """
+    passable = (
+        changed_mask
+        if bridge_mask is None
+        else [[c or b for c, b in zip(c_row, b_row)] for c_row, b_row in zip(changed_mask, bridge_mask)]
+    )
     pending: dict[tuple[int, int], int] = {}
-    rects: list[tuple[int, int, int, int]] = []
-    for r, row in enumerate(mask):
+    raw_rects: list[tuple[int, int, int, int]] = []
+    for r, row in enumerate(passable):
         spans: set[tuple[int, int]] = set()
         c = 0
         n = len(row)
@@ -679,18 +723,42 @@ def _changed_rects(mask: list[list[bool]]) -> list[tuple[int, int, int, int]]:
         for span in list(pending):
             if span not in spans:
                 r0 = pending.pop(span)
-                rects.append((r0, r - 1, span[0], span[1]))
+                raw_rects.append((r0, r - 1, span[0], span[1]))
         for span in spans:
             if span not in pending:
                 pending[span] = r
-    last = len(mask) - 1
+    last = len(passable) - 1
     for span, r0 in pending.items():
-        rects.append((r0, last, span[0], span[1]))
-    return rects
+        raw_rects.append((r0, last, span[0], span[1]))
+    if bridge_mask is None:
+        return raw_rects
+    tight: list[tuple[int, int, int, int]] = []
+    for r0, r1, c0, c1 in raw_rects:
+        min_r, max_r = r1 + 1, -1
+        min_c, max_c = c1 + 1, -1
+        for r in range(r0, r1 + 1):
+            row_changed = changed_mask[r]
+            for c in range(c0, c1 + 1):
+                if row_changed[c]:
+                    if r < min_r:
+                        min_r = r
+                    if r > max_r:
+                        max_r = r
+                    if c < min_c:
+                        min_c = c
+                    if c > max_c:
+                        max_c = c
+        if max_r >= min_r:
+            tight.append((min_r, max_r, min_c, max_c))
+    return tight
 
 
 def _write_single_cell(sheet: Any, col: int, row: int, val: Any, kind: str, *, data_text: bool) -> None:
-    """Write one cell without setDataArray so comments stay intact and empty-cell undo works."""
+    """Write one constant cell without setDataArray so comments stay intact and empty-cell undo works.
+
+    Formulas and ``data_text`` forced-text cells are skipped here because the later loops in
+    ``CellManipulator.commit`` write them via ``setFormula`` and ``setString``.
+    """
     if kind == "formula" or (data_text and kind == "forced_text"):
         return
     cell = sheet.getCellByPosition(col, row)
@@ -698,25 +766,6 @@ def _write_single_cell(sheet: Any, col: int, row: int, val: Any, kind: str, *, d
         cell.setValue(float(val))
     else:
         cell.setString(str(val))
-
-
-def _changed_has_blank_cell(
-    sheet: Any,
-    changed_cells: Sequence[tuple[int, int, int, int]],
-    existing_empty: set[tuple[int, int]] | None,
-) -> bool:
-    """True when any changed cell in the write is currently blank.
-
-    setDataArray undo does not clear a cell that was empty before the write,
-    so a small write touching a blank cell has to be written per cell.
-    """
-    if existing_empty is not None:
-        return any((col, row) in existing_empty for _r, _c, col, row in changed_cells)
-    for _r, _c, col, row in changed_cells:
-        cell = sheet.getCellByPosition(col, row)
-        if cell.getFormula() == "" and cell.getString() == "" and cell.getValue() == 0.0:
-            return True
-    return False
 
 
 def _number_format_keys(sheet: Any, start: tuple[int, int], end: tuple[int, int]) -> dict[tuple[int, int], int]:
@@ -1545,12 +1594,23 @@ class CellManipulator:
         elapsed_key: int | None = None,
         *,
         data_text: bool = False,
-        unchanged: Sequence[bool] | None = None,
+        kept: Sequence[_CellWrite | None] | None = None,
     ) -> list[_CellWrite]:
         """Classify write inputs into data/formula/meta cell writes without UNO access."""
+        if kept is None:
+            return [
+                self._classify_write_cell(
+                    v,
+                    formatter,
+                    std_key,
+                    elapsed_key=elapsed_key,
+                    data_text=data_text,
+                )
+                for v in values
+            ]
         return [
-            _CellWrite("", "", "keep", None, None)
-            if unchanged is not None and unchanged[idx]
+            keep
+            if keep is not None
             else self._classify_write_cell(
                 v,
                 formatter,
@@ -1558,7 +1618,7 @@ class CellManipulator:
                 elapsed_key=elapsed_key,
                 data_text=data_text,
             )
-            for idx, v in enumerate(values)
+            for v, keep in zip(values, kept)
         ]
 
     def commit(
@@ -1570,14 +1630,15 @@ class CellManipulator:
         formats: Any,
         *,
         data_text: bool = False,
-        existing_empty: set[tuple[int, int]] | None = None,
     ) -> _CommitResult:
         """Commit changed data, formulas, and text writes to the sheet and restore number format snapshots.
 
         Unchanged cells (``kind == "keep"``) are skipped so comments, links, rich text, and
-        sub-display precision stay intact. The format snapshot is one native format-group read
-        of the box, taken only when the write has changed text or temporal cells; the restore is
-        one NumberFormat write per distinct prior key.
+        sub-display precision stay intact; comment-free unchanged plain numbers may still be
+        written back inside a coalesced ``setDataArray`` rectangle to avoid scattered UNO calls.
+        The format snapshot is one native format-group read of the box, taken only when the write
+        has changed text or temporal cells; the restore is one NumberFormat write per distinct
+        prior key.
         """
         data_array: list[list[Any]] = []
         formula_cells: list[tuple[int, int, str]] = []  # (col, row, formula)
@@ -1601,7 +1662,8 @@ class CellManipulator:
                 col = start[0] + c_idx
                 cell_write = cell_metas[r_idx * num_cols + c_idx]
                 if cell_write.kind == "keep":
-                    data_row.append("")
+                    # Carry plain numeric values so a coalesced rectangle can bridge over them without changing them.
+                    data_row.append(cell_write.data if cell_write.input_category == "value" else "")
                     continue
                 changed_cells.append((r_idx, c_idx, col, row))
                 data_val = cell_write.data
@@ -1632,17 +1694,54 @@ class CellManipulator:
             return _CommitResult(data_array, dest_categories, categories, cols_needing, "")
 
         cell_range = sheet.getCellRangeByPosition(start[0], start[1], end[0], end[1])
+        # One getFormulaArray read locates both existing array formulas ({=...) and blank cells ("").
+        formula_array = cell_range.getFormulaArray()
+
+        # Check intersecting array blocks before any cell changes: partial overlaps are refused
+        # because per-cell setValue/setString bypasses IsBlockEditable (docfunc.cxx:910), while
+        # blocks fully inside the range are cleared first so split rectangles cannot cut them.
+        array_blocks: list[Any] = []
+        for r_idx, c_idx, col, row in changed_cells:
+            raw_f = formula_array[r_idx][c_idx]
+            if not (isinstance(raw_f, str) and raw_f.startswith("{=")):
+                continue
+            if any(b.StartColumn <= col <= b.EndColumn and b.StartRow <= row <= b.EndRow for b in array_blocks):
+                continue
+            block = self._array_block(sheet, col, row)
+            if block is None:
+                continue
+            if (
+                block.StartColumn < start[0]
+                or block.EndColumn > end[0]
+                or block.StartRow < start[1]
+                or block.EndRow > end[1]
+            ):
+                cell_name = format_address(col, row)
+                arr_name = format_range(block.StartColumn, block.StartRow, block.EndColumn, block.EndRow)
+                raise CalcError(f"{cell_name} is part of array {arr_name}; edit or clear the whole array.")
+            array_blocks.append(block)
+        for block in array_blocks:
+            _clear_array_range(
+                sheet.getCellRangeByPosition(block.StartColumn, block.StartRow, block.EndColumn, block.EndRow)
+            )
 
         # setDataArray undo does not clear previously-empty cells.
         # Above 2000 changed cells, speed wins over that undo quirk.
-        if len(changed_cells) <= 2000 and _changed_has_blank_cell(sheet, changed_cells, existing_empty):
+        has_blank = len(changed_cells) <= 2000 and any(
+            formula_array[r_idx][c_idx] == "" for r_idx, c_idx, _col, _row in changed_cells
+        )
+        if has_blank:
             for r_idx, c_idx, col, row in changed_cells:
                 meta = cell_metas[r_idx * num_cols + c_idx]
                 _write_single_cell(sheet, col, row, data_array[r_idx][c_idx], meta.kind, data_text=data_text)
         else:
+            # On a protected sheet, keep commented cells inside setDataArray so Calc's IsBlockEditable
+            # checks cell locks (setValue/setString skips that check, docfunc.cxx:910), and do not
+            # bridge across unchanged cells that may be locked.
+            protected = bool(sheet.isProtected())
             # setDataArray deletes cell notes because lcl_PutDataArray clears with InsertDeleteFlags::CONTENTS
-            # (sc/source/ui/unoobj/cellsuno.cxx:1077). Write commented cells individually so setString/setValue/setFormula keep them.
-            annotated = _annotated_cells(cell_range)
+            # (sc/source/ui/unoobj/cellsuno.cxx:1077). Write commented cells individually on unprotected sheets.
+            annotated = set() if protected else _annotated_cells(cell_range)
             batch_mask = [[False] * num_cols for _idx in range(num_rows)]
             for r_idx, c_idx, col, row in changed_cells:
                 if (col, row) in annotated:
@@ -1650,7 +1749,18 @@ class CellManipulator:
                     _write_single_cell(sheet, col, row, data_array[r_idx][c_idx], meta.kind, data_text=data_text)
                 else:
                     batch_mask[r_idx][c_idx] = True
-            for r0, r1, c0, c1 in _changed_rects(batch_mask):
+            bridge_mask: list[list[bool]] | None = None
+            if not protected and len(changed_cells) < num_rows * num_cols:
+                bridge_mask = [
+                    [
+                        cell_metas[r_idx * num_cols + c_idx].kind == "keep"
+                        and cell_metas[r_idx * num_cols + c_idx].input_category == "value"
+                        and (start[0] + c_idx, start[1] + r_idx) not in annotated
+                        for c_idx in range(num_cols)
+                    ]
+                    for r_idx in range(num_rows)
+                ]
+            for r0, r1, c0, c1 in _changed_rects(batch_mask, bridge_mask):
                 sub_range = (
                     cell_range
                     if (r0, r1, c0, c1) == (0, num_rows - 1, 0, num_cols - 1)
@@ -1722,7 +1832,7 @@ class CellManipulator:
                     else:
                         apply_key = column_templates.get(col, meta.detected_key)
                         row_dec.append(("apply", apply_key))
-                elif meta.kind == "empty":
+                elif meta.kind == "empty" or (meta.kind == "keep" and meta.input_category == "empty"):
                     row_dec.append("empty")
                 else:
                     row_dec.append(None)
@@ -1986,25 +2096,22 @@ class CellManipulator:
 
             num_cols = end[0] - start[0] + 1
             num_rows = end[1] - start[1] + 1
-            unchanged: list[bool] | None = None
-            existing_empty: set[tuple[int, int]] | None = None
+            kept: list[_CellWrite | None] | None = None
             if not data_text and num_rows * num_cols <= configured_python_max_data_cells():
                 existing = CellInspector(self.bridge).read_cell_range(
                     sheet.getCellRangeByPosition(start[0], start[1], end[0], end[1]),
                     include_format_info=True,
                     label=range_str,
                 )
-                unchanged = []
-                existing_empty = set()
-                for r_idx, row_cells in enumerate(existing):
-                    for c_idx, cell_info in enumerate(row_cells):
-                        if cell_info.get("type") == "empty":
-                            existing_empty.add((start[0] + c_idx, start[1] + r_idx))
-                        unchanged.append(_cell_unchanged(values[r_idx * num_cols + c_idx], cell_info))
+                kept = [
+                    _kept_write(cell_info) if _cell_unchanged(values[r_idx * num_cols + c_idx], cell_info) else None
+                    for r_idx, row_cells in enumerate(existing)
+                    for c_idx, cell_info in enumerate(row_cells)
+                ]
 
             changed_values = (
-                [v for v, keep in zip(values, unchanged) if not keep]
-                if unchanged is not None
+                [v for v, keep in zip(values, kept) if keep is None]
+                if kept is not None
                 else values
             )
             cands = [v.strip() for v in changed_values if isinstance(v, str) and not v.startswith(("=", "'"))]
@@ -2019,7 +2126,7 @@ class CellManipulator:
                 std_key,
                 elapsed_key=elapsed_key,
                 data_text=data_text,
-                unchanged=unchanged,
+                kept=kept,
             )
 
             committed = self.commit(
@@ -2029,7 +2136,6 @@ class CellManipulator:
                 cell_metas,
                 formats,
                 data_text=data_text,
-                existing_empty=existing_empty,
             )
 
             format_warning = self.apply_temporal_formats(

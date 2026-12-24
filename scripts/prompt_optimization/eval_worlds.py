@@ -25,6 +25,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from plugin.calc.address_utils import split_sheet_prefix
+from plugin.calc.datetime_wire import match_iso_duration, match_iso_temporal
 from plugin.calc.formula_fill import expand_single_formula
 from plugin.calc.inspector import grid_to_rows
 from plugin.calc.manipulator import (
@@ -952,7 +953,19 @@ class CalcWorld:
                         cell_type = "empty"
                         val = None
                     elif isinstance(val, str):
-                        cell_type = "text"
+                        if val.startswith("'"):
+                            # Calc strips one leading force-text apostrophe on input; removing it here
+                            # keeps grid_to_rows from stacking another apostrophe on every round trip.
+                            val = val[1:]
+                            cell_type = "text"
+                        else:
+                            temporal = match_iso_temporal(val)
+                            if temporal is not None:
+                                cell_type = temporal
+                            elif match_iso_duration(val):
+                                cell_type = "duration"
+                            else:
+                                cell_type = "text"
                     else:
                         cell_type = "value"
                 cell_info: dict[str, Any] = {
