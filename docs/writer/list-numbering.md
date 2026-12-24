@@ -73,8 +73,8 @@ project does not turn it on for these tests.
   window's live `ListParagraphMeta` to the XHTML post-processor, so `data-lo-list*`
   tokens survive range and selection reads as well as full reads. List items in
   table cells are the exception: a full read keeps their `<ol>`/`<ul>` without
-  tokens, and a range or selection read that copies the table writes directly
-  numbered items as plain `<p>`. A selection inside one cell does carry the tokens.
+  tokens, and a range or selection read that copies the table writes every
+  list item in it as plain `<p>`. A selection inside one cell does carry the tokens.
   The tokens work as follows:
   - Named-style items outside their style's `DefaultListId` carry `data-lo-list-id`;
     omitting `data-lo-list-id` joins that style's default list, and an unknown
