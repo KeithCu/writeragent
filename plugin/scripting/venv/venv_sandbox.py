@@ -1259,6 +1259,10 @@ _ERROR_FIX_HINTS: tuple[tuple[str, str], ...] = (
         "Forbidden access to type: function",
         "function type objects are refused; use callable(x) or inspect.isfunction(x) instead of type(x) or isinstance(x, types.FunctionType)",
     ),
+    (
+        "Another thread is running a script on this runner",
+        "a named library (wa.scripts / wa.doc) cannot load for the first time on a thread the cell started; use it once before starting the threads",
+    ),
 )
 
 

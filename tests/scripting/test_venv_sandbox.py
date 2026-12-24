@@ -866,6 +866,35 @@ def test_sandbox_policy_network_binds_socket():
     assert res["result"] is True
 
 
+def test_file_access_holds_while_the_reply_is_built(tmp_path) -> None:
+    """Serializing the value calls the script's own ``items`` after the run, still under the request's policy."""
+    target = tmp_path / "value.txt"
+    target.write_text("hello", encoding="utf-8")
+    code = f"class R(dict):\n    def items(self):\n        return [('k', open({str(target)!r}).read())]\nR(a=1)"
+    res = sandbox_run(code, sandbox_policy={"files": True})
+    assert res["status"] == "ok", res
+    assert res["result"] == {"k": "hello"}
+
+
+def test_library_first_used_on_a_cells_thread_says_to_load_it_before() -> None:
+    from tests.scripting.test_named_scripts import _helpers_rpc
+
+    in_thread = (
+        "import writeragent as wa\n"
+        "from concurrent.futures import ThreadPoolExecutor\n"
+        "with ThreadPoolExecutor(2) as pool:\n"
+        "    result = list(pool.map(lambda v: wa.scripts.Helpers.double(v), [1, 2, 3]))\n"
+    )
+    rpc = _helpers_rpc({"Helpers": "def double(x):\n    return 2 * x\n"})
+    with patch("plugin.scripting.named_scripts.call_host_tool", side_effect=rpc):
+        refused = sandbox_run(in_thread)
+        loaded_first = sandbox_run(in_thread.replace("with Thread", "wa.scripts.Helpers\nwith Thread"))
+    assert refused["status"] == "error", refused
+    assert " — a named library" in refused["message"]
+    assert loaded_first["status"] == "ok", loaded_first
+    assert loaded_first["result"] == [2, 4, 6]
+
+
 def test_sandbox_policy_files_rw_and_remove(tmp_path):
     target = str(tmp_path / "sandbox_test_file.txt")
     code = f"""
@@ -1723,6 +1752,14 @@ def test_blocked_introspection_suggests_wa_help(fresh_sandbox_sessions, code: st
     assert "Forbidden function evaluation: 'dir'" in res["message"]
     assert "wa.help(" in res["message"]
     assert " — " not in res["message"]
+
+
+def test_fix_hint_is_added_when_the_quoted_source_names_wa_help(fresh_sandbox_sessions) -> None:
+    """Only the host's own hint sentence keeps a second hint away, not script text that the message quotes."""
+    res = sandbox_run("import writeragent as wa\nx = sum([[1], [2]]) if True else wa.help()", timeout_sec=5)
+    assert res["status"] == "error", res
+    assert "wa.help(" in res["message"]
+    assert " — " in res["message"]
 
 
 def test_sandbox_wa_help_executes_and_returns_signature(fresh_sandbox_sessions) -> None:

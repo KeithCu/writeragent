@@ -661,11 +661,12 @@ class Runner:
 
     Executors that share a runner share its deadline and guards. A script can call functions that another
     executor made, and those stop at this script's deadline only if both executors have the same runner.
-    An executor gets a runner of its own unless it is given one. A second thread that enters while a script
-    is running is refused.
+    An executor gets a runner of its own unless it is given one. ``evaluate`` refuses a second thread that
+    enters while a script is running; ``time_limited`` joins the running script's deadline.
 
     A script on the fallback thread (``call_on_thread``) can outlive its time limit. With *drain_on_timeout*
-    the engine waits for it before the caller gets the timeout; without it the caller calls ``drain`` later.
+    the engine waits for it before the caller gets the timeout; without it the caller calls ``drain`` later,
+    before the next run.
     """
 
     def __init__(self, *, drain_on_timeout: bool = True) -> None:
