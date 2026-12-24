@@ -307,6 +307,8 @@ def test_uno_read_probes_raise_on_disposal_and_default_otherwise():
         (r"<h1>Angle \(\theta + \nu\) x</h1>", 1, [{"level": 1, "text": r"Angle \(\theta + \nu\) x"}]),
         (r"<h1>A $\tau$ z</h1>", 1, [{"level": 1, "text": r"A $\tau$ z"}]),
         (r"<h1>Line\nTwo</h1>", 1, [{"level": 1, "text": "Line Two"}]),
+        # Each line of a <pre> makes its own paragraph slot.
+        ("<pre>l1\nl2</pre><p>c</p>", 3, []),
     ],
 )
 def test_summarize_written_blocks_fixtures(html: str, expected_count: int, expected_headings: list[dict[str, Any]]) -> None:

@@ -836,6 +836,14 @@ def test_block_own_alignment_survives_formatted_target_without_shifting_later_sl
         text.createTextCursorByRange(text).setAllPropertiesToDefault()
         body_paragraphs(text)[0].setPropertyValue("ParaAdjust", 3)
 
+    def _seed_pre_right_and_standard() -> None:
+        text.setString("a\rb\rc")
+        text.createTextCursorByRange(text).setAllPropertiesToDefault()
+        paras = body_paragraphs(text)
+        paras[0].setPropertyValue("ParaStyleName", "Preformatted Text")
+        paras[1].setPropertyValue("ParaStyleName", "Preformatted Text")
+        paras[1].setPropertyValue("ParaAdjust", 1)
+
     def _seed_partial_two_paras() -> None:
         text.setString("First\rSecond tail")
         text.createTextCursorByRange(text).setAllPropertiesToDefault()
@@ -878,6 +886,22 @@ def test_block_own_alignment_survives_formatted_target_without_shifting_later_sl
             {"l2": None, "c": 3},
         ),
         (
+            "pre_multiline_search_no_shift",
+            _seed_standard,
+            {
+                "target": "search",
+                "old_content": "Old",
+                "content": '<pre>l1\nl2</pre><p align="center">c</p>',
+            },
+            {"l2": None, "c": 3},
+        ),
+        (
+            "pre_multiline_full_document_restores_host_align",
+            _seed_pre_right_and_standard,
+            {"target": "full_document", "content": '<pre>l1\nl2</pre><p align="center">c</p>'},
+            {"l2": 1, "c": 3},
+        ),
+        (
             "bare_text_no_shift",
             _seed_standard,
             {"target": "full_document", "content": 'Intro<h1 align="center">T</h1>'},
@@ -896,3 +920,16 @@ def test_block_own_alignment_survives_formatted_target_without_shifting_later_sl
                 assert got != 3, (label, para_text, by_text)
             else:
                 assert got == want, (label, para_text, by_text)
+
+    # A multi-line <pre> must not shift data-lo-style onto its own continuation line.
+    _seed_standard()
+    style_res = tool.execute(
+        tctx,
+        target="search",
+        old_content="Old",
+        content='<pre>l1\nl2</pre><p data-lo-style="Heading1">c</p>',
+    )
+    assert style_res["status"] == "ok", style_res
+    styles_by_text = {p.getString(): p.getPropertyValue("ParaStyleName") for p in body_paragraphs(text)}
+    assert styles_by_text["l2"] == "Preformatted Text", styles_by_text
+    assert styles_by_text["c"] == "Heading 1", styles_by_text

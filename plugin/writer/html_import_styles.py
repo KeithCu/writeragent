@@ -297,6 +297,10 @@ class BlockRecord:
 
 # Slot tag of the paragraph that text directly in a transparent <div> makes.
 _TEXT_SLOT = "#text"
+# Slot tag of each paragraph after the first that the lines of a <pre> make.
+_PRE_LINE_SLOT = "#pre-line"
+# A <br> right after a newline makes no further paragraph (SwHTMLParser::NextToken, LINEBREAK, swhtml.cxx).
+_PRE_BREAK_RE = re.compile(r"\n(?:<br\b[^>]*>)?|<br\b", re.IGNORECASE)
 
 
 @final
@@ -343,6 +347,8 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
         self._open: list[_OpenBlock] = []
         self._box_next: bool = False
         self._box_div_depth: int = 0
+        # Index in self._out where the open <pre>'s body begins.
+        self._pre_start: int = 0
         # Content outside any block makes a paragraph that has no slot.
         self.loose_content: bool = False
 
@@ -579,6 +585,8 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
         slot_idx = self._slot(t, attrs, in_list=(t == "li" or self._list_depth > 0))
         self._open.append(_OpenBlock(t, False, slot_idx))
         self._out.append(_strip_data_lo_attrs(raw))
+        if t == "pre":
+            self._pre_start = len(self._out)
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         raw = self.get_starttag_text() or ("<%s/>" % tag)
@@ -627,6 +635,29 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
             # Pop up to and including the matching open element (tolerates an omitted </p>).
             for idx in range(len(self._open) - 1, -1, -1):
                 if self._open[idx].tag == t:
+                    if t == "pre" and (slot_idx := self._open[idx].slot_index) is not None:
+                        base = self.records[slot_idx]
+                        # Normalize CRLF/CR (HTMLParser::GetNextToken, parhtml.cxx) and drop one outer newline
+                        # on each end, neither of which creates a paragraph in StarWriter import.
+                        body = (
+                            "".join(self._out[self._pre_start:])
+                            .replace("\r\n", "\n")
+                            .replace("\r", "\n")
+                            .removeprefix("\n")
+                            .removesuffix("\n")
+                        )
+                        for _match in _PRE_BREAK_RE.finditer(body):
+                            self.records.append(
+                                BlockRecord(
+                                    style=base.style,
+                                    para=base.para,
+                                    align=base.align,
+                                    in_list=base.in_list,
+                                    list_no=base.list_no,
+                                    filled=True,
+                                )
+                            )
+                            self._on_slot_created(len(self.records) - 1, _PRE_LINE_SLOT, None)
                     for item in reversed(self._open[idx:]):
                         self._on_block_popped(item)
                     del self._open[idx:]
@@ -662,7 +693,7 @@ class _BlockSlotOffsetFinder(_BlockLoStyleExtractor):
 
     def _insert_offset(self, tag: str) -> int | None:
         raw = self.get_starttag_text() or ""
-        if tag == "hr" or (tag != _TEXT_SLOT and raw.rstrip().endswith("/>")):
+        if tag in ("hr", _PRE_LINE_SLOT) or (tag != _TEXT_SLOT and raw.rstrip().endswith("/>")):
             return None
         lineno, col = self.getpos()
         here = self._line_starts[lineno - 1] + col
@@ -685,7 +716,7 @@ def block_slot_insert_offsets(html: str) -> tuple[list[int | None], bool]:
 
     Each non-``None`` offset points just after the slot's opening tag so a marker can be placed
     inside that block (and moved to its end by ``image_placeholders._move_at_paragraph_markers``).
-    Self-closing or ``<hr>`` slots hold ``None`` so later paragraph indices stay aligned.
+    Self-closing, ``<hr>``, and continuation ``<pre>``-line slots hold ``None`` so later paragraph indices stay aligned.
     """
     finder = _BlockSlotOffsetFinder(html)
     finder.feed(html)
@@ -1577,8 +1608,8 @@ def apply_block_lo_styles(
             rec = records[idx] if has_slot else _EMPTY_RECORD
             style = rec.style
             # The import keeps a block's own alignment except on the first block, which it joins onto the
-            # target paragraph (SwTextNode::CutImpl, ndtxt.cxx), and on a block restyled above. Elsewhere it
-            # is not written again, because a <pre> with several lines shifts later slots.
+            # target paragraph (SwTextNode::CutImpl, ndtxt.cxx), and on a block restyled below. On other
+            # blocks the imported alignment is already in place.
             para_css = rec.para_css() if idx == 0 or style else rec.para
             list_style = rec.list_style
             list_restart = rec.list_restart

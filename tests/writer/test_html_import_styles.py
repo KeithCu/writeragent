@@ -1505,6 +1505,14 @@ def test_block_slot_insert_offsets():
         "Gamm",
     ]
 
+    # Extra lines in a <pre> take None offsets so the following block stays aligned.
+    pre_html = "<pre>l1\nl2</pre><p>c</p>"
+    pre_offsets, pre_table = block_slot_insert_offsets(pre_html)
+    assert pre_table is False
+    assert len(pre_offsets) == 3
+    assert pre_offsets[1] is None
+    assert pre_offsets[2] is not None and pre_html[pre_offsets[2] : pre_offsets[2] + 1] == "c"
+
 
 def test_fill_host_styles_names_only_plain_blocks() -> None:
     """A block that names no style takes the replaced paragraph's; one with its own tag or style does not."""
@@ -1591,3 +1599,44 @@ def test_extract_block_lo_styles_records_block_alignment() -> None:
     # Bare text before a block creates a paragraph with no slot, so later blocks record no alignment.
     loose = 'Intro<h1 align="center">T</h1>'
     assert [r.align for r in extract_block_lo_styles(loose).records] == [None]
+
+    # Each line of a <pre> gets its own slot so the following block's alignment stays aligned.
+    assert [r.align for r in extract_block_lo_styles('<pre>l1\nl2</pre><p align="center">c</p>').records] == [
+        None,
+        None,
+        "center",
+    ]
+    assert [r.align for r in extract_block_lo_styles('<pre>\nx\n</pre><p align="center">c</p>').records] == [
+        None,
+        "center",
+    ]
+    assert [r.align for r in extract_block_lo_styles('<pre>\r\nx\r\n</pre><p align="center">c</p>').records] == [
+        None,
+        "center",
+    ]
+    assert [r.align for r in extract_block_lo_styles('<pre>l1\r\nl2</pre><p align="center">c</p>').records] == [
+        None,
+        None,
+        "center",
+    ]
+    assert [r.align for r in extract_block_lo_styles('<pre>l1<br><br>l2</pre><p align="center">c</p>').records] == [
+        None,
+        None,
+        None,
+        "center",
+    ]
+    assert [r.align for r in extract_block_lo_styles('<pre>l1\n<br>l2</pre><p align="center">c</p>').records] == [
+        None,
+        None,
+        "center",
+    ]
+
+
+def test_extract_block_lo_styles_pre_in_list_keeps_list_attrs_on_first_line() -> None:
+    """Continuation lines of a <pre> inside an <li> keep in_list without duplicating list_* attributes."""
+    from plugin.writer.html_import_styles import extract_block_lo_styles
+
+    recs = extract_block_lo_styles('<ol><li data-lo-list-level="0"><pre>l1\nl2</pre></li></ol>').records
+    assert len(recs) == 2
+    assert [r.in_list for r in recs] == [True, True]
+    assert [r.list_level for r in recs] == [0, None]
