@@ -261,23 +261,35 @@ def policy_relaxed_roots(policy: SandboxPolicy) -> frozenset[str]:
     return frozenset(roots)
 
 
-# A thread that a script starts begins with an empty context and reads the default, so the default is the strict policy.
-_ACTIVE_POLICY: ContextVar[SandboxPolicy] = ContextVar("active_policy", default=SandboxPolicy())
+def _policy_store() -> tuple[Callable[[], SandboxPolicy], Callable[[SandboxPolicy], contextlib.AbstractContextManager[None]]]:
+    strict = SandboxPolicy()
+    # A script can list the context variables and set them (``contextvars.copy_context``), so the variable holds only a
+    # key. The policies are in this function, where no module attribute leads to them, and a key that ``applied`` did
+    # not make means the strict policy.
+    grants: dict[object, SandboxPolicy] = {}
+    # A thread that a script starts begins with an empty context and has no key.
+    active_grant: ContextVar[object] = ContextVar("active_grant", default=None)
+
+    def active_policy() -> SandboxPolicy:
+        """The policy of the script that is running, and the strict one outside a run."""
+        return grants.get(active_grant.get(), strict)
+
+    @contextlib.contextmanager
+    def applied(policy: SandboxPolicy) -> Generator[None]:
+        """Put *policy* in force for the gates called inside the block."""
+        grant = object()
+        grants[grant] = policy
+        token = active_grant.set(grant)
+        try:
+            yield
+        finally:
+            active_grant.reset(token)
+            del grants[grant]
+
+    return active_policy, applied
 
 
-def active_policy() -> SandboxPolicy:
-    """The policy of the script that is running, and the strict one outside a run."""
-    return _ACTIVE_POLICY.get()
-
-
-@contextlib.contextmanager
-def applied(policy: SandboxPolicy) -> Generator[None]:
-    """Put *policy* in force for the gates called inside the block."""
-    token = _ACTIVE_POLICY.set(policy)
-    try:
-        yield
-    finally:
-        _ACTIVE_POLICY.reset(token)
+active_policy, applied = _policy_store()
 
 
 def default_import_authorized(

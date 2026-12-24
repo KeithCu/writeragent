@@ -769,6 +769,9 @@ def _check_dangerous_value(val: Any, authorized_imports: list[str] | None = None
             raise InterpreterError(f"Forbidden access to type: {val.__name__}")
         mod = getattr(val, "__module__", None)
         fn_name = getattr(val, "__name__", "")
+        if mod == active_policy.__module__:
+            # These decide what the gates allow, so a script may not hold them, whichever library handed them over.
+            raise InterpreterError(f"Forbidden access to function: {fn_name}")
         if mod:
             root = mod.split(".")[0]
             policy = active_policy()
@@ -941,6 +944,39 @@ def _is_module_authorized(name: str, authorized_imports: list[str] | None = None
         return True
     alias = active_host().module_alias(name)
     return alias is not None and check_import_authorized(alias, authorized_imports or [])
+
+
+# Library functions that import a module and reach into it by name, and the parameter with the name:
+# (module, qualified name) -> parameter.
+_BY_NAME_FUNCTIONS = {
+    ("logging.config", "BaseConfigurator.resolve"): "s",
+    ("pkgutil", "resolve_name"): "name",
+    ("pydoc", "locate"): "path",
+    ("pydoc", "resolve"): "thing",
+    ("pydoc", "safeimport"): "path",
+    ("unittest.mock", "_patch_dict"): "in_dict",
+    ("unittest.mock", "_patch_multiple"): "target",
+    ("unittest.mock", "patch"): "target",
+}
+
+
+def is_by_name_function(func: Any) -> bool:
+    return (getattr(func, "__module__", None), getattr(func, "__qualname__", None)) in _BY_NAME_FUNCTIONS
+
+
+def check_named_module(func: Any, args: Sequence[Any], kwargs: dict[str, Any], authorized_imports: list[str] | None = None) -> None:
+    """Refuse a call of a by-name function whose name leads into a module the script may not import."""
+    parameter = _BY_NAME_FUNCTIONS[func.__module__, func.__qualname__]
+    name = inspect.signature(func).bind_partial(*args, **kwargs).arguments.get(parameter)
+    if not isinstance(name, str):
+        return
+    path = str.partition(name, ":")[0]
+    # ``a.b.c`` can be a module or a member of ``a.b``: the longest part that is loaded or allowed decides.
+    while path and not _is_module_authorized(path, authorized_imports):
+        parent = path.rpartition(".")[0]
+        if path in sys.modules or not parent:
+            raise InterpreterError(f"Forbidden access to module: {path}")
+        path = parent
 
 
 def _reject_pandas_expression_internals(func: Any) -> None:

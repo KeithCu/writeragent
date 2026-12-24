@@ -1650,3 +1650,60 @@ def test_thread_pool_executor_still_works() -> None:
     )
     assert res_tpe["status"] == "ok", res_tpe
     assert res_tpe["result"] == 3
+
+
+@pytest.mark.parametrize(
+    "resolver",
+    ["pkgutil.resolve_name", "pydoc.locate", "logging.config.BaseConfigurator({}).resolve"],
+)
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(
+            "list(map(operator.call, {found}, ['sys']))",
+            marks=pytest.mark.skipif(sys.version_info < (3, 11), reason="operator.call requires Python 3.11+"),
+        ),
+        "list(map(functools.partial, {found}))[0]('sys')",
+        "list(next(map(map, {found}, [['sys']])))",
+    ],
+    ids=["operator.call", "partial", "map-map"],
+)
+def test_by_name_function_refuses_a_blocked_module_when_only_c_code_sees_the_result(resolver: str, call: str) -> None:
+    name = "_imp:is_builtin" if resolver.startswith("pkgutil") else "_imp.is_builtin"
+    res = sandbox_run(
+        "import functools, logging.config, operator, pkgutil, pydoc\n" + "result = " + call.format(found=f"map({resolver}, ['{name}'])"),
+        sandbox_policy=None,
+    )
+    assert res["status"] == "error", res
+    assert "Forbidden access to module: _imp" in res["message"]
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="operator.call requires Python 3.11+")
+def test_operator_call_checks_its_callee() -> None:
+    res = sandbox_run(
+        "import inspect, operator, sys\n"
+        "found = map(inspect.getattr_static, map(sys.modules.get, ['_imp']), ['is_builtin'])\n"
+        "result = list(map(operator.call, found, ['sys']))",
+        sandbox_policy=None,
+    )
+    assert res["status"] == "error", res
+    assert "Forbidden access to function: is_builtin" in res["message"]
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("import operator\nresult = operator.call(max, 1, 2)", 2),
+        ("import operator\nresult = list(map(operator.call, [len, sum], [[1], [2, 3]]))", [1, 5]),
+        ("import pkgutil\nresult = pkgutil.resolve_name('math:sqrt')(4)", 2.0),
+        ("import pydoc\nresult = pydoc.locate('json.dumps')({})", "{}"),
+        ("import pydoc\nresult = pydoc.locate('no.such')", None),
+        ("import math\nfrom unittest import mock\nwith mock.patch('math.tau', 1):\n    result = math.tau", 1),
+    ],
+)
+def test_operator_call_and_by_name_functions_work_for_allowed_modules(code: str, expected: Any) -> None:
+    if "operator.call" in code and sys.version_info < (3, 11):
+        pytest.skip("operator.call requires Python 3.11+")
+    res = sandbox_run(code, sandbox_policy=None)
+    assert res["status"] == "ok", res
+    assert res["result"] == expected

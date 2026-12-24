@@ -56,6 +56,9 @@ boundary, see [numpy-jailsafe.md](numpy-jailsafe.md)), new syntax beyond `global
 | Shared policy gates | `types.CodeType`, `FunctionType`, `FrameType`, `CellType`, `TracebackType` refused by identity; `webbrowser` refused without the OS flag; `asyncio` network entry points refused without the network flag; `tokenize.open`, `ConfigParser.read`, `io.open_code` and `dbm` opens gated by the files policy |
 | `str.format`, `format_map`, `string.Formatter` | a formatter that reads fields through the attribute guard |
 | `getattr`, `operator.attrgetter`, `operator.methodcaller` | each step goes through the attribute guard |
+| `operator.call` | checks the callee and the result, like a call in the script |
+| By-name functions (`pkgutil.resolve_name`, `pydoc.locate`, `unittest.mock.patch`, …; `_BY_NAME_FUNCTIONS` in `_gates.py`) | the module in the name must be one the script may import, and the result is checked even when only C code receives it |
+| The active policy | `policy.py` keeps it in a closure and the context variable holds only a key; an unknown key means the strict policy, and a script may not hold the functions of `policy.py` |
 | Built-in tools | wrapped with the result check, as today, so they stay checked when C code calls them |
 
 Three rules apply at every one of these:
@@ -104,12 +107,11 @@ interpreter for a script are also refused) and blocks `_testcapi`, `_testinterna
 - **Direct-call rule.** When no standard-library frame sits between the script and a file event, the
   hook defers to the per-callable gates because NumPy's C file functions open through the calling
   frame (`_from_this_frame`) and look identical to `io.open`.
-- **Not covered.** Subinterpreters created outside the wrapped `create` functions (a script that
-  resolves names itself can still undo these guards, for example by removing a `sys.modules` entry
-  and importing the module again, reading the real function out of the wrapper, or calling
-  `_imp:create_builtin`, and a third-party C extension can call the C API directly); direct file
-  opens after a script rewrites the policy `ContextVar`; third-party or host code between the
-  script and the primitive (such as `pd.read_csv(url)` or `quant.fetch_historical_data`); C
+- **Not covered.** Subinterpreters created outside the wrapped `create` functions (a chain of C
+  functions that starts at `sys.modules.get`, or a library function that resolves names internally,
+  such as the factories of `logging.config.dictConfig`, can still reach a function that undoes these
+  guards, and a third-party C extension can call the C API directly); third-party or host code
+  between the script and the primitive (such as `pd.read_csv(url)` or `quant.fetch_historical_data`); C
   extensions that raise no event (such as duckdb, `_gdbm`, `_dbm`); directory listing
   (`os.listdir`, `os.scandir`); deferred callables the host runs later (`atexit`,
   `weakref.finalize`); script code called on the main thread outside a run; a raw `_thread` thread

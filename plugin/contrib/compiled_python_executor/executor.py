@@ -997,6 +997,21 @@ class _Guards:
                 adapted[id(result)] = result
             return result
 
+        def by_name(func: Callable[..., Any]) -> Callable[..., Any]:
+            """*func*, which finds an object by name, held to what the script may import and hold.
+
+            The result is checked here because C code (``map``) can pass it on without the script seeing it.
+            """
+
+            @functools.wraps(func)
+            def find(*args: Any, **kwargs: Any) -> Any:
+                _gates.check_named_module(func, args, kwargs, imports)
+                return check(func(*args, **kwargs))
+
+            # ``inspect.unwrap`` reads this and would give C code the unchecked function.
+            del find.__wrapped__
+            return find
+
         def safe_version(func: Any) -> Any:
             owner = getattr(func, "__self__", None)
             name = getattr(func, "__name__", "")
@@ -1004,6 +1019,8 @@ class _Guards:
                 return functools.partial(format_text, owner) if name == "format" else functools.partial(format_map_text, owner)
             if name in _ALARM_FUNCTIONS and getattr(func, "__module__", "") in ("signal", "_signal"):
                 _refuse(f"Forbidden access to function: {name}")
+            if _gates.is_by_name_function(func):
+                return by_name(func)
             return _from_this_frame(func) if _needs_normal_builtins(func) else _gates._maybe_wrap_callable(func)
 
         def callee(func: Any) -> Any:
@@ -1134,6 +1151,9 @@ class _Guards:
                 raise TypeError("method name must be a string")
             return lambda owner: check(callee(named_attribute(owner, name))(*args, **kwargs))
 
+        def call(func: Any, /, *args: Any, **kwargs: Any) -> Any:
+            return check(callee(func)(*args, **kwargs))
+
         class Formatter(string.Formatter):
             def get_field(self, field_name: str, args: Any, kwargs: Any) -> Any:
                 first, rest = _gates._string.formatter_field_name_split(field_name)
@@ -1158,6 +1178,8 @@ class _Guards:
                 setattr(proxy, name, value)
             return proxy
 
+        # Python 3.10 has no operator.call.
+        operator_call = {"call": call} if hasattr(operator, "call") else {}
         # Objects that reach attributes by name in C code, and what a script gets for each.
         safe_versions: list[tuple[Any, Any]] = [
             (operator.attrgetter, attrgetter),
@@ -1165,13 +1187,14 @@ class _Guards:
             (string.Formatter, Formatter),
             (str.format, format_text),
             (str.format_map, format_map_text),
-            (operator, safe_module(operator, attrgetter=attrgetter, methodcaller=methodcaller)),
+            (operator, safe_module(operator, attrgetter=attrgetter, methodcaller=methodcaller, **operator_call)),
             (string, safe_module(string, Formatter=Formatter)),
             (getattr, named_attribute),
             (_gates.nodunder_getattr, named_attribute),
             # ``_gates``'s own versions check names, but not what is called.
             (_gates._safe_methodcaller, methodcaller),
             (_gates._SafeFormatter, Formatter),
+            *((getattr(operator, name), safe) for name, safe in operator_call.items()),
         ]
         replacements: dict[int, tuple[Any, Any]] = {id(real): (real, safe) for real, safe in safe_versions}
         entered.update(replacements)

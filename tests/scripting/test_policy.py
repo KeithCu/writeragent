@@ -13,6 +13,7 @@ from plugin.contrib.compiled_python_executor.policy import (
     FILE_BLOCKED_MODULES,
     NETWORK_BLOCKED_MODULES,
     SandboxPolicy,
+    active_policy,
     applied,
     build_sandbox_policy,
     default_import_authorized,
@@ -111,3 +112,13 @@ def test_default_import_authorized_extras_win_then_the_blocklist_decides() -> No
     with applied(SandboxPolicy(network=True)):
         assert default_import_authorized("socket") is True
     assert default_import_authorized("socket") is False
+
+
+def test_nested_applied_blocks_restore_the_outer_policy() -> None:
+    """Equal policies are still separate grants: the end of the inner block must not drop the outer one."""
+    outer, inner = SandboxPolicy(files=True), SandboxPolicy(files=True)
+    with applied(outer):
+        with applied(inner):
+            assert active_policy() is inner
+        assert active_policy() is outer
+    assert active_policy() == SandboxPolicy()
