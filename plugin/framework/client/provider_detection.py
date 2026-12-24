@@ -110,8 +110,8 @@ def is_local_host(host: str) -> bool:
         return False
     if host in ("localhost", "localhost.localdomain", "ip6-localhost", "host.docker.internal"):
         return True
-    # Names under .localhost are loopback (RFC 6761 section 6.3). systemd's
-    # nss-myhostname resolves the .localdomain forms to loopback as well.
+    # Names under .localhost are loopback (RFC 6761 section 6.3). systemd's nss-myhostname
+    # resolves the .localdomain forms to loopback as well (src/basic/hostname-util.c, is_localhost).
     if host.endswith((".local", ".localhost", ".localhost.localdomain")):
         return True
     try:

@@ -156,8 +156,8 @@ def apply_redirect(
     the method and body. Secret headers are dropped when the host changes.
     Only http and https targets are followed. Redirects from a non-local host
     to a local, LAN, or link-local host are refused to prevent SSRF, and so is
-    any target whose host is not ASCII. A bad port
-    or an unmatched bracket URL is ``NetworkError``.
+    any redirect to a different host that is not ASCII. A bad port or an
+    unmatched bracket URL is ``NetworkError``.
     """
     loc = (location or "").strip()
     if not loc or any(ch in loc for ch in "\r\n\x00"):
@@ -178,14 +178,16 @@ def apply_redirect(
         return None
     if not parsed.hostname:
         return None
-    # getaddrinfo folds Unicode spellings (``127.0.0.\u00b9``, ``l\u00bacalhost``) to
-    # loopback, but is_local_host reads the raw text and would call them public.
-    if not parsed.hostname.isascii():
+    current_host = _parse_url(current_url).hostname or ""
+    # Python's idna codec folds Unicode spellings (``127.0.0.\u00b9``, ``l\u00bacalhost``) to
+    # loopback on connect (CPython Lib/encodings/idna.py, nameprep), but is_local_host reads
+    # the raw text and would call them public. A redirect that stays on the current host
+    # reaches nothing new, so a configured Unicode host keeps working.
+    if not parsed.hostname.isascii() and parsed.hostname != current_host:
         return None
     # Local import breaks the cycle with provider_detection (which imports log_target from here).
     from plugin.framework.client.provider_detection import is_local_host
 
-    current_host = _parse_url(current_url).hostname or ""
     # Refuse public-to-local redirects (loopback, LAN, cloud metadata SSRF); local-to-local stays allowed for Ollama/LM Studio.
     if not is_local_host(current_host) and is_local_host(parsed.hostname):
         return None
