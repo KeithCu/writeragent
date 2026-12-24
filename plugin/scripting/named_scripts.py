@@ -22,11 +22,14 @@ import re
 import sys
 from contextvars import ContextVar
 from types import SimpleNamespace
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from plugin.framework.constants import SCRIPT_ORIGIN_DOCUMENT, SCRIPT_ORIGIN_USER
 from plugin.scripting import host_tool_call, writeragent_namespace
 from plugin.scripting.host_tool_call import call_host_tool
+
+if TYPE_CHECKING:
+    from plugin.scripting.venv.compiled_executor import CompiledPythonExecutor
 
 log = logging.getLogger(__name__)
 
@@ -275,14 +278,13 @@ def _executor_slot(executor: Any, attr: str, factory: Callable[[], Any]) -> Any:
     return value
 
 
-def _eval_library(executor: Any, source: str, ident: str, filename: str) -> SimpleNamespace:
+def _eval_library(executor: CompiledPythonExecutor, source: str, ident: str, filename: str) -> SimpleNamespace:
     extracted = extract_library_source(source)
     state: dict[str, Any] = {"__name__": ident}
     if extracted.strip():
         executor.evaluate(extracted, state, filename)
-    skip = {"__name__", "_print_outputs", "_operations_count"}
     ns = SimpleNamespace()
-    vars(ns).update({key: val for key, val in state.items() if isinstance(key, str) and key not in skip})
+    vars(ns).update({key: val for key, val in state.items() if isinstance(key, str) and key != "__name__"})
     return ns
 
 

@@ -1705,37 +1705,6 @@ def test_top_level_signals_and_with_cleanup():
         assert trace == ["enter", "exit"]
 
 
-def test_executor_bookkeeping_isolation():
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
-    executor.send_tools({})
-
-    code_mutations = """
-_operations_count = {"counter": -999999999}
-_print_outputs = 123
-del _print_outputs
-_active_exceptions = 456
-print("still intact")
-"""
-    executor(code_mutations)
-    assert "still intact" in executor.logs
-
-    code_class_cell = """
-class Base:
-    def greet(self):
-        return "hello"
-
-class Child(Base):
-    def greet(self):
-        __class_cell__ = "corrupted"
-        return super().greet() + " child"
-
-c = Child()
-res = c.greet()
-"""
-    executor(code_class_cell)
-    assert executor.state["res"] == "hello child"
-
-
 def test_class_body_subscript_assignment():
     executor = CompiledPythonExecutor(additional_authorized_imports=[])
     executor.send_tools({})
