@@ -42,8 +42,8 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-# The rules run in Python on the UI thread and take several seconds at this size.
-MAX_SUSPICIOUS_SCAN_CELLS = 1_000_000
+# The rules run in Python on the UI thread and take about a second at this size.
+MAX_SUSPICIOUS_SCAN_CELLS = 200_000
 
 
 def find_suspicious(detector: ErrorDetector, ranges: Sequence[str]) -> dict[str, Any]:

@@ -107,6 +107,7 @@ def test_detect_errors_single_range():
             "truncated": False,
             "errors": [{"address": "Sheet1.A1"}],
         }
+        instance.resolve_area.return_value = (_FakeSheet("Sheet1", (0, 0, 0, 0)), (0, 0, 0, 0))
 
         res = tool.execute(ctx, range=" A1:A2 ")
 
@@ -114,6 +115,7 @@ def test_detect_errors_single_range():
     instance.detect_and_explain.assert_called_once_with(range_str="A1:A2")
     assert res["result"] is instance.detect_and_explain.return_value
     assert "ranges" not in res["result"]
+    assert "suspicious_note" not in res["result"]
 
 
 def test_detect_errors_multi_range_aggregates():
@@ -140,6 +142,7 @@ def test_detect_errors_multi_range_aggregates():
          patch("plugin.calc.errors.ErrorDetector") as mock_detector_cls:
         instance = mock_detector_cls.return_value
         instance.detect_and_explain.side_effect = [result1, result2]
+        instance.resolve_area.return_value = (_FakeSheet("Sheet1", (0, 0, 0, 0)), (0, 0, 0, 0))
 
         res = tool.execute(ctx, range=["A1:A2", "B1:B2"])
 
@@ -151,6 +154,7 @@ def test_detect_errors_multi_range_aggregates():
     assert data["truncated"] is True
     assert data["hint"].startswith("First 2 of 5.")
     assert data["errors"] == result1["errors"]
+    assert "suspicious_note" not in res["result"]
 
 
 def test_error_detect_registry_rejects_bad_range_as_invalid_param():
