@@ -14,6 +14,7 @@ import pytest
 from plugin.calc.python import editor as ed
 from plugin.calc.python.editor import apply_cell_save, confirm_unsaved_cell_edit, format_cell_a1
 from plugin.calc.python.formula_edit import PyFormula
+from plugin.scripting.editor_ipc import target_from_load, target_identity_key
 from tests.doc_stubs import CalcDocStub
 
 
@@ -55,6 +56,20 @@ def test_monaco_cell_open_delegates_unsaved_guard_to_launch():
     assert load["mode"] == "calc_cell"
     assert load["cell_address"] == "A1"
     assert load["code"] == "x"
+
+
+def test_same_cell_in_two_untitled_documents_gets_different_target_keys():
+    cell = MagicMock()
+    cell.getCellAddress.return_value = SimpleNamespace(Column=0, Row=0)
+    keys = []
+    for uid in ("1", "2", "1"):
+        doc = MagicMock(RuntimeUID=uid)
+        doc.getURL.return_value = ""
+        with patch.object(ed, "launch_monaco_editor") as launch:
+            ed._launch_editor_with_code(MagicMock(), doc, cell, initial_code="x", parsed_parts=None, exe="/bin/python")
+        keys.append(target_identity_key("calc_cell", target_from_load(launch.call_args.kwargs["load_message"])))
+    assert keys[0] != keys[1]
+    assert keys[0] == keys[2]
 
 
 def test_format_cell_a1():

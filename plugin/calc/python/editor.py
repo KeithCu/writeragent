@@ -44,7 +44,7 @@ from plugin.framework.doc_type import is_calc
 from plugin.framework.errors import best_effort, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.thread_guard import guard_uno, main_thread_only
-from plugin.framework.uno_context import get_desktop, product_display_name
+from plugin.framework.uno_context import get_desktop, get_runtime_uid, product_display_name
 from plugin.scripting.document_scripts import document_scripts_identity
 from plugin.scripting.editor_host import launch_monaco_editor, monaco_editor_available
 from plugin.scripting.editor_errors import editor_error_markers, failure_message
@@ -307,6 +307,7 @@ def _launch_editor_with_code(ctx: Any, doc: Any, cell: Any, *, initial_code: str
         "data_binding": data_binding,
         "cell_address": label,
         "doc_url": doc_url,
+        "doc_uid": get_runtime_uid(doc),
         "resource": label,
     }
     entry = best_effort(lambda: get_diagnostics_store().latest_for_code(diagnostics_workbook_key(doc), initial_code), "diagnostics lookup for editor markers", None)

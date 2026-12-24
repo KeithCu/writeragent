@@ -9,6 +9,7 @@ from __future__ import annotations
 from unittest.mock import MagicMock, patch
 
 from plugin.calc.python.init_script_editor import open_init_script_editor
+from plugin.scripting.editor_ipc import target_from_load, target_identity_key
 from plugin.tests.testing_utils import DisposedException
 
 
@@ -176,3 +177,20 @@ def test_open_init_script_editor_disposed_at_open_shows_message():
         open_init_script_editor(ctx)
         mock_box.assert_called_once()
         mock_launch.assert_not_called()
+
+
+def test_init_script_in_two_untitled_documents_gets_different_target_keys():
+    keys = []
+    for uid in ("1", "2", "1"):
+        doc = MagicMock(RuntimeUID=uid)
+        doc.getURL.return_value = ""
+        with (
+            patch("plugin.calc.python.init_script_editor.get_calc_document_from_ctx", return_value=doc),
+            patch("plugin.calc.python.init_script_editor.monaco_editor_available", return_value=("/bin/python", True)),
+            patch("plugin.calc.python.init_script_editor.get_calc_init_script", return_value=""),
+            patch("plugin.calc.python.init_script_editor.launch_monaco_editor") as launch,
+        ):
+            open_init_script_editor(MagicMock())
+        keys.append(target_identity_key("init_script", target_from_load(launch.call_args.kwargs["load_message"])))
+    assert keys[0] != keys[1]
+    assert keys[0] == keys[2]
