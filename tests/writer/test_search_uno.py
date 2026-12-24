@@ -138,7 +138,7 @@ def test_find_first_range_chains_across_paragraphs(ctx, doc):
 
     assert rng is not None
     # getString() joins paragraphs with the platform newline: "\r\n" on Windows.
-    matched_text = rng.getString().replace("\r\n", "\n")
+    matched_text = normalize_linebreaks(rng.getString())
 
     assert matched_text == search_string, "Matched text included extra paragraph content!"
 

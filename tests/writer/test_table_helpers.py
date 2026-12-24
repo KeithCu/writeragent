@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -110,8 +111,14 @@ def test_fill_table_cells_writes_grid_and_counts():
 
 
 def test_fill_table_cells_writes_crlf_like_lf():
-    table = _FakeTable(rows=1, cols=2)
-    fill_table_cells(table, [["L1\r\nL2", "L1\nL2"]])
+    """Both setters get LF: column 0 is written through getText(), column 1 through the cell itself."""
+
+    def cell_factory(table: _FakeTable, col: int, row: int) -> Any:
+        target = SimpleNamespace(setString=lambda text: table.writes.append((col, row, text)))
+        return SimpleNamespace(getText=lambda: target) if col == 0 else target
+
+    table = _FakeTable(rows=1, cols=2, cell_factory=cell_factory)
+    fill_table_cells(table, [["L1\r\nL2", "L1\r\nL2"]])
     assert table.writes == [(0, 0, "L1\nL2"), (1, 0, "L1\nL2")]
 
 

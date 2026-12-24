@@ -31,7 +31,8 @@ __all__ = [
 
 def set_cell_string(cell: Any, text: str) -> None:
     """Set text on a Writer or Draw cell."""
-    # Writer turns \r and \n into a paragraph break each, so a raw \r\n would leave an empty paragraph.
+    # Writer starts a new paragraph at \r and keeps \n as a line break (DocInsertStringSplitCR,
+    # sw/source/core/unocore/unocrsrhelper.cxx), so a raw \r\n would write two breaks.
     text = normalize_linebreaks(text)
     # Writer and Draw cells differ in which setter they offer; a failed write raises.
     if hasattr(cell, "getText"):

@@ -114,6 +114,7 @@ class FootnotesInsert(ToolWriterFootnoteBase):
 
     def execute(self, ctx: Any, **kwargs: Any) -> dict[str, Any]:
         note_type = kwargs["note"]
+        # Writer's setString writes a raw \r\n as two breaks: a new paragraph, then a line break.
         text = normalize_linebreaks(kwargs["text"])
         label = kwargs.get("label", "")
 

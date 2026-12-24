@@ -57,7 +57,7 @@ def test_footnotes_insert_with_insert_after_text():
     t_cursor.collapseToEnd.assert_called_once()
     doc.getCurrentController.assert_not_called()
     insert_surface.insertTextContent.assert_called_once_with(t_cursor, note, False)
-    # Writer would turn a raw \r\n into two paragraph breaks.
+    # Writer would write a raw \r\n as two breaks: a new paragraph, then a line break.
     note.setString.assert_called_once_with("This sentence is\nonly a test.")
 
 
