@@ -30,6 +30,8 @@ from compute_service.json_forward import (
 )
 
 
+# Cases built from _DEEP need an explicit short id: pytest puts the test id in the
+# PYTEST_CURRENT_TEST environment variable, which Windows caps at 32,767 characters.
 _DEEP = b"[" * 200_000 + b"]" * 200_000
 
 
@@ -447,7 +449,7 @@ def test_invalid_mirror_settings_from_json_rejected(tmp_path: Path, field_name: 
         (b'{"reset": 0}', "application/json"),
         (b'{"ops": null}', "application/json"),
         (b'{"cells": "A1"}', "application/json"),
-        (b'{"x": ' + _DEEP + b"}", "application/json"),
+        pytest.param(b'{"x": ' + _DEEP + b"}", "application/json", id="deep-nesting"),
     ],
 )
 def test_sync_bad_body_and_top_level_fields(body: bytes, content_type: str) -> None:
@@ -470,7 +472,7 @@ def test_sync_bad_body_and_top_level_fields(body: bytes, content_type: str) -> N
         (b'{"after": 0.0}', "application/json"),
         (b'{"after": "0"}', "application/json"),
         (b'{"after": null}', "application/json"),
-        (b'{"after": 0, "x": ' + _DEEP + b"}", "application/json"),
+        pytest.param(b'{"after": 0, "x": ' + _DEEP + b"}", "application/json", id="deep-nesting"),
     ],
 )
 def test_results_bad_body_and_fields(body: bytes, content_type: str) -> None:
