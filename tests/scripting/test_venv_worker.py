@@ -186,19 +186,7 @@ _STUB_WORKER_EMIT_READY = '\ndef _emit_ready():\n    import os as _os\n    impor
 def _protect_worker_harness_os_exit(monkeypatch: pytest.MonkeyPatch) -> Any:
     import plugin.scripting.venv.worker_harness as harness
     monkeypatch.setattr(harness.os, '_exit', lambda code: pytest.fail(f'Unexpected os._exit({code}) in harness test'))
-    try:
-        from plugin.contrib.compiled_python_executor import _gates
-        _gates.discard_thread_pool_timeout()
-    except ImportError:
-        pass
-    try:
-        yield
-    finally:
-        try:
-            from plugin.contrib.compiled_python_executor import _gates
-            _gates.discard_thread_pool_timeout()
-        except ImportError:
-            pass
+    yield
 
 def test_worker_error_message_strips_command_path():
     long_cmd = ['/very/long/path/to/python', '/very/long/path/to/worker_harness.py']

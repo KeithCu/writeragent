@@ -88,6 +88,7 @@ COMPUTE_PLUGIN_FILES = (
     "plugin/scripting/venv/optional_import.py",
     "plugin/scripting/venv/results.py",
     "plugin/scripting/venv/sandbox_request.py",
+    "plugin/scripting/venv/script_runner.py",
     # Domain facades use _lazy_venv (which loads venv.* on attribute access); calc_functions stays out.
     "plugin/scripting/_lazy_venv.py",
     "plugin/scripting/sheet_layout.py",

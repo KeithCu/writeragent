@@ -17,7 +17,8 @@ import pytest
 from plugin.contrib.compiled_python_executor._gates import ALLOWED_DUNDER_ATTRIBUTES
 from plugin.contrib.compiled_python_executor._modules import BASE_BUILTIN_MODULES
 from plugin.contrib.compiled_python_executor import _validate as hot_cache
-from plugin.contrib.compiled_python_executor._validate import get_hot_entry, validate_sandbox_ast
+from plugin.contrib.compiled_python_executor._validate import get_hot_entry, refused_import, validate_sandbox_ast
+from plugin.contrib.compiled_python_executor.policy import SandboxPolicy, applied
 from tests.scripting.sandbox_support import sandbox_run
 
 
@@ -45,21 +46,12 @@ def test_different_imports_fingerprint_separate_entries() -> None:
 
 
 def test_different_blocked_policies_separate_entries() -> None:
-    from plugin.contrib.compiled_python_executor.policy import SANDBOX_BLOCKED_MODULES
-
     code = "result = 1"
     imports = ["math"]
-    token1 = SANDBOX_BLOCKED_MODULES.set(frozenset({"subprocess"}))
-    try:
+    with applied(SandboxPolicy()):
         e1 = get_hot_entry(code, imports)
-    finally:
-        SANDBOX_BLOCKED_MODULES.reset(token1)
-
-    token2 = SANDBOX_BLOCKED_MODULES.set(frozenset({"subprocess", "socket"}))
-    try:
+    with applied(SandboxPolicy(network=True)):
         e2 = get_hot_entry(code, imports)
-    finally:
-        SANDBOX_BLOCKED_MODULES.reset(token2)
 
     assert e1.module is not e2.module
 
@@ -410,23 +402,13 @@ def test_validate_sandbox_ast_allowed_attributes(attr: str) -> None:
 
 def test_import_failure_messages_short_and_hide_blocklist():
     """Import failure messages must not dump the whole blocklist or expose duckdb."""
-    from plugin.contrib.compiled_python_executor.policy import SANDBOX_BLOCKED_MODULES
-
     allowed = ["math", "duckdb", "duckdb.*"]
 
-    token = SANDBOX_BLOCKED_MODULES.set(frozenset({"os"}))
-    try:
-        err_import = validate_sandbox_ast(ast.parse("import os"), allowed)
-        assert err_import == ("Import of os is not allowed on line 1.", 1)
-        assert "duckdb" not in err_import[0]
-        assert "Authorized imports" not in err_import[0]
+    err_import = validate_sandbox_ast(ast.parse("import subprocess"), allowed)
+    assert err_import == ("Import of subprocess is not allowed on line 1.", 1)
 
-        err_from = validate_sandbox_ast(ast.parse("from os import path"), allowed)
-        assert err_from == ("Import from os is not allowed on line 1.", 1)
-        assert "duckdb" not in err_from[0]
-        assert "Authorized imports" not in err_from[0]
-    finally:
-        SANDBOX_BLOCKED_MODULES.reset(token)
+    err_from = validate_sandbox_ast(ast.parse("from subprocess import run"), allowed)
+    assert err_from == ("Import from subprocess is not allowed on line 1.", 1)
 
     err_rel = validate_sandbox_ast(ast.parse("from . import helper"), allowed)
     assert err_rel == ("Relative imports are not allowed on line 1.", 1)
@@ -478,3 +460,17 @@ def test_unknown_helper_node_without_lineno_fails_closed() -> None:
     mod = ast.Module(body=[ast.Expr(value=cast("ast.expr", FutureHelper()), lineno=1, col_offset=0)], type_ignores=[])
     err = validate_sandbox_ast(mod, list(BASE_BUILTIN_MODULES))
     assert err == ("FutureHelper is not supported.", None)
+
+
+@pytest.mark.parametrize("code", ["import socket", "x = 1\nfrom socket import socket"])
+def test_refused_import_reads_the_validators_own_message(code: str) -> None:
+    error = validate_sandbox_ast(ast.parse(code), [])
+    assert error is not None
+    assert refused_import(error[0]) == "socket"
+
+
+@pytest.mark.parametrize("code", ["from . import helper", "x.__globals__", "@f\ndef g(): pass"])
+def test_refused_import_is_none_for_other_refusals(code: str) -> None:
+    error = validate_sandbox_ast(ast.parse(code), [])
+    assert error is not None
+    assert refused_import(error[0]) is None

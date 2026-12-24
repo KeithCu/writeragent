@@ -47,6 +47,12 @@ except InterpreterError as exc:
     assert "Import of subprocess is not allowed" in str(exc), exc
 else:
     raise AssertionError("import subprocess ran")
+try:
+    executor("dir()")
+except InterpreterError as exc:
+    assert "wa." not in str(exc), exc
+else:
+    raise AssertionError("dir() ran")
 loaded = sorted(name for name in sys.modules if name.split(".")[0] in ("plugin", "smolagents"))
 assert loaded == [], loaded
 """

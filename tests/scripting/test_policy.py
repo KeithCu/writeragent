@@ -12,7 +12,8 @@ from __future__ import annotations
 from plugin.contrib.compiled_python_executor.policy import (
     FILE_BLOCKED_MODULES,
     NETWORK_BLOCKED_MODULES,
-    SANDBOX_BLOCKED_MODULES,
+    SandboxPolicy,
+    applied,
     build_sandbox_policy,
     default_import_authorized,
     policy_allowlist,
@@ -106,9 +107,7 @@ def test_default_import_authorized_extras_win_then_the_blocklist_decides() -> No
     # An explicit blocklist replaces the active one, even when it is empty.
     assert default_import_authorized("subprocess", None, ()) is True
     assert default_import_authorized("math", None, ("math",)) is False
-    # Without one, the active blocklist applies.
-    token = SANDBOX_BLOCKED_MODULES.set(frozenset({"math"}))
-    try:
-        assert default_import_authorized("math") is False
-    finally:
-        SANDBOX_BLOCKED_MODULES.reset(token)
+    # Without one, the active policy decides.
+    with applied(SandboxPolicy(network=True)):
+        assert default_import_authorized("socket") is True
+    assert default_import_authorized("socket") is False

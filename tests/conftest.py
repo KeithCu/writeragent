@@ -234,26 +234,26 @@ def _install_sandbox_alias_authorizer_for_tests():
 
 
 @pytest.fixture(autouse=True)
-def _discard_thread_pool_timeout_between_tests():
-    """Windows xdist: orphaned @timeout thread pools blocked workers until pytest-timeout."""
+def _drain_script_runner_between_tests():
+    """A script left running on its thread would make the runner refuse the next test's script."""
     try:
-        from plugin.contrib.compiled_python_executor import _gates
+        from plugin.scripting.venv.script_runner import RUNNER
     except ImportError:
         yield
         return
 
-    _gates.discard_thread_pool_timeout()
+    RUNNER.drain()
     yield
-    _gates.discard_thread_pool_timeout()
+    RUNNER.drain()
 
 
 def pytest_runtest_teardown(item, nextitem) -> None:
-    """Discard orphaned timeout pools even if a fixture setup failed mid-test."""
+    """Drain the script runner even if a fixture setup failed mid-test."""
     try:
-        from plugin.contrib.compiled_python_executor import _gates
+        from plugin.scripting.venv.script_runner import RUNNER
     except ImportError:
         return
-    _gates.discard_thread_pool_timeout()
+    RUNNER.drain()
 
 
 @pytest.fixture(autouse=True)

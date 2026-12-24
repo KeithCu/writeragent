@@ -8,13 +8,17 @@ from __future__ import annotations
 import io
 import os
 import sys
+import threading
 import types
 
 import pytest
 
 from compute_service.worker_stdio import run_worker_stdio_loop
-from plugin.contrib.compiled_python_executor import _gates
+from plugin.contrib.compiled_python_executor.policy import build_sandbox_policy
 from plugin.framework.ipc import pack_pickle_frame, read_pickle_frame
+from plugin.scripting.venv.sandbox_request import SandboxRequest
+from plugin.scripting.venv.venv_sandbox import SESSIONS, reset_sandbox_session, run_sandboxed_code
+from tests.scripting.sandbox_support import refuse_sigalrm
 
 
 def test_abandoned_script_thread_marks_the_reply_and_exits_the_worker(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -22,7 +26,7 @@ def test_abandoned_script_thread_marks_the_reply_and_exits_the_worker(monkeypatc
     fake_stdout = io.BytesIO()
     monkeypatch.setattr(sys, "stdin", types.SimpleNamespace(buffer=io.BytesIO(pack_pickle_frame({"id": "r1"}))))
     monkeypatch.setattr(sys, "stdout", types.SimpleNamespace(buffer=fake_stdout))
-    monkeypatch.setattr(_gates, "abandoned_timeout", False)
+    refuse_sigalrm(monkeypatch)
 
     class Exited(Exception):
         pass
@@ -32,16 +36,26 @@ def test_abandoned_script_thread_marks_the_reply_and_exits_the_worker(monkeypatc
 
     monkeypatch.setattr(os, "_exit", fake_exit)
 
-    def handler(req: dict) -> dict:
-        # What finalize_thread_pool_timeout records when the script's thread outlives the grace wait.
-        _gates.abandoned_timeout = True
-        return {"id": req["id"], "status": "error"}
+    sid = "stuck-compute"
+    release = threading.Event()
+    before = set(threading.enumerate())
+    executor, _created = SESSIONS.get_or_create(sid, policy=build_sandbox_policy())
+    executor.send_variables({"wait": release.wait})
 
-    with pytest.raises(Exited) as exited:
-        run_worker_stdio_loop(handler)
+    def handler(req: dict) -> dict:
+        raw = run_sandboxed_code(SandboxRequest(code="wait()", session_id=sid, timeout_sec=1))
+        return {"id": req["id"], "code": raw["code"]}
+
+    try:
+        with pytest.raises(Exited) as exited:
+            run_worker_stdio_loop(handler)
+    finally:
+        release.set()
+        for thread in set(threading.enumerate()) - before:
+            thread.join(10)
+        reset_sandbox_session(sid)
     assert exited.value.args == (1,)
-    assert _gates.abandoned_timeout is False
 
     fake_stdout.seek(0)
     assert read_pickle_frame(fake_stdout)["status"] == "ready"
-    assert read_pickle_frame(fake_stdout) == {"id": "r1", "status": "error", "exiting": True}
+    assert read_pickle_frame(fake_stdout) == {"id": "r1", "code": "EXECUTION_TIMEOUT", "exiting": True}

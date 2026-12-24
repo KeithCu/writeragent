@@ -24,27 +24,22 @@ import hashlib
 import logging
 import math
 import os
-import re
 import symtable
 import sys
 import threading
 import time
 import types
-from concurrent.futures import Future, ThreadPoolExecutor
-from contextvars import ContextVar, copy_context
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator
+    from collections.abc import Iterable, Iterator
     from plugin.scripting.venv.sandbox_request import SandboxRequest
 
 from plugin.contrib.compiled_python_executor._gates import (
     ExecutionTimeoutError,
     InterpreterError,
-    SANDBOX_POLICY_CONTEXT,
     USER_CODE_FILE,
-    finalize_thread_pool_timeout,
-    get_file_os_proxy,
     print_outputs_from_state,
 )
 from plugin.contrib.compiled_python_executor import _gates
@@ -69,23 +64,20 @@ from plugin.scripting.named_scripts import (
 )
 from plugin.scripting.venv.to_wire import UnsupportedResultTypeError, plot_image_payload, to_wire
 from plugin.scripting.venv import optional_import, sandbox_audit
-from plugin.contrib.compiled_python_executor.executor import CompiledPythonExecutor, time_limited
+from plugin.contrib.compiled_python_executor.executor import CompiledPythonExecutor
+from plugin.contrib.compiled_python_executor._validate import refused_import
 from plugin.scripting.venv.doc_settings import DocSettings, reset_doc_settings, set_doc_settings
 from plugin.framework.ipc import UserStopped
 from plugin.framework.constants import auto_imports
-from plugin.scripting.venv.results import DEFER_TIMEOUT_FINALIZE, error_result
-from plugin.scripting.sandbox_imports import install_alias_authorizer, parse_extra_modules
+from plugin.scripting.venv.results import error_result
+from plugin.scripting.venv.script_runner import RUNNER
+from plugin.scripting.sandbox_imports import NAME_HINTS, install_alias_authorizer, parse_extra_modules
 from plugin.contrib.compiled_python_executor.policy import (
     FILE_BLOCKED_MODULES,
     NETWORK_BLOCKED_MODULES,
     PROCESS_MODULES,
-    SANDBOX_BLOCKED_MODULES,
-    SANDBOX_EXTRA_MODULES,
     SandboxPolicy,
     build_sandbox_policy,
-    policy_allowlist,
-    policy_blocked_imports,
-    policy_relaxed_roots,
 )
 
 log = logging.getLogger(__name__)
@@ -122,7 +114,7 @@ class SessionStore:
         # No cached executor means nothing was built under another policy.
         if rec is None or rec.executor is None:
             return True
-        return rec.executor._sandbox_policy == policy
+        return rec.executor.policy == policy
 
     def _drop_if_policy_mismatch_unlocked(
         self, key: SessionKey, policy: SandboxPolicy
@@ -233,7 +225,6 @@ class SessionStore:
             created = False
             if executor is None:
                 executor = _new_executor(policy=policy)
-                executor._sandbox_policy = policy
                 if rec is None:
                     rec = SessionRecord()
                     self._records[key] = rec
@@ -339,49 +330,6 @@ def current_sandbox_session_id() -> str | None:
 def sandbox_execute_active() -> bool:
     """True while ``run_sandboxed_code`` is on this thread (including isolated)."""
     return _SANDBOX_EXECUTE.get()
-
-
-def _install_timeout_context_pool() -> None:
-    """Copy sandbox ContextVars onto the SIGALRM fallback thread.
-
-    ``_gates.timeout`` runs the cell on a ``ThreadPoolExecutor``
-    worker when SIGALRM cannot be installed (Windows, or not the main thread).
-    That worker starts with an empty context, so the session id and the
-    execute flag would be the defaults and ``session_duckdb(other_id)`` would
-    open another workbook.
-
-    The vendored timeout looks up ``ThreadPoolExecutor`` on its module when
-    the fallback runs. Submit through ``copy_context().run`` so the worker
-    sees the session ``run_sandboxed_code`` just set. The vendored file stays
-    unchanged; it must keep using that module global.
-
-    That fallback thread cannot be killed. The engine's deadline check stops
-    pure-Python code on timeout, but a blocked C call in the thread
-    still runs until it returns; host IPC kill remains the stop for a call that never returns.
-    """
-    class _ContextThreadPoolExecutor(ThreadPoolExecutor):
-        def submit(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Future[Any]:
-            ctx = copy_context()
-            return super().submit(ctx.run, fn, *args, **kwargs)
-
-    # _gates.timeout() builds its SIGALRM fallback pool from _gates.ThreadPoolExecutor, which is
-    # the stdlib class until this subclass replaces it. setattr: mypy rejects assigning over a
-    # class object ("Cannot assign to a type").
-    setattr(_gates, "ThreadPoolExecutor", _ContextThreadPoolExecutor)
-
-    # On the thread-pool fallback (Windows / non-main thread), executor.evaluate
-    # calls _gates.finalize_thread_pool_timeout() before re-raising ExecutionTimeoutError,
-    # which blocks up to timeout_sec + 2s and would exceed the host's read grace.
-    # When worker_harness defers finalization, let the frame write first and drain after.
-    def _finalize_if_not_deferred() -> None:
-        if DEFER_TIMEOUT_FINALIZE.get():
-            return
-        finalize_thread_pool_timeout()
-
-    setattr(_gates, "finalize_thread_pool_timeout", _finalize_if_not_deferred)
-
-
-_install_timeout_context_pool()
 
 
 _DUCKDB_HELPER_NAMES = ("session_duckdb", "invalidate_session_tables", "run_sql", "query_folder_df")
@@ -852,8 +800,10 @@ def _new_executor(
     additional_functions = {"open": open} if policy.files else None
     # timeout_seconds uses the vendored default until _arm_alarm writes it before each run.
     executor = CompiledPythonExecutor(
-        additional_authorized_imports=policy_allowlist(policy),
+        additional_authorized_imports=[],
         additional_functions=additional_functions,
+        policy=policy,
+        runner=RUNNER,
     )
     # Upstream only merges BASE_PYTHON_TOOLS (sum, len, …) after send_tools(); without this,
     # static_tools stays None and builtins like sum() are rejected.
@@ -970,12 +920,12 @@ def _arm_alarm(executor: CompiledPythonExecutor, deadline: float, timeout_sec: i
     return None
 
 
-def _format_base_exception(exc: BaseException, deadline: float, timeout_sec: int) -> tuple[str | None, str]:
+def _format_base_exception(executor: CompiledPythonExecutor, exc: BaseException, deadline: float, timeout_sec: int) -> tuple[str | None, str]:
     """Format an escaped exception safely, bounding script ``__str__`` to the remaining request time."""
     if isinstance(exc, ExecutionTimeoutError):
         return "EXECUTION_TIMEOUT", _timeout_message(timeout_sec)
     try:
-        with time_limited(_time_left(deadline)):
+        with executor.time_limited(_time_left(deadline)):
             # sys.exit() has no text, so an exit is named.
             return None, str(exc) if isinstance(exc, Exception) else f"{type(exc).__name__}: {exc}"
     except ExecutionTimeoutError:
@@ -1311,8 +1261,6 @@ _ERROR_FIX_HINTS: tuple[tuple[str, str], ...] = (
     ),
 )
 
-_BLOCKED_IMPORT_RE = re.compile(r"^Import (?:of|from) ([A-Za-z_][\w.]*) is not allowed(?: on line \d+)?\.")
-
 
 def _matches_module(name: str, modules: tuple[str, ...] | frozenset[str] | set[str]) -> bool:
     return any(name == m or name.startswith(m + ".") for m in modules)
@@ -1336,15 +1284,15 @@ def _with_fix_hint(message: str) -> tuple[str, str]:
     toggle directly avoids repeated trial-and-error.
     """
     hint = ""
-    if "wa.help(" not in message:
+    if not any(name_hint in message for name_hint in NAME_HINTS.values()):
         for needle, entry in _ERROR_FIX_HINTS:
             if needle in message:
                 hint = f"{entry}."
                 break
         else:
-            match = _BLOCKED_IMPORT_RE.match(message)
-            if match:
-                hint = f"{_blocked_import_hint(match.group(1))}."
+            module = refused_import(message)
+            if module is not None:
+                hint = f"{_blocked_import_hint(module)}."
     if not hint:
         return message, ""
     return f"{message.rstrip('.')} — {hint}", hint
@@ -1370,13 +1318,13 @@ def _fail_cell(
     _restore_prior_result(executor, prior_result)
     # Closing a figure can invoke a script's close_event callback, and traceback.format_exc() can invoke its __str__.
     try:
-        with time_limited(_time_left(deadline)):
+        with executor.time_limited(_time_left(deadline)):
             _close_open_figures()
     except BaseException:
         log.debug("venv_sandbox _close_open_figures failed during cell cleanup", exc_info=True)
     if include_traceback:
         try:
-            with time_limited(_time_left(deadline)):
+            with executor.time_limited(_time_left(deadline)):
                 out = error_result(code, message, stdout=stdout, with_traceback=True)
         except BaseException:
             out = error_result(code, message, stdout=stdout, with_traceback=False)
@@ -1457,7 +1405,7 @@ def _run_on_executor(
 
         try:
             # A value of a script's own class runs its methods here.
-            with time_limited(_time_left(deadline)):
+            with executor.time_limited(_time_left(deadline)):
                 serialized, extra_stdout = _serialize_cell_result(
                     result,
                     force=force,
@@ -1479,7 +1427,7 @@ def _run_on_executor(
             )
             # Unpickleable init results still close pyplot figures here so implicit capture on the next cell does not return a leftover plot.
             try:
-                with time_limited(_time_left(deadline)):
+                with executor.time_limited(_time_left(deadline)):
                     _close_open_figures()
             except BaseException:
                 log.debug("venv_sandbox _close_open_figures failed for init result", exc_info=True)
@@ -1503,7 +1451,6 @@ def _run_on_executor(
         # except BaseException. The child is still alive, so the code is
         # EXECUTION_TIMEOUT (budget spent), not the host's VENV_TIMEOUT
         # (child killed); Calc shows the same timeout guidance for both.
-        _gates.finalize_thread_pool_timeout()
         return timed_out(e)
     except InterpreterError as e:
         raw_message = str(e)
@@ -1536,7 +1483,7 @@ def _run_on_executor(
         # the generator, and close() consumes it.
         # The cell's prints are already in _print_outputs; pass them as stdout
         # or they are lost.
-        err_code, message = _format_base_exception(e, deadline, timeout_sec)
+        err_code, message = _format_base_exception(executor, e, deadline, timeout_sec)
         return _fail_cell(
             executor,
             prior_result,
@@ -1618,11 +1565,6 @@ def run_sandboxed_code(
     settings = DocSettings.from_wire(req.calc_settings)
     settings_token = set_doc_settings(settings)
 
-    relaxed_roots = policy_relaxed_roots(policy)
-    _unused, file_os_ids = get_file_os_proxy(files=policy.files)
-    policy_token = SANDBOX_POLICY_CONTEXT.set((relaxed_roots, file_os_ids))
-    blocked_token = SANDBOX_BLOCKED_MODULES.set(frozenset(policy_blocked_imports(policy)))
-    extra_token = SANDBOX_EXTRA_MODULES.set(frozenset(policy_allowlist(policy)))
     audit_token = sandbox_audit.activate(policy)
 
     try:
@@ -1667,11 +1609,11 @@ def run_sandboxed_code(
             if init_sid:
                 try:
                     # Copying a value of an init script's class can run its __deepcopy__.
-                    with time_limited(_time_left(deadline)):
+                    with executor.time_limited(_time_left(deadline)):
                         ns.seed(init_sid, copy_values=True)
                 except BaseException as exc:
                     # SystemExit or a script BaseException from __deepcopy__ must not leave run_sandboxed_code.
-                    err_code, message = _format_base_exception(exc, deadline, req.timeout_sec)
+                    err_code, message = _format_base_exception(executor, exc, deadline, req.timeout_sec)
                     return error_result(err_code, message, with_traceback=isinstance(exc, Exception))
 
         # The bind can import a library for the first time, which takes seconds, so the time left is read after it.
@@ -1696,9 +1638,6 @@ def run_sandboxed_code(
         return raw
     finally:
         sandbox_audit.deactivate(audit_token)
-        SANDBOX_EXTRA_MODULES.reset(extra_token)
-        SANDBOX_BLOCKED_MODULES.reset(blocked_token)
-        SANDBOX_POLICY_CONTEXT.reset(policy_token)
         reset_doc_settings(settings_token)
         _CURRENT_SANDBOX_SCOPED_DIR.reset(dir_token)
         _CURRENT_SANDBOX_SESSION.reset(token)

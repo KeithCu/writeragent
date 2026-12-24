@@ -152,7 +152,7 @@ class AliasImporter:
             return None
         # The sandbox import gate is default-allow, but AliasImporter remains an alias gate:
         # writeragent.* may only resolve to public API modules or explicit extras.
-        # Calling import_authorized(fullname, ()) delegates extras to SANDBOX_EXTRA_MODULES.
+        # Calling import_authorized(fullname, ()) takes the extras from the active sandbox policy.
         authorized, has_child = _alias_authorizer, _alias_has_child
         if authorized is None or has_child is None:
             log.error(

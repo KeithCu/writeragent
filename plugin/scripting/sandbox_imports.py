@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from plugin.contrib.compiled_python_executor.policy import Host, active_blocked_imports, active_extra_imports, install_host, matches_prefix
+from plugin.contrib.compiled_python_executor.policy import Host, active_policy, install_host, matches_prefix
 from plugin.framework.errors import is_disposal
 from plugin.framework.uno_bootstrap import set_alias_authorizer
 
@@ -80,7 +80,7 @@ def import_authorized(
     """Whether *name* is allowed by the sandbox import policy.
 
     Default-allow with a short explicit blocklist. Order:
-    1. explicit extras (authorized_imports or SANDBOX_EXTRA_MODULES) win;
+    1. explicit extras (authorized_imports, or the active policy's extras) win;
     2. public plugin modules (PUBLIC_PLUGIN_IMPORTS) pass the plugin block and the alias gate;
     3. non-public writeragent.* alias is rejected;
     4. otherwise rejected if name matches active blocklist.
@@ -88,7 +88,7 @@ def import_authorized(
     # crosshair: off
     if not name:
         return False
-    extras = tuple(authorized_imports) if authorized_imports else tuple(active_extra_imports())
+    extras = tuple(authorized_imports) if authorized_imports else tuple(active_policy().extras)
     real = _alias_real_module(name)
     for n in (name, real):
         if n and matches_prefix(n, extras):
@@ -98,7 +98,7 @@ def import_authorized(
             return True
     if real is not None:
         return False
-    blocked = tuple(blocked_imports) if blocked_imports is not None else tuple(active_blocked_imports())
+    blocked = tuple(blocked_imports) if blocked_imports is not None else tuple(active_policy().blocked)
     return not matches_prefix(name, blocked + _HOST_BLOCKED_MODULES)
 
 
@@ -114,7 +114,7 @@ def alias_has_authorized_child(fullname: str) -> bool:
     else:
         other = ""
     other_prefix = (other + ".") if other else ""
-    for entry in (*PUBLIC_PLUGIN_IMPORTS, *active_extra_imports()):
+    for entry in (*PUBLIC_PLUGIN_IMPORTS, *active_policy().extras):
         if entry.endswith(".*"):
             entry = entry[:-2]
         if entry.startswith(prefix) or (other_prefix and entry.startswith(other_prefix)):
@@ -143,6 +143,11 @@ def install_alias_authorizer() -> None:
     set_alias_authorizer(import_authorized, alias_has_authorized_child)
 
 
-# The executor package asks these on every import statement, module value and uncaught exception.
+# dir is blocked on purpose; the model only sees the error message, so name the supported way to list the wa API.
+NAME_HINTS: dict[str, str] = {
+    "dir": "Use wa.help() to list the API, or wa.help('namespace.method') for one signature.",
+}
+
+# The executor package asks these on every import statement, module value, uncaught exception and undefined name.
 # Installed on import: every WriterAgent entry to the engine (venv_sandbox) imports this module first.
-install_host(Host(import_authorized=import_authorized, module_alias=_module_alias, passthrough=is_disposal))
+install_host(Host(import_authorized=import_authorized, module_alias=_module_alias, passthrough=is_disposal, name_hints=NAME_HINTS))

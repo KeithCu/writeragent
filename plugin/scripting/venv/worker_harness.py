@@ -57,11 +57,10 @@ install_alias_authorizer()
 
 from plugin.scripting.host_tool_call import ROLE_WORKER, set_process_role
 from plugin.scripting.trusted_action_registry import get_trusted_action_wiring
-from plugin.scripting.venv.results import DEFER_TIMEOUT_FINALIZE, error_result
+from plugin.scripting.venv.results import error_result
+from plugin.scripting.venv.script_runner import RUNNER
 
 log = logging.getLogger("worker_harness")
-# The sandbox imports this module; sys.modules lookup avoids a second import on every request.
-_GATES_MODULE = "plugin.contrib.compiled_python_executor._gates"
 
 
 def _clean_str(val: Any) -> str | None:
@@ -137,7 +136,7 @@ def _action_ppt_master_turn(request: dict[str, Any]) -> dict[str, Any]:
 
 
 def _action_execute(request: dict[str, Any]) -> dict[str, Any]:
-    # Lazy (weight): venv_sandbox loads the script engine; importing this harness as a library
+    # Lazy (weight): venv_sandbox loads the sandbox graph; importing this harness as a library
     # or serving only trusted actions must not
     # (test_harness_library_import_does_not_claim_or_load_sandbox).
     from plugin.scripting.venv.venv_sandbox import run_sandboxed_code
@@ -274,16 +273,8 @@ def main() -> None:
         # exception is a terminal error frame with a traceback. Only a read
         # that desyncs the stream (exchange_tool_call reading a host reply)
         # ends the loop.
-        gates: Any = sys.modules.get(_GATES_MODULE)
-        if gates is not None:
-            gates.abandoned_timeout = False
-
         try:
-            defer_token = DEFER_TIMEOUT_FINALIZE.set(True)
-            try:
-                response = _handle_request(request, stdout=stdout)
-            finally:
-                DEFER_TIMEOUT_FINALIZE.reset(defer_token)
+            response = _handle_request(request, stdout=stdout)
             log.debug(
                 "Finished request id=%s, response status=%s",
                 req_id,
@@ -328,13 +319,10 @@ def main() -> None:
                 log.exception("Failed to write capped error frame for request id=%s", req_id)
                 break
 
-        gates = sys.modules.get(_GATES_MODULE)
-        if gates is not None:
-            # Process backstop: sets abandoned_timeout before os._exit when a pool future outlives the frame.
-            gates.finalize_thread_pool_timeout()
-            if gates.abandoned_timeout:
-                gates.abandoned_timeout = False
-                os._exit(1)
+        # The wait for a script that ran past its limit comes after the reply, so that the host gets its
+        # timeout at once. A thread that is still running then cannot be stopped, only its process can.
+        if RUNNER.drain():
+            os._exit(1)
 
 
 if __name__ == "__main__":
