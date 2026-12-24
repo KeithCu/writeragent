@@ -26,9 +26,10 @@ Depth caps differ on purpose. ``_MAX_UNPACK_DEPTH`` (128) bounds recursive
 unpack, pack, and ``wire_cell_count``. It stays well under CPython's default
 recursion limit (~1000) so a cycle raises ``ValueError`` here instead of
 ``RecursionError``.
-``find_image_payloads`` and ``strip_image_payloads`` stop at
-``_MAX_IMAGE_DEPTH`` (12) because image trees are shallow (past that find
-returns ``[]`` and strip returns the subtree unchanged). The venv
+``find_image_payloads``, ``strip_image_payloads`` and
+``is_only_image_payloads`` stop at ``_MAX_IMAGE_DEPTH`` (12) because image trees
+are shallow (past that find returns ``[]``, strip returns the subtree unchanged
+and is_only returns ``False``). The venv
 ``to_wire`` depth cap (64)
 bounds recursion before the LibreOffice pickle/JSON boundary.
 """
@@ -84,7 +85,8 @@ def numpy_scalar_item(v: Any) -> Any:
     ``calc_range._materialize_inner_grid`` calls this for object-array cells.
     Uses ``sys.modules.get("numpy")`` for the same reason as :func:`_optional_numpy`.
     """
-    # crosshair: off  # numpy lookup (same reason as _optional_numpy).
+    # numpy lookup (same reason as _optional_numpy).
+    # crosshair: off
     np = sys.modules.get("numpy")
     if np is not None and isinstance(v, np.generic):
         return v.item()
@@ -379,7 +381,11 @@ User scripts see :class:`plugin.scripting.calc_range.CalcRange`, not the raw wir
 BINARY_MIN_CELLS = 100
 """Use split_grid when total cell count is at least this."""
 
-ForceBinary = Literal["auto", "always", "never"]
+if TYPE_CHECKING:
+    ForceBinary = Literal["auto", "always", "never"]
+else:
+    # CrossHair raises TypeError when it builds a symbolic Literal argument.
+    ForceBinary = str
 # Envelope ``dtype`` tag only. The buffer codec hardcodes array.array("d") and np.float64.
 SPLIT_GRID_WIRE_DTYPE = "float64"
 # array.array("d") / np.float64 item size. Buffer length must be a multiple of this.
@@ -528,17 +534,40 @@ def find_image_payloads(
     return []
 
 
-def is_only_image_payloads(obj: Any, *, _depth: int = 0) -> bool:
-    """Return True when *obj* is an image payload or non-empty multi_data/list/tuple of them."""
-    if is_image_payload(obj):
+def is_only_image_payloads(
+    obj: Any,
+    *,
+    _depth: int = 0,
+    _active: set[int] | None = None,
+) -> bool:
+    """Return True when *obj* is an image payload or non-empty multi_data/list/tuple of them.
+
+    ``_active`` holds the ids of the containers being descended right now, so a
+    cycle returns ``False`` immediately while a wrapper shared by two siblings
+    is still accepted. A ``multi_data`` envelope and its ``items`` list are
+    separate nesting levels, as in ``find_image_payloads`` and
+    ``strip_image_payloads``.
+    """
+    # crosshair: off
+    if _is_image_payload_envelope(obj):
         return True
     if _depth > _MAX_IMAGE_DEPTH:
         return False
-    if is_multi_data(obj):
-        obj = obj["items"]
-    if isinstance(obj, (list, tuple)):
-        return bool(obj) and all(is_only_image_payloads(x, _depth=_depth + 1) for x in obj)
-    return False
+    if _is_multi_data_envelope(obj):
+        children: list[Any] | tuple[Any, ...] = [obj["items"]]
+    elif isinstance(obj, (list, tuple)):
+        children = obj
+    else:
+        return False
+    if _active is None:
+        _active = set()
+    marker = id(obj)
+    if not children or marker in _active:
+        return False
+    _active.add(marker)
+    only_images = all(is_only_image_payloads(x, _depth=_depth + 1, _active=_active) for x in children)
+    _active.remove(marker)
+    return only_images
 
 
 def strip_image_payloads(obj: Any, *, _depth: int = 0) -> Any:
@@ -850,9 +879,10 @@ _SHAPE_DIM_CAP = DEAL_MAX_ROW_INDEX + 1
 def _deal_shape_ok(shape: object) -> bool:
     """Tuple shape domain. Rank follows DEAL_MAX_SHAPE_RANK (4 pytest, 2 CrossHair).
 
-    Dim cap is one Calc column on pytest (DEAL_MAX_ROW_INDEX + 1), not
-    DEAL_MAX_SHAPE_DIM. CrossHair keeps DEAL_MAX_SHAPE_DIM (4). Chosen once
-    at import; do not branch inside the @deal.pre lambda.
+    Dim cap is _SHAPE_DIM_CAP: DEAL_MAX_ROW_INDEX + 1, the cells in one Calc
+    column (1_048_576). The CrossHair runner rebinds _SHAPE_DIM_CAP to a small
+    value (_patch_payload_codec in scripts/crosshair_domains.py), so do not
+    branch inside the @deal.pre lambda.
     """
     return (
         isinstance(shape, tuple)
@@ -1106,7 +1136,8 @@ def _numeric_cell_to_float(val: Any) -> float | _AsText:
     the loops. Integers that ``float()`` accepts, including those past the
     53-bit mantissa, stay numeric.
     """
-    # crosshair: off  # Any cell; sibling of the already-off flatten loops.
+    # Any cell; sibling of the already-off flatten loops.
+    # crosshair: off
     tv = type(val)
     if tv is float:
         return val
@@ -1144,7 +1175,8 @@ def _store_numeric_cell(
     Module-level so the slow flatten does not rebuild a nested closure for
     every text cell.
     """
-    # crosshair: off  # Any cell; sibling of the already-off flatten loops.
+    # Any cell; sibling of the already-off flatten loops.
+    # crosshair: off
     fval = _numeric_cell_to_float(cell)
     if fval is _AS_TEXT:
         buf_append(nan)
@@ -1194,7 +1226,8 @@ def _split_grid_row_width(row: Any) -> int:
     a list or tuple. ``str`` has a length but is not a row (``"ab"`` would
     otherwise look two cells wide).
     """
-    # crosshair: off  # malformed row (Any), sibling of already-off grid validate.
+    # Malformed row (Any), sibling of already-off grid validate.
+    # crosshair: off
     if not isinstance(row, (list, tuple)):
         raise ValueError(f"split_grid row is {type(row).__name__}, not a list or tuple")
     return len(row)
@@ -1509,7 +1542,8 @@ def _split_grid_string_index(key: Any) -> int:
     ``True`` as cell 1. Production keys are ``int``; digit strings come from
     older harnesses.
     """
-    # crosshair: off  # malformed wire keys (Any key, not a closed int/str domain).
+    # Malformed wire keys (Any key, not a closed int/str domain).
+    # crosshair: off
     if type(key) is int:
         return key
     if type(key) is str:
@@ -1576,7 +1610,8 @@ def _restore_cell(val: float, kind: str) -> Any:
     NaN stays NaN. Bool matches the uniform path: only exact 1.0 is True.
     ``int(inf)`` raises, as on the uniform int path.
     """
-    # crosshair: off  # mixed-cell restore; host_unpack_split_grid is already off.
+    # Mixed-cell restore; host_unpack_split_grid is already off.
+    # crosshair: off
     if math.isnan(val):
         return val
     if kind == "bool":

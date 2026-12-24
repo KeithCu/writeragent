@@ -55,7 +55,7 @@ _CROSSHAIR_TARGETS = (
     "plugin.scripting.payload_codec.is_dataframe_payload",
     "plugin.scripting.payload_codec.is_calc_range_payload",
 )
-# wire_cell_count: deal+Hypothesis only (# crosshair: off — envelope Literal/proxy crashes)
+# wire_cell_count: deal+Hypothesis only; it is marked "crosshair: off" because of envelope Literal/proxy crashes
 
 _DETECTORS = (
     is_split_grid,
