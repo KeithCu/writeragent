@@ -82,6 +82,7 @@ COMPUTE_PLUGIN_FILES = (
     "plugin/scripting/venv/__init__.py",
     "plugin/scripting/venv/coerce.py",
     "plugin/scripting/venv/compiled_executor.py",
+    "plugin/scripting/venv/sandbox_audit.py",
     "plugin/scripting/venv/doc_settings.py",
     "plugin/scripting/venv/number_format.py",
     "plugin/scripting/venv/optional_import.py",
