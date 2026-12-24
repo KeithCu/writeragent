@@ -8,14 +8,16 @@
 """Script sandbox policy: prefix matching, module blocklists, os proxy name lists, SandboxPolicy and the lists derived from it.
 
 ``Host`` is the part the embedding application decides: its import rule, the second name a module
-may be known by, and the exceptions that pass through the engine unchanged.
+may be known by, the exceptions that pass through the engine unchanged, and hints for undefined names.
 """
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+import functools
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextvars import ContextVar
-from collections.abc import Callable, Sequence
 
 from ._modules import DANGEROUS_MODULES
 
@@ -58,13 +60,6 @@ def matches_prefix(
 
 
 # --- Python sandbox policy flags and os proxy allowlist ---
-
-SANDBOX_BLOCKED_MODULES: ContextVar[frozenset[str] | None] = ContextVar(
-    "sandbox_blocked_modules", default=None
-)
-SANDBOX_EXTRA_MODULES: ContextVar[frozenset[str] | None] = ContextVar(
-    "sandbox_extra_modules", default=None
-)
 
 NETWORK_BLOCKED_MODULES: tuple[str, ...] = (
     "socket",
@@ -179,19 +174,6 @@ FILE_OS_WRITE_NAMES: tuple[str, ...] = (
 FILE_OS_NAMES: tuple[str, ...] = FILE_OS_READ_NAMES + FILE_OS_FILE_READ_NAMES + FILE_OS_WRITE_NAMES
 
 
-def active_blocked_imports() -> frozenset[str]:
-    """Active blocked imports from context if set, else default policy blocklist."""
-    ctx_blocked = SANDBOX_BLOCKED_MODULES.get()
-    if ctx_blocked is not None:
-        return ctx_blocked
-    return frozenset(policy_blocked_imports(build_sandbox_policy()))
-
-
-def active_extra_imports() -> frozenset[str]:
-    """Active extra modules from context if set, else empty frozenset."""
-    return SANDBOX_EXTRA_MODULES.get() or frozenset[str]()
-
-
 @dataclasses.dataclass(frozen=True)
 class SandboxPolicy:
     """What an executor is built from. A session whose policy changes gets a new executor."""
@@ -200,6 +182,22 @@ class SandboxPolicy:
     files: bool = False
     os: bool = False
     extra: tuple[str, ...] = ()
+
+    # Computed once per policy: the gates read these for every value they check.
+    @functools.cached_property
+    def blocked(self) -> frozenset[str]:
+        """Modules a script may not import."""
+        return frozenset(policy_blocked_imports(self))
+
+    @functools.cached_property
+    def extras(self) -> frozenset[str]:
+        """Modules a script may import although a blocklist names them."""
+        return frozenset(policy_allowlist(self))
+
+    @functools.cached_property
+    def relaxed_roots(self) -> frozenset[str]:
+        """Top-level modules whose functions a script may call."""
+        return policy_relaxed_roots(self)
 
 
 def build_sandbox_policy(
@@ -263,6 +261,25 @@ def policy_relaxed_roots(policy: SandboxPolicy) -> frozenset[str]:
     return frozenset(roots)
 
 
+# A thread that a script starts begins with an empty context and reads the default, so the default is the strict policy.
+_ACTIVE_POLICY: ContextVar[SandboxPolicy] = ContextVar("active_policy", default=SandboxPolicy())
+
+
+def active_policy() -> SandboxPolicy:
+    """The policy of the script that is running, and the strict one outside a run."""
+    return _ACTIVE_POLICY.get()
+
+
+@contextlib.contextmanager
+def applied(policy: SandboxPolicy) -> Generator[None]:
+    """Put *policy* in force for the gates called inside the block."""
+    token = _ACTIVE_POLICY.set(policy)
+    try:
+        yield
+    finally:
+        _ACTIVE_POLICY.reset(token)
+
+
 def default_import_authorized(
     name: str,
     authorized_imports: Sequence[str] | None = None,
@@ -271,10 +288,10 @@ def default_import_authorized(
     """Whether a script may import *name*: extras win, then the blocklist decides."""
     if not name:
         return False
-    extras = tuple(authorized_imports) if authorized_imports else tuple(active_extra_imports())
+    extras = tuple(authorized_imports) if authorized_imports else tuple(active_policy().extras)
     if matches_prefix(name, extras):
         return True
-    blocked = tuple(blocked_imports) if blocked_imports is not None else tuple(active_blocked_imports())
+    blocked = tuple(blocked_imports) if blocked_imports is not None else tuple(active_policy().blocked)
     return not matches_prefix(name, blocked)
 
 
@@ -293,7 +310,8 @@ class Host:
     *import_authorized* answers whether a script may import a name, given the executor's extras and
     a blocklist (None means the active one). *module_alias* gives the second name a module object may
     be held under, or None. *passthrough* names the exceptions the engine re-raises as they are
-    instead of reporting them as a script failure.
+    instead of reporting them as a script failure. *name_hints* maps a name to the sentence that is added
+    to the error when a script uses that name undefined.
 
     ``_validate`` caches its verdict per source and does not recompute it for a new host, which is why
     the host is installed before the first script.
@@ -302,6 +320,7 @@ class Host:
     import_authorized: Callable[[str, Sequence[str] | None, Sequence[str] | None], bool] = default_import_authorized
     module_alias: Callable[[str], str | None] = _no_alias
     passthrough: Callable[[BaseException], bool] = _no_passthrough
+    name_hints: Mapping[str, str] = dataclasses.field(default_factory=dict)
 
 
 _host = Host()

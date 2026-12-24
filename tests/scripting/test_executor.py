@@ -18,6 +18,7 @@ import threading
 import time
 import types
 import weakref
+from contextvars import ContextVar
 from typing import Any
 from unittest.mock import patch
 
@@ -26,7 +27,7 @@ import pytest
 from plugin.contrib.compiled_python_executor import _gates
 from plugin.contrib.compiled_python_executor._gates import ExecutionTimeoutError, InterpreterError
 from plugin.contrib.compiled_python_executor import executor as engine
-from plugin.contrib.compiled_python_executor.executor import CompiledPythonExecutor
+from plugin.contrib.compiled_python_executor.executor import CompiledPythonExecutor, Runner
 from tests.scripting.sandbox_support import refuse_sigalrm, sandbox_run
 
 _LIMIT = "exceeded the maximum execution time"
@@ -551,7 +552,7 @@ def test_time_limit_stops_a_script_that_discards_it(monkeypatch: pytest.MonkeyPa
     with pytest.raises(ExecutionTimeoutError, match=_LIMIT):
         executor(code)
     # The script is gone, so the next cell has its own time.
-    assert _gates.abandoned_timeout is False
+    assert executor.runner.abandoned is False
     assert executor("1 + 1").output == 2
 
 
@@ -583,7 +584,7 @@ def test_time_limit_holds_in_a_function_with_other_guards(monkeypatch: pytest.Mo
     executor.authorized_imports = [*executor.authorized_imports, "wave"]
     with pytest.raises(ExecutionTimeoutError, match=_LIMIT):
         executor("spin()")
-    assert _gates.abandoned_timeout is False
+    assert executor.runner.abandoned is False
     assert executor("1 + 1").output == 2
 
 
@@ -599,7 +600,7 @@ def test_time_limit_holds_for_a_cell_that_loads_a_library(monkeypatch: pytest.Mo
     executor.send_tools({"load": lambda: executor.evaluate(library, {"__name__": "library"}, "<library>")})
     with pytest.raises(ExecutionTimeoutError, match=_LIMIT):
         executor("import time\nwhile True:\n    try:\n        load()\n        time.sleep(0.05)\n    finally:\n        continue")
-    assert _gates.abandoned_timeout is False
+    assert executor.runner.abandoned is False
     assert executor("1 + 1").output == 2
 
 
@@ -618,7 +619,7 @@ def test_timeouts_do_not_chain_while_a_script_unwinds() -> None:
 @pytest.mark.skipif(sys.platform == "win32", reason="No SIGALRM")
 def test_alarm_during_the_cleanup_leaves_nothing_behind(monkeypatch: pytest.MonkeyPatch) -> None:
     executor = _executor(timeout_seconds=1)
-    run = engine._RUN
+    run = executor.runner
     forget = run._forget_verdicts
 
     def slow() -> None:
@@ -645,7 +646,7 @@ def test_thread_a_script_started_stops_at_the_deadline() -> None:
         executor.state["t"].join(10)
         assert not executor.state["t"].is_alive()
     finally:
-        engine._RUN.expire()  # so that a failure leaves no thread spinning
+        executor.runner.expire()  # so that a failure leaves no thread spinning
         if "t" in executor.state:
             executor.state["t"].join(10)
     assert executor("1 + 1").output == 2
@@ -654,10 +655,8 @@ def test_thread_a_script_started_stops_at_the_deadline() -> None:
 def test_script_left_running_on_its_thread_blocks_the_next_one(monkeypatch: pytest.MonkeyPatch) -> None:
     refuse_sigalrm(monkeypatch)
     release = threading.Event()
-    executor = _executor(timeout_seconds=1)
+    executor = _executor(timeout_seconds=1, runner=Runner(drain_on_timeout=False))
     executor.send_tools({"wait": release.wait})
-    monkeypatch.setattr(_gates, "abandoned_timeout", False)
-    monkeypatch.setattr(_gates, "finalize_thread_pool_timeout", lambda: None)
     try:
         with pytest.raises(ExecutionTimeoutError, match=_LIMIT):
             executor("wait()")
@@ -665,12 +664,79 @@ def test_script_left_running_on_its_thread_blocks_the_next_one(monkeypatch: pyte
             executor("1 + 1")
     finally:
         release.set()
-        pending = _gates._pending_timeout_future
-        assert pending is not None
-        pending.exception(timeout=10)
-        monkeypatch.undo()
-        _gates.finalize_thread_pool_timeout()
+        still_running = executor.runner.drain()
+    assert still_running is False
     assert executor("1 + 1").output == 2
+
+
+def test_two_threads_with_their_own_runners_keep_their_own_deadlines() -> None:
+    slow, quick = _executor(timeout_seconds=60), _executor(timeout_seconds=5)
+    entered, release = threading.Event(), threading.Event()
+    slow.send_tools({"wait": lambda: entered.set() or release.wait(30)})
+    deadlines: list[float | None] = []
+    quick.send_tools({"note": lambda: deadlines.append(quick.runner.deadline)})
+    outputs: list[Any] = []
+    thread = threading.Thread(target=lambda: outputs.append(slow("wait()\n'slow'").output))
+    thread.start()
+    try:
+        assert entered.wait(30)
+        assert quick("note()\n'quick'").output == "quick"
+        slow_deadline = slow.runner.deadline
+    finally:
+        release.set()
+        thread.join()
+    assert outputs == ["slow"]
+    assert deadlines[0] is not None and slow_deadline is not None
+    assert deadlines[0] < slow_deadline
+
+
+def test_second_thread_on_a_busy_runner_is_refused() -> None:
+    """Taken for a library of the running script, it would write its names and value into that script's state."""
+    executor = _executor()
+    errors: list[InterpreterError] = []
+
+    def intrude() -> None:
+        try:
+            executor("value = 'intruder'\nvalue")
+        except InterpreterError as exc:
+            errors.append(exc)
+
+    def run_intruder() -> None:
+        thread = threading.Thread(target=intrude)
+        thread.start()
+        thread.join()
+
+    executor.send_tools({"run_intruder": run_intruder})
+    assert executor("value = 'cell'\nrun_intruder()\nvalue").output == "cell"
+    assert len(errors) == 1
+    assert "Another thread" in str(errors[0])
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="No SIGALRM")
+def test_watchdog_ends_with_its_deadline_and_the_next_run_gets_one() -> None:
+    executor = _executor(timeout_seconds=1)
+    executor.send_tools({"lose_alarm": lambda: signal.setitimer(signal.ITIMER_REAL, 0) and None})
+    assert executor("1").output == 1
+    watchdog = executor.runner._watchdog
+    assert watchdog is not None
+    watchdog.join(10)
+    assert not watchdog.is_alive()
+    # A slot that still held the ended thread would leave the next run without a watchdog.
+    assert executor.runner._watchdog is None
+    with pytest.raises(ExecutionTimeoutError, match=_LIMIT):
+        executor("lose_alarm()\nwhile True: pass")
+
+
+def test_fallback_thread_sees_the_callers_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    refuse_sigalrm(monkeypatch)
+    session: ContextVar[str] = ContextVar("session", default="none")
+    executor = _executor()
+    executor.send_tools({"session": session.get})
+    token = session.set("calc:1")
+    try:
+        assert executor("session()").output == "calc:1"
+    finally:
+        session.reset(token)
 
 
 @pytest.mark.parametrize("alarm", [True, False], ids=["alarm", "thread"])
@@ -835,11 +901,11 @@ def test_verdicts_of_one_run_are_bounded(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(engine, "_MAX_VERDICTS", 50)
     executor = _executor()
     noted: list[int] = []
-    executor.send_tools({"count": lambda: noted.append(len(engine._RUN._verdicts))})
+    executor.send_tools({"count": lambda: noted.append(len(executor.runner._verdicts))})
     assert executor("def make(i):\n    class A:\n        def me(self): return i\n    return A()\nt = 0\n"
                     "for i in range(200):\n    t += make(i).me()\n    count()\nt").output == sum(range(200))
     assert 0 < max(noted) <= 50
-    assert not engine._RUN._verdicts
+    assert not executor.runner._verdicts
 
 
 def test_replacements_hold_while_old_verdicts_are_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -850,7 +916,7 @@ def test_replacements_hold_while_old_verdicts_are_dropped(monkeypatch: pytest.Mo
     kept: list[Any] = []
 
     def watch(value: Any) -> None:
-        guards = next(reversed(engine._guard_sets.values()))
+        guards = next(reversed(executor.runner._guard_sets.values()))
         kept.append(weakref.ref(value, lambda _ref: seen.append(guards.table["check"](str.format))))
 
     executor.send_tools({"watch": watch})
@@ -873,12 +939,11 @@ def test_no_script_code_runs_when_verdicts_are_dropped() -> None:
 
 
 def test_compiled_cells_are_reused_and_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(engine, "_guard_sets", engine.OrderedDict())
     monkeypatch.setattr(engine, "_MAX_CODES", 2)
     executor = _executor()
     for code in ("1", "2", "2", "3"):
         executor(code)
-    (guards,) = engine._guard_sets.values()
+    (guards,) = executor.runner._guard_sets.values()
     assert [key[0] for key in guards.codes] == ["2", "3"]
 
 
@@ -1185,7 +1250,6 @@ def test_sys_internals_and_import_star_super(monkeypatch: Any, tmp_path: Any) ->
 
 def test_abandoned_checked_before_mutation_and_tail_stops() -> None:
     import signal
-    from plugin.scripting.venv.results import DEFER_TIMEOUT_FINALIZE
     from plugin.scripting.venv.venv_sandbox import reset_sandbox_session
 
     orig_signal = signal.signal
@@ -1196,18 +1260,14 @@ def test_abandoned_checked_before_mutation_and_tail_stops() -> None:
         return orig_signal(signum, handler)
 
     # Abandoned check happens before state/script_builtins are touched.
-    ex = CompiledPythonExecutor(additional_authorized_imports=[])
-    ex.send_tools({})
+    runner = Runner()
+    runner.abandoned = True
     sentinel_builtins = {"keep": 1}
     sentinel_state: dict[Any, Any] = {"existing": 2}
-    engine._RUN.abandoned = True
-    try:
-        with pytest.raises(InterpreterError, match="still running"):
-            engine.evaluate("x = 1", {}, {}, sentinel_state, [], script_builtins=sentinel_builtins)
-        assert sentinel_builtins == {"keep": 1}
-        assert sentinel_state == {"existing": 2}
-    finally:
-        engine._RUN.abandoned = False
+    with pytest.raises(InterpreterError, match="still running"):
+        engine.evaluate("x = 1", {}, {}, sentinel_state, [], script_builtins=sentinel_builtins, runner=runner)
+    assert sentinel_builtins == {"keep": 1}
+    assert sentinel_state == {"existing": 2}
 
     # Post-timeout tail neither calls host tools nor overwrites restored result.
     tool_calls: list[str] = []
@@ -1223,13 +1283,8 @@ def test_abandoned_checked_before_mutation_and_tail_stops() -> None:
         reset_sandbox_session(sid)
         try:
             assert sandbox_run("result = 5", session_id=sid, timeout_sec=5)["result"] == 5
-            tok = DEFER_TIMEOUT_FINALIZE.set(True)
-            try:
-                res = sandbox_run("import time\ntime.sleep(1.3)\nresult = 999", session_id=sid, timeout_sec=1)
-                assert res["code"] == "EXECUTION_TIMEOUT"
-            finally:
-                DEFER_TIMEOUT_FINALIZE.reset(tok)
-            _gates.finalize_thread_pool_timeout()
+            res = sandbox_run("import time\ntime.sleep(1.3)\nresult = 999", session_id=sid, timeout_sec=1)
+            assert res["code"] == "EXECUTION_TIMEOUT"
             assert sandbox_run("result", session_id=sid, timeout_sec=5)["result"] == 5
         finally:
             reset_sandbox_session(sid)
@@ -1246,14 +1301,14 @@ def test_time_limited_zero_does_not_release_expired_run() -> None:
     ex = CompiledPythonExecutor(additional_authorized_imports=[])
     ex.send_tools({})
     ex("def spin():\n    while True:\n        pass\n")
-    engine._RUN.expire()
+    ex.runner.expire()
     try:
-        with engine.time_limited(0.0):
-            assert engine._RUN.expired() is True
+        with ex.time_limited(0.0):
+            assert ex.runner.expired() is True
             with pytest.raises(engine.ExecutionTimeoutError):
                 ex.state["spin"]()
     finally:
-        engine._RUN.end()
+        ex.runner.end()
 
 
 def test_failed_at_and_line_node_guards() -> None:
@@ -1360,6 +1415,7 @@ def test_uncalled_nested_global_keeps_auto_import() -> None:
 
 def test_exact_request_deadline_avoids_ceil_overshoot(monkeypatch: pytest.MonkeyPatch, fresh_sandbox_sessions) -> None:
     from plugin.scripting.venv import venv_sandbox as vs
+    from plugin.scripting.venv.script_runner import RUNNER
 
     inject = vs.inject_auto_imports
     armed: list[float | None] = []
@@ -1372,14 +1428,14 @@ def test_exact_request_deadline_avoids_ceil_overshoot(monkeypatch: pytest.Monkey
         fake_now[0] += 0.9
         inject(executor, code)
 
-    orig_begin = engine._RUN.begin
+    orig_begin = RUNNER.begin
 
     def record_begin(timeout_seconds: float | None, *, deadline: float | None = None, watchdog_delay: float = 0.1) -> None:
         armed.append(None if deadline is None else deadline + watchdog_delay)
         orig_begin(timeout_seconds, deadline=deadline, watchdog_delay=watchdog_delay)
 
     monkeypatch.setattr(vs, "inject_auto_imports", slow_inject)
-    monkeypatch.setattr(engine._RUN, "begin", record_begin)
+    monkeypatch.setattr(RUNNER, "begin", record_begin)
     res = sandbox_run("1", timeout_sec=2)
     monkeypatch.setattr(vs.time, "monotonic", real_monotonic)
     assert res["status"] == "ok", res

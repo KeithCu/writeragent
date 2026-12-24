@@ -218,14 +218,11 @@ for name, code in SCRIPTS.items():
 import contextlib, doctest, importlib, inspect, io, re, signal, sys, time, types, warnings
 from collections import Counter
 import numpy as np, pandas as pd
-from plugin.contrib.compiled_python_executor.policy import (SANDBOX_BLOCKED_MODULES, SANDBOX_EXTRA_MODULES,
-    build_sandbox_policy, policy_allowlist, policy_blocked_imports)
+from plugin.contrib.compiled_python_executor.policy import build_sandbox_policy
 from plugin.scripting.venv.venv_sandbox import _new_executor
 
 warnings.simplefilter("ignore")
 POLICY = build_sandbox_policy(network=False, files=False, os_=False, extra=())
-SANDBOX_BLOCKED_MODULES.set(frozenset(policy_blocked_imports(POLICY)))
-SANDBOX_EXTRA_MODULES.set(frozenset(policy_allowlist(POLICY)))
 # Plots, files and interactive calls are left out.
 SKIP = re.compile(r"plt|savefig|show\(|open\(|input\(|to_csv|to_excel|to_sql|read_|memmap|tofile|fromfile|np\.save|os\.|exit")
 

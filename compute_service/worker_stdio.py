@@ -136,11 +136,8 @@ def run_worker_stdio_loop(handler: Callable[[dict[str, Any]], dict[str, Any]], *
     except (ValueError, AttributeError):
         pass
 
-    try:
-        # optional vendored executor; the loop runs without it
-        import plugin.contrib.compiled_python_executor._gates as _gates
-    except ImportError:
-        _gates = None  # type: ignore[assignment]
+    # Lazy (weight): the script engine loads after the ready handshake.
+    from plugin.scripting.venv.script_runner import RUNNER
 
     while True:
         try:
@@ -163,11 +160,10 @@ def run_worker_stdio_loop(handler: Callable[[dict[str, Any]], dict[str, Any]], *
                 break
             res = error_dict(ec.WORKER_EXECUTION_ERROR, f"Unhandled error: {exc}", req_id=req.get("id"))
 
-        # After an abandoned timeout the frame carries "exiting" and os._exit(1) follows the write.
-        should_exit = _gates is not None and _gates.abandoned_timeout
+        # A script that is still running after its time limit and the grace wait cannot be stopped: the frame
+        # carries "exiting" and os._exit(1) follows the write.
+        should_exit = RUNNER.drain()
         if should_exit:
-            assert _gates is not None
-            _gates.abandoned_timeout = False
             res["exiting"] = True
 
         wrote = False

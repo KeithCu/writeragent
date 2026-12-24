@@ -36,9 +36,6 @@ import functools
 import weakref
 from collections import ChainMap
 from collections.abc import Callable, Sequence
-from concurrent.futures import Future, ThreadPoolExecutor
-from concurrent.futures import TimeoutError as FuturesTimeoutError
-from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import wraps
 from importlib import import_module
@@ -52,8 +49,8 @@ from .policy import (
     FILE_OS_NAMES,
     FILE_OS_READ_NAMES,
     FILE_OS_WRITE_NAMES,
-    active_extra_imports,
     active_host,
+    active_policy,
 )
 
 logger = logging.getLogger(__name__)
@@ -94,14 +91,12 @@ _PRINT_OUTPUTS_KEY = object()
 # WriterAgent local patch (2026-11): exception __dict__ key for the user frames, innermost
 # first: a list of ((function name, source, filename), node). Written through __dict__ so
 # an exception class that refuses setattr (a frozen dataclass) still records.
-_USER_FRAMES_ATTR = "_writeragent_user_frames"
+_USER_FRAMES_ATTR = "_script_user_frames"
 USER_CODE_FILE = "<sandbox>"
 _EARLIER_CELL_FILE = "<earlier cell>"
 # WriterAgent local patch (2026-11): CPython's chained-exception connector lines.
 _CAUSE_SEPARATOR = "\n\nThe above exception was the direct cause of the following exception:\n\n"
 _CONTEXT_SEPARATOR = "\n\nDuring handling of the above exception, another exception occurred:\n\n"
-# dir is blocked on purpose; the model only sees this message, so name the supported way to list the wa API.
-_DIR_HELP_HINT = "Use wa.help() to list the API, or wa.help('namespace.method') for one signature."
 
 
 # WriterAgent local patch (2026-12): imported by _validate.py and executor.py;
@@ -170,12 +165,6 @@ def _format_user_traceback(exc: BaseException, code: str) -> str:
             separator = _CONTEXT_SEPARATOR
             link = None if link.__suppress_context__ else link.__context__
     return "".join(reversed(blocks))
-
-# Set when thread-pool fallback timeout expires so the worker process exits after writing the response.
-abandoned_timeout: bool = False
-_pending_timeout_future: Future[Any] | None = None
-_pending_timeout_grace_sec: float = 0.0
-_pending_timeout_executor: ThreadPoolExecutor | None = None
 
 
 MAX_LENGTH_TRUNCATE_CONTENT = 20000
@@ -759,65 +748,12 @@ def _is_path_metadata_callable(module_root: str, fn_name: str) -> bool:
     return False
 
 
-def discard_thread_pool_timeout() -> None:
-    """Drop a deferred thread-pool timeout without waiting (pytest / host cleanup).
-
-    Windows xdist: after ``@timeout`` thread-pool fallback the worker thread can
-    outlive the test; ``shutdown(wait=False)`` alone left gw* wedged ~300s with
-    no traceback (CI 41744668351). Cancel the future and clear ``abandoned_timeout``
-    so the next test does not inherit a stray pool or harness exit flag.
-    """
-    global abandoned_timeout, _pending_timeout_executor, _pending_timeout_future, _pending_timeout_grace_sec
-    future = _pending_timeout_future
-    pool = _pending_timeout_executor
-    _pending_timeout_future = None
-    _pending_timeout_grace_sec = 0.0
-    _pending_timeout_executor = None
-    abandoned_timeout = False
-    if future is not None:
-        # WriterAgent local patch (2026-11): do not call future.result(); a worker ExecutionTimeoutError is a BaseException.
-        future.cancel()
-    if pool is not None:
-        pool.shutdown(wait=False, cancel_futures=True)
-
-
-def finalize_thread_pool_timeout() -> None:
-    """After a thread-pool timeout, wait briefly for the worker thread to finish.
-
-    Soft timeouts (e.g. ``time.sleep`` still running) must not set ``abandoned_timeout``
-    so the venv worker keeps shared sessions. Stuck C calls get ``abandoned_timeout``
-    after the grace wait so ``worker_harness`` can ``os._exit``.
-    """
-    global abandoned_timeout, _pending_timeout_executor, _pending_timeout_future, _pending_timeout_grace_sec
-    future = _pending_timeout_future
-    grace = _pending_timeout_grace_sec
-    pool = _pending_timeout_executor
-    _pending_timeout_future = None
-    _pending_timeout_grace_sec = 0.0
-    _pending_timeout_executor = None
-    if future is None:
-        return
-    try:
-        try:
-            # WriterAgent local patch (2026-11): exception(), not result(): the timeout is already the outcome, so the worker's own later error must not be raised here.
-            future.exception(timeout=grace)
-        except FuturesTimeoutError:
-            abandoned_timeout = True
-    finally:
-        if pool is not None:
-            pool.shutdown(wait=False, cancel_futures=True)
-
-
-SANDBOX_POLICY_CONTEXT: ContextVar[tuple[frozenset[str], frozenset[int]]] = ContextVar(
-    "sandbox_policy_context", default=(frozenset(), frozenset())
-)
-
-
 def _check_dangerous_value(val: Any, authorized_imports: list[str] | None = None) -> None:
     if isinstance(val, ModuleType):
-        relaxed_roots, _ = SANDBOX_POLICY_CONTEXT.get()
+        policy = active_policy()
+        relaxed_roots = policy.relaxed_roots
         extras_roots = {entry.split(".", 1)[0] for entry in authorized_imports} if authorized_imports else set()
-        for entry in active_extra_imports():
+        for entry in policy.extras:
             extras_roots.add(entry.split(".", 1)[0])
         os_allowed = ("os" in relaxed_roots) or ("os" in extras_roots)
         if val.__name__ == "os" and not isinstance(val, _FileOsProxy) and not os_allowed:
@@ -833,18 +769,22 @@ def _check_dangerous_value(val: Any, authorized_imports: list[str] | None = None
         fn_name = getattr(val, "__name__", "")
         if mod:
             root = mod.split(".")[0]
-            relaxed_roots, file_os_ids = SANDBOX_POLICY_CONTEXT.get()
+            policy = active_policy()
+            relaxed_roots = policy.relaxed_roots
             extras_roots = {entry.split(".", 1)[0] for entry in authorized_imports} if authorized_imports else set()
-            for entry in active_extra_imports():
+            for entry in policy.extras:
                 extras_roots.add(entry.split(".", 1)[0])
-            allowed_file_ids = file_os_ids or _get_default_file_os_ids()
             if id(val) in _get_os_path_metadata_ids():
                 return
             if _is_path_metadata_callable(root, fn_name):
                 return
             if root in _DANGEROUS_CALLABLE_MODULES:
                 # os file functions are posix callables, hence the id set.
-                if root not in relaxed_roots and id(val) not in allowed_file_ids and root not in extras_roots:
+                if (
+                    root not in relaxed_roots
+                    and root not in extras_roots
+                    and id(val) not in get_file_os_proxy(files=policy.files)[1]
+                ):
                     raise InterpreterError(f"Forbidden access to function: {fn_name}")
             elif any(mod == entry or mod.startswith(entry + ".") for entry in _DANGEROUS_CALLABLE_DOTTED):
                 if not _is_module_authorized(mod, authorized_imports):
@@ -919,12 +859,11 @@ class ExecutionTimeoutError(BaseException):
 _TRACED_ERRORS = (Exception, ExecutionTimeoutError)
 
 
-def timeout(timeout_seconds: Any):
-    """Decorator to limit execution time via SIGALRM on main thread or ThreadPoolExecutor fallback.
+def timeout(timeout_seconds: Any, on_thread: Callable[[Callable[[], Any], int], Any]):
+    """Decorator to limit execution time with SIGALRM, whose handler unwinds the main thread's stack.
 
-    On Linux main thread, SIGALRM unwinds the stack cleanly. On Windows or when
-    SIGALRM raises, fallback thread execution marks abandoned_timeout on timeout
-    so worker processes terminate cleanly after writing their error response.
+    SIGALRM does not exist on Windows and can only be handled on the main thread. Without it the call
+    is handed to *on_thread* (``Runner.call_on_thread``) as a function without arguments and the seconds it may take.
     """
     if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, int) or timeout_seconds < 1:
         raise TypeError("executor timeout_seconds must be a whole number of seconds >= 1")
@@ -965,32 +904,8 @@ def timeout(timeout_seconds: Any):
                     signal.alarm(0)
                     raise
             except (ValueError, AttributeError):
-                # Fallback to ThreadPoolExecutor when SIGALRM cannot be installed
-                # (e.g. not the main thread, or on Windows).
-                # The engine's deadline check stops pure-Python loops, but a blocked C call still
-                # runs until it returns; host IPC kill remains the stop for a hung worker.
-                executor = ThreadPoolExecutor(max_workers=1)
-                future = executor.submit(func, *args, **kwargs)
-                timed_out = False
-                try:
-                    return future.result(timeout=timeout_seconds)
-                except FuturesTimeoutError:
-                    timed_out = True
-                    global _pending_timeout_executor, _pending_timeout_future, _pending_timeout_grace_sec
-                    # Raise immediately on thread-pool timeout; finalize_thread_pool_timeout() drains later.
-                    _pending_timeout_future = future
-                    # Grace must exceed the typical overrun of a soft timeout (e.g.
-                    # time.sleep slightly above the budget on Windows). A grace of
-                    # exactly timeout_seconds races the timer and sets abandoned_timeout,
-                    # which makes worker_harness os._exit and drops shared sessions.
-                    _pending_timeout_grace_sec = float(timeout_seconds) + 2.0
-                    _pending_timeout_executor = executor
-                    raise ExecutionTimeoutError(
-                        f"Code execution exceeded the maximum execution time of {timeout_seconds} seconds"
-                    )
-                finally:
-                    if not timed_out:
-                        executor.shutdown(wait=False, cancel_futures=True)
+                # SIGALRM cannot be installed (e.g. not the main thread, or on Windows).
+                return on_thread(functools.partial(func, *args, **kwargs), timeout_seconds)
 
             try:
                 return func(*args, **kwargs)
@@ -1073,8 +988,7 @@ _TARFILE_CALL_NAMES = frozenset({"open", "TarFile", "is_tarfile"})
 
 
 def _file_access_allowed() -> bool:
-    _roots, file_os_ids = SANDBOX_POLICY_CONTEXT.get()
-    return bool(file_os_ids) and file_os_ids != _get_default_file_os_ids()
+    return active_policy().files
 
 
 def _file_io_kind(func: Any) -> str | None:
@@ -1254,14 +1168,6 @@ _FILE_OS_FILE_READ_IDS: frozenset[int] | None = None
 _FILE_OS_WRITE_IDS: frozenset[int] | None = None
 
 
-def _get_default_file_os_ids() -> frozenset[int]:
-    global _FILE_OS_READ_IDS
-    if _FILE_OS_READ_IDS is None:
-        get_file_os_proxy(files=False)
-    assert _FILE_OS_READ_IDS is not None
-    return _FILE_OS_READ_IDS
-
-
 def get_file_os_proxy(files: bool = True) -> tuple[_FileOsProxy, frozenset[int]]:
     global _FILE_OS_PROXY, _FILE_OS_READ_IDS, _FILE_OS_FILE_READ_IDS, _FILE_OS_WRITE_IDS
     if _FILE_OS_PROXY is None:
@@ -1305,10 +1211,11 @@ def get_safe_module(raw_module: Any, authorized_imports: list[str] | None = None
 
     name = getattr(raw_module, "__name__", "") or ""
     root = name.split(".", 1)[0]
-    relaxed_roots, file_os_ids = SANDBOX_POLICY_CONTEXT.get()
+    policy = active_policy()
+    relaxed_roots = policy.relaxed_roots
 
     if name == "os" and root not in relaxed_roots:
-        proxy, _ = get_file_os_proxy(files=_file_access_allowed())
+        proxy, _ = get_file_os_proxy(files=policy.files)
         return proxy
 
     if root in relaxed_roots:
