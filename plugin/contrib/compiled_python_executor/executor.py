@@ -42,6 +42,7 @@ import uuid
 import warnings
 import weakref
 from collections import OrderedDict
+from collections.abc import Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from contextvars import copy_context
@@ -54,7 +55,7 @@ from ._validate import _MAX_CACHED_SOURCE_CHARS, get_hot_entry, rejection_lineno
 from .policy import Policy, SandboxPolicy, active_host, active_policy, applied
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
+    from collections.abc import Callable, Generator, Iterable, Iterator
 
 Interrupt = Literal["none", "signal", "thread"]
 _INTERRUPTS = frozenset({"none", "signal", "thread"})
@@ -918,6 +919,7 @@ class _ToolObject:
 
 
 _FUNCTION_TYPES = (types.FunctionType, types.BuiltinFunctionType, types.MethodType, functools.partial)
+_WRAPPER_ASSIGNMENTS = frozenset(functools.WRAPPER_ASSIGNMENTS)
 
 
 @final
@@ -1295,6 +1297,57 @@ class _Guards:
         def format_map_text(template: str, mapping: Any, /) -> str:
             return Formatter().vformat(template, (), mapping)
 
+        def update_wrapper(
+            wrapper: Any,
+            wrapped: Any,
+            assigned: Any = functools.WRAPPER_ASSIGNMENTS,
+            updated: Any = functools.WRAPPER_UPDATES,
+        ) -> Any:
+            if type(wrapper) is not function_type or not is_script_function(wrapper):
+                _refuse(f"Forbidden target for functools.update_wrapper: {type(wrapper).__name__}")
+            assigned_names = tuple(assigned)
+            for name in assigned_names:
+                if type(name) is not str or (name not in _WRAPPER_ASSIGNMENTS and _gates.is_forbidden_dunder_attribute(name)):
+                    _refuse(f"Forbidden attribute in functools.update_wrapper: {name!r}")
+            updated_names = tuple(updated)
+            for name in updated_names:
+                if type(name) is not str or (name != "__dict__" and _gates.is_forbidden_dunder_attribute(name)):
+                    _refuse(f"Forbidden attribute in functools.update_wrapper: {name!r}")
+            for name in assigned_names:
+                try:
+                    value = getattr(wrapped, name) if name in _WRAPPER_ASSIGNMENTS else named_attribute(wrapped, name)
+                except AttributeError:
+                    continue
+                setattr(wrapper, name, check(value))
+            for name in updated_names:
+                target_dict = getattr(wrapper, name)
+                source_dict = getattr(wrapped, name, {})
+                if not isinstance(source_dict, Mapping):
+                    _refuse(f"Forbidden mapping in functools.update_wrapper: {type(source_dict).__name__}")
+                copied: dict[Any, Any] = {}
+                for key, value in dict(source_dict).items():
+                    if isinstance(key, str):
+                        raw_key = str.__str__(key)
+                        if name == "__dict__" and raw_key == "__wrapped__":
+                            continue
+                        if raw_key not in _WRAPPER_ASSIGNMENTS and _gates.is_forbidden_dunder_attribute(raw_key):
+                            _refuse(f"Forbidden access to dunder attribute: {raw_key}")
+                    copied[check(key)] = check(value)
+                target_dict.update(copied)
+            setattr(wrapper, "__wrapped__", check(wrapped))
+            return wrapper
+
+        def wraps(
+            wrapped: Any,
+            assigned: Any = functools.WRAPPER_ASSIGNMENTS,
+            updated: Any = functools.WRAPPER_UPDATES,
+        ) -> Any:
+            return functools.partial(update_wrapper, wrapped=wrapped, assigned=assigned, updated=updated)
+
+        for replaced, stand_in in ((functools.update_wrapper, update_wrapper), (functools.wraps, wraps)):
+            stand_in.__name__ = stand_in.__qualname__ = replaced.__name__
+            stand_in.__module__ = replaced.__module__
+
         def safe_module(real: types.ModuleType, **safe: Any) -> types.ModuleType:
             proxy = _gates._DelegatingSafeModule(real, imports)
             for name, value in safe.items():
@@ -1318,6 +1371,8 @@ class _Guards:
             (itertools.starmap, Starmap),
             (itertools.accumulate, Accumulate),
             (functools.reduce, reduce),
+            (functools.update_wrapper, update_wrapper),
+            (functools.wraps, wraps),
             # ``_gates``'s own versions check names, but not what is called.
             (_gates._safe_methodcaller, methodcaller),
             (_gates._SafeFormatter, Formatter),

@@ -20,6 +20,7 @@ import sys
 import threading
 import time
 import types
+import typing
 import weakref
 from contextvars import ContextVar
 from typing import Any, Literal
@@ -2423,6 +2424,109 @@ def test_make_dataclass_refuses_tampered_generic_alias_bases(code: str) -> None:
     ex = Executor(policy=Policy(imports=Block()))
     with pytest.raises(CodeError, match="Forbidden"):
         ex.run(code)
+
+
+def test_make_dataclass_refuses_pre_tampered_generic_alias_base() -> None:
+    """``_prepare_make_dataclass_args`` refuses a ``typing._GenericAlias`` carrying an instance ``__mro_entries__``."""
+    t_var = typing.TypeVar("T")
+
+    class _LocalGeneric(typing.Generic[t_var]):
+        pass
+
+    alias = _LocalGeneric[int]
+    setattr(alias, "__mro_entries__", lambda bases: (object,))
+    ex = Executor(policy=Policy(imports=Block()))
+    with pytest.raises(CodeError, match="Forbidden target for make_dataclass: _GenericAlias"):
+        ex.run("import dataclasses\ndataclasses.make_dataclass('D', [], bases=(a,))", variables={"a": alias})
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        (
+            "import functools, types, typing\n"
+            "h = types.SimpleNamespace(**{'__mro_entries__': lambda bases: (object,)})\n"
+            "functools.update_wrapper(typing.List[int], h, assigned=('__mro_entries__',), updated=())\n"
+        ),
+        (
+            "import functools, types, typing\n"
+            "h = types.SimpleNamespace(**{'__mro_entries__': lambda bases: (object,)})\n"
+            "functools.wraps(h, assigned=('__mro_entries__',), updated=())(typing.List[int])\n"
+        ),
+        (
+            "import functools, types, typing\n"
+            "h = types.SimpleNamespace(**{'__mro_entries__': lambda bases: (object,)})\n"
+            "functools.update_wrapper(typing.List[int], h, assigned=(), updated=('__dict__',))\n"
+        ),
+        (
+            "import functools, math\n"
+            "def w(): pass\n"
+            "functools.update_wrapper(w, math.sin, assigned=('__code__',), updated=())\n"
+        ),
+        (
+            "import functools, statistics\n"
+            "def w(): pass\n"
+            "functools.update_wrapper(w, statistics.mean, assigned=(), updated=('__globals__',))\n"
+        ),
+        (
+            "import functools, types\n"
+            "def w(): pass\n"
+            "h = types.SimpleNamespace(**{'__mro_entries__': 1})\n"
+            "functools.update_wrapper(w, h, assigned=(), updated=('__dict__',))\n"
+        ),
+    ],
+    ids=[
+        "update_wrapper-on-typing-singleton",
+        "wraps-on-typing-singleton",
+        "update_wrapper-dict-on-typing-singleton",
+        "update_wrapper-code-dunder",
+        "update_wrapper-globals-update",
+        "update_wrapper-dunder-in-dict",
+    ],
+)
+def test_update_wrapper_refuses_host_targets_and_dunders(code: str) -> None:
+    ex = Executor(policy=Policy(imports=Block()))
+    with pytest.raises(CodeError, match="Forbidden"):
+        ex.run(code)
+    assert "__mro_entries__" not in typing.List[int].__dict__
+    # A separate executor still accepts the untouched host typing singleton as a dataclass base.
+    follow_up = Executor(policy=Policy(imports=Block()))
+    assert (
+        follow_up.run(
+            "import dataclasses, typing\n"
+            "D = dataclasses.make_dataclass('D', [('x', int)], bases=(typing.List[int],))\n"
+            "(D(1).x, issubclass(D, list))\n"
+        ).value
+        == (1, True)
+    )
+
+
+def test_update_wrapper_and_wraps_work_on_script_functions() -> None:
+    ex = Executor(policy=Policy(imports=Block()))
+    code = (
+        "import functools\n"
+        "def d1(fn):\n"
+        "    def inner(x):\n"
+        "        return fn(x) + 1\n"
+        "    return functools.wraps(fn)(inner)\n"
+        "def d2(fn):\n"
+        "    def inner(x):\n"
+        "        return fn(x) * 2\n"
+        "    return functools.update_wrapper(inner, fn)\n"
+        "def base(x):\n"
+        "    '''doc'''\n"
+        "    return x\n"
+        "base.tag = 'ok'\n"
+        "wrapped = d2(d1(base))\n"
+        "def raw_cached(x):\n"
+        "    return x + 10\n"
+        "cached = functools.lru_cache(raw_cached)\n"
+        "def wrapped_cached(x):\n"
+        "    return cached(x)\n"
+        "functools.wraps(cached)(wrapped_cached)\n"
+        "(wrapped(3), wrapped.__name__, wrapped.__doc__, wrapped.tag, wrapped_cached(5), wrapped_cached.__name__)\n"
+    )
+    assert ex.run(code).value == (8, "base", "doc", "ok", 15, "raw_cached")
 
 
 def test_annotations_and_dataclasses_work() -> None:
