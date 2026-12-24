@@ -42,7 +42,7 @@ def catch_helper_error(func: Callable[P, dict[str, Any]]) -> Callable[P, dict[st
         try:
             return func(*args, **kwargs)
         except HelperError as exc:
-            return error_result(exc.code, str(exc), helper=func.__name__)
+            return error_result(exc.code, str(exc), helper=func.__name__)  # ty: ignore[unresolved-attribute]
 
     return wrapper
 

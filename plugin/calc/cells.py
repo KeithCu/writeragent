@@ -39,7 +39,7 @@ from plugin.calc.bridge import CalcBridge, is_agent_visible_sheet
 from plugin.calc.base import CALC_RANGE_LIST_NOTE, ToolCalcRangeBase
 from plugin.calc.calc_utils import range_args
 from plugin.calc.inspector import CellInspector, grid_to_rows
-from plugin.calc.manipulator import WRITE_REPORT_KEYS, CellManipulator, SortKey, parse_then_by, range_has_locked_cell
+from plugin.calc.manipulator import WRITE_REPORT_KEYS, CellManipulator, SortKey, filtered_copy_note, parse_then_by, range_has_locked_cell
 from plugin.doc.compound_undo import RollbackFailedError, UndoContextLeakError, UndoStepOrRollback
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.doc.visual_helpers import color_param
@@ -520,7 +520,7 @@ class WriteCellRange(ToolBase):
                 ),
             },
             "array": {"type": "boolean", "description": ("Optional. true forces an array formula even for LET/XLOOKUP; false forces a scalar formula (setFormula / fill-down).")},
-            "source": {"type": "string", "description": ("Optional source block to copy (A1 or Sheet.A1). When set, dest range is the paste top-left (or a matching range whose start is used); copied size is the source extent. Do not pass values.")},
+            "source": {"type": "string", "description": ("Optional source block to copy (A1 or Sheet.A1). When set, dest range is the paste top-left (or a matching range whose start is used); copied size is the source extent minus rows hidden by a filter; to copy them, clear the filter first via delegate_to_subagent domain='sheets' (sheet_clear_filter). Do not pass values.")},
         },
         "required": ["range"],
     }
@@ -564,13 +564,19 @@ class WriteCellRange(ToolBase):
 
             def _format_copy(results: list[Any]) -> dict[str, Any]:
                 last = results[-1]
+                filtered = last.get("rows_filtered_out", 0)
+                rows_copied = last["rows_copied"]
                 msg = last["message"]
                 if len(rn) > 1:
-                    msg = f"Copied {last['rows_copied']}×{last['cols_copied']} from {source} onto {len(rn)} ranges."
+                    msg = f"Copied {rows_copied}×{last['cols_copied']} from {source} onto {len(rn)} ranges."
+                    if filtered:
+                        msg += filtered_copy_note(filtered, cleared_first_row=rows_copied == 0)
+                extra = {"rows_filtered_out": filtered} if filtered else {}
                 return make_tool_ok(
                     message=msg,
-                    rows_copied=last["rows_copied"],
+                    rows_copied=rows_copied,
                     cols_copied=last["cols_copied"],
+                    **extra,
                 )
 
             return _mutate_ranges(

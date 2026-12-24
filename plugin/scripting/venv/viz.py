@@ -27,7 +27,7 @@ from plugin.scripting.venv.trusted_dispatch import (
 log = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Generator
 
 _CORR_METHODS = frozenset({"pearson", "kendall", "spearman"})
 
@@ -52,7 +52,7 @@ def _ok_viz(helper: str, fig: Any, *, chart_type: str, title: str = "") -> dict[
 # success, on an early error return and when savefig raises; an unclosed figure
 # stays in pyplot's global state for the life of the worker.
 @contextmanager
-def _open_figure(plt: Any, figsize: tuple[int, int]) -> Iterator[tuple[Any, Any]]:
+def _open_figure(plt: Any, figsize: tuple[int, int]) -> Generator[tuple[Any, Any], None, None]:
     fig, ax = plt.subplots(figsize=figsize)
     try:
         yield fig, ax

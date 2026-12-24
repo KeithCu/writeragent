@@ -276,7 +276,13 @@ skips = ["B310", "B314", "B608"]
 [tool.ty.src]
 # Optional: explicitly set what to include (defaults to common patterns)
 include = ["plugin", "compute_service"]
-exclude = ["plugin/contrib/calc_formula_parser", "plugin/contrib/cdp", "plugin/contrib/fstype_network", "plugin/contrib/lsp", "plugin/contrib/nbformat", "plugin/contrib/oddcell", "plugin/contrib/pooch", "plugin/contrib/ppt_master", "plugin/contrib/scripting", "plugin/contrib/smolagents", "plugin/contrib/tool_call_parsers", "plugin/contrib/vec_pack", "plugin/contrib/compiled_python_executor/_gates.py", "plugin/lib", "plugin/scripting/samples", "plugin/tests", "plugin/xdl_strings.py", "tests", "plugin/scripting/venv/text_analytics.py"]
+# ty skips directories named venv by default; "!**/venv/" brings the plugin/*/venv/ source packages back. Keep it first so later entries still exclude.
+exclude = ["!**/venv/", "plugin/contrib/calc_formula_parser", "plugin/contrib/cdp", "plugin/contrib/fstype_network", "plugin/contrib/lsp", "plugin/contrib/nbformat", "plugin/contrib/oddcell", "plugin/contrib/pooch", "plugin/contrib/ppt_master", "plugin/contrib/scripting", "plugin/contrib/smolagents", "plugin/contrib/tool_call_parsers", "plugin/contrib/vec_pack", "plugin/contrib/compiled_python_executor/_gates.py", "plugin/lib", "plugin/scripting/samples", "plugin/tests", "plugin/xdl_strings.py", "tests", "plugin/scripting/venv/text_analytics.py"]
+
+[tool.ty.analysis]
+# Optional packages of the user's Python that the dev group does not install. psutil can still
+# resolve on a machine where uno.pth adds the system site-packages.
+allowed-unresolved-imports = ["rocher", "webview", "lancedb", "pyarrow", "zvec", "psutil", "langdetect.**", "huggingface_hub.**"]
 
 [tool.ty.rules]
 redundant-cast = "ignore"
