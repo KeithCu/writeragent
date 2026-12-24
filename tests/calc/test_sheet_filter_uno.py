@@ -133,3 +133,40 @@ def test_filter_operator2_table_matches_live_uno(ctx):
 
     for code, name in enumerate(FILTER_OPERATOR2_LABELS):
         assert getattr(FilterOperator2, name) == code
+
+
+@native_test
+@with_native_doc("calc")
+def test_copying_a_filtered_range_says_how_many_rows_were_copied_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1:B5").setDataArray((("n", "k"), (1.0, "a"), (2.0, "b"), (3.0, "a"), (4.0, "b")))
+    criteria = [{"field": 1, "operator": "EQUAL", "value": "a"}]
+    assert _execute_calc_tool(doc, ctx, "sheet_apply_filter", {"range": ["A1:B5"], "criteria": criteria})["status"] == "ok"
+
+    result = _execute_calc_tool(doc, ctx, "write_range", {"range": ["D1"], "source": "A1:B5"})
+
+    assert result["status"] == "ok", result
+    assert result["rows_copied"] == 3, result
+    assert result["rows_filtered_out"] == 2, result
+    assert "filter" in result["message"], result
+    assert [row[0] for row in sheet.getCellRangeByName("D1:D5").getDataArray()] == ["n", 1.0, 3.0, "", ""]
+
+
+@native_test
+@with_native_doc("calc")
+def test_copying_a_filtered_range_to_multiple_ranges_reports_filtered_rows_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1:B5").setDataArray((("n", "k"), (1.0, "a"), (2.0, "b"), (3.0, "a"), (4.0, "b")))
+    criteria = [{"field": 1, "operator": "EQUAL", "value": "a"}]
+    assert _execute_calc_tool(doc, ctx, "sheet_apply_filter", {"range": ["A1:B5"], "criteria": criteria})["status"] == "ok"
+
+    result = _execute_calc_tool(doc, ctx, "write_range", {"range": ["D1", "G1"], "source": "A1:B5"})
+
+    assert result["status"] == "ok", result
+    assert result["rows_copied"] == 3, result
+    assert result["rows_filtered_out"] == 2, result
+    assert "filter" in result["message"], result
+    assert "sheet_clear_filter" in result["message"], result
+    assert "2 ranges" in result["message"], result
+    assert [row[0] for row in sheet.getCellRangeByName("D1:D5").getDataArray()] == ["n", 1.0, 3.0, "", ""]
+    assert [row[0] for row in sheet.getCellRangeByName("G1:G5").getDataArray()] == ["n", 1.0, 3.0, "", ""]

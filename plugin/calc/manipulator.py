@@ -922,6 +922,27 @@ class _WriteErrors:
         raise CalcError(msg) from exc
 
 
+def filtered_copy_note(filtered: int) -> str:
+    """Suffix explaining rows omitted by an active filter during ``copyRange``."""
+    return (
+        f" {filtered} row(s) left out because a filter hides them; "
+        "call sheet_clear_filter first to copy all rows."
+    )
+
+
+def _count_filtered_rows(source_obj: Any, source_ra: Any) -> int:
+    start_row = int(source_ra.StartRow)
+    end_row = int(source_ra.EndRow)
+    # queryVisibleCells() omits rows hidden by either a filter or manual hide
+    # (sc/source/ui/unoobj/cellsuno.cxx:ScCellRangesBase::queryVisibleCells), so
+    # skip the per-row IsFiltered scan when every source row is visible.
+    addrs = source_obj.queryVisibleCells().getRangeAddresses()
+    if len(addrs) == 1 and int(addrs[0].StartRow) == start_row and int(addrs[0].EndRow) == end_row:
+        return 0
+    sheet_rows = source_obj.getSpreadsheet().getRows()
+    return sum(1 for row_idx in range(start_row, end_row + 1) if sheet_rows.getByIndex(row_idx).IsFiltered)
+
+
 class CellManipulator:
     """Manages data writing and style application to cells."""
 
@@ -2126,13 +2147,20 @@ class CellManipulator:
             rows = int(source_ra.EndRow) - int(source_ra.StartRow) + 1
             cols = int(source_ra.EndColumn) - int(source_ra.StartColumn) + 1
 
+            filtered = _count_filtered_rows(source_obj, source_ra)
+            copied_rows = rows - filtered
+
             dest_cell = make_cell_address(dest_ra.Sheet, dest_ra.StartColumn, dest_ra.StartRow)
 
             dest_sheet.copyRange(dest_cell, source_ra)
 
-            msg = f"Copied {rows}×{cols} from {source_str} onto {dest_str}."
-            log.info("%s", msg)
-            return {"message": msg, "rows_copied": rows, "cols_copied": cols}
+            msg = f"Copied {copied_rows}×{cols} from {source_str} onto {dest_str}."
+            result: dict[str, Any] = {"message": msg, "rows_copied": copied_rows, "cols_copied": cols}
+            if filtered:
+                result["message"] = msg + filtered_copy_note(filtered)
+                result["rows_filtered_out"] = filtered
+            log.info("%s", result["message"])
+            return result
         except Exception as e:
             if is_disposal(e) or isinstance(e, WriterAgentException):
                 raise
