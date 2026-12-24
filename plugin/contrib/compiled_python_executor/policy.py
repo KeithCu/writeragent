@@ -269,9 +269,8 @@ def policy_relaxed_roots(policy: SandboxPolicy) -> frozenset[str]:
 
 
 # The top-level modules whose functions a script may call only when its policy opens them.
-# A script's own classes carry __module__ == "__main__", and a named library's classes carry
-# the library's name (which may be "test"), so those are excluded here alongside builtins.
-GATED_ROOTS: frozenset[str] = frozenset(m for m in DANGEROUS_MODULES if m not in ("builtins", "__main__", "test") and "." not in m) | {
+# A script's own classes carry __module__ == "__main__", so __main__ is excluded here alongside builtins.
+GATED_ROOTS: frozenset[str] = frozenset(m for m in DANGEROUS_MODULES if m not in ("builtins", "__main__") and "." not in m) | {
     "os", "socket", "_socket", "shutil", "tempfile", "sqlite3", "_sqlite3",
 }
 

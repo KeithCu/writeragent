@@ -1122,8 +1122,8 @@ class _Guards:
             def __new__(cls, iterable: Any, func: Any = None, *, initial: Any = None) -> Any:
                 return super().__new__(cls, iterable, None if func is None else step(func), initial=initial)
 
-        def reduce(func: Any, iterable: Any, /, *initial: Any) -> Any:
-            return functools.reduce(step(func), iterable, *initial)
+        def reduce(func: Any, iterable: Any, /, *initial: Any, **options: Any) -> Any:
+            return functools.reduce(step(func), iterable, *initial, **options)
 
         for replaced, stand_in in ((builtins.map, Map), (itertools.starmap, Starmap), (itertools.accumulate, Accumulate), (functools.reduce, reduce)):
             stand_in.__name__ = stand_in.__qualname__ = replaced.__name__

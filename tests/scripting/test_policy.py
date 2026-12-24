@@ -196,14 +196,14 @@ def test_no_import_rule_opens_native_code(name: str) -> None:
 def test_import_rule_does_not_open_files(rule: Allow | Block) -> None:
     """An import rule alone does not open file-module functions or the real os module."""
     closed = Executor(policy=Policy(imports=rule))
-    for snippet in (
-        "import tempfile\ntempfile.gettempdir()",
-        "import shutil\nshutil.which('python')",
-        "import sqlite3\nsqlite3.connect(':memory:')",
-        "import os\nos.listdir('.')",
-        "import os\nos.system('true')",
+    for snippet, expected_error in (
+        ("import tempfile\ntempfile.gettempdir()", "Forbidden"),
+        ("import shutil\nshutil.which('python')", "Forbidden"),
+        ("import sqlite3\nsqlite3.connect(':memory:')", "Forbidden"),
+        ("import os\nos.listdir('.')", "Forbidden access to function: listdir"),
+        ("import os\nos.system('true')", "has no attribute 'system'"),
     ):
-        with pytest.raises(CodeError):
+        with pytest.raises(CodeError, match=expected_error):
             closed.run(snippet)
 
     opened = Executor(policy=Policy(imports=rule, files=True))
@@ -211,7 +211,7 @@ def test_import_rule_does_not_open_files(rule: Allow | Block) -> None:
     assert opened.run("import shutil\ncallable(shutil.which)").value is True
     assert opened.run("import sqlite3\ncon = sqlite3.connect(':memory:')\ncon.close()\nTrue").value is True
     assert isinstance(opened.run("import os\nos.listdir('.')").value, list)
-    with pytest.raises(CodeError):
+    with pytest.raises(CodeError, match="has no attribute 'system'"):
         opened.run("import os\nos.system('true')")
 
     with_proc = Executor(policy=Policy(imports=Allow("os"), process=True))

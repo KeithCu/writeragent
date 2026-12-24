@@ -981,3 +981,24 @@ def test_libraries_unbound_after_run():
         _ = writeragent_namespace.scripts
     assert "scripts" not in vars(writeragent_api)
     assert "doc" not in vars(writeragent_api)
+
+
+@pytest.mark.parametrize("title", ["site", "test", "unittest", "code", "profile"])
+def test_named_library_matching_gated_root_can_use_its_classes(title: str):
+    """Named libraries carry a ``wa.scripts.*`` module name so titles matching ``GATED_ROOTS`` keep working."""
+    from tests.scripting.sandbox_support import sandbox_run
+
+    library = (
+        "class Widget:\n"
+        "    def double(self, n):\n"
+        "        return n * 2\n"
+        "def run():\n"
+        "    return Widget().double(21)\n"
+    )
+    with patch(
+        "plugin.scripting.named_scripts.call_host_tool",
+        side_effect=_helpers_rpc({title: library}),
+    ):
+        res = sandbox_run(f"import writeragent as wa\nresult = wa.scripts[{title!r}].run()\n")
+    assert res["status"] == "ok", res
+    assert res["result"] == 42

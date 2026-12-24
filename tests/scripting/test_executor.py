@@ -2140,12 +2140,64 @@ def test_builtin_setattr_is_refused_in_c_code(code: str) -> None:
         ),
         (
             "import dataclasses\n"
+            "C = type('C', (), {'a': 0, '__annotations__': {'a or 1/0 or self.a': int}})\n"
+            "dataclasses._process_class(C, False, False, True, False, False, False, False, False, False, False)\n"
+        ),
+        (
+            "import typing\n"
+            "class D(dict):\n"
+            "    def values(self):\n"
+            "        return []\n"
+            "C = type('C', (), {'__annotations__': D(x='1/0 or int')})\n"
+            "typing.get_type_hints(C)\n"
+        ),
+        (
+            "import typing\n"
+            "seen = []\n"
+            "class G:\n"
+            "    def __getattr__(self, name):\n"
+            "        if name != '__annotations__':\n"
+            "            raise AttributeError(name)\n"
+            "        seen.append(1)\n"
+            "        return {} if len(seen) == 1 else {'x': '1/0 or int'}\n"
+            "typing.get_type_hints(G())\n"
+        ),
+        (
+            "import dataclasses\n"
+            "class D(dict):\n"
+            "    def __iter__(self):\n"
+            "        return iter([])\n"
+            "    def keys(self):\n"
+            "        return dict.keys(self)\n"
+            "C = type('C', (), {'a': 0, '__annotations__': D({'a or 1/0 or self.a': int})})\n"
+            "dataclasses.dataclass(C, init=False, repr=False)\n"
+        ),
+        (
+            "import functools\n"
+            "class K:\n"
+            "    dispatcher = functools.singledispatch(lambda x: x)\n"
+            "class G:\n"
+            "    x: \"__import__('os')\"\n"
+            "functools.singledispatchmethod.register(K, G())\n"
+        ),
+        (
+            "import dataclasses\n"
             "class S(str):\n"
             "    def isidentifier(self):\n"
             "        return True\n"
             "    def __str__(self):\n"
             "        return 'a=0): 1/0\\ndef _(self'\n"
             "dataclasses.make_dataclass('D', [S('a')])\n"
+        ),
+        (
+            "import dataclasses\n"
+            "class Once:\n"
+            "    def __init__(self):\n"
+            "        self.calls = 0\n"
+            "    def __iter__(self):\n"
+            "        self.calls += 1\n"
+            "        return iter(['x'] if self.calls == 1 else [('a=0): 1/0\\ndef _(self', int)])\n"
+            "dataclasses.make_dataclass('D', Once())\n"
         ),
     ],
     ids=[
@@ -2157,11 +2209,22 @@ def test_builtin_setattr_is_refused_in_c_code(code: str) -> None:
         "singledispatch-register",
         "dataclass-crafted-field-name",
         "dataclass-inherited-renamed-field",
+        "dataclass-_process_class",
+        "get_type_hints-dict-subclass",
+        "get_type_hints-two-answer-getattr",
+        "dataclass-dict-subclass-iter",
+        "singledispatchmethod-unbound-register-K-g",
         "make_dataclass-str-subclass",
+        "make_dataclass-two-pass-iterable",
     ],
 )
 def test_library_does_not_run_annotation_text(code: str) -> None:
     ex = Executor(policy=Policy(imports=Block()))
+    if "make_dataclass('D', Once())" in code:
+        # Once() is materialized on the first pass, so make_dataclass sees only ['x'] and never runs the second pass.
+        cls = ex.run(code).value
+        assert cls(7).x == 7
+        return
     with pytest.raises(CodeError, match="Forbidden"):
         ex.run(code)
 
@@ -2170,7 +2233,7 @@ def test_annotations_and_dataclasses_work() -> None:
     ex = Executor(policy=Policy(imports=Block()))
     code = (
         "from __future__ import annotations\n"
-        "import dataclasses, inspect, typing\n"
+        "import dataclasses, functools, inspect, typing\n"
         "class Point:\n"
         "    x: int\n"
         "    y: list[int] | None = None\n"
@@ -2180,9 +2243,80 @@ def test_annotations_and_dataclasses_work() -> None:
         "p = Point(3, [1, 2])\n"
         "pows = list(map(pow, [2, 3], [3, 2]))\n"
         "is_map = isinstance(map(int, [1]), map)\n"
-        "(p.x, p.y, hints['x'] is int, 'x' in sig, pows, is_map)\n"
+        "D = dataclasses.make_dataclass('D', {'x': int}.items())\n"
+        "class Quoted:\n"
+        "    mode: \"list[Literal['index', 'columns']]\"\n"
+        "f = functools.singledispatch(lambda x: 'd')\n"
+        "f.register(Quoted, lambda x: 'q')\n"
+        "f.register(int | str, lambda x: 'u')\n"
+        "(p.x, p.y, hints['x'] is int, 'x' in sig, pows, is_map, D(5).x, f(Quoted()), f(1))\n"
     )
-    assert ex.run(code).value == (3, [1, 2], True, True, [8, 9], True)
+    assert ex.run(code).value == (3, [1, 2], True, True, [8, 9], True, 5, "q", "u")
+
+
+def test_singledispatch_register_does_not_leak_session() -> None:
+    """Closures wrapped by ``_maybe_wrap_callable`` (like ``singledispatch.register``) do not pin dropped sessions."""
+    snippet = (
+        "import dataclasses, functools\n"
+        "class Big:\n"
+        "    pass\n"
+        "b = Big()\n"
+        "f = functools.singledispatch(lambda x: 'd')\n"
+        "f.register(int, lambda x: 'i')\n"
+        "dataclasses.dataclass(frozen=True)\n"
+    )
+    # Warm module-level wrappers (such as ``dataclasses.dataclass``) once before counting cache growth.
+    Executor(policy=Policy(imports=Block())).run(snippet)
+    gc.collect()
+    before_weak = len(_gates._WRAPPED_CALLABLES_WEAK)
+    before_id = len(_gates._WRAPPED_CALLABLES_BY_ID)
+    before_finished = len(_gates._FINISHED_WRAPPERS)
+    refs: list[weakref.ref[Any]] = []
+    for _idx in range(5):
+        ex = Executor(policy=Policy(imports=Block()))
+        ex.run(snippet)
+        refs.append(weakref.ref(ex.state["b"]))
+        del ex
+    gc.collect()
+    assert [ref() for ref in refs] == [None] * 5
+    assert len(_gates._WRAPPED_CALLABLES_WEAK) == before_weak
+    assert len(_gates._WRAPPED_CALLABLES_BY_ID) == before_id
+    assert len(_gates._FINISHED_WRAPPERS) == before_finished
+
+
+@pytest.mark.skipif(sys.version_info < (3, 14), reason="PEP 649 deferred annotations require Python 3.14+")
+def test_python314_dataclass_deferred_annotations_and_two_answer_annotate() -> None:
+    ex = Executor(policy=Policy(imports=Block()))
+    forward_ref_code = (
+        "import dataclasses, typing\n"
+        "class A:\n"
+        "    b: B = None\n"
+        "A = dataclasses.dataclass(A)\n"
+        "class B:\n"
+        "    pass\n"
+        "(A(1).b, typing.get_type_hints(A)['b'] is B)\n"
+    )
+    assert ex.run(forward_ref_code).value == (1, True)
+
+    two_answer_code = (
+        "import annotationlib, dataclasses\n"
+        "seen = []\n"
+        "def ann(fmt):\n"
+        "    if fmt == annotationlib.Format.VALUE:\n"
+        "        raise NameError('B')\n"
+        "    seen.append(1)\n"
+        "    return {} if len(seen) == 1 else {'a or 1/0 or self.a': int}\n"
+        "C = type('C', (), {'a': 0, '__annotate__': ann})\n"
+        "C = dataclasses.dataclass(C, init=False, repr=False)\n"
+        "(len(seen), dataclasses.fields(C), C() == C())\n"
+    )
+    assert ex.run(two_answer_code).value == (1, (), True)
+
+
+@pytest.mark.skipif(sys.version_info < (3, 14), reason="functools.reduce initial= keyword requires Python 3.14+")
+def test_reduce_accepts_initial_keyword_on_python314() -> None:
+    ex = Executor(policy=Policy(imports=Block()))
+    assert ex.run("import functools\nfunctools.reduce(lambda a, b: a + b, [1, 2], initial=10)").value == 13
 
 
 def test_import_machinery_is_read_only() -> None:
@@ -2236,19 +2370,6 @@ def test_modules_that_run_text_or_look_up_names_are_blocked(module: str) -> None
     ex = Executor(policy=Policy(imports=Block()))
     with pytest.raises(CodeError, match="not allowed"):
         ex.run(f"import {module}")
-
-
-def test_library_named_test() -> None:
-    ex = Executor(policy=Policy(imports=Block()))
-    ex.state["__name__"] = "test"
-    code = (
-        "class Widget:\n"
-        "    def double(self, n):\n"
-        "        return n * 2\n"
-        "w = Widget()\n"
-        "(Widget.__module__, w.double(21))\n"
-    )
-    assert ex.run(code).value == ("test", 42)
 
 
 def test_sqlite_c_module_makes_no_file(tmp_path: pathlib.Path) -> None:
