@@ -69,10 +69,12 @@ An `IF` or `IFS` that gives the cell its value is written as a standard `if`/`el
 
 ```python
 if calc.is_empty(data[0]):
-    0
+	0
 else:
-    data[1]
+	data[1]
 ```
+
+Each indent level is one tab rather than four spaces, so indentation uses one character against Calc's 1,022-character formula-string limit. The CodeMirror and Monaco **Edit Python in Cell** editors display tabs 4 columns wide and continue with tabs on Enter and Tab. The built-in fallback dialog cannot type a tab (Tab moves to the next control): to add a line inside an indented block there, paste a tab copied from another line, because a space-indented line inside a tab-indented block is a Python `IndentationError`. Editing a converted cell directly in Calc's formula bar turns each tab into a single space on Enter; the code still runs with the same result, but use **Edit Python in Cell** to add new indented lines cleanly.
 
 `IFS` ends in `else:` with `calc.na()`, and a two-argument `IF` ends in `else:` with `False`.
 
@@ -93,13 +95,13 @@ An `IF` inside a larger expression stays `x if test else y`, and long tests or s
 
 ```python
 if data > 1000:
-    'High tier customer'
+	'High tier customer'
 elif data > 500:
-    'Middle tier customer'
+	'Middle tier customer'
 elif data > 100:
-    'Low tier customer'
+	'Low tier customer'
 else:
-    'No tier'
+	'No tier'
 ```
 
 Every range the formula reads is an argument of `=PY()`, so Calc still knows what depends on what and recalculates in the right order. A reference keeps its `$` signs, so a converted cell can be copied down like the original. There are two exceptions. `ROW`, `COLUMN`, `ROWS` and `COLUMNS` are written as a number (a filled-down column using such a number can share its code like one with the number typed in), and a column that shares one piece of code reads one range for all its rows. A whole column or row is cut to the used cells: `F:F` becomes `F$1:F$55`, and data added below row 55 later is not read. The code never looks a cell up by itself. This is the difference from Excel's `xl("A1:B10")`, where the reference is inside the code.
@@ -285,7 +287,7 @@ The layout and extra parentheses are done. These would come next, best first. Sh
 | E | `calc.logical(calc.and_(data[0] > 0, data[1] < 5))` | `data[0] > 0 and data[1] < 5` when each part is a plain test | 2% | Done |
 | F | `0 if calc.iserror_raised(lambda: calc.iserror(x), 'iserror') else x` | `calc.iferror(lambda: x, 0)` | 1% | Done |
 | G | `50 * 0.01`, `np.float64(2)` | `0.5`, `2` | 1% | Done |
-| H | `1 if data > 0 else 0` | `if data > 0:` / `    1` / `else:` / `    0` for a top-level `IF`/`IFS` | — | Done |
+| H | `1 if data > 0 else 0` | `if data > 0:` / a tab, then `1` / `else:` / a tab, then `0` for a top-level `IF`/`IFS` | — | Done |
 
 Only D remains open. The one-cell range `A2:A2` (20% of cells) looks odd but has to stay, since it is how an empty cell arrives as empty.
 

@@ -206,9 +206,9 @@ def test_run_sheet_conversion_shared_mode_writes_if_block_without_names(monkeypa
     assert parsed is not None
     assert parsed.code == (
         "if data[0] > data[1]:\n"
-        "    np.abs(calc.num(data[0], 1))\n"
+        "\tnp.abs(calc.num(data[0], 1))\n"
         "else:\n"
-        "    data[1]"
+        "\tdata[1]"
     )
 
 

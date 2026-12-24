@@ -341,9 +341,9 @@ def _twelve_example_cases():
             {},
             "start_date, start_date_cell, end_date = data\n"
             "if calc.is_empty(start_date_cell):\n"
-            "    ''\n"
+            "\t''\n"
             "else:\n"
-            "    end_date - start_date",
+            "\tend_date - start_date",
         ),
         # 5
         (
@@ -354,9 +354,9 @@ def _twelve_example_cases():
             {},
             "beta_input_type, beta_input, tax_rate, debt_equity = data\n"
             "if calc.eq(beta_input_type, 'Unlevered'):\n"
-            "    beta_input * (1 + (1 - tax_rate) * debt_equity)\n"
+            "\tbeta_input * (1 + (1 - tax_rate) * debt_equity)\n"
             "else:\n"
-            "    beta_input",
+            "\tbeta_input",
         ),
         # 6
         (
@@ -373,14 +373,14 @@ def _twelve_example_cases():
             {},
             "maximum_percentage, company_philosophy_test, financial_skills_test, pass_fail = data\n"
             "if (\n"
-            "    maximum_percentage < 0.5\n"
-            "    or company_philosophy_test < 0.5\n"
-            "    or financial_skills_test < 0.5\n"
-            "    or pass_fail == 0\n"
+            "\tmaximum_percentage < 0.5\n"
+            "\tor company_philosophy_test < 0.5\n"
+            "\tor financial_skills_test < 0.5\n"
+            "\tor pass_fail == 0\n"
             "):\n"
-            "    'Yes'\n"
+            "\t'Yes'\n"
             "else:\n"
-            "    'No'",
+            "\t'No'",
         ),
         # 7
         (
@@ -400,9 +400,9 @@ def _twelve_example_cases():
             {},
             "employee_code, employee_code_above = data\n"
             "if employee_code == employee_code_above:\n"
-            "    1\n"
+            "\t1\n"
             "else:\n"
-            "    0",
+            "\t0",
         ),
         # 9
         (
@@ -413,9 +413,9 @@ def _twelve_example_cases():
             {},
             "package, package_above = data\n"
             "if package == package_above:\n"
-            "    'Same'\n"
+            "\t'Same'\n"
             "else:\n"
-            "    'New'",
+            "\t'New'",
         ),
         # 10
         (
@@ -435,11 +435,11 @@ def _twelve_example_cases():
             {},
             "ende, beginn, pausenzeit_9_10_stunden, pausenzeit_6_9_stunden = data\n"
             "if ende - beginn > 9 / 24:\n"
-            "    ende - beginn - pausenzeit_9_10_stunden\n"
+            "\tende - beginn - pausenzeit_9_10_stunden\n"
             "elif ende - beginn > 6 / 24:\n"
-            "    ende - beginn - pausenzeit_6_9_stunden\n"
+            "\tende - beginn - pausenzeit_6_9_stunden\n"
             "else:\n"
-            "    ende - beginn",
+            "\tende - beginn",
         ),
         # 11
         (
@@ -519,15 +519,15 @@ def test_emit_falls_back_when_named_code_exceeds_max_code_chars():
 
 
 def test_emit_py_formula_writes_an_if_block():
-    assert emit_py_formula("(1 if (data > 0) else 0)", ["A1"]) == '=PY("if data > 0:\n    1\nelse:\n    0";A1)'
+    assert emit_py_formula("(1 if (data > 0) else 0)", ["A1"]) == '=PY("if data > 0:\n\t1\nelse:\n\t0";A1)'
     assert emit_py_formula("(1 if (data > 0) else 0)", ["A1"], statements=False) == '=PY("1 if data > 0 else 0";A1)'
 
 
 def test_emit_if_block_over_the_limit_stays_native():
-    long_text = "x" * 990
+    long_text = "x" * 985
     cells = {
         "A1": CellRecord(address="A1", type="constant", value=1.0, formula=None),
-        "Z1": CellRecord(address="Z1", type="formula", value=long_text, formula=f'=IF(A1>0;"{long_text}";"y")'),
+        "Z1": CellRecord(address="Z1", type="formula", value=long_text, formula=f'=IF(ISNUMBER(A1);"{long_text}";"y")'),
     }
     model = SheetModel(sheet_name="Sheet1", used_range="A1:Z1", cells=cells)
 
@@ -545,7 +545,7 @@ def test_emit_if_block_over_the_limit_stays_native():
     shorter_text = "x" * 980
     shorter_cells = {
         "A1": CellRecord(address="A1", type="constant", value=1.0, formula=None),
-        "Z1": CellRecord(address="Z1", type="formula", value=shorter_text, formula=f'=IF(A1>0;"{shorter_text}";"y")'),
+        "Z1": CellRecord(address="Z1", type="formula", value=shorter_text, formula=f'=IF(ISNUMBER(A1);"{shorter_text}";"y")'),
     }
     shorter_model = SheetModel(sheet_name="Sheet1", used_range="A1:Z1", cells=shorter_cells)
     block_out, block_report = build_converted_output_model(shorter_model, vectorize=False)
@@ -589,11 +589,11 @@ def test_emit_deep_nested_if_converts_with_top_level_block():
 
     lines_10 = _convert(_then_nested_if(10))
     assert lines_10[0] == "if data > 1:"
-    assert lines_10[1] == "    if data > 2:"
+    assert lines_10[1] == "\tif data > 2:"
 
-    lines_12 = _convert(_then_nested_if(12))
-    assert lines_12[0] == "if data > 1:"
-    assert lines_12[1] != "    if data > 2:"
+    lines_20 = _convert(_then_nested_if(20))
+    assert lines_20[0] == "if data > 1:"
+    assert lines_20[1] != "\tif data > 2:"
 
     lines_bal = _convert(_balanced_if_tree(5))
     assert lines_bal[0] == "if data > 5:"

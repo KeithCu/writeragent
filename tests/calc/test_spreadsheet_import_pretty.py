@@ -51,39 +51,39 @@ def test_redundant_parentheses_go():
 def test_top_level_if_is_an_if_block():
     assert readable_code(_code(_IFS)) == (
         "if calc.eq(data, 'Apple'):\n"
-        "    'Fruit'\n"
+        "\t'Fruit'\n"
         "elif calc.eq(data, 'Potato'):\n"
-        "    'Veg'\n"
+        "\t'Veg'\n"
         "elif calc.eq(data, 'Steak'):\n"
-        "    'Meat'\n"
+        "\t'Meat'\n"
         "elif 1:\n"
-        "    'Misc'\n"
+        "\t'Misc'\n"
         "else:\n"
-        "    calc.na()"
+        "\tcalc.na()"
     )
-    assert readable_code(_code("=IF(A1>5;10)")) == "if data > 5:\n    10\nelse:\n    False"
+    assert readable_code(_code("=IF(A1>5;10)")) == "if data > 5:\n\t10\nelse:\n\tFalse"
 
 
 def test_if_in_a_branch_is_a_nested_block():
     assert readable_code(_code("=IF(A1>1;IF(B1>2;3;4);5)")) == (
         "if data[0] > 1:\n"
-        "    if data[1] > 2:\n"
-        "        3\n"
-        "    else:\n"
-        "        4\n"
+        "\tif data[1] > 2:\n"
+        "\t\t3\n"
+        "\telse:\n"
+        "\t\t4\n"
         "else:\n"
-        "    5"
+        "\t5"
     )
 
 
 def test_statements_false_keeps_one_expression():
     assert readable_code(_code(_IFS), statements=False) == (
         "(\n"
-        "    'Fruit' if calc.eq(data, 'Apple')\n"
-        "    else 'Veg' if calc.eq(data, 'Potato')\n"
-        "    else 'Meat' if calc.eq(data, 'Steak')\n"
-        "    else 'Misc' if 1\n"
-        "    else calc.na()\n"
+        "\t'Fruit' if calc.eq(data, 'Apple')\n"
+        "\telse 'Veg' if calc.eq(data, 'Potato')\n"
+        "\telse 'Meat' if calc.eq(data, 'Steak')\n"
+        "\telse 'Misc' if 1\n"
+        "\telse calc.na()\n"
         ")"
     )
     assert readable_code("(1 if (data[0] > 2) else 0)", statements=False) == "1 if data[0] > 2 else 0"
@@ -92,8 +92,8 @@ def test_statements_false_keeps_one_expression():
 def test_short_start_stays_on_the_line_of_a_long_if():
     assert readable_code(_code(_GROWTH)) == (
         "data[0] * (1 + (\n"
-        "    data[2] if data[1] <= 5\n"
-        "    else data[2] + (calc.arith_cells(data[3]) - data[2]) * (data[1] - 5) / 5\n"
+        "\tdata[2] if data[1] <= 5\n"
+        "\telse data[2] + (calc.arith_cells(data[3]) - data[2]) * (data[1] - 5) / 5\n"
         "))"
     )
 
@@ -105,7 +105,8 @@ def test_layout_is_the_same_python(formula, statements):
     text = readable_code(code, statements=statements)
     assert text is not None
     assert ast.dump(_expression(ast.parse(text).body)) == ast.dump(ast.parse(code, mode="eval").body)
-    assert all(len(line) <= LINE_WIDTH for line in text.splitlines())
+    assert all(len(line.expandtabs(4)) <= LINE_WIDTH for line in text.splitlines())
+    assert not any(line.startswith(" ") for line in text.splitlines())
 
 
 def test_code_too_long_to_break_keeps_each_branch_on_one_line():
@@ -116,7 +117,7 @@ def test_code_too_long_to_break_keeps_each_branch_on_one_line():
     assert len(lines) == 4
     assert lines[0] == "if calc.eq(data[0], 1):"
     assert lines[2] == "else:"
-    assert lines[3] == "    0"
+    assert lines[3] == "\t0"
     assert len(text) < len(code)
 
     expr = readable_code(code, max_chars=len(code) - 1, statements=False)
@@ -152,16 +153,16 @@ def test_deep_nested_if_falls_back_to_flat_branches():
     assert text_10 is not None and utf16_units(text_10) <= MAX_CODE_CHARS
     lines_10 = text_10.splitlines()
     assert lines_10[0] == "if data > 1:"
-    assert lines_10[1] == "    if data > 2:"
+    assert lines_10[1] == "\tif data > 2:"
     assert ast.dump(_expression(ast.parse(text_10).body)) == ast.dump(ast.parse(code_10, mode="eval").body)
 
-    code_12 = _code(_then_nested_if(12))
-    text_12 = readable_code(code_12, MAX_CODE_CHARS)
-    assert text_12 is not None and utf16_units(text_12) <= MAX_CODE_CHARS
-    lines_12 = text_12.splitlines()
-    assert lines_12[0] == "if data > 1:"
-    assert lines_12[1] != "    if data > 2:"
-    assert ast.dump(_expression(ast.parse(text_12).body)) == ast.dump(ast.parse(code_12, mode="eval").body)
+    code_20 = _code(_then_nested_if(20))
+    text_20 = readable_code(code_20, MAX_CODE_CHARS)
+    assert text_20 is not None and utf16_units(text_20) <= MAX_CODE_CHARS
+    lines_20 = text_20.splitlines()
+    assert lines_20[0] == "if data > 1:"
+    assert lines_20[1] != "\tif data > 2:"
+    assert ast.dump(_expression(ast.parse(text_20).body)) == ast.dump(ast.parse(code_20, mode="eval").body)
 
     code_30 = _code(_then_nested_if(30))
     text_30 = readable_code(code_30, MAX_CODE_CHARS)
@@ -170,7 +171,7 @@ def test_deep_nested_if_falls_back_to_flat_branches():
     assert len(lines_30) == 4
     assert lines_30[0] == "if data > 1:"
     assert lines_30[2] == "else:"
-    assert lines_30[3] == "    1"
+    assert lines_30[3] == "\t1"
     assert ast.dump(_expression(ast.parse(text_30).body)) == ast.dump(ast.parse(code_30, mode="eval").body)
 
     code_bal = _code(_balanced_if_tree(5))
@@ -187,8 +188,15 @@ def test_readable_code_counts_utf16_units():
     expr = readable_code(code, limit, statements=False)
     assert expr is not None and utf16_units(expr) <= limit
     block = readable_code(code)
-    assert block is not None and len(block) <= limit
-    assert readable_code(code, limit) is None
+    assert block is not None and len(block) < limit
+    assert readable_code(code, limit - 1) is None
+
+
+def test_a_tab_counts_as_four_columns():
+    total = " + ".join(["data[0]"] * 10)  # 97 characters: 101 columns after one tab
+    assert readable_code(f"({total} if data[1] else 0)") == (
+        "if data[1]:\n\t(\n\t\tdata[0]\n" + "\t\t+ data[0]\n" * 9 + "\t)\nelse:\n\t0"
+    )
 
 
 def test_code_that_is_not_one_expression_is_kept():
@@ -208,29 +216,29 @@ def test_a_long_and_or_has_one_test_per_line():
     and_formula = '=IF(AND(A1>0;B1<5;C1>=100;D1<>"";E1>0;F1<5;G1<10);1;0)'
     assert readable_code(_code(and_formula)) == (
         "if (\n"
-        "    data[0] > 0\n"
-        "    and data[1] < 5\n"
-        "    and data[2] >= 100\n"
-        "    and not calc.is_empty(data[3])\n"
-        "    and data[4] > 0\n"
-        "    and data[5] < 5\n"
-        "    and data[6] < 10\n"
+        "\tdata[0] > 0\n"
+        "\tand data[1] < 5\n"
+        "\tand data[2] >= 100\n"
+        "\tand not calc.is_empty(data[3])\n"
+        "\tand data[4] > 0\n"
+        "\tand data[5] < 5\n"
+        "\tand data[6] < 10\n"
         "):\n"
-        "    1\n"
+        "\t1\n"
         "else:\n"
-        "    0"
+        "\t0"
     )
     or_formula = '=OR(A1>0;B1<5;C1>=100;D1="";E1>0;F1<5;G1<10;H1<>0)'
     assert readable_code(_code(or_formula)) == (
         "(\n"
-        "    data[0] > 0\n"
-        "    or data[1] < 5\n"
-        "    or data[2] >= 100\n"
-        "    or calc.is_empty(data[3])\n"
-        "    or data[4] > 0\n"
-        "    or data[5] < 5\n"
-        "    or data[6] < 10\n"
-        "    or data[7] != 0\n"
+        "\tdata[0] > 0\n"
+        "\tor data[1] < 5\n"
+        "\tor data[2] >= 100\n"
+        "\tor calc.is_empty(data[3])\n"
+        "\tor data[4] > 0\n"
+        "\tor data[5] < 5\n"
+        "\tor data[6] < 10\n"
+        "\tor data[7] != 0\n"
         ")"
     )
 
@@ -259,9 +267,9 @@ def test_named_code_brackets_first_line_over_line_width():
     expr = " + ".join(f"data[{i}]" for i in range(6))
     text = named_code(expr, long_names, 1023)
     assert text is not None
-    expected_first = "(\n" + "".join(f"    {name},\n" for name in long_names) + ") = data"
+    expected_first = "(\n" + "".join(f"\t{name},\n" for name in long_names) + ") = data"
     assert text.startswith(expected_first + "\n")
-    assert all(len(line) <= LINE_WIDTH for line in text.splitlines())
+    assert all(len(line.expandtabs(4)) <= LINE_WIDTH for line in text.splitlines())
 
 
 def test_named_code_returns_none_when_too_long():
@@ -291,9 +299,9 @@ def test_named_code_puts_the_if_block_after_the_names():
     assert named_code(code, ["price", "qty"], 1023) == (
         "price, qty = data\n"
         "if price > 100000:\n"
-        "    price * 0.15 + qty * 0.05\n"
+        "\tprice * 0.15 + qty * 0.05\n"
         "else:\n"
-        "    price * 0.05"
+        "\tprice * 0.05"
     )
     assert named_code(code, ["price", "qty"], 1023, statements=False) == (
         "price, qty = data\n"
