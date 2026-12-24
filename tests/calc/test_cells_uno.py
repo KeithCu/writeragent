@@ -8,8 +8,13 @@
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 
+from pathlib import Path
+import tempfile
+import zipfile
+
+from plugin.framework.uno_context import create_property_value, get_desktop
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import execute_calc_tool as _execute_calc_tool, with_native_doc
+from plugin.tests.testing_utils import TestingFactory, execute_calc_tool as _execute_calc_tool, with_native_doc
 from com.sun.star.awt import FontWeight
 from com.sun.star.table import CellAddress
 from com.sun.star.table.CellContentType import TEXT
@@ -1171,3 +1176,307 @@ def test_merge_cells_refuses_overlap_uno(ctx, doc):
     ra = cur.getRangeAddress()
     assert (int(ra.StartColumn), int(ra.StartRow), int(ra.EndColumn), int(ra.EndRow)) == (0, 0, 2, 0)
     assert sheet.getCellRangeByName("C1:D1").getIsMerged() is False
+
+
+@native_test
+@with_native_doc("calc")
+def test_locked_cells_of_a_protected_sheet_are_refused_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1:B2").setDataArray((("total", 10.0), ("x", 20.0)))
+    protection = sheet.getCellRangeByName("D1").getPropertyValue("CellProtection")
+    protection.IsLocked = False
+    sheet.getCellRangeByName("D1:D3").setPropertyValue("CellProtection", protection)
+    sheet.protect("")
+    try:
+        before = sheet.getCellRangeByName("A1:B3").getDataArray()
+        calls = [
+            ("write_range", {"range": ["A1:B3"], "values": [["C", 1], ["C", 2], [None, None]]}),
+            ("write_range", {"range": ["A1"], "values": "C"}),
+            ("write_range", {"range": ["A1:B3"], "values": ""}),
+            ("write_range", {"range": ["A1"], "source": "D1:D2"}),
+            ("write_range", {"range": ["D3"], "source": "D1:D2"}),
+            ("write_range", {"range": ["D1"], "values": [[1, 2], [None, 4]]}),
+            ("set_style", {"range": ["A1"], "bold": True}),
+            ("insert_html", {"cell": "A1", "html": "<b>q</b>"}),
+            ("merge_cells", {"range": ["A1:B1"]}),
+            ("sort_range", {"range": ["A1:B2"], "has_header": False, "sort_column": 1, "ascending": False}),
+            ("insert_structure", {"structure_type": "rows", "start": 1}),
+            ("delete_structure", {"structure_type": "rows", "start": 1}),
+            ("replace_cells", {"search": "total", "replace": "sum"}),
+        ]
+        for name, args in calls:
+            result = _execute_calc_tool(doc, ctx, name, args)
+            assert result["status"] == "error" and "protected" in result["message"], (name, args, result)
+            assert "Sheet1" in result["message"] and "sheet_protect" in result["message"], (name, args, result)
+            assert sheet.getCellRangeByName("A1:B3").getDataArray() == before, (name, args)
+            assert sheet.isProtected() is True, (name, args)
+        assert sheet.getCellRangeByName("D1:E2").getDataArray() == (("", ""), ("", ""))
+        assert sheet.getCellByPosition(3, 2).getString() == ""
+
+        unlocked = _execute_calc_tool(doc, ctx, "write_range", {"range": ["D1:D3"], "values": [[1], [None], [3]]})
+        assert unlocked["status"] == "ok", unlocked
+        assert sheet.getCellRangeByName("D1:D3").getDataArray() == ((1.0,), ("",), (3.0,))
+
+        unlocked_style = _execute_calc_tool(doc, ctx, "set_style", {"range": ["D1:D3"], "bold": True})
+        assert unlocked_style["status"] == "ok", unlocked_style
+        assert sheet.getCellByPosition(3, 0).getPropertyValue("CharWeight") == FontWeight.BOLD
+
+        unlocked_copy = _execute_calc_tool(doc, ctx, "write_range", {"range": ["D2"], "source": "D1"})
+        assert unlocked_copy["status"] == "ok", unlocked_copy
+        assert sheet.getCellByPosition(3, 1).getValue() == 1.0
+
+        unlocked_sort = _execute_calc_tool(
+            doc, ctx, "sort_range", {"range": ["D1:D3"], "has_header": False, "sort_column": 0, "ascending": False}
+        )
+        assert unlocked_sort["status"] == "ok", unlocked_sort
+        assert sheet.getCellRangeByName("D1:D3").getDataArray() == ((3.0,), (1.0,), (1.0,))
+
+        unlocked_html = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "D3", "html": "<b>ok</b>"})
+        assert unlocked_html["status"] == "ok", unlocked_html
+        assert sheet.getCellByPosition(3, 2).getString() == "ok"
+
+        unlocked_merge = _execute_calc_tool(doc, ctx, "merge_cells", {"range": ["D1:D2"]})
+        assert unlocked_merge["status"] == "ok", unlocked_merge
+        assert sheet.getCellRangeByName("D1:D2").getIsMerged() is True
+        assert sheet.isProtected() is True
+    finally:
+        sheet.unprotect("")
+
+
+@native_test
+@with_native_doc("calc")
+def test_readonly_workbook_mutations_are_refused_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1:B2").setDataArray((("total", 10.0), ("x", 20.0)))
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        ods_path = Path(tmp_dir) / "readonly.ods"
+        doc.storeToURL(ods_path.resolve().as_uri(), ())
+        desktop = get_desktop(ctx)
+        ro_doc = desktop.loadComponentFromURL(
+            ods_path.resolve().as_uri(),
+            "_blank",
+            0,
+            (create_property_value("Hidden", True), create_property_value("ReadOnly", True)),
+        )
+        try:
+            assert ro_doc.isReadonly() is True
+            ro_sheet = ro_doc.getSheets().getByIndex(0)
+            before = ro_sheet.getCellRangeByName("A1:B2").getDataArray()
+            calls = [
+                ("write_range", {"range": ["A1:B2"], "values": [["C", 1], ["C", None]]}),
+                ("write_range", {"range": ["A1"], "values": "C"}),
+                ("write_range", {"range": ["A1:B2"], "values": ""}),
+                ("write_range", {"range": ["C1"], "source": "A1:B2"}),
+                ("set_style", {"range": ["A1"], "bold": True}),
+                ("insert_html", {"cell": "A1", "html": "<b>q</b>"}),
+                ("merge_cells", {"range": ["A1:B1"]}),
+                ("sort_range", {"range": ["A1:B2"], "has_header": False, "sort_column": 1, "ascending": False}),
+                ("insert_structure", {"structure_type": "rows", "start": 1}),
+                ("delete_structure", {"structure_type": "rows", "start": 1}),
+                ("replace_cells", {"search": "total", "replace": "sum"}),
+            ]
+            for name, args in calls:
+                result = _execute_calc_tool(ro_doc, ctx, name, args)
+                assert result["status"] == "error", (name, args, result)
+                assert result["code"] == "READ_ONLY", (name, args, result)
+                assert "Edit Document" in result["message"], (name, args, result)
+                assert ro_sheet.getCellRangeByName("A1:B2").getDataArray() == before, (name, args)
+        finally:
+            TestingFactory.close_doc(ro_doc)
+
+
+@native_test
+@with_native_doc("calc")
+def test_protected_sheet_allowed_edits_and_hide_all_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1:B4").setDataArray(
+        (("Name", "Amt"), ("x", 3.0), ("y", 1.0), ("z", 2.0))
+    )
+    sheet.getCellByPosition(2, 0).setString("secret")  # C1: unlocked + IsHidden ("Hide all")
+    sheet.getCellByPosition(2, 1).setFormula("=1+1")   # C2: unlocked + IsFormulaHidden only
+
+    unlocked = sheet.getCellRangeByName("A2").getPropertyValue("CellProtection")
+    unlocked.IsLocked = False
+    unlocked.IsHidden = False
+    unlocked.IsFormulaHidden = False
+    sheet.getCellRangeByName("A2:B4").setPropertyValue("CellProtection", unlocked)
+    sheet.getCellRangeByName("D1:D3").setPropertyValue("CellProtection", unlocked)
+
+    hide_all = sheet.getCellRangeByName("C1").getPropertyValue("CellProtection")
+    hide_all.IsLocked = False
+    hide_all.IsHidden = True
+    sheet.getCellRangeByName("C1").setPropertyValue("CellProtection", hide_all)
+
+    formula_hidden = sheet.getCellRangeByName("C2").getPropertyValue("CellProtection")
+    formula_hidden.IsLocked = False
+    formula_hidden.IsHidden = False
+    formula_hidden.IsFormulaHidden = True
+    sheet.getCellRangeByName("C2").setPropertyValue("CellProtection", formula_hidden)
+
+    doc.getSheets().insertNewByName("Open", 1)
+    open_sheet = doc.getSheets().getByName("Open")
+    open_sheet.getCellByPosition(0, 0).setString("foo")
+
+    sheet.protect("")
+    try:
+        # 1. Sort with a locked header over unlocked data rows succeeds; has_header=False refuses.
+        refused_sort = _execute_calc_tool(
+            doc, ctx, "sort_range", {"range": ["A1:B4"], "has_header": False, "sort_column": 1, "ascending": True}
+        )
+        assert refused_sort["status"] == "error" and refused_sort["code"] == "CELLS_PROTECTED", refused_sort
+
+        ok_sort = _execute_calc_tool(
+            doc, ctx, "sort_range", {"range": ["A1:B4"], "has_header": True, "sort_column": 1, "ascending": True}
+        )
+        assert ok_sort["status"] == "ok", ok_sort
+        assert sheet.getCellRangeByName("A1:B4").getDataArray() == (
+            ("Name", "Amt"),
+            ("y", 1.0),
+            ("z", 2.0),
+            ("x", 3.0),
+        )
+
+        # 2. Size-only set_style works on locked cells; mixing width with a cell property is refused.
+        width_ok = _execute_calc_tool(doc, ctx, "set_style", {"range": ["A1:A4"], "column_width_mm": 50})
+        assert width_ok["status"] == "ok", width_ok
+        width_after = int(sheet.getColumns().getByIndex(0).getPropertyValue("Width"))
+        assert abs(width_after - 5000) <= 50, width_after
+
+        mixed_refused = _execute_calc_tool(
+            doc, ctx, "set_style", {"range": ["A1:A4"], "column_width_mm": 30, "bold": True}
+        )
+        assert mixed_refused["status"] == "error" and mixed_refused["code"] == "CELLS_PROTECTED", mixed_refused
+        assert int(sheet.getColumns().getByIndex(0).getPropertyValue("Width")) == width_after
+        assert sheet.getCellByPosition(0, 0).getPropertyValue("CharWeight") != FontWeight.BOLD
+
+        # 3. Clear on an unlocked "Hide all" cell is refused; IsFormulaHidden alone stays clearable.
+        hide_all_res = _execute_calc_tool(doc, ctx, "write_range", {"range": ["C1"], "values": ""})
+        assert hide_all_res["status"] == "error" and hide_all_res["code"] == "CELLS_PROTECTED", hide_all_res
+        assert sheet.getCellByPosition(2, 0).getString() == "secret"
+
+        formula_hidden_res = _execute_calc_tool(doc, ctx, "write_range", {"range": ["C2"], "values": ""})
+        assert formula_hidden_res["status"] == "ok", formula_hidden_res
+        assert sheet.getCellByPosition(2, 1).getFormula() == ""
+
+        # 4. Array formula into a single unlocked cell answers CELLS_PROTECTED when scratch cells are locked,
+        #    while an explicit multi-cell unlocked range writes the array formula with a size-check warning.
+        arr_res = _execute_calc_tool(doc, ctx, "write_range", {"range": ["D1"], "values": "=SORT(B2:B4)"})
+        assert arr_res["status"] == "error" and arr_res["code"] == "CELLS_PROTECTED", arr_res
+        assert "Sheet1" in arr_res["message"] and "sheet_protect" in arr_res["message"], arr_res
+
+        arr_explicit = _execute_calc_tool(doc, ctx, "write_range", {"range": ["D1:D3"], "values": "=SORT(B2:B4)"})
+        assert arr_explicit["status"] == "ok", arr_explicit
+        assert "rows" not in arr_explicit and "cols" not in arr_explicit, arr_explicit
+        assert arr_explicit.get("warning"), arr_explicit
+        assert sheet.getCellRangeByName("D1:D3").getDataArray() == ((1.0,), (2.0,), (3.0,))
+
+        # 5. replace_cells with all_sheets replaces on unprotected sheets and warns about protected ones.
+        rep_res = _execute_calc_tool(
+            doc, ctx, "replace_cells", {"search": "foo", "replace": "bar", "all_sheets": True}
+        )
+        assert rep_res["status"] == "ok", rep_res
+        assert rep_res["replacements"] == 1
+        assert open_sheet.getCellByPosition(0, 0).getString() == "bar"
+        assert any("Sheet1" in w["message"] for w in rep_res.get("warnings", [])), rep_res
+    finally:
+        sheet.unprotect("")
+
+
+def _write_row_permitted_xlsx(path: Path) -> None:
+    """Build a minimal xlsx whose protected sheet allows inserting and deleting unlocked rows."""
+    files = {
+        "[Content_Types].xml": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+            '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+            '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+            "</Types>"
+        ),
+        "_rels/.rels": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+            "</Relationships>"
+        ),
+        "xl/workbook.xml": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+            '<sheets><sheet name="Form" sheetId="1" r:id="rId1"/></sheets>'
+            "</workbook>"
+        ),
+        "xl/_rels/workbook.xml.rels": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+            '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+            "</Relationships>"
+        ),
+        "xl/styles.xml": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            '<fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>'
+            '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>'
+            '<borders count="1"><border/></borders>'
+            '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+            '<cellXfs count="2">'
+            '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+            '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyProtection="1"><protection locked="0"/></xf>'
+            "</cellXfs>"
+            "</styleSheet>"
+        ),
+        "xl/worksheets/sheet1.xml": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            "<sheetData>"
+            '<row r="1"><c r="F1"><f>A6</f></c></row>'
+            '<row r="6" s="1" customFormat="1"><c r="A6" s="1"><v>42</v></c></row>'
+            '<row r="7" s="1" customFormat="1"><c r="A7" s="1"><v>99</v></c></row>'
+            "</sheetData>"
+            '<sheetProtection sheet="1" insertRows="0" deleteRows="0"/>'
+            "</worksheet>"
+        ),
+    }
+    with zipfile.ZipFile(path, "w") as zf:
+        for name, body in files.items():
+            zf.writestr(name, body)
+
+
+@native_test
+def test_structure_honours_sheet_protection_permissions_uno(ctx):
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        xlsx_path = Path(tmp_dir) / "form.xlsx"
+        _write_row_permitted_xlsx(xlsx_path)
+        desktop = get_desktop(ctx)
+        xlsx_doc = desktop.loadComponentFromURL(
+            xlsx_path.resolve().as_uri(),
+            "_blank",
+            0,
+            (create_property_value("Hidden", True),),
+        )
+        try:
+            sheet = xlsx_doc.getSheets().getByName("Form")
+            assert sheet.isProtected() is True
+
+            # insertRows="0" permits inserting a row; A6 (42) shifts to A7 and F1 shifts to =A7.
+            ins = _execute_calc_tool(xlsx_doc, ctx, "insert_structure", {"structure_type": "rows", "start": 3})
+            assert ins["status"] == "ok", ins
+            assert sheet.getCellByPosition(0, 6).getValue() == 42.0
+            assert sheet.getCellByPosition(5, 0).getFormula() == "=A7"
+
+            # deleteRows="0" permits deleting an unreferenced unlocked row (shifted row 8 = 99).
+            del_ok = _execute_calc_tool(xlsx_doc, ctx, "delete_structure", {"structure_type": "rows", "start": 8})
+            assert del_ok["status"] == "ok", del_ok
+            assert sheet.getCellByPosition(0, 7).getString() == ""
+
+            # Deleting referenced unlocked row 7 must still answer REFS_WOULD_BREAK, not CELLS_PROTECTED.
+            del_ref = _execute_calc_tool(xlsx_doc, ctx, "delete_structure", {"structure_type": "rows", "start": 7})
+            assert del_ref["status"] == "error", del_ref
+            assert del_ref["code"] == "REFS_WOULD_BREAK", del_ref
+            assert sheet.getCellByPosition(0, 6).getValue() == 42.0
+            assert sheet.getCellByPosition(5, 0).getFormula() == "=A7"
+        finally:
+            TestingFactory.close_doc(xlsx_doc)

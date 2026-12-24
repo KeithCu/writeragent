@@ -89,6 +89,9 @@ def test_measure_array_does_not_write_the_used_xfd_cells():
             return 3.0
 
     class _Sheet:
+        def isProtected(self) -> bool:
+            return False
+
         def createCursor(self) -> _Cursor:
             return _Cursor()
 
@@ -153,6 +156,9 @@ def _make_measure_probe_sheet(own_error: int, own_text: str = "5"):
             return f"Err:{err}" if err else own_text
 
     class _Sheet:
+        def isProtected(self) -> bool:
+            return False
+
         def createCursor(self) -> _Cursor:
             return _Cursor()
 
@@ -1453,6 +1459,7 @@ def test_delete_structure_confirm_without_undo_does_not_promise_ctrl_z():
     doc.getUndoManager.return_value.isLocked.return_value = True
     sheet = MagicMock()
     sheet.getName.return_value = "Sheet1"
+    sheet.getRows.return_value.getCount.return_value = 1048576
     sheets = doc.getSheets.return_value
     sheets.getCount.return_value = 1
     sheets.getByIndex.return_value = sheet
@@ -1485,6 +1492,7 @@ def test_delete_structure_failed_rollback_keeps_refs_details():
     doc.getUndoManager.return_value = fake_undo
     sheet = MagicMock()
     sheet.getName.return_value = "Sheet1"
+    sheet.getRows.return_value.getCount.return_value = 1048576
     sheets = doc.getSheets.return_value
     sheets.getCount.return_value = 1
     sheets.getByIndex.return_value = sheet
@@ -1660,6 +1668,9 @@ def test_array_error_quotes_fresh_py_diagnostic() -> None:
                 return "Err:519"
 
         class _Sheet:
+            def isProtected(self) -> bool:
+                return False
+
             def createCursor(self) -> _Cursor:
                 return _Cursor()
 
@@ -1829,3 +1840,56 @@ def test_write_errors_passes_through_writer_agent_exception(monkeypatch: pytest.
 
     assert caught.value is err
     probe.assert_not_called()
+
+
+def test_structure_mutate_translates_protected_runtime_exception() -> None:
+    from com.sun.star.uno import RuntimeException
+
+    sheet = MagicMock()
+    sheet.getName.return_value = "Locked"
+    sheet.isProtected.return_value = True
+    sheet.getRows.return_value.getCount.return_value = 1048576
+    sheet.getRows.return_value.insertByIndex.side_effect = RuntimeException()
+    manipulator = CellManipulator(MagicMock())
+
+    with pytest.raises(CalcError) as exc_info:
+        manipulator.insert_structure("rows", 2, count=1, sheet=sheet)
+    assert exc_info.value.code == "CELLS_PROTECTED"
+    assert "Locked" in str(exc_info.value)
+    assert "sheet_protect" in str(exc_info.value)
+
+    # Unprotected sheet re-raises the original RuntimeException unchanged.
+    sheet.isProtected.return_value = False
+    with pytest.raises(RuntimeException):
+        manipulator.insert_structure("rows", 2, count=1, sheet=sheet)
+
+    # DisposedException propagates without probing isProtected.
+    class _Disposed(RuntimeException):
+        pass
+
+    _Disposed.__name__ = "DisposedException"
+    sheet.isProtected.reset_mock()
+    sheet.getRows.return_value.insertByIndex.side_effect = _Disposed()
+    with pytest.raises(_Disposed):
+        manipulator.insert_structure("rows", 2, count=1, sheet=sheet)
+    sheet.isProtected.assert_not_called()
+
+
+def test_structure_mutate_refuses_range_past_sheet_end_even_when_protected() -> None:
+    sheet = MagicMock()
+    sheet.getName.return_value = "Form"
+    sheet.isProtected.return_value = True
+    sheet.getRows.return_value.getCount.return_value = 1048576
+    manipulator = CellManipulator(MagicMock())
+
+    with pytest.raises(CalcError) as ins_exc:
+        manipulator.insert_structure("rows", 1048576, count=5, sheet=sheet)
+    assert ins_exc.value.code == "INVALID_PARAM"
+    assert "last row" in str(ins_exc.value)
+    sheet.getRows.return_value.insertByIndex.assert_not_called()
+
+    with pytest.raises(CalcError) as del_exc:
+        manipulator._structure_mutate("rows", 1048576, 5, insert=False, sheet=sheet)
+    assert del_exc.value.code == "INVALID_PARAM"
+    assert "last row" in str(del_exc.value)
+    sheet.getRows.return_value.removeByIndex.assert_not_called()

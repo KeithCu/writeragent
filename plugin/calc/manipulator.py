@@ -30,6 +30,7 @@ from com.sun.star.awt.FontSlant import ITALIC, NONE
 from com.sun.star.document import EmptyUndoStackException
 from com.sun.star.table import BorderLineStyle, TableSortField
 from com.sun.star.table.CellHoriJustify import BLOCK, CENTER, LEFT, RIGHT, STANDARD
+from com.sun.star.uno import RuntimeException
 from com.sun.star.util import MalformedNumberFormatException, NotNumericException
 
 if TYPE_CHECKING:
@@ -616,6 +617,21 @@ def _range_has_blank_cell(sheet: Any, start: tuple[int, int], end: tuple[int, in
             cell = sheet.getCellByPosition(c, r)
             if cell.getFormula() == "" and cell.getString() == "" and cell.getValue() == 0.0:
                 return True
+    return False
+
+
+def range_has_locked_cell(cell_range: Any) -> bool:
+    """True when any distinct format group in *cell_range* is protected by CellProtection.
+
+    Matches ``ScAttrArray::HasAttrib_Impl`` (``sc/source/core/data/attarray.cxx:1300``),
+    which tests ``GetProtection() || GetHideCell()`` (``IsLocked`` or ``IsHidden``)
+    and ignores ``IsFormulaHidden``.
+    """
+    groups = cell_range.getUniqueCellFormatRanges()
+    for idx in range(groups.getCount()):
+        prot = groups.getByIndex(idx).getPropertyValue("CellProtection")
+        if prot.IsLocked or prot.IsHidden:
+            return True
     return False
 
 
@@ -1435,7 +1451,7 @@ class CellManipulator:
         start: tuple[int, int],
         end: tuple[int, int],
         premeasured_array_size: tuple[int, int] | None = None,
-    ) -> tuple[int, int]:
+    ) -> tuple[int, int] | None:
         """Measure an array formula and check target occupancy without committing.
 
         We use a hidden undo context, not lock(), because Calc still records API edits while
@@ -1456,11 +1472,11 @@ class CellManipulator:
             pass
         try:
             if premeasured_array_size is not None:
-                rows, cols = premeasured_array_size
+                measured_size: tuple[int, int] | None = premeasured_array_size
             else:
-                rows, cols = self._measure_array(sheet, formula, CellRect(*start, *end))
-            self._write_array_formula(sheet, formula, start, end, measure_only=True, premeasured_array_size=(rows, cols))
-            return (rows, cols)
+                measured_size = self._measure_array(sheet, formula, CellRect(*start, *end))
+            self._write_array_formula(sheet, formula, start, end, measure_only=True, premeasured_array_size=measured_size)
+            return measured_size
         finally:
             if hidden_context_entered:
                 quiet_probe_cleanup(undo_mgr.leaveUndoContext, "leaveUndoContext")
@@ -1745,7 +1761,7 @@ class CellManipulator:
                 values = repair_py_code_newlines(values)
                 py_parts = self._refuse_py_array_write(sheet, values, start, end)
                 array_size = self._probe_array_formula(sheet, values, start, end, premeasured_array_size)
-                if py_parts is not None and start == end:
+                if py_parts is not None and start == end and array_size is not None:
                     rows, cols = array_size
                     _refuse_circular_py(
                         sheet,
@@ -2019,8 +2035,8 @@ class CellManipulator:
                         return col, row
         raise CalcError("Cannot measure the array formula: no free cells below the used area in column XFD.")
 
-    def _measure_array(self, sheet: Any, formula: str, target: CellRect) -> tuple[int, int]:
-        """``(rows, columns)`` of *formula*'s result, measured by LibreOffice.
+    def _measure_array(self, sheet: Any, formula: str, target: CellRect) -> tuple[int, int] | None:
+        """``(rows, columns)`` of *formula*'s result, measured by LibreOffice, or ``None`` if unmeasurable.
 
         ``=ROWS(expr)`` and ``=COLUMNS(expr)`` are entered as array formulas
         in two scratch cells outside the used area, *target*, and *formula*'s
@@ -2028,12 +2044,25 @@ class CellManipulator:
         the formula circular and one inside the used area would erase user cells),
         read, then cleared.
         A single value measures 1 x 1; raises ``CalcError`` when the formula itself fails or ``=PY`` returns failure text.
+        On a protected sheet whose scratch cells are locked, returns ``None`` for an
+        explicit multi-cell target so the write can still proceed onto that range,
+        and raises ``CELLS_PROTECTED`` for a single-cell target whose size is unknown.
         """
         cursor = sheet.createCursor()
         cursor.gotoEndOfUsedArea(False)
         used = cursor.getRangeAddress()
         refs = self.dialects.references(formula, used.Sheet)
         col, row0 = self._array_probe_origin(used, target, refs)
+        if sheet.isProtected() and range_has_locked_cell(sheet.getCellRangeByPosition(col, row0, col, row0 + 1)):
+            if (target.left, target.top) != (target.right, target.bottom):
+                return None
+            name = sheet.getName()
+            raise CalcError(
+                f"Sheet '{name}' is protected and the array formula's size cannot be measured "
+                "while the scratch cells outside the used area are locked. "
+                "Ask the user before unprotecting it with sheet_protect.",
+                code="CELLS_PROTECTED",
+            )
         expr = formula[1:] if formula.startswith("=") else formula
         parts = py_formula_or_none(formula)
         prior = _latest_py_diagnostic(self.bridge.doc, parts)
@@ -2087,12 +2116,22 @@ class CellManipulator:
             if height * width > MAX_ARRAY_CELLS:
                 raise CalcError("The target range is %d x %d cells, over the %d-cell limit." % (height, width, MAX_ARRAY_CELLS))
 
-        if premeasured_array_size:
-            rows, cols = premeasured_array_size
+        if premeasured_array_size is not None:
+            measured_size: tuple[int, int] | None = premeasured_array_size
+        elif measure_only:
+            measured_size = None
         else:
-            rows, cols = self._measure_array(sheet, formula, CellRect(c1, r1, c2, r2))
+            measured_size = self._measure_array(sheet, formula, CellRect(c1, r1, c2, r2))
 
-        target, notes = plan_target(c1, r1, c2, r2, rows, cols)
+        if measured_size is not None:
+            rows, cols = measured_size
+            target, notes = plan_target(c1, r1, c2, r2, rows, cols)
+        else:
+            target = CellRect(c1, r1, c2, r2)
+            notes = [
+                "The result's size could not be checked because the sheet is protected, "
+                "so rows or columns may be cut or show #N/A."
+            ]
 
         block_name = format_range(target.left, target.top, target.right, target.bottom)
 
@@ -2136,8 +2175,25 @@ class CellManipulator:
         preview_max_r = min(target.bottom, target.top + _ARRAY_PREVIEW_ROWS - 1)
         preview_rng = sheet.getCellRangeByPosition(target.left, target.top, preview_max_c, preview_max_r)
         preview = [list(r) for r in preview_rng.getDataArray()]
-        payload: dict[str, Any] = {"message": "Array formula entered on %s (%d x %d)." % (block_name, rows, cols), "array_range": block_name, "rows": rows, "cols": cols, "preview": preview}
-        if rows > _ARRAY_PREVIEW_ROWS or cols > _ARRAY_PREVIEW_COLS:
+        if measured_size is not None:
+            rows, cols = measured_size
+            payload: dict[str, Any] = {
+                "message": "Array formula entered on %s (%d x %d)." % (block_name, rows, cols),
+                "array_range": block_name,
+                "rows": rows,
+                "cols": cols,
+                "preview": preview,
+            }
+            check_rows, check_cols = rows, cols
+        else:
+            payload = {
+                "message": "Array formula entered on %s." % block_name,
+                "array_range": block_name,
+                "preview": preview,
+            }
+            check_rows = target.bottom - target.top + 1
+            check_cols = target.right - target.left + 1
+        if check_rows > _ARRAY_PREVIEW_ROWS or check_cols > _ARRAY_PREVIEW_COLS:
             payload["preview_truncated"] = True
         if notes:
             payload["warning"] = " ".join(notes)
@@ -2208,20 +2264,37 @@ class CellManipulator:
         name = str(target.getName())
         resolved_index = _structure_index(structure_type, start) if index is None else index
         if structure_type == "rows":
-            rows = target.getRows()
-            if insert:
-                rows.insertByIndex(resolved_index, count)
-            else:
-                rows.removeByIndex(resolved_index, count)
+            collection = target.getRows()
             kind, where = "row", start
         else:
             where = str(start).upper()
             kind = "column"
-            cols = target.getColumns()
+            collection = target.getColumns()
+        limit = int(collection.getCount())
+        if resolved_index + count > limit:
+            raise CalcError(
+                f"{count} {kind}(s) starting at {kind} {where} passes the sheet's last {kind} (limit: {limit}).",
+                code="INVALID_PARAM",
+            )
+        try:
             if insert:
-                cols.insertByIndex(resolved_index, count)
+                collection.insertByIndex(resolved_index, count)
             else:
-                cols.removeByIndex(resolved_index, count)
+                collection.removeByIndex(resolved_index, count)
+        except RuntimeException as exc:
+            if is_disposal(exc):
+                raise
+            # ScTableRowsObj/ScTableColumnsObj throw an empty RuntimeException when
+            # ScTable::IsEditActionAllowed (sc/source/core/data/table7.cxx:342) refuses
+            # a row or column edit on a protected sheet.
+            if target.isProtected():
+                raise CalcError(
+                    f"Sheet '{name}' is protected and does not allow "
+                    f"{'inserting' if insert else 'deleting'} {structure_type} here. "
+                    "Ask the user before unprotecting it with sheet_protect.",
+                    code="CELLS_PROTECTED",
+                ) from exc
+            raise
         verb = "inserted starting at" if insert else "deleted starting from"
         msg = f"{count} {kind}(s) {verb} {kind} {where} on sheet {name}."
         log.info("%s", msg)

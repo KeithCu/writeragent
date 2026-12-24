@@ -77,10 +77,13 @@ def test_search_in_spreadsheet_case_sensitive_explicit():
 def test_replace_in_spreadsheet_matched_case_sensitive():
     tool = calc_tool("replace_cells")
     sheet = MagicMock()
+    sheet.isProtected.return_value = False
     rd = MagicMock()
     sheet.createReplaceDescriptor.return_value = rd
     sheet.replaceAll.return_value = 2
-    ctx = types.SimpleNamespace(doc=MagicMock())
+    doc = MagicMock()
+    doc.isReadonly.return_value = False
+    ctx = types.SimpleNamespace(doc=doc)
     with patch("plugin.calc.search.iter_target_sheets", return_value=[(sheet, "Sheet1")]):
         prep_default = prepare_tool_call(tool, types.SimpleNamespace(doc_type="calc"), "replace_cells", {"search": "old", "replace": "new"})
         assert prep_default.error is None
@@ -95,6 +98,60 @@ def test_replace_in_spreadsheet_matched_case_sensitive():
         assert res_cs["replacements"] == 2
         assert res_cs["matched_case_sensitive"] is True
         assert rd.SearchCaseSensitive is True
+
+
+def test_replace_in_spreadsheet_protected_sheets_and_readonly_doc():
+    tool = calc_tool("replace_cells")
+    s1 = MagicMock()
+    s1.isProtected.return_value = False
+    s1.getName.return_value = "Open"
+    s1.replaceAll.return_value = 3
+    s2 = MagicMock()
+    s2.isProtected.return_value = True
+    s2.getName.return_value = "LockedTab"
+    s3 = MagicMock()
+    s3.isProtected.return_value = True
+    s3.getName.return_value = "LockedTwo"
+    doc = MagicMock()
+    doc.isReadonly.return_value = False
+    ctx = types.SimpleNamespace(doc=doc)
+
+    # all_sheets skips protected sheets with a warning when editable sheets exist.
+    with patch("plugin.calc.search.iter_target_sheets", return_value=[(s1, "Open"), (s2, "LockedTab")]):
+        res = tool.execute_safe(ctx, search="a", replace="b", regex=False, all_sheets=True)
+    assert res["status"] == "ok"
+    assert res["replacements"] == 3
+    s1.replaceAll.assert_called_once()
+    s2.replaceAll.assert_not_called()
+    assert len(res["warnings"]) == 1
+    assert "LockedTab" in res["warnings"][0]["message"]
+    assert "sheet_protect" in res["warnings"][0]["message"]
+    assert doc.isReadonly.call_count == 1
+
+    # Single protected sheet is refused.
+    with patch("plugin.calc.search.iter_target_sheets", return_value=[(s2, "LockedTab")]):
+        res_single = tool.execute_safe(ctx, search="a", replace="b", regex=False, all_sheets=False)
+    assert res_single["status"] == "error"
+    assert res_single["code"] == "CELLS_PROTECTED"
+    assert "LockedTab" in res_single["message"]
+    assert "sheet_protect" in res_single["message"]
+
+    # all_sheets refuses when every target sheet is protected.
+    with patch("plugin.calc.search.iter_target_sheets", return_value=[(s2, "LockedTab"), (s3, "LockedTwo")]):
+        res_all = tool.execute_safe(ctx, search="a", replace="b", regex=False, all_sheets=True)
+    assert res_all["status"] == "error"
+    assert res_all["code"] == "CELLS_PROTECTED"
+    assert "LockedTab" in res_all["message"] and "LockedTwo" in res_all["message"]
+
+    # Read-only workbook is refused before touching any sheet.
+    s1.replaceAll.reset_mock()
+    doc.isReadonly.return_value = True
+    with patch("plugin.calc.search.iter_target_sheets", return_value=[(s1, "Open")]):
+        res_ro = tool.execute_safe(ctx, search="a", replace="b", regex=False, all_sheets=False)
+    assert res_ro["status"] == "error"
+    assert res_ro["code"] == "READ_ONLY"
+    assert "Edit Document" in res_ro["message"]
+    s1.replaceAll.assert_not_called()
 
 
 def test_search_in_spreadsheet_invalid_regex():

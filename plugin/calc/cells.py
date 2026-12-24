@@ -39,7 +39,7 @@ from plugin.calc.bridge import CalcBridge, is_agent_visible_sheet
 from plugin.calc.base import CALC_RANGE_LIST_NOTE, ToolCalcRangeBase
 from plugin.calc.calc_utils import range_args
 from plugin.calc.inspector import CellInspector, grid_to_rows
-from plugin.calc.manipulator import WRITE_REPORT_KEYS, CellManipulator, SortKey, filtered_copy_note, parse_then_by
+from plugin.calc.manipulator import WRITE_REPORT_KEYS, CellManipulator, SortKey, filtered_copy_note, parse_then_by, range_has_locked_cell
 from plugin.doc.compound_undo import RollbackFailedError, UndoContextLeakError, UndoStepOrRollback
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.doc.visual_helpers import color_param
@@ -114,8 +114,43 @@ def _sheet_prefix_for_clip(range_name: str, resolved: Any) -> str:
     return quote_sheet_name(sheet) + "."
 
 
-def _manipulator_context(ctx: ToolContext, range_arg: Any) -> tuple[CellManipulator, list[Any]]:
-    return CellManipulator(CalcBridge(ctx.doc)), range_args(range_arg)
+def check_editable(doc: Any, *, cell_range: Any = None) -> None:
+    """Refuse writes to a read-only workbook or protected cells on a protected sheet.
+
+    Calc's ``setDataArray`` raises an empty ``RuntimeException``, cell-by-cell
+    ``setString``/``setValue`` overwrites locked cells, and ``clearContents``,
+    ``copyRange``, ``replaceAll``, and cell-property sets silently no-op
+    (``sc/source/ui/unoobj/cellsuno.cxx``); column/row sizes are the exception
+    (``ScDocFunc::SetWidthOrHeight``, ``sc/source/ui/docshell/docfunc.cxx:3731``).
+    Unlocked cells on a protected sheet stay writable for range operations.
+
+    Two rarer protection sources are not exposed through UNO and are not
+    reflected here: Excel "Allow Edit Ranges" without a password
+    (``ScTableProtectionImpl::isBlockEditable``,
+    ``sc/source/core/data/tabprotection.cxx:442``), which Calc permits but this
+    check refuses, and conditional formats whose style overrides cell
+    protection (``ScAttrArray::HasAttrib_Impl``,
+    ``sc/source/core/data/attarray.cxx:1303-1331``).
+    """
+    if doc.isReadonly():
+        raise CalcError(
+            "This workbook is open read-only. Ask the user to choose Edit Document first.",
+            code="READ_ONLY",
+        )
+    if cell_range is not None:
+        target_sheet = cell_range.getSpreadsheet()
+        if target_sheet.isProtected() and range_has_locked_cell(cell_range):
+            name = target_sheet.getName()
+            raise CalcError(
+                f"Sheet '{name}' is protected and the target range has locked cells. "
+                "Ask the user before unprotecting it with sheet_protect.",
+                code="CELLS_PROTECTED",
+            )
+
+
+def _manipulator_context(ctx: ToolContext, range_arg: Any) -> tuple[CalcBridge, CellManipulator, list[Any]]:
+    bridge = CalcBridge(ctx.doc)
+    return bridge, CellManipulator(bridge), range_args(range_arg)
 
 
 def _mutate_ranges(
@@ -126,6 +161,10 @@ def _mutate_ranges(
     done_message: str = "",
     format_result: Callable[[list[Any]], dict[str, Any]] | None = None,
     plan_one: Callable[[Any], Any] | None = None,
+    *,
+    bridge: CalcBridge,
+    resolve_range: Callable[[CalcBridge, Any], Any] | None = None,
+    check_locked: bool = True,
 ) -> dict[str, Any]:
     """Run apply_one on each range inside one compound undo."""
     if len(ranges) == 0:
@@ -135,6 +174,25 @@ def _mutate_ranges(
     results: list[Any] = []
     group: UndoStepOrRollback | None = None
     try:
+        # Check read-only status and sheet protection before planning or probing,
+        # so no probe or earlier range touches the document when any target is locked.
+        check_editable(doc)
+        if check_locked:
+            for r in ranges:
+                target = r
+                try:
+                    cell_range = (
+                        resolve_range(bridge, r)
+                        if resolve_range is not None
+                        else bridge.resolve_range_or_address(r)
+                    )
+                except Exception as exc:
+                    if is_disposal(exc) or isinstance(exc, WriterAgentException):
+                        raise
+                    msg = str(exc) or getattr(exc, "Message", None) or type(exc).__name__
+                    raise CalcError(msg) from exc
+                check_editable(doc, cell_range=cell_range)
+
         # Plan every range before the undo group exists (UndoStepOrRollback enters its context in
         # __init__): a bad value shape, unknown range or occupied array target on any range is
         # refused before the first range changes, so there is nothing to undo and no Redo entry.
@@ -471,7 +529,7 @@ class WriteCellRange(ToolBase):
     is_mutation: bool | None = True
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
-        manipulator, rn = _manipulator_context(ctx, kwargs["range"])
+        bridge, manipulator, rn = _manipulator_context(ctx, kwargs["range"])
         source = (kwargs.get("source") or "").strip() or None
 
         # source XOR values: a paste-copy must not also write/clear a values payload.
@@ -481,6 +539,27 @@ class WriteCellRange(ToolBase):
                 return self._tool_error(
                     "Do not pass values when source is set. To copy a block, pass source and dest range only.",
                     code="INVALID_PARAM",
+                )
+
+            source_shape: list[tuple[int, int]] = []
+
+            def _paste_target(br: CalcBridge, dest: Any) -> Any:
+                # Check the full pasted extent on the destination sheet, not just its top-left cell.
+                if not source_shape:
+                    source_ra = br.resolve_range_or_address(source).getRangeAddress()
+                    source_shape.append((
+                        int(source_ra.EndRow) - int(source_ra.StartRow) + 1,
+                        int(source_ra.EndColumn) - int(source_ra.StartColumn) + 1,
+                    ))
+                rows, cols = source_shape[0]
+                dest_obj = br.resolve_range_or_address(dest)
+                dest_ra = dest_obj.getRangeAddress()
+                dest_sheet = dest_obj.getSpreadsheet()
+                return dest_sheet.getCellRangeByPosition(
+                    int(dest_ra.StartColumn),
+                    int(dest_ra.StartRow),
+                    int(dest_ra.StartColumn) + cols - 1,
+                    int(dest_ra.StartRow) + rows - 1,
                 )
 
             def _format_copy(results: list[Any]) -> dict[str, Any]:
@@ -506,6 +585,8 @@ class WriteCellRange(ToolBase):
                 _("WriterAgent: Copy range"),
                 lambda dest: manipulator.copy_formula_range(source, dest),
                 format_result=_format_copy,
+                bridge=bridge,
+                resolve_range=_paste_target,
             )
 
         fov = kwargs.get("values")
@@ -530,6 +611,17 @@ class WriteCellRange(ToolBase):
             )
             if plan.array_size is not None and not measured:
                 measured.append(plan.array_size)
+            # A 2D grid or array formula starting at one unlocked cell can extend into locked neighbors.
+            expanded_end: tuple[int, int] | None = None
+            if plan.expanded:
+                expanded_end = plan.end
+            elif plan.kind == "array" and plan.array_size is not None and plan.start == plan.end:
+                rows, cols = plan.array_size
+                expanded_end = (plan.start[0] + cols - 1, plan.start[1] + rows - 1)
+            if expanded_end is not None:
+                sc, sr = plan.start
+                ec, er = expanded_end
+                check_editable(ctx.doc, cell_range=plan.sheet.getCellRangeByPosition(sc, sr, ec, er))
             return plan
 
         def _format_write(results: list[Any]) -> dict[str, Any]:
@@ -563,6 +655,7 @@ class WriteCellRange(ToolBase):
             manipulator.commit_write,
             format_result=_format_write if len(rn) > 1 else None,
             plan_one=_plan,
+            bridge=bridge,
         )
 
 
@@ -606,6 +699,7 @@ class InsertCellHtml(ToolBase):
         except ValueError as e:
             return self._tool_error(f"Invalid cell address: {e}", code="INVALID_PARAM")
 
+        check_editable(ctx.doc, cell_range=CalcBridge(ctx.doc).get_cell_by_address(addr))
         replaced = insert_cell_html_rich(ctx.doc, ctx.ctx, addr, html)
         fields: dict[str, Any] = {"message": f"Inserted rich HTML into cell {addr.upper()}."}
         if replaced:
@@ -654,7 +748,7 @@ class SetCellStyle(ToolBase):
     is_mutation: bool | None = True
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
-        manipulator, rn = _manipulator_context(ctx, kwargs["range"])
+        bridge, manipulator, rn = _manipulator_context(ctx, kwargs["range"])
 
         style_kwargs: dict[str, Any] = {}
         for key in ("bg_color", "font_color", "border_color"):
@@ -700,6 +794,14 @@ class SetCellStyle(ToolBase):
         if all(v is None for v in style_kwargs.values()):
             return self._tool_error("No style properties were provided.", code="INVALID_PARAM")
 
+        # ScDocFunc::SetWidthOrHeight (sc/source/ui/docshell/docfunc.cxx:3731) checks only
+        # read-only, so width/height/autofit-only calls stay allowed on locked cells.
+        size_only = all(
+            v is None
+            for k, v in style_kwargs.items()
+            if k not in ("column_width", "row_height", "autofit")
+        )
+
         def _apply_style(r: Any) -> str:
             manipulator.set_cell_style(r, **style_kwargs)
             return f"Style applied to {r}"
@@ -710,6 +812,8 @@ class SetCellStyle(ToolBase):
             _("WriterAgent: Set style"),
             _apply_style,
             f"Style applied to {len(rn)} ranges",
+            bridge=bridge,
+            check_locked=not size_only,
         )
 
 
@@ -737,7 +841,7 @@ class MergeCells(ToolBase):
     is_mutation: bool | None = True
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
-        manipulator, rn = _manipulator_context(ctx, kwargs["range"])
+        bridge, manipulator, rn = _manipulator_context(ctx, kwargs["range"])
         center: bool = kwargs.get("center", True)
         unmerge: bool = kwargs.get("unmerge", False)
 
@@ -747,7 +851,7 @@ class MergeCells(ToolBase):
                 return {"message": f"Unmerged cells {r}"}
             if not outcome.merged:
                 raise CalcError(
-                    f"Calc did not merge {r}: it overlaps an existing merged area or the sheet is protected. "
+                    f"Calc did not merge {r}: it overlaps an existing merged area. "
                     "Unmerge the existing area first (merge_cells unmerge=true) or choose a range that does not overlap it.",
                     code="INVALID_PARAM",
                 )
@@ -791,6 +895,7 @@ class MergeCells(ToolBase):
             _("WriterAgent: Merge cells"),
             _apply_merge,
             format_result=_format_merge,
+            bridge=bridge,
         )
 
 
@@ -841,7 +946,7 @@ class SortRange(ToolCalcRangeBase):
     is_mutation: bool | None = True
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
-        manipulator, rn = _manipulator_context(ctx, kwargs["range"])
+        bridge, manipulator, rn = _manipulator_context(ctx, kwargs["range"])
 
         sort_column: int = kwargs["sort_column"]
         ascending: bool = kwargs["ascending"]
@@ -853,6 +958,20 @@ class SortRange(ToolCalcRangeBase):
 
         has_header: bool = kwargs["has_header"]
 
+        def _sort_target(br: CalcBridge, r: Any) -> Any:
+            cell_range = br.resolve_range_or_address(r)
+            if not has_header:
+                return cell_range
+            # ScDBDocFunc::Sort (sc/source/ui/docshell/dbdocfun.cxx, tdf#119804)
+            # excludes the header row from its editability check.
+            addr = cell_range.getRangeAddress()
+            sr, er = int(addr.StartRow), int(addr.EndRow)
+            if er > sr:
+                return cell_range.getSpreadsheet().getCellRangeByPosition(
+                    int(addr.StartColumn), sr + 1, int(addr.EndColumn), er
+                )
+            return cell_range
+
         return _mutate_ranges(
             ctx.doc,
             rn,
@@ -860,6 +979,8 @@ class SortRange(ToolCalcRangeBase):
             lambda plan: manipulator.range_sort(plan, has_header=has_header),
             format_result=(lambda results: make_tool_ok(message=" ".join(results))) if len(rn) > 1 else None,
             plan_one=lambda r: manipulator.plan_sort(r, keys),
+            bridge=bridge,
+            resolve_range=_sort_target,
         )
 
 
@@ -895,6 +1016,9 @@ class _StructureTool(ToolBase):
         bridge = CalcBridge(ctx.doc)
         manipulator = CellManipulator(bridge)
         sheet = bridge.get_sheet(sheet_name) if sheet_name else None
+        # Sheet-level row/column permissions (ScTable::IsEditActionAllowed) are checked
+        # by Calc during the mutation; refuse only read-only workbooks up front.
+        check_editable(ctx.doc)
         assert start is not None
         if self.insert:
             result = manipulator.insert_structure(structure_type, start, count=count, sheet=sheet)
