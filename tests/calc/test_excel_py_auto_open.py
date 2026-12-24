@@ -17,14 +17,14 @@ from plugin.calc.excel_py_convert.auto_open import (
     maybe_export_excel_py_on_save,
 )
 from plugin.calc.excel_py_convert.models import ConvertedCell, ConversionReport
-from plugin.calc.excel_py_convert.script_bank import formula_for_converted_cell
 from plugin.calc.excel_py_convert.uno_snapshot import convert_uno_doc_to_excel
+from plugin.calc.python.formula_edit import PyFormula
 from tests.testing_utils import CalcDocStub
 
 
 def _dag_cell(**kw) -> ConvertedCell:
     cell = ConvertedCell(direction="dag", original_code="x", converted=True, **kw)
-    cell.dag_formula = formula_for_converted_cell(cell, separator=";")
+    cell.dag_formula = PyFormula.compose(cell.converted_code, cell.data_args)
     return cell
 
 
@@ -80,7 +80,7 @@ def test_has_excel_python_detects_scripts_and_xlws(tmp_path: Path):
 
 
 def test_apply_dag_formulas_sets_calc_semicolon_formula():
-    """Short scripts stay inline; no py_code_* sheet is created."""
+    """Short scripts stay inline; the workbook keeps one sheet."""
     cell = _dag_cell(
         sheet="Sheet1",
         cell="C1",
@@ -96,7 +96,7 @@ def test_apply_dag_formulas_sets_calc_semicolon_formula():
 
     errors = apply_dag_formulas_to_calc_doc(doc, report)
     assert errors == []
-    assert not doc.getSheets().hasByName("py_code_Sheet1")
+    assert doc.getSheets().getCount() == 1
     sheet = doc.getSheets().getByName("Sheet1")
     formula = sheet.getCellRangeByName("C1").getFormula()
     assert formula.startswith('=PY("')
@@ -122,10 +122,9 @@ def test_apply_dag_formulas_invalid_array_ref_fails_preflight():
     errors = apply_dag_formulas_to_calc_doc(doc, report)
     assert any("invalid array_ref" in e for e in errors)
     assert sheet.getCellRangeByName("C1").getFormula() == "=ORIGINAL"
-    assert not doc.getSheets().hasByName("py_code_Sheet1")
 
 
-def test_apply_dag_formulas_banks_long_scripts():
+def test_apply_dag_formulas_writes_long_script_inline():
     long_code = "x = data\n" + ("# pad\n" * 200)
     assert len(long_code) > 1000
     cell = _dag_cell(
@@ -139,126 +138,23 @@ def test_apply_dag_formulas_banks_long_scripts():
     doc = CalcDocStub()
     errors = apply_dag_formulas_to_calc_doc(doc, report)
     assert errors == []
-    assert doc.getSheets().hasByName("py_code_Sheet1")
-    code_sheet = doc.getSheets().getByName("py_code_Sheet1")
-    assert code_sheet.getCellRangeByName("C1").getString() == long_code
+    assert doc.getSheets().getCount() == 1
     formula = doc.getSheets().getByName("Sheet1").getCellRangeByName("C1").getFormula()
-    assert "py_code_Sheet1.C1" in formula
-    assert not formula.startswith('=PY("')
+    parsed = PyFormula.parse(formula)
+    assert parsed is not None
+    assert parsed.code == long_code
+    assert parsed.code_was_quoted
+    assert parsed.data_args() == ["A1:B2"]
+    assert '"&"' in formula
 
 
-def test_apply_dag_formulas_defined_name_add_failure_rolls_back():
-    from types import SimpleNamespace
-
-    long_code = "x = data\n" + ("# pad\n" * 200)
-    assert len(long_code) > 1000
-    cell = _dag_cell(
-        sheet="Sheet1",
-        cell="C1",
-        converted_code=long_code,
-        data_args=["A1:B2"],
-    )
-    report = ConversionReport(direction="dag", cells=[cell])
-
-    doc = CalcDocStub()
-
-    def _boom(*_args, **_kwargs):
-        raise RuntimeError("names locked")
-
-    doc.NamedRanges = SimpleNamespace(hasByName=lambda _name: False, addNewByName=_boom)
-
-    errors = apply_dag_formulas_to_calc_doc(doc, report)
-    assert any("script bank write failed" in e for e in errors)
-    assert not doc.getSheets().hasByName("py_code_Sheet1")
-
-
-def test_script_bank_only_long_scripts_and_mirrors_a1():
-    from plugin.calc.address_utils import canonical
-    from plugin.calc.excel_py_convert.script_bank import (
-        INLINE_CODE_MAX_CHARS,
-        code_bank_ref,
-        code_sheet_name_for,
-        collect_script_bank,
-        collect_safety_warnings,
-        formula_for_converted_cell,
-    )
-
-    assert canonical("$h$4") == "H4"
-    assert code_sheet_name_for("Pivots") == "py_code_Pivots"
-    assert code_bank_ref("Pivots", "H4") == "py_code_Pivots.H4"
-
-    short = ConvertedCell(
-        sheet="Pivots",
-        cell="C9",
-        direction="dag",
-        original_code="a",
-        converted_code="x = data",
-        data_args=["C4"],
-        converted=True,
-        script_index=3,
-    )
-    long_code = "y = data\n" + ("pass\n" * (INLINE_CODE_MAX_CHARS // 5 + 1))
-    assert len(long_code) > INLINE_CODE_MAX_CHARS
-    long_a = ConvertedCell(
-        sheet="Data",
-        cell="H4",
-        direction="dag",
-        original_code="b",
-        converted_code=long_code,
-        data_args=["A1"],
-        converted=True,
-        script_index=0,
-    )
-    long_b = ConvertedCell(
-        sheet="Other",
-        cell="H4",
-        direction="dag",
-        original_code="c",
-        converted_code=long_code + "# other\n",
-        data_args=["B1"],
-        converted=True,
-        script_index=1,
-    )
-    banks, warns = collect_script_bank(ConversionReport(direction="dag", cells=[short, long_a, long_b]))
-    assert warns == []
-    assert "py_code_Pivots" not in banks  # short C9 not banked
-    assert banks["py_code_Data"]["H4"] == long_code
-    assert banks["py_code_Other"]["H4"] == long_code + "# other\n"
-
-    assert formula_for_converted_cell(short, separator=";") == '=PY("x = data";C4)'
-    f_long = formula_for_converted_cell(long_a, separator=";")
-    assert f_long == "=PY(py_code_Data.H4;A1)"
+def test_collect_safety_warnings_flags_non_binding_xl_and_blocked_imports():
+    from plugin.calc.excel_py_convert.convert import collect_safety_warnings
 
     assert any("non-binding xl()" in w for w in collect_safety_warnings("y = xl(1)"))
     assert any("non-binding xl()" in w for w in collect_safety_warnings('y = xl("A1")'))
     assert collect_safety_warnings('y = xl("%P2%", headers=True)') == []
     assert any("blocked" in w for w in collect_safety_warnings("import requests\nx=1"))
-
-
-def test_should_inline_code_measures_escaped_formula():
-    from plugin.calc.excel_py_convert.script_bank import (
-        collect_script_bank,
-        formula_for_converted_cell,
-        should_inline_code,
-    )
-
-    assert should_inline_code("x = data", ["C4"]) is True
-    quote_heavy = 'x = "' + ('ab"' * 250)
-    assert len(quote_heavy) == 755
-    assert should_inline_code(quote_heavy, ["A1"]) is False
-
-    cell = ConvertedCell(
-        sheet="Quoted",
-        cell="A1",
-        direction="dag",
-        original_code="",
-        converted_code=quote_heavy,
-        data_args=["A1"],
-        converted=True,
-    )
-    banks, _ = collect_script_bank(ConversionReport(direction="dag", cells=[cell]))
-    assert banks == {"py_code_Quoted": {"A1": quote_heavy}}
-    assert formula_for_converted_cell(cell).startswith("=PY(py_code_Quoted.A1")
 
 
 def test_maybe_convert_skips_non_candidate(tmp_path: Path):
@@ -466,43 +362,43 @@ def test_convert_uno_doc_to_excel_snapshot():
     assert report.cells[0].sheet == "Sheet1"
 
 
-def test_convert_uno_doc_to_excel_resolves_script_bank():
+def test_convert_uno_doc_to_excel_resolves_cross_sheet_code_cell():
     from plugin.calc.excel_py_convert.uno_snapshot import convert_uno_doc_to_excel
 
     doc = CalcDocStub()
     sheets = doc.getSheets()
-    sheets.insertNewByName("py_code_Sheet1", sheets.getCount())
-    bank = sheets.getByName("py_code_Sheet1")
-    bank.getCellRangeByName("B2").setString("long_script_body = 42")
+    sheets.insertNewByName("Code", sheets.getCount())
+    code_sheet = sheets.getByName("Code")
+    code_sheet.getCellRangeByName("B2").setString("long_script_body = 42")
     sheet = sheets.getByName("Sheet1")
-    sheet.getCellRangeByName("B2").setFormula("=PY(py_code_Sheet1.B2)")
-    sheet.getCellRangeByName("C2").setFormula('=PY("py_code_Sheet1.B2")')
+    sheet.getCellRangeByName("B2").setFormula("=PY(Code.B2)")
+    sheet.getCellRangeByName("C2").setFormula('=PY("Code.B2")')
     report = convert_uno_doc_to_excel(doc)
     assert report.ok, report.issues
     assert report.direction == "excel"
     by_cell = {cell.cell: cell for cell in report.cells}
     assert set(by_cell) == {"B2", "C2"}
     assert "long_script_body = 42" in by_cell["B2"].converted_code
-    assert by_cell["C2"].converted_code == "py_code_Sheet1.B2"
+    assert by_cell["C2"].converted_code == "Code.B2"
 
 
-def test_convert_uno_doc_to_excel_empty_bank_cell_reports_issue():
-    """Empty bank cell or missing ref sheet records a report issue and skips export of that cell."""
+def test_convert_uno_doc_to_excel_empty_code_cell_reports_issue():
+    """Empty code cell or missing ref sheet records a report issue and skips export of that cell."""
     from plugin.calc.excel_py_convert.uno_snapshot import convert_uno_doc_to_excel
 
     doc = CalcDocStub()
     sheets = doc.getSheets()
-    sheets.insertNewByName("py_code_Sheet1", sheets.getCount())
-    bank = sheets.getByName("py_code_Sheet1")
-    bank.getCellRangeByName("B2").setString("   ")
+    sheets.insertNewByName("Code", sheets.getCount())
+    code_sheet = sheets.getByName("Code")
+    code_sheet.getCellRangeByName("B2").setString("   ")
     sheet = sheets.getByName("Sheet1")
-    sheet.getCellRangeByName("B2").setFormula("=PY(py_code_Sheet1.B2)")
+    sheet.getCellRangeByName("B2").setFormula("=PY(Code.B2)")
     sheet.getCellRangeByName("C3").setFormula("=PY(Nope.A1)")
     report = convert_uno_doc_to_excel(doc)
     assert report.direction == "excel"
     assert not report.ok
     assert report.cells == []
-    assert any("B2" in issue and "py_code_Sheet1.B2" in issue for issue in report.issues)
+    assert any("B2" in issue and "Code.B2" in issue for issue in report.issues)
     assert any("C3" in issue and "Nope.A1" in issue for issue in report.issues)
 
 
@@ -612,7 +508,7 @@ def test_convert_uno_doc_to_excel_unparseable_py_formula():
 
 
 def test_apply_dag_formulas_rollback_on_cell_failure(tmp_path: Path):
-    """When a cell write fails midway, previous formulas and bank sheets are restored."""
+    """When a cell write fails midway, previous formulas are restored."""
     doc = CalcDocStub()
     sheet = doc.getSheets().getByName("Sheet1")
     sheet.getCellRangeByName("A1").setFormula("=ORIGINAL_A1")
@@ -639,7 +535,6 @@ def test_apply_dag_formulas_rollback_on_cell_failure(tmp_path: Path):
         result = maybe_convert_excel_py_document(doc)
         assert result is False
         assert sheet.getCellRangeByName("A1").getFormula() == "=ORIGINAL_A1"
-        assert not doc.getSheets().hasByName("py_code_Sheet1")
 
 
 def test_apply_dag_formulas_rollback_failure_is_reported():
@@ -673,7 +568,7 @@ def test_apply_dag_formulas_rollback_failure_is_reported():
 
 
 def test_apply_dag_formulas_preflight_failure_writes_nothing():
-    """Preflight failure (unknown sheet or non-bank collision) leaves doc unchanged."""
+    """Preflight failure (unknown sheet) leaves doc unchanged."""
     doc_a = CalcDocStub()
     sheet_a = doc_a.getSheets().getByName("Sheet1")
     sheet_a.getCellRangeByName("A1").setFormula("=ORIGINAL")
@@ -683,21 +578,6 @@ def test_apply_dag_formulas_preflight_failure_writes_nothing():
     assert any("unmapped sheet" in err for err in errors_a)
     assert sheet_a.getCellRangeByName("A1").getFormula() == "=ORIGINAL"
     assert doc_a.getSheets().getCount() == 1
-
-    doc_b = CalcDocStub()
-    sheet_b = doc_b.getSheets().getByName("Sheet1")
-    sheet_b.getCellRangeByName("A1").setFormula("=ORIGINAL")
-    doc_b.getSheets().insertNewByName("py_code_Sheet1", 1)
-    fake_bank = doc_b.getSheets().getByName("py_code_Sheet1")
-    fake_bank.getCellRangeByName("A1").setString("user data")
-
-    long_code = "x = " + "b" * 1200
-    c_bank = _dag_cell(sheet="Sheet1", cell="A1", converted_code=long_code)
-    report_b = ConversionReport(direction="dag", cells=[c_bank])
-    errors_b = apply_dag_formulas_to_calc_doc(doc_b, report_b)
-    assert any("Bank sheet collision" in err for err in errors_b)
-    assert sheet_b.getCellRangeByName("A1").getFormula() == "=ORIGINAL"
-    assert fake_bank.getCellRangeByName("A1").getString() == "user data"
 
 
 def test_maybe_convert_excel_py_document_meta_store_failure_still_converts(tmp_path: Path):
@@ -727,22 +607,22 @@ def test_maybe_convert_excel_py_document_meta_store_failure_still_converts(tmp_p
 
 
 def test_collect_safety_warnings_nul_byte_does_not_raise(monkeypatch: pytest.MonkeyPatch):
-    from plugin.calc.excel_py_convert import script_bank
+    from plugin.calc.excel_py_convert import convert
 
-    warns = script_bank.collect_safety_warnings("x = 1\x00")
+    warns = convert.collect_safety_warnings("x = 1\x00")
     assert any("not parseable" in w or "syntax error" in w for w in warns)
 
     # On Python <=3.11, ast.parse raises ValueError on NUL bytes; verify that branch directly
     def fake_parse(src: str):
         raise ValueError("embedded null byte")
 
-    monkeypatch.setattr(script_bank.ast, "parse", fake_parse)
-    warns_val = script_bank.collect_safety_warnings("x = 1\x00")
+    monkeypatch.setattr(convert.ast, "parse", fake_parse)
+    warns_val = convert.collect_safety_warnings("x = 1\x00")
     assert any("not parseable" in w for w in warns_val)
 
 
 def test_add_safety_warnings_parses_each_script_once(monkeypatch: pytest.MonkeyPatch):
-    from plugin.calc.excel_py_convert import script_bank
+    from plugin.calc.excel_py_convert import convert
 
     calls: list[str] = []
 
@@ -750,7 +630,7 @@ def test_add_safety_warnings_parses_each_script_once(monkeypatch: pytest.MonkeyP
         calls.append(code)
         return ["warn"]
 
-    monkeypatch.setattr(script_bank, "collect_safety_warnings", fake_collect)
+    monkeypatch.setattr(convert, "collect_safety_warnings", fake_collect)
 
     c1 = ConvertedCell(sheet="S1", cell="A1", direction="dag", original_code="c1", converted_code="code_a", converted=True)
     c2 = ConvertedCell(sheet="S1", cell="A2", direction="dag", original_code="c2", converted_code="code_b", converted=True)
@@ -758,7 +638,7 @@ def test_add_safety_warnings_parses_each_script_once(monkeypatch: pytest.MonkeyP
     c4 = ConvertedCell(sheet="S1", cell="A4", direction="dag", original_code="c4", converted_code="code_c", converted=False)
     report = ConversionReport(direction="dag", cells=[c1, c2, c3, c4])
 
-    script_bank.add_safety_warnings(report)
+    convert.add_safety_warnings(report)
     assert len(calls) == 2
     assert c1.issues == ["warn"]
     assert c2.issues == ["warn"]

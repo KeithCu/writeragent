@@ -41,9 +41,6 @@ from plugin.calc.excel_py_convert.parse_excel_ooxml import (
     split_top_level_args,
 )
 from plugin.calc.excel_py_convert.resolve_refs import resolve_dep
-from plugin.calc.excel_py_convert.script_bank import (
-    formula_for_converted_cell,
-)
 from plugin.calc.excel_py_convert.to_dag import (
     OBJECT_SUPPRESS,
     _prefer_excel_dep_token,
@@ -888,9 +885,7 @@ def test_write_xlsx_artifact_commas_spill_and_sheets(tmp_path: Path):
     out = tmp_path / "out_pivots.xlsx"
     write_dag_formulas_xlsx(src, report, out)
     wb = openpyxl.load_workbook(out)
-    assert "Data" in wb.sheetnames and "Pivots" in wb.sheetnames
-    # Short converted C1 stays inline — no py_code_Pivots sheet.
-    assert "py_code_Pivots" not in wb.sheetnames
+    assert wb.sheetnames == ["Data", "Pivots", "Sheet1"]
     formula = wb["Pivots"]["C1"].value
     assert isinstance(formula, str)
     assert formula.startswith('=PY("')
@@ -899,7 +894,7 @@ def test_write_xlsx_artifact_commas_spill_and_sheets(tmp_path: Path):
     assert wb["Data"]["A1"].value == "keep-me"
     wb.close()
 
-    # Spill cleanup + long script → bank sheet at same A1.
+    # Spill cleanup + long script stays inline.
     long_script = "df = data\n" + ("# pad\n" * 250)
     spill_model = ExcelWorkbookModel(
         scripts=[long_script],
@@ -912,12 +907,12 @@ def test_write_xlsx_artifact_commas_spill_and_sheets(tmp_path: Path):
     out2 = tmp_path / "out_spill.xlsx"
     write_dag_formulas_xlsx(src, spill_report, out2)
     wb2 = openpyxl.load_workbook(out2)
+    assert wb2.sheetnames == ["Data", "Pivots", "Sheet1"]
     assert wb2["Sheet1"]["H38"].value is None
     assert wb2["Sheet1"]["I38"].value is None
     assert isinstance(wb2["Sheet1"]["H37"].value, str)
     assert wb2["Sheet1"]["H37"].value.startswith("=PY(")
-    assert "py_code_Sheet1!H37" in wb2["Sheet1"]["H37"].value
-    assert wb2["py_code_Sheet1"]["H37"].value == spill_report.cells[0].converted_code
+    assert PyFormula.parse(wb2["Sheet1"]["H37"].value).code == spill_report.cells[0].converted_code
     wb2.close()
 
 
@@ -1230,7 +1225,7 @@ def test_write_excel_python_xlsx_single_line_content_types(tmp_path: Path):
     """write_excel_python_xlsx must preserve entries in single-line [Content_Types].xml."""
 
     ct_ns = "http://schemas.openxmlformats.org/package/2006/content-types"
-    # Single line [Content_Types].xml with sheet1 and a py_code sheet to be dropped
+    # Single line [Content_Types].xml with sheet1 and a Notes sheet that must survive
     single_line_ct = (
         f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         f'<Types xmlns="{ct_ns}">'
@@ -1247,7 +1242,7 @@ def test_write_excel_python_xlsx_single_line_content_types(tmp_path: Path):
         'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
         '<sheets>'
         '<sheet name="Sheet1" sheetId="1" r:id="rId1"/>'
-        '<sheet name="py_code_Sheet1" sheetId="2" r:id="rId2"/>'
+        '<sheet name="Notes" sheetId="2" r:id="rId2"/>'
         '</sheets>'
         '</workbook>'
     )
@@ -1264,14 +1259,11 @@ def test_write_excel_python_xlsx_single_line_content_types(tmp_path: Path):
         '<sheetData><row r="1"><c r="A1"><f>PY("x = 1")</f></c></row></sheetData>'
         '</worksheet>'
     )
-    from plugin.calc.excel_py_convert.script_bank import CODE_SHEET_NOTE
     ws2 = (
         '<?xml version="1.0" encoding="UTF-8"?>'
         '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
         '<sheetData>'
-        '<row r="1"><c r="A1"><is><t>x = 1</t></is></c><c r="ZZ1"><is><t>'
-        + CODE_SHEET_NOTE
-        + '</t></is></c></row>'
+        '<row r="1"><c r="A1"><is><t>notes</t></is></c></row>'
         '</sheetData>'
         '</worksheet>'
     )
@@ -1310,7 +1302,7 @@ def test_write_excel_python_xlsx_single_line_content_types(tmp_path: Path):
         assert "/xl/workbook.xml" in overrides
         assert "/xl/worksheets/sheet1.xml" in overrides
         assert "/xl/pythonScripts.xml" in overrides
-        assert "/xl/worksheets/sheet2.xml" not in overrides
+        assert "/xl/worksheets/sheet2.xml" in overrides
 
 
 def test_cell_string_value_inlinestr():
@@ -1332,7 +1324,7 @@ def test_cell_string_value_inlinestr():
 
 def test_no_double_xml_unescape():
     """Formulas containing literal &lt; or &amp; must not be double unescaped."""
-    from plugin.calc.excel_py_convert.parse_dag_formulas import _sheet_cell_map
+    from plugin.calc.excel_py_convert.parse_dag_formulas import _sheet_formulas
     from plugin.calc.excel_py_convert.parse_excel_ooxml import _iter_py_cells
 
     # An OOXML worksheet with a formula containing XML entities for '<' and '&'
@@ -1356,8 +1348,8 @@ def test_no_double_xml_unescape():
     # Literal &lt; must remain &lt;, not converted to <
     assert "&lt;tag&gt;" in cells[0].formula_raw
 
-    cell_map = _sheet_cell_map(ws_root, [])
-    formula_a2, _ = cell_map["A2"]
+    formulas = _sheet_formulas(ws_root)
+    formula_a2 = formulas["A2"]
     # < was &lt; so decoded to < once, and &lt; was &amp;lt; so decoded to &lt;
     assert "1 < 2" in formula_a2
     assert "&lt;" in formula_a2
@@ -1464,78 +1456,6 @@ def test_parse_excel_xlsx_bare_anchor_first_wins(tmp_path: Path):
     assert model.anchor_snapshots["Sheet2!A1"] == "Sheet2!A1:C20"
     # Bare A1 must preserve Sheet1's anchor (first-wins), not overwritten by Sheet2
     assert model.anchor_snapshots["A1"] == "A1:B10"
-
-
-def test_script_bank_name_collision_raises():
-    """Two source sheets whose sanitized names would collide must receive distinct bank sheet names."""
-    from plugin.calc.excel_py_convert.script_bank import code_sheet_name_for, collect_script_bank
-
-    assert code_sheet_name_for("My_Sheet") == "py_code_My_Sheet"
-    assert code_sheet_name_for("My Sheet") != code_sheet_name_for("My_Sheet")
-
-    long_code_1 = "x = 1\n" * 250  # >1000 chars
-    long_code_2 = "y = 2\n" * 250
-
-    cell1 = ConvertedCell(
-        sheet="My Sheet",
-        cell="A1",
-        direction="dag",
-        original_code="",
-        converted_code=long_code_1,
-        converted=True,
-    )
-    cell2 = ConvertedCell(
-        sheet="My_Sheet",
-        cell="A2",
-        direction="dag",
-        original_code="",
-        converted_code=long_code_2,
-        converted=True,
-    )
-    report = ConversionReport(direction="dag", cells=[cell1, cell2])
-
-    banks, warns = collect_script_bank(report)
-    assert code_sheet_name_for("My Sheet") in banks
-    assert code_sheet_name_for("My_Sheet") in banks
-    assert warns == []
-    assert report.issues == []
-
-
-def test_script_bank_truncation_collision_raises():
-    """Two long sheet names truncating must receive distinct bank names <= 31 chars."""
-    from plugin.calc.excel_py_convert.script_bank import code_sheet_name_for, collect_script_bank
-
-    name1 = "VeryLongSheetNameThatWillTruncate1"
-    name2 = "VeryLongSheetNameThatWillTruncate2"
-    bank1 = code_sheet_name_for(name1)
-    bank2 = code_sheet_name_for(name2)
-    assert bank1 != bank2
-    assert len(bank1) <= 31
-    assert len(bank2) <= 31
-
-    cell1 = ConvertedCell(
-        sheet=name1,
-        cell="A1",
-        direction="dag",
-        original_code="",
-        converted_code="x = 1\n" * 250,
-        converted=True,
-    )
-    cell2 = ConvertedCell(
-        sheet=name2,
-        cell="A1",
-        direction="dag",
-        original_code="",
-        converted_code="x = 2\n" * 250,
-        converted=True,
-    )
-    report = ConversionReport(direction="dag", cells=[cell1, cell2])
-
-    banks, warns = collect_script_bank(report)
-    assert bank1 in banks
-    assert bank2 in banks
-    assert warns == []
-    assert report.issues == []
 
 
 def test_temp_files_cleaned_up_on_exception(tmp_path: Path, monkeypatch):
@@ -1749,60 +1669,6 @@ def test_shared_formula_vs_array_formula(tmp_path: Path):
     assert model.anchor_snapshots.get("B1") == "B1:B5"
 
 
-def test_inline_string_bank_reading(tmp_path: Path):
-    """cell_string_value and iter_dag_py_formulas_xlsx must read bank code stored as inlineStr."""
-    from plugin.calc.excel_py_convert.parse_dag_formulas import iter_dag_py_formulas_xlsx
-
-    wb_xml = (
-        '<?xml version="1.0" encoding="UTF-8"?>'
-        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
-        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
-        '<sheets>'
-        '<sheet name="Data" sheetId="1" r:id="rId1"/>'
-        '<sheet name="py_code_Data" sheetId="2" r:id="rId2"/>'
-        '</sheets>'
-        '</workbook>'
-    )
-    wb_rels = (
-        '<?xml version="1.0" encoding="UTF-8"?>'
-        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
-        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>'
-        '</Relationships>'
-    )
-    # Sheet1 (Data): cell A1 references bank py_code_Data.A1
-    ws1_xml = (
-        '<?xml version="1.0" encoding="UTF-8"?>'
-        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
-        '<sheetData>'
-        '<row r="1"><c r="A1"><f>=PY(py_code_Data.A1)</f></c></row>'
-        '</sheetData>'
-        '</worksheet>'
-    )
-    # Sheet2 (py_code_Data): bank cell A1 uses inlineStr
-    ws2_xml = (
-        '<?xml version="1.0" encoding="UTF-8"?>'
-        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
-        '<sheetData>'
-        '<row r="1"><c r="A1" t="inlineStr"><is><t>df = xl("A1:B10")\ndf.describe()</t></is></c></row>'
-        '</sheetData>'
-        '</worksheet>'
-    )
-
-    xlsx = tmp_path / "inlinestr_bank.xlsx"
-    with zipfile.ZipFile(xlsx, "w") as zf:
-        zf.writestr("xl/workbook.xml", wb_xml)
-        zf.writestr("xl/_rels/workbook.xml.rels", wb_rels)
-        zf.writestr("xl/worksheets/sheet1.xml", ws1_xml)
-        zf.writestr("xl/worksheets/sheet2.xml", ws2_xml)
-
-    items = iter_dag_py_formulas_xlsx(xlsx)
-    assert len(items) == 1
-    assert items[0].sheet == "Data"
-    assert items[0].cell == "A1"
-    assert 'df = xl(""A1:B10"")' in items[0].formula
-
-
 def test_convert_cell_no_deps_with_xl_reference_fails_closed():
     """Bug 1: Cell with no deps and xl(%P2%) in script must fail closed as fatal error."""
     model = ExcelWorkbookModel(
@@ -1972,30 +1838,20 @@ def test_convert_cell_bare_placeholder_in_fstring_fails_closed():
     assert any("syntax error" in i.lower() for i in cell.issues)
 
 
-def test_convert_cell_long_script_bad_cell_fails_closed():
-    """1,100-char script with malformed cell or empty sheet fails closed without raising."""
-    long_script = "x = 1\n" * 220  # 1320 chars (> 1000)
+def test_convert_cell_long_script_stays_inline():
+    """A 1,320-char script on Sheet1!H4 converts inline, including joined literals."""
+    long_script = "x = 1\n" * 220  # 1320 chars
     model = ExcelWorkbookModel(
         scripts=[long_script],
-        cells=[_cell("Sheet1", "not-a1", 0, deps=[], row=1, col=1)],
+        cells=[_cell("Sheet1", "H4", 0, deps=[], row=4, col=8)],
         sheets=[_sheet("Sheet1")],
     )
     res = convert_cell_to_dag(model, model.cells[0])
-    assert res.converted is False
-    assert res.dag_formula == ""
-    assert res.converted_code == long_script
-    assert any("script too long" in i for i in res.issues)
-
-    model_no_sheet = ExcelWorkbookModel(
-        scripts=[long_script],
-        cells=[_cell("", "A1", 0, deps=[], row=1, col=1)],
-        sheets=[],
-    )
-    res_no_sheet = convert_cell_to_dag(model_no_sheet, model_no_sheet.cells[0])
-    assert res_no_sheet.converted is False
-    assert res_no_sheet.dag_formula == ""
-    assert res_no_sheet.converted_code == long_script
-    assert any("to inline" in i for i in res_no_sheet.issues)
+    assert res.converted
+    parsed = PyFormula.parse(res.dag_formula)
+    assert parsed is not None
+    assert parsed.code == res.converted_code
+    assert '"&"' in res.dag_formula
 
 
 def test_dedup_merge_rules_header_mode_true_wins():
@@ -2341,8 +2197,8 @@ def test_write_excel_python_xlsx_unwritten_xlws_raises(tmp_path: Path):
     assert out.read_text() == "sentinel"
 
 
-def test_write_excel_python_xlsx_unmarked_py_code_sheet_survives(tmp_path: Path):
-    """A user sheet named py_code_Notes without defined name or ZZ1 note must not be dropped."""
+def test_write_excel_python_xlsx_keeps_legacy_bank_sheet(tmp_path: Path):
+    """Excel export keeps a leftover py_code_Notes sheet and its defined name."""
     wb_xml = """<?xml version="1.0" encoding="UTF-8"?>
 <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
  xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
@@ -2350,6 +2206,7 @@ def test_write_excel_python_xlsx_unmarked_py_code_sheet_survives(tmp_path: Path)
     <sheet name="Sheet1" sheetId="1" r:id="rId1"/>
     <sheet name="py_code_Notes" sheetId="2" r:id="rId2"/>
   </sheets>
+  <definedNames><definedName name="_py_code_bank_py_code_Notes">py_code_Notes!$A$1</definedName></definedNames>
 </workbook>"""
     wb_rels = """<?xml version="1.0" encoding="UTF-8"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
@@ -2392,48 +2249,7 @@ def test_write_excel_python_xlsx_unmarked_py_code_sheet_survives(tmp_path: Path)
         wb_out = zf.read("xl/workbook.xml").decode("utf-8")
         assert "py_code_Notes" in wb_out
         assert "xl/worksheets/sheet2.xml" in zf.namelist()
-
-
-def test_write_dag_formulas_bank_sheet_collision_raises(tmp_path: Path):
-    """Colliding with existing unmanaged sheet raises ValueError without overwriting."""
-    src = tmp_path / "collision_src.xlsx"
-    src_bytes = _dag_xlsx_bytes()
-    buf = io.BytesIO()
-    with zipfile.ZipFile(io.BytesIO(src_bytes), "r") as zin, zipfile.ZipFile(buf, "w") as zout:
-        for info in zin.infolist():
-            if info.filename == "xl/workbook.xml":
-                wb_root = ET.fromstring(zin.read(info.filename))
-                sheets_el = wb_root.find("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}sheets")
-                assert sheets_el is not None
-                ET.SubElement(sheets_el, "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}sheet", {"name": "py_code_Sheet1", "sheetId": "2", "r:id": "rId2"})
-                zout.writestr(info, ET.tostring(wb_root))
-            elif info.filename == "xl/_rels/workbook.xml.rels":
-                rels_root = ET.fromstring(zin.read(info.filename))
-                ET.SubElement(rels_root, "{http://schemas.openxmlformats.org/package/2006/relationships}Relationship", {"Id": "rId2", "Type": "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet", "Target": "worksheets/sheet2.xml"})
-                zout.writestr(info, ET.tostring(rels_root))
-            else:
-                zout.writestr(info, zin.read(info.filename))
-        sh2_xml = b'<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>user data</v></c></row></sheetData></worksheet>'
-        zout.writestr("xl/worksheets/sheet2.xml", sh2_xml)
-    src.write_bytes(buf.getvalue())
-
-    cell = ConvertedCell(
-        sheet="Sheet1", cell="A1", direction="dag", original_code="", converted_code="a" * 1200, data_args=[], converted=True
-    )
-    report = ConversionReport(direction="dag", cells=[cell])
-    out = tmp_path / "collision_out.xlsx"
-    with pytest.raises(ValueError, match="Bank sheet collision"):
-        write_dag_formulas_xlsx(src, report, out)
-    assert not out.exists()
-
-
-def test_formula_for_converted_cell_over_1000_chars_refuses_inline():
-    """Script over 1000 characters cannot compile inline and must raise ValueError."""
-    cell = ConvertedCell(
-        sheet="Sheet1", cell="invalid_cell", direction="dag", original_code="", converted_code="x = " + "1" * 1050, data_args=[], converted=True
-    )
-    with pytest.raises(ValueError, match="script too long"):
-        formula_for_converted_cell(cell)
+        assert "_py_code_bank_py_code_Notes" in wb_out
 
 
 def test_dag_write_rejects_xml_noncharacter_in_formula(tmp_path: Path):
@@ -2827,79 +2643,6 @@ def test_excel_report_with_fatal_placeholder_refuses_export(tmp_path: Path):
         write_excel_python_xlsx(src, report, out)
 
 
-def test_bank_defined_name_exact_matching(tmp_path: Path):
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as zf:
-        zf.writestr(
-            "[Content_Types].xml",
-            """<?xml version="1.0" encoding="UTF-8"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
-  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
-  <Default Extension="xml" ContentType="application/xml"/>
-  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
-  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
-  <Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
-  <Override PartName="/xl/worksheets/sheet3.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
-</Types>""",
-        )
-        zf.writestr(
-            "_rels/.rels",
-            """<?xml version="1.0" encoding="UTF-8"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
-</Relationships>""",
-        )
-        wb_xml = """<?xml version="1.0" encoding="UTF-8"?>
-<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
- xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-  <sheets>
-    <sheet name="Sheet1" sheetId="1" r:id="rId1"/>
-    <sheet name="py_code_Data" sheetId="2" r:id="rId2"/>
-    <sheet name="py_code_Data2" sheetId="3" r:id="rId3"/>
-  </sheets>
-  <definedNames>
-    <definedName name="_py_code_bank_py_code_Data2">py_code_Data2!$A$1</definedName>
-  </definedNames>
-</workbook>"""
-        zf.writestr("xl/workbook.xml", wb_xml)
-        zf.writestr(
-            "xl/_rels/workbook.xml.rels",
-            """<?xml version="1.0" encoding="UTF-8"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
-  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>
-  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet3.xml"/>
-</Relationships>""",
-        )
-        sh1 = """<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><f>_xlfn._xlws.PY(0,0)</f></c></row></sheetData></worksheet>"""
-        sh2 = """<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>user data</v></c></row></sheetData></worksheet>"""
-        sh3 = """<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>bank code</v></c></row></sheetData></worksheet>"""
-        zf.writestr("xl/worksheets/sheet1.xml", sh1)
-        zf.writestr("xl/worksheets/sheet2.xml", sh2)
-        zf.writestr("xl/worksheets/sheet3.xml", sh3)
-
-    src = tmp_path / "bank_exact.xlsx"
-    src.write_bytes(buf.getvalue())
-
-    # On DAG write side: py_code_Data is not a bank sheet, so banking for Data raises collision
-    dag_cell = ConvertedCell(sheet="Data", cell="A1", direction="dag", original_code="", converted_code="x = " + "1" * 1200, data_args=[], converted=True)
-    dag_report = ConversionReport(direction="dag", cells=[dag_cell])
-    dag_out = tmp_path / "dag_collision_out.xlsx"
-    with pytest.raises(ValueError, match="Bank sheet collision"):
-        write_dag_formulas_xlsx(src, dag_report, dag_out)
-
-    # On excel export side: py_code_Data kept, py_code_Data2 dropped
-    cell = ConvertedCell(sheet="Sheet1", cell="A1", direction="excel", original_code="", converted_code="x = 1", data_args=[], converted=True, script_index=0)
-    report = ConversionReport(direction="excel", cells=[cell])
-    out = tmp_path / "bank_exact_out.xlsx"
-    write_excel_python_xlsx(src, report, out)
-
-    with zipfile.ZipFile(out, "r") as zf:
-        wb_res = zf.read("xl/workbook.xml").decode("utf-8")
-        assert 'name="py_code_Data"' in wb_res
-        assert 'name="py_code_Data2"' not in wb_res
-
-
 def test_namespace_serialize_isolated_per_part():
     xml_a = b'<a:root xmlns:a="http://example.com/nsA"><a:child/></a:root>'
     xml_b = b'<b:root xmlns:b="http://example.com/nsB"><b:child/></b:root>'
@@ -2981,9 +2724,9 @@ def test_clear_spill_xml_touches_stored_cells_only():
     assert v_o_found is not None and v_o_found.text == "outside"
 
 
-def test_drop_py_code_sheets_sets_full_calc_on_load():
+def test_link_python_scripts_sets_full_calc_on_load():
     from plugin.calc.excel_py_convert.ooxml_util import parse_and_extract_namespaces
-    from plugin.calc.excel_py_convert.xlsx_write import _drop_py_code_sheets_from_workbook
+    from plugin.calc.excel_py_convert.xlsx_write import _link_python_scripts
 
     wb_xml = b"""<?xml version="1.0" encoding="UTF-8"?>
 <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -2997,7 +2740,7 @@ def test_drop_py_code_sheets_sets_full_calc_on_load():
 </Relationships>"""
 
     wb_root, wb_ns = parse_and_extract_namespaces(wb_xml)
-    new_wb_xml, _ = _drop_py_code_sheets_from_workbook(wb_root, wb_ns, rels_xml, set(), set())
+    new_wb_xml, _ = _link_python_scripts(wb_root, wb_ns, rels_xml)
     root = ET.fromstring(new_wb_xml)
     calc_pr = root.find("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}calcPr")
     assert calc_pr is not None
@@ -3285,9 +3028,9 @@ def test_write_dag_formulas_preserves_drawings_and_vba(tmp_path: Path):
         assert "rIdDrawing1" in sh1
 
 
-def test_write_dag_formulas_bank_sheet_structure(tmp_path: Path):
-    src = tmp_path / "bank_struct_src.xlsx"
-    out = tmp_path / "bank_struct_out.xlsx"
+def test_write_dag_formulas_long_script_inline_adds_no_parts(tmp_path: Path):
+    src = tmp_path / "long_inline_src.xlsx"
+    out = tmp_path / "long_inline_out.xlsx"
     src.write_bytes(_dag_xlsx_bytes())
 
     long_code = "result = " + "9" * 1100
@@ -3300,34 +3043,21 @@ def test_write_dag_formulas_bank_sheet_structure(tmp_path: Path):
         sheets_el = wb.find("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}sheets")
         assert sheets_el is not None
         sheet_tags = list(sheets_el)
-        assert len(sheet_tags) == 2
+        assert len(sheet_tags) == 1
         assert sheet_tags[0].attrib.get("name") == "Sheet1"
-        assert sheet_tags[1].attrib.get("name") == "py_code_Sheet1"
-        assert sheet_tags[1].attrib.get("sheetId") == "2"
-        bank_rid = sheet_tags[1].attrib.get("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id")
-
-        rels = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
-        bank_rel = [r for r in rels if r.attrib.get("Id") == bank_rid][0]
-        assert bank_rel.attrib.get("Target") == "worksheets/sheet2.xml"
-
+        assert wb.find("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}definedNames") is None
+        assert "xl/worksheets/sheet2.xml" not in zf.namelist()
         ct = zf.read("[Content_Types].xml").decode("utf-8")
-        assert 'PartName="/xl/worksheets/sheet2.xml"' in ct
+        assert 'PartName="/xl/worksheets/sheet2.xml"' not in ct
 
-        dns = wb.find("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}definedNames")
-        assert dns is not None
-        dn = [d for d in dns if d.attrib.get("name") == "_py_code_bank_py_code_Sheet1"][0]
-        assert dn.text == "'py_code_Sheet1'!$A$1"
-
-        bank_ws = ET.fromstring(zf.read("xl/worksheets/sheet2.xml"))
-        cells = {c.attrib.get("r"): c for c in bank_ws.iter("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}c")}
-        assert "ZZ1" in cells
-        assert cells["ZZ1"].attrib.get("t") == "inlineStr"
-        t_zz1 = cells["ZZ1"].find(".//{http://schemas.openxmlformats.org/spreadsheetml/2006/main}t")
-        assert t_zz1 is not None and t_zz1.text is not None and t_zz1.text.startswith("Python script bank")
+        ws = ET.fromstring(zf.read("xl/worksheets/sheet1.xml"))
+        cells = {c.attrib.get("r"): c for c in ws.iter("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}c")}
         assert "H4" in cells
-        assert cells["H4"].attrib.get("t") == "inlineStr"
-        t_h4 = cells["H4"].find(".//{http://schemas.openxmlformats.org/spreadsheetml/2006/main}t")
-        assert t_h4 is not None and t_h4.text == long_code
+        f_el = cells["H4"].find("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}f")
+        assert f_el is not None and f_el.text is not None
+        parsed = PyFormula.parse("=" + f_el.text)
+        assert parsed is not None
+        assert parsed.code == long_code
 
 
 def test_write_dag_formulas_shared_formula_unsharing(tmp_path: Path):

@@ -91,8 +91,7 @@ def find_child(parent: ET.Element, name: str) -> ET.Element | None:
 
 def cell_string_value(c: ET.Element, shared: list[str]) -> str:
     """Read a cell's display/string value (shared string, inlineStr, or ``v``)."""
-    # t is already lowercased. Compare to "inlinestr", or an inline-string
-    # bank cell never matches "inlineStr".
+    # t is lowercased above, so the inline-string type is compared as "inlinestr".
     t = (c.attrib.get("t") or "").lower()
     # Some writers omit t="inlineStr" on <c><is><t>...</t></is></c> cells; read <is> whenever t is absent or inlineStr.
     is_el = find_child(c, "is") if t in ("", "inlinestr") else None

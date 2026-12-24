@@ -117,7 +117,7 @@ LibrePy defaults to a prebuilt, vendored **CodeMirror 6** frontend (`plugin/cont
 Microsoft Excel's Python integration stores scripts in `pythonScripts.xml` and uses `_xlws.PY(index, returnType, deps...)` with runtime `xl("A1:C100", headers=True)` callbacks.
 
 WriterAgent's **OOXML rewriter** (`plugin/calc/excel_py_convert/`) bridges this cleanly without needing a live `xl()` callback inside the compute sandbox:
-- **On open:** Rewrites `_xlws.PY` / `xl()` references into native `=PY(code; A1:C100)` formulas with real Calc precedents (`xl("%P2%", headers=True)`), placing scripts >1,000 characters in visible `py_code_<Sheet>` banks.
+- **On open:** Rewrites `_xlws.PY` / `xl()` references into native `=PY(code; A1:C100)` formulas with real Calc precedents (`xl("%P2%", headers=True)`); scripts stay inline; long code is written as joined string literals.
 - **On save:** Exports back to native Excel `_xlws.PY` + `pythonScripts.xml` format for round-trip fidelity.
 
 ---
