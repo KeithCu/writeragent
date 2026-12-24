@@ -458,13 +458,16 @@ def window(policy: SandboxPolicy | Policy) -> Generator[None]:
         yield
     finally:
         with _LOCK:
-            if len(_RUNS) == 1:
-                opened, owner = _WINDOW, _RUNS[key][1]
-                if not _THREAD_EVENTS and opened is not None:
+            last = len(_RUNS) == 1
+            try:
+                if last and not _THREAD_EVENTS and (opened := _WINDOW) is not None:
                     # Without thread-start events (Python 3.11), remember surviving threads born during the run.
                     # The run stays open until they are recorded, so the hook always finds their owner.
+                    owner = _RUNS[key][1]
                     for thread in threading.enumerate():
                         if id(thread) not in opened.threads and id(thread) not in _SCRIPT_THREADS:
                             _remember(thread, owner)
-                _WINDOW = None
-            del _RUNS[key]
+            finally:
+                if last:
+                    _WINDOW = None
+                del _RUNS[key]
