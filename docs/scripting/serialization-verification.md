@@ -171,7 +171,7 @@ crosshair check -v --report_all plugin/scripting/payload_codec.py 2>&1 \
 |---------|---------|---------|
 | `Confirmed over all paths` | `check` | Condition proven for explored paths |
 | `Not confirmed` | `check` | No counterexample found, but not proven (common for complex ensures) |
-| `Unable to meet precondition` | `check` | CrossHair could not synthesize valid inputs (e.g. ndarray for `child_pack_split_grid`) |
+| `Unable to meet precondition` | `check` | CrossHair could not synthesize valid inputs |
 | `: error:` | `check` | **Counterexample** — contract violation; must fix |
 | `host_pack_split_grid([])` | `cover` | **Example call** — input that added coverage; not an correctness assertion |
 | `payload_codec child_unpack ... failed` | `cover` | **Exploration noise** — bad input hit your log/except path; normal during fuzzing |
@@ -202,8 +202,7 @@ make crosshair-check
 
 - **Envelope detector contracts: shipped.** `@deal` + Hypothesis oracles for `is_split_grid` / `is_multi_data` / image / dataframe / calc_range live in this module and [`tests/scripting/test_payload_codec_policy_verification.py`](../../tests/scripting/test_payload_codec_policy_verification.py). Remaining work below is pack/unpack CrossHair / CI only.
 - Most `@deal.ensure` conditions report `Not confirmed` — expected for complex serialization logic; no counterexamples found to date.
-- `child_pack_split_grid` pre may report `Unable to meet precondition` when CrossHair cannot synthesize ndarrays.
-- Pack/unpack entry points and the envelope detectors are often `# crosshair: off`.
+- Many pack/unpack entry points, and all the envelope detectors, are `# crosshair: off`.
 - Round-trip and branch-specific oracles remain in pytest, not `@deal.ensure`.
 - CI matrix entry not yet added.
 - Status remains **partial** until a clear bar is defined for pack/unpack CrossHair offs.

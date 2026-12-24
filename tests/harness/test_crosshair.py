@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.harness import crosshair
+from tests.harness import crosshair, strip_bundle
 
 _PLUGIN_ROOT = Path(__file__).resolve().parents[2] / "plugin"
 
@@ -59,6 +59,14 @@ def test_run_that_checks_nothing_fails(monkeypatch: pytest.MonkeyPatch, output: 
 def test_clean_run_passes(monkeypatch: pytest.MonkeyPatch) -> None:
     _fake_crosshair(monkeypatch, 0, stdout="mod.py:3: info: Confirmed over all paths.")
     crosshair.assert_crosshair_clean("some.target")
+
+
+def test_release_build_skips(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stripped bundles have no ``@deal.pre``, so CrossHair reports counterexamples that are not real."""
+    monkeypatch.setattr(strip_bundle, "is_release_build", lambda: True)
+    _fake_crosshair(monkeypatch, 1, stdout="mod.py:3: error: false when calling f(-1)")
+    with pytest.raises(pytest.skip.Exception):
+        crosshair.assert_crosshair_clean("some.target")
 
 
 # Runs in a child interpreter: plugin code branches on ``"crosshair" in sys.modules``
