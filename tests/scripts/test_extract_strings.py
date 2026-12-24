@@ -199,6 +199,7 @@ def test_auto_translate_gated_by_gemini_api_key(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     mock_run.return_value = MagicMock(returncode=0)
+    mock_pipeline.return_value = 0
 
     # Without GEMINI_API_KEY (even if legacy OPENROUTER_API_KEY is present)
     with patch.dict(os.environ, {"OPENROUTER_API_KEY": "legacy-key"}, clear=True):
@@ -221,3 +222,20 @@ def test_auto_translate_gated_by_gemini_api_key(
         assert "--skip-initial-status" in mock_run.call_args_list[1][0][0]
         exec_out = capsys.readouterr().out
         assert "skipping" not in exec_out.lower()
+
+
+@patch("scripts.extract_strings.run_default_pipeline", return_value=3)
+@patch("subprocess.run")
+def test_auto_translate_stops_and_returns_pipeline_failure(
+    mock_run: MagicMock,
+    mock_pipeline: MagicMock,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    mock_run.return_value = MagicMock(returncode=0)
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+
+    assert auto_translate(root_path=tmp_path) == 3
+    mock_run.assert_not_called()
+    assert "error:" in capsys.readouterr().err

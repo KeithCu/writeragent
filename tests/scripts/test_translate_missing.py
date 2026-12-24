@@ -12,6 +12,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import subprocess
 import threading
 from typing import Any
 from unittest.mock import patch
@@ -642,6 +643,34 @@ def test_execute_exits_zero_when_all_batches_succeed(
     assert po.find("Save").msgstr == "Enregistrer"
     assert po.find("Open").msgstr == "Ouvrir"
     assert "Summary: 0/1 batches rejected, 0 entries rejected." in capsys.readouterr().out
+
+
+def test_execute_exits_nonzero_when_msgfmt_fails(
+    fake_llm_client: type[_FakeLlmClient],
+    caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    po_path = _setup_execute_cli(tmp_path, monkeypatch, ["Save"])
+    fake_llm_client.response_factory = lambda client, call: {
+        "role": "assistant",
+        "content": json.dumps(["Enregistrer"]),
+        "finish_reason": "stop",
+    }
+
+    def failing_msgfmt(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", failing_msgfmt)
+
+    with caplog.at_level(logging.ERROR, logger="translate_missing"):
+        with pytest.raises(SystemExit) as exc_info:
+            tm.main()
+
+    assert exc_info.value.code == 1
+    # The accepted translation stays saved even though its catalog did not compile.
+    assert polib.pofile(str(po_path)).find("Save").msgstr == "Enregistrer"
+    assert any("msgfmt failed" in rec.getMessage() for rec in caplog.records)
 
 
 def test_execute_counts_worker_exception_as_rejected_batch(

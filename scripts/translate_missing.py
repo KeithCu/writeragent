@@ -9,7 +9,7 @@ Leading/trailing whitespace is stripped before the API call and restored on the 
 
 ``--execute`` uses default model ``gemini-3.8-flash`` when ``--model`` is omitted,
 prints rejected batch/entry totals at the end, and exits nonzero if any batch is
-rejected (zero accepted translations).
+rejected (zero accepted translations) or ``msgfmt`` fails to compile an updated catalog.
 ``--review`` requires ``--model`` (use another model than gap-fill for useful critiques)
 and writes a JSON report (never modifies ``.po`` files): stdout lists every string including
 ``No Errors`` rows; the file's ``suggestions`` array lists only ``suggest`` / ``error`` rows.
@@ -1193,11 +1193,15 @@ def main():
                 log.error(f"Batch failed with exception: {e}")
 
     did_update = False
+    msgfmt_failed = False
     for f_path, translations in aggregated.items():
         if translations:
             if update_po_file(f_path, translations):
                 did_update = True
-            subprocess.run(["msgfmt", "-o", f_path.replace(".po", ".mo"), f_path])
+            proc = subprocess.run(["msgfmt", "-o", f_path.replace(".po", ".mo"), f_path])
+            if proc.returncode != 0:
+                log.error("msgfmt failed for %s (exit %s)", f_path, proc.returncode)
+                msgfmt_failed = True
 
     if did_update:
         print("\n=== Post Translation Status ===")
@@ -1208,8 +1212,9 @@ def main():
         f"{rejected_entries} entries rejected.",
         flush=True,
     )
-    if rejected_batches > 0:
-        # Exit nonzero when any batch yields zero accepted translations so release builds notice.
+    if rejected_batches > 0 or msgfmt_failed:
+        # Exit nonzero when any batch yields zero accepted translations, or a catalog does not
+        # compile, so release builds notice.
         raise SystemExit(1)
 
 
