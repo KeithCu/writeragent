@@ -77,14 +77,14 @@ def test_dialog_converts_the_document_of_the_passed_frame(monkeypatch):
     # From the sidebar menu, the desktop's current component can be another document than the frame's.
     import plugin.calc.spreadsheet_import.import_dialog as dlg_mod
 
-    active_doc, frame_doc, sheet, dlg = MagicMock(), MagicMock(), MagicMock(), MagicMock()
+    active_doc, frame_doc, dlg = MagicMock(), MagicMock(), MagicMock()
     frame_doc.isReadonly.return_value = False
     active_doc.isReadonly.return_value = False
     frame = SimpleNamespace(getController=lambda: SimpleNamespace(getModel=lambda: frame_doc))
     convert = MagicMock(return_value={"summary": "SUMMARY-7", "failed_verifications": [], "report": _NOTHING_LEFT})
     monkeypatch.setattr(dlg_mod, "get_desktop", lambda _ctx: SimpleNamespace(getCurrentComponent=lambda: active_doc))
     monkeypatch.setattr(dlg_mod, "is_calc", lambda _doc: True)
-    monkeypatch.setattr(dlg_mod, "CalcBridge", lambda _doc: SimpleNamespace(get_active_sheet=lambda: sheet))
+    monkeypatch.setattr(dlg_mod, "CalcBridge", lambda doc: SimpleNamespace(get_active_sheet=lambda: doc.active_sheet))
     monkeypatch.setattr(dlg_mod, "msgbox", MagicMock())
     monkeypatch.setattr(dlg_mod, "load_writeragent_dialog_detail", lambda _name, _ctx: (dlg, None))
     monkeypatch.setattr(dlg_mod, "run_dialog_with_listeners", lambda _dlg, ok, _cancel: ok.actionPerformed(None))
@@ -92,7 +92,7 @@ def test_dialog_converts_the_document_of_the_passed_frame(monkeypatch):
 
     dlg_mod.show_import_dialog(object(), frame)
 
-    assert convert.call_args.args == (frame_doc, sheet)
+    assert convert.call_args.args == (frame_doc, frame_doc.active_sheet)
 
 
 def test_a_dialog_that_does_not_load_shows_why(monkeypatch):
