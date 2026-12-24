@@ -128,6 +128,7 @@ These keep their Calc formula. In the first group that is a choice, because a Py
 | `INDIRECT`, `OFFSET`, `CELL`, `INFO`, `SHEET`, `ISFORMULA`, `GETPIVOTDATA`, `MULTIPLE.OPERATIONS`, `STYLE`, `HYPERLINK`, `DDE`, `WEBSERVICE` | They need the document or the network |
 | References to another file, `#REF!` in the formula, a range operator such as intersection | Left as they are |
 | A formula beside an Excel table that reads the table's row, and items such as `[[#Headers];[Price]]` | The cell would not follow the table when rows move. Inside the table, `Sales[[#This Row];[Price]]` becomes the cell it means |
+| A number too large for a double, such as `1E400` | Python reads it as infinity, which has no literal in `=PY()` code |
 | Formulas whose generated code exceeds Python's 200-level bracket limit (for example, 200+ chained operators) | Python refuses to compile more than 200 nested parentheses |
 | Circular references, `=PROMPT()` | Left as they are |
 | Functions with no translation yet | See [the helper backlog](#functions-with-no-translation) |
