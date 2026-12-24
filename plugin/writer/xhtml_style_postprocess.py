@@ -134,7 +134,8 @@ def encode_odf_style_name(name: str) -> str:
     keeping valid XML name characters raw and escaping every other unit as
     ``_<lowercase-hex>_`` (astral characters become a surrogate escape pair).
     """
-    # crosshair: off — UTF-16 encode and per-code-unit loop over unbounded input
+    # UTF-16 encode and per-code-unit loop over unbounded input
+    # crosshair: off
     if type(name) is not str:
         return ""
     raw = name.encode("utf-16-le", "surrogatepass")
@@ -261,7 +262,8 @@ def _has_para_class(classes: str) -> bool:
 @deal.post(lambda result: isinstance(result, str) and " " not in result)
 def compact_lo_style_name(uno_name: str) -> str:
     """Agent-facing token: drop spaces (``Heading 1`` -> ``Heading1``)."""
-    # crosshair: off — string replacement over unbounded input
+    # String replacement over unbounded input
+    # crosshair: off
     if type(uno_name) is not str:
         return ""
     return uno_name.replace(" ", "")
@@ -276,7 +278,8 @@ def _xhtml_body_for_scan(xhtml: str) -> str:
 @deal.post(lambda result: isinstance(result, bool))
 def xhtml_has_paragraph_autostyle(xhtml: str) -> bool:
     """True when body contains at least one paragraph-P<digits> autostyle class."""
-    # crosshair: off — regex search over unbounded XHTML
+    # Regex search over unbounded XHTML
+    # crosshair: off
     if type(xhtml) is not str:
         return False
     return bool(_BODY_AUTOSTYLE_RE.search(_xhtml_body_for_scan(xhtml)))
@@ -289,7 +292,8 @@ def xhtml_has_text_autostyle(xhtml: str) -> bool:
     named character styles can carry strikethrough that ``odf2xhtml`` drops and only the
     flat-ODF sidecar knows.
     """
-    # crosshair: off — regex search over unbounded XHTML
+    # Regex search over unbounded XHTML
+    # crosshair: off
     if type(xhtml) is not str:
         return False
     return bool(_BODY_TEXT_AUTOSTYLE_RE.search(_xhtml_body_for_scan(xhtml)))
@@ -801,7 +805,8 @@ def parse_fodt_outline_numbered_styles(fodt: str) -> frozenset[str]:
     set ``""`` directly); the write side clears numbering only when the paragraph is actually
     numbered.
     """
-    # crosshair: off — regex search over unbounded XML
+    # Regex search over unbounded XML
+    # crosshair: off
     result: set[str] = set()
     for block in _FODT_NAMED_STYLES_RE.findall(fodt):
         for m in _FODT_PARA_STYLE_RE.finditer(block):
@@ -3058,7 +3063,8 @@ class HeadingLabel(NamedTuple):
 # pattern from the heading keeps ASCII letters/digits exact and lets other characters
 # match either "_" or themselves, avoiding cross-script collisions (e.g. Cyrillic).
 def heading_id_pattern(heading: str) -> str:
-    # crosshair: off — per-character re.escape loop over unbounded input
+    # Per-character re.escape loop over unbounded input
+    # crosshair: off
     parts: list[str] = []
     for ch in heading:
         escaped = re.escape(ch)
@@ -3117,7 +3123,8 @@ def export_list_label_text(raw_label: str | None) -> str:
 
 def export_heading_title_start(label: str, anchor_id: str) -> int | None:
     """Return the index in *anchor_id* after ``a_<label>_``, or ``None`` if *label* does not match."""
-    # crosshair: off — dynamic regex match over unbounded input
+    # Dynamic regex match over unbounded input
+    # crosshair: off
     # A shortened id began "a__", so its label was empty or began with a character the id writes as "_".
     if _SHORT_OUTLINE_ID_RE.fullmatch(anchor_id) and not re.match("[A-Za-z0-9]", label):
         return len("a__")
@@ -3195,7 +3202,8 @@ def relabel_export_heading_numbers(xhtml: str, headings: Sequence[HeadingLabel])
     pauses until that anchor is reached. To avoid stalls or mis-pairing, the live walk
     excludes tracked-deleted text, struck tables, and empty-fold headings.
     """
-    # crosshair: off — regex scan and html.unescape over unbounded XHTML
+    # Regex scan and html.unescape over unbounded XHTML
+    # crosshair: off
     if 'id="a_' not in xhtml:
         return xhtml
     matches: list[_ExportHeadingAnchor] = [

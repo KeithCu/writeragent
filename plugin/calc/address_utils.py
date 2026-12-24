@@ -194,7 +194,8 @@ def split_sheet_and_name(ref: str, sheet_name: str | None) -> tuple[str, str | N
 
 
 def _reject_sheet_prefix(ref: str, kind: str) -> str:
-    # crosshair: off — _SHEET_PREFIX hangs under deep check (same as the callers).
+    # _SHEET_PREFIX hangs under deep check (same as the callers).
+    # crosshair: off
     # Reject prefixes here so callers that need the sheet go through
     # split_sheet_prefix / CalcBridge.resolve instead of silently dropping it.
     sheet, rest = split_sheet_prefix(ref)

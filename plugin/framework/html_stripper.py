@@ -398,7 +398,8 @@ class StreamingHTMLStripper:
         Slices to DEAL_MAX_HTML_CHUNK like strip_html_tags so a single long
         assistant append cannot trip debug @deal.pre on _feed_chunk.
         """
-        # crosshair: off  # unbounded stream wrapper; deal bound lives on _feed_chunk.
+        # Unbounded stream wrapper; deal bound lives on _feed_chunk.
+        # crosshair: off
         if not chunk:
             return ""
         size = DEAL_MAX_HTML_CHUNK
@@ -444,7 +445,8 @@ HTML_TAG_RE = re.compile(r"<[^>]+>")
 @deal.post(lambda result: isinstance(result, str))
 def strip_html_tags(text: str) -> str:
     """Synchronous utility to strip HTML tags from a complete string."""
-    # crosshair: off  # wraps feed(), which slices to DEAL_MAX_HTML_CHUNK; no whole-text @deal.pre, so long tool-result appends pass in debug builds.
+    # Wraps feed(), which slices to DEAL_MAX_HTML_CHUNK; no whole-text @deal.pre, so long tool-result appends pass in debug builds.
+    # crosshair: off
     # Plain text without markup or entities needs no stripping.
     if "<" not in text and "&" not in text:
         return text

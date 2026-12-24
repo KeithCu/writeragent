@@ -84,7 +84,8 @@ def numpy_scalar_item(v: Any) -> Any:
     ``calc_range._materialize_inner_grid`` calls this for object-array cells.
     Uses ``sys.modules.get("numpy")`` for the same reason as :func:`_optional_numpy`.
     """
-    # crosshair: off  # numpy lookup (same reason as _optional_numpy).
+    # numpy lookup (same reason as _optional_numpy).
+    # crosshair: off
     np = sys.modules.get("numpy")
     if np is not None and isinstance(v, np.generic):
         return v.item()
@@ -379,7 +380,11 @@ User scripts see :class:`plugin.scripting.calc_range.CalcRange`, not the raw wir
 BINARY_MIN_CELLS = 100
 """Use split_grid when total cell count is at least this."""
 
-ForceBinary = Literal["auto", "always", "never"]
+if TYPE_CHECKING:
+    ForceBinary = Literal["auto", "always", "never"]
+else:
+    # CrossHair raises TypeError when it builds a symbolic Literal argument.
+    ForceBinary = str
 # Envelope ``dtype`` tag only. The buffer codec hardcodes array.array("d") and np.float64.
 SPLIT_GRID_WIRE_DTYPE = "float64"
 # array.array("d") / np.float64 item size. Buffer length must be a multiple of this.
@@ -1106,7 +1111,8 @@ def _numeric_cell_to_float(val: Any) -> float | _AsText:
     the loops. Integers that ``float()`` accepts, including those past the
     53-bit mantissa, stay numeric.
     """
-    # crosshair: off  # Any cell; sibling of the already-off flatten loops.
+    # Any cell; sibling of the already-off flatten loops.
+    # crosshair: off
     tv = type(val)
     if tv is float:
         return val
@@ -1144,7 +1150,8 @@ def _store_numeric_cell(
     Module-level so the slow flatten does not rebuild a nested closure for
     every text cell.
     """
-    # crosshair: off  # Any cell; sibling of the already-off flatten loops.
+    # Any cell; sibling of the already-off flatten loops.
+    # crosshair: off
     fval = _numeric_cell_to_float(cell)
     if fval is _AS_TEXT:
         buf_append(nan)
@@ -1194,7 +1201,8 @@ def _split_grid_row_width(row: Any) -> int:
     a list or tuple. ``str`` has a length but is not a row (``"ab"`` would
     otherwise look two cells wide).
     """
-    # crosshair: off  # malformed row (Any), sibling of already-off grid validate.
+    # Malformed row (Any), sibling of already-off grid validate.
+    # crosshair: off
     if not isinstance(row, (list, tuple)):
         raise ValueError(f"split_grid row is {type(row).__name__}, not a list or tuple")
     return len(row)
@@ -1509,7 +1517,8 @@ def _split_grid_string_index(key: Any) -> int:
     ``True`` as cell 1. Production keys are ``int``; digit strings come from
     older harnesses.
     """
-    # crosshair: off  # malformed wire keys (Any key, not a closed int/str domain).
+    # Malformed wire keys (Any key, not a closed int/str domain).
+    # crosshair: off
     if type(key) is int:
         return key
     if type(key) is str:
@@ -1576,7 +1585,8 @@ def _restore_cell(val: float, kind: str) -> Any:
     NaN stays NaN. Bool matches the uniform path: only exact 1.0 is True.
     ``int(inf)`` raises, as on the uniform int path.
     """
-    # crosshair: off  # mixed-cell restore; host_unpack_split_grid is already off.
+    # Mixed-cell restore; host_unpack_split_grid is already off.
+    # crosshair: off
     if math.isnan(val):
         return val
     if kind == "bool":
