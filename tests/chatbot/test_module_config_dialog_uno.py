@@ -2,14 +2,14 @@
 # Copyright (c) 2026 KeithCu
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Live UNO test for ModuleConfigDialog._PreviewPane layout, resize, and scroll."""
+"""Live UNO tests for ModuleConfigDialog: tab strip, and _PreviewPane layout, resize, and scroll."""
 
 from __future__ import annotations
 
 import base64
 from contextlib import contextmanager
 
-from plugin.chatbot.dialogs import get_optional
+from plugin.chatbot.dialogs import dialog_model_element_names, get_optional
 from plugin.chatbot.module_config_dialog import ModuleConfigDialog, PreviewImage, _active_dialogs
 from plugin.framework.send_cancellation import SendCancellation
 from plugin.testing_runner import native_test
@@ -131,3 +131,12 @@ def test_module_config_dialog_preview_clear_uno(ctx):
         pane.show(red)
         assert _sample_pane_bgr(pane) == b"\x00\x00\xff"
         assert bar.getMaximum() > 0
+
+
+@native_test
+def test_vision_dialog_has_no_tab_button_uno(ctx):
+    with _open_vision_dialog(ctx) as (_dialog, real_dlg):
+        names = dialog_model_element_names(real_dlg)
+        assert not [name for name in names if name.startswith("btn_tab_")]
+        for name in ("ocr_backend", "quality", "text_score", "delete_image_after_insert", "document_timeout"):
+            assert real_dlg.getControl(name).isVisible(), name

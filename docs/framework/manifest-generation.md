@@ -32,7 +32,7 @@ Settings tabs and saved fields come from `iter_settings_tab_modules` / `iter_set
 
 ## Dialog Field Layout and Tooltips
 
-Both SettingsDialog (`scripts/manifest_registry.py`) and standalone `config_dialog` XDLs (`scripts/manifest_xdl.py`) share the same positioning keys (`inline`, `x`, `width`, `label_x`, `label_width`) and the helper-to-tooltip rule (`field_hover_text` in `scripts/manifest_common.py`: an explicit `tooltip` string wins, otherwise `helper` becomes `dlg:help-text` on both the control and its label).
+Both SettingsDialog (`scripts/manifest_registry.py`) and standalone `config_dialog` XDLs (`scripts/manifest_xdl.py`) share the same positioning keys (`inline`, `x`, `width`, `label_x`, `label_width`) and the helper-to-tooltip rule (`field_hover_text` in `scripts/manifest_common.py`: an explicit `tooltip` string wins, otherwise `helper` becomes `dlg:help-text` on both the control and its label). `ModuleConfigDialog` removes the tab button when a `config_dialog` has a single page.
 
 ### Standalone `config_dialog` Preview Area
 

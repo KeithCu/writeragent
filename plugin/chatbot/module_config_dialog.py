@@ -350,10 +350,15 @@ class ModuleConfigDialog:
 
     def _setup_tabs(self) -> None:
         assert self._dlg is not None
+        buttons = _tab_buttons_in_order(self._dlg)
+        if len(buttons) == 1:
+            # A lone tab has nothing to switch to.
+            self._dlg.getModel().removeByName(buttons[0].getModel().Name)
+            return
         # Step numbers follow control order, which is the page order the
         # generator writes. A new page: in module.yaml then gets a listener
         # without a second hardcoded map.
-        for page_num, btn in enumerate(_tab_buttons_in_order(self._dlg), start=1):
+        for page_num, btn in enumerate(buttons, start=1):
             btn.addActionListener(TabListener(self._dlg, page_num))
 
     def _wire_buttons(self) -> None:
