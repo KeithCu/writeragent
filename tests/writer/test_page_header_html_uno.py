@@ -2623,3 +2623,40 @@ def test_header_write_keeps_line_breaks_uno(ctx, doc):
         "\n",
         "Suite 5\n Floor 2",
     ]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_header_heading_does_not_inherit_standard_char_formatting_uno(ctx, doc):
+    """Header h4 keeps its bold style and normal-weight span without picking up Standard underline or case."""
+    styles = doc.getStyleFamilies().getByName("ParagraphStyles")
+    standard = styles.getByName("Standard")
+    standard.setPropertyValue("CharWeight", 100.0)
+    standard.setPropertyValue("CharUnderline", 1)
+    standard.setPropertyValue("CharCaseMap", 1)
+    h4 = styles.getByName("Heading 4")
+    h4.setPropertyValue("CharWeight", 150.0)
+    h4.setPropertyValue("CharUnderline", 0)
+    h4.setPropertyValue("CharCaseMap", 0)
+
+    res = _set(
+        doc,
+        ctx,
+        "header",
+        '<h4>Fees <span style="font-weight:normal">not refundable</span></h4>',
+    )
+    assert res["status"] == "ok", res
+    para = next(iter_elements(_region_text(doc, "header").createEnumeration()))
+    runs = [
+        (
+            run.getString(),
+            run.getPropertyValue("CharWeight"),
+            run.getPropertyValue("CharUnderline"),
+            run.getPropertyValue("CharCaseMap"),
+        )
+        for run in iter_elements(para.createEnumeration())
+    ]
+    assert runs == [
+        ("Fees ", 150.0, 0, 0),
+        ("not refundable", 100.0, 0, 0),
+    ], runs

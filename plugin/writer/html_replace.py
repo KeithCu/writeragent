@@ -664,9 +664,9 @@ def replace_xtext_with_html(
         existing_table_names: frozenset[str] = (
             frozenset(tables_obj.getElementNames()) if tables_obj is not None else frozenset()
         )
-        stamp_source, stamped = html_import.capture_absorb_style_stamp(model, cursor)
-        html_import.insert_html_fragment_at_cursor(
-            cursor, prepared, wrap=False,
+        # _clear_region leaves the cursor at the start of the region, so there is no anchor before it.
+        stamp_source, stamped, _imported_end = html_import.import_at_unstyled_target(
+            model, text_obj, cursor, prepared, None, post_walk=True
         )
         if tables_before is not None:
             tables_after = html_import.table_count(model)

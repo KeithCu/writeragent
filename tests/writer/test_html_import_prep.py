@@ -504,3 +504,5 @@ def test_hold_run_starts_marks_only_formatted_runs_that_start_with_a_space_or_pu
         f'<p><span style="font-family:Segoe UI Symbol">{tok}\u2610</span> Yes</p>',
         True,
     )
+    for ch in "\u20ac\u2122\u2116":
+        assert hold_run_starts(f"<b>{ch}5</b>", "n1") == (f"<b>{tok}{ch}5</b>", True), ch

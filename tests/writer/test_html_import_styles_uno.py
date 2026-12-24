@@ -409,6 +409,7 @@ def test_quotation_mark_that_starts_a_run_takes_its_formatting_uno(ctx: Any, doc
         (f'<p style="{look}">\u201cCompany\u201d</p>', [("\u201cCompany\u201d", 9.0)]),
         (f'<p>a<span style="{look}"> \u2013 b</span></p>', [("a", 12.0), (" \u2013 b", 9.0)]),
         (f'<p>a<span style="{look}"> b</span></p>', [("a", 12.0), (" b", 9.0)]),
+        (f'<p>pay <span style="{look}">\u20ac5</span></p>', [("pay ", 12.0), ("\u20ac5", 9.0)]),
     ):
         text.setString("Old")
         text.createTextCursorByRange(text).setAllPropertiesToDefault()
@@ -808,3 +809,168 @@ def test_paragraph_background_survives_end_insert_uno(ctx: Any, doc: Any) -> Non
             assert {name: para.getPropertyValue(name) for name in compare_names} == before, (style, para.getString())
             if style == "BITMAP":
                 assert para.getPropertyValue("FillBitmap") is not None, para.getString()
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_block_own_alignment_survives_formatted_target_without_shifting_later_slots_uno(
+    ctx: Any, doc: Any
+) -> None:
+    """Block align=/text-align survives direct target formatting and restyling without shifting later paragraphs."""
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+    controller = doc.getCurrentController()
+
+    def _seed_indented() -> None:
+        text.setString("Host")
+        text.createTextCursorByRange(text).setAllPropertiesToDefault()
+        body_paragraphs(text)[0].setPropertyValue("ParaLeftMargin", 3000)
+
+    def _seed_standard() -> None:
+        text.setString("Old")
+        text.createTextCursorByRange(text).setAllPropertiesToDefault()
+
+    def _seed_centered_standard() -> None:
+        text.setString("Old")
+        text.createTextCursorByRange(text).setAllPropertiesToDefault()
+        body_paragraphs(text)[0].setPropertyValue("ParaAdjust", 3)
+
+    def _seed_pre_right_and_standard() -> None:
+        text.setString("a\rb\rc")
+        text.createTextCursorByRange(text).setAllPropertiesToDefault()
+        paras = body_paragraphs(text)
+        paras[0].setPropertyValue("ParaStyleName", "Preformatted Text")
+        paras[1].setPropertyValue("ParaStyleName", "Preformatted Text")
+        paras[1].setPropertyValue("ParaAdjust", 1)
+
+    def _seed_partial_two_paras() -> None:
+        text.setString("First\rSecond tail")
+        text.createTextCursorByRange(text).setAllPropertiesToDefault()
+        paras = body_paragraphs(text)
+        paras[0].setPropertyValue("ParaLeftMargin", 3000)
+        sel = text.createTextCursorByRange(paras[0].getStart())
+        sel.gotoRange(paras[1].getStart(), True)
+        sel.goRight(len("Second"), True)
+        controller.select(sel)
+
+    cases: tuple[tuple[str, Any, dict[str, Any], dict[str, int | None]], ...] = (
+        (
+            "indented_end",
+            _seed_indented,
+            {"target": "end", "content": '<h1 align="center">Title</h1>'},
+            {"Title": 3},
+        ),
+        (
+            "whole_standard",
+            _seed_standard,
+            {"target": "search", "old_content": "Old", "content": '<p align="center">Centered</p>'},
+            {"Centered": 3},
+        ),
+        (
+            "left_over_centered_standard",
+            _seed_centered_standard,
+            {"target": "search", "old_content": "Old", "content": '<p align="left">Left</p>'},
+            {"Left": 0},
+        ),
+        (
+            "whole_plus_partial_selection",
+            _seed_partial_two_paras,
+            {"target": "selection", "content": '<p align="center">One</p><p>Two</p>'},
+            {"One": 3},
+        ),
+        (
+            "pre_multiline_no_shift",
+            _seed_standard,
+            {"target": "full_document", "content": '<pre>l1\nl2</pre><p align="center">c</p>'},
+            {"l2": None, "c": 3},
+        ),
+        (
+            "pre_multiline_search_no_shift",
+            _seed_standard,
+            {
+                "target": "search",
+                "old_content": "Old",
+                "content": '<pre>l1\nl2</pre><p align="center">c</p>',
+            },
+            {"l2": None, "c": 3},
+        ),
+        (
+            "pre_multiline_full_document_restores_host_align",
+            _seed_pre_right_and_standard,
+            {"target": "full_document", "content": '<pre>l1\nl2</pre><p align="center">c</p>'},
+            {"l2": 1, "c": 3},
+        ),
+        (
+            "pre_fenced_code_search_no_shift",
+            _seed_standard,
+            {
+                "target": "search",
+                "old_content": "Old",
+                "content": '<pre><code>l1\nl2\n</code></pre><p align="center">c</p>',
+            },
+            {"l2": None, "c": 3},
+        ),
+        (
+            "pre_spaces_only_no_shift",
+            _seed_standard,
+            {"target": "full_document", "content": '<pre>   </pre><p align="center">c</p>'},
+            {"   ": None, "c": 3},
+        ),
+        (
+            "pre_escaped_nl_search_no_shift",
+            _seed_standard,
+            {
+                "target": "search",
+                "old_content": "Old",
+                "content": r'<pre>l1\nl2</pre><p align="center">c</p>',
+            },
+            {"l2": None, "c": 3},
+        ),
+        (
+            "pre_escaped_nl_full_document_restores_host_align",
+            _seed_pre_right_and_standard,
+            {"target": "full_document", "content": r'<pre>l1\nl2</pre><p align="center">c</p>'},
+            {"l2": 1, "c": 3},
+        ),
+        (
+            "pre_prose_lt_search_no_shift",
+            _seed_standard,
+            {
+                "target": "search",
+                "old_content": "Old",
+                "content": '<pre>for (int i=0; i<n; ++i)\n    sum += i;</pre><p align="center">c</p>',
+            },
+            {"    sum += i;": None, "c": 3},
+        ),
+        (
+            "bare_text_no_shift",
+            _seed_standard,
+            {"target": "full_document", "content": 'Intro<h1 align="center">T</h1>'},
+            {"Intro": None, "T": 3},
+        ),
+    )
+
+    for label, seed, kwargs, expected in cases:
+        seed()
+        res = tool.execute(tctx, **kwargs)
+        assert res["status"] == "ok", (label, res)
+        by_text = {p.getString(): int(p.getPropertyValue("ParaAdjust")) for p in body_paragraphs(text)}
+        for para_text, want in expected.items():
+            got = by_text[para_text]
+            if want is None:
+                assert got != 3, (label, para_text, by_text)
+            else:
+                assert got == want, (label, para_text, by_text)
+
+    # A multi-line <pre> (including unspaced < placeholders) must not shift data-lo-style onto its continuation line.
+    for pre_html, line2 in (
+        ('<pre>l1\nl2</pre><p data-lo-style="Heading1">c</p>', "l2"),
+        ('<pre>Usage:\n<file></pre><p data-lo-style="Heading1">c</p>', "<file>"),
+    ):
+        _seed_standard()
+        style_res = tool.execute(tctx, target="search", old_content="Old", content=pre_html)
+        assert style_res["status"] == "ok", (pre_html, style_res)
+        styles_by_text = {p.getString(): p.getPropertyValue("ParaStyleName") for p in body_paragraphs(text)}
+        assert styles_by_text[line2] == "Preformatted Text", (pre_html, styles_by_text)
+        assert styles_by_text["c"] == "Heading 1", (pre_html, styles_by_text)

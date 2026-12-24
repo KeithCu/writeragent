@@ -31,7 +31,7 @@ from plugin.framework.errors import (
     similar_names,
     uno_read,
 )
-from plugin.framework.html_stripper import escape_prose_angle_brackets
+from plugin.framework.html_stripper import escape_prose_angle_brackets, mask_prose_angle_brackets
 from plugin.framework.uno_context import supports_service
 
 from . import html_export, html_ruby, xhtml_style_postprocess as xhtml_post
@@ -238,6 +238,7 @@ class BlockRecord:
 
     style: str | None = None
     para: str | None = None
+    align: str | None = None
     list_style: str | None = None
     list_restart: int | None = None
     list_id: str | None = None
@@ -261,8 +262,14 @@ class BlockRecord:
         )
 
     def has_attrs(self) -> bool:
-        """True when this block carries any paragraph or list ``data-lo-*`` attribute."""
-        return bool(self.style or self.para) or self.has_list_attrs()
+        """True when this block carries any paragraph, list ``data-lo-*``, or own alignment attribute."""
+        return bool(self.style or self.para or self.align) or self.has_list_attrs()
+
+    def para_css(self) -> str | None:
+        """``para`` plus the block's own alignment. A ``text-align`` in ``para`` wins: the first declaration counts."""
+        if not self.align:
+            return self.para
+        return xhtml_post.add_css(self.para or "", f"text-align:{self.align}")
 
     def merge_from(self, other: BlockRecord) -> None:
         """Merge a child block's attributes into this shared parent slot (child wins when set)."""
@@ -270,6 +277,8 @@ class BlockRecord:
             self.style = other.style
         if other.para is not None:
             self.para = other.para
+        if other.align is not None:
+            self.align = other.align
         if other.list_style is not None:
             self.list_style = other.list_style
         if other.list_restart is not None:
@@ -288,6 +297,12 @@ class BlockRecord:
 
 # Slot tag of the paragraph that text directly in a transparent <div> makes.
 _TEXT_SLOT = "#text"
+# Slot tag of each paragraph after the first that the lines of a <pre> make.
+_PRE_LINE_SLOT = "#pre-line"
+# Line breaks inside <pre>: CR/LF (HTMLParser::GetNextToken, parhtml.cxx) and, before
+# expand_escapes runs (convert_charrefs=False), literal \n sequences that prep_import_html expands.
+_PRE_NL_RE = re.compile(r"\r\n|\r|\n")
+_PRE_NL_WITH_ESCAPE_RE = re.compile(r"\r\n|\r|\n|\\n")
 
 
 @final
@@ -310,6 +325,10 @@ _CONTENT_TAGS: frozenset[str] = frozenset({
 })
 
 
+_ALIGN_VALUES = frozenset({"left", "right", "center", "justify"})
+_TEXT_ALIGN_RE = re.compile(r"(?:^|;)\s*text-align\s*:\s*(left|right|center|justify|start|end)(?![-\w])", re.IGNORECASE)
+
+
 class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
     """Collect data-lo-style and data-lo-para per TOP-LEVEL block (document order) and strip
     the attributes from the HTML, so the StarWriter import sees clean markup and we apply the
@@ -330,13 +349,94 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
         self._open: list[_OpenBlock] = []
         self._box_next: bool = False
         self._box_div_depth: int = 0
+        # Open <pre> state mirroring HTMLParser::FilterPRE (parhtml.cxx) and SwHTMLParser::NextToken
+        # (swhtml.cxx): base slot index, bPre_IgnoreNewPara, whether the current line has content,
+        # and whether a break left a pending empty paragraph that closes without adding a slot.
+        self._pre_slot: int | None = None
+        self._pre_ignore_first: bool = False
+        self._pre_line_has_content: bool = False
+        self._pre_pending_break: bool = False
+        # Content outside any block makes a paragraph that has no slot.
+        self.loose_content: bool = False
 
     def _in_nested_container(self) -> bool:
         return self._table_depth > 0 or self._box_div_depth > 0
 
+    def _in_pre(self) -> bool:
+        return self._pre_slot is not None and not self._in_nested_container()
+
+    def _append_pre_slot(self) -> None:
+        assert self._pre_slot is not None
+        base = self.records[self._pre_slot]
+        # Copy only paragraph-level metadata; copying list_* would number every line of a <pre> inside <li>.
+        self.records.append(
+            BlockRecord(
+                style=base.style,
+                para=base.para,
+                align=base.align,
+                in_list=base.in_list,
+                list_no=base.list_no,
+                filled=True,
+            )
+        )
+        self._on_slot_created(len(self.records) - 1, _PRE_LINE_SLOT, None)
+
+    def _pre_add_content(self) -> None:
+        self._pre_ignore_first = False
+        if self._pre_pending_break:
+            self._append_pre_slot()
+            self._pre_pending_break = False
+        else:
+            self.records[-1].filled = True
+        self._pre_line_has_content = True
+
+    def _pre_break(self, *, is_br: bool) -> None:
+        # FilterPRE (parhtml.cxx:1646-1651, :1812) ignores a leading NEWPARA/LINEBREAK right after <pre>;
+        # SwHTMLParser::NextToken (swhtml.cxx:1510-1519) ignores LINEBREAK on an empty paragraph.
+        if self._pre_ignore_first:
+            self._pre_ignore_first = False
+            return
+        if is_br and not self._pre_line_has_content:
+            return
+        if self._pre_pending_break:
+            self._append_pre_slot()
+        else:
+            self.records[-1].filled = True
+        self._pre_pending_break = True
+        self._pre_line_has_content = False
+
+    def _pre_handle_br(self, raw: str) -> None:
+        self._pre_break(is_br=True)
+        # hold_line_breaks (html_import_prep.py) puts a filler token after a <br> followed by
+        # '<', ' ', or end-of-input, which fills the current <pre> line.
+        after = self.rawdata[self._raw_pos + len(raw) : self._raw_pos + len(raw) + 1]
+        if after in ("", "<", " "):
+            self._pre_add_content()
+
+    def _note_start_tag(self, t: str, raw: str) -> None:
+        if self._in_pre():
+            if t == "br":
+                self._pre_handle_br(raw)
+            elif t in _CONTENT_TAGS:
+                self._pre_add_content()
+            elif t != "table" and t not in xhtml_post.BLOCK_TAGS:
+                self._pre_ignore_first = False
+        elif t in _CONTENT_TAGS:
+            self._mark_filled()
+
+    def _pop_block(self, item: _OpenBlock) -> None:
+        if item.tag == "pre":
+            self._pre_slot = None
+            self._pre_ignore_first = False
+            self._pre_line_has_content = False
+            self._pre_pending_break = False
+        self._on_block_popped(item)
+
     def handle_comment(self, data: str) -> None:
         if data.strip() == "Next 'div' was a 'draw:text-box'.":
             self._box_next = True
+        if self._in_pre():
+            self._pre_ignore_first = False
         super().handle_comment(data)
 
     @staticmethod
@@ -346,6 +446,16 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
     @staticmethod
     def _para_of(attrs: list[tuple[str, str | None]]) -> str | None:
         return dict(attrs).get("data-lo-para")
+
+    @staticmethod
+    def _align_of(tag: str, attrs: list[tuple[str, str | None]]) -> str | None:
+        """Alignment the block sets itself. ``align=`` wins over CSS, as in SwHTMLParser::NewPara and NewHeading (swhtml.cxx)."""
+        own = dict(attrs)
+        align = (own.get("align") or "").strip().lower()
+        if align in _ALIGN_VALUES and (tag in ("p", "div") or tag in _HEADING_TAGS):
+            return align
+        css = _TEXT_ALIGN_RE.findall(own.get("style") or "")
+        return css[-1].lower() if css and tag != "hr" else None
 
     @staticmethod
     def _list_of(attrs: list[tuple[str, str | None]]) -> str | None:
@@ -428,6 +538,7 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
         incoming = BlockRecord(
             style=self._style_of(attrs),
             para=self._para_of(attrs),
+            align=None if self.loose_content else self._align_of(tag, attrs),
             list_style=self._list_of(attrs),
             list_restart=self._list_restart_of(attrs),
             list_id=self._list_id_of(attrs),
@@ -460,12 +571,24 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
         return next((b.slot_index for b in reversed(self._open) if b.slot_index is not None), None)
 
     def _mark_filled(self) -> None:
+        if self._in_nested_container():
+            return
         slot = self._innermost_slot()
-        if slot is not None and not self._in_nested_container():
+        if slot is None:
+            self.loose_content = True
+        else:
             self.records[slot].filled = True
 
     def handle_data(self, data: str) -> None:
         super().handle_data(data)
+        if self._in_pre():
+            pattern = _PRE_NL_RE if self.convert_charrefs else _PRE_NL_WITH_ESCAPE_RE
+            for idx, part in enumerate(pattern.split(data)):
+                if idx > 0:
+                    self._pre_break(is_br=False)
+                if part:
+                    self._pre_add_content()
+            return
         if data.strip(" \t\r\n\f"):
             if self._open and self._innermost_slot() is None and not self._in_nested_container():
                 # Text directly in a transparent <div> makes a paragraph of its own.
@@ -477,16 +600,21 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
 
     def handle_entityref(self, name: str) -> None:
         super().handle_entityref(name)
-        self._mark_filled()
+        if self._in_pre():
+            self._pre_add_content()
+        else:
+            self._mark_filled()
 
     def handle_charref(self, name: str) -> None:
         super().handle_charref(name)
-        self._mark_filled()
+        if self._in_pre():
+            self._pre_add_content()
+        else:
+            self._mark_filled()
 
     def _close_para_level(self) -> None:
         while self._open and self._open[-1].tag in self._PARA_LEVEL:
-            popped = self._open.pop()
-            self._on_block_popped(popped)
+            self._pop_block(self._open.pop())
 
     def _emit_hr(self, attrs: list[tuple[str, str | None]], raw: str) -> None:
         self._close_para_level()
@@ -514,8 +642,7 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
                 self._box_div_depth = 1
                 self._out.append(_strip_data_lo_attrs(raw))
                 return
-        if t in _CONTENT_TAGS:
-            self._mark_filled()
+        self._note_start_tag(t, raw)
         if t == "table":
             self._table_depth += 1
             para = self._para_of(attrs)
@@ -549,6 +676,11 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
         slot_idx = self._slot(t, attrs, in_list=(t == "li" or self._list_depth > 0))
         self._open.append(_OpenBlock(t, False, slot_idx))
         self._out.append(_strip_data_lo_attrs(raw))
+        if t == "pre":
+            self._pre_slot = slot_idx
+            self._pre_ignore_first = True
+            self._pre_line_has_content = False
+            self._pre_pending_break = False
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         raw = self.get_starttag_text() or ("<%s/>" % tag)
@@ -565,8 +697,7 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
             if t == "div":
                 self._out.append(_strip_data_lo_attrs(raw))
                 return
-        if t in _CONTENT_TAGS:
-            self._mark_filled()
+        self._note_start_tag(t, raw)
         if self._table_depth == 0 and t == "hr":
             self._emit_hr(attrs, raw)
         elif self._table_depth == 0 and self._is_block(t, attrs):
@@ -598,15 +729,17 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
             for idx in range(len(self._open) - 1, -1, -1):
                 if self._open[idx].tag == t:
                     for item in reversed(self._open[idx:]):
-                        self._on_block_popped(item)
+                        self._pop_block(item)
                     del self._open[idx:]
                     break
+        elif self._in_pre():
+            self._pre_ignore_first = False
         self._out.append("</%s>" % tag)
 
     def close(self) -> None:
         super().close()
         for item in reversed(self._open):
-            self._on_block_popped(item)
+            self._pop_block(item)
         self._open.clear()
 
 
@@ -632,7 +765,7 @@ class _BlockSlotOffsetFinder(_BlockLoStyleExtractor):
 
     def _insert_offset(self, tag: str) -> int | None:
         raw = self.get_starttag_text() or ""
-        if tag == "hr" or (tag != _TEXT_SLOT and raw.rstrip().endswith("/>")):
+        if tag in ("hr", _PRE_LINE_SLOT) or (tag != _TEXT_SLOT and raw.rstrip().endswith("/>")):
             return None
         lineno, col = self.getpos()
         here = self._line_starts[lineno - 1] + col
@@ -655,10 +788,11 @@ def block_slot_insert_offsets(html: str) -> tuple[list[int | None], bool]:
 
     Each non-``None`` offset points just after the slot's opening tag so a marker can be placed
     inside that block (and moved to its end by ``image_placeholders._move_at_paragraph_markers``).
-    Self-closing or ``<hr>`` slots hold ``None`` so later paragraph indices stay aligned.
+    Self-closing, ``<hr>``, and continuation ``<pre>``-line slots hold ``None`` so later paragraph indices stay aligned.
     """
-    finder = _BlockSlotOffsetFinder(html)
-    finder.feed(html)
+    masked = mask_prose_angle_brackets(html)
+    finder = _BlockSlotOffsetFinder(masked)
+    finder.feed(masked)
     finder.close()
     return finder.offsets, finder.saw_table
 
@@ -991,10 +1125,11 @@ class ExtractedBlockStyles(NamedTuple):
 
     def block_has_attrs(self, idx: int) -> bool:
         """True when top-level block *idx* carries any paragraph or list ``data-lo-*`` attribute."""
-        return self.records[idx].has_attrs()
+        rec = self.records[idx]
+        return bool(rec.style or rec.para) or rec.has_list_attrs()
 
     def has_block_attrs(self) -> bool:
-        """True when any top-level block carries a paragraph or list ``data-lo-*`` attribute."""
+        """True when any top-level block carries a paragraph, list ``data-lo-*``, or own alignment attribute."""
         return any(r.has_attrs() for r in self.records)
 
     def edge_indices(self, *, skip_first: bool = False, skip_last: bool = False) -> frozenset[int]:
@@ -1050,21 +1185,22 @@ def fill_host_styles(records: Sequence[BlockRecord], hosts: Sequence[HostStyle |
 
 
 def extract_block_lo_styles(html: str, *, track_lists: bool = False) -> ExtractedBlockStyles:
-    """Return extracted per-top-level-block style and list attributes with data-lo-* stripped.
+    """Return extracted per-top-level-block style, alignment, and list attributes with data-lo-* stripped.
 
     Drops empty blocks before a non-empty one (StarWriter import makes no paragraph
     for them) and reports their ``data-lo-para`` in ``skipped_para``.
     Short-circuits when *track_lists* is False and none of ``data-lo-style``,
-    ``data-lo-para``, or ``data-lo-list*`` is present in the markup."""
+    ``data-lo-para``, ``data-lo-list*``, or ``align`` is present in the markup."""
     if not html or (
         not track_lists
         and "data-lo-style" not in html
         and "data-lo-para" not in html
         and "data-lo-list" not in html
+        and "align" not in html.lower()
     ):
         return ExtractedBlockStyles(html, [], [])
     ex = _BlockLoStyleExtractor()
-    ex.feed(html)
+    ex.feed(escape_prose_angle_brackets(html))
     ex.close()
     # StarWriter import makes no paragraph for an empty block, so its slot would push every later
     # style one paragraph down. Trailing empty slots have nothing after them to push.
@@ -1180,15 +1316,6 @@ def declared_para_names(*css_lists: Iterable[str | None]) -> list[str]:
     """
     return [name for css_list in css_lists for css in css_list if css for name in _declaration_names(css)]
 
-
-_EXIT_LIST_HEADING_PARA_PROPS = (
-    "ParaAdjust",
-    "ParaBottomMargin",
-    "ParaFirstLineIndent",
-    "ParaLeftMargin",
-    "ParaRightMargin",
-    "ParaTopMargin",
-)
 
 _LIST_POSITION_PROPS = (
     "NumberingStyleName",
@@ -1553,7 +1680,10 @@ def apply_block_lo_styles(
             has_slot = idx < slot_count
             rec = records[idx] if has_slot else _EMPTY_RECORD
             style = rec.style
-            para_css = rec.para
+            # The import keeps a block's own alignment except on the first block, which it joins onto the
+            # target paragraph (SwTextNode::CutImpl, ndtxt.cxx), and on a block restyled below. On other
+            # blocks the imported alignment is already in place.
+            para_css = rec.para_css() if idx == 0 or style else rec.para
             list_style = rec.list_style
             list_restart = rec.list_restart
             list_id = rec.list_id
@@ -1675,8 +1805,7 @@ def apply_block_lo_styles(
                         # SwDoc::DelNumRules (sw/source/core/doc/docnum.cxx:1488-1494) sets
                         # SetCountedInList(false) on outline-level paragraph styles, and UNO
                         # ignores NumberingIsNumber=True (unoobj.cxx:509). Re-applying the style
-                        # via Standard resets RES_PARATR_LIST_ISCOUNTED so chapter numbering returns;
-                        # preserve direct alignment/margins (e.g. <h1 align="center">) across it.
+                        # via Standard resets RES_PARATR_LIST_ISCOUNTED so chapter numbering returns.
                         if (
                             uno_read(lambda: walk_cur.getPropertyValue("NumberingStyleName"), "") == "Outline"
                             and not uno_read(lambda: walk_cur.getPropertyValue("NumberingIsNumber"), True)
@@ -1685,24 +1814,12 @@ def apply_block_lo_styles(
                             if isinstance(prev_style, str) and prev_style and prev_style != "Standard":
                                 cur = text_obj.createTextCursorByRange(walk_cur.getStart())
                                 cur.gotoEndOfParagraph(True)
-                                para_obj = next(iter_elements(cur.createEnumeration()), None)
-                                saved_para = (
-                                    {
-                                        name: para_obj.getPropertyValue(name)
-                                        for name in _EXIT_LIST_HEADING_PARA_PROPS
-                                        if para_obj.getPropertyState(name).value == "DIRECT_VALUE"
-                                    }
-                                    if para_obj is not None
-                                    else {}
-                                )
                                 apply_paragraph_style_preserving_direct_char(
                                     model, cur, "Standard", style_cache=style_cache,
                                 )
                                 apply_paragraph_style_preserving_direct_char(
                                     model, cur, prev_style, style_cache=style_cache,
                                 )
-                                for prop_name, prop_val in saved_para.items():
-                                    cur.setPropertyValue(prop_name, prop_val)
                 except Exception as exc:
                     reraise_if_disposed(exc)
                     log.debug("exit_list: failed to clear inherited numbering", exc_info=True)

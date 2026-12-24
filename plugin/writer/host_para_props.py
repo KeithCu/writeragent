@@ -311,7 +311,7 @@ def restore_host_para_props(
 
     A paragraph whose style differs from the old paragraph's does not regain the old
     paragraph's properties, though stamped attributes it did not ask for are still cleared.
-    A name set by that block's ``data-lo-para`` wins. A centered formula-only paragraph
+    A name set by that block's ``data-lo-para`` or own alignment wins. A centered formula-only paragraph
     keeps its ``ParaAdjust``, like a ``data-lo-para`` name. A direct value already on the new
     paragraph is kept when it differs from the old paragraph's value, from *stamped*, and from
     the paragraph style's value. *stamped* holds the import target's direct
@@ -335,7 +335,7 @@ def restore_host_para_props(
         pairs = [(el, hosts[0] if idx == 0 else unmapped) for idx, el in enumerate(elems)]
     else:
         return
-    block_paras = [r.para for r in html_import_styles.extract_block_lo_styles(content).records]
+    block_paras = [r.para_css() for r in html_import_styles.extract_block_lo_styles(content).records]
     # Layout waits until this batch of paragraph writes ends (SwXTextDocument::lockControllers, unotxdoc.cxx).
     with ControllerLock(model), record_changes.record_changes(model, False):
         para_idx = -1
