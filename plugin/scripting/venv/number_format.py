@@ -278,7 +278,7 @@ def _approx_value(x: float) -> float:
     if x == 0.0 or not math.isfinite(x) or x > 2.0**41:
         return x
     a = abs(x)
-    if a.is_integer() or (a * 2048).is_integer():
+    if float(a).is_integer() or float(a * 2048).is_integer():
         return x
     exp = 14 - math.floor(math.log10(a))
     factor = float(f"1e{abs(exp)}") if abs(exp) <= 308 else 10.0 ** min(abs(exp), 308) * 10.0 ** (abs(exp) - 308)
@@ -297,7 +297,7 @@ def _approx_floor(x: float) -> float:
 def _round(x: float, places: int) -> float:
     """rtl_math_round with RoundingMode_Corrected, for places >= 0."""
     a = abs(x)
-    if not math.isfinite(x) or a >= 2.0**52 or a.is_integer():
+    if not math.isfinite(x) or a >= 2.0**52 or float(a).is_integer():
         return x
     places = min(places, 52 - (math.frexp(a)[1] - 1))
     factor = float(f"1e{places}")

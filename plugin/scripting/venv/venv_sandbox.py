@@ -33,7 +33,7 @@ from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
+    from collections.abc import Callable, Iterable, Iterator
     from plugin.scripting.venv.sandbox_request import SandboxRequest
 
 from plugin.contrib.compiled_python_executor._gates import (
@@ -797,7 +797,7 @@ def _new_executor(
     policy: SandboxPolicy,
 ) -> CompiledPythonExecutor:
     # open must be in static_tools; pass in additional_functions so send_tools keeps it.
-    additional_functions = {"open": open} if policy.files else None
+    additional_functions: dict[str, Callable[..., Any]] | None = {"open": open} if policy.files else None
     # timeout_seconds uses the vendored default until _arm_alarm writes it before each run.
     executor = CompiledPythonExecutor(
         additional_authorized_imports=[],

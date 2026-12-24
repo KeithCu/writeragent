@@ -1048,6 +1048,39 @@ class _WriteErrors:
         raise CalcError(msg) from exc
 
 
+def filtered_copy_note(filtered: int, *, cleared_first_row: bool = False) -> str:
+    """Suffix explaining rows omitted by an active filter during ``copyRange``."""
+    note = (
+        f" {filtered} row(s) left out because a filter hides them; "
+        "call sheet_clear_filter on the whole filtered table (header row included) first to copy all rows."
+    )
+    if cleared_first_row:
+        # ScDocument::GetClipArea (sc/source/core/data/document.cxx) returns at
+        # least one row, so copyRange blanks the first destination row even when
+        # no source rows arrive.
+        note += " The first destination row was cleared."
+    return note
+
+
+def _count_filtered_rows(source_obj: Any, source_ra: Any) -> int:
+    start_row = int(source_ra.StartRow)
+    end_row = int(source_ra.EndRow)
+    # queryVisibleCells() omits rows hidden by either a filter or manual hide
+    # (sc/source/ui/unoobj/cellsuno.cxx:ScCellRangesBase::queryVisibleCells), so
+    # check IsFiltered only in the gaps between the unique visible row spans.
+    spans = sorted({(int(a.StartRow), int(a.EndRow)) for a in source_obj.queryVisibleCells().getRangeAddresses()})
+    sheet_rows: Any = None
+    filtered = 0
+    next_row = start_row
+    for span_start, span_end in [*spans, (end_row + 1, end_row + 1)]:
+        if next_row < span_start:
+            if sheet_rows is None:
+                sheet_rows = source_obj.getSpreadsheet().getRows()
+            filtered += sum(1 for row_idx in range(next_row, span_start) if sheet_rows.getByIndex(row_idx).IsFiltered)
+        next_row = max(next_row, span_end + 1)
+    return filtered
+
+
 class CellManipulator:
     """Manages data writing and style application to cells."""
 
@@ -2381,13 +2414,31 @@ class CellManipulator:
             rows = int(source_ra.EndRow) - int(source_ra.StartRow) + 1
             cols = int(source_ra.EndColumn) - int(source_ra.StartColumn) + 1
 
+            filtered = _count_filtered_rows(source_obj, source_ra)
+
             dest_cell = make_cell_address(dest_ra.Sheet, dest_ra.StartColumn, dest_ra.StartRow)
 
             dest_sheet.copyRange(dest_cell, source_ra)
 
-            msg = f"Copied {rows}×{cols} from {source_str} onto {dest_str}."
-            log.info("%s", msg)
-            return {"message": msg, "rows_copied": rows, "cols_copied": cols}
+            if rows == 1 and filtered == 1:
+                # ScDocument::CopyFromClip tries CopyOneCellFromClip
+                # (sc/source/core/data/document10.cxx) before skipping filtered rows,
+                # so a filtered one-row source copies unless the clip doc has extra
+                # tables or the source is merged. Calc blanks the row before pasting.
+                dest_row = dest_sheet.getCellRangeByPosition(
+                    dest_ra.StartColumn, dest_ra.StartRow, dest_ra.StartColumn + cols - 1, dest_ra.StartRow
+                )
+                if any(dest_row.getFormulaArray()[0]):
+                    filtered = 0
+
+            copied_rows = rows - filtered
+            msg = f"Copied {copied_rows}×{cols} from {source_str} onto {dest_str}."
+            result: dict[str, Any] = {"message": msg, "rows_copied": copied_rows, "cols_copied": cols}
+            if filtered:
+                result["message"] = msg + filtered_copy_note(filtered, cleared_first_row=copied_rows == 0)
+                result["rows_filtered_out"] = filtered
+            log.info("%s", result["message"])
+            return result
         except Exception as e:
             if is_disposal(e) or isinstance(e, WriterAgentException):
                 raise
