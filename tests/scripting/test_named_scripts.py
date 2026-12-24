@@ -318,8 +318,8 @@ def test_doc_hello_function_call():
 
 
 def test_script_library_uses_bound_executor_not_contextvar():
-    """The timeout pool copies context; self._executor is fallback when ContextVar was never set."""
-    from plugin.scripting.named_scripts import ScriptLibrary, _current_executor
+    """The timeout pool copies context; self._executor is fallback when no execute is bound."""
+    from plugin.scripting.named_scripts import ScriptLibrary
     from plugin.scripting.venv.venv_sandbox import _new_executor
 
     code = "def hello():\n    return 'Hello, Keith'\n"
@@ -339,12 +339,8 @@ def test_script_library_uses_bound_executor_not_contextvar():
             }
         raise AssertionError(tool)
 
-    token = _current_executor.set(None)
-    try:
-        with patch("plugin.scripting.named_scripts.call_host_tool", side_effect=fake_rpc):
-            assert lib.hello_writeragent.hello() == "Hello, Keith"
-    finally:
-        _current_executor.reset(token)
+    with patch("plugin.scripting.named_scripts.call_host_tool", side_effect=fake_rpc):
+        assert lib.hello_writeragent.hello() == "Hello, Keith"
 
 
 def test_library_defs_do_not_leak_into_executor_custom_tools():
@@ -361,55 +357,49 @@ def test_library_defs_do_not_leak_into_executor_custom_tools():
 def test_bind_keeps_each_executor_library():
     """A later bind must not retarget a library object another run still holds."""
     from plugin.scripting import writeragent_namespace as ns
-    from plugin.scripting.named_scripts import ScriptLibrary, _current_executor, bind_named_scripts_executor
+    from plugin.scripting.named_scripts import ScriptLibrary, named_scripts_for
     from plugin.scripting.venv.venv_sandbox import _new_executor
 
     code = "def hello():\n    return 'from-a'\n"
     exe_a = _new_executor(build_sandbox_policy())
     exe_b = _new_executor(build_sandbox_policy())
-    token = _current_executor.set(_current_executor.get())
-    try:
-        bind_named_scripts_executor(exe_a)
+    with named_scripts_for(exe_a):
         lib_a = ns.doc
         assert isinstance(lib_a, ScriptLibrary)
         assert lib_a._executor is exe_a
         assert exe_a._named_doc_library is lib_a
-        bind_named_scripts_executor(exe_b)
-        assert ns.doc is exe_b._named_doc_library
-        assert ns.doc is not lib_a
-        assert lib_a._executor is exe_a
-        _current_executor.set(None)
+        with named_scripts_for(exe_b):
+            assert ns.doc is exe_b._named_doc_library
+            assert ns.doc is not lib_a
+            assert lib_a._executor is exe_a
 
-        def fake_rpc(tool: str, **kwargs):
-            if tool == LIST_NAMED_PYTHON_SCRIPTS:
-                return {"user": [], "document": ["hello_writeragent"]}
-            if tool == GET_NAMED_PYTHON_SCRIPT:
-                return {
-                    "unchanged": False,
-                    "hash": script_body_hash(code),
-                    "name": "hello_writeragent",
-                    "origin": "document",
-                    "code": code,
-                }
-            raise AssertionError(tool)
+    def fake_rpc(tool: str, **kwargs):
+        if tool == LIST_NAMED_PYTHON_SCRIPTS:
+            return {"user": [], "document": ["hello_writeragent"]}
+        if tool == GET_NAMED_PYTHON_SCRIPT:
+            return {
+                "unchanged": False,
+                "hash": script_body_hash(code),
+                "name": "hello_writeragent",
+                "origin": "document",
+                "code": code,
+            }
+        raise AssertionError(tool)
 
-        with patch("plugin.scripting.named_scripts.call_host_tool", side_effect=fake_rpc):
-            assert lib_a.hello_writeragent.hello() == "from-a"
-        assert ("document", "hello_writeragent") in exe_a._named_script_cache
-        assert getattr(exe_b, "_named_script_cache", None) in (None, {})
-    finally:
-        _current_executor.reset(token)
+    with patch("plugin.scripting.named_scripts.call_host_tool", side_effect=fake_rpc):
+        assert lib_a.hello_writeragent.hello() == "from-a"
+    assert ("document", "hello_writeragent") in exe_a._named_script_cache
+    assert getattr(exe_b, "_named_script_cache", None) in (None, {})
 
 
 def test_library_lookup_prefers_contextvar_executor():
-    from plugin.scripting.named_scripts import ScriptLibrary, _current_executor
+    from plugin.scripting.named_scripts import ScriptLibrary, _applied_executor
     from plugin.scripting.venv.venv_sandbox import _new_executor
 
     code = "def n():\n    return 'from-context'\n"
     exe_a = _new_executor(build_sandbox_policy())
     exe_b = _new_executor(build_sandbox_policy())
     lib = ScriptLibrary(SCRIPT_ORIGIN_USER, exe_a)
-    token = _current_executor.set(exe_b)
 
     def fake_rpc(tool: str, **kwargs):
         if tool == LIST_NAMED_PYTHON_SCRIPTS:
@@ -424,13 +414,11 @@ def test_library_lookup_prefers_contextvar_executor():
             }
         raise AssertionError(tool)
 
-    try:
+    with _applied_executor(exe_b):
         with patch("plugin.scripting.named_scripts.call_host_tool", side_effect=fake_rpc):
             assert lib.Helpers.n() == "from-context"
-        assert ("user", "Helpers") in exe_b._named_script_cache
-        assert getattr(exe_a, "_named_script_cache", None) in (None, {})
-    finally:
-        _current_executor.reset(token)
+    assert ("user", "Helpers") in exe_b._named_script_cache
+    assert getattr(exe_a, "_named_script_cache", None) in (None, {})
 
 
 def test_attach_binds_librepy_namespace_stub():
@@ -687,44 +675,21 @@ def test_script_library_dir_and_contains():
 
 
 def test_bind_and_reset_named_scripts_executor():
-    # bind_named_scripts_executor returns a token that reset_named_scripts_executor must apply.
-    # Without reset, the ContextVar leaks the executor into later tasks.
-    from plugin.scripting.named_scripts import (
-        _current_executor,
-        bind_named_scripts_executor,
-        reset_named_scripts_executor,
-    )
-
+    """named_scripts_for binds the executor and alias attributes only inside its block."""
     from types import SimpleNamespace
+
+    from plugin.scripting import writeragent_namespace as ns
+    from plugin.scripting.named_scripts import _current_executor, named_scripts_for
 
     sentinel_executor = SimpleNamespace()
-    orig = _current_executor.get()
-    token = bind_named_scripts_executor(sentinel_executor)
-    assert _current_executor.get() is sentinel_executor
-    reset_named_scripts_executor(token)
-    assert _current_executor.get() is orig
-
-
-def test_bind_does_not_leak_context_when_attach_fails(monkeypatch: pytest.MonkeyPatch):
-    """A failed attach must not leave _current_executor set.
-
-    bind sets the ContextVar before attach. The token is returned only on
-    success, so a failed attach must not leave _current_executor set for
-    _run_on_executor's finally to miss.
-    """
-    from types import SimpleNamespace
-
-    from plugin.scripting.named_scripts import _current_executor, bind_named_scripts_executor
-
-    def boom(executor: object) -> None:
-        del executor
-        raise RuntimeError("attach failed")
-
-    monkeypatch.setattr("plugin.scripting.named_scripts.attach_named_script_libraries", boom)
-    orig = _current_executor.get()
-    with pytest.raises(RuntimeError, match="attach failed"):
-        bind_named_scripts_executor(SimpleNamespace())
-    assert _current_executor.get() is orig
+    orig = _current_executor()
+    with named_scripts_for(sentinel_executor):
+        assert _current_executor() is sentinel_executor
+        assert "scripts" in vars(ns)
+        assert "doc" in vars(ns)
+    assert _current_executor() is orig
+    assert "scripts" not in vars(ns)
+    assert "doc" not in vars(ns)
 
 
 def test_extract_library_source_rejects_async_def():

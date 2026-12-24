@@ -1035,6 +1035,8 @@ class _Guards:
                 return replacements[id(_gates._REAL_MODULES[id(value)])][1]
             if isinstance(value, (types.FrameType, types.CodeType)):
                 _refuse(f"Forbidden access to {kind.__name__} object")
+            if isinstance(value, _ENGINE_TYPES) or any(value is engine for engine in _ENGINE_TYPES):
+                _refuse("Forbidden access to the script engine")
             under_policy(_gates.check_safer_result, value, imports)
             if isinstance(value, types.ModuleType):
                 remember(entered, value, value)
@@ -1876,7 +1878,7 @@ class Executor:
     - ``"thread"``: runs each call on a worker thread and stops waiting at the limit (*timeout* or *deadline*); a blocked C call may keep running until ``runner.drain()``.
 
     *deadline* on ``run`` is a ``time.monotonic()`` timestamp that replaces *timeout* for that run.
-    A function given to an executor must not call ``run`` on that executor; run the inner script on
+    A nested or concurrent call to ``run`` on the same executor is refused; run the inner script on
     a second ``Executor`` that shares ``runner``.
     """
 
@@ -1889,6 +1891,7 @@ class Executor:
     state: dict[Any, Any]
     stdout: str
     _script_builtins: dict[str, Any]
+    _running: bool
 
     def __init__(
         self,
@@ -1911,6 +1914,7 @@ class Executor:
         self.state = {"__name__": "__main__"}
         self.stdout = ""
         self._script_builtins = {}
+        self._running = False
 
     def run(
         self,
@@ -1921,14 +1925,19 @@ class Executor:
         deadline: float | None = None,
     ) -> Result:
         """Run *code* in ``self.state`` under ``self.policy`` and return its value and printed text."""
-        if variables:
-            self.state.update(variables)
+        if self._running:
+            raise InterpreterError(
+                "This executor is already running a script. Run the inner script on a second Executor that shares its runner."
+            )
         static_tools: dict[str, Any] = {
             **_gates.BASE_PYTHON_TOOLS,
             **({"open": open} if self.policy.files else {}),
             **self.functions,
         }
         try:
+            self._running = True
+            if variables:
+                self.state.update(variables)
             with applied(self.policy):
                 value = evaluate(
                     code,
@@ -1949,5 +1958,10 @@ class Executor:
             error.user_traceback = exc.user_traceback
             raise error from None
         finally:
+            self._running = False
             self.stdout = str(self.state.pop(_gates._PRINT_OUTPUTS_KEY, ""))
         return Result(value, self.stdout)
+
+
+# A script holding one of these could change its own policy, authorized imports, or limits.
+_ENGINE_TYPES: tuple[type, ...] = (CompiledPythonExecutor, Executor, Runner)

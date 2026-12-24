@@ -120,7 +120,7 @@ _EVENT_KIND: dict[str, int] = {
     ),
     **dict.fromkeys(("ctypes.dlopen", "ctypes.dlsym", "ctypes.dlsym/handle"), _CTYPES),
     **dict.fromkeys(("_thread.start_new_thread", "_thread.start_joinable_thread"), _THREAD),
-    "sys.addaudithook": _AUDIT,
+    **dict.fromkeys(("sys.addaudithook", "sys.remote_exec", "sys.settrace", "sys.setprofile"), _AUDIT),
 }
 # Same wording as _blocked_import_hint in venv_sandbox.py, which is not wrapped in _() either.
 _REASON = {
@@ -129,7 +129,7 @@ _REASON = {
     _NETWORK: "networking is blocked unless 'Allow network access' is on in Settings",
     _CTYPES: "ctypes is blocked in the sandbox",
     _THREAD: "threads not started by threading.Thread are blocked in the sandbox",
-    _AUDIT: "audit hooks are blocked in the sandbox",
+    _AUDIT: "audit hooks, tracing and remote execution are blocked in the sandbox",
 }
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
 

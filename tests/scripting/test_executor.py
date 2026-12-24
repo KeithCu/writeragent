@@ -21,7 +21,7 @@ import time
 import types
 import weakref
 from contextvars import ContextVar
-from typing import Any
+from typing import Any, Literal
 from unittest.mock import patch
 
 import pytest
@@ -1250,20 +1250,31 @@ def test_sys_internals_and_import_star_super(monkeypatch: Any, tmp_path: Any) ->
         sys.modules.pop("_star_super_mod", None)
 
 
-def test_sys_remote_exec_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    if not hasattr(sys, "remote_exec"):
-        # Before Python 3.14 a stand-in with the real function's name and module takes its place.
-        def remote_exec(*_args: Any) -> None:
+@pytest.mark.parametrize(
+    "func_name",
+    [
+        "remote_exec",
+        "_settraceallthreads",
+        "_setprofileallthreads",
+        "_dump_tracelets",
+        "_clear_type_descriptors",
+    ],
+)
+def test_dangerous_sys_function_is_refused(func_name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    if not hasattr(sys, func_name):
+        # Stand in for functions added in newer Python versions with the real function's name and module.
+        def standin(*_args: Any) -> None:
             pass
 
-        remote_exec.__module__ = "sys"
-        monkeypatch.setattr(sys, "remote_exec", remote_exec, raising=False)
+        standin.__name__ = func_name
+        standin.__module__ = "sys"
+        monkeypatch.setattr(sys, func_name, standin, raising=False)
 
     # No arguments, so the real function could only raise TypeError if the gate let it through.
-    for code in ("import sys\nsys.remote_exec()", "from sys import remote_exec\nremote_exec()"):
+    for code in (f"import sys\nsys.{func_name}()", f"from sys import {func_name}\n{func_name}()"):
         res = sandbox_run(code)
         assert res["status"] == "error", (code, res)
-        assert "Forbidden access to function: remote_exec" in res["message"]
+        assert f"Forbidden access to function: {func_name}" in res["message"]
 
 
 def test_abandoned_checked_before_mutation_and_tail_stops() -> None:
@@ -1840,3 +1851,126 @@ def test_mock_patch_of_a_member_of_a_public_plugin_module_is_allowed() -> None:
         sandbox_policy=None,
     )
     assert res["status"] == "ok", res
+
+
+@pytest.mark.parametrize("interrupt", ["none", "thread"])
+def test_nested_run_on_the_same_executor_is_refused(interrupt: Literal["none", "thread"]) -> None:
+    runner = Runner()
+    inner = Executor(runner=runner, interrupt=interrupt)
+    nested_errors: list[str] = []
+
+    def call_same() -> None:
+        try:
+            outer.run("print('inner')", variables={"keep": "clobbered"})
+        except InterpreterError as exc:
+            nested_errors.append(str(exc))
+
+    def call_second() -> tuple[Any, str]:
+        sub = inner.run("print('second')\n2 + 3")
+        return sub.value, sub.stdout
+
+    outer = Executor(
+        functions={"call_same": call_same, "call_second": call_second},
+        runner=runner,
+        interrupt=interrupt,
+    )
+    res = outer.run(
+        "keep = 'outer'\n"
+        "print('before')\n"
+        "call_same()\n"
+        "second = call_second()\n"
+        "print('after')\n"
+        "(keep, second)\n"
+    )
+    assert len(nested_errors) == 1
+    assert "already running" in nested_errors[0]
+    assert res.value == ("outer", (5, "second\n"))
+    assert res.stdout == "before\nafter\n"
+    assert outer.state["keep"] == "outer"
+
+    # A second host thread calling run mid-run is also refused without losing outer stdout.
+    entered = threading.Event()
+    release = threading.Event()
+    thread_errors: list[str] = []
+
+    def wait_host() -> None:
+        entered.set()
+        release.wait(5.0)
+
+    ex = Executor(functions={"wait_host": wait_host}, interrupt=interrupt)
+
+    def concurrent_caller() -> None:
+        entered.wait(5.0)
+        try:
+            ex.run("print('other')", variables={"keep": "clobbered"})
+        except InterpreterError as exc:
+            thread_errors.append(str(exc))
+        finally:
+            release.set()
+
+    t = threading.Thread(target=concurrent_caller)
+    t.start()
+    try:
+        concurrent_res = ex.run("keep = 'mine'\nprint('kept')\nwait_host()\nkeep")
+    finally:
+        release.set()
+        t.join(timeout=5.0)
+        assert not t.is_alive()
+    assert len(thread_errors) == 1
+    assert "already running" in thread_errors[0]
+    assert concurrent_res.value == "mine"
+    assert concurrent_res.stdout == "kept\n"
+
+    # Both executors remain usable after refused calls.
+    follow = outer.run("print('again')\nkeep")
+    assert follow.value == "outer"
+    assert follow.stdout == "again\n"
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "import __main__",
+        "import sys\nresult = sys.modules['__main__']",
+        "import pkgutil\nresult = pkgutil.resolve_name('__main__')",
+        "import inspect\ndef f():\n    return 1\nresult = inspect.getmodule(f)",
+    ],
+    ids=["import", "sys.modules", "resolve_name", "inspect.getmodule"],
+)
+def test_host_main_module_is_refused(code: str) -> None:
+    res = sandbox_run(code)
+    assert res["status"] == "error", (code, res)
+    assert "__main__" in res["message"]
+
+
+def test_script_uses_its_own_main_name_and_classes() -> None:
+    code = (
+        "import typing\n"
+        "class Point:\n"
+        "    x: int = 1\n"
+        "    def value(self):\n"
+        "        return self.x\n"
+        "cls = [Point][0]\n"
+        "hints = typing.get_type_hints(cls)\n"
+        "is_main = (__name__ == '__main__')\n"
+        "result = (is_main, cls.__module__, cls().value(), hints['x'] is int)\n"
+    )
+    res = sandbox_run(code)
+    assert res["status"] == "ok", res
+    assert res["result"] == [True, "__main__", 1, True]
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "import writeragent as wa\nresult = wa.scripts._executor",
+        "import logging.config\nresult = logging.config.BaseConfigurator({}).convert('ext://plugin.contrib.compiled_python_executor.executor.CompiledPythonExecutor')",
+        "import logging.config\nresult = logging.config.BaseConfigurator({}).convert('ext://plugin.contrib.compiled_python_executor.executor.Executor')",
+        "import logging.config\nresult = logging.config.BaseConfigurator({}).convert('ext://plugin.contrib.compiled_python_executor.executor.Runner')",
+    ],
+    ids=["wa.scripts._executor", "ext-CompiledPythonExecutor", "ext-Executor", "ext-Runner"],
+)
+def test_script_cannot_hold_the_engine(code: str) -> None:
+    res = sandbox_run(code)
+    assert res["status"] == "error", (code, res)
+    assert "Forbidden access to the script engine" in res["message"]

@@ -522,6 +522,10 @@ def test_direct_events_from_script_frame_denied(active_script_asker) -> None:
     sys.audit("wa.audit.test_probe")
     assert not seen
 
+    for event in ("sys.remote_exec", "sys.settrace", "sys.setprofile"):
+        with pytest.raises(PermissionError, match="tracing and remote execution"):
+            ask(sys.audit, event)
+
 
 def _host_parse_xml_text(path: str) -> str | None:
     """Non-library, non-script helper frame that sits between a script frame and a stdlib wrapper."""

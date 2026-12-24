@@ -693,10 +693,13 @@ BASE_PYTHON_TOOLS = {
 _DANGEROUS_CALLABLE_DOTTED = tuple(m for m in DANGEROUS_MODULES if "." in m)
 _DANGEROUS_BUILTIN_FUNCTIONS = frozenset({"compile", "eval", "exec", "globals", "locals", "__import__"})
 # addaudithook and setrecursionlimit change the whole worker, which other workbooks share.
-# remote_exec (Python 3.14) runs a file, outside the sandbox, in any process given by pid, the worker included.
+# _settraceallthreads and _setprofileallthreads trace every thread in the worker, _dump_tracelets
+# writes a file, _clear_type_descriptors alters shared types, and remote_exec (Python 3.14) runs
+# a file, outside the sandbox, in any process given by pid, the worker included.
 _DANGEROUS_SYS_FUNCTIONS = frozenset({
     "_getframe", "_current_frames", "settrace", "setprofile", "addaudithook", "setrecursionlimit",
-    "remote_exec",
+    "remote_exec", "_settraceallthreads", "_setprofileallthreads", "_dump_tracelets",
+    "_clear_type_descriptors",
 })
 # Calling these constructs a code, function or cell object, and C code such as map can call them unguarded.
 _DANGEROUS_TYPE_OBJECTS = (CodeType, FunctionType, FrameType, CellType, TracebackType)

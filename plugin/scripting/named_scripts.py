@@ -15,29 +15,35 @@ when session mode is shared.
 from __future__ import annotations
 
 import ast
+import contextlib
 import hashlib
 import keyword
 import logging
 import re
 import sys
-from contextvars import ContextVar
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any
 
+from plugin.contrib.compiled_python_executor.policy import context_store
 from plugin.framework.constants import SCRIPT_ORIGIN_DOCUMENT, SCRIPT_ORIGIN_USER
 from plugin.scripting import host_tool_call, writeragent_namespace
 from plugin.scripting.host_tool_call import call_host_tool
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Generator
+
     from plugin.contrib.compiled_python_executor.executor import CompiledPythonExecutor
 
 log = logging.getLogger(__name__)
 
 _IDENT_NON_ALNUM = re.compile(r"[^0-9A-Za-z]+")
 
-# Bind-thread executor for this execute. The timeout pool copies context, and
-# self._executor is only for a lookup whose ContextVar was never set.
-_current_executor: ContextVar[Any] = ContextVar("named_scripts_executor", default=None)
+# Current executor for this execute, held in a closure store so scripts cannot read or
+# replace it via contextvars. The timeout pool copies context, and self._executor is only
+# for a lookup outside an active execute.
+_current_executor: Callable[[], Any]
+_applied_executor: Callable[[Any], contextlib.AbstractContextManager[None]]
+_current_executor, _applied_executor = context_store("named_scripts_executor", None)
 
 GET_NAMED_PYTHON_SCRIPT = "get_named_python_script"
 LIST_NAMED_PYTHON_SCRIPTS = "list_named_python_scripts"
@@ -266,7 +272,7 @@ def extract_library_source(code: str) -> str:
 
 
 # Caches stamped on the shared executor have two lifetimes:
-# _named_script_checked and _named_script_listing reset on every run in bind_named_scripts_executor;
+# _named_script_checked and _named_script_listing reset on every run in named_scripts_for;
 # _named_script_cache, _named_scripts_library and _named_doc_library persist across runs.
 # The libraries are bound to the alias modules only while a cell runs, and the executor keeps its
 # own library objects across runs.
@@ -342,12 +348,12 @@ class ScriptLibrary:
         self._executor = executor
 
     def _resolve_executor(self) -> Any:
-        """Executor for this lookup: the ContextVar when set, else the executor this library was created for.
+        """Executor for this lookup: the active execute's executor when bound, else this library's executor.
 
         ``writeragent`` is one process-global module, so the library object cannot be the source of truth;
-        the timeout pool copies context, and ``self._executor`` covers a lookup whose ContextVar was never set.
+        the timeout pool copies context, and ``self._executor`` covers a lookup outside an active execute.
         """
-        return _current_executor.get() or self._executor
+        return _current_executor() or self._executor
 
     def _names(self) -> list[str]:
         listing = _executor_slot(
@@ -434,29 +440,21 @@ def attach_named_script_libraries(executor: Any) -> None:
         mod.doc = doc
 
 
-def bind_named_scripts_executor(executor: Any) -> Any:
-    """New execute: re-check hashes; keep module cache on the shared executor.
+@contextlib.contextmanager
+def named_scripts_for(executor: Any) -> Generator[None]:
+    """Bind ``wa.scripts`` / ``wa.doc`` and the active executor for the duration of one execute.
 
-    Returns the ContextVar token so callers can reset it on completion.
-
-    Set the ContextVar only after attach succeeds: a raise in attach then
-    leaves no token for the caller's finally to reset.
+    Resets per-run hash-check and listing caches while keeping the module cache on *executor*.
+    Unbinds ``scripts`` / ``doc`` from the alias modules on exit so they raise the "only available"
+    error between runs and do not keep a finished executor alive through module attributes.
     """
     executor._named_script_checked = set()
     executor._named_script_listing = None
     attach_named_script_libraries(executor)
-    return _current_executor.set(executor)
-
-
-def reset_named_scripts_executor(token: Any) -> None:
-    """Reset the ContextVar and unbind ``scripts`` / ``doc`` from the alias modules.
-
-    Clears the thread-local executor so it is not visible to later code on this
-    thread, ensures ``wa.scripts`` / ``wa.doc`` raise the "only available" error
-    between runs, and avoids keeping a finished executor and its state alive
-    through module attributes.
-    """
-    _current_executor.reset(token)
-    for mod in _library_modules():
-        vars(mod).pop("scripts", None)
-        vars(mod).pop("doc", None)
+    with _applied_executor(executor):
+        try:
+            yield
+        finally:
+            for mod in _library_modules():
+                vars(mod).pop("scripts", None)
+                vars(mod).pop("doc", None)

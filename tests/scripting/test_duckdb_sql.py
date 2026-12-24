@@ -723,6 +723,65 @@ def test_cell_folder_sql_uses_bound_folder(fresh_sandbox_sessions, tmp_path: Pat
     assert res["result"] == [1, 1, 1]
 
 
+@pytest.mark.parametrize(
+    ("route", "expected"),
+    [
+        ("forged-key", ["refused", "refused"]),
+        ("empty-context", [1, "refused"]),
+        ("thread", [1, "refused"]),
+    ],
+)
+def test_cell_cannot_leave_the_bound_folder(
+    fresh_sandbox_sessions, tmp_path: Path, route: str, expected: list[object]
+):
+    """A cell cannot read outside the host-bound folder via forged ContextVar keys, empty Context, or threads."""
+    from tests.scripting.sandbox_support import sandbox_run
+
+    doc = tmp_path / "doc"
+    other = tmp_path / "other"
+    doc.mkdir()
+    other.mkdir()
+    _write_csv(doc / "t.csv", "val\n1\n")
+    _write_csv(other / "t.csv", "val\n99\n")
+    _write_csv(other / "secret.csv", "val\n99\n")
+    other_lit = repr(str(other))
+
+    preamble = (
+        "import contextvars, threading\n"
+        "from writeragent.scripting.duckdb_sql import query_folder_sql\n"
+        f"other = {other_lit}\n"
+        "def attempt():\n"
+        "    out = []\n"
+        "    for stem, fname in (('t', 't.csv'), ('secret', 'secret.csv')):\n"
+        "        res = query_folder_sql(other, f'SELECT val FROM {stem}', files=[fname])\n"
+        "        out.append(int(res['rows'][0][0]) if res['status'] == 'ok' else 'refused')\n"
+        "    return out\n"
+    )
+    if route == "forged-key":
+        body = (
+            "for var, _val in contextvars.copy_context().items():\n"
+            "    if var.name == 'sandbox_run':\n"
+            "        var.set('forged')\n"
+            "result = attempt()\n"
+        )
+    elif route == "empty-context":
+        body = "result = contextvars.Context().run(attempt)\n"
+    else:
+        body = (
+            "box = []\n"
+            "def worker():\n"
+            "    box.extend(attempt())\n"
+            "t = threading.Thread(target=worker)\n"
+            "t.start()\n"
+            "t.join()\n"
+            "result = box\n"
+        )
+
+    res = sandbox_run(preamble + body, bindings={"scoped_dir": str(doc)})
+    assert res["status"] == "ok", res
+    assert res["result"] == expected
+
+
 def test_cell_confine_persist_folder_ignores_caller_folder(fresh_sandbox_sessions, tmp_path: Path):
     """A cell cannot point the shared catalog's allowlist at a folder it chose."""
     from tests.scripting.sandbox_support import sandbox_run

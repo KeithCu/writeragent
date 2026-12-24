@@ -531,4 +531,4 @@ No cloud telemetry required. Suggested signals:
 - `[eng S few]` Close the raw `import duckdb` bypass of the COPY/escape firewall in `=PY()`, and jail persistent sessions on DuckDB older than 1.3. (§ Security and sandbox)
 - `[eng S few]` Decide how a folder that appears after Save re-jails a persistent connection created with no known folder (unsaved `=PY()`, Writer or Draw Run Python Script), which currently keeps external access on (`[4540]`).
 - `[eng S few]` Fix `Save As` to a new folder leaving the `calc:` catalog jailed to the old folder (`[4541]`), and clarify the `MISSING_SCOPED_DIR` message on unsaved documents (`[4542]`).
-- `[eng S few]` Propagate the sandbox `ContextVar` to threads started by a cell (`[4573]`), use one reserved-prefix constant for scratch names (`[4616]`), and switch to an Arrow-only copy once `pyarrow` is in every venv profile (`[4633]`).
+- `[eng S few]` Use one reserved-prefix constant for scratch names (`[4616]`), and switch to an Arrow-only copy once `pyarrow` is in every venv profile (`[4633]`).

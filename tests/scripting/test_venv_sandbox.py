@@ -115,14 +115,15 @@ def test_user_stopped_ends_the_cell_even_if_the_script_catches_exception():
 
 def test_timeout_fallback_keeps_sandbox_session_context(monkeypatch: pytest.MonkeyPatch):
     """Windows / non-main timeout thread must still see the workbook session."""
-    from plugin.scripting.venv.venv_sandbox import current_sandbox_session_id, sandbox_execute_active
+    from plugin.scripting.venv.venv_sandbox import current_sandbox_run
 
     refuse_sigalrm(monkeypatch)
     seen: dict[str, object] = {}
 
     def probe() -> int:
-        seen["sid"] = current_sandbox_session_id()
-        seen["active"] = sandbox_execute_active()
+        run = current_sandbox_run()
+        seen["sid"] = run.session_id
+        seen["active"] = run.active
         return 1
 
     isolated = sandbox_run("result = probe()", bindings={"probe": probe}, timeout_sec=8)
