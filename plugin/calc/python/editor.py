@@ -338,7 +338,7 @@ def _open_python_cell_editor_impl(ctx: Any) -> None:
     # Follow =PY($A$1) into A1 (plain code cell). Do not quote the ref on save.
     if parsed_parts is not None and parsed_parts.code_is_ref:
         try:
-            followed = resolve_code_ref_cell(doc, doc.getCurrentController().getActiveSheet(), parsed_parts.code)
+            followed = resolve_code_ref_cell(doc, cell.getSpreadsheet(), parsed_parts.code)
         except Exception:
             log.debug("python_editor: could not resolve code ref %r", parsed_parts.code, exc_info=True)
             msgbox(ctx, product_display_name(ctx), _("Could not open the code cell {0}.").format(parsed_parts.code))

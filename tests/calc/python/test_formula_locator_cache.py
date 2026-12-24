@@ -18,7 +18,8 @@ from plugin.calc.python.formula_locator_cache import (
     iter_range_formula_texts,
     locate_formula_cell_in_doc,
 )
-from plugin.tests.testing_utils import CalcDocStub, CalcSheetStub
+from plugin.framework.errors import DocumentDisposedError
+from plugin.tests.testing_utils import CalcDocStub, CalcSheetStub, DisposedException
 
 
 def _ctx_with_doc(doc: CalcDocStub):
@@ -351,6 +352,13 @@ def test_locate_formula_with_unquoted_code_ref_missing_sheet_is_none():
     doc = CalcDocStub(sheets=[sheet], url="file:///test_ref_missing.ods")
 
     assert locate_formula_cell_in_doc(doc, "result = 1") is None
+
+
+def test_code_ref_on_disposed_sheet_raises_instead_of_not_matching():
+    sheet = MagicMock()
+    sheet.getCellByPosition.side_effect = DisposedException("gone")
+    with pytest.raises(DocumentDisposedError):
+        is_matching_py_formula("=PY($A$1)", "result = 1", sheet=sheet, doc=MagicMock())
 
 
 def test_locate_formula_quoted_still_works():

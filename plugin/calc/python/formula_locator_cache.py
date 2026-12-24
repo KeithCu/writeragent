@@ -96,11 +96,7 @@ def is_matching_py_formula(formula: str, code_str: str, *, sheet: Any | None = N
         return False
     if parsed.code_is_ref:
         if sheet is not None and parsed.code:
-            try:
-                ref_cell = resolve_code_ref_cell(doc, sheet, parsed.code)
-            except Exception:
-                return False
-            return _code_strings_match(uno_read(ref_cell.getString, ""), code_str)
+            return _code_strings_match(uno_read(lambda: resolve_code_ref_cell(doc, sheet, parsed.code).getString(), None), code_str)
         return False
     return _code_strings_match(parsed.code, code_str)
 
