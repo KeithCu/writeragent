@@ -45,6 +45,7 @@ from plugin.doc.peer_prompt import (
 )
 from plugin.doc.specialized_catalog import (
     FINISH_TOOL_NAME,
+    READ_DELEGATE_TOOL_NAME,
     InnerToolCall,
     READ_ONLY_DOMAINS,
     SHAPES_SUBDOMAIN_OMIT,
@@ -533,7 +534,7 @@ class DelegateToSubagent(ToolBase):
             def tool_call_handler(step: Any) -> None:
                 # Peer delivery is recorded in _CaptureInstructionAdapter.forward from
                 # the tool return, not from this pre-execution call.
-                if domain == "document_research" and step.name == "research_delegate_read" and ctx.chat_append_callback:
+                if domain == "document_research" and step.name == READ_DELEGATE_TOOL_NAME and ctx.chat_append_callback:
                     ctx.chat_append_callback(
                         document_open_step_chat_text(field_from_tool_arguments(step.arguments, "path_or_name"))
                     )

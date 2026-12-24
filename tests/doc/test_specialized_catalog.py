@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from plugin.doc.peer_message import PEER_WORK_TOOL_NAME
+from plugin.doc.peer_message import PEER_RESULT_TOOL_NAME, PEER_WORK_TOOL_NAME
 from plugin.doc.specialized_catalog import (
     FINISH_TOOL_NAME,
     NO_EDIT_TOOL_NOTE,
@@ -122,9 +122,10 @@ def test_apply_inner_outcome_peer_error_with_unfinished_run_is_error() -> None:
     assert result["code"] == "SPECIALIZED_TOOL_ERROR"
 
 
-def test_partition_tool_errors_read_does_not_recover_mutating_tool() -> None:
+@pytest.mark.parametrize(("name", "mutating"), [("write_range", True), (PEER_RESULT_TOOL_NAME, False)])
+def test_partition_tool_errors_read_does_not_recover_other_tools(name: str, mutating: bool) -> None:
     calls = [
-        InnerToolCall("write_range", {"status": "error", "message": "write failed"}, mutating=True),
+        InnerToolCall(name, {"status": "error", "message": "failed"}, mutating=mutating),
         InnerToolCall(READ_DELEGATE_TOOL_NAME, _READ_OK, mutating=False),
         InnerToolCall(FINISH_TOOL_NAME, _FINISH, mutating=False),
     ]

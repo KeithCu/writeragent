@@ -46,7 +46,7 @@ from plugin.framework.log_redaction import redact_log_text
 from plugin.framework.queue_executor import main
 from plugin.framework.send_cancellation import is_cancelled
 from plugin.framework.tool import field_from_tool_arguments, prepare_tool_call
-from plugin.doc.specialized_catalog import InnerToolCall
+from plugin.doc.specialized_catalog import READ_DELEGATE_TOOL_NAME, InnerToolCall
 
 
 # Test patch seam: tests patch plugin.chatbot.smol_agent.get_api_config / get_config.
@@ -576,7 +576,7 @@ def document_open_tool_handler(ctx: ToolContext) -> Callable[[ToolCall], None]:
     chat_append_callback = ctx.chat_append_callback
 
     def tool_call_handler(step: ToolCall) -> None:
-        if step.name == "research_delegate_read" and chat_append_callback:
+        if step.name == READ_DELEGATE_TOOL_NAME and chat_append_callback:
             chat_append_callback(
                 document_open_step_chat_text(field_from_tool_arguments(step.arguments, "path_or_name"))
             )
