@@ -14,7 +14,6 @@ from plugin.calc.address_utils import canonical, format_address, split_sheet_pre
 from plugin.calc.calc_utils import CELL_FLAG_FORMULA
 from plugin.calc.excel_py_convert.convert import cell_meta_key, dag_report_to_meta_payload
 from plugin.calc.excel_py_convert.models import DagCellMeta, DagFormulaItem, find_sheet_ci
-from plugin.calc.excel_py_convert.script_bank import CODE_SHEET_PREFIX
 from plugin.calc.excel_py_convert.to_excel import convert_dag_cells_to_excel
 from plugin.calc.python.formula_edit import CALC_PYTHON_FN, assemble_python_formula, py_formula_or_none
 from plugin.doc.udprops import get_document_property, set_document_property
@@ -69,8 +68,7 @@ def _iter_sheet_formulas(sheet: Any, formula_cells: Any):
 def convert_uno_doc_to_excel(doc: Any) -> ConversionReport:
     """Snapshot DAG ``=PY`` cells from an open Calc doc (UNO) → Excel conversion report.
 
-    Resolves single-cell code references (``py_code_*`` bank cells and other code cells) in memory
-    so scripts export correctly. When ``ExcelPyDagMeta`` udprop is present (set on auto-open), uses
+    Resolves single-cell code references in memory so scripts export correctly. When ``ExcelPyDagMeta`` udprop is present (set on auto-open), uses
     stored ``return_type`` / ``data_args``.
     """
     meta_map = load_dag_meta_from_doc(doc)
@@ -85,10 +83,10 @@ def convert_uno_doc_to_excel(doc: Any) -> ConversionReport:
     sheets_by_name = dict(named_sheets)
 
     def _uno_lookup(sheet_name: str, a1: str) -> str | None:
-        bank_sheet = find_sheet_ci(sheets_by_name, sheet_name)
-        if bank_sheet is None:
+        code_sheet = find_sheet_ci(sheets_by_name, sheet_name)
+        if code_sheet is None:
             return None
-        val = uno_read(lambda: bank_sheet.getCellRangeByName(a1).getString(), "")
+        val = uno_read(lambda: code_sheet.getCellRangeByName(a1).getString(), "")
         return val if val and val.strip() else None
 
     # Higher ceiling than sidebar discovery — export must see every PY cell.
@@ -96,8 +94,6 @@ def convert_uno_doc_to_excel(doc: Any) -> ConversionReport:
     scan_limit_reached = False
 
     for sheet_name, sheet in named_sheets:
-        if sheet_name.startswith(CODE_SHEET_PREFIX):
-            continue
         formula_cells = sheet.queryContentCells(CELL_FLAG_FORMULA)
         if formula_cells is None:
             continue

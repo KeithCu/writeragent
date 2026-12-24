@@ -2,13 +2,12 @@
 """Write Excel OOXML packages for DAG =PY and native Python-in-Excel (_xlws.PY).
 
 Both writers follow the same pipeline: guard -> plan -> ``_patch_cells`` -> ``_write_package``.
-Handles atomic ZIP writes, worksheet XML patching, script bank emission,
+Handles atomic ZIP writes, worksheet XML patching,
 cell/row ordering in sheetData, and spill range clearing.
 """
 
 from __future__ import annotations
 
-import logging
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -19,18 +18,14 @@ from plugin.calc.excel_py_convert.models import find_sheet_ci
 from plugin.calc.excel_py_convert.ooxml_util import (
     CALC_CHAIN_REL_TYPE_SUFFIX,
     CONTENT_TYPES_NS,
-    OFFICE_DOC_REL_NS,
     PACKAGE_REL_NS,
     PYTHON_SCRIPT_REL_TYPE,
     SSML_NS,
-    find_all,
     find_child,
     local_name,
     parse_and_extract_namespaces,
     rewrite_zip,
     serialize_xml_preserving_namespaces,
-    shared_strings,
-    sheet_rels_path,
     workbook_sheets,
     xml_namespace_lock,
 )
@@ -44,37 +39,22 @@ from plugin.calc.excel_py_convert.parse_excel_ooxml import (
     iter_formula_cells,
 )
 from plugin.calc.formula_fill import adjust_a1_formula
-from plugin.calc.excel_py_convert.script_bank import (
-    CODE_SHEET_NOTE,
-    CODE_SHEET_NOTE_CELL,
-    CODE_SHEET_PREFIX,
-    is_py_code_bank_sheet,
-    bank_defined_name_for,
-    collect_script_bank,
-    defined_name_targets_sheet,
-    formula_for_converted_cell,
-)
 from plugin.calc.excel_py_convert.to_excel import (
     assign_script_bank,
     deps_for_xlws_export,
     xlws_py_formula,
 )
+from plugin.calc.python.formula_edit import PyFormula
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
     from plugin.calc.excel_py_convert.models import ConversionReport, ConvertedCell, SheetInfo
-
-log = logging.getLogger(__name__)
 
 _INVALID_XML_CHARS_RE = re.compile(r"[^\x09\x0A\x0D\x20-\uD7FF\uE000-\uFFFD\U00010000-\U0010FFFF]")
 
 
 def _xml_tag(ns: str, name: str) -> str:
     return f"{{{ns}}}{name}"
-
-
-def _defined_name_pairs(wb_root: ET.Element) -> list[tuple[str, str]]:
-    return [((dn.attrib.get("name") or ""), "".join(dn.itertext()).strip()) for dn in find_all(wb_root, "definedName")]
 
 
 def _sheet_lookup(sheets: Sequence[SheetInfo]) -> Callable[[str], SheetInfo | None]:
@@ -132,24 +112,20 @@ def _unshare_groups_touching(ws_root: ET.Element, sheet_title: str, write_addrs:
 def _patch_content_types(
     data: bytes,
     *,
-    drop_parts: set[str] | None = None,
     strip_python: bool = False,
-    add_sheet_parts: Sequence[str] = (),
     ensure_python_scripts: bool = False,
 ) -> bytes:
-    """Remove Overrides for dropped parts/calcChain, add bank sheets, and optionally toggle Python parts."""
+    """Remove the calcChain Override and optionally toggle the Python parts."""
     try:
         root, ns_map = parse_and_extract_namespaces(data)
     except ET.ParseError as exc:
         raise ValueError(f"malformed [Content_Types].xml: {exc}") from exc
-    drop = {p.lstrip("/") for p in drop_parts} if drop_parts else set()
-    drop.add("xl/calcChain.xml")
     changed = False
     for child in list(root):
         if local_name(child.tag) != "Override":
             continue
         part_name = (child.attrib.get("PartName") or "").lstrip("/")
-        if part_name in drop or (
+        if part_name == "xl/calcChain.xml" or (
             strip_python
             and (part_name == "xl/pythonScripts.xml" or part_name.startswith("xl/pythonScripts/"))
         ):
@@ -157,15 +133,6 @@ def _patch_content_types(
             changed = True
     existing = {(c.attrib.get("PartName") or "") for c in root if local_name(c.tag) == "Override"}
     tag = _xml_tag(CONTENT_TYPES_NS, "Override")
-    for part in add_sheet_parts:
-        if part not in existing:
-            ET.SubElement(
-                root,
-                tag,
-                attrib={"PartName": part, "ContentType": "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"},
-            )
-            existing.add(part)
-            changed = True
     if ensure_python_scripts and "/xl/pythonScripts.xml" not in existing:
         ET.SubElement(root, tag, attrib={"PartName": "/xl/pythonScripts.xml", "ContentType": "application/xml"})
         changed = True
@@ -290,7 +257,7 @@ class _WorksheetCellIndex:
 
             # Append when the new row sorts after every existing row and the parent
             # holds only rows (no extLst or other children); otherwise insert at the
-            # sorted position. Appending keeps a new bank column linear in the row count.
+            # sorted position. Appending keeps a run of ascending writes linear in the row count.
             if not self.has_non_row and target_row > self.max_row:
                 self.sheet_data.append(row_el)
                 self.max_row = target_row
@@ -329,7 +296,7 @@ class _WorksheetCellIndex:
 
         # Append when the new cell sorts after every existing cell and the parent
         # holds only cells (no extLst or other children); otherwise insert at the
-        # sorted position. Appending keeps a new bank column linear in the row count.
+        # sorted position. Appending keeps a run of ascending writes linear in the row count.
         if not has_non_c and target_col > max_col:
             row_el.append(cell)
             self.max_col_by_row[row_el] = target_col
@@ -424,7 +391,6 @@ _WORKBOOK_AFTER_CALC_PR = (
     "webPublishObjects",
     "extLst",
 )
-_WORKBOOK_AFTER_DEFINED_NAMES = ("calcPr",) + _WORKBOOK_AFTER_CALC_PR
 
 
 def _ensure_workbook_full_calc_on_load(wb: ET.Element) -> None:
@@ -437,36 +403,12 @@ def _ensure_workbook_full_calc_on_load(wb: ET.Element) -> None:
     _insert_before(wb, calc_pr, _WORKBOOK_AFTER_CALC_PR)
 
 
-def _drop_py_code_sheets_from_workbook(
+def _link_python_scripts(
     wb: ET.Element,
     wb_ns: dict[str, str],
     rels_xml: bytes,
-    drop_rids: set[str],
-    drop_titles: set[str],
 ) -> tuple[bytes, bytes]:
-    """Remove ``py_code_*`` sheet entries and definedNames from workbook.xml + workbook rels."""
-    drop_titles_set = {t.lower() for t in drop_titles}
-    for sheets_el in list(wb):
-        if local_name(sheets_el.tag) != "sheets":
-            continue
-        for sh in list(sheets_el):
-            if local_name(sh.tag) != "sheet":
-                continue
-            title = (sh.attrib.get("name") or "").lower()
-            if title in drop_titles_set:
-                sheets_el.remove(sh)
-
-    for dn_container in list(wb):
-        if local_name(dn_container.tag) != "definedNames":
-            continue
-        for dn in list(dn_container):
-            if local_name(dn.tag) != "definedName":
-                continue
-            name_attr = dn.attrib.get("name", "")
-            val = "".join(dn.itertext()).strip()
-            if any(defined_name_targets_sheet(name_attr, val, t) for t in drop_titles_set):
-                dn_container.remove(dn)
-
+    """Set fullCalcOnLoad, drop the calcChain relationship and make sure the pythonScripts relationship exists; return (workbook.xml, workbook.xml.rels) bytes."""
     _ensure_workbook_full_calc_on_load(wb)
 
     rels, rels_ns = parse_and_extract_namespaces(rels_xml)
@@ -474,9 +416,8 @@ def _drop_py_code_sheets_from_workbook(
     for rel in list(rels):
         if local_name(rel.tag) != "Relationship":
             continue
-        rid = rel.attrib.get("Id") or ""
         rel_type = rel.attrib.get("Type") or ""
-        if rid in drop_rids or rel_type.endswith(CALC_CHAIN_REL_TYPE_SUFFIX):
+        if rel_type.endswith(CALC_CHAIN_REL_TYPE_SUFFIX):
             rels.remove(rel)
 
     has_py_rel = any(local_name(r.tag) == "Relationship" and _is_python_script_rel(r) for r in rels)
@@ -532,7 +473,7 @@ def _unwritten_xlws_cells(
     """Return ``Sheet!A1`` strings for ``_xlws.PY`` cells in *zin* absent from *write_set*."""
     unwritten_cells: list[str] = []
     for sh in sheets:
-        if not sh.part_name or sh.title.startswith(CODE_SHEET_PREFIX):
+        if not sh.part_name:
             continue
         try:
             ws_bytes = zin.read(sh.part_name)
@@ -561,7 +502,7 @@ def _excel_cell_formula(cell: ConvertedCell) -> tuple[str, str]:
 
 def _dag_cell_formula(cell: ConvertedCell) -> tuple[str, str]:
     # OOXML =PY uses comma, not Calc's semicolon.
-    formula = formula_for_converted_cell(cell, separator=",")
+    formula = PyFormula.compose(cell.converted_code, cell.data_args, separator=",")
     if _INVALID_XML_CHARS_RE.search(formula):
         raise ValueError(f"illegal XML character in formula: {formula!r}")
     # No array ref because Calc's =PY spills at run time.
@@ -610,109 +551,6 @@ def _patch_cells(
 
         patched[part] = (root, ns_map)
     return patched
-
-
-def _emit_bank_sheets(
-    zin: zipfile.ZipFile,
-    bank: dict[str, dict[str, str]],
-    find_sheet: Callable[[str], SheetInfo | None],
-    wb_root: ET.Element,
-    rels_root: ET.Element,
-    patched: dict[str, tuple[ET.Element, dict[str, str]]],
-    errors: list[str],
-) -> dict[str, bytes]:
-    """Populate existing or new ``py_code_*`` bank sheets; return new worksheet parts by name."""
-    new_sheet_parts: dict[str, bytes] = {}
-
-    sheets_el = find_child(wb_root, "sheets")
-    sheet_ids = [
-        int(sh.attrib["sheetId"])
-        for sh in (sheets_el if sheets_el is not None else [])
-        if sh.attrib.get("sheetId", "").isdigit()
-    ]
-    next_sheet_id = max(sheet_ids, default=0) + 1
-
-    next_rid_num = _next_rid_num(rels_root)
-
-    all_names = set(zin.namelist())
-    next_sheet_num = 1
-
-    for code_sheet, sheet_bank in sorted(bank.items()):
-        if not sheet_bank:
-            continue
-        existing_sh = find_sheet(code_sheet)
-        if existing_sh is not None:
-            part_name = existing_sh.part_name
-            if part_name in patched:
-                bank_ws_root, bank_ws_ns = patched[part_name]
-            else:
-                bank_ws_root, bank_ws_ns = parse_and_extract_namespaces(zin.read(part_name))
-                patched[part_name] = (bank_ws_root, bank_ws_ns)
-            bank_index = _WorksheetCellIndex(bank_ws_root)
-        else:
-            while f"xl/worksheets/sheet{next_sheet_num}.xml" in all_names or f"xl/worksheets/sheet{next_sheet_num}.xml" in new_sheet_parts:
-                next_sheet_num += 1
-            part_name = f"xl/worksheets/sheet{next_sheet_num}.xml"
-            next_sheet_num += 1
-
-            bank_ws_root = ET.Element(_xml_tag(SSML_NS, "worksheet"))
-            ET.SubElement(bank_ws_root, _xml_tag(SSML_NS, "sheetData"))
-            bank_ws_ns = {"": SSML_NS, "r": OFFICE_DOC_REL_NS}
-            bank_index = _WorksheetCellIndex(bank_ws_root)
-
-            cur_sheet_id = next_sheet_id
-            next_sheet_id += 1
-            cur_rid = f"rId{next_rid_num}"
-            next_rid_num += 1
-
-            if sheets_el is None:
-                sheets_el = ET.SubElement(wb_root, _xml_tag(SSML_NS, "sheets"))
-            r_id_attr = _xml_tag(OFFICE_DOC_REL_NS, "id")
-            sheets_el.append(ET.Element(_xml_tag(SSML_NS, "sheet"), attrib={"name": code_sheet, "sheetId": str(cur_sheet_id), r_id_attr: cur_rid}))
-
-            rels_root.append(ET.Element(_xml_tag(PACKAGE_REL_NS, "Relationship"), attrib={
-                "Id": cur_rid,
-                "Type": f"{OFFICE_DOC_REL_NS}/worksheet",
-                "Target": f"worksheets/{Path(part_name).name}",
-            }))
-
-        # Insert definedName in workbook schema order (before calcPr/etc.).
-        def_name = bank_defined_name_for(code_sheet)
-        dn_container = find_child(wb_root, "definedNames")
-        if dn_container is None:
-            dn_container = ET.Element(_xml_tag(SSML_NS, "definedNames"))
-            _insert_before(wb_root, dn_container, _WORKBOOK_AFTER_DEFINED_NAMES)
-        has_dn = any(
-            local_name(dn.tag) == "definedName" and (dn.attrib.get("name") or "").lower() == def_name.lower()
-            for dn in dn_container
-        )
-        if not has_dn:
-            dn_el = ET.SubElement(dn_container, _xml_tag(SSML_NS, "definedName"), attrib={"name": def_name})
-            dn_el.text = f"'{code_sheet}'!$A$1"
-
-        bank_entries = dict(sheet_bank)
-        if CODE_SHEET_NOTE_CELL not in bank_entries:
-            bank_entries[CODE_SHEET_NOTE_CELL] = CODE_SHEET_NOTE
-
-        sorted_bank_entries = sorted(bank_entries.items(), key=lambda item: row_col_1based(item[0]))
-        for a1, text in sorted_bank_entries:
-            if _INVALID_XML_CHARS_RE.search(text):
-                errors.append(f"{code_sheet}!{a1}: string contains illegal XML character")
-                continue
-            c_el = bank_index.ensure_cell(a1)
-            c_el.attrib["t"] = "inlineStr"
-            for child in list(c_el):
-                c_el.remove(child)
-            is_el = ET.SubElement(c_el, _xml_tag(SSML_NS, "is"))
-            t_el = ET.SubElement(is_el, _xml_tag(SSML_NS, "t"))
-            t_el.text = text
-            if text.startswith((" ", "\t", "\n", "\r")) or text.endswith((" ", "\t", "\n", "\r")):
-                t_el.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
-
-        if existing_sh is None:
-            new_sheet_parts[part_name] = serialize_xml_preserving_namespaces(bank_ws_root, bank_ws_ns)
-
-    return new_sheet_parts
 
 
 def _write_package(
@@ -767,7 +605,7 @@ def write_excel_python_xlsx(source_xlsx: str | Path, report: ConversionReport, o
 
     - Banks ``converted_code`` into ``xl/pythonScripts.xml`` (``xl(%Pn%)`` bodies)
     - Sets each cell to ``_xlfn._xlws.PY(scriptIndex, returnType, deps…)``
-    - Patches ``[Content_Types].xml``; strips Calc ``py_code_*`` sheets from the package
+    - Patches ``[Content_Types].xml``
     """
     source_xlsx = Path(source_xlsx)
     out_path = Path(out_path)
@@ -812,26 +650,9 @@ def write_excel_python_xlsx(source_xlsx: str | Path, report: ConversionReport, o
                 + "\n".join(sorted(unwritten_cells))
             )
 
-        # 2. Bank sheet discovery via defined names / ZZ1 note
         wb_root, wb_ns = parse_and_extract_namespaces(zin.read("xl/workbook.xml"))
-        defined_names = _defined_name_pairs(wb_root)
-        shared_strs = shared_strings(zin)
 
-        code_sheets = [s for s in sheets if s.title.startswith(CODE_SHEET_PREFIX)]
-        drop_parts: set[str] = set()
-        drop_rids: set[str] = set()
-        drop_titles: set[str] = set()
-        for s in code_sheets:
-            if not s.part_name:
-                continue
-            if is_py_code_bank_sheet(zin, s.title, s.part_name, defined_names, shared_strs):
-                drop_parts.add(s.part_name)
-                drop_rids.add(s.rel_id)
-                drop_titles.add(s.title)
-
-        drop_sheet_rels = {sheet_rels_path(p) for p in drop_parts}
-
-        # 3. Pre-parse and patch worksheet roots
+        # 2. Pre-parse and patch worksheet roots
         patched = _patch_cells(zin, by_part, _excel_cell_formula, errors, unshare_raises=True)
 
         if errors:
@@ -839,7 +660,7 @@ def write_excel_python_xlsx(source_xlsx: str | Path, report: ConversionReport, o
 
         scripts_bytes = python_scripts_xml(scripts)
         rels_xml = zin.read("xl/_rels/workbook.xml.rels")
-        wb_xml, rels_xml = _drop_py_code_sheets_from_workbook(wb_root, wb_ns, rels_xml, drop_rids, drop_titles=drop_titles)
+        wb_xml, rels_xml = _link_python_scripts(wb_root, wb_ns, rels_xml)
 
     _write_package(
         source_xlsx,
@@ -850,8 +671,8 @@ def write_excel_python_xlsx(source_xlsx: str | Path, report: ConversionReport, o
             "xl/_rels/workbook.xml.rels": rels_xml,
         },
         patched=patched,
-        drop=lambda name: name in drop_parts or name == "xl/calcChain.xml" or name in drop_sheet_rels,
-        content_types=lambda data: _patch_content_types(data, drop_parts=drop_parts, ensure_python_scripts=True),
+        drop=lambda name: name == "xl/calcChain.xml",
+        content_types=lambda data: _patch_content_types(data, ensure_python_scripts=True),
         strip_python_rels=False,
     )
 
@@ -863,8 +684,7 @@ def write_dag_formulas_xlsx(
 ) -> None:
     """Copy *source_xlsx* and replace successfully converted PY cells with DAG formulas.
 
-    - Parks rewritten Python on visible ``py_code_<Sheet>`` sheets at the **same A1**
-      as each caller when ``len(code) > 1000``; shorter scripts stay inline in ``=PY("…")``.
+    - Writes each script inline as ``=PY("…", ranges)``; code over 1,022 UTF-16 units becomes joined literals (``PyFormula.compose``).
     - OOXML formulas use **comma** separators (not Calc ``;``).
     - Clears the source array/spill ``ref`` range (except the anchor) so old
       cached results do not block the new spill.
@@ -875,10 +695,6 @@ def write_dag_formulas_xlsx(
     out_path = Path(out_path)
     if report.direction != "dag":
         raise ValueError("write_dag_formulas_xlsx requires report.direction == 'dag'")
-
-    bank, bank_warnings = collect_script_bank(report)
-    for w in bank_warnings:
-        log.warning("excel_py convert: %s", w)
 
     errors: list[str] = []
 
@@ -897,47 +713,20 @@ def write_dag_formulas_xlsx(
             by_part.setdefault(sh_info.part_name, []).append(cell)
 
         wb_root, wb_ns = parse_and_extract_namespaces(zin.read("xl/workbook.xml"))
-        rels_root, rels_ns = parse_and_extract_namespaces(zin.read("xl/_rels/workbook.xml.rels"))
-
-        defined_names = _defined_name_pairs(wb_root)
-        shared_strs = shared_strings(zin)
-
-        # Collision check: existing sheet with bank prefix must be a verified script bank sheet.
-        for code_sheet in bank:
-            existing_sh = find_sheet(code_sheet)
-            if existing_sh is not None:
-                if not is_py_code_bank_sheet(zin, existing_sh.title, existing_sh.part_name, defined_names, shared_strs):
-                    raise ValueError(f"Bank sheet collision: existing sheet {code_sheet!r} is not a script bank sheet")
-
         patched = _patch_cells(zin, by_part, _dag_cell_formula, errors, unshare_raises=False)
-        new_sheet_parts = _emit_bank_sheets(zin, bank, find_sheet, wb_root, rels_root, patched, errors)
-
         _ensure_workbook_full_calc_on_load(wb_root)
-
         if errors:
             raise ValueError("write_dag_formulas_xlsx failed:\n" + "\n".join(errors))
-
         wb_bytes = serialize_xml_preserving_namespaces(wb_root, wb_ns)
-        rels_bytes = serialize_xml_preserving_namespaces(rels_root, rels_ns)
-        # Strip calcChain and pythonScripts relationships from workbook.xml.rels.
-        rels_bytes = _strip_rels_python(rels_bytes)
 
     drop_exact = {"xl/calcChain.xml", "xl/pythonScripts.xml"}
 
     _write_package(
         source_xlsx,
         out_path,
-        parts={
-            "xl/workbook.xml": wb_bytes,
-            "xl/_rels/workbook.xml.rels": rels_bytes,
-            **new_sheet_parts,
-        },
+        parts={"xl/workbook.xml": wb_bytes},
         patched=patched,
         drop=lambda name: name in drop_exact or name.startswith("xl/pythonScripts/"),
-        content_types=lambda data: _patch_content_types(
-            data,
-            strip_python=True,
-            add_sheet_parts=[f"/{p}" for p in new_sheet_parts],
-        ),
+        content_types=lambda data: _patch_content_types(data, strip_python=True),
         strip_python_rels=True,
     )
