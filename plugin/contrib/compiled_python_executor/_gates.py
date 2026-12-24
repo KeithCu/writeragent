@@ -49,23 +49,35 @@ from .policy import (
     FILE_OS_NAMES,
     FILE_OS_READ_NAMES,
     FILE_OS_WRITE_NAMES,
+    GATED_ROOTS,
+    Policy,
+    SandboxPolicy,
     active_host,
     active_policy,
+    is_own_module,
 )
 
 logger = logging.getLogger(__name__)
 
 
-class InterpreterError(ValueError):
-    """
-    An error raised when the interpreter cannot evaluate a Python expression, due to syntax error or unsupported
-    operations.
-    """
+class CodeError(Exception):
+    """A script could not be parsed, broke a sandbox rule, failed while running, or ran out of time."""
 
     # WriterAgent local patch (2026-11): the user's frames of a runtime failure in
     # CPython traceback layout, with "<sandbox>" as the only file name. Set by executor.py;
     # empty when the code could not be parsed.
     user_traceback: str = ""
+
+
+class CodeTimeout(CodeError):
+    """A script ran past its time limit."""
+
+
+class InterpreterError(CodeError, ValueError):
+    """
+    An error raised when the interpreter cannot evaluate a Python expression, due to syntax error or unsupported
+    operations.
+    """
 
 
 ERRORS = {
@@ -671,19 +683,12 @@ BASE_PYTHON_TOOLS = {
     "complex": complex,
 }
 
-_CALLABLE_GATE_EXCLUDED_MODULES = ("builtins",)
-_DANGEROUS_CALLABLE_MODULES = (
-    frozenset(m for m in DANGEROUS_MODULES if m not in _CALLABLE_GATE_EXCLUDED_MODULES and "." not in m)
-    | {"os", "socket", "_socket", "shutil", "tempfile", "sqlite3"}
-)
 # The root gate checks only the first name component, so dotted entries like
 # concurrent.interpreters and concurrent.futures.interpreter cannot sit in
-# _DANGEROUS_CALLABLE_MODULES without blocking concurrent.futures.ThreadPoolExecutor.
+# GATED_ROOTS without blocking concurrent.futures.ThreadPoolExecutor.
 # _check_dangerous_value checks these through _is_module_authorized(mod) instead of
 # extras_roots so an extra like concurrent.futures.thread does not open them.
-_DANGEROUS_CALLABLE_DOTTED = tuple(
-    m for m in DANGEROUS_MODULES if m not in _CALLABLE_GATE_EXCLUDED_MODULES and "." in m
-)
+_DANGEROUS_CALLABLE_DOTTED = tuple(m for m in DANGEROUS_MODULES if "." in m)
 _DANGEROUS_BUILTIN_FUNCTIONS = frozenset({"compile", "eval", "exec", "globals", "locals", "__import__"})
 # addaudithook and setrecursionlimit change the whole worker, which other workbooks share.
 _DANGEROUS_SYS_FUNCTIONS = frozenset({
@@ -748,15 +753,16 @@ def _is_path_metadata_callable(module_root: str, fn_name: str) -> bool:
     return False
 
 
+def _extras_roots(policy: SandboxPolicy | Policy, authorized_imports: Sequence[str] | None) -> set[str]:
+    return {entry.split(".", 1)[0] for entry in (*(authorized_imports or ()), *policy.extras)}
+
+
 def _check_dangerous_value(val: Any, authorized_imports: list[str] | None = None) -> None:
     if isinstance(val, ModuleType):
         policy = active_policy()
-        relaxed_roots = policy.relaxed_roots
-        extras_roots = {entry.split(".", 1)[0] for entry in authorized_imports} if authorized_imports else set()
-        for entry in policy.extras:
-            extras_roots.add(entry.split(".", 1)[0])
-        os_allowed = ("os" in relaxed_roots) or ("os" in extras_roots)
-        if val.__name__ == "os" and not isinstance(val, _FileOsProxy) and not os_allowed:
+        extras_roots = _extras_roots(policy, authorized_imports)
+        open_roots = policy.relaxed_roots | extras_roots
+        if val.__name__ == "os" and not isinstance(val, _FileOsProxy) and "os" not in open_roots:
             raise InterpreterError(f"Forbidden access to module: {val.__name__}")
         if val.__name__ == "sys.monitoring" and "sys" not in extras_roots:
             raise InterpreterError(f"Forbidden access to module: {val.__name__}")
@@ -770,19 +776,16 @@ def _check_dangerous_value(val: Any, authorized_imports: list[str] | None = None
         if mod:
             root = mod.split(".")[0]
             policy = active_policy()
-            relaxed_roots = policy.relaxed_roots
-            extras_roots = {entry.split(".", 1)[0] for entry in authorized_imports} if authorized_imports else set()
-            for entry in policy.extras:
-                extras_roots.add(entry.split(".", 1)[0])
+            extras_roots = _extras_roots(policy, authorized_imports)
+            open_roots = policy.relaxed_roots | extras_roots
             if id(val) in _get_os_path_metadata_ids():
                 return
             if _is_path_metadata_callable(root, fn_name):
                 return
-            if root in _DANGEROUS_CALLABLE_MODULES:
+            if root in GATED_ROOTS:
                 # os file functions are posix callables, hence the id set.
                 if (
-                    root not in relaxed_roots
-                    and root not in extras_roots
+                    root not in open_roots
                     and id(val) not in get_file_os_proxy(files=policy.files)[1]
                 ):
                     raise InterpreterError(f"Forbidden access to function: {fn_name}")
@@ -796,19 +799,11 @@ def _check_dangerous_value(val: Any, authorized_imports: list[str] | None = None
                 if "sys" not in extras_roots:
                     raise InterpreterError(f"Forbidden access to function: {fn_name}")
 
-            os_allowed = (
-                ("os" in relaxed_roots)
-                or ("os" in extras_roots)
-                or ("subprocess" in extras_roots)
-                or ("multiprocessing" in extras_roots)
-                or ("pty" in extras_roots)
-            )
-            if not os_allowed:
+            if open_roots.isdisjoint(("os", "subprocess", "multiprocessing", "pty")):
                 # webbrowser spawns a browser process through its own subprocess import.
                 if fn_name in _PROCESS_CALLABLE_NAMES or mod.startswith("concurrent.futures.process") or root == "webbrowser":
                     raise InterpreterError(f"Forbidden access to function: {fn_name}")
-            network_allowed = ("socket" in relaxed_roots) or ("socket" in extras_roots) or ("asyncio" in extras_roots)
-            if not network_allowed:
+            if open_roots.isdisjoint(("socket", "asyncio")):
                 if mod.startswith("asyncio.") and fn_name in _NETWORK_CALLABLE_NAMES:
                     raise InterpreterError(f"Forbidden access to function: {fn_name}")
 
@@ -928,9 +923,16 @@ def timeout(timeout_seconds: Any, on_thread: Callable[[Callable[[], Any], int], 
     return decorator
 
 
-def check_import_authorized(import_to_check: str, authorized_imports: list[str]) -> bool:
-    if not import_to_check:
+def check_import_authorized(import_to_check: str, authorized_imports: Sequence[str]) -> bool:
+    """Whether a script may import *import_to_check*. Every import question of the engine comes here.
+
+    The policy's own rule answers, so an application's host rule has no say over a public ``Executor``.
+    """
+    if not import_to_check or is_own_module(import_to_check):
         return False
+    policy = active_policy()
+    if isinstance(policy, Policy):
+        return policy.allows(import_to_check)
     return active_host().import_authorized(import_to_check, authorized_imports, None)
 
 

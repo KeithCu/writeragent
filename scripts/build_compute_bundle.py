@@ -49,6 +49,7 @@ COMPUTE_PLUGIN_FILES = (
     "plugin/contrib/compiled_python_executor/_validate.py",
     "plugin/contrib/compiled_python_executor/executor.py",
     "plugin/contrib/compiled_python_executor/policy.py",
+    "plugin/contrib/compiled_python_executor/smolagents.py",
     "plugin/doc/__init__.py",
     "plugin/framework/doc_type.py",
     "plugin/framework/__init__.py",

@@ -18,7 +18,7 @@ from plugin.contrib.compiled_python_executor._gates import ALLOWED_DUNDER_ATTRIB
 from plugin.contrib.compiled_python_executor._modules import BASE_BUILTIN_MODULES
 from plugin.contrib.compiled_python_executor import _validate as hot_cache
 from plugin.contrib.compiled_python_executor._validate import get_hot_entry, refused_import, validate_sandbox_ast
-from plugin.contrib.compiled_python_executor.policy import SandboxPolicy, applied
+from plugin.contrib.compiled_python_executor.policy import Allow, Block, Policy, SandboxPolicy, applied
 from tests.scripting.sandbox_support import sandbox_run
 
 
@@ -474,3 +474,24 @@ def test_refused_import_is_none_for_other_refusals(code: str) -> None:
     error = validate_sandbox_ast(ast.parse(code), [])
     assert error is not None
     assert refused_import(error[0]) is None
+
+
+def test_same_source_under_two_import_rules() -> None:
+    """The parse/validation cache keys on Policy so opposite import rules do not share a verdict."""
+    pairs = [
+        (Policy(imports=Allow("fractions")), Policy(imports=Block(extra=["fractions"]))),
+        (Policy(imports=Block(extra=["fractions"])), Policy(imports=Allow("fractions"))),
+        (Policy(imports=Block()), Policy(imports=Allow())),
+        (Policy(imports=Allow()), Policy(imports=Block())),
+    ]
+    code = "import json"
+    for first, second in pairs:
+        hot_cache._cache.clear()
+        for policy in (first, second):
+            with applied(policy):
+                entry = get_hot_entry(code, [])
+            if policy.allows("json"):
+                assert entry.error is None, policy
+            else:
+                assert entry.error is not None
+                assert "Import of json is not allowed on line 1." in entry.error

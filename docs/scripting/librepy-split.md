@@ -261,11 +261,13 @@ A core OXT must **not** register `prompt_addin.py` / `prompt_function.py`. See [
 
 | File | Role |
 |------|------|
-| [`plugin/contrib/compiled_python_executor/executor.py`](../../plugin/contrib/compiled_python_executor/executor.py) | `CompiledPythonExecutor`, the compiled engine |
+| [`plugin/contrib/compiled_python_executor/executor.py`](../../plugin/contrib/compiled_python_executor/executor.py) | `Executor`, `Result`, `Runner`, and WriterAgent's `CompiledPythonExecutor` engine |
+| [`plugin/contrib/compiled_python_executor/policy.py`](../../plugin/contrib/compiled_python_executor/policy.py) | Blocklists, `SandboxPolicy`, `Host`, and public `Policy` / `Allow` / `Block` rules |
+| [`plugin/contrib/compiled_python_executor/smolagents.py`](../../plugin/contrib/compiled_python_executor/smolagents.py) | Public smolagents-compatible `CompiledPythonExecutor` adapter |
 | [`plugin/contrib/compiled_python_executor/_validate.py`](../../plugin/contrib/compiled_python_executor/_validate.py) | Static checks and the parse cache |
-| [`plugin/contrib/compiled_python_executor/_gates.py`](../../plugin/contrib/compiled_python_executor/_gates.py) | Policy functions and runtime support for the engine, derived from smolagents. Local patches: `InterpreterError.user_traceback` and `ExecutionTimeoutError.user_traceback` (user frames for `=PY()` errors and timeouts, chained exceptions); the SIGALRM `timeout()` wrapper drops an alarm that lands while the engine's deadline timeout is being handled, and cancels its alarm before restoring the caller's handler |
-| [`plugin/contrib/compiled_python_executor/_modules.py`](../../plugin/contrib/compiled_python_executor/_modules.py) | `BASE_BUILTIN_MODULES`, `DANGEROUS_MODULES` |
-| [`plugin/contrib/compiled_python_executor/__init__.py`](../../plugin/contrib/compiled_python_executor/__init__.py) | Package; imports nothing |
+| [`plugin/contrib/compiled_python_executor/_gates.py`](../../plugin/contrib/compiled_python_executor/_gates.py) | Policy functions and runtime support for the engine, derived from smolagents. Local patches: `CodeError` / `CodeTimeout` / `InterpreterError.user_traceback` and `ExecutionTimeoutError.user_traceback` (user frames for `=PY()` errors and timeouts, chained exceptions); the SIGALRM `timeout()` wrapper drops an alarm that lands while the engine's deadline timeout is being handled, and cancels its alarm before restoring the caller's handler |
+| [`plugin/contrib/compiled_python_executor/_modules.py`](../../plugin/contrib/compiled_python_executor/_modules.py) | `BASE_BUILTIN_MODULES`, `DANGEROUS_MODULES` (tuples) |
+| [`plugin/contrib/compiled_python_executor/__init__.py`](../../plugin/contrib/compiled_python_executor/__init__.py) | Package; lazy `__getattr__` exports so importing `policy` alone stays cheap |
 | [`plugin/contrib/compiled_python_executor/LICENSE`](../../plugin/contrib/compiled_python_executor/LICENSE) | Apache-2.0 license text for `_gates.py` and `_modules.py` |
 | [`plugin/contrib/__init__.py`](../../plugin/contrib/__init__.py) | Package |
 
@@ -822,7 +824,7 @@ Allowlist: [`scripts/librepy_bundle_paths.py`](../../scripts/librepy_bundle_path
 
 **Venv child:** `venv/worker_harness.py`, `venv/venv_sandbox.py`, `venv/coerce.py`, `venv/__init__.py`
 
-**Script executor:** `contrib/compiled_python_executor/` (`LICENSE`, `__init__.py`, `_gates.py`, `_modules.py`, `_validate.py`, `executor.py`, `policy.py`), `contrib/__init__.py`
+**Script executor:** `contrib/compiled_python_executor/` (`LICENSE`, `__init__.py`, `_gates.py`, `_modules.py`, `_validate.py`, `executor.py`, `policy.py`, `smolagents.py`), `contrib/__init__.py`
 
 **Root:** `plugin/__init__.py`, `plugin/main_core.py`, `plugin/librepy/`
 

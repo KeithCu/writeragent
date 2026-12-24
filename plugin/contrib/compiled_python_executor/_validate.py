@@ -21,8 +21,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-from ._gates import BASE_SYNTAX, PHYSICAL_LINE_END_RE, is_forbidden_dunder_attribute
-from .policy import active_host, active_policy
+from ._gates import BASE_SYNTAX, PHYSICAL_LINE_END_RE, check_import_authorized, is_forbidden_dunder_attribute
+from .policy import Policy, active_policy
 
 _DEFAULT_MAX_ENTRIES = 256
 _MAX_CACHED_SOURCE_CHARS = 65536
@@ -43,9 +43,6 @@ def validate_sandbox_ast(
 
     *extra_syntax* is what the calling engine runs beyond ``BASE_SYNTAX``.
     """
-    effective_blocked = tuple(active_policy().blocked)
-    import_authorized = active_host().import_authorized
-
     for node in ast.walk(module):
         if isinstance(node, (ast.stmt, ast.expr)):
             node_type = type(node)
@@ -65,8 +62,8 @@ def validate_sandbox_ast(
             return f"Decorators are not supported in the sandbox on line {lineno}.", lineno
         if isinstance(node, ast.Import):
             for alias in node.names:
-                # The host's import rule decides here, before the import runs and can load the module.
-                if not import_authorized(alias.name, authorized_imports, effective_blocked):
+                # The active import rule decides here, before the import runs and can load the module.
+                if not check_import_authorized(alias.name, authorized_imports):
                     # Keep the message short. Never leak the blocklist or extras.
                     lineno = node.lineno
                     return f"Import of {alias.name} is not allowed on line {lineno}.", lineno
@@ -76,7 +73,7 @@ def validate_sandbox_ast(
                 lineno = node.lineno
                 return f"Relative imports are not allowed on line {lineno}.", lineno
             module_name = node.module or ""
-            if not import_authorized(module_name, authorized_imports, effective_blocked):
+            if not check_import_authorized(module_name, authorized_imports):
                 # Keep the message short. Never leak the blocklist or extras.
                 lineno = node.lineno
                 return f"Import from {module_name} is not allowed on line {lineno}.", lineno
@@ -100,7 +97,7 @@ class HotEntry:
 
 
 _lock = threading.Lock()
-_cache: OrderedDict[str, HotEntry] = OrderedDict()
+_cache: OrderedDict[tuple[str, Policy | None], HotEntry] = OrderedDict()
 
 
 @functools.cache
@@ -119,18 +116,18 @@ def _cache_key(
     code: str,
     authorized_imports: Sequence[str],
     extra_syntax: frozenset[type[ast.stmt]] = frozenset(),
-) -> str:
-    blocked = active_policy().blocked
+) -> tuple[str, Policy | None]:
+    policy = active_policy()
     material = (
         code
         + "\0"
         + _fingerprint(tuple(authorized_imports))
         + "\0"
-        + _fingerprint(tuple(blocked))
+        + _fingerprint(tuple(policy.blocked))
         + "\0"
         + _fingerprint(tuple(node_type.__name__ for node_type in extra_syntax))
     )
-    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+    return hashlib.sha256(material.encode("utf-8")).hexdigest(), policy if isinstance(policy, Policy) else None
 
 
 _LINE_NUMBER_RE = re.compile(r" on line (\d+)\.")

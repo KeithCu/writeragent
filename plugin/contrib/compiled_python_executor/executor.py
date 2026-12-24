@@ -25,6 +25,7 @@ from __future__ import annotations
 import ast
 import builtins
 import contextlib
+import dataclasses
 import functools
 import importlib.abc
 import importlib.machinery
@@ -44,16 +45,19 @@ from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from contextvars import copy_context
-from typing import TYPE_CHECKING, Any, NoReturn, final
+from typing import TYPE_CHECKING, Any, Literal, NoReturn, final
 
 from . import _gates
-from ._gates import ExecutionTimeoutError, InterpreterError, truncate_content
+from ._gates import CodeTimeout, ExecutionTimeoutError, InterpreterError, truncate_content
 from ._modules import BASE_BUILTIN_MODULES
 from ._validate import _MAX_CACHED_SOURCE_CHARS, get_hot_entry, rejection_lineno
-from .policy import SandboxPolicy, active_host, active_policy, applied
+from .policy import Policy, SandboxPolicy, active_host, active_policy, applied
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Iterable, Iterator
+    from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
+
+Interrupt = Literal["none", "signal", "thread"]
+_INTERRUPTS = frozenset({"none", "signal", "thread"})
 
 # A script cannot know this text, so none of its own string constants is taken for a guard.
 _PLACEHOLDER = f"\0{uuid.uuid4().hex}:"
@@ -702,7 +706,11 @@ class Runner:
     ) -> None:
         """Start a run on this thread. ``end`` has to follow, however the run goes."""
         self.thread_ident = threading.get_ident()
-        self.limit_message = f"Code execution exceeded the maximum execution time of {timeout_seconds} seconds"
+        self.limit_message = (
+            "Code execution ran past its deadline"
+            if timeout_seconds is None
+            else f"Code execution exceeded the maximum execution time of {timeout_seconds} seconds"
+        )
         with self._changed:
             self._deadline = None
             if deadline is None and timeout_seconds is not None:
@@ -820,7 +828,7 @@ class Runner:
         self._guard_sets.move_to_end(key)
         return guards
 
-    def call_on_thread(self, func: Callable[[], Any], timeout_seconds: int) -> Any:
+    def call_on_thread(self, func: Callable[[], Any], timeout_seconds: float) -> Any:
         """Call *func* on another thread and return its result, for when no alarm can be installed.
 
         The thread runs in a copy of the caller's context, so the policy and the embedding application's
@@ -872,6 +880,29 @@ class Runner:
 
 
 @final
+class _ToolObject:
+    """A tool that is an object, such as a smolagents ``Tool``: a call is checked, and every other attribute is the tool's.
+
+    The slots have dunder names, which a script may not read, so it cannot take the tool out unchecked.
+    """
+
+    __slots__ = ("__checked__", "__tool__", "__weakref__")  # pyright: ignore[reportUninitializedInstanceVariable]  (__weakref__ is CPython's)
+
+    def __init__(self, checked: Callable[..., Any], tool: Any) -> None:
+        self.__checked__ = checked
+        self.__tool__ = tool
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self.__checked__(*args, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.__tool__, name)
+
+
+_FUNCTION_TYPES = (types.FunctionType, types.BuiltinFunctionType, types.MethodType, functools.partial)
+
+
+@final
 class _Guards:
     """The guard functions for one policy, with the verdicts they remember.
 
@@ -916,15 +947,27 @@ class _Guards:
                 stop()
             return check(callee(tool)(*args, **kwargs))
 
-        self._unchecked_tools[id(checked)] = tool
-        self._adapted[id(checked)] = checked
-        return checked
+        given: Callable[..., Any] = checked if isinstance(tool, _FUNCTION_TYPES) else _ToolObject(checked, tool)
+        self._unchecked_tools[id(given)] = tool
+        self._adapted[id(given)] = given
+        return given
 
     def _make_guards(self) -> dict[str, Any]:
         # Closures over local names: every script step goes through these, and a local is the fastest lookup.
         run = self._run
         imports = self._imports
         static_tools = self._static_tools
+        policy = active_policy()
+
+        def under_policy(func: Callable[..., Any], *args: Any) -> Any:
+            """Call *func* under the ``Policy`` of these guards, also in a thread that the script started.
+
+            Such a thread has an empty context, where the default policy asks the host's rule.
+            """
+            if not isinstance(policy, Policy):
+                return func(*args)
+            with applied(policy):
+                return func(*args)
         safe_types: set[type] = set(_SAFE_TYPES)
         methods: set[tuple[Any, ...]] = set(_PLAIN_METHODS)
         # The pairs for which reading the name from an instance always gives that same method: the type
@@ -967,7 +1010,7 @@ class _Guards:
                 if "__builtins__" in value or "__build_class__" in value:
                     _refuse("Forbidden access to module namespace")
                 if "__spec__" in value:
-                    _gates.check_safer_result(value, imports)
+                    under_policy(_gates.check_safer_result, value, imports)
                 return value
             if kind is function_type and is_script_function(value):
                 return value
@@ -982,7 +1025,7 @@ class _Guards:
                 return replacements[id(_gates._REAL_MODULES[id(value)])][1]
             if isinstance(value, (types.FrameType, types.CodeType)):
                 _refuse(f"Forbidden access to {kind.__name__} object")
-            _gates.check_safer_result(value, imports)
+            under_policy(_gates.check_safer_result, value, imports)
             if isinstance(value, types.ModuleType):
                 remember(entered, value, value)
                 return value
@@ -1300,7 +1343,7 @@ class _Guards:
 
         def run_import(node: ast.Import | ast.ImportFrom) -> dict[str, Any]:
             names: dict[str, Any] = {}
-            _gates.evaluate_import(node, names, imports, static_tools)
+            under_policy(_gates.evaluate_import, node, names, imports, static_tools)
             return names
 
         def import_(name: str, asname: str | None, target: str) -> Any:
@@ -1575,12 +1618,13 @@ def evaluate(
     state: dict[Any, Any],
     authorized_imports: list[str],
     max_print_outputs_length: int = _gates.DEFAULT_MAX_LEN_OUTPUT,
-    timeout_seconds: int | None = _gates.MAX_EXECUTION_TIME_SECONDS,
+    timeout_seconds: float | None = _gates.MAX_EXECUTION_TIME_SECONDS,
     filename: str = _gates.USER_CODE_FILE,
     script_builtins: dict[str, Any] | None = None,
     deadline: float | None = None,
     *,
     runner: Runner,
+    interrupt: Interrupt = "signal",
 ) -> Any:
     """Run *code* in *state* on *runner*, under the active policy, and return its value.
 
@@ -1619,9 +1663,9 @@ def evaluate(
             runner.begin(
                 timeout_seconds,
                 deadline=deadline,
-                watchdog_delay=0.0 if deadline is not None else _WATCHDOG_DELAY_SEC,
+                watchdog_delay=0.0 if deadline is not None or interrupt == "none" else _WATCHDOG_DELAY_SEC,
             )
-            if timeout_seconds is not None and threading.current_thread() is threading.main_thread():
+            if interrupt == "signal" and timeout_seconds is not None and threading.current_thread() is threading.main_thread():
                 _repeat_alarm(runner)
         runner.value, runner.state = None, state
         state["__builtins__"] = script_builtins
@@ -1665,7 +1709,12 @@ def evaluate(
     if in_a_cell:
         return run()
     printing = len(_gates._get_print_stack())
-    limited = run if timeout_seconds is None else _gates.timeout(timeout_seconds, runner.call_on_thread)(run)
+    if timeout_seconds is None or interrupt == "none":
+        limited: Callable[[], Any] = run
+    elif interrupt == "thread":
+        limited = functools.partial(runner.call_on_thread, run, timeout_seconds)
+    else:
+        limited = _gates.timeout(timeout_seconds, runner.call_on_thread)(run)
     try:
         return limited()
     except ExecutionTimeoutError as exc:
@@ -1687,7 +1736,10 @@ def evaluate(
 
 @final
 class CompiledPythonExecutor:
-    """Runs scripts under the sandbox policy and keeps their names in ``state`` from one run to the next.
+    """WriterAgent's engine executor: blocklist ``SandboxPolicy``, process-wide ``Host`` import rule, and engine exceptions.
+
+    The package's public ``CompiledPythonExecutor`` (the smolagents adapter, allowlist-by-default) lives in
+    ``smolagents.py`` and is what the package root exports.
 
     *additional_authorized_imports* names modules a script may import although the policy blocks them.
     *additional_functions* are callables a script sees next to the base tools and cannot rebind.
@@ -1695,7 +1747,7 @@ class CompiledPythonExecutor:
     *policy* is in force while a script runs and inside ``time_limited``; None means the strict one.
     *runner* holds the deadline. Executors whose functions call each other should share one; None makes a private one.
 
-    The ``final_answer`` tool of smolagents' agents is not supported; ``=PY()`` scripts have none.
+    The ``final_answer`` tool of smolagents' agents is not supported here; ``=PY()`` scripts have none.
     """
 
     def __init__(
@@ -1759,3 +1811,90 @@ class CompiledPythonExecutor:
         """Run script code that is called outside a run under this executor's policy, for at most *seconds*."""
         with applied(self.policy), self.runner.time_limited(seconds):
             yield
+
+
+@dataclasses.dataclass(frozen=True)
+class Result:
+    """What a run gave: the value of its last statement and what it printed."""
+
+    value: Any
+    stdout: str
+
+
+class Executor:
+    """Runs Python scripts as compiled code under a ``Policy`` and keeps their names in ``state`` across runs.
+
+    *interrupt* chooses how a time limit stops a script:
+    - ``"none"`` (default): deadline flag checked at loop, function, statement and tool boundaries; leaves ``SIGALRM`` alone and works on any thread.
+    - ``"signal"``: arms ``SIGALRM`` on the main thread (falls back to a worker thread elsewhere); requires whole seconds >= 1.
+    - ``"thread"``: runs each call on a worker thread and stops waiting at the limit; a blocked C call may keep running until ``runner.drain()``.
+
+    *deadline* on ``run`` is a ``time.monotonic()`` timestamp that replaces *timeout* for that run.
+    """
+
+    policy: Policy
+    functions: dict[str, Callable[..., Any]]
+    timeout: float | None
+    interrupt: Interrupt
+    runner: Runner
+    max_stdout: int
+    state: dict[Any, Any]
+    stdout: str
+    _script_builtins: dict[str, Any]
+
+    def __init__(
+        self,
+        *,
+        policy: Policy | None = None,
+        functions: Mapping[str, Callable[..., Any]] | None = None,
+        timeout: float | None = _gates.MAX_EXECUTION_TIME_SECONDS,
+        interrupt: Interrupt = "none",
+        runner: Runner | None = None,
+        max_stdout: int = _gates.DEFAULT_MAX_LEN_OUTPUT,
+    ) -> None:
+        if interrupt not in _INTERRUPTS:
+            raise ValueError(f"Unknown interrupt mode: {interrupt!r}. Expected 'none', 'signal', or 'thread'.")
+        self.policy = Policy() if policy is None else policy
+        self.functions = dict(functions) if functions is not None else {}
+        self.timeout = timeout
+        self.interrupt = interrupt
+        self.runner = Runner() if runner is None else runner
+        self.max_stdout = max_stdout
+        self.state = {"__name__": "__main__"}
+        self.stdout = ""
+        self._script_builtins = {}
+
+    def run(
+        self,
+        code: str,
+        *,
+        variables: Mapping[str, Any] | None = None,
+        filename: str = _gates.USER_CODE_FILE,
+        deadline: float | None = None,
+    ) -> Result:
+        """Run *code* in ``self.state`` under ``self.policy`` and return its value and printed text."""
+        if variables:
+            self.state.update(variables)
+        try:
+            with applied(self.policy):
+                value = evaluate(
+                    code,
+                    static_tools={**_gates.BASE_PYTHON_TOOLS, **self.functions},
+                    custom_tools={},
+                    state=self.state,
+                    authorized_imports=[],
+                    max_print_outputs_length=self.max_stdout,
+                    timeout_seconds=None if deadline is not None else self.timeout,
+                    filename=filename,
+                    script_builtins=self._script_builtins,
+                    deadline=deadline,
+                    runner=self.runner,
+                    interrupt=self.interrupt,
+                )
+        except ExecutionTimeoutError as exc:
+            error = CodeTimeout(str(exc))
+            error.user_traceback = exc.user_traceback
+            raise error from None
+        finally:
+            self.stdout = str(self.state.pop(_gates._PRINT_OUTPUTS_KEY, ""))
+        return Result(value, self.stdout)

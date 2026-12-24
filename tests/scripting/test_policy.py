@@ -9,9 +9,12 @@
 
 from __future__ import annotations
 
+from plugin.contrib.compiled_python_executor import Executor
 from plugin.contrib.compiled_python_executor.policy import (
     FILE_BLOCKED_MODULES,
     NETWORK_BLOCKED_MODULES,
+    Allow,
+    Policy,
     SandboxPolicy,
     applied,
     build_sandbox_policy,
@@ -111,3 +114,30 @@ def test_default_import_authorized_extras_win_then_the_blocklist_decides() -> No
     with applied(SandboxPolicy(network=True)):
         assert default_import_authorized("socket") is True
     assert default_import_authorized("socket") is False
+
+
+def test_allow_follows_upstream_rules() -> None:
+    """Allow matches smolagents' wildcard and parent-coverage semantics."""
+    cases = [
+        (Allow(), "math", True),
+        (Allow(), "collections.abc", True),
+        (Allow(), "json", False),
+        (Allow("numpy"), "numpy", True),
+        (Allow("numpy"), "numpy.random", False),
+        (Allow("numpy.random"), "numpy", True),
+        (Allow("numpy.random"), "numpy.random", True),
+        (Allow("numpy.*"), "numpy", True),
+        (Allow("numpy.*"), "numpy.random.mtrand", True),
+        (Allow("a.*.c"), "a", True),
+        (Allow("a.*.c"), "a.b.c", True),
+        (Allow("a.*.c"), "x.b.c", False),
+        (Allow("*"), "subprocess", True),
+    ]
+    for rule, name, expected in cases:
+        assert rule.allows(name) is expected, (rule, name)
+
+
+def test_switch_opens_its_modules_and_calls() -> None:
+    """A Policy capability switch allows its modules and C-extension callables (like _socket)."""
+    result = Executor(policy=Policy(network=True)).run("import socket\ncallable(socket.gethostname)")
+    assert result.value is True

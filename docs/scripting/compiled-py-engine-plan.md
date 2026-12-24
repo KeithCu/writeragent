@@ -226,6 +226,36 @@ imports nothing from WriterAgent: `plugin/scripting/sandbox_imports.py` installs
 WriterAgent's import rule, module aliases and disposal check.
 `COMPUTE_PLUGIN_FILES` in `scripts/build_compute_bundle.py` ships it to the compute service.
 
+## Public API
+
+`plugin/contrib/compiled_python_executor/__init__.py` lazily exports the standalone public API so
+that importing `.policy` alone still loads only `policy` and `_modules`:
+
+- **`Executor`**, **`Result`**, **`Runner`** (`executor.py`): `Executor(policy=..., functions=..., timeout=..., interrupt="none", runner=..., max_stdout=...)` runs scripts via `run(code, *, variables=..., filename=..., deadline=...) -> Result(value, stdout)`. `state` persists across runs; `stdout` holds captured prints even after a failure or timeout. `deadline` is a `time.monotonic()` timestamp that replaces `timeout` for that run.
+- **`Policy`**, **`Allow`**, **`Block`** (`policy.py`): `Policy(imports=Allow(), files=False, network=False, process=False)` replaces the host's import rule with its own `ImportRule` (which must be hashable and stable across calls).
+  - `Allow(*names)` allows only `BASE_BUILTIN_MODULES` and *names* using smolagents wildcard rules (`"numpy.*"` opens submodules, `"numpy"` alone does not, `"numpy.random"` also covers its parent `"numpy"`, `"*"` opens all modules).
+  - `Block(*names, extra=())` allows everything except the default blocklist plus *names*, with *extra* winning over both.
+  - Turning on `files`, `network`, or `process` also allows the modules for that capability and relaxes their call gates (including C-extension twins like `_socket`).
+- **`CodeError`**, **`CodeTimeout`** (`_gates.py`): `CodeError` is the base `Exception` for script failures (`InterpreterError` subclasses `CodeError` and `ValueError`; `CodeTimeout` subclasses `CodeError` and carries `user_traceback`).
+- **`CompiledPythonExecutor`** (`smolagents.py`): the package's exported smolagents `CodeAgent` adapter. It wraps `Executor` with `Policy(imports=Allow(*additional_authorized_imports))`, intercepts `final_answer` as a terminal `CodeOutput(..., is_final_answer=True)`, exposes `state["_print_outputs"]` even after errors/timeouts, and preserves attributes on callable tool objects. WriterAgent's own blocklist class of the same name remains in `executor.py`.
+
+### Interrupt modes
+
+- **`"none"` (default on `Executor`)**: uses only the daemon watchdog flag checked at loop, function, statement, and tool boundaries. Leaves `SIGALRM` untouched and works with fractional timeouts on any thread.
+- **`"signal"` (default on `evaluate` / WriterAgent)**: arms `SIGALRM` on the main thread (falling back to a worker thread elsewhere); requires whole seconds >= 1 (`1.5` raises `TypeError`).
+- **`"thread"`**: runs each script on a worker thread and stops waiting at the limit. A blocked C call can outlive the timeout; the next run is refused until `runner.drain()` sees it exit.
+
+### Self-import rule and edge cases
+
+- **Self-import refusal:** scripts can never import or hold the executor package under any rule (`Allow("*")`, `Block(extra=...)`, or WriterAgent's "Extra modules"), and `BASE_BUILTIN_MODULES` / `DANGEROUS_MODULES` are immutable tuples.
+- `Allow("os")` exposes the real `os` module, while `os.path.join` also requires `"posixpath"` (or `"ntpath"` on Windows) because module values are checked by their real name.
+- `eval`, `exec`, and dangerous `sys` functions (`sys._getframe`, `sys.settrace`, `sys.monitoring`, etc.) stay refused under every `Policy` import rule, including `Allow("*")`.
+- The smolagents adapter keeps `files=False`, so `io.open` and `pathlib` file reads stay refused even with `["*"]`.
+- A custom `ImportRule` implementing only `allows(name)` works, but opens no callable gate unless it also exposes `roots`.
+- `Policy(process=True)` allows `subprocess`, `multiprocessing`, and `pty`; `os` still requires an entry in `Allow(...)` (and gives the real `os`, which can write files).
+- Constructors do not check whether listed modules are installed; missing modules fail at the script's import line.
+- Inside WriterAgent's process, the installed `Host`'s `passthrough` and `name_hints` still apply to public `Executor` instances.
+
 ## Steps
 
 Each step is one PR, stacked on the one before.

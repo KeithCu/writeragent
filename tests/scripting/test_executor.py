@@ -24,7 +24,7 @@ from unittest.mock import patch
 
 import pytest
 
-from plugin.contrib.compiled_python_executor import _gates
+from plugin.contrib.compiled_python_executor import Allow, CodeError, CodeTimeout, Executor, Policy, Result, _gates
 from plugin.contrib.compiled_python_executor._gates import ExecutionTimeoutError, InterpreterError
 from plugin.contrib.compiled_python_executor import executor as engine
 from plugin.contrib.compiled_python_executor.executor import CompiledPythonExecutor, Runner
@@ -1634,3 +1634,72 @@ def test_thread_pool_executor_still_works() -> None:
     )
     assert res_tpe["status"] == "ok", res_tpe
     assert res_tpe["result"] == 3
+
+
+def test_run_returns_value_and_stdout_and_keeps_state() -> None:
+    ex = Executor()
+    first = ex.run("print('hello')\nx = base + 1\nx", variables={"base": 41})
+    assert first == Result(value=42, stdout="hello\n")
+    second = ex.run("x * 2")
+    assert second == Result(value=84, stdout="")
+    assert ex.state["x"] == 42
+
+
+def test_code_timeout_carries_the_user_traceback() -> None:
+    ex = Executor(timeout=0.1)
+    with pytest.raises(CodeTimeout) as exc_info:
+        ex.run("def spin():\n    while True:\n        pass\nspin()")
+    assert isinstance(exc_info.value, CodeError)
+    assert "spin" in exc_info.value.user_traceback
+    assert "<sandbox>" in exc_info.value.user_traceback
+
+    with pytest.raises(CodeTimeout, match="ran past its deadline"):
+        ex.run("while True:\n    pass", deadline=time.monotonic() + 0.05)
+
+
+def test_thread_mode_leaves_a_stuck_script_and_refuses_the_next() -> None:
+    release = threading.Event()
+    runner = Runner(drain_on_timeout=False)
+    ex = Executor(functions={"block": release.wait}, timeout=0.1, interrupt="thread", runner=runner)
+    try:
+        with pytest.raises(CodeTimeout):
+            ex.run("block()")
+        with pytest.raises(CodeError, match="still running"):
+            ex.run("1 + 1")
+    finally:
+        release.set()
+        assert runner.drain() is False
+    assert ex.run("1 + 1").value == 2
+
+
+def test_default_mode_leaves_sigalrm_alone() -> None:
+    if not hasattr(signal, "SIGALRM"):
+        pytest.skip("SIGALRM unavailable")
+    before = signal.getsignal(signal.SIGALRM)
+    seen: list[Any] = []
+
+    def check_handler() -> None:
+        seen.append(signal.getsignal(signal.SIGALRM))
+
+    Executor(functions={"check_handler": check_handler}, timeout=5).run("check_handler()")
+    assert seen == [before]
+
+
+def test_allow_list_holds_in_a_thread_of_the_script() -> None:
+    importlib.import_module("email.utils")
+    ex = Executor(policy=Policy(imports=Allow("threading", "email")))
+    res = ex.run(
+        "import email, threading\n"
+        "errors = []\n"
+        "def worker():\n"
+        "    try:\n"
+        "        email.utils\n"
+        "    except Exception as exc:\n"
+        "        errors.append(str(exc))\n"
+        "t = threading.Thread(target=worker)\n"
+        "t.start()\n"
+        "t.join()\n"
+        "errors\n"
+    )
+    assert len(res.value) == 1
+    assert "Forbidden access to module: email.utils" in res.value[0]
