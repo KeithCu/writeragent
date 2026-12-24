@@ -12,7 +12,6 @@ import linecache
 import logging
 import os
 import pathlib
-import shlex
 import socket
 import subprocess
 import sys
@@ -31,6 +30,9 @@ from plugin.scripting.sandbox import build_sandbox_policy
 from plugin.scripting.venv import sandbox_audit, venv_sandbox
 from plugin.scripting.venv.venv_sandbox import reset_sandbox_session
 from tests.scripting.sandbox_support import sandbox_run
+
+# Windows LoadLibrary needs a name; elsewhere None is the running process.
+_CDLL_NAME = "kernel32" if sys.platform == "win32" else None
 
 
 def _write_file_wrapper_fixtures(tmp_path: pathlib.Path) -> dict[str, str]:
@@ -106,6 +108,21 @@ def test_stdlib_file_wrappers_gated_by_audit_hook(case_id: str, template: str, e
     res_on = sandbox_run(code, sandbox_policy={"files": True})
     assert res_on["status"] == "ok", res_on
     assert res_on["result"] == expected
+
+
+@pytest.mark.usefixtures("both_engines")
+def test_platform_libc_ver_of_script_path_gated(tmp_path: pathlib.Path) -> None:
+    fake_bin = tmp_path / "fake.bin"
+    fake_bin.write_bytes(b"GLIBC_9.87 ")
+    code = f"import platform\nresult = platform.libc_ver({str(fake_bin)!r})[1]"
+
+    res_off = sandbox_run(code, sandbox_policy=None)
+    assert res_off["status"] == "error", res_off
+    assert "Allow file access" in res_off.get("message", ""), res_off
+
+    res_on = sandbox_run(code, sandbox_policy={"files": True})
+    assert res_on["status"] == "ok", res_on
+    assert res_on["result"] == "9.87"
 
 
 @pytest.mark.usefixtures("both_engines")
@@ -234,7 +251,7 @@ def test_asyncio_fallback_socketpair_allowed_with_network_off(monkeypatch: pytes
 @pytest.mark.usefixtures("both_engines")
 def test_pydoc_pipepager_gated_by_os_policy(tmp_path: pathlib.Path) -> None:
     marker = tmp_path / "marker.txt"
-    cmd = f"echo x > {shlex.quote(str(marker))}"
+    cmd = f'echo x > "{marker}"'
     code = f"import pydoc\npydoc.pipepager('x', {cmd!r})\nresult = 'ok'"
 
     res_off = sandbox_run(code, sandbox_policy=None)
@@ -331,6 +348,89 @@ def test_leftover_script_pool_stays_restricted_while_host_pool_works(tmp_path: p
         reset_sandbox_session(sid)
 
 
+_LEFTOVER_THREAD_CASES = [
+    ("restricted-under-files-window", {}, True, False),
+    ("files-under-off-window", {"files": True}, False, True),
+    ("extra-no-window", {"extra_modules": "shutil"}, None, True),
+    ("extra-under-off-window", {"extra_modules": "shutil"}, False, True),
+]
+
+
+@pytest.mark.usefixtures("both_engines")
+@pytest.mark.parametrize(
+    ("case_id", "own_policy", "later_files", "allowed"),
+    _LEFTOVER_THREAD_CASES,
+    ids=[c[0] for c in _LEFTOVER_THREAD_CASES],
+)
+def test_leftover_thread_keeps_its_own_grants(
+    case_id: str,
+    own_policy: dict[str, Any],
+    later_files: bool | None,
+    allowed: bool,
+    tmp_path: pathlib.Path,
+) -> None:
+    src = tmp_path / "src.py"
+    src.write_text("x = 1\n", encoding="utf-8")
+    out = tmp_path / "out.dat"
+    if own_policy:
+        op_import = "shutil"
+        op_call = f"shutil.copyfile({str(src)!r}, {str(out)!r})"
+    else:
+        op_import = "py_compile"
+        op_call = f"py_compile.compile({str(src)!r}, {str(out)!r}, doraise=True)"
+
+    sid = f"calc:audit-leftover-{case_id}"
+    go: threading.Event | None = None
+    thread: threading.Thread | None = None
+    try:
+        res = sandbox_run(
+            f"import {op_import}, threading\n"
+            "go = threading.Event()\n"
+            "errors = []\n"
+            "def worker():\n"
+            "    if not go.wait(5.0):\n"
+            "        return\n"
+            "    try:\n"
+            f"        {op_call}\n"
+            "    except PermissionError as exc:\n"
+            "        errors.append(str(exc))\n"
+            "thread = threading.Thread(target=worker)\n"
+            "thread.start()\n"
+            "result = 'started'\n",
+            session_id=sid,
+            sandbox_policy=own_policy,
+        )
+        assert res["status"] == "ok", res
+        executor = venv_sandbox.SESSIONS.executor(sid)
+        assert executor is not None
+        go = executor.state["go"]
+        thread = executor.state["thread"]
+        errors = executor.state["errors"]
+
+        token = sandbox_audit.activate(build_sandbox_policy(files=later_files)) if later_files is not None else None
+        try:
+            go.set()
+            thread.join(timeout=5.0)
+            assert not thread.is_alive()
+        finally:
+            if token is not None:
+                sandbox_audit.deactivate(token)
+
+        if allowed:
+            assert out.exists()
+            assert not errors, errors
+        else:
+            assert not out.exists()
+            assert len(errors) == 1
+            assert "Allow file access" in errors[0]
+    finally:
+        if go is not None:
+            go.set()
+        if thread is not None:
+            thread.join(timeout=5.0)
+        reset_sandbox_session(sid)
+
+
 @pytest.mark.usefixtures("both_engines")
 @pytest.mark.skipif(sys.version_info < (3, 12), reason="no thread-start audit event on 3.11")
 def test_timer_spawning_child_thread_after_run_stays_restricted(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -345,13 +445,16 @@ def test_timer_spawning_child_thread_after_run_stays_restricted(tmp_path: pathli
     try:
         res = sandbox_run(
             "import py_compile, threading\n"
+            "window_closed = threading.Event()\n"
             "done = threading.Event()\n"
             "def fire():\n"
+            "    if not window_closed.wait(5.0):\n"
+            "        return\n"
             f"    child = threading.Thread(target=py_compile.compile, args=({str(src)!r}, {str(out)!r}), kwargs={{'doraise': True}})\n"
             "    child.start()\n"
             "    child.join()\n"
             "    done.set()\n"
-            "timer = threading.Timer(0.02, fire)\n"
+            "timer = threading.Timer(0, fire)\n"
             "timer.start()\n"
             "result = 'armed'\n",
             session_id=sid,
@@ -362,6 +465,7 @@ def test_timer_spawning_child_thread_after_run_stays_restricted(tmp_path: pathli
         assert executor is not None
         done = executor.state["done"]
         timer = executor.state["timer"]
+        executor.state["window_closed"].set()
         assert done.wait(timeout=5.0)
         timer.join(timeout=5.0)
         assert not out.exists()
@@ -423,7 +527,7 @@ def test_direct_events_from_script_frame_denied(active_script_asker) -> None:
         ask(socket.getaddrinfo, "localhost", 80)
 
     with pytest.raises(PermissionError, match="ctypes"):
-        ask(ctypes.CDLL, None)
+        ask(ctypes.CDLL, _CDLL_NAME)
 
     seen: list[str] = []
 
@@ -451,7 +555,7 @@ def test_host_frames_unrestricted_during_active_window(active_script_asker, tmp_
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         assert sock.getsockname()[1] > 0
-    assert ctypes.CDLL(None) is not None
+    assert ctypes.CDLL(_CDLL_NAME) is not None
 
 
 @pytest.mark.usefixtures("both_engines")
@@ -468,7 +572,7 @@ def test_extra_modules_relax_matching_audit_categories(tmp_path: pathlib.Path) -
     assert dst.read_text(encoding="utf-8") == "fixture"
 
     res_ctypes = sandbox_run(
-        "import ctypes\nresult = ctypes.CDLL(None) is not None",
+        f"import ctypes\nresult = ctypes.CDLL({_CDLL_NAME!r}) is not None",
         sandbox_policy={"extra_modules": "ctypes"},
     )
     assert res_ctypes["status"] == "ok", res_ctypes

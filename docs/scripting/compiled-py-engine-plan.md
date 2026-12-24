@@ -94,7 +94,9 @@ raising `PermissionError` so callers like `linecache.updatecache` degrade quietl
   frames (`<frozen ...>`). The first other frame decides: a script code object (`is_script_code`) or
   either engine module means the script asked; site-packages or host `plugin.*` code means that
   caller asked and the event is allowed. If the whole stack is transparent, the owning thread decides
-  (threads born during a run or started by the script stay restricted even after the run returns).
+  (threads born during a run or started by the script stay restricted even after the run returns). A
+  thread the script owns is always judged by the grants of the run that started it, even while a
+  later run with other grants is active.
 - **Direct-call rule.** When no standard-library frame sits between the script and a file event, the
   hook defers to the per-callable gates because NumPy's C file functions open through the calling
   frame (`_from_this_frame`) and look identical to `io.open`.

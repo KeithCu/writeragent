@@ -16,7 +16,9 @@ Asker rule: for a mapped event, walk outward from the event skipping transparent
 other frame decides: a script code object (``compiled_executor.is_script_code``) or either engine
 module means the script asked; site-packages or host ``plugin.*`` code means that caller asked and
 the event is allowed. If the whole stack is transparent, the owning thread decides (a thread born
-during a run or started by the script vs. a host thread that pre-dated the window).
+during a run or started by the script vs. a host thread that pre-dated the window). A thread the
+script owns is always judged by the grants of the run that started it, even while a later run with
+other grants is active.
 
 Not covered by this hook:
 - subinterpreters (audit hooks are per interpreter and no creation event fires on 3.13/3.14);
@@ -140,13 +142,21 @@ _SITE_ROOTS = tuple(os.path.join(p, "") for p in sys.path if "site-packages" in 
 _READABLE_ROOTS = (_STDLIB_DIR, *_SITE_ROOTS, *(os.path.join(p, "") for p in zoneinfo.TZPATH))
 _ENGINE_FILES = frozenset({lpe.evaluate_python_code.__code__.co_filename, compiled_executor.evaluate.__code__.co_filename})
 _IMPORT_FILE = "<frozen importlib._bootstrap>"
-# platform.libc_ver and platform.freedesktop_os_release read fixed OS files (Lib/platform.py).
-_PLATFORM_FILE = _STDLIB_DIR + "platform.py"
 # socket._fallback_socketpair binds and connects on loopback to build a pair, and asyncio event loops need one (Lib/socket.py).
 _SOCKET_FILE = _STDLIB_DIR + "socket.py"
 _SOCKETPAIR_NAMES = frozenset({"socketpair", "_fallback_socketpair"})
-# mimetypes.init reads mimetypes.knownfiles on first use (Lib/mimetypes.py).
-_MIME_FILES = frozenset(mimetypes.knownfiles)
+# Fixed files the standard library reads for itself: mimetypes.init reads mimetypes.knownfiles
+# (Lib/mimetypes.py); freedesktop_os_release, _mac_ver_xml and libc_ver without an argument read
+# the others (Lib/platform.py).
+_READABLE_FILES = frozenset(
+    (
+        *mimetypes.knownfiles,
+        "/etc/os-release",
+        "/usr/lib/os-release",
+        "/System/Library/CoreServices/SystemVersion.plist",
+        os.path.realpath(sys.executable),
+    )
+)
 # threading.Thread.start hands the bound Thread._bootstrap to _thread, so it is the outermost
 # frame of every threading.Thread and its first local is the Thread (Lib/threading.py, Thread.start).
 # Read from __dict__ because _bootstrap is omitted from typeshed.
@@ -199,39 +209,40 @@ def _hook(event: str, args: tuple[Any, ...], _kind: Any = _EVENT_KIND.get) -> No
     window = _WINDOW
     if window is None and not _SCRIPT_THREADS:
         return
-    caps = window.caps if window is not None else None
-    frame = sys._getframe().f_back
+    bottom = sys._getframe().f_back
+    if bottom is None:
+        return
+    frame: types.FrameType | None = bottom
+    while bottom.f_back is not None:
+        bottom = bottom.f_back
+    # A thread the script owns keeps the grants of the run that started it, whatever window is open now.
+    owner = _thread_caps(bottom, window)
+    caps = owner or (window.caps if window is not None else None)
+    if caps is None:
+        # Window closed: only script-owned threads stay restricted, so the main thread and host threads are allowed.
+        return
     wrappers = 0
-    importing = socketpair = platform_read = False
+    importing = socketpair = False
     while frame is not None:
         code = frame.f_code
         filename = code.co_filename
         if filename in _ENGINE_FILES or compiled_executor.is_script_code(code):
-            if caps is None:
-                # Window closed: only script-owned threads stay restricted, so the main thread and host threads are allowed.
-                while frame.f_back is not None:
-                    frame = frame.f_back
-                caps = _thread_caps(frame, None)
             break
         if not _is_transparent(filename):
             return
-        if caps is not None and caps.extra_roots:
-            # While a window is open, a stdlib module listed in "Extra modules" is trusted to do its own internal work.
+        if caps.extra_roots:
+            # A stdlib module listed in "Extra modules" is trusted to do its own internal work.
             module = frame.f_globals.get("__name__")
             if type(module) is str and module.partition(".")[0] in caps.extra_roots:
                 return
         if filename == _IMPORT_FILE:
             importing = True
-        elif filename == _PLATFORM_FILE:
-            platform_read = True
         elif filename == _SOCKET_FILE and code.co_name in _SOCKETPAIR_NAMES:
             socketpair = True
         wrappers += 1
-        if frame.f_back is None:
-            caps = _thread_caps(frame, window)
-            break
         frame = frame.f_back
-    if frame is None or caps is None:
+    if frame is None and owner is None:
+        # The whole stack is transparent and the thread is not the script's.
         return
     if kind == _FILES:
         # wrappers == 0: a direct call from the script is decided by the gates. NumPy's C file
@@ -243,9 +254,8 @@ def _hook(event: str, args: tuple[Any, ...], _kind: Any = _EVENT_KIND.get) -> No
             return
         if event == "open" and not args[2] & _WRITE_FLAGS:
             path = args[0]
-            if platform_read or (
-                type(path) is str
-                and (path in _MIME_FILES or (os.path.isabs(path) and os.path.normpath(path).startswith(_READABLE_ROOTS)))
+            if type(path) is str and (
+                path in _READABLE_FILES or (os.path.isabs(path) and os.path.normpath(path).startswith(_READABLE_ROOTS))
             ):
                 return
     elif kind == _PROCESS:
