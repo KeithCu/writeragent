@@ -495,6 +495,8 @@ _TEXT_RUNNERS = {
 _TYPE_TEXT_RE = re.compile(r"[\w\s.,|\[\]]*")
 # Exact types accepted by ``typing.get_type_hints`` and ``singledispatch.register`` without asking the object's ``__class__``.
 _HINTS_INSTANCE_TYPES = (FunctionType, ModuleType)
+# Exact types of ``list[int]`` and ``typing.Generic[T]``. As a base, each stands for its origin class; a subclass could name another.
+_GENERIC_ALIAS_TYPES = (_types.GenericAlias, type(typing.List[int]))
 _C_CALLABLE_TYPES = (
     BuiltinFunctionType,
     _types.MethodDescriptorType,
@@ -701,7 +703,7 @@ def _prepare_make_dataclass_args(
     if "bases" in kwargs:
         bases = tuple(kwargs["bases"])
         kwargs = {**kwargs, "bases": bases}
-        targets.extend(bases)
+        targets.extend(typing.get_origin(base) if type(base) in _GENERIC_ALIAS_TYPES else base for base in bases)
     ns_arg = kwargs.get("namespace")
     if ns_arg is not None:
         if type(ns_arg) is not dict or "__dataclass_fields__" in ns_arg or "__annotate__" in ns_arg:

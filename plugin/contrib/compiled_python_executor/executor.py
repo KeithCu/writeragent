@@ -1342,8 +1342,8 @@ class _Guards:
             return dict(zip(mapping, check_all(list(mapping.values()))))
 
         def check_mapping(mapping: Any) -> Any:
-            """What ``**mapping`` passes on. Without ``keys`` the call itself raises CPython's TypeError."""
-            return check_values(dict(mapping)) if hasattr(mapping, "keys") else mapping
+            """What ``**mapping`` passes on. ``dict(**mapping)`` refuses repeated keys as a call does. Without ``keys`` the call itself raises CPython's TypeError."""
+            return check_values(dict(**mapping)) if hasattr(mapping, "keys") else mapping
 
         def enter(*params: Any, **named: Any) -> None:
             """Prologue of a lambda. A lambda cannot rebind a parameter, so a value that needs a safe version is refused."""

@@ -2090,6 +2090,22 @@ def test_wrapped_callables_hide_dunder_wrapped_and_kwargs_typeerror() -> None:
         ex.run("(lambda **kw: kw)(**None)")
 
 
+def test_double_star_refuses_repeated_keys() -> None:
+    ex = Executor(policy=Policy(imports=Block()))
+    code = (
+        "class M:\n"
+        "    def keys(self):\n"
+        "        return ['x', 'x']\n"
+        "    def __getitem__(self, key):\n"
+        "        return 1\n"
+        "def f(**kwargs):\n"
+        "    return kwargs\n"
+        "f(**M())\n"
+    )
+    with pytest.raises(CodeError, match="multiple values for keyword argument 'x'"):
+        ex.run(code)
+
+
 @pytest.mark.parametrize(
     "code",
     [
@@ -2344,6 +2360,29 @@ def test_make_dataclass_materializes_fields_once() -> None:
         "(o.calls, D(7).x)\n"
     )
     assert ex.run(code).value == (1, 7)
+
+
+def test_make_dataclass_accepts_generic_bases() -> None:
+    ex = Executor(policy=Policy(imports=Block()))
+    code = (
+        "import dataclasses, typing\n"
+        "T = typing.TypeVar('T')\n"
+        "Row = dataclasses.make_dataclass('Row', [('x', int)], bases=(list[int],))\n"
+        "Box = dataclasses.make_dataclass('Box', [('x', int)], bases=(typing.Generic[T],))\n"
+        "(Row(1).x, issubclass(Row, list), Box[int](2).x)\n"
+    )
+    assert ex.run(code).value == (1, True, 2)
+
+
+def test_make_dataclass_checks_the_origin_of_a_generic_base() -> None:
+    ex = Executor(policy=Policy(imports=Block()))
+    code = (
+        "import dataclasses, types\n"
+        "B = type('B', (), {'__annotations__': {'x == 0 or 1/0 or self.x': int}})\n"
+        "dataclasses.make_dataclass('D', ['y'], bases=(types.GenericAlias(B, (int,)),))\n"
+    )
+    with pytest.raises(CodeError, match="Forbidden text in an annotation"):
+        ex.run(code)
 
 
 def test_annotations_and_dataclasses_work() -> None:
