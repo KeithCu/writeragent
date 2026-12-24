@@ -40,6 +40,8 @@ def _librepy_hamburger_specs() -> tuple[tuple[str, str, str | None, str], ...]:
     specs: tuple[tuple[str, str | None, str], ...] = (
         ("scripting.run_python_dialog", menu_icon_filename("python"), "always"),
         ("scripting.edit_python_cell", menu_icon_filename("python_cell"), "calc"),
+        ("calc.convert_spreadsheet_to_python", None, "calc"),
+        ("calc.convert_vba_functions", None, "calc"),
         ("writer.insert_latex_dialog", STOCK_ICON_MATH, "writer"),
         ("textanalytics.open_dialog", None, "writer"),
         ("main.settings", STOCK_ICON_SETTINGS, "always"),

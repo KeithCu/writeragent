@@ -45,7 +45,7 @@ def _find_spec_without_writeragent_api(name: str, package=None):
 def test_alias_importer_refuses_config_and_llm_client():
     """Unauthorized writeragent aliases must not resolve, even if find_spec would."""
     from plugin.framework.uno_bootstrap import AliasImporter
-    from plugin.scripting.sandbox import install_alias_authorizer
+    from plugin.scripting.sandbox_imports import install_alias_authorizer
 
     install_alias_authorizer()
     importer = AliasImporter()
@@ -58,12 +58,12 @@ def test_alias_importer_refuses_config_and_llm_client():
 def test_alias_importer_ignores_blanket_writeragent_star():
     """Re-adding writeragent.* to the list must not reopen the config import."""
     from plugin.framework.uno_bootstrap import AliasImporter
-    from plugin.scripting.sandbox import install_alias_authorizer
+    from plugin.scripting.sandbox_imports import install_alias_authorizer
 
     install_alias_authorizer()
     importer = AliasImporter()
     starred = frozenset({"writeragent.*", "plugin.scripting.analysis"})
-    with patch("plugin.scripting.sandbox.PUBLIC_PLUGIN_IMPORTS", starred), patch(
+    with patch("plugin.scripting.sandbox_imports.PUBLIC_PLUGIN_IMPORTS", starred), patch(
         "importlib.util.find_spec"
     ) as mock_find:
         assert importer.find_spec("writeragent.framework.config") is None
@@ -94,10 +94,10 @@ def test_alias_importer_resolves_allowlisted_module_via_mock():
 
 def test_executor_refuses_aliased_config_and_llm_client():
     from plugin.contrib.smolagents.local_python_executor import InterpreterError
+    from plugin.scripting.sandbox_imports import PUBLIC_PLUGIN_IMPORTS
     from plugin.scripting.venv.compiled_executor import CompiledPythonExecutor
-    from plugin.scripting.sandbox import PUBLIC_PLUGIN_IMPORTS
 
-    # Explicit "writeragent" keeps _matches_prefix's exact-only root case covered.
+    # Explicit "writeragent" keeps matches_prefix's exact-only root case covered.
     executor = CompiledPythonExecutor(additional_authorized_imports=[*sorted(PUBLIC_PLUGIN_IMPORTS), "writeragent"])
     executor.send_tools({})
     for code in (

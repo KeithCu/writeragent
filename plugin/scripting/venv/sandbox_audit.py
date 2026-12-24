@@ -27,6 +27,13 @@ libraries creating an interpreter for a script are also refused) and blocks ``_t
 ``_testinternalcapi`` and ``_testlimitedcapi`` in ``sys.modules`` (in addition to
 ``DANGEROUS_MODULES``).
 
+Subinterpreters raise no creation audit event on 3.13/3.14 and audit hooks are per interpreter, so
+``activate`` also wraps ``_interpreters.create`` / ``_xxsubinterpreters.create`` (refusing calls
+for any sandboxed run whose Extra modules do not name that module, without a frame walk so
+libraries creating an interpreter for a script are also refused) and blocks ``_testcapi``,
+``_testinternalcapi`` and ``_testlimitedcapi`` in ``sys.modules`` (in addition to
+``DANGEROUS_MODULES``).
+
 Not covered by this hook:
 - subinterpreters created outside the wrapped ``create`` functions: a script that resolves names
   itself can still undo these guards (for example by removing a ``sys.modules`` entry and
@@ -68,7 +75,7 @@ from plugin.contrib.smolagents import local_python_executor as lpe
 from plugin.scripting.venv import compiled_executor
 
 if TYPE_CHECKING:
-    from plugin.scripting.sandbox import SandboxPolicy
+    from plugin.scripting.sandbox_policy import SandboxPolicy
 
 _FILES, _PROCESS, _NETWORK, _CTYPES, _THREAD, _AUDIT = range(6)
 _EVENT_KIND: dict[str, int] = {

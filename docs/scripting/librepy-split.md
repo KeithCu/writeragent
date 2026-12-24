@@ -28,7 +28,7 @@ Build / install targets and the prototype tree live under [Prototype extension](
 | **Weekly update check** | **Shipped** — same helper as WriterAgent ([`extension_update_check.py`](../../plugin/chatbot/extension_update_check.py)); feed [`update-librepy.xml`](../update-librepy.xml); scheduled from LibrePy `StartupJob` after `init_logging` |
 | **Layers 0–6 feature set** | **Shipped in LibrePy.oxt** — `=PY()` / `=PYTHON()`, warm venv, Run Python Script, Reset Session, Monaco, domain helpers, Vision/OCR, TeX/Math (see [Feature bundles](#feature-bundles-layers)); user guide: [../enabling_numpy_in_libreoffice.md](../enabling_numpy_in_libreoffice.md) |
 | **Filtered locales / slim vendor** | **Shipped** — `make compile-translations-core` (ast + polib; no GNU gettext); vendor limited to `isodate` + `json_repair` + `latex2mathml` + `mathml_to_latex` |
-| **`xl` Calc-parity helpers** | **Deferred** — excluded from LibrePy ([§ below](#calc-parity-xl-helpers-deferred-from-librepy)) |
+| **Spreadsheet & VBA converters + `calc.*` parity helpers** | **Shipped** — `convert_spreadsheet_to_python`, `convert_vba_functions`, and the `calc.*` helpers ship in LibrePy ([§ below](#calc-parity-helpers-and-spreadsheet-converters)) |
 | **WriterAgent AI overlay on top of LibrePy** (both OXTs installed, shared `plugin/` via `extend_path`) | **Not shipped** — goal in [Coexistence](#coexistence-options) / prototype §7; **today install only one OXT at a time** |
 | **WriterAgent stripped of duplicate `=PY()` / menus** | **Not shipped** — full WriterAgent OXT still bundles its own Python stack |
 
@@ -48,7 +48,8 @@ Aligned with [../enabling_numpy_in_libreoffice.md](../enabling_numpy_in_libreoff
 | **LibrePy Python sidebar** (Calc deck: cells + diagnostics; also in WriterAgent.oxt) | WriterAgent chat deck (`WriterAgentDeck`) |
 | **NumPy domain trusted helpers** (Analysis, Viz, Symbolic, Units, Forecast, Optimize, Quant, Text Analytics menu) | Embeddings (`plugin/embeddings/`, folder FTS, hybrid search) |
 | **Vision/OCR** (Run Python Script Vision Helpers + settings) | DuckDB SQL (`domain=sql`, spreadsheet SQL helpers) |
-| **TeX/Math** (Insert LaTeX Math + Writer HTML math in Run Python Script egress) | Calc spreadsheet → Python import (`convert_spreadsheet_to_python`) |
+| **TeX/Math** (Insert LaTeX Math + Writer HTML math in Run Python Script egress) | — |
+| **Spreadsheet & VBA converters** (`convert_spreadsheet_to_python`, `convert_vba_functions`, `calc.*` parity helpers, `vba` runtime) | — |
 | **Jupyter** (File → Open `.ipynb` → Writer + ▶ cells) | — |
 
 **Confirmed:** Core ships **menu + formula** surfaces plus Writer **File → Open** `.ipynb`. Chat tool wrappers stay in WriterAgent even when they call the same trusted compute modules.
@@ -57,26 +58,18 @@ Aligned with [../enabling_numpy_in_libreoffice.md](../enabling_numpy_in_libreoff
 
 - Embeddings — `plugin/embeddings/`, `WORKER_POOL_EMBEDDINGS`, `embeddings_*` / `embedding` / `langdetect` trusted domains
 - DuckDB — `plugin/scripting/venv/duckdb_sql.py`, picker origin `sql`, `domain=sql`
-- Spreadsheet import — `plugin/calc/spreadsheet_import/`, `calc.convert_spreadsheet_to_python`
-- Calc-parity `xl` helpers — **not in LibrePy today**; see [Calc-parity `xl` helpers (deferred)](#calc-parity-xl-helpers-deferred-from-librepy) below.
-- Unbundled prototype / CLI helpers — `plugin/calc/viz_auto_plot.py`, `plugin/calc/forecast_auto_plot.py` (only importers are unbundled prototype tools), `plugin/calc/error_detector.py` (only importers are unbundled `errors.py`, `formulas.py`, `spreadsheet_import/`), and `plugin/calc/excel_py_convert/cli.py` + `__main__.py` (CLI converter is WriterAgent-only).
+- Unbundled prototype / CLI helpers — `plugin/calc/viz_auto_plot.py`, `plugin/calc/forecast_auto_plot.py` (only importers are unbundled prototype tools), and `plugin/calc/excel_py_convert/cli.py` + `__main__.py` (CLI converter is WriterAgent-only).
 - Drawing sample scripts — `plugin/scripting/samples/` (`[Samples]` picker section in `plugin/scripting/sample_scripts.py`; requires `wa.shape` / `writeragent_api`, Writer/Draw/Impress only).
 
-#### Calc-parity `xl` helpers (deferred from LibrePy) {#calc-parity-xl-helpers-deferred-from-librepy}
+#### Calc-parity helpers and spreadsheet converters {#calc-parity-helpers-and-spreadsheet-converters}
 
-WriterAgent ships [`plugin/scripting/calc_functions.py`](../../plugin/scripting/calc_functions.py) and [`plugin/scripting/venv/calc_functions_*.py`](../../plugin/scripting/venv/) — **373** Calc/Excel formula parity helpers auto-imported as **`calc`** in the venv (e.g. `calc.sumif(...)`, `calc.xlookup(...)`). They were built so the spreadsheet import could emit compact Python instead of pasting inline `def` blocks per workbook ([../calc/spreadsheet-to-python-import.md](../calc/spreadsheet-to-python-import.md)). This is **not** the same as Microsoft Python in Excel’s `xl()` range bridge ([comparison](../calc/spreadsheet-to-python-import.md#microsoft-xl-and-writeragent-calc)).
+LibrePy ships both spreadsheet converters — **Convert Sheet to Python…** (`calc.convert_spreadsheet_to_python`, [`plugin/calc/spreadsheet_import/`](../../plugin/calc/spreadsheet_import/), [`plugin/contrib/calc_formula_parser/`](../../plugin/contrib/calc_formula_parser/), `Dialogs/SpreadsheetImportDialog.xdl`) and **Convert VBA Functions to Python…** (`calc.convert_vba_functions`, [`plugin/calc/vba_import/`](../../plugin/calc/vba_import/), `Dialogs/VbaReportDialog.xdl`) — along with the runtime helpers converted code calls:
 
-**LibrePy (core OXT) excludes them for now** (about 350 KB of source; filtered in [`scripts/librepy_bundle_paths.py`](../../scripts/librepy_bundle_paths.py) via `LIBREPY_CALC_FUNCTIONS_EXCLUDES`). Rationale:
+- [`plugin/scripting/calc_functions.py`](../../plugin/scripting/calc_functions.py) and [`plugin/scripting/venv/calc_functions_*.py`](../../plugin/scripting/venv/) — Calc/Excel formula parity helpers auto-imported as **`calc`** in the venv (e.g. `calc.sumif(...)`, `calc.xlookup(...)`; [../calc/spreadsheet-to-python-import.md](../calc/spreadsheet-to-python-import.md)). This is **not** Microsoft Python in Excel’s `xl()` range bridge ([comparison](../calc/spreadsheet-to-python-import.md#microsoft-xl-and-writeragent-calc)).
+- [`plugin/scripting/calc_functions_common.py`](../../plugin/scripting/calc_functions_common.py) — row and column caps for tables returned by venv helper domains.
+- [`plugin/scripting/vba.py`](../../plugin/scripting/vba.py) — stdlib-only VBA runtime helpers imported as `writeragent.scripting.vba` by converted VBA functions.
 
-- **Minimal core first** — Layers 0–6 should prove `=PY()`, Run Python Script, domain helpers, Monaco, Vision, and TeX before adding spreadsheet-conversion surface area.
-- **Spreadsheet import is WriterAgent-only** — the menu command and translator are not in the core bundle; nothing in LibrePy menus calls `calc.*` today.
-- **Coverage not fully exercised in core QA** — parity tests live in WriterAgent (`tests/scripting/test_calc_functions.py`); bundling without a core conversion workflow would ship dead weight for most installs.
-
-**What LibrePy still ships:** [`calc_functions_common.py`](../../plugin/scripting/calc_functions_common.py) — row and column caps for the tables the venv helper domains (analysis, forecast, optimize, duckdb_sql) return.
-
-**Runtime without the library:** `inject_auto_imports` skips `calc` when the module is absent; `=PY()` and Run Python Script work with `np`/`pd` and domain helpers. Only `calc.*` in user scripts or converted formulas would fail.
-
-**Likely re-include later** when spreadsheet conversion moves into core and parity is validated — remove `LIBREPY_CALC_FUNCTIONS_EXCLUDES` from the bundle filter; no refactor required. Power users may also want `calc.*` in `=PY()` cells even before the conversion menu ships; that is a reasonable follow-on once tests and docs catch up.
+Both menu commands are registered once in [`plugin/menu_handlers.py`](../../plugin/menu_handlers.py) (`register_common_handlers`). `calc` is included in `LIBREPY_MANIFEST_MODULES` for those menu titles only; its WriterAgent-only settings (`max_rows_display`, `ods_cache_enabled`) carry `librepy_exclude: true` in [`plugin/calc/module.yaml`](../../plugin/calc/module.yaml).
 
 ---
 
@@ -247,7 +240,9 @@ A core OXT must **not** register `prompt_addin.py` / `prompt_function.py`. See [
 | [`plugin/scripting/venv_worker.py`](../../plugin/scripting/venv_worker.py) | `run_code_in_user_venv`, `PythonWorkerManager`, warm worker, venv resolution |
 | [`plugin/framework/ipc.py`](../../plugin/framework/ipc.py) | Pickle5 frame read/write |
 | [`plugin/scripting/payload_codec.py`](../../plugin/scripting/payload_codec.py) | `split_grid` wire codec (host + child) |
-| [`plugin/scripting/sandbox.py`](../../plugin/scripting/sandbox.py) | `PUBLIC_PLUGIN_IMPORTS` (public plugin modules), `policy_blocked_imports`, `DANGEROUS_MODULES`, `scrub_subprocess_env`, `resolve_venv_python`, `configured_venv_python` (Settings venv path from `framework.config.configured_venv_path`) |
+| [`plugin/scripting/sandbox.py`](../../plugin/scripting/sandbox.py) | `resolve_venv_python`, `configured_venv_python` (Settings venv path from `framework.config.configured_venv_path`), `wrap_command_for_sandbox` |
+| [`plugin/scripting/sandbox_policy.py`](../../plugin/scripting/sandbox_policy.py) | `policy_blocked_imports`, `SandboxPolicy`, network and file blocklists |
+| [`plugin/scripting/sandbox_imports.py`](../../plugin/scripting/sandbox_imports.py) | `PUBLIC_PLUGIN_IMPORTS` (public plugin modules), `import_authorized` |
 | [`plugin/scripting/config_limits.py`](../../plugin/scripting/config_limits.py) | Timeout defaults/min/max, warm/long-trusted budgets |
 | [`plugin/scripting/session_manager.py`](../../plugin/scripting/session_manager.py) | Shared-kernel workbook sessions, reset |
 | [`plugin/scripting/module.yaml`](../../plugin/scripting/module.yaml) | Config schema for Python settings |
@@ -412,7 +407,8 @@ Optional gettext: filtered catalogs via `make compile-translations-core` (part o
 | `writer.insert_latex_dialog` | Yes (Layer 6) | |
 | `vision.open_settings` | Yes (Layer 5) | |
 | `textanalytics.open_dialog` | Yes (Layer 3) | |
-| `calc.convert_spreadsheet_to_python` | | Yes |
+| `calc.convert_spreadsheet_to_python` | Yes | |
+| `calc.convert_vba_functions` | Yes | |
 | `embeddings.search_dialog` | | Yes |
 | Chat / review accelerators | | Yes |
 
@@ -497,7 +493,6 @@ Additional files: `plugin/calc/base.py`, `plugin/calc/inspector.py`, `plugin/fra
 | LLM / chat | `plugin/framework/client/llm_client.py`, `plugin/chatbot/*`, `=PROMPT()` |
 | Embeddings | `plugin/embeddings/`, `WORKER_POOL_EMBEDDINGS` |
 | DuckDB | `plugin/scripting/duckdb_sql.py`, SQL picker origin |
-| Spreadsheet import | `calc.convert_spreadsheet_to_python` |
 | Grammar | LanguageTool / Vale / Harper under [`plugin/writer/locale/`](../../plugin/writer/locale/) |
 | MCP / grammar UI | `plugin/mcp_server/`, `plugin/writer/locale/` |
 | Analysis Sub-Agent | [../calc/analysis-sub-agent.md](../calc/analysis-sub-agent.md) |
@@ -687,7 +682,7 @@ Optional runtime guard: if core is missing, log a clear error and disable chat P
 1. Puts `vendor/` on `sys.path` (for `latex2mathml`)
 2. Calls `init_logging` then `init_config(ctx)`
 3. Adds downloaded Cython pack binaries to `sys.path` ([`native_binaries.py`](../../plugin/scripting/native_binaries.py))
-4. Registers only core actions: `run_python_dialog`, `edit_python_cell`, `reset_python_session`, `insert_latex_dialog`, `vision.open_settings`, `textanalytics.open_dialog`, Settings → Python
+4. Registers only core actions: `run_python_dialog`, `edit_python_cell`, `convert_spreadsheet_to_python`, `convert_vba_functions`, `reset_python_session`, `insert_latex_dialog`, `vision.open_settings`, `textanalytics.open_dialog`, Settings → Python
 5. Installs the Calc cell context menu (CommandURL from `resolve_package_extension_id()` so LibrePy right-click is `org.extension.librepy:scripting.edit_python_cell`; `GlobalEventBroadcaster` so Calc windows opened after `OnStartApp` still get the interceptor) and the global document-event listener (geometric open, unload listener, Excel `=PY` convert/export, Collabora rewrite) (best-effort)
 6. Schedules the weekly update check
 
@@ -730,9 +725,9 @@ Makefile
 
 **LibrePy menu Context:** In [`extension-core/Addons.xcu`](../extension-core/Addons.xcu), every submenu item must set an explicit `Context` property. Menubar icons for Run Python Script, Edit Python in Cell, and Settings come from `AddonUI/Images` (`%origin%/assets/python_32.png` / `python_cell_32.png` / `gear_32.png`); the sidebar hamburger uses the same python PNGs (`python`/`python_cell`), but LibreOffice's stock Settings icon. Do not rely on “empty Context = all applications” when the same submenu mixes Writer-only and Calc-only entries — LibreOffice may hide shared items (Settings, Run Python Script, Reset Python Session) in Calc. Shared items use the full menubar context string (Writer, Calc, Draw, Impress, Web, Global); doc-specific items set `TextDocument` or `SpreadsheetDocument` only. WriterAgent [`extension/Addons.xcu`](../../extension/Addons.xcu) uses the same rule on shared items. Regression tests: [`tests/scripts/test_librepy_addons_xcu.py`](../../tests/scripts/test_librepy_addons_xcu.py), [`tests/scripts/test_writeragent_addons_xcu.py`](../../tests/scripts/test_writeragent_addons_xcu.py).
 
-**Menu order:** LibreOffice addon menus sort by `oor:name`, not XML document order — use sequential names (`M01`, `M02`, …) including separators (`private:separator`). Both products group working commands above an admin block (Settings, OCR settings, Reset Python Session) with **Report bug…** last. LibrePy’s command/admin cluster tracks WriterAgent’s shared actions (no AI/MCP/Debug/Search/Convert Sheet). WriterAgent keeps two separators (after Extend/Edit, before admin); LibrePy keeps one (before admin). Jupyter notebooks open via **File → Open** (no menu item).
+**Menu order:** LibreOffice addon menus sort by `oor:name`, not XML document order — use sequential names (`M01`, `M02`, …) including separators (`private:separator`). Both products group working commands above an admin block (Settings, OCR settings, Reset Python Session) with **Report bug…** last. LibrePy’s command/admin cluster tracks WriterAgent’s shared actions (no AI/MCP/Debug/Search). WriterAgent keeps two separators (after Extend/Edit, before admin); LibrePy keeps one (before admin). Jupyter notebooks open via **File → Open** (no menu item).
 
-- **`make manifest-core`**: include `scripting` + `vision` `module.yaml` only; exclude `embeddings`.
+- **`make manifest-core`**: generate from `LIBREPY_MANIFEST_MODULES` (`calc`, `core`, `notebook`, `scripting`, `vision`, `writer`); `scripting` and `vision` are the only modules with Settings/config controls, and `embeddings` is excluded.
 - **`make build-core`**: copy/filter files from [`scripts/librepy_bundle_paths.py`](../../scripts/librepy_bundle_paths.py); vendor copy uses `LIBREPY_VENDOR_PACKAGES` (`isodate`, `json_repair`, `latex2mathml`, `mathml_to_latex` only).
 - **`make deploy-core`**: `unopkg` remove WriterAgent, then add `org.extension.librepy`.
 
@@ -821,7 +816,7 @@ Allowlist: [`scripts/librepy_bundle_paths.py`](../../scripts/librepy_bundle_path
 
 **Calc:** `python/addin_librepy.py` (not WriterAgent `addin.py`), `python/addin_values.py`, `python/spill.py`, `python/function.py`, `addin_common.py`, `calc_addin_data.py`, `calc/__init__.py`
 
-**Scripting host:** `venv_worker.py`, `ipc.py`, `payload_codec.py`, `sandbox.py`, `config_limits.py`, `session_manager.py`, `module.yaml`, `scripting/__init__.py`
+**Scripting host:** `venv_worker.py`, `ipc.py`, `payload_codec.py`, `sandbox.py`, `sandbox_policy.py`, `sandbox_imports.py`, `config_limits.py`, `session_manager.py`, `module.yaml`, `scripting/__init__.py`
 
 **Doc (Layer 0):** `doc_type.py`, `udprops.py`, `text_helpers.py`, `visual_helpers.py`, `compound_undo.py` — type guards, document properties, Writer text/path helpers, visual helpers, and compound undo without `document_helpers`
 
@@ -888,7 +883,7 @@ See [numpy-domains.md](numpy-domains.md) and [../images/recognition.md](../image
 
 ### Do not ship in core
 
-`prompt_addin.py`, `prompt_function.py`, `plugin/framework/prompts.py`, `plugin/calc/base.py`, `plugin/embeddings/**`, `plugin/scripting/venv/duckdb_sql.py`, `plugin/calc/spreadsheet_import/**`, `plugin/scripting/calc_functions.py`, `plugin/scripting/venv/calc_functions*.py` ([deferred — see § Scope](#calc-parity-xl-helpers-deferred-from-librepy)), `plugin/calc/python/venv.py`, `plugin/calc/analysis.py` (chat tool), `plugin/vision/vision_tools.py` (if menu-only), `plugin/framework/client/llm_client.py`, `plugin/chatbot/panel.py`, `plugin/doc/document_helpers.py`, `plugin/writer/__init__.py` (chat tool registration), `plugin/writer/ops.py`, `plugin/writer/review_authors.py`, `plugin/writer/images/image_utils.py`, `plugin/writer/images/images.py`, `plugin/audio/recorder_service.py` (`plugin/audio/` is not shipped in LibrePy; LibrePy uses `native_binaries.py` for Cython pack download), `plugin/contrib/smolagents/tools.py` (and its import chain), grammar venv modules, full chat stack. **Keep** `plugin/calc/analyzer.py` in the core bundle (later use).
+`prompt_addin.py`, `prompt_function.py`, `plugin/framework/prompts.py`, `plugin/calc/base.py`, `plugin/embeddings/**`, `plugin/scripting/venv/duckdb_sql.py`, `plugin/calc/python/venv.py`, `plugin/calc/analysis.py` (chat tool), `plugin/vision/vision_tools.py` (if menu-only), `plugin/framework/client/llm_client.py`, `plugin/chatbot/panel.py`, `plugin/doc/document_helpers.py`, `plugin/writer/__init__.py` (chat tool registration), `plugin/writer/ops.py`, `plugin/writer/review_authors.py`, `plugin/writer/images/image_utils.py`, `plugin/writer/images/images.py`, `plugin/audio/recorder_service.py` (`plugin/audio/` is not shipped in LibrePy; LibrePy uses `native_binaries.py` for Cython pack download), `plugin/contrib/smolagents/tools.py` (and its import chain), grammar venv modules, full chat stack. **Keep** `plugin/calc/analyzer.py` in the core bundle (later use).
 
 ---
 
@@ -903,9 +898,9 @@ See [numpy-domains.md](numpy-domains.md) and [../images/recognition.md](../image
 - [Math / TeX import](../writer/math-tex.md) — LaTeX, MathML, StarMath pipeline
 - [Calc specialized toolsets](../calc/specialized-toolsets.md) — broader Calc chat/tools (WriterAgent scope)
 
-**Out of scope for core** (separate PM/dev docs): [../embeddings.md](../embeddings.md), [../calc/duckdb-dev-plan.md](../calc/duckdb-dev-plan.md), [../calc/spreadsheet-to-python-import.md](../calc/spreadsheet-to-python-import.md)
+**Out of scope for core** (separate PM/dev docs): [../embeddings.md](../embeddings.md), [../calc/duckdb-dev-plan.md](../calc/duckdb-dev-plan.md)
 
-**In core:** [Jupyter notebook import](../writer/jupyter-notebook-import.md) (File → Open `.ipynb`).
+**In core:** [Jupyter notebook import](../writer/jupyter-notebook-import.md) (File → Open `.ipynb`), [Spreadsheet-to-Python import](../calc/spreadsheet-to-python-import.md), [VBA functions to Python](../calc/vba-functions-to-python-plan.md).
 
 ---
 
@@ -1187,7 +1182,6 @@ Models are **not** bundled in the OXT; user venv installs them.
 - `[eng L few]` Option B overlay: strip the duplicate `=PY()` add-in, Python menus and bundled `plugin/scripting/` from the WriterAgent OXT so it relies on LibrePy for the Python stack. (§ Still open (option B overlay — not this quality pass))
 - `[eng S few]` Add an `org.extension.librepy` extension dependency to WriterAgent's `description.xml` once the strip lands. (§ 7. Implementation order (lowest risk))
 - `[eng M few]` Verify LibrePy and WriterAgent installed together: one `=PY()` add-in, chat Python tools using the core worker, and a deploy flow that no longer removes the other OXT. (§ 7. Implementation order (lowest risk))
-- `[feature S few]` Re-include the 373 Calc-parity `calc.*` helpers in LibrePy by removing `LIBREPY_CALC_FUNCTIONS_EXCLUDES` once spreadsheet conversion moves into core and parity is validated. (§ Calc-parity `xl` helpers (deferred from LibrePy))
 - `[feature M few]` Page-positioned OCR for Draw and Impress in the Vision helpers. (§ Appendix G — Vision/OCR)
 - `[eng S few]` Wrap `run_writer_mutation_with_optional_review` in an undo group so a `ToolExecutionError` raised mid-write does not leave a partial edit (`[3750]`).
 - `[eng S few]` Sandbox & attach-library follow-ups: make a helper redefined in a cell visible to a named library in the same cell instead of only from the next cell (`[4639]`), reset shared modules in attach tests (`[4648]`), and fix the generated `__getitem__` docstring taking the delete tool's text (`[4660]`).

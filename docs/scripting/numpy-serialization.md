@@ -137,13 +137,15 @@ When executing Python code or transporting dense matrix data on Linux, the compu
 plugin/scripting/
 ├── venv_worker.py            # Path resolve, warm worker, run_code_in_user_venv
 ├── host_rpc.py               # venv → LO tool_call dispatch (Run Python Script / chat)
-├── sandbox.py                # Import blocklist, env scrub, Flatpak spawn, path resolve
+├── sandbox.py                # Flatpak spawn, interpreter resolve
+├── sandbox_policy.py         # Import blocklists, SandboxPolicy
+├── sandbox_imports.py        # Public plugin imports, import_authorized
 ├── config_limits.py          # Timeout + max data cells from module.yaml
 ├── sandbox_cache.py          # AST policy + parse hot cache
 ├── calc_range.py             # CalcRange wrapper + materialize_inputs (host & child)
 ├── venv/
 │   ├── worker_harness.py     # Stdin/stdout loop in venv (child entry)
-│   ├── venv_sandbox.py       # CompiledPythonExecutor + imports blocklist from sandbox.py
+│   ├── venv_sandbox.py       # CompiledPythonExecutor + imports blocklist from sandbox_policy.py
 │   └── to_wire.py            # Child→host wire serialization walker (datetime/DF/image/split_grid)
 └── payload_codec.py          # split_grid / multi_data pack/unpack
 ```

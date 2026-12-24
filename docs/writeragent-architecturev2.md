@@ -11,8 +11,8 @@ WriterAgent is a sophisticated, high-performance platform that bridges the gap b
 
 While many AI tools struggle to interact with desktop software reliably, WriterAgent uses advanced systems engineering—similar to a mini-operating system—to provide a seamless, robust, and semantically-aware assistant. The project ships as **three standalone extension packages** (`WriterAgent.oxt`, `LibrePy.oxt`, `LibreHarper.oxt`), installed one at a time:
 
-- **WriterAgent** — the full stack: AI sidebar chat, multi-turn tool calling, `=PROMPT()`, autonomous web research, Calc → Python converter, and an embedded MCP server.
-- **LibrePy** — the stable Python/NumPy compute core: `=PY()`, warm venv worker, Monaco editor, Jupyter `.ipynb` import, domain helpers, and OCR, with no AI or API keys.
+- **WriterAgent** — the full stack: AI sidebar chat, multi-turn tool calling, `=PROMPT()`, autonomous web research, and an embedded MCP server.
+- **LibrePy** — the stable Python/NumPy compute core: `=PY()`, warm venv worker, Monaco editor, Calc sheet and VBA → Python converters, Jupyter `.ipynb` import, domain helpers, and OCR, with no AI or API keys.
 - **LibreHarper** — a standalone offline Harper grammar engine for Writer.
 
 ![State Machine Architecture](../Showcase/full_super_unified_complete.png)

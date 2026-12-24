@@ -359,23 +359,31 @@ def test_librepy_writer_all_plugin_imports_resolve_to_shipped_files():
     assert missing == []
 
 
-def test_librepy_staged_bundle_imports_without_writeragent(tmp_path: Path):
-    """Verify that every shipped LibrePy module imports cleanly in an isolated tree."""
+_NUMPY_VENV_CALC_FUNCTIONS = frozenset(
+    {
+        "plugin/scripting/venv/calc_functions.py",
+        "plugin/scripting/venv/calc_functions_a_c.py",
+        "plugin/scripting/venv/calc_functions_d_h.py",
+        "plugin/scripting/venv/calc_functions_i_m.py",
+        "plugin/scripting/venv/calc_functions_n_s.py",
+        "plugin/scripting/venv/calc_functions_t_z.py",
+        "plugin/scripting/venv/calc_functions_util.py",
+    }
+)
+
+
+def _stage_librepy_bundle(tmp_path: Path) -> Path:
     staged = tmp_path / "staged"
     stage_librepy_plugin_tree(str(_REPO_ROOT), str(staged))
 
-    # Provide slim manifest for testing
     (staged / "plugin" / "_manifest.py").write_text(
         '"""Slim LibrePy test manifest."""\nMODULES = {}\n',
         encoding="utf-8",
     )
 
-    # Vendor packages into plugin/lib
-    vendor_dir = _REPO_ROOT / "vendor"
-    lib_dir = staged / "plugin" / "lib"
     sync_vendor_into_lib(
-        str(vendor_dir),
-        str(lib_dir),
+        str(_REPO_ROOT / "vendor"),
+        str(staged / "plugin" / "lib"),
         prune_websockets=False,
         only=LIBREPY_VENDOR_PACKAGES,
     )
@@ -384,25 +392,58 @@ def test_librepy_staged_bundle_imports_without_writeragent(tmp_path: Path):
     from scripts.strip_code import replace_thread_guard_implementation
 
     replace_thread_guard_implementation(str(staged))
+    return staged
 
-    # Isolate subprocess to staged tree without editable finder hooks
-    script = r"""
-import sys, types, os, importlib
-from pathlib import Path
+
+_STAGED_VENV_PREAMBLE = """
+import os
+import sys
 
 staged = sys.argv[1]
-# Clear editable finder hooks and site-packages to ensure clean hermetic evaluation
+repo_real = os.path.realpath(sys.argv[2])
+
 sys.meta_path = [
     finder for finder in sys.meta_path
-    if "editable" not in finder.__class__.__name__.lower() and "writeragent" not in str(finder).lower()
+    if "editable" not in finder.__class__.__name__.lower()
+    and "writeragent" not in str(finder).lower()
 ]
 sys.path_hooks = [
     h for h in sys.path_hooks
-    if "editable" not in h.__class__.__name__.lower() and "writeragent" not in str(h).lower()
+    if "editable" not in h.__class__.__name__.lower()
+    and "writeragent" not in str(h).lower()
 ]
-sys.path = [staged, os.path.join(staged, "plugin", "lib")] + [
-    p for p in sys.path if "writeragent" not in p and "site-packages" not in p
-]
+filtered = []
+for p in sys.path:
+    if not p:
+        continue
+    if os.path.realpath(p) == repo_real or "editable" in p.lower():
+        continue
+    filtered.append(p)
+sys.path = [staged, os.path.join(staged, "plugin", "lib")] + filtered
+"""
+
+
+def _run_in_staged_librepy_venv(staged: Path, body: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-c", _STAGED_VENV_PREAMBLE + "\n" + body, str(staged), str(_REPO_ROOT)],
+        cwd=str(staged),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_librepy_staged_bundle_imports_without_writeragent(tmp_path: Path):
+    """Verify that every shipped LibrePy module imports cleanly in an isolated tree."""
+    staged = _stage_librepy_bundle(tmp_path)
+
+    # Start from the shared staged-tree isolation preamble, then drop site-packages
+    # to mirror LibreOffice's embedded Python (no third-party packages like numpy).
+    script = _STAGED_VENV_PREAMBLE + r"""
+import importlib
+import types
+
+sys.path = [p for p in sys.path if "site-packages" not in p]
 
 # Set up UNO mocks in the isolated child process
 uno = types.ModuleType("uno")
@@ -468,7 +509,7 @@ for mod_name in list(sys.modules):
         ):
             _iface(mod_name, attr)
 
-paths = sys.argv[2:]
+paths = sys.argv[3:]
 errors = []
 for p in paths:
     if p.endswith(".py"):
@@ -487,11 +528,89 @@ if errors:
     sys.exit(1)
 """
     paths = collect_librepy_plugin_paths(str(_REPO_ROOT))
+    assert _NUMPY_VENV_CALC_FUNCTIONS <= set(paths)
+    # This subprocess drops site-packages from sys.path (so numpy is unavailable), while
+    # the staged venv tests below keep site-packages and exercise these seven modules.
+    paths_without_numpy = [p for p in paths if p not in _NUMPY_VENV_CALC_FUNCTIONS]
     proc = subprocess.run(
-        [sys.executable, "-c", script, str(staged), *paths],
+        [sys.executable, "-c", script, str(staged), str(_REPO_ROOT), *paths_without_numpy],
         cwd=str(staged),
         capture_output=True,
         text=True,
         check=False,
     )
+    assert proc.returncode == 0, proc.stdout + "\n" + proc.stderr
+
+
+def test_librepy_staged_calc_sumif(tmp_path: Path):
+    """Staged LibrePy bundle runs converted formula code using auto-imported calc.sumif."""
+    staged = _stage_librepy_bundle(tmp_path)
+    body = """
+from plugin.framework.uno_bootstrap import register_alias_importer
+from plugin.scripting.sandbox import install_alias_authorizer
+from plugin.scripting.venv.sandbox_request import SandboxRequest
+from plugin.scripting.venv.venv_sandbox import run_sandboxed_code
+
+register_alias_importer()
+install_alias_authorizer()
+res = run_sandboxed_code(
+    SandboxRequest(code='result = calc.sumif([1, 2, 3, 4], ">2", [10, 20, 30, 40])', timeout_sec=10)
+)
+assert res.get("status") == "ok", res
+assert res.get("result") == 70, res
+"""
+    proc = _run_in_staged_librepy_venv(staged, body)
+    assert proc.returncode == 0, proc.stdout + "\n" + proc.stderr
+
+
+def test_librepy_staged_vba_alias_and_converter(tmp_path: Path):
+    """Staged LibrePy bundle translates VBA and runs code importing writeragent.scripting.vba."""
+    staged = _stage_librepy_bundle(tmp_path)
+    body = """
+from plugin.calc.vba_import.parser import parse_module
+from plugin.calc.vba_import.scope import Project
+from plugin.calc.vba_import.translate import TranslatedFunction, translate
+from plugin.framework.uno_bootstrap import register_alias_importer
+from plugin.scripting.sandbox import install_alias_authorizer
+from plugin.scripting.venv.sandbox_request import SandboxRequest
+from plugin.scripting.venv.venv_sandbox import run_sandboxed_code
+
+register_alias_importer()
+install_alias_authorizer()
+
+mod = parse_module("M", "Function Fee(x): Fee = x * 2: End Function")
+translated = translate(Project([mod]))["fee"]
+assert isinstance(translated, TranslatedFunction), translated
+
+code = "import writeragent.scripting.vba as vba\\n" + translated.code + "\\nresult = fee(vba.number(True))"
+res = run_sandboxed_code(SandboxRequest(code=code, timeout_sec=10))
+assert res.get("status") == "ok", res
+assert res.get("result") == -2, res
+"""
+    proc = _run_in_staged_librepy_venv(staged, body)
+    assert proc.returncode == 0, proc.stdout + "\n" + proc.stderr
+
+
+def test_librepy_staged_translate_formula_and_run(tmp_path: Path):
+    """Staged LibrePy bundle translates a Calc formula and executes the emitted code."""
+    staged = _stage_librepy_bundle(tmp_path)
+    body = """
+from plugin.calc.spreadsheet_import.translate import translate_formula
+from plugin.framework.uno_bootstrap import register_alias_importer
+from plugin.scripting.payload_codec import pack_multi_data_envelope
+from plugin.scripting.sandbox import install_alias_authorizer
+from plugin.scripting.venv.sandbox_request import SandboxRequest
+from plugin.scripting.venv.venv_sandbox import run_sandboxed_code
+
+register_alias_importer()
+install_alias_authorizer()
+
+tr = translate_formula('=SUMIF(A1:A4;">2";B1:B4)', "C1")
+assert tr.ok and tr.code, tr
+data = pack_multi_data_envelope([[[1], [2], [3], [4]], [[10], [20], [30], [40]]])
+res = run_sandboxed_code(SandboxRequest(code=f"result = {tr.code}", data=data, timeout_sec=10))
+assert res.get("status") == "ok", res
+assert res.get("result") == 70, res
+"""
+    proc = _run_in_staged_librepy_venv(staged, body)
     assert proc.returncode == 0, proc.stdout + "\n" + proc.stderr

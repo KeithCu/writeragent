@@ -31,7 +31,8 @@ from plugin.framework.deal_shim import (
     deal,
     str_bounded,
 )
-from plugin.scripting.sandbox import active_blocked_imports, import_authorized
+from plugin.scripting.sandbox_policy import active_blocked_imports
+from plugin.scripting.sandbox_imports import import_authorized
 
 
 def _deal_sandbox_imports_ok_pytest(authorized_imports: object) -> bool:

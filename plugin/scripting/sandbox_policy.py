@@ -1,0 +1,265 @@
+# WriterAgent - AI Writing Assistant for LibreOffice
+# Copyright (c) 2026 KeithCu (modifications and relicensing)
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+"""Script sandbox policy: prefix matching, module blocklists, os proxy name lists, SandboxPolicy and the lists derived from it.
+
+Its only plugin import is the vendored executor's DANGEROUS_MODULES; WriterAgent's own import rule is sandbox_imports.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from contextvars import ContextVar
+from typing import TYPE_CHECKING
+
+from plugin.contrib.smolagents.local_python_executor import DANGEROUS_MODULES
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+# Policy overview: docs/enabling_numpy_in_libreoffice.md (Import blocklist).
+# Stdlib and third-party packages need no entry; anything not on a blocklist below is
+# allowed. pandas, numpy, PIL, matplotlib and raw `duckdb` (COPY ... TO) can read and
+# write files (DataFrame.to_csv, plt.savefig); `GuardedDuckDBConnection` guards only
+# `session_duckdb()` connections, not raw `import duckdb`. That is accepted: compute
+# callers are presumed trusted, and the container plus a scrubbed environment is the
+# boundary. If callers become untrusted, block those packages or their file-writing
+# submodules.
+
+
+def matches_prefix(
+    name: str,
+    entries: Sequence[str] | frozenset[str] | set[str] | tuple[str, ...],
+) -> bool:
+    """Prefix matching for blocklist and extra overrides.
+
+    An entry ending in '.*' is normalized to its root. '*' and 'writeragent.*'
+    are ignored. An exact 'writeragent' entry is exact-only (never a prefix),
+    so a list containing the public root cannot re-open writeragent.framework.
+    """
+    if not name:
+        return False
+    for entry in entries:
+        if not entry or entry == "*" or entry == "writeragent.*":
+            continue
+        if entry.endswith(".*"):
+            entry = entry[:-2]
+            if not entry:
+                continue
+        if entry == "writeragent":
+            if name == "writeragent":
+                return True
+            continue
+        if name == entry or name.startswith(entry + "."):
+            return True
+    return False
+
+
+# --- Python sandbox policy flags and os proxy allowlist ---
+
+SANDBOX_BLOCKED_MODULES: ContextVar[frozenset[str] | None] = ContextVar(
+    "sandbox_blocked_modules", default=None
+)
+SANDBOX_EXTRA_MODULES: ContextVar[frozenset[str] | None] = ContextVar(
+    "sandbox_extra_modules", default=None
+)
+
+NETWORK_BLOCKED_MODULES: tuple[str, ...] = (
+    "socket",
+    "requests",
+    "urllib",
+    "urllib3",
+    "http",
+    "httpx",
+    "ssl",
+    "_socket",
+    "_ssl",
+    "httpcore",
+    "h11",
+    "h2",
+    "aiohttp",
+    "websockets",
+    "websocket",
+    "paramiko",
+    "ftplib",
+    "smtplib",
+    "poplib",
+    "imaplib",
+    "nntplib",
+    "telnetlib",
+    "xmlrpc",
+    "socketserver",
+    "dns",
+)
+
+FILE_BLOCKED_MODULES: tuple[str, ...] = (
+    "shutil",
+    "tempfile",
+    "sqlite3",
+)
+
+FILE_OS_READ_NAMES: tuple[str, ...] = (
+    # Module
+    "path",
+    # Directory queries that do not list filesystem paths
+    "getcwd",
+    "getcwdb",
+    # Path helpers and types
+    "fspath",
+    "fsencode",
+    "fsdecode",
+    "PathLike",
+    "DirEntry",
+    "stat_result",
+    # Constants
+    "name",
+    "sep",
+    "altsep",
+    "extsep",
+    "pathsep",
+    "curdir",
+    "pardir",
+    "linesep",
+    "devnull",
+    "F_OK",
+    "R_OK",
+    "W_OK",
+    "X_OK",
+    "SEEK_SET",
+    "SEEK_CUR",
+    "SEEK_END",
+    # Environment reads
+    "environ",
+    "getenv",
+)
+
+FILE_OS_FILE_READ_NAMES: tuple[str, ...] = (
+    # Directories
+    "listdir",
+    "scandir",
+    "walk",
+    "fwalk",
+    # Metadata
+    "stat",
+    "lstat",
+    "access",
+    # Links
+    "readlink",
+)
+
+FILE_OS_WRITE_NAMES: tuple[str, ...] = (
+    # Directories
+    "mkdir",
+    "makedirs",
+    "rmdir",
+    "removedirs",
+    # Files
+    "remove",
+    "unlink",
+    "rename",
+    "renames",
+    "replace",
+    "truncate",
+    # Metadata
+    "chmod",
+    "lchmod",
+    "chown",
+    "lchown",
+    "utime",
+    # Links
+    "symlink",
+    "link",
+    # Environment writes
+    "putenv",
+    "unsetenv",
+)
+
+FILE_OS_NAMES: tuple[str, ...] = FILE_OS_READ_NAMES + FILE_OS_FILE_READ_NAMES + FILE_OS_WRITE_NAMES
+
+
+def active_blocked_imports() -> frozenset[str]:
+    """Active blocked imports from context if set, else default policy blocklist."""
+    ctx_blocked = SANDBOX_BLOCKED_MODULES.get()
+    if ctx_blocked is not None:
+        return ctx_blocked
+    return frozenset(policy_blocked_imports(build_sandbox_policy()))
+
+
+def active_extra_imports() -> frozenset[str]:
+    """Active extra modules from context if set, else empty frozenset."""
+    return SANDBOX_EXTRA_MODULES.get() or frozenset[str]()
+
+
+@dataclasses.dataclass(frozen=True)
+class SandboxPolicy:
+    """What an executor is built from. A session whose policy changes gets a new executor."""
+
+    network: bool = False
+    files: bool = False
+    os: bool = False
+    extra: tuple[str, ...] = ()
+
+
+def build_sandbox_policy(
+    network: bool = False,
+    files: bool = False,
+    os_: bool = False,
+    extra: Sequence[str] = (),
+) -> SandboxPolicy:
+    return SandboxPolicy(
+        network=bool(network),
+        files=bool(files or os_),
+        os=bool(os_),
+        extra=tuple(extra),
+    )
+
+
+PROCESS_MODULES: tuple[str, ...] = ("subprocess", "multiprocessing", "_multiprocessing", "pty")
+
+
+def policy_allowlist(policy: SandboxPolicy) -> list[str]:
+    result: list[str] = []
+    if policy.network:
+        result.extend(NETWORK_BLOCKED_MODULES)
+    if policy.files:
+        result.extend(FILE_BLOCKED_MODULES)
+    if policy.os:
+        # When Allow OS access is on, policy_allowlist includes multiprocessing and pty alongside subprocess; they stay blocked when policy.os is False.
+        result.extend(PROCESS_MODULES)
+    result.extend(policy.extra)
+    return list(dict.fromkeys(result))
+
+
+def policy_blocked_imports(policy: SandboxPolicy) -> list[str]:
+    # Symbolic policy tuples crash CrossHair inside matches_prefix.
+    # crosshair: off
+    blocked = set(DANGEROUS_MODULES)
+    if not policy.network:
+        blocked.update(NETWORK_BLOCKED_MODULES)
+    if not policy.files:
+        blocked.update(FILE_BLOCKED_MODULES)
+    # Subtracting policy_allowlist(policy) still clears PROCESS_MODULES and policy.extra when enabled.
+    allowed = tuple(policy_allowlist(policy))
+    return sorted(b for b in blocked if not matches_prefix(b, allowed))
+
+
+def policy_relaxed_roots(policy: SandboxPolicy) -> frozenset[str]:
+    roots: set[str] = set()
+    if policy.network:
+        roots.add("socket")
+    if policy.files:
+        roots.update({"shutil", "pathlib", "io"})
+    if policy.os:
+        # relaxed_roots includes process modules when policy.os is set so the callable gate allows Process/Pool/pty, not only subprocess.
+        roots.update({"os", "posix", "nt", *PROCESS_MODULES})
+    for name in policy.extra:
+        root = name.split(".", 1)[0]
+        roots.add(root)
+        # os functions are posix/nt callables.
+        if root == "os":
+            roots.update({"posix", "nt"})
+    return frozenset(roots)

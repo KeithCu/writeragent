@@ -47,13 +47,13 @@ from plugin.contrib.smolagents import local_python_executor as lpe
 from plugin.contrib.smolagents.local_python_executor import ExecutionTimeoutError, InterpreterError
 from plugin.contrib.smolagents.utils import BASE_BUILTIN_MODULES, truncate_content
 from plugin.framework.errors import is_disposal
-from plugin.scripting.sandbox import active_blocked_imports, active_extra_imports
+from plugin.scripting.sandbox_policy import active_blocked_imports, active_extra_imports
 from plugin.scripting.sandbox_cache import _MAX_CACHED_SOURCE_CHARS, get_hot_entry, rejection_lineno
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
 
-    from plugin.scripting.sandbox import SandboxPolicy
+    from plugin.scripting.sandbox_policy import SandboxPolicy
 
 # A script cannot know this text, so none of its own string constants is taken for a guard.
 _PLACEHOLDER = f"\0{uuid.uuid4().hex}:"

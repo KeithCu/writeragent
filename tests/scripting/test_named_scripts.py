@@ -10,7 +10,7 @@ from plugin.scripting.named_scripts import (
     python_identifier_from_script_name,
     script_body_hash,
 )
-from plugin.scripting.sandbox import build_sandbox_policy
+from plugin.scripting.sandbox_policy import build_sandbox_policy
 
 
 def test_python_identifier_from_script_name():

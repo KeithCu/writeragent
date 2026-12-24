@@ -41,6 +41,34 @@
           </node>
           <node oor:name="M03" oor:op="replace">
             <prop oor:name="Title">
+              <value xml:lang="en-US">Convert Sheet to Python...</value>
+            </prop>
+            <prop oor:name="URL">
+              <value>org.extension.librepy:calc.convert_spreadsheet_to_python</value>
+            </prop>
+            <prop oor:name="Context" oor:type="xs:string">
+              <value>com.sun.star.sheet.SpreadsheetDocument</value>
+            </prop>
+            <prop oor:name="Target" oor:type="xs:string">
+              <value>_self</value>
+            </prop>
+          </node>
+          <node oor:name="M04" oor:op="replace">
+            <prop oor:name="Title">
+              <value xml:lang="en-US">Convert VBA Functions to Python...</value>
+            </prop>
+            <prop oor:name="URL">
+              <value>org.extension.librepy:calc.convert_vba_functions</value>
+            </prop>
+            <prop oor:name="Context" oor:type="xs:string">
+              <value>com.sun.star.sheet.SpreadsheetDocument</value>
+            </prop>
+            <prop oor:name="Target" oor:type="xs:string">
+              <value>_self</value>
+            </prop>
+          </node>
+          <node oor:name="M05" oor:op="replace">
+            <prop oor:name="Title">
               <value xml:lang="en-US">Insert LaTeX Math...</value>
             </prop>
             <prop oor:name="URL">
@@ -53,7 +81,7 @@
               <value>_self</value>
             </prop>
           </node>
-          <node oor:name="M04" oor:op="replace">
+          <node oor:name="M06" oor:op="replace">
             <prop oor:name="Title">
               <value xml:lang="en-US">Text Analytics...</value>
             </prop>
@@ -67,7 +95,7 @@
               <value>_self</value>
             </prop>
           </node>
-          <node oor:name="M05" oor:op="replace">
+          <node oor:name="M07" oor:op="replace">
             <prop oor:name="URL">
               <value>private:separator</value>
             </prop>
@@ -75,7 +103,7 @@
               <value>com.sun.star.sheet.SpreadsheetDocument,com.sun.star.text.GlobalDocument,com.sun.star.text.TextDocument,com.sun.star.text.WebDocument,com.sun.star.drawing.DrawingDocument,com.sun.star.presentation.PresentationDocument</value>
             </prop>
           </node>
-          <node oor:name="M06" oor:op="replace">
+          <node oor:name="M08" oor:op="replace">
             <prop oor:name="Title">
               <value xml:lang="en-US">Settings</value>
             </prop>
@@ -89,7 +117,7 @@
               <value>_self</value>
             </prop>
           </node>
-          <node oor:name="M07" oor:op="replace">
+          <node oor:name="M09" oor:op="replace">
             <prop oor:name="Title">
               <value xml:lang="en-US">OCR settings...</value>
             </prop>
@@ -103,7 +131,7 @@
               <value>_self</value>
             </prop>
           </node>
-          <node oor:name="M08" oor:op="replace">
+          <node oor:name="M10" oor:op="replace">
             <prop oor:name="Title">
               <value xml:lang="en-US">Reset Python Session</value>
             </prop>
@@ -117,7 +145,7 @@
               <value>_self</value>
             </prop>
           </node>
-          <node oor:name="M09" oor:op="replace">
+          <node oor:name="M11" oor:op="replace">
             <prop oor:name="Title">
               <value xml:lang="en-US">Report bug...</value>
             </prop>

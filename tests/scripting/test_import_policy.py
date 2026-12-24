@@ -13,19 +13,15 @@ from plugin.scripting.import_policy import (
     format_matplotlib_plot_hint,
     format_venv_import_policy_for_prompt,
 )
-from plugin.scripting.sandbox import (
+from plugin.scripting.sandbox_policy import (
     build_sandbox_policy,
     policy_blocked_imports,
 )
 
 
 def test_network_blocked_unless_enabled():
-    from plugin.scripting.sandbox import (
-        build_sandbox_policy,
-        import_authorized,
-        policy_allowlist,
-        policy_blocked_imports,
-    )
+    from plugin.scripting.sandbox_policy import build_sandbox_policy, policy_allowlist, policy_blocked_imports
+    from plugin.scripting.sandbox_imports import import_authorized
 
     assert "requests" in tuple(sorted(policy_blocked_imports(build_sandbox_policy())))
     network_policy = build_sandbox_policy(network=True)
@@ -93,7 +89,7 @@ def test_venv_policy_does_not_advertise_duckdb():
 
 
 def test_venv_policy_omits_internal_writeragent_modules() -> None:
-    from plugin.scripting.sandbox import import_authorized
+    from plugin.scripting.sandbox_imports import import_authorized
 
     policy = format_venv_import_policy_for_prompt(compact=False)
     for internal in (
@@ -110,7 +106,8 @@ def test_venv_policy_omits_internal_writeragent_modules() -> None:
 
 
 def test_extra_modules_override_every_blocked_entry() -> None:
-    from plugin.scripting.sandbox import build_sandbox_policy, import_authorized, policy_blocked_imports
+    from plugin.scripting.sandbox_policy import build_sandbox_policy, policy_blocked_imports
+    from plugin.scripting.sandbox_imports import import_authorized
 
     for e in policy_blocked_imports(build_sandbox_policy()):
         assert import_authorized(e, ()) is False

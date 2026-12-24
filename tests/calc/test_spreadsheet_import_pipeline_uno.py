@@ -8,12 +8,16 @@ from __future__ import annotations
 
 import os
 import tempfile
+from unittest.mock import patch
 
 import uno
 from com.sun.star.lang import Locale
 from com.sun.star.table import CellAddress
 
+from plugin.calc.python.cell_discovery import is_py_formula_text
 from plugin.calc.python.formula_edit import PyFormula
+from plugin.calc.spreadsheet_import import pipeline as import_pipeline
+from plugin.chatbot.dialogs import load_writeragent_dialog
 from plugin.framework.config import save
 from plugin.framework.uno_context import create_property_value, get_desktop
 from plugin.scripting.session_manager import python_session_mode
@@ -61,7 +65,6 @@ def test_convert_spreadsheet_to_python_basic(ctx, doc):
     target_sheet = sheets.getByName("PythonImport")
 
     # Check that formulas became =PY(...)
-    from plugin.calc.python.cell_discovery import is_py_formula_text
     assert is_py_formula_text(target_sheet.getCellByPosition(1, 0).getFormula())
     assert is_py_formula_text(target_sheet.getCellByPosition(1, 1).getFormula())
     assert is_py_formula_text(target_sheet.getCellByPosition(1, 2).getFormula())
@@ -357,7 +360,6 @@ def test_lookup_of_an_empty_cell(ctx, doc):
 @with_native_doc("calc")
 def test_a_value_in_a_far_corner_does_not_slow_a_selection(ctx, doc):
     # The copy read every cell up to the last used one: 140 million formulas for these few cells.
-    from plugin.calc.python.cell_discovery import is_py_formula_text
     from plugin.calc.spreadsheet_import.pipeline import run_sheet_conversion
 
     sheets = doc.getSheets()
@@ -565,3 +567,88 @@ def test_tab_indented_if_block_survives_ods_and_xlsx_reload(ctx, doc):
                     TestingFactory.close_doc(reloaded)
     finally:
         save({"scripting.python_session_mode": prior_mode})
+
+
+@native_test
+def test_converter_dialogs_load_uno(ctx):
+    """Both converter XDL dialogs load via DialogProvider with their expected controls."""
+    for dlg_name, controls in (
+        ("SpreadsheetImportDialog", ("ScopeActive", "ScopeSelection", "ModeNew", "ModeReplace", "OptVerify", "OptVector", "BtnOK", "BtnCancel")),
+        ("VbaReportDialog", ("SummaryLbl", "ReportEdit", "BtnOK", "BtnCancel")),
+    ):
+        dlg = load_writeragent_dialog(dlg_name, ctx=ctx)
+        assert dlg is not None, f"Failed to load {dlg_name}"
+        try:
+            for ctrl_name in controls:
+                assert dlg.getControl(ctrl_name) is not None, f"{dlg_name} missing {ctrl_name}"
+            if dlg_name == "SpreadsheetImportDialog":
+                assert dlg.getControl("ScopeActive").getState() is True
+                assert dlg.getControl("ScopeSelection").getState() is False
+                assert dlg.getControl("ModeNew").getState() is True
+                assert dlg.getControl("ModeReplace").getState() is False
+        finally:
+            dlg.dispose()
+
+
+@native_test
+@with_native_doc("calc")
+def test_convert_failure_rolls_back(ctx, doc):
+    sheet = doc.getCurrentController().getActiveSheet()
+    sheet.getCellByPosition(0, 0).setValue(10)
+    sheet.getCellByPosition(0, 1).setValue(20)
+    sheet.getCellByPosition(0, 2).setValue(30)
+    sheet.getCellByPosition(0, 3).setValue(40)
+    cells = ("B1", "B2", "B3", "B4")
+    sheet.getCellRangeByName("B1").setFormula("=ABS(A1)+ABS(A2)")
+    sheet.getCellRangeByName("B2").setFormula("=ABS(A2)+ABS(A3)")
+    sheet.getCellRangeByName("B3").setFormula("=ABS(A3)+ABS(A4)")
+    sheet.getCellRangeByName("B4").setFormula("=ABS(A4)+ABS(A1)")
+
+    before_formulas = [sheet.getCellRangeByName(addr).getFormula() for addr in cells]
+    before_sheets = tuple(doc.getSheets().getElementNames())
+    real_apply = import_pipeline.apply_formulas_to_sheet
+
+    def _fail_halfway(target_sheet, formulas):
+        items = list(formulas.items())
+        assert len(items) >= 2, f"Expected at least 2 formulas, got {items}"
+        real_apply(target_sheet, dict(items[: len(items) // 2]))
+        raise RuntimeError("injected write failure")
+
+    for output_mode in ("in_place", "new_sheet"):
+        with patch.object(import_pipeline, "apply_formulas_to_sheet", side_effect=_fail_halfway):
+            raised = None
+            try:
+                _run_conversion(doc, ctx, scope="sheet", output_mode=output_mode, vectorize=False, verify=False)
+            except RuntimeError as exc:
+                raised = exc
+            assert raised is not None and "injected write failure" in str(raised), output_mode
+
+        assert [sheet.getCellRangeByName(addr).getFormula() for addr in cells] == before_formulas, output_mode
+        assert tuple(doc.getSheets().getElementNames()) == before_sheets, output_mode
+
+
+@native_test
+@with_native_doc("calc")
+def test_convert_in_place_is_one_undo_step(ctx, doc):
+    sheet = doc.getCurrentController().getActiveSheet()
+    sheet.getCellByPosition(0, 0).setValue(10)
+    sheet.getCellByPosition(0, 1).setValue(20)
+    sheet.getCellByPosition(0, 2).setValue(30)
+    sheet.getCellByPosition(0, 3).setValue(40)
+    cells = ("B1", "B2", "B3", "B4")
+    sheet.getCellRangeByName("B1").setFormula("=ABS(A1)+ABS(A2)")
+    sheet.getCellRangeByName("B2").setFormula("=ABS(A2)+ABS(A3)")
+    sheet.getCellRangeByName("B3").setFormula("=ABS(A3)+ABS(A4)")
+    sheet.getCellRangeByName("B4").setFormula("=ABS(A4)+ABS(A1)")
+
+    before_formulas = [sheet.getCellRangeByName(addr).getFormula() for addr in cells]
+
+    _run_conversion(doc, ctx, scope="sheet", output_mode="in_place", vectorize=False, verify=False)
+
+    for addr in cells:
+        formula = sheet.getCellRangeByName(addr).getFormula()
+        assert is_py_formula_text(formula), f"{addr}: {formula}"
+
+    doc.getUndoManager().undo()
+
+    assert [sheet.getCellRangeByName(addr).getFormula() for addr in cells] == before_formulas

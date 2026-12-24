@@ -18,6 +18,7 @@ config:
     widget: number
     label: Max Rows Display
     public: true
+    librepy_exclude: true
 
   ods_cache_enabled:
     type: boolean
@@ -31,3 +32,4 @@ config:
       repeated DuckDB SQL reuses the ODS. Native .ods and the live workbook are
       never cached. Set calc.ods_cache_enabled false in writeragent.json to disable.
     public: true
+    librepy_exclude: true
