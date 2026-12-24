@@ -869,14 +869,17 @@ class ApplyDocumentContent(ToolBase):
         return raw, None
 
     @staticmethod
-    def _content_text(content: Any) -> tuple[str, str | None]:
+    def _content_text(content: Any, *, keep_plain_list_literal: bool = False) -> tuple[str, str | None]:
         """Normalize ``content`` (str, list[str], or serialized list) to one string, or ``("", error)``.
 
         A model sometimes sends the list as a JSON string; without the parse its brackets and commas
-        become document text.
+        become document text. ``keep_plain_list_literal`` leaves a JSON array of plain strings as typed;
+        a list of HTML fragments is still parsed.
         """
         if isinstance(content, str):
             parsed = html_import_prep.parse_html_fragment_list(content)
+            if parsed is None and not keep_plain_list_literal:
+                parsed = html_import_prep.parse_plain_string_list(content)
             if parsed is not None:
                 content = parsed
         if isinstance(content, list):
@@ -1606,7 +1609,9 @@ class ApplyDocumentContent(ToolBase):
                 "or use position='replace'.",
                 code="INVALID_PARAM")
 
-        content, content_err = self._content_text(content)
+        # Brackets in a regex are pattern syntax ('[$][0-9]'), so they say nothing about the replaced text.
+        keep_literal = not kwargs.get("regex") and html_import_prep.is_bracketed_text(old_content)
+        content, content_err = self._content_text(content, keep_plain_list_literal=keep_literal)
         if content_err:
             return self._tool_error(content_err, code="INVALID_PARAM")
 

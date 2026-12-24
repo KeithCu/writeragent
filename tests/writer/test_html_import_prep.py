@@ -456,6 +456,36 @@ def test_parse_html_fragment_list(text: str, expected: list[object] | None) -> N
     assert parse_html_fragment_list(text) == expected
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ('["$465,000"]', ["$465,000"]),
+        ('["$310,000"]', ["$310,000"]),
+        ('["21.5%"]', ["21.5%"]),
+        ('["a", "b"]', ["a", "b"]),
+        ('  ["x"]  ', ["x"]),
+        ('["Line one\nstill one", "a\tb"]', ["Line one\nstill one", "a\tb"]),
+        ("['a', 'b']", None),
+        ("[TODO]", None),
+        ("[see note]", None),
+        ("[1, 2]", None),
+        ('["a", 1]', None),
+        ("[]", None),
+        (r'["\u003cp\u003ea\u003c/p\u003e"]', ["<p>a</p>"]),
+        (r'["$\frac{1}{2}$"]', [r"$\frac{1}{2}$"]),
+        pytest.param("[" * 100_000 + '"a"' + "]" * 100_000, None, id="deeply-nested"),
+        ('["unclosed]', None),
+        ('["a"] trailing', None),
+        ('{"a": "b"}', None),
+        ("plain text", None),
+    ],
+)
+def test_parse_plain_string_list(text: str, expected: list[str] | None) -> None:
+    from plugin.writer.html_import_prep import parse_plain_string_list
+
+    assert parse_plain_string_list(text) == expected
+
+
 def test_tag_superscripts_wraps_only_raised_and_lowered_spans():
     from plugin.writer.html_import_prep import tag_superscripts
 

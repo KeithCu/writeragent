@@ -13,6 +13,7 @@ the import.
 from __future__ import annotations
 
 import html as html_mod
+import json
 import re
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, final
 
@@ -742,3 +743,33 @@ def parse_html_fragment_list(text: str) -> list[Any] | None:
     # Strict decides; the lenient load also repairs LaTeX escapes such as \times.
     parsed = safe_json_loads(stripped)
     return parsed if isinstance(parsed, list) else None
+
+
+def is_bracketed_text(old_content: Any) -> bool:
+    """True when the literal text being replaced is bracketed, as in '["a"]' or '[$420,000]'.
+
+    The brackets in a JSON-looking replacement for it are document text, not a serialized list.
+    """
+    old = str(old_content or "").strip()
+    return old.startswith("[") and old.endswith("]")
+
+
+def parse_plain_string_list(text: str) -> list[str] | None:
+    """The list in a ``content`` string that is a JSON array of plain strings, else None.
+
+    Only valid JSON counts, except that items may hold raw newlines and tabs, which models often leave
+    unescaped. Bracketed prose such as '[TODO]' or "['a', 'b']" stays document text. Callers try
+    parse_html_fragment_list first, so an item holds '<' here only when the JSON escaped it as \\u003c.
+    """
+    stripped = text.strip()
+    if not stripped.startswith("["):
+        return None
+    try:
+        # JSON text that starts with '[' either parses to a list or raises.
+        parsed = json.loads(stripped, strict=False)
+    except (ValueError, RecursionError):
+        return None
+    if not parsed or any(not isinstance(x, str) for x in parsed):
+        return None
+    # The lenient load also repairs LaTeX escapes such as \times.
+    return safe_json_loads(stripped)

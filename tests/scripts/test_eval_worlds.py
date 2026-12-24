@@ -595,6 +595,21 @@ def test_normalize_apply_content_keeps_bracketed_prose() -> None:
     assert normalize_apply_content("[see <b>x</b>]") == "[see <b>x</b>]"
 
 
+@pytest.mark.parametrize(
+    ("before", "old_content", "content", "after"),
+    [
+        ("Revenue: $420,000", "$420,000", '["$465,000"]', "Revenue: $465,000"),
+        ('Tags: ["a"]', '["a"]', '["a", "b"]', 'Tags: ["a", "b"]'),
+    ],
+)
+def test_apply_content_unwraps_serialized_plain_list_unless_old_is_bracketed(
+    before: str, old_content: str, content: str, after: str
+) -> None:
+    world = WriterWorld(before)
+    assert world.apply_content(target="search", old_content=old_content, content=content)["status"] == "ok"
+    assert after in world.get_content()["content"]
+
+
 def test_calc_world_iso_dates_and_apostrophe_text_round_trip() -> None:
     calc = CalcWorld("")
     values: list[list[str]] = [["2026-01-05", "PT30H", "'2026-01-05", "'=A1", "''90s"]]

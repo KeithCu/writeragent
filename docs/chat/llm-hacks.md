@@ -20,6 +20,8 @@ Formulas (leading `=` after strip) are exempt so `=PY` code with line breaks and
 
 **Preferred shape:** Tool schemas advertise a 2-D native array (one inner array per row).
 
+Writer's `apply_content` also accepts `content` as a JSON string holding a list. In `plugin/writer/html_import_prep.py`, `parse_html_fragment_list` handles lists of HTML fragments and `parse_plain_string_list` handles lists of plain strings; the items are joined with newlines, like a real list. Other bracketed text such as `[TODO]` or `[1, 2]` stays document text. A plain-string list is also kept as typed when a non-regex `old_content` is itself bracketed.
+
 ## 3. Formula-Safe JSON Normalization
 **Problem**: LLMs often use semicolons inside JSON arrays (e.g., `["A"; "B"]`). Standard `json.loads` fails here. A blind `replace(";", ",")` fix breaks real formulas that *need* semicolons (e.g., `=SUM(A1;B1)` becomes `=SUM(A1,B1)` which is an error in Calc).
 
