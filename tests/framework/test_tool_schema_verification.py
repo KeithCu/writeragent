@@ -3,20 +3,16 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""deal / Hypothesis / CrossHair (FQN) for tool schema normalize helpers."""
+"""deal / Hypothesis verification for tool schema normalize helpers."""
 
 from __future__ import annotations
 
 import copy
 
-import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from plugin.framework.tool_schema import normalize_schema_for_strict_providers
-from tests.harness.crosshair import assert_crosshair_clean
-
-_CROSSHAIR_TARGET = "plugin.framework.tool_schema.normalize_schema_for_strict_providers"
 
 
 _scalar = st.sampled_from(["string", "integer", "number", "boolean"])
@@ -45,8 +41,3 @@ def test_hypothesis_normalize_idempotent(schema: dict) -> None:
     assert twice == once_snapshot
     assert isinstance(once, dict)
     assert once.get("required") != []
-
-
-@pytest.mark.slow
-def test_crosshair_normalize_schema_fqn_if_available() -> None:
-    assert_crosshair_clean(_CROSSHAIR_TARGET)

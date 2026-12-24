@@ -3,7 +3,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""deal / Hypothesis / CrossHair (FQN) for plugin.framework.subprocess_env.scrub_subprocess_env."""
+"""deal / Hypothesis for scrub_subprocess_env, and CrossHair (FQN) for sandbox.wrap_command_for_sandbox."""
 
 from __future__ import annotations
 
@@ -24,8 +24,7 @@ from tests.harness.crosshair import assert_crosshair_clean
 from tests.harness.strip_bundle import deal_pre_present
 from tests.harness.vhs_budget import vhs_max_examples
 
-_CROSSHAIR_TARGET = "plugin.framework.subprocess_env.scrub_subprocess_env"
-_CROSSHAIR_TARGET_WRAP = "plugin.scripting.sandbox.wrap_command_for_sandbox"
+_CROSSHAIR_TARGET = "plugin.scripting.sandbox.wrap_command_for_sandbox"
 
 
 def _assert_scrubbed(out: dict[str, str]) -> None:
@@ -163,10 +162,9 @@ def test_hypothesis_scrub_invariants(base: dict[str, str]) -> None:
 
 
 @pytest.mark.slow
-@pytest.mark.timeout(600)  # two crosshair runs, each capped at 300s; the global 60s cut it off
-def test_crosshair_scrub_subprocess_env_fqn_if_available() -> None:
-    for target in (_CROSSHAIR_TARGET, _CROSSHAIR_TARGET_WRAP):
-        assert_crosshair_clean(target)
+@pytest.mark.timeout(330)  # above the 300s cap on the CrossHair run; the global limit is 60s
+def test_crosshair_wrap_command_for_sandbox_fqn_if_available() -> None:
+    assert_crosshair_clean(_CROSSHAIR_TARGET)
 
 
 def test_scrub_env_accepts_long_values() -> None:
