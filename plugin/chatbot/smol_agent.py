@@ -33,6 +33,7 @@ from plugin.chatbot.sticky_reply import StickyReplyToUserTool, interpret_sticky_
 from plugin.chatbot.tool_loop_state import format_running_tool_line
 from plugin.chatbot.web_research_chat import clip_sub_agent_history, document_open_step_chat_text
 import plugin.framework.config as config
+from plugin.framework.constants import READ_DELEGATE_TOOL_NAME
 from plugin.framework.errors import (
     ToolExecutionError,
     make_tool_error,
@@ -46,7 +47,7 @@ from plugin.framework.log_redaction import redact_log_text
 from plugin.framework.queue_executor import main
 from plugin.framework.send_cancellation import is_cancelled
 from plugin.framework.tool import field_from_tool_arguments, prepare_tool_call
-from plugin.doc.specialized_catalog import READ_DELEGATE_TOOL_NAME, InnerToolCall
+from plugin.doc.specialized_catalog import InnerToolCall
 
 
 # Test patch seam: tests patch plugin.chatbot.smol_agent.get_api_config / get_config.

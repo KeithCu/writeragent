@@ -19,7 +19,8 @@ from plugin.doc.document_research import (
     open_document_for_read,
     resolve_path_or_name,
 )
-from plugin.doc.specialized_catalog import FINISH_TOOL_NAME, READ_DELEGATE_TOOL_NAME, normalize_inner_result
+from plugin.doc.specialized_catalog import FINISH_TOOL_NAME, normalize_inner_result
+from plugin.framework.constants import READ_DELEGATE_TOOL_NAME
 from plugin.framework.errors import make_tool_error, user_stopped_payload
 from plugin.framework.queue_executor import main
 from plugin.framework.send_cancellation import SendCancelled, is_cancelled

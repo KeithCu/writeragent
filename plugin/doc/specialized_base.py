@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Any, cast
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-from plugin.framework.constants import DELEGATE_SUBAGENT_TOOL
+from plugin.framework.constants import DELEGATE_SUBAGENT_TOOL, READ_DELEGATE_TOOL_NAME
 from plugin.framework.doc_type import DOCUMENT_SERVICES, agent_label
 from plugin.framework.errors import append_warnings, is_disposal
 from plugin.framework.tool import ToolBase, ToolContext, field_from_tool_arguments
@@ -45,7 +45,6 @@ from plugin.doc.peer_prompt import (
 )
 from plugin.doc.specialized_catalog import (
     FINISH_TOOL_NAME,
-    READ_DELEGATE_TOOL_NAME,
     InnerToolCall,
     READ_ONLY_DOMAINS,
     SHAPES_SUBDOMAIN_OMIT,

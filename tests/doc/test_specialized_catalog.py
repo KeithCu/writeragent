@@ -9,13 +9,13 @@ from plugin.doc.peer_message import PEER_RESULT_TOOL_NAME, PEER_WORK_TOOL_NAME
 from plugin.doc.specialized_catalog import (
     FINISH_TOOL_NAME,
     NO_EDIT_TOOL_NOTE,
-    READ_DELEGATE_TOOL_NAME,
     InnerToolCall,
     apply_inner_outcome,
     normalize_inner_result,
     partition_tool_errors,
     start_inner_payload,
 )
+from plugin.framework.constants import READ_DELEGATE_TOOL_NAME
 
 
 def test_partition_tool_errors_same_tool_later_ok_is_recovered() -> None:

@@ -12,6 +12,7 @@ from typing import Any, Mapping
 
 from plugin.chatbot.chat_session import ChatSession, message_text
 from plugin.chatbot.commons_search import is_commons_search_query, rewrite_commons_search_query
+from plugin.framework.constants import READ_DELEGATE_TOOL_NAME
 from plugin.framework.i18n import _
 
 HISTORY_CLIP_CHARS = 4000
@@ -141,6 +142,6 @@ def document_open_step_chat_text(path_or_name: object) -> str:
     """Chat text for each research_delegate_read step (tool name + open preview only)."""
     normalized = str(path_or_name) if path_or_name is not None else ""
     label = display_name_for_path_or_name(normalized)
-    block = "\n" + _("Tool: %s") % "research_delegate_read" + "\n"
+    block = "\n" + _("Tool: %s") % READ_DELEGATE_TOOL_NAME + "\n"
     block += _("Opening '%s' for read-only access.") % (label,) + "\n\n"
     return block

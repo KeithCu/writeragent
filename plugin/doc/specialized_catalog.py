@@ -6,6 +6,7 @@ from collections import Counter
 from typing import Any, NamedTuple, Sequence
 
 from plugin.doc.peer_message import PEER_WORK_TOOL_NAME
+from plugin.framework.constants import READ_DELEGATE_TOOL_NAME
 from plugin.framework.prompts import (
     CALC_HIDDEN_SPECIALIZED_DOMAINS,
     IMPRESS_DRAW_SIDEBAR_ONLY_DOMAINS,
@@ -229,7 +230,6 @@ class InnerToolCall(NamedTuple):
 
 
 FINISH_TOOL_NAME = "workflow_finished"
-READ_DELEGATE_TOOL_NAME = "research_delegate_read"
 NO_EDIT_TOOL_NOTE = "No document-editing tool ran during this delegation; the document is unchanged by it."
 READ_ONLY_DOMAINS: frozenset[str] = frozenset({"document_research", "mcp", "web_research"})
 # Creating shapes one at a time with shape_upsert is enough in the shapes subdomain loop;
