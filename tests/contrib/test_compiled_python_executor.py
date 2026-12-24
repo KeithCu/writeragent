@@ -332,3 +332,112 @@ def test_audit_hook_judges_each_script_by_its_own_policy(tmp_path: Path) -> None
     script.write_text(f"import sys\nsys.path.insert(0, {str(_CONTRIB)!r})\n" + _AUDIT_PER_SCRIPT_SCRIPT, encoding="utf-8")
     proc = subprocess.run([sys.executable, "-I", str(script)], cwd=tmp_path, capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stderr or proc.stdout
+
+
+_AUDIT_HANDOFF_SCRIPT = """
+import threading
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from compiled_python_executor import Block, Executor, Policy, audit
+
+xml_path = Path.cwd() / "sample.xml"
+xml_path.write_text("<root>ok</root>", encoding="utf-8")
+audit.install()
+audit._THREAD_EVENTS = False  # Python 3.11: a thread's owner is recorded only when the last window closes
+
+def refused(future):
+    try:
+        future.result(timeout=10.0)
+    except PermissionError:
+        return True
+    return False
+
+def run_with_pool(use_pool):
+    pools = []
+    def keep(pool):
+        pools.append(pool)
+        audit._SCRIPT_THREADS.clear()  # Python 3.12+ recorded the thread when it started
+        use_pool(pool)
+    Executor(policy=Policy(imports=Block()), functions={"keep": keep}).run(
+        "from concurrent.futures import ThreadPoolExecutor\\n"
+        "pool = ThreadPoolExecutor(1)\\n"
+        "pool.submit(int, '1').result()\\n"
+        "keep(pool)\\n"
+    )
+    return pools[0]
+
+# The script's thread reads a file while window() is listing the threads to record.
+real_enumerate = threading.enumerate
+during_close = []
+
+def attempt_while_listing(pool):
+    def enumerate_threads():
+        threading.enumerate = real_enumerate
+        during_close.append(refused(pool.submit(ET.parse, str(xml_path))))
+        return real_enumerate()
+    threading.enumerate = enumerate_threads
+
+run_with_pool(attempt_while_listing).shutdown()
+assert during_close == [True], during_close
+
+# The run closes while the hook is between looking up the thread's record and using the answer.
+looked_up, run_closed = threading.Event(), threading.Event()
+futures = []
+
+class PausingDict(dict):
+    def get(self, key, default=None):
+        entry = super().get(key, default)
+        if threading.current_thread() is not threading.main_thread():
+            looked_up.set()
+            assert run_closed.wait(timeout=10.0)
+        return entry
+
+def attempt_across_close(pool):
+    audit._SCRIPT_THREADS = PausingDict()
+    futures.append(pool.submit(ET.parse, str(xml_path)))
+    assert looked_up.wait(timeout=10.0)
+
+pool = run_with_pool(attempt_across_close)
+run_closed.set()
+assert refused(futures[0])
+pool.shutdown()
+"""
+
+
+def test_audit_hook_covers_script_thread_while_its_run_closes(tmp_path: Path) -> None:
+    """Without thread-start events a script's thread stays refused at every point of closing the last window."""
+    script = tmp_path / "audit_handoff.py"
+    script.write_text(f"import sys\nsys.path.insert(0, {str(_CONTRIB)!r})\n" + _AUDIT_HANDOFF_SCRIPT, encoding="utf-8")
+    proc = subprocess.run([sys.executable, "-I", str(script)], cwd=tmp_path, capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+
+
+_AUDIT_VETO_SCRIPT = """
+from compiled_python_executor import Executor, audit
+
+def veto(event, args):
+    if event == "sys.addaudithook":
+        raise RuntimeError("host refuses audit hooks")
+
+sys.addaudithook(veto)
+try:
+    audit.install()
+except RuntimeError as exc:
+    assert "host refuses audit hooks" in str(exc), exc
+else:
+    raise AssertionError("audit.install() succeeded although the hook was refused")
+try:
+    Executor(require_audit=True)
+except RuntimeError:
+    pass
+else:
+    raise AssertionError("Executor(require_audit=True) succeeded without the hook")
+"""
+
+
+def test_audit_install_fails_when_the_host_refuses_the_hook(tmp_path: Path) -> None:
+    """install() propagates an existing audit hook's refusal instead of silently marking itself installed."""
+    script = tmp_path / "audit_veto.py"
+    script.write_text(f"import sys\nsys.path.insert(0, {str(_CONTRIB)!r})\n" + _AUDIT_VETO_SCRIPT, encoding="utf-8")
+    proc = subprocess.run([sys.executable, "-I", str(script)], cwd=tmp_path, capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr or proc.stdout

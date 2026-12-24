@@ -106,9 +106,10 @@ and `_testlimitedcapi` in `sys.modules` (in addition to `DANGEROUS_MODULES`).
   current run asked; site-packages or host code means that caller asked and the event is allowed.
   If the whole stack is transparent, the owning thread decides (threads started by the script stay
   restricted even after the run returns; on 3.12+ thread-start audit events record who started each
-  thread so unrelated host threads started during a run stay unrestricted). On Python 3.12+, a
-  thread the script owns is always judged by the policy of the run that started it, even while
-  another run with a different policy is active.
+  thread so unrelated host threads started during a run stay unrestricted). On Python 3.12+, when
+  the thread decides, a thread the script owns is judged by the policy of the run that started it,
+  even while another run with a different policy is active; a script frame on the stack still
+  decides first, by its own policy.
 - **Direct-call rule.** When no standard-library frame sits between the script and a file event, the
   hook defers to the per-callable gates because NumPy's C file functions open through the calling
   frame (`_from_this_frame`) and look identical to `io.open`.
@@ -250,7 +251,7 @@ that importing `.policy` alone still loads only `policy` and `_modules`:
   - `Allow(*names)` allows only `BASE_BUILTIN_MODULES` and *names* using smolagents wildcard rules (`"numpy.*"` opens submodules, `"numpy"` alone does not, `"numpy.random"` also covers its parent `"numpy"`, `"*"` opens all modules).
   - `Block(*names, extra=())` allows everything except the default blocklist plus *names*, with *extra* winning over both.
   - `files=True` opens the file gate, gives scripts `open`, and allows `shutil`, `tempfile`, and `sqlite3` (`pathlib`, `io`, and `glob` still need an `Allow` entry). `network=True` and `process=True` allow the modules for those capabilities and relax their call gates (including C-extension twins like `_socket`).
-- **`audit`** (`from compiled_python_executor import audit`): `audit.install(reasons=None)` installs the process-wide audit hook and subinterpreter guards once at startup and wires `audit.window(policy)` into `Executor.run`; `audit.window(policy)` is a context manager for callers running `CompiledPythonExecutor` directly. With the hook installed, standalone `Policy` runs also refuse standard-library wrappers reaching files, programs, or the network with the matching switch off (including `Allow("asyncio")` opening connections with `network=False`, `Allow("tempfile")` / `Allow("shutil")` / `os.makedirs` under `Allow("os")` with `files=False`, and raw `_thread` starts, `sys.settrace`, `sys.setprofile`, and `sys.addaudithook` reached through library code).
+- **`audit`** (`from compiled_python_executor import audit`): `audit.install(reasons=None)` installs the process-wide audit hook and subinterpreter guards once at startup and wires `audit.window(policy)` into `Executor.run` (it raises if an existing audit hook refuses new hooks); `audit.window(policy)` is a context manager for callers running `CompiledPythonExecutor` directly. With the hook installed, standalone `Policy` runs also refuse standard-library wrappers reaching files, programs, or the network with the matching switch off (including `Allow("asyncio")` opening connections with `network=False`, `Allow("tempfile")` / `Allow("shutil")` / `os.makedirs` under `Allow("os")` with `files=False`, and raw `_thread` starts, `sys.settrace`, `sys.setprofile`, and `sys.addaudithook` reached through library code). Naming the capability's own module in `Allow` opens it with the switch still off: `Allow("socket", "logging.handlers")` lets `SocketHandler.makeSocket()` connect with `network=False`, and `Allow("subprocess")` lets wrappers run programs with `process=False`.
 - **`CodeError`**, **`CodeTimeout`** (`_gates.py`): `CodeError` is the base `Exception` for script failures (`InterpreterError` subclasses `CodeError` and `ValueError`; `CodeTimeout` subclasses `CodeError` and carries `user_traceback`).
 - **`CompiledPythonExecutor`** (`smolagents.py`): the package's exported smolagents `CodeAgent` adapter. It wraps `Executor` with `Policy(imports=Allow(*additional_authorized_imports))` (and accepts keyword-only `require_audit=False`), intercepts `final_answer` as a terminal `CodeOutput(..., is_final_answer=True)`, exposes `state["_print_outputs"]` even after errors/timeouts, and preserves attributes on callable tool objects. WriterAgent's own blocklist class of the same name remains in `executor.py`.
 

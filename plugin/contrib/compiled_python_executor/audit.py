@@ -22,9 +22,9 @@ other frame decides: a script code object (``executor.script_policy``) judges th
 policy that script was compiled under; the engine modules ``executor`` or ``_gates`` mean the
 current run asked; site-packages or host code means that caller asked and the event is allowed.
 If the whole stack is transparent, the owning thread decides (a thread started by the script vs.
-a host thread). On Python 3.12+, a thread the script owns is always judged by the policy of the
-run that started it, even after that run returns or while another run with a different policy is
-active.
+a host thread). On Python 3.12+, when the thread decides, a thread the script owns is judged by
+the policy of the run that started it, even after that run returns or while another run with a
+different policy is active.
 
 Subinterpreters raise no creation audit event on 3.13/3.14 and audit hooks are per interpreter, so
 ``install`` also wraps ``_interpreters.create`` / ``_xxsubinterpreters.create`` (refusing calls
@@ -247,11 +247,11 @@ def _thread_owner(frame: types.FrameType) -> _Owner | None:
         frame = frame.f_back
     if frame.f_code is _BOOTSTRAP_CODE:
         thread = frame.f_locals["self"]
-        entry = _SCRIPT_THREADS.get(id(thread))
-        if entry is not None and entry[0]() is thread:
-            return entry[1]
+        # Before the lookup: window() records a surviving thread and then closes, so one of the two reads finds the owner.
         win = _WINDOW
-        return None if _THREAD_EVENTS or win is None or id(thread) in win.threads else _unknown_owner()
+        unrecorded = None if _THREAD_EVENTS or win is None or id(thread) in win.threads else _unknown_owner()
+        entry = _SCRIPT_THREADS.get(id(thread))
+        return entry[1] if entry is not None and entry[0]() is thread else unrecorded
     # A thread that is not a threading.Thread (raw _thread or C-created) counts as the script's while a run is open.
     return None if threading.get_ident() == threading.main_thread().ident else _unknown_owner()
 
@@ -420,7 +420,8 @@ def install(reasons: Mapping[str, str] | None = None) -> None:
     """Install the process-wide audit hook and wire it into ``Executor.run``.
 
     Call at startup; safe to call more than once (later calls are no-ops). A run already active
-    when this is called has no window and stays unaudited; every later run opens one.
+    when this is called has no window and stays unaudited; every later run opens one. If an
+    existing audit hook refuses new hooks, its exception is raised and nothing is installed.
 
     Process-wide effects (lasting for the life of the interpreter, like the audit hook):
     sets ``_testcapi``, ``_testinternalcapi`` and ``_testlimitedcapi`` to ``None`` in
@@ -430,6 +431,9 @@ def install(reasons: Mapping[str, str] | None = None) -> None:
     with _LOCK:
         if _INSTALLED:
             return
+        # sys.addaudithook swallows an existing hook's refusal and adds nothing (Python/sysmodule.c,
+        # sys_addaudithook_impl); raising the same event here lets that refusal reach the caller.
+        sys.audit("sys.addaudithook")
         _REASONS.update(reasons or {})
         sys.addaudithook(_hook)
         _guard_subinterpreters()
@@ -454,12 +458,13 @@ def window(policy: SandboxPolicy | Policy) -> Generator[None]:
         yield
     finally:
         with _LOCK:
-            opened, owner = _WINDOW, _unknown_owner()
-            del _RUNS[key]
-            if not _RUNS:
-                _WINDOW = None
-                if not _THREAD_EVENTS and opened is not None and owner is not None:
+            if len(_RUNS) == 1:
+                opened, owner = _WINDOW, _RUNS[key][1]
+                if not _THREAD_EVENTS and opened is not None:
                     # Without thread-start events (Python 3.11), remember surviving threads born during the run.
+                    # The run stays open until they are recorded, so the hook always finds their owner.
                     for thread in threading.enumerate():
                         if id(thread) not in opened.threads and id(thread) not in _SCRIPT_THREADS:
                             _remember(thread, owner)
+                _WINDOW = None
+            del _RUNS[key]
