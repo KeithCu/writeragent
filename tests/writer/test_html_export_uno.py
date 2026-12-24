@@ -4054,3 +4054,55 @@ def test_blank_list_item_and_tab_only_paragraph_survive_read_then_write_uno(ctx:
     assert wrote["status"] == "ok", wrote
     assert look() == before, read
     assert doc.getBookmarks().hasByName("Mark"), read
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_font_of_a_few_words_and_a_checkbox_survives_read_then_write_uno(ctx: Any, doc: Any) -> None:
+    """A font that the document's font list doesn't hold is shown and written back, also on a checkbox."""
+    text = doc.getText()
+    text.setString("Send the form today\r\u2610 Yes")
+    first, second = body_paragraphs(text)
+    for para, start, length, font in ((first, 9, 4, "Georgia"), (second, 0, 1, "Segoe UI Symbol")):
+        run = text.createTextCursorByRange(para.getStart())
+        run.goRight(start, False)
+        run.goRight(length, True)
+        run.setPropertyValue("CharFontName", font)
+
+    def look() -> list[tuple[str, str]]:
+        return [
+            (char, run.getPropertyValue("CharFontName"))
+            for para in body_paragraphs(text)
+            for run in iter_elements(para.createEnumeration())
+            for char in run.getString()
+        ]
+
+    before = look()
+    assert [font for char, font in before if char in "f\u2610"] == ["Georgia", "Segoe UI Symbol"]
+    read = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")["content"]
+    wrote = TestingFactory.execute_tool(
+        doc, ctx, "apply_content", {"target": "full_document", "content": read}, doc_type="writer"
+    )
+    assert wrote["status"] == "ok", wrote
+    assert look() == before, read
+
+
+@native_test
+@with_native_doc("writer")
+def test_tabs_after_a_line_break_and_after_many_spaces_survive_read_then_write_uno(ctx: Any, doc: Any) -> None:
+    """A tab stays a tab on the second line of a paragraph and behind 8 or more spaces, and those spaces stay."""
+    text = doc.getText()
+    lines = ["[ ]\tFirst box\n[ ] \tSecond box", "Agreement #" + " " * 24 + "\tLast saved", "Name" + " " * 9 + "\t\tDate", "Eight" + " " * 8 + "only"]
+    text.setString("\r".join(lines))
+    for para in body_paragraphs(text):
+        # Not from the start, so that the text with the tab is a run of its own.
+        run = text.createTextCursorByRange(para.getStart())
+        run.goRight(1, False)
+        run.gotoEndOfParagraph(True)
+        run.setPropertyValue("CharWeight", 150.0)
+    read = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")["content"]
+    wrote = TestingFactory.execute_tool(
+        doc, ctx, "apply_content", {"target": "full_document", "content": read}, doc_type="writer"
+    )
+    assert wrote["status"] == "ok", wrote
+    assert [para.getString() for para in body_paragraphs(text)] == lines, read

@@ -22,6 +22,7 @@ from plugin.writer.xhtml_style_postprocess import (
     parse_fodt_para_line_through,
     parse_fodt_space_runs,
     parse_fodt_text_case,
+    parse_fodt_text_fonts,
     parse_fodt_text_line_through_sets,
     parse_style_block,
     xhtml_has_text_autostyle,
@@ -2620,6 +2621,59 @@ def test_space_runs_tell_tabs_from_long_spaces():
     assert f"<p>Seller <span>\t</span> {tab8}Buyer</p>" in out
     assert f"<h1>{tab8}Indented</h1>" in out
     assert "Item \tnote" in out
+
+
+def test_space_runs_spaces_then_tab_guard_carry_and_count():
+    """Paragraph-start runs stay spaces, spaces carry across spans to a tab, and extra spaces do not match as extra tabs."""
+    fodt = (
+        "<office:text>"
+        '<text:p text:style-name="P1"><text:s text:c="8"/><text:tab/>Item</text:p>'
+        '<text:p text:style-name="P1"><text:s text:c="16"/>Sub item</text:p>'
+        '<text:p text:style-name="P1">N<text:span text:style-name="T1">ame <text:s text:c="8"/></text:span>'
+        '<text:span text:style-name="T1"><text:tab/>Date</text:span></text:p>'
+        '<text:p text:style-name="P1"><text:span text:style-name="T1">Label <text:s text:c="8"/><text:tab/>a</text:span></text:p>'
+        '<text:p text:style-name="P1"><text:span text:style-name="T1">Label <text:s text:c="24"/>x</text:span></text:p>'
+        "</office:text>"
+    )
+    runs = parse_fodt_space_runs(fodt)
+    tab8 = "\xa0 " * 4
+    raw = (
+        "<html><head><style>.text-T1{font-weight:bold;}</style></head><body>"
+        f'<p class="paragraph-P1">{tab8}{tab8}Sub item</p>'
+        f'<p class="paragraph-P1">N<span class="text-T1">ame {tab8}</span><span class="text-T1">{tab8}Date</span></p>'
+        f'<p class="paragraph-P1"><span class="text-T1">Label {tab8}{tab8}a</span></p>'
+        f'<p class="paragraph-P1"><span class="text-T1">Label {tab8}{tab8}{tab8}x</span></p>'
+        "</body></html>"
+    )
+    out = xhtml_to_semantic_html(raw, has_tabs=True, space_runs=runs)
+    assert f"<p>{tab8}{tab8}Sub item</p>" in out
+    assert f'<p>N<span style="font-weight:bold">ame {tab8}</span><span style="font-weight:bold">\tDate</span></p>' in out
+    assert f'<p><span style="font-weight:bold">Label {tab8}\ta</span></p>' in out
+    assert f'<p><span style="font-weight:bold">Label {tab8}{tab8}{tab8}x</span></p>' in out
+
+
+def test_parse_fodt_text_fonts_escapes_attribute_quotes_and_keeps_single_quotes():
+    """Font names written into style attributes escape quotes and ampersands while keeping LO's single quotes."""
+    fodt = (
+        "<office:automatic-styles>"
+        '<style:style style:name="T1" style:family="text">'
+        '<style:text-properties fo:font-family="A&quot;B&amp;C"/></style:style>'
+        '<style:style style:name="T2" style:family="text">'
+        '<style:text-properties fo:font-family="\'Segoe UI Symbol\'"/></style:style>'
+        '<style:style style:name="T3" style:family="text">'
+        '<style:text-properties style:font-name="Arial" fo:font-family="Arial"/></style:style>'
+        "</office:automatic-styles>"
+    )
+    fonts = parse_fodt_text_fonts(fodt)
+    assert fonts == {"T1": "font-family:A&quot;B&amp;C", "T2": "font-family:'Segoe UI Symbol'"}
+    raw = (
+        "<html><head><style>.text-T1{font-weight:bold;}</style></head><body>"
+        '<p class="paragraph-P1"><span class="text-T1">x</span><span class="text-T2">\u2610</span></p>'
+        "</body></html>"
+    )
+    out = xhtml_to_semantic_html(raw, text_fonts=fonts)
+    assert '<span style="font-weight:bold; font-family:A&quot;B&amp;C">x</span>' in out
+    assert '<span style="font-family:\'Segoe UI Symbol\'">\u2610</span>' in out
 
 
 def test_blank_paragraph_without_the_export_filler_gets_one():
