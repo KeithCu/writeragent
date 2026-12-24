@@ -247,25 +247,17 @@ def _formula_replacement(
     return _failure_markup(result.error_message, starmath)
 
 
-def is_display_math_paragraph(para: Any) -> bool:
-    """True when *para* is centered, matching what display-block formula import sets."""
-    return uno_read(lambda: para.getPropertyValue("ParaAdjust"), None) == PARA_CENTER
+def is_display_formula_paragraph(para: Any, portions: Iterable[tuple[Any, str]]) -> bool:
+    """True when *para* is centered and its visible *portions* are formulas and whitespace only.
 
-
-def is_display_formula_paragraph(para: Any) -> bool:
-    """True when *para* is a centered formula-only paragraph.
-
-    Matches what display-block import creates and what the read side reports as ``$$...$$``.
-    Keep this rule in step with its read-side copies in ``_math_hits_in_paragraph``,
-    ``html_export._copy_formula_runs`` and ``range_copy._copy_visible_portions``; this helper
-    serves restore.
+    Display-block import creates such paragraphs, every read path reports them as ``$$...$$``, and
+    restore keeps their centering. *portions* are the ``visible_portions`` of *para*; a generator
+    is read only when *para* is centered.
     """
-    if not is_display_math_paragraph(para):
+    if uno_read(lambda: para.getPropertyValue("ParaAdjust"), None) != PARA_CENTER:
         return False
-    portions = list(visible_portions(para))
-    return any(portion_math_embed(p) is not None for p, _chunk in portions) and not has_visible_non_math_text(
-        portions
-    )
+    portions = list(portions)
+    return any(portion_math_embed(p) is not None for p, _chunk in portions) and not has_visible_non_math_text(portions)
 
 
 def iter_writer_math_objects(model: Any) -> list[WriterMathHit]:
@@ -598,8 +590,7 @@ def _math_hits_in_paragraph(
             if not any(uno_same(emb, seen) for seen in embeds):
                 embeds.append(emb)
 
-    non_ws_text = has_visible_non_math_text(portions)
-    display_block = allow_display and bool(embeds) and not non_ws_text and is_display_math_paragraph(para)
+    display_block = allow_display and is_display_formula_paragraph(para, portions)
     hits = [
         WriterMathHit(
             starmath=read_starmath(emb),
@@ -608,4 +599,4 @@ def _math_hits_in_paragraph(
         )
         for emb in embeds
     ]
-    return hits, non_ws_text
+    return hits, has_visible_non_math_text(portions)

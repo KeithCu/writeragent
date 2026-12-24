@@ -564,7 +564,7 @@ def test_delete_cells_up_keeps_pulled_values_uno(ctx, doc):
         flush_sheet_modify_pass_for_tests(ctx, doc, sheet, sheet_name=sheet_name)
 
         assert (sheet_name, 4, 0) not in st.spills
-        assert is_matching_py_formula(sheet.getCellByPosition(0, 4).getFormula(), "other")
+        assert is_matching_py_formula(sheet.getCellByPosition(0, 4).getFormula(), "other", sheet=sheet, doc=doc)
         assert sheet.getCellByPosition(1, 4).getValue() == 300.0
         assert sheet.getCellByPosition(2, 4).getValue() == 400.0
     finally:

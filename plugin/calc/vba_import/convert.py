@@ -56,6 +56,8 @@ _GIVES_RANGE_RE = re.compile(r"\s*(?:CHOOSE|INDEX|INDIRECT|OFFSET)\s*", re.IGNOR
 # What a range name stands for, when that does not depend on the cell that uses the name. Without $ before
 # the sheet, the name follows the sheet of that cell, and getReferredCells answers for the name's own
 # position (ScNamedRangeObj::getReferredCells, sc/source/ui/unoobj/nameuno.cxx).
+# Without quotes the sheet is \w only, as in _CELL_RE. spreadsheet_import.pipeline._ABSOLUTE_RANGE_RE accepts
+# more there, so the two cannot share one regex: a name it takes can be one this one leaves alone.
 _FIXED_RE = re.compile(r"\$(?:'(?:[^']|'')+'|\w+)\.\$[A-Z]{1,3}\$[0-9]+(?::\$[A-Z]{1,3}\$[0-9]+)?")
 # An argument that is a logical value. =PY() gets 1 or 0 for it, and VBA counts True as -1.
 _LOGICAL_RE = re.compile(r"\s*(?:TRUE|FALSE|NOT|AND|OR|XOR|EXACT|IS(?:BLANK|ERR|ERROR|EVEN|FORMULA|LOGICAL|NA|NONTEXT|NUMBER|ODD|REF|TEXT))\s*|.*[<>=].*", re.DOTALL | re.IGNORECASE)

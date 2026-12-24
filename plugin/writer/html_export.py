@@ -54,7 +54,7 @@ from plugin.framework.uno_context import create_property_value, get_desktop, lo_
 from plugin.writer.math.math_mml_export import (
     has_visible_non_math_text,
     inject_exported_math_tex,
-    is_display_math_paragraph,
+    is_display_formula_paragraph,
     portion_math_embed,
     substitute_math_placeholders,
 )
@@ -854,8 +854,7 @@ def _copy_formula_runs(
     allow_display: bool = True,
 ) -> None:
     """Copy formula, graphic, and text runs into *temp_text*, recording placeholders."""
-    # Standalone centered formula: paragraph is centered and has no other visible text.
-    display_block = allow_display and is_display_math_paragraph(para) and not has_visible_non_math_text(portions)
+    display_block = allow_display and is_display_formula_paragraph(para, portions)
     cur_offset = 0
     for p, chunk in portions:
         run_len = len(chunk)

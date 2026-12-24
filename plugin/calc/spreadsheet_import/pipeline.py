@@ -67,6 +67,9 @@ def selection_range_address(selection: Any) -> Any:
 
 # A named range LibreOffice stores as one absolute cell or range: $Sheet1.$A$1 or $'My Sheet'.$A$1:$A$9.
 # The sheet must be absolute too: a relative sheet ("Sheet1." without "$") moves with the cell using the name.
+# Without quotes the sheet is anything but .':;~! here, because LibreOffice also leaves names with combining
+# marks unquoted (Hindi, Thai: ScCompiler::CheckTabQuotes, sc/source/core/tool/compiler.cxx) and \w has no
+# combining marks. vba_import.convert._FIXED_RE takes \w only, so the two accept different names.
 _ABSOLUTE_RANGE_RE = re.compile(r"\$(?:'(?:[^']|'')+'|[^.':;~!]+)\.\$[A-Z]{1,3}\$[0-9]+(?::\$[A-Z]{1,3}\$[0-9]+)?")
 
 

@@ -535,7 +535,7 @@ def test_geometric_chained_origin_still_auto_spills(ctx, doc):
         stored = str(a3.getFormula() or "")
         assert _pred(stored) == "A1", stored
         # Attaching ;pred must not break spill's origin match (code arg only).
-        assert is_matching_py_formula(stored, spill_code), stored
+        assert is_matching_py_formula(stored, spill_code, sheet=sheet, doc=doc), stored
 
         if a1.getError() in _PY_UNREGISTERED or a3.getError() in _PY_UNREGISTERED:
             if _skip_if_py_unregistered(
