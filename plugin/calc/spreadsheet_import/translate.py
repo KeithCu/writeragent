@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 import ast
+import math
 import re
 from typing import TYPE_CHECKING, Any
 
@@ -138,15 +139,21 @@ def _emit_operand(node: OperandNode) -> str:
     if node.tsubtype == "logical" or upper in ("TRUE", "FALSE"):
         return "True" if upper == "TRUE" else "False"
     try:
-        return _number_code(text)
+        val = float(text)
     except ValueError:
         return repr(text)
+    return _number_code(val)
 
 
-def _number_code(text: str) -> str:
-    """Python source for the number *text*; a whole number has no ".0"."""
-    val = float(text)
-    return str(int(val)) if val.is_integer() and abs(val) < 1e15 else str(val)
+def _number_code(val: float) -> str:
+    """Python source for the number *val*; a whole number has no ".0".
+
+    A literal too large for a double, such as 1E400, reads as infinity. str() spells that
+    "inf", which is not a name in the =PY() sandbox, so the formula stays native.
+    """
+    if not math.isfinite(val):
+        raise TranslationError("PARSE_ERROR", "number literal too large for a double")
+    return str(int(val)) if val == int(val) and abs(val) < 1e15 else str(val)
 
 
 def _emit_expr(node: Any, state: _CodegenState) -> str:
@@ -392,7 +399,7 @@ def _emit_operator(node: OperatorNode, state: _CodegenState) -> str:
         # The parser builds a postfix operator node; rejecting that node drops a legal formula.
         if node.tvalue == "%":
             if isinstance(node.left, OperandNode) and node.left.tsubtype == "number":
-                return _number_code(repr(float(str(node.left.tvalue)) / 100))
+                return _number_code(float(str(node.left.tvalue)) / 100)
             expr = _emit_number_operand(node.left, state)
             return f"({expr} / 100)"
         raise TranslationError("PARSE_ERROR", f"unsupported postfix op {node.tvalue}")
@@ -1203,6 +1210,9 @@ _EXCEL_2010_NAMES = {
     "WEIBULL.DIST": "WEIBULL",
 }
 
+# date.toordinal() of 1899-12-30, the day Calc serial number 0 stands for.
+_SERIAL_EPOCH_ORDINAL = 693594
+
 # Calc function name -> emitter. Each emitter takes the arguments already spelled as Python
 # (data, data[i], literals) and returns one expression; a wrong argument count raises
 # TranslationError("UNSUPPORTED_ARITY"). Every calc.NAME( an emitter writes must be in
@@ -1334,9 +1344,9 @@ FUNCTION_EMITTERS: dict[str, Callable[[list[str]], str]] = {
     "BESSELJ": _calc("besselj", 2, 2),
     # Date & Time
     "DATE": _calc("date", 3, 3),
-    "HOUR": _exact("HOUR", 1, "np.float64((dt.datetime.fromordinal(693594) + dt.timedelta(days=np.float64({0}))).hour)"),
-    "MINUTE": _exact("MINUTE", 1, "np.float64((dt.datetime.fromordinal(693594) + dt.timedelta(days=np.float64({0}))).minute)"),
-    "SECOND": _exact("SECOND", 1, "np.float64((dt.datetime.fromordinal(693594) + dt.timedelta(days=np.float64({0}))).second)"),
+    "HOUR": _exact("HOUR", 1, f"np.float64((dt.datetime.fromordinal({_SERIAL_EPOCH_ORDINAL}) + dt.timedelta(days=np.float64({{0}}))).hour)"),
+    "MINUTE": _exact("MINUTE", 1, f"np.float64((dt.datetime.fromordinal({_SERIAL_EPOCH_ORDINAL}) + dt.timedelta(days=np.float64({{0}}))).minute)"),
+    "SECOND": _exact("SECOND", 1, f"np.float64((dt.datetime.fromordinal({_SERIAL_EPOCH_ORDINAL}) + dt.timedelta(days=np.float64({{0}}))).second)"),
     "DATEVALUE": _calc("datevalue", 1, 1),
     "TIMEVALUE": _calc("timevalue", 1, 1),
     # Conditional Aggregates
