@@ -6,7 +6,8 @@
 from unittest.mock import MagicMock, patch
 
 
-from plugin.writer.math.latex_dialog import show_latex_input_dialog  # noqa: E402
+from plugin.scripting.editor_ipc import target_from_load, target_identity_key
+from plugin.writer.math.latex_dialog import insert_latex_math_dialog, show_latex_input_dialog  # noqa: E402
 
 
 class _EmptyMessageError(Exception):
@@ -94,3 +95,20 @@ def test_apply_latex_insert_undo_unavailable_returns_user_message() -> None:
     assert "not recording undo" in message
     assert "Tell the user" not in message
     assert "Do not repeat the call" not in message
+
+
+def test_same_formula_name_in_two_documents_gets_different_target_keys() -> None:
+    base = "plugin.writer.math.latex_dialog."
+    keys = []
+    for uid in ("1", "2", "1"):
+        doc = MagicMock(RuntimeUID=uid)
+        with patch(base + "get_active_document", return_value=doc), \
+             patch(base + "is_writer", return_value=True), \
+             patch(base + "get_config", return_value=""), \
+             patch(base + "_selection_latex_prefill", return_value=("Object1", "x")), \
+             patch(base + "monaco_editor_available", return_value=("/bin/python", True)), \
+             patch(base + "launch_monaco_editor") as launch:
+            insert_latex_math_dialog(MagicMock())
+        keys.append(target_identity_key("latex", target_from_load(launch.call_args.kwargs["load_message"])))
+    assert keys[0] != keys[1]
+    assert keys[0] == keys[2]
