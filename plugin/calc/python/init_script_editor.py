@@ -13,6 +13,7 @@ from plugin.framework.config import get_config
 from plugin.framework.errors import is_disposal
 from plugin.framework.i18n import _
 from plugin.framework.thread_guard import main_thread_only
+from plugin.framework.uno_context import get_runtime_uid
 from plugin.scripting.document_scripts import (
     document_scripts_identity,
     get_calc_document_from_ctx,
@@ -88,6 +89,7 @@ def open_init_script_editor(ctx: Any) -> None:
         "plain_text_label": _("Save initialization script"),
         "resource": "init",
         "doc_url": document_scripts_identity(doc),
+        "doc_uid": get_runtime_uid(doc),
         "show_data_binding": False,
     }
     launch_monaco_editor(ctx, exe=exe, load_message=load_msg, on_save=on_save)

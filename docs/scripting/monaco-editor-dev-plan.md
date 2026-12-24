@@ -64,7 +64,7 @@ Every message **except** `ready` includes:
 |--------|--------|---------|
 | `session_id` | Host on `load` (uuid hex); child **echoes** afterward | Routing key. Not reused after `closed`. Same `mode`+`target` on relaunch **reuses** the id (for `run_script`, scoped to the same document; see below). |
 | `mode` | Host | `calc_cell` \| `run_script` \| `init_script` \| `latex` |
-| `target` | Host; child echoes | JSON-safe identity only (no UNO objects): `cell_address`, `script_name`, `script_origin`, `doc_url`, `resource`. Empty keys omitted. |
+| `target` | Host; child echoes | JSON-safe identity only (no UNO objects): `cell_address`, `script_name`, `script_origin`, `doc_url`, `doc_uid`, `resource`. Empty keys omitted. `doc_uid` is the document's RuntimeUID, which keeps two untitled documents (no `doc_url`) apart. |
 
 Callers put identity on `load` (cell A1, script name, init `resource`, LaTeX object name). `run_script_doc` is **popped** before pickle.
 

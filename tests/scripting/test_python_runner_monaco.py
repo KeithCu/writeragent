@@ -8,10 +8,11 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
+from plugin.scripting import editor_host
 from plugin.scripting import python_runner as pr
 from plugin.scripting import python_runner_ui as ui
 from plugin.scripting.document_scripts import stale_document_message
-from plugin.scripting.editor_host import DeferredEditorResult
+from plugin.scripting.editor_host import DeferredEditorResult, PersistentEditor
 import pytest
 
 
@@ -385,6 +386,34 @@ def test_run_python_monaco_reopen_refuses_second_run():
                         # Then the second closure's "run" returns a DeferredEditorResult again
                         res2 = on_save2("result = 5", False, None, "run")
                         assert isinstance(res2, DeferredEditorResult)
+
+
+def test_untitled_documents_with_same_script_get_own_sessions_and_stop(monkeypatch):
+    """Two untitled documents share the script name, so only the RuntimeUID separates their sessions."""
+    editor = PersistentEditor()
+    editor.executor = MagicMock()
+    editor.executor.call.side_effect = lambda fn, *args, **kwargs: fn()
+    monkeypatch.setattr(editor_host, "_PERSISTENT_EDITOR", editor)
+    monkeypatch.setattr(pr, "is_calc", lambda _doc: False)
+
+    def _open(doc):
+        with patch.object(pr, "launch_monaco_editor", return_value=True) as launch:
+            pr._run_python_monaco(
+                MagicMock(), doc, initial_code="result = 1", selected_script_name="Prime Numbers", exe="/venv/bin/python"
+            )
+        return editor_host._register_load_session(
+            dict(launch.call_args.kwargs["load_message"]), launch.call_args.kwargs["on_save"], lambda: None
+        )[0]
+
+    doc_a, doc_b = (MagicMock(RuntimeUID=uid, **{"getURL.return_value": ""}) for uid in ("1", "2"))
+    session_a = _open(doc_a)
+    stop_a = session_a.stop_run = MagicMock()
+    assert _open(doc_a) is session_a
+
+    session_b = _open(doc_b)
+    assert session_b.target_key != session_a.target_key
+    editor._dispatch_incoming({"type": "stop_run", "session_id": session_b.session_id})
+    stop_a.assert_not_called()
 
 
 def test_run_python_monaco_other_document_can_run():

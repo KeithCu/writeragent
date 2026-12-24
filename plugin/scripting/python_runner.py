@@ -746,6 +746,7 @@ def _run_python_monaco(ctx: Any, doc: Any, *, initial_code: str, selected_script
         "run_script_doc": doc,
         "script_name": selected_script_name,
         "doc_url": session_doc_url,
+        "doc_uid": get_runtime_uid(doc),
         "resource": "run_script",
     }
     return launch_monaco_editor(ctx, exe=exe, load_message=load_msg, on_save=on_save)
