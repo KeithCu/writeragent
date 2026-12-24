@@ -12,7 +12,9 @@ import pytest
 
 from plugin.calc.python.editor import (
     apply_cell_save,
+    data_binding_display,
     editor_load_save_as_plain,
+    parts_after_save,
 )
 from plugin.calc.python.formula_edit import (
     PyFormula,
@@ -75,6 +77,50 @@ def test_build_editor_formula_save_clear_data_binding():
         data_binding_text="",
     )
     assert result == '=PYTHON("x = 1")'
+
+
+def test_build_editor_formula_save_untouched_data_box_keeps_empty_argument():
+    parts = PyFormula.parse('=PY("x";;A1)')
+    assert parts is not None
+    result = build_editor_formula_save(
+        parsed_parts=parts,
+        new_code="y",
+        data_binding_text=data_binding_display(parts),
+    )
+    assert result == '=PY("y";;A1)'
+    again = parts_after_save(parts, {"type": "saved"}, data_binding_display(parts))
+    assert again is not None
+    assert again.data_args() == ["", "A1"]
+
+
+@pytest.mark.parametrize("formula", ['=PY("d";A1;;B1)', '=PY("d";;A1;B1)'])
+def test_repeated_saves_with_untouched_data_box_keep_empty_argument(formula):
+    parts = PyFormula.parse(formula)
+    box = data_binding_display(parts)
+    for _idx in range(2):
+        assert build_editor_formula_save(parsed_parts=parts, new_code="d", data_binding_text=box) == formula
+        parts = parts_after_save(parts, {"type": "saved"}, box)
+
+
+def test_follow_save_untouched_data_box_leaves_formula_with_empty_argument():
+    doc = CalcDocStub()
+    sheet = doc.getSheets().getByIndex(0)
+    code_cell, formula_cell = sheet.getCellByPosition(0, 0), sheet.getCellByPosition(1, 0)
+    formula = "=PY($A$1;;C1)"
+    formula_cell.setFormula(formula)
+    parts = PyFormula.parse(formula)
+    assert parts is not None
+    apply_cell_save(
+        doc,
+        formula_cell,
+        parsed_parts=parts,
+        new_code="data[1]",
+        save_as_plain=False,
+        data_binding_text=data_binding_display(parts),
+        code_cell=code_cell,
+        code_ref=parts.code,
+    )
+    assert formula_cell.getFormula() == formula
 
 
 def test_apply_cell_save_with_data_binding():

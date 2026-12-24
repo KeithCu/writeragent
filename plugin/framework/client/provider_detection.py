@@ -99,17 +99,20 @@ def canonical_model_id(model_id: str, endpoint: str) -> str:
 
 
 def is_local_host(host: str) -> bool:
-    """True for localhost, .local, or loopback/private/link-local IP addresses.
+    """True for localhost names, .local, or loopback/private/link-local IP addresses.
 
     Falls back to ``socket.inet_aton`` for legacy IPv4 spellings (``127.1``,
     ``2130706433``, ``0x7f000001``, octal) without performing DNS lookups.
+    One trailing dot (the DNS root, ``localhost.``) is ignored, as resolvers do.
     """
-    host = (host or "").strip().lower()
+    host = (host or "").strip().lower().removesuffix(".")
     if not host:
         return False
-    if host in ("localhost", "ip6-localhost", "host.docker.internal"):
+    if host in ("localhost", "localhost.localdomain", "ip6-localhost", "host.docker.internal"):
         return True
-    if host.endswith(".local"):
+    # Names under .localhost are loopback (RFC 6761 section 6.3). systemd's nss-myhostname
+    # resolves the .localdomain forms to loopback as well (src/basic/hostname-util.c, is_localhost).
+    if host.endswith((".local", ".localhost", ".localhost.localdomain")):
         return True
     try:
         ip = ipaddress.ip_address(host)

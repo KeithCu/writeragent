@@ -16,10 +16,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-import uno
-
 from plugin.framework.errors import best_effort
-from plugin.framework.uno_context import create_property_value
+from plugin.framework.uno_context import create_property_value, parse_uno_locale
 
 if TYPE_CHECKING:
     from plugin.calc.python.workbook_state import WorkbookState
@@ -54,10 +52,7 @@ def _format_locale(ctx: Any) -> Any:
         return provider.createInstanceWithArguments("com.sun.star.configuration.ConfigurationAccess", args).getPropertyValue(name) or ""
 
     tag = read("/org.openoffice.Setup/L10N", "ooSetupSystemLocale") or read("/org.openoffice.System/L10N", "SystemLocale") or "en-US"
-    language, _dash, country = tag.partition("-")
-    if "-" in country:  # a tag with a script, like sr-Latn-RS, travels in Variant (LanguageTag, i18nlangtag)
-        return uno.createUnoStruct("com.sun.star.lang.Locale", Language="qlt", Country=country.rpartition("-")[2], Variant=tag)
-    return uno.createUnoStruct("com.sun.star.lang.Locale", Language=language, Country=country, Variant="")
+    return parse_uno_locale(tag)
 
 
 def _locale_block(ctx: Any, locale: Any) -> dict[str, Any]:

@@ -14,6 +14,7 @@ from plugin.framework.uno_context import (
     get_extension_url,
     get_runtime_uid,
     normalize_doc_url,
+    parse_uno_locale,
     resolve_document_by_url,
     set_fallback_ctx,
     supports_service,
@@ -1144,3 +1145,19 @@ def test_lo_version_caches_read_failure_when_ctx_present():
             assert smgr.createInstanceWithContext.call_count == 1
     finally:
         uc.reset_lo_version_for_tests()
+
+
+@pytest.mark.parametrize(
+    ("tag", "expected"),
+    [
+        ("de-DE", ("de", "DE", "")),
+        ("en", ("en", "", "")),
+        ("es-419", ("qlt", "", "es-419")),
+        ("zh-Hant", ("qlt", "", "zh-Hant")),
+        ("zh-Hant-TW", ("qlt", "", "zh-Hant-TW")),
+        ("en-\u00e4\u00f6", ("qlt", "", "en-\u00e4\u00f6")),
+    ],
+)
+def test_parse_uno_locale(tag, expected):
+    loc = parse_uno_locale(tag)
+    assert (loc.Language, loc.Country, loc.Variant) == expected

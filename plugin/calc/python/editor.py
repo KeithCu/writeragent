@@ -30,9 +30,9 @@ from plugin.calc.python.formula_edit import (
     PyFormula,
     build_data_suffix,
     build_editor_formula_save,
+    data_args_from_binding_text,
     format_data_binding_display,
     format_data_binding_text,
-    parse_data_binding_text,
 )
 from plugin.calc.python.formula_locator_cache import resolve_code_ref_cell
 from plugin.calc.python.geometric_recalc import after_py_cell_save
@@ -173,9 +173,12 @@ def _maybe_apply_xl_static_rewrite(new_code: str, data_binding_text: str | None,
     if not enabled:
         return new_code, data_binding_text
     if data_binding_text is not None:
-        existing = parse_data_binding_text(data_binding_text)
+        existing = data_args_from_binding_text(parsed_parts, data_binding_text)
     else:
         existing = _existing_data_args(parsed_parts)
+    # The rewrite numbers data[n] without empty arguments, so a formula that has one keeps its xl() calls.
+    if "" in existing:
+        return new_code, data_binding_text
     result = apply_xl_static_rewrite(new_code, existing)
     if result.issues:
         detail = "; ".join(result.issues[:5])
@@ -199,7 +202,7 @@ def _apply_followed_ref_save(formula_cell: Any, *, code_cell: Any, code_ref: str
     """Write Python to the referenced code cell; keep ``=PY($A$1; …)`` as a ref."""
     code_cell.setString(new_code)
     if data_binding_text is not None:
-        data_args = parse_data_binding_text(data_binding_text)
+        data_args = data_args_from_binding_text(parsed_parts, data_binding_text)
         old_args = _existing_data_args(parsed_parts)
         # Leave the formula cell alone when only the code changed: save always
         # sends Data, and rewriting =PY($A$1) when the ranges are unchanged gives Err:508.
@@ -260,7 +263,10 @@ def parts_after_save(parsed_parts: PyFormula | None, outcome: dict[str, Any], da
     saved = outcome.get("data_binding", data_binding_text)
     if parsed_parts is None or outcome.get("type") != "saved" or saved is None:
         return parsed_parts
-    args = parse_data_binding_text(saved)
+    args = data_args_from_binding_text(parsed_parts, saved)
+    if "" in args:
+        # Only Data text left alone keeps an empty argument, and parsed_parts already matches that text.
+        return parsed_parts
     return replace(parsed_parts, data_suffix=f";{format_data_binding_text(args)})" if args else ")")
 
 

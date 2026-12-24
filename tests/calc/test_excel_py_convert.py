@@ -31,6 +31,7 @@ from plugin.calc.excel_py_convert.ooxml_util import (
     parse_and_extract_namespaces,
     serialize_xml_preserving_namespaces,
 )
+from plugin.calc.excel_py_convert.parse_dag_formulas import _shift_py_formula_args
 from plugin.calc.excel_py_convert.parse_excel_ooxml import (
     a1_span_bounds,
     expand_shared,
@@ -3437,3 +3438,10 @@ def test_find_sheet_ci_exact_first_then_casefold():
     assert find_sheet_ci(by_title, "data") == 2
     assert find_sheet_ci({"Data": 1}, "DATA") == 1
     assert find_sheet_ci({"Data": 1}, "Missing") is None
+
+
+def test_empty_data_argument_in_shared_shift_and_export():
+    """A shared formula keeps its empty argument; the Excel export writes none, so ``%Pn%`` skips it."""
+    assert _shift_py_formula_args('=PY("data";;A1)', 1, 0) == '=PY("data";;A2)'
+    cell = convert_dag_formula_to_excel('=PY("data";;A1)')
+    assert cell.data_args == ["A1"]

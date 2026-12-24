@@ -1215,21 +1215,3 @@ def test_restore_flattened_fields_raises_when_copy_removal_fails():
             case.field_restore.restore_flattened_fields(MagicMock(), case.text_obj, case.old, [case.para])
 
     case.drop_cur.setString.assert_not_called()
-
-
-@pytest.mark.parametrize(
-    ("tag", "expected"),
-    [
-        ("de-DE", ("de", "DE", "")),
-        ("en", ("en", "", "")),
-        ("es-419", ("qlt", "", "es-419")),
-        ("zh-Hant", ("qlt", "", "zh-Hant")),
-        ("zh-Hant-TW", ("qlt", "", "zh-Hant-TW")),
-        ("en-\u00e4\u00f6", ("qlt", "", "en-\u00e4\u00f6")),
-    ],
-)
-def test_parse_uno_locale(tag, expected):
-    from plugin.writer.field_restore import _parse_uno_locale
-
-    loc = _parse_uno_locale(tag)
-    assert (loc.Language, loc.Country, loc.Variant) == expected

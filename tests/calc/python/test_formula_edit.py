@@ -427,6 +427,57 @@ def test_format_py_and_excel_data_range_real_sheets():
     assert build_data_suffix(["My Sheet.A1"], separator=",") == ",'My Sheet'!A1)"
 
 
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        ";1.5)",
+        ";INDEX(Code.A1:A9;2))",
+        ";SUM(1.5;Code.A1))",
+        ";A1&Code.B1)",
+        ";A1-Code.B1)",
+        ";Q1-Budget.A1)",
+        ";A1-$Code.B1)",
+        ";A1-'My Sheet'.B1)",
+        ";A1-$'My-Long Sheet'.B1)",
+        ";-'My Sheet'.A1)",
+        ";A1-B1-Code.C1)",
+        ";ABS(A1)-Code.B1)",
+        ";ABS(A1-B1)&Code.C1)",
+        ";\"a&b\"&Code.A1)",
+        ";\"x\"&'My Sheet'.A1)",
+        ";Code.A1:A9*2)",
+        ";;A1)",
+        ";A1;;B1)",
+        ";Sheet1.A1:B2)",
+        ";'My Sheet'.A1)",
+        ";$Sheet1.$A$1:$B$2;'P&L'.F:F)",
+    ],
+)
+def test_data_args_survive_a_rebuild_unchanged(suffix):
+    """Only a whole sheet-qualified range is re-quoted, and every argument keeps its position."""
+    formula = f'=PY("d"{suffix}'
+    parts = PyFormula.parse(formula)
+    assert parts is not None
+    assert PyFormula.compose(parts.code, parts.data_args()) == formula
+
+
+@pytest.mark.parametrize(
+    ("typed", "expected"),
+    [
+        ("Budget (2).A1:B2", "'Budget (2)'.A1:B2"),
+        ("My-Sheet.A:B", "'My-Sheet'.A:B"),
+        ("2024-Budget.A1", "'2024-Budget'.A1"),
+        ("P&L.A1:B2", "'P&L'.A1:B2"),
+        ("P&L!A1", "'P&L'.A1"),
+        ("R&D.A1", "'R&D'.A1"),
+        ("My Sheet.Total", "'My Sheet'.Total"),
+        ("My Sheet.Umsätze", "'My Sheet'.Umsätze"),
+    ],
+)
+def test_typed_sheet_name_is_still_quoted(typed, expected):
+    assert format_py_data_range(typed) == expected
+
+
 def test_rebuild_python_formula_with_data():
     formula = PyFormula.compose("np.sum(data)", ["A1:A10"])
     assert formula == '=PY("np.sum(data)";A1:A10)'
