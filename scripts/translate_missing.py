@@ -17,6 +17,8 @@ and writes a JSON report (never modifies ``.po`` files): stdout lists every stri
 and applies remaining ``suggest`` rows to ``locales/<LOCALE>/LC_MESSAGES/writeragent.po``;
 by default skips rows whose ``current_msgstr`` no longer matches the PO (use
 ``--force-apply-review`` to apply anyway).
+``--execute`` and ``--apply-review`` compile each updated catalog with ``msgfmt``. If it is
+missing or fails, the ``.po`` edits stay saved and the script exits nonzero.
 """
 
 import argparse
@@ -718,13 +720,9 @@ def load_review_report(path: Path) -> Dict[str, Any]:
 
 
 def _preserve_msgid_edges(msgid: str, new_val: str) -> str:
-    """Match ``update_po_file`` layout rules for leading/trailing newlines on ``msgid``."""
-    out = new_val
-    if msgid.startswith("\n") and not out.startswith("\n"):
-        out = "\n" + out
-    if msgid.endswith("\n") and not out.endswith("\n"):
-        out = out + "\n"
-    return out
+    """Give *new_val* exactly the edge whitespace of *msgid*; ``msgfmt`` rejects a newline on only one side."""
+    leading, _core, trailing = peel_edge_whitespace(msgid)
+    return leading + new_val.strip() + trailing
 
 
 def _normalize_plural_dict(d: Any) -> Dict[str, str]:
@@ -867,13 +865,7 @@ def update_po_file(po_file: str, translations_dict: Dict[str, str]) -> bool:
     for entry in po:
         is_fuzzy = 'fuzzy' in entry.flags
         if entry.msgid in translations_dict and (not entry.msgstr or entry.msgstr == "" or is_fuzzy):
-            new_val = translations_dict[entry.msgid]
-            # Programmatic layout safety enforcement
-            if entry.msgid.startswith("\n") and not new_val.startswith("\n"):
-                new_val = "\n" + new_val
-            if entry.msgid.endswith("\n") and not new_val.endswith("\n"):
-                new_val = new_val + "\n"
-            entry.msgstr = new_val
+            entry.msgstr = _preserve_msgid_edges(entry.msgid, translations_dict[entry.msgid])
 
             # Remove fuzzy flag if it exists since we supply a real translation
             if is_fuzzy:
@@ -886,12 +878,7 @@ def update_po_file(po_file: str, translations_dict: Dict[str, str]) -> bool:
     po_msgids = {entry.msgid for entry in po}
     for msgid, msgstr in translations_dict.items():
         if msgid not in po_msgids:
-            new_val = msgstr
-            if msgid.startswith("\n") and not new_val.startswith("\n"):
-                new_val = "\n" + new_val
-            if msgid.endswith("\n") and not new_val.endswith("\n"):
-                new_val = new_val + "\n"
-            entry = polib.POEntry(msgid=msgid, msgstr=new_val)
+            entry = polib.POEntry(msgid=msgid, msgstr=_preserve_msgid_edges(msgid, msgstr))
             po.append(entry)
             updated = True
 
@@ -900,6 +887,19 @@ def update_po_file(po_file: str, translations_dict: Dict[str, str]) -> bool:
         po.save(po_file)
         log.info(f"Saved {po_file}")
     return updated
+
+
+def _compile_mo(po_path: str) -> bool:
+    """Compile *po_path* to the ``.mo`` beside it; log and return False if ``msgfmt`` is missing or fails."""
+    try:
+        proc = subprocess.run(["msgfmt", "-o", po_path.replace(".po", ".mo"), po_path])
+    except OSError as e:
+        log.error("msgfmt failed for %s: %s", po_path, e)
+        return False
+    if proc.returncode != 0:
+        log.error("msgfmt failed for %s (exit %s)", po_path, proc.returncode)
+        return False
+    return True
 
 
 def translate_batch_worker(texts: List[str], lang: str, model: str, api_key: Optional[str] = None) -> Dict[str, str]:
@@ -1035,11 +1035,8 @@ def main():
         )
         for w in warns:
             print(w, flush=True)
-        if applied:
-            subprocess.run(
-                ["msgfmt", "-o", str(po_path).replace(".po", ".mo"), str(po_path)],
-                check=False,
-            )
+        if applied and not _compile_mo(str(po_path)):
+            raise SystemExit(1)
         return
 
     if args.review:
@@ -1193,11 +1190,13 @@ def main():
                 log.error(f"Batch failed with exception: {e}")
 
     did_update = False
+    msgfmt_failed = False
     for f_path, translations in aggregated.items():
         if translations:
             if update_po_file(f_path, translations):
                 did_update = True
-            subprocess.run(["msgfmt", "-o", f_path.replace(".po", ".mo"), f_path])
+            if not _compile_mo(f_path):
+                msgfmt_failed = True
 
     if did_update:
         print("\n=== Post Translation Status ===")
@@ -1208,8 +1207,9 @@ def main():
         f"{rejected_entries} entries rejected.",
         flush=True,
     )
-    if rejected_batches > 0:
-        # Exit nonzero when any batch yields zero accepted translations so release builds notice.
+    if rejected_batches > 0 or msgfmt_failed:
+        # Exit nonzero when any batch yields zero accepted translations, or a catalog does not
+        # compile, so release builds notice.
         raise SystemExit(1)
 
 

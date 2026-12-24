@@ -132,12 +132,7 @@ def main(argv: list[str]) -> int:
     ]
     proc = subprocess.run(probe_cmd, cwd=str(PROJECT_ROOT), env=probe_env, check=False)
     if proc.returncode != 0:
-        sys.stderr.write(
-            f"error: {lo_python} cannot import officehelper and uno.\n"
-            "On macOS use Contents/Resources/python (sets URE_BOOTSTRAP / PYTHONPATH)\n"
-            "or set those vars yourself. officehelper.py lives in Contents/Resources.\n"
-            "Do not fall back to the project .venv — that CPython cannot host pyuno.\n"
-        )
+        print(lo_paths.CHECK_FAIL_MSG % lo_python, file=sys.stderr)
         return 1
 
     # Tip: keep Windows paths short. The OXT carries tests/ paths over 100 chars, and

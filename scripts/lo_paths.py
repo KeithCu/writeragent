@@ -75,7 +75,7 @@ Looked for:
 Set LO_PYTHON to LibreOffice's bundled interpreter — not the project .venv.\
 """
 
-_CHECK_FAIL_MSG = """\
+CHECK_FAIL_MSG = """\
 error: %s cannot import officehelper and uno.
 On macOS use Contents/Resources/python (sets URE_BOOTSTRAP / PYTHONPATH)
 or set those vars yourself. officehelper.py lives in Contents/Resources.
@@ -456,10 +456,10 @@ def check_lo_python(args: argparse.Namespace | list[str]) -> int:
     try:
         res = subprocess.run([interp, "-c", snippet], env=env)
         if res.returncode != 0:
-            print(_CHECK_FAIL_MSG % interp, file=sys.stderr)
+            print(CHECK_FAIL_MSG % interp, file=sys.stderr)
             return 1
     except OSError:
-        print(_CHECK_FAIL_MSG % interp, file=sys.stderr)
+        print(CHECK_FAIL_MSG % interp, file=sys.stderr)
         return 1
     return 0
 
