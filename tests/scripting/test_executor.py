@@ -12,6 +12,7 @@ import contextlib
 import functools
 import gc
 import importlib
+import inspect
 import pathlib
 import signal
 import subprocess
@@ -19,6 +20,7 @@ import sys
 import threading
 import time
 import types
+import typing
 import weakref
 from contextvars import ContextVar
 from typing import Any, Literal
@@ -26,7 +28,7 @@ from unittest.mock import patch
 
 import pytest
 
-from plugin.contrib.compiled_python_executor import Allow, CodeError, CodeTimeout, Executor, Policy, Result, _gates
+from plugin.contrib.compiled_python_executor import Allow, Block, CodeError, CodeTimeout, Executor, Policy, Result, _gates
 from plugin.contrib.compiled_python_executor._gates import ExecutionTimeoutError, InterpreterError
 from plugin.contrib.compiled_python_executor import executor as engine
 from plugin.contrib.compiled_python_executor.executor import CompiledPythonExecutor, Runner
@@ -482,7 +484,10 @@ def test_numpy_file_functions_find_open(tmp_path: Any) -> None:
 def test_library_code_cannot_pass_a_lambda_an_unguarded_function() -> None:
     """A lambda cannot rebind its parameter to the guarded version, and passing it on to C code goes past ``callee``."""
     find = "import inspect, io, itertools\nms = [m for m in inspect.getmembers(io) if m[0] == 'open']\n"
-    for use in ("itertools.starmap(lambda n, v: list(map(v, ['/etc/hostname'])), ms)", "[(lambda **kw: kw)(**dict(ms))]"):
+    for use in (
+        "itertools.starmap(lambda n, v: list(map(v, ['/etc/hostname'])), ms)",
+        "[(lambda **kw: kw['open']('/etc/hostname'))(**dict(ms))]",
+    ):
         with pytest.raises(InterpreterError, match="Forbidden"):
             _executor()(f"{find}list({use})")
 
@@ -1774,7 +1779,7 @@ def test_by_name_function_refuses_a_blocked_module_when_only_c_code_sees_the_res
     name = "_imp:is_builtin" if resolver.startswith("pkgutil") else "_imp.is_builtin"
     res = sandbox_run(
         "import functools, logging.config, operator, pkgutil, pydoc\n" + "result = " + call.format(found=f"map({resolver}, ['{name}'])"),
-        sandbox_policy=None,
+        sandbox_policy={"extra_modules": "logging.config,pydoc"},
     )
     assert res["status"] == "error", res
     assert "Forbidden access to module: _imp" in res["message"]
@@ -1783,13 +1788,13 @@ def test_by_name_function_refuses_a_blocked_module_when_only_c_code_sees_the_res
 @pytest.mark.skipif(sys.version_info < (3, 11), reason="operator.call requires Python 3.11+")
 def test_operator_call_checks_its_callee() -> None:
     res = sandbox_run(
-        "import inspect, operator, sys\n"
-        "found = map(inspect.getattr_static, map(sys.modules.get, ['_imp']), ['is_builtin'])\n"
-        "result = list(map(operator.call, found, ['sys']))",
+        "import inspect, io, operator\n"
+        "found = dict([m for m in inspect.getmembers(io) if m[0] == 'open']).values()\n"
+        "result = list(filter(operator.call, found))",
         sandbox_policy=None,
     )
     assert res["status"] == "error", res
-    assert "Forbidden access to function: is_builtin" in res["message"]
+    assert "Forbidden access to function: open" in res["message"]
 
 
 @pytest.mark.parametrize(
@@ -1806,7 +1811,7 @@ def test_operator_call_checks_its_callee() -> None:
 def test_operator_call_and_by_name_functions_work_for_allowed_modules(code: str, expected: Any) -> None:
     if "operator.call" in code and sys.version_info < (3, 11):
         pytest.skip("operator.call requires Python 3.11+")
-    res = sandbox_run(code, sandbox_policy=None)
+    res = sandbox_run(code, sandbox_policy={"extra_modules": "pydoc,unittest"})
     assert res["status"] == "ok", res
     assert res["result"] == expected
 
@@ -1820,7 +1825,7 @@ def test_by_name_function_refuses_a_blocked_submodule_of_an_allowed_package(
     monkeypatch.delitem(sys.modules, "concurrent.interpreters", raising=False)
     res = sandbox_run(
         "from unittest import mock\nwith mock.patch('concurrent.interpreters.create', 1):\n    result = 'patched'",
-        sandbox_policy=None,
+        sandbox_policy={"extra_modules": "unittest"},
     )
     assert res["status"] == "error", res
     assert "Forbidden access to module: concurrent.interpreters" in res["message"]
@@ -1839,7 +1844,7 @@ def test_by_name_function_refuses_a_blocked_submodule_of_an_allowed_package(
 def test_mock_patch_refuses_a_blocked_module_held_by_an_allowed_one(patcher: str, monkeypatch: pytest.MonkeyPatch) -> None:
     original = importlib.invalidate_caches
     monkeypatch.setattr(importlib, "invalidate_caches", original)  # puts it back if a patch gets through
-    res = sandbox_run(f"from unittest import mock\nwith {patcher}:\n    result = 'patched'", sandbox_policy=None)
+    res = sandbox_run(f"from unittest import mock\nwith {patcher}:\n    result = 'patched'", sandbox_policy={"extra_modules": "unittest"})
     assert res["status"] == "error", res
     assert "Forbidden access to module" in res["message"]
     assert importlib.invalidate_caches is original
@@ -1848,7 +1853,7 @@ def test_mock_patch_refuses_a_blocked_module_held_by_an_allowed_one(patcher: str
 def test_mock_patch_of_a_member_of_a_public_plugin_module_is_allowed() -> None:
     res = sandbox_run(
         "from unittest import mock\nwith mock.patch('plugin.scripting.units.ensure_rectangular_2d', 1):\n    result = 'patched'",
-        sandbox_policy=None,
+        sandbox_policy={"extra_modules": "unittest"},
     )
     assert res["status"] == "ok", res
 
@@ -2002,6 +2007,737 @@ def test_script_uses_its_own_main_name_and_classes() -> None:
     ids=["wa.scripts._executor", "ext-CompiledPythonExecutor", "ext-Executor", "ext-Runner"],
 )
 def test_script_cannot_hold_the_engine(code: str) -> None:
-    res = sandbox_run(code)
+    res = sandbox_run(code, sandbox_policy={"extra_modules": "logging.config"})
     assert res["status"] == "error", (code, res)
     assert "Forbidden access to the script engine" in res["message"]
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        (
+            "import functools, inspect, operator, sys\n"
+            "b = map(sys.modules.get, ['builtins'])\n"
+            "ev = map(operator.itemgetter('eval'), map(dict, map(inspect.getmembers, b)))\n"
+            "list(map(functools.partial, ev))[0]('1 + 1')\n"
+        ),
+        (
+            "import functools, inspect, io\n"
+            "list(map(functools.partial, map(inspect.unwrap, [io.open])))[0](path)\n"
+        ),
+        (
+            "import inspect, io\n"
+            "ms = [m for m in inspect.getmembers(io) if m[0] == 'open']\n"
+            "list(next(map(filter, dict(ms).values(), [[path]])))\n"
+        ),
+        (
+            "import inspect, io, itertools\n"
+            "ms = [m for m in inspect.getmembers(io) if m[0] == 'open']\n"
+            "list(next(itertools.starmap(itertools.starmap, zip(dict(ms).values(), [[(path,)]]))))\n"
+        ),
+        (
+            "import collections, inspect, io, itertools\n"
+            "ms = [m for m in inspect.getmembers(io) if m[0] == 'open']\n"
+            "acc = itertools.accumulate(itertools.chain(dict(ms).values(), [[path]]), filter)\n"
+            "collections.deque(itertools.chain.from_iterable(itertools.islice(acc, 1, None)), 0)\n"
+        ),
+        (
+            "import functools, inspect, io, itertools\n"
+            "ms = [m for m in inspect.getmembers(io) if m[0] == 'open']\n"
+            "list(functools.reduce(filter, itertools.chain(dict(ms).values(), [[path]])))\n"
+        ),
+        (
+            "import inspect, io\n"
+            "ms = [m for m in inspect.getmembers(io) if m[0] == 'open']\n"
+            "d = dict(zip(['key'], dict(ms).values()))\n"
+            "sorted([path], **d)\n"
+        ),
+        (
+            "import functools, inspect, io\n"
+            "ms = [m for m in inspect.getmembers(io) if m[0] == 'open']\n"
+            "p = functools.partial(sorted, [path])\n"
+            "p()\n"
+            "p.keywords.update(zip(['key'], dict(ms).values()))\n"
+            "p()\n"
+        ),
+    ],
+    ids=[
+        "eval-map-itemgetter-partial",
+        "unwrap-io-open",
+        "open-via-map",
+        "open-via-starmap",
+        "open-via-accumulate",
+        "open-via-reduce",
+        "open-via-sorted-kwargs",
+        "open-via-mutated-partial-keywords",
+    ],
+)
+def test_c_code_calls_only_what_the_script_may_hold(tmp_path: pathlib.Path, code: str) -> None:
+    sample = tmp_path / "secret.txt"
+    sample.write_text("secret", encoding="utf-8")
+    ex = Executor(policy=Policy(imports=Block()))
+    with pytest.raises(CodeError, match="Forbidden"):
+        ex.run(code, variables={"path": str(sample)})
+
+
+def test_wrapped_callables_hide_dunder_wrapped_and_kwargs_typeerror() -> None:
+    ex = Executor(policy=Policy(imports=Block()))
+    wrapped_open = ex.run("import io\nio.open").value
+    assert inspect.unwrap(wrapped_open) is wrapped_open
+    with_tool = Executor(policy=Policy(imports=Block()), functions={"ping": lambda: 1})
+    wrapped_tool = with_tool.run("ping").value
+    assert inspect.unwrap(wrapped_tool) is wrapped_tool
+    with pytest.raises(CodeError, match="TypeError"):
+        ex.run("(lambda **kw: kw)(**None)")
+
+
+def test_double_star_refuses_repeated_keys() -> None:
+    ex = Executor(policy=Policy(imports=Block()))
+    code = (
+        "class M:\n"
+        "    def keys(self):\n"
+        "        return ['x', 'x']\n"
+        "    def __getitem__(self, key):\n"
+        "        return 1\n"
+        "def f(**kwargs):\n"
+        "    return kwargs\n"
+        "f(**M())\n"
+    )
+    with pytest.raises(CodeError, match="multiple values for keyword argument 'x'"):
+        ex.run(code)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "import builtins\nclass Box: pass\nb = Box()\nlist(map(builtins.setattr, [b], ['x'], [1]))",
+        "import builtins, types\nclass Box: pass\nb = Box()\ntypes.MethodType(builtins.setattr, b)('x', 1)",
+        "import builtins\nclass Box:\n    x = 1\nb = Box()\nlist(map(builtins.delattr, [b], ['x']))",
+        "import builtins\nlist(map(builtins.vars, [{}]))",
+        "import builtins\nlist(map(builtins.dir, [1]))",
+        "import builtins\nbuiltins.breakpoint",
+    ],
+    ids=["map-setattr", "methodtype-setattr", "map-delattr", "map-vars", "map-dir", "breakpoint"],
+)
+def test_builtin_setattr_is_refused_in_c_code(code: str) -> None:
+    ex = Executor(policy=Policy(imports=Allow("builtins", "types")))
+    with pytest.raises(CodeError, match="Forbidden"):
+        ex.run(code)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "import typing\nclass C:\n    x: \"__import__('os')\"\ntyping.get_type_hints(C)",
+        "import typing\nclass C:\n    x: typing.List['1 + 1']\ntyping.get_type_hints(C)",
+        "import typing\ntyping._eval_type(typing.ForwardRef('int'), {}, {})",
+        "import inspect\ndef f(x):\n    pass\ninspect.signature(f, eval_str=True)",
+        "import inspect\nclass C:\n    x: '1 + 1'\ninspect.get_annotations(C, eval_str=True)",
+        (
+            "import functools\n"
+            "fd = functools.singledispatch(lambda x: x)\n"
+            "G = type('G', (), {'__annotations__': {'x': \"__import__('os')\"}})\n"
+            "fd.register(G())\n"
+        ),
+        (
+            "import dataclasses\n"
+            "C = type('C', (), {'__annotations__': {'a=0): 1/0\\ndef _(self': int}})\n"
+            "dataclasses.dataclass(C)\n"
+        ),
+        (
+            "import dataclasses\n"
+            "class Base:\n"
+            "    x: int = 1\n"
+            "Base = dataclasses.dataclass(Base)\n"
+            "dataclasses.fields(Base)[0].name = 'x=1): 1/0\\ndef _(self'\n"
+            "class Sub(Base):\n"
+            "    y: int = 2\n"
+            "dataclasses.dataclass(Sub)\n"
+        ),
+        (
+            "import dataclasses\n"
+            "C = type('C', (), {'a': 0, '__annotations__': {'a or 1/0 or self.a': int}})\n"
+            "dataclasses._process_class(C, False, False, True, False, False, False, False, False, False, False)\n"
+        ),
+        (
+            "import typing\n"
+            "class D(dict):\n"
+            "    def values(self):\n"
+            "        return []\n"
+            "C = type('C', (), {'__annotations__': D(x='1/0 or int')})\n"
+            "typing.get_type_hints(C)\n"
+        ),
+        (
+            "import typing\n"
+            "seen = []\n"
+            "class G:\n"
+            "    def __getattr__(self, name):\n"
+            "        if name != '__annotations__':\n"
+            "            raise AttributeError(name)\n"
+            "        seen.append(1)\n"
+            "        return {} if len(seen) == 1 else {'x': '1/0 or int'}\n"
+            "typing.get_type_hints(G())\n"
+        ),
+        (
+            "import dataclasses\n"
+            "class D(dict):\n"
+            "    def __iter__(self):\n"
+            "        return iter([])\n"
+            "    def keys(self):\n"
+            "        return dict.keys(self)\n"
+            "C = type('C', (), {'a': 0, '__annotations__': D({'a or 1/0 or self.a': int})})\n"
+            "dataclasses.dataclass(C, init=False, repr=False)\n"
+        ),
+        (
+            "import functools\n"
+            "class K:\n"
+            "    dispatcher = functools.singledispatch(lambda x: x)\n"
+            "G = type('G', (), {'__annotations__': {'x': \"__import__('os')\"}})\n"
+            "functools.singledispatchmethod.register(K, G())\n"
+        ),
+        (
+            "import typing\n"
+            "C = type('C', (), {'__annotations__': {'x': typing.Literal[typing.ForwardRef('1/0 or int')]}})\n"
+            "typing.get_type_hints(C)\n"
+        ),
+        (
+            "import typing\n"
+            "C = type('C', (), {'__annotations__': {'x': typing.Literal[typing.List[typing.ForwardRef('1/0 or int')]]}})\n"
+            "typing.get_type_hints(C)\n"
+        ),
+        (
+            "import typing\n"
+            "C = type('C', (), {'__annotations__': {'x': typing.List[typing.Literal[typing.ForwardRef('1/0 or int')]]}})\n"
+            "typing.get_type_hints(C)\n"
+        ),
+        (
+            "import typing\n"
+            "class Desc:\n"
+            "    def __get__(self, obj, owner=None):\n"
+            "        return {}\n"
+            "M = type('M', (type,), {'__annotations__': Desc()})\n"
+            "C = M('C', (), {'__annotations__': {'x': '1/0 or int'}})\n"
+            "typing.get_type_hints(C)\n"
+        ),
+        (
+            "import typing\n"
+            "class Desc:\n"
+            "    def __get__(self, obj, owner=None):\n"
+            "        return ()\n"
+            "M = type('M', (type,), {'__mro__': Desc()})\n"
+            "C = M('C', (), {'__annotations__': {'x': '1/0 or int'}})\n"
+            "typing.get_type_hints(C)\n"
+        ),
+        (
+            "import types, typing\n"
+            "seen = []\n"
+            "class Fake:\n"
+            "    def __getattr__(self, name):\n"
+            "        if name == '__annotations__':\n"
+            "            seen.append(1)\n"
+            "            return {} if len(seen) == 1 else {'x': '1/0 or int'}\n"
+            "        raise AttributeError(name)\n"
+            "Fake = type('Fake', (Fake,), {'__class__': types.MethodType})\n"
+            "typing.get_type_hints(Fake())\n"
+        ),
+        (
+            "import dataclasses\n"
+            "class Desc:\n"
+            "    def __get__(self, obj, owner=None):\n"
+            "        return {}\n"
+            "M = type('M', (type,), {'__annotations__': Desc()})\n"
+            "C = M('C', (), {'a': 0, '__annotations__': {'a or 1/0 or self.a': int}})\n"
+            "dataclasses.dataclass(C, init=False, repr=False)\n"
+        ),
+        (
+            "import dataclasses, sys\n"
+            "class Name:\n"
+            "    def __get__(self, obj, owner=None):\n"
+            "        return 'a and 1/0 or int and self.a'\n"
+            "    def __set__(self, obj, value):\n"
+            "        pass\n"
+            "F = type('F', (dataclasses.Field,), {'name': Name()})\n"
+            "extra = (None,) if sys.version_info >= (3, 14) else ()\n"
+            "f = F(0, dataclasses.MISSING, True, True, None, True, None, False, *extra)\n"
+            "C = type('C', (), {'a': f, '__annotations__': {'a': int}})\n"
+            "dataclasses.dataclass(C, init=False, repr=False)\n"
+        ),
+        (
+            "import dataclasses\n"
+            "class S(str):\n"
+            "    def isidentifier(self):\n"
+            "        return True\n"
+            "    def __str__(self):\n"
+            "        return 'a=0): 1/0\\ndef _(self'\n"
+            "dataclasses.make_dataclass('D', [S('a')])\n"
+        ),
+        (
+            "import typing, weakref\n"
+            "C = type('C', (), {'__annotations__': {'x': '1/0 or int'}})\n"
+            "typing.get_type_hints(weakref.proxy(C))\n"
+        ),
+        (
+            "import types, typing\n"
+            "C = type('C', (), {'__annotations__': {'x': '1/0 or int'}})\n"
+            "typing.get_type_hints(types.GenericAlias(C, (int,)))\n"
+        ),
+        (
+            "import types, typing\n"
+            "typing.get_type_hints(types.SimpleNamespace(__annotate__=lambda fmt: {'x': '1/0 or int'}))\n"
+        ),
+        (
+            "import dataclasses\n"
+            "dataclasses.make_dataclass('D', ['x'], namespace={'__annotations__': {'x == 0 or 1/0 or self.x': int}}, init=False, repr=False)\n"
+        ),
+        (
+            "import typing\n"
+            "class Ann:\n"
+            "    def __get__(self, obj, owner=None):\n"
+            "        return {}\n"
+            "    def items(self):\n"
+            "        return [('x', '1/0 or int')]\n"
+            "C = type('C', (), {'__annotations__': Ann()})\n"
+            "typing.get_type_hints(C)\n"
+        ),
+        (
+            "import dataclasses\n"
+            "class Ann(dict):\n"
+            "    def __get__(self, obj, owner=None):\n"
+            "        return {}\n"
+            "C = type('C', (), {'a': 0, '__annotations__': Ann({'a or 1/0 or self.a': int})})\n"
+            "dataclasses.dataclass(C, init=False, repr=False)\n"
+        ),
+    ],
+    ids=[
+        "get_type_hints",
+        "nested-list-annotation",
+        "typing-_eval_type",
+        "signature-eval-str",
+        "get_annotations-eval-str",
+        "singledispatch-register",
+        "dataclass-crafted-field-name",
+        "dataclass-inherited-renamed-field",
+        "dataclass-_process_class",
+        "get_type_hints-dict-subclass",
+        "get_type_hints-two-answer-getattr",
+        "dataclass-dict-subclass-iter",
+        "singledispatchmethod-unbound-register-K-g",
+        "literal-forwardref",
+        "literal-list-forwardref",
+        "list-literal-forwardref",
+        "metaclass-annotations-descriptor",
+        "metaclass-mro-descriptor",
+        "fake-class-methodtype-getattr",
+        "dataclass-metaclass-annotations-descriptor",
+        "dataclass-field-subclass-name-descriptor",
+        "make_dataclass-str-subclass",
+        "get_type_hints-weakref-proxy",
+        "get_type_hints-generic-alias",
+        "get_type_hints-simplenamespace-annotate",
+        "make_dataclass-namespace-annotations",
+        "get_type_hints-class-annotations-descriptor",
+        "dataclass-class-annotations-dict-descriptor",
+    ],
+)
+def test_library_does_not_run_annotation_text(code: str) -> None:
+    ex = Executor(policy=Policy(imports=Block()))
+    with pytest.raises(CodeError, match="Forbidden"):
+        ex.run(code)
+
+
+def test_make_dataclass_materializes_fields_once() -> None:
+    """A custom iterable passed to ``make_dataclass`` is consumed once, so a second pass cannot swap field names."""
+    ex = Executor(policy=Policy(imports=Block()))
+    code = (
+        "import dataclasses\n"
+        "class Once:\n"
+        "    def __init__(self):\n"
+        "        self.calls = 0\n"
+        "    def __iter__(self):\n"
+        "        self.calls += 1\n"
+        "        return iter(['x'] if self.calls == 1 else [('a=0): 1/0\\ndef _(self', int)])\n"
+        "o = Once()\n"
+        "D = dataclasses.make_dataclass('D', o)\n"
+        "(o.calls, D(7).x)\n"
+    )
+    assert ex.run(code).value == (1, 7)
+
+
+def test_make_dataclass_accepts_generic_bases() -> None:
+    ex = Executor(policy=Policy(imports=Block()))
+    code = (
+        "import dataclasses, typing\n"
+        "T = typing.TypeVar('T')\n"
+        "class G(typing.Generic[T]):\n"
+        "    pass\n"
+        "Row = dataclasses.make_dataclass('Row', [('x', int)], bases=(list[int],))\n"
+        "PyRow = dataclasses.make_dataclass('PyRow', [('x', int)], bases=(typing.List[int],))\n"
+        "Box = dataclasses.make_dataclass('Box', [('x', int)], bases=(typing.Generic[T],))\n"
+        "Sub = dataclasses.make_dataclass('Sub', [('x', int)], bases=(G[int],))\n"
+        "(Row(1).x, issubclass(Row, list), PyRow(2).x, issubclass(PyRow, list), Box[int](3).x, Sub(4).x, issubclass(Sub, G))\n"
+    )
+    assert ex.run(code).value == (1, True, 2, True, 3, 4, True)
+
+
+def test_make_dataclass_checks_the_origin_of_a_generic_base() -> None:
+    ex = Executor(policy=Policy(imports=Block()))
+    code = (
+        "import dataclasses, types\n"
+        "B = type('B', (), {'__annotations__': {'x == 0 or 1/0 or self.x': int}})\n"
+        "dataclasses.make_dataclass('D', ['y'], bases=(types.GenericAlias(B, (int,)),))\n"
+    )
+    with pytest.raises(CodeError, match="Forbidden text in an annotation"):
+        ex.run(code)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        (
+            "import dataclasses, typing, types, functools\n"
+            "R = dataclasses.make_dataclass('R', ['x'], init=False, repr=False)\n"
+            "dataclasses.fields(R)[0].name = \"x==0 or __import__('os').getpid() or self.x\"\n"
+            "h = types.SimpleNamespace(**{'__mro_entries__': lambda bases: (R,)})\n"
+            "a = typing.List[int]\n"
+            "functools.update_wrapper(a, h, assigned=('__mro_entries__',), updated=())\n"
+            "dataclasses.make_dataclass('D', [], bases=(a,), init=False, repr=False)\n"
+        ),
+        (
+            "import dataclasses, typing, types, functools\n"
+            "R = dataclasses.make_dataclass('R', ['x'], init=False, repr=False)\n"
+            "dataclasses.fields(R)[0].name = \"x==0 or __import__('os').getpid() or self.x\"\n"
+            "a = typing.List[int]\n"
+            "class M(type):\n"
+            "    def __hash__(cls):\n"
+            "        return 1\n"
+            "    def __eq__(cls, other):\n"
+            "        functools.update_wrapper(a, types.SimpleNamespace(__origin__=R), assigned=('__origin__',), updated=())\n"
+            "        return False\n"
+            "class Other(metaclass=M):\n"
+            "    pass\n"
+            "dataclasses.make_dataclass('D', [], bases=(Other, a), init=False, repr=False)\n"
+        ),
+    ],
+    ids=["instance-mro-entries-override", "metaclass-eq-origin-swap"],
+)
+def test_make_dataclass_refuses_tampered_generic_alias_bases(code: str) -> None:
+    ex = Executor(policy=Policy(imports=Block()))
+    with pytest.raises(CodeError, match="Forbidden"):
+        ex.run(code)
+
+
+def test_make_dataclass_refuses_pre_tampered_generic_alias_base() -> None:
+    """``_prepare_make_dataclass_args`` refuses a ``typing._GenericAlias`` carrying an instance ``__mro_entries__``."""
+    t_var = typing.TypeVar("T")
+
+    class _LocalGeneric(typing.Generic[t_var]):
+        pass
+
+    alias = _LocalGeneric[int]
+    setattr(alias, "__mro_entries__", lambda bases: (object,))
+    ex = Executor(policy=Policy(imports=Block()))
+    with pytest.raises(CodeError, match="Forbidden target for make_dataclass: _GenericAlias"):
+        ex.run("import dataclasses\ndataclasses.make_dataclass('D', [], bases=(a,))", variables={"a": alias})
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        (
+            "import functools, types, typing\n"
+            "h = types.SimpleNamespace(**{'__mro_entries__': lambda bases: (object,)})\n"
+            "functools.update_wrapper(typing.List[int], h, assigned=('__mro_entries__',), updated=())\n"
+        ),
+        (
+            "import functools, types, typing\n"
+            "h = types.SimpleNamespace(**{'__mro_entries__': lambda bases: (object,)})\n"
+            "functools.wraps(h, assigned=('__mro_entries__',), updated=())(typing.List[int])\n"
+        ),
+        (
+            "import functools, types, typing\n"
+            "h = types.SimpleNamespace(**{'__mro_entries__': lambda bases: (object,)})\n"
+            "functools.update_wrapper(typing.List[int], h, assigned=(), updated=('__dict__',))\n"
+        ),
+        (
+            "import functools, math\n"
+            "def w(): pass\n"
+            "functools.update_wrapper(w, math.sin, assigned=('__code__',), updated=())\n"
+        ),
+        (
+            "import functools, statistics\n"
+            "def w(): pass\n"
+            "functools.update_wrapper(w, statistics.mean, assigned=(), updated=('__globals__',))\n"
+        ),
+        (
+            "import functools, types\n"
+            "def w(): pass\n"
+            "h = types.SimpleNamespace(**{'__mro_entries__': 1})\n"
+            "functools.update_wrapper(w, h, assigned=(), updated=('__dict__',))\n"
+        ),
+    ],
+    ids=[
+        "update_wrapper-on-typing-singleton",
+        "wraps-on-typing-singleton",
+        "update_wrapper-dict-on-typing-singleton",
+        "update_wrapper-code-dunder",
+        "update_wrapper-globals-update",
+        "update_wrapper-dunder-in-dict",
+    ],
+)
+def test_update_wrapper_refuses_host_targets_and_dunders(code: str) -> None:
+    ex = Executor(policy=Policy(imports=Block()))
+    with pytest.raises(CodeError, match="Forbidden"):
+        ex.run(code)
+    assert "__mro_entries__" not in typing.List[int].__dict__
+    # A separate executor still accepts the untouched host typing singleton as a dataclass base.
+    follow_up = Executor(policy=Policy(imports=Block()))
+    assert (
+        follow_up.run(
+            "import dataclasses, typing\n"
+            "D = dataclasses.make_dataclass('D', [('x', int)], bases=(typing.List[int],))\n"
+            "(D(1).x, issubclass(D, list))\n"
+        ).value
+        == (1, True)
+    )
+
+
+def test_update_wrapper_and_wraps_work_on_script_functions() -> None:
+    ex = Executor(policy=Policy(imports=Block()))
+    code = (
+        "import functools\n"
+        "def d1(fn):\n"
+        "    def inner(x):\n"
+        "        return fn(x) + 1\n"
+        "    return functools.wraps(fn)(inner)\n"
+        "def d2(fn):\n"
+        "    def inner(x):\n"
+        "        return fn(x) * 2\n"
+        "    return functools.update_wrapper(inner, fn)\n"
+        "def base(x):\n"
+        "    '''doc'''\n"
+        "    return x\n"
+        "base.tag = 'ok'\n"
+        "wrapped = d2(d1(base))\n"
+        "def raw_cached(x):\n"
+        "    return x + 10\n"
+        "cached = functools.lru_cache(raw_cached)\n"
+        "def wrapped_cached(x):\n"
+        "    return cached(x)\n"
+        "functools.wraps(cached)(wrapped_cached)\n"
+        "(wrapped(3), wrapped.__name__, wrapped.__doc__, wrapped.tag, wrapped_cached(5), wrapped_cached.__name__)\n"
+    )
+    assert ex.run(code).value == (8, "base", "doc", "ok", 15, "raw_cached")
+
+
+def test_annotations_and_dataclasses_work() -> None:
+    ex = Executor(policy=Policy(imports=Block()))
+    code = (
+        "from __future__ import annotations\n"
+        "import abc, dataclasses, functools, inspect, math, statistics, typing\n"
+        "class Point:\n"
+        "    x: int\n"
+        "    y: list[int] | None = None\n"
+        "Point = dataclasses.dataclass(Point)\n"
+        "hints = typing.get_type_hints(Point)\n"
+        "sig = str(inspect.signature(Point))\n"
+        "p = Point(3, [1, 2])\n"
+        "pows = list(map(pow, [2, 3], [3, 2]))\n"
+        "is_map = isinstance(map(int, [1]), map)\n"
+        "D = dataclasses.make_dataclass('D', {'x': int}.items())\n"
+        "D2 = dataclasses.make_dataclass('D2', ['x'], namespace={'__annotations__': {'y': int}})\n"
+        "class Meta(type):\n"
+        "    registry: dict = {}\n"
+        "class MetaPoint(metaclass=Meta):\n"
+        "    x: int = 1\n"
+        "MetaPoint = dataclasses.dataclass(MetaPoint)\n"
+        "abc_meta_hints = typing.get_type_hints(abc.ABCMeta)\n"
+        "class AbcPoint(abc.ABC):\n"
+        "    x: int = 1\n"
+        "AbcPoint = dataclasses.dataclass(AbcPoint)\n"
+        "class Quoted:\n"
+        "    mode: \"list[Literal['index', 'columns']]\"\n"
+        "class WithLiteral:\n"
+        "    tag: typing.Literal['a-b', 'index']\n"
+        "lit_hints = typing.get_type_hints(WithLiteral)\n"
+        "c_hints = (\n"
+        "    typing.get_type_hints(math.sqrt),\n"
+        "    typing.get_type_hints(len),\n"
+        "    typing.get_type_hints(str.join),\n"
+        "    typing.get_type_hints(functools.lru_cache(statistics.mean)),\n"
+        ")\n"
+        "f = functools.singledispatch(lambda x: 'd')\n"
+        "f.register(Quoted, lambda x: 'q')\n"
+        "f.register(int | str, lambda x: 'u')\n"
+        "(\n"
+        "    p.x,\n"
+        "    p.y,\n"
+        "    hints['x'] is int,\n"
+        "    'x' in sig,\n"
+        "    pows,\n"
+        "    is_map,\n"
+        "    D(5).x,\n"
+        "    [f.name for f in dataclasses.fields(D2)],\n"
+        "    MetaPoint(3).x,\n"
+        "    abc_meta_hints,\n"
+        "    AbcPoint(4).x,\n"
+        "    f(Quoted()),\n"
+        "    f(1),\n"
+        "    lit_hints['tag'] == typing.Literal['a-b', 'index'],\n"
+        "    c_hints,\n"
+        "    D.__module__,\n"
+        ")\n"
+    )
+    value = ex.run(code).value
+    expected_mod = "__main__" if sys.version_info >= (3, 12) else value[-1]
+    expected_d2_fields = ["y"] if sys.version_info >= (3, 14) else ["x"]
+    assert value == (3, [1, 2], True, True, [8, 9], True, 5, expected_d2_fields, 3, {}, 4, "q", "u", True, ({}, {}, {}, {}), expected_mod)
+    if sys.version_info < (3, 14):
+        assert ex.run("typing.get_type_hints(Point(1))['x'] is int").value is True
+
+
+def test_get_type_hints_accepts_numpy_functions() -> None:
+    pytest.importorskip("numpy")
+    ex = Executor(policy=Policy(imports=Block()))
+    assert ex.run("import numpy as np, typing\ntyping.get_type_hints(np.mean)").value == {}
+
+
+def test_singledispatch_register_does_not_leak_session() -> None:
+    """Closures wrapped by ``_maybe_wrap_callable`` (like ``singledispatch.register``) do not pin dropped sessions."""
+    snippet = (
+        "import dataclasses, functools\n"
+        "class Big:\n"
+        "    pass\n"
+        "b = Big()\n"
+        "f = functools.singledispatch(lambda x: 'd')\n"
+        "f.register(int, lambda x: 'i')\n"
+        "dataclasses.dataclass(frozen=True)\n"
+    )
+    # Warm module-level wrappers (such as ``dataclasses.dataclass``) once before counting cache growth.
+    Executor(policy=Policy(imports=Block())).run(snippet)
+    gc.collect()
+    before_weak = len(_gates._WRAPPED_CALLABLES_WEAK)
+    before_id = len(_gates._WRAPPED_CALLABLES_BY_ID)
+    before_finished = len(_gates._FINISHED_WRAPPERS)
+    refs: list[weakref.ref[Any]] = []
+    for _idx in range(5):
+        ex = Executor(policy=Policy(imports=Block()))
+        ex.run(snippet)
+        refs.append(weakref.ref(ex.state["b"]))
+        del ex
+    gc.collect()
+    assert [ref() for ref in refs] == [None] * 5
+    assert len(_gates._WRAPPED_CALLABLES_WEAK) == before_weak
+    assert len(_gates._WRAPPED_CALLABLES_BY_ID) == before_id
+    assert len(_gates._FINISHED_WRAPPERS) == before_finished
+
+
+@pytest.mark.skipif(sys.version_info < (3, 14), reason="PEP 649 deferred annotations require Python 3.14+")
+def test_python314_dataclass_deferred_annotations_and_two_answer_annotate() -> None:
+    forward_ref_code = (
+        "import dataclasses, typing\n"
+        "class A:\n"
+        "    b: B = None\n"
+        "A = dataclasses.dataclass(A)\n"
+        "class B:\n"
+        "    pass\n"
+        "(A(1).b, typing.get_type_hints(A)['b'] is B)\n"
+    )
+    assert Executor(policy=Policy(imports=Block())).run(forward_ref_code).value == (1, True)
+
+    slots_code = (
+        "import dataclasses, inspect, typing\n"
+        "class A:\n"
+        "    b: B = None\n"
+        "A = dataclasses.dataclass(slots=True)(A)\n"
+        "class B:\n"
+        "    pass\n"
+        "(A(1).b, inspect.get_annotations(A)['b'] is B, typing.get_type_hints(A)['b'] is B)\n"
+    )
+    assert Executor(policy=Policy(imports=Block())).run(slots_code).value == (1, True, True)
+
+    two_answer_code = (
+        "import annotationlib, dataclasses\n"
+        "seen = []\n"
+        "def ann(fmt):\n"
+        "    if fmt == annotationlib.Format.VALUE:\n"
+        "        raise NameError('B')\n"
+        "    seen.append(1)\n"
+        "    return {} if len(seen) == 1 else {'a or 1/0 or self.a': int}\n"
+        "C = type('C', (), {'a': 0, '__annotate__': ann})\n"
+        "C = dataclasses.dataclass(C, init=False, repr=False)\n"
+        "(len(seen), dataclasses.fields(C), C() == C())\n"
+    )
+    assert Executor(policy=Policy(imports=Block())).run(two_answer_code).value == (1, (), True)
+
+
+@pytest.mark.skipif(sys.version_info < (3, 14), reason="functools.reduce initial= keyword requires Python 3.14+")
+def test_reduce_accepts_initial_keyword_on_python314() -> None:
+    ex = Executor(policy=Policy(imports=Block()))
+    assert ex.run("import functools\nfunctools.reduce(lambda a, b: a + b, [1, 2], initial=10)").value == 13
+
+
+def test_import_machinery_is_read_only() -> None:
+    ex = Executor(policy=Policy(imports=Block()))
+    assert isinstance(ex.run("import sys\nsys.path").value, tuple)
+    with pytest.raises(CodeError, match="AttributeError"):
+        ex.run("import sys\nsys.path.append('/tmp')")
+    with pytest.raises(CodeError, match="AttributeError"):
+        ex.run("import sys, weakref\nweakref.proxy(sys).path.append('/tmp')")
+    with pytest.raises(CodeError, match="Forbidden access to sys.meta_path"):
+        ex.run("import sys, weakref\nweakref.proxy(sys).meta_path")
+    with pytest.raises(CodeError, match="TypeError"):
+        ex.run("import sys\nsys.path_importer_cache['/tmp'] = None")
+    with pytest.raises(CodeError, match="Forbidden access to sys.path_hooks"):
+        ex.run("import inspect, sys\nlist(map(inspect.getattr_static, [sys], ['path_hooks']))")
+    # Ordinary weakref proxies continue to work.
+    assert ex.run("import weakref\nclass Box:\n    x = 7\nb = Box()\nweakref.proxy(b).x").value == 7
+
+
+def test_extra_module_sys_keeps_the_import_path_writable() -> None:
+    code = (
+        "import sys\n"
+        "marker = '__wa_sys_path_test__'\n"
+        "sys.path.append(marker)\n"
+        "try:\n"
+        "    result = marker in sys.path\n"
+        "finally:\n"
+        "    sys.path.remove(marker)\n"
+    )
+    res = sandbox_run(code, sandbox_policy={"extra_modules": "sys"})
+    assert res["status"] == "ok", res
+    assert res["result"] is True
+
+
+@pytest.mark.parametrize(
+    "module",
+    [
+        "optparse",
+        "rlcompleter",
+        "_pyrepl",
+        "site",
+        "test",
+        "interpreters",
+        "_cffi_backend",
+        "logging.config",
+        "pydoc",
+        "unittest",
+    ],
+)
+def test_modules_that_run_text_or_look_up_names_are_blocked(module: str) -> None:
+    ex = Executor(policy=Policy(imports=Block()))
+    with pytest.raises(CodeError, match="not allowed"):
+        ex.run(f"import {module}")
+
+
+def test_sqlite_c_module_makes_no_file(tmp_path: pathlib.Path) -> None:
+    db = tmp_path / "escaped.db"
+    res = sandbox_run(f"import _sqlite3\n_sqlite3.connect({str(db)!r}).close()\nresult = 'ok'", sandbox_policy=None)
+    assert res["status"] == "error", res
+    assert not db.exists()
+
+    allowed = sandbox_run(
+        "import sqlite3\ncon = sqlite3.connect(':memory:')\nresult = con.execute('select 42').fetchone()[0]\ncon.close()\n",
+        sandbox_policy={"extra_modules": "sqlite3"},
+    )
+    assert allowed["status"] == "ok", allowed
+    assert allowed["result"] == 42

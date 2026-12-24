@@ -39,7 +39,7 @@ boundary, see [numpy-jailsafe.md](numpy-jailsafe.md)), new syntax beyond `global
 
 | Entry | What the rewrite does |
 |---|---|
-| Call | checks the callee before the call and the result after it; `*args` elements are checked before expansion |
+| Call | checks the callee before the call and the result after it; `*args` elements and `**kwargs` mapping values are checked before expansion |
 | Method call `x.name(...)` | one combined guard for the read and the callee |
 | Attribute read | forbidden names refused when the script is compiled, the value checked at run time |
 | Attribute write or delete | refused on a module or a type |
@@ -52,8 +52,12 @@ boundary, see [numpy-jailsafe.md](numpy-jailsafe.md)), new syntax beyond `global
 | `except` | a handler never catches the timeout or a host stop |
 | `global`, `nonlocal` | allowed, but not for a tool's name or `__builtins__` |
 | Import | goes through today's `evaluate_import`; `import *` skips `__builtins__` and `super` |
-| `sys` internals | `sys.modules` is handed back as a read-only `MappingProxyType`; `sys.meta_path`, `sys.path_hooks`, `sys.addaudithook`, `sys.setrecursionlimit`, `sys.remote_exec` (Python 3.14), `sys._settraceallthreads`, `sys._setprofileallthreads`, `sys._dump_tracelets`, `sys._clear_type_descriptors` and `sys.monitoring` are refused |
-| Shared policy gates | `types.CodeType`, `FunctionType`, `FrameType`, `CellType`, `TracebackType` refused by identity; `webbrowser` refused without the OS flag; `asyncio` network entry points refused without the network flag; `tokenize.open`, `ConfigParser.read`, `io.open_code` and `dbm` opens gated by the files policy |
+| `sys` internals | `sys.modules` and `sys.path_importer_cache` are handed back as read-only `MappingProxyType` (by identity); `sys.path` is handed back as a read-only `tuple` unless `sys` is in Extra modules; `sys.meta_path`, `sys.path_hooks`, `sys.addaudithook`, `sys.setrecursionlimit`, `sys.remote_exec` (Python 3.14), `sys._settraceallthreads`, `sys._setprofileallthreads`, `sys._dump_tracelets`, `sys._clear_type_descriptors` and `sys.monitoring` are refused |
+| Shared policy gates | `types.CodeType`, `FunctionType`, `FrameType`, `CellType`, `TracebackType` refused by identity; `breakpoint`, `compile`, `delattr`, `dir`, `eval`, `exec`, `globals`, `locals`, `setattr`, `vars`, `__import__` refused from `builtins`; `webbrowser` refused without the OS flag; `asyncio` network entry points refused without the network flag; `tokenize.open`, `ConfigParser.read`, `io.open_code` and `dbm` opens gated by the files policy |
+| `map`, `itertools.starmap`, `itertools.accumulate`, `functools.reduce` | stand-ins that check callee, items and result (fast-pathing plain non-calling tools and script functions) so raw values cannot pass through C iteration chains |
+| `functools.partial` | `func`, `args` and `keywords` checked on every entry and call (never cached, because `partial.keywords` is mutable) |
+| `functools.update_wrapper`, `functools.wraps` | stand-ins that accept only a script's own functions as `wrapper`, refuse forbidden dunder names in `assigned`, `updated`, and copied `__dict__` entries, and check every copied value |
+| Stdlib text runners (`typing.get_type_hints`, `inspect.signature`, `functools.singledispatch.register`, `dataclasses.dataclass`, …; `_TEXT_RUNNERS` in `_gates.py`) | refuses internal helpers and `eval_str=True`, allows only plain type-name text in annotations, and requires plain identifier `str` field names on dataclasses (libraries keep the originals; on Python 3.14, `get_type_hints` also refuses `lru_cache` wrappers around annotated library functions) |
 | `str.format`, `format_map`, `string.Formatter` | a formatter that reads fields through the attribute guard |
 | `getattr`, `operator.attrgetter`, `operator.methodcaller` | each step goes through the attribute guard |
 | `operator.call` | checks the callee and the result, like a call in the script |
@@ -113,18 +117,17 @@ and `_testlimitedcapi` in `sys.modules` (in addition to `DANGEROUS_MODULES`).
 - **Direct-call rule.** When no standard-library frame sits between the script and a file event, the
   hook defers to the per-callable gates because NumPy's C file functions open through the calling
   frame (`_from_this_frame`) and look identical to `io.open`.
-- **Not covered.** Subinterpreters created outside the wrapped `create` functions (a chain of C
-  functions that starts at `sys.modules.get`, or a library function that resolves names internally,
-  such as the factories of `logging.config.dictConfig`, can still reach a function that undoes these
-  guards, and a third-party C extension can call the C API directly); third-party or host code
-  between the script and the primitive (such as `pd.read_csv(url)` or `quant.fetch_historical_data`); C
-  extensions that raise no event (such as duckdb, `_gdbm`, `_dbm`); directory listing
-  (`os.listdir`, `os.scandir`); deferred callables the host runs later (`atexit`,
-  `weakref.finalize`); script code called on the main thread outside a run; a raw `_thread` thread
-  that outlives its run (on Python 3.12+ starting one needs `_thread` opened; because
-  only `threading.Thread` objects are tracked, it is unrestricted while no run is active and gets
-  the active run's policy otherwise); on Python 3.11 (no thread-start event), a leftover script
-  thread starting another thread after the run, or a leftover thread from a strict run that
+- **Not covered.** Subinterpreters created outside the wrapped `create` functions (raw values inside
+  a library's own container can still reach C code outside `map`/`starmap`/`accumulate`/`reduce`,
+  for example a thread pool's `map`, and a third-party C extension can call the C API directly);
+  third-party or host code between the script and the primitive (such as `pd.read_csv(url)` or
+  `quant.fetch_historical_data`); C extensions that raise no event (such as duckdb, `_gdbm`,
+  `_dbm`); directory listing (`os.listdir`, `os.scandir`); deferred callables the host runs later
+  (`atexit`, `weakref.finalize`); script code called on the main thread outside a run; a raw
+  `_thread` thread that outlives its run (on Python 3.12+ starting one needs `_thread` opened;
+  because only `threading.Thread` objects are tracked, it is unrestricted while no run is active
+  and gets the active run's policy otherwise); on Python 3.11 (no thread-start event), a leftover
+  script thread starting another thread after the run, or a leftover thread from a strict run that
   finishes while a wider run is still open (it is recorded when the last window closes and takes
   that wider policy); and frozen applications whose standard-library file names are relative rather
   than under `_STDLIB_DIR`.
@@ -248,9 +251,10 @@ that importing `.policy` alone still loads only `policy` and `_modules`:
 
 - **`Executor`**, **`Result`**, **`Runner`** (`executor.py`): `Executor(policy=..., functions=..., timeout=..., interrupt="none", runner=..., max_stdout=..., require_audit=False)` runs scripts via `run(code, *, variables=..., filename=..., deadline=...) -> Result(value, stdout)`. `state` persists across runs; `stdout` holds captured prints even after a failure or timeout. `timeout=None` with no `deadline` means no time limit; `deadline` is a `time.monotonic()` timestamp that replaces `timeout` for that run. Passing `require_audit=True` raises `RuntimeError` at construction unless `audit.install()` has been called. A nested or concurrent call to `run` on the same executor is refused with `InterpreterError`; run the inner script on a second `Executor` that shares `runner`.
 - **`Policy`**, **`Allow`**, **`Block`** (`policy.py`): `Policy(imports=Allow(), files=False, network=False, process=False)` replaces the host's import rule with its own `ImportRule` (which must be hashable and stable across calls).
-  - `Allow(*names)` allows only `BASE_BUILTIN_MODULES` and *names* using smolagents wildcard rules (`"numpy.*"` opens submodules, `"numpy"` alone does not, `"numpy.random"` also covers its parent `"numpy"`, `"*"` opens all modules).
+  - `Allow(*names)` allows only `BASE_BUILTIN_MODULES` and *names* using smolagents wildcard rules (`"numpy.*"` opens submodules, `"numpy"` alone does not, `"numpy.random"` also covers its parent `"numpy"`, `"*"` opens all modules; a pattern that starts with `"*"` such as `"*.path"` covers no top-level parents, because those would be every top-level module).
   - `Block(*names, extra=())` allows everything except the default blocklist plus *names*, with *extra* winning over both.
-  - `files=True` opens the file gate, gives scripts `open`, and allows `shutil`, `tempfile`, and `sqlite3` (`pathlib`, `io`, and `glob` still need an `Allow` entry). `network=True` and `process=True` allow the modules for those capabilities and relax their call gates (including C-extension twins like `_socket`).
+  - `UNGUARDABLE_MODULES` (native-code and subinterpreter modules: `ctypes`, `_ctypes`, `cffi`, `_cffi_backend`, subinterpreter modules, `_test*capi`) are always refused by `Policy.allows` and never appear in `Policy.relaxed_roots`, under any import rule or switch.
+  - `files=True` opens the file gate, gives scripts `open`, and allows `shutil`, `tempfile`, `sqlite3`, and `_sqlite3` (`pathlib`, `io`, and `glob` still need an `Allow` entry). `network=True` and `process=True` allow the modules for those capabilities and relax their call gates (including C-extension twins like `_socket`). An import rule alone does not open the functions of `os`, `shutil`, `tempfile`, `sqlite3`, or `_sqlite3`.
 - **`audit`** (`from compiled_python_executor import audit`): `audit.install(reasons=None)` installs the process-wide audit hook and subinterpreter guards once at startup and wires `audit.window(policy)` into `Executor.run` (it raises if an existing audit hook refuses new hooks); `audit.window(policy)` is a context manager for callers running `CompiledPythonExecutor` directly. With the hook installed, standalone `Policy` runs also refuse standard-library wrappers reaching files, programs, or the network with the matching switch off (including `Allow("asyncio")` opening connections with `network=False`, `Allow("tempfile")` / `Allow("shutil")` / `os.makedirs` under `Allow("os")` with `files=False`, and raw `_thread` starts, `sys.settrace`, `sys.setprofile`, and `sys.addaudithook` reached through library code). Naming the capability's own module in `Allow` opens it with the switch still off: `Allow("socket", "logging.handlers")` lets `SocketHandler.makeSocket()` connect with `network=False`, and `Allow("subprocess")` lets wrappers run programs with `process=False`.
 - **`CodeError`**, **`CodeTimeout`** (`_gates.py`): `CodeError` is the base `Exception` for script failures (`InterpreterError` subclasses `CodeError` and `ValueError`; `CodeTimeout` subclasses `CodeError` and carries `user_traceback`).
 - **`CompiledPythonExecutor`** (`smolagents.py`): the package's exported smolagents `CodeAgent` adapter. It wraps `Executor` with `Policy(imports=Allow(*additional_authorized_imports))` (and accepts keyword-only `require_audit=False`), intercepts `final_answer` as a terminal `CodeOutput(..., is_final_answer=True)`, exposes `state["_print_outputs"]` even after errors/timeouts, and preserves attributes on callable tool objects. WriterAgent's own blocklist class of the same name remains in `executor.py`.
@@ -263,14 +267,14 @@ that importing `.policy` alone still loads only `policy` and `_modules`:
 
 ### Self-import rule and edge cases
 
-- **Self-import and engine refusal:** scripts cannot import the package or reach its modules under any rule (`Allow("*")`, `Block(extra=...)`, or WriterAgent's "Extra modules"), `BASE_BUILTIN_MODULES` / `DANGEROUS_MODULES` are immutable tuples, `__main__` is on `DANGEROUS_MODULES` (while excluded from `GATED_ROOTS` so a script's own classes still work), and holding an engine object or class (`CompiledPythonExecutor`, `Executor`, `Runner`) is refused.
-- A dotted `Allow` entry (such as `Allow("os.path")` or `Allow("subprocess.x")`) lets the parent be imported, but does not open its functions; opening a gated top-level module's callables requires naming the module itself (`"os"`) or all of it (`"os.*"`).
-- `Allow("os")` exposes the real `os` module, while `os.path.join` also requires `"posixpath"` (or `"ntpath"` on Windows) because module values are checked by their real name.
-- `eval`, `exec`, and dangerous `sys` functions (`sys._getframe`, `sys.settrace`, `sys.monitoring`, etc.) stay refused under every `Policy` import rule, including `Allow("*")`.
-- The smolagents adapter keeps `files=False`, so `io.open` and `pathlib` file reads stay refused even with `["*"]`.
+- **Self-import and engine refusal:** scripts cannot import the package or reach its modules under any rule (`Allow("*")`, `Block(extra=...)`, or WriterAgent's "Extra modules"), `BASE_BUILTIN_MODULES` / `DANGEROUS_MODULES` are immutable tuples, `__main__` is on `DANGEROUS_MODULES` (while excluded from `GATED_ROOTS` so a script's own classes still work; named libraries run with `__name__` prefixed by `wa.scripts.` / `wa.doc.` so titles like `site` or `test` never collide with `GATED_ROOTS`), and holding an engine object or class (`CompiledPythonExecutor`, `Executor`, `Runner`) is refused.
+- A dotted `Allow` entry (such as `Allow("os.path")` or `Allow("subprocess.x")`) lets the parent be imported, but does not open its functions; opening a gated top-level module's callables requires naming the module itself or all of it (`"subprocess.*"`), except for `os` and file-blocked modules which also require `process=True` or `files=True`.
+- `Allow("os")` exposes the filtered `_FileOsProxy` (not the real `os`) unless `process=True` is set, and automatically covers `os.path`'s real implementation module (`posixpath` / `ntpath`) so `os.path.join(...)` works while `import os.path` stays refused unless `os.path` or `os.*` is allowed.
+- `eval`, `exec`, `setattr`, `delattr`, `vars`, `dir`, `breakpoint`, and dangerous `sys` functions (`sys._getframe`, `sys.settrace`, `sys.monitoring`, etc.) stay refused under every `Policy` import rule, including `Allow("*")`.
+- The smolagents adapter keeps `files=False` and `process=False`, so `io.open`, `pathlib` file reads, `tempfile`/`shutil`/`sqlite3` functions, and `os.listdir`/`os.getpid`/`os.system` stay refused even with `["*"]` or `["os"]`; file functions (including `os.listdir`) need `Executor(policy=Policy(files=True, ...))`, while `os.getpid` and `os.system` need the real `os`, from `Policy(imports=Allow("os"), process=True)`, or a host Python function that wraps the call in `additional_functions`.
 - File access in a thread started by a script stays refused even under `Policy(files=True)`, because the file gate reads the thread's own policy.
 - A custom `ImportRule` implementing only `allows(name)` works, but opens no callable gate unless it also exposes `roots`.
-- `Policy(process=True)` allows `subprocess`, `multiprocessing`, and `pty`; `os` still requires an entry in `Allow(...)` (and gives the real `os`, which can write files).
+- `Policy(process=True)` allows `subprocess`, `multiprocessing`, and `pty`, and relaxes `os` so `Allow("os")` gives the real `os` (which can write files).
 - Constructors do not check whether listed modules are installed; missing modules fail at the script's import line.
 - Inside WriterAgent's process, the installed `Host`'s `passthrough` and `name_hints` still apply to public `Executor` instances.
 

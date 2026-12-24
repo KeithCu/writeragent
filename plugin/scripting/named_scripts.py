@@ -329,9 +329,9 @@ def load_named_script(origin: str, name: str, executor: Any) -> Any:
     # document_scripts.host_get_named_python_script rejects a body over the named-script size cap before it reaches the venv.
     body_hash = payload["hash"]
     ident = python_identifier_from_script_name(name)
-    # Traceback file name, as the cell reaches the library.
+    # Traceback file name and module name, prefixed so a library titled e.g. "site" or "test" never matches GATED_ROOTS.
     attr = "scripts" if origin == SCRIPT_ORIGIN_USER else "doc"
-    ns = _eval_library(executor, code, ident, f"<wa.{attr}.{ident}>")
+    ns = _eval_library(executor, code, f"wa.{attr}.{ident}", f"<wa.{attr}.{ident}>")
     cache[key] = (body_hash, ns)
     checked.add(key)
     return ns

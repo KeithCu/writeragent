@@ -25,8 +25,16 @@ class CompiledPythonExecutor:
     """Drop-in ``LocalPythonExecutor`` replacement for smolagents ``CodeAgent``.
 
     Uses an allowlist policy (``BASE_BUILTIN_MODULES`` plus *additional_authorized_imports*),
-    keeps ``files=False``/``network=False``/``process=False`` unless opened by the import rule,
-    intercepts ``final_answer`` as a terminal step, and exposes captured stdout on ``state["_print_outputs"]``.
+    intercepts ``final_answer`` as a terminal step, and exposes captured stdout on
+    ``state["_print_outputs"]``.
+
+    The adapter keeps ``files=False``, ``network=False`` and ``process=False``. The import rule
+    never opens native code, subinterpreters, ``os`` or file-module functions. For file functions,
+    use ``Executor(policy=Policy(files=True, ...))``. For the real ``os`` module, use
+    ``Policy(imports=Allow("os"), process=True)``, which also allows ``subprocess``,
+    ``multiprocessing`` and ``pty``. For a single operation, pass a host Python function that
+    wraps it in *additional_functions* (e.g. ``def pid(): return os.getpid()``); passing
+    ``os.getpid`` itself is refused. No policy opens native code or subinterpreters.
     """
 
     _executor: Executor

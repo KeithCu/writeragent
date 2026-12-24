@@ -42,6 +42,7 @@ import uuid
 import warnings
 import weakref
 from collections import OrderedDict
+from collections.abc import Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from contextvars import copy_context
@@ -54,7 +55,7 @@ from ._validate import _MAX_CACHED_SOURCE_CHARS, get_hot_entry, rejection_lineno
 from .policy import Policy, SandboxPolicy, active_host, active_policy, applied
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
+    from collections.abc import Callable, Generator, Iterable, Iterator
 
 Interrupt = Literal["none", "signal", "thread"]
 _INTERRUPTS = frozenset({"none", "signal", "thread"})
@@ -69,6 +70,8 @@ _DIRECT_TOOLS = frozenset({
     "hasattr", "int", "isinstance", "issubclass", "len", "list", "map", "ord", "print", "range", "repr",
     "round", "set", "sorted", "str", "tuple", "zip",
 })
+# The ones that call nothing they are given, so C code may call them with items that no guard has seen.
+_PLAIN_FUNCTION_IDS = frozenset(id(_gates.BASE_PYTHON_TOOLS[name]) for name in _DIRECT_TOOLS - {"filter", "map", "sorted"})
 
 # Names CPython resolves for its own use. ``__import__`` and ``__build_class__`` have to be in the
 # builtins of compiled code, where a script would otherwise find them.
@@ -79,7 +82,7 @@ _HIDDEN_NAMES = frozenset({"__builtins__", "__import__", "__build_class__", "__c
 EXTRA_SYNTAX: frozenset[type[ast.stmt]] = frozenset({ast.Global, ast.Nonlocal})
 
 _SAFE_TYPES = frozenset({
-    type(None), bool, int, float, complex, str, bytes, range, list, tuple, set, frozenset, slice,
+    type(None), bool, int, float, complex, str, bytes, range, tuple, set, frozenset, slice,
     type(Ellipsis), type(NotImplemented),
 })
 _PLAIN_OWNERS = (str, list, dict, set, frozenset, tuple, int, float, bytes, bool, complex)
@@ -94,8 +97,6 @@ _PLAIN_METHODS = frozenset(
 
 # Changing the alarm or its handler would switch off the script's own time limit.
 _ALARM_FUNCTIONS = frozenset({"alarm", "pthread_kill", "pthread_sigmask", "raise_signal", "setitimer", "siginterrupt", "signal"})
-# Import hooks are plain lists on ``sys``, so ``_SAFE_TYPES`` would hand them back writable.
-_WRITABLE_SYS_LISTS = frozenset({"meta_path", "path_hooks"})
 
 # After the time limit the alarm repeats, so a script that discards one alarm inside a blocking call meets the next.
 _ALARM_REPEAT_SEC = 0.2
@@ -358,7 +359,10 @@ class _Rewriter(ast.NodeTransformer):
             else self.visit(arg)
             for arg in node.args
         ]
-        node.keywords = [self.visit(keyword) for keyword in node.keywords]
+        for keyword in node.keywords:
+            keyword.value = self.visit(keyword.value)
+            if keyword.arg is None:
+                keyword.value = self._call("check_mapping", keyword.value, at=keyword.value)
         if isinstance(func, ast.Name) and func.id in self._direct:
             return node
         if isinstance(func, ast.Attribute):
@@ -915,6 +919,7 @@ class _ToolObject:
 
 
 _FUNCTION_TYPES = (types.FunctionType, types.BuiltinFunctionType, types.MethodType, functools.partial)
+_WRAPPER_ASSIGNMENTS = frozenset(functools.WRAPPER_ASSIGNMENTS)
 
 
 @final
@@ -941,6 +946,8 @@ class _Guards:
             name: tool if name in self.direct or isinstance(tool, type) else self._checked_tool(tool)
             for name, tool in static_tools.items()
         }
+        if "map" in self.direct:
+            self.tools["map"] = self.table["map"]
         self.builtins: dict[str, Any] = {
             "__build_class__": builtins.__build_class__,
             # C code imports through the ``__import__`` of the running frame's builtins (CPython import.c, PyImport_Import).
@@ -962,6 +969,8 @@ class _Guards:
                 stop()
             return check(callee(tool)(*args, **kwargs))
 
+        # ``inspect.unwrap`` reads this and would give C code or a script the unchecked tool.
+        del checked.__wrapped__
         given: Callable[..., Any] = checked if isinstance(tool, _FUNCTION_TYPES) else _ToolObject(checked, tool)
         self._unchecked_tools[id(given)] = tool
         self._adapted[id(given)] = given
@@ -973,6 +982,7 @@ class _Guards:
         imports = self._imports
         static_tools = self._static_tools
         policy = active_policy()
+        opens_sys = "sys" in _gates._extras_roots(policy, imports)
 
         def under_policy(func: Callable[..., Any], *args: Any) -> Any:
             """Call *func* under the ``Policy`` of these guards, also in a thread that the script started.
@@ -1021,9 +1031,16 @@ class _Guards:
 
         def check_new(value: Any) -> Any:
             kind: Any = type(value)
+            if kind is list:
+                # What the import system reads. These are found by identity, whichever object or function handed them over.
+                if value is sys.path and not opens_sys:
+                    return tuple(value)
+                if value is sys.meta_path or value is sys.path_hooks:
+                    _refuse(f"Forbidden access to sys.{'meta_path' if value is sys.meta_path else 'path_hooks'}")
+                return value
             if kind is dict:
-                if value is sys.modules:
-                    return types.MappingProxyType(sys.modules)
+                if value is sys.modules or value is sys.path_importer_cache:
+                    return types.MappingProxyType(value)
                 if "__builtins__" in value or "__build_class__" in value:
                     _refuse("Forbidden access to module namespace")
                 if "__spec__" in value:
@@ -1044,6 +1061,12 @@ class _Guards:
                 _refuse(f"Forbidden access to {kind.__name__} object")
             if isinstance(value, _ENGINE_TYPES) or any(value is engine for engine in _ENGINE_TYPES):
                 _refuse("Forbidden access to the script engine")
+            if isinstance(value, functools.partial):
+                # Not remembered: a script can change ``keywords`` later.
+                func, args, keywords = check(value.func), check_all(value.args), check_values(value.keywords)
+                if func is value.func and args is value.args and all(keywords[name] is value.keywords[name] for name in keywords):
+                    return value
+                return functools.partial(func, *args, **keywords)
             under_policy(_gates.check_safer_result, value, imports)
             if isinstance(value, types.ModuleType):
                 remember(entered, value, value)
@@ -1086,6 +1109,34 @@ class _Guards:
             # ``inspect.unwrap`` reads this and would give C code the unchecked function.
             del find.__wrapped__
             return find
+
+        def step(func: Any) -> Any:
+            """*func* for C code that calls it with the items of an iterable: it takes and gives only what a script may hold."""
+            func = callee(func)
+            if id(func) in _PLAIN_FUNCTION_IDS or (type(func) is function_type and is_script_function(func)):
+                return func  # a script's function checks its own parameters
+            if isinstance(func, functools.partial):
+                return lambda *args: check(callee(func)(*check_all(args)))
+            return lambda *args: check(func(*check_all(args)))
+
+        class Map(builtins.map):  # pyright: ignore[reportMissingTypeArgument]
+            def __new__(cls, func: Any, /, *iterables: Any, **options: Any) -> Any:
+                return super().__new__(cls, step(func), *iterables, **options)
+
+        class Starmap(itertools.starmap):  # pyright: ignore[reportMissingTypeArgument]
+            def __new__(cls, func: Any, iterable: Any, /) -> Any:
+                return super().__new__(cls, step(func), iterable)
+
+        class Accumulate(itertools.accumulate):  # pyright: ignore[reportMissingTypeArgument]
+            def __new__(cls, iterable: Any, func: Any = None, *, initial: Any = None) -> Any:
+                return super().__new__(cls, iterable, None if func is None else step(func), initial=initial)
+
+        def reduce(func: Any, iterable: Any, /, *initial: Any, **options: Any) -> Any:
+            return functools.reduce(step(func), iterable, *initial, **options)
+
+        for replaced, stand_in in ((builtins.map, Map), (itertools.starmap, Starmap), (itertools.accumulate, Accumulate), (functools.reduce, reduce)):
+            stand_in.__name__ = stand_in.__qualname__ = replaced.__name__
+            stand_in.__module__ = replaced.__module__
 
         def safe_version(func: Any) -> Any:
             owner = getattr(func, "__self__", None)
@@ -1145,6 +1196,8 @@ class _Guards:
             ):
                 _refuse(f"Forbidden call to dunder function: {name}")
             result = check(func)
+            if isinstance(func, functools.partial):
+                return result
             owner: Any = getattr(func, "__self__", None)
             if kind is builtin_method and not isinstance(owner, types.ModuleType):
                 # A bound method is a new object on every read, so the verdict is kept for its owner's type.
@@ -1160,7 +1213,8 @@ class _Guards:
             elif kind is method_type:
                 if result is func:
                     inner: Any = getattr(func, "__func__")  # noqa: B009 - the checkers take func for a plain function here
-                    remember(called, inner, inner)
+                    if type(inner) is function_type:
+                        remember(called, inner, inner)
             else:
                 remember(called, func, result)
             return result
@@ -1191,13 +1245,7 @@ class _Guards:
                 fixed_methods.add((kind, name))
             return result
 
-        def reject_sys_list(name: Any) -> None:
-            if name in _WRITABLE_SYS_LISTS:
-                _refuse(f"Forbidden access to sys.{name}")
-
         def attribute(owner: Any, name: str) -> Any:
-            if owner is sys:
-                reject_sys_list(name)
             value = getattr(owner, name)
             return value if type(value) in safe_types else check_new(value)
 
@@ -1205,8 +1253,6 @@ class _Guards:
             """``getattr`` for a name that is only known at run time."""
             if isinstance(name, str) and _gates.is_forbidden_dunder_attribute(name):
                 _refuse(f"Forbidden access to dunder attribute: {name}")
-            if owner is sys:
-                reject_sys_list(name)
             return check(getattr(owner, name, *default))
 
         def attrgetter(*names: Any) -> Any:
@@ -1251,6 +1297,57 @@ class _Guards:
         def format_map_text(template: str, mapping: Any, /) -> str:
             return Formatter().vformat(template, (), mapping)
 
+        def update_wrapper(
+            wrapper: Any,
+            wrapped: Any,
+            assigned: Any = functools.WRAPPER_ASSIGNMENTS,
+            updated: Any = functools.WRAPPER_UPDATES,
+        ) -> Any:
+            if type(wrapper) is not function_type or not is_script_function(wrapper):
+                _refuse(f"Forbidden target for functools.update_wrapper: {type(wrapper).__name__}")
+            assigned_names = tuple(assigned)
+            for name in assigned_names:
+                if type(name) is not str or (name not in _WRAPPER_ASSIGNMENTS and _gates.is_forbidden_dunder_attribute(name)):
+                    _refuse(f"Forbidden attribute in functools.update_wrapper: {name!r}")
+            updated_names = tuple(updated)
+            for name in updated_names:
+                if type(name) is not str or (name != "__dict__" and _gates.is_forbidden_dunder_attribute(name)):
+                    _refuse(f"Forbidden attribute in functools.update_wrapper: {name!r}")
+            for name in assigned_names:
+                try:
+                    value = getattr(wrapped, name) if name in _WRAPPER_ASSIGNMENTS else named_attribute(wrapped, name)
+                except AttributeError:
+                    continue
+                setattr(wrapper, name, check(value))
+            for name in updated_names:
+                target_dict = getattr(wrapper, name)
+                source_dict = getattr(wrapped, name, {})
+                if not isinstance(source_dict, Mapping):
+                    _refuse(f"Forbidden mapping in functools.update_wrapper: {type(source_dict).__name__}")
+                copied: dict[Any, Any] = {}
+                for key, value in dict(source_dict).items():
+                    if isinstance(key, str):
+                        raw_key = str.__str__(key)
+                        if name == "__dict__" and raw_key == "__wrapped__":
+                            continue
+                        if raw_key not in _WRAPPER_ASSIGNMENTS and _gates.is_forbidden_dunder_attribute(raw_key):
+                            _refuse(f"Forbidden access to dunder attribute: {raw_key}")
+                    copied[check(key)] = check(value)
+                target_dict.update(copied)
+            setattr(wrapper, "__wrapped__", check(wrapped))
+            return wrapper
+
+        def wraps(
+            wrapped: Any,
+            assigned: Any = functools.WRAPPER_ASSIGNMENTS,
+            updated: Any = functools.WRAPPER_UPDATES,
+        ) -> Any:
+            return functools.partial(update_wrapper, wrapped=wrapped, assigned=assigned, updated=updated)
+
+        for replaced, stand_in in ((functools.update_wrapper, update_wrapper), (functools.wraps, wraps)):
+            stand_in.__name__ = stand_in.__qualname__ = replaced.__name__
+            stand_in.__module__ = replaced.__module__
+
         def safe_module(real: types.ModuleType, **safe: Any) -> types.ModuleType:
             proxy = _gates._DelegatingSafeModule(real, imports)
             for name, value in safe.items():
@@ -1270,6 +1367,12 @@ class _Guards:
             (string, safe_module(string, Formatter=Formatter)),
             (getattr, named_attribute),
             (_gates.nodunder_getattr, named_attribute),
+            (builtins.map, Map),
+            (itertools.starmap, Starmap),
+            (itertools.accumulate, Accumulate),
+            (functools.reduce, reduce),
+            (functools.update_wrapper, update_wrapper),
+            (functools.wraps, wraps),
             # ``_gates``'s own versions check names, but not what is called.
             (_gates._safe_methodcaller, methodcaller),
             (_gates._SafeFormatter, Formatter),
@@ -1292,6 +1395,10 @@ class _Guards:
 
         def check_values(mapping: dict[str, Any]) -> dict[str, Any]:
             return dict(zip(mapping, check_all(list(mapping.values()))))
+
+        def check_mapping(mapping: Any) -> Any:
+            """What ``**mapping`` passes on. ``dict(**mapping)`` refuses repeated keys as a call does. Without ``keys`` the call itself raises CPython's TypeError."""
+            return check_values(dict(**mapping)) if hasattr(mapping, "keys") else mapping
 
         def enter(*params: Any, **named: Any) -> None:
             """Prologue of a lambda. A lambda cannot rebind a parameter, so a value that needs a safe version is refused."""
@@ -1397,8 +1504,6 @@ class _Guards:
             return check(run_import(ast.Import([ast.alias(name, asname)]))[target])
 
         def import_from(module: str, name: str, target: str) -> Any:
-            if module == "sys":
-                reject_sys_list(name)
             value = run_import(ast.ImportFrom(module, [ast.alias(name, target)], 0))[target]
             if module in ("operator", "string"):
                 # Read the name from this engine's version of the module.
@@ -1416,8 +1521,6 @@ class _Guards:
             for name, value in names.items():
                 if name in ("__builtins__", "super"):
                     continue
-                if module == "sys":
-                    reject_sys_list(name)
                 run.state[name] = check(value)
 
         def last(value: Any) -> Any:
@@ -1456,6 +1559,7 @@ class _Guards:
             "check_all": check_all,
             "check_attribute": check_attribute,
             "check_item": check_item,
+            "check_mapping": check_mapping,
             "check_values": check_values,
             "deletable": deletable,
             "enter": enter,
@@ -1468,6 +1572,7 @@ class _Guards:
             "keep_item": keep_item,
             "last": last,
             "managed": managed,
+            "map": Map,
             "method": method,
             "safe_types": safe_types,
             "stop": stop,

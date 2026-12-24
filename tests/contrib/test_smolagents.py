@@ -101,7 +101,7 @@ def test_numpy_alone_does_not_open_its_submodules() -> None:
     ("imports", "code", "expected"),
     [
         ([], "import math\nmath.sqrt(9)", 3.0),
-        (["os"], "import os\nisinstance(os.getpid(), int)", True),
+        (["os"], "import os\nos.path.basename(os.path.join('a', 'b'))", "b"),
         (["*"], "import subprocess\nsubprocess.list2cmdline(['a', 'b'])", "a b"),
         (["asyncio"], "import asyncio\ncallable(asyncio.open_connection)", True),
         (["asyncio", "subprocess"], "import asyncio\ncallable(asyncio.create_subprocess_exec)", True),

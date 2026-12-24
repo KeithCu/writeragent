@@ -34,16 +34,24 @@ import string as _stdlib_string
 import _string
 import sys
 import threading
+import typing
 import functools
 import weakref
 from collections import ChainMap
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import Field as _DataclassField
 from dataclasses import dataclass
 from functools import wraps
 from importlib import import_module
 from itertools import groupby
 from types import BuiltinFunctionType, CellType, CodeType, FrameType, FunctionType, MappingProxyType, MethodType, ModuleType, TracebackType
+import types as _types
 from typing import Any
+
+if sys.version_info >= (3, 14):
+    import annotationlib as _annotationlib
+else:
+    _annotationlib = None
 
 from ._modules import DANGEROUS_MODULES
 from .policy import (
@@ -461,6 +469,380 @@ def _with_limited_code_text(val: Any) -> Any:
     return _CHECKED_FUNCTIONS.get(id(val), val)
 
 
+# Standard-library functions that run text as Python with the normal builtins, and what the text is:
+# "always" for an internal helper, "eval_str" when that argument is true, "hints" for the annotations of
+# an argument, "fields" for its dataclass field names. Libraries keep the originals.
+_TEXT_RUNNERS = {
+    ("annotationlib", "ForwardRef.evaluate"): "always",
+    ("dataclasses", "_FuncBuilder"): "always",
+    ("dataclasses", "_create_fn"): "always",
+    ("dataclasses", "_process_class"): "always",
+    ("typing", "ForwardRef._evaluate"): "always",
+    ("typing", "_eval_type"): "always",
+    ("typing", "evaluate_forward_ref"): "always",
+    ("annotationlib", "get_annotations"): "eval_str",
+    ("inspect", "Signature.from_callable"): "eval_str",
+    ("inspect", "get_annotations"): "eval_str",
+    ("inspect", "signature"): "eval_str",
+    ("functools", "singledispatch.<locals>.register"): "hints",
+    ("functools", "singledispatchmethod.register"): "hints",
+    ("typing", "get_type_hints"): "hints",
+    ("dataclasses", "dataclass"): "fields",
+    ("dataclasses", "dataclass.<locals>.wrap"): "fields",
+    ("dataclasses", "make_dataclass"): "fields",
+}
+# Names, dots, subscripts and unions: enough for a type, and nothing in it is a call or a nested text.
+_TYPE_TEXT_RE = re.compile(r"[\w\s.,|\[\]]*")
+# Exact types accepted by ``typing.get_type_hints`` and ``singledispatch.register`` without asking the object's ``__class__``.
+_HINTS_INSTANCE_TYPES = (FunctionType, ModuleType)
+# Exact types of ``list[int]`` and ``typing.Generic[T]``. Only exact aliases without an
+# instance ``__mro_entries__`` are resolved for ``make_dataclass``; subclasses and tampered
+# aliases are refused.
+_GENERIC_ALIAS_TYPES = (_types.GenericAlias, type(typing.List[int]))
+_C_CALLABLE_TYPES = (
+    BuiltinFunctionType,
+    _types.MethodDescriptorType,
+    _types.WrapperDescriptorType,
+    _types.MethodWrapperType,
+    _types.ClassMethodDescriptorType,
+)
+# Metaclass attributes that could feed the gate one answer and the library another; a plain
+# ``__annotations__`` dict on the metaclass itself and C ``__getattribute__`` wrapper descriptors
+# (e.g. pybind11 types) are harmless and skipped.
+_META_PROTECTED = ("__mro__", "__annotations__", "__annotate__", "__dict__", "__getattribute__", "__dataclass_fields__")
+# Attribute hooks on a non-class target's MRO (outside ``object``) that could answer the gate and library differently.
+_INSTANCE_ATTR_HOOKS = ("__getattr__", "__getattribute__", "__class__")
+_TYPE_MRO_GET = type.__dict__["__mro__"].__get__
+_TYPE_DICT_GET = type.__dict__["__dict__"].__get__
+_TYPE_ANNOTATIONS_DESC = type.__dict__["__annotations__"]
+_TYPE_ANNOTATE_DESC = type.__dict__.get("__annotate__")
+_MODULE_ANNOTATIONS_DESC = ModuleType.__dict__["__annotations__"]
+_MODULE_ANNOTATE_DESC = ModuleType.__dict__.get("__annotate__")
+_UNION_ORIGINS: tuple[Any, ...] = (
+    (typing.Union, _types.UnionType) if sys.version_info >= (3, 10) else (typing.Union,)
+)
+
+
+def _text_runner_kind(func: Any) -> str | None:
+    return _TEXT_RUNNERS.get((getattr(func, "__module__", None), getattr(func, "__qualname__", None)))
+
+
+def _is_real_class(value: Any) -> bool:
+    return issubclass(type(value), type)
+
+
+def _is_dispatch_type(value: Any) -> bool:
+    if _is_real_class(value):
+        return True
+    if typing.get_origin(value) in _UNION_ORIGINS:
+        return all(_is_real_class(arg) for arg in typing.get_args(value))
+    return False
+
+
+def _is_field_subclass(value: Any) -> bool:
+    kind = type(value)
+    return kind is not _DataclassField and issubclass(kind, _DataclassField)
+
+
+def _annotation_texts(annotation: Any, *, _in_literal: bool = False) -> Iterator[str]:
+    if isinstance(annotation, typing.ForwardRef):
+        if type(annotation) is not typing.ForwardRef:
+            raise InterpreterError(f"Forbidden ForwardRef subclass: {type(annotation).__name__}")
+        yield annotation.__forward_arg__
+    elif isinstance(annotation, str):
+        if not _in_literal:
+            yield annotation
+    elif typing.get_origin(annotation) is typing.Literal:
+        # Direct string values inside Literal['a-b'] are literal values, not code; ForwardRef and nested aliases still evaluate.
+        for part in getattr(annotation, "__args__", ()):
+            yield from _annotation_texts(part, _in_literal=True)
+    else:
+        for part in getattr(annotation, "__args__", ()):
+            yield from _annotation_texts(part)
+
+
+def _check_metaclass_safe(cls: type) -> None:
+    """Refuse a class whose metaclass overrides the attributes the gate and stdlib read."""
+    for base in _TYPE_MRO_GET(type(cls)):
+        if base in (type, object):
+            continue
+        ns = _TYPE_DICT_GET(base)
+        for attr in _META_PROTECTED:
+            if attr not in ns:
+                continue
+            val = ns[attr]
+            if attr == "__annotations__" and type(val) is dict:
+                continue
+            if attr == "__getattribute__" and type(val) is _types.WrapperDescriptorType:
+                continue
+            raise InterpreterError(f"Forbidden metaclass override of {attr}")
+
+
+def _set_trusted_annotate(owner: Any, saved: Any) -> None:
+    if _is_real_class(owner) and _TYPE_ANNOTATE_DESC is not None:
+        _TYPE_ANNOTATE_DESC.__set__(owner, saved)
+    elif type(owner) is ModuleType and _MODULE_ANNOTATE_DESC is not None:
+        _MODULE_ANNOTATE_DESC.__set__(owner, saved)
+    else:
+        owner.__annotate__ = saved
+
+
+def _read_trusted_annotations(owner: Any, restores: list[tuple[Any, Any]]) -> dict[Any, Any]:
+    """Read ``owner``'s annotations through CPython's own descriptors, pinning a 3.14 ``FORWARDREF`` snapshot on ``NameError``."""
+    is_cls = _is_real_class(owner)
+    if is_cls:
+        _check_metaclass_safe(owner)
+        stored = _TYPE_DICT_GET(owner).get("__annotations__", _GETATTR_SENTINEL)
+        if stored is not _GETATTR_SENTINEL and type(stored) not in (dict, _types.GetSetDescriptorType):
+            raise InterpreterError(f"Forbidden __annotations__ type: {type(stored).__name__}")
+    try:
+        if is_cls:
+            raw = _TYPE_ANNOTATIONS_DESC.__get__(owner)
+        elif type(owner) is ModuleType:
+            raw = _MODULE_ANNOTATIONS_DESC.__get__(owner)
+        elif type(owner) is FunctionType:
+            raw = owner.__annotations__
+        else:
+            raw = inspect.getattr_static(owner, "__annotations__", None)
+    except AttributeError:
+        return {}
+    except NameError:
+        if _annotationlib is None:
+            raise
+        if is_cls and _TYPE_ANNOTATE_DESC is not None:
+            saved = _TYPE_ANNOTATE_DESC.__get__(owner)
+        elif type(owner) is ModuleType and _MODULE_ANNOTATE_DESC is not None:
+            saved = _MODULE_ANNOTATE_DESC.__get__(owner)
+        else:
+            saved = getattr(owner, "__annotate__", None)
+        raw = _annotationlib.get_annotations(owner, format=_annotationlib.Format.FORWARDREF)
+        if type(raw) is not dict:
+            raise InterpreterError(f"Forbidden __annotations__ type: {type(raw).__name__}")
+        # Pin the checked snapshot for the call so a custom __annotate__ cannot answer differently when the library reads it.
+        if is_cls:
+            _TYPE_ANNOTATIONS_DESC.__set__(owner, raw)
+        elif type(owner) is ModuleType:
+            _MODULE_ANNOTATIONS_DESC.__set__(owner, raw)
+        else:
+            owner.__annotations__ = raw
+        restores.append((owner, saved))
+    if raw is None:
+        return {}
+    if type(raw) is not dict:
+        raise InterpreterError(f"Forbidden __annotations__ type: {type(raw).__name__}")
+    return raw
+
+
+def _check_dataclass_owner(owner: type, annotations: dict[Any, Any]) -> None:
+    """Refuse non-identifier field names, non-plain ``__dataclass_fields__``, and ``dataclasses.Field`` subclasses."""
+    ns = _TYPE_DICT_GET(owner)
+    for attr_val in ns.values():
+        if _is_field_subclass(attr_val):
+            raise InterpreterError(f"Forbidden dataclass Field subclass: {type(attr_val).__name__}")
+    raw_fields = ns.get("__dataclass_fields__")
+    if raw_fields is None:
+        dc_fields: dict[Any, Any] = {}
+    elif type(raw_fields) is not dict:
+        raise InterpreterError(f"Forbidden __dataclass_fields__ type: {type(raw_fields).__name__}")
+    else:
+        dc_fields = raw_fields
+    field_names: list[Any] = []
+    for field in dc_fields.values():
+        if type(field) is not _DataclassField:
+            raise InterpreterError(f"Forbidden dataclass Field type: {type(field).__name__}")
+        field_names.append(field.name)
+    names = [*annotations, *field_names]
+    # A subclass of str can format as something else than it says it is.
+    bad = [name for name in names if type(name) is not str or not name.isidentifier()]
+    if bad:
+        label = str.__str__(bad[0]) if isinstance(bad[0], str) else type(bad[0]).__name__
+        raise InterpreterError(f"Forbidden text in an annotation: {label!r}")
+
+
+def _caller_module_name() -> str:
+    frame: FrameType | None = sys._getframe(1)
+    while frame is not None:
+        mod = frame.f_globals.get("__name__")
+        if isinstance(mod, str) and not is_own_module(mod):
+            return mod
+        frame = frame.f_back
+    return "__main__"
+
+
+def _is_trusted_generic_alias(value: Any) -> bool:
+    kind = type(value)
+    if kind is _types.GenericAlias:
+        return True
+    return kind in _GENERIC_ALIAS_TYPES and "__mro_entries__" not in object.__getattribute__(value, "__dict__")
+
+
+def _prepare_make_dataclass_args(
+    args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> tuple[tuple[Any, ...], dict[str, Any], list[Any]]:
+    """Copy and check ``make_dataclass`` arguments once so the library receives the exact validated objects."""
+    targets: list[Any] = []
+    if len(args) > 1 or "fields" in kwargs:
+        field_arg = args[1] if len(args) > 1 else kwargs["fields"]
+        if isinstance(field_arg, (str, bytes)):
+            raise InterpreterError("Forbidden make_dataclass fields: expected an iterable of field definitions")
+        try:
+            field_iter = iter(field_arg)
+        except TypeError:
+            raise InterpreterError("Forbidden make_dataclass fields: expected an iterable of field definitions") from None
+        copied: list[Any] = []
+        for item in field_iter:
+            if isinstance(item, str):
+                plain: Any = item
+            else:
+                try:
+                    plain = tuple(item)
+                except TypeError:
+                    plain = item
+            name = plain if isinstance(plain, str) else (plain[0] if isinstance(plain, tuple) and plain else plain)
+            if type(name) is not str or not name.isidentifier():
+                label = str.__str__(name) if isinstance(name, str) else type(name).__name__
+                raise InterpreterError(f"Forbidden text in an annotation: {label!r}")
+            if isinstance(plain, tuple) and len(plain) == 3 and _is_field_subclass(plain[2]):
+                raise InterpreterError(f"Forbidden dataclass Field subclass: {type(plain[2]).__name__}")
+            copied.append(plain)
+        if len(args) > 1:
+            args = (args[0], copied, *args[2:])
+        else:
+            kwargs = {**kwargs, "fields": copied}
+    orig_bases: tuple[Any, ...] | None = None
+    if "bases" in kwargs:
+        bases = tuple(kwargs["bases"])
+        has_alias = False
+        for base in bases:
+            if _is_real_class(base):
+                continue
+            if _is_trusted_generic_alias(base):
+                has_alias = True
+                continue
+            raise InterpreterError(f"Forbidden target for make_dataclass: {type(base).__name__}")
+        if has_alias:
+            resolved = _types.resolve_bases(bases)
+            if resolved is not bases:
+                orig_bases = bases
+            bases = resolved
+        kwargs = {**kwargs, "bases": bases}
+        targets.extend(bases)
+    ns_arg = kwargs.get("namespace")
+    if ns_arg is not None:
+        if type(ns_arg) is not dict or "__dataclass_fields__" in ns_arg or "__annotate__" in ns_arg:
+            raise InterpreterError("Forbidden namespace for make_dataclass")
+        if "__annotations__" in ns_arg:
+            ns_ann = ns_arg["__annotations__"]
+            if type(ns_ann) is not dict or any(type(name) is not str or not name.isidentifier() for name in ns_ann):
+                raise InterpreterError("Forbidden namespace for make_dataclass")
+        for attr_val in ns_arg.values():
+            if _is_field_subclass(attr_val):
+                raise InterpreterError(f"Forbidden dataclass Field subclass: {type(attr_val).__name__}")
+    if orig_bases is not None:
+        # Pass the resolved classes so make_dataclass does not run resolve_bases again, while preserving __orig_bases__.
+        kwargs = {**kwargs, "namespace": {**(ns_arg or {}), "__orig_bases__": orig_bases}}
+    # make_dataclass reads its caller's frame for __module__; our wrapper frame would report "dataclasses".
+    if sys.version_info >= (3, 12) and kwargs.get("module") is None:
+        kwargs = {**kwargs, "module": _caller_module_name()}
+    return args, kwargs, targets
+
+
+def _hints_targets(func: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> list[Any]:
+    """Return the objects whose annotations ``func`` will evaluate, or refuse untrusted targets."""
+    param = "obj" if func.__qualname__ == "get_type_hints" else "cls"
+    try:
+        bound = inspect.signature(func).bind_partial(*args, **kwargs).arguments
+    except TypeError:
+        return []
+    if param not in bound:
+        return []
+    target = bound[param]
+    # singledispatch.register evaluates annotations only when cls is not a class or union of classes.
+    if param == "cls" and _is_dispatch_type(target):
+        return []
+    while type(target) is MethodType:
+        target = target.__func__
+    if _is_real_class(target) or type(target) in _HINTS_INSTANCE_TYPES:
+        return [target]
+    if type(target) in _C_CALLABLE_TYPES:
+        return []
+    for base in _TYPE_MRO_GET(type(target)):
+        if base is object:
+            continue
+        ns = _TYPE_DICT_GET(base)
+        for attr in _INSTANCE_ATTR_HOOKS:
+            if attr in ns:
+                raise InterpreterError(f"Forbidden target for {func.__qualname__}: {type(target).__name__}")
+    static_ann = inspect.getattr_static(target, "__annotations__", _GETATTR_SENTINEL)
+    if static_ann is not _GETATTR_SENTINEL:
+        if type(static_ann) is dict:
+            return [target]
+        raise InterpreterError(f"Forbidden __annotations__ type: {type(static_ann).__name__}")
+    static_annotate = inspect.getattr_static(target, "__annotate__", _GETATTR_SENTINEL)
+    if static_annotate is not _GETATTR_SENTINEL and static_annotate is not None:
+        raise InterpreterError(f"Forbidden target for {func.__qualname__}: {type(target).__name__}")
+    return []
+
+
+def _call_text_runner(func: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+    """Validate and run a ``_TEXT_RUNNERS`` callable, keeping checked snapshots consistent through the call."""
+    kind = _text_runner_kind(func)
+    if kind is None:
+        return func(*args, **kwargs)
+    if kind == "always" or (kind == "eval_str" and kwargs.get("eval_str")):
+        raise InterpreterError(f"Forbidden call to {func.__module__}.{func.__qualname__}: it runs text as code")
+    if kind == "eval_str":
+        return func(*args, **kwargs)
+
+    restores: list[tuple[Any, Any]] = []
+    orig_cls: Any = None
+    result: Any = None
+    try:
+        if kind == "hints":
+            targets = _hints_targets(func, args, kwargs)
+        elif func.__qualname__ == "make_dataclass":
+            args, kwargs, targets = _prepare_make_dataclass_args(args, kwargs)
+        else:
+            targets = []
+            cls = args[0] if args else kwargs.get("cls")
+            if cls is not None:
+                if not _is_real_class(cls):
+                    raise InterpreterError(f"Forbidden target for {func.__qualname__}: {type(cls).__name__}")
+                orig_cls = cls
+                targets.append(cls)
+
+        for value in targets:
+            if kind == "fields" and not _is_real_class(value):
+                raise InterpreterError(f"Forbidden target for {func.__qualname__}: {type(value).__name__}")
+            if _is_real_class(value):
+                _check_metaclass_safe(value)
+                owners: Sequence[Any] = _TYPE_MRO_GET(value)
+            else:
+                owners = (value,)
+            for owner in owners:
+                annotations = _read_trusted_annotations(owner, restores)
+                if kind == "fields":
+                    _check_dataclass_owner(owner, annotations)
+                else:
+                    texts = [text for annotation in annotations.values() for text in _annotation_texts(annotation)]
+                    bad = [
+                        text
+                        for text in texts
+                        if type(text) is not str or "__" in text or not _TYPE_TEXT_RE.fullmatch(text)
+                    ]
+                    if bad:
+                        label = str.__str__(bad[0]) if isinstance(bad[0], str) else type(bad[0]).__name__
+                        raise InterpreterError(f"Forbidden text in an annotation: {label!r}")
+        result = func(*args, **kwargs)
+        return result
+    finally:
+        for owner, saved in restores:
+            _set_trusted_annotate(owner, saved)
+            # dataclass(slots=True) returns a new class copied while annotations were pinned; restore __annotate__ there too.
+            if owner is orig_cls and result is not None and result is not orig_cls and _is_real_class(result):
+                _set_trusted_annotate(result, saved)
+
+
 def _is_pandas_expression_internal(func: Any) -> bool:
     """True for what is behind ``pandas.eval``: it can read frames of its caller."""
     module = getattr(func, "__module__", "") or ""
@@ -470,6 +852,16 @@ def _is_pandas_expression_internal(func: Any) -> bool:
 
 _WRAPPED_CALLABLES_WEAK: weakref.WeakKeyDictionary[Any, Any] = weakref.WeakKeyDictionary()
 _WRAPPED_CALLABLES_BY_ID: dict[int, Any] = {}
+_FINISHED_WRAPPERS: weakref.WeakSet[Any] = weakref.WeakSet()
+
+
+def _is_ephemeral_callable(func: Any) -> bool:
+    """True for closures and bound methods, which are allocated per call and may hold a script's state."""
+    if type(func) is MethodType:
+        return True
+    if type(func) is FunctionType:
+        return func.__closure__ is not None
+    return type(func) is BuiltinFunctionType and not isinstance(func.__self__, ModuleType)
 
 
 def _get_cached_wrapped_callable(func: Any) -> Any:
@@ -489,6 +881,8 @@ def _set_cached_wrapped_callable(func: Any, wrapped: Any) -> None:
 def _maybe_wrap_callable(val: Any) -> Any:
     if not callable(val):
         return val
+    if type(val) is FunctionType and val in _FINISHED_WRAPPERS:
+        return val
     module = getattr(val, "__module__", "") or ""
     name = getattr(val, "__name__", "") or ""
     needs_wrap = False
@@ -504,15 +898,17 @@ def _maybe_wrap_callable(val: Any) -> Any:
         needs_wrap = True
     elif _is_pandas_expression_internal(val):
         needs_wrap = True
-    elif _file_io_kind(val):
+    elif _file_io_kind(val) or _text_runner_kind(val):
         needs_wrap = True
 
     if not needs_wrap:
         return val
 
-    cached = _get_cached_wrapped_callable(val)
-    if cached is not None:
-        return cached
+    ephemeral = _is_ephemeral_callable(val)
+    if not ephemeral:
+        cached = _get_cached_wrapped_callable(val)
+        if cached is not None:
+            return cached
 
     @wraps(val)
     def _wrapped(*args: Any, **kwargs: Any) -> Any:
@@ -524,9 +920,13 @@ def _maybe_wrap_callable(val: Any) -> Any:
         _reject_pandas_expression_internals(val)
         if name in _NUMPY_PICKLE_RULES:
             kwargs = _apply_pickle_policy(name, args, kwargs)
-        return val(*args, **kwargs)
+        return _call_text_runner(val, args, kwargs)
 
-    _set_cached_wrapped_callable(val, _wrapped)
+    # ``inspect.unwrap`` reads this and would give C code or a script the unchecked function.
+    del _wrapped.__wrapped__
+    _FINISHED_WRAPPERS.add(_wrapped)
+    if not ephemeral:
+        _set_cached_wrapped_callable(val, _wrapped)
     return _wrapped
 
 
@@ -691,7 +1091,19 @@ BASE_PYTHON_TOOLS = {
 # _check_dangerous_value checks these through _is_module_authorized(mod) instead of
 # extras_roots so an extra like concurrent.futures.thread does not open them.
 _DANGEROUS_CALLABLE_DOTTED = tuple(m for m in DANGEROUS_MODULES if "." in m)
-_DANGEROUS_BUILTIN_FUNCTIONS = frozenset({"compile", "eval", "exec", "globals", "locals", "__import__"})
+_DANGEROUS_BUILTIN_FUNCTIONS = frozenset({
+    "breakpoint",
+    "compile",
+    "delattr",
+    "dir",
+    "eval",
+    "exec",
+    "globals",
+    "locals",
+    "setattr",
+    "vars",
+    "__import__",
+})
 # addaudithook and setrecursionlimit change the whole worker, which other workbooks share.
 # _settraceallthreads and _setprofileallthreads trace every thread in the worker, _dump_tracelets
 # writes a file, _clear_type_descriptors alters shared types, and remote_exec (Python 3.14) runs
@@ -761,7 +1173,8 @@ def _is_path_metadata_callable(module_root: str, fn_name: str) -> bool:
 
 
 def _extras_roots(policy: SandboxPolicy | Policy, authorized_imports: Sequence[str] | None) -> set[str]:
-    return {entry.split(".", 1)[0] for entry in (*(authorized_imports or ()), *policy.extras)}
+    roots = {entry.split(".", 1)[0] for entry in (*(authorized_imports or ()), *policy.extras)}
+    return roots | {f"_{root}" for root in roots}
 
 
 def _check_dangerous_value(val: Any, authorized_imports: list[str] | None = None) -> None:
@@ -845,6 +1258,9 @@ def check_safer_result(result: Any, authorized_imports: list[str] | None = None)
         return
     if result is operator.attrgetter or result is operator.methodcaller:
         raise InterpreterError(f"Forbidden access to operator dispatch type: {getattr(result, '__name__', '')}")
+    if result is sys.modules:
+        # ``executor.check_new`` returns a read-only view; this catches direct callers such as ``check_named_module`` (e.g. ``mock.patch.dict('sys.modules', ...)``).
+        raise InterpreterError("Forbidden access to sys.modules")
     if isinstance(result, (importlib.machinery.ModuleSpec, importlib.abc.Loader)):
         raise InterpreterError(f"Forbidden access to module loader/spec: {type(result).__name__}")
     elif isinstance(result, dict) and isinstance(result.get("__spec__"), importlib.machinery.ModuleSpec):
