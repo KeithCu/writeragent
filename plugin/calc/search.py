@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from plugin.calc.base import ToolCalcSearchBase
+from plugin.calc.cells import check_editable
 from plugin.calc.spreadsheet_search import (
     configure_search_descriptor,
     iter_target_sheets,
@@ -113,8 +114,12 @@ class ReplaceInSpreadsheet(ToolCalcSearchBase):
             _validate_regex(ctx, search)
 
         case_sensitive = resolve_case_sensitive(kwargs.get("case_sensitive"))
+        targets = list(iter_target_sheets(ctx.doc, all_sheets=kwargs["all_sheets"], sheet_name=kwargs.get("sheet")))
+        check_editable(ctx.doc)
+        for sheet, _name in targets:
+            check_editable(ctx.doc, sheet=sheet)
         total = 0
-        for sheet, _name in iter_target_sheets(ctx.doc, all_sheets=kwargs["all_sheets"], sheet_name=kwargs.get("sheet")):
+        for sheet, _name in targets:
             rd = sheet.createReplaceDescriptor()
             configure_search_descriptor(rd, search, regex=use_regex, case_sensitive=case_sensitive)
             rd.ReplaceString = replace

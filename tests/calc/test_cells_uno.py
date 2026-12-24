@@ -8,6 +8,10 @@
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 
+from pathlib import Path
+import tempfile
+
+from plugin.framework.uno_context import create_property_value, get_desktop
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import execute_calc_tool as _execute_calc_tool, with_native_doc
 from com.sun.star.awt import FontWeight
@@ -1171,3 +1175,110 @@ def test_merge_cells_refuses_overlap_uno(ctx, doc):
     ra = cur.getRangeAddress()
     assert (int(ra.StartColumn), int(ra.StartRow), int(ra.EndColumn), int(ra.EndRow)) == (0, 0, 2, 0)
     assert sheet.getCellRangeByName("C1:D1").getIsMerged() is False
+
+
+@native_test
+@with_native_doc("calc")
+def test_locked_cells_of_a_protected_sheet_are_refused_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1:B2").setDataArray((("total", 10.0), ("x", 20.0)))
+    protection = sheet.getCellRangeByName("D1").getPropertyValue("CellProtection")
+    protection.IsLocked = False
+    sheet.getCellRangeByName("D1:D3").setPropertyValue("CellProtection", protection)
+    sheet.protect("")
+    try:
+        before = sheet.getCellRangeByName("A1:B3").getDataArray()
+        calls = [
+            ("write_range", {"range": ["A1:B3"], "values": [["C", 1], ["C", 2], [None, None]]}),
+            ("write_range", {"range": ["A1"], "values": "C"}),
+            ("write_range", {"range": ["A1:B3"], "values": ""}),
+            ("write_range", {"range": ["A1"], "source": "D1:D2"}),
+            ("write_range", {"range": ["D3"], "source": "D1:D2"}),
+            ("write_range", {"range": ["D1"], "values": [[1, 2], [None, 4]]}),
+            ("set_style", {"range": ["A1"], "bold": True}),
+            ("insert_html", {"cell": "A1", "html": "<b>q</b>"}),
+            ("merge_cells", {"range": ["A1:B1"]}),
+            ("sort_range", {"range": ["A1:B2"], "has_header": False, "sort_column": 1, "ascending": False}),
+            ("insert_structure", {"structure_type": "rows", "start": 1}),
+            ("delete_structure", {"structure_type": "rows", "start": 1}),
+            ("replace_cells", {"search": "total", "replace": "sum"}),
+        ]
+        for name, args in calls:
+            result = _execute_calc_tool(doc, ctx, name, args)
+            assert result["status"] == "error" and "protected" in result["message"], (name, args, result)
+            assert "Sheet1" in result["message"] and "sheet_protect" in result["message"], (name, args, result)
+            assert sheet.getCellRangeByName("A1:B3").getDataArray() == before, (name, args)
+            assert sheet.isProtected() is True, (name, args)
+        assert sheet.getCellRangeByName("D1:E2").getDataArray() == (("", ""), ("", ""))
+        assert sheet.getCellByPosition(3, 2).getString() == ""
+
+        unlocked = _execute_calc_tool(doc, ctx, "write_range", {"range": ["D1:D3"], "values": [[1], [None], [3]]})
+        assert unlocked["status"] == "ok", unlocked
+        assert sheet.getCellRangeByName("D1:D3").getDataArray() == ((1.0,), ("",), (3.0,))
+
+        unlocked_style = _execute_calc_tool(doc, ctx, "set_style", {"range": ["D1:D3"], "bold": True})
+        assert unlocked_style["status"] == "ok", unlocked_style
+        assert sheet.getCellByPosition(3, 0).getPropertyValue("CharWeight") == FontWeight.BOLD
+
+        unlocked_copy = _execute_calc_tool(doc, ctx, "write_range", {"range": ["D2"], "source": "D1"})
+        assert unlocked_copy["status"] == "ok", unlocked_copy
+        assert sheet.getCellByPosition(3, 1).getValue() == 1.0
+
+        unlocked_sort = _execute_calc_tool(
+            doc, ctx, "sort_range", {"range": ["D1:D3"], "has_header": False, "sort_column": 0, "ascending": False}
+        )
+        assert unlocked_sort["status"] == "ok", unlocked_sort
+        assert sheet.getCellRangeByName("D1:D3").getDataArray() == ((3.0,), (1.0,), (1.0,))
+
+        unlocked_html = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "D3", "html": "<b>ok</b>"})
+        assert unlocked_html["status"] == "ok", unlocked_html
+        assert sheet.getCellByPosition(3, 2).getString() == "ok"
+
+        unlocked_merge = _execute_calc_tool(doc, ctx, "merge_cells", {"range": ["D1:D2"]})
+        assert unlocked_merge["status"] == "ok", unlocked_merge
+        assert sheet.getCellRangeByName("D1:D2").getIsMerged() is True
+        assert sheet.isProtected() is True
+    finally:
+        sheet.unprotect("")
+
+
+@native_test
+@with_native_doc("calc")
+def test_readonly_workbook_mutations_are_refused_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1:B2").setDataArray((("total", 10.0), ("x", 20.0)))
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        ods_path = Path(tmp_dir) / "readonly.ods"
+        doc.storeToURL(ods_path.resolve().as_uri(), ())
+        desktop = get_desktop(ctx)
+        ro_doc = desktop.loadComponentFromURL(
+            ods_path.resolve().as_uri(),
+            "_blank",
+            0,
+            (create_property_value("Hidden", True), create_property_value("ReadOnly", True)),
+        )
+        try:
+            assert ro_doc.isReadonly() is True
+            ro_sheet = ro_doc.getSheets().getByIndex(0)
+            before = ro_sheet.getCellRangeByName("A1:B2").getDataArray()
+            calls = [
+                ("write_range", {"range": ["A1:B2"], "values": [["C", 1], ["C", None]]}),
+                ("write_range", {"range": ["A1"], "values": "C"}),
+                ("write_range", {"range": ["A1:B2"], "values": ""}),
+                ("write_range", {"range": ["C1"], "source": "A1:B2"}),
+                ("set_style", {"range": ["A1"], "bold": True}),
+                ("insert_html", {"cell": "A1", "html": "<b>q</b>"}),
+                ("merge_cells", {"range": ["A1:B1"]}),
+                ("sort_range", {"range": ["A1:B2"], "has_header": False, "sort_column": 1, "ascending": False}),
+                ("insert_structure", {"structure_type": "rows", "start": 1}),
+                ("delete_structure", {"structure_type": "rows", "start": 1}),
+                ("replace_cells", {"search": "total", "replace": "sum"}),
+            ]
+            for name, args in calls:
+                result = _execute_calc_tool(ro_doc, ctx, name, args)
+                assert result["status"] == "error", (name, args, result)
+                assert result["code"] == "READ_ONLY", (name, args, result)
+                assert "Edit Document" in result["message"], (name, args, result)
+                assert ro_sheet.getCellRangeByName("A1:B2").getDataArray() == before, (name, args)
+        finally:
+            ro_doc.close(True)

@@ -77,10 +77,13 @@ def test_search_in_spreadsheet_case_sensitive_explicit():
 def test_replace_in_spreadsheet_matched_case_sensitive():
     tool = calc_tool("replace_cells")
     sheet = MagicMock()
+    sheet.isProtected.return_value = False
     rd = MagicMock()
     sheet.createReplaceDescriptor.return_value = rd
     sheet.replaceAll.return_value = 2
-    ctx = types.SimpleNamespace(doc=MagicMock())
+    doc = MagicMock()
+    doc.isReadonly.return_value = False
+    ctx = types.SimpleNamespace(doc=doc)
     with patch("plugin.calc.search.iter_target_sheets", return_value=[(sheet, "Sheet1")]):
         prep_default = prepare_tool_call(tool, types.SimpleNamespace(doc_type="calc"), "replace_cells", {"search": "old", "replace": "new"})
         assert prep_default.error is None
@@ -95,6 +98,36 @@ def test_replace_in_spreadsheet_matched_case_sensitive():
         assert res_cs["replacements"] == 2
         assert res_cs["matched_case_sensitive"] is True
         assert rd.SearchCaseSensitive is True
+
+
+def test_replace_in_spreadsheet_refuses_protected_sheet_and_readonly_doc():
+    tool = calc_tool("replace_cells")
+    s1 = MagicMock()
+    s1.isProtected.return_value = False
+    s1.getName.return_value = "Sheet1"
+    s2 = MagicMock()
+    s2.isProtected.return_value = True
+    s2.getName.return_value = "LockedTab"
+    doc = MagicMock()
+    doc.isReadonly.return_value = False
+    ctx = types.SimpleNamespace(doc=doc)
+
+    with patch("plugin.calc.search.iter_target_sheets", return_value=[(s1, "Sheet1"), (s2, "LockedTab")]):
+        res = tool.execute_safe(ctx, search="a", replace="b", regex=False, all_sheets=True)
+    assert res["status"] == "error"
+    assert res["code"] == "CELLS_PROTECTED"
+    assert "LockedTab" in res["message"]
+    assert "sheet_protect" in res["message"]
+    s1.replaceAll.assert_not_called()
+    s2.replaceAll.assert_not_called()
+
+    doc.isReadonly.return_value = True
+    with patch("plugin.calc.search.iter_target_sheets", return_value=[(s1, "Sheet1")]):
+        res_ro = tool.execute_safe(ctx, search="a", replace="b", regex=False, all_sheets=False)
+    assert res_ro["status"] == "error"
+    assert res_ro["code"] == "READ_ONLY"
+    assert "Edit Document" in res_ro["message"]
+    s1.replaceAll.assert_not_called()
 
 
 def test_search_in_spreadsheet_invalid_regex():
