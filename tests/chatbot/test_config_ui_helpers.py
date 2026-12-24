@@ -317,6 +317,19 @@ class TestPopulateComboboxWithLruFetchOptions:
         )
         assert shown == 'openai/gpt-oss-20b'
 
+    def test_the_saved_chat_model_is_replaced_only_once_the_catalog_lacks_it(self):
+        # Settings and the sidebar fill the chat combo before the catalog arrives and save the shown id.
+        self.config_data['model_lru@https://integrate.api.nvidia.com'] = ['z/z']
+        for remote_models, expected in ((None, 'openai/gpt-oss-20b'), (['z/z'], 'z/z')):
+            ctrl = MagicMock()
+            ctrl.getItemCount.return_value = 0
+            with patch('plugin.chatbot.config_ui_helpers.get_provider_defaults', return_value={}):
+                shown = populate_combobox_with_lru(
+                    ctrl, 'openai/gpt-oss-20b', 'model_lru', 'https://integrate.api.nvidia.com',
+                    remote_models=remote_models, api_key_override='k',
+                )
+            assert shown == expected
+
     def test_ollama_model_filtered_on_openrouter(self):
         ctrl = MagicMock()
         ctrl.getItemCount.return_value = 0

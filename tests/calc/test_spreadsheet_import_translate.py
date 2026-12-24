@@ -62,6 +62,14 @@ def test_translate_sum_range(value, expected):
     assert result.reason == expected
 
 
+@pytest.mark.parametrize("formula", ["=1E400", "=1E400%", "=A1^1E400"])
+def test_number_literal_too_large_for_a_double_stays_native(formula):
+    """Python spells the overflowed literal inf, which is not a sandbox name."""
+    result = translate_formula(formula, "B1")
+    assert not result.ok
+    assert result.reason == "PARSE_ERROR"
+
+
 def test_translate_if_semicolon():
     result = translate_formula("=IF(A1>0;B1;C1)", "A1")
     assert result.ok

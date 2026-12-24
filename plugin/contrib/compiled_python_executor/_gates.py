@@ -23,10 +23,12 @@ import difflib
 import dis
 import importlib.abc
 import importlib.machinery
+import importlib.util
 import inspect
 import logging
 import operator
 import os
+import pkgutil
 import re
 import string as _stdlib_string
 import _string
@@ -691,8 +693,10 @@ BASE_PYTHON_TOOLS = {
 _DANGEROUS_CALLABLE_DOTTED = tuple(m for m in DANGEROUS_MODULES if "." in m)
 _DANGEROUS_BUILTIN_FUNCTIONS = frozenset({"compile", "eval", "exec", "globals", "locals", "__import__"})
 # addaudithook and setrecursionlimit change the whole worker, which other workbooks share.
+# remote_exec (Python 3.14) runs a file, outside the sandbox, in any process given by pid, the worker included.
 _DANGEROUS_SYS_FUNCTIONS = frozenset({
     "_getframe", "_current_frames", "settrace", "setprofile", "addaudithook", "setrecursionlimit",
+    "remote_exec",
 })
 # Calling these constructs a code, function or cell object, and C code such as map can call them unguarded.
 _DANGEROUS_TYPE_OBJECTS = (CodeType, FunctionType, FrameType, CellType, TracebackType)
@@ -773,6 +777,9 @@ def _check_dangerous_value(val: Any, authorized_imports: list[str] | None = None
             raise InterpreterError(f"Forbidden access to type: {val.__name__}")
         mod = getattr(val, "__module__", None)
         fn_name = getattr(val, "__name__", "")
+        if mod == active_policy.__module__:
+            # These decide what the gates allow, so a script may not hold them, whichever library handed them over.
+            raise InterpreterError(f"Forbidden access to function: {fn_name}")
         if mod:
             root = mod.split(".")[0]
             policy = active_policy()
@@ -941,6 +948,56 @@ def _is_module_authorized(name: str, authorized_imports: list[str] | None = None
         return True
     alias = active_host().module_alias(name)
     return alias is not None and check_import_authorized(alias, authorized_imports or [])
+
+
+# Library functions that import a module and reach into it by name, and the parameter with the name:
+# (module, qualified name) -> parameter.
+_BY_NAME_FUNCTIONS = {
+    ("logging.config", "BaseConfigurator.resolve"): "s",
+    ("pkgutil", "resolve_name"): "name",
+    ("pydoc", "locate"): "path",
+    ("pydoc", "resolve"): "thing",
+    ("pydoc", "safeimport"): "path",
+    ("unittest.mock", "_patch_dict"): "in_dict",
+    ("unittest.mock", "_patch_multiple"): "target",
+    ("unittest.mock", "patch"): "target",
+}
+
+
+def by_name_parameter(func: Any) -> str | None:
+    """The parameter of *func* that names what it looks up, or None when *func* is no by-name function."""
+    return _BY_NAME_FUNCTIONS.get((getattr(func, "__module__", None), getattr(func, "__qualname__", None)))
+
+
+def _is_submodule(name: str) -> bool:
+    """Whether the package in front of the last dot, which this imports, has a module *name*."""
+    try:
+        return importlib.util.find_spec(name) is not None
+    except ImportError:
+        return False  # what is in front of the dot is no package
+
+
+def check_named_module(func: Any, parameter: str, args: Sequence[Any], kwargs: dict[str, Any], authorized_imports: list[str] | None = None) -> None:
+    """Refuse a call of a by-name function whose name leads into a module the script may not import."""
+    name = inspect.signature(func).bind_partial(*args, **kwargs).arguments.get(parameter)
+    if not isinstance(name, str):
+        return
+    path = str.partition(name, ":")[0]
+    # The allowed module is the longest allowed part of the name. The part after it may be a member of that module, but
+    # not a submodule, because a submodule that is not allowed itself is blocked.
+    member = ""
+    while path and not _is_module_authorized(path, authorized_imports):
+        if path in sys.modules or "." not in path:
+            raise InterpreterError(f"Forbidden access to module: {path}")
+        member, path = path, path.rpartition(".")[0]
+    if member and _is_submodule(member):
+        raise InterpreterError(f"Forbidden access to module: {member}")
+    if func.__module__ == "unittest.mock":
+        # A patcher changes the object it finds and does not hand it over, so no later check sees a blocked module
+        # that an allowed one holds (``inspect.importlib``). ``patch`` changes the owner of the last part.
+        owner = name.rpartition(".")[0] if func.__name__ == "patch" else name
+        if owner:
+            check_safer_result(pkgutil.resolve_name(owner), authorized_imports)
 
 
 def _reject_pandas_expression_internals(func: Any) -> None:

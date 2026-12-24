@@ -17,6 +17,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from plugin.framework.constants import WORKER_POOL_DEFAULT, WORKER_POOL_EMBEDDINGS
 from plugin.framework.send_cancellation import SendCancellation, is_cancelled
+from plugin.scripting import host_tool_call
 from plugin.scripting.config_limits import WARM_WORKER_TIMEOUT_SEC
 from plugin.framework.ipc import DEFAULT_MAX_PAYLOAD_BYTES, FRAME_HEARTBEAT, FRAME_RESULT, IpcFrameError, IpcPartialFrameTimeout, pack_pickle_frame, read_pickle_frame
 import plugin.scripting.venv_worker as venv_worker_module
@@ -2131,6 +2132,9 @@ def _setup_harness_main(
     """Patch worker_harness stdio and process hooks for in-process main() tests."""
     import plugin.scripting.venv.worker_harness as harness
 
+    # main() marks its process as a worker. These tests run main() inside pytest,
+    # so the role must stay host for the tests that run after them.
+    monkeypatch.setattr(harness, "set_process_role", lambda role: None)
     monkeypatch.setattr(harness.sys, "stdin", _FakeStdStream(stdin_stream))
     if stdout_stream is not None:
         monkeypatch.setattr(harness.sys, "stdout", _FakeStdStream(stdout_stream))
@@ -2138,6 +2142,12 @@ def _setup_harness_main(
     monkeypatch.setattr(harness, "die_with_parent", lambda: None)
     monkeypatch.setattr(harness, "_init_logging", lambda: None)
     return harness
+
+
+def test_setup_harness_main_keeps_host_process_role(monkeypatch):
+    harness = _setup_harness_main(monkeypatch, io.BytesIO(), io.BytesIO())
+    harness.main()
+    assert host_tool_call.get_process_role() == host_tool_call.ROLE_HOST
 
 
 def test_harness_main_value_error_in_handle_request_returns_traceback(monkeypatch):

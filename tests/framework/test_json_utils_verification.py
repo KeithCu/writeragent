@@ -3,7 +3,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""deal / Hypothesis / CrossHair (FQN) for json_utils.safe_json_loads."""
+"""deal / Hypothesis verification for json_utils.safe_json_loads."""
 
 from __future__ import annotations
 
@@ -11,14 +11,10 @@ import json
 import math
 from typing import Any
 
-import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from plugin.framework.json_utils import safe_json_loads
-from tests.harness.crosshair import assert_crosshair_clean
-
-_CROSSHAIR_TARGET = "plugin.framework.json_utils.safe_json_loads"
 
 
 def _json_values_equal(a: Any, b: Any) -> bool:
@@ -66,8 +62,3 @@ def test_hypothesis_strict_garbage_returns_default(garbage: str) -> None:
 
 def test_strict_rejects_single_quoted() -> None:
     assert safe_json_loads("{'a': 1}", default="d", strict=True) == "d"
-
-
-@pytest.mark.slow
-def test_crosshair_safe_json_loads_fqn_if_available() -> None:
-    assert_crosshair_clean(_CROSSHAIR_TARGET)

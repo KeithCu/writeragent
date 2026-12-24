@@ -12,6 +12,7 @@ import contextlib
 import functools
 import gc
 import importlib
+import pathlib
 import signal
 import subprocess
 import sys
@@ -1249,6 +1250,22 @@ def test_sys_internals_and_import_star_super(monkeypatch: Any, tmp_path: Any) ->
         sys.modules.pop("_star_super_mod", None)
 
 
+def test_sys_remote_exec_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    if not hasattr(sys, "remote_exec"):
+        # Before Python 3.14 a stand-in with the real function's name and module takes its place.
+        def remote_exec(*_args: Any) -> None:
+            pass
+
+        remote_exec.__module__ = "sys"
+        monkeypatch.setattr(sys, "remote_exec", remote_exec, raising=False)
+
+    # No arguments, so the real function could only raise TypeError if the gate let it through.
+    for code in ("import sys\nsys.remote_exec()", "from sys import remote_exec\nremote_exec()"):
+        res = sandbox_run(code)
+        assert res["status"] == "error", (code, res)
+        assert "Forbidden access to function: remote_exec" in res["message"]
+
+
 def test_abandoned_checked_before_mutation_and_tail_stops() -> None:
     import signal
     from plugin.scripting.venv.venv_sandbox import reset_sandbox_session
@@ -1724,3 +1741,102 @@ def test_allow_list_holds_in_a_thread_of_the_script() -> None:
     )
     assert len(res.value) == 1
     assert "Forbidden access to module: email.utils" in res.value[0]
+
+
+@pytest.mark.parametrize(
+    "resolver",
+    ["pkgutil.resolve_name", "pydoc.locate", "logging.config.BaseConfigurator({}).resolve"],
+)
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(
+            "list(map(operator.call, {found}, ['sys']))",
+            marks=pytest.mark.skipif(sys.version_info < (3, 11), reason="operator.call requires Python 3.11+"),
+        ),
+        "list(map(functools.partial, {found}))[0]('sys')",
+        "list(next(map(map, {found}, [['sys']])))",
+    ],
+    ids=["operator.call", "partial", "map-map"],
+)
+def test_by_name_function_refuses_a_blocked_module_when_only_c_code_sees_the_result(resolver: str, call: str) -> None:
+    name = "_imp:is_builtin" if resolver.startswith("pkgutil") else "_imp.is_builtin"
+    res = sandbox_run(
+        "import functools, logging.config, operator, pkgutil, pydoc\n" + "result = " + call.format(found=f"map({resolver}, ['{name}'])"),
+        sandbox_policy=None,
+    )
+    assert res["status"] == "error", res
+    assert "Forbidden access to module: _imp" in res["message"]
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="operator.call requires Python 3.11+")
+def test_operator_call_checks_its_callee() -> None:
+    res = sandbox_run(
+        "import inspect, operator, sys\n"
+        "found = map(inspect.getattr_static, map(sys.modules.get, ['_imp']), ['is_builtin'])\n"
+        "result = list(map(operator.call, found, ['sys']))",
+        sandbox_policy=None,
+    )
+    assert res["status"] == "error", res
+    assert "Forbidden access to function: is_builtin" in res["message"]
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("import operator\nresult = operator.call(max, 1, 2)", 2),
+        ("import operator\nresult = list(map(operator.call, [len, sum], [[1], [2, 3]]))", [1, 5]),
+        ("import pkgutil\nresult = pkgutil.resolve_name('math:sqrt')(4)", 2.0),
+        ("import pydoc\nresult = pydoc.locate('json.dumps')({})", "{}"),
+        ("import pydoc\nresult = pydoc.locate('no.such')", None),
+        ("import math\nfrom unittest import mock\nwith mock.patch('math.tau', 1):\n    result = math.tau", 1),
+    ],
+)
+def test_operator_call_and_by_name_functions_work_for_allowed_modules(code: str, expected: Any) -> None:
+    if "operator.call" in code and sys.version_info < (3, 11):
+        pytest.skip("operator.call requires Python 3.11+")
+    res = sandbox_run(code, sandbox_policy=None)
+    assert res["status"] == "ok", res
+    assert res["result"] == expected
+
+
+def test_by_name_function_refuses_a_blocked_submodule_of_an_allowed_package(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Python 3.14 has this module; the file stands in for it on older versions.
+    (tmp_path / "interpreters.py").write_text("create = None\n", encoding="utf-8")
+    monkeypatch.setattr(concurrent, "__path__", [str(tmp_path), *concurrent.__path__])
+    monkeypatch.delitem(sys.modules, "concurrent.interpreters", raising=False)
+    res = sandbox_run(
+        "from unittest import mock\nwith mock.patch('concurrent.interpreters.create', 1):\n    result = 'patched'",
+        sandbox_policy=None,
+    )
+    assert res["status"] == "error", res
+    assert "Forbidden access to module: concurrent.interpreters" in res["message"]
+    assert "concurrent.interpreters" not in sys.modules
+
+
+@pytest.mark.parametrize(
+    "patcher",
+    [
+        "mock.patch('inspect.importlib.invalidate_caches')",
+        "mock.patch.multiple('inspect.importlib', invalidate_caches=None)",
+        "mock.patch.dict('inspect.importlib.__dict__', invalidate_caches=None)",
+    ],
+    ids=["patch", "multiple", "dict"],
+)
+def test_mock_patch_refuses_a_blocked_module_held_by_an_allowed_one(patcher: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    original = importlib.invalidate_caches
+    monkeypatch.setattr(importlib, "invalidate_caches", original)  # puts it back if a patch gets through
+    res = sandbox_run(f"from unittest import mock\nwith {patcher}:\n    result = 'patched'", sandbox_policy=None)
+    assert res["status"] == "error", res
+    assert "Forbidden access to module" in res["message"]
+    assert importlib.invalidate_caches is original
+
+
+def test_mock_patch_of_a_member_of_a_public_plugin_module_is_allowed() -> None:
+    res = sandbox_run(
+        "from unittest import mock\nwith mock.patch('plugin.scripting.units.ensure_rectangular_2d', 1):\n    result = 'patched'",
+        sandbox_policy=None,
+    )
+    assert res["status"] == "ok", res

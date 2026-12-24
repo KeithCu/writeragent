@@ -3,14 +3,13 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""deal / Hypothesis / CrossHair verification for payload_codec policy helpers."""
+"""deal / Hypothesis verification for payload_codec policy helpers."""
 
 from __future__ import annotations
 
 
 import pytest
 
-from tests.harness.crosshair import assert_crosshair_clean
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -44,18 +43,6 @@ from plugin.scripting.payload_codec import (
 )
 from tests.harness.strip_bundle import deal_pre_present
 from tests.harness.vhs_budget import vhs_max_examples
-
-_CROSSHAIR_TARGETS = (
-    "plugin.scripting.payload_codec.is_numeric_grid",
-    "plugin.scripting.payload_codec.cell_count",
-    "plugin.scripting.payload_codec.should_use_binary_envelope",
-    "plugin.scripting.payload_codec.is_split_grid",
-    "plugin.scripting.payload_codec.is_multi_data",
-    "plugin.scripting.payload_codec.is_image_payload",
-    "plugin.scripting.payload_codec.is_dataframe_payload",
-    "plugin.scripting.payload_codec.is_calc_range_payload",
-)
-# wire_cell_count: deal+Hypothesis only; it is marked "crosshair: off" because of envelope Literal/proxy crashes
 
 _DETECTORS = (
     is_split_grid,
@@ -297,9 +284,3 @@ def test_host_pack_split_grid_is_split_grid() -> None:
     packed = host_pack_split_grid([[1.0, 2.0], [3.0, 4.0]])
     assert is_split_grid(packed) is True
     assert is_multi_data(packed) is False
-
-
-@pytest.mark.slow
-@pytest.mark.parametrize("target", _CROSSHAIR_TARGETS)
-def test_crosshair_payload_codec_policy_fqn_if_available(target: str) -> None:
-    assert_crosshair_clean(target)

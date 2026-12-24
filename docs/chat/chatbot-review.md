@@ -65,15 +65,13 @@ Related, same area:
 
 **Shipped (`plugin/chatbot/web_research_cache.py`):** `store_research_cache_embeddings` checks that the parent `web_cache` row still exists before inserting embeddings.
 
-### 6. PPT-Master follows the focused window and ignores Stop
+### 6. PPT-Master document binding and Stop (Shipped)
 
-The sidebar records the frame document's URL as a skill-cache id (`plugin/chatbot/ppt_master.py` around line 54) and passes it inside the child payload. `execute_ppt_master_turn` calls `_execute_ipc_unlocked` without the IPC `session_id` (`plugin/scripting/venv_worker.py` around line 716). Host tool RPC then uses `get_active_document` (`plugin/scripting/host_rpc.py` around line 351). A long turn with deck B focused exports into B. Named scripts already resolve `document_for_script_session` before `get_active_document`. Pass the frame URL as the IPC `session_id` and use that same lookup in `execute_tool`.
+**Shipped (`plugin/scripting/venv_worker.py`, `plugin/scripting/host_rpc.py`):** `execute_ppt_master_turn` passes the sidebar frame's document as the IPC `session_id`, and host tool RPC resolves it with `document_for_script_session` before falling back to `get_active_document` (`_script_target_doc`). A turn started on deck A still exports into A after the user switches windows.
 
 **Shipped (`plugin/ppt_master/venv/runner.py`, `plugin/scripting/host_rpc.py`, `plugin/scripting/venv_worker.py`):** Stop is checked before the venv turn (`plugin/chatbot/ppt_master.py` returns `user_stopped_payload(PPT_MASTER_STOPPED_MSG)`), inside the child loop (`run_turn` checks `_is_user_stopped(step.error)` and `_is_user_stopped(exc)` and returns the same `user_stopped_payload(PPT_MASTER_STOPPED_MSG)`), and on tool-frame dispatch (`handle_tool_call_frame` checks `is_cancelled(cancel)` and replies with `code="USER_STOPPED"`, with `cancel` passed from `_dispatch_worker_response`). This runtime remains outside the chat FSM.
 
 Librarian, brainstorming, and writing already stop: `SmolAgentExecutor` calls `interrupt()` and raises `USER_STOPPED` before the tool body.
-
-Smaller, same area: `_selected_chat_model`'s docstring still says send handlers pass the model id via `ToolContext.doc`. On the live path `ctx.doc` is the UNO document.
 
 ### 7. Impress agent-backend manual (Shipped)
 
@@ -107,7 +105,9 @@ Smaller, same area: `_selected_chat_model`'s docstring still says send handlers 
 
 **Shipped (`plugin/chatbot/panel_factory.py`):** `image_model_selector` attaches `_SelectorFocusCommitListener` alongside the item listener so typed image model IDs are saved (while `_in_refresh_controls` guards against programmatic updates).
 
-`_OkListener` / `_CancelListener` are raw `unohelper.Base, XActionListener` in several `dialogs.py` helpers. Copy buttons in the same functions use `BaseActionListener`. Those dialogs also `dispose()` after `execute()` with no `finally`. `msgbox` and `show_approval_dialog` already dispose in `finally`. One local `BaseActionListener` that calls `endDialog`, plus `try` / `finally: dlg.dispose()`, matches `msgbox`.
+**Shipped (`plugin/chatbot/dialogs.py`):** The dialog button listeners all subclass `BaseActionListener`, and `DismissDialogListener` is the shared one that calls `endDialog`.
+
+Still open: `run_dialog_with_listeners` and `msgbox_with_report` call `dispose()` after `execute()` with no `finally`. `msgbox` and `show_approval_dialog` already dispose in `finally`.
 
 ## Transcript and history
 

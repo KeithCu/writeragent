@@ -870,6 +870,12 @@ startup aborts with ``DeploymentException``. When at least one such
 directory is removed, the runner prints one ``BOOTSTRAP stripped venv dir
 from PATH`` line on stderr.
 
+``LO_PYTHON_ENV`` adds environment variables to the LibreOffice Python child that runs
+the tests (``lo_paths.build_child_env``). It is a shell-quoted list of ``KEY=VALUE`` items, set in the environment or on the make command line:
+``make test-uno LO_PYTHON_ENV='UNO_PATH=/path URE_BOOTSTRAP=...'``. When set, it replaces the
+``UNO_PATH`` / ``URE_BOOTSTRAP`` / ``PYTHONPATH`` values the script works out on macOS;
+an empty value sets none. ``LO_PYTHON`` picks the interpreter itself.
+
 ### Patches reach only the test process
 
 `*_uno.py` tests run in a separate Python process over URP. For code that soffice runs itself—for example `=PY()` / `=PROMPT()` during `setFormula` or `calculateAll`, add-in calls, document event or modify listeners, and dispatches—soffice runs its own installed copy in another process: `_seed_throwaway_profile` seeds a build of the worktree when running in a linked git worktree (a failed worktree build ends the run), and copies the user-level installed OXT in the main checkout, CI, and release verification. `unittest.mock.patch` and monkeypatching in the test process therefore do nothing there. Drive real inputs instead (failing code, real tokens, or a real over-limit sleep). When soffice must see a setting, use `profile_setting(key, value)` (it waits out soffice's 2 s config cache on entry and exit, so the value does not leak into the next test), `patch_profile_config` (then `settle_soffice_config`), or `repo_venv_in_profile` from `tests/harness/uno_profile_config.py`. To exercise a timeout, lower the setting instead of waiting out the default; the `=PY()` timeout test in `tests/calc/python/test_function_uno.py` sets `scripting.python_exec_timeout` to its 1 s minimum. Put pure mapping checks in pytest (`tests/calc/python/test_function.py`). Client `save()` also reaches the live profile, including after a recycle, and needs the same `settle_soffice_config` wait. A patch in a UNO test is fine when the test calls the patched module's function directly in-process, for example `PythonFunction(ctx).py(doc, …)`.

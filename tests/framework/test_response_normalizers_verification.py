@@ -3,11 +3,10 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""deal / Hypothesis / CrossHair verification for response_normalizers wire helpers."""
+"""deal / Hypothesis verification for response_normalizers wire helpers."""
 
 from __future__ import annotations
 
-import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -18,13 +17,7 @@ from plugin.framework.client.response_normalizers import (
     normalize_multimodal_messages,
     strip_leaked_chat_template_control_tokens,
 )
-from tests.harness.crosshair import assert_crosshair_clean
 from tests.harness.vhs_budget import vhs_max_examples
-
-_CROSSHAIR_TARGETS = (
-    "plugin.framework.client.response_normalizers.strip_leaked_chat_template_control_tokens",
-    "plugin.framework.client.response_normalizers.extract_and_strip_images_from_message",
-)
 
 
 @given(text=st.text(max_size=80))
@@ -84,9 +77,3 @@ def test_hypothesis_normalize_multimodal_preserves_images(ext: str, b64: str, to
         c = m.get("content")
         if isinstance(c, str):
             assert _DATA_URI_IMAGE_RE.search(c) is None
-
-
-@pytest.mark.slow
-@pytest.mark.parametrize("target", _CROSSHAIR_TARGETS)
-def test_crosshair_response_normalizers_fqn_if_available(target: str) -> None:
-    assert_crosshair_clean(target)

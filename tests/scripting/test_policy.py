@@ -18,6 +18,7 @@ from plugin.contrib.compiled_python_executor.policy import (
     Allow,
     Policy,
     SandboxPolicy,
+    active_policy,
     applied,
     build_sandbox_policy,
     default_import_authorized,
@@ -154,3 +155,13 @@ def test_files_switch_opens_builtin_open(tmp_path: Path) -> None:
 
     override = Executor(policy=Policy(files=True), functions={"open": lambda *_args, **_kw: "custom"}).run("open('x')")
     assert override.value == "custom"
+
+
+def test_nested_applied_blocks_restore_the_outer_policy() -> None:
+    """Equal policies are still separate grants: the end of the inner block must not drop the outer one."""
+    outer, inner = SandboxPolicy(files=True), SandboxPolicy(files=True)
+    with applied(outer):
+        with applied(inner):
+            assert active_policy() is inner
+        assert active_policy() is outer
+    assert active_policy() == SandboxPolicy()

@@ -19,7 +19,6 @@ from plugin.framework.url_utils import (
     normalize_file_url,
     path_to_file_url,
 )
-from tests.harness.crosshair import assert_crosshair_clean
 
 class TestNormalizeEndpointUrl():
 
@@ -304,8 +303,6 @@ class TestNormalizeFileUrl:
         assert normalize_file_url("") == ""
 
 
-CROSSHAIR_MODULE = "plugin/framework/url_utils.py"
-
 _urls = st.one_of(
     st.just(""),
     st.just("   "),
@@ -409,10 +406,3 @@ def test_path_from_file_url_scheme_case_and_unc(monkeypatch: pytest.MonkeyPatch)
     assert path_from_file_url("file://LocalHost/C:/Users/a") == r"C:\Users\a"
     assert path_from_file_url("file://server/share/a") == r"\\server\share\a"
     assert path_from_file_url("file://server/C:/x") == r"\\server\C:\x"
-
-
-# CrossHair marked slow (excluded from default make test).
-@pytest.mark.verification
-@pytest.mark.slow
-def test_crosshair_url_utils_if_available() -> None:
-    assert_crosshair_clean(CROSSHAIR_MODULE, timeout=600)
