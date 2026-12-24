@@ -884,7 +884,21 @@ def test_import_authorized_default_allows_safe_stdlib() -> None:
     ):
         assert import_authorized(safe_mod, ()) is True
 
-    for blocked_mod in ("subprocess", "pickle", "importlib", "builtins", "ctypes"):
+    for blocked_mod in (
+        "subprocess",
+        "pickle",
+        "importlib",
+        "builtins",
+        "ctypes",
+        "_imp",
+        "_interpreters",
+        "_interpqueues",
+        "_interpchannels",
+        "_xxsubinterpreters",
+        "_xxinterpchannels",
+        "concurrent.interpreters",
+        "concurrent.futures.interpreter",
+    ):
         assert import_authorized(blocked_mod, ()) is False
 
 

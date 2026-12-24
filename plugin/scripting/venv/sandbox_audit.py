@@ -20,16 +20,29 @@ during a run or started by the script vs. a host thread that pre-dated the windo
 script owns is always judged by the grants of the run that started it, even while a later run with
 other grants is active.
 
+Subinterpreters raise no creation audit event on 3.13/3.14 and audit hooks are per interpreter, so
+``activate`` also wraps ``_interpreters.create`` / ``_xxsubinterpreters.create`` (refusing calls
+for any sandboxed run whose Extra modules do not name that module, without a frame walk so
+libraries creating an interpreter for a script are also refused) and blocks ``_testcapi``,
+``_testinternalcapi`` and ``_testlimitedcapi`` in ``sys.modules`` (in addition to
+``DANGEROUS_MODULES``).
+
 Not covered by this hook:
-- subinterpreters (audit hooks are per interpreter and no creation event fires on 3.13/3.14);
+- subinterpreters created outside the wrapped ``create`` functions: a script that resolves names
+  itself can still undo these guards (for example by removing a ``sys.modules`` entry and
+  importing the module again, reading the real function out of the wrapper, or calling
+  ``_imp:create_builtin``), and a third-party C extension can call the C API directly;
 - direct file opens after a script rewrites the policy ``ContextVar``;
 - third-party or host code between the script and the primitive (e.g. ``pd.read_csv(url)``);
 - C extensions that raise no audit event (e.g. duckdb, ``_gdbm``, ``_dbm``);
 - directory listing (``os.listdir``, ``os.scandir``);
 - deferred callables the host runs later (``atexit.register``, ``weakref.finalize``);
 - script code the host calls on the main thread outside a run;
+- a raw ``_thread`` thread that outlives its run (on Python 3.12+ starting one needs ``_thread`` in
+  Extra modules): it is unrestricted while no run is active and gets the active run's grants
+  otherwise, because only ``threading.Thread`` objects are tracked;
 - on Python 3.11 (no thread-start audit event): a leftover script thread starting another thread
-  after the run returns, or a raw ``_thread.start_new_thread`` that outlives the run.
+  after the run returns.
 
 Known false-refusal limits (opposite direction from the gaps above):
 - Cython or C extension code has no Python frame of its own, so standard-library Python it calls
@@ -40,6 +53,8 @@ Known false-refusal limits (opposite direction from the gaps above):
 
 from __future__ import annotations
 
+import functools
+import importlib
 import mimetypes
 import os
 import sys
@@ -169,6 +184,8 @@ _WINDOW: _Window | None = None
 _SCRIPT_THREADS: dict[int, tuple[weakref.ref[threading.Thread], Capabilities]] = {}
 _INSTALLED = False
 _TRANSPARENT: dict[str, bool] = {}
+_SUBINTERPRETER_CREATORS = ("_interpreters", "_xxsubinterpreters")
+_TEST_CAPI_MODULES = ("_testcapi", "_testinternalcapi", "_testlimitedcapi")
 
 
 def _is_transparent(filename: str) -> bool:
@@ -201,23 +218,55 @@ def _remember(thread: threading.Thread, caps: Capabilities) -> None:
     _SCRIPT_THREADS[key] = (weakref.ref(thread, lambda _ref: _SCRIPT_THREADS.pop(key, None)), caps)
 
 
+def _run_caps() -> tuple[types.FrameType | None, Capabilities | None, Capabilities | None]:
+    """Return ``(caller, caps, owner)`` when the calling frame is acting for a sandboxed run."""
+    window = _WINDOW
+    if window is None and not _SCRIPT_THREADS:
+        return None, None, None
+    asker = sys._getframe(1)
+    bottom = asker
+    while bottom.f_back is not None:
+        bottom = bottom.f_back
+    # A thread the script owns keeps the grants of the run that started it, whatever window is open now.
+    owner = _thread_caps(bottom, window)
+    return asker.f_back, owner or (window.caps if window is not None else None), owner
+
+
+def _guarded_create(mod_name: str, real_create: Any) -> Any:
+    @functools.wraps(real_create)
+    def create(*args: Any, **kwargs: Any) -> Any:
+        _frame, caps, _owner = _run_caps()
+        if caps is not None and mod_name not in caps.extra_roots:
+            raise PermissionError("Sandbox: subinterpreters are blocked in the sandbox")
+        return real_create(*args, **kwargs)
+
+    delattr(create, "__wrapped__")
+    return create
+
+
+def _guard_subinterpreters() -> None:
+    """Block C-API test modules and wrap subinterpreter ``create`` because audit hooks are per interpreter.
+
+    These mutations to ``sys.modules`` and the interpreter modules last for the life of the worker
+    process, like the audit hook.
+    """
+    modules: Any = sys.modules
+    for name in _TEST_CAPI_MODULES:
+        modules[name] = None
+    for name in _SUBINTERPRETER_CREATORS:
+        try:
+            mod: Any = importlib.import_module(name)
+        except ImportError:
+            continue
+        mod.create = _guarded_create(name, mod.create)
+
+
 def _hook(event: str, args: tuple[Any, ...], _kind: Any = _EVENT_KIND.get) -> None:
     """Enforce sandbox capabilities on mapped audit events according to the asker rule."""
     kind = _kind(event)
     if kind is None:
         return
-    window = _WINDOW
-    if window is None and not _SCRIPT_THREADS:
-        return
-    bottom = sys._getframe().f_back
-    if bottom is None:
-        return
-    frame: types.FrameType | None = bottom
-    while bottom.f_back is not None:
-        bottom = bottom.f_back
-    # A thread the script owns keeps the grants of the run that started it, whatever window is open now.
-    owner = _thread_caps(bottom, window)
-    caps = owner or (window.caps if window is not None else None)
+    frame, caps, owner = _run_caps()
     if caps is None:
         # Window closed: only script-owned threads stay restricted, so the main thread and host threads are allowed.
         return
@@ -308,6 +357,7 @@ def activate(policy: SandboxPolicy) -> object:
     with _LOCK:
         if not _INSTALLED:
             sys.addaudithook(_hook)
+            _guard_subinterpreters()
             _INSTALLED = True
         _RUNS[token] = _capabilities(policy)
         # Reuse the first host snapshot on nested runs so threads started by the outer script are not reclassified as host.
