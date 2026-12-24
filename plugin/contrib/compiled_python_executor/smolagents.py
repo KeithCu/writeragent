@@ -41,12 +41,15 @@ class CompiledPythonExecutor:
         max_print_outputs_length: int | None = None,
         additional_functions: dict[str, Callable[..., Any]] | None = None,
         timeout_seconds: float | None = _gates.MAX_EXECUTION_TIME_SECONDS,
+        *,
+        require_audit: bool = False,
     ) -> None:
         max_stdout = _gates.DEFAULT_MAX_LEN_OUTPUT if max_print_outputs_length is None else max_print_outputs_length
         self._executor = Executor(
             policy=Policy(imports=Allow(*additional_authorized_imports)),
             timeout=timeout_seconds,
             max_stdout=max_stdout,
+            require_audit=require_audit,
         )
         self.state = self._executor.state
         self.additional_authorized_imports = list(additional_authorized_imports)

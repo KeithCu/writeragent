@@ -120,3 +120,212 @@ def test_package_refuses_to_import_itself(tmp_path: Path) -> None:
     script.write_text(f"import sys\nsys.path.insert(0, {str(_CONTRIB)!r})\n" + _SELF_IMPORT_SCRIPT, encoding="utf-8")
     proc = subprocess.run([sys.executable, "-I", str(script)], cwd=tmp_path, capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stderr or proc.stdout
+
+
+_AUDIT_ROUTES_SCRIPT = """
+import socket
+import threading
+import wave
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from compiled_python_executor import Allow, Block, CodeError, Executor, Policy, audit
+
+tmp = Path.cwd()
+xml_path = tmp / "sample.xml"
+xml_path.write_text("<root>hello</root>", encoding="utf-8")
+wav_path = tmp / "sample.wav"
+with wave.open(str(wav_path), "wb") as wf:
+    wf.setnchannels(1)
+    wf.setsampwidth(2)
+    wf.setframerate(8000)
+    wf.writeframes(b"\\x00\\x00")
+
+# require_audit fails before install() and works after two install() calls.
+try:
+    Executor(require_audit=True)
+except RuntimeError as exc:
+    assert "audit.install()" in str(exc), exc
+else:
+    raise AssertionError("Executor(require_audit=True) succeeded before audit.install()")
+
+audit.install()
+audit.install()
+assert Executor(require_audit=True).run("1 + 1").value == 2
+
+def expect_refused(ex, code, needle):
+    try:
+        ex.run(code)
+    except CodeError as exc:
+        msg = str(exc)
+        assert needle in msg, msg
+        assert "Settings" not in msg, msg
+    else:
+        raise AssertionError(f"Expected refusal for: {code}")
+
+# File wrapper routes refused with files=False under Block() and Allow().
+et_code = f"import xml.etree.ElementTree as ET\\nET.parse({str(xml_path)!r}).getroot().text"
+expect_refused(Executor(policy=Policy(imports=Block())), et_code, "files=True")
+expect_refused(Executor(policy=Policy(imports=Allow("xml.etree.ElementTree"))), et_code, "files=True")
+expect_refused(
+    Executor(policy=Policy(imports=Block())),
+    f"import wave\\nwith wave.open({str(wav_path)!r}, 'rb') as wf:\\n    wf.getnchannels()",
+    "files=True",
+)
+
+# SocketHandler.makeSocket refused with network=False under Allow("logging.handlers").
+srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+srv.bind(("127.0.0.1", 0))
+srv.listen(1)
+port = srv.getsockname()[1]
+accepted = []
+
+def accept_one():
+    try:
+        conn, _addr = srv.accept()
+        accepted.append(conn)
+    except OSError:
+        pass
+
+acceptor = threading.Thread(target=accept_one)
+acceptor.start()
+try:
+    sock_code = (
+        "import logging.handlers\\n"
+        f"h = logging.handlers.SocketHandler('127.0.0.1', {port})\\n"
+        "s = h.makeSocket()\\n"
+        "s.close()\\n"
+        "True"
+    )
+    expect_refused(Executor(policy=Policy(imports=Allow("logging.handlers"))), sock_code, "network=True")
+
+    # With files=True / network=True the same routes succeed.
+    assert Executor(policy=Policy(imports=Allow("xml.etree.ElementTree"), files=True)).run(et_code).value == "hello"
+    assert Executor(policy=Policy(imports=Allow("logging.handlers"), network=True)).run(sock_code).value is True
+finally:
+    srv.close()
+    acceptor.join(timeout=5.0)
+    assert not acceptor.is_alive()
+    for conn in accepted:
+        conn.close()
+
+# Allow("asyncio") still runs asyncio.sleep with network=False.
+assert Executor(policy=Policy(imports=Allow("asyncio"))).run("import asyncio\\nasyncio.run(asyncio.sleep(0, 7))").value == 7
+
+# A host tool calling ET.parse works during a strict run.
+def read_xml(path):
+    return ET.parse(path).getroot().text
+
+host_ex = Executor(policy=Policy(imports=Block()), functions={"read_xml": read_xml})
+assert host_ex.run(f"read_xml({str(xml_path)!r})").value == "hello"
+"""
+
+
+def test_audit_hook_closes_stdlib_wrapper_routes(tmp_path: Path) -> None:
+    """Installing the audit hook closes stdlib file/network wrappers with neutral messages while keeping host tools working."""
+    script = tmp_path / "audit_routes.py"
+    script.write_text(f"import sys\nsys.path.insert(0, {str(_CONTRIB)!r})\n" + _AUDIT_ROUTES_SCRIPT, encoding="utf-8")
+    proc = subprocess.run([sys.executable, "-I", str(script)], cwd=tmp_path, capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+
+
+_AUDIT_PER_SCRIPT_SCRIPT = """
+import sys
+import threading
+import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from compiled_python_executor import Allow, Block, Executor, Policy, audit
+
+audit.install()
+
+xml_path = Path.cwd() / "sample.xml"
+xml_path.write_text("<root>ok</root>", encoding="utf-8")
+et_code = f"import xml.etree.ElementTree as ET\\nET.parse({str(xml_path)!r}).getroot().text"
+
+entered = threading.Event()
+release = threading.Event()
+strict_error = []
+
+def wait_in_tool():
+    entered.set()
+    assert release.wait(timeout=10.0)
+
+def run_files_executor():
+    nested = Executor(policy=Policy(imports=Allow("xml.etree.ElementTree"), files=True))
+    return nested.run(et_code).value
+
+strict_ex = Executor(
+    policy=Policy(imports=Block()),
+    functions={"wait_in_tool": wait_in_tool, "run_files_executor": run_files_executor},
+)
+strict_code = (
+    "from concurrent.futures import ThreadPoolExecutor\\n"
+    "import xml.etree.ElementTree as ET\\n"
+    "wait_in_tool()\\n"
+    "nested_text = run_files_executor()\\n"
+    "try:\\n"
+    f"    ET.parse({str(xml_path)!r})\\n"
+    "    own_err = ''\\n"
+    "except PermissionError as exc:\\n"
+    "    own_err = str(exc)\\n"
+    "script_pool = ThreadPoolExecutor(1)\\n"
+    "script_pool.submit(int, '1').result()\\n"
+    "(nested_text, own_err)\\n"
+)
+strict_result = []
+
+def run_strict():
+    try:
+        strict_result.append(strict_ex.run(strict_code).value)
+    except BaseException as exc:
+        strict_error.append(exc)
+
+strict_thread = threading.Thread(target=run_strict)
+strict_thread.start()
+host_pool = None
+try:
+    assert entered.wait(timeout=10.0)
+
+    # Concurrent files=True executor reads the XML while the strict run is open on another thread.
+    other_ex = Executor(policy=Policy(imports=Allow("xml.etree.ElementTree"), files=True))
+    assert other_ex.run(et_code).value == "ok"
+
+    # Host pool created during the strict run works during and after it on Python 3.12+.
+    host_pool = ThreadPoolExecutor(1)
+    if sys.version_info >= (3, 12):
+        assert host_pool.submit(ET.parse, str(xml_path)).result().getroot().text == "ok"
+finally:
+    release.set()
+    strict_thread.join(timeout=10.0)
+    assert not strict_thread.is_alive()
+
+assert not strict_error, strict_error
+nested_text, own_err = strict_result[0]
+assert nested_text == "ok", nested_text
+assert "files=True" in own_err, own_err
+
+script_pool = strict_ex.state["script_pool"]
+try:
+    try:
+        script_pool.submit(ET.parse, str(xml_path)).result()
+    except PermissionError as exc:
+        assert "files=True" in str(exc), exc
+    else:
+        raise AssertionError("leftover strict script pool read XML")
+
+    if sys.version_info >= (3, 12):
+        assert host_pool is not None
+        assert host_pool.submit(ET.parse, str(xml_path)).result().getroot().text == "ok"
+finally:
+    script_pool.shutdown(wait=True)
+    if host_pool is not None:
+        host_pool.shutdown(wait=True)
+"""
+
+
+def test_audit_hook_judges_each_script_by_its_own_policy(tmp_path: Path) -> None:
+    """Concurrent and nested executors each keep their own policy; script pools stay refused while host pools work (3.12+)."""
+    script = tmp_path / "audit_per_script.py"
+    script.write_text(f"import sys\nsys.path.insert(0, {str(_CONTRIB)!r})\n" + _AUDIT_PER_SCRIPT_SCRIPT, encoding="utf-8")
+    proc = subprocess.run([sys.executable, "-I", str(script)], cwd=tmp_path, capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr or proc.stdout
