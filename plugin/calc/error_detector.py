@@ -176,6 +176,18 @@ class ErrorDetector:
             return {"code": row["code"], "name": row["name"], "description": row["description"], "error_code": error_code}
         return {"error_code": error_code, "code": f"Err:{error_code}", "name": "Unknown error", "description": f"Unknown error code: {error_code}"}
 
+    def resolve_area(self, range_str: str | None) -> tuple[Any, tuple[int, int, int, int]]:
+        """Return ``(sheet, (start_col, start_row, end_col, end_row))``; the active sheet's used area when *range_str* is empty."""
+        if range_str:
+            # Honour sheet-qualified ranges (Sheet1.A1:D10) without switching
+            # the active sheet; parse_range_string alone rejects prefixes.
+            sheet, bare = self.bridge.resolve(range_str)
+            start, end = parse_range_string(bare)
+            return sheet, (start[0], start[1], end[0], end[1])
+        sheet = self.bridge.get_active_sheet()
+        addr = used_range_address(sheet)
+        return sheet, (addr.StartColumn, addr.StartRow, addr.EndColumn, addr.EndRow)
+
     def detect_errors(self, range_str: str | None = None) -> list[dict[str, Any]]:
         """Detect errors in the specified range or the entire sheet.
 
@@ -186,21 +198,7 @@ class ErrorDetector:
         Returns:
             List of dicts with keys: address, formula, error.
         """
-        if range_str:
-            # Honour sheet-qualified ranges (Sheet1.A1:D10) without switching
-            # the active sheet; parse_range_string alone rejects prefixes.
-            sheet, bare = self.bridge.resolve(range_str)
-            start, end = parse_range_string(bare)
-            start_col, start_row = start
-            end_col, end_row = end
-        else:
-            sheet = self.bridge.get_active_sheet()
-            addr = used_range_address(sheet)
-            start_col = addr.StartColumn
-            start_row = addr.StartRow
-            end_col = addr.EndColumn
-            end_row = addr.EndRow
-
+        sheet, (start_col, start_row, end_col, end_row) = self.resolve_area(range_str)
         cell_range = sheet.getCellRangeByPosition(start_col, start_row, end_col, end_row)
         errors = formula_error_cells(sheet, cell_range)[0]
 
@@ -246,7 +244,7 @@ class ErrorDetector:
         try:
             dependency_chain = fetch_formula_dep_chain(self.bridge.doc, address)
         except Exception as e:
-            log.debug("FormulaDepChain unavailable for %s: %s", address, e)
+            log.debug("Formula dependency chain unavailable for %s: %s", address, e)
 
         result = {"address": display_address, "formula": formula, "error": error_info, "precedents": precedent_details, "suggestion": suggestion}
         if dependency_chain:

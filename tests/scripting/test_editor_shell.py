@@ -80,6 +80,7 @@ let poll;
 let text = "";
 let onCh;
 let readOnly = false;
+let lastMarkers = null;
 function type(v) {{ if (!readOnly) {{ text = v; onCh && onCh(); }} }}
 const backend = {{
   create: () => Promise.resolve(),
@@ -88,7 +89,7 @@ const backend = {{
   setValue(v) {{ text = v; onCh && onCh(); }},
   setReadOnly(on) {{ readOnly = !!on; }},
   setLanguage() {{}},
-  setMarkers() {{}},
+  setMarkers(m) {{ lastMarkers = m; }},
   setTheme() {{}},
 }};
 const win = {{
@@ -160,6 +161,7 @@ function snap(name) {{
     dataBinding: el("data-binding-input").value,
     selectValue: el("script-select").value,
     runLabel: el("btn-run").textContent,
+    markers: lastMarkers,
     snaps,
   }}));
 }})();
@@ -1208,3 +1210,28 @@ def test_run_error_does_not_cancel_pending_switch_after_save() -> None:
         include_scripts_manager=True,
     )
     assert out["text"] == "c0"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_editor_shell_run_error_markers_skip_replaced_script_but_apply_on_reload() -> None:
+    switched = _run_shell_scenario(
+        """
+        await deliver({type: "load", mode: "run_script", code: "alpha", session_id: "s1"});
+        el("btn-run").click();
+        await deliver({type: "load", mode: "run_script", code: "beta", session_id: "s1", run_in_flight: true});
+        await deliver({type: "error", action: "run", markers: [{line: 1}], session_id: "s1"});
+        """
+    )
+    assert switched["markers"] == []
+    assert switched["runLabel"] == "Run"
+
+    reloaded = _run_shell_scenario(
+        """
+        await deliver({type: "load", mode: "run_script", code: "alpha", session_id: "s1"});
+        el("btn-run").click();
+        await deliver({type: "load", mode: "run_script", code: "alpha", session_id: "s1", run_in_flight: true});
+        await deliver({type: "error", action: "run", markers: [{line: 1}], session_id: "s1"});
+        """
+    )
+    assert reloaded["markers"] == [{"line": 1}]
+    assert reloaded["runLabel"] == "Run"

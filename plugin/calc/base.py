@@ -155,7 +155,9 @@ class ToolCalcSearchBase(ToolCalcSpecialBase):
 
 class ToolCalcErrorBase(ToolCalcSpecialBase):
     specialized_domain: ClassVar[str | None] = "errors"
-    specialized_domain_description: ClassVar[str | None] = "Find, diagnose, and suggest fixes for formula errors (e.g. #REF!, #DIV/0!)."
+    specialized_domain_description: ClassVar[str | None] = (
+        "Check a sheet for mistakes: find and explain formula errors (e.g. #REF!, #DIV/0!) and cells that look wrong."
+    )
 
 
 class ToolCalcSpecialTracking(ToolCalcSpecialBase):

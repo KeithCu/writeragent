@@ -130,6 +130,11 @@ def _source_of(code: types.CodeType) -> _Source | None:
     return consts[-1] if consts and type(consts[-1]) is _Source else None
 
 
+def is_script_code(code: types.CodeType) -> bool:
+    """Whether *code* was compiled from a script by this engine."""
+    return _source_of(code) is not None
+
+
 @final
 class _Refusal(Exception):
     """The rewriter met something the script may not do; *node* is where."""
@@ -861,7 +866,7 @@ class _Guards:
             return meta.__hash__ is type.__hash__ and meta.__eq__ is type.__eq__
 
         def is_script_function(func: types.FunctionType) -> bool:
-            return _source_of(func.__code__) is not None
+            return is_script_code(func.__code__)
 
         def check(value: Any) -> Any:
             """The value the script may hold for *value*; raises InterpreterError when there is none."""
