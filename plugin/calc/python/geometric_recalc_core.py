@@ -129,8 +129,9 @@ def formula_data_args(formula: str) -> list[str] | None:
 def rebuild_formula_with_data_args(formula: str, data_args: list[str]) -> str | None:
     """Spliced formula. Existing user args stay verbatim (including ``$``).
 
-    Quoted code is written back through ``assemble_python_formula``. Code-in-cell keeps
-    the unquoted ref (``$A$1``).
+    Quoted code is written back through ``assemble_python_formula``. An unquoted first
+    argument (``$A$1`` or the expression ``A1&B1``) stays unquoted, because quoting it
+    would run its text as Python.
     """
     parts = PyFormula.parse(formula)
     if parts is None:
@@ -152,7 +153,7 @@ def rebuild_formula_with_data_args(formula: str, data_args: list[str]) -> str | 
             else:
                 emitted.append(tok)
         suffix = f";{';'.join(emitted)})"
-    return assemble_python_formula(parts.prefix, parts.code, suffix, quoted=not parts.code_is_ref)
+    return assemble_python_formula(parts.prefix, parts.code, suffix, quoted=parts.code_was_quoted)
 
 
 def _last_cell_ref(args: list[str]) -> str | None:

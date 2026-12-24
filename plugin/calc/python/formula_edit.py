@@ -28,7 +28,7 @@ from plugin.framework.deal_shim import (
     inverse_ensure,
     str_bounded,
 )
-from plugin.calc.address_utils import is_cell_token, parse_address, split_sheet_prefix
+from plugin.calc.address_utils import is_cell_token, parse_address, split_axis, split_sheet_prefix
 
 # Under pytest this is str_bounded (Unicode); under CrossHair it is ascii_bounded.
 _DEAL_ASCII_STR = str_bounded
@@ -405,12 +405,36 @@ def _is_sheet_identifier(s: str) -> bool:
     return True
 
 
+# Calc operators (and the string quote) that cannot be typed in an unquoted sheet name.
+_EXPRESSION_CHARS = frozenset('+*/^&=<>~:"')
+
+
+def _is_unquoted_sheet_ref(sheet: str, rest: str) -> bool:
+    """True when unquoted ``sheet.rest`` is one whole reference, not a number or part of an expression.
+
+    Arguments are split at every ``;``, so *sheet* can be ``INDEX(Code`` and *rest* can end with
+    the call's ``)``.
+    """
+    # crosshair: off
+    if unquoted_paren_excess(sheet) or not _EXPRESSION_CHARS.isdisjoint(sheet):
+        return False
+    # A1-Code.B1 is a subtraction; Q1-2026.A1 and My-Sheet.A1 are sheet names typed without quotes.
+    left, dash, right = sheet.partition("-")
+    if dash and _is_sheet_identifier(right.strip()) and (not left or is_cell_token(left)):
+        return False
+    rest = rest.rstrip(")")
+    corners = rest.split(":")
+    is_range = len(corners) <= 2 and all(is_cell_token(corner) for corner in corners)
+    return is_range or split_axis(rest) is not None or _is_sheet_identifier(rest)
+
+
 def _format_qualified_range(range_addr: str, *, separator: str) -> str:
     addr = str(range_addr).strip()
     if addr.upper().startswith("ISBLANK(") and addr.endswith(")"):
         # A spreadsheet import passes Calc's ISBLANK of one cell; quote the cell inside it.
         return f"ISBLANK({_format_qualified_range(addr[8:-1], separator=separator)})"
     sheet, rest = split_sheet_prefix(addr)
+    quoted = sheet is not None and addr.lstrip("$").startswith("'")
     if sheet is None and addr.startswith("!"):
         sheet, rest = "", addr[1:].strip()
     elif sheet is None and "!" in addr:
@@ -421,6 +445,8 @@ def _format_qualified_range(range_addr: str, *, separator: str) -> str:
         if cand_sheet and cand_rest and not is_cell_token(cand_sheet.replace("$", "")):
             sheet, rest = cand_sheet.strip("'\""), cand_rest
     if sheet is None or is_cell_token(sheet.replace("$", "")):
+        return addr
+    if not quoted and not _is_unquoted_sheet_ref(sheet, rest):
         return addr
     needs_quotes = not _is_sheet_identifier(sheet) if separator == "." else (bool(sheet) and not _is_sheet_identifier(sheet))
     dollar = "$" if addr.startswith("$") else ""
@@ -455,14 +481,14 @@ def _data_range_formatter(separator: str) -> Callable[[str], str]:
 def build_data_suffix(data_args: list[str], *, separator: str = ";") -> str:
     """Build the ``data_suffix`` fragment from parsed range/index tokens.
 
-    *separator* is ``;`` for Calc formulas and ``,`` for Excel OOXML formulas.
+    *separator* is ``;`` for Calc formulas and ``,`` for Excel OOXML formulas. An empty
+    argument is written as one, because the code reads the others by position (``data[1]``).
     """
     # crosshair: off
-    fmt = _data_range_formatter(separator)
-    args = [fmt(a.strip()) for a in data_args if a.strip()]
-    if not args:
+    if not data_args:
         return ")"
-    return f"{separator}{separator.join(args)})"
+    fmt = _data_range_formatter(separator)
+    return f"{separator}{separator.join(fmt(a) for a in data_args)})"
 
 
 def py_code_arg_is_cell_ref(code: str) -> bool:
@@ -502,7 +528,10 @@ class PyFormula:
     code_was_quoted: bool = True
 
     def data_args(self) -> list[str]:
-        return parse_data_binding_text(format_data_binding_display(self.data_suffix))
+        """The data arguments in order; an empty one (``=PY("d";;A1)``) is ``""``."""
+        if self.data_suffix == ")":
+            return []
+        return _split_data_binding_tokens(self.data_suffix[1:-1])
 
     @staticmethod
     def open_end(raw: str, *, require_equals: bool) -> int | None:
@@ -619,6 +648,17 @@ def split_long_py_code(formula: str) -> str:
     return parts.render(parts.code)
 
 
+def data_args_from_binding_text(parts: PyFormula | None, data_binding_text: str) -> list[str]:
+    """Data arguments for the editor's Data text.
+
+    Text the user left alone keeps the formula's own arguments, including empty ones, which the
+    Data box does not show.
+    """
+    if parts is not None and data_binding_text.strip() == format_data_binding_display(parts.data_suffix):
+        return parts.data_args()
+    return parse_data_binding_text(data_binding_text)
+
+
 def build_editor_formula_save(
     *,
     parsed_parts: PyFormula | None,
@@ -626,7 +666,7 @@ def build_editor_formula_save(
     data_binding_text: str | None = None,
 ) -> str:
     """Build ``=PY("…")`` for formula-mode save."""
-    data_args = None if data_binding_text is None else parse_data_binding_text(data_binding_text)
+    data_args = None if data_binding_text is None else data_args_from_binding_text(parsed_parts, data_binding_text)
     if parsed_parts is not None:
         return parsed_parts.render(new_code, data_args=data_args)
     return PyFormula.compose(new_code, data_args)

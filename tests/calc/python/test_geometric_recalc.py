@@ -1980,6 +1980,10 @@ def test_flag_on_saved_from_worker_reconciles_on_ui_thread(tmp_path, monkeypatch
         reset_config_for_tests()
 
 
+def test_rebuild_formula_with_data_args_keeps_code_expression_unquoted():
+    assert rebuild_formula_with_data_args("=PY(A1&B1;C1)", ["C1", "D1"]) == "=PY(A1&B1;C1;D1)"
+
+
 def test_rebuild_formula_with_data_args_keeps_joined_long_code():
     long_code = "x = '" + "a" * 1500 + "'"
     formula = PyFormula.compose(long_code, ["$B$1"])

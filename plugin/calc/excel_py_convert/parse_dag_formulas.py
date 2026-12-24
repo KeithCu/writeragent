@@ -28,7 +28,7 @@ def _shift_py_formula_args(body: str, rows: int, cols: int) -> str | None:
         return None
     shifted_args: list[str] = []
     for arg in parts.data_args():
-        s_arg = shift_xlws_py_dep(arg, rows, cols)
+        s_arg = shift_xlws_py_dep(arg, rows, cols) if arg else arg
         if s_arg is None:
             return None
         shifted_args.append(s_arg)

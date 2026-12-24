@@ -329,7 +329,8 @@ def convert_dag_formula_to_excel(formula: str, *, sheet: str = "Sheet1", cell: s
     if meta is None:
         meta = DagCellMeta()
 
-    data_args = list(parts.data_args()) if meta.data_args is None else list(meta.data_args)
+    # xlws_py_formula writes no empty arguments, so %Pn% must not count them.
+    data_args = [a for a in parts.data_args() if a] if meta.data_args is None else list(meta.data_args)
     modes = _data_header_modes(meta.bindings)
 
     excel_code, deps, issues, fatal = rewrite_dag_code_to_excel(parts.code, data_args, header_modes=modes)

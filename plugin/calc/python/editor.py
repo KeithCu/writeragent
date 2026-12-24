@@ -31,6 +31,7 @@ from plugin.calc.python.formula_edit import (
     PyFormula,
     build_data_suffix,
     build_editor_formula_save,
+    data_args_from_binding_text,
     format_data_binding_display,
     format_data_binding_text,
     parse_data_binding_text,
@@ -213,7 +214,7 @@ def _apply_followed_ref_save(formula_cell: Any, *, code_cell: Any, code_ref: str
     """Write Python to the referenced code cell; keep ``=PY($A$1; …)`` as a ref."""
     code_cell.setString(new_code)
     if data_binding_text is not None:
-        data_args = parse_data_binding_text(data_binding_text)
+        data_args = data_args_from_binding_text(parsed_parts, data_binding_text)
         old_args = _existing_data_args(parsed_parts)
         # Leave the formula cell alone when only the code changed: save always
         # sends Data, and rewriting =PY($A$1) when the ranges are unchanged gives Err:508.
@@ -274,8 +275,8 @@ def parts_after_save(parsed_parts: PyFormula | None, outcome: dict[str, Any], da
     saved = outcome.get("data_binding", data_binding_text)
     if parsed_parts is None or outcome.get("type") != "saved" or saved is None:
         return parsed_parts
-    args = parse_data_binding_text(saved)
-    return replace(parsed_parts, data_suffix=f";{format_data_binding_text(args)})" if args else ")")
+    args = data_args_from_binding_text(parsed_parts, saved)
+    return replace(parsed_parts, data_suffix=f";{', '.join(args)})" if args else ")")
 
 
 def _launch_editor_with_code(ctx: Any, doc: Any, cell: Any, *, initial_code: str, parsed_parts: PyFormula | None, exe: str, code_cell: Any | None = None, code_ref: str | None = None) -> None:
