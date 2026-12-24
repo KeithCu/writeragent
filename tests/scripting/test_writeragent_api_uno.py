@@ -169,6 +169,8 @@ def _run_sample_in_sandbox(code: str) -> dict:
     import unittest
 
     res = run_sandboxed_code(SandboxRequest(code=code, timeout_sec=55))
+    # The sunset sample tests are intentionally local-only: CI's sandbox Python has
+    # no numpy, so they are skipped there.
     if res["status"] == "error" and "No module named 'numpy'" in str(res.get("message", "")):
         raise unittest.SkipTest("numpy unavailable in the sandbox Python")
     return res
