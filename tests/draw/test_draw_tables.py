@@ -361,7 +361,7 @@ def test_insert_table_failure_cleanup(_table_insert_env, failure_stage, exc, mat
 
     expected_exc = DisposedException if isinstance(exc, DisposedException) else ToolExecutionError
     with ExitStack() as stack:
-        if failure_stage in ("size", "fill"):
+        if failure_stage in ("size", "fill", "set_size"):
             stack.enter_context(patch("plugin.draw.tables._table_model", return_value=_Table(1, 1)))
         if failure_stage == "size":
             stack.enter_context(patch("plugin.draw.tables._ensure_table_dims", side_effect=exc))
@@ -375,6 +375,25 @@ def test_insert_table_failure_cleanup(_table_insert_env, failure_stage, exc, mat
         page.remove.assert_called_once_with(shape)
     else:
         page.remove.assert_not_called()
+
+
+def test_insert_table_grows_grid_before_sizing(_table_insert_env):
+    """setSize only shares the size among existing rows/columns, so the grid must be grown first."""
+    ctx, shape, _page = _table_insert_env
+    table = _Table(1, 1)
+    order = []
+    for band in (table.getRows(), table.getColumns()):
+        grow = band.insertByIndex
+        band.insertByIndex = lambda idx, n, grow=grow: (order.append("grow"), grow(idx, n))
+    shape.setSize.side_effect = lambda _size: order.append("setSize")
+    shape.setPosition.side_effect = lambda _pos: order.append("setPosition")
+
+    with patch("plugin.draw.tables._table_model", return_value=table):
+        out = insert_draw_table(ctx, rows=6, columns=5, width=25200, height=8500)
+
+    assert out["status"] == "ok"
+    assert order == ["grow", "grow", "setSize", "setPosition"]
+    assert (table.getRows().getCount(), table.getColumns().getCount()) == (6, 5)
 
 
 def test_table_model_reraises_disposed():
