@@ -527,6 +527,7 @@ def finish_html_import(
     marked_tabs: bool = False,
     marked_astral: bool = False,
     marked_escapement: bool = False,
+    marked_fields: bool = False,
     bookmark_ranges: Sequence[html_import_prep.BookmarkRangeTarget] = (),
     normalize_nbsp: bool = True,
 ) -> PlacedBookmarks:
@@ -538,7 +539,8 @@ def finish_html_import(
     if marked_astral:
         _restore_astral_marks(text_obj, nonce, model=model)
     _place_ruby(text_obj, ruby_spans, nonce, model=model)
-    field_restore.restore_field_placeholders(model, text_obj, nonce=nonce)
+    if marked_fields:
+        field_restore.restore_field_placeholders(model, text_obj, nonce=nonce)
     if marked_empty:
         _clear_empty_paragraph_marks(text_obj, nonce, model=model)
     if marked_tabs:
@@ -1342,6 +1344,7 @@ def insert_mixed_or_plain_html(
         marked_tabs=prepped.marked_tabs,
         marked_astral=prepped.marked_astral,
         marked_escapement=prepped.marked_escapement,
+        marked_fields=prepped.marked_fields,
         bookmark_ranges=prepped.bookmarks.ranges,
         normalize_nbsp=bool(added_content and "\xa0" in clean),
     )
@@ -1589,6 +1592,7 @@ class PreparedImportHtml(NamedTuple):
     marked_tabs: bool
     marked_astral: bool
     marked_escapement: bool
+    marked_fields: bool
     bookmarks: html_import_prep.PreparedBookmarks
 
 
@@ -1620,6 +1624,7 @@ def prep_import_html(
     """
     nonce = uuid.uuid4().hex[:8]
     prepared = field_restore.rewrite_exported_field_spans(html, nonce=nonce)
+    marked_fields = prepared != html
     prepared, marked_escapement = html_import_prep.tag_superscripts(prepared, nonce)
     formulas: list[MathSegment] = []
     if math:
@@ -1666,6 +1671,7 @@ def prep_import_html(
         marked_tabs=marked_tabs,
         marked_astral=marked_astral,
         marked_escapement=marked_escapement,
+        marked_fields=marked_fields,
         bookmarks=prepared_bm,
     )
 

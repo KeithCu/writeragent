@@ -75,6 +75,14 @@ def test_apply_formulas_writes_only_the_given_cells():
         ('=ORG.EXTENSION.WRITERAGENT.PYTHONFUNCTION.PYTHON("np.sum(data)";A1:A2)', '=PY("np.sum(data)";A1:A2)'),
         ('=ORG.COLLABORAOFFICE.SHEET.ADDIN.PYTHONCOMPUTEFUNCTIONS.GETPY("np.sum(data)";A1:A2)', '=PY("np.sum(data)";A1:A2)'),
         ('=PYTHON("np.sum(data)",A1:B2)', '=PY("np.sum(data)";A1:B2)'),
+        ("=PY($Z$5;A1)", "=PY($Z$5;A1)"),
+        ("=PYTHON($Z$5,A1)", "=PY($Z$5;A1)"),
+        ("=PY(py_code_Sheet1.B2;A1)", "=PY(py_code_Sheet1.B2;A1)"),
+        ("=PY(py_code_Sheet1.B2)", "=PY(py_code_Sheet1.B2)"),
+        ("=PY(MyCode;A1)", "=PY(MyCode;A1)"),
+        ("=PY(INDEX(Code.A1:A9;2);A1)", "=PY(INDEX(Code.A1:A9;2);A1)"),
+        ("=PY('Smith, John'.A1;B1)", "=PY('Smith, John'.A1;B1)"),
+        ("=PY('Q4 )'.A1;B1)", "=PY('Q4 )'.A1;B1)"),
     ],
 )
 def test_normalize_to_canonical_py_prefix(raw, expected):

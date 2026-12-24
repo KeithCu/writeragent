@@ -2,7 +2,7 @@
 # Copyright (c) 2026 KeithCu
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Formula dependency chain for Calc error diagnosis (``.uno:FormulaDepChain`` + fallback)."""
+"""Formula dependency chain for Calc error diagnosis via ``XFormulaQuery``."""
 
 # crosshair: off
 from __future__ import annotations
@@ -12,11 +12,8 @@ from typing import Any
 
 from plugin.calc.address_utils import format_address, qualify_a1, split_sheet_prefix
 from plugin.calc.calc_utils import cell_value_and_type, query_interface, resolve_sheet_and_cell
-from plugin.calc.navigation import navigate_to_cell
 from plugin.framework.errors import best_effort
-from plugin.framework.json_utils import safe_json_loads
 
-_FORMULA_DEP_CHAIN_CMD = ".uno:FormulaDepChain"
 # A full-column precedent such as A:Z is about 27 million cells. Walking
 # every one with getCellByPosition freezes the UI, and each snapshot is a
 # verbose dict. 80 matches the chat range budget in cells.py. Stop after
@@ -39,7 +36,7 @@ def _cell_snapshot(sheet: Any, col: int, row: int, sheet_name: str) -> dict[str,
 
 
 def _precedents_via_formula_query(sheet: Any, col: int, row: int, doc: Any) -> dict[str, Any]:
-    """Build a lightweight precedent list when ``FormulaDepChain`` UNO is unavailable.
+    """Build a lightweight precedent list from ``XFormulaQuery``.
 
     Precedent ranges are expanded to cell snapshots up to
     ``_MAX_PRECEDENT_CELLS``. ``truncated`` is true when the cap stopped
@@ -95,31 +92,13 @@ def _precedents_via_formula_query(sheet: Any, col: int, row: int, doc: Any) -> d
 
 
 def fetch_formula_dep_chain(doc: Any, address: str) -> dict[str, Any] | None:
-    """Return dependency JSON for *address* using LO command values or ``XFormulaQuery``.
-
-    Selects the cell first, because ``.uno:FormulaDepChain`` reads the current selection.
-    """
+    """Return precedent details for *address* using ``XFormulaQuery``."""
     resolved = resolve_sheet_and_cell(doc, address)
     if resolved is None:
         return None
     sheet, col, row = resolved
 
-    # A disposed document, a headless run, or a missing controller can throw here;
-    # the XFormulaQuery fallback does not need the view, so collection continues.
-    best_effort(lambda: navigate_to_cell(doc, address), f"navigate_to_cell failed for {address!r}; continuing dep chain")
-
-    chain: dict[str, Any] | None = None
-    raw = best_effort(lambda: doc.getCommandValues(_FORMULA_DEP_CHAIN_CMD), f"getCommandValues({_FORMULA_DEP_CHAIN_CMD}) failed")
-    if raw:
-        parsed = safe_json_loads(raw, default=None, strict=True) if isinstance(raw, str) else raw
-        if isinstance(parsed, dict):
-            chain = parsed.get("commandValues", parsed)
-            if chain:
-                chain = dict(chain)
-                chain["source"] = "uno_formula_dep_chain"
-
-    if not chain:
-        chain = _precedents_via_formula_query(sheet, col, row, doc)
+    chain = _precedents_via_formula_query(sheet, col, row, doc)
 
     local = format_address(col, row)
     sheet_name = sheet.getName()

@@ -440,6 +440,11 @@ def verify_bundle_manifest(bundle_path: str, *, require_addons: bool = True) -> 
     if os.path.isdir(audio_dir) and not os.path.isfile(audio_catalog):
         raise RuntimeError(f"Bundle missing required audio catalog: {audio_catalog}")
 
+    smolagents_dir = os.path.join(bundle_path, "plugin", "contrib", "smolagents")
+    smolagents_license = os.path.join(smolagents_dir, "LICENSE")
+    if os.path.isdir(smolagents_dir) and not os.path.isfile(smolagents_license):
+        raise RuntimeError(f"Bundle missing required smolagents license: {smolagents_license}")
+
     if require_addons:
         addons_xcu = os.path.join(bundle_path, "Addons.xcu")
         if not os.path.isfile(addons_xcu):

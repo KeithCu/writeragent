@@ -145,9 +145,10 @@ def test_compute_plugin_paths_subset_of_librepy():
 def test_compute_bundle_assembly_and_execution(assembled_bundle: Path):
     dest = assembled_bundle
 
-    # Verify smolagents init is slimmed
+    # Verify smolagents init is slimmed and Apache-2.0 license ships
     smol_init = dest / "plugin" / "contrib" / "smolagents" / "__init__.py"
     assert smol_init.read_text(encoding="utf-8") == LIBREPY_SMOLAGENTS_INIT
+    assert (dest / "plugin" / "contrib" / "smolagents" / "LICENSE").is_file()
 
     # Verify forbidden/desktop modules are absent
     forbidden = [
@@ -352,8 +353,8 @@ def _rel_path_to_module(rel: str) -> str:
 def test_compute_bundle_imports_all_plugin_files_and_gettext_without_queue_executor(
     assembled_bundle: Path,
 ) -> None:
-    """Every module in COMPUTE_PLUGIN_FILES imports and _() works without queue_executor."""
-    bundle_modules = sorted({_rel_path_to_module(rel) for rel in COMPUTE_PLUGIN_FILES})
+    """Every Python module in COMPUTE_PLUGIN_FILES imports and _() works without queue_executor."""
+    bundle_modules = sorted({_rel_path_to_module(rel) for rel in COMPUTE_PLUGIN_FILES if rel.endswith(".py")})
     modules_literal = repr(bundle_modules)
 
     test_code = f"""

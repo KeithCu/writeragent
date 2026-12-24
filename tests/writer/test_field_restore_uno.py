@@ -9,6 +9,7 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import uno
 
@@ -656,3 +657,42 @@ def test_html_write_beside_a_wrapped_word_table_uno(ctx: Any) -> None:
                 assert res["status"] == "ok", (old, res)
             assert [p.getString() for p in body_paragraphs(doc.getText())] == ["New body", "Last line"]
             assert doc.getTextTables().getByIndex(0).getCellByName("A1").getString() == "New cell"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_html_edit_without_fields_walks_the_text_once_uno(ctx: Any, doc: Any) -> None:
+    """The check for leftover import tokens is the only walk through the whole text when the content brings no field."""
+    seed_styled_body(doc, [("Standard", f"Line {n} here.") for n in range(1, 21)])
+    edits: tuple[tuple[dict[str, str], str], ...] = (
+        ({"old_content": "Line 5 here.", "content": "<p>Line <b>five</b> here.</p>"}, "Line five here."),
+        ({"old_content": "7", "content": "<b>seven</b>"}, "Line seven here."),
+        ({"old_content": "Line 9", "position": "after", "content": " <b>nine</b>"}, "Line 9 nine here."),
+    )
+    for args, expected in edits:
+        with (
+            patch.object(field_restore, "find_tokens", wraps=field_restore.find_tokens) as finds,
+            patch.object(field_restore, "first_remaining_token", wraps=field_restore.first_remaining_token) as checks,
+        ):
+            res = ApplyDocumentContent().execute(native_writer_tool_context(doc, ctx), target="search", **args)
+        assert res["status"] == "ok", (args, res)
+        assert expected in [p.getString() for p in body_paragraphs(doc.getText())]
+        assert (finds.call_count, checks.call_count) == (0, 1), (args, finds.call_count, checks.call_count)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_html_edit_with_a_field_still_places_it_uno(ctx: Any, doc: Any) -> None:
+    seed_styled_body(doc, [("Standard", f"Line {n} here.") for n in range(1, 21)])
+    field = '<span title="page-number"/>'
+    edits: tuple[dict[str, str], ...] = (
+        {"old_content": "Line 5 here.", "content": f"<p>Page {field}</p>"},
+        {"old_content": "7", "content": f"<b>{field}</b>"},
+        {"old_content": "Line 9", "position": "after", "content": f" <b>{field}</b>"},
+    )
+    for count, args in enumerate(edits, 1):
+        res = ApplyDocumentContent().execute(native_writer_tool_context(doc, ctx), target="search", **args)
+        assert res["status"] == "ok", (args, res)
+        fields = list(iter_elements(doc.getTextFields().createEnumeration()))
+        assert [textfield_service_name(f) for f in fields] == ["com.sun.star.text.textfield.PageNumber"] * count, args
+        assert "WA-FIELD" not in doc.getText().getString()

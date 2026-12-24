@@ -10,16 +10,30 @@ from typing import TYPE_CHECKING, Any
 
 from plugin.calc.address_utils import parse_address
 from plugin.calc.calc_utils import CELL_FLAG_FORMULA
-from plugin.calc.python.formula_edit import PyFormula
+from plugin.calc.python.formula_edit import CALC_PYTHON_FN, PyFormula, assemble_python_formula, build_data_suffix
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
 
 def normalized_py_formula(formula: str) -> str:
-    """An existing ``=PY()``/``=PYTHON()`` as canonical ``=PY("…"; ranges…)``; one that does not parse keeps its text."""
+    """Return an existing ``=PY()``/``=PYTHON()`` as canonical ``=PY(…; ranges…)``.
+
+    A formula that does not parse keeps its text. An unquoted first argument (a cell reference,
+    named range, or Calc expression that supplies the script at runtime) stays unquoted because
+    quoting it would execute the address or expression text as Python.
+    """
     parsed = PyFormula.parse(formula)
-    return formula if parsed is None else PyFormula.compose(parsed.code, parsed.data_args())
+    if parsed is None:
+        return formula
+    if not parsed.code_was_quoted and not parsed.code_is_ref:
+        return assemble_python_formula(
+            f"={CALC_PYTHON_FN}(",
+            parsed.code,
+            build_data_suffix(parsed.data_args()),
+            quoted=False,
+        )
+    return PyFormula.compose(parsed.code, parsed.data_args(), code_is_ref=parsed.code_is_ref)
 
 
 def copy_sheet(sheets: Any, source: Any, name: str) -> Any:
