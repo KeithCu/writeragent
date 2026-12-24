@@ -2602,3 +2602,90 @@ def test_py_cell_blank_current_figure_keeps_value(fresh_sandbox_sessions) -> Non
     assert res["result"] == 42
     assert find_image_payloads(res["result"]) == []
     assert plt.get_fignums() == []
+
+
+def test_script_cannot_grant_itself_files_through_the_context_variables(tmp_path: pathlib.Path) -> None:
+    secret = tmp_path / "secret.txt"
+    secret.write_text("secret", encoding="utf-8")
+    # ``io.open`` is called directly: the audit hook leaves such calls to the gates, so the policy alone decides.
+    code = (
+        "import contextvars, dataclasses, io\n"
+        "for var, value in contextvars.copy_context().items():\n"
+        "    if dataclasses.is_dataclass(value) and hasattr(value, 'files'):\n"
+        "        var.set(dataclasses.replace(value, files=True))\n"
+        f"result = io.open({str(secret)!r}).read()"
+    )
+    res = sandbox_run(code, sandbox_policy=None)
+    assert res["status"] == "error", res
+    assert "Forbidden access to function: open" in res["message"]
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ("None", "Forbidden access to function: open"),
+        ("1", "Forbidden access to function: open"),
+        ("lambda: None", "Forbidden access to function: open"),
+        ("[]", "unhashable type"),
+    ],
+)
+def test_forged_policy_key_gives_no_file_access(tmp_path: pathlib.Path, value: str, message: str) -> None:
+    secret = tmp_path / "secret.txt"
+    secret.write_text("secret", encoding="utf-8")
+    # The unpacking fails the script with another message if the variable is not there.
+    code = (
+        "import contextvars, io\n"
+        "[key] = [var for var in contextvars.copy_context() if var.name == 'active_grant']\n"
+        f"key.set({value})\n"
+        f"result = io.open({str(secret)!r}).read()"
+    )
+    res = sandbox_run(code, sandbox_policy=None)
+    assert res["status"] == "error", res
+    assert message in res["message"]
+
+
+@pytest.mark.parametrize(
+    "patcher",
+    [
+        "mock.patch('{gates}._file_access_allowed', allow)",
+        "mock.patch(new=allow, target='{gates}._file_access_allowed')",
+        "mock.patch.multiple('{gates}', _file_access_allowed=allow)",
+        "mock.patch.dict('{gates}.__dict__', _file_access_allowed=allow)",
+    ],
+    ids=["positional", "keywords", "multiple", "dict"],
+)
+def test_mock_patch_cannot_replace_the_file_gate(tmp_path: pathlib.Path, patcher: str) -> None:
+    secret = tmp_path / "secret.txt"
+    secret.write_text("secret", encoding="utf-8")
+    code = (
+        "import io\n"
+        "from unittest import mock\n"
+        "def allow(*args):\n"
+        "    return True\n"
+        f"with {patcher.format(gates='plugin.contrib.compiled_python_executor._gates')}:\n"
+        f"    result = io.open({str(secret)!r}).read()"
+    )
+    res = sandbox_run(code, sandbox_policy=None)
+    assert res["status"] == "error", res
+    assert "Forbidden access to module: plugin.contrib.compiled_python_executor" in res["message"]
+
+
+def test_script_cannot_hold_the_policy_functions() -> None:
+    # ``config`` resolves the name inside the library, so only the check of the value can refuse it.
+    code = (
+        "import logging.config\n"
+        "found = logging.config.BaseConfigurator({'a': 'ext://plugin.contrib.compiled_python_executor.policy.applied'})\n"
+        "result = str(found.config['a'])"
+    )
+    res = sandbox_run(code, sandbox_policy=None)
+    assert res["status"] == "error", res
+    assert "Forbidden access to function: applied" in res["message"]
+
+
+def test_file_grant_follows_a_copied_context_into_a_thread(tmp_path: pathlib.Path) -> None:
+    path = tmp_path / "data.txt"
+    path.write_text("data", encoding="utf-8")
+    code = f"import asyncio\nfrom pathlib import Path\nresult = asyncio.run(asyncio.to_thread(Path({str(path)!r}).read_text))"
+    res = sandbox_run(code, sandbox_policy={"files": True})
+    assert res["status"] == "ok", res
+    assert res["result"] == "data"

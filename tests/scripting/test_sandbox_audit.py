@@ -656,6 +656,10 @@ def test_subinterpreter_dictconfig_leaves_no_marker(tmp_path: pathlib.Path) -> N
     assert not marker.exists()
 
 
+# Source of an iterator over the interpreter module's ``create`` that only C code has seen, so no gate has checked it.
+_UNSEEN_CREATE = f"map(inspect.getattr_static, map(sys.modules.get, ['{_LIVE_INTERP_MOD}']), ['create'])"
+
+
 @pytest.mark.parametrize("create_attr", ["create", "create.__wrapped__"], ids=["create", "wrapped"])
 def test_subinterpreter_pkgutil_map_blocked(tmp_path: pathlib.Path, create_attr: str) -> None:
     marker = tmp_path / "pkgutil_marker.txt"
@@ -668,42 +672,36 @@ def test_subinterpreter_pkgutil_map_blocked(tmp_path: pathlib.Path, create_attr:
     )
     res = sandbox_run(code, sandbox_policy=None)
     assert res["status"] == "error", res
-    if create_attr == "create":
-        assert "subinterpreters are blocked" in res.get("message", "")
+    assert f"Forbidden access to module: {_LIVE_INTERP_MOD}" in res["message"]
     assert not marker.exists()
 
 
-def test_subinterpreter_create_wrapper_ignores_extra_kwarg(tmp_path: pathlib.Path) -> None:
-    marker = tmp_path / "kw_marker.txt"
-    payload = f"open({str(marker)!r}, 'w').write('escaped')"
+@pytest.mark.parametrize("arguments", ["", "_mod_name='zlib'"], ids=["plain", "extra-kwarg"])
+def test_subinterpreter_create_wrapper_refuses(arguments: str) -> None:
+    """The audit wrapper itself refuses, and a keyword cannot change the module it checks against Extra modules."""
     code = (
-        "import pkgutil, operator, functools\n"
-        f"mk = list(map(functools.partial, map(pkgutil.resolve_name, ['{_LIVE_INTERP_MOD}:create'])))[0]\n"
-        "n = mk(_mod_name='zlib')\n"
-        f"list(map(operator.call, map(pkgutil.resolve_name, ['{_LIVE_INTERP_MOD}:{_LIVE_INTERP_EXEC}']), [n], [{payload!r}]))\n"
-        "result = 'ran'\n"
+        "import functools, inspect, sys\n"
+        f"mk = list(map(functools.partial, {_UNSEEN_CREATE}))[0]\n"
+        f"mk({arguments})\n"
     )
     res = sandbox_run(code, sandbox_policy={"extra_modules": "zlib"})
     assert res["status"] == "error", res
-    assert not marker.exists()
+    assert "subinterpreters are blocked" in res["message"]
 
 
 @pytest.mark.skipif(sys.version_info < (3, 13), reason="_thread.start_joinable_thread requires Python 3.13+")
-def test_subinterpreter_c_entry_thread_blocked(tmp_path: pathlib.Path) -> None:
-    marker = tmp_path / "thread_c_entry_marker.txt"
-    payload = f"open({str(marker)!r}, 'w').write('escaped')"
+def test_subinterpreter_c_entry_thread_blocked() -> None:
+    # ``iter(create, None)`` calls ``create`` again for every item; ``islice`` ends that if the guard is missing.
     code = (
-        "import pkgutil, operator, functools, _thread\n"
+        "import functools, inspect, itertools, sys, _thread\n"
         "ids = []\n"
-        "made = map(operator.call, map(pkgutil.resolve_name, ['_interpreters:create']))\n"
+        f"made = itertools.islice(next(map(iter, {_UNSEEN_CREATE}, [None])), 1)\n"
         "_thread.start_joinable_thread(functools.partial(list.extend, ids, made)).join()\n"
-        f"list(map(operator.call, map(pkgutil.resolve_name, ['_interpreters:exec']), ids, [{payload!r}]))\n"
         "result = len(ids)\n"
     )
     res = sandbox_run(code, sandbox_policy={"extra_modules": "_thread"})
     assert res["status"] == "ok", res
     assert res["result"] == 0
-    assert not marker.exists()
 
 
 def test_subinterpreter_extra_module_allows_create_and_destroy() -> None:

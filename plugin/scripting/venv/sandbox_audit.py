@@ -28,11 +28,10 @@ libraries creating an interpreter for a script are also refused) and blocks ``_t
 ``DANGEROUS_MODULES``).
 
 Not covered by this hook:
-- subinterpreters created outside the wrapped ``create`` functions: a script that resolves names
-  itself can still undo these guards (for example by removing a ``sys.modules`` entry and
-  importing the module again, reading the real function out of the wrapper, or calling
-  ``_imp:create_builtin``), and a third-party C extension can call the C API directly;
-- direct file opens after a script rewrites the policy ``ContextVar``;
+- subinterpreters created outside the wrapped ``create`` functions: a chain of C functions that
+  starts at ``sys.modules.get``, or a library function that resolves names internally (such as the
+  factories of ``logging.config.dictConfig``), can still reach a function that undoes these guards,
+  and a third-party C extension can call the C API directly;
 - third-party or host code between the script and the primitive (e.g. ``pd.read_csv(url)``);
 - C extensions that raise no audit event (e.g. duckdb, ``_gdbm``, ``_dbm``);
 - directory listing (``os.listdir``, ``os.scandir``);
