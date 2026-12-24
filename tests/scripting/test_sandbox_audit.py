@@ -26,7 +26,7 @@ from typing import Any
 import pytest
 
 from plugin.contrib.smolagents import local_python_executor as lpe
-from plugin.scripting.sandbox import build_sandbox_policy
+from plugin.scripting.sandbox_policy import build_sandbox_policy
 from plugin.scripting.venv import sandbox_audit, venv_sandbox
 from plugin.scripting.venv.venv_sandbox import reset_sandbox_session
 from tests.scripting.sandbox_support import sandbox_run

@@ -22,7 +22,7 @@ import numpy as np
 import plugin.scripting.calc_functions as calc
 from plugin.contrib.smolagents.local_python_executor import ERRORS
 from plugin.scripting.calc_range import CalcRange
-from plugin.scripting.sandbox import build_sandbox_policy
+from plugin.scripting.sandbox_policy import build_sandbox_policy
 from plugin.scripting.venv.venv_sandbox import CellNamespace
 
 from plugin.calc.spreadsheet_import.preprocess import normalize_lo_formula_for_parse
