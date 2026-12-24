@@ -160,6 +160,9 @@ def now_aware() -> datetime.datetime:
 # vision schema filter, peer hint, and eval harness all match on this name.
 DELEGATE_SUBAGENT_TOOL = "delegate_to_subagent"
 
+# document_research tool that reads one other file (plugin/doc/document_research_specialized.py).
+READ_DELEGATE_TOOL_NAME = "research_delegate_read"
+
 # Stable script-picker origin ids in origin_map.
 SCRIPT_ORIGIN_USER = "user"
 SCRIPT_ORIGIN_DOCUMENT = "document"

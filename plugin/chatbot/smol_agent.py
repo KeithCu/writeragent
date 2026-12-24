@@ -33,6 +33,7 @@ from plugin.chatbot.sticky_reply import StickyReplyToUserTool, interpret_sticky_
 from plugin.chatbot.tool_loop_state import format_running_tool_line
 from plugin.chatbot.web_research_chat import clip_sub_agent_history, document_open_step_chat_text
 import plugin.framework.config as config
+from plugin.framework.constants import READ_DELEGATE_TOOL_NAME
 from plugin.framework.errors import (
     ToolExecutionError,
     make_tool_error,
@@ -576,7 +577,7 @@ def document_open_tool_handler(ctx: ToolContext) -> Callable[[ToolCall], None]:
     chat_append_callback = ctx.chat_append_callback
 
     def tool_call_handler(step: ToolCall) -> None:
-        if step.name == "research_delegate_read" and chat_append_callback:
+        if step.name == READ_DELEGATE_TOOL_NAME and chat_append_callback:
             chat_append_callback(
                 document_open_step_chat_text(field_from_tool_arguments(step.arguments, "path_or_name"))
             )

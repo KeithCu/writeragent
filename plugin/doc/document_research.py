@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypedDict
 import uno
 
 from plugin.embeddings.config import folder_search_enabled
-from plugin.framework.constants import HTML_WRITER_FILTER
+from plugin.framework.constants import HTML_WRITER_FILTER, READ_DELEGATE_TOOL_NAME
 from plugin.framework.doc_type import doc_type_family_label, get_document_type
 from plugin.doc.text_helpers import get_document_directory, get_document_path
 from plugin.embeddings.embeddings_fs import ALL_INDEXABLE_EXTENSIONS
@@ -49,7 +49,7 @@ DOC_RESEARCH_DISCOVERY_TOOL_NAMES = frozenset(
     {
         "research_list_nearby_files",
         "research_grep_nearby_files",
-        "research_delegate_read",
+        READ_DELEGATE_TOOL_NAME,
         "research_search_nearby_files",
     }
 )

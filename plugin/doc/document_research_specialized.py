@@ -20,6 +20,7 @@ from plugin.doc.document_research import (
     resolve_path_or_name,
 )
 from plugin.doc.specialized_catalog import FINISH_TOOL_NAME, normalize_inner_result
+from plugin.framework.constants import READ_DELEGATE_TOOL_NAME
 from plugin.framework.errors import make_tool_error, user_stopped_payload
 from plugin.framework.queue_executor import main
 from plugin.framework.send_cancellation import SendCancelled, is_cancelled
@@ -117,7 +118,7 @@ def run_inner_read_agent(parent_ctx: ToolContext, opened_model: Any, doc_type: s
 class DelegateReadDocument(ToolBase):
     """Outer document_research tool: open a sibling file and run the inner read-only sub-agent."""
 
-    name: str | None = "research_delegate_read"
+    name: str | None = READ_DELEGATE_TOOL_NAME
     description: str = (
         "Open a nearby file by path or basename (read-only, hidden) and run a read-only sub-agent "
         "with production read tools for that file type. Returns extracted data to the document_research orchestrator."
