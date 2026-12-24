@@ -21,8 +21,7 @@ from dataclasses import replace
 import logging
 from typing import Any, TypeGuard
 
-from plugin.calc.address_utils import format_address, qualify_a1, split_sheet_prefix
-from plugin.calc.bridge import CalcBridge
+from plugin.calc.address_utils import format_address
 from plugin.calc.calc_utils import FORMULA
 from plugin.calc.python.diagnostics import diagnostics_workbook_key, get_diagnostics_store
 from plugin.calc.python.editor_context_menu import install_calc_cell_context_menu
@@ -35,6 +34,7 @@ from plugin.calc.python.formula_edit import (
     format_data_binding_text,
     parse_data_binding_text,
 )
+from plugin.calc.python.formula_locator_cache import resolve_code_ref_cell
 from plugin.calc.python.geometric_recalc import after_py_cell_save
 from plugin.calc.python.xl_static_rewrite import apply_xl_static_rewrite
 from plugin.chatbot.dialogs import ask_save_discard_cancel, msgbox, msgbox_with_report
@@ -85,20 +85,6 @@ def is_follow(code_ref: str | None, code_cell: Any, cell: Any) -> TypeGuard[str]
     lets callers pass ``code_ref`` on as ``str``.
     """
     return bool(code_ref) and code_cell is not None and not _same_calc_cell(code_cell, cell)
-
-
-def _resolve_code_ref_cell(doc: Any, code_ref: str) -> Any | None:
-    """Resolve ``$A$1`` / ``Sheet.A1`` to a cell, or None if the address is bad."""
-    try:
-        sheet, rest = split_sheet_prefix(code_ref.strip())
-        bare = rest.replace("$", "").strip()
-        if not bare:
-            return None
-        addr = qualify_a1(sheet, bare) if sheet else bare
-        return CalcBridge(doc).get_cell_by_address(addr)
-    except Exception:
-        log.debug("python_editor: could not resolve code ref %r", code_ref, exc_info=True)
-        return None
 
 
 def _load_cell_editor_code(cell: Any, formulas: list[str]) -> tuple[str, PyFormula | None, str | None]:
@@ -351,8 +337,10 @@ def _open_python_cell_editor_impl(ctx: Any) -> None:
     code_ref: str | None = None
     # Follow =PY($A$1) into A1 (plain code cell). Do not quote the ref on save.
     if parsed_parts is not None and parsed_parts.code_is_ref:
-        followed = _resolve_code_ref_cell(doc, parsed_parts.code)
-        if followed is None:
+        try:
+            followed = resolve_code_ref_cell(doc, doc.getCurrentController().getActiveSheet(), parsed_parts.code)
+        except Exception:
+            log.debug("python_editor: could not resolve code ref %r", parsed_parts.code, exc_info=True)
             msgbox(ctx, product_display_name(ctx), _("Could not open the code cell {0}.").format(parsed_parts.code))
             return
         if not _same_calc_cell(followed, cell):

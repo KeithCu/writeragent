@@ -73,24 +73,16 @@ def _code_strings_match(extracted: str | None, code_str: str) -> bool:
     return ext_norm == code_norm
 
 
-def _resolve_ref_cell(sheet: Any, doc: Any | None, code_ref: str) -> Any | None:
-    try:
-        sheet_prefix, bare = split_sheet_prefix(code_ref.strip())
-        bare = bare.replace("$", "").strip()
-        if not bare:
-            return None
-        col, row = parse_address(bare)
-        target_sheet = sheet
-        if sheet_prefix and sheet.getName() != sheet_prefix:
-            if doc is None:
-                return None
-            sheets = doc.getSheets()
-            target_sheet = uno_read(lambda: sheets.getByName(sheet_prefix), None)
-            if target_sheet is None:
-                return None
-        return target_sheet.getCellByPosition(col, row)
-    except Exception:
-        return None
+def resolve_code_ref_cell(doc: Any, default_sheet: Any, code_ref: str) -> Any:
+    """The cell an unquoted ``=PY($A$1)`` / ``=PY(Sheet2.A1)`` code argument names.
+
+    A ref without a sheet prefix is on *default_sheet*. A bad address or a missing sheet raises, and so
+    does a disposed document: each caller decides what a failure means for it.
+    """
+    sheet_name, address = split_sheet_prefix(code_ref)
+    col, row = parse_address(address)
+    sheet = doc.getSheets().getByName(sheet_name) if sheet_name else default_sheet
+    return sheet.getCellByPosition(col, row)
 
 
 def is_matching_py_formula(formula: str, code_str: str, *, sheet: Any | None = None, doc: Any | None = None) -> bool:
@@ -104,10 +96,11 @@ def is_matching_py_formula(formula: str, code_str: str, *, sheet: Any | None = N
         return False
     if parsed.code_is_ref:
         if sheet is not None and parsed.code:
-            ref_cell = _resolve_ref_cell(sheet, doc, parsed.code)
-            if ref_cell is not None:
-                cell_text = uno_read(ref_cell.getString, "")
-                return _code_strings_match(cell_text, code_str)
+            try:
+                ref_cell = resolve_code_ref_cell(doc, sheet, parsed.code)
+            except Exception:
+                return False
+            return _code_strings_match(uno_read(ref_cell.getString, ""), code_str)
         return False
     return _code_strings_match(parsed.code, code_str)
 

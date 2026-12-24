@@ -30,6 +30,7 @@ from plugin.doc.text_helpers import (
     iter_elements,
     reset_properties_to_default,
     set_paragraph_background,
+    visible_portions,
 )
 from plugin.framework.errors import ToolExecutionError
 from plugin.framework.uno_context import supports_service, uno_any
@@ -358,7 +359,7 @@ def restore_host_para_props(
             # place_formulas centers a display formula's paragraph before this restore runs.
             # Treat that centering as content so it is neither reset as a stamp nor overwritten
             # by the host's ParaAdjust.
-            if "ParaAdjust" in stamped and is_display_formula_paragraph(para):
+            if "ParaAdjust" in stamped and is_display_formula_paragraph(para, visible_portions(para)):
                 explicit_uno.add("ParaAdjust")
             explicit_uno |= {_UNIT_PROPERTIES[name] for name in explicit_uno & _UNIT_PROPERTIES.keys()}
             check_names = tuple(dict.fromkeys((*target_props, *stamped)))

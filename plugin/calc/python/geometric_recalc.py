@@ -19,13 +19,14 @@ import logging
 import threading
 from typing import TYPE_CHECKING, Any, Mapping, final
 
-from plugin.calc.address_utils import local_a1, parse_local, split_sheet_prefix
+from plugin.calc.address_utils import local_a1, parse_local
 from plugin.calc.python.cell_discovery import (
     MAX_PYTHON_CELLS_FOUND,
     discover_python_cells_on_sheet,
     sheet_name_of,
 )
 from plugin.calc.python.formula_edit import PyFormula
+from plugin.calc.python.formula_locator_cache import resolve_code_ref_cell
 from plugin.calc.python.sheet_modify import ensure_sheet_modify_listener, reset_sheet_modify_runtime_for_tests
 from plugin.calc.python.workbook_state import WorkbookState
 from plugin.calc.python.geometric_recalc_core import (
@@ -240,22 +241,8 @@ def maybe_strip_geometric_eval_args(
 
 def _read_code_ref_text(doc: Any, default_sheet: Any, ref: str) -> str:
     """Cell contents of an unquoted ``=PY($A$1)`` code ref (resolved source)."""
-    sheet_name, rest = split_sheet_prefix(ref)
-    if sheet_name:
-        try:
-            sheet = doc.getSheets().getByName(sheet_name)
-        except Exception as exc:
-            if is_disposal(exc):
-                raise
-            log.warning("geometric_recalc: getByName(%s) failed", sheet_name, exc_info=True)
-            return ""
-    else:
-        sheet = default_sheet
-    cell = _cell_on_sheet(sheet, rest)
-    if cell is None:
-        return ""
     try:
-        return cell.getString()
+        return resolve_code_ref_cell(doc, default_sheet, ref).getString()
     except Exception as exc:
         if is_disposal(exc):
             raise

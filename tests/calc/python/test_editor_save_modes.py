@@ -12,7 +12,6 @@ import pytest
 
 from plugin.calc.python.editor import (
     apply_cell_save,
-    _resolve_code_ref_cell,
     editor_load_save_as_plain,
 )
 from plugin.calc.python.formula_edit import (
@@ -20,6 +19,7 @@ from plugin.calc.python.formula_edit import (
     build_editor_formula_save,
     py_code_arg_is_cell_ref,
 )
+from plugin.calc.python.formula_locator_cache import resolve_code_ref_cell
 from plugin.tests.testing_utils import CalcCellStub, CalcDocStub, CalcSheetStub
 
 
@@ -181,7 +181,7 @@ def test_follow_code_ref_save_writes_a1_keeps_formula_ref():
     assert parts is not None
     assert parts.code == "$A$1"
 
-    resolved = _resolve_code_ref_cell(doc, parts.code)
+    resolved = resolve_code_ref_cell(doc, sheet, parts.code)
     assert resolved is code_cell
 
     result = apply_cell_save(
@@ -249,7 +249,7 @@ def test_follow_plain_flag_still_sends_data_text():
     assert parts is not None
     assert parts.code == "$A$1"
 
-    resolved = _resolve_code_ref_cell(doc, parts.code)
+    resolved = resolve_code_ref_cell(doc, sheet, parts.code)
     assert resolved is code_cell
 
     result = apply_cell_save(
@@ -336,7 +336,7 @@ def _follow_save(formula, new_code, data_binding_text):
     formula_cell.setFormula(formula)
     parts = PyFormula.parse(formula_cell.getFormula())
     assert parts is not None
-    resolved = _resolve_code_ref_cell(doc, parts.code)
+    resolved = resolve_code_ref_cell(doc, formula_sheet, parts.code)
     assert resolved is not None
     result = apply_cell_save(
         doc,
@@ -387,7 +387,7 @@ def test_follow_sheet_qualified_ref_resolves(data_sheet_name, code_pos, formula_
     parts = PyFormula.parse(formula_cell.getFormula())
     assert parts is not None
     assert parts.code == code_ref
-    resolved = _resolve_code_ref_cell(doc, parts.code)
+    resolved = resolve_code_ref_cell(doc, formula_sheet, parts.code)
     assert resolved is code_cell
 
     result = apply_cell_save(
@@ -408,9 +408,10 @@ def test_follow_sheet_qualified_ref_resolves(data_sheet_name, code_pos, formula_
     assert formula.count(")") == 1
 
 
-def test_follow_missing_sheet_resolves_none():
+def test_follow_missing_sheet_raises():
     doc = CalcDocStub()
-    assert _resolve_code_ref_cell(doc, "Missing.A1") is None
+    with pytest.raises(Exception, match="Missing"):
+        resolve_code_ref_cell(doc, doc.getSheets().getByIndex(0), "Missing.A1")
 
 
 def test_follow_clear_data_rewrites_to_ref_only():
