@@ -537,19 +537,6 @@ def _patch_sandbox(module: Any) -> None:
     module._DEAL_BASENAME_LEN = 8
 
 
-def _patch_sandbox_cache(module: Any) -> None:
-    from plugin.framework.deal_shim import ascii_bounded
-
-    module._deal_sandbox_imports_ok = lambda authorized_imports: (
-        isinstance(authorized_imports, (list, tuple))
-        and len(authorized_imports) <= 4
-        and all(ascii_bounded(x, 16) for x in authorized_imports)
-    )
-    module._deal_sandbox_code_ok = lambda code: (
-        isinstance(code, str) and ascii_bounded(code, 16)
-    )
-
-
 def _patch_word_diff_split(module: Any) -> None:
     import deal
     from plugin.framework.deal_shim import str_bounded
@@ -610,7 +597,6 @@ _PATCHERS: dict[str, Callable[[Any], None]] = {
     "plugin.scripting.payload_codec": _patch_payload_codec,
     "plugin.scripting.sandbox": _patch_sandbox,
     "plugin.framework.subprocess_env": _patch_subprocess_env,
-    "plugin.scripting.sandbox_cache": _patch_sandbox_cache,
     "plugin.writer.word_diff_split": _patch_word_diff_split,
     "plugin.embeddings.embeddings_split": _patch_embeddings_split,
 }

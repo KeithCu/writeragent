@@ -6,7 +6,7 @@
 """Build target for compute_service bundle.
 
 Copies only the runtime closure required for compute_service from LibrePy,
-slims smolagents init, strips debug/logging calls, and validates bytecode compilation.
+strips debug/logging calls, and validates bytecode compilation.
 """
 
 from __future__ import annotations
@@ -23,7 +23,6 @@ if PROJECT_ROOT not in sys.path:
 
 from scripts.librepy_bundle_paths import (  # noqa: E402
     collect_librepy_plugin_paths,
-    slim_librepy_smolagents_init,
 )
 from scripts.strip_code import strip_production_code  # noqa: E402
 
@@ -43,10 +42,13 @@ COMPUTE_PLUGIN_FILES = (
     "plugin/__init__.py",
     "plugin/version.py",
     "plugin/contrib/__init__.py",
-    "plugin/contrib/smolagents/LICENSE",
-    "plugin/contrib/smolagents/__init__.py",
-    "plugin/contrib/smolagents/local_python_executor.py",
-    "plugin/contrib/smolagents/utils.py",
+    "plugin/contrib/compiled_python_executor/LICENSE",
+    "plugin/contrib/compiled_python_executor/__init__.py",
+    "plugin/contrib/compiled_python_executor/_gates.py",
+    "plugin/contrib/compiled_python_executor/_modules.py",
+    "plugin/contrib/compiled_python_executor/_validate.py",
+    "plugin/contrib/compiled_python_executor/executor.py",
+    "plugin/contrib/compiled_python_executor/policy.py",
     "plugin/doc/__init__.py",
     "plugin/framework/doc_type.py",
     "plugin/framework/__init__.py",
@@ -75,14 +77,11 @@ COMPUTE_PLUGIN_FILES = (
     "plugin/scripting/host_tool_call.py",
     "plugin/scripting/named_scripts.py",
     "plugin/scripting/payload_codec.py",
-    "plugin/scripting/sandbox_cache.py",
     "plugin/scripting/sandbox_imports.py",
-    "plugin/scripting/sandbox_policy.py",
     "plugin/scripting/session_key.py",
     "plugin/scripting/vba.py",  # functions translated from VBA import it
     "plugin/scripting/venv/__init__.py",
     "plugin/scripting/venv/coerce.py",
-    "plugin/scripting/venv/compiled_executor.py",
     "plugin/scripting/venv/sandbox_audit.py",
     "plugin/scripting/venv/doc_settings.py",
     "plugin/scripting/venv/number_format.py",
@@ -171,9 +170,6 @@ def assemble_compute_bundle(
         os.path.join(cs_dst, "docker-entrypoint.sh"),
     )
     count += 1
-
-    # Slim smolagents __init__.py for local_python_executor
-    slim_librepy_smolagents_init(os.path.join(dest_path, "plugin"))
 
     # Production code strip (asserts, deal decorators, thread_guard stub, etc.)
     if strip:

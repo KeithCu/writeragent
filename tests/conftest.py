@@ -234,26 +234,26 @@ def _install_sandbox_alias_authorizer_for_tests():
 
 
 @pytest.fixture(autouse=True)
-def _discard_lpe_thread_pool_timeout_between_tests():
+def _discard_thread_pool_timeout_between_tests():
     """Windows xdist: orphaned @timeout thread pools blocked workers until pytest-timeout."""
     try:
-        import plugin.contrib.smolagents.local_python_executor as lpe
+        from plugin.contrib.compiled_python_executor import _gates
     except ImportError:
         yield
         return
 
-    lpe.discard_thread_pool_timeout()
+    _gates.discard_thread_pool_timeout()
     yield
-    lpe.discard_thread_pool_timeout()
+    _gates.discard_thread_pool_timeout()
 
 
 def pytest_runtest_teardown(item, nextitem) -> None:
-    """Discard orphaned LPE timeout pools even if a fixture setup failed mid-test."""
+    """Discard orphaned timeout pools even if a fixture setup failed mid-test."""
     try:
-        import plugin.contrib.smolagents.local_python_executor as lpe
+        from plugin.contrib.compiled_python_executor import _gates
     except ImportError:
         return
-    lpe.discard_thread_pool_timeout()
+    _gates.discard_thread_pool_timeout()
 
 
 @pytest.fixture(autouse=True)

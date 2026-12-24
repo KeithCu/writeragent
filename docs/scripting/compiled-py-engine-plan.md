@@ -3,14 +3,14 @@
 Back to [NumPy in LibreOffice](../enabling_numpy_in_libreoffice.md).
 
 **Status, December 2026.** Done: the engine is
-[`compiled_executor.py`](../../plugin/scripting/venv/compiled_executor.py), and scripts, `=PY()` cells
+[`executor.py`](../../plugin/contrib/compiled_python_executor/executor.py), and scripts, `=PY()` cells
 and the compute service run on it. The AST walker it replaced is removed, and there is no setting to
 choose an engine. In this document "today" is the time before the change, when the walker ran everything.
 
 ## The idea
 
 `=PY()`, Run Python Script and the compute service run scripts through
-[`local_python_executor.py`](../../plugin/contrib/smolagents/local_python_executor.py). It walks
+`local_python_executor.py`, vendored from smolagents. It walks
 the script's syntax tree and evaluates each node in Python, and every call, attribute read and
 import is checked as the walk reaches it. That is the sandbox, and it is also why a Python loop in
 a cell runs 20 to 340 times slower than in CPython.
@@ -143,7 +143,7 @@ sets the same deadline flag, and a Python loop on that thread stops at its next 
 not change the alarm. A C call that never returns is still the host's to kill, as today.
 
 The engine is handed the request's exact float deadline rather than only the rounded integer passed
-to `lpe.timeout`, so the watchdog (delay 0) and `setitimer` fire at the request limit instead of
+to `_gates.timeout`, so the watchdog (delay 0) and `setitimer` fire at the request limit instead of
 overshooting by up to a second. The deadline stays armed when the script ends, so a thread it started stops at the same time. The
 next cell sets a new deadline for the whole process, so if one starts before that time, the thread can
 run until the new deadline. The worker also runs script code outside the script: `__deepcopy__` of an
@@ -210,7 +210,7 @@ run once per distinct callable instead of once per call.
 
 The cost is the first run of a cell the worker has not seen, about 0.3 ms today and 0.4 ms compiled
 for a six-line cell. Compiled cells are kept in a cache with the same size limit as
-[`sandbox_cache.py`](../../plugin/scripting/sandbox_cache.py).
+[`_validate.py`](../../plugin/contrib/compiled_python_executor/_validate.py).
 
 With the audit hook installed (Python 3.13, best of five): 300,000 compiled script function calls
 take 95 ms vs. 60 ms without it, 300,000 compiled method calls 136 ms vs. 99 ms, a 20,000-step
@@ -218,10 +218,12 @@ NumPy loop 18.5 ms vs. 16.4 ms, and 30,000 walker calls 224 ms vs. 207 ms.
 
 ## Where it lives
 
-`plugin/contrib` takes bug fixes only, so the engine is a new module,
-`plugin/scripting/venv/compiled_executor.py`. Sessions, init scripts, named libraries and the compute
-worker all run scripts through its `CompiledPythonExecutor` class. It imports the policy functions and
-the runtime support (`timeout`, the print container, traceback text) from the vendored file.
+The engine is `executor.py` in `plugin/contrib/compiled_python_executor`, WriterAgent's own package.
+Sessions, init scripts, named libraries and the compute worker all run scripts through its
+`CompiledPythonExecutor` class. It imports the policy functions and the runtime support (`timeout`,
+the print container, traceback text) from `_gates.py`, which derives from smolagents. The package
+imports nothing from WriterAgent: `plugin/scripting/sandbox_imports.py` installs a `Host` with
+WriterAgent's import rule, module aliases and disposal check.
 `COMPUTE_PLUGIN_FILES` in `scripts/build_compute_bundle.py` ships it to the compute service.
 
 ## Steps
@@ -242,7 +244,7 @@ Each step is one PR, stacked on the one before.
    `engine.compiled` and `PYTHON_COMPUTE_COMPILED` in the compute service, the `both_engines` test
    fixture, and about 1,740 lines of `local_python_executor.py`: `LocalPythonExecutor`,
    `evaluate_python_code`, `evaluate_ast` and every other `evaluate_*` function except
-   `evaluate_import`. The policy functions there stay, because the compiled engine calls them, and
+   `evaluate_import`. The policy functions stay (now in `_gates.py`), because the compiled engine calls them, and
    `BASE_SYNTAX` lists the node types a script may use.
 
 **When to stop.** The idea is dropped, and the module deleted, if after step 1 a timeout case

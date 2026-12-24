@@ -161,7 +161,19 @@ exclude = [
     "site-packages",
 ]
 extend-exclude = [
-    "plugin/contrib",
+    "plugin/contrib/calc_formula_parser",
+    "plugin/contrib/cdp",
+    "plugin/contrib/fstype_network",
+    "plugin/contrib/lsp",
+    "plugin/contrib/nbformat",
+    "plugin/contrib/oddcell",
+    "plugin/contrib/pooch",
+    "plugin/contrib/ppt_master",
+    "plugin/contrib/scripting",
+    "plugin/contrib/smolagents",
+    "plugin/contrib/tool_call_parsers",
+    "plugin/contrib/vec_pack",
+    "plugin/contrib/compiled_python_executor/_gates.py",
     "plugin/lib",
     "plugin/tests",
     "plugin/scripting/venv/text_analytics.py",
@@ -264,7 +276,7 @@ skips = ["B310", "B314", "B608"]
 [tool.ty.src]
 # Optional: explicitly set what to include (defaults to common patterns)
 include = ["plugin", "compute_service"]
-exclude = ["plugin/contrib", "plugin/lib", "plugin/scripting/samples", "plugin/tests", "plugin/xdl_strings.py", "tests", "plugin/scripting/venv/text_analytics.py"]
+exclude = ["plugin/contrib/calc_formula_parser", "plugin/contrib/cdp", "plugin/contrib/fstype_network", "plugin/contrib/lsp", "plugin/contrib/nbformat", "plugin/contrib/oddcell", "plugin/contrib/pooch", "plugin/contrib/ppt_master", "plugin/contrib/scripting", "plugin/contrib/smolagents", "plugin/contrib/tool_call_parsers", "plugin/contrib/vec_pack", "plugin/contrib/compiled_python_executor/_gates.py", "plugin/lib", "plugin/scripting/samples", "plugin/tests", "plugin/xdl_strings.py", "tests", "plugin/scripting/venv/text_analytics.py"]
 
 [tool.ty.rules]
 redundant-cast = "ignore"
@@ -299,7 +311,7 @@ useLibraryCodeForTypes = false
 # quant.py (like text_analytics.py) targets optional heavy deps not in the dev group; when
 # those extras are installed for QA, basedpyright type-checks against them and flags issues
 # that don't apply to the normal dev scope. Exclude it to keep the gate scope stable.
-exclude = ["plugin/contrib", "plugin/lib", "plugin/scripting/samples", "plugin/tests", "tests", "plugin/scripting/venv/text_analytics.py", "plugin/scripting/venv/quant.py"]
+exclude = ["plugin/contrib/calc_formula_parser", "plugin/contrib/cdp", "plugin/contrib/fstype_network", "plugin/contrib/lsp", "plugin/contrib/nbformat", "plugin/contrib/oddcell", "plugin/contrib/pooch", "plugin/contrib/ppt_master", "plugin/contrib/scripting", "plugin/contrib/smolagents", "plugin/contrib/tool_call_parsers", "plugin/contrib/vec_pack", "plugin/contrib/compiled_python_executor/_gates.py", "plugin/lib", "plugin/scripting/samples", "plugin/tests", "tests", "plugin/scripting/venv/text_analytics.py", "plugin/scripting/venv/quant.py"]
 reportMissingModuleSource = false
 reportMissingImports = "none"
 

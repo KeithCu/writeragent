@@ -7,7 +7,8 @@
 # (at your option) any later version.
 """Host-side spawn boundary: Flatpak and Snap detection, flatpak-spawn wrapping, and interpreter resolution.
 
-LibreHarper ships this module without smolagents, so it must not import sandbox_policy or sandbox_imports.
+LibreHarper ships this module without plugin/contrib/compiled_python_executor, so it must not import
+that package or sandbox_imports.
 """
 
 from __future__ import annotations

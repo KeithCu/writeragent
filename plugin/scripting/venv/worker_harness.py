@@ -61,7 +61,7 @@ from plugin.scripting.venv.results import DEFER_TIMEOUT_FINALIZE, error_result
 
 log = logging.getLogger("worker_harness")
 # The sandbox imports this module; sys.modules lookup avoids a second import on every request.
-_LPE_MODULE = "plugin.contrib.smolagents.local_python_executor"
+_GATES_MODULE = "plugin.contrib.compiled_python_executor._gates"
 
 
 def _clean_str(val: Any) -> str | None:
@@ -137,7 +137,7 @@ def _action_ppt_master_turn(request: dict[str, Any]) -> dict[str, Any]:
 
 
 def _action_execute(request: dict[str, Any]) -> dict[str, Any]:
-    # Lazy (weight): venv_sandbox loads the smolagents executor; importing this harness as a library
+    # Lazy (weight): venv_sandbox loads the script engine; importing this harness as a library
     # or serving only trusted actions must not
     # (test_harness_library_import_does_not_claim_or_load_sandbox).
     from plugin.scripting.venv.venv_sandbox import run_sandboxed_code
@@ -274,9 +274,9 @@ def main() -> None:
         # exception is a terminal error frame with a traceback. Only a read
         # that desyncs the stream (exchange_tool_call reading a host reply)
         # ends the loop.
-        lpe: Any = sys.modules.get(_LPE_MODULE)
-        if lpe is not None:
-            lpe.abandoned_timeout = False
+        gates: Any = sys.modules.get(_GATES_MODULE)
+        if gates is not None:
+            gates.abandoned_timeout = False
 
         try:
             defer_token = DEFER_TIMEOUT_FINALIZE.set(True)
@@ -328,12 +328,12 @@ def main() -> None:
                 log.exception("Failed to write capped error frame for request id=%s", req_id)
                 break
 
-        lpe = sys.modules.get(_LPE_MODULE)
-        if lpe is not None:
+        gates = sys.modules.get(_GATES_MODULE)
+        if gates is not None:
             # Process backstop: sets abandoned_timeout before os._exit when a pool future outlives the frame.
-            lpe.finalize_thread_pool_timeout()
-            if lpe.abandoned_timeout:
-                lpe.abandoned_timeout = False
+            gates.finalize_thread_pool_timeout()
+            if gates.abandoned_timeout:
+                gates.abandoned_timeout = False
                 os._exit(1)
 
 

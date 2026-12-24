@@ -2,7 +2,7 @@
 # Copyright (c) 2026 KeithCu (modifications and relicensing)
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Tests for sandbox_cache (parse + static validation LRU)."""
+"""Tests for _validate (parse + static validation LRU)."""
 
 from __future__ import annotations
 
@@ -14,10 +14,10 @@ from unittest.mock import patch
 
 import pytest
 
-from plugin.contrib.smolagents.local_python_executor import ALLOWED_DUNDER_ATTRIBUTES
-from plugin.contrib.smolagents.utils import BASE_BUILTIN_MODULES
-from plugin.scripting import sandbox_cache as hot_cache
-from plugin.scripting.sandbox_cache import get_hot_entry, validate_sandbox_ast
+from plugin.contrib.compiled_python_executor._gates import ALLOWED_DUNDER_ATTRIBUTES
+from plugin.contrib.compiled_python_executor._modules import BASE_BUILTIN_MODULES
+from plugin.contrib.compiled_python_executor import _validate as hot_cache
+from plugin.contrib.compiled_python_executor._validate import get_hot_entry, validate_sandbox_ast
 from tests.scripting.sandbox_support import sandbox_run
 
 
@@ -45,7 +45,7 @@ def test_different_imports_fingerprint_separate_entries() -> None:
 
 
 def test_different_blocked_policies_separate_entries() -> None:
-    from plugin.scripting.sandbox_policy import SANDBOX_BLOCKED_MODULES
+    from plugin.contrib.compiled_python_executor.policy import SANDBOX_BLOCKED_MODULES
 
     code = "result = 1"
     imports = ["math"]
@@ -106,7 +106,7 @@ def test_lru_eviction() -> None:
 def test_ast_parse_skipped_on_cache_hit() -> None:
     imports = list(BASE_BUILTIN_MODULES)
     code = "result = 40 + 2"
-    with patch("plugin.scripting.sandbox_cache.ast.parse", wraps=ast.parse) as mock_parse:
+    with patch("plugin.contrib.compiled_python_executor._validate.ast.parse", wraps=ast.parse) as mock_parse:
         get_hot_entry(code, imports)
         get_hot_entry(code, imports)
     assert mock_parse.call_count == 1
@@ -264,9 +264,8 @@ def test_null_byte_source_is_parse_error() -> None:
 
 
 def test_blocked_entries_fit_cache_key() -> None:
-    from plugin.contrib.smolagents.local_python_executor import DANGEROUS_MODULES
-    from plugin.framework.deal_shim import DEAL_MAX_TOKEN
-    from plugin.scripting.sandbox_policy import FILE_BLOCKED_MODULES, NETWORK_BLOCKED_MODULES
+    from plugin.contrib.compiled_python_executor._modules import DANGEROUS_MODULES
+    from plugin.contrib.compiled_python_executor.policy import FILE_BLOCKED_MODULES, NETWORK_BLOCKED_MODULES
     from plugin.scripting.sandbox_imports import PUBLIC_PLUGIN_IMPORTS
 
     for seq in (
@@ -279,7 +278,6 @@ def test_blocked_entries_fit_cache_key() -> None:
         for name in seq:
             assert "\0" not in name
             assert "\n" not in name
-            assert len(name) <= DEAL_MAX_TOKEN
 
 
 def test_validate_sandbox_ast_rejects_importfrom_forbidden_dunder() -> None:
@@ -337,7 +335,7 @@ def test_sandbox_ast_validation_denylist_table() -> None:
 
 
 def test_all_ast_stmt_and_expr_subclasses_covered() -> None:
-    from plugin.contrib.smolagents.local_python_executor import BASE_SYNTAX
+    from plugin.contrib.compiled_python_executor._gates import BASE_SYNTAX
 
     def get_subclasses(cls: type[ast.AST]) -> set[type[ast.AST]]:
         subclasses: set[type[ast.AST]] = set()
@@ -412,7 +410,7 @@ def test_validate_sandbox_ast_allowed_attributes(attr: str) -> None:
 
 def test_import_failure_messages_short_and_hide_blocklist():
     """Import failure messages must not dump the whole blocklist or expose duckdb."""
-    from plugin.scripting.sandbox_policy import SANDBOX_BLOCKED_MODULES
+    from plugin.contrib.compiled_python_executor.policy import SANDBOX_BLOCKED_MODULES
 
     allowed = ["math", "duckdb", "duckdb.*"]
 
@@ -466,7 +464,7 @@ def test_blocked_statement_context_uses_python_physical_lines() -> None:
 
 
 def test_rejection_lineno_preserves_header_across_non_lf_separators() -> None:
-    from plugin.scripting.sandbox_cache import rejection_lineno
+    from plugin.contrib.compiled_python_executor._validate import rejection_lineno
 
     for sep in ("\f", "\x85", "\u2028"):
         assert rejection_lineno(f"Forbidden{sep}name on line 4.\ncode") == 4

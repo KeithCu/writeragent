@@ -190,48 +190,15 @@ LIBREPY_PLUGIN_FILES: tuple[str, ...] = (
     "plugin/framework/client/request_controls.py",
     "plugin/framework/client/provider_detection.py",
     "plugin/contrib/__init__.py",
-    "plugin/contrib/smolagents/LICENSE",
-    "plugin/contrib/smolagents/__init__.py",
-    "plugin/contrib/smolagents/local_python_executor.py",
-    "plugin/contrib/smolagents/utils.py",
+    "plugin/contrib/compiled_python_executor/LICENSE",
+    "plugin/contrib/compiled_python_executor/__init__.py",
+    "plugin/contrib/compiled_python_executor/_gates.py",
+    "plugin/contrib/compiled_python_executor/_modules.py",
+    "plugin/contrib/compiled_python_executor/_validate.py",
+    "plugin/contrib/compiled_python_executor/executor.py",
+    "plugin/contrib/compiled_python_executor/policy.py",
     "plugin/contrib/vec_pack/__init__.py",
 )
-
-LIBREPY_SMOLAGENTS_EXCLUDE = frozenset(
-    {
-        "agents.py",
-        "models.py",
-        "memory.py",
-        "default_tools.py",
-        "remote_executors.py",
-        "cli.py",
-        "monitoring.py",
-        "gradio_ui.py",
-        "prompts",
-        "vision",
-        # Tool type is unused at runtime in local_python_executor (dict only).
-        "tools.py",
-        "agent_types.py",
-        "tool_validation.py",
-        "_function_type_hints_utils.py",
-    }
-)
-
-# Venv worker imports local_python_executor only; full __init__.py star-imports excluded modules.
-LIBREPY_SMOLAGENTS_INIT = '''\
-"""Slim smolagents package init for LibrePy (venv worker needs local_python_executor only)."""
-
-__version__ = "1.25.0.dev0"
-'''
-
-
-def slim_librepy_smolagents_init(bundle_plugin_dir: str) -> None:
-    """Replace vendored smolagents __init__.py so excluded modules are not imported."""
-    init_path = os.path.join(bundle_plugin_dir, "contrib", "smolagents", "__init__.py")
-    if not os.path.isfile(init_path):
-        raise FileNotFoundError("LibrePy bundle missing smolagents __init__: %s" % init_path)
-    with open(init_path, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(LIBREPY_SMOLAGENTS_INIT)
 
 
 def iter_librepy_vendor_packages(vendor_dir: str) -> list[str]:
@@ -294,10 +261,6 @@ def collect_librepy_plugin_paths(base_dir: str) -> list[str]:
                 rel = _norm(os.path.relpath(filepath, base_dir))
                 if _is_excluded(os.path.relpath(filepath, full_dir), excludes):
                     continue
-                if rel.startswith("plugin/contrib/smolagents/"):
-                    name = os.path.basename(rel)
-                    if name in LIBREPY_SMOLAGENTS_EXCLUDE:
-                        continue
                 found.add(rel)
 
     missing = [p for p in LIBREPY_PLUGIN_FILES if p not in found]

@@ -93,9 +93,9 @@ def test_alias_importer_resolves_allowlisted_module_via_mock():
 
 
 def test_executor_refuses_aliased_config_and_llm_client():
-    from plugin.contrib.smolagents.local_python_executor import InterpreterError
+    from plugin.contrib.compiled_python_executor._gates import InterpreterError
+    from plugin.contrib.compiled_python_executor.executor import CompiledPythonExecutor
     from plugin.scripting.sandbox_imports import PUBLIC_PLUGIN_IMPORTS
-    from plugin.scripting.venv.compiled_executor import CompiledPythonExecutor
 
     # Explicit "writeragent" keeps matches_prefix's exact-only root case covered.
     executor = CompiledPythonExecutor(additional_authorized_imports=[*sorted(PUBLIC_PLUGIN_IMPORTS), "writeragent"])

@@ -19,8 +19,9 @@ import pytest
 
 from plugin.framework.ipc import read_pickle_frame, write_pickle_frame
 from plugin.scripting.payload_codec import find_image_payloads, host_unpack_data, is_image_payload
-from plugin.scripting.sandbox_policy import build_sandbox_policy
-from plugin.scripting.venv import compiled_executor, venv_sandbox as vs
+from plugin.contrib.compiled_python_executor.policy import build_sandbox_policy
+from plugin.contrib.compiled_python_executor import executor as engine
+from plugin.scripting.venv import venv_sandbox as vs
 from plugin.scripting.venv.venv_sandbox import (
     reset_sandbox_session,
     serialize_result,
@@ -32,20 +33,20 @@ from tests.scripting.sandbox_support import refuse_sigalrm, sandbox_run
 def _reset_abandoned_timeout() -> Any:
     # Tip: ensure abandoned_timeout does not leak across sandbox tests.
     try:
-        import plugin.contrib.smolagents.local_python_executor as lpe
+        from plugin.contrib.compiled_python_executor import _gates
 
-        lpe.abandoned_timeout = False
-        lpe.discard_thread_pool_timeout()
+        _gates.abandoned_timeout = False
+        _gates.discard_thread_pool_timeout()
     except ImportError:
         pass
     try:
         yield
     finally:
         try:
-            import plugin.contrib.smolagents.local_python_executor as lpe
+            from plugin.contrib.compiled_python_executor import _gates
 
-            lpe.abandoned_timeout = False
-            lpe.discard_thread_pool_timeout()
+            _gates.abandoned_timeout = False
+            _gates.discard_thread_pool_timeout()
         except ImportError:
             pass
 
@@ -700,7 +701,7 @@ def test_isolated_init_lru_evicts_oldest_and_refreshes_on_reuse(
 
 
 def test_harness_calls_exit_on_abandoned_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
-    import plugin.contrib.smolagents.local_python_executor as lpe
+    from plugin.contrib.compiled_python_executor import _gates
     from plugin.framework.ipc import pack_pickle_frame, read_pickle_frame
     import plugin.scripting.venv.worker_harness as harness
 
@@ -717,7 +718,7 @@ def test_harness_calls_exit_on_abandoned_timeout(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(harness, "claim_ipc_channel", lambda: stdout)
 
     def _simulate_timeout(*args, **kwargs):
-        lpe.abandoned_timeout = True
+        _gates.abandoned_timeout = True
         return {"status": "error", "message": "Code execution exceeded the maximum execution time"}
 
     monkeypatch.setattr(harness, "_handle_request", _simulate_timeout)
@@ -725,7 +726,7 @@ def test_harness_calls_exit_on_abandoned_timeout(monkeypatch: pytest.MonkeyPatch
     try:
         harness.main()
     finally:
-        lpe.abandoned_timeout = False
+        _gates.abandoned_timeout = False
         from plugin.scripting.host_tool_call import set_process_role
 
         # main() sets the process role to worker; put it back so later tests run as host.
@@ -748,7 +749,7 @@ def test_harness_writes_execution_timeout_before_finalizing_thread_pool(
 ) -> None:
     """Thread-pool fallback (Windows / non-main thread) must write EXECUTION_TIMEOUT before draining."""
     import time
-    import plugin.contrib.smolagents.local_python_executor as lpe
+    from plugin.contrib.compiled_python_executor import _gates
     from plugin.framework.ipc import pack_pickle_frame, read_pickle_frame
     import plugin.scripting.venv.worker_harness as harness
 
@@ -788,7 +789,7 @@ def test_harness_writes_execution_timeout_before_finalizing_thread_pool(
     try:
         harness.main()
     finally:
-        lpe.discard_thread_pool_timeout()
+        _gates.discard_thread_pool_timeout()
         from plugin.scripting.host_tool_call import set_process_role
 
         set_process_role(None)
@@ -796,7 +797,7 @@ def test_harness_writes_execution_timeout_before_finalizing_thread_pool(
     assert write_elapsed is not None
     assert write_elapsed < 1.4
     assert exit_calls == []
-    assert lpe._pending_timeout_future is None
+    assert _gates._pending_timeout_future is None
     stdout.seek(0)
     ready = read_pickle_frame(stdout, require_dict=True)
     assert ready is not None and ready.get("status") == "ready"
@@ -819,7 +820,7 @@ def test_harness_survives_worker_error_after_thread_pool_timeout(
     monkeypatch: pytest.MonkeyPatch,
     code: str,
 ) -> None:
-    import plugin.contrib.smolagents.local_python_executor as lpe
+    from plugin.contrib.compiled_python_executor import _gates
     from plugin.framework.ipc import pack_pickle_frame, read_pickle_frame
     import plugin.scripting.venv.worker_harness as harness
 
@@ -853,7 +854,7 @@ def test_harness_survives_worker_error_after_thread_pool_timeout(
     try:
         harness.main()
     finally:
-        lpe.discard_thread_pool_timeout()
+        _gates.discard_thread_pool_timeout()
         from plugin.scripting.host_tool_call import set_process_role
 
         set_process_role(None)
@@ -878,7 +879,7 @@ def test_harness_survives_worker_error_after_thread_pool_timeout(
 
 
 def test_stdio_loop_calls_exit_on_abandoned_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
-    import plugin.contrib.smolagents.local_python_executor as lpe
+    from plugin.contrib.compiled_python_executor import _gates
     from plugin.framework.ipc import pack_pickle_frame, read_pickle_frame
     # compute_service/ is not in the OXT bundle that release_verify tests.
     ws = pytest.importorskip("compute_service.worker_stdio")
@@ -898,13 +899,13 @@ def test_stdio_loop_calls_exit_on_abandoned_timeout(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(ws, "claim_ipc_channel", lambda: stdout)
 
     def _handler(req):
-        lpe.abandoned_timeout = True
+        _gates.abandoned_timeout = True
         return {"id": req.get("id"), "status": "error", "error": "timeout"}
 
     try:
         ws.run_worker_stdio_loop(_handler)
     finally:
-        lpe.abandoned_timeout = False
+        _gates.abandoned_timeout = False
 
     assert exit_calls == [1]
     stdout.seek(0)
@@ -1716,7 +1717,7 @@ def test_deepcopy_of_an_init_value_works_after_an_earlier_deadline(fresh_sandbox
         return sandbox_run("c.n", init_script=init, init_session_id="calc:deepcopy-idle:init")
 
     assert run().get("result") == 2
-    compiled_executor._RUN.expire()  # what the watchdog does when the deadline of an ended run passes
+    engine._RUN.expire()  # what the watchdog does when the deadline of an ended run passes
     assert run().get("result") == 2
 
 
@@ -2511,7 +2512,7 @@ def test_multiline_runtime_error_keeps_full_message() -> None:
 
 
 def test_sync_custom_tools_replaces_redefined_helper_but_not_injected() -> None:
-    from plugin.scripting.sandbox_policy import build_sandbox_policy
+    from plugin.contrib.compiled_python_executor.policy import build_sandbox_policy
     from plugin.scripting.venv.venv_sandbox import _new_executor, _sync_custom_tools
 
     executor = _new_executor(build_sandbox_policy())

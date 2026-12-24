@@ -46,7 +46,9 @@ def test_filter_files_for_tool_reads_real_configs_and_existing_py(tmp_path: Path
         "plugin/main.py",
         "plugin/with spaces/mod.py",
         "compute_service/server.py",
-        "plugin/contrib/vendor.py",
+        "plugin/contrib/smolagents/vendor.py",
+        "plugin/contrib/compiled_python_executor/executor.py",
+        "plugin/contrib/compiled_python_executor/_gates.py",
         "plugin/lib/pkg.py",
         "plugin/tests/test_helper.py",
         "plugin/scripting/venv/text_analytics.py",
@@ -61,6 +63,7 @@ def test_filter_files_for_tool_reads_real_configs_and_existing_py(tmp_path: Path
 
     assert ti.filter_files_for_tool("basedpyright", candidates, tmp_path) == [
         "compute_service/server.py",
+        "plugin/contrib/compiled_python_executor/executor.py",
         "plugin/main.py",
         "plugin/with spaces/mod.py",
     ]

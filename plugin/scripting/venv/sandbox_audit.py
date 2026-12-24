@@ -7,14 +7,14 @@
 # (at your option) any later version.
 """Process-wide ``sys.addaudithook`` backstop for the Python sandbox.
 
-The per-callable gates in ``local_python_executor`` only see the callable the script holds, so
+The per-callable gates in ``_gates`` only see the callable the script holds, so
 standard-library wrappers that call ``open``, ``subprocess.Popen``, ``socket`` or ``ctypes``
 internally reach the OS unless an audit hook watches the underlying events.
 
 Asker rule: for a mapped event, walk outward from the event skipping transparent frames
 (standard-library files and pseudo-files such as ``<frozen importlib._bootstrap>``). The first
-other frame decides: a script code object (``compiled_executor.is_script_code``), the engine
-module or ``local_python_executor`` (its policy functions) means the script asked; site-packages
+other frame decides: a script code object (``executor.is_script_code``), the engine
+module ``executor`` or ``_gates`` (its policy functions) means the script asked; site-packages
 or host ``plugin.*`` code means that caller asked and the event is allowed. If the whole stack is
 transparent, the owning thread decides (a thread born during a run or started by the script vs. a
 host thread that pre-dated the window). A thread the script owns is always judged by the grants of
@@ -64,11 +64,11 @@ import weakref
 import zoneinfo
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from plugin.contrib.smolagents import local_python_executor as lpe
-from plugin.scripting.venv import compiled_executor
+from plugin.contrib.compiled_python_executor import _gates
+from plugin.contrib.compiled_python_executor.executor import evaluate, is_script_code
 
 if TYPE_CHECKING:
-    from plugin.scripting.sandbox_policy import SandboxPolicy
+    from plugin.contrib.compiled_python_executor.policy import SandboxPolicy
 
 _FILES, _PROCESS, _NETWORK, _CTYPES, _THREAD, _AUDIT = range(6)
 _EVENT_KIND: dict[str, int] = {
@@ -155,10 +155,10 @@ _SITE_ROOTS = tuple(os.path.join(p, "") for p in sys.path if "site-packages" in 
 # probes each file (Lib/zoneinfo/_tzpath.py, valid_key); Cython has no frame of its own, so these
 # opens reach the script frame. Snapshotted at import so zoneinfo.reset_tzpath cannot widen the list.
 _READABLE_ROOTS = (_STDLIB_DIR, *_SITE_ROOTS, *(os.path.join(p, "") for p in zoneinfo.TZPATH))
-# The policy functions of local_python_executor (lpe) run on the script's behalf, between the script
+# The policy functions of _gates run on the script's behalf, between the script
 # frame and the event: evaluate_import, and the wrappers _maybe_wrap_callable puts around a library
-# call. Their frames count as the script asking; without lpe here they would pass as host code.
-_ENGINE_FILES = frozenset({lpe.check_safer_result.__code__.co_filename, compiled_executor.evaluate.__code__.co_filename})
+# call. Their frames count as the script asking; without _gates here they would pass as host code.
+_ENGINE_FILES = frozenset({_gates.check_safer_result.__code__.co_filename, evaluate.__code__.co_filename})
 _IMPORT_FILE = "<frozen importlib._bootstrap>"
 # socket._fallback_socketpair binds and connects on loopback to build a pair, and asyncio event loops need one (Lib/socket.py).
 _SOCKET_FILE = _STDLIB_DIR + "socket.py"
@@ -278,7 +278,7 @@ def _hook(event: str, args: tuple[Any, ...], _kind: Any = _EVENT_KIND.get) -> No
     while frame is not None:
         code = frame.f_code
         filename = code.co_filename
-        if filename in _ENGINE_FILES or compiled_executor.is_script_code(code):
+        if filename in _ENGINE_FILES or is_script_code(code):
             break
         if not _is_transparent(filename):
             return
@@ -298,7 +298,7 @@ def _hook(event: str, args: tuple[Any, ...], _kind: Any = _EVENT_KIND.get) -> No
         return
     if kind == _FILES:
         # wrappers == 0: a direct call from the script is decided by the gates. NumPy's C file
-        # functions open through the calling frame (compiled_executor._from_this_frame), so the
+        # functions open through the calling frame (executor._from_this_frame), so the
         # hook cannot tell them from io.open.
         # importing: importing an allowed module reads .py and .pyc files.
         # int first arg: subprocess.Popen.__init__ wraps its pipe descriptors with io.open(fd) (Lib/subprocess.py).

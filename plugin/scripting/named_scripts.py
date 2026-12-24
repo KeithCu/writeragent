@@ -29,7 +29,7 @@ from plugin.scripting import host_tool_call, writeragent_namespace
 from plugin.scripting.host_tool_call import call_host_tool
 
 if TYPE_CHECKING:
-    from plugin.scripting.venv.compiled_executor import CompiledPythonExecutor
+    from plugin.contrib.compiled_python_executor.executor import CompiledPythonExecutor
 
 log = logging.getLogger(__name__)
 

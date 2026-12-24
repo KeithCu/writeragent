@@ -40,7 +40,6 @@ from scripts.build_oxt import (  # noqa: E402
 from scripts.librepy_bundle_paths import (  # noqa: E402
     LIBREPY_VENDOR_PACKAGES,
     collect_librepy_plugin_paths,
-    slim_librepy_smolagents_init,
 )
 from scripts.manifest_registry import patch_description_xml  # noqa: E402
 
@@ -102,7 +101,7 @@ _REQUIRED_RUNTIME = (
     "plugin/calc/python/addin_librepy.py",
     "plugin/calc/python/workbook_lifecycle.py",
     "plugin/scripting/venv_worker.py",
-    "plugin/contrib/smolagents/LICENSE",
+    "plugin/contrib/compiled_python_executor/LICENSE",
     "XPythonFunction.rdb",
     "Jobs.xcu",
     "ProtocolHandler.xcu",
@@ -181,8 +180,7 @@ def librepy_include_paths(base_dir: str, *, include_locales: bool = True) -> lis
 def iter_librepy_archive_entries(base_dir: str, *, with_tests: bool = False) -> list[str]:
     """Remapped OXT archive paths for source files the assembler would copy.
 
-    Does not include vendor copies, rewritten ``plugin/_manifest.py``, or the
-    slimmed smolagents ``__init__.py`` (those are created during assembly).
+    Does not include vendor copies or the rewritten ``plugin/_manifest.py`` (those are created during assembly).
     Missing generated dialogs/locales are skipped the same way ``collect_files`` skips them.
     """
     include = librepy_include_paths(base_dir, include_locales=True)
@@ -200,7 +198,6 @@ def stage_librepy_plugin_tree(base_dir: str, dest_dir: str) -> None:
         dst = os.path.join(dest_dir, rel)
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         shutil.copy2(src, dst)
-    slim_librepy_smolagents_init(os.path.join(dest_dir, "plugin"))
 
 
 def librepy_manifest_cmd(base_dir: str) -> list[str]:
@@ -380,9 +377,6 @@ def assemble_librepy_bundle(
 
     if strip and not with_tests:
         strip_production_code(bundle_path, dry_run=False)
-
-    slim_librepy_smolagents_init(os.path.join(bundle_path, "plugin"))
-    print("  Slimmed plugin/contrib/smolagents/__init__.py for venv worker")
 
     # Verify stripped Python files compile cleanly before packaging
     if not compileall.compile_dir(bundle_path, quiet=1):

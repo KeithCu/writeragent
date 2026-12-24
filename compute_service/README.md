@@ -469,7 +469,7 @@ Key file permissions: readable only by the service user (e.g. mode `0400`). `./c
 
 ### Production / Collabora Online
 
-coolwsd is the only hop that should reach this process. Bind loopback, set the same Bearer secret as `security.python_compute.api_key`, and do **not** mount a host venv or docker.sock. The smolagents local executor is not a hard sandbox boundary (`sandbox.py`: C extensions in pandas, numpy, PIL, and matplotlib can perform file I/O). Run the container only on loopback or a private network reachable only by coolwsd. Always set the API key: the container binds `0.0.0.0` and refuses to start without an API key configured.
+coolwsd is the only hop that should reach this process. Bind loopback, set the same Bearer secret as `security.python_compute.api_key`, and do **not** mount a host venv or docker.sock. The script engine (`plugin/contrib/compiled_python_executor`) is not a hard sandbox boundary (`sandbox.py`: C extensions in pandas, numpy, PIL, and matplotlib can perform file I/O). Run the container only on loopback or a private network reachable only by coolwsd. Always set the API key: the container binds `0.0.0.0` and refuses to start without an API key configured.
 
 The AST sandbox allowlist is wider than the wheels installed in the container image: `import pint`, `import PIL`, `import statsmodels`, `import seaborn`, `import networkx` and `import openpyxl` work. The viz, symbolic, units, and quant facades and their venv modules ship in the bundle (`trusted_dispatch` and `sheet_layout` ship with them); `calc` (the `calc_functions` facade) and `duckdb_sql` stay out. `import duckdb` is allowlisted in the sandbox but duckdb is not installed in the image (`session_duckdb` is absent with `duckdb_sql.py` excluded).
 

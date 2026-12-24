@@ -12,10 +12,10 @@ from typing import Any
 
 import pytest
 
-from plugin.contrib.smolagents import local_python_executor as lpe
-from plugin.contrib.smolagents.local_python_executor import InterpreterError
-from plugin.scripting.venv import compiled_executor
-from plugin.scripting.venv.compiled_executor import CompiledPythonExecutor
+from plugin.contrib.compiled_python_executor import _gates, policy
+from plugin.contrib.compiled_python_executor._gates import InterpreterError
+from plugin.contrib.compiled_python_executor import executor as engine
+from plugin.contrib.compiled_python_executor.executor import CompiledPythonExecutor
 from tests.scripting.sandbox_support import refuse_sigalrm
 
 _MIXED_GRID = [
@@ -39,7 +39,7 @@ def _norm_path_for_compare(path: str) -> str:
 
 
 def test_is_path_metadata_callable_accepts_windows_ntpath_names():
-    from plugin.contrib.smolagents.local_python_executor import _is_path_metadata_callable
+    from plugin.contrib.compiled_python_executor._gates import _is_path_metadata_callable
 
     assert _is_path_metadata_callable("ntpath", "_path_exists")
     assert _is_path_metadata_callable("ntpath", "_path_isfile")
@@ -49,7 +49,7 @@ def test_is_path_metadata_callable_accepts_windows_ntpath_names():
 
 def test_os_path_metadata_allowed_without_files_sandbox_flag():
     import os.path
-    from plugin.contrib.smolagents.local_python_executor import (
+    from plugin.contrib.compiled_python_executor._gates import (
         SANDBOX_POLICY_CONTEXT,
         _check_dangerous_value,
         _get_os_path_metadata_ids,
@@ -75,18 +75,18 @@ def test_os_path_metadata_allowed_without_files_sandbox_flag():
 @pytest.fixture(autouse=True)
 def _reset_abandoned_timeout() -> Any:
     # Tip: reset abandoned_timeout before and after each test so thread fallback timeouts do not leak.
-    import plugin.contrib.smolagents.local_python_executor as lpe
+    from plugin.contrib.compiled_python_executor import _gates
 
-    lpe.abandoned_timeout = False
-    lpe.discard_thread_pool_timeout()
+    _gates.abandoned_timeout = False
+    _gates.discard_thread_pool_timeout()
     try:
         yield
     finally:
-        lpe.abandoned_timeout = False
-        lpe.discard_thread_pool_timeout()
+        _gates.abandoned_timeout = False
+        _gates.discard_thread_pool_timeout()
 
 
-def test_nested_generatorexp_via_local_python_executor():
+def test_nested_generatorexp_via_executor():
     """=PYTHON() path: sum(nested genexp) after send_tools merges builtins."""
     executor = CompiledPythonExecutor(additional_authorized_imports=[])
     executor.send_tools({})
@@ -239,14 +239,6 @@ def test_executor_allows_repr_builtin():
     executor = _executor_with_dummy_version()
     executor("result = repr([1, 'a'])")
     assert executor.state["result"] == "[1, 'a']"
-
-
-def test_local_python_executor_does_not_import_tools():
-    """LibrePy ships LPE without the smolagents Tool chain."""
-    import plugin.contrib.smolagents.local_python_executor as lpe
-    from tests.harness.import_guards import assert_no_toplevel_import
-
-    assert_no_toplevel_import(lpe, {"tools"})
 
 
 def test_direct_import_os_still_forbidden():
@@ -454,7 +446,7 @@ def test_with_target_unpacking():
 
 
 def test_timeout_raises_execution_timeout_error_and_not_caught_by_user_except():
-    from plugin.contrib.smolagents.local_python_executor import ExecutionTimeoutError
+    from plugin.contrib.compiled_python_executor._gates import ExecutionTimeoutError
 
     executor = CompiledPythonExecutor(additional_authorized_imports=["time"])
     executor.send_tools({})
@@ -742,7 +734,7 @@ def test_import_tool_guards():
 
 
 def test_relative_import_rejected():
-    from plugin.contrib.smolagents.local_python_executor import evaluate_import
+    from plugin.contrib.compiled_python_executor._gates import evaluate_import
 
     # Calling evaluate_import on relative node raises InterpreterError, not AttributeError
     node = ast.parse("from . import x").body[0]
@@ -1283,7 +1275,7 @@ except TypeError:
 def test_slice9_timeout_validation_and_unwinding():
     import time
     from concurrent.futures import ThreadPoolExecutor as TPE
-    from plugin.contrib.smolagents.local_python_executor import (
+    from plugin.contrib.compiled_python_executor._gates import (
         ExecutionTimeoutError,
         timeout,
     )
@@ -1315,7 +1307,7 @@ def test_slice9_timeout_validation_and_unwinding():
             slow()
         return time.monotonic() - t0
 
-    import plugin.contrib.smolagents.local_python_executor as lpe
+    from plugin.contrib.compiled_python_executor import _gates
     try:
         with TPE(max_workers=1) as pool:
             future = pool.submit(worker)
@@ -1323,7 +1315,7 @@ def test_slice9_timeout_validation_and_unwinding():
         # Thread fallback raises at timeout_seconds without waiting for the 2.5s sleep.
         assert elapsed < 2.35
     finally:
-        lpe.abandoned_timeout = False
+        _gates.abandoned_timeout = False
 
     # 3. Outer timeout(2) with inner timeout(1) finishing immediately, outer sleeps
     @timeout(2)
@@ -1360,7 +1352,7 @@ def test_slice9_timeout_validation_and_unwinding():
 def test_timeout_restores_handler_when_alarm_arming_fails(monkeypatch):
     import signal
 
-    from plugin.contrib.smolagents.local_python_executor import timeout
+    from plugin.contrib.compiled_python_executor._gates import timeout
 
     original = signal.getsignal(signal.SIGALRM)
 
@@ -1379,7 +1371,7 @@ def test_timeout_restores_handler_when_alarm_arming_fails(monkeypatch):
 
 
 def test_slice10_import_authorized_default_and_alias():
-    from plugin.contrib.smolagents.local_python_executor import check_import_authorized
+    from plugin.contrib.compiled_python_executor._gates import check_import_authorized
     from plugin.scripting.sandbox_imports import import_authorized
 
     # Empty string returns False
@@ -1422,7 +1414,7 @@ def test_b3_parent_module_rejected_when_only_child_is_extra():
     and plugin.scripting must be REJECTED by the runtime import checker
     (check_import_authorized -> import_authorized), while plugin.scripting.viz is ACCEPTED.
     """
-    from plugin.contrib.smolagents.local_python_executor import check_import_authorized
+    from plugin.contrib.compiled_python_executor._gates import check_import_authorized
     from plugin.scripting.sandbox_imports import import_authorized
 
     extras = ["plugin.scripting.viz"]
@@ -1863,10 +1855,10 @@ except Exception as result:
 def test_timeout_fallback_drains_short_sleep_without_abandon(monkeypatch: pytest.MonkeyPatch):
     # Tip: thread-pool fallback waits for the worker thread to finish before abandoning.
     import time
-    import plugin.contrib.smolagents.local_python_executor as lpe
-    from plugin.contrib.smolagents.local_python_executor import ExecutionTimeoutError
+    from plugin.contrib.compiled_python_executor import _gates
+    from plugin.contrib.compiled_python_executor._gates import ExecutionTimeoutError
 
-    lpe.abandoned_timeout = False
+    _gates.abandoned_timeout = False
 
     refuse_sigalrm(monkeypatch)
 
@@ -1883,22 +1875,21 @@ def test_timeout_fallback_drains_short_sleep_without_abandon(monkeypatch: pytest
         with pytest.raises(ExecutionTimeoutError):
             executor("x = slow_call()")
 
-        assert lpe.abandoned_timeout is False
+        assert _gates.abandoned_timeout is False
         assert executor.state["x"] == 1
     finally:
-        lpe.abandoned_timeout = False
+        _gates.abandoned_timeout = False
 
 
 def test_timeout_fallback_sets_abandoned_timeout_when_thread_stuck(monkeypatch: pytest.MonkeyPatch):
     import threading
-    import plugin.contrib.smolagents.local_python_executor as lpe
-    from plugin.contrib.smolagents.local_python_executor import ExecutionTimeoutError
+    from plugin.contrib.compiled_python_executor import _gates
+    from plugin.contrib.compiled_python_executor._gates import ExecutionTimeoutError
 
-    lpe.abandoned_timeout = False
+    _gates.abandoned_timeout = False
     release = threading.Event()
 
     refuse_sigalrm(monkeypatch)
-
     executor = CompiledPythonExecutor(additional_authorized_imports=[], timeout_seconds=1)
     executor.send_tools({})
 
@@ -1914,13 +1905,13 @@ def test_timeout_fallback_sets_abandoned_timeout_when_thread_stuck(monkeypatch: 
         with pytest.raises(ExecutionTimeoutError):
             executor("x = slow_call()")
 
-        assert lpe.abandoned_timeout is True
+        assert _gates.abandoned_timeout is True
     finally:
         release.set()
         # The engine refuses new scripts until this thread has ended the abandoned run.
         for worker in workers:
             worker.join(timeout=10)
-        lpe.abandoned_timeout = False
+        _gates.abandoned_timeout = False
     assert executor("1 + 1").output == 2
 
 
@@ -1928,10 +1919,10 @@ def test_timeout_fallback_sets_abandoned_timeout_when_thread_stuck(monkeypatch: 
 def test_sigalrm_timeout_leaves_abandoned_flag_clear():
     # Tip: normal SIGALRM path unwinds on the same thread without setting abandoned_timeout.
     import time
-    import plugin.contrib.smolagents.local_python_executor as lpe
-    from plugin.contrib.smolagents.local_python_executor import ExecutionTimeoutError
+    from plugin.contrib.compiled_python_executor import _gates
+    from plugin.contrib.compiled_python_executor._gates import ExecutionTimeoutError
 
-    lpe.abandoned_timeout = False
+    _gates.abandoned_timeout = False
     executor = CompiledPythonExecutor(additional_authorized_imports=[], timeout_seconds=1)
     executor.send_tools({})
     executor.send_variables({"sleep": time.sleep})
@@ -1939,7 +1930,7 @@ def test_sigalrm_timeout_leaves_abandoned_flag_clear():
     with pytest.raises(ExecutionTimeoutError):
         executor("sleep(2.5)")
 
-    assert lpe.abandoned_timeout is False
+    assert _gates.abandoned_timeout is False
 
 
 def test_snippets_match_exec():
@@ -2096,7 +2087,7 @@ r5 = operator.methodcaller("upper")("hello")
     assert executor.state["r5"] == "HELLO"
 
     # Tip: cache one wrapper per raw module to avoid unbounded growth across executors.
-    from plugin.contrib.smolagents.local_python_executor import get_safe_module
+    from plugin.contrib.compiled_python_executor._gates import get_safe_module
     import operator
     list_a = ["operator"]
     list_b = ["operator"]
@@ -2112,7 +2103,7 @@ def test_operator_wrapper_policy_not_shared_between_sessions():
 
     import operator
 
-    from plugin.contrib.smolagents.local_python_executor import get_safe_module
+    from plugin.contrib.compiled_python_executor._gates import get_safe_module
 
     holder = SimpleNamespace(value=ModuleType("pickle"))
     first = get_safe_module(operator, [])
@@ -2258,7 +2249,7 @@ def test_numpy_pickle_policy_enforcement(monkeypatch):
 def test_pandas_eval_and_query_see_no_host_names(monkeypatch, expression):
     """pandas takes names from a frame of its caller, which is the executor's or its own and not the script's."""
     pytest.importorskip("pandas")
-    monkeypatch.setattr(lpe, "host_name", 5, raising=False)
+    monkeypatch.setattr(_gates, "host_name", 5, raising=False)
     executor = CompiledPythonExecutor(["pandas"])
     executor.send_tools({})
     with pytest.raises(InterpreterError, match="host_name' is not defined"):
@@ -2456,7 +2447,7 @@ def test_stable_tool_wrappers_and_safety_checks():
     assert executor.state["res_comp"] == [0, 2, 4, 6, 8, 10, 12, 14, 16, 18]
 
 
-def test_local_python_executor_empty_context():
+def test_gates_empty_context():
     import socket as _real_socket
 
     # No extras blocks socket:
@@ -2494,8 +2485,8 @@ def test_local_python_executor_empty_context():
     assert executor_default.state["has_sys"] is False
 
 
-def test_local_python_executor_network_relax():
-    from plugin.contrib.smolagents.local_python_executor import SANDBOX_POLICY_CONTEXT
+def test_gates_network_relax():
+    from plugin.contrib.compiled_python_executor._gates import SANDBOX_POLICY_CONTEXT
 
     token = SANDBOX_POLICY_CONTEXT.set((frozenset({"socket"}), frozenset()))
     try:
@@ -2509,9 +2500,9 @@ def test_local_python_executor_network_relax():
         SANDBOX_POLICY_CONTEXT.reset(token)
 
 
-def test_local_python_executor_files_relax(tmp_path):
+def test_gates_files_relax(tmp_path):
     import sys
-    from plugin.contrib.smolagents.local_python_executor import (
+    from plugin.contrib.compiled_python_executor._gates import (
         SANDBOX_POLICY_CONTEXT,
         get_file_os_proxy,
     )
@@ -2615,12 +2606,12 @@ scandir_type = type(scandir)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="os relax uses /dev/null and pty (Unix-only)")
-def test_local_python_executor_os_relax():
-    from plugin.contrib.smolagents.local_python_executor import (
+def test_gates_os_relax():
+    from plugin.contrib.compiled_python_executor._gates import (
         SANDBOX_POLICY_CONTEXT,
         get_file_os_proxy,
     )
-    from plugin.scripting.sandbox_policy import (
+    from plugin.contrib.compiled_python_executor.policy import (
         build_sandbox_policy,
         policy_allowlist,
         policy_relaxed_roots,
@@ -2763,8 +2754,8 @@ def test_process_callables_blocked_when_os_false():
 
 @pytest.mark.skipif(sys.platform == "win32", reason="pty requires termios (Unix-only)")
 def test_process_callables_allowed_when_os_true():
-    from plugin.contrib.smolagents.local_python_executor import SANDBOX_POLICY_CONTEXT
-    from plugin.scripting.sandbox_policy import (
+    from plugin.contrib.compiled_python_executor._gates import SANDBOX_POLICY_CONTEXT
+    from plugin.contrib.compiled_python_executor.policy import (
         build_sandbox_policy,
         policy_allowlist,
         policy_relaxed_roots,
@@ -3075,7 +3066,7 @@ def test_user_traceback_rerun_of_same_code_stays_sandbox() -> None:
 )
 def _assert_spin_timeout_traceback() -> None:
     """Run an endless ``spin()`` call to its timeout and check the full user stack is printed."""
-    from plugin.contrib.smolagents.local_python_executor import ExecutionTimeoutError
+    from plugin.contrib.compiled_python_executor._gates import ExecutionTimeoutError
 
     executor = CompiledPythonExecutor(additional_authorized_imports=[], timeout_seconds=1)
     code = "def spin():\n    while True:\n        pass\n\nspin()"
@@ -3106,7 +3097,7 @@ def test_timeout_traceback_keeps_frames_when_alarm_lands_during_deadline_unwind(
     # second timeout error would replace the first and lose its user_traceback.
     import signal
 
-    real_traceback = compiled_executor._user_traceback
+    real_traceback = engine._user_traceback
     fired: list[bool] = []
 
     def alarm_then_traceback(exc: BaseException, code: str) -> str:
@@ -3115,7 +3106,7 @@ def test_timeout_traceback_keeps_frames_when_alarm_lands_during_deadline_unwind(
             signal.raise_signal(signal.SIGALRM)
         return real_traceback(exc, code)
 
-    monkeypatch.setattr(compiled_executor, "_user_traceback", alarm_then_traceback)
+    monkeypatch.setattr(engine, "_user_traceback", alarm_then_traceback)
     _assert_spin_timeout_traceback()
     assert fired
 
@@ -3126,7 +3117,7 @@ def test_timeout_cancels_alarm_before_restoring_old_handler(monkeypatch: pytest.
     # that kills the process.
     import signal
 
-    from plugin.contrib.smolagents.local_python_executor import timeout
+    from plugin.contrib.compiled_python_executor._gates import timeout
 
     original = signal.getsignal(signal.SIGALRM)
     real_signal = signal.signal
@@ -3230,7 +3221,7 @@ def test_user_traceback_survives_failing_str_in_chain() -> None:
     reason="SIGALRM path; thread-pool timeouts print without the chain",
 )
 def test_user_traceback_survives_timeout_in_str_during_chain() -> None:
-    from plugin.contrib.smolagents.local_python_executor import ExecutionTimeoutError
+    from plugin.contrib.compiled_python_executor._gates import ExecutionTimeoutError
 
     executor = CompiledPythonExecutor(additional_authorized_imports=[], timeout_seconds=1)
     code = (
@@ -3252,10 +3243,10 @@ def test_user_traceback_survives_timeout_in_str_during_chain() -> None:
 
 def test_thread_pool_timeout_traceback_names_blocked_line(monkeypatch: pytest.MonkeyPatch) -> None:
     import time
-    import plugin.contrib.smolagents.local_python_executor as lpe
-    from plugin.contrib.smolagents.local_python_executor import ExecutionTimeoutError
+    from plugin.contrib.compiled_python_executor import _gates
+    from plugin.contrib.compiled_python_executor._gates import ExecutionTimeoutError
 
-    lpe.abandoned_timeout = False
+    _gates.abandoned_timeout = False
     refuse_sigalrm(monkeypatch)
 
     executor = CompiledPythonExecutor(additional_authorized_imports=[], timeout_seconds=1)
@@ -3273,15 +3264,15 @@ def test_thread_pool_timeout_traceback_names_blocked_line(monkeypatch: pytest.Mo
         ]
         assert lines[-1].startswith("ExecutionTimeoutError:")
     finally:
-        lpe.discard_thread_pool_timeout()
+        _gates.discard_thread_pool_timeout()
 
 
 def test_thread_pool_timeout_wins_over_later_worker_error(monkeypatch: pytest.MonkeyPatch) -> None:
     import time
-    import plugin.contrib.smolagents.local_python_executor as lpe
-    from plugin.contrib.smolagents.local_python_executor import ExecutionTimeoutError
+    from plugin.contrib.compiled_python_executor import _gates
+    from plugin.contrib.compiled_python_executor._gates import ExecutionTimeoutError
 
-    lpe.abandoned_timeout = False
+    _gates.abandoned_timeout = False
     refuse_sigalrm(monkeypatch)
 
     executor = CompiledPythonExecutor(additional_authorized_imports=[], timeout_seconds=1)
@@ -3290,9 +3281,9 @@ def test_thread_pool_timeout_wins_over_later_worker_error(monkeypatch: pytest.Mo
     try:
         with pytest.raises(ExecutionTimeoutError):
             executor("slow_call()\n1/0")
-        assert lpe.abandoned_timeout is False
+        assert _gates.abandoned_timeout is False
     finally:
-        lpe.discard_thread_pool_timeout()
+        _gates.discard_thread_pool_timeout()
 
 
 def test_user_traceback_text_for_unraised_cause() -> None:
@@ -3389,17 +3380,34 @@ def test_dir_stays_forbidden_and_suggests_wa_help() -> None:
 
 
 def test_value_gate_reads_extra_modules_from_the_policy_context() -> None:
-    """check_safer_result imports active_extra_imports under ``except ImportError: pass``, so a stale path would be silent."""
+    """Modules named in the active extras pass both the module arm and the callable arm of check_safer_result."""
     import os
 
-    from plugin.scripting.sandbox_policy import SANDBOX_EXTRA_MODULES
+    from plugin.contrib.compiled_python_executor.policy import SANDBOX_EXTRA_MODULES
 
     for value in (os, sys._getframe):
         with pytest.raises(InterpreterError):
-            lpe.check_safer_result(value, [])
+            _gates.check_safer_result(value, [])
     token = SANDBOX_EXTRA_MODULES.set(frozenset({"os", "sys"}))
     try:
-        lpe.check_safer_result(os, [])  # module arm
-        lpe.check_safer_result(sys._getframe, [])  # callable arm
+        _gates.check_safer_result(os, [])  # module arm
+        _gates.check_safer_result(sys._getframe, [])  # callable arm
     finally:
         SANDBOX_EXTRA_MODULES.reset(token)
+
+
+def test_check_import_authorized_passes_the_host_rule_all_three_arguments() -> None:
+    """A host rule may require every parameter ``Host`` declares; None asks for the active blocklist."""
+    seen: list[tuple[Any, Any, Any]] = []
+
+    def rule(name: Any, authorized: Any, blocked: Any) -> bool:
+        seen.append((name, authorized, blocked))
+        return True
+
+    saved = policy.active_host()
+    policy.install_host(policy.Host(import_authorized=rule))
+    try:
+        assert _gates.check_import_authorized("math", ["math"]) is True
+    finally:
+        policy.install_host(saved)
+    assert seen == [("math", ["math"], None)]

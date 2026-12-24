@@ -14,7 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from plugin.contrib.smolagents.local_python_executor import ExecutionTimeoutError
+from plugin.contrib.compiled_python_executor._gates import ExecutionTimeoutError
 from plugin.tests.testing_utils import DisposedException, mark_calc
 
 from plugin.scripting.document_scripts import (

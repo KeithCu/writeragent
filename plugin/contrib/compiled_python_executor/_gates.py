@@ -46,6 +46,15 @@ from itertools import groupby
 from types import BuiltinFunctionType, CellType, CodeType, FrameType, FunctionType, MappingProxyType, MethodType, ModuleType, TracebackType
 from typing import Any
 
+from ._modules import DANGEROUS_MODULES
+from .policy import (
+    FILE_OS_FILE_READ_NAMES,
+    FILE_OS_NAMES,
+    FILE_OS_READ_NAMES,
+    FILE_OS_WRITE_NAMES,
+    active_extra_imports,
+    active_host,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -57,8 +66,8 @@ class InterpreterError(ValueError):
     """
 
     # WriterAgent local patch (2026-11): the user's frames of a runtime failure in
-    # CPython traceback layout, with "<sandbox>" as the only file name. Set by the engine
-    # (plugin/scripting/venv/compiled_executor.py); empty when the code could not be parsed.
+    # CPython traceback layout, with "<sandbox>" as the only file name. Set by executor.py;
+    # empty when the code could not be parsed.
     user_traceback: str = ""
 
 
@@ -95,9 +104,9 @@ _CONTEXT_SEPARATOR = "\n\nDuring handling of the above exception, another except
 _DIR_HELP_HINT = "Use wa.help() to list the API, or wa.help('namespace.method') for one signature."
 
 
-# WriterAgent local patch (2026-12): imported by plugin/scripting/sandbox_cache.py
-# and plugin/scripting/venv/compiled_executor.py; str.splitlines also breaks on
-# form feed and Unicode separators, which CPython does not count as line ends.
+# WriterAgent local patch (2026-12): imported by _validate.py and executor.py;
+# str.splitlines also breaks on form feed and Unicode separators, which CPython does
+# not count as line ends.
 PHYSICAL_LINE_END_RE = re.compile(r"\r\n|\r|\n")
 
 
@@ -167,6 +176,20 @@ abandoned_timeout: bool = False
 _pending_timeout_future: Future[Any] | None = None
 _pending_timeout_grace_sec: float = 0.0
 _pending_timeout_executor: ThreadPoolExecutor | None = None
+
+
+MAX_LENGTH_TRUNCATE_CONTENT = 20000
+
+
+def truncate_content(content: str, max_length: int = MAX_LENGTH_TRUNCATE_CONTENT) -> str:
+    if len(content) <= max_length:
+        return content
+    else:
+        return (
+            content[: max_length // 2]
+            + f"\n..._This content has been truncated to stay below {max_length} characters_...\n"
+            + content[-max_length // 2 :]
+        )
 
 
 def print_outputs_from_state(state: dict[Any, Any] | None) -> str:
@@ -659,61 +682,7 @@ BASE_PYTHON_TOOLS = {
     "complex": complex,
 }
 
-# Canonical always-blocked dangerous modules (host escape, process spawn, native code, dynamic import, serialization, raw OS, internals)
-DANGEROUS_MODULES = [
-    # Process / native code
-    "subprocess",
-    "_posixsubprocess",
-    "ctypes",
-    "_ctypes",
-    "cffi",
-    "pty",
-    "multiprocessing",
-    "_multiprocessing",
-    # WriterAgent local patch (2026-12): subinterpreters bypass the rewriter and per-interpreter audit hooks
-    "_interpreters",
-    "_interpqueues",
-    "_interpchannels",
-    "_xxsubinterpreters",
-    "_xxinterpchannels",
-    "concurrent.interpreters",
-    "concurrent.futures.interpreter",
-    # Dynamic import / builtins side doors
-    "builtins",
-    "importlib",
-    "_frozen_importlib",
-    "_frozen_importlib_external",
-    "_imp",
-    "_testcapi",
-    "_testinternalcapi",
-    "_testlimitedcapi",
-    "zipimport",
-    "runpy",
-    # WriterAgent local patch (2026-12): modules whose job is to run code given as text
-    "timeit",
-    "doctest",
-    "code",
-    "codeop",
-    "bdb",
-    "pdb",
-    "trace",
-    "profile",
-    "cProfile",
-    # Code-running deserialization
-    "pickle",
-    "marshal",
-    "shelve",
-    "dill",
-    "cloudpickle",
-    # Raw OS modules (bypass the os proxy)
-    "posix",
-    "nt",
-    # Plugin / alias internals
-    "plugin",
-    "writeragent.framework",
-]
-
-_CALLABLE_GATE_EXCLUDED_MODULES = ("builtins", "plugin", "writeragent.framework")
+_CALLABLE_GATE_EXCLUDED_MODULES = ("builtins",)
 _DANGEROUS_CALLABLE_MODULES = (
     frozenset(m for m in DANGEROUS_MODULES if m not in _CALLABLE_GATE_EXCLUDED_MODULES and "." not in m)
     | {"os", "socket", "_socket", "shutil", "tempfile", "sqlite3"}
@@ -848,13 +817,8 @@ def _check_dangerous_value(val: Any, authorized_imports: list[str] | None = None
     if isinstance(val, ModuleType):
         relaxed_roots, _ = SANDBOX_POLICY_CONTEXT.get()
         extras_roots = {entry.split(".", 1)[0] for entry in authorized_imports} if authorized_imports else set()
-        try:
-            from plugin.scripting.sandbox_policy import active_extra_imports
-
-            for entry in active_extra_imports():
-                extras_roots.add(entry.split(".", 1)[0])
-        except (ImportError, ModuleNotFoundError):
-            pass
+        for entry in active_extra_imports():
+            extras_roots.add(entry.split(".", 1)[0])
         os_allowed = ("os" in relaxed_roots) or ("os" in extras_roots)
         if val.__name__ == "os" and not isinstance(val, _FileOsProxy) and not os_allowed:
             raise InterpreterError(f"Forbidden access to module: {val.__name__}")
@@ -871,13 +835,8 @@ def _check_dangerous_value(val: Any, authorized_imports: list[str] | None = None
             root = mod.split(".")[0]
             relaxed_roots, file_os_ids = SANDBOX_POLICY_CONTEXT.get()
             extras_roots = {entry.split(".", 1)[0] for entry in authorized_imports} if authorized_imports else set()
-            try:
-                from plugin.scripting.sandbox_policy import active_extra_imports
-
-                for entry in active_extra_imports():
-                    extras_roots.add(entry.split(".", 1)[0])
-            except (ImportError, ModuleNotFoundError):
-                pass
+            for entry in active_extra_imports():
+                extras_roots.add(entry.split(".", 1)[0])
             allowed_file_ids = file_os_ids or _get_default_file_os_ids()
             if id(val) in _get_os_path_metadata_ids():
                 return
@@ -983,7 +942,7 @@ def timeout(timeout_seconds: Any):
             start_time = time.monotonic()
 
             def sigalrm_handler(signum, frame):
-                # WriterAgent local patch (2026-11): the engine's deadline check (compiled_executor.py) can raise
+                # WriterAgent local patch (2026-11): the engine's deadline check (executor.py) can raise
                 # this timeout first. Raising again while that error is being handled would replace it and lose
                 # its user_traceback, so the alarm is dropped instead.
                 if isinstance(sys.exc_info()[1], ExecutionTimeoutError):
@@ -1057,23 +1016,13 @@ def timeout(timeout_seconds: Any):
 def check_import_authorized(import_to_check: str, authorized_imports: list[str]) -> bool:
     if not import_to_check:
         return False
-    # Check whether an import is authorized against the sandbox blocklist and extras.
-    # Delegate directly to import_authorized.
-    from plugin.scripting.sandbox_imports import import_authorized
-
-    return import_authorized(import_to_check, authorized_imports)
+    return active_host().import_authorized(import_to_check, authorized_imports, None)
 
 
 def _is_module_authorized(name: str, authorized_imports: list[str] | None = None) -> bool:
     if check_import_authorized(name, authorized_imports or []):
         return True
-    alias = (
-        "writeragent"
-        if name == "plugin.scripting.writeragent_api"
-        else ("writeragent" + name[len("plugin"):])
-        if name.startswith("plugin.")
-        else None
-    )
+    alias = active_host().module_alias(name)
     return alias is not None and check_import_authorized(alias, authorized_imports or [])
 
 
@@ -1281,8 +1230,6 @@ class _FileOsProxy(ModuleType):
 
     def __init__(self, real_os_module: ModuleType) -> None:
         super().__init__("os", getattr(real_os_module, "__doc__", None))
-        from plugin.scripting.sandbox_policy import FILE_OS_NAMES
-
         for name in FILE_OS_NAMES:
             if hasattr(real_os_module, name):
                 val = getattr(real_os_module, name)
@@ -1319,7 +1266,6 @@ def get_file_os_proxy(files: bool = True) -> tuple[_FileOsProxy, frozenset[int]]
     global _FILE_OS_PROXY, _FILE_OS_READ_IDS, _FILE_OS_FILE_READ_IDS, _FILE_OS_WRITE_IDS
     if _FILE_OS_PROXY is None:
         import os as _real_os
-        from plugin.scripting.sandbox_policy import FILE_OS_FILE_READ_NAMES, FILE_OS_READ_NAMES, FILE_OS_WRITE_NAMES
 
         proxy = _FileOsProxy(_real_os)
         read_ids: set[int] = set()
@@ -1465,7 +1411,7 @@ def evaluate_import(
 
 
 # The statement and expression node types a script may use. validate_sandbox_ast in
-# plugin/scripting/sandbox_cache.py refuses every other one, so syntax that a later
+# _validate.py refuses every other one, so syntax that a later
 # Python version adds is refused until it is listed here.
 BASE_SYNTAX: frozenset[type[ast.AST]] = frozenset({
     ast.Assign,

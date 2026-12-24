@@ -9,8 +9,8 @@
 
 This engine rewrites a script's syntax tree once, so that each place where a value enters the
 script calls a guard, then compiles the tree and lets CPython run it. The guards call the policy
-functions of ``local_python_executor`` (``lpe`` below); this module holds no policy of its own
-beyond what compiled code adds (frames, code objects, the alarm).
+functions of ``_gates``; this module holds no policy of its own beyond what compiled code adds
+(frames, code objects, the alarm).
 
 The rule the rewrite follows: every value is checked where it enters the script, and after that a
 name only holds checked values. See docs/scripting/compiled-py-engine-plan.md.
@@ -43,17 +43,16 @@ import weakref
 from collections import OrderedDict
 from typing import TYPE_CHECKING, Any, NoReturn, final
 
-from plugin.contrib.smolagents import local_python_executor as lpe
-from plugin.contrib.smolagents.local_python_executor import ExecutionTimeoutError, InterpreterError
-from plugin.contrib.smolagents.utils import BASE_BUILTIN_MODULES, truncate_content
-from plugin.framework.errors import is_disposal
-from plugin.scripting.sandbox_policy import active_blocked_imports, active_extra_imports
-from plugin.scripting.sandbox_cache import _MAX_CACHED_SOURCE_CHARS, get_hot_entry, rejection_lineno
+from . import _gates
+from ._gates import ExecutionTimeoutError, InterpreterError, truncate_content
+from ._modules import BASE_BUILTIN_MODULES
+from ._validate import _MAX_CACHED_SOURCE_CHARS, get_hot_entry, rejection_lineno
+from .policy import active_blocked_imports, active_extra_imports, active_host
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator
+    from collections.abc import Callable, Generator, Iterable, Iterator
 
-    from plugin.scripting.sandbox_policy import SandboxPolicy
+    from .policy import SandboxPolicy
 
 # A script cannot know this text, so none of its own string constants is taken for a guard.
 _PLACEHOLDER = f"\0{uuid.uuid4().hex}:"
@@ -70,7 +69,7 @@ _DIRECT_TOOLS = frozenset({
 # builtins of compiled code, where a script would otherwise find them.
 _HIDDEN_NAMES = frozenset({"__builtins__", "__import__", "__build_class__", "__class__"})
 
-# Statements a script may use beyond ``lpe.BASE_SYNTAX``. A function that changes a cell's name has to
+# Statements a script may use beyond ``_gates.BASE_SYNTAX``. A function that changes a cell's name has to
 # say so with one of these.
 EXTRA_SYNTAX: frozenset[type[ast.stmt]] = frozenset({ast.Global, ast.Nonlocal})
 
@@ -113,11 +112,11 @@ class _Source:
     def __init__(self, label: str, code: str) -> None:
         self.label = label
         self.code = code
-        self._lines = lpe.PHYSICAL_LINE_END_RE.split(code)
+        self._lines = _gates.PHYSICAL_LINE_END_RE.split(code)
         self._nodes: dict[int, ast.Pass] = {}
 
     def line_node(self, line: int) -> ast.Pass:
-        """A stand-in for source *line*, for ``lpe``'s traceback formatter.
+        """A stand-in for source *line*, for ``_gates``'s traceback formatter.
 
         One object per line: the formatter folds repeated entries of a recursion by comparing them.
         """
@@ -192,7 +191,7 @@ def _bound_names(body: Iterable[ast.AST]) -> set[str]:
 class _Rewriter(ast.NodeTransformer):
     """Put a guard at every place where a value enters the script.
 
-    The input has passed ``validate_sandbox_ast``: node types outside ``lpe.BASE_SYNTAX`` and
+    The input has passed ``validate_sandbox_ast``: node types outside ``_gates.BASE_SYNTAX`` and
     ``EXTRA_SYNTAX``, decorators, blocked imports and forbidden dunder attributes are refused there.
     """
 
@@ -775,7 +774,7 @@ _RUN = _Run()
 
 
 @contextlib.contextmanager
-def time_limited(seconds: float) -> Iterator[None]:
+def time_limited(seconds: float) -> Generator[None]:
     """Stop script code that the worker calls outside a run after *seconds*, with ``ExecutionTimeoutError``.
 
     The deadline of the last run stays armed. Without a new one, a function of the script would fail here once that has passed.
@@ -808,7 +807,7 @@ class _Guards:
         self._adapted: weakref.WeakValueDictionary[int, Any] = weakref.WeakValueDictionary()
         self.table = self._make_guards()
         self.tool_names = frozenset(static_tools)
-        self.direct = frozenset(name for name in _DIRECT_TOOLS if static_tools.get(name) is lpe.BASE_PYTHON_TOOLS[name]) | {"super"}
+        self.direct = frozenset(name for name in _DIRECT_TOOLS if static_tools.get(name) is _gates.BASE_PYTHON_TOOLS[name]) | {"super"}
         self.tools = {
             name: tool if name in self.direct or isinstance(tool, type) else self._checked_tool(tool)
             for name, tool in static_tools.items()
@@ -818,7 +817,7 @@ class _Guards:
             # C code imports through the ``__import__`` of the running frame's builtins (CPython import.c, PyImport_Import).
             "__import__": builtins.__import__,
             "super": super,
-            **lpe.ERRORS,
+            **_gates.ERRORS,
         }
 
     # -- guards
@@ -883,7 +882,7 @@ class _Guards:
                 if "__builtins__" in value or "__build_class__" in value:
                     _refuse("Forbidden access to module namespace")
                 if "__spec__" in value:
-                    lpe.check_safer_result(value, imports)
+                    _gates.check_safer_result(value, imports)
                 return value
             if kind is function_type and is_script_function(value):
                 return value
@@ -892,13 +891,13 @@ class _Guards:
             verdict = entered.get(id(value))
             if verdict is not None and verdict[0] is value:
                 return verdict[1]
-            if kind is lpe._DelegatingSafeModule:
-                # ``lpe.evaluate_import`` returns ``lpe``'s wrappers of ``operator`` and ``string``; hand out
+            if kind is _gates._DelegatingSafeModule:
+                # ``_gates.evaluate_import`` returns ``_gates``'s wrappers of ``operator`` and ``string``; hand out
                 # this engine's.
-                return replacements[id(lpe._REAL_MODULES[id(value)])][1]
+                return replacements[id(_gates._REAL_MODULES[id(value)])][1]
             if isinstance(value, (types.FrameType, types.CodeType)):
                 _refuse(f"Forbidden access to {kind.__name__} object")
-            lpe.check_safer_result(value, imports)
+            _gates.check_safer_result(value, imports)
             if isinstance(value, types.ModuleType):
                 remember(entered, value, value)
                 return value
@@ -932,7 +931,7 @@ class _Guards:
                 return functools.partial(format_text, owner) if name == "format" else functools.partial(format_map_text, owner)
             if name in _ALARM_FUNCTIONS and getattr(func, "__module__", "") in ("signal", "_signal"):
                 _refuse(f"Forbidden access to function: {name}")
-            return _from_this_frame(func) if _needs_normal_builtins(func) else lpe._maybe_wrap_callable(func)
+            return _from_this_frame(func) if _needs_normal_builtins(func) else _gates._maybe_wrap_callable(func)
 
         def callee(func: Any) -> Any:
             """What to call for a call of *func*."""
@@ -976,7 +975,7 @@ class _Guards:
                 and name.startswith("__")
                 and name.endswith("__")
                 and name not in static_tools
-                and name not in lpe.ALLOWED_DUNDER_METHODS
+                and name not in _gates.ALLOWED_DUNDER_METHODS
             ):
                 _refuse(f"Forbidden call to dunder function: {name}")
             result = check(func)
@@ -1038,7 +1037,7 @@ class _Guards:
 
         def named_attribute(owner: Any, name: Any, *default: Any) -> Any:
             """``getattr`` for a name that is only known at run time."""
-            if isinstance(name, str) and lpe.is_forbidden_dunder_attribute(name):
+            if isinstance(name, str) and _gates.is_forbidden_dunder_attribute(name):
                 _refuse(f"Forbidden access to dunder attribute: {name}")
             if owner is sys:
                 reject_sys_list(name)
@@ -1064,10 +1063,10 @@ class _Guards:
 
         class Formatter(string.Formatter):
             def get_field(self, field_name: str, args: Any, kwargs: Any) -> Any:
-                first, rest = lpe._string.formatter_field_name_split(field_name)
+                first, rest = _gates._string.formatter_field_name_split(field_name)
                 steps = list(rest)
                 for is_attribute, key in steps:
-                    if is_attribute and lpe.is_forbidden_dunder_attribute(str(key)):
+                    if is_attribute and _gates.is_forbidden_dunder_attribute(str(key)):
                         _refuse(f"Forbidden access to dunder attribute: {key}")
                 value = check(self.get_value(first, args, kwargs))
                 for is_attribute, key in steps:
@@ -1081,7 +1080,7 @@ class _Guards:
             return Formatter().vformat(template, (), mapping)
 
         def safe_module(real: types.ModuleType, **safe: Any) -> types.ModuleType:
-            proxy = lpe._DelegatingSafeModule(real, imports)
+            proxy = _gates._DelegatingSafeModule(real, imports)
             for name, value in safe.items():
                 setattr(proxy, name, value)
             return proxy
@@ -1096,10 +1095,10 @@ class _Guards:
             (operator, safe_module(operator, attrgetter=attrgetter, methodcaller=methodcaller)),
             (string, safe_module(string, Formatter=Formatter)),
             (getattr, named_attribute),
-            (lpe.nodunder_getattr, named_attribute),
-            # ``lpe``'s own versions check names, but not what is called.
-            (lpe._safe_methodcaller, methodcaller),
-            (lpe._SafeFormatter, Formatter),
+            (_gates.nodunder_getattr, named_attribute),
+            # ``_gates``'s own versions check names, but not what is called.
+            (_gates._safe_methodcaller, methodcaller),
+            (_gates._SafeFormatter, Formatter),
         ]
         replacements: dict[int, tuple[Any, Any]] = {id(real): (real, safe) for real, safe in safe_versions}
         entered.update(replacements)
@@ -1206,17 +1205,17 @@ class _Guards:
 
         def writable(owner: Any) -> Any:
             if isinstance(owner, (types.ModuleType, type)):
-                lpe._reject_shared_object_mutation(owner)
+                _gates._reject_shared_object_mutation(owner)
             return owner
 
         def deletable(owner: Any) -> Any:
             if isinstance(owner, (types.ModuleType, type)):
-                lpe._reject_shared_object_deletion(owner)
+                _gates._reject_shared_object_deletion(owner)
             return owner
 
         def run_import(node: ast.Import | ast.ImportFrom) -> dict[str, Any]:
             names: dict[str, Any] = {}
-            lpe.evaluate_import(node, names, imports, static_tools)
+            _gates.evaluate_import(node, names, imports, static_tools)
             return names
 
         def import_(name: str, asname: str | None, target: str) -> Any:
@@ -1312,7 +1311,7 @@ def _guards_for(static_tools: dict[str, Any], authorized_imports: list[str]) -> 
     """The guards for the active policy and these tools, reused so that verdicts and compiled cells carry over."""
     key = (
         frozenset(authorized_imports),
-        lpe.SANDBOX_POLICY_CONTEXT.get(),
+        _gates.SANDBOX_POLICY_CONTEXT.get(),
         frozenset(active_blocked_imports()),
         frozenset(active_extra_imports()),
         # The guards hold the tools, so an id in the key cannot be reused while the entry exists.
@@ -1359,7 +1358,7 @@ _Frames = list[tuple[tuple[str, str, str], ast.Pass]]
 
 
 def _script_frame(code: types.CodeType, line: int) -> _Frames:
-    """The ``lpe`` traceback entry for a frame of *code* at *line*; empty when it is not a script's frame."""
+    """The ``_gates`` traceback entry for a frame of *code* at *line*; empty when it is not a script's frame."""
     source = _source_of(code)
     return [] if source is None else [((code.co_name, source.code, source.label), source.line_node(line))]
 
@@ -1385,22 +1384,22 @@ def _running_frames(thread_ident: int) -> _Frames:
 
 
 def _user_traceback(exc: BaseException, code: str) -> str:
-    """``lpe``'s traceback text, from the real tracebacks of *exc* and the exceptions it chains from."""
+    """``_gates``'s traceback text, from the real tracebacks of *exc* and the exceptions it chains from."""
     seen: set[int] = set()
     link: BaseException | None = exc
     while link is not None and id(link) not in seen:
         seen.add(id(link))
         frames = _traceback_frames(link)
         if frames:
-            link.__dict__[lpe._USER_FRAMES_ATTR] = frames
+            link.__dict__[_gates._USER_FRAMES_ATTR] = frames
         if link.__cause__ is not None:
             link = link.__cause__
             if link.__traceback__ is None:
                 # A cause that was never raised: the empty list makes it print its one line.
-                link.__dict__.setdefault(lpe._USER_FRAMES_ATTR, [])
+                link.__dict__.setdefault(_gates._USER_FRAMES_ATTR, [])
         else:
             link = None if link.__suppress_context__ else link.__context__
-    return lpe._format_user_traceback(exc, code)
+    return _gates._format_user_traceback(exc, code)
 
 
 def _rejection(message: str, code: str, filename: str) -> InterpreterError:
@@ -1409,7 +1408,7 @@ def _rejection(message: str, code: str, filename: str) -> InterpreterError:
     line = rejection_lineno(message)
     if line is not None:
         entry = (("<module>", code, filename), _Source(filename, code).line_node(line))
-        error.user_traceback = lpe._format_user_frames(InterpreterError(message.partition("\n")[0]), [entry], code)
+        error.user_traceback = _gates._format_user_frames(InterpreterError(message.partition("\n")[0]), [entry], code)
     return error
 
 
@@ -1451,8 +1450,8 @@ def _name_error_text(exc: NameError, source: str, line: int, state: dict[Any, An
     ):
         text = f"Forbidden function evaluation: '{name}' is not among the explicitly allowed tools or defined/imported in the preceding code"
     elif name != "dir":
-        text += lpe._close_match_hint(name, [other for other in state if other not in ("__builtins__", name)], label="variables")
-    return f"{text}. {lpe._DIR_HELP_HINT}" if name == "dir" else text
+        text += _gates._close_match_hint(name, [other for other in state if other not in ("__builtins__", name)], label="variables")
+    return f"{text}. {_gates._DIR_HELP_HINT}" if name == "dir" else text
 
 
 def _failed_at(exc: Exception) -> tuple[int, int]:
@@ -1484,9 +1483,9 @@ def _failure(exc: Exception, code: str, module: ast.Module, at: tuple[int, int])
 
 
 def _repeat_alarm() -> None:
-    """Make the alarm that ``lpe.timeout`` armed set the deadline too, and repeat.
+    """Make the alarm that ``_gates.timeout`` armed set the deadline too, and repeat.
 
-    ``lpe.timeout`` cancels the timer and restores the handler it replaced when the script is done.
+    ``_gates.timeout`` cancels the timer and restores the handler it replaced when the script is done.
     Outside a run the alarm does nothing: it has come after the script's end, and would cut the cleanup short.
     """
     raise_timeout = signal.getsignal(signal.SIGALRM)
@@ -1511,9 +1510,9 @@ def evaluate(
     custom_tools: dict[str, Any],
     state: dict[Any, Any],
     authorized_imports: list[str],
-    max_print_outputs_length: int = lpe.DEFAULT_MAX_LEN_OUTPUT,
-    timeout_seconds: int | None = lpe.MAX_EXECUTION_TIME_SECONDS,
-    filename: str = lpe.USER_CODE_FILE,
+    max_print_outputs_length: int = _gates.DEFAULT_MAX_LEN_OUTPUT,
+    timeout_seconds: int | None = _gates.MAX_EXECUTION_TIME_SECONDS,
+    filename: str = _gates.USER_CODE_FILE,
     script_builtins: dict[str, Any] | None = None,
     deadline: float | None = None,
 ) -> Any:
@@ -1530,10 +1529,10 @@ def evaluate(
     module = hot.module
     assert module is not None
 
-    static_tools = {**static_tools, "print": lpe._sandboxed_print}
+    static_tools = {**static_tools, "print": _gates._sandboxed_print}
     guards = _guards_for(static_tools, authorized_imports)
-    printed = lpe.PrintContainer(max_length=max_print_outputs_length)
-    state[lpe._PRINT_OUTPUTS_KEY] = printed
+    printed = _gates.PrintContainer(max_length=max_print_outputs_length)
+    state[_gates._PRINT_OUTPUTS_KEY] = printed
 
     names = {**guards.builtins, **custom_tools, **guards.tools}
     if script_builtins is None:
@@ -1557,7 +1556,7 @@ def evaluate(
                 _repeat_alarm()
         _RUN.value, _RUN.state = None, state
         state["__builtins__"] = script_builtins
-        print_stack = lpe._get_print_stack()
+        print_stack = _gates._get_print_stack()
         print_stack.append(printed)
         try:
             if module.body:
@@ -1572,10 +1571,10 @@ def evaluate(
         except _Refusal as refusal:
             error = _failure(refusal, code, module, (refusal.node.lineno, refusal.node.col_offset))
             entry = (("<module>", code, filename), refusal.node)
-            error.user_traceback = lpe._format_user_frames(InterpreterError(str(refusal)), [entry], code)
+            error.user_traceback = _gates._format_user_frames(InterpreterError(str(refusal)), [entry], code)
             raise error from None
         except Exception as exc:
-            if is_disposal(exc):
+            if active_host().passthrough(exc):
                 raise
             frames = _traceback_frames(exc)
             if isinstance(exc, NameError) and frames:
@@ -1596,22 +1595,22 @@ def evaluate(
 
     if in_a_cell:
         return run()
-    printing = len(lpe._get_print_stack())
-    limited = run if timeout_seconds is None else lpe.timeout(timeout_seconds)(run)
+    printing = len(_gates._get_print_stack())
+    limited = run if timeout_seconds is None else _gates.timeout(timeout_seconds)(run)
     try:
         return limited()
     except ExecutionTimeoutError as exc:
         # On another thread the script can still be running.
         frames = None if _RUN.thread_ident == threading.get_ident() else _RUN.abandon()
         if frames is not None:
-            exc.__dict__[lpe._USER_FRAMES_ATTR] = frames
-            exc.user_traceback = lpe._format_user_traceback(exc, code)
-        lpe.finalize_thread_pool_timeout()
+            exc.__dict__[_gates._USER_FRAMES_ATTR] = frames
+            exc.user_traceback = _gates._format_user_traceback(exc, code)
+        _gates.finalize_thread_pool_timeout()
         raise
     finally:
         if _RUN.active and _RUN.thread_ident == threading.get_ident():
             # The alarm came during the cleanup of ``run``.
-            del lpe._get_print_stack()[printing:]
+            del _gates._get_print_stack()[printing:]
             state.pop("__builtins__", None)
             _RUN.end()
 
@@ -1632,35 +1631,35 @@ class CompiledPythonExecutor:
         additional_authorized_imports: list[str],
         max_print_outputs_length: int | None = None,
         additional_functions: dict[str, Callable[..., Any]] | None = None,
-        timeout_seconds: int | None = lpe.MAX_EXECUTION_TIME_SECONDS,
+        timeout_seconds: int | None = _gates.MAX_EXECUTION_TIME_SECONDS,
     ) -> None:
         self.custom_tools: dict[str, Any] = {}
         self.state: dict[Any, Any] = {"__name__": "__main__"}
         self.logs: str = ""
         self.max_print_outputs_length: int = (
-            lpe.DEFAULT_MAX_LEN_OUTPUT if max_print_outputs_length is None else max_print_outputs_length
+            _gates.DEFAULT_MAX_LEN_OUTPUT if max_print_outputs_length is None else max_print_outputs_length
         )
         self.additional_authorized_imports = additional_authorized_imports
         # No check here that these modules are installed: one that is missing fails with
         # ModuleNotFoundError at the script's own import line.
         self.authorized_imports = list(set(BASE_BUILTIN_MODULES) | set(self.additional_authorized_imports))
         self.additional_functions = additional_functions or {}
-        self.static_tools = {**lpe.BASE_PYTHON_TOOLS, **self.additional_functions}
+        self.static_tools = {**_gates.BASE_PYTHON_TOOLS, **self.additional_functions}
         self.timeout_seconds = timeout_seconds
         self._sandbox_policy: SandboxPolicy | None = None
         self._script_builtins: dict[str, Any] = {}
         self.deadline: float | None = None
 
-    def __call__(self, code_action: str, filename: str = lpe.USER_CODE_FILE) -> lpe.CodeOutput:
+    def __call__(self, code_action: str, filename: str = _gates.USER_CODE_FILE) -> _gates.CodeOutput:
         output = self.evaluate(code_action, self.state, filename)
-        self.logs = lpe.print_outputs_from_state(self.state)
-        return lpe.CodeOutput(output=output, logs=self.logs, is_final_answer=False)
+        self.logs = _gates.print_outputs_from_state(self.state)
+        return _gates.CodeOutput(output=output, logs=self.logs, is_final_answer=False)
 
     def send_variables(self, variables: dict[str, Any]) -> None:
         self.state.update(variables)
 
     def send_tools(self, tools: dict[str, Any]) -> None:
-        self.static_tools = {**tools, **lpe.BASE_PYTHON_TOOLS, **self.additional_functions}
+        self.static_tools = {**tools, **_gates.BASE_PYTHON_TOOLS, **self.additional_functions}
 
     def evaluate(self, code: str, state: dict[Any, Any], filename: str) -> Any:
         """Run *code* in *state* with this executor's tools, policy and limits."""
