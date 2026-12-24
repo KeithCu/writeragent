@@ -495,7 +495,9 @@ _TEXT_RUNNERS = {
 _TYPE_TEXT_RE = re.compile(r"[\w\s.,|\[\]]*")
 # Exact types accepted by ``typing.get_type_hints`` and ``singledispatch.register`` without asking the object's ``__class__``.
 _HINTS_INSTANCE_TYPES = (FunctionType, ModuleType)
-# Exact types of ``list[int]`` and ``typing.Generic[T]``. As a base, each stands for its origin class; a subclass could name another.
+# Exact types of ``list[int]`` and ``typing.Generic[T]``. Only exact aliases without an
+# instance ``__mro_entries__`` are resolved for ``make_dataclass``; subclasses and tampered
+# aliases are refused.
 _GENERIC_ALIAS_TYPES = (_types.GenericAlias, type(typing.List[int]))
 _C_CALLABLE_TYPES = (
     BuiltinFunctionType,
@@ -667,6 +669,13 @@ def _caller_module_name() -> str:
     return "__main__"
 
 
+def _is_trusted_generic_alias(value: Any) -> bool:
+    kind = type(value)
+    if kind is _types.GenericAlias:
+        return True
+    return kind in _GENERIC_ALIAS_TYPES and "__mro_entries__" not in object.__getattribute__(value, "__dict__")
+
+
 def _prepare_make_dataclass_args(
     args: tuple[Any, ...], kwargs: dict[str, Any]
 ) -> tuple[tuple[Any, ...], dict[str, Any], list[Any]]:
@@ -700,10 +709,24 @@ def _prepare_make_dataclass_args(
             args = (args[0], copied, *args[2:])
         else:
             kwargs = {**kwargs, "fields": copied}
+    orig_bases: tuple[Any, ...] | None = None
     if "bases" in kwargs:
         bases = tuple(kwargs["bases"])
+        has_alias = False
+        for base in bases:
+            if _is_real_class(base):
+                continue
+            if _is_trusted_generic_alias(base):
+                has_alias = True
+                continue
+            raise InterpreterError(f"Forbidden target for make_dataclass: {type(base).__name__}")
+        if has_alias:
+            resolved = _types.resolve_bases(bases)
+            if resolved is not bases:
+                orig_bases = bases
+            bases = resolved
         kwargs = {**kwargs, "bases": bases}
-        targets.extend(typing.get_origin(base) if type(base) in _GENERIC_ALIAS_TYPES else base for base in bases)
+        targets.extend(bases)
     ns_arg = kwargs.get("namespace")
     if ns_arg is not None:
         if type(ns_arg) is not dict or "__dataclass_fields__" in ns_arg or "__annotate__" in ns_arg:
@@ -715,6 +738,9 @@ def _prepare_make_dataclass_args(
         for attr_val in ns_arg.values():
             if _is_field_subclass(attr_val):
                 raise InterpreterError(f"Forbidden dataclass Field subclass: {type(attr_val).__name__}")
+    if orig_bases is not None:
+        # Pass the resolved classes so make_dataclass does not run resolve_bases again, while preserving __orig_bases__.
+        kwargs = {**kwargs, "namespace": {**(ns_arg or {}), "__orig_bases__": orig_bases}}
     # make_dataclass reads its caller's frame for __module__; our wrapper frame would report "dataclasses".
     if sys.version_info >= (3, 12) and kwargs.get("module") is None:
         kwargs = {**kwargs, "module": _caller_module_name()}

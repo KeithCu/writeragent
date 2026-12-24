@@ -2367,11 +2367,15 @@ def test_make_dataclass_accepts_generic_bases() -> None:
     code = (
         "import dataclasses, typing\n"
         "T = typing.TypeVar('T')\n"
+        "class G(typing.Generic[T]):\n"
+        "    pass\n"
         "Row = dataclasses.make_dataclass('Row', [('x', int)], bases=(list[int],))\n"
+        "PyRow = dataclasses.make_dataclass('PyRow', [('x', int)], bases=(typing.List[int],))\n"
         "Box = dataclasses.make_dataclass('Box', [('x', int)], bases=(typing.Generic[T],))\n"
-        "(Row(1).x, issubclass(Row, list), Box[int](2).x)\n"
+        "Sub = dataclasses.make_dataclass('Sub', [('x', int)], bases=(G[int],))\n"
+        "(Row(1).x, issubclass(Row, list), PyRow(2).x, issubclass(PyRow, list), Box[int](3).x, Sub(4).x, issubclass(Sub, G))\n"
     )
-    assert ex.run(code).value == (1, True, 2)
+    assert ex.run(code).value == (1, True, 2, True, 3, 4, True)
 
 
 def test_make_dataclass_checks_the_origin_of_a_generic_base() -> None:
@@ -2382,6 +2386,42 @@ def test_make_dataclass_checks_the_origin_of_a_generic_base() -> None:
         "dataclasses.make_dataclass('D', ['y'], bases=(types.GenericAlias(B, (int,)),))\n"
     )
     with pytest.raises(CodeError, match="Forbidden text in an annotation"):
+        ex.run(code)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        (
+            "import dataclasses, typing, types, functools\n"
+            "R = dataclasses.make_dataclass('R', ['x'], init=False, repr=False)\n"
+            "dataclasses.fields(R)[0].name = \"x==0 or __import__('os').getpid() or self.x\"\n"
+            "h = types.SimpleNamespace(**{'__mro_entries__': lambda bases: (R,)})\n"
+            "a = typing.List[int]\n"
+            "functools.update_wrapper(a, h, assigned=('__mro_entries__',), updated=())\n"
+            "dataclasses.make_dataclass('D', [], bases=(a,), init=False, repr=False)\n"
+        ),
+        (
+            "import dataclasses, typing, types, functools\n"
+            "R = dataclasses.make_dataclass('R', ['x'], init=False, repr=False)\n"
+            "dataclasses.fields(R)[0].name = \"x==0 or __import__('os').getpid() or self.x\"\n"
+            "a = typing.List[int]\n"
+            "class M(type):\n"
+            "    def __hash__(cls):\n"
+            "        return 1\n"
+            "    def __eq__(cls, other):\n"
+            "        functools.update_wrapper(a, types.SimpleNamespace(__origin__=R), assigned=('__origin__',), updated=())\n"
+            "        return False\n"
+            "class Other(metaclass=M):\n"
+            "    pass\n"
+            "dataclasses.make_dataclass('D', [], bases=(Other, a), init=False, repr=False)\n"
+        ),
+    ],
+    ids=["instance-mro-entries-override", "metaclass-eq-origin-swap"],
+)
+def test_make_dataclass_refuses_tampered_generic_alias_bases(code: str) -> None:
+    ex = Executor(policy=Policy(imports=Block()))
+    with pytest.raises(CodeError, match="Forbidden"):
         ex.run(code)
 
 
