@@ -1633,6 +1633,10 @@ def _repeat_alarm(runner: Runner) -> None:
     ``_gates.timeout`` cancels the timer and restores the handler it replaced when the script is done.
     Outside a run the alarm does nothing: it has come after the script's end, and would cut the cleanup short.
     """
+    # Win32 returns before the alarm calls so Windows ty never type-checks them. Without an alarm,
+    # ``_gates.timeout`` runs the script on a thread, so ``evaluate`` does not come here.
+    if sys.platform == "win32":
+        return
     raise_timeout = signal.getsignal(signal.SIGALRM)
     assert callable(raise_timeout)
 

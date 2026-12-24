@@ -286,7 +286,7 @@ def imargument(c: complex) -> float:
     return cmath.phase(c)
 
 
-imconjugate = _im_unary(complex.conjugate)
+imconjugate = _im_unary(lambda c: c.conjugate())
 imcos = _im_unary(cmath.cos)
 imcosh = _im_unary(cmath.cosh)
 imcot = _im_unary(lambda c: 1.0 / cmath.tan(c))

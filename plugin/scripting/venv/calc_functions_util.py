@@ -794,8 +794,9 @@ def yearfrac(start_date: Any, end_date: Any, basis: Any = 0) -> float:
     if isinstance(end_date, str):
         end_date = text_to_serial(end_date)
     try:
-        s = float(start_date)
-        e = float(end_date)
+        # Text that is not a date is None here. float(None) raises the TypeError caught below.
+        s = float(start_date)  # ty: ignore[invalid-argument-type]
+        e = float(end_date)  # ty: ignore[invalid-argument-type]
         b = int(float(basis))
     except (ValueError, TypeError, OverflowError):
         return float("nan")
@@ -906,7 +907,7 @@ def approx_value(x: float) -> float:
     """Calc's 15-digit approximate float value (rtl_math_approxValue, sal/rtl/math.cxx)."""
     # Keep integers, values with at most 11 fractional bits, and values from 2**41 up unchanged;
     # 15-digit rounding would change those.
-    if not math.isfinite(x) or abs(x) >= 2**41 or (x * 2048.0).is_integer():
+    if not math.isfinite(x) or abs(x) >= 2**41 or float(x * 2048.0).is_integer():
         return x
     return round_sig(x, 15)
 
@@ -1244,7 +1245,7 @@ def _approx_equal(a: float, b: float) -> bool:
     if diff >= max(low * 2.0**-48, 10.0 ** math.floor(math.log10(low)) * 5e-15):
         return False
     # Two different integers below 2**53 are exact, so they are different numbers.
-    return not (a.is_integer() and b.is_integer() and max(abs(a), abs(b)) < 2**53)
+    return not (float(a).is_integer() and float(b).is_integer() and max(abs(a), abs(b)) < 2**53)
 
 
 def format_quantized(q: Decimal, decimals: int, *, commas: bool) -> str:
@@ -1375,7 +1376,7 @@ def number_text(val: float) -> str:
     """
     if not math.isfinite(val):
         return str(val)
-    if val.is_integer() and abs(val) < 2**53:
+    if float(val).is_integer() and abs(val) < 2**53:
         return str(int(val))
     mantissa, exp = f"{val:.14e}".split("e")
     power = int(exp)
@@ -2489,12 +2490,11 @@ def compare_cells(a: Any, b: Any) -> int | Any:
         a = "" if isinstance(b, str) else 0.0
     if b is None:
         b = "" if isinstance(a, str) else 0.0
-    a_text, b_text = isinstance(a, str), isinstance(b, str)
-    if a_text and b_text:
-        x, y = (a.casefold(), b.casefold()) if doc_settings().ignore_case else (a, b)
-        return 0 if x == y else (-1 if x < y else 1)
-    if a_text != b_text:
-        return 1 if a_text else -1
+    if isinstance(a, str) and isinstance(b, str):
+        left, right = (a.casefold(), b.casefold()) if doc_settings().ignore_case else (a, b)
+        return 0 if left == right else (-1 if left < right else 1)
+    if isinstance(a, str) or isinstance(b, str):
+        return 1 if isinstance(a, str) else -1
     x, y = float(a), float(b)
     if _approx_equal(x, y):
         return 0
