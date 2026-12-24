@@ -2181,6 +2181,73 @@ def test_builtin_setattr_is_refused_in_c_code(code: str) -> None:
             "functools.singledispatchmethod.register(K, G())\n"
         ),
         (
+            "import typing\n"
+            "C = type('C', (), {'__annotations__': {'x': typing.Literal[typing.ForwardRef('1/0 or int')]}})\n"
+            "typing.get_type_hints(C)\n"
+        ),
+        (
+            "import typing\n"
+            "C = type('C', (), {'__annotations__': {'x': typing.Literal[typing.List[typing.ForwardRef('1/0 or int')]]}})\n"
+            "typing.get_type_hints(C)\n"
+        ),
+        (
+            "import typing\n"
+            "C = type('C', (), {'__annotations__': {'x': typing.List[typing.Literal[typing.ForwardRef('1/0 or int')]]}})\n"
+            "typing.get_type_hints(C)\n"
+        ),
+        (
+            "import typing\n"
+            "class Desc:\n"
+            "    def __get__(self, obj, owner=None):\n"
+            "        return {}\n"
+            "M = type('M', (type,), {'__annotations__': Desc()})\n"
+            "C = M('C', (), {'__annotations__': {'x': '1/0 or int'}})\n"
+            "typing.get_type_hints(C)\n"
+        ),
+        (
+            "import typing\n"
+            "class Desc:\n"
+            "    def __get__(self, obj, owner=None):\n"
+            "        return ()\n"
+            "M = type('M', (type,), {'__mro__': Desc()})\n"
+            "C = M('C', (), {'__annotations__': {'x': '1/0 or int'}})\n"
+            "typing.get_type_hints(C)\n"
+        ),
+        (
+            "import types, typing\n"
+            "seen = []\n"
+            "class Fake:\n"
+            "    def __getattr__(self, name):\n"
+            "        if name == '__annotations__':\n"
+            "            seen.append(1)\n"
+            "            return {} if len(seen) == 1 else {'x': '1/0 or int'}\n"
+            "        raise AttributeError(name)\n"
+            "Fake = type('Fake', (Fake,), {'__class__': types.MethodType})\n"
+            "typing.get_type_hints(Fake())\n"
+        ),
+        (
+            "import dataclasses\n"
+            "class Desc:\n"
+            "    def __get__(self, obj, owner=None):\n"
+            "        return {}\n"
+            "M = type('M', (type,), {'__annotations__': Desc()})\n"
+            "C = M('C', (), {'a': 0, '__annotations__': {'a or 1/0 or self.a': int}})\n"
+            "dataclasses.dataclass(C, init=False, repr=False)\n"
+        ),
+        (
+            "import dataclasses, sys\n"
+            "class Name:\n"
+            "    def __get__(self, obj, owner=None):\n"
+            "        return 'a and 1/0 or int and self.a'\n"
+            "    def __set__(self, obj, value):\n"
+            "        pass\n"
+            "F = type('F', (dataclasses.Field,), {'name': Name()})\n"
+            "extra = (None,) if sys.version_info >= (3, 14) else ()\n"
+            "f = F(0, dataclasses.MISSING, True, True, None, True, None, False, *extra)\n"
+            "C = type('C', (), {'a': f, '__annotations__': {'a': int}})\n"
+            "dataclasses.dataclass(C, init=False, repr=False)\n"
+        ),
+        (
             "import dataclasses\n"
             "class S(str):\n"
             "    def isidentifier(self):\n"
@@ -2188,16 +2255,6 @@ def test_builtin_setattr_is_refused_in_c_code(code: str) -> None:
             "    def __str__(self):\n"
             "        return 'a=0): 1/0\\ndef _(self'\n"
             "dataclasses.make_dataclass('D', [S('a')])\n"
-        ),
-        (
-            "import dataclasses\n"
-            "class Once:\n"
-            "    def __init__(self):\n"
-            "        self.calls = 0\n"
-            "    def __iter__(self):\n"
-            "        self.calls += 1\n"
-            "        return iter(['x'] if self.calls == 1 else [('a=0): 1/0\\ndef _(self', int)])\n"
-            "dataclasses.make_dataclass('D', Once())\n"
         ),
     ],
     ids=[
@@ -2214,26 +2271,46 @@ def test_builtin_setattr_is_refused_in_c_code(code: str) -> None:
         "get_type_hints-two-answer-getattr",
         "dataclass-dict-subclass-iter",
         "singledispatchmethod-unbound-register-K-g",
+        "literal-forwardref",
+        "literal-list-forwardref",
+        "list-literal-forwardref",
+        "metaclass-annotations-descriptor",
+        "metaclass-mro-descriptor",
+        "fake-class-methodtype-getattr",
+        "dataclass-metaclass-annotations-descriptor",
+        "dataclass-field-subclass-name-descriptor",
         "make_dataclass-str-subclass",
-        "make_dataclass-two-pass-iterable",
     ],
 )
 def test_library_does_not_run_annotation_text(code: str) -> None:
     ex = Executor(policy=Policy(imports=Block()))
-    if "make_dataclass('D', Once())" in code:
-        # Once() is materialized on the first pass, so make_dataclass sees only ['x'] and never runs the second pass.
-        cls = ex.run(code).value
-        assert cls(7).x == 7
-        return
     with pytest.raises(CodeError, match="Forbidden"):
         ex.run(code)
+
+
+def test_make_dataclass_materializes_fields_once() -> None:
+    """A custom iterable passed to ``make_dataclass`` is consumed once, so a second pass cannot swap field names."""
+    ex = Executor(policy=Policy(imports=Block()))
+    code = (
+        "import dataclasses\n"
+        "class Once:\n"
+        "    def __init__(self):\n"
+        "        self.calls = 0\n"
+        "    def __iter__(self):\n"
+        "        self.calls += 1\n"
+        "        return iter(['x'] if self.calls == 1 else [('a=0): 1/0\\ndef _(self', int)])\n"
+        "o = Once()\n"
+        "D = dataclasses.make_dataclass('D', o)\n"
+        "(o.calls, D(7).x)\n"
+    )
+    assert ex.run(code).value == (1, 7)
 
 
 def test_annotations_and_dataclasses_work() -> None:
     ex = Executor(policy=Policy(imports=Block()))
     code = (
         "from __future__ import annotations\n"
-        "import dataclasses, functools, inspect, typing\n"
+        "import dataclasses, functools, inspect, math, typing\n"
         "class Point:\n"
         "    x: int\n"
         "    y: list[int] | None = None\n"
@@ -2246,12 +2323,18 @@ def test_annotations_and_dataclasses_work() -> None:
         "D = dataclasses.make_dataclass('D', {'x': int}.items())\n"
         "class Quoted:\n"
         "    mode: \"list[Literal['index', 'columns']]\"\n"
+        "class WithLiteral:\n"
+        "    tag: typing.Literal['a-b', 'index']\n"
+        "lit_hints = typing.get_type_hints(WithLiteral)\n"
+        "c_hints = (typing.get_type_hints(math.sqrt), typing.get_type_hints(len), typing.get_type_hints(str.join))\n"
         "f = functools.singledispatch(lambda x: 'd')\n"
         "f.register(Quoted, lambda x: 'q')\n"
         "f.register(int | str, lambda x: 'u')\n"
-        "(p.x, p.y, hints['x'] is int, 'x' in sig, pows, is_map, D(5).x, f(Quoted()), f(1))\n"
+        "(p.x, p.y, hints['x'] is int, 'x' in sig, pows, is_map, D(5).x, f(Quoted()), f(1), lit_hints['tag'] == typing.Literal['a-b', 'index'], c_hints, D.__module__)\n"
     )
-    assert ex.run(code).value == (3, [1, 2], True, True, [8, 9], True, 5, "q", "u")
+    value = ex.run(code).value
+    expected_mod = "__main__" if sys.version_info >= (3, 12) else value[-1]
+    assert value == (3, [1, 2], True, True, [8, 9], True, 5, "q", "u", True, ({}, {}, {}), expected_mod)
 
 
 def test_singledispatch_register_does_not_leak_session() -> None:
@@ -2286,7 +2369,6 @@ def test_singledispatch_register_does_not_leak_session() -> None:
 
 @pytest.mark.skipif(sys.version_info < (3, 14), reason="PEP 649 deferred annotations require Python 3.14+")
 def test_python314_dataclass_deferred_annotations_and_two_answer_annotate() -> None:
-    ex = Executor(policy=Policy(imports=Block()))
     forward_ref_code = (
         "import dataclasses, typing\n"
         "class A:\n"
@@ -2296,7 +2378,18 @@ def test_python314_dataclass_deferred_annotations_and_two_answer_annotate() -> N
         "    pass\n"
         "(A(1).b, typing.get_type_hints(A)['b'] is B)\n"
     )
-    assert ex.run(forward_ref_code).value == (1, True)
+    assert Executor(policy=Policy(imports=Block())).run(forward_ref_code).value == (1, True)
+
+    slots_code = (
+        "import dataclasses, inspect, typing\n"
+        "class A:\n"
+        "    b: B = None\n"
+        "A = dataclasses.dataclass(slots=True)(A)\n"
+        "class B:\n"
+        "    pass\n"
+        "(A(1).b, inspect.get_annotations(A)['b'] is B, typing.get_type_hints(A)['b'] is B)\n"
+    )
+    assert Executor(policy=Policy(imports=Block())).run(slots_code).value == (1, True, True)
 
     two_answer_code = (
         "import annotationlib, dataclasses\n"
@@ -2310,7 +2403,7 @@ def test_python314_dataclass_deferred_annotations_and_two_answer_annotate() -> N
         "C = dataclasses.dataclass(C, init=False, repr=False)\n"
         "(len(seen), dataclasses.fields(C), C() == C())\n"
     )
-    assert ex.run(two_answer_code).value == (1, (), True)
+    assert Executor(policy=Policy(imports=Block())).run(two_answer_code).value == (1, (), True)
 
 
 @pytest.mark.skipif(sys.version_info < (3, 14), reason="functools.reduce initial= keyword requires Python 3.14+")
