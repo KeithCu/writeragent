@@ -605,6 +605,11 @@ def test_split_long_py_code() -> None:
     assert parsed.code == long_code
     assert parsed.data_suffix == "; A1)"
 
+    no_eq = split_long_py_code(f'PY("{long_code}")')
+    assert no_eq.startswith('=PY("')
+    no_eq_parsed = PyFormula.parse(no_eq)
+    assert no_eq_parsed is not None and no_eq_parsed.code == long_code
+
     for unchanged in (
         '=PY("x = 1"; A1)',
         "=SUM(A1)",

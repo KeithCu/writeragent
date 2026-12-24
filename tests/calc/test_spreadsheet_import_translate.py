@@ -2299,6 +2299,16 @@ def test_translate_long_code_converts():
     assert exec_result(res, ["hi", "fallback"]) == long_text
 
 
+def test_translate_refuses_too_many_nested_parentheses():
+    ok_formula = "=ROUND(B1;2)+" + "+".join(f"C{i}" for i in range(1, 151))
+    assert translate_formula(ok_formula, "Z1").ok
+
+    too_deep = "=ROUND(B1;2)+" + "+".join(f"C{i}" for i in range(1, 200))
+    res = translate_formula(too_deep, "Z1")
+    assert res.ok is False
+    assert res.reason == "PARSE_ERROR"
+
+
 def test_an_argument_of_only_spaces_is_empty():
     # IPMT(...;8000; ;1) has an empty fv, read as 0; dropping it would make 1 the fv instead of the type.
     res = translate_formula("=IPMT(0.06/52; 30; 4*52; 8000; ;1)", "Z1")

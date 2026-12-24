@@ -608,7 +608,11 @@ def py_formula_or_none(formula: str) -> PyFormula | None:
 
 def split_long_py_code(formula: str) -> str:
     # crosshair: off
-    """Model-written =PY text with its code as joined literals when it is over one literal; other text unchanged."""
+    """Re-render over-long ``=PY`` code as joined literals; other text is returned unchanged.
+
+    When split, the result is rendered from the ``normalize_formula_string`` form
+    (leading ``=``, no array braces, straightened outer quotes).
+    """
     parts = py_formula_or_none(formula)
     if parts is None or not parts.code_was_quoted or len(_literal_pieces(parts.code)) == 1:
         return formula

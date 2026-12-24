@@ -162,6 +162,26 @@ def test_deep_nesting_is_laid_out_quickly():
     assert time.perf_counter() - started < 5
 
 
+def test_deep_nested_calls_do_not_reunparse_subtrees(monkeypatch: pytest.MonkeyPatch):
+    formula = "A2"
+    for _n in range(20):
+        formula = f"ROUND(SUM({formula};B2);2)"
+    code = _code("=" + formula, "D2")
+
+    real_unparse = ast.unparse
+    calls = 0
+
+    def counting_unparse(node: ast.AST) -> str:
+        nonlocal calls
+        calls += 1
+        return real_unparse(node)
+
+    monkeypatch.setattr(ast, "unparse", counting_unparse)
+    text = readable_code(code)
+    assert "\n" in text
+    assert calls < 1000
+
+
 def test_a_long_and_or_has_one_test_per_line():
     and_formula = '=IF(AND(A1>0;B1<5;C1>=100;D1<>"";E1>0;F1<5;G1<10);1;0)'
     assert readable_code(_code(and_formula)) == (

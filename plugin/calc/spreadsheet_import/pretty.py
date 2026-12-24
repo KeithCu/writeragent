@@ -23,10 +23,12 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
 LINE_WIDTH = 100
-# One tab per indent level. Calc keeps a tab in a string literal (ScCompiler::NextSymbol,
-# case ssGetString, sc/source/core/tool/compiler.cxx) and in saved .ods and .xlsx files; a
-# formula-bar edit turns each tab into one space (lcl_RemoveTabs, sc/source/ui/app/inputhdl.cxx),
-# which is still valid Python because the indentation is tabs only.
+# One tab per indent level: a tab is one UTF-16 unit of formula text where four spaces are
+# four, so nested code makes a shorter formula with fewer joined literals. Calc keeps a tab
+# in a string literal (ScCompiler::NextSymbol, case ssGetString, sc/source/core/tool/compiler.cxx)
+# and in saved .ods and .xlsx files; a formula-bar edit turns each tab into one space
+# (lcl_RemoveTabs, sc/source/ui/app/inputhdl.cxx), which is still valid Python because the
+# indentation is tabs only.
 _INDENT = "\t"
 # The columns a tab takes in the Edit Python editors (the default tab size of CodeMirror and
 # Monaco), so a line is measured as it is shown there.
@@ -73,6 +75,7 @@ def _bool_word(node: ast.BoolOp) -> str:
     return "or" if isinstance(node.op, ast.Or) else "and"
 
 
+@cache  # _render and _hug both measure the same subtree at every level of nesting.
 def _inline(node: ast.expr, minimum: int) -> str:
     """The node on one line, in parentheses when its precedence is below *minimum*."""
     text = ast.unparse(node)
@@ -263,6 +266,7 @@ def readable_code(code: str, *, statements: bool = True) -> str:
     except (SyntaxError, ValueError, RecursionError):
         return code
     finally:
+        _inline.cache_clear()
         _render.cache_clear()
 
 

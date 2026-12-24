@@ -1803,4 +1803,10 @@ def translate_formula(
 
     if search_mode and _SEARCH_SETTING_CALL_RE.search(body):
         body = f"calc.searching({search_mode!r}, lambda: {body})"
+    # Python refuses more than 200 nested brackets and the translator writes one pair per
+    # operation, so a formula that compiles past that limit stays native.
+    try:
+        compile(body, "<formula>", "eval")
+    except (SyntaxError, RecursionError, MemoryError):
+        return TranslationResult(ok=False, reason="PARSE_ERROR", has_function=has_function)
     return TranslationResult(ok=True, code=body, data_ranges=state.data_ranges, has_function=has_function)

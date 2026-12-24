@@ -74,7 +74,7 @@ else:
 	data[1]
 ```
 
-Each indent level is one tab rather than four spaces. The CodeMirror and Monaco **Edit Python in Cell** editors display tabs 4 columns wide and continue with tabs on Enter and Tab. The built-in fallback dialog cannot type a tab (Tab moves to the next control): to add a line inside an indented block there, paste a tab copied from another line, because a space-indented line inside a tab-indented block is a Python `IndentationError`. Editing a converted cell directly in Calc's formula bar turns each tab into a single space on Enter; the code still runs with the same result, but use **Edit Python in Cell** to add new indented lines cleanly.
+Each indent level is one tab rather than four spaces: a tab is one UTF-16 unit of formula text where four spaces are four, so nested code makes a shorter formula with fewer joined literals. The CodeMirror and Monaco **Edit Python in Cell** editors display tabs 4 columns wide and continue with tabs on Enter and Tab. The built-in fallback dialog cannot type a tab (Tab moves to the next control): to add a line inside an indented block there, paste a tab copied from another line, because a space-indented line inside a tab-indented block is a Python `IndentationError`. Editing a converted cell directly in Calc's formula bar turns each tab into a single space on Enter; the code still runs with the same result, but use **Edit Python in Cell** to add new indented lines cleanly.
 
 `IFS` ends in `else:` with `calc.na()`, and a two-argument `IF` ends in `else:` with `False`.
 
@@ -126,6 +126,7 @@ These keep their Calc formula. In the first group that is a choice, because a Py
 | `INDIRECT`, `OFFSET`, `CELL`, `INFO`, `SHEET`, `ISFORMULA`, `GETPIVOTDATA`, `MULTIPLE.OPERATIONS`, `STYLE`, `HYPERLINK`, `DDE`, `WEBSERVICE` | They need the document or the network |
 | References to another file, `#REF!` in the formula, a range operator such as intersection | Left as they are |
 | A formula beside an Excel table that reads the table's row, and items such as `[[#Headers];[Price]]` | The cell would not follow the table when rows move. Inside the table, `Sales[[#This Row];[Price]]` becomes the cell it means |
+| Formulas whose generated code exceeds Python's 200-level bracket limit (for example, 200+ chained operators) | Python refuses to compile more than 200 nested parentheses |
 | Circular references, `=PROMPT()` | Left as they are |
 | Functions with no translation yet | See [the helper backlog](#functions-with-no-translation) |
 

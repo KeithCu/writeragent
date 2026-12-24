@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from plugin.calc.address_utils import parse_address
-from plugin.calc.python.formula_edit import MAX_LITERAL_UNITS, PyFormula, _parse_quoted_string
+from plugin.calc.python.formula_edit import MAX_LITERAL_UNITS, PyFormula, quote_code_for_formula
 from plugin.calc.spreadsheet_import.emit import build_converted_output_model, emit_py_formula
 from plugin.calc.spreadsheet_import.ingest import ingest_from_arrays
 from plugin.calc.spreadsheet_import.models import CellRecord, SheetModel
@@ -502,22 +502,6 @@ def test_emit_vectorized_column_unchanged_with_read_labels():
     assert with_names == without_names
 
 
-def _formula_literal_pieces(formula: str) -> list[str]:
-    parsed = PyFormula.parse(formula)
-    assert parsed is not None
-    pieces: list[str] = []
-    i = len(parsed.prefix)
-    while True:
-        chunk = _parse_quoted_string(formula, i)
-        assert chunk is not None
-        text, end = chunk
-        pieces.append(text)
-        if formula[end : end + 1] != "&":
-            break
-        i = end + 1
-    return pieces
-
-
 def test_emit_keeps_names_when_the_code_is_long():
     headers = {f"{chr(65 + i)}1": f"Long Header Name Number {i}" for i in range(18)}
     nums = {f"{chr(65 + i)}2": float(i + 1) for i in range(18)}
@@ -532,7 +516,7 @@ def test_emit_keeps_names_when_the_code_is_long():
     assert parsed_named.code.startswith("(\n\tlong_header_name_number_0,")
     assert ") = data\n" in parsed_named.code
     assert utf16_units(parsed_named.code) > MAX_LITERAL_UNITS
-    assert all(utf16_units(piece) <= MAX_LITERAL_UNITS for piece in _formula_literal_pieces(named_out["Z2"]))
+    assert quote_code_for_formula(parsed_named.code) in named_out["Z2"]
 
 
 def test_emit_py_formula_writes_an_if_block():
@@ -554,9 +538,8 @@ def test_emit_long_if_block_converts_inline():
     parsed = PyFormula.parse(output["Z1"])
     assert parsed is not None
     assert len(parsed.code.splitlines()) == 4
-    pieces = _formula_literal_pieces(output["Z1"])
-    assert len(pieces) >= 2
-    assert all(utf16_units(piece) <= MAX_LITERAL_UNITS for piece in pieces)
+    assert '"&"' in output["Z1"]
+    assert quote_code_for_formula(parsed.code) in output["Z1"]
 
 
 def _then_nested_if(depth: int) -> str:
