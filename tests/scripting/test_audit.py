@@ -2,10 +2,11 @@
 # Copyright (c) 2026 KeithCu (modifications and relicensing)
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Tests for the sandbox audit hook backstop in ``plugin.scripting.venv.sandbox_audit``."""
+"""Tests for the sandbox audit hook backstop in ``plugin.contrib.compiled_python_executor.audit``."""
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import json
 import linecache
@@ -24,11 +25,13 @@ from typing import Any
 
 import pytest
 
-from plugin.contrib.compiled_python_executor import _gates
+from plugin.contrib.compiled_python_executor import _gates, audit
 from plugin.contrib.compiled_python_executor.policy import build_sandbox_policy
-from plugin.scripting.venv import sandbox_audit, venv_sandbox
+from plugin.scripting.venv import venv_sandbox
 from plugin.scripting.venv.venv_sandbox import reset_sandbox_session
 from tests.scripting.sandbox_support import refuse_sigalrm, sandbox_run
+
+_REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 # Windows LoadLibrary needs a name; elsewhere None is the running process.
 _CDLL_NAME = "kernel32" if sys.platform == "win32" else None
@@ -338,14 +341,11 @@ def test_leftover_thread_keeps_its_own_grants(
         thread = executor.state["thread"]
         errors = executor.state["errors"]
 
-        token = sandbox_audit.activate(build_sandbox_policy(files=later_files)) if later_files is not None else None
-        try:
+        window = audit.window(build_sandbox_policy(files=later_files)) if later_files is not None else contextlib.nullcontext()
+        with window:
             go.set()
             thread.join(timeout=5.0)
             assert not thread.is_alive()
-        finally:
-            if token is not None:
-                sandbox_audit.deactivate(token)
 
         if allowed:
             assert out.exists()
@@ -369,14 +369,11 @@ def test_on_ended_run_thread_tracks_active_nested_and_ended_runs() -> None:
     pool: ThreadPoolExecutor | None = None
 
     def probe_during_run(script_pool: ThreadPoolExecutor) -> None:
-        seen["main_active"] = sandbox_audit.on_ended_run_thread()
-        seen["thread_active"] = script_pool.submit(sandbox_audit.on_ended_run_thread).result()
-        nested = sandbox_audit.activate(build_sandbox_policy(files=True))
-        try:
-            seen["thread_nested"] = script_pool.submit(sandbox_audit.on_ended_run_thread).result()
-        finally:
-            sandbox_audit.deactivate(nested)
-        seen["thread_after_nested"] = script_pool.submit(sandbox_audit.on_ended_run_thread).result()
+        seen["main_active"] = audit.on_ended_run_thread()
+        seen["thread_active"] = script_pool.submit(audit.on_ended_run_thread).result()
+        with audit.window(build_sandbox_policy(files=True)):
+            seen["thread_nested"] = script_pool.submit(audit.on_ended_run_thread).result()
+        seen["thread_after_nested"] = script_pool.submit(audit.on_ended_run_thread).result()
 
     try:
         res = sandbox_run(
@@ -401,15 +398,12 @@ def test_on_ended_run_thread_tracks_active_nested_and_ended_runs() -> None:
             "thread_nested": False,
             "thread_after_nested": False,
         }
-        assert sandbox_audit.on_ended_run_thread() is False
-        assert pool.submit(sandbox_audit.on_ended_run_thread).result() is True
+        assert audit.on_ended_run_thread() is False
+        assert pool.submit(audit.on_ended_run_thread).result() is True
 
-        later = sandbox_audit.activate(build_sandbox_policy())
-        try:
-            assert sandbox_audit.on_ended_run_thread() is False
-            assert pool.submit(sandbox_audit.on_ended_run_thread).result() is True
-        finally:
-            sandbox_audit.deactivate(later)
+        with audit.window(build_sandbox_policy()):
+            assert audit.on_ended_run_thread() is False
+            assert pool.submit(audit.on_ended_run_thread).result() is True
     finally:
         if pool is not None:
             pool.shutdown(wait=True)
@@ -482,7 +476,9 @@ def test_raw_start_new_thread_refused_unless_extra() -> None:
 
 @pytest.fixture
 def active_script_asker():
-    """Activate an all-off audit window and yield a helper compiled under the engine filename."""
+    """Open an all-off audit window and yield a helper compiled under the engine filename."""
+    # Ensure WriterAgent's audit hook and Settings wording are installed even when a test runs alone.
+    sandbox_run("result = 1")
     ns: dict[str, Any] = {}
     code = compile(
         "def ask(func, *args, **kwargs):\n    return func(*args, **kwargs)\n",
@@ -490,11 +486,8 @@ def active_script_asker():
         "exec",
     )
     exec(code, ns)
-    token = sandbox_audit.activate(build_sandbox_policy())
-    try:
+    with audit.window(build_sandbox_policy()):
         yield ns["ask"]
-    finally:
-        sandbox_audit.deactivate(token)
 
 
 def test_direct_events_from_script_frame_denied(active_script_asker) -> None:
@@ -801,15 +794,22 @@ def test_subinterpreter_c_entry_thread_blocked(interp_lib: str) -> None:
 
 
 def test_subinterpreter_extra_module_allows_create_and_destroy() -> None:
+    # Creating a real subinterpreter breaks DuckDB's GIL check ("PandasScan called but GIL was
+    # already held") for the rest of the process, so run it in a child process.
     code = (
         f"import {_LIVE_INTERP_MOD} as interp\n"
         "iid = interp.create()\n"
         "interp.destroy(iid)\n"
         "result = int(iid) >= 0\n"
     )
-    res = sandbox_run(code, sandbox_policy={"extra_modules": _LIVE_INTERP_MOD})
-    assert res["status"] == "ok", res
-    assert res["result"] is True
+    child = (
+        "from tests.scripting.sandbox_support import sandbox_run\n"
+        f"res = sandbox_run({code!r}, sandbox_policy={{'extra_modules': {_LIVE_INTERP_MOD!r}}})\n"
+        "assert res['status'] == 'ok', res\n"
+        "assert res['result'] is True, res\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", child], cwd=_REPO_ROOT, capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr or proc.stdout
 
 
 @pytest.mark.parametrize("mode", ["direct", "by-name", "pop-then-import"])
@@ -839,6 +839,6 @@ def test_testinternalcapi_blocked(tmp_path: pathlib.Path, mode: str) -> None:
         )
     res = sandbox_run(code, sandbox_policy=None)
     assert res["status"] == "error", res
-    # activate() installs this process-wide guard once; a script cannot pop it.
+    # audit.install() installs this process-wide guard once; a script cannot pop it.
     assert sys.modules["_testinternalcapi"] is None
     assert not marker.exists()

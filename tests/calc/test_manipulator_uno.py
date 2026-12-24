@@ -6,17 +6,25 @@
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 
+from typing import Any
+
+import uno
+from com.sun.star.awt import FontWeight
+from com.sun.star.table import CellAddress
+from com.sun.star.table.CellContentType import EMPTY, TEXT, VALUE
+from com.sun.star.table.CellHoriJustify import CENTER
+
+from plugin.calc.address_utils import parse_address
 from plugin.calc.python.formula_edit import MAX_LITERAL_UNITS, PyFormula
 from plugin.calc.python.workbook_state import WorkbookState
 from plugin.framework.text_tokens import utf16_units
+from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import (
     execute_calc_tool as _execute_calc_tool,
     skip_if_py_worker_unavailable,
     with_native_doc,
 )
-from com.sun.star.table.CellContentType import EMPTY, VALUE
-from com.sun.star.table.CellHoriJustify import CENTER
 
 
 @native_test
@@ -620,3 +628,191 @@ def test_py_code_over_one_literal_is_split_on_write(ctx, doc):
         st = WorkbookState.known(doc)
         if st is not None:
             WorkbookState.forget_key(st.key)
+
+
+def _shown_rows(ctx: Any, doc: Any, a1: str) -> list[list[Any]]:
+    """The values an agent sends back unchanged: the formula where read_range lists one, else the value it shows."""
+    payload = _execute_calc_tool(doc, ctx, "read_range", {"range": [a1]})["result"][0]["result"][0]
+    rows = [list(row) for row in payload["rows"]]
+    col0, row0 = parse_address(payload["origin"])
+    for address, formula in payload.get("formulas", {}).items():
+        col, row = parse_address(address)
+        rows[row - row0][col - col0] = formula
+    return rows
+
+
+def _portions(cell: Any) -> list[Any]:
+    out = []
+    paragraphs = cell.createEnumeration()
+    while enum_has_more(paragraphs):
+        portions = paragraphs.nextElement().createEnumeration()
+        while enum_has_more(portions):
+            out.append(portions.nextElement())
+    return out
+
+
+@native_test
+@with_native_doc("calc")
+def test_write_range_leaves_cells_with_the_same_content_alone_uno(ctx, doc):
+    """Sending a block back with one cell changed keeps links, part-formatted words, comments, seconds and text numbers of the others."""
+    sheet = doc.getSheets().getByIndex(0)
+    rich = sheet.getCellRangeByName("A1")
+    rich.setString("Total due today")
+    cursor = rich.createTextCursor()
+    cursor.gotoStart(False)
+    cursor.goRight(5, True)
+    cursor.setPropertyValue("CharWeight", FontWeight.BOLD)
+    link = sheet.getCellRangeByName("B1")
+    field = doc.createInstance("com.sun.star.text.TextField.URL")
+    field.setPropertyValue("Representation", "Contents")
+    field.setPropertyValue("URL", "#Sheet1.A9")
+    link.insertTextContent(link.createTextCursor(), field, False)
+    when = sheet.getCellRangeByName("A2")
+    when.setValue(45688.71736)
+    date_key = doc.getNumberFormats().getFormatIndex(36, uno.createUnoStruct("com.sun.star.lang.Locale", "en", "US", ""))
+    when.setPropertyValue("NumberFormat", date_key)
+    sheet.getCellRangeByName("B2").setString("004300123456789012345")
+    sheet.getCellRangeByName("A3").setValue(1)
+    sheet.getAnnotations().insertNew(CellAddress(0, 0, 2), "Ask Ana")
+    rows = _shown_rows(ctx, doc, "A1:B3")
+    rows[2][1] = "new"
+
+    result = _execute_calc_tool(doc, ctx, "write_range", {"range": ["A1:B3"], "values": rows})
+
+    assert result["status"] == "ok", result
+    assert sheet.getCellRangeByName("B3").getString() == "new"
+    weights = [portion.getPropertyValue("CharWeight") for portion in _portions(rich)]
+    assert weights == [FontWeight.BOLD, FontWeight.NORMAL], weights
+    assert link.getTextFields().getCount() == 1, "the link is gone"
+    assert when.getValue() == 45688.71736, when.getValue()
+    assert sheet.getCellRangeByName("B2").getString() == "004300123456789012345"
+    assert sheet.getAnnotations().getCount() == 1, "the comment is gone"
+
+
+@native_test
+@with_native_doc("calc")
+def test_write_range_keeps_the_comment_of_a_changed_cell_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1:B1").setDataArray(((1.0, 2.0),))
+    sheet.getAnnotations().insertNew(CellAddress(0, 0, 0), "Ask Ana")
+
+    result = _execute_calc_tool(doc, ctx, "write_range", {"range": ["A1:B1"], "values": [[5, "six"]]})
+
+    assert result["status"] == "ok", result
+    assert sheet.getCellRangeByName("A1:B1").getDataArray() == ((5.0, "six"),)
+    assert sheet.getAnnotations().getCount() == 1, "the comment is gone"
+
+
+@native_test
+@with_native_doc("calc")
+def test_text_that_looks_like_a_formula_or_date_reads_with_an_apostrophe_uno(ctx, doc):
+    """Such text goes back as text; without the apostrophe it still becomes a formula or date."""
+    sheet = doc.getSheets().getByIndex(0)
+    for address, text in (("A1", "= EBIT*(1-tax rate)"), ("A2", "2025-01-31")):
+        sheet.getCellRangeByName(address).setFormula("'" + text)
+    rows = _shown_rows(ctx, doc, "A1:A2")
+    assert rows == [["'= EBIT*(1-tax rate)"], ["'2025-01-31"]], rows
+
+    assert _execute_calc_tool(doc, ctx, "write_range", {"range": ["A1:A2"], "values": rows})["status"] == "ok"
+    assert [cell.getType() for cell in (sheet.getCellRangeByName("A1"), sheet.getCellRangeByName("A2"))] == [TEXT, TEXT]
+
+    assert _execute_calc_tool(doc, ctx, "write_range", {"range": ["A1:A2"], "values": [["=1+1"], ["2025-01-31"]]})["status"] == "ok"
+    assert sheet.getCellRangeByName("A1").getValue() == 2.0
+    assert sheet.getCellRangeByName("A2").getType() == VALUE
+
+
+@native_test
+@with_native_doc("calc")
+def test_write_range_commented_array_partial_refused_and_whole_replaced_uno(ctx, doc):
+    """A commented cell inside an array refuses partial writes and still allows replacing the whole array."""
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getAnnotations().insertNew(CellAddress(0, 1, 1), "note on B2")
+    sheet.getCellRangeByName("B1:B3").setArrayFormula("=ROW(B1:B3)*2")
+
+    partial = _execute_calc_tool(doc, ctx, "write_range", {"range": ["B2"], "values": [[99]]})
+    assert partial["status"] == "error", partial
+    assert "is part of array" in partial["message"], partial
+    assert sheet.getCellRangeByName("B1:B3").getFormulaArray() == (
+        ("{=ROW(B1:B3)*2}",),
+        ("{=ROW(B1:B3)*2}",),
+        ("{=ROW(B1:B3)*2}",),
+    )
+    assert sheet.getCellRangeByName("B1:B3").getDataArray() == ((2.0,), (4.0,), (6.0,))
+
+    # Whole array with a comment on its first cell is replaced cleanly.
+    sheet.getCellRangeByName("D1:D3").setDataArray(((1.0,), (2.0,), (3.0,)))
+    sheet.getAnnotations().insertNew(CellAddress(0, 4, 0), "note on E1")
+    sheet.getCellRangeByName("E1:E3").setArrayFormula("=D1:D3*2")
+
+    whole = _execute_calc_tool(doc, ctx, "write_range", {"range": ["E1:E3"], "values": [[20], [40], [60]]})
+    assert whole["status"] == "ok", whole
+    assert sheet.getCellRangeByName("E1:E3").getDataArray() == ((20.0,), (40.0,), (60.0,))
+    assert sheet.getAnnotations().getCount() == 2, "comment on replaced array cell was lost"
+
+
+@native_test
+@with_native_doc("calc")
+def test_write_range_whole_and_cut_array_refuses_and_keeps_sheet_unchanged_uno(ctx, doc):
+    """A block covering one whole array and cutting another refuses, names the cut array, and leaves both intact."""
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1:A4").setDataArray(((1.0,), (2.0,), (3.0,), (4.0,)))
+    sheet.getCellRangeByName("B1:B3").setArrayFormula("=A1:A3*2")
+    sheet.getCellRangeByName("D1:D4").setArrayFormula("=A1:A4*3")
+
+    before_formulas = sheet.getCellRangeByName("A1:D4").getFormulaArray()
+    before_data = sheet.getCellRangeByName("A1:D4").getDataArray()
+
+    result = _execute_calc_tool(
+        doc,
+        ctx,
+        "write_range",
+        {"range": ["A1:D3"], "values": [[7, 2, "", 3], [2, 4, "", 6], [3, 6, "", 9]]},
+    )
+    assert result["status"] == "error", result
+    assert "D1:D4" in result["message"], result
+    assert "is part of array" in result["message"], result
+    assert sheet.getCellRangeByName("A1:D4").getFormulaArray() == before_formulas
+    assert sheet.getCellRangeByName("A1:D4").getDataArray() == before_data
+
+
+@native_test
+@with_native_doc("calc")
+def test_write_range_replaces_whole_array_with_one_neighbour_changed_uno(ctx, doc):
+    """Covering an entire array alongside unchanged neighbours does not split the array across rectangles."""
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1:A3").setDataArray(((1.0,), (2.0,), (3.0,)))
+    sheet.getCellRangeByName("B1:B3").setArrayFormula("=A1:A3*2")
+
+    result = _execute_calc_tool(doc, ctx, "write_range", {"range": ["A1:B3"], "values": [[7, 2], [2, 4], [3, 6]]})
+    assert result["status"] == "ok", result
+    assert sheet.getCellRangeByName("A1:B3").getDataArray() == ((7.0, 2.0), (2.0, 4.0), (3.0, 6.0))
+
+
+@native_test
+@with_native_doc("calc")
+def test_write_range_refuses_locked_commented_cell_on_protected_sheet_uno(ctx, doc):
+    """A locked cell with a comment on a protected sheet is refused instead of bypassed via per-cell setValue."""
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1:C1").setDataArray(((1.0, 2.0, 3.0),))
+    sheet.getAnnotations().insertNew(CellAddress(0, 2, 0), "locked note")
+    sheet.protect("")
+    try:
+        result = _execute_calc_tool(doc, ctx, "write_range", {"range": ["A1:C1"], "values": [[1, 2, 8]]})
+        assert result["status"] == "error", result
+        assert sheet.getCellRangeByName("A1:C1").getDataArray() == ((1.0, 2.0, 3.0),)
+    finally:
+        sheet.unprotect("")
+
+
+@native_test
+@with_native_doc("calc")
+def test_write_range_resending_failing_formula_still_reports_error_and_kept_count_uno(ctx, doc):
+    """Re-sending an unchanged failing formula still reports error_cells and notes how many cells were unchanged."""
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1").setValue(1)
+    sheet.getCellRangeByName("B1").setFormula("=A1/0")
+
+    result = _execute_calc_tool(doc, ctx, "write_range", {"range": ["A1:B1"], "values": [[1, "=A1/0"]]})
+    assert result["status"] == "ok", result
+    assert "2 unchanged" in result["message"], result
+    assert result.get("error_cells") == [{"address": "Sheet1.B1", "error": "#DIV/0!", "formula": "=A1/0"}], result

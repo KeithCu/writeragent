@@ -261,6 +261,7 @@ A core OXT must **not** register `prompt_addin.py` / `prompt_function.py`. See [
 
 | File | Role |
 |------|------|
+| [`plugin/contrib/compiled_python_executor/audit.py`](../../plugin/contrib/compiled_python_executor/audit.py) | Process-wide `sys.addaudithook` backstop (`install()`, `window()`, subinterpreter guards) |
 | [`plugin/contrib/compiled_python_executor/executor.py`](../../plugin/contrib/compiled_python_executor/executor.py) | `Executor`, `Result`, `Runner`, and WriterAgent's `CompiledPythonExecutor` engine |
 | [`plugin/contrib/compiled_python_executor/policy.py`](../../plugin/contrib/compiled_python_executor/policy.py) | Blocklists, `SandboxPolicy`, `Host`, and public `Policy` / `Allow` / `Block` rules |
 | [`plugin/contrib/compiled_python_executor/smolagents.py`](../../plugin/contrib/compiled_python_executor/smolagents.py) | Public smolagents-compatible `CompiledPythonExecutor` adapter |
@@ -824,7 +825,7 @@ Allowlist: [`scripts/librepy_bundle_paths.py`](../../scripts/librepy_bundle_path
 
 **Venv child:** `venv/worker_harness.py`, `venv/venv_sandbox.py`, `venv/coerce.py`, `venv/__init__.py`
 
-**Script executor:** `contrib/compiled_python_executor/` (`LICENSE`, `__init__.py`, `_gates.py`, `_modules.py`, `_validate.py`, `executor.py`, `policy.py`, `smolagents.py`), `contrib/__init__.py`
+**Script executor:** `contrib/compiled_python_executor/` (`LICENSE`, `__init__.py`, `_gates.py`, `_modules.py`, `_validate.py`, `audit.py`, `executor.py`, `policy.py`, `smolagents.py`), `contrib/__init__.py`
 
 **Root:** `plugin/__init__.py`, `plugin/main_core.py`, `plugin/librepy/`
 

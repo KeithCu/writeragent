@@ -195,6 +195,7 @@ LIBREPY_PLUGIN_FILES: tuple[str, ...] = (
     "plugin/contrib/compiled_python_executor/_gates.py",
     "plugin/contrib/compiled_python_executor/_modules.py",
     "plugin/contrib/compiled_python_executor/_validate.py",
+    "plugin/contrib/compiled_python_executor/audit.py",
     "plugin/contrib/compiled_python_executor/executor.py",
     "plugin/contrib/compiled_python_executor/policy.py",
     "plugin/contrib/compiled_python_executor/smolagents.py",
