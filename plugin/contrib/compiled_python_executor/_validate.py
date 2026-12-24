@@ -22,7 +22,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
 from ._gates import BASE_SYNTAX, PHYSICAL_LINE_END_RE, is_forbidden_dunder_attribute
-from .policy import active_blocked_imports, active_host
+from .policy import active_host, active_policy
 
 _DEFAULT_MAX_ENTRIES = 256
 _MAX_CACHED_SOURCE_CHARS = 65536
@@ -43,7 +43,7 @@ def validate_sandbox_ast(
 
     *extra_syntax* is what the calling engine runs beyond ``BASE_SYNTAX``.
     """
-    effective_blocked = tuple(active_blocked_imports())
+    effective_blocked = tuple(active_policy().blocked)
     import_authorized = active_host().import_authorized
 
     for node in ast.walk(module):
@@ -66,7 +66,6 @@ def validate_sandbox_ast(
         if isinstance(node, ast.Import):
             for alias in node.names:
                 # The host's import rule decides here, before the import runs and can load the module.
-                # WriterAgent's rule (sandbox_imports.py) refuses a writeragent.X alias that is not listed.
                 if not import_authorized(alias.name, authorized_imports, effective_blocked):
                     # Keep the message short. Never leak the blocklist or extras.
                     lineno = node.lineno
@@ -121,7 +120,7 @@ def _cache_key(
     authorized_imports: Sequence[str],
     extra_syntax: frozenset[type[ast.stmt]] = frozenset(),
 ) -> str:
-    blocked = active_blocked_imports()
+    blocked = active_policy().blocked
     material = (
         code
         + "\0"
@@ -142,6 +141,15 @@ def rejection_lineno(message: str) -> int | None:
     first_line = message.partition("\n")[0]
     match = _LINE_NUMBER_RE.search(first_line)
     return int(match.group(1)) if match else None
+
+
+_REFUSED_IMPORT_RE = re.compile(r"^Import (?:of|from) ([A-Za-z_][\w.]*) is not allowed(?: on line \d+)?\.")
+
+
+def refused_import(message: str) -> str | None:
+    """The module named in the message of a refused import, or ``None`` for any other message."""
+    match = _REFUSED_IMPORT_RE.match(message)
+    return match.group(1) if match else None
 
 
 def _format_line_context(header: str, source_line: str, offset: int | None = None) -> str:

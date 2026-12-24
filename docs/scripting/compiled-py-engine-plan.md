@@ -145,10 +145,10 @@ not change the alarm. A C call that never returns is still the host's to kill, a
 The engine is handed the request's exact float deadline rather than only the rounded integer passed
 to `_gates.timeout`, so the watchdog (delay 0) and `setitimer` fire at the request limit instead of
 overshooting by up to a second. The deadline stays armed when the script ends, so a thread it started stops at the same time. The
-next cell sets a new deadline for the whole process, so if one starts before that time, the thread can
+next cell sets a new deadline for the whole worker process (all its executors share one `Runner`), so if one starts before that time, the thread can
 run until the new deadline. The worker also runs script code outside the script: `__deepcopy__` of an
 init script's values, figure closing and `traceback.format_exc()` in `_fail_cell`, and `__iter__`,
-`items` or `__str__` while it builds the reply. It does that inside `time_limited`, with what is left
+`items` or `__str__` while it builds the reply. It does that inside `executor.time_limited`, with what is left
 of the request's time (delay 0, so an already-expired run stays expired). No alarm is set there, so
 only the deadline check stops such code.
 

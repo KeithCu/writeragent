@@ -16,6 +16,7 @@ from plugin.contrib.compiled_python_executor import _gates, policy
 from plugin.contrib.compiled_python_executor._gates import InterpreterError
 from plugin.contrib.compiled_python_executor import executor as engine
 from plugin.contrib.compiled_python_executor.executor import CompiledPythonExecutor
+from plugin.contrib.compiled_python_executor.policy import build_sandbox_policy
 from tests.scripting.sandbox_support import refuse_sigalrm
 
 _MIXED_GRID = [
@@ -50,40 +51,21 @@ def test_is_path_metadata_callable_accepts_windows_ntpath_names():
 def test_os_path_metadata_allowed_without_files_sandbox_flag():
     import os.path
     from plugin.contrib.compiled_python_executor._gates import (
-        SANDBOX_POLICY_CONTEXT,
         _check_dangerous_value,
         _get_os_path_metadata_ids,
     )
 
     assert id(os.path.exists) in _get_os_path_metadata_ids()
-    token = SANDBOX_POLICY_CONTEXT.set((frozenset(), frozenset()))
+    _check_dangerous_value(os.path.exists, authorized_imports=[])
+    _check_dangerous_value(os.path.isfile, authorized_imports=[])
     try:
-        _check_dangerous_value(os.path.exists, authorized_imports=[])
-        _check_dangerous_value(os.path.isfile, authorized_imports=[])
-        try:
-            import ntpath
+        import ntpath
 
-            exists_impl = getattr(ntpath, "_path_exists", None)
-            if exists_impl is not None:
-                _check_dangerous_value(exists_impl, authorized_imports=[])
-        except ImportError:
-            pass
-    finally:
-        SANDBOX_POLICY_CONTEXT.reset(token)
-
-
-@pytest.fixture(autouse=True)
-def _reset_abandoned_timeout() -> Any:
-    # Tip: reset abandoned_timeout before and after each test so thread fallback timeouts do not leak.
-    from plugin.contrib.compiled_python_executor import _gates
-
-    _gates.abandoned_timeout = False
-    _gates.discard_thread_pool_timeout()
-    try:
-        yield
-    finally:
-        _gates.abandoned_timeout = False
-        _gates.discard_thread_pool_timeout()
+        exists_impl = getattr(ntpath, "_path_exists", None)
+        if exists_impl is not None:
+            _check_dangerous_value(exists_impl, authorized_imports=[])
+    except ImportError:
+        pass
 
 
 def test_nested_generatorexp_via_executor():
@@ -1279,25 +1261,28 @@ def test_slice9_timeout_validation_and_unwinding():
         ExecutionTimeoutError,
         timeout,
     )
+    from plugin.contrib.compiled_python_executor.executor import Runner
+
+    runner = Runner(drain_on_timeout=False)
 
     # 1. Validation guard
     with pytest.raises(TypeError) as exc_info:
-        timeout(0.5)
+        timeout(0.5, runner.call_on_thread)
     assert "whole number of seconds >= 1" in str(exc_info.value)
 
     with pytest.raises(TypeError):
-        timeout(True)
+        timeout(True, runner.call_on_thread)
 
     with pytest.raises(TypeError):
-        timeout(0)
+        timeout(0, runner.call_on_thread)
 
     with pytest.raises(TypeError):
-        timeout(-2)
+        timeout(-2, runner.call_on_thread)
 
     # 2. Thread pool fallback does not block on shutdown(wait=False)
     # Run from a worker thread where signal.signal raises ValueError
     def worker():
-        @timeout(1)
+        @timeout(1, runner.call_on_thread)
         def slow():
             time.sleep(2.5)
             return "done"
@@ -1307,7 +1292,6 @@ def test_slice9_timeout_validation_and_unwinding():
             slow()
         return time.monotonic() - t0
 
-    from plugin.contrib.compiled_python_executor import _gates
     try:
         with TPE(max_workers=1) as pool:
             future = pool.submit(worker)
@@ -1315,12 +1299,12 @@ def test_slice9_timeout_validation_and_unwinding():
         # Thread fallback raises at timeout_seconds without waiting for the 2.5s sleep.
         assert elapsed < 2.35
     finally:
-        _gates.abandoned_timeout = False
+        assert runner.drain() is False
 
     # 3. Outer timeout(2) with inner timeout(1) finishing immediately, outer sleeps
-    @timeout(2)
+    @timeout(2, runner.call_on_thread)
     def outer_run():
-        timeout(1)(lambda: None)()
+        timeout(1, runner.call_on_thread)(lambda: None)()
         time.sleep(3.0)
 
     t0 = time.monotonic()
@@ -1353,6 +1337,7 @@ def test_timeout_restores_handler_when_alarm_arming_fails(monkeypatch):
     import signal
 
     from plugin.contrib.compiled_python_executor._gates import timeout
+    from plugin.contrib.compiled_python_executor.executor import Runner
 
     original = signal.getsignal(signal.SIGALRM)
 
@@ -1361,7 +1346,7 @@ def test_timeout_restores_handler_when_alarm_arming_fails(monkeypatch):
 
     monkeypatch.setattr(signal, "alarm", _boom)
 
-    @timeout(1)
+    @timeout(1, Runner().call_on_thread)
     def run():
         return "never"
 
@@ -1855,10 +1840,7 @@ except Exception as result:
 def test_timeout_fallback_drains_short_sleep_without_abandon(monkeypatch: pytest.MonkeyPatch):
     # Tip: thread-pool fallback waits for the worker thread to finish before abandoning.
     import time
-    from plugin.contrib.compiled_python_executor import _gates
     from plugin.contrib.compiled_python_executor._gates import ExecutionTimeoutError
-
-    _gates.abandoned_timeout = False
 
     refuse_sigalrm(monkeypatch)
 
@@ -1870,27 +1852,23 @@ def test_timeout_fallback_drains_short_sleep_without_abandon(monkeypatch: pytest
         time.sleep(1.2)
         return 1
 
-    try:
-        executor.send_variables({"slow_call": slow_call})
-        with pytest.raises(ExecutionTimeoutError):
-            executor("x = slow_call()")
+    executor.send_variables({"slow_call": slow_call})
+    with pytest.raises(ExecutionTimeoutError):
+        executor("x = slow_call()")
 
-        assert _gates.abandoned_timeout is False
-        assert executor.state["x"] == 1
-    finally:
-        _gates.abandoned_timeout = False
+    assert executor.runner.abandoned is False
+    assert executor.state["x"] == 1
 
 
-def test_timeout_fallback_sets_abandoned_timeout_when_thread_stuck(monkeypatch: pytest.MonkeyPatch):
+def test_drain_reports_a_script_thread_that_is_stuck(monkeypatch: pytest.MonkeyPatch):
     import threading
-    from plugin.contrib.compiled_python_executor import _gates
     from plugin.contrib.compiled_python_executor._gates import ExecutionTimeoutError
+    from plugin.contrib.compiled_python_executor.executor import Runner
 
-    _gates.abandoned_timeout = False
     release = threading.Event()
 
     refuse_sigalrm(monkeypatch)
-    executor = CompiledPythonExecutor(additional_authorized_imports=[], timeout_seconds=1)
+    executor = CompiledPythonExecutor(additional_authorized_imports=[], timeout_seconds=1, runner=Runner(drain_on_timeout=False))
     executor.send_tools({})
 
     workers: list[threading.Thread] = []
@@ -1905,24 +1883,21 @@ def test_timeout_fallback_sets_abandoned_timeout_when_thread_stuck(monkeypatch: 
         with pytest.raises(ExecutionTimeoutError):
             executor("x = slow_call()")
 
-        assert _gates.abandoned_timeout is True
+        assert executor.runner.drain() is True
     finally:
         release.set()
         # The engine refuses new scripts until this thread has ended the abandoned run.
         for worker in workers:
             worker.join(timeout=10)
-        _gates.abandoned_timeout = False
     assert executor("1 + 1").output == 2
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="SIGALRM timeout path is Unix-only")
 def test_sigalrm_timeout_leaves_abandoned_flag_clear():
-    # Tip: normal SIGALRM path unwinds on the same thread without setting abandoned_timeout.
+    # Tip: normal SIGALRM path unwinds on the same thread without abandoning the script.
     import time
-    from plugin.contrib.compiled_python_executor import _gates
     from plugin.contrib.compiled_python_executor._gates import ExecutionTimeoutError
 
-    _gates.abandoned_timeout = False
     executor = CompiledPythonExecutor(additional_authorized_imports=[], timeout_seconds=1)
     executor.send_tools({})
     executor.send_variables({"sleep": time.sleep})
@@ -1930,7 +1905,7 @@ def test_sigalrm_timeout_leaves_abandoned_flag_clear():
     with pytest.raises(ExecutionTimeoutError):
         executor("sleep(2.5)")
 
-    assert _gates.abandoned_timeout is False
+    assert executor.runner.abandoned is False
 
 
 def test_snippets_match_exec():
@@ -2486,70 +2461,61 @@ def test_gates_empty_context():
 
 
 def test_gates_network_relax():
-    from plugin.contrib.compiled_python_executor._gates import SANDBOX_POLICY_CONTEXT
-
-    token = SANDBOX_POLICY_CONTEXT.set((frozenset({"socket"}), frozenset()))
-    try:
-        executor = CompiledPythonExecutor(additional_authorized_imports=["socket"])
-        executor.send_tools({})
-        with pytest.raises(InterpreterError) as exc:
-            executor("import socket\nsocket.create_connection(('127.0.0.1', 65530), timeout=0.5)")
-        # The call was reached and failed at the OS socket level
-        assert any(err in str(exc.value) for err in ("ConnectionRefusedError", "Connection refused", "TimeoutError"))
-    finally:
-        SANDBOX_POLICY_CONTEXT.reset(token)
+    executor = CompiledPythonExecutor(additional_authorized_imports=[], policy=build_sandbox_policy(network=True))
+    executor.send_tools({})
+    with pytest.raises(InterpreterError) as exc:
+        executor("import socket\nsocket.create_connection(('127.0.0.1', 65530), timeout=0.5)")
+    # The call was reached and failed at the OS socket level
+    assert any(err in str(exc.value) for err in ("ConnectionRefusedError", "Connection refused", "TimeoutError"))
 
 
 def test_gates_files_relax(tmp_path):
     import sys
-    from plugin.contrib.compiled_python_executor._gates import (
-        SANDBOX_POLICY_CONTEXT,
-        get_file_os_proxy,
+    from plugin.contrib.compiled_python_executor._gates import get_file_os_proxy
+
+    proxy, _file_os_ids = get_file_os_proxy()
+    policy = build_sandbox_policy(files=True)
+    executor = CompiledPythonExecutor(
+        additional_authorized_imports=[
+            "os",
+            "posixpath",
+            "ntpath",
+            "genericpath",
+            "pathlib",
+            "pathlib.*",
+            "shutil",
+            "io",
+            "tempfile",
+            "glob",
+        ],
+        additional_functions={"open": open},
+        policy=policy,
     )
+    executor.send_tools({})
 
-    proxy, file_os_ids = get_file_os_proxy()
-    token = SANDBOX_POLICY_CONTEXT.set((frozenset({"shutil", "pathlib", "io"}), file_os_ids))
+    executor("import os\nresult = '_FileOsProxy' in str(type(os))")
+    assert executor.state["result"] is True
+    assert isinstance(executor.state["os"], type(proxy))
+
+    test_dir = str(tmp_path / "subdir")
+    target_file = str(tmp_path / "target.txt")
+    link_file = str(tmp_path / "link.txt")
+    with open(target_file, "w") as f:
+        f.write("target")
+    import os as _real_os
+    link_is_symlink = False
     try:
-        executor = CompiledPythonExecutor(
-            additional_authorized_imports=[
-                "os",
-                "posixpath",
-                "ntpath",
-                "genericpath",
-                "pathlib",
-                "pathlib.*",
-                "shutil",
-                "io",
-                "tempfile",
-                "glob",
-            ],
-            additional_functions={"open": open},
-        )
-        executor.send_tools({})
+        _real_os.symlink(target_file, link_file)
+        link_is_symlink = True
+    except OSError:
+        pass
 
-        executor("import os\nresult = '_FileOsProxy' in str(type(os))")
-        assert executor.state["result"] is True
-        assert isinstance(executor.state["os"], type(proxy))
+    executor.state["test_dir"] = test_dir
+    executor.state["target_file"] = target_file
+    executor.state["link_file"] = link_file
 
-        test_dir = str(tmp_path / "subdir")
-        target_file = str(tmp_path / "target.txt")
-        link_file = str(tmp_path / "link.txt")
-        with open(target_file, "w") as f:
-            f.write("target")
-        import os as _real_os
-        link_is_symlink = False
-        try:
-            _real_os.symlink(target_file, link_file)
-            link_is_symlink = True
-        except OSError:
-            pass
-
-        executor.state["test_dir"] = test_dir
-        executor.state["target_file"] = target_file
-        executor.state["link_file"] = link_file
-
-        readlink_line = "link_dest = os.readlink(link_file)\n" if link_is_symlink else ""
-        code_allowed = f"""
+    readlink_line = "link_dest = os.readlink(link_file)\n" if link_is_symlink else ""
+    code_allowed = f"""
 import os
 from os import scandir
 os.makedirs(test_dir, exist_ok=True)
@@ -2559,107 +2525,88 @@ os.chmod(target_file, 0o644)
 {readlink_line}p = os.path.join("a", "b")
 scandir_type = type(scandir)
 """
-        executor(code_allowed)
-        if link_is_symlink:
-            assert _norm_path_for_compare(executor.state["link_dest"]) == _norm_path_for_compare(target_file)
-        assert executor.state["p"] in ("a/b", "a\\b")
+    executor(code_allowed)
+    if link_is_symlink:
+        assert _norm_path_for_compare(executor.state["link_dest"]) == _norm_path_for_compare(target_file)
+    assert executor.state["p"] in ("a/b", "a\\b")
 
-        for op in (
-            "os.system('echo hi')",
-            "os.getpid()",
-            "os.chdir('.')",
-            "os.open('x', 0)",
-            "os.fork()",
-        ):
-            with pytest.raises((InterpreterError, AttributeError)):
-                executor(f"import os\n{op}")
+    for op in (
+        "os.system('echo hi')",
+        "os.getpid()",
+        "os.chdir('.')",
+        "os.open('x', 0)",
+        "os.fork()",
+    ):
+        with pytest.raises((InterpreterError, AttributeError)):
+            executor(f"import os\n{op}")
 
-        # os.environ read is allowed
-        executor("import os\nres_env = isinstance(os.environ, dict) or hasattr(os.environ, 'get')")
-        assert executor.state["res_env"] is True
+    # os.environ read is allowed
+    executor("import os\nres_env = isinstance(os.environ, dict) or hasattr(os.environ, 'get')")
+    assert executor.state["res_env"] is True
 
-        raw_mod = sys.modules.get("posix") or sys.modules.get("nt")
-        raw_system = getattr(raw_mod, "system", None)
-        if raw_system is not None:
-            executor.send_tools({"get_posix_func": lambda: raw_system})
-            with pytest.raises(InterpreterError) as exc:
-                executor("fn = get_posix_func()\nfn('echo hi')")
-            assert "Forbidden access to function" in str(exc.value)
+    raw_mod = sys.modules.get("posix") or sys.modules.get("nt")
+    raw_system = getattr(raw_mod, "system", None)
+    if raw_system is not None:
+        executor.send_tools({"get_posix_func": lambda: raw_system})
+        with pytest.raises(InterpreterError) as exc:
+            executor("fn = get_posix_func()\nfn('echo hi')")
+        assert "Forbidden access to function" in str(exc.value)
 
-        dest_copy = str(tmp_path / "copy.txt")
-        executor.state["dest_copy"] = dest_copy
-        executor("import shutil\nshutil.copy(target_file, dest_copy)")
-        assert _real_os.path.exists(dest_copy)
+    dest_copy = str(tmp_path / "copy.txt")
+    executor.state["dest_copy"] = dest_copy
+    executor("import shutil\nshutil.copy(target_file, dest_copy)")
+    assert _real_os.path.exists(dest_copy)
 
-        path_file = str(tmp_path / "path.txt")
-        executor.state["path_file"] = path_file
-        executor("from pathlib import Path\nPath(path_file).write_text('path-ok')")
-        assert _real_os.path.exists(path_file)
+    path_file = str(tmp_path / "path.txt")
+    executor.state["path_file"] = path_file
+    executor("from pathlib import Path\nPath(path_file).write_text('path-ok')")
+    assert _real_os.path.exists(path_file)
 
-        # If subprocess is allowlisted, it yields the raw module
-        exec_sub = CompiledPythonExecutor(additional_authorized_imports=["subprocess"])
-        exec_sub.send_tools({})
-        exec_sub("import subprocess")
-        assert hasattr(exec_sub.state["subprocess"], "run")
-    finally:
-        SANDBOX_POLICY_CONTEXT.reset(token)
+    # If subprocess is allowlisted, it yields the raw module
+    exec_sub = CompiledPythonExecutor(additional_authorized_imports=["subprocess"], policy=policy)
+    exec_sub.send_tools({})
+    exec_sub("import subprocess")
+    assert hasattr(exec_sub.state["subprocess"], "run")
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="os relax uses /dev/null and pty (Unix-only)")
 def test_gates_os_relax():
-    from plugin.contrib.compiled_python_executor._gates import (
-        SANDBOX_POLICY_CONTEXT,
-        get_file_os_proxy,
-    )
-    from plugin.contrib.compiled_python_executor.policy import (
-        build_sandbox_policy,
-        policy_allowlist,
-        policy_relaxed_roots,
-    )
-
-    _, file_os_ids = get_file_os_proxy()
     policy = build_sandbox_policy(os_=True)
-    token = SANDBOX_POLICY_CONTEXT.set((
-        policy_relaxed_roots(policy),
-        file_os_ids,
-    ))
-    try:
-        executor = CompiledPythonExecutor(
-            additional_authorized_imports=policy_allowlist(policy) + [
-                "os",
-                "os.*",
-                "posixpath",
-                "ntpath",
-                "genericpath",
-                "pathlib",
-                "pathlib.*",
-                "glob",
-                "subprocess.*",
-                "multiprocessing.*",
-                "pty.*",
-            ],
-            additional_functions={"open": open},
-        )
-        executor.send_tools({})
+    executor = CompiledPythonExecutor(
+        additional_authorized_imports=[
+            "os",
+            "os.*",
+            "posixpath",
+            "ntpath",
+            "genericpath",
+            "pathlib",
+            "pathlib.*",
+            "glob",
+            "subprocess.*",
+            "multiprocessing.*",
+            "pty.*",
+        ],
+        additional_functions={"open": open},
+        policy=policy,
+    )
+    executor.send_tools({})
 
-        code = """
+    code = """
 import os
 import subprocess
 env = os.environ
 pid = os.getpid()
 sys_res = os.system("echo ok > /dev/null")
 """
-        executor(code)
-        assert isinstance(executor.state["pid"], int)
+    executor(code)
+    assert isinstance(executor.state["pid"], int)
 
-        # multiprocessing and pty are allowed when OS flag is ON
-        executor("import multiprocessing\np = multiprocessing.Process\nres_mp = callable(p)")
-        assert executor.state["res_mp"] is True
+    # multiprocessing and pty are allowed when OS flag is ON
+    executor("import multiprocessing\np = multiprocessing.Process\nres_mp = callable(p)")
+    assert executor.state["res_mp"] is True
 
-        executor("import pty\nres_pty = callable(pty.openpty)")
-        assert executor.state["res_pty"] is True
-    finally:
-        SANDBOX_POLICY_CONTEXT.reset(token)
+    executor("import pty\nres_pty = callable(pty.openpty)")
+    assert executor.state["res_pty"] is True
 
 
 @pytest.mark.parametrize(
@@ -2754,39 +2701,28 @@ def test_process_callables_blocked_when_os_false():
 
 @pytest.mark.skipif(sys.platform == "win32", reason="pty requires termios (Unix-only)")
 def test_process_callables_allowed_when_os_true():
-    from plugin.contrib.compiled_python_executor._gates import SANDBOX_POLICY_CONTEXT
-    from plugin.contrib.compiled_python_executor.policy import (
-        build_sandbox_policy,
-        policy_allowlist,
-        policy_relaxed_roots,
-    )
-
     policy = build_sandbox_policy(os_=True)
-    token = SANDBOX_POLICY_CONTEXT.set((policy_relaxed_roots(policy), frozenset()))
-    try:
-        executor = CompiledPythonExecutor(additional_authorized_imports=policy_allowlist(policy))
-        executor.send_tools({})
+    executor = CompiledPythonExecutor(additional_authorized_imports=[], policy=policy)
+    executor.send_tools({})
 
-        executor("import asyncio\nfn = asyncio.create_subprocess_exec\nres = callable(fn)")
-        assert executor.state["res"] is True
+    executor("import asyncio\nfn = asyncio.create_subprocess_exec\nres = callable(fn)")
+    assert executor.state["res"] is True
 
-        executor("import asyncio\nfn = asyncio.create_subprocess_shell\nres = callable(fn)")
-        assert executor.state["res"] is True
+    executor("import asyncio\nfn = asyncio.create_subprocess_shell\nres = callable(fn)")
+    assert executor.state["res"] is True
 
-        executor("import concurrent.futures\np = concurrent.futures.ProcessPoolExecutor\nres = callable(p)")
-        assert executor.state["res"] is True
+    executor("import concurrent.futures\np = concurrent.futures.ProcessPoolExecutor\nres = callable(p)")
+    assert executor.state["res"] is True
 
-        # multiprocessing and pty are allowed when os=True
-        executor("import multiprocessing.pool\np = multiprocessing.pool.Pool\nres = callable(p)")
-        assert executor.state["res"] is True
+    # multiprocessing and pty are allowed when os=True
+    executor("import multiprocessing.pool\np = multiprocessing.pool.Pool\nres = callable(p)")
+    assert executor.state["res"] is True
 
-        executor("import multiprocessing\np = multiprocessing.Process\nres = callable(p)")
-        assert executor.state["res"] is True
+    executor("import multiprocessing\np = multiprocessing.Process\nres = callable(p)")
+    assert executor.state["res"] is True
 
-        executor("import pty\nres = callable(pty.openpty)")
-        assert executor.state["res"] is True
-    finally:
-        SANDBOX_POLICY_CONTEXT.reset(token)
+    executor("import pty\nres = callable(pty.openpty)")
+    assert executor.state["res"] is True
 
 
 _EXIT_MANAGER = (
@@ -3118,6 +3054,7 @@ def test_timeout_cancels_alarm_before_restoring_old_handler(monkeypatch: pytest.
     import signal
 
     from plugin.contrib.compiled_python_executor._gates import timeout
+    from plugin.contrib.compiled_python_executor.executor import Runner
 
     original = signal.getsignal(signal.SIGALRM)
     real_signal = signal.signal
@@ -3130,7 +3067,7 @@ def test_timeout_cancels_alarm_before_restoring_old_handler(monkeypatch: pytest.
 
     monkeypatch.setattr(signal, "signal", recording_signal)
 
-    @timeout(5)
+    @timeout(5, Runner().call_on_thread)
     def run():
         return "done"
 
@@ -3243,47 +3180,37 @@ def test_user_traceback_survives_timeout_in_str_during_chain() -> None:
 
 def test_thread_pool_timeout_traceback_names_blocked_line(monkeypatch: pytest.MonkeyPatch) -> None:
     import time
-    from plugin.contrib.compiled_python_executor import _gates
     from plugin.contrib.compiled_python_executor._gates import ExecutionTimeoutError
 
-    _gates.abandoned_timeout = False
     refuse_sigalrm(monkeypatch)
 
     executor = CompiledPythonExecutor(additional_authorized_imports=[], timeout_seconds=1)
     executor.send_tools({})
     executor.send_variables({"slow_call": lambda: time.sleep(1.3)})
     code = "def f():\n    return slow_call()\n\nx = f()"
-    try:
-        with pytest.raises(ExecutionTimeoutError) as exc_info:
-            executor(code)
-        lines = exc_info.value.user_traceback.splitlines()
-        file_lines = [line for line in lines if line.startswith("  File ")]
-        assert file_lines == [
-            '  File "<sandbox>", line 4, in <module>',
-            '  File "<sandbox>", line 2, in f',
-        ]
-        assert lines[-1].startswith("ExecutionTimeoutError:")
-    finally:
-        _gates.discard_thread_pool_timeout()
+    with pytest.raises(ExecutionTimeoutError) as exc_info:
+        executor(code)
+    lines = exc_info.value.user_traceback.splitlines()
+    file_lines = [line for line in lines if line.startswith("  File ")]
+    assert file_lines == [
+        '  File "<sandbox>", line 4, in <module>',
+        '  File "<sandbox>", line 2, in f',
+    ]
+    assert lines[-1].startswith("ExecutionTimeoutError:")
 
 
 def test_thread_pool_timeout_wins_over_later_worker_error(monkeypatch: pytest.MonkeyPatch) -> None:
     import time
-    from plugin.contrib.compiled_python_executor import _gates
     from plugin.contrib.compiled_python_executor._gates import ExecutionTimeoutError
 
-    _gates.abandoned_timeout = False
     refuse_sigalrm(monkeypatch)
 
     executor = CompiledPythonExecutor(additional_authorized_imports=[], timeout_seconds=1)
     executor.send_tools({})
     executor.send_variables({"slow_call": lambda: time.sleep(1.3)})
-    try:
-        with pytest.raises(ExecutionTimeoutError):
-            executor("slow_call()\n1/0")
-        assert _gates.abandoned_timeout is False
-    finally:
-        _gates.discard_thread_pool_timeout()
+    with pytest.raises(ExecutionTimeoutError):
+        executor("slow_call()\n1/0")
+    assert executor.runner.abandoned is False
 
 
 def test_user_traceback_text_for_unraised_cause() -> None:
@@ -3379,21 +3306,18 @@ def test_dir_stays_forbidden_and_suggests_wa_help() -> None:
     assert "wa.help(" not in str(other_exc.value)
 
 
-def test_value_gate_reads_extra_modules_from_the_policy_context() -> None:
+def test_value_gate_reads_extra_modules_from_the_active_policy() -> None:
     """Modules named in the active extras pass both the module arm and the callable arm of check_safer_result."""
     import os
 
-    from plugin.contrib.compiled_python_executor.policy import SANDBOX_EXTRA_MODULES
+    from plugin.contrib.compiled_python_executor.policy import SandboxPolicy, applied
 
     for value in (os, sys._getframe):
         with pytest.raises(InterpreterError):
             _gates.check_safer_result(value, [])
-    token = SANDBOX_EXTRA_MODULES.set(frozenset({"os", "sys"}))
-    try:
+    with applied(SandboxPolicy(extra=("os", "sys"))):
         _gates.check_safer_result(os, [])  # module arm
         _gates.check_safer_result(sys._getframe, [])  # callable arm
-    finally:
-        SANDBOX_EXTRA_MODULES.reset(token)
 
 
 def test_check_import_authorized_passes_the_host_rule_all_three_arguments() -> None:

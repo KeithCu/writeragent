@@ -13,11 +13,12 @@ import pytest
 
 from plugin.scripting.payload_codec import ForceBinary
 from plugin.scripting.venv.sandbox_request import SandboxRequest
+from plugin.scripting.venv.script_runner import RUNNER
 from plugin.scripting.venv.venv_sandbox import run_sandboxed_code
 
 
 def refuse_sigalrm(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Force _gates.timeout onto its ThreadPoolExecutor path."""
+    """Make the engine run scripts on its fallback thread, as on Windows."""
     real_signal = signal.signal
 
     def _signal(signum, handler):
@@ -36,8 +37,10 @@ def sandbox_run(
     timeout_sec: int = 10,
     **fields: Any,
 ) -> dict[str, Any]:
-    """Build a ``SandboxRequest`` and run it in ``run_sandboxed_code``."""
-    return run_sandboxed_code(
+    """Build a ``SandboxRequest`` and run it in ``run_sandboxed_code``, then drain the runner as a worker loop does."""
+    reply = run_sandboxed_code(
         SandboxRequest(code=code, data=data, timeout_sec=timeout_sec, **fields),
         force=force,
     )
+    RUNNER.drain()
+    return reply

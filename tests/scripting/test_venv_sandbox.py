@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import pathlib
 import sys
+import threading
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from fractions import Fraction
@@ -20,35 +21,13 @@ import pytest
 from plugin.framework.ipc import read_pickle_frame, write_pickle_frame
 from plugin.scripting.payload_codec import find_image_payloads, host_unpack_data, is_image_payload
 from plugin.contrib.compiled_python_executor.policy import build_sandbox_policy
-from plugin.contrib.compiled_python_executor import executor as engine
 from plugin.scripting.venv import venv_sandbox as vs
+from plugin.scripting.venv.script_runner import RUNNER
 from plugin.scripting.venv.venv_sandbox import (
     reset_sandbox_session,
     serialize_result,
 )
 from tests.scripting.sandbox_support import refuse_sigalrm, sandbox_run
-
-
-@pytest.fixture(autouse=True)
-def _reset_abandoned_timeout() -> Any:
-    # Tip: ensure abandoned_timeout does not leak across sandbox tests.
-    try:
-        from plugin.contrib.compiled_python_executor import _gates
-
-        _gates.abandoned_timeout = False
-        _gates.discard_thread_pool_timeout()
-    except ImportError:
-        pass
-    try:
-        yield
-    finally:
-        try:
-            from plugin.contrib.compiled_python_executor import _gates
-
-            _gates.abandoned_timeout = False
-            _gates.discard_thread_pool_timeout()
-        except ImportError:
-            pass
 
 
 @pytest.mark.parametrize(
@@ -700,35 +679,34 @@ def test_isolated_init_lru_evicts_oldest_and_refreshes_on_reuse(
     assert sum(store.executor(f"isolated:{i}:init") is not None for i in range(34)) == 32
 
 
-def test_harness_calls_exit_on_abandoned_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
-    from plugin.contrib.compiled_python_executor import _gates
+def test_harness_calls_exit_on_abandoned_timeout(monkeypatch: pytest.MonkeyPatch, fresh_sandbox_sessions) -> None:
+    """A script stuck in a call past its limit gets its timeout frame, then the process exits."""
     from plugin.framework.ipc import pack_pickle_frame, read_pickle_frame
+    from plugin.scripting.host_tool_call import set_process_role
     import plugin.scripting.venv.worker_harness as harness
 
     exit_calls: list[int] = []
     monkeypatch.setattr(harness.os, "_exit", lambda code: exit_calls.append(code))
     monkeypatch.setattr(harness, "die_with_parent", lambda: None)
     monkeypatch.setattr(harness, "_init_logging", lambda: None)
+    refuse_sigalrm(monkeypatch)
 
-    req_data = pack_pickle_frame({"id": "req-timeout", "action": "execute", "code": "result = 1"})
-    stdin = io.BytesIO(req_data)
+    sid = "calc:stuck-harness"
+    release = threading.Event()
+    before = set(threading.enumerate())
+    executor, _created = vs.SESSIONS.get_or_create(sid, policy=build_sandbox_policy())
+    executor.send_variables({"wait": release.wait})
+    request = {"id": "req-timeout", "action": "execute", "session_id": sid, "code": "wait()", "timeout_sec": 1}
     stdout = io.BytesIO()
-
-    monkeypatch.setattr(harness, "claim_ipc_stdin", lambda: stdin)
+    monkeypatch.setattr(harness, "claim_ipc_stdin", lambda: io.BytesIO(pack_pickle_frame(request)))
     monkeypatch.setattr(harness, "claim_ipc_channel", lambda: stdout)
-
-    def _simulate_timeout(*args, **kwargs):
-        _gates.abandoned_timeout = True
-        return {"status": "error", "message": "Code execution exceeded the maximum execution time"}
-
-    monkeypatch.setattr(harness, "_handle_request", _simulate_timeout)
 
     try:
         harness.main()
     finally:
-        _gates.abandoned_timeout = False
-        from plugin.scripting.host_tool_call import set_process_role
-
+        release.set()
+        for thread in set(threading.enumerate()) - before:
+            thread.join(10)
         # main() sets the process role to worker; put it back so later tests run as host.
         set_process_role(None)
 
@@ -740,8 +718,7 @@ def test_harness_calls_exit_on_abandoned_timeout(monkeypatch: pytest.MonkeyPatch
     assert started == {"type": "exec_started", "id": "req-timeout"}
     err_frame = read_pickle_frame(stdout, require_dict=True)
     assert err_frame is not None
-    assert err_frame["status"] == "error"
-    assert "exceeded" in err_frame["message"]
+    assert err_frame["code"] == "EXECUTION_TIMEOUT"
 
 
 def test_harness_writes_execution_timeout_before_finalizing_thread_pool(
@@ -749,7 +726,6 @@ def test_harness_writes_execution_timeout_before_finalizing_thread_pool(
 ) -> None:
     """Thread-pool fallback (Windows / non-main thread) must write EXECUTION_TIMEOUT before draining."""
     import time
-    from plugin.contrib.compiled_python_executor import _gates
     from plugin.framework.ipc import pack_pickle_frame, read_pickle_frame
     import plugin.scripting.venv.worker_harness as harness
 
@@ -789,7 +765,6 @@ def test_harness_writes_execution_timeout_before_finalizing_thread_pool(
     try:
         harness.main()
     finally:
-        _gates.discard_thread_pool_timeout()
         from plugin.scripting.host_tool_call import set_process_role
 
         set_process_role(None)
@@ -797,7 +772,7 @@ def test_harness_writes_execution_timeout_before_finalizing_thread_pool(
     assert write_elapsed is not None
     assert write_elapsed < 1.4
     assert exit_calls == []
-    assert _gates._pending_timeout_future is None
+    assert RUNNER._pending is None
     stdout.seek(0)
     ready = read_pickle_frame(stdout, require_dict=True)
     assert ready is not None and ready.get("status") == "ready"
@@ -820,7 +795,6 @@ def test_harness_survives_worker_error_after_thread_pool_timeout(
     monkeypatch: pytest.MonkeyPatch,
     code: str,
 ) -> None:
-    from plugin.contrib.compiled_python_executor import _gates
     from plugin.framework.ipc import pack_pickle_frame, read_pickle_frame
     import plugin.scripting.venv.worker_harness as harness
 
@@ -854,7 +828,6 @@ def test_harness_survives_worker_error_after_thread_pool_timeout(
     try:
         harness.main()
     finally:
-        _gates.discard_thread_pool_timeout()
         from plugin.scripting.host_tool_call import set_process_role
 
         set_process_role(None)
@@ -878,45 +851,6 @@ def test_harness_survives_worker_error_after_thread_pool_timeout(
     assert ok_frame["result"] == 1
 
 
-def test_stdio_loop_calls_exit_on_abandoned_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
-    from plugin.contrib.compiled_python_executor import _gates
-    from plugin.framework.ipc import pack_pickle_frame, read_pickle_frame
-    # compute_service/ is not in the OXT bundle that release_verify tests.
-    ws = pytest.importorskip("compute_service.worker_stdio")
-
-    exit_calls: list[int] = []
-    monkeypatch.setattr(ws.os, "_exit", lambda code: exit_calls.append(code))
-    monkeypatch.setattr("plugin.framework.child_runtime.die_with_parent", lambda: False)
-
-    req_data = pack_pickle_frame({"id": "req-stdio-timeout", "code": "x = 1"})
-    stdin = io.BytesIO(req_data)
-    stdout = io.BytesIO()
-
-    class _FakeStdin:
-        buffer = stdin
-
-    monkeypatch.setattr(ws.sys, "stdin", _FakeStdin())
-    monkeypatch.setattr(ws, "claim_ipc_channel", lambda: stdout)
-
-    def _handler(req):
-        _gates.abandoned_timeout = True
-        return {"id": req.get("id"), "status": "error", "error": "timeout"}
-
-    try:
-        ws.run_worker_stdio_loop(_handler)
-    finally:
-        _gates.abandoned_timeout = False
-
-    assert exit_calls == [1]
-    stdout.seek(0)
-    ready = read_pickle_frame(stdout, require_dict=True)
-    assert ready == {"status": "ready", "pid": ws.os.getpid()}
-    err_frame = read_pickle_frame(stdout, require_dict=True)
-    assert err_frame is not None
-    assert err_frame["status"] == "error"
-    assert err_frame["exiting"] is True
-
-
 def test_sandbox_policy_socket_default_errors():
     res = sandbox_run("import socket", sandbox_policy=None)
     assert res["status"] == "error"
@@ -930,6 +864,35 @@ def test_sandbox_policy_network_binds_socket():
     )
     assert res["status"] == "ok"
     assert res["result"] is True
+
+
+def test_file_access_holds_while_the_reply_is_built(tmp_path) -> None:
+    """Serializing the value calls the script's own ``items`` after the run, still under the request's policy."""
+    target = tmp_path / "value.txt"
+    target.write_text("hello", encoding="utf-8")
+    code = f"class R(dict):\n    def items(self):\n        return [('k', open({str(target)!r}).read())]\nR(a=1)"
+    res = sandbox_run(code, sandbox_policy={"files": True})
+    assert res["status"] == "ok", res
+    assert res["result"] == {"k": "hello"}
+
+
+def test_library_first_used_on_a_cells_thread_says_to_load_it_before() -> None:
+    from tests.scripting.test_named_scripts import _helpers_rpc
+
+    in_thread = (
+        "import writeragent as wa\n"
+        "from concurrent.futures import ThreadPoolExecutor\n"
+        "with ThreadPoolExecutor(2) as pool:\n"
+        "    result = list(pool.map(lambda v: wa.scripts.Helpers.double(v), [1, 2, 3]))\n"
+    )
+    rpc = _helpers_rpc({"Helpers": "def double(x):\n    return 2 * x\n"})
+    with patch("plugin.scripting.named_scripts.call_host_tool", side_effect=rpc):
+        refused = sandbox_run(in_thread)
+        loaded_first = sandbox_run(in_thread.replace("with Thread", "wa.scripts.Helpers\nwith Thread"))
+    assert refused["status"] == "error", refused
+    assert " — a named library" in refused["message"]
+    assert loaded_first["status"] == "ok", loaded_first
+    assert loaded_first["result"] == [2, 4, 6]
 
 
 def test_sandbox_policy_files_rw_and_remove(tmp_path):
@@ -1717,7 +1680,7 @@ def test_deepcopy_of_an_init_value_works_after_an_earlier_deadline(fresh_sandbox
         return sandbox_run("c.n", init_script=init, init_session_id="calc:deepcopy-idle:init")
 
     assert run().get("result") == 2
-    engine._RUN.expire()  # what the watchdog does when the deadline of an ended run passes
+    RUNNER.expire()  # what the watchdog does when the deadline of an ended run passes
     assert run().get("result") == 2
 
 
@@ -1789,6 +1752,14 @@ def test_blocked_introspection_suggests_wa_help(fresh_sandbox_sessions, code: st
     assert "Forbidden function evaluation: 'dir'" in res["message"]
     assert "wa.help(" in res["message"]
     assert " — " not in res["message"]
+
+
+def test_fix_hint_is_added_when_the_quoted_source_names_wa_help(fresh_sandbox_sessions) -> None:
+    """Only the host's own hint sentence keeps a second hint away, not script text that the message quotes."""
+    res = sandbox_run("import writeragent as wa\nx = sum([[1], [2]]) if True else wa.help()", timeout_sec=5)
+    assert res["status"] == "error", res
+    assert "wa.help(" in res["message"]
+    assert " — " in res["message"]
 
 
 def test_sandbox_wa_help_executes_and_returns_signature(fresh_sandbox_sessions) -> None:
