@@ -38,8 +38,11 @@ Not covered by this hook:
 - directory listing (``os.listdir``, ``os.scandir``);
 - deferred callables the host runs later (``atexit.register``, ``weakref.finalize``);
 - script code the host calls on the main thread outside a run;
+- a raw ``_thread`` thread that outlives its run (on Python 3.12+ starting one needs ``_thread`` in
+  Extra modules): it is unrestricted while no run is active and gets the active run's grants
+  otherwise, because only ``threading.Thread`` objects are tracked;
 - on Python 3.11 (no thread-start audit event): a leftover script thread starting another thread
-  after the run returns, or a raw ``_thread.start_new_thread`` that outlives the run.
+  after the run returns.
 
 Known false-refusal limits (opposite direction from the gaps above):
 - Cython or C extension code has no Python frame of its own, so standard-library Python it calls

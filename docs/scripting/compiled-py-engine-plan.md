@@ -105,17 +105,19 @@ interpreter for a script are also refused) and blocks `_testcapi`, `_testinterna
 - **Direct-call rule.** When no standard-library frame sits between the script and a file event, the
   hook defers to the per-callable gates because NumPy's C file functions open through the calling
   frame (`_from_this_frame`) and look identical to `io.open`.
-- **Not covered.** Subinterpreters created outside the wrapped `create` functions — a script that
-  resolves names itself can still undo these guards (for example by removing a `sys.modules` entry
+- **Not covered.** Subinterpreters created outside the wrapped `create` functions (a script that
+  resolves names itself can still undo these guards, for example by removing a `sys.modules` entry
   and importing the module again, reading the real function out of the wrapper, or calling
-  `_imp:create_builtin`), and a third-party C extension can call the C API directly — direct file
-  opens
-  after a script rewrites the policy `ContextVar`, third-party or host code between the script and
-  the primitive (such as `pd.read_csv(url)` or `quant.fetch_historical_data`), C extensions that
-  raise no event (such as duckdb, `_gdbm`, `_dbm`), directory listing (`os.listdir`, `os.scandir`),
-  deferred callables the host runs later (`atexit`, `weakref.finalize`), script code called on the
-  main thread outside a run, and on Python 3.11 (no thread-start event) a leftover script thread
-  starting another thread after the run or a raw `_thread.start_new_thread` outliving the run.
+  `_imp:create_builtin`, and a third-party C extension can call the C API directly); direct file
+  opens after a script rewrites the policy `ContextVar`; third-party or host code between the
+  script and the primitive (such as `pd.read_csv(url)` or `quant.fetch_historical_data`); C
+  extensions that raise no event (such as duckdb, `_gdbm`, `_dbm`); directory listing
+  (`os.listdir`, `os.scandir`); deferred callables the host runs later (`atexit`,
+  `weakref.finalize`); script code called on the main thread outside a run; a raw `_thread` thread
+  that outlives its run (on Python 3.12+ starting one needs `_thread` in Extra modules; because
+  only `threading.Thread` objects are tracked, it is unrestricted while no run is active and gets
+  the active run's grants otherwise); and, on Python 3.11 (no thread-start event), a leftover script
+  thread starting another thread after the run.
 - **False-refusal limits.** Cython or C extension code has no Python frame of its own, so
   standard-library Python it calls directly is blamed on the calling script frame (read-only opens
   under the initial `zoneinfo.TZPATH` are allowed to keep pandas time zones and
