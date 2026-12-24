@@ -290,6 +290,8 @@ def test_public_target_without_scheme(raw: str, expected: str):
         ("https://example.com/start", "http://[::1]:8080/secret"),
         ("https://example.com/start", "http://10.0.0.1/internal"),
         ("https://example.com/start", "http://localhost./secret"),
+        ("https://example.com/start", "http://sub.localhost/secret"),
+        ("https://example.com/start", "http://localhost.localdomain/secret"),
         ("https://example.com/start", "http://127.0.0.\u00b9/secret"),
         ("https://example.com/start", "http://l\u00bacalhost/secret"),
     ],

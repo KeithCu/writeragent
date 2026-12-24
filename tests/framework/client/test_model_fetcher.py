@@ -38,6 +38,23 @@ class TestEndpointUrlSuitableForModelFetch:
         assert fetch_available_image_models(bad_url) is None
 
 
+@pytest.mark.parametrize(
+    ("endpoint", "url"),
+    [
+        ("https://api.anthropic.com", "https://api.anthropic.com/v1/models?limit=1000"),
+        ("https://api.anthropic.com/v1", "https://api.anthropic.com/v1/models?limit=1000"),
+        ("https://api.openai.com/v1", "https://api.openai.com/v1/models"),
+        ("http://localhost:11434", "http://localhost:11434/v1/models"),
+    ],
+)
+def test_v1_models_request_sends_limit_to_anthropic_only(endpoint: str, url: str):
+    from plugin.framework.client.model_fetcher import v1_models_request
+
+    built = v1_models_request(endpoint)
+    assert built is not None
+    assert built[1] == url
+
+
 class TestFetchAvailableModelsCache:
     '_catalog_memos is process-wide; same normalized endpoint hits HTTP once.'
 

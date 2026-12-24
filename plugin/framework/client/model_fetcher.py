@@ -447,7 +447,7 @@ def v1_models_request(endpoint: str) -> tuple[str, str] | None:
     # Anthropic pages this list: 20 rows by default, 1000 at most
     # (platform.claude.com/docs/en/api/models/list). Other hosts get no limit.
     if get_provider_from_endpoint(key_slot) == "anthropic":
-        url = _v1_url(endpoint, "/models", limit="1000")
+        url = f"{url}?limit=1000"
     return key_slot, url
 
 
