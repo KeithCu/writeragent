@@ -29,7 +29,7 @@ from plugin.contrib.compiled_python_executor import _gates
 from plugin.contrib.compiled_python_executor.policy import build_sandbox_policy
 from plugin.scripting.venv import sandbox_audit, venv_sandbox
 from plugin.scripting.venv.venv_sandbox import reset_sandbox_session
-from tests.scripting.sandbox_support import sandbox_run
+from tests.scripting.sandbox_support import refuse_sigalrm, sandbox_run
 
 # Windows LoadLibrary needs a name; elsewhere None is the running process.
 _CDLL_NAME = "kernel32" if sys.platform == "win32" else None
@@ -416,6 +416,60 @@ def test_leftover_thread_keeps_its_own_grants(
         reset_sandbox_session(sid)
 
 
+def test_on_ended_run_thread_tracks_active_nested_and_ended_runs() -> None:
+    """Active and nested runs share one run identity; once that run ends, its threads are marked ended."""
+    sid = "calc:audit-ended-run-thread"
+    seen: dict[str, bool] = {}
+    pool: ThreadPoolExecutor | None = None
+
+    def probe_during_run(script_pool: ThreadPoolExecutor) -> None:
+        seen["main_active"] = sandbox_audit.on_ended_run_thread()
+        seen["thread_active"] = script_pool.submit(sandbox_audit.on_ended_run_thread).result()
+        nested = sandbox_audit.activate(build_sandbox_policy(files=True))
+        try:
+            seen["thread_nested"] = script_pool.submit(sandbox_audit.on_ended_run_thread).result()
+        finally:
+            sandbox_audit.deactivate(nested)
+        seen["thread_after_nested"] = script_pool.submit(sandbox_audit.on_ended_run_thread).result()
+
+    try:
+        res = sandbox_run(
+            "from concurrent.futures import ThreadPoolExecutor\n"
+            "pool = ThreadPoolExecutor(max_workers=1)\n"
+            "pool.submit(int, '1').result()\n"
+            "probe_during_run(pool)\n"
+            "result = 'ok'\n",
+            session_id=sid,
+            bindings={"probe_during_run": probe_during_run},
+            sandbox_policy=None,
+        )
+        assert res["status"] == "ok", res
+        executor = venv_sandbox.SESSIONS.executor(sid)
+        assert executor is not None
+        pool = executor.state["pool"]
+        assert pool is not None
+
+        assert seen == {
+            "main_active": False,
+            "thread_active": False,
+            "thread_nested": False,
+            "thread_after_nested": False,
+        }
+        assert sandbox_audit.on_ended_run_thread() is False
+        assert pool.submit(sandbox_audit.on_ended_run_thread).result() is True
+
+        later = sandbox_audit.activate(build_sandbox_policy())
+        try:
+            assert sandbox_audit.on_ended_run_thread() is False
+            assert pool.submit(sandbox_audit.on_ended_run_thread).result() is True
+        finally:
+            sandbox_audit.deactivate(later)
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=True)
+        reset_sandbox_session(sid)
+
+
 @pytest.mark.skipif(sys.version_info < (3, 12), reason="no thread-start audit event on 3.11")
 def test_timer_spawning_child_thread_after_run_stays_restricted(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
     src = tmp_path / "mod.py"
@@ -521,6 +575,90 @@ def test_direct_events_from_script_frame_denied(active_script_asker) -> None:
     ask(sys.addaudithook, probe)
     sys.audit("wa.audit.test_probe")
     assert not seen
+
+    for event in ("sys.remote_exec", "sys.settrace", "sys.setprofile"):
+        with pytest.raises(PermissionError, match="tracing and remote execution"):
+            ask(sys.audit, event)
+
+
+def test_settrace_via_c_call_chain_denied() -> None:
+    res = sandbox_run(
+        "import sys, inspect\n"
+        "result = list(map(list, map(map, map(inspect.getattr_static, map(sys.modules.get, ['sys']), ['settrace']), [[None]])))"
+    )
+    assert res["status"] == "error", res
+    assert "sys.settrace" in res["message"]
+
+
+@pytest.mark.parametrize(
+    ("get_thread_hook", "set_thread_hook", "get_sys_hook", "set_sys_hook"),
+    [
+        (threading.gettrace, threading.settrace, sys.gettrace, sys.settrace),
+        (threading.getprofile, threading.setprofile, sys.getprofile, sys.setprofile),
+    ],
+    ids=["settrace", "setprofile"],
+)
+def test_host_threading_hook_allowed_in_script_and_fallback_threads(
+    get_thread_hook: Any,
+    set_thread_hook: Any,
+    get_sys_hook: Any,
+    set_sys_hook: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    thread_code = (
+        "import threading\n"
+        "box = []\n"
+        "t = threading.Thread(target=lambda: box.append(1))\n"
+        "t.start()\n"
+        "t.join()\n"
+        "result = box\n"
+    )
+    old_thread_hook = get_thread_hook()
+    old_sys_hook = get_sys_hook()
+    set_thread_hook(lambda *_args: None)
+    try:
+        res = sandbox_run(thread_code)
+        assert res["status"] == "ok", res
+        assert res["result"] == [1]
+
+        refuse_sigalrm(monkeypatch)
+        fallback = sandbox_run("result = 1 + 1", timeout_sec=3)
+        assert fallback["status"] == "ok", fallback
+        assert fallback["result"] == 2
+    finally:
+        set_thread_hook(old_thread_hook)
+        set_sys_hook(old_sys_hook)
+
+
+def test_script_installed_threading_settrace_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    old_thread_trace = threading.gettrace()
+    old_sys_trace = sys.gettrace()
+    caught: list[sys.UnraisableHookArgs] = []
+    # _sys.settrace(_trace_hook) runs before Thread._bootstrap_inner's excepthook try block
+    # (Lib/threading.py, Thread._bootstrap_inner), so CPython reports the refusal via sys.unraisablehook.
+    monkeypatch.setattr(sys, "unraisablehook", caught.append)
+    code = (
+        "import threading\n"
+        "box = []\n"
+        "threading.settrace(lambda *a: None)\n"
+        "try:\n"
+        "    t = threading.Thread(target=lambda: box.append(1))\n"
+        "    t.start()\n"
+        "    t.join()\n"
+        "finally:\n"
+        "    threading.settrace(None)\n"
+        "result = box\n"
+    )
+    try:
+        res = sandbox_run(code)
+    finally:
+        threading.settrace(old_thread_trace)
+        sys.settrace(old_sys_trace)
+    assert res["status"] == "ok", res
+    assert res["result"] == []
+    assert len(caught) == 1
+    assert isinstance(caught[0].exc_value, PermissionError)
+    assert "sys.settrace" in str(caught[0].exc_value)
 
 
 def _host_parse_xml_text(path: str) -> str | None:

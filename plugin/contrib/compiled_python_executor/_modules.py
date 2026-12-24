@@ -58,6 +58,8 @@ DANGEROUS_MODULES: tuple[str, ...] = (
     "concurrent.futures.interpreter",
     # Dynamic import / builtins side doors
     "builtins",
+    # The worker's start module; a script reads its own __name__ from its state.
+    "__main__",
     "importlib",
     "_frozen_importlib",
     "_frozen_importlib_external",
