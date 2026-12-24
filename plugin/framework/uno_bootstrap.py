@@ -138,7 +138,7 @@ def set_alias_authorizer(
     authorized: Callable[[str, tuple[str, ...]], bool],
     has_child: Callable[[str], bool],
 ) -> None:
-    """Register sandbox import checks for AliasImporter (LibrePy must import sandbox first)."""
+    """Register sandbox import checks for AliasImporter (LibrePy must import sandbox_imports first)."""
     global _alias_authorizer, _alias_has_child
     _alias_authorizer = authorized
     _alias_has_child = has_child

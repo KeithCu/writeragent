@@ -29,11 +29,17 @@ def _child_modules_after(import_stmt: str) -> set[str]:
     return {line for line in proc.stdout.splitlines() if line}
 
 
-def test_sandbox_import_does_not_load_huggingface_hub() -> None:
-    mods = _child_modules_after("import plugin.scripting.sandbox")
+def test_sandbox_policy_import_does_not_load_huggingface_hub() -> None:
+    mods = _child_modules_after("import plugin.scripting.sandbox_policy")
     leaked = {m for m in mods if m == "huggingface_hub" or m.startswith("huggingface_hub.")}
     assert not leaked
     assert "plugin.contrib.smolagents.tools" not in mods
+
+
+def test_sandbox_import_does_not_load_smolagents() -> None:
+    """LibreHarper ships sandbox.py without smolagents, so importing it must not need the executor."""
+    mods = _child_modules_after("import plugin.scripting.sandbox")
+    assert not {m for m in mods if m.startswith(("plugin.contrib.smolagents", "plugin.scripting.sandbox_"))}
 
 
 @pytest.mark.parametrize(

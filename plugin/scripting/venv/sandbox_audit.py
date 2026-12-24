@@ -68,7 +68,7 @@ from plugin.contrib.smolagents import local_python_executor as lpe
 from plugin.scripting.venv import compiled_executor
 
 if TYPE_CHECKING:
-    from plugin.scripting.sandbox import SandboxPolicy
+    from plugin.scripting.sandbox_policy import SandboxPolicy
 
 _FILES, _PROCESS, _NETWORK, _CTYPES, _THREAD, _AUDIT = range(6)
 _EVENT_KIND: dict[str, int] = {

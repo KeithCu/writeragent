@@ -247,7 +247,9 @@ A core OXT must **not** register `prompt_addin.py` / `prompt_function.py`. See [
 | [`plugin/scripting/venv_worker.py`](../../plugin/scripting/venv_worker.py) | `run_code_in_user_venv`, `PythonWorkerManager`, warm worker, venv resolution |
 | [`plugin/framework/ipc.py`](../../plugin/framework/ipc.py) | Pickle5 frame read/write |
 | [`plugin/scripting/payload_codec.py`](../../plugin/scripting/payload_codec.py) | `split_grid` wire codec (host + child) |
-| [`plugin/scripting/sandbox.py`](../../plugin/scripting/sandbox.py) | `PUBLIC_PLUGIN_IMPORTS` (public plugin modules), `policy_blocked_imports`, `DANGEROUS_MODULES`, `scrub_subprocess_env`, `resolve_venv_python`, `configured_venv_python` (Settings venv path from `framework.config.configured_venv_path`) |
+| [`plugin/scripting/sandbox.py`](../../plugin/scripting/sandbox.py) | `resolve_venv_python`, `configured_venv_python` (Settings venv path from `framework.config.configured_venv_path`), `wrap_command_for_sandbox` |
+| [`plugin/scripting/sandbox_policy.py`](../../plugin/scripting/sandbox_policy.py) | `policy_blocked_imports`, `SandboxPolicy`, network and file blocklists |
+| [`plugin/scripting/sandbox_imports.py`](../../plugin/scripting/sandbox_imports.py) | `PUBLIC_PLUGIN_IMPORTS` (public plugin modules), `import_authorized` |
 | [`plugin/scripting/config_limits.py`](../../plugin/scripting/config_limits.py) | Timeout defaults/min/max, warm/long-trusted budgets |
 | [`plugin/scripting/session_manager.py`](../../plugin/scripting/session_manager.py) | Shared-kernel workbook sessions, reset |
 | [`plugin/scripting/module.yaml`](../../plugin/scripting/module.yaml) | Config schema for Python settings |
@@ -821,7 +823,7 @@ Allowlist: [`scripts/librepy_bundle_paths.py`](../../scripts/librepy_bundle_path
 
 **Calc:** `python/addin_librepy.py` (not WriterAgent `addin.py`), `python/addin_values.py`, `python/spill.py`, `python/function.py`, `addin_common.py`, `calc_addin_data.py`, `calc/__init__.py`
 
-**Scripting host:** `venv_worker.py`, `ipc.py`, `payload_codec.py`, `sandbox.py`, `config_limits.py`, `session_manager.py`, `module.yaml`, `scripting/__init__.py`
+**Scripting host:** `venv_worker.py`, `ipc.py`, `payload_codec.py`, `sandbox.py`, `sandbox_policy.py`, `sandbox_imports.py`, `config_limits.py`, `session_manager.py`, `module.yaml`, `scripting/__init__.py`
 
 **Doc (Layer 0):** `doc_type.py`, `udprops.py`, `text_helpers.py`, `visual_helpers.py`, `compound_undo.py` — type guards, document properties, Writer text/path helpers, visual helpers, and compound undo without `document_helpers`
 

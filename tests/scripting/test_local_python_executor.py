@@ -1430,7 +1430,7 @@ def test_timeout_restores_handler_when_alarm_arming_fails(monkeypatch):
 
 def test_slice10_import_authorized_default_and_alias():
     from plugin.contrib.smolagents.local_python_executor import check_import_authorized
-    from plugin.scripting.sandbox import import_authorized
+    from plugin.scripting.sandbox_imports import import_authorized
 
     # Empty string returns False
     assert check_import_authorized("", ["matplotlib"]) is False
@@ -1473,7 +1473,7 @@ def test_b3_parent_module_rejected_when_only_child_is_extra():
     (check_import_authorized -> import_authorized), while plugin.scripting.viz is ACCEPTED.
     """
     from plugin.contrib.smolagents.local_python_executor import check_import_authorized
-    from plugin.scripting.sandbox import import_authorized
+    from plugin.scripting.sandbox_imports import import_authorized
 
     extras = ["plugin.scripting.viz"]
 
@@ -2725,7 +2725,7 @@ def test_local_python_executor_os_relax():
         SANDBOX_POLICY_CONTEXT,
         get_file_os_proxy,
     )
-    from plugin.scripting.sandbox import (
+    from plugin.scripting.sandbox_policy import (
         build_sandbox_policy,
         policy_allowlist,
         policy_relaxed_roots,
@@ -2869,7 +2869,7 @@ def test_process_callables_blocked_when_os_false():
 @pytest.mark.skipif(sys.platform == "win32", reason="pty requires termios (Unix-only)")
 def test_process_callables_allowed_when_os_true():
     from plugin.contrib.smolagents.local_python_executor import SANDBOX_POLICY_CONTEXT
-    from plugin.scripting.sandbox import (
+    from plugin.scripting.sandbox_policy import (
         build_sandbox_policy,
         policy_allowlist,
         policy_relaxed_roots,
@@ -3495,3 +3495,20 @@ def test_dir_stays_forbidden_and_suggests_wa_help() -> None:
     with pytest.raises(InterpreterError, match="Forbidden function evaluation: 'open'") as other_exc:
         executor("open('x')")
     assert "wa.help(" not in str(other_exc.value)
+
+
+def test_value_gate_reads_extra_modules_from_the_policy_context() -> None:
+    """check_safer_result imports active_extra_imports under ``except ImportError: pass``, so a stale path would be silent."""
+    import os
+
+    from plugin.scripting.sandbox_policy import SANDBOX_EXTRA_MODULES
+
+    for value in (os, sys._getframe):
+        with pytest.raises(InterpreterError):
+            lpe.check_safer_result(value, [])
+    token = SANDBOX_EXTRA_MODULES.set(frozenset({"os", "sys"}))
+    try:
+        lpe.check_safer_result(os, [])  # module arm
+        lpe.check_safer_result(sys._getframe, [])  # callable arm
+    finally:
+        SANDBOX_EXTRA_MODULES.reset(token)

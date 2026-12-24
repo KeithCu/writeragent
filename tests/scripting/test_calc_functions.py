@@ -15,7 +15,7 @@ import pytest
 
 import plugin.scripting.calc_functions as calc
 from plugin.scripting.calc_range import CalcRange
-from plugin.scripting.sandbox import build_sandbox_policy
+from plugin.scripting.sandbox_policy import build_sandbox_policy
 from plugin.scripting.venv.calc_functions_util import DIV0_NAN, NA_NAN, nan_error_code
 
 

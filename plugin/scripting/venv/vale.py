@@ -36,10 +36,10 @@ def _get_vale_binary() -> str:
 
 
 def _wrap_vale_command(cmd: list[str]) -> list[str]:
-    # Importing plugin.scripting.sandbox loads smolagents into the venv child.
-    # Vale only needs the no-env flatpak branch, which is flatpak-spawn --host
-    # inside Flatpak and the argv unchanged otherwise. The full wrapper stays
-    # in sandbox.py for LibreHarper.
+    # Trusted actions in the venv child do not import plugin.scripting.sandbox, which
+    # loads plugin.framework.config (plugin/scripting/AGENTS.md). Vale only needs the
+    # no-env flatpak branch: flatpak-spawn --host inside Flatpak, and the argv
+    # unchanged otherwise.
     if os.path.exists("/.flatpak-info") or os.environ.get("FLATPAK_ID"):
         return ["flatpak-spawn", "--host", *cmd]
     return cmd

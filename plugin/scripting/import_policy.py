@@ -13,13 +13,9 @@ Derived from ``DANGEROUS_MODULES``, ``NETWORK_BLOCKED_MODULES``, and
 
 from __future__ import annotations
 
+from plugin.contrib.smolagents.local_python_executor import DANGEROUS_MODULES
 from plugin.framework.constants import AUTO_IMPORTS
-from plugin.scripting.sandbox import (
-    DANGEROUS_MODULES,
-    FILE_BLOCKED_MODULES,
-    NETWORK_BLOCKED_MODULES,
-    PROCESS_MODULES,
-)
+from plugin.scripting.sandbox_policy import FILE_BLOCKED_MODULES, NETWORK_BLOCKED_MODULES, PROCESS_MODULES
 
 PYTHON_VENV_SANDBOX_CONTEXT_PREFIX = (
     "PYTHON VENV SANDBOX: You are running in a Python sandbox (AST import blocklist) inside a "

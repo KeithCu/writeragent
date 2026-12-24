@@ -39,6 +39,7 @@ from scripts.libreharper_bundle_paths import (
 from scripts.plugin_import_graph import (
     missing_dual_install_imports,
     missing_module_level_plugin_imports,
+    plugin_imports_any_scope,
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -143,6 +144,13 @@ def test_libreharper_bundle_covers_top_level_plugin_imports() -> None:
     paths = collect_libreharper_plugin_paths(str(PROJECT_ROOT))
     missing = missing_module_level_plugin_imports(PROJECT_ROOT, paths)
     assert missing == []
+
+
+def test_libreharper_sandbox_module_imports_only_framework() -> None:
+    """The bundle ships sandbox.py without smolagents, and the closure check above skips imports guarded by ImportError."""
+    imports = plugin_imports_any_scope(PROJECT_ROOT / "plugin" / "scripting" / "sandbox.py", PROJECT_ROOT)
+    assert imports
+    assert {m for m in imports if not m.startswith("plugin.framework.")} == set()
 
 
 def test_libreharper_bundle_covers_chatbot_package_init_for_dual_install() -> None:

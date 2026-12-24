@@ -75,7 +75,8 @@ from plugin.scripting.venv.doc_settings import DocSettings, reset_doc_settings, 
 from plugin.framework.ipc import UserStopped
 from plugin.framework.constants import auto_imports
 from plugin.scripting.venv.results import DEFER_TIMEOUT_FINALIZE, error_result
-from plugin.scripting.sandbox import (
+from plugin.scripting.sandbox_imports import install_alias_authorizer, parse_extra_modules
+from plugin.scripting.sandbox_policy import (
     FILE_BLOCKED_MODULES,
     NETWORK_BLOCKED_MODULES,
     PROCESS_MODULES,
@@ -83,8 +84,6 @@ from plugin.scripting.sandbox import (
     SANDBOX_EXTRA_MODULES,
     SandboxPolicy,
     build_sandbox_policy,
-    install_alias_authorizer,
-    parse_extra_modules,
     policy_allowlist,
     policy_blocked_imports,
     policy_relaxed_roots,

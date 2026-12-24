@@ -126,7 +126,6 @@ def test_alias_loader_preserves_package_path(tmp_path) -> None:
 def test_find_spec_failure_returns_none(monkeypatch) -> None:
     import importlib.util
 
-    monkeypatch.setattr("plugin.scripting.sandbox.import_authorized", lambda *args, **kwargs: True)
     uno_bootstrap.set_alias_authorizer(
         lambda *args, **kwargs: True,
         lambda fullname: True,
