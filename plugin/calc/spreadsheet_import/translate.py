@@ -1733,6 +1733,18 @@ def _fill_left_out_arguments(ast: Any) -> None:
                     arg.token.tvalue, arg.token.tsubtype = "0", "number"
 
 
+def code_compiles(code: str) -> bool:
+    """Whether Python accepts the expression *code*.
+
+    Python refuses more than 200 nested brackets, and generated code has one pair per operation.
+    """
+    try:
+        compile(code, "<formula>", "eval")
+    except (SyntaxError, RecursionError, MemoryError):
+        return False
+    return True
+
+
 def translate_formula(
     formula: str,
     cell_addr: str,
@@ -1803,10 +1815,6 @@ def translate_formula(
 
     if search_mode and _SEARCH_SETTING_CALL_RE.search(body):
         body = f"calc.searching({search_mode!r}, lambda: {body})"
-    # Python refuses more than 200 nested brackets and the translator writes one pair per
-    # operation, so a formula that compiles past that limit stays native.
-    try:
-        compile(body, "<formula>", "eval")
-    except (SyntaxError, RecursionError, MemoryError):
+    if not code_compiles(body):
         return TranslationResult(ok=False, reason="PARSE_ERROR", has_function=has_function)
     return TranslationResult(ok=True, code=body, data_ranges=state.data_ranges, has_function=has_function)

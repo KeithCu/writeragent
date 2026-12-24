@@ -585,3 +585,21 @@ def test_emit_deep_nested_if_converts_with_top_level_block():
 
     lines_bal = _convert(_balanced_if_tree(5))
     assert lines_bal[0] == "if data > 5:"
+
+
+def test_emit_vector_pass_keeps_cells_apart_when_shared_code_nests_too_deep():
+    # The per-cell code is at Python's limit of 200 nested brackets, so the deeper shared form cannot compile.
+    cells = {}
+    for row in (1, 2):
+        cells[f"A{row}"] = CellRecord(address=f"A{row}", type="constant", value=float(row), formula=None)
+        cells[f"B{row}"] = CellRecord(address=f"B{row}", type="formula", value=199.0 * row, formula=f"=ABS(A{row})" + f"+A{row}" * 198)
+    model = SheetModel(sheet_name="Sheet1", used_range="A1:B2", cells=cells)
+
+    vec_out, report = build_converted_output_model(model, vectorize=True)
+    cell_out, _unused_report = build_converted_output_model(model, vectorize=False)
+
+    assert report.converted == ["B1", "B2"]
+    assert vec_out == cell_out
+    parsed = PyFormula.parse(vec_out["B1"])
+    assert parsed is not None
+    compile(parsed.code, "<cell>", "exec")
