@@ -361,15 +361,6 @@ class CalcRangeStub:
             for c in range(self._start_col, self._end_col + 1):
                 self._sheet.getCellByPosition(c, r).setPropertyValue(name, val)
 
-    def getFormulas(self):
-        rows = []
-        for r in range(self._start_row, self._end_row + 1):
-            row_vals = []
-            for c in range(self._start_col, self._end_col + 1):
-                row_vals.append(self._sheet.getCellByPosition(c, r).getFormula())
-            rows.append(tuple(row_vals))
-        return tuple(rows)
-
     def getFormula(self):
         return self.getCellByPosition(0, 0).getFormula()
 

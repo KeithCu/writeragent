@@ -5,11 +5,13 @@
 """Lay out converted =PY() code so a person can read it.
 
 The translator writes one expression with parentheses around every operation. Here the
-redundant parentheses go, and an expression longer than one line is broken: each IF branch
-of a chain on its own line, each test of a long and/or on its own line, each term of a long
-sum on its own line, and the arguments of a long call one per line. When the inputs have
-names, a first line unpacks ``data`` into them and the expression uses those names. The
-result is the same Python: it parses to the same tree.
+redundant parentheses go, an IF that gives the cell's value becomes an if/elif/else block
+(and an IF directly in one of its branches is a nested block when it fits, else
+``x if test else y``), and an IF inside a larger expression stays ``x if test else y``, one
+branch per line when long. Long and/or chains, sums, and calls also break one part per line.
+When the inputs have names, a first line unpacks ``data`` into them and the code uses those
+names. Each indent level is one tab. The result is the same Python: the block parses back to
+the same expression.
 """
 
 from __future__ import annotations
@@ -21,10 +23,18 @@ from typing import TYPE_CHECKING
 from plugin.framework.text_tokens import utf16_units
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
 
 LINE_WIDTH = 100
-_INDENT = "    "
+# One tab per indent level: one character of the 1,022 a =PY("...") string may hold, where four
+# spaces took four. Calc keeps a tab in a string literal (ScCompiler::NextSymbol, case ssGetString,
+# sc/source/core/tool/compiler.cxx) and in saved .ods and .xlsx files; a formula-bar edit turns
+# each tab into one space (lcl_RemoveTabs, sc/source/ui/app/inputhdl.cxx), which is still valid
+# Python because the indentation is tabs only.
+_INDENT = "\t"
+# The columns a tab takes in the Edit Python editors (the default tab size of CodeMirror and
+# Monaco), so a line is measured as it is shown there.
+_TAB_WIDTH = 4
 
 # Python's own precedence, lowest first (ast._Precedence in the standard library).
 _LAMBDA, _IFEXP, _OR, _AND, _NOT, _CMP, _BOR, _BXOR, _BAND, _SHIFT, _ARITH, _TERM, _FACTOR, _POWER, _ATOM = range(15)
@@ -93,15 +103,21 @@ def _chain(node: ast.BinOp) -> tuple[list[ast.expr], list[ast.operator]]:
     return operands[::-1], ops[::-1]
 
 
+def _width(line: str) -> int:
+    """The columns *line* takes on screen. Only its indentation holds tabs: ast.unparse writes
+    a tab inside a string as \\t."""
+    return len(line.expandtabs(_TAB_WIDTH))
+
+
 def _fits(text: str, column: int) -> bool:
     """Every line of *text* fits: the first one starts at *column*, the others carry their own indentation."""
     first, *rest = text.split("\n")
-    return column + len(first) <= LINE_WIDTH and all(len(line) <= LINE_WIDTH for line in rest)
+    return column + len(first) <= LINE_WIDTH and all(_width(line) <= LINE_WIDTH for line in rest)
 
 
 def _after(text: str, column: int) -> int:
     """The column where the next text goes once *text* is written at *column*."""
-    return column + len(text) if "\n" not in text else len(text.rsplit("\n", 1)[1])
+    return column + len(text) if "\n" not in text else _width(text.rsplit("\n", 1)[1])
 
 
 def _line(pieces: list[tuple[str, ast.expr, int]], indent: str, column: int) -> str:
@@ -140,7 +156,7 @@ def _hug(pieces: list[tuple[str, ast.expr, int]], indent: str, column: int, clos
 def _render(node: ast.expr, indent: str, minimum: int, column: int | None = None) -> str:
     """The node starting at *column* (the end of *indent* by default); a line after the first
     carries its own indentation, *indent* or deeper."""
-    col = len(indent) if column is None else column
+    col = _width(indent) if column is None else column
     flat = _inline(node, minimum)
     if _fits(flat, col):
         return flat
@@ -151,9 +167,9 @@ def _render(node: ast.expr, indent: str, minimum: int, column: int | None = None
         branch: ast.expr = node
         while isinstance(branch, ast.IfExp):
             lead = "else " if lines else ""
-            lines.append(_line([(lead, branch.body, _IFEXP + 1), (" if ", branch.test, _IFEXP + 1)], inner, len(inner)))
+            lines.append(_line([(lead, branch.body, _IFEXP + 1), (" if ", branch.test, _IFEXP + 1)], inner, _width(inner)))
             branch = branch.orelse
-        lines.append(_line([("else ", branch, _IFEXP)], inner, len(inner)))
+        lines.append(_line([("else ", branch, _IFEXP)], inner, _width(inner)))
         return "(\n" + "".join(f"{inner}{line}\n" for line in lines) + f"{indent})"
     if isinstance(node, ast.BinOp):
         operands, ops = _chain(node)
@@ -168,13 +184,13 @@ def _render(node: ast.expr, indent: str, minimum: int, column: int | None = None
         if hugged is not None:
             return hugged
         first = _render(operands[0], inner, left_min)
-        rest = [_line([(f"{_BINOP_TEXT[type(op)]} ", operand, right_min)], inner, len(inner)) for op, operand in zip(ops, operands[1:])]
+        rest = [_line([(f"{_BINOP_TEXT[type(op)]} ", operand, right_min)], inner, _width(inner)) for op, operand in zip(ops, operands[1:])]
         return "(\n" + "".join(f"{inner}{line}\n" for line in [first, *rest]) + f"{indent})"
     if isinstance(node, ast.BoolOp):
         # One test per line, each after the first led by its and/or.
         level = _precedence(node)
         first = _render(node.values[0], inner, level + 1)
-        rest = [_line([(f"{_bool_word(node)} ", value, level + 1)], inner, len(inner)) for value in node.values[1:]]
+        rest = [_line([(f"{_bool_word(node)} ", value, level + 1)], inner, _width(inner)) for value in node.values[1:]]
         return "(\n" + "".join(f"{inner}{line}\n" for line in [first, *rest]) + f"{indent})"
     if isinstance(node, ast.Compare):
         # The operands may break; the comparison stays between them.
@@ -197,19 +213,70 @@ def _render(node: ast.expr, indent: str, minimum: int, column: int | None = None
     return flat
 
 
-def readable_code(code: str, max_chars: int | None = None) -> str:
+def _block(node: ast.IfExp, indent: str, broken: bool, *, nested: bool = True) -> list[str]:
+    """The lines of *node* as an if/elif/else block at *indent*.
+
+    With *nested* true, an IF directly in one of its branches is also a nested block; with
+    *nested* false, each branch stays one expression. Expressions break over lines when
+    *broken* and they are too long.
+    """
+
+    def text(part: ast.expr, at: str, column: int) -> str:
+        return _render(part, at, _LAMBDA, column) if broken else _inline(part, _LAMBDA)
+
+    def branch(part: ast.expr) -> list[str]:
+        inner = indent + _INDENT
+        if nested and isinstance(part, ast.IfExp):
+            return _block(part, inner, broken, nested=True)
+        return [inner + text(part, inner, _width(inner))]
+
+    lines: list[str] = []
+    word = "if"
+    cur: ast.expr = node
+    while isinstance(cur, ast.IfExp):
+        # The column counts the colon too, so the line with it still fits.
+        lines.append(f"{indent}{word} {text(cur.test, indent, _width(indent) + len(word) + 2)}:")
+        lines += branch(cur.body)
+        word, cur = "elif", cur.orelse
+    return [*lines, f"{indent}else:", *branch(cur)]
+
+
+def _value(body: list[ast.stmt]) -> ast.expr:
+    """The expression that the statements written by _block stand for."""
+    (statement,) = body
+    if isinstance(statement, ast.If):
+        return ast.IfExp(test=statement.test, body=_value(statement.body), orelse=_value(statement.orelse))
+    if not isinstance(statement, ast.Expr):
+        raise ValueError("not an expression statement")
+    return statement.value
+
+
+def readable_code(code: str, max_chars: int | None = None, *, statements: bool = True) -> str | None:
     """*code* without redundant parentheses, broken over lines when one line is too long.
 
-    When the broken layout is longer than *max_chars* (in UTF-16 units), the code stays on
-    one line. Code that does not parse as one expression is returned as it is.
+    An IF that gives the cell its value is written as an if/elif/else block (with nested
+    blocks for branch IFs when they fit, else one expression per branch); with *statements*
+    false it stays one expression. When a broken layout is longer than *max_chars* (in UTF-16
+    units), each expression stays on one line. None when even the compact flat-branch if block
+    is too long. Code that does not parse as one expression is returned as it is.
     """
     try:
-        tree = ast.parse(code, mode="eval")
-        for text in (_render(tree.body, "", _LAMBDA), ast.unparse(tree.body)):
+        tree = ast.parse(code, mode="eval").body
+        if statements and isinstance(tree, ast.IfExp):
+            texts: Iterable[str] = (
+                "\n".join(_block(tree, "", broken, nested=nested))
+                for nested in (True, False)
+                for broken in (True, False)
+            )
+        else:
+            texts = (_render(tree, "", _LAMBDA), ast.unparse(tree))
+        for text in texts:
             if max_chars is not None and utf16_units(text) > max_chars:
                 continue
-            if ast.dump(ast.parse(text, mode="eval")) == ast.dump(tree):
+            if ast.dump(_value(ast.parse(text).body)) == ast.dump(tree):
                 return text
+        if statements and isinstance(tree, ast.IfExp):
+            return None
     except (SyntaxError, ValueError, RecursionError):
         pass
     finally:
@@ -232,11 +299,12 @@ class _Named(ast.NodeTransformer):
         return self.generic_visit(node)
 
 
-def named_code(code: str, names: Sequence[str | None], max_chars: int) -> str | None:
+def named_code(code: str, names: Sequence[str | None], max_chars: int, *, statements: bool = True) -> str | None:
     """*code* laid out to read, with its inputs named on a first line: price, qty = data.
 
     None when no input has a name, when a name is one the code already uses, or when the
-    result is longer than *max_chars* (in UTF-16 units); the caller then keeps data[i].
+    result (or the if block after the names) is longer than *max_chars* (in UTF-16 units);
+    the caller then keeps data[i].
     """
     named = [(i, name) for i, name in enumerate(names) if name]
     if not named:
@@ -253,5 +321,8 @@ def named_code(code: str, names: Sequence[str | None], max_chars: int) -> str | 
     first = f"{', '.join(name for _i, name in named)} = {values}"
     if len(first) > LINE_WIDTH:
         first = "(\n" + "".join(f"{_INDENT}{name},\n" for _i, name in named) + f") = {values}"
-    text = f"{first}\n{readable_code(body, max_chars - len(first) - 1)}"
+    layout = readable_code(body, max_chars - len(first) - 1, statements=statements)
+    if layout is None:
+        return None
+    text = f"{first}\n{layout}"
     return text if utf16_units(text) <= max_chars else None

@@ -41,6 +41,7 @@
   var requestedSave = false;
   var savePendingLoad = false;
   var runInFlight = false;
+  var pollInFlight = false;
 
   function t(key, fallback) {
     var value = ui[key];
@@ -165,7 +166,7 @@
       return;
     }
     window.pywebview.api.is_jedi_available().then(function (ok) {
-      if (!ok) {
+      if (!ok && !runInFlight) {
         setStatus(t("jedi_missing", "Install jedi in the Python venv for completions."), "");
       }
     }).catch(function () {});
@@ -225,7 +226,7 @@
       input.value = text || "";
     }
 
-    setRunButtonRunning(false);
+    setRunButtonRunning(!!msg.run_in_flight);
     setSavePendingLoad(false);
     lastSaveSnapshot = null;
     lastRunSnapshot = null;
@@ -238,7 +239,7 @@
       editor.setMarkers(msg.markers || []);
       suppressDirty = false;
       markDirty(false);
-      setStatus(t("ready", "Ready"), "");
+      setStatus(runInFlight ? pendingStatusText : t("ready", "Ready"), "");
       maybeHintJediMissing();
     } else {
       pendingMarkers = msg.markers || [];
@@ -305,7 +306,13 @@
   }
 
   function pollMessages() {
+    // Allow only one poll at a time: replies can arrive out of order, and an older load
+    // applied after a run's reply would show Stop with nothing to stop.
+    if (pollInFlight) {
+      return;
+    }
     if (window.pywebview && window.pywebview.api && window.pywebview.api.poll_messages) {
+      pollInFlight = true;
       window.pywebview.api.poll_messages().then(function (messages) {
         if (messages && messages.length) {
           for (var i = 0; i < messages.length; i++) {
@@ -331,9 +338,9 @@
                 }
               } else if (msg.type === "saved") {
                 if (msg.load_follows) {
-                  // load replaces the buffer next. The host has already ended this session, and pywebview does
-                  // not order calls, so a notify_dirty with this session id could reach the child after load and
-                  // stamp later messages with the ended id.
+                  // load replaces the buffer next. The host has ended this session or is about to reload it,
+                  // and pywebview does not order calls, so a notify_dirty sent now could reach the child after
+                  // load and be applied to the new buffer.
                   continue;
                 }
                 // Only the run's own reply (or an untagged frame while a run is in flight) ends the run;
@@ -367,7 +374,7 @@
                     dataInput.value = msg.data_binding;
                   }
                 }
-                // The host clears its own flag on each persisted save; send one call because
+                // The host clears its flag on a Save reply, not on a Run reply; send one call because
                 // pywebview dispatches each API call on a separate thread and does not order them.
                 if (stillDirty) {
                   if (persisted) {
@@ -401,7 +408,9 @@
             }
           }
         }
-      }).catch(function () {});
+      }).catch(function () {}).then(function () {
+        pollInFlight = false;
+      });
     }
   }
 

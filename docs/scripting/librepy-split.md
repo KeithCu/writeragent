@@ -269,6 +269,7 @@ A core OXT must **not** register `prompt_addin.py` / `prompt_function.py`. See [
 | [`plugin/contrib/smolagents/local_python_executor.py`](../../plugin/contrib/smolagents/local_python_executor.py) | Restricted executor (`send_tools` takes a dict; no `Tool` import; local patch: `InterpreterError.user_traceback` and `ExecutionTimeoutError.user_traceback` (user frames for `=PY()` errors and timeouts, chained exceptions, thread-pool timeout frames); the SIGALRM `timeout()` wrapper drops an alarm that lands while the `_Ops` deadline timeout unwinds, and cancels its alarm before restoring the caller's handler) |
 | [`plugin/contrib/smolagents/utils.py`](../../plugin/contrib/smolagents/utils.py) | `BASE_BUILTIN_MODULES`, helpers |
 | [`plugin/contrib/smolagents/__init__.py`](../../plugin/contrib/smolagents/__init__.py) | Package |
+| [`plugin/contrib/smolagents/LICENSE`](../../plugin/contrib/smolagents/LICENSE) | Upstream Apache-2.0 license text |
 
 WriterAgent-only (not in LibrePy): `tools.py`, `agent_types.py`, `tool_validation.py`, `_function_type_hints_utils.py`.
 
@@ -826,7 +827,7 @@ Allowlist: [`scripts/librepy_bundle_paths.py`](../../scripts/librepy_bundle_path
 
 **Venv child:** `venv/worker_harness.py`, `venv/venv_sandbox.py`, `venv/coerce.py`, `venv/__init__.py`
 
-**Contrib smolagents:** `local_python_executor.py`, `utils.py`, slim `smolagents/__init__.py`, `contrib/__init__.py`
+**Contrib smolagents:** `LICENSE`, `local_python_executor.py`, `utils.py`, slim `smolagents/__init__.py`, `contrib/__init__.py`
 
 **Root:** `plugin/__init__.py`, `plugin/main_core.py`, `plugin/librepy/`
 

@@ -69,7 +69,7 @@ from plugin.scripting.named_scripts import (
     reset_named_scripts_executor,
 )
 from plugin.scripting.venv.to_wire import UnsupportedResultTypeError, plot_image_payload, to_wire
-from plugin.scripting.venv import optional_import
+from plugin.scripting.venv import optional_import, sandbox_audit
 from plugin.scripting.venv.compiled_executor import CompiledPythonExecutor, time_limited
 from plugin.scripting.venv.doc_settings import DocSettings, reset_doc_settings, set_doc_settings
 from plugin.framework.ipc import UserStopped
@@ -1630,6 +1630,7 @@ def run_sandboxed_code(
     policy_token = SANDBOX_POLICY_CONTEXT.set((relaxed_roots, file_os_ids))
     blocked_token = SANDBOX_BLOCKED_MODULES.set(frozenset(policy_blocked_imports(policy)))
     extra_token = SANDBOX_EXTRA_MODULES.set(frozenset(policy_allowlist(policy)))
+    audit_token = sandbox_audit.activate(policy)
 
     try:
         init_sid = req.init_session_id if isinstance(req.init_session_id, str) and req.init_session_id.strip() else None
@@ -1701,6 +1702,7 @@ def run_sandboxed_code(
             raw["namespace_created"] = created
         return raw
     finally:
+        sandbox_audit.deactivate(audit_token)
         SANDBOX_EXTRA_MODULES.reset(extra_token)
         SANDBOX_BLOCKED_MODULES.reset(blocked_token)
         SANDBOX_POLICY_CONTEXT.reset(policy_token)

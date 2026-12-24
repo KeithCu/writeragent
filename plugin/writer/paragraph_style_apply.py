@@ -28,6 +28,7 @@ from typing import Any, Callable, Iterable, Iterator, Literal, NamedTuple, Seque
 
 from plugin.doc.text_helpers import (
     CLEARABLE_PARA_PROPERTIES,
+    PARA_FILL_PROPERTIES,
     PROPERTY_READONLY,
     char_value_compares_by_identity,
     cursor_spanning_range,
@@ -53,13 +54,11 @@ STYLE_GOVERNED_CHAR_PROPERTIES = FONT_NAME_PROPERTIES + (
 )
 
 # Every name is one SwUnoCursorHelper::makeRedline accepts and lcl_RejectRedline restores.
-# FillStyle/FillColor hold direct paragraph backgrounds.
 # Names sharing one pool item must all be listed, because SfxItemPropertySet::setPropertyValue
 # (itemprop.cxx) rebuilds the item from its pool default.
 # A unit or complex-colour name must follow its plain name, because later values overwrite earlier ones.
-# Never add FillBitmapMode: makeRedline crashes on its out-of-pool OWN_ATTR_FILLBMP_MODE id.
 # Never add PageNumberOffset: capturing it alone drops PageDescName, which Reject otherwise keeps.
-# FillBitmapSizeX/Y do not read back what was set (metric item conversion), so they are left out and reported.
+# FillBitmapSizeX/Y are not in PARA_FILL_PROPERTIES, so a direct tile size is reported as not captured.
 REVERT_PARA_PROPERTIES = CLEARABLE_PARA_PROPERTIES + (
     "ParaLeftMarginUnit", "ParaRightMarginUnit", "ParaFirstLineIndentUnit", "ParaIsAutoFirstLineIndent",
     "ParaContextMargin", "ParaLineSpacing", "ParaTabStops", "ParaVertAlignment", "ParaWidows", "ParaOrphans", "OutlineLevel",
@@ -74,10 +73,7 @@ REVERT_PARA_PROPERTIES = CLEARABLE_PARA_PROPERTIES + (
     "ParaHyphenationKeep", "ParaHyphenationKeepType", "ParaHyphenationKeepLine",
     "ParaRegisterModeActive", "ParaLineNumberCount", "ParaLineNumberStartValue",
     "ParaIsHangingPunctuation", "ParaIsCharacterDistance", "ParaIsForbiddenRules", "SnapToGrid", "ParaIsConnectBorder",
-    "FillStyle", "FillColor", "FillComplexColor", "FillBackground", "FillTransparence", "FillTransparenceGradient",
-    "FillGradient", "FillGradientStepCount", "FillHatch",
-    "FillBitmap", "FillBitmapLogicalSize", "FillBitmapOffsetX", "FillBitmapOffsetY",
-    "FillBitmapPositionOffsetX", "FillBitmapPositionOffsetY", "FillBitmapRectanglePoint", "FillBitmapStretch", "FillBitmapTile",
+    *PARA_FILL_PROPERTIES,
     "LeftBorder", "RightBorder", "TopBorder", "BottomBorder",
     "LeftBorderComplexColor", "RightBorderComplexColor", "TopBorderComplexColor", "BottomBorderComplexColor",
     "LeftBorderDistance", "RightBorderDistance", "TopBorderDistance", "BottomBorderDistance",

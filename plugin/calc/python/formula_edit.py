@@ -167,6 +167,11 @@ def _parse_unquoted_code_arg(inner_body: str) -> str | None:
                 return None
             i = parsed[1]
             continue
+        if ch == "'":
+            end = _skip_quoted(s, i, "'")
+            if end is not None:
+                i = end
+                continue
         if ch == "(":
             depth += 1
         elif ch == ")":
@@ -432,6 +437,7 @@ class PyFormula:
     code_is_ref: bool = False
     data_suffix: str = ")"
     spelling: str = "py"
+    code_was_quoted: bool = True
 
     def data_args(self) -> list[str]:
         return parse_data_binding_text(format_data_binding_display(self.data_suffix))
@@ -464,6 +470,7 @@ class PyFormula:
                 return None
             rest = inner_body[len(code) :].strip()
             code_is_ref = py_code_arg_is_cell_ref(code)
+            code_was_quoted = False
         else:
             code_parsed = _parse_quoted_string(inner_body, 0)
             if code_parsed is None:
@@ -471,6 +478,7 @@ class PyFormula:
             code, end = code_parsed
             rest = inner_body[end:].strip()
             code_is_ref = False
+            code_was_quoted = True
 
         if rest[:1] in (";", ","):
             data_suffix = rest + ")"
@@ -484,6 +492,7 @@ class PyFormula:
             code_is_ref=code_is_ref,
             data_suffix=data_suffix,
             spelling=spelling,
+            code_was_quoted=code_was_quoted,
         )
 
     @deal.pre(

@@ -1125,3 +1125,86 @@ def test_editor_shell_run_clears_save_snapshot() -> None:
         """
     )
     assert out["dirty"] is True
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_editor_shell_load_keeps_stop_when_run_in_flight() -> None:
+    out = _run_shell_scenario(
+        """
+        await deliver({type: "load", mode: "run_script", code: "x = 1", session_id: "s1", run_in_flight: true});
+        sent.push({labelAfterLoad: el("btn-run").textContent, statusAfterLoad: el("status").value});
+        el("btn-run").click();
+        await deliver({type: "saved", action: "run", session_id: "s1"});
+        sent.push({labelAfterRun: el("btn-run").textContent});
+        """
+    )
+    assert out["sent"] == [
+        {"labelAfterLoad": "Stop", "statusAfterLoad": "Status: Running…"},
+        "stop_run",
+        {"labelAfterRun": "Run"},
+    ]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_editor_shell_poll_serializes_slow_load_before_run_reply() -> None:
+    out = _run_shell_scenario(
+        """
+        await deliver({type: "load", mode: "run_script", code: "a", session_id: "s1"});
+        let releaseLoad;
+        win.pywebview.api.poll_messages = () => {
+          const batch = queue.splice(0);
+          if (batch.some((m) => m.type === "load")) {
+            return new Promise((r) => { releaseLoad = () => r(batch); });
+          }
+          return Promise.resolve(batch);
+        };
+        queue.push({type: "load", mode: "run_script", code: "b", session_id: "s1", run_in_flight: true});
+        poll();
+        queue.push({type: "saved", action: "run", session_id: "s1"});
+        poll();
+        releaseLoad();
+        await tick();
+        await tick();
+        poll();
+        await tick();
+        await tick();
+        """
+    )
+    assert out["runLabel"] == "Run"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_editor_shell_jedi_hint_does_not_replace_running_status() -> None:
+    out = _run_shell_scenario(
+        """
+        win.pywebview.api.is_jedi_available = () => Promise.resolve(false);
+        await deliver({type: "load", mode: "run_script", code: "x = 1", session_id: "s1", run_in_flight: true});
+        sent.push(el("status").value);
+        await deliver({type: "load", mode: "run_script", code: "x = 2", session_id: "s1", run_in_flight: false});
+        sent.push(el("status").value);
+        """
+    )
+    assert out["sent"] == [
+        "Status: Running…",
+        "Status: Install jedi in the Python venv for completions.",
+    ]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_run_error_does_not_cancel_pending_switch_after_save() -> None:
+    sections_ac = [{"id": "user", "title": "My Scripts", "scripts": {"A": "a0", "C": "c0"}}]
+    sections_ac_saved = [{"id": "user", "title": "My Scripts", "scripts": {"A": "a_edit", "C": "c0"}}]
+    out = _run_shell_scenario(
+        f"""
+        await deliver({{type: "load", mode: "run_script", code: "a0", selected_script_name: "A", session_id: "s1"}});
+        await deliver({{type: "scripts_list", session_id: "s1", sections: {json.dumps(sections_ac)}, selected_script_name: "A"}});
+        type("a_edit");
+        el("script-select").value = "C";
+        el("script-select").trigger("change");
+        await deliver({{type: "unsaved_choice", choice: "save"}});
+        await deliver({{type: "error", action: "run", message: "boom", session_id: "s1"}});
+        await deliver({{type: "scripts_list", session_id: "s1", sections: {json.dumps(sections_ac_saved)}, selected_script_name: "A", status_ok_text: "Saved"}});
+        """,
+        include_scripts_manager=True,
+    )
+    assert out["text"] == "c0"

@@ -1365,6 +1365,9 @@ _FILE_READS = [
     "import logging\nlogging.basicConfig(filename={src})\nresult = 'fixture'",
     "import tokenize\nwith tokenize.open({src}) as fh:\n    result = fh.read().strip()",
     "import configparser\nc = configparser.ConfigParser()\ntry:\n    c.read({src})\nexcept configparser.MissingSectionHeaderError:\n    pass\nresult = 'fixture'",
+    "import io\nresult = io.open_code({src}).read().decode()",
+    "import dbm\nwith dbm.open({d} + '/db', 'c') as db:\n    db['k'] = 'v'\nresult = 'fixture'",
+    "import dbm.dumb\nwith dbm.dumb.open({d} + '/db', 'c') as db:\n    db['k'] = 'v'\nresult = 'fixture'",
 ]
 
 
@@ -1386,6 +1389,21 @@ def test_sandbox_runtime_file_reads_gated(code: str, tmp_path: pathlib.Path) -> 
     res_files = sandbox_run(code.format(**names), sandbox_policy={"files": True})
     assert res_files["status"] == "ok", res_files
     assert res_files["result"] == "fixture"
+
+
+@pytest.mark.parametrize("mod", ["dbm.gnu", "dbm.ndbm"])
+def test_dbm_c_backends_gated(mod: str, tmp_path: pathlib.Path) -> None:
+    pytest.importorskip(mod)
+    target = tmp_path / "c_db"
+    code = f"import {mod}\nwith {mod}.open({str(target)!r}, 'c') as db:\n    db['k'] = 'v'\nresult = 'ok'"
+    res = sandbox_run(code, sandbox_policy=None)
+    assert res["status"] == "error", res
+    assert "Forbidden access to function" in res.get("message", "")
+    assert not list(tmp_path.iterdir())
+
+    res_files = sandbox_run(code, sandbox_policy={"files": True})
+    assert res_files["status"] == "ok", res_files
+    assert res_files["result"] == "ok"
 
 
 @pytest.mark.parametrize(

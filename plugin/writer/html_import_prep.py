@@ -349,11 +349,12 @@ def hold_line_breaks(html: str, nonce: str) -> tuple[str, bool]:
 
 
 # SwHTMLParser::EndAttr (sw/source/filter/html/swhtml.cxx) sets font, size, weight and posture only
-# on text of the script they are for. A space, quotation mark or dash belongs to none and counts
-# as part of the text before it, so one that starts a formatted run gets none of them.
+# on text of the script they are for. A space, quotation mark, dash or symbol belongs to none and
+# counts as part of the text before it, so one that starts a formatted run gets none of them.
+_WEAK_RUN_START = r"[\xa0\u2010-\u2027\u2030-\u205e\u2190-\u2bff]"
 _RUN_START_RE = re.compile(
     r"<(?:(?:b|strong|i|em)\b[^>]*|(?:span|p|h[1-6]|li|font)\b[^>]*\bstyle=[^>]*)(?<!/)>"
-    r"(?:(?P<space> +)|(?=[\xa0\u2010-\u2027\u2030-\u205e]))(?P<weak>[\xa0\u2010-\u2027\u2030-\u205e])?",
+    rf"(?:(?P<space> +)|(?={_WEAK_RUN_START}))(?P<weak>{_WEAK_RUN_START})?",
     re.IGNORECASE,
 )
 _EMPTY_ANCHOR_END_RE = re.compile(r"<a\b[^<>]*(?:/>|></a>)(?:<(?:span|b|strong|i|em|u|s|font|sub|sup)\b[^<>]*>)*\Z", re.IGNORECASE)
@@ -361,7 +362,7 @@ _INLINE_TAGS_END_RE = re.compile(r"(?:</?(?:span|b|strong|i|em|u|s|a|font|sub|su
 
 
 def hold_run_starts(html: str, nonce: str) -> tuple[str, bool]:
-    """Put the empty-paragraph token in front of a space, quotation mark or dash that starts a formatted run; return ``(html, any_held)``.
+    """Put the empty-paragraph token in front of a space, quotation mark, dash or symbol that starts a formatted run; return ``(html, any_held)``.
 
     Not behind a bookmark, which deleting the token would delete. And not in front of a space that the
     import drops because it starts a paragraph or follows another space: the token would keep it.

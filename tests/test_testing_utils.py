@@ -89,7 +89,7 @@ def test_calc_sheet_query_content_cells_formulas():
     rng = enum.getByIndex(0)
     addr = rng.getRangeAddress()
     assert (addr.StartColumn, addr.StartRow, addr.EndColumn, addr.EndRow) == (0, 0, 1, 1)
-    formulas = rng.getFormulas()
+    formulas = rng.getFormulaArray()
     assert formulas[0][0] == '=PY("a")'
     assert formulas[1][1] == '=PY("b")'
 

@@ -475,15 +475,18 @@ def test_convert_uno_doc_to_excel_resolves_script_bank():
     bank.getCellRangeByName("B2").setString("long_script_body = 42")
     sheet = sheets.getByName("Sheet1")
     sheet.getCellRangeByName("B2").setFormula("=PY(py_code_Sheet1.B2)")
+    sheet.getCellRangeByName("C2").setFormula('=PY("py_code_Sheet1.B2")')
     report = convert_uno_doc_to_excel(doc)
+    assert report.ok, report.issues
     assert report.direction == "excel"
-    assert len(report.cells) == 1
-    assert report.cells[0].cell == "B2"
-    assert "long_script_body = 42" in report.cells[0].converted_code
+    by_cell = {cell.cell: cell for cell in report.cells}
+    assert set(by_cell) == {"B2", "C2"}
+    assert "long_script_body = 42" in by_cell["B2"].converted_code
+    assert by_cell["C2"].converted_code == "py_code_Sheet1.B2"
 
 
-def test_convert_uno_doc_to_excel_empty_bank_cell_leaves_reference():
-    """Empty or whitespace-only bank cell leaves py_code reference unresolved in formula."""
+def test_convert_uno_doc_to_excel_empty_bank_cell_reports_issue():
+    """Empty bank cell or missing ref sheet records a report issue and skips export of that cell."""
     from plugin.calc.excel_py_convert.uno_snapshot import convert_uno_doc_to_excel
 
     doc = CalcDocStub()
@@ -493,10 +496,13 @@ def test_convert_uno_doc_to_excel_empty_bank_cell_leaves_reference():
     bank.getCellRangeByName("B2").setString("   ")
     sheet = sheets.getByName("Sheet1")
     sheet.getCellRangeByName("B2").setFormula("=PY(py_code_Sheet1.B2)")
+    sheet.getCellRangeByName("C3").setFormula("=PY(Nope.A1)")
     report = convert_uno_doc_to_excel(doc)
     assert report.direction == "excel"
-    assert len(report.cells) == 1
-    assert "py_code_Sheet1.B2" in report.cells[0].original_code
+    assert not report.ok
+    assert report.cells == []
+    assert any("B2" in issue and "py_code_Sheet1.B2" in issue for issue in report.issues)
+    assert any("C3" in issue and "Nope.A1" in issue for issue in report.issues)
 
 
 def test_convert_uno_doc_to_excel_max_scan_refuses_export(tmp_path: Path):
@@ -544,13 +550,13 @@ def test_convert_uno_doc_to_excel_large_range_chunked_exports_later_window():
     mock_ranges.getByIndex.return_value = mock_range
 
     def _get_range_by_pos(start_col: int, start_row: int, end_col: int, end_row: int):
-        sub = MagicMock()
+        sub = MagicMock(spec=["getFormulaArray"])
         num_rows = end_row - start_row + 1
         if start_row >= 100_000:
             formulas = tuple(tuple(['=PY("x = 42")'] if r == 0 else ["=1"]) for r in range(num_rows))
         else:
             formulas = tuple(tuple(["=1"]) for _ in range(num_rows))
-        sub.getFormulas.return_value = formulas
+        sub.getFormulaArray.return_value = formulas
         return sub
 
     with (

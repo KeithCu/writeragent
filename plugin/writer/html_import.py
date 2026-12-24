@@ -32,6 +32,7 @@ coloring (``deletion_author_or_noop``) is in ``record_changes``.
 
 from __future__ import annotations
 
+import itertools
 import logging
 import re
 import uuid
@@ -43,6 +44,7 @@ from plugin.doc.compound_undo import AGENT_EDIT_UNDO_TITLE, ControllerLock, Undo
 from plugin.doc.temp_files import with_temp_buffer
 from plugin.doc.text_helpers import (
     FAILED,
+    PARA_FILL_PROPERTIES,
     TrackedDeletions,
     cell_paragraphs,
     clear_direct_numbering,
@@ -527,6 +529,7 @@ def finish_html_import(
     marked_tabs: bool = False,
     marked_astral: bool = False,
     marked_escapement: bool = False,
+    marked_fields: bool = False,
     bookmark_ranges: Sequence[html_import_prep.BookmarkRangeTarget] = (),
     normalize_nbsp: bool = True,
 ) -> PlacedBookmarks:
@@ -538,7 +541,8 @@ def finish_html_import(
     if marked_astral:
         _restore_astral_marks(text_obj, nonce, model=model)
     _place_ruby(text_obj, ruby_spans, nonce, model=model)
-    field_restore.restore_field_placeholders(model, text_obj, nonce=nonce)
+    if marked_fields:
+        field_restore.restore_field_placeholders(model, text_obj, nonce=nonce)
     if marked_empty:
         _clear_empty_paragraph_marks(text_obj, nonce, model=model)
     if marked_tabs:
@@ -1185,6 +1189,101 @@ def _inherited_char_names(cursor: Any, html: str) -> frozenset[str]:
     return frozenset(name for name in direct if not name.startswith(asked))
 
 
+# Built-in root paragraph style created in SwDoc::SwDoc (sw/source/core/doc/docnew.cxx:238,
+# mpDfltTextFormatColl). It has no character formatting of its own (StyleSheetTable::applyDefaults
+# in sw/source/writerfilter/dmapper/StyleSheetTable.cxx:2110 puts Word character defaults on
+# m_xTextDefaults, only paragraph defaults on this style), so parking an empty target here keeps
+# SwHTMLParser::CallParser (sw/source/filter/html/swhtml.cxx) from stamping character attributes
+# onto imported runs. Root-set paragraph defaults are cleared via _root_style_stamp.
+_ROOT_PARA_STYLE = "Paragraph style"
+
+
+def _set_style_keeping_direct(model: Any, cursor: Any, style: str) -> None:
+    """Switch *cursor*'s paragraph to *style* while preserving direct character and paragraph attributes.
+
+    Changing ``ParaStyleName`` runs ``lcl_RstAttr`` (``sw/source/core/doc/docfmt.cxx:101``),
+    which clears direct character and paragraph formatting on the node; capture and reapply both
+    untracked so caller-preserved formatting survives the temporary style switch.
+    """
+    para = next(iter_elements(cursor.createEnumeration()))
+    chars = tuple(
+        n
+        for n in writable_char_names(para) or ()
+        if n not in _SKIP_DIRECT_CHAR_PROPS or n == "CharInteropGrabBag"
+    )
+    para_names = supported_para_names(para, (*ABSORB_PARA_PROPERTIES, "ParaInteropGrabBag"))
+    kept = direct_para_values(para, (*chars, *para_names))
+    # ParaBackColor reads a gradient, hatch, bitmap or transparent fill as one colour; the Fill* names keep it.
+    kept.pop("ParaBackColor", None)
+    fill = direct_para_values(para, supported_para_names(para, PARA_FILL_PROPERTIES))
+    # SvxBoxItem::QueryValue (editeng/source/items/frmitems.cxx) returns None for
+    # Char*BorderComplexColor on sides that have no border line, and XFillBitmapItem::QueryValue
+    # (MID_BITMAP, svx/source/xoutdev/xattrbmp.cxx:200-209) returns an empty XBitmap (None) for
+    # an empty bitmap item; writing None back raises IllegalArgumentException. Drop None entries
+    # here because the matching Char*Border property already carries the borderless side.
+    kept = {n: v for n, v in kept.items() if v is not None}
+    fill = {n: v for n, v in fill.items() if v is not None}
+    with record_changes.record_changes(model, False):
+        cursor.setPropertyValue("ParaStyleName", style)
+        set_para_props(cursor, kept)
+        set_para_props(para, fill)
+
+
+def _use_unstyled_target(model: Any, cursor: Any) -> tuple[str, str] | None:
+    """Park an empty target paragraph in ``_ROOT_PARA_STYLE`` when its stamp source sets character formatting.
+
+    ``SwHTMLParser::CallParser`` (``sw/source/filter/html/swhtml.cxx``) splits the target node
+    twice, so the stamp comes from two ``FollowStyle`` hops (``SwTextNode::MakeNewTextNode``,
+    ``sw/source/core/txtnode/ndtxt.cxx:3117``). Targets that restart numbering are skipped so
+    switching styles does not disturb restart state. Returns ``(host_style, tail_style)`` when
+    parked, or ``None`` when left untouched.
+    """
+    if (
+        not (cursor.isStartOfParagraph() and cursor.isEndOfParagraph())
+        or cursor.getPropertyValue("ParaIsNumberingRestart")
+    ):
+        return None
+    styles = model.getStyleFamilies().getByName("ParagraphStyles")
+    host_style = cursor.getPropertyValue("ParaStyleName")
+    tail_style = host_style
+    for _hop in range(2):
+        tail_style = styles.getByName(tail_style).getPropertyValue("FollowStyle")
+    tail = styles.getByName(tail_style)
+    if not _style_chain_direct_names(
+        styles,
+        tail,
+        tuple(writable_char_names(tail) or ()),
+        frozenset(styles.getElementNames()),
+    ):
+        return None
+    _set_style_keeping_direct(model, cursor, _ROOT_PARA_STYLE)
+    return host_style, tail_style
+
+
+def _root_style_stamp(model: Any, cursor: Any) -> dict[str, Any]:
+    """Direct ``STAMPED_STYLE_PROPS`` set on ``_ROOT_PARA_STYLE`` that *cursor* does not override."""
+    root = model.getStyleFamilies().getByName("ParagraphStyles").getByName(_ROOT_PARA_STYLE)
+    names = supported_para_names(cursor, supported_para_names(root, STAMPED_STYLE_PROPS))
+    states = zip(names, root.getPropertyStates(names), cursor.getPropertyStates(names))
+    hit = tuple(
+        n
+        for n, in_root, on_cursor in states
+        if in_root.value == "DIRECT_VALUE" and on_cursor.value != "DIRECT_VALUE"
+    )
+    return dict(zip(hit, root.getPropertyValues(hit))) if hit else {}
+
+
+def _restore_unstyled_target(model: Any, text_obj: Any, start: Any, end: Any, style: str) -> None:
+    """Restore *style* on any paragraph in [*start*, *end*] still parked in ``_ROOT_PARA_STYLE``."""
+    # Chain lazily: _paragraph_starts reuses one mutable cursor across yields.
+    for cur in itertools.chain(
+        _paragraph_starts(text_obj, start, end),
+        (text_obj.createTextCursorByRange(end.getStart()),),
+    ):
+        if cur.getPropertyValue("ParaStyleName") == _ROOT_PARA_STYLE:
+            _set_style_keeping_direct(model, cur, style)
+
+
 def insert_mixed_or_plain_html(
     model: Any,
     ctx: Any,
@@ -1236,8 +1335,13 @@ def insert_mixed_or_plain_html(
     existing_table_names: frozenset[str] = frozenset(tables_obj.getElementNames()) if tables_obj is not None else frozenset()
     styled = bool(apply_styles and eff.has_block_attrs())
     text_obj = cursor.getText()
-    stamp_source, stamped = capture_absorb_style_stamp(model, cursor)
     inherited_names = _inherited_char_names(cursor, clean) if styled else frozenset()
+    unstyled = _use_unstyled_target(model, cursor)
+    stamp_source, stamped = (
+        capture_absorb_style_stamp(model, cursor)
+        if unstyled is None
+        else (None, _root_style_stamp(model, cursor))
+    )
     need_post_walk = bool(styled or exit_list or stamped)
     if styled and auto_list_rules is None:
         auto_list_rules = html_import_styles.collect_auto_list_rules(
@@ -1250,7 +1354,20 @@ def insert_mixed_or_plain_html(
     start_anchor = insert_start_anchor(text_obj, cursor)
 
     single = ensure_html_linebreaks(clean)
-    insert_html_fragment_at_cursor(cursor, single, wrap=False, advance=not need_post_walk)
+    try:
+        insert_html_fragment_at_cursor(cursor, single, wrap=False, advance=not need_post_walk)
+    except BaseException:
+        if unstyled is not None:
+            _restore_unstyled_target(model, text_obj, cursor, cursor, unstyled[0])
+        raise
+    if unstyled is not None:
+        _restore_unstyled_target(
+            model,
+            text_obj,
+            insert_start_from_anchor(text_obj, start_anchor, cursor),
+            imported_end or cursor,
+            unstyled[1],
+        )
 
     tables_after = table_count(model) if tables_before is not None else None
     tables_added = (
@@ -1342,6 +1459,7 @@ def insert_mixed_or_plain_html(
         marked_tabs=prepped.marked_tabs,
         marked_astral=prepped.marked_astral,
         marked_escapement=prepped.marked_escapement,
+        marked_fields=prepped.marked_fields,
         bookmark_ranges=prepped.bookmarks.ranges,
         normalize_nbsp=bool(added_content and "\xa0" in clean),
     )
@@ -1589,6 +1707,7 @@ class PreparedImportHtml(NamedTuple):
     marked_tabs: bool
     marked_astral: bool
     marked_escapement: bool
+    marked_fields: bool
     bookmarks: html_import_prep.PreparedBookmarks
 
 
@@ -1620,6 +1739,7 @@ def prep_import_html(
     """
     nonce = uuid.uuid4().hex[:8]
     prepared = field_restore.rewrite_exported_field_spans(html, nonce=nonce)
+    marked_fields = prepared != html
     prepared, marked_escapement = html_import_prep.tag_superscripts(prepared, nonce)
     formulas: list[MathSegment] = []
     if math:
@@ -1666,6 +1786,7 @@ def prep_import_html(
         marked_tabs=marked_tabs,
         marked_astral=marked_astral,
         marked_escapement=marked_escapement,
+        marked_fields=marked_fields,
         bookmarks=prepared_bm,
     )
 

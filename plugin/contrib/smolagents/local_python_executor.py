@@ -1789,7 +1789,7 @@ _PATH_READ_NAMES = frozenset({
     "owner",
     "group",
 })
-_OPEN_CALL_NAMES = frozenset({"open", "FileIO"})
+_OPEN_CALL_NAMES = frozenset({"open", "FileIO", "open_code"})
 _OPEN_CALL_MODULES = frozenset({"_io", "io", "codecs", "_pyio"})
 
 _GLOB_READ_NAMES = frozenset({"glob", "iglob", "glob0", "glob1"})
@@ -1860,6 +1860,9 @@ def _file_io_kind(func: Any) -> str | None:
 
     if module == "configparser" and name == "read":
         return "read"
+
+    if (module in ("dbm", "_gdbm", "_dbm") or module.startswith("dbm.")) and name == "open":
+        return "open"
 
     return None
 

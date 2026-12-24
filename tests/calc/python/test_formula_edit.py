@@ -261,6 +261,14 @@ def test_unquoted_code_arg_skips_string_literals():
     assert parts is not None and parts.code == 'foo(")")'
 
 
+def test_unquoted_code_arg_skips_quoted_sheet_name_delimiters():
+    parts = PyFormula.parse("=PY('Smith, John'.A1;B1)")
+    assert parts is not None
+    assert parts.code == "'Smith, John'.A1"
+    assert parts.code_is_ref is True
+    assert parts.data_args() == ["B1"]
+
+
 def test_parse_fully_qualified_addin_original_name():
     """LibreOffice getFormula() stores service.method, not the short PY token."""
     fq = "=ORG.EXTENSION.WRITERAGENT.PYTHONFUNCTION.PY($A$1; C1:C1)"
