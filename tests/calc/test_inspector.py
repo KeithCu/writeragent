@@ -98,3 +98,49 @@ def test_wire_escaping_prefixes_only_reparsed_text_cells():
     ]
     # Does not mutate the original inspector grid.
     assert grid[0][0]["value"] == "= EBIT*(1-tax rate)"
+
+
+def test_grid_to_rows_lists_array_formulas_and_escapes_braced_text():
+    grid = [
+        [
+            {"address": "A1", "value": 2.0, "formula": "{=C1:C3*2}", "type": "formula"},
+            {"address": "B1", "value": "{=C1:C3*2}", "formula": None, "type": "text"},
+        ],
+    ]
+    assert text_needs_write_apostrophe("{=C1:C3*2}") is True
+    assert text_needs_write_apostrophe(" {=C1:C3*2} ") is True
+    assert text_needs_write_apostrophe("{plain}") is False
+
+    rows_payload = grid_to_rows(grid, range_name="A1:B1")
+    assert rows_payload["formulas"] == {"A1": "{=C1:C3*2}"}
+    assert rows_payload["rows"] == [[2.0, "'{=C1:C3*2}"]]
+
+
+def test_range_format_rows_enriches_array_formula_only_range():
+    cell_range = MagicMock()
+    cell_range.queryContentCells.return_value.getRangeAddresses.return_value = ()
+    group = MagicMock()
+    group.getCount.return_value = 1
+    rep = MagicMock()
+    rep.getPropertyValue.return_value = 36
+    group.getByIndex.return_value = rep
+    group.getRangeAddresses.return_value = (
+        SimpleNamespace(StartColumn=1, EndColumn=1, StartRow=0, EndRow=1),
+    )
+    groups = MagicMock()
+    groups.getCount.return_value = 1
+    groups.getByIndex.return_value = group
+    cell_range.getUniqueCellFormatRanges.return_value = groups
+
+    fmt_obj = MagicMock()
+    fmt_obj.getPropertyValue.side_effect = lambda prop: 2 if prop == "Type" else "YYYY-MM-DD"
+    formats = MagicMock()
+    formats.getByKey.return_value = fmt_obj
+    doc = MagicMock()
+    doc.getNumberFormats.return_value = formats
+    doc.getNumberFormatSettings.return_value.getPropertyValue.return_value = SimpleNamespace(Year=1899, Month=12, Day=30)
+    bridge = MagicMock(doc=doc)
+
+    rows, null_date = CellInspector(bridge)._range_format_rows(cell_range, (("{=A1:A2+1}",), ("{=A1:A2+1}",)))
+    assert rows == {0: {1: ("date", "YYYY-MM-DD")}, 1: {1: ("date", "YYYY-MM-DD")}}
+    assert null_date is not None
