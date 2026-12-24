@@ -58,6 +58,7 @@ STYLE_GOVERNED_CHAR_PROPERTIES = FONT_NAME_PROPERTIES + (
 # (itemprop.cxx) rebuilds the item from its pool default.
 # A unit or complex-colour name must follow its plain name, because later values overwrite earlier ones.
 # Never add PageNumberOffset: capturing it alone drops PageDescName, which Reject otherwise keeps.
+# FillBitmapSizeX/Y are not in PARA_FILL_PROPERTIES, so a direct tile size is reported as not captured.
 REVERT_PARA_PROPERTIES = CLEARABLE_PARA_PROPERTIES + (
     "ParaLeftMarginUnit", "ParaRightMarginUnit", "ParaFirstLineIndentUnit", "ParaIsAutoFirstLineIndent",
     "ParaContextMargin", "ParaLineSpacing", "ParaTabStops", "ParaVertAlignment", "ParaWidows", "ParaOrphans", "OutlineLevel",

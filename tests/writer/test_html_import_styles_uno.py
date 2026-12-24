@@ -15,14 +15,15 @@ from unittest.mock import patch
 import uno
 from com.sun.star.awt.FontWeight import BOLD
 
-from plugin.doc.text_helpers import iter_elements
+from plugin.doc.text_helpers import PARA_FILL_PROPERTIES, iter_elements, reset_properties_to_default
 from plugin.framework.config import get_config, save
 from plugin.framework.errors import ToolExecutionError
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import TestingFactory, native_writer_tool_context, with_native_doc
+from plugin.tests.testing_utils import TestingFactory, native_writer_tool_context, png_bytes, with_native_doc
 from plugin.writer import html_export, html_import
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.get_document_content import GetDocumentContent
+from plugin.writer.images.image_tools import graphic_from_bytes
 from tests.writer.corpus_fixture import para as docx_para, run as docx_run, write_docx
 from tests.writer.doc_builders import (
     accept_all_changes,
@@ -772,25 +773,38 @@ def test_unstyled_target_undo_redo_uno(ctx: Any, doc: Any) -> None:
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_paragraph_background_survives_end_insert_uno(ctx: Any, doc: Any) -> None:
-    """A gradient or transparent background on an empty target paragraph survives the root-style park."""
+    """Gradient, hatch, bitmap, and percentage-transparency fills on an empty target survive the root-style park."""
     _set_standard_and_heading4_weights(doc)
     text = doc.getText()
     gradient = uno.createUnoStruct("com.sun.star.awt.Gradient2")
     gradient.StartColor, gradient.EndColor = 0xFF0000, 0x0000FF
-    for style, props in (
-        ("GRADIENT", {"FillGradient": gradient}),
-        ("SOLID", {"FillColor": 0x00FF00, "FillTransparence": 40}),
-    ):
+    hatch = uno.createUnoStruct("com.sun.star.drawing.Hatch")
+    hatch.Color, hatch.Distance, hatch.Angle = 0x112233, 200, 450
+    graphic = graphic_from_bytes(ctx, png_bytes(8, 8, (0x33, 0x66, 0x99)))
+    cases: tuple[tuple[str, dict[str, Any], tuple[str, ...]], ...] = (
+        ("GRADIENT", {"FillGradient": gradient}, ("FillGradient",)),
+        ("HATCH", {"FillHatch": hatch}, ("FillHatch",)),
+        (
+            "BITMAP",
+            {"FillBitmap": graphic, "FillBitmapStretch": True, "FillBitmapTile": False},
+            ("FillBitmapStretch", "FillBitmapTile"),
+        ),
+        ("SOLID", {"FillColor": 0x00FF00, "FillTransparence": 40}, ("FillColor", "FillTransparence")),
+    )
+    for style, props, compare_names in cases:
         text.setString("Before\r")
         target = body_paragraphs(text)[1]
+        reset_properties_to_default(target, PARA_FILL_PROPERTIES)
         for name, value in props.items():
             target.setPropertyValue(name, value)
         target.setPropertyValue("FillStyle", uno.Enum("com.sun.star.drawing.FillStyle", style))
-        before = {name: target.getPropertyValue(name) for name in props}
+        before = {name: target.getPropertyValue(name) for name in compare_names}
         res = ApplyDocumentContent().execute(
             native_writer_tool_context(doc, ctx), target="end", content="<p>One</p><p>Two</p>"
         )
-        assert res["status"] == "ok", res
+        assert res["status"] == "ok", (style, res)
         for para in body_paragraphs(text)[1:]:
-            assert para.getPropertyValue("FillStyle").value == style, para.getString()
-            assert {name: para.getPropertyValue(name) for name in props} == before, para.getString()
+            assert para.getPropertyValue("FillStyle").value == style, (style, para.getString())
+            assert {name: para.getPropertyValue(name) for name in compare_names} == before, (style, para.getString())
+            if style == "BITMAP":
+                assert para.getPropertyValue("FillBitmap") is not None, para.getString()

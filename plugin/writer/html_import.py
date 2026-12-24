@@ -1217,9 +1217,10 @@ def _set_style_keeping_direct(model: Any, cursor: Any, style: str) -> None:
     kept.pop("ParaBackColor", None)
     fill = direct_para_values(para, supported_para_names(para, PARA_FILL_PROPERTIES))
     # SvxBoxItem::QueryValue (editeng/source/items/frmitems.cxx) returns None for
-    # Char*BorderComplexColor on sides that have no border line, and writing None back raises
-    # IllegalArgumentException. Drop None entries here because the matching Char*Border property
-    # already carries the borderless side. FillComplexColor can likewise read as None.
+    # Char*BorderComplexColor on sides that have no border line, and XFillBitmapItem::QueryValue
+    # (MID_BITMAP, svx/source/xoutdev/xattrbmp.cxx:200-209) returns an empty XBitmap (None) for
+    # an empty bitmap item; writing None back raises IllegalArgumentException. Drop None entries
+    # here because the matching Char*Border property already carries the borderless side.
     kept = {n: v for n, v in kept.items() if v is not None}
     fill = {n: v for n, v in fill.items() if v is not None}
     with record_changes.record_changes(model, False):
