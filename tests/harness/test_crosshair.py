@@ -49,10 +49,10 @@ def test_counterexample_is_reported_as_counterexample(monkeypatch: pytest.Monkey
         "mod.py:3: info: Confirmed over all paths.\nmod.py:9: info: Unable to meet precondition.",
     ],
 )
-def test_run_that_checks_nothing_fails(monkeypatch: pytest.MonkeyPatch, output: str) -> None:
+def test_run_with_unchecked_contracts_fails(monkeypatch: pytest.MonkeyPatch, output: str) -> None:
     """CrossHair exits 0 for both messages, so the exit code alone cannot catch them."""
     _fake_crosshair(monkeypatch, 0, stdout=output)
-    with pytest.raises(AssertionError, match="checked nothing"):
+    with pytest.raises(AssertionError, match="left contracts unchecked"):
         crosshair.assert_crosshair_clean("some.target")
 
 

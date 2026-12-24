@@ -17,8 +17,9 @@ import pytest
 from tests.harness.strip_bundle import skip_if_release_build
 
 CROSSHAIR_ERROR_RE = re.compile(r": error:")
-# CrossHair exits 0 with these messages although it evaluated no contract: every function in
-# the target is ``# crosshair: off`` or has no contract, or no generated input passed ``@deal.pre``.
+# CrossHair exits 0 with both messages. The first means that nothing in the target was checkable.
+# The second is per contract: no generated input passed its ``@deal.pre``, so that contract was
+# never evaluated, even if others in the target were.
 _VACUOUS_MESSAGES = (
     "Targets found, but contain no checkable functions",
     "Unable to meet precondition",
@@ -36,7 +37,7 @@ def find_crosshair() -> str | None:
 
 
 def assert_crosshair_clean(target: str, *, timeout: int = 300) -> None:
-    """Run ``crosshair check`` on *target* and fail on counterexamples, a non-zero exit, or a run that checked nothing."""
+    """Run ``crosshair check`` on *target* and fail on counterexamples, a non-zero exit, or a contract that was never checked."""
     # Release bundles strip the ``@deal`` contracts, so CrossHair has nothing valid to check there.
     skip_if_release_build("CrossHair needs the @deal contracts that release builds strip")
     crosshair_path = find_crosshair()
@@ -56,4 +57,4 @@ def assert_crosshair_clean(target: str, *, timeout: int = 300) -> None:
     if result.returncode != 0:
         pytest.fail(f"CrossHair did not finish (exit {result.returncode}):\n{combined}")
     vacuous = [line for line in combined.splitlines() if any(message in line for message in _VACUOUS_MESSAGES)]
-    assert not vacuous, f"CrossHair checked nothing for {target}:\n" + "\n".join(vacuous)
+    assert not vacuous, f"CrossHair left contracts unchecked for {target}:\n" + "\n".join(vacuous)
