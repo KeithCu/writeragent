@@ -593,3 +593,14 @@ def test_normalize_apply_content_keeps_bracketed_prose() -> None:
     from eval_worlds import normalize_apply_content
 
     assert normalize_apply_content("[see <b>x</b>]") == "[see <b>x</b>]"
+
+
+def test_calc_world_iso_dates_and_apostrophe_text_round_trip() -> None:
+    calc = CalcWorld("")
+    values: list[list[str]] = [["2026-01-05", "PT30H", "'2026-01-05", "'=A1", "''90s"]]
+    for _idx in range(3):
+        calc.write_range(range=["A1:E1"], values=values)
+        payload = calc.read_range(range=["A1:E1"])["result"][0]["result"][0]
+        assert payload["rows"] == [["2026-01-05", "PT30H", "'2026-01-05", "'=A1", "''90s"]]
+        assert payload["types"] == {"A1": "date", "B1": "duration"}
+        values = payload["rows"]

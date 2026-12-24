@@ -443,13 +443,31 @@ def test_inspector_format_info_survives_queryContentCells_failure():
     formats.getByKey.assert_called_once_with(11)
 
 
-def test_inspector_temporal_span_lookup():
+def test_inspector_range_format_rows_maps_columns_in_dict():
     from plugin.calc.inspector import CellInspector
-    rows = {0: [(0, 1, "date", "YYYY-MM-DD"), (3, 4, "time", None)]}
-    assert CellInspector._temporal_span(rows, 0, 1) == ("date", "YYYY-MM-DD")
-    assert CellInspector._temporal_span(rows, 0, 2) is None
-    assert CellInspector._temporal_span(rows, 0, 3) == ("time", None)
-    assert CellInspector._temporal_span(rows, 5, 0) is None
+
+    date_addr = SimpleNamespace(StartColumn=0, EndColumn=1, StartRow=0, EndRow=0)
+    representative = MagicMock()
+    representative.getPropertyValue.return_value = 10
+    date_group = MagicMock()
+    date_group.getCount.return_value = 1
+    date_group.getByIndex.return_value = representative
+    date_group.getRangeAddresses.return_value = (date_addr,)
+    format_groups = MagicMock()
+    format_groups.getCount.return_value = 1
+    format_groups.getByIndex.return_value = date_group
+
+    bridge, cell_range, _formats = _make_range_bridge(
+        data_array=((46237.0, 46238.0, 42.0),),
+        formula_array=(("46237", "46238", "42"),),
+        date_addresses=(date_addr,),
+        format_groups=format_groups,
+    )
+
+    rows, null_date = CellInspector(bridge)._range_format_rows(cell_range, (("46237", "46238", "42"),))
+
+    assert rows == {0: {0: ("date", "YYYY-MM-DD"), 1: ("date", "YYYY-MM-DD")}}
+    assert null_date is not None
 
 
 def test_inspector_read_cell_format_enrichment_and_negative_duration():
@@ -941,6 +959,10 @@ def test_write_formula_range_s30_format_pass_warning():
     sheet = MagicMock()
     cell_range.getSpreadsheet.return_value = sheet
     sheet.getCellRangeByPosition.return_value = cell_range
+    existing_cell = cell_range.getCellByPosition.return_value
+    existing_cell.getDataArray.return_value = ((0.0,),)
+    existing_cell.getFormulaArray.return_value = (("0",),)
+    cell_range.getFormulaArray.return_value = (("0",),)
     cell_range.getUniqueCellFormatRanges.return_value = _format_groups({0: (_cell_addr(0, 0),)})  # General
 
     formats = MagicMock()
@@ -983,6 +1005,8 @@ def test_write_formula_range_s30_warning_counts_apply_only():
     sheet = MagicMock()
     cell_range.getSpreadsheet.return_value = sheet
     sheet.getCellRangeByPosition.return_value = cell_range
+    cell_range.getDataArray.return_value = ((0.0, 0.0),)
+    cell_range.getFormulaArray.return_value = (("0", "0"),)
 
     # A1 is General, B1 already has a date key: the box is read as two format groups.
     cell_range.getUniqueCellFormatRanges.return_value = _format_groups({0: (_cell_addr(0, 0),), 37: (_cell_addr(1, 0),)})
