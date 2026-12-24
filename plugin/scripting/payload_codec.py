@@ -26,9 +26,10 @@ Depth caps differ on purpose. ``_MAX_UNPACK_DEPTH`` (128) bounds recursive
 unpack, pack, and ``wire_cell_count``. It stays well under CPython's default
 recursion limit (~1000) so a cycle raises ``ValueError`` here instead of
 ``RecursionError``.
-``find_image_payloads`` and ``strip_image_payloads`` stop at
-``_MAX_IMAGE_DEPTH`` (12) because image trees are shallow (past that find
-returns ``[]`` and strip returns the subtree unchanged). The venv
+``find_image_payloads``, ``strip_image_payloads`` and
+``is_only_image_payloads`` stop at ``_MAX_IMAGE_DEPTH`` (12) because image trees
+are shallow (past that find returns ``[]``, strip returns the subtree unchanged
+and is_only returns ``False``). The venv
 ``to_wire`` depth cap (64)
 bounds recursion before the LibreOffice pickle/JSON boundary.
 """
@@ -528,17 +529,40 @@ def find_image_payloads(
     return []
 
 
-def is_only_image_payloads(obj: Any, *, _depth: int = 0) -> bool:
-    """Return True when *obj* is an image payload or non-empty multi_data/list/tuple of them."""
-    if is_image_payload(obj):
+def is_only_image_payloads(
+    obj: Any,
+    *,
+    _depth: int = 0,
+    _active: set[int] | None = None,
+) -> bool:
+    """Return True when *obj* is an image payload or non-empty multi_data/list/tuple of them.
+
+    ``_active`` holds the ids of the containers being descended right now, so a
+    cycle returns ``False`` immediately while a wrapper shared by two siblings
+    is still accepted. A ``multi_data`` envelope and its ``items`` list are
+    separate nesting levels, as in ``find_image_payloads`` and
+    ``strip_image_payloads``.
+    """
+    # crosshair: off
+    if _is_image_payload_envelope(obj):
         return True
     if _depth > _MAX_IMAGE_DEPTH:
         return False
-    if is_multi_data(obj):
-        obj = obj["items"]
-    if isinstance(obj, (list, tuple)):
-        return bool(obj) and all(is_only_image_payloads(x, _depth=_depth + 1) for x in obj)
-    return False
+    if _is_multi_data_envelope(obj):
+        children = [obj["items"]]
+    elif isinstance(obj, (list, tuple)):
+        children = obj
+    else:
+        return False
+    if _active is None:
+        _active = set()
+    marker = id(obj)
+    if not children or marker in _active:
+        return False
+    _active.add(marker)
+    only_images = all(is_only_image_payloads(x, _depth=_depth + 1, _active=_active) for x in children)
+    _active.remove(marker)
+    return only_images
 
 
 def strip_image_payloads(obj: Any, *, _depth: int = 0) -> Any:
@@ -850,9 +874,10 @@ _SHAPE_DIM_CAP = DEAL_MAX_ROW_INDEX + 1
 def _deal_shape_ok(shape: object) -> bool:
     """Tuple shape domain. Rank follows DEAL_MAX_SHAPE_RANK (4 pytest, 2 CrossHair).
 
-    Dim cap is one Calc column on pytest (DEAL_MAX_ROW_INDEX + 1), not
-    DEAL_MAX_SHAPE_DIM. CrossHair keeps DEAL_MAX_SHAPE_DIM (4). Chosen once
-    at import; do not branch inside the @deal.pre lambda.
+    Dim cap is _SHAPE_DIM_CAP: DEAL_MAX_ROW_INDEX + 1, the cells in one Calc
+    column (1_048_576). The CrossHair runner rebinds _SHAPE_DIM_CAP to a small
+    value (_patch_payload_codec in scripts/crosshair_domains.py), so do not
+    branch inside the @deal.pre lambda.
     """
     return (
         isinstance(shape, tuple)

@@ -47,6 +47,7 @@ from plugin.scripting.payload_codec import (
     is_image_payload,
     is_multi_data,
     is_numeric_grid,
+    is_only_image_payloads,
     is_split_grid,
     pack_dataframe_envelope,
     pack_image_envelope,
@@ -2115,6 +2116,54 @@ def test_find_image_payloads_shared_image_and_wrapper() -> None:
     assert find_image_payloads({"a": img, "b": img}) == [img, img]
     box = {"image": img}
     assert find_image_payloads({"a": box, "b": box}) == [img]
+
+
+def test_is_only_image_payloads_cycles_do_not_rely_on_depth_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cyclic list, tuple or multi_data is rejected by identity, not by reaching the depth cap."""
+    # With the cap out of reach, only the identity check stops the recursion.
+    monkeypatch.setattr(payload_codec, "_MAX_IMAGE_DEPTH", sys.maxsize)
+    img = pack_image_envelope(b"x", "png")
+
+    cyclic_list: list[object] = [img]
+    cyclic_list.append(cyclic_list)
+    assert is_only_image_payloads(cyclic_list) is False
+
+    inner: list[object] = [img]
+    cyclic_tuple = (inner,)
+    inner.append(cyclic_tuple)
+    assert is_only_image_payloads(cyclic_tuple) is False
+
+    items: list[object] = [img]
+    envelope = pack_multi_data_envelope(items)
+    items.append(envelope)
+    assert is_only_image_payloads(envelope) is False
+
+
+def test_is_only_image_payloads_accepts_shared_wrappers() -> None:
+    """The same wrapper used by two siblings is not a cycle."""
+    img = pack_image_envelope(b"x", "png")
+    shared_list = [img]
+    assert is_only_image_payloads([shared_list, shared_list]) is True
+    shared_envelope = pack_multi_data_envelope([img])
+    assert is_only_image_payloads(pack_multi_data_envelope([shared_envelope, shared_envelope])) is True
+    assert is_only_image_payloads([shared_list, shared_list, 1]) is False
+
+
+def test_is_only_image_payloads_multi_data_depth_matches_find() -> None:
+    """Nested multi_data envelopes reach the depth cap at the same level as find_image_payloads."""
+    img = pack_image_envelope(b"x", "png")
+    # Each envelope is two levels (the dict and its items list), so the image sits at 2 * levels.
+    # Its parent list sits at 2 * levels - 1, and that must not be past the cap.
+    deepest_ok = (payload_codec._MAX_IMAGE_DEPTH + 1) // 2
+    node: dict[str, object] = img
+    for _idx in range(deepest_ok):
+        node = pack_multi_data_envelope([node])
+    assert find_image_payloads(node) == [img]
+    assert is_only_image_payloads(node) is True
+
+    node = pack_multi_data_envelope([node])
+    assert find_image_payloads(node) == []
+    assert is_only_image_payloads(node) is False
 
 
 def test_strip_image_payloads() -> None:
