@@ -352,3 +352,9 @@ def test_memory_cap_rejection_and_shrink_allowed(tmp_path):
         after_del = store.read()
         assert len(after_del) < initial_len
         assert "extra" not in json.loads(after_del)
+
+
+def test_format_upsert_memory_chat_line_is_translated(monkeypatch):
+    monkeypatch.setattr("plugin.chatbot.memory._", lambda s: f"T:{s}")
+    assert format_upsert_memory_chat_line([]) == "T:[Memory update: memory_upsert]\n"
+    assert format_upsert_memory_chat_line({"key": "nickname", "content": "Bob"}) == "T:[Memory update: key 'nickname' value 'Bob']\n"

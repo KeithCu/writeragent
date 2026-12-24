@@ -1858,6 +1858,24 @@ def test_document_open_tool_handler_thinking_echo_redacts_url_credentials() -> N
     assert "Running tool: fetch_url with " in thinking_lines[0]
 
 
+def test_smol_tool_status_lines_are_translated(monkeypatch) -> None:
+    from plugin.chatbot.smol_agent import SmolAgentExecutor, document_open_tool_handler
+
+    monkeypatch.setattr("plugin.chatbot.smol_agent._", lambda s: f"T:{s}")
+    step = ToolCall(name="fetch_url", arguments={}, id="c1")
+
+    ctx = MagicMock()
+    ctx.send_cancellation = None
+    agent = MagicMock()
+    agent.run.return_value = [step]
+    SmolAgentExecutor(ctx).execute_safe(agent, "task", stop_message="stopped", error_prefix="failed")
+    ctx.status_callback.assert_called_once_with("T:Tool: fetch_url...")
+
+    ctx = MagicMock()
+    document_open_tool_handler(ctx)(step)
+    ctx.status_callback.assert_called_once_with("T:fetch_url...")
+
+
 def test_step_console_logger_masks_bracketed_known_secret_in_task(capsys):
     register_known_secret("s3cr[et]42xx")
     StepConsoleLogger().log_task("key s3cr[et]42xx here", subtitle="m")

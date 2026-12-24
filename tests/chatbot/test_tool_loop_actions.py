@@ -2356,6 +2356,23 @@ def test_format_delegate_result_web_research_includes_task_preview():
     assert other_line == "[delegate (tables): done]\n"
 
 
+def test_delegate_chat_lines_are_translated(monkeypatch):
+    from plugin.chatbot.tool_loop_actions import format_delegate_result_chat_line, format_delegate_running_chat_line
+
+    monkeypatch.setattr("plugin.chatbot.tool_loop_actions._", lambda s: f"T:{s}")
+
+    assert format_delegate_running_chat_line({"domain": "tables", "task": "resize"}) == "T:[Running delegate (tables): resize]\n"
+    assert format_delegate_running_chat_line({"domain": "tables"}) == "T:[Running delegate (tables)...]\n"
+
+    def result_line(domain, **result):
+        return format_delegate_result_chat_line({"domain": domain}, result)
+
+    assert result_line("tables", status="ok") == "T:[delegate (tables): done]\n"
+    assert result_line("vision", status="ok", message="OCR complete.") == "T:[delegate (vision): OCR complete.]\n"
+    assert result_line("tables", status="incomplete", message="No page.") == "T:[delegate (tables) incomplete: No page.]\n"
+    assert result_line("tables", status="error") == "T:[delegate (tables) failed: T:Unknown error]\n"
+
+
 def test_build_tool_execute_fn_wires_web_research_approval_from_config():
     from plugin.chatbot.tool_loop_actions import TurnController, build_tool_execute_fn
     from plugin.framework.constants import DELEGATE_SUBAGENT_TOOL
