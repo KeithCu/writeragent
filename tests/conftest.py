@@ -227,7 +227,7 @@ def _register_prompt_hooks_for_tests():
 
 @pytest.fixture(autouse=True)
 def _install_sandbox_alias_authorizer_for_tests():
-    from plugin.scripting.sandbox import install_alias_authorizer
+    from plugin.scripting.sandbox_imports import install_alias_authorizer
 
     install_alias_authorizer()
     yield

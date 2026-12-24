@@ -4,19 +4,6 @@ from __future__ import annotations
 
 import os
 
-# Spreadsheet-import xl parity helpers — WriterAgent only for now; see
-# docs/scripting/librepy-split.md (Explicit exclusions).
-LIBREPY_CALC_FUNCTIONS_EXCLUDES: tuple[str, ...] = (
-    "calc_functions.py",
-    "venv/calc_functions.py",
-    "venv/calc_functions_a_c.py",
-    "venv/calc_functions_d_h.py",
-    "venv/calc_functions_i_m.py",
-    "venv/calc_functions_n_s.py",
-    "venv/calc_functions_t_z.py",
-    "venv/calc_functions_util.py",
-)
-
 # vendor/ package dirs copied into plugin/lib/ (WriterAgent ships full requirements-vendor.txt).
 # Excluded from LibrePy: snowballstemmer (grammar/embeddings), websockets (CDP), defusedxml (embeddings).
 LIBREPY_VENDOR_PACKAGES: frozenset[str] = frozenset(
@@ -26,7 +13,6 @@ LIBREPY_VENDOR_PACKAGES: frozenset[str] = frozenset(
 # Whole subtrees under plugin/, minus relative paths in the exclude set.
 LIBREPY_PLUGIN_DIRS: dict[str, tuple[str, ...]] = {
     "plugin/scripting/": (
-        *LIBREPY_CALC_FUNCTIONS_EXCLUDES,
         "duckdb_sql.py",
         "venv/duckdb_sql.py",
         # WriterAgent grammar engines; LibrePy leaves these domains dead if invoked.
@@ -39,10 +25,13 @@ LIBREPY_PLUGIN_DIRS: dict[str, tuple[str, ...]] = {
     "plugin/vision/": ("vision_tools.py",),
     "plugin/contrib/scripting/assets/editor/": (),
     "plugin/contrib/nbformat/": (),
+    "plugin/contrib/calc_formula_parser/": (),
     "plugin/notebook/": (),
     # Excel Python-in-Excel → DAG =PY auto-convert on open and export on save (stdlib OOXML only).
     # The command-line converter (cli.py and the __main__.py that imports it) is WriterAgent-only for now.
     "plugin/calc/excel_py_convert/": ("cli.py", "__main__.py"),
+    "plugin/calc/spreadsheet_import/": (),
+    "plugin/calc/vba_import/": (),
 }
 
 # Explicit files outside the directory rules above.
@@ -160,6 +149,7 @@ LIBREPY_PLUGIN_FILES: tuple[str, ...] = (
     "plugin/framework/event_bus.py",
     "plugin/framework/gc_policy.py",
     "plugin/framework/service.py",
+    "plugin/framework/text_tokens.py",
     "plugin/framework/url_utils.py",
     "plugin/framework/thread_guard.py",
     "plugin/framework/uno_bootstrap.py",

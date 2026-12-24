@@ -89,6 +89,8 @@ def test_librepy_calc_items_include_spreadsheet_context():
         "org.extension.librepy:scripting.run_python_dialog",
         "org.extension.librepy:scripting.reset_python_session",
         "org.extension.librepy:scripting.edit_python_cell",
+        "org.extension.librepy:calc.convert_spreadsheet_to_python",
+        "org.extension.librepy:calc.convert_vba_functions",
     )
     for url in calc_urls:
         assert url in items, f"missing menu item {url}"
@@ -105,6 +107,19 @@ def test_librepy_edit_python_cell_is_calc_only():
     ctx = _prop_text(items[url], "Context")
     assert ctx == _CALC_SVC
     assert _WRITER_SVC not in (ctx or "")
+
+
+def test_librepy_converter_items_are_calc_only():
+    root = ET.parse(_ADDONS_XCU).getroot()
+    items = _submenu_items(_find_menubar(root))
+    for url in (
+        "org.extension.librepy:calc.convert_spreadsheet_to_python",
+        "org.extension.librepy:calc.convert_vba_functions",
+    ):
+        assert url in items, f"missing menu item {url}"
+        ctx = _prop_text(items[url], "Context")
+        assert ctx == _CALC_SVC, url
+        assert _WRITER_SVC not in (ctx or "")
 
 
 def test_librepy_writer_only_items():
@@ -152,6 +167,8 @@ def test_librepy_menu_order():
     assert _ordered_urls(_find_menubar(root)) == [
         "org.extension.librepy:scripting.run_python_dialog",
         "org.extension.librepy:scripting.edit_python_cell",
+        "org.extension.librepy:calc.convert_spreadsheet_to_python",
+        "org.extension.librepy:calc.convert_vba_functions",
         "org.extension.librepy:writer.insert_latex_dialog",
         "org.extension.librepy:textanalytics.open_dialog",
         "private:separator",

@@ -47,9 +47,10 @@ from scripts.manifest_registry import patch_description_xml  # noqa: E402
 LIBREPY_BUNDLE_DIR = "build/bundle-librepy"
 LIBREPY_EXTENSION_ID = "org.extension.librepy"
 LIBREPY_MANIFEST = "build/generated/_manifest_librepy.py"
-# core, notebook, and writer are listed for menu titles only (SettingsDialog tabs
-# and config_dialog come from scripting and vision); none ship a ModuleBase in LibrePy.
-LIBREPY_MANIFEST_MODULES: tuple[str, ...] = ("core", "notebook", "scripting", "vision", "writer")
+# calc, core, notebook, and writer are listed for menu titles only (SettingsDialog tabs
+# and config_dialog come from scripting and vision); LibrePy never runs ModuleLoader,
+# so none of these is initialized as a module.
+LIBREPY_MANIFEST_MODULES: tuple[str, ...] = ("calc", "core", "notebook", "scripting", "vision", "writer")
 
 
 class BuildError(Exception):
@@ -77,6 +78,8 @@ LIBREPY_DIALOG_FILES = (
     "extension/Dialogs/PythonSidebarDialog.xdl",
     "extension/Dialogs/TextAnalyticsDialog.xdl",
     "extension/Dialogs/LatexInputDialog.xdl",
+    "extension/Dialogs/SpreadsheetImportDialog.xdl",
+    "extension/Dialogs/VbaReportDialog.xdl",
     "extension/Dialogs/MsgBoxWithCopyDialog.xdl",
     "extension/Dialogs/ErrorReportDialog.xdl",
     "extension/Dialogs/ShortTextInputDialog.xdl",
@@ -119,6 +122,8 @@ _REQUIRED_UI = (
     "Dialogs/PythonSidebarDialog.xdl",
     "Dialogs/TextAnalyticsDialog.xdl",
     "Dialogs/LatexInputDialog.xdl",
+    "Dialogs/SpreadsheetImportDialog.xdl",
+    "Dialogs/VbaReportDialog.xdl",
     "Dialogs/MsgBoxWithCopyDialog.xdl",
     "Dialogs/ErrorReportDialog.xdl",
 )
@@ -139,7 +144,6 @@ _FORBIDDEN_UI = (
     "Dialogs/ChatPanelDialog.xdl",
     "Dialogs/SearchDialog.xdl",
     "Dialogs/EvalDialog.xdl",
-    "Dialogs/SpreadsheetImportDialog.xdl",
     "Dialogs/WebSearchQueryEditDialog.xdl",
     "Dialogs/ServerStatusDialog.xdl",
 )

@@ -21,6 +21,8 @@ from plugin.notebook.cell_registry import NotebookDocState, new_code_cell_entry
 _CORE_ACTIONS = {
     "scripting.run_python_dialog",
     "scripting.edit_python_cell",
+    "calc.convert_spreadsheet_to_python",
+    "calc.convert_vba_functions",
     "scripting.reset_python_session",
     "notebook.run_all",
     "notebook.run_from_here",
@@ -57,6 +59,19 @@ def test_calc_hamburger_includes_python_and_cell_not_search():
     assert "main.report_bug" in actions
     assert "notebook.run_all" not in actions
     assert "notebook.stop" not in actions
+
+
+def test_converter_actions_show_for_calc_not_writer():
+    with patch("plugin.librepy.sidebar_menus.get_action_handler", side_effect=_lookup):
+        calc_actions = [
+            a for _label, a, _icon in librepy_hamburger_actions(is_calc_doc=True, is_writer_doc=False)
+        ]
+        writer_actions = [
+            a for _label, a, _icon in librepy_hamburger_actions(is_calc_doc=False, is_writer_doc=True)
+        ]
+    for action in ("calc.convert_spreadsheet_to_python", "calc.convert_vba_functions"):
+        assert action in calc_actions
+        assert action not in writer_actions
 
 
 def test_writer_hamburger_without_notebook_registry_omits_run_actions():

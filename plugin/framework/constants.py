@@ -138,7 +138,7 @@ AUTO_IMPORTS: dict[str, str] = {
 
 
 def auto_imports() -> dict[str, str]:
-    """Sandbox prepends plus Calc ``calc_functions`` (WriterAgent-only)."""
+    """Sandbox prepends plus Calc ``calc_functions`` (bound in cells, omitted from LLM prompts, skipped in the compute bundle)."""
     merged = dict(AUTO_IMPORTS)
     merged["plugin.scripting.calc_functions"] = "import plugin.scripting.calc_functions as calc"
     return merged

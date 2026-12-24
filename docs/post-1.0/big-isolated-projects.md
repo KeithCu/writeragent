@@ -152,7 +152,7 @@ Everything ran on Linux with Python 3.13, NumPy 2.5.5, SciPy 1.18.1, pandas 3.1.
 ```python
 import ast, time, types
 from plugin.contrib.smolagents import local_python_executor as lpe
-from plugin.scripting.sandbox import build_sandbox_policy
+from plugin.scripting.sandbox_policy import build_sandbox_policy
 from plugin.scripting.venv.venv_sandbox import _new_executor
 
 POLICY = build_sandbox_policy(network=False, files=False, os_=False, extra=())
@@ -216,7 +216,7 @@ for name, code in SCRIPTS.items():
 import contextlib, doctest, importlib, inspect, io, re, signal, sys, time, types, warnings
 from collections import Counter
 import numpy as np, pandas as pd
-from plugin.scripting.sandbox import (SANDBOX_BLOCKED_MODULES, SANDBOX_EXTRA_MODULES,
+from plugin.scripting.sandbox_policy import (SANDBOX_BLOCKED_MODULES, SANDBOX_EXTRA_MODULES,
     build_sandbox_policy, policy_allowlist, policy_blocked_imports)
 from plugin.scripting.venv.venv_sandbox import _new_executor
 

@@ -16,7 +16,7 @@ from plugin.calc.vba_import.parser import parse_module
 from plugin.calc.vba_import.scope import Blocker, Project, Reason
 from plugin.calc.vba_import.translate import TranslatedFunction, python_name, script, translate
 from plugin.framework.uno_bootstrap import register_alias_importer
-from plugin.scripting.sandbox import install_alias_authorizer
+from plugin.scripting.sandbox_imports import install_alias_authorizer
 from tests.scripting.sandbox_support import sandbox_run
 
 

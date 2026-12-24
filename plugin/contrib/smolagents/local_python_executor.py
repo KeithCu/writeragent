@@ -50,7 +50,7 @@ from types import BuiltinFunctionType, CellType, CodeType, FrameType, FunctionTy
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from plugin.scripting.sandbox import SandboxPolicy
+    from plugin.scripting.sandbox_policy import SandboxPolicy
 
 from .utils import BASE_BUILTIN_MODULES, truncate_content
 
@@ -735,11 +735,23 @@ DANGEROUS_MODULES = [
     "pty",
     "multiprocessing",
     "_multiprocessing",
+    # WriterAgent local patch (2026-12): subinterpreters bypass the rewriter and per-interpreter audit hooks
+    "_interpreters",
+    "_interpqueues",
+    "_interpchannels",
+    "_xxsubinterpreters",
+    "_xxinterpchannels",
+    "concurrent.interpreters",
+    "concurrent.futures.interpreter",
     # Dynamic import / builtins side doors
     "builtins",
     "importlib",
     "_frozen_importlib",
     "_frozen_importlib_external",
+    "_imp",
+    "_testcapi",
+    "_testinternalcapi",
+    "_testlimitedcapi",
     "zipimport",
     "runpy",
     # WriterAgent local patch (2026-12): modules whose job is to run code given as text
@@ -766,9 +778,18 @@ DANGEROUS_MODULES = [
     "writeragent.framework",
 ]
 
+_CALLABLE_GATE_EXCLUDED_MODULES = ("builtins", "plugin", "writeragent.framework")
 _DANGEROUS_CALLABLE_MODULES = (
-    frozenset(m for m in DANGEROUS_MODULES if m not in ("builtins", "plugin", "writeragent.framework"))
+    frozenset(m for m in DANGEROUS_MODULES if m not in _CALLABLE_GATE_EXCLUDED_MODULES and "." not in m)
     | {"os", "socket", "_socket", "shutil", "tempfile", "sqlite3"}
+)
+# The root gate checks only the first name component, so dotted entries like
+# concurrent.interpreters and concurrent.futures.interpreter cannot sit in
+# _DANGEROUS_CALLABLE_MODULES without blocking concurrent.futures.ThreadPoolExecutor.
+# _check_dangerous_value checks these through _is_module_authorized(mod) instead of
+# extras_roots so an extra like concurrent.futures.thread does not open them.
+_DANGEROUS_CALLABLE_DOTTED = tuple(
+    m for m in DANGEROUS_MODULES if m not in _CALLABLE_GATE_EXCLUDED_MODULES and "." in m
 )
 _DANGEROUS_BUILTIN_FUNCTIONS = frozenset({"compile", "eval", "exec", "globals", "locals", "__import__"})
 # addaudithook and setrecursionlimit change the whole worker, which other workbooks share.
@@ -893,7 +914,7 @@ def _check_dangerous_value(val: Any, authorized_imports: list[str] | None = None
         relaxed_roots, _ = SANDBOX_POLICY_CONTEXT.get()
         extras_roots = {entry.split(".", 1)[0] for entry in authorized_imports} if authorized_imports else set()
         try:
-            from plugin.scripting.sandbox import active_extra_imports
+            from plugin.scripting.sandbox_policy import active_extra_imports
 
             for entry in active_extra_imports():
                 extras_roots.add(entry.split(".", 1)[0])
@@ -916,7 +937,7 @@ def _check_dangerous_value(val: Any, authorized_imports: list[str] | None = None
             relaxed_roots, file_os_ids = SANDBOX_POLICY_CONTEXT.get()
             extras_roots = {entry.split(".", 1)[0] for entry in authorized_imports} if authorized_imports else set()
             try:
-                from plugin.scripting.sandbox import active_extra_imports
+                from plugin.scripting.sandbox_policy import active_extra_imports
 
                 for entry in active_extra_imports():
                     extras_roots.add(entry.split(".", 1)[0])
@@ -930,6 +951,9 @@ def _check_dangerous_value(val: Any, authorized_imports: list[str] | None = None
             if root in _DANGEROUS_CALLABLE_MODULES:
                 # os file functions are posix callables, hence the id set.
                 if root not in relaxed_roots and id(val) not in allowed_file_ids and root not in extras_roots:
+                    raise InterpreterError(f"Forbidden access to function: {fn_name}")
+            elif any(mod == entry or mod.startswith(entry + ".") for entry in _DANGEROUS_CALLABLE_DOTTED):
+                if not _is_module_authorized(mod, authorized_imports):
                     raise InterpreterError(f"Forbidden access to function: {fn_name}")
             if root == "builtins" and fn_name in _DANGEROUS_BUILTIN_FUNCTIONS:
                 if "builtins" not in extras_roots:
@@ -1198,7 +1222,7 @@ def check_import_authorized(import_to_check: str, authorized_imports: list[str])
         return False
     # Check whether an import is authorized against the sandbox blocklist and extras.
     # Delegate directly to import_authorized.
-    from plugin.scripting.sandbox import import_authorized
+    from plugin.scripting.sandbox_imports import import_authorized
 
     return import_authorized(import_to_check, authorized_imports)
 
@@ -2451,7 +2475,7 @@ class _FileOsProxy(ModuleType):
 
     def __init__(self, real_os_module: ModuleType) -> None:
         super().__init__("os", getattr(real_os_module, "__doc__", None))
-        from plugin.scripting.sandbox import FILE_OS_NAMES
+        from plugin.scripting.sandbox_policy import FILE_OS_NAMES
 
         for name in FILE_OS_NAMES:
             if hasattr(real_os_module, name):
@@ -2489,7 +2513,7 @@ def get_file_os_proxy(files: bool = True) -> tuple[_FileOsProxy, frozenset[int]]
     global _FILE_OS_PROXY, _FILE_OS_READ_IDS, _FILE_OS_FILE_READ_IDS, _FILE_OS_WRITE_IDS
     if _FILE_OS_PROXY is None:
         import os as _real_os
-        from plugin.scripting.sandbox import FILE_OS_FILE_READ_NAMES, FILE_OS_READ_NAMES, FILE_OS_WRITE_NAMES
+        from plugin.scripting.sandbox_policy import FILE_OS_FILE_READ_NAMES, FILE_OS_READ_NAMES, FILE_OS_WRITE_NAMES
 
         proxy = _FileOsProxy(_real_os)
         read_ids: set[int] = set()

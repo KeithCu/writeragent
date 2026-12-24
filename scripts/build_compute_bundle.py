@@ -75,8 +75,9 @@ COMPUTE_PLUGIN_FILES = (
     "plugin/scripting/host_tool_call.py",
     "plugin/scripting/named_scripts.py",
     "plugin/scripting/payload_codec.py",
-    "plugin/scripting/sandbox.py",
     "plugin/scripting/sandbox_cache.py",
+    "plugin/scripting/sandbox_imports.py",
+    "plugin/scripting/sandbox_policy.py",
     "plugin/scripting/session_key.py",
     "plugin/scripting/vba.py",  # functions translated from VBA import it
     "plugin/scripting/venv/__init__.py",
