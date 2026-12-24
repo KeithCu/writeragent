@@ -32,8 +32,8 @@ The project ships three extensions. **Install only one at a time.**
 
 | Package | Best for | What's included |
 | :--- | :--- | :--- |
-| 🤖 **[WriterAgent](https://github.com/KeithCu/writeragent/blob/master/docs/features.md)** (`WriterAgent.oxt`) | Most people | Everything in LibrePy and LibreHarper, plus the AI sidebar, `=PROMPT()`, web research, the Calc → Python converter, and the MCP server and client |
-| 🐍 **[LibrePy](https://github.com/KeithCu/writeragent/blob/master/docs/scripting/librepy-split.md)** (`LibrePy.oxt`) | Python without AI | Python runtime, `=PY()`, NumPy, pandas, SymPy, Python editor (CodeMirror or Monaco), Jupyter **File → Open** for `.ipynb`, domain helpers, OCR. No AI or MCP; this is the build aimed at inclusion in LibreOffice itself |
+| 🤖 **[WriterAgent](https://github.com/KeithCu/writeragent/blob/master/docs/features.md)** (`WriterAgent.oxt`) | Most people | Everything in LibrePy and LibreHarper, plus the AI sidebar, `=PROMPT()`, web research, and the MCP server and client |
+| 🐍 **[LibrePy](https://github.com/KeithCu/writeragent/blob/master/docs/scripting/librepy-split.md)** (`LibrePy.oxt`) | Python without AI | Python runtime, `=PY()`, NumPy, pandas, SymPy, Python editor (CodeMirror or Monaco), Calc sheet and VBA → Python converters, Jupyter **File → Open** for `.ipynb`, domain helpers, OCR. No AI or MCP; this is the build aimed at inclusion in LibreOffice itself |
 | ✍️ **LibreHarper** (`LibreHarper.oxt`) | Grammar only | The offline [Harper](https://github.com/Automattic/harper) grammar checker for Writer, listed under **Writing Aids** in LibreOffice’s language settings |
 
 ## Quick start

@@ -20,7 +20,9 @@ from plugin.calc.spreadsheet_import.models import TodoCell
 from plugin.calc.spreadsheet_import.preserve import apply_formulas_to_sheet, copy_sheet
 from plugin.calc.spreadsheet_import.table_refs import TableArea
 from plugin.calc.spreadsheet_import.verify import verify_converted_cells
+from plugin.doc.compound_undo import UndoStepOrRollback
 from plugin.framework.errors import best_effort
+from plugin.framework.i18n import _
 from plugin.scripting.session_manager import python_session_mode
 
 if TYPE_CHECKING:
@@ -158,33 +160,34 @@ def run_sheet_conversion(
         statements=statements,
     )
 
-    target_sheet = source_sheet
-    if output_mode == "new_sheet":
-        sheets = doc.getSheets()
-        target_sheet = copy_sheet(sheets, source_sheet, _unique_sheet_name(sheets, "PythonImport"))
+    with UndoStepOrRollback(doc, _("Convert Sheet to Python")):
+        target_sheet = source_sheet
+        if output_mode == "new_sheet":
+            sheets = doc.getSheets()
+            target_sheet = copy_sheet(sheets, source_sheet, _unique_sheet_name(sheets, "PythonImport"))
 
-    apply_formulas_to_sheet(target_sheet, formulas)
+        apply_formulas_to_sheet(target_sheet, formulas)
 
-    failed_verifications = []
-    if verify:
-        # A conversion that does not reproduce the cell's value must not replace
-        # the user's formula. Restoring one cell can change downstream =PY()
-        # results, so re-verify remaining converted cells until no new mismatch.
-        while report.converted:
-            doc.calculateAll()
-            actual_values = fetch_actual_values(target_sheet, report.converted)
-            mismatches = verify_converted_cells(model, formulas, report, actual_values=actual_values)
-            if not mismatches:
-                break
-            for item in mismatches:
-                col, row = parse_address(item.address)
-                target_sheet.getCellByPosition(col, row).setFormula(model.cells[item.address].formula)
-                report.converted.remove(item.address)
-                report.pass_through.append(item.address)
-                report.skipped.append(TodoCell(address=item.address, reason="VERIFY_MISMATCH"))
-                failed_verifications.append(asdict(item))
-        else:
-            doc.calculateAll()
+        failed_verifications = []
+        if verify:
+            # A conversion that does not reproduce the cell's value must not replace
+            # the user's formula. Restoring one cell can change downstream =PY()
+            # results, so re-verify remaining converted cells until no new mismatch.
+            while report.converted:
+                doc.calculateAll()
+                actual_values = fetch_actual_values(target_sheet, report.converted)
+                mismatches = verify_converted_cells(model, formulas, report, actual_values=actual_values)
+                if not mismatches:
+                    break
+                for item in mismatches:
+                    col, row = parse_address(item.address)
+                    target_sheet.getCellByPosition(col, row).setFormula(model.cells[item.address].formula)
+                    report.converted.remove(item.address)
+                    report.pass_through.append(item.address)
+                    report.skipped.append(TodoCell(address=item.address, reason="VERIFY_MISMATCH"))
+                    failed_verifications.append(asdict(item))
+            else:
+                doc.calculateAll()
 
     return {
         "status": "partial" if failed_verifications else "ok",

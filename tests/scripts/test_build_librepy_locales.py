@@ -138,6 +138,8 @@ def test_merge_librepy_yaml_into_pot_includes_menu_titles_without_manifest(tmp_p
     for expected in (
         "Run Python Script...",
         "Edit Python in Cell...",
+        "Convert Sheet to Python...",
+        "Convert VBA Functions to Python...",
         "Insert LaTeX Math...",
         "Text Analytics...",
         "Settings",
