@@ -1902,7 +1902,10 @@ def test_timeout_fallback_sets_abandoned_timeout_when_thread_stuck(monkeypatch: 
     executor = CompiledPythonExecutor(additional_authorized_imports=[], timeout_seconds=1)
     executor.send_tools({})
 
+    workers: list[threading.Thread] = []
+
     def slow_call() -> int:
+        workers.append(threading.current_thread())
         release.wait(timeout=10.0)
         return 1
 
@@ -1914,7 +1917,11 @@ def test_timeout_fallback_sets_abandoned_timeout_when_thread_stuck(monkeypatch: 
         assert lpe.abandoned_timeout is True
     finally:
         release.set()
+        # The engine refuses new scripts until this thread has ended the abandoned run.
+        for worker in workers:
+            worker.join(timeout=10)
         lpe.abandoned_timeout = False
+    assert executor("1 + 1").output == 2
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="SIGALRM timeout path is Unix-only")
