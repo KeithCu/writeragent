@@ -145,3 +145,16 @@ def test_run_librarian_agent_redacts_thinking_tool_arguments():
     assert "sk-librarian-secret" not in thinking_lines[0]
     assert "tok-librarian-1" not in thinking_lines[0]
     assert "Running tool: fetch_url with " in thinking_lines[0]
+
+
+def test_run_librarian_agent_translates_tool_status(monkeypatch):
+    from types import SimpleNamespace
+    from plugin.chatbot.librarian import _run_librarian_agent
+
+    monkeypatch.setattr("plugin.chatbot.librarian._", lambda s: f"T:{s}")
+    ctx = MagicMock()
+    with patch("plugin.chatbot.smol_agent.run_smol_side_turn", return_value={"status": "ok"}) as side_turn:
+        _run_librarian_agent(ctx, query="hi")
+
+    side_turn.call_args.kwargs["tool_call_handler"](SimpleNamespace(name="fetch_url", arguments={}))
+    ctx.status_callback.assert_called_once_with("T:fetch_url...")

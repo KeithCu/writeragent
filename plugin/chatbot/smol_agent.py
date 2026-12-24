@@ -40,6 +40,7 @@ from plugin.framework.errors import (
     format_error_payload,
 )
 from plugin.framework.client.llm_client import LlmClient
+from plugin.framework.i18n import _
 from plugin.framework.logging import format_tool_args_for_thinking
 from plugin.framework.log_redaction import redact_log_text
 from plugin.framework.queue_executor import main
@@ -364,7 +365,7 @@ class SmolAgentExecutor:
                             safe_args = format_tool_args_for_thinking(step.arguments)
                             self.ctx.append_thinking_callback(format_running_tool_line(step.name, safe_args))
                         if self.ctx.status_callback:
-                            self.ctx.status_callback(f"Tool: {step.name}...")
+                            self.ctx.status_callback(_("Tool: %s...") % step.name)
 
                 elif isinstance(step, ActionStep):
                     if self.ctx.append_thinking_callback:
@@ -583,7 +584,7 @@ def document_open_tool_handler(ctx: ToolContext) -> Callable[[ToolCall], None]:
             safe_args = format_tool_args_for_thinking(step.arguments)
             append_thinking_callback(format_running_tool_line(step.name, safe_args))
         if status_callback:
-            status_callback(f"{step.name}...")
+            status_callback(_("%s...") % step.name)
 
     return tool_call_handler
 

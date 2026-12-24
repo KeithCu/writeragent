@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Callable
 from com.sun.star.beans import NamedValue
 
 from plugin.framework.errors import best_effort
+from plugin.framework.i18n import _
 from plugin.framework.logging import format_tool_args_for_thinking
 from plugin.framework.prompts import get_chat_response_format_instructions
 from plugin.chatbot.chat_sidebar_mode import CHAT_MODE_LIBRARIAN, require_sidebar_mode
@@ -176,7 +177,7 @@ TOOLS FOR COMPLETION:
             safe_args = format_tool_args_for_thinking(arguments)
             append_thinking_callback(format_running_tool_line(name, safe_args))
         if status_callback:
-            status_callback(f"{name}...")
+            status_callback(_("%s...") % name)
 
     return run_smol_side_turn(
         ctx,

@@ -11,6 +11,7 @@ from plugin.framework.config import atomic_write_text, user_config_dir
 from plugin.framework.constants import CHAT_DOCUMENT_CONTEXT_MAX_CHARS
 from plugin.framework.deal_shim import deal
 from plugin.framework.errors import best_effort
+from plugin.framework.i18n import _
 from plugin.framework.prompts import fenced_data_block
 from plugin.framework.tool import ToolBase
 
@@ -187,7 +188,7 @@ def format_upsert_memory_chat_line(arguments: object) -> str:
     if not isinstance(arguments, Mapping):
         arguments = upsert_memory_arguments_dict(arguments)
         if arguments is None:
-            return "[Memory update: memory_upsert]\n"
+            return _("[Memory update: %s]") % "memory_upsert" + "\n"
 
     mapping = cast("Mapping[str, Any]", arguments)
     key = mapping.get("key")
@@ -198,7 +199,7 @@ def format_upsert_memory_chat_line(arguments: object) -> str:
     one_line = val.replace("\n", " ").replace("\r", " ")
     if len(one_line) > UPSERT_MEMORY_CHAT_VALUE_MAX:
         one_line = one_line[: UPSERT_MEMORY_CHAT_VALUE_MAX - 3] + "..."
-    return f"[Memory update: key {key!r} value {one_line!r}]\n"
+    return _("[Memory update: key %(key)s value %(value)s]") % {"key": repr(key), "value": repr(one_line)} + "\n"
 
 
 class MemoryTool(ToolBase):
