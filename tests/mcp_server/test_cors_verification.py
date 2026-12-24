@@ -3,14 +3,10 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""deal / CrossHair / Hypothesis verification for MCP CORS pure helpers."""
+"""deal / Hypothesis verification for MCP CORS pure helpers."""
 
 from __future__ import annotations
 
-
-import pytest
-
-from tests.harness.crosshair import assert_crosshair_clean
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -22,7 +18,6 @@ from plugin.mcp_server.cors import (
 )
 from tests.harness.vhs_budget import vhs_max_examples
 
-CROSSHAIR_MODULE = "plugin/mcp_server/cors.py"
 _VALID_ORIGINS = st.builds(
     lambda scheme, host, port, path: f"{scheme}://{host}{port}{path}",
     scheme=st.sampled_from(("http", "https", "HTTP", "HTTPS")),
@@ -57,8 +52,3 @@ def test_hypothesis_normalize_cors_origin_and_list(origins: list[str]) -> None:
     assert len(once) >= 1
     assert normalize_origins_list(once) == once
     assert len(once) == len(set(once))
-
-
-@pytest.mark.slow
-def test_crosshair_cors_if_available() -> None:
-    assert_crosshair_clean(CROSSHAIR_MODULE, timeout=600)

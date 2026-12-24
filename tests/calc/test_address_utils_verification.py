@@ -99,12 +99,4 @@ def test_parse_address_known_values() -> None:
 
 @pytest.mark.slow
 def test_crosshair_address_utils_if_available() -> None:
-    from tests.harness.strip_bundle import deal_pre_present
-
-    # make release strips @deal.pre but keeps @inverse_ensure; CrossHair then
-    # reports pre-violations (e.g. column_to_index('\x00'), format_address(-1, 0))
-    # as post/inverse failures. Same skip pattern as overflow pre test above.
-    if not deal_pre_present(format_address) or not deal_pre_present(column_to_index):
-        pytest.skip("@deal.pre stripped in release bundle; CrossHair needs @deal.pre preconditions")
-
     assert_crosshair_clean(CROSSHAIR_MODULE, timeout=600)

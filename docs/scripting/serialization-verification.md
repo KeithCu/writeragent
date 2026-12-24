@@ -49,7 +49,7 @@ This is the reference implementation for Tier-0 (pure Python) contract + CrossHa
 19. `child_pack_split_grid`
 20. `child_pack_result`
 
-Several pack/unpack entry points keep `# crosshair: off` (engine limits on buffers/ndarrays/JSON). Prefer FQN CrossHair on detectors and policy helpers; full-module `make crosshair-check` remains a long dive.
+Several pack/unpack entry points keep `# crosshair: off` (engine limits on buffers/ndarrays/JSON). The envelope detectors and `is_numeric_grid` are off too, so `deal` and Hypothesis cover them. The full-module check covers `cell_count` and `should_use_binary_envelope`.
 
 Round-trip oracles are validated in pytest, not as `@deal.ensure` (too expensive for CrossHair):
 
@@ -171,7 +171,7 @@ crosshair check -v --report_all plugin/scripting/payload_codec.py 2>&1 \
 |---------|---------|---------|
 | `Confirmed over all paths` | `check` | Condition proven for explored paths |
 | `Not confirmed` | `check` | No counterexample found, but not proven (common for complex ensures) |
-| `Unable to meet precondition` | `check` | CrossHair could not synthesize valid inputs (e.g. ndarray for `child_pack_split_grid`) |
+| `Unable to meet precondition` | `check` | CrossHair could not synthesize valid inputs |
 | `: error:` | `check` | **Counterexample** — contract violation; must fix |
 | `host_pack_split_grid([])` | `cover` | **Example call** — input that added coverage; not an correctness assertion |
 | `payload_codec child_unpack ... failed` | `cover` | **Exploration noise** — bad input hit your log/except path; normal during fuzzing |
@@ -179,7 +179,7 @@ crosshair check -v --report_all plugin/scripting/payload_codec.py 2>&1 \
 
 Full **`cover`** semantics (examples vs noise vs fatals, pytest workflow): [`../framework/formal-verification.md`](../framework/formal-verification.md) § CrossHair `cover`.
 
-The pytest CrossHair hook fails only on `: error:` lines (counterexamples), not on `Not confirmed`.
+The pytest CrossHair hook fails on `: error:` lines (counterexamples), a non-zero exit, `Unable to meet precondition` and `contain no checkable functions`. It does not fail on `Not confirmed`.
 
 **Live dashboard:** pipe ``crosshair -v`` through the formatter (see [`../framework/formal-verification.md`](../framework/formal-verification.md)):
 
@@ -202,8 +202,7 @@ make crosshair-check
 
 - **Envelope detector contracts: shipped.** `@deal` + Hypothesis oracles for `is_split_grid` / `is_multi_data` / image / dataframe / calc_range live in this module and [`tests/scripting/test_payload_codec_policy_verification.py`](../../tests/scripting/test_payload_codec_policy_verification.py). Remaining work below is pack/unpack CrossHair / CI only.
 - Most `@deal.ensure` conditions report `Not confirmed` — expected for complex serialization logic; no counterexamples found to date.
-- `child_pack_split_grid` pre may report `Unable to meet precondition` when CrossHair cannot synthesize ndarrays.
-- Pack/unpack entry points often `# crosshair: off`; detectors and policy helpers are the preferred FQN targets.
+- Many pack/unpack entry points, and all the envelope detectors, are `# crosshair: off`.
 - Round-trip and branch-specific oracles remain in pytest, not `@deal.ensure`.
 - CI matrix entry not yet added.
 - Status remains **partial** until a clear bar is defined for pack/unpack CrossHair offs.
