@@ -323,6 +323,10 @@ def _split_doc_objects(doc: Any, raw: dict[str, Any]) -> DocObjectSplit:
                 body_frame_names.add(name)
             body_shapes_list.append((shp_type, anc_type, shp_text))
             continue
+        # frame_locs, graphic_locs, and embedded_locs already record header/footer frames, pictures,
+        # and embedded objects by name; DrawPage only lists FrameShape copies once a page renders that header.
+        if shp_type == "FrameShape":
+            continue
         entry = (shp_type, anc_type, shp_text)
         if name:
             # LibreOffice lists header/footer draw shapes once per page; SwDrawVirtObj copies
@@ -705,9 +709,9 @@ def _comment_diffs(
     b_out: list[tuple[Any, ...]] = []
     a_out: list[tuple[Any, ...]] = []
     for key in sorted(b_groups.keys() | a_groups.keys(), key=repr):
-        b_items = list(b_groups.get(key, ()))
-        a_items = list(a_groups.get(key, ()))
-        # Cancel identical comments first so a renamed marked text cannot mispair with an untouched sibling.
+        # Cancel identical comments on untouched blocks first so a changed sibling is not cancelled instead.
+        b_items = sorted(b_groups.get(key, ()), key=lambda it: _span_touches_change(it[1], changed_b, changed_a, b_to_a))
+        a_items = sorted(a_groups.get(key, ()), key=lambda it: _span_touches_change(it[1], changed_a, changed_b, a_to_b))
         a_counts = Counter(comm for comm, _span in a_items)
         b_rem: list[tuple[tuple[Any, ...], tuple[int, int] | None]] = []
         matched = Counter[tuple[Any, ...]]()
@@ -1148,7 +1152,8 @@ def writer_save_differences(
                     diffs.extend(
                         roundtrip_differences({f"{part_name}.objects": s0_objs}, {f"{part_name}.objects": s1_objs})
                     )
-            elif s0_objs == s1_objs:
+            # A smaller saved count means export had already dropped a header/footer object (e.g. a chart in .docx).
+            elif s0_objs == s1_objs and len(s0_objs) >= len(o0_objs):
                 diffs.append(f"{part_name}.objects: open document changed but saved file matched unedited baseline")
             if not (o_rem or o_add or s_rem or s_add) and o0_objs == o1_objs and s_final == s_init:
                 diffs.append(f"{part_name}: open document changed but saved file matched unedited baseline")

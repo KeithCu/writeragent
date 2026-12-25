@@ -1098,8 +1098,27 @@ def test_bookmark_and_comment_around_edited_text_uno(ctx: Any) -> None:
     jump_cm_diffs = writer_differences(jump_cm_b, jump_cm_a, Allowed(removed=1))
     assert any("Three" in d for d in jump_cm_diffs), jump_cm_diffs
 
+    # Two identical comments on paragraphs 0 and 2; editing paragraph 0 must cancel paragraph 2's untouched comment first.
+    same_comm_b = _pure_snap(
+        [_pure_para("Supplier delivers goods."), _pure_para("Middle text."), _pure_para("Supplier pays fees.")],
+        comments=[
+            ("Ann", "Check", False, "Supplier", True),
+            ("Ann", "Check", False, "Supplier", True),
+        ],
+        anchor_blocks=AnchorBlocks(comments=[(0, 0), (2, 2)]),
+    )
+    same_comm_a = _pure_snap(
+        [_pure_para("Vendor delivers goods."), _pure_para("Middle text."), _pure_para("Supplier pays fees.")],
+        comments=[
+            ("Ann", "Check", False, "Supplier", True),
+            ("Ann", "Check", False, "Vendor", True),
+        ],
+        anchor_blocks=AnchorBlocks(comments=[(2, 2), (0, 0)]),
+    )
+    assert writer_differences(same_comm_b, same_comm_a, Allowed(replaced=1)) == []
 
-@native_test(timeout=60)
+
+@native_test(timeout=120)
 def test_header_objects_move_to_header_part_uno(ctx: Any) -> None:
     """Header graphics, shapes, and frames belong to the header part (as a set per header) and loss by a body edit is caught."""
     img_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "images", "numpy-dog-photo.png"))
@@ -1163,8 +1182,9 @@ def test_header_objects_move_to_header_part_uno(ctx: Any) -> None:
         assert any(kind == "graphic" for kind, _item in hdr_objs), hdr_objs
         assert any(kind == "frame" for kind, _item in hdr_objs), hdr_objs
         assert ("shape", ("com.sun.star.drawing.CustomShape", "AT_PARAGRAPH", "DRAFT")) in hdr_objs, hdr_objs
-        # Repeated 2-page SwDrawVirtObj empty-text copy must not pollute the header object set.
+        # Repeated 2-page SwDrawVirtObj empty-text copy and duplicate FrameShape entries must not appear in header objects.
         assert ("shape", ("com.sun.star.drawing.CustomShape", "AT_PARAGRAPH", "")) not in hdr_objs, hdr_objs
+        assert not any(kind == "shape" and item[0] == "FrameShape" for kind, item in hdr_objs), hdr_objs
 
         # 1. Writing the header replaces its logo, DRAFT stamp, and frame without tripping neighbours or save.
         hdr_failures = check_edits(ctx, doc, WRITER_APP, [SET_HEADER_TEXT], seed=_SEED, initial_saved=base_saved)
@@ -1234,9 +1254,12 @@ def test_header_objects_move_to_header_part_uno(ctx: Any) -> None:
             dir_b_diffs = writer_save_differences([o0_same_objs, o1_same_objs], s0_same_objs, s1_sec2_lost)
             assert any("header.objects" in d for d in dir_b_diffs), (fmt, dir_b_diffs)
 
-    # 6. One-page doc with FirstIsShared=False and a logo in the unrendered default header does not crash on None draw entries.
+    # 6. One-page doc with FirstIsShared=False and a logo in the unrendered default header:
+    #    (a) pushing onto page 2 renders that header for the first time without a FrameShape neighbours false alarm;
+    #    (b) SET_HEADER_TEXT on the unrendered default header does not crash on None draw entries.
     with TestingFactory.native_doc(ctx, doc_type="writer") as doc1p:
-        doc1p.getText().setString("Single page body.")
+        t1 = doc1p.getText()
+        t1.setString("Dear reader.")
         ps1 = doc1p.getStyleFamilies().getByName("PageStyles").getByName("Standard")
         ps1.setPropertyValue("HeaderIsOn", True)
         ps1.setPropertyValue("FirstIsShared", False)
@@ -1249,13 +1272,85 @@ def test_header_objects_move_to_header_part_uno(ctx: Any) -> None:
         logo1.setPropertyValue("Width", 1000)
         logo1.setPropertyValue("Height", 1000)
         hdr1.insertTextContent(hdr1.getStart(), logo1, False)
+        ctrl1 = doc1p.getCurrentController()
         doc1p.reformat()
+        while ctrl1.PageCount < 2:
+            cur1 = t1.createTextCursorByRange(t1.getEnd())
+            t1.insertControlCharacter(cur1, PARAGRAPH_BREAK, False)
+            t1.insertString(t1.getEnd(), "Line.", False)
+            doc1p.reformat()
+        body_paragraphs(t1)[-1].dispose()
+        doc1p.reformat()
+        assert ctrl1.PageCount == 1
         base_saved_1p = WRITER_APP.save_snapshots(ctx, doc1p)
+        doc1p.getUndoManager().clear()
+
+        push_page2: Action[dict[str, Any], Allowed] = Action(
+            "push_to_page_2",
+            "apply_content",
+            "text",
+            lambda _v, _r: Call(
+                args={
+                    "target": "search",
+                    "position": "after",
+                    "old_content": "Dear reader.",
+                    "content": "<p>Inserted paragraph 1234.</p>",
+                },
+                allowed=Allowed(added=1),
+                landed=lambda _b, a: a["body"][1]["text"] == "Inserted paragraph 1234.",
+            ),
+        )
+        grow_failures = check_edits(ctx, doc1p, WRITER_APP, [push_page2], seed=_SEED, initial_saved=base_saved_1p)
+        assert grow_failures == [], grow_failures
+
         doc1p.getUndoManager().clear()
         one_page_failures = check_edits(
             ctx, doc1p, WRITER_APP, [SET_HEADER_TEXT], seed=_SEED, initial_saved=base_saved_1p
         )
         assert one_page_failures == [], one_page_failures
+
+    # 7. Replacing a header containing a chart dropped by .docx export passes save (both alone and with a section 2 logo).
+    chart_clsid = "12dcae26-281f-416f-a234-c3086127382e"
+    for with_sec2_logo in (False, True):
+        with TestingFactory.native_doc(ctx, doc_type="writer") as cdoc:
+            ctext = cdoc.getText()
+            ctext.setString("Section one body.")
+            ps_c1 = cdoc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+            ps_c1.setPropertyValue("HeaderIsOn", True)
+            chdr1 = ps_c1.getPropertyValue("HeaderText")
+            chdr1.setString("Old header")
+            chart = cdoc.createInstance("com.sun.star.text.TextEmbeddedObject")
+            chart.setPropertyValue("CLSID", chart_clsid)
+            chart.setPropertyValue("AnchorType", AT_PARAGRAPH)
+            chdr1.insertTextContent(chdr1.getStart(), chart, False)
+
+            if with_sec2_logo:
+                styles_c = cdoc.getStyleFamilies().getByName("PageStyles")
+                ps_c2 = cdoc.createInstance("com.sun.star.style.PageStyle")
+                styles_c.insertByName("Sec2ChartStyle", ps_c2)
+                ps_c2.setPropertyValue("HeaderIsOn", True)
+                chdr2 = ps_c2.getPropertyValue("HeaderText")
+                chdr2.setString("Section two header")
+                sec2_logo = cdoc.createInstance("com.sun.star.text.TextGraphicObject")
+                sec2_logo.setName("Sec2Logo")
+                sec2_logo.setPropertyValue("Graphic", graphic)
+                sec2_logo.setPropertyValue("AnchorType", AT_PARAGRAPH)
+                sec2_logo.setPropertyValue("Width", 1000)
+                sec2_logo.setPropertyValue("Height", 1000)
+                chdr2.insertTextContent(chdr2.getStart(), sec2_logo, False)
+                ccur = ctext.createTextCursorByRange(ctext.getEnd())
+                ctext.insertControlCharacter(ccur, PARAGRAPH_BREAK, False)
+                cp2 = body_paragraphs(ctext)[-1]
+                cp2.setPropertyValue("PageDescName", "Sec2ChartStyle")
+                ctext.insertString(cp2.getEnd(), "Section two body.", False)
+
+            cdoc.reformat()
+            c_base_saved = WRITER_APP.save_snapshots(ctx, cdoc)
+            cdoc.getUndoManager().clear()
+            chart_failures = check_edits(
+                ctx, cdoc, WRITER_APP, [SET_HEADER_TEXT], seed=_SEED, initial_saved=c_base_saved
+            )
+            assert chart_failures == [], (with_sec2_logo, chart_failures)
 
 
 @native_test(timeout=60)
