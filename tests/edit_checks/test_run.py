@@ -118,16 +118,19 @@ def test_jsonl_roundtrip_and_skipped_not_run_formatting(tmp_path: Path) -> None:
     assert format_record_line(loaded[3]) == "NOT_RUN  delete a row"
 
 
-def test_load_jsonl_stops_at_unterminated_last_line_and_rejects_bad_terminated_line(tmp_path: Path) -> None:
+def test_load_jsonl_stops_at_unterminated_last_line_and_rejects_bad_terminated_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     rec = SequenceRecord(names=["set a cell"], failures=[], seconds=0.5, skipped=[], seed=1)
     good_line = (rec.to_json_line() + "\n").encode("utf-8")
 
-    # Cut inside JSON text without a trailing newline: returns the earlier complete record.
+    # Cut inside JSON text without a trailing newline: returns the earlier complete record and warns on stderr.
     cut_json = tmp_path / "cut_json.jsonl"
     cut_json.write_bytes(good_line + b'{"names": ["insert a row"], "fail')
     loaded = load_jsonl(cut_json)
     assert len(loaded) == 1
     assert loaded[0].names == ["set a cell"]
+    assert str(cut_json) in capsys.readouterr().err
 
     # Cut inside a multi-byte UTF-8 character without a trailing newline: stops cleanly without UnicodeDecodeError.
     cut_utf8 = tmp_path / "cut_utf8.jsonl"
@@ -135,6 +138,7 @@ def test_load_jsonl_stops_at_unterminated_last_line_and_rejects_bad_terminated_l
     loaded_utf8 = load_jsonl(cut_utf8)
     assert len(loaded_utf8) == 1
     assert loaded_utf8[0].names == ["set a cell"]
+    assert str(cut_utf8) in capsys.readouterr().err
 
     # A malformed line that ends with a newline still raises.
     bad_line = tmp_path / "bad_line.jsonl"

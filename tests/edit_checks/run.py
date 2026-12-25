@@ -286,6 +286,7 @@ def load_jsonl(path: Path) -> list[SequenceRecord]:
         for raw_line in handle:
             if not raw_line.endswith(b"\n"):
                 # A worker killed mid-write can leave a partial last line (possibly cut mid-UTF-8).
+                print(f"warning: skipping unterminated last line in {path}", file=sys.stderr)
                 break
             stripped = raw_line.decode("utf-8").strip()
             if stripped:
@@ -523,6 +524,7 @@ def run_sequences(
             interrupted = True
             raise
 
+        # Keep the first non-zero code rather than max(): a signal-killed worker returns a negative code that max() would hide behind 0.
         worker_rc = next((res.returncode for res in worker_results if res.returncode != 0), 0)
         if worker_rc == 0 and log_dir is not None:
             shutil.rmtree(log_dir, ignore_errors=True)

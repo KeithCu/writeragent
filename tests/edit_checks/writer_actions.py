@@ -10,7 +10,7 @@ import random
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from tests.edit_checks.core import Action, Call, CheckName
 from tests.writer.html_blocks import block_span_for, replace_in_html_text
@@ -18,7 +18,8 @@ from tests.writer.html_blocks import block_span_for, replace_in_html_text
 WriterSnap = dict[str, Any]
 _GridCell = tuple[dict[str, Any], list[dict[str, Any]]]
 
-_BAND_TABLE_IGNORE = frozenset({"table_name", "cells", "cell_names", "rows", "cols", "TableColumnSeparators"})
+_ROW_BAND_IGNORE = frozenset({"table_name", "cells", "cell_names", "rows", "cols", "HeaderRowCount"})
+_COL_BAND_IGNORE = _ROW_BAND_IGNORE | frozenset({"TableColumnSeparators"})
 
 _WORD_RE = re.compile(r"[A-Za-z]{4,}")
 _CELL_NAME_RE = re.compile(r"^([A-Za-z]+)([0-9]+)$")
@@ -376,12 +377,11 @@ def _table_cell_grid(table_block: dict[str, Any]) -> list[list[_GridCell]] | Non
     return [[cell for cell in row if cell is not None] for row in grid]
 
 
-def _band_grids(
+def _table_pair(
     before: WriterSnap,
     after: WriterSnap,
     table_idx: int,
-) -> tuple[list[list[_GridCell]], list[list[_GridCell]]] | None:
-    """Return ``(before_grid, after_grid)`` when the table at *table_idx* kept its settings and rectangular grid."""
+) -> tuple[dict[str, Any], dict[str, Any]] | None:
     if (
         table_idx >= len(before["body"])
         or table_idx >= len(after["body"])
@@ -389,10 +389,34 @@ def _band_grids(
         or "cells" not in after["body"][table_idx]
     ):
         return None
-    before_tbl = before["body"][table_idx]
-    after_tbl = after["body"][table_idx]
-    if not _para_unchanged_except(before_tbl, after_tbl, _BAND_TABLE_IGNORE):
+    return before["body"][table_idx], after["body"][table_idx]
+
+
+def _band_grids(
+    before: WriterSnap,
+    after: WriterSnap,
+    table_idx: int,
+    *,
+    axis: Literal["row", "column"],
+) -> tuple[list[list[_GridCell]], list[list[_GridCell]]] | None:
+    """Return ``(before_grid, after_grid)`` when the table at *table_idx* kept its settings and rectangular grid."""
+    pair = _table_pair(before, after, table_idx)
+    if pair is None:
         return None
+    before_tbl, after_tbl = pair
+    ignore = _COL_BAND_IGNORE if axis == "column" else _ROW_BAND_IGNORE
+    if not _para_unchanged_except(before_tbl, after_tbl, ignore):
+        return None
+    b_hdr = before_tbl.get("HeaderRowCount")
+    a_hdr = after_tbl.get("HeaderRowCount")
+    if b_hdr != a_hdr:
+        if not (isinstance(b_hdr, int) and isinstance(a_hdr, int)):
+            return None
+        # SwTable::GetRowsToRepeat (sw/inc/swtable.hxx:200) clamps reported header rows to the
+        # table's row count, so deleting or re-inserting a row when every row is a header changes
+        # HeaderRowCount on its own; a tool dropping header rows with rows to spare still fails.
+        if min(b_hdr, after_tbl["rows"]) != min(a_hdr, before_tbl["rows"]):
+            return None
     b_grid = _table_cell_grid(before_tbl)
     a_grid = _table_cell_grid(after_tbl)
     if b_grid is None or a_grid is None:
@@ -407,15 +431,11 @@ def _edited_cell_els(
     cell_pos: int,
 ) -> list[dict[str, Any]] | None:
     """Return the edited cell's comparable elements after an edit, or ``None`` if anything else in the table changed."""
-    if (
-        table_idx >= len(before["body"])
-        or table_idx >= len(after["body"])
-        or "cells" not in before["body"][table_idx]
-        or "cells" not in after["body"][table_idx]
-    ):
+    pair = _table_pair(before, after, table_idx)
+    if pair is None:
         return None
-    before_tbl = comparable_block(before["body"][table_idx])
-    after_tbl = comparable_block(after["body"][table_idx])
+    before_tbl = comparable_block(pair[0])
+    after_tbl = comparable_block(pair[1])
     if not _para_unchanged_except(before_tbl, after_tbl, frozenset({"cells"})):
         return None
     b_cells = before_tbl["cells"]
@@ -898,7 +918,7 @@ def _make_insert_row(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, A
     row_idx = rng.randrange(table_block["rows"] + 1)
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
-        grids = _band_grids(before, after, table_idx)
+        grids = _band_grids(before, after, table_idx, axis="row")
         if grids is None:
             return False
         b_grid, a_grid = grids
@@ -940,7 +960,7 @@ def _make_delete_row(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, A
     table_idx, table_block, row_idx = rng.choice(choices)
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
-        grids = _band_grids(before, after, table_idx)
+        grids = _band_grids(before, after, table_idx, axis="row")
         if grids is None:
             return False
         b_grid, a_grid = grids
@@ -961,7 +981,7 @@ def _make_insert_column(view: WriterSnap, rng: random.Random) -> Call[WriterSnap
     col_idx = rng.randrange(table_block["cols"] + 1)
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
-        grids = _band_grids(before, after, table_idx)
+        grids = _band_grids(before, after, table_idx, axis="column")
         if grids is None:
             return False
         b_grid, a_grid = grids
@@ -991,7 +1011,7 @@ def _make_delete_column(view: WriterSnap, rng: random.Random) -> Call[WriterSnap
     table_idx, table_block, col_idx = rng.choice(choices)
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
-        grids = _band_grids(before, after, table_idx)
+        grids = _band_grids(before, after, table_idx, axis="column")
         if grids is None:
             return False
         b_grid, a_grid = grids

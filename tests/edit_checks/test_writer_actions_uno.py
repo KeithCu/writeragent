@@ -17,6 +17,7 @@ from tests.edit_checks.writer_actions import ACTIONS, KNOWN_FAILURES
 _SEED = 7
 
 
+# All 26 actions on basic_document normally finish in about a minute; 300 s leaves headroom on busy machines.
 @native_test(timeout=300)
 def test_writer_actions_on_basic_document_uno(ctx: Any) -> None:
     """Every Writer action runs once on basic_document and passes all checks (modulo KNOWN_FAILURES)."""

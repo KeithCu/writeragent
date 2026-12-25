@@ -443,6 +443,53 @@ def test_table_row_column_landed_checks_cell_look_and_table_settings(action_name
     # Changing table Width does not land.
     assert not call.landed(doc, _from_styled_grid(after_grid, width=8500, seps=after_seps))
 
+    # Row edits must also preserve TableColumnSeparators (only column edits may move them).
+    if action_name in ("insert a row", "delete a row"):
+        assert not call.landed(doc, _from_styled_grid(after_grid, seps=((1000, True),)))
+
+
+def test_table_row_landed_clamps_header_row_count() -> None:
+    # 2 -> 1 header rows on a 2-row -> 1-row delete lands (SwTable::GetRowsToRepeat clamps to row count).
+    two_row = _snap([
+        _table("T1", 2, 1, [("A1", [_para("R0")]), ("A2", [_para("R1")])], HeaderRowCount=2)
+    ])
+    del_call = ACTIONS_BY_NAME["delete a row"].make(two_row, random.Random(0))
+    assert del_call is not None
+    kept = 1 - del_call.args["index"]
+    one_row_after = _snap([_table("T1", 1, 1, [("A1", [_para(f"R{kept}")])], HeaderRowCount=1)])
+    assert del_call.landed(two_row, one_row_after)
+
+    # 1 -> 2 header rows on a 1-row -> 2-row insert lands when LibreOffice un-clamps m_nRowsToRepeat.
+    one_row = _snap([_table("T1", 1, 1, [("A1", [_para("R0")])], HeaderRowCount=1)])
+    ins_call = ACTIONS_BY_NAME["insert a row"].make(one_row, random.Random(0))
+    assert ins_call is not None
+    ins_idx = ins_call.args["index"]
+    ins_rows = [_para("R0")]
+    ins_rows.insert(ins_idx, _para(""))
+    two_row_after = _snap([
+        _table("T1", 2, 1, [(f"A{r}", [p]) for r, p in enumerate(ins_rows, start=1)], HeaderRowCount=2)
+    ])
+    assert ins_call.landed(one_row, two_row_after)
+
+    # Dropping HeaderRowCount 1 -> 0 with rows to spare does not land.
+    three_row = _snap([
+        _table(
+            "T1",
+            3,
+            1,
+            [("A1", [_para("R0")]), ("A2", [_para("R1")]), ("A3", [_para("R2")])],
+            HeaderRowCount=1,
+        )
+    ])
+    del3 = ACTIONS_BY_NAME["delete a row"].make(three_row, random.Random(0))
+    assert del3 is not None
+    del_idx = del3.args["index"]
+    kept_paras = [_para(f"R{r}") for r in range(3) if r != del_idx]
+    dropped_hdr = _snap([
+        _table("T1", 2, 1, [(f"A{r}", [p]) for r, p in enumerate(kept_paras, start=1)], HeaderRowCount=0)
+    ])
+    assert not del3.landed(three_row, dropped_hdr)
+
 
 def test_insert_table_in_cell_landed_checks_order_host_cell_and_outer_table() -> None:
     cell_props = {
@@ -482,6 +529,7 @@ def test_insert_table_in_cell_landed_checks_order_host_cell_and_outer_table() ->
         *,
         host_back_color: int | None = None,
         width: int = 10000,
+        other_text: str | None = None,
     ) -> dict[str, Any]:
         snap = copy.deepcopy(doc)
         tbl = snap["body"][0]
@@ -493,6 +541,8 @@ def test_insert_table_in_cell_landed_checks_order_host_cell_and_outer_table() ->
                 if host_back_color is not None:
                     new_props["BackColor"] = host_back_color
                 updated_cells.append((cname, new_props, copy.deepcopy(new_els)))
+            elif other_text is not None:
+                updated_cells.append((cname, cprops, [_para(other_text)]))
             else:
                 updated_cells.append((cname, cprops, els))
         tbl["cells"] = updated_cells
@@ -502,6 +552,9 @@ def test_insert_table_in_cell_landed_checks_order_host_cell_and_outer_table() ->
     assert call.landed(doc, _after_with([host, nested, _para("")]))
     assert not call.landed(doc, _after_with([nested, host]))
     assert not call.landed(doc, _after_with([host, _para(""), nested]))
+    assert not call.landed(doc, _after_with([_para("Mutated host"), nested]))
+    assert not call.landed(doc, _after_with([host, nested, _para("Trailing text")]))
+    assert not call.landed(doc, _after_with([host, nested], other_text="Clobbered"))
     assert not call.landed(doc, _after_with([host, nested], host_back_color=0xFF0000))
     assert not call.landed(doc, _after_with([host, nested], width=9000))
 
