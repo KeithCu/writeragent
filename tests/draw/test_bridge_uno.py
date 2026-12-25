@@ -470,6 +470,35 @@ def test_slide_move_after_deleting_first_slide_under_drain_owner(ctx, doc):
 
 
 @native_test
+@with_native_doc("impress", hidden=False)
+def test_slide_move_after_duplicate_and_delete_under_drain_owner(ctx, doc):
+    """Duplicate then delete slide 0 leaves the pane remembering index 1; hopping twice clears selection."""
+    from plugin.framework import async_drain_guard
+    from plugin.framework.vcl_pumping import process_events_to_idle
+
+    pages = doc.getDrawPages()
+    while pages.getCount() < 4:
+        pages.insertNewByIndex(pages.getCount() - 1)
+    for idx, name in enumerate(("A", "B", "C", "D")):
+        _rename(pages.getByIndex(idx), name)
+
+    try:
+        with async_drain_guard.drain_owner_scope("stream"):
+            duplicated = _exec(doc, ctx, "slide_duplicate", {"page": 0})
+            assert duplicated.get("status") == "ok", duplicated
+            _rename(pages.getByIndex(1), "x")
+            deleted = _exec(doc, ctx, "slide_delete", {"page": 0})
+            assert deleted.get("status") == "ok", deleted
+            moved = _exec(doc, ctx, "slide_move", {"from_page": 0, "to_page": 1})
+            assert moved.get("status") == "ok", moved
+
+        assert _names(pages) == ["B", "x", "C", "D"]
+    finally:
+        # Flush the visible Slide Pane's queued selection/preview events before closing the frame.
+        process_events_to_idle(ctx, rounds=2, force=True)
+
+
+@native_test
 @with_native_doc("impress")
 def test_slide_move_fallback_preserves_named_transition_duration_and_stop_sound(ctx, doc):
     """Fallback keeps named transition (Effect/Transition*), TransitionDuration, and Sound=True stop flag."""

@@ -211,14 +211,18 @@ def _impress_view_command(controller: Any) -> str | None:
 
 def _select_slide_for_move(controller: Any, page: Any, pages: Any, *, in_sorter: bool) -> None:
     if not in_sorter:
-        # Hopping through another slide before selecting page triggers
-        # CurrentSlideManager::NotifyCurrentSlideChange
-        # (sd/source/ui/slidesorter/controller/SlsCurrentSlideManager.cxx),
-        # which makes the slide/page pane clear any multi-slide or stale
-        # post-delete selection and select only page. A move always has >= 2 slides.
+        # Hop through another slide and back to page twice. When the pane's
+        # remembered index already matches other, CurrentSlideManager::NotifyCurrentSlideChange
+        # (sd/source/ui/slidesorter/controller/SlsCurrentSlideManager.cxx) adds other without
+        # clearing the selection, and PageSelector::UpdateCurrentPage
+        # (sd/source/ui/slidesorter/controller/SlsPageSelector.cxx:138-159, 288-315) makes
+        # the first selected slide current (often page), so selecting page once does not clear
+        # it either. Repeating the pair makes the second round clear the selection and leave
+        # only page selected. A move always has at least two slides.
         other = pages.getByIndex(1 if uno_same(pages.getByIndex(0), page) else 0)
-        controller.setCurrentPage(other)
-        controller.setCurrentPage(page)
+        for _idx in range(2):
+            controller.setCurrentPage(other)
+            controller.setCurrentPage(page)
         return
     controller.setCurrentPage(page)
     # CurrentSlideManager::SwitchCurrentSlide (sd/source/ui/slidesorter/controller/SlsCurrentSlideManager.cxx:126)
