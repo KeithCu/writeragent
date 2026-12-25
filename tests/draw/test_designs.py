@@ -242,6 +242,7 @@ def test_add_slide_reports_inherited_master():
     pages = MagicMock()
     pages.getCount.return_value = 1
     bridge = MagicMock()
+    bridge.insert_slide_with_undo.return_value = None
     bridge.create_slide.return_value = (page, 1)
     bridge.get_active_page_index.return_value = 1
     bridge.get_pages.return_value = pages
