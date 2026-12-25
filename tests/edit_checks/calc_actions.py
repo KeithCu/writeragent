@@ -21,6 +21,7 @@ from plugin.calc.address_utils import (
 )
 from tests.edit_checks.calc import (
     CALC_ACTIONS,
+    CALC_APP,
     NO_CHANGE,
     Allowed,
     CalcSnap,
@@ -29,13 +30,14 @@ from tests.edit_checks.calc import (
     filter_header_is_region,
     merged_addrs,
     occupied_addrs,
+    open_basic_calc,
     qualify,
     row_signature,
     sales_data,
     text_cells,
     value_cells,
 )
-from tests.edit_checks.core import SAMPLE_TEXTS, Action, Call, CheckName
+from tests.edit_checks.core import SAMPLE_TEXTS, Action, AppTarget, Call, CheckName
 
 _COLORS = ("#CC3300", "#1A5FB4", "#26A269", "#E5A50A", "#613583", "#000000")
 _FONT_SIZES = (2.0, 12.0, 96.0)
@@ -1213,6 +1215,7 @@ def _make_sort_then_by(view: CalcSnap, _rng: random.Random) -> Call[CalcSnap, Al
             formula_results=True,
             comments=frozenset((sheet, a) for a in addrs),
             validation=frozenset((sheet, a) for a in addrs),
+            sort_rows=(sheet, sc, sr + 1, ec, er),
         ),
         landed=landed,
     )
@@ -1953,3 +1956,11 @@ CALC_SETUP_BEFORE: dict[str, tuple[tuple[str, dict[str, Any]], ...]] = {
     "name_edit_rename": (("write_range", {"range": ["Sales.E2"], "values": "=SUM(QtyBlock)"}),),
     "pivot_refresh": (("write_range", {"range": ["Sales.A4"], "values": "Pears"}),),
 }
+
+CALC_TARGET: AppTarget[CalcSnap, Allowed] = AppTarget(
+    name="calc",
+    app=CALC_APP,
+    actions=ALL_CALC_ACTIONS,
+    known_failures=CALC_KNOWN_FAILURES,
+    open_doc=open_basic_calc,
+)

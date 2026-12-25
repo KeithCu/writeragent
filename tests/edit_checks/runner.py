@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any, Generic
 
 from plugin.tests.testing_utils import TestingFactory
-from tests.edit_checks.calc import CALC_APP, build_basic_document, sample_calc_snapshot
+from tests.edit_checks.calc import CALC_APP, reset_basic_calc, sample_calc_snapshot
 from tests.edit_checks.calc_actions import ALL_CALC_ACTIONS, CALC_KNOWN_FAILURES, CALC_SETUP_BEFORE
 from tests.edit_checks.core import Action, AllowT, App, CheckName, Failure, SnapT, apply_setup, check_edits, classify_known_failures
 from tests.edit_checks.generic_faults import (
@@ -31,7 +31,6 @@ from tests.edit_checks.writer import (
     sample_writer_snapshot,
 )
 from tests.edit_checks.writer_actions import ACTIONS as WRITER_ALL_ACTIONS, KNOWN_FAILURES as WRITER_KNOWN_FAILURES
-from tests.testing_utils import reset_native_doc
 
 DEFAULT_SEED = 7
 
@@ -50,11 +49,7 @@ class AppSuite(Generic[SnapT, AllowT]):
 
 
 def _make_calc_preparer(ctx: Any, doc: Any) -> Callable[[], None]:
-    def _prepare() -> None:
-        reset_native_doc(doc, "calc", ctx)
-        build_basic_document(ctx, doc)
-
-    return _prepare
+    return lambda: reset_basic_calc(ctx, doc)
 
 
 def registered_suites() -> tuple[AppSuite[Any, Any], ...]:
@@ -83,7 +78,14 @@ def registered_suites() -> tuple[AppSuite[Any, Any], ...]:
 def _default_doc_opener(ctx: Any, doc_type: str) -> AbstractContextManager[Any]:
     # Calc sheet/filter undo returns early without a view (ScUndoInsertTab::Undo in
     # sc/source/ui/undo/undotab.cxx and ScUndoQuery::Undo in sc/source/ui/undo/undodat.cxx).
-    return TestingFactory.native_doc(ctx, doc_type=doc_type, hidden=(doc_type != "calc"))
+    # writer_snapshot reads every built-in style (including Preformatted Text), which brings a
+    # fixed-pitch Liberation Mono face into the document; keep that out of the shared Writer pool.
+    return TestingFactory.native_doc(
+        ctx,
+        doc_type=doc_type,
+        hidden=(doc_type != "calc"),
+        reuse=False if doc_type == "writer" else None,
+    )
 
 
 def _needs_doc_rebuild(doc: Any, app: App[Any, Any], base_open: Any, failures: Sequence[Failure]) -> bool:

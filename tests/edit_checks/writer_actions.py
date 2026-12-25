@@ -18,8 +18,9 @@ from tests.writer.html_blocks import block_span_for, replace_in_html_text
 WriterSnap = dict[str, Any]
 _GridCell = tuple[dict[str, Any], list[dict[str, Any]]]
 
-_ROW_BAND_IGNORE = frozenset({"table_name", "cells", "cell_names", "rows", "cols", "HeaderRowCount"})
-_COL_BAND_IGNORE = _ROW_BAND_IGNORE | frozenset({"TableColumnSeparators"})
+_BAND_BASE_IGNORE = frozenset({"table_name", "cells", "cell_names", "rows", "cols", "HeaderRowCount"})
+_ROW_BAND_IGNORE = _BAND_BASE_IGNORE | frozenset({"row_props"})
+_COL_BAND_IGNORE = _BAND_BASE_IGNORE | frozenset({"TableColumnSeparators"})
 
 _WORD_RE = re.compile(r"[A-Za-z]{4,}")
 _CELL_NAME_RE = re.compile(r"^([A-Za-z]+)([0-9]+)$")
@@ -130,7 +131,7 @@ def _marker_spans(text: str) -> list[tuple[int, int]]:
 
 
 def _comment_anchors(view: WriterSnap) -> list[str]:
-    return [anc for _auth, _cnt, _rep, anc, _rng in view["parts"]["comments"] if anc]
+    return [anc for _auth, _cnt, _par, _res, anc, _rng in view["parts"]["comments"] if anc]
 
 
 def _bookmark_texts(view: WriterSnap) -> list[str]:
@@ -727,21 +728,28 @@ def make_add_paragraph_after(view: WriterSnap, rng: random.Random) -> Call[Write
     )
 
 
+def _is_empty_para(block: dict[str, Any]) -> bool:
+    return "cells" not in block and block["text"] == "" and not block["runs"]
+
+
 def _make_add_paragraph_start(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
     if not view["body"]:
         return None
     added_text = f"Start paragraph {rng.randrange(1000, 9999)}."
+    # apply_content target="beginning" writes into an empty first paragraph rather than inserting a second one.
+    reuses_empty = _is_empty_para(view["body"][0])
+    expected_delta = 0 if reuses_empty else 1
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
         return (
-            len(after["body"]) == len(before["body"]) + 1
+            len(after["body"]) == len(before["body"]) + expected_delta
             and "cells" not in after["body"][0]
             and after["body"][0]["text"] == added_text
         )
 
     return Call(
         args={"target": "beginning", "content": f"<p>{added_text}</p>"},
-        allowed=Allowed(added=1),
+        allowed=Allowed(replaced=1) if reuses_empty else Allowed(added=1),
         landed=landed,
     )
 
@@ -750,17 +758,20 @@ def _make_add_paragraph_end(view: WriterSnap, rng: random.Random) -> Call[Writer
     if not view["body"]:
         return None
     added_text = f"End paragraph {rng.randrange(1000, 9999)}."
+    # apply_content target="end" writes into an empty last paragraph rather than inserting a second one.
+    reuses_empty = _is_empty_para(view["body"][-1])
+    expected_delta = 0 if reuses_empty else 1
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
         return (
-            len(after["body"]) == len(before["body"]) + 1
+            len(after["body"]) == len(before["body"]) + expected_delta
             and "cells" not in after["body"][-1]
             and after["body"][-1]["text"] == added_text
         )
 
     return Call(
         args={"target": "end", "content": f"<p>{added_text}</p>"},
-        allowed=Allowed(added=1),
+        allowed=Allowed(replaced=1) if reuses_empty else Allowed(added=1),
         landed=landed,
     )
 
@@ -922,9 +933,13 @@ def _make_insert_row(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, A
         b_grid, a_grid = grids
         if len(a_grid) != len(b_grid) + 1:
             return False
+        b_props = before["body"][table_idx]["row_props"]
+        a_props = after["body"][table_idx]["row_props"]
         return (
             all(_is_empty_cell(cell[1]) for cell in a_grid[row_idx])
             and a_grid[:row_idx] + a_grid[row_idx + 1 :] == b_grid
+            and len(a_props) == len(b_props) + 1
+            and a_props[:row_idx] + a_props[row_idx + 1 :] == b_props
         )
 
     return Call(
@@ -962,7 +977,12 @@ def _make_delete_row(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, A
         if grids is None:
             return False
         b_grid, a_grid = grids
-        return a_grid == b_grid[:row_idx] + b_grid[row_idx + 1 :]
+        b_props = before["body"][table_idx]["row_props"]
+        a_props = after["body"][table_idx]["row_props"]
+        return (
+            a_grid == b_grid[:row_idx] + b_grid[row_idx + 1 :]
+            and a_props == b_props[:row_idx] + b_props[row_idx + 1 :]
+        )
 
     return Call(
         args={"action": "delete", "axis": "row", "name": table_block["table_name"], "index": row_idx},
@@ -1356,7 +1376,7 @@ def make_add_comment(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, A
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
         before_comments = before["parts"]["comments"]
         after_comments = after["parts"]["comments"]
-        return len(after_comments) == len(before_comments) + 1 and (author, note, False, word, True) in after_comments
+        return len(after_comments) == len(before_comments) + 1 and (author, note, None, False, word, True) in after_comments
 
     return Call(
         args={"search": word, "content": note, "author": author},

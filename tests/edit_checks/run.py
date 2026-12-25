@@ -3,40 +3,63 @@
 # Copyright (c) 2026 KeithCu
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Standalone runner for longer Writer edit-check runs (single sequences, --each, --pairs, --summary).
+"""Standalone runner for longer edit-check runs (single sequences, --each, --pairs, --list, --summary).
 
-Not used by CI. Spawns one headless LibreOffice per worker with its own throwaway profile
-(reusing ``plugin.testing_runner``, ``scripts.lo_paths``, and ``scripts.uno_parallel``) so
-single replays and parallel pair sweeps stay isolated from any open user LibreOffice session.
+Not used by CI. Requires a Python environment that can import ``uno`` (such as ``.venv/bin/python``
+on Linux or LibreOffice's Python) because the app adapters are imported at startup. Spawns one
+headless LibreOffice per worker with its own throwaway profile (reusing ``plugin.testing_runner``,
+``scripts.lo_paths``, and ``scripts.uno_parallel``) so single replays and parallel pair sweeps stay
+isolated from any open user LibreOffice session.
 """
 
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import functools
 import json
 import logging
 import os
 from pathlib import Path
+import random
 import secrets
 import shutil
 import sys
 import tempfile
 import time
-from typing import Any
+import traceback
+from typing import Any, cast, get_args
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from scripts import lo_paths, uno_parallel  # noqa: E402
-from tests.edit_checks.core import Action, check_edits  # noqa: E402
-from tests.edit_checks.writer_actions import ACTIONS, ACTIONS_BY_NAME, AREAS, Allowed, WriterSnap  # noqa: E402
+from tests.edit_checks.calc_actions import CALC_TARGET  # noqa: E402
+from tests.edit_checks.core import Action, AppTarget, CheckName, Failure, check_edits  # noqa: E402
+from tests.edit_checks.impress_actions import DRAW_TARGET, IMPRESS_TARGET  # noqa: E402
+from tests.edit_checks.writer import WRITER_TARGET  # noqa: E402
+from tests.testing_utils import libreoffice_version  # noqa: E402
+
+TARGETS: dict[str, AppTarget[Any, Any]] = {
+    target.name: target for target in (WRITER_TARGET, CALC_TARGET, IMPRESS_TARGET, DRAW_TARGET)
+}
+DEFAULT_APP = "writer"
+_DEFAULT_CATALOG: Sequence[Action[Any, Any]] = TARGETS[DEFAULT_APP].actions
+_DEFAULT_BY_NAME: dict[str, Action[Any, Any]] = {act.name: act for act in _DEFAULT_CATALOG}
+_CHECK_NAMES: frozenset[str] = frozenset(get_args(CheckName))
 
 DEFAULT_SEQUENCE_TIMEOUT_SEC = 120
 log = logging.getLogger(__name__)
+
+
+def _failure_to_dict(failure: Failure) -> dict[str, Any]:
+    entry: dict[str, Any] = {"check": failure.check, "action": failure.action, "details": failure.details}
+    if failure.chain:
+        entry["chain"] = True
+    return entry
 
 
 @dataclass(frozen=True)
@@ -44,11 +67,14 @@ class SequenceRecord:
     """Result of running one planned action sequence."""
 
     names: list[str]
-    failures: list[dict[str, str]]
+    failures: list[dict[str, Any]]
     seconds: float
     skipped: list[str]
     seed: int = 0
     not_run: bool = False
+    app: str = DEFAULT_APP
+    lo_version: tuple[int, ...] = ()
+    omitted_known: int = 0
 
     def to_json_line(self) -> str:
         payload: dict[str, Any] = {
@@ -60,6 +86,10 @@ class SequenceRecord:
         }
         if self.not_run:
             payload["not_run"] = True
+        if self.app != DEFAULT_APP:
+            payload["app"] = self.app
+        if self.lo_version:
+            payload["lo_version"] = list(self.lo_version)
         return json.dumps(payload, ensure_ascii=False)
 
     @classmethod
@@ -68,30 +98,38 @@ class SequenceRecord:
         return cls(
             names=[str(x) for x in raw["names"]],
             failures=[
-                {"check": str(f["check"]), "action": str(f["action"]), "details": str(f["details"])}
+                {
+                    "check": str(f["check"]),
+                    "action": str(f["action"]),
+                    "details": str(f["details"]),
+                    **({"chain": True} if f.get("chain") else {}),
+                }
                 for f in raw.get("failures", [])
             ],
             seconds=float(raw.get("seconds", 0.0)),
             skipped=[str(x) for x in raw.get("skipped", [])],
             seed=int(raw.get("seed", 0)),
             not_run=bool(raw.get("not_run", False)),
+            app=str(raw.get("app", DEFAULT_APP)),
+            lo_version=tuple(int(x) for x in raw.get("lo_version", ())),
         )
 
 
 @dataclass(frozen=True)
 class FailureGroup:
-    """Failures grouped by ``(check, action)`` with the shortest sequence that reproduced them."""
+    """Failures grouped by ``(app, check, action)`` with the shortest sequence that reproduced them."""
 
     check: str
     action: str
     count: int
     shortest_names: tuple[str, ...]
     shortest_seed: int
+    app: str = DEFAULT_APP
 
 
 def parse_action_names(
     raw: str,
-    available: Mapping[str, Action[Any, Any]] = ACTIONS_BY_NAME,
+    available: Mapping[str, Action[Any, Any]] = _DEFAULT_BY_NAME,
 ) -> list[str]:
     """Parse a comma-separated list of action names and validate every entry."""
     names = [part.strip() for part in raw.split(",") if part.strip()]
@@ -106,7 +144,7 @@ def parse_action_names(
 
 def select_actions(
     area: str | None = None,
-    catalog: Sequence[Action[Any, Any]] = ACTIONS,
+    catalog: Sequence[Action[Any, Any]] = _DEFAULT_CATALOG,
 ) -> list[Action[Any, Any]]:
     """Filter *catalog* to *area* when given, raising ValueError for unknown areas."""
     if area is None:
@@ -118,27 +156,71 @@ def select_actions(
     return selected
 
 
+def load_sequence_list(
+    path: Path,
+    available: Mapping[str, Action[Any, Any]] = _DEFAULT_BY_NAME,
+) -> list[list[str]]:
+    """Load and validate a JSON list of action-name chains from *path*."""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"cannot read --list file {path}: {exc}") from exc
+    if not isinstance(raw, list):
+        raise ValueError(f"--list file {path} must contain a JSON list of action-name lists")
+    sequences: list[list[str]] = []
+    unknown: list[str] = []
+    for idx, entry in enumerate(raw):
+        if not isinstance(entry, list) or not entry or not all(isinstance(name, str) and name.strip() for name in entry):
+            raise ValueError(f"--list entry {idx} in {path} must be a non-empty list of action names")
+        seq = [name.strip() for name in entry]
+        for name in seq:
+            if name not in available and name not in unknown:
+                unknown.append(name)
+        sequences.append(seq)
+    if unknown:
+        valid = ", ".join(available)
+        raise ValueError(f"unknown action(s) in {path}: {', '.join(unknown)}. Valid actions: {valid}")
+    return sequences
+
+
 def plan_sequences(
     *,
     actions_arg: str | None = None,
     each: bool = False,
     pairs: bool = False,
+    list_file: Path | None = None,
     area: str | None = None,
-    catalog: Sequence[Action[Any, Any]] = ACTIONS,
+    catalog: Sequence[Action[Any, Any]] = _DEFAULT_CATALOG,
+    shuffle: bool = False,
+    limit: int | None = None,
+    seed: int = 0,
 ) -> list[list[str]]:
-    """Plan the ordered list of action-name sequences for ``--actions``, ``--each``, or ``--pairs``."""
-    modes = sum(bool(flag) for flag in (actions_arg is not None, each, pairs))
+    """Plan the ordered list of action-name sequences for ``--actions``, ``--each``, ``--pairs``, or ``--list``."""
+    modes = sum(bool(flag) for flag in (actions_arg is not None, each, pairs, list_file is not None))
     if modes != 1:
-        raise ValueError("specify exactly one of --actions, --each, or --pairs")
+        raise ValueError("specify exactly one of --actions, --each, --pairs, or --list")
+    if limit is not None and limit < 1:
+        raise ValueError("--limit must be >= 1")
+    by_name = {act.name: act for act in catalog}
     if actions_arg is not None:
         if area is not None:
             raise ValueError("--area cannot be combined with --actions")
-        by_name = {act.name: act for act in catalog}
-        return [parse_action_names(actions_arg, by_name)]
-    selected = select_actions(area, catalog)
-    if each:
-        return [[act.name] for act in selected]
-    return [[first.name, second.name] for first in selected for second in selected]
+        sequences = [parse_action_names(actions_arg, by_name)]
+    elif list_file is not None:
+        if area is not None:
+            raise ValueError("--area cannot be combined with --list")
+        sequences = load_sequence_list(list_file, by_name)
+    else:
+        selected = select_actions(area, catalog)
+        if each:
+            sequences = [[act.name] for act in selected]
+        else:
+            sequences = [[first.name, second.name] for first in selected for second in selected]
+    if shuffle:
+        random.Random(seed).shuffle(sequences)
+    if limit is not None:
+        sequences = sequences[:limit]
+    return sequences
 
 
 def partition_sequences(sequences: Sequence[list[str]], workers: int) -> list[list[list[str]]]:
@@ -154,10 +236,61 @@ def partition_sequences(sequences: Sequence[list[str]], workers: int) -> list[li
     return buckets
 
 
-def replay_command(names: Sequence[str], seed: int = 0) -> str:
+def _is_known_failure(
+    record: SequenceRecord,
+    fail: Mapping[str, Any],
+    known: Mapping[tuple[str, CheckName], str],
+) -> bool:
+    check = str(fail["check"])
+    if check not in _CHECK_NAMES:
+        return False
+    check_name = cast("CheckName", check)
+    if (str(fail["action"]), check_name) in known:
+        return True
+    if bool(fail.get("chain")):
+        # Chain-level save and final undo rollback failures are attributed to the last executed
+        # action, so any action that actually ran in the chain may explain them.
+        ran = Counter(record.names) - Counter(record.skipped)
+        return any((name, check_name) in known for name in ran)
+    return False
+
+
+def filter_known_failures(
+    records: Sequence[SequenceRecord],
+    known: Mapping[tuple[str, CheckName], str] | None = None,
+    *,
+    targets: Mapping[str, AppTarget[Any, Any]] = TARGETS,
+) -> tuple[list[SequenceRecord], int]:
+    """Drop known failures from *records*, returning ``(filtered, omitted_count)``.
+
+    When *known* is ``None``, each record uses its own app's and LibreOffice version's table
+    from *targets*.
+    """
+    omitted = 0
+    filtered: list[SequenceRecord] = []
+    for rec in records:
+        if known is not None:
+            rec_known = known
+        else:
+            target = targets.get(rec.app)
+            rec_known = target.known_for_version(rec.lo_version) if target is not None else {}
+        kept: list[dict[str, Any]] = []
+        rec_omitted = 0
+        for fail in rec.failures:
+            if _is_known_failure(rec, fail, rec_known):
+                rec_omitted += 1
+            else:
+                kept.append(fail)
+        omitted += rec_omitted
+        filtered.append(replace(rec, failures=kept, omitted_known=rec.omitted_known + rec_omitted))
+    return filtered, omitted
+
+
+def replay_command(names: Sequence[str], seed: int = 0, *, app: str = DEFAULT_APP) -> str:
     """Format the CLI command that replays *names* with *seed*."""
     joined = ",".join(names)
-    cmd = f'python tests/edit_checks/run.py --actions "{joined}"'
+    app_flag = f" --app {app}" if app != DEFAULT_APP else ""
+    cmd = f'python tests/edit_checks/run.py{app_flag} --actions "{joined}"'
     if seed != 0:
         cmd += f" --seed {seed}"
     return cmd
@@ -169,25 +302,34 @@ def format_record_line(record: SequenceRecord) -> str:
     if record.not_run:
         return f"NOT_RUN  {label}"
     if record.failures:
-        skip_note = f"; skipped: {', '.join(record.skipped)}" if record.skipped else ""
-        lines = [f"FAIL  {label} ({record.seconds:.2f}s{skip_note})"]
+        notes: list[str] = []
+        if record.omitted_known:
+            notes.append(f"{record.omitted_known} known omitted")
+        if record.skipped:
+            notes.append(f"skipped: {', '.join(record.skipped)}")
+        extra = f"; {'; '.join(notes)}" if notes else ""
+        lines = [f"FAIL  {label} ({record.seconds:.2f}s{extra})"]
         for fail in record.failures:
-            detail_head = fail["details"].splitlines()[0] if fail["details"] else ""
+            details = str(fail["details"])
+            detail_head = details.splitlines()[0] if details else ""
             lines.append(f"  [{fail['check']}] {fail['action']}: {detail_head}")
         return "\n".join(lines)
+    if record.omitted_known:
+        skip_note = f"; skipped: {', '.join(record.skipped)}" if record.skipped else ""
+        return f"KNOWN  {label} ({record.omitted_known} omitted; {record.seconds:.2f}s{skip_note})"
     if record.skipped:
         return f"SKIP  {label} (skipped by rule: {', '.join(record.skipped)}; {record.seconds:.2f}s)"
     return f"PASS  {label} ({record.seconds:.2f}s)"
 
 
 def group_failures(records: Sequence[SequenceRecord]) -> list[FailureGroup]:
-    """Group failures by ``(check, action)`` and keep the shortest reproducing sequence for each group."""
-    counts: dict[tuple[str, str], int] = {}
-    shortest: dict[tuple[str, str], tuple[int, tuple[str, ...], int]] = {}
+    """Group failures by ``(app, check, action)`` and keep the shortest reproducing sequence for each group."""
+    counts: dict[tuple[str, str, str], int] = {}
+    shortest: dict[tuple[str, str, str], tuple[int, tuple[str, ...], int]] = {}
     for rec in records:
         cand = (len(rec.names), tuple(rec.names), rec.seed)
         for fail in rec.failures:
-            key = (fail["check"], fail["action"])
+            key = (rec.app, str(fail["check"]), str(fail["action"]))
             counts[key] = counts.get(key, 0) + 1
             prev = shortest.get(key)
             if prev is None or cand < prev:
@@ -196,18 +338,19 @@ def group_failures(records: Sequence[SequenceRecord]) -> list[FailureGroup]:
         FailureGroup(
             check=check,
             action=action,
-            count=counts[(check, action)],
-            shortest_names=shortest[(check, action)][1],
-            shortest_seed=shortest[(check, action)][2],
+            count=counts[(app, check, action)],
+            shortest_names=shortest[(app, check, action)][1],
+            shortest_seed=shortest[(app, check, action)][2],
+            app=app,
         )
-        for check, action in counts
+        for app, check, action in counts
     ]
-    groups.sort(key=lambda g: (-g.count, g.check, g.action))
+    groups.sort(key=lambda g: (-g.count, g.app, g.check, g.action))
     return groups
 
 
 def format_summary(records: Sequence[SequenceRecord]) -> str:
-    """Format ``--summary`` output: one line per ``(check, action)`` group with the shortest replay command."""
+    """Format ``--summary`` output: one line per ``(app, check, action)`` group with the shortest replay command."""
     groups = group_failures(records)
     not_run = sum(1 for rec in records if rec.not_run)
     if not groups:
@@ -215,7 +358,7 @@ def format_summary(records: Sequence[SequenceRecord]) -> str:
         extra = f", {not_run} not run" if not_run else ""
         return f"No failures ({len(records)} sequence(s), {skipped} skipped by rule{extra})."
     lines = [
-        f"{g.check} | {g.action} | {g.count}x | {replay_command(g.shortest_names, g.shortest_seed)}"
+        f"{g.check} | {g.action} | {g.count}x | {replay_command(g.shortest_names, g.shortest_seed, app=g.app)}"
         for g in groups
     ]
     if not_run:
@@ -230,6 +373,7 @@ def reconcile_worker_results(
     worker_rcs: Sequence[int],
     *,
     seed: int = 0,
+    app: str = DEFAULT_APP,
     interrupted: bool = False,
 ) -> list[SequenceRecord]:
     """Assemble one record per planned sequence, marking dead-worker failures and unrun tails."""
@@ -257,6 +401,7 @@ def reconcile_worker_results(
                 seconds=0.0,
                 skipped=[],
                 seed=seed,
+                app=app,
             )
             by_key.setdefault(tuple(crashed), []).append(crash_rec)
             remaining = remaining[1:]
@@ -268,6 +413,7 @@ def reconcile_worker_results(
                 skipped=[],
                 seed=seed,
                 not_run=True,
+                app=app,
             )
             by_key.setdefault(tuple(seq), []).append(unrun)
 
@@ -309,10 +455,10 @@ def _start_worker_soffice(profile_dir: Path) -> Any:
     """Start headless soffice via ``plugin.testing_runner`` helpers and connect over UNO.
 
     Builds the headless argv directly instead of calling ``_soffice_bootstrap_command`` so
-    edit-check workers skip the slow OXT build/install (Writer tools execute in the Python
-    client process, not inside LibreOffice).
+    edit-check workers skip the slow OXT build/install (tools execute in the Python client
+    process, not inside LibreOffice).
     """
-    # Host/child boundary: testing_runner UNO helpers require the LO_PYTHON runtime.
+    # Worker-only weight: avoid importing the native testing runner harness in the parent CLI.
     import plugin.testing_runner as tr
 
     soffice = tr._resolve_soffice_bin()
@@ -340,18 +486,27 @@ def _start_worker_soffice(profile_dir: Path) -> Any:
     )
 
 
+def _format_exception_details(exc: BaseException, tb_text: str) -> str:
+    """Format a raised exception with a one-line summary first followed by its full traceback."""
+    head = f"{type(exc).__name__}: {exc}"
+    body = tb_text.rstrip()
+    return f"{head}\n{body}" if body else head
+
+
 def _run_worker(plan_path: Path, out_path: Path) -> int:
-    # Host/child boundary: imports requiring UNO stay inside the LO_PYTHON worker.
+    # Worker-only weight: keep testing_runner and worker runtime bootstrap out of the parent CLI.
     import plugin.framework.config as config_mod
     from plugin.framework.queue_executor import install_from_environ
     import plugin.testing_runner as tr
     from plugin.tests.testing_utils import TestingFactory
-    from tests.edit_checks.writer import WRITER_APP, basic_document
 
     os.environ["WRITERAGENT_TESTING"] = "1"
     install_from_environ()
 
     plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    app_name = str(plan.get("app", DEFAULT_APP))
+    target = TARGETS[app_name]
+    by_name = {act.name: act for act in target.actions}
     sequences: list[list[str]] = plan["sequences"]
     seed = int(plan["seed"])
     timeout_sec = int(plan.get("timeout", DEFAULT_SEQUENCE_TIMEOUT_SEC))
@@ -359,9 +514,11 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
     profile_dir = Path(tempfile.mkdtemp(prefix="writeragent-edit-checks-profile-")).resolve()
     keeper: Any = None
     timed_out = False
+    worker_failed = False
     try:
         ctx = _start_worker_soffice(profile_dir)
         tr._rebootstrap_ctx(ctx)
+        lo_ver = libreoffice_version(ctx)
 
         # Keep review mode off regardless of user config, matching plugin.testing_runner.
         orig_get_config = config_mod.get_config
@@ -374,39 +531,45 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
         setattr(config_mod, "get_config", _get_config)
         keeper = tr._open_keeper(ctx)
 
-        with TestingFactory.native_doc(ctx, doc_type="writer") as doc:
-            basic_document(doc)
-            base_open = WRITER_APP.snapshot(doc)
-            base_saved = WRITER_APP.save_snapshots(ctx, doc)
+        doc_cm = target.open_doc(ctx)
+        loop_finished = False
+        doc, reset_doc = doc_cm.__enter__()
+        doc_exc: tuple[type[BaseException], BaseException, Any] | tuple[None, None, None] = (None, None, None)
+        try:
+            base_open = target.app.snapshot(doc)
+            base_saved = target.app.save_snapshots(ctx, doc)
 
             out_path.parent.mkdir(parents=True, exist_ok=True)
             with out_path.open("w", encoding="utf-8") as handle:
                 for idx, seq_names in enumerate(sequences):
-                    seq_actions: list[Action[WriterSnap, Allowed]] = [ACTIONS_BY_NAME[name] for name in seq_names]
+                    seq_actions = [by_name[name] for name in seq_names]
                     step_skipped: list[str] = []
                     t0 = time.monotonic()
 
-                    def _write_record(rec_failures: list[dict[str, str]]) -> None:
+                    def _write_record(rec_failures: list[dict[str, Any]]) -> None:
                         rec = SequenceRecord(
                             names=seq_names,
                             failures=rec_failures,
                             seconds=time.monotonic() - t0,
                             skipped=step_skipped,
                             seed=seed,
+                            app=app_name,
+                            lo_version=lo_ver,
                         )
                         handle.write(rec.to_json_line() + "\n")
                         handle.flush()
 
                     watchdog = tr._NativeTestWatchdog(f"edit-checks:{','.join(seq_names)}", float(timeout_sec))
                     raised: Exception | None = None
-                    failures: list[Any] = []
+                    raised_tb = ""
+                    failures: list[Failure] = []
                     try:
                         if idx > 0:
-                            basic_document(doc)
+                            reset_doc()
                         failures = check_edits(
                             ctx,
                             doc,
-                            WRITER_APP,
+                            target.app,
                             seq_actions,
                             seed=seed,
                             initial_snapshot=base_open,
@@ -415,6 +578,7 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
                         )
                     except Exception as exc:
                         raised = exc
+                        raised_tb = traceback.format_exc()
                     fired = watchdog.disarm()
                     if fired:
                         timed_out = True
@@ -434,14 +598,27 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
                                 {
                                     "check": "worker",
                                     "action": seq_names[-1],
-                                    "details": f"{type(raised).__name__}: {raised}",
+                                    "details": _format_exception_details(raised, raised_tb),
                                 }
                             ]
                         )
-                        return 1
-                    _write_record(
-                        [{"check": f.check, "action": f.action, "details": f.details} for f in failures]
-                    )
+                        worker_failed = True
+                        break
+                    _write_record([_failure_to_dict(f) for f in failures])
+            loop_finished = True
+        except BaseException:
+            doc_exc = sys.exc_info()
+            raise
+        finally:
+            try:
+                doc_cm.__exit__(*doc_exc)
+            except Exception:
+                # Once the sequence loop has written its records (or timed out after soffice was killed),
+                # a Draw/Impress close-time abort must not discard completed results or hide exit code 124.
+                if loop_finished or timed_out or worker_failed:
+                    log.warning("document close failed after worker loop finished", exc_info=True)
+                else:
+                    raise
     finally:
         if keeper is not None and not timed_out:
             try:
@@ -452,6 +629,8 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
         shutil.rmtree(profile_dir, ignore_errors=True)
     if timed_out:
         return 124
+    if worker_failed:
+        return 1
     # Match plugin/testing_runner.py: skip pyuno destructor GC SIGABRT after clean completion.
     os._exit(0)
 
@@ -462,6 +641,7 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
 def run_sequences(
     sequences: Sequence[list[str]],
     *,
+    app: str = DEFAULT_APP,
     seed: int = 0,
     workers: int = 1,
     timeout: int = DEFAULT_SEQUENCE_TIMEOUT_SEC,
@@ -491,7 +671,7 @@ def run_sequences(
             worker_tmp = uno_parallel.make_worker_tempdir(idx)
             plan_path = worker_tmp / "plan.json"
             plan_path.write_text(
-                json.dumps({"sequences": bucket, "seed": seed, "timeout": timeout}),
+                json.dumps({"app": app, "sequences": bucket, "seed": seed, "timeout": timeout}),
                 encoding="utf-8",
             )
             out_path = results_dir / f"worker-{idx}.jsonl"
@@ -540,6 +720,7 @@ def run_sequences(
             worker_recs,
             worker_rcs,
             seed=seed,
+            app=app,
             interrupted=False,
         )
         if out_file is not None:
@@ -554,6 +735,7 @@ def run_sequences(
                 partial_recs,
                 [130] * len(buckets),
                 seed=seed,
+                app=app,
                 interrupted=True,
             )
             write_jsonl(out_file, partial)
@@ -563,16 +745,38 @@ def run_sequences(
 def build_parser() -> argparse.ArgumentParser:
     """Create the CLI argument parser for :mod:`tests.edit_checks.run`."""
     parser = argparse.ArgumentParser(
-        description="Run Writer edit-check sequences or summarize JSONL results.",
+        description="Run edit-check sequences or summarize JSONL results.",
+    )
+    parser.add_argument(
+        "--app",
+        choices=tuple(TARGETS),
+        default=None,
+        help=f"Application to run ({', '.join(TARGETS)}; default: {DEFAULT_APP}).",
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--actions", help="Comma-separated action names to run as one sequence on one document.")
     mode.add_argument("--each", action="store_true", help="Run every selected action alone.")
     mode.add_argument("--pairs", action="store_true", help="Run every ordered pair of selected actions.")
+    mode.add_argument("--list", dest="list_file", type=Path, help="Run the action chains listed in a JSON file.")
     mode.add_argument("--summary", type=Path, help="Summarize failures from a JSONL file produced by --out.")
 
-    parser.add_argument("--area", help=f"Limit --each or --pairs to one area ({', '.join(AREAS)}).")
-    parser.add_argument("--seed", type=int, default=0, help="RNG seed passed to check_edits (default: 0).")
+    parser.add_argument("--area", help="Limit --each or --pairs to one action area of the selected --app.")
+    parser.add_argument(
+        "--known",
+        action="store_true",
+        help="Leave out failures listed in each record's app known failures and print how many were omitted.",
+    )
+    parser.add_argument(
+        "--shuffle",
+        action="store_true",
+        help="Shuffle planned sequences in a random order determined by --seed.",
+    )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        help="Run at most N planned sequences (combine with --shuffle to sample).",
+    )
+    parser.add_argument("--seed", type=int, default=0, help="RNG seed passed to check_edits and --shuffle (default: 0).")
     parser.add_argument("--workers", type=int, default=1, help="Number of parallel LibreOffice workers (default: 1).")
     parser.add_argument(
         "--timeout",
@@ -599,18 +803,34 @@ def main(argv: list[str] | None = None) -> int:
         return _run_worker(args.worker_plan, args.worker_out)
 
     if args.summary is not None:
+        if args.app is not None:
+            parser.error("--app cannot be combined with --summary")
         if args.area is not None:
             parser.error("--area cannot be combined with --summary")
+        if args.shuffle or args.limit is not None:
+            parser.error("--shuffle and --limit cannot be combined with --summary")
         records = load_jsonl(args.summary)
+        omitted = 0
+        if args.known:
+            records, omitted = filter_known_failures(records)
         print(format_summary(records))
+        if args.known:
+            print(f"Known failures omitted: {omitted}")
         return 0
 
+    app_name = args.app or DEFAULT_APP
+    target = TARGETS[app_name]
     try:
         sequences = plan_sequences(
             actions_arg=args.actions,
             each=args.each,
             pairs=args.pairs,
+            list_file=args.list_file,
             area=args.area,
+            catalog=target.actions,
+            shuffle=args.shuffle,
+            limit=args.limit,
+            seed=args.seed,
         )
         if args.workers < 1:
             raise ValueError("--workers must be >= 1")
@@ -622,21 +842,34 @@ def main(argv: list[str] | None = None) -> int:
 
     records, worker_rc = run_sequences(
         sequences,
+        app=app_name,
         seed=args.seed,
         workers=args.workers,
         timeout=args.timeout,
         out_file=args.out,
     )
 
+    omitted = 0
+    if args.known:
+        records, omitted = filter_known_failures(records)
+
     for rec in records:
         print(format_record_line(rec))
 
-    passed = sum(1 for r in records if not r.failures and not r.skipped and not r.not_run)
-    skipped = sum(1 for r in records if not r.failures and r.skipped and not r.not_run)
+    passed = sum(1 for r in records if not r.failures and not r.skipped and not r.not_run and not r.omitted_known)
+    known_only = sum(1 for r in records if not r.failures and r.omitted_known and not r.not_run)
+    skipped = sum(1 for r in records if not r.failures and not r.omitted_known and r.skipped and not r.not_run)
     failed = sum(1 for r in records if r.failures)
     not_run = sum(1 for r in records if r.not_run)
-    extra = f", {not_run} not run" if not_run else ""
+    extras: list[str] = []
+    if known_only:
+        extras.append(f"{known_only} known")
+    if not_run:
+        extras.append(f"{not_run} not run")
+    extra = f", {', '.join(extras)}" if extras else ""
     print(f"Summary: {passed} passed, {skipped} skipped, {failed} failed{extra} ({len(records)} sequence(s))")
+    if args.known:
+        print(f"Known failures omitted: {omitted}")
     if worker_rc != 0 or failed > 0 or not_run > 0 or len(records) != len(sequences):
         return 1
     return 0
