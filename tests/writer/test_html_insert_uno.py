@@ -1304,7 +1304,7 @@ def test_beginning_before_leading_table_moves_page_style_and_break_uno(ctx: Any,
         return tbl
 
     # Page style + page number offset (like Word <w:pgNumType w:start="1"/>) stays 1 page and undoes cleanly.
-    tbl = _seed_table_with_props(PageDescName="Standard", PageNumberOffset=5)
+    tbl = _seed_table_with_props(PageDescName="Landscape", PageNumberOffset=5)
     assert controller.PageCount == 1
     res = ApplyDocumentContent().execute(tool_ctx, content=["<p>New title</p>"], target="beginning")
     assert res["status"] == "ok", res
@@ -1312,7 +1312,7 @@ def test_beginning_before_leading_table_moves_page_style_and_break_uno(ctx: Any,
     assert controller.PageCount == 1
     elems = list(iter_elements(text.createEnumeration()))
     assert body_structure(text) == ["Paragraph:New title", "TextTable", "Paragraph:After"], body_structure(text)
-    assert elems[0].getPropertyValue("PageDescName") == "Standard"
+    assert elems[0].getPropertyValue("PageDescName") == "Landscape"
     assert elems[0].getPropertyValue("PageNumberOffset") == 5
     assert not (elems[1].getPropertyValue("PageDescName") or "")
     assert len(um.getAllUndoActionTitles()) == 1
@@ -1320,8 +1320,10 @@ def test_beginning_before_leading_table_moves_page_style_and_break_uno(ctx: Any,
     doc.reformat()
     assert controller.PageCount == 1
     assert body_structure(text) == ["TextTable", "Paragraph:After"], body_structure(text)
-    assert tbl.getPropertyValue("PageDescName") == "Standard"
+    assert tbl.getPropertyValue("PageDescName") == "Landscape"
     assert tbl.getPropertyValue("PageNumberOffset") == 5
+    controller.select(tbl.getCellByName("A1").getStart())
+    assert controller.getViewCursor().getPropertyValue("PageStyleName") == "Landscape"
 
     # BreakType=PAGE_BEFORE on the leading table also moves to the new paragraph and undoes cleanly.
     tbl_brk = _seed_table_with_props(BreakType=PAGE_BEFORE)

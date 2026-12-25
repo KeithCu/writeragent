@@ -627,11 +627,13 @@ def _set_host_cell_paragraphs(
 
     Targets non-empty host paragraphs first (or ``hosts[0]`` when all host paragraphs are empty)
     so a trailing blank paragraph after a nested table stays untouched. Each target receives as
-    many lines from *new_text* as it currently holds (soft line breaks plus one), joined with
-    ``\\n``, through ``record_preserve_replace(..., allow_host_cell=True)`` on a cursor spanning
-    only that paragraph so soft breaks stay soft breaks and later paragraphs stay aligned. Extra
-    lines append at the last target's end, and surplus host paragraphs that receive no lines are
-    cleared without spanning across any nested table.
+    many lines from *new_text* as it currently holds (soft line breaks plus one) plus any blank
+    lines immediately following them, joined with ``\\n``, through
+    ``record_preserve_replace(..., allow_host_cell=True)`` on a cursor spanning only that
+    paragraph so soft breaks stay soft breaks, blank lines stay attached instead of becoming
+    empty paragraphs dropped on read, and later paragraphs stay aligned. Extra lines append at
+    the last target's end, and surplus host paragraphs that receive no lines are cleared without
+    spanning across any nested table.
     """
     if not hosts:
         session.record_mutation(lambda: set_host_paragraphs(cell, new_text))
@@ -647,6 +649,8 @@ def _set_host_cell_paragraphs(
             break
         old = normalize_linebreaks(para.getString())
         want = old.count("\n") + 1
+        while pos + want < len(lines) and not lines[pos + want]:
+            want += 1
         chunk = "\n".join(lines[pos : pos + want])
         pos += want
         if old != chunk:

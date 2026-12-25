@@ -68,6 +68,20 @@ def leading_tables(text: Any) -> list[Any]:
     )
 
 
+def beginning_before_leading_table(doc: Any, target: str, *, review: bool | None = None) -> bool:
+    """True when *target* will open a paragraph before a leading body table (unrecorded).
+
+    Matches ``ensure_beginning_paragraph`` so pre-write protection checks skip the
+    post-table cursor only when the insert will land ahead of the table and outside
+    any leading section.
+    """
+    return (
+        target == "beginning"
+        and not edit_is_recorded(doc, review=review)
+        and bool(leading_tables(doc.getText()))
+    )
+
+
 def _span_cursor(rng: Any, fail: str) -> Any:
     try:
         return cursor_spanning_range(rng)
@@ -236,14 +250,7 @@ def insert_at_target(
         )
     except ValueError as ve:
         return make_tool_error(str(ve)), False
-    # Unrecorded target='beginning' opens a paragraph before a leading table (and outside any
-    # leading section), so the post-table cursor does not lock it.
-    before_leading = (
-        target == "beginning"
-        and not edit_is_recorded(ctx.doc)
-        and bool(leading_tables(ctx.doc.getText()))
-    )
-    if not before_leading and (lock := edit_lock(ctx.doc, cursor)) is not None:
+    if not beginning_before_leading_table(ctx.doc, target) and (lock := edit_lock(ctx.doc, cursor)) is not None:
         return lock.error(), False
     delete_match = replace_match and target == "search"
     if delete_match:

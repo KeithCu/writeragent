@@ -4101,3 +4101,47 @@ def test_table_set_cell_nested_host_keeps_soft_break_uno(ctx, doc):
         ("c four", 100.0, "ITALIC"),
     ]
     assert doc.getTextTables().getByName(inner_name).getCellByName("A1").getString() == "Inner"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_set_cell_nested_host_blank_line_keeps_formatting_and_idempotence_uno(ctx, doc):
+    """A blank line in new text stays attached to the host paragraph above so later formatting and idempotence hold."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    outer = insert_named_table(doc, "BlankHost", 1, 1)
+    cell = outer.getCellByName("A1")
+    cur = cell.createTextCursor()
+    cur.gotoStart(False)
+    cell.insertString(cur, "Terms", False)
+    cur.gotoEnd(False)
+    cell.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    cur.gotoEnd(False)
+    cell.insertString(cur, "Net ", False)
+    cur.gotoEnd(False)
+    cur.setPropertyValue("CharWeight", 150.0)
+    cell.insertString(cur, "30", False)
+    cur.gotoEnd(False)
+    cur.setPropertyValue("CharWeight", 100.0)
+    cell.insertString(cur, " days", False)
+
+    ins = TableInsert().execute(
+        tool_ctx, parent="BlankHost", cell="A1", rows=1, columns=1, data=[["Inner"]]
+    )
+    assert ins["status"] == "ok", ins
+    hosts_before = len(list(host_paragraphs(cell)))
+
+    for _attempt in range(2):
+        res = TableSetCell().execute(
+            tool_ctx, name="BlankHost", cell="A1", text="Terms\n\nNet 30 days"
+        )
+        assert res["status"] == "ok", res
+
+    hosts_after = list(host_paragraphs(cell))
+    assert len(hosts_after) == hosts_before
+    non_empty = [h for h in hosts_after if h.getString()]
+    assert [
+        (p.getString(), float(p.getPropertyValue("CharWeight")))
+        for p in iter_elements(non_empty[1].createEnumeration())
+        if p.getPropertyValue("TextPortionType") == "Text" and p.getString()
+    ] == [("Net ", 100.0), ("30", 150.0), (" days", 100.0)]
+    assert TableGetCells().execute(tool_ctx, name="BlankHost")["cells"]["A1"] == "Terms\n\nNet 30 days"

@@ -166,9 +166,15 @@ def ensure_beginning_paragraph(doc: Any) -> bool:
     while sec is not None:
         anchor = sec
         sec = uno_read(lambda s=sec: s.getParentSection(), None)
+    has_break = break_type is not None and break_type != BREAK_NONE
+    # Clear the table before inserting: undo runs in reverse, and LibreOffice keeps the wrong
+    # page layout if the table gets its page style back while the new paragraph is still in front of it.
+    if page_style:
+        first.setPropertyValue("PageDescName", "")
+    if has_break:
+        first.setPropertyValue("BreakType", BREAK_NONE)
     # Created inline: a held SwXParagraph breaks later enumeration (SwXParagraph::attachToText).
     text.insertTextContentBefore(doc.createInstance("com.sun.star.text.Paragraph"), anchor)
-    has_break = break_type is not None and break_type != BREAK_NONE
     if page_style or has_break:
         cursor = text.createTextCursor()
         cursor.gotoStart(False)
@@ -178,9 +184,6 @@ def ensure_beginning_paragraph(doc: Any) -> bool:
             cursor.setPropertyValue("PageDescName", page_style)
             if page_number is not None:
                 cursor.setPropertyValue("PageNumberOffset", page_number)
-            first.setPropertyValue("PageDescName", "")
-        if has_break:
-            first.setPropertyValue("BreakType", BREAK_NONE)
     return True
 
 

@@ -43,7 +43,12 @@ from plugin.writer.surgical_replace import (
     collapsed_anchor,
     record_preserve_replace,
 )
-from plugin.writer.target_resolver import covering_cursors, leading_tables, request_insert_range
+from plugin.writer.target_resolver import (
+    beginning_before_leading_table,
+    covering_cursors,
+    leading_tables,
+    request_insert_range,
+)
 from plugin.doc.compound_undo import commit_or_rollback, next_agent_edit_undo_title
 from plugin.writer.record_changes import inside_insertion_by, is_recording_changes, redline_spans
 from plugin.writer.review_scan import document_has_tracked_deletions
@@ -605,14 +610,7 @@ def _edit_insert_at(
     plain = params.plain
     has_table = params.has_table
     target = params.target
-    # Unrecorded target='beginning' opens a paragraph before a leading table (and outside any
-    # leading section), so the post-table edge does not lock it.
-    before_leading = (
-        target == "beginning"
-        and not edit_is_recorded(ctx.doc, review=params.track_reviewable)
-        and bool(leading_tables(ctx.doc.getText()))
-    )
-    if not before_leading:
+    if not beginning_before_leading_table(ctx.doc, target, review=params.track_reviewable):
         edge = ctx.doc.getText().getEnd() if target == "end" else ctx.doc.getText().getStart()
         if (lock := edit_lock(ctx.doc, edge)) is not None:
             return lock.error()
