@@ -533,6 +533,7 @@ def test_document_properties_set_writes_and_rejects_internal():
     assert bag.Title == "New title"
     assert props.values["Custom"] == "v"
     assert "title" in res["updated"]
+    assert "undo" in res.get("warning", "").lower()
 
     bad = DocumentPropertiesSet().execute(ctx, user_defined={"WriterAgentSecret": "nope"})
     assert bad["status"] == "error"
@@ -627,6 +628,59 @@ def test_document_properties_set_partial_updated_on_ud_failure():
     assert res["code"] == "SET_PROPERTY_FAILED"
     assert bag.Title == "Saved title"
     assert res.get("details", {}).get("updated") == ["title", "user_defined:good"]
+    assert "undo" in res.get("warning", "").lower()
+
+
+def test_document_properties_set_catches_uno_object_error_on_ud_write():
+    from plugin.framework.errors import UnoObjectError
+
+    props = UserDefinedProperties()
+    doc = DocWithUserDefinedProperties(props)
+
+    class _DocProps:
+        def __init__(self):
+            self.UserDefinedProperties = props
+            self.Title = ""
+            self.Subject = ""
+            self.Author = ""
+            self.Description = ""
+            self.Keywords = ()
+
+    bag = _DocProps()
+    doc.getDocumentProperties = lambda: bag
+    ctx = MagicMock(doc=doc)
+
+    def _fail_version(_doc, key, val):
+        if key == "Version":
+            raise UnoObjectError("Set property value failed: type mismatch")
+        props.values[key] = val
+        return True
+
+    with (
+        patch("plugin.framework.queue_executor.main.run", side_effect=lambda fn: fn()),
+        patch("plugin.writer.specialized.fields.set_document_property", side_effect=_fail_version),
+    ):
+        res = DocumentPropertiesSet().execute_safe(
+            ctx,
+            title="New",
+            user_defined={"Client": "Acme", "Version": "4"},
+        )
+        res_first = DocumentPropertiesSet().execute_safe(
+            ctx,
+            user_defined={"Version": "4"},
+        )
+
+    assert res["status"] == "error"
+    assert res["code"] == "SET_PROPERTY_FAILED"
+    assert "type mismatch" in res["message"]
+    assert res.get("details", {}).get("updated") == ["title", "user_defined:Client"]
+    assert res.get("details", {}).get("removed") == []
+    assert "undo" in res.get("warning", "").lower()
+
+    assert res_first["status"] == "error"
+    assert res_first["code"] == "SET_PROPERTY_FAILED"
+    assert res_first.get("details", {}).get("updated") == []
+    assert "warning" not in res_first
 
 
 def test_document_properties_set_keywords_array():
