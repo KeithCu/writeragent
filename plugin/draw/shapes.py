@@ -1045,8 +1045,9 @@ class UpsertShape(_AnyDocumentShapeTool):
                 "enum": ["solid", "none"],
                 "description": (
                     "Outline style: sets UNO LineStyle ('solid' or 'none'). 'none' sets LineStyle=NONE to remove the "
-                    "stroke/outline even when line_color or line_width is passed (which otherwise imply 'solid'; "
-                    "those properties may still be stored on the shape, but no outline is drawn). "
+                    "stroke/outline even when line_color or line_width is passed (those properties may still be stored "
+                    "on the shape, but no outline is drawn). Without line_style, line_color and line_width turn on a "
+                    "solid outline only when the shape has none, leaving existing dashed outlines dashed. "
                     "Touching fill-only polygons can still show thin anti-aliasing seams in LibreOffice; "
                     "to close seams between adjacent faces, match line_color to fill_color with a thin line_width (e.g. 15-20)."
                 ),

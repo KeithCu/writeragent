@@ -459,8 +459,7 @@ def test_impress_images_get_unique_names_and_unnamed_are_usable_uno(ctx, doc):
     pre_set = ImageSetProperties().execute(tctx, name=pre_name, width_mm=15)
     assert pre_set.get("status") == "ok", pre_set
 
-    # Delete the unnamed picture before the named ones: its fallback name is
-    # computed read-only from the current listing, whereas name1/name2 persist.
+    # Delete the unnamed picture before the named ones to confirm it works directly.
     del_pre = ImageDelete().execute(tctx, name=pre_name)
     assert del_pre.get("status") == "ok", del_pre
     del1 = ImageDelete().execute(tctx, name=name1)
@@ -468,3 +467,58 @@ def test_impress_images_get_unique_names_and_unnamed_are_usable_uno(ctx, doc):
     del2 = ImageDelete().execute(tctx, name=name2)
     assert del2.get("status") == "ok", del2
     assert ImageList().execute(tctx)["count"] == 0
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_impress_delete_first_two_unnamed_keeps_third_uno(ctx, doc):
+    """Deleting two unnamed pictures from one listing stores fallback names so the third survives."""
+    from plugin.writer.images.images import ImageDelete, ImageList
+
+    tctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native", doc_type="impress")
+    page = doc.getDrawPages().getByIndex(0)
+    for title in ("A", "B", "C"):
+        pic = doc.createInstance("com.sun.star.drawing.GraphicObjectShape")
+        page.add(pic)
+        pic.setPropertyValue("Title", title)
+
+    listed = ImageList().execute(tctx)["images"]
+    names = [img["name"] for img in listed]
+    assert len(names) == 3 and all(names) and len(set(names)) == 3, listed
+    assert ImageDelete().execute(tctx, name=names[0]).get("status") == "ok"
+    assert ImageDelete().execute(tctx, name=names[1]).get("status") == "ok"
+
+    remaining = ImageList().execute(tctx)["images"]
+    assert [(img["name"], img["title"]) for img in remaining] == [(names[2], "C")]
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_impress_insert_does_not_collide_with_unnamed_and_keeps_undo_clean_uno(ctx, doc):
+    """Insert stores fallback names first so names never collide, and embedded insert adds no undo step."""
+    from plugin.writer.images.images import ImageDelete, ImageInsert, ImageList
+
+    logo = logo_32_path()
+    tctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native", doc_type="impress")
+    pages = doc.getDrawPages()
+    pages.insertNewByIndex(0)
+    old = doc.createInstance("com.sun.star.drawing.GraphicObjectShape")
+    pages.getByIndex(1).add(old)
+    old.setPropertyValue("Title", "OLD")
+
+    listed_before = ImageList().execute(tctx)["images"]
+    old_name = listed_before[0]["name"]
+    assert old_name == "Picture 1", listed_before
+    assert old.getName() == ""
+
+    um = doc.getUndoManager()
+    undo_before = list(um.getAllUndoActionTitles())
+    ins = ImageInsert().execute(tctx, path=logo, page=0, width_mm=20, height_mm=20, target="body", style="Standard")
+    assert ins.get("status") == "ok", ins
+    assert ins["image_name"] != old_name, ins
+    assert list(um.getAllUndoActionTitles()) == undo_before
+
+    assert ImageDelete().execute(tctx, name=old_name).get("status") == "ok"
+    remaining = ImageList().execute(tctx)["images"]
+    assert [img["name"] for img in remaining] == [ins["image_name"]]
+    assert all(img["title"] != "OLD" for img in remaining)

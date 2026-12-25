@@ -513,14 +513,22 @@ def _graphics_on_page(page: Any) -> Iterator[GraphicEntry]:
             yield GraphicEntry((shape.getName(), shape))
 
 
+def next_picture_name(used: set[str], start: int = 1) -> tuple[str, int]:
+    """Return the first unused ``Picture N`` name at or after *start* and its index."""
+    index = start
+    while f"Picture {index}" in used:
+        index += 1
+    return f"Picture {index}", index
+
+
 def _assign_unnamed_draw_names(graphics: list[GraphicEntry]) -> None:
     """Give unnamed Draw/Impress graphics document-unique fallback ``Picture N`` names.
 
     Read-only: avoids calling ``setName`` because ``SdrObject::SetName``
     (``svx/source/svdraw/svdobj.cxx:753``) pushes an undo entry and marks the
     document modified. Real names are collected first so a later ``Picture 1``
-    cannot collide with an earlier unnamed picture; callers that delete another
-    picture should re-list before addressing a remaining unnamed one.
+    cannot collide with an earlier unnamed picture; ``persist_draw_graphic_names``
+    stores these names before an image insert or delete.
     """
     used = {name for name, _obj in graphics if name.strip()}
     next_index = 1
@@ -528,15 +536,27 @@ def _assign_unnamed_draw_names(graphics: list[GraphicEntry]) -> None:
         name, obj = item
         if name.strip():
             continue
-        while f"Picture {next_index}" in used:
-            next_index += 1
-        assigned = f"Picture {next_index}"
+        assigned, next_index = next_picture_name(used, next_index)
         used.add(assigned)
-        entry = GraphicEntry((assigned, obj))
-        entry.sheet_index = item.sheet_index
-        entry.sheet_name = item.sheet_name
-        entry.shape_index = item.shape_index
-        graphics[idx] = entry
+        graphics[idx] = GraphicEntry((assigned, obj))
+
+
+def persist_draw_graphic_names(doc: Any, doc_type: str | None = None) -> None:
+    """Store fallback ``Picture N`` names on unnamed Draw/Impress graphics under ``UndoLock``.
+
+    Called before Draw/Impress image inserts and deletes so fallback names do
+    not shift after a delete or collide with a newly inserted picture.
+    ``SdrObject::SetName`` records undo (``svx/source/svdraw/svdobj.cxx:753``),
+    so ``UndoLock`` keeps the undo stack clean.
+    """
+    inside = doc_type or get_visual_doc_type(doc)
+    if inside not in ("draw", "impress"):
+        return
+    with UndoLock(doc):
+        for name, obj in list_graphic_objects(doc, doc_type=inside):
+            if not uno_read(lambda o=obj: o.getName().strip(), ""):
+                if not safe_try_method(obj, "setName", name):
+                    safe_set_property(obj, "Name", name)
 
 
 def list_graphic_objects(doc: Any, doc_type: str | None = None) -> list[GraphicEntry]:
@@ -723,6 +743,8 @@ def delete_graphic(ctx: Any, doc: Any, graphic: Any) -> bool:
     """
     doc_type = get_visual_doc_type(doc)
     if not is_writer_like(doc_type):
+        if doc_type in ("draw", "impress"):
+            persist_draw_graphic_names(doc, doc_type=doc_type)
         if not remove_graphic_from_draw_pages(doc, graphic):
             raise ToolExecutionError(_("Image not found."), code="IMAGE_NOT_FOUND")
         return False

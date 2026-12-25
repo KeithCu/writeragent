@@ -1534,10 +1534,10 @@ class _ImageProxy:
         return _result(call_host_tool("image_generate", prompt=prompt, source_image=source_image, aspect_ratio=aspect_ratio, base_size=base_size, width=width, height=height, image_model=image_model))
 
     def get(self, *, image: str | None = None, selection: bool | None = None, page: int | None = None, sheet_index: int | None = None) -> _Item:
-        """Return an image so you can SEE it (vision-capable models). One of: image=<the graphic's name from shape_get_tree on Draw/Impress, or get_content / get_sheet_summary / image_list on Writer/Calc> for an embedded picture; selection=true for the image currently selected; or page=<n> to render that whole PAGE as an image (Writer/Draw/Impress layout). On Draw/Impress, shape_get_tree is the shape tree — use page= here when you need to see the rendered page. Returns the picture itself, not a description. b64 is stripped from normal reads, so use this when you actually need to look. Pass at most one of image, selection, or page.
+        """Return an image so you can SEE it (vision-capable models). One of: image=<the graphic's name from shape_get_tree or image_list on Draw/Impress, or get_content / get_sheet_summary / image_list on Writer/Calc> for an embedded picture; selection=true for the image currently selected; or page=<n> to render that whole PAGE as an image (Writer/Draw/Impress layout). On Draw/Impress, shape_get_tree is the shape tree — use page= here when you need to see the rendered page. Returns the picture itself, not a description. b64 is stripped from normal reads, so use this when you actually need to look. Pass at most one of image, selection, or page.
 
         Args:
-            image (optional): Name of the embedded graphic to fetch (from shape_get_tree on Draw/Impress, or document reads / image_list).
+            image (optional): Name of the embedded graphic to fetch (from shape_get_tree or image_list on Draw/Impress, or document reads / image_list).
             selection (optional): If true, fetch the currently selected image instead of naming one.
             page (optional): 0-based page/slide index (the user's page 2 is page=1). Renders that whole page layout as an image (Writer/Draw/Impress only).
             sheet_index (optional): Optional 0-based sheet index on Calc when fetching by image name (disambiguates duplicate names).
@@ -2524,7 +2524,7 @@ class _ShapeProxy:
             transparency (optional): Fill transparency in percent (0 opaque, 100 invisible).
             line_color (optional): Line border color.
             line_width (optional): Line width, 1/100 mm.
-            line_style (optional): Outline style: sets UNO LineStyle ('solid' or 'none'). 'none' sets LineStyle=NONE to remove the stroke/outline even when line_color or line_width is passed (which otherwise imply 'solid'; those properties may still be stored on the shape, but no outline is drawn). Touching fill-only polygons can still show thin anti-aliasing seams in LibreOffice; to close seams between adjacent faces, match line_color to fill_color with a thin line_width (e.g. 15-20). One of: solid, none.
+            line_style (optional): Outline style: sets UNO LineStyle ('solid' or 'none'). 'none' sets LineStyle=NONE to remove the stroke/outline even when line_color or line_width is passed (those properties may still be stored on the shape, but no outline is drawn). Without line_style, line_color and line_width turn on a solid outline only when the shape has none, leaving existing dashed outlines dashed. Touching fill-only polygons can still show thin anti-aliasing seams in LibreOffice; to close seams between adjacent faces, match line_color to fill_color with a thin line_width (e.g. 15-20). One of: solid, none.
             line_transparency (optional): Line transparency in percent (0 opaque, 100 invisible).
             line_start (optional): Arrowhead at the start of a line or connector ('none' clears). One of: none, arrow.
             line_end (optional): Arrowhead at the end of a line or connector ('none' clears). One of: none, arrow.

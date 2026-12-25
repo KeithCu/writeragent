@@ -17,6 +17,7 @@
 """Image insertion and gallery helpers for LibreOffice."""
 
 import base64
+import contextlib
 import hashlib
 import logging
 import os
@@ -629,7 +630,7 @@ def _calc_insert_cell(model: Any, page_index: int | None) -> tuple[Any, Any]:
     return sheet, cell
 
 
-def _ensure_drawpage_graphic_name(model: Any, image: Any, doc_type: str) -> None:
+def _ensure_drawpage_graphic_name(model: Any, image: Any, doc_type: str, *, lock_undo: bool = False) -> None:
     """Assign a document-unique ``Picture N`` name to an unnamed draw-page graphic.
 
     Draw/Impress leave ``GraphicObjectShape`` names empty for both linked and
@@ -640,16 +641,20 @@ def _ensure_drawpage_graphic_name(model: Any, image: Any, doc_type: str) -> None
     existing_name = visual_helpers.uno_read(lambda: image.getName().strip(), "")
     if existing_name:
         return
-    # Exclude the target shape itself: list_graphic_objects assigns fallback
-    # names to unnamed Draw/Impress shapes, which would otherwise reserve a slot
-    # for this image before it is named.
-    used = {name for name, obj in visual_helpers.list_graphic_objects(model, doc_type=doc_type) if name and obj != image}
-    index = 1
-    while f"Picture {index}" in used:
-        index += 1
-    name = f"Picture {index}"
-    if not visual_helpers.safe_try_method(image, "setName", name):
-        visual_helpers.safe_set_property(image, "Name", name)
+    # Read real names so the newly inserted unnamed shape does not reserve a fallback slot for itself.
+    used = {
+        real_name
+        for _name, obj in visual_helpers.list_graphic_objects(model, doc_type=doc_type)
+        if (real_name := visual_helpers.uno_read(lambda o=obj: o.getName().strip(), ""))
+    }
+    name, _idx = visual_helpers.next_picture_name(used)
+    # SvxDrawPage::add records no undo step, while SdrObject::SetName does
+    # (svx/source/svdraw/svdobj.cxx:753); lock undo on embedded slide inserts so
+    # naming does not leave an undo entry that only clears the name.
+    guard = visual_helpers.UndoLock(model) if lock_undo else contextlib.nullcontext()
+    with guard:
+        if not visual_helpers.safe_try_method(image, "setName", name):
+            visual_helpers.safe_set_property(image, "Name", name)
 
 
 def _insert_image_to_drawpage(
@@ -665,6 +670,8 @@ def _insert_image_to_drawpage(
     x_mm: int | float | None = None,
     y_mm: int | float | None = None,
 ) -> Any:
+    if inside in ("draw", "impress"):
+        visual_helpers.persist_draw_graphic_names(model, doc_type=inside)
     draw_page = visual_helpers.draw_page_for_insert(model, inside, page_index)
     # Capture the Calc target cell before .uno:InsertGraphic runs, so even if a
     # linked insert selects the new graphic, it anchors to the cell that was selected.
@@ -696,7 +703,7 @@ def _insert_image_to_drawpage(
     _apply_graphic_properties(image, width=width, height=height, title=title, description=description, anchor_type=None)
     if is_embedded:
         draw_page.add(image)
-    _ensure_drawpage_graphic_name(model, image, inside)
+    _ensure_drawpage_graphic_name(model, image, inside, lock_undo=is_embedded and inside in ("draw", "impress"))
     if calc_target is not None:
         sheet, cell = calc_target
         anchor_shape_at_cell(sheet, image, cell)
