@@ -93,6 +93,7 @@ class PlantedFault(Generic[SnapT, AllowT]):
     on_save_only: bool = False
     restore: Callable[[Any], None] | None = None
     in_undo: bool = False
+    expected_paths: tuple[str, ...] = ()
 
 
 def run_with_fault(

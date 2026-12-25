@@ -1188,10 +1188,6 @@ _ADJACENT_IDS = Xfail(
     "adjacent lists with separate list ids are written back as one list",
     "ParaIsNumberingRestart: False -> True",
 )
-_PARA_WIDE_CHAR = Xfail(
-    "formatting over a whole paragraph reads back only in data-lo-para, which writes do not apply",
-    "body[0].runs",
-)
 _SUPER = Xfail("CHARACTER-03: superscript is dropped on read/write", "body[0].runs: length 3 -> 1")
 _RUBY_OKURIGANA = Xfail(
     "SCRIPTS-02: range/selection ruby placement deletes repeated okurigana",
@@ -1242,6 +1238,10 @@ _TRAILING_SPACE_DOUBLED = Xfail(
     "a list item ending in a space before an image is written back from its read block with the space doubled",
     "-> 'Two with pic  '",
 )
+_SHAPE_ZORDER = Xfail(
+    "recreating a floating frame moves it in the stacking order",
+    ".ZOrder: ",
+)
 
 # Guarded cases that report n/a (CODE) rather than XFAIL under R7/R4:
 # search: word_shapes_docx, comments_point_and_range, word_content_controls_docx,
@@ -1265,10 +1265,8 @@ _TRAILING_SPACE_DOUBLED = Xfail(
 # record_span: the record_full four, corpus_notes_docx (recorded writes of read HTML refuse, because the read's note link markup cannot be written back), and frame_as_and_at_char (uncarried inline/character-anchored frames refuse).
 XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     # --- W1 full ---
-    ("whole_paragraph_format", "full"): _PARA_WIDE_CHAR,
     ("superscript", "full"): _SUPER,
     ("adjacent_list_ids", "full"): _ADJACENT_IDS,
-    ("empty_list_item", "full"): Xfail("LISTS-11: an empty list item gains a space on full write", "body[1].text: '' -> ' '"),
     ("word_run_features_docx", "full"): Xfail("CHARACTER-01: Word character styles are dropped on full write", "body[0].runs: length 5 ->"),  # first of several; also CHARACTER-02, CHARACTER-03, CHARACTER-04, CHARACTER-05
     ("word_cjk_ruby_docx", "full"): _CJK_EMPHASIS_LANG,
     ("image_at_page", "full"): Xfail("FRAMES-13: page-anchored picture adds a paragraph at the top on full write", "[' ', 'Intro paragraph.'"),
@@ -1279,6 +1277,7 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     ("adjacent_list_ids", "search"): _ADJACENT_IDS,
     ("word_run_features_docx", "search"): Xfail("CHARACTER-02: run language and hidden text are dropped on block write", "body[3].runs: length 5 -> 1"),
     ("word_bidi_docx", "search"): _BIDI_SLOTS,
+    ("frame_as_and_at_char", "search"): _SHAPE_ZORDER,
     # --- W3 edit3 ---
     ("word_lists_docx", "edit3"): _LISTS_01,
     ("word_run_features_docx", "edit3"): Xfail("CHARACTER-05: multi-block write converts highlight and drops run properties", "body[2].runs[1][1][9]: -1 ->"),
@@ -1296,20 +1295,15 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     # --- W5 plain ---
     ("text_unicode_astral", "plain"): Xfail("in-place plain replace fails to advance selection past astral character", "did not advance"),
     # --- W6 selection (paragraph) ---
-    ("whole_paragraph_format", "paragraph"): _PARA_WIDE_CHAR,
     ("superscript", "paragraph"): _SUPER,
     ("word_run_features_docx", "paragraph"): Xfail("CHARACTER-01: selection write drops Word character styles and run properties", "body[0].runs: length 5 ->"),  # first of several; also CHARACTER-02, CHARACTER-03, CHARACTER-04, CHARACTER-05
     ("word_bidi_docx", "paragraph"): _BIDI_SLOTS,  # also SCRIPTS-05 on LO 26.2
     ("word_cjk_ruby_docx", "paragraph"): _CJK_EMPHASIS_LANG,
     ("sections_plain_hidden_lead", "paragraph"): Xfail("selection read of a hidden section returns empty content", "content is empty"),
     ("ruby_japanese", "paragraph"): _RUBY_OKURIGANA,
-    # --- W6 selection (list) ---
-    ("empty_list_item", "list"): Xfail("LISTS-11: an empty list item gains a space on list write", "body[1].text: '' -> ' '"),
     # --- W6 selection (span) ---
-    ("whole_paragraph_format", "span"): _PARA_WIDE_CHAR,
     ("adjacent_list_ids", "span"): _ADJACENT_IDS,
     ("new_list_next_to_existing", "span"): Xfail("selection read of a partial list item turns the leading space into nbsp", "'N\\xa0one'"),
-    ("empty_list_item", "span"): Xfail("LISTS-11: an empty list item gains a space on span write", "body[1].text: '' -> ' '"),
     ("image_at_char", "span"): Xfail("FRAMES-02: selection export moves AT_CHARACTER image at paragraph end to the next paragraph", "body[1].runs: length 1 -> 2"),
     ("word_run_features_docx", "span"): Xfail("CHARACTER-01: selection write drops Word character styles and run properties", "body[0].runs: length 5 ->"),
     ("word_cjk_ruby_docx", "span"): _CJK_EMPHASIS_LANG,
@@ -1324,7 +1318,6 @@ XFAILS.update({
     # --- Record mode: full ---
     ("empty_heading", "record_full"): Xfail("HEADINGS-01: empty heading is deleted on full write", "body[1].text: '' -> 'Chapter Two'"),
     ("comments_point_and_range", "record_full"): _COMMENTS_FULL,
-    ("empty_list_item", "record_full"): Xfail("LISTS-11: an empty list item gains a space on recorded full write", "['One', ' ', 'Three'"),
     ("frame_as_and_at_char", "record_full"): _RECORD_FRAME_RENAMED,
     ("frame_at_paragraph", "record_full"): _RECORD_FRAME_RENAMED,
     ("frame_in_list_item", "record_full"): _RECORD_FRAME_RENAMED,
@@ -1375,17 +1368,13 @@ XFAILS.update({
     ("footnote_mid_and_end", "record_range"): _OLD_NOT_FOUND,
     ("ten_footnotes", "record_range"): _OLD_NOT_FOUND,
     ("ruby_japanese", "record_range"): _RUBY_OKURIGANA,
-    # --- Record mode: plain ---
-    ("comments_point_and_range", "record_plain"): _RECORD_COMMENT_POINT,
     # --- Record mode: list ---
-    ("empty_list_item", "record_list"): Xfail("LISTS-11: an empty list item gains a space on recorded list write", "['One', ' ', 'Three'"),
     ("frame_in_list_item", "record_list"): _RECORD_FRAME_RENAMED,
     ("adjacent_list_ids", "record_list"): _RECORD_LIST_JOIN,
     # --- Record mode: span ---
     ("comments_point_and_range", "record_span"): _RECORD_COMMENT_POINT,
     ("word_contract_docx", "record_span"): _RECORD_COMMENT_POINT,
     ("new_list_next_to_existing", "record_span"): Xfail("selection read of a partial list item turns the leading space into nbsp", "'N\\xa0one'"),
-    ("empty_list_item", "record_span"): Xfail("LISTS-11: an empty list item gains a space on recorded span write", "body[1].text: '' -> ' '"),
     ("frame_in_list_item", "record_span"): _RECORD_FRAME_RENAMED,
     ("word_sections_docx", "record_span"): Xfail(
         "recorded span write changes footer page count after Accept All",

@@ -881,7 +881,7 @@ def test_runner_setup_before_resets_save_baseline_and_opens_calc_visibly() -> No
         )
     assert [o.status for o in outcomes] == ["caught", "caught"]
 
-    # Default doc_opener passes hidden=False for Calc and hidden=True for Writer.
+    # Default doc_opener passes hidden=False for Calc and hidden=True, reuse=False for Writer.
     calc_suite = AppSuite(
         doc_type="calc",
         app=app,
@@ -891,11 +891,13 @@ def test_runner_setup_before_resets_save_baseline_and_opens_calc_visibly() -> No
         setup_before={"needs_setup": (("set_part", {"part": "header", "text": "prepared"}),)},
     )
     writer_suite = replace(calc_suite, doc_type="writer")
-    seen_hidden: list[tuple[str, bool]] = []
+    seen_args: list[tuple[str, bool, bool | None]] = []
 
     @contextlib.contextmanager
-    def fake_native_doc(_ctx: Any, *, doc_type: str, hidden: bool = True) -> Iterator[_FakeDoc]:
-        seen_hidden.append((doc_type, hidden))
+    def fake_native_doc(
+        _ctx: Any, *, doc_type: str, hidden: bool = True, reuse: bool | None = None
+    ) -> Iterator[_FakeDoc]:
+        seen_args.append((doc_type, hidden, reuse))
         yield doc
 
     with (
@@ -903,7 +905,7 @@ def test_runner_setup_before_resets_save_baseline_and_opens_calc_visibly() -> No
         patch("plugin.tests.testing_utils.TestingFactory.execute_tool", side_effect=_fake_execute_tool),
     ):
         assert run_clean_checks(None, [calc_suite, writer_suite]) == {"calc": [], "writer": []}
-    assert seen_hidden == [("calc", False), ("writer", True)]
+    assert seen_args == [("calc", False, None), ("writer", True, False)]
 
 
 @pytest.mark.parametrize("fault_name", ["undo_list_cleared", "lost_on_saving"])
