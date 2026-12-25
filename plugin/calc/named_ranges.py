@@ -33,7 +33,13 @@ from plugin.calc.base import CALC_SHEET_PREFIX_NOTE, ToolCalcRangeBase
 from plugin.calc.bridge import CalcBridge, NamedRangeHit, is_agent_visible_sheet
 from plugin.calc.calc_utils import range_args
 from plugin.calc.formula_dialect import make_cell_address, to_api
-from plugin.calc.manipulator import SheetRefs, confirm_or_refuse_delete, refs_to_named_range
+from plugin.calc.manipulator import (
+    SheetRefs,
+    check_editable,
+    confirm_or_refuse_delete,
+    refs_to_named_range,
+    unrewritable_refs_to_named_range,
+)
 from plugin.doc.compound_undo import UndoStepOrRollback
 from plugin.framework.errors import ToolExecutionError, make_tool_ok, name_miss_details, uno_read
 from plugin.framework.i18n import _
@@ -415,11 +421,68 @@ class NamedRangeEdit(ToolCalcRangeBase):
         if pos is not None:
             pending.append((nr.setReferencePosition, pos))
 
+        # ScNamedRangeObj::setName (sc/source/ui/unoobj/nameuno.cxx:199-227) preserves the
+        # ScRangeData TokenIndex (so other named ranges keep resolving), but SetNewRangeNames
+        # recompiles formula cells via PreprocessRangeNameUpdate + CompileHybridFormula, which
+        # turns uses of the old name into #NAME?. Snapshotting each using cell's or array's
+        # FormulaToken sequence before setName and writing it back via setTokens / setArrayTokens
+        # inside the same undo group keeps the TokenIndex bound to the renamed range.
+        scalar_writes: list[tuple[Any, Any]] = []
+        array_writes: list[tuple[Any, Any]] = []
+        if new_clean:
+            target_sheet_idx = int(sheet_obj.getRangeAddress().Sheet) if sheet_obj is not None else None
+            blockers = unrewritable_refs_to_named_range(doc, nr, target_sheet_idx)
+            if blockers:
+                listed = ", ".join(blockers[:5])
+                if len(blockers) > 5:
+                    listed += f", and {len(blockers) - 5} more"
+                return self._tool_error(
+                    f"Cannot rename '{old_name}' to '{new_clean}': it is used by {listed}, which cannot be updated automatically.",
+                    code="INVALID_PARAM",
+                )
+            used_cells, used_names = refs_to_named_range(doc, nr, target_sheet_idx, effective_scope)
+            if sheet_obj is None:
+                using_sheets = {s for s, _c, _r in used_cells} | {
+                    sc for sc, _nm in used_names if sc != "global"
+                }
+                sheets = doc.getSheets()
+                for s_name in sorted(using_sheets):
+                    if sheets.getByName(s_name).NamedRanges.hasByName(new_clean):
+                        return self._tool_error(
+                            f"Cannot rename '{old_name}' to '{new_clean}': sheet '{s_name}' already has a local named range '{new_clean}', which would shadow it.",
+                            code="INVALID_PARAM",
+                        )
+            if used_cells:
+                check_editable(doc)
+                sheets = doc.getSheets()
+                seen_arrays: set[tuple[str, int, int, int, int]] = set()
+                for s_name, col, row in used_cells:
+                    sh = sheets.getByName(s_name)
+                    cell = sh.getCellByPosition(col, row)
+                    if cell.getArrayFormula():
+                        cursor = sh.createCursorByRange(cell)
+                        cursor.collapseToCurrentArray()
+                        ra = cursor.getRangeAddress()
+                        box = (s_name, int(ra.StartColumn), int(ra.StartRow), int(ra.EndColumn), int(ra.EndRow))
+                        if box in seen_arrays:
+                            continue
+                        seen_arrays.add(box)
+                        arr_rng = sh.getCellRangeByPosition(*box[1:])
+                        check_editable(doc, cell_range=arr_rng)
+                        array_writes.append((arr_rng, arr_rng.getArrayTokens()))
+                    else:
+                        check_editable(doc, cell_range=cell)
+                        scalar_writes.append((cell, cell.getTokens()))
+
         with UndoStepOrRollback(doc, _("WriterAgent: Edit named range")):
             if new_clean:
                 nr.setName(new_clean)
             for setter, new in pending:
                 setter(new)
+            for cell, tokens in scalar_writes:
+                cell.setTokens(tokens)
+            for arr_rng, tokens in array_writes:
+                arr_rng.setArrayTokens(tokens)
 
         log.info("Named range edited: [%s] %s (new_name=%s)", effective_scope, name, new_name)
         return make_tool_ok(message=f"Named range '{new_clean or old_name}' updated successfully in scope '{effective_scope}'.")

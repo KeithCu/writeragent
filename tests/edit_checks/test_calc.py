@@ -257,3 +257,17 @@ def test_calc_differences_compares_conditional_formatting_by_cell() -> None:
     altered_rule = copy.deepcopy(split_after_undo)
     altered_rule["by_sheet"]["Sales"]["conditional"][1]["rules"][0]["formula1"] = "99"
     assert calc_differences(before, altered_rule, None) != []
+
+    # Overlapping fragments with the identical rule (rangelst.cxx:577 row-trim overlap) match too.
+    overlapping_after_undo = copy.deepcopy(before)
+    overlapping_after_undo["by_sheet"]["Sales"]["conditional"] = [
+        {"ranges": ["B3:B4"], "rules": [copy.deepcopy(rule)]},
+        {"ranges": ["B3"], "rules": [copy.deepcopy(rule)]},
+        {"ranges": ["B2:B3"], "rules": [copy.deepcopy(rule)]},
+    ]
+    assert calc_differences(before, overlapping_after_undo, None) == []
+
+    # An extra distinct rule on the overlap cell is still caught.
+    extra_rule = copy.deepcopy(overlapping_after_undo)
+    extra_rule["by_sheet"]["Sales"]["conditional"][2]["rules"].append({**rule, "formula1": "3", "style": "Bad"})
+    assert calc_differences(before, extra_rule, None) != []

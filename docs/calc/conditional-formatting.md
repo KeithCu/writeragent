@@ -88,8 +88,9 @@ File: [`plugin/calc/conditional.py`](../../plugin/calc/conditional.py).
 4. **Missing `ConditionalFormat` container**  
    - If `getPropertyValue("ConditionalFormat")` returns **`None`**, we **`createInstanceWithContext("com.sun.star.sheet.TableConditionalFormat", ctx)`** via the document’s component context (see **`_ensure_table_conditional_format`**). This avoids a rare first-rule failure on some paths.
 
-5. **`conditional_formatting_remove`**  
+5. **`conditional_formatting_remove` and Undo**  
    - Safer behavior when the container is missing or empty (clear is a no-op if there is nothing to clear).
+   - Both `conditional_formatting_add` and `conditional_formatting_remove` read `ConditionalFormat` first, then run `setPropertyToDefault("ConditionalFormat")`, mutate the entries, and write `ConditionalFormat` back inside `UndoStepOrRollback` (`_replace_conditional_format`). Because Calc's `SC_WID_UNO_CONDFMT` setter removes old rules without recording undo (and skips `ReplaceConditionalFormat` when cleared), the `setPropertyToDefault` reset records the prior rules for Ctrl+Z while the trailing write still updates `sheet.ConditionalFormats`.
 
 6. **Tests**  
    - UNO: [`tests/calc/test_calc_uno.py`](../../tests/calc/test_calc_uno.py) — `test_calc_conditional_formatting` covers **BETWEEN** and **DUPLICATE** behavior (operator labels exercised indirectly).

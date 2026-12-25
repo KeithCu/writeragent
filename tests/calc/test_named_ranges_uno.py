@@ -14,9 +14,12 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import execute_calc_tool as _execute_calc_tool, with_native_doc
+import uno
 from com.sun.star.table import CellAddress
+
+from plugin.doc.compound_undo import undo_titles
+from plugin.testing_runner import native_test
+from plugin.tests.testing_utils import TestingFactory, execute_calc_tool as _execute_calc_tool, with_native_doc
 
 
 @native_test
@@ -360,3 +363,124 @@ def test_delete_named_range_used_by_formula_requires_confirm_uno(ctx, doc):
                 sheet.NamedRanges.removeByName(name)
             if named_ranges.hasByName(name):
                 named_ranges.removeByName(name)
+
+
+@native_test
+def test_named_range_rename_updates_formulas_and_undoes_uno(ctx):
+    with TestingFactory.native_doc(ctx, doc_type="calc", hidden=False) as doc:
+        sheets = doc.getSheets()
+        sales = sheets.getByIndex(0)
+        sales.setName("Sales")
+        sheets.insertNewByName("Summary", 1)
+        sheets.insertNewByName("Costs", 2)
+        summary = sheets.getByName("Summary")
+        costs = sheets.getByName("Costs")
+
+        sales.getCellRangeByName("A1").setValue(5)
+        sales.getCellRangeByName("A2").setValue(7)
+        costs.getCellRangeByName("A1").setValue(100)
+
+        assert _execute_calc_tool(doc, ctx, "named_range_add", {"name": "Qty", "content": "$Sales.$A$1:$A$2"}).get("status") == "ok"
+        assert _execute_calc_tool(doc, ctx, "named_range_add", {"name": "DoubleQty", "content": "SUM(Qty)*2"}).get("status") == "ok"
+        assert _execute_calc_tool(doc, ctx, "named_range_add", {"name": "Qty", "content": "$Costs.$A$1", "scope": "Costs"}).get("status") == "ok"
+
+        sales.getCellRangeByName("B1").setFormula("=SUM(Qty)*2")
+        summary.getCellRangeByName("B1").setFormula("=SUM(Qty)*3")
+        sales.getCellRangeByName("C1:C2").setArrayFormula("=Qty*10")
+        sales.getCellRangeByName("D1").setFormula("=DoubleQty")
+        costs.getCellRangeByName("B1").setFormula("=Qty*2")
+        doc.calculateAll()
+
+        before = undo_titles(doc)
+        assert before is not None
+
+        res = _execute_calc_tool(doc, ctx, "named_range_edit", {"name": "Qty", "new_name": "Amount", "scope": "global"})
+        assert res.get("status") == "ok", res
+        doc.calculateAll()
+
+        after = undo_titles(doc)
+        assert after is not None
+        assert after[: len(after) - len(before)] == ("WriterAgent: Edit named range",)
+
+        assert doc.NamedRanges.hasByName("Amount") and not doc.NamedRanges.hasByName("Qty")
+        assert sales.getCellRangeByName("B1").getFormula() == "=SUM(Amount)*2"
+        assert sales.getCellRangeByName("B1").getValue() == 24.0
+        assert summary.getCellRangeByName("B1").getFormula() == "=SUM(Amount)*3"
+        assert summary.getCellRangeByName("B1").getValue() == 36.0
+        assert sales.getCellRangeByName("C1:C2").getArrayFormula() == "{=Amount*10}"
+        assert (sales.getCellRangeByName("C1").getValue(), sales.getCellRangeByName("C2").getValue()) == (50.0, 70.0)
+        assert "Amount" in doc.NamedRanges.getByName("DoubleQty").getContent()
+        assert sales.getCellRangeByName("D1").getValue() == 24.0
+        # Costs has its own sheet-local Qty, so Costs.B1 must stay untouched.
+        assert costs.getCellRangeByName("B1").getFormula() == "=Qty*2"
+        assert costs.getCellRangeByName("B1").getValue() == 200.0
+
+        doc.getUndoManager().undo()
+        doc.calculateAll()
+
+        assert doc.NamedRanges.hasByName("Qty") and not doc.NamedRanges.hasByName("Amount")
+        assert sales.getCellRangeByName("B1").getFormula() == "=SUM(Qty)*2"
+        assert sales.getCellRangeByName("B1").getValue() == 24.0
+        assert summary.getCellRangeByName("B1").getFormula() == "=SUM(Qty)*3"
+        assert summary.getCellRangeByName("B1").getValue() == 36.0
+        assert sales.getCellRangeByName("C1:C2").getArrayFormula() == "{=Qty*10}"
+        assert (sales.getCellRangeByName("C1").getValue(), sales.getCellRangeByName("C2").getValue()) == (50.0, 70.0)
+        assert "Qty" in doc.NamedRanges.getByName("DoubleQty").getContent()
+        assert sales.getCellRangeByName("D1").getValue() == 24.0
+        assert costs.getCellRangeByName("B1").getFormula() == "=Qty*2"
+        assert costs.getCellRangeByName("B1").getValue() == 200.0
+
+
+@native_test
+def test_named_range_rename_refuses_unrewritable_and_shadow_conflicts_uno(ctx):
+    with TestingFactory.native_doc(ctx, doc_type="calc", hidden=False) as doc:
+        sheets = doc.getSheets()
+        sales = sheets.getByIndex(0)
+        sales.setName("Sales")
+        sheets.insertNewByName("Summary", 1)
+        summary = sheets.getByName("Summary")
+
+        sales.getCellRangeByName("A1").setValue(5)
+        assert _execute_calc_tool(doc, ctx, "named_range_add", {"name": "Qty", "content": "$Sales.$A$1"}).get("status") == "ok"
+        summary.getCellRangeByName("B1").setFormula("=Qty*2")
+        doc.calculateAll()
+
+        # 1. Conditional format using Qty -> refused.
+        assert _execute_calc_tool(
+            doc,
+            ctx,
+            "conditional_formatting_add",
+            {"range": ["Sales.E1:E3"], "operator": "GREATER", "formula1": "Qty", "style": "Good"},
+        ).get("status") == "ok"
+        res_cf = _execute_calc_tool(doc, ctx, "named_range_edit", {"name": "Qty", "new_name": "Amount"})
+        assert res_cf.get("status") == "error" and res_cf.get("code") == "INVALID_PARAM", res_cf
+        assert "conditional format" in res_cf.get("message", "").lower()
+        assert doc.NamedRanges.hasByName("Qty") and not doc.NamedRanges.hasByName("Amount")
+
+        assert _execute_calc_tool(doc, ctx, "conditional_formatting_remove", {"range": ["Sales.E1:E3"]}).get("status") == "ok"
+
+        # 2. Data validation list using Qty -> refused.
+        f1 = sales.getCellRangeByName("F1")
+        val = f1.getPropertyValue("Validation")
+        val.setPropertyValue("Type", uno.Enum("com.sun.star.sheet.ValidationType", "LIST"))
+        val.setFormula1("Qty")
+        f1.setPropertyValue("Validation", val)
+        res_val = _execute_calc_tool(doc, ctx, "named_range_edit", {"name": "Qty", "new_name": "Amount"})
+        assert res_val.get("status") == "error" and res_val.get("code") == "INVALID_PARAM", res_val
+        assert "data validation" in res_val.get("message", "").lower()
+        assert doc.NamedRanges.hasByName("Qty")
+
+        val.setPropertyValue("Type", uno.Enum("com.sun.star.sheet.ValidationType", "ANY"))
+        f1.setPropertyValue("Validation", val)
+
+        # 3. Sheet using global Qty already has local Amount -> refused to prevent silent shadowing.
+        assert _execute_calc_tool(
+            doc,
+            ctx,
+            "named_range_add",
+            {"name": "Amount", "content": "$Summary.$A$1", "scope": "Summary"},
+        ).get("status") == "ok"
+        res_shadow = _execute_calc_tool(doc, ctx, "named_range_edit", {"name": "Qty", "new_name": "Amount", "scope": "global"})
+        assert res_shadow.get("status") == "error" and res_shadow.get("code") == "INVALID_PARAM", res_shadow
+        assert "shadow" in res_shadow.get("message", "").lower()
+        assert doc.NamedRanges.hasByName("Qty") and summary.getCellRangeByName("B1").getFormula() == "=Qty*2"

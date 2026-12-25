@@ -17,7 +17,7 @@
 
 import sys
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 import pytest
 
 from com.sun.star.uno import RuntimeException
@@ -623,3 +623,30 @@ def test_named_range_delete_refuses_when_formulas_break_until_confirm():
     assert shadow_refused["code"] == "REFS_WOULD_BREAK"
     assert shadow_refused["details"]["broken_cells"] == ["Sheet1.A1"]
     sheet1.NamedRanges.removeByName.assert_not_called()
+
+
+def test_edit_rename_refuses_unrewritable_uses_and_shadow_conflicts():
+    nr = _nr("Qty", "$Sales.$A$1")
+    sales = _sheet("Sales", {})
+    summary = _sheet("Summary", {"Amount": _nr("Amount", "$Summary.$A$1")})
+    ctx = _workbook("Sales", [sales, summary], {"Qty": nr})
+
+    with patch(
+        "plugin.calc.named_ranges.unrewritable_refs_to_named_range",
+        return_value=["conditional format on Sales.E1:E3"],
+    ):
+        res_cf = calc_tool("named_range_edit").execute_safe(ctx, name="Qty", new_name="Amount", scope="global")
+    assert res_cf["status"] == "error"
+    assert res_cf["code"] == "INVALID_PARAM"
+    assert "conditional format" in res_cf["message"]
+    nr.setName.assert_not_called()
+
+    with (
+        patch("plugin.calc.named_ranges.unrewritable_refs_to_named_range", return_value=[]),
+        patch("plugin.calc.named_ranges.refs_to_named_range", return_value=([("Summary", 1, 0)], [])),
+    ):
+        res_shadow = calc_tool("named_range_edit").execute_safe(ctx, name="Qty", new_name="Amount", scope="global")
+    assert res_shadow["status"] == "error"
+    assert res_shadow["code"] == "INVALID_PARAM"
+    assert "shadow" in res_shadow["message"]
+    nr.setName.assert_not_called()

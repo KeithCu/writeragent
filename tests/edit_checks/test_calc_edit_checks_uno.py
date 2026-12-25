@@ -63,34 +63,17 @@ _CALC_SAVE_ACTIONS = frozenset({
     "pivot_create_page_fields",
 })
 
-_COSTS_BORDER_LINES = tuple(
-    f"by_sheet.Costs.cells.{addr}.look.borders[" for addr in ("A2", "B2", "A3", "B3")
-)
-
 # Start of every diagnostic line each known failure may report.
 _KNOWN_FAILURE_LINES: dict[tuple[str, CheckName], tuple[str, ...]] = {
     ("write_over_2000_cells", "undo"): ("by_sheet.Costs.used:", "by_sheet.Costs.cells.", "by_sheet.Costs.row_heights:"),
     ("write_formatted_strings", "undo"): ("by_sheet.Sales.cells.E2.look.number_format:", "by_sheet.Sales.cells.E3.look.number_format:"),
-    ("insert_html_other_sheet", "neighbours"): ("active_sheet: 'Sales' -> 'Costs'",),
     ("insert_html_table", "save"): tuple(
         f"[{fmt}] by_sheet.Sales.cells.{addr}.look.CharFontName:"
         for fmt in (".ods", ".xlsx")
         for addr in ("J3", "K3", "J4", "K4")
     ),
-    ("set_borders_all", "undo"): _COSTS_BORDER_LINES,
     ("set_borders_all", "save"): tuple(
         f"[.xlsx] by_sheet.Costs.cells.{addr}.look.borders[" for addr in ("A2", "B2", "A3", "B3")
-    ),
-    ("set_borders_outline", "undo"): _COSTS_BORDER_LINES,
-    ("set_borders_inner", "undo"): _COSTS_BORDER_LINES,
-    ("set_borders_none", "undo"): _COSTS_BORDER_LINES,
-    ("cf_add_partial_overlap", "undo"): ("by_sheet.Sales.conditional",),
-    ("cf_remove_one", "undo"): ("by_sheet.Sales.conditional",),
-    ("cf_remove_all", "undo"): ("undo list is empty after edit",),
-    ("delete_row_refused", "refused"): ("active_sheet: 'Sales' -> 'Costs'",),
-    ("name_edit_rename", "neighbours"): (
-        "by_sheet.Sales.cells.E2.",
-        "by_sheet.Costs.cells.D1.",
     ),
     ("pivot_create_plain", "save"): ("[.xlsx] by_sheet.Summary.pivots.CostsPivot.fields",),
     ("pivot_create_page_fields", "save"): ("[.xlsx] by_sheet.Summary.pivots.SalesPagePivot.",),

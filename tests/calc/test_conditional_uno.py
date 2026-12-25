@@ -197,3 +197,77 @@ def test_conditional_formatting_refused_on_protected_sheet_uno(ctx, doc):
         assert len(rules) == 1, rules
     finally:
         sheet.unprotect("")
+
+
+@native_test
+@with_native_doc("calc")
+def test_conditional_formatting_undo_cases_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+
+    def _cell_rules(row: int) -> list[tuple[int, str, str]]:
+        cf = sheet.getCellByPosition(0, row).getPropertyValue("ConditionalFormat")
+        return [
+            (
+                int(cf.getByIndex(i).getConditionOperator()),
+                str(cf.getByIndex(i).getFormula1()),
+                str(cf.getByIndex(i).getStyleName()),
+            )
+            for i in range(cf.getCount())
+        ]
+
+    def _all_rules() -> dict[int, list[tuple[int, str, str]]]:
+        return {row: _cell_rules(row) for row in range(6)}
+
+    assert _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["A1:A6"], "operator": "GREATER", "formula1": "10", "style": "Good"},
+    ).get("status") == "ok"
+    assert _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["A1:A6"], "operator": "LESS", "formula1": "5", "style": "Bad"},
+    ).get("status") == "ok"
+
+    baseline = _all_rules()
+    assert all(len(rules) == 2 for rules in baseline.values()), baseline
+
+    # 1. Remove by rule_index and undo: both rules return on every cell.
+    res_rem_one = _execute_calc_tool(doc, ctx, "conditional_formatting_remove", {"range": ["A1:A6"], "rule_index": 0})
+    assert res_rem_one.get("status") == "ok", res_rem_one
+    assert all(len(_cell_rules(r)) == 1 for r in range(6))
+    doc.getUndoManager().undo()
+    assert _all_rules() == baseline
+
+    # 2. Clear all rules and undo: undo step exists and brings both rules back.
+    res_clear = _execute_calc_tool(doc, ctx, "conditional_formatting_remove", {"range": ["A1:A6"]})
+    assert res_clear.get("status") == "ok", res_clear
+    assert all(len(_cell_rules(r)) == 0 for r in range(6))
+    assert len(sheet.ConditionalFormats.getConditionalFormats()) == 0
+    doc.getUndoManager().undo()
+    assert _all_rules() == baseline
+
+    # 3. Add a rule on a sub-range A3:A4 and undo: A3:A4 keeps its original two rules.
+    res_sub = _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["A3:A4"], "operator": "EQUAL", "formula1": "7", "style": "Warning"},
+    )
+    assert res_sub.get("status") == "ok", res_sub
+    assert len(_cell_rules(2)) == 3 and len(_cell_rules(3)) == 3
+    doc.getUndoManager().undo()
+    assert _all_rules() == baseline
+
+    # Listing and adding on A1:A6 still see both rules even when Undo left split IDs.
+    res_list = _execute_calc_tool(doc, ctx, "conditional_formatting_list", {"range": ["A1:A6"]})
+    assert len(res_list.get("rules", [])) == 2, res_list
+    res_third = _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["A1:A6"], "operator": "EQUAL", "formula1": "9", "style": "Warning"},
+    )
+    assert res_third.get("status") == "ok" and res_third.get("rule_count") == 3, res_third

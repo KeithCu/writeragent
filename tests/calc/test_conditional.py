@@ -15,6 +15,7 @@ from com.sun.star.uno import RuntimeException
 
 from plugin.calc.conditional import _entry_to_dict
 from plugin.framework.tool import prepare_tool_call
+from plugin.tests.testing_utils import FakeUndoManager
 from tests.calc.tool_lookup import calc_tool
 
 
@@ -435,3 +436,36 @@ def test_conditional_formatting_protected_sheet_returns_cells_protected():
         assert res_rem["status"] == "error"
         assert res_rem["code"] == "CELLS_PROTECTED"
         cell_range.setPropertyValue.assert_not_called()
+
+
+def test_conditional_formatting_rolls_back_on_write_failure():
+    doc = MagicMock()
+    doc.isReadonly.return_value = False
+    fake_undo = FakeUndoManager()
+    doc.getUndoManager.return_value = fake_undo
+    cell_styles = MagicMock()
+    cell_styles.hasByName.return_value = True
+    doc.getStyleFamilies.return_value.getByName.return_value = cell_styles
+    ctx = SimpleNamespace(doc=doc)
+
+    bridge = MagicMock()
+    cell_range = MagicMock()
+    cell_range.getSpreadsheet.return_value.isProtected.return_value = False
+    cell_range.getRangeAddress.return_value = SimpleNamespace(Sheet=0, StartColumn=0, StartRow=0, EndColumn=0, EndRow=5)
+    formats = MagicMock()
+    formats.getCount.return_value = 2
+    cell_range.getPropertyValue.return_value = formats
+    cell_range.setPropertyValue.side_effect = RuntimeException("write failed", None)
+    bridge.resolve_range_or_address.return_value = cell_range
+
+    with patch("plugin.calc.conditional.CalcBridge", return_value=bridge):
+        res_add = calc_tool("conditional_formatting_add").execute_safe(
+            ctx, range=["A1:A6"], operator="GREATER", formula1="5", style="Result"
+        )
+        assert res_add["status"] == "error"
+        assert fake_undo.undone == 1
+        cell_range.setPropertyToDefault.assert_called_with("ConditionalFormat")
+
+        res_rem = calc_tool("conditional_formatting_remove").execute_safe(ctx, range=["A1:A6"], rule_index=0)
+        assert res_rem["status"] == "error"
+        assert fake_undo.undone == 2

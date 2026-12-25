@@ -1232,12 +1232,25 @@ def _expected_before(before: CalcSnap, allowed: Allowed) -> CalcSnap:
 
 
 def _conditional_by_cell(entries: Sequence[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
-    """Expand conditional-format range entries into a per-cell map ``cell_addr -> list[rule]``."""
+    """Expand conditional-format range entries into a per-cell map ``cell_addr -> list[rule]``.
+
+    Overlapping ``sheet.ConditionalFormats`` entries that carry the same rule
+    (such as fragments left by LibreOffice's ``handleOneRange`` typo in
+    ``sc/source/core/tool/rangelst.cxx:577``, ``nDeleteRow1+1`` instead of
+    ``nDeleteRow2+1``) do not duplicate that rule on the overlap cell, while
+    duplicate rules inside one entry stay distinct.
+    """
     by_cell: dict[str, list[dict[str, Any]]] = {}
     for item in entries:
         rules = item.get("rules", [])
         for addr in sorted(merged_addrs(item.get("ranges", []))):
-            by_cell.setdefault(addr, []).extend(rules)
+            cell_rules = by_cell.setdefault(addr, [])
+            if not cell_rules:
+                cell_rules.extend(rules)
+            else:
+                for rule in rules:
+                    if rule not in cell_rules:
+                        cell_rules.append(rule)
     return by_cell
 
 
