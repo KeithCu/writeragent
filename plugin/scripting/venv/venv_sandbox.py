@@ -1287,6 +1287,17 @@ def _with_fix_hint(message: str) -> tuple[str, str]:
     return f"{message.rstrip('.')} — {hint}", hint
 
 
+def _clean_up_failed_cell(executor: SandboxExecutor, prior_result: Any, deadline: float) -> None:
+    """Restore the pre-cell ``result`` and close the figures the cell left open."""
+    _restore_prior_result(executor, prior_result)
+    # Closing a figure can call a script's close_event callback.
+    try:
+        with executor.time_limited(_time_left(deadline)):
+            _close_open_figures()
+    except BaseException:
+        log.debug("venv_sandbox _close_open_figures failed during cell cleanup", exc_info=True)
+
+
 def _fail_cell(
     executor: SandboxExecutor,
     prior_result: Any,
@@ -1304,14 +1315,9 @@ def _fail_cell(
     ``compute_service`` may forward it; *include_traceback* is for local
     diagnostics only.
     """
-    _restore_prior_result(executor, prior_result)
-    # Closing a figure can invoke a script's close_event callback, and traceback.format_exc() can invoke its __str__.
-    try:
-        with executor.time_limited(_time_left(deadline)):
-            _close_open_figures()
-    except BaseException:
-        log.debug("venv_sandbox _close_open_figures failed during cell cleanup", exc_info=True)
+    _clean_up_failed_cell(executor, prior_result, deadline)
     if include_traceback:
+        # traceback.format_exc() can call the __str__ of a script's exception.
         try:
             with executor.time_limited(_time_left(deadline)):
                 out = error_result(code, message, stdout=stdout, with_traceback=True)
@@ -1351,8 +1357,10 @@ def _run_on_executor(
     def timed_out(exc: ExecutionTimeoutError) -> dict[str, Any]:
         # The engine names the seconds it was armed with, which is the rest of the request's limit.
         message = _timeout_message(timeout_sec)
-        # A script left on the fallback thread can still finish the assignment it was in after _fail_cell has restored ``result``.
-        executor.runner.when_drained(lambda: _restore_prior_result(executor, prior_result))
+        # A script left on the fallback thread can still finish the statement it was in after _fail_cell has cleaned up.
+        # That can store ``result`` or open figures. pyplot is shared by all sessions, so the next cell of any of them
+        # would return such a figure as its value. The cleanup therefore runs again once the script has ended.
+        executor.runner.when_drained(lambda: _clean_up_failed_cell(executor, prior_result, deadline))
         return _fail_cell(
             executor,
             prior_result,

@@ -98,6 +98,7 @@ class PlantedFault(Generic[SnapT, AllowT]):
     apply: Callable[[Any], None]
     on_save_only: bool = False
     restore: Callable[[Any], None] | None = None
+    in_undo: bool = False
 
 
 def run_with_fault(
@@ -143,6 +144,16 @@ def run_with_fault(
             )
 
     def faulty_exec(target_doc: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        if fault.in_undo:
+            # Damage inside the tool's undo step so undo restores it and only neighbours/landed can catch it.
+            um = target_doc.getUndoManager()
+            um.enterUndoContext("planted fault")
+            try:
+                res = real_exec(target_doc, *args, **kwargs)
+                fault.apply(target_doc)
+            finally:
+                um.leaveUndoContext()
+            return res
         res = real_exec(target_doc, *args, **kwargs)
         fault.apply(target_doc)
         return res
