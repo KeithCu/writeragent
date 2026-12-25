@@ -117,9 +117,18 @@ def test_clone_shape_colors_survive_pptx_roundtrip_uno(ctx: Any, doc: Any) -> No
         reloaded = desktop.loadComponentFromURL(url, "_blank", 0, (PropertyValue(Name="Hidden", Value=True),))
         try:
             rpage = reloaded.getDrawPages().getByIndex(0)
-            by_name = {rpage.getByIndex(i).Name: rpage.getByIndex(i) for i in range(rpage.getCount())}
-            assert by_name["ClonedColorBox"].getPropertyValue("FillColor") == 0xCC3300
-            assert by_name["ClonedColorBox"].getPropertyValue("LineColor") == 0x0055AA
+            # Fetch each shape once and hold the list alive: calling getByIndex(i)
+            # twice drops the first proxy, whose async URP ~SvxShape release can
+            # detach the second wrapper (svx/source/unodraw/unoshape.cxx:SvxShape::~SvxShape).
+            rshapes = [rpage.getByIndex(i) for i in range(rpage.getCount())]
+            by_name = {s.Name: s for s in rshapes}
+            cloned = by_name["ClonedColorBox"]
+            fill_color = cloned.getPropertyValue("FillColor")
+            line_color = cloned.getPropertyValue("LineColor")
+            assert fill_color == 0xCC3300, f"expected FillColor=0xCC3300, got {fill_color!r}"
+            assert line_color == 0x0055AA, f"expected LineColor=0x0055AA, got {line_color!r}"
         finally:
+            cloned = by_name = rshapes = rpage = None
             close_draw_family_doc(reloaded)
+            reloaded = None
             settle_after_draw_family_close()
