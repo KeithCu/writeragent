@@ -981,7 +981,8 @@ no shapes/comments). An invalid regex returns `code: INVALID_REGEX`: the pattern
 
 `apply_content` `dry_run=true` previews edit-reachable matches in `replaceable` plus shape/comment previews in
 `not_replaceable` (see `edit_reach_note` in the result). Replaceable body/table/frame rows include `occurrence`
-(0-based, the index to pass back); `not_replaceable` rows have no `occurrence`. `replaceable_count` is the
+(0-based, the index to pass back); `not_replaceable` rows have no `occurrence`. A row the edit would refuse carries
+the refusal code in `edit_refused`, checked in the edit's order (protection before another author's Format change). `replaceable_count` is the
 edit-path index space. An out-of-range `occurrence` returns `OCCURRENCE_OUT_OF_RANGE` with `replaceable` and
 `not_replaceable` in `details` so the caller can recover. Regex on the edit path uses the same INVALID_REGEX check.
 The preview validates parameters exactly as the edit does, so a call the edit would refuse (for example
