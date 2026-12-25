@@ -31,9 +31,9 @@ from com.sun.star.beans import PropertyValue
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_FRAME
 from plugin.calc.calc_utils import anchor_shape_at_cell, selection_top_left_cell
 from plugin.doc import visual_helpers
-from plugin.doc.compound_undo import WriterCompoundUndo
+from plugin.doc.compound_undo import UndoLock, WriterCompoundUndo
 from plugin.doc.text_helpers import clone_text_range
-from plugin.framework.errors import ToolExecutionError, best_effort
+from plugin.framework.errors import ToolExecutionError, best_effort, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import execute_dispatch, get_ctx
 from plugin.writer.record_changes import insert_recorded_content, is_recording_changes, record_changes
@@ -630,31 +630,53 @@ def _calc_insert_cell(model: Any, page_index: int | None) -> tuple[Any, Any]:
     return sheet, cell
 
 
-def _ensure_drawpage_graphic_name(model: Any, image: Any, doc_type: str, *, lock_undo: bool = False) -> None:
-    """Assign a document-unique ``Picture N`` name to an unnamed draw-page graphic.
+def _shape_names(shapes: Any) -> set[str]:
+    """Return the Names in *shapes* (a page or group), group members included.
 
-    Draw/Impress leave ``GraphicObjectShape`` names empty for both linked and
-    embedded inserts (``sd/source/ui/func/fuinsert.cxx:FuInsertGraphic::DoExecute``),
-    and UNO-created embedded Calc shapes also start with ``""``. Linked Calc
-    inserts already receive ``Picture N`` from LibreOffice and return early.
+    ``plugin.draw.tree.page_shape_names`` is not used because LibrePy ships this module without ``plugin/draw``.
     """
-    existing_name = visual_helpers.real_graphic_name(image)
-    if existing_name:
+    names: set[str] = set()
+    for i in range(shapes.getCount()):
+        shape = shapes.getByIndex(i)
+        names.add(shape.getName().strip())
+        if shape.supportsService("com.sun.star.drawing.GroupShape"):
+            names |= _shape_names(shape)
+    return names
+
+
+def _store_picture_names(model: Any, images: list[Any], *, lock_undo: bool) -> None:
+    """Store a document-unique ``Picture N`` name on each unnamed draw-page picture in *images*.
+
+    Draw/Impress leave ``GraphicObjectShape`` names empty for linked and embedded inserts
+    (``sd/source/ui/func/fuinsert.cxx:FuInsertGraphic::DoExecute``), and so do embedded Calc
+    inserts. Names of every shape on every page are reserved, group members included, because
+    shape tools address all of them by Name. ``SdrObject::SetName`` records an undo step
+    (``svx/source/svdraw/svdobj.cxx:753``); *lock_undo* keeps it off the stack.
+    """
+    unnamed = [image for image in images if not uno_read(lambda: image.getName().strip(), "")]
+    if not unnamed:
         return
-    # Read real names so the newly inserted unnamed shape does not reserve a fallback slot for itself.
-    used = {
-        real_name
-        for _name, obj in visual_helpers.list_graphic_objects(model, doc_type=doc_type)
-        if (real_name := visual_helpers.real_graphic_name(obj))
-    }
-    name, _idx = visual_helpers.next_picture_name(used)
-    # SvxDrawPage::add records no undo step, while SdrObject::SetName does
-    # (svx/source/svdraw/svdobj.cxx:753); lock undo on embedded slide inserts so
-    # naming does not leave an undo entry that only clears the name.
-    guard = visual_helpers.UndoLock(model) if lock_undo else contextlib.nullcontext()
-    with guard:
-        if not visual_helpers.safe_try_method(image, "setName", name):
-            visual_helpers.safe_set_property(image, "Name", name)
+    pages = model.getDrawPages()
+    used = {name for i in range(pages.getCount()) for name in _shape_names(pages.getByIndex(i))}
+    index = 1
+    with UndoLock(model) if lock_undo else contextlib.nullcontext():
+        for image in unnamed:
+            while f"Picture {index}" in used:
+                index += 1
+            image.setName(f"Picture {index}")
+            index += 1
+
+
+def name_listed_pictures(model: Any, images: list[Any]) -> None:
+    """Store names on the unnamed Draw/Impress pictures ``image_list`` is about to report.
+
+    A stored name keeps pointing at its picture when shapes or slides are later deleted,
+    grouped or reordered. The modified flag is put back so listing does not ask the user to save.
+    """
+    was_modified = model.isModified()
+    _store_picture_names(model, images, lock_undo=True)
+    if not was_modified:
+        model.setModified(False)
 
 
 def _insert_image_to_drawpage(
@@ -670,8 +692,6 @@ def _insert_image_to_drawpage(
     x_mm: int | float | None = None,
     y_mm: int | float | None = None,
 ) -> Any:
-    if inside in ("draw", "impress"):
-        visual_helpers.persist_draw_graphic_names(model, doc_type=inside)
     draw_page = visual_helpers.draw_page_for_insert(model, inside, page_index)
     # Capture the Calc target cell before .uno:InsertGraphic runs, so even if a
     # linked insert selects the new graphic, it anchors to the cell that was selected.
@@ -703,7 +723,7 @@ def _insert_image_to_drawpage(
     _apply_graphic_properties(image, width=width, height=height, title=title, description=description, anchor_type=None)
     if is_embedded:
         draw_page.add(image)
-    _ensure_drawpage_graphic_name(model, image, inside, lock_undo=is_embedded and inside in ("draw", "impress"))
+    _store_picture_names(model, [image], lock_undo=is_embedded and inside in ("draw", "impress"))
     if calc_target is not None:
         sheet, cell = calc_target
         anchor_shape_at_cell(sheet, image, cell)

@@ -367,36 +367,6 @@ def test_list_graphic_objects_reads_writer_graphic_collection():
     assert visual_helpers.get_graphic_object_by_name(doc, "Image 1") is graphic
 
 
-def test_list_graphic_objects_assigns_readonly_fallback_names_on_draw():
-    unnamed_a = FakeGraphicShape("")
-    unnamed_b = FakeGraphicShape("   ")
-    real_pic1 = FakeGraphicShape("Picture 1")
-
-    class Pages:
-        def __init__(self, pages):
-            self._pages = pages
-
-        def getCount(self):
-            return len(self._pages)
-
-        def getByIndex(self, i):
-            return self._pages[i]
-
-    doc = FakeDrawDoc(FakeDrawPage([unnamed_a, real_pic1]))
-    doc.getDrawPages = lambda: Pages([FakeDrawPage([unnamed_a, real_pic1]), FakeDrawPage([unnamed_b])])  # type: ignore[method-assign]
-
-    items = visual_helpers.list_graphic_objects(doc, doc_type="impress")
-    assert [(name, obj) for name, obj in items] == [
-        ("Picture 2", unnamed_a),
-        ("Picture 1", real_pic1),
-        ("Picture 3", unnamed_b),
-    ]
-    assert unnamed_a.getName() == ""
-    assert unnamed_b.getName() == "   "
-    assert visual_helpers.get_graphic_object_by_name(doc, "Picture 2", doc_type="impress") is unnamed_a
-    assert visual_helpers.get_graphic_object_by_name(doc, "Picture 3", doc_type="impress") is unnamed_b
-
-
 def test_list_graphic_objects_writer_adds_draw_page_pictures():
     class FakeFlyGraphic(FakePropertyObject):
         def __init__(self, name: str):

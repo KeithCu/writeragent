@@ -305,7 +305,6 @@ class TestWriterImageCursorConversion:
             patch.object(image_tools, "_dispatch_insert_linked_graphic") as dispatch,
             patch.object(image_tools, "_create_embedded_graphic", return_value=image),
             patch.object(image_tools, "_apply_graphic_properties"),
-            patch.object(image_tools.visual_helpers, "persist_draw_graphic_names"),
         ):
             res = image_tools._insert_image_to_drawpage(
                 ctx, model, "draw", "/home/user/file.png", 1000, 1000, "t", "d", page_index=1,
