@@ -9,14 +9,23 @@ from __future__ import annotations
 import random
 import re
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from plugin.framework.i18n import _
+from plugin.framework.uno_context import enum_has_more
 from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
-from tests.edit_checks.core import Action, App, Call
-from tests.writer.doc_builders import reloaded_as, reloaded_as_docx
+from tests.edit_checks.core import Action, App, Call, CheckName
+from tests.writer.doc_builders import (
+    add_comment,
+    body_elements,
+    body_paragraphs,
+    insert_named_table,
+    reloaded_as,
+    reloaded_as_docx,
+    seed_styled_body,
+)
 from tests.writer.roundtrip import (
     differences as roundtrip_differences,
     snapshot,
@@ -863,3 +872,182 @@ WRITER_ACTIONS: tuple[Action[WriterSnap, Allowed], ...] = (
     ADD_COMMENT,
     REFUSED_CALL,
 )
+
+# Known product failures keyed by (action, check) -> one-line reason.
+# Any listed entry that starts passing fails the suite until removed.
+WRITER_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
+    ("add_comment", "undo"): "comment_add inserts a range annotation without an undo group, leaving two undo steps",
+}
+
+
+def _wipe_fixture_residue(doc: Any, default_left_margin: int | None) -> None:
+    """Clear comments, footnotes, direct formatting, and page-margin drift before re-seeding *doc*."""
+    annotations: list[Any] = []
+    fenum = doc.getTextFields().createEnumeration()
+    while enum_has_more(fenum):
+        fld = fenum.nextElement()
+        if fld.supportsService("com.sun.star.text.textfield.Annotation"):
+            annotations.append(fld)
+    for fld in annotations:
+        fld.getAnchor().getText().removeTextContent(fld)
+
+    notes = doc.getFootnotes()
+    while notes.getCount() > 0:
+        notes.getByIndex(0).dispose()
+
+    text = doc.getText()
+    cur = text.createTextCursor()
+    cur.gotoStart(False)
+    cur.gotoEnd(True)
+    cur.setString("")
+    cur.setPropertyValue("NumberingStyleName", "")
+    cur.setPropertyToDefault("ParaBottomMargin")
+    cur.setPropertyToDefault("CharWeight")
+    cur.setPropertyToDefault("CharHeight")
+
+    page_style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    if default_left_margin is not None and int(page_style.getPropertyValue("LeftMargin")) != default_left_margin:
+        page_style.setPropertyValue("LeftMargin", default_left_margin)
+
+
+def build_writer_fixture(
+    doc: Any,
+    *,
+    with_header: bool = True,
+    default_left_margin: int | None = None,
+) -> None:
+    """Populate *doc* with a heading, styled paragraphs (one bold word), list, table, footnote, comment, and header."""
+    _wipe_fixture_residue(doc, default_left_margin)
+    seed_styled_body(
+        doc,
+        [
+            ("Heading 1", "Service Agreement"),
+            ("Text body", "The vendor delivers alpha hardware on schedule."),
+            ("Text body", "Payment terms follow standard billing."),
+            ("Text body", "Confidentiality survives termination of this contract."),
+            ("Standard", "First milestone deliverable"),
+            ("Standard", "Second milestone deliverable"),
+            ("Text body", "Signed by both parties."),
+        ],
+    )
+    paras = body_paragraphs(doc.getText())
+
+    # Bold "alpha" in paragraph 1.
+    bold_start = paras[1].getString().index("alpha")
+    bold_cur = doc.getText().createTextCursorByRange(paras[1].getStart())
+    bold_cur.goRight(bold_start, False)
+    bold_cur.goRight(len("alpha"), True)
+    bold_cur.setPropertyValue("CharWeight", 150.0)
+
+    # Footnote on paragraph 2.
+    footnote = doc.createInstance("com.sun.star.text.Footnote")
+    doc.getText().insertTextContent(paras[2].getEnd(), footnote, False)
+    footnote.getText().setString("Net thirty days from invoice.")
+
+    # Range comment on paragraph 3.
+    phrase = "survives termination"
+    comment_start = paras[3].getString().index(phrase)
+    comment_cur = doc.getText().createTextCursorByRange(paras[3].getStart())
+    comment_cur.goRight(comment_start, False)
+    comment_cur.goRight(len(phrase), True)
+    add_comment(doc, comment_cur, "Alice", "Check duration")
+
+    # Numbered list on paragraphs 4 and 5.
+    for list_para in (paras[4], paras[5]):
+        list_para.setPropertyValue("NumberingStyleName", "Numbering 123")
+
+    # Table before the closing paragraph.
+    closing_el = body_elements(doc.getText())[6]
+    insert_named_table(
+        doc,
+        "ScheduleTable",
+        2,
+        2,
+        {"A1": "Phase", "B1": "Status", "A2": "Design", "B2": "Pending"},
+        at=closing_el.getStart(),
+    )
+
+    page_style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    if with_header:
+        page_style.setPropertyValue("HeaderIsOn", True)
+        header_text = page_style.getPropertyValue("HeaderText")
+        header_text.setString("Project Header — Page ")
+        page_num = doc.createInstance("com.sun.star.text.textfield.PageNumber")
+        header_text.insertTextContent(header_text.getEnd(), page_num, False)
+    elif page_style.getPropertyValue("HeaderIsOn") is True:
+        page_style.setPropertyValue("HeaderIsOn", False)
+
+    doc.getUndoManager().clear()
+
+
+def make_writer_preparer(doc: Any) -> Callable[[], None]:
+    """Capture *doc*'s default page margin once and return a repeatable fixture resetter."""
+    std_page = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    default_left = int(std_page.getPropertyValue("LeftMargin"))
+    return lambda: build_writer_fixture(doc, default_left_margin=default_left)
+
+
+def sample_writer_snapshot() -> WriterSnap:
+    """Pure-Python Writer snapshot matching the fixture shape so unit tests can call actions without LibreOffice."""
+
+    def para(text: str, style: str = "Text body", *, list_label: str = "") -> dict[str, Any]:
+        return {
+            "text": text,
+            "ParaStyleName": style,
+            "NumberingStyleName": "Numbering 123" if list_label else "",
+            "NumberingLevel": 0 if list_label else None,
+            "ListLabelString": list_label,
+            "PageDescName": None,
+            "PageNumberOffset": None,
+            "runs": [("text", (), text)] if text else [],
+            "anchored": [],
+        }
+
+    table = {
+        "table_name": "ScheduleTable",
+        "rows": 2,
+        "cols": 2,
+        "cell_names": ("A1", "B1", "A2", "B2"),
+        "Width": 10000,
+        "HoriOrient": 6,
+        "RepeatHeadline": False,
+        "HeaderRowCount": 0,
+        "TableColumnSeparators": (),
+        "BreakType": "NONE",
+        "PageDescName": None,
+        "cells": [
+            (cname, {}, [para(txt, "Standard")])
+            for cname, txt in (("A1", "Phase"), ("B1", "Status"), ("A2", "Design"), ("B2", "Pending"))
+        ],
+    }
+    return {
+        "body": [
+            para("Service Agreement", "Heading 1"),
+            para("The vendor delivers alpha hardware on schedule."),
+            para("Payment terms follow standard billing."),
+            para("Confidentiality survives termination of this contract."),
+            para("First milestone deliverable", "Standard", list_label="1."),
+            para("Second milestone deliverable", "Standard", list_label="1."),
+            table,
+            para("Signed by both parties."),
+        ],
+        "first_page_style": "Standard",
+        "parts": {
+            "header": {
+                "on": {"Standard": True},
+                "regions": {"Standard/HeaderText": [para("Project Header — Page ", "Header")]},
+            },
+            "footer": {"on": {"Standard": False}, "regions": {}},
+            "page": {"first": ("Standard", None), "styles": {"Standard": {"LeftMargin": 2000}}},
+            "notes": [("Footnotes", "1", [para("Net thirty days from invoice.", "Footnote")])],
+            "comments": [("Alice", "Check duration", False, "survives termination", True)],
+            "bookmarks": {},
+            "sections": [],
+            "frames": [],
+            "graphics": [],
+            "embedded": [],
+            "shapes": (),
+            "indexes": 0,
+            "redlines": 0,
+        },
+    }

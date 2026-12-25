@@ -8,17 +8,18 @@ from __future__ import annotations
 
 import copy
 import random
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from plugin.framework.i18n import _
-from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory
 from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
-from tests.edit_checks.core import CheckName, Failure, check_edits
+from tests.edit_checks.core import Action, Call, CheckName, Failure, check_edits
 from tests.edit_checks.faults import PLANTED_FAULTS, run_with_fault
+from tests.edit_checks.generic_faults import GENERIC_FAULTS, run_generic_fault
+from tests.edit_checks.runner import classify_known_failures, registered_suites
 from tests.edit_checks.writer import (
     ADD_COMMENT,
     Allowed,
@@ -27,25 +28,17 @@ from tests.edit_checks.writer import (
     SET_TABLE_CELL,
     WRITER_ACTIONS,
     WRITER_APP,
+    WRITER_KNOWN_FAILURES,
+    WriterSnap,
+    build_writer_fixture,
     normalise_raw_snapshot,
     writer_differences,
     writer_save_differences,
     writer_undo_cleared,
 )
-from tests.writer.doc_builders import (
-    add_comment,
-    body_elements,
-    body_paragraphs,
-    insert_named_table,
-    seed_styled_body,
-)
 from tests.writer.roundtrip import differences as roundtrip_differences, visible
 
-# Known product failures keyed by (action, check) -> one-line reason.
-# Any listed entry that starts passing fails the suite until removed.
-KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
-    ("add_comment", "undo"): "comment_add inserts a range annotation without an undo group, leaving two undo steps",
-}
+KNOWN_FAILURES = WRITER_KNOWN_FAILURES
 
 _SEED = 7
 
@@ -59,134 +52,12 @@ class _BaselineResult:
     needs_rebuild: bool
 
 
-def classify_known_failures(
-    ran_actions: Sequence[str],
-    failures: Sequence[Failure],
-    known: Mapping[tuple[str, CheckName], str],
-) -> list[str]:
-    """Compare observed *failures* for *ran_actions* against *known*, flagging unexpected passes and failures."""
-    problems: list[str] = []
-    seen_keys: set[tuple[str, CheckName]] = set()
-    for failure in failures:
-        key = (failure.action, failure.check)
-        seen_keys.add(key)
-        if key not in known:
-            problems.append(f"{failure.action} [{failure.check}]: {failure.details}")
-
-    ran_set = set(ran_actions)
-    for key, why in known.items():
-        action_name, check_name = key
-        if action_name in ran_set and key not in seen_keys:
-            problems.append(f"{action_name} [{check_name}]: XPASS (remove known failure: {why})")
-    return problems
-
-
-def _wipe_fixture_residue(doc: Any, default_left_margin: int | None) -> None:
-    """Clear comments, footnotes, direct formatting, and page-margin drift before re-seeding *doc*."""
-    annotations: list[Any] = []
-    fenum = doc.getTextFields().createEnumeration()
-    while enum_has_more(fenum):
-        fld = fenum.nextElement()
-        if fld.supportsService("com.sun.star.text.textfield.Annotation"):
-            annotations.append(fld)
-    for fld in annotations:
-        fld.getAnchor().getText().removeTextContent(fld)
-
-    notes = doc.getFootnotes()
-    while notes.getCount() > 0:
-        notes.getByIndex(0).dispose()
-
-    text = doc.getText()
-    cur = text.createTextCursor()
-    cur.gotoStart(False)
-    cur.gotoEnd(True)
-    cur.setString("")
-    cur.setPropertyValue("NumberingStyleName", "")
-    cur.setPropertyToDefault("ParaBottomMargin")
-    cur.setPropertyToDefault("CharWeight")
-    cur.setPropertyToDefault("CharHeight")
-
-    page_style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
-    if default_left_margin is not None and int(page_style.getPropertyValue("LeftMargin")) != default_left_margin:
-        page_style.setPropertyValue("LeftMargin", default_left_margin)
-
-
-def _build_fixture_doc(
-    doc: Any,
-    *,
-    with_header: bool = True,
-    default_left_margin: int | None = None,
-) -> None:
-    """Populate *doc* with a heading, styled paragraphs (one bold word), list, table, footnote, comment, and header."""
-    _wipe_fixture_residue(doc, default_left_margin)
-    seed_styled_body(
-        doc,
-        [
-            ("Heading 1", "Service Agreement"),
-            ("Text body", "The vendor delivers alpha hardware on schedule."),
-            ("Text body", "Payment terms follow standard billing."),
-            ("Text body", "Confidentiality survives termination of this contract."),
-            ("Standard", "First milestone deliverable"),
-            ("Standard", "Second milestone deliverable"),
-            ("Text body", "Signed by both parties."),
-        ],
-    )
-    paras = body_paragraphs(doc.getText())
-
-    # Bold "alpha" in paragraph 1.
-    bold_start = paras[1].getString().index("alpha")
-    bold_cur = doc.getText().createTextCursorByRange(paras[1].getStart())
-    bold_cur.goRight(bold_start, False)
-    bold_cur.goRight(len("alpha"), True)
-    bold_cur.setPropertyValue("CharWeight", 150.0)
-
-    # Footnote on paragraph 2.
-    footnote = doc.createInstance("com.sun.star.text.Footnote")
-    doc.getText().insertTextContent(paras[2].getEnd(), footnote, False)
-    footnote.getText().setString("Net thirty days from invoice.")
-
-    # Range comment on paragraph 3.
-    phrase = "survives termination"
-    comment_start = paras[3].getString().index(phrase)
-    comment_cur = doc.getText().createTextCursorByRange(paras[3].getStart())
-    comment_cur.goRight(comment_start, False)
-    comment_cur.goRight(len(phrase), True)
-    add_comment(doc, comment_cur, "Alice", "Check duration")
-
-    # Numbered list on paragraphs 4 and 5.
-    for list_para in (paras[4], paras[5]):
-        list_para.setPropertyValue("NumberingStyleName", "Numbering 123")
-
-    # Table before the closing paragraph.
-    closing_el = body_elements(doc.getText())[6]
-    insert_named_table(
-        doc,
-        "ScheduleTable",
-        2,
-        2,
-        {"A1": "Phase", "B1": "Status", "A2": "Design", "B2": "Pending"},
-        at=closing_el.getStart(),
-    )
-
-    page_style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
-    if with_header:
-        page_style.setPropertyValue("HeaderIsOn", True)
-        header_text = page_style.getPropertyValue("HeaderText")
-        header_text.setString("Project Header — Page ")
-        page_num = doc.createInstance("com.sun.star.text.textfield.PageNumber")
-        header_text.insertTextContent(header_text.getEnd(), page_num, False)
-    elif page_style.getPropertyValue("HeaderIsOn") is True:
-        page_style.setPropertyValue("HeaderIsOn", False)
-
-    doc.getUndoManager().clear()
-
-
 _BASELINE_CACHE: dict[int, tuple[dict[str, Any], dict[str, list[str]]]] = {}
 
 
 def _ensure_baseline(ctx: Any, doc: Any, default_left: int) -> _BaselineResult:
     """Run all six starter actions once per UNO context, caching ``base_saved`` and per-action clean results."""
-    _build_fixture_doc(doc, default_left_margin=default_left)
+    build_writer_fixture(doc, default_left_margin=default_left)
     base_open = WRITER_APP.snapshot(doc)
     base_saved = WRITER_APP.save_snapshots(ctx, doc)
     all_failures: list[Failure] = []
@@ -196,7 +67,7 @@ def _ensure_baseline(ctx: Any, doc: Any, default_left: int) -> _BaselineResult:
 
     for action in WRITER_ACTIONS:
         if needs_rebuild:
-            _build_fixture_doc(doc, default_left_margin=default_left)
+            build_writer_fixture(doc, default_left_margin=default_left)
         else:
             doc.getUndoManager().clear()
         assert action.make(base_open, random.Random(_SEED)) is not None, (
@@ -244,7 +115,7 @@ def test_planted_faults_uno(ctx: Any) -> None:
             needs_rebuild = baseline.needs_rebuild
         else:
             base_saved, clean_problems_by_action = cached
-            _build_fixture_doc(doc, default_left_margin=default_left)
+            build_writer_fixture(doc, default_left_margin=default_left)
             needs_rebuild = False
 
         fault_problems: list[str] = []
@@ -255,7 +126,7 @@ def test_planted_faults_uno(ctx: Any) -> None:
                 continue
 
             if needs_rebuild:
-                _build_fixture_doc(doc, default_left_margin=default_left)
+                build_writer_fixture(doc, default_left_margin=default_left)
             else:
                 doc.getUndoManager().clear()
             failures = run_with_fault(
@@ -280,7 +151,7 @@ def test_planted_faults_uno(ctx: Any) -> None:
 def test_header_enable_resets_undo_baseline_uno(ctx: Any) -> None:
     """Switching a header on clears LibreOffice undo; the tool warns and undo checks resume after it."""
     with TestingFactory.native_doc(ctx, doc_type="writer") as doc:
-        _build_fixture_doc(doc, with_header=False)
+        build_writer_fixture(doc, with_header=False)
         failures = check_edits(
             ctx,
             doc,
@@ -289,6 +160,90 @@ def test_header_enable_resets_undo_baseline_uno(ctx: Any) -> None:
             seed=_SEED,
         )
     assert failures == [], failures
+
+
+def _make_add_two_paragraphs(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
+    """Multi-part Writer action used as a smoke fallback until WRITER_ACTIONS includes a multi-part edit."""
+    candidates = [
+        (idx, block["text"])
+        for idx, block in enumerate(view["body"])
+        if "cells" not in block and block["text"] and "\x00" not in block["text"] and not block["ListLabelString"]
+    ]
+    if not candidates:
+        return None
+    target_idx, anchor_text = rng.choice(candidates)
+    first_text = f"Inserted part one {rng.randrange(1000, 9999)}."
+    second_text = f"Inserted part two {rng.randrange(1000, 9999)}."
+
+    def landed(before: WriterSnap, after: WriterSnap) -> bool:
+        return (
+            len(after["body"]) == len(before["body"]) + 2
+            and after["body"][target_idx + 1]["text"] == first_text
+            and after["body"][target_idx + 2]["text"] == second_text
+        )
+
+    return Call(
+        args={
+            "target": "search",
+            "position": "after",
+            "old_content": anchor_text,
+            "content": f"<p>{first_text}</p><p>{second_text}</p>",
+        },
+        allowed=Allowed(added=2),
+        landed=landed,
+    )
+
+
+_ADD_TWO_PARAGRAPHS = Action("add_two_paragraphs", "apply_content", "text", _make_add_two_paragraphs)
+
+
+@native_test(timeout=60)
+def test_generic_faults_smoke_uno(ctx: Any) -> None:
+    """CI smoke check: run one planted generic fault of each of the 8 kinds on one action per registered app."""
+    problems: list[str] = []
+    for suite in registered_suites():
+        with TestingFactory.native_doc(ctx, doc_type=suite.doc_type) as doc:
+            prepare = suite.make_preparer(doc)
+            prepare()
+            base_open = suite.app.snapshot(doc)
+            base_saved = suite.app.save_snapshots(ctx, doc)
+            needs_rebuild = False
+
+            extra_actions: tuple[Action[Any, Any], ...] = (_ADD_TWO_PARAGRAPHS,) if suite.doc_type == "writer" else ()
+            candidates = (*suite.actions, *extra_actions)
+
+            for fault in GENERIC_FAULTS:
+                ran_applicable = False
+                for action in candidates:
+                    if any((action.name, check) in suite.known_failures for check in fault.caught_by):
+                        continue
+                    if needs_rebuild:
+                        prepare()
+                    else:
+                        doc.getUndoManager().clear()
+                    outcome = run_generic_fault(
+                        ctx,
+                        doc,
+                        suite.app,
+                        action,
+                        fault,
+                        seed=_SEED,
+                        initial_saved=base_saved,
+                    )
+                    needs_rebuild = (
+                        any(f.check in ("undo", "refused") for f in outcome.failures)
+                        or bool(suite.app.differences(base_open, suite.app.snapshot(doc), None))
+                    )
+                    if outcome.status == "inapplicable":
+                        continue
+                    ran_applicable = True
+                    if outcome.status != "caught":
+                        problems.append(f"{suite.doc_type} / {action.name} / {fault.name}: {outcome.reason}")
+                    break
+                if not ran_applicable:
+                    problems.append(f"{suite.doc_type} / {fault.name}: no applicable action found")
+
+    assert not problems, "generic fault smoke failures:\n" + "\n".join(problems)
 
 
 @native_test

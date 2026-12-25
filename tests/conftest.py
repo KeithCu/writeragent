@@ -699,6 +699,8 @@ class MockCellAddress:
 
 
 setattr(table, "CellAddress", MockCellAddress)
+setattr(table, "BorderLine", MockBase)
+setattr(table, "BorderLine2", MockBase)
 setattr(table, "BorderLineStyle", MockBase)
 setattr(table, "CellRangeAddress", MockBase)
 setattr(table, "TableSortField", MockBase)
@@ -733,6 +735,7 @@ setattr(lang, "XServiceDisplayName", MockXServiceDisplayName)
 setattr(lang, "XServiceInfo", MockXServiceInfo)
 setattr(lang, "XServiceName", MockXServiceName)
 setattr(lang, "XInitialization", MockBase)
+setattr(lang, "Locale", MockBase)
 
 uno_mod = _create_mock_module("com.sun.star.uno")
 container = _create_mock_module("com.sun.star.container")
@@ -864,7 +867,9 @@ setattr(document, "ChangedByOthersRequest", MockChangedByOthersRequest)
 setattr(document, "LockedOnSavingRequest", MockLockedOnSavingRequest)
 setattr(document, "OwnLockOnDocumentRequest", MockOwnLockOnDocumentRequest)
 setattr(document, "XUndoAction", MockXUndoAction)
-_create_mock_module("com.sun.star.style")
+_style = _create_mock_module("com.sun.star.style")
+setattr(_style, "LineSpacing", MockBase)
+setattr(_style, "TabStop", MockBase)
 # Real UNO values: page.py imports these at load and writes them into mocked properties.
 setattr(_create_mock_module("com.sun.star.style.BreakType"), "PAGE_BEFORE", 4)
 _page_style_layout = _create_mock_module("com.sun.star.style.PageStyleLayout")
