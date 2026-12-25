@@ -10,6 +10,7 @@ import re
 from typing import Any
 
 import uno
+from com.sun.star.text import GraphicCrop
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 
 from plugin.doc.compound_undo import UndoLock
@@ -290,6 +291,128 @@ def fault_refused_changed_document(doc: Any) -> None:
     doc.getText().insertString(para.getEnd(), " leaked", False)
 
 
+def fault_page_style_sharing(doc: Any) -> None:
+    """A page style's header-sharing switch and header distance change."""
+    style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    style.setPropertyValue("FirstIsShared", False)
+    style.setPropertyValue("HeaderBodyDistance", int(style.getPropertyValue("HeaderBodyDistance") or 0) + 300)
+
+
+def fault_table_margin_and_keep(doc: Any) -> None:
+    """A table's margin and keep-together rule change."""
+    with UndoLock(doc, hide=True):
+        table = doc.getTextTables().getByIndex(0)
+        table.setPropertyValue("TopMargin", int(table.getPropertyValue("TopMargin") or 0) + 350)
+        table.setPropertyValue("KeepTogether", not bool(table.getPropertyValue("KeepTogether")))
+
+
+def fault_table_row_height_and_split(doc: Any) -> None:
+    """A table row's height and split flag change."""
+    with UndoLock(doc, hide=True):
+        row = doc.getTextTables().getByIndex(0).getRows().getByIndex(0)
+        row.setPropertyValue("IsAutoHeight", False)
+        row.setPropertyValue("Height", int(row.getPropertyValue("Height") or 0) + 600)
+        row.setPropertyValue("IsSplitAllowed", not bool(row.getPropertyValue("IsSplitAllowed")))
+
+
+def fault_shape_rotation_and_fill(doc: Any) -> None:
+    """A drawing shape's rotation and fill color change."""
+    with UndoLock(doc, hide=True):
+        page = doc.getDrawPage()
+        for idx in range(page.getCount()):
+            shp = page.getByIndex(idx)
+            if shp.getShapeType() != "FrameShape":
+                shp.setPropertyValue("RotateAngle", int(shp.getPropertyValue("RotateAngle") or 0) + 4500)
+                shp.setPropertyValue("FillColor", 0x336699)
+                return
+    raise AssertionError("no drawing shape found")
+
+
+def fault_chart_title_and_data(doc: Any) -> None:
+    """An embedded chart's title, data, and alt text change."""
+    with UndoLock(doc, hide=True):
+        embeds = doc.getEmbeddedObjects()
+        for name in embeds.getElementNames():
+            emb = embeds.getByName(name)
+            if str(emb.getPropertyValue("CLSID") or "").upper() == "12DCAE26-281F-416F-A234-C3086127382E":
+                emb.setPropertyValue("Description", "Altered chart alt text")
+                chart_doc = emb.getEmbeddedObject()
+                chart_doc.setPropertyValue("HasMainTitle", True)
+                chart_doc.getTitle().String = "Altered Chart Title"
+                chart_doc.getData().setData(((99.0, 88.0), (77.0, 66.0)))
+                return
+    raise AssertionError("no embedded chart found")
+
+
+def fault_picture_crop_and_alt(doc: Any) -> None:
+    """A picture's crop and alt-text description change."""
+    with UndoLock(doc, hide=True):
+        pic = doc.getGraphicObjects().getByIndex(0)
+        crop = GraphicCrop()
+        crop.Left = 200
+        pic.setPropertyValue("GraphicCrop", crop)
+        pic.setPropertyValue("Description", "Altered picture description")
+
+
+def fault_frame_protection_and_bg(doc: Any) -> None:
+    """A frame's protection flag and background color change."""
+    with UndoLock(doc, hide=True):
+        frame = doc.getTextFrames().getByIndex(0)
+        frame.setPropertyValue("PositionProtected", not bool(frame.getPropertyValue("PositionProtected")))
+        frame.setPropertyValue("BackColor", 0xCCFFCC)
+
+
+def fault_section_indent_and_condition(doc: Any) -> None:
+    """A section's indent and hide condition change."""
+    with UndoLock(doc, hide=True):
+        sec = doc.getTextSections().getByIndex(0)
+        sec.setPropertyValue("SectionLeftMargin", int(sec.getPropertyValue("SectionLeftMargin") or 0) + 400)
+        sec.setPropertyValue("Condition", "1 == 0")
+
+
+def fault_note_settings_prefix(doc: Any) -> None:
+    """Footnote settings prefix changes."""
+    with UndoLock(doc, hide=True):
+        settings = doc.getFootnoteSettings()
+        settings.setPropertyValue("Prefix", "[")
+
+
+def fault_comment_resolved_and_parent(doc: Any) -> None:
+    """A comment's resolved flag toggles and a reply points to a different parent comment."""
+    with UndoLock(doc, hide=True):
+        anns: list[Any] = []
+        fenum = doc.getTextFields().createEnumeration()
+        while enum_has_more(fenum):
+            fld = fenum.nextElement()
+            if fld.supportsService("com.sun.star.text.textfield.Annotation"):
+                anns.append(fld)
+        reply = next((a for a in anns if a.getPropertyValue("ParentName")), None)
+        if reply is None:
+            raise AssertionError("no reply comment found")
+        old_parent = reply.getPropertyValue("ParentName")
+        other_parent = next(
+            (a for a in anns if not a.getPropertyValue("ParentName") and a.getPropertyValue("Name") != old_parent),
+            None,
+        )
+        if other_parent is None:
+            raise AssertionError("no second parent comment found")
+        reply.setPropertyValue("Resolved", not bool(reply.getPropertyValue("Resolved")))
+        reply.setPropertyValue("ParentName", other_parent.getPropertyValue("Name"))
+
+
+def fault_unused_style_definition(doc: Any) -> None:
+    """An unused paragraph style's font size changes."""
+    style = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("UnusedStyle")
+    style.setPropertyValue("CharHeight", float(style.getPropertyValue("CharHeight")) + 4.0)
+
+
+def fault_document_properties(doc: Any) -> None:
+    """Document title and custom property change."""
+    dp = doc.getDocumentProperties()
+    dp.Title = "Altered Document Title"
+    dp.getUserDefinedProperties().setPropertyValue("ClientCode", "ALT-999")
+
+
 FAULT_BOOKMARK_LOST = PlantedFault("bookmark_lost", frozenset({"neighbours"}), REPLACE_WORD, fault_bookmark_lost)
 FAULT_HEADER_PICTURE_LOST = PlantedFault(
     "header_picture_lost", frozenset({"neighbours"}), REPLACE_WORD, fault_header_picture_lost
@@ -330,4 +453,92 @@ PLANTED_FAULTS: tuple[PlantedFault[WriterSnap, Allowed], ...] = (
     PlantedFault("undo_cleared", frozenset({"undo"}), REPLACE_WORD, fault_undo_cleared),
     PlantedFault("two_undo_steps", frozenset({"undo"}), REPLACE_WORD, fault_two_undo_steps),
     PlantedFault("refused_changed_doc", frozenset({"refused"}), REFUSED_CALL, fault_refused_changed_document),
+)
+
+# One planted fault per expanded Writer snapshot property group; each must be caught by ``neighbours``.
+SNAPSHOT_PROPERTY_FAULTS: tuple[PlantedFault[WriterSnap, Allowed], ...] = (
+    PlantedFault(
+        "page_style_sharing",
+        frozenset({"neighbours"}),
+        REPLACE_WORD,
+        fault_page_style_sharing,
+        expected_paths=("header.props.Standard.FirstIsShared", "header.props.Standard.HeaderBodyDistance"),
+    ),
+    PlantedFault(
+        "table_margin_and_keep",
+        frozenset({"neighbours"}),
+        REPLACE_WORD,
+        fault_table_margin_and_keep,
+        expected_paths=(".TopMargin", ".KeepTogether"),
+    ),
+    PlantedFault(
+        "table_row_height_and_split",
+        frozenset({"neighbours"}),
+        REPLACE_WORD,
+        fault_table_row_height_and_split,
+        expected_paths=(".row_props[0].Height", ".row_props[0].IsAutoHeight", ".row_props[0].IsSplitAllowed"),
+    ),
+    PlantedFault(
+        "shape_rotation_and_fill",
+        frozenset({"neighbours"}),
+        REPLACE_WORD,
+        fault_shape_rotation_and_fill,
+        expected_paths=("shapes[", ".RotateAngle", ".FillColor"),
+    ),
+    PlantedFault(
+        "chart_title_and_data",
+        frozenset({"neighbours"}),
+        REPLACE_WORD,
+        fault_chart_title_and_data,
+        expected_paths=("embedded[", ".Description", ".titles.main", ".values"),
+    ),
+    PlantedFault(
+        "picture_crop_and_alt",
+        frozenset({"neighbours"}),
+        REPLACE_WORD,
+        fault_picture_crop_and_alt,
+        expected_paths=("graphics[", ".GraphicCrop", ".Description"),
+    ),
+    PlantedFault(
+        "frame_protection_and_bg",
+        frozenset({"neighbours"}),
+        REPLACE_WORD,
+        fault_frame_protection_and_bg,
+        expected_paths=("frames[", ".PositionProtected", ".BackColor"),
+    ),
+    PlantedFault(
+        "section_indent_and_condition",
+        frozenset({"neighbours"}),
+        REPLACE_WORD,
+        fault_section_indent_and_condition,
+        expected_paths=("sections[0].SectionLeftMargin", "sections[0].Condition"),
+    ),
+    PlantedFault(
+        "note_settings_prefix",
+        frozenset({"neighbours"}),
+        REPLACE_WORD,
+        fault_note_settings_prefix,
+        expected_paths=("note_settings.footnote.Prefix",),
+    ),
+    PlantedFault(
+        "comment_resolved_and_parent",
+        frozenset({"neighbours"}),
+        REPLACE_WORD,
+        fault_comment_resolved_and_parent,
+        expected_paths=("comments[", "Parent two", "True"),
+    ),
+    PlantedFault(
+        "unused_style_definition",
+        frozenset({"neighbours"}),
+        REPLACE_WORD,
+        fault_unused_style_definition,
+        expected_paths=("styles.ParagraphStyles.UnusedStyle.CharHeight",),
+    ),
+    PlantedFault(
+        "document_properties",
+        frozenset({"neighbours"}),
+        REPLACE_WORD,
+        fault_document_properties,
+        expected_paths=("document.Title", "document.custom.ClientCode"),
+    ),
 )

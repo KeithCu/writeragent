@@ -60,3 +60,26 @@ def test_split_rejects_extra_column_and_lost_text() -> None:
     table["cols"] = 3
     table["cell_names"] = tuple(c[0] for c in table["cells"])
     assert call.landed(before, after) is False
+
+
+def test_insert_row_rejects_unmoved_formula_reference() -> None:
+    before = sample_writer_snapshot()
+    call = ACTIONS_BY_NAME["insert a row at the start"].make(before, random.Random(3))
+    assert call is not None
+    after = copy.deepcopy(before)
+    table_idx = next(i for i, b in enumerate(after["body"]) if b.get("table_name") == "CalcTable")
+    table = after["body"][table_idx]
+    empty = copy.deepcopy(table["cells"][0][2][0])
+    empty["text"] = ""
+    empty["runs"] = []
+    new_cells = [(f"{chr(ord('A') + c)}1", {}, [copy.deepcopy(empty)]) for c in range(3)]
+    shifted = []
+    for cname, props, els in table["cells"]:
+        row = int(cname[1:]) + 1
+        shifted.append((f"{cname[0]}{row}", props, els))
+    table["cells"] = new_cells + shifted
+    table["rows"] = 4
+    table["cell_names"] = tuple(c[0] for c in table["cells"])
+    table["row_props"] = [dict(table["row_props"][0])] + [dict(p) for p in table["row_props"]]
+    # Formula still names B2/C2 after the insert, so the follow check must fail.
+    assert call.landed(before, after) is False

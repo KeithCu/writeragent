@@ -65,3 +65,36 @@ def test_create_style_rejects_missing_weight_and_recolored_heading() -> None:
     }
     after["body"][1]["ParaStyleName"] = "Standard"
     assert call.landed(before, after) is False
+
+
+def test_import_missing_rejects_overwritten_heading() -> None:
+    before = sample_writer_snapshot()
+    call = ACTIONS_BY_NAME["import only missing styles"].make(before, random.Random(3))
+    assert call is not None
+    after = copy.deepcopy(before)
+    after["parts"]["styles"]["ParagraphStyles"]["AgentImported"] = {"CharWeight": 150.0}
+    after["parts"]["styles"]["ParagraphStyles"]["Heading 3"] = {
+        **before["parts"]["styles"]["ParagraphStyles"]["Heading 3"],
+        "CharColor": 0xFF0000,
+    }
+    assert call.landed(before, after) is False
+
+
+def test_reset_direct_formatting_rejects_colour_cleared_too() -> None:
+    before = sample_writer_snapshot()
+    crimson = next(b for b in before["body"] if "cells" not in b and "crimson" in b["text"])
+    crimson["runs"] = [
+        ("text", (), crimson["text"].split("crimson", 1)[0]),
+        ("text", (("CharColor", 0xC00000), ("CharWeight", 150.0)), "crimson"),
+        ("text", (), crimson["text"].split("crimson", 1)[1]),
+    ]
+    call = ACTIONS_BY_NAME["reset direct formatting"].make(before, random.Random(3))
+    assert call is not None
+    after = copy.deepcopy(before)
+    target = next(b for b in after["body"] if "cells" not in b and "crimson" in b["text"])
+    target["runs"] = [
+        ("text", (), target["text"].split("crimson", 1)[0]),
+        ("text", (("CharWeight", 100.0),), "crimson"),
+        ("text", (), target["text"].split("crimson", 1)[1]),
+    ]
+    assert call.landed(before, after) is False

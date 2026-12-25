@@ -14,8 +14,9 @@ from tests.edit_checks.core import Action, Call
 from tests.edit_checks.writer_helpers import (
     body_unchanged_except,
     comparable_block,
+    expected_formatted_runs,
+    para_unchanged_except,
     plain_unique_paragraphs,
-    run_look,
     select_phrase,
     style_users,
     unique_word_candidates,
@@ -91,9 +92,28 @@ def _apply_para(
             if not _text_unchanged(before, after):
                 return False
             if target == "full_document":
-                return all(
-                    "cells" in block or block.get("ParaStyleName") == style for block in after["body"]
-                )
+                if len(before["body"]) != len(after["body"]):
+                    return False
+                for b_block, a_block in zip(before["body"], after["body"]):
+                    if "cells" in b_block:
+                        if comparable_block(b_block) != comparable_block(a_block):
+                            return False
+                        continue
+                    if a_block.get("ParaStyleName") != style:
+                        return False
+                    for key in ("text", "NumberingStyleName", "NumberingLevel", "ListLabelString", "BreakType"):
+                        if b_block.get(key) != a_block.get(key):
+                            return False
+                    for prop in ("HyperLinkURL", "CharColor"):
+                        before_marked = [
+                            (r[2], dict(r[1])[prop]) for r in b_block["runs"] if r[0] == "text" and prop in dict(r[1])
+                        ]
+                        after_marked = [
+                            (r[2], dict(r[1])[prop]) for r in a_block["runs"] if r[0] == "text" and prop in dict(r[1])
+                        ]
+                        if before_marked != after_marked:
+                            return False
+                return True
             if _style_of(after, idx) != style:
                 return False
             if after["body"][idx]["text"] != before["body"][idx]["text"]:
@@ -204,13 +224,24 @@ def _format_action(
             if not _text_unchanged(before, after):
                 return False
             if target == "full_document":
-                return all(
-                    "cells" in block or not block.get("text") or check(block, block, drawn or {}, phrase)
-                    for block in after["body"]
-                ) and any(
-                    "cells" not in block and block.get("text") and check(block, block, drawn or {}, phrase)
-                    for block in after["body"]
-                )
+                if len(before["body"]) != len(after["body"]):
+                    return False
+                for b_block, a_block in zip(before["body"], after["body"]):
+                    if "cells" in b_block:
+                        if comparable_block(b_block) != comparable_block(a_block):
+                            return False
+                        continue
+                    if not check(b_block, a_block, drawn or {}, phrase):
+                        return False
+                    if "CharColor" in (drawn or {}):
+                        if not _runs_same_except_color(b_block, a_block):
+                            return False
+                    elif "ParaAdjust" in (drawn or {}):
+                        if not para_unchanged_except(b_block, a_block, frozenset({"ParaAdjust"})):
+                            return False
+                    elif not para_unchanged_except(b_block, a_block, frozenset(drawn or {})):
+                        return False
+                return True
             if idx >= len(after["body"]) or "cells" in after["body"][idx]:
                 return False
             return check(before["body"][idx], after["body"][idx], drawn or {}, phrase) and body_unchanged_except(
@@ -220,6 +251,46 @@ def _format_action(
         return Call(args=args, allowed=Allowed(replaced=replaced), landed=landed)
 
     return Action(name, "style_format_text", "styles", make)
+
+
+def _runs_same_except_color(before: dict[str, Any], after: dict[str, Any]) -> bool:
+    b_runs = before.get("runs", [])
+    a_runs = after.get("runs", [])
+    if len(b_runs) != len(a_runs):
+        return False
+    for b_run, a_run in zip(b_runs, a_runs):
+        if b_run[0] != a_run[0] or b_run[2] != a_run[2]:
+            return False
+        if b_run[0] == "text":
+            b_look = {k: v for k, v in dict(b_run[1]).items() if k != "CharColor"}
+            a_look = {k: v for k, v in dict(a_run[1]).items() if k != "CharColor"}
+            if b_look != a_look:
+                return False
+        elif b_run != a_run:
+            return False
+    return para_unchanged_except(before, after, frozenset({"runs"}))
+
+
+def _reset_runs_landed(before: dict[str, Any], after: dict[str, Any]) -> bool:
+    expected = expected_formatted_runs(before["runs"], "crimson", {"CharWeight": 100.0})
+    if expected is not None and after["runs"] == expected:
+        return True
+    # LibreOffice can drop CharWeight on reset instead of writing 100.
+    dropped = expected_formatted_runs(before["runs"], "crimson", {})
+    if dropped is None:
+        return False
+
+    def without_weight(runs: list[Any]) -> list[Any]:
+        out: list[Any] = []
+        for run in runs:
+            if run[0] == "text":
+                look = tuple((k, v) for k, v in dict(run[1]).items() if k != "CharWeight")
+                out.append(("text", look, run[2]))
+            else:
+                out.append(run)
+        return out
+
+    return without_weight(after["runs"]) == without_weight(dropped)
 
 
 def _para_adjust_is(block: dict[str, Any], name: str) -> bool:
@@ -266,7 +337,7 @@ def _make_style_update(kind: str) -> Callable[[WriterSnap, random.Random], Call[
                     if after_catalog.get(fam, {}).get(name) != entry:
                         return False
             if kind == "parent":
-                if after_styles.get("ParentStyle") != "Heading 2":
+                if after_styles.get("parent") != "Heading 2":
                     return False
             elif after_styles.get("CharColor") != color_int:
                 return False
@@ -350,11 +421,7 @@ def _make_clone(kind: str) -> Callable[[WriterSnap, random.Random], Call[WriterS
                         return False
             cloned = after_styles.get(family, {}).get(new_name)
             source_entry = before_styles.get(family, {}).get(source, {})
-            if not isinstance(cloned, dict):
-                return False
-            if family == "ParagraphStyles":
-                return cloned.get("CharWeight") == source_entry.get("CharWeight")
-            return True
+            return cloned == source_entry
 
         parts = _STYLE_PARTS | (frozenset({"page", "header", "footer"}) if kind == "page" else frozenset())
         return Call(
@@ -385,7 +452,15 @@ def _make_import(kind: str) -> Callable[[WriterSnap, random.Random], Call[Writer
         def landed(before: WriterSnap, after: WriterSnap) -> bool:
             if not _text_unchanged(before, after):
                 return False
+            before_styles = before["parts"]["styles"]
             after_styles = after["parts"]["styles"]
+            replaced = {("ParagraphStyles", "Heading 1")} if kind == "overwrite" else set()
+            for fam, entries in before_styles.items():
+                for name, entry in entries.items():
+                    if (fam, name) in replaced:
+                        continue
+                    if after_styles.get(fam, {}).get(name) != entry:
+                        return False
             if kind == "overwrite":
                 return after_styles["ParagraphStyles"]["Heading 1"].get("CharColor") == 0x00AA00
             if kind == "missing":
@@ -445,7 +520,11 @@ STYLE_ACTIONS: list[Action[WriterSnap, Allowed]] = [
         {"CharColor": "#1F4E79"},
         None,
         _prep_selection_word,
-        lambda _b, after, drawn, phrase: run_look(after, phrase).get("CharColor") == _LOOK_COLOR_INT[drawn["CharColor"]],
+        lambda before, after, drawn, phrase: (
+            (expected := expected_formatted_runs(before["runs"], phrase, {"CharColor": _LOOK_COLOR_INT[drawn["CharColor"]]}))
+            is not None
+            and after["runs"] == expected
+        ),
     ),
     _format_action(
         "format character properties on the whole document",
@@ -492,7 +571,7 @@ STYLE_ACTIONS: list[Action[WriterSnap, Allowed]] = [
         {"NumberingStyleName": "List 1"},
         None,
         _prep_search,
-        lambda _b, after, _drawn, _phrase: bool(after.get("NumberingStyleName") or after.get("ListLabelString")),
+        lambda _b, after, _drawn, _phrase: after.get("NumberingStyleName") == "List 1",
     ),
     _format_action(
         "format a paragraph break",
@@ -516,8 +595,7 @@ STYLE_ACTIONS: list[Action[WriterSnap, Allowed]] = [
         None,
         ["CharWeight"],
         _prep_direct,
-        lambda before, after, _drawn, _phrase: run_look(after, "crimson").get("CharWeight", 100) < 150
-        and run_look(before, "crimson").get("CharWeight", 100) >= 150,
+        lambda before, after, _drawn, _phrase: _reset_runs_landed(before, after),
     ),
     Action("update a paragraph style", "style_update", "styles", _make_style_update("paragraph")),
     Action("update a character style", "style_update", "styles", _make_style_update("character")),

@@ -42,7 +42,7 @@ from tests.edit_checks.writer_helpers import (
 # Single known-failures table shared by Writer edit-check UNO suites.
 # Any listed entry that starts passing fails classification until removed.
 KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
-    ("change a heading link target", "undo"): "hyperlink_url leaves an empty undo list",
+    ("set a formula cell", "undo"): "undo of table_set_cell on a formula cell does not restore the formula; LibreOffice sw_setString resets it without undo",
     ("apply a paragraph style to the whole document", "undo"): "undo of full_document apply_style changes NumberingLevel on five list paragraphs (one 1 to 0, four 0 to 2)",
     ("update a parent style", "undo"): "style_update of parent_style leaves an empty undo list",
     ("create a paragraph style", "undo"): "style_create records two undo steps (create, then change)",
@@ -55,6 +55,9 @@ KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("import frame styles", "undo"): "undo of frame-style import drops HyperLinkURL from the milestones heading",
     ("import list styles", "undo"): "undo of list-style import drops HyperLinkURL from the milestones heading",
 }
+
+
+
 
 
 # --- Text actions (apply_content) -------------------------------------------
@@ -467,11 +470,11 @@ def _make_add_table(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Al
 
 
 def make_set_table_cell(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
-    """Build a ``table_set_cell`` call targeting a plain cell (no nested table) of a body table."""
+    """Build a ``table_set_cell`` call targeting a plain cell (no nested table, no formula) of a body table."""
     choices: list[tuple[int, dict[str, Any], int, str]] = []
     for table_idx, table_block in body_tables(view):
-        for cell_pos, (cname, _cprops, els) in enumerate(table_block["cells"]):
-            if any("cells" in el for el in els):
+        for cell_pos, (cname, cprops, els) in enumerate(table_block["cells"]):
+            if any("cells" in el for el in els) or cprops.get("formula"):
                 continue
             choices.append((table_idx, table_block, cell_pos, cname))
     if not choices:
@@ -506,9 +509,13 @@ def _make_insert_row(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, A
         b_grid, a_grid = grids
         if len(a_grid) != len(b_grid) + 1:
             return False
+        b_props = before["body"][table_idx]["row_props"]
+        a_props = after["body"][table_idx]["row_props"]
         return (
             all(is_empty_cell(cell[1]) for cell in a_grid[row_idx])
             and a_grid[:row_idx] + a_grid[row_idx + 1 :] == b_grid
+            and len(a_props) == len(b_props) + 1
+            and a_props[:row_idx] + a_props[row_idx + 1 :] == b_props
         )
 
     return Call(
@@ -546,7 +553,12 @@ def _make_delete_row(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, A
         if grids is None:
             return False
         b_grid, a_grid = grids
-        return a_grid == b_grid[:row_idx] + b_grid[row_idx + 1 :]
+        b_props = before["body"][table_idx]["row_props"]
+        a_props = after["body"][table_idx]["row_props"]
+        return (
+            a_grid == b_grid[:row_idx] + b_grid[row_idx + 1 :]
+            and a_props == b_props[:row_idx] + b_props[row_idx + 1 :]
+        )
 
     return Call(
         args={"action": "delete", "axis": "row", "name": table_block["table_name"], "index": row_idx},
@@ -940,7 +952,7 @@ def make_add_comment(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, A
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
         before_comments = before["parts"]["comments"]
         after_comments = after["parts"]["comments"]
-        return len(after_comments) == len(before_comments) + 1 and (author, note, False, word, True) in after_comments
+        return len(after_comments) == len(before_comments) + 1 and (author, note, None, False, word, True) in after_comments
 
     return Call(
         args={"search": word, "content": note, "author": author},

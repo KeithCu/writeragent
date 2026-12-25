@@ -16,8 +16,10 @@ from plugin.calc.spreadsheet_search import (
     iter_target_sheets,
     search_spreadsheet_cells,
 )
+from plugin.doc.compound_undo import UndoStepOrRollback
 from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
 from plugin.framework.errors import CalcError, Diagnostic, ToolExecutionError, make_tool_ok
+from plugin.framework.i18n import _
 from plugin.writer.search_options import (
     case_sensitive_param,
     invalid_regex_tool_message,
@@ -141,11 +143,12 @@ class ReplaceInSpreadsheet(ToolCalcSearchBase):
             )
 
         total = 0
-        for sheet, _name in editable:
-            rd = sheet.createReplaceDescriptor()
-            configure_search_descriptor(rd, search, regex=use_regex, case_sensitive=case_sensitive)
-            rd.ReplaceString = replace
-            total += sheet.replaceAll(rd)
+        with UndoStepOrRollback(ctx.doc, _("WriterAgent: Replace cells")):
+            for sheet, _name in editable:
+                rd = sheet.createReplaceDescriptor()
+                configure_search_descriptor(rd, search, regex=use_regex, case_sensitive=case_sensitive)
+                rd.ReplaceString = replace
+                total += sheet.replaceAll(rd)
 
         warnings: list[Diagnostic] = []
         if skipped:

@@ -640,6 +640,12 @@ setattr(sys.modules["com.sun.star.text.TextContentAnchorType"], "AT_FRAME", Mock
 setattr(sys.modules["com.sun.star.text.TextContentAnchorType"], "AT_PAGE", MockBase)
 setattr(sys.modules["com.sun.star.text.TextContentAnchorType"], "AT_PARAGRAPH", MockBase)
 setattr(sys.modules["com.sun.star.text.TextContentAnchorType"], "AT_CHARACTER", MockBase)
+rel_orientation = _create_mock_module("com.sun.star.text.RelOrientation")
+rel_orientation.PAGE_FRAME = 7
+rel_orientation.PAGE_PRINT_AREA = 8
+rel_orientation.PAGE_PRINT_AREA_BOTTOM = 10
+rel_orientation.PAGE_PRINT_AREA_TOP = 11
+
 control_char = _create_mock_module("com.sun.star.text.ControlCharacter")
 setattr(control_char, "PARAGRAPH_BREAK", 0)
 setattr(control_char, "APPEND_PARAGRAPH", 5)
@@ -868,6 +874,7 @@ setattr(document, "LockedOnSavingRequest", MockLockedOnSavingRequest)
 setattr(document, "OwnLockOnDocumentRequest", MockOwnLockOnDocumentRequest)
 setattr(document, "XUndoAction", MockXUndoAction)
 _style = _create_mock_module("com.sun.star.style")
+setattr(_style, "DropCapFormat", MockBase)
 setattr(_style, "LineSpacing", MockBase)
 setattr(_style, "TabStop", MockBase)
 # Real UNO values: page.py and table_nesting.py import these at load and write them into mocked properties.
@@ -944,6 +951,8 @@ setattr(_drawing_mod, "EnhancedCustomShapeAdjustmentValue", MockEnhancedCustomSh
 setattr(_create_mock_module("com.sun.star.drawing.FillStyle"), "NONE", 0)
 setattr(_create_mock_module("com.sun.star.drawing.LineStyle"), "NONE", 0)
 setattr(util, "Date", MockDate)
+for _util_struct in ("DateTime", "DateTimeWithTimezone", "DateWithTimezone", "Duration", "Time"):
+    setattr(util, _util_struct, MockBase)
 setattr(clipboard, "XClipboardListener", MockXClipboardListener)
 setattr(awt, "XCallback", MockXCallback)
 # unohelper.Base is also its own sys.modules entry.

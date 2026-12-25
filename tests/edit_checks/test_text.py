@@ -10,7 +10,7 @@ import copy
 import random
 
 from tests.edit_checks.text import LEFT_OUT, TEXT_ACTIONS
-from tests.edit_checks.writer import sample_writer_snapshot
+from tests.edit_checks.writer import sample_writer_snapshot, sample_writer_snapshot_for
 from tests.edit_checks.writer_catalog import ACTIONS, ACTIONS_BY_NAME, LEFT_OUT as CATALOG_LEFT_OUT
 
 
@@ -48,19 +48,38 @@ def test_insert_blocks_at_beginning_rejects_block_put_at_end() -> None:
     before, call = _call("insert blocks at the beginning")
     after = copy.deepcopy(before)
     token_para = copy.deepcopy(before["body"][0])
-    token_para["text"] = "wrong place"
-    token_para["runs"] = [("text", (), "wrong place")]
+    token_para["text"] = call.args["content"].removeprefix("<p>").removesuffix("</p>")
+    token_para["runs"] = [("text", (), token_para["text"])]
     after["body"].append(token_para)
     assert call.landed(before, after) is False
 
 
 def test_insert_before_quarterly_rejects_overwritten_paragraph() -> None:
-    before, call = _call("add a paragraph before")
+    before, call = _call("insert text at the beginning")
     after = copy.deepcopy(before)
-    # Overwrite paragraph 5 instead of inserting before the chosen anchor.
-    after["body"][5]["text"] = "Tok9999"
-    after["body"][5]["runs"] = [("text", (), "Tok9999")]
-    assert ACTIONS_BY_NAME["insert text at the beginning"].make(before, random.Random(3)).landed(before, after) is False
+    # Overwrite paragraph 5 instead of inserting the call's own text at the beginning.
+    after["body"][5]["text"] = call.args["content"]
+    after["body"][5]["runs"] = [("text", (), call.args["content"])]
+    assert call.landed(before, after) is False
+
+
+def test_full_document_rejects_leftover_table() -> None:
+    before = sample_writer_snapshot_for("replace the full document starting with a table")
+    call = ACTIONS_BY_NAME["replace the full document starting with a table"].make(before, random.Random(3))
+    assert call is not None
+    after = copy.deepcopy(before)
+    new_para = copy.deepcopy(before["body"][1])
+    new_para["text"] = call.args["content"].removeprefix("<p>").removesuffix("</p>")
+    new_para["runs"] = [("text", (), new_para["text"])]
+    after["body"] = [new_para, before["body"][0]]
+    after["parts"]["sections"] = []
+    assert call.landed(before, after) is False
+
+
+def test_full_document_returns_none_on_protected_basic_sample() -> None:
+    view = sample_writer_snapshot()
+    assert ACTIONS_BY_NAME["replace the full document starting with a paragraph"].make(view, random.Random(0)) is None
+    assert ACTIONS_BY_NAME["insert text at the beginning into an empty paragraph"].make(view, random.Random(0)) is None
 
 
 def test_occurrence_rejects_first_match_when_second_was_requested() -> None:

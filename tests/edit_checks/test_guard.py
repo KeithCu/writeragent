@@ -14,7 +14,7 @@ from plugin.app import get_tools
 from plugin.framework.tool import ToolBase, ToolRegistry
 from tests.edit_checks.core import Action, Call
 from tests.edit_checks.runner import registered_suites
-from tests.edit_checks.writer import REFUSED_CALL
+from tests.edit_checks.writer import REFUSED_CALL, sample_writer_snapshot_for
 
 _DOC_TYPES = ("writer", "calc", "draw", "impress")
 
@@ -130,11 +130,8 @@ LEFT_OUT: dict[LeftOutKey, str] = {
     ("writer", "shape_upsert"): "to do",
     ("writer", "shape_upsert_many"): "to do",
     # --- Calc tools without actions yet ("to do") ---------------------------
-    ("calc", "cell_comment_delete"): "to do",
     ("calc", "chart_delete"): "to do",
     ("calc", "chart_upsert"): "to do",
-    ("calc", "conditional_formatting_add"): "to do",
-    ("calc", "conditional_formatting_remove"): "to do",
     ("calc", "document_set_properties"): "to do",
     ("calc", "form_create"): "to do",
     ("calc", "form_create_control"): "to do",
@@ -146,13 +143,6 @@ LEFT_OUT: dict[LeftOutKey, str] = {
     ("calc", "image_insert"): "to do",
     ("calc", "image_replace"): "to do",
     ("calc", "image_set_properties"): "to do",
-    ("calc", "insert_html"): "to do",
-    ("calc", "named_range_create_from_titles"): "to do",
-    ("calc", "named_range_delete"): "to do",
-    ("calc", "named_range_edit"): "to do",
-    ("calc", "pivot_table_create"): "to do",
-    ("calc", "pivot_table_delete"): "to do",
-    ("calc", "pivot_table_refresh"): "to do",
     ("calc", "shape_align"): "to do",
     ("calc", "shape_connect"): "to do",
     ("calc", "shape_create_diagram"): "to do",
@@ -163,9 +153,6 @@ LEFT_OUT: dict[LeftOutKey, str] = {
     ("calc", "shape_ungroup"): "to do",
     ("calc", "shape_upsert"): "to do",
     ("calc", "shape_upsert_many"): "to do",
-    ("calc", "sheet_hide"): "to do",
-    ("calc", "sheet_protect"): "to do",
-    ("calc", "sheet_switch"): "to do",
     # --- Draw tools without actions yet ("to do") ---------------------------
     ("draw", "apply_ppt_master_native_enhance"): "to do",
     ("draw", "apply_ppt_master_template_fill"): "to do",
@@ -173,7 +160,10 @@ LEFT_OUT: dict[LeftOutKey, str] = {
     ("draw", "chart_upsert"): "to do",
     ("draw", "design_apply"): "to do",
     ("draw", "document_set_properties"): "to do",
-    ("draw", "export_presentation_project"): "to do",
+    ("draw", "export_presentation_project"): (
+        "requires the external PPT-Master data package (PPT_MASTER_DATA_ROOT), "
+        "SVG-to-PPTX build pipeline, and host queue_executor main-thread dispatch"
+    ),
     ("draw", "form_create"): "to do",
     ("draw", "form_create_control"): "to do",
     ("draw", "form_delete_control"): "to do",
@@ -220,7 +210,10 @@ LEFT_OUT: dict[LeftOutKey, str] = {
     ("impress", "chart_upsert"): "to do",
     ("impress", "design_apply"): "to do",
     ("impress", "document_set_properties"): "to do",
-    ("impress", "export_presentation_project"): "to do",
+    ("impress", "export_presentation_project"): (
+        "requires the external PPT-Master data package (PPT_MASTER_DATA_ROOT), "
+        "SVG-to-PPTX build pipeline, and host queue_executor main-thread dispatch"
+    ),
     ("impress", "form_create"): "to do",
     ("impress", "form_create_control"): "to do",
     ("impress", "form_delete_control"): "to do",
@@ -375,7 +368,8 @@ def check_guard(
             saw_any_call = False
             tool_enums = enums_by_app_tool.get((doc_type, action.tool), {})
             for seed in range(_ACTION_SAMPLE_SEEDS):
-                call: Call[Any, Any] | None = action.make(snap, random.Random(seed))
+                action_snap = sample_writer_snapshot_for(action.name) if doc_type == "writer" else snap
+                call: Call[Any, Any] | None = action.make(action_snap, random.Random(seed))
                 if call is None:
                     continue
                 saw_any_call = True
@@ -481,7 +475,7 @@ def test_edit_checks_guard_fails_when_an_action_is_removed() -> None:
         ("writer", "replace the full document starting with a paragraph", "target='full_document'"),
         ("writer", "apply a paragraph style at the beginning", "target='beginning'"),
         ("writer", "add a footnote", "footnote_insert"),
-        ("calc", "replace_text", "replace_cells"),
+        ("calc", "clear_filter", "sheet_clear_filter"),
     ):
         drop = (
             {a.name for a in actions_by_app[app_name] if a.name.startswith("replace the full document")}

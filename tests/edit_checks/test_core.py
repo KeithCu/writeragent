@@ -60,7 +60,7 @@ def _make_fake_app(
             return dict(saved_override)
         return {".odt": list(doc.lines), ".docx": list(doc.lines)}
 
-    def save_diffs(history: list[list[str]], init_saved: list[str], final_saved: list[str]) -> list[str]:
+    def save_diffs(history: list[list[str]], init_saved: list[str], final_saved: list[str], _fmt: str = "") -> list[str]:
         open_final = history[-1]
         if final_saved != open_final or init_saved != history[0]:
             return [f"open={open_final!r} saved={final_saved!r}"]
@@ -207,6 +207,23 @@ def test_check_edits_undo_step_counts_and_undo_cleared_reset() -> None:
         )
     assert failures_reset == []
     assert doc_reset.lines == ["A", "b"]
+
+    # Non-undoable call (expect_undo=False) passes when undo stack is untouched and fails if altered.
+    doc_ro = _FakeDoc(["a", "b"])
+    ro_act: Action[list[str], int] = Action(
+        name="read_only",
+        tool="eval",
+        area="eval",
+        make=lambda _v, _r: Call(args={}, allowed=0, landed=lambda b, a: b == a, expect_undo=False),
+    )
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", return_value={"status": "ok"}):
+        assert check_edits(None, doc_ro, app, [ro_act], check_save=False) == []
+    with patch(
+        "tests.edit_checks.core.TestingFactory.execute_tool",
+        side_effect=lambda d, *_a, **_k: (d.um.push("stray", d.lines), {"status": "ok"})[1],
+    ):
+        f_stray = check_edits(None, doc_ro, app, [ro_act], check_save=False)
+    assert [f.check for f in f_stray] == ["undo"]
 
 
 def test_check_edits_refused_validates_code_and_untouched_state() -> None:

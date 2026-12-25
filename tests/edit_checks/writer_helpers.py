@@ -15,8 +15,8 @@ from tests.edit_checks.writer_types import WriterSnap
 
 _GridCell = tuple[dict[str, Any], list[dict[str, Any]]]
 
-_ROW_BAND_IGNORE = frozenset({"table_name", "cells", "cell_names", "rows", "cols", "HeaderRowCount"})
-_COL_BAND_IGNORE = _ROW_BAND_IGNORE | frozenset({"TableColumnSeparators"})
+_ROW_BAND_IGNORE = frozenset({"table_name", "cells", "cell_names", "rows", "cols", "HeaderRowCount", "row_props"})
+_COL_BAND_IGNORE = frozenset({"table_name", "cells", "cell_names", "rows", "cols", "HeaderRowCount", "TableColumnSeparators"})
 
 WORD_RE = re.compile(r"[A-Za-z]{4,}")
 _CELL_NAME_RE = re.compile(r"^([A-Za-z]+)([0-9]+)$")
@@ -158,7 +158,7 @@ def marker_spans(text: str) -> list[tuple[int, int]]:
 
 
 def comment_anchors(view: WriterSnap) -> list[str]:
-    return [anc for _auth, _cnt, _rep, anc, _rng in view["parts"]["comments"] if anc]
+    return [marked for _auth, _cnt, _parent, _resolved, marked, _rng in view["parts"]["comments"] if marked]
 
 
 def bookmark_texts(view: WriterSnap) -> list[str]:
@@ -449,7 +449,31 @@ def band_grids(
     a_grid = table_cell_grid(after_tbl)
     if b_grid is None or a_grid is None:
         return None
-    return b_grid, a_grid
+    return _blank_formula_shown(before_tbl, b_grid), _blank_formula_shown(after_tbl, a_grid)
+
+
+def _blank_formula_shown(table: dict[str, Any], grid: list[list[_GridCell]]) -> list[list[_GridCell]]:
+    """Drop shown text on formula cells. Insert and delete rewrite those results."""
+    formula_at: set[tuple[int, int]] = set()
+    for cname, props, _els in table["cells"]:
+        if not props.get("formula"):
+            continue
+        coords = cell_row_col(cname)
+        if coords is not None:
+            formula_at.add(coords)
+    if not formula_at:
+        return grid
+    out: list[list[_GridCell]] = []
+    for r, row in enumerate(grid):
+        new_row: list[_GridCell] = []
+        for c, (look, els) in enumerate(row):
+            if (r, c) in formula_at:
+                blanked = [{**el, "text": "", "runs": []} if "cells" not in el else el for el in els]
+                new_row.append((look, blanked))
+            else:
+                new_row.append((look, els))
+        out.append(new_row)
+    return out
 
 
 def edited_cell_els(
@@ -472,7 +496,10 @@ def edited_cell_els(
         return None
     for idx, (b_cell, a_cell) in enumerate(zip(b_cells, a_cells)):
         if idx == cell_pos:
-            if b_cell[:2] != a_cell[:2]:
+            # Overwriting a formula cell clears ``formula``; that is the edit, not neighbour damage.
+            b_props = {k: v for k, v in b_cell[1].items() if k != "formula"}
+            a_props = {k: v for k, v in a_cell[1].items() if k != "formula"}
+            if b_cell[0] != a_cell[0] or b_props != a_props:
                 return None
         elif b_cell != a_cell:
             return None
@@ -521,9 +548,9 @@ def select_phrase(view: WriterSnap, phrase: str, *, caret: bool = False, after: 
 
 
 def frame_elements(frame: Any) -> list[dict[str, Any]]:
-    """Body frames in the Writer snapshot are ``(anchor, elements)`` after partitioning."""
-    if isinstance(frame, tuple) and len(frame) == 2 and isinstance(frame[1], list):
-        return frame[1]
+    """Body frames in the Writer snapshot are ``(anchor, props, elements)`` after partitioning."""
+    if isinstance(frame, tuple) and len(frame) == 3 and isinstance(frame[2], list):
+        return frame[2]
     return []
 
 
@@ -532,12 +559,6 @@ def para_index_containing(view: WriterSnap, phrase: str) -> int | None:
         if "cells" not in block and phrase in block["text"]:
             return idx
     return None
-
-
-def body_block_texts(view: WriterSnap) -> list[str]:
-    texts: list[str] = []
-    collect_block_texts(view["body"], texts)
-    return texts
 
 
 def comparable_body(view: WriterSnap) -> list[dict[str, Any]]:
@@ -609,7 +630,7 @@ def style_users(view: WriterSnap, style: str, *, family: str = "ParagraphStyles"
     while changed:
         changed = False
         for name, entry in catalog.items():
-            parent = entry.get("ParentStyle")
+            parent = entry.get("parent")
             if parent in children and name not in children:
                 children.add(name)
                 changed = True

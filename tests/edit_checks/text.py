@@ -15,6 +15,7 @@ from tests.edit_checks.writer_helpers import (
     body_unchanged_except,
     comparable_block,
     edited_cell_els,
+    expected_formatted_runs,
     find_table_cell,
     frame_elements,
     inserted_blocks_at,
@@ -79,6 +80,10 @@ def _body_texts(view: WriterSnap) -> list[str]:
     return [block["text"] for block in view["body"] if "cells" not in block]
 
 
+def _body_is_empty_para(block: dict[str, Any]) -> bool:
+    return "cells" not in block and block["text"] == ""
+
+
 def _insert_plain(
     name: str,
     target: str,
@@ -89,6 +94,10 @@ def _insert_plain(
 ) -> Action[WriterSnap, Allowed]:
     def make(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
         if not view["body"]:
+            return None
+        if fills_empty and target == "beginning" and not _body_is_empty_para(view["body"][0]):
+            return None
+        if fills_empty and target == "end" and not _body_is_empty_para(view["body"][-1]):
             return None
         if prepare is not None and not prepare(view, rng):
             return None
@@ -235,7 +244,14 @@ def _search_replace_word(
                 expected = before["body"][idx]["text"].replace(word, tok, 1)
             if after["body"][idx]["text"] != expected:
                 return False
-            if html == "b" or position:
+            if html == "b":
+                expected_runs = expected_formatted_runs(before["body"][idx]["runs"], word, {"CharWeight": 150.0})
+                return (
+                    expected_runs is not None
+                    and after["body"][idx]["runs"] == expected_runs
+                    and body_unchanged_except(before, after, {idx})
+                )
+            if position:
                 return body_unchanged_except(before, after, {idx})
             return para_matches_word_replace(before["body"][idx], after["body"][idx], word, tok) and body_unchanged_except(
                 before, after, {idx}
@@ -247,26 +263,53 @@ def _search_replace_word(
     return Action(name, "apply_content", "text", make)
 
 
-def _make_full_document(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
-    if not view["body"]:
-        return None
-    tok = token(rng, "Full")
-    new_text = f"{tok} rewritten full document."
-
-    def landed(before: WriterSnap, after: WriterSnap) -> bool:
-        texts = _body_texts(after)
-        return texts == [new_text] or (len(texts) == 1 and texts[0] == new_text)
-
-    return Call(
-        args={"target": "full_document", "content": f"<p>{new_text}</p>"},
-        allowed=Allowed(
-            replaced=len(view["body"]),
-            added=len(view["body"]),
-            removed=len(view["body"]),
-            parts=frozenset({"sections"}),
-        ),
-        landed=landed,
+def _document_is_protected(view: WriterSnap) -> bool:
+    parts = view.get("parts", {})
+    return bool(
+        parts.get("comments")
+        or parts.get("bookmarks")
+        or parts.get("notes")
+        or parts.get("frames")
+        or parts.get("graphics")
+        or parts.get("embedded")
     )
+
+
+def _make_full_document(kind: str) -> Callable[[WriterSnap, random.Random], Call[WriterSnap, Allowed] | None]:
+    def make(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
+        body = view["body"]
+        if not body or _document_is_protected(view):
+            return None
+        if kind == "paragraph" and "cells" in body[0]:
+            return None
+        if kind == "table" and "cells" not in body[0]:
+            return None
+        if kind == "section" and not view.get("parts", {}).get("sections"):
+            return None
+        tok = token(rng, "Full")
+        new_text = f"{tok} rewritten full document."
+
+        def landed(before: WriterSnap, after: WriterSnap) -> bool:
+            body_after = after["body"]
+            return (
+                len(body_after) == 1
+                and "cells" not in body_after[0]
+                and body_after[0]["text"] == new_text
+                and not after["parts"]["sections"]
+            )
+
+        return Call(
+            args={"target": "full_document", "content": f"<p>{new_text}</p>"},
+            allowed=Allowed(
+                replaced=len(view["body"]),
+                added=len(view["body"]),
+                removed=len(view["body"]),
+                parts=frozenset({"sections"}),
+            ),
+            landed=landed,
+        )
+
+    return make
 
 
 def _make_anchor_span(blocks: bool) -> Callable[[WriterSnap, random.Random], Call[WriterSnap, Allowed] | None]:
@@ -310,7 +353,17 @@ def _make_hyperlink_url(view: WriterSnap, rng: random.Random) -> Call[WriterSnap
     idx = para_index_containing(view, "milestones heading")
     if idx is None:
         return None
-    targets = ("#Quarterly Project Charter|outline", "#Milestones and Schedules|outline")
+    current = ""
+    for run in view["body"][idx]["runs"]:
+        if run[0] == "text":
+            current = str(dict(run[1]).get("HyperLinkURL") or current)
+    targets = [
+        url
+        for url in ("#Quarterly Project Charter|outline", "#Milestones and Schedules|outline")
+        if url != current
+    ]
+    if not targets:
+        return None
     url = rng.choice(targets)
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
@@ -318,11 +371,9 @@ def _make_hyperlink_url(view: WriterSnap, rng: random.Random) -> Call[WriterSnap
             return False
         if after["body"][idx]["text"] != before["body"][idx]["text"]:
             return False
-        heading = url.split("#", 1)[1].split("|", 1)[0]
         return any(
-            heading in str(dict(run[1]).get("HyperLinkURL", ""))
+            run[0] == "text" and "milestones heading" in run[2] and dict(run[1]).get("HyperLinkURL") == url
             for run in after["body"][idx]["runs"]
-            if run[0] == "text"
         ) and body_unchanged_except(before, after, {idx})
 
     return Call(
@@ -562,8 +613,7 @@ def _make_frame_search(view: WriterSnap, rng: random.Random) -> Call[WriterSnap,
         b_els = frame_elements(before["parts"]["frames"][f_idx])
         expected = b_els[p_idx]["text"].replace("Frame caption", tok, 1)
         if f_idx >= len(after["parts"]["frames"]):
-            shape_text = " ".join(str(item[2]) for item in after["parts"]["shapes"] if len(item) > 2)
-            return expected in shape_text
+            return False
         els = frame_elements(after["parts"]["frames"][f_idx])
         return p_idx < len(els) and els[p_idx]["text"] == expected
 
@@ -582,21 +632,27 @@ def _make_across_table(plain: bool) -> Callable[[WriterSnap, random.Random], Cal
             if plain
             else ("Transition paragraph between both tables.", "Closing summary for final approval.")
         )
-        if helper is None:
-            return None
-        if not helper(start, end) and para_index_containing(view, start) is None:
+        if helper is None or not helper(start, end):
             return None
         tok = token(rng, "TblSpan")
+        new_text = f"{tok} across table."
 
         def landed(before: WriterSnap, after: WriterSnap) -> bool:
             if not plain:
                 return False
-            joined = "\n".join(_body_texts(after))
-            if tok not in joined or "PlainLeft" in joined or "PlainRight" in joined:
+            lead = para_index_containing(before, start)
+            tail = para_index_containing(before, end)
+            if lead is None or tail is None or lead >= len(after["body"]) or "cells" in after["body"][lead]:
                 return False
-            if "Plain table lead." in joined or "Plain table tail." in joined:
+            if after["body"][lead]["text"] != new_text:
                 return False
-            return not any("cells" in block and block.get("table_name") == "PlainHtmlTable" for block in after["body"])
+            if len(after["body"]) != len(before["body"]) - (tail - lead):
+                return False
+            return [comparable_block(b) for b in before["body"][:lead]] == [
+                comparable_block(b) for b in after["body"][:lead]
+            ] and [comparable_block(b) for b in before["body"][tail + 1 :]] == [
+                comparable_block(b) for b in after["body"][lead + 1 :]
+            ]
 
         return Call(
             args={"target": "selection", "content": f"<p>{tok} across table.</p>"},
@@ -760,9 +816,9 @@ TEXT_ACTIONS: list[Action[WriterSnap, Allowed]] = [
     ),
     Action("replace a selection across a table", "apply_content", "text", _make_across_table(False)),
     Action("replace a selection across a plain table", "apply_content", "text", _make_across_table(True)),
-    Action("replace the full document starting with a paragraph", "apply_content", "text", _make_full_document),
-    Action("replace the full document starting with a table", "apply_content", "text", _make_full_document),
-    Action("replace the full document starting with a section", "apply_content", "text", _make_full_document),
+    Action("replace the full document starting with a paragraph", "apply_content", "text", _make_full_document("paragraph")),
+    Action("replace the full document starting with a table", "apply_content", "text", _make_full_document("table")),
+    Action("replace the full document starting with a section", "apply_content", "text", _make_full_document("section")),
     Action("search across paragraphs", "apply_content", "text", _make_search_across),
     Action("search delete", "apply_content", "text", _make_search_delete),
     _search_replace_word("search inline HTML", html="b"),
@@ -839,7 +895,9 @@ TEXT_ACTIONS: list[Action[WriterSnap, Allowed]] = [
             (lambda name: (f'<p><a id="{name}">marked</a> bookmark text.</p>', name))(f"AgentMark{rng.randrange(1000, 9999)}")
         ),
         Allowed(added=1, parts=frozenset({"bookmarks"})),
-        lambda tok, before, after: tok in after["parts"]["bookmarks"] and tok not in before["parts"]["bookmarks"],
+        lambda tok, before, after: tok in after["parts"]["bookmarks"]
+        and tok not in before["parts"]["bookmarks"]
+        and inserted_blocks_at(before, after, len(before["body"]), ["marked bookmark text."]),
     ),
     _content_insert(
         "insert a heading link",
@@ -847,8 +905,12 @@ TEXT_ACTIONS: list[Action[WriterSnap, Allowed]] = [
             (lambda tok: (f'<p><a href="#Milestones and Schedules|outline">{tok}</a></p>', tok))(token(rng, "Link"))
         ),
         Allowed(added=1),
-        lambda tok, before, after: any("cells" not in b and b["text"] == tok for b in after["body"])
-        and len(after["body"]) == len(before["body"]) + 1,
+        lambda tok, before, after: inserted_blocks_at(before, after, len(before["body"]), [tok])
+        and any(
+            dict(run[1]).get("HyperLinkURL") == "#Milestones and Schedules|outline"
+            for run in after["body"][-1]["runs"]
+            if run[0] == "text"
+        ),
     ),
     _content_insert(
         "insert with data-lo-style",
@@ -873,9 +935,7 @@ TEXT_ACTIONS: list[Action[WriterSnap, Allowed]] = [
         "insert a line break",
         lambda rng, view: ((lambda tok: (f"<p>{tok}<br/>next</p>", tok))(token(rng, "Brk"))),
         Allowed(added=1),
-        lambda tok, _before, after: any(
-            "cells" not in b and b["text"] == f"{tok}\nnext" for b in after["body"]
-        ),
+        lambda tok, before, after: inserted_blocks_at(before, after, len(before["body"]), [f"{tok}\nnext"]),
     ),
     _content_insert(
         "insert a tab",
@@ -887,8 +947,6 @@ TEXT_ACTIONS: list[Action[WriterSnap, Allowed]] = [
         "insert a nbsp",
         lambda rng, view: ((lambda tok: (f"<p>{tok}&nbsp;x</p>", tok))(token(rng, "Nbsp"))),
         Allowed(added=1),
-        lambda tok, _before, after: any(
-            "cells" not in b and b["text"] == f"{tok}\xa0x" for b in after["body"]
-        ),
+        lambda tok, before, after: inserted_blocks_at(before, after, len(before["body"]), [f"{tok}\xa0x"]),
     ),
 ]

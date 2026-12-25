@@ -31,7 +31,7 @@ from com.sun.star.text.TextContentAnchorType import AT_PAGE
 
 from plugin.calc.base import ToolCalcShapeBase
 from plugin.doc.compound_undo import ControllerLock, UndoStepOrRollback, WriterCompoundUndo
-from plugin.doc.visual_helpers import SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, WRITER_GRAPHIC_SERVICE, apply_character_properties, color_param, delete_graphic, remove_shapes
+from plugin.doc.visual_helpers import SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, WRITER_GRAPHIC_SERVICE, apply_character_properties, clear_complex_color, color_param, delete_graphic, remove_shapes
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE, is_writer
 from plugin.framework.errors import ToolExecutionError, WriterAgentException, available_miss_details, format_error_payload, is_disposal, make_tool_error, uno_read, uno_write
@@ -722,14 +722,12 @@ def _apply_shape_properties(shape: Any, kwargs: dict[str, Any]) -> list[str]:
                 is_line = "LineShape" in shape.getShapeType()
                 if not is_line:
                     fill_color_set = True
-                _try(
-                    failed_props,
-                    "fill_color",
-                    lambda: shape.setPropertyValue(
-                        "LineColor" if is_line else "FillColor",
-                        color,
-                    ),
-                )
+
+                def _apply_fill_color() -> None:
+                    shape.setPropertyValue("LineColor" if is_line else "FillColor", color)
+                    clear_complex_color(shape, "LineComplexColor" if is_line else "FillComplexColor")
+
+                _try(failed_props, "fill_color", _apply_fill_color)
 
     # Fill Style (solid, transparent, etc; ensure fill is visible when fill_color is set)
     if (kwargs.get("fill_style") or fill_color_set) and hasattr(shape, "FillStyle"):
@@ -795,7 +793,12 @@ def _apply_shape_properties(shape: Any, kwargs: dict[str, Any]) -> list[str]:
         if color is None:
             failed_props.append("line_color")
         else:
-            _try(failed_props, "line_color", lambda: shape.setPropertyValue("LineColor", color))
+
+            def _apply_line_color() -> None:
+                shape.setPropertyValue("LineColor", color)
+                clear_complex_color(shape, "LineComplexColor")
+
+            _try(failed_props, "line_color", _apply_line_color)
 
     # Line Width
     if kwargs.get("line_width") is not None and hasattr(shape, "LineWidth"):

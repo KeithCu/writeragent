@@ -347,7 +347,7 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
     from plugin.framework.queue_executor import install_from_environ
     import plugin.testing_runner as tr
     from plugin.tests.testing_utils import TestingFactory
-    from tests.edit_checks.writer import WRITER_APP, prepare_writer_document
+    from tests.edit_checks.writer import WRITER_APP, prepare_writer_document, writer_fixture_key
 
     os.environ["WRITERAGENT_TESTING"] = "1"
     install_from_environ()
@@ -376,6 +376,7 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
         keeper = tr._open_keeper(ctx)
 
         out_path.parent.mkdir(parents=True, exist_ok=True)
+        saved_by_fixture: dict[str, dict[str, Any]] = {}
         with out_path.open("w", encoding="utf-8") as handle:
             for seq_names in sequences:
                 seq_actions: list[Action[WriterSnap, Allowed]] = [ACTIONS_BY_NAME[name] for name in seq_names]
@@ -398,14 +399,21 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
                 failures: list[Any] = []
                 try:
                     # A fresh document keeps style_update / style_import from leaking into the next sequence.
-                    with TestingFactory.native_doc(ctx, doc_type="writer") as doc:
-                        prepare_writer_document(doc, seq_names[0] if len(seq_names) == 1 else None)
+                    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+                        fixture = seq_names[0] if len(seq_names) == 1 else None
+                        prepare_writer_document(doc, fixture)
+                        key = writer_fixture_key(fixture)
+                        if key not in saved_by_fixture:
+                            # writer_snapshot reads every style and materializes it; check_edits snapshots before it saves.
+                            WRITER_APP.snapshot(doc)
+                            saved_by_fixture[key] = WRITER_APP.save_snapshots(ctx, doc)
                         failures = check_edits(
                             ctx,
                             doc,
                             WRITER_APP,
                             seq_actions,
                             seed=seed,
+                            initial_saved=saved_by_fixture[key],
                             skipped=step_skipped,
                         )
                 except Exception as exc:
@@ -641,11 +649,17 @@ def main(argv: list[str] | None = None) -> int:
             for fail in rec.failures
         ]
         classify_problems = classify_known_failures(ran_names, observed, KNOWN_FAILURES)
+        known = sum(1 for rec in records for fail in rec.failures if (fail["action"], fail["check"]) in KNOWN_FAILURES)
         if classify_problems:
             print("Known-failure classification:")
             for item in classify_problems:
                 print(f"  {item}")
-    if worker_rc != 0 or failed > 0 or not_run > 0 or len(records) != len(sequences) or classify_problems:
+        else:
+            print(f"{known} known failures, none unexpected")
+        if worker_rc != 0 or not_run > 0 or len(records) != len(sequences) or classify_problems:
+            return 1
+        return 0
+    if worker_rc != 0 or failed > 0 or not_run > 0 or len(records) != len(sequences):
         return 1
     return 0
 

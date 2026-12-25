@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import uno
-from com.sun.star.awt import Size
+from com.sun.star.awt import Point, Size
 from com.sun.star.beans import PropertyValue, UnknownPropertyException
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH
@@ -43,8 +43,11 @@ from tests.writer.doc_builders import (
     seed_styled_body,
 )
 from tests.writer.roundtrip import (
+    comment_fields_by_name,
     comment_tuple,
     differences as roundtrip_differences,
+    rank_shape_zorders,
+    shape_entry,
     snapshot,
     visible,
     visible_elements,
@@ -72,9 +75,34 @@ _DYNAMIC_FIELDS = frozenset({
     "FileName",
 })
 _COMMENT_PORTIONS = frozenset({"Annotation", "AnnotationEnd"})
-_LAYOUT_PAGE_PROPS = ("Width", "Height", "IsLandscape", "LeftMargin", "RightMargin", "TopMargin", "BottomMargin")
+_HEADER_PAGE_PROPS = frozenset({
+    "HeaderIsOn",
+    "HeaderHeight",
+    "HeaderIsDynamicHeight",
+    "HeaderBodyDistance",
+    "HeaderDynamicSpacing",
+    "HeaderLeftMargin",
+    "HeaderRightMargin",
+    "HeaderIsShared",
+})
+_FOOTER_PAGE_PROPS = frozenset({
+    "FooterIsOn",
+    "FooterHeight",
+    "FooterIsDynamicHeight",
+    "FooterBodyDistance",
+    "FooterDynamicSpacing",
+    "FooterLeftMargin",
+    "FooterRightMargin",
+    "FooterIsShared",
+})
+_HEADER_FOOTER_PAGE_PROPS = _HEADER_PAGE_PROPS | _FOOTER_PAGE_PROPS | frozenset({"FirstIsShared"})
 _HEADER_TEXT_PROPS = ("HeaderText", "HeaderTextFirst", "HeaderTextLeft")
 _FOOTER_TEXT_PROPS = ("FooterText", "FooterTextFirst", "FooterTextLeft")
+_DOCX_HELPER_CHAR_STYLE_PREFIX = "ListLabel "
+# STR_POOLCHR_BULLET_LEVEL ("Bullets", sw/inc/strings.hrc:44) is emitted by .docx export for bullet lists.
+_DOCX_HELPER_CHAR_STYLES = frozenset({"Bullets"})
+_DOCX_HELPER_NUM_STYLE_PREFIX = "WWNum"
+_STYLE_FAMILIES = ("ParagraphStyles", "CharacterStyles", "FrameStyles", "PageStyles", "NumberingStyles")
 _SAVE_MARKER_RE = re.compile(r"\x00[^\x00]*\x00")
 _SAVE_WORD_RE = re.compile(r"\w+")
 _LINE_END_WS_RE = re.compile(r"[ \t]+(?=\r?\n|$)")
@@ -90,8 +118,8 @@ class DocObjectSplit:
     frame_locs: dict[str, tuple[str, str]] = field(default_factory=dict)
     graphic_locs: dict[str, tuple[str, str]] = field(default_factory=dict)
     embedded_locs: dict[str, tuple[str, str]] = field(default_factory=dict)
-    body_shapes: tuple[tuple[str, Any, str], ...] = ()
-    hf_shapes: dict[tuple[str, str], list[tuple[str, Any, str]]] = field(default_factory=dict)
+    body_shapes: tuple[dict[str, Any], ...] = ()
+    hf_shapes: dict[tuple[str, str], list[dict[str, Any]]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -195,6 +223,9 @@ def _norm_elements(
         if "table" in raw_item:
             tbl = dict(vis_item)
             tbl["table_name"] = raw_item["table"]
+            tbl["KeepTogether"] = raw_item["KeepTogether"]
+            tbl["Split"] = raw_item["Split"]
+            tbl["row_props"] = raw_item["row_props"]
             pdesc, _unused = _clean_page_desc(tbl.get("PageDescName"))
             if is_body_root and idx == 0:
                 first_desc = (pdesc, None)
@@ -250,6 +281,18 @@ def _prop_or_none(obj: Any, name: str) -> Any:
         return obj.getPropertyValue(name)
     except UnknownPropertyException:
         return None
+
+
+def dedup_hf_shapes(entries: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Collapse per-page unnamed header/footer shape copies ignoring raw ``ZOrder``."""
+    unique: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+    for entry in entries:
+        key = repr({k: v for k, v in entry.items() if k != "ZOrder"})
+        if key not in seen_keys:
+            seen_keys.add(key)
+            unique.append(entry)
+    return unique
 
 
 def _split_doc_objects(doc: Any, raw: dict[str, Any]) -> DocObjectSplit:
@@ -311,10 +354,10 @@ def _split_doc_objects(doc: Any, raw: dict[str, Any]) -> DocObjectSplit:
         }
 
     page = doc.getDrawPage()
-    body_shapes_list: list[tuple[str, Any, str]] = []
+    body_shapes_list: list[dict[str, Any]] = []
     body_frame_names: set[str] = set()
-    hf_named_shapes: dict[tuple[str, str, str, str], tuple[str, Any, str]] = {}
-    hf_shapes: dict[tuple[str, str], list[tuple[str, Any, str]]] = {}
+    hf_named_shapes: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+    hf_unnamed_shapes: dict[tuple[str, str], list[dict[str, Any]]] = {}
 
     for idx in range(page.getCount()):
         shp = page.getByIndex(idx)
@@ -323,42 +366,45 @@ def _split_doc_objects(doc: Any, raw: dict[str, Any]) -> DocObjectSplit:
             continue
         name = shp.getName()
         shp_type = shp.getShapeType()
-        anc_enum = _prop_or_none(shp, "AnchorType")
-        anc_type = anc_enum.value if anc_enum is not None else None
-        shp_text = shp.getString() if shp.supportsService("com.sun.star.drawing.Text") else ""
         loc = locate(shp.getAnchor())
         if loc is None:
             if shp_type == "FrameShape":
                 if name in body_frame_names:
                     continue
                 body_frame_names.add(name)
-            body_shapes_list.append((shp_type, anc_type, shp_text))
+            body_shapes_list.append(shape_entry(shp))
             continue
         # frame_locs, graphic_locs, and embedded_locs already record header/footer frames, pictures,
         # and embedded objects by name; DrawPage only lists FrameShape copies once a page renders that header.
         if shp_type == "FrameShape":
             continue
-        entry = (shp_type, anc_type, shp_text)
+        entry = shape_entry(shp)
         if name:
             # LibreOffice lists header/footer draw shapes once per page; SwDrawVirtObj copies
-            # return empty text on getString() while the master shape returns its text.
+            # return empty text and 0 RotateAngle while the master shape carries the real values.
             key = (*loc, shp_type, name)
             prev = hf_named_shapes.get(key)
-            if prev is None or (not prev[2] and shp_text):
+            if (
+                prev is None
+                or (not prev["text"] and entry["text"])
+                or (not prev.get("RotateAngle") and entry.get("RotateAngle"))
+            ):
                 hf_named_shapes[key] = entry
         else:
-            entries = hf_shapes.setdefault(loc, [])
-            if entry not in entries:
-                entries.append(entry)
+            hf_unnamed_shapes.setdefault(loc, []).append(entry)
 
-    for (part_name, region_key, _stype, _name), entry in hf_named_shapes.items():
-        hf_shapes.setdefault((part_name, region_key), []).append(entry)
+    hf_shapes: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    all_locs = set(hf_unnamed_shapes) | {(p, r) for p, r, _st, _nm in hf_named_shapes}
+    for loc in all_locs:
+        named_for_loc = [entry for (p, r, _st, _nm), entry in hf_named_shapes.items() if (p, r) == loc]
+        unnamed_for_loc = dedup_hf_shapes(hf_unnamed_shapes.get(loc, ()))
+        hf_shapes[loc] = list(rank_shape_zorders([*named_for_loc, *unnamed_for_loc]))
 
     return DocObjectSplit(
         frame_locs=locate_named(doc.getTextFrames(), raw["frames"]),
         graphic_locs=locate_named(doc.getGraphicObjects(), raw["graphics"]),
         embedded_locs=locate_named(doc.getEmbeddedObjects(), raw["embedded"]),
-        body_shapes=tuple(sorted(body_shapes_list, key=repr)),
+        body_shapes=rank_shape_zorders(body_shapes_list),
         hf_shapes=hf_shapes,
     )
 
@@ -436,14 +482,17 @@ def _collect_anchor_blocks(doc: Any, raw: dict[str, Any]) -> AnchorBlocks:
         name: anchor_span(bm_coll.getByName(name).getAnchor()) for name in raw["bookmarks"]
     }
 
-    comment_entries: list[tuple[tuple[Any, Any, bool, str, bool], tuple[int, int] | None]] = []
+    comment_entries: list[tuple[tuple[Any, Any, Any, bool, str, bool], tuple[int, int] | None]] = []
     if raw["comments"]:
+        ann_fields: list[Any] = []
         fenum = doc.getTextFields().createEnumeration()
         while enum_has_more(fenum):
             fld = fenum.nextElement()
-            if not fld.supportsService("com.sun.star.text.textfield.Annotation"):
-                continue
-            comment_entries.append((comment_tuple(fld), anchor_span(fld.getAnchor())))
+            if fld.supportsService("com.sun.star.text.textfield.Annotation"):
+                ann_fields.append(fld)
+        ann_by_name = comment_fields_by_name(ann_fields)
+        for fld in ann_fields:
+            comment_entries.append((comment_tuple(fld, ann_by_name), anchor_span(fld.getAnchor())))
         comment_entries.sort(key=lambda pair: repr(pair[0]))
 
     return AnchorBlocks(
@@ -512,8 +561,8 @@ def normalise_raw_snapshot(
 
     # Project each frame directly from its own raw elements because visible() sorts frames by content.
     frame_pairs = [
-        (name, (anchor, _norm_elements(r_els, visible_elements(r_els))[0]))
-        for name, anchor, r_els in raw["frames"]
+        (name, (anchor, props, _norm_elements(r_els, visible_elements(r_els))[0]))
+        for name, anchor, props, r_els in raw["frames"]
     ]
     frames = _partition(frame_pairs, doc_objects.frame_locs, "frame")
     graphics = _partition([(g[0], g[1:]) for g in raw["graphics"]], doc_objects.graphic_locs, "graphic")
@@ -528,27 +577,54 @@ def normalise_raw_snapshot(
     parts: dict[str, Any] = {
         "header": {
             "on": {s: ps["HeaderIsOn"] for s, ps in page_styles.items()},
+            "props": {
+                s: {
+                    **{p: ps[p] for p in _HEADER_PAGE_PROPS if p in ps and p != "HeaderIsOn"},
+                    "FirstIsShared": ps.get("FirstIsShared") if ps.get("HeaderIsOn") else None,
+                }
+                for s, ps in page_styles.items()
+            },
             "regions": header_regions,
             "objects": header_objects,
         },
         "footer": {
             "on": {s: ps["FooterIsOn"] for s, ps in page_styles.items()},
+            "props": {
+                s: {
+                    **{p: ps[p] for p in _FOOTER_PAGE_PROPS if p in ps and p != "FooterIsOn"},
+                    "FirstIsShared": ps.get("FirstIsShared") if ps.get("FooterIsOn") else None,
+                }
+                for s, ps in page_styles.items()
+            },
             "regions": footer_regions,
             "objects": footer_objects,
         },
         "page": {
             "first": (first_style, first_offset),
-            "styles": {s: {p: ps[p] for p in _LAYOUT_PAGE_PROPS} for s, ps in page_styles.items()},
+            "styles": {
+                s: {p: v for p, v in ps.items() if p not in _HEADER_FOOTER_PAGE_PROPS}
+                for s, ps in page_styles.items()
+            },
         },
         "notes": notes,
+        "note_settings": raw["note_settings"],
         "comments": raw["comments"],
         "bookmarks": raw["bookmarks"],
-        "sections": vis["sections"],
+        "sections": sorted(raw["sections"].values(), key=repr),
         "frames": frames,
         "graphics": graphics,
         "embedded": embedded,
         "shapes": shapes,
         "indexes": vis["indexes"],
+        "styles": {
+            **raw["styles"],
+            "PageStyles": {
+                name: ps
+                for name, ps in raw["styles"]["PageStyles"].items()
+                if name not in page_styles
+            },
+        },
+        "document": raw["document"],
         "redlines": raw["redlines"],
     }
     return {
@@ -560,43 +636,9 @@ def normalise_raw_snapshot(
     }
 
 
-_STYLE_FAMILIES = ("ParagraphStyles", "CharacterStyles", "PageStyles", "FrameStyles", "NumberingStyles")
-_STYLE_LOOK_PROPS = {
-    "ParagraphStyles": ("CharColor", "CharWeight", "CharPosture", "ParaAdjust"),
-    "CharacterStyles": ("CharColor", "CharWeight", "CharPosture"),
-}
-_WATCHED_STYLES = {
-    "ParagraphStyles": frozenset({"Standard", "Heading 1", "Heading 2", "Heading 3", "Text body", "AgentImported"}),
-    "CharacterStyles": frozenset({"Emphasis", "AgentCharImported"}),
-}
-
-
-def _style_catalog(doc: Any) -> dict[str, dict[str, dict[str, Any]]]:
-    """Record style names, plus look properties for watched or user-defined styles."""
-    catalog: dict[str, dict[str, dict[str, Any]]] = {}
-    families = doc.getStyleFamilies()
-    for family_name in _STYLE_FAMILIES:
-        family = families.getByName(family_name)
-        entries: dict[str, dict[str, Any]] = {}
-        watched = _WATCHED_STYLES.get(family_name, frozenset())
-        for name in family.getElementNames():
-            if name.startswith("ListLabel") or name.startswith("WWNum"):
-                continue
-            style = family.getByName(name)
-            entry: dict[str, Any] = {}
-            if name in watched or style.isUserDefined():
-                if family_name in ("ParagraphStyles", "CharacterStyles"):
-                    entry["ParentStyle"] = style.getParentStyle()
-                for prop in _STYLE_LOOK_PROPS.get(family_name, ()):
-                    entry[prop] = style.getPropertyValue(prop)
-            entries[name] = entry
-        catalog[family_name] = entries
-    return catalog
-
-
 def writer_snapshot(doc: Any) -> WriterSnap:
     """Take a Writer snapshot normalised against layout, numbering, and multi-page header false alarms."""
-    raw = snapshot(doc)
+    raw = snapshot(doc, styles=True)
     snap = normalise_raw_snapshot(
         raw,
         visible(raw),
@@ -604,7 +646,6 @@ def writer_snapshot(doc: Any) -> WriterSnap:
         anchor_blocks=_collect_anchor_blocks(doc, raw),
         region_heights=_collect_region_heights(doc, raw),
     )
-    snap["parts"]["styles"] = _style_catalog(doc)
     snap["parts"]["char_styles"] = _collect_char_styles(doc)
     return snap
 
@@ -894,10 +935,10 @@ def _comment_diffs(
 
     b_groups: dict[tuple[Any, ...], list[tuple[tuple[Any, ...], tuple[int, int] | None]]] = {}
     for comm, span in zip(b_comms, b_spans, strict=True):
-        b_groups.setdefault(comm[:3], []).append((comm, span))
+        b_groups.setdefault(comm[:4], []).append((comm, span))
     a_groups: dict[tuple[Any, ...], list[tuple[tuple[Any, ...], tuple[int, int] | None]]] = {}
     for comm, span in zip(a_comms, a_spans, strict=True):
-        a_groups.setdefault(comm[:3], []).append((comm, span))
+        a_groups.setdefault(comm[:4], []).append((comm, span))
 
     b_out: list[tuple[Any, ...]] = []
     a_out: list[tuple[Any, ...]] = []
@@ -923,7 +964,7 @@ def _comment_diffs(
 
         if len(b_rem) == len(a_rem):
             for (b_comm, b_span), (a_comm, a_span) in zip(b_rem, a_rem, strict=True):
-                if _mark_overlaps_change(b_span, a_span, a_comm[4], changed_b, changed_a, b_to_a, a_to_b):
+                if _mark_overlaps_change(b_span, a_span, a_comm[5], changed_b, changed_a, b_to_a, a_to_b):
                     continue
                 b_out.append(b_comm)
                 a_out.append(a_comm)
@@ -934,6 +975,53 @@ def _comment_diffs(
     if b_out == a_out:
         return []
     return roundtrip_differences({"comments": sorted(b_out, key=repr)}, {"comments": sorted(a_out, key=repr)})
+
+
+def _comparable_styles_pair(
+    before: WriterSnap,
+    after: WriterSnap,
+    *,
+    strip_docx_helpers: bool = False,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Normalise two ``styles`` parts for comparison.
+
+    - Drops any ``NumberingStyles`` entry that is ``None`` (unmaterialized built-in) on either side.
+    - For ``PageStyles``, compares only styles unused on both sides while still reporting a page
+      style deleted from the document completely.
+    - When *strip_docx_helpers* is true, drops ``.docx`` export helper styles (``ListLabel *``,
+      ``Bullets``, ``WWNum*``).
+    """
+    b_styles: dict[str, dict[str, Any]] = before["parts"]["styles"]
+    a_styles: dict[str, dict[str, Any]] = after["parts"]["styles"]
+    b_used_pages = set(before["parts"]["page"]["styles"])
+    a_used_pages = set(after["parts"]["page"]["styles"])
+
+    b_out: dict[str, dict[str, Any]] = {}
+    a_out: dict[str, dict[str, Any]] = {}
+    for fam in _STYLE_FAMILIES:
+        b_fam = b_styles[fam]
+        a_fam = a_styles[fam]
+        if strip_docx_helpers and fam == "CharacterStyles":
+            b_fam = {
+                k: v
+                for k, v in b_fam.items()
+                if not k.startswith(_DOCX_HELPER_CHAR_STYLE_PREFIX) and k not in _DOCX_HELPER_CHAR_STYLES
+            }
+            a_fam = {
+                k: v
+                for k, v in a_fam.items()
+                if not k.startswith(_DOCX_HELPER_CHAR_STYLE_PREFIX) and k not in _DOCX_HELPER_CHAR_STYLES
+            }
+        elif strip_docx_helpers and fam == "NumberingStyles":
+            b_fam = {k: v for k, v in b_fam.items() if not k.startswith(_DOCX_HELPER_NUM_STYLE_PREFIX)}
+            a_fam = {k: v for k, v in a_fam.items() if not k.startswith(_DOCX_HELPER_NUM_STYLE_PREFIX)}
+        if fam == "PageStyles":
+            b_fam = {k: v for k, v in b_fam.items() if k not in a_used_pages}
+            a_fam = {k: v for k, v in a_fam.items() if k not in b_used_pages}
+        unmaterialized = {k for k, v in b_fam.items() if v is None} | {k for k, v in a_fam.items() if v is None}
+        b_out[fam] = {k: v for k, v in b_fam.items() if k not in unmaterialized}
+        a_out[fam] = {k: v for k, v in a_fam.items() if k not in unmaterialized}
+    return b_out, a_out
 
 
 def writer_differences(before: WriterSnap, after: WriterSnap, allowed: Allowed | None = None) -> list[str]:
@@ -973,6 +1061,10 @@ def writer_differences(before: WriterSnap, after: WriterSnap, allowed: Allowed |
             diffs.extend(_bookmark_diffs(before, after, *_body_changes()))
         elif body_edit_allowed and part_name == "comments":
             diffs.extend(_comment_diffs(before, after, *_body_changes()))
+        elif part_name == "styles":
+            b_st, a_st = _comparable_styles_pair(before, after)
+            if b_st != a_st:
+                diffs.extend(roundtrip_differences({"styles": b_st}, {"styles": a_st}))
         else:
             diffs.extend(roundtrip_differences({part_name: b_val}, {part_name: a_val}))
 
@@ -1199,15 +1291,6 @@ def _save_bookmarks(bookmarks: dict[str, tuple[bool, str]]) -> dict[str, tuple[b
     return out
 
 
-def _drop_docx_list_char_styles(styles: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """Drop CharacterStyles.Bullets. A .docx reload creates it after a list edit; the open document does not."""
-    out = {family: dict(entries) for family, entries in styles.items()}
-    chars = dict(out.get("CharacterStyles", {}))
-    chars.pop("Bullets", None)
-    out["CharacterStyles"] = chars
-    return out
-
-
 def _drop_new_styles_missing_from_save(
     open_styles: dict[str, dict[str, Any]],
     before_styles: dict[str, dict[str, Any]],
@@ -1232,8 +1315,8 @@ def _drop_new_styles_missing_from_save(
 
 def _save_comments(comments: Sequence[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
     return [
-        (auth, content, is_reply, _strip_line_end_ws(marked), is_range)
-        for auth, content, is_reply, marked, is_range in comments
+        (auth, content, parent, resolved, _strip_line_end_ws(marked), is_range)
+        for auth, content, parent, resolved, marked, is_range in comments
     ]
 
 
@@ -1276,7 +1359,11 @@ def _save_normalised_region_part(part: dict[str, Any]) -> tuple[dict[str, Any], 
             collapsed.add(style_name)
         else:
             on[style_name] = is_on
-    return {"on": on, "regions": regions, "objects": {k: v for k, v in objects.items() if v}}, collapsed
+    props = {
+        style_name: ({} if style_name in collapsed or not on.get(style_name) else p)
+        for style_name, p in part.get("props", {}).items()
+    }
+    return {"on": on, "props": props, "regions": regions, "objects": {k: v for k, v in objects.items() if v}}, collapsed
 
 
 def _pair_folded(
@@ -1328,14 +1415,33 @@ def _save_normalised_page(
 def _frame_texts(snap: WriterSnap) -> tuple[str, ...]:
     texts: list[str] = []
     for frame in snap["parts"]["frames"]:
-        els = frame[1] if isinstance(frame, tuple) and len(frame) == 2 else []
+        els = frame[2] if isinstance(frame, tuple) and len(frame) == 3 else []
         texts.extend(block["text"] for block in els if "cells" not in block and block["text"])
     return tuple(texts)
 
 
+def _shape_text(item: Any) -> str:
+    if isinstance(item, dict):
+        return str(item.get("text") or "")
+    return ""
+
+
 def _shape_texts(snap: WriterSnap) -> tuple[str, ...]:
     # Empty shape texts appear when a .docx reload turns a picture or formula into a CustomShape.
-    return tuple(str(item[2]) for item in snap["parts"]["shapes"] if len(item) > 2 and str(item[2]))
+    return tuple(text for item in snap["parts"]["shapes"] if (text := _shape_text(item)))
+
+
+def _shapes_without_frame_texts(shapes: Sequence[Any], frame_texts: Sequence[str]) -> tuple[Any, ...]:
+    """Drop the CustomShape entries a .docx reload created from text frames; keep every other shape."""
+    remaining = list(frame_texts)
+    kept: list[Any] = []
+    for item in shapes:
+        text = _shape_text(item)
+        if text and text in remaining:
+            remaining.remove(text)
+            continue
+        kept.append(item)
+    return tuple(kept)
 
 
 def _body_has_formula(blocks: Sequence[dict[str, Any]]) -> bool:
@@ -1359,10 +1465,18 @@ def writer_save_differences(
     history: list[WriterSnap],
     initial_saved: WriterSnap,
     final_saved: WriterSnap,
+    fmt: str = "",
 ) -> list[str]:
     """Compare the saved-file delta (initial -> final) against the open-document delta (history[0] -> history[-1])."""
     open_0 = history[0]
     open_final = history[-1]
+    # Direct test calls may omit fmt; a .docx reload of a framed document has no frames.
+    docx = fmt == ".docx" or (
+        not fmt
+        and not initial_saved["parts"]["frames"]
+        and not final_saved["parts"]["frames"]
+        and bool(open_0["parts"]["frames"] or open_final["parts"]["frames"])
+    )
     # .odt keeps the formula and refreshes the shown value; .docx drops the formula and keeps the open value.
     if _body_has_formula(initial_saved["body"]) or _body_has_formula(final_saved["body"]):
         open_0 = _blank_formula_snap(open_0)
@@ -1412,22 +1526,25 @@ def writer_save_differences(
             open_part = _save_comments(open_part)
             s_init = _save_comments(s_init)
             s_final = _save_comments(s_final)
-        elif part_name == "frames" and not initial_saved["parts"]["frames"] and not final_saved["parts"]["frames"]:
+        elif part_name == "frames" and docx and not initial_saved["parts"]["frames"] and not final_saved["parts"]["frames"]:
             # .docx reload turns a text frame into a CustomShape, so the frame text lives in shapes.
             open_init_part = _frame_texts(open_0)
             open_part = _frame_texts(open_final)
             s_init = _shape_texts(initial_saved)
             s_final = _shape_texts(final_saved)
-        elif part_name == "shapes" and not initial_saved["parts"]["frames"] and not final_saved["parts"]["frames"]:
-            if open_0["parts"]["frames"] or open_final["parts"]["frames"]:
-                continue
+        elif part_name == "shapes" and docx and not initial_saved["parts"]["frames"] and not final_saved["parts"]["frames"]:
+            # Take out the frame's converted shape and compare every remaining shape.
+            open_init_part = open_0["parts"]["shapes"]
+            open_part = open_final["parts"]["shapes"]
+            s_init = _shapes_without_frame_texts(initial_saved["parts"]["shapes"], _frame_texts(open_0))
+            s_final = _shapes_without_frame_texts(final_saved["parts"]["shapes"], _frame_texts(open_final))
         elif part_name == "styles":
-            open_init_part = _drop_new_styles_missing_from_save(open_init_part, open_0["parts"]["styles"], s_init)
-            open_part = _drop_new_styles_missing_from_save(open_part, open_0["parts"]["styles"], s_final)
-            s_init = _drop_docx_list_char_styles(s_init)
-            s_final = _drop_docx_list_char_styles(s_final)
-            open_init_part = _drop_docx_list_char_styles(open_init_part)
-            open_part = _drop_docx_list_char_styles(open_part)
+            open_init_part, open_part = _comparable_styles_pair(open_0, open_final, strip_docx_helpers=True)
+            s_init, s_final = _comparable_styles_pair(initial_saved, final_saved, strip_docx_helpers=True)
+            if docx:
+                # A .docx reload omits unused page and frame styles; .odt keeps them.
+                open_init_part = _drop_new_styles_missing_from_save(open_init_part, open_0["parts"]["styles"], s_init)
+                open_part = _drop_new_styles_missing_from_save(open_part, open_0["parts"]["styles"], s_final)
 
         if open_part == open_init_part:
             if s_init != s_final:
@@ -1797,6 +1914,18 @@ def prepare_writer_document(doc: Any, action_name: str | None = None) -> None:
     builder(doc)
 
 
+def writer_fixture_key(action_name: str | None) -> str:
+    """Cache key for the fixture *action_name* uses. Empty string is ``basic_document``."""
+    if action_name and action_name in _FIXTURE_BY_ACTION:
+        return action_name
+    return ""
+
+
+def writer_uses_basic_fixture(action_name: str) -> bool:
+    """True when *action_name* runs on ``basic_document`` rather than a small per-action fixture."""
+    return writer_fixture_key(action_name) == ""
+
+
 # --- Starter Writer actions -------------------------------------------------
 
 
@@ -1830,6 +1959,93 @@ WRITER_ACTIONS: tuple[Action[WriterSnap, Allowed], ...] = (
 )
 
 
+def writer_blind_spot_examples(doc: Any) -> list[tuple[str, Any]]:
+    """Populate *doc* and return 15 named ``(kind, uno_object)`` examples for blind-spot probing."""
+    seed_styled_body(
+        doc,
+        [
+            ("Heading 1", "Probe Heading"),
+            ("Text body", "Alpha words inside a styled paragraph."),
+            ("Standard", "Numbered list item"),
+            ("Standard", "Section paragraph body."),
+            ("Standard", "Anchor host paragraph."),
+        ],
+    )
+    paras = body_paragraphs(doc.getText())
+    paras[2].setPropertyValue("NumberingStyleName", "Numbering 123")
+
+    portion = paras[1].createEnumeration().nextElement()
+
+    table = insert_named_table(
+        doc,
+        "ProbeTable",
+        2,
+        2,
+        {"A1": "One", "B1": "Two", "A2": "Three", "B2": "Four"},
+        at=paras[4].getStart(),
+    )
+    row = table.getRows().getByIndex(0)
+    cell = table.getCellByName("A1")
+
+    page_style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    page_style.setPropertyValue("HeaderIsOn", True)
+    page_style.setPropertyValue("FooterIsOn", True)
+
+    para_styles = doc.getStyleFamilies().getByName("ParagraphStyles")
+    used_style = para_styles.getByName("Text body")
+    unused_style = doc.createInstance("com.sun.star.style.ParagraphStyle")
+    para_styles.insertByName("UnusedProbeStyle", unused_style)
+    unused_style = para_styles.getByName("UnusedProbeStyle")
+
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    frame.setSize(Size(3000, 1000))
+    doc.getText().insertTextContent(paras[4].getEnd(), frame, False)
+    frame.getText().setString("Frame body")
+
+    shape = doc.createInstance("com.sun.star.drawing.CustomShape")
+    shape.setSize(Size(3000, 1200))
+    shape.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    doc.getText().insertTextContent(paras[4].getEnd(), shape, False)
+    shape.setPosition(Point(1000, 500))
+    shape.setString("Shape text")
+
+    picture = doc.createInstance("com.sun.star.text.TextGraphicObject")
+    picture.setPropertyValue("GraphicURL", uno.systemPathToFileUrl(logo_32_path()))
+    picture.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    picture.setSize(Size(1000, 1000))
+    doc.getText().insertTextContent(paras[4].getEnd(), picture, False)
+
+    sec_cur = doc.getText().createTextCursorByRange(paras[3].getStart())
+    sec_cur.gotoRange(paras[3].getEnd(), True)
+    section = doc.createInstance("com.sun.star.text.TextSection")
+    section.setName("ProbeSection")
+    doc.getText().insertTextContent(sec_cur, section, True)
+
+    index = doc.createInstance("com.sun.star.text.ContentIndex")
+    doc.getText().insertTextContent(paras[0].getStart(), index, False)
+
+    footnote_settings = doc.getFootnoteSettings()
+
+    return [
+        ("paragraph", paras[1]),
+        ("words", portion),
+        ("list_item", paras[2]),
+        ("table", table),
+        ("row", row),
+        ("cell", cell),
+        ("page_style", page_style),
+        ("used_style", used_style),
+        ("unused_style", unused_style),
+        ("frame", frame),
+        ("shape", shape),
+        ("picture", picture),
+        ("section", section),
+        ("index", index),
+        ("footnote_settings", footnote_settings),
+    ]
+
+
 def sample_writer_snapshot() -> WriterSnap:
     """Pure-Python Writer snapshot matching ``basic_document`` so unit tests can call every action without LibreOffice."""
 
@@ -1854,6 +2070,14 @@ def sample_writer_snapshot() -> WriterSnap:
         rows: int = 2,
         cols: int = 2,
     ) -> dict[str, Any]:
+        row_prop = {
+            "Height": 0,
+            "IsAutoHeight": True,
+            "SizeType": 0,
+            "BackColor": -1,
+            "BackTransparent": True,
+            "IsSplitAllowed": True,
+        }
         return {
             "table_name": name,
             "rows": rows,
@@ -1866,6 +2090,15 @@ def sample_writer_snapshot() -> WriterSnap:
             "TableColumnSeparators": (),
             "BreakType": "NONE",
             "PageDescName": None,
+            "LeftMargin": 0,
+            "RightMargin": 0,
+            "TopMargin": 0,
+            "BottomMargin": 0,
+            "BackColor": -1,
+            "BackTransparent": True,
+            "KeepTogether": False,
+            "Split": True,
+            "row_props": [dict(row_prop) for _r in range(rows)],
             "cells": [
                 (cname, {}, els if isinstance(els, list) else [para(els, "Standard")])
                 for cname, els in cells
@@ -1919,6 +2152,19 @@ def sample_writer_snapshot() -> WriterSnap:
                 (cname, {**cprops, "formula": "=<B2>+<C2>"} if cname == "A2" else {**cprops, "formula": ""}, els)
                 for cname, cprops, els in block["cells"]
             ]
+        elif "cells" not in block and "crimson" in block["text"]:
+            pre, post = block["text"].split("crimson", 1)
+            block["runs"] = [
+                ("text", (), pre),
+                ("text", (("CharWeight", 150.0),), "crimson"),
+                ("text", (), post),
+            ]
+        elif "cells" not in block and block["text"] == "See milestones heading link.":
+            block["runs"] = [
+                ("text", (), "See "),
+                ("text", (("HyperLinkURL", "#Milestones and Schedules|outline"),), "milestones heading"),
+                ("text", (), " link."),
+            ]
     content_html = "".join(f"<p>{b['text']}</p>" for b in body if "cells" not in b)
     # Guard and unit tests call Action.make() on this snapshot without LibreOffice, so
     # remaining-action helpers succeed without moving a real view cursor.
@@ -1935,38 +2181,85 @@ def sample_writer_snapshot() -> WriterSnap:
         "parts": {
             "header": {
                 "on": {"Standard": True},
+                "props": {"Standard": {}},
                 "regions": {"Standard/HeaderText": [para("Charter Header Banner", "Header")]},
                 "objects": {},
             },
             "footer": {
                 "on": {"Standard": True},
+                "props": {"Standard": {}},
                 "regions": {"Standard/FooterText": [para("Charter Footer Notice — Page ", "Footer")]},
                 "objects": {},
             },
             "page": {"first": ("Standard", None), "styles": {"Standard": {"LeftMargin": 2000}}},
             "notes": [("Footnotes", "1", [para("Net thirty days from receipt.", "Footnote")])],
-            "comments": [("Alice", "Verify duration", False, "survives termination", True)],
+            "note_settings": {"footnote": {}, "endnote": {}},
+            "comments": [("Alice", "Verify duration", None, False, "survives termination", True)],
             "bookmarks": {"MarkerAnchor": (True, "marker anchor")},
             "sections": [],
-            "frames": [("AT_PARAGRAPH", [para("Frame caption sits here.", "Standard")])],
+            "frames": [("AT_PARAGRAPH", {}, [para("Frame caption sits here.", "Standard")])],
             "graphics": [("CharterLogo", "AT_PARAGRAPH"), ("InlineLogo", "AS_CHARACTER")],
             "embedded": [],
             "shapes": (),
             "indexes": 0,
-            "redlines": 0,
             "styles": {
                 "ParagraphStyles": {
                     "Standard": {},
-                    "Heading 1": {"ParentStyle": "Standard", "CharColor": 0},
-                    "Heading 2": {"ParentStyle": "Standard", "CharColor": 0},
-                    "Heading 3": {"ParentStyle": "Heading", "CharColor": 0},
-                    "Text body": {"ParentStyle": "Standard"},
+                    "Heading 1": {"parent": "Standard", "CharColor": 0},
+                    "Heading 2": {"parent": "Standard", "CharColor": 0},
+                    "Heading 3": {"parent": "Heading", "CharColor": 0},
+                    "Text body": {"parent": "Standard"},
                 },
                 "CharacterStyles": {"Emphasis": {"CharWeight": 150.0}},
                 "PageStyles": {"Standard": {}},
                 "FrameStyles": {},
                 "NumberingStyles": {},
             },
+            "document": {"Title": "", "Subject": "", "Keywords": (), "Description": "", "custom": {}},
+            "redlines": 0,
             "char_styles": (),
         },
     }
+
+
+def sample_writer_snapshot_for(action_name: str) -> WriterSnap:
+    """Sample snapshot shaped like the fixture *action_name* needs, so ``make()`` can return a call."""
+    snap = sample_writer_snapshot()
+    if action_name == "replace the full document starting with a paragraph":
+        snap["body"] = [snap["body"][1], snap["body"][2]]
+        _clear_protected_parts(snap)
+        return snap
+    if action_name == "replace the full document starting with a table":
+        table = next(block for block in snap["body"] if block.get("table_name") == "ScheduleTable")
+        snap["body"] = [table, snap["body"][1]]
+        _clear_protected_parts(snap)
+        return snap
+    if action_name == "replace the full document starting with a section":
+        snap["body"] = [snap["body"][1], snap["body"][2]]
+        _clear_protected_parts(snap)
+        snap["parts"]["sections"] = [("LeadSec",)]
+        return snap
+    if action_name == "insert text at the beginning into an empty paragraph":
+        empty = dict(snap["body"][-2])
+        empty["text"] = ""
+        empty["runs"] = []
+        snap["body"] = [empty, snap["body"][1]]
+        return snap
+    if action_name == "insert text at the end into an empty paragraph":
+        empty = dict(snap["body"][-2])
+        empty["text"] = ""
+        empty["runs"] = []
+        snap["body"] = [snap["body"][1], empty]
+        return snap
+    return snap
+
+
+def _clear_protected_parts(snap: WriterSnap) -> None:
+    parts = snap["parts"]
+    parts["comments"] = []
+    parts["bookmarks"] = {}
+    parts["notes"] = []
+    parts["frames"] = []
+    parts["graphics"] = []
+    parts["embedded"] = []
+    parts["sections"] = []
