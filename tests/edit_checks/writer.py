@@ -107,7 +107,10 @@ _DOCX_HELPER_CHAR_STYLE_PREFIX = "ListLabel "
 _DOCX_HELPER_CHAR_STYLES = frozenset({"Bullets"})
 _DOCX_HELPER_NUM_STYLE_PREFIX = "WWNum"
 _STYLE_FAMILIES = ("ParagraphStyles", "CharacterStyles", "FrameStyles", "PageStyles", "NumberingStyles")
-# ODT export rounds untouched style lengths (1/100 mm) by up to 2 units (e.g. margin 100 -> 101, border width 5 -> 7).
+# Rounding of up to 2 units (1/100 mm) on untouched style lengths (e.g. margin 100 -> 101,
+# border width 5 -> 7) was seen on saved copies of real Word files whose edits did not touch
+# the style. This tolerance applies only to saved copies, never to the open document. The tuple
+# layouts indexed in _style_prop_equal_for_save come from _plain in tests/writer/roundtrip.py:530.
 _STYLE_LENGTH_TOLERANCE = 2
 _STYLE_LENGTH_PROPS = frozenset({
     "CharKerning",
@@ -1461,7 +1464,7 @@ def writer_save_differences(
                                     {f"{part_name}.{sub}": s_final[sub]},
                                 )
                             )
-                    _save_style_diffs(s_init.get("props", {}), s_final.get("props", {}), f"{part_name}.props", diffs)
+                    _save_style_diffs(s_init["props"], s_final["props"], f"{part_name}.props", diffs)
                 else:
                     diffs.extend(roundtrip_differences({part_name: s_init}, {part_name: s_final}))
         elif part_name in ("header", "footer"):

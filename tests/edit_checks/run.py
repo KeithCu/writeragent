@@ -31,18 +31,27 @@ import sys
 import tempfile
 import time
 import traceback
-from typing import Any, cast, get_args
+from typing import Any, TypeVar, cast, get_args
+
+import uno
+from com.sun.star.task import PasswordRequest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from plugin.doc.document_file_tools import _AbortPrompts  # noqa: E402
+from plugin.framework.errors import is_disposal  # noqa: E402
+from plugin.framework.uno_context import create_property_value, get_desktop  # noqa: E402
+from plugin.tests.testing_utils import TestingFactory  # noqa: E402
 from scripts import lo_paths, uno_parallel  # noqa: E402
 from tests.edit_checks.calc_actions import CALC_TARGET  # noqa: E402
 from tests.edit_checks.core import Action, AppTarget, CheckName, Failure, check_edits  # noqa: E402
 from tests.edit_checks.impress_actions import DRAW_TARGET, IMPRESS_TARGET  # noqa: E402
 from tests.edit_checks.writer import WRITER_TARGET  # noqa: E402
 from tests.testing_utils import libreoffice_version  # noqa: E402
+
+_T = TypeVar("_T")
 
 TARGETS: dict[str, AppTarget[Any, Any]] = {
     target.name: target for target in (WRITER_TARGET, CALC_TARGET, IMPRESS_TARGET, DRAW_TARGET)
@@ -228,7 +237,7 @@ def snapshot_tags(snap: Mapping[str, Any]) -> tuple[str, ...]:
                 if block.get("NumberingStyleName") or block.get("ListLabelString"):
                     found.add("lists")
                 for run in block.get("runs", ()):
-                    if run and run[0] in _FIELD_RUN_KINDS:
+                    if run[0] in _FIELD_RUN_KINDS:
                         found.add("fields")
                         break
 
@@ -368,17 +377,22 @@ def plan_sequences(
     return sequences
 
 
-def partition_sequences(sequences: Sequence[list[str]], workers: int) -> list[list[list[str]]]:
-    """Split *sequences* round-robin across ``min(workers, len(sequences))`` buckets."""
+def _partition_round_robin(items: Sequence[_T], workers: int) -> list[list[_T]]:
+    """Split *items* round-robin across ``min(workers, len(items))`` buckets."""
     if workers < 1:
         raise ValueError("--workers must be >= 1")
-    if not sequences:
+    if not items:
         return []
-    count = min(workers, len(sequences))
-    buckets: list[list[list[str]]] = [[] for _idx in range(count)]
-    for idx, seq in enumerate(sequences):
-        buckets[idx % count].append(list(seq))
+    count = min(workers, len(items))
+    buckets: list[list[_T]] = [[] for _idx in range(count)]
+    for idx, item in enumerate(items):
+        buckets[idx % count].append(item)
     return buckets
+
+
+def partition_sequences(sequences: Sequence[list[str]], workers: int) -> list[list[list[str]]]:
+    """Split *sequences* round-robin across ``min(workers, len(sequences))`` buckets."""
+    return [[list(seq) for seq in bucket] for bucket in _partition_round_robin(sequences, workers)]
 
 
 def _is_known_failure(
@@ -632,10 +646,10 @@ def tag_failure_counts(records: Sequence[SequenceRecord]) -> list[tuple[str, int
 
 def format_summary(records: Sequence[SequenceRecord]) -> str:
     """Format ``--summary`` output for either basic-doc runs or ``--files`` runs."""
+    not_run = sum(1 for rec in records if rec.not_run)
     if any(rec.file for rec in records):
         file_groups = group_file_failures(records)
         unusable = sum(1 for rec in records if rec.unusable)
-        not_run = sum(1 for rec in records if rec.not_run)
         tested_files = {rec.file for rec in records if rec.file and not rec.unusable}
         chain_recs = [rec for rec in records if not rec.unusable]
         if not file_groups:
@@ -663,20 +677,16 @@ def format_summary(records: Sequence[SequenceRecord]) -> str:
                 lines.append(f"  {tag}: {fail_files}/{total_files} file(s) ({fail_count} failure(s))")
         if unusable:
             lines.append(f"unusable | {unusable} file(s) could not be opened")
-        if not_run:
-            lines.append(f"not_run | {not_run} sequence(s) not run")
-        return "\n".join(lines)
-
-    groups = group_failures(records)
-    not_run = sum(1 for rec in records if rec.not_run)
-    if not groups:
-        skipped = sum(1 for rec in records if rec.skipped and not rec.failures and not rec.not_run)
-        extra = f", {not_run} not run" if not_run else ""
-        return f"No failures ({len(records)} sequence(s), {skipped} skipped by rule{extra})."
-    lines = [
-        f"{g.check} | {g.action} | {g.count}x | {replay_command(g.shortest_names, g.shortest_seed, app=g.app)}"
-        for g in groups
-    ]
+    else:
+        groups = group_failures(records)
+        if not groups:
+            skipped = sum(1 for rec in records if rec.skipped and not rec.failures and not rec.not_run)
+            extra = f", {not_run} not run" if not_run else ""
+            return f"No failures ({len(records)} sequence(s), {skipped} skipped by rule{extra})."
+        lines = [
+            f"{g.check} | {g.action} | {g.count}x | {replay_command(g.shortest_names, g.shortest_seed, app=g.app)}"
+            for g in groups
+        ]
     if not_run:
         lines.append(f"not_run | {not_run} sequence(s) not run")
     return "\n".join(lines)
@@ -818,13 +828,6 @@ class _NoopWatchdog:
 
 def _open_writer_file(ctx: Any, path: Path) -> tuple[Any | None, str]:
     """Open *path* hidden in Writer without interactive prompts, returning ``(doc, unusable_reason)``."""
-    # Worker/UNO-only imports to keep pure-Python CLI invocations free of UNO interaction handlers.
-    import uno
-    from plugin.doc.document_file_tools import _AbortPrompts
-    from plugin.framework.errors import is_disposal
-    from plugin.framework.uno_context import create_property_value, get_desktop
-    from plugin.tests.testing_utils import TestingFactory
-
     desktop = get_desktop(ctx)
     prompts = _AbortPrompts()
     props = (
@@ -833,21 +836,22 @@ def _open_writer_file(ctx: Any, path: Path) -> tuple[Any | None, str]:
         create_property_value("UpdateDocMode", 0),
         create_property_value("InteractionHandler", prompts),
     )
+    open_exc: Exception | None = None
+    doc: Any = None
     try:
         doc = desktop.loadComponentFromURL(uno.systemPathToFileUrl(str(path)), "_blank", 0, props)
     except Exception as exc:
         if is_disposal(exc):
             raise
-        if prompts.aborted and prompts.request is not None and "Password" in type(prompts.request).__name__:
-            return None, "password-protected"
-        return None, f"cannot open ({type(exc).__name__}: {exc})"
+        open_exc = exc
 
     if doc is None:
+        if prompts.aborted and isinstance(prompts.request, PasswordRequest):
+            return None, "password-protected"
+        if open_exc is not None:
+            return None, f"cannot open ({type(open_exc).__name__}: {open_exc})"
         if prompts.aborted and prompts.request is not None:
-            req_name = type(prompts.request).__name__
-            if "Password" in req_name:
-                return None, "password-protected"
-            return None, f"cannot open (damaged or unsupported: {req_name})"
+            return None, f"cannot open (damaged or unsupported: {type(prompts.request).__name__})"
         if prompts.aborted:
             return None, "cannot open (interactive prompt aborted)"
         return None, "cannot open (LibreOffice returned no document)"
@@ -867,29 +871,45 @@ def _open_writer_file(ctx: Any, path: Path) -> tuple[Any | None, str]:
         TestingFactory.close_doc(doc)
         return None, "document opened read-only"
 
-    try:
-        doc.setPropertyValue("RecordChanges", False)
-    except Exception as exc:
-        if is_disposal(exc):
-            raise
-        TestingFactory.close_doc(doc)
-        return None, f"cannot disable Track Changes ({type(exc).__name__}: {exc})"
-
-    if bool(doc.getPropertyValue("RecordChanges")):
-        TestingFactory.close_doc(doc)
-        return None, "Track Changes is locked on"
-
+    doc.setPropertyValue("RecordChanges", False)
     doc.getUndoManager().clear()
     return doc, ""
 
 
 def _safe_close_doc(doc: Any, close_fn: Callable[[Any], None]) -> None:
+    """Close *doc* best-effort; errors log at debug level because the document may belong to an already-stopped LibreOffice."""
     if doc is None:
         return
     try:
         close_fn(doc)
     except Exception:
         log.debug("document close failed during real-file run", exc_info=True)
+
+
+def _open_copy_under_watchdog(
+    ctx: Any,
+    path: Path,
+    label: str,
+    timeout: int,
+    *,
+    open_file: Callable[[Any, Path], tuple[Any | None, str]],
+    watchdog_fn: Callable[[str, float], Any],
+    is_office_dead: Callable[[], bool] | None,
+) -> tuple[Any | None, str, Exception | None, bool, bool]:
+    """Open *path* under *watchdog_fn*, returning ``(doc, err_reason, exc, fired, crashed)``."""
+    wd = watchdog_fn(label, float(timeout))
+    doc: Any = None
+    err_reason = ""
+    exc_out: Exception | None = None
+    try:
+        doc, err_reason = open_file(ctx, path)
+    except Exception as exc:
+        exc_out = exc
+    fired = wd.disarm()
+    crashed = (exc_out is not None and is_disposal(exc_out)) or (
+        is_office_dead is not None and is_office_dead()
+    )
+    return doc, err_reason, exc_out, fired, crashed
 
 
 def run_files_in_session(
@@ -909,10 +929,6 @@ def run_files_in_session(
     close_doc: Callable[[Any], None] | None = None,
 ) -> tuple[list[SequenceRecord], Any]:
     """Run *sequences* on copies of *files* using *ctx*, reusing each open document across clean Undo cycles."""
-    # Worker/UNO-only imports to keep pure-Python CLI invocations lightweight.
-    from plugin.framework.errors import is_disposal
-    from plugin.tests.testing_utils import TestingFactory
-
     close_fn = TestingFactory.close_doc if close_doc is None else close_doc
     watchdog_fn = (lambda _label, _sec: _NoopWatchdog()) if arm_watchdog is None else arm_watchdog
     target = TARGETS["writer"]
@@ -944,15 +960,17 @@ def run_files_in_session(
             tags: tuple[str, ...] = (),
             failures: list[dict[str, Any]] | None = None,
             skipped: list[str] | None = None,
+            not_run: bool = False,
             unusable: str = "",
         ) -> None:
             _emit(
                 SequenceRecord(
                     names=names,
                     failures=[] if failures is None else failures,
-                    seconds=time.monotonic() - t_start,
+                    seconds=0.0 if not_run else time.monotonic() - t_start,
                     skipped=[] if skipped is None else skipped,
                     seed=seed,
+                    not_run=not_run,
                     app="writer",
                     lo_version=lo_ver,
                     file=file_str,
@@ -962,17 +980,30 @@ def run_files_in_session(
                 )
             )
 
-        try:
-            file_size = orig_path.stat().st_size
-        except OSError as exc:
-            _emit_file([], t_start=t_open, file_size=0, unusable=f"cannot stat file ({exc})")
-            continue
+        def _stop_file(
+            remaining: Sequence[list[str]],
+            *,
+            recycle: bool,
+            file_size: int,
+            tags: tuple[str, ...],
+        ) -> None:
+            for rem_seq in remaining:
+                _emit_file(list(rem_seq), t_start=t_open, file_size=file_size, tags=tags, not_run=True)
+            if recycle:
+                _recycle_office()
 
         work_dir = Path(tempfile.mkdtemp(prefix="writeragent-edit-checks-file-")).resolve()
         doc: Any = None
         try:
+            file_size = 0
             source_copy = work_dir / f"src{orig_path.suffix}"
-            shutil.copyfile(orig_path, source_copy)
+            try:
+                file_size = orig_path.stat().st_size
+                shutil.copyfile(orig_path, source_copy)
+            except OSError as exc:
+                _emit_file([], t_start=t_open, file_size=file_size, unusable=f"cannot read file ({exc})")
+                continue
+
             copy_idx = 0
 
             def _next_copy() -> Path:
@@ -982,52 +1013,104 @@ def run_files_in_session(
                 shutil.copyfile(source_copy, dest)
                 return dest
 
-            # Step 2: open copy, turn Track Changes off, read tags, and take untouched snapshots once.
-            open_watchdog = watchdog_fn(f"edit-checks:open:{orig_path.name}", float(timeout))
-            open_exc: Exception | None = None
-            unusable_reason = ""
+            # Step 2a: open copy and turn Track Changes off.
+            doc, unusable_reason, open_exc, open_fired, open_crashed = _open_copy_under_watchdog(
+                ctx,
+                _next_copy(),
+                f"edit-checks:open:{orig_path.name}",
+                timeout,
+                open_file=open_file,
+                watchdog_fn=watchdog_fn,
+                is_office_dead=is_office_dead,
+            )
+            if open_fired:
+                doc = None
+                _emit_file(
+                    [],
+                    t_start=t_open,
+                    file_size=file_size,
+                    unusable=f"timeout ({timeout}s) while opening or taking the first snapshots",
+                )
+                _recycle_office()
+                continue
+            if open_exc is not None:
+                if not open_crashed:
+                    _safe_close_doc(doc, close_fn)
+                doc = None
+                prefix = "LibreOffice crashed while opening" if open_crashed else "cannot open"
+                _emit_file(
+                    [],
+                    t_start=t_open,
+                    file_size=file_size,
+                    unusable=f"{prefix} ({type(open_exc).__name__}: {open_exc})",
+                )
+                if open_crashed:
+                    _recycle_office()
+                continue
+            if unusable_reason or doc is None:
+                _emit_file(
+                    [],
+                    t_start=t_open,
+                    file_size=file_size,
+                    unusable=unusable_reason or "cannot open (LibreOffice returned no document)",
+                )
+                continue
+
+            # Step 2b: read tags and take untouched open and saved snapshots once.
+            snap_watchdog = watchdog_fn(f"edit-checks:snapshot:{orig_path.name}", float(timeout))
+            snap_exc: Exception | None = None
+            snap_tb = ""
             file_tags: tuple[str, ...] = ()
             base_open: Any = None
             base_saved: Any = None
             skip_by_tag = False
             try:
-                doc, unusable_reason = open_file(ctx, _next_copy())
-                if doc is not None:
-                    base_open = target.app.snapshot(doc)
-                    file_tags = snapshot_tags(base_open)
-                    if tag is not None and tag not in file_tags:
-                        skip_by_tag = True
-                    else:
-                        base_saved = target.app.save_snapshots(ctx, doc)
+                base_open = target.app.snapshot(doc)
+                file_tags = snapshot_tags(base_open)
+                if tag is not None and tag not in file_tags:
+                    skip_by_tag = True
+                else:
+                    base_saved = target.app.save_snapshots(ctx, doc)
             except Exception as exc:
-                open_exc = exc
-            open_fired = open_watchdog.disarm()
+                snap_exc = exc
+                snap_tb = traceback.format_exc()
+            snap_fired = snap_watchdog.disarm()
 
-            if open_fired:
+            if snap_fired:
                 doc = None
-                _emit_file([], t_start=t_open, file_size=file_size, tags=file_tags, unusable=f"timeout ({timeout}s) while opening")
-                _recycle_office()
-                continue
-
-            if open_exc is not None:
-                crashed = is_disposal(open_exc) or (is_office_dead is not None and is_office_dead())
-                if not crashed:
-                    _safe_close_doc(doc, close_fn)
-                doc = None
-                prefix = "LibreOffice crashed while opening" if crashed else "cannot open"
                 _emit_file(
                     [],
                     t_start=t_open,
                     file_size=file_size,
                     tags=file_tags,
-                    unusable=f"{prefix} ({type(open_exc).__name__}: {open_exc})",
+                    unusable=f"timeout ({timeout}s) while opening or taking the first snapshots",
                 )
-                if crashed:
-                    _recycle_office()
+                _recycle_office()
                 continue
 
-            if unusable_reason:
-                _emit_file([], t_start=t_open, file_size=file_size, unusable=unusable_reason)
+            if snap_exc is not None:
+                snap_crashed = is_disposal(snap_exc) or (is_office_dead is not None and is_office_dead())
+                if not snap_crashed:
+                    _safe_close_doc(doc, close_fn)
+                doc = None
+                if sequences:
+                    first_seq = sequences[0]
+                    _emit_file(
+                        list(first_seq),
+                        t_start=t_open,
+                        file_size=file_size,
+                        tags=file_tags,
+                        failures=[
+                            {
+                                "check": "worker",
+                                "action": first_seq[-1],
+                                "details": _format_exception_details(snap_exc, snap_tb),
+                            }
+                        ],
+                    )
+                    _stop_file(sequences[1:], recycle=snap_crashed, file_size=file_size, tags=file_tags)
+                elif snap_crashed:
+                    _recycle_office()
                 continue
 
             if skip_by_tag:
@@ -1035,7 +1118,7 @@ def run_files_in_session(
 
             # Step 3: run each chosen chain; reuse doc after clean pass+Undo, else reopen a fresh copy.
             need_fresh = False
-            for seq_names in sequences:
+            for seq_idx, seq_names in enumerate(sequences):
                 seq_actions = [by_name[name] for name in seq_names]
                 step_skipped: list[str] = []
                 t0 = time.monotonic()
@@ -1043,14 +1126,15 @@ def run_files_in_session(
                 if need_fresh:
                     _safe_close_doc(doc, close_fn)
                     doc = None
-                    reopen_watchdog = watchdog_fn(f"edit-checks:reopen:{orig_path.name}", float(timeout))
-                    reopen_exc: Exception | None = None
-                    reopen_err = ""
-                    try:
-                        doc, reopen_err = open_file(ctx, _next_copy())
-                    except Exception as exc:
-                        reopen_exc = exc
-                    reopen_fired = reopen_watchdog.disarm()
+                    doc, reopen_err, reopen_exc, reopen_fired, reopen_crashed = _open_copy_under_watchdog(
+                        ctx,
+                        _next_copy(),
+                        f"edit-checks:reopen:{orig_path.name}",
+                        timeout,
+                        open_file=open_file,
+                        watchdog_fn=watchdog_fn,
+                        is_office_dead=is_office_dead,
+                    )
                     if reopen_fired:
                         doc = None
                         _emit_file(
@@ -1060,12 +1144,9 @@ def run_files_in_session(
                             tags=file_tags,
                             failures=[{"check": "timeout", "action": seq_names[-1], "details": f"Timeout ({timeout}s) reopening fresh copy"}],
                         )
-                        _recycle_office()
+                        _stop_file(sequences[seq_idx + 1 :], recycle=True, file_size=file_size, tags=file_tags)
                         break
                     if reopen_exc is not None or reopen_err or doc is None:
-                        crashed = (reopen_exc is not None and is_disposal(reopen_exc)) or (
-                            is_office_dead is not None and is_office_dead()
-                        )
                         detail = (
                             f"failed to reopen fresh copy ({type(reopen_exc).__name__}: {reopen_exc})"
                             if reopen_exc is not None
@@ -1079,8 +1160,7 @@ def run_files_in_session(
                             tags=file_tags,
                             failures=[{"check": "worker", "action": seq_names[-1], "details": detail}],
                         )
-                        if crashed:
-                            _recycle_office()
+                        _stop_file(sequences[seq_idx + 1 :], recycle=reopen_crashed, file_size=file_size, tags=file_tags)
                         break
                     need_fresh = False
 
@@ -1131,7 +1211,7 @@ def run_files_in_session(
                             }
                         ],
                     )
-                    _recycle_office()
+                    _stop_file(sequences[seq_idx + 1 :], recycle=True, file_size=file_size, tags=file_tags)
                     break
 
                 if raised is not None:
@@ -1152,7 +1232,7 @@ def run_files_in_session(
                     )
                     if crashed:
                         doc = None
-                        _recycle_office()
+                        _stop_file(sequences[seq_idx + 1 :], recycle=True, file_size=file_size, tags=file_tags)
                         break
                     need_fresh = True
                     continue
@@ -1165,6 +1245,8 @@ def run_files_in_session(
                     skipped=step_skipped,
                     failures=[_failure_to_dict(f) for f in failures],
                 )
+                # Reusing doc assumes no failure and no cleared undo stack restores base_open; this holds
+                # for Writer because WRITER_APP sets no undo_allowed and no Writer action sets expect_undo=False.
                 if failures or saw_undo_cleared:
                     need_fresh = True
                 else:
@@ -1178,9 +1260,8 @@ def run_files_in_session(
 
 def _run_files_worker(plan: dict[str, Any], out_path: Path) -> int:
     """Run a ``--files`` worker plan, restarting headless LibreOffice whenever a file crashes or times out."""
-    # Worker-only weight: keep testing_runner and worker runtime bootstrap out of the parent CLI.
+    # Worker-only weight: keep testing_runner out of the parent CLI.
     import plugin.testing_runner as tr
-    from plugin.tests.testing_utils import TestingFactory
 
     files = [Path(p) for p in plan["files"]]
     sequences: list[list[str]] = plan["sequences"]
@@ -1243,7 +1324,6 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
     import plugin.framework.config as config_mod
     from plugin.framework.queue_executor import install_from_environ
     import plugin.testing_runner as tr
-    from plugin.tests.testing_utils import TestingFactory
 
     os.environ["WRITERAGENT_TESTING"] = "1"
     install_from_environ()
@@ -1490,17 +1570,11 @@ def run_sequences(
     )
 
 
-def partition_files(files: Sequence[Path], workers: int) -> list[list[Path]]:
-    """Split *files* round-robin across ``min(workers, len(files))`` buckets."""
-    if workers < 1:
-        raise ValueError("--workers must be >= 1")
-    if not files:
-        return []
-    count = min(workers, len(files))
-    buckets: list[list[Path]] = [[] for _idx in range(count)]
-    for idx, path in enumerate(files):
-        buckets[idx % count].append(path)
-    return buckets
+def _file_size_or_zero(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
 
 
 def _order_file_records(
@@ -1518,6 +1592,93 @@ def _order_file_records(
             seq_rank.get(tuple(rec.names), len(seq_rank)),
         ),
     )
+
+
+def reconcile_file_worker_results(
+    files: Sequence[Path],
+    sequences: Sequence[list[str]],
+    worker_jobs: Sequence[tuple[Sequence[Path], Sequence[list[str]]]],
+    worker_records: Sequence[Sequence[SequenceRecord]],
+    worker_rcs: Sequence[int],
+    *,
+    seed: int = 0,
+    interrupted: bool = False,
+) -> list[SequenceRecord]:
+    """Assemble file-mode records per worker bucket, marking dead-worker failures and ``not_run`` tails.
+
+    With ``--tag``, a file skipped before the last recorded file in a worker's bucket correctly has no
+    record and is left absent; an unusable file stays a single line with no ``not_run`` tail.
+    """
+    assembled: list[SequenceRecord] = []
+    for (bucket_files, bucket_seqs), done, rc in zip(worker_jobs, worker_records, worker_rcs):
+        assembled.extend(done)
+        if rc == 0 and not interrupted:
+            continue
+        done_by_file: dict[str, list[SequenceRecord]] = {}
+        for rec in done:
+            done_by_file.setdefault(rec.file, []).append(rec)
+        last_idx = max(
+            (idx for idx, path in enumerate(bucket_files) if str(path) in done_by_file),
+            default=-1,
+        )
+        missing: list[tuple[Path, list[str], int, tuple[str, ...]]] = []
+        if last_idx >= 0:
+            last_path = bucket_files[last_idx]
+            last_recs = done_by_file[str(last_path)]
+            if not last_recs[0].unusable:
+                seen = Counter(tuple(rec.names) for rec in last_recs)
+                last_size, last_tags = last_recs[0].file_size, last_recs[0].tags
+                for seq in bucket_seqs:
+                    key = tuple(seq)
+                    if seen[key] > 0:
+                        seen[key] -= 1
+                    else:
+                        missing.append((last_path, list(seq), last_size, last_tags))
+        for later_path in bucket_files[last_idx + 1 :]:
+            later_size = _file_size_or_zero(later_path)
+            for seq in bucket_seqs:
+                missing.append((later_path, list(seq), later_size, ()))
+
+        if not missing:
+            continue
+        if not interrupted:
+            c_path, c_seq, c_size, c_tags = missing[0]
+            assembled.append(
+                SequenceRecord(
+                    names=c_seq,
+                    failures=[
+                        {
+                            "check": "worker",
+                            "action": c_seq[-1],
+                            "details": f"worker exited {rc} before completing sequence",
+                        }
+                    ],
+                    seconds=0.0,
+                    skipped=[],
+                    seed=seed,
+                    app="writer",
+                    file=str(c_path),
+                    file_size=c_size,
+                    tags=c_tags,
+                )
+            )
+            missing = missing[1:]
+        for m_path, m_seq, m_size, m_tags in missing:
+            assembled.append(
+                SequenceRecord(
+                    names=m_seq,
+                    failures=[],
+                    seconds=0.0,
+                    skipped=[],
+                    seed=seed,
+                    not_run=True,
+                    app="writer",
+                    file=str(m_path),
+                    file_size=m_size,
+                    tags=m_tags,
+                )
+            )
+    return _order_file_records(files, sequences, assembled)
 
 
 def run_file_sequences(
@@ -1544,7 +1705,7 @@ def run_file_sequences(
         ]
     else:
         worker_jobs = [
-            (file_bucket, [list(s) for s in sequences]) for file_bucket in partition_files(files, workers)
+            (file_bucket, [list(s) for s in sequences]) for file_bucket in _partition_round_robin(files, workers)
         ]
     plans = [
         (
@@ -1564,8 +1725,8 @@ def run_file_sequences(
         plans,
         lo_python=lo_python,
         out_file=out_file,
-        assemble=lambda recs, _rcs, _interrupted: _order_file_records(
-            files, sequences, [rec for bucket_recs in recs for rec in bucket_recs]
+        assemble=lambda recs, rcs, interrupted: reconcile_file_worker_results(
+            files, sequences, worker_jobs, recs, rcs, seed=seed, interrupted=interrupted
         ),
     )
 

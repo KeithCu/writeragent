@@ -12,12 +12,14 @@ from dataclasses import replace
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 from collections.abc import Iterator
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+from com.sun.star.lang import DisposedException
 import pytest
 
 import plugin
@@ -44,6 +46,7 @@ from tests.edit_checks.run import (
     partition_sequences,
     plan_sequences,
     property_kind,
+    reconcile_file_worker_results,
     reconcile_worker_results,
     replay_command,
     run_file_sequences,
@@ -935,7 +938,7 @@ def test_run_files_in_session_reuses_doc_reopens_on_failure_and_recovers_crash(t
     def fake_check_edits(_ctx: Any, doc: Any, app: Any, seq_actions: Any, **_kw: Any) -> list[Failure]:
         nonlocal call_idx
         if doc.tag_key == "crash":
-            raise RuntimeError("Binary URP bridge disposed during call")
+            raise DisposedException("Binary URP bridge disposed during call", None)
         call_idx += 1
         if call_idx == 2:
             app.undo_cleared({"cleared": True})
@@ -951,7 +954,6 @@ def test_run_files_in_session_reuses_doc_reopens_on_failure_and_recovers_crash(t
     with (
         patch.dict("tests.edit_checks.run.TARGETS", {"writer": fake_target}),
         patch("tests.edit_checks.run.check_edits", side_effect=fake_check_edits),
-        patch("plugin.framework.errors.is_disposal", side_effect=lambda exc: "disposed" in str(exc)),
     ):
         recs, _ctx = run_files_in_session(
             MagicMock(),
@@ -968,12 +970,143 @@ def test_run_files_in_session_reuses_doc_reopens_on_failure_and_recovers_crash(t
     assert [c for c, _name in open_calls if c == "ok"] == ["ok", "ok", "ok"]
     # f_skip_tag lacked 'tables', so save_snapshots was never called for it.
     assert save_calls == ["ok", "crash"]
-    # f_crash triggered one office restart and emitted one worker failure, stopping remaining chains on f_crash.
+    # f_crash triggered one office restart, emitted one worker failure on chain 1, and marked the 3 remaining chains not_run.
     assert len(restarts) == 1
     assert len([r for r in recs if r.file == str(f_ok)]) == 4
     assert [r.unusable for r in recs if r.file == str(f_bad)] == ["cannot open (damaged)"]
-    assert len([r for r in recs if r.file == str(f_crash)]) == 1
+    crash_recs = [r for r in recs if r.file == str(f_crash)]
+    assert len(crash_recs) == 4
+    assert crash_recs[0].failures[0]["check"] == "worker"
+    assert [r.not_run for r in crash_recs] == [False, True, True, True]
     assert [r for r in recs if r.file == str(f_skip_tag)] == []
+
+
+def test_run_files_in_session_handles_unreadable_copy_and_snapshot_exception(tmp_path: Path) -> None:
+    f_unreadable = tmp_path / "unreadable.docx"
+    f_snapbug = tmp_path / "snapbug.docx"
+    f_good = tmp_path / "good.docx"
+    for f, content in ((f_unreadable, b"secret"), (f_snapbug, b"bug"), (f_good, b"good")):
+        f.write_bytes(content)
+
+    sample = sample_writer_snapshot()
+    real_copyfile = shutil.copyfile
+
+    def guarded_copyfile(src: Any, dst: Any, **kw: Any) -> Any:
+        if Path(src) == f_unreadable:
+            raise PermissionError(13, "Permission denied", str(src))
+        return real_copyfile(src, dst, **kw)
+
+    def fake_open(_ctx: Any, path: Path) -> tuple[Any | None, str]:
+        doc = MagicMock()
+        doc.tag_key = path.read_bytes().decode("ascii")
+        return doc, ""
+
+    def fake_snapshot(doc: Any) -> dict[str, Any]:
+        if doc.tag_key == "bug":
+            raise KeyError("ParaStyleName")
+        return sample
+
+    fake_target = MagicMock()
+    fake_target.actions = TARGETS["writer"].actions
+    fake_target.app = replace(
+        TARGETS["writer"].app,
+        snapshot=fake_snapshot,
+        save_snapshots=lambda _ctx, _doc: {".odt": sample},
+    )
+    seqs = [["replace a word"], ["add a paragraph after"], ["add a comment"]]
+
+    with (
+        patch("tests.edit_checks.run.shutil.copyfile", side_effect=guarded_copyfile),
+        patch.dict("tests.edit_checks.run.TARGETS", {"writer": fake_target}),
+        patch("tests.edit_checks.run.check_edits", return_value=[]),
+    ):
+        recs, _ctx = run_files_in_session(
+            MagicMock(),
+            [f_unreadable, f_snapbug, f_good],
+            seqs,
+            lo_version_getter=lambda _c: (26, 8),
+            open_file=fake_open,
+            close_doc=lambda _d: None,
+        )
+
+    # Unreadable first file emits one unusable line and does not abort the worker.
+    unreadable_recs = [r for r in recs if r.file == str(f_unreadable)]
+    assert len(unreadable_recs) == 1
+    assert unreadable_recs[0].unusable.startswith("cannot read file (")
+    assert unreadable_recs[0].file_size == len(b"secret")
+
+    # Exception after open_file returns a doc is a worker failure on chain 1 (with traceback) + not_run tail.
+    bug_recs = [r for r in recs if r.file == str(f_snapbug)]
+    assert len(bug_recs) == 3
+    assert bug_recs[0].unusable == ""
+    assert bug_recs[0].names == ["replace a word"]
+    assert bug_recs[0].failures[0]["check"] == "worker"
+    assert "KeyError: 'ParaStyleName'" in bug_recs[0].failures[0]["details"]
+    assert "Traceback (most recent call last):" in bug_recs[0].failures[0]["details"]
+    assert [r.not_run for r in bug_recs] == [False, True, True]
+
+    # Third file still ran all 3 chains cleanly.
+    good_recs = [r for r in recs if r.file == str(f_good)]
+    assert len(good_recs) == 3
+    assert all(not r.failures and not r.not_run and not r.unusable for r in good_recs)
+
+    # Summary reports the snapshot exception as a failure with a valid replay command and not_run count.
+    summary = format_summary(recs)
+    assert 'worker | replace a word | KeyError | 1 file(s)' in summary
+    assert '--actions "replace a word"' in summary
+    assert "not_run | 2 sequence(s) not run" in summary
+    assert "unusable | 1 file(s) could not be opened" in summary
+
+
+def test_reconcile_file_worker_results_handles_dead_worker_tag_skip_unusable_and_interrupt(tmp_path: Path) -> None:
+    f_skip = tmp_path / "01_tag_skip.docx"
+    f_unusable = tmp_path / "02_unusable.docx"
+    f_mid = tmp_path / "03_mid.docx"
+    f_later = tmp_path / "04_later.docx"
+    for f in (f_skip, f_unusable, f_mid, f_later):
+        f.write_bytes(b"1234")
+    files = [f_skip, f_unusable, f_mid, f_later]
+    seqs = [["replace a word"], ["add a paragraph after"], ["add a comment"]]
+
+    # Worker died after recording f_unusable (1 line) and 1 of 3 chains on f_mid; f_skip was skipped by --tag.
+    done = [
+        SequenceRecord(names=[], failures=[], seconds=0.1, skipped=[], seed=2, file=str(f_unusable), file_size=4, unusable="damaged"),
+        SequenceRecord(names=["replace a word"], failures=[], seconds=0.2, skipped=[], seed=2, file=str(f_mid), file_size=4, tags=("tables",)),
+    ]
+    reconciled = reconcile_file_worker_results(
+        files,
+        seqs,
+        [(files, seqs)],
+        [done],
+        [1],
+        seed=2,
+        interrupted=False,
+    )
+    # f_skip stays absent; f_unusable stays 1 line; f_mid gets worker failure on chain 2 + not_run on chain 3; f_later gets 3 not_run.
+    assert [r for r in reconciled if r.file == str(f_skip)] == []
+    assert len([r for r in reconciled if r.file == str(f_unusable)]) == 1
+    mid_recs = [r for r in reconciled if r.file == str(f_mid)]
+    assert [r.names for r in mid_recs] == seqs
+    assert mid_recs[1].failures[0]["check"] == "worker"
+    assert "worker exited 1" in mid_recs[1].failures[0]["details"]
+    assert mid_recs[1].tags == ("tables",)
+    assert mid_recs[2].not_run is True
+    later_recs = [r for r in reconciled if r.file == str(f_later)]
+    assert len(later_recs) == 3 and all(r.not_run and not r.failures for r in later_recs)
+
+    # Interrupt marks every unfinished chain not_run without blaming a worker failure.
+    interrupted = reconcile_file_worker_results(
+        files,
+        seqs,
+        [(files, seqs)],
+        [done],
+        [130],
+        seed=2,
+        interrupted=True,
+    )
+    mid_int = [r for r in interrupted if r.file == str(f_mid)]
+    assert [r.not_run for r in mid_int] == [False, True, True]
+    assert all(not r.failures for r in interrupted)
 
 
 def test_files_and_tag_cli_validation_and_coordinator(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

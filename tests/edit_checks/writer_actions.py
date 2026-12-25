@@ -1160,7 +1160,7 @@ def _make_apply_paragraph_style(view: WriterSnap, rng: random.Random) -> Call[Wr
     target_idx, block, target_style = rng.choice(candidates)
     para_text = block["text"]
 
-    def landed(before: WriterSnap, after: WriterSnap, result: Mapping[str, Any] | None = None) -> bool:
+    def landed(before: WriterSnap, after: WriterSnap) -> bool:
         if len(after["body"]) != len(before["body"]) or "cells" in after["body"][target_idx]:
             return False
         before_para = before["body"][target_idx]
@@ -1176,24 +1176,27 @@ def _make_apply_paragraph_style(view: WriterSnap, rng: random.Random) -> Call[Wr
         after_text_from_runs = "".join(r[2] for r in after_para["runs"] if r[0] == "text")
         if after_text_from_runs != para_text:
             return False
-        # Direct hyperlinks and explicit colors survive apply_style(clear_direct="style_props") unless
-        # the tool explicitly reports clearing them; runs may merge when cleared fonts or the new style's
-        # bold/italic align across adjacent words, and inherited colors follow the new style.
-        cleared = frozenset(result.get("cleared_char_properties") or ()) if result else frozenset()
-        if "HyperLinkURL" not in cleared:
-            if _coalesced_run_prop(before_para["runs"], "HyperLinkURL") != _coalesced_run_prop(
-                after_para["runs"], "HyperLinkURL"
-            ):
-                return False
-        if "CharColor" not in cleared:
-            para_styles = before["parts"].get("styles", {}).get("ParagraphStyles", {})
-            old_style_color = _visible_style_color(para_styles.get(before_para["ParaStyleName"], {}).get("CharColor"))
-            new_style_color = _visible_style_color(para_styles.get(target_style, {}).get("CharColor"))
-            expected_colors = [
-                new_style_color if c == old_style_color else c
-                for c in _nonspace_char_colors(before_para["runs"])
-            ]
-            if _nonspace_char_colors(after_para["runs"]) != expected_colors:
+        # Default clear_direct="style_props" clears only font name and size, so links and direct colour
+        # must survive. Adjacent runs may merge when cleared fonts or the new style's bold/italic align.
+        if _coalesced_run_prop(before_para["runs"], "HyperLinkURL") != _coalesced_run_prop(
+            after_para["runs"], "HyperLinkURL"
+        ):
+            return False
+        para_styles = before["parts"].get("styles", {}).get("ParagraphStyles", {})
+        old_style_color = _visible_style_color(para_styles.get(before_para["ParaStyleName"], {}).get("CharColor"))
+        new_style_color = _visible_style_color(para_styles.get(target_style, {}).get("CharColor"))
+        before_colors = _nonspace_char_colors(before_para["runs"])
+        after_colors = _nonspace_char_colors(after_para["runs"])
+        if len(before_colors) != len(after_colors):
+            return False
+        # _visible_look (tests/writer/roundtrip.py) drops black and automatic colour alike, so direct black
+        # looks inherited; accept either the unchanged colour or the new style's colour where before matches
+        # the old style's colour, and keep every other character strict.
+        for b_col, a_col in zip(before_colors, after_colors):
+            if b_col == old_style_color:
+                if a_col not in (b_col, new_style_color):
+                    return False
+            elif a_col != b_col:
                 return False
         return True
 

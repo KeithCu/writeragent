@@ -694,7 +694,7 @@ def test_add_paragraph_start_and_end_reuse_empty_edge_paragraph() -> None:
 
 
 def test_apply_paragraph_style_landed_accepts_cleared_props_merged_runs_and_style_color() -> None:
-    """Apply a paragraph style tolerates run merges after clearing fonts/bold, style color shifts, and cleared_char_properties."""
+    """Apply a paragraph style tolerates merged runs, inherited-or-direct-black colours, and catches lost colour/links."""
     before_runs = [
         ("text", (("CharColor", 0x333333), ("CharFontName", "Arial"), ("CharWeight", 100.0)), "Alpha "),
         ("text", (("CharColor", 0x333333), ("CharFontName", "Arial"), ("CharWeight", 150.0)), "bold"),
@@ -726,15 +726,38 @@ def test_apply_paragraph_style_landed_accepts_cleared_props_merged_runs_and_styl
         ],
         styles=doc["parts"]["styles"],
     )
-    assert call.landed(doc, merged_after, {"status": "ok", "cleared_char_properties": ["CharFontName", "CharHeight"]})
+    assert call.landed(doc, merged_after)
 
-    # Dropping direct CharColor still fails unless the tool explicitly reports clearing CharColor.
+    # Dropping direct CharColor still fails.
     dropped_color = _snap(
         [_para("Alpha bold italic", style="Heading 2", runs=[("text", (("CharColor", 0x2F5496),), "Alpha bold italic")])],
         styles=doc["parts"]["styles"],
     )
-    assert not call.landed(doc, dropped_color, {"status": "ok", "cleared_char_properties": ["CharFontName"]})
-    assert call.landed(doc, dropped_color, {"status": "ok", "cleared_char_properties": ["CharFontName", "CharColor"]})
+    assert not call.landed(doc, dropped_color)
+
+    # Direct black (dropped from visible runs just like automatic colour) stays black when a blue style is applied,
+    # while inherited colour turns blue; both pass, and an unrelated colour still fails.
+    black_doc = _snap(
+        [_para("Payment due soon", style="Text body", runs=[("text", (("CharFontName", "Arial"),), "Payment due soon")])],
+        styles={"ParagraphStyles": {"Text body": {"CharColor": -1}, "Heading 2": {"CharColor": 0x2F5496}}},
+    )
+    black_call = ACTIONS_BY_NAME["apply a paragraph style"].make(black_doc, random.Random(0))
+    assert black_call is not None
+    direct_black_kept = _snap(
+        [_para("Payment due soon", style="Heading 2", runs=[("text", (), "Payment due soon")])],
+        styles=black_doc["parts"]["styles"],
+    )
+    inherited_turned_blue = _snap(
+        [_para("Payment due soon", style="Heading 2", runs=[("text", (("CharColor", 0x2F5496),), "Payment due soon")])],
+        styles=black_doc["parts"]["styles"],
+    )
+    wrong_green = _snap(
+        [_para("Payment due soon", style="Heading 2", runs=[("text", (("CharColor", 0x00AA00),), "Payment due soon")])],
+        styles=black_doc["parts"]["styles"],
+    )
+    assert black_call.landed(black_doc, direct_black_kept)
+    assert black_call.landed(black_doc, inherited_turned_blue)
+    assert not black_call.landed(black_doc, wrong_green)
 
     # Inherited paragraph color follows the target style while a single direct colored word stays.
     inherited_doc = _snap(
@@ -767,7 +790,7 @@ def test_apply_paragraph_style_landed_accepts_cleared_props_merged_runs_and_styl
         ],
         styles=inherited_doc["parts"]["styles"],
     )
-    assert inh_call.landed(inherited_doc, inh_after, {"status": "ok", "cleared_char_properties": ["CharFontName"]})
+    assert inh_call.landed(inherited_doc, inh_after)
 
     # Hyperlink split across two fonts merges cleanly after clearing CharFontName, and dropping it still fails.
     link_doc = _snap(
@@ -799,6 +822,6 @@ def test_apply_paragraph_style_landed_accepts_cleared_props_merged_runs_and_styl
             )
         ]
     )
-    assert link_call.landed(link_doc, link_merged, {"status": "ok", "cleared_char_properties": ["CharFontName"]})
+    assert link_call.landed(link_doc, link_merged)
     link_dropped = _snap([_para("See portal guide now", style="Heading 2")])
-    assert not link_call.landed(link_doc, link_dropped, {"status": "ok", "cleared_char_properties": ["CharFontName"]})
+    assert not link_call.landed(link_doc, link_dropped)

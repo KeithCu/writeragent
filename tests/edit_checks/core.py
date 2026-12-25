@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import inspect
 import random
 import traceback
 from collections.abc import Callable, Mapping, Sequence
@@ -53,7 +52,7 @@ class Call(Generic[SnapT, AllowT]):
 
     args: dict[str, Any]
     allowed: AllowT
-    landed: Callable[..., bool]
+    landed: Callable[[SnapT, SnapT], bool]
     expect_refused: bool = False
     expect_undo: bool = True
 
@@ -181,18 +180,6 @@ def run_with_fault(
         )
 
 
-def _call_landed(
-    landed: Callable[..., bool],
-    before: Any,
-    after: Any,
-    result: dict[str, Any],
-) -> bool:
-    """Call *landed*, passing the tool *result* as a third argument when the predicate accepts it."""
-    params = inspect.signature(landed).parameters.values()
-    accepts_result = len(params) >= 3 or any(p.kind is inspect.Parameter.VAR_POSITIONAL for p in params)
-    return bool(landed(before, after, result) if accepts_result else landed(before, after))
-
-
 def undo_titles(um: Any) -> tuple[str, ...]:
     """Return the undo stack titles from *um*, newest first."""
     return tuple(um.getAllUndoActionTitles() or ())
@@ -296,7 +283,7 @@ def check_edits(
             failures.append(Failure("landed", action.name, f"tool returned status {result.get('status')!r}: {result}"))
         else:
             try:
-                did_land = _call_landed(call.landed, before, after, result)
+                did_land = bool(call.landed(before, after))
             except Exception as exc:
                 tb = traceback.format_exc().rstrip()
                 failures.append(
