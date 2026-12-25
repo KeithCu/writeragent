@@ -540,6 +540,7 @@ class _MarkupSkeletonParser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.tokens: list[tuple[str, tuple[tuple[str, str], ...]]] = []
         self._text_buf: list[str] = []
+        self._wrapper_id: str = ""
 
     def _flush_text(self) -> None:
         if not self._text_buf:
@@ -562,6 +563,10 @@ class _MarkupSkeletonParser(HTMLParser):
                 norm_css = _normalize_inline_css(raw)
                 if norm_css:
                     kept.append((key, norm_css))
+        if tag in ("div", "span"):
+            self._wrapper_id = dict(attrs).get("id") or ""
+        elif tag == "img":
+            kept.append(("id", self._wrapper_id))
         kept.sort()
         return tuple(kept)
 
@@ -597,17 +602,22 @@ def _markup_skeleton(inner_html: str) -> tuple[tuple[str, tuple[tuple[str, str],
     return tuple(parser.tokens)
 
 
-def _exported_frame_inners(
-    model: Any,
-    ctx: Any,
-    *,
-    include_images: bool = False,
-) -> dict[str, str]:
+def _same_markup(written: str, live: str) -> bool:
+    """True when *written* has the same skeleton as *live*; a blank written ``src`` stands for the picture its wrapper id names."""
+    written_tokens = _markup_skeleton(written)
+    live_tokens = _markup_skeleton(live)
+    return len(written_tokens) == len(live_tokens) and all(
+        w == v or (v[0] == "img" and w == ("img", tuple((k, "" if k == "src" else a) for k, a in v[1])))
+        for w, v in zip(written_tokens, live_tokens)
+    )
+
+
+def _exported_frame_inners(model: Any, ctx: Any) -> dict[str, str]:
     """Export *model* once and return ``{xhtml_id: inner_html}`` for unambiguous draw:text-box wrappers."""
     from .html_export import document_to_content  # cycle: html_export -> image_placeholders
 
     try:
-        exported = document_to_content(model, ctx, scope="full", include_images=include_images)
+        exported = document_to_content(model, ctx, scope="full", include_images=True)
     except Exception as exc:
         reraise_if_disposed(exc)
         log.exception("image_placeholders: could not export frame skeletons")
@@ -695,9 +705,10 @@ def _frame_inner_unchanged(
     """True when a text frame or text shape's written inner HTML matches its live content.
 
     Checks plain text against UNO first; when *get_exported_inner* returns the fresh document
-    export of the same frame, also compares the formatting/style tag skeleton along with ordered
-    text runs and ``img`` ``src`` values so formatting-only edits (such as moved bold or changing
-    ``data-lo-style`` / lists) and swapped pictures are not discarded.
+    export of the same frame (with image data), also compares the formatting/style tag skeleton
+    along with ordered text runs and ``img`` wrapper ids and ``src`` values (treating a blank
+    written ``src`` as matching the live picture for that wrapper id) so formatting-only edits
+    (such as moved bold or changing ``data-lo-style`` / lists) and picture edits are not discarded.
     """
     xtext = None
     if kind == "shape" and uno_read(lambda: obj.getPropertyValue("TextBox"), False) is True:
@@ -711,7 +722,7 @@ def _frame_inner_unchanged(
     if _html_plain_text(inner_html) != _xtext_plain_text(xtext):
         return False
     exported_inner = get_exported_inner() if get_exported_inner is not None else None
-    if exported_inner is not None and _markup_skeleton(inner_html) != _markup_skeleton(exported_inner):
+    if exported_inner is not None and not _same_markup(inner_html, exported_inner):
         return False
     return True
 
@@ -1171,16 +1182,15 @@ def _capture_frame_wrappers(
         text_frames = uno_read(lambda: model.getTextFrames(), None)
         frame_ids = _container_id_map(text_frames)
         draw_shapes = _draw_shapes_by_id(model, skip_frame_shape=True)
-        exported_inners: dict[bool, dict[str, str]] = {}
+        exported_inners: dict[str, str] | None = None
 
-        def _exported_inner_for(xhtml_key: str, *, include_images: bool) -> str | None:
+        def _exported_inner_for(xhtml_key: str) -> str | None:
+            nonlocal exported_inners
             if ctx is None:
                 return None
-            by_id = exported_inners.get(include_images)
-            if by_id is None:
-                by_id = _exported_frame_inners(model, ctx, include_images=include_images)
-                exported_inners[include_images] = by_id
-            return by_id.get(xhtml_key)
+            if exported_inners is None:
+                exported_inners = _exported_frame_inners(model, ctx)
+            return exported_inners.get(xhtml_key)
 
         chunks: list[str] = []
         pos = 0
@@ -1219,20 +1229,9 @@ def _capture_frame_wrappers(
             anchor = uno_read(lambda: obj.getPropertyValue("AnchorType"), None)
             if anchor is None:
                 continue
-            unchanged = _frame_inner_unchanged(
-                obj,
-                kind,
-                inner_html,
-                get_exported_inner=partial(_exported_inner_for, raw_id, include_images=False),
-            )
-            if not unchanged and "<img" in inner_html.lower():
-                unchanged = _frame_inner_unchanged(
-                    obj,
-                    kind,
-                    inner_html,
-                    get_exported_inner=partial(_exported_inner_for, raw_id, include_images=True),
-                )
-            if not unchanged:
+            if not _frame_inner_unchanged(
+                obj, kind, inner_html, get_exported_inner=partial(_exported_inner_for, raw_id),
+            ):
                 continue
             chunks.append(swapped[pos:match.start()])
             if anchor.value != "AT_PAGE":
@@ -1515,8 +1514,9 @@ def _exists_in_model(model: Any, name: str, kind: KeptKind) -> bool:
 def _deleted_by_the_edit(model: Any, original: Any, name: str, *, kind: KeptKind = "image") -> bool:
     """True when the edit removed *original*: missing from its container or disposed
     (review off), or Accept All would remove it under a pending tracked deletion (review on).
-    Anything else stays in place and must not be duplicated, e.g. a search replace of the text
-    of the paragraph a picture or frame is anchored to.
+    Also walks outwards through enclosing ``SwXTextFrame`` boxes so an object inside a struck
+    text box counts as deleted. Anything else stays in place and must not be duplicated, e.g. a
+    search replace of the text of the paragraph a picture or frame is anchored to.
     """
     # Existence is tested before getAnchor() because a deleted fly can remain in its container
     # with a null anchor that crashes SwXFrame::getSwAnchor.
@@ -1534,8 +1534,16 @@ def _deleted_by_the_edit(model: Any, original: Any, name: str, *, kind: KeptKind
         return True
     if not is_recording_changes(model):
         return False
-    if TrackedDeletions(model).removes_anchored(original):
-        return True
+    deletions = TrackedDeletions(model)
+    while anchor is not None:
+        if deletions.removes_anchored(original):
+            return True
+        host = anchor.getText()
+        if host.getImplementationName() != "SwXTextFrame":
+            break
+        original, anchor = host, host.getAnchor()
+    if anchor is None:  # a page-anchored object or box: no deletion strikes it
+        return False
     if original.getPropertyValue("AnchorType").value != "AT_PARAGRAPH":
         return False
     # A table the edit deletes whole takes its cells' objects; no deletion covers the cell text.

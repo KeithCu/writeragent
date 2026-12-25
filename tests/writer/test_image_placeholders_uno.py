@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from typing import Any
 
@@ -14,7 +15,8 @@ from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH  
 
 from plugin.app import get_tools
 from plugin.doc.temp_files import with_temp_buffer
-from plugin.framework.uno_context import create_property_value, get_desktop
+from plugin.doc.text_helpers import iter_elements
+from plugin.framework.uno_context import create_property_value, get_desktop, supports_service
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, pinned_writer_tool_context, with_native_doc
 from plugin.writer.html_export import FLAT_ODF_FILTER, FODT_EXTENSION, _read_filter_text
@@ -765,3 +767,126 @@ def test_search_edit_outside_textbox_with_embedded_picture_and_caption_uno(ctx: 
         assert body_texts(doc.getText()) == ["Hello earth paragraph", "Second paragraph"], body_texts(doc.getText())
     finally:
         TestingFactory.close_doc(doc)
+
+
+def _frame_pictures(frame: Any) -> list[Any]:
+    """Return ``TextGraphicObject`` instances anchored inside *frame* in reading order."""
+    pics: list[Any] = []
+    for para in iter_elements(frame.getText().createEnumeration()):
+        for portion in iter_elements(para.createEnumeration()):
+            if portion.getPropertyValue("TextPortionType") != "Frame":
+                continue
+            for obj in iter_elements(portion.createContentEnumeration("com.sun.star.text.TextContent")):
+                if supports_service(obj, "com.sun.star.text.TextGraphicObject"):
+                    pics.append(obj)
+    return pics
+
+
+_TEXTBOX_TWO_PICS_FODT = """\
+<?xml version="1.0" encoding="UTF-8"?>
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+  xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+  xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"
+  office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.text">
+  <office:body><office:text>
+    <text:p><draw:frame draw:name="Box" text:anchor-type="paragraph" svg:width="6cm" svg:height="3cm"><draw:text-box><text:p><draw:frame draw:name="PicA" text:anchor-type="as-char" svg:width="1cm" svg:height="1cm"><draw:image><office:binary-data>iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==</office:binary-data></draw:image></draw:frame><draw:frame draw:name="PicB" text:anchor-type="as-char" svg:width="2cm" svg:height="1cm"><draw:image><office:binary-data>iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==</office:binary-data></draw:image></draw:frame></text:p><text:p>Two pictures</text:p></draw:text-box></draw:frame>Body paragraph</text:p>
+  </office:text></office:body>
+</office:document>
+"""
+
+
+@native_test
+def test_swap_two_pictures_inside_textbox_full_document_uno(ctx: Any) -> None:
+    """Swapping two default-read picture wrappers inside a text box reorders them and keeps one box."""
+    with with_temp_buffer(_TEXTBOX_TWO_PICS_FODT, ext=FODT_EXTENSION) as (_path, url):
+        doc = get_desktop(ctx).loadComponentFromURL(
+            url, "_blank", 0, (create_property_value("Hidden", True),)
+        )
+    assert doc is not None
+    try:
+        tool_ctx = pinned_writer_tool_context(doc, ctx)
+        read = get_tools().execute("get_content", tool_ctx, scope="full")
+        assert read.get("status") == "ok", read
+        html = read["content"]
+        m_a = re.search(r'<span\b[^>]*\bid="PicA"[^>]*>.*?</span>', html, re.DOTALL)
+        m_b = re.search(r'<span\b[^>]*\bid="PicB"[^>]*>.*?</span>', html, re.DOTALL)
+        assert m_a is not None and m_b is not None and m_a.end() <= m_b.start(), html
+        edited = html[:m_a.start()] + m_b.group(0) + html[m_a.end():m_b.start()] + m_a.group(0) + html[m_b.end():]
+
+        with review_mode("off"):
+            wrote = get_tools().execute("apply_content", tool_ctx, target="full_document", content=edited)
+        assert wrote.get("status") == "ok", wrote
+
+        frame_names = doc.getTextFrames().getElementNames()
+        assert len(frame_names) == 1, frame_names
+        frame = doc.getTextFrames().getByName(frame_names[0])
+        pics = _frame_pictures(frame)
+        assert [p.getName() for p in pics] == ["PicB", "PicA"], [p.getName() for p in pics]
+    finally:
+        TestingFactory.close_doc(doc)
+
+
+def _check_recorded_textbox_caption_edit(
+    ctx: Any,
+    fodt: str,
+    old_caption: str,
+    new_caption: str,
+    *,
+    expected_link: str | None = None,
+) -> None:
+    """Verify recorded caption edit in a picture text box across Accept All and Reject All."""
+    for action in ("accept", "reject"):
+        with with_temp_buffer(fodt, ext=FODT_EXTENSION) as (_path, url):
+            doc = get_desktop(ctx).loadComponentFromURL(
+                url, "_blank", 0, (create_property_value("Hidden", True),)
+            )
+        assert doc is not None
+        try:
+            tool_ctx = pinned_writer_tool_context(doc, ctx)
+            read = get_tools().execute("get_content", tool_ctx, scope="full")
+            assert read.get("status") == "ok", read
+            edited = read["content"].replace(old_caption, new_caption)
+            assert edited != read["content"], read["content"]
+
+            with review_mode("record"):
+                wrote = get_tools().execute("apply_content", tool_ctx, target="full_document", content=edited)
+            assert wrote.get("status") == "ok", wrote
+            assert doc.getRedlines().hasElements(), "expected tracked changes to be recorded"
+
+            if action == "accept":
+                accept_all_changes(doc, ctx)
+                frame_names = doc.getTextFrames().getElementNames()
+                assert len(frame_names) == 1, frame_names
+                frame = doc.getTextFrames().getByName(frame_names[0])
+                pics = _frame_pictures(frame)
+                assert len(pics) == 1, pics
+                assert new_caption in frame.getText().getString(), repr(frame.getText().getString())
+                if expected_link is not None:
+                    saved_fodt = _read_filter_text(doc, FLAT_ODF_FILTER, ext=FODT_EXTENSION)
+                    assert saved_fodt.count(expected_link) == 1, saved_fodt
+            else:
+                reject_all_changes(doc, ctx)
+                assert doc.getTextFrames().hasByName("Box"), doc.getTextFrames().getElementNames()
+                orig_box = doc.getTextFrames().getByName("Box")
+                orig_pics = _frame_pictures(orig_box)
+                assert [p.getName() for p in orig_pics] == ["Logo"], [p.getName() for p in orig_pics]
+                assert old_caption in orig_box.getText().getString(), repr(orig_box.getText().getString())
+        finally:
+            TestingFactory.close_doc(doc)
+
+
+@native_test
+def test_recorded_caption_edit_in_textbox_with_linked_picture_uno(ctx: Any) -> None:
+    """Recorded caption edit in a box with a linked picture keeps the picture and link on Accept All, and keeps the original on Reject All."""
+    _check_recorded_textbox_caption_edit(
+        ctx, _TEXTBOX_LINKED_PIC_FODT, "Caption", "Updated caption", expected_link="missing-logo.png",
+    )
+
+
+@native_test
+def test_recorded_caption_edit_in_textbox_with_embedded_picture_uno(ctx: Any) -> None:
+    """Recorded caption edit in a box with an embedded picture keeps the picture on Accept All and keeps the original on Reject All."""
+    _check_recorded_textbox_caption_edit(
+        ctx, _TEXTBOX_EMBEDDED_PIC_AND_CAPTION_FODT, "Our logo", "New logo",
+    )

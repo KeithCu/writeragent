@@ -747,3 +747,107 @@ def test_strip_text_box_frames_drops_frame_text_keeps_pictures():
         '<div id="Broken"><!--Next \'div\' was a \'draw:text-box\'.--><div><p>Inside</p>'
     )
     assert strip_text_box_frames(unclosed) == unclosed
+
+
+def test_capture_frame_wrappers_compares_pictures_by_wrapper_id_and_blank_src():
+    from plugin.writer.image_placeholders import _capture_frame_wrappers
+
+    def _box(pic_a_src: str, pic_b_src: str, *, swap: bool = False) -> str:
+        first = f'<span id="A"><img src="{pic_a_src}"/></span>'
+        second = f'<span id="B"><img src="{pic_b_src}"/></span>'
+        pics = f"{second}{first}" if swap else f"{first}{second}"
+        return (
+            "<!--Next 'div' is a draw:frame. -->\n"
+            '<div id="Box"><!--Next \'div\' was a \'draw:text-box\'.-->'
+            f"<div><p>{pics}Cap</p></div></div>"
+        )
+
+    live_a = "data:image/png;base64,AAAA"
+    live_b = "file:///two.png"
+    live_html = _box(live_a, live_b)
+    blank_html = _box("", "")
+
+    def _fake_export(_model, _ctx, *, scope="full", include_images=False):
+        assert scope == "full"
+        return live_html if include_images else blank_html
+
+    model = _frame_doc(frames=[("Box", "AT_PARAGRAPH", "Cap")])
+
+    with patch("plugin.writer.html_export.document_to_content", side_effect=_fake_export):
+        # All blank, all filled, and mixed blank/filled all keep the unchanged box.
+        for written in (blank_html, live_html, _box("", live_b)):
+            swapped, kept = _capture_frame_wrappers(model, written, "nonce1", ctx=object())
+            assert len(kept) == 1 and kept[0].name == "Box"
+            assert kept[0].marker in swapped
+
+        # Swapped blank pictures and changed URL do not keep the box.
+        for edited in (_box("", "", swap=True), _box("", "file:///other.png")):
+            swapped, kept = _capture_frame_wrappers(model, edited, "nonce1", ctx=object())
+            assert kept == []
+            assert swapped == edited
+
+
+def test_capture_frame_wrappers_does_not_retry_or_drop_formatting_on_second_export_error():
+    from plugin.writer.image_placeholders import _capture_frame_wrappers
+
+    live_html = (
+        "<!--Next 'div' is a draw:frame. -->\n"
+        '<div id="Box"><!--Next \'div\' was a \'draw:text-box\'.-->'
+        '<div><p><span id="A"><img src="data:image/png;base64,AAAA"/></span>Cap</p></div></div>'
+    )
+    edited_html = (
+        "<!--Next 'div' is a draw:frame. -->\n"
+        '<div id="Box"><!--Next \'div\' was a \'draw:text-box\'.-->'
+        '<div><p><span id="A"><img src=""/></span><b>Cap</b></p></div></div>'
+    )
+    model = _frame_doc(frames=[("Box", "AT_PARAGRAPH", "Cap")])
+
+    with patch(
+        "plugin.writer.html_export.document_to_content",
+        side_effect=[live_html, RuntimeError("export failed")],
+    ) as fake_export:
+        swapped, kept = _capture_frame_wrappers(model, edited_html, "nonce2", ctx=object())
+
+    assert kept == []
+    assert "<b>Cap</b>" in swapped
+    assert fake_export.call_count == 1
+
+
+def test_deleted_by_the_edit_walks_enclosing_text_frames():
+    from types import SimpleNamespace
+
+    from plugin.writer import image_placeholders
+
+    def _model_recording():
+        model = MagicMock()
+        model.getGraphicObjects.return_value.hasByName.return_value = True
+        model.getPropertyValue.return_value = True
+        return model
+
+    # Picture inside a paragraph-anchored text box struck by a pending deletion counts as deleted.
+    box = MagicMock()
+    box.getImplementationName.return_value = "SwXTextFrame"
+    box_anchor = MagicMock()
+    box_anchor.getText.return_value.getImplementationName.return_value = "SwXBodyText"
+    box.getAnchor.return_value = box_anchor
+
+    pic = MagicMock()
+    pic_anchor = MagicMock()
+    pic_anchor.getText.return_value = box
+    pic.getAnchor.return_value = pic_anchor
+
+    with patch.object(image_placeholders, "TrackedDeletions") as td_cls:
+        td_cls.return_value.removes_anchored.side_effect = lambda obj: obj is box
+        assert image_placeholders._deleted_by_the_edit(_model_recording(), pic, "Logo") is True
+
+    # Picture inside a page-anchored text box (anchor is None) is not struck.
+    page_box = MagicMock()
+    page_box.getImplementationName.return_value = "SwXTextFrame"
+    page_box.getAnchor.return_value = None
+    pic_in_page_box = MagicMock()
+    pic_in_page_box.getAnchor.return_value.getText.return_value = page_box
+    pic_in_page_box.getPropertyValue.return_value = SimpleNamespace(value="AS_CHARACTER")
+
+    with patch.object(image_placeholders, "TrackedDeletions") as td_cls:
+        td_cls.return_value.removes_anchored.return_value = False
+        assert image_placeholders._deleted_by_the_edit(_model_recording(), pic_in_page_box, "Logo") is False
