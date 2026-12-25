@@ -696,6 +696,28 @@ def test_execute_exits_nonzero_when_msgfmt_fails(
     assert any("msgfmt failed" in rec.getMessage() for rec in caplog.records)
 
 
+def test_execute_checks_up_to_date_catalog_without_writing_mo(
+    caplog: pytest.LogCaptureFixture, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    po_path = _setup_execute_cli(tmp_path, monkeypatch, ["Save"])
+    _write_po(po_path, [("Save", "Enregistrer", [])])
+    cmds: list[list[str]] = []
+
+    def failing_msgfmt(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        cmds.append(cmd)
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", failing_msgfmt)
+
+    with pytest.raises(SystemExit) as exc_info:
+        tm.main()
+
+    assert exc_info.value.code == 1
+    assert "msgfmt failed" in caplog.text
+    # compile_translations.py owns the .mo files.
+    assert [cmd[cmd.index("-o") + 1] for cmd in cmds] == [os.devnull]
+
+
 def test_execute_saves_every_locale_when_msgfmt_is_missing(
     fake_llm_client: type[_FakeLlmClient],
     capsys: pytest.CaptureFixture[str],

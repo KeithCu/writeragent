@@ -745,21 +745,13 @@ def parse_html_fragment_list(text: str) -> list[Any] | None:
     return parsed if isinstance(parsed, list) else None
 
 
-def is_bracketed_text(old_content: Any) -> bool:
-    """True when the literal text being replaced is bracketed, as in '["a"]' or '[$420,000]'.
-
-    The brackets in a JSON-looking replacement for it are document text, not a serialized list.
-    """
-    old = str(old_content or "").strip()
-    return old.startswith("[") and old.endswith("]")
-
-
 def parse_plain_string_list(text: str) -> list[str] | None:
-    """The list in a ``content`` string that is a JSON array of plain strings, else None.
+    """The list in a string that is a JSON array of plain strings, else None.
 
     Only valid JSON counts, except that items may hold raw newlines and tabs, which models often leave
-    unescaped. Bracketed prose such as '[TODO]' or "['a', 'b']" stays document text. Callers try
-    parse_html_fragment_list first, so an item holds '<' here only when the JSON escaped it as \\u003c.
+    unescaped. Bracketed prose such as '[TODO]' or "['a', 'b']" stays document text. For
+    ``content``, callers try parse_html_fragment_list first, so an item holds '<' here only when the
+    JSON escaped it as \\u003c.
     """
     stripped = text.strip()
     if not stripped.startswith("["):

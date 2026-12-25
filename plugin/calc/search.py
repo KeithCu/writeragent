@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from plugin.calc.base import ToolCalcSearchBase
-from plugin.calc.cells import check_editable
+from plugin.calc.manipulator import check_editable
 from plugin.calc.spreadsheet_search import (
     configure_search_descriptor,
     iter_target_sheets,

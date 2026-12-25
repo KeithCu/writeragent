@@ -51,7 +51,7 @@ from plugin.framework.managed_subprocess import ManagedSubprocess, kill_process_
 from plugin.framework.queue_executor import MainThread, main
 from plugin.framework.subprocess_env import scrub_subprocess_env
 from plugin.framework.thread_guard import background, main_thread_only
-from plugin.framework.uno_context import product_display_name, uno_same
+from plugin.framework.uno_context import product_display_name
 from plugin.framework.vcl_pumping import wait_while_pumping
 from plugin.framework.worker_pool import StderrTail, quiet_close, run_in_background, start_stderr_drain
 from plugin.scripting.config_limits import VENV_IPC_WRITE_TIMEOUT_SEC, python_exec_timeout
@@ -1200,7 +1200,7 @@ def _register_load_session(
         and focused is not None
         and focused.mode == mode
         and focused.stop_run is not None
-        and uno_same(_PERSISTENT_EDITOR.run_script_doc, ipc_message.get("run_script_doc"))
+        and focused.target.get("doc_uid") == target.get("doc_uid")
     ):
         # The same document keeps its running session for any script name, because only that
         # session's stop_run and session id can stop the run and receive its reply.

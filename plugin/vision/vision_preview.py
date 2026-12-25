@@ -9,11 +9,12 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any, Callable
 
+from plugin.calc.manipulator import not_editable_user_text
 from plugin.chatbot.module_config_dialog import PreviewImage
 from plugin.doc.compound_undo import undo_unavailable_user_text
 from plugin.doc.visual_helpers import no_image_selected_error
 from plugin.framework.doc_type import is_draw
-from plugin.framework.errors import ToolExecutionError, best_effort
+from plugin.framework.errors import CalcError, ToolExecutionError, best_effort
 from plugin.framework.i18n import _
 from plugin.framework.queue_executor import main
 from plugin.framework.scratch_writer import close_scratch_document, new_blank_writer
@@ -159,11 +160,11 @@ def run_vision_insert(
 
             try:
                 outcomes.append(main.call(_insert_one))
-            except ToolExecutionError as exc:
-                msg = undo_unavailable_user_text(exc)
+            except (CalcError, ToolExecutionError) as exc:
+                msg = undo_unavailable_user_text(exc) or not_editable_user_text(exc)
                 if msg is not None:
-                    # The dialog shows str(exc); the agent-facing UNDO text carries model instructions.
-                    raise ToolExecutionError(msg, code="UNDO_UNAVAILABLE") from exc
+                    # The dialog shows str(exc); the agent-facing refusal text carries model instructions.
+                    raise ToolExecutionError(msg, code=exc.code) from exc
                 raise
 
     note = source_image_note(outcomes)

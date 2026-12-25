@@ -1609,8 +1609,12 @@ class ApplyDocumentContent(ToolBase):
                 "or use position='replace'.",
                 code="INVALID_PARAM")
 
-        # Brackets in a regex are pattern syntax ('[$][0-9]'), so they say nothing about the replaced text.
-        keep_literal = not kwargs.get("regex") and html_import_prep.is_bracketed_text(old_content)
+        # When the text being replaced is itself a JSON string list ('["a"]'), a list in content is
+        # document text. A placeholder such as '[TBD]' is not one, and in a regex brackets are syntax.
+        keep_literal = (
+            not kwargs.get("regex")
+            and html_import_prep.parse_plain_string_list(str(old_content or "")) is not None
+        )
         content, content_err = self._content_text(content, keep_plain_list_literal=keep_literal)
         if content_err:
             return self._tool_error(content_err, code="INVALID_PARAM")

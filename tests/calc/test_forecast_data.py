@@ -135,6 +135,7 @@ def test_forecast_data_output_range_keeps_sheet_prefix(mock_run_trusted, mock_ma
     assert mock_insert.call_args.kwargs["start_row"] == 0
 
 
+@patch("plugin.calc.tabular_egress.check_editable", MagicMock())
 @patch("plugin.calc.tabular_egress.CellManipulator")
 @patch("plugin.calc.tabular_egress.CalcBridge")
 def test_insert_forecast_result_qualifies_sheet_on_the_anchor(mock_bridge, mock_manip_cls):

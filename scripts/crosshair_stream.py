@@ -49,6 +49,9 @@ VERBOSE_PREFIX = re.compile(r"^\d+\.\d+\|(?:\s*\|)*\s*")
 VERBOSE_ANALYZE_FN = re.compile(r"analyze_function\(\)\s+Analyzing\s+(\S+)")
 VERBOSE_ANALYZE_COND = re.compile(r"analyze\(\)\s+Analyzing (pre|post)condition:\s*(.+)", re.I)
 VERBOSE_ANALYZE_CLASS = re.compile(r"analyze_class\(\)\s+Analyzing class\s+(\S+)")
+# CrossHair exits 0 with this warning when the target has no contract it can check, for
+# example because a type hint names something imported only under ``TYPE_CHECKING``.
+NO_CHECKABLE_FUNCTIONS = "Targets found, but contain no checkable functions"
 # Match CrossHair's ``# crosshair: off`` directive (check honors natively; cover does not).
 CROSSHAIR_OFF_DIRECTIVE = re.compile(r"#\s*crosshair\s*:\s*off\b")
 
@@ -178,6 +181,10 @@ def classify_line(line: str, mode: str) -> ClassifiedLine | None:
         return None
 
     if mode in ("check", "auto"):
+        if NO_CHECKABLE_FUNCTIONS in stripped:
+            return ClassifiedLine(
+                "CHECK SKIP", "no checkable contract (crosshair: off or unresolvable type hints)", stripped, show_stats=False
+            )
         match = CHECK_LINE.match(stripped)
         if match:
             # Keep path/line for jumping to the contract; prefer repo-relative when under plugin/.

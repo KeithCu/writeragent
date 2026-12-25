@@ -599,10 +599,11 @@ def test_normalize_apply_content_keeps_bracketed_prose() -> None:
     ("before", "old_content", "content", "after"),
     [
         ("Revenue: $420,000", "$420,000", '["$465,000"]', "Revenue: $465,000"),
+        ("Revenue: [TBD]", "[TBD]", '["$465,000"]', "Revenue: $465,000"),
         ('Tags: ["a"]', '["a"]', '["a", "b"]', 'Tags: ["a", "b"]'),
     ],
 )
-def test_apply_content_unwraps_serialized_plain_list_unless_old_is_bracketed(
+def test_apply_content_unwraps_serialized_plain_list_unless_old_is_json_list(
     before: str, old_content: str, content: str, after: str
 ) -> None:
     world = WriterWorld(before)

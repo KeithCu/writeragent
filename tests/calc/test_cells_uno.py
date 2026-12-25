@@ -12,6 +12,10 @@ from pathlib import Path
 import tempfile
 import zipfile
 
+from plugin.calc.bridge import CalcBridge
+from plugin.calc.cells import _mutate_ranges
+from plugin.calc.manipulator import CellManipulator
+from plugin.framework.errors import ToolExecutionError
 from plugin.framework.uno_context import create_property_value, get_desktop
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, execute_calc_tool as _execute_calc_tool, with_native_doc
@@ -1504,3 +1508,32 @@ def test_structure_honours_sheet_protection_permissions_uno(ctx):
             assert sheet.getCellByPosition(5, 0).getFormula() == "=A7"
         finally:
             TestingFactory.close_doc(xlsx_doc)
+
+
+@native_test
+@with_native_doc("calc")
+def test_multi_range_refusal_after_unchanged_range_gives_no_undo_advice_uno(ctx, doc):
+    """With no undo entry added, Ctrl+Z would undo the user's own last edit."""
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("D1:D3").setArrayFormula("=ROW(A1:A3)*2")
+    sheet.getCellRangeByName("A1:A2").setDataArray(((1.0,), (2.0,)))
+    before = len(doc.getUndoManager().getAllUndoActionTitles())
+    bridge = CalcBridge(doc)
+    manipulator = CellManipulator(bridge)
+
+    # write_range plans every range first and refuses D1:D2 there. Planning inside
+    # apply_one makes the refusal come after A1:A2 was handled.
+    message = ""
+    try:
+        _mutate_ranges(
+            doc,
+            ["A1:A2", "D1:D2"],
+            "WriterAgent: Write formulas",
+            lambda r: manipulator.commit_write(manipulator.plan_write(r, [1, 2])),
+            bridge=bridge,
+        )
+    except ToolExecutionError as exc:
+        message = str(exc)
+    assert "D1:D3" in message, f"D1:D2 was not refused: {message!r}"
+    assert len(doc.getUndoManager().getAllUndoActionTitles()) == before
+    assert "Ctrl+Z" not in message, message

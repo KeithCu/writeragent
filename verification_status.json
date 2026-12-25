@@ -3,7 +3,7 @@
     "url_utils.py": {
       "status": "verified",
       "priority": "high",
-      "tool": "crosshair+deal+hypothesis",
+      "tool": "deal+hypothesis",
       "functions_contracted": [
         "get_api_version_suffix",
         "normalize_endpoint_url",
@@ -14,9 +14,9 @@
         "get_url_path_and_query",
         "is_pdf_url"
       ],
-      "crosshair_last_run": "2026-08-05",
-      "crosshair_result": "no_counterexamples",
-      "ci_integration": true
+      "crosshair_result": "skipped_engine_limitation",
+      "ci_integration": true,
+      "notes": "Module is # crosshair: off; omitted from crosshair-check-all"
     },
     "config.py": {
       "status": "verified",
@@ -79,48 +79,48 @@
     "async_stream.py": {
       "status": "verified",
       "priority": "high",
-      "tool": "crosshair+deal+hypothesis",
+      "tool": "deal+hypothesis",
       "functions_contracted": [
         "_format_agent_tool_stream_line"
       ],
-      "crosshair_target": "plugin.framework.async_stream._format_agent_tool_stream_line",
-      "ci_integration": true
+      "ci_integration": true,
+      "crosshair_result": "skipped_engine_limitation",
+      "notes": "_format_agent_tool_stream_line is # crosshair: off (unbounded Any payload); omitted from crosshair-check-all"
     },
     "stream_delta.py": {
       "status": "verified",
       "priority": "high",
-      "tool": "crosshair+deal+hypothesis",
+      "tool": "deal+hypothesis",
       "functions_contracted": [
         "accumulate_delta"
       ],
-      "crosshair_target": "plugin.framework.stream_delta.accumulate_delta",
-      "ci_integration": true
+      "ci_integration": true,
+      "crosshair_result": "skipped_engine_limitation",
+      "notes": "accumulate_delta is # crosshair: off (recursive merge of nested dicts hangs the engine); omitted from crosshair-check-all"
     },
     "json_utils.py": {
       "status": "partial",
       "priority": "high",
-      "tool": "crosshair+deal+hypothesis",
+      "tool": "deal+hypothesis",
       "functions_contracted": [
         "safe_json_loads"
       ],
-      "crosshair_target": "plugin.framework.json_utils.safe_json_loads",
-      "crosshair_last_run": "2026-08-05",
       "crosshair_result": "skipped_engine_limitation",
-      "notes": "CrossHairInternal on symbolic json.loads; omitted from crosshair-check-all",
+      "notes": "safe_json_loads is # crosshair: off (CrossHairInternal on symbolic json.loads); omitted from crosshair-check-all",
       "ci_integration": false
     },
     "errors.py": {
       "status": "partial",
       "priority": "high",
-      "tool": "crosshair+deal+hypothesis",
+      "tool": "deal+hypothesis",
       "functions_contracted": [
         "format_error_payload",
-        "format_error_message"
+        "format_error_message",
+        "make_tool_error",
+        "make_tool_ok"
       ],
-      "crosshair_target": "plugin.framework.errors.format_error_payload",
-      "crosshair_last_run": "2026-08-05",
       "crosshair_result": "skipped_engine_limitation",
-      "notes": "Engine Traceback on error/JSON surface; omitted from crosshair-check-all",
+      "notes": "Module is # crosshair: off (engine Traceback on error/JSON surface); omitted from crosshair-check-all",
       "ci_integration": false
     },
     "openrouter_model_id.py": {
@@ -187,25 +187,23 @@
         "_streaming_replay",
         "strip_think_tags"
       ],
-      "crosshair_target": "plugin.framework.client.stream_normalizer._merge_reasoning_details",
-      "crosshair_last_run": "2026-08-06",
+      "crosshair_target": "plugin.framework.client.stream_normalizer.normalize_delta",
+      "crosshair_last_run": "2026-12-24",
       "crosshair_result": "no_counterexamples",
       "ci_integration": true,
-      "notes": "Hypothesis: thinking concat, merge chunked==full, think-tag chunk round-trip, streaming replay keys, iterate_sse line-partition + readline-fragment (no @deal on iterate_sse). CrossHair FQN: _merge_reasoning_details, _thinking_text_from_delta. ThinkTagStreamSplitter.feed and _normalize_stream_delta are not CrossHair. make verify picks up test_stream_normalizer_verification.py."
+      "notes": "Hypothesis: thinking concat, merge chunked==full, think-tag chunk round-trip, streaming replay keys, iterate_sse line-partition + readline-fragment (no @deal on iterate_sse). CrossHair FQN: normalize_delta; the other contracted functions are # crosshair: off. make verify picks up test_stream_normalizer_verification.py."
     },
     "client/response_normalizers.py": {
       "status": "verified",
       "priority": "high",
-      "tool": "crosshair+deal+hypothesis",
+      "tool": "deal+hypothesis",
       "functions_contracted": [
         "strip_leaked_chat_template_control_tokens",
         "extract_and_strip_images_from_message"
       ],
-      "crosshair_target": "plugin.framework.client.response_normalizers.strip_leaked_chat_template_control_tokens",
-      "crosshair_last_run": "2026-08-06",
-      "crosshair_result": "no_counterexamples",
+      "crosshair_result": "skipped_engine_limitation",
       "ci_integration": true,
-      "notes": "Hypothesis: control-token strip, URI extract, multimodal reattach preserve. CrossHair FQN: strip_leaked_*, extract_and_strip_*. normalize_multimodal_messages is Hypothesis-only (in-place mutation)."
+      "notes": "Both contracted functions are # crosshair: off (greedy regexes hang the engine); omitted from crosshair-check-all. Hypothesis: control-token strip, URI extract, multimodal reattach preserve. normalize_multimodal_messages is Hypothesis-only (in-place mutation)."
     }
   },
   "modules": {
@@ -408,10 +406,15 @@
       "excel_py_convert/resolve_refs.py": {
         "status": "verified",
         "priority": "high",
-        "tool": "deal+hypothesis",
+        "tool": "crosshair+deal+hypothesis",
         "functions_contracted": [
-          "resolve_dep"
+          "resolve_dep",
+          "_lookup_anchor"
         ],
+        "crosshair_target": "plugin.calc.excel_py_convert.resolve_refs._lookup_anchor",
+        "crosshair_last_run": "2026-12-24",
+        "crosshair_result": "no_counterexamples",
+        "notes": "CrossHair FQN: _lookup_anchor; resolve_dep is # crosshair: off",
         "ci_integration": true
       },
       "excel_py_convert/to_dag.py": {
@@ -465,11 +468,16 @@
       "embeddings_split.py": {
         "status": "verified",
         "priority": "high",
-        "tool": "deal+hypothesis",
+        "tool": "crosshair+deal+hypothesis",
         "functions_contracted": [
           "_merge_small_sentences_to_spans",
-          "_meta_chunks_from_spans"
+          "_meta_chunks_from_spans",
+          "split_passage_locale_runs_to_chunk_meta"
         ],
+        "crosshair_target": "plugin.embeddings.embeddings_split.split_passage_locale_runs_to_chunk_meta",
+        "crosshair_last_run": "2026-12-24",
+        "crosshair_result": "no_counterexamples",
+        "notes": "crosshair_result is for crosshair_target; _split_non_prose_passage_to_spans is swept too, but needs langchain-text-splitters in the venv",
         "ci_integration": true
       }
     },
@@ -477,7 +485,7 @@
       "cors.py": {
         "status": "verified",
         "priority": "high",
-        "tool": "crosshair+deal+hypothesis",
+        "tool": "deal+hypothesis",
         "functions_contracted": [
           "normalize_cors_origin",
           "normalize_origins_list",
@@ -486,10 +494,9 @@
           "is_safe_origin",
           "merge_allow_headers"
         ],
-        "crosshair_last_run": "2026-08-27",
-        "crosshair_result": "no_counterexamples",
+        "crosshair_result": "skipped_engine_limitation",
         "ci_integration": true,
-        "notes": "Regular check-all 2026-08-27: FQNs NOT_CONFIRMED, errors=0. Nested unique-length ensure is inverse_ensure under CrossHair."
+        "notes": "Every contracted function is # crosshair: off; omitted from crosshair-check-all. Hypothesis in test_cors_verification (deep via make vhs)"
       },
       "tunnel_state.py": {
         "status": "verified",
@@ -577,13 +584,12 @@
       },
       "send_state.py": {
         "status": "partial",
-        "tool": "crosshair+deal+pytest+hypothesis",
+        "tool": "deal+pytest+hypothesis",
         "functions_contracted": [
           "next_state"
         ],
-        "crosshair_last_run": "2026-08-05",
-        "crosshair_result": "no_counterexamples",
-        "notes": "Hypothesis oracles in test_fsm_verification (deep via make vhs); strategies in fsm_hyp_support.py",
+        "crosshair_result": "skipped_engine_limitation",
+        "notes": "next_state is # crosshair: off; omitted from crosshair-check-all. Hypothesis oracles in test_fsm_verification (deep via make vhs); strategies in fsm_hyp_support.py",
         "ci_integration": true
       },
       "audio_recorder_state.py": {
@@ -599,7 +605,7 @@
       },
       "tool_loop_state.py": {
         "status": "partial",
-        "tool": "crosshair+deal+pytest+hypothesis",
+        "tool": "deal+pytest+hypothesis",
         "functions_contracted": [
           "object_dict_or_empty",
           "pending_tool_call_fields",
@@ -609,8 +615,8 @@
           "stopped_effects_exclude_tool_spawns",
           "next_state"
         ],
-        "crosshair_result": "helpers_analyzed_next_state_off",
-        "notes": "next_state has # crosshair: off (safe_json_loads); stopped-latched pending tools never spawn (stopped_effects_exclude_tool_spawns; is_stopped sticky; pending monotonic while stopped); Hypothesis in test_fsm_verification (deep via make vhs); stay partial",
+        "crosshair_result": "skipped_engine_limitation",
+        "notes": "next_state, the only function with a @deal contract, is # crosshair: off (safe_json_loads); omitted from crosshair-check-all; stopped-latched pending tools never spawn (stopped_effects_exclude_tool_spawns; is_stopped sticky; pending monotonic while stopped); Hypothesis in test_fsm_verification (deep via make vhs); stay partial",
         "ci_integration": true
       }
     },

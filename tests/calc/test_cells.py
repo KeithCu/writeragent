@@ -8,6 +8,7 @@
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 
+import contextlib
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -2424,6 +2425,26 @@ def test_mutate_ranges_empty_group_keeps_older_same_title():
     assert fake_undo.titles == ["WriterAgent: Write formulas"]
 
 
+@pytest.mark.parametrize("nested", [False, True])
+def test_mutate_ranges_undo_advice_only_inside_open_outer_group(nested):
+    from plugin.calc.cells import WriteCellRange
+    from plugin.doc.compound_undo import WriterCompoundUndo
+
+    fake_undo = FakeUndoManager(titles=["user edit"], drop_empty=True)
+    doc = _editable_doc()
+    doc.getUndoManager.return_value = fake_undo
+
+    with patch("plugin.calc.cells.CellManipulator") as manipulator_cls:
+        manipulator_cls.return_value.plan_write.return_value = WritePlan("cells", "A1")
+        manipulator_cls.return_value.commit_write.side_effect = ["same", CalcError("boom")]
+        with WriterCompoundUndo(doc, "outer") if nested else contextlib.nullcontext():
+            res = WriteCellRange().execute_safe(SimpleNamespace(doc=doc), range=["A1", "B1"], values="1")
+
+    assert "'B1'" in res["message"], res
+    assert ("Ctrl+Z" in res["message"]) is nested, res
+    assert fake_undo.titles == ["user edit"]
+
+
 def test_read_cell_range_missing_sheet_is_uno_object_error():
     doc = _missing_sheet_doc()
     ctx = SimpleNamespace(doc=doc)
@@ -2635,43 +2656,3 @@ def test_mutate_ranges_leaked_undo_context_propagates():
     assert exc_info.value.code == "UNDO_CONTEXT_LEAK"
     assert "Failed on range" not in str(exc_info.value)
     assert "Ctrl+Z" not in str(exc_info.value)
-
-
-def test_check_editable_refuses_readonly_and_protected_sheet():
-    from plugin.calc.cells import check_editable
-
-    doc = _editable_doc()
-    doc.isReadonly.return_value = True
-    with pytest.raises(CalcError) as ro_exc:
-        check_editable(doc)
-    assert ro_exc.value.code == "READ_ONLY"
-    assert "Edit Document" in str(ro_exc.value)
-
-    doc.isReadonly.return_value = False
-    sheet = MagicMock()
-    sheet.isProtected.return_value = True
-    sheet.getName.return_value = "Summary"
-
-    unlocked_group = MagicMock()
-    unlocked_group.getPropertyValue.return_value = SimpleNamespace(IsLocked=False, IsHidden=False, IsFormulaHidden=True)
-    locked_group = MagicMock()
-    locked_group.getPropertyValue.return_value = SimpleNamespace(IsLocked=True, IsHidden=False, IsFormulaHidden=False)
-    hidden_group = MagicMock()
-    hidden_group.getPropertyValue.return_value = SimpleNamespace(IsLocked=False, IsHidden=True, IsFormulaHidden=False)
-
-    cell_range = MagicMock()
-    cell_range.getSpreadsheet.return_value = sheet
-    groups = MagicMock()
-    groups.getCount.return_value = 1
-    groups.getByIndex.side_effect = lambda idx: [unlocked_group][idx]
-    cell_range.getUniqueCellFormatRanges.return_value = groups
-    check_editable(doc, cell_range=cell_range)
-
-    for bad_group in (locked_group, hidden_group):
-        groups.getCount.return_value = 2
-        groups.getByIndex.side_effect = lambda idx, g=bad_group: [unlocked_group, g][idx]
-        with pytest.raises(CalcError) as range_exc:
-            check_editable(doc, cell_range=cell_range)
-        assert range_exc.value.code == "CELLS_PROTECTED"
-        assert "Summary" in str(range_exc.value)
-        assert "sheet_protect" in str(range_exc.value)

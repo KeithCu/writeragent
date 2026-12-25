@@ -454,7 +454,8 @@ def check_lo_python(args: argparse.Namespace | list[str]) -> int:
     )
     env = build_child_env(interp)
     try:
-        res = subprocess.run([interp, "-c", snippet], env=env)
+        # The snippet imports ``plugin``, which ``-c`` finds only through the working directory.
+        res = subprocess.run([interp, "-c", snippet], cwd=Path(__file__).resolve().parents[1], env=env)
         if res.returncode != 0:
             print(CHECK_FAIL_MSG % interp, file=sys.stderr)
             return 1

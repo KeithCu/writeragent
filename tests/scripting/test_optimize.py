@@ -163,6 +163,7 @@ def test_insert_optimize_result_qualifies_sheet_on_the_anchor() -> None:
         (None, 0, 0, "A1"),
     )
     with (
+        patch("plugin.calc.tabular_egress.check_editable"),
         patch("plugin.calc.tabular_egress.CalcBridge"),
         patch("plugin.calc.tabular_egress.CellManipulator", return_value=manipulator),
     ):

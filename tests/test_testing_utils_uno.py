@@ -48,10 +48,15 @@ def _dirty_writer_doc(doc) -> None:
 
     families = doc.getStyleFamilies()
     page = families.getByName("PageStyles").getByName("Standard")
-    page.setPropertyValue("HeaderIsOn", True)
-    page.setPropertyValue("FirstIsShared", False)
-    page.getPropertyValue("HeaderText").setString("leftover header")
-    page.getPropertyValue("HeaderTextFirst").setString("leftover first-page header")
+    for region in ("Header", "Footer"):
+        page.setPropertyValue(f"{region}IsOn", True)
+        page.setPropertyValue("FirstIsShared", False)
+        for text_prop in (f"{region}Text", f"{region}TextFirst"):
+            region_text = page.getPropertyValue(text_prop)
+            region_text.setString("leftover")
+            region_cur = region_text.createTextCursor()
+            region_cur.setPropertyValue("ParaStyleName", "Heading 1")
+            region_cur.setPropertyValue("ParaLeftMargin", 1000)
 
     para_styles = families.getByName("ParagraphStyles")
     para_styles.insertByName(_USER_STYLE, doc.createInstance("com.sun.star.style.ParagraphStyle"))
@@ -83,8 +88,19 @@ def test_pooled_writer_wipe_leaves_next_document_clean(ctx):
 
         families = reused.getStyleFamilies()
         page = families.getByName("PageStyles").getByName("Standard")
+        assert page.getPropertyValues(("HeaderIsOn", "FooterIsOn")) == (False, False)
+        for region in ("Header", "Footer"):
+            page.setPropertyValue(f"{region}IsOn", True)
         assert page.getPropertyValue("FirstIsShared") is True
-        assert page.getPropertyValue("HeaderText").getString() == ""
+        # While the first page is shared, HeaderTextFirst returns the main header text.
+        page.setPropertyValue("FirstIsShared", False)
+        for region in ("Header", "Footer"):
+            for text_prop in (f"{region}Text", f"{region}TextFirst"):
+                region_text = page.getPropertyValue(text_prop)
+                assert region_text.getString() == ""
+                region_cur = region_text.createTextCursor()
+                assert region_cur.getPropertyValue("ParaStyleName") == region
+                assert region_cur.getPropertyValue("ParaLeftMargin") == 0
         para_styles = families.getByName("ParagraphStyles")
         assert not para_styles.hasByName(_USER_STYLE)
         assert para_styles.getByName("Standard").getPropertyValue("CharWeight") == 100.0

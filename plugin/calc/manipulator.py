@@ -781,6 +781,55 @@ def range_has_locked_cell(cell_range: Any) -> bool:
     return False
 
 
+def check_editable(doc: Any, *, cell_range: Any = None) -> None:
+    """Refuse writes to a read-only workbook or protected cells on a protected sheet.
+
+    Calc's ``setDataArray`` raises an empty ``RuntimeException``, cell-by-cell
+    ``setString``/``setValue`` overwrites locked cells, and ``clearContents``,
+    ``copyRange``, ``replaceAll``, and cell-property sets silently no-op
+    (``sc/source/ui/unoobj/cellsuno.cxx``); column/row sizes are the exception
+    (``ScDocFunc::SetWidthOrHeight``, ``sc/source/ui/docshell/docfunc.cxx:3731``).
+    Unlocked cells on a protected sheet stay writable for range operations.
+
+    Two rarer protection sources are not exposed through UNO and are not
+    reflected here: Excel "Allow Edit Ranges" without a password
+    (``ScTableProtectionImpl::isBlockEditable``,
+    ``sc/source/core/data/tabprotection.cxx:442``), which Calc permits but this
+    check refuses, and conditional formats whose style overrides cell
+    protection (``ScAttrArray::HasAttrib_Impl``,
+    ``sc/source/core/data/attarray.cxx:1303-1331``).
+    """
+    if doc.isReadonly():
+        raise CalcError(
+            "This workbook is open read-only. Ask the user to choose Edit Document first.",
+            code="READ_ONLY",
+        )
+    if cell_range is not None:
+        target_sheet = cell_range.getSpreadsheet()
+        if target_sheet.isProtected() and range_has_locked_cell(cell_range):
+            name = target_sheet.getName()
+            raise CalcError(
+                f"Sheet '{name}' is protected and the target range has locked cells. "
+                "Ask the user before unprotecting it with sheet_protect.",
+                code="CELLS_PROTECTED",
+            )
+
+
+def not_editable_user_text(exc: BaseException) -> str | None:
+    """Return dialog text when *exc* is a ``check_editable`` refusal, else None.
+
+    The ``check_editable`` messages are written for the model and name an agent tool.
+    Writer table locks also use CELLS_PROTECTED, so the exception type is checked too.
+    """
+    if not isinstance(exc, CalcError):
+        return None
+    if exc.code == "READ_ONLY":
+        return _("This workbook is open read-only. Choose Edit Document, then try again.")
+    if exc.code == "CELLS_PROTECTED":
+        return _("The sheet is protected and the target cells are locked. Use unlocked cells, or turn off Tools > Protect Sheet, then try again.")
+    return None
+
+
 def _number_format_keys(sheet: Any, start: tuple[int, int], end: tuple[int, int]) -> dict[tuple[int, int], int]:
     """Prior NumberFormat key of every cell in the inclusive box, one read per format group.
 
@@ -2495,8 +2544,15 @@ class CellManipulator:
         # target cell can refuse the write.
         existing = self._array_block(sheet, c1, r1)
         replaced_box: tuple[int, int, int, int] | None = None
-        if existing is not None and (existing.StartColumn, existing.StartRow) == (c1, r1):
-            replaced_box = (int(existing.StartColumn), int(existing.StartRow), int(existing.EndColumn), int(existing.EndRow))
+        if existing is not None:
+            if (existing.StartColumn, existing.StartRow) == (c1, r1):
+                replaced_box = (int(existing.StartColumn), int(existing.StartRow), int(existing.EndColumn), int(existing.EndRow))
+            else:
+                # The occupancy check below skips the first cell, so refuse here. Calc itself
+                # writes nothing over part of another array and does not raise:
+                # ScDocFunc::EnterMatrix (sc/source/ui/docshell/docfunc.cxx) returns false, and
+                # ScCellRangeObj::SetArrayFormula_Impl (sc/source/ui/unoobj/cellsuno.cxx) ignores it.
+                self._raise_if_intersects_array(sheet, c1, r1, c1, r1)
 
         refuse_occupied_cells(
             sheet,

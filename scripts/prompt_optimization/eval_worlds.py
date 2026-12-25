@@ -55,7 +55,7 @@ from plugin.draw.tree import (
     short_shape_type,
 )
 from plugin.framework.errors import available_miss_details, make_tool_error
-from plugin.writer.html_import_prep import is_bracketed_text, parse_html_fragment_list, parse_plain_string_list
+from plugin.writer.html_import_prep import parse_html_fragment_list, parse_plain_string_list
 
 _COMMENT_RE = re.compile(r"\[([^\]]+)\]")
 _HEADING_TAGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
@@ -178,7 +178,7 @@ def normalize_apply_content(content: Any, old_content: Any = None) -> str:
     """Mirror ApplyDocumentContent list/string normalization (apply_document_content.py)."""
     if isinstance(content, str):
         parsed = parse_html_fragment_list(content)
-        if parsed is None and not is_bracketed_text(old_content):
+        if parsed is None and parse_plain_string_list(str(old_content or "")) is None:
             parsed = parse_plain_string_list(content)
         if parsed is not None:
             content = parsed
