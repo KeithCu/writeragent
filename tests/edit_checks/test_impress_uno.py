@@ -17,9 +17,8 @@ from plugin.draw.layouts import layout_id
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import libreoffice_version
 from tests.edit_checks import impress
-from tests.edit_checks.core import CheckName, Failure, check_edits, classify_known_failures, run_with_fault
+from tests.edit_checks.core import CheckName, Failure, apply_setup, check_edits, classify_known_failures, run_with_fault
 from tests.edit_checks.impress import (
-    DRAW_ACTIONS,
     DRAW_APP,
     IMPRESS_ACTIONS,
     IMPRESS_APP,
@@ -45,13 +44,36 @@ from tests.edit_checks.impress import (
     open_draw_doc,
     slide_name_norm,
 )
+from tests.edit_checks.impress_actions import (
+    ALL_DRAW_ACTIONS,
+    ALL_IMPRESS_ACTIONS,
+    IMPRESS_EXTRA_ACTIONS,
+    PPT_MASTER_TEMPLATE_FILL,
+    SLIDE_ADD_LAYOUT_ACTIONS,
+    SLIDE_ADD_START,
+)
 from tests.edit_checks.impress_faults import IMPRESS_PLANTED_FAULTS
 
 _SEED = 7
 
-# Every Impress action runs .odp save/reopen; this representative set also runs .pptx to cover
-# each content kind (added slide, placeholder text, notes, footer, comment, shape move/fill/text,
-# table cell and structure) while keeping native runtime within budget.
+# Precondition tool calls for Impress actions whose target needs a second master or prior design.
+_IMPRESS_SETUP_BEFORE: dict[str, tuple[tuple[str, dict[str, Any]], ...]] = {
+    "slide_set_master": (("design_apply", {"design": "beehive"}),),
+    "design_apply_twice": (("design_apply", {"design": "beehive"}),),
+}
+
+# Skip per-layout .odp save/reopen for repetitive layout/transition variants beyond the
+# representative slide_add and transition actions so the full Impress suite stays under two minutes.
+_IMPRESS_SKIP_SAVE_ACTIONS = frozenset({
+    *(a.name for a in SLIDE_ADD_LAYOUT_ACTIONS if a.name != "slide_add_layout_blank"),
+    "slide_set_transition_speed",
+    "slide_set_transition_duration",
+})
+
+# Every Impress action outside _IMPRESS_SKIP_SAVE_ACTIONS runs .odp save/reopen; this
+# representative set also runs .pptx to cover each content kind (added slide, placeholder text,
+# notes, footer, comment, shape move/fill/text, table cell and structure) while keeping native
+# runtime within budget.
 _IMPRESS_PPTX_ACTIONS = frozenset({
     "slide_add_end",
     "placeholder_set_title",
@@ -86,14 +108,36 @@ _IMPRESS_ODP_APP = replace(IMPRESS_APP, save_snapshots=impress_odp_save_snapshot
 IMPRESS_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("slide_add_end", "undo"): "slide_add uses insertNewByIndex without recording an undo step",
     ("slide_add_middle", "undo"): "slide_add uses insertNewByIndex without recording an undo step",
+    ("slide_add_start", "undo"): "slide_add page=0 leaves 8 separate undo steps instead of one compound step",
+    **{
+        (a.name, "undo"): "slide_add uses insertNewByIndex without recording an undo step"
+        for a in SLIDE_ADD_LAYOUT_ACTIONS
+    },
     ("slide_duplicate", "undo"): "slide_duplicate leaves 7 undo steps instead of one compound step",
     ("slide_rename", "undo"): "slide_rename sets page.Name without recording an undo step",
     ("slide_set_layout", "undo"): "slide_set_layout assigns page.Layout without recording an undo step",
+    ("slide_set_layout_fewer", "undo"): "slide_set_layout assigns page.Layout without recording an undo step",
+    ("slide_set_master", "undo"): "slide_set_master assigns page.MasterPage without recording an undo step",
+    ("design_apply", "undo"): "design_apply imports and assigns master without recording an undo step",
+    ("design_apply", "save"): "design_apply updates master placeholder geometry that only takes effect after .odp reload",
+    ("design_apply_twice", "undo"): "design_apply reapply undo restores the removed master beside the new one",
     ("placeholder_set_title", "undo"): "placeholder_set_text writes shape text without recording an undo step",
     ("placeholder_set_body", "undo"): "placeholder_set_text writes shape text without recording an undo step",
+    ("placeholder_set_by_index", "undo"): "placeholder_set_text writes shape text without recording an undo step",
     ("slide_set_notes", "undo"): "slide_set_notes writes NotesShape text without recording an undo step",
+    ("slide_set_notes_append", "undo"): "slide_set_notes writes NotesShape text without recording an undo step",
     ("slide_set_transition", "undo"): "slide_set_transition sets transition properties without recording an undo step",
+    ("slide_set_transition_speed", "undo"): "slide_set_transition sets transition properties without recording an undo step",
+    ("slide_set_transition_duration", "undo"): "slide_set_transition sets transition properties without recording an undo step",
+    ("slide_set_transition_auto", "undo"): "slide_set_transition sets transition properties without recording an undo step",
     ("slide_set_footer", "undo"): "slide_set_header_footer sets slide footer properties without recording an undo step",
+    ("slide_hide_footer", "undo"): "slide_set_header_footer sets slide footer properties without recording an undo step",
+    ("slide_set_date_time", "undo"): "slide_set_header_footer sets slide date/time properties without recording an undo step",
+    ("slide_set_master_hf", "undo"): "slide_set_header_footer on master updates placeholder visibility without recording an undo step",
+    ("ppt_master_template_fill", "landed"): "apply_ppt_master_template_fill inserts a blank layout-20 slide so title replacement is skipped",
+    ("ppt_master_template_fill", "undo"): "apply_ppt_master_template_fill leaves 7 undo steps instead of one compound step",
+    ("ppt_master_template_fill", "save"): "apply_ppt_master_template_fill creates layout 20 open while .odp reloads layout 0",
+    ("ppt_master_native_enhance", "undo"): "apply_ppt_master_native_enhance writes NotesShape text without recording an undo step",
     ("shape_create", "undo"): "SvxDrawPage::add records no undo step in LibreOffice, leaving the shape behind on undo",
     ("shape_move", "undo"): "shape_upsert edit position records no undo step",
     ("shape_fill", "undo"): "shape_upsert edit fill_color records no undo step",
@@ -141,6 +185,8 @@ def impress_known_failures_for_version(lo_ver: tuple[int, ...]) -> dict[tuple[st
 DRAW_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("slide_add_end", "undo"): "slide_add uses insertNewByIndex without recording an undo step",
     ("slide_add_middle", "undo"): "slide_add uses insertNewByIndex without recording an undo step",
+    ("slide_add_start", "neighbours"): "slide_add page=0 drops page 0 comments and collapses page 0 shape geometry",
+    ("slide_add_start", "undo"): "slide_add page=0 leaves multiple undo steps instead of one compound step",
     ("slide_duplicate", "undo"): "slide_duplicate leaves 7 undo steps instead of one compound step",
     ("slide_rename", "undo"): "slide_rename sets page.Name without recording an undo step",
     ("slide_move_later", "landed"): "slide_move leaves page comments behind on the old slot",
@@ -175,10 +221,20 @@ class _ImpressBaseline:
 _IMPRESS_CACHE: dict[int, tuple[ImpressSnap, dict[str, ImpressSnap], dict[str, list[Failure]]]] = {}
 
 
-def _run_impress_baseline(ctx: Any, doc: Any) -> _ImpressBaseline:
+def _run_impress_actions(
+    ctx: Any,
+    doc: Any,
+    actions: tuple[Any, ...],
+    *,
+    cached_base: tuple[ImpressSnap, dict[str, ImpressSnap]] | None = None,
+    update_cache: bool = True,
+) -> _ImpressBaseline:
     build_basic_impress(ctx, doc)
-    base_open = impress_snapshot(doc)
-    base_saved = IMPRESS_APP.save_snapshots(ctx, doc)
+    if cached_base is None:
+        base_open = impress_snapshot(doc)
+        base_saved = IMPRESS_APP.save_snapshots(ctx, doc)
+    else:
+        base_open, base_saved = cached_base
     odp_saved = {".odp": base_saved[".odp"]}
 
     all_failures: list[Failure] = []
@@ -186,25 +242,62 @@ def _run_impress_baseline(ctx: Any, doc: Any) -> _ImpressBaseline:
     failures_by_action: dict[str, list[Failure]] = {}
     needs_rebuild = False
 
-    for action in IMPRESS_ACTIONS:
+    design_saved_cache: tuple[ImpressSnap, dict[str, ImpressSnap]] | None = None
+
+    for action in actions:
         if needs_rebuild:
             build_basic_impress(ctx, doc)
         else:
+            doc.getCurrentController().setCurrentPage(doc.getDrawPages().getByIndex(0))
             doc.getUndoManager().clear()
-        assert action.make(base_open, random.Random(_SEED)) is not None, (
-            f"{action.name}.make() returned None on the basic Impress document"
-        )
-        ran_names.append(action.name)
-        if action.name in _IMPRESS_PPTX_ACTIONS:
-            active_app, init_saved = IMPRESS_APP, base_saved
+        setup_calls = _IMPRESS_SETUP_BEFORE.get(action.name, ())
+        if setup_calls:
+            apply_setup(ctx, doc, "impress", action.name, setup_calls)
+            if design_saved_cache is None:
+                snap_for_make = impress_snapshot(doc)
+                design_saved_cache = (snap_for_make, _IMPRESS_ODP_APP.save_snapshots(ctx, doc))
+            else:
+                snap_for_make = design_saved_cache[0]
+            init_saved = design_saved_cache[1]
         else:
-            active_app, init_saved = _IMPRESS_ODP_APP, odp_saved
-        act_failures = check_edits(ctx, doc, active_app, [action], seed=_SEED, initial_saved=init_saved)
+            snap_for_make = base_open
+            init_saved = base_saved if action.name in _IMPRESS_PPTX_ACTIONS else odp_saved
+        call = action.make(snap_for_make, random.Random(_SEED))
+        assert call is not None, f"{action.name}.make() returned None on the basic Impress document"
+        ran_names.append(action.name)
+        check_save = action.name not in _IMPRESS_SKIP_SAVE_ACTIONS
+        active_app = IMPRESS_APP if action.name in _IMPRESS_PPTX_ACTIONS else _IMPRESS_ODP_APP
+        act_failures = check_edits(
+            ctx,
+            doc,
+            active_app,
+            [action],
+            seed=_SEED,
+            initial_snapshot=snap_for_make,
+            initial_saved=init_saved,
+            check_save=check_save,
+        )
         all_failures.extend(act_failures)
         failures_by_action[action.name] = act_failures
-        needs_rebuild = any(f.check in ("undo", "refused") for f in act_failures)
+        # Fast reset for clean slide_add actions that only lacked an undo step: remove the one added slide.
+        if (
+            not setup_calls
+            and action.tool == "slide_add"
+            and act_failures
+            and all(f.check == "undo" for f in act_failures)
+            and call.allowed.slide_index is not None
+            and int(doc.getDrawPages().getCount()) == len(base_open["slides"]) + 1
+        ):
+            pages = doc.getDrawPages()
+            pages.remove(pages.getByIndex(call.allowed.slide_index))
+            doc.getCurrentController().setCurrentPage(pages.getByIndex(0))
+            doc.getUndoManager().clear()
+            needs_rebuild = False
+        else:
+            needs_rebuild = bool(setup_calls) or any(f.check in ("undo", "refused") for f in act_failures)
 
-    _IMPRESS_CACHE[id(ctx)] = (base_open, base_saved, failures_by_action)
+    if update_cache:
+        _IMPRESS_CACHE[id(ctx)] = (base_open, base_saved, failures_by_action)
     return _ImpressBaseline(
         base_open=base_open,
         base_saved=base_saved,
@@ -213,6 +306,10 @@ def _run_impress_baseline(ctx: Any, doc: Any) -> _ImpressBaseline:
         all_failures=all_failures,
         needs_rebuild=needs_rebuild,
     )
+
+
+def _run_impress_baseline(ctx: Any, doc: Any) -> _ImpressBaseline:
+    return _run_impress_actions(ctx, doc, IMPRESS_ACTIONS)
 
 
 def _assert_basic_impress_snapshot(snap: ImpressSnap) -> None:
@@ -261,6 +358,21 @@ def test_impress_actions_uno(ctx: Any) -> None:
     known = impress_known_failures_for_version(libreoffice_version(ctx))
     problems = classify_known_failures(baseline.ran_names, baseline.all_failures, known)
     assert not problems, "Impress edit-check failures:\n" + "\n\n".join(problems)
+
+
+@native_test(timeout=120)
+def test_impress_extra_actions_uno(ctx: Any) -> None:
+    """All additional Impress edits pass every check (modulo IMPRESS_KNOWN_FAILURES) on the basic document."""
+    cached = _IMPRESS_CACHE.get(id(ctx))
+    cached_base = None if cached is None else (cached[0], cached[1])
+    with guard_page_comment_mutations(ctx), open_draw_doc(ctx, "impress") as doc:
+        baseline = _run_impress_actions(
+            ctx, doc, IMPRESS_EXTRA_ACTIONS, cached_base=cached_base, update_cache=False
+        )
+
+    known = impress_known_failures_for_version(libreoffice_version(ctx))
+    problems = classify_known_failures(baseline.ran_names, baseline.all_failures, known)
+    assert not problems, "Impress extra edit-check failures:\n" + "\n\n".join(problems)
 
 
 @native_test(timeout=120)
@@ -328,7 +440,7 @@ def test_draw_actions_uno(ctx: Any) -> None:
         ran_names: list[str] = []
         needs_rebuild = False
 
-        for action in DRAW_ACTIONS:
+        for action in ALL_DRAW_ACTIONS:
             if needs_rebuild:
                 build_basic_draw(ctx, doc)
             else:
@@ -732,12 +844,20 @@ def test_impress_allowances_save_jitter_and_action_guards_uno(ctx: Any) -> None:
 
     # Every action returns None when its target is missing.
     empty_deck = _pure_snap([])
-    for action in IMPRESS_ACTIONS:
+    for action in ALL_IMPRESS_ACTIONS:
         assert action.make(empty_deck, rng) is None, f"{action.name} should return None on empty deck"
     one_draw = _pure_snap([_pure_slide(layout=None, notes=None)])
-    for action in IMPRESS_ACTIONS:
+    for action in ALL_IMPRESS_ACTIONS:
         call = action.make(one_draw, rng)
-        if action.name in ("slide_add_end", "slide_duplicate", "slide_rename", "page_comment_add", "shape_create", "table_insert"):
+        if action.name in (
+            "slide_add_end",
+            "slide_add_start",
+            "slide_duplicate",
+            "slide_rename",
+            "page_comment_add",
+            "shape_create",
+            "table_insert",
+        ):
             assert call is not None, f"{action.name} should work on a single blank Draw page"
         else:
             assert call is None, f"{action.name} should return None on a single blank Draw page"
@@ -753,6 +873,58 @@ def test_impress_allowances_save_jitter_and_action_guards_uno(ctx: Any) -> None:
     ):
         assert key in kf_262 and key not in kf_268
     assert ("shape_fill", "save") in kf_268 and ("shape_fill", "save") not in kf_262
+
+    # Master allowances: assign, design, and edit_hf permit only their intended fields, and page=0 inherits slide 0's master.
+    m_snap = _pure_snap([_pure_slide("One", master=0, shapes=[_pure_shape("RectangleShape", "B", text="Keep")]), _pure_slide("Two", master=1)])
+    m_snap["masters"] = [
+        {"name": "Default", "used_by": [0], "shapes": [{"type": "FooterShape", "name": "", "visible": True}]},
+        {"name": "Beehive", "used_by": [1], "shapes": []},
+    ]
+    assigned = copy.deepcopy(m_snap)
+    assigned["slides"][0]["master"] = 1
+    assigned["masters"][0]["used_by"] = []
+    assigned["masters"][1]["used_by"] = [0, 1]
+    assign_rule = ImpressAllowed(slide_index=0, slide_fields=frozenset({"master"}), master_op="assign")
+    assert impress_differences(m_snap, assigned, assign_rule) == []
+    assigned_bad = copy.deepcopy(assigned)
+    assigned_bad["slides"][0]["shapes"][0]["text"][0]["text"] = "Lost"
+    assert impress_differences(m_snap, assigned_bad, assign_rule) != []
+
+    designed = copy.deepcopy(assigned)
+    designed["masters"].append({"name": "Vivid", "used_by": [0, 1], "shapes": []})
+    designed["slides"][0]["master"] = 2
+    designed["slides"][1]["master"] = 2
+    assert impress_differences(m_snap, designed, ImpressAllowed(master_op="design", master_name="Vivid")) == []
+    designed_wiped_other = copy.deepcopy(designed)
+    designed_wiped_other["masters"][0]["shapes"] = []
+    assert impress_differences(m_snap, designed_wiped_other, ImpressAllowed(master_op="design", master_name="Vivid")) != []
+    designed_bad = copy.deepcopy(designed)
+    designed_bad["slides"][1]["notes"] = "Corrupted"
+    assert impress_differences(m_snap, designed_bad, ImpressAllowed(master_op="design", master_name="Vivid")) != []
+
+    hf_edited = copy.deepcopy(m_snap)
+    hf_edited["masters"][0]["shapes"][0]["visible"] = False
+    hf_edited["masters"][0]["shapes"][0]["text"] = "Deck Footer"
+    assert impress_differences(m_snap, hf_edited, ImpressAllowed(master_op="edit_hf", master_index=0)) == []
+    assert impress_differences(m_snap, hf_edited, ImpressAllowed(master_op="edit_hf", master_index=1)) != []
+
+    tfill_call = PPT_MASTER_TEMPLATE_FILL.make(m_snap, rng)
+    assert tfill_call is not None
+    empty_added = copy.deepcopy(m_snap)
+    empty_added["slides"].insert(0, _pure_slide("", layout=20))
+    empty_added["slide_count"] = len(empty_added["slides"])
+    assert not tfill_call.landed(m_snap, empty_added)
+
+    c_start = SLIDE_ADD_START.make(m_snap, rng)
+    assert c_start is not None
+    t_sh, sub_sh = (
+        _pure_shape("TitleTextShape", "", placeholder=("TitleTextShape", True)),
+        _pure_shape("SubtitleShape", "", placeholder=("SubtitleShape", True)),
+    )
+    for master, ok in ((0, True), (1, False)):
+        af_start = copy.deepcopy(m_snap)
+        af_start["slides"].insert(0, _pure_slide(layout=layout_id("title"), master=master, shapes=[t_sh, sub_sh]))
+        assert c_start.landed(m_snap, af_start) is ok
 
 
 @native_test

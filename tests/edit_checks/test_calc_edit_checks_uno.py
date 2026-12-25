@@ -33,21 +33,69 @@ from tests.edit_checks.calc import (
     calc_save_differences,
     calc_snapshot,
 )
+from tests.edit_checks.calc_actions import (
+    CALC_EXTRA_ACTIONS,
+    CALC_KNOWN_FAILURES as KNOWN_FAILURES,
+    CALC_SETUP_BEFORE as _SETUP_BEFORE,
+)
 from tests.edit_checks.calc_faults import PLANTED_FAULTS
-from tests.edit_checks.core import Action, CheckName, Failure, check_edits, classify_known_failures, run_with_fault
+from tests.edit_checks.core import Action, CheckName, Failure, apply_setup, check_edits, classify_known_failures, run_with_fault
 from tests.testing_utils import reset_native_doc
-
-# Known product failures keyed by (action, check) -> one-line reason.
-# Any listed entry that starts passing fails the suite until removed.
-KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
-    ("sheet_delete", "undo"): "sheet_delete undo restores the sheet without its pivot table",
-}
 
 _SEED = 7
 _BASELINE_CACHE: dict[int, tuple[dict[str, Any], dict[str, list[str]]]] = {}
 
+# Every starter action plus 10 representative extra actions run .ods/.xlsx save/reopen in CI to
+# stay under two minutes; the remaining 61 extra actions (including cell_comment_delete,
+# conditional_formatting_remove, evaluate_formula, named_range_create_from_titles, named_range_delete,
+# pivot_table_delete, pivot_table_refresh, sheet_protect, and sheet_switch) leave save checks to
+# tests/edit_checks/runner.py while still checking landed, neighbours, undo, and refused here.
+_CALC_SAVE_ACTIONS = frozenset({
+    *(a.name for a in CALC_ACTIONS),
+    "write_dynamic_array_sort",
+    "write_duration",
+    "insert_html_table",
+    "set_borders_all",
+    "cf_add_inline",
+    "delete_row_confirm",
+    "sheet_hide",
+    "name_edit_flags",
+    "pivot_create_plain",
+    "pivot_create_page_fields",
+})
+
+_COSTS_BORDER_LINES = tuple(
+    f"by_sheet.Costs.cells.{addr}.look.borders[" for addr in ("A2", "B2", "A3", "B3")
+)
+
 # Start of every diagnostic line each known failure may report.
 _KNOWN_FAILURE_LINES: dict[tuple[str, CheckName], tuple[str, ...]] = {
+    ("write_over_2000_cells", "undo"): ("by_sheet.Costs.used:", "by_sheet.Costs.cells.", "by_sheet.Costs.row_heights:"),
+    ("write_formatted_strings", "undo"): ("by_sheet.Sales.cells.E2.look.number_format:", "by_sheet.Sales.cells.E3.look.number_format:"),
+    ("insert_html_other_sheet", "neighbours"): ("active_sheet: 'Sales' -> 'Costs'",),
+    ("insert_html_table", "save"): tuple(
+        f"[{fmt}] by_sheet.Sales.cells.{addr}.look.CharFontName:"
+        for fmt in (".ods", ".xlsx")
+        for addr in ("J3", "K3", "J4", "K4")
+    ),
+    ("set_borders_all", "undo"): _COSTS_BORDER_LINES,
+    ("set_borders_all", "save"): tuple(
+        f"[.xlsx] by_sheet.Costs.cells.{addr}.look.borders[" for addr in ("A2", "B2", "A3", "B3")
+    ),
+    ("set_borders_outline", "undo"): _COSTS_BORDER_LINES,
+    ("set_borders_inner", "undo"): _COSTS_BORDER_LINES,
+    ("set_borders_none", "undo"): _COSTS_BORDER_LINES,
+    ("cf_add_partial_overlap", "undo"): ("by_sheet.Sales.conditional",),
+    ("cf_remove_one", "undo"): ("by_sheet.Sales.conditional",),
+    ("cf_remove_all", "undo"): ("undo list is empty after edit",),
+    ("delete_row_refused", "refused"): ("active_sheet: 'Sales' -> 'Costs'",),
+    ("name_edit_rename", "neighbours"): (
+        "by_sheet.Sales.cells.E2.",
+        "by_sheet.Costs.cells.D1.",
+    ),
+    ("pivot_create_plain", "save"): ("[.xlsx] by_sheet.Summary.pivots.CostsPivot.fields",),
+    ("pivot_create_page_fields", "save"): ("[.xlsx] by_sheet.Summary.pivots.SalesPagePivot.",),
+    ("pivot_refresh", "undo"): ("undo list is empty after edit",),
     ("sheet_delete", "undo"): (
         "by_sheet.Summary.cells.C",
         "by_sheet.Summary.cells.D",
@@ -82,12 +130,17 @@ def _rebuild(ctx: Any, doc: Any) -> None:
 
 
 def _ensure_baseline(
-    ctx: Any, doc: Any, actions: Sequence[Action[CalcSnap, Allowed]]
+    ctx: Any,
+    doc: Any,
+    actions: Sequence[Action[CalcSnap, Allowed]],
+    *,
+    cached_saved: dict[str, Any] | None = None,
+    update_cache: bool = True,
 ) -> _BaselineResult:
     """Run *actions* once per UNO context, caching save snapshots and per-action results."""
     _rebuild(ctx, doc)
     base_open = calc_snapshot(doc)
-    base_saved = CALC_APP.save_snapshots(ctx, doc)
+    base_saved = CALC_APP.save_snapshots(ctx, doc) if cached_saved is None else cached_saved
     all_failures: list[Failure] = []
     ran_names: list[str] = []
     by_action: dict[str, list[str]] = {}
@@ -98,16 +151,34 @@ def _ensure_baseline(
             _rebuild(ctx, doc)
         else:
             doc.getUndoManager().clear()
-        assert action.make(base_open, random.Random(_SEED)) is not None, (
-            f"{action.name}.make() returned None on the basic document"
-        )
+            doc.getCurrentController().setActiveSheet(doc.getSheets().getByName("Sales"))
+        setup_calls = _SETUP_BEFORE.get(action.name, ())
+        if setup_calls:
+            apply_setup(ctx, doc, "calc", action.name, setup_calls)
+            snap_for_make = calc_snapshot(doc)
+            init_saved = None
+        else:
+            snap_for_make = base_open
+            init_saved = base_saved
+        call = action.make(snap_for_make, random.Random(_SEED))
+        assert call is not None, f"{action.name}.make() returned None on the basic document"
         ran_names.append(action.name)
-        act_failures = check_edits(ctx, doc, CALC_APP, [action], seed=_SEED, initial_saved=base_saved)
+        act_failures = check_edits(
+            ctx,
+            doc,
+            CALC_APP,
+            [action],
+            seed=_SEED,
+            initial_snapshot=snap_for_make,
+            initial_saved=init_saved,
+            check_save=action.name in _CALC_SAVE_ACTIONS,
+        )
         all_failures.extend(act_failures)
         by_action[action.name] = classify_known_failures([action.name], act_failures, KNOWN_FAILURES)
-        needs_rebuild = any(f.check in ("undo", "refused") for f in act_failures)
+        needs_rebuild = bool(setup_calls) or any(f.check in ("undo", "refused") for f in act_failures)
 
-    _BASELINE_CACHE[id(ctx)] = (base_saved, by_action)
+    if update_cache:
+        _BASELINE_CACHE[id(ctx)] = (base_saved, by_action)
     return _BaselineResult(
         base_saved=base_saved,
         by_action=by_action,
@@ -117,7 +188,14 @@ def _ensure_baseline(
     )
 
 
-@native_test(timeout=240)
+def _assert_baseline(baseline: _BaselineResult) -> None:
+    action_problems = classify_known_failures(baseline.ran_names, baseline.all_failures, KNOWN_FAILURES)
+    assert not action_problems, "edit-check action failures:\n" + "\n\n".join(action_problems)
+    unexpected = _unexpected_known_lines(baseline.all_failures)
+    assert not unexpected, "known-failure diagnostics changed:\n" + "\n".join(unexpected)
+
+
+@native_test(timeout=180)
 def test_calc_starter_actions_uno(ctx: Any) -> None:
     """Each starter Calc action runs once on the basic workbook and passes or stands in KNOWN_FAILURES."""
     # Visible documents: Calc undo for sheet insert/move and filter returns at once with no view
@@ -125,11 +203,22 @@ def test_calc_starter_actions_uno(ctx: Any) -> None:
     # sc/source/ui/undo/undodat.cxx:965-969 ScUndoQuery::Undo).
     with TestingFactory.native_doc(ctx, doc_type="calc", hidden=False) as doc:
         baseline = _ensure_baseline(ctx, doc, CALC_ACTIONS)
+    _assert_baseline(baseline)
 
-    action_problems = classify_known_failures(baseline.ran_names, baseline.all_failures, KNOWN_FAILURES)
-    assert not action_problems, "edit-check action failures:\n" + "\n\n".join(action_problems)
-    unexpected = _unexpected_known_lines(baseline.all_failures)
-    assert not unexpected, "known-failure diagnostics changed:\n" + "\n".join(unexpected)
+
+@native_test(timeout=180)
+def test_calc_extra_actions_uno(ctx: Any) -> None:
+    """Each additional Calc action runs once on the basic workbook and passes or stands in KNOWN_FAILURES."""
+    cached = _BASELINE_CACHE.get(id(ctx))
+    with TestingFactory.native_doc(ctx, doc_type="calc", hidden=False) as doc:
+        baseline = _ensure_baseline(
+            ctx,
+            doc,
+            CALC_EXTRA_ACTIONS,
+            cached_saved=None if cached is None else cached[0],
+            update_cache=False,
+        )
+    _assert_baseline(baseline)
 
 
 @native_test(timeout=240)
@@ -611,3 +700,46 @@ def test_calc_differences_allowances_uno(ctx: Any) -> None:
     broken_open_1 = _with_formula(before, '=IFERROR(B1;"#REF!")')
     broken_saved = copy.deepcopy(broken_open)
     assert calc_save_differences([broken_open, broken_open_1], broken_saved, broken_saved) != []
+
+    # New Calc allowances: insert_col width inheritance, delete_row #REF!, name_renamed, sheet flags, widths/heights.
+    ic_before = copy.deepcopy(before)
+    ic_after = copy.deepcopy(before)
+    ic_after["by_sheet"]["Sales"]["cells"] = {
+        "B1": ic_before["by_sheet"]["Sales"]["cells"]["A1"],
+        "C2": ic_before["by_sheet"]["Sales"]["cells"]["B2"],
+    }
+    ic_after["by_sheet"]["Sales"]["comments"] = [{"cell": "B1", "author": "A", "text": "n"}]
+    ic_after["by_sheet"]["Sales"]["charts"] = [{"name": "Chart_0", "ranges": [("Sales", 1, 0, 2, 1)]}]
+    ic_after["by_sheet"]["Sales"]["col_widths"] = [(0, 4000), (1, 4000)]
+    ic_after["names"][0]["content"] = "$Sales.$C$2"
+    assert calc_differences(ic_before, ic_after, Allowed(insert_col=("Sales", 0))) == []
+
+    dr_before = _with_formula(before, "=B2+1")
+    dr_after = copy.deepcopy(dr_before)
+    del dr_after["by_sheet"]["Sales"]["cells"]["B2"]
+    dr_after["by_sheet"]["Sales"]["cells"]["C1"] = _cell("=B#REF!+1", 0.0, "#REF!", cell_type="FORMULA")
+    dr_after["by_sheet"]["Sales"]["cells"]["C1"]["error"] = 524
+    dr_after["by_sheet"]["Sales"]["hidden_rows"] = [8]
+    dr_after["by_sheet"]["Sales"]["charts"] = [{"name": "Chart_0", "ranges": [("Sales", 0, 0, 1, 0)]}]
+    dr_after["names"][0]["content"] = "$Sales.$B#REF!"
+    assert calc_differences(dr_before, dr_after, Allowed(delete_row=("Sales", 1), formula_results=True)) == []
+
+    nr_before = _with_formula(before, '=SUM(QtyBlock)&"QtyBlock"')
+    nr_after = copy.deepcopy(nr_before)
+    nr_after["names"][0]["name"] = "QtyBlock2"
+    nr_after["by_sheet"]["Sales"]["cells"]["C1"]["formula"] = '=SUM(QtyBlock2)&"QtyBlock"'
+    assert calc_differences(nr_before, nr_after, Allowed(name_renamed=("global", "QtyBlock", "QtyBlock2"))) == []
+    nr_stale = copy.deepcopy(nr_after)
+    nr_stale["by_sheet"]["Sales"]["cells"]["C1"]["formula"] = '=SUM(QtyBlock)&"QtyBlock"'
+    assert calc_differences(nr_before, nr_stale, Allowed(name_renamed=("global", "QtyBlock", "QtyBlock2"))) != []
+
+    flag_after = copy.deepcopy(before)
+    flag_after["sheets"][0]["visible"] = False
+    assert calc_differences(before, flag_after, Allowed(sheet_visible=frozenset({"Sales"}))) == []
+    assert calc_differences(before, flag_after, Allowed(sheet_protected=frozenset({"Sales"}))) != []
+
+    # Every extra Calc action returns None on an empty workbook.
+    empty_wb: CalcSnap = {"active_sheet": None, "sheets": [], "names": [], "databases": [], "by_sheet": {}}
+    rng_empty = random.Random(0)
+    for action in CALC_EXTRA_ACTIONS:
+        assert action.make(empty_wb, rng_empty) is None, f"{action.name} should return None on empty workbook"
