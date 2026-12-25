@@ -404,6 +404,8 @@ Speaker notes are the notes-page shape of type `com.sun.star.presentation.NotesS
 
 Use the existing Writer/Calc `image_*` tools (`domain="images"`). On Draw/Impress, `image_insert` places a graphic on a page via `_insert_image_to_drawpage`. Position and size are **millimetres** (`page`, `x_mm`, `y_mm`, `width_mm`, `height_mm`). Omitted `x_mm`/`y_mm` centers the image. Do not add a second Draw-only insert tool.
 
+Inserted slide pictures receive a stored `Picture N` name that no other shape in the document uses (under `UndoLock` for embedded inserts, so naming leaves no undo entry that only clears the name). `image_list` stores such a name on each unnamed Draw/Impress picture it reports, under `UndoLock` and with the modified flag put back, so a listed name keeps pointing at the same picture when shapes or slides are deleted, grouped or reordered.
+
 ---
 
 ### 5.3 Priority 3: Specialized Domains
