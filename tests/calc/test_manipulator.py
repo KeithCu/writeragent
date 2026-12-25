@@ -2408,10 +2408,12 @@ def test_refs_to_sheet_detects_charts_separate_series_and_pivots():
     dp_target = MagicMock()
     dp_target.getSourceRange.return_value = SimpleNamespace(Sheet=1, StartColumn=0, StartRow=0, EndColumn=1, EndRow=2)
 
-    # Pivot 2: external service (returns zero CellRangeAddress on Sheet 0) must not match Sheet 0
-    dp_external = MagicMock()
-    dp_external.getSourceRange.return_value = SimpleNamespace(Sheet=0, StartColumn=0, StartRow=0, EndColumn=0, EndRow=0)
-    dp_external.getPropertyValue.side_effect = lambda k: "com.example.DP" if k == "SourceServiceName" else ()
+    # Pivot 2: missing named source (returns zero CellRangeAddress on Sheet 0 with no service/import props)
+    dp_missing_name = MagicMock()
+    dp_missing_name.getSourceRange.return_value = SimpleNamespace(
+        Sheet=0, StartColumn=0, StartRow=0, EndColumn=0, EndRow=0
+    )
+    dp_missing_name.getPropertyValue.return_value = ""
 
     sheet0 = MagicMock()
     sheet0.getName.return_value = "Sheet1"
@@ -2420,14 +2422,14 @@ def test_refs_to_sheet_detects_charts_separate_series_and_pivots():
     sheet0.getCharts.return_value = _named_coll(
         {"DirectChart": ch_direct, "SeparateSeries": ch_sep, "InternalChart": ch_internal}
     )
-    sheet0.getDataPilotTables.return_value = _named_coll({"SrcPivot": dp_target, "ExtPivot": dp_external})
+    sheet0.getDataPilotTables.return_value = _named_coll({"SrcPivot": dp_target, "MissingNamePivot": dp_missing_name})
 
     sheet1 = MagicMock()
     sheet1.getName.return_value = "O'Brien;1"
     sheet1.NamedRanges = _named_coll({})
     sheet1.queryContentCells.return_value.getRangeAddresses.return_value = ()
     sheet1.getCharts.return_value = _named_coll({})
-    sheet1.getDataPilotTables.return_value = _named_coll({"ExtPivot": dp_external})
+    sheet1.getDataPilotTables.return_value = _named_coll({"MissingNamePivot": dp_missing_name})
 
     sheets = MagicMock()
     sheets.getCount.return_value = 2
@@ -2444,6 +2446,6 @@ def test_refs_to_sheet_detects_charts_separate_series_and_pivots():
     assert refs.charts == [("Sheet1", "DirectChart"), ("Sheet1", "SeparateSeries")]
     assert refs.pivots == [("Sheet1", "SrcPivot")]
 
-    # Deleting Sheet 0 must not flag the external-service pivot table on Sheet 1.
+    # Deleting Sheet 0 must not flag a pivot whose named source no longer exists.
     refs0 = refs_to_sheet(doc, 0, "Sheet1")
     assert refs0.pivots == []

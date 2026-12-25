@@ -433,3 +433,31 @@ def test_pivot_create_ten_times_has_no_output_errors_uno(ctx, doc):
         out_rng = sheet.getCellRangeByPosition(ora.StartColumn, ora.StartRow, ora.EndColumn, ora.EndRow)
         err_ranges = list(out_rng.queryFormulaCells(RESULT_ERROR).getRangeAddresses())
         assert not err_ranges, f"pivot #{idx} output had error cells: {out_rng.getDataArray()}"
+
+    # Source containing a formula error triggers the post-insert refresh; releasing the
+    # descriptor before refresh keeps the top-left Filter cell free of #SPILL! (Err:541).
+    sheet.getCellRangeByName("B3").setFormula("=1/0")
+    for idx in range(10):
+        pname = f"WA_ErrSrcPivot_{idx}"
+        dest_row = 1 + idx * 10
+        res = _execute_calc_tool(
+            doc,
+            ctx,
+            "pivot_table_create",
+            {
+                "name": pname,
+                "source_range": "A1:B6",
+                "source_sheet": sn,
+                "destination_sheet": sn,
+                "destination_cell": f"H{dest_row}",
+                "row_fields": ["Month"],
+                "data_fields": ["Sales"],
+            },
+        )
+        assert res.get("status") == "ok", f"error-source create #{idx} failed: {res}"
+        dp = dp_tables.getByName(pname)
+        ora = dp.getOutputRange()
+        first_cell = sheet.getCellByPosition(ora.StartColumn, ora.StartRow)
+        assert first_cell.getError() == 0, (
+            f"error-source pivot #{idx} first cell error {first_cell.getError()} ({first_cell.getString()!r})"
+        )

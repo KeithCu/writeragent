@@ -252,45 +252,40 @@ class DeleteSheet(ToolCalcSheetBase):
                 )
 
         target_idx = int(sheet.getRangeAddress().Sheet)
-        broken, broken_names, broken_charts, broken_pivots = refs_to_sheet(doc, target_idx, sheet_name)
+        refs = refs_to_sheet(doc, target_idx, sheet_name)
 
         def _mutate() -> dict[str, Any]:
             sheets.removeByName(sheet_name)
             log.info("Sheet deleted: %s", sheet_name)
             return {"message": f"Sheet '{sheet_name}' deleted."}
 
-        retargeted = " and ".join(
-            noun
-            for items, noun in ((broken_charts, "charts"), (broken_pivots, "pivot tables"))
-            if items
-        )
-        has_formula_refs = bool(broken or broken_names)
-
         def _would_break(what: str) -> str:
-            if retargeted and not has_formula_refs:
-                return (
-                    f"Deleting sheet '{sheet_name}' would affect {what}: "
-                    f"LibreOffice moves those {retargeted} to another sheet's cells."
+            notes: list[str] = []
+            if refs.cells or refs.names:
+                notes.append("Formulas and named ranges would break.")
+            if refs.charts:
+                notes.append("LibreOffice moves these charts to another sheet's cells.")
+            if refs.pivots:
+                notes.append(
+                    "LibreOffice moves these pivot tables' sources to another sheet's cells on the next refresh."
                 )
-            if retargeted:
-                return (
-                    f"Deleting sheet '{sheet_name}' would break {what} "
-                    f"(LibreOffice moves those {retargeted} to another sheet's cells)."
-                )
-            return f"Deleting sheet '{sheet_name}' would break {what}."
+            return f"Deleting sheet '{sheet_name}' affects {what}. " + " ".join(notes)
 
         def _now_broken(what: str) -> str:
-            if retargeted and not has_formula_refs:
-                return f"{what}: these {retargeted} now show other cells because LibreOffice moved their ranges to another sheet."
-            if retargeted:
-                return (
-                    f"{what}: formulas/named ranges are now broken, and these {retargeted} now show other cells. "
-                    "Ctrl+Z restores the deleted sheet, but formulas on other sheets may keep #REF!."
+            notes: list[str] = []
+            if refs.cells or refs.names:
+                notes.append(
+                    "Formulas and named ranges are now broken; Ctrl+Z restores the deleted sheet, "
+                    "but formulas on other sheets may keep #REF!."
                 )
-            return (
-                f"{what} are now broken. Ctrl+Z restores the deleted sheet, "
-                "but formulas on other sheets may keep #REF!."
-            )
+            if refs.charts:
+                notes.append("These charts now show another sheet's cells; Ctrl+Z restores them.")
+            if refs.pivots:
+                notes.append(
+                    "These pivot tables keep their numbers until the next refresh, then read another "
+                    "sheet's cells; Ctrl+Z may not restore their source."
+                )
+            return f"{what}. " + " ".join(notes)
 
         # ScUndoDeleteTab::Undo (sc/source/ui/undo/undotab.cxx:384) restores the
         # deleted sheet, but formulas on other sheets keep #REF! when another sheet
@@ -299,10 +294,7 @@ class DeleteSheet(ToolCalcSheetBase):
             tool_name="sheet_delete",
             confirm=confirm,
             mutate=_mutate,
-            broken=broken,
-            broken_names=broken_names,
-            broken_charts=broken_charts,
-            broken_pivots=broken_pivots,
+            refs=refs,
             would_break_msg=_would_break,
             now_broken_msg=_now_broken,
             extra_details={"sheet": sheet_name},

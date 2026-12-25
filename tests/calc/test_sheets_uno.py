@@ -214,7 +214,10 @@ def test_delete_sheet_referenced_by_chart_and_pivot_requires_confirm_uno(ctx, do
     assert not sheets.hasByName("Src")
     warnings = confirmed.get("warnings", [])
     assert warnings and warnings[0].get("code") == "REFS_BROKEN", confirmed
-    assert "now show other cells" in warnings[0].get("message", ""), confirmed
+    warn_msg = warnings[0].get("message", "")
+    assert "now show another sheet's cells" in warn_msg, confirmed
+    assert "keep their numbers until the next refresh" in warn_msg, confirmed
+    assert "Ctrl+Z may not restore their source" in warn_msg, confirmed
     assert confirmed.get("broken_charts") == [
         {"name": "SplitChart", "sheet": "Sheet1"},
         {"name": "SrcChart", "sheet": "Sheet1"},

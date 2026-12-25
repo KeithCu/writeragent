@@ -15,6 +15,7 @@ import pytest
 from plugin.framework.errors import DocumentDisposedError
 from plugin.framework.tool import prepare_tool_call
 from plugin.calc.bridge import filter_agent_sheet_names, is_agent_visible_sheet
+from plugin.calc.manipulator import SheetRefs
 from tests.calc.tool_lookup import calc_tool
 
 
@@ -308,7 +309,7 @@ def test_delete_sheet_refuses_only_visible_sheet_and_names_hidden():
 
         # Deleting a hidden sheet while one visible sheet remains is allowed.
         sheets.getByName("SecretA").getRangeAddress.return_value = SimpleNamespace(Sheet=1)
-        with patch("plugin.calc.sheets.refs_to_sheet", return_value=([], [], [], [])):
+        with patch("plugin.calc.sheets.refs_to_sheet", return_value=SheetRefs()):
             res_hidden = calc_tool("sheet_delete").execute_safe(ctx, sheet="SecretA")
         assert res_hidden["status"] == "ok"
         sheets.removeByName.assert_called_once_with("SecretA")
@@ -321,7 +322,10 @@ def test_delete_sheet_refuses_when_formulas_reference_it_until_confirm():
 
     with (
         patch("plugin.calc.sheets.CalcBridge") as bridge_cls,
-        patch("plugin.calc.sheets.refs_to_sheet", return_value=([("Sheet1", 0, 0)], [("global", "DataRange")], [], [])),
+        patch(
+            "plugin.calc.sheets.refs_to_sheet",
+            return_value=SheetRefs([("Sheet1", 0, 0)], [("global", "DataRange")]),
+        ),
     ):
         bridge_cls.return_value.get_sheet.return_value = sheets.getByName("Data")
 
@@ -352,7 +356,7 @@ def test_delete_sheet_refuses_when_charts_or_pivots_reference_it_until_confirm()
         patch("plugin.calc.sheets.CalcBridge") as bridge_cls,
         patch(
             "plugin.calc.sheets.refs_to_sheet",
-            return_value=([], [], [("Sheet1", "SrcChart")], [("Sheet1", "SrcPivot")]),
+            return_value=SheetRefs(charts=[("Sheet1", "SrcChart")], pivots=[("Sheet1", "SrcPivot")]),
         ),
     ):
         bridge_cls.return_value.get_sheet.return_value = sheets.getByName("Src")
@@ -371,7 +375,10 @@ def test_delete_sheet_refuses_when_charts_or_pivots_reference_it_until_confirm()
         assert confirmed["broken_charts"] == [{"name": "SrcChart", "sheet": "Sheet1"}]
         assert confirmed["broken_pivots"] == [{"name": "SrcPivot", "sheet": "Sheet1"}]
         assert confirmed["warnings"][0]["code"] == "REFS_BROKEN"
-        assert "now show other cells" in confirmed["warnings"][0]["message"]
+        warn_msg = confirmed["warnings"][0]["message"]
+        assert "now show another sheet's cells" in warn_msg
+        assert "keep their numbers until the next refresh" in warn_msg
+        assert "Ctrl+Z may not restore their source" in warn_msg
         sheets.removeByName.assert_called_once_with("Src")
 
 

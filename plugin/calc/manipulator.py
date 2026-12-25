@@ -286,12 +286,12 @@ def _tokens_use_named_range(tokens: Any, oc_name: int, token_index: int, target_
 
 
 class SheetRefs(NamedTuple):
-    """Workbook objects on other sheets that reference a sheet about to be deleted."""
+    """Workbook objects that reference a target about to be deleted."""
 
-    cells: list[tuple[str, int, int]]
-    names: list[tuple[str, str]]
-    charts: list[tuple[str, str]]
-    pivots: list[tuple[str, str]]
+    cells: Sequence[tuple[str, int, int]] = ()
+    names: Sequence[tuple[str, str]] = ()
+    charts: Sequence[tuple[str, str]] = ()
+    pivots: Sequence[tuple[str, str]] = ()
 
 
 def _range_rep_references_sheet(rep: str, target_cf: str) -> bool:
@@ -348,22 +348,15 @@ def _pivot_references_sheet(dp: Any, target_idx: int) -> bool:
     """True when DataPilot table *dp* reads its sheet source range from *target_idx*.
 
     ``ScDataPilotDescriptorBase::getSourceRange`` (``sc/source/ui/unoobj/dapiuno.cxx:607``)
-    resolves both direct ranges and named-range sources, and returns a zero-initialized
-    ``CellRangeAddress`` (sheet 0, A1:A1) for non-sheet sources (database import or external
-    service), which we rule out via ``SourceServiceName`` and ``ImportDescriptor``.
+    and ``ScSheetSourceDesc::GetSourceRange`` (``sc/source/core/data/dpshttab.cxx:236``)
+    resolve both direct ranges and named-range sources, and return a zero-initialized
+    ``CellRangeAddress`` (sheet 0, A1:A1) for non-sheet sources (database import or
+    external service) and for pivots whose named source range no longer exists.
+    A real pivot source has more than one cell, so excluding ``(0, 0)`` end coordinates
+    avoids false positives on sheet 0 for both cases.
     """
     sr = dp.getSourceRange()
-    if int(sr.Sheet) != target_idx:
-        return False
-    if (
-        int(sr.StartColumn) == 0
-        and int(sr.StartRow) == 0
-        and int(sr.EndColumn) == 0
-        and int(sr.EndRow) == 0
-        and (dp.getPropertyValue("SourceServiceName") or dp.getPropertyValue("ImportDescriptor"))
-    ):
-        return False
-    return True
+    return int(sr.Sheet) == target_idx and (int(sr.EndColumn), int(sr.EndRow)) != (0, 0)
 
 
 def refs_to_sheet(doc: Any, target_idx: int, sheet_name: str) -> SheetRefs:
@@ -495,31 +488,27 @@ def refs_to_named_range(
 
 
 def _broken_refs_payload(
-    broken: list[tuple[str, int, int]],
-    broken_names: list[tuple[str, str]],
+    refs: SheetRefs,
     extra_details: dict[str, Any] | None,
-    *,
-    broken_charts: Sequence[tuple[str, str]] = (),
-    broken_pivots: Sequence[tuple[str, str]] = (),
 ) -> tuple[dict[str, Any], str]:
     """Build the ``REFS_WOULD_BREAK`` / ``REFS_BROKEN`` details dict and summary text."""
-    sample = [qualify_a1(s, format_address(c, r)) for s, c, r in broken[:_MAX_REPORTED_CELLS]]
+    sample = [qualify_a1(s, format_address(c, r)) for s, c, r in refs.cells[:_MAX_REPORTED_CELLS]]
     details: dict[str, Any] = dict(extra_details or {})
-    details["refs_broken"] = len(broken) + len(broken_names) + len(broken_charts) + len(broken_pivots)
+    details["refs_broken"] = len(refs.cells) + len(refs.names) + len(refs.charts) + len(refs.pivots)
     details["broken_cells"] = sample
-    if broken_names:
+    if refs.names:
         details["broken_names"] = [
-            {"name": nm, "scope": sc} for sc, nm in broken_names[:_MAX_REPORTED_CELLS]
+            {"name": nm, "scope": sc} for sc, nm in refs.names[:_MAX_REPORTED_CELLS]
         ]
-    if broken_charts:
+    if refs.charts:
         details["broken_charts"] = [
-            {"name": nm, "sheet": sh} for sh, nm in broken_charts[:_MAX_REPORTED_CELLS]
+            {"name": nm, "sheet": sh} for sh, nm in refs.charts[:_MAX_REPORTED_CELLS]
         ]
-    if broken_pivots:
+    if refs.pivots:
         details["broken_pivots"] = [
-            {"name": nm, "sheet": sh} for sh, nm in broken_pivots[:_MAX_REPORTED_CELLS]
+            {"name": nm, "sheet": sh} for sh, nm in refs.pivots[:_MAX_REPORTED_CELLS]
         ]
-    return details, _broken_refs_summary(len(broken), sample, broken_names, broken_charts, broken_pivots)
+    return details, _broken_refs_summary(refs, sample)
 
 
 def _refusal_tail(tool_name: str) -> str:
@@ -534,25 +523,16 @@ def confirm_or_refuse_delete(
     tool_name: str,
     confirm: bool,
     mutate: Callable[[], dict[str, Any]],
-    broken: list[tuple[str, int, int]],
-    broken_names: list[tuple[str, str]],
+    refs: SheetRefs,
     would_break_msg: Callable[[str], str],
     now_broken_msg: Callable[[str], str],
     extra_details: dict[str, Any] | None = None,
-    broken_charts: Sequence[tuple[str, str]] = (),
-    broken_pivots: Sequence[tuple[str, str]] = (),
 ) -> dict[str, Any]:
     """Refuse with ``REFS_WOULD_BREAK`` before calling *mutate* when pre-scanned refs would break, unless *confirm* is true."""
     details: dict[str, Any] | None = None
     what = ""
-    if broken or broken_names or broken_charts or broken_pivots:
-        details, what = _broken_refs_payload(
-            broken,
-            broken_names,
-            extra_details,
-            broken_charts=broken_charts,
-            broken_pivots=broken_pivots,
-        )
+    if any(refs):
+        details, what = _broken_refs_payload(refs, extra_details)
         if not confirm:
             raise CalcError(
                 f"{would_break_msg(what)} {_refusal_tail(tool_name)}",
@@ -566,29 +546,23 @@ def confirm_or_refuse_delete(
     return result
 
 
-def _broken_refs_summary(
-    cell_count: int,
-    cell_sample: list[str],
-    names: list[tuple[str, str]],
-    charts: Sequence[tuple[str, str]] = (),
-    pivots: Sequence[tuple[str, str]] = (),
-) -> str:
+def _broken_refs_summary(refs: SheetRefs, cell_sample: Sequence[str]) -> str:
     """Describe broken formula cells, named ranges, charts, and pivot tables for refusal and warning messages."""
     parts: list[str] = []
-    if cell_count:
-        parts.append(f"{cell_count} formula cell(s) ({', '.join(cell_sample)})")
-    if names:
+    if refs.cells:
+        parts.append(f"{len(refs.cells)} formula cell(s) ({', '.join(cell_sample)})")
+    if refs.names:
         labels = ", ".join(
             nm if sc == "global" else f"{nm} (sheet {sc})"
-            for sc, nm in names[:_MAX_REPORTED_CELLS]
+            for sc, nm in refs.names[:_MAX_REPORTED_CELLS]
         )
-        parts.append(f"{len(names)} named range(s) ({labels})")
-    if charts:
-        labels = ", ".join(f"{nm} (sheet {sh})" for sh, nm in charts[:_MAX_REPORTED_CELLS])
-        parts.append(f"{len(charts)} chart(s) ({labels})")
-    if pivots:
-        labels = ", ".join(f"{nm} (sheet {sh})" for sh, nm in pivots[:_MAX_REPORTED_CELLS])
-        parts.append(f"{len(pivots)} pivot table(s) ({labels})")
+        parts.append(f"{len(refs.names)} named range(s) ({labels})")
+    if refs.charts:
+        labels = ", ".join(f"{nm} (sheet {sh})" for sh, nm in refs.charts[:_MAX_REPORTED_CELLS])
+        parts.append(f"{len(refs.charts)} chart(s) ({labels})")
+    if refs.pivots:
+        labels = ", ".join(f"{nm} (sheet {sh})" for sh, nm in refs.pivots[:_MAX_REPORTED_CELLS])
+        parts.append(f"{len(refs.pivots)} pivot table(s) ({labels})")
     if len(parts) > 1:
         return ", ".join(parts[:-1]) + " and " + parts[-1]
     return parts[0] if parts else ""
@@ -3151,7 +3125,7 @@ class CellManipulator:
                 )
                 broken_names = sorted(_ref_named_ranges(doc) - names_before)
                 if broken or broken_names:
-                    details, what = _broken_refs_payload(broken, broken_names, {"sheet": name})
+                    details, what = _broken_refs_payload(SheetRefs(broken, broken_names), {"sheet": name})
                     if not confirm:
                         raise _DeleteHeldBack(
                             f"Deleting {count} {structure_type} on sheet {name} would turn {what} into #REF!.",

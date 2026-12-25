@@ -66,7 +66,7 @@ import uno
 from plugin.calc.address_utils import MAX_COL, MAX_ROW, format_address, format_range, format_range_address, qualify_a1, split_sheet_prefix
 from plugin.calc.base import ToolCalcPivotBase
 from plugin.calc.bridge import CalcBridge, filter_agent_sheet_names
-from plugin.calc.calc_utils import query_interface
+from plugin.calc.calc_utils import FORMULA_RESULT_ERROR, query_interface
 from plugin.calc.formula_dialect import make_cell_address
 from plugin.calc.manipulator import refuse_occupied_cells
 from plugin.doc.compound_undo import RollbackFailedError, UndoContextLeakError, UndoStepOrRollback
@@ -254,7 +254,6 @@ def _drop_stray_pivot(dp_tables: Any, pivot_name: str, context: str) -> None:
         best_effort(lambda: dp_tables.removeByName(pivot_name), context)
 
 
-_RESULT_ERROR = 4  # com.sun.star.sheet.FormulaResult.ERROR (offapi/com/sun/star/sheet/FormulaResult.idl)
 _MAX_PIVOT_REFRESH_RETRIES = 3
 
 
@@ -268,7 +267,7 @@ def _pivot_output_has_error(sheet: Any, ora: Any) -> bool:
     out_rng = sheet.getCellRangeByPosition(
         int(ora.StartColumn), int(ora.StartRow), int(ora.EndColumn), int(ora.EndRow)
     )
-    return len(out_rng.queryFormulaCells(_RESULT_ERROR).getRangeAddresses()) > 0
+    return len(out_rng.queryFormulaCells(FORMULA_RESULT_ERROR).getRangeAddresses()) > 0
 
 
 def _pivot_first_cell_has_error(sheet: Any, ora: Any) -> bool:
@@ -544,6 +543,11 @@ class CreatePivotTable(ToolCalcPivotBase):
         try:
             with group:
                 dp_tables.insertNewByName(pivot_name, dest_addr, desc)
+                # Release the DataPilot descriptor before any refresh: refreshing while
+                # the descriptor (or its fields object) is still alive can leave #SPILL!
+                # (Err:541) in the top-left Filter cell, and retries do not clear it until
+                # the descriptor is dropped.
+                del desc
                 if not dp_tables.hasByName(pivot_name):
                     raise ToolExecutionError(f"Pivot table '{pivot_name}' was not created; that name may already exist in the document.")
 
@@ -553,10 +557,9 @@ class CreatePivotTable(ToolCalcPivotBase):
                     ora = dpt.getOutputRange()
                     if _is_single_cell_range(ora):
                         raise _PivotRollback()
-                    # insertNewByName already materializes the output, and an unconditional
-                    # refresh right after can leave #SPILL! (Err:541) in the top-left Filter
-                    # cell. Refresh only when an output cell shows an error (e.g. #VALUE! in
-                    # some layouts), retrying if refresh itself leaves an error in the first cell.
+                    # insertNewByName already materializes the output; refresh only when an
+                    # output cell shows an error (e.g. #VALUE! in some layouts), retrying if
+                    # refresh leaves an error in the top-left Filter cell.
                     if _pivot_output_has_error(dest_sheet, ora):
                         try:
                             ora = _refresh_pivot(dpt, dest_sheet)
