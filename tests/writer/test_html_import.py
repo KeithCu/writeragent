@@ -1642,3 +1642,34 @@ def test_prep_import_html_inline_matches_block_stage_off() -> None:
     assert (prepped.marked_empty, prepped.marked_tabs, prepped.marked_astral) == (True, True, True)
     assert [(s.base, s.reading) for s in prepped.ruby_spans] == [("漢字", "かんじ")]
     assert len(prepped.formulas) == 1
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("<ul><li>One</li><li>Two</li></ul>", True),
+        ('<ol start="2"><li>Two</li></ol>', True),
+        ("<div><!-- note --><ul><li>One</li></ul></div>", True),
+        ("<blockquote><ol><li>One</li><li>Two</li></ol></blockquote>", True),
+        ("<li>One</li><li>Two</li>", True),
+        ('<a name="x"></a><ol><li>One</li></ol>', True),
+        ("<UL><LI>Upper</LI></UL>", True),
+        ("<menu><li>One</li></menu>", True),
+        ("<ul></ul>", False),
+        ("<dir><li>One</li></dir>", False),
+        ("<p>Intro</p><ul><li>One</li></ul>", False),
+        ("<strong>Hi</strong><ol><li>One</li></ol>", False),
+        ("<!-- a -->text<!-- b --><ul><li>One</li></ul>", False),
+        ("<table><tr><td><ul><li>Cell</li></ul></td></tr></table>", False),
+        ("<u>Underlined</u>", False),
+    ],
+)
+def test_inject_leading_list_guard(body: str, expected: bool) -> None:
+    wrapped = _HTML_SHELL.format(body=body)
+    marker = "[[WA-LIST:deadbeef]]"
+    res = html_import._inject_leading_list_guard(wrapped, marker)
+    if expected:
+        assert res is not None
+        assert f"<body><p>{marker}</p>\n{body}" in res
+    else:
+        assert res is None
