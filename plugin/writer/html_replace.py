@@ -962,8 +962,8 @@ def _apply_table_look(model: Any, tbl: Any, look: _TableLook) -> None:
       (all four sides of every cell when the import drew a full grid — visible left, right, and
       bottom on every cell plus visible top on the first row, as ``border='1'`` produces —
       otherwise only the visible sides so untouched sides keep their old borders; in tables
-      without merged cells, a requested line also replaces the old line on the neighbouring
-      cell's side of the same edge);
+      without merged cells whose borders collapse, a requested line also replaces the old line
+      on the neighbouring cell's side of the same edge);
     - width stays when the new table has ``IsWidthRelative`` true (skipping ``Width``,
       ``RelativeWidth``, and ``HoriOrient=FULL`` so a relative width is not forced full-width);
     - ``HoriOrient`` stays when ``2`` (CENTER), ``HeaderRowCount`` stays when ``> 0`` (``<thead>``),
@@ -1002,10 +1002,12 @@ def _apply_table_look(model: Any, tbl: Any, look: _TableLook) -> None:
     # cell plus top on row 0 (HTMLTable::FixFrameFormat in sw/source/filter/html/htmltab.cxx
     # stores each shared horizontal edge on the upper cell, leaving lower rows' TopBorder
     # empty for border='1'). Otherwise write only visible sides, plus an empty side whose
-    # neighbour across that shared edge drew a visible line in an unmerged table — without
-    # clearing the opposing side, SwTabFramePainter::Insert (sw/source/core/layout/paintfrm.cxx)
-    # paints the stronger old line over the new one. Merged tables skip the neighbour pass
-    # because cell names do not identify which cells share an edge.
+    # neighbour across that shared edge drew a visible line in an unmerged table with
+    # CollapsingBorders: SwTabFramePainter (sw/source/core/layout/paintfrm.cxx) paints only
+    # collapsing-border tables and would otherwise paint the stronger old line over the new
+    # one. With separate borders each cell paints its own lines
+    # (SwFrame::PaintSwFrameShadowAndBorder), so the old line stays. Merged tables skip the
+    # neighbour pass because cell names do not identify which cells share an edge.
     full_border_grid = bool(look.cell_names) and all(
         _line_is_visible(sides["LeftBorder"])
         and _line_is_visible(sides["RightBorder"])
@@ -1027,7 +1029,7 @@ def _apply_table_look(model: Any, tbl: Any, look: _TableLook) -> None:
             if neighbour in names_by_pos
             and _line_is_visible(new_cell_borders[names_by_pos[neighbour]][opposite])
         }
-        if unmerged
+        if unmerged and look.props["CollapsingBorders"]
         else set()
     )
     apply_template = bool(look.template_name)

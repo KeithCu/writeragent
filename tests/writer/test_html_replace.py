@@ -532,6 +532,7 @@ def _fake_table(
     hori_orient: int = 3,
     vert_orient: int = 2,
     header_row_count: int = 0,
+    collapsing_borders: bool = True,
 ) -> MagicMock:
     tbl = MagicMock()
     tbl.getName.return_value = name
@@ -603,7 +604,7 @@ def _fake_table(
         "LeftMargin": 0,
         "RightMargin": 0,
         "Width": 4000,
-        "CollapsingBorders": True,
+        "CollapsingBorders": collapsing_borders,
         "ShadowFormat": None,
         "KeepTogether": False,
         "Split": True,
@@ -836,3 +837,11 @@ def test_apply_table_look_full_grid_vs_partial_borders() -> None:
     html_replace._apply_table_look(MagicMock(), new_merged, html_replace._snapshot_table_look(old_merged))
     assert _last_border_width(new_merged, "A3", "TopBorder") == 53
     assert _last_border_width(new_merged, "B3", "TopBorder") == 53
+
+    # Separate borders: each cell draws its own line, so the neighbour's old line stays.
+    col_cells = ("A1", "A2")
+    old_sep = _fake_table("T", 2, 1, col_cells, formatted=True, collapsing_borders=False, cell_borders={"A1": (0, 0, 0, 0), "A2": (53, 0, 0, 0)})
+    new_sep = _fake_table("T", 2, 1, col_cells, formatted=True, cell_borders={"A1": (0, 2, 0, 0), "A2": (0, 0, 0, 0)})
+    html_replace._apply_table_look(MagicMock(), new_sep, html_replace._snapshot_table_look(old_sep))
+    assert _last_border_width(new_sep, "A1", "BottomBorder") == 2
+    assert _last_border_width(new_sep, "A2", "TopBorder") == 53

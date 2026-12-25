@@ -3340,6 +3340,28 @@ def test_header_table_rewrite_honors_requested_html_look_and_alignment_uno(ctx, 
     for cname in ("B1", "B2"):
         assert int(new_t6d.getCellByName(cname).getPropertyValue("LeftBorder").OuterLineWidth) > 0
 
+    # 6e. With separate borders, a new line under A1 keeps A2's own 53-wide top line.
+    assert _set(doc, ctx, "header", "")["status"] == "ok"
+    tbl6e = doc.createInstance("com.sun.star.text.TextTable")
+    tbl6e.initialize(2, 1)
+    header.insertTextContent(header.getStart(), tbl6e, False)
+    tbl6e.setPropertyValue("CollapsingBorders", False)
+    for cname in tbl6e.getCellNames():
+        for bprop in ("TopBorder", "BottomBorder", "LeftBorder", "RightBorder"):
+            tbl6e.getCellByName(cname).setPropertyValue(bprop, _border_line(0))
+    tbl6e.getCellByName("A2").setPropertyValue("TopBorder", _border_line(53))
+    r6e = _set(
+        doc,
+        ctx,
+        "header",
+        "<table><tr><td style='border-bottom:1px solid #ff0000'>a</td></tr><tr><td>b</td></tr></table>",
+    )
+    assert r6e["status"] == "ok", r6e
+    new_t6e = _header_tables(doc)[0]
+    assert new_t6e.getPropertyValue("CollapsingBorders") is False
+    assert int(new_t6e.getCellByName("A1").getPropertyValue("BottomBorder").OuterLineWidth) > 0
+    assert int(new_t6e.getCellByName("A2").getPropertyValue("TopBorder").OuterLineWidth) == 53
+
     # 7. border='1' over a thick 53-wide grid replaces all old grid lines (no surviving 53 inner tops)
     #    and preserves TableTemplateName.
     assert _set(doc, ctx, "header", "")["status"] == "ok"
