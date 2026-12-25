@@ -6,15 +6,20 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from typing import Any
 
 from com.sun.star.awt import Size  # type: ignore
-from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH  # type: ignore
+from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH  # type: ignore
 
 from plugin.app import get_tools
+from plugin.doc.temp_files import with_temp_buffer
+from plugin.doc.text_helpers import iter_elements
+from plugin.framework.uno_context import create_property_value, get_desktop, supports_service
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import pinned_writer_tool_context, with_native_doc
+from plugin.tests.testing_utils import TestingFactory, pinned_writer_tool_context, with_native_doc
+from plugin.writer.html_export import FLAT_ODF_FILTER, FODT_EXTENSION, _read_filter_text
 from tests.writer.doc_builders import (
     accept_all_changes,
     body_paragraphs,
@@ -509,3 +514,412 @@ def test_recorded_last_paragraph_after_carried_frame_keeps_frame_on_odt_accept_u
             _assert_single_frame_text(reloaded, "Framed new")
     finally:
         doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_search_edit_with_no_image_picture_leaves_no_extra_frame_or_paragraph_uno(
+    ctx: Any,
+    doc: Any,
+) -> None:
+    """Editing a paragraph carrying a no-image picture keeps the picture with no empty TextFrame."""
+    seed_styled_body(doc, [("Standard", "Hello world paragraph"), ("Standard", "Second paragraph")])
+    paras = body_paragraphs(doc.getText())
+    pic = doc.createInstance("com.sun.star.text.TextGraphicObject")
+    pic.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    pic.setPropertyValue("GraphicURL", "file:///nonexistent/missing-logo.png")
+    pic.setSize(Size(3000, 2000))
+    doc.getText().insertTextContent(paras[0].getStart(), pic, False)
+    pic.setName("Logo")
+
+    tool_ctx = pinned_writer_tool_context(doc, ctx)
+    read = get_tools().execute("get_content", tool_ctx, scope="full")
+    assert read.get("status") == "ok", read
+    assert 'id="Logo"><img style="height:0.7874in;width:1.1811in;" alt="" src=""/></div>' in read["content"], read["content"]
+
+    first_para_html = read["content"].split("<p ", 1)[0]
+    assert "Second paragraph" not in first_para_html, first_para_html
+    edited = first_para_html.replace("world", "earth")
+    assert edited != first_para_html, first_para_html
+
+    wrote = get_tools().execute(
+        "apply_content",
+        tool_ctx,
+        target="search",
+        old_content="Hello world paragraph",
+        content=edited,
+    )
+    assert wrote.get("status") == "ok", wrote
+    assert doc.getTextFrames().getElementNames() == (), doc.getTextFrames().getElementNames()
+    assert doc.getGraphicObjects().getElementNames() == ("Logo",), doc.getGraphicObjects().getElementNames()
+    assert body_texts(doc.getText()) == ["Hello earth paragraph", "Second paragraph"], body_texts(doc.getText())
+
+
+_BROKEN_LINK_FODT = """\
+<?xml version="1.0" encoding="UTF-8"?>
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+  xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+  xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"
+  xmlns:xlink="http://www.w3.org/1999/xlink"
+  office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.text">
+  <office:body><office:text>
+    <text:p><draw:frame draw:name="Logo" text:anchor-type="paragraph" svg:width="3cm" svg:height="2cm"><draw:image xlink:href="file:///nonexistent/missing-logo.png" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/></draw:frame>Hello world paragraph</text:p>
+    <text:p>Second paragraph</text:p>
+  </office:text></office:body>
+</office:document>
+"""
+
+
+@native_test
+def test_search_edit_with_missing_linked_picture_file_uno(ctx: Any) -> None:
+    """Editing a paragraph carrying a broken linked picture keeps the picture and link with no extra frame."""
+    doc = None
+    with with_temp_buffer(_BROKEN_LINK_FODT, ext=FODT_EXTENSION) as (_path, url):
+        doc = get_desktop(ctx).loadComponentFromURL(
+            url, "_blank", 0, (create_property_value("Hidden", True),)
+        )
+    assert doc is not None
+    try:
+        tool_ctx = pinned_writer_tool_context(doc, ctx)
+        read = get_tools().execute("get_content", tool_ctx, scope="full")
+        assert read.get("status") == "ok", read
+        cut = read["content"].rfind("<p", 0, read["content"].index("Second paragraph"))
+        first_para_html = read["content"][:cut]
+        edited = first_para_html.replace("world", "earth")
+        assert edited != first_para_html, first_para_html
+
+        wrote = get_tools().execute(
+            "apply_content",
+            tool_ctx,
+            target="search",
+            old_content="Hello world paragraph",
+            content=edited,
+        )
+        assert wrote.get("status") == "ok", wrote
+        assert doc.getTextFrames().getElementNames() == (), doc.getTextFrames().getElementNames()
+        assert doc.getGraphicObjects().getElementNames() == ("Logo",), doc.getGraphicObjects().getElementNames()
+        assert body_texts(doc.getText()) == ["Hello earth paragraph", "Second paragraph"], body_texts(doc.getText())
+        saved_fodt = _read_filter_text(doc, FLAT_ODF_FILTER, ext=FODT_EXTENSION)
+        assert saved_fodt.count("missing-logo.png") == 1, saved_fodt
+    finally:
+        TestingFactory.close_doc(doc)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_header_edit_with_titled_no_image_picture_keeps_picture_uno(ctx: Any, doc: Any) -> None:
+    """Editing a header carrying a titled picture with no image keeps the picture and drops no alt text into text."""
+    page_style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    page_style.setPropertyValue("HeaderIsOn", True)
+    header_text = page_style.getPropertyValue("HeaderText")
+    header_text.setString("Acme Inc header")
+    cur = header_text.createTextCursor()
+    cur.gotoStart(False)
+    pic = doc.createInstance("com.sun.star.text.TextGraphicObject")
+    pic.setPropertyValue("AnchorType", AS_CHARACTER)
+    pic.setSize(Size(2000, 1000))
+    header_text.insertTextContent(cur, pic, False)
+    pic.setName("Logo")
+    pic.setPropertyValue("Title", "Acme logo")
+
+    tool_ctx = pinned_writer_tool_context(doc, ctx)
+    read = get_tools().execute("page_get_header_footer_text", tool_ctx, region="header")
+    assert read.get("status") == "ok", read
+    edited = read["content"].replace("header", "banner")
+    assert edited != read["content"], read["content"]
+
+    wrote = get_tools().execute("page_set_header_footer_text", tool_ctx, region="header", content=edited)
+    assert wrote.get("status") == "ok", wrote
+    assert doc.getTextFrames().getElementNames() == (), doc.getTextFrames().getElementNames()
+    assert doc.getGraphicObjects().getElementNames() == ("Logo",), doc.getGraphicObjects().getElementNames()
+    size = doc.getGraphicObjects().getByName("Logo").getSize()
+    assert (size.Width, size.Height) == (2000, 1000), (size.Width, size.Height)
+    assert header_text.getString() == "Acme Inc banner", repr(header_text.getString())
+
+
+_TEXTBOX_LINKED_PIC_FODT = """\
+<?xml version="1.0" encoding="UTF-8"?>
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+  xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+  xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"
+  xmlns:xlink="http://www.w3.org/1999/xlink"
+  office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.text">
+  <office:body><office:text>
+    <text:p><draw:frame draw:name="Box" text:anchor-type="paragraph" svg:width="4cm" svg:height="3cm"><draw:text-box><text:p><draw:frame draw:name="Logo" text:anchor-type="as-char" svg:width="2cm" svg:height="1cm"><draw:image xlink:href="file:///nonexistent/missing-logo.png" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/></draw:frame>Caption</text:p></draw:text-box></draw:frame>Hello world paragraph</text:p>
+    <text:p>Second paragraph</text:p>
+  </office:text></office:body>
+</office:document>
+"""
+
+
+@native_test
+def test_search_edit_outside_textbox_with_linked_picture_and_include_images_uno(ctx: Any) -> None:
+    """Editing outside an untouched text box holding a linked picture read with include_images=true does not duplicate the box."""
+    with with_temp_buffer(_TEXTBOX_LINKED_PIC_FODT, ext=FODT_EXTENSION) as (_path, url):
+        doc = get_desktop(ctx).loadComponentFromURL(
+            url, "_blank", 0, (create_property_value("Hidden", True),)
+        )
+    assert doc is not None
+    try:
+        tool_ctx = pinned_writer_tool_context(doc, ctx)
+        read = get_tools().execute("get_content", tool_ctx, scope="full", include_images=True)
+        assert read.get("status") == "ok", read
+        cut = read["content"].rfind("<p", 0, read["content"].index("Second paragraph"))
+        first_para_html = read["content"][:cut]
+        edited = first_para_html.replace("world", "earth")
+        assert edited != first_para_html, first_para_html
+
+        wrote = get_tools().execute(
+            "apply_content",
+            tool_ctx,
+            target="search",
+            old_content="Hello world paragraph",
+            content=edited,
+        )
+        assert wrote.get("status") == "ok", wrote
+        assert doc.getTextFrames().getElementNames() == ("Box",), doc.getTextFrames().getElementNames()
+        assert doc.getGraphicObjects().getElementNames() == ("Logo",), doc.getGraphicObjects().getElementNames()
+        assert body_texts(doc.getText()) == ["Hello earth paragraph", "Second paragraph"], body_texts(doc.getText())
+    finally:
+        TestingFactory.close_doc(doc)
+
+
+@native_test
+def test_search_edit_adding_linked_img_beside_default_read_textbox_uno(ctx: Any) -> None:
+    """Adding a linked <img> outside a default-read text box does not duplicate the untouched box."""
+    with with_temp_buffer(_TEXTBOX_LINKED_PIC_FODT, ext=FODT_EXTENSION) as (_path, url):
+        doc = get_desktop(ctx).loadComponentFromURL(
+            url, "_blank", 0, (create_property_value("Hidden", True),)
+        )
+    assert doc is not None
+    try:
+        tool_ctx = pinned_writer_tool_context(doc, ctx)
+        read = get_tools().execute("get_content", tool_ctx, scope="full")
+        assert read.get("status") == "ok", read
+        cut = read["content"].rfind("<p", 0, read["content"].index("Second paragraph"))
+        first_para_html = read["content"][:cut]
+        edited = first_para_html.replace(
+            "world",
+            '<img alt="x" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="/> earth',
+        )
+        assert edited != first_para_html, first_para_html
+
+        wrote = get_tools().execute(
+            "apply_content",
+            tool_ctx,
+            target="search",
+            old_content="Hello world paragraph",
+            content=edited,
+        )
+        assert wrote.get("status") == "ok", wrote
+        assert doc.getTextFrames().getElementNames() == ("Box",), doc.getTextFrames().getElementNames()
+        assert "Logo" in doc.getGraphicObjects().getElementNames(), doc.getGraphicObjects().getElementNames()
+        texts = body_texts(doc.getText())
+        assert len(texts) == 2 and "earth paragraph" in texts[0] and texts[1] == "Second paragraph", texts
+    finally:
+        TestingFactory.close_doc(doc)
+
+
+_TEXTBOX_EMBEDDED_PIC_AND_CAPTION_FODT = """\
+<?xml version="1.0" encoding="UTF-8"?>
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+  xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+  xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"
+  office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.text">
+  <office:body><office:text>
+    <text:p><draw:frame draw:name="Box" text:anchor-type="paragraph" svg:width="4cm" svg:height="3cm"><draw:text-box><text:p><draw:frame draw:name="Logo" text:anchor-type="as-char" svg:width="2cm" svg:height="1cm"><draw:image><office:binary-data>iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==</office:binary-data></draw:image></draw:frame></text:p><text:p>Our logo</text:p></draw:text-box></draw:frame>Hello world paragraph</text:p>
+    <text:p>Second paragraph</text:p>
+  </office:text></office:body>
+</office:document>
+"""
+
+
+@native_test
+def test_search_edit_outside_textbox_with_embedded_picture_and_caption_uno(ctx: Any) -> None:
+    """Default-read search edit outside an untouched text box holding an embedded picture and caption does not duplicate the box."""
+    with with_temp_buffer(_TEXTBOX_EMBEDDED_PIC_AND_CAPTION_FODT, ext=FODT_EXTENSION) as (_path, url):
+        doc = get_desktop(ctx).loadComponentFromURL(
+            url, "_blank", 0, (create_property_value("Hidden", True),)
+        )
+    assert doc is not None
+    try:
+        tool_ctx = pinned_writer_tool_context(doc, ctx)
+        read = get_tools().execute("get_content", tool_ctx, scope="full")
+        assert read.get("status") == "ok", read
+        cut = read["content"].rfind("<p", 0, read["content"].index("Second paragraph"))
+        first_para_html = read["content"][:cut]
+        edited = first_para_html.replace("world", "earth")
+        assert edited != first_para_html, first_para_html
+
+        wrote = get_tools().execute(
+            "apply_content",
+            tool_ctx,
+            target="search",
+            old_content="Hello world paragraph",
+            content=edited,
+        )
+        assert wrote.get("status") == "ok", wrote
+        assert doc.getTextFrames().getElementNames() == ("Box",), doc.getTextFrames().getElementNames()
+        assert doc.getGraphicObjects().getElementNames() == ("Logo",), doc.getGraphicObjects().getElementNames()
+        assert body_texts(doc.getText()) == ["Hello earth paragraph", "Second paragraph"], body_texts(doc.getText())
+    finally:
+        TestingFactory.close_doc(doc)
+
+
+def _frame_pictures(frame: Any) -> list[Any]:
+    """Return ``TextGraphicObject`` instances anchored inside *frame* (including tables) in reading order."""
+    pics: list[Any] = []
+
+    def _walk(container_text: Any) -> None:
+        for el in iter_elements(container_text.createEnumeration()):
+            if supports_service(el, "com.sun.star.text.TextTable"):
+                for cell_name in el.getCellNames():
+                    _walk(el.getCellByName(cell_name))
+                continue
+            for portion in iter_elements(el.createEnumeration()):
+                if portion.getPropertyValue("TextPortionType") != "Frame":
+                    continue
+                for obj in iter_elements(portion.createContentEnumeration("com.sun.star.text.TextContent")):
+                    if supports_service(obj, "com.sun.star.text.TextGraphicObject"):
+                        pics.append(obj)
+
+    _walk(frame.getText())
+    return pics
+
+
+_TEXTBOX_TWO_PICS_FODT = """\
+<?xml version="1.0" encoding="UTF-8"?>
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+  xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+  xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"
+  office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.text">
+  <office:body><office:text>
+    <text:p><draw:frame draw:name="Box" text:anchor-type="paragraph" svg:width="6cm" svg:height="3cm"><draw:text-box><text:p><draw:frame draw:name="PicA" text:anchor-type="as-char" svg:width="1cm" svg:height="1cm"><draw:image><office:binary-data>iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==</office:binary-data></draw:image></draw:frame><draw:frame draw:name="PicB" text:anchor-type="as-char" svg:width="1cm" svg:height="1cm"><draw:image><office:binary-data>iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==</office:binary-data></draw:image></draw:frame></text:p><text:p>Two pictures</text:p></draw:text-box></draw:frame>Body paragraph</text:p>
+  </office:text></office:body>
+</office:document>
+"""
+
+
+@native_test
+def test_swap_two_pictures_inside_textbox_full_document_uno(ctx: Any) -> None:
+    """Swapping two default-read picture wrappers inside a text box reorders them and keeps one box."""
+    with with_temp_buffer(_TEXTBOX_TWO_PICS_FODT, ext=FODT_EXTENSION) as (_path, url):
+        doc = get_desktop(ctx).loadComponentFromURL(
+            url, "_blank", 0, (create_property_value("Hidden", True),)
+        )
+    assert doc is not None
+    try:
+        tool_ctx = pinned_writer_tool_context(doc, ctx)
+        read = get_tools().execute("get_content", tool_ctx, scope="full")
+        assert read.get("status") == "ok", read
+        html = read["content"]
+        m_a = re.search(r'<span\b[^>]*\bid="PicA"[^>]*>.*?</span>', html, re.DOTALL)
+        m_b = re.search(r'<span\b[^>]*\bid="PicB"[^>]*>.*?</span>', html, re.DOTALL)
+        assert m_a is not None and m_b is not None and m_a.end() <= m_b.start(), html
+        edited = html[:m_a.start()] + m_b.group(0) + html[m_a.end():m_b.start()] + m_a.group(0) + html[m_b.end():]
+
+        with review_mode("off"):
+            wrote = get_tools().execute("apply_content", tool_ctx, target="full_document", content=edited)
+        assert wrote.get("status") == "ok", wrote
+
+        frame_names = doc.getTextFrames().getElementNames()
+        assert len(frame_names) == 1, frame_names
+        frame = doc.getTextFrames().getByName(frame_names[0])
+        pics = _frame_pictures(frame)
+        assert [p.getName() for p in pics] == ["PicB", "PicA"], [p.getName() for p in pics]
+    finally:
+        TestingFactory.close_doc(doc)
+
+
+def _check_recorded_textbox_caption_edit(
+    ctx: Any,
+    fodt: str,
+    old_caption: str,
+    new_caption: str,
+    *,
+    expected_link: str | None = None,
+) -> None:
+    """Verify recorded caption edit in a picture text box across Accept All and Reject All."""
+    for action in ("accept", "reject"):
+        with with_temp_buffer(fodt, ext=FODT_EXTENSION) as (_path, url):
+            doc = get_desktop(ctx).loadComponentFromURL(
+                url, "_blank", 0, (create_property_value("Hidden", True),)
+            )
+        assert doc is not None
+        try:
+            tool_ctx = pinned_writer_tool_context(doc, ctx)
+            read = get_tools().execute("get_content", tool_ctx, scope="full")
+            assert read.get("status") == "ok", read
+            edited = read["content"].replace(old_caption, new_caption)
+            assert edited != read["content"], read["content"]
+
+            with review_mode("record"):
+                wrote = get_tools().execute("apply_content", tool_ctx, target="full_document", content=edited)
+            assert wrote.get("status") == "ok", wrote
+            assert doc.getRedlines().hasElements(), "expected tracked changes to be recorded"
+
+            if action == "accept":
+                accept_all_changes(doc, ctx)
+                frame_names = doc.getTextFrames().getElementNames()
+                assert len(frame_names) == 1, frame_names
+                frame = doc.getTextFrames().getByName(frame_names[0])
+                pics = _frame_pictures(frame)
+                assert len(pics) == 1, pics
+                assert new_caption in frame.getText().getString(), repr(frame.getText().getString())
+                if expected_link is not None:
+                    saved_fodt = _read_filter_text(doc, FLAT_ODF_FILTER, ext=FODT_EXTENSION)
+                    assert saved_fodt.count(expected_link) == 1, saved_fodt
+            else:
+                reject_all_changes(doc, ctx)
+                assert doc.getTextFrames().hasByName("Box"), doc.getTextFrames().getElementNames()
+                orig_box = doc.getTextFrames().getByName("Box")
+                orig_pics = _frame_pictures(orig_box)
+                assert [p.getName() for p in orig_pics] == ["Logo"], [p.getName() for p in orig_pics]
+                assert old_caption in orig_box.getText().getString(), repr(orig_box.getText().getString())
+        finally:
+            TestingFactory.close_doc(doc)
+
+
+@native_test
+def test_recorded_caption_edit_in_textbox_with_linked_picture_uno(ctx: Any) -> None:
+    """Recorded caption edit in a box with a linked picture keeps the picture and link on Accept All, and keeps the original on Reject All."""
+    _check_recorded_textbox_caption_edit(
+        ctx, _TEXTBOX_LINKED_PIC_FODT, "Caption", "Updated caption", expected_link="missing-logo.png",
+    )
+
+
+@native_test
+def test_recorded_caption_edit_in_textbox_with_embedded_picture_uno(ctx: Any) -> None:
+    """Recorded caption edit in a box with an embedded picture keeps the picture on Accept All and keeps the original on Reject All."""
+    _check_recorded_textbox_caption_edit(
+        ctx, _TEXTBOX_EMBEDDED_PIC_AND_CAPTION_FODT, "Our logo", "New logo",
+    )
+
+
+_TEXTBOX_TABLE_LINKED_PIC_FODT = """\
+<?xml version="1.0" encoding="UTF-8"?>
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+  xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+  xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+  xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"
+  xmlns:xlink="http://www.w3.org/1999/xlink"
+  office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.text">
+  <office:body><office:text>
+    <text:p><draw:frame draw:name="Box" text:anchor-type="paragraph" svg:width="5cm" svg:height="3cm"><draw:text-box><table:table table:name="BoxTbl"><table:table-column/><table:table-row><table:table-cell><text:p><draw:frame draw:name="Logo" text:anchor-type="as-char" svg:width="2cm" svg:height="1cm"><draw:image xlink:href="file:///nonexistent/missing-logo.png" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/></draw:frame>Cell</text:p></table:table-cell></table:table-row></table:table><text:p>Caption</text:p></draw:text-box></draw:frame>Hello world paragraph</text:p>
+    <text:p>Second paragraph</text:p>
+  </office:text></office:body>
+</office:document>
+"""
+
+
+@native_test
+def test_recorded_caption_edit_in_textbox_with_table_linked_picture_uno(ctx: Any) -> None:
+    """Recorded caption edit in a box holding a table with a linked picture keeps the picture and link on Accept All, and keeps the original on Reject All."""
+    _check_recorded_textbox_caption_edit(
+        ctx, _TEXTBOX_TABLE_LINKED_PIC_FODT, "Caption", "Updated caption", expected_link="missing-logo.png",
+    )
