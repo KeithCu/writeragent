@@ -15,7 +15,7 @@ import uno
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
 from plugin.framework.errors import best_effort, reraise_if_disposed, uno_read
-from plugin.framework.uno_context import lo_version_below, supports_service, uno_any
+from plugin.framework.uno_context import lo_version_below, supports_service, uno_any, uno_same
 from plugin.doc.text_helpers import (
     FAILED,
     DeletionState,
@@ -976,7 +976,7 @@ def clone_graphics(
     steps = 0
     contents = uno_read(lambda: host.createContentEnumeration("com.sun.star.text.TextContent"), None)
     for shape in iter_elements(contents):
-        if not supports_service(shape, "com.sun.star.text.TextGraphicObject"):
+        if not is_graphic(shape):
             continue
         if deletions is not None and deletions.removes_anchored(shape):
             continue
@@ -1244,6 +1244,48 @@ def iter_nested_texts(doc: Any, text_obj: Any, state: DeletionState) -> Iterator
             cell = uno_read(lambda: el.getCellByName(cell_name), None)
             if cell is not None:
                 yield from iter_nested_texts(doc, cell, DeletionState())
+
+
+def shape_name(shape: Any) -> str:
+    """The shape's name, or ``"unnamed"``."""
+    text = uno_read(shape.getName, "").strip()
+    return text or "unnamed"
+
+
+def is_graphic(shape: Any) -> bool:
+    """True for a Writer picture, the one anchored object header and footer HTML carries."""
+    return supports_service(shape, "com.sun.star.text.TextGraphicObject")
+
+
+def region_shapes(
+    doc: Any,
+    text_obj: Any,
+) -> tuple[list[tuple[Any, Any]], bool]:
+    """Return ``(live_shapes, has_struck)`` for shapes anchored in *text_obj* or its live tables.
+
+    Snapshots shapes from the draw page first so copy's insertTextContent does
+    not mutate the list being iterated. A read failure raises and each caller
+    decides its fallback. A page-anchored shape has no anchor
+    (SwXShape::getAnchor, sw/source/core/unocore/unodraw.cxx) and is skipped.
+    Shapes that Accept All would remove are left out of *live_shapes* and set *has_struck*.
+    """
+    draw_page = doc.getDrawPage()
+    # Every shape, with no cap: header and footer writes delete what is not reported here.
+    shapes = [draw_page.getByIndex(i) for i in range(draw_page.getCount())]
+    deletions = TrackedDeletions(doc)
+    texts = list(iter_nested_texts(doc, text_obj, deletions.state_at(text_obj)))
+    out: list[tuple[Any, Any]] = []
+    struck = False
+    for shape in shapes:
+        anchor = shape.getAnchor()
+        if anchor is not None:
+            anchor_text = anchor.getText()
+            if any(uno_same(anchor_text, t) for t in texts):
+                if deletions.removes_anchored(shape):
+                    struck = True
+                else:
+                    out.append((shape, anchor))
+    return out, struck
 
 
 def _copy_visible_portions(

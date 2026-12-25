@@ -18,12 +18,12 @@ from plugin.writer.page import (
     _region_holds_content,
     mirrored_region_message,
     region_mirrors_shared,
-    _region_shapes,
     _scan_region_content,
     copy_page_style,
     set_header_footer_auto_height,
     write_lands_in_shared,
 )
+from plugin.writer.range_copy import region_shapes
 
 
 def test_get_page_style_properties_without_header_or_footer():
@@ -624,7 +624,7 @@ def test_region_graphics_report_counts_and_skips():
     doc = MagicMock()
 
     with patch(
-        "plugin.writer.page._region_shapes",
+        "plugin.writer.page.region_shapes",
         side_effect=[([(g1, MagicMock()), (g2, MagicMock()), (frame, MagicMock())], False), ([(dest_g, MagicMock())], False)],
     ):
         copied, skipped = _region_graphics_report(doc, src, dest)
@@ -1226,7 +1226,7 @@ def test_region_shapes_snapshot_skips_page_anchored_shape():
     draw_page.getCount.return_value = 2
     draw_page.getByIndex.side_effect = lambda i: [page_shape, anchored_shape][i]
     doc.getDrawPage.return_value = draw_page
-    shapes, struck = _region_shapes(doc, text_obj)
+    shapes, struck = region_shapes(doc, text_obj)
     assert isinstance(shapes, list)
     assert struck is False
     assert len(shapes) == 1
