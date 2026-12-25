@@ -23,6 +23,8 @@ from plugin.doc.text_helpers import writable_char_names
 from plugin.framework.uno_context import create_property_value, enum_has_more
 from plugin.testing_runner import native_test
 from plugin.writer import review_authors
+from plugin.writer.edit_locks import enclosing_index
+from plugin.writer.specialized.indexes import IndexesCreate
 from plugin.writer.style_apply import ApplyStyle, StyleFormatText, target_cursors
 from plugin.writer.styles import StyleUpdate
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
@@ -1834,3 +1836,45 @@ def test_style_tools_mid_batch_failure_rolls_back_in_off_and_record_uno(ctx, doc
         assert matches.getCount() == 2
         for idx in range(2):
             assert matches.getByIndex(idx).getPropertyValue("CharStyleName") == "", (mode, idx)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_apply_style_search_skips_table_of_contents_uno(ctx, doc):
+    """apply_style target='search' skips TOC rows even when the TOC is unprotected."""
+    reset_body(doc, ctx, "Budget plan", "Text.")
+    heading = body_paragraphs(doc.getText())[0]
+    heading.setPropertyValue("ParaStyleName", "Heading 1")
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    assert IndexesCreate().execute(tool_ctx, kind="toc", target="beginning", create_from_outline=True)["status"] == "ok"
+    doc.getDocumentIndexes().getByIndex(0).setPropertyValue("IsProtected", False)
+
+    toc_paras = [p for p in body_paragraphs(doc.getText()) if enclosing_index(p) is not None]
+    toc_title = next(p for p in toc_paras if "Table of Contents" in p.getString())
+    toc_row = next(p for p in toc_paras if "Budget plan" in p.getString())
+    title_style_before = toc_title.getPropertyValue("ParaStyleName")
+
+    res = ApplyStyle().execute(
+        tool_ctx,
+        style="Heading 2",
+        family="ParagraphStyles",
+        target="search",
+        old_content="Budget plan",
+        occurrence=0,
+    )
+    assert res["status"] == "ok", res
+    assert heading.getPropertyValue("ParaStyleName") == "Heading 2"
+    assert toc_row.getPropertyValue("ParaStyleName") == "Contents 1"
+
+    miss = ApplyStyle().execute(
+        tool_ctx,
+        style="Heading 2",
+        family="ParagraphStyles",
+        target="search",
+        old_content="Table of Contents",
+        occurrence=0,
+    )
+    assert miss["status"] == "error", miss
+    assert miss["code"] == "OLD_CONTENT_NOT_FOUND", miss
+    assert toc_title.getPropertyValue("ParaStyleName") == title_style_before
