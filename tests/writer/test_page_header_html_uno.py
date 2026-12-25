@@ -2939,6 +2939,12 @@ def test_header_rewrite_warns_when_a_frame_changes_paragraph_uno(ctx, doc):
     res = _set(doc, ctx, "header", "<table><tr><td>A</td></tr></table>")
     assert [w["code"] for w in res["warnings"]] == ["SHAPES_MOVED"], res
 
+    # The paragraph added between two adjacent tables counts, so the same write again moves nothing.
+    tables = "<table><tr><td>A</td></tr></table><table><tr><td>B</td></tr></table>"
+    assert _set(doc, ctx, "header", tables)["status"] == "ok"
+    res = _set(doc, ctx, "header", tables)
+    assert res["status"] == "ok" and "warnings" not in res, res
+
 
 @native_test
 @with_native_doc("writer", reuse=False)

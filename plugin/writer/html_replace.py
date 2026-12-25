@@ -1366,17 +1366,16 @@ def replace_xtext_with_html(
                 "content='' would also remove every shape in the region." % (", ".join(repr(name) for name in lost), cause),
                 code="OBJECT_IN_REPLACE_RANGE",
             )
-        else:
+
+    with UndoStepOrRollback(model, title, what="this header or footer rewrite"):
+        with TablesKeptApart(model, html):
+            mutate()
+        # Compared here because TablesKeptApart adds paragraphs between tables when it exits.
+        if not clearing:
             report.moved_shapes = [
                 name
                 for (shape, name), old in zip(uncarried, old_paragraphs)
                 if shape.getPropertyValue("VertOrientRelation") not in _PAGE_RELATIONS
                 and _anchor_paragraph(text_obj, shape) != old
             ]
-
-    with (
-        UndoStepOrRollback(model, title, what="this header or footer rewrite"),
-        TablesKeptApart(model, html),
-    ):
-        mutate()
     return report
