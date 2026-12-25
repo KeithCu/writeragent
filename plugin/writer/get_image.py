@@ -103,7 +103,7 @@ def _render_page_png(ctx: Any, doc: Any, page: int) -> tuple[bytes | None, str |
 # Where the model reads graphic names, per doc_type family label (Impress is "draw").
 # No core Calc read lists image names, so Calc points at the images domain.
 _DEFAULT_IMAGE_NAME_SOURCE = "image_list (images domain)"
-_IMAGE_NAME_SOURCE = {"writer": "get_content or image_list", "draw": "shape_get_tree", "calc": _DEFAULT_IMAGE_NAME_SOURCE}
+_IMAGE_NAME_SOURCE = {"writer": "get_content or image_list", "draw": "shape_get_tree or image_list", "calc": _DEFAULT_IMAGE_NAME_SOURCE}
 
 
 def _one_mode(doc_type: str | None) -> str:
@@ -116,7 +116,7 @@ class GetImage(ToolBase):
     tier: str = "core"
     description: str = (
         "Return an image so you can SEE it (vision-capable models). One of: image=<the graphic's name "
-        "from shape_get_tree on Draw/Impress, or get_content / get_sheet_summary / image_list "
+        "from shape_get_tree or image_list on Draw/Impress, or get_content / get_sheet_summary / image_list "
         "on Writer/Calc> for an embedded picture; selection=true for the image "
         "currently selected; or page=<n> to render that whole PAGE as an image "
         "(Writer/Draw/Impress layout). On Draw/Impress, shape_get_tree is the shape tree — use page= "
@@ -127,7 +127,7 @@ class GetImage(ToolBase):
     parameters: dict[str, Any] | None = {
         "type": "object",
         "properties": {
-            "image": {"type": "string", "description": "Name of the embedded graphic to fetch (from shape_get_tree on Draw/Impress, or document reads / image_list)."},
+            "image": {"type": "string", "description": "Name of the embedded graphic to fetch (from shape_get_tree or image_list on Draw/Impress, or document reads / image_list)."},
             "selection": {"type": "boolean", "description": "If true, fetch the currently selected image instead of naming one."},
             "page": page_index_param("Renders that whole page layout as an image (Writer/Draw/Impress only)."),
             "sheet_index": {"type": "integer", "description": "Optional 0-based sheet index on Calc when fetching by image name (disambiguates duplicate names)."},
