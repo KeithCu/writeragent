@@ -250,7 +250,9 @@ class ToolWriterTableBase(ToolWriterSpecialBase, ToolDrawTableBase):
 class ToolWriterFootnoteBase(ToolWriterSpecialBase):
     specialized_domain: ClassVar[str | None] = "footnotes"
     specialized_domain_description: ClassVar[str | None] = "Create and manage footnotes and endnotes."
-    required_core_tools: ClassVar[frozenset[str] | None] = _writer_core_tools("search")
+    # style_list lets the footnotes sub-agent look up valid CharacterStyles, ParagraphStyles, and
+    # PageStyles for footnote_update_settings without leaving the domain.
+    required_core_tools: ClassVar[frozenset[str] | None] = _writer_core_tools("search", "style_list")
 
 
 class ToolWriterFormBase(ToolWriterSpecialBase, ToolCalcSpecialBase, ToolDrawFormBase):

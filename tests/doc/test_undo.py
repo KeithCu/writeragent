@@ -147,12 +147,13 @@ def test_commit_or_rollback_mutation_undo_unavailable():
     doc.getUndoManager.return_value = mgr
 
     res = commit_or_rollback_mutation(
-        doc, "Title", lambda: None, "this test edit", "Rollback failed"
+        doc, "Title", lambda: None, "this test edit", "Rollback failed", comment_added=False
     )
     assert res is not None
     assert res["status"] == "error"
     assert res["code"] == "UNDO_UNAVAILABLE"
     assert res["message"] == undo_unavailable_message("this test edit")
+    assert res["comment_added"] is False
 
 
 def test_commit_or_rollback_mutation_exception_reports_error():
