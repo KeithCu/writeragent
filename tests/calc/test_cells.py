@@ -8,6 +8,7 @@
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 
+import contextlib
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -2422,6 +2423,26 @@ def test_mutate_ranges_empty_group_keeps_older_same_title():
     assert "Nothing was kept." not in res["message"]
     assert fake_undo.undone == 0
     assert fake_undo.titles == ["WriterAgent: Write formulas"]
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_mutate_ranges_undo_advice_only_inside_open_outer_group(nested):
+    from plugin.calc.cells import WriteCellRange
+    from plugin.doc.compound_undo import WriterCompoundUndo
+
+    fake_undo = FakeUndoManager(titles=["user edit"], drop_empty=True)
+    doc = _editable_doc()
+    doc.getUndoManager.return_value = fake_undo
+
+    with patch("plugin.calc.cells.CellManipulator") as manipulator_cls:
+        manipulator_cls.return_value.plan_write.return_value = WritePlan("cells", "A1")
+        manipulator_cls.return_value.commit_write.side_effect = ["same", CalcError("boom")]
+        with WriterCompoundUndo(doc, "outer") if nested else contextlib.nullcontext():
+            res = WriteCellRange().execute_safe(SimpleNamespace(doc=doc), range=["A1", "B1"], values="1")
+
+    assert "'B1'" in res["message"], res
+    assert ("Ctrl+Z" in res["message"]) is nested, res
+    assert fake_undo.titles == ["user edit"]
 
 
 def test_read_cell_range_missing_sheet_is_uno_object_error():
