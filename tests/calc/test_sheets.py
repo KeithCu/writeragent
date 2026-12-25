@@ -435,16 +435,28 @@ def test_protect_sheet_state_not_changed_error():
 
 def _doc_with_named_sheets(*names: str) -> tuple[MagicMock, MagicMock]:
     sheets = MagicMock()
-    sheets.getElementNames.return_value = names
-    sheets.getCount.return_value = len(names)
+    sheet_order = list(names)
+    sheets.getElementNames.side_effect = lambda: tuple(sheet_order)
+    sheets.getCount.side_effect = lambda: len(sheet_order)
 
     def _sheet(name: str, *, visible: bool = True) -> MagicMock:
         sh = MagicMock()
         sh.getName.return_value = name
         sh.getPropertyValue.return_value = visible
+        sh.getRangeAddress.side_effect = lambda: SimpleNamespace(Sheet=sheet_order.index(name))
+        sh.NamedRanges.getElementNames.return_value = ()
+        sh.queryContentCells.return_value.getRangeAddresses.return_value = ()
+        sh.ConditionalFormats.getLength.return_value = 0
+        sh.getUniqueCellFormatRanges.return_value.getCount.return_value = 0
         return sh
 
     by_name = {n: _sheet(n) for n in names}
+
+    def _copy_by_name(src: str, new_name: str, pos: int) -> None:
+        sheet_order.insert(pos, new_name)
+        by_name[new_name] = _sheet(new_name)
+
+    sheets.copyByName.side_effect = _copy_by_name
     sheets.getByName.side_effect = lambda n: by_name[n]
     doc = MagicMock()
     doc.getSheets.return_value = sheets
@@ -572,3 +584,21 @@ def test_sheet_schema_rejects_wrong_types_before_execute(tool_name, kwargs):
     prep = prepare_tool_call(tool, SimpleNamespace(doc_type="calc"), tool_name, kwargs)
     assert prep.error is not None
     assert prep.error["code"] == "VALIDATION_ERROR"
+
+
+def test_sheet_copy_names_unfixed_and_unchecked_references_separately():
+    doc, _sheets = _doc_with_named_sheets("Sales", "Costs", "Third")
+    ctx = SimpleNamespace(doc=doc)
+    unfixed = [f"formula B{r}" for r in range(1, 13)]
+    unchecked = ["color scale conditional format on Copy.D1:D2"]
+    with (
+        patch("plugin.calc.sheets.CalcBridge") as bridge_cls,
+        patch("plugin.calc.sheets._restore_copied_sheet_refs", return_value=(unfixed, unchecked)),
+    ):
+        bridge_cls.return_value.get_sheet.return_value = doc.getSheets().getByName("Costs")
+        res = calc_tool("sheet_copy").execute_safe(ctx, source="Costs", new_name="Copy")
+    assert res["status"] == "ok"
+    assert "Could not adjust shifted references in: formula B1" in res["message"]
+    assert "formula B10" in res["message"]
+    assert "(and 2 more)" in res["message"]
+    assert "Could not check formula thresholds in: color scale conditional format on Copy.D1:D2" in res["message"]

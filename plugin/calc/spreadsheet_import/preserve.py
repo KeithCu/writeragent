@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from plugin.calc.address_utils import parse_address
-from plugin.calc.calc_utils import CELL_FLAG_FORMULA
+from plugin.calc.calc_utils import restore_copied_formulas
 from plugin.calc.python.formula_edit import CALC_PYTHON_FN, PyFormula, assemble_python_formula, build_data_suffix
 
 if TYPE_CHECKING:
@@ -45,22 +45,9 @@ def copy_sheet(sheets: Any, source: Any, name: str) -> Any:
     """
     sheets.copyByName(source.getName(), name, sheets.getCount())
     target = sheets.getByName(name)
-    for block in source.queryContentCells(CELL_FLAG_FORMULA).getRangeAddresses():
-        area = (block.StartColumn, block.StartRow, block.EndColumn, block.EndRow)
-        wanted, copied = (sheet.getCellRangeByPosition(*area).getFormulaArray() for sheet in (source, target))
-        for row, (wanted_row, copied_row) in enumerate(zip(wanted, copied), block.StartRow):
-            for col, (formula, copy) in enumerate(zip(wanted_row, copied_row), block.StartColumn):
-                if formula == copy:
-                    continue
-                cell = target.getCellByPosition(col, row)
-                if formula.startswith("{="):
-                    if cell.getFormula() == formula:
-                        continue  # set with an earlier cell of the same array
-                    cursor = target.createCursorByRange(cell)
-                    cursor.collapseToCurrentArray()
-                    cursor.setArrayFormula(formula[1:-1])
-                else:
-                    cell.setFormula(formula)
+    # The importer places a converted copy beside the original sheet, so pass-through formulas
+    # that explicitly name *source* keep pointing at *source* rather than *target*.
+    restore_copied_formulas(source, target, retarget_self=False)
     return target
 
 

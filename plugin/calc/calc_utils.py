@@ -25,7 +25,7 @@ import uno
 from com.sun.star.awt import Point
 from com.sun.star.table.CellContentType import EMPTY, FORMULA, TEXT, VALUE
 
-from plugin.calc.address_utils import parse_address, split_sheet_prefix
+from plugin.calc.address_utils import format_address, format_range, parse_address, split_sheet_prefix
 from plugin.calc.bridge import CalcBridge
 from plugin.calc.datetime_wire import format_category_from_type
 from plugin.framework.errors import ToolExecutionError, is_disposal, uno_read
@@ -39,6 +39,10 @@ CELL_CONTENT_FLAGS = 23  # CellFlags: VALUE=1, DATETIME=2, STRING=4, FORMULA=16
 FORMULA_RESULT_VALUE = 1
 FORMULA_RESULT_STRING = 2
 FORMULA_RESULT_ERROR = 4
+# com.sun.star.sheet.ReferenceFlags (offapi/com/sun/star/sheet/ReferenceFlags.idl).
+REF_SHEET_RELATIVE = 16
+REF_SHEET_DELETED = 32
+REF_SHEET_3D = 64
 
 
 def range_args(raw: Any, *, exactly_one: bool = False) -> list[Any]:
@@ -257,3 +261,245 @@ class NumberFormatCategories:
     def category(self, key: int) -> str | None:
         """Just the date / time / datetime category of *key*, or None."""
         return self.lookup(key)[0]
+
+
+def source_ref_sheet(ref: Any, src_idx: int) -> int | None:
+    """Resolve a ``SingleReference``'s target sheet index on *src_idx*, or None if sheet-deleted."""
+    flags = int(ref.Flags)
+    if flags & REF_SHEET_DELETED:
+        return None
+    if flags & REF_SHEET_RELATIVE:
+        return src_idx + int(ref.RelativeSheet)
+    return int(ref.Sheet)
+
+
+def has_explicit_self_ref(tokens: Any) -> bool:
+    """True when *tokens* contain a 3-D relative reference pointing at the source sheet itself."""
+    for tok in tokens:
+        data = tok.Data
+        if data is None:
+            continue
+        tname = type(data).__name__
+        refs = (
+            (data,)
+            if tname.endswith("SingleReference")
+            else ((data.Reference1, data.Reference2) if tname.endswith("ComplexReference") else ())
+        )
+        for ref in refs:
+            flags = int(ref.Flags)
+            if (
+                not (flags & REF_SHEET_DELETED)
+                and (flags & REF_SHEET_RELATIVE)
+                and (flags & REF_SHEET_3D)
+                and int(ref.RelativeSheet) == 0
+            ):
+                return True
+    return False
+
+
+def _retarget_single_ref(
+    src_ref: Any,
+    dst_ref: Any,
+    src_idx: int,
+    dst_idx: int,
+    *,
+    keep_self_on_src: bool = False,
+    self_abs_to_dst: bool = False,
+) -> tuple[Any, bool]:
+    """Adjust *dst_ref* so a copied reference keeps reading the same sheet as *src_ref*.
+
+    Unless *keep_self_on_src* is True (multi-sheet 3-D spans), relative self-references
+    (``RelativeSheet == 0``) stay pointed at the copy. Cross-sheet relative references
+    and displaced absolute references are corrected back to *src_ref*'s target sheet.
+    """
+    src_flags = int(src_ref.Flags)
+    if src_flags & REF_SHEET_DELETED:
+        return dst_ref, False
+    dst_flags = int(dst_ref.Flags)
+    if src_flags & REF_SHEET_RELATIVE:
+        if not keep_self_on_src and int(src_ref.RelativeSheet) == 0:
+            return dst_ref, False
+        desired_rel = (src_idx + int(src_ref.RelativeSheet)) - dst_idx
+        if (
+            (dst_flags & REF_SHEET_DELETED)
+            or not (dst_flags & REF_SHEET_RELATIVE)
+            or int(dst_ref.RelativeSheet) != desired_rel
+        ):
+            dst_ref.Flags = (dst_flags & ~REF_SHEET_DELETED) | REF_SHEET_RELATIVE
+            dst_ref.Sheet = 0
+            dst_ref.RelativeSheet = desired_rel
+            return dst_ref, True
+        return dst_ref, False
+
+    src_sheet = int(src_ref.Sheet)
+    desired_sheet = dst_idx if (self_abs_to_dst and not keep_self_on_src and src_sheet == src_idx) else src_sheet
+    if (dst_flags & REF_SHEET_DELETED) or (dst_flags & REF_SHEET_RELATIVE) or int(dst_ref.Sheet) != desired_sheet:
+        dst_ref.Flags = dst_flags & ~(REF_SHEET_DELETED | REF_SHEET_RELATIVE)
+        dst_ref.Sheet = desired_sheet
+        dst_ref.RelativeSheet = 0
+        return dst_ref, True
+    return dst_ref, False
+
+
+def retarget_copied_tokens(
+    src_tokens: Any,
+    dst_tokens: Any,
+    src_idx: int,
+    dst_idx: int,
+    *,
+    self_abs_to_dst: bool = False,
+) -> tuple[Any, ...] | None:
+    """Return a corrected copy of *dst_tokens* when any sheet reference shifted, else None.
+
+    When a ``ComplexReference`` spans different sheets in the source (such as
+    ``Sales.A1:Costs.A1``), both corners stay on the source's sheets so copying the sheet
+    to another position does not expand or shrink the 3-D span.
+    """
+    if len(src_tokens) != len(dst_tokens):
+        return None
+    changed = False
+    out: list[Any] = []
+    for st, dt in zip(src_tokens, dst_tokens):
+        sdata, ddata = st.Data, dt.Data
+        if sdata is None or ddata is None:
+            out.append(dt)
+            continue
+        tname = type(sdata).__name__
+        if tname != type(ddata).__name__:
+            out.append(dt)
+            continue
+        if tname.endswith("SingleReference"):
+            new_ref, mod = _retarget_single_ref(sdata, ddata, src_idx, dst_idx, self_abs_to_dst=self_abs_to_dst)
+            if mod:
+                dt = uno.createUnoStruct("com.sun.star.sheet.FormulaToken", OpCode=dt.OpCode, Data=new_ref)
+                changed = True
+        elif tname.endswith("ComplexReference"):
+            s1 = source_ref_sheet(sdata.Reference1, src_idx)
+            s2 = source_ref_sheet(sdata.Reference2, src_idx)
+            spans_sheets = s1 is not None and s2 is not None and s1 != s2
+            r1, m1 = _retarget_single_ref(
+                sdata.Reference1,
+                ddata.Reference1,
+                src_idx,
+                dst_idx,
+                keep_self_on_src=spans_sheets,
+                self_abs_to_dst=self_abs_to_dst,
+            )
+            r2, m2 = _retarget_single_ref(
+                sdata.Reference2,
+                ddata.Reference2,
+                src_idx,
+                dst_idx,
+                keep_self_on_src=spans_sheets,
+                self_abs_to_dst=self_abs_to_dst,
+            )
+            if m1 or m2:
+                ddata.Reference1 = r1
+                ddata.Reference2 = r2
+                dt = uno.createUnoStruct("com.sun.star.sheet.FormulaToken", OpCode=dt.OpCode, Data=ddata)
+                changed = True
+        elif tname.endswith("ExternalReference"):
+            sref, dref = sdata.Reference, ddata.Reference
+            if (
+                sref is not None
+                and dref is not None
+                and type(sref).__name__.endswith("ComplexReference")
+                and type(dref).__name__.endswith("ComplexReference")
+            ):
+                r1, m1 = _retarget_single_ref(sref.Reference1, dref.Reference1, src_idx, dst_idx, keep_self_on_src=True)
+                r2, m2 = _retarget_single_ref(sref.Reference2, dref.Reference2, src_idx, dst_idx, keep_self_on_src=True)
+                if m1 or m2:
+                    dref.Reference1 = r1
+                    dref.Reference2 = r2
+                    ddata.Reference = dref
+                    dt = uno.createUnoStruct("com.sun.star.sheet.FormulaToken", OpCode=dt.OpCode, Data=ddata)
+                    changed = True
+        out.append(dt)
+    return tuple(out) if changed else None
+
+
+def _has_new_formula_error(src_f: str, after: str) -> bool:
+    """True when *after* introduced ``#REF!`` or ``#NAME?`` that was absent from *src_f*."""
+    return any(err in after and err not in src_f for err in ("#REF!", "#NAME?"))
+
+
+def restore_copied_formulas(src_sheet: Any, dst_sheet: Any, *, retarget_self: bool = True) -> list[str]:
+    """Repair scalar and array formulas on *dst_sheet* shifted by ``ScDocument::CopyTab``.
+
+    Formulas without an explicit relative self-reference (or all differing formulas when
+    *retarget_self* is False) get *src_sheet*'s text back directly via ``setFormula`` /
+    ``setArrayFormula``, preserving unloaded external links and external-file ranges.
+    Formulas with an explicit relative self-reference when *retarget_self* is True go
+    through token retargeting so self-references point at *dst_sheet* (``Costs.A1`` ->
+    ``Copy.A1``) while cross-sheet and cached external ranges keep their source targets.
+    If ``setTokens`` / ``setArrayTokens`` introduces ``#REF!`` or ``#NAME?`` (for example
+    an external link to a file never loaded into Calc's cache, ``token.cxx:1231-1262``),
+    *src_sheet*'s text is written back so the link is not lost and the cell is reported.
+    Returns descriptions of any formulas that could not be repaired.
+    """
+    src_idx = int(src_sheet.getRangeAddress().Sheet) if retarget_self else 0
+    dst_idx = int(dst_sheet.getRangeAddress().Sheet) if retarget_self else 0
+    src_name_needle = str(src_sheet.getName()).replace("'", "''").casefold() if retarget_self else ""
+    unfixed: list[str] = []
+    handled_arrays: set[tuple[int, int, int, int]] = set()
+    formula_ranges = src_sheet.queryContentCells(CELL_FLAG_FORMULA)
+    for ra in formula_ranges.getRangeAddresses():
+        sc, sr, ec, er = int(ra.StartColumn), int(ra.StartRow), int(ra.EndColumn), int(ra.EndRow)
+        src_grid = src_sheet.getCellRangeByPosition(sc, sr, ec, er).getFormulaArray()
+        dst_grid = dst_sheet.getCellRangeByPosition(sc, sr, ec, er).getFormulaArray()
+        for r_off, (src_row, dst_row) in enumerate(zip(src_grid, dst_grid)):
+            for c_off, (src_f, dst_f) in enumerate(zip(src_row, dst_row)):
+                if not src_f or src_f == dst_f:
+                    continue
+                col, row = sc + c_off, sr + r_off
+                may_have_self = retarget_self and isinstance(src_f, str) and src_name_needle in src_f.casefold()
+                if isinstance(src_f, str) and src_f.startswith("{="):
+                    cursor = src_sheet.createCursorByRange(src_sheet.getCellByPosition(col, row))
+                    cursor.collapseToCurrentArray()
+                    arr = cursor.getRangeAddress()
+                    box = (int(arr.StartColumn), int(arr.StartRow), int(arr.EndColumn), int(arr.EndRow))
+                    if box in handled_arrays:
+                        continue
+                    handled_arrays.add(box)
+                    dst_rng = dst_sheet.getCellRangeByPosition(*box)
+                    before = str(dst_rng.getArrayFormula())
+                    src_tokens = src_sheet.getCellRangeByPosition(*box).getArrayTokens() if may_have_self else None
+                    if src_tokens is not None and has_explicit_self_ref(src_tokens):
+                        fixed = retarget_copied_tokens(src_tokens, dst_rng.getArrayTokens(), src_idx, dst_idx)
+                        if fixed is not None:
+                            dst_rng.setArrayTokens(fixed)
+                            after = str(dst_rng.getArrayFormula())
+                            if _has_new_formula_error(src_f, after):
+                                dst_rng.setArrayFormula(src_f[1:-1])
+                                unfixed.append(f"array formula {format_range(*box)}")
+                            elif after == before:
+                                unfixed.append(f"array formula {format_range(*box)}")
+                        elif _has_new_formula_error(src_f, before):
+                            dst_rng.setArrayFormula(src_f[1:-1])
+                            unfixed.append(f"array formula {format_range(*box)}")
+                    else:
+                        dst_rng.setArrayFormula(src_f[1:-1])
+                        if str(dst_rng.getArrayFormula()) == before:
+                            unfixed.append(f"array formula {format_range(*box)}")
+                else:
+                    dst_cell = dst_sheet.getCellByPosition(col, row)
+                    before = str(dst_cell.getFormula())
+                    src_tokens = src_sheet.getCellByPosition(col, row).getTokens() if may_have_self else None
+                    if src_tokens is not None and has_explicit_self_ref(src_tokens):
+                        fixed = retarget_copied_tokens(src_tokens, dst_cell.getTokens(), src_idx, dst_idx)
+                        if fixed is not None:
+                            dst_cell.setTokens(fixed)
+                            after = str(dst_cell.getFormula())
+                            if _has_new_formula_error(src_f, after):
+                                dst_cell.setFormula(src_f)
+                                unfixed.append(f"formula {format_address(col, row)}")
+                            elif after == before:
+                                unfixed.append(f"formula {format_address(col, row)}")
+                        elif _has_new_formula_error(src_f, before):
+                            dst_cell.setFormula(src_f)
+                            unfixed.append(f"formula {format_address(col, row)}")
+                    else:
+                        dst_cell.setFormula(src_f)
+                        if str(dst_cell.getFormula()) == before:
+                            unfixed.append(f"formula {format_address(col, row)}")
+    return unfixed
