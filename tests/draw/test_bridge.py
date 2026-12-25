@@ -7,7 +7,14 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from plugin.draw.bridge import DrawBridge, get_draw_context_for_chat, shape_has_text, shape_text
+from plugin.draw.bridge import (
+    DrawBridge,
+    PageExchangeRollbackError,
+    SlideMoveUnsupportedError,
+    get_draw_context_for_chat,
+    shape_has_text,
+    shape_text,
+)
 from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE
 from plugin.framework.errors import DocumentDisposedError, UnoObjectError
 from plugin.tests.testing_utils import DisposedException, mark_calc
@@ -1407,3 +1414,577 @@ def test_shape_text_reraises_disposed_as_document_disposed_error() -> None:
     shape = _shape_with_get_string(side_effect=DisposedException("gone"))
     with pytest.raises(DocumentDisposedError):
         shape_text(shape)
+
+
+class _FakeTextRange:
+    def __init__(self, text: str = "") -> None:
+        self._text = text
+
+    def getString(self) -> str:
+        return self._text
+
+    def setString(self, text: str) -> None:
+        self._text = text
+
+
+class _FakeAnnotation:
+    def __init__(self, author: str = "", initials: str = "", date_time: Any = None, text: str = "") -> None:
+        self.Author = author
+        self.Initials = initials
+        self.DateTime = date_time
+        self.Position = None
+        self.Size = None
+        self.TextRange = _FakeTextRange(text)
+
+
+class _FakeEnum:
+    def __init__(self, items: list[Any]) -> None:
+        self._items = list(items)
+        self._idx = 0
+
+    def hasMoreElements(self) -> bool:
+        return self._idx < len(self._items)
+
+    def nextElement(self) -> Any:
+        item = self._items[self._idx]
+        self._idx += 1
+        return item
+
+
+class _FakeAnimContainer:
+    def __init__(self, children: list[Any] | None = None) -> None:
+        self._children = list(children or [])
+
+    def createEnumeration(self) -> _FakeEnum:
+        return _FakeEnum(self._children)
+
+
+class _RichMovePage(_MovePage):
+    def __init__(
+        self,
+        name: str,
+        shapes: list[_MoveShape],
+        *,
+        props: dict[str, Any] | None = None,
+        annotations: list[_FakeAnnotation] | None = None,
+        anim_root: Any = None,
+    ) -> None:
+        super().__init__(name, shapes)
+        self.props: dict[str, Any] = {
+            "Visible": True,
+            "IsFooterVisible": False,
+            "FooterText": "",
+            "IsPageNumberVisible": False,
+            "IsDateTimeVisible": False,
+            "IsDateTimeFixed": False,
+            "DateTimeText": "",
+            "DateTimeFormat": 0,
+            "Background": None,
+        }
+        if props:
+            self.props.update(props)
+        self.annotations: list[_FakeAnnotation] = list(annotations or [])
+        self._anim_root = anim_root if anim_root is not None else _FakeAnimContainer([])
+
+    def getPropertyValue(self, name: str) -> Any:
+        if name in self.props:
+            return self.props[name]
+        raise AttributeError(name)
+
+    def setPropertyValue(self, name: str, value: Any) -> None:
+        self.props[name] = value
+
+    def createAnnotationEnumeration(self) -> _FakeEnum:
+        return _FakeEnum(self.annotations)
+
+    def createAndInsertAnnotation(self) -> _FakeAnnotation:
+        ann = _FakeAnnotation()
+        self.annotations.append(ann)
+        return ann
+
+    def removeAnnotation(self, ann: _FakeAnnotation) -> None:
+        self.annotations.remove(ann)
+
+    def getAnimationNode(self) -> Any:
+        return self._anim_root
+
+
+class _RichMovePages(_MovePages):
+    def _new_page(self, shapes: list[_MoveShape], notes_text: str | None = None) -> _RichMovePage:
+        return _RichMovePage("", shapes)
+
+
+class _RichMoveDoc(_MoveDoc):
+    def duplicate(self, page: _MovePage) -> _MovePage:
+        assert isinstance(page, _RichMovePage)
+        idx = self._pages.pages.index(page)
+        clones = [_MoveShape(s.getString()) for s in page.shapes]
+        anns = [_FakeAnnotation(a.Author, a.Initials, a.DateTime, a.TextRange.getString()) for a in page.annotations]
+        copy = _RichMovePage("", clones, props=dict(page.props), annotations=anns, anim_root=page._anim_root)
+        self._pages.pages.insert(idx + 1, copy)
+        return copy
+
+
+def test_move_slide_fallback_carries_comments_footer_date_number_and_visible() -> None:
+    dt = ("2026-12-25", 9, 15)
+    p0 = _RichMovePage(
+        "A",
+        [_MoveShape("a")],
+        props={
+            "Visible": False,
+            "IsFooterVisible": True,
+            "FooterText": "Confidential",
+            "IsPageNumberVisible": True,
+            "IsDateTimeVisible": True,
+            "IsDateTimeFixed": True,
+            "DateTimeText": "Dec 25",
+            "DateTimeFormat": 2,
+        },
+        annotations=[_FakeAnnotation("Alice", "AL", dt, "Check slide")],
+    )
+    p1 = _RichMovePage("B", [_MoveShape("b")], annotations=[_FakeAnnotation("Bob", "BB", None, "Keep on B")])
+    p2 = _RichMovePage("C", [_MoveShape("c")])
+    pages = _RichMovePages([p0, p1, p2])
+    bridge = DrawBridge(_RichMoveDoc(pages))
+
+    assert bridge.move_slide(0, 2) is True
+    assert [p.Name for p in pages.pages] == ["B", "C", "A"]
+
+    moved = pages.pages[2]
+    assert isinstance(moved, _RichMovePage)
+    assert moved.props["Visible"] is False
+    assert moved.props["FooterText"] == "Confidential"
+    assert moved.props["IsFooterVisible"] is True
+    assert moved.props["IsPageNumberVisible"] is True
+    assert moved.props["IsDateTimeVisible"] is True
+    assert moved.props["IsDateTimeFixed"] is True
+    assert moved.props["DateTimeText"] == "Dec 25"
+    assert moved.props["DateTimeFormat"] == 2
+    assert [(a.Author, a.DateTime, a.TextRange.getString()) for a in moved.annotations] == [
+        ("Alice", dt, "Check slide")
+    ]
+
+    first = pages.pages[0]
+    assert isinstance(first, _RichMovePage)
+    assert first.props["Visible"] is True
+    assert first.props["FooterText"] == ""
+    assert [(a.Author, a.TextRange.getString()) for a in first.annotations] == [("Bob", "Keep on B")]
+
+
+def test_create_slide_zero_fallback_preserves_existing_comments_footer_and_visible() -> None:
+    p0 = _RichMovePage(
+        "First",
+        [_MoveShape("s0")],
+        props={"Visible": False, "IsFooterVisible": True, "FooterText": "Keep footer"},
+        annotations=[_FakeAnnotation("Alice", "AL", "2026-12-25", "Keep comment")],
+    )
+    pages = _RichMovePages([p0])
+    bridge = DrawBridge(_RichMoveDoc(pages))
+
+    new_page, idx = bridge.create_slide(0, switch=False)
+    assert idx == 0
+    assert isinstance(new_page, _RichMovePage)
+    assert new_page.annotations == []
+    assert new_page.props["FooterText"] == ""
+    assert new_page.props["Visible"] is True
+
+    shifted = pages.pages[1]
+    assert isinstance(shifted, _RichMovePage)
+    assert shifted.Name == "First"
+    assert shifted.props["Visible"] is False
+    assert shifted.props["FooterText"] == "Keep footer"
+    assert [(a.Author, a.TextRange.getString()) for a in shifted.annotations] == [("Alice", "Keep comment")]
+
+
+def test_move_slide_and_front_insert_fallback_refuse_background_or_animation() -> None:
+    from plugin.draw.bridge import SlideMoveUnsupportedError
+
+    bg = MagicMock()
+    bg.getPropertyValue.return_value = "SOLID"
+    p_bg = _RichMovePage("BG", [_MoveShape("bg")], props={"Background": bg})
+    p_plain = _RichMovePage("Plain", [_MoveShape("p")])
+    pages = _RichMovePages([p_bg, p_plain])
+    bridge = DrawBridge(_RichMoveDoc(pages))
+
+    with pytest.raises(SlideMoveUnsupportedError, match="background"):
+        bridge.move_slide(0, 1)
+    assert [p.Name for p in pages.pages] == ["BG", "Plain"]
+
+    with pytest.raises(SlideMoveUnsupportedError, match="background"):
+        bridge.create_slide(0, switch=False)
+    assert [p.Name for p in pages.pages] == ["BG", "Plain"]
+
+    # An empty MainSequence container is not an animation, while a leaf node is.
+    p_empty_seq = _RichMovePage("EmptySeq", [_MoveShape("e")], anim_root=_FakeAnimContainer([_FakeAnimContainer([])]))
+    p_other = _RichMovePage("Other", [_MoveShape("o")])
+    ok_pages = _RichMovePages([p_empty_seq, p_other])
+    assert DrawBridge(_RichMoveDoc(ok_pages)).move_slide(0, 1) is True
+
+    p_anim = _RichMovePage("Anim", [_MoveShape("a")], anim_root=_FakeAnimContainer([_FakeAnimContainer([object()])]))
+    anim_pages = _RichMovePages([p_anim, _RichMovePage("Plain", [_MoveShape("p")])])
+    with pytest.raises(SlideMoveUnsupportedError, match="animations"):
+        DrawBridge(_RichMoveDoc(anim_pages)).move_slide(0, 1)
+    assert [p.Name for p in anim_pages.pages] == ["Anim", "Plain"]
+
+
+def test_move_slide_fallback_fails_cleanly_when_comment_read_raises() -> None:
+    broken_ann = _FakeAnnotation("Bob", "BB", None, "Keep me")
+
+    def _fail_get_string() -> str:
+        raise RuntimeError("unreadable comment")
+
+    broken_ann.TextRange.getString = _fail_get_string  # type: ignore[method-assign]
+    p0 = _RichMovePage("A", [_MoveShape("a")])
+    p1 = _RichMovePage("B", [_MoveShape("b")], annotations=[broken_ann])
+    pages = _RichMovePages([p0, p1])
+    bridge = DrawBridge(_RichMoveDoc(pages))
+
+    assert bridge.move_slide(0, 1) is False
+    assert [p.Name for p in pages.pages] == ["A", "B"]
+    assert pages.pages[1].annotations == [broken_ann]  # type: ignore[attr-defined]
+    assert pages.pages[1].annotations[0] is broken_ann  # type: ignore[attr-defined]
+
+
+def test_move_slide_fallback_fails_cleanly_when_created_comment_text_range_raises() -> None:
+    class _BrokenTextRangeAnnotation(_FakeAnnotation):
+        @property
+        def TextRange(self) -> Any:  # type: ignore[override]
+            raise RuntimeError("broken TextRange")
+
+        @TextRange.setter
+        def TextRange(self, _value: Any) -> None:
+            pass
+
+    created = {"count": 0}
+    orig_create = _RichMovePage.createAndInsertAnnotation
+
+    def _create_first_broken(self: _RichMovePage) -> _FakeAnnotation:
+        created["count"] += 1
+        if created["count"] == 1:
+            ann = _BrokenTextRangeAnnotation()
+            self.annotations.append(ann)
+            return ann
+        return orig_create(self)
+
+    p0 = _RichMovePage("A", [_MoveShape("a")])
+    p1 = _RichMovePage("B", [_MoveShape("b")], annotations=[_FakeAnnotation("Bob", "BB", None, "Keep on B")])
+    pages = _RichMovePages([p0, p1])
+    bridge = DrawBridge(_RichMoveDoc(pages))
+
+    with patch.object(_RichMovePage, "createAndInsertAnnotation", _create_first_broken):
+        assert bridge.move_slide(0, 1) is False
+    assert [p.Name for p in pages.pages] == ["A", "B"]
+    b_page = pages.pages[1]
+    assert isinstance(b_page, _RichMovePage)
+    assert [a.TextRange.getString() for a in b_page.annotations] == ["Keep on B"]
+
+
+def test_move_slide_fallback_raises_rollback_error_when_comment_restore_fails() -> None:
+    p0 = _RichMovePage("A", [_MoveShape("a")], annotations=[_FakeAnnotation("Alice", "AL", None, "Note A")])
+    p1 = _RichMovePage("B", [_MoveShape("b")], annotations=[_FakeAnnotation("Bob", "BB", None, "Note B")])
+
+    def _fail_create() -> _FakeAnnotation:
+        raise RuntimeError("cannot create annotation on B")
+
+    p1.createAndInsertAnnotation = _fail_create  # type: ignore[method-assign]
+    pages = _RichMovePages([p0, p1])
+    bridge = DrawBridge(_RichMoveDoc(pages))
+
+    with pytest.raises(PageExchangeRollbackError, match="cannot create annotation on B"):
+        bridge.move_slide(0, 1)
+    assert len(pages.pages) == 2
+    assert [p.Name for p in pages.pages] == ["A", "B"]
+    assert [s.getString() for s in pages.pages[0].shapes] == ["a"]
+    assert [s.getString() for s in pages.pages[1].shapes] == ["b"]
+
+
+def test_move_slide_fallback_raises_rollback_error_when_metadata_undo_fails() -> None:
+    p0 = _RichMovePage("A", [_MoveShape("a")])
+    p1 = _RichMovePage("B", [_MoveShape("b")])
+    pages = _RichMovePages([p0, p1])
+    bridge = DrawBridge(_RichMoveDoc(pages))
+    notes_calls = {"count": 0}
+
+    def _fail_second_notes(_first: Any, _second: Any) -> None:
+        notes_calls["count"] += 1
+        if notes_calls["count"] == 2:
+            raise RuntimeError("notes undo failed")
+
+    with (
+        patch.object(bridge, "_swap_annotations", side_effect=RuntimeError("annotations failed")),
+        patch.object(bridge, "_swap_notes", side_effect=_fail_second_notes),
+        pytest.raises(PageExchangeRollbackError, match="annotations failed"),
+    ):
+        bridge.move_slide(0, 1)
+    assert len(pages.pages) == 2
+    assert [p.Name for p in pages.pages] == ["A", "B"]
+    assert [s.getString() for s in pages.pages[0].shapes] == ["a"]
+    assert [s.getString() for s in pages.pages[1].shapes] == ["b"]
+
+
+def test_create_slide_front_removes_blank_when_native_move_rollback_fails() -> None:
+    pages = _named_deck("A", "B")
+    bridge = DrawBridge(_ViewDoc(pages, None))
+
+    with (
+        patch.object(bridge, "_try_native_move", side_effect=PageExchangeRollbackError("native order broken")),
+        pytest.raises(PageExchangeRollbackError, match="native order broken"),
+    ):
+        bridge.create_slide(0, switch=False)
+    assert [p.Name for p in pages.pages] == ["A", "B"]
+
+
+def test_create_slide_front_removes_blank_by_handle_when_deck_changes_during_native_move() -> None:
+    bg = MagicMock()
+    bg.getPropertyValue.return_value = "SOLID"
+    p_bg = _RichMovePage("BG", [_MoveShape("bg")], props={"Background": bg})
+    p_plain = _RichMovePage("Plain", [_MoveShape("p")])
+    pages = _RichMovePages([p_bg, p_plain])
+    bridge = DrawBridge(_RichMoveDoc(pages))
+
+    def _insert_user_page_and_decline(_from_idx: int, _to_idx: int) -> bool:
+        pages.pages.insert(1, _RichMovePage("User", [_MoveShape("u")]))
+        return False
+
+    with (
+        patch.object(bridge, "_try_native_move", side_effect=_insert_user_page_and_decline),
+        pytest.raises(SlideMoveUnsupportedError, match="background"),
+    ):
+        bridge.create_slide(0, switch=False)
+    assert [p.Name for p in pages.pages] == ["BG", "User", "Plain"]
+
+
+def test_move_slide_native_dispatch_via_diamode_restores_view_and_moves_page_objects() -> None:
+    slide_view_impl = "com.sun.star.comp.sd.SdUnoSlideView"
+
+    pages = _named_deck("A", "B", "C", "D")
+    orig_pages = list(pages.pages)
+
+    class _SubCtrl:
+        def __init__(self, impl: str) -> None:
+            self._impl = impl
+
+        def getImplementationName(self) -> str:
+            return self._impl
+
+    class _NativeController(_ViewController):
+        def __init__(self, page: _MovePage) -> None:
+            super().__init__(page)
+            self.impl = "com.sun.star.comp.sd.SdUnoDrawView"
+            self.mode = "NOTES"
+            self.master = False
+
+        def getFrame(self) -> object:
+            return object()
+
+        def getPropertyValue(self, name: str) -> Any:
+            if name == "SubController":
+                return _SubCtrl(self.impl)
+            if name == "DrawViewMode":
+                return self.mode
+            if name == "IsMasterPageMode":
+                return self.master
+            raise AttributeError(name)
+
+    class _ImpressNativeDoc(_ViewDoc):
+        def supportsService(self, name: str) -> bool:
+            return name in (IMPRESS_DOCUMENT_SERVICE, DRAW_DOCUMENT_SERVICE)
+
+    ctrl = _NativeController(pages.pages[1])
+    doc = _ImpressNativeDoc(pages, ctrl)
+    dispatched: list[str] = []
+
+    def _fake_dispatch(_ctx: Any, controller: _NativeController, cmd: str, _args: tuple[Any, ...] = ()) -> None:
+        dispatched.append(cmd)
+        if cmd == ".uno:DiaMode":
+            controller.impl = slide_view_impl
+            return
+        if cmd == ".uno:NotesMode":
+            controller.impl = "com.sun.star.comp.sd.SdUnoDrawView"
+            controller.mode = "NOTES"
+            return
+        # Simulate headless Normal view: MovePage* only works once DiaMode is active.
+        if controller.impl != slide_view_impl:
+            return
+        idx = pages.pages.index(controller.page)
+        if cmd == ".uno:MovePageFirst":
+            pages.pages.insert(0, pages.pages.pop(idx))
+        elif cmd == ".uno:MovePageLast":
+            pages.pages.append(pages.pages.pop(idx))
+        elif cmd == ".uno:MovePageUp" and idx > 0:
+            pages.pages.insert(idx - 1, pages.pages.pop(idx))
+        elif cmd == ".uno:MovePageDown" and idx < len(pages.pages) - 1:
+            pages.pages.insert(idx + 1, pages.pages.pop(idx))
+
+    bridge = DrawBridge(doc, ctx=object())
+    with patch("plugin.draw.bridge.execute_dispatch", side_effect=_fake_dispatch):
+        assert bridge.move_slide(0, 2) is True
+
+    # Real page objects moved (not content-swapped), view mode and active page restored.
+    assert pages.pages == [orig_pages[1], orig_pages[2], orig_pages[0], orig_pages[3]]
+    assert ctrl.impl == "com.sun.star.comp.sd.SdUnoDrawView"
+    assert ctrl.mode == "NOTES"
+    assert ctrl.page is orig_pages[1]
+    assert ".uno:DiaMode" in dispatched
+    assert dispatched[-1] == ".uno:NotesMode"
+
+    # Front insert also uses the native move path and keeps controller on its previous slide.
+    dispatched.clear()
+    with patch("plugin.draw.bridge.execute_dispatch", side_effect=_fake_dispatch):
+        new_page, landed = bridge.create_slide(0, switch=False)
+    assert landed == 0
+    assert pages.pages[0] is new_page
+    assert pages.pages[1] is orig_pages[1]
+    assert ctrl.page is orig_pages[1]
+    assert ".uno:MovePageFirst" in dispatched
+
+
+def test_move_slide_native_settles_async_diamode_and_skips_when_drain_owned() -> None:
+    from plugin.framework import async_drain_guard
+
+    slide_view_impl = "com.sun.star.comp.sd.SdUnoSlideView"
+    pages = _named_deck("A", "B", "C")
+    orig = list(pages.pages)
+
+    class _SubCtrl:
+        def __init__(self, impl: str) -> None:
+            self._impl = impl
+
+        def getImplementationName(self) -> str:
+            return self._impl
+
+    class _AsyncController(_ViewController):
+        def __init__(self, page: _MovePage) -> None:
+            super().__init__(page)
+            self.impl = "com.sun.star.comp.sd.SdUnoDrawView"
+            self.pending_impl: str | None = None
+
+        def getFrame(self) -> object:
+            return object()
+
+        def getPropertyValue(self, name: str) -> Any:
+            if name == "SubController":
+                return _SubCtrl(self.impl)
+            if name == "DrawViewMode":
+                return "DRAW"
+            if name == "IsMasterPageMode":
+                return False
+            raise AttributeError(name)
+
+    class _ImpressAsyncDoc(_ViewDoc):
+        def supportsService(self, name: str) -> bool:
+            return name in (IMPRESS_DOCUMENT_SERVICE, DRAW_DOCUMENT_SERVICE)
+
+    ctrl = _AsyncController(pages.pages[0])
+    doc = _ImpressAsyncDoc(pages, ctrl)
+    dispatched: list[str] = []
+
+    def _fake_dispatch(_ctx: Any, controller: _AsyncController, cmd: str, _args: tuple[Any, ...] = ()) -> None:
+        dispatched.append(cmd)
+        if cmd == ".uno:DiaMode":
+            controller.pending_impl = slide_view_impl
+        elif cmd == ".uno:NormalMultiPaneGUI":
+            controller.pending_impl = "com.sun.star.comp.sd.SdUnoDrawView"
+        elif controller.impl == slide_view_impl and cmd == ".uno:MovePageLast":
+            idx = pages.pages.index(controller.page)
+            pages.pages.append(pages.pages.pop(idx))
+
+    def _fake_pump(_ctx: Any, *, rounds: int = 1, force: bool = False) -> bool:
+        if ctrl.pending_impl is not None:
+            ctrl.impl = ctrl.pending_impl
+            ctrl.pending_impl = None
+        return True
+
+    bridge = DrawBridge(doc, ctx=object())
+    with (
+        patch("plugin.draw.bridge.execute_dispatch", side_effect=_fake_dispatch),
+        patch("plugin.draw.bridge.process_events_to_idle", side_effect=_fake_pump) as pump_mock,
+    ):
+        assert bridge.move_slide(0, 2) is True
+    assert pages.pages == [orig[1], orig[2], orig[0]]
+    assert ctrl.impl == "com.sun.star.comp.sd.SdUnoDrawView"
+    assert pump_mock.call_count == 2
+
+    # When a VCL drain owner is active, DiaMode is skipped so no unpumped view switch is queued.
+    dispatched.clear()
+    with (
+        async_drain_guard.drain_owner_scope("chat"),
+        patch("plugin.draw.bridge.execute_dispatch", side_effect=_fake_dispatch),
+        patch("plugin.draw.bridge.process_events_to_idle", side_effect=_fake_pump),
+    ):
+        assert bridge.move_slide(2, 0) is True
+    assert ".uno:DiaMode" not in dispatched
+    assert [p.Name for p in pages.pages] == ["A", "B", "C"]
+
+
+def test_move_slide_native_raises_rollback_error_when_wrong_slide_moved() -> None:
+    from plugin.draw.bridge import PageExchangeRollbackError
+
+    slide_view_impl = "com.sun.star.comp.sd.SdUnoSlideView"
+
+    class _SubCtrl:
+        def __init__(self, impl: str) -> None:
+            self._impl = impl
+
+        def getImplementationName(self) -> str:
+            return self._impl
+
+    class _WrongMoveController(_ViewController):
+        def __init__(self, page: _MovePage, impl: str) -> None:
+            super().__init__(page)
+            self.impl = impl
+
+        def getFrame(self) -> object:
+            return object()
+
+        def getPropertyValue(self, name: str) -> Any:
+            if name == "SubController":
+                return _SubCtrl(self.impl)
+            if name == "DrawViewMode":
+                return "DRAW"
+            if name == "IsMasterPageMode":
+                return False
+            raise AttributeError(name)
+
+    class _ImpressWrongMoveDoc(_ViewDoc):
+        def supportsService(self, name: str) -> bool:
+            return name in (IMPRESS_DOCUMENT_SERVICE, DRAW_DOCUMENT_SERVICE)
+
+    # Direct view: command moves index 1 instead of source (index 0); undo sees source still at 0.
+    pages = _named_deck("A", "B", "C", "D")
+    orig_active = pages.pages[3]
+    ctrl = _WrongMoveController(orig_active, "com.sun.star.comp.sd.SdUnoDrawView")
+    bridge = DrawBridge(_ImpressWrongMoveDoc(pages, ctrl), ctx=object())
+
+    def _move_wrong_slide(_ctx: Any, _controller: Any, cmd: str, _args: tuple[Any, ...] = ()) -> None:
+        if cmd == ".uno:MovePageDown":
+            pages.pages.insert(2, pages.pages.pop(1))
+
+    with (
+        patch("plugin.draw.bridge.execute_dispatch", side_effect=_move_wrong_slide),
+        pytest.raises(PageExchangeRollbackError, match="partially reordered"),
+    ):
+        bridge.move_slide(0, 1)
+    assert ctrl.page is orig_active
+
+    # DiaMode route: PageExchangeRollbackError must propagate instead of falling back, and view restores.
+    pages2 = _named_deck("A", "B", "C", "D")
+    orig_active2 = pages2.pages[3]
+    ctrl2 = _WrongMoveController(orig_active2, "com.sun.star.comp.sd.SdUnoDrawView")
+    bridge2 = DrawBridge(_ImpressWrongMoveDoc(pages2, ctrl2), ctx=object())
+
+    def _move_wrong_in_diamode(_ctx: Any, controller: _WrongMoveController, cmd: str, _args: tuple[Any, ...] = ()) -> None:
+        if cmd == ".uno:DiaMode":
+            controller.impl = slide_view_impl
+        elif cmd == ".uno:NormalMultiPaneGUI":
+            controller.impl = "com.sun.star.comp.sd.SdUnoDrawView"
+        elif controller.impl == slide_view_impl and cmd == ".uno:MovePageDown":
+            pages2.pages.insert(2, pages2.pages.pop(1))
+
+    with (
+        patch("plugin.draw.bridge.execute_dispatch", side_effect=_move_wrong_in_diamode),
+        pytest.raises(PageExchangeRollbackError, match="partially reordered"),
+    ):
+        bridge2.move_slide(0, 1)
+    assert ctrl2.impl == "com.sun.star.comp.sd.SdUnoDrawView"
+    assert ctrl2.page is orig_active2
