@@ -1896,6 +1896,19 @@ def test_infinite_timeout_leaves_the_runner_its_time_limit() -> None:
     assert ex.run("1 + 1").value == 2
 
 
+def _run_forked(target: typing.Callable[[], None], timeout: float = 30) -> int | None:
+    process = multiprocessing.get_context("fork").Process(target=target)
+    process.start()
+    try:
+        process.join(timeout)
+        exitcode = process.exitcode
+    finally:
+        if process.is_alive():
+            process.kill()
+            process.join(5)
+    return exitcode
+
+
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="No fork")
 @pytest.mark.filterwarnings("ignore:.*fork.*:DeprecationWarning")
 def test_forked_child_has_a_time_limit() -> None:
@@ -1911,10 +1924,37 @@ def test_forked_child_has_a_time_limit() -> None:
         except CodeTimeout:
             os._exit(7)
 
-    process = multiprocessing.get_context("fork").Process(target=child)
-    process.start()
-    process.join(30)
-    assert process.exitcode == 7
+    assert _run_forked(child) == 7
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="No fork")
+@pytest.mark.filterwarnings("ignore:.*fork.*:DeprecationWarning")
+def test_forked_child_resets_watchdog_lock_held_across_fork() -> None:
+    ex = Executor(timeout=60)
+    ex.run("1")
+    locked, release = threading.Event(), threading.Event()
+
+    def hold_condition() -> None:
+        with ex.runner._changed:
+            locked.set()
+            release.wait(30)
+
+    holder = threading.Thread(target=hold_condition)
+    holder.start()
+    try:
+        assert locked.wait(5)
+
+        def child() -> None:
+            ex.timeout = 0.1
+            try:
+                ex.run(_SPIN)
+            except CodeTimeout:
+                os._exit(7)
+
+        assert _run_forked(child, timeout=10) == 7
+    finally:
+        release.set()
+        holder.join(5)
 
 
 def test_drain_keeps_a_script_that_is_still_running(monkeypatch: pytest.MonkeyPatch) -> None:

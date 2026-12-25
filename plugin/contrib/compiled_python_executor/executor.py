@@ -20,12 +20,14 @@ import contextlib
 import dataclasses
 import functools
 import itertools
+import os
 import re
 import signal
 import sys
 import threading
 import time
 import warnings
+import weakref
 from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeoutError
@@ -103,6 +105,14 @@ class Runner:
         self._pending: tuple[Future[Any], float, ThreadPoolExecutor] | None = None
         # What ``drain`` calls once that script has ended.
         self._when_drained: Callable[[], Any] | None = None
+        _RUNNERS.add(weakref.ref(self, _RUNNERS.discard))
+
+    def _after_fork(self) -> None:
+        # The parent's watchdog thread does not survive fork() and may have held
+        # _changed or remained queued as a waiter on it.
+        self._changed = threading.Condition()
+        self._next_look = None
+        self._watchdog = None
 
     def begin(
         self,
@@ -171,16 +181,14 @@ class Runner:
         if it would look too late.
         """
         self._deadline = deadline
-        # A forked child inherits the slot but not the thread.
-        if self._watchdog is None or not self._watchdog.is_alive():
+        if self._watchdog is None:
             # The thread only waits and marks the run's time as up, so it touches no object of the host.
             watchdog = threading.Thread(target=self._watch, name="py-time-limit", daemon=True)  # nosemgrep: raw-uno-thread-ban
             watchdog.start()
             # Set after the start, which can fail: a slot holding a thread that never ran would leave every later run unwatched.
             self._watchdog = watchdog
         elif self._next_look is None or self._next_look > deadline:
-            # All, because in a forked child the parent's watchdog is still listed as the first waiter.
-            self._changed.notify_all()
+            self._changed.notify()
 
     def _watch(self) -> None:
         with self._changed:
@@ -307,6 +315,20 @@ class Runner:
         if when_drained is not None:
             when_drained()
         return False
+
+
+_RUNNERS: set[weakref.ref[Runner]] = set()
+
+
+def _reset_runners_after_fork() -> None:
+    for ref in list(_RUNNERS):
+        runner = ref()
+        if runner is not None:
+            runner._after_fork()
+
+
+if hasattr(os, "register_at_fork"):  # absent on Windows
+    os.register_at_fork(after_in_child=_reset_runners_after_fork)
 
 
 # ---------------------------------------------------------------------------
