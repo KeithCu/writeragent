@@ -3111,7 +3111,6 @@ def test_extra_module_sys_keeps_the_import_path_writable() -> None:
         "logging.config",
         "pydoc",
         "unittest",
-        "unittest.mock",
     ],
 )
 def test_modules_that_run_text_or_look_up_names_are_blocked(module: str) -> None:

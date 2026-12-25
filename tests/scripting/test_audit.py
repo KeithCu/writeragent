@@ -592,12 +592,16 @@ def test_threading_settrace_installed_by_a_library_is_refused(monkeypatch: pytes
     )
     try:
         res = sandbox_run(code)
+        later = sandbox_run(code.replace("_hooking_lib.install()\n", ""))
     finally:
         threading.settrace(old_thread_trace)
         sys.settrace(old_sys_trace)
         sys.modules.pop("_hooking_lib", None)
     assert res["status"] == "ok", res
     assert res["result"] == []
+    # The next run's window counts the hook as the host's, so its threads work.
+    assert later["status"] == "ok", later
+    assert later["result"] == [1]
     assert len(caught) == 1
     assert isinstance(caught[0].exc_value, PermissionError)
     assert "sys.settrace" in str(caught[0].exc_value)
