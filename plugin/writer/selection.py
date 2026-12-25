@@ -135,7 +135,12 @@ class SetSelection(ToolBase):
     ) -> dict[str, Any]:
         doc = ctx.doc
         found, err, mode = occurrence_range_or_error(
-            doc, search_str, raw_occurrence, case_sensitive=case_sensitive, subject="search_text"
+            doc,
+            search_str,
+            raw_occurrence,
+            case_sensitive=case_sensitive,
+            subject="search_text",
+            allow_index_fallback=True,
         )
         if found is None:
             assert err is not None

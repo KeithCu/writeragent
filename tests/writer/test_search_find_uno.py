@@ -252,3 +252,27 @@ def test_tools_skip_table_of_contents_and_error_when_only_in_index_uno(ctx: Any,
         tctx, target="search", old_content="Table of Contents", text="No", width_mm=80.0, height_mm=30.0, anchor_type=0
     )
     assert fr_toc["status"] == "error" and fr_toc.get("code") == "DOCUMENT_INDEX", fr_toc
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_comment_on_field_heading_counts_skipped_toc_row_once_uno(ctx: Any, doc: Any) -> None:
+    """A heading with a field resolved by the whole-paragraph pass counts its skipped TOC row once."""
+    reset_body(doc, ctx, "Budget plan ", "Body text.")
+    heading = body_paragraphs(doc.getText())[0]
+    heading.setPropertyValue("ParaStyleName", "Heading 1")
+    _insert_author_field(doc, doc.getText(), heading.getEnd(), "Ann Lee")
+
+    tctx = native_writer_tool_context(doc, ctx)
+    assert IndexesCreate().execute(tctx, kind="toc", target="beginning", create_from_outline=True)["status"] == "ok"
+
+    added = AddComment().execute(tctx, content="Check", search="Budget plan Ann Lee", occurrence=0, author="WA")
+    assert added["status"] == "ok", added
+    assert added.get("skipped_index_matches") == 1, added
+    assert "Skipped 1 match in a table of contents / index." in added["message"], added
+    annotations = list(iter_annotations(doc))
+    assert len(annotations) == 1 and enclosing_index(annotations[0].getAnchor()) is None
+
+    oor = AddComment().execute(tctx, content="Nope", search="Budget plan Ann Lee", occurrence=5, author="WA")
+    assert oor["status"] == "error" and oor.get("code") == "OCCURRENCE_OUT_OF_RANGE", oor
+    assert "skipped 1 match in a table of contents / index" in oor["message"], oor

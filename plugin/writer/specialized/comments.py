@@ -385,7 +385,7 @@ class CommentDelete(ToolWriterCommentBase):
         if err is not None:
             return err
 
-        other_replies = len(to_delete) - len(direct_ids) if author else 0
+        other_replies = len(to_delete) - len(direct_ids) if author and not comment_name else 0
         result: dict[str, Any] = {"status": "ok", "deleted": len(to_delete)}
         if other_replies:
             own = len(direct_ids)

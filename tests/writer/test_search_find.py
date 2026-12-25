@@ -572,14 +572,28 @@ def test_occurrence_and_first_range_skip_index_hits_and_error_when_only_in_index
         doc.findNext.side_effect = [body_hit, None]
         assert find_first_range(doc, "Budget plan") is body_hit
 
-        # 2. Every match is inside an index: error says so with DOCUMENT_INDEX.
+        # 2. Every match is inside an index: error says so with DOCUMENT_INDEX,
+        # mode keeps the deduplicated skip count, and allow_index_fallback selects it.
+        toc_text = MagicMock()
+        toc_text.compareRegionStarts.return_value = 0
+        toc_hit.getText.return_value = toc_text
         doc.findFirst.return_value = toc_hit
         doc.findNext.side_effect = None
         doc.findNext.return_value = None
-        found_idx, err_idx, _mode_idx = occurrence_range_or_error(doc, "Table of Contents", 0, subject="search")
-        assert found_idx is None and err_idx is not None
-        assert err_idx["code"] == "DOCUMENT_INDEX"
-        assert "table of contents / index" in err_idx["message"]
+        with patch("plugin.writer.search_find.uno_same", return_value=True):
+            found_idx, err_idx, mode_idx = occurrence_range_or_error(doc, "Table of Contents", 0, subject="search")
+            assert found_idx is None and err_idx is not None
+            assert err_idx["code"] == "DOCUMENT_INDEX"
+            assert "table of contents / index" in err_idx["message"]
+            assert "manual line break" in err_idx["message"]
+            assert mode_idx.skipped_index_matches == 1
 
-        with pytest.raises(MatchOnlyInIndex):
-            find_first_range(doc, "Table of Contents")
+            found_fb, err_fb, mode_fb = occurrence_range_or_error(
+                doc, "Table of Contents", 0, subject="search_text", allow_index_fallback=True
+            )
+            assert found_fb is toc_hit and err_fb is None
+            assert mode_fb.skipped_index_matches == 0
+
+            with pytest.raises(MatchOnlyInIndex) as exc_info:
+                find_first_range(doc, "Table of Contents")
+            assert exc_info.value.mode.skipped_index_matches == 1

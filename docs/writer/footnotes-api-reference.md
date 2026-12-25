@@ -107,7 +107,7 @@ Example of updating settings:
 settings = doc.getFootnoteSettings()
 settings.setPropertyValue("Prefix", "[")
 settings.setPropertyValue("Suffix", "]")
-settings.setPropertyValue("StartAt", 1)
+settings.setPropertyValue("StartAt", 0)  # 0-based offset: first note shows 1
 ```
 
 ## Exceptions and Edge Cases
