@@ -6,9 +6,13 @@
 
 from __future__ import annotations
 
+import copy
+import random
 from typing import Any
 from unittest.mock import patch
 
+from plugin.calc.address_utils import format_address
+from tests.edit_checks import calc, calc_actions as ca, impress_actions as ia
 from tests.edit_checks.core import Action, App, Call, Failure, PlantedFault, check_edits, classify_known_failures, run_with_fault
 
 
@@ -422,3 +426,129 @@ def test_classify_known_failures() -> None:
     assert len(xpass) == 1 and "XPASS" in xpass[0] and "two undo steps" in xpass[0]
     unexpected = classify_known_failures(["set a cell"], [Failure("save", "set a cell", "lost")], known)
     assert len(unexpected) == 1 and "set a cell [save]" in unexpected[0]
+
+
+def test_calc_and_impress_action_landed_and_dynamic_guards() -> None:
+    """Tightened Calc/Impress landed checks reject silent data loss, wrong styles/borders, and stale fixture assumptions."""
+    def rng() -> random.Random:
+        return random.Random(7)
+    v = calc.sample_calc_snapshot()
+
+    # sort_filtered rejects wiped Region column.
+    c_sf = ca.SORT_FILTERED.make(v, rng())
+    assert c_sf is not None
+    a_sf = copy.deepcopy(v)
+    sc = a_sf["by_sheet"]["Sales"]["cells"]
+    sc["G4"], sc["G6"] = sc["G6"], sc["G4"]
+    sc["F4"] = dict(sc["F4"], shown="LOST", formula="LOST", data="LOST")
+    assert not c_sf.landed(v, a_sf)
+
+    # insert_html rich text requires bold+italic runs; table requires exact offset cells.
+    c_rich = ca.INSERT_HTML_RICH.make(v, rng())
+    assert c_rich is not None
+    sh, addr = c_rich.args["cell"].split(".")
+    tok = c_rich.args["html"].split("<b>")[1].split("<")[0]
+    a_plain = copy.deepcopy(v)
+    a_plain["by_sheet"][sh]["cells"][addr] = dict(v["by_sheet"]["Sales"]["cells"]["F5"], shown=f"{tok} and italic")
+    assert not c_rich.landed(v, a_plain)
+
+    c_tbl = ca.INSERT_HTML_TABLE.make(v, rng())
+    assert c_tbl is not None
+    a_shuf = copy.deepcopy(v)
+    t_sh, t_orig = c_tbl.args["cell"].split(".")
+    t_tag = c_tbl.args["html"].split("<td>")[1].split("<")[0]
+    t_c, t_r = 9, 1
+    for (dc, dr), val in {(0, 1): "20", (1, 1): "10", (0, 2): "H2", (1, 2): t_tag}.items():
+        a_shuf["by_sheet"][t_sh]["cells"][format_address(t_c + dc, t_r + dr)] = dict(
+            v["by_sheet"]["Sales"]["cells"]["F5"], shown=val, data=val, formula=val
+        )
+    assert not c_tbl.landed(v, a_shuf)
+    assert t_orig == "J2"
+
+    # CF checks formula1/formula2 and inline style_look; pivot_create checks source and orientations; pivot_refresh checks shrunk output.
+    c_cf = ca.CF_ADD_VALUE.make(v, rng())
+    assert c_cf is not None
+    a_cf = copy.deepcopy(v)
+    a_cf["by_sheet"]["Sales"]["conditional"].append(
+        {"ranges": ["C2:C4"], "rules": [{"type": 0, "operator": 6, "formula1": "100", "formula2": "200", "style": "Good"}]}
+    )
+    assert not c_cf.landed(v, a_cf)
+
+    c_cfi = ca.CF_ADD_INLINE.make(v, rng())
+    assert c_cfi is not None
+    a_cfi = copy.deepcopy(v)
+    a_cfi["by_sheet"]["Sales"]["conditional"].append(
+        {"ranges": ["G4:G6"], "rules": [{"type": 0, "operator": 2, "formula1": "15", "formula2": "0", "style": ""}]}
+    )
+    assert not c_cfi.landed(v, a_cfi)
+
+    c_piv = ca.PIVOT_CREATE_PLAIN.make(v, rng())
+    assert c_piv is not None
+    a_piv = copy.deepcopy(v)
+    a_piv["by_sheet"]["Summary"]["pivots"].append(
+        {"name": "CostsPivot", "source": ("Sales", 0, 0, 0, 0), "output": ("Summary", 9, 9, 9, 9), "fields": [], "filter": []}
+    )
+    assert not c_piv.landed(v, a_piv)
+
+    c_ref = ca.PIVOT_REFRESH.make(v, rng())
+    assert c_ref is not None and not c_ref.landed(v, v)
+
+    # write_over_2000_cells checks interior cells, not just corners.
+    c_big = ca.WRITE_OVER_2000_CELLS.make(v, rng())
+    assert c_big is not None
+    a_big = copy.deepcopy(v)
+    rows = c_big.args["values"]
+    for r in range(105):
+        for col in range(20):
+            val = float(rows[r][col]) if (r, col) in ((0, 0), (104, 19)) else 0.0
+            a_big["by_sheet"]["Costs"]["cells"][format_address(col, 10 + r)] = dict(
+                v["by_sheet"]["Sales"]["cells"]["B2"], data=val, formula=str(int(val)), shown=str(int(val))
+            )
+    assert not c_big.landed(v, a_big)
+
+    # Dynamic expectations: delete_row_refused returns None when no formula references Costs row 3;
+    # delete_row_confirm checks shifted B4; set_autofit accepts already-fitted width; borders check color and all 4 cells.
+    no_sum = copy.deepcopy(v)
+    no_sum["by_sheet"].pop("Summary")
+    no_sum["sheets"] = [s for s in no_sum["sheets"] if s["name"] != "Summary"]
+    assert ca.DELETE_ROW_REFUSED.make(no_sum, rng()) is None
+
+    with_b4 = copy.deepcopy(v)
+    with_b4["by_sheet"]["Costs"]["cells"]["B4"] = dict(v["by_sheet"]["Costs"]["cells"]["B3"], data=60.0, formula="60", shown="60")
+    c_del = ca.DELETE_ROW_CONFIRM.make(with_b4, rng())
+    assert c_del is not None
+    a_del = copy.deepcopy(with_b4)
+    a_del["by_sheet"]["Costs"]["cells"]["B3"] = a_del["by_sheet"]["Costs"]["cells"].pop("B4")
+    assert c_del.landed(with_b4, a_del)
+
+    c_af = ca.SET_AUTOFIT.make(v, rng())
+    assert c_af is not None and c_af.landed(v, v)
+
+    c_bo = ca.SET_BORDERS_OUTLINE.make(v, rng())
+    assert c_bo is not None
+    a_bo = copy.deepcopy(v)
+    wrong_k, zero = (49, 0x123456), (0, 0)
+    a_bo["by_sheet"]["Costs"]["cells"]["A2"]["look"]["borders"] = (wrong_k, zero, wrong_k, zero)
+    a_bo["by_sheet"]["Costs"]["cells"]["B3"]["look"]["borders"] = (zero, wrong_k, zero, wrong_k)
+    assert not c_bo.landed(v, a_bo)
+
+    # write_block_with_blanks catches lost look on occupied A3:B3.
+    c_blk = ca.WRITE_BLOCK_WITH_BLANKS.make(v, rng())
+    assert c_blk is not None
+    a_blk = copy.deepcopy(v)
+    a_blk["by_sheet"]["Costs"]["cells"]["A3"]["look"]["CharWeight"] = 150.0
+    assert calc.calc_differences(v, a_blk, c_blk.allowed) != []
+
+    # ppt_master_template_fill and ppt_master_native_enhance isolate plan paths across seeds.
+    imp_snap: dict[str, Any] = {
+        "slide_count": 1,
+        "current_slide": 0,
+        "masters": [{"name": "Default", "used_by": [0], "shapes": []}],
+        "slides": [{"name": "S1", "layout": 0, "visible": True, "master": 0, "notes": "n", "comments": [], "shapes": [], "transition": {"Effect": "DISSOLVE"}, "header_footer": {}}],
+    }
+    p1 = ia.PPT_MASTER_TEMPLATE_FILL.make(imp_snap, random.Random(1))
+    p2 = ia.PPT_MASTER_TEMPLATE_FILL.make(imp_snap, random.Random(2))
+    assert p1 is not None and p2 is not None and p1.args["fill_plan_path"] != p2.args["fill_plan_path"]
+    e1 = ia.PPT_MASTER_NATIVE_ENHANCE.make(imp_snap, random.Random(1))
+    e2 = ia.PPT_MASTER_NATIVE_ENHANCE.make(imp_snap, random.Random(2))
+    assert e1 is not None and e2 is not None and e1.args["project_path"] != e2.args["project_path"]

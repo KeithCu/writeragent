@@ -33,44 +33,23 @@ from tests.edit_checks.calc import (
     calc_save_differences,
     calc_snapshot,
 )
-from tests.edit_checks.calc_actions import CALC_EXTRA_ACTIONS, CALC_LEFT_OUT
+from tests.edit_checks.calc_actions import (
+    CALC_EXTRA_ACTIONS,
+    CALC_KNOWN_FAILURES as KNOWN_FAILURES,
+    CALC_SETUP_BEFORE as _SETUP_BEFORE,
+)
 from tests.edit_checks.calc_faults import PLANTED_FAULTS
 from tests.edit_checks.core import Action, CheckName, Failure, check_edits, classify_known_failures, run_with_fault
 from tests.testing_utils import reset_native_doc
 
-# Known product failures keyed by (action, check) -> one-line reason.
-# Any listed entry that starts passing fails the suite until removed.
-KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
-    ("write_text_007", "undo"): "write_range of '007 leaves text format '@' on the cell after undo",
-    ("write_over_2000_cells", "undo"): "write_range over 2,000 cells uses setDataArray, whose undo does not clear previously-empty cells",
-    ("write_formatted_strings", "undo"): "write_range of '1,234'/'50%' over formatted cells leaves '@' number format after undo",
-    ("replace_all_sheets", "undo"): "replace_cells all_sheets records one undo step per sheet instead of one compound step",
-    ("insert_html_other_sheet", "neighbours"): "insert_html selects the target cell on another sheet and leaves active_sheet changed",
-    ("insert_html_table", "save"): "insert_html table cells have empty CharFontName open while .ods reloads Liberation Sans",
-    ("set_borders_all", "undo"): "set_style border_mode='all' does not restore cleared borders on undo",
-    ("set_borders_all", "save"): "set_style border width 49 quantizes to 26 (thin) on .xlsx export/reload",
-    ("set_borders_outline", "undo"): "set_style border_mode='outline' does not restore cleared borders on undo",
-    ("set_borders_inner", "undo"): "set_style border_mode='inner' does not restore cleared borders on undo",
-    ("set_borders_none", "undo"): "set_style border_mode='none' does not restore removed borders on undo",
-    ("cf_add_partial_overlap", "undo"): "conditional_formatting_add on part of an older rule's range leaves the split range on undo",
-    ("cf_remove_one", "undo"): "conditional_formatting_remove by rule_index clears the conditional format entry on undo",
-    ("cf_remove_all", "undo"): "conditional_formatting_remove clear-all records no undo step",
-    ("delete_row_refused", "refused"): "delete_structure held-back rollback on another sheet leaves active_sheet switched",
-    ("name_edit_rename", "neighbours"): "named_range_edit rename does not update formulas referencing the renamed name",
-    ("pivot_create_plain", "save"): "pivot_table_create data field name reloads as 'Sum - <field>' in .xlsx",
-    ("pivot_create_page_fields", "save"): "pivot_table_create page_filters are dropped on .xlsx export/reload",
-    ("pivot_refresh", "undo"): "pivot_table_refresh records no undo step",
-    ("comment_edit", "undo"): "cell_comment_add updating an existing comment via setString records no undo step",
-    ("sheet_copy", "neighbours"): "sheet_copy shifts relative sheet refs, so Costs.C1 =Sales.E1 becomes =Summary.E1",
-    ("sheet_copy", "undo"): "sheet_copy records two undo steps ('Rename Sheet', 'Copy Sheet')",
-    ("sheet_delete", "undo"): "sheet_delete undo restores the sheet without its pivot table",
-}
-
 _SEED = 7
 _BASELINE_CACHE: dict[int, tuple[dict[str, Any], dict[str, list[str]]]] = {}
 
-# Every starter action plus one or more representative new actions per tool run .ods/.xlsx save/reopen;
-# repetitive property variants still check landed, neighbours, undo, and refused within the 2-minute budget.
+# Every starter action plus 10 representative extra actions run .ods/.xlsx save/reopen in CI to
+# stay under two minutes; the remaining 61 extra actions (including cell_comment_delete,
+# conditional_formatting_remove, evaluate_formula, named_range_create_from_titles, named_range_delete,
+# pivot_table_delete, pivot_table_refresh, sheet_protect, and sheet_switch) leave save checks to
+# tests/edit_checks/runner.py while still checking landed, neighbours, undo, and refused here.
 _CALC_SAVE_ACTIONS = frozenset({
     *(a.name for a in CALC_ACTIONS),
     "write_dynamic_array_sort",
@@ -85,21 +64,9 @@ _CALC_SAVE_ACTIONS = frozenset({
     "pivot_create_page_fields",
 })
 
-# Precondition tool calls for actions whose target does not exist on the untouched basic workbook.
-_SETUP_BEFORE: dict[str, tuple[tuple[str, dict[str, Any]], ...]] = {
-    "write_formatted_strings": (
-        ("set_style", {"range": ["Sales.E2"], "number_format": "#,##0"}),
-        ("set_style", {"range": ["Sales.E3"], "number_format": "0%"}),
-    ),
-    "set_borders_none": (("set_style", {"range": ["Costs.A2:B3"], "border_mode": "all"}),),
-    "cf_remove_one": (
-        ("conditional_formatting_add", {"range": ["Sales.B2:B4"], "operator": "LESS", "formula1": "2", "style": "Bad"}),
-    ),
-    "sheet_unhide": (("sheet_hide", {"sheet": "Costs", "visible": False}),),
-    "sheet_unprotect": (("sheet_protect", {"sheet": "Costs", "protect": True}),),
-    "sheet_switch_back": (("sheet_switch", {"sheet": "Costs"}),),
-    "name_edit_rename": (("write_range", {"range": ["Sales.E2"], "values": "=SUM(QtyBlock)"}),),
-}
+_COSTS_BORDER_LINES = tuple(
+    f"by_sheet.Costs.cells.{addr}.look.borders[" for addr in ("A2", "B2", "A3", "B3")
+)
 
 # Start of every diagnostic line each known failure may report.
 _KNOWN_FAILURE_LINES: dict[tuple[str, CheckName], tuple[str, ...]] = {
@@ -108,17 +75,18 @@ _KNOWN_FAILURE_LINES: dict[tuple[str, CheckName], tuple[str, ...]] = {
     ("write_formatted_strings", "undo"): ("by_sheet.Sales.cells.E2.look.number_format:", "by_sheet.Sales.cells.E3.look.number_format:"),
     ("replace_all_sheets", "undo"): ("expected 1 undo step, got 3 (",),
     ("insert_html_other_sheet", "neighbours"): ("active_sheet: 'Sales' -> 'Costs'",),
-    ("insert_html_table", "save"): (
-        "[.ods] by_sheet.Sales.cells.J",
-        "[.ods] by_sheet.Sales.cells.K",
-        "[.xlsx] by_sheet.Sales.cells.J",
-        "[.xlsx] by_sheet.Sales.cells.K",
+    ("insert_html_table", "save"): tuple(
+        f"[{fmt}] by_sheet.Sales.cells.{addr}.look.CharFontName:"
+        for fmt in (".ods", ".xlsx")
+        for addr in ("J3", "K3", "J4", "K4")
     ),
-    ("set_borders_all", "undo"): ("by_sheet.Costs.cells.",),
-    ("set_borders_all", "save"): ("[.xlsx] by_sheet.Costs.cells.",),
-    ("set_borders_outline", "undo"): ("by_sheet.Costs.cells.",),
-    ("set_borders_inner", "undo"): ("by_sheet.Costs.cells.",),
-    ("set_borders_none", "undo"): ("by_sheet.Costs.cells.",),
+    ("set_borders_all", "undo"): _COSTS_BORDER_LINES,
+    ("set_borders_all", "save"): tuple(
+        f"[.xlsx] by_sheet.Costs.cells.{addr}.look.borders[" for addr in ("A2", "B2", "A3", "B3")
+    ),
+    ("set_borders_outline", "undo"): _COSTS_BORDER_LINES,
+    ("set_borders_inner", "undo"): _COSTS_BORDER_LINES,
+    ("set_borders_none", "undo"): _COSTS_BORDER_LINES,
     ("cf_add_partial_overlap", "undo"): ("by_sheet.Sales.conditional",),
     ("cf_remove_one", "undo"): ("by_sheet.Sales.conditional",),
     ("cf_remove_all", "undo"): ("undo list is empty after edit",),
@@ -249,7 +217,6 @@ def test_calc_starter_actions_uno(ctx: Any) -> None:
 @native_test(timeout=180)
 def test_calc_extra_actions_uno(ctx: Any) -> None:
     """Each additional Calc action runs once on the basic workbook and passes or stands in KNOWN_FAILURES."""
-    assert isinstance(CALC_LEFT_OUT, dict)
     cached = _BASELINE_CACHE.get(id(ctx))
     with TestingFactory.native_doc(ctx, doc_type="calc", hidden=False) as doc:
         baseline = _ensure_baseline(

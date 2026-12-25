@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from plugin.draw.layouts import LAYOUT_TABLE, layout_id
-from tests.edit_checks.core import Action, Call
+from tests.edit_checks.core import SAMPLE_TEXTS, Action, Call
 from tests.edit_checks.impress import (
     DRAW_ACTIONS,
     IMPRESS_ACTIONS,
@@ -165,7 +165,7 @@ def _make_design_apply(view: ImpressSnap, rng: random.Random) -> Call[ImpressSna
 
     return Call(
         args={"design": design_id},
-        allowed=ImpressAllowed(master_op="design"),
+        allowed=ImpressAllowed(master_op="design", master_name=title),
         landed=landed,
     )
 
@@ -188,7 +188,7 @@ def _make_design_apply_twice(view: ImpressSnap, _rng: random.Random) -> Call[Imp
 
             return Call(
                 args={"design": design_id},
-                allowed=ImpressAllowed(master_op="design"),
+                allowed=ImpressAllowed(master_op="design", master_name=title),
                 landed=landed,
             )
     return None
@@ -203,7 +203,7 @@ def _make_slide_set_notes_append(view: ImpressSnap, rng: random.Random) -> Call[
     for idx, slide in enumerate(view["slides"]):
         existing = slide.get("notes") or ""
         if existing.strip():
-            extra = f"Appended line {rng.randrange(100, 999)}."
+            extra = f"{rng.choice(SAMPLE_TEXTS)} [{rng.randrange(100, 999)}]"
             sep = "" if existing.endswith("\n") else "\n"
             expected = existing + sep + extra
             return Call(
@@ -315,11 +315,11 @@ def _make_slide_set_master_hf(view: ImpressSnap, rng: random.Random) -> Call[Imp
     if footer_shp is None:
         return None
     new_vis = not bool(footer_shp.get("visible", True))
-    text = f"Master Footer {rng.randrange(10, 99)}"
+    text = f"{rng.choice(SAMPLE_TEXTS).splitlines()[0]} {rng.randrange(10, 99)}"
 
     def landed(_b: ImpressSnap, after: ImpressSnap) -> bool:
         shp = next((s for s in after["masters"][m_idx]["shapes"] if s["type"] == "FooterShape"), None)
-        return shp is not None and shp.get("visible") is new_vis
+        return shp is not None and shp.get("visible") is new_vis and shp.get("text") == text.strip()
 
     return Call(
         args={"page": 0, "is_master_page": True, "footer": text, "footer_visible": new_vis},
@@ -337,14 +337,15 @@ def _make_placeholder_set_by_index(view: ImpressSnap, rng: random.Random) -> Cal
     for s_idx, slide in enumerate(view["slides"]):
         for sh_idx, shp in enumerate(slide["shapes"]):
             if shp["placeholder"] is not None and "page_index" in shp:
-                new_text = f"Indexed placeholder {rng.randrange(100, 999)}"
+                new_text = f"{rng.choice(SAMPLE_TEXTS)} [{rng.randrange(100, 999)}]"
                 return Call(
                     args={"page": s_idx, "index": shp["page_index"], "text": new_text},
                     allowed=ImpressAllowed(
                         slide_index=s_idx,
                         shape_op="edit",
                         shape_index=sh_idx,
-                        shape_fields=frozenset({"text", "placeholder"}),
+                        # Impress auto-grow placeholders resize and re-center vertically for multi-line or long text.
+                        shape_fields=frozenset({"text", "placeholder", "pos", "size"}),
                     ),
                     landed=lambda _b, after: (
                         shape_plain_text(after["slides"][s_idx]["shapes"][sh_idx]) == new_text
@@ -360,32 +361,50 @@ def _make_placeholder_set_by_index(view: ImpressSnap, rng: random.Random) -> Cal
 def _make_ppt_master_template_fill(view: ImpressSnap, rng: random.Random) -> Call[ImpressSnap, ImpressAllowed] | None:
     if not is_impress_snap(view):
         return None
-    plan_path = _ppt_master_fixture_dir() / "fill_plan.json"
+    # apply_ppt_master_template_fill accepts only a JSON file path; key the filename by the drawn
+    # token so calling make() across seeds never overwrites an earlier Call's plan file.
+    token = rng.randrange(1000, 9999)
+    title = f"{rng.choice(SAMPLE_TEXTS).splitlines()[0]} {token}"
+    plan_path = _ppt_master_fixture_dir() / f"fill_plan_{token}.json"
     plan_path.write_text(
-        json.dumps({"slides": [{"replacements": {"title": f"Template {rng.randrange(10, 99)}"}}]}),
+        json.dumps({"slides": [{"replacements": {"title": title}}]}),
         encoding="utf-8",
     )
+
+    def landed(before: ImpressSnap, after: ImpressSnap) -> bool:
+        if len(after["slides"]) != len(before["slides"]) + 1:
+            return False
+        return any(title in shape_plain_text(s) for s in after["slides"][0]["shapes"])
+
     return Call(
         args={"fill_plan_path": str(plan_path)},
         allowed=ImpressAllowed(deck_op="add", slide_index=0, current_slide=True),
-        landed=lambda before, after: len(after["slides"]) == len(before["slides"]) + 1,
+        landed=landed,
     )
 
 
 def _make_ppt_master_native_enhance(view: ImpressSnap, rng: random.Random) -> Call[ImpressSnap, ImpressAllowed] | None:
     if not is_impress_snap(view):
         return None
-    proj_dir = _ppt_master_fixture_dir() / "enhance_proj"
+    # apply_ppt_master_native_enhance reads enhancement_plan.json from a project directory; key the
+    # folder by the drawn token so calls from different seeds stay isolated on disk.
+    token = rng.randrange(1000, 9999)
+    proj_dir = _ppt_master_fixture_dir() / f"enhance_proj_{token}"
     proj_dir.mkdir(exist_ok=True)
-    new_notes = f"Enhanced notes {rng.randrange(100, 999)}."
+    new_notes = f"{rng.choice(SAMPLE_TEXTS)} [{token}]"
+    cur_effect = view["slides"][0]["transition"]["Effect"]
+    trans_type, expected_effect = (1, "FADE_FROM_LEFT") if cur_effect != "FADE_FROM_LEFT" else (2, "FADE_FROM_TOP")
     (proj_dir / "enhancement_plan.json").write_text(
-        json.dumps({"slides": [{"slide_index": 0, "notes": new_notes}]}),
+        json.dumps({"slides": [{"slide_index": 0, "notes": new_notes, "transition": {"type": trans_type}}]}),
         encoding="utf-8",
     )
     return Call(
         args={"project_path": str(proj_dir)},
-        allowed=ImpressAllowed(slide_index=0, slide_fields=frozenset({"notes"})),
-        landed=lambda _b, after: after["slides"][0]["notes"] == new_notes,
+        allowed=ImpressAllowed(slide_index=0, slide_fields=frozenset({"notes", "transition"})),
+        landed=lambda _b, after: (
+            after["slides"][0]["notes"] == new_notes
+            and after["slides"][0]["transition"]["Effect"] == expected_effect
+        ),
     )
 
 

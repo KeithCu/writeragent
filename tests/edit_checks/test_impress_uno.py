@@ -48,7 +48,7 @@ from tests.edit_checks.impress_actions import (
     ALL_DRAW_ACTIONS,
     ALL_IMPRESS_ACTIONS,
     IMPRESS_EXTRA_ACTIONS,
-    IMPRESS_LEFT_OUT,
+    PPT_MASTER_TEMPLATE_FILL,
     SLIDE_ADD_LAYOUT_ACTIONS,
     SLIDE_ADD_START,
 )
@@ -133,6 +133,7 @@ IMPRESS_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("slide_hide_footer", "undo"): "slide_set_header_footer sets slide footer properties without recording an undo step",
     ("slide_set_date_time", "undo"): "slide_set_header_footer sets slide date/time properties without recording an undo step",
     ("slide_set_master_hf", "undo"): "slide_set_header_footer on master updates placeholder visibility without recording an undo step",
+    ("ppt_master_template_fill", "landed"): "apply_ppt_master_template_fill inserts a blank layout-20 slide so title replacement is skipped",
     ("ppt_master_template_fill", "undo"): "apply_ppt_master_template_fill leaves 7 undo steps instead of one compound step",
     ("ppt_master_template_fill", "save"): "apply_ppt_master_template_fill creates layout 20 open while .odp reloads layout 0",
     ("ppt_master_native_enhance", "undo"): "apply_ppt_master_native_enhance writes NotesShape text without recording an undo step",
@@ -364,7 +365,6 @@ def test_impress_actions_uno(ctx: Any) -> None:
 @native_test(timeout=120)
 def test_impress_extra_actions_uno(ctx: Any) -> None:
     """All additional Impress edits pass every check (modulo IMPRESS_KNOWN_FAILURES) on the basic document."""
-    assert "export_presentation_project" in IMPRESS_LEFT_OUT
     cached = _IMPRESS_CACHE.get(id(ctx))
     cached_base = None if cached is None else (cached[0], cached[1])
     with guard_page_comment_mutations(ctx), open_draw_doc(ctx, "impress") as doc:
@@ -896,15 +896,26 @@ def test_impress_allowances_save_jitter_and_action_guards_uno(ctx: Any) -> None:
     designed["masters"].append({"name": "Vivid", "used_by": [0, 1], "shapes": []})
     designed["slides"][0]["master"] = 2
     designed["slides"][1]["master"] = 2
-    assert impress_differences(m_snap, designed, ImpressAllowed(master_op="design")) == []
+    assert impress_differences(m_snap, designed, ImpressAllowed(master_op="design", master_name="Vivid")) == []
+    designed_wiped_other = copy.deepcopy(designed)
+    designed_wiped_other["masters"][0]["shapes"] = []
+    assert impress_differences(m_snap, designed_wiped_other, ImpressAllowed(master_op="design", master_name="Vivid")) != []
     designed_bad = copy.deepcopy(designed)
     designed_bad["slides"][1]["notes"] = "Corrupted"
-    assert impress_differences(m_snap, designed_bad, ImpressAllowed(master_op="design")) != []
+    assert impress_differences(m_snap, designed_bad, ImpressAllowed(master_op="design", master_name="Vivid")) != []
 
     hf_edited = copy.deepcopy(m_snap)
     hf_edited["masters"][0]["shapes"][0]["visible"] = False
+    hf_edited["masters"][0]["shapes"][0]["text"] = "Deck Footer"
     assert impress_differences(m_snap, hf_edited, ImpressAllowed(master_op="edit_hf", master_index=0)) == []
     assert impress_differences(m_snap, hf_edited, ImpressAllowed(master_op="edit_hf", master_index=1)) != []
+
+    tfill_call = PPT_MASTER_TEMPLATE_FILL.make(m_snap, rng)
+    assert tfill_call is not None
+    empty_added = copy.deepcopy(m_snap)
+    empty_added["slides"].insert(0, _pure_slide("", layout=20))
+    empty_added["slide_count"] = len(empty_added["slides"])
+    assert not tfill_call.landed(m_snap, empty_added)
 
     c_start = SLIDE_ADD_START.make(m_snap, rng)
     assert c_start is not None

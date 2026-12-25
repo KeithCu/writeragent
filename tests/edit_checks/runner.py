@@ -14,7 +14,8 @@ from dataclasses import dataclass, field
 from typing import Any, Generic
 
 from plugin.tests.testing_utils import TestingFactory
-from tests.edit_checks.calc import CALC_ACTIONS, CALC_APP, build_basic_document, sample_calc_snapshot
+from tests.edit_checks.calc import CALC_APP, build_basic_document, sample_calc_snapshot
+from tests.edit_checks.calc_actions import ALL_CALC_ACTIONS, CALC_KNOWN_FAILURES, CALC_SETUP_BEFORE
 from tests.edit_checks.core import Action, AllowT, App, CheckName, Failure, SnapT, check_edits, classify_known_failures
 from tests.edit_checks.generic_faults import (
     GENERIC_FAULTS,
@@ -34,13 +35,6 @@ from tests.testing_utils import reset_native_doc
 
 DEFAULT_SEED = 7
 
-_CALC_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
-    ("write_text_007", "undo"): "write_range of '007 leaves text format '@' on the cell after undo",
-    ("sheet_copy", "neighbours"): "sheet_copy shifts relative sheet refs, so Costs.C1 =Sales.E1 becomes =Summary.E1",
-    ("sheet_copy", "undo"): "sheet_copy records two undo steps ('Rename Sheet', 'Copy Sheet')",
-    ("sheet_delete", "undo"): "sheet_delete undo restores the sheet without its pivot table",
-}
-
 
 @dataclass(frozen=True)
 class AppSuite(Generic[SnapT, AllowT]):
@@ -52,6 +46,7 @@ class AppSuite(Generic[SnapT, AllowT]):
     make_preparer: Callable[[Any, Any], Callable[[], None]]
     sample_snapshot: Callable[[], SnapT]
     known_failures: Mapping[tuple[str, CheckName], str] = field(default_factory=dict)
+    setup_before: Mapping[str, Sequence[tuple[str, dict[str, Any]]]] = field(default_factory=dict)
 
 
 def _make_calc_preparer(ctx: Any, doc: Any) -> Callable[[], None]:
@@ -76,16 +71,32 @@ def registered_suites() -> tuple[AppSuite[Any, Any], ...]:
         AppSuite(
             doc_type="calc",
             app=CALC_APP,
-            actions=CALC_ACTIONS,
+            actions=ALL_CALC_ACTIONS,
             make_preparer=_make_calc_preparer,
             sample_snapshot=sample_calc_snapshot,
-            known_failures=_CALC_KNOWN_FAILURES,
+            known_failures=CALC_KNOWN_FAILURES,
+            setup_before=CALC_SETUP_BEFORE,
         ),
     )
 
 
 def _default_doc_opener(ctx: Any, doc_type: str) -> AbstractContextManager[Any]:
-    return TestingFactory.native_doc(ctx, doc_type=doc_type)
+    # Calc sheet/filter undo returns early without a view (ScUndoInsertTab::Undo in
+    # sc/source/ui/undo/undotab.cxx and ScUndoQuery::Undo in sc/source/ui/undo/undodat.cxx).
+    return TestingFactory.native_doc(ctx, doc_type=doc_type, hidden=(doc_type != "calc"))
+
+
+def _apply_setup(
+    ctx: Any,
+    doc: Any,
+    doc_type: str,
+    action_name: str,
+    setup_calls: Sequence[tuple[str, dict[str, Any]]],
+) -> None:
+    for tool_name, tool_args in setup_calls:
+        res = TestingFactory.execute_tool(doc, ctx, tool_name, tool_args, doc_type=doc_type)
+        assert res.get("status") == "ok", f"setup {tool_name} for {action_name} failed: {res}"
+    doc.getUndoManager().clear()
 
 
 def _needs_doc_rebuild(doc: Any, app: App[Any, Any], base_open: Any, failures: Sequence[Failure]) -> bool:
@@ -105,22 +116,28 @@ def run_clean_action(
     prepare: Callable[[], None],
     needs_rebuild: bool,
     check_save: bool = True,
+    setup_calls: Sequence[tuple[str, dict[str, Any]]] = (),
 ) -> tuple[list[Failure], bool]:
     """Prepare *doc*, run *action* cleanly through :func:`check_edits`, and report whether *doc* needs rebuilding."""
     if needs_rebuild:
         prepare()
     else:
         doc.getUndoManager().clear()
+    if setup_calls:
+        _apply_setup(ctx, doc, app.doc_type, action.name, setup_calls)
+        effective_saved = None
+    else:
+        effective_saved = initial_saved
     failures = check_edits(
         ctx,
         doc,
         app,
         [action],
         seed=seed,
-        initial_saved=initial_saved,
+        initial_saved=effective_saved,
         check_save=check_save,
     )
-    return failures, _needs_doc_rebuild(doc, app, base_open, failures)
+    return failures, bool(setup_calls) or _needs_doc_rebuild(doc, app, base_open, failures)
 
 
 def run_fault_step(
@@ -136,12 +153,18 @@ def run_fault_step(
     prepare: Callable[[], None],
     needs_rebuild: bool,
     baseline_failed: frozenset[CheckName] = frozenset(),
+    setup_calls: Sequence[tuple[str, dict[str, Any]]] = (),
 ) -> tuple[FaultOutcome, bool]:
     """Prepare *doc*, run *action* with *fault* injected, and report whether *doc* needs rebuilding afterwards."""
     if needs_rebuild:
         prepare()
     else:
         doc.getUndoManager().clear()
+    if setup_calls:
+        _apply_setup(ctx, doc, app.doc_type, action.name, setup_calls)
+        effective_saved = None
+    else:
+        effective_saved = initial_saved
     outcome = run_generic_fault(
         ctx,
         doc,
@@ -149,10 +172,10 @@ def run_fault_step(
         action,
         fault,
         seed=seed,
-        initial_saved=initial_saved,
+        initial_saved=effective_saved,
         baseline_failed=baseline_failed,
     )
-    return outcome, _needs_doc_rebuild(doc, app, base_open, outcome.failures)
+    return outcome, bool(setup_calls) or _needs_doc_rebuild(doc, app, base_open, outcome.failures)
 
 
 def run_fault_matrix(
@@ -179,6 +202,7 @@ def run_fault_matrix(
             needs_rebuild = False
 
             for action in selected:
+                setup_calls = suite.setup_before.get(action.name, ())
                 clean_failures, needs_rebuild = run_clean_action(
                     ctx,
                     doc,
@@ -190,6 +214,7 @@ def run_fault_matrix(
                     prepare=prepare,
                     needs_rebuild=needs_rebuild,
                     check_save=need_save,
+                    setup_calls=setup_calls,
                 )
                 baseline_failed = frozenset(f.check for f in clean_failures)
 
@@ -206,6 +231,7 @@ def run_fault_matrix(
                         prepare=prepare,
                         needs_rebuild=needs_rebuild,
                         baseline_failed=baseline_failed,
+                        setup_calls=setup_calls,
                     )
                     outcomes.append(outcome)
     return outcomes
@@ -245,6 +271,7 @@ def run_clean_checks(
                     base_open=base_open,
                     prepare=prepare,
                     needs_rebuild=needs_rebuild,
+                    setup_calls=suite.setup_before.get(action.name, ()),
                 )
                 all_failures.extend(act_failures)
             problems_by_app[suite.doc_type] = classify_known_failures(ran_names, all_failures, suite.known_failures)

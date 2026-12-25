@@ -27,19 +27,17 @@ from tests.edit_checks.calc import (
     empty_cell,
     filter_header_is_region,
     merged_addrs,
+    occupied_addrs,
     qualify,
     row_signature,
     sales_data,
     text_cells,
     value_cells,
 )
-from tests.edit_checks.core import Action, Call
-
-# Calc tools or edit variants intentionally left out of the edit-check pool (name -> reason).
-CALC_LEFT_OUT: dict[str, str] = {}
+from tests.edit_checks.core import SAMPLE_TEXTS, Action, Call, CheckName
 
 _COLORS = ("#CC3300", "#1A5FB4", "#26A269", "#E5A50A", "#613583", "#000000")
-_FONT_SIZES = (8.0, 12.0, 24.0)
+_FONT_SIZES = (2.0, 12.0, 96.0)
 _COL_WIDTHS_MM = (12.0, 32.0, 65.0)
 _ROW_HEIGHTS_MM = (6.0, 12.0, 28.0)
 _DURATIONS = (
@@ -47,6 +45,13 @@ _DURATIONS = (
     ("PT0H45M", 0.75 / 24.0),
     ("PT30H", 30.0 / 24.0),
 )
+_REF_TOKEN_RE = re.compile(
+    r"(?:(?P<sheet>\$?(?:'(?:[^']|'')+'|[A-Za-z_][A-Za-z0-9_]*))\s*[.!])?"
+    r"\$?[A-Za-z]{1,3}\$?(?P<r1>[1-9][0-9]{0,6})"
+    r"(?::(?:(?:'(?:[^']|'')+'|[A-Za-z_][A-Za-z0-9_]*)\s*[.!])?\$?[A-Za-z]{1,3}\$?(?P<r2>[1-9][0-9]{0,6}))?"
+    r"(?![A-Za-z0-9_(])"
+)
+_QUOTED_STR_RE = re.compile(r'"(?:""|[^"])*"')
 
 
 def _hex_to_rgb(hex_color: str) -> int:
@@ -61,11 +66,48 @@ def _rect_keys(sheet: str, sc: int, sr: int, ec: int, er: int) -> frozenset[tupl
     return frozenset((sheet, addr) for addr in _rect_addrs(sc, sr, ec, er))
 
 
+def _block_values_match(cells: dict[str, Any], sc: int, sr: int, values: list[list[Any]]) -> bool:
+    for r_off, row_vals in enumerate(values):
+        for c_off, expected in enumerate(row_vals):
+            got = cells.get(format_address(sc + c_off, sr + r_off), {})
+            if isinstance(expected, (int, float)):
+                if got.get("data") != float(expected):
+                    return False
+            elif got.get("shown") != str(expected):
+                return False
+    return True
+
+
+def _formula_references_row(view: CalcSnap, target_sheet: str, row_idx: int) -> bool:
+    """True when any formula cell in *view* references *target_sheet* at 0-based *row_idx*."""
+    target_row_1 = row_idx + 1
+    for sheet_name, body in view["by_sheet"].items():
+        for cell in body["cells"].values():
+            if cell["type"] != "FORMULA":
+                continue
+            cleaned = _QUOTED_STR_RE.sub("", str(cell["formula"]))
+            for match in _REF_TOKEN_RE.finditer(cleaned):
+                raw_sheet = match.group("sheet")
+                if raw_sheet:
+                    ref_sheet = raw_sheet.lstrip("$")
+                    if ref_sheet.startswith("'") and ref_sheet.endswith("'"):
+                        ref_sheet = ref_sheet[1:-1].replace("''", "'")
+                else:
+                    ref_sheet = sheet_name
+                if ref_sheet != target_sheet:
+                    continue
+                r1 = int(match.group("r1"))
+                r2 = int(match.group("r2")) if match.group("r2") else r1
+                if min(r1, r2) <= target_row_1 <= max(r1, r2):
+                    return True
+    return False
+
+
 def _cell_range_free(view: CalcSnap, sheet: str, sc: int, sr: int, ec: int, er: int) -> bool:
     body = view["by_sheet"].get(sheet)
     if body is None:
         return False
-    occupied = set(body["cells"]) | merged_addrs(body["merges"])
+    occupied = occupied_addrs(body)
     return all(addr not in occupied for addr in _rect_addrs(sc, sr, ec, er))
 
 
@@ -83,7 +125,7 @@ def _find_free_block(
     body = view["by_sheet"].get(sheet)
     if body is None:
         return None
-    occupied = set(body["cells"]) | merged_addrs(body["merges"])
+    occupied = occupied_addrs(body)
     blocked_rows = set(body["hidden_rows"]) | set(body["filtered_rows"])
     for r in range(start_row, max_row):
         if any((r + dr) in blocked_rows for dr in range(height)):
@@ -148,7 +190,11 @@ def _make_write_block_with_blanks(view: CalcSnap, rng: random.Random) -> Call[Ca
 
     return Call(
         args={"range": ["Costs.A3:B4"], "values": values},
-        allowed=Allowed(cells=_rect_keys("Costs", 0, 2, 1, 3), formula_results=True),
+        allowed=Allowed(
+            content=frozenset({("Costs", "A3"), ("Costs", "B3")}),
+            cells=frozenset({("Costs", "A4"), ("Costs", "B4")}),
+            formula_results=True,
+        ),
         landed=landed,
     )
 
@@ -163,43 +209,30 @@ def _make_write_over_2000_cells(view: CalcSnap, rng: random.Random) -> Call[Calc
     base = rng.randrange(1, 20)
     rows = [[base + r_idx + c_idx for c_idx in range(20)] for r_idx in range(105)]
 
-    def landed(_b: CalcSnap, after: CalcSnap) -> bool:
-        c = after["by_sheet"]["Costs"]["cells"]
-        return (
-            c.get("A11", {}).get("data") == float(base)
-            and c.get("T115", {}).get("data") == float(base + 104 + 19)
-            and len(c) >= 2100
-        )
-
     return Call(
         args={"range": ["Costs.A11:T115"], "values": rows},
         allowed=Allowed(cells=_rect_keys("Costs", sc, sr, ec, er)),
-        landed=landed,
+        landed=lambda _b, after: _block_values_match(after["by_sheet"]["Costs"]["cells"], sc, sr, rows),
     )
 
 
 def _make_write_from_top_left(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allowed] | None:
-    block = _find_free_block(view, "Costs", 2, 2, start_row=4)
+    nrows = rng.choice((1, 2, 4))
+    ncols = rng.choice((2, 3))
+    block = _find_free_block(view, "Costs", ncols, nrows, start_row=4)
     if block is None:
         return None
     sc, sr, ec, er = block
     top_left = format_address(sc, sr)
-    v1, v2 = float(rng.randrange(2, 90)), float(rng.randrange(100, 999))
-    values = [["Alpha", v1], ["Beta", v2]]
-
-    def landed(_b: CalcSnap, after: CalcSnap) -> bool:
-        c = after["by_sheet"]["Costs"]["cells"]
-        return (
-            c.get(format_address(sc, sr), {}).get("shown") == "Alpha"
-            and c.get(format_address(ec, sr), {}).get("data") == v1
-            and c.get(format_address(sc, er), {}).get("shown") == "Beta"
-            and c.get(format_address(ec, er), {}).get("data") == v2
-        )
+    values: list[list[Any]] = [
+        [rng.choice(SAMPLE_TEXTS), *(float(rng.randrange(2, 999)) for _c in range(ncols - 1))]
+        for _r in range(nrows)
+    ]
 
     return Call(
         args={"range": [qualify("Costs", top_left)], "values": values},
         allowed=Allowed(cells=_rect_keys("Costs", sc, sr, ec, er)),
-        landed=landed,
+        landed=lambda _b, after: _block_values_match(after["by_sheet"]["Costs"]["cells"], sc, sr, values),
     )
 
 
@@ -489,18 +522,10 @@ def _make_write_named_range(view: CalcSnap, rng: random.Random) -> Call[CalcSnap
     base = rng.randrange(10, 60)
     values = [[float(base + r * ncols + c) for c in range(ncols)] for r in range(nrows)]
 
-    def landed(_b: CalcSnap, after: CalcSnap) -> bool:
-        ac = after["by_sheet"][sheet]["cells"]
-        return all(
-            ac.get(format_address(sc + c, sr + r), {}).get("data") == values[r][c]
-            for r in range(nrows)
-            for c in range(ncols)
-        )
-
     return Call(
         args={"range": ["QtyBlock"], "values": values},
         allowed=Allowed(content=_rect_keys(sheet, sc, sr, ec, er), formula_results=True),
-        landed=landed,
+        landed=lambda _b, after: _block_values_match(after["by_sheet"][sheet]["cells"], sc, sr, values),
     )
 
 
@@ -639,11 +664,18 @@ def _make_insert_html_action(
             origin = format_address(sc, sr)
             tag = f"T{rng.randrange(10, 99)}"
             html = f"<table><tr><td>{tag}</td><td>H2</td></tr><tr><td>10</td><td>20</td></tr></table>"
+            # Calc's HTML import (ScHTMLImport) starts a <table> one row below the target cell,
+            # leaving origin empty and placing the 2x2 cells at (sc..sc+1, sr+1..sr+2).
+            expected_cells = (
+                (format_address(sc, sr + 1), tag),
+                (format_address(sc + 1, sr + 1), "H2"),
+                (format_address(sc, sr + 2), "10"),
+                (format_address(sc + 1, sr + 2), "20"),
+            )
 
             def landed(_b: CalcSnap, after: CalcSnap) -> bool:
                 c = after["by_sheet"][sheet]["cells"]
-                showns = {c.get(a, {}).get("shown", "") for a in _rect_addrs(sc, sr, ec, er)}
-                return {tag, "H2", "10", "20"} <= showns
+                return origin not in c and all(c.get(a, {}).get("shown") == val for a, val in expected_cells)
 
             return Call(
                 args={"cell": qualify(sheet, origin), "html": html},
@@ -658,8 +690,13 @@ def _make_insert_html_action(
         html = f"<p><b>{token}</b> and <i>italic</i></p>"
 
         def landed_cell(_b: CalcSnap, after: CalcSnap) -> bool:
-            got = after["by_sheet"][sheet]["cells"].get(addr, {}).get("shown", "")
-            return token in got and "italic" in got
+            cell = after["by_sheet"][sheet]["cells"].get(addr, {})
+            runs = cell.get("runs")
+            if not isinstance(runs, list):
+                return False
+            has_bold = any(token in text and weight > 100.0 for text, weight, _p in runs)
+            has_italic = any("italic" in text and posture == "ITALIC" for text, _w, posture in runs)
+            return has_bold and has_italic
 
         return Call(
             args={"cell": qualify(sheet, addr), "html": html},
@@ -689,19 +726,12 @@ def _make_evaluate_formula(view: CalcSnap, _rng: random.Random) -> Call[CalcSnap
 
 def _make_style_action(
     name: str,
-    spec: Callable[[CalcSnap, random.Random], tuple[str, list[str], dict[str, Any], Allowed, Callable[[CalcSnap, CalcSnap], bool]] | None],
+    make: Callable[[CalcSnap, random.Random], Call[CalcSnap, Allowed] | None],
 ) -> Action[CalcSnap, Allowed]:
-    def make(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allowed] | None:
-        built = spec(view, rng)
-        if built is None:
-            return None
-        _sheet, ranges, props, allowed, landed = built
-        return Call(args={"range": ranges, **props}, allowed=allowed, landed=landed)
-
     return Action(name, "set_style", "look", make)
 
 
-def _spec_size_color(view: CalcSnap, rng: random.Random) -> Any:
+def _spec_size_color(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allowed] | None:
     cands = text_cells(view)
     if not cands:
         return None
@@ -714,10 +744,14 @@ def _spec_size_color(view: CalcSnap, rng: random.Random) -> Any:
         look = after["by_sheet"][sheet]["cells"][addr]["look"]
         return look["CharHeight"] == size and look["CharColor"] == rgb
 
-    return sheet, [qualify(sheet, addr)], {"font_size": size, "font_color": color}, Allowed(look=frozenset({(sheet, addr)})), landed
+    return Call(
+        args={"range": [qualify(sheet, addr)], "font_size": size, "font_color": color},
+        allowed=Allowed(look=frozenset({(sheet, addr)})),
+        landed=landed,
+    )
 
 
-def _spec_background(view: CalcSnap, rng: random.Random) -> Any:
+def _spec_background(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allowed] | None:
     cands = [
         (s, a)
         for s, a, _t in text_cells(view)
@@ -733,10 +767,14 @@ def _spec_background(view: CalcSnap, rng: random.Random) -> Any:
         look = after["by_sheet"][sheet]["cells"][addr]["look"]
         return look["CellBackColor"] == rgb and look["IsCellBackgroundTransparent"] is False
 
-    return sheet, [qualify(sheet, addr)], {"bg_color": color}, Allowed(look=frozenset({(sheet, addr)})), landed
+    return Call(
+        args={"range": [qualify(sheet, addr)], "bg_color": color},
+        allowed=Allowed(look=frozenset({(sheet, addr)})),
+        landed=landed,
+    )
 
 
-def _spec_align_wrap(view: CalcSnap, rng: random.Random) -> Any:
+def _spec_align_wrap(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allowed] | None:
     cands = [
         (s, a)
         for s, a, _t in text_cells(view)
@@ -757,17 +795,45 @@ def _spec_align_wrap(view: CalcSnap, rng: random.Random) -> Any:
             and look["IsTextWrapped"] is True
         )
 
-    return (
-        sheet,
-        [qualify(sheet, addr)],
-        {"h_align": h_align, "v_align": v_align, "wrap_text": True},
-        Allowed(look=frozenset({(sheet, addr)})),
-        landed,
+    return Call(
+        args={"range": [qualify(sheet, addr)], "h_align": h_align, "v_align": v_align, "wrap_text": True},
+        allowed=Allowed(look=frozenset({(sheet, addr)})),
+        landed=landed,
     )
 
 
-def _spec_borders(mode: str) -> Callable[[CalcSnap, random.Random], Any]:
-    def spec(view: CalcSnap, rng: random.Random) -> Any:
+# Expected (top, bottom, left, right) edge presence on Costs.A2:B3 for each border mode.
+_BORDER_MASKS: dict[str, tuple[tuple[bool, bool, bool, bool], ...]] = {
+    "all": (
+        (True, True, True, True),
+        (True, True, True, True),
+        (True, True, True, True),
+        (True, True, True, True),
+    ),
+    "outline": (
+        (True, False, True, False),   # A2: top, left
+        (True, False, False, True),   # B2: top, right
+        (False, True, True, False),   # A3: bottom, left
+        (False, True, False, True),   # B3: bottom, right
+    ),
+    "inner": (
+        (False, True, False, True),   # A2: bottom, right
+        (False, True, True, False),   # B2: bottom, left
+        (True, False, False, True),   # A3: top, right
+        (True, False, True, False),   # B3: top, left
+    ),
+}
+
+
+def _edges_match(borders: tuple[tuple[int, int], ...], mask: tuple[bool, bool, bool, bool], rgb: int) -> bool:
+    return all(
+        (w > 0 and col == rgb) if want else w == 0
+        for (w, col), want in zip(borders, mask, strict=True)
+    )
+
+
+def _spec_borders(mode: str) -> Callable[[CalcSnap, random.Random], Call[CalcSnap, Allowed] | None]:
+    def spec(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allowed] | None:
         if "Costs" not in view["by_sheet"]:
             return None
         cells = view["by_sheet"]["Costs"]["cells"]
@@ -779,40 +845,38 @@ def _spec_borders(mode: str) -> Callable[[CalcSnap, random.Random], Any]:
             )
             if not has_border:
                 return None
-            props: dict[str, Any] = {"border_mode": "none"}
 
             def landed_none(_b: CalcSnap, after: CalcSnap) -> bool:
                 ac = after["by_sheet"]["Costs"]["cells"]
                 return all(all(w == 0 for w, _c in ac[a]["look"]["borders"]) for a in ("A2", "B2", "A3", "B3"))
 
-            return "Costs", ["Costs.A2:B3"], props, Allowed(look=_rect_keys("Costs", 0, 1, 1, 2)), landed_none
+            return Call(
+                args={"range": ["Costs.A2:B3"], "border_mode": "none"},
+                allowed=Allowed(look=_rect_keys("Costs", 0, 1, 1, 2)),
+                landed=landed_none,
+            )
 
         color = rng.choice(_COLORS)
-        props = {"border_mode": mode, "border_color": color}
+        rgb = _hex_to_rgb(color)
+        masks = _BORDER_MASKS[mode]
 
         def landed_mode(_b: CalcSnap, after: CalcSnap) -> bool:
             ac = after["by_sheet"]["Costs"]["cells"]
-            # Top/Bottom/Left/Right widths on the 2x2 block:
-            a2, b2, a3, b3 = (ac[k]["look"]["borders"] for k in ("A2", "B2", "A3", "B3"))
-            if mode == "all":
-                return all(all(w > 0 for w, _c in b) for b in (a2, b2, a3, b3))
-            if mode == "outline":
-                return (
-                    a2[0][0] > 0 and a2[2][0] > 0 and a2[1][0] == 0 and a2[3][0] == 0
-                    and b3[1][0] > 0 and b3[3][0] > 0 and b3[0][0] == 0 and b3[2][0] == 0
-                )
-            # inner: only internal lines between cells (A2 right/bottom, B3 left/top)
-            return (
-                a2[1][0] > 0 and a2[3][0] > 0 and a2[0][0] == 0 and a2[2][0] == 0
-                and b3[0][0] > 0 and b3[2][0] > 0 and b3[1][0] == 0 and b3[3][0] == 0
+            return all(
+                _edges_match(ac[addr]["look"]["borders"], mask, rgb)
+                for addr, mask in zip(("A2", "B2", "A3", "B3"), masks, strict=True)
             )
 
-        return "Costs", ["Costs.A2:B3"], props, Allowed(look=_rect_keys("Costs", 0, 1, 1, 2)), landed_mode
+        return Call(
+            args={"range": ["Costs.A2:B3"], "border_mode": mode, "border_color": color},
+            allowed=Allowed(look=_rect_keys("Costs", 0, 1, 1, 2)),
+            landed=landed_mode,
+        )
 
     return spec
 
 
-def _spec_col_width(view: CalcSnap, rng: random.Random) -> Any:
+def _spec_col_width(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allowed] | None:
     if "Sales" not in view["by_sheet"]:
         return None
     width_mm = rng.choice(_COL_WIDTHS_MM)
@@ -822,10 +886,14 @@ def _spec_col_width(view: CalcSnap, rng: random.Random) -> Any:
         widths = dict(after["by_sheet"]["Sales"]["col_widths"])
         return abs(widths.get(1, -1) - expected) <= 5
 
-    return "Sales", ["Sales.B1"], {"column_width_mm": width_mm}, Allowed(col_widths=frozenset({("Sales", 1)})), landed
+    return Call(
+        args={"range": ["Sales.B1"], "column_width_mm": width_mm},
+        allowed=Allowed(col_widths=frozenset({("Sales", 1)})),
+        landed=landed,
+    )
 
 
-def _spec_row_height(view: CalcSnap, rng: random.Random) -> Any:
+def _spec_row_height(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allowed] | None:
     if "Sales" not in view["by_sheet"]:
         return None
     height_mm = rng.choice(_ROW_HEIGHTS_MM)
@@ -836,10 +904,14 @@ def _spec_row_height(view: CalcSnap, rng: random.Random) -> Any:
         got = heights.get(2)
         return got is not None and abs(got - expected) <= 5
 
-    return "Sales", ["Sales.A3"], {"row_height_mm": height_mm}, Allowed(row_heights=frozenset({("Sales", 2)})), landed
+    return Call(
+        args={"range": ["Sales.A3"], "row_height_mm": height_mm},
+        allowed=Allowed(row_heights=frozenset({("Sales", 2)})),
+        landed=landed,
+    )
 
 
-def _spec_autofit(view: CalcSnap, _rng: random.Random) -> Any:
+def _spec_autofit(view: CalcSnap, _rng: random.Random) -> Call[CalcSnap, Allowed] | None:
     if "Sales" not in view["by_sheet"]:
         return None
     before_w = dict(view["by_sheet"]["Sales"]["col_widths"]).get(0)
@@ -847,18 +919,20 @@ def _spec_autofit(view: CalcSnap, _rng: random.Random) -> Any:
     def landed(_b: CalcSnap, after: CalcSnap) -> bool:
         widths = dict(after["by_sheet"]["Sales"]["col_widths"])
         heights = dict(after["by_sheet"]["Sales"]["row_heights"])
-        return widths.get(0) != before_w and heights.get(0) is None
+        got_w = widths.get(0)
+        if got_w is None or heights.get(0) is not None:
+            return False
+        # A column explicitly widened in setup (>= 50 mm) must shrink; an already-fitted column may stay unchanged.
+        return got_w < before_w if (before_w is not None and before_w >= 5000) else True
 
-    return (
-        "Sales",
-        ["Sales.A1"],
-        {"autofit": "both"},
-        Allowed(col_widths=frozenset({("Sales", 0)}), row_heights=frozenset({("Sales", 0)})),
-        landed,
+    return Call(
+        args={"range": ["Sales.A1"], "autofit": "both"},
+        allowed=Allowed(col_widths=frozenset({("Sales", 0)}), row_heights=frozenset({("Sales", 0)})),
+        landed=landed,
     )
 
 
-def _spec_style_multi(view: CalcSnap, rng: random.Random) -> Any:
+def _spec_style_multi(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allowed] | None:
     cands = [
         (s, a)
         for s, a, _v in value_cells(view)
@@ -885,18 +959,22 @@ def _spec_style_multi(view: CalcSnap, rng: random.Random) -> Any:
             and all(w > 0 for w, _c in look["borders"])
         )
 
-    props = {
-        "bold": True,
-        "italic": True,
-        "font_size": size,
-        "font_color": fg,
-        "bg_color": bg,
-        "h_align": "right",
-        "wrap_text": True,
-        "border_mode": "outline",
-        "number_format": "0.00",
-    }
-    return sheet, [qualify(sheet, addr)], props, Allowed(look=frozenset({(sheet, addr)})), landed
+    return Call(
+        args={
+            "range": [qualify(sheet, addr)],
+            "bold": True,
+            "italic": True,
+            "font_size": size,
+            "font_color": fg,
+            "bg_color": bg,
+            "h_align": "right",
+            "wrap_text": True,
+            "border_mode": "outline",
+            "number_format": "0.00",
+        },
+        allowed=Allowed(look=frozenset({(sheet, addr)})),
+        landed=landed,
+    )
 
 
 # --- conditional_formatting actions -----------------------------------------
@@ -929,12 +1007,42 @@ def _make_cf_add_action(
             if entry_keys & target_keys:
                 allowed_cf |= entry_keys
 
+        want_f1 = args_extra.get("formula1")
+        want_f2 = args_extra.get("formula2")
+        want_bg = _hex_to_rgb(args_extra["bg_color"]) if "bg_color" in args_extra else None
+        want_fg = _hex_to_rgb(args_extra["font_color"]) if "font_color" in args_extra else None
+        want_bold = args_extra.get("bold")
+        is_inline = want_bg is not None or want_fg is not None or want_bold is not None
+
         def landed(_b: CalcSnap, after: CalcSnap) -> bool:
             for entry in after["by_sheet"][sheet]["conditional"]:
-                if local in entry["ranges"]:
-                    for rule in entry["rules"]:
-                        if rule.get("operator") == expect_op and rule.get("style", "").startswith(expect_style_prefix):
-                            return True
+                if local not in entry["ranges"]:
+                    continue
+                for rule in entry["rules"]:
+                    if rule.get("operator") != expect_op:
+                        continue
+                    style_name = str(rule.get("style", ""))
+                    if expect_style_prefix and not style_name.startswith(expect_style_prefix):
+                        continue
+                    if is_inline and not style_name:
+                        continue
+                    if want_f1 is not None and str(rule.get("formula1", "")) != want_f1:
+                        continue
+                    if want_f2 is not None and str(rule.get("formula2", "")) != want_f2:
+                        continue
+                    if is_inline:
+                        sl = rule.get("style_look")
+                        if not isinstance(sl, dict):
+                            continue
+                        if want_bg is not None and (
+                            sl.get("CellBackColor") != want_bg or sl.get("IsCellBackgroundTransparent") is not False
+                        ):
+                            continue
+                        if want_fg is not None and sl.get("CharColor") != want_fg:
+                            continue
+                        if want_bold is not None and (sl.get("CharWeight", 100.0) > 100.0) is not bool(want_bold):
+                            continue
+                    return True
             return False
 
         return Call(
@@ -1020,7 +1128,7 @@ def _make_merge_center_action(name: str, *, center: bool) -> Action[CalcSnap, Al
         sales = view["by_sheet"].get("Sales")
         if sales is None:
             return None
-        occupied = set(sales["cells"]) | merged_addrs(sales["merges"])
+        occupied = occupied_addrs(sales)
         _start, (_ec, last_row) = parse_range_string(sales["used"])
         for row in range(6, min(last_row + 2, 12)):
             left, right = format_address(7, row - 1), format_address(8, row - 1)
@@ -1116,10 +1224,13 @@ def _make_sort_filtered(view: CalcSnap, _rng: random.Random) -> Call[CalcSnap, A
     data_rows = range(3, 6)  # F4:G6 (0-based rows 3..5)
     addrs = [format_address(c, r) for r in data_rows for c in (5, 6)]
 
-    def landed(_b: CalcSnap, after: CalcSnap) -> bool:
+    def landed(before: CalcSnap, after: CalcSnap) -> bool:
+        bc = before["by_sheet"]["Sales"]["cells"]
         ac = after["by_sheet"]["Sales"]["cells"]
+        b_rows = sorted((row_signature(bc, "Sales", r, 5, 6) for r in data_rows), key=repr)
+        a_rows = sorted((row_signature(ac, "Sales", r, 5, 6) for r in data_rows), key=repr)
         scores = [ac[format_address(6, r)]["data"] for r in data_rows]
-        return ac.get("F3", {}).get("shown") == "Region" and scores == sorted(scores, reverse=True)
+        return ac.get("F3", {}).get("shown") == "Region" and a_rows == b_rows and scores == sorted(scores, reverse=True)
 
     return Call(
         args={"range": ["Sales.F3:G6"], "sort_column": 1, "ascending": False, "has_header": True},
@@ -1162,15 +1273,26 @@ def _make_delete_row_action(name: str, *, confirm: bool) -> Action[CalcSnap, All
         costs = view["by_sheet"].get("Costs")
         if costs is None or "B3" not in costs["cells"]:
             return None
-        # Costs row 3 (index 2) is referenced by Summary.A2 = Costs.B2+Costs.B3.
         args: dict[str, Any] = {"structure_type": "rows", "start": 3, "count": 1, "sheet": "Costs"}
         if confirm:
             args["confirm"] = True
+            prior_b4 = costs["cells"].get("B4")
+
+            def landed(_b: CalcSnap, after: CalcSnap) -> bool:
+                ac = after["by_sheet"]["Costs"]["cells"]
+                if prior_b4 is None:
+                    return "B3" not in ac
+                got = ac.get("B3")
+                return got is not None and got.get("data") == prior_b4["data"] and got.get("shown") == prior_b4["shown"]
+
             return Call(
                 args=args,
                 allowed=Allowed(delete_row=("Costs", 2), formula_results=True),
-                landed=lambda _b, after: "B3" not in after["by_sheet"]["Costs"]["cells"],
+                landed=landed,
             )
+        # Only expect a refusal when a formula in the workbook actually references Costs row 3.
+        if not _formula_references_row(view, "Costs", 2):
+            return None
         return Call(
             args=args,
             allowed=NO_CHANGE,
@@ -1187,6 +1309,16 @@ def _make_delete_row_action(name: str, *, confirm: bool) -> Action[CalcSnap, All
 def _make_filter_multi(view: CalcSnap, _rng: random.Random) -> Call[CalcSnap, Allowed] | None:
     if not filter_header_is_region(view):
         return None
+    cells = view["by_sheet"]["Sales"]["cells"]
+    expected_hidden = [
+        r
+        for r in range(3, 6)
+        if not (
+            cells.get(format_address(5, r), {}).get("shown") == "East"
+            and isinstance(cells.get(format_address(6, r), {}).get("data"), (int, float))
+            and float(cells[format_address(6, r)]["data"]) > 15
+        )
+    ]
     return Call(
         args={
             "range": ["Sales.F3:G6"],
@@ -1197,7 +1329,7 @@ def _make_filter_multi(view: CalcSnap, _rng: random.Random) -> Call[CalcSnap, Al
             ],
         },
         allowed=Allowed(filter_rows=("Sales", 3, 5)),
-        landed=lambda _b, after: after["by_sheet"]["Sales"]["filtered_rows"] == [3, 4],
+        landed=lambda _b, after: after["by_sheet"]["Sales"]["filtered_rows"] == expected_hidden,
     )
 
 
@@ -1210,6 +1342,11 @@ def _make_filter_second(view: CalcSnap, _rng: random.Random) -> Call[CalcSnap, A
     if not sales["filtered_rows"]:
         return None
     prev_filtered = set(sales["filtered_rows"])
+    newly_hidden = {
+        r
+        for r in range(sr + 1, er + 1)
+        if sales["cells"].get(format_address(sc, r), {}).get("shown") != "Apples"
+    }
     return Call(
         args={
             "range": [f"Sales.{format_range(sc, sr, ec, er)}"],
@@ -1218,7 +1355,7 @@ def _make_filter_second(view: CalcSnap, _rng: random.Random) -> Call[CalcSnap, A
         },
         allowed=Allowed(filter_rows=("Sales", sr + 1, er), database_filters=frozenset({"SalesData"})),
         landed=lambda _b, after: (
-            set(after["by_sheet"]["Sales"]["filtered_rows"]) == prev_filtered | {sr + 2, sr + 3}
+            set(after["by_sheet"]["Sales"]["filtered_rows"]) == prev_filtered | newly_hidden
         ),
     )
 
@@ -1415,11 +1552,18 @@ def _make_pivot_create_action(
         if page_filters:
             args["page_filters"] = page_filters
 
+        (src_sc, src_sr), (src_ec, src_er) = parse_range_string(source_range)
+        expected_source = (source_sheet, src_sc, src_sr, src_ec, src_er)
+
         def landed(_b: CalcSnap, after: CalcSnap) -> bool:
             piv = next((p for p in after["by_sheet"][dest_sheet]["pivots"] if p["name"] == pivot_name), None)
-            if piv is None:
+            if piv is None or piv.get("source") != expected_source:
                 return False
             by_name = {f["name"]: f for f in piv["fields"]}
+            if any(by_name.get(fld, {}).get("orientation") != "ROW" for fld in row_fields):
+                return False
+            if any(by_name.get(fld, {}).get("orientation") != "DATA" for fld in data_fields):
+                return False
             if data_functions:
                 for fld, fn in data_functions.items():
                     if by_name.get(fld, {}).get("function") != fn:
@@ -1446,11 +1590,19 @@ def _make_pivot_create_action(
 def _make_pivot_refresh(view: CalcSnap, _rng: random.Random) -> Call[CalcSnap, Allowed] | None:
     for sheet, body in view["by_sheet"].items():
         if body["pivots"]:
-            pname = body["pivots"][0]["name"]
+            piv = body["pivots"][0]
+            pname = piv["name"]
+            out_sh, out_sc, out_sr, out_ec, out_er = piv["output"]
+            expected_output = (out_sh, out_sc, out_sr, out_ec, out_er - 1)
+
+            def landed(_b: CalcSnap, after: CalcSnap) -> bool:
+                got = next((p for p in after["by_sheet"][sheet]["pivots"] if p["name"] == pname), None)
+                return got is not None and got["output"] == expected_output
+
             return Call(
                 args={"name": pname, "sheet": sheet},
                 allowed=Allowed(pivots=frozenset({(sheet, pname)})),
-                landed=lambda _b, after: any(p["name"] == pname for p in after["by_sheet"][sheet]["pivots"]),
+                landed=landed,
             )
     return None
 
@@ -1476,7 +1628,7 @@ def _make_comment_edit(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, All
             continue
         item = body["comments"][0]
         addr = item["cell"]
-        new_text = f"Updated note {rng.randrange(100, 999)}"
+        new_text = f"{rng.choice(SAMPLE_TEXTS)} [{rng.randrange(100, 999)}]"
         return Call(
             args={"cell": qualify(sheet, addr), "text": new_text},
             allowed=Allowed(comments=frozenset({(sheet, addr)})),
@@ -1720,3 +1872,49 @@ CALC_EXTRA_ACTIONS: tuple[Action[CalcSnap, Allowed], ...] = (
 )
 
 ALL_CALC_ACTIONS: tuple[Action[CalcSnap, Allowed], ...] = CALC_ACTIONS + CALC_EXTRA_ACTIONS
+
+# Known Calc product failures keyed by (action, check) -> one-line reason.
+# Shared by the native UNO test and runner.py; any entry that starts passing fails until removed.
+CALC_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
+    ("write_text_007", "undo"): "write_range of '007 leaves text format '@' on the cell after undo",
+    ("write_over_2000_cells", "undo"): "write_range over 2,000 cells uses setDataArray, whose undo does not clear previously-empty cells",
+    ("write_formatted_strings", "undo"): "write_range of '1,234'/'50%' over formatted cells leaves '@' number format after undo",
+    ("replace_all_sheets", "undo"): "replace_cells all_sheets records one undo step per sheet instead of one compound step",
+    ("insert_html_other_sheet", "neighbours"): "insert_html selects the target cell on another sheet and leaves active_sheet changed",
+    ("insert_html_table", "save"): "insert_html table cells have empty CharFontName open while .ods reloads Liberation Sans and .xlsx reloads Arial",
+    ("set_borders_all", "undo"): "set_style border_mode='all' does not restore cleared borders on undo",
+    ("set_borders_all", "save"): "set_style border width 49 quantizes to 26 (thin) on .xlsx export/reload",
+    ("set_borders_outline", "undo"): "set_style border_mode='outline' does not restore cleared borders on undo",
+    ("set_borders_inner", "undo"): "set_style border_mode='inner' does not restore cleared borders on undo",
+    ("set_borders_none", "undo"): "set_style border_mode='none' does not restore removed borders on undo",
+    ("cf_add_partial_overlap", "undo"): "conditional_formatting_add on part of an older rule's range leaves the split range on undo",
+    ("cf_remove_one", "undo"): "conditional_formatting_remove by rule_index clears the conditional format entry on undo",
+    ("cf_remove_all", "undo"): "conditional_formatting_remove clear-all records no undo step",
+    ("delete_row_refused", "refused"): "delete_structure held-back rollback on another sheet leaves active_sheet switched",
+    ("name_edit_rename", "neighbours"): "named_range_edit rename does not update formulas referencing the renamed name",
+    ("pivot_create_plain", "save"): "pivot_table_create data field name reloads as 'Sum - <field>' in .xlsx",
+    ("pivot_create_page_fields", "save"): "pivot_table_create page_filters are dropped on .xlsx export/reload",
+    ("pivot_refresh", "undo"): "pivot_table_refresh records no undo step",
+    ("comment_edit", "undo"): "cell_comment_add updating an existing comment via setString records no undo step",
+    ("sheet_copy", "neighbours"): "sheet_copy shifts relative sheet refs, so Costs.C1 =Sales.E1 becomes =Summary.E1",
+    ("sheet_copy", "undo"): "sheet_copy records two undo steps ('Rename Sheet', 'Copy Sheet')",
+    ("sheet_delete", "undo"): "sheet_delete undo restores the sheet without its pivot table",
+}
+
+# Precondition tool calls for Calc actions whose target needs state absent from the untouched basic workbook.
+CALC_SETUP_BEFORE: dict[str, tuple[tuple[str, dict[str, Any]], ...]] = {
+    "write_formatted_strings": (
+        ("set_style", {"range": ["Sales.E2"], "number_format": "#,##0"}),
+        ("set_style", {"range": ["Sales.E3"], "number_format": "0%"}),
+    ),
+    "set_borders_none": (("set_style", {"range": ["Costs.A2:B3"], "border_mode": "all"}),),
+    "set_autofit": (("set_style", {"range": ["Sales.A1"], "column_width_mm": 60.0}),),
+    "cf_remove_one": (
+        ("conditional_formatting_add", {"range": ["Sales.B2:B4"], "operator": "LESS", "formula1": "2", "style": "Bad"}),
+    ),
+    "sheet_unhide": (("sheet_hide", {"sheet": "Costs", "visible": False}),),
+    "sheet_unprotect": (("sheet_protect", {"sheet": "Costs", "protect": True}),),
+    "sheet_switch_back": (("sheet_switch", {"sheet": "Costs"}),),
+    "name_edit_rename": (("write_range", {"range": ["Sales.E2"], "values": "=SUM(QtyBlock)"}),),
+    "pivot_refresh": (("write_range", {"range": ["Sales.A4"], "values": "Pears"}),),
+}

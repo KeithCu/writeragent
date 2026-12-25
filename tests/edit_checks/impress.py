@@ -523,6 +523,8 @@ def _build_shape_dict(
         skip_dynamic_master_text = is_master and short_type in _MASTER_DYNAMIC_PLACEHOLDERS
         if skip_dynamic_master_text:
             entry["visible"] = bool(_plain(prop_map["Visible"]))
+            if short_type in ("FooterShape", "HeaderShape"):
+                entry["text"] = str(shape.getString() or "").strip()
         if (
             not skip_dynamic_master_text
             and short_type not in _NON_TEXT_TYPES
@@ -666,6 +668,7 @@ class ImpressAllowed:
     table_cell: tuple[int, int] | None = None
     master_op: Literal["assign", "design", "edit_hf"] | None = None
     master_index: int | None = None
+    master_name: str | None = None
 
 
 NO_CHANGE = ImpressAllowed()
@@ -822,14 +825,21 @@ def impress_differences(
         diffs.append(f"current_slide: {before['current_slide']!r} -> {after['current_slide']!r}")
 
     if rule.master_op == "design":
-        pass
+        skip = (rule.master_name or "").lower()
+        b_by_name = {m["name"].lower(): m for m in _comparable_masters(before["masters"], include_used_by=False)}
+        a_by_name = {m["name"].lower(): m for m in _comparable_masters(after["masters"], include_used_by=False)}
+        for mname, bm in b_by_name.items():
+            if mname == skip or mname not in a_by_name:
+                continue
+            if bm != a_by_name[mname]:
+                diffs.extend(roundtrip_differences({f"masters[{bm['name']}]": bm}, {f"masters[{bm['name']}]": a_by_name[mname]}))
     elif rule.master_op == "edit_hf":
         b_masters = _comparable_masters(before["masters"], include_used_by=True)
         a_masters = _comparable_masters(after["masters"], include_used_by=True)
         if rule.master_index is not None and 0 <= rule.master_index < len(b_masters) and len(b_masters) == len(a_masters):
             for m_pair in (b_masters[rule.master_index], a_masters[rule.master_index]):
                 m_pair["shapes"] = [
-                    {k: v for k, v in shp.items() if k != "visible"}
+                    {k: v for k, v in shp.items() if k not in ("visible", "text")}
                     if shp["type"] in _MASTER_DYNAMIC_PLACEHOLDERS
                     else shp
                     for shp in m_pair["shapes"]
@@ -1310,6 +1320,8 @@ def _wipe_draw_doc(ctx: Any, doc: Any) -> Any:
                 master.remove(shp)
             elif stype.rsplit(".", 1)[-1] in _MASTER_DYNAMIC_PLACEHOLDERS:
                 shp.setPropertyValue("Visible", True)
+                if stype.rsplit(".", 1)[-1] in ("FooterShape", "HeaderShape") and str(shp.getString() or "").strip():
+                    shp.setString(" ")
     return page0
 
 

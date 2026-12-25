@@ -27,6 +27,7 @@ from plugin.calc.address_utils import (
     split_sheet_prefix,
 )
 from plugin.calc.calc_utils import query_interface
+from plugin.framework.uno_context import enum_has_more
 from plugin.tests.testing_utils import TestingFactory
 from tests.edit_checks.core import Action, App, Call
 from tests.writer.doc_builders import reloaded_as
@@ -279,10 +280,29 @@ def _database_entries(doc: Any) -> list[dict[str, Any]]:
     return entries
 
 
-def _conditional_entries(sheet: Any) -> list[dict[str, Any]]:
+def _cell_runs(cell: Any) -> list[tuple[str, float, str]] | None:
+    """Return ``(text, weight, posture)`` runs when a text cell has more than one styled portion."""
+    runs: list[tuple[str, float, str]] = []
+    p_enum = cell.createEnumeration()
+    while enum_has_more(p_enum):
+        para = p_enum.nextElement()
+        r_enum = para.createEnumeration()
+        while enum_has_more(r_enum):
+            portion = r_enum.nextElement()
+            runs.append((
+                str(portion.getString()),
+                float(portion.getPropertyValue("CharWeight")),
+                str(_enum_value(portion.getPropertyValue("CharPosture"))),
+            ))
+    return runs if len(runs) > 1 else None
+
+
+def _conditional_entries(doc: Any, sheet: Any) -> list[dict[str, Any]]:
     # sheet.ConditionalFormats sees color scales and data bars; the range ConditionalFormat property does not.
+    formats = sheet.ConditionalFormats.getConditionalFormats()
+    cell_styles = doc.getStyleFamilies().getByName("CellStyles") if formats else None
     out = []
-    for fmt in sheet.ConditionalFormats.getConditionalFormats():
+    for fmt in formats:
         ranges = [_range_a1(addr) for addr in fmt.getPropertyValue("Range").getRangeAddresses()]
         rules = []
         for idx in range(fmt.getCount()):
@@ -293,7 +313,16 @@ def _conditional_entries(sheet: Any) -> list[dict[str, Any]]:
                 rule["operator"] = int(entry.getPropertyValue("Operator"))
                 rule["formula1"] = str(entry.getPropertyValue("Formula1") or "")
                 rule["formula2"] = str(entry.getPropertyValue("Formula2") or "")
-                rule["style"] = str(entry.getPropertyValue("StyleName") or "")
+                style_name = str(entry.getPropertyValue("StyleName") or "")
+                rule["style"] = style_name
+                if style_name and cell_styles is not None and cell_styles.hasByName(style_name):
+                    st = cell_styles.getByName(style_name)
+                    rule["style_look"] = {
+                        "CharWeight": float(st.getPropertyValue("CharWeight")),
+                        "CharColor": int(st.getPropertyValue("CharColor")),
+                        "CellBackColor": int(st.getPropertyValue("CellBackColor")),
+                        "IsCellBackgroundTransparent": bool(st.getPropertyValue("IsCellBackgroundTransparent")),
+                    }
             elif rule["type"] == 1:
                 rule["entries"] = [
                     {"color": int(item.getColor()), "formula": str(item.getFormula()), "type": int(item.getType())}
@@ -472,15 +501,21 @@ def _sheet_snapshot(doc: Any, sheet: Any, format_cache: dict[int, str], *, mater
             shown = str(cell.getString())
             error = int(cell.getError()) if (col, row) in error_cells else 0
             raw_data, shown, error = _mask_volatile(formula_text, raw_data, shown, error)
-            cells[format_address(col, row)] = {
+            cell_type = str(_enum_value(cell.getType()))
+            entry_cell: dict[str, Any] = {
                 "formula": formula_text,
                 "data": raw_data,
-                "type": str(_enum_value(cell.getType())),
+                "type": cell_type,
                 "error": error,
                 "shown": shown,
                 "array": _array_extent(sheet, col, row, formula_text) if formula_text.startswith("{") else None,
                 "look": look,
             }
+            if cell_type == "TEXT" and shown:
+                runs = _cell_runs(cell)
+                if runs is not None:
+                    entry_cell["runs"] = runs
+            cells[format_address(col, row)] = entry_cell
 
     merges: list[str] = []
     seen_merges: set[str] = set()
@@ -581,7 +616,7 @@ def _sheet_snapshot(doc: Any, sheet: Any, format_cache: dict[int, str], *, mater
         "hidden_cols": hidden_cols,
         "validation": validation,
         "print_areas": [_addr_tuple(addr, doc) for addr in sheet.getPrintAreas()],
-        "conditional": _conditional_entries(sheet),
+        "conditional": _conditional_entries(doc, sheet),
         "filter": _sheet_filter(sheet, used, filtered_rows=filtered_rows),
         "comments": comments,
         "shapes": shapes,
@@ -1251,9 +1286,11 @@ def _mask_snapshot(snap: CalcSnap, allowed: Allowed) -> CalcSnap:
             if allow_content:
                 for key in ("formula", "data", "type", "error", "shown", "array"):
                     cell[key] = "<allowed>"
+                cell.pop("runs", None)
             if allow_look:
                 cell["look"] = "<allowed>"
                 cell["shown"] = "<allowed>"
+                cell.pop("runs", None)
         for addr in drop:
             del cells[addr]
         used_ok = any(name == sheet_name for name, _addr in allowed.cells | allowed.content | allowed.look)
@@ -1564,6 +1601,9 @@ CALC_APP: App[CalcSnap, Allowed] = App(
     differences=calc_differences,
     save_snapshots=calc_save_snapshots,
     save_differences=calc_save_differences,
+    # Calc's undo actions switch the view to the sheet being undone (e.g. ScSimpleUndo::ShowTable,
+    # sc/source/ui/undo/undobase.cxx), so rolling back an edit on another sheet may leave that
+    # sheet active while every cell, formula, and sheet property must match the baseline.
     undo_allowed=Allowed(active_sheet=True),
 )
 
@@ -1702,9 +1742,14 @@ def merged_addrs(labels: list[str]) -> set[str]:
     return occupied
 
 
+def occupied_addrs(sheet_body: dict[str, Any]) -> set[str]:
+    """Return every A1 address on *sheet_body* covered by a populated cell or merge."""
+    return set(sheet_body["cells"]) | merged_addrs(sheet_body["merges"])
+
+
 def empty_cell(view: CalcSnap, sheet: str) -> str | None:
     body = view["by_sheet"][sheet]
-    occupied = set(body["cells"]) | merged_addrs(body["merges"])
+    occupied = occupied_addrs(body)
     blocked_rows = set(body["hidden_rows"]) | set(body["filtered_rows"])
     for row in range(1, 12):
         if (row - 1) in blocked_rows:
@@ -2007,7 +2052,7 @@ def _make_merge(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allowed] |
     del rng
     if "Sales" not in view["by_sheet"]:
         return None
-    occupied = set(view["by_sheet"]["Sales"]["cells"]) | merged_addrs(view["by_sheet"]["Sales"]["merges"])
+    occupied = occupied_addrs(view["by_sheet"]["Sales"])
     pair = None
     # Merging empty cells does not extend the used area, so a pair below it would not appear in the snapshot.
     _start, (_end_col, last_row) = parse_range_string(view["by_sheet"]["Sales"]["used"])
@@ -2375,7 +2420,7 @@ CALC_ACTIONS: tuple[Action[CalcSnap, Allowed], ...] = (
 
 
 def sample_calc_snapshot() -> CalcSnap:
-    """Pure-Python Calc snapshot matching ``build_basic_document`` so unit tests can call every action without LibreOffice."""
+    """Pure-Python Calc snapshot for the unit guard, with extra fixture state so every Calc action finds a target without LibreOffice."""
 
     def look(**overrides: Any) -> dict[str, Any]:
         base: dict[str, Any] = {
@@ -2397,14 +2442,22 @@ def sample_calc_snapshot() -> CalcSnap:
         base.update(overrides)
         return base
 
-    def cell(formula: str, data: Any, shown: str, *, cell_type: str = "VALUE", **look_overrides: Any) -> dict[str, Any]:
+    def cell(
+        formula: str,
+        data: Any,
+        shown: str,
+        *,
+        cell_type: str = "VALUE",
+        array: str | None = None,
+        **look_overrides: Any,
+    ) -> dict[str, Any]:
         return {
             "formula": formula,
             "data": data,
             "type": cell_type,
             "error": 0,
             "shown": shown,
-            "array": None,
+            "array": array,
             "look": look(**look_overrides),
         }
 
@@ -2431,6 +2484,7 @@ def sample_calc_snapshot() -> CalcSnap:
         sheet.update(extra)
         return sheet
 
+    border_all = ((49, 0), (49, 0), (49, 0), (49, 0))
     sales = empty_sheet(
         "A1:I6",
         {
@@ -2442,19 +2496,22 @@ def sample_calc_snapshot() -> CalcSnap:
             "F1": cell("Sales board", "Sales board", "Sales board", cell_type="TEXT"),
             "A2": cell("Apples", "Apples", "Apples", cell_type="TEXT"),
             "B2": cell("3", 3.0, "3"),
-            "C2": cell("1.5", 1.5, "1.5", CellBackColor=0xFFFF00, IsCellBackgroundTransparent=False),
+            "C2": cell("1.5", 1.5, "1.5", CellBackColor=0xFFFF00, IsCellBackgroundTransparent=False, number_format="#,##0"),
             "D2": cell("=B2*C2", 4.5, "4.5", cell_type="FORMULA", CellStyle="Result"),
+            "H2": cell("{=B2:B4*2}", 6.0, "6", cell_type="FORMULA", array="H2:H4"),
             "I2": cell("Note", "Note", "Note", cell_type="TEXT"),
             "A3": cell("Pears", "Pears", "Pears", cell_type="TEXT"),
             "B3": cell("5", 5.0, "5"),
-            "C3": cell("2", 2.0, "2"),
+            "C3": cell("2", 2.0, "2", number_format="0%"),
             "D3": cell("=B3*C3", 10.0, "10", cell_type="FORMULA"),
+            "H3": cell("{=B2:B4*2}", 10.0, "10", cell_type="FORMULA", array="H2:H4"),
             "F3": cell("Region", "Region", "Region", cell_type="TEXT"),
             "G3": cell("Score", "Score", "Score", cell_type="TEXT"),
             "A4": cell("Plums", "Plums", "Plums", cell_type="TEXT"),
             "B4": cell("2", 2.0, "2"),
             "C4": cell("3", 3.0, "3"),
             "D4": cell("=B4*C4", 6.0, "6", cell_type="FORMULA"),
+            "H4": cell("{=B2:B4*2}", 4.0, "4", cell_type="FORMULA", array="H2:H4"),
             "F4": cell("East", "East", "East", cell_type="TEXT"),
             "G4": cell("10", 10.0, "10"),
             "A5": cell("007", "007", "007", cell_type="TEXT"),
@@ -2466,6 +2523,15 @@ def sample_calc_snapshot() -> CalcSnap:
         merges=["F1:G1"],
         hidden_rows=[9],
         filtered_rows=[4],
+        conditional=[
+            {
+                "ranges": ["B2:B4"],
+                "rules": [
+                    {"type": 0, "operator": 2, "formula1": "4", "formula2": "0", "style": "Result"},
+                    {"type": 0, "operator": 4, "formula1": "2", "formula2": "0", "style": "Bad"},
+                ],
+            }
+        ],
         filter={"range": "F3:G6", "has_header": True, "criteria": [(0, "EQUAL", "East")]},
         comments=[{"cell": "A2", "author": "", "text": "Check apples"}],
         charts=[{"name": "Chart_0", "ranges": [("Sales", 0, 0, 1, 3)]}],
@@ -2477,10 +2543,10 @@ def sample_calc_snapshot() -> CalcSnap:
             "B1": cell("Cost", "Cost", "Cost", cell_type="TEXT"),
             "C1": cell("=Sales.E1", 20.5, "20.5", cell_type="FORMULA"),
             "D1": cell("=SUM(Sales.D1:E4)", 20.5, "20.5", cell_type="FORMULA"),
-            "A2": cell("Apples", "Apples", "Apples", cell_type="TEXT"),
-            "B2": cell("0.4", 0.4, "0.4", CharWeight=150.0, CellBackColor=0xFF0000, IsCellBackgroundTransparent=False),
-            "A3": cell("Pears", "Pears", "Pears", cell_type="TEXT"),
-            "B3": cell("0.6", 0.6, "0.6"),
+            "A2": cell("Apples", "Apples", "Apples", cell_type="TEXT", borders=border_all),
+            "B2": cell("0.4", 0.4, "0.4", CharWeight=150.0, CellBackColor=0xFF0000, IsCellBackgroundTransparent=False, borders=border_all),
+            "A3": cell("Pears", "Pears", "Pears", cell_type="TEXT", borders=border_all),
+            "B3": cell("0.6", 0.6, "0.6", borders=border_all),
         },
         comments=[{"cell": "B2", "author": "", "text": "Cost note"}],
     )
@@ -2490,17 +2556,41 @@ def sample_calc_snapshot() -> CalcSnap:
             "A1": cell("=Sales.E1", 20.5, "20.5", cell_type="FORMULA"),
             "A2": cell("=Costs.B2+Costs.B3", 1.0, "1", cell_type="FORMULA"),
         },
+        pivots=[
+            {
+                "name": "SalesPivot",
+                "source": ("Sales", 0, 0, 3, 3),
+                "output": ("Summary", 2, 0, 3, 6),
+                "fields": [
+                    {"name": "Item", "orientation": "ROW", "function": "AUTO"},
+                    {"name": "Total", "orientation": "DATA", "function": "SUM"},
+                ],
+                "filter": [],
+            }
+        ],
     )
+    hidden_sheet = empty_sheet("A1:A1", {})
+    protected_sheet = empty_sheet("A1:A1", {})
     return {
+        # Active sheet is Costs (not visible[0]) so both sheet_switch and sheet_switch_back find a target.
+        "active_sheet": "Costs",
         "sheets": [
             {"name": "Sales", "visible": True, "protected": False},
             {"name": "Costs", "visible": True, "protected": False},
             {"name": "Summary", "visible": True, "protected": False},
+            {"name": "HiddenSheet", "visible": False, "protected": False},
+            {"name": "ProtectedSheet", "visible": True, "protected": True},
         ],
         "names": [
-            {"scope": "global", "name": "QtyBlock", "content": "$Sales.$B$2:$B$4", "base": ("Sales", 0, 0)},
-            {"scope": "Sales", "name": "LocalQty", "content": "$Sales.$B$2", "base": ("Sales", 0, 0)},
+            {"scope": "global", "name": "QtyBlock", "content": "$Sales.$B$2:$B$4", "base": ("Sales", 0, 0), "flags": 0},
+            {"scope": "Sales", "name": "LocalQty", "content": "$Sales.$B$2", "base": ("Sales", 0, 0), "flags": 0},
         ],
         "databases": [{"name": "SalesData", "area": ("Sales", 0, 0, 3, 3), "auto_filter": True}],
-        "by_sheet": {"Sales": sales, "Costs": costs, "Summary": summary},
+        "by_sheet": {
+            "Sales": sales,
+            "Costs": costs,
+            "Summary": summary,
+            "HiddenSheet": hidden_sheet,
+            "ProtectedSheet": protected_sheet,
+        },
     }

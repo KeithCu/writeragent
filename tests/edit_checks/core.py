@@ -19,6 +19,15 @@ AllowT = TypeVar("AllowT")
 
 CheckName = Literal["landed", "neighbours", "save", "undo", "refused"]
 
+# Shared text samples (short, normal, multi-line, non-ASCII, and long) drawn from the seed by edit actions.
+SAMPLE_TEXTS: tuple[str, ...] = (
+    "ok",
+    "Quarterly summary note with details",
+    "Line one\nLine two\nLine three",
+    "Café résumé — 日本語 €120",
+    "Long note " + ("alpha beta gamma " * 18).strip(),
+)
+
 
 @dataclass(frozen=True)
 class Failure:
