@@ -435,16 +435,28 @@ def test_protect_sheet_state_not_changed_error():
 
 def _doc_with_named_sheets(*names: str) -> tuple[MagicMock, MagicMock]:
     sheets = MagicMock()
-    sheets.getElementNames.return_value = names
-    sheets.getCount.return_value = len(names)
+    sheet_order = list(names)
+    sheets.getElementNames.side_effect = lambda: tuple(sheet_order)
+    sheets.getCount.side_effect = lambda: len(sheet_order)
 
     def _sheet(name: str, *, visible: bool = True) -> MagicMock:
         sh = MagicMock()
         sh.getName.return_value = name
         sh.getPropertyValue.return_value = visible
+        sh.getRangeAddress.side_effect = lambda: SimpleNamespace(Sheet=sheet_order.index(name))
+        sh.NamedRanges.getElementNames.return_value = ()
+        sh.queryContentCells.return_value.getRangeAddresses.return_value = ()
+        sh.ConditionalFormats.getLength.return_value = 0
+        sh.getUniqueCellFormatRanges.return_value.getCount.return_value = 0
         return sh
 
     by_name = {n: _sheet(n) for n in names}
+
+    def _copy_by_name(src: str, new_name: str, pos: int) -> None:
+        sheet_order.insert(pos, new_name)
+        by_name[new_name] = _sheet(new_name)
+
+    sheets.copyByName.side_effect = _copy_by_name
     sheets.getByName.side_effect = lambda n: by_name[n]
     doc = MagicMock()
     doc.getSheets.return_value = sheets
@@ -572,3 +584,67 @@ def test_sheet_schema_rejects_wrong_types_before_execute(tool_name, kwargs):
     prep = prepare_tool_call(tool, SimpleNamespace(doc_type="calc"), tool_name, kwargs)
     assert prep.error is not None
     assert prep.error["code"] == "VALIDATION_ERROR"
+
+
+def test_retarget_tokens_preserves_cross_sheet_and_self_refs():
+    from plugin.calc.calc_utils import REF_SHEET_3D, REF_SHEET_DELETED, REF_SHEET_RELATIVE
+    from plugin.calc.sheets import _retarget_tokens
+
+    class SingleReference:
+        def __init__(self, *, Sheet: int = 0, RelativeSheet: int = 0, Flags: int = 0) -> None:
+            self.Sheet = Sheet
+            self.RelativeSheet = RelativeSheet
+            self.Flags = Flags
+
+    def _tok(data: object, opcode: int = 0) -> SimpleNamespace:
+        return SimpleNamespace(OpCode=opcode, Data=data)
+
+    # Source Costs (idx=2) copied to CopyZero (idx=0): Sales is at idx=1 (relS=-1 on Costs).
+    # Token 0: relative Sales.A1 -> must change from relS=-1 to relS=+1 (0+1=1).
+    # Token 1: relative self Costs.A1 (relS=0) -> stays relS=0 (points at CopyZero).
+    # Token 2: already-deleted #REF! on source -> untouched.
+    # Token 3: absolute $Sales.A1 displaced to Sheet=0 -> restored to Sheet=1.
+    # Token 4: absolute $Costs.A1 with self_abs_to_dst=True -> retargeted to Sheet=0.
+    src_tokens = (
+        _tok(SingleReference(RelativeSheet=-1, Flags=REF_SHEET_RELATIVE | REF_SHEET_3D)),
+        _tok(SingleReference(RelativeSheet=0, Flags=REF_SHEET_RELATIVE | REF_SHEET_3D)),
+        _tok(SingleReference(RelativeSheet=-1, Flags=REF_SHEET_RELATIVE | REF_SHEET_DELETED)),
+        _tok(SingleReference(Sheet=1, Flags=REF_SHEET_3D)),
+        _tok(SingleReference(Sheet=2, Flags=REF_SHEET_3D)),
+    )
+    dst_tokens = (
+        _tok(SingleReference(RelativeSheet=-1, Flags=REF_SHEET_RELATIVE | REF_SHEET_3D)),
+        _tok(SingleReference(RelativeSheet=0, Flags=REF_SHEET_RELATIVE | REF_SHEET_3D)),
+        _tok(SingleReference(RelativeSheet=-1, Flags=REF_SHEET_RELATIVE | REF_SHEET_DELETED)),
+        _tok(SingleReference(Sheet=0, Flags=REF_SHEET_3D)),
+        _tok(SingleReference(Sheet=2, Flags=REF_SHEET_3D)),
+    )
+
+    with patch("uno.createUnoStruct", side_effect=lambda _name, **fields: SimpleNamespace(**fields)):
+        fixed = _retarget_tokens(src_tokens, dst_tokens, src_idx=2, dst_idx=0, self_abs_to_dst=True)
+    assert fixed is not None
+    assert fixed[0].Data.RelativeSheet == 1
+    assert fixed[1].Data.RelativeSheet == 0
+    assert fixed[2].Data.Flags & REF_SHEET_DELETED
+    assert fixed[3].Data.Sheet == 1
+    assert fixed[4].Data.Sheet == 0
+
+    # A formula with only self-references returns None (no writeback needed).
+    self_only = (_tok(SingleReference(RelativeSheet=0, Flags=REF_SHEET_RELATIVE | REF_SHEET_3D)),)
+    assert _retarget_tokens(self_only, self_only, src_idx=2, dst_idx=0) is None
+
+
+def test_sheet_copy_names_unfixed_references_in_message():
+    doc, _sheets = _doc_with_named_sheets("Sales", "Costs", "Third")
+    ctx = SimpleNamespace(doc=doc)
+    unfixed = [f"formula B{r}" for r in range(1, 13)]
+    with (
+        patch("plugin.calc.sheets.CalcBridge") as bridge_cls,
+        patch("plugin.calc.sheets._restore_copied_sheet_refs", return_value=unfixed),
+    ):
+        bridge_cls.return_value.get_sheet.return_value = doc.getSheets().getByName("Costs")
+        res = calc_tool("sheet_copy").execute_safe(ctx, source="Costs", new_name="Copy")
+    assert res["status"] == "ok"
+    assert "formula B1" in res["message"]
+    assert "formula B10" in res["message"]
+    assert "(and 2 more)" in res["message"]

@@ -54,7 +54,15 @@ from plugin.calc.address_utils import (
     split_sheet_prefix,
 )
 from plugin.calc.array_formula import CellRect, MAX_ARRAY_CELLS, nests_py_call, plan_target, returns_array
-from plugin.calc.calc_utils import CELL_CONTENT_FLAGS, CELL_FLAG_FORMULA, NumberFormatCategories, elapsed_format_key, resolve_document_locale
+from plugin.calc.calc_utils import (
+    CELL_CONTENT_FLAGS,
+    CELL_FLAG_FORMULA,
+    REF_SHEET_DELETED,
+    REF_SHEET_RELATIVE,
+    NumberFormatCategories,
+    elapsed_format_key,
+    resolve_document_locale,
+)
 from plugin.calc.error_detector import formula_error_cells
 from plugin.calc.formula_dialect import FormulaDialects, make_cell_address
 from plugin.calc.formula_fill import expand_single_formula, repeated_formula_columns
@@ -92,6 +100,7 @@ _PY_PLACEMENT_SCAN_COLS = 26
 _BORDER_LINE_WIDTH = 50  # 1/100 mm
 # com.sun.star.util.NumberFormat type constants (offapi/com/sun/star/util/NumberFormat.idl).
 _NUMBER_FORMAT_PRESETS: dict[str, int] = {"general": 16, "currency": 8, "percent": 128}
+_NUMBER_FORMAT_TEXT = 256
 
 # Calc declares VertJustify as a long (sc/source/ui/unoobj/cellsuno.cxx,
 # SC_UNONAME_CELLVJUS). SvxVerJustifyItem::PutValue
@@ -133,9 +142,7 @@ _SPECIAL_OFFSET_DB_AREA = 10  # com.sun.star.sheet.FormulaMapGroupSpecialOffset.
 # com.sun.star.sheet.ReferenceFlags (offapi/com/sun/star/sheet/ReferenceFlags.idl).
 _REF_COLUMN_DELETED = 2
 _REF_ROW_DELETED = 8
-_REF_SHEET_RELATIVE = 16
-_REF_SHEET_DELETED = 32
-_REF_ANY_DELETED = _REF_COLUMN_DELETED | _REF_ROW_DELETED | _REF_SHEET_DELETED
+_REF_ANY_DELETED = _REF_COLUMN_DELETED | _REF_ROW_DELETED | REF_SHEET_DELETED
 
 
 def _special_opcodes(doc: Any) -> tuple[int, int]:
@@ -226,7 +233,7 @@ def _ref_target_tab(ref: Any, base_tab: int) -> int | None:
     flags = int(ref.Flags)
     if flags & _REF_ANY_DELETED:
         return None
-    if flags & _REF_SHEET_RELATIVE:
+    if flags & REF_SHEET_RELATIVE:
         return base_tab + int(ref.RelativeSheet)
     return int(ref.Sheet)
 
@@ -2034,13 +2041,13 @@ class CellManipulator:
             target = sheet.getCellRangeByPosition(start_col + c0, start_row + r0, start_col + c1, start_row + r1)
             target.setPropertyValue("NumberFormat", int(key))
 
-    def _restore_number_formats(self, sheet: Any, cells: list[tuple[int, int, int]]) -> None:
-        """Put snapshot keys back after a text commit (S29), one NumberFormat write per distinct key.
+    def _set_number_formats(self, sheet: Any, cells: list[tuple[int, int, int]]) -> None:
+        """Apply NumberFormat keys in batches, one SheetCellRanges write per distinct key.
 
-        Writing a string that Calc could parse as a number or date under the cell's format
-        (08/05/2026, 1,234, 50%) rewrites that cell to the @ text format; a date column would
-        keep a Text hole otherwise. Cells are grouped by key into one SheetCellRanges each so a
-        3000-cell write is a few UNO calls, not two per cell.
+        Used both to record the ``@`` text format in the write's undo group before writing
+        forced-text cells and to put snapshot keys back after a text commit (S29). Cells
+        are grouped by key into one SheetCellRanges each so a 3000-cell write is a few UNO
+        calls, not two per cell.
         """
         if not cells:
             return
@@ -2238,6 +2245,7 @@ class CellManipulator:
         formats: Any,
         *,
         data_text: bool = False,
+        locale: Any = None,
     ) -> _CommitResult:
         """Commit changed data, formulas, and text writes to the sheet and restore number format snapshots.
 
@@ -2246,11 +2254,12 @@ class CellManipulator:
         still be bridged inside a coalesced ``setDataArray`` rectangle to avoid scattered UNO
         calls (``lcl_PutDataArray`` writes nothing for ``""``, ``cellsuno.cxx:1119``). The format
         snapshot is one native format-group read of the box, taken only when the write has changed
-        text or temporal cells; the restore is one NumberFormat write per distinct prior key.
+        text, forced-text, or temporal cells; each format pass is one NumberFormat write per distinct key.
         """
         data_array: list[list[Any]] = []
         formula_cells: list[tuple[int, int, str]] = []  # (col, row, formula)
         forced_text_cells: list[tuple[int, int, str]] = []
+        forced_text_format_coords: list[tuple[int, int]] = []
         s29_snapshots: list[tuple[int, int, int]] = []  # col, row, key
         dest_categories: dict[tuple[int, int], str | None] = {}
         categories = NumberFormatCategories(formats)
@@ -2259,7 +2268,7 @@ class CellManipulator:
         num_cols = end[0] - start[0] + 1
         num_rows = end[1] - start[1] + 1
 
-        needs_keys = any(m.kind in ("text", "temporal") for m in cell_metas)
+        needs_keys = any(m.kind in ("text", "temporal", "forced_text") for m in cell_metas)
         prior_keys: dict[tuple[int, int], int] = uno_read(lambda: _number_format_keys(sheet, start, end), {}) if needs_keys else {}
 
         changed_cells: list[tuple[int, int, int, int]] = []  # (r_idx, c_idx, col, row)
@@ -2277,6 +2286,8 @@ class CellManipulator:
                 changed_cells.append((r_idx, c_idx, col, row))
                 data_val = cell_write.data
                 formula = cell_write.formula
+                if cell_write.kind == "forced_text":
+                    forced_text_format_coords.append((col, row))
                 if data_text and cell_write.kind == "forced_text":
                     # setDataArray/SetString parses a leading '=' as a formula
                     # and float() would drop leading zeros. Commit text via setString.
@@ -2306,6 +2317,21 @@ class CellManipulator:
         # One getFormulaArray read locates both existing array formulas ({=...) and blank cells ("").
         formula_array = cell_range.getFormulaArray()
         self._clear_existing_arrays(sheet, start, end, formula_array, changed_cells)
+
+        if forced_text_format_coords:
+            # ScDocFunc::SetStringCell (sc/source/ui/docshell/docfunc.cxx:992) and
+            # lcl_PutDataArray (sc/source/ui/unoobj/cellsuno.cxx:1131) call ParseString with
+            # setTextInput(), which applies '@' via ScColumn::ApplyPattern without an undo
+            # action. Setting NumberFormat first records ScUndoSelectionAttr in this write's
+            # undo group so one Undo restores the cell's prior format.
+            resolved_locale = locale if locale is not None else resolve_document_locale(self.bridge.doc)
+            text_key = int(formats.getStandardFormat(_NUMBER_FORMAT_TEXT, resolved_locale))
+            to_mark = [
+                (col, row, text_key)
+                for col, row in forced_text_format_coords
+                if prior_keys.get((col, row)) != text_key
+            ]
+            self._set_number_formats(sheet, to_mark)
 
         # setDataArray undo does not clear previously-empty cells.
         # Above 2000 changed cells, speed wins over that undo quirk.
@@ -2351,7 +2377,7 @@ class CellManipulator:
                 sub_data = tuple(tuple(data_array[r][c0 : c1 + 1]) for r in range(r0, r1 + 1))
                 sub_range.setDataArray(sub_data)
 
-        self._restore_number_formats(sheet, s29_snapshots)
+        self._set_number_formats(sheet, s29_snapshots)
 
         # Non-=PY formula errors are scanned post-write in _write_report so forward references evaluate first.
         # =PY() errors and #SPILL! still compare diagnostics before and after setFormula here.
@@ -2712,6 +2738,7 @@ class CellManipulator:
                 cell_metas,
                 formats,
                 data_text=data_text,
+                locale=locale,
             )
 
             format_warning = self.apply_temporal_formats(

@@ -35,9 +35,6 @@ from tests.testing_utils import reset_native_doc
 DEFAULT_SEED = 7
 
 _CALC_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
-    ("write_text_007", "undo"): "write_range of '007 leaves text format '@' on the cell after undo",
-    ("sheet_copy", "neighbours"): "sheet_copy shifts relative sheet refs, so Costs.C1 =Sales.E1 becomes =Summary.E1",
-    ("sheet_copy", "undo"): "sheet_copy records two undo steps ('Rename Sheet', 'Copy Sheet')",
     ("sheet_delete", "undo"): "sheet_delete undo restores the sheet without its pivot table",
 }
 

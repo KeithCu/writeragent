@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import logging
 from typing import TYPE_CHECKING, Any
+import uno
 
 from plugin.doc.compound_undo import UndoStepOrRollback
 from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
@@ -32,15 +33,28 @@ from plugin.framework.tool import ToolBase
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
 
+from plugin.calc.address_utils import format_address, format_range
 from plugin.calc.base import ToolCalcSheetBase
 from plugin.calc.bridge import CalcBridge, filter_agent_sheet_names, is_agent_visible_sheet
 from plugin.calc.analyzer import SheetAnalyzer
+from plugin.calc.calc_utils import CELL_FLAG_FORMULA, REF_SHEET_3D, REF_SHEET_DELETED, REF_SHEET_RELATIVE
 from plugin.calc.manipulator import confirm_or_refuse_delete, refs_to_sheet
 from plugin.calc.python.sheet_modify import migrate_sheet_rename
 
 log = logging.getLogger(__name__)
 
 _INVALID_SHEET_CHARS = set("[]*?:/\\")
+_MAX_UNFIXED_REPORT = 10
+# com.sun.star.sheet.ConditionEntryType (offapi/com/sun/star/sheet/ConditionEntryType.idl).
+_CF_TYPE_CONDITION = 0
+# ConditionEntryType -> (entries property, formula sub-entry type constant, display label).
+# Offapi: ColorScaleEntryType.COLORSCALE_FORMULA=5, DataBarEntryType.DATABAR_FORMULA=6,
+# IconSetFormatEntry.ICONSET_FORMULA=4.
+_CF_FORMULA_SUBENTRY_INFO: dict[int, tuple[str, int, str]] = {
+    1: ("ColorScaleEntries", 5, "color scale"),
+    2: ("DataBarEntries", 6, "data bar"),
+    3: ("IconSetEntries", 4, "icon set"),
+}
 
 
 def _sheet_name_error(doc: Any, name: str, *, exclude: str | None = None) -> str | None:
@@ -347,6 +361,409 @@ class ProtectSheet(ToolCalcSheetBase):
         return make_tool_ok(message=msg)
 
 
+def _retarget_single_ref(
+    src_ref: Any,
+    dst_ref: Any,
+    src_idx: int,
+    dst_idx: int,
+    *,
+    self_abs_to_dst: bool = False,
+) -> tuple[Any, bool]:
+    """Adjust *dst_ref* so a copied reference keeps reading the same sheet as *src_ref*.
+
+    Relative self-references (``RelativeSheet == 0``) stay pointed at the copy, matching
+    Calc's own copy semantics. Cross-sheet relative references and displaced absolute
+    references are corrected back to *src_ref*'s target sheet.
+    """
+    src_flags = int(src_ref.Flags)
+    if src_flags & REF_SHEET_DELETED:
+        return dst_ref, False
+    dst_flags = int(dst_ref.Flags)
+    if src_flags & REF_SHEET_RELATIVE:
+        if int(src_ref.RelativeSheet) == 0:
+            return dst_ref, False
+        desired_rel = (src_idx + int(src_ref.RelativeSheet)) - dst_idx
+        if (
+            (dst_flags & REF_SHEET_DELETED)
+            or not (dst_flags & REF_SHEET_RELATIVE)
+            or int(dst_ref.RelativeSheet) != desired_rel
+        ):
+            dst_ref.Flags = (dst_flags & ~REF_SHEET_DELETED) | REF_SHEET_RELATIVE
+            dst_ref.Sheet = 0
+            dst_ref.RelativeSheet = desired_rel
+            return dst_ref, True
+        return dst_ref, False
+
+    src_sheet = int(src_ref.Sheet)
+    desired_sheet = dst_idx if (self_abs_to_dst and src_sheet == src_idx) else src_sheet
+    if (dst_flags & REF_SHEET_DELETED) or (dst_flags & REF_SHEET_RELATIVE) or int(dst_ref.Sheet) != desired_sheet:
+        dst_ref.Flags = dst_flags & ~(REF_SHEET_DELETED | REF_SHEET_RELATIVE)
+        dst_ref.Sheet = desired_sheet
+        dst_ref.RelativeSheet = 0
+        return dst_ref, True
+    return dst_ref, False
+
+
+def _retarget_tokens(
+    src_tokens: Any,
+    dst_tokens: Any,
+    src_idx: int,
+    dst_idx: int,
+    *,
+    self_abs_to_dst: bool = False,
+) -> tuple[Any, ...] | None:
+    """Return a corrected copy of *dst_tokens* when any sheet reference shifted, else None."""
+    if len(src_tokens) != len(dst_tokens):
+        return None
+    changed = False
+    out: list[Any] = []
+    for st, dt in zip(src_tokens, dst_tokens):
+        sdata, ddata = st.Data, dt.Data
+        if sdata is None or ddata is None:
+            out.append(dt)
+            continue
+        tname = type(sdata).__name__
+        if tname != type(ddata).__name__:
+            out.append(dt)
+            continue
+        if tname.endswith("SingleReference"):
+            new_ref, mod = _retarget_single_ref(sdata, ddata, src_idx, dst_idx, self_abs_to_dst=self_abs_to_dst)
+            if mod:
+                dt = uno.createUnoStruct("com.sun.star.sheet.FormulaToken", OpCode=dt.OpCode, Data=new_ref)
+                changed = True
+        elif tname.endswith("ComplexReference"):
+            r1, m1 = _retarget_single_ref(
+                sdata.Reference1, ddata.Reference1, src_idx, dst_idx, self_abs_to_dst=self_abs_to_dst
+            )
+            r2, m2 = _retarget_single_ref(
+                sdata.Reference2, ddata.Reference2, src_idx, dst_idx, self_abs_to_dst=self_abs_to_dst
+            )
+            if m1 or m2:
+                ddata.Reference1 = r1
+                ddata.Reference2 = r2
+                dt = uno.createUnoStruct("com.sun.star.sheet.FormulaToken", OpCode=dt.OpCode, Data=ddata)
+                changed = True
+        out.append(dt)
+    return tuple(out) if changed else None
+
+
+def _has_explicit_self_ref(tokens: Any) -> bool:
+    """True when *tokens* contain a 3-D relative reference pointing at the source sheet itself."""
+    for tok in tokens:
+        data = tok.Data
+        if data is None:
+            continue
+        tname = type(data).__name__
+        refs = (
+            (data,)
+            if tname.endswith("SingleReference")
+            else ((data.Reference1, data.Reference2) if tname.endswith("ComplexReference") else ())
+        )
+        for ref in refs:
+            flags = int(ref.Flags)
+            if (
+                not (flags & REF_SHEET_DELETED)
+                and (flags & REF_SHEET_RELATIVE)
+                and (flags & REF_SHEET_3D)
+                and int(ref.RelativeSheet) == 0
+            ):
+                return True
+    return False
+
+
+def _retarget_formula_str(
+    parser: Any,
+    formula: str,
+    src_pos: Any,
+    dst_pos: Any,
+    src_idx: int,
+    dst_idx: int,
+    *,
+    include_explicit_self: bool = False,
+) -> tuple[str, bool]:
+    """Parse *formula* at *src_pos* (on *src_idx*), retarget cross-sheet refs to *dst_idx*, print at *dst_pos*."""
+    toks = parser.parseFormula(formula, src_pos)
+    fixed = _retarget_tokens(toks, toks, src_idx, dst_idx)
+    if fixed is None and not (include_explicit_self and _has_explicit_self_ref(toks)):
+        return formula, False
+    return str(parser.printFormula(fixed if fixed is not None else toks, dst_pos)), True
+
+
+def _get_formula_parser(doc: Any, cache: list[Any]) -> Any:
+    """Create and cache one CONV_OOO FormulaParser on *doc*."""
+    if not cache:
+        parser = doc.createInstance("com.sun.star.sheet.FormulaParser")
+        parser.FormulaConvention = 0  # com.sun.star.sheet.AddressConvention.CONV_OOO
+        cache.append(parser)
+    return cache[0]
+
+
+def _restore_copied_named_ranges(doc: Any, src_sheet: Any, dst_sheet: Any, src_idx: int, dst_idx: int) -> list[str]:
+    """Fix sheet-local named ranges on *dst_sheet* shifted by ``ScDocument::CopyTab``."""
+    unfixed: list[str] = []
+    src_nrs = src_sheet.NamedRanges
+    dst_nrs = dst_sheet.NamedRanges
+    doc_nrs = doc.NamedRanges
+    for name in dst_nrs.getElementNames():
+        if src_nrs.hasByName(name):
+            src_nr = src_nrs.getByName(name)
+            base_idx = src_idx
+        elif doc_nrs.hasByName(name):
+            # ScDocument::CopyTab copies used global names to local names on the new tab
+            # (bGlobalNamesToLocal = true, sc/source/core/data/documen2.cxx:918-923).
+            src_nr = doc_nrs.getByName(name)
+            base_idx = int(src_nr.getReferencePosition().Sheet)
+        else:
+            continue
+        dst_nr = dst_nrs.getByName(name)
+        fixed = _retarget_tokens(src_nr.getTokens(), dst_nr.getTokens(), base_idx, dst_idx, self_abs_to_dst=True)
+        if fixed is None:
+            continue
+        before = str(dst_nr.getContent())
+        dst_nr.setTokens(fixed)
+        if str(dst_nr.getContent()) == before:
+            unfixed.append(f"named range '{name}'")
+    return unfixed
+
+
+def _restore_copied_formulas(src_sheet: Any, dst_sheet: Any, src_idx: int, dst_idx: int) -> list[str]:
+    """Fix scalar and array formulas on *dst_sheet* whose relative sheet references shifted."""
+    unfixed: list[str] = []
+    handled_arrays: set[tuple[int, int, int, int]] = set()
+    formula_ranges = src_sheet.queryContentCells(CELL_FLAG_FORMULA)
+    for ra in formula_ranges.getRangeAddresses():
+        sc, sr, ec, er = int(ra.StartColumn), int(ra.StartRow), int(ra.EndColumn), int(ra.EndRow)
+        src_grid = src_sheet.getCellRangeByPosition(sc, sr, ec, er).getFormulaArray()
+        dst_grid = dst_sheet.getCellRangeByPosition(sc, sr, ec, er).getFormulaArray()
+        for r_off, (src_row, dst_row) in enumerate(zip(src_grid, dst_grid)):
+            for c_off, (src_f, dst_f) in enumerate(zip(src_row, dst_row)):
+                if not src_f or src_f == dst_f:
+                    continue
+                col, row = sc + c_off, sr + r_off
+                if isinstance(src_f, str) and src_f.startswith("{="):
+                    cursor = src_sheet.createCursorByRange(src_sheet.getCellByPosition(col, row))
+                    cursor.collapseToCurrentArray()
+                    arr = cursor.getRangeAddress()
+                    box = (int(arr.StartColumn), int(arr.StartRow), int(arr.EndColumn), int(arr.EndRow))
+                    if box in handled_arrays:
+                        continue
+                    handled_arrays.add(box)
+                    src_rng = src_sheet.getCellRangeByPosition(*box)
+                    dst_rng = dst_sheet.getCellRangeByPosition(*box)
+                    fixed = _retarget_tokens(src_rng.getArrayTokens(), dst_rng.getArrayTokens(), src_idx, dst_idx)
+                    if fixed is None:
+                        continue
+                    before = str(dst_rng.getArrayFormula())
+                    dst_rng.setArrayTokens(fixed)
+                    if str(dst_rng.getArrayFormula()) == before:
+                        unfixed.append(f"array formula {format_range(*box)}")
+                else:
+                    src_cell = src_sheet.getCellByPosition(col, row)
+                    dst_cell = dst_sheet.getCellByPosition(col, row)
+                    fixed = _retarget_tokens(src_cell.getTokens(), dst_cell.getTokens(), src_idx, dst_idx)
+                    if fixed is None:
+                        continue
+                    before = str(dst_cell.getFormula())
+                    dst_cell.setTokens(fixed)
+                    if str(dst_cell.getFormula()) == before:
+                        unfixed.append(f"formula {format_address(col, row)}")
+    return unfixed
+
+
+def _ranges_overlap(addrs_a: Any, addrs_b: Any) -> bool:
+    """True when any rectangle in *addrs_a* intersects any rectangle in *addrs_b*."""
+    for a in addrs_a:
+        for b in addrs_b:
+            if (
+                int(a.StartColumn) <= int(b.EndColumn)
+                and int(b.StartColumn) <= int(a.EndColumn)
+                and int(a.StartRow) <= int(b.EndRow)
+                and int(b.StartRow) <= int(a.EndRow)
+            ):
+                return True
+    return False
+
+
+def _restore_copied_conditional_formats(
+    doc: Any,
+    src_sheet: Any,
+    dst_sheet: Any,
+    src_idx: int,
+    dst_idx: int,
+    parser_cache: list[Any],
+) -> list[str]:
+    """Fix shifted sheet references in conditional formats on *dst_sheet*, naming any UNO cannot edit."""
+    src_cfs_obj = src_sheet.ConditionalFormats
+    if int(src_cfs_obj.getLength()) == 0:
+        return []
+    src_cfs = src_cfs_obj.getConditionalFormats()
+    dst_cfs = dst_sheet.ConditionalFormats.getConditionalFormats()
+    dst_addrs_list = [cf.Range.getRangeAddresses() for cf in dst_cfs]
+    unfixed: list[str] = []
+
+    for cf_idx, (src_cf, dst_cf) in enumerate(zip(src_cfs, dst_cfs)):
+        rng_label = str(dst_cf.Range.getRangeAddressesAsString())
+        count = int(src_cf.getCount())
+        all_condition = True
+        cond_differs = False
+
+        for i in range(count):
+            se = src_cf.getByIndex(i)
+            de = dst_cf.getByIndex(i)
+            etype = int(se.getType())
+            if etype != _CF_TYPE_CONDITION:
+                all_condition = False
+                info = _CF_FORMULA_SUBENTRY_INFO.get(etype)
+                if info is not None:
+                    prop_name, formula_type, label = info
+                    # ScColorScaleEntryObj/ScDataBarEntryObj/ScIconSetEntryObj leave FORMULA
+                    # getFormula/setFormula unimplemented (sc/source/ui/unoobj/condformatuno.cxx:886,1137,1514).
+                    if any(int(sub.getType()) == formula_type for sub in de.getPropertyValue(prop_name)):
+                        unfixed.append(f"{label} conditional format on {rng_label} (formula thresholds cannot be inspected or adjusted via UNO)")
+            elif not cond_differs:
+                if str(se.getPropertyValue("Formula1")) != str(de.getPropertyValue("Formula1")) or str(
+                    se.getPropertyValue("Formula2")
+                ) != str(de.getPropertyValue("Formula2")):
+                    cond_differs = True
+
+        if not cond_differs:
+            continue
+
+        parser = _get_formula_parser(doc, parser_cache)
+        overlaps_other = any(
+            other_idx != cf_idx and _ranges_overlap(dst_addrs_list[cf_idx], other_addrs)
+            for other_idx, other_addrs in enumerate(dst_addrs_list)
+        )
+        if all_condition and not overlaps_other:
+            s_entries = src_cf.Range.getPropertyValue("ConditionalFormat")
+            d_entries = dst_cf.Range.getPropertyValue("ConditionalFormat")
+            if int(s_entries.getCount()) == count and int(d_entries.getCount()) == count:
+                any_updated = False
+                expected: list[tuple[str, str]] = []
+                for i in range(count):
+                    se = s_entries.getByIndex(i)
+                    de = d_entries.getByIndex(i)
+                    spos, dpos = se.getSourcePosition(), de.getSourcePosition()
+                    f1, f2 = str(de.getFormula1()), str(de.getFormula2())
+                    sf1, sf2 = str(se.getFormula1()), str(se.getFormula2())
+                    if sf1 and sf1 != f1:
+                        new_f1, ch1 = _retarget_formula_str(parser, sf1, spos, dpos, src_idx, dst_idx)
+                        if ch1 and new_f1 != f1:
+                            de.setFormula1(new_f1)
+                            f1 = new_f1
+                            any_updated = True
+                    if sf2 and sf2 != f2:
+                        new_f2, ch2 = _retarget_formula_str(parser, sf2, spos, dpos, src_idx, dst_idx)
+                        if ch2 and new_f2 != f2:
+                            de.setFormula2(new_f2)
+                            f2 = new_f2
+                            any_updated = True
+                    expected.append((f1, f2))
+                if any_updated:
+                    dst_cf.Range.setPropertyValue("ConditionalFormat", d_entries)
+                    check = dst_cf.Range.getPropertyValue("ConditionalFormat")
+                    actual = [(str(check.getByIndex(i).getFormula1()), str(check.getByIndex(i).getFormula2())) for i in range(int(check.getCount()))]
+                    if actual != expected:
+                        unfixed.append(f"conditional format on {rng_label}")
+                continue
+
+        # Mixed entry types or overlapping CFs: ConditionalFormat property would overwrite sibling rules.
+        if dst_sheet.isProtected():
+            unfixed.append(f"conditional format on {rng_label}")
+            continue
+        first_addr = dst_addrs_list[cf_idx][0]
+        spos = uno.createUnoStruct(
+            "com.sun.star.table.CellAddress", Sheet=src_idx, Column=int(first_addr.StartColumn), Row=int(first_addr.StartRow)
+        )
+        dpos = uno.createUnoStruct(
+            "com.sun.star.table.CellAddress", Sheet=dst_idx, Column=int(first_addr.StartColumn), Row=int(first_addr.StartRow)
+        )
+        for i in range(count):
+            se, de = src_cf.getByIndex(i), dst_cf.getByIndex(i)
+            if int(se.getType()) != _CF_TYPE_CONDITION:
+                continue
+            for prop in ("Formula1", "Formula2"):
+                sf, df = str(se.getPropertyValue(prop)), str(de.getPropertyValue(prop))
+                if sf and sf != df:
+                    new_f, ch = _retarget_formula_str(parser, sf, spos, dpos, src_idx, dst_idx)
+                    if ch and new_f != df:
+                        de.setPropertyValue(prop, new_f)
+    return unfixed
+
+
+def _restore_copied_validations(
+    doc: Any,
+    dst_sheet: Any,
+    src_idx: int,
+    dst_idx: int,
+    parser_cache: list[Any],
+) -> list[str]:
+    """Clone validation rules belonging to *src_idx* onto *dst_idx* when they carry sheet references.
+
+    ``CopyTab`` shares ``ScValidationData`` entries in the document-wide ``pValidationList``,
+    so their ``SourcePosition`` stays on *src_idx* while evaluation uses the cell's sheet
+    (``ScValidationData::GetSelectionFromFormula``, ``sc/source/core/data/validat.cxx:821``).
+    A relative sheet reference would therefore evaluate against the shifted sheet on *dst_sheet*.
+    """
+    unfixed: list[str] = []
+    # Full-sheet unique format ranges cover empty validated input cells outside the content used area
+    # in O(distinct attribute runs) without scanning individual cells.
+    groups = dst_sheet.getUniqueCellFormatRanges()
+    for g_idx in range(int(groups.getCount())):
+        group = groups.getByIndex(g_idx)
+        if int(group.getCount()) == 0:
+            continue
+        rep = group.getByIndex(0).getCellByPosition(0, 0)
+        val = rep.getPropertyValue("Validation")
+        vtype = val.getPropertyValue("Type")
+        if vtype.value == "ANY":
+            continue
+        sp = val.getSourcePosition()
+        if int(sp.Sheet) != src_idx:
+            continue
+        f1, f2 = str(val.getFormula1()), str(val.getFormula2())
+        if not f1 and not f2:
+            continue
+        parser = _get_formula_parser(doc, parser_cache)
+        dpos = uno.createUnoStruct("com.sun.star.table.CellAddress", Sheet=dst_idx, Column=int(sp.Column), Row=int(sp.Row))
+        new_f1, ch1 = _retarget_formula_str(parser, f1, sp, dpos, src_idx, dst_idx, include_explicit_self=True) if f1 else (f1, False)
+        new_f2, ch2 = _retarget_formula_str(parser, f2, sp, dpos, src_idx, dst_idx, include_explicit_self=True) if f2 else (f2, False)
+        if not (ch1 or ch2):
+            continue
+        val.setSourcePosition(dpos)
+        if ch1:
+            val.setFormula1(new_f1)
+        if ch2:
+            val.setFormula2(new_f2)
+        group.setPropertyValue("Validation", val)
+        if int(rep.getPropertyValue("Validation").getSourcePosition().Sheet) != dst_idx:
+            unfixed.append(f"validation on {group.getRangeAddressesAsString()}")
+    return unfixed
+
+
+def _restore_copied_sheet_refs(doc: Any, src_sheet: Any, dst_sheet: Any) -> list[str]:
+    """Undo ``ScDocument::CopyTab``'s relative sheet-reference shift on *dst_sheet*.
+
+    ``ScDocument::CopyTab`` (``sc/source/core/data/documen2.cxx:932-937``) runs
+    ``UpdateReference(URM_COPY)`` with ``mnTabDelta = nNewPos - nOldPos``, which shifts
+    relative cross-sheet references (``Sales.A1``) by the copy distance while keeping
+    self-references (``Costs.A1`` -> ``Copy.A1``). Restoring formulas, sheet-local named
+    ranges, conditional formats, and validations inside the same undo group keeps every
+    cross-sheet reference pointing at the same sheet as *src_sheet*.
+    """
+    src_idx = int(src_sheet.getRangeAddress().Sheet)
+    dst_idx = int(dst_sheet.getRangeAddress().Sheet)
+    if src_idx == dst_idx:
+        return []
+    parser_cache: list[Any] = []
+    unfixed: list[str] = []
+    unfixed.extend(_restore_copied_named_ranges(doc, src_sheet, dst_sheet, src_idx, dst_idx))
+    unfixed.extend(_restore_copied_formulas(src_sheet, dst_sheet, src_idx, dst_idx))
+    unfixed.extend(_restore_copied_conditional_formats(doc, src_sheet, dst_sheet, src_idx, dst_idx, parser_cache))
+    unfixed.extend(_restore_copied_validations(doc, dst_sheet, src_idx, dst_idx, parser_cache))
+    return unfixed
+
+
 class SheetCopy(ToolCalcSheetBase):
     """Copy a sheet to a new tab."""
 
@@ -381,8 +798,15 @@ class SheetCopy(ToolCalcSheetBase):
         # and RenameTable separately, pushing two undo actions unless grouped.
         with UndoStepOrRollback(doc, _("WriterAgent: Copy sheet")):
             sheets.copyByName(source, new_name, position)
+            unfixed = _restore_copied_sheet_refs(doc, sheets.getByName(source), sheets.getByName(new_name))
         log.info("Sheet copied from '%s' to '%s' at position %d.", source, new_name, position)
-        return make_tool_ok(message=f"Sheet '{source}' copied to '{new_name}'.")
+        msg = f"Sheet '{source}' copied to '{new_name}'."
+        if unfixed:
+            shown = ", ".join(unfixed[:_MAX_UNFIXED_REPORT])
+            if len(unfixed) > _MAX_UNFIXED_REPORT:
+                shown += f" (and {len(unfixed) - _MAX_UNFIXED_REPORT} more)"
+            msg += f" Could not adjust shifted references in: {shown}."
+        return make_tool_ok(message=msg)
 
 
 class SheetMove(ToolCalcSheetBase):

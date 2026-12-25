@@ -8,9 +8,11 @@
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 
+import uno
 from com.sun.star.awt import Rectangle
 
 from plugin.doc.compound_undo import undo_titles
+from plugin.framework.uno_context import create_property_value
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import execute_calc_tool as _execute_calc_tool, with_native_doc
 
@@ -242,3 +244,139 @@ def test_delete_sheet_referenced_by_chart_and_pivot_requires_confirm_uno(ctx, do
         {"name": "SrcChart", "sheet": "Sheet1"},
     ], confirmed
     assert confirmed.get("broken_pivots") == [{"name": "SrcPivot", "sheet": "Sheet1"}], confirmed
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_sheet_copy_preserves_cross_sheet_refs_at_end_and_position_zero_uno(ctx, doc):
+    """Copying Costs to the end or position 0 keeps cross-sheet formulas, arrays, names, CFs, and validations pointing at Sales."""
+    sheets = doc.getSheets()
+    sales = sheets.getByIndex(0)
+    sales.setName("Sales")
+    sheets.insertNewByName("Costs", 1)
+    sheets.insertNewByName("Third", 2)
+    costs = sheets.getByName("Costs")
+    third = sheets.getByName("Third")
+
+    sales.getCellRangeByName("A1").setValue(10)
+    sales.getCellRangeByName("A2").setValue(20)
+    costs.getCellRangeByName("A1").setValue(5)
+    costs.getCellRangeByName("A2").setValue(6)
+    third.getCellRangeByName("A1").setValue(99)
+    third.getCellRangeByName("A2").setValue(88)
+
+    assert _execute_calc_tool(doc, ctx, "write_range", {"range": ["Costs.A2"], "values": 6}).get("status") == "ok"
+    assert _execute_calc_tool(doc, ctx, "write_range", {"range": ["Costs.B1"], "values": "=Sales.A1*2"}).get("status") == "ok"
+    costs.getCellRangeByName("B2").setFormula("=Sales.A1+Costs.A1")
+    costs.getCellRangeByName("B3").setFormula("=Costs.A1*4")
+    costs.getCellRangeByName("B4").setFormula("=$Sales.A1*2")
+    costs.getCellRangeByName("C1:C2").setArrayFormula("=Sales.A1:A2+Costs.A1:A2")
+
+    base_pos = uno.createUnoStruct("com.sun.star.table.CellAddress", Sheet=1, Column=0, Row=0)
+    costs.NamedRanges.addNewByName("LocalSales", "Sales.$A$1", base_pos, 0)
+    costs.NamedRanges.addNewByName("LocalAbsSales", "$Sales.$A$1", base_pos, 0)
+    costs.NamedRanges.addNewByName("LocalSelf", "Costs.$A$1", base_pos, 0)
+    costs.getCellRangeByName("B5").setFormula("=LocalSales*3")
+
+    rng_cf = costs.getCellRangeByName("A1:A2")
+    cf = rng_cf.getPropertyValue("ConditionalFormat")
+    cond_greater = uno.Enum("com.sun.star.sheet.ConditionOperator", "GREATER")
+    cond_formula = uno.Enum("com.sun.star.sheet.ConditionOperator", "FORMULA")
+    cf.addNew(
+        (
+            create_property_value("Operator", cond_greater),
+            create_property_value("Formula1", "Sales.A1"),
+            create_property_value("StyleName", "Accent"),
+            create_property_value("SourcePosition", base_pos),
+        )
+    )
+    cf.addNew(
+        (
+            create_property_value("Operator", cond_formula),
+            create_property_value("Formula1", "Sales.A1+Costs.A1>10"),
+            create_property_value("StyleName", "Accent"),
+            create_property_value("SourcePosition", base_pos),
+        )
+    )
+    rng_cf.setPropertyValue("ConditionalFormat", cf)
+
+    val_list = uno.Enum("com.sun.star.sheet.ValidationType", "LIST")
+    for vaddr, vf1 in (("F1", "Sales.A1:A2"), ("F2", "Costs.A1:A2")):
+        cell = costs.getCellRangeByName(vaddr)
+        val = cell.getPropertyValue("Validation")
+        val.setPropertyValue("Type", val_list)
+        val.setSourcePosition(cell.getCellAddress())
+        val.setFormula1(vf1)
+        cell.setPropertyValue("Validation", val)
+
+    doc.calculateAll()
+    assert costs.getCellRangeByName("B1").getValue() == 20.0
+    um = doc.getUndoManager()
+    um.clear()
+
+    # Copy to end (default position).
+    res_end = _execute_calc_tool(doc, ctx, "sheet_copy", {"source": "Costs", "new_name": "CopyEnd"})
+    assert res_end.get("status") == "ok", res_end
+    assert "Could not adjust" not in res_end.get("message", ""), res_end
+    assert len(undo_titles(doc) or ()) == 1, undo_titles(doc)
+    doc.calculateAll()
+
+    # Copy to position 0 (before Sales).
+    res_zero = _execute_calc_tool(doc, ctx, "sheet_copy", {"source": "Costs", "new_name": "CopyZero", "position": 0})
+    assert res_zero.get("status") == "ok", res_zero
+    assert "Could not adjust" not in res_zero.get("message", ""), res_zero
+    assert len(undo_titles(doc) or ()) == 2, undo_titles(doc)
+    doc.calculateAll()
+
+    for copy_name in ("CopyEnd", "CopyZero"):
+        copied = sheets.getByName(copy_name)
+        copy_idx = int(copied.getRangeAddress().Sheet)
+        assert copied.getCellRangeByName("B1").getFormula() == "=Sales.A1*2", copy_name
+        assert copied.getCellRangeByName("B1").getValue() == 20.0, copy_name
+        assert copied.getCellRangeByName("B2").getFormula() == f"=Sales.A1+{copy_name}.A1", copy_name
+        assert copied.getCellRangeByName("B2").getValue() == 15.0, copy_name
+        assert copied.getCellRangeByName("B3").getFormula() == f"={copy_name}.A1*4", copy_name
+        assert copied.getCellRangeByName("B3").getValue() == 20.0, copy_name
+        assert copied.getCellRangeByName("B4").getFormula() == "=$Sales.A1*2", copy_name
+        assert copied.getCellRangeByName("B4").getValue() == 20.0, copy_name
+        assert copied.getCellRangeByName("B5").getValue() == 30.0, copy_name
+
+        arr = copied.getCellRangeByName("C1:C2")
+        assert arr.getArrayFormula() == f"{{=Sales.A1:A2+{copy_name}.A1:A2}}", copy_name
+        assert arr.getDataArray() == ((15.0,), (26.0,)), copy_name
+
+        assert copied.NamedRanges.getByName("LocalSales").getContent() == "Sales.$A$1", copy_name
+        assert copied.NamedRanges.getByName("LocalAbsSales").getContent() == "$Sales.$A$1", copy_name
+        assert copied.NamedRanges.getByName("LocalSelf").getContent() == f"{copy_name}.$A$1", copy_name
+
+        copied_cf = copied.getCellRangeByName("A1:A2").getPropertyValue("ConditionalFormat")
+        assert copied_cf.getByIndex(0).getFormula1() == "Sales.A1", copy_name
+        assert copied_cf.getByIndex(1).getFormula1() == f"Sales.A1+{copy_name}.A1>10", copy_name
+
+        v1 = copied.getCellRangeByName("F1").getPropertyValue("Validation")
+        v2 = copied.getCellRangeByName("F2").getPropertyValue("Validation")
+        assert int(v1.getSourcePosition().Sheet) == copy_idx and v1.getFormula1() == "Sales.A1:A2", copy_name
+        assert int(v2.getSourcePosition().Sheet) == copy_idx and v2.getFormula1() == f"{copy_name}.A1:A2", copy_name
+
+    # One undo removes CopyZero cleanly while leaving Costs and CopyEnd intact.
+    um.undo()
+    assert not sheets.hasByName("CopyZero")
+    assert sheets.hasByName("Costs") and sheets.hasByName("CopyEnd")
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_sheet_copy_reports_unfixable_refs_on_protected_copy_uno(ctx, doc):
+    """When a copied sheet is protected, shifted array formulas cannot be rewritten and are named in the answer."""
+    sheets = doc.getSheets()
+    sheets.getByIndex(0).setName("Sales")
+    sheets.insertNewByName("Costs", 1)
+    sheets.insertNewByName("Third", 2)
+    costs = sheets.getByName("Costs")
+    costs.getCellRangeByName("C1:C2").setArrayFormula("=Sales.A1:A2*2")
+    costs.protect("pw")
+
+    res = _execute_calc_tool(doc, ctx, "sheet_copy", {"source": "Costs", "new_name": "CopyProt"})
+    assert res.get("status") == "ok", res
+    assert "Could not adjust" in res.get("message", ""), res
+    assert "array formula C1:C2" in res.get("message", ""), res

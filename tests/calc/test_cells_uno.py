@@ -518,6 +518,45 @@ def test_write_apostrophe_forces_text_keeps_at(ctx, doc):
 
 
 @native_test
+@with_native_doc("calc", reuse=False)
+def test_write_apostrophe_007_undo_restores_number_format_uno(ctx, doc):
+    """Writing '007 into an empty cell records '@' inside the write's undo step so Undo restores General."""
+    sheet = doc.getCurrentController().getActiveSheet()
+    formats = doc.getNumberFormats()
+    um = doc.getUndoManager()
+    um.clear()
+
+    cell = sheet.getCellRangeByName("H1")
+    prior_key = int(cell.getPropertyValue("NumberFormat"))
+
+    res = _execute_calc_tool(doc, ctx, "write_range", {"range": ["H1"], "values": "'007"})
+    assert res.get("status") == "ok", res
+    assert cell.getString() == "007"
+    assert formats.getByKey(int(cell.getPropertyValue("NumberFormat"))).getPropertyValue("FormatString") == "@"
+
+    um.undo()
+    assert not um.isUndoPossible(), "write_range of '007 should be a single undo step"
+    assert cell.getString() == ""
+    assert int(cell.getPropertyValue("NumberFormat")) == prior_key
+    assert formats.getByKey(int(cell.getPropertyValue("NumberFormat"))).getPropertyValue("FormatString") != "@"
+
+    # Also verify a formatted cell (YYYY-MM-DD) gets its prior format back after Undo.
+    date_cell = sheet.getCellRangeByName("H2")
+    _set_number_format(doc, date_cell, "YYYY-MM-DD")
+    date_key = int(date_cell.getPropertyValue("NumberFormat"))
+    um.clear()
+
+    res2 = _execute_calc_tool(doc, ctx, "write_range", {"range": ["H2"], "values": "'007"})
+    assert res2.get("status") == "ok", res2
+    assert formats.getByKey(int(date_cell.getPropertyValue("NumberFormat"))).getPropertyValue("FormatString") == "@"
+
+    um.undo()
+    assert not um.isUndoPossible()
+    assert date_cell.getString() == ""
+    assert int(date_cell.getPropertyValue("NumberFormat")) == date_key
+
+
+@native_test
 @with_native_doc("calc")
 def test_write_ordinary_text_restores_prior_format(ctx, doc):
     active_sheet = doc.getCurrentController().getActiveSheet()

@@ -1095,7 +1095,7 @@ def test_commit_restores_text_cells_with_one_write_per_key():
 
 
 def test_commit_restore_skips_apostrophe_and_float_cells():
-    """S18 keeps @ on apostrophe literals and M3 never restores floats: only the plain text cell is restored."""
+    """S18 sets @ before writing apostrophe literals (recording undo) and only restores plain text cells afterward."""
     sheet = MagicMock()
     sheet.getRangeAddress.return_value = SimpleNamespace(Sheet=0)
     cell_range = sheet.getCellRangeByPosition.return_value
@@ -1103,14 +1103,62 @@ def test_commit_restore_skips_apostrophe_and_float_cells():
         {37: (SimpleNamespace(Sheet=0, StartColumn=0, EndColumn=2, StartRow=0, EndRow=0),)}
     )
     doc = MagicMock()
+    containers: list[MagicMock] = []
+    doc.createInstance.side_effect = lambda name: containers.append(MagicMock()) or containers[-1]
 
-    _commit_text_write(sheet, doc, ["'08/05/2026", 46242.0, "note 1"], (2, 0))
+    from plugin.calc.manipulator import CellManipulator
 
-    doc.createInstance.assert_called_once_with("com.sun.star.sheet.SheetCellRanges")
-    container = doc.createInstance.return_value
-    addrs, unused = container.addRangeAddresses.call_args.args
-    assert [(a.StartColumn, a.StartRow) for a in addrs] == [(2, 0)]
-    container.setPropertyValue.assert_called_once_with("NumberFormat", 37)
+    bridge = MagicMock()
+    bridge.doc = doc
+    manip = CellManipulator(bridge)
+    metas = manip.plan_writes(["'08/05/2026", 46242.0, "note 1"], None, 0)
+    formats = MagicMock()
+    formats.getByKey.return_value.getPropertyValue.return_value = 0
+    formats.getStandardFormat.return_value = 100
+    with patch("uno.createUnoStruct", side_effect=lambda name, **fields: SimpleNamespace(**fields)):
+        manip.commit(sheet, (0, 0), (2, 0), metas, formats)
+
+    assert doc.createInstance.call_args_list == [call("com.sun.star.sheet.SheetCellRanges")] * 2
+    # First batch marks the forced-text cell with @ before the write; second restores prior key on plain text.
+    first_addrs, _merge = containers[0].addRangeAddresses.call_args.args
+    assert [(a.StartColumn, a.StartRow) for a in first_addrs] == [(0, 0)]
+    containers[0].setPropertyValue.assert_called_once_with("NumberFormat", 100)
+    second_addrs, _merge2 = containers[1].addRangeAddresses.call_args.args
+    assert [(a.StartColumn, a.StartRow) for a in second_addrs] == [(2, 0)]
+    containers[1].setPropertyValue.assert_called_once_with("NumberFormat", 37)
+
+
+def test_commit_sets_text_format_before_writing_forced_text():
+    """Forced-text cells get @ through NumberFormat before setString so Undo restores the prior format."""
+    sheet = MagicMock()
+    sheet.getRangeAddress.return_value = SimpleNamespace(Sheet=0)
+    cell_range = sheet.getCellRangeByPosition.return_value
+    cell_range.getFormulaArray.return_value = (("",),)
+    cell_range.getUniqueCellFormatRanges.return_value = _format_groups(
+        {0: (SimpleNamespace(Sheet=0, StartColumn=0, EndColumn=0, StartRow=0, EndRow=0),)}
+    )
+    events: list[str] = []
+    cell = MagicMock()
+    cell.setString.side_effect = lambda s: events.append(f"setString:{s}")
+    sheet.getCellByPosition.return_value = cell
+
+    container = MagicMock()
+    container.setPropertyValue.side_effect = lambda prop, val: events.append(f"{prop}:{val}")
+    doc = MagicMock()
+    doc.createInstance.return_value = container
+
+    from plugin.calc.manipulator import CellManipulator
+
+    bridge = MagicMock()
+    bridge.doc = doc
+    manip = CellManipulator(bridge)
+    metas = manip.plan_writes(["'007"], None, 0)
+    formats = MagicMock()
+    formats.getStandardFormat.return_value = 10100
+    with patch("uno.createUnoStruct", side_effect=lambda name, **fields: SimpleNamespace(**fields)):
+        manip.commit(sheet, (0, 0), (0, 0), metas, formats)
+
+    assert events == ["NumberFormat:10100", "setString:007"]
 
 
 def test_commit_skips_restore_when_format_read_fails():

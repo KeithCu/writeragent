@@ -39,6 +39,10 @@ CELL_CONTENT_FLAGS = 23  # CellFlags: VALUE=1, DATETIME=2, STRING=4, FORMULA=16
 FORMULA_RESULT_VALUE = 1
 FORMULA_RESULT_STRING = 2
 FORMULA_RESULT_ERROR = 4
+# com.sun.star.sheet.ReferenceFlags (offapi/com/sun/star/sheet/ReferenceFlags.idl).
+REF_SHEET_RELATIVE = 16
+REF_SHEET_DELETED = 32
+REF_SHEET_3D = 64
 
 
 def range_args(raw: Any, *, exactly_one: bool = False) -> list[Any]:
