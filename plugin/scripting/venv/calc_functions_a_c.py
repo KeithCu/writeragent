@@ -17,7 +17,7 @@ from typing import Any
 
 import numpy as np
 
-from plugin.contrib.compiled_python_executor._gates import InterpreterError
+from plugin.contrib.compiled_python_executor import CodeError
 from plugin.scripting.calc_range import CalcRange
 
 from .calc_functions_i_m import mode
@@ -1075,7 +1075,7 @@ def _count_arg(arg: Any) -> tuple[bool, Any]:
     if callable(arg) and not isinstance(arg, CalcRange):
         try:
             return True, arg()
-        except InterpreterError:
+        except CodeError:
             raise
         except Exception:
             return False, None

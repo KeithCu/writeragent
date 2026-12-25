@@ -2,7 +2,7 @@
 # Copyright (c) 2026 KeithCu (modifications and relicensing)
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Trusted embeddings RPC runs outside CompiledPythonExecutor.
+"""Trusted embeddings RPC runs outside SandboxExecutor.
 
 Trusted index/search goes through ``run_trusted_action`` (worker harness →
 ``embeddings_index_dispatch``). User code still executes in the sandbox.

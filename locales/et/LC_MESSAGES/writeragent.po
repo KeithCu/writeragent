@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-12 23:19-0500\n"
+"POT-Creation-Date: 2026-12-24 19:54-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Estonian <LL@li.org>\n"
@@ -20,6 +20,10 @@ msgstr ""
 #: plugin/_manifest.py
 msgid "Convert Sheet to Python..."
 msgstr "Teisenda leht Pythoniks..."
+
+#: plugin/_manifest.py
+msgid "Convert VBA Functions to Python..."
+msgstr "Teisenda VBA-funktsioonid Pythonisse..."
 
 #: plugin/_manifest.py
 msgid "Extend Selection"
@@ -380,7 +384,7 @@ msgid ""
 "The rewrite ran out of tokens before producing text. Try again or shorten "
 "the selection."
 msgstr ""
-"Ümberkirjutamisel said märgid enne teksti loomist otsa. Proovige uuesti või "
+"Ümberkirjutamisel said tokenid enne teksti loomist otsa. Proovige uuesti või "
 "lühendage valikut."
 
 #: plugin/calc/editselection.py plugin/draw/editselection.py
@@ -443,8 +447,8 @@ msgstr "Viga: pealõime täitmine aegus ({0})"
 msgid "Error: {0}"
 msgstr "Tõrge: {0}"
 
-#: plugin/calc/python/addin_values.py plugin/scripting/python_runner.py
-#: plugin/scripting/python_runner_ui.py
+#: plugin/calc/python/addin_values.py plugin/chatbot/tool_loop_actions.py
+#: plugin/scripting/python_runner.py plugin/scripting/python_runner_ui.py
 msgid "Unknown error"
 msgstr "Tundmatu viga"
 
@@ -619,6 +623,53 @@ msgid "WriterAgent: Insert HTML"
 msgstr "WriterAgent: Lisa HTML"
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "a link to another file, #REF! or something else that cannot be read"
+msgstr "link teisele failile, #REF! või midagi muud, mida ei saa lugeda"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "an AI prompt"
+msgstr "tehisintellekti viip"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "an array formula"
+msgstr "massiivivalem"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "a circular reference"
+msgstr "ringviide"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "an unexpected error, see the log"
+msgstr "ootamatu viga, vaata logi"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "Python gave another value"
+msgstr "Python andis teise väärtuse"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "{0} is not converted here"
+msgstr "{0} ei teisendata siin"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "part of the formula"
+msgstr "valemi osa"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "… and {0} more reasons"
+msgstr "… ja veel {0} põhjust"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "These stayed Calc formulas:"
+msgstr "Need jäid Calci valemiteks:"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "{0} formula(s) without a function, like =A1*2, stay as they are."
+msgstr "{0} funktsioonita valem(it), nagu =A1*2, jäävad muutmata."
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
 msgid "Conversion finished with mismatches"
 msgstr "Teisendamine lõpetati mittevastavustega"
 
@@ -652,22 +703,291 @@ msgstr ""
 "{0}"
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
+#: plugin/calc/vba_import/dialog.py
 msgid "Active document is not a spreadsheet."
 msgstr "Aktiivne dokument ei ole arvutustabel."
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
-#, python-brace-format
-msgid "Conversion failed: {0}"
-msgstr "Teisendamine ebaõnnestus: {0}"
+msgid ""
+"This spreadsheet is open read-only. Turn on Edit > Edit Mode, then convert "
+"it."
+msgstr ""
+"See arvutustabel on avatud kirjutuskaitstuna. Lülita sisse Redigeeri > "
+"Redigeerimisrežiim ja seejärel teisenda see."
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
 #, python-brace-format
 msgid "Failed to open import dialog: {0}"
 msgstr "Impordidialoogi avamine ebaõnnestus: {0}"
 
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "Conversion failed: {0}"
+msgstr "Teisendamine ebaõnnestus: {0}"
+
+#: plugin/calc/spreadsheet_import/pipeline.py plugin/xdl_strings.py
+msgid "Convert Sheet to Python"
+msgstr "Teisenda tabel Pythoniks"
+
 #: plugin/calc/tabular_egress.py plugin/writer/html_insert.py
 msgid "WriterAgent: Insert result"
 msgstr "WriterAgent: Sisesta tulemus"
+
+#: plugin/calc/vba_import/convert.py
+msgid "an error"
+msgstr "viga"
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "{0} gave {1} instead of {2}."
+msgstr "{0} andis {1} väärtuse {2} asemel."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "{0} from an earlier conversion needs another value of {1}."
+msgstr "{0} varasemast teisendusest vajab {1} teist väärtust."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "Python could not run the converted functions: {0}"
+msgstr "Pythonil ei õnnestunud teisendatud funktsioone käivitada: {0}"
+
+#: plugin/calc/vba_import/convert.py
+msgid "This workbook is read-only."
+msgstr "See töövihik on kirjutuskaitstud."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "This workbook counts dates from {0}, and VBA from 1899-12-30."
+msgstr "See töövihik loendab kuupäevi alates {0} ja VBA alates 1899-12-30."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "The initialization script of this workbook has an error in line {0}."
+msgstr "Selle töövihiku lähtestamisskriptis on viga real {0}."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "The initialization script already defines {0}."
+msgstr "Lähtestusskript määratleb juba {0}."
+
+#: plugin/calc/vba_import/convert.py
+msgid "It calls a function that stays VBA."
+msgstr "See kutsub välja funktsiooni, mis jääb VBA-ks."
+
+#: plugin/calc/vba_import/convert.py
+msgid "It calls a function that gave another answer."
+msgstr "See kutsub välja funktsiooni, mis andis teistsuguse vastuse."
+
+#: plugin/calc/vba_import/convert.py
+msgid "Convert VBA functions to Python"
+msgstr "Teisenda VBA-funktsioonid Pythonisse"
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "{0} stays VBA."
+msgstr "{0} jääb VBA-ks."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that call it: {0}."
+msgstr "Lahtrid, mis seda välja kutsuvad: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "{0} can be converted."
+msgstr "{0} saab teisendada."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that give the answer Excel saved: {0}."
+msgstr "Lahtrid, mis annavad Exceli salvestatud vastuse: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that give the answer they show now: {0}."
+msgstr "Lahtrid, mis annavad praegu kuvatava vastuse: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells without an answer to compare with: {0}."
+msgstr "Lahtrid, millel puudub võrdlemiseks vastus: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that give an error, and gave one before or had no answer: {0}."
+msgstr ""
+"Lahtrid, mis annavad vea ja andsid seda ka varem või millel polnud tulemust:"
+" {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that keep calling the VBA function: {0}."
+msgstr "Lahtrid, mis kutsuvad jätkuvalt välja VBA-funktsiooni: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+msgid "No cell calls it."
+msgstr "Ükski lahter ei kutsu seda välja."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid ""
+"VBA functions that can be converted: {0} of {1}. Cells that would change: "
+"{2}."
+msgstr ""
+"Teisendatavad VBA-funktsioonid: {0} / {1}. Lahtrid, mis muutuksid: {2}."
+
+#: plugin/calc/vba_import/dialog.py
+msgid ""
+"Macros are off, so a cell that keeps calling a VBA function shows an error "
+"as soon as it recalculates."
+msgstr ""
+"Makrod on välja lülitatud, seega kuvab VBA-funktsiooni edasi kutsuv lahter "
+"vea kohe pärast ümberarvutamist."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid ""
+"Converting makes {0} of them do that now, because they use a cell that "
+"changes, and undo does not bring their answers back."
+msgstr ""
+"Teisendamise tulemusel juhtub see kohe {0} lahtriga, sest need kasutavad "
+"muutuvat lahtrit ning tagasivõtmine ei taasta nende tulemusi."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid ""
+"Cells that would show an error after converting: {0}. With macros on they "
+"keep working."
+msgstr ""
+"Lahtrid, mis kuvaksid pärast teisendamist viga: {0}. Sisselülitatud "
+"makrodega töötavad need edasi."
+
+#: plugin/calc/vba_import/dialog.py
+msgid ""
+"A cell keeps calling a function that can be converted when it passes a "
+"logical value, a date or nothing where that would count differently in "
+"Python, when it also calls one that stays VBA, and when it is protected or "
+"part of an array formula."
+msgstr ""
+"Lahter kutsub teisendatavat funktsiooni edasi välja siis, kui see edastab "
+"tõeväärtuse, kuupäeva või tühja väärtuse kohas, kus seda arvestataks "
+"Pythonis teisiti, kui see kutsub välja ka funktsiooni, mis jääb VBA-ks, ning"
+" kui lahter on kaitstud või massiivivalemi osa."
+
+#: plugin/calc/vba_import/dialog.py plugin/xdl_strings.py
+msgid "Convert VBA Functions to Python"
+msgstr "Teisenda VBA-funktsioonid Pythonisse"
+
+#: plugin/calc/vba_import/dialog.py
+msgid "This workbook has no VBA functions that cells can call."
+msgstr ""
+"Selles töövihikus pole VBA-funktsioone, mida lahtrid saaksid välja kutsuda."
+
+#: plugin/calc/vba_import/dialog.py
+msgid ""
+"LibreOffice did not read its VBA code, because \"Load Basic code\" is off in"
+" Tools > Options > Load/Save > VBA Properties."
+msgstr ""
+"LibreOffice ei lugenud selle VBA-koodi, sest jaotises Tööriistad > Sätted > "
+"Laadimine/salvestamine > VBA omadused on valik \"Laadi Basicu kood\" välja "
+"lülitatud."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Failed to open the conversion report: {0}"
+msgstr "Teisendusaruande avamine ebaõnnestus: {0}"
+
+#: plugin/calc/vba_import/parser.py
+msgid "a very long expression"
+msgstr "väga pikk avaldis"
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} could not be read ({word})."
+msgstr "Rida {line} ei õnnestunud lugeda ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses cells or sheets that are not arguments ({word})."
+msgstr ""
+"Rida {line} kasutab lahtreid või lehti, mis ei ole argumendid ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} calls an Excel worksheet function ({word})."
+msgstr "Rida {line} kutsub välja Exceli töölehe funktsiooni ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} asks Excel for something ({word})."
+msgstr "Rida {line} küsib Excelilt midagi ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses an object ({word})."
+msgstr "Rida {line} kasutab objekti ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses files, the system or another program ({word})."
+msgstr "Rida {line} kasutab faile, süsteemi või muud programmi ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} shows a dialog ({word})."
+msgstr "Rida {line} kuvab dialoogi ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses a value kept between calls ({word})."
+msgstr ""
+"Rida {line} kasutab väljakutsete vahel säilitatavat väärtust ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} gives another answer on each run ({word})."
+msgstr "Rida {line} annab igal käivitamisel teistsuguse vastuse ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} changes a cell ({word})."
+msgstr "Rida {line} muudab lahtrit ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} jumps to another line ({word})."
+msgstr "Rida {line} hüppab teisele reale ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line}: the function returns more than one value ({word})."
+msgstr "Rida {line}: funktsioon tagastab rohkem kui ühe väärtuse ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses a statement that is not converted ({word})."
+msgstr "Rida {line} kasutab lauset, mida ei teisendata ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses a name that is not in the workbook ({word})."
+msgstr "Rida {line} kasutab nime, mida pole töövihikus ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line}: {word} is defined more than once in the workbook."
+msgstr "Rida {line}: {word} on töövihikus defineeritud rohkem kui üks kord."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses something that is not converted yet ({word})."
+msgstr "Rida {line} kasutab midagi, mida pole veel teisendatud ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} calls {word}, which cannot be converted."
+msgstr "Rida {line} kutsub välja {word}, mida ei saa teisendada."
 
 #: plugin/calc/vision_egress.py
 msgid "Anchor the image to a cell, select it, then Run again."
@@ -869,7 +1189,8 @@ msgstr "Agent taotleb kinnitust"
 msgid "Proceed with this action?"
 msgstr "Kas jätkata selle toiminguga?"
 
-#: plugin/chatbot/dialogs.py plugin/chatbot/web_research_chat.py
+#: plugin/chatbot/dialogs.py plugin/chatbot/web_research.py
+#: plugin/chatbot/web_research_chat.py
 #, python-format
 msgid "Tool: %s"
 msgstr "Tööriist: %s"
@@ -945,6 +1266,21 @@ msgstr "MCP-server (töötab)"
 #: plugin/chatbot/hamburger_menu.py
 msgid "MCP Server (Stopped)"
 msgstr "MCP-server (peatatud)"
+
+#: plugin/chatbot/librarian.py plugin/chatbot/smol_agent.py
+#, python-format
+msgid "%s..."
+msgstr "%s..."
+
+#: plugin/chatbot/memory.py
+#, python-format
+msgid "[Memory update: %s]"
+msgstr "[Mälu uuendus: %s]"
+
+#: plugin/chatbot/memory.py
+#, python-format
+msgid "[Memory update: key %(key)s value %(value)s]"
+msgstr "[Mälu uuendus: võti %(key)s väärtus %(value)s]"
 
 #: plugin/chatbot/module_config_dialog.py
 #: plugin/scripting/editor_ui_strings.py
@@ -1717,6 +2053,14 @@ msgid "Cell {0} value: {1}"
 msgstr "Lahtri {0} väärtus: {1}"
 
 #: plugin/chatbot/slash_commands.py
+msgid ""
+"Reply with the translation only, in the sidebar. Do not call or write out "
+"any tool."
+msgstr ""
+"Vasta ainult tõlkega, külgribal. Ära kutsu välja ega kirjuta välja ühtegi "
+"tööriista."
+
+#: plugin/chatbot/slash_commands.py
 msgid "WriterAgent"
 msgstr "WriterAgent"
 
@@ -1727,10 +2071,6 @@ msgstr "Vestlus tihendatud."
 #: plugin/chatbot/slash_commands.py
 msgid "Nothing to compact."
 msgstr "Pole midagi tihendada."
-
-#: plugin/chatbot/slash_commands.py
-msgid "Nothing to compact yet (history is still small)."
-msgstr "Pole veel midagi tihendada (ajalugu on veel väike)."
 
 #: plugin/chatbot/slash_commands.py
 msgid "Compaction is not available for this model."
@@ -1777,7 +2117,7 @@ msgstr ""
 #: plugin/chatbot/slash_undo_formula.py
 #, python-brace-format
 msgid "Target cell: {0} on sheet \"{1}\"."
-msgstr "Sihtlahter: {0 lehel \"{1}\"."
+msgstr "Sihtlahter: {0} lehel \"{1}\"."
 
 #: plugin/chatbot/slash_undo_formula.py
 #, python-brace-format
@@ -1826,9 +2166,18 @@ msgstr "Peatatud."
 msgid "Formula generation failed."
 msgstr "Valemi genereerimine ebaõnnestus."
 
+#: plugin/chatbot/smol_agent.py
+#, python-format
+msgid "Tool: %s..."
+msgstr "Tööriist: %s..."
+
 #: plugin/chatbot/tool_loop.py
 msgid "[Model does not support audio. Falling back to STT...]"
 msgstr "[Mudel ei toeta heli. Kasutan varuvarianti STT...]"
+
+#: plugin/chatbot/tool_loop.py
+msgid "[Failed to load tools.]"
+msgstr "[Tööriistade laadimine nurjus.]"
 
 #: plugin/chatbot/tool_loop.py
 msgid "Reading document..."
@@ -1858,6 +2207,36 @@ msgstr "Lõpetan..."
 
 #: plugin/chatbot/tool_loop_actions.py
 #, python-format
+msgid "[Running delegate (%(domain)s): %(task)s]"
+msgstr "[Delegaadi käitamine (%(domain)s): %(task)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[Running delegate (%s)...]"
+msgstr "[Delegaadi käitamine (%s)...]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%(label)s) failed: %(note)s]"
+msgstr "[delegaat (%(label)s) nurjus: %(note)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%(label)s) incomplete: %(note)s]"
+msgstr "[delegaat (%(label)s) lõpetamata: %(note)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%(label)s): %(note)s]"
+msgstr "[delegaat (%(label)s): %(note)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%s): done]"
+msgstr "[delegeeri (%s): valmis]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
 msgid "Running: delegate (%s)"
 msgstr "Käivitan: delegeerimine (%s)"
 
@@ -1871,8 +2250,23 @@ msgid "Stopped"
 msgstr "Peatatud"
 
 #: plugin/chatbot/tool_loop_state.py
+#, python-format
+msgid "[Running tool: %s...]"
+msgstr "[Tööriista käitamine: %s...]"
+
+#: plugin/chatbot/tool_loop_state.py
+#, python-format
+msgid "Running tool: %(name)s with %(args)s"
+msgstr "Tööriista %(name)s käitamine argumentidega %(args)s"
+
+#: plugin/chatbot/tool_loop_state.py
 msgid "Reached the maximum number of tool rounds."
 msgstr "Tööriista voorude maksimaalne arv on saavutatud."
+
+#: plugin/chatbot/web_research.py plugin/chatbot/web_research_chat.py
+#, python-format
+msgid "This search query '%s' will be sent to Wikimedia Commons."
+msgstr "See otsingupäring '%s' saadetakse keskkonda Wikimedia Commons."
 
 #: plugin/chatbot/web_research.py
 msgid "all fetched pages"
@@ -1889,9 +2283,9 @@ msgid ""
 "so the answer may be incomplete. Use a model or setting with at least {1} "
 "tokens for better results.\n"
 msgstr ""
-"Hoiatus: mudeli kontekstiaken ({0} märki) on veebiuuringute jaoks väike, "
+"Hoiatus: mudeli kontekstiaken ({0} tokenit) on veebiuuringute jaoks väike, "
 "seega võib vastus olla puudulik. Paremate tulemuste saamiseks kasutage "
-"mudelit või sätet, millel on vähemalt {1} märki.\n"
+"mudelit või sätet, millel on vähemalt {1} tokenit.\n"
 
 #: plugin/chatbot/web_research.py
 #, python-brace-format
@@ -2719,7 +3113,7 @@ msgid ""
 "the tunnel token could not be read (keyring locked?). Unlock it, then stop "
 "and start the MCP server."
 msgstr ""
-"tunneli märksõna lugemine ebaõnnestus (kas võtmehoidja on lukus?). Avage "
+"tunneli tokeni lugemine ebaõnnestus (kas võtmehoidja on lukus?). Avage "
 "see, seejärel peatage ja käivitage MCP-server uuesti."
 
 #: plugin/mcp_server/tunnel.py
@@ -2760,7 +3154,7 @@ msgstr "Tunneli testrežiim: {0} pakkuja simuleerimine õnnestus."
 #: plugin/mcp_server/tunnel.py
 #, python-brace-format
 msgid "Unknown tunnel provider: {0}"
-msgstr "Tundelipakkuja on tundmatu: {0}"
+msgstr "Tunnelipakkuja on tundmatu: {0}"
 
 #: plugin/mcp_server/tunnel.py
 #, python-brace-format
@@ -3920,7 +4314,7 @@ msgid ""
 msgstr ""
 "Pythonit ei leitud. Kasuta venv-juurkataloogi (kaust, mis sisaldab bin/ või "
 "Scripts/), bin/ või Scripts/ kausta, env-root python.exe (conda/pyenv-win) "
-"või tõlgi täielikku rada."
+"või interpretaatori täielikku rada."
 
 #: plugin/scripting/venv_diagnostics.py
 #, python-brace-format
@@ -4848,8 +5242,8 @@ msgid "Clear"
 msgstr "Tühjenda"
 
 #: plugin/xdl_strings.py
-msgid "Convert Sheet to Python"
-msgstr "Teisenda tabel Pythoniks"
+msgid "Convert"
+msgstr "Teisenda"
 
 #: plugin/xdl_strings.py
 msgid "Copy"
@@ -4877,7 +5271,7 @@ msgstr "Muuda seadistust (JSON)…"
 
 #: plugin/xdl_strings.py
 msgid "Edit extra tokens:"
-msgstr "Muuda lisamärke:"
+msgstr "Muuda lisatokeneid:"
 
 #: plugin/xdl_strings.py
 msgid "Edit search query"
@@ -4909,11 +5303,11 @@ msgstr "Olemid"
 
 #: plugin/xdl_strings.py
 msgid "Extend max tokens:"
-msgstr "Suurenda märkide maksimumarvu:"
+msgstr "Suurenda tokenite maksimumarvu:"
 
 #: plugin/xdl_strings.py
 msgid "Extra tokens beyond original text length. 0 = same length as original."
-msgstr "Lisamärgid lisaks algteksti pikkusele. 0 = sama pikk kui algtekst."
+msgstr "Lisatokenid lisaks algteksti pikkusele. 0 = sama pikk kui algtekst."
 
 #: plugin/xdl_strings.py
 msgid "Filter:"
@@ -4961,7 +5355,7 @@ msgstr "Võtmefraasid"
 
 #: plugin/xdl_strings.py
 msgid "Max Tokens:"
-msgstr "Maksimaalne märkide arv:"
+msgstr "Maksimaalne tokenite arv:"
 
 #: plugin/xdl_strings.py
 msgid "Message"
@@ -5006,10 +5400,6 @@ msgstr "Väljundrežiim"
 #: plugin/xdl_strings.py
 msgid "Please enter edit instructions:"
 msgstr "Palun sisesta redigeerimisjuhised:"
-
-#: plugin/xdl_strings.py
-msgid "Preserve number formats"
-msgstr "Säilita arvuvormingud"
 
 #: plugin/xdl_strings.py
 msgid "Public Tunnel:"
@@ -5176,7 +5566,7 @@ msgid "OpenCode"
 msgstr "OpenCode"
 
 msgid "Antigravity"
-msgstr "Antigravitatsioon"
+msgstr "Antigravity"
 
 msgid "Prompt for Agent Permissions"
 msgstr "Agendi õiguste küsimine"
@@ -5563,7 +5953,7 @@ msgid ""
 msgstr ""
 "Saadetavate lausete arv LLM-i päringu kohta (1–8). 1 (vaikimisi) on kõige "
 "töökindlam; suuremad väärtused on kiiremad ja odavamad, kuid võivad ületada "
-"märgipiiranguid või põhjustada mudeli vigu."
+"tokenipiiranguid või põhjustada mudeli vigu."
 
 msgid "Concurrent requests"
 msgstr "Samaaegsed päringud"
@@ -6071,6 +6461,14 @@ msgstr ""
 "teised mootorid eiravad seda). Suurendage seda prügiteksti eemaldamiseks; "
 "0.0 säilitab kogu teksti."
 
+msgid "Delete image after OCR"
+msgstr "Kustuta pilt pärast OCR-i"
+
+msgid ""
+"Remove the source image from the document after OCR inserts its content."
+msgstr ""
+"Eemaldage lähtepilt dokumendist pärast seda, kui OCR on selle sisu lisanud."
+
 msgid "Document timeout (s)"
 msgstr "Dokumendi ajalõpp (s)"
 
@@ -6083,11 +6481,3 @@ msgstr ""
 "puhul säilitatakse seni valminud leheküljed; pildi puhul teksti ei "
 "väljastata. Mudeli allalaadimine ja laadimine ei lähe arvesse. 0 lülitab "
 "piirangu välja."
-
-msgid "Delete image after OCR"
-msgstr "Kustuta pilt pärast OCR-i"
-
-msgid ""
-"Remove the source image from the document after OCR inserts its content."
-msgstr ""
-"Eemaldage lähtepilt dokumendist pärast seda, kui OCR on selle sisu lisanud."

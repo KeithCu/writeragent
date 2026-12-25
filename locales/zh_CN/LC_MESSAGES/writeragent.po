@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-12 23:19-0500\n"
+"POT-Creation-Date: 2026-12-24 19:54-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Chinese (Simplified) <LL@li.org>\n"
@@ -20,6 +20,10 @@ msgstr ""
 #: plugin/_manifest.py
 msgid "Convert Sheet to Python..."
 msgstr "将工作表转换为 Python..."
+
+#: plugin/_manifest.py
+msgid "Convert VBA Functions to Python..."
+msgstr "将 VBA 函数转换为 Python..."
 
 #: plugin/_manifest.py
 msgid "Extend Selection"
@@ -421,8 +425,8 @@ msgstr "错误：主线程执行超时 ({0})"
 msgid "Error: {0}"
 msgstr "错误：{0}"
 
-#: plugin/calc/python/addin_values.py plugin/scripting/python_runner.py
-#: plugin/scripting/python_runner_ui.py
+#: plugin/calc/python/addin_values.py plugin/chatbot/tool_loop_actions.py
+#: plugin/scripting/python_runner.py plugin/scripting/python_runner_ui.py
 msgid "Unknown error"
 msgstr "未知错误"
 
@@ -593,6 +597,53 @@ msgid "WriterAgent: Insert HTML"
 msgstr "WriterAgent：插入 HTML"
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "a link to another file, #REF! or something else that cannot be read"
+msgstr "指向另一个文件的链接、#REF! 或其他无法读取的内容"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "an AI prompt"
+msgstr "AI 提示词"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "an array formula"
+msgstr "数组公式"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "a circular reference"
+msgstr "循环引用"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "an unexpected error, see the log"
+msgstr "意外错误，请查看日志"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "Python gave another value"
+msgstr "Python 给出了其他值"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "{0} is not converted here"
+msgstr "{0} 未在此处转换"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "part of the formula"
+msgstr "公式的一部分"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "… and {0} more reasons"
+msgstr "… 以及另外 {0} 个原因"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "These stayed Calc formulas:"
+msgstr "以下内容保持为 Calc 公式："
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "{0} formula(s) without a function, like =A1*2, stay as they are."
+msgstr "{0} 个不带函数的公式（如 =A1*2）保持原样。"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
 msgid "Conversion finished with mismatches"
 msgstr "转换完成，但存在不匹配项"
 
@@ -626,22 +677,273 @@ msgstr ""
 "{0}"
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
+#: plugin/calc/vba_import/dialog.py
 msgid "Active document is not a spreadsheet."
 msgstr "当前文档不是电子表格。"
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
-#, python-brace-format
-msgid "Conversion failed: {0}"
-msgstr "转换失败：{0}"
+msgid ""
+"This spreadsheet is open read-only. Turn on Edit > Edit Mode, then convert "
+"it."
+msgstr "此电子表格以只读方式打开。请启用“编辑”>“编辑模式”，然后再进行转换。"
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
 #, python-brace-format
 msgid "Failed to open import dialog: {0}"
 msgstr "无法打开导入对话框：{0}"
 
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "Conversion failed: {0}"
+msgstr "转换失败：{0}"
+
+#: plugin/calc/spreadsheet_import/pipeline.py plugin/xdl_strings.py
+msgid "Convert Sheet to Python"
+msgstr "将工作表转换为 Python"
+
 #: plugin/calc/tabular_egress.py plugin/writer/html_insert.py
 msgid "WriterAgent: Insert result"
 msgstr "WriterAgent: 插入结果"
+
+#: plugin/calc/vba_import/convert.py
+msgid "an error"
+msgstr "错误"
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "{0} gave {1} instead of {2}."
+msgstr "{0} 返回了 {1} 而不是 {2}。"
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "{0} from an earlier conversion needs another value of {1}."
+msgstr "之前转换中的 {0} 需要 {1} 的另一个值。"
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "Python could not run the converted functions: {0}"
+msgstr "Python 无法运行转换后的函数：{0}"
+
+#: plugin/calc/vba_import/convert.py
+msgid "This workbook is read-only."
+msgstr "此工作簿为只读。"
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "This workbook counts dates from {0}, and VBA from 1899-12-30."
+msgstr "此工作簿从 {0} 开始计算日期，而 VBA 从 1899-12-30 开始计算。"
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "The initialization script of this workbook has an error in line {0}."
+msgstr "此工作簿的初始化脚本在第 {0} 行存在错误。"
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "The initialization script already defines {0}."
+msgstr "初始化脚本已定义 {0}。"
+
+#: plugin/calc/vba_import/convert.py
+msgid "It calls a function that stays VBA."
+msgstr "它调用了一个仍为 VBA 的函数。"
+
+#: plugin/calc/vba_import/convert.py
+msgid "It calls a function that gave another answer."
+msgstr "它调用了一个给出其他结果的函数。"
+
+#: plugin/calc/vba_import/convert.py
+msgid "Convert VBA functions to Python"
+msgstr "将 VBA 函数转换为 Python"
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "{0} stays VBA."
+msgstr "{0} 仍为 VBA。"
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that call it: {0}."
+msgstr "调用它的单元格：{0}。"
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "{0} can be converted."
+msgstr "{0} 可以转换。"
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that give the answer Excel saved: {0}."
+msgstr "给出 Excel 所保存结果的单元格：{0}。"
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that give the answer they show now: {0}."
+msgstr "给出其当前显示结果的单元格：{0}。"
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells without an answer to compare with: {0}."
+msgstr "没有可供比较的结果的单元格：{0}。"
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that give an error, and gave one before or had no answer: {0}."
+msgstr "返回错误且此前已报错或无结果的单元格：{0}。"
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that keep calling the VBA function: {0}."
+msgstr "继续调用 VBA 函数的单元格：{0}。"
+
+#: plugin/calc/vba_import/dialog.py
+msgid "No cell calls it."
+msgstr "没有单元格调用它。"
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid ""
+"VBA functions that can be converted: {0} of {1}. Cells that would change: "
+"{2}."
+msgstr "可转换的 VBA 函数：{0} / {1}。将发生变化的单元格：{2}。"
+
+#: plugin/calc/vba_import/dialog.py
+msgid ""
+"Macros are off, so a cell that keeps calling a VBA function shows an error "
+"as soon as it recalculates."
+msgstr "宏已禁用，因此继续调用 VBA 函数的单元格在重新计算时会立即显示错误。"
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid ""
+"Converting makes {0} of them do that now, because they use a cell that "
+"changes, and undo does not bring their answers back."
+msgstr "转换会导致其中 {0} 个单元格立即出现该情况，因为它们引用了发生变化的单元格，且撤销操作无法恢复其结果。"
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid ""
+"Cells that would show an error after converting: {0}. With macros on they "
+"keep working."
+msgstr "转换后将显示错误的单元格：{0}。启用宏时它们仍能正常工作。"
+
+#: plugin/calc/vba_import/dialog.py
+msgid ""
+"A cell keeps calling a function that can be converted when it passes a "
+"logical value, a date or nothing where that would count differently in "
+"Python, when it also calls one that stays VBA, and when it is protected or "
+"part of an array formula."
+msgstr ""
+"在以下情况下，单元格仍会继续调用可转换的函数：传递了在 Python 中处理方式不同的逻辑值、日期或空值；同时调用了保留为 VBA "
+"的函数；或者单元格受保护或属于数组公式。"
+
+#: plugin/calc/vba_import/dialog.py plugin/xdl_strings.py
+msgid "Convert VBA Functions to Python"
+msgstr "将 VBA 函数转换为 Python"
+
+#: plugin/calc/vba_import/dialog.py
+msgid "This workbook has no VBA functions that cells can call."
+msgstr "此工作簿没有可供单元格调用的 VBA 函数。"
+
+#: plugin/calc/vba_import/dialog.py
+msgid ""
+"LibreOffice did not read its VBA code, because \"Load Basic code\" is off in"
+" Tools > Options > Load/Save > VBA Properties."
+msgstr ""
+"LibreOffice 未读取其 VBA 代码，因为“工具”>“选项”>“加载/保存”>“VBA 属性”中的“装入 Basic 代码”已关闭。"
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Failed to open the conversion report: {0}"
+msgstr "无法打开转换报告：{0}"
+
+#: plugin/calc/vba_import/parser.py
+msgid "a very long expression"
+msgstr "一个很长的表达式"
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} could not be read ({word})."
+msgstr "第 {line} 行无法读取 ({word})。"
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses cells or sheets that are not arguments ({word})."
+msgstr "第 {line} 行使用了非参数的单元格或工作表 ({word})。"
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} calls an Excel worksheet function ({word})."
+msgstr "第 {line} 行调用了 Excel 工作表函数 ({word})。"
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} asks Excel for something ({word})."
+msgstr "第 {line} 行向 Excel 请求某些内容 ({word})。"
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses an object ({word})."
+msgstr "第 {line} 行使用了对象 ({word})。"
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses files, the system or another program ({word})."
+msgstr "第 {line} 行使用了文件、系统或其他程序 ({word})。"
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} shows a dialog ({word})."
+msgstr "第 {line} 行显示对话框 ({word})。"
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses a value kept between calls ({word})."
+msgstr "第 {line} 行使用了在多次调用之间保留的值 ({word})。"
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} gives another answer on each run ({word})."
+msgstr "第 {line} 行每次运行都会给出不同的结果 ({word})。"
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} changes a cell ({word})."
+msgstr "第 {line} 行修改了单元格 ({word})。"
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} jumps to another line ({word})."
+msgstr "第 {line} 行跳转到另一行 ({word})。"
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line}: the function returns more than one value ({word})."
+msgstr "第 {line} 行：函数返回了多个值 ({word})。"
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses a statement that is not converted ({word})."
+msgstr "第 {line} 行使用了未转换的语句 ({word})。"
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses a name that is not in the workbook ({word})."
+msgstr "第 {line} 行使用了工作簿中不存在的名称 ({word})。"
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line}: {word} is defined more than once in the workbook."
+msgstr "第 {line} 行：{word} 在工作簿中定义了多次。"
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses something that is not converted yet ({word})."
+msgstr "第 {line} 行使用了尚未转换的内容 ({word})。"
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} calls {word}, which cannot be converted."
+msgstr "第 {line} 行调用了无法转换的 {word}。"
 
 #: plugin/calc/vision_egress.py
 msgid "Anchor the image to a cell, select it, then Run again."
@@ -830,7 +1132,8 @@ msgstr "代理请求批准"
 msgid "Proceed with this action?"
 msgstr "继续此操作吗？"
 
-#: plugin/chatbot/dialogs.py plugin/chatbot/web_research_chat.py
+#: plugin/chatbot/dialogs.py plugin/chatbot/web_research.py
+#: plugin/chatbot/web_research_chat.py
 #, python-format
 msgid "Tool: %s"
 msgstr "工具：%s"
@@ -900,6 +1203,21 @@ msgstr "MCP 服务器 (运行中)"
 #: plugin/chatbot/hamburger_menu.py
 msgid "MCP Server (Stopped)"
 msgstr "MCP 服务器 (已停止)"
+
+#: plugin/chatbot/librarian.py plugin/chatbot/smol_agent.py
+#, python-format
+msgid "%s..."
+msgstr "%s..."
+
+#: plugin/chatbot/memory.py
+#, python-format
+msgid "[Memory update: %s]"
+msgstr "[记忆更新：%s]"
+
+#: plugin/chatbot/memory.py
+#, python-format
+msgid "[Memory update: key %(key)s value %(value)s]"
+msgstr "[记忆更新：键 %(key)s 值 %(value)s]"
 
 #: plugin/chatbot/module_config_dialog.py
 #: plugin/scripting/editor_ui_strings.py
@@ -1657,6 +1975,12 @@ msgid "Cell {0} value: {1}"
 msgstr "单元格 {0} 的值: {1}"
 
 #: plugin/chatbot/slash_commands.py
+msgid ""
+"Reply with the translation only, in the sidebar. Do not call or write out "
+"any tool."
+msgstr "仅在侧边栏中回复翻译。请勿调用或写出任何工具。"
+
+#: plugin/chatbot/slash_commands.py
 msgid "WriterAgent"
 msgstr "WriterAgent"
 
@@ -1667,10 +1991,6 @@ msgstr "对话已压缩。"
 #: plugin/chatbot/slash_commands.py
 msgid "Nothing to compact."
 msgstr "没有可压缩的内容。"
-
-#: plugin/chatbot/slash_commands.py
-msgid "Nothing to compact yet (history is still small)."
-msgstr "暂无内容可压缩（历史记录尚短）。"
 
 #: plugin/chatbot/slash_commands.py
 msgid "Compaction is not available for this model."
@@ -1761,9 +2081,18 @@ msgstr "已停止。"
 msgid "Formula generation failed."
 msgstr "公式生成失败。"
 
+#: plugin/chatbot/smol_agent.py
+#, python-format
+msgid "Tool: %s..."
+msgstr "工具：%s..."
+
 #: plugin/chatbot/tool_loop.py
 msgid "[Model does not support audio. Falling back to STT...]"
 msgstr "[模型不支持音频。正在回退至语音转文字 (STT)...]"
+
+#: plugin/chatbot/tool_loop.py
+msgid "[Failed to load tools.]"
+msgstr "[加载工具失败。]"
 
 #: plugin/chatbot/tool_loop.py
 msgid "Reading document..."
@@ -1793,6 +2122,36 @@ msgstr "正在完成..."
 
 #: plugin/chatbot/tool_loop_actions.py
 #, python-format
+msgid "[Running delegate (%(domain)s): %(task)s]"
+msgstr "[正在运行委托 (%(domain)s)：%(task)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[Running delegate (%s)...]"
+msgstr "[正在运行委托 (%s)...]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%(label)s) failed: %(note)s]"
+msgstr "[委托 (%(label)s) 失败：%(note)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%(label)s) incomplete: %(note)s]"
+msgstr "[委托 (%(label)s) 未完成：%(note)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%(label)s): %(note)s]"
+msgstr "[委托 (%(label)s)：%(note)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%s): done]"
+msgstr "[委托 (%s)：完成]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
 msgid "Running: delegate (%s)"
 msgstr "正在运行: 委托 (%s)"
 
@@ -1806,8 +2165,23 @@ msgid "Stopped"
 msgstr "已停止"
 
 #: plugin/chatbot/tool_loop_state.py
+#, python-format
+msgid "[Running tool: %s...]"
+msgstr "[正在运行工具：%s...]"
+
+#: plugin/chatbot/tool_loop_state.py
+#, python-format
+msgid "Running tool: %(name)s with %(args)s"
+msgstr "正在运行工具：%(name)s，参数：%(args)s"
+
+#: plugin/chatbot/tool_loop_state.py
 msgid "Reached the maximum number of tool rounds."
 msgstr "已达到工具轮次的最大次数。"
+
+#: plugin/chatbot/web_research.py plugin/chatbot/web_research_chat.py
+#, python-format
+msgid "This search query '%s' will be sent to Wikimedia Commons."
+msgstr "此搜索查询“%s”将发送至维基共享资源。"
 
 #: plugin/chatbot/web_research.py
 msgid "all fetched pages"
@@ -2610,7 +2984,7 @@ msgstr "正在启动通过 {0} 的公共隧道…"
 #: plugin/mcp_server/tunnel.py
 #, python-brace-format
 msgid "Public tunnel via {0} failed: {1}"
-msgstr "通过 {0} 的公共隧道失败：%1"
+msgstr "通过 {0} 的公共隧道失败：{1}"
 
 #: plugin/mcp_server/tunnel.py
 #, python-brace-format
@@ -4554,8 +4928,8 @@ msgid "Clear"
 msgstr "清除"
 
 #: plugin/xdl_strings.py
-msgid "Convert Sheet to Python"
-msgstr "将工作表转换为 Python"
+msgid "Convert"
+msgstr "转换"
 
 #: plugin/xdl_strings.py
 msgid "Copy"
@@ -4712,10 +5086,6 @@ msgstr "输出模式"
 #: plugin/xdl_strings.py
 msgid "Please enter edit instructions:"
 msgstr "请输入编辑指令："
-
-#: plugin/xdl_strings.py
-msgid "Preserve number formats"
-msgstr "保留数字格式"
 
 #: plugin/xdl_strings.py
 msgid "Public Tunnel:"
@@ -4882,7 +5252,7 @@ msgid "OpenCode"
 msgstr "OpenCode"
 
 msgid "Antigravity"
-msgstr "反重力"
+msgstr "Antigravity"
 
 msgid "Prompt for Agent Permissions"
 msgstr "请求代理权限"
@@ -5675,6 +6045,13 @@ msgid ""
 "ignore it). Raise it to drop garbage text; 0.0 keeps all text."
 msgstr "识别文本的最低置信度（RapidOCR 和 EasyOCR；其他引擎忽略此项）。提高该值可过滤垃圾文本；0.0 表示保留所有文本。"
 
+msgid "Delete image after OCR"
+msgstr "OCR 后删除图像"
+
+msgid ""
+"Remove the source image from the document after OCR inserts its content."
+msgstr "在 OCR 插入内容后从文档中移除源图像。"
+
 msgid "Document timeout (s)"
 msgstr "文档超时 (秒)"
 
@@ -5685,10 +6062,3 @@ msgid ""
 msgstr ""
 "设置 Docling 处理单个文档的超时时间（秒）。对于 PDF，将保留已完成的页面；对于图像，则不返回文本。模型下载和加载时间不计入在内。设置为 0 "
 "则关闭限制。"
-
-msgid "Delete image after OCR"
-msgstr "OCR 后删除图像"
-
-msgid ""
-"Remove the source image from the document after OCR inserts its content."
-msgstr "在 OCR 插入内容后从文档中移除源图像。"

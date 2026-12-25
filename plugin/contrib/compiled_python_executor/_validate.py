@@ -107,7 +107,7 @@ _cache: OrderedDict[tuple[str, Policy | None], HotEntry] = OrderedDict()
 
 @functools.cache
 def _fingerprint(names: tuple[str, ...]) -> str:
-    # CompiledPythonExecutor.authorized_imports is a set union, so order is not
+    # SandboxExecutor.authorized_imports is a set union, so order is not
     # the policy. Sort and dedupe or the same allowlist misses the cache.
     # Names are joined with newline. A newline or NUL in a name would alias
     # two allowlists; test_blocked_entries_fit_cache_key locks that out.

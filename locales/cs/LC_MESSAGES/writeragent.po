@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-12 23:19-0500\n"
+"POT-Creation-Date: 2026-12-24 19:54-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Czech <LL@li.org>\n"
@@ -20,6 +20,10 @@ msgstr ""
 #: plugin/_manifest.py
 msgid "Convert Sheet to Python..."
 msgstr "Převést list na Python..."
+
+#: plugin/_manifest.py
+msgid "Convert VBA Functions to Python..."
+msgstr "Převést funkce VBA do Pythonu..."
 
 #: plugin/_manifest.py
 msgid "Extend Selection"
@@ -441,8 +445,8 @@ msgstr "Chyba: Časový limit provádění v hlavním vlákně vypršel ({0})"
 msgid "Error: {0}"
 msgstr "Chyba: {0}"
 
-#: plugin/calc/python/addin_values.py plugin/scripting/python_runner.py
-#: plugin/scripting/python_runner_ui.py
+#: plugin/calc/python/addin_values.py plugin/chatbot/tool_loop_actions.py
+#: plugin/scripting/python_runner.py plugin/scripting/python_runner_ui.py
 msgid "Unknown error"
 msgstr "Neznámá chyba"
 
@@ -619,6 +623,53 @@ msgid "WriterAgent: Insert HTML"
 msgstr "WriterAgent: Vložit HTML"
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "a link to another file, #REF! or something else that cannot be read"
+msgstr "odkaz na jiný soubor, #REF! nebo něco jiného, co nelze přečíst"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "an AI prompt"
+msgstr "výzva pro AI"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "an array formula"
+msgstr "maticový vzorec"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "a circular reference"
+msgstr "cyklický odkaz"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "an unexpected error, see the log"
+msgstr "neočekávaná chyba, viz protokol"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "Python gave another value"
+msgstr "Python vrátil jinou hodnotu"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "{0} is not converted here"
+msgstr "{0} se zde nepřevádí"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "part of the formula"
+msgstr "část vzorce"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "… and {0} more reasons"
+msgstr "… a {0} dalších důvodů"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "These stayed Calc formulas:"
+msgstr "Tyto zůstaly vzorci Calcu:"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "{0} formula(s) without a function, like =A1*2, stay as they are."
+msgstr "{0} vzorců bez funkce, jako např. =A1*2, zůstane beze změny."
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
 msgid "Conversion finished with mismatches"
 msgstr "Konverze dokončena s neshodami"
 
@@ -652,22 +703,288 @@ msgstr ""
 "{0}"
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
+#: plugin/calc/vba_import/dialog.py
 msgid "Active document is not a spreadsheet."
 msgstr "Aktivní dokument není tabulkový procesor."
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
-#, python-brace-format
-msgid "Conversion failed: {0}"
-msgstr "Konverze selhala: {0}"
+msgid ""
+"This spreadsheet is open read-only. Turn on Edit > Edit Mode, then convert "
+"it."
+msgstr ""
+"Tento sešit je otevřen pouze pro čtení. Zapněte Úpravy > Režim úprav a poté "
+"jej převeďte."
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
 #, python-brace-format
 msgid "Failed to open import dialog: {0}"
 msgstr "Nepodařilo se otevřít dialogové okno pro import: {0}"
 
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "Conversion failed: {0}"
+msgstr "Konverze selhala: {0}"
+
+#: plugin/calc/spreadsheet_import/pipeline.py plugin/xdl_strings.py
+msgid "Convert Sheet to Python"
+msgstr "Převést list na Python"
+
 #: plugin/calc/tabular_egress.py plugin/writer/html_insert.py
 msgid "WriterAgent: Insert result"
 msgstr "WriterAgent: Vložit výsledek"
+
+#: plugin/calc/vba_import/convert.py
+msgid "an error"
+msgstr "chyba"
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "{0} gave {1} instead of {2}."
+msgstr "{0} vrátilo {1} místo {2}."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "{0} from an earlier conversion needs another value of {1}."
+msgstr "{0} z dřívějšího převodu vyžaduje jinou hodnotu {1}."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "Python could not run the converted functions: {0}"
+msgstr "Python nemohl spustit převedené funkce: {0}"
+
+#: plugin/calc/vba_import/convert.py
+msgid "This workbook is read-only."
+msgstr "Tento sešit je pouze pro čtení."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "This workbook counts dates from {0}, and VBA from 1899-12-30."
+msgstr "Tento sešit počítá data od {0} a VBA od 1899-12-30."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "The initialization script of this workbook has an error in line {0}."
+msgstr "Inicializační skript tohoto sešitu obsahuje chybu na řádku {0}."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "The initialization script already defines {0}."
+msgstr "Inicializační skript již definuje {0}."
+
+#: plugin/calc/vba_import/convert.py
+msgid "It calls a function that stays VBA."
+msgstr "Volá funkci, která zůstává ve VBA."
+
+#: plugin/calc/vba_import/convert.py
+msgid "It calls a function that gave another answer."
+msgstr "Volá funkci, která vrátila jiný výsledek."
+
+#: plugin/calc/vba_import/convert.py
+msgid "Convert VBA functions to Python"
+msgstr "Převést funkce VBA do Pythonu"
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "{0} stays VBA."
+msgstr "{0} zůstává ve VBA."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that call it: {0}."
+msgstr "Buňky, které ji volají: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "{0} can be converted."
+msgstr "{0} lze převést."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that give the answer Excel saved: {0}."
+msgstr "Buňky, které vracejí výsledek uložený v Excelu: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that give the answer they show now: {0}."
+msgstr "Buňky, které vracejí výsledek, který nyní zobrazují: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells without an answer to compare with: {0}."
+msgstr "Buňky bez výsledku k porovnání: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that give an error, and gave one before or had no answer: {0}."
+msgstr ""
+"Buňky, které vracejí chybu a vracely ji i dříve nebo neměly žádný výsledek: "
+"{0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that keep calling the VBA function: {0}."
+msgstr "Buňky, které nadále volají funkci VBA: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+msgid "No cell calls it."
+msgstr "Žádná buňka ji nevolá."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid ""
+"VBA functions that can be converted: {0} of {1}. Cells that would change: "
+"{2}."
+msgstr ""
+"Funkce VBA, které lze převést: {0} z {1}. Buňky, které by se změnily: {2}."
+
+#: plugin/calc/vba_import/dialog.py
+msgid ""
+"Macros are off, so a cell that keeps calling a VBA function shows an error "
+"as soon as it recalculates."
+msgstr ""
+"Makra jsou vypnuta, takže buňka, která nadále volá funkci VBA, zobrazí při "
+"přepočtu chybu."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid ""
+"Converting makes {0} of them do that now, because they use a cell that "
+"changes, and undo does not bring their answers back."
+msgstr ""
+"Převod to způsobí u {0} z nich již nyní, protože používají buňku, která se "
+"mění, a vrácení změn neobnoví jejich výsledky."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid ""
+"Cells that would show an error after converting: {0}. With macros on they "
+"keep working."
+msgstr ""
+"Buňky, které by po převodu zobrazovaly chybu: {0}. Se zapnutými makry budou "
+"fungovat dál."
+
+#: plugin/calc/vba_import/dialog.py
+msgid ""
+"A cell keeps calling a function that can be converted when it passes a "
+"logical value, a date or nothing where that would count differently in "
+"Python, when it also calls one that stays VBA, and when it is protected or "
+"part of an array formula."
+msgstr ""
+"Buňka nadále volá funkci, kterou lze převést, pokud předává logickou "
+"hodnotu, datum nebo nic tam, kde by se to v Pythonu vyhodnotilo jinak, pokud"
+" volá také funkci, která zůstává ve VBA, a pokud je uzamčená nebo je "
+"součástí maticového vzorce."
+
+#: plugin/calc/vba_import/dialog.py plugin/xdl_strings.py
+msgid "Convert VBA Functions to Python"
+msgstr "Převést funkce VBA do Pythonu"
+
+#: plugin/calc/vba_import/dialog.py
+msgid "This workbook has no VBA functions that cells can call."
+msgstr "Tento sešit neobsahuje žádné funkce VBA, které by buňky mohly volat."
+
+#: plugin/calc/vba_import/dialog.py
+msgid ""
+"LibreOffice did not read its VBA code, because \"Load Basic code\" is off in"
+" Tools > Options > Load/Save > VBA Properties."
+msgstr ""
+"LibreOffice nenačetl kód VBA, protože v Nástroje > Možnosti > "
+"Načítání/ukládání > Vlastnosti VBA je vypnuta volba \"Načíst kód Basicu\"."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Failed to open the conversion report: {0}"
+msgstr "Nepodařilo se otevřít zprávu o převodu: {0}"
+
+#: plugin/calc/vba_import/parser.py
+msgid "a very long expression"
+msgstr "velmi dlouhý výraz"
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} could not be read ({word})."
+msgstr "Řádek {line} se nepodařilo přečíst ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses cells or sheets that are not arguments ({word})."
+msgstr ""
+"Řádek {line} používá buňky nebo listy, které nejsou argumenty ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} calls an Excel worksheet function ({word})."
+msgstr "Řádek {line} volá funkci listu Excelu ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} asks Excel for something ({word})."
+msgstr "Řádek {line} požaduje něco od Excelu ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses an object ({word})."
+msgstr "Řádek {line} používá objekt ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses files, the system or another program ({word})."
+msgstr "Řádek {line} používá soubory, systém nebo jiný program ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} shows a dialog ({word})."
+msgstr "Řádek {line} zobrazuje dialogové okno ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses a value kept between calls ({word})."
+msgstr "Řádek {line} používá hodnotu uchovávanou mezi voláními ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} gives another answer on each run ({word})."
+msgstr "Řádek {line} dává při každém spuštění jiný výsledek ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} changes a cell ({word})."
+msgstr "Řádek {line} mění buňku ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} jumps to another line ({word})."
+msgstr "Řádek {line} skáče na jiný řádek ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line}: the function returns more than one value ({word})."
+msgstr "Řádek {line}: funkce vrací více než jednu hodnotu ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses a statement that is not converted ({word})."
+msgstr "Řádek {line} používá příkaz, který není převeden ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses a name that is not in the workbook ({word})."
+msgstr "Řádek {line} používá název, který není v sešitu ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line}: {word} is defined more than once in the workbook."
+msgstr "Řádek {line}: {word} je v sešitu definováno více než jednou."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses something that is not converted yet ({word})."
+msgstr "Řádek {line} používá něco, co ještě není převedeno ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} calls {word}, which cannot be converted."
+msgstr "Řádek {line} volá {word}, což nelze převést."
 
 #: plugin/calc/vision_egress.py
 msgid "Anchor the image to a cell, select it, then Run again."
@@ -871,7 +1188,8 @@ msgstr "Agent vyžaduje schválení"
 msgid "Proceed with this action?"
 msgstr "Pokračovat v této akci?"
 
-#: plugin/chatbot/dialogs.py plugin/chatbot/web_research_chat.py
+#: plugin/chatbot/dialogs.py plugin/chatbot/web_research.py
+#: plugin/chatbot/web_research_chat.py
 #, python-format
 msgid "Tool: %s"
 msgstr "Nástroj: %s"
@@ -948,6 +1266,21 @@ msgstr "Server MCP (spuštěn)"
 #: plugin/chatbot/hamburger_menu.py
 msgid "MCP Server (Stopped)"
 msgstr "Server MCP (zastaven)"
+
+#: plugin/chatbot/librarian.py plugin/chatbot/smol_agent.py
+#, python-format
+msgid "%s..."
+msgstr "%s..."
+
+#: plugin/chatbot/memory.py
+#, python-format
+msgid "[Memory update: %s]"
+msgstr "[Aktualizace paměti: %s]"
+
+#: plugin/chatbot/memory.py
+#, python-format
+msgid "[Memory update: key %(key)s value %(value)s]"
+msgstr "[Aktualizace paměti: klíč %(key)s hodnota %(value)s]"
 
 #: plugin/chatbot/module_config_dialog.py
 #: plugin/scripting/editor_ui_strings.py
@@ -1720,6 +2053,14 @@ msgid "Cell {0} value: {1}"
 msgstr "Hodnota buňky {0}: {1}"
 
 #: plugin/chatbot/slash_commands.py
+msgid ""
+"Reply with the translation only, in the sidebar. Do not call or write out "
+"any tool."
+msgstr ""
+"Odpovězte pouze překladem v postranní liště. Nevolejte ani nevypisujte žádný"
+" nástroj."
+
+#: plugin/chatbot/slash_commands.py
 msgid "WriterAgent"
 msgstr "WriterAgent"
 
@@ -1730,10 +2071,6 @@ msgstr "Konverzace byla zhuštěna."
 #: plugin/chatbot/slash_commands.py
 msgid "Nothing to compact."
 msgstr "Není co zhušťovat."
-
-#: plugin/chatbot/slash_commands.py
-msgid "Nothing to compact yet (history is still small)."
-msgstr "Zatím není co zhušťovat (historie je stále malá)."
 
 #: plugin/chatbot/slash_commands.py
 msgid "Compaction is not available for this model."
@@ -1828,9 +2165,18 @@ msgstr "Zastaveno."
 msgid "Formula generation failed."
 msgstr "Generování vzorce selhalo."
 
+#: plugin/chatbot/smol_agent.py
+#, python-format
+msgid "Tool: %s..."
+msgstr "Nástroj: %s..."
+
 #: plugin/chatbot/tool_loop.py
 msgid "[Model does not support audio. Falling back to STT...]"
 msgstr "[Model nepodporuje zvuk. Přepínám na převod řeči na text (STT)...]"
+
+#: plugin/chatbot/tool_loop.py
+msgid "[Failed to load tools.]"
+msgstr "[Nepodařilo se načíst nástroje.]"
 
 #: plugin/chatbot/tool_loop.py
 msgid "Reading document..."
@@ -1860,6 +2206,36 @@ msgstr "Dokončuji..."
 
 #: plugin/chatbot/tool_loop_actions.py
 #, python-format
+msgid "[Running delegate (%(domain)s): %(task)s]"
+msgstr "[Spouští se delegát (%(domain)s): %(task)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[Running delegate (%s)...]"
+msgstr "[Spouští se delegát (%s)...]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%(label)s) failed: %(note)s]"
+msgstr "[delegát (%(label)s) selhal: %(note)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%(label)s) incomplete: %(note)s]"
+msgstr "[delegát (%(label)s) nedokončen: %(note)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%(label)s): %(note)s]"
+msgstr "[delegát (%(label)s): %(note)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%s): done]"
+msgstr "[delegování (%s): hotovo]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
 msgid "Running: delegate (%s)"
 msgstr "Spouštím: delegát (%s)"
 
@@ -1873,8 +2249,23 @@ msgid "Stopped"
 msgstr "Zastaveno"
 
 #: plugin/chatbot/tool_loop_state.py
+#, python-format
+msgid "[Running tool: %s...]"
+msgstr "[Spouštění nástroje: %s...]"
+
+#: plugin/chatbot/tool_loop_state.py
+#, python-format
+msgid "Running tool: %(name)s with %(args)s"
+msgstr "Spouštění nástroje: %(name)s s %(args)s"
+
+#: plugin/chatbot/tool_loop_state.py
 msgid "Reached the maximum number of tool rounds."
 msgstr "Dosažen maximální počet kol nástroje."
+
+#: plugin/chatbot/web_research.py plugin/chatbot/web_research_chat.py
+#, python-format
+msgid "This search query '%s' will be sent to Wikimedia Commons."
+msgstr "Tento vyhledávací dotaz '%s' bude odeslán na Wikimedia Commons."
 
 #: plugin/chatbot/web_research.py
 msgid "all fetched pages"
@@ -3084,7 +3475,7 @@ msgstr "Pomocníci pro vizualizaci"
 
 #: plugin/scripting/domain_registry.py
 msgid "Quant Helpers"
-msgstr "Pomocníci pro kvantifikaci"
+msgstr "Pomocníci pro kvantitativní finance"
 
 #: plugin/scripting/domain_registry.py
 msgid "Optimize Helpers"
@@ -4849,8 +5240,8 @@ msgid "Clear"
 msgstr "Vymazat"
 
 #: plugin/xdl_strings.py
-msgid "Convert Sheet to Python"
-msgstr "Převést list na Python"
+msgid "Convert"
+msgstr "Převést"
 
 #: plugin/xdl_strings.py
 msgid "Copy"
@@ -5009,10 +5400,6 @@ msgstr "Režim výstupu"
 #: plugin/xdl_strings.py
 msgid "Please enter edit instructions:"
 msgstr "Zadejte pokyny pro úpravy:"
-
-#: plugin/xdl_strings.py
-msgid "Preserve number formats"
-msgstr "Zachovat formáty čísel"
 
 #: plugin/xdl_strings.py
 msgid "Public Tunnel:"
@@ -5179,7 +5566,7 @@ msgid "OpenCode"
 msgstr "OpenCode"
 
 msgid "Antigravity"
-msgstr "Antigravitace"
+msgstr "Antigravity"
 
 msgid "Prompt for Agent Permissions"
 msgstr "Dotaz na oprávnění agenta"
@@ -6075,6 +6462,13 @@ msgstr ""
 "enginy ji ignorují). Zvyšte ji pro odstranění nekvalitního textu; 0.0 "
 "ponechá veškerý text."
 
+msgid "Delete image after OCR"
+msgstr "Odstranit obrázek po OCR"
+
+msgid ""
+"Remove the source image from the document after OCR inserts its content."
+msgstr "Po vložení obsahu pomocí OCR odstraní zdrojový obrázek z dokumentu."
+
 msgid "Document timeout (s)"
 msgstr "Časový limit dokumentu (s)"
 
@@ -6087,10 +6481,3 @@ msgstr ""
 "sekund. U PDF zůstanou zachovány dosud zpracované stránky; u obrázku nebude "
 "vrácen žádný text. Stahování a načítání modelu se do limitu nepočítá. "
 "Hodnota 0 limit vypíná."
-
-msgid "Delete image after OCR"
-msgstr "Odstranit obrázek po OCR"
-
-msgid ""
-"Remove the source image from the document after OCR inserts its content."
-msgstr "Po vložení obsahu pomocí OCR odstraní zdrojový obrázek z dokumentu."

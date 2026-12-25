@@ -30,17 +30,17 @@ from unittest.mock import patch
 
 import pytest
 
-from plugin.contrib.compiled_python_executor import Allow, Block, CodeError, CodeTimeout, Executor, Policy, Result, _gates
+from plugin.contrib.compiled_python_executor import Allow, Block, CodeError, CodeTimeout, Executor, Policy, Result, _gates, _guards
 from plugin.contrib.compiled_python_executor._gates import ExecutionTimeoutError, InterpreterError
 from plugin.contrib.compiled_python_executor import executor as engine
-from plugin.contrib.compiled_python_executor.executor import CompiledPythonExecutor, Runner
+from plugin.contrib.compiled_python_executor.executor import Runner, SandboxExecutor
 from tests.scripting.sandbox_support import refuse_sigalrm, sandbox_run
 
 _LIMIT = "exceeded the maximum execution time"
 
 
-def _executor(**kwargs: Any) -> CompiledPythonExecutor:
-    executor = CompiledPythonExecutor(additional_authorized_imports=[], **kwargs)
+def _executor(**kwargs: Any) -> SandboxExecutor:
+    executor = SandboxExecutor(additional_authorized_imports=[], **kwargs)
     executor.send_tools({})
     return executor
 
@@ -353,6 +353,10 @@ def test_class_body_annotations_reach_the_base() -> None:
         "for x in box: pass",
         "[x for x in box]",
         "a, b = box",
+        # Not the last statement, whose value is kept through another guard.
+        "a, b = box\n0",
+        "a, b = *box[:1], 0\n0",
+        "(a, b), c = box, 0\n0",
         "box[0]",
         "holder.item",
         "getattr(holder, 'item')",
@@ -395,7 +399,7 @@ def test_script_builtins_leave_no_trace_in_the_session() -> None:
 def test_helpers_that_reach_attributes_by_name_are_this_engines(module: str, name: str) -> None:
     executor = _executor()
     found = executor(f"import {module}\nfrom {module} import {name} as one\n[one, {module}.{name}, getattr({module}, '{name}')]").output
-    assert {helper.__module__ for helper in found} == {engine.__name__}
+    assert {helper.__module__ for helper in found} == {_guards.__name__}
 
 
 def test_callable_subclass_of_a_module_is_still_checked() -> None:
@@ -482,8 +486,8 @@ def test_a_new_process_checks_from_the_first_use(module: str, code: str) -> None
     pytest.importorskip(module)
     script = f"""
 from plugin.contrib.compiled_python_executor._gates import InterpreterError
-from plugin.contrib.compiled_python_executor.executor import CompiledPythonExecutor
-executor = CompiledPythonExecutor(additional_authorized_imports=["*"])
+from plugin.contrib.compiled_python_executor.executor import SandboxExecutor
+executor = SandboxExecutor(additional_authorized_imports=["*"])
 executor.send_tools({{}})
 try:
     executor({code!r})
@@ -656,7 +660,7 @@ def test_time_limit_holds_for_a_cell_that_loads_a_library(monkeypatch: pytest.Mo
     if not alarm:
         refuse_sigalrm(monkeypatch)
     executor = _executor(timeout_seconds=1)
-    assert isinstance(executor, CompiledPythonExecutor)
+    assert isinstance(executor, SandboxExecutor)
     executor.send_tools({"load": lambda: executor.evaluate(library, {"__name__": "library"}, "<library>")})
     with pytest.raises(ExecutionTimeoutError, match=_LIMIT):
         executor("import time\nwhile True:\n    try:\n        load()\n        time.sleep(0.05)\n    finally:\n        continue")
@@ -927,7 +931,7 @@ def test_name_error_with_a_name_that_is_no_plain_string(name: str) -> None:
 
 def test_name_hint_does_not_suggest_the_missing_name() -> None:
     executor = _executor()
-    assert isinstance(executor, CompiledPythonExecutor)
+    assert isinstance(executor, SandboxExecutor)
     library: dict[str, Any] = {"__name__": "library"}
     executor.evaluate("def price(): return rate + 1", library, "<library>")
     executor.state["price"] = library["price"]
@@ -1034,7 +1038,8 @@ def test_indexer_does_not_keep_its_frame_until_the_run_ends(use: str) -> None:
 
 
 def test_verdicts_of_one_run_are_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(engine, "_MAX_VERDICTS", 50)
+    for module in (engine, _guards):
+        monkeypatch.setattr(module, "_MAX_VERDICTS", 50)
     executor = _executor()
     noted: list[int] = []
     executor.send_tools({"count": lambda: noted.append(len(executor.runner._verdicts))})
@@ -1046,7 +1051,8 @@ def test_verdicts_of_one_run_are_bounded(monkeypatch: pytest.MonkeyPatch) -> Non
 
 def test_replacements_hold_while_old_verdicts_are_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
     """The alarm can stop the script in the middle of it, and the guards serve later cells."""
-    monkeypatch.setattr(engine, "_MAX_VERDICTS", 50)
+    for module in (engine, _guards):
+        monkeypatch.setattr(module, "_MAX_VERDICTS", 50)
     executor = _executor()
     seen: list[Any] = []
     kept: list[Any] = []
@@ -1204,7 +1210,7 @@ def test_codetype_and_starred_call_args_are_guarded(tmp_path: Any) -> None:
     assert "Forbidden access to type: code" in res.get("message", "")
 
     # Starred argument expansion checks elements even when calling a direct tool like list().
-    ex = CompiledPythonExecutor(additional_authorized_imports=[])
+    ex = SandboxExecutor(additional_authorized_imports=[])
     ex.send_tools({})
     ex.state["smuggled"] = [donor]
     with pytest.raises(InterpreterError, match="Forbidden access to code object"):
@@ -1366,7 +1372,7 @@ def test_sys_internals_and_import_star_super(monkeypatch: Any, tmp_path: Any) ->
     monkeypatch.syspath_prepend(str(tmp_path))
     monkeypatch.delitem(sys.modules, "_star_super_mod", raising=False)
     try:
-        ex = CompiledPythonExecutor(additional_authorized_imports=[])
+        ex = SandboxExecutor(additional_authorized_imports=[])
         ex.send_tools({})
         calls = 0
         orig_eval_import = _gates.evaluate_import
@@ -1434,7 +1440,7 @@ def test_abandoned_checked_before_mutation_and_tail_stops() -> None:
     # Post-timeout tail neither calls host tools nor overwrites restored result.
     tool_calls: list[str] = []
     with patch.object(signal, "signal", side_effect=no_sigalrm):
-        ex2 = CompiledPythonExecutor(additional_authorized_imports=[], timeout_seconds=1)
+        ex2 = SandboxExecutor(additional_authorized_imports=[], timeout_seconds=1)
         ex2.send_tools({"host_tool": lambda msg: tool_calls.append(msg)})
         with pytest.raises(engine.ExecutionTimeoutError):
             ex2("import time\ntime.sleep(1.3)\nhost_tool('late')\nleaked = 999")
@@ -1453,14 +1459,14 @@ def test_abandoned_checked_before_mutation_and_tail_stops() -> None:
 
 
 def test_exception_with_raising_str_returns_interpreter_error() -> None:
-    ex = CompiledPythonExecutor(additional_authorized_imports=[])
+    ex = SandboxExecutor(additional_authorized_imports=[])
     ex.send_tools({})
     with pytest.raises(InterpreterError, match="<exception str\\(\\) failed>"):
         ex("class E(Exception):\n    def __str__(self): raise ZeroDivisionError('boom')\nraise E()")
 
 
 def test_time_limited_zero_does_not_release_expired_run() -> None:
-    ex = CompiledPythonExecutor(additional_authorized_imports=[])
+    ex = SandboxExecutor(additional_authorized_imports=[])
     ex.send_tools({})
     ex("def spin():\n    while True:\n        pass\n")
     ex.runner.expire()
@@ -1484,7 +1490,7 @@ def test_failed_at_and_line_node_guards() -> None:
 
 
 def test_name_error_hint_for_enclosing_parameter() -> None:
-    ex = CompiledPythonExecutor(additional_authorized_imports=[])
+    ex = SandboxExecutor(additional_authorized_imports=[])
     ex.send_tools({})
     with pytest.raises(InterpreterError, match="nonlocal x"):
         ex("x = 100\ndef outer(x):\n    def inner():\n        x += 1\n    inner()\nouter(1)")
@@ -2636,11 +2642,11 @@ def test_script_uses_its_own_main_name_and_classes() -> None:
     "code",
     [
         "import writeragent as wa\nresult = wa.scripts._executor",
-        "import logging.config\nresult = logging.config.BaseConfigurator({}).convert('ext://plugin.contrib.compiled_python_executor.executor.CompiledPythonExecutor')",
+        "import logging.config\nresult = logging.config.BaseConfigurator({}).convert('ext://plugin.contrib.compiled_python_executor.executor.SandboxExecutor')",
         "import logging.config\nresult = logging.config.BaseConfigurator({}).convert('ext://plugin.contrib.compiled_python_executor.executor.Executor')",
         "import logging.config\nresult = logging.config.BaseConfigurator({}).convert('ext://plugin.contrib.compiled_python_executor.executor.Runner')",
     ],
-    ids=["wa.scripts._executor", "ext-CompiledPythonExecutor", "ext-Executor", "ext-Runner"],
+    ids=["wa.scripts._executor", "ext-SandboxExecutor", "ext-Executor", "ext-Runner"],
 )
 def test_script_cannot_hold_the_engine(code: str) -> None:
     res = sandbox_run(code, sandbox_policy={"extra_modules": "logging.config"})

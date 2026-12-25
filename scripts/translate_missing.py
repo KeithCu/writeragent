@@ -17,7 +17,7 @@ and writes a JSON report (never modifies ``.po`` files): stdout lists every stri
 and applies remaining ``suggest`` rows to ``locales/<LOCALE>/LC_MESSAGES/writeragent.po``;
 by default skips rows whose ``current_msgstr`` no longer matches the PO (use
 ``--force-apply-review`` to apply anyway).
-``--execute`` checks every selected catalog with ``msgfmt``, even when nothing needed translating,
+``--execute`` checks every selected catalog with ``msgfmt -c``, even when nothing needed translating,
 and ``--apply-review`` checks the one it updated. If ``msgfmt`` is missing or fails, the ``.po``
 edits stay saved and the script exits nonzero. The shipped ``.mo`` files come from
 ``scripts/compile_translations.py``.
@@ -265,6 +265,20 @@ def _extract_placeholders(text: str) -> Counter[str]:
     return Counter(m.group(1) for m in _PLACEHOLDER_RE.finditer(text) if m.group(1))
 
 
+def placeholder_mismatch(msgid: str, msgstr: str) -> bool:
+    """True when ``msgstr`` changes the placeholders of ``msgid`` or adds text that breaks formatting.
+
+    Order is not checked. When ``msgid`` has ``%`` placeholders, any other unescaped ``%`` in
+    ``msgstr`` is a mismatch; when it has ``{}`` fields, so is any other unescaped brace.
+    """
+    wanted = _extract_placeholders(msgid)
+    if wanted != _extract_placeholders(msgstr):
+        return True
+    kinds = {token[0] for token in wanted}
+    leftover = _PLACEHOLDER_RE.sub("", msgstr)
+    return ("%" in kinds and "%" in leftover) or ("{" in kinds and ("{" in leftover or "}" in leftover))
+
+
 def _resolve_api_key(api_key: Optional[str]) -> Optional[str]:
     """Return ``api_key`` if set, else ``GEMINI_API_KEY`` from the environment."""
     key = (api_key or os.environ.get("GEMINI_API_KEY") or "").strip()
@@ -401,15 +415,14 @@ def call_translate_batch(
             log.error("Translate entry rejected (%s): empty translation for %r", target_lang, source)
             validated.append(None)
             continue
-        src_placeholders = _extract_placeholders(source)
-        dst_placeholders = _extract_placeholders(translated)
-        if src_placeholders != dst_placeholders:
+        if placeholder_mismatch(source, translated):
             log.error(
-                "Translate entry rejected (%s): placeholder mismatch for %r (expected %s, got %s)",
+                "Translate entry rejected (%s): placeholder mismatch for %r (expected %s, got %s in %r)",
                 target_lang,
                 source,
-                dict(src_placeholders),
-                dict(dst_placeholders),
+                dict(_extract_placeholders(source)),
+                dict(_extract_placeholders(translated)),
+                translated,
             )
             validated.append(None)
             continue
@@ -512,7 +525,7 @@ def _validate_review_suggestion(
         return "Suggest action missing non-empty suggestion."
 
     if clean_sug and not orig.get("msgid_plural"):
-        if _extract_placeholders(orig["msgid"]) != _extract_placeholders(clean_sug):
+        if placeholder_mismatch(orig["msgid"], clean_sug):
             return "Suggested translation has mismatched placeholders."
 
     return clean_sug, clean_pl
@@ -891,10 +904,10 @@ def update_po_file(po_file: str, translations_dict: Dict[str, str]) -> bool:
     return updated
 
 
-def _check_po(po_path: str) -> bool:
-    """Check that *po_path* compiles, discarding the output; log and return False if ``msgfmt`` is missing or fails."""
+def check_po(po_path: str) -> bool:
+    """Check that *po_path* passes ``msgfmt -c``, discarding the output; log and return False if ``msgfmt`` is missing or fails."""
     try:
-        proc = subprocess.run(["msgfmt", "-o", os.devnull, po_path])
+        proc = subprocess.run(["msgfmt", "-c", "-o", os.devnull, po_path])
     except OSError as e:
         log.error("msgfmt failed for %s: %s", po_path, e)
         return False
@@ -906,7 +919,7 @@ def _check_po(po_path: str) -> bool:
 
 def _check_po_files(po_files: List[Tuple[str, str]]) -> bool:
     """Check every ``(lang, path)`` catalog, so each broken one is logged; return False if any fails."""
-    results = [_check_po(f_path) for _lang, f_path in po_files]
+    results = [check_po(f_path) for _lang, f_path in po_files]
     return all(results)
 
 
@@ -1043,7 +1056,7 @@ def main():
         )
         for w in warns:
             print(w, flush=True)
-        if applied and not _check_po(str(po_path)):
+        if applied and not check_po(str(po_path)):
             raise SystemExit(1)
         return
 

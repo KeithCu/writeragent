@@ -40,7 +40,7 @@ This page is the technical reference for WriterAgent's **host↔venv compute bri
 │                                │ length-prefixed Pickle5 │
 │                     ┌──────────▼───────────────────────┐ │
 │                     │  User venv Python (subprocess)   │ │
-│                     │ CompiledPythonExecutor+blocklist │ │
+│                     │ SandboxExecutor+blocklist        │ │
 │                     └──────────┬───────────────────────┘ │
 │                                │ result / stdout         │
 │                     ┌──────────▼───────────────────────┐ │
@@ -60,7 +60,7 @@ LibreOffice's embedded Python and the user's venv are **different interpreters**
 | `PythonWorkerManager` | One subprocess per resolved venv `python`; respawns on crash/timeout; auto-warms before first timed execute |
 | `sandbox_request.py` | `SandboxRequest` holds one execute's child fields; `ExecRequest` subclasses it with host-only fields; `wire()` is a plain dict; timeout is bounded by the sender (`python_exec_timeout` on the LibreOffice host, the pool deadline in compute) |
 | `worker_harness.py` | Read loop; rebuilds `SandboxRequest.from_wire` → `run_sandboxed_code(req)` |
-| `venv_sandbox.py` | **Isolated (default):** new `CompiledPythonExecutor` per request. **Shared kernel:** one executor per `calc:…` session id; inject `data`; serialize `result` |
+| `venv_sandbox.py` | **Isolated (default):** new `SandboxExecutor` per request. **Shared kernel:** one executor per `calc:…` session id; inject `data`; serialize `result` |
 | **Code hot cache** | [`_validate.py`](../../plugin/contrib/compiled_python_executor/_validate.py): SHA-256 keyed LRU (default 256 entries; sources longer than 65536 characters are parsed and validated but not stored) caches **parsed AST** + **static** sandbox policy per unchanged source + import allowlist. A RecursionError from ast.parse or validate_sandbox_ast, a SyntaxError, and a ValueError for a null byte are cached parse errors, not an internal traceback. Skips re-parse and re-validation on recalc; **does not** cache execution `result` or variables. Separate from host [Worker Result Session](#matrix-formula-result-session-ipc-reduction). |
 
 **Reset:** `reset_session` / **WriterAgent → Reset Python Session** drops the shared executor (and paired `:init` session). Shared-kernel **Calc semantics** (recalc, idempotent cells): [core §6 — Session modes](../enabling_numpy_in_libreoffice.md#session-modes-and-recalc-semantics); shortcuts: [§6 Keyboard shortcuts](../enabling_numpy_in_libreoffice.md#keyboard-shortcuts-and-recalc).
@@ -143,12 +143,12 @@ plugin/scripting/
 ├── calc_range.py             # CalcRange wrapper + materialize_inputs (host & child)
 ├── venv/
 │   ├── worker_harness.py     # Stdin/stdout loop in venv (child entry)
-│   ├── venv_sandbox.py       # CompiledPythonExecutor + imports blocklist from policy.py
+│   ├── venv_sandbox.py       # SandboxExecutor + imports blocklist from policy.py
 │   └── to_wire.py            # Child→host wire serialization walker (datetime/DF/image/split_grid)
 └── payload_codec.py          # split_grid / multi_data pack/unpack
 
 plugin/contrib/compiled_python_executor/
-├── executor.py               # CompiledPythonExecutor
+├── executor.py               # SandboxExecutor
 ├── policy.py                 # Import blocklists, SandboxPolicy, Host
 └── _validate.py              # AST policy + parse hot cache
 ```
@@ -472,7 +472,7 @@ User-facing varargs examples: [core §9 — Multi-Range Support](../enabling_num
 - **Host stays NumPy-free** — do not vendor full NumPy/pandas into LibreOffice ([../embeddings.md](../embeddings.md#why-numpy-stays-in-the-venv)). That is unrelated to shipping **small, purpose-built binaries** (a few MB per platform total) when stdlib is too slow.
 - **Host may use small vendored natives** — e.g. future embeddings search (`sqlite-vec` `vec0`, ~1 MB per OS in [../embeddings.md](../embeddings.md)) or an optional host-side serialization codec. Sidebar audio capture no longer vendors PortAudio in the OXT; it uses the user venv ([../chat/audio-architecture.md](../chat/audio-architecture.md)). Any host native must stay in the **few-MB** budget — not a 50–100 MB science stack.
 - **Wire format uses length-prefixed binary streams carrying Pickle5 payloads** — this standard provides extremely fast, out-of-band zero-copy buffer sharing between processes without any Base64 encoding or JSON parsing overhead. Since we package both the extension host and the sandboxed child worker together inside the OXT, backward compatibility is not a constraint, allowing us to evolve the IPC protocol to be as fast as possible.
-- **Sandbox must not grant arbitrary filesystem access** — [`CompiledPythonExecutor`](../../plugin/contrib/compiled_python_executor/executor.py) blocks `os` / `pathlib` in user code; temp files and mmap paths must be **host-allocated, host-trusted paths** passed in the request envelope, not paths chosen by LLM-generated scripts.
+- **Sandbox must not grant arbitrary filesystem access** — [`SandboxExecutor`](../../plugin/contrib/compiled_python_executor/executor.py) blocks `os` / `pathlib` in user code; temp files and mmap paths must be **host-allocated, host-trusted paths** passed in the request envelope, not paths chosen by LLM-generated scripts.
 - **LLM and Calc still need scalar or small structured outputs** eventually — even an optimized ingress path usually ends with compact `result` (scalar, short list, summary stats) or a second-phase host tool (`write_range`) for sheet output ([core user guide](../enabling_numpy_in_libreoffice.md#3-user-guide)). The wire itself is Pickle5 + split_grid (or small lists); any JSON-safe requirement is at the final consumer (text for the model, cells for Calc), not the IPC.
 
 ### Building host native extensions (Cython)

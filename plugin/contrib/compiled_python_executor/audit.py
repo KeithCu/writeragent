@@ -13,18 +13,18 @@ internally reach the OS unless an audit hook watches the underlying events.
 
 The embedding application installs the hook once at startup by calling ``install()``. After that,
 ``Executor.run`` and ``Executor.time_limited`` open an audit window automatically (and callers using
-``CompiledPythonExecutor`` directly open one with ``window(policy)``). Outside any open window and any
+``SandboxExecutor`` directly open one with ``window(policy)``). Outside any open window and any
 script-owned thread, the hook is inert.
 
 Asker rule: for a mapped event, walk outward from the event skipping transparent frames
 (standard-library files and pseudo-files such as ``<frozen importlib._bootstrap>``). The first
-other frame decides: a script code object (``executor.script_policy``) judges the event by the
-policy that script was compiled under; the engine modules ``executor`` or ``_gates`` mean the
-current run asked; site-packages or host code means that caller asked and the event is allowed.
-If the whole stack is transparent, the owning thread decides (a thread started by the script vs.
-a host thread). On Python 3.12+, when the thread decides, a thread the script owns is judged by
-the policy of the run that started it, even after that run returns or while another run with a
-different policy is active.
+other frame decides: a script code object (``_rewrite.script_policy``) judges the event by the
+policy that script was compiled under; the engine modules ``executor``, ``_rewrite``, ``_guards`` or
+``_gates`` mean the current run asked; site-packages or host code means that caller asked and the
+event is allowed. If the whole stack is transparent, the owning thread decides (a thread started by
+the script vs. a host thread). On Python 3.12+, when the thread decides, a thread the script owns is
+judged by the policy of the run that started it, even after that run returns or while another run
+with a different policy is active.
 
 Subinterpreters raise no creation audit event on 3.13/3.14 and audit hooks are per interpreter, so
 ``install`` also wraps ``_interpreters.create`` / ``_xxsubinterpreters.create`` (refusing calls
@@ -78,7 +78,7 @@ import weakref
 import zoneinfo
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from . import _gates, executor
+from . import _gates, _guards, _rewrite, executor
 from .policy import GATED_ROOTS, NETWORK_BLOCKED_MODULES, PROCESS_MODULES, SandboxPolicy, matches_prefix
 
 if TYPE_CHECKING:
@@ -178,8 +178,17 @@ _SITE_ROOTS = tuple(os.path.join(p, "") for p in sys.path if "site-packages" in 
 _READABLE_ROOTS = (_STDLIB_DIR, *_SITE_ROOTS, *(os.path.join(p, "") for p in zoneinfo.TZPATH))
 # The policy functions of _gates run on the script's behalf, between the script
 # frame and the event: evaluate_import, and the wrappers _maybe_wrap_callable puts around a library
-# call. Their frames count as the script asking; without _gates here they would pass as host code.
-_ENGINE_FILES = frozenset({_gates.check_safer_result.__code__.co_filename, executor.evaluate.__code__.co_filename})
+# call. The guards of _guards call them, and a script that loads a named library runs _rewrite and
+# executor. Their frames count as the script asking; the frames of an engine file missing here would
+# pass as host code.
+_ENGINE_FILES = frozenset(
+    {
+        _gates.check_safer_result.__code__.co_filename,
+        _guards._refuse.__code__.co_filename,
+        _rewrite.script_policy.__code__.co_filename,
+        executor.evaluate.__code__.co_filename,
+    }
+)
 _IMPORT_FILE = "<frozen importlib._bootstrap>"
 # socket._fallback_socketpair binds and connects on loopback to build a pair, and asyncio event loops need one (Lib/socket.py).
 _SOCKET_FILE = _STDLIB_DIR + "socket.py"
@@ -337,7 +346,7 @@ def _hook(event: str, args: tuple[Any, ...], _kind: Any = _EVENT_KIND.get) -> No
     engine = host = importing = socketpair = False
     while frame is not None:
         code = frame.f_code
-        policy = executor.script_policy(code)
+        policy = _rewrite.script_policy(code)
         if policy is not None:
             break
         filename = code.co_filename
@@ -371,7 +380,7 @@ def _hook(event: str, args: tuple[Any, ...], _kind: Any = _EVENT_KIND.get) -> No
         return
     if kind == _FILES:
         # not modules: a direct call from the script is decided by the gates. NumPy's C file
-        # functions open through the calling frame (executor._from_this_frame), so the
+        # functions open through the calling frame (_guards._from_this_frame), so the
         # hook cannot tell them from io.open.
         # importing: importing an allowed module reads .py and .pyc files.
         # int first arg: subprocess.Popen.__init__ wraps its pipe descriptors with io.open(fd) (Lib/subprocess.py).

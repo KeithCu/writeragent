@@ -3,7 +3,9 @@
 Back to [NumPy in LibreOffice](../enabling_numpy_in_libreoffice.md).
 
 **Status, December 2026.** Done: the engine is
-[`executor.py`](../../plugin/contrib/compiled_python_executor/executor.py), and scripts, `=PY()` cells
+[`executor.py`](../../plugin/contrib/compiled_python_executor/executor.py) with
+[`_rewrite.py`](../../plugin/contrib/compiled_python_executor/_rewrite.py) and
+[`_guards.py`](../../plugin/contrib/compiled_python_executor/_guards.py), and scripts, `=PY()` cells
 and the compute service run on it. The AST walker it replaced is removed, and there is no setting to
 choose an engine. In this document "today" is the time before the change, when the walker ran everything.
 
@@ -46,7 +48,7 @@ boundary, see [numpy-jailsafe.md](numpy-jailsafe.md)), new syntax beyond `global
 | Subscript read | value checked |
 | Augmented assignment `owner[key] += v`, `owner.name += v` | target wrapped in a checking proxy so the loaded value is checked before the operator runs |
 | `for` and comprehension items | each item checked, and each unpacked part |
-| Unpacking | each part checked, to any depth |
+| Unpacking | each part checked, to any depth; `a, b = x, y` binds each part like a plain assignment |
 | Function and lambda parameters | checked on entry, `*args` and `**kwargs` included, so a value passed in by C code is covered. A lambda cannot rebind a parameter, so it refuses a value that a `def` would replace with a guarded version |
 | `with ... as` | `__enter__` and `__exit__` must both exist before the block starts; value checked; `__exit__` is told about the timeout, a host stop or an exit, and cannot suppress it |
 | `except` | a handler never catches the timeout or a host stop |
@@ -107,7 +109,7 @@ and `_testlimitedcapi` in `sys.modules` (in addition to `DANGEROUS_MODULES`).
 
 - **Asker rule.** For a mapped event, the hook walks outward skipping standard-library and pseudo
   frames (`<frozen ...>`). The first other frame decides: a script code object (`script_policy`)
-  judges the event by the policy that script was compiled under; either engine module means the
+  judges the event by the policy that script was compiled under; any engine module means the
   current run asked; site-packages or host code means that caller asked and the event is allowed.
   If the whole stack is transparent, the owning thread decides (threads started by the script stay
   restricted even after the run returns; on 3.12+ thread-start audit events record who started each
@@ -240,9 +242,11 @@ NumPy loop 18.5 ms vs. 16.4 ms, and 30,000 walker calls 224 ms vs. 207 ms.
 
 ## Where it lives
 
-The engine is `executor.py` in `plugin/contrib/compiled_python_executor`, WriterAgent's own package.
-Sessions, init scripts, named libraries and the compute worker all run scripts through its
-`CompiledPythonExecutor` class. It imports the policy functions and the runtime support (`timeout`,
+The engine is three files in `plugin/contrib/compiled_python_executor`, WriterAgent's own package:
+`_rewrite.py` rewrites the script's syntax tree, `_guards.py` holds the guards it calls, and `executor.py`
+runs it. Imports go one way, from `executor` to `_guards` to `_rewrite`.
+Sessions, init scripts, named libraries and the compute worker all run scripts through the
+`SandboxExecutor` class of `executor.py`. The engine imports the policy functions and the runtime support (`timeout`,
 the print container, traceback text) from `_gates.py`, which derives from smolagents. The package
 imports nothing from WriterAgent: `plugin/scripting/sandbox_imports.py` installs a `Host` with
 WriterAgent's import rule, module aliases and disposal check.
@@ -259,9 +263,9 @@ that importing `.policy` alone still loads only `policy` and `_modules`:
   - `Block(*names, extra=())` allows everything except the default blocklist plus *names*, with *extra* winning over both.
   - `UNGUARDABLE_MODULES` (native-code and subinterpreter modules: `ctypes`, `_ctypes`, `cffi`, `_cffi_backend`, subinterpreter modules, `_test*capi`) are always refused by `Policy.allows` and never appear in `Policy.relaxed_roots`, under any import rule or switch.
   - `files=True` opens the file gate, gives scripts `open`, and allows `shutil`, `tempfile`, `sqlite3`, and `_sqlite3` (`pathlib`, `io`, and `glob` still need an `Allow` entry). `network=True` and `process=True` allow the modules for those capabilities and relax their call gates (including C-extension twins like `_socket`). An import rule alone does not open the functions of `os`, `shutil`, `tempfile`, `sqlite3`, or `_sqlite3`.
-- **`audit`** (`from compiled_python_executor import audit`): `audit.install(reasons=None)` installs the process-wide audit hook and subinterpreter guards once at startup and wires `audit.window(policy)` into `Executor.run` and `Executor.time_limited` (it raises if an existing audit hook refuses new hooks); `audit.window(policy)` is a context manager for callers running `CompiledPythonExecutor` directly. With the hook installed, standalone `Policy` runs also refuse standard-library wrappers reaching files, programs, or the network with the matching switch off (including `Allow("asyncio")` opening connections with `network=False`, `Allow("tempfile")` / `Allow("shutil")` / `os.makedirs` under `Allow("os")` with `files=False`, and raw `_thread` starts, `sys.settrace`, `sys.setprofile`, and `sys.addaudithook` reached through library code). Naming the capability's own module in `Allow` opens it with the switch still off: `Allow("socket", "logging.handlers")` lets `SocketHandler.makeSocket()` connect with `network=False`, and `Allow("subprocess")` lets wrappers run programs with `process=False`.
+- **`audit`** (`from compiled_python_executor import audit`): `audit.install(reasons=None)` installs the process-wide audit hook and subinterpreter guards once at startup and wires `audit.window(policy)` into `Executor.run` and `Executor.time_limited` (it raises if an existing audit hook refuses new hooks); `audit.window(policy)` is a context manager for callers running `SandboxExecutor` directly. With the hook installed, standalone `Policy` runs also refuse standard-library wrappers reaching files, programs, or the network with the matching switch off (including `Allow("asyncio")` opening connections with `network=False`, `Allow("tempfile")` / `Allow("shutil")` / `os.makedirs` under `Allow("os")` with `files=False`, and raw `_thread` starts, `sys.settrace`, `sys.setprofile`, and `sys.addaudithook` reached through library code). Naming the capability's own module in `Allow` opens it with the switch still off: `Allow("socket", "logging.handlers")` lets `SocketHandler.makeSocket()` connect with `network=False`, and `Allow("subprocess")` lets wrappers run programs with `process=False`.
 - **`CodeError`**, **`CodeTimeout`** (`_gates.py`): `CodeError` is the base `Exception` for script failures (`InterpreterError` subclasses `CodeError` and `ValueError`; `CodeTimeout` subclasses `CodeError` and carries `user_traceback`).
-- **`CompiledPythonExecutor`** (`smolagents.py`): the package's exported smolagents `CodeAgent` adapter. It wraps `Executor` with `Policy(imports=Allow(*additional_authorized_imports))` (and accepts keyword-only `require_audit=False`), intercepts `final_answer` as a terminal `CodeOutput(..., is_final_answer=True)`, exposes `state["_print_outputs"]` even after errors/timeouts, and preserves attributes on callable tool objects. WriterAgent's own blocklist class of the same name remains in `executor.py`.
+- **`CompiledPythonExecutor`** (`smolagents.py`): the package's exported smolagents `CodeAgent` adapter. It wraps `Executor` with `Policy(imports=Allow(*additional_authorized_imports))` (and accepts keyword-only `require_audit=False`), intercepts `final_answer` as a terminal `CodeOutput(..., is_final_answer=True)`, exposes `state["_print_outputs"]` even after errors/timeouts, and preserves attributes on callable tool objects. WriterAgent's own blocklist class is `SandboxExecutor` in `executor.py`.
 
 ### Interrupt modes
 
@@ -271,7 +275,7 @@ that importing `.policy` alone still loads only `policy` and `_modules`:
 
 ### Self-import rule and edge cases
 
-- **Self-import and engine refusal:** scripts cannot import the package or reach its modules under any rule (`Allow("*")`, `Block(extra=...)`, or WriterAgent's "Extra modules"), `BASE_BUILTIN_MODULES` / `DANGEROUS_MODULES` are immutable tuples, `__main__` is on `DANGEROUS_MODULES` (while excluded from `GATED_ROOTS` so a script's own classes still work; named libraries run with `__name__` prefixed by `wa.scripts.` / `wa.doc.` so titles like `site` or `test` never collide with `GATED_ROOTS`), and holding an engine object or class (`CompiledPythonExecutor`, `Executor`, `Runner`) is refused.
+- **Self-import and engine refusal:** scripts cannot import the package or reach its modules under any rule (`Allow("*")`, `Block(extra=...)`, or WriterAgent's "Extra modules"), `BASE_BUILTIN_MODULES` / `DANGEROUS_MODULES` are immutable tuples, `__main__` is on `DANGEROUS_MODULES` (while excluded from `GATED_ROOTS` so a script's own classes still work; named libraries run with `__name__` prefixed by `wa.scripts.` / `wa.doc.` so titles like `site` or `test` never collide with `GATED_ROOTS`), and holding an engine object or class (`SandboxExecutor`, `Executor`, `Runner`) is refused.
 - A dotted `Allow` entry (such as `Allow("os.path")` or `Allow("subprocess.x")`) lets the parent be imported, but does not open its functions; opening a gated top-level module's callables requires naming the module itself or all of it (`"subprocess.*"`), except for `os` and file-blocked modules which also require `process=True` or `files=True`.
 - `Allow("os")` exposes the filtered `_FileOsProxy` (not the real `os`) unless `process=True` is set, and automatically covers `os.path`'s real implementation module (`posixpath` / `ntpath`) so `os.path.join(...)` works while `import os.path` stays refused unless `os.path` or `os.*` is allowed.
 - `eval`, `exec`, `setattr`, `delattr`, `vars`, `dir`, `breakpoint`, and dangerous `sys` functions (`sys._getframe`, `sys.settrace`, `sys.monitoring`, etc.) stay refused under every `Policy` import rule, including `Allow("*")`.

@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-12 23:19-0500\n"
+"POT-Creation-Date: 2026-12-24 19:54-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Lithuanian <LL@li.org>\n"
@@ -20,6 +20,10 @@ msgstr ""
 #: plugin/_manifest.py
 msgid "Convert Sheet to Python..."
 msgstr "Konvertuoti lapą į Python..."
+
+#: plugin/_manifest.py
+msgid "Convert VBA Functions to Python..."
+msgstr "Konvertuoti VBA funkcijas į „Python“..."
 
 #: plugin/_manifest.py
 msgid "Extend Selection"
@@ -443,8 +447,8 @@ msgstr "Klaida: pagrindinės gijos vykdymo laikas baigėsi ({0})"
 msgid "Error: {0}"
 msgstr "Klaida: {0}"
 
-#: plugin/calc/python/addin_values.py plugin/scripting/python_runner.py
-#: plugin/scripting/python_runner_ui.py
+#: plugin/calc/python/addin_values.py plugin/chatbot/tool_loop_actions.py
+#: plugin/scripting/python_runner.py plugin/scripting/python_runner_ui.py
 msgid "Unknown error"
 msgstr "Nežinoma klaida"
 
@@ -622,6 +626,53 @@ msgid "WriterAgent: Insert HTML"
 msgstr "WriterAgent: įterpti HTML"
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "a link to another file, #REF! or something else that cannot be read"
+msgstr "nuoroda į kitą failą, #REF! arba kažkas kita, ko negalima perskaityti"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "an AI prompt"
+msgstr "DI užklausa"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "an array formula"
+msgstr "masyvo formulė"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "a circular reference"
+msgstr "ciklinė nuoroda"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "an unexpected error, see the log"
+msgstr "netikėta klaida, žr. žurnalą"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "Python gave another value"
+msgstr "„Python“ pateikė kitą reikšmę"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "{0} is not converted here"
+msgstr "čia {0} nekonvertuojama"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "part of the formula"
+msgstr "formulės dalis"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "… and {0} more reasons"
+msgstr "… ir dar {0} priežasčių"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "These stayed Calc formulas:"
+msgstr "Šios liko „Calc“ formulėmis:"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "{0} formula(s) without a function, like =A1*2, stay as they are."
+msgstr "{0} formulė (-ės) be funkcijos (pvz., =A1*2) lieka nepakeista (-os)."
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
 msgid "Conversion finished with mismatches"
 msgstr "Konvertavimas baigtas su neatitikimais"
 
@@ -655,22 +706,294 @@ msgstr ""
 "{0}"
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
+#: plugin/calc/vba_import/dialog.py
 msgid "Active document is not a spreadsheet."
 msgstr "Aktyvus dokumentas nėra skaičiuoklė."
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
-#, python-brace-format
-msgid "Conversion failed: {0}"
-msgstr "Konvertavimas nepavyko: {0}"
+msgid ""
+"This spreadsheet is open read-only. Turn on Edit > Edit Mode, then convert "
+"it."
+msgstr ""
+"Ši skaičiuoklė atverta tik skaityti. Įjunkite Taisa > Redagavimo veiksena, "
+"tada konvertuokite."
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
 #, python-brace-format
 msgid "Failed to open import dialog: {0}"
 msgstr "Nepavyko atidaryti importavimo dialogo: {0}"
 
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "Conversion failed: {0}"
+msgstr "Konvertavimas nepavyko: {0}"
+
+#: plugin/calc/spreadsheet_import/pipeline.py plugin/xdl_strings.py
+msgid "Convert Sheet to Python"
+msgstr "Konvertuoti skaičiuoklę į „Python“"
+
 #: plugin/calc/tabular_egress.py plugin/writer/html_insert.py
 msgid "WriterAgent: Insert result"
 msgstr "WriterAgent: Įterpti rezultatą"
+
+#: plugin/calc/vba_import/convert.py
+msgid "an error"
+msgstr "klaida"
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "{0} gave {1} instead of {2}."
+msgstr "{0} grąžino {1} vietoj {2}."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "{0} from an earlier conversion needs another value of {1}."
+msgstr "{0} iš ankstesnio konvertavimo reikalauja kitos {1} reikšmės."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "Python could not run the converted functions: {0}"
+msgstr "„Python“ nepavyko paleisti konvertuotų funkcijų: {0}"
+
+#: plugin/calc/vba_import/convert.py
+msgid "This workbook is read-only."
+msgstr "Ši darbaknygė yra tik skaityti."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "This workbook counts dates from {0}, and VBA from 1899-12-30."
+msgstr "Ši darbaknygė datas skaičiuoja nuo {0}, o VBA – nuo 1899-12-30."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "The initialization script of this workbook has an error in line {0}."
+msgstr "Šios darbaknygės inicijavimo scenarijuje yra klaida {0} eilutėje."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "The initialization script already defines {0}."
+msgstr "Inicijavimo scenarijus jau apibrėžia {0}."
+
+#: plugin/calc/vba_import/convert.py
+msgid "It calls a function that stays VBA."
+msgstr "Iškviečiama funkcija, kuri lieka VBA."
+
+#: plugin/calc/vba_import/convert.py
+msgid "It calls a function that gave another answer."
+msgstr "Iškviečiama funkcija, kuri davė kitokį atsakymą."
+
+#: plugin/calc/vba_import/convert.py
+msgid "Convert VBA functions to Python"
+msgstr "Konvertuoti VBA funkcijas į „Python“"
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "{0} stays VBA."
+msgstr "{0} lieka VBA."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that call it: {0}."
+msgstr "Langeliai, kurie ją iškviečia: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "{0} can be converted."
+msgstr "{0} galima konvertuoti."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that give the answer Excel saved: {0}."
+msgstr "Langeliai, pateikiantys „Excel“ išsaugotą atsakymą: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that give the answer they show now: {0}."
+msgstr "Langeliai, pateikiantys dabar rodomą atsakymą: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells without an answer to compare with: {0}."
+msgstr "Langeliai be atsakymo, su kuriuo būtų galima palyginti: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that give an error, and gave one before or had no answer: {0}."
+msgstr ""
+"Langeliai, rodantys klaidą ir rodę ją anksčiau arba neturėję reikšmės: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that keep calling the VBA function: {0}."
+msgstr "Langeliai, toliau kviečiantys VBA funkciją: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+msgid "No cell calls it."
+msgstr "Joks langelis jos nekviečia."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid ""
+"VBA functions that can be converted: {0} of {1}. Cells that would change: "
+"{2}."
+msgstr ""
+"VBA funkcijos, kurias galima konvertuoti: {0} iš {1}. Langeliai, kurie "
+"pasikeistų: {2}."
+
+#: plugin/calc/vba_import/dialog.py
+msgid ""
+"Macros are off, so a cell that keeps calling a VBA function shows an error "
+"as soon as it recalculates."
+msgstr ""
+"Makrokomandos išjungtos, todėl VBA funkciją toliau kviečiantis langelis "
+"perskaičiavus iškart rodo klaidą."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid ""
+"Converting makes {0} of them do that now, because they use a cell that "
+"changes, and undo does not bring their answers back."
+msgstr ""
+"Dėl konvertavimo {0} iš jų taip elgiasi jau dabar, nes naudoja besikeičiantį"
+" langelį, o atšaukimas negrąžina jų reikšmių."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid ""
+"Cells that would show an error after converting: {0}. With macros on they "
+"keep working."
+msgstr ""
+"Langeliai, kurie po konvertavimo rodytų klaidą: {0}. Įjungus makrokomandas "
+"jie veikia toliau."
+
+#: plugin/calc/vba_import/dialog.py
+msgid ""
+"A cell keeps calling a function that can be converted when it passes a "
+"logical value, a date or nothing where that would count differently in "
+"Python, when it also calls one that stays VBA, and when it is protected or "
+"part of an array formula."
+msgstr ""
+"Langelis toliau kviečia konvertuotiną funkciją, kai perduoda loginę reikšmę,"
+" datą arba nieko ten, kur „Python“ tai būtų skaičiuojama kitaip, kai taip "
+"pat kviečia funkciją, kuri lieka VBA, ir kai langelis yra apsaugotas arba "
+"masyvo formulės dalis."
+
+#: plugin/calc/vba_import/dialog.py plugin/xdl_strings.py
+msgid "Convert VBA Functions to Python"
+msgstr "Konvertuoti VBA funkcijas į „Python“"
+
+#: plugin/calc/vba_import/dialog.py
+msgid "This workbook has no VBA functions that cells can call."
+msgstr ""
+"Šioje darbaknygėje nėra VBA funkcijų, kurias galėtų kviesti langeliai."
+
+#: plugin/calc/vba_import/dialog.py
+msgid ""
+"LibreOffice did not read its VBA code, because \"Load Basic code\" is off in"
+" Tools > Options > Load/Save > VBA Properties."
+msgstr ""
+"„LibreOffice“ neperskaitė VBA kodo, nes parinktis „Įkelti „Basic“ kodą“ yra "
+"išjungta skiltyje Priemonės > Parinktys > Įkėlimas ir įrašymas > VBA "
+"savybės."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Failed to open the conversion report: {0}"
+msgstr "Nepavyko atverti konvertavimo ataskaitos: {0}"
+
+#: plugin/calc/vba_import/parser.py
+msgid "a very long expression"
+msgstr "labai ilga išraiška"
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} could not be read ({word})."
+msgstr "Nepavyko perskaityti {line} eilutės ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses cells or sheets that are not arguments ({word})."
+msgstr ""
+"{line} eilutėje naudojami langeliai arba lakštai, kurie nėra argumentai "
+"({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} calls an Excel worksheet function ({word})."
+msgstr "{line} eilutėje iškviečiama „Excel“ lakšto funkcija ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} asks Excel for something ({word})."
+msgstr "{line} eilutėje kažko prašoma iš „Excel“ ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses an object ({word})."
+msgstr "{line} eilutėje naudojamas objektas ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses files, the system or another program ({word})."
+msgstr ""
+"{line} eilutėje naudojami failai, sistema arba kita programa ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} shows a dialog ({word})."
+msgstr "{line} eilutėje rodomas dialogo langas ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses a value kept between calls ({word})."
+msgstr ""
+"{line} eilutėje naudojama reikšmė, išsaugoma tarp iškvietimų ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} gives another answer on each run ({word})."
+msgstr "{line} eilutė kaskart paleidus pateikia kitą atsakymą ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} changes a cell ({word})."
+msgstr "{line} eilutė pakeičia langelį ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} jumps to another line ({word})."
+msgstr "{line} eilutė peršoka į kitą eilutę ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line}: the function returns more than one value ({word})."
+msgstr "{line} eilutė: funkcija grąžina daugiau nei vieną reikšmę ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses a statement that is not converted ({word})."
+msgstr "{line} eilutėje naudojamas sakinys, kuris nėra konvertuotas ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses a name that is not in the workbook ({word})."
+msgstr "{line} eilutėje naudojamas vardas, kurio nėra darbaknygėje ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line}: {word} is defined more than once in the workbook."
+msgstr ""
+"{line} eilutė: {word} darbaknygėje apibrėžtas daugiau nei vieną kartą."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses something that is not converted yet ({word})."
+msgstr "{line} eilutėje naudojama tai, kas dar nėra konvertuota ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} calls {word}, which cannot be converted."
+msgstr "{line} eilutėje iškviečiamas {word}, kurio negalima konvertuoti."
 
 #: plugin/calc/vision_egress.py
 msgid "Anchor the image to a cell, select it, then Run again."
@@ -876,7 +1199,8 @@ msgstr "Agentas prašo patvirtinimo"
 msgid "Proceed with this action?"
 msgstr "Tęsti šį veiksmą?"
 
-#: plugin/chatbot/dialogs.py plugin/chatbot/web_research_chat.py
+#: plugin/chatbot/dialogs.py plugin/chatbot/web_research.py
+#: plugin/chatbot/web_research_chat.py
 #, python-format
 msgid "Tool: %s"
 msgstr "Įrankis: %s"
@@ -952,6 +1276,21 @@ msgstr "MCP serveris (veikia)"
 #: plugin/chatbot/hamburger_menu.py
 msgid "MCP Server (Stopped)"
 msgstr "MCP serveris (sustabdytas)"
+
+#: plugin/chatbot/librarian.py plugin/chatbot/smol_agent.py
+#, python-format
+msgid "%s..."
+msgstr "%s..."
+
+#: plugin/chatbot/memory.py
+#, python-format
+msgid "[Memory update: %s]"
+msgstr "[Atminties atnaujinimas: %s]"
+
+#: plugin/chatbot/memory.py
+#, python-format
+msgid "[Memory update: key %(key)s value %(value)s]"
+msgstr "[Atminties atnaujinimas: raktas %(key)s reikšmė %(value)s]"
 
 #: plugin/chatbot/module_config_dialog.py
 #: plugin/scripting/editor_ui_strings.py
@@ -1729,6 +2068,14 @@ msgid "Cell {0} value: {1}"
 msgstr "Langelio {0} reikšmė: {1}"
 
 #: plugin/chatbot/slash_commands.py
+msgid ""
+"Reply with the translation only, in the sidebar. Do not call or write out "
+"any tool."
+msgstr ""
+"Atsakykite tik vertimu, šoninėje juostoje. Nekvieskite ir neužrašykite jokių"
+" įrankių."
+
+#: plugin/chatbot/slash_commands.py
 msgid "WriterAgent"
 msgstr "WriterAgent"
 
@@ -1739,10 +2086,6 @@ msgstr "Pokalbis suglaudintas."
 #: plugin/chatbot/slash_commands.py
 msgid "Nothing to compact."
 msgstr "Nėra ko glaudinti."
-
-#: plugin/chatbot/slash_commands.py
-msgid "Nothing to compact yet (history is still small)."
-msgstr "Dar nėra ko glaudinti (istorija vis dar maža)."
 
 #: plugin/chatbot/slash_commands.py
 msgid "Compaction is not available for this model."
@@ -1838,9 +2181,18 @@ msgstr "Sustabdyta."
 msgid "Formula generation failed."
 msgstr "Formulės generavimas nepavyko."
 
+#: plugin/chatbot/smol_agent.py
+#, python-format
+msgid "Tool: %s..."
+msgstr "Įrankis: %s..."
+
 #: plugin/chatbot/tool_loop.py
 msgid "[Model does not support audio. Falling back to STT...]"
 msgstr "[Modelis nepalaiko garso. Perjungiama į kalbos atpažinimą (STT)...]"
+
+#: plugin/chatbot/tool_loop.py
+msgid "[Failed to load tools.]"
+msgstr "[Nepavyko įkelti įrankių.]"
 
 #: plugin/chatbot/tool_loop.py
 msgid "Reading document..."
@@ -1870,6 +2222,36 @@ msgstr "Baigiama..."
 
 #: plugin/chatbot/tool_loop_actions.py
 #, python-format
+msgid "[Running delegate (%(domain)s): %(task)s]"
+msgstr "[Vykdomas įgaliotinis (%(domain)s): %(task)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[Running delegate (%s)...]"
+msgstr "[Vykdomas įgaliotinis (%s)...]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%(label)s) failed: %(note)s]"
+msgstr "[įgaliotinis (%(label)s) nepavyko: %(note)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%(label)s) incomplete: %(note)s]"
+msgstr "[įgaliotinis (%(label)s) nebaigtas: %(note)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%(label)s): %(note)s]"
+msgstr "[įgaliotinis (%(label)s): %(note)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%s): done]"
+msgstr "[delegavimas (%s): atlikta]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
 msgid "Running: delegate (%s)"
 msgstr "Vykdoma: delegavimas (%s)"
 
@@ -1883,8 +2265,23 @@ msgid "Stopped"
 msgstr "Sustabdyta"
 
 #: plugin/chatbot/tool_loop_state.py
+#, python-format
+msgid "[Running tool: %s...]"
+msgstr "[Vykdomas įrankis: %s...]"
+
+#: plugin/chatbot/tool_loop_state.py
+#, python-format
+msgid "Running tool: %(name)s with %(args)s"
+msgstr "Vykdomas įrankis: %(name)s su %(args)s"
+
+#: plugin/chatbot/tool_loop_state.py
 msgid "Reached the maximum number of tool rounds."
 msgstr "Pasiektas maksimalus įrankio ciklų skaičius."
+
+#: plugin/chatbot/web_research.py plugin/chatbot/web_research_chat.py
+#, python-format
+msgid "This search query '%s' will be sent to Wikimedia Commons."
+msgstr "Ši paieškos užklausa '%s' bus išsiųsta į „Wikimedia Commons“."
 
 #: plugin/chatbot/web_research.py
 msgid "all fetched pages"
@@ -4873,8 +5270,8 @@ msgid "Clear"
 msgstr "Išvalyti"
 
 #: plugin/xdl_strings.py
-msgid "Convert Sheet to Python"
-msgstr "Konvertuoti skaičiuoklę į „Python“"
+msgid "Convert"
+msgstr "Konvertuoti"
 
 #: plugin/xdl_strings.py
 msgid "Copy"
@@ -5033,10 +5430,6 @@ msgstr "Išvesties veiksena"
 #: plugin/xdl_strings.py
 msgid "Please enter edit instructions:"
 msgstr "Įveskite redagavimo instrukcijas:"
-
-#: plugin/xdl_strings.py
-msgid "Preserve number formats"
-msgstr "Išlaikyti skaičių formatus"
 
 #: plugin/xdl_strings.py
 msgid "Public Tunnel:"
@@ -5203,7 +5596,7 @@ msgid "OpenCode"
 msgstr "OpenCode"
 
 msgid "Antigravity"
-msgstr "Antigravitacija"
+msgstr "Antigravity"
 
 msgid "Prompt for Agent Permissions"
 msgstr "Agento leidimų užklausa"
@@ -6109,6 +6502,14 @@ msgstr ""
 "varikliai nepaiso). Padidinkite, kad atmestumėte šiukšlinį tekstą; 0.0 "
 "išsaugo visą tekstą."
 
+msgid "Delete image after OCR"
+msgstr "Ištrinti vaizdą po OCR"
+
+msgid ""
+"Remove the source image from the document after OCR inserts its content."
+msgstr ""
+"Pašalinti šaltinio vaizdą iš dokumento po to, kai OCR įterpia jo turinį."
+
 msgid "Document timeout (s)"
 msgstr "Dokumento skirtasis laikas (s)"
 
@@ -6121,11 +6522,3 @@ msgstr ""
 "PDF atveju išsaugomi iki tol apdoroti puslapiai; vaizdo atveju tekstas "
 "negrąžinamas. Modelio atsisiuntimas ir įkėlimas į šį laiką neįskaičiuojami. "
 "0 išjungia apribojimą."
-
-msgid "Delete image after OCR"
-msgstr "Ištrinti vaizdą po OCR"
-
-msgid ""
-"Remove the source image from the document after OCR inserts its content."
-msgstr ""
-"Pašalinti šaltinio vaizdą iš dokumento po to, kai OCR įterpia jo turinį."

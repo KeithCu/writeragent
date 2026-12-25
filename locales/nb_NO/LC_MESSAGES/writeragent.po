@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-12 23:19-0500\n"
+"POT-Creation-Date: 2026-12-24 19:54-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Norwegian Bokmål <LL@li.org>\n"
@@ -20,6 +20,10 @@ msgstr ""
 #: plugin/_manifest.py
 msgid "Convert Sheet to Python..."
 msgstr "Konverter ark til Python..."
+
+#: plugin/_manifest.py
+msgid "Convert VBA Functions to Python..."
+msgstr "Konverter VBA-funksjoner til Python..."
 
 #: plugin/_manifest.py
 msgid "Extend Selection"
@@ -375,7 +379,7 @@ msgid ""
 "The rewrite ran out of tokens before producing text. Try again or shorten "
 "the selection."
 msgstr ""
-"Omskrivingen gikk tom for tegn før tekst ble produsert. Prøv igjen eller "
+"Omskrivingen gikk tom for tokener før tekst ble produsert. Prøv igjen eller "
 "forkort utvalget."
 
 #: plugin/calc/editselection.py plugin/draw/editselection.py
@@ -438,8 +442,8 @@ msgstr "Feil: Tidsavbrudd for utførelse i hovedtråd ({0})"
 msgid "Error: {0}"
 msgstr "Feil: {0}"
 
-#: plugin/calc/python/addin_values.py plugin/scripting/python_runner.py
-#: plugin/scripting/python_runner_ui.py
+#: plugin/calc/python/addin_values.py plugin/chatbot/tool_loop_actions.py
+#: plugin/scripting/python_runner.py plugin/scripting/python_runner_ui.py
 msgid "Unknown error"
 msgstr "Ukjent feil"
 
@@ -615,6 +619,53 @@ msgid "WriterAgent: Insert HTML"
 msgstr "WriterAgent: Sett inn HTML"
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "a link to another file, #REF! or something else that cannot be read"
+msgstr "en lenke til en annen fil, #REF! eller noe annet som ikke kan leses"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "an AI prompt"
+msgstr "en KI-ledetekst"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "an array formula"
+msgstr "en matriseformel"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "a circular reference"
+msgstr "en sirkelreferanse"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "an unexpected error, see the log"
+msgstr "en uventet feil, se loggen"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "Python gave another value"
+msgstr "Python ga en annen verdi"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "{0} is not converted here"
+msgstr "{0} konverteres ikke her"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "part of the formula"
+msgstr "del av formelen"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "… and {0} more reasons"
+msgstr "… og {0} flere grunner"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "These stayed Calc formulas:"
+msgstr "Disse forble Calc-formler:"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "{0} formula(s) without a function, like =A1*2, stay as they are."
+msgstr "{0} formel(er) uten funksjon, som =A1*2, forblir som de er."
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
 msgid "Conversion finished with mismatches"
 msgstr "Konvertering fullført med avvik"
 
@@ -648,22 +699,288 @@ msgstr ""
 "{0}"
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
+#: plugin/calc/vba_import/dialog.py
 msgid "Active document is not a spreadsheet."
 msgstr "Aktivt dokument er ikke et regneark."
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
-#, python-brace-format
-msgid "Conversion failed: {0}"
-msgstr "Konvertering mislyktes: {0}"
+msgid ""
+"This spreadsheet is open read-only. Turn on Edit > Edit Mode, then convert "
+"it."
+msgstr ""
+"Dette regnearket er åpnet som skrivebeskyttet. Slå på Rediger > "
+"Redigeringsmodus, og konverter det deretter."
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
 #, python-brace-format
 msgid "Failed to open import dialog: {0}"
 msgstr "Kunne ikke åpne importdialogen: {0}"
 
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "Conversion failed: {0}"
+msgstr "Konvertering mislyktes: {0}"
+
+#: plugin/calc/spreadsheet_import/pipeline.py plugin/xdl_strings.py
+msgid "Convert Sheet to Python"
+msgstr "Konverter ark til Python"
+
 #: plugin/calc/tabular_egress.py plugin/writer/html_insert.py
 msgid "WriterAgent: Insert result"
 msgstr "WriterAgent: Sett inn resultat"
+
+#: plugin/calc/vba_import/convert.py
+msgid "an error"
+msgstr "en feil"
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "{0} gave {1} instead of {2}."
+msgstr "{0} ga {1} i stedet for {2}."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "{0} from an earlier conversion needs another value of {1}."
+msgstr "{0} fra en tidligere konvertering trenger en annen verdi for {1}."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "Python could not run the converted functions: {0}"
+msgstr "Python kunne ikke kjøre de konverterte funksjonene: {0}"
+
+#: plugin/calc/vba_import/convert.py
+msgid "This workbook is read-only."
+msgstr "Denne arbeidsboken er skrivebeskyttet."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "This workbook counts dates from {0}, and VBA from 1899-12-30."
+msgstr "Denne arbeidsboken teller datoer fra {0}, og VBA fra 1899-12-30."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "The initialization script of this workbook has an error in line {0}."
+msgstr ""
+"Initialiseringsskriptet for denne arbeidsboken har en feil på linje {0}."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "The initialization script already defines {0}."
+msgstr "Initialiseringsskriptet definerer allerede {0}."
+
+#: plugin/calc/vba_import/convert.py
+msgid "It calls a function that stays VBA."
+msgstr "Den kaller en funksjon som forblir VBA."
+
+#: plugin/calc/vba_import/convert.py
+msgid "It calls a function that gave another answer."
+msgstr "Den kaller en funksjon som ga et annet svar."
+
+#: plugin/calc/vba_import/convert.py
+msgid "Convert VBA functions to Python"
+msgstr "Konverter VBA-funksjoner til Python"
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "{0} stays VBA."
+msgstr "{0} forblir VBA."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that call it: {0}."
+msgstr "Celler som kaller den: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "{0} can be converted."
+msgstr "{0} kan konverteres."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that give the answer Excel saved: {0}."
+msgstr "Celler som gir svaret Excel lagret: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that give the answer they show now: {0}."
+msgstr "Celler som gir svaret de viser nå: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells without an answer to compare with: {0}."
+msgstr "Celler uten et svar å sammenligne med: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that give an error, and gave one before or had no answer: {0}."
+msgstr ""
+"Celler som gir en feil, og som ga en tidligere eller ikke hadde noe svar: "
+"{0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that keep calling the VBA function: {0}."
+msgstr "Celler som fortsetter å kalle VBA-funksjonen: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+msgid "No cell calls it."
+msgstr "Ingen celle kaller den."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid ""
+"VBA functions that can be converted: {0} of {1}. Cells that would change: "
+"{2}."
+msgstr ""
+"VBA-funksjoner som kan konverteres: {0} av {1}. Celler som vil endres: {2}."
+
+#: plugin/calc/vba_import/dialog.py
+msgid ""
+"Macros are off, so a cell that keeps calling a VBA function shows an error "
+"as soon as it recalculates."
+msgstr ""
+"Makroer er slått av, så en celle som fortsetter å kalle en VBA-funksjon "
+"viser en feil så snart den beregnes på nytt."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid ""
+"Converting makes {0} of them do that now, because they use a cell that "
+"changes, and undo does not bring their answers back."
+msgstr ""
+"Konvertering gjør at {0} av dem gjør det nå, fordi de bruker en celle som "
+"endres, og angring gjenoppretter ikke svarene deres."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid ""
+"Cells that would show an error after converting: {0}. With macros on they "
+"keep working."
+msgstr ""
+"Celler som vil vise en feil etter konvertering: {0}. Med makroer på "
+"fortsetter de å fungere."
+
+#: plugin/calc/vba_import/dialog.py
+msgid ""
+"A cell keeps calling a function that can be converted when it passes a "
+"logical value, a date or nothing where that would count differently in "
+"Python, when it also calls one that stays VBA, and when it is protected or "
+"part of an array formula."
+msgstr ""
+"En celle fortsetter å kalle en funksjon som kan konverteres når den sender "
+"en logisk verdi, en dato eller ingenting der det ville telle annerledes i "
+"Python, når den også kaller en som forblir VBA, og når den er beskyttet "
+"eller del av en matriseformel."
+
+#: plugin/calc/vba_import/dialog.py plugin/xdl_strings.py
+msgid "Convert VBA Functions to Python"
+msgstr "Konverter VBA-funksjoner til Python"
+
+#: plugin/calc/vba_import/dialog.py
+msgid "This workbook has no VBA functions that cells can call."
+msgstr "Denne arbeidsboken har ingen VBA-funksjoner som celler kan kalle."
+
+#: plugin/calc/vba_import/dialog.py
+msgid ""
+"LibreOffice did not read its VBA code, because \"Load Basic code\" is off in"
+" Tools > Options > Load/Save > VBA Properties."
+msgstr ""
+"LibreOffice leste ikke VBA-koden, fordi \"Last inn Basic-kode\" er slått av "
+"i Verktøy > Alternativer > Åpne/lagre > VBA-egenskaper."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Failed to open the conversion report: {0}"
+msgstr "Kunne ikke åpne konverteringsrapporten: {0}"
+
+#: plugin/calc/vba_import/parser.py
+msgid "a very long expression"
+msgstr "et veldig langt uttrykk"
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} could not be read ({word})."
+msgstr "Linje {line} kunne ikke leses ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses cells or sheets that are not arguments ({word})."
+msgstr "Linje {line} bruker celler eller ark som ikke er argumenter ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} calls an Excel worksheet function ({word})."
+msgstr "Linje {line} kaller en Excel-regnearkfunksjon ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} asks Excel for something ({word})."
+msgstr "Linje {line} ber Excel om noe ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses an object ({word})."
+msgstr "Linje {line} bruker et objekt ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses files, the system or another program ({word})."
+msgstr "Linje {line} bruker filer, systemet eller et annet program ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} shows a dialog ({word})."
+msgstr "Linje {line} viser en dialogboks ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses a value kept between calls ({word})."
+msgstr "Linje {line} bruker en verdi som beholdes mellom kall ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} gives another answer on each run ({word})."
+msgstr "Linje {line} gir et annet svar ved hver kjøring ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} changes a cell ({word})."
+msgstr "Linje {line} endrer en celle ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} jumps to another line ({word})."
+msgstr "Linje {line} hopper til en annen linje ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line}: the function returns more than one value ({word})."
+msgstr "Linje {line}: funksjonen returnerer mer enn én verdi ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses a statement that is not converted ({word})."
+msgstr "Linje {line} bruker en setning som ikke er konvertert ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses a name that is not in the workbook ({word})."
+msgstr "Linje {line} bruker et navn som ikke finnes i arbeidsboken ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line}: {word} is defined more than once in the workbook."
+msgstr "Linje {line}: {word} er definert mer enn én gang i arbeidsboken."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses something that is not converted yet ({word})."
+msgstr "Linje {line} bruker noe som ikke er konvertert ennå ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} calls {word}, which cannot be converted."
+msgstr "Linje {line} kaller {word}, som ikke kan konverteres."
 
 #: plugin/calc/vision_egress.py
 msgid "Anchor the image to a cell, select it, then Run again."
@@ -865,7 +1182,8 @@ msgstr "Agenten ber om godkjenning"
 msgid "Proceed with this action?"
 msgstr "Fortsette med denne handlingen?"
 
-#: plugin/chatbot/dialogs.py plugin/chatbot/web_research_chat.py
+#: plugin/chatbot/dialogs.py plugin/chatbot/web_research.py
+#: plugin/chatbot/web_research_chat.py
 #, python-format
 msgid "Tool: %s"
 msgstr "Verktøy: %s"
@@ -942,6 +1260,21 @@ msgstr "MCP-tjener (kjører)"
 #: plugin/chatbot/hamburger_menu.py
 msgid "MCP Server (Stopped)"
 msgstr "MCP-tjener (stoppet)"
+
+#: plugin/chatbot/librarian.py plugin/chatbot/smol_agent.py
+#, python-format
+msgid "%s..."
+msgstr "%s..."
+
+#: plugin/chatbot/memory.py
+#, python-format
+msgid "[Memory update: %s]"
+msgstr "[Minneoppdatering: %s]"
+
+#: plugin/chatbot/memory.py
+#, python-format
+msgid "[Memory update: key %(key)s value %(value)s]"
+msgstr "[Minneoppdatering: nøkkel %(key)s verdi %(value)s]"
 
 #: plugin/chatbot/module_config_dialog.py
 #: plugin/scripting/editor_ui_strings.py
@@ -1714,6 +2047,14 @@ msgid "Cell {0} value: {1}"
 msgstr "Celleverdi {0}: {1}"
 
 #: plugin/chatbot/slash_commands.py
+msgid ""
+"Reply with the translation only, in the sidebar. Do not call or write out "
+"any tool."
+msgstr ""
+"Svar bare med oversettelsen, i sidestolpen. Ikke kall eller skriv ut noe "
+"verktøy."
+
+#: plugin/chatbot/slash_commands.py
 msgid "WriterAgent"
 msgstr "WriterAgent"
 
@@ -1724,10 +2065,6 @@ msgstr "Samtalen er komprimert."
 #: plugin/chatbot/slash_commands.py
 msgid "Nothing to compact."
 msgstr "Ingenting å komprimere."
-
-#: plugin/chatbot/slash_commands.py
-msgid "Nothing to compact yet (history is still small)."
-msgstr "Ingenting å komprimere ennå (loggen er fortsatt liten)."
 
 #: plugin/chatbot/slash_commands.py
 msgid "Compaction is not available for this model."
@@ -1823,9 +2160,18 @@ msgstr "Stoppet."
 msgid "Formula generation failed."
 msgstr "Formelgenerering mislyktes."
 
+#: plugin/chatbot/smol_agent.py
+#, python-format
+msgid "Tool: %s..."
+msgstr "Verktøy: %s..."
+
 #: plugin/chatbot/tool_loop.py
 msgid "[Model does not support audio. Falling back to STT...]"
 msgstr "[Modellen støtter ikke lyd. Går tilbake til STT...]"
+
+#: plugin/chatbot/tool_loop.py
+msgid "[Failed to load tools.]"
+msgstr "[Kunne ikke laste inn verktøy.]"
 
 #: plugin/chatbot/tool_loop.py
 msgid "Reading document..."
@@ -1855,6 +2201,36 @@ msgstr "Fullfører..."
 
 #: plugin/chatbot/tool_loop_actions.py
 #, python-format
+msgid "[Running delegate (%(domain)s): %(task)s]"
+msgstr "[Kjører delegat (%(domain)s): %(task)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[Running delegate (%s)...]"
+msgstr "[Kjører delegat (%s)...]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%(label)s) failed: %(note)s]"
+msgstr "[delegat (%(label)s) mislyktes: %(note)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%(label)s) incomplete: %(note)s]"
+msgstr "[delegat (%(label)s) ufullstendig: %(note)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%(label)s): %(note)s]"
+msgstr "[delegat (%(label)s): %(note)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%s): done]"
+msgstr "[deleger (%s): ferdig]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
 msgid "Running: delegate (%s)"
 msgstr "Kjører: delegat (%s)"
 
@@ -1868,8 +2244,23 @@ msgid "Stopped"
 msgstr "Stoppet"
 
 #: plugin/chatbot/tool_loop_state.py
+#, python-format
+msgid "[Running tool: %s...]"
+msgstr "[Kjører verktøy: %s...]"
+
+#: plugin/chatbot/tool_loop_state.py
+#, python-format
+msgid "Running tool: %(name)s with %(args)s"
+msgstr "Kjører verktøy: %(name)s med %(args)s"
+
+#: plugin/chatbot/tool_loop_state.py
 msgid "Reached the maximum number of tool rounds."
 msgstr "Nådde maksimalt antall verktøyrunder."
+
+#: plugin/chatbot/web_research.py plugin/chatbot/web_research_chat.py
+#, python-format
+msgid "This search query '%s' will be sent to Wikimedia Commons."
+msgstr "Dette søkeuttrykket '%s' vil bli sendt til Wikimedia Commons."
 
 #: plugin/chatbot/web_research.py
 msgid "all fetched pages"
@@ -1886,8 +2277,8 @@ msgid ""
 "so the answer may be incomplete. Use a model or setting with at least {1} "
 "tokens for better results.\n"
 msgstr ""
-"Advarsel: Modellens kontekstvindu ({0} tegn) er lite for nettsøk, så svaret "
-"kan være ufullstendig. Bruk en modell eller innstilling med minst {1} tegn "
+"Advarsel: Modellens kontekstvindu ({0} tokener) er lite for nettsøk, så svaret "
+"kan være ufullstendig. Bruk en modell eller innstilling med minst {1} tokener "
 "for bedre resultater.\n"
 
 #: plugin/chatbot/web_research.py
@@ -2341,7 +2732,7 @@ msgstr ""
 #: plugin/framework/client/request_controls.py
 #, python-brace-format
 msgid "Spacing free-model requests, next send in {0}s…"
-msgstr "Sprer forespørsler til frittstående modell, neste sending om {0}s…"
+msgstr "Sprer forespørsler til gratismodeller, neste sending om {0}s…"
 
 #: plugin/framework/config.py
 msgid "Please set Endpoint in Settings."
@@ -4846,8 +5237,8 @@ msgid "Clear"
 msgstr "Tøm"
 
 #: plugin/xdl_strings.py
-msgid "Convert Sheet to Python"
-msgstr "Konverter ark til Python"
+msgid "Convert"
+msgstr "Konverter"
 
 #: plugin/xdl_strings.py
 msgid "Copy"
@@ -4875,7 +5266,7 @@ msgstr "Rediger konfigurasjon (JSON)…"
 
 #: plugin/xdl_strings.py
 msgid "Edit extra tokens:"
-msgstr "Rediger ekstra tegn:"
+msgstr "Rediger ekstra tokener:"
 
 #: plugin/xdl_strings.py
 msgid "Edit search query"
@@ -4907,12 +5298,12 @@ msgstr "Enheter"
 
 #: plugin/xdl_strings.py
 msgid "Extend max tokens:"
-msgstr "Utvid makstegn:"
+msgstr "Utvid maks. tokener:"
 
 #: plugin/xdl_strings.py
 msgid "Extra tokens beyond original text length. 0 = same length as original."
 msgstr ""
-"Ekstra tegn utover opprinnelig tekstlengde. 0 = samme lengde som originalen."
+"Ekstra tokener utover opprinnelig tekstlengde. 0 = samme lengde som originalen."
 
 #: plugin/xdl_strings.py
 msgid "Filter:"
@@ -4960,7 +5351,7 @@ msgstr "Nøkkeluttrykk"
 
 #: plugin/xdl_strings.py
 msgid "Max Tokens:"
-msgstr "Maks antall tegn:"
+msgstr "Maks antall tokener:"
 
 #: plugin/xdl_strings.py
 msgid "Message"
@@ -5005,10 +5396,6 @@ msgstr "Utgangsmodus"
 #: plugin/xdl_strings.py
 msgid "Please enter edit instructions:"
 msgstr "Vennligst skriv inn redigeringsinstruksjoner:"
-
-#: plugin/xdl_strings.py
-msgid "Preserve number formats"
-msgstr "Behold tallformater"
 
 #: plugin/xdl_strings.py
 msgid "Public Tunnel:"
@@ -5175,7 +5562,7 @@ msgid "OpenCode"
 msgstr "OpenCode"
 
 msgid "Antigravity"
-msgstr "Antigravitasjon"
+msgstr "Antigravity"
 
 msgid "Prompt for Agent Permissions"
 msgstr "Be om agenttillatelser"
@@ -5559,7 +5946,7 @@ msgid ""
 msgstr ""
 "Antall setninger som skal sendes per LLM-forespørsel (1–8). 1 (standard) er "
 "mest pålitelig; høyere verdier er raskere og billigere, men kan nå grenser "
-"for antall tegn eller forårsake modellfeil."
+"for antall tokener eller forårsake modellfeil."
 
 msgid "Concurrent requests"
 msgstr "Samtidige forespørsler"
@@ -6059,6 +6446,13 @@ msgstr ""
 "ignorerer dette). Øk verdien for å fjerne søppeltekst; 0.0 beholder all "
 "tekst."
 
+msgid "Delete image after OCR"
+msgstr "Slett bilde etter OCR"
+
+msgid ""
+"Remove the source image from the document after OCR inserts its content."
+msgstr "Fjern kildebildet fra dokumentet etter at OCR har satt inn innholdet."
+
 msgid "Document timeout (s)"
 msgstr "Tidsavbrudd for dokument (s)"
 
@@ -6070,10 +6464,3 @@ msgstr ""
 "Stopper Docling-behandling av ett dokument etter dette antallet sekunder. En"
 " PDF beholder sidene som er ferdigstilt så langt; et bilde gir ingen tekst. "
 "Nedlasting og lasting av modell teller ikke. 0 slår av grensen."
-
-msgid "Delete image after OCR"
-msgstr "Slett bilde etter OCR"
-
-msgid ""
-"Remove the source image from the document after OCR inserts its content."
-msgstr "Fjern kildebildet fra dokumentet etter at OCR har satt inn innholdet."

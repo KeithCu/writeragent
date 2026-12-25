@@ -13,7 +13,7 @@ import pytest
 
 from plugin.calc.spreadsheet_import.pretty import LINE_WIDTH, named_code, readable_code
 from plugin.calc.spreadsheet_import.translate import translate_formula
-from plugin.contrib.compiled_python_executor.executor import CompiledPythonExecutor
+from plugin.contrib.compiled_python_executor.executor import SandboxExecutor
 
 # Converted from real workbooks in the converter test set.
 _IFS = "=IFS(L2=\"Apple\";\"Fruit\";L2=\"Potato\";\"Veg\";L2=\"Steak\";\"Meat\";1;\"Misc\")"  # lo-logical-ifs.fods A8
@@ -330,11 +330,11 @@ def test_if_block_gives_the_taken_branch(formula, names, data, expected):
     expr = readable_code(code, statements=False)
     assert block is not None and expr is not None
 
-    block_exec = CompiledPythonExecutor(additional_authorized_imports=[])
+    block_exec = SandboxExecutor(additional_authorized_imports=[])
     block_exec.send_tools({})
     block_exec.state["data"] = data
 
-    expr_exec = CompiledPythonExecutor(additional_authorized_imports=[])
+    expr_exec = SandboxExecutor(additional_authorized_imports=[])
     expr_exec.send_tools({})
     expr_exec.state["data"] = data
 
