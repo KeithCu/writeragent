@@ -5,7 +5,7 @@
 # it under the terms of the GNU General Public License as published by
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
-"""Venv worker sandbox: runs user code on the script engine (``CompiledPythonExecutor``).
+"""Venv worker sandbox: runs user code on the script engine (``SandboxExecutor``).
 
 Used by worker_harness.py (venv child adds repo root to sys.path for ``plugin.*`` imports).
 Import policy is default-allow plus overrides against a short blocklist—no find_spec pre-checks.
@@ -60,7 +60,7 @@ from plugin.scripting.excel_xl import make_xl
 from plugin.scripting.named_scripts import named_scripts_for
 from plugin.scripting.venv.to_wire import UnsupportedResultTypeError, plot_image_payload, to_wire
 from plugin.scripting.venv import optional_import
-from plugin.contrib.compiled_python_executor.executor import CompiledPythonExecutor
+from plugin.contrib.compiled_python_executor.executor import SandboxExecutor
 from plugin.contrib.compiled_python_executor._validate import refused_import
 from plugin.scripting.venv.doc_settings import DocSettings, reset_doc_settings, set_doc_settings
 from plugin.framework.ipc import UserStopped
@@ -90,7 +90,7 @@ _INIT_SCRIPT_FILE = "<init script>"
 
 @dataclass
 class SessionRecord:
-    executor: CompiledPythonExecutor | None = None
+    executor: SandboxExecutor | None = None
     init_script_hash: str | None = None
     # What the init script left in its state, by name. Its functions can rebind those names later.
     init_state: dict[str, Any] | None = None
@@ -137,7 +137,7 @@ class SessionStore:
             cell_rec.seeded_digest = None
             self._maybe_drop_record(cell_key)
 
-    def executor(self, session_id: str) -> CompiledPythonExecutor | None:
+    def executor(self, session_id: str) -> SandboxExecutor | None:
         with self._lock:
             rec = self._records.get(SessionKey.parse(session_id))
             return rec.executor if rec else None
@@ -212,7 +212,7 @@ class SessionStore:
         session_id: str,
         *,
         policy: SandboxPolicy,
-    ) -> tuple[CompiledPythonExecutor, bool]:
+    ) -> tuple[SandboxExecutor, bool]:
         with self._lock:
             key = SessionKey.parse(session_id)
             self._drop_if_policy_mismatch_unlocked(key, policy)
@@ -352,7 +352,7 @@ def _host_scoped_dir(bindings: dict[str, Any] | None) -> str | None:
     return None
 
 
-def _inject_session_duckdb(executor: CompiledPythonExecutor) -> None:
+def _inject_session_duckdb(executor: SandboxExecutor) -> None:
     """Bind ``session_duckdb`` / ``run_sql`` / ``invalidate_session_tables`` / ``query_folder_df`` when DuckDB helpers ship.
 
     LibrePy and the compute bundle ship this file without ``venv/duckdb_sql.py``, hence the
@@ -381,9 +381,9 @@ _INIT_STATE_SKIP_KEYS = frozenset(_CELL_OWNED_NAMES)
 class CellNamespace:
     """Namespace builder for sandboxed execution: fresh, seed, bind."""
 
-    executor: CompiledPythonExecutor
+    executor: SandboxExecutor
 
-    def __init__(self, executor: CompiledPythonExecutor) -> None:
+    def __init__(self, executor: SandboxExecutor) -> None:
         self.executor = executor
 
     @classmethod
@@ -701,7 +701,7 @@ def _module_binds_name(code: str, name: str) -> bool:
     return scanned is not None and name in scanned[0]
 
 
-def inject_auto_imports(executor: CompiledPythonExecutor, code: str) -> None:
+def inject_auto_imports(executor: SandboxExecutor, code: str) -> None:
     """Inject auto imports into executor state if not already bound or imported in code."""
     bindings: dict[str, Any] = {}
     for module_name, alias, _import_stmt in _missing_auto_imports(code):
@@ -785,20 +785,16 @@ def _capture_open_figures_payload() -> tuple[dict[str, Any] | None, str]:
 
 def _new_executor(
     policy: SandboxPolicy,
-) -> CompiledPythonExecutor:
-    # open must be in static_tools; pass in additional_functions so send_tools keeps it.
+) -> SandboxExecutor:
+    # The base tools have no open; additional_functions adds it to them.
     additional_functions: dict[str, Callable[..., Any]] | None = {"open": open} if policy.files else None
     # timeout_seconds uses the vendored default until _arm_alarm writes it before each run.
-    executor = CompiledPythonExecutor(
+    return SandboxExecutor(
         additional_authorized_imports=[],
         additional_functions=additional_functions,
         policy=policy,
         runner=RUNNER,
     )
-    # Upstream only merges BASE_PYTHON_TOOLS (sum, len, …) after send_tools(); without this,
-    # static_tools stays None and builtins like sum() are rejected.
-    executor.send_tools({})
-    return executor
 
 
 def _snapshot_init_bindings(init_session_id: str) -> dict[str, Any]:
@@ -849,7 +845,7 @@ def _copy_isolated_seed_value(value: Any) -> Any:
 
 
 def _seed_executor_from_init(
-    executor: CompiledPythonExecutor,
+    executor: SandboxExecutor,
     init_session_id: str,
     *,
     copy_values: bool = False,
@@ -901,7 +897,7 @@ def _time_left(deadline: float) -> float:
     return max(deadline - time.monotonic(), 0.0)
 
 
-def _arm_alarm(executor: CompiledPythonExecutor, deadline: float, timeout_sec: int) -> dict[str, Any] | None:
+def _arm_alarm(executor: SandboxExecutor, deadline: float, timeout_sec: int) -> dict[str, Any] | None:
     """Sole writer of executor.timeout_seconds before each init and cell run; returns the budget-spent error when the deadline has passed."""
     left = deadline - time.monotonic()
     if left <= 0:
@@ -910,7 +906,7 @@ def _arm_alarm(executor: CompiledPythonExecutor, deadline: float, timeout_sec: i
     return None
 
 
-def _format_base_exception(executor: CompiledPythonExecutor, exc: BaseException, deadline: float, timeout_sec: int) -> tuple[str | None, str]:
+def _format_base_exception(executor: SandboxExecutor, exc: BaseException, deadline: float, timeout_sec: int) -> tuple[str | None, str]:
     """Format an escaped exception safely, bounding script ``__str__`` to the remaining request time."""
     if isinstance(exc, ExecutionTimeoutError):
         return "EXECUTION_TIMEOUT", _timeout_message(timeout_sec)
@@ -960,12 +956,12 @@ def _ensure_init_executed(
     return None
 
 
-def _inject_excel_xl(executor: CompiledPythonExecutor, ranges: tuple[Any, ...] | None = None) -> None:
+def _inject_excel_xl(executor: SandboxExecutor, ranges: tuple[Any, ...] | None = None) -> None:
     """Inject binding-only Excel ``xl()`` closed over *ranges* (may be empty)."""
     executor.send_variables({"xl": make_xl(ranges)})
 
 
-def _inject_data(executor: CompiledPythonExecutor, data: Any | None) -> tuple[Any, ...]:
+def _inject_data(executor: SandboxExecutor, data: Any | None) -> tuple[Any, ...]:
     """Inject ``ranges`` (always a list) and polymorphic ``data``.
 
     * One formula arg: ``data`` is that ``CalcRange``; ``ranges == [data]``.
@@ -995,7 +991,7 @@ def _inject_data(executor: CompiledPythonExecutor, data: Any | None) -> tuple[An
     return ranges
 
 
-def _inject_bindings(executor: CompiledPythonExecutor, bindings: dict[str, Any] | None) -> None:
+def _inject_bindings(executor: SandboxExecutor, bindings: dict[str, Any] | None) -> None:
     """Inject host-provided named values (e.g. selected image bytes) into the sandbox namespace."""
     if not bindings:
         return
@@ -1026,7 +1022,7 @@ def _ensure_mpl_agg() -> None:
             _MPL_AGG_FAILED = True
 
 
-def _sync_custom_tools(executor: CompiledPythonExecutor) -> None:
+def _sync_custom_tools(executor: SandboxExecutor) -> None:
     """Copy user callables from state into custom_tools for named-library eval.
 
     A script looks a name up in ``executor.state`` before ``custom_tools``, so
@@ -1292,7 +1288,7 @@ def _with_fix_hint(message: str) -> tuple[str, str]:
 
 
 def _fail_cell(
-    executor: CompiledPythonExecutor,
+    executor: SandboxExecutor,
     prior_result: Any,
     message: str,
     *,
@@ -1339,7 +1335,7 @@ def cell_rebound_result(code: str, prior: Any, current: Any) -> bool:
 
 
 def _run_on_executor(
-    executor: CompiledPythonExecutor,
+    executor: SandboxExecutor,
     code: str,
     *,
     timeout_sec: int,
@@ -1471,7 +1467,7 @@ def _run_on_executor(
         )
 
 
-def _restore_prior_result(executor: CompiledPythonExecutor, prior_result: Any) -> None:
+def _restore_prior_result(executor: SandboxExecutor, prior_result: Any) -> None:
     """Drop a failed cell's partial ``result``; keep the last successful assignment."""
     if prior_result is _RESULT_MISSING:
         executor.state.pop("result", None)
@@ -1492,7 +1488,7 @@ def run_sandboxed_code(
     *,
     force: ForceBinary = "auto",
 ) -> dict[str, Any]:
-    """Run ``req.code`` in a ``CompiledPythonExecutor``.
+    """Run ``req.code`` in a ``SandboxExecutor``.
 
     Without ``req.session_id``, each call uses a new namespace. With ``req.session_id``,
     reuse one executor per id (shared kernel / workbook session).
