@@ -465,7 +465,7 @@ def test_known_failures_filtering_and_cli(tmp_path: Path, capsys: pytest.Capture
         # Direct known failure on sheet_copy.
         SequenceRecord(
             names=["sheet_copy", "write_value"],
-            failures=[{"check": "undo", "action": "sheet_copy", "details": "expected 1 undo step, got 2"}],
+            failures=[{"check": "neighbours", "action": "sheet_copy", "details": "by_sheet.CostsCopy.cells.C1."}],
             seconds=0.5,
             skipped=[],
             app="calc",

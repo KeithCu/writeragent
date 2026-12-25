@@ -15,8 +15,17 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 """Specialized tools for managing Footnotes and Endnotes in Writer."""
 
+from __future__ import annotations
+
+from functools import partial
 from typing import Any
 
+from plugin.doc.compound_undo import (
+    RollbackFailedError,
+    UndoContextLeakError,
+    UndoStepOrRollback,
+    add_undo_action,
+)
 from plugin.doc.text_helpers import (
     TrackedDeletions,
     get_string_without_tracked_deletions,
@@ -28,7 +37,12 @@ from plugin.writer.specialized_base import (
     enum_param,
     index_error,
 )
-from plugin.framework.errors import ToolExecutionError, make_tool_error, reraise_if_disposed
+from plugin.framework.errors import (
+    ToolExecutionError,
+    make_tool_error,
+    reraise_if_disposed,
+    resolve_exception_message,
+)
 from plugin.framework.i18n import _
 from plugin.writer.edit_review import EditReviewSession
 from plugin.writer.recorded_edit import (
@@ -386,6 +400,13 @@ _NOTE_SETTING_NAMES: dict[str, tuple[str, ...]] = {
     + ("BeginNotice", "EndNotice", "PositionEndOfDoc", "FootnoteCounting"),
 }
 _START_AT_MAX = 32768  # UNO StartAt is sal_Int16 offset 0..32767 (unosett.cxx WID_START_AT).
+# Default character style names for notes when a document has no notes yet and UNO returns "".
+_NOTE_CHAR_STYLE_DEFAULTS: dict[tuple[str, str], str] = {
+    ("footnote", "CharStyleName"): "Footnote Symbol",
+    ("footnote", "AnchorCharStyleName"): "Footnote anchor",
+    ("endnote", "CharStyleName"): "Endnote Symbol",
+    ("endnote", "AnchorCharStyleName"): "Endnote anchor",
+}
 _NOTE_STYLE_FAMILIES: dict[str, str] = {
     "CharStyleName": "CharacterStyles",
     "AnchorCharStyleName": "CharacterStyles",
@@ -562,20 +583,57 @@ class FootnotesSettingsUpdate(ToolWriterFootnoteBase):
             if current and prop_name not in expected_styles:
                 expected_styles[prop_name] = ("CharacterStyles", current, current)
 
+        undo_title = (
+            _("WriterAgent: Update footnote settings")
+            if note_type == "footnote"
+            else _("WriterAgent: Update endnote settings")
+        )
+
         updated_props: list[str] = []
-        for prop_name, prop_val in props_to_update.items():
-            # UNO StartAt is 0-based m_nFootnoteOffset (unosett.cxx WID_START_AT).
-            uno_val = prop_val - 1 if prop_name == "StartAt" else prop_val
-            try:
-                # StartAt and NumberingType are shorts; PyUNO converts a Python int.
-                settings.setPropertyValue(prop_name, uno_val)
-            except Exception as e:
-                reraise_if_disposed(e)
-                msg = f"Failed to set property '{prop_name}' to '{prop_val}': {e}"
-                if updated_props:
-                    msg = f"{msg}. Already updated: {', '.join(updated_props)}."
-                return self._tool_error(msg, top_level={"updated_properties": updated_props})
-            updated_props.append(prop_name)
+        failed_prop: tuple[str, Any] | None = None
+        group = UndoStepOrRollback(doc, undo_title)
+        try:
+            with group:
+                for prop_name, prop_val in props_to_update.items():
+                    # UNO StartAt is 0-based m_nFootnoteOffset (unosett.cxx WID_START_AT).
+                    uno_val = prop_val - 1 if prop_name == "StartAt" else prop_val
+                    failed_prop = (prop_name, prop_val)
+                    default_style = _NOTE_CHAR_STYLE_DEFAULTS.get((note_type, prop_name))
+                    old_style: str | None = None
+                    # Skip the default write and custom undo entry for an empty round-tripped
+                    # character style, because LibreOffice ignores "" on setPropertyValue.
+                    if default_style is not None and uno_val:
+                        old_style = settings.getPropertyValue(prop_name)
+                        if not old_style:
+                            old_style = default_style
+                            settings.setPropertyValue(prop_name, old_style)
+                    # StartAt and NumberingType are shorts; PyUNO converts a Python int.
+                    settings.setPropertyValue(prop_name, uno_val)
+                    if default_style is not None and uno_val and old_style != uno_val and group.entered:
+                        # SwEndNoteInfo::SetCharFormat / SetAnchorCharFormat
+                        # (sw/source/core/doc/docftn.cxx:189, :212) move the pool id between
+                        # character styles, which SwUndoFootNoteInfo / SwUndoEndNoteInfo do
+                        # not revert. Record a custom action inside the group so Undo and
+                        # rollback restore the previous style.
+                        add_undo_action(
+                            doc.getUndoManager(),
+                            undo_title,
+                            partial(settings.setPropertyValue, prop_name, old_style),
+                            partial(settings.setPropertyValue, prop_name, uno_val),
+                        )
+                    updated_props.append(prop_name)
+        except (RollbackFailedError, UndoContextLeakError):
+            raise
+        except Exception as e:
+            reraise_if_disposed(e)
+            assert failed_prop is not None
+            prop_name, prop_val = failed_prop
+            msg = f"Failed to set property '{prop_name}' to '{prop_val}': {resolve_exception_message(e)}"
+            if group.rolled_back:
+                updated_props = []
+            if updated_props:
+                msg = f"{msg}. Already updated: {', '.join(updated_props)}."
+            return self._tool_error(msg, top_level={"updated_properties": updated_props})
 
         # Read back every changed style and any previously set character style after all writes
         # finish so a later write that resets another slot is never reported as success.

@@ -44,7 +44,6 @@ _BASELINE_CACHE: dict[int, tuple[dict[str, Any], dict[str, list[str]]]] = {}
 _KNOWN_FAILURE_LINES: dict[tuple[str, CheckName], tuple[str, ...]] = {
     ("write_text_007", "undo"): ("by_sheet.Sales.cells.H1: '<absent>' -> {'formula': '',",),
     ("sheet_copy", "neighbours"): ("by_sheet.CostsCopy.cells.C1.", "by_sheet.CostsCopy.cells.D1."),
-    ("sheet_copy", "undo"): ("expected 1 undo step, got 2 (",),
     ("sheet_delete", "undo"): (
         "by_sheet.Summary.cells.C",
         "by_sheet.Summary.cells.D",

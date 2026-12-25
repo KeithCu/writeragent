@@ -469,7 +469,7 @@ def test_tool_plot_insert_is_one_undo_step_uno(ctx, doc):
     assert draw_page.getByIndex(0).getPropertyValue("Name").endswith("@4,4")
     # Leave the plot undo entries on the stack; over URP, close safety comes from the harness
     # pre-close release, while the in-process listener path is pinned by
-    # test_add_undo_action_releases_callbacks_on_prepare_unload_and_close.
+    # test_add_undo_action_releases_callbacks_on_unload_and_close.
 
 
 @native_test

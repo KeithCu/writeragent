@@ -8,6 +8,7 @@
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 
+from plugin.doc.compound_undo import undo_titles
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import execute_calc_tool as _execute_calc_tool, with_native_doc
 
@@ -83,3 +84,24 @@ def test_calc_search_python_only_regex_is_invalid_regex_uno(ctx, doc):
     res = _execute_calc_tool(doc, ctx, "search_cells", {"pattern": r"(?P<w>Hello)", "regex": True})
     assert res.get("status") == "error", res
     assert res.get("code") == "INVALID_REGEX", res
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_replace_cells_all_sheets_is_one_undo_step_uno(ctx, doc):
+    """replace_cells with all_sheets=True groups replacements across sheets into one undo step."""
+    sheets = doc.getSheets()
+    sheets.insertNewByName("Second", 1)
+    sheets.getByName("Sheet1").getCellByPosition(0, 0).setString("alpha")
+    sheets.getByName("Second").getCellByPosition(0, 0).setString("alpha")
+
+    um = doc.getUndoManager()
+    um.clear()
+    res = _execute_calc_tool(doc, ctx, "replace_cells", {"search": "alpha", "replace": "beta", "all_sheets": True})
+    assert res.get("status") == "ok", res
+    assert res.get("replacements") == 2, res
+    assert len(undo_titles(doc) or ()) == 1, undo_titles(doc)
+
+    um.undo()
+    assert sheets.getByName("Sheet1").getCellByPosition(0, 0).getString() == "alpha"
+    assert sheets.getByName("Second").getCellByPosition(0, 0).getString() == "alpha"
