@@ -20,7 +20,9 @@ from types import SimpleNamespace
 from typing import Any
 
 import uno
+from com.sun.star.awt import Size
 from com.sun.star.beans import NamedValue
+from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH
 
 from plugin.doc.document_helpers import DocumentService
 from plugin.doc.text_helpers import iter_annotations, iter_elements, normalize_linebreaks
@@ -192,6 +194,235 @@ def body_shape(text: Any) -> list[tuple[str, str]]:
 def body_structure(text_obj: Any) -> list[str]:
     """``"TextTable"`` per table and ``"Paragraph:<text>"`` per paragraph of *text_obj*."""
     return ["TextTable" if style == "TABLE" else "Paragraph:" + text for style, text in body_shape(text_obj)]
+
+
+def select_phrase(text_obj: Any, para: Any, phrase: str) -> Any:
+    """Return a cursor covering the first occurrence of *phrase* in *para*."""
+    start = para.getString().index(phrase)
+    cur = text_obj.createTextCursorByRange(para.getStart())
+    cur.goRight(start, False)
+    cur.goRight(len(phrase), True)
+    return cur
+
+
+def insert_picture(
+    doc: Any,
+    at: Any,
+    url: str,
+    *,
+    width: int = 1200,
+    height: int = 1200,
+    anchor: Any = AT_PARAGRAPH,
+    name: str | None = None,
+    title: str | None = None,
+) -> Any:
+    """Insert a ``TextGraphicObject`` at *at* pointing to *url* (embedded or missing file) and return it."""
+    pic = doc.createInstance("com.sun.star.text.TextGraphicObject")
+    pic.setPropertyValue("GraphicURL", url)
+    pic.setPropertyValue("AnchorType", anchor)
+    pic.setSize(Size(width, height))
+    at.getText().insertTextContent(at, pic, False)
+    if name:
+        pic.setName(name)
+    if title is not None:
+        pic.setPropertyValue("Title", title)
+    return pic
+
+
+def insert_text_frame(
+    doc: Any,
+    at: Any,
+    *,
+    width: int = 3000,
+    height: int = 1000,
+    anchor: Any = AT_PARAGRAPH,
+    text: str = "",
+    name: str | None = None,
+    title: str | None = None,
+    surround: Any = None,
+) -> Any:
+    """Insert a ``TextFrame`` at *at* and return it."""
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setPropertyValue("AnchorType", anchor)
+    frame.setSize(Size(width, height))
+    if surround is not None:
+        frame.setPropertyValue("Surround", surround)
+    at.getText().insertTextContent(at, frame, False)
+    if name:
+        frame.setName(name)
+    if title is not None:
+        frame.setPropertyValue("Title", title)
+    if text:
+        frame.getText().setString(text)
+    return frame
+
+
+def insert_footnote(doc: Any, at: Any, text: str) -> Any:
+    """Insert a footnote at *at* with body string *text* and return it."""
+    footnote = doc.createInstance("com.sun.star.text.Footnote")
+    at.getText().insertTextContent(at, footnote, False)
+    if text:
+        footnote.getText().setString(text)
+    return footnote
+
+
+def insert_page_number_field(doc: Any, at: Any) -> Any:
+    """Insert a ``PageNumber`` text field at *at* and return it."""
+    page_num = doc.createInstance("com.sun.star.text.textfield.PageNumber")
+    at.getText().insertTextContent(at, page_num, False)
+    return page_num
+
+
+def set_text_columns(obj: Any, count: int, gap: int = 500) -> None:
+    """Configure *count* columns with *gap* (1/100 mm) between them on a section or page style."""
+    cols = obj.getPropertyValue("TextColumns")
+    cols.setColumnCount(count)
+    seq = list(cols.getColumns())
+    for idx in range(count - 1):
+        seq[idx].RightMargin = gap // 2
+        seq[idx + 1].LeftMargin = gap // 2
+    cols.setColumns(tuple(seq))
+    obj.setPropertyValue("TextColumns", cols)
+
+
+def insert_section(
+    doc: Any,
+    name: str,
+    first: Any,
+    last: Any | None = None,
+    *,
+    columns: int = 1,
+    column_gap: int = 500,
+) -> Any:
+    """Wrap *first*..*last* in a named ``TextSection`` (with *columns* when > 1) and return it."""
+    text = first.getText()
+    cur = text.createTextCursorByRange(first.getStart())
+    cur.gotoRange((last or first).getEnd(), True)
+    section = doc.createInstance("com.sun.star.text.TextSection")
+    section.setName(name)
+    text.insertTextContent(cur, section, True)
+    if columns > 1:
+        set_text_columns(section, columns, gap=column_gap)
+    return section
+
+
+def insert_toc(doc: Any, at: Any, *, title: str = "Contents") -> Any:
+    """Insert a ``ContentIndex`` (table of contents) at *at* and return it."""
+    toc = doc.createInstance("com.sun.star.text.ContentIndex")
+    toc.setPropertyValue("Title", title)
+    toc.setPropertyValue("CreateFromOutline", True)
+    at.getText().insertTextContent(at, toc, False)
+    return toc
+
+
+def insert_watermark_shape(
+    doc: Any,
+    at: Any,
+    text: str,
+    *,
+    name: str = "PowerPlusWaterMarkObject1",
+) -> Any:
+    """Insert a behind-text watermark ``CustomShape`` anchored at *at* (header text) and return it."""
+    shape = doc.createInstance("com.sun.star.drawing.CustomShape")
+    shape.setSize(Size(12000, 3000))
+    shape.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    shape.setPropertyValue("TextWrap", uno.Enum("com.sun.star.text.WrapTextMode", "THROUGH"))
+    shape.setPropertyValue("Opaque", False)
+    shape.setPropertyValue("FillColor", 0xC0C0C0)
+    shape.setPropertyValue("FillTransparence", 50)
+    shape.setPropertyValue("LineStyle", uno.Enum("com.sun.star.drawing.LineStyle", "NONE"))
+    shape.setPropertyValue("RotateAngle", 4500)
+    at.getText().insertTextContent(at, shape, False)
+    shape.setName(name)
+    shape.setString(text)
+    return shape
+
+
+def wipe_writer_doc(doc: Any) -> None:
+    """Clear comments, notes, bookmarks, indexes, sections, objects, draw shapes, headers/footers, body text, and direct overrides from *doc*."""
+    doc.setPropertyValue("RecordChanges", False)
+    annotations: list[Any] = []
+    fenum = doc.getTextFields().createEnumeration()
+    while enum_has_more(fenum):
+        fld = fenum.nextElement()
+        if fld.supportsService("com.sun.star.text.textfield.Annotation"):
+            annotations.append(fld)
+    for fld in annotations:
+        fld.getAnchor().getText().removeTextContent(fld)
+
+    for notes in (doc.getFootnotes(), doc.getEndnotes()):
+        while notes.getCount() > 0:
+            notes.getByIndex(0).dispose()
+
+    clear_bookmarks(doc)
+
+    indexes = doc.getDocumentIndexes()
+    while indexes.getCount() > 0:
+        indexes.getByIndex(0).dispose()
+
+    sections = doc.getTextSections()
+    while sections.getCount() > 0:
+        sections.getByIndex(0).dispose()
+
+    for collection in (
+        doc.getGraphicObjects(),
+        doc.getTextFrames(),
+        doc.getEmbeddedObjects(),
+        doc.getTextTables(),
+    ):
+        while collection.getCount() > 0:
+            collection.getByIndex(0).dispose()
+
+    page = doc.getDrawPage()
+    for idx in range(page.getCount() - 1, -1, -1):
+        shp = page.getByIndex(idx)
+        if shp is not None:
+            shp.dispose()
+
+    page_styles = doc.getStyleFamilies().getByName("PageStyles")
+    for idx in range(page_styles.getCount()):
+        style = page_styles.getByIndex(idx)
+        sname = style.getName()
+        if sname != "Standard" and not style.isInUse():
+            continue
+        for flag, region_props in (
+            ("HeaderIsOn", ("HeaderText", "HeaderTextFirst", "HeaderTextLeft")),
+            ("FooterIsOn", ("FooterText", "FooterTextFirst", "FooterTextLeft")),
+        ):
+            if style.getPropertyValue(flag) is True:
+                for prop in region_props:
+                    region = style.getPropertyValue(prop)
+                    if region is not None:
+                        reg_cur = region.createTextCursor()
+                        reg_cur.gotoStart(False)
+                        reg_cur.gotoEnd(True)
+                        reg_cur.setString("")
+                style.setPropertyValue(flag, False)
+        if style.getPropertyValue("FirstIsShared") is not True:
+            style.setPropertyValue("FirstIsShared", True)
+
+    text = doc.getText()
+    cur = text.createTextCursor()
+    cur.gotoStart(False)
+    cur.gotoEnd(True)
+    cur.setString("")
+    cur.setPropertyValue("ParaStyleName", "Standard")
+    cur.setPropertyValue("NumberingStyleName", "")
+    for prop in (
+        "ParaAdjust",
+        "ParaBottomMargin",
+        "ParaTopMargin",
+        "ParaLeftMargin",
+        "ParaRightMargin",
+        "CharWeight",
+        "CharHeight",
+        "CharColor",
+        "HyperLinkURL",
+        "BreakType",
+        "PageDescName",
+        "PageNumberOffset",
+    ):
+        cur.setPropertyToDefault(prop)
 
 
 def insert_named_table(

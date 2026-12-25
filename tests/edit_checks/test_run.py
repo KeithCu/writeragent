@@ -22,6 +22,7 @@ import plugin
 import plugin.framework.config as config_mod
 from scripts import lo_kill
 from scripts.uno_parallel import WorkerResult, WorkerSpec
+from tests.edit_checks.recipes import RECIPES, Recipe, parse_recipe_spec
 from tests.edit_checks.run import (
     TARGETS,
     SequenceRecord,
@@ -39,6 +40,7 @@ from tests.edit_checks.run import (
     plan_sequences,
     reconcile_worker_results,
     replay_command,
+    resolve_recipes,
     run_sequences,
     select_actions,
     write_jsonl,
@@ -714,3 +716,104 @@ def test_exception_details_keep_full_traceback_and_short_headline() -> None:
     )
     line = format_record_line(rec)
     assert "[worker] write_value: RuntimeError: snapshot exploded" in line
+
+
+def test_recipe_cli_resolution_jsonl_replay_and_worker_plan(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """--recipe / --recipes all resolve Writer recipes, write JSON into --out, and include --recipe in replay commands."""
+    assert resolve_recipes() is None
+    by_name = resolve_recipes(recipe_arg="table_first")
+    assert by_name is not None and len(by_name) == 1 and by_name[0].name == "table_first"
+
+    rec_json = by_name[0].to_json()
+    assert resolve_recipes(recipe_arg=rec_json) == by_name
+
+    rand_list = resolve_recipes(recipe_arg="random:5:4")
+    assert rand_list is not None and len(rand_list) == 1 and len(rand_list[0].parts) == 4
+
+    all_recs = resolve_recipes(recipes_arg="all")
+    assert all_recs == list(RECIPES)
+
+    with pytest.raises(ValueError, match="only supported with --app writer"):
+        resolve_recipes(recipe_arg="table_first", app="calc")
+    with pytest.raises(ValueError, match="at most one"):
+        resolve_recipes(recipe_arg="table_first", recipes_arg="all")
+
+    # --out JSONL holds recipe as native JSON and round-trips into SequenceRecord.
+    fail_rec = SequenceRecord(
+        names=["set a cell"],
+        failures=[{"check": "neighbours", "action": "set a cell", "details": "table diff"}],
+        seconds=0.3,
+        skipped=[],
+        seed=5,
+        recipe=rec_json,
+    )
+    out_path = tmp_path / "recipes.jsonl"
+    write_jsonl(out_path, [fail_rec])
+    raw_line = json.loads(out_path.read_text(encoding="utf-8").strip())
+    assert raw_line["recipe"] == by_name[0].to_dict()
+
+    reloaded = load_jsonl(out_path)
+    assert reloaded[0].recipe == rec_json
+    assert Recipe.from_json(reloaded[0].recipe or "") == by_name[0]
+
+    # Replay command includes --recipe with parseable JSON; both summary and record line show it.
+    cmd = replay_command(["set a cell"], seed=5, recipe=rec_json)
+    assert "--recipe " in cmd
+    assert rec_json in cmd
+    summary = format_summary(reloaded)
+    assert cmd in summary
+    rec_line = format_record_line(reloaded[0])
+    assert "[table_first]" in rec_line
+    assert cmd in rec_line
+
+    # Combining --recipes all with --actions fans out across every hand-written recipe in worker plans.
+    seen_jobs: list[dict[str, Any]] = []
+
+    def fake_run_workers(specs: list[WorkerSpec], **_kw: object) -> tuple[list[WorkerResult], None]:
+        try:
+            for spec in specs:
+                plan_path = Path(spec.cmd[spec.cmd.index("--worker-plan") + 1])
+                w_out = Path(spec.cmd[spec.cmd.index("--worker-out") + 1])
+                plan = json.loads(plan_path.read_text(encoding="utf-8"))
+                seen_jobs.extend(plan["jobs"])
+                write_jsonl(
+                    w_out,
+                    [
+                        SequenceRecord(
+                            names=j["names"], failures=[], seconds=0.1, skipped=[], seed=0, recipe=j["recipe"]
+                        )
+                        for j in plan["jobs"]
+                    ],
+                )
+            return [WorkerResult(index=s.index, files=[], returncode=0) for s in specs], None
+        finally:
+            for spec in specs:
+                if spec.cleanup is not None:
+                    spec.cleanup()
+
+    with (
+        patch("tests.edit_checks.run.uno_parallel.reap_stale_worker_dirs"),
+        patch("tests.edit_checks.run.lo_paths.build_child_env", return_value={}),
+        patch("tests.edit_checks.run.uno_parallel.run_workers", side_effect=fake_run_workers),
+    ):
+        records, rc = run_sequences(
+            [["set a cell"]],
+            app="writer",
+            workers=2,
+            recipes=RECIPES[:3],
+            out_file=out_path,
+            lo_python="/fake/python",
+        )
+    assert rc == 0
+    assert len(records) == 3
+    assert [parse_recipe_spec(r.recipe or "").name for r in records] == [r.name for r in RECIPES[:3]]
+    assert len(seen_jobs) == 3
+
+    # CLI rejects --recipe with --app calc and with --summary.
+    assert main(["--app", "calc", "--actions", "write_value", "--recipe", "table_first"]) == 2
+    assert "only supported with --app writer" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as exc_info:
+        main(["--summary", str(out_path), "--recipe", "table_first"])
+    assert exc_info.value.code == 2
