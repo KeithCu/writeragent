@@ -29,7 +29,7 @@ from plugin.doc.udprops import (
     set_document_property,
     write_builtin_document_properties,
 )
-from plugin.framework.errors import is_disposal, reraise_if_disposed
+from plugin.framework.errors import UnoObjectError, is_disposal, reraise_if_disposed
 from plugin.framework.tool import ToolBase
 from plugin.framework.uno_context import supports_service
 
@@ -384,6 +384,16 @@ class DocumentPropertiesGet(ToolBase):
         }
 
 
+# LibreOffice's SfxDocumentMetaData (sfx2/source/doc/SfxDocumentMetaData.cxx) writes
+# metadata directly with no undo entry, so Undo / document_undo would revert an earlier
+# edit instead.
+_DOC_PROPERTIES_NO_UNDO_WARNING = (
+    "LibreOffice does not record document property changes in Undo: "
+    "Ctrl+Z and document_undo will not take this back (they would undo an earlier edit instead). "
+    "Call document_set_properties again to change or clear them."
+)
+
+
 class DocumentPropertiesSet(ToolBase):
     """Update built-in and user-defined document metadata."""
 
@@ -498,23 +508,42 @@ class DocumentPropertiesSet(ToolBase):
 
         updated: list[str] = list(write_builtin_document_properties(ctx.doc, **builtin_fields))
         removed: list[str] = []
+
+        def _partial_error(message: str, code: str) -> dict[str, Any]:
+            top_level = {"warning": _DOC_PROPERTIES_NO_UNDO_WARNING} if (updated or removed) else None
+            return self._tool_error(
+                message,
+                code=code,
+                top_level=top_level,
+                updated=updated,
+                removed=removed,
+            )
+
         for key, val in ud_writes.items():
-            if not set_document_property(ctx.doc, key, val):
-                return self._tool_error(
+            try:
+                wrote = set_document_property(ctx.doc, key, val)
+            except UnoObjectError as e:
+                return _partial_error(
+                    "Could not write user-defined property %r: %s" % (key, e),
+                    code="SET_PROPERTY_FAILED",
+                )
+            if not wrote:
+                return _partial_error(
                     "Could not write user-defined property %r." % key,
                     code="SET_PROPERTY_FAILED",
-                    updated=updated,
-                    removed=removed,
                 )
             updated.append("user_defined:%s" % key)
         for key in ud_removes:
             if remove_document_property(ctx.doc, key):
                 removed.append(key)
             else:
-                return self._tool_error(
+                return _partial_error(
                     "Could not remove user-defined property %r." % key,
                     code="REMOVE_PROPERTY_FAILED",
-                    updated=updated,
-                    removed=removed,
                 )
-        return {"status": "ok", "updated": updated, "removed": removed}
+        return {
+            "status": "ok",
+            "updated": updated,
+            "removed": removed,
+            "warning": _DOC_PROPERTIES_NO_UNDO_WARNING,
+        }

@@ -73,7 +73,6 @@ _KNOWN_FAILURE_LINES: dict[tuple[str, CheckName], tuple[str, ...]] = {
     ("write_text_007", "undo"): ("by_sheet.Sales.cells.H1: '<absent>' -> {'formula': '',",),
     ("write_over_2000_cells", "undo"): ("by_sheet.Costs.used:", "by_sheet.Costs.cells.", "by_sheet.Costs.row_heights:"),
     ("write_formatted_strings", "undo"): ("by_sheet.Sales.cells.E2.look.number_format:", "by_sheet.Sales.cells.E3.look.number_format:"),
-    ("replace_all_sheets", "undo"): ("expected 1 undo step, got 3 (",),
     ("insert_html_other_sheet", "neighbours"): ("active_sheet: 'Sales' -> 'Costs'",),
     ("insert_html_table", "save"): tuple(
         f"[{fmt}] by_sheet.Sales.cells.{addr}.look.CharFontName:"
@@ -98,9 +97,7 @@ _KNOWN_FAILURE_LINES: dict[tuple[str, CheckName], tuple[str, ...]] = {
     ("pivot_create_plain", "save"): ("[.xlsx] by_sheet.Summary.pivots.CostsPivot.fields",),
     ("pivot_create_page_fields", "save"): ("[.xlsx] by_sheet.Summary.pivots.SalesPagePivot.",),
     ("pivot_refresh", "undo"): ("undo list is empty after edit",),
-    ("comment_edit", "undo"): ("undo list is empty after edit",),
     ("sheet_copy", "neighbours"): ("by_sheet.CostsCopy.cells.C1.", "by_sheet.CostsCopy.cells.D1."),
-    ("sheet_copy", "undo"): ("expected 1 undo step, got 2 (",),
     ("sheet_delete", "undo"): (
         "by_sheet.Summary.cells.C",
         "by_sheet.Summary.cells.D",

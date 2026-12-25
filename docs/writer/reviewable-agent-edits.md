@@ -940,7 +940,7 @@ the `record_changes.py` split-author helper (`deletion_author_or_noop`) so by-au
 * Selection-path recorded multi-paragraph writes still insert at the struck start; decide whether search and selection should insert in one consistent place [3802].
 * Selection writes do not refuse enclosed column or indent sections (PAGE-06) [3846]; the recorded selection case is not covered by #4340's refusal either, and whether Accept All then drops the section is unknown [3850]. Not probed: a from-start range whose first paragraphs are inside a section and whose end paragraph is outside it [3979].
 * `FOREIGN_FORMAT_CHANGE_MESSAGE` says "another author's" even when the redline is the office user's own earlier tracked formatting [3777].
-* Report `PAGE_STYLE_UNDO_CLEARED_WARNING` on the other late-error paths of `page_set_header_footer_text` [3800].
+* Report `PAGE_STYLE_UNDO_CLEARED_WARNING` when `page_set_header_footer_text` fails to write to a region that was off; turning it on and back off empties the undo stack [3800].
 * A non-`ToolExecutionError` from the run step of `_outline_undo` (such as a UNO `RuntimeException` during the HTML replace) is still reported as "Outline hyperlink update failed" [3771].
 * A clearer error when a pinned selection's table was removed by a mid-turn Reject All [4054].
 * The split-author restore in `_replace_recorded` re-inserts with line breaks if the insert fails [4172]. `_paragraph_break_offsets` would meet a table if a recorded plain replace range could span one; confirm the locks refuse it [4241]. Audit other callers that reuse `state.in_delete` as an entry flag [4247].

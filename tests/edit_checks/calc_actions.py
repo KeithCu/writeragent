@@ -1915,7 +1915,6 @@ CALC_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("write_text_007", "undo"): "write_range of '007 leaves text format '@' on the cell after undo",
     ("write_over_2000_cells", "undo"): "write_range over 2,000 cells uses setDataArray, whose undo does not clear previously-empty cells",
     ("write_formatted_strings", "undo"): "write_range of '1,234'/'50%' over formatted cells leaves '@' number format after undo",
-    ("replace_all_sheets", "undo"): "replace_cells all_sheets records one undo step per sheet instead of one compound step",
     ("insert_html_other_sheet", "neighbours"): "insert_html selects the target cell on another sheet and leaves active_sheet changed",
     ("insert_html_table", "save"): "insert_html table cells have empty CharFontName open while .ods reloads Liberation Sans and .xlsx reloads Arial",
     ("set_borders_all", "undo"): "set_style border_mode='all' does not restore cleared borders on undo",
@@ -1931,9 +1930,7 @@ CALC_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("pivot_create_plain", "save"): "pivot_table_create data field name reloads as 'Sum - <field>' in .xlsx",
     ("pivot_create_page_fields", "save"): "pivot_table_create page_filters are dropped on .xlsx export/reload",
     ("pivot_refresh", "undo"): "pivot_table_refresh records no undo step",
-    ("comment_edit", "undo"): "cell_comment_add updating an existing comment via setString records no undo step",
     ("sheet_copy", "neighbours"): "sheet_copy shifts relative sheet refs, so Costs.C1 =Sales.E1 becomes =Summary.E1",
-    ("sheet_copy", "undo"): "sheet_copy records two undo steps ('Rename Sheet', 'Copy Sheet')",
     ("sheet_delete", "undo"): "sheet_delete undo restores the sheet without its pivot table",
 }
 
