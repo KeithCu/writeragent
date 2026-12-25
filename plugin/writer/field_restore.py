@@ -42,9 +42,10 @@ from plugin.doc.text_helpers import (
 )
 from plugin.framework.errors import ToolExecutionError, best_effort, reraise_if_disposed, uno_read
 from plugin.framework.uno_context import parse_uno_locale, supports_service, uno_same
-from .html_export import HEADER_FIELD_SPECS, UNO_DATETIME_RE, header_field_title
+from .html_export import HEADER_FIELD_SPECS, UNO_DATETIME_RE, header_field_title, read_field_span
 from .range_copy import copy_field_into, field_presentation, portion_field
 from .word_diff_split import common_word_affix, split_change, tokenize
+from .xhtml_style_postprocess import visible_html_text
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
@@ -146,7 +147,7 @@ def _field_token(field_nonce: str, title: str, attrs: dict[str, str]) -> str:
                     props.append("fixed=1")
                     fixed_emitted = True
                 raw = attrs.get(prop.attr)
-                if raw is None:
+                if not raw:
                     continue
                 if prop.kind == "fixed_text":
                     props.append(f"{prop.token_key}={url_quote(raw, safe='')}")
@@ -225,13 +226,121 @@ def _iter_rewritable_field_spans(
         pos = end
 
 
+class CarriedField(NamedTuple):
+    """One restorable field span: its title, its whitespace-folded shown text, and its attributes."""
+
+    title: str
+    text: str
+    attrs: dict[str, str]
+
+
+def _carried_fields(html: str) -> list[CarriedField]:
+    return [
+        CarriedField(title, " ".join(visible_html_text(html[start:end]).split()), attrs)
+        for start, end, title, attrs, restorable in _iter_rewritable_field_spans(html)
+        if restorable
+    ]
+
+
 def carried_field_counts(html: str) -> Counter[str]:
     """Return counts of restorable field spans carried in *html*, keyed by title."""
-    return Counter(
-        title
-        for _start, _end, title, _attrs, restorable in _iter_rewritable_field_spans(html)
-        if restorable
+    return Counter(field.title for field in _carried_fields(html))
+
+
+def _own_token(field: CarriedField) -> str:
+    """The import token *field* gets from its own attributes, for comparing what two spans ask for."""
+    return _field_token("", field.title, field.attrs)
+
+
+def _asks_for_live_field(span: CarriedField, live: CarriedField) -> bool:
+    """True when *span* names *live*'s kind of field and sets no other value the import would write.
+
+    ``_field_token`` decides, so attributes the import ignores or normalizes do not count as a
+    change. The span's attributes are laid over the live ones, because a dropped attribute is not
+    a request for another field. The fixed value is the exception: the import sees only the
+    span, so a span that carries no usable value cannot ask for one. Beside a fixed live field it
+    counts as the same field whatever else it changes, unless it turns ``data-fixed`` off, and
+    beside a live field that is not fixed its bare ``data-fixed`` is no change.
+    """
+    if span.title != live.title:
+        return False
+    own = _own_token(span)
+    live_token = _own_token(live)
+    sent = span.attrs
+    has_value = any(
+        f"|{prop.token_key}=" in own
+        for prop in HEADER_FIELD_SPECS[span.title].props
+        if prop.kind in ("fixed_text", "fixed_datetime")
     )
+    if not has_value and ("data-fixed" not in sent or "|fixed=1" in own):
+        if "|fixed=1" in live_token:
+            return True
+        sent = {name: value for name, value in sent.items() if name != "data-fixed"}
+    return _field_token("", live.title, {**live.attrs, **sent}) == live_token
+
+
+def _first_edited_span(
+    live: Sequence[CarriedField], carried: Sequence[CarriedField],
+) -> tuple[CarriedField, CarriedField] | None:
+    """Pair *carried* spans with *live* fields one to one and return the first ``(live, span)`` whose text differs.
+
+    Unedited spans use up their field first, so what is left over is an edit or a new field.
+    Spans with text come before empty ones, because an empty one fits any field of its kind.
+    Within each group a span whose attributes copy a live field exactly comes first and takes
+    that field, and any span that is no such copy leaves a field that an edited span copies.
+    """
+    unpaired = list(live)
+    leftover: list[CarriedField] = []
+
+    def _fits(span: CarriedField, field: CarriedField) -> bool:
+        if not _asks_for_live_field(span, field):
+            return False
+        if span.text and span.text != field.text:
+            return False
+        token = _own_token(field)
+        return _own_token(span) == token or all(_own_token(edited) != token for edited in leftover)
+
+    live_tokens = {_own_token(field) for field in live}
+    for span in sorted(carried, key=lambda s: (not s.text, _own_token(s) not in live_tokens)):
+        fits = [i for i, field in enumerate(unpaired) if _fits(span, field)]
+        if fits:
+            own = _own_token(span)
+            del unpaired[next((i for i in fits if _own_token(unpaired[i]) == own), fits[0])]
+        elif span.text:
+            leftover.append(span)
+    for span in leftover:
+        for field in unpaired:
+            if _asks_for_live_field(span, field):
+                return field, span
+    return None
+
+
+def edited_field_text(model: Any, fields: Sequence[Any], html: str) -> tuple[CarriedField, CarriedField] | None:
+    """Return ``(live, carried)`` for the first span in *html* whose shown text was edited, or None.
+
+    The import rebuilds a carried field from the span's attributes and drops the text inside
+    the span, so an edit to that text alone has no effect. *fields* are the visible text fields
+    in the range *html* replaces, each of which accounts for at most one span. A span counts as
+    edited when its text differs from a live field that no other span accounts for, and its
+    attributes still ask for that field. A span that sets another value (such as a new
+    ``data-datetime`` on a fixed date) or has no live field left to stand for is written.
+    """
+    live = [
+        shown._replace(text=" ".join(field_presentation(field).split()))
+        for field in fields
+        if (title := restorable_field_title(field))
+        for shown in _carried_fields(read_field_span(field, title, model))
+    ]
+    return _first_edited_span(live, _carried_fields(html))
+
+
+def fixed_value_hint(title: str) -> str:
+    """Return the sentence saying which attributes make a *title* field show another value, or ''."""
+    for prop in HEADER_FIELD_SPECS[title].props:
+        if prop.kind in ("fixed_text", "fixed_datetime"):
+            value = "YYYY-MM-DDTHH:MM:SS" if prop.kind == "fixed_datetime" else "the new text"
+            return f' To make the field show another value, set data-fixed="true" and {prop.attr}="{value}" on its span.'
+    return ""
 
 
 def raise_if_unrestorable_field_spans(html: str) -> None:

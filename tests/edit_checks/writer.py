@@ -13,13 +13,36 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+import uno
+from com.sun.star.awt import Size
 from com.sun.star.beans import UnknownPropertyException
+from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH
 
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import enum_has_more, uno_same
+from plugin.tests.testing_utils import TestingFactory
 from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
 from tests.edit_checks.core import Action, App, Call
-from tests.writer.doc_builders import body_elements, reloaded_as, reloaded_as_docx
+from tests.edit_checks.writer_actions import (
+    ACTIONS_BY_NAME,
+    Allowed,
+    NO_CHANGE,
+    WriterSnap,
+    all_searchable_texts,
+    comparable_block,
+)
+from tests.testing_utils import logo_32_path
+from tests.writer.doc_builders import (
+    add_comment,
+    add_range_bookmark,
+    body_elements,
+    body_paragraphs,
+    clear_bookmarks,
+    insert_named_table,
+    reloaded_as,
+    reloaded_as_docx,
+    seed_styled_body,
+)
 from tests.writer.roundtrip import (
     comment_tuple,
     differences as roundtrip_differences,
@@ -27,8 +50,6 @@ from tests.writer.roundtrip import (
     visible,
     visible_elements,
 )
-
-WriterSnap = dict[str, Any]
 
 # Fields whose rendered presentation depends on layout, pagination, headings, document counts, file path, or wall-clock time.
 _DYNAMIC_FIELDS = frozenset({
@@ -55,7 +76,6 @@ _COMMENT_PORTIONS = frozenset({"Annotation", "AnnotationEnd"})
 _LAYOUT_PAGE_PROPS = ("Width", "Height", "IsLandscape", "LeftMargin", "RightMargin", "TopMargin", "BottomMargin")
 _HEADER_TEXT_PROPS = ("HeaderText", "HeaderTextFirst", "HeaderTextLeft")
 _FOOTER_TEXT_PROPS = ("FooterText", "FooterTextFirst", "FooterTextLeft")
-_WORD_RE = re.compile(r"[A-Za-z]{4,}")
 _SAVE_MARKER_RE = re.compile(r"\x00[^\x00]*\x00")
 _SAVE_WORD_RE = re.compile(r"\w+")
 _LINE_END_WS_RE = re.compile(r"[ \t]+(?=\r?\n|$)")
@@ -85,19 +105,6 @@ class AnchorBlocks:
 
 EMPTY_DOC_OBJECTS = DocObjectSplit()
 EMPTY_ANCHORS = AnchorBlocks()
-
-
-@dataclass(frozen=True)
-class Allowed:
-    """How many Writer body blocks may change, and which non-body parts may change."""
-
-    replaced: int = 0
-    added: int = 0
-    removed: int = 0
-    parts: frozenset[str] = frozenset()
-
-
-NO_CHANGE = Allowed()
 
 
 def _is_dynamic_field(services: Sequence[str], kprops: Sequence[tuple[str, Any]] = ()) -> bool:
@@ -561,19 +568,18 @@ def writer_snapshot(doc: Any) -> WriterSnap:
     )
 
 
-def _comparable_block(block: dict[str, Any], *, for_save: bool = False) -> dict[str, Any]:
-    """Strip transient names (table names, and .docx numbering style names during save checks)."""
-    if "cells" not in block:
-        # LibreOffice assigns synthetic WWNumN numbering style names on .docx reload, which can shift if lists change.
-        if for_save and "NumberingStyleName" in block:
-            return {k: v for k, v in block.items() if k != "NumberingStyleName"}
-        return block
-    out = {k: v for k, v in block.items() if k != "table_name"}
-    out["cells"] = [
-        (cname, cprops, [_comparable_block(e, for_save=for_save) for e in els])
-        for cname, cprops, els in block["cells"]
-    ]
-    return out
+def writer_prepare_view(ctx: Any, doc: Any, snap: WriterSnap) -> WriterSnap:
+    """Attach a lazy ``get_content`` reader to a shallow copy of *snap* for action makers."""
+    cache: list[dict[str, Any]] = []
+
+    def _get_content() -> dict[str, Any]:
+        if not cache:
+            cache.append(TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer"))
+        return cache[0]
+
+    view = dict(snap)
+    view["get_content"] = _get_content
+    return view
 
 
 def _block_text(block: dict[str, Any]) -> Any:
@@ -748,8 +754,8 @@ def writer_differences(before: WriterSnap, after: WriterSnap, allowed: Allowed |
     rule = NO_CHANGE if allowed is None else allowed
     diffs: list[str] = []
 
-    b_body = [_comparable_block(b) for b in before["body"]]
-    a_body = [_comparable_block(b) for b in after["body"]]
+    b_body = [comparable_block(b) for b in before["body"]]
+    a_body = [comparable_block(b) for b in after["body"]]
     if not _body_fits(b_body, a_body, rule):
         diffs.extend(roundtrip_differences({"body": b_body}, {"body": a_body}))
 
@@ -838,8 +844,8 @@ def _body_delta(
     before: Sequence[dict[str, Any]], after: Sequence[dict[str, Any]]
 ) -> tuple[list[Any], list[Any], list[Any]]:
     """Removed texts, added texts, and nearest preceding kept-block anchor text for each added block."""
-    b_cmp = [_comparable_block(b, for_save=True) for b in before]
-    a_cmp = [_comparable_block(b, for_save=True) for b in after]
+    b_cmp = [comparable_block(b, for_save=True) for b in before]
+    a_cmp = [comparable_block(b, for_save=True) for b in after]
     pairs = _lcs_pairs(b_cmp, a_cmp)
     kept_b = {i for i, _j in pairs}
     kept_a = {j for _i, j in pairs}
@@ -961,8 +967,8 @@ def _notes_delta(
     before: Sequence[tuple[str, str, Sequence[dict[str, Any]]]],
     after: Sequence[tuple[str, str, Sequence[dict[str, Any]]]],
 ) -> tuple[list[tuple[str, tuple[Any, ...]]], list[tuple[str, tuple[Any, ...]]]]:
-    b_cmp = [(kind, [_comparable_block(b, for_save=True) for b in els]) for kind, _lbl, els in before]
-    a_cmp = [(kind, [_comparable_block(b, for_save=True) for b in els]) for kind, _lbl, els in after]
+    b_cmp = [(kind, [comparable_block(b, for_save=True) for b in els]) for kind, _lbl, els in before]
+    a_cmp = [(kind, [comparable_block(b, for_save=True) for b in els]) for kind, _lbl, els in after]
     pairs = _lcs_pairs(b_cmp, a_cmp)
     kept_b = {i for i, _j in pairs}
     kept_a = {j for _i, j in pairs}
@@ -1188,289 +1194,172 @@ WRITER_APP: App[WriterSnap, Allowed] = App(
     save_snapshots=writer_save_snapshots,
     save_differences=writer_save_differences,
     undo_cleared=writer_undo_cleared,
+    prepare_view=writer_prepare_view,
 )
+
+
+# --- Basic Writer document fixture ------------------------------------------
+
+
+def wipe_writer_doc(doc: Any) -> None:
+    """Clear comments, footnotes, endnotes, bookmarks, graphics, text frames, tables, header/footer text, body text, and direct character/paragraph overrides from *doc* (sections, shapes, and embedded objects are not cleared)."""
+    annotations: list[Any] = []
+    fenum = doc.getTextFields().createEnumeration()
+    while enum_has_more(fenum):
+        fld = fenum.nextElement()
+        if fld.supportsService("com.sun.star.text.textfield.Annotation"):
+            annotations.append(fld)
+    for fld in annotations:
+        fld.getAnchor().getText().removeTextContent(fld)
+
+    for notes in (doc.getFootnotes(), doc.getEndnotes()):
+        while notes.getCount() > 0:
+            notes.getByIndex(0).dispose()
+
+    clear_bookmarks(doc)
+
+    for collection in (doc.getGraphicObjects(), doc.getTextFrames(), doc.getTextTables()):
+        while collection.getCount() > 0:
+            collection.getByIndex(0).dispose()
+
+    page_style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    for flag, region_prop in (("HeaderIsOn", "HeaderText"), ("FooterIsOn", "FooterText")):
+        if page_style.getPropertyValue(flag) is True:
+            region = page_style.getPropertyValue(region_prop)
+            reg_cur = region.createTextCursor()
+            reg_cur.gotoStart(False)
+            reg_cur.gotoEnd(True)
+            reg_cur.setString("")
+
+    text = doc.getText()
+    cur = text.createTextCursor()
+    cur.gotoStart(False)
+    cur.gotoEnd(True)
+    cur.setString("")
+    cur.setPropertyValue("NumberingStyleName", "")
+    for prop in (
+        "ParaBottomMargin",
+        "CharWeight",
+        "CharHeight",
+        "CharColor",
+        "HyperLinkURL",
+        "BreakType",
+        "PageDescName",
+        "PageNumberOffset",
+    ):
+        cur.setPropertyToDefault(prop)
+
+
+def _select_phrase(text_obj: Any, para: Any, phrase: str) -> Any:
+    start = para.getString().index(phrase)
+    cur = text_obj.createTextCursorByRange(para.getStart())
+    cur.goRight(start, False)
+    cur.goRight(len(phrase), True)
+    return cur
+
+
+def basic_document(doc: Any) -> None:
+    """Populate *doc* with short, unique elements covering all Writer edit actions.
+
+    Includes headings, paragraphs (bold word, hyperlink, repeated word for replace-all),
+    bulleted and numbered lists, two tables with text between them, a header and a footer
+    with a page number, a footnote, a comment, a bookmark, and an embedded picture.
+    """
+    wipe_writer_doc(doc)
+    seed_styled_body(
+        doc,
+        [
+            ("Heading 1", "Quarterly Project Charter"),
+            ("Text body", "The studio delivers crimson hardware on schedule."),
+            ("Text body", "Review the portal guide before launch."),
+            ("Text body", "Standard widget billing applies each quarter."),
+            ("Text body", "Secondary widget inspection follows delivery."),
+            ("Text body", "Confidentiality survives termination of this charter."),
+            ("Text body", "Payment terms follow standard invoicing."),
+            ("Text body", "Archive marker anchor stays intact."),
+            ("Text body", "Diagram preview accompanies this section."),
+            ("Heading 2", "Milestones and Schedules"),
+            ("Standard", "Alpha bullet scope"),
+            ("Standard", "Bravo bullet scope"),
+            ("Standard", "First numbered phase"),
+            ("Standard", "Second numbered phase"),
+            ("Text body", "Transition paragraph between both tables."),
+            ("Text body", "Closing summary for final approval."),
+        ],
+    )
+    text = doc.getText()
+    paras = body_paragraphs(text)
+
+    # Bold word ("crimson") in paragraph 1.
+    _select_phrase(text, paras[1], "crimson").setPropertyValue("CharWeight", 150.0)
+
+    # Hyperlink ("portal guide") in paragraph 2.
+    _select_phrase(text, paras[2], "portal guide").setPropertyValue("HyperLinkURL", "https://example.com/portal")
+
+    # Range comment on paragraph 5.
+    add_comment(doc, _select_phrase(text, paras[5], "survives termination"), "Alice", "Verify duration")
+
+    # Footnote on paragraph 6.
+    footnote = doc.createInstance("com.sun.star.text.Footnote")
+    text.insertTextContent(paras[6].getEnd(), footnote, False)
+    footnote.getText().setString("Net thirty days from receipt.")
+
+    # Range bookmark on paragraph 7.
+    bm_cur = _select_phrase(text, paras[7], "marker anchor")
+    add_range_bookmark(doc, text, bm_cur.getStart(), bm_cur.getEnd(), "MarkerAnchor")
+
+    # Picture anchored to paragraph 8.
+    pic = doc.createInstance("com.sun.star.text.TextGraphicObject")
+    pic.setPropertyValue("GraphicURL", uno.systemPathToFileUrl(logo_32_path()))
+    pic.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    pic.setSize(Size(1200, 1200))
+    text.insertTextContent(paras[8].getEnd(), pic, False)
+    pic.setName("CharterLogo")
+
+    # Bulleted list on paragraphs 10 and 11; numbered list on paragraphs 12 and 13.
+    for list_para in (paras[10], paras[11]):
+        list_para.setPropertyValue("NumberingStyleName", "List 1")
+    for list_para in (paras[12], paras[13]):
+        list_para.setPropertyValue("NumberingStyleName", "Numbering 123")
+
+    # Two 2x2 tables with paragraph 14 between them.
+    insert_named_table(
+        doc,
+        "ScheduleTable",
+        2,
+        2,
+        {"A1": "Task", "B1": "Owner", "A2": "Design", "B2": "Nora"},
+        at=paras[14].getStart(),
+    )
+    insert_named_table(
+        doc,
+        "BudgetTable",
+        2,
+        2,
+        {"A1": "Item", "B1": "Cost", "A2": "Hosting", "B2": "Fifty"},
+        at=paras[15].getStart(),
+    )
+
+    page_style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    if page_style.getPropertyValue("HeaderIsOn") is not True:
+        page_style.setPropertyValue("HeaderIsOn", True)
+    page_style.getPropertyValue("HeaderText").setString("Charter Header Banner")
+
+    if page_style.getPropertyValue("FooterIsOn") is not True:
+        page_style.setPropertyValue("FooterIsOn", True)
+    footer_text = page_style.getPropertyValue("FooterText")
+    footer_text.setString("Charter Footer Notice — Page ")
+    page_num = doc.createInstance("com.sun.star.text.textfield.PageNumber")
+    footer_text.insertTextContent(footer_text.getEnd(), page_num, False)
+
+    doc.getUndoManager().clear()
 
 
 # --- Starter Writer actions -------------------------------------------------
 
 
-def _all_searchable_texts(view: WriterSnap) -> list[str]:
-    texts: list[str] = []
-    for block in view["body"]:
-        if "cells" in block:
-            for _cname, _cprops, els in block["cells"]:
-                texts.extend(e["text"] for e in els if "cells" not in e)
-        else:
-            texts.append(block["text"])
-    for _kind, _lbl, els in view["parts"]["notes"]:
-        texts.extend(e["text"] for e in els if "cells" not in e)
-    for region_part in ("header", "footer"):
-        for els in view["parts"][region_part]["regions"].values():
-            texts.extend(e["text"] for e in els if "cells" not in e)
-    return texts
-
-
-def _field_spans(
-    runs: Sequence[tuple[Any, ...]],
-    *,
-    include_form_fields: bool = False,
-    initial_form_depth: int = 0,
-) -> tuple[list[tuple[int, int]], int]:
-    """Character ``(start, end)`` spans of ``TextField`` runs (and optionally form fields) within a paragraph's text."""
-    spans: list[tuple[int, int]] = []
-    pos = 0
-    form_depth = initial_form_depth
-    form_start = 0
-    for run in runs:
-        kind = run[0]
-        if kind == "TextFieldStart":
-            if form_depth == 0:
-                form_start = pos
-            form_depth += 1
-            if len(run) > 1 and isinstance(run[1], str):
-                pos += len(run[1])
-        elif kind == "TextFieldEnd":
-            if len(run) > 1 and isinstance(run[1], str):
-                pos += len(run[1])
-            if form_depth > 0:
-                form_depth -= 1
-                if form_depth == 0 and include_form_fields and pos > form_start:
-                    spans.append((form_start, pos))
-        elif kind == "TextFieldStartEnd":
-            shown = run[1] if len(run) > 1 and isinstance(run[1], str) else ""
-            if include_form_fields and shown:
-                spans.append((pos, pos + len(shown)))
-            pos += len(shown)
-        elif kind == "text":
-            pos += len(run[2])
-        elif kind == "TextField":
-            shown = run[2]
-            if isinstance(shown, str) and shown:
-                spans.append((pos, pos + len(shown)))
-                pos += len(shown)
-        elif kind not in ("Ruby", "object") and len(run) > 1 and isinstance(run[1], str):
-            pos += len(run[1])
-    if include_form_fields and form_depth > 0 and pos > form_start:
-        spans.append((form_start, pos))
-    return spans, form_depth
-
-
-def _unique_word_candidates(view: WriterSnap, *, skip_form_fields: bool = False) -> list[tuple[int, str]]:
-    all_texts = _all_searchable_texts(view)
-    comment_anchors = [anc for _auth, _cnt, _rep, anc, _rng in view["parts"]["comments"] if anc]
-    candidates: list[tuple[int, str]] = []
-    form_depth = 0
-    for idx, block in enumerate(view["body"]):
-        if "cells" in block:
-            form_depth = 0
-            continue
-        field_spans, form_depth = _field_spans(
-            block["runs"],
-            include_form_fields=skip_form_fields,
-            initial_form_depth=form_depth,
-        )
-        # Skip paragraphs with footnotes/dynamic fields (\x00 markers) so search targets plain body text.
-        if "\x00" in block["text"]:
-            continue
-        for match in _WORD_RE.finditer(block["text"]):
-            word = match.group(0)
-            if sum(text.count(word) for text in all_texts) != 1:
-                continue
-            # LibreOffice search cannot match text inside or across a TextField run, and .docx export
-            # drops the marked words when a comment is attached inside a form field.
-            if any(match.start() < end and start < match.end() for start, end in field_spans):
-                continue
-            # Avoid words inside comment anchors so replacing a word does not disturb or drop the comment.
-            if any(word in anc or anc in word for anc in comment_anchors):
-                continue
-            candidates.append((idx, word))
-    return candidates
-
-
-def _expected_replaced_runs(
-    runs: Sequence[tuple[Any, ...]], word: str, replacement: str
-) -> list[tuple[Any, ...]] | None:
-    replaced = False
-    out: list[tuple[Any, ...]] = []
-    for run in runs:
-        if not replaced and run[0] == "text" and word in run[2]:
-            out.append(("text", run[1], run[2].replace(word, replacement, 1)))
-            replaced = True
-        else:
-            out.append(run)
-    return out if replaced else None
-
-
-def _make_replace_word(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
-    candidates = _unique_word_candidates(view)
-    if not candidates:
-        return None
-    target_idx, word = rng.choice(candidates)
-    replacement = f"{word}Edited{rng.randrange(100, 999)}"
-    expected_text = view["body"][target_idx]["text"].replace(word, replacement, 1)
-
-    def landed(before: WriterSnap, after: WriterSnap) -> bool:
-        if target_idx >= len(after["body"]) or "cells" in after["body"][target_idx]:
-            return False
-        before_para = before["body"][target_idx]
-        after_para = after["body"][target_idx]
-        if after_para["text"] != expected_text:
-            return False
-        if {k: v for k, v in before_para.items() if k not in ("text", "runs")} != {
-            k: v for k, v in after_para.items() if k not in ("text", "runs")
-        }:
-            return False
-        expected_runs = _expected_replaced_runs(before_para["runs"], word, replacement)
-        if expected_runs is not None:
-            return after_para["runs"] == expected_runs
-        before_non_text = [r for r in before_para["runs"] if r[0] != "text"]
-        after_non_text = [r for r in after_para["runs"] if r[0] != "text"]
-        before_looks = {r[1] for r in before_para["runs"] if r[0] == "text"}
-        after_looks = {r[1] for r in after_para["runs"] if r[0] == "text"}
-        return before_non_text == after_non_text and after_looks <= before_looks
-
-    return Call(
-        args={"target": "search", "old_content": word, "content": replacement},
-        allowed=Allowed(replaced=1),
-        landed=landed,
-    )
-
-
-def _make_add_paragraph(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
-    all_texts = _all_searchable_texts(view)
-    candidates = [
-        (idx, block["text"])
-        for idx, block in enumerate(view["body"])
-        if "cells" not in block
-        and block["text"]
-        and "\x00" not in block["text"]
-        # Skip list items because inserting after one inherits list numbering instead of adding a plain paragraph.
-        and not block["ListLabelString"]
-        and sum(text.count(block["text"]) for text in all_texts) == 1
-    ]
-    if not candidates:
-        return None
-    target_idx, anchor_text = rng.choice(candidates)
-    added_text = f"Inserted paragraph {rng.randrange(1000, 9999)}."
-
-    def landed(before: WriterSnap, after: WriterSnap) -> bool:
-        insert_idx = target_idx + 1
-        return (
-            len(after["body"]) == len(before["body"]) + 1
-            and insert_idx < len(after["body"])
-            and "cells" not in after["body"][insert_idx]
-            and after["body"][insert_idx]["text"] == added_text
-        )
-
-    return Call(
-        args={
-            "target": "search",
-            "position": "after",
-            "old_content": anchor_text,
-            "content": f"<p>{added_text}</p>",
-        },
-        allowed=Allowed(added=1),
-        landed=landed,
-    )
-
-
-def _make_set_table_cell(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
-    tables = [
-        (idx, block)
-        for idx, block in enumerate(view["body"])
-        if "cells" in block and block["cells"] and block.get("table_name")
-    ]
-    if not tables:
-        return None
-    table_idx, table_block = rng.choice(tables)
-    cell_pos = rng.randrange(len(table_block["cells"]))
-    cell_name = table_block["cells"][cell_pos][0]
-    new_text = f"CellVal {rng.randrange(100, 999)}"
-
-    def landed(before: WriterSnap, after: WriterSnap) -> bool:
-        if table_idx >= len(after["body"]) or "cells" not in after["body"][table_idx]:
-            return False
-        before_tbl = _comparable_block(before["body"][table_idx])
-        after_tbl = _comparable_block(after["body"][table_idx])
-        b_cells = before_tbl["cells"]
-        a_cells = after_tbl["cells"]
-        if len(b_cells) != len(a_cells) or cell_pos >= len(a_cells) or a_cells[cell_pos][0] != cell_name:
-            return False
-        if {k: v for k, v in before_tbl.items() if k != "cells"} != {
-            k: v for k, v in after_tbl.items() if k != "cells"
-        }:
-            return False
-        els = a_cells[cell_pos][2]
-        if not (len(els) == 1 and "cells" not in els[0] and els[0]["text"] == new_text):
-            return False
-        for idx, (b_cell, a_cell) in enumerate(zip(b_cells, a_cells)):
-            if idx == cell_pos:
-                if b_cell[:2] != a_cell[:2]:
-                    return False
-            elif b_cell != a_cell:
-                return False
-        return True
-
-    return Call(
-        args={"name": table_block["table_name"], "cell": cell_name, "text": new_text},
-        allowed=Allowed(replaced=1),
-        landed=landed,
-    )
-
-
-def _make_set_header_text(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
-    style = view["first_page_style"] or "Standard"
-    new_text = f"Updated header {rng.randrange(1000, 9999)}"
-    region_key = f"{style}/HeaderText"
-
-    def landed(before: WriterSnap, after: WriterSnap) -> bool:
-        before_hdr = before["parts"]["header"]
-        after_hdr = after["parts"]["header"]
-        els = after_hdr["regions"].get(region_key)
-        if not (bool(els) and len(els) == 1 and "cells" not in els[0] and els[0]["text"] == new_text):
-            return False
-        if {k: v for k, v in before_hdr["on"].items() if k != style} != {
-            k: v for k, v in after_hdr["on"].items() if k != style
-        }:
-            return False
-        prefix = f"{style}/"
-        if {k: v for k, v in before_hdr["regions"].items() if not k.startswith(prefix)} != {
-            k: v for k, v in after_hdr["regions"].items() if not k.startswith(prefix)
-        }:
-            return False
-        return {k: v for k, v in before_hdr["objects"].items() if not k.startswith(prefix)} == {
-            k: v for k, v in after_hdr["objects"].items() if not k.startswith(prefix)
-        }
-
-    return Call(
-        args={"style": style, "region": "header", "content": f"<p>{new_text}</p>"},
-        allowed=Allowed(parts=frozenset({"header"})),
-        landed=landed,
-    )
-
-
-def _make_add_comment(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
-    candidates = _unique_word_candidates(view, skip_form_fields=True)
-    if not candidates:
-        return None
-    _idx, word = rng.choice(candidates)
-    note = f"Comment note {rng.randrange(1000, 9999)}"
-    author = "Reviewer"
-
-    def landed(before: WriterSnap, after: WriterSnap) -> bool:
-        before_comments = before["parts"]["comments"]
-        after_comments = after["parts"]["comments"]
-        return len(after_comments) == len(before_comments) + 1 and (author, note, False, word, True) in after_comments
-
-    return Call(
-        args={"search": word, "content": note, "author": author},
-        allowed=Allowed(parts=frozenset({"comments"})),
-        landed=landed,
-    )
-
-
 def _make_refused_call(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
-    all_texts = "\n".join(_all_searchable_texts(view))
+    all_texts = "\n".join(all_searchable_texts(view))
     missing = f"missing_needle_{rng.randrange(10000, 99999)}"
     while missing in all_texts:
         missing = f"missing_needle_{rng.randrange(10000, 99999)}"
@@ -1482,11 +1371,11 @@ def _make_refused_call(view: WriterSnap, rng: random.Random) -> Call[WriterSnap,
     )
 
 
-REPLACE_WORD = Action("replace_word", "apply_content", "text", _make_replace_word)
-ADD_PARAGRAPH = Action("add_paragraph", "apply_content", "text", _make_add_paragraph)
-SET_TABLE_CELL = Action("set_table_cell", "table_set_cell", "tables", _make_set_table_cell)
-SET_HEADER_TEXT = Action("set_header_text", "page_set_header_footer_text", "page", _make_set_header_text)
-ADD_COMMENT = Action("add_comment", "comment_add", "comments", _make_add_comment)
+REPLACE_WORD = ACTIONS_BY_NAME["replace a word"]
+ADD_PARAGRAPH = ACTIONS_BY_NAME["add a paragraph after"]
+SET_TABLE_CELL = ACTIONS_BY_NAME["set a cell"]
+SET_HEADER_TEXT = ACTIONS_BY_NAME["set the header text"]
+ADD_COMMENT = ACTIONS_BY_NAME["add a comment"]
 REFUSED_CALL = Action("refused_missing_search", "apply_content", "text", _make_refused_call)
 
 WRITER_ACTIONS: tuple[Action[WriterSnap, Allowed], ...] = (

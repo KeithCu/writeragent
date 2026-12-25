@@ -3079,6 +3079,31 @@ def test_dry_run_selected_match_past_preview_refuses_foreign_format_change_uno(c
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_dry_run_reports_the_lock_the_edit_refuses_with_uno(ctx, doc):
+    """A protected match that also holds another author's Format change previews the code the edit returns."""
+    reset_body(doc, ctx, "Alpha one.", "Beta two plain text.")
+    with recording_as(doc, ctx, "Alice"):
+        find_first(doc, "plain").setPropertyValue("CharWeight", 150.0)
+    text = doc.getText()
+    section = doc.createInstance("com.sun.star.text.TextSection")
+    cur = text.createTextCursorByRange(body_paragraphs(text)[1].getStart())
+    cur.gotoEndOfParagraph(True)
+    text.insertTextContent(cur, section, True)
+    section.setPropertyValue("IsProtected", True)
+    args = {"target": "search", "old_content": "two plain text", "content": "two simple text"}
+    tctx = native_writer_tool_context(doc, ctx)
+    with review_mode("off"):
+        for recording in (False, True):
+            doc.setPropertyValue("RecordChanges", recording)
+            res = ApplyDocumentContent().execute(tctx, **args)
+            dry = ApplyDocumentContent().execute(tctx, dry_run=True, **args)
+            assert res.get("code") == "PROTECTED_SECTION", (recording, res)
+            assert dry["replaceable"][0].get("edit_refused") == res["code"], (recording, dry)
+        doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_recorded_replace_over_own_format_change_flags_style_unreviewed_uno(ctx, doc):
     """Over the agent's own pending Format redline the replace goes ahead and says Reject All keeps the formatting."""
     reset_body(doc, ctx, "Alpha one.", "Beta two plain text.")
