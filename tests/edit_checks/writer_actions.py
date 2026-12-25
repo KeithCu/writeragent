@@ -923,9 +923,13 @@ def _make_insert_row(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, A
         b_grid, a_grid = grids
         if len(a_grid) != len(b_grid) + 1:
             return False
+        b_props = before["body"][table_idx]["row_props"]
+        a_props = after["body"][table_idx]["row_props"]
         return (
             all(_is_empty_cell(cell[1]) for cell in a_grid[row_idx])
             and a_grid[:row_idx] + a_grid[row_idx + 1 :] == b_grid
+            and len(a_props) == len(b_props) + 1
+            and a_props[:row_idx] + a_props[row_idx + 1 :] == b_props
         )
 
     return Call(
@@ -963,7 +967,12 @@ def _make_delete_row(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, A
         if grids is None:
             return False
         b_grid, a_grid = grids
-        return a_grid == b_grid[:row_idx] + b_grid[row_idx + 1 :]
+        b_props = before["body"][table_idx]["row_props"]
+        a_props = after["body"][table_idx]["row_props"]
+        return (
+            a_grid == b_grid[:row_idx] + b_grid[row_idx + 1 :]
+            and a_props == b_props[:row_idx] + b_props[row_idx + 1 :]
+        )
 
     return Call(
         args={"action": "delete", "axis": "row", "name": table_block["table_name"], "index": row_idx},

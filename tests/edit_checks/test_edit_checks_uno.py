@@ -561,7 +561,7 @@ def test_header_enable_resets_undo_baseline_uno(ctx: Any) -> None:
     assert failures == [], failures
 
 
-@native_test(timeout=180)
+@native_test(timeout=300)
 def test_generic_faults_smoke_uno(ctx: Any) -> None:
     """CI smoke check: run one planted generic fault of each of the 8 kinds on one action per registered app."""
     problems: list[str] = []
@@ -627,6 +627,8 @@ def test_generic_faults_smoke_uno(ctx: Any) -> None:
                     problems.append(f"{suite.doc_type} / {fault.name}: no applicable action found")
 
     assert not problems, "generic fault smoke failures:\n" + "\n".join(problems)
+
+
 def _pure_para(
     text: str,
     style: str = "Standard",

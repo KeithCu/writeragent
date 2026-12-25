@@ -53,14 +53,17 @@ def _table(
     cells: Sequence[tuple[str, list[dict[str, Any]]]],
     *,
     cell_props: Mapping[str, dict[str, Any]] | None = None,
+    row_props: Sequence[dict[str, Any]] | None = None,
     **extra: Any,
 ) -> dict[str, Any]:
     props_by_name = cell_props or {}
+    default_row = {"Height": 0, "IsAutoHeight": True, "SizeType": 0, "BackColor": -1, "BackTransparent": True, "IsSplitAllowed": True}
     return {
         "table_name": name,
         "rows": rows,
         "cols": cols,
         "cell_names": tuple(cname for cname, _els in cells),
+        "row_props": [dict(default_row) for _r in range(rows)] if row_props is None else [dict(p) for p in row_props],
         "cells": [(cname, dict(props_by_name.get(cname, {})), els) for cname, els in cells],
         **extra,
     }
@@ -389,6 +392,7 @@ def test_table_row_column_landed_checks_cell_look_and_table_settings(action_name
         *,
         width: int = 10000,
         seps: tuple[tuple[int, bool], ...] = ((5000, True),),
+        row_props: Sequence[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         cells: list[tuple[str, list[dict[str, Any]]]] = []
         cell_props: dict[str, dict[str, Any]] = {}
@@ -397,55 +401,81 @@ def test_table_row_column_landed_checks_cell_look_and_table_settings(action_name
                 cname = f"{chr(ord('A') + c)}{r}"
                 cells.append((cname, els))
                 cell_props[cname] = props
-        return _snap([_table("T1", len(grid), len(grid[0]), cells, cell_props=cell_props, Width=width, TableColumnSeparators=seps)])
+        return _snap([
+            _table(
+                "T1",
+                len(grid),
+                len(grid[0]),
+                cells,
+                cell_props=cell_props,
+                row_props=row_props,
+                Width=width,
+                TableColumnSeparators=seps,
+            )
+        ])
 
     base_grid = [
         [(_cell_look(0), [_para("R0C0")]), (_cell_look(1), [_para("R0C1")])],
         [(_cell_look(2), [_para("R1C0")]), (_cell_look(3), [_para("R1C1")])],
     ]
-    doc = _from_styled_grid(base_grid)
+    base_row_props = [
+        {"Height": 800, "IsAutoHeight": False, "SizeType": 1, "BackColor": 0xEEEEEE, "BackTransparent": False, "IsSplitAllowed": False},
+        {"Height": 0, "IsAutoHeight": True, "SizeType": 0, "BackColor": -1, "BackTransparent": True, "IsSplitAllowed": True},
+    ]
+    doc = _from_styled_grid(base_grid, row_props=base_row_props)
     call = ACTIONS_BY_NAME[action_name].make(doc, random.Random(0))
     assert call is not None
     idx = call.args["index"]
     blank = ({"BackColor": -1, "VertOrient": 0, "TopBorder": (0, 0, 10, 0, 0, 10)}, [_para("")])
+    blank_row = {"Height": 0, "IsAutoHeight": True, "SizeType": 0, "BackColor": -1, "BackTransparent": True, "IsSplitAllowed": True}
 
     if action_name == "insert a row":
         after_grid = copy.deepcopy(base_grid)
         after_grid.insert(idx, [copy.deepcopy(blank), copy.deepcopy(blank)])
+        after_row_props = copy.deepcopy(base_row_props)
+        after_row_props.insert(idx, dict(blank_row))
         retained_r, retained_c = (1 if idx == 0 else 0), 0
         after_seps: tuple[tuple[int, bool], ...] = ((5000, True),)
     elif action_name == "delete a row":
         after_grid = [copy.deepcopy(row) for r, row in enumerate(base_grid) if r != idx]
+        after_row_props = [copy.deepcopy(rp) for r, rp in enumerate(base_row_props) if r != idx]
         retained_r, retained_c = 0, 0
         after_seps = ((5000, True),)
     elif action_name == "insert a column":
         after_grid = [row[:idx] + [copy.deepcopy(blank)] + row[idx:] for row in copy.deepcopy(base_grid)]
+        after_row_props = copy.deepcopy(base_row_props)
         retained_r, retained_c = 0, (1 if idx == 0 else 0)
         after_seps = ((3333, True), (6666, True))
     else:
         after_grid = [[copy.deepcopy(cell) for c, cell in enumerate(row) if c != idx] for row in base_grid]
+        after_row_props = copy.deepcopy(base_row_props)
         retained_r, retained_c = 0, 0
         after_seps = ()
 
-    ok_after = _from_styled_grid(after_grid, seps=after_seps)
+    ok_after = _from_styled_grid(after_grid, seps=after_seps, row_props=after_row_props)
     assert call.landed(doc, ok_after)
 
     # Edge cell TopBorder changes on row/col edits still land.
     border_grid = copy.deepcopy(after_grid)
     border_grid[retained_r][retained_c][0]["TopBorder"] = (0, 0, 25, 0, 0, 25)
-    assert call.landed(doc, _from_styled_grid(border_grid, seps=after_seps))
+    assert call.landed(doc, _from_styled_grid(border_grid, seps=after_seps, row_props=after_row_props))
 
     # Changing a retained cell's BackColor does not land.
     color_grid = copy.deepcopy(after_grid)
     color_grid[retained_r][retained_c][0]["BackColor"] = 0xFF0000
-    assert not call.landed(doc, _from_styled_grid(color_grid, seps=after_seps))
+    assert not call.landed(doc, _from_styled_grid(color_grid, seps=after_seps, row_props=after_row_props))
+
+    # Changing a kept row's height or colour does not land.
+    damaged_rows = copy.deepcopy(after_row_props)
+    damaged_rows[retained_r].update(Height=5000, BackColor=0x0000FF)
+    assert not call.landed(doc, _from_styled_grid(after_grid, seps=after_seps, row_props=damaged_rows))
 
     # Changing table Width does not land.
-    assert not call.landed(doc, _from_styled_grid(after_grid, width=8500, seps=after_seps))
+    assert not call.landed(doc, _from_styled_grid(after_grid, width=8500, seps=after_seps, row_props=after_row_props))
 
     # Row edits must also preserve TableColumnSeparators (only column edits may move them).
     if action_name in ("insert a row", "delete a row"):
-        assert not call.landed(doc, _from_styled_grid(after_grid, seps=((1000, True),)))
+        assert not call.landed(doc, _from_styled_grid(after_grid, seps=((1000, True),), row_props=after_row_props))
 
 
 def test_table_row_landed_clamps_header_row_count() -> None:

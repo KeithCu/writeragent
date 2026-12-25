@@ -33,6 +33,11 @@ Normalisations (and nothing else):
   parent to its stable ``(Author, Content, parent_key)`` chain.
 - Collection order of draw-page shapes, frames, graphics, embedded objects, comments and fields is
   sorted so object recreation order does not cause spurious diffs.
+- Stacking order (``ZOrder``) is mapped to a relative rank among floating shapes so recreating a
+  shape does not fail on raw draw-page index gaps.
+- ``HoriOrientPosition`` and ``VertOrientPosition`` on frames, graphics and embedded objects are
+  normalised to ``None`` unless placed freely (``HoriOrient``/``VertOrient == 0``), because layout
+  writes computed offsets back into non-free orientation slots.
 - Direct-vs-inherited property state is excluded by default so restatement does not fail the main
   check; pass ``include_direct=True`` to record ``(value, is_direct)`` pairs for stateful paragraph
   and character properties.
