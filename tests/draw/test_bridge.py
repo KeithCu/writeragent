@@ -1818,7 +1818,8 @@ def test_move_slide_native_raises_rollback_error_when_wrong_slide_moved() -> Non
 
     # Direct view: command moves index 1 instead of source (index 0); undo sees source still at 0.
     pages = _named_deck("A", "B", "C", "D")
-    ctrl = _WrongMoveController(pages.pages[0], "com.sun.star.comp.sd.SdUnoDrawView")
+    orig_active = pages.pages[3]
+    ctrl = _WrongMoveController(orig_active, "com.sun.star.comp.sd.SdUnoDrawView")
     bridge = DrawBridge(_ImpressWrongMoveDoc(pages, ctrl), ctx=object())
 
     def _move_wrong_slide(_ctx: Any, _controller: Any, cmd: str, _args: tuple[Any, ...] = ()) -> None:
@@ -1830,10 +1831,12 @@ def test_move_slide_native_raises_rollback_error_when_wrong_slide_moved() -> Non
         pytest.raises(PageExchangeRollbackError, match="partially reordered"),
     ):
         bridge.move_slide(0, 1)
+    assert ctrl.page is orig_active
 
     # DiaMode route: PageExchangeRollbackError must propagate instead of falling back, and view restores.
     pages2 = _named_deck("A", "B", "C", "D")
-    ctrl2 = _WrongMoveController(pages2.pages[0], "com.sun.star.comp.sd.SdUnoDrawView")
+    orig_active2 = pages2.pages[3]
+    ctrl2 = _WrongMoveController(orig_active2, "com.sun.star.comp.sd.SdUnoDrawView")
     bridge2 = DrawBridge(_ImpressWrongMoveDoc(pages2, ctrl2), ctx=object())
 
     def _move_wrong_in_diamode(_ctx: Any, controller: _WrongMoveController, cmd: str, _args: tuple[Any, ...] = ()) -> None:
@@ -1850,3 +1853,4 @@ def test_move_slide_native_raises_rollback_error_when_wrong_slide_moved() -> Non
     ):
         bridge2.move_slide(0, 1)
     assert ctrl2.impl == "com.sun.star.comp.sd.SdUnoDrawView"
+    assert ctrl2.page is orig_active2

@@ -467,3 +467,32 @@ def test_slide_move_after_deleting_first_slide_under_drain_owner(ctx, doc):
     finally:
         # Flush the visible Slide Pane's queued selection/preview events before closing the frame.
         process_events_to_idle(ctx, rounds=2, force=True)
+
+
+@native_test
+@with_native_doc("impress")
+def test_slide_move_fallback_preserves_named_transition_duration_and_stop_sound(ctx, doc):
+    """Fallback keeps named transition (Effect/Transition*), TransitionDuration, and Sound=True stop flag."""
+    from plugin.draw.bridge import DrawBridge
+
+    pages = doc.getDrawPages()
+    while pages.getCount() < 3:
+        pages.insertNewByIndex(pages.getCount() - 1)
+    p0 = pages.getByIndex(0)
+    applied = _exec(doc, ctx, "slide_set_transition", {"page": 0, "effect": "dissolve", "speed": "slow"})
+    assert applied.get("status") == "ok", applied
+    p0.setPropertyValue("TransitionDuration", 1.5)
+    p0.setPropertyValue("Sound", True)
+
+    bridge = DrawBridge(doc, ctx=ctx)
+    with patch.object(bridge, "_try_native_move", return_value=False):
+        assert bridge.move_slide(0, 2) is True
+
+    dest = pages.getByIndex(2)
+    neighbour = pages.getByIndex(0)
+    assert dest.getPropertyValue("Effect").value == "DISSOLVE"
+    assert dest.getPropertyValue("TransitionDuration") == 1.5
+    assert dest.getPropertyValue("Sound") is True
+    assert neighbour.getPropertyValue("Effect").value == "NONE"
+    assert neighbour.getPropertyValue("TransitionDuration") != 1.5
+    assert neighbour.getPropertyValue("Sound") == ""

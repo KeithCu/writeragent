@@ -617,7 +617,14 @@ class DrawBridge:
         prev_page = self._controller_page()
         in_sorter = _is_slide_sorter(controller)
 
-        if self._run_move_commands(uno_ctx, controller, pages, source, from_index, to_index, in_sorter=in_sorter):
+        try:
+            moved_direct = self._run_move_commands(
+                uno_ctx, controller, pages, source, from_index, to_index, in_sorter=in_sorter
+            )
+        except PageExchangeRollbackError:
+            self._restore_controller_page(controller, prev_page)
+            raise
+        if moved_direct:
             self._restore_controller_page(controller, prev_page)
             return True
 
@@ -961,18 +968,18 @@ class DrawBridge:
         # are scalar transition, sound, visibility, master-background visibility,
         # footer, date/time, and slide number properties from
         # aDrawPagePropertyMap_Impl (sd/source/ui/unoidl/unopage.cxx).
-        # Transition* follows Effect because writing Effect also sets type and
-        # subtype; HighResDuration avoids Duration's integer rounding
-        # (sd/source/ui/unoidl/unopage.cxx:1100-1105).
+        # Effect and Speed are omitted: Effect is a second view of Transition*
+        # (sd/source/core/EffectMigration.cxx:167, SetFadeEffect) and Speed is a
+        # rounded view of TransitionDuration (unopage.cxx:714-722, 1072-1077),
+        # so swapping both views would undo the swap and round the duration.
+        # HighResDuration avoids Duration's integer rounding (unopage.cxx:1100-1105).
         props = (
             "Layout",
             "MasterPage",
-            "Effect",
             "TransitionType",
             "TransitionSubtype",
             "TransitionDirection",
             "TransitionFadeColor",
-            "Speed",
             "HighResDuration",
             "Change",
             "TransitionDuration",
@@ -1044,6 +1051,11 @@ class DrawBridge:
         if prop == "MasterPage":
             page.MasterPage = value
         else:
+            # Sound reads as True when the stop-previous-sound flag is set; writing a
+            # non-bool sound ("" or XSoundReference) does not clear that flag
+            # (sd/source/ui/unoidl/unopage.cxx:731-750, 1196-1210), so clear it first.
+            if prop == "Sound" and not isinstance(value, bool):
+                page.setPropertyValue(prop, False)
             page.setPropertyValue(prop, value)
         if before is not None:
             self._drop_shapes_added_by_prop(page, before)
