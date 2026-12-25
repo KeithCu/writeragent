@@ -1117,7 +1117,7 @@ def test_header_objects_move_to_header_part_uno(ctx: Any) -> None:
         assert ("shape", ("com.sun.star.drawing.CustomShape", "AT_PARAGRAPH", "")) not in hdr_objs, hdr_objs
         assert not any(kind == "shape" and item[0] == "FrameShape" for kind, item in hdr_objs), hdr_objs
 
-        # 1. Writing the header replaces its logo, DRAFT stamp, and frame without tripping neighbours or save.
+        # 1. Writing the header drops its logo and keeps the DRAFT stamp and frame without tripping neighbours or save.
         hdr_failures = check_edits(ctx, doc, WRITER_APP, [SET_HEADER_TEXT], seed=_SEED, initial_saved=base_saved)
         assert hdr_failures == [], hdr_failures
 

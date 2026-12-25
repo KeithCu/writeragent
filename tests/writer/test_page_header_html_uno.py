@@ -18,7 +18,7 @@ import uno
 from plugin.doc.compound_undo import undo_titles
 from plugin.doc.text_helpers import iter_elements
 from plugin.framework import i18n
-from plugin.framework.uno_context import enum_has_more, supports_service
+from plugin.framework.uno_context import enum_has_more, supports_service, uno_same
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import (
     TestingFactory,
@@ -2728,6 +2728,39 @@ def test_header_rewrite_keeps_watermark_and_frames_uno(ctx, doc):
     assert _shape_names(doc) == names
     assert _set(doc, ctx, "header", "<p>After table</p>")["status"] == "ok"
     assert header.getString() == "After table"
+    assert _shape_names(doc) == names
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_header_shown_on_two_pages_keeps_each_shape_once_uno(ctx, doc):
+    """The draw page lists each header shape once per page; a rewrite sees and keeps one of each."""
+    body = doc.getText()
+    body.setString("One")
+    body.insertControlCharacter(body.getEnd(), PARAGRAPH_BREAK, False)
+    body.createTextCursorByRange(body.getEnd()).setPropertyValue("BreakType", PAGE_BEFORE)
+    assert _set(doc, ctx, "header", "<p>Old</p>")["status"] == "ok"
+    _set_watermark(doc, ctx)
+    header = _region_text(doc, "header")
+    _add_frame(doc, header, header.getStart(), "Fr", AT_PARAGRAPH)
+    _add_logo(doc, header)
+    line = doc.createInstance("com.sun.star.drawing.LineShape")
+    line.AnchorType = AT_CHARACTER
+    header.insertTextContent(header.getStart(), line, False)
+    doc.reformat()
+    names = _shape_names(doc)
+    assert len(names) == 4, names
+    draw_page = doc.getDrawPage()
+    entries = [draw_page.getByIndex(i) for i in range(draw_page.getCount())]
+    assert sum(uno_same(s.getAnchor().getText(), header) for s in entries) == 8
+    assert sorted(_scan_region_content(doc, header)["images"]) == names
+
+    res = _set(doc, ctx, "header", "<p>New</p>")
+    assert res["status"] == "ok", res
+    assert header.getString() == "New"
+    names.remove("Logo")
+    assert _shape_names(doc) == names
+    doc.reformat()
     assert _shape_names(doc) == names
 
 
