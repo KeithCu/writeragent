@@ -233,6 +233,8 @@ def insert_at_target(
             kwargs.get("old_content"),
             case_sensitive=kwargs.get("case_sensitive"),
         )
+    except search_find.MatchOnlyInIndex as exc:
+        return make_tool_error(str(exc), code="DOCUMENT_INDEX"), False
     except ValueError as ve:
         return make_tool_error(str(ve)), False
     if (lock := edit_lock(ctx.doc, cursor)) is not None:

@@ -35,6 +35,23 @@ _READONLY_ATTR = 16
 # aborts soffice on the next TableBorder2 read).
 _NEVER_TOUCH = frozenset({"RecordChanges", "ShowChanges", "RowSpan"})
 _NUMBER_DELTA = 350
+WRITER_BLIND_SPOT_KINDS: tuple[str, ...] = (
+    "paragraph",
+    "words",
+    "list_item",
+    "table",
+    "row",
+    "cell",
+    "page_style",
+    "used_style",
+    "unused_style",
+    "frame",
+    "shape",
+    "picture",
+    "section",
+    "index",
+    "footnote_settings",
+)
 
 
 @dataclass(frozen=True)
@@ -81,7 +98,6 @@ EXCLUDED_GROUPS: tuple[ExcludedGroup, ...] = (
         properties=frozenset({
             "StandardPageMode",
             "RubyBelow",
-            "RegisterParagraphStyle",
             "ParaRegisterModeActive",
             "ParaIsCharacterDistance",
             "ParaIsForbiddenRules",
@@ -108,7 +124,6 @@ EXCLUDED_GROUPS: tuple[ExcludedGroup, ...] = (
             "PrinterPaperTrayIndex",
             "Print",
             "Printable",
-            "Visible",
             "Decorative",
             "Tooltip",
             "Hidden",
@@ -143,7 +158,7 @@ EXCLUDED_GROUPS: tuple[ExcludedGroup, ...] = (
     ),
     ExcludedGroup(
         name="char_ornaments_and_kerning",
-        reason="Rare character ornaments (overline, contour, relief, shadow, scale, optical sizing, auto-kerning) that no tool writes",
+        reason="Rare character ornaments (overline, contour, relief, scale, optical sizing, auto-kerning) that no tool writes",
         properties=frozenset({
             "CharAutoKerning",
             "CharBackTransparent",
@@ -161,7 +176,6 @@ EXCLUDED_GROUPS: tuple[ExcludedGroup, ...] = (
             "CharRotationIsFitToLine",
             "CharScaleWidth",
             "CharScriptHint",
-            "CharShadowed",
             "CharTransparence",
             "CharCombineIsOn",
             "CharCombinePrefix",
@@ -170,7 +184,7 @@ EXCLUDED_GROUPS: tuple[ExcludedGroup, ...] = (
     ),
     ExcludedGroup(
         name="para_advanced_typography",
-        reason="Advanced paragraph typography (drop caps, composer, word/letter spacing bounds, auto-margins, chapter/line numbering) that no tool writes",
+        reason="Advanced paragraph typography (composer, word/letter spacing bounds, auto-margins, chapter/line numbering, drop-cap options) that no tool writes",
         properties=frozenset({
             "ParaBackTransparent",
             "ParaChapterNumberingLevel",
@@ -180,7 +194,6 @@ EXCLUDED_GROUPS: tuple[ExcludedGroup, ...] = (
             "ParaFirstLineIndentRelative",
             "ParaIsAutoFirstLineIndent",
             "ParaIsConnectBorder",
-            "ParaIsNumberingRestart",
             "ParaLastLineAdjust",
             "ParaLeftMarginRelative",
             "ParaLineNumberCount",
@@ -193,36 +206,32 @@ EXCLUDED_GROUPS: tuple[ExcludedGroup, ...] = (
             "DropCapWholeWord",
             "DropCapCharStyleName",
             "FontIndependentLineSpacing",
-            "FollowStyle",
         }),
-        prefixes=("ParaLetterSpacing", "ParaScaleWidth", "ParaWordSpacing", "ParaStyle", "DropCap"),
+        prefixes=("ParaLetterSpacing", "ParaScaleWidth", "ParaWordSpacing"),
     ),
     ExcludedGroup(
-        name="border_distances_and_header_footer_borders",
-        reason="Fine border padding distances and header/footer border details that no tool writes",
-        properties=frozenset({"CollapsingBorders", "BorderDistance"}),
+        name="header_footer_and_collapsing_borders",
+        reason="Collapsing border flag and header/footer border details that no tool writes",
+        properties=frozenset({"CollapsingBorders"}),
         prefixes=("HeaderBorder", "HeaderTopBorder", "HeaderBottomBorder", "HeaderLeftBorder", "HeaderRightBorder", "HeaderShadow",
                   "FooterBorder", "FooterTopBorder", "FooterBottomBorder", "FooterLeftBorder", "FooterRightBorder", "FooterShadow"),
-        suffixes=("BorderDistance",),
     ),
     ExcludedGroup(
         name="footnote_separator_line",
         reason="Page-style footnote separator line styling that no tool writes",
-        prefixes=("FootnoteLine", "FootnoteHeight"),
+        prefixes=("FootnoteLine",),
     ),
     ExcludedGroup(
         name="frame_shape_layout_internals",
         reason="Low-level frame/shape geometry, chaining, contour, server map, text-box overflow, and relative-sizing switches",
         properties=frozenset({
             "AllowOverlap",
-            "AnchorPageNo",
             "ChainName",
             "ChainNextName",
             "ChainPrevName",
             "ContourOutside",
             "CustomShapeData",
             "CustomShapeEngine",
-            "EditInReadonly",
             "FrameHeightAbsolute",
             "FrameHeightPercent",
             "FrameStyleName",
@@ -232,7 +241,6 @@ EXCLUDED_GROUPS: tuple[ExcludedGroup, ...] = (
             "GraphicIsInverted",
             "IsAutomaticContour",
             "IsPixelContour",
-            "IsSplitAllowed",
             "IsSyncHeightToWidth",
             "IsSyncWidthToHeight",
             "LayerID",
@@ -248,16 +256,12 @@ EXCLUDED_GROUPS: tuple[ExcludedGroup, ...] = (
             "PositionLayoutDir",
             "RelativeHeight",
             "RelativeHeightRelation",
-            "RelativeWidth",
             "RelativeWidthRelation",
             "RowSpan",
             "ServerMap",
             "ShearAngle",
-            "SizeType",
             "SurroundAnchorOnly",
             "SurroundContour",
-            "TextAutoGrowHeight",
-            "TextAutoGrowWidth",
             "TextBox",
             "TextChainNextName",
             "TextClipVerticalOverflow",
@@ -270,7 +274,6 @@ EXCLUDED_GROUPS: tuple[ExcludedGroup, ...] = (
             "TextMinimumFrameWidth",
             "TextRightDistance",
             "TextUpperDistance",
-            "TextWordWrap",
             "Transparency",
             "WidthType",
             "WrapInfluenceOnPosition",
@@ -301,6 +304,18 @@ EXCLUDED_GROUPS: tuple[ExcludedGroup, ...] = (
             "CreateFromOutline",
             "IsRelativeTabstops",
             "Level",
+            "ParaStyleHeading",
+            "ParaStyleLevel1",
+            "ParaStyleLevel2",
+            "ParaStyleLevel3",
+            "ParaStyleLevel4",
+            "ParaStyleLevel5",
+            "ParaStyleLevel6",
+            "ParaStyleLevel7",
+            "ParaStyleLevel8",
+            "ParaStyleLevel9",
+            "ParaStyleLevel10",
+            "ParaStyleSeparator",
             "TOCBookmark",
         }),
     ),
@@ -321,6 +336,7 @@ class KindReport:
     not_seen: tuple[str, ...]
     could_not_change: tuple[str, ...]
     not_tried: tuple[str, ...]
+    not_restored: tuple[str, ...] = ()
 
 
 def excluded_reason(prop_name: str, groups: Sequence[ExcludedGroup] = EXCLUDED_GROUPS) -> str | None:
@@ -365,6 +381,7 @@ def probe_object(
     not_seen: list[str] = []
     could_not_change: list[str] = []
     not_tried: list[str] = []
+    not_restored: list[str] = []
 
     props = sorted(obj.getPropertySetInfo().getProperties(), key=lambda p: p.Name)
     for prop in props:
@@ -399,13 +416,22 @@ def probe_object(
             could_not_change.append(name)
             continue
 
+        restored_ok = True
         try:
             after_json = snapshot_json(snapshot_fn(doc))
         finally:
             try:
                 obj.setPropertyValue(name, old)
             except Exception:
-                pass
+                restored_ok = False
+            else:
+                try:
+                    if obj.getPropertyValue(name) != old:
+                        restored_ok = False
+                except Exception:
+                    restored_ok = False
+        if not restored_ok:
+            not_restored.append(name)
 
         if after_json != base:
             seen.append(name)
@@ -420,6 +446,7 @@ def probe_object(
             not_seen=tuple(not_seen),
             could_not_change=tuple(could_not_change),
             not_tried=tuple(not_tried),
+            not_restored=tuple(not_restored),
         ),
         base,
     )
@@ -458,6 +485,7 @@ def format_report(
     total_excluded = 0
     total_unchangeable = 0
     total_not_tried = 0
+    total_not_restored = 0
 
     for report in reports:
         unaccounted = unaccounted_not_seen(report, excluded)
@@ -467,6 +495,7 @@ def format_report(
         total_excluded += excl_count
         total_unchangeable += len(report.could_not_change)
         total_not_tried += len(report.not_tried)
+        total_not_restored += len(report.not_restored)
 
         lines.append(f"=== {report.kind} ===")
         lines.append(f"  seen ({len(report.seen)}): {', '.join(report.seen) or '(none)'}")
@@ -479,16 +508,18 @@ def format_report(
             + (", ".join(report.could_not_change) or "(none)")
         )
         lines.append(f"  not tried ({len(report.not_tried)}): {', '.join(report.not_tried) or '(none)'}")
+        lines.append(f"  not restored ({len(report.not_restored)}): {', '.join(report.not_restored) or '(none)'}")
 
     lines.append(
         f"TOTAL: seen={total_seen} unaccounted_not_seen={total_unaccounted} "
-        f"excluded={total_excluded} could_not_change={total_unchangeable} not_tried={total_not_tried}"
+        f"excluded={total_excluded} could_not_change={total_unchangeable} "
+        f"not_tried={total_not_tried} not_restored={total_not_restored}"
     )
     return "\n".join(lines)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """CLI entrypoint that runs the blind-spot report through ``plugin.testing_runner``."""
+    """CLI entrypoint that runs one ``plugin.testing_runner`` invocation per kind."""
     parser = argparse.ArgumentParser(description="Probe snapshot blind spots on a live LibreOffice document.")
     parser.add_argument(
         "--snapshot",
@@ -500,26 +531,36 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--kind",
         action="append",
         default=[],
-        help="Limit probing to the named example kind(s); repeatable. Defaults to all kinds.",
+        help="Limit probing to the named example kind(s); repeatable. Defaults to all 15 Writer kinds (one run each).",
     )
     args = parser.parse_args(list(argv) if argv is not None else None)
-    env = dict(os.environ)
-    env["WRITERAGENT_BLIND_SPOTS"] = args.snapshot
-    if args.kind:
-        env["WRITERAGENT_BLIND_SPOTS_KINDS"] = ",".join(args.kind)
-    proc = subprocess.run(
-        [
-            sys.executable,
-            "-u",
-            "-m",
-            "plugin.testing_runner",
-            "tests/edit_checks/test_edit_checks_uno.py",
-            "test_blind_spots_report_uno",
-        ],
-        env=env,
-        check=False,
-    )
-    return proc.returncode
+    kinds = tuple(args.kind) if args.kind else WRITER_BLIND_SPOT_KINDS
+    unknown = sorted(set(kinds) - set(WRITER_BLIND_SPOT_KINDS))
+    if unknown:
+        print(
+            f"Unknown blind-spot kind(s): {unknown}. Valid kinds: {list(WRITER_BLIND_SPOT_KINDS)}",
+            file=sys.stderr,
+        )
+        return 2
+    for kind in kinds:
+        env = dict(os.environ)
+        env["WRITERAGENT_BLIND_SPOTS"] = args.snapshot
+        env["WRITERAGENT_BLIND_SPOTS_KINDS"] = kind
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-u",
+                "-m",
+                "plugin.testing_runner",
+                "tests/edit_checks/test_edit_checks_uno.py",
+                "test_blind_spots_report_uno",
+            ],
+            env=env,
+            check=False,
+        )
+        if proc.returncode != 0:
+            return proc.returncode
+    return 0
 
 
 if __name__ == "__main__":

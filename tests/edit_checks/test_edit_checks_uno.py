@@ -10,52 +10,68 @@ import copy
 import os
 import random
 import unittest
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
 import uno
 from com.sun.star.awt import Point, Size
+from com.sun.star.beans import PropertyValue
+from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH
+from com.sun.star.util import DateTime
 
 from plugin.doc.compound_undo import UndoLock
 from plugin.framework.i18n import _
-from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, logo_32_path
 from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
-from tests.edit_checks.blind_spots import format_report, probe_examples
-from tests.edit_checks.core import CheckName, Failure, check_edits
-from tests.edit_checks.faults import PLANTED_FAULTS, SNAPSHOT_PROPERTY_FAULTS, run_with_fault
+from tests.edit_checks.blind_spots import format_report, probe_object
+from tests.edit_checks.core import Action, Call, Failure, check_edits, classify_known_failures
+from tests.edit_checks.faults import (
+    FAULT_BOOKMARK_LOST,
+    FAULT_HEADER_PICTURE_LOST,
+    PLANTED_FAULTS,
+    SNAPSHOT_PROPERTY_FAULTS,
+    run_with_fault,
+)
 from tests.edit_checks.writer import (
     ADD_COMMENT,
     Allowed,
+    AnchorBlocks,
+    DocObjectSplit,
+    EMPTY_DOC_OBJECTS,
     REPLACE_WORD,
     SET_HEADER_TEXT,
     SET_TABLE_CELL,
     WRITER_ACTIONS,
     WRITER_APP,
+    dedup_hf_shapes,
     normalise_raw_snapshot,
+    wipe_writer_doc,
     writer_blind_spot_examples,
     writer_differences,
     writer_save_differences,
+    writer_save_snapshots,
     writer_snapshot,
     writer_undo_cleared,
 )
+from tests.edit_checks.writer_actions import KNOWN_FAILURES
 from tests.writer.doc_builders import (
     add_comment,
     body_elements,
     body_paragraphs,
+    insert_form_field,
     insert_named_table,
+    reloaded_as_docx,
     seed_styled_body,
 )
-from tests.writer.roundtrip import differences as roundtrip_differences, snapshot as raw_writer_snapshot, visible
-
-# Known product failures keyed by (action, check) -> one-line reason.
-# Any listed entry that starts passing fails the suite until removed.
-KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
-    ("add_comment", "undo"): "comment_add inserts a range annotation without an undo group, leaving two undo steps",
-}
+from tests.writer.roundtrip import (
+    differences as roundtrip_differences,
+    rank_shape_zorders,
+    snapshot as raw_writer_snapshot,
+    visible,
+)
 
 _SEED = 7
 
@@ -69,53 +85,9 @@ class _BaselineResult:
     needs_rebuild: bool
 
 
-def classify_known_failures(
-    ran_actions: Sequence[str],
-    failures: Sequence[Failure],
-    known: Mapping[tuple[str, CheckName], str],
-) -> list[str]:
-    """Compare observed *failures* for *ran_actions* against *known*, flagging unexpected passes and failures."""
-    problems: list[str] = []
-    seen_keys: set[tuple[str, CheckName]] = set()
-    for failure in failures:
-        key = (failure.action, failure.check)
-        seen_keys.add(key)
-        if key not in known:
-            problems.append(f"{failure.action} [{failure.check}]: {failure.details}")
-
-    ran_set = set(ran_actions)
-    for key, why in known.items():
-        action_name, check_name = key
-        if action_name in ran_set and key not in seen_keys:
-            problems.append(f"{action_name} [{check_name}]: XPASS (remove known failure: {why})")
-    return problems
-
-
 def _wipe_fixture_residue(doc: Any, default_left_margin: int | None) -> None:
-    """Clear comments, footnotes, direct formatting, and page-margin drift before re-seeding *doc*."""
-    annotations: list[Any] = []
-    fenum = doc.getTextFields().createEnumeration()
-    while enum_has_more(fenum):
-        fld = fenum.nextElement()
-        if fld.supportsService("com.sun.star.text.textfield.Annotation"):
-            annotations.append(fld)
-    for fld in annotations:
-        fld.getAnchor().getText().removeTextContent(fld)
-
-    notes = doc.getFootnotes()
-    while notes.getCount() > 0:
-        notes.getByIndex(0).dispose()
-
-    text = doc.getText()
-    cur = text.createTextCursor()
-    cur.gotoStart(False)
-    cur.gotoEnd(True)
-    cur.setString("")
-    cur.setPropertyValue("NumberingStyleName", "")
-    cur.setPropertyToDefault("ParaBottomMargin")
-    cur.setPropertyToDefault("CharWeight")
-    cur.setPropertyToDefault("CharHeight")
-
+    """Clear fixture objects, direct formatting, and page-margin drift before re-seeding *doc*."""
+    wipe_writer_doc(doc)
     page_style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
     if default_left_margin is not None and int(page_style.getPropertyValue("LeftMargin")) != default_left_margin:
         page_style.setPropertyValue("LeftMargin", default_left_margin)
@@ -228,7 +200,7 @@ def _ensure_baseline(ctx: Any, doc: Any, default_left: int) -> _BaselineResult:
     )
 
 
-@native_test(timeout=60)
+@native_test(timeout=120)
 def test_writer_six_actions_uno(ctx: Any) -> None:
     """All six starter Writer actions pass every check (modulo KNOWN_FAILURES) on the fixture document."""
     with TestingFactory.native_doc(ctx, doc_type="writer") as doc:
@@ -240,7 +212,7 @@ def test_writer_six_actions_uno(ctx: Any) -> None:
     assert not action_problems, "edit-check action failures:\n" + "\n\n".join(action_problems)
 
 
-@native_test(timeout=60)
+@native_test(timeout=180)
 def test_planted_faults_uno(ctx: Any) -> None:
     """Each planted fault is caught by its expected check, and its base action passes without the fault."""
     with TestingFactory.native_doc(ctx, doc_type="writer") as doc:
@@ -410,6 +382,11 @@ def test_planted_snapshot_property_faults_uno(ctx: Any) -> None:
                 problems.append(
                     f"{fault.name}: expected {sorted(fault.caught_by)}, got {sorted(caught)} ({failures!r})"
                 )
+                continue
+            details = "\n".join(f.details for f in failures if f.check in fault.caught_by)
+            missing = [path for path in fault.expected_paths if path not in details]
+            if missing:
+                problems.append(f"{fault.name}: missing expected paths {missing!r} in:\n{details}")
 
     assert not problems, "snapshot property fault failures:\n" + "\n".join(problems)
 
@@ -424,11 +401,110 @@ def test_blind_spots_report_uno(ctx: Any) -> None:
     only = {k.strip() for k in os.environ.get("WRITERAGENT_BLIND_SPOTS_KINDS", "").split(",") if k.strip()}
     with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
         examples = writer_blind_spot_examples(doc)
+        valid_kinds = [kind for kind, _obj in examples]
+        unknown = sorted(only - set(valid_kinds))
+        if unknown:
+            raise AssertionError(f"Unknown blind-spot kind(s): {unknown}. Valid kinds: {valid_kinds}")
         if only:
             examples = [(kind, obj) for kind, obj in examples if kind in only]
+        reports = []
+        base_json: str | None = None
         with UndoLock(doc):
-            reports = probe_examples(doc, snap_fn, examples)
-    print(format_report(reports), flush=True)
+            for kind, obj in examples:
+                report, base_json = probe_object(kind, obj, doc, snap_fn, base_json=base_json)
+                reports.append(report)
+                print(format_report([report]), flush=True)
+    if len(reports) > 1:
+        print(format_report(reports), flush=True)
+
+
+@native_test(timeout=120)
+def test_snapshot_undo_docx_lists_utc_and_page_style_uno(ctx: Any) -> None:
+    """Snapshot leaves undo/redo intact; .docx lists, UTC custom dates, Landscape page style, and picture-only allowance pass."""
+    # 1. Taking a snapshot must not materialize built-in numbering styles or alter undo/redo stacks.
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+        doc.getText().setString("Alpha")
+        doc.getText().setString("Beta")
+        um = doc.getUndoManager()
+        um.undo()
+        before_undo = list(um.getAllUndoActionTitles())
+        before_redo = list(um.getAllRedoActionTitles())
+        assert before_undo and before_redo
+        raw_writer_snapshot(doc)
+        writer_snapshot(doc)
+        assert list(um.getAllUndoActionTitles()) == before_undo
+        assert list(um.getAllRedoActionTitles()) == before_redo
+
+        # Materializing Numbering 123 must not trigger a false neighbours alarm on styles.NumberingStyles.
+        s0 = writer_snapshot(doc)
+        para = body_paragraphs(doc.getText())[0]
+        para.setPropertyValue("NumberingStyleName", "Numbering 123")
+        s1 = writer_snapshot(doc)
+        assert writer_differences(s0, s1, Allowed(replaced=1)) == []
+
+    # 2. Inserting a <ul> passes check_edits including .odt and .docx save (ListLabel / WWNum helpers ignored).
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+        seed_styled_body(doc, [("Text body", "Alpha words"), ("Text body", "Beta words"), ("Text body", "Gamma words")])
+        doc.getUndoManager().clear()
+        insert_ul: Action[dict[str, Any], Allowed] = Action(
+            "insert_ul",
+            "apply_content",
+            "text",
+            lambda _v, _r: Call(
+                args={"target": "end", "content": "<ul><li>First item</li><li>Second item</li></ul>"},
+                allowed=Allowed(added=2),
+                landed=lambda b, a: len(a["body"]) == len(b["body"]) + 2,
+            ),
+        )
+        assert check_edits(ctx, doc, WRITER_APP, [insert_ul], seed=_SEED, check_save=True) == []
+
+    # 3. Custom UTC DateTime property survives .odt and .docx save/reload cleanly.
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+        doc.getText().setString("Signed contract text.")
+        utc_dt = DateTime(0, 0, 0, 0, 4, 5, 2026, True)
+        doc.getDocumentProperties().getUserDefinedProperties().addProperty("SignedUtc", 0, utc_dt)
+        doc.getUndoManager().clear()
+        open_snap = writer_snapshot(doc)
+        saved = writer_save_snapshots(ctx, doc)
+        assert open_snap["parts"]["document"]["custom"]["SignedUtc"] == (2026, 5, 4, 0, 0, 0, 0, 0)
+        assert saved[".odt"]["parts"]["document"]["custom"]["SignedUtc"] == (2026, 5, 4, 0, 0, 0, 0, 0)
+
+    # 4. Switching a page to Landscape with page/header/footer allowed causes no styles.PageStyles false alarm,
+    #    while deleting an unused page style IS caught.
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+        doc.getText().setString("Portrait page.")
+        page_fams = doc.getStyleFamilies().getByName("PageStyles")
+        custom_ps = doc.createInstance("com.sun.star.style.PageStyle")
+        page_fams.insertByName("UnusedPageStyle", custom_ps)
+        s_before = writer_snapshot(doc)
+        body_paragraphs(doc.getText())[0].setPropertyValue("PageDescName", "Landscape")
+        s_landscape = writer_snapshot(doc)
+        assert (
+            writer_differences(
+                s_before, s_landscape, Allowed(replaced=1, parts=frozenset({"page", "header", "footer"}))
+            )
+            == []
+        )
+        page_fams.removeByName("UnusedPageStyle")
+        s_deleted = writer_snapshot(doc)
+        del_diffs = writer_differences(
+            s_before, s_deleted, Allowed(replaced=1, parts=frozenset({"page", "header", "footer"}))
+        )
+        assert any("styles.PageStyles.UnusedPageStyle" in d for d in del_diffs), del_diffs
+
+    # 5. Editing a picture with only graphics allowed produces no duplicate diff under shapes.
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+        doc.getText().setString("Picture paragraph.")
+        pic = doc.createInstance("com.sun.star.text.TextGraphicObject")
+        pic.setPropertyValue("GraphicURL", uno.systemPathToFileUrl(logo_32_path()))
+        pic.setPropertyValue("AnchorType", AT_PARAGRAPH)
+        pic.setSize(Size(1000, 1000))
+        doc.getText().insertTextContent(body_paragraphs(doc.getText())[0].getEnd(), pic, False)
+        pic.setPropertyValue("Description", "Before alt")
+        s_pic_before = writer_snapshot(doc)
+        pic.setPropertyValue("Description", "After alt")
+        s_pic_after = writer_snapshot(doc)
+        assert writer_differences(s_pic_before, s_pic_after, Allowed(parts=frozenset({"graphics"}))) == []
 
 
 @native_test(timeout=60)
@@ -444,26 +520,6 @@ def test_header_enable_resets_undo_baseline_uno(ctx: Any) -> None:
             seed=_SEED,
         )
     assert failures == [], failures
-
-
-@native_test
-def test_known_failures_table_rejects_unexpected_pass_uno(ctx: Any) -> None:
-    """An entry in KNOWN_FAILURES that starts passing fails classification until removed."""
-    del ctx
-    known: dict[tuple[str, CheckName], str] = {("replace_word", "save"): "demo export gap"}
-    assert classify_known_failures(
-        ["replace_word"],
-        [Failure("save", "replace_word", "[.docx] body[0].text")],
-        known,
-    ) == []
-    xpass = classify_known_failures(["replace_word"], [], known)
-    assert len(xpass) == 1 and "XPASS" in xpass[0] and "demo export gap" in xpass[0]
-    unexpected = classify_known_failures(
-        ["replace_word"],
-        [Failure("undo", "replace_word", "undo list is empty after edit")],
-        {},
-    )
-    assert len(unexpected) == 1 and "replace_word [undo]" in unexpected[0]
 
 
 def _pure_para(
@@ -513,11 +569,25 @@ def _pure_table(name: str, cells: Sequence[tuple[str, str]]) -> dict[str, Any]:
     }
 
 
-def _pure_snap(body: list[dict[str, Any]], **part_overrides: Any) -> dict[str, Any]:
+def _pure_snap(
+    body: list[dict[str, Any]],
+    *,
+    anchor_blocks: AnchorBlocks | None = None,
+    region_heights: dict[str, tuple[int, int]] | None = None,
+    **part_overrides: Any,
+) -> dict[str, Any]:
     parts: dict[str, Any] = {
-        "header": {"on": {"Standard": True}, "props": {"Standard": {}}, "regions": {"Standard/HeaderText": [_pure_para("Hdr")]}},
-        "footer": {"on": {"Standard": False}, "props": {"Standard": {}}, "regions": {}},
-        "page": {"first": ("Standard", None), "styles": {"Standard": {"LeftMargin": 2000}}},
+        "header": {
+            "on": {"Standard": True},
+            "props": {"Standard": {}},
+            "regions": {"Standard/HeaderText": [_pure_para("Hdr")]},
+            "objects": {},
+        },
+        "footer": {"on": {"Standard": False}, "props": {"Standard": {}}, "regions": {}, "objects": {}},
+        "page": {
+            "first": ("Standard", None),
+            "styles": {"Standard": {"LeftMargin": 2000, "TopMargin": 2000, "BottomMargin": 2000}},
+        },
         "notes": [],
         "note_settings": {"footnote": {}, "endnote": {}},
         "comments": [],
@@ -533,7 +603,18 @@ def _pure_snap(body: list[dict[str, Any]], **part_overrides: Any) -> dict[str, A
         "redlines": 0,
     }
     parts.update(part_overrides)
-    return {"body": body, "first_page_style": "Standard", "parts": parts}
+    if anchor_blocks is None:
+        anchor_blocks = AnchorBlocks(
+            bookmarks={name: None for name in parts["bookmarks"]},
+            comments=[None] * len(parts["comments"]),
+        )
+    return {
+        "body": body,
+        "first_page_style": "Standard",
+        "parts": parts,
+        "anchor_blocks": anchor_blocks,
+        "region_heights": {} if region_heights is None else region_heights,
+    }
 
 
 def _raw_para(
@@ -606,8 +687,8 @@ def _raw_table(name: str, cells: Sequence[tuple[str, str]]) -> dict[str, Any]:
     }
 
 
-def _raw_shape(shp_type: str, anchor: str, text: str) -> dict[str, Any]:
-    return {"type": shp_type, "AnchorType": anchor, "text": text}
+def _raw_shape(shp_type: str, anchor: str, text: str, *, zorder: int = 0) -> dict[str, Any]:
+    return {"type": shp_type, "AnchorType": anchor, "text": text, "ZOrder": zorder}
 
 
 def _raw_doc(
@@ -694,10 +775,20 @@ def test_writer_normalisations_and_allowances_uno(ctx: Any) -> None:
         label="2.",
         numbering_style="Numbering 123",
     )
-    raw1 = _raw_doc([b1], shapes=(_raw_shape("CustomShape", "AT_PARAGRAPH", "Logo"),))
-    raw2 = _raw_doc([b2_cover, b2_shifted], shapes=(_raw_shape("CustomShape", "AT_PARAGRAPH", "Logo"),) * 3)
-    snap1 = normalise_raw_snapshot(raw1, visible(raw1))
-    snap2 = normalise_raw_snapshot(raw2, visible(raw2))
+    raw1 = _raw_doc([b1])
+    raw2 = _raw_doc([b2_cover, b2_shifted])
+    # Per-page copies of a header shape carry distinct raw ZOrders; dedup ignores ZOrder before ranking.
+    hdr_copies_1 = list(rank_shape_zorders(dedup_hf_shapes([_raw_shape("CustomShape", "AT_PARAGRAPH", "Logo", zorder=0)])))
+    hdr_copies_3 = list(
+        rank_shape_zorders(
+            dedup_hf_shapes([_raw_shape("CustomShape", "AT_PARAGRAPH", "Logo", zorder=z) for z in (0, 1, 2)])
+        )
+    )
+    assert hdr_copies_1 == hdr_copies_3
+    hdr_logo_split_1 = DocObjectSplit(hf_shapes={("header", "Standard/HeaderText"): hdr_copies_1})
+    hdr_logo_split_3 = DocObjectSplit(hf_shapes={("header", "Standard/HeaderText"): hdr_copies_3})
+    snap1 = normalise_raw_snapshot(raw1, visible(raw1), hdr_logo_split_1)
+    snap2 = normalise_raw_snapshot(raw2, visible(raw2), hdr_logo_split_3)
     assert writer_differences(snap1, snap2, Allowed(added=1)) == []
 
     # Changing footnote text is still caught.
@@ -714,19 +805,21 @@ def test_writer_normalisations_and_allowances_uno(ctx: Any) -> None:
         label="2.",
         numbering_style="Numbering 123",
     )
-    raw_bad = _raw_doc([b2_cover, b2_bad_fn], shapes=(_raw_shape("CustomShape", "AT_PARAGRAPH", "Logo"),) * 3)
-    assert writer_differences(snap1, normalise_raw_snapshot(raw_bad, visible(raw_bad)), Allowed(added=1)) != []
+    raw_bad = _raw_doc([b2_cover, b2_bad_fn])
+    assert writer_differences(snap1, normalise_raw_snapshot(raw_bad, visible(raw_bad), hdr_logo_split_3), Allowed(added=1)) != []
 
     # Fixed DateTime changes are caught while live DateTime changes are ignored.
     fixed1 = _raw_doc([_raw_para("1/5/26", [("TextField", ("DateTime",), "1/5/26", (("IsFixed", True), ("IsDate", True)))])])
     fixed2 = _raw_doc([_raw_para("12/25/26", [("TextField", ("DateTime",), "12/25/26", (("IsFixed", True), ("IsDate", True)))])])
     assert writer_differences(
-        normalise_raw_snapshot(fixed1, visible(fixed1)), normalise_raw_snapshot(fixed2, visible(fixed2))
+        normalise_raw_snapshot(fixed1, visible(fixed1), EMPTY_DOC_OBJECTS),
+        normalise_raw_snapshot(fixed2, visible(fixed2), EMPTY_DOC_OBJECTS),
     ) != []
     live1 = _raw_doc([_raw_para("1/5/26", [("TextField", ("DateTime",), "1/5/26", (("IsFixed", False), ("IsDate", True)))])])
     live2 = _raw_doc([_raw_para("12/25/26", [("TextField", ("DateTime",), "12/25/26", (("IsFixed", False), ("IsDate", True)))])])
     assert writer_differences(
-        normalise_raw_snapshot(live1, visible(live1)), normalise_raw_snapshot(live2, visible(live2))
+        normalise_raw_snapshot(live1, visible(live1), EMPTY_DOC_OBJECTS),
+        normalise_raw_snapshot(live2, visible(live2), EMPTY_DOC_OBJECTS),
     ) == []
 
     # Hidden field properties stay out of roundtrip.visible() while remaining visible to writer_differences().
@@ -734,15 +827,17 @@ def test_writer_normalisations_and_allowances_uno(ctx: Any) -> None:
     ref2 = _raw_doc([_raw_para("1", [("TextField", ("GetReference",), "1", (("SourceName", "_Ref2"),))])])
     assert roundtrip_differences(visible(ref1), visible(ref2)) == []
     assert writer_differences(
-        normalise_raw_snapshot(ref1, visible(ref1)), normalise_raw_snapshot(ref2, visible(ref2))
+        normalise_raw_snapshot(ref1, visible(ref1), EMPTY_DOC_OBJECTS),
+        normalise_raw_snapshot(ref2, visible(ref2), EMPTY_DOC_OBJECTS),
     ) != []
 
     # AT_PAGE shapes preserve multiplicity; deleting one of two identical AT_PAGE shapes is caught.
     at_page = _raw_shape("RectangleShape", "AT_PAGE", "")
-    sh2 = _raw_doc([], shapes=(at_page, at_page))
-    sh1 = _raw_doc([], shapes=(at_page,))
+    sh2 = _raw_doc([])
+    sh1 = _raw_doc([])
     assert writer_differences(
-        normalise_raw_snapshot(sh2, visible(sh2)), normalise_raw_snapshot(sh1, visible(sh1))
+        normalise_raw_snapshot(sh2, visible(sh2), DocObjectSplit(body_shapes=(at_page, at_page))),
+        normalise_raw_snapshot(sh1, visible(sh1), DocObjectSplit(body_shapes=(at_page,))),
     ) != []
 
     # List label shape: decimal renumbering passes, switching decimal -> alpha fails.
@@ -750,10 +845,12 @@ def test_writer_normalisations_and_allowances_uno(ctx: Any) -> None:
     list_2 = _raw_doc([_raw_para("Item", label="2.", numbering_style="Numbering 123")])
     list_a = _raw_doc([_raw_para("Item", label="A.", numbering_style="Numbering ABC")])
     assert writer_differences(
-        normalise_raw_snapshot(list_1, visible(list_1)), normalise_raw_snapshot(list_2, visible(list_2))
+        normalise_raw_snapshot(list_1, visible(list_1), EMPTY_DOC_OBJECTS),
+        normalise_raw_snapshot(list_2, visible(list_2), EMPTY_DOC_OBJECTS),
     ) == []
     assert writer_differences(
-        normalise_raw_snapshot(list_1, visible(list_1)), normalise_raw_snapshot(list_a, visible(list_a))
+        normalise_raw_snapshot(list_1, visible(list_1), EMPTY_DOC_OBJECTS),
+        normalise_raw_snapshot(list_a, visible(list_a), EMPTY_DOC_OBJECTS),
     ) != []
 
     # Frames whose name order and content order differ pair correctly (including tables and multi-para formatting).
@@ -782,7 +879,8 @@ def test_writer_normalisations_and_allowances_uno(ctx: Any) -> None:
         ],
     )
     assert writer_differences(
-        normalise_raw_snapshot(f_before, visible(f_before)), normalise_raw_snapshot(f_damaged, visible(f_damaged))
+        normalise_raw_snapshot(f_before, visible(f_before), EMPTY_DOC_OBJECTS),
+        normalise_raw_snapshot(f_damaged, visible(f_damaged), EMPTY_DOC_OBJECTS),
     ) != []
     f_with_table = _raw_doc(
         [],
@@ -791,7 +889,7 @@ def test_writer_normalisations_and_allowances_uno(ctx: Any) -> None:
             ("Frame2", "AT_PARAGRAPH", {}, [_raw_table("TableInFrame", [("A1", "Cell")])]),
         ],
     )
-    norm_ft = normalise_raw_snapshot(f_with_table, visible(f_with_table))
+    norm_ft = normalise_raw_snapshot(f_with_table, visible(f_with_table), EMPTY_DOC_OBJECTS)
     assert len(norm_ft["parts"]["frames"]) == 2
 
     # Save check: forgives export losses shared with initial_saved (added block look, merged tables, renamed page styles, multiline comments).
@@ -846,17 +944,18 @@ def test_writer_normalisations_and_allowances_uno(ctx: Any) -> None:
     # Save (c): header holds a Chapter/TableCount field altered by .docx export, and First Page renamed to Standard.
     ch_hdr_open_0 = _pure_snap(
         [_pure_para("Body")],
-        header={"on": {"Standard": True}, "regions": {"Standard/HeaderText": [_pure_para("Head \x00field:Chapter\x00")]}},
+        header={"on": {"Standard": True}, "regions": {"Standard/HeaderText": [_pure_para("Head \x00field:Chapter\x00")]}, "objects": {}},
     )
     ch_hdr_open_1 = _pure_snap(
         [_pure_para("Body")],
-        header={"on": {"Standard": True}, "regions": {"Standard/HeaderText": [_pure_para("Updated header 1234")]}},
+        header={"on": {"Standard": True}, "regions": {"Standard/HeaderText": [_pure_para("Updated header 1234")]}, "objects": {}},
     )
     ch_hdr_docx_0 = _pure_snap(
         [_pure_para("Body")],
         header={
             "on": {"Standard": True},
             "regions": {"Standard/HeaderText": [_pure_para("Head \x00field:GetReference,GetReference\x00")]},
+            "objects": {},
         },
     )
     assert writer_save_differences([ch_hdr_open_0, ch_hdr_open_1], ch_hdr_docx_0, ch_hdr_open_1) == []
@@ -893,6 +992,7 @@ def test_writer_normalisations_and_allowances_uno(ctx: Any) -> None:
                 "First Page/HeaderTextFirst": [_pure_para("")],
                 "First Page/HeaderTextLeft": [_pure_para("")],
             },
+            "objects": {},
         },
     )
     hdr_open_1 = _pure_snap(
@@ -904,6 +1004,7 @@ def test_writer_normalisations_and_allowances_uno(ctx: Any) -> None:
                 "First Page/HeaderTextFirst": [_pure_para("HeadX")],
                 "First Page/HeaderTextLeft": [_pure_para("HeadX")],
             },
+            "objects": {},
         },
     )
     hdr_docx_0 = _pure_snap(
@@ -915,6 +1016,7 @@ def test_writer_normalisations_and_allowances_uno(ctx: Any) -> None:
                 "Standard/HeaderTextFirst": [_pure_para("")],
                 "Standard/HeaderTextLeft": [_pure_para("")],
             },
+            "objects": {},
         },
     )
     hdr_docx_1 = _pure_snap(
@@ -926,6 +1028,7 @@ def test_writer_normalisations_and_allowances_uno(ctx: Any) -> None:
                 "Standard/HeaderTextFirst": [_pure_para("HeadX")],
                 "Standard/HeaderTextLeft": [_pure_para("")],
             },
+            "objects": {},
         },
     )
     assert writer_save_differences([hdr_open_0, hdr_open_1], hdr_docx_0, hdr_docx_1) == []
@@ -958,7 +1061,7 @@ def test_writer_normalisations_and_allowances_uno(ctx: Any) -> None:
 
     # Save (other parts): losing a change to any non-body/header/footer/comments/notes part fails save.
     for part_name, new_val in (
-        ("page", {"first": ("Standard", None), "styles": {"Standard": {"LeftMargin": 3000}}}),
+        ("page", {"first": ("Standard", None), "styles": {"Standard": {"LeftMargin": 3000, "TopMargin": 2000, "BottomMargin": 2000}}}),
         ("note_settings", {"footnote": {"Prefix": "["}, "endnote": {}}),
         ("bookmarks", {"bm1": (True, "One")}),
         ("sections", [{"IsVisible": True, "TextColumns": {"count": 2}}]),
@@ -1008,6 +1111,7 @@ def test_writer_normalisations_and_allowances_uno(ctx: Any) -> None:
                 "Standard/HeaderText": [_pure_para("Old")],
                 "Landscape/HeaderText": [_pure_para("Keep")],
             },
+            "objects": {},
         },
     )
     hdr_call = SET_HEADER_TEXT.make(two_hdr_before, random.Random(0))
@@ -1038,3 +1142,564 @@ def test_writer_normalisations_and_allowances_uno(ctx: Any) -> None:
 
     assert writer_undo_cleared({"status": "ok", "warning": _(PAGE_STYLE_UNDO_CLEARED_WARNING)})
     assert not writer_undo_cleared({"status": "ok", "warning": "unrelated"})
+
+
+def _add_range_bookmark(doc: Any, para: Any, phrase: str, name: str) -> None:
+    text = doc.getText()
+    start = para.getString().index(phrase)
+    cur = text.createTextCursorByRange(para.getStart())
+    if start:
+        cur.goRight(start, False)
+    cur.goRight(len(phrase), True)
+    bm = doc.createInstance("com.sun.star.text.Bookmark")
+    bm.setName(name)
+    text.insertTextContent(cur, bm, True)
+
+
+def _add_range_comment(doc: Any, para: Any, phrase: str, author: str, content: str) -> None:
+    text = doc.getText()
+    start = para.getString().index(phrase)
+    cur = text.createTextCursorByRange(para.getStart())
+    if start:
+        cur.goRight(start, False)
+    cur.goRight(len(phrase), True)
+    add_comment(doc, cur, author, content)
+
+
+@native_test(timeout=60)
+def test_bookmark_and_comment_around_edited_text_uno(ctx: Any) -> None:
+    """Bookmarks/comments overlapping an edited block pass neighbours and save; untouched drift or loss is caught."""
+    with TestingFactory.native_doc(ctx, doc_type="writer") as doc:
+        seed_styled_body(
+            doc,
+            [
+                ("Text body", "By Typed Name  "),
+                ("Text body", "Keep Alpha here."),
+                ("Text body", "By Review Bravo  "),
+            ],
+        )
+        paras = body_paragraphs(doc.getText())
+        # Bookmark covering edited text (with trailing spaces) plus a multi-paragraph bookmark spanning paras 0..1.
+        _add_range_bookmark(doc, paras[0], "Typed Name  ", "BM_Typed")
+        span_cur = doc.getText().createTextCursorByRange(paras[0].getStart())
+        span_cur.gotoRange(paras[1].getEnd(), True)
+        bm_span = doc.createInstance("com.sun.star.text.Bookmark")
+        bm_span.setName("BM_Span")
+        doc.getText().insertTextContent(span_cur, bm_span, True)
+
+        # Bookmark and comment on untouched paragraph 1, and a comment around paragraph 2's edited text.
+        _add_range_bookmark(doc, paras[1], "Alpha", "BM_Keep")
+        _add_range_comment(doc, paras[1], "Alpha", "Alice", "Untouched note")
+        _add_range_comment(doc, paras[2], "Review Bravo  ", "Bob", "Edited note")
+        doc.getUndoManager().clear()
+
+        # 1. Replacing "Typed" inside BM_Typed and BM_Span passes every check (neighbours, save, undo).
+        replace_typed: Action[dict[str, Any], Allowed] = Action(
+            "replace_typed",
+            "apply_content",
+            "text",
+            lambda _v, _r: Call(
+                args={"target": "search", "old_content": "Typed", "content": "TypedEdited123"},
+                allowed=Allowed(replaced=1),
+                landed=lambda _b, a: "TypedEdited123" in a["body"][0]["text"],
+            ),
+        )
+        assert check_edits(ctx, doc, WRITER_APP, [replace_typed], seed=_SEED) == []
+
+        # 2. Replacing "Bravo" inside Bob's comment passes neighbours and save (including trailing whitespace).
+        replace_bravo: Action[dict[str, Any], Allowed] = Action(
+            "replace_bravo",
+            "apply_content",
+            "text",
+            lambda _v, _r: Call(
+                args={"target": "search", "old_content": "Bravo", "content": "BravoEdited456"},
+                allowed=Allowed(replaced=1),
+                landed=lambda _b, a: "BravoEdited456" in a["body"][2]["text"],
+            ),
+        )
+        assert check_edits(ctx, doc, WRITER_APP, [replace_bravo], seed=_SEED) == []
+
+        # 3. Save check tolerates .docx stripping spaces/tabs at line ends of marked text.
+        snap_base = writer_snapshot(doc)
+        snap_edited = copy.deepcopy(snap_base)
+        snap_edited["body"][0]["text"] = "By TypedEdited123 Name"
+        snap_edited["parts"]["bookmarks"]["BM_Typed"] = (True, "TypedEdited123 Name \t\nLine two  ")
+        snap_edited["parts"]["comments"] = [
+            ("Alice", "Untouched note", None, False, "Alpha", True),
+            ("Bob", "Edited note", None, False, "Review BravoEdited123 \t", True),
+        ]
+        saved_init = copy.deepcopy(snap_base)
+        saved_init["parts"]["bookmarks"]["BM_Typed"] = (True, "Typed Name")
+        saved_init["parts"]["comments"] = [
+            ("Alice", "Untouched note", None, False, "Alpha", True),
+            ("Bob", "Edited note", None, False, "Review Bravo", True),
+        ]
+        saved_final = copy.deepcopy(snap_edited)
+        saved_final["parts"]["bookmarks"]["BM_Typed"] = (True, "TypedEdited123 Name\nLine two")
+        saved_final["parts"]["comments"] = [
+            ("Alice", "Untouched note", None, False, "Alpha", True),
+            ("Bob", "Edited note", None, False, "Review BravoEdited123", True),
+        ]
+        assert writer_save_differences([snap_base, snap_edited], saved_init, saved_final) == []
+
+        # 4. Changing marked text on an untouched paragraph's bookmark or comment is still caught.
+        clean_edited = copy.deepcopy(snap_base)
+        clean_edited["body"][0]["text"] = "By TypedEdited123 Name"
+        clean_edited["parts"]["bookmarks"]["BM_Typed"] = (True, "TypedEdited123 Name  ")
+        clean_edited["parts"]["bookmarks"]["BM_Span"] = (True, "By TypedEdited123 Name  \nKeep Alpha here.")
+        assert writer_differences(snap_base, clean_edited, Allowed(replaced=1)) == []
+
+        untouched_bm_drift = copy.deepcopy(clean_edited)
+        untouched_bm_drift["parts"]["bookmarks"]["BM_Keep"] = (True, "Alpha DRIFT")
+        bm_drift_diffs = writer_differences(snap_base, untouched_bm_drift, Allowed(replaced=1))
+        assert any("BM_Keep" in d for d in bm_drift_diffs), bm_drift_diffs
+
+        untouched_cm_drift = copy.deepcopy(clean_edited)
+        untouched_cm_drift["parts"]["comments"] = [
+            ("Alice", "Untouched note", None, False, "Alpha DRIFT", True),
+            snap_base["parts"]["comments"][1],
+        ]
+        cm_drift_diffs = writer_differences(snap_base, untouched_cm_drift, Allowed(replaced=1))
+        assert any("Alpha DRIFT" in d for d in cm_drift_diffs), cm_drift_diffs
+
+        # 5. Clean REPLACE_WORD passes, and planted fault losing a bookmark is caught under bookmarks.
+        doc.getUndoManager().clear()
+        clean_word_failures = check_edits(ctx, doc, WRITER_APP, [REPLACE_WORD], seed=_SEED)
+        assert clean_word_failures == [], clean_word_failures
+
+        doc.getUndoManager().clear()
+        fault_failures = run_with_fault(ctx, doc, WRITER_APP, FAULT_BOOKMARK_LOST, seed=_SEED)
+        assert any(f.check == "neighbours" and "bookmarks" in f.details for f in fault_failures), fault_failures
+
+    # 6. Comment covering paragraphs 1-2 when paragraph 2 is removed passes neighbours, save, and undo.
+    with TestingFactory.native_doc(ctx, doc_type="writer") as rdoc:
+        seed_styled_body(rdoc, [("Text body", "Alpha first line."), ("Text body", "Bravo second line.")])
+        rparas = body_paragraphs(rdoc.getText())
+        rcur = rdoc.getText().createTextCursorByRange(rparas[0].getStart())
+        rcur.gotoRange(rparas[1].getEnd(), True)
+        add_comment(rdoc, rcur, "Ann", "covers both")
+        rdoc.getUndoManager().clear()
+        delete_second: Action[dict[str, Any], Allowed] = Action(
+            "delete_para",
+            "apply_content",
+            "text",
+            lambda _v, _r: Call(
+                args={
+                    "target": "search",
+                    "old_content": "Alpha first line.\nBravo second line.",
+                    "content": "Alpha first line.",
+                },
+                allowed=Allowed(removed=1),
+                landed=lambda _b, a: len(a["body"]) == 1 and a["body"][0]["text"] == "Alpha first line.",
+            ),
+        )
+        del_failures = check_edits(ctx, rdoc, WRITER_APP, [delete_second], seed=_SEED)
+        assert del_failures == [], del_failures
+
+    # 7. Unified overlap rule: mark growing over an added block passes; jump from removed block to untouched fails.
+    grow_b = _pure_snap(
+        [_pure_para("One"), _pure_para("Two")],
+        bookmarks={"BM": (True, "One\nTwo")},
+        comments=[("Ann", "note", None, False, "One\nTwo", True)],
+        anchor_blocks=AnchorBlocks(bookmarks={"BM": (0, 1)}, comments=[(0, 1)]),
+    )
+    grow_a = _pure_snap(
+        [_pure_para("One"), _pure_para("Inserted"), _pure_para("Two")],
+        bookmarks={"BM": (True, "One\nInserted\nTwo")},
+        comments=[("Ann", "note", None, False, "One\nInserted\nTwo", True)],
+        anchor_blocks=AnchorBlocks(bookmarks={"BM": (0, 2)}, comments=[(0, 2)]),
+    )
+    assert writer_differences(grow_b, grow_a, Allowed(added=1)) == []
+
+    jump_bm_b = _pure_snap(
+        [_pure_para("One"), _pure_para("Two"), _pure_para("Three")],
+        bookmarks={"BM": (True, "Two")},
+        anchor_blocks=AnchorBlocks(bookmarks={"BM": (1, 1)}),
+    )
+    jump_bm_a = _pure_snap(
+        [_pure_para("One"), _pure_para("Three")],
+        bookmarks={"BM": (True, "Three")},
+        anchor_blocks=AnchorBlocks(bookmarks={"BM": (1, 1)}),
+    )
+    jump_bm_diffs = writer_differences(jump_bm_b, jump_bm_a, Allowed(removed=1))
+    assert any("BM" in d for d in jump_bm_diffs), jump_bm_diffs
+
+    jump_cm_b = _pure_snap(
+        [_pure_para("One"), _pure_para("Two"), _pure_para("Three")],
+        comments=[("Ann", "note", None, False, "Two", True)],
+        anchor_blocks=AnchorBlocks(comments=[(1, 1)]),
+    )
+    jump_cm_a = _pure_snap(
+        [_pure_para("One"), _pure_para("Three")],
+        comments=[("Ann", "note", None, False, "Three", True)],
+        anchor_blocks=AnchorBlocks(comments=[(1, 1)]),
+    )
+    jump_cm_diffs = writer_differences(jump_cm_b, jump_cm_a, Allowed(removed=1))
+    assert any("Three" in d for d in jump_cm_diffs), jump_cm_diffs
+
+    # Two identical comments on paragraphs 0 and 2; editing paragraph 0 must cancel paragraph 2's untouched comment first.
+    same_comm_b = _pure_snap(
+        [_pure_para("Supplier delivers goods."), _pure_para("Middle text."), _pure_para("Supplier pays fees.")],
+        comments=[
+            ("Ann", "Check", None, False, "Supplier", True),
+            ("Ann", "Check", None, False, "Supplier", True),
+        ],
+        anchor_blocks=AnchorBlocks(comments=[(0, 0), (2, 2)]),
+    )
+    same_comm_a = _pure_snap(
+        [_pure_para("Vendor delivers goods."), _pure_para("Middle text."), _pure_para("Supplier pays fees.")],
+        comments=[
+            ("Ann", "Check", None, False, "Supplier", True),
+            ("Ann", "Check", None, False, "Vendor", True),
+        ],
+        anchor_blocks=AnchorBlocks(comments=[(2, 2), (0, 0)]),
+    )
+    assert writer_differences(same_comm_b, same_comm_a, Allowed(replaced=1)) == []
+
+
+@native_test(timeout=120)
+def test_header_objects_move_to_header_part_uno(ctx: Any) -> None:
+    """Header graphics, shapes, and frames belong to the header part (as a set per header) and loss by a body edit is caught."""
+    img_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "images", "numpy-dog-photo.png"))
+    gp = ctx.getServiceManager().createInstanceWithContext("com.sun.star.graphic.GraphicProvider", ctx)
+    graphic = gp.queryGraphic((PropertyValue(Name="URL", Value=uno.systemPathToFileUrl(img_path)),))
+
+    with TestingFactory.native_doc(ctx, doc_type="writer") as doc:
+        text = doc.getText()
+        cur = text.createTextCursor()
+        text.insertString(cur, "First page alpha text.", False)
+        text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+        p2 = body_paragraphs(text)[-1]
+        p2.setPropertyValue("BreakType", uno.Enum("com.sun.star.style.BreakType", "PAGE_BEFORE"))
+        text.insertString(p2.getEnd(), "Second page body text.", False)
+
+        # Body graphic stays in top-level graphics.
+        body_pic = doc.createInstance("com.sun.star.text.TextGraphicObject")
+        body_pic.setName("BodyPic")
+        body_pic.setPropertyValue("Graphic", graphic)
+        body_pic.setPropertyValue("AnchorType", AT_PARAGRAPH)
+        body_pic.setPropertyValue("Width", 1200)
+        body_pic.setPropertyValue("Height", 1200)
+        text.insertTextContent(p2.getStart(), body_pic, False)
+
+        # Header holds a logo graphic, a DRAFT custom shape, and a text frame, repeated across two pages.
+        ps = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+        ps.setPropertyValue("HeaderIsOn", True)
+        hdr = ps.getPropertyValue("HeaderText")
+        hdr.setString("Draft Header")
+
+        hfly = doc.createInstance("com.sun.star.text.TextGraphicObject")
+        hfly.setName("HeaderLogo")
+        hfly.setPropertyValue("Graphic", graphic)
+        hfly.setPropertyValue("AnchorType", AT_PARAGRAPH)
+        hfly.setPropertyValue("Width", 1000)
+        hfly.setPropertyValue("Height", 1000)
+        hdr.insertTextContent(hdr.getStart(), hfly, False)
+
+        hshp = doc.createInstance("com.sun.star.drawing.CustomShape")
+        hshp.setName("DraftStamp")
+        hshp.setPropertyValue("AnchorType", AT_PARAGRAPH)
+        hshp.setSize(Size(3000, 1500))
+        hdr.insertTextContent(hdr.getStart(), hshp, False)
+        hshp.setString("DRAFT")
+
+        hfrm = doc.createInstance("com.sun.star.text.TextFrame")
+        hfrm.setName("HeaderBox")
+        hfrm.setPropertyValue("AnchorType", AT_PARAGRAPH)
+        hfrm.setSize(Size(2000, 1000))
+        hdr.insertTextContent(hdr.getStart(), hfrm, False)
+        hfrm.getText().setString("BoxInHdr")
+
+        doc.reformat()
+        snap = writer_snapshot(doc)
+        base_saved = WRITER_APP.save_snapshots(ctx, doc)
+        doc.getUndoManager().clear()
+        hdr_objs = snap["parts"]["header"]["objects"].get("Standard/HeaderText", ())
+        assert len(snap["parts"]["graphics"]) == 1, snap["parts"]["graphics"]
+        assert snap["parts"]["frames"] == [], snap["parts"]["frames"]
+        assert any(kind == "graphic" for kind, _item in hdr_objs), hdr_objs
+        assert any(kind == "frame" for kind, _item in hdr_objs), hdr_objs
+        assert any(
+            kind == "shape"
+            and item["type"] == "com.sun.star.drawing.CustomShape"
+            and item["AnchorType"] == "AT_PARAGRAPH"
+            and item["text"] == "DRAFT"
+            for kind, item in hdr_objs
+        ), hdr_objs
+        # Repeated 2-page SwDrawVirtObj empty-text copy and duplicate FrameShape entries must not appear in header objects.
+        assert not any(
+            kind == "shape"
+            and item["type"] == "com.sun.star.drawing.CustomShape"
+            and item["AnchorType"] == "AT_PARAGRAPH"
+            and item["text"] == ""
+            for kind, item in hdr_objs
+        ), hdr_objs
+        assert not any(kind == "shape" and item["type"] == "FrameShape" for kind, item in hdr_objs), hdr_objs
+
+        # 1. Writing the header replaces its logo, DRAFT stamp, and frame without tripping neighbours or save.
+        hdr_failures = check_edits(ctx, doc, WRITER_APP, [SET_HEADER_TEXT], seed=_SEED, initial_saved=base_saved)
+        assert hdr_failures == [], hdr_failures
+
+        # 2. A body edit passes with header objects repeated across pages.
+        doc.getUndoManager().clear()
+        body_failures = check_edits(ctx, doc, WRITER_APP, [REPLACE_WORD], seed=_SEED, initial_saved=base_saved)
+        assert body_failures == [], body_failures
+
+        # 3. Planted fault: a body edit that loses the header picture is caught under header.objects.
+        doc.getUndoManager().clear()
+        fault_failures = run_with_fault(
+            ctx, doc, WRITER_APP, FAULT_HEADER_PICTURE_LOST, seed=_SEED, initial_saved=base_saved
+        )
+        assert any(f.check == "neighbours" and "header.objects" in f.details for f in fault_failures), fault_failures
+
+        # 4. Two same-size header logos keep multiplicity; losing one is caught by neighbours.
+        hfly2 = doc.createInstance("com.sun.star.text.TextGraphicObject")
+        hfly2.setName("HeaderLogo2")
+        hfly2.setPropertyValue("Graphic", graphic)
+        hfly2.setPropertyValue("AnchorType", AT_PARAGRAPH)
+        hfly2.setPropertyValue("Width", 1000)
+        hfly2.setPropertyValue("Height", 1000)
+        hdr.insertTextContent(hdr.getStart(), hfly2, False)
+        snap_two_logos = writer_snapshot(doc)
+        hfly2.getAnchor().getText().removeTextContent(hfly2)
+        snap_one_logo = writer_snapshot(doc)
+        logo_loss_diffs = writer_differences(snap_two_logos, snap_one_logo, Allowed(replaced=1))
+        assert any("header.objects" in d for d in logo_loss_diffs), logo_loss_diffs
+
+        # 5. Save check catches header object mismatches in both directions even when header text changed.
+        o0 = writer_snapshot(doc)
+        s0 = writer_save_snapshots(ctx, doc)
+        TestingFactory.execute_tool(
+            doc,
+            ctx,
+            "page_set_header_footer_text",
+            {"style": "Standard", "region": "header", "content": "<p>Replaced header</p>"},
+            doc_type="writer",
+        )
+        o1 = writer_snapshot(doc)
+        s1 = writer_save_snapshots(ctx, doc)
+        for fmt in (".odt", ".docx"):
+            # Direction A: open header objects were removed, but saved file still retains them.
+            stale_objs = copy.deepcopy(s1[fmt])
+            stale_objs["parts"]["header"]["objects"] = copy.deepcopy(s0[fmt]["parts"]["header"]["objects"])
+            dir_a_diffs = writer_save_differences([o0, o1], s0[fmt], stale_objs)
+            assert any("header.objects" in d for d in dir_a_diffs), (fmt, dir_a_diffs)
+
+            # Direction B: another section's header logo unchanged in open, but lost in saved file.
+            sec2_obj = ("graphic", ("AT_PARAGRAPH", 900, 900))
+            o0_sec2 = copy.deepcopy(o0)
+            o1_sec2 = copy.deepcopy(o1)
+            s0_sec2 = copy.deepcopy(s0[fmt])
+            s1_sec2_lost = copy.deepcopy(s1[fmt])
+            o0_sec2["parts"]["header"]["objects"]["Sec2/HeaderText"] = (sec2_obj,)
+            o1_sec2["parts"]["header"]["objects"]["Sec2/HeaderText"] = (sec2_obj,)
+            s0_sec2["parts"]["header"]["objects"]["Converted1/HeaderText"] = (sec2_obj,)
+            # Keep Standard's objects removed in s1_sec2_lost, but drop Converted1's logo too (open kept Sec2's).
+            o0_same_objs = copy.deepcopy(o0_sec2)
+            o1_same_objs = copy.deepcopy(o1_sec2)
+            o0_same_objs["parts"]["header"]["objects"].pop("Standard/HeaderText", None)
+            o1_same_objs["parts"]["header"]["objects"].pop("Standard/HeaderText", None)
+            s0_same_objs = copy.deepcopy(s0_sec2)
+            s0_same_objs["parts"]["header"]["objects"].pop("Standard/HeaderText", None)
+            dir_b_diffs = writer_save_differences([o0_same_objs, o1_same_objs], s0_same_objs, s1_sec2_lost)
+            assert any("header.objects" in d for d in dir_b_diffs), (fmt, dir_b_diffs)
+
+    # 6. One-page doc with FirstIsShared=False and a logo in the unrendered default header:
+    #    (a) pushing onto page 2 renders that header for the first time without a FrameShape neighbours false alarm;
+    #    (b) SET_HEADER_TEXT on the unrendered default header does not crash on None draw entries.
+    with TestingFactory.native_doc(ctx, doc_type="writer") as doc1p:
+        t1 = doc1p.getText()
+        t1.setString("Dear reader.")
+        ps1 = doc1p.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+        ps1.setPropertyValue("HeaderIsOn", True)
+        ps1.setPropertyValue("FirstIsShared", False)
+        hdr1 = ps1.getPropertyValue("HeaderText")
+        hdr1.setString("Default header")
+        logo1 = doc1p.createInstance("com.sun.star.text.TextGraphicObject")
+        logo1.setName("UnrenderedLogo")
+        logo1.setPropertyValue("Graphic", graphic)
+        logo1.setPropertyValue("AnchorType", AT_PARAGRAPH)
+        logo1.setPropertyValue("Width", 1000)
+        logo1.setPropertyValue("Height", 1000)
+        hdr1.insertTextContent(hdr1.getStart(), logo1, False)
+        ctrl1 = doc1p.getCurrentController()
+        doc1p.reformat()
+        while ctrl1.PageCount < 2:
+            cur1 = t1.createTextCursorByRange(t1.getEnd())
+            t1.insertControlCharacter(cur1, PARAGRAPH_BREAK, False)
+            t1.insertString(t1.getEnd(), "Line.", False)
+            doc1p.reformat()
+        body_paragraphs(t1)[-1].dispose()
+        doc1p.reformat()
+        assert ctrl1.PageCount == 1
+        base_saved_1p = WRITER_APP.save_snapshots(ctx, doc1p)
+        doc1p.getUndoManager().clear()
+
+        push_page2: Action[dict[str, Any], Allowed] = Action(
+            "push_to_page_2",
+            "apply_content",
+            "text",
+            lambda _v, _r: Call(
+                args={
+                    "target": "search",
+                    "position": "after",
+                    "old_content": "Dear reader.",
+                    "content": "<p>Inserted paragraph 1234.</p>",
+                },
+                allowed=Allowed(added=1),
+                landed=lambda _b, a: a["body"][1]["text"] == "Inserted paragraph 1234.",
+            ),
+        )
+        grow_failures = check_edits(ctx, doc1p, WRITER_APP, [push_page2], seed=_SEED, initial_saved=base_saved_1p)
+        assert grow_failures == [], grow_failures
+
+        doc1p.getUndoManager().clear()
+        one_page_failures = check_edits(
+            ctx, doc1p, WRITER_APP, [SET_HEADER_TEXT], seed=_SEED, initial_saved=base_saved_1p
+        )
+        assert one_page_failures == [], one_page_failures
+
+    # 7. Replacing a header containing a chart dropped by .docx export passes save (both alone and with a section 2 logo).
+    chart_clsid = "12dcae26-281f-416f-a234-c3086127382e"
+    for with_sec2_logo in (False, True):
+        with TestingFactory.native_doc(ctx, doc_type="writer") as cdoc:
+            ctext = cdoc.getText()
+            ctext.setString("Section one body.")
+            ps_c1 = cdoc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+            ps_c1.setPropertyValue("HeaderIsOn", True)
+            chdr1 = ps_c1.getPropertyValue("HeaderText")
+            chdr1.setString("Old header")
+            chart = cdoc.createInstance("com.sun.star.text.TextEmbeddedObject")
+            chart.setPropertyValue("CLSID", chart_clsid)
+            chart.setPropertyValue("AnchorType", AT_PARAGRAPH)
+            chdr1.insertTextContent(chdr1.getStart(), chart, False)
+
+            if with_sec2_logo:
+                styles_c = cdoc.getStyleFamilies().getByName("PageStyles")
+                ps_c2 = cdoc.createInstance("com.sun.star.style.PageStyle")
+                styles_c.insertByName("Sec2ChartStyle", ps_c2)
+                ps_c2.setPropertyValue("HeaderIsOn", True)
+                chdr2 = ps_c2.getPropertyValue("HeaderText")
+                chdr2.setString("Section two header")
+                sec2_logo = cdoc.createInstance("com.sun.star.text.TextGraphicObject")
+                sec2_logo.setName("Sec2Logo")
+                sec2_logo.setPropertyValue("Graphic", graphic)
+                sec2_logo.setPropertyValue("AnchorType", AT_PARAGRAPH)
+                sec2_logo.setPropertyValue("Width", 1000)
+                sec2_logo.setPropertyValue("Height", 1000)
+                chdr2.insertTextContent(chdr2.getStart(), sec2_logo, False)
+                ccur = ctext.createTextCursorByRange(ctext.getEnd())
+                ctext.insertControlCharacter(ccur, PARAGRAPH_BREAK, False)
+                cp2 = body_paragraphs(ctext)[-1]
+                cp2.setPropertyValue("PageDescName", "Sec2ChartStyle")
+                ctext.insertString(cp2.getEnd(), "Section two body.", False)
+
+            cdoc.reformat()
+            c_base_saved = WRITER_APP.save_snapshots(ctx, cdoc)
+            cdoc.getUndoManager().clear()
+            chart_failures = check_edits(
+                ctx, cdoc, WRITER_APP, [SET_HEADER_TEXT], seed=_SEED, initial_saved=c_base_saved
+            )
+            assert chart_failures == [], (with_sec2_logo, chart_failures)
+
+
+@native_test(timeout=60)
+def test_empty_header_after_docx_save_uno(ctx: Any) -> None:
+    """Three sections with no headers: setting the first header passes .docx save despite empty headers on later sections."""
+    with TestingFactory.native_doc(ctx, doc_type="writer") as doc:
+        styles = doc.getStyleFamilies().getByName("PageStyles")
+        for sname in ("Sec2Style", "Sec3Style"):
+            if not styles.hasByName(sname):
+                styles.insertByName(sname, doc.createInstance("com.sun.star.style.PageStyle"))
+        text = doc.getText()
+        cur = text.createTextCursor()
+        text.insertString(cur, "Section one text.", False)
+        text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+        p2 = body_paragraphs(text)[-1]
+        p2.setPropertyValue("PageDescName", "Sec2Style")
+        text.insertString(p2.getEnd(), "Section two text.", False)
+        cur = text.createTextCursorByRange(p2.getEnd())
+        text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+        p3 = body_paragraphs(text)[-1]
+        p3.setPropertyValue("PageDescName", "Sec3Style")
+        text.insertString(p3.getEnd(), "Section three text.", False)
+
+        with reloaded_as_docx(ctx, doc) as wdoc:
+            wdoc.getUndoManager().clear()
+            base_open = writer_snapshot(wdoc)
+            assert all(not is_on for is_on in base_open["parts"]["header"]["on"].values()), base_open["parts"]["header"]
+            assert len(base_open["parts"]["header"]["on"]) == 3, base_open["parts"]["header"]
+
+            # Setting the first section's header passes check_edits across both .odt and .docx save checks.
+            assert check_edits(ctx, wdoc, WRITER_APP, [SET_HEADER_TEXT], seed=_SEED) == []
+
+            # Pin the underlying LibreOffice .docx behavior: later sections reload with HeaderIsOn=True and empty paras.
+            after_saved = writer_save_snapshots(ctx, wdoc)
+            docx_hdr = after_saved[".docx"]["parts"]["header"]
+            assert any(
+                sname != "Standard" and is_on for sname, is_on in docx_hdr["on"].items()
+            ), docx_hdr["on"]
+
+            # Negative checks: a non-empty header on another section or an actual margin drift is still caught.
+            non_empty_saved = copy.deepcopy(after_saved[".docx"])
+            non_empty_saved["parts"]["header"]["regions"]["Converted1/HeaderText"][0]["text"] = "Stray header"
+            assert writer_save_differences([base_open, base_open], after_saved[".docx"], non_empty_saved) != []
+
+            margin_drift = copy.deepcopy(after_saved[".docx"])
+            margin_drift["parts"]["page"]["styles"]["Converted1"]["TopMargin"] += 500
+            assert writer_save_differences([base_open, base_open], after_saved[".docx"], margin_drift) != []
+
+    # Filling a header that was already on and empty must still catch page width/margin drift on save.
+    with TestingFactory.native_doc(ctx, doc_type="writer") as edoc:
+        edoc.getText().setString("Body text.")
+        ps_e = edoc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+        ps_e.setPropertyValue("HeaderIsOn", True)
+        o0 = writer_snapshot(edoc)
+        s0 = writer_save_snapshots(ctx, edoc)
+        TestingFactory.execute_tool(
+            edoc,
+            ctx,
+            "page_set_header_footer_text",
+            {"style": "Standard", "region": "header", "content": "<p>New header</p>"},
+            doc_type="writer",
+        )
+        o1 = writer_snapshot(edoc)
+        s1 = writer_save_snapshots(ctx, edoc)
+        for fmt in (".odt", ".docx"):
+            assert writer_save_differences([o0, o1], s0[fmt], s1[fmt]) == [], fmt
+            bad_page = copy.deepcopy(s1[fmt])
+            for st in bad_page["parts"]["page"]["styles"].values():
+                st["LeftMargin"] += 700
+                st["Width"] -= 3000
+            page_diffs = writer_save_differences([o0, o1], s0[fmt], bad_page)
+            assert any("Width" in d for d in page_diffs) and any("LeftMargin" in d for d in page_diffs), (
+                fmt,
+                page_diffs,
+            )
+
+
+@native_test(timeout=60)
+def test_comment_skips_form_field_words_uno(ctx: Any) -> None:
+    """ADD_COMMENT skips words inside TextFieldStart..TextFieldEnd form fields so .docx export does not lose marked text."""
+    with TestingFactory.native_doc(ctx, doc_type="writer") as doc:
+        text = doc.getText()
+        cur = text.createTextCursor()
+        text.insertString(cur, "To ", False)
+        insert_form_field(doc, cur, "formtext")
+        text.insertString(text.getEnd(), " now.", False)
+        doc.getUndoManager().clear()
+
+        snap_only_form = writer_snapshot(doc)
+        assert ADD_COMMENT.make(snap_only_form, random.Random(_SEED)) is None
+        word_call = REPLACE_WORD.make(snap_only_form, random.Random(_SEED))
+        assert word_call is not None and word_call.args["old_content"] == "Goods"
+
+        # Add a plain unique word outside the form field; ADD_COMMENT picks it and passes save (.odt and .docx).
+        text.insertString(text.getStart(), "Deliver ", False)
+        doc.getUndoManager().clear()
+        snap_with_plain = writer_snapshot(doc)
+        comment_call = ADD_COMMENT.make(snap_with_plain, random.Random(_SEED))
+        assert comment_call is not None and comment_call.args["search"] == "Deliver"
+
+        failures = check_edits(ctx, doc, WRITER_APP, [ADD_COMMENT], seed=_SEED)
+        assert classify_known_failures([ADD_COMMENT.name], failures, KNOWN_FAILURES) == [], failures

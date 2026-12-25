@@ -801,12 +801,15 @@ def _apply_shape_properties(shape: Any, kwargs: dict[str, Any]) -> list[str]:
     if kwargs.get("line_width") is not None and hasattr(shape, "LineWidth"):
         _try(failed_props, "line_width", lambda: shape.setPropertyValue("LineWidth", int(kwargs["line_width"])))
 
-    # Line Style (explicit line_style wins over implicit SOLID from line_color / line_width)
+    # Line Style (explicit line_style always applies; line_color / line_width only
+    # turn an outline on when LineStyle is NONE so DASH outlines stay dashed).
     explicit_line_style = kwargs.get("line_style")
     if (explicit_line_style is not None or kwargs.get("line_color") not in (None, "") or kwargs.get("line_width") is not None) and hasattr(shape, "LineStyle"):
         target_line_style = "NONE" if str(explicit_line_style or "solid").lower() == "none" else "SOLID"
 
         def _apply_line_style() -> None:
+            if explicit_line_style is None and shape.getPropertyValue("LineStyle") != _drawing_enum("LineStyle", "NONE"):
+                return
             shape.setPropertyValue("LineStyle", _drawing_enum("LineStyle", target_line_style))
 
         _try(failed_props, "line_style", _apply_line_style)
@@ -1042,8 +1045,9 @@ class UpsertShape(_AnyDocumentShapeTool):
                 "enum": ["solid", "none"],
                 "description": (
                     "Outline style: sets UNO LineStyle ('solid' or 'none'). 'none' sets LineStyle=NONE to remove the "
-                    "stroke/outline even when line_color or line_width is passed (which otherwise imply 'solid'; "
-                    "those properties may still be stored on the shape, but no outline is drawn). "
+                    "stroke/outline even when line_color or line_width is passed (those properties may still be stored "
+                    "on the shape, but no outline is drawn). Without line_style, line_color and line_width turn on a "
+                    "solid outline only when the shape has none, leaving existing dashed outlines dashed. "
                     "Touching fill-only polygons can still show thin anti-aliasing seams in LibreOffice; "
                     "to close seams between adjacent faces, match line_color to fill_color with a thin line_width (e.g. 15-20)."
                 ),

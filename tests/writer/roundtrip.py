@@ -46,13 +46,12 @@ from __future__ import annotations
 import copy
 import functools
 import hashlib
-import html as html_mod
 import math
 import os
 import re
 import shutil
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any, Literal
@@ -61,11 +60,11 @@ import uno
 from com.sun.star.awt import Point, Size
 from com.sun.star.beans import UnknownPropertyException
 from com.sun.star.lang import Locale
-from com.sun.star.style import LineSpacing, TabStop
+from com.sun.star.style import DropCapFormat, LineSpacing, TabStop
 from com.sun.star.table import BorderLine, BorderLine2
 from com.sun.star.text import GraphicCrop
 from com.sun.star.uno import RuntimeException
-from com.sun.star.util import Date, DateTime, Duration
+from com.sun.star.util import Date, DateTime, DateTimeWithTimezone, DateWithTimezone, Duration, Time
 
 from plugin.app import get_tools
 from plugin.doc.text_helpers import normalize_linebreaks, read_visible_body
@@ -73,6 +72,7 @@ from plugin.framework.uno_context import enum_has_more
 from plugin.tests.testing_utils import TestingFactory, pinned_writer_tool_context
 from plugin.writer.page import REGION_PROPS, region_mirrors_shared
 from tests.writer.doc_builders import accept_all_changes, body_elements, body_paragraphs, reject_all_changes
+from tests.writer.html_blocks import block_span_for, replace_in_html_text
 
 RoundTripOp = Literal[
     "full", "search", "edit3", "range", "plain", "paragraph", "list", "span", "header", "footer"
@@ -144,6 +144,7 @@ _CHAR = (
     "CharKerning",
     "CharHidden",
     "CharEmphasis",
+    "CharShadowed",
 )
 _PARA_PLAIN = (
     "ParaStyleName",
@@ -287,6 +288,8 @@ _PAGE_STYLE_PROPS = (
     "NumberingType",
     "FollowStyle",
     "WritingMode",
+    "FootnoteHeight",
+    "RegisterParagraphStyle",
 )
 _TEXT_COLUMNS_PROPS = (
     "AutomaticDistance",
@@ -363,10 +366,8 @@ _SHAPE_PROPS = (
     "AnchorType",
     "AnchorPageNo",
     "HoriOrient",
-    "HoriOrientPosition",
     "HoriOrientRelation",
     "VertOrient",
-    "VertOrientPosition",
     "VertOrientRelation",
     "RotateAngle",
     "FillStyle",
@@ -380,6 +381,10 @@ _SHAPE_PROPS = (
     "Surround",
     "TextWrap",
     "Opaque",
+    "Visible",
+    "TextWordWrap",
+    "TextAutoGrowHeight",
+    "TextAutoGrowWidth",
     "LeftMargin",
     "RightMargin",
     "TopMargin",
@@ -392,16 +397,6 @@ _SHAPE_PROPS = (
     "SizeProtect",
 )
 _SHAPE_PROTECT_PROPS = frozenset({"MoveProtect", "SizeProtect"})
-# Properties absent on Writer's FrameShape (SwXFrame), which throws UnknownPropertyException for them.
-_DRAW_ONLY_SHAPE_PROPS = frozenset({
-    "RotateAngle",
-    "LineColor",
-    "LineTransparence",
-    "Hyperlink",
-    "MoveProtect",
-    "SizeProtect",
-})
-_FRAME_SHAPE_PROPS = tuple(p for p in _SHAPE_PROPS if p not in _DRAW_ONLY_SHAPE_PROPS)
 _SECTION_PROPS = (
     "IsVisible",
     "IsCurrentlyVisible",
@@ -440,56 +435,15 @@ _ENDNOTE_SETTINGS_PROPS = (
     "AnchorCharStyleName",
 )
 _NOTE_STYLE_PROPS = frozenset({"ParaStyleName", "PageStyleName", "CharStyleName", "AnchorCharStyleName"})
+_CHAR_BORDER_PROPS = ("CharTopBorder", "CharBottomBorder", "CharLeftBorder", "CharRightBorder")
+_PARA_BORDER_PROPS = ("TopBorder", "BottomBorder", "LeftBorder", "RightBorder")
+_RUN_ONLY_CHAR_PROPS = frozenset({"CharStyleName", "HyperLinkURL"})
+_CHAR_STYLE_PROPS = tuple(p for p in _CHAR if p not in _RUN_ONLY_CHAR_PROPS) + _CHAR_BORDER_PROPS
 _PARA_STYLE_PROPS = (
-    "CharFontName",
-    "CharHeight",
-    "CharWeight",
-    "CharPosture",
-    "CharColor",
-    "CharUnderline",
-    "CharStrikeout",
-    "CharBackColor",
-    "CharCaseMap",
-    "CharEscapement",
-    "CharEscapementHeight",
-    "CharKerning",
-    "CharHidden",
-    "CharEmphasis",
-    "ParaAdjust",
-    "ParaLeftMargin",
-    "ParaRightMargin",
-    "ParaFirstLineIndent",
-    "ParaTopMargin",
-    "ParaBottomMargin",
-    "ParaLineSpacing",
-    "ParaKeepTogether",
-    "ParaSplit",
-    "ParaOrphans",
-    "ParaWidows",
-    "ParaBackColor",
-    "NumberingStyleName",
-    "OutlineLevel",
-    "FollowStyle",
-    "IsAutoUpdate",
-    "WritingMode",
-    "BreakType",
-    "PageDescName",
-)
-_CHAR_STYLE_PROPS = (
-    "CharFontName",
-    "CharHeight",
-    "CharWeight",
-    "CharPosture",
-    "CharColor",
-    "CharUnderline",
-    "CharStrikeout",
-    "CharBackColor",
-    "CharCaseMap",
-    "CharEscapement",
-    "CharEscapementHeight",
-    "CharKerning",
-    "CharHidden",
-    "CharEmphasis",
+    _CHAR_STYLE_PROPS
+    + _PARA_STATEFUL
+    + _PARA_BORDER_PROPS
+    + ("DropCapFormat", "NumberingStyleName", "OutlineLevel", "FollowStyle", "IsAutoUpdate")
 )
 _FRAME_STYLE_PROPS = (
     "AnchorType",
@@ -557,9 +511,6 @@ _GUARD_CODES: dict[RoundTripOp, frozenset[str]] = {
     "span": _REPLACE_GUARDS | _REDLINE_GUARDS,
 }
 _TABLE = "com.sun.star.text.TextTable"
-_PDIV = "<!--Next 'div' was a 'text:p'.-->"
-_TAG_RE = re.compile(r"<!--.*?-->|<(/?)([A-Za-z][A-Za-z0-9]*)\b[^>]*?(/?)>", re.S)
-_VOID_TAGS = frozenset({"img", "br", "hr", "col", "meta", "input"})
 _WORD_RE = re.compile(r"[A-Za-z]{3,}")
 _ASCII_FOLD = str.maketrans({"\u201c": '"', "\u201d": '"', "\u2018": "'", "\u2019": "'", "\u2013": "-", "\u2014": "-", "\t": " "})
 
@@ -585,6 +536,8 @@ def _plain(value: Any) -> Any:
         return (value.Position, _plain(value.Alignment), _plain(value.FillChar))
     if isinstance(value, LineSpacing):
         return (value.Mode, value.Height)
+    if isinstance(value, DropCapFormat):
+        return (value.Lines, value.Count, value.Distance)
     if isinstance(value, BorderLine):
         return _border_line(value)
     if isinstance(value, GraphicCrop):
@@ -593,7 +546,11 @@ def _plain(value: Any) -> Any:
         return (value.Width, value.Height)
     if isinstance(value, Point):
         return (value.X, value.Y)
+    if isinstance(value, DateTimeWithTimezone):
+        dt = value.DateTimeInTZ
+        return (dt.Year, dt.Month, dt.Day, dt.Hours, dt.Minutes, dt.Seconds, dt.NanoSeconds, value.Timezone)
     if isinstance(value, DateTime):
+        # Canonicalize UTC DateTime to offset 0 so .odt reload (DateTimeWithTimezone(Timezone=0)) matches.
         return (
             value.Year,
             value.Month,
@@ -602,10 +559,15 @@ def _plain(value: Any) -> Any:
             value.Minutes,
             value.Seconds,
             value.NanoSeconds,
-            value.IsUTC,
+            0 if value.IsUTC else None,
         )
+    if isinstance(value, DateWithTimezone):
+        d = value.DateInTZ
+        return (d.Year, d.Month, d.Day, value.Timezone)
     if isinstance(value, Date):
         return (value.Year, value.Month, value.Day)
+    if isinstance(value, Time):
+        return (value.Hours, value.Minutes, value.Seconds, value.NanoSeconds, value.IsUTC)
     if isinstance(value, Duration):
         return (
             value.Negative,
@@ -652,6 +614,17 @@ def _text_columns(obj: Any) -> dict[str, Any] | None:
         "columns": tuple((c.Width, c.LeftMargin, c.RightMargin) for c in raw_cols),
         **{p: _get(cols, p) for p in _TEXT_COLUMNS_PROPS},
     }
+
+
+def _norm_orient_positions(props: dict[str, Any]) -> dict[str, Any]:
+    # Layout writes the computed offset back into SwFormatHoriOrient/SwFormatVertOrient when orientation is not NONE
+    # (SwToContentAnchoredObjectPosition::CalcPosition, sw/source/core/objectpositioning/tocntntanchoredobjectposition.cxx:1148),
+    # so an unrendered header fly reports 0 until a later page lays it out.
+    if props.get("HoriOrient") != 0:
+        props["HoriOrientPosition"] = None
+    if props.get("VertOrient") != 0:
+        props["VertOrientPosition"] = None
+    return props
 
 
 def _page_style_snapshot(style: Any) -> dict[str, Any]:
@@ -726,7 +699,7 @@ def _chart_snapshot(embedded_obj: Any) -> dict[str, Any] | None:
 
 
 def _comment_parent_key(
-    fld: Any, by_name: dict[str, Any], seen: frozenset[str] = frozenset()
+    fld: Any, by_name: Mapping[str, Any], seen: frozenset[str] = frozenset()
 ) -> Any:
     pname = _get(fld, "ParentName")
     if not pname:
@@ -737,6 +710,13 @@ def _comment_parent_key(
     if parent is None:
         return "<missing>"
     return (_get(parent, "Author"), _get(parent, "Content"), _comment_parent_key(parent, by_name, seen | {pname}))
+
+
+def comment_fields_by_name(fields: Sequence[Any]) -> dict[str, Any]:
+    """Map non-empty annotation ``Name`` values to their UNO field objects."""
+    return {
+        ann_name: fld for fld in fields if isinstance(ann_name := _get(fld, "Name"), str) and ann_name
+    }
 
 
 # Default pool style names returned as "" before lazy materialization
@@ -796,15 +776,24 @@ def _style_family_props(fam: Any, props: tuple[str, ...]) -> dict[str, dict[str,
         st = fam.getByName(name)
         vals = st.getPropertyValues(props)
         entry = {p: _plain(v) for p, v in zip(props, vals)}
+        # Drop synthetic default ruler stops (SvxTabAdjust::Default -> TabAlign_DEFAULT,
+        # editeng/source/items/paraitem.cxx:1040), whose positions shift on .docx reload.
+        if isinstance(entry.get("ParaTabStops"), tuple):
+            entry["ParaTabStops"] = tuple(t for t in entry["ParaTabStops"] if t[1] != "DEFAULT")
         entry["parent"] = st.getParentStyle()
         out[name] = entry
     return out
 
 
-def _numbering_styles_snapshot(fam: Any) -> dict[str, tuple[dict[str, Any], ...]]:
-    out: dict[str, tuple[dict[str, Any], ...]] = {}
+def _numbering_styles_snapshot(fam: Any) -> dict[str, tuple[dict[str, Any], ...] | None]:
+    out: dict[str, tuple[dict[str, Any], ...] | None] = {}
     for name in sorted(fam.getElementNames()):
         st = fam.getByName(name)
+        # Reading NumberingRules on an unmaterialized built-in style creates it in LibreOffice,
+        # pushing undo entries and clearing the redo stack.
+        if not st.getPropertyValue("IsPhysical"):
+            out[name] = None
+            continue
         rules = st.getPropertyValue("NumberingRules")
         levels: list[dict[str, Any]] = []
         if rules is not None:
@@ -1012,10 +1001,68 @@ def _elements(
     return body
 
 
-def _is_range_anchor(anchor: Any) -> bool:
+def is_range_anchor(anchor: Any) -> bool:
+    """True when *anchor* spans at least one character or non-collapsed range."""
     if anchor.getString():
         return True
     return not anchor.getText().createTextCursorByRange(anchor).isCollapsed()
+
+
+def comment_tuple(field: Any, by_name: Mapping[str, Any] | None = None) -> tuple[Any, Any, Any, bool, str, bool]:
+    """Snapshot tuple ``(author, content, parent_key, resolved, marked_text, is_range)`` for an annotation field."""
+    anchor = field.getAnchor()
+    return (
+        _get(field, "Author"),
+        _get(field, "Content"),
+        _comment_parent_key(field, {} if by_name is None else by_name),
+        bool(_get(field, "Resolved")),
+        anchor.getString(),
+        is_range_anchor(anchor),
+    )
+
+
+def shape_entry(shp: Any) -> dict[str, Any]:
+    """Snapshot one draw-page shape with raw ``ZOrder`` (call :func:`rank_shape_zorders` after dedup).
+
+    Writer's ``FrameShape`` is already snapshotted in ``frames``/``graphics``/``embedded``, so only
+    its type, anchor, text and stacking order are kept here.
+    """
+    shp_type = shp.getShapeType()
+    shp_text = shp.getString() if shp.supportsService("com.sun.star.drawing.Text") else ""
+    if shp_type == "FrameShape":
+        return {
+            "type": shp_type,
+            "AnchorType": _get(shp, "AnchorType"),
+            "text": shp_text,
+            "ZOrder": _get(shp, "ZOrder"),
+        }
+    size = shp.getSize()
+    info = shp.getPropertySetInfo()
+    present = tuple(p for p in _SHAPE_PROPS if info.hasPropertyByName(p))
+    sprops: dict[str, Any] = {p: None for p in _SHAPE_PROPS}
+    if present:
+        for p, v in zip(present, shp.getPropertyValues(present)):
+            sprops[p] = _plain(v)
+    return {
+        "type": shp_type,
+        "text": shp_text,
+        "size": (size.Width, size.Height),
+        "position": _plain(shp.getPosition()),
+        **sprops,
+    }
+
+
+def rank_shape_zorders(entries: Sequence[dict[str, Any]]) -> tuple[dict[str, Any], ...]:
+    """Replace raw draw-page ``ZOrder`` with 0..N-1 rank among non-``AS_CHARACTER`` shapes (``None`` for inline)."""
+    floating = [
+        (idx, entry.get("ZOrder"))
+        for idx, entry in enumerate(entries)
+        if entry.get("AnchorType") != "AS_CHARACTER" and isinstance(entry.get("ZOrder"), int)
+    ]
+    floating.sort(key=lambda pair: pair[1])
+    ranks = {idx: rank for rank, (idx, _z) in enumerate(floating)}
+    ranked = [{**entry, "ZOrder": ranks.get(idx)} for idx, entry in enumerate(entries)]
+    return tuple(sorted(ranked, key=repr))
 
 
 def _page_styles_and_regions(
@@ -1118,7 +1165,7 @@ def snapshot(doc: Any, *, include_direct: bool = False, wide: bool = True) -> di
     bm_coll = doc.getBookmarks()
     for name in bm_coll.getElementNames():
         anchor = bm_coll.getByName(name).getAnchor()
-        bookmarks[name] = (_is_range_anchor(anchor), anchor.getString())
+        bookmarks[name] = (is_range_anchor(anchor), anchor.getString())
 
     sections: dict[str, dict[str, Any]] = {}
     sec_coll = doc.getTextSections()
@@ -1133,7 +1180,7 @@ def snapshot(doc: Any, *, include_direct: bool = False, wide: bool = True) -> di
     frame_coll = doc.getTextFrames()
     for name in sorted(frame_coll.getElementNames()):
         frame = frame_coll.getByName(name)
-        fprops = {p: _get(frame, p) for p in _FRAME_PROPS}
+        fprops = _norm_orient_positions({p: _get(frame, p) for p in _FRAME_PROPS})
         frames.append((name, _get(frame, "AnchorType"), fprops, _elements(frame.getText(), lists, named_lists, include_direct)))
 
     graphics: list[tuple[str, Any, int, int, dict[str, Any]]] = []
@@ -1141,7 +1188,7 @@ def snapshot(doc: Any, *, include_direct: bool = False, wide: bool = True) -> di
     for name in sorted(gfx_coll.getElementNames()):
         g = gfx_coll.getByName(name)
         size = g.getSize()
-        gprops = {p: _get(g, p) for p in _GRAPHIC_PROPS}
+        gprops = _norm_orient_positions({p: _get(g, p) for p in _GRAPHIC_PROPS})
         gprops["graphic"] = _graphic_identity(g)
         graphics.append((name, _get(g, "AnchorType"), size.Width, size.Height, gprops))
 
@@ -1159,6 +1206,9 @@ def snapshot(doc: Any, *, include_direct: bool = False, wide: bool = True) -> di
     frame_names: set[str] = set()
     for idx in range(page.getCount()):
         shp = page.getByIndex(idx)
+        # SvxDrawPage::getByIndex (svx/source/unodraw/unopage.cxx:322) returns getUnoShape(), which can be empty.
+        if shp is None:
+            continue
         name = shp.getName()
         shp_type = shp.getShapeType()
         # A picture in a header can be listed once per page.
@@ -1166,26 +1216,8 @@ def snapshot(doc: Any, *, include_direct: bool = False, wide: bool = True) -> di
             if name in frame_names:
                 continue
             frame_names.add(name)
-        shp_text = shp.getString() if shp.supportsService("com.sun.star.drawing.Text") else ""
-        size = shp.getSize()
-        # SwXFrame::getPosition (sw/source/core/unocore/unoframe.cxx) raises on FrameShape;
-        # Writer frames expose placement through HoriOrientPosition / VertOrientPosition.
-        if shp_type == "FrameShape":
-            pos = None
-            sprops = {p: _get(shp, p) for p in _FRAME_SHAPE_PROPS}
-            for missing in _DRAW_ONLY_SHAPE_PROPS:
-                sprops[missing] = None
-        else:
-            pos = _plain(shp.getPosition())
-            sprops = {p: _plain(v) for p, v in zip(_SHAPE_PROPS, shp.getPropertyValues(_SHAPE_PROPS))}
-        shapes_list.append({
-            "type": shp_type,
-            "text": shp_text,
-            "size": (size.Width, size.Height),
-            "position": pos,
-            **sprops,
-        })
-    shapes = tuple(sorted(shapes_list, key=repr))
+        shapes_list.append(shape_entry(shp))
+    shapes = rank_shape_zorders(shapes_list)
 
     idx_coll = doc.getDocumentIndexes()
     indexes = tuple((idx_coll.getByIndex(i).getName(), idx_coll.getByIndex(i).getServiceName()) for i in range(idx_coll.getCount()))
@@ -1200,20 +1232,8 @@ def snapshot(doc: Any, *, include_direct: bool = False, wide: bool = True) -> di
             ann_fields.append(fld)
         else:
             fields.append((services, fld.getPresentation(False), _field_key_props(fld)))
-    ann_by_name: dict[str, Any] = {
-        ann_name: fld for fld in ann_fields if isinstance(ann_name := _get(fld, "Name"), str) and ann_name
-    }
-    comments: list[tuple[Any, Any, Any, bool, str, bool]] = []
-    for fld in ann_fields:
-        anchor = fld.getAnchor()
-        comments.append((
-            _get(fld, "Author"),
-            _get(fld, "Content"),
-            _comment_parent_key(fld, ann_by_name),
-            bool(_get(fld, "Resolved")),
-            anchor.getString(),
-            _is_range_anchor(anchor),
-        ))
+    ann_by_name = comment_fields_by_name(ann_fields)
+    comments = [comment_tuple(fld, ann_by_name) for fld in ann_fields]
 
     cur = doc.getText().createTextCursor()
     first_page_style = _get(cur, "PageStyleName")
@@ -1342,7 +1362,7 @@ def _visible_look(look: tuple[Any, ...], text: str) -> tuple[tuple[str, Any], ..
     if prop["CharEscapement"]:
         # Word files have the automatic height, which looks the same as the fixed one <sup> gives.
         seen["CharEscapement"] = (prop["CharEscapement"] > 0, prop["CharEscapementHeight"])
-    for name in ("CharCaseMap", "CharKerning", "CharHidden", "CharEmphasis"):
+    for name in ("CharCaseMap", "CharKerning", "CharHidden", "CharEmphasis", "CharShadowed"):
         if prop[name]:
             seen[name] = prop[name]
     if prop["HyperLinkURL"]:
@@ -1449,98 +1469,6 @@ def visible(snap: dict[str, Any]) -> dict[str, Any]:
 
 def content_str(content: Any) -> str:
     return "\n".join(content) if isinstance(content, list) else str(content or "")
-
-
-def _parse_elements(html: str) -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = []
-    stack: list[int] = []
-    for m in _TAG_RE.finditer(html):
-        if m.group(0).startswith("<!--"):
-            continue
-        close, tag, selfclose = m.group(1), m.group(2).lower(), m.group(3)
-        if close:
-            while stack:
-                idx = stack.pop()
-                out[idx]["end"] = m.end()
-                if out[idx]["tag"] == tag:
-                    break
-            continue
-        out.append({"tag": tag, "start": m.start(), "end": m.end(), "open": m.group(0), "depth": len(stack), "parent": stack[-1] if stack else None})
-        if not selfclose and tag not in _VOID_TAGS:
-            stack.append(len(out) - 1)
-    return out
-
-
-def _find_in_text(html: str, needle: str, start: int, end: int) -> int:
-    """``html.find`` that skips hits inside a tag, such as the same words in a link's address."""
-    pos = html.find(needle, start, end)
-    while pos >= 0 and html.rfind("<", 0, pos) > html.rfind(">", 0, pos):
-        pos = html.find(needle, pos + 1, end)
-    return pos
-
-
-def block_span_for(
-    html: str, needle: str, *, search_from: int = 0, search_to: int | None = None
-) -> tuple[int, int, str] | None:
-    """Return ``(start, end, block_html)`` for the outermost block holding *needle* (wrapping ``<li>`` in its list tag)."""
-    hi = len(html) if search_to is None else search_to
-    els = _parse_elements(html)
-    candidates = [
-        e for e in els
-        if e["start"] >= search_from and e["end"] <= hi
-        and (e["tag"] == "p" or re.fullmatch(r"h[1-6]", e["tag"]) or (e["tag"] == "div" and "data-lo-style=" in e["open"]))
-    ]
-    norm_needle = needle.replace("\xa0", " ")
-    chosen: dict[str, Any] | None = None
-    pos = _find_in_text(html, needle, search_from, hi)
-    if pos < 0:
-        pos = _find_in_text(html, html_mod.escape(needle, quote=False), search_from, hi)
-    if pos >= 0:
-        holds = [e for e in candidates if e["start"] <= pos < e["end"]]
-        if holds:
-            chosen = min(holds, key=lambda x: x["depth"])
-    if chosen is None:
-        # Match against tag-stripped text (stripping ruby readings and normalising whitespace)
-        # when inline markup splits *needle* or HTML normalises leading/tab spaces.
-        norm_ws = re.sub(r"[ \t]+", " ", norm_needle).strip()
-        for el in candidates:
-            chunk = re.sub(r"<(?:rt|rp)\b[^>]*>.*?</(?:rt|rp)>", "", html[el["start"]:el["end"]], flags=re.S)
-            plain = html_mod.unescape(re.sub(r"<[^>]+>", "", chunk)).replace("\xa0", " ")
-            if norm_needle in plain or (norm_ws and norm_ws in re.sub(r"[ \t]+", " ", plain).strip()):
-                chosen = el
-                break
-    if chosen is None and len(norm_needle.strip()) >= 8:
-        # Fallback when an inline annotation/footnote body sits inside the paragraph text.
-        stripped = norm_needle.strip()
-        head, tail = stripped[:5], stripped[-5:]
-        for el in candidates:
-            plain = html_mod.unescape(re.sub(r"<[^>]+>", "", html[el["start"]:el["end"]])).replace("\xa0", " ")
-            hpos = plain.find(head)
-            if hpos >= 0 and plain.find(tail, hpos + len(head)) >= 0:
-                chosen = el
-                break
-    if chosen is None:
-        return None
-    parent = els[chosen["parent"]] if chosen["parent"] is not None else None
-    if parent is not None and parent["tag"] == "li" and parent["parent"] is not None:
-        lst = els[parent["parent"]]
-        wrapped = f"{lst['open']}{html[parent['start']:parent['end']]}</{lst['tag']}>"
-        return parent["start"], parent["end"], wrapped
-    start = chosen["start"]
-    lead = html[:start].rstrip()
-    if lead.endswith(_PDIV):
-        start = len(lead) - len(_PDIV)
-    return start, chosen["end"], html[start:chosen["end"]]
-
-
-def _replace_in_html_text(fragment: str, old: str, new: str) -> str | None:
-    """Replace the first occurrence of *old* with *new* in HTML text nodes only (never inside tags/attributes)."""
-    parts = re.split(r"(<[^>]+>)", fragment)
-    for idx in range(0, len(parts), 2):
-        if old in parts[idx]:
-            parts[idx] = parts[idx].replace(old, new, 1)
-            return "".join(parts)
-    return None
 
 
 def _balance_list_slice(raw_slice: str, first_block: str, last_block: str) -> str:
@@ -1996,7 +1924,7 @@ def _run_edit3(
         raise RoundtripMismatchError(f"edit3 could not locate 3 blocks around [{idx}] in read:\n{html[:600]}")
 
     mid_orig = html[s_mid[0]:s_mid[1]]
-    mid_edited = _replace_in_html_text(mid_orig, old_word, new_word)
+    mid_edited = replace_in_html_text(mid_orig, old_word, new_word)
     if mid_edited is None:
         raise RoundtripMismatchError(f"edit3 word {old_word!r} missing from middle block text:\n{mid_orig[:400]}")
     raw_edited = html[s_first[0]:s_mid[0]] + mid_edited + html[s_mid[1]:s_last[1]]

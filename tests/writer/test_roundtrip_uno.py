@@ -1242,12 +1242,8 @@ _TRAILING_SPACE_DOUBLED = Xfail(
     "a list item ending in a space before an image is written back from its read block with the space doubled",
     "-> 'Two with pic  '",
 )
-_SHAPE_ORIENT_POS = Xfail(
-    "CustomShape HoriOrientPosition/VertOrientPosition sync from draw Point on first edit",
-    "shapes[0].HoriOrientPosition: ",
-)
 _SHAPE_ZORDER = Xfail(
-    "recreated inline frames/formulas shift DrawPage ZOrder on block or selection write-back",
+    "recreating a floating frame moves it in the stacking order",
     ".ZOrder: ",
 )
 
@@ -1288,8 +1284,6 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     ("word_run_features_docx", "search"): Xfail("CHARACTER-02: run language and hidden text are dropped on block write", "body[3].runs: length 5 -> 1"),
     ("word_bidi_docx", "search"): _BIDI_SLOTS,
     ("frame_as_and_at_char", "search"): _SHAPE_ZORDER,
-    ("custom_shape_text", "search"): _SHAPE_ORIENT_POS,
-    ("math_formulas", "search"): _SHAPE_ZORDER,
     # --- W3 edit3 ---
     ("word_lists_docx", "edit3"): _LISTS_01,
     ("word_run_features_docx", "edit3"): Xfail("CHARACTER-05: multi-block write converts highlight and drops run properties", "body[2].runs[1][1][9]: -1 ->"),
@@ -1304,11 +1298,8 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     ("footnote_mid_and_end", "range"): _OLD_NOT_FOUND,
     ("ten_footnotes", "range"): _OLD_NOT_FOUND,
     ("ruby_japanese", "range"): _RUBY_OKURIGANA,
-    ("custom_shape_text", "range"): _SHAPE_ORIENT_POS,
-    ("math_formulas", "range"): _SHAPE_ZORDER,
     # --- W5 plain ---
     ("text_unicode_astral", "plain"): Xfail("in-place plain replace fails to advance selection past astral character", "did not advance"),
-    ("custom_shape_text", "plain"): _SHAPE_ORIENT_POS,
     # --- W6 selection (paragraph) ---
     ("whole_paragraph_format", "paragraph"): _PARA_WIDE_CHAR,
     ("superscript", "paragraph"): _SUPER,
@@ -1317,8 +1308,6 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     ("word_cjk_ruby_docx", "paragraph"): _CJK_EMPHASIS_LANG,
     ("sections_plain_hidden_lead", "paragraph"): Xfail("selection read of a hidden section returns empty content", "content is empty"),
     ("ruby_japanese", "paragraph"): _RUBY_OKURIGANA,
-    ("custom_shape_text", "paragraph"): _SHAPE_ORIENT_POS,
-    ("math_formulas", "paragraph"): _SHAPE_ZORDER,
     # --- W6 selection (list) ---
     ("empty_list_item", "list"): Xfail("LISTS-11: an empty list item gains a space on list write", "body[1].text: '' -> ' '"),
     # --- W6 selection (span) ---

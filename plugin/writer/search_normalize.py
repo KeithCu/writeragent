@@ -21,7 +21,7 @@ from __future__ import annotations
 import difflib
 import re as re_mod
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from plugin.doc.text_helpers import normalize_linebreaks
@@ -115,12 +115,26 @@ class MatchMode:
     case_sensitive: bool
     folded: bool
     decoded_entities: bool = False
+    skipped_index_matches: int = field(default=0, compare=False)
 
     def result_fields(self) -> dict[str, bool]:
         return {
             "matched_case_sensitive": self.case_sensitive,
             "matched_folded": self.folded,
         }
+
+    def apply_result_fields(self, res: dict[str, Any]) -> None:
+        """Write match-mode fields into *res* and note skipped index matches on success."""
+        res.update(self.result_fields())
+        skipped = self.skipped_index_matches
+        if skipped and res.get("status") == "ok":
+            noun = "match" if skipped == 1 else "matches"
+            note = f"Skipped {skipped} {noun} in a table of contents / index."
+            if "message" in res:
+                res["message"] = f"{res['message'].rstrip()} {note}"
+            else:
+                res["note"] = note
+            res["skipped_index_matches"] = skipped
 
 
 def match_modes(search_string: str, case_sensitive: bool | None) -> list[MatchMode]:

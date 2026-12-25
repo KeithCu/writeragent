@@ -1208,6 +1208,17 @@ def test_merge_cells_refuses_overlap_uno(ctx, doc):
 
 @native_test
 @with_native_doc("calc")
+def test_merge_cells_refuses_single_cell_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    before_justify = sheet.getCellRangeByName("A1").getPropertyValue("HoriJustify")
+    res = _execute_calc_tool(doc, ctx, "merge_cells", {"range": ["A1"]})
+    assert res.get("status") == "error" and res.get("code") == "INVALID_PARAM", res
+    assert "at least two cells" in res.get("message", ""), res
+    assert sheet.getCellRangeByName("A1").getPropertyValue("HoriJustify") == before_justify
+
+
+@native_test
+@with_native_doc("calc")
 def test_locked_cells_of_a_protected_sheet_are_refused_uno(ctx, doc):
     sheet = doc.getSheets().getByIndex(0)
     sheet.getCellRangeByName("A1:B2").setDataArray((("total", 10.0), ("x", 20.0)))
@@ -1537,3 +1548,24 @@ def test_multi_range_refusal_after_unchanged_range_gives_no_undo_advice_uno(ctx,
     assert "D1:D3" in message, f"D1:D2 was not refused: {message!r}"
     assert len(doc.getUndoManager().getAllUndoActionTitles()) == before
     assert "Ctrl+Z" not in message, message
+
+
+@native_test
+@with_native_doc("calc")
+def test_delete_structure_refuses_when_internal_sheet_formula_breaks_uno(ctx, doc):
+    sheets = doc.getSheets()
+    sheet1 = sheets.getByIndex(0)
+    sheets.insertNewByName("_Data", sheets.getCount())
+    internal = sheets.getByName("_Data")
+
+    for r in range(10):
+        sheet1.getCellByPosition(0, r).setValue(r + 1)
+    internal.getCellRangeByName("A1").setFormula("=$Sheet1.A5")
+    doc.calculate()
+
+    res_refused = _execute_calc_tool(doc, ctx, "delete_structure", {"structure_type": "rows", "start": 5})
+    assert res_refused.get("status") == "error", res_refused
+    assert res_refused.get("code") == "REFS_WOULD_BREAK", res_refused
+    assert "_Data.A1" in res_refused.get("details", {}).get("broken_cells", []), res_refused
+    assert sheet1.getCellByPosition(0, 4).getValue() == 5.0
+    assert internal.getCellRangeByName("A1").getFormula() == "=$Sheet1.A5"

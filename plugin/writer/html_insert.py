@@ -29,7 +29,7 @@ from plugin.framework.i18n import _
 from . import field_restore, html_block_replace, html_import, html_import_styles, image_placeholders, record_changes, write_report
 from .bookmark_restore import bookmarks_in_range, extend_recorded_bookmarks, recorded_range_bookmarks, struck_bookmark_names
 from .nbsp_normalize import char_before_range, normalize_nbsp_text
-from .table_nesting import raise_if_range_hosts_nested_table
+from .table_nesting import TablesKeptApart, raise_if_range_hosts_nested_table
 
 
 def insert_html_at_cursor(
@@ -43,7 +43,10 @@ def insert_html_at_cursor(
 ) -> write_report.WriteReport:
     """Insert HTML or plain text at *cursor* (public API for tools)."""
     should_exit = bool(exit_list and html_import.cursor_in_list(cursor))
-    with image_placeholders.keep_placeholder_images(model, unescaped_content, ctx=ctx) as content:
+    with (
+        TablesKeptApart(model, unescaped_content),
+        image_placeholders.keep_placeholder_images(model, unescaped_content, ctx=ctx) as content,
+    ):
         return html_import.insert_mixed_or_plain_html(
             model, ctx, cursor, content, apply_styles=apply_styles, exit_list=should_exit
         )
@@ -535,6 +538,7 @@ def insert_content_at_position(
             )
     with (
         UndoStepOrRollback(model, _("WriterAgent: Insert result"), what="this insert"),
+        TablesKeptApart(model, content),
         image_placeholders.keep_placeholder_images(
             model,
             content,

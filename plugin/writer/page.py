@@ -1812,7 +1812,7 @@ class PageInsertBreak(ToolWriterPageBase):
             res = err
         else:
             res = self._break_at_match(found, before_text, page_style, restart)
-        res.update(mode.result_fields())
+        mode.apply_result_fields(res)
         return res
 
     def _insert_selection_break(
