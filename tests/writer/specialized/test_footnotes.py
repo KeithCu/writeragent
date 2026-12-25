@@ -348,6 +348,61 @@ def test_footnotes_settings_update_runtime_value_failure():
     assert "ParaStyleName" in res["message"]
 
 
+def test_footnotes_settings_update_rolls_back_on_later_failure():
+    class _FakeUndoManager:
+        def __init__(self) -> None:
+            self._stack: list[str] = []
+            self._open: str | None = None
+            self.undone = False
+
+        def isLocked(self) -> bool:
+            return False
+
+        def isUndoPossible(self) -> bool:
+            return self._open is None and bool(self._stack)
+
+        def getAllUndoActionTitles(self) -> tuple[str, ...]:
+            return tuple(self._stack)
+
+        def enterUndoContext(self, title: str) -> None:
+            self._open = title
+
+        def leaveUndoContext(self) -> None:
+            assert self._open is not None
+            self._stack.insert(0, self._open)
+            self._open = None
+
+        def undo(self) -> None:
+            self._stack.pop(0)
+            self.undone = True
+
+        def clearRedo(self) -> None:
+            pass
+
+    um = _FakeUndoManager()
+    doc = MagicMock()
+    doc.supportsService.return_value = True
+    doc.getUndoManager.return_value = um
+
+    settings = MagicMock()
+
+    def fake_set_property_value(name, val):
+        if name == "ParaStyleName":
+            raise RuntimeError("Unknown style")
+
+    settings.setPropertyValue.side_effect = fake_set_property_value
+    doc.getFootnoteSettings.return_value = settings
+
+    res = FootnotesSettingsUpdate().execute(
+        FakeCtx(doc), note="footnote", properties={"Prefix": "[", "ParaStyleName": "NoSuchStyle"}
+    )
+
+    assert res["status"] == "error"
+    assert um.undone is True
+    assert res["updated_properties"] == []
+    assert "Already updated" not in res["message"]
+
+
 def test_footnotes_out_of_range_index():
     doc = MagicMock()
     doc.supportsService.return_value = True

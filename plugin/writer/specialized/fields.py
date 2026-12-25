@@ -517,4 +517,16 @@ class DocumentPropertiesSet(ToolBase):
                     updated=updated,
                     removed=removed,
                 )
-        return {"status": "ok", "updated": updated, "removed": removed}
+        # LibreOffice's SfxDocumentMetaData (sfx2/source/doc/SfxDocumentMetaData.cxx) writes
+        # metadata directly with no undo entry, so Undo / document_undo would revert an earlier
+        # edit instead.
+        return {
+            "status": "ok",
+            "updated": updated,
+            "removed": removed,
+            "warning": (
+                "LibreOffice does not record document property changes in Undo: "
+                "Ctrl+Z and document_undo will not take this back (they would undo an earlier edit instead). "
+                "Call document_set_properties again to change or clear them."
+            ),
+        }

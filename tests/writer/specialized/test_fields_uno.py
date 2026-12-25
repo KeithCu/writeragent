@@ -1,12 +1,13 @@
 # WriterAgent - Native UNO Test for Fields
 import uno  # noqa: F401
 
+from plugin.doc.compound_undo import undo_titles
 from plugin.doc.text_helpers import get_string_without_tracked_deletions
 from plugin.framework.config import get_config, save
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
-from plugin.writer.specialized.fields import FieldsDelete, FieldsInsert
+from plugin.writer.specialized.fields import DocumentPropertiesSet, FieldsDelete, FieldsInsert
 from tests.writer.doc_builders import (
     accept_all_changes,
     find_first,
@@ -336,3 +337,19 @@ def test_fields_insert_refuses_other_authors_insertion_and_format_change_uno(ctx
 
     reject_all_changes(doc, ctx)
     assert find_first(doc, "bold").getPropertyValue("CharWeight") == 100.0
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_document_set_properties_warns_not_undoable_uno(ctx, doc):
+    """document_set_properties adds no undo entry and warns that Undo will not revert it."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    set_body_text(doc, "Keep this text")
+    before = undo_titles(doc)
+    assert before
+
+    res = DocumentPropertiesSet().execute(tool_ctx, title="Contract", author="Alice")
+    assert res["status"] == "ok", res
+    assert undo_titles(doc) == before
+    warning = res.get("warning", "")
+    assert "undo" in warning.lower(), res

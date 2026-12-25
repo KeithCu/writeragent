@@ -31,7 +31,7 @@ import uno
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
 
-from plugin.doc.compound_undo import WriterCompoundUndo
+from plugin.doc.compound_undo import UndoStepOrRollback, WriterCompoundUndo
 from plugin.doc.text_helpers import CLEARABLE_PARA_PROPERTIES, keep_style_alive
 from plugin.doc.visual_helpers import color_param
 from plugin.framework.i18n import _
@@ -687,21 +687,22 @@ class StyleUpdate(ToolWriterStyleBase):
 
         before = snap()
 
-        if parent_style is not None:
-            try:
-                style.setParentStyle(parent_style)
-                applied["ParentStyle"] = parent_style
-            except Exception as e:
-                if is_disposal(e):
-                    raise
-                log.warning("Failed to set ParentStyle on %s: %s", style_name, e, exc_info=True)
-                failed["ParentStyle"] = str(e)
+        with UndoStepOrRollback(doc, _("WriterAgent: Update style")):
+            if parent_style is not None:
+                try:
+                    style.setParentStyle(parent_style)
+                    applied["ParentStyle"] = parent_style
+                except Exception as e:
+                    if is_disposal(e):
+                        raise
+                    log.warning("Failed to set ParentStyle on %s: %s", style_name, e, exc_info=True)
+                    failed["ParentStyle"] = str(e)
 
-        applied_props, failed_props, skipped_inherited = _apply_style_updates(
-            style, updates, skip_unchanged_inherited=True
-        )
-        applied.update(applied_props)
-        failed.update(failed_props)
+            applied_props, failed_props, skipped_inherited = _apply_style_updates(
+                style, updates, skip_unchanged_inherited=True
+            )
+            applied.update(applied_props)
+            failed.update(failed_props)
 
         after = snap()
 

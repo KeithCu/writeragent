@@ -12,6 +12,7 @@ import uno
 from com.sun.star.awt.FontSlant import ITALIC, NONE as SLANT_NONE
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 
+from plugin.doc.compound_undo import undo_titles
 from plugin.doc.text_helpers import iter_elements
 from plugin.framework.config import get_config, save
 from plugin.framework.uno_context import enum_has_more
@@ -1357,3 +1358,38 @@ def test_footnote_settings_start_at_one_based_and_validates_names_uno(ctx, doc):
     assert bad["status"] == "error" and bad.get("code") == "INVALID_PARAM", bad
     assert bad["updated_properties"] == [], bad
     assert FootnotesSettingsGet().execute(tctx, note="footnote")["settings"]["Prefix"] == ""
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_footnote_update_settings_is_one_undo_step_and_rolls_back_uno(ctx, doc):
+    """footnote_update_settings groups multiple properties into one undo step and rolls back on failure."""
+    tctx = native_writer_tool_context(doc, ctx)
+    initial = FootnotesSettingsGet().execute(tctx, note="footnote")["settings"]
+
+    um = doc.getUndoManager()
+    um.clear()
+    res = FootnotesSettingsUpdate().execute(
+        tctx,
+        note="footnote",
+        properties={"Prefix": "[", "Suffix": "]", "StartAt": 5},
+    )
+    assert res["status"] == "ok", res
+    assert len(undo_titles(doc) or ()) == 1, undo_titles(doc)
+
+    um.undo()
+    reverted = FootnotesSettingsGet().execute(tctx, note="footnote")["settings"]
+    assert reverted["Prefix"] == initial["Prefix"]
+    assert reverted["Suffix"] == initial["Suffix"]
+    assert reverted["StartAt"] == initial["StartAt"]
+
+    um.clear()
+    bad = FootnotesSettingsUpdate().execute(
+        tctx,
+        note="footnote",
+        properties={"Prefix": "(", "NumberingType": -1},
+    )
+    assert bad["status"] == "error", bad
+    assert bad["updated_properties"] == [], bad
+    assert FootnotesSettingsGet().execute(tctx, note="footnote")["settings"]["Prefix"] == initial["Prefix"]
+    assert undo_titles(doc) == ()

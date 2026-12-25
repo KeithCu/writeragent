@@ -533,6 +533,7 @@ def test_document_properties_set_writes_and_rejects_internal():
     assert bag.Title == "New title"
     assert props.values["Custom"] == "v"
     assert "title" in res["updated"]
+    assert "undo" in res.get("warning", "").lower()
 
     bad = DocumentPropertiesSet().execute(ctx, user_defined={"WriterAgentSecret": "nope"})
     assert bad["status"] == "error"

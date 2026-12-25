@@ -8,6 +8,7 @@
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 
+from plugin.doc.compound_undo import undo_titles
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import execute_calc_tool as _execute_calc_tool, with_native_doc
 
@@ -140,3 +141,21 @@ def test_delete_sheet_referenced_by_internal_sheet_requires_confirm_uno(ctx, doc
     assert refused.get("status") == "error" and refused.get("code") == "REFS_WOULD_BREAK", refused
     assert "_Data.A1" in refused.get("details", {}).get("broken_cells", []), refused
     assert sheets.hasByName("Src")
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_sheet_copy_is_one_undo_step_uno(ctx, doc):
+    """sheet_copy groups Copy Sheet and Rename Sheet into one undo step."""
+    sheets = doc.getSheets()
+    um = doc.getUndoManager()
+    um.clear()
+
+    res = _execute_calc_tool(doc, ctx, "sheet_copy", {"source": "Sheet1", "new_name": "Sheet1Copy"})
+    assert res.get("status") == "ok", res
+    assert sheets.hasByName("Sheet1Copy")
+    assert len(undo_titles(doc) or ()) == 1, undo_titles(doc)
+
+    um.undo()
+    assert not sheets.hasByName("Sheet1Copy")
+    assert sheets.getCount() == 1

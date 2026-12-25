@@ -22,8 +22,10 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from plugin.doc.compound_undo import UndoStepOrRollback
 from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
 from plugin.framework.errors import ToolExecutionError, is_disposal, make_tool_ok
+from plugin.framework.i18n import _
 from plugin.framework.prompts import SHEETS_CREATED_NOT_POPULATED_INSTRUCTION
 from plugin.framework.tool import ToolBase
 
@@ -350,7 +352,10 @@ class SheetCopy(ToolCalcSheetBase):
         sheets = doc.getSheets()
         position = _insert_position(sheets, position)
 
-        sheets.copyByName(source, new_name, position)
+        # ScTableSheetsObj::copyByName (sc/source/ui/unoobj/docuno.cxx:4277) calls MoveTable
+        # and RenameTable separately, pushing two undo actions unless grouped.
+        with UndoStepOrRollback(doc, _("WriterAgent: Copy sheet")):
+            sheets.copyByName(source, new_name, position)
         log.info("Sheet copied from '%s' to '%s' at position %d.", source, new_name, position)
         return make_tool_ok(message=f"Sheet '{source}' copied to '{new_name}'.")
 

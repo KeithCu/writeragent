@@ -15,7 +15,11 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 """Specialized tools for managing Footnotes and Endnotes in Writer."""
 
+from __future__ import annotations
+
 from typing import Any
+
+from plugin.doc.compound_undo import RollbackFailedError, UndoContextLeakError, UndoStepOrRollback
 
 from plugin.doc.text_helpers import (
     TrackedDeletions,
@@ -462,20 +466,35 @@ class FootnotesSettingsUpdate(ToolWriterFootnoteBase):
 
         doc = ctx.doc
         settings = _note_api(doc, note_type, "settings")
+        undo_title = (
+            _("WriterAgent: Update footnote settings")
+            if note_type == "footnote"
+            else _("WriterAgent: Update endnote settings")
+        )
 
-        updated_props = []
-        for prop_name, prop_val in props_to_update.items():
-            # UNO StartAt is 0-based m_nFootnoteOffset (unosett.cxx WID_START_AT).
-            uno_val = prop_val - 1 if prop_name == "StartAt" else prop_val
-            try:
-                # StartAt and NumberingType are shorts; PyUNO converts a Python int.
-                settings.setPropertyValue(prop_name, uno_val)
-                updated_props.append(prop_name)
-            except Exception as e:
-                reraise_if_disposed(e)
-                msg = f"Failed to set property '{prop_name}' to '{prop_val}': {e}"
-                if updated_props:
-                    msg = f"{msg}. Already updated: {', '.join(updated_props)}."
-                return self._tool_error(msg, top_level={"updated_properties": updated_props})
+        updated_props: list[str] = []
+        failed_prop: tuple[str, Any] | None = None
+        group: UndoStepOrRollback | None = None
+        try:
+            with UndoStepOrRollback(doc, undo_title) as group:
+                for prop_name, prop_val in props_to_update.items():
+                    # UNO StartAt is 0-based m_nFootnoteOffset (unosett.cxx WID_START_AT).
+                    uno_val = prop_val - 1 if prop_name == "StartAt" else prop_val
+                    failed_prop = (prop_name, prop_val)
+                    # StartAt and NumberingType are shorts; PyUNO converts a Python int.
+                    settings.setPropertyValue(prop_name, uno_val)
+                    updated_props.append(prop_name)
+        except (RollbackFailedError, UndoContextLeakError):
+            raise
+        except Exception as e:
+            reraise_if_disposed(e)
+            assert failed_prop is not None
+            prop_name, prop_val = failed_prop
+            msg = f"Failed to set property '{prop_name}' to '{prop_val}': {e}"
+            if group is not None and group.rolled_back:
+                return self._tool_error(msg, top_level={"updated_properties": []})
+            if updated_props:
+                msg = f"{msg}. Already updated: {', '.join(updated_props)}."
+            return self._tool_error(msg, top_level={"updated_properties": updated_props})
 
         return {"status": "ok", "message": f"Successfully updated {note_type} settings.", "updated_properties": updated_props}

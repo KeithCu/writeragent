@@ -18,6 +18,7 @@ import tempfile
 
 import uno
 
+from plugin.doc.compound_undo import undo_titles
 from plugin.framework.uno_context import create_property_value
 from plugin.testing_runner import native_test
 from plugin.writer.style_apply import StyleFormatText
@@ -415,3 +416,34 @@ def test_style_update_after_get_info_preserves_inherited_properties_uno(ctx, doc
     assert res["status"] == "ok", res
     assert "CharFontName" in res.get("unchanged_inherited", []), res
     assert h1.getPropertyState("CharFontName").value == "DEFAULT_VALUE"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_style_update_is_one_undo_step_uno(ctx, doc):
+    """Updating multiple properties in style_update lands in one undo step."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    para_styles = doc.getStyleFamilies().getByName("ParagraphStyles")
+    created = doc.createInstance("com.sun.star.style.ParagraphStyle")
+    para_styles.insertByName("UndoStyleTest", created)
+    style = para_styles.getByName("UndoStyleTest")
+
+    orig_weight = style.getPropertyValue("CharWeight")
+    orig_color = int(style.getPropertyValue("CharColor"))
+    orig_adjust = int(style.getPropertyValue("ParaAdjust"))
+
+    um = doc.getUndoManager()
+    um.clear()
+    res = StyleUpdate().execute(
+        tool_ctx,
+        style="UndoStyleTest",
+        family="ParagraphStyles",
+        property_updates={"CharWeight": 150.0, "CharColor": "#FF0000", "ParaAdjust": "center"},
+    )
+    assert res["status"] == "ok", res
+    assert len(undo_titles(doc) or ()) == 1, undo_titles(doc)
+
+    um.undo()
+    assert style.getPropertyValue("CharWeight") == orig_weight
+    assert int(style.getPropertyValue("CharColor")) == orig_color
+    assert int(style.getPropertyValue("ParaAdjust")) == orig_adjust

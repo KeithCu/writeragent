@@ -1807,3 +1807,39 @@ def test_set_footer_refused_field_span_keeps_region_off_and_undo_uno(ctx, doc):
     assert res.get("code") == "FIELD_NOT_RESTORED", res
     assert undo_titles(doc) == before
     assert style.getPropertyValue("FooterIsOn") is False
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_page_insert_break_with_style_and_restart_is_one_undo_step_uno(ctx, doc):
+    """page_insert_break with page_style and restart_page_number lands in one undo step."""
+    from plugin.writer.page import PageInsertBreak
+
+    text = doc.getText()
+    cur = text.createTextCursor()
+    text.insertString(cur, "First para", False)
+    text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    text.insertString(cur, "Second para", False)
+
+    um = doc.getUndoManager()
+    um.clear()
+    tctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    res = PageInsertBreak().execute(
+        tctx,
+        before_text="Second para",
+        occurrence=0,
+        page_style="Standard",
+        restart_page_number=3,
+    )
+    assert res["status"] == "ok", res
+    assert len(undo_titles(doc) or ()) == 1, undo_titles(doc)
+
+    um.undo()
+    sd = doc.createSearchDescriptor()
+    sd.SearchString = "Second para"
+    found = doc.findFirst(sd)
+    assert found is not None
+    para_cur = text.createTextCursorByRange(found.getStart())
+    assert para_cur.getPropertyValue("BreakType") == NONE
+    assert not para_cur.getPropertyValue("PageDescName")
+    assert (para_cur.getPropertyValue("PageNumberOffset") or 0) == 0
