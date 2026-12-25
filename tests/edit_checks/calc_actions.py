@@ -742,7 +742,11 @@ def _spec_size_color(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allow
 
     def landed(_b: CalcSnap, after: CalcSnap) -> bool:
         look = after["by_sheet"][sheet]["cells"][addr]["look"]
-        return look["CharHeight"] == size and look["CharColor"] == rgb
+        return (
+            look["CharHeight"] == size
+            and look["CharColor"] == rgb
+            and look.get("CharColorTheme", -1) == -1
+        )
 
     return Call(
         args={"range": [qualify(sheet, addr)], "font_size": size, "font_color": color},
@@ -765,7 +769,11 @@ def _spec_background(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allow
 
     def landed(_b: CalcSnap, after: CalcSnap) -> bool:
         look = after["by_sheet"][sheet]["cells"][addr]["look"]
-        return look["CellBackColor"] == rgb and look["IsCellBackgroundTransparent"] is False
+        return (
+            look["CellBackColor"] == rgb
+            and look.get("CellBackColorTheme", -1) == -1
+            and look["IsCellBackgroundTransparent"] is False
+        )
 
     return Call(
         args={"range": [qualify(sheet, addr)], "bg_color": color},
@@ -952,7 +960,9 @@ def _spec_style_multi(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allo
             and look["CharPosture"] == "ITALIC"
             and look["CharHeight"] == size
             and look["CharColor"] == _hex_to_rgb(fg)
+            and look.get("CharColorTheme", -1) == -1
             and look["CellBackColor"] == _hex_to_rgb(bg)
+            and look.get("CellBackColorTheme", -1) == -1
             and look["HoriJustify"] == "RIGHT"
             and look["IsTextWrapped"] is True
             and look["number_format"] == "0.00"
@@ -973,6 +983,90 @@ def _spec_style_multi(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allo
             "number_format": "0.00",
         },
         allowed=Allowed(look=frozenset({(sheet, addr)})),
+        landed=landed,
+    )
+
+
+def _spec_themed_font_color(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allowed] | None:
+    cands = [
+        (s, a)
+        for s, sheet in view["by_sheet"].items()
+        for a, cell in sheet["cells"].items()
+        if cell["look"].get("CharColorTheme", -1) >= 4
+    ]
+    if not cands:
+        return None
+    sheet, addr = rng.choice(cands)
+    color = "#CC3300"
+    rgb = _hex_to_rgb(color)
+
+    def landed(_b: CalcSnap, after: CalcSnap) -> bool:
+        look = after["by_sheet"][sheet]["cells"][addr]["look"]
+        return look["CharColor"] == rgb and look.get("CharColorTheme", -1) == -1
+
+    return Call(
+        args={"range": [qualify(sheet, addr)], "font_color": color},
+        allowed=Allowed(look=frozenset({(sheet, addr)})),
+        landed=landed,
+    )
+
+
+def _spec_themed_fill_color(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allowed] | None:
+    cands = [
+        (s, a)
+        for s, sheet in view["by_sheet"].items()
+        for a, cell in sheet["cells"].items()
+        if cell["look"].get("CellBackColorTheme", -1) >= 0
+    ]
+    if not cands:
+        return None
+    sheet, addr = rng.choice(cands)
+    color = "#009933"
+    rgb = _hex_to_rgb(color)
+
+    def landed(_b: CalcSnap, after: CalcSnap) -> bool:
+        look = after["by_sheet"][sheet]["cells"][addr]["look"]
+        return (
+            look["CellBackColor"] == rgb
+            and look.get("CellBackColorTheme", -1) == -1
+            and look["IsCellBackgroundTransparent"] is False
+        )
+
+    return Call(
+        args={"range": [qualify(sheet, addr)], "bg_color": color},
+        allowed=Allowed(look=frozenset({(sheet, addr)})),
+        landed=landed,
+    )
+
+
+def _spec_themed_range_color(view: CalcSnap, _rng: random.Random) -> Call[CalcSnap, Allowed] | None:
+    sales = view["by_sheet"].get("Sales")
+    if sales is None:
+        return None
+    cells = sales["cells"]
+    if "B1" not in cells or "C1" not in cells:
+        return None
+    if cells["B1"]["look"].get("CharColorTheme", -1) < 0 and cells["C1"]["look"].get("CellBackColorTheme", -1) < 0:
+        return None
+    fg, bg = "#CC3300", "#009933"
+    fg_rgb, bg_rgb = _hex_to_rgb(fg), _hex_to_rgb(bg)
+
+    def landed(_b: CalcSnap, after: CalcSnap) -> bool:
+        for addr in ("B1", "C1"):
+            look = after["by_sheet"]["Sales"]["cells"][addr]["look"]
+            if (
+                look["CharColor"] != fg_rgb
+                or look.get("CharColorTheme", -1) != -1
+                or look["CellBackColor"] != bg_rgb
+                or look.get("CellBackColorTheme", -1) != -1
+                or look["IsCellBackgroundTransparent"] is not False
+            ):
+                return False
+        return True
+
+    return Call(
+        args={"range": ["Sales.B1:C1"], "font_color": fg, "bg_color": bg},
+        allowed=Allowed(look=frozenset({("Sales", "B1"), ("Sales", "C1")})),
         landed=landed,
     )
 
@@ -1739,6 +1833,9 @@ SET_COL_WIDTH = _make_style_action("set_col_width", _spec_col_width)
 SET_ROW_HEIGHT = _make_style_action("set_row_height", _spec_row_height)
 SET_AUTOFIT = _make_style_action("set_autofit", _spec_autofit)
 SET_STYLE_MULTI = _make_style_action("set_style_multi", _spec_style_multi)
+SET_THEMED_FONT_COLOR = _make_style_action("set_themed_font_color", _spec_themed_font_color)
+SET_THEMED_FILL_COLOR = _make_style_action("set_themed_fill_color", _spec_themed_fill_color)
+SET_THEMED_RANGE_COLOR = _make_style_action("set_themed_range_color", _spec_themed_range_color)
 
 CF_ADD_VALUE = _make_cf_add_action(
     "cf_add_value",
@@ -1875,6 +1972,9 @@ CALC_EXTRA_ACTIONS: tuple[Action[CalcSnap, Allowed], ...] = (
     SET_ROW_HEIGHT,
     SET_AUTOFIT,
     SET_STYLE_MULTI,
+    SET_THEMED_FONT_COLOR,
+    SET_THEMED_FILL_COLOR,
+    SET_THEMED_RANGE_COLOR,
     CF_ADD_VALUE,
     CF_ADD_FORMULA,
     CF_ADD_DUPLICATES,
@@ -1928,6 +2028,12 @@ CALC_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("set_borders_outline", "undo"): "set_style border_mode='outline' does not restore cleared borders on undo",
     ("set_borders_inner", "undo"): "set_style border_mode='inner' does not restore cleared borders on undo",
     ("set_borders_none", "undo"): "set_style border_mode='none' does not restore removed borders on undo",
+    ("set_size_color", "landed"): "WA-THEME-COLORS",
+    ("set_style_multi", "landed"): "WA-THEME-COLORS",
+    ("set_themed_font_color", "landed"): "WA-THEME-COLORS",
+    ("set_themed_font_color", "save"): "WA-THEME-COLORS",
+    ("set_themed_fill_color", "landed"): "WA-THEME-COLORS",
+    ("set_themed_fill_color", "save"): "WA-THEME-COLORS",
     ("cf_add_partial_overlap", "undo"): "conditional_formatting_add on part of an older rule's range leaves the split range on undo",
     ("cf_remove_one", "undo"): "conditional_formatting_remove by rule_index clears the conditional format entry on undo",
     ("cf_remove_all", "undo"): "conditional_formatting_remove clear-all records no undo step",

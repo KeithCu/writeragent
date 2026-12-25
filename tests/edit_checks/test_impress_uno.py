@@ -28,6 +28,7 @@ from tests.edit_checks.impress import (
     SHAPE_CREATE,
     SHAPE_FILL,
     SHAPE_TEXT,
+    SHAPE_TEXT_COLOR,
     SLIDE_ADD_END,
     SLIDE_ADD_MIDDLE,
     SLIDE_DUPLICATE,
@@ -54,7 +55,11 @@ from tests.edit_checks.impress_actions import (
     SLIDE_ADD_START,
     impress_known_failures_for_version,
 )
-from tests.edit_checks.impress_faults import IMPRESS_PLANTED_FAULTS
+from tests.edit_checks.impress_faults import (
+    IMPRESS_PLANTED_FAULTS,
+    clean_impress_char_color_clears_theme,
+    fault_impress_char_color_leaves_theme,
+)
 
 _SEED = 7
 
@@ -84,6 +89,8 @@ _IMPRESS_PPTX_ACTIONS = frozenset({
     "page_comment_add",
     "shape_move",
     "shape_fill",
+    "shape_line",
+    "shape_text_color",
     "shape_text",
     "table_set_cell",
     "table_insert_row",
@@ -244,6 +251,10 @@ def _assert_basic_impress_snapshot(snap: ImpressSnap) -> None:
 
     assert s3["name"] == "Diagram"
     assert s3["visible"] is False
+    box_a = s3["shapes"][0]
+    assert box_a["fill"]["theme"] == 4
+    assert box_a["outline"]["theme"] == 4
+    assert dict(box_a["text"][0]["runs"][0][1])["CharColorTheme"] == 5
     assert s3["shapes"][2]["connector"] == {"start": (0,), "end": (1,)}
     assert len(s3["shapes"][3]["children"]) == 2
 
@@ -849,3 +860,54 @@ def test_open_draw_doc_late_close_uno(ctx: Any) -> None:
             pass
     queued[0]()
     fake.close.assert_called_once_with(True)
+
+
+@native_test(timeout=120)
+def test_impress_theme_color_left_behind_fault_uno(ctx: Any) -> None:
+    """Writing CharColor on themed Impress shape text without clearing CharColorTheme is caught open and in .pptx."""
+    with guard_page_comment_mutations(ctx), open_draw_doc(ctx, "impress") as doc:
+        build_basic_impress(ctx, doc)
+        base_open = impress_snapshot(doc)
+        base_saved = IMPRESS_APP.save_snapshots(ctx, doc)
+        assert base_saved[".pptx"].get("file_problems") == []
+
+        call = SHAPE_TEXT_COLOR.make(base_open, random.Random(_SEED))
+        assert call is not None
+        slide_idx = int(call.args["page"])
+        rgb = 0xCC3300
+
+        def _clean_exec(target_doc: Any, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
+            clean_impress_char_color_clears_theme(target_doc, slide_idx, "BoxA", rgb)
+            return {"status": "ok"}
+
+        with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=_clean_exec):
+            clean_failures = check_edits(
+                ctx,
+                doc,
+                IMPRESS_APP,
+                [SHAPE_TEXT_COLOR],
+                seed=_SEED,
+                initial_snapshot=base_open,
+                initial_saved=base_saved,
+            )
+        # Direct property mutation records no undo step; landed, neighbours, and save must all pass.
+        assert [f for f in clean_failures if f.check != "undo"] == [], clean_failures
+
+        build_basic_impress(ctx, doc)
+
+        def _fault_exec(target_doc: Any, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
+            fault_impress_char_color_leaves_theme(target_doc, slide_idx, "BoxA", rgb)
+            return {"status": "ok"}
+
+        with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=_fault_exec):
+            fault_failures = check_edits(
+                ctx,
+                doc,
+                IMPRESS_APP,
+                [SHAPE_TEXT_COLOR],
+                seed=_SEED,
+                initial_snapshot=base_open,
+                initial_saved=base_saved,
+            )
+        caught = {f.check for f in fault_failures}
+        assert "landed" in caught and "save" in caught, fault_failures

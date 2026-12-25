@@ -542,3 +542,39 @@ SNAPSHOT_PROPERTY_FAULTS: tuple[PlantedFault[WriterSnap, Allowed], ...] = (
         expected_paths=("document.Title", "document.custom.ClientCode"),
     ),
 )
+
+
+def _select_body_phrase(doc: Any, phrase: str) -> Any:
+    text = doc.getText()
+    for para in body_paragraphs(text):
+        pos = para.getString().find(phrase)
+        if pos >= 0:
+            cur = text.createTextCursorByRange(para.getStart())
+            if pos:
+                cur.goRight(pos, False)
+            cur.goRight(len(phrase), True)
+            return cur
+    raise AssertionError(f"phrase {phrase!r} not found in body")
+
+
+def clean_writer_char_color_clears_theme(doc: Any, word: str, rgb: int) -> None:
+    """Set ``CharColor`` on *word* and clear ``CharColorTheme`` inside one undo step."""
+    um = doc.getUndoManager()
+    um.enterUndoContext("Set text color")
+    try:
+        cur = _select_body_phrase(doc, word)
+        cur.setPropertyToDefault("CharColorTheme")
+        cur.setPropertyValue("CharColor", rgb)
+    finally:
+        um.leaveUndoContext()
+
+
+def fault_writer_char_color_leaves_theme(doc: Any, word: str, rgb: int) -> None:
+    """Planted fault: write ``CharColor`` on themed text while leaving ``CharColorTheme`` behind."""
+    um = doc.getUndoManager()
+    um.enterUndoContext("Set text color")
+    try:
+        cur = _select_body_phrase(doc, word)
+        cur.setPropertyValue("CharColor", rgb)
+    finally:
+        um.leaveUndoContext()
