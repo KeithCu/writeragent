@@ -1114,6 +1114,13 @@ _DANGEROUS_SYS_FUNCTIONS = frozenset({
     "remote_exec", "_settraceallthreads", "_setprofileallthreads", "_dump_tracelets",
     "_clear_type_descriptors",
 })
+# These install the same hooks as their sys namesakes, for every thread the worker starts later. A hook that a script
+# leaves behind would end the threads of later runs, so whatever opens the sys functions opens these too.
+_DANGEROUS_THREADING_FUNCTIONS = frozenset({
+    "settrace", "setprofile", "settrace_all_threads", "setprofile_all_threads",
+})
+# These hand out any object in the worker, the records of the sandbox itself included.
+_DANGEROUS_GC_FUNCTIONS = frozenset({"get_objects", "get_referrers", "get_referents"})
 # Calling these constructs a code, function or cell object, and C code such as map can call them unguarded.
 _DANGEROUS_TYPE_OBJECTS = (CodeType, FunctionType, FrameType, CellType, TracebackType)
 _PROCESS_CALLABLE_NAMES = frozenset({
@@ -1219,8 +1226,13 @@ def _check_dangerous_value(val: Any, authorized_imports: list[str] | None = None
             if root == "builtins" and fn_name in _DANGEROUS_BUILTIN_FUNCTIONS:
                 if "builtins" not in extras_roots:
                     raise InterpreterError(f"Forbidden access to function: {fn_name}")
-            if root == "sys" and fn_name in _DANGEROUS_SYS_FUNCTIONS:
+            if (root == "sys" and fn_name in _DANGEROUS_SYS_FUNCTIONS) or (
+                root == "threading" and fn_name in _DANGEROUS_THREADING_FUNCTIONS
+            ):
                 if "sys" not in extras_roots:
+                    raise InterpreterError(f"Forbidden access to function: {fn_name}")
+            if root == "gc" and fn_name in _DANGEROUS_GC_FUNCTIONS:
+                if "gc" not in extras_roots:
                     raise InterpreterError(f"Forbidden access to function: {fn_name}")
 
             if open_roots.isdisjoint(("os", "subprocess", "multiprocessing", "pty")):
@@ -1374,7 +1386,8 @@ def _is_module_authorized(name: str, authorized_imports: list[str] | None = None
 
 
 # Library functions that import a module and reach into it by name, and the parameter with the name:
-# (module, qualified name) -> parameter.
+# (module, qualified name) -> parameter. The modules other than ``pkgutil`` are in ``DANGEROUS_MODULES``, so their
+# entries matter only to a script whose policy opens the module.
 _BY_NAME_FUNCTIONS = {
     ("logging.config", "BaseConfigurator.resolve"): "s",
     ("pkgutil", "resolve_name"): "name",

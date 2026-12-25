@@ -1417,6 +1417,36 @@ def test_dangerous_sys_function_is_refused(func_name: str, monkeypatch: pytest.M
         assert f"Forbidden access to function: {func_name}" in res["message"]
 
 
+@pytest.mark.parametrize(
+    ("module", "func_name", "opened_by"),
+    [
+        ("gc", "get_objects", "gc"),
+        ("gc", "get_referrers", "gc"),
+        ("gc", "get_referents", "gc"),
+        ("threading", "settrace", "sys"),
+        ("threading", "setprofile", "sys"),
+        ("threading", "settrace_all_threads", "sys"),
+        ("threading", "setprofile_all_threads", "sys"),
+    ],
+)
+def test_object_scans_and_thread_hooks_need_an_extra_module(module: str, func_name: str, opened_by: str) -> None:
+    if not hasattr(importlib.import_module(module), func_name):
+        pytest.skip(f"{module}.{func_name} requires a newer Python")
+    # Only read, never called, so no hook is installed if the gate lets it through.
+    for code in (f"import {module}\nf = {module}.{func_name}", f"from {module} import {func_name}"):
+        res = sandbox_run(code)
+        assert res["status"] == "error", (code, res)
+        assert f"Forbidden access to function: {func_name}" in res["message"]
+        opened = sandbox_run(code, sandbox_policy={"extra_modules": opened_by})
+        assert opened["status"] == "ok", (code, opened)
+
+
+def test_gc_collect_is_allowed() -> None:
+    res = sandbox_run("import gc\nresult = gc.collect() >= 0")
+    assert res["status"] == "ok", res
+    assert res["result"] is True
+
+
 def test_abandoned_checked_before_mutation_and_tail_stops() -> None:
     import signal
     from plugin.scripting.venv.venv_sandbox import reset_sandbox_session
