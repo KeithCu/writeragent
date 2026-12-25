@@ -608,9 +608,13 @@ def test_header_custom_style_read_reports_margin_uno(ctx, doc):
 
 
 @native_test
-@with_native_doc("writer")
+@with_native_doc("writer", reuse=False)
 def test_header_read_does_not_repeat_run_formatting_uno(ctx, doc):
-    """Header reads paint runs after plain insertion so formatting never leaks across runs."""
+    """Header reads paint runs after plain insertion so formatting never leaks across runs.
+
+    Needs its own document: the pooled one's header paragraph keeps the alignment and margins an
+    earlier test set, which the read reports as data-lo-para.
+    """
     from plugin.writer.html_export import xtext_to_content
 
     style, _name = _style(doc)
