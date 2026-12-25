@@ -1161,6 +1161,10 @@ def _reset_writer_page_regions(doc) -> None:
             # SwXPageStyle::SetPropertyValues_Impl). Emptying the text instead would leave the
             # last paragraph's style, alignment and margins for the next test. If this raises,
             # native_doc closes the document and opens a new one.
+            # A test that sets HeaderIsShared or FooterIsShared back to True after unsharing must
+            # use reuse=False: LibreOffice keeps a hidden copy of the first-page text that
+            # switching the header off does not delete (SwXPageStyle::setPropertyValue,
+            # StashFrameFormat).
             header_on, footer_on = style.getPropertyValues(("HeaderIsOn", "FooterIsOn"))
             if header_on:
                 style.setPropertyValue("HeaderIsOn", False)

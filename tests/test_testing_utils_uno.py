@@ -91,7 +91,10 @@ def test_pooled_writer_wipe_leaves_next_document_clean(ctx):
         assert page.getPropertyValues(("HeaderIsOn", "FooterIsOn")) == (False, False)
         for region in ("Header", "Footer"):
             page.setPropertyValue(f"{region}IsOn", True)
-            assert page.getPropertyValue("FirstIsShared") is True
+        assert page.getPropertyValue("FirstIsShared") is True
+        # While the first page is shared, HeaderTextFirst returns the main header text.
+        page.setPropertyValue("FirstIsShared", False)
+        for region in ("Header", "Footer"):
             for text_prop in (f"{region}Text", f"{region}TextFirst"):
                 region_text = page.getPropertyValue(text_prop)
                 assert region_text.getString() == ""
