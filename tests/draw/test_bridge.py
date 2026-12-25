@@ -2056,14 +2056,18 @@ def test_move_slide_native_groups_undo_and_front_insert_locks_undo() -> None:
     assert um.locked == 0
 
 
-def test_move_shapes_restores_transformation_and_table_pos_size_including_rollback() -> None:
-    class _GeomShape:
-        def __init__(self, shape_type: str, pos: tuple[int, int], size: tuple[int, int], tf: object | None) -> None:
+def test_move_shapes_primes_position_and_size_before_remove() -> None:
+    class _CreateSquashShape:
+        """Emulates SvxShape::Create applying maPosition/maSize on the first add."""
+
+        def __init__(self, shape_type: str, pos: tuple[int, int], size: tuple[int, int]) -> None:
             self._type = shape_type
             self._pos = pos
             self._size = size
-            self._tf = tf
-            self.primed_before_remove = False
+            # Unprimed wrappers start with SvxShape defaults (0,0) and (100,100).
+            self._ma_pos = (0, 0)
+            self._ma_size = (100, 100)
+            self._created = False
 
         def getShapeType(self) -> str:
             return self._type
@@ -2073,75 +2077,67 @@ def test_move_shapes_restores_transformation_and_table_pos_size_including_rollba
 
         def setPosition(self, pos: tuple[int, int]) -> None:
             self._pos = pos
+            self._ma_pos = pos
 
         def getSize(self) -> tuple[int, int]:
             return self._size
 
         def setSize(self, size: tuple[int, int]) -> None:
             self._size = size
+            self._ma_size = size
 
-        def getPropertyValue(self, name: str) -> object:
-            if name == "Transformation" and self._tf is not None:
-                return self._tf
-            raise RuntimeError("unknown prop")
+        def on_add(self) -> None:
+            if not self._created:
+                self._created = True
+                self._pos = self._ma_pos
+                self._size = self._ma_size
 
-        def setPropertyValue(self, name: str, value: object) -> None:
-            if name == "Transformation":
-                self._tf = value
-                self._pos = (9999, 9999)  # mark that Transformation was applied
-
-        def squash(self) -> None:
-            self._pos = (0, 0)
-            self._size = (100, 100)
-            if self._tf is not None:
-                self._tf = "SQUASHED"
-
-    class _SquashingPage:
-        def __init__(self, shapes: list[_GeomShape], *, fail_on: _GeomShape | None = None) -> None:
+    class _CreatePage:
+        def __init__(self, shapes: list[_CreateSquashShape], *, fail_on: _CreateSquashShape | None = None) -> None:
             self.shapes = list(shapes)
             self._fail_on = fail_on
 
         def getCount(self) -> int:
             return len(self.shapes)
 
-        def getByIndex(self, i: int) -> _GeomShape:
+        def getByIndex(self, i: int) -> _CreateSquashShape:
             return self.shapes[i]
 
-        def remove(self, shape: _GeomShape) -> None:
+        def remove(self, shape: _CreateSquashShape) -> None:
             self.shapes.remove(shape)
 
-        def add(self, shape: _GeomShape) -> None:
+        def add(self, shape: _CreateSquashShape) -> None:
             if shape is self._fail_on:
                 raise RuntimeError("dest rejected shape")
-            shape.squash()
+            shape.on_add()
             self.shapes.append(shape)
 
-    rect = _GeomShape("com.sun.star.drawing.RectangleShape", (2000, 3000), (5000, 3000), "TF_RECT")
-    tbl = _GeomShape("com.sun.star.drawing.TableShape", (1000, 2000), (15000, 9000), "TF_TBL")
-    no_tf = _GeomShape("com.sun.star.drawing.CustomShape", (4000, 5000), (3000, 2000), None)
-    src = _SquashingPage([rect, tbl, no_tf])
-    dest = _SquashingPage([])
+    line = _CreateSquashShape("com.sun.star.drawing.LineShape", (1000, 1000), (5000, 2500))
+    tbl = _CreateSquashShape("com.sun.star.drawing.TableShape", (1000, 2000), (15000, 9000))
+    measure = _CreateSquashShape("com.sun.star.drawing.MeasureShape", (14029, 12042), (5258, 2362))
+    src = _CreatePage([line, tbl, measure])
+    dest = _CreatePage([])
     doc = MagicMock()
     doc.getDrawPages.return_value = SimpleNamespace(getCount=lambda: 2, getByIndex=lambda i: [src, dest][i])
     bridge = DrawBridge(doc)
 
-    bridge._move_shapes([rect, tbl, no_tf], src, dest)
-    assert rect._tf == "TF_RECT"
-    assert tbl._pos == (1000, 2000) and tbl._size == (15000, 9000)
-    assert tbl._tf == "SQUASHED"  # TableShape uses Position/Size, not Transformation
-    assert no_tf._pos == (4000, 5000) and no_tf._size == (3000, 2000)
+    bridge._move_shapes([line, tbl, measure], src, dest)
+    assert (line._pos, line._size) == ((1000, 1000), (5000, 2500))
+    assert (tbl._pos, tbl._size) == ((1000, 2000), (15000, 9000))
+    assert (measure._pos, measure._size) == ((14029, 12042), (5258, 2362))
 
-    # Rollback restores geometry of earlier moved shapes when a later add fails.
-    bad_dest = _SquashingPage([], fail_on=no_tf)
-    rect2 = _GeomShape("com.sun.star.drawing.RectangleShape", (2000, 3000), (5000, 3000), "TF_RECT2")
-    tbl2 = _GeomShape("com.sun.star.drawing.TableShape", (1000, 2000), (15000, 9000), "TF_TBL2")
-    src2 = _SquashingPage([rect2, tbl2, no_tf])
+    # Rollback also keeps geometry intact when a later add fails.
+    line2 = _CreateSquashShape("com.sun.star.drawing.LineShape", (1000, 1000), (5000, 2500))
+    tbl2 = _CreateSquashShape("com.sun.star.drawing.TableShape", (1000, 2000), (15000, 9000))
+    fail_shape = _CreateSquashShape("com.sun.star.drawing.PolyLineShape", (11000, 6000), (6000, 3500))
+    src2 = _CreatePage([line2, tbl2, fail_shape])
+    bad_dest = _CreatePage([], fail_on=fail_shape)
     with pytest.raises(RuntimeError, match="dest rejected shape"):
-        bridge._move_shapes([rect2, tbl2, no_tf], src2, bad_dest)
-    assert src2.shapes == [no_tf, rect2, tbl2]
-    assert rect2._tf == "TF_RECT2"
-    assert tbl2._pos == (1000, 2000) and tbl2._size == (15000, 9000)
-    assert no_tf._pos == (4000, 5000) and no_tf._size == (3000, 2000)
+        bridge._move_shapes([line2, tbl2, fail_shape], src2, bad_dest)
+    assert src2.shapes == [fail_shape, line2, tbl2]
+    assert (line2._pos, line2._size) == ((1000, 1000), (5000, 2500))
+    assert (tbl2._pos, tbl2._size) == ((1000, 2000), (15000, 9000))
+    assert (fail_shape._pos, fail_shape._size) == ((11000, 6000), (6000, 3500))
 
 
 def test_snapshot_shapes_skips_annotation_pins_and_fallback_move_records_one_undo_step() -> None:

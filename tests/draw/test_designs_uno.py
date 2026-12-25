@@ -356,8 +356,9 @@ def test_design_apply_and_slide_set_master_relayout_placeholders_and_keep_hand_m
         p1 = pages.getByIndex(1)
         hand_pos = Point(5000, 6000)
         hand_size = Size(10000, 2000)
-        p1.getByIndex(0).setPosition(hand_pos)
-        p1.getByIndex(0).setSize(hand_size)
+        title_shp = p1.getByIndex(0)
+        title_shp.setPosition(hand_pos)
+        title_shp.setSize(hand_size)
 
         assert _exec(doc, ctx, "slide_add", {"layout": "blank", "activate": False}).get("status") == "ok"
         p2 = pages.getByIndex(2)
@@ -365,6 +366,11 @@ def test_design_apply_and_slide_set_master_relayout_placeholders_and_keep_hand_m
         rect.setPosition(Point(2000, 2000))
         rect.setSize(Size(4000, 3000))
         p2.add(rect)
+
+        assert _exec(doc, ctx, "slide_add", {"layout": "text", "activate": False}).get("status") == "ok"
+        assert _exec(doc, ctx, "placeholder_set_text", {"page": 3, "role": "title", "text": "Body Deleted"}).get("status") == "ok"
+        p3 = pages.getByIndex(3)
+        p3.remove(p3.getByIndex(1))
 
         def _boxes(page):
             rows = []
@@ -382,19 +388,24 @@ def test_design_apply_and_slide_set_master_relayout_placeholders_and_keep_hand_m
 
         before_s0 = _boxes(pages.getByIndex(0))
         default_master_name = str(pages.getByIndex(0).MasterPage.Name or "")
+        um = doc.getUndoManager()
+        um.clear()
 
         out = _exec(doc, ctx, "design_apply", {"design": design_id})
         assert out.get("status") == "ok", out
+        assert tuple(um.getAllUndoActionTitles() or ()) == ()
 
         after_s0 = _boxes(pages.getByIndex(0))
         after_s1 = _boxes(pages.getByIndex(1))
         after_s2 = _boxes(pages.getByIndex(2))
+        after_s3 = _boxes(pages.getByIndex(3))
 
-        # Slide 0 title moved from Default's placement; slide 1 hand-moved title stayed; slide 2 blank stayed intact.
+        # Slide 0 title moved from Default's placement; slide 1 hand-moved title stayed; slide 2 blank stayed intact; slide 3 deleted body stayed absent.
         assert after_s0[0][1:3] != before_s0[0][1:3], f"title did not move on design_apply: {after_s0}"
         assert after_s1[0][1:3] == ((5000, 6000), (10000, 2000)), after_s1
         assert after_s1[0][3] == "Hand Moved" and after_s1[1][3] == "Keep Body"
         assert after_s2 == [("RectangleShape", (2000, 2000), (4000, 3000), "")]
+        assert len(after_s3) == 1 and after_s3[0][3] == "Body Deleted", after_s3
 
         # Live placeholder placement must match saving and reopening the .odp.
         with tempfile.TemporaryDirectory() as td:
@@ -407,11 +418,18 @@ def test_design_apply_and_slide_set_master_relayout_placeholders_and_keep_hand_m
                 assert _boxes(rpages.getByIndex(0)) == after_s0
                 assert _boxes(rpages.getByIndex(1)) == after_s1
                 assert _boxes(rpages.getByIndex(2)) == after_s2
+                assert _boxes(rpages.getByIndex(3)) == after_s3
             finally:
                 close_draw_family_doc(reopened)
                 settle_after_draw_family_close()
 
-        # slide_set_master back to Default moves slide 0's title back to Default's placement.
-        back = _exec(doc, ctx, "slide_set_master", {"page": 0, "master": default_master_name})
-        assert back.get("status") == "ok", back
+        # slide_set_master back to Default moves slide 0's title back and leaves no stray delete-placeholder undo on slide 3.
+        um.clear()
+        back0 = _exec(doc, ctx, "slide_set_master", {"page": 0, "master": default_master_name})
+        assert back0.get("status") == "ok", back0
         assert _boxes(pages.getByIndex(0))[0][1:3] == before_s0[0][1:3]
+
+        back3 = _exec(doc, ctx, "slide_set_master", {"page": 3, "master": default_master_name})
+        assert back3.get("status") == "ok", back3
+        assert tuple(um.getAllUndoActionTitles() or ()) == ()
+        assert len(_boxes(pages.getByIndex(3))) == 1

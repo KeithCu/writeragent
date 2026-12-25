@@ -4,9 +4,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Native checks for slide insert index and chat-context page identity."""
 
+import gc
 import json
 from unittest.mock import patch
 
+import uno
 from com.sun.star.awt import Point, Size
 from com.sun.star.drawing.FillStyle import SOLID
 from com.sun.star.util import DateTime
@@ -865,7 +867,7 @@ def test_slide_add_does_not_copy_source_footer_or_transition_uno(ctx):
 
 @native_test
 def test_draw_slide_move_preserves_duplicated_shapes_table_rotation_comment_and_single_undo(ctx):
-    """Moving a Draw page made by slide_duplicate keeps rectangle, rotated shape, table, one comment, and one undo step."""
+    """Moving a Draw page made by slide_duplicate keeps shapes (including lines/polygons/measure), table, one comment, and one undo step."""
     with guard_page_comment_mutations(ctx), open_draw_doc(ctx, "draw") as doc:
         pages = doc.getDrawPages()
         p0 = pages.getByIndex(0)
@@ -883,6 +885,49 @@ def test_draw_slide_move_preserves_duplicated_shapes_table_rotation_comment_and_
         p0.add(rot)
         rot.Name = "Tilted"
         rot.setPropertyValue("RotateAngle", 4500)
+
+        line = doc.createInstance("com.sun.star.drawing.LineShape")
+        line.setPosition(Point(1000, 1000))
+        line.setSize(Size(5000, 2500))
+        p0.add(line)
+        line.Name = "DiagLine"
+
+        rline = doc.createInstance("com.sun.star.drawing.LineShape")
+        rline.setPosition(Point(1000, 15000))
+        rline.setSize(Size(5000, 2500))
+        p0.add(rline)
+        rline.Name = "RotLine"
+        rline.setPropertyValue("RotateAngle", 2000)
+
+        poly = doc.createInstance("com.sun.star.drawing.PolyPolygonShape")
+        p0.add(poly)
+        poly.Name = "Triangle"
+        uno.invoke(
+            poly,
+            "setPropertyValue",
+            ("PolyPolygon", uno.Any("[][]com.sun.star.awt.Point", ((Point(4000, 4000), Point(9000, 4000), Point(6500, 8000)),))),
+        )
+
+        pline = doc.createInstance("com.sun.star.drawing.PolyLineShape")
+        p0.add(pline)
+        pline.Name = "ZigZag"
+        uno.invoke(
+            pline,
+            "setPropertyValue",
+            (
+                "PolyPolygon",
+                uno.Any(
+                    "[][]com.sun.star.awt.Point",
+                    ((Point(11000, 6000), Point(13000, 8000), Point(15000, 6500), Point(17000, 9500)),),
+                ),
+            ),
+        )
+
+        measure = doc.createInstance("com.sun.star.drawing.MeasureShape")
+        p0.add(measure)
+        measure.Name = "DimLine"
+        measure.setPropertyValue("StartPosition", Point(14000, 13000))
+        measure.setPropertyValue("EndPosition", Point(19000, 14500))
 
         tbl_res = _exec(
             doc,
@@ -926,7 +971,7 @@ def test_draw_slide_move_preserves_duplicated_shapes_table_rotation_comment_and_
             return items, anns, ann_pins
 
         before_items, before_anns, _before_pins = _page_geometry(pages.getByIndex(1))
-        assert len(before_items) == 3, before_items
+        assert len(before_items) == 8, before_items
         assert before_anns == [("Dana", "Check page geometry")]
 
         um = doc.getUndoManager()
@@ -952,3 +997,30 @@ def test_draw_slide_move_preserves_duplicated_shapes_table_rotation_comment_and_
         undone_items, undone_anns, _undone_pins = _page_geometry(pages.getByIndex(1))
         assert undone_items == before_items
         assert undone_anns == [("Dana", "Check page geometry")]
+
+
+@native_test
+def test_draw_slide_add_front_keeps_line_size(ctx):
+    """Inserting a page at index 0 in Draw keeps a line's size on the shifted page even with a fresh UNO wrapper."""
+    with open_draw_doc(ctx, "draw") as doc:
+        pages = doc.getDrawPages()
+        p0 = pages.getByIndex(0)
+        p0.Name = "Original"
+        line = doc.createInstance("com.sun.star.drawing.LineShape")
+        line.setPosition(Point(1000, 1000))
+        line.setSize(Size(5000, 2500))
+        p0.add(line)
+        line.Name = "FrontLine"
+        del line
+        gc.collect()
+
+        added = _exec(doc, ctx, "slide_add", {"page": 0, "activate": False}, doc_type="draw")
+        assert added.get("status") == "ok", added
+        assert int(pages.getCount()) == 2
+        shifted = pages.getByIndex(1)
+        assert shifted.Name == "Original"
+        assert int(shifted.getCount()) == 1
+        moved_line = shifted.getByIndex(0)
+        pos, sz = moved_line.getPosition(), moved_line.getSize()
+        assert (pos.X, pos.Y) == (1000, 1000)
+        assert (sz.Width, sz.Height) == (5000, 2500)

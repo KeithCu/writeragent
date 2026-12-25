@@ -32,8 +32,9 @@ class _FakePlaceholder:
 
 
 class _FakeSlide:
-    def __init__(self, master: object) -> None:
+    def __init__(self, master: object, name: str = "") -> None:
         self.MasterPage = master
+        self.Name = name
         self._layout = layout_id("blank")
         self.shapes: list[_FakePlaceholder] = []
 
@@ -129,19 +130,21 @@ class _FakeImpressDoc:
 
 
 def test_choose_layout_id_matches_requested_placeholders() -> None:
-    assert _choose_layout_id({}, {"title": "Hello"}) == layout_id("title_only")
-    assert _choose_layout_id({}, {"title": "Hello", "subtitle": "Sub"}) == layout_id("title")
-    assert _choose_layout_id({}, {"title": "Hello", "body": "Body"}) == layout_id("text")
-    assert _choose_layout_id({}, "Raw body text") == layout_id("text")
-    assert _choose_layout_id({}, {"unknown": "X"}) == layout_id("blank")
-    assert _choose_layout_id({"layout": "two_column_text"}, {"title": "T"}) == layout_id("two_column_text")
+    assert _choose_layout_id({}, {"title": "Hello"}) == (layout_id("title_only"), None)
+    assert _choose_layout_id({}, {"title": "Hello", "subtitle": "Sub"}) == (layout_id("title"), None)
+    assert _choose_layout_id({}, {"title": "Hello", "body": "Body"}) == (layout_id("text"), None)
+    assert _choose_layout_id({}, "Raw body text") == (layout_id("text"), None)
+    assert _choose_layout_id({}, {"unknown": "X"}) == (layout_id("blank"), None)
+    assert _choose_layout_id({"layout": "two_column_text"}, {"title": "T"}) == (layout_id("two_column_text"), None)
+    assert _choose_layout_id({"layout": "no_such_layout"}, {"title": "T"}) == (layout_id("title_only"), "no_such_layout")
 
 
 def test_apply_fill_plan_fills_placeholders_reports_unmatched_and_undoes_in_one_step() -> None:
     doc = _FakeImpressDoc()
+    doc._pages.slides[0].Name = "Original"
     plan = {
         "slides": [
-            {"replacements": {"title": "Cover", "subtitle": "Deck Subtitle"}},
+            {"layout": "no_such_layout", "replacements": {"title": "Cover", "subtitle": "Deck Subtitle"}},
             {"replacements": {"title": "Agenda", "body": "Point 1", "sidebar": "Missing"}},
         ]
     }
@@ -150,6 +153,7 @@ def test_apply_fill_plan_fills_placeholders_reports_unmatched_and_undoes_in_one_
     assert res["slides_created"] == 2
     assert res["fills_recorded"] == 4
     assert res["unmatched_replacements"] == [{"slide": 1, "key": "sidebar"}]
+    assert res["unknown_layouts"] == [{"slide": 0, "layout": "no_such_layout"}]
 
     slides = doc._pages.slides
     assert len(slides) == 3
@@ -157,15 +161,22 @@ def test_apply_fill_plan_fills_placeholders_reports_unmatched_and_undoes_in_one_
     assert [s.text for s in slides[0].shapes] == ["Cover", "Deck Subtitle"]
     assert slides[1].Layout == layout_id("text")
     assert [s.text for s in slides[1].shapes] == ["Agenda", "Point 1"]
+    assert slides[2].Name == "Original"
 
-    # Whole plan is one undo step; Undo removes both added slides and Redo restores them.
+    # Insert an unrecorded user slide at index 0 before undoing: undo must remove the filled pages by identity.
+    user_front = _FakeSlide(doc._master, name="UserFront")
+    doc._pages.slides.insert(0, user_front)
     assert len(doc._um.actions) == 1
     assert doc._um.locks == 0
     doc._um.actions[0].undo()
-    assert len(doc._pages.slides) == 1
+    assert [s.Name for s in doc._pages.slides] == ["UserFront", "Original"]
+
+    # Redo refills the tracked-page holder so a second undo removes the re-created slides too.
     doc._um.actions[0].redo()
-    assert len(doc._pages.slides) == 3
+    assert len(doc._pages.slides) == 4
     assert [s.text for s in doc._pages.slides[1].shapes] == ["Agenda", "Point 1"]
+    doc._um.actions[0].undo()
+    assert [s.Name for s in doc._pages.slides] == ["UserFront", "Original"]
 
 
 def test_apply_fill_plan_rejects_empty_or_non_dict_slides() -> None:

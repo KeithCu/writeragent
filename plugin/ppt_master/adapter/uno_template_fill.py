@@ -12,17 +12,19 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from plugin.doc.compound_undo import UndoLock, add_undo_action, is_undo_locked
+from plugin.doc.compound_undo import UndoLock, add_undo_action
 from plugin.draw.bridge import DrawBridge, shape_has_text
-from plugin.draw.layouts import apply_slide_layout, layout_id
+from plugin.draw.layouts import BLANK_LAYOUT_ID, apply_slide_layout, layout_id
 from plugin.draw.pages import inherit_master_from_neighbor
 from plugin.draw.placeholders import find_placeholder
 from plugin.framework.doc_type import is_impress
 from plugin.framework.errors import ToolExecutionError, format_error_payload, is_disposal, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.thread_guard import unwrap_uno
+from plugin.framework.uno_context import uno_same
 
 log = logging.getLogger(__name__)
+
 
 def _require_layout_id(name: str) -> int:
     lid = layout_id(name)
@@ -33,44 +35,58 @@ def _require_layout_id(name: str) -> int:
 _TITLE_LAYOUT_ID = _require_layout_id("title")
 _TEXT_LAYOUT_ID = _require_layout_id("text")
 _TITLE_ONLY_LAYOUT_ID = _require_layout_id("title_only")
-_BLANK_LAYOUT_ID = _require_layout_id("blank")
 
 
-def _choose_layout_id(item: dict[str, Any], replacements: Any) -> int:
-    """Pick an AutoLayout id that provides the placeholders named in *item*."""
+def _choose_layout_id(item: dict[str, Any], replacements: Any) -> tuple[int, Any | None]:
+    """Pick an AutoLayout id for *item*, plus any unrecognized explicit ``layout`` value."""
+    unknown: Any | None = None
     explicit = item.get("layout")
     if explicit is not None:
         resolved = layout_id(explicit)
         if resolved is not None:
-            return resolved
+            return resolved, None
+        unknown = explicit
     if isinstance(replacements, str):
-        return _TEXT_LAYOUT_ID if replacements.strip() else _BLANK_LAYOUT_ID
+        return (_TEXT_LAYOUT_ID if replacements.strip() else BLANK_LAYOUT_ID), unknown
     if isinstance(replacements, dict):
         roles = {str(k).strip().lower() for k, v in replacements.items() if v}
         if "body" in roles:
-            return _TEXT_LAYOUT_ID
+            return _TEXT_LAYOUT_ID, unknown
         if "subtitle" in roles:
-            return _TITLE_LAYOUT_ID
+            return _TITLE_LAYOUT_ID, unknown
         if "title" in roles:
-            return _TITLE_ONLY_LAYOUT_ID
-    return _BLANK_LAYOUT_ID
+            return _TITLE_ONLY_LAYOUT_ID, unknown
+    return BLANK_LAYOUT_ID, unknown
+
+
+def _remove_pages_by_identity(pages: Any, targets: list[Any]) -> None:
+    """Remove each page in *targets* still present in *pages*, keeping at least one slide."""
+    for target in reversed(targets):
+        count = int(pages.getCount())
+        if count <= 1:
+            break
+        for i in range(count):
+            candidate = pages.getByIndex(i)
+            if uno_same(candidate, target):
+                pages.remove(candidate)
+                break
 
 
 def _apply_slide_specs(
     doc: Any,
     ctx: Any,
     specs: list[tuple[int, Any]],
-) -> tuple[int, list[dict[str, Any]]]:
+) -> tuple[int, list[dict[str, Any]], list[Any]]:
     """Insert slides for *specs*, assign layouts, and fill placeholders under ``UndoLock``."""
     bridge = DrawBridge(doc, ctx=ctx)
     impress_doc = is_impress(doc)
-    created = 0
+    created_pages: list[Any] = []
     filled = 0
     unmatched: list[dict[str, Any]] = []
     try:
         for offset, (lid, replacements) in enumerate(specs):
             page, _landed = bridge.create_slide(offset, switch=False)
-            created += 1
+            created_pages.append(page)
             if impress_doc:
                 inherit_master_from_neighbor(bridge.get_pages(), page, offset)
                 apply_slide_layout(page, lid)
@@ -96,31 +112,31 @@ def _apply_slide_specs(
     except Exception as exc:
         if is_disposal(exc):
             raise
-        pages = bridge.get_pages()
-        for _idx in range(created):
-            try:
-                pages.remove(pages.getByIndex(0))
-            except Exception as rm_exc:
-                if is_disposal(rm_exc):
-                    raise
-                log.debug("template fill rollback remove failed", exc_info=True)
-                break
+        try:
+            _remove_pages_by_identity(bridge.get_pages(), created_pages)
+        except Exception as rm_exc:
+            if is_disposal(rm_exc):
+                raise
+            log.debug("template fill rollback remove failed", exc_info=True)
         raise
-    return filled, unmatched
+    return filled, unmatched, created_pages
 
 
-def _remove_inserted_slides(doc: Any, count: int) -> None:
+def _remove_inserted_slides(doc: Any, tracked_pages: list[Any]) -> None:
     with UndoLock(doc):
-        pages = DrawBridge(doc).get_pages()
-        for _idx in range(count):
-            if int(pages.getCount()) <= 1:
-                break
-            pages.remove(pages.getByIndex(0))
+        _remove_pages_by_identity(DrawBridge(doc).get_pages(), tracked_pages)
+        tracked_pages.clear()
 
 
-def _reapply_inserted_slides(doc: Any, ctx: Any, specs: list[tuple[int, Any]]) -> None:
+def _reapply_inserted_slides(
+    doc: Any,
+    ctx: Any,
+    specs: list[tuple[int, Any]],
+    tracked_pages: list[Any],
+) -> None:
     with UndoLock(doc):
-        _apply_slide_specs(doc, ctx, specs)
+        _filled, _unmatched, created_pages = _apply_slide_specs(doc, ctx, specs)
+        tracked_pages[:] = created_pages
 
 
 def apply_fill_plan_to_doc(doc: Any, plan: dict[str, Any], ctx: Any = None) -> dict[str, Any]:
@@ -130,25 +146,30 @@ def apply_fill_plan_to_doc(doc: Any, plan: dict[str, Any], ctx: Any = None) -> d
         return format_error_payload(ToolExecutionError("fill_plan must contain a non-empty slides list."))
 
     specs: list[tuple[int, Any]] = []
+    unknown_layouts: list[dict[str, Any]] = []
     for item in slides:
         if not isinstance(item, dict):
             continue
         replacements = item.get("replacements") or item.get("text") or {}
-        specs.append((_choose_layout_id(item, replacements), replacements))
+        lid, unknown = _choose_layout_id(item, replacements)
+        if unknown is not None:
+            unknown_layouts.append({"slide": len(specs), "layout": unknown})
+        specs.append((lid, replacements))
 
     if not specs:
         return format_error_payload(ToolExecutionError("fill_plan must contain a non-empty slides list."))
 
     with UndoLock(doc):
-        filled, unmatched = _apply_slide_specs(doc, ctx, specs)
+        filled, unmatched, created_pages = _apply_slide_specs(doc, ctx, specs)
 
+    tracked_pages: list[Any] = list(created_pages)
     um = uno_read(lambda: unwrap_uno(doc).getUndoManager(), None)
-    if um is not None and not is_undo_locked(um):
+    if um is not None:
         add_undo_action(
             um,
             _("Apply template fill"),
-            partial(_remove_inserted_slides, doc, len(specs)),
-            partial(_reapply_inserted_slides, doc, ctx, specs),
+            partial(_remove_inserted_slides, doc, tracked_pages),
+            partial(_reapply_inserted_slides, doc, ctx, specs, tracked_pages),
         )
 
     return {
@@ -156,6 +177,7 @@ def apply_fill_plan_to_doc(doc: Any, plan: dict[str, Any], ctx: Any = None) -> d
         "slides_created": len(specs),
         "fills_recorded": filled,
         "unmatched_replacements": unmatched,
+        "unknown_layouts": unknown_layouts,
         "note": "Use export after SVG pipeline for full fidelity; template-fill UNO path is incremental.",
     }
 

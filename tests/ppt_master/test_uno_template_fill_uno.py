@@ -35,7 +35,7 @@ def test_apply_ppt_master_template_fill_populates_title_body_reports_misses_and_
             plan_path.write_text(
                 json.dumps({
                     "slides": [
-                        {"replacements": {"title": "Cover Title", "subtitle": "Deck Subtitle"}},
+                        {"layout": "no_such_layout", "replacements": {"title": "Cover Title", "subtitle": "Deck Subtitle"}},
                         {"replacements": {"title": "Agenda", "body": "Point A\nPoint B", "sidebar": "No slot"}},
                     ]
                 }),
@@ -50,6 +50,7 @@ def test_apply_ppt_master_template_fill_populates_title_body_reports_misses_and_
             assert out.get("slides_created") == 2, out
             assert out.get("fills_recorded") == 4, out
             assert out.get("unmatched_replacements") == [{"slide": 1, "key": "sidebar"}], out
+            assert out.get("unknown_layouts") == [{"slide": 0, "layout": "no_such_layout"}], out
 
             assert int(pages.getCount()) == 3
             s0, s1, s2 = pages.getByIndex(0), pages.getByIndex(1), pages.getByIndex(2)
@@ -68,6 +69,16 @@ def test_apply_ppt_master_template_fill_populates_title_body_reports_misses_and_
             titles = tuple(um.getAllUndoActionTitles() or ())
             assert len(titles) == 1, f"expected 1 undo step, got {titles!r}"
 
+            # Insert an unrecorded front slide before undoing: undo must remove only the filled slides by identity.
+            add_front = _exec(doc, ctx, "slide_add", {"page": 0, "activate": False, "layout": "blank"})
+            assert add_front.get("status") == "ok", add_front
+            pages.getByIndex(0).Name = "UserFrontSlide"
+            assert int(pages.getCount()) == 4
+
             um.undo()
-            assert int(pages.getCount()) == 1
-            assert pages.getByIndex(0).Name == "Original"
+            assert [pages.getByIndex(i).Name for i in range(int(pages.getCount()))] == ["UserFrontSlide", "Original"]
+
+            um.redo()
+            assert int(pages.getCount()) == 4
+            um.undo()
+            assert [pages.getByIndex(i).Name for i in range(int(pages.getCount()))] == ["UserFrontSlide", "Original"]

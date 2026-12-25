@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 
 from plugin.doc.compound_undo import UndoLock, WriterCompoundUndo, add_undo_action, is_undo_locked
-from plugin.draw.layouts import layout_id
+from plugin.draw.layouts import BLANK_LAYOUT_ID
 from plugin.framework import async_drain_guard
 from plugin.framework.constants import truncate_chat_context
 from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE, is_calc, is_impress, is_writer
@@ -60,38 +60,11 @@ class SlideMoveUnsupportedError(ToolExecutionError):
 _SLIDE_VIEW_IMPL = "com.sun.star.comp.sd.SdUnoSlideView"
 _OUTLINE_VIEW_IMPL = "com.sun.star.comp.sd.SdUnoOutlineView"
 _ANNOTATION_SHAPE_TYPE = "com.sun.star.drawing.AnnotationShape"
-_TABLE_SHAPE_TYPE = "com.sun.star.drawing.TableShape"
-_GROUP_SHAPE_TYPE = "com.sun.star.drawing.GroupShape"
 
 
-def _shape_type_name(shape: Any) -> str:
+def shape_type_name(shape: Any) -> str:
+    """Return the full UNO shape-type string (e.g. ``com.sun.star.drawing.LineShape``), or ``""``."""
     return uno_read(lambda: str(shape.getShapeType() or ""), "")
-
-
-def snapshot_shape_geometry(shape: Any) -> tuple[Any, Any, Any]:
-    """Capture ``(Transformation, Position, Size)`` for restoring a shape's placement.
-
-    ``TableShape`` skips ``Transformation`` because ``SdrTableObj::TRSetBaseGeometry``
-    rounds its size down by 1/100 mm, whereas ``setPosition`` / ``setSize`` keep it exact.
-    """
-    pos = uno_read(lambda: shape.getPosition(), None)
-    size = uno_read(lambda: shape.getSize(), None)
-    tf = None
-    if _shape_type_name(shape) != _TABLE_SHAPE_TYPE:
-        tf = uno_read(lambda: shape.getPropertyValue("Transformation"), None)
-    return tf, pos, size
-
-
-def restore_shape_geometry(shape: Any, geom: tuple[Any, Any, Any]) -> None:
-    """Restore placement captured by :func:`snapshot_shape_geometry`."""
-    tf, pos, size = geom
-    if tf is not None:
-        shape.setPropertyValue("Transformation", tf)
-        return
-    if pos is not None:
-        shape.setPosition(pos)
-    if size is not None:
-        shape.setSize(size)
 
 
 def drop_added_shapes(page: Any, before: list[Any]) -> None:
@@ -104,7 +77,7 @@ def drop_added_shapes(page: Any, before: list[Any]) -> None:
         removed = False
         for index in range(count - 1, -1, -1):
             shape = page.getByIndex(index)
-            if _shape_type_name(shape) == _ANNOTATION_SHAPE_TYPE:
+            if shape_type_name(shape) == _ANNOTATION_SHAPE_TYPE:
                 continue
             if any(uno_same(shape, old) for old in before):
                 continue
@@ -124,9 +97,6 @@ def drop_added_shapes(page: Any, before: list[Any]) -> None:
             if is_disposal(exc):
                 raise
             return
-
-_BLANK_LAYOUT_ID = layout_id("blank")
-assert _BLANK_LAYOUT_ID is not None
 
 # Fresh Impress slide defaults. SdDrawDocument::CreatePage (sd/source/core/drawdoc2.cxx)
 # copies header/footer, transition, advance, and notes header/footer settings from the
@@ -832,7 +802,7 @@ class DrawBridge:
         landed = count if index is None else max(0, min(int(index), count))
         if landed == 0:
             return None
-        args = (create_property_value("WhatLayout", _BLANK_LAYOUT_ID if layout is None else int(layout)),)
+        args = (create_property_value("WhatLayout", BLANK_LAYOUT_ID if layout is None else int(layout)),)
         new_page = self._dispatch_new_page(landed - 1, ".uno:InsertPage", args)
         if new_page is None:
             return None
@@ -1075,8 +1045,8 @@ class DrawBridge:
     def _bubble_page(self, pages: Any, start: int, dest: int) -> None:
         """Swap *start* with its neighbor until that slot's content is at *dest*.
 
-        A failed step reverses the swaps already finished, so the clone stays
-        where the source page was.
+        A failed step reverses the swaps already finished, so the page's content
+        stays where it was.
         """
         step = 1 if dest > start else -1
         index = start
@@ -1178,10 +1148,8 @@ class DrawBridge:
         count = uno_read(lambda: int(page.getCount()), 0)
         shapes: list[Any] = []
         for i in range(count):
-            # Fetch each shape once per index: calling getByIndex twice drops the temporary
-            # wrapper on URP releasehack, which can detach SdrObject::getUnoShape mid-loop.
             shape = page.getByIndex(i)
-            if not include_annotations and _shape_type_name(shape) == _ANNOTATION_SHAPE_TYPE:
+            if not include_annotations and shape_type_name(shape) == _ANNOTATION_SHAPE_TYPE:
                 # Internal comment pins belong to SdPage::maAnnotations and are recreated by
                 # _swap_annotations (SdPage::removeAnnotationNoNotify, sd/source/core/sdpage2.cxx:601).
                 continue
@@ -1191,24 +1159,26 @@ class DrawBridge:
     def _move_shapes(self, shapes: list[Any], src: Any, dest: Any) -> None:
         """Move *shapes* from *src* to *dest* in order, keeping geometry across ``remove`` / ``add``.
 
-        Shapes created by ``duplicate()``, file load, or ``.uno:InsertTable`` have
-        ``SvxShape::mpImpl->mxCreatedObj == nullptr`` with default ``maPosition=(0,0)`` and
+        A shape whose ``SvxShape`` wrapper was created on demand (from ``duplicate()``, file
+        load, ``.uno:InsertTable``, or after an earlier wrapper was freed) has
+        ``mpImpl->mxCreatedObj == nullptr`` with default ``maPosition=(0,0)`` and
         ``maSize=(100,100)``. On ``dest.add(shape)``, ``SvxShape::Create``
         (``svx/source/unodraw/unoshape.cxx:338-393``) applies those defaults, squashing the
-        shape to 1x1 mm at the origin. Snapshot geometry before ``remove`` and restore it
-        after ``add``; prime ``GroupShape`` ``maPosition``/``maSize`` beforehand so its
-        children are never scaled down to 100x100 and quantized.
+        shape (including lines, polygons, and measure lines, whose ``TRSetBaseGeometry`` ignores
+        matrix scale, ``svx/source/svdraw/svdopath.cxx:2931-2957``). Priming ``setPosition`` /
+        ``setSize`` before ``remove`` writes the shape's true values into ``maPosition`` /
+        ``maSize`` (``unoshape.cxx:1059, 1117``) so ``Create`` re-applies them intact and later
+        ``add`` calls return early.
         """
-        moved: list[tuple[Any, tuple[Any, Any, Any]]] = []
+        moved: list[Any] = []
         try:
             for shape in shapes:
-                geom = snapshot_shape_geometry(shape)
-                _tf, pos, size = geom
-                if _shape_type_name(shape) == _GROUP_SHAPE_TYPE:
-                    if pos is not None:
-                        shape.setPosition(pos)
-                    if size is not None:
-                        shape.setSize(size)
+                pos = uno_read(lambda: shape.getPosition(), None)
+                size = uno_read(lambda: shape.getSize(), None)
+                if pos is not None:
+                    shape.setPosition(pos)
+                if size is not None:
+                    shape.setSize(size)
                 src.remove(shape)
                 try:
                     dest.add(shape)
@@ -1217,20 +1187,17 @@ class DrawBridge:
                         raise
                     try:
                         src.add(shape)
-                        restore_shape_geometry(shape, geom)
                     except Exception as restore_exc:
                         if is_disposal(restore_exc):
                             raise
                         log.debug("move_slide return shape to source failed", exc_info=True)
                     raise
-                moved.append((shape, geom))
-                restore_shape_geometry(shape, geom)
+                moved.append(shape)
         except Exception:
-            for shape, geom in moved:
+            for shape in moved:
                 try:
                     dest.remove(shape)
                     src.add(shape)
-                    restore_shape_geometry(shape, geom)
                 except Exception as restore_exc:
                     if is_disposal(restore_exc):
                         raise

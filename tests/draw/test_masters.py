@@ -230,6 +230,23 @@ def test_assign_master_page_relayouts_dependent_placeholders_and_preserves_hand_
             if name == "IsPlaceholderDependent":
                 self.dep = bool(val)
 
+    class _LockingUM:
+        def __init__(self) -> None:
+            self.locks = 0
+            self.locked_during_remove: list[bool] = []
+
+        def isLocked(self) -> bool:
+            return self.locks > 0
+
+        def lock(self) -> None:
+            self.locks += 1
+
+        def unlock(self) -> None:
+            self.locks -= 1
+
+    um = _LockingUM()
+    doc = SimpleNamespace(getUndoManager=lambda: um)
+
     class _LayoutPage:
         def __init__(self, master: object, layout: int, shapes: list[_PhShape], *, recreate_on_layout: bool = False) -> None:
             self.MasterPage = master
@@ -245,6 +262,7 @@ def test_assign_master_page_relayouts_dependent_placeholders_and_preserves_hand_
             return self.shapes[idx]
 
         def remove(self, shape: _PhShape) -> None:
+            um.locked_during_remove.append(um.isLocked())
             self.shapes.remove(shape)
 
         def getPropertyValue(self, name: str) -> object:
@@ -273,9 +291,11 @@ def test_assign_master_page_relayouts_dependent_placeholders_and_preserves_hand_
     auto_body = _PhShape("com.sun.star.presentation.OutlinerShape", True, (1400, 3685), (25199, 9134))
     page = _LayoutPage(m0, 1, [moved_title, auto_body], recreate_on_layout=True)
 
-    assign_master_page(page, m1)
+    assign_master_page(doc, page, m1)
     assert page.MasterPage is m1
     assert page.layout_writes == 1
+    assert um.locked_during_remove == [True]
+    assert um.locks == 0
     # Newly recreated placeholder was dropped; hand-moved title kept its geometry and dep=False; auto body moved.
     assert page.shapes == [moved_title, auto_body]
     assert moved_title.pos == (5000, 6000) and moved_title.size == (10000, 2000) and moved_title.dep is False
@@ -283,9 +303,9 @@ def test_assign_master_page_relayouts_dependent_placeholders_and_preserves_hand_
 
     # Blank layout and slides with only hand-moved placeholders skip Layout re-assignment.
     blank_page = _LayoutPage(m0, 20, [auto_body])
-    assign_master_page(blank_page, m1)
+    assign_master_page(doc, blank_page, m1)
     assert blank_page.layout_writes == 0
 
     only_moved_page = _LayoutPage(m0, 1, [moved_title])
-    assign_master_page(only_moved_page, m1)
+    assign_master_page(doc, only_moved_page, m1)
     assert only_moved_page.layout_writes == 0
