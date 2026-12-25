@@ -38,7 +38,11 @@ from plugin.framework.blocking_wait import automatic_gc_suspended
 from plugin.framework.thread_guard import unwrap_uno
 from plugin.framework.uno_context import create_property_value, enum_has_more, uno_same
 from plugin.tests.testing_utils import (
+    _DRAW_FAMILY_PRE_CLOSE_SETTLE_S,
     TestingFactory,
+    _exception_leaving_native_doc,
+    _log_close_doc_failure,
+    _release_undo_actions_before_close,
     close_draw_family_doc,
     settle_after_draw_family_close,
 )
@@ -109,13 +113,15 @@ def guard_page_comment_mutations(ctx: Any) -> Iterator[None]:
 
 @contextmanager
 def open_draw_doc(ctx: Any, doc_type: str) -> Iterator[Any]:
-    """Open a Draw or Impress native doc, closing it on VCL main on POSIX to avoid close-time SalAbort.
+    """Open a Draw or Impress native doc, closing it on the VCL main thread on POSIX.
 
-    Closing a Draw/Impress document that ran annotation and slide mutations from a URP worker
-    thread intermittently aborts LibreOffice (``SalAbort``, ``soffice_exit=134``). Marshaling
-    ``doc.close(True)`` onto the VCL main thread after draining URP shape proxies serializes
-    ``DrawViewShell`` / ``AnnotationManagerImpl`` teardown with pending VCL events. On Windows,
-    delegates to ``TestingFactory.native_doc`` to keep its leftover-Writer skip logic intact.
+    Closing a Draw/Impress document from the URP bridge thread intermittently aborts LibreOffice
+    (``SalAbort``, ``soffice_exit=134``); closing on the VCL main thread substantially reduces
+    the abort rate (though an abort can still occur under very high host load). The exact cause
+    is not known (``docs/archive/salabort-svxshape-close.md`` records a stack for the same
+    symptom from an earlier case). The POSIX branch mirrors ``close_draw_family_doc`` except
+    for the thread that calls ``close(True)``. On Windows, delegates to
+    ``TestingFactory.native_doc`` to keep its leftover-Writer skip logic intact.
     """
     if sys.platform == "win32":
         with TestingFactory.native_doc(ctx, doc_type=doc_type) as doc:
@@ -130,22 +136,27 @@ def open_draw_doc(ctx: Any, doc_type: str) -> Iterator[Any]:
     try:
         yield doc
     except BaseException as exc:
-        body_exc = exc
-        raise
+        body_exc = _exception_leaving_native_doc(exc)
     finally:
+        teardown_exc: BaseException | None = None
         release_held_shapes(doc)
         try:
+            _release_undo_actions_before_close(doc)
             doc.setModified(False)
             gc.collect()
             with automatic_gc_suspended():
-                time.sleep(0.15)
+                time.sleep(_DRAW_FAMILY_PRE_CLOSE_SETTLE_S)
                 _run_on_vcl_main(ctx, lambda: doc.close(True))
-        except Exception:
-            if body_exc is None:
-                raise
+        except Exception as exc:
+            _log_close_doc_failure(exc)
+            teardown_exc = _exception_leaving_native_doc(exc)
         finally:
             doc = None
             settle_after_draw_family_close()
+    if body_exc is not None:
+        raise body_exc
+    if teardown_exc is not None:
+        raise teardown_exc
 
 
 def _add_comment(ctx: Any, page: Any, author: str, text: str) -> None:
@@ -1249,11 +1260,9 @@ def _wipe_draw_doc(ctx: Any, doc: Any) -> Any:
     doc.getUndoManager().clear()
     pages = doc.getDrawPages()
     page0 = pages.getByIndex(0)
-    # Switch the active view to page0 before removing trailing slides; removing the
-    # currently viewed slide via XDrawPages.remove aborts later close(True) (soffice_exit=134).
-    controller = doc.getCurrentController()
-    if controller is not None:
-        controller.setCurrentPage(page0)
+    # Show page0 before removing the other slides, so the view never points at a removed slide.
+    # This alone does not prevent the close-time abort; see open_draw_doc.
+    doc.getCurrentController().setCurrentPage(page0)
     while int(pages.getCount()) > 1:
         pages.remove(pages.getByIndex(int(pages.getCount()) - 1))
     while int(page0.getCount()) > 0:

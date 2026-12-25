@@ -172,7 +172,7 @@ def check_edits(
     In a multi-edit chain, post-chain ``save`` and final ``undo`` rollback failures are
     attributed to the last non-error edit's action name, whichever earlier step caused them.
     Pass ``check_save=False`` when a harness opts out of export/reload checks (for example non-save
-    planted faults or Draw actions outside ``_DRAW_SAVE_ACTIONS``).
+    planted faults, or actions a suite chooses not to save-check).
     """
     rng = random.Random(seed)
     failures: list[Failure] = []
