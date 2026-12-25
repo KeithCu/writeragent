@@ -30,7 +30,7 @@ from unittest.mock import patch
 
 import pytest
 
-from plugin.contrib.compiled_python_executor import Allow, Block, CodeError, CodeTimeout, Executor, Policy, Result, _gates
+from plugin.contrib.compiled_python_executor import Allow, Block, CodeError, CodeTimeout, Executor, Policy, Result, _gates, _guards
 from plugin.contrib.compiled_python_executor._gates import ExecutionTimeoutError, InterpreterError
 from plugin.contrib.compiled_python_executor import executor as engine
 from plugin.contrib.compiled_python_executor.executor import CompiledPythonExecutor, Runner
@@ -395,7 +395,7 @@ def test_script_builtins_leave_no_trace_in_the_session() -> None:
 def test_helpers_that_reach_attributes_by_name_are_this_engines(module: str, name: str) -> None:
     executor = _executor()
     found = executor(f"import {module}\nfrom {module} import {name} as one\n[one, {module}.{name}, getattr({module}, '{name}')]").output
-    assert {helper.__module__ for helper in found} == {engine.__name__}
+    assert {helper.__module__ for helper in found} == {_guards.__name__}
 
 
 def test_callable_subclass_of_a_module_is_still_checked() -> None:
@@ -1034,7 +1034,8 @@ def test_indexer_does_not_keep_its_frame_until_the_run_ends(use: str) -> None:
 
 
 def test_verdicts_of_one_run_are_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(engine, "_MAX_VERDICTS", 50)
+    for module in (engine, _guards):
+        monkeypatch.setattr(module, "_MAX_VERDICTS", 50)
     executor = _executor()
     noted: list[int] = []
     executor.send_tools({"count": lambda: noted.append(len(executor.runner._verdicts))})
@@ -1046,7 +1047,8 @@ def test_verdicts_of_one_run_are_bounded(monkeypatch: pytest.MonkeyPatch) -> Non
 
 def test_replacements_hold_while_old_verdicts_are_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
     """The alarm can stop the script in the middle of it, and the guards serve later cells."""
-    monkeypatch.setattr(engine, "_MAX_VERDICTS", 50)
+    for module in (engine, _guards):
+        monkeypatch.setattr(module, "_MAX_VERDICTS", 50)
     executor = _executor()
     seen: list[Any] = []
     kept: list[Any] = []

@@ -3,7 +3,9 @@
 Back to [NumPy in LibreOffice](../enabling_numpy_in_libreoffice.md).
 
 **Status, December 2026.** Done: the engine is
-[`executor.py`](../../plugin/contrib/compiled_python_executor/executor.py), and scripts, `=PY()` cells
+[`executor.py`](../../plugin/contrib/compiled_python_executor/executor.py) with
+[`_rewrite.py`](../../plugin/contrib/compiled_python_executor/_rewrite.py) and
+[`_guards.py`](../../plugin/contrib/compiled_python_executor/_guards.py), and scripts, `=PY()` cells
 and the compute service run on it. The AST walker it replaced is removed, and there is no setting to
 choose an engine. In this document "today" is the time before the change, when the walker ran everything.
 
@@ -240,9 +242,11 @@ NumPy loop 18.5 ms vs. 16.4 ms, and 30,000 walker calls 224 ms vs. 207 ms.
 
 ## Where it lives
 
-The engine is `executor.py` in `plugin/contrib/compiled_python_executor`, WriterAgent's own package.
-Sessions, init scripts, named libraries and the compute worker all run scripts through its
-`CompiledPythonExecutor` class. It imports the policy functions and the runtime support (`timeout`,
+The engine is three files in `plugin/contrib/compiled_python_executor`, WriterAgent's own package:
+`_rewrite.py` rewrites the script's syntax tree, `_guards.py` holds the guards it calls, and `executor.py`
+runs it. Imports go one way, from `executor` to `_guards` to `_rewrite`.
+Sessions, init scripts, named libraries and the compute worker all run scripts through the
+`CompiledPythonExecutor` class of `executor.py`. The engine imports the policy functions and the runtime support (`timeout`,
 the print container, traceback text) from `_gates.py`, which derives from smolagents. The package
 imports nothing from WriterAgent: `plugin/scripting/sandbox_imports.py` installs a `Host` with
 WriterAgent's import rule, module aliases and disposal check.

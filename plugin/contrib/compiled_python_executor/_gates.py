@@ -121,7 +121,7 @@ _CAUSE_SEPARATOR = "\n\nThe above exception was the direct cause of the followin
 _CONTEXT_SEPARATOR = "\n\nDuring handling of the above exception, another exception occurred:\n\n"
 
 
-# WriterAgent local patch (2026-12): imported by _validate.py and executor.py;
+# WriterAgent local patch (2026-12): imported by _validate.py, _rewrite.py and executor.py;
 # str.splitlines also breaks on form feed and Unicode separators, which CPython does
 # not count as line ends.
 PHYSICAL_LINE_END_RE = re.compile(r"\r\n|\r|\n")
@@ -1260,7 +1260,7 @@ def check_safer_result(result: Any, authorized_imports: list[str] | None = None)
     if result is operator.attrgetter or result is operator.methodcaller:
         raise InterpreterError(f"Forbidden access to operator dispatch type: {getattr(result, '__name__', '')}")
     if result is sys.modules:
-        # ``executor.check_new`` returns a read-only view; this catches direct callers such as ``check_named_module`` (e.g. ``mock.patch.dict('sys.modules', ...)``).
+        # ``check_new`` in ``_guards`` returns a read-only view; this catches direct callers such as ``check_named_module`` (e.g. ``mock.patch.dict('sys.modules', ...)``).
         raise InterpreterError("Forbidden access to sys.modules")
     if isinstance(result, (importlib.machinery.ModuleSpec, importlib.abc.Loader)):
         raise InterpreterError(f"Forbidden access to module loader/spec: {type(result).__name__}")
@@ -1303,7 +1303,7 @@ def timeout(timeout_seconds: Any, on_thread: Callable[[Callable[[], Any], int], 
             start_time = time.monotonic()
 
             def sigalrm_handler(signum, frame):
-                # WriterAgent local patch (2026-11): the engine's deadline check (executor.py) can raise
+                # WriterAgent local patch (2026-11): the engine's deadline check (_guards.py) can raise
                 # this timeout first. Raising again while that error is being handled would replace it and lose
                 # its user_traceback, so the alarm is dropped instead.
                 if isinstance(sys.exc_info()[1], ExecutionTimeoutError):
