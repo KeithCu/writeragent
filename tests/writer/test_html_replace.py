@@ -739,3 +739,25 @@ def test_replace_xtext_table_look_refuses_mismatch_and_restores_matching() -> No
     assert "BackColor" not in {c.args[0] for c in green_tbl.setPropertyValue.call_args_list}
     assert "BackColor" not in {c.args[0] for c in green_tbl.getRows().getByIndex(0).setPropertyValue.call_args_list}
     assert "BackColor" not in {c.args[0] for c in green_tbl.getCellByName("A1").setPropertyValue.call_args_list}
+
+
+def test_pair_cell_paragraph_indices() -> None:
+    pair = html_replace._pair_cell_paragraph_indices
+    # Equal counts map 1:1 whether trailing lines match or all lines changed.
+    assert pair(["a", "b"], ["a", "b"]) == [0, 1]
+    assert pair(["x", "y"], ["a", "b"]) == [0, 1]
+    assert pair(["x", "b"], ["a", "b"]) == [0, 1]
+    # Longer: appended or all-changed lines clamp to the last old index; prepended lines preserve trailing matches.
+    assert pair(["Acme", "1 High St", "555"], ["Acme", "1 High St"]) == [0, 1, 1]
+    assert pair(["Acme Ltd", "2 High St", "555"], ["Acme", "1 High St"]) == [0, 1, 1]
+    assert pair(["Est. 1990", "Acme", "1 High St"], ["Acme", "1 High St"]) == [0, 0, 1]
+    # Shorter: unchanged trailing lines keep their old index; otherwise match by position.
+    assert pair(["1 High St"], ["Acme", "1 High St"]) == [1]
+    assert pair(["Acme"], ["Acme", "1 High St"]) == [0]
+    assert pair(["Other"], ["Acme", "1 High St"]) == [0]
+    assert pair(["x", "z"], ["x", "y", "z"]) == [0, 2]
+    # Repeated lines match from the tail.
+    assert pair(["", "", ""], ["", ""]) == [0, 0, 1]
+    assert pair(["b", "b"], ["a", "b", "b"]) == [1, 2]
+    # Empty old list yields no pairings.
+    assert pair(["a"], []) == []

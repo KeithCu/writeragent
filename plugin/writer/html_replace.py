@@ -780,11 +780,15 @@ class _RowLook(NamedTuple):
     separators: tuple[Any, ...]
 
 
+class _CellParaLook(NamedTuple):
+    text: str
+    style: str
+    adjust: int
+
+
 class _CellLook(NamedTuple):
     props: dict[str, Any]
-    para_styles: tuple[str, ...]
-    para_adjusts: tuple[int, ...]
-    para_texts: tuple[str, ...]
+    paras: tuple[_CellParaLook, ...]
 
 
 class _TableLook(NamedTuple):
@@ -828,21 +832,21 @@ def _snapshot_table_look(tbl: Any) -> _TableLook:
         cell = tbl.getCellByName(cell_name)
         if cell.getType().value in ("VALUE", "FORMULA"):
             has_value_or_formula = True
-        para_styles: list[str] = []
-        para_adjusts: list[int] = []
-        para_texts: list[str] = []
+        paras: list[_CellParaLook] = []
         for el in iter_elements(cell.createEnumeration()):
             if supports_service(el, "com.sun.star.text.TextTable"):
                 has_nested_table = True
             elif supports_service(el, "com.sun.star.text.Paragraph"):
-                para_styles.append(str(el.getPropertyValue("ParaStyleName") or ""))
-                para_adjusts.append(int(el.getPropertyValue("ParaAdjust")))
-                para_texts.append(str(el.getString()))
+                paras.append(
+                    _CellParaLook(
+                        text=str(el.getString()),
+                        style=str(el.getPropertyValue("ParaStyleName") or ""),
+                        adjust=int(el.getPropertyValue("ParaAdjust")),
+                    )
+                )
         cell_looks[cell_name] = _CellLook(
             props={prop: cell.getPropertyValue(prop) for prop in _CELL_LOOK_PROPS},
-            para_styles=tuple(para_styles),
-            para_adjusts=tuple(para_adjusts),
-            para_texts=tuple(para_texts),
+            paras=tuple(paras),
         )
     return _TableLook(
         name=str(tbl.getName() or ""),
@@ -924,6 +928,28 @@ def _set_table_column_separators(target: Any, seps: Sequence[Any]) -> None:
             "setPropertyValue",
             cast("Any", ("TableColumnSeparators", uno_any("[]com.sun.star.text.TableColumnSeparator", tuple(adjusted)))),
         )
+
+
+def _pair_cell_paragraph_indices(new_texts: Sequence[str], old_texts: Sequence[str]) -> list[int]:
+    """Map each new cell paragraph index to the old paragraph whose style and alignment it inherits.
+
+    Trailing paragraphs whose text is unchanged keep their own look, so a line added or removed
+    above them does not shift it. Every other paragraph takes the look at its position, or the
+    last old one past the end.
+    """
+    if not old_texts:
+        return []
+    tail = 0
+    limit = min(len(new_texts), len(old_texts))
+    while tail < limit and new_texts[-1 - tail] == old_texts[-1 - tail]:
+        tail += 1
+    tail_start = len(new_texts) - tail
+    tail_shift = len(old_texts) - len(new_texts)
+    last_old = len(old_texts) - 1
+    return [
+        idx + tail_shift if idx >= tail_start else min(idx, last_old)
+        for idx in range(len(new_texts))
+    ]
 
 
 def _apply_table_look(model: Any, tbl: Any, look: _TableLook) -> None:
@@ -1034,25 +1060,21 @@ def _apply_table_look(model: Any, tbl: Any, look: _TableLook) -> None:
             if all_cells_bordered or _line_is_visible(line):
                 cell.setPropertyValue(bprop, line)
         new_paras = cell_paragraphs(cell)
-        old_texts = cell_look.para_texts
-        # Trailing paragraphs whose text is unchanged keep their own look, so a line added or removed
-        # above them does not shift it. Every other paragraph takes the look at its position, or the
-        # last old one past the end.
-        tail = 0
-        while tail < min(len(new_paras), len(old_texts)) and new_paras[-1 - tail].getString() == old_texts[-1 - tail]:
-            tail += 1
-        for idx, para in enumerate(new_paras):
-            old_idx = idx - len(new_paras) + len(old_texts) if idx >= len(new_paras) - tail else min(idx, len(old_texts) - 1)
-            style, old_adjust = cell_look.para_styles[old_idx], cell_look.para_adjusts[old_idx]
+        old_indices = _pair_cell_paragraph_indices(
+            [str(p.getString()) for p in new_paras],
+            [p.text for p in cell_look.paras],
+        )
+        for para, old_idx in zip(new_paras, old_indices):
+            old_para = cell_look.paras[old_idx]
             new_adjust = para.getPropertyValue("ParaAdjust")
             requested_adjust = new_adjust not in (PARA_ADJUST_LEFT, PARA_ADJUST_START)
-            if style and style != TD_PARA_STYLE and para.getPropertyValue("ParaStyleName") == TD_PARA_STYLE:
-                apply_paragraph_style_preserving_direct_char(model, para, style)
+            if old_para.style and old_para.style != TD_PARA_STYLE and para.getPropertyValue("ParaStyleName") == TD_PARA_STYLE:
+                apply_paragraph_style_preserving_direct_char(model, para, old_para.style)
             if requested_adjust:
                 if para.getPropertyValue("ParaAdjust") != new_adjust:
                     para.setPropertyValue("ParaAdjust", new_adjust)
-            elif para.getPropertyValue("ParaAdjust") != old_adjust:
-                para.setPropertyValue("ParaAdjust", old_adjust)
+            elif para.getPropertyValue("ParaAdjust") != old_para.adjust:
+                para.setPropertyValue("ParaAdjust", old_para.adjust)
         cell.setPropertyValue("IsProtected", cell_look.props["IsProtected"])
 
 
@@ -1244,12 +1266,11 @@ def replace_xtext_with_html(
             html_import.raise_if_no_table_added(
                 tables_after - tables_before if tables_after is not None else None
             )
+        pairs: list[tuple[str, str]] = []
         if tables_obj is not None:
             pairs = html_import.imported_table_pairs(text_obj, old_table_names, existing_table_names)
             if recording:
                 html_import.restore_struck_cell_styles(model, tables_obj, pairs, existing_table_names)
-            elif old_table_looks:
-                _restore_header_table_looks(model, tables_obj, old_table_looks, pairs, existing_table_names)
         if has_table:
             with record_changes.record_changes(model, False):
                 html_import.drop_empty_paragraph_before_table(text_obj, text_obj.getStart())
@@ -1284,6 +1305,10 @@ def replace_xtext_with_html(
             normalize_nbsp="\xa0" in prepared,
         )
         report.unplaced_bookmarks.extend(placed.unplaced)
+        if tables_obj is not None and not recording and old_table_looks:
+            # Run after finish_html_import so cell paragraph pairing compares the final text:
+            # tabs, fields, and empty paragraphs hold import tokens until finish_html_import.
+            _restore_header_table_looks(model, tables_obj, old_table_looks, pairs, existing_table_names)
         if leftover is not None:
             struck_first: Any = None
             if extend_bms and prepared.strip():

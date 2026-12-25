@@ -3275,6 +3275,7 @@ def test_header_table_rewrite_honors_requested_html_look_and_alignment_uno(ctx, 
     assert r7["status"] == "ok", r7
     new_t7 = _header_tables(doc)[0]
     assert new_t7.getPropertyValue("TableTemplateName") == "Academic"
+    # LibreOffice stores a shared edge on the upper cell, so A2 and B2 TopBorder read 0.
     for cname in new_t7.getCellNames():
         for bprop in ("TopBorder", "BottomBorder", "LeftBorder", "RightBorder"):
             assert int(new_t7.getCellByName(cname).getPropertyValue(bprop).OuterLineWidth) < 53
@@ -3348,13 +3349,15 @@ def test_header_table_cell_keeps_para_styles_when_para_count_changes_uno(ctx, do
     firm = ("Heading 1", 1)
     addr = ("Quotations", 3)
     cases = (
-        (("Acme", "1 High St", "555"), [firm, addr, addr]),
-        (("Acme Ltd", "2 High St", "555"), [firm, addr, addr]),
-        (("Est. 1990", "Acme", "1 High St"), [firm, firm, addr]),
-        (("1 High St",), [addr]),
-        (("Acme",), [firm]),
+        ("1 High St", ("Acme", "1 High St", "555"), [firm, addr, addr]),
+        ("1 High St", ("Acme Ltd", "2 High St", "555"), [firm, addr, addr]),
+        ("1 High St", ("Est. 1990", "Acme", "1 High St"), [firm, firm, addr]),
+        ("1 High St", ("1 High St",), [addr]),
+        ("1 High St", ("Acme",), [firm]),
+        ("Tel:\t555", ("Est. 1990", "Acme", "Tel:\t555"), [firm, firm, addr]),
+        ("", ("Est. 1990", "Acme", ""), [firm, firm, addr]),
     )
-    for new_lines, expected in cases:
+    for second_line, new_lines, expected in cases:
         assert _set(doc, ctx, "header", "")["status"] == "ok"
         header = _region_text(doc, "header")
         tbl = doc.createInstance("com.sun.star.text.TextTable")
@@ -3364,22 +3367,23 @@ def test_header_table_cell_keeps_para_styles_when_para_count_changes_uno(ctx, do
         cursor = cell.createTextCursor()
         cell.insertString(cursor, "Acme", False)
         cell.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
-        cell.insertString(cursor, "1 High St", False)
+        if second_line:
+            cell.insertString(cursor, second_line, False)
         paras = cell_paragraphs(cell)
         assert len(paras) == 2
         for para, (style, adjust) in zip(paras, (firm, addr)):
             para.setPropertyValue("ParaStyleName", style)
             para.setPropertyValue("ParaAdjust", adjust)
 
-        html = "<table><tr><td>" + "".join(f"<p>{line}</p>" for line in new_lines) + "</td></tr></table>"
+        html = "<table><tr><td>" + "".join(f"<p>{line or '&nbsp;'}</p>" for line in new_lines) + "</td></tr></table>"
         res = _set(doc, ctx, "header", html)
-        assert res["status"] == "ok", (new_lines, res)
+        assert res["status"] == "ok", (second_line, new_lines, res)
         got_paras = cell_paragraphs(_header_tables(doc)[0].getCellByName("A1"))
         actual = [
             (str(p.getPropertyValue("ParaStyleName")), int(p.getPropertyValue("ParaAdjust")))
             for p in got_paras
         ]
-        assert actual == expected, (new_lines, actual, expected)
+        assert actual == expected, (second_line, new_lines, actual, expected)
 
 
 @native_test
