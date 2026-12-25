@@ -19,7 +19,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 
 from plugin.framework import async_drain_guard
@@ -38,11 +38,14 @@ from plugin.framework.uno_context import (
 )
 from plugin.framework.vcl_pumping import process_events_to_idle, vcl_pump_active
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
 log = logging.getLogger(__name__)
 
 
 class PageExchangeRollbackError(RuntimeError):
-    """A page exchange failed and putting its shapes back failed too."""
+    """A slide move or page exchange failed and restoring page contents or slide order failed too."""
 
 
 class SlideMoveUnsupportedError(ToolExecutionError):
@@ -77,19 +80,10 @@ def iter_page_annotations(page: Any) -> list[Any]:
 
 
 def _snapshot_annotations(page: Any) -> list[tuple[str, str, Any, str, Any, Any]]:
-    items: list[tuple[str, str, Any, str, Any, Any]] = []
-    for ann in iter_page_annotations(page):
-        text_range = uno_read(lambda: ann.TextRange, None)
-        text = (uno_read(lambda: text_range.getString(), "") or "") if text_range is not None else ""
-        items.append((
-            uno_read(lambda: ann.Author, "") or "",
-            uno_read(lambda: ann.Initials, "") or "",
-            uno_read(lambda: ann.DateTime, None),
-            text,
-            uno_read(lambda: ann.Position, None),
-            uno_read(lambda: ann.Size, None),
-        ))
-    return items
+    return [
+        (ann.Author, ann.Initials, ann.DateTime, ann.TextRange.getString(), ann.Position, ann.Size)
+        for ann in iter_page_annotations(page)
+    ]
 
 
 def _replace_annotations(page: Any, snapshots: list[tuple[str, str, Any, str, Any, Any]]) -> None:
@@ -99,16 +93,11 @@ def _replace_annotations(page: Any, snapshots: list[tuple[str, str, Any, str, An
         ann = page.createAndInsertAnnotation()
         ann.Author = author
         ann.Initials = initials
-        if date_time is not None:
-            ann.DateTime = date_time
-        if position is not None:
-            ann.Position = position
-        if size is not None:
-            ann.Size = size
-        text_range = uno_read(lambda: ann.TextRange, None)
-        if text_range is not None:
-            # Plain text only via getString/setString; character formatting inside comments is not preserved.
-            text_range.setString(text)
+        ann.DateTime = date_time
+        ann.Position = position
+        ann.Size = size
+        # Plain text only via getString/setString; character formatting inside comments is not preserved.
+        ann.TextRange.setString(text)
 
 
 def _page_has_background(page: Any) -> bool:
@@ -474,26 +463,27 @@ class DrawBridge:
             # via LibreOffice's native slide move first so the existing first slide
             # keeps its comments, background, footer, visibility, and animations;
             # fall back to swapping page 0 and page 1 when native move is unavailable.
-            pages.insertNewByIndex(0)
-            if self._try_native_move(1, 0):
-                return pages.getByIndex(0), 0, False
+            blank = pages.insertNewByIndex(0)
+            try:
+                moved = self._try_native_move(1, 0)
+            except PageExchangeRollbackError:
+                # Native moves relocate whole pages, so blank holds no user content.
+                self._remove_page_quietly(pages, blank)
+                raise
+            if moved:
+                return blank, 0, False
             try:
                 self._check_fallback_movable(pages, 0, 1)
-                self._exchange_page_contents(pages.getByIndex(0), pages.getByIndex(1))
+                self._exchange_page_contents(pages.getByIndex(0), blank)
             except Exception as exc:
                 if is_disposal(exc):
                     raise
                 if isinstance(exc, PageExchangeRollbackError):
-                    # Shapes may sit on page 1 or the temp page. Removing a page
+                    # Shapes may sit on blank or the temp page. Removing a page
                     # here could delete them; report where they are instead.
                     log.exception("create_slide could not place the new page at index 0")
                     raise
-                try:
-                    pages.remove(pages.getByIndex(1))
-                except Exception as rm_exc:
-                    if is_disposal(rm_exc):
-                        raise
-                    log.debug("create_slide could not remove the new page: %s", rm_exc)
+                self._remove_page_quietly(pages, blank)
                 if isinstance(exc, SlideMoveUnsupportedError):
                     raise
                 log.exception("create_slide could not place the new page at index 0")
@@ -903,43 +893,34 @@ class DrawBridge:
 
     def _swap_page_meta(self, first: Any, second: Any) -> None:
         """Swap name, layout, master, visibility, footer/date/number, transition, notes, and comments."""
-        self._swap_page_names(first, second)
+        steps: tuple[tuple[str, Callable[[Any, Any], None]], ...] = (
+            ("page names", self._swap_page_names),
+            ("page props", self._swap_page_props),
+            ("speaker notes", self._swap_notes),
+            ("comments", self._swap_annotations),
+        )
+        done: list[tuple[str, Callable[[Any, Any], None]]] = []
         try:
-            self._swap_page_props(first, second)
-        except Exception:
-            self._restore_swapped_names(first, second)
+            for label, step in steps:
+                step(first, second)
+                done.append((label, step))
+        except Exception as exc:
+            undo_error: Exception | None = None
+            for label, step in reversed(done):
+                try:
+                    step(first, second)
+                except Exception as restore_exc:
+                    if is_disposal(restore_exc):
+                        raise
+                    log.exception("move_slide undo %s failed", label)
+                    if undo_error is None:
+                        undo_error = restore_exc
+            if undo_error is not None and not is_disposal(exc):
+                raise PageExchangeRollbackError(
+                    "Slide move could not restore page metadata after a failed swap. "
+                    "Original error: %s" % exc
+                ) from undo_error
             raise
-        try:
-            self._swap_notes(first, second)
-        except Exception:
-            self._restore_swapped_props(first, second)
-            self._restore_swapped_names(first, second)
-            raise
-        try:
-            self._swap_annotations(first, second)
-        except Exception:
-            self._restore_swapped_notes(first, second)
-            self._restore_swapped_props(first, second)
-            self._restore_swapped_names(first, second)
-            raise
-
-    def _restore_swapped_names(self, first: Any, second: Any) -> None:
-        try:
-            self._swap_page_names(first, second)
-        except Exception:
-            log.exception("move_slide restore page names failed")
-
-    def _restore_swapped_props(self, first: Any, second: Any) -> None:
-        try:
-            self._swap_page_props(first, second)
-        except Exception:
-            log.exception("move_slide undo page props failed")
-
-    def _restore_swapped_notes(self, first: Any, second: Any) -> None:
-        try:
-            self._swap_notes(first, second)
-        except Exception:
-            log.exception("move_slide undo speaker notes failed")
 
     def _swap_page_names(self, first: Any, second: Any) -> None:
         names = uno_read(lambda: (_own_page_name(first), _own_page_name(second)), None)
@@ -1139,13 +1120,21 @@ class DrawBridge:
         except Exception as exc:
             if is_disposal(exc):
                 raise
+            restore_error: Exception | None = None
             for page, saved in ((first, first_anns), (second, second_anns)):
                 try:
                     _replace_annotations(page, saved)
                 except Exception as restore_exc:
                     if is_disposal(restore_exc):
                         raise
-                    log.debug("move_slide restore annotations failed", exc_info=True)
+                    log.exception("move_slide restore annotations failed")
+                    if restore_error is None:
+                        restore_error = restore_exc
+            if restore_error is not None:
+                raise PageExchangeRollbackError(
+                    "Slide move could not restore comments after a failed swap; "
+                    "some comments may be missing. Original error: %s" % exc
+                ) from restore_error
             raise
 
     def _remove_page_quietly(self, pages: Any, page: Any) -> None:

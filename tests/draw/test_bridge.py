@@ -7,7 +7,14 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from plugin.draw.bridge import DrawBridge, get_draw_context_for_chat, shape_has_text, shape_text
+from plugin.draw.bridge import (
+    DrawBridge,
+    PageExchangeRollbackError,
+    SlideMoveUnsupportedError,
+    get_draw_context_for_chat,
+    shape_has_text,
+    shape_text,
+)
 from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE
 from plugin.framework.errors import DocumentDisposedError, UnoObjectError
 from plugin.tests.testing_utils import DisposedException, mark_calc
@@ -1618,6 +1625,133 @@ def test_move_slide_and_front_insert_fallback_refuse_background_or_animation() -
     with pytest.raises(SlideMoveUnsupportedError, match="animations"):
         DrawBridge(_RichMoveDoc(anim_pages)).move_slide(0, 1)
     assert [p.Name for p in anim_pages.pages] == ["Anim", "Plain"]
+
+
+def test_move_slide_fallback_fails_cleanly_when_comment_read_raises() -> None:
+    broken_ann = _FakeAnnotation("Bob", "BB", None, "Keep me")
+
+    def _fail_get_string() -> str:
+        raise RuntimeError("unreadable comment")
+
+    broken_ann.TextRange.getString = _fail_get_string  # type: ignore[method-assign]
+    p0 = _RichMovePage("A", [_MoveShape("a")])
+    p1 = _RichMovePage("B", [_MoveShape("b")], annotations=[broken_ann])
+    pages = _RichMovePages([p0, p1])
+    bridge = DrawBridge(_RichMoveDoc(pages))
+
+    assert bridge.move_slide(0, 1) is False
+    assert [p.Name for p in pages.pages] == ["A", "B"]
+    assert pages.pages[1].annotations == [broken_ann]  # type: ignore[attr-defined]
+    assert pages.pages[1].annotations[0] is broken_ann  # type: ignore[attr-defined]
+
+
+def test_move_slide_fallback_fails_cleanly_when_created_comment_text_range_raises() -> None:
+    class _BrokenTextRangeAnnotation(_FakeAnnotation):
+        @property
+        def TextRange(self) -> Any:  # type: ignore[override]
+            raise RuntimeError("broken TextRange")
+
+        @TextRange.setter
+        def TextRange(self, _value: Any) -> None:
+            pass
+
+    created = {"count": 0}
+    orig_create = _RichMovePage.createAndInsertAnnotation
+
+    def _create_first_broken(self: _RichMovePage) -> _FakeAnnotation:
+        created["count"] += 1
+        if created["count"] == 1:
+            ann = _BrokenTextRangeAnnotation()
+            self.annotations.append(ann)
+            return ann
+        return orig_create(self)
+
+    p0 = _RichMovePage("A", [_MoveShape("a")])
+    p1 = _RichMovePage("B", [_MoveShape("b")], annotations=[_FakeAnnotation("Bob", "BB", None, "Keep on B")])
+    pages = _RichMovePages([p0, p1])
+    bridge = DrawBridge(_RichMoveDoc(pages))
+
+    with patch.object(_RichMovePage, "createAndInsertAnnotation", _create_first_broken):
+        assert bridge.move_slide(0, 1) is False
+    assert [p.Name for p in pages.pages] == ["A", "B"]
+    b_page = pages.pages[1]
+    assert isinstance(b_page, _RichMovePage)
+    assert [a.TextRange.getString() for a in b_page.annotations] == ["Keep on B"]
+
+
+def test_move_slide_fallback_raises_rollback_error_when_comment_restore_fails() -> None:
+    p0 = _RichMovePage("A", [_MoveShape("a")], annotations=[_FakeAnnotation("Alice", "AL", None, "Note A")])
+    p1 = _RichMovePage("B", [_MoveShape("b")], annotations=[_FakeAnnotation("Bob", "BB", None, "Note B")])
+
+    def _fail_create() -> _FakeAnnotation:
+        raise RuntimeError("cannot create annotation on B")
+
+    p1.createAndInsertAnnotation = _fail_create  # type: ignore[method-assign]
+    pages = _RichMovePages([p0, p1])
+    bridge = DrawBridge(_RichMoveDoc(pages))
+
+    with pytest.raises(PageExchangeRollbackError, match="cannot create annotation on B"):
+        bridge.move_slide(0, 1)
+    assert len(pages.pages) == 2
+    assert [p.Name for p in pages.pages] == ["A", "B"]
+    assert [s.getString() for s in pages.pages[0].shapes] == ["a"]
+    assert [s.getString() for s in pages.pages[1].shapes] == ["b"]
+
+
+def test_move_slide_fallback_raises_rollback_error_when_metadata_undo_fails() -> None:
+    p0 = _RichMovePage("A", [_MoveShape("a")])
+    p1 = _RichMovePage("B", [_MoveShape("b")])
+    pages = _RichMovePages([p0, p1])
+    bridge = DrawBridge(_RichMoveDoc(pages))
+    notes_calls = {"count": 0}
+
+    def _fail_second_notes(_first: Any, _second: Any) -> None:
+        notes_calls["count"] += 1
+        if notes_calls["count"] == 2:
+            raise RuntimeError("notes undo failed")
+
+    with (
+        patch.object(bridge, "_swap_annotations", side_effect=RuntimeError("annotations failed")),
+        patch.object(bridge, "_swap_notes", side_effect=_fail_second_notes),
+        pytest.raises(PageExchangeRollbackError, match="annotations failed"),
+    ):
+        bridge.move_slide(0, 1)
+    assert len(pages.pages) == 2
+    assert [p.Name for p in pages.pages] == ["A", "B"]
+    assert [s.getString() for s in pages.pages[0].shapes] == ["a"]
+    assert [s.getString() for s in pages.pages[1].shapes] == ["b"]
+
+
+def test_create_slide_front_removes_blank_when_native_move_rollback_fails() -> None:
+    pages = _named_deck("A", "B")
+    bridge = DrawBridge(_ViewDoc(pages, None))
+
+    with (
+        patch.object(bridge, "_try_native_move", side_effect=PageExchangeRollbackError("native order broken")),
+        pytest.raises(PageExchangeRollbackError, match="native order broken"),
+    ):
+        bridge.create_slide(0, switch=False)
+    assert [p.Name for p in pages.pages] == ["A", "B"]
+
+
+def test_create_slide_front_removes_blank_by_handle_when_deck_changes_during_native_move() -> None:
+    bg = MagicMock()
+    bg.getPropertyValue.return_value = "SOLID"
+    p_bg = _RichMovePage("BG", [_MoveShape("bg")], props={"Background": bg})
+    p_plain = _RichMovePage("Plain", [_MoveShape("p")])
+    pages = _RichMovePages([p_bg, p_plain])
+    bridge = DrawBridge(_RichMoveDoc(pages))
+
+    def _insert_user_page_and_decline(_from_idx: int, _to_idx: int) -> bool:
+        pages.pages.insert(1, _RichMovePage("User", [_MoveShape("u")]))
+        return False
+
+    with (
+        patch.object(bridge, "_try_native_move", side_effect=_insert_user_page_and_decline),
+        pytest.raises(SlideMoveUnsupportedError, match="background"),
+    ):
+        bridge.create_slide(0, switch=False)
+    assert [p.Name for p in pages.pages] == ["BG", "User", "Plain"]
 
 
 def test_move_slide_native_dispatch_via_diamode_restores_view_and_moves_page_objects() -> None:
