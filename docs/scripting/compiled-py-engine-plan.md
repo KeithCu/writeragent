@@ -48,7 +48,7 @@ boundary, see [numpy-jailsafe.md](numpy-jailsafe.md)), new syntax beyond `global
 | `for` and comprehension items | each item checked, and each unpacked part |
 | Unpacking | each part checked, to any depth |
 | Function and lambda parameters | checked on entry, `*args` and `**kwargs` included, so a value passed in by C code is covered. A lambda cannot rebind a parameter, so it refuses a value that a `def` would replace with a guarded version |
-| `with ... as` | value checked; `__exit__` is told about the timeout, a host stop or an exit, and cannot suppress it |
+| `with ... as` | `__enter__` and `__exit__` must both exist before the block starts; value checked; `__exit__` is told about the timeout, a host stop or an exit, and cannot suppress it |
 | `except` | a handler never catches the timeout or a host stop |
 | `global`, `nonlocal` | allowed, but not for a tool's name or `__builtins__` |
 | Import | goes through today's `evaluate_import`; `import *` skips `__builtins__` and `super` |
@@ -58,7 +58,7 @@ boundary, see [numpy-jailsafe.md](numpy-jailsafe.md)), new syntax beyond `global
 | `functools.partial` | `func`, `args` and `keywords` checked on every entry and call (never cached, because `partial.keywords` is mutable) |
 | `functools.update_wrapper`, `functools.wraps` | stand-ins that accept only a script's own functions as `wrapper`, refuse forbidden dunder names in `assigned`, `updated`, and copied `__dict__` entries, and check every copied value |
 | Stdlib text runners (`typing.get_type_hints`, `inspect.signature`, `functools.singledispatch.register`, `dataclasses.dataclass`, …; `_TEXT_RUNNERS` in `_gates.py`) | refuses internal helpers and `eval_str=True`, allows only plain type-name text in annotations, and requires plain identifier `str` field names on dataclasses (libraries keep the originals; on Python 3.14, `get_type_hints` also refuses `lru_cache` wrappers around annotated library functions) |
-| `str.format`, `format_map`, `string.Formatter` | a formatter that reads fields through the attribute guard |
+| `str.format`, `format_map`, `string.Formatter` | a formatter that reads fields through the attribute guard. For `str.format` it also numbers `{.name}` and `{[0]}`, which `string.Formatter` does only from Python 3.14 on; mixing `{}` and `{0}` is not refused |
 | `getattr`, `operator.attrgetter`, `operator.methodcaller` | each step goes through the attribute guard |
 | `operator.call` | checks the callee and the result, like a call in the script |
 | By-name functions (`pkgutil.resolve_name`, `pydoc.locate`, `unittest.mock.patch`, …; `_BY_NAME_FUNCTIONS` in `_gates.py`) | the module in the name must be one the script may import, and the result is checked even when only C code receives it; a patcher of `unittest.mock` hands nothing over, so the object it would change is checked instead |
@@ -224,7 +224,8 @@ Every guard and the deadline checks, best of five runs on a shared 4-core cloud 
 
 Call-heavy loops are fast because a verdict is remembered for what it depends on: the owner's type
 and the method name for a built-in method, the function itself otherwise. The same policy checks
-run once per distinct callable instead of once per call.
+run once per distinct callable instead of once per call. A callable that no module holds is remembered
+through a weak reference, because `df.iloc` is a new object on every read and holds its DataFrame.
 
 The cost is the first run of a cell the worker has not seen, about 0.3 ms today and 0.4 ms compiled
 for a six-line cell. Compiled cells are kept in a cache with the same size limit as

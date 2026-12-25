@@ -1787,7 +1787,7 @@ def evaluate_import(
                         )
                     val = nodunder_getattr(module, alias.name, sentinel)
                     if val is sentinel:
-                        raise InterpreterError(f"Module {expression.module} has no attribute {alias.name}")
+                        raise ImportError(f"cannot import name {alias.name!r} from {expression.module!r}", name=expression.module)
                     if isinstance(val, ModuleType):
                         val = get_safe_module(val, authorized_imports)
                     _check_dangerous_value(val, authorized_imports)
