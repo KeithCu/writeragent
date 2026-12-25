@@ -381,8 +381,9 @@ def test_smolagents_apache_license_present_and_bundled_in_oxt(tmp_path):
     """Apache-2.0 text and attribution must exist in the repo and ship in the built OXT."""
     repo_license = os.path.join(PROJECT_ROOT, "plugin", "contrib", "smolagents", "LICENSE")
     assert os.path.isfile(repo_license)
-    with open(repo_license, encoding="utf-8") as fh:
-        apache_text = fh.read()
+    # Read bytes: text mode would turn a CRLF checkout into LF, unlike the zip members compared below.
+    with open(repo_license, "rb") as fh:
+        apache_text = fh.read().decode("utf-8")
     assert "Apache License" in apache_text
     assert "Version 2.0, January 2004" in apache_text
     assert "END OF TERMS AND CONDITIONS" in apache_text
