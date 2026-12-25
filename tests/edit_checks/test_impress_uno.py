@@ -107,6 +107,7 @@ _DRAW_SAVE_ACTIONS = frozenset({
 
 _IMPRESS_ODP_APP = replace(IMPRESS_APP, save_snapshots=impress_odp_save_snapshots)
 
+
 @dataclass(frozen=True)
 class _ImpressBaseline:
     base_open: ImpressSnap
@@ -771,7 +772,6 @@ def test_impress_allowances_save_jitter_and_action_guards_uno(ctx: Any) -> None:
         ("slide_move_earlier", "undo"),
     ):
         assert key in kf_262 and key not in kf_268
-    assert ("shape_fill", "save") in kf_268 and ("shape_fill", "save") not in kf_262
 
     # Master allowances: assign, design, and edit_hf permit only their intended fields, and page=0 inherits slide 0's master.
     m_snap = _pure_snap([_pure_slide("One", master=0, shapes=[_pure_shape("RectangleShape", "B", text="Keep")]), _pure_slide("Two", master=1)])

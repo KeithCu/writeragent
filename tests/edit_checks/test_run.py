@@ -498,10 +498,10 @@ def test_known_failures_filtering_and_cli(tmp_path: Path, capsys: pytest.Capture
             skipped=["write_text_007"],
             app="calc",
         ),
-        # Repeated action in chain: chain-level save failure still sees table_insert_row between two shape_moves.
+        # Repeated action in chain: chain-level save failure still sees slide_move_later between two shape_moves.
         SequenceRecord(
-            names=["shape_move", "table_insert_row", "shape_move"],
-            failures=[{"check": "save", "action": "shape_move", "details": "height diff", "chain": True}],
+            names=["shape_move", "slide_move_later", "shape_move"],
+            failures=[{"check": "save", "action": "shape_move", "details": "table size diff", "chain": True}],
             seconds=0.5,
             skipped=[],
             app="draw",
@@ -525,16 +525,8 @@ def test_known_failures_filtering_and_cli(tmp_path: Path, capsys: pytest.Capture
     assert filtered[4].failures == []
     assert filtered[5].failures == []
 
-    # Version-aware Impress known failures: 26.8 hides shape_fill/save but not slide_delete/undo; 26.2 is the reverse.
+    # Version-aware Impress known failures: 26.2 hides slide_delete/undo while 26.8 keeps it visible.
     ver_records = [
-        SequenceRecord(
-            names=["shape_fill"],
-            failures=[{"check": "save", "action": "shape_fill", "details": "pptx fill", "chain": True}],
-            seconds=0.5,
-            skipped=[],
-            app="impress",
-            lo_version=(26, 8),
-        ),
         SequenceRecord(
             names=["slide_delete"],
             failures=[{"check": "undo", "action": "slide_delete", "details": "BoxB 1", "chain": True}],
@@ -542,14 +534,6 @@ def test_known_failures_filtering_and_cli(tmp_path: Path, capsys: pytest.Capture
             skipped=[],
             app="impress",
             lo_version=(26, 8),
-        ),
-        SequenceRecord(
-            names=["shape_fill"],
-            failures=[{"check": "save", "action": "shape_fill", "details": "pptx fill", "chain": True}],
-            seconds=0.5,
-            skipped=[],
-            app="impress",
-            lo_version=(26, 2),
         ),
         SequenceRecord(
             names=["slide_delete"],
@@ -561,18 +545,16 @@ def test_known_failures_filtering_and_cli(tmp_path: Path, capsys: pytest.Capture
         ),
     ]
     ver_filtered, ver_omitted = filter_known_failures(ver_records)
-    assert ver_omitted == 2
-    assert ver_filtered[0].failures == []
-    assert len(ver_filtered[1].failures) == 1
-    assert len(ver_filtered[2].failures) == 1
-    assert ver_filtered[3].failures == []
+    assert ver_omitted == 1
+    assert len(ver_filtered[0].failures) == 1
+    assert ver_filtered[1].failures == []
 
     # JSONL roundtrips chain and lo_version, while older lines without them default cleanly.
     jsonl_path = tmp_path / "mixed.jsonl"
-    write_jsonl(jsonl_path, [records[1], ver_records[0]])
+    write_jsonl(jsonl_path, [records[1], ver_records[1]])
     loaded = load_jsonl(jsonl_path)
     assert loaded[0].failures[0].get("chain") is True
-    assert loaded[1].lo_version == (26, 8)
+    assert loaded[1].lo_version == (26, 2)
     rc = main(["--summary", str(jsonl_path), "--known"])
     assert rc == 0
     out = capsys.readouterr().out
