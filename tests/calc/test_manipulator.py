@@ -874,9 +874,6 @@ def test_set_cell_style_clears_complex_colors_for_font_and_bg():
 
     blank_cc = object()
     probe = MagicMock()
-    probe_info = MagicMock()
-    probe_info.hasPropertyByName.side_effect = lambda name: name == "FillComplexColor"
-    probe.getPropertySetInfo.return_value = probe_info
     probe.getPropertyValue.return_value = blank_cc
     bridge.doc.createInstance.return_value = probe
 
