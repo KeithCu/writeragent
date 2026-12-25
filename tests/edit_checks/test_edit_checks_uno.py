@@ -17,8 +17,8 @@ from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory
 from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
-from tests.edit_checks.core import CheckName, Failure, check_edits, classify_known_failures
-from tests.edit_checks.faults import PLANTED_FAULTS, run_with_fault
+from tests.edit_checks.core import CheckName, Failure, check_edits, classify_known_failures, run_with_fault
+from tests.edit_checks.faults import PLANTED_FAULTS
 from tests.edit_checks.writer import (
     ADD_COMMENT,
     Allowed,

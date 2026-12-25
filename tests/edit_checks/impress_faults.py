@@ -6,18 +6,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass, replace
 from typing import Any
-from unittest.mock import patch
 
 from com.sun.star.awt import Point, Size
 
 from plugin.doc.compound_undo import UndoLock
 from plugin.draw.bridge import DrawBridge, set_notes_text
 from plugin.framework.uno_context import enum_has_more
-from plugin.tests.testing_utils import TestingFactory
-from tests.edit_checks.core import Action, App, CheckName, Failure, check_edits
+from tests.edit_checks.core import PlantedFault
 from tests.edit_checks.impress import (
     ImpressAllowed,
     ImpressSnap,
@@ -28,17 +24,6 @@ from tests.edit_checks.impress import (
     SLIDE_SET_NOTES,
     TABLE_SET_CELL,
 )
-
-
-@dataclass(frozen=True)
-class ImpressPlantedFault:
-    """One Impress planted fault paired with its base action and the check(s) that must catch it."""
-
-    name: str
-    caught_by: frozenset[CheckName]
-    action: Action[ImpressSnap, ImpressAllowed]
-    apply: Callable[[Any], None]
-    on_save_only: bool = False
 
 
 def _shape_by_name(page: Any, name: str) -> Any:
@@ -114,7 +99,13 @@ def fault_notes_land_on_next_slide(doc: Any) -> None:
 
 
 def fault_comment_stays_behind_on_move(doc: Any) -> None:
-    """When a slide moves, a comment from it is left behind on an adjacent slide."""
+    """Move slide 0's comment onto slide 1 after a clean slide-deck edit.
+
+    Paired with ``SLIDE_DELETE`` rather than ``SLIDE_MOVE_LATER`` because ``slide_move`` currently
+    fails ``neighbours`` on its own, so a fault there would not prove detection. The pure-data test
+    ``test_impress_allowances_save_jitter_and_action_guards_uno`` in ``test_impress_uno.py`` directly
+    verifies that the ``deck_op="move"`` rule catches a comment stranded on its old slide.
+    """
     with UndoLock(doc, hide=True):
         pages = doc.getDrawPages()
         src = pages.getByIndex(0)
@@ -180,82 +171,35 @@ def fault_undo_cleared(doc: Any) -> None:
 
 
 def fault_slide_gone_only_in_saved_file(doc: Any) -> None:
-    """Drop the last slide strictly while storing; caller undoes this one step right after."""
+    """Drop the last slide strictly while storing; restore undoes this one 'Delete slides' step."""
     pages = doc.getDrawPages()
     pages.remove(pages.getByIndex(int(pages.getCount()) - 1))
 
 
-def run_with_impress_fault(
-    ctx: Any,
-    doc: Any,
-    app: App[ImpressSnap, ImpressAllowed],
-    fault: ImpressPlantedFault,
-    *,
-    seed: int,
-    initial_saved: dict[str, ImpressSnap] | None = None,
-) -> list[Failure]:
-    """Run ``fault.action`` through :func:`check_edits` with *fault* injected right after the edit."""
-    real_exec = TestingFactory.execute_tool
-    armed = False
-    check_save = "save" in fault.caught_by
-
-    if fault.on_save_only:
-        orig_save = app.save_snapshots
-
-        def faulty_save_snapshots(save_ctx: Any, save_doc: Any) -> dict[str, ImpressSnap]:
-            if not armed:
-                return orig_save(save_ctx, save_doc)
-            # Remove one slide (pushes a single 'Delete slides' undo step), save/reload, then undo
-            # that temporary removal so the live document and its undo stack remain intact.
-            fault.apply(save_doc)
-            try:
-                return orig_save(save_ctx, save_doc)
-            finally:
-                save_doc.getUndoManager().undo()
-
-        active_app = replace(app, save_snapshots=faulty_save_snapshots)
-
-        def arm_after_exec(target_doc: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
-            nonlocal armed
-            res = real_exec(target_doc, *args, **kwargs)
-            armed = True
-            return res
-
-        with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=arm_after_exec):
-            return check_edits(
-                ctx, doc, active_app, [fault.action], seed=seed, initial_saved=initial_saved, check_save=check_save
-            )
-
-    def faulty_exec(target_doc: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
-        res = real_exec(target_doc, *args, **kwargs)
-        fault.apply(target_doc)
-        return res
-
-    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=faulty_exec):
-        return check_edits(
-            ctx, doc, app, [fault.action], seed=seed, initial_saved=initial_saved, check_save=check_save
-        )
+def _restore_deleted_slide(doc: Any) -> None:
+    doc.getUndoManager().undo()
 
 
-IMPRESS_PLANTED_FAULTS: tuple[ImpressPlantedFault, ...] = (
-    ImpressPlantedFault("other_slide_shape_moves", frozenset({"neighbours"}), SHAPE_RENAME, fault_other_slide_shape_moves),
-    ImpressPlantedFault("other_shape_text_changes", frozenset({"neighbours"}), SHAPE_RENAME, fault_other_shape_text_changes),
-    ImpressPlantedFault("other_shape_fill_changes", frozenset({"neighbours"}), SHAPE_RENAME, fault_other_shape_fill_changes),
-    ImpressPlantedFault("other_shape_stacking_changes", frozenset({"neighbours"}), SHAPE_RENAME, fault_other_shape_stacking_changes),
-    ImpressPlantedFault("connector_loses_shape", frozenset({"neighbours"}), SHAPE_MOVE, fault_connector_loses_shape),
-    ImpressPlantedFault("notes_land_on_next_slide", frozenset({"neighbours"}), SLIDE_SET_NOTES, fault_notes_land_on_next_slide),
-    ImpressPlantedFault("comment_stays_behind_on_move", frozenset({"neighbours"}), SLIDE_DELETE, fault_comment_stays_behind_on_move),
-    ImpressPlantedFault("two_slides_swap", frozenset({"neighbours"}), SHAPE_RENAME, fault_two_slides_swap),
-    ImpressPlantedFault("hidden_slide_shows", frozenset({"neighbours"}), PAGE_COMMENT_ADD, fault_hidden_slide_shows),
-    ImpressPlantedFault("master_changes", frozenset({"neighbours"}), PAGE_COMMENT_ADD, fault_master_changes),
-    ImpressPlantedFault("other_table_cell_changes", frozenset({"neighbours"}), TABLE_SET_CELL, fault_other_table_cell_changes),
-    ImpressPlantedFault("group_loses_member", frozenset({"neighbours"}), SHAPE_RENAME, fault_group_loses_member),
-    ImpressPlantedFault("undo_cleared", frozenset({"undo"}), PAGE_COMMENT_ADD, fault_undo_cleared),
-    ImpressPlantedFault(
+IMPRESS_PLANTED_FAULTS: tuple[PlantedFault[ImpressSnap, ImpressAllowed], ...] = (
+    PlantedFault("other_slide_shape_moves", frozenset({"neighbours"}), SHAPE_RENAME, fault_other_slide_shape_moves),
+    PlantedFault("other_shape_text_changes", frozenset({"neighbours"}), SHAPE_RENAME, fault_other_shape_text_changes),
+    PlantedFault("other_shape_fill_changes", frozenset({"neighbours"}), SHAPE_RENAME, fault_other_shape_fill_changes),
+    PlantedFault("other_shape_stacking_changes", frozenset({"neighbours"}), SHAPE_RENAME, fault_other_shape_stacking_changes),
+    PlantedFault("connector_loses_shape", frozenset({"neighbours"}), SHAPE_MOVE, fault_connector_loses_shape),
+    PlantedFault("notes_land_on_next_slide", frozenset({"neighbours"}), SLIDE_SET_NOTES, fault_notes_land_on_next_slide),
+    PlantedFault("comment_stays_behind_on_move", frozenset({"neighbours"}), SLIDE_DELETE, fault_comment_stays_behind_on_move),
+    PlantedFault("two_slides_swap", frozenset({"neighbours"}), SHAPE_RENAME, fault_two_slides_swap),
+    PlantedFault("hidden_slide_shows", frozenset({"neighbours"}), PAGE_COMMENT_ADD, fault_hidden_slide_shows),
+    PlantedFault("master_changes", frozenset({"neighbours"}), PAGE_COMMENT_ADD, fault_master_changes),
+    PlantedFault("other_table_cell_changes", frozenset({"neighbours"}), TABLE_SET_CELL, fault_other_table_cell_changes),
+    PlantedFault("group_loses_member", frozenset({"neighbours"}), SHAPE_RENAME, fault_group_loses_member),
+    PlantedFault("undo_cleared", frozenset({"undo"}), PAGE_COMMENT_ADD, fault_undo_cleared),
+    PlantedFault(
         "slide_gone_only_in_saved_file",
         frozenset({"save"}),
         PAGE_COMMENT_ADD,
         fault_slide_gone_only_in_saved_file,
         on_save_only=True,
+        restore=_restore_deleted_slide,
     ),
 )

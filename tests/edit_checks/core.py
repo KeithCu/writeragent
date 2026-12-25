@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import random
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Generic, Literal, TypeVar
+from unittest.mock import patch
 
 from plugin.tests.testing_utils import TestingFactory
 
@@ -85,6 +86,71 @@ def classify_known_failures(
         if action_name in ran_set and key not in seen_keys:
             problems.append(f"{action_name} [{check_name}]: XPASS (remove known failure: {why})")
     return problems
+
+
+@dataclass(frozen=True)
+class PlantedFault(Generic[SnapT, AllowT]):
+    """One planted post-edit fault paired with its base action and the check(s) that must catch it."""
+
+    name: str
+    caught_by: frozenset[CheckName]
+    action: Action[SnapT, AllowT]
+    apply: Callable[[Any], None]
+    on_save_only: bool = False
+    restore: Callable[[Any], None] | None = None
+
+
+def run_with_fault(
+    ctx: Any,
+    doc: Any,
+    app: App[SnapT, AllowT],
+    fault: PlantedFault[SnapT, AllowT],
+    *,
+    seed: int,
+    initial_saved: dict[str, SnapT] | None = None,
+) -> list[Failure]:
+    """Run ``fault.action`` through :func:`check_edits` with *fault* injected immediately after the edit."""
+    real_exec = TestingFactory.execute_tool
+    armed = False
+    check_save = "save" in fault.caught_by
+
+    if fault.on_save_only:
+        orig_save = app.save_snapshots
+
+        def faulty_save_snapshots(save_ctx: Any, save_doc: Any) -> dict[str, SnapT]:
+            if not armed:
+                return orig_save(save_ctx, save_doc)
+            # Corrupt on the main thread strictly across storeToURL; re-entering UNO from a C++
+            # OnCopyTo listener deadlocks BinaryURP against the SolarMutex held by storeToURL.
+            fault.apply(save_doc)
+            try:
+                return orig_save(save_ctx, save_doc)
+            finally:
+                if fault.restore is not None:
+                    fault.restore(save_doc)
+
+        active_app = replace(app, save_snapshots=faulty_save_snapshots)
+
+        def arm_after_exec(target_doc: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            nonlocal armed
+            res = real_exec(target_doc, *args, **kwargs)
+            armed = True
+            return res
+
+        with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=arm_after_exec):
+            return check_edits(
+                ctx, doc, active_app, [fault.action], seed=seed, initial_saved=initial_saved, check_save=check_save
+            )
+
+    def faulty_exec(target_doc: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        res = real_exec(target_doc, *args, **kwargs)
+        fault.apply(target_doc)
+        return res
+
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=faulty_exec):
+        return check_edits(
+            ctx, doc, app, [fault.action], seed=seed, initial_saved=initial_saved, check_save=check_save
+        )
 
 
 def _undo_titles(um: Any) -> tuple[str, ...]:

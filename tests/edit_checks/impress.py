@@ -14,15 +14,17 @@ import os
 import random
 import struct
 import tempfile
+import threading
 import time
 import zlib
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
 import uno
-from com.sun.star.awt import Point, Size
+import unohelper
+from com.sun.star.awt import Point, Size, XCallback
 from com.sun.star.beans import UnknownPropertyException
 
 from plugin.calc.charts import is_chart_clsid
@@ -38,6 +40,54 @@ from tests.writer.roundtrip import differences as roundtrip_differences
 
 ImpressSnap = dict[str, Any]
 ShapePath = tuple[int, ...]
+_T = TypeVar("_T")
+
+
+class _VclCallback(unohelper.Base, XCallback):
+    def __init__(self, fn: Callable[[], _T]) -> None:
+        self._fn = fn
+        self.done = threading.Event()
+        self.result: Any = None
+        self.exc: BaseException | None = None
+
+    def notify(self, _data: Any) -> None:
+        try:
+            self.result = self._fn()
+        except BaseException as exc:
+            self.exc = exc
+        finally:
+            self.done.set()
+
+
+def _run_on_vcl_main(ctx: Any, fn: Callable[[], _T]) -> _T:
+    """Run *fn* on LibreOffice's VCL main thread (holding SolarMutex) via AsyncCallback.
+
+    SdGenericDrawPage::createAndInsertAnnotation (sd/source/ui/unoidl/unopage.cxx:2530),
+    SdGenericDrawPage::removeAnnotation (unopage.cxx:2540), and sd::Annotation setters
+    (sd/source/core/annotations/Annotation.cxx:169-236) omit SolarMutexGuard while firing
+    OnAnnotationInserted/Changed/Removed -> AnnotationManagerImpl::UpdateTags
+    (sd/source/ui/annotations/annotationmanager.cxx:950-1036). Calling them directly from
+    a URP worker thread races the VCL main thread's posted UpdateTagsHdl and corrupts the
+    heap under repeated rebuilds.
+    """
+    cb = _VclCallback(fn)
+    poster = ctx.getServiceManager().createInstanceWithContext("com.sun.star.awt.AsyncCallback", ctx)
+    poster.addCallback(cb, None)
+    assert cb.done.wait(timeout=30.0), "AsyncCallback did not fire within 30s"
+    if cb.exc is not None:
+        raise cb.exc
+    return cb.result
+
+
+def _add_comment(ctx: Any, page: Any, author: str, text: str) -> None:
+    """Insert an annotation on *page* under SolarMutex."""
+
+    def _insert() -> None:
+        ann = page.createAndInsertAnnotation()
+        ann.Author = author
+        ann.TextRange.setString(text)
+
+    _run_on_vcl_main(ctx, _insert)
 
 _SAVE_POS_TOLERANCE = 3
 
@@ -103,7 +153,7 @@ _RUN_PROPS = (
     "CharUnderline",
     "CharStrikeout",
 )
-_NON_TEXT_TYPES = frozenset({"GroupShape", "TableShape", "GraphicObjectShape", "OLE2Shape"})
+_NON_TEXT_TYPES = frozenset({"GroupShape", "TableShape", "GraphicObjectShape", "OLE2Shape", "ChartShape"})
 # Master header/footer/date/slide-number placeholders reflect the currently active slide's text
 # whenever the active slide changes, so their dynamic text is omitted from master snapshots.
 _MASTER_DYNAMIC_PLACEHOLDERS = frozenset({"FooterShape", "SlideNumberShape", "DateTimeShape", "HeaderShape"})
@@ -131,7 +181,9 @@ def release_held_shapes(doc: Any) -> None:
     """Drop retained UNO shape proxies for *doc* and let async URP releases drain before teardown."""
     if _HELD_PROXIES.pop(id(doc), None):
         gc.collect()
-        time.sleep(0.05)
+        # Drain batched ~SvxShape releases on URP TID releasehack (binaryurp/source/bridge.cxx)
+        # before clearing undo or removing slides frees the underlying SdrObjects.
+        time.sleep(0.15)
 
 
 def _plain(value: Any) -> Any:
@@ -297,12 +349,14 @@ def _fetch_shape_tree(
     nodes: list[tuple[ShapePath, Any, str, int | None, list[Any]]] = []
     flat: list[tuple[ShapePath, Any]] = []
     raw_shapes = [container.getByIndex(i) for i in range(int(container.getCount()))]
-    held.extend(raw_shapes)
     snap_idx = 0
     for raw_idx, shape in enumerate(raw_shapes):
         full_type = str(shape.getShapeType() or "")
         if full_type == "com.sun.star.drawing.AnnotationShape":
+            # SdPage::removeAnnotationNoNotify (sd/source/core/sdpage2.cxx:601-609) frees the
+            # AnnotationShape's SdrObject directly, so never pin AnnotationShape proxies across edits.
             continue
+        held.append(shape)
         path = (*prefix, snap_idx)
         snap_idx += 1
         flat.append((path, shape))
@@ -376,7 +430,7 @@ def _build_shape_dict(
         entry["table"] = _read_table(shape)
     elif short_type == "GraphicObjectShape":
         entry["picture"] = _read_picture(shape)
-    elif short_type == "OLE2Shape" and is_chart_clsid(prop_map["CLSID"]):
+    elif is_chart_clsid(prop_map["CLSID"]):
         entry["chart"] = _read_chart(shape)
     else:
         if short_type == "ConnectorShape":
@@ -496,6 +550,11 @@ def impress_snapshot(doc: Any, *, hold_proxies: bool = True) -> ImpressSnap:
             "shapes": _read_page_shapes(m_obj, held, include_page_index=False, is_master=True),
         })
 
+    if hold_proxies and any(slide["comments"] for slide in slides):
+        # Drain async ~SvxShape / ~SdAnnotation releases on URP TID releasehack before a caller
+        # runs um.undo() (SdPage::removeAnnotationNoNotify frees AnnotationShape's SdrObject directly).
+        time.sleep(0.05)
+
     return {
         "slide_count": len(slides),
         "current_slide": current_slide,
@@ -524,6 +583,7 @@ class ImpressAllowed:
 
 
 NO_CHANGE = ImpressAllowed()
+# LibreOffice switches the active slide view to the undone slide during undo().
 UNDO_VIEW_ONLY = ImpressAllowed(current_slide=True)
 
 
@@ -534,8 +594,8 @@ def _strip_shape_index(shape: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _comparable_slide(slide: dict[str, Any], *, drop_master: bool = False) -> dict[str, Any]:
-    out = {k: v for k, v in slide.items() if not (drop_master and k == "master")}
+def _comparable_slide(slide: dict[str, Any]) -> dict[str, Any]:
+    out = dict(slide)
     out["shapes"] = [_strip_shape_index(s) for s in slide["shapes"]]
     return out
 
@@ -553,15 +613,33 @@ def _comparable_masters(masters: Sequence[dict[str, Any]], *, include_used_by: b
     return out
 
 
-def _reindex_connector_after_remove(path: ShapePath | None, removed_idx: int) -> ShapePath | None:
-    if path is None:
-        return None
-    head = path[0]
-    if head == removed_idx:
-        return None
-    if head > removed_idx:
-        return (head - 1, *path[1:])
-    return path
+def _rewrite_connectors(
+    shapes: Sequence[dict[str, Any]],
+    index_map: dict[int, int],
+) -> list[dict[str, Any]]:
+    """Deep-copy *shapes* and rewrite connector top-level endpoints through *index_map* (recursing into groups)."""
+
+    def _map_path(path: ShapePath | None) -> ShapePath | None:
+        if path is None:
+            return None
+        new_head = index_map.get(path[0])
+        return None if new_head is None else (new_head, *path[1:])
+
+    def _walk(items: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for shp in items:
+            cloned = copy.deepcopy(shp)
+            if "connector" in cloned:
+                cloned["connector"] = {
+                    "start": _map_path(cloned["connector"]["start"]),
+                    "end": _map_path(cloned["connector"]["end"]),
+                }
+            if "children" in cloned:
+                cloned["children"] = _walk(cloned["children"])
+            out.append(cloned)
+        return out
+
+    return _walk(shapes)
 
 
 def _shape_diff_with_fields(
@@ -608,22 +686,19 @@ def _diff_slide_shapes(
             return [f"{slide_label}.shapes: invalid remove index {rule.shape_index!r}"]
         if len(a_shapes) != len(b_shapes) - 1:
             return [f"{slide_label}.shapes: expected -1 shape ({len(b_shapes)} -> {len(a_shapes)})"]
-        expected: list[dict[str, Any]] = []
-        for idx, shp in enumerate(b_shapes):
-            if idx == rule.shape_index:
-                continue
-            cloned = copy.deepcopy(shp)
-            if "connector" in cloned:
-                cloned["connector"] = {
-                    "start": _reindex_connector_after_remove(cloned["connector"]["start"], rule.shape_index),
-                    "end": _reindex_connector_after_remove(cloned["connector"]["end"], rule.shape_index),
-                }
-            expected.append(cloned)
+        kept_indices = [idx for idx in range(len(b_shapes)) if idx != rule.shape_index]
+        index_map = {old: new for new, old in enumerate(kept_indices)}
+        expected = _rewrite_connectors([b_shapes[idx] for idx in kept_indices], index_map)
         return roundtrip_differences({f"{slide_label}.shapes": expected}, {f"{slide_label}.shapes": a_shapes})
 
     if rule.shape_op == "placeholders":
-        b_non_ph = [s for s in b_shapes if s.get("placeholder") is None]
-        a_non_ph = [s for s in a_shapes if s.get("placeholder") is None]
+        b_indexed = [(idx, s) for idx, s in enumerate(b_shapes) if s.get("placeholder") is None]
+        a_indexed = [(idx, s) for idx, s in enumerate(a_shapes) if s.get("placeholder") is None]
+        b_non_ph = [s for _idx, s in b_indexed]
+        a_non_ph = [s for _idx, s in a_indexed]
+        if len(b_indexed) == len(a_indexed):
+            index_map = {b_idx: a_idx for (b_idx, _bs), (a_idx, _as) in zip(b_indexed, a_indexed)}
+            b_non_ph = _rewrite_connectors(b_non_ph, index_map)
         return roundtrip_differences({f"{slide_label}.non_placeholders": b_non_ph}, {f"{slide_label}.non_placeholders": a_non_ph})
 
     # shape_op == "edit"
@@ -746,9 +821,18 @@ def _save_and_snapshot_formats(
             url = uno.systemPathToFileUrl(path)
             doc.storeToURL(url, (create_property_value("FilterName", filter_name),))
             reloaded = desktop.loadComponentFromURL(url, "_blank", 0, (create_property_value("Hidden", True),))
-            out[suffix] = impress_snapshot(reloaded, hold_proxies=False)
+            snap = impress_snapshot(reloaded, hold_proxies=False)
+            if suffix == ".pptx":
+                # LibreOffice reloads a titled .pptx slide with its title as name and synthesizes per-layout masters.
+                snap["masters"] = []
+                snap["slides"] = [
+                    {k: v for k, v in slide.items() if k not in ("name", "master")}
+                    for slide in snap["slides"]
+                ]
+            out[suffix] = snap
         finally:
             if reloaded is not None:
+                # Close and settle after each reload to prevent ~SvxShape / SfxItemPool teardown aborts (soffice_exit=134).
                 close_draw_family_doc(reloaded)
                 reloaded = None
                 settle_after_draw_family_close()
@@ -764,9 +848,17 @@ def impress_save_snapshots(ctx: Any, doc: Any) -> dict[str, ImpressSnap]:
     )
 
 
+def impress_odp_save_snapshots(ctx: Any, doc: Any) -> dict[str, ImpressSnap]:
+    """Save *doc* as ``.odp`` only, reopen hidden, and snapshot it."""
+    return _save_and_snapshot_formats(ctx, doc, ((".odp", "impress8"),))
+
+
 def draw_save_snapshots(ctx: Any, doc: Any) -> dict[str, ImpressSnap]:
     """Save a Draw document as ``.odg``, reopen hidden, and snapshot it."""
     return _save_and_snapshot_formats(ctx, doc, ((".odg", "draw8"),))
+
+
+_MISSING = object()
 
 
 def _coords_close(a: Any, b: Any, tol: int = _SAVE_POS_TOLERANCE) -> bool:
@@ -777,33 +869,6 @@ def _coords_close(a: Any, b: Any, tol: int = _SAVE_POS_TOLERANCE) -> bool:
         and len(b) == 2
         and all(isinstance(x, int) and isinstance(y, int) and abs(x - y) <= tol for x, y in zip(a, b))
     )
-
-
-def _approx_equal(a: Any, b: Any, *, tol: int = _SAVE_POS_TOLERANCE) -> bool:
-    """Compare snapshot structures, tolerating ``pos`` / ``size`` drift up to *tol* 1/100 mm."""
-    if a == b:
-        return True
-    if isinstance(a, dict) and isinstance(b, dict):
-        if set(a) != set(b):
-            return False
-        for key in a:
-            if key in ("pos", "size"):
-                if not _coords_close(a[key], b[key], tol):
-                    return False
-            elif not _approx_equal(a[key], b[key], tol=tol):
-                return False
-        return True
-    if isinstance(a, list) and isinstance(b, list):
-        return len(a) == len(b) and all(_approx_equal(x, y, tol=tol) for x, y in zip(a, b))
-    if isinstance(a, tuple) and isinstance(b, tuple):
-        return len(a) == len(b) and all(_approx_equal(x, y, tol=tol) for x, y in zip(a, b))
-    return False
-
-
-def _approx_diff(a: Any, b: Any, label: str) -> list[str]:
-    if _approx_equal(a, b):
-        return []
-    return roundtrip_differences({label: a}, {label: b})
 
 
 def _shape_texts(slide: dict[str, Any]) -> list[str]:
@@ -827,92 +892,160 @@ def _shape_texts(slide: dict[str, Any]) -> list[str]:
     return out
 
 
-def _slide_changed_save_diffs(
-    open_before: dict[str, Any],
-    open_after: dict[str, Any],
-    saved_before: dict[str, Any],
-    saved_after: dict[str, Any],
+def _comments_text_delta_matches(ob: Any, oa: Any, sb: Any, sa: Any) -> bool:
+    if not all(isinstance(v, list) for v in (ob, oa, sb, sa)):
+        return False
+    o_add = Counter(t for _a, t in (Counter(oa) - Counter(ob)).elements())
+    o_rem = Counter(t for _a, t in (Counter(ob) - Counter(oa)).elements())
+    s_add = Counter(t for _a, t in (Counter(sa) - Counter(sb)).elements())
+    s_rem = Counter(t for _a, t in (Counter(sb) - Counter(sa)).elements())
+    return (o_add, o_rem) == (s_add, s_rem)
+
+
+def _fmt_save_val(val: Any) -> str:
+    return "-" if val is _MISSING else str(val)[:60]
+
+
+def _save_rule(ob: Any, oa: Any, sb: Any, sa: Any, label: str, out: list[str]) -> None:
+    """Verify *sa* equals *oa*, or *oa* is unchanged from *ob* and *sa* equals *sb* (recursing into dicts/lists)."""
+    leaf = label.rsplit(".", 1)[-1]
+    is_coord = leaf in ("pos", "size")
+
+    def eq(x: Any, y: Any) -> bool:
+        return _coords_close(x, y) if is_coord else x == y
+
+    if eq(sa, oa) or (eq(ob, oa) and eq(sa, sb)):
+        return
+    # PPTX drops or rewrites empty comment authors; accept matching comment text deltas.
+    if leaf == "comments" and _comments_text_delta_matches(ob, oa, sb, sa):
+        return
+    if isinstance(oa, dict) and isinstance(sa, dict):
+        keys = sorted(set(oa) | set(sa))
+        for key in keys:
+            if key == "page_index":
+                continue
+            # Keys deliberately stripped from saved snapshots (e.g. .pptx slide name/master) are absent from both sb and sa.
+            if key not in sa and (sb is _MISSING or (isinstance(sb, dict) and key not in sb)):
+                continue
+            _save_rule(
+                ob.get(key, _MISSING) if isinstance(ob, dict) else _MISSING,
+                oa.get(key, _MISSING),
+                sb.get(key, _MISSING) if isinstance(sb, dict) else _MISSING,
+                sa.get(key, _MISSING),
+                f"{label}.{key}",
+                out,
+            )
+        return
+    if (
+        isinstance(oa, (list, tuple))
+        and type(oa) is type(sa)
+        and len(oa) == len(sa)
+        and not is_coord
+    ):
+        for idx in range(len(oa)):
+            _save_rule(
+                ob[idx] if isinstance(ob, (list, tuple)) and len(ob) > idx else _MISSING,
+                oa[idx],
+                sb[idx] if isinstance(sb, (list, tuple)) and len(sb) > idx else _MISSING,
+                sa[idx],
+                f"{label}[{idx}]",
+                out,
+            )
+        return
+    out.append(
+        f"{label}: open {_fmt_save_val(ob)}->{_fmt_save_val(oa)} "
+        f"saved {_fmt_save_val(sb)}->{_fmt_save_val(sa)}"
+    )
+
+
+def _find_removed_shape_index(ob_shapes: list[dict[str, Any]], oa_shapes: list[dict[str, Any]]) -> int:
+    for cand in range(len(ob_shapes)):
+        kept = [i for i in range(len(ob_shapes)) if i != cand]
+        imap = {old: new for new, old in enumerate(kept)}
+        if _rewrite_connectors([ob_shapes[i] for i in kept], imap) == oa_shapes:
+            return cand
+    return next((i for i in range(len(oa_shapes)) if ob_shapes[i] != oa_shapes[i]), len(ob_shapes) - 1)
+
+
+def _save_diff_slide(
+    ob: Any,
+    oa: dict[str, Any],
+    sb: Any,
+    sa: dict[str, Any],
     label: str,
-) -> list[str]:
-    """Compare one edited slide's saved delta against its open delta."""
-    diffs: list[str] = []
+    *,
+    is_pptx: bool,
+    out: list[str],
+) -> None:
+    if ob is _MISSING:
+        if is_pptx:
+            # New placeholders in .pptx get synthetic names and defaults; compare slide text and non-shape properties.
+            if Counter(_shape_texts(oa)) != Counter(_shape_texts(sa)):
+                out.append(f"{label}: added slide texts open={_shape_texts(oa)!r} saved={_shape_texts(sa)!r}")
+            for key in ("visible", "notes", "comments"):
+                _save_rule(_MISSING, oa.get(key), _MISSING, sa.get(key), f"{label}.{key}", out)
+            return
+        _save_rule(_MISSING, oa, _MISSING, sa, label, out)
+        return
 
-    if open_before["visible"] == open_after["visible"]:
-        if saved_before["visible"] != saved_after["visible"]:
-            diffs.append(f"{label}.visible: {saved_before['visible']!r} -> {saved_after['visible']!r}")
-    elif saved_after["visible"] != open_after["visible"]:
-        diffs.append(f"{label}.visible: open={open_after['visible']!r} saved={saved_after['visible']!r}")
+    # Compare non-shape slide fields first.
+    _save_rule(
+        {k: v for k, v in ob.items() if k != "shapes"},
+        {k: v for k, v in oa.items() if k != "shapes"},
+        {k: v for k, v in sb.items() if k != "shapes"},
+        {k: v for k, v in sa.items() if k != "shapes"},
+        label,
+        out,
+    )
 
-    if open_before["notes"] == open_after["notes"]:
-        if saved_before["notes"] != saved_after["notes"]:
-            diffs.append(f"{label}.notes: {saved_before['notes']!r} -> {saved_after['notes']!r}")
-    elif (saved_after["notes"] or "").strip() != (open_after["notes"] or "").strip():
-        diffs.append(f"{label}.notes: open={open_after['notes']!r} saved={saved_after['notes']!r}")
+    ob_s, oa_s, sb_s, sa_s = ob["shapes"], oa["shapes"], sb["shapes"], sa["shapes"]
+    if ob["layout"] != oa["layout"]:
+        ob_np = [(i, s) for i, s in enumerate(ob_s) if s.get("placeholder") is None]
+        oa_np = [(i, s) for i, s in enumerate(oa_s) if s.get("placeholder") is None]
+        sb_np = [(i, s) for i, s in enumerate(sb_s) if s.get("placeholder") is None]
+        sa_np = [(i, s) for i, s in enumerate(sa_s) if s.get("placeholder") is None]
+        ob_list = [s for _i, s in ob_np]
+        oa_list = [s for _i, s in oa_np]
+        sb_list = [s for _i, s in sb_np]
+        sa_list = [s for _i, s in sa_np]
+        if len(ob_np) == len(oa_np):
+            ob_list = _rewrite_connectors(ob_list, {bi: ai for (bi, _bs), (ai, _as) in zip(ob_np, oa_np)})
+        if len(sb_np) == len(sa_np):
+            sb_list = _rewrite_connectors(sb_list, {bi: ai for (bi, _bs), (ai, _as) in zip(sb_np, sa_np)})
+        _save_rule(ob_list, oa_list, sb_list, sa_list, f"{label}.non_placeholders", out)
+        # Keep placeholder text survival check after layout changes.
+        oa_ph_texts = Counter(
+            _shape_plain_text(s).strip() for s in oa_s if s.get("placeholder") is not None and _shape_plain_text(s).strip()
+        )
+        sa_ph_texts = Counter(
+            _shape_plain_text(s).strip() for s in sa_s if s.get("placeholder") is not None and _shape_plain_text(s).strip()
+        )
+        missing = oa_ph_texts - sa_ph_texts
+        if missing:
+            out.append(f"{label}.placeholders: text missing in saved file: {dict(missing)!r}")
+        return
 
-    if open_before["comments"] == open_after["comments"]:
-        if saved_before["comments"] != saved_after["comments"]:
-            diffs.append(f"{label}.comments: {saved_before['comments']!r} -> {saved_after['comments']!r}")
-    else:
-        o_add = Counter(open_after["comments"]) - Counter(open_before["comments"])
-        o_rem = Counter(open_before["comments"]) - Counter(open_after["comments"])
-        s_add = Counter(saved_after["comments"]) - Counter(saved_before["comments"])
-        s_rem = Counter(saved_before["comments"]) - Counter(saved_after["comments"])
-        # PPTX drops comment author or rewrites empty author to defaults; compare text multiset when authors differ.
-        if (o_add, o_rem) != (s_add, s_rem):
-            o_txt_add = Counter(t for _a, t in o_add.elements())
-            o_txt_rem = Counter(t for _a, t in o_rem.elements())
-            s_txt_add = Counter(t for _a, t in s_add.elements())
-            s_txt_rem = Counter(t for _a, t in s_rem.elements())
-            if (o_txt_add, o_txt_rem) != (s_txt_add, s_txt_rem):
-                diffs.append(f"{label}.comments: open delta ({o_rem}, {o_add}) != saved delta ({s_rem}, {s_add})")
+    if len(oa_s) == len(ob_s) - 1:
+        if len(sa_s) != len(sb_s) - 1:
+            out.append(f"{label}.shapes: count delta open=-1 saved={len(sa_s) - len(sb_s)}")
+            return
+        rem = _find_removed_shape_index(ob_s, oa_s)
+        kept = [i for i in range(len(ob_s)) if i != rem]
+        imap = {old: new for new, old in enumerate(kept)}
+        ob_aligned = _rewrite_connectors([ob_s[i] for i in kept], imap)
+        sb_aligned = _rewrite_connectors([sb_s[i] for i in kept], imap) if rem < len(sb_s) else sb_s
+        _save_rule(ob_aligned, oa_s, sb_aligned, sa_s, f"{label}.shapes", out)
+        return
 
-    if open_before["transition"] == open_after["transition"]:
-        if saved_before["transition"] != saved_after["transition"]:
-            diffs.extend(
-                roundtrip_differences(
-                    {f"{label}.transition": saved_before["transition"]},
-                    {f"{label}.transition": saved_after["transition"]},
-                )
-            )
-    elif saved_after["transition"] == saved_before["transition"]:
-        diffs.append(f"{label}.transition: open changed but saved file matched unedited baseline")
+    if len(oa_s) == len(ob_s) + 1:
+        if len(sa_s) != len(sb_s) + 1:
+            out.append(f"{label}.shapes: count delta open=+1 saved={len(sa_s) - len(sb_s)}")
+            return
+        _save_rule(ob_s, oa_s[:-1], sb_s, sa_s[:-1], f"{label}.shapes", out)
+        _save_rule(_MISSING, oa_s[-1], _MISSING, sa_s[-1], f"{label}.shapes[{len(oa_s) - 1}]", out)
+        return
 
-    if open_before["header_footer"] == open_after["header_footer"]:
-        if saved_before["header_footer"] != saved_after["header_footer"]:
-            diffs.extend(
-                roundtrip_differences(
-                    {f"{label}.header_footer": saved_before["header_footer"]},
-                    {f"{label}.header_footer": saved_after["header_footer"]},
-                )
-            )
-    else:
-        for key in _HF_KEYS:
-            if open_before["header_footer"][key] != open_after["header_footer"][key]:
-                if saved_after["header_footer"][key] != open_after["header_footer"][key]:
-                    diffs.append(
-                        f"{label}.header_footer.{key}: open={open_after['header_footer'][key]!r} "
-                        f"saved={saved_after['header_footer'][key]!r}"
-                    )
-
-    if open_before["shapes"] == open_after["shapes"]:
-        diffs.extend(_approx_diff(saved_before["shapes"], saved_after["shapes"], f"{label}.shapes"))
-    else:
-        open_delta = len(open_after["shapes"]) - len(open_before["shapes"])
-        saved_delta = len(saved_after["shapes"]) - len(saved_before["shapes"])
-        # Layout changes can add/drop empty placeholders differently in PPTX; non-layout shape count delta must match.
-        if open_before["layout"] == open_after["layout"] and open_delta != saved_delta:
-            diffs.append(f"{label}.shapes: count delta open={open_delta} saved={saved_delta}")
-        elif _approx_equal(saved_before["shapes"], saved_after["shapes"]):
-            diffs.append(f"{label}.shapes: open shapes changed but saved file matched unedited baseline")
-        else:
-            # Verify every newly added/updated shape text or table cell survived save.
-            o_new_texts = Counter(_shape_texts(open_after)) - Counter(_shape_texts(open_before))
-            s_new_texts = Counter(_shape_texts(saved_after)) - Counter(_shape_texts(saved_before))
-            missing = o_new_texts - s_new_texts
-            if missing:
-                diffs.append(f"{label}.shapes: new text missing in saved file: {dict(missing)!r}")
-
-    return diffs
+    _save_rule(ob_s, oa_s, sb_s, sa_s, f"{label}.shapes", out)
 
 
 def impress_save_differences(
@@ -920,17 +1053,24 @@ def impress_save_differences(
     initial_saved: ImpressSnap,
     final_saved: ImpressSnap,
 ) -> list[str]:
-    """Compare the saved-file delta against the open-document delta, tolerating 1-3 unit save jitter."""
+    """Compare the saved-file delta value-by-value against the open-document delta."""
     open_0 = history[0]
     open_final = history[-1]
     diffs: list[str] = []
 
     b_slides = [_comparable_slide(s) for s in open_0["slides"]]
     a_slides = [_comparable_slide(s) for s in open_final["slides"]]
-    # LibreOffice's PPTX loader creates synthetic per-layout masters (Default, Default 1, ...) whose
-    # numeric index shifts when slides are added, removed, or reordered.
-    sb_slides = [_comparable_slide(s, drop_master=True) for s in initial_saved["slides"]]
-    sa_slides = [_comparable_slide(s, drop_master=True) for s in final_saved["slides"]]
+    sb_slides = [_comparable_slide(s) for s in initial_saved["slides"]]
+    sa_slides = [_comparable_slide(s) for s in final_saved["slides"]]
+
+    b_masters = _comparable_masters(open_0["masters"], include_used_by=False)
+    a_masters = _comparable_masters(open_final["masters"], include_used_by=False)
+    sb_masters = _comparable_masters(initial_saved["masters"], include_used_by=False)
+    sa_masters = _comparable_masters(final_saved["masters"], include_used_by=False)
+
+    is_pptx = not sb_masters and not sa_masters and bool(sa_slides) and "name" not in sa_slides[0]
+    if not is_pptx:
+        _save_rule(b_masters, a_masters, sb_masters, sa_masters, "masters", diffs)
 
     open_slide_delta = len(a_slides) - len(b_slides)
     saved_slide_delta = len(sa_slides) - len(sb_slides)
@@ -938,8 +1078,14 @@ def impress_save_differences(
         diffs.append(f"slide_count delta: open={open_slide_delta} saved={saved_slide_delta}")
         return diffs
 
-    # Slide order permutation (e.g. slide_move).
-    if len(b_slides) == len(a_slides) and b_slides != a_slides:
+    if abs(open_slide_delta) > 1:
+        diffs.append(f"slides: multi-slide count delta {open_slide_delta:+d} is not supported by save check")
+        return diffs
+
+    aligned_ob: list[Any] = list(b_slides)
+    aligned_sb: list[Any] = list(sb_slides)
+
+    if open_slide_delta == 0 and b_slides != a_slides:
         perm: list[int] = []
         used: set[int] = set()
         for slide in a_slides:
@@ -950,38 +1096,19 @@ def impress_save_differences(
             perm.append(match)
             used.add(match)
         if perm:
-            expected_saved = [sb_slides[i] for i in perm]
-            for idx, (exp, got) in enumerate(zip(expected_saved, sa_slides)):
-                diffs.extend(_approx_diff(exp, got, f"slides[{idx}]"))
-            return diffs
-
-    # Same slide count, no pure permutation: compare slide-by-slide.
-    if len(b_slides) == len(a_slides):
-        for idx, (ob, oa, sb, sa) in enumerate(zip(b_slides, a_slides, sb_slides, sa_slides)):
-            if ob == oa:
-                diffs.extend(_approx_diff(sb, sa, f"slides[{idx}]"))
-            else:
-                diffs.extend(_slide_changed_save_diffs(ob, oa, sb, sa, f"slides[{idx}]"))
-        return diffs
-
-    # Slide added or removed: match kept slides in order and verify they survived intact.
-    if len(a_slides) == len(b_slides) + 1:
+            aligned_ob = [b_slides[i] for i in perm]
+            aligned_sb = [sb_slides[i] for i in perm]
+    elif open_slide_delta == 1:
         ins = next((i for i in range(len(b_slides)) if b_slides[i] != a_slides[i]), len(b_slides))
-        kept_saved = sa_slides[:ins] + sa_slides[ins + 1 :]
-        for idx, (sb, sa) in enumerate(zip(sb_slides, kept_saved)):
-            diffs.extend(_approx_diff(sb, sa, f"slides[kept:{idx}]"))
-        o_new = a_slides[ins]
-        s_new = sa_slides[ins]
-        if Counter(_shape_texts(o_new)) != Counter(_shape_texts(s_new)):
-            diffs.append(f"slides[{ins}]: added slide texts open={_shape_texts(o_new)!r} saved={_shape_texts(s_new)!r}")
-        return diffs
-
-    if len(a_slides) == len(b_slides) - 1:
+        aligned_ob.insert(ins, _MISSING)
+        aligned_sb.insert(ins, _MISSING)
+    elif open_slide_delta == -1:
         rem = next((i for i in range(len(a_slides)) if b_slides[i] != a_slides[i]), len(b_slides) - 1)
-        expected_saved = sb_slides[:rem] + sb_slides[rem + 1 :]
-        for idx, (sb, sa) in enumerate(zip(expected_saved, sa_slides)):
-            diffs.extend(_approx_diff(sb, sa, f"slides[{idx}]"))
-        return diffs
+        aligned_ob.pop(rem)
+        aligned_sb.pop(rem)
+
+    for idx, (ob, oa, sb, sa) in enumerate(zip(aligned_ob, a_slides, aligned_sb, sa_slides)):
+        _save_diff_slide(ob, oa, sb, sa, f"slides[{idx}]", is_pptx=is_pptx, out=diffs)
 
     return diffs
 
@@ -1030,22 +1157,91 @@ def _tiny_png_bytes(width: int = 12, height: int = 8) -> bytes:
     )
 
 
-def _wipe_draw_doc(doc: Any) -> Any:
-    """Reset *doc* to a single empty page and clear retained shape proxies."""
+def _wipe_draw_doc(ctx: Any, doc: Any) -> Any:
+    """Reset *doc* to a single empty page, clean stray non-placeholder shapes from masters, and release proxies."""
     release_held_shapes(doc)
+
+    # Remove all annotations under SolarMutex before removing slides or shapes: removing an
+    # AnnotationShape via page.remove leaves its SdAnnotation pointing at freed memory, and
+    # removeAnnotation omits SolarMutexGuard (sd/source/ui/unoidl/unopage.cxx:2540).
+    def _clear_annotations() -> None:
+        all_pages = doc.getDrawPages()
+        for p_idx in range(int(all_pages.getCount())):
+            pg = all_pages.getByIndex(p_idx)
+            aenum = pg.createAnnotationEnumeration()
+            anns: list[Any] = []
+            while enum_has_more(aenum):
+                anns.append(aenum.nextElement())
+            for ann in anns:
+                pg.removeAnnotation(ann)
+
+    _run_on_vcl_main(ctx, _clear_annotations)
+    doc.getUndoManager().clear()
     pages = doc.getDrawPages()
     while int(pages.getCount()) > 1:
         pages.remove(pages.getByIndex(int(pages.getCount()) - 1))
     page0 = pages.getByIndex(0)
     while int(page0.getCount()) > 0:
         page0.remove(page0.getByIndex(int(page0.getCount()) - 1))
-    aenum = page0.createAnnotationEnumeration()
-    anns: list[Any] = []
-    while enum_has_more(aenum):
-        anns.append(aenum.nextElement())
-    for ann in anns:
-        page0.removeAnnotation(ann)
+    masters = doc.getMasterPages()
+    for m_idx in range(int(masters.getCount())):
+        master = masters.getByIndex(m_idx)
+        for s_idx in range(int(master.getCount()) - 1, -1, -1):
+            shp = master.getByIndex(s_idx)
+            if not str(shp.getShapeType() or "").startswith("com.sun.star.presentation."):
+                master.remove(shp)
     return page0
+
+
+def _add_connected_boxes_and_group(
+    doc: Any,
+    page: Any,
+    *,
+    box_names: tuple[str, str],
+    box_texts: tuple[str, str],
+    conn_name: str,
+    group_name: str,
+    member_names: tuple[str, str],
+    member_texts: tuple[str, str],
+    box_b_x: int,
+    group_x: tuple[int, int],
+) -> None:
+    """Populate *page* with two filled rectangles joined by a connector and a two-shape group."""
+    box_a = doc.createInstance("com.sun.star.drawing.RectangleShape")
+    page.add(box_a)
+    box_a.setPosition(Point(2000, 3000))
+    box_a.setSize(Size(5000, 3000))
+    box_a.Name = box_names[0]
+    box_a.setString(box_texts[0])
+    box_a.setPropertyValue("FillColor", 0x336699)
+
+    box_b = doc.createInstance("com.sun.star.drawing.RectangleShape")
+    page.add(box_b)
+    box_b.setPosition(Point(box_b_x, 3000))
+    box_b.setSize(Size(5000, 3000))
+    box_b.Name = box_names[1]
+    box_b.setString(box_texts[1])
+    box_b.setPropertyValue("FillColor", 0x669933)
+
+    conn = doc.createInstance("com.sun.star.drawing.ConnectorShape")
+    page.add(conn)
+    conn.Name = conn_name
+    conn.setPropertyValue("StartShape", box_a)
+    conn.setPropertyValue("EndShape", box_b)
+
+    grp = doc.createInstance("com.sun.star.drawing.GroupShape")
+    page.add(grp)
+    grp.Name = group_name
+    for svc, x_pos, name, text in (
+        ("com.sun.star.drawing.EllipseShape", group_x[0], member_names[0], member_texts[0]),
+        ("com.sun.star.drawing.RectangleShape", group_x[1], member_names[1], member_texts[1]),
+    ):
+        child = doc.createInstance(svc)
+        grp.add(child)
+        child.setPosition(Point(x_pos, 9000))
+        child.setSize(Size(3000, 2000))
+        child.Name = name
+        child.setString(text)
 
 
 def build_basic_impress(ctx: Any, doc: Any) -> None:
@@ -1056,7 +1252,7 @@ def build_basic_impress(ctx: Any, doc: Any) -> None:
     (3) hidden slide with two rectangles, a glued connector, and a 2-shape group.
     """
     pages = doc.getDrawPages()
-    s0 = _wipe_draw_doc(doc)
+    s0 = _wipe_draw_doc(ctx, doc)
     master = s0.MasterPage
 
     # Slide 0: title and bullets, footer with slide number, transition, comment, notes.
@@ -1075,9 +1271,7 @@ def build_basic_impress(ctx: Any, doc: Any) -> None:
     s0.setPropertyValue("Effect", uno.Enum("com.sun.star.presentation.FadeEffect", "DISSOLVE"))
     s0.setPropertyValue("Visible", True)
     set_notes_text(s0, "Welcome notes for the opening slide.")
-    ann = s0.createAndInsertAnnotation()
-    ann.Author = "Alice"
-    ann.TextRange.setString("Verify Q3 numbers")
+    _add_comment(ctx, s0, "Alice", "Verify Q3 numbers")
 
     # Slide 1: table with a merged cell + notes.
     s1 = pages.insertNewByIndex(1)
@@ -1142,97 +1336,43 @@ def build_basic_impress(ctx: Any, doc: Any) -> None:
     apply_slide_layout(s3, layout_id("blank"))
     s3.Name = "Diagram"
     s3.setPropertyValue("Visible", False)
-
-    box_a = doc.createInstance("com.sun.star.drawing.RectangleShape")
-    s3.add(box_a)
-    box_a.setPosition(Point(2000, 3000))
-    box_a.setSize(Size(5000, 3000))
-    box_a.Name = "BoxA"
-    box_a.setString("Start")
-    box_a.setPropertyValue("FillColor", 0x336699)
-
-    box_b = doc.createInstance("com.sun.star.drawing.RectangleShape")
-    s3.add(box_b)
-    box_b.setPosition(Point(12000, 3000))
-    box_b.setSize(Size(5000, 3000))
-    box_b.Name = "BoxB"
-    box_b.setString("Finish")
-    box_b.setPropertyValue("FillColor", 0x669933)
-
-    conn = doc.createInstance("com.sun.star.drawing.ConnectorShape")
-    s3.add(conn)
-    conn.Name = "LinkAB"
-    conn.setPropertyValue("StartShape", box_a)
-    conn.setPropertyValue("EndShape", box_b)
-
-    grp = doc.createInstance("com.sun.star.drawing.GroupShape")
-    s3.add(grp)
-    grp.Name = "BadgeGroup"
-    g1 = doc.createInstance("com.sun.star.drawing.EllipseShape")
-    grp.add(g1)
-    g1.setPosition(Point(3000, 9000))
-    g1.setSize(Size(3000, 2000))
-    g1.Name = "BadgeCircle"
-    g1.setString("G1")
-    g2 = doc.createInstance("com.sun.star.drawing.RectangleShape")
-    grp.add(g2)
-    g2.setPosition(Point(7000, 9000))
-    g2.setSize(Size(3000, 2000))
-    g2.Name = "BadgeRect"
-    g2.setString("G2")
+    _add_connected_boxes_and_group(
+        doc,
+        s3,
+        box_names=("BoxA", "BoxB"),
+        box_texts=("Start", "Finish"),
+        conn_name="LinkAB",
+        group_name="BadgeGroup",
+        member_names=("BadgeCircle", "BadgeRect"),
+        member_texts=("G1", "G2"),
+        box_b_x=12000,
+        group_x=(3000, 7000),
+    )
 
     doc.getCurrentController().setCurrentPage(s0)
     doc.getUndoManager().clear()
 
 
-def build_basic_draw(doc: Any) -> None:
+def build_basic_draw(ctx: Any, doc: Any) -> None:
     """Populate a small two-page Draw document covering shapes, connectors, groups, comments, and tables."""
     pages = doc.getDrawPages()
-    p0 = _wipe_draw_doc(doc)
+    p0 = _wipe_draw_doc(ctx, doc)
     master = p0.MasterPage
     p0.Name = "Canvas"
+    _add_connected_boxes_and_group(
+        doc,
+        p0,
+        box_names=("DrawBoxA", "DrawBoxB"),
+        box_texts=("Alpha", "Beta"),
+        conn_name="DrawLink",
+        group_name="DrawGroup",
+        member_names=("DrawDot", "DrawTag"),
+        member_texts=("D1", "D2"),
+        box_b_x=11000,
+        group_x=(2500, 6500),
+    )
 
-    box_a = doc.createInstance("com.sun.star.drawing.RectangleShape")
-    p0.add(box_a)
-    box_a.setPosition(Point(2000, 3000))
-    box_a.setSize(Size(5000, 3000))
-    box_a.Name = "DrawBoxA"
-    box_a.setString("Alpha")
-    box_a.setPropertyValue("FillColor", 0x336699)
-
-    box_b = doc.createInstance("com.sun.star.drawing.RectangleShape")
-    p0.add(box_b)
-    box_b.setPosition(Point(11000, 3000))
-    box_b.setSize(Size(5000, 3000))
-    box_b.Name = "DrawBoxB"
-    box_b.setString("Beta")
-    box_b.setPropertyValue("FillColor", 0x669933)
-
-    conn = doc.createInstance("com.sun.star.drawing.ConnectorShape")
-    p0.add(conn)
-    conn.Name = "DrawLink"
-    conn.setPropertyValue("StartShape", box_a)
-    conn.setPropertyValue("EndShape", box_b)
-
-    grp = doc.createInstance("com.sun.star.drawing.GroupShape")
-    p0.add(grp)
-    grp.Name = "DrawGroup"
-    g1 = doc.createInstance("com.sun.star.drawing.EllipseShape")
-    grp.add(g1)
-    g1.setPosition(Point(2500, 9000))
-    g1.setSize(Size(3000, 2000))
-    g1.Name = "DrawDot"
-    g1.setString("D1")
-    g2 = doc.createInstance("com.sun.star.drawing.RectangleShape")
-    grp.add(g2)
-    g2.setPosition(Point(6500, 9000))
-    g2.setSize(Size(3000, 2000))
-    g2.Name = "DrawTag"
-    g2.setString("D2")
-
-    ann = p0.createAndInsertAnnotation()
-    ann.Author = "Alice"
-    ann.TextRange.setString("Check diagram alignment")
+    _add_comment(ctx, p0, "Alice", "Check diagram alignment")
 
     p1 = pages.insertNewByIndex(1)
     p1.MasterPage = master
@@ -1305,6 +1445,39 @@ def _table_candidates(view: ImpressSnap, *, min_cols: int = 1) -> list[tuple[int
     return out
 
 
+def _added_slide_landed(
+    before: ImpressSnap,
+    after: ImpressSnap,
+    target_idx: int,
+    expected_layout: int | None,
+) -> bool:
+    if len(after["slides"]) != len(before["slides"]) + 1:
+        return False
+    added = after["slides"][target_idx]
+    neighbor_idx = min(target_idx, len(before["slides"]) - 1)
+    if (
+        added["layout"] != expected_layout
+        or added["visible"] not in (True, None)
+        or added["master"] != before["slides"][neighbor_idx]["master"]
+        or added["comments"]
+        or (added["notes"] or "").strip()
+    ):
+        return False
+    if expected_layout is not None:
+        return all(s["placeholder"] is not None and s["placeholder"][1] is True for s in added["shapes"])
+    return added["shapes"] == []
+
+
+def _strip_shape_names(shapes: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for shp in shapes:
+        item = {k: v for k, v in shp.items() if k != "name"}
+        if "children" in item:
+            item["children"] = _strip_shape_names(item["children"])
+        out.append(item)
+    return out
+
+
 def _make_slide_add_end(view: ImpressSnap, _rng: random.Random) -> Call[ImpressSnap, ImpressAllowed] | None:
     if not view["slides"]:
         return None
@@ -1312,16 +1485,10 @@ def _make_slide_add_end(view: ImpressSnap, _rng: random.Random) -> Call[ImpressS
     target_idx = len(view["slides"])
     expected_layout = layout_id("text") if _is_impress_snap(view) else None
 
-    def landed(before: ImpressSnap, after: ImpressSnap) -> bool:
-        return (
-            len(after["slides"]) == len(before["slides"]) + 1
-            and after["slides"][target_idx]["layout"] == expected_layout
-        )
-
     return Call(
         args=args,
         allowed=ImpressAllowed(deck_op="add", slide_index=target_idx, current_slide=True),
-        landed=landed,
+        landed=lambda before, after: _added_slide_landed(before, after, target_idx, expected_layout),
     )
 
 
@@ -1334,16 +1501,10 @@ def _make_slide_add_middle(view: ImpressSnap, _rng: random.Random) -> Call[Impre
         args["layout"] = "title_only"
     expected_layout = layout_id("title_only") if _is_impress_snap(view) else None
 
-    def landed(before: ImpressSnap, after: ImpressSnap) -> bool:
-        return (
-            len(after["slides"]) == len(before["slides"]) + 1
-            and after["slides"][target_idx]["layout"] == expected_layout
-        )
-
     return Call(
         args=args,
         allowed=ImpressAllowed(deck_op="add", slide_index=target_idx, current_slide=True),
-        landed=landed,
+        landed=lambda before, after: _added_slide_landed(before, after, target_idx, expected_layout),
     )
 
 
@@ -1354,10 +1515,17 @@ def _make_slide_duplicate(view: ImpressSnap, _rng: random.Random) -> Call[Impres
     copy_idx = src_idx + 1
 
     def landed(before: ImpressSnap, after: ImpressSnap) -> bool:
-        return (
-            len(after["slides"]) == len(before["slides"]) + 1
-            and _shape_texts(after["slides"][copy_idx]) == _shape_texts(before["slides"][src_idx])
-        )
+        if len(after["slides"]) != len(before["slides"]) + 1:
+            return False
+        src = _comparable_slide(before["slides"][src_idx])
+        dup = _comparable_slide(after["slides"][copy_idx])
+        src.pop("name", None)
+        dup.pop("name", None)
+        if src["layout"] is None:
+            # Draw appends positional suffixes to duplicated shape names (e.g. DrawBoxA -> DrawBoxA 1).
+            src["shapes"] = _strip_shape_names(src["shapes"])
+            dup["shapes"] = _strip_shape_names(dup["shapes"])
+        return dup == src
 
     return Call(
         args={"page": src_idx},
@@ -1503,7 +1671,10 @@ def _make_slide_set_transition(view: ImpressSnap, _rng: random.Random) -> Call[I
     return Call(
         args={"page": target_idx, "effect": effect},
         allowed=ImpressAllowed(slide_index=target_idx, slide_fields=frozenset({"transition"})),
-        landed=lambda _b, after: after["slides"][target_idx]["transition"]["Effect"] == effect.upper(),
+        landed=lambda before, after: (
+            after["slides"][target_idx]["transition"]
+            == {**before["slides"][target_idx]["transition"], "Effect": effect.upper()}
+        ),
     )
 
 
@@ -1515,9 +1686,13 @@ def _make_slide_set_footer(view: ImpressSnap, rng: random.Random) -> Call[Impres
     return Call(
         args={"page": target_idx, "footer": new_footer, "footer_visible": True},
         allowed=ImpressAllowed(slide_index=target_idx, slide_fields=frozenset({"header_footer"})),
-        landed=lambda _b, after: (
-            after["slides"][target_idx]["header_footer"]["FooterText"] == new_footer
-            and after["slides"][target_idx]["header_footer"]["IsFooterVisible"] is True
+        landed=lambda before, after: (
+            after["slides"][target_idx]["header_footer"]
+            == {
+                **before["slides"][target_idx]["header_footer"],
+                "FooterText": new_footer,
+                "IsFooterVisible": True,
+            }
         ),
     )
 
@@ -1525,13 +1700,24 @@ def _make_slide_set_footer(view: ImpressSnap, rng: random.Random) -> Call[Impres
 def _make_page_comment_add(view: ImpressSnap, rng: random.Random) -> Call[ImpressSnap, ImpressAllowed] | None:
     if not view["slides"]:
         return None
-    target_idx = min(1, len(view["slides"]) - 1)
+    # Prefer a slide that already holds a comment so landed verifies existing comments stay intact.
+    target_idx = next(
+        (idx for idx, slide in enumerate(view["slides"]) if slide["comments"]),
+        min(1, len(view["slides"]) - 1),
+    )
     text = f"Review comment {rng.randrange(100, 999)}"
 
     def landed(before: ImpressSnap, after: ImpressSnap) -> bool:
         b_comms = before["slides"][target_idx]["comments"]
         a_comms = after["slides"][target_idx]["comments"]
-        return len(a_comms) == len(b_comms) + 1 and any(c[1] == text for c in a_comms)
+        if len(a_comms) != len(b_comms) + 1:
+            return False
+        b_count = Counter(b_comms)
+        a_count = Counter(a_comms)
+        if not (b_count <= a_count):
+            return False
+        added = list((a_count - b_count).elements())
+        return len(added) == 1 and added[0][1] == text
 
     return Call(
         args={"page": target_idx, "text": text},
@@ -1564,7 +1750,7 @@ def _make_shape_create(view: ImpressSnap, _rng: random.Random) -> Call[ImpressSn
         if len(a_shapes) != len(before["slides"][target_idx]["shapes"]) + 1:
             return False
         top = a_shapes[-1]
-        return top["pos"] == (x, y) and top["size"] == (width, height)
+        return top["type"] == "CustomShape" and top["pos"] == (x, y) and top["size"] == (width, height)
 
     return Call(
         args={
@@ -1622,6 +1808,13 @@ def _make_shape_fill(view: ImpressSnap, _rng: random.Random) -> Call[ImpressSnap
     if not candidates:
         return None
     s_idx, sh_idx, shp = candidates[0]
+    def landed(before: ImpressSnap, after: ImpressSnap) -> bool:
+        b_fill = before["slides"][s_idx]["shapes"][sh_idx]["fill"]
+        a_fill = after["slides"][s_idx]["shapes"][sh_idx]["fill"]
+        if b_fill is None or a_fill is None:
+            return False
+        return a_fill == {**b_fill, "color": 0xCC3300}
+
     return Call(
         args={"action": "edit", "page": s_idx, "index": shp["page_index"], "fill_color": "#CC3300"},
         allowed=ImpressAllowed(
@@ -1630,10 +1823,7 @@ def _make_shape_fill(view: ImpressSnap, _rng: random.Random) -> Call[ImpressSnap
             shape_index=sh_idx,
             shape_fields=frozenset({"fill"}),
         ),
-        landed=lambda _b, after: (
-            after["slides"][s_idx]["shapes"][sh_idx]["fill"] is not None
-            and after["slides"][s_idx]["shapes"][sh_idx]["fill"].get("color") == 0xCC3300
-        ),
+        landed=landed,
     )
 
 
@@ -1661,6 +1851,24 @@ def _make_shape_text(view: ImpressSnap, rng: random.Random) -> Call[ImpressSnap,
         return None
     s_idx, sh_idx, shp = candidates[0]
     new_text = f"Updated label {rng.randrange(100, 999)}"
+    def landed(before: ImpressSnap, after: ImpressSnap) -> bool:
+        b_paras = before["slides"][s_idx]["shapes"][sh_idx].get("text") or []
+        a_shp = after["slides"][s_idx]["shapes"][sh_idx]
+        a_paras = a_shp.get("text") or []
+        if _shape_plain_text(a_shp) != new_text or len(a_paras) != 1:
+            return False
+        if b_paras:
+            b0, a0 = b_paras[0], a_paras[0]
+            if (a0["align"], a0["left_margin"], a0["numbering_level"]) != (
+                b0["align"],
+                b0["left_margin"],
+                b0["numbering_level"],
+            ):
+                return False
+            if b0["runs"] and (not a0["runs"] or a0["runs"][0][1] != b0["runs"][0][1]):
+                return False
+        return True
+
     return Call(
         args={"action": "edit", "page": s_idx, "index": shp["page_index"], "text": new_text},
         allowed=ImpressAllowed(
@@ -1669,7 +1877,7 @@ def _make_shape_text(view: ImpressSnap, rng: random.Random) -> Call[ImpressSnap,
             shape_index=sh_idx,
             shape_fields=frozenset({"text"}),
         ),
-        landed=lambda _b, after: _shape_plain_text(after["slides"][s_idx]["shapes"][sh_idx]) == new_text,
+        landed=landed,
     )
 
 
@@ -1725,11 +1933,42 @@ def _make_table_set_cell(view: ImpressSnap, rng: random.Random) -> Call[ImpressS
             slide_index=s_idx,
             shape_op="edit",
             shape_index=sh_idx,
-            shape_fields=frozenset({"size"}),
             table_cell=(row_i, col_i),
         ),
         landed=lambda _b, after: after["slides"][s_idx]["shapes"][sh_idx]["table"]["cells"][row_i][col_i] == new_val,
     )
+
+
+def _expected_merged_after_row_insert(
+    merged: Sequence[tuple[int, int, int, int]],
+    insert_at: int,
+) -> list[tuple[int, int, int, int]]:
+    out: list[tuple[int, int, int, int]] = []
+    for r, c, rs, cs in merged:
+        if r >= insert_at:
+            out.append((r + 1, c, rs, cs))
+        elif r < insert_at < r + rs:
+            out.append((r, c, rs + 1, cs))
+        else:
+            out.append((r, c, rs, cs))
+    return out
+
+
+def _expected_merged_after_col_delete(
+    merged: Sequence[tuple[int, int, int, int]],
+    del_col: int,
+) -> list[tuple[int, int, int, int]]:
+    out: list[tuple[int, int, int, int]] = []
+    for r, c, rs, cs in merged:
+        if c + cs <= del_col:
+            out.append((r, c, rs, cs))
+        elif c > del_col:
+            out.append((r, c - 1, rs, cs))
+        else:
+            new_cs = cs - 1
+            if rs > 1 or new_cs > 1:
+                out.append((r, c, rs, new_cs))
+    return out
 
 
 def _make_table_insert_row(view: ImpressSnap, _rng: random.Random) -> Call[ImpressSnap, ImpressAllowed] | None:
@@ -1747,6 +1986,7 @@ def _make_table_insert_row(view: ImpressSnap, _rng: random.Random) -> Call[Impre
             and a_tbl["cols"] == b_tbl["cols"]
             and a_tbl["cells"][:insert_at] == b_tbl["cells"][:insert_at]
             and a_tbl["cells"][insert_at + 1 :] == b_tbl["cells"][insert_at:]
+            and a_tbl["merged"] == _expected_merged_after_row_insert(b_tbl["merged"], insert_at)
         )
 
     return Call(
@@ -1771,7 +2011,13 @@ def _make_table_delete_col(view: ImpressSnap, _rng: random.Random) -> Call[Impre
     def landed(before: ImpressSnap, after: ImpressSnap) -> bool:
         b_tbl = before["slides"][s_idx]["shapes"][sh_idx]["table"]
         a_tbl = after["slides"][s_idx]["shapes"][sh_idx]["table"]
-        return a_tbl["rows"] == b_tbl["rows"] and a_tbl["cols"] == b_tbl["cols"] - 1
+        expected_cells = [row[:del_col] + row[del_col + 1 :] for row in b_tbl["cells"]]
+        return (
+            a_tbl["rows"] == b_tbl["rows"]
+            and a_tbl["cols"] == b_tbl["cols"] - 1
+            and a_tbl["cells"] == expected_cells
+            and a_tbl["merged"] == _expected_merged_after_col_delete(b_tbl["merged"], del_col)
+        )
 
     return Call(
         args={"page": s_idx, "name": shp["name"], "action": "delete", "axis": "column", "index": del_col},
@@ -1811,28 +2057,6 @@ TABLE_SET_CELL = Action("table_set_cell", "table_set_cell", "tables", _make_tabl
 TABLE_INSERT_ROW = Action("table_insert_row", "table_manage_structure", "tables", _make_table_insert_row)
 TABLE_DELETE_COL = Action("table_delete_col", "table_manage_structure", "tables", _make_table_delete_col)
 
-DRAW_ACTIONS: tuple[Action[ImpressSnap, ImpressAllowed], ...] = (
-    SLIDE_ADD_END,
-    SLIDE_ADD_MIDDLE,
-    SLIDE_DUPLICATE,
-    SLIDE_RENAME,
-    SLIDE_DELETE,
-    SLIDE_MOVE_LATER,
-    SLIDE_MOVE_EARLIER,
-    PAGE_COMMENT_ADD,
-    PAGE_COMMENT_DELETE,
-    SHAPE_CREATE,
-    SHAPE_MOVE,
-    SHAPE_FILL,
-    SHAPE_RENAME,
-    SHAPE_TEXT,
-    SHAPE_DELETE,
-    TABLE_INSERT,
-    TABLE_SET_CELL,
-    TABLE_INSERT_ROW,
-    TABLE_DELETE_COL,
-)
-
 IMPRESS_ACTIONS: tuple[Action[ImpressSnap, ImpressAllowed], ...] = (
     SLIDE_ADD_END,
     SLIDE_ADD_MIDDLE,
@@ -1859,4 +2083,17 @@ IMPRESS_ACTIONS: tuple[Action[ImpressSnap, ImpressAllowed], ...] = (
     TABLE_SET_CELL,
     TABLE_INSERT_ROW,
     TABLE_DELETE_COL,
+)
+
+_IMPRESS_ONLY_ACTION_NAMES = frozenset({
+    "slide_set_layout",
+    "placeholder_set_title",
+    "placeholder_set_body",
+    "slide_set_notes",
+    "slide_set_transition",
+    "slide_set_footer",
+})
+
+DRAW_ACTIONS: tuple[Action[ImpressSnap, ImpressAllowed], ...] = tuple(
+    action for action in IMPRESS_ACTIONS if action.name not in _IMPRESS_ONLY_ACTION_NAMES
 )

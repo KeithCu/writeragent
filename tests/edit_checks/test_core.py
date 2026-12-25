@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any
 from unittest.mock import patch
 
-from tests.edit_checks.core import Action, App, Call, Failure, check_edits, classify_known_failures
+from tests.edit_checks.core import Action, App, Call, Failure, PlantedFault, check_edits, classify_known_failures, run_with_fault
 
 
 class _FakeUndoManager:
@@ -302,3 +302,38 @@ def test_check_edits_undo_allowed_and_classify_known_failures() -> None:
     assert classify_known_failures(["act_a"], [Failure("undo", "act_a", "empty")], known) == []
     assert any("XPASS" in msg for msg in classify_known_failures(["act_a"], [], known))
     assert any("act_b [save]" in msg for msg in classify_known_failures(["act_b"], [Failure("save", "act_b", "lost")], known))
+
+
+def test_run_with_fault_injects_normal_and_save_only_faults() -> None:
+    app = _make_fake_app()
+
+    def clean_exec(d: _FakeDoc, _ctx: Any, _name: str, args: dict[str, Any], **_k: Any) -> dict[str, Any]:
+        prior = list(d.lines)
+        d.lines[args["index"]] = args["value"]
+        d.um.push("one", prior)
+        return {"status": "ok"}
+
+    doc1 = _FakeDoc(["a", "b"])
+    normal_fault: PlantedFault[list[str], int] = PlantedFault(
+        "stray_neighbour",
+        frozenset({"neighbours"}),
+        _edit_line_action(0, "A"),
+        lambda d: d.lines.__setitem__(1, "CORRUPT"),
+    )
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=clean_exec):
+        f1 = run_with_fault(None, doc1, app, normal_fault, seed=0)
+    assert [f.check for f in f1] == ["neighbours"]
+
+    doc2 = _FakeDoc(["a", "b"])
+    save_fault: PlantedFault[list[str], int] = PlantedFault(
+        "save_drift",
+        frozenset({"save"}),
+        _edit_line_action(0, "A"),
+        lambda d: d.lines.__setitem__(1, "SAVED_ONLY"),
+        on_save_only=True,
+        restore=lambda d: d.lines.__setitem__(1, "b"),
+    )
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=clean_exec):
+        f2 = run_with_fault(None, doc2, app, save_fault, seed=0)
+    assert [f.check for f in f2] == ["save"]
+    assert doc2.lines == ["a", "b"]
