@@ -37,10 +37,14 @@ def sandbox_run(
     timeout_sec: int = 10,
     **fields: Any,
 ) -> dict[str, Any]:
-    """Build a ``SandboxRequest`` and run it in ``run_sandboxed_code``, then drain the runner as a worker loop does."""
+    """Build a ``SandboxRequest`` and run it in ``run_sandboxed_code``, then drain the runner as a worker loop does.
+
+    A worker process exits when a script is still running after the drain. The test process cannot, and the shared
+    runner would refuse the scripts of later tests, so a blocking call has to end within the drain's grace.
+    """
     reply = run_sandboxed_code(
         SandboxRequest(code=code, data=data, timeout_sec=timeout_sec, **fields),
         force=force,
     )
-    RUNNER.drain()
+    assert not RUNNER.drain(), "the timed-out script is still running; shorten its blocking call"
     return reply

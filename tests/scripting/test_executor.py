@@ -611,8 +611,11 @@ def test_time_limit_holds_for_a_cell_that_loads_a_library(monkeypatch: pytest.Mo
     assert executor("1 + 1").output == 2
 
 
-def test_timeouts_do_not_chain_while_a_script_unwinds() -> None:
+@pytest.mark.parametrize("alarm", [True, False], ids=["alarm", "thread"])
+def test_timeouts_do_not_chain_while_a_script_unwinds(monkeypatch: pytest.MonkeyPatch, alarm: bool) -> None:
     """CPython walks the chain on every raise, so a long one takes longer than the script's own time."""
+    if not alarm:
+        refuse_sigalrm(monkeypatch)
     with pytest.raises(ExecutionTimeoutError) as exc_info:
         _executor(timeout_seconds=1)("def f(n):\n    try:\n        while n == 0: pass\n        f(n - 1)\n    finally:\n        f(0)\nf(50)")
     chain: list[BaseException] = []

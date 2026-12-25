@@ -1096,7 +1096,7 @@ def test_sandbox_policy_shared_session_rebuild():
 def test_sandbox_policy_timeout_wins_over_subprocess():
     code_sub = f"""
 import subprocess
-subprocess.run([{sys.executable!r}, "-c", "import time; time.sleep(10)"])
+subprocess.run([{sys.executable!r}, "-c", "import time; time.sleep(2)"])
 """
     r_sub = sandbox_run(code_sub, timeout_sec=1, sandbox_policy={"os": True})
     assert r_sub["status"] == "error"
@@ -1739,7 +1739,7 @@ def test_base_exception_in_an_init_script_drops_its_names(failing: str, fresh_sa
 
 def test_run_sandboxed_code_timeout_carries_execution_timeout_code(fresh_sandbox_sessions) -> None:
     sid = "calc:timeout-code-test"
-    res = sandbox_run("import time\ntime.sleep(5)\nresult = 1", session_id=sid, timeout_sec=1)
+    res = sandbox_run("import time\ntime.sleep(2)\nresult = 1", session_id=sid, timeout_sec=1)
     assert res["status"] == "error"
     assert res.get("code") == "EXECUTION_TIMEOUT"
     assert "exceeded the maximum execution time" in res.get("message", "")
