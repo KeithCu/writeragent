@@ -1846,7 +1846,7 @@ def test_timeout_fallback_drains_short_sleep_without_abandon(monkeypatch: pytest
     with pytest.raises(ExecutionTimeoutError):
         executor("x = slow_call()")
 
-    assert executor.runner.abandoned is False
+    assert executor.runner.still_running() is False
     assert executor.state["x"] == 1
 
 
@@ -1883,7 +1883,7 @@ def test_drain_reports_a_script_thread_that_is_stuck(monkeypatch: pytest.MonkeyP
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="SIGALRM timeout path is Unix-only")
-def test_sigalrm_timeout_leaves_abandoned_flag_clear():
+def test_sigalrm_timeout_leaves_no_script_running():
     # Tip: normal SIGALRM path unwinds on the same thread without abandoning the script.
     import time
     from plugin.contrib.compiled_python_executor._gates import ExecutionTimeoutError
@@ -1895,7 +1895,7 @@ def test_sigalrm_timeout_leaves_abandoned_flag_clear():
     with pytest.raises(ExecutionTimeoutError):
         executor("sleep(2.5)")
 
-    assert executor.runner.abandoned is False
+    assert executor.runner.still_running() is False
 
 
 def test_snippets_match_exec():
@@ -3200,7 +3200,7 @@ def test_thread_pool_timeout_wins_over_later_worker_error(monkeypatch: pytest.Mo
     executor.send_variables({"slow_call": lambda: time.sleep(1.3)})
     with pytest.raises(ExecutionTimeoutError):
         executor("slow_call()\n1/0")
-    assert executor.runner.abandoned is False
+    assert executor.runner.still_running() is False
 
 
 def test_user_traceback_text_for_unraised_cause() -> None:

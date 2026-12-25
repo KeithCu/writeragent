@@ -725,7 +725,6 @@ class Runner:
         self._time_up = threading.Lock()
         self.expired = self._time_up.locked
         self.active = False
-        self.abandoned = False
         self.thread_ident = 0
         self.limit_message = ""
         self.value: Any = None
@@ -778,7 +777,6 @@ class Runner:
         # From here on ``_repeat_alarm`` lets the alarm pass: the script has ended, and what follows has to finish.
         self.active = False
         with self._changed:
-            self.abandoned = False
             self.value, self.state = None, {}
 
     def expire(self) -> None:
@@ -787,12 +785,11 @@ class Runner:
     def abandon(self) -> _Frames | None:
         """Give up waiting for a script on another thread. It stops at its next deadline check.
 
-        Returns where the script was, or ``None`` if it has ended by itself.
+        Returns where the script was, or ``None`` if it has ended by itself or not begun.
         """
         with self._changed:
             if not self.active:
                 return None
-            self.abandoned = True
             self.expire()
             return _running_frames(self.thread_ident)
 
@@ -909,6 +906,13 @@ class Runner:
         """Have ``drain`` call *func* once the script left on the fallback thread has ended. Without such a script nothing happens."""
         if self._pending is not None:
             self._when_drained = func
+
+    def still_running(self) -> bool:
+        """Whether a script left on the fallback thread has not ended yet.
+
+        One that has ended is drained here, so what ``when_drained`` was given runs before the next script and not after it.
+        """
+        return self._pending is not None and (not self._pending[0].done() or self.drain())
 
     def drain(self) -> bool:
         """Wait for a script left running on the fallback thread. True means that it is still running.
@@ -1897,7 +1901,7 @@ def evaluate(
     *script_builtins* is the namespace behind the script's globals. A caller that keeps it across
     runs lets functions of an earlier cell see the custom tools of this one.
     """
-    if runner.abandoned:
+    if runner.still_running():
         # A refused script must not leave the prints of the previous one in the state.
         state.pop(_gates._PRINT_OUTPUTS_KEY, None)
         raise InterpreterError("An earlier script ran past its time limit and is still running. Try again when it has stopped.")
@@ -2111,8 +2115,13 @@ class Result:
     stdout: str
 
 
-def _code_timeout(exc: ExecutionTimeoutError, user_traceback: str) -> CodeTimeout:
-    """The public error for *exc*, which is no ``Exception`` so that a script cannot catch it by accident."""
+def _code_timeout(exc: ExecutionTimeoutError, user_traceback: str, runner: Runner) -> CodeTimeout | ExecutionTimeoutError:
+    """The public error for *exc*, which is no ``Exception`` so that a script cannot catch it by accident.
+
+    Inside a script that is running on this thread the limit is that script's, so *exc* itself goes on to end it.
+    """
+    if runner.active and runner.thread_ident == threading.get_ident():
+        return exc
     error = CodeTimeout(str(exc))
     error.user_traceback = user_traceback
     return error
@@ -2215,7 +2224,7 @@ class Executor:
                     interrupt=self.interrupt,
                 )
         except ExecutionTimeoutError as exc:
-            raise _code_timeout(exc, exc.user_traceback) from None
+            raise _code_timeout(exc, exc.user_traceback, self.runner) from None
         except SystemExit as exc:
             # A script's SystemExit would end the embedding program. One without an error comes from the host,
             # such as a signal handler that exits while this thread waits for the script, and has to pass.
@@ -2241,8 +2250,11 @@ class Executor:
         try:
             with opened, applied(self.policy), self.runner.time_limited(seconds):
                 yield
+                # A call that blocked past the limit and then returned has met no check.
+                if self.runner.expired():
+                    raise ExecutionTimeoutError(self.runner.limit_message)
         except ExecutionTimeoutError as exc:
-            raise _code_timeout(exc, _user_traceback(exc, "")) from None
+            raise _code_timeout(exc, _user_traceback(exc, ""), self.runner) from None
 
 
 # A script holding one of these could change its own policy, authorized imports, or limits.
