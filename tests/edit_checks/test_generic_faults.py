@@ -13,6 +13,8 @@ from dataclasses import replace
 from typing import Any
 from unittest.mock import patch
 
+import pytest
+
 from tests.edit_checks.core import Action, App, Call
 from tests.edit_checks.generic_faults import (
     GENERIC_FAULTS,
@@ -839,3 +841,90 @@ def test_half_done_shrinks_a1_range_alongside_2d_values() -> None:
     assert outcome.status == "caught", outcome
     assert "landed" in outcome.got
     assert seen[-1] == (["Costs.A2:B2"], [["Kiwi", 1.1]])
+
+
+def test_runner_setup_before_resets_save_baseline_and_opens_calc_visibly() -> None:
+    """AppSuite.setup_before runs before actions, clears base_saved for that step, and Calc opens visibly."""
+    app = _make_fake_app()
+    doc = _FakeDoc(_initial_state())
+
+    @contextlib.contextmanager
+    def opener(_ctx: Any, _doc_type: str) -> Iterator[_FakeDoc]:
+        yield doc
+
+    def make_needs_setup(v: dict[str, Any], _r: Any) -> Call[dict[str, Any], dict[str, Any]] | None:
+        if v["parts"].get("header") != "prepared":
+            return None
+        return Call(
+            args={"index": 0, "text": "after-setup"},
+            allowed={"items": 1, "parts": frozenset()},
+            landed=lambda _b, a: a["items"][0]["text"] == "after-setup",
+        )
+
+    act = Action("needs_setup", "set_value", "items", make_needs_setup)
+    suite = AppSuite(
+        doc_type="fake",
+        app=app,
+        actions=(act,),
+        make_preparer=lambda _c, d: d.reset,
+        sample_snapshot=_initial_state,
+        setup_before={"needs_setup": (("set_part", {"part": "header", "text": "prepared"}),)},
+    )
+    with patch("plugin.tests.testing_utils.TestingFactory.execute_tool", side_effect=_fake_execute_tool):
+        problems = run_clean_checks(None, [suite], doc_opener=opener)
+        assert problems == {"fake": []}
+        outcomes = run_fault_matrix(
+            None,
+            [suite],
+            faults=[GENERIC_FAULTS_BY_NAME["nothing_done"], GENERIC_FAULTS_BY_NAME["lost_on_saving"]],
+            doc_opener=opener,
+        )
+    assert [o.status for o in outcomes] == ["caught", "caught"]
+
+    # Default doc_opener passes hidden=False for Calc and hidden=True, reuse=False for Writer.
+    calc_suite = AppSuite(
+        doc_type="calc",
+        app=app,
+        actions=(act,),
+        make_preparer=lambda _c, d: d.reset,
+        sample_snapshot=_initial_state,
+        setup_before={"needs_setup": (("set_part", {"part": "header", "text": "prepared"}),)},
+    )
+    writer_suite = replace(calc_suite, doc_type="writer")
+    seen_args: list[tuple[str, bool, bool | None]] = []
+
+    @contextlib.contextmanager
+    def fake_native_doc(
+        _ctx: Any, *, doc_type: str, hidden: bool = True, reuse: bool | None = None
+    ) -> Iterator[_FakeDoc]:
+        seen_args.append((doc_type, hidden, reuse))
+        yield doc
+
+    with (
+        patch("tests.edit_checks.runner.TestingFactory.native_doc", side_effect=fake_native_doc),
+        patch("plugin.tests.testing_utils.TestingFactory.execute_tool", side_effect=_fake_execute_tool),
+    ):
+        assert run_clean_checks(None, [calc_suite, writer_suite]) == {"calc": [], "writer": []}
+    assert seen_args == [("calc", False, None), ("writer", True, False)]
+
+
+@pytest.mark.parametrize("fault_name", ["undo_list_cleared", "lost_on_saving"])
+def test_noop_non_undoable_action_is_inapplicable_for_undo_clear_and_lost_save(fault_name: str) -> None:
+    """An action that changes nothing and records no undo step is inapplicable for undo_list_cleared and lost_on_saving."""
+    doc = _FakeDoc(_initial_state())
+    app = _make_fake_app()
+    noop_action = Action(
+        name="noop_read_only",
+        tool="noop_read_only",
+        area="items",
+        make=lambda _v, _r: Call(
+            args={},
+            allowed={"items": 0, "parts": frozenset()},
+            landed=lambda _b, _a: True,
+            expect_undo=False,
+        ),
+    )
+
+    with patch("tests.edit_checks.generic_faults.TestingFactory.execute_tool", return_value={"status": "ok"}):
+        outcome = run_generic_fault(None, doc, app, noop_action, GENERIC_FAULTS_BY_NAME[fault_name], seed=0)
+    assert outcome.status == "inapplicable", outcome

@@ -1052,7 +1052,7 @@ def test_add_undo_action_skips_when_undo_locked() -> None:
     um.addUndoAction.assert_not_called()
 
 
-def test_add_undo_action_releases_callbacks_on_prepare_unload_and_close() -> None:
+def test_add_undo_action_releases_callbacks_on_unload_and_close() -> None:
     class _HeldShape:
         pass
 
@@ -1080,15 +1080,23 @@ def test_add_undo_action_releases_callbacks_on_prepare_unload_and_close() -> Non
     action1 = um.addUndoAction.call_args.args[0]
     assert s1_ref() is not None
 
-    # OnPrepareUnload drops held references but keeps the listener registered for a cancelled close.
+    # OnPrepareUnload fires before the save dialog and must leave callbacks intact.
     doc_listeners[0].documentEventOccured(SimpleNamespace(EventName="OnPrepareUnload"))
+    assert s1_ref() is not None
+    action1.undo()
+    action1.redo()
+    assert len(ran) == 2
+    ran.clear()
+
+    # OnUnload drops held references while keeping the listener registered until notifyClosing.
+    doc_listeners[0].documentEventOccured(SimpleNamespace(EventName="OnUnload"))
     assert s1_ref() is None
     # Remaining entry on the stack is now a safe no-op.
     action1.undo()
     action1.redo()
     assert ran == []
 
-    # An action added after a cancelled close is still tracked by the same listener.
+    # An action added while still registered is tracked by the same listener.
     s2 = _HeldShape()
     s2_ref = weakref.ref(s2)
     add_undo_action(um, "Second", make_cb("u2", s2), make_cb("r2", s2))

@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any
 from com.sun.star.style.BreakType import PAGE_BEFORE
 from com.sun.star.style.PageStyleLayout import ALL, LEFT, MIRRORED, RIGHT
 from com.sun.star.text.TextContentAnchorType import AT_CHARACTER
-from plugin.doc.compound_undo import commit_or_rollback, next_agent_edit_undo_title
+from plugin.doc.compound_undo import UndoStepOrRollback, commit_or_rollback, next_agent_edit_undo_title
 from plugin.doc.visual_helpers import color_param
 from plugin.doc.text_helpers import (
     DeletionState,
@@ -51,7 +51,7 @@ from plugin.framework.errors import (
     uno_read,
 )
 from plugin.framework.i18n import N_, _
-from plugin.framework.uno_context import supports_service, uno_same
+from plugin.framework.uno_context import supports_service
 from .recorded_edit import flag_style_unreviewed, flag_tracked, record_write
 from .record_changes import is_recording_changes
 from .replace_refusals import UNRECORDED_REFUSAL_MESSAGES, unrecorded_replace_refusals
@@ -60,7 +60,7 @@ from .html_export import PAGE_NUMBER_NUMBERING_TYPE_NAMES, xtext_to_content
 from .edit_locks import raise_if_pending_changes_untracked
 from .html_replace import replace_xtext_with_html
 from .write_report import WriteReport, attach_write_report
-from .range_copy import copy_flow_into_xtext, iter_nested_texts, table_is_struck
+from .range_copy import copy_flow_into_xtext, is_graphic, region_shapes, shape_name, table_is_struck
 from .search_find import occurrence_range_or_error
 from .search_normalize import MatchMode, prepare_old_content
 from .search_options import (
@@ -202,7 +202,6 @@ REGION_PROPS = {
 # Walk caps for _scan_region_content. A header/footer is small; these only bound a runaway.
 _SCAN_PARA_LIMIT = 5000
 _SCAN_PORTION_LIMIT = 5000
-_SCAN_SHAPE_LIMIT = 5000
 
 
 def _region_kind(region: str) -> str:
@@ -331,37 +330,6 @@ def _disable_blocked_by_content(doc: Any, style: Any, kwargs: dict[str, Any]) ->
     return None
 
 
-def _region_shapes(
-    doc: Any,
-    text_obj: Any,
-) -> tuple[list[tuple[Any, Any]], bool]:
-    """Return ``(live_shapes, has_struck)`` for shapes anchored in *text_obj* or its live tables.
-
-    Snapshots shapes from the draw page first so copy's insertTextContent does
-    not mutate the list being iterated. A read failure raises and each caller
-    decides its fallback. A page-anchored shape has no anchor
-    (SwXShape::getAnchor, sw/source/core/unocore/unodraw.cxx) and is skipped.
-    Shapes that Accept All would remove are left out of *live_shapes* and set *has_struck*.
-    """
-    draw_page = doc.getDrawPage()
-    count = int(draw_page.getCount())
-    shapes = [draw_page.getByIndex(i) for i in range(min(count, _SCAN_SHAPE_LIMIT))]
-    deletions = TrackedDeletions(doc)
-    texts = list(iter_nested_texts(doc, text_obj, deletions.state_at(text_obj)))
-    out: list[tuple[Any, Any]] = []
-    struck = False
-    for shape in shapes:
-        anchor = shape.getAnchor()
-        if anchor is not None:
-            anchor_text = anchor.getText()
-            if any(uno_same(anchor_text, t) for t in texts):
-                if deletions.removes_anchored(shape):
-                    struck = True
-                else:
-                    out.append((shape, anchor))
-    return out, struck
-
-
 def _empty_scan() -> dict[str, Any]:
     """Return an empty scan result dictionary.
 
@@ -461,9 +429,9 @@ def _scan_region_content(doc: Any, text_obj: Any) -> dict[str, Any]:
         out["warning"] = notes[0]
     # Images anchored in the region live on the draw page, whatever their anchor type, so they are
     # found by matching the anchor's text object rather than by walking portions.
-    shapes, struck = _region_shapes(doc, text_obj)
+    shapes, struck = region_shapes(doc, text_obj)
     for shape, _anchor in shapes:
-        out["images"].append(_shape_name(shape))
+        out["images"].append(shape_name(shape))
     out["has_struck"] = out["has_struck"] or struck
     return out
 
@@ -523,28 +491,25 @@ def resolve_page_style(doc: Any, style_name: str = "Standard") -> Any:
     return styles.getByName(style_name)
 
 
-def _shape_name(shape: Any) -> str:
-    text = uno_read(shape.getName, "").strip()
-    return text or "unnamed"
-
-
-def _is_graphic(shape: Any) -> bool:
-    return supports_service(shape, "com.sun.star.text.TextGraphicObject")
+def _other_page_styles_in_use(doc: Any, style_name: str) -> list[str]:
+    """Names of the page styles that lay out pages of *doc*, without *style_name*."""
+    styles = doc.getStyleFamilies().getByName("PageStyles")
+    return [name for name in styles.getElementNames() if name != style_name and styles.getByName(name).isInUse()]
 
 
 def _region_graphics_report(doc: Any, src_text: Any, dest_text: Any) -> tuple[int, list[str]]:
     """Report non-graphic shapes skipped and any graphic count shortfall after copy_flow_into_xtext."""
     skipped: list[str] = []
     src_graphics = 0
-    src_shapes: list[tuple[Any, Any]] = uno_read(lambda: _region_shapes(doc, src_text)[0], [])
+    src_shapes: list[tuple[Any, Any]] = uno_read(lambda: region_shapes(doc, src_text)[0], [])
     for shape, _anchor in src_shapes:
-        if _is_graphic(shape):
+        if is_graphic(shape):
             src_graphics += 1
         else:
-            skipped.append(_shape_name(shape))
+            skipped.append(shape_name(shape))
 
-    dest_shapes: list[tuple[Any, Any]] = uno_read(lambda: _region_shapes(doc, dest_text)[0], [])
-    copied = sum(1 for shape, _anchor in dest_shapes if _is_graphic(shape))
+    dest_shapes: list[tuple[Any, Any]] = uno_read(lambda: region_shapes(doc, dest_text)[0], [])
+    copied = sum(1 for shape, _anchor in dest_shapes if is_graphic(shape))
     if copied < src_graphics:
         skipped.append("%d image(s)" % (src_graphics - copied))
     return copied, skipped
@@ -1033,6 +998,7 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
         "mirrors the shared header or footer is skipped; edit header/footer, or call "
         "page_set_style_properties with header_is_on=true (or footer_is_on=true) and its "
         "sharing flag false (first_is_shared, header_is_shared, or footer_is_shared) together. "
+        "Watermarks, frames and shapes the HTML does not show stay in place; content='' removes them. "
         "To change one substring and leave fields and floating graphics alone, use "
         "page_replace_header_footer_text."
     )
@@ -1083,7 +1049,7 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
 
         is_on_prop, text_prop = REGION_PROPS[region]
         before = header_footer_layout(style, region)
-        was_on, old_auto_height = before
+        was_on = before[0]
 
         auto_height = kwargs.get("auto_height")
 
@@ -1102,9 +1068,6 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
             undo_cleared = not was_on
             if undo_cleared:
                 style.setPropertyValue(is_on_prop, True)
-            if auto_height is not None and set_header_footer_auto_height(style, region, auto_height):
-                undo_cleared = True
-            after = header_footer_layout(style, region)
 
             text_obj = style.getPropertyValue(text_prop)
             if not text_obj:
@@ -1131,6 +1094,11 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
                 return replace_xtext_with_html(text_obj, content, model=ctx.doc)
 
             report, recording = record_write(ctx.doc, ctx.ctx, write)
+            # auto_height is written last: a page-style write empties the undo stack, and the
+            # content write above can still refuse.
+            if auto_height is not None and set_header_footer_auto_height(style, region, auto_height):
+                undo_cleared = True
+            after = header_footer_layout(style, region)
             result: dict[str, Any] = {
                 "status": "ok",
                 "style_name": style_name,
@@ -1171,23 +1139,24 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
                         }
                     ],
                 )
+            others: list[str] = uno_read(lambda: _other_page_styles_in_use(ctx.doc, style_name), [])
+            if others:
+                res["note"] = (
+                    f"Only page style '{style_name}' was changed. Other page styles in use, not updated: "
+                    + ", ".join(f"'{name}'" for name in others)
+                    + "."
+                )
             if recording:
                 flag_tracked(res)
             return res
         except Exception as e:
             if is_disposal(e):
                 raise
-            # Failed HTML import rolls is_on and auto_height back to their pre-call values
-            # so the page style is not left half-enabled after an error.
+            # A failed write turns a region that was off back off.
             if not was_on:
                 best_effort(
                     lambda: style.setPropertyValue(is_on_prop, False),
                     "page_set_header_footer_text: rollback %s failed" % is_on_prop,
-                )
-            elif auto_height is not None and old_auto_height is not None:
-                best_effort(
-                    lambda: set_header_footer_auto_height(style, region, old_auto_height),
-                    "page_set_header_footer_text: rollback auto_height failed",
                 )
             err_code = e.code if isinstance(e, ToolExecutionError) and e.code else "TOOL_EXECUTION_ERROR"
             return self._tool_error(
@@ -1329,12 +1298,12 @@ def _character_anchor_in_matches(doc: Any, text_obj: Any, cursors: list[Any]) ->
     setString there can drop the image. Refuse before writing. An unreadable
     draw page raises, so the refuse fails closed; nothing has been written yet.
     """
-    for shape, anchor in _region_shapes(doc, text_obj)[0]:
+    for shape, anchor in region_shapes(doc, text_obj)[0]:
         if uno_read(lambda: shape.getPropertyValue("AnchorType"), None) != AT_CHARACTER:
             continue
         for cursor in cursors:
             if _anchor_point_in_match(text_obj, anchor, cursor):
-                return _shape_name(shape)
+                return shape_name(shape)
     return None
 
 
@@ -1663,8 +1632,8 @@ def _page_break_style_request(doc: Any, kwargs: dict[str, Any]) -> tuple[str | N
     return style_name, restart
 
 
-def _apply_page_break(para: Any, page_style: str | None, restart: int | None) -> None:
-    """Set BreakType, then PageDescName, then PageNumberOffset.
+def _apply_page_break(doc: Any, para: Any, page_style: str | None, restart: int | None) -> None:
+    """Set BreakType, then PageDescName, then PageNumberOffset in one undo step.
 
     PageDescName is how Writer switches page style at a break
     (css.style.ParagraphProperties: setting it also requests a page break
@@ -1673,11 +1642,12 @@ def _apply_page_break(para: Any, page_style: str | None, restart: int | None) ->
     the current sequence, so this function does not write 0. The offset is
     written after PageDescName. Nothing is read back.
     """
-    para.setPropertyValue("BreakType", PAGE_BEFORE)
-    if page_style is not None:
-        para.setPropertyValue("PageDescName", page_style)
-    if restart is not None:
-        para.setPropertyValue("PageNumberOffset", restart)
+    with UndoStepOrRollback(doc, _("WriterAgent: Insert page break")):
+        para.setPropertyValue("BreakType", PAGE_BEFORE)
+        if page_style is not None:
+            para.setPropertyValue("PageDescName", page_style)
+        if restart is not None:
+            para.setPropertyValue("PageNumberOffset", restart)
 
 
 def _page_break_ok(message: str, page_style: str | None, restart: int | None) -> dict[str, Any]:
@@ -1761,6 +1731,7 @@ class PageInsertBreak(ToolWriterPageBase):
 
     def _break_at_match(
         self,
+        doc: Any,
         found: Any,
         before_text: Any,
         page_style: str | None,
@@ -1780,7 +1751,7 @@ class PageInsertBreak(ToolWriterPageBase):
             )
         if _in_text_table(cursor):
             return self._table_cell_break_error()
-        _apply_page_break(cursor, page_style, restart)
+        _apply_page_break(doc, cursor, page_style, restart)
         success_text = "Page break inserted %s the anchor." % ("before" if before_text else "after")
         return _page_break_ok(success_text, page_style, restart)
 
@@ -1811,7 +1782,7 @@ class PageInsertBreak(ToolWriterPageBase):
             assert err is not None
             res = err
         else:
-            res = self._break_at_match(found, before_text, page_style, restart)
+            res = self._break_at_match(doc, found, before_text, page_style, restart)
         mode.apply_result_fields(res)
         return res
 
@@ -1830,5 +1801,5 @@ class PageInsertBreak(ToolWriterPageBase):
         cursor = rng.getText().createTextCursorByRange(rng.getStart())
         if _in_text_table(cursor):
             return self._table_cell_break_error()
-        _apply_page_break(cursor, page_style, restart)
+        _apply_page_break(ctx.doc, cursor, page_style, restart)
         return _page_break_ok("Page break inserted.", page_style, restart)

@@ -13,7 +13,9 @@ from plugin.calc.base import CALC_SHEET_PREFIX_NOTE, ToolCalcCommentBase
 from plugin.calc.address_utils import format_address
 from plugin.calc.bridge import CalcBridge
 from plugin.calc.manipulator import check_editable
+from plugin.doc.compound_undo import add_undo_action
 from plugin.framework.errors import make_tool_ok
+from plugin.framework.i18n import _
 
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
@@ -107,7 +109,22 @@ class AddCellComment(ToolCalcCommentBase):
         check_editable(ctx.doc, cell_range=cell)
         cell_ann, existing_text = _annotation_text(sheet, col, row)
         if existing_text:
+            # ScAnnotationObj::setString writes through SvxUnoText without recording Calc undo
+            # (sc/source/ui/unoobj/notesuno.cxx:126), while ScAnnotationsObj::insertNew calls
+            # ReplaceNote with no author (sc/source/ui/unoobj/docuno.cxx:5200), replacing the
+            # author, date, box size/position, fill, and font. Keep setString and record the
+            # undo step directly; known limit: if only part of the old text was bold or
+            # formatted, Undo brings the text back without that partial formatting.
+            # The undo and redo callbacks look the cell up by position because a held cell proxy
+            # follows a moved cell and does not return when the move is undone.
             cell_ann.setString(text)
+            if text != existing_text:
+                add_undo_action(
+                    ctx.doc.getUndoManager(),
+                    _("WriterAgent: Update cell comment"),
+                    lambda: sheet.getCellByPosition(col, row).getAnnotation().setString(existing_text),
+                    lambda: sheet.getCellByPosition(col, row).getAnnotation().setString(text),
+                )
         else:
             sheet.getAnnotations().insertNew(cell.getCellAddress(), text)
 
