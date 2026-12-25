@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, Generic
 from unittest.mock import patch
 
 import uno
@@ -18,8 +18,8 @@ from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from plugin.doc.compound_undo import UndoLock
 from plugin.framework.uno_context import enum_has_more, uno_any
 from plugin.tests.testing_utils import TestingFactory
-from tests.edit_checks.core import Action, App, CheckName, Failure, check_edits
-from tests.edit_checks.writer import Allowed, REFUSED_CALL, REPLACE_WORD, SET_TABLE_CELL, WriterSnap
+from tests.edit_checks.core import Action, AllowT, App, CheckName, Failure, SnapT, check_edits
+from tests.edit_checks.writer import REFUSED_CALL, REPLACE_WORD, SET_TABLE_CELL, Allowed, WriterSnap
 from tests.writer.doc_builders import body_elements, body_paragraphs
 
 _EDITED_WORD_RE = re.compile(r"([A-Za-z]{4,})Edited\d{3}")
@@ -28,14 +28,16 @@ _SAVE_ONLY_SUFFIX = " [saved-only drift]"
 
 
 @dataclass(frozen=True)
-class PlantedFault:
+class PlantedFault(Generic[SnapT, AllowT]):
     """One planted fault paired with the action it follows and the check(s) that must catch it."""
 
     name: str
     caught_by: frozenset[CheckName]
-    action: Action[WriterSnap, Allowed]
+    action: Action[SnapT, AllowT]
     apply: Callable[[Any], None]
     on_save_only: bool = False
+    restore: Callable[[Any], None] | None = None
+    in_undo: bool = False
 
 
 def _untouched_paragraphs(doc: Any) -> list[Any]:
@@ -306,11 +308,11 @@ def fault_refused_changed_document(doc: Any) -> None:
 def run_with_fault(
     ctx: Any,
     doc: Any,
-    app: App[WriterSnap, Allowed],
-    fault: PlantedFault,
+    app: App[Any, Any],
+    fault: PlantedFault[Any, Any],
     *,
     seed: int,
-    initial_saved: dict[str, WriterSnap] | None = None,
+    initial_saved: dict[str, Any] | None = None,
 ) -> list[Failure]:
     """Run ``fault.action`` through :func:`check_edits` with *fault* injected immediately after the edit."""
     real_exec = TestingFactory.execute_tool
@@ -320,8 +322,9 @@ def run_with_fault(
 
     if fault.on_save_only:
         orig_save = app.save_snapshots
+        restore = fault.restore
 
-        def faulty_save_snapshots(save_ctx: Any, save_doc: Any) -> dict[str, WriterSnap]:
+        def faulty_save_snapshots(save_ctx: Any, save_doc: Any) -> dict[str, Any]:
             if not armed:
                 return orig_save(save_ctx, save_doc)
             # Corrupt on the main thread strictly across storeToURL; re-entering UNO from a C++
@@ -332,7 +335,7 @@ def run_with_fault(
                 return orig_save(save_ctx, save_doc)
             finally:
                 with UndoLock(save_doc):
-                    _restore_saved_only_paragraph(save_doc)
+                    restore(save_doc)
 
         active_app = replace(app, save_snapshots=faulty_save_snapshots)
 
@@ -348,6 +351,16 @@ def run_with_fault(
             )
 
     def faulty_exec(target_doc: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        if fault.in_undo:
+            # Damage inside the tool's undo step so undo restores it and only neighbours/landed can catch it.
+            um = target_doc.getUndoManager()
+            um.enterUndoContext("planted fault")
+            try:
+                res = real_exec(target_doc, *args, **kwargs)
+                fault.apply(target_doc)
+            finally:
+                um.leaveUndoContext()
+            return res
         res = real_exec(target_doc, *args, **kwargs)
         fault.apply(target_doc)
         return res
@@ -363,7 +376,7 @@ FAULT_HEADER_PICTURE_LOST = PlantedFault(
     "header_picture_lost", frozenset({"neighbours"}), REPLACE_WORD, fault_header_picture_lost
 )
 
-PLANTED_FAULTS: tuple[PlantedFault, ...] = (
+PLANTED_FAULTS: tuple[PlantedFault[WriterSnap, Allowed], ...] = (
     PlantedFault("edit_taken_back", frozenset({"landed"}), REPLACE_WORD, fault_revert_edit),
     PlantedFault("wrong_paragraph", frozenset({"landed", "neighbours"}), REPLACE_WORD, fault_wrong_paragraph),
     PlantedFault("other_table_cell_wiped", frozenset({"landed"}), SET_TABLE_CELL, fault_other_table_cell_wiped),
@@ -393,6 +406,7 @@ PLANTED_FAULTS: tuple[PlantedFault, ...] = (
         REPLACE_WORD,
         fault_paragraph_changed_only_in_saved_file,
         on_save_only=True,
+        restore=_restore_saved_only_paragraph,
     ),
     PlantedFault("undo_cleared", frozenset({"undo"}), REPLACE_WORD, fault_undo_cleared),
     PlantedFault("two_undo_steps", frozenset({"undo"}), REPLACE_WORD, fault_two_undo_steps),
