@@ -1171,6 +1171,37 @@ def test_table_insert_refuses_cursor_in_table_cell_uno(ctx, doc):
 
 
 @native_test
+@with_native_doc("writer")
+def test_table_insert_in_protected_cell_reports_location_not_protection_uno(ctx, doc):
+    """A caret in a protected cell gets the location refusal: unprotecting would not allow the insert."""
+    cell = insert_named_table(doc, "ProtHost", 2, 2, {"B2": "host"}).getCellByName("B2")
+    cell.setPropertyValue("IsProtected", True)
+    doc.getCurrentController().getViewCursor().gotoRange(cell.getStart(), False)
+
+    res = TableInsert().execute_safe(native_writer_tool_context(doc, ctx), rows=1, columns=1)
+
+    assert res["status"] == "error" and res["code"] == "CURSOR_NOT_IN_BODY", res
+    assert doc.getTextTables().getCount() == 1
+
+
+@native_test
+@with_native_doc("writer")
+def test_table_insert_refuses_selected_frame_uno(ctx, doc):
+    """A selected text frame is not a text position, so the insert is refused with a code."""
+    text = doc.getText()
+    text.setString("Body text")
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    text.insertTextContent(text.getEnd(), frame, False)
+    doc.getCurrentController().select(frame)
+
+    res = TableInsert().execute_safe(native_writer_tool_context(doc, ctx), rows=1, columns=1)
+
+    assert res["status"] == "error" and res["code"] == "SELECTION_NOT_TEXT", res
+    assert text.getString() == "Body text"
+    assert doc.getTextTables().getCount() == 0
+
+
+@native_test
 @with_native_doc("writer", reuse=False)
 def test_protected_cell_band_delete_refused_and_covered_band_not_deleted_uno(ctx, doc):
     from plugin.doc.text_helpers import iter_elements

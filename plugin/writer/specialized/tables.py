@@ -118,11 +118,16 @@ _ROW_INSERTION_REFUSAL = (
     "changed. Tell the user; with Track Changes on the write is recorded and rejecting the insertion still "
     "removes the row. Do not accept or reject the insertion yourself."
 )
+_SELECTION_NOT_TEXT = (
+    "The selection is not text (a frame, shape, other object or block of cells is selected); nothing was changed. "
+    "Put the cursor in the body text, or pass parent and cell to nest the table in an existing table cell."
+)
 _CURSOR_NOT_IN_BODY = (
     "table_insert only inserts into body text, but the cursor is elsewhere: %s. Nothing was changed. "
     "Move the cursor into the body text, or pass parent and cell to nest the table in an existing table cell. "
-    "For a table in a header or footer, use page_set_header_footer_text with the region's full HTML including "
-    "the <table> (it replaces the region, so read it with page_get_header_footer_text first)."
+    "For a table in a header or footer, use page_set_header_footer_text (page toolset, "
+    "delegate_to_subagent domain='page') with the region's full HTML including the <table> "
+    "(it replaces the region, so read it with page_get_header_footer_text first)."
 )
 
 
@@ -1215,14 +1220,20 @@ class TableInsert(ToolWriterTableBase):
             else:
                 cursor = request_selection_range(ctx)
                 if cursor is not None:
-                    if (lock := edit_lock(doc, cursor)) is not None:
-                        return lock.error()
+                    # SwXTextViewCursor::getText (sw/source/uibase/uno/unotxvw.cxx) raises when a frame,
+                    # shape or block of cells is selected.
+                    if uno_read(lambda: cursor.getText(), None) is None:
+                        return self._tool_error(_SELECTION_NOT_TEXT, code="SELECTION_NOT_TEXT")
                     # The body's insertTextContent raises "text interface and cursor not related" for a
                     # cursor in any other XText (SwXText::insertTextContent, sw/source/core/unocore/unotext.cxx).
                     # An index is part of the body text, so has_indexes=False leaves it labelled "body".
                     location = describe_match_location(cursor, doc, has_indexes=False)
                     if location != "body":
                         return self._tool_error(_CURSOR_NOT_IN_BODY % location, code="CURSOR_NOT_IN_BODY")
+                    # After the location check: unprotecting a cell or header section would not make
+                    # the insert possible there, so only a protected place in the body asks for it.
+                    if (lock := edit_lock(doc, cursor)) is not None:
+                        return lock.error()
             written_cells = 0
             created_name = ""
 
