@@ -752,7 +752,8 @@ class StyleFormatText(ToolWriterStyleBase):
                 if k != "ParaBackColor"
             }
             set_cursor_properties(cursor, pre_updates)
-            if "CharColor" in updates and "CharColorTheme" not in updates and "CharComplexColor" not in updates:
+            # style_format_text accepts any cursor property, so an explicit CharColorTheme must win.
+            if "CharColor" in updates and "CharColorTheme" not in updates:
                 clear_complex_color(cursor, "CharComplexColor")
             if "ParaBackColor" in updates:
                 for para in touched_paragraphs(cursor):

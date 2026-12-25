@@ -38,7 +38,7 @@ from plugin.framework.errors import ToolExecutionError, WriterAgentException, av
 from plugin.framework.i18n import N_, _
 from plugin.framework.uno_context import get_service_manager, uno_any, uno_same
 from plugin.writer.recorded_edit import flag_tracked, flag_untracked, record_write
-from plugin.writer.shape_text_search import shape_text_boxes
+from plugin.writer.shape_text_search import shape_is_text_box, shape_text_boxes
 from plugin.writer.specialized_base import ToolWriterShapeBase, grouped_text_box_error
 from plugin.writer.style_values import para_adjust_to_uno
 from . import layout
@@ -689,13 +689,13 @@ def _apply_shape_text_color(shape: Any, text_color: Any) -> None:
     leaving run-level ``<a:rPr>`` colours and theme links from ``.pptx`` intact.
     Empty shapes are skipped so creating a cursor does not clear ``IsEmptyPresObj``.
     """
-    get_text: Any = getattr(shape, "getText", None)
-    if not callable(get_text):
+    # A Writer shape with TextBox=True keeps its text in an attached Writer TextFrame,
+    # where a cursor write acts as a normal Writer edit that recolours runs and records
+    # a Format redline under the user's author while shape_upsert reports tracked=False.
+    # Skip those shapes so Writer text-box behaviour stays unchanged.
+    if shape_is_text_box(shape) or not shape_has_text(shape) or not shape.getString():
         return
-    text: Any = get_text()
-    if text is None or not text.getString():
-        return
-    cursor = text.createTextCursor()
+    cursor = shape.createTextCursor()
     cursor.gotoStart(False)
     cursor.gotoEnd(True)
     apply_character_properties(cursor, color=text_color)

@@ -3481,3 +3481,40 @@ def test_shape_text_color_clears_theme_pptx_roundtrip_uno(ctx):
         finally:
             close_draw_family_doc(doc)
             settle_after_draw_family_close()
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_shape_text_color_skips_writer_textbox_runs_and_redlines_uno(ctx, doc):
+    """Editing text_color on a Writer TextBox=True shape leaves runs untouched and records no redlines."""
+    shape = doc.createInstance("com.sun.star.drawing.RectangleShape")
+    doc.getDrawPage().add(shape)
+    shape.Name = "Box"
+    shape.setPropertyValue("TextBox", True)
+    text = shape.getText()
+    text.setString("red green")
+    cur = text.createTextCursor()
+    cur.gotoStart(False)
+    cur.goRight(3, True)
+    cur.setPropertyValue("CharColor", 0xFF0000)
+    cur.collapseToEnd()
+    cur.goRight(1, False)
+    cur.goRight(5, True)
+    cur.setPropertyValue("CharColor", 0x00FF00)
+
+    doc.setPropertyValue("RecordChanges", True)
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    res = UpsertShape().execute(tctx, action="edit", name="Box", text_color="#0000FF")
+    assert res.get("status") == "ok", res
+
+    runs = []
+    para_enum = text.createEnumeration()
+    while enum_has_more(para_enum):
+        para = para_enum.nextElement()
+        por_enum = para.createEnumeration()
+        while enum_has_more(por_enum):
+            por = por_enum.nextElement()
+            runs.append((por.getString(), por.getPropertyValue("CharColor")))
+    assert ("red", 0xFF0000) in runs, runs
+    assert ("green", 0x00FF00) in runs, runs
+    assert doc.getRedlines().getCount() == 0

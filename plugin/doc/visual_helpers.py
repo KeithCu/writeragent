@@ -199,8 +199,6 @@ def _blank_complex_color(doc: Any) -> Any | None:
     C++ ``UnoComplexColor`` with ``ColorType::Unused`` without recording undo.
     """
     probe = doc.createInstance("com.sun.star.drawing.RectangleShape")
-    if probe is None:
-        return None
     try:
         if not has_uno_property(probe, "FillComplexColor"):
             return None

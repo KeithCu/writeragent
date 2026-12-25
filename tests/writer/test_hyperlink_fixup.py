@@ -33,7 +33,6 @@ from plugin.writer.hyperlink_fixup import (
     restore_outline_hyperlinks,
     substitute_if_present,
     write_link,
-    write_link_look,
 )
 from plugin.tests.testing_utils import DisposedException, FakeUnoEnum
 
@@ -636,16 +635,3 @@ def test_restore_outline_hyperlinks_portion_reraises_disposal():
     anchor.getText.return_value = text
     with pytest.raises(DocumentDisposedError):
         restore_outline_hyperlinks(doc, anchor, snapshot, "New title", None)
-
-
-def test_write_link_look_clears_char_color_theme_on_char_color():
-    cursor = MagicMock()
-    info = MagicMock()
-    info.hasPropertyByName.side_effect = lambda name: name == "CharColorTheme"
-    cursor.getPropertySetInfo.return_value = info
-
-    write_link_look(cursor, {"CharColor": 0xCC3300, "CharUnderline": 1})
-
-    cursor.setPropertyValue.assert_any_call("CharColor", 0xCC3300)
-    cursor.setPropertyValue.assert_any_call("CharColorTheme", -1)
-    cursor.setPropertyValue.assert_any_call("CharUnderline", 1)

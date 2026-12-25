@@ -242,8 +242,6 @@ def _set_style_property(style: Any, prop_name: str, value: Any) -> None:
         uno.invoke(style, "setPropertyValue", cast("Any", (prop_name, typed)))
         return
     style.setPropertyValue(prop_name, value)
-    if prop_name == "CharColor":
-        clear_complex_color(style, "CharComplexColor")
 
 
 def _apply_style_updates(
@@ -294,6 +292,11 @@ def _apply_style_updates(
             if close and close[0] != prop_name:
                 hint = " Did you mean '%s'?" % close[0]
             failed[prop_name] = "%s%s" % (e, hint)
+
+    # Style tools accept any style property, so an explicit CharColorTheme must win
+    # regardless of key order in property_updates.
+    if "CharColor" in applied and "CharColorTheme" not in updates:
+        clear_complex_color(style, "CharComplexColor")
 
     return applied, failed, skipped
 
