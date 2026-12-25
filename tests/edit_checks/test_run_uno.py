@@ -61,6 +61,10 @@ def test_run_writer_edits_on_folder_of_files_uno(ctx: Any) -> None:
         assert all(not r.unusable and r.file_size == len(before_bytes["02_letter.docx"]) for r in letter_recs)
         assert {"tables", "header_footer_table", "pictures", "fields"} <= set(letter_recs[0].tags)
 
+        for rec in (*contract_recs, *letter_recs):
+            assert not rec.not_run, f"{Path(rec.file).name} {rec.names} was marked not_run"
+            assert not rec.failures, f"{Path(rec.file).name} {rec.names} failed: {rec.failures}"
+
         bad_recs = by_name["03_not_a_word_file.docx"]
         assert len(bad_recs) == 1
         assert bad_recs[0].unusable

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 from unittest.mock import patch
 
@@ -457,3 +458,37 @@ def test_check_edits_noop_equal_snapshots_expects_no_undo_step() -> None:
     with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=silent_exec):
         f_missing = check_edits(None, doc_missing_undo, app, [action], check_save=False)
     assert [f.check for f in f_missing] == ["undo"]
+
+
+def test_check_edits_save_caps_diff_lines_per_format() -> None:
+    """25 diffs in the first saved format must not drop diffs from the second saved format."""
+    doc = _FakeDoc(["a", "b"])
+
+    def save_snaps(_ctx: Any, d: _FakeDoc) -> dict[str, list[str]]:
+        return {".odt": list(d.lines), ".docx": list(d.lines)}
+
+    def save_diffs(_hist: list[list[str]], init: list[str], final: list[str]) -> list[str]:
+        if final == ["odt-25"]:
+            return [f"styles.ParagraphStyles.S{i}.ParaTopMargin: 0 -> 5" for i in range(25)]
+        return ["body.removed: length 0 -> 1 ([] -> ['First bullet'])"]
+
+    app = replace(
+        _make_fake_app(),
+        save_snapshots=lambda _ctx, d: {".odt": ["odt-25"], ".docx": ["docx-1"]} if d.lines[0] == "A" else save_snaps(_ctx, d),
+        save_differences=save_diffs,
+    )
+
+    def ok_exec(d: _FakeDoc, _ctx: Any, _name: str, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+        prior = list(d.lines)
+        d.lines[args["index"]] = args["value"]
+        d.um.push("set", prior)
+        return {"status": "ok"}
+
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=ok_exec):
+        failures = check_edits(None, doc, app, [_edit_line_action(0, "A")], check_save=True)
+    save_fails = [f for f in failures if f.check == "save"]
+    assert len(save_fails) == 1
+    lines = save_fails[0].details.splitlines()
+    assert len(lines) == 21
+    assert sum(ln.startswith("[.odt] ") for ln in lines) == 20
+    assert any(ln.startswith("[.docx] body.removed:") for ln in lines)

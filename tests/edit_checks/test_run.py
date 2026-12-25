@@ -46,6 +46,7 @@ from tests.edit_checks.run import (
     partition_sequences,
     plan_sequences,
     property_kind,
+    property_kinds,
     reconcile_file_worker_results,
     reconcile_worker_results,
     replay_command,
@@ -878,12 +879,90 @@ def test_file_mode_summary_groups_by_check_edit_property_smallest_file_and_tags(
     out = capsys.readouterr().out
     assert (
         'neighbours | replace a word | body.ListLabelString | 2 file(s) | smallest: small.docx (4000 B) | '
-        'python tests/edit_checks/run.py --files "/docs/small.docx" --actions "replace a word" --seed 3'
+        'python tests/edit_checks/run.py --files /docs/small.docx --actions "replace a word" --seed 3'
     ) in out
     assert "Failures by tag:" in out
     assert "  lists: 2/3 file(s) (2 failure(s))" in out
     assert "  tables: 1/2 file(s) (1 failure(s))" in out
     assert "unusable | 1 file(s) could not be opened" in out
+
+    # Shell-special paths are quoted cleanly with shlex.quote.
+    assert replay_command(["replace a word"], files='/d/Offer $500 "final".docx') == (
+        "python tests/edit_checks/run.py --files '/d/Offer $500 \"final\".docx' --actions \"replace a word\""
+    )
+
+    # Multi-line save/neighbours/undo failures land in every distinct property-kind group, while tag counts stay per failure.
+    odt_line = "[.odt] styles.ParagraphStyles.Normal.CharFontName: 'A' -> 'B'"
+    docx_line = "[.docx] body.removed: length 0 -> 1 ([] -> ['First bullet'])"
+    multi_recs = [
+        SequenceRecord(
+            names=["replace a word"],
+            failures=[{"check": "save", "action": "replace a word", "details": f"{odt_line}\n{docx_line}"}],
+            seconds=0.4,
+            skipped=[],
+            file="/d/1.docx",
+            file_size=10,
+            tags=("lists",),
+        ),
+        SequenceRecord(
+            names=["replace a word"],
+            failures=[{"check": "save", "action": "replace a word", "details": f"{odt_line}\n{docx_line}"}],
+            seconds=0.4,
+            skipped=[],
+            file="/d/2.docx",
+            file_size=20,
+            tags=("lists",),
+        ),
+        SequenceRecord(
+            names=["replace a word"],
+            failures=[{"check": "save", "action": "replace a word", "details": odt_line}],
+            seconds=0.4,
+            skipped=[],
+            file="/d/3.docx",
+            file_size=30,
+            tags=("lists",),
+        ),
+    ]
+    multi_summary = format_summary(multi_recs)
+    assert "save | replace a word | styles.ParagraphStyles.CharFontName | 3 file(s) | smallest: 1.docx (10 B)" in multi_summary
+    assert "save | replace a word | body.removed | 2 file(s) | smallest: 1.docx (10 B)" in multi_summary
+    assert "  lists: 3/3 file(s) (3 failure(s))" in multi_summary
+    # Refused failures stay single-line so multi-line error messages don't spawn bogus kinds.
+    assert property_kinds("refused", "unexpected error code 'X': bad\nTry again later") == ("error_code",)
+
+    # not_run records are excluded from tested_files and files_by_tag counts.
+    not_run_summary = format_summary([
+        SequenceRecord(names=["replace a word"], failures=[], seconds=0.2, skipped=[], file="/d/ran.docx", file_size=10, tags=("lists",)),
+        SequenceRecord(names=["replace a word"], failures=[], seconds=0.0, skipped=[], not_run=True, file="/d/unrun.docx", file_size=20, tags=("lists",)),
+    ])
+    assert "across 1 file(s)" in not_run_summary
+    assert tag_failure_counts([
+        SequenceRecord(
+            names=["replace a word"],
+            failures=[{"check": "landed", "action": "replace a word", "details": "edit did not land"}],
+            seconds=0.2,
+            skipped=[],
+            file="/d/ran.docx",
+            file_size=10,
+            tags=("lists",),
+        ),
+        SequenceRecord(names=["replace a word"], failures=[], seconds=0.0, skipped=[], not_run=True, file="/d/unrun.docx", file_size=20, tags=("lists",)),
+    ]) == [("lists", 1, 1, 1)]
+
+    # Non-UTF-8 filenames (surrogate-escaped on Linux) round-trip cleanly through write_jsonl/load_jsonl.
+    surrogate_rec = SequenceRecord(
+        names=["replace a word"],
+        failures=[],
+        seconds=0.1,
+        skipped=[],
+        file="/docs/b_r\udce9sum\udce9.docx",
+        file_size=42,
+        tags=("lists",),
+    )
+    surrogate_jsonl = tmp_path / "surrogate.jsonl"
+    write_jsonl(surrogate_jsonl, [surrogate_rec])
+    reloaded_surrogate = load_jsonl(surrogate_jsonl)
+    assert reloaded_surrogate[0].file == "/docs/b_r\udce9sum\udce9.docx"
 
 
 def test_run_files_in_session_reuses_doc_reopens_on_failure_and_recovers_crash(tmp_path: Path) -> None:
@@ -1108,6 +1187,83 @@ def test_reconcile_file_worker_results_handles_dead_worker_tag_skip_unusable_and
     assert [r.not_run for r in mid_int] == [False, True, True]
     assert all(not r.failures for r in interrupted)
 
+    # One unusable file split across 3 workers deduplicates to a single unusable line.
+    single = tmp_path / "locked.docx"
+    single.write_bytes(b"12345")
+    def unusable_rec() -> SequenceRecord:
+        return SequenceRecord(
+            names=[], failures=[], seconds=0.0, skipped=[], file=str(single), file_size=5, unusable="password-protected"
+        )
+    deduped = reconcile_file_worker_results(
+        [single], seqs, [([single], [s]) for s in seqs], [[unusable_rec()], [unusable_rec()], [unusable_rec()]], [0, 0, 0]
+    )
+    assert len(deduped) == 1 and deduped[0].unusable == "password-protected"
+
+    # When only 1 of 3 workers hit an unusable open (e.g. open timeout) while the others ran, keep 1 unusable line and mark that worker's chain not_run.
+    partial_unusable = reconcile_file_worker_results(
+        [single],
+        seqs,
+        [([single], [s]) for s in seqs],
+        [
+            [unusable_rec()],
+            [SequenceRecord(names=seqs[1], failures=[], seconds=0.2, skipped=[], file=str(single), file_size=5, tags=("lists",))],
+            [SequenceRecord(names=seqs[2], failures=[], seconds=0.2, skipped=[], file=str(single), file_size=5, tags=("lists",))],
+        ],
+        [0, 0, 0],
+    )
+    assert len([r for r in partial_unusable if r.unusable]) == 1
+    chain_part = [r for r in partial_unusable if not r.unusable]
+    assert [r.names for r in chain_part] == seqs
+    assert [r.not_run for r in chain_part] == [True, False, False]
+
+
+def test_run_files_in_session_recycles_when_unusable_open_kills_office(tmp_path: Path) -> None:
+    f_a = tmp_path / "a.docx"
+    f_b = tmp_path / "b.docx"
+    f_a.write_bytes(b"a")
+    f_b.write_bytes(b"b")
+    sample = sample_writer_snapshot()
+    office_dead = [False]
+    restarts: list[int] = []
+
+    def fake_open(_ctx: Any, path: Path) -> tuple[Any | None, str]:
+        if office_dead[0]:
+            raise DisposedException("bridge disposed", None)
+        if path.read_bytes() == b"a":
+            office_dead[0] = True
+            return None, "cannot open (RuntimeException: died)"
+        return MagicMock(), ""
+
+    def fake_restart() -> Any:
+        office_dead[0] = False
+        restarts.append(1)
+        return MagicMock()
+
+    fake_target = MagicMock()
+    fake_target.actions = TARGETS["writer"].actions
+    fake_target.app = replace(
+        TARGETS["writer"].app,
+        snapshot=lambda _d: sample,
+        save_snapshots=lambda _c, _d: {".odt": sample},
+    )
+    with (
+        patch.dict("tests.edit_checks.run.TARGETS", {"writer": fake_target}),
+        patch("tests.edit_checks.run.check_edits", return_value=[]),
+    ):
+        recs, _ctx = run_files_in_session(
+            MagicMock(),
+            [f_a, f_b],
+            [["replace a word"]],
+            lo_version_getter=lambda _c: (26, 8),
+            restart_office=fake_restart,
+            is_office_dead=lambda: office_dead[0],
+            open_file=fake_open,
+            close_doc=lambda _d: None,
+        )
+    assert len(restarts) == 1
+    assert recs[0].file == str(f_a) and recs[0].unusable
+    assert recs[1].file == str(f_b) and not recs[1].unusable and not recs[1].failures
+
 
 def test_files_and_tag_cli_validation_and_coordinator(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     doc_a = tmp_path / "a.docx"
@@ -1128,6 +1284,19 @@ def test_files_and_tag_cli_validation_and_coordinator(tmp_path: Path, capsys: py
     with pytest.raises(SystemExit) as exc_info:
         main(["--summary", str(tmp_path / "out.jsonl"), "--files", str(tmp_path)])
     assert exc_info.value.code == 2
+
+    # Empty folder with --files exits 2 and names the supported extensions.
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+    assert main(["--files", str(empty_dir), "--each"]) == 2
+    empty_err = capsys.readouterr().err
+    for ext in (".doc", ".docx", ".odt", ".rtf"):
+        assert ext in empty_err
+
+    # --tag matching no files prints a clear notice.
+    with patch("tests.edit_checks.run.run_file_sequences", return_value=([], 0)):
+        assert main(["--files", str(tmp_path), "--tag", "nested_tables", "--actions", "replace a word"]) == 0
+    assert "No files matched --tag 'nested_tables'." in capsys.readouterr().out
 
     # Coordinator partitions files across workers and preserves file order in --out.
     seen_plans: list[dict[str, Any]] = []

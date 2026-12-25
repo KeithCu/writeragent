@@ -19,6 +19,7 @@ from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 import functools
+import io
 import json
 import logging
 import os
@@ -26,6 +27,7 @@ from pathlib import Path
 import random
 import re
 import secrets
+import shlex
 import shutil
 import sys
 import tempfile
@@ -49,7 +51,7 @@ from tests.edit_checks.calc_actions import CALC_TARGET  # noqa: E402
 from tests.edit_checks.core import Action, AppTarget, CheckName, Failure, check_edits  # noqa: E402
 from tests.edit_checks.impress_actions import DRAW_TARGET, IMPRESS_TARGET  # noqa: E402
 from tests.edit_checks.writer import WRITER_TARGET  # noqa: E402
-from tests.testing_utils import libreoffice_version  # noqa: E402
+from tests.testing_utils import forget_office_documents, libreoffice_version  # noqa: E402
 
 _T = TypeVar("_T")
 
@@ -133,7 +135,7 @@ class SequenceRecord:
             payload["tags"] = list(self.tags)
         if self.unusable:
             payload["unusable"] = self.unusable
-        return json.dumps(payload, ensure_ascii=False)
+        return json.dumps(payload)
 
     @classmethod
     def from_json_line(cls, line: str) -> SequenceRecord:
@@ -455,7 +457,7 @@ def replay_command(
     """Format the CLI command that replays *names* with *seed* (and *files* when given)."""
     joined = ",".join(names)
     app_flag = f" --app {app}" if app != DEFAULT_APP else ""
-    files_flag = f' --files "{files}"' if files is not None and str(files) else ""
+    files_flag = f" --files {shlex.quote(str(files))}" if files is not None and str(files) else ""
     cmd = f'python tests/edit_checks/run.py{app_flag}{files_flag} --actions "{joined}"'
     if seed != 0:
         cmd += f" --seed {seed}"
@@ -493,7 +495,11 @@ def format_record_line(record: SequenceRecord) -> str:
 
 
 def property_kind(check: str, details: str) -> str:
-    """Distil a failure's details into a stable property/reason kind for summary grouping."""
+    """Distil one failure line (or first non-empty line of *details*) into a stable property/reason kind.
+
+    Diff paths are split at the first ``": "``, so a style name containing ``": "`` truncates
+    before its property name.
+    """
     line = next((ln.strip() for ln in details.splitlines() if ln.strip()), "")
     if not line:
         return check
@@ -587,6 +593,19 @@ def group_failures(records: Sequence[SequenceRecord]) -> list[FailureGroup]:
     return groups
 
 
+_MULTI_LINE_CHECKS: frozenset[str] = frozenset({"save", "neighbours", "undo"})
+
+
+def property_kinds(check: str, details: str) -> tuple[str, ...]:
+    """Return distinct property kinds for *details* (all lines for diff checks, first line otherwise)."""
+    if check not in _MULTI_LINE_CHECKS:
+        return (property_kind(check, details),)
+    lines = [ln.strip() for ln in details.splitlines() if ln.strip()]
+    if not lines:
+        return (check,)
+    return tuple(dict.fromkeys(property_kind(check, ln) for ln in lines))
+
+
 def group_file_failures(records: Sequence[SequenceRecord]) -> list[FileFailureGroup]:
     """Group file-mode failures by ``(app, check, action, property_kind)`` with smallest-file replay."""
     files_hit: dict[tuple[str, str, str, str], set[str]] = {}
@@ -597,13 +616,13 @@ def group_file_failures(records: Sequence[SequenceRecord]) -> list[FileFailureGr
         for fail in rec.failures:
             check = str(fail["check"])
             action = str(fail["action"])
-            prop = property_kind(check, str(fail["details"]))
-            key = (rec.app, check, action, prop)
-            files_hit.setdefault(key, set()).add(rec.file)
-            counts[key] = counts.get(key, 0) + 1
-            prev = smallest.get(key)
-            if prev is None or cand < prev:
-                smallest[key] = cand
+            for prop in property_kinds(check, str(fail["details"])):
+                key = (rec.app, check, action, prop)
+                files_hit.setdefault(key, set()).add(rec.file)
+                counts[key] = counts.get(key, 0) + 1
+                prev = smallest.get(key)
+                if prev is None or cand < prev:
+                    smallest[key] = cand
     groups = [
         FileFailureGroup(
             check=check,
@@ -629,7 +648,7 @@ def tag_failure_counts(records: Sequence[SequenceRecord]) -> list[tuple[str, int
     failing_files_by_tag: dict[str, set[str]] = {}
     failure_count_by_tag: dict[str, int] = {}
     for rec in records:
-        if rec.unusable or not rec.file:
+        if rec.unusable or rec.not_run or not rec.file:
             continue
         for tag in rec.tags:
             files_by_tag.setdefault(tag, set()).add(rec.file)
@@ -650,7 +669,7 @@ def format_summary(records: Sequence[SequenceRecord]) -> str:
     if any(rec.file for rec in records):
         file_groups = group_file_failures(records)
         unusable = sum(1 for rec in records if rec.unusable)
-        tested_files = {rec.file for rec in records if rec.file and not rec.unusable}
+        tested_files = {rec.file for rec in records if rec.file and not rec.unusable and not rec.not_run}
         chain_recs = [rec for rec in records if not rec.unusable]
         if not file_groups:
             skipped = sum(1 for rec in chain_recs if rec.skipped and not rec.failures and not rec.not_run)
@@ -992,6 +1011,16 @@ def run_files_in_session(
             if recycle:
                 _recycle_office()
 
+        def _close_doc_watched(target_doc: Any) -> None:
+            if target_doc is None:
+                return
+            close_wd = watchdog_fn(f"edit-checks:close:{orig_path.name}", float(timeout))
+            try:
+                _safe_close_doc(target_doc, close_fn)
+            finally:
+                if close_wd.disarm():
+                    _recycle_office()
+
         work_dir = Path(tempfile.mkdtemp(prefix="writeragent-edit-checks-file-")).resolve()
         doc: Any = None
         try:
@@ -1029,13 +1058,11 @@ def run_files_in_session(
                     [],
                     t_start=t_open,
                     file_size=file_size,
-                    unusable=f"timeout ({timeout}s) while opening or taking the first snapshots",
+                    unusable=f"timeout ({timeout}s) while opening",
                 )
                 _recycle_office()
                 continue
             if open_exc is not None:
-                if not open_crashed:
-                    _safe_close_doc(doc, close_fn)
                 doc = None
                 prefix = "LibreOffice crashed while opening" if open_crashed else "cannot open"
                 _emit_file(
@@ -1048,12 +1075,15 @@ def run_files_in_session(
                     _recycle_office()
                 continue
             if unusable_reason or doc is None:
+                doc = None
                 _emit_file(
                     [],
                     t_start=t_open,
                     file_size=file_size,
                     unusable=unusable_reason or "cannot open (LibreOffice returned no document)",
                 )
+                if open_crashed:
+                    _recycle_office()
                 continue
 
             # Step 2b: read tags and take untouched open and saved snapshots once.
@@ -1083,7 +1113,7 @@ def run_files_in_session(
                     t_start=t_open,
                     file_size=file_size,
                     tags=file_tags,
-                    unusable=f"timeout ({timeout}s) while opening or taking the first snapshots",
+                    unusable=f"timeout ({timeout}s) while taking the first snapshots",
                 )
                 _recycle_office()
                 continue
@@ -1091,26 +1121,23 @@ def run_files_in_session(
             if snap_exc is not None:
                 snap_crashed = is_disposal(snap_exc) or (is_office_dead is not None and is_office_dead())
                 if not snap_crashed:
-                    _safe_close_doc(doc, close_fn)
+                    _close_doc_watched(doc)
                 doc = None
-                if sequences:
-                    first_seq = sequences[0]
-                    _emit_file(
-                        list(first_seq),
-                        t_start=t_open,
-                        file_size=file_size,
-                        tags=file_tags,
-                        failures=[
-                            {
-                                "check": "worker",
-                                "action": first_seq[-1],
-                                "details": _format_exception_details(snap_exc, snap_tb),
-                            }
-                        ],
-                    )
-                    _stop_file(sequences[1:], recycle=snap_crashed, file_size=file_size, tags=file_tags)
-                elif snap_crashed:
-                    _recycle_office()
+                first_seq = sequences[0]
+                _emit_file(
+                    list(first_seq),
+                    t_start=t_open,
+                    file_size=file_size,
+                    tags=file_tags,
+                    failures=[
+                        {
+                            "check": "worker",
+                            "action": first_seq[-1],
+                            "details": _format_exception_details(snap_exc, snap_tb),
+                        }
+                    ],
+                )
+                _stop_file(sequences[1:], recycle=snap_crashed, file_size=file_size, tags=file_tags)
                 continue
 
             if skip_by_tag:
@@ -1124,7 +1151,7 @@ def run_files_in_session(
                 t0 = time.monotonic()
 
                 if need_fresh:
-                    _safe_close_doc(doc, close_fn)
+                    _close_doc_watched(doc)
                     doc = None
                     doc, reopen_err, reopen_exc, reopen_fired, reopen_crashed = _open_copy_under_watchdog(
                         ctx,
@@ -1252,7 +1279,7 @@ def run_files_in_session(
                 else:
                     doc.getUndoManager().clear()
         finally:
-            _safe_close_doc(doc, close_fn)
+            _close_doc_watched(doc)
             shutil.rmtree(work_dir, ignore_errors=True)
 
     return records, ctx
@@ -1294,6 +1321,7 @@ def _run_files_worker(plan: dict[str, Any], out_path: Path) -> int:
         _stop_office()
         profile_dir = Path(tempfile.mkdtemp(prefix="writeragent-edit-checks-profile-")).resolve()
         new_ctx = _start_worker_soffice(profile_dir)
+        forget_office_documents()
         tr._rebootstrap_ctx(new_ctx)
         keeper = tr._open_keeper(new_ctx)
         return new_ctx
@@ -1607,11 +1635,18 @@ def reconcile_file_worker_results(
     """Assemble file-mode records per worker bucket, marking dead-worker failures and ``not_run`` tails.
 
     With ``--tag``, a file skipped before the last recorded file in a worker's bucket correctly has no
-    record and is left absent; an unusable file stays a single line with no ``not_run`` tail.
+    record and is left absent; an unusable file stays a single line (deduped across workers when one
+    file is split across ``--workers N``), and if only some workers hit an unusable open while others
+    ran chains on the same file, those workers' chains are marked ``not_run``.
     """
     assembled: list[SequenceRecord] = []
+    unusable_workers: dict[str, list[tuple[SequenceRecord, Sequence[list[str]]]]] = {}
     for (bucket_files, bucket_seqs), done, rc in zip(worker_jobs, worker_records, worker_rcs):
-        assembled.extend(done)
+        for rec in done:
+            if rec.unusable:
+                unusable_workers.setdefault(rec.file, []).append((rec, bucket_seqs))
+            else:
+                assembled.append(rec)
         if rc == 0 and not interrupted:
             continue
         done_by_file: dict[str, list[SequenceRecord]] = {}
@@ -1678,6 +1713,27 @@ def reconcile_file_worker_results(
                     tags=m_tags,
                 )
             )
+
+    ran_files = {rec.file for rec in assembled}
+    for file_str, entries in unusable_workers.items():
+        assembled.append(entries[0][0])
+        if file_str in ran_files:
+            for u_rec, u_seqs in entries:
+                for seq in u_seqs:
+                    assembled.append(
+                        SequenceRecord(
+                            names=list(seq),
+                            failures=[],
+                            seconds=0.0,
+                            skipped=[],
+                            seed=seed,
+                            not_run=True,
+                            app="writer",
+                            file=file_str,
+                            file_size=u_rec.file_size,
+                            tags=(),
+                        )
+                    )
     return _order_file_records(files, sequences, assembled)
 
 
@@ -1792,6 +1848,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint."""
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(errors="surrogateescape")
     parser = build_parser()
     args = parser.parse_args(argv)
 
@@ -1830,6 +1888,9 @@ def main(argv: list[str] | None = None) -> int:
             if app_name != "writer":
                 raise ValueError("--files is only supported for --app writer")
             files_list = discover_files(args.files)
+            if not files_list:
+                exts = ", ".join(sorted(WRITER_FILE_SUFFIXES))
+                raise ValueError(f"no matching files ({exts}) found in {args.files}")
         sequences = plan_sequences(
             actions_arg=args.actions,
             each=args.each,
@@ -1878,6 +1939,8 @@ def main(argv: list[str] | None = None) -> int:
 
     unusable = sum(1 for r in records if r.unusable)
     chain_records = [r for r in records if not r.unusable]
+    if args.tag is not None and not chain_records:
+        print(f"No files matched --tag {args.tag!r}.")
     passed = sum(1 for r in chain_records if not r.failures and not r.skipped and not r.not_run and not r.omitted_known)
     known_only = sum(1 for r in chain_records if not r.failures and r.omitted_known and not r.not_run)
     skipped = sum(1 for r in chain_records if not r.failures and not r.omitted_known and r.skipped and not r.not_run)

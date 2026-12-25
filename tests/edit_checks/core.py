@@ -344,10 +344,10 @@ def check_edits(
             final_saved = app.save_snapshots(ctx, doc)
             save_problems: list[str] = []
             for fmt, init_snap in saved_base.items():
-                for diff in app.save_differences(history, init_snap, final_saved[fmt]):
+                for diff in app.save_differences(history, init_snap, final_saved[fmt])[:20]:
                     save_problems.append(f"[{fmt}] {diff}")
             if save_problems:
-                failures.append(Failure("save", last_edit_action, "\n".join(save_problems[:20]), chain=True))
+                failures.append(Failure("save", last_edit_action, "\n".join(save_problems), chain=True))
 
         if not undo_broken and undo_actions:
             undo_err: str | None = None
