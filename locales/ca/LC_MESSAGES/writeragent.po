@@ -382,7 +382,7 @@ msgid ""
 "The rewrite ran out of tokens before producing text. Try again or shorten "
 "the selection."
 msgstr ""
-"La reescriptura s'ha quedat sense testimonis abans de produir text. Torneu-"
+"La reescriptura s'ha quedat sense tokens abans de produir text. Torneu-"
 "ho a provar o escurceu la selecció."
 
 #: plugin/calc/editselection.py plugin/draw/editselection.py
@@ -1026,7 +1026,7 @@ msgstr "Canvia"
 
 #: plugin/chatbot/panel_events.py
 msgid "Reject"
-msgstr "Rebut"
+msgstr "Rebutja"
 
 #: plugin/chatbot/panel_events.py
 msgid "Waiting for approval…"
@@ -2617,7 +2617,7 @@ msgstr "Error de tramesa"
 msgid ""
 "Unlock the keyring or clear the Token field before renaming this server."
 msgstr ""
-"Desbloquegeu el magatzem de claus o netegeu el camp del testimoni abans de "
+"Desbloquegeu el magatzem de claus o netegeu el camp Token abans de "
 "reanomenar aquest servidor."
 
 #: plugin/mcp_client/settings_ui.py
@@ -2625,8 +2625,8 @@ msgid ""
 "The token is in the keyring but could not be read. Unlock the keyring to see"
 " it, or clear the Token field to remove it."
 msgstr ""
-"El testimoni és al magatzem de claus però no s'ha pogut llegir. Desbloquegeu"
-" el magatzem de claus per veure'l, o netegeu el camp del testimoni per "
+"El token és al magatzem de claus però no s'ha pogut llegir. Desbloquegeu"
+" el magatzem de claus per veure'l, o netegeu el camp Token per "
 "eliminar-lo."
 
 #: plugin/mcp_client/settings_ui.py
@@ -4990,7 +4990,7 @@ msgstr "Amplia els tokens màxims:"
 #: plugin/xdl_strings.py
 msgid "Extra tokens beyond original text length. 0 = same length as original."
 msgstr ""
-"Testimonis addicionals més enllà de la longitud del text original. 0 = "
+"Tokens addicionals més enllà de la longitud del text original. 0 = "
 "mateixa longitud que l'original."
 
 #: plugin/xdl_strings.py
@@ -5039,7 +5039,7 @@ msgstr "Frases clau"
 
 #: plugin/xdl_strings.py
 msgid "Max Tokens:"
-msgstr "Màxim de testimonis:"
+msgstr "Màxim de tokens:"
 
 #: plugin/xdl_strings.py
 msgid "Message"
@@ -5254,7 +5254,7 @@ msgid "OpenCode"
 msgstr "OpenCode"
 
 msgid "Antigravity"
-msgstr "Antigravetat"
+msgstr "Antigravity"
 
 msgid "Prompt for Agent Permissions"
 msgstr "Sol·licita permisos de l'agent"
@@ -5813,7 +5813,7 @@ msgid "Streamable-HTTP MCP endpoint, e.g. http://localhost:8000/mcp"
 msgstr "Punt final MCP HTTP transmissible, p. ex. http://localhost:8000/mcp"
 
 msgid "Token"
-msgstr "Testimoni"
+msgstr "Token"
 
 msgid ""
 "Bearer token. Settings OK stores it in the system keyring when one is "

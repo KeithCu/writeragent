@@ -5289,7 +5289,7 @@ msgid "OpenCode"
 msgstr "OpenCode"
 
 msgid "Antigravity"
-msgstr "Αντιβαρύτητα"
+msgstr "Antigravity"
 
 msgid "Prompt for Agent Permissions"
 msgstr "Ερώτημα για δικαιώματα πράκτορα"

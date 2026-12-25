@@ -1,12 +1,21 @@
+import os
+import shutil
+import string
+import subprocess
 import sys
+import polib
 import pytest
 from gettext import NullTranslations
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 import deal
+from plugin.chatbot.slash_commands import SLASH_COMMANDS
 from plugin.framework.deal_shim import DEAL_MAX_MSGID
 from plugin.framework.i18n import _, get_lo_locale
 import plugin.framework.i18n as i18n_module
+from scripts.translate_missing import extract_placeholders
+
+_CATALOGS = sorted((Path(__file__).parents[2] / "locales").glob("*/LC_MESSAGES/writeragent.po"))
 
 
 class TestI18n:
@@ -187,8 +196,6 @@ class TestI18n:
         """Build a fixture .mo catalog for *lang* in a temporary directory."""
         import tempfile
 
-        import polib
-
         catalog = polib.POFile()
         catalog.metadata = {"Content-Type": "text/plain; charset=UTF-8", "Language": lang}
         for msgid, msgstr in (entries or {"Built-in": "Integriert"}).items():
@@ -234,3 +241,70 @@ class TestI18n:
         assert cand("/loc", "de_DE.UTF-8") == [mo("de_DE.UTF-8"), mo("de_DE"), mo("de")]
         assert cand("/loc", "zh_TW") == [mo("zh_TW"), mo("zh")]
         assert cand("/loc", "ja") == [mo("ja")]
+
+
+def _braces_parse(text: str) -> bool:
+    """True when ``str.format`` accepts the brace syntax of *text*."""
+    try:
+        list(string.Formatter().parse(text))
+    except ValueError:
+        return False
+    return True
+
+
+def _placeholder_mismatch(msgid: str, msgstr: str) -> bool:
+    """True when *msgstr* changes the placeholders of *msgid* (their order is free) or breaks its braces."""
+    wanted = extract_placeholders(msgid)
+    if wanted != extract_placeholders(msgstr):
+        return True
+    has_fields = any(token.startswith("{") for token in wanted)
+    return has_fields and _braces_parse(msgid) and not _braces_parse(msgstr)
+
+
+@pytest.mark.parametrize(
+    ("msgid", "msgstr", "mismatch"),
+    [
+        ("{0} of {1}", "{1}: {0}", False),
+        ("cell {0} on {1}", "cell {0 on {1}", True),
+        ("cell {0}", "cell {0} {", True),
+        ("failed: {1}", "failed: %1", True),
+        ("%d changes", "{d} changes", True),
+        ("%(cap)s or more", "%(cap)vagy", True),
+    ],
+)
+def test_placeholder_mismatch(msgid: str, msgstr: str, mismatch: bool) -> None:
+    assert _placeholder_mismatch(msgid, msgstr) is mismatch
+
+
+def test_shipped_catalogs_are_found() -> None:
+    """An empty glob would make every per-catalog test below pass without checking anything."""
+    assert _CATALOGS
+
+
+@pytest.mark.parametrize("path", _CATALOGS, ids=lambda p: p.parts[-3])
+def test_shipped_catalog_keeps_placeholders(path: Path) -> None:
+    bad = [
+        (entry.msgid, text)
+        for entry in polib.pofile(str(path))
+        for text in (entry.msgstr, *entry.msgstr_plural.values())
+        if text and _placeholder_mismatch(entry.msgid, text)
+    ]
+    assert bad == []
+
+
+@pytest.mark.parametrize("path", _CATALOGS, ids=lambda p: p.parts[-3])
+def test_shipped_catalog_slash_aliases_are_unique(path: Path) -> None:
+    """Two commands sharing an alias both run the earlier one, so ``/compact`` would summarize."""
+    msgstrs = {entry.msgid: entry.msgstr for entry in polib.pofile(str(path))}
+    commands_by_alias: dict[str, list[str]] = {}
+    for cmd in SLASH_COMMANDS:
+        alias = (msgstrs.get(cmd.name) or cmd.name).strip().lstrip("/").lower()
+        commands_by_alias.setdefault(alias, []).append(cmd.name)
+    assert {alias: names for alias, names in commands_by_alias.items() if len(names) > 1} == {}
+
+
+@pytest.mark.skipif(shutil.which("msgfmt") is None, reason="msgfmt is not on PATH")
+@pytest.mark.parametrize("path", _CATALOGS, ids=lambda p: p.parts[-3])
+def test_shipped_catalog_passes_msgfmt_check(path: Path) -> None:
+    proc = subprocess.run(["msgfmt", "-c", "-o", os.devnull, str(path)], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr

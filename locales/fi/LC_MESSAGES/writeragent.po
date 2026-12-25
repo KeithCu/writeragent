@@ -365,7 +365,7 @@ msgstr "WriterAgent: Laajenna valintaa (Calc)"
 
 #: plugin/calc/editselection.py
 msgid "Select one or more non-empty cells."
-msgstr "Valitse yksi tai useampi tyhjä solu."
+msgstr "Valitse yksi tai useampi ei-tyhjä solu."
 
 #: plugin/calc/editselection.py
 #, python-brace-format
@@ -382,7 +382,7 @@ msgid ""
 "The rewrite ran out of tokens before producing text. Try again or shorten "
 "the selection."
 msgstr ""
-"Uudelleenkirjoituksesta loppuivat tunnisteet ennen tekstin tuottamista. "
+"Uudelleenkirjoituksesta loppuivat tokenit ennen tekstin tuottamista. "
 "Yritä uudelleen tai lyhennä valintaa."
 
 #: plugin/calc/editselection.py plugin/draw/editselection.py
@@ -1651,7 +1651,7 @@ msgstr "Tallenna fakta pysyvään muistiin"
 
 #: plugin/chatbot/slash_commands.py
 msgid "compact"
-msgstr "tiivistä"
+msgstr "pakkaa"
 
 #: plugin/chatbot/slash_commands.py
 msgid "Compact older chat history now"
@@ -2459,7 +2459,7 @@ msgstr ""
 
 #: plugin/framework/errors.py
 msgid "Formula spill collision: destination range contains non-empty cells."
-msgstr "Kaavan ylivuotovirhe: kohdealue sisältää tyhjiä soluja."
+msgstr "Kaavan ylivuotovirhe: kohdealue sisältää ei-tyhjiä soluja."
 
 #: plugin/framework/errors.py
 msgid "The AI provider reported an error. Try again."
@@ -4935,7 +4935,7 @@ msgstr "Laajenna enimmäistunnisteita:"
 #: plugin/xdl_strings.py
 msgid "Extra tokens beyond original text length. 0 = same length as original."
 msgstr ""
-"Lisätunnisteet alkuperäisen tekstin pituuden lisäksi. 0 = sama pituus kuin "
+"Lisätokenit alkuperäisen tekstin pituuden lisäksi. 0 = sama pituus kuin "
 "alkuperäisellä."
 
 #: plugin/xdl_strings.py
@@ -4984,7 +4984,7 @@ msgstr "Avainlauseet"
 
 #: plugin/xdl_strings.py
 msgid "Max Tokens:"
-msgstr "Enimmäismerkit:"
+msgstr "Tokenien enimmäismäärä:"
 
 #: plugin/xdl_strings.py
 msgid "Message"

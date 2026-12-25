@@ -5251,7 +5251,7 @@ msgid "OpenCode"
 msgstr "OpenCode"
 
 msgid "Antigravity"
-msgstr "Antigravedad"
+msgstr "Antigravity"
 
 msgid "Prompt for Agent Permissions"
 msgstr "Solicitar permisos para el agente"

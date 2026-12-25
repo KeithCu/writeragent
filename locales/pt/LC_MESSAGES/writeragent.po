@@ -5238,7 +5238,7 @@ msgid "OpenCode"
 msgstr "OpenCode"
 
 msgid "Antigravity"
-msgstr "Antigravidade"
+msgstr "Antigravity"
 
 msgid "Prompt for Agent Permissions"
 msgstr "Solicitar permissões do agente"
@@ -5904,7 +5904,7 @@ msgid "Copy Config"
 msgstr "Copiar configuração"
 
 msgid "Notebook"
-msgstr "Bloco de notas"
+msgstr "Notebook"
 
 msgid "Python"
 msgstr "Python"

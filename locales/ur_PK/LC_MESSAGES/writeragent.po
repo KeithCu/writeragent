@@ -5183,7 +5183,7 @@ msgid "OpenCode"
 msgstr "OpenCode"
 
 msgid "Antigravity"
-msgstr "اینٹی گریویٹی"
+msgstr "Antigravity"
 
 msgid "Prompt for Agent Permissions"
 msgstr "ایجنٹ کی اجازتوں کے لیے پرامپٹ"

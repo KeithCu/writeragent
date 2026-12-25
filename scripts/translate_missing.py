@@ -260,7 +260,7 @@ def _parse_json_array(content: str, expected_len: Optional[int] = None) -> Optio
     return data
 
 
-def _extract_placeholders(text: str) -> Counter[str]:
+def extract_placeholders(text: str) -> Counter[str]:
     """Return a multiset of Python brace and printf placeholder tokens in ``text``."""
     return Counter(m.group(1) for m in _PLACEHOLDER_RE.finditer(text) if m.group(1))
 
@@ -401,8 +401,8 @@ def call_translate_batch(
             log.error("Translate entry rejected (%s): empty translation for %r", target_lang, source)
             validated.append(None)
             continue
-        src_placeholders = _extract_placeholders(source)
-        dst_placeholders = _extract_placeholders(translated)
+        src_placeholders = extract_placeholders(source)
+        dst_placeholders = extract_placeholders(translated)
         if src_placeholders != dst_placeholders:
             log.error(
                 "Translate entry rejected (%s): placeholder mismatch for %r (expected %s, got %s)",
@@ -512,7 +512,7 @@ def _validate_review_suggestion(
         return "Suggest action missing non-empty suggestion."
 
     if clean_sug and not orig.get("msgid_plural"):
-        if _extract_placeholders(orig["msgid"]) != _extract_placeholders(clean_sug):
+        if extract_placeholders(orig["msgid"]) != extract_placeholders(clean_sug):
             return "Suggested translation has mismatched placeholders."
 
     return clean_sug, clean_pl

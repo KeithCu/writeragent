@@ -1650,7 +1650,7 @@ msgstr "Spremi činjenicu u trajnu memoriju"
 
 #: plugin/chatbot/slash_commands.py
 msgid "compact"
-msgstr "sažmi"
+msgstr "komprimiraj"
 
 #: plugin/chatbot/slash_commands.py
 msgid "Compact older chat history now"
@@ -5201,7 +5201,7 @@ msgid "OpenCode"
 msgstr "OpenCode"
 
 msgid "Antigravity"
-msgstr "Antigravitacija"
+msgstr "Antigravity"
 
 msgid "Prompt for Agent Permissions"
 msgstr "Upit za dopuštenja agenta"

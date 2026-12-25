@@ -568,7 +568,7 @@ msgid ""
 " is not treated as complete."
 msgstr ""
 "A „%(sheet)s” munkalap kihagyva a geometriai újraszámítási sorrendből: "
-"%(cap)vagy több Python-cella található (felderítési korlát). A munkalap "
+"%(cap)s vagy több Python-cella található (felderítési korlát). A munkalap "
 "láncolatlan maradt, így a részleges lista nem lesz teljesnek tekintve."
 
 #: plugin/calc/python/image_egress.py
@@ -1644,7 +1644,7 @@ msgstr "Kijelölés vagy aktív Calc-képlet magyarázata"
 
 #: plugin/chatbot/slash_commands.py
 msgid "Explain the following in plain language."
-msgstr "A következő magyarázata közérthető nyelven."
+msgstr "Magyarázza el a következőt közérthető nyelven."
 
 #: plugin/chatbot/slash_commands.py
 msgid "remember"
@@ -1791,7 +1791,7 @@ msgstr "Írjon pontosan egy LibreOffice Calc képletet ehhez a kéréshez: {0}"
 #: plugin/chatbot/slash_undo_formula.py
 #, python-brace-format
 msgid "Target cell: {0} on sheet \"{1}\"."
-msgstr "Cellacél: {0} a(z) „{1}” munkalapon."
+msgstr "Célcella: {0} a(z) „{1}” munkalapon."
 
 #: plugin/chatbot/slash_undo_formula.py
 #, python-brace-format
@@ -5245,7 +5245,7 @@ msgid "OpenCode"
 msgstr "OpenCode"
 
 msgid "Antigravity"
-msgstr "Antigravitáció"
+msgstr "Antigravity"
 
 msgid "Prompt for Agent Permissions"
 msgstr "Ügynökengedélyek kérése"

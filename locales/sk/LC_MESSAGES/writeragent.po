@@ -998,7 +998,7 @@ msgstr "Spúšťanie..."
 
 #: plugin/chatbot/panel.py
 msgid "[Peer send requires Chat mode on this sidebar.]"
-msgstr "[Odosielanie partnerovi vyžaduje režim Četu na tomto bočnom paneli.]"
+msgstr "[Odosielanie partnerovi vyžaduje režim chatu na tomto bočnom paneli.]"
 
 #: plugin/chatbot/panel_events.py
 msgid "Accept"
@@ -5185,7 +5185,7 @@ msgid "OpenCode"
 msgstr "OpenCode"
 
 msgid "Antigravity"
-msgstr "Antigravitácia"
+msgstr "Antigravity"
 
 msgid "Prompt for Agent Permissions"
 msgstr "Výzva na povolenia agenta"

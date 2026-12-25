@@ -5220,7 +5220,7 @@ msgid "OpenCode"
 msgstr "OpenCode"
 
 msgid "Antigravity"
-msgstr "Антигравітація"
+msgstr "Antigravity"
 
 msgid "Prompt for Agent Permissions"
 msgstr "Запит на дозволи агента"

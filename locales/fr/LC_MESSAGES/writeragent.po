@@ -235,7 +235,7 @@ msgstr ""
 msgid "No language-model client is available for endpoint speech-to-text."
 msgstr ""
 "Aucun client de modèle linguistique n'est disponible pour le point de "
-"terminaison de synthèse vocale."
+"terminaison de reconnaissance vocale."
 
 #: plugin/audio/tts_endpoint.py
 #, python-brace-format
@@ -5292,7 +5292,7 @@ msgid "OpenCode"
 msgstr "OpenCode"
 
 msgid "Antigravity"
-msgstr "Antigravité"
+msgstr "Antigravity"
 
 msgid "Prompt for Agent Permissions"
 msgstr "Demander les autorisations de l'agent"

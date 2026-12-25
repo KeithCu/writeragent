@@ -2610,7 +2610,7 @@ msgstr "正在启动通过 {0} 的公共隧道…"
 #: plugin/mcp_server/tunnel.py
 #, python-brace-format
 msgid "Public tunnel via {0} failed: {1}"
-msgstr "通过 {0} 的公共隧道失败：%1"
+msgstr "通过 {0} 的公共隧道失败：{1}"
 
 #: plugin/mcp_server/tunnel.py
 #, python-brace-format
@@ -4882,7 +4882,7 @@ msgid "OpenCode"
 msgstr "OpenCode"
 
 msgid "Antigravity"
-msgstr "反重力"
+msgstr "Antigravity"
 
 msgid "Prompt for Agent Permissions"
 msgstr "请求代理权限"

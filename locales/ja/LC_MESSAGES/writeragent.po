@@ -658,8 +658,7 @@ msgstr "可視化ヘルパーから画像データが返されませんでした
 
 #: plugin/chatbot/chat_session.py
 msgid "Chat history could not be opened. This conversation will not be saved."
-msgstr ""
-"Chat history could not be opened. This conversation will not be saved."
+msgstr "チャット履歴を開けませんでした。この会話は保存されません。"
 
 #: plugin/chatbot/chat_sidebar_mode.py plugin/xdl_strings.py
 msgid "Chat"
@@ -1390,8 +1389,8 @@ msgid ""
 "MCP server is off: LibreOffice edits from this agent require the MCP server."
 " Enable it in Settings → MCP → Enable MCP Server."
 msgstr ""
-"MCP server is off: LibreOffice edits from this agent require the MCP server."
-" Enable it in Settings → MCP → Enable MCP Server."
+"MCPサーバーがオフです。このエージェントがLibreOfficeを編集するには、MCPサーバーが"
+"必要です。「設定」→「MCP」→「MCP サーバーを有効にする」で有効にしてください。"
 
 #: plugin/chatbot/send_handlers.py
 msgid "Starting research..."
@@ -2954,7 +2953,7 @@ msgstr "可視化ヘルパー"
 
 #: plugin/scripting/domain_registry.py
 msgid "Quant Helpers"
-msgstr "数量ヘルパー"
+msgstr "クオンツヘルパー"
 
 #: plugin/scripting/domain_registry.py
 msgid "Optimize Helpers"
@@ -4036,12 +4035,12 @@ msgstr "WriterAgent: 画像の切り抜きと強調"
 #: plugin/writer/inline_review.py
 #, python-format
 msgid "%d overlapping agent changes accepted together."
-msgstr "{d} 件の重複するエージェント変更を一括で承認しました。"
+msgstr "%d 件の重複するエージェント変更を一括で承認しました。"
 
 #: plugin/writer/inline_review.py
 #, python-format
 msgid "%d overlapping agent changes rejected together."
-msgstr "{d} 件の重複するエージェント変更を一括で拒否しました。"
+msgstr "%d 件の重複するエージェント変更を一括で拒否しました。"
 
 #: plugin/writer/inline_review.py
 msgid "Change accepted."

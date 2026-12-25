@@ -375,7 +375,7 @@ msgid ""
 "The rewrite ran out of tokens before producing text. Try again or shorten "
 "the selection."
 msgstr ""
-"Omskrivingen gikk tom for tegn før tekst ble produsert. Prøv igjen eller "
+"Omskrivingen gikk tom for tokener før tekst ble produsert. Prøv igjen eller "
 "forkort utvalget."
 
 #: plugin/calc/editselection.py plugin/draw/editselection.py
@@ -1886,8 +1886,8 @@ msgid ""
 "so the answer may be incomplete. Use a model or setting with at least {1} "
 "tokens for better results.\n"
 msgstr ""
-"Advarsel: Modellens kontekstvindu ({0} tegn) er lite for nettsøk, så svaret "
-"kan være ufullstendig. Bruk en modell eller innstilling med minst {1} tegn "
+"Advarsel: Modellens kontekstvindu ({0} tokener) er lite for nettsøk, så svaret "
+"kan være ufullstendig. Bruk en modell eller innstilling med minst {1} tokener "
 "for bedre resultater.\n"
 
 #: plugin/chatbot/web_research.py
@@ -2341,7 +2341,7 @@ msgstr ""
 #: plugin/framework/client/request_controls.py
 #, python-brace-format
 msgid "Spacing free-model requests, next send in {0}s…"
-msgstr "Sprer forespørsler til frittstående modell, neste sending om {0}s…"
+msgstr "Sprer forespørsler til gratismodeller, neste sending om {0}s…"
 
 #: plugin/framework/config.py
 msgid "Please set Endpoint in Settings."
@@ -4875,7 +4875,7 @@ msgstr "Rediger konfigurasjon (JSON)…"
 
 #: plugin/xdl_strings.py
 msgid "Edit extra tokens:"
-msgstr "Rediger ekstra tegn:"
+msgstr "Rediger ekstra tokener:"
 
 #: plugin/xdl_strings.py
 msgid "Edit search query"
@@ -4907,12 +4907,12 @@ msgstr "Enheter"
 
 #: plugin/xdl_strings.py
 msgid "Extend max tokens:"
-msgstr "Utvid makstegn:"
+msgstr "Utvid maks. tokener:"
 
 #: plugin/xdl_strings.py
 msgid "Extra tokens beyond original text length. 0 = same length as original."
 msgstr ""
-"Ekstra tegn utover opprinnelig tekstlengde. 0 = samme lengde som originalen."
+"Ekstra tokener utover opprinnelig tekstlengde. 0 = samme lengde som originalen."
 
 #: plugin/xdl_strings.py
 msgid "Filter:"
@@ -4960,7 +4960,7 @@ msgstr "Nøkkeluttrykk"
 
 #: plugin/xdl_strings.py
 msgid "Max Tokens:"
-msgstr "Maks antall tegn:"
+msgstr "Maks antall tokener:"
 
 #: plugin/xdl_strings.py
 msgid "Message"
@@ -5175,7 +5175,7 @@ msgid "OpenCode"
 msgstr "OpenCode"
 
 msgid "Antigravity"
-msgstr "Antigravitasjon"
+msgstr "Antigravity"
 
 msgid "Prompt for Agent Permissions"
 msgstr "Be om agenttillatelser"
@@ -5559,7 +5559,7 @@ msgid ""
 msgstr ""
 "Antall setninger som skal sendes per LLM-forespørsel (1–8). 1 (standard) er "
 "mest pålitelig; høyere verdier er raskere og billigere, men kan nå grenser "
-"for antall tegn eller forårsake modellfeil."
+"for antall tokener eller forårsake modellfeil."
 
 msgid "Concurrent requests"
 msgstr "Samtidige forespørsler"

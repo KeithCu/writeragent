@@ -676,7 +676,7 @@ msgstr "WriterAgent: Вмъкване на резултат"
 
 #: plugin/calc/vision_egress.py
 msgid "Anchor the image to a cell, select it, then Run again."
-msgstr "Прикответе изображението към клетка, изберете го и изпълнете отново."
+msgstr "Закответе изображението към клетка, изберете го и изпълнете отново."
 
 #: plugin/calc/viz.py plugin/scripting/viz.py
 msgid "Viz helper returned no image payload."
@@ -1093,7 +1093,7 @@ msgstr "Записване на аудио… (%d мс тишина)"
 
 #: plugin/chatbot/panel_voice.py plugin/chatbot/tool_loop.py
 msgid "[No speech detected.]"
-msgstr "[Не е засегната реч.]"
+msgstr "[Не е открита реч.]"
 
 #: plugin/chatbot/panel_voice.py
 msgid "[Hands-free off: no speech heard.]"
@@ -5237,7 +5237,7 @@ msgid "OpenCode"
 msgstr "OpenCode"
 
 msgid "Antigravity"
-msgstr "Антигравитация"
+msgstr "Antigravity"
 
 msgid "Prompt for Agent Permissions"
 msgstr "Запитване за разрешения на агента"
@@ -5358,10 +5358,10 @@ msgid "OS Native (say / SAPI / spd-say)"
 msgstr "OS Native (say / SAPI / spd-say)"
 
 msgid "Kokoro (Local Neural, ONNX CPU)"
-msgstr "Kokoro (локален невронeн, ONNX CPU)"
+msgstr "Kokoro (локален невронен, ONNX CPU)"
 
 msgid "Piper (Local Fast Neural, CPU)"
-msgstr "Piper (локален бърз невронeн, CPU)"
+msgstr "Piper (локален бърз невронен, CPU)"
 
 msgid "TTS Model"
 msgstr "TTS модел"
@@ -5379,7 +5379,7 @@ msgid ""
 "catalog for your locale."
 msgstr ""
 "Глас за избрания доставчик. Списъкът съответства на каталога на Piper или "
-"Kokoro за вашата локал."
+"Kokoro за вашите регионални настройки."
 
 msgid "alloy (OpenAI Neutral)"
 msgstr "alloy (OpenAI неутрален)"
