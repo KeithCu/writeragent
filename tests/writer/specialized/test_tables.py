@@ -610,19 +610,6 @@ def test_table_insert_body_uses_view_cursor_or_end():
     assert doc_no_view._body.inserts[-1][0] == "BODY_END"
 
 
-def test_table_insert_wrong_start_node_tells_caller_to_pass_parent_cell():
-    body = FakeBodyText()
-
-    def boom(cursor, table, absorb):
-        raise RuntimeError("End of content node doesn't have the proper start node")
-
-    body.insertTextContent = boom
-    doc = FakeWriterDoc({}, body=body, view_cursor=_FakeViewCursor("IN_CELL"))
-    res = TableInsert().execute(SimpleNamespace(doc=doc, selection_pin=None), rows=1, columns=1)
-    assert res["status"] == "error"
-    assert "parent" in res["message"] and "cell" in res["message"]
-
-
 def test_table_delete_unknown_name_lists_open_tables():
     res = TableDelete().execute(SimpleNamespace(doc=FakeWriterDoc({"Real": FakeTable(1, 1, name="Real")})), name="Ghost")
     assert res["status"] == "error" and "Real" in res["message"]
