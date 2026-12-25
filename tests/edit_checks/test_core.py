@@ -1,0 +1,274 @@
+# WriterAgent - AI Writing Assistant for LibreOffice
+# Copyright (c) 2026 KeithCu
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Unit tests for the app-agnostic edit-check engine in :mod:`tests.edit_checks.core`."""
+
+from __future__ import annotations
+
+from typing import Any
+from unittest.mock import patch
+
+from tests.edit_checks.core import Action, App, Call, check_edits
+
+
+class _FakeUndoManager:
+    def __init__(self, doc: _FakeDoc) -> None:
+        self._doc = doc
+        self._stack: list[tuple[str, list[str]]] = []
+
+    def getAllUndoActionTitles(self) -> tuple[str, ...]:
+        return tuple(title for title, _prev in reversed(self._stack))
+
+    def isUndoPossible(self) -> bool:
+        return bool(self._stack)
+
+    def push(self, title: str, prior_lines: list[str]) -> None:
+        self._stack.append((title, list(prior_lines)))
+
+    def undo(self) -> None:
+        _title, prior = self._stack.pop()
+        self._doc.lines = list(prior)
+
+    def clear(self) -> None:
+        self._stack.clear()
+
+
+class _FakeDoc:
+    def __init__(self, lines: list[str]) -> None:
+        self.lines = list(lines)
+        self.um = _FakeUndoManager(self)
+
+    def getUndoManager(self) -> _FakeUndoManager:
+        return self.um
+
+
+def _make_fake_app(
+    *,
+    saved_override: dict[str, list[str]] | None = None,
+) -> App[list[str], int]:
+    def snap(doc: _FakeDoc) -> list[str]:
+        return list(doc.lines)
+
+    def diffs(before: list[str], after: list[str], allowed: int | None) -> list[str]:
+        limit = 0 if allowed is None else allowed
+        changed = sum(1 for a, b in zip(before, after) if a != b) + abs(len(before) - len(after))
+        return [f"{before!r} -> {after!r}"] if changed > limit else []
+
+    def save_snaps(_ctx: Any, doc: _FakeDoc) -> dict[str, list[str]]:
+        if saved_override is not None and doc.lines != ["a", "b"]:
+            return dict(saved_override)
+        return {".odt": list(doc.lines), ".docx": list(doc.lines)}
+
+    def save_diffs(history: list[list[str]], init_saved: list[str], final_saved: list[str]) -> list[str]:
+        open_final = history[-1]
+        if final_saved != open_final or init_saved != history[0]:
+            return [f"open={open_final!r} saved={final_saved!r}"]
+        return []
+
+    return App(
+        doc_type="fake",
+        snapshot=snap,
+        differences=diffs,
+        save_snapshots=save_snaps,
+        save_differences=save_diffs,
+        undo_cleared=lambda res: bool(res.get("undo_cleared")),
+    )
+
+
+def _edit_line_action(index: int, new_value: str, *, allowed: int = 1) -> Action[list[str], int]:
+    return Action(
+        name=f"set_{index}_{new_value}",
+        tool="set_line",
+        area="lines",
+        make=lambda _view, _rng: Call(
+            args={"index": index, "value": new_value},
+            allowed=allowed,
+            landed=lambda _before, after: after[index] == new_value,
+        ),
+    )
+
+
+def test_check_edits_clean_chain_and_none_action() -> None:
+    doc = _FakeDoc(["a", "b"])
+    app = _make_fake_app()
+    noop = Action("skip_me", "set_line", "lines", make=lambda _v, _r: None)
+
+    def fake_exec(d: _FakeDoc, _ctx: Any, _name: str, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+        prior = list(d.lines)
+        d.lines[args["index"]] = args["value"]
+        d.um.push(f"edit-{args['index']}", prior)
+        return {"status": "ok"}
+
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=fake_exec):
+        assert check_edits(None, doc, app, [noop], seed=1) == []
+        failures = check_edits(
+            None,
+            doc,
+            app,
+            [noop, _edit_line_action(0, "A"), _edit_line_action(1, "B")],
+            seed=1,
+        )
+    assert failures == []
+    assert doc.lines == ["a", "b"]
+
+
+def test_check_edits_catches_landed_and_neighbours_and_save() -> None:
+    app = _make_fake_app(saved_override={".odt": ["A", "b"], ".docx": ["A", "CORRUPT"]})
+
+    # Landed fails when tool reports ok without applying the edit.
+    doc1 = _FakeDoc(["a", "b"])
+    with patch(
+        "tests.edit_checks.core.TestingFactory.execute_tool",
+        side_effect=lambda d, *_a, **_k: (d.um.push("noop", d.lines), {"status": "ok"})[1],
+    ):
+        f1 = check_edits(None, doc1, _make_fake_app(), [_edit_line_action(0, "A")])
+    assert [f.check for f in f1] == ["landed"]
+
+    # Neighbours fails when two lines change under allowed=1.
+    doc2 = _FakeDoc(["a", "b"])
+
+    def touch_both(d: _FakeDoc, *_a: Any, **_k: Any) -> dict[str, Any]:
+        prior = list(d.lines)
+        d.lines[:] = ["A", "STRAY"]
+        d.um.push("both", prior)
+        return {"status": "ok"}
+
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=touch_both):
+        f2 = check_edits(None, doc2, _make_fake_app(), [_edit_line_action(0, "A", allowed=1)])
+    assert [f.check for f in f2] == ["neighbours"]
+
+    # Save still runs even when neighbours already failed, unless check_save=False.
+    doc_both = _FakeDoc(["a", "b"])
+    app_bad_save = _make_fake_app(saved_override={".odt": ["LOST"], ".docx": ["LOST"]})
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=touch_both):
+        f_both = check_edits(None, doc_both, app_bad_save, [_edit_line_action(0, "A", allowed=1)])
+    assert [f.check for f in f_both] == ["neighbours", "save"]
+
+    doc_opt_out = _FakeDoc(["a", "b"])
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=touch_both):
+        f_opt_out = check_edits(
+            None, doc_opt_out, app_bad_save, [_edit_line_action(0, "A", allowed=1)], check_save=False
+        )
+    assert [f.check for f in f_opt_out] == ["neighbours"]
+
+    # Save fails when only the saved reload differs.
+    doc3 = _FakeDoc(["a", "b"])
+
+    def clean_edit(d: _FakeDoc, _ctx: Any, _name: str, args: dict[str, Any], **_k: Any) -> dict[str, Any]:
+        prior = list(d.lines)
+        d.lines[args["index"]] = args["value"]
+        d.um.push("one", prior)
+        return {"status": "ok"}
+
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=clean_edit):
+        f3 = check_edits(None, doc3, app, [_edit_line_action(0, "A")])
+    assert [f.check for f in f3] == ["save"]
+    assert "[.docx]" in f3[0].details
+
+
+def test_check_edits_undo_step_counts_and_undo_cleared_reset() -> None:
+    app = _make_fake_app()
+
+    # Two undo steps fails undo while still checking save when the open document is clean.
+    app_bad_save = _make_fake_app(saved_override={".odt": ["A", "b"], ".docx": ["A", "DRIFT"]})
+    doc_two = _FakeDoc(["a", "b"])
+
+    def two_steps(d: _FakeDoc, _ctx: Any, _name: str, args: dict[str, Any], **_k: Any) -> dict[str, Any]:
+        prior = list(d.lines)
+        d.lines[args["index"]] = args["value"]
+        d.um.push("step1", prior)
+        d.um.push("step2", d.lines)
+        return {"status": "ok"}
+
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=two_steps):
+        failures_two = check_edits(None, doc_two, app_bad_save, [_edit_line_action(0, "A")])
+    assert [f.check for f in failures_two] == ["undo", "save"]
+    assert "got 2" in failures_two[0].details
+
+    # Announced undo clear resets baseline to state after that edit.
+    doc_reset = _FakeDoc(["a", "b"])
+
+    def clearing_then_normal(d: _FakeDoc, _ctx: Any, _name: str, args: dict[str, Any], **_k: Any) -> dict[str, Any]:
+        prior = list(d.lines)
+        d.lines[args["index"]] = args["value"]
+        if args["index"] == 0:
+            d.um.clear()
+            return {"status": "ok", "undo_cleared": True}
+        d.um.push("after-reset", prior)
+        return {"status": "ok"}
+
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=clearing_then_normal):
+        failures_reset = check_edits(
+            None,
+            doc_reset,
+            app,
+            [_edit_line_action(0, "A"), _edit_line_action(1, "B")],
+        )
+    assert failures_reset == []
+    assert doc_reset.lines == ["A", "b"]
+
+
+def test_check_edits_refused_validates_code_and_untouched_state() -> None:
+    app = _make_fake_app()
+    refused_act = Action(
+        name="bad_call",
+        tool="set_line",
+        area="lines",
+        make=lambda _v, _r: Call(args={}, allowed=0, landed=lambda _b, _a: False, expect_refused=True),
+    )
+
+    # Coded error leaving doc untouched passes when refusal is expected.
+    doc_ok = _FakeDoc(["a", "b"])
+    with patch(
+        "tests.edit_checks.core.TestingFactory.execute_tool",
+        return_value={"status": "error", "code": "NOT_FOUND", "message": "missing"},
+    ):
+        assert check_edits(None, doc_ok, app, [refused_act]) == []
+
+    # An expected refusal that unexpectedly returns ok fails landed.
+    with patch(
+        "tests.edit_checks.core.TestingFactory.execute_tool",
+        side_effect=lambda d, *_a, **_k: (d.um.push("noop", d.lines), {"status": "ok"})[1],
+    ):
+        f_ok_refused = check_edits(None, doc_ok, app, [refused_act])
+    assert [f.check for f in f_ok_refused] == ["landed"]
+
+    # An unexpected refusal on a normal edit fails landed with code and message, while still checking untouched doc.
+    with patch(
+        "tests.edit_checks.core.TestingFactory.execute_tool",
+        return_value={"status": "error", "code": "NEW_REFUSAL", "message": "blocked"},
+    ):
+        f_unexpected = check_edits(None, doc_ok, app, [_edit_line_action(0, "A")])
+    assert [f.check for f in f_unexpected] == ["landed"]
+    assert "NEW_REFUSAL" in f_unexpected[0].details and "blocked" in f_unexpected[0].details
+
+    # Unexpected refusal that also mutates the doc fails both refused and landed.
+    doc_unexpected_dirty = _FakeDoc(["a", "b"])
+
+    def dirty_unexpected(d: _FakeDoc, *_a: Any, **_k: Any) -> dict[str, Any]:
+        d.lines[0] = "DIRTY"
+        return {"status": "error", "code": "NEW_REFUSAL", "message": "blocked"}
+
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=dirty_unexpected):
+        f_unexp_dirty = check_edits(None, doc_unexpected_dirty, app, [_edit_line_action(0, "A")])
+    assert [f.check for f in f_unexp_dirty] == ["refused", "landed"]
+
+    # Uncoded TOOL_EXECUTION_ERROR fails refused.
+    with patch(
+        "tests.edit_checks.core.TestingFactory.execute_tool",
+        return_value={"status": "error", "code": "TOOL_EXECUTION_ERROR", "message": "boom"},
+    ):
+        f_code = check_edits(None, doc_ok, app, [refused_act])
+    assert [f.check for f in f_code] == ["refused"]
+
+    # Mutating document on error fails refused.
+    doc_dirty = _FakeDoc(["a", "b"])
+
+    def dirty_error(d: _FakeDoc, *_a: Any, **_k: Any) -> dict[str, Any]:
+        d.lines[0] = "DIRTY"
+        return {"status": "error", "code": "NOT_FOUND", "message": "missing"}
+
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=dirty_error):
+        f_dirty = check_edits(None, doc_dirty, app, [refused_act])
+    assert [f.check for f in f_dirty] == ["refused"]
