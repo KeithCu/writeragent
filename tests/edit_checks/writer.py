@@ -10,7 +10,7 @@ import random
 import re
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from com.sun.star.beans import UnknownPropertyException
@@ -21,6 +21,7 @@ from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
 from tests.edit_checks.core import Action, App, Call
 from tests.writer.doc_builders import body_elements, reloaded_as, reloaded_as_docx
 from tests.writer.roundtrip import (
+    comment_tuple,
     differences as roundtrip_differences,
     snapshot,
     visible,
@@ -64,25 +65,26 @@ _UPPER_RE = re.compile(r"[A-Z]+")
 
 
 @dataclass(frozen=True)
-class _DocObjectSplit:
-    """Document objects partitioned into body-level lists and per-header/footer sets."""
+class DocObjectSplit:
+    """Document objects partitioned into body-level lists and per-header/footer regions."""
 
-    frame_locs: dict[str, tuple[str, str]]
-    graphic_locs: dict[str, tuple[str, str]]
-    embedded_locs: dict[str, tuple[str, str]]
-    body_shapes: tuple[tuple[str, Any, str], ...]
-    hf_shapes: dict[tuple[str, str], list[tuple[str, Any, str]]]
+    frame_locs: dict[str, tuple[str, str]] = field(default_factory=dict)
+    graphic_locs: dict[str, tuple[str, str]] = field(default_factory=dict)
+    embedded_locs: dict[str, tuple[str, str]] = field(default_factory=dict)
+    body_shapes: tuple[tuple[str, Any, str], ...] = ()
+    hf_shapes: dict[tuple[str, str], list[tuple[str, Any, str]]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
-class _AnchorBlocks:
+class AnchorBlocks:
     """Inclusive body-block index spans ``(lo, hi)`` overlapped by each bookmark and each comment."""
 
-    bookmarks: dict[str, tuple[int, int] | None]
-    comments: list[tuple[int, int] | None]
+    bookmarks: dict[str, tuple[int, int] | None] = field(default_factory=dict)
+    comments: list[tuple[int, int] | None] = field(default_factory=list)
 
 
-_EMPTY_ANCHORS = _AnchorBlocks({}, [])
+EMPTY_DOC_OBJECTS = DocObjectSplit()
+EMPTY_ANCHORS = AnchorBlocks()
 
 
 @dataclass(frozen=True)
@@ -223,19 +225,11 @@ def _norm_elements(
     return out, first_desc
 
 
-def _dedup_sorted(items: Sequence[Any]) -> tuple[Any, ...]:
-    """Return distinct items sorted by ``repr``, handling unhashable nested dicts/lists."""
-    seen: dict[str, Any] = {}
-    for item in items:
-        seen.setdefault(repr(item), item)
-    return tuple(seen[key] for key in sorted(seen))
-
-
 def _collect_table_names(elements: Sequence[dict[str, Any]], out: dict[str, Any], value: Any) -> None:
-    """Map every table name in *elements* (including nested tables) to *value*."""
+    """Map every table name in *elements* (including nested tables) to its first-seen *value*."""
     for item in elements:
         if "table" in item:
-            out[item["table"]] = value
+            out.setdefault(item["table"], value)
             for _cname, _ctext, _cprops, cell_els in item["cells"]:
                 _collect_table_names(cell_els, out, value)
 
@@ -247,13 +241,7 @@ def _prop_or_none(obj: Any, name: str) -> Any:
         return None
 
 
-def _is_range_anchor(anchor: Any) -> bool:
-    if anchor.getString():
-        return True
-    return not anchor.getText().createTextCursorByRange(anchor).isCollapsed()
-
-
-def _split_doc_objects(doc: Any, raw: dict[str, Any]) -> _DocObjectSplit:
+def _split_doc_objects(doc: Any, raw: dict[str, Any]) -> DocObjectSplit:
     """Classify frames, graphics, embedded objects, and draw shapes by their anchor part (header/footer vs body)."""
     styles = doc.getStyleFamilies().getByName("PageStyles")
     # Check HeaderText/FooterText before First/Left so shared headers map to a single canonical region key.
@@ -319,6 +307,9 @@ def _split_doc_objects(doc: Any, raw: dict[str, Any]) -> _DocObjectSplit:
 
     for idx in range(page.getCount()):
         shp = page.getByIndex(idx)
+        # SvxDrawPage::getByIndex (svx/source/unodraw/unopage.cxx:322) returns getUnoShape(), which can be empty.
+        if shp is None:
+            continue
         name = shp.getName()
         shp_type = shp.getShapeType()
         anc_enum = _prop_or_none(shp, "AnchorType")
@@ -341,12 +332,14 @@ def _split_doc_objects(doc: Any, raw: dict[str, Any]) -> _DocObjectSplit:
             if prev is None or (not prev[2] and shp_text):
                 hf_named_shapes[key] = entry
         else:
-            hf_shapes.setdefault(loc, []).append(entry)
+            entries = hf_shapes.setdefault(loc, [])
+            if entry not in entries:
+                entries.append(entry)
 
     for (part_name, region_key, _stype, _name), entry in hf_named_shapes.items():
         hf_shapes.setdefault((part_name, region_key), []).append(entry)
 
-    return _DocObjectSplit(
+    return DocObjectSplit(
         frame_locs=locate_named(doc.getTextFrames(), raw["frames"]),
         graphic_locs=locate_named(doc.getGraphicObjects(), raw["graphics"]),
         embedded_locs=locate_named(doc.getEmbeddedObjects(), raw["embedded"]),
@@ -355,10 +348,10 @@ def _split_doc_objects(doc: Any, raw: dict[str, Any]) -> _DocObjectSplit:
     )
 
 
-def _collect_anchor_blocks(doc: Any, raw: dict[str, Any]) -> _AnchorBlocks:
+def _collect_anchor_blocks(doc: Any, raw: dict[str, Any]) -> AnchorBlocks:
     """Map each bookmark and each sorted comment to the inclusive body-block index span it overlaps."""
     if not raw["bookmarks"] and not raw["comments"]:
-        return _EMPTY_ANCHORS
+        return EMPTY_ANCHORS
 
     body_table_blocks: dict[str, int] = {}
     for idx, item in enumerate(raw["body"]):
@@ -435,18 +428,10 @@ def _collect_anchor_blocks(doc: Any, raw: dict[str, Any]) -> _AnchorBlocks:
             fld = fenum.nextElement()
             if not fld.supportsService("com.sun.star.text.textfield.Annotation"):
                 continue
-            anchor = fld.getAnchor()
-            entry = (
-                _prop_or_none(fld, "Author"),
-                _prop_or_none(fld, "Content"),
-                bool(_prop_or_none(fld, "ParentName")),
-                anchor.getString(),
-                _is_range_anchor(anchor),
-            )
-            comment_entries.append((entry, anchor_span(anchor)))
+            comment_entries.append((comment_tuple(fld), anchor_span(fld.getAnchor())))
         comment_entries.sort(key=lambda pair: repr(pair[0]))
 
-    return _AnchorBlocks(
+    return AnchorBlocks(
         bookmarks=bm_spans,
         comments=[span for _entry, span in comment_entries],
     )
@@ -469,9 +454,9 @@ def _collect_region_heights(doc: Any, raw: dict[str, Any]) -> dict[str, tuple[in
 def normalise_raw_snapshot(
     raw: dict[str, Any],
     vis: dict[str, Any],
+    doc_objects: DocObjectSplit,
     *,
-    doc_objects: _DocObjectSplit | None = None,
-    anchor_blocks: _AnchorBlocks | None = None,
+    anchor_blocks: AnchorBlocks = EMPTY_ANCHORS,
     region_heights: dict[str, tuple[int, int]] | None = None,
 ) -> WriterSnap:
     """Build a Writer edit-check snapshot from ``roundtrip.snapshot`` and ``roundtrip.visible``."""
@@ -515,24 +500,15 @@ def normalise_raw_snapshot(
         (name, (anchor, _norm_elements(r_els, visible_elements(r_els))[0]))
         for name, anchor, r_els in raw["frames"]
     ]
-    if doc_objects is None:
-        frames = sorted((val for _name, val in frame_pairs), key=repr)
-        graphics = vis["graphics"]
-        embedded = vis["embedded"]
-        # Header/footer shapes repeat once per page so non-AT_PAGE shapes are deduplicated; AT_PAGE shapes keep multiplicity.
-        at_page_shapes = [s for s in vis["shapes"] if s[1] == "AT_PAGE"]
-        other_shapes = set(s for s in vis["shapes"] if s[1] != "AT_PAGE")
-        shapes = tuple(sorted([*at_page_shapes, *other_shapes], key=repr))
-    else:
-        frames = _partition(frame_pairs, doc_objects.frame_locs, "frame")
-        graphics = _partition([(g[0], g[1:]) for g in raw["graphics"]], doc_objects.graphic_locs, "graphic")
-        embedded = _partition([(e[0], e[1:]) for e in raw["embedded"]], doc_objects.embedded_locs, "embedded")
-        for (part_name, region_key), shp_entries in doc_objects.hf_shapes.items():
-            hf_objs[part_name].setdefault(region_key, []).extend(("shape", s) for s in shp_entries)
-        shapes = doc_objects.body_shapes
+    frames = _partition(frame_pairs, doc_objects.frame_locs, "frame")
+    graphics = _partition([(g[0], g[1:]) for g in raw["graphics"]], doc_objects.graphic_locs, "graphic")
+    embedded = _partition([(e[0], e[1:]) for e in raw["embedded"]], doc_objects.embedded_locs, "embedded")
+    for (part_name, region_key), shp_entries in doc_objects.hf_shapes.items():
+        hf_objs[part_name].setdefault(region_key, []).extend(("shape", s) for s in shp_entries)
+    shapes = doc_objects.body_shapes
 
-    header_objects = {k: _dedup_sorted(v) for k, v in hf_objs["header"].items() if v}
-    footer_objects = {k: _dedup_sorted(v) for k, v in hf_objs["footer"].items() if v}
+    header_objects = {k: tuple(sorted(v, key=repr)) for k, v in hf_objs["header"].items() if v}
+    footer_objects = {k: tuple(sorted(v, key=repr)) for k, v in hf_objs["footer"].items() if v}
 
     parts: dict[str, Any] = {
         "header": {
@@ -564,7 +540,7 @@ def normalise_raw_snapshot(
         "body": body,
         "first_page_style": first_style,
         "parts": parts,
-        "anchor_blocks": _EMPTY_ANCHORS if anchor_blocks is None else anchor_blocks,
+        "anchor_blocks": anchor_blocks,
         "region_heights": {} if region_heights is None else region_heights,
     }
 
@@ -575,7 +551,7 @@ def writer_snapshot(doc: Any) -> WriterSnap:
     return normalise_raw_snapshot(
         raw,
         visible(raw),
-        doc_objects=_split_doc_objects(doc, raw),
+        _split_doc_objects(doc, raw),
         anchor_blocks=_collect_anchor_blocks(doc, raw),
         region_heights=_collect_region_heights(doc, raw),
     )
@@ -654,10 +630,32 @@ def _span_touches_change(
     return False
 
 
+def _mark_overlaps_change(
+    b_span: tuple[int, int] | None,
+    a_span: tuple[int, int] | None,
+    after_is_range: bool,
+    changed_b: Sequence[int],
+    changed_a: Sequence[int],
+    b_to_a: dict[int, int],
+    a_to_b: dict[int, int],
+) -> bool:
+    """True when a bookmark or comment legitimately overlaps a changed body block."""
+    b_hit = _span_touches_change(b_span, changed_b, changed_a, b_to_a)
+    a_hit = _span_touches_change(a_span, changed_a, changed_b, a_to_b)
+    shares_kept = (
+        b_span is not None
+        and a_span is not None
+        and any(
+            idx in b_to_a and a_span[0] <= b_to_a[idx] <= a_span[1]
+            for idx in range(b_span[0], b_span[1] + 1)
+        )
+    )
+    return (b_hit and (a_hit or shares_kept or not after_is_range)) or (a_hit and shares_kept)
+
+
 def _bookmark_diffs(
     before: WriterSnap,
     after: WriterSnap,
-    rule: Allowed,
     changed_b: Sequence[int],
     changed_a: Sequence[int],
     b_to_a: dict[int, int],
@@ -666,26 +664,17 @@ def _bookmark_diffs(
     """Compare bookmarks by name and count, omitting marked text only when the bookmark overlaps a changed block."""
     b_bms: dict[str, tuple[bool, str]] = before["parts"]["bookmarks"]
     a_bms: dict[str, tuple[bool, str]] = after["parts"]["bookmarks"]
-    b_spans = before.get("anchor_blocks", _EMPTY_ANCHORS).bookmarks
-    a_spans = after.get("anchor_blocks", _EMPTY_ANCHORS).bookmarks
+    b_spans = before["anchor_blocks"].bookmarks
+    a_spans = after["anchor_blocks"].bookmarks
 
     b_cmp: dict[str, Any] = dict(b_bms)
     a_cmp: dict[str, Any] = dict(a_bms)
     for name in b_bms.keys() & a_bms.keys():
         if b_bms[name] == a_bms[name]:
             continue
-        b_span, a_span = b_spans.get(name), a_spans.get(name)
-        shares_kept = (
-            b_span is not None
-            and a_span is not None
-            and any(
-                idx in b_to_a and a_span[0] <= b_to_a[idx] <= a_span[1]
-                for idx in range(b_span[0], b_span[1] + 1)
-            )
-        )
-        b_hit = _span_touches_change(b_span, changed_b, changed_a, b_to_a)
-        a_hit = _span_touches_change(a_span, changed_a, changed_b, a_to_b)
-        if (b_hit and (a_hit or shares_kept or rule.removed > 0)) or (a_hit and shares_kept):
+        if _mark_overlaps_change(
+            b_spans.get(name), a_spans.get(name), a_bms[name][0], changed_b, changed_a, b_to_a, a_to_b
+        ):
             b_cmp[name] = None
             a_cmp[name] = None
 
@@ -703,27 +692,51 @@ def _comment_diffs(
     """Compare comments by author, text and count, omitting marked text only when a comment overlaps a changed block."""
     b_comms: Sequence[tuple[Any, ...]] = before["parts"]["comments"]
     a_comms: Sequence[tuple[Any, ...]] = after["parts"]["comments"]
-    b_spans = before.get("anchor_blocks", _EMPTY_ANCHORS).comments
-    a_spans = after.get("anchor_blocks", _EMPTY_ANCHORS).comments
+    b_spans = before["anchor_blocks"].comments
+    a_spans = after["anchor_blocks"].comments
 
-    b_proj = [
-        comm[:3]
-        if _span_touches_change(b_spans[idx] if idx < len(b_spans) else None, changed_b, changed_a, b_to_a)
-        else comm
-        for idx, comm in enumerate(b_comms)
-    ]
-    a_proj = [
-        comm[:3]
-        if _span_touches_change(a_spans[idx] if idx < len(a_spans) else None, changed_a, changed_b, a_to_b)
-        else comm
-        for idx, comm in enumerate(a_comms)
-    ]
-    if Counter(b_proj) == Counter(a_proj):
+    b_groups: dict[tuple[Any, ...], list[tuple[tuple[Any, ...], tuple[int, int] | None]]] = {}
+    for comm, span in zip(b_comms, b_spans, strict=True):
+        b_groups.setdefault(comm[:3], []).append((comm, span))
+    a_groups: dict[tuple[Any, ...], list[tuple[tuple[Any, ...], tuple[int, int] | None]]] = {}
+    for comm, span in zip(a_comms, a_spans, strict=True):
+        a_groups.setdefault(comm[:3], []).append((comm, span))
+
+    b_out: list[tuple[Any, ...]] = []
+    a_out: list[tuple[Any, ...]] = []
+    for key in sorted(b_groups.keys() | a_groups.keys(), key=repr):
+        b_items = list(b_groups.get(key, ()))
+        a_items = list(a_groups.get(key, ()))
+        # Cancel identical comments first so a renamed marked text cannot mispair with an untouched sibling.
+        a_counts = Counter(comm for comm, _span in a_items)
+        b_rem: list[tuple[tuple[Any, ...], tuple[int, int] | None]] = []
+        matched = Counter[tuple[Any, ...]]()
+        for comm, span in b_items:
+            if a_counts[comm] > 0:
+                a_counts[comm] -= 1
+                matched[comm] += 1
+            else:
+                b_rem.append((comm, span))
+        a_rem: list[tuple[tuple[Any, ...], tuple[int, int] | None]] = []
+        for comm, span in a_items:
+            if matched[comm] > 0:
+                matched[comm] -= 1
+            else:
+                a_rem.append((comm, span))
+
+        if len(b_rem) == len(a_rem):
+            for (b_comm, b_span), (a_comm, a_span) in zip(b_rem, a_rem, strict=True):
+                if _mark_overlaps_change(b_span, a_span, a_comm[4], changed_b, changed_a, b_to_a, a_to_b):
+                    continue
+                b_out.append(b_comm)
+                a_out.append(a_comm)
+        else:
+            b_out.extend(comm for comm, _span in b_rem)
+            a_out.extend(comm for comm, _span in a_rem)
+
+    if b_out == a_out:
         return []
-    return roundtrip_differences(
-        {"comments": sorted(b_proj, key=repr)},
-        {"comments": sorted(a_proj, key=repr)},
-    )
+    return roundtrip_differences({"comments": sorted(b_out, key=repr)}, {"comments": sorted(a_out, key=repr)})
 
 
 def writer_differences(before: WriterSnap, after: WriterSnap, allowed: Allowed | None = None) -> list[str]:
@@ -760,7 +773,7 @@ def writer_differences(before: WriterSnap, after: WriterSnap, allowed: Allowed |
         if b_val == a_val:
             continue
         if body_edit_allowed and part_name == "bookmarks":
-            diffs.extend(_bookmark_diffs(before, after, rule, *_body_changes()))
+            diffs.extend(_bookmark_diffs(before, after, *_body_changes()))
         elif body_edit_allowed and part_name == "comments":
             diffs.extend(_comment_diffs(before, after, *_body_changes()))
         else:
@@ -988,13 +1001,18 @@ def _is_empty_region(els: Sequence[dict[str, Any]]) -> bool:
     return True
 
 
+def _region_objects(part: dict[str, Any]) -> list[Any]:
+    """All header/footer objects across regions, independent of page style names."""
+    return sorted((obj for objs in part["objects"].values() for obj in objs), key=repr)
+
+
 def _save_normalised_region_part(part: dict[str, Any]) -> tuple[dict[str, Any], set[str]]:
     """Treat an enabled header/footer holding only empty paragraphs (and no objects) as off.
 
     Returns ``(normalised_part, collapsed_styles)`` where *collapsed_styles* names page styles
     whose on-and-empty header/footer was folded to off.
     """
-    objects = part.get("objects", {})
+    objects = part["objects"]
     regions: dict[str, list[dict[str, Any]]] = {}
     non_empty_styles: set[str] = set()
     for region_key, els in part["regions"].items():
@@ -1012,10 +1030,20 @@ def _save_normalised_region_part(part: dict[str, Any]) -> tuple[dict[str, Any], 
             collapsed.add(style_name)
         else:
             on[style_name] = is_on
-    out: dict[str, Any] = {"on": on, "regions": regions}
-    if "objects" in part:
-        out["objects"] = {k: v for k, v in objects.items() if v}
-    return out, collapsed
+    return {"on": on, "regions": regions, "objects": {k: v for k, v in objects.items() if v}}, collapsed
+
+
+def _pair_folded(
+    a_norm: tuple[dict[str, Any], set[str]],
+    b_norm: tuple[dict[str, Any], set[str]],
+) -> tuple[set[str], set[str]]:
+    """Styles whose header/footer counts as off on both sides of a compared pair."""
+    both_off = {
+        sname
+        for sname in a_norm[0]["on"].keys() | b_norm[0]["on"].keys()
+        if not a_norm[0]["on"].get(sname) and not b_norm[0]["on"].get(sname)
+    }
+    return a_norm[1] & both_off, b_norm[1] & both_off
 
 
 def _save_normalised_page(
@@ -1028,20 +1056,22 @@ def _save_normalised_page(
     When .docx export emits an empty header/footer on another section to prevent Word's
     linkToPrevious inheritance, LibreOffice's importer splits the page margin into
     ``TopMargin + HeaderHeight`` (``sw/source/writerfilter/dmapper/PropertyMap.cxx``,
-    ``SectionPropertyMap::PrepareHeaderFooterProperties``).
+    ``SectionPropertyMap::PrepareHeaderFooterProperties``). Page margins below 1 mm are out of
+    range because LibreOffice clamps header/footer height to ``MIN_HEAD_FOOT_HEIGHT`` (100,
+    ``PropertyMap.cxx:910`` and ``:1133-1134``).
     """
     page = snap["parts"]["page"]
     if not collapsed_hdr and not collapsed_ftr:
         return page
-    heights: dict[str, tuple[int, int]] = snap.get("region_heights", {})
+    heights: dict[str, tuple[int, int]] = snap["region_heights"]
     styles: dict[str, dict[str, Any]] = {}
     for sname, props in page["styles"].items():
         if sname in collapsed_hdr or sname in collapsed_ftr:
             updated = dict(props)
             h_ht, f_ht = heights.get(sname, (0, 0))
-            if sname in collapsed_hdr and h_ht and "TopMargin" in updated:
+            if sname in collapsed_hdr and h_ht:
                 updated["TopMargin"] = int(updated["TopMargin"]) + h_ht
-            if sname in collapsed_ftr and f_ht and "BottomMargin" in updated:
+            if sname in collapsed_ftr and f_ht:
                 updated["BottomMargin"] = int(updated["BottomMargin"]) + f_ht
             styles[sname] = updated
         else:
@@ -1082,10 +1112,14 @@ def writer_save_differences(
         elif part_name == "footer":
             open_init_part, open_part, s_init, s_final = (entry[0] for entry in norm_ftr)
         elif part_name == "page":
-            open_init_part = _save_normalised_page(open_0, norm_hdr[0][1], norm_ftr[0][1])
-            open_part = _save_normalised_page(open_final, norm_hdr[1][1], norm_ftr[1][1])
-            s_init = _save_normalised_page(initial_saved, norm_hdr[2][1], norm_ftr[2][1])
-            s_final = _save_normalised_page(final_saved, norm_hdr[3][1], norm_ftr[3][1])
+            o0_hdr, o1_hdr = _pair_folded(norm_hdr[0], norm_hdr[1])
+            s0_hdr, s1_hdr = _pair_folded(norm_hdr[2], norm_hdr[3])
+            o0_ftr, o1_ftr = _pair_folded(norm_ftr[0], norm_ftr[1])
+            s0_ftr, s1_ftr = _pair_folded(norm_ftr[2], norm_ftr[3])
+            open_init_part = _save_normalised_page(open_0, o0_hdr, o0_ftr)
+            open_part = _save_normalised_page(open_final, o1_hdr, o1_ftr)
+            s_init = _save_normalised_page(initial_saved, s0_hdr, s0_ftr)
+            s_final = _save_normalised_page(final_saved, s1_hdr, s1_ftr)
         elif part_name == "bookmarks":
             open_init_part = _save_bookmarks(open_init_part)
             open_part = _save_bookmarks(open_part)
@@ -1105,9 +1139,18 @@ def writer_save_differences(
             s0_set, s1_set = _region_text_set(s_init), _region_text_set(s_final)
             o_rem, o_add = sorted(o0_set - o1_set, key=repr), sorted(o1_set - o0_set, key=repr)
             s_rem, s_add = sorted(s0_set - s1_set, key=repr), sorted(s1_set - s0_set, key=repr)
+            o0_objs, o1_objs = _region_objects(open_init_part), _region_objects(open_part)
+            s0_objs, s1_objs = _region_objects(s_init), _region_objects(s_final)
             if o_rem or o_add or s_rem or s_add:
                 diffs.extend(_save_delta_diffs(part_name, o_rem, o_add, s_rem, s_add))
-            elif s_final == s_init:
+            if o0_objs == o1_objs:
+                if s0_objs != s1_objs:
+                    diffs.extend(
+                        roundtrip_differences({f"{part_name}.objects": s0_objs}, {f"{part_name}.objects": s1_objs})
+                    )
+            elif s0_objs == s1_objs:
+                diffs.append(f"{part_name}.objects: open document changed but saved file matched unedited baseline")
+            if not (o_rem or o_add or s_rem or s_add) and o0_objs == o1_objs and s_final == s_init:
                 diffs.append(f"{part_name}: open document changed but saved file matched unedited baseline")
         elif part_name == "bookmarks":
             o_rem, o_add = _counter_delta(list(open_init_part.items()), list(open_part.items()))
@@ -1390,8 +1433,8 @@ def _make_set_header_text(view: WriterSnap, rng: random.Random) -> Call[WriterSn
             k: v for k, v in after_hdr["regions"].items() if not k.startswith(prefix)
         }:
             return False
-        return {k: v for k, v in before_hdr.get("objects", {}).items() if not k.startswith(prefix)} == {
-            k: v for k, v in after_hdr.get("objects", {}).items() if not k.startswith(prefix)
+        return {k: v for k, v in before_hdr["objects"].items() if not k.startswith(prefix)} == {
+            k: v for k, v in after_hdr["objects"].items() if not k.startswith(prefix)
         }
 
     return Call(
