@@ -217,7 +217,8 @@ def _ensure_baseline(ctx: Any, doc: Any, prepare: Any) -> _BaselineResult:
 @native_test(timeout=120)
 def test_writer_six_actions_uno(ctx: Any) -> None:
     """All six starter Writer actions pass every check (modulo KNOWN_FAILURES) on the fixture document."""
-    with TestingFactory.native_doc(ctx, doc_type="writer") as doc:
+    # writer_snapshot reads every built-in style (including Preformatted Text), which would pollute the shared Writer pool.
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
         prepare = _make_fixture_preparer(doc)
         baseline = _ensure_baseline(ctx, doc, prepare)
 
@@ -228,7 +229,7 @@ def test_writer_six_actions_uno(ctx: Any) -> None:
 @native_test(timeout=180)
 def test_planted_faults_uno(ctx: Any) -> None:
     """Each planted fault is caught by its expected check, and its base action passes without the fault."""
-    with TestingFactory.native_doc(ctx, doc_type="writer") as doc:
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
         prepare = _make_fixture_preparer(doc)
         cached = _BASELINE_CACHE.get(id(ctx))
         if cached is None:
@@ -549,7 +550,7 @@ def test_snapshot_undo_docx_lists_utc_and_page_style_uno(ctx: Any) -> None:
 @native_test(timeout=60)
 def test_header_enable_resets_undo_baseline_uno(ctx: Any) -> None:
     """Switching a header on clears LibreOffice undo; the tool warns and undo checks resume after it."""
-    with TestingFactory.native_doc(ctx, doc_type="writer") as doc:
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
         _build_fixture_doc(doc, with_header=False)
         failures = check_edits(
             ctx,
@@ -566,7 +567,7 @@ def test_generic_faults_smoke_uno(ctx: Any) -> None:
     """CI smoke check: run one planted generic fault of each of the 8 kinds on one action per registered app."""
     problems: list[str] = []
     for suite in registered_suites():
-        with TestingFactory.native_doc(ctx, doc_type=suite.doc_type) as doc:
+        with TestingFactory.native_doc(ctx, doc_type=suite.doc_type, reuse=False if suite.doc_type == "writer" else None) as doc:
             prepare = suite.make_preparer(ctx, doc)
             prepare()
             base_open = suite.app.snapshot(doc)
@@ -1311,7 +1312,7 @@ def _add_range_comment(doc: Any, para: Any, phrase: str, author: str, content: s
 @native_test(timeout=60)
 def test_bookmark_and_comment_around_edited_text_uno(ctx: Any) -> None:
     """Bookmarks/comments overlapping an edited block pass neighbours and save; untouched drift or loss is caught."""
-    with TestingFactory.native_doc(ctx, doc_type="writer") as doc:
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
         seed_styled_body(
             doc,
             [
@@ -1414,7 +1415,7 @@ def test_bookmark_and_comment_around_edited_text_uno(ctx: Any) -> None:
         assert any(f.check == "neighbours" and "bookmarks" in f.details for f in fault_failures), fault_failures
 
     # 6. Comment covering paragraphs 1-2 when paragraph 2 is removed passes neighbours, save, and undo.
-    with TestingFactory.native_doc(ctx, doc_type="writer") as rdoc:
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as rdoc:
         seed_styled_body(rdoc, [("Text body", "Alpha first line."), ("Text body", "Bravo second line.")])
         rparas = body_paragraphs(rdoc.getText())
         rcur = rdoc.getText().createTextCursorByRange(rparas[0].getStart())
@@ -1506,7 +1507,7 @@ def test_header_objects_move_to_header_part_uno(ctx: Any) -> None:
     gp = ctx.getServiceManager().createInstanceWithContext("com.sun.star.graphic.GraphicProvider", ctx)
     graphic = gp.queryGraphic((PropertyValue(Name="URL", Value=uno.systemPathToFileUrl(img_path)),))
 
-    with TestingFactory.native_doc(ctx, doc_type="writer") as doc:
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
         text = doc.getText()
         cur = text.createTextCursor()
         text.insertString(cur, "First page alpha text.", False)
@@ -1649,7 +1650,7 @@ def test_header_objects_move_to_header_part_uno(ctx: Any) -> None:
     # 6. One-page doc with FirstIsShared=False and a logo in the unrendered default header:
     #    (a) pushing onto page 2 renders that header for the first time without a FrameShape neighbours false alarm;
     #    (b) SET_HEADER_TEXT on the unrendered default header does not crash on None draw entries.
-    with TestingFactory.native_doc(ctx, doc_type="writer") as doc1p:
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc1p:
         t1 = doc1p.getText()
         t1.setString("Dear reader.")
         ps1 = doc1p.getStyleFamilies().getByName("PageStyles").getByName("Standard")
@@ -1704,7 +1705,7 @@ def test_header_objects_move_to_header_part_uno(ctx: Any) -> None:
     # 7. Replacing a header containing a chart dropped by .docx export passes save (both alone and with a section 2 logo).
     chart_clsid = "12dcae26-281f-416f-a234-c3086127382e"
     for with_sec2_logo in (False, True):
-        with TestingFactory.native_doc(ctx, doc_type="writer") as cdoc:
+        with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as cdoc:
             ctext = cdoc.getText()
             ctext.setString("Section one body.")
             ps_c1 = cdoc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
@@ -1748,7 +1749,7 @@ def test_header_objects_move_to_header_part_uno(ctx: Any) -> None:
 @native_test(timeout=60)
 def test_empty_header_after_docx_save_uno(ctx: Any) -> None:
     """Three sections with no headers: setting the first header passes .docx save despite empty headers on later sections."""
-    with TestingFactory.native_doc(ctx, doc_type="writer") as doc:
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
         styles = doc.getStyleFamilies().getByName("PageStyles")
         for sname in ("Sec2Style", "Sec3Style"):
             if not styles.hasByName(sname):
@@ -1792,7 +1793,7 @@ def test_empty_header_after_docx_save_uno(ctx: Any) -> None:
             assert writer_save_differences([base_open, base_open], after_saved[".docx"], margin_drift) != []
 
     # Filling a header that was already on and empty must still catch page width/margin drift on save.
-    with TestingFactory.native_doc(ctx, doc_type="writer") as edoc:
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as edoc:
         edoc.getText().setString("Body text.")
         ps_e = edoc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
         ps_e.setPropertyValue("HeaderIsOn", True)
@@ -1823,7 +1824,7 @@ def test_empty_header_after_docx_save_uno(ctx: Any) -> None:
 @native_test(timeout=60)
 def test_comment_skips_form_field_words_uno(ctx: Any) -> None:
     """ADD_COMMENT skips words inside TextFieldStart..TextFieldEnd form fields so .docx export does not lose marked text."""
-    with TestingFactory.native_doc(ctx, doc_type="writer") as doc:
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
         text = doc.getText()
         cur = text.createTextCursor()
         text.insertString(cur, "To ", False)

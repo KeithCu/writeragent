@@ -374,7 +374,7 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
         setattr(config_mod, "get_config", _get_config)
         keeper = tr._open_keeper(ctx)
 
-        with TestingFactory.native_doc(ctx, doc_type="writer") as doc:
+        with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
             basic_document(doc)
             base_open = WRITER_APP.snapshot(doc)
             base_saved = WRITER_APP.save_snapshots(ctx, doc)

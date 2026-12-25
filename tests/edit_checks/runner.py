@@ -85,7 +85,9 @@ def registered_suites() -> tuple[AppSuite[Any, Any], ...]:
 
 
 def _default_doc_opener(ctx: Any, doc_type: str) -> AbstractContextManager[Any]:
-    return TestingFactory.native_doc(ctx, doc_type=doc_type)
+    # writer_snapshot reads every built-in style (including Preformatted Text), which brings a
+    # fixed-pitch Liberation Mono face into the document; keep that out of the shared Writer pool.
+    return TestingFactory.native_doc(ctx, doc_type=doc_type, reuse=False if doc_type == "writer" else None)
 
 
 def _needs_doc_rebuild(doc: Any, app: App[Any, Any], base_open: Any, failures: Sequence[Failure]) -> bool:
