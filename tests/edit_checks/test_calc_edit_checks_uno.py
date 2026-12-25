@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import random
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -19,6 +20,7 @@ from tests.edit_checks.calc import (
     INSERT_ROW,
     SORT_RANGE,
     Allowed,
+    CalcSnap,
     build_basic_document,
     calc_differences,
     calc_save_differences,
@@ -26,7 +28,7 @@ from tests.edit_checks.calc import (
 )
 from tests.edit_checks.calc_faults import PLANTED_FAULTS
 from tests.edit_checks.faults import run_with_fault
-from tests.edit_checks.core import CheckName, Failure, check_edits
+from tests.edit_checks.core import Action, CheckName, Failure, check_edits
 from tests.edit_checks.test_edit_checks_uno import classify_known_failures
 from tests.testing_utils import reset_native_doc
 
@@ -57,8 +59,10 @@ def _rebuild(ctx: Any, doc: Any) -> None:
     build_basic_document(ctx, doc)
 
 
-def _ensure_baseline(ctx: Any, doc: Any) -> _BaselineResult:
-    """Run every starter Calc action once per UNO context, caching save snapshots and per-action results."""
+def _ensure_baseline(
+    ctx: Any, doc: Any, actions: Sequence[Action[CalcSnap, Allowed]]
+) -> _BaselineResult:
+    """Run *actions* once per UNO context, caching save snapshots and per-action results."""
     _rebuild(ctx, doc)
     base_open = calc_snapshot(doc)
     base_saved = CALC_APP.save_snapshots(ctx, doc)
@@ -67,7 +71,7 @@ def _ensure_baseline(ctx: Any, doc: Any) -> _BaselineResult:
     by_action: dict[str, list[str]] = {}
     needs_rebuild = False
 
-    for action in CALC_ACTIONS:
+    for action in actions:
         if needs_rebuild:
             _rebuild(ctx, doc)
         else:
@@ -98,10 +102,22 @@ def test_calc_starter_actions_uno(ctx: Any) -> None:
     # (sc/source/ui/undo/undotab.cxx:161-165 ScUndoInsertTab::Undo, 596-600 ScUndoMoveTab::DoChange;
     # sc/source/ui/undo/undodat.cxx:965-969 ScUndoQuery::Undo).
     with TestingFactory.native_doc(ctx, doc_type="calc", hidden=False) as doc:
-        baseline = _ensure_baseline(ctx, doc)
+        baseline = _ensure_baseline(ctx, doc, CALC_ACTIONS)
 
     action_problems = classify_known_failures(baseline.ran_names, baseline.all_failures, KNOWN_FAILURES)
     assert not action_problems, "edit-check action failures:\n" + "\n\n".join(action_problems)
+    # The known table matches on action and check only, so pin the sheet_copy neighbour lines.
+    copy_neighbours = [
+        failure
+        for failure in baseline.all_failures
+        if failure.action == "sheet_copy" and failure.check == "neighbours"
+    ]
+    assert copy_neighbours, "sheet_copy neighbours failure missing"
+    for failure in copy_neighbours:
+        for line in failure.details.splitlines():
+            assert line.startswith("by_sheet.CostsCopy.cells.C1.") or line.startswith(
+                "by_sheet.CostsCopy.cells.D1."
+            ), line
 
 
 @native_test(timeout=240)
@@ -110,7 +126,8 @@ def test_calc_planted_faults_uno(ctx: Any) -> None:
     with TestingFactory.native_doc(ctx, doc_type="calc", hidden=False) as doc:
         cached = _BASELINE_CACHE.get(id(ctx))
         if cached is None:
-            baseline = _ensure_baseline(ctx, doc)
+            fault_actions = tuple(dict.fromkeys(fault.action for fault in PLANTED_FAULTS))
+            baseline = _ensure_baseline(ctx, doc, fault_actions)
             base_saved = baseline.base_saved
             clean_problems_by_action = baseline.by_action
             needs_rebuild = baseline.needs_rebuild
@@ -214,6 +231,7 @@ def _sheet() -> dict[str, Any]:
         },
         "merges": [],
         "col_widths": [(0, 4000)],
+        "default_width": 2258,
         "row_heights": [(0, None)],
         "hidden_rows": [9],
         "filtered_rows": [],
@@ -314,3 +332,13 @@ def test_calc_differences_allowances_uno(ctx: Any) -> None:
     assert calc_save_differences([before, insert_open], xlsx_saved, insert_saved) == []
     stale_saved = copy.deepcopy(xlsx_saved)
     assert calc_save_differences([before, insert_open], xlsx_saved, stale_saved) != []
+
+    # Deleting column E shrinks a print area that starts on E and a conditional range that ends on E.
+    ranged = copy.deepcopy(before)
+    ranged["by_sheet"]["Sales"]["print_areas"] = [("Sales", 4, 0, 6, 3)]
+    ranged["by_sheet"]["Sales"]["conditional"] = [{"ranges": ["C8:E9"], "rules": []}]
+    shifted = copy.deepcopy(ranged)
+    shifted["by_sheet"]["Sales"]["print_areas"] = [("Sales", 4, 0, 5, 3)]
+    shifted["by_sheet"]["Sales"]["conditional"] = [{"ranges": ["C8:D9"], "rules": []}]
+    shifted["by_sheet"]["Sales"]["used"] = "<shifted>"
+    assert calc_differences(ranged, shifted, Allowed(delete_col=("Sales", 4))) == []

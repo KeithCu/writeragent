@@ -352,8 +352,8 @@ def _hidden_axis_gaps(sheet: Any, axis: str) -> list[int]:
 def _scan_rows(sheet: Any, used_end: int) -> tuple[list[Any], list[int], list[int]]:
     rows = sheet.getRows()
     hidden = _hidden_axis_gaps(sheet, "Row")
-    # Check IsFiltered only on the rows queryVisibleCells left out.
-    filtered = [idx for idx in hidden if bool(rows.getByIndex(idx).IsFiltered)]
+    # Check IsFiltered only on hidden rows inside the used area; unused rows can number in the millions.
+    filtered = [idx for idx in hidden if idx <= used_end and bool(rows.getByIndex(idx).IsFiltered)]
     heights: list[Any] = []
     for idx in range(used_end + 1):
         item = rows.getByIndex(idx)
@@ -361,7 +361,7 @@ def _scan_rows(sheet: Any, used_end: int) -> tuple[list[Any], list[int], list[in
     return heights, hidden, filtered
 
 
-def _scan_cols(sheet: Any, used_end: int) -> tuple[list[tuple[int, int]], list[int]]:
+def _scan_cols(sheet: Any, used_end: int) -> tuple[list[tuple[int, int]], list[int], int]:
     cols = sheet.getColumns()
     hidden = _hidden_axis_gaps(sheet, "Column")
     hidden_set = set(hidden)
@@ -371,7 +371,7 @@ def _scan_cols(sheet: Any, used_end: int) -> tuple[list[tuple[int, int]], list[i
         for idx in range(used_end + 1)
         if (width := int(cols.getByIndex(idx).Width)) != default_width or idx in hidden_set
     ]
-    return widths, hidden
+    return widths, hidden, default_width
 
 
 def _validation_entry(cell: Any, col: int, row: int) -> dict[str, Any] | None:
@@ -528,12 +528,13 @@ def _sheet_snapshot(doc: Any, sheet: Any, format_cache: dict[int, str], *, mater
             cells.pop(addr, None)
 
     heights, hidden_rows, filtered_rows = _scan_rows(sheet, int(used.EndRow))
-    widths, hidden_cols = _scan_cols(sheet, int(used.EndColumn))
+    widths, hidden_cols, default_width = _scan_cols(sheet, int(used.EndColumn))
     snap = {
         "used": _range_a1(used),
         "cells": cells,
         "merges": merges,
         "col_widths": widths,
+        "default_width": default_width,
         "row_heights": heights,
         "hidden_rows": hidden_rows,
         "filtered_rows": filtered_rows,
@@ -694,11 +695,22 @@ def _shift_addr_label(label: str, mapper: Any) -> str | None:
     return format_range(start[0], start[1], end[0], end[1], collapse_single=":" not in label)
 
 
-def _shift_index(index: int, at: int, delta: int) -> int | None:
-    if delta < 0 and index == at:
+def _shift_range_label(label: str, mapper: Any, deleted_col: int | None) -> str | None:
+    """Shift a range label, shrinking when a column delete hits only one end."""
+    start, end = parse_range_string(label)
+    mapped = _map_range_ends(start, end, mapper, deleted_col)
+    if mapped is None:
         return None
-    if index >= at:
-        return index + delta
+    (sc, sr), (ec, er) = mapped
+    return format_range(sc, sr, ec, er, collapse_single=":" not in label)
+
+
+def _shift_index(index: int, at: int) -> int | None:
+    """Column index after deleting *at*; the deleted column itself is gone."""
+    if index == at:
+        return None
+    if index > at:
+        return index - 1
     return index
 
 
@@ -708,7 +720,7 @@ def _apply_row_insert(snap: CalcSnap, sheet: str, at: int) -> CalcSnap:
     def mapper(col: int, row: int) -> tuple[int, int]:
         return (col, row + 1 if row >= at else row)
 
-    return _apply_structure(snap, sheet, mapper, row_at=at, col_at=None, delta=1)
+    return _apply_structure(snap, sheet, mapper, row_at=at, col_at=None)
 
 
 def _apply_col_delete(snap: CalcSnap, sheet: str, at: int) -> CalcSnap:
@@ -717,7 +729,7 @@ def _apply_col_delete(snap: CalcSnap, sheet: str, at: int) -> CalcSnap:
             return None
         return (col - 1 if col > at else col, row)
 
-    return _apply_structure(snap, sheet, mapper, row_at=None, col_at=at, delta=-1)
+    return _apply_structure(snap, sheet, mapper, row_at=None, col_at=at)
 
 
 def _apply_structure(
@@ -727,7 +739,6 @@ def _apply_structure(
     *,
     row_at: int | None,
     col_at: int | None,
-    delta: int,
 ) -> CalcSnap:
     out = copy.deepcopy(snap)
     body = out["by_sheet"][sheet]
@@ -758,7 +769,7 @@ def _apply_structure(
     body["merges"] = [label for item in body["merges"] if (label := _shift_addr_label(item, mapper))]
     new_cf = []
     for item in body["conditional"]:
-        ranges = [label for raw in item["ranges"] if (label := _shift_addr_label(raw, mapper))]
+        ranges = [label for raw in item["ranges"] if (label := _shift_range_label(raw, mapper, col_at))]
         if ranges:
             new_cf.append({**item, "ranges": ranges})
     body["conditional"] = new_cf
@@ -770,15 +781,26 @@ def _apply_structure(
         body["row_heights"].append((row_at, None))
         body["row_heights"].sort()
     if col_at is not None:
-        body["hidden_cols"] = [shifted for idx in body["hidden_cols"] if (shifted := _shift_index(idx, col_at, delta)) is not None]
+        body["hidden_cols"] = [
+            shifted for idx in body["hidden_cols"] if (shifted := _shift_index(idx, col_at)) is not None
+        ]
         body["col_widths"] = [
             (shifted, width)
             for idx, width in body["col_widths"]
-            if (shifted := _shift_index(idx, col_at, delta)) is not None
+            if (shifted := _shift_index(idx, col_at)) is not None
         ]
-    body["print_areas"] = [_shift_area(area, sheet, mapper) for area in body["print_areas"]]
+    body["print_areas"] = [
+        shifted for area in body["print_areas"] if (shifted := _shift_area(area, sheet, mapper, col_at)) is not None
+    ]
     body["charts"] = [
-        {**chart, "ranges": [_shift_area(area, sheet, mapper) for area in chart["ranges"]]}
+        {
+            **chart,
+            "ranges": [
+                shifted
+                for area in chart["ranges"]
+                if (shifted := _shift_area(area, sheet, mapper, col_at)) is not None
+            ],
+        }
         for chart in body["charts"]
     ]
     for other_name, other in out["by_sheet"].items():
@@ -792,13 +814,24 @@ def _apply_structure(
             if "#REF!" in str(cell["formula"]) and "#REF!" not in old_formula:
                 cell["error"] = _REF_ERROR
         other["charts"] = [
-            {**chart, "ranges": [_shift_area(area, sheet, mapper) for area in chart["ranges"]]}
+            {
+                **chart,
+                "ranges": [
+                    shifted
+                    for area in chart["ranges"]
+                    if (shifted := _shift_area(area, sheet, mapper, col_at)) is not None
+                ],
+            }
             for chart in other["charts"]
         ]
         other["pivots"] = [
             {
                 **pivot,
-                "source": _shift_area(pivot["source"], sheet, mapper),
+                "source": (
+                    shifted
+                    if (shifted := _shift_area(pivot["source"], sheet, mapper, col_at)) is not None
+                    else pivot["source"]
+                ),
                 "output": pivot["output"],
             }
             for pivot in other["pivots"]
@@ -817,24 +850,31 @@ def _apply_structure(
         for item in out["names"]
     ]
     out["databases"] = [
-        {**item, "area": _shift_area(item["area"], sheet, mapper)}
+        {
+            **item,
+            "area": (
+                shifted
+                if (shifted := _shift_area(item["area"], sheet, mapper, col_at)) is not None
+                else item["area"]
+            ),
+        }
         for item in out["databases"]
     ]
     body["used"] = "<shifted>"
     return out
 
 
-def _shift_area(area: tuple[Any, ...], sheet: str, mapper: Any) -> tuple[Any, ...]:
+def _shift_area(
+    area: tuple[Any, ...], sheet: str, mapper: Any, deleted_col: int | None
+) -> tuple[Any, ...] | None:
     name, sc, sr, ec, er = area
     if name != sheet:
         return area
-    start = mapper(int(sc), int(sr))
-    end = mapper(int(ec), int(er))
-    if start is None:
-        start = (max(int(sc) - 1, 0), int(sr))
-    if end is None:
-        end = (max(int(ec) - 1, 0), int(er))
-    return (name, start[0], start[1], end[0], end[1])
+    mapped = _map_range_ends((int(sc), int(sr)), (int(ec), int(er)), mapper, deleted_col)
+    if mapped is None:
+        return None
+    (start_col, start_row), (end_col, end_row) = mapped
+    return (name, start_col, start_row, end_col, end_row)
 
 
 def _rename_token(text: str, old: str, new: str) -> str:
@@ -1386,10 +1426,6 @@ def build_basic_document(ctx: Any, doc: Any) -> None:
     doc.getUndoManager().clear()
 
 
-def _sheet_cells(view: CalcSnap, sheet: str) -> dict[str, Any]:
-    return view["by_sheet"][sheet]["cells"]
-
-
 def _qualify(sheet: str, addr: str) -> str:
     return f"{sheet}.{addr}"
 
@@ -1538,12 +1574,18 @@ def _make_write_date(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allow
     )
 
 
+def _sales_b2_is_value(view: CalcSnap) -> bool:
+    cell = view["by_sheet"].get("Sales", {}).get("cells", {}).get("B2")
+    return cell is not None and cell["type"] == "VALUE"
+
+
 def _make_write_formula(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allowed] | None:
     candidates = _formula_cells(view)
     if not candidates:
         return None
     sheet, addr, _formula = rng.choice(candidates)
-    new_formula = "=B2*2" if sheet == "Sales" else "=1+1"
+    # After a row insert Sales.B2 is the header Qty, so =B2*2 would be an error.
+    new_formula = "=B2*2" if sheet == "Sales" and _sales_b2_is_value(view) else "=1+1"
 
     def landed(_before: CalcSnap, after: CalcSnap) -> bool:
         cell = after["by_sheet"].get(sheet, {}).get("cells", {}).get(addr)
@@ -1558,7 +1600,7 @@ def _make_write_formula(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Al
 
 def _make_fill_down(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allowed] | None:
     del rng
-    if "Sales" not in view["by_sheet"]:
+    if "Sales" not in view["by_sheet"] or not _sales_b2_is_value(view):
         return None
     addrs = ("E2", "E3", "E4")
     expected = {"E2": "=B2*2", "E3": "=B3*2", "E4": "=B4*2"}
@@ -1704,7 +1746,7 @@ def _make_merge(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allowed] |
     del rng
     if "Sales" not in view["by_sheet"]:
         return None
-    occupied = set(view["by_sheet"]["Sales"]["cells"])
+    occupied = set(view["by_sheet"]["Sales"]["cells"]) | _merged_addrs(view["by_sheet"]["Sales"]["merges"])
     pair = None
     for row in range(6, 12):
         left, right = format_address(7, row - 1), format_address(8, row - 1)
@@ -1768,6 +1810,10 @@ def _make_delete_column(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Al
     del rng
     if "Sales" not in view["by_sheet"] or not view["by_sheet"]["Sales"]["merges"]:
         return None
+    # After one delete the first merge starts at column E, and a second delete would remove it.
+    (start_col, _start_row), _end = parse_range_string(view["by_sheet"]["Sales"]["merges"][0])
+    if start_col <= 4:
+        return None
 
     def landed(before: CalcSnap, after: CalcSnap) -> bool:
         before_merges = before["by_sheet"].get("Sales", {}).get("merges") or []
@@ -1789,7 +1835,9 @@ def _row_signature(cells: dict[str, Any], row: int, start_col: int, end_col: int
     parts: list[Any] = []
     for col in range(start_col, end_col + 1):
         cell = cells[format_address(col, row)]
-        parts.extend((cell["shown"], cell["data"], cell["look"]))
+        # Row numbers are stored relative to this cell so a moved formula still matches after a sort.
+        relative = _rewrite_formula(str(cell["formula"]), "s", "s", lambda col_i, r: (col_i, r - row))
+        parts.extend((relative, cell["shown"], cell["data"], cell["look"]))
     return tuple(parts)
 
 
@@ -1809,11 +1857,8 @@ def _make_sort(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allowed] | 
     addrs = [format_address(col, row) for row in data_rows for col in range(start_col, end_col + 1)]
 
     def landed(before: CalcSnap, after: CalcSnap) -> bool:
-        before_area = _sales_data(before)
         after_cells = after["by_sheet"].get(sheet, {}).get("cells", {})
         before_cells = before["by_sheet"][sheet]["cells"]
-        if before_area is None:
-            return False
         header = start_row
         if any(
             after_cells.get(format_address(col, header), {}).get("shown")
@@ -1821,7 +1866,10 @@ def _make_sort(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allowed] | 
             for col in range(start_col, end_col + 1)
         ):
             return False
-        before_rows = sorted(_row_signature(before_cells, row, start_col, end_col) for row in data_rows)
+        before_rows = sorted(
+            (_row_signature(before_cells, row, start_col, end_col) for row in data_rows),
+            key=repr,
+        )
         after_rows = [_row_signature(after_cells, row, start_col, end_col) for row in data_rows]
         qty_values = [after_cells[format_address(qty_col, row)]["data"] for row in data_rows]
         comments = after["by_sheet"][sheet]["comments"]
@@ -1833,7 +1881,7 @@ def _make_sort(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allowed] | 
             item["cell"] == format_address(start_col, apples_row) and item["text"] == "Check apples"
             for item in comments
         )
-        return sorted(after_rows) == before_rows and qty_values == sorted(qty_values) and comment_moved
+        return sorted(after_rows, key=repr) == before_rows and qty_values == sorted(qty_values) and comment_moved
 
     return Call(
         args={

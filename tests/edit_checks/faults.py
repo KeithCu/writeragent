@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from typing import Any, Generic, TypeVar
+from typing import Any, Generic
 from unittest.mock import patch
 
 import uno
@@ -18,17 +18,13 @@ from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from plugin.doc.compound_undo import UndoLock
 from plugin.framework.uno_context import enum_has_more, uno_any
 from plugin.tests.testing_utils import TestingFactory
-from tests.edit_checks.core import Action, App, CheckName, Failure, check_edits
-from tests.edit_checks.writer import REFUSED_CALL, REPLACE_WORD, SET_TABLE_CELL
+from tests.edit_checks.core import Action, AllowT, App, CheckName, Failure, SnapT, check_edits
+from tests.edit_checks.writer import REFUSED_CALL, REPLACE_WORD, SET_TABLE_CELL, Allowed, WriterSnap
 from tests.writer.doc_builders import body_elements, body_paragraphs
 
 _EDITED_WORD_RE = re.compile(r"([A-Za-z]{4,})Edited\d{3}")
 _PARAGRAPH_SERVICE = "com.sun.star.text.Paragraph"
 _SAVE_ONLY_SUFFIX = " [saved-only drift]"
-
-SnapT = TypeVar("SnapT")
-AllowT = TypeVar("AllowT")
-
 
 @dataclass(frozen=True)
 class PlantedFault(Generic[SnapT, AllowT]):
@@ -345,7 +341,7 @@ def run_with_fault(
         )
 
 
-PLANTED_FAULTS: tuple[PlantedFault, ...] = (
+PLANTED_FAULTS: tuple[PlantedFault[WriterSnap, Allowed], ...] = (
     PlantedFault("edit_taken_back", frozenset({"landed"}), REPLACE_WORD, fault_revert_edit),
     PlantedFault("wrong_paragraph", frozenset({"landed", "neighbours"}), REPLACE_WORD, fault_wrong_paragraph),
     PlantedFault("other_table_cell_wiped", frozenset({"landed"}), SET_TABLE_CELL, fault_other_table_cell_wiped),

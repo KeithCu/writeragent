@@ -199,6 +199,19 @@ def fault_write_wipes_look(doc: Any) -> None:
     cell.setPropertyValue("IsCellBackgroundTransparent", True)
 
 
+def fault_sort_freezes_formulas(doc: Any) -> None:
+    """A sort replaces the Total formulas with their current values."""
+    sales = _sales(doc)
+    for addr in ("D2", "D3", "D4"):
+        cell = sales.getCellRangeByName(addr)
+        cell.setValue(cell.getValue())
+
+
+def fault_sheet_default_width(doc: Any) -> None:
+    """Every column of Costs is resized, including those at the default width."""
+    doc.getSheets().getByName("Costs").getColumns().Width = 5000
+
+
 PLANTED_FAULTS: tuple[PlantedFault[CalcSnap, Allowed], ...] = (
     PlantedFault("other_cell_value", frozenset({"neighbours"}), WRITE_VALUE, fault_other_cell_value),
     PlantedFault("other_cell_formula", frozenset({"neighbours"}), WRITE_VALUE, fault_other_cell_formula),
@@ -207,6 +220,7 @@ PLANTED_FAULTS: tuple[PlantedFault[CalcSnap, Allowed], ...] = (
     PlantedFault("formula_points_off", frozenset({"neighbours"}), WRITE_VALUE, fault_formula_points_off),
     PlantedFault("name_points_off", frozenset({"neighbours"}), WRITE_VALUE, fault_name_points_off),
     PlantedFault("column_width", frozenset({"neighbours"}), WRITE_VALUE, fault_column_width),
+    PlantedFault("sheet_default_width", frozenset({"neighbours"}), WRITE_VALUE, fault_sheet_default_width),
     PlantedFault("hidden_row_shows", frozenset({"neighbours"}), WRITE_VALUE, fault_hidden_row_shows),
     PlantedFault("comment_moves", frozenset({"neighbours"}), WRITE_VALUE, fault_comment_moves),
     PlantedFault("merge_split", frozenset({"neighbours"}), WRITE_VALUE, fault_merge_split),
@@ -251,6 +265,13 @@ PLANTED_FAULTS: tuple[PlantedFault[CalcSnap, Allowed], ...] = (
         frozenset({"landed", "neighbours"}),
         SORT_RANGE,
         fault_sort_leaves_names,
+        in_undo=True,
+    ),
+    PlantedFault(
+        "sort_freezes_formulas",
+        frozenset({"landed"}),
+        SORT_RANGE,
+        fault_sort_freezes_formulas,
         in_undo=True,
     ),
     PlantedFault(
