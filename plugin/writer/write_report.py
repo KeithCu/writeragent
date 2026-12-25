@@ -147,7 +147,8 @@ class WriteReport:
     "(formatting preserved)" for ``kept`` and the matching loss warning for ``flattened``,
     ``remapped``, and ``reset``. ``deleted_notes`` names each footnote or endnote the write
     deleted (``edit_locks.note_label``, read before the delete); all_matches lists them in the
-    order the matches were written (last match first). all_matches merges one report per match
+    order the matches were written (last match first). ``removed_shapes`` names the watermarks,
+    frames and shapes a blank header or footer write removed. all_matches merges one report per match
     with ``extend``.
     """
 
@@ -163,6 +164,7 @@ class WriteReport:
     stale_links: dict[str, StaleReason] = field(default_factory=dict)
     duplicate_bookmarks: list[str] = field(default_factory=list)
     unplaced_bookmarks: list[str] = field(default_factory=list)
+    removed_shapes: list[str] = field(default_factory=list)
     bookmark_markers: dict[str, Any] = field(default_factory=dict)
     tables_added: int | None = None
     formatting: FormattingOutcome = FORMATTING_KEPT
@@ -205,7 +207,7 @@ def attach_write_report(
     or ``list_style_tokens``, and also appended to message), PARA_* (deduped names,
     reason from the first style skip), STYLE_NOT_FOUND / AMBIGUOUS_NAME (deduped style or
     list token misses), math_objects + MATH_IMPORT_FAILED, LINK_TARGET_STALE,
-    BOOKMARK_DUPLICATE_IGNORED, BOOKMARK_RANGE_LOST, then deleted_notes + NOTES_DELETED.
+    BOOKMARK_DUPLICATE_IGNORED, BOOKMARK_RANGE_LOST, SHAPES_REMOVED, then deleted_notes + NOTES_DELETED.
     suggest_style_fix(token, total_matches) is called only for a partial-match skip with
     exactly one data-lo-style token.
 
@@ -371,6 +373,12 @@ def attach_write_report(
                 f"Could not place range bookmark(s) {names} after HTML import "
                 "(start or end marker was missing or crossed text boundaries)."
             ),
+        })
+
+    if report.removed_shapes:
+        diags.append({
+            "code": "SHAPES_REMOVED",
+            "message": f"Clearing the region also removed: {', '.join(repr(n) for n in report.removed_shapes)}.",
         })
 
     if report.deleted_notes:

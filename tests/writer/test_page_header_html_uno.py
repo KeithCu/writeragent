@@ -35,6 +35,8 @@ from plugin.writer.page import (
     PageSetStyleProperties,
     _scan_region_content,
 )
+from plugin.writer.range_copy import region_shapes, shape_name
+from plugin.writer.watermark import PageGetWatermark, PageSetWatermark
 from tests.writer.doc_builders import accept_all_changes, body_shape, body_texts, list_redline_types, reject_all_changes
 from com.sun.star.awt.FontSlant import ITALIC, NONE as SLANT_NONE
 from com.sun.star.beans import PropertyValue
@@ -2660,3 +2662,193 @@ def test_header_heading_does_not_inherit_standard_char_formatting_uno(ctx, doc):
         ("Fees ", 150.0, 0, 0),
         ("not refundable", 100.0, 0, 0),
     ], runs
+
+
+def _add_frame(doc, text, where, name, anchor_type):
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.AnchorType = anchor_type
+    frame.Width, frame.Height = 3000, 800
+    text.insertTextContent(where, frame, False)
+    frame.setName(name)
+    frame.getText().setString("Page")
+    return frame
+
+
+def _add_logo(doc, text):
+    logo = doc.createInstance("com.sun.star.text.TextGraphicObject")
+    logo.GraphicURL = uno.systemPathToFileUrl(logo_32_path())
+    logo.AnchorType = AT_PARAGRAPH
+    text.insertTextContent(text.getStart(), logo, False)
+    logo.setName("Logo")
+
+
+def _shape_names(doc, region="header"):
+    return sorted(shape_name(s) for s, _anchor in region_shapes(doc, _region_text(doc, region))[0])
+
+
+def _set_watermark(doc, ctx):
+    res = PageSetWatermark().execute(TestingFactory.create_context(doc=doc, ctx=ctx), text="DRAFT")
+    assert res["status"] == "ok", res
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_header_rewrite_keeps_watermark_and_frames_uno(ctx, doc):
+    """A read and write back keeps the watermark and every floating frame, also through Undo and Redo."""
+    assert _set(doc, ctx, "header", "<p>First line</p><p>Second line</p>")["status"] == "ok"
+    _set_watermark(doc, ctx)
+    header = _region_text(doc, "header")
+    middle = header.createTextCursorByRange(header.getStart())
+    middle.goRight(3, False)
+    _add_frame(doc, header, header.getStart(), "ParaFrame", AT_PARAGRAPH)
+    _add_frame(doc, header, middle, "CharFrame", AT_CHARACTER)
+    names = _shape_names(doc)
+    assert len(names) == 3 and names[0] == "CharFrame" and names[1] == "ParaFrame", names
+
+    content = _get(doc, ctx, "header")["content"].replace("Second", "Changed")
+    res = _set(doc, ctx, "header", content)
+    assert res["status"] == "ok", res
+    assert header.getString() == "First line\nChanged line"
+    assert _shape_names(doc) == names
+    assert doc.getTextFrames().getByName("ParaFrame").getString() == "Page"
+    got = PageGetWatermark().execute(TestingFactory.create_context(doc=doc, ctx=ctx))
+    assert got["watermark"]["text"] == "DRAFT", got
+
+    doc.getUndoManager().undo()
+    assert header.getString() == "First line\nSecond line"
+    assert _shape_names(doc) == names
+    doc.getUndoManager().redo()
+    assert header.getString() == "First line\nChanged line"
+    assert _shape_names(doc) == names
+
+    # Tables, and a header that holds a watermark and no text.
+    assert _set(doc, ctx, "header", "<table><tr><td>A</td><td>B</td></tr></table>")["status"] == "ok"
+    assert _shape_names(doc) == names
+    assert _set(doc, ctx, "header", "<p>After table</p>")["status"] == "ok"
+    assert header.getString() == "After table"
+    assert _shape_names(doc) == names
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_empty_watermarked_header_write_keeps_watermark_uno(ctx, doc):
+    _set_watermark(doc, ctx)
+    names = _shape_names(doc)
+    assert len(names) == 1
+    assert _set(doc, ctx, "header", _get(doc, ctx, "header")["content"] or "<p></p>")["status"] == "ok"
+    assert _shape_names(doc) == names
+    assert _set(doc, ctx, "header", "<p>Title</p>")["status"] == "ok"
+    assert _region_text(doc, "header").getString() == "Title"
+    assert _shape_names(doc) == names
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_footer_rewrite_replaces_floating_logo_and_keeps_frame_uno(ctx, doc):
+    """The HTML owns pictures: a carried logo is not doubled and a dropped one goes, while the frame stays."""
+    assert _set(doc, ctx, "footer", "<p>Foot</p>")["status"] == "ok"
+    footer = _region_text(doc, "footer")
+    _add_logo(doc, footer)
+    _add_frame(doc, footer, footer.getEnd(), "PageFrame", AT_PARAGRAPH)
+
+    res = _set(doc, ctx, "footer", _get(doc, ctx, "footer")["content"])
+    assert res["status"] == "ok", res
+    assert _shape_names(doc, "footer") == ["Logo", "PageFrame"]
+    assert _set(doc, ctx, "footer", "<p>Bare</p>")["status"] == "ok"
+    assert footer.getString() == "Bare"
+    assert _shape_names(doc, "footer") == ["PageFrame"]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_header_rewrites_keep_watermark_uno(ctx, doc):
+    """Two recorded writes keep the watermark after Accept All, and after Reject All."""
+    assert _set(doc, ctx, "header", "<p>Old</p>")["status"] == "ok"
+    _set_watermark(doc, ctx)
+    names = _shape_names(doc)
+    header = _region_text(doc, "header")
+    for finish, text in ((reject_all_changes, "Old"), (accept_all_changes, "Two")):
+        doc.RecordChanges = True
+        for content in ("<p>One</p>", "<p>Two</p>"):
+            res = _set(doc, ctx, "header", content)
+            assert res["status"] == "ok", res
+        doc.RecordChanges = False
+        finish(doc, ctx)
+        assert header.getString().strip() == text
+        assert _shape_names(doc) == names
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_footer_rewrite_rejected_keeps_logo_and_frame_uno(ctx, doc):
+    assert _set(doc, ctx, "footer", "<p>Foot</p>")["status"] == "ok"
+    footer = _region_text(doc, "footer")
+    _add_logo(doc, footer)
+    _add_frame(doc, footer, footer.getEnd(), "PageFrame", AT_PARAGRAPH)
+    doc.RecordChanges = True
+    res = _set(doc, ctx, "footer", "<p>New</p>")
+    doc.RecordChanges = False
+    assert res["status"] == "ok", res
+    reject_all_changes(doc, ctx)
+    assert footer.getString() == "Foot"
+    assert _shape_names(doc, "footer") == ["Logo", "PageFrame"]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_header_rewrite_refuses_when_a_shape_cannot_stay_uno(ctx, doc):
+    """An inline frame, and a recorded rewrite of several paragraphs, refuse and change nothing."""
+    assert _set(doc, ctx, "header", "<p>One</p><p>Two</p>")["status"] == "ok"
+    _set_watermark(doc, ctx)
+    names = _shape_names(doc)
+    header = _region_text(doc, "header")
+    doc.RecordChanges = True
+    res = _set(doc, ctx, "header", "<p>New</p>")
+    doc.RecordChanges = False
+    assert res["status"] == "error" and res["code"] == "OBJECT_IN_REPLACE_RANGE", res
+    assert names[0] in res["message"]
+    assert header.getString() == "One\nTwo"
+    assert _shape_names(doc) == names
+    assert not list_redline_types(doc)
+
+    _add_frame(doc, header, header.getEnd(), "Inline", AS_CHARACTER)
+    res = _set(doc, ctx, "header", "<p>New</p>")
+    assert res["status"] == "error" and res["code"] == "OBJECT_IN_REPLACE_RANGE", res
+    assert "'Inline'" in res["message"] and names[0] not in res["message"]
+    assert header.getString() == "One\nTwo"
+    assert _shape_names(doc) == ["Inline", *names]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_blank_header_write_names_removed_shapes_uno(ctx, doc):
+    """content='' still clears everything, so the header can be turned off, and says what went."""
+    assert _set(doc, ctx, "header", "<p>Old</p>")["status"] == "ok"
+    _set_watermark(doc, ctx)
+    names = _shape_names(doc)
+    res = _set(doc, ctx, "header", "")
+    assert res["status"] == "ok", res
+    removed = [w for w in res["warnings"] if w["code"] == "SHAPES_REMOVED"]
+    assert len(removed) == 1 and names[0] in removed[0]["message"], res
+    assert _shape_names(doc) == []
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_set_header_names_other_page_styles_in_use_uno(ctx, doc):
+    text = doc.getText()
+    text.setString("Cover")
+    assert "note" not in _set(doc, ctx, "header", "<p>H</p>")
+    cursor = text.createTextCursor()
+    cursor.setPropertyValue("PageDescName", "First Page")
+    text.insertControlCharacter(text.getEnd(), PARAGRAPH_BREAK, False)
+    text.insertString(text.getEnd(), "Wide", False)
+    text.createTextCursorByRange(text.getEnd()).setPropertyValue("PageDescName", "Landscape")
+    res = PageSetHeaderFooterText().execute(
+        writer_services_tool_context(doc, ctx), style="Landscape", region="header", content="<p>H</p>"
+    )
+    assert res["status"] == "ok", res
+    assert "'First Page'" in res["note"] and "'Standard'" not in res["note"], res["note"]
+    # Standard lays out no page here, so the write is on none of them.
+    note = _set(doc, ctx, "header", "<p>H</p>")["note"]
+    assert "'First Page'" in note and "'Landscape'" in note, note
