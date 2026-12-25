@@ -40,7 +40,12 @@ class Failure:
 
 @dataclass(frozen=True)
 class Call(Generic[SnapT, AllowT]):
-    """Concrete tool invocation prepared for the document's current state."""
+    """Concrete tool invocation prepared for the document's current state.
+
+    When *allowed* masks out an entire snapshot record (such as a named range,
+    pivot table, comment, or slide transition), *landed* must check that
+    record's remaining fields because ``neighbours`` ignores the masked entry.
+    """
 
     args: dict[str, Any]
     allowed: AllowT

@@ -1424,13 +1424,11 @@ def _make_add_name_sheet(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, A
     name = f"CostRef{rng.randrange(10, 99)}"
     if any(item["scope"] == "Costs" and item["name"] == name for item in view["names"]):
         return None
+    expected = {"scope": "Costs", "name": name, "content": "$Costs.$A$1:$B$3", "base": ("Costs", 0, 0), "flags": 0}
     return Call(
         args={"name": name, "content": "$Costs.$A$1:$B$3", "scope": "Costs"},
         allowed=Allowed(names=frozenset({("Costs", name)})),
-        landed=lambda _b, after: any(
-            item["scope"] == "Costs" and item["name"] == name and item["content"] == "$Costs.$A$1:$B$3"
-            for item in after["names"]
-        ),
+        landed=lambda _b, after: expected in after["names"],
     )
 
 
@@ -1505,10 +1503,16 @@ def _make_names_from_titles(view: CalcSnap, _rng: random.Random) -> Call[CalcSna
         return None
     if any(i["scope"] == "Costs" and i["name"] in (h1, h2) for i in view["names"]):
         return None
+    # ScDocFunc::CreateOneName (sc/source/ui/docshell/docfunc.cxx:5387-5388, 5455-5457)
+    # anchors each top-border name at its title cell with absolute data-column content and flags 0.
+    expected = (
+        {"scope": "Costs", "name": h1, "content": "$Costs.$A$2:$A$3", "base": ("Costs", 0, 0), "flags": 0},
+        {"scope": "Costs", "name": h2, "content": "$Costs.$B$2:$B$3", "base": ("Costs", 1, 0), "flags": 0},
+    )
     return Call(
         args={"range": ["Costs.A1:B3"], "border": "top", "scope": "Costs"},
         allowed=Allowed(names=frozenset({("Costs", h1), ("Costs", h2)})),
-        landed=lambda _b, after: {h1, h2} <= {i["name"] for i in after["names"] if i["scope"] == "Costs"},
+        landed=lambda _b, after: all(item in after["names"] for item in expected),
     )
 
 
@@ -1569,12 +1573,13 @@ def _make_pivot_create_action(
             by_name = {f["name"]: f for f in piv["fields"]}
             if any(by_name.get(fld, {}).get("orientation") != "ROW" for fld in row_fields):
                 return False
-            if any(by_name.get(fld, {}).get("orientation") != "DATA" for fld in data_fields):
-                return False
-            if data_functions:
-                for fld, fn in data_functions.items():
-                    if by_name.get(fld, {}).get("function") != fn:
-                        return False
+            for fld in data_fields:
+                expected_fn = (data_functions or {}).get(fld, "SUM")
+                if (
+                    by_name.get(fld, {}).get("orientation") != "DATA"
+                    or by_name.get(fld, {}).get("function") != expected_fn
+                ):
+                    return False
             if page_fields:
                 for fld in page_fields:
                     if by_name.get(fld, {}).get("orientation") != "PAGE":

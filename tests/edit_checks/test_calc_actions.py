@@ -317,3 +317,62 @@ def test_comment_edit_preserves_author() -> None:
     wrong_author = copy.deepcopy(good)
     wrong_author["by_sheet"]["Sales"]["comments"][0]["author"] = "Someone Else"
     assert not call.landed(v, wrong_author)
+
+
+def test_name_create_from_titles_checks_ranges_and_metadata() -> None:
+    v = calc.sample_calc_snapshot()
+    call = ca.NAME_CREATE_FROM_TITLES.make(v, _rng())
+    assert call is not None
+    good = copy.deepcopy(v)
+    good["names"].extend([
+        {"scope": "Costs", "name": "Item", "content": "$Costs.$A$2:$A$3", "base": ("Costs", 0, 0), "flags": 0},
+        {"scope": "Costs", "name": "Cost", "content": "$Costs.$B$2:$B$3", "base": ("Costs", 1, 0), "flags": 0},
+    ])
+    assert call.landed(v, good)
+
+    wrong_target = copy.deepcopy(v)
+    wrong_target["names"].extend([
+        {"scope": "Costs", "name": "Item", "content": "$Sales.$Z$99", "base": ("Costs", 0, 0), "flags": 0},
+        {"scope": "Costs", "name": "Cost", "content": "$Sales.$Z$99", "base": ("Costs", 1, 0), "flags": 0},
+    ])
+    assert not call.landed(v, wrong_target)
+
+
+def test_add_name_sheet_checks_base_and_flags() -> None:
+    v = calc.sample_calc_snapshot()
+    call = ca.ADD_NAME_SHEET.make(v, _rng())
+    assert call is not None
+    good = copy.deepcopy(v)
+    good["names"].append(
+        {"scope": "Costs", "name": call.args["name"], "content": call.args["content"], "base": ("Costs", 0, 0), "flags": 0}
+    )
+    assert call.landed(v, good)
+
+    wrong_meta = copy.deepcopy(v)
+    wrong_meta["names"].append(
+        {"scope": "Costs", "name": call.args["name"], "content": call.args["content"], "base": ("Costs", 5, 5), "flags": 7}
+    )
+    assert not call.landed(v, wrong_meta)
+
+
+def test_pivot_create_checks_default_sum_function() -> None:
+    v = calc.sample_calc_snapshot()
+    call = ca.PIVOT_CREATE_PLAIN.make(v, _rng())
+    assert call is not None
+    piv = {
+        "name": "CostsPivot",
+        "source": ("Costs", 0, 0, 1, 2),
+        "output": ("Summary", 2, 9, 3, 14),
+        "fields": [
+            {"name": "Item", "orientation": "ROW", "function": "AUTO"},
+            {"name": "Cost", "orientation": "DATA", "function": "SUM"},
+        ],
+        "filter": [],
+    }
+    good = copy.deepcopy(v)
+    good["by_sheet"]["Summary"]["pivots"].append(copy.deepcopy(piv))
+    assert call.landed(v, good)
+
+    counted = copy.deepcopy(good)
+    counted["by_sheet"]["Summary"]["pivots"][-1]["fields"][1]["function"] = "COUNT"
+    assert not call.landed(v, counted)
